@@ -8,12 +8,14 @@
   var AUTH_CACHE_MS = 60000;
 
   var state = { token: null, checkedAt: 0, tokenPromise: null, authGeneration: 0 };
+  var rawPokerInFlight = {};
 
   function clearAuthCache(){
     state.authGeneration += 1;
     state.token = null;
     state.checkedAt = 0;
     state.tokenPromise = null;
+    rawPokerInFlight = {};
   }
 
   function toNumber(value){
@@ -153,12 +155,57 @@
     return state.tokenPromise;
   }
 
-  async function authedFetch(url, options){
+  function decodeJwtSub(token){
+    if (typeof token !== 'string') return null;
+    var parts = token.split('.');
+    if (parts.length < 2) return null;
+    try {
+      var b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      var jsonStr = null;
+      if (typeof atob === 'function'){
+        jsonStr = atob(b64);
+      } else if (typeof window !== 'undefined' && typeof window.atob === 'function'){
+        jsonStr = window.atob(b64);
+      } else if (typeof Buffer !== 'undefined'){
+        jsonStr = Buffer.from(b64, 'base64').toString('utf8');
+      }
+      if (!jsonStr) return null;
+      var payload = JSON.parse(jsonStr);
+      return (payload && payload.sub != null && String(payload.sub).trim()) ? String(payload.sub).trim() : null;
+    } catch (_err){
+      return null;
+    }
+  }
+
+  function getActiveContextUserId(){
+    try {
+      var ui = window.UserUiState;
+      var context = ui && typeof ui.getActiveContext === 'function' ? ui.getActiveContext() : null;
+      return context && context.userId ? String(context.userId).trim() : null;
+    } catch (_err){
+      return null;
+    }
+  }
+
+  async function authedFetch(url, options, expectedUserId){
+    if (expectedUserId === undefined){
+      expectedUserId = getActiveContextUserId();
+    }
+    var startGen = state.authGeneration;
     var token = await fetchAuthToken();
+    if (!token && state.authGeneration !== startGen && expectedUserId){
+      token = await fetchAuthToken();
+    }
     if (!token){
       var err = new Error('not_authenticated');
       err.code = 'not_authenticated';
       throw err;
+    }
+    if (expectedUserId && decodeJwtSub(token) !== expectedUserId){
+      var subErr = new Error('not_authenticated');
+      subErr.code = 'not_authenticated';
+      throw subErr;
     }
 
     var opts = options || {};
@@ -187,14 +234,17 @@
     throw err;
   }
 
-  async function authedFetchWithRetry(url, options){
+  async function authedFetchWithRetry(url, options, expectedUserId){
+    if (expectedUserId === undefined){
+      expectedUserId = getActiveContextUserId();
+    }
     try {
-      var res = await authedFetch(url, options);
+      var res = await authedFetch(url, options, expectedUserId);
       return await parseResponse(res);
     } catch (err){
       if (err && err.status === 401){
         try { await fetchAuthToken(true); } catch (_err){}
-        var retryRes = await authedFetch(url, options);
+        var retryRes = await authedFetch(url, options, expectedUserId);
         return await parseResponse(retryRes);
       }
       throw err;
@@ -206,8 +256,40 @@
       var profile = await window.ProfileClient.getMe(true, { includePoker: true });
       return profile.poker;
     }
-    var payload = await authedFetchWithRetry('/.netlify/functions/profile-me?includePoker=1', { method: 'GET' });
-    return payload.data && payload.data.poker;
+    var key = String(state.authGeneration);
+    if (rawPokerInFlight[key]){
+      return rawPokerInFlight[key];
+    }
+    var promise = (async function(){
+      try {
+        var payload = await authedFetchWithRetry('/.netlify/functions/profile-me?includePoker=1', { method: 'GET' });
+        return payload.data && payload.data.poker;
+      } finally {
+        if (rawPokerInFlight[key] === promise){
+          delete rawPokerInFlight[key];
+        }
+      }
+    })();
+    rawPokerInFlight[key] = promise;
+    return promise;
+  }
+
+  function publishChipsSlice(balance, uiContext){
+    var ui = window.UserUiState;
+    var context = uiContext !== undefined ? uiContext : (ui && typeof ui.getActiveContext === 'function' ? ui.getActiveContext() : null);
+    var contextIsCurrent = !context
+      || !ui
+      || typeof ui.isCurrent !== 'function'
+      || ui.isCurrent(context.userId, context.generation);
+    if (!contextIsCurrent) return false;
+
+    if (Number.isSafeInteger(balance) && balance >= 0){
+      if (context && ui && typeof ui.publish === 'function'){
+        ui.publish(context.userId, 'chips', { balance: balance }, Date.now());
+      }
+      return true;
+    }
+    return false;
   }
 
   async function fetchBalance(){
@@ -223,13 +305,34 @@
       || typeof ui.isCurrent !== 'function'
       || ui.isCurrent(uiContext.userId, uiContext.generation);
     if (!contextIsCurrent) return null;
-    if (payload && payload.data && Number.isSafeInteger(payload.data.balance) && payload.data.balance >= 0){
-      if (uiContext && ui && typeof ui.publish === 'function'){
-        ui.publish(uiContext.userId, 'chips', { balance: payload.data.balance }, Date.now());
-      }
-    }
+    var balance = payload && payload.data ? payload.data.balance : null;
+    publishChipsSlice(balance, uiContext);
     emit('chips:balance', payload.data);
     return payload.data;
+  }
+
+  async function fetchTopbarSnapshot(){
+    // Without ProfileClient, topbar uses the separate fetchBalance + fetchPokerProjection path.
+    if (!window.ProfileClient || typeof window.ProfileClient.getMe !== 'function') return null;
+    var ui = window.UserUiState;
+    var uiContext = ui && typeof ui.getActiveContext === 'function' ? ui.getActiveContext() : null;
+    var profile = await window.ProfileClient.getMe(false, { includePoker: true });
+    var contextIsCurrent = !uiContext
+      || !ui
+      || typeof ui.isCurrent !== 'function'
+      || ui.isCurrent(uiContext.userId, uiContext.generation);
+    if (!contextIsCurrent) return null;
+
+    var raw = profile && profile.balance != null ? toNumber(profile.balance) : null;
+    var validBalance = raw != null && Number.isSafeInteger(raw) && raw >= 0 ? raw : null;
+    if (validBalance != null){
+      publishChipsSlice(validBalance, uiContext);
+      emit('chips:balance', { balance: validBalance });
+    }
+    return {
+      balance: validBalance,
+      poker: profile && profile.poker !== undefined ? profile.poker : null
+    };
   }
 
   async function fetchLedger(options){
@@ -311,8 +414,8 @@
     return null;
   }
 
-  async function fetchWelcomeBonusStatus(campaigns){
-    campaigns = campaigns || await fetchBonusCampaigns();
+  async function fetchWelcomeBonusStatus(campaigns, expectedUserId){
+    campaigns = campaigns || await fetchBonusCampaigns(null, expectedUserId);
     var welcome = findWelcomeCampaign(campaigns);
     if (!welcome){
       return { eligible: false, alreadyClaimed: false, amount: null, reason: 'not_available', code: null };
@@ -320,23 +423,32 @@
     return welcome;
   }
 
-  async function claimWelcomeBonus(){
-    var status = await fetchWelcomeBonusStatus();
+  async function claimWelcomeBonus(expectedUserId){
+    if (expectedUserId === undefined){
+      expectedUserId = getActiveContextUserId();
+    }
+    // A claim writes CH: never start it without knowing which account it is for.
+    if (!expectedUserId){
+      var noUserErr = new Error('not_authenticated');
+      noUserErr.code = 'not_authenticated';
+      throw noUserErr;
+    }
+    var status = await fetchWelcomeBonusStatus(null, expectedUserId);
     if (!status || !status.code) return status;
-    return claimBonusCampaign(status.code);
+    return claimBonusCampaign(status.code, expectedUserId);
   }
 
-  async function fetchBonusCampaigns(options){
+  async function fetchBonusCampaigns(options, expectedUserId){
     var url = BONUS_CAMPAIGNS_URL + (options && options.includeDailyStatus ? '?includeDailyStatus=1' : '');
-    var payload = await authedFetchWithRetry(url, { method: 'GET' });
+    var payload = await authedFetchWithRetry(url, { method: 'GET' }, expectedUserId);
     return payload.data;
   }
 
-  async function claimBonusCampaign(code){
+  async function claimBonusCampaign(code, expectedUserId){
     var payload = await authedFetchWithRetry(BONUS_CAMPAIGNS_URL, {
       method: 'POST',
       body: JSON.stringify({ code: code }),
-    });
+    }, expectedUserId);
     if (payload && payload.data && payload.data.claimed){
       emit('chips:tx-complete', payload.data);
     }
@@ -353,6 +465,7 @@
   }
 
   window.ChipsClient = {
+    fetchTopbarSnapshot: fetchTopbarSnapshot,
     fetchPokerProjection: fetchPokerProjection,
     fetchBalance: fetchBalance,
     fetchLedger: fetchLedger,

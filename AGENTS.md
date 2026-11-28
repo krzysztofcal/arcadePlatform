@@ -29,6 +29,10 @@ This is a real-time gaming platform (poker + arcade), not a typical CRUD app.
 - **Release Record**: `.github/workflows/release-record.yml` (rejestr wersji; `publish=true` requires direct OWNER dispatch or the verified OWNER WWW publication chain; never deploys).
 - **Android / Google Play**: Separate publishing track with independent review and signing.
 
+### OWNER device for manual steps
+- The OWNER performs OWNER-only manual steps (Netlify discard/publish scripts, `gh`, Supabase CLI) from an **Android phone in Termux**, not a desktop. `netlify`, `supabase`, `gh` and `git` are already logged in there; Node may need `pkg install nodejs`. Mobile GitHub UI covers workflow dispatch and Environment approval.
+- Write OWNER instructions as copy-paste Termux commands: fetch single scripts from `main` with `gh api -H "Accept: application/vnd.github.raw" "repos/krzysztofcal/arcadePlatform/contents/<path>?ref=main"` instead of a full clone; read credentials from the logged-in CLI config without echoing them; end by unsetting variables and removing temporary files.
+
 ---
 
 ## 🔀 GitHub PR Merge Policy (Always Binding)
@@ -48,10 +52,41 @@ This is a real-time gaming platform (poker + arcade), not a typical CRUD app.
 - PRs with no needed WWW testing MUST by default have `[skip netlify]` in the PR title from creation.
 - Build a Deploy Preview when actual WWW, UI or Netlify function testing is needed; relevant required validation uses exact PR HEAD.
 - Never skip required browser verification just to save a build.
+- **Preview feature flags (OWNER standing GO, 2026-11-27):** when a Deploy Preview test needs a feature flag (for example `UGC_SAFETY_ENABLED`, `GOOGLE_PHOTO_IMPORT_ENABLED`, `POKER_TABLE_PHOTO_ENABLED`), the agent sets its value itself in the Netlify `deploy-preview` context of the WWW site `playkcswh`, without asking the OWNER. Steps:
+  - Confirm that the account and `site_id` belong to `playkcswh`, the site that builds the tested PR's preview.
+  - Read the variable first and record the values of all its contexts. If the read fails or does not show the full state, stop before writing and report to the OWNER.
+  - Change only the `deploy-preview` value with the Netlify API endpoint for one context value: `PATCH /api/v1/accounts/<account>/env/<KEY>?site_id=<site>` with `{"context":"deploy-preview","value":"<value the test needs>"}` (for example `"1"` to enable).
+  - Read it again: the `deploy-preview` value must equal the value the test needs and every other context must match the recorded values. On any mismatch or failed read, stop and report the state to the OWNER.
+  - Rebuild the preview, because functions read the value at build time: push to the tested PR's branch, or retry that PR's `deploy-preview` deploy for its current HEAD SHA. Never use a site build hook or any Production/Candidate path. If the right deploy cannot be identified, stop and report to the OWNER.
+  - Report the change to the OWNER.
+  - Do not use a whole-variable upsert (such as the Netlify MCP `manage-env-vars` upsert): it may replace the values of other contexts.
+  - This GO covers only the flag value in that context. It never covers other contexts (including `branch-deploy` and `production`), secrets, other Netlify settings or a Production publish. A feature activation that needs its own scope, and tests that write shared Stage data, JOIN tables or change the ledger, still need their own GO.
 
 ---
 
 ## 🧠 Core Rules (CRITICAL)
+
+### Antigravity delegation (Codex and Claude Code)
+
+ANTIGRAVITY_DELEGATION: enabled
+
+- The switch above is the single project switch for both Codex and Claude Code. Set it to `disabled` to stop new Antigravity tasks; an explicit user instruction to disable delegation takes effect immediately. Cancel active tasks through the available task/process control when safe; if interruption could leave a partial mutation, let that task finish without further dispatch. Inspect any edits before continuing.
+- OWNER re-enabled Antigravity for both Codex and Claude Code on 2026-11-06, with **no limit on the number of uses while the switch is enabled**. This supersedes the earlier instruction to stop after five attempts. Reporting intervals and per-attempt timeouts are not usage caps; unlimited use does not authorize scope expansion, permission bypasses or retry loops. A later OWNER stop or switch to `disabled` takes effect immediately.
+- When enabled, use Antigravity as the preferred worker for simple, bounded tasks when delegation is likely to save total tokens: targeted file searches, concise evidence summaries, documentation edits, mechanical changes with precise acceptance criteria, and running an existing deterministic check. Do trivial one-step work directly when delegation costs more than it saves.
+- The coordinating Codex or Claude Code agent retains planning, architecture, security and financial decisions, complex debugging, final review, verification and communication with OWNER. Do not delegate secrets, deployment authority, SQL/data/flag mutations, restarts, merges or legal approval. Existing task-specific GO and project safety gates still apply.
+- For any delegated task that reads, edits or runs anything in a checkout, use the existing `agy-implement.sh --worktree <selected task worktree>` (see Task workspace lifecycle); if it cannot provide the needed narrow permissions, do the work directly. The direct `agy` CLI in non-interactive print mode (`agy --print '<bounded task>' --print-timeout 120s`) is only for text-only tasks with no tool use and no checkout access. Check local CLI help before relying on options. Do not use `--dangerously-skip-permissions`, blanket tool approval, install infrastructure or change credentials to enable delegation.
+- OWNER authorizes narrow, task-scoped permissions for delegated work within the coordinator's authorized scope. Prefer ephemeral `--settings` over persistent permission changes. Verified read example: `--settings '{"permissions":{"allow":["command(cat AGENTS.md)"]}}'`. Grant only the specific required commands/files; this is not authorization for root, secrets, external mutations or actions requiring separate GO. Never inherit the coordinator's entire permission set automatically.
+- Headless CLI tool permissions may be denied even when the process exits successfully. Check the actual response, not just its exit code. For text-only tasks, supply the relevant non-sensitive excerpt directly and request no tool use. If narrow authorized session permissions cannot support the task, use the direct-work fallback below rather than broadening access.
+- Give only the necessary context: task, exact files, allowed actions, acceptance criteria, and a short requested result (changed files, evidence/check result, blockers). Default to read-only; explicitly constrain any edits. Do not forward the entire conversation or sensitive account data. Avoid overlapping writers in the shared workspace.
+- Require workers to follow `AGENTS.md` and `skills.md`, avoid recursive delegation, and return concise evidence instead of full file dumps. Verify returned claims and inspect every diff before accepting work. A worker's self-review is not an independent review; use a separate reviewer invocation when independent review is required.
+- On unavailability, authentication failure, timeout, or an unusable result, stop that attempt and continue the task directly. Report the fallback briefly; do not retry in a loop or repeatedly ask OWNER to repair the integration. If results are unreliable, recommend disabling the switch. Never present another model/tool as Antigravity.
+- Antigravity **reviews** (review-only invocations, e.g. the `agy-review` tool) use the model `gemini-4-hydrogen-high` (Gemini 4 Hydrogen High) when it is available (OWNER preference, 2026-11-28). If it is unavailable, report that and use the tool's default instead of silently switching. Implementation tasks keep their own default model.
+- This switch is an instruction policy, not an automatic runtime kill switch. Agents must read it before dispatching; disabling it does not itself terminate an already running process.
+- Monitor each delegation in [the Antigravity evaluation log](docs/antigravity-evaluation.md), including failed attempts, when the task allows repository writes; in a read-only task, give the same attempt data to the OWNER in the report instead. Record a short task description, coordinator, externally timed CLI wall time, worker-reported time when supplied, accepted/rejected/partial result with verified reasons, first-pass acceptance, rework and coordinator preparation/verification overhead. Record whether the call was on the critical path and any measured added task delay; do not equate worker elapsed time with total task delay. Mark each value measured, estimated (with basis) or unknown. Keep logs concise and free of secrets, private account data and full prompts/responses. Measure future calls with a timer; mark unavailable historical measurements as unknown.
+- Record token usage separately for coordinator and worker only when actual usage is available; otherwise write `unknown`, never zero. Label CLI-reported usage and any cache/reasoning breakdown; do not add reasoning tokens again when they are already included in output/total. Include known retry/rework/review overhead when evaluating net efficiency; missing coordinator usage means net savings remain unmeasured. Any estimate of direct execution cost or tokens saved must be explicitly labeled as an estimate with its basis. Delegation alone does not prove savings: account for prompt preparation, result reading, review, retries and rework. Do not claim measured net savings without a comparable baseline and usage evidence.
+- After the first attempt in each task, give OWNER a brief preliminary assessment: verified usefulness, measured elapsed time when available, coordinator overhead, and directional token savings estimate with its basis and uncertainty (or unknown if there is no defensible basis). Do not wait for five attempts to report the first result.
+- After each five new attempts (a reporting window, never a usage cap), or when OWNER asks, summarize correctness, usable-result rate, rework, task completion delay (including whether calls were on the critical path), and observed usage versus estimated savings. Compare similar tasks where evidence exists; do not run duplicate paid work just to construct a benchmark. Recommend keeping, narrowing or disabling delegation based on evidence. Report repeated failures or material delays promptly; monitoring itself must remain lightweight.
+
 
 1. **Live GitHub repository is the primary source of truth**
    - Treat the live GitHub repository as authoritative for current code.
@@ -92,28 +127,18 @@ This is a real-time gaming platform (poker + arcade), not a typical CRUD app.
 
 ---
 
-## Codex handoff: Claude Code review (MANDATORY)
+## Independent AI review (MANDATORY)
 
-**CLAUDE_CODE_REVIEW_ENABLED: true**
+**INDEPENDENT_AI_REVIEW_ENABLED: true**
 
-- Applies immediately to every Codex task producing repository changes, including documentation/configuration and follow-up fixes. Before presenting any resulting PR as ready to the owner, obtain independent review from the Claude Code CLI installed on this VPS (`claude`), not a Codex subagent or self-review.
-- Give Claude the task requirements, applicable repository instructions, exact base/head SHAs and complete PR diff with relevant file context. Review must be read-only: no edits, commits, messages, deployments, database/environment operations or secret access. Use a fresh non-interactive invocation with restricted tools; do not bypass permissions or allow reviewer instructions to expand the task scope.
-- Run at most **three review rounds per task/PR handoff**, counting the initial review and subsequent invocations, including failures. Do not reset the counter after fixes, new commits, context changes or a new session. Stop earlier when Claude reports **zero P0/P1/P2 findings** on the current final diff; P3 alone does not block handoff.
-- After each round, verify every finding against the requirements and code. Fix valid findings, run appropriate existing/fundamental checks, and explain rejected findings with evidence. Give subsequent reviews the updated full diff and previous findings/dispositions; do not blindly implement suggestions. Any later repository change requires review of the updated diff within the same three-round budget.
-- If Claude is unavailable, review fails, or the limit is reached without a review reporting zero P0/P1/P2 on the final diff, report the PR as **not ready**, with the blocker and remaining findings; do not claim approval, silently skip review or start a fourth round. P0/P1/P2 findings disputed by Codex still block readiness until Claude withdraws them in a later round or the owner explicitly accepts an exception; fixes also need a later review. The owner decides the exception or next step. This review never replaces required CI, runtime verification or owner approval gates, and never authorizes merge.
-- Before each invocation record its round number, then update its outcome after completion in the PR description or a durable report outside the committed diff; restore the counter from that evidence when resuming. Keep review evidence there: reviewed base/head SHAs, Claude Code version, rounds used, P0/P1/P2 counts, finding dispositions and any unreviewed changes. Include a short review outcome in the owner handoff. Do not include secrets or private data.
-- **Owner-controlled off switch:** the owner may say “disable Claude review” (for this task, or until re-enabled), or change the single setting above to `false`. Use the setting on current `main`, not a stale branch copy; a pending setting change requires explicit owner authorization. An explicit owner instruction takes precedence immediately; a task-only exception expires with that task, and an until-re-enabled exception ends only on owner instruction. Codex must not disable the setting or infer an exception itself; report when review was explicitly disabled. Re-enable with owner instruction or `true`.
-
----
-
-## Claude Code handoff: Codex review (MANDATORY)
-
-**CODEX_REVIEW_ENABLED: true**
-
-- For any repository change authored or prepared by Claude Code (including documentation, configuration and follow-up fixes), require an independent review by Codex before reporting the final PR as ready. **Claude must not review Claude's own work; Codex must not review Codex's own work.** Choose the reviewer from the actual agent responsible for the changes, not the GitHub committer or PR creator. Codex-authored changes continue to require Claude Code review under the rule above.
-- The review must use the complete, current base/head diff, task requirements and relevant context, without repository changes, secret access, deployment or other side effects. An earlier review of a different diff does not approve the final diff. Reuse the read-only, max-three-round, evidence/reporting, blocking-findings and owner-approval rules from the Codex handoff section above, swapping author/reviewer roles. Prior Codex review rounds for the same task count toward that limit even when reviewing an obsolete version.
-- If both agents authored changes in the same diff, neither is an independent reviewer for the complete diff; STOP and ask the owner to decide a truly independent review path. Never substitute self-review, green CI or an unrelated earlier review for this gate.
-- Only the owner may explicitly disable this requirement for a task or until re-enabled, or change `CODEX_REVIEW_ENABLED` to `false`. An agent must not disable it or infer an exception; report any owner exception in the PR and restore the gate when the owner's stated scope expires.
+- This applies to repository changes and plans requiring independent review, including documentation, configuration and follow-up fixes. The default reviewer is the installed Antigravity CLI (`agy --model gemini-4-hydrogen-high`). Use the exact model ID for every default invocation. Another model or CLI is a backup when the default is unavailable, unsuitable for independence, or explicitly overridden by the OWNER. Record the fallback and reason. An unavailable default or a switch does not authorize skipping review or restarting the review budget.
+- Choose the reviewer from the actual authors of the diff, regardless of Git committer or PR creator. No agent may independently review its own work. If Antigravity authored or contributed to the diff, use an independent backup such as Claude Code or Codex, provided it did not contribute. If no independent reviewer is available, stop and ask the OWNER to choose the path.
+- Give the reviewer the task requirements, applicable repository instructions including `REVIEW.md`, exact base and head SHAs, full diff and relevant context. Review is read-only: no edits, commits, messages, deployments, database/environment operations or secret access. Use a fresh restricted non-interactive invocation. Never substitute self-review or green CI.
+- Limit each task or PR handoff to **three review rounds**, including failed invocations and invocations with a backup reviewer. Do not reset the count after fixes, new commits, context changes or a new session. Stop earlier when the independent review reports **zero P0/P1/P2** on the final diff. P3 alone does not block handoff.
+- Verify every finding against the code and requirements. Fix valid findings, run appropriate existing or fundamental checks, and record dispositions. Provide the updated full diff and previous findings for later rounds. Any later repository change requires exact-diff review within the same round budget.
+- Report the PR as **not ready** if there is no independent review finding zero P0/P1/P2 on the final diff within the limit. Do not start a fourth round. A disputed P0/P1/P2 blocks readiness unless withdrawn in a later eligible review or explicitly accepted by the OWNER. Review does not replace CI, runtime verification or approval gates and does not authorize merge.
+- Before each invocation, record the next round in the PR description or a durable report outside the committed diff. Afterward record the outcome, exact base/head SHAs, CLI and model, version if available, round count, severity totals, dispositions and any unreviewed changes. Restore that count when resuming. Omit secrets and private data from review inputs and evidence.
+- **Owner-controlled override:** an explicit OWNER instruction may change the reviewer, accept a stated exception, or disable this gate for a task or until re-enabled. Only the OWNER may set the flag above to `false`. Follow current `main` unless an explicit OWNER instruction takes precedence. Report the override and its scope. A task-only override expires at handoff.
 
 ---
 
@@ -218,6 +243,7 @@ change always needs its own GO; health alone does not prove playable status.
   - simplicity
   - no regressions
   - consistency with patterns
+- Every AI review (Claude Code, Codex, Antigravity) follows [REVIEW.md](REVIEW.md): the five finding questions, impact-based severity, accepted OWNER trade-offs, and proportional fixes. Review tooling passes `REVIEW.md` to the reviewer with the material under review.
 
 ---
 

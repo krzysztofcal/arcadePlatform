@@ -3,11 +3,47 @@
 
   var doc = document;
   var nodes = {};
-  var state = { user: null, profile: null, open: false, client: null };
+  var state = { user: null, profile: null, open: false, client: null, resolved: false, profileHydrated: false };
+  var domContentLoaded = doc.readyState !== 'loading' && doc.readyState !== 'interactive';
+  doc.addEventListener('DOMContentLoaded', function(){ domContentLoaded = true; }, { once: true });
   var authListeners = [];
   var authSubscriptionAttached = false;
   var recoverySession = null;
   var recoveryPending = false;
+  var profileConfirmedUserId = null;
+  var profileSessionGeneration = 0;
+  var rawProfileInFlight = {};
+  var profileConfirmationInFlight = {};
+
+  function sanitizeProfile(profile){
+    if (!profile || typeof profile !== 'object') return profile;
+    var copy = Object.assign({}, profile);
+    delete copy.balance;
+    delete copy.poker;
+    return copy;
+  }
+
+  function fetchRawProfile(user, sessionGen){
+    var key = String(user.id) + ':' + sessionGen;
+    if (rawProfileInFlight[key]){
+      return rawProfileInFlight[key];
+    }
+    var promise = getAccessToken().then(function(accessToken){
+      if (!accessToken) throw new Error('not_authenticated');
+      return fetch(window.ArcadeApi ? window.ArcadeApi.url('/.netlify/functions/profile-me') : '/.netlify/functions/profile-me', { headers: { Authorization: 'Bearer ' + accessToken } }).then(function(response){
+        if (!response.ok) throw new Error('profile_request_failed');
+        return response.json();
+      });
+    });
+    function clearInFlight(){
+      if (rawProfileInFlight[key] === promise){
+        delete rawProfileInFlight[key];
+      }
+    }
+    promise.then(clearInFlight, clearInFlight);
+    rawProfileInFlight[key] = promise;
+    return promise;
+  }
 
   function logDiag(label, payload){
     var logger = window && window.KLog;
@@ -323,12 +359,23 @@
     return str.slice(0, 2).toUpperCase();
   }
 
-  function applyProfileAvatar(node, profile, name){
+  function clearAvatarNode(node){
+    node.textContent = '';
+    node.style.backgroundImage = '';
+    node.classList.remove('profile-avatar--uploaded');
+    delete node.dataset.avatarVariant;
+    delete node.dataset.avatarUrl;
+  }
+
+  function applyProfileAvatar(node, profile, name, hydrated){
     if (!node) return;
     if (window.ProfileClient && typeof window.ProfileClient.applyAvatar === 'function'){
-      window.ProfileClient.applyAvatar(node, profile);
+      window.ProfileClient.applyAvatar(node, profile, { ownUserId: state.user ? String(state.user.id) : null });
       return;
     }
+    // Without ProfileClient (it loads after this script, or not at all on legal pages) a cached, unconfirmed profile
+    // shows only the empty placeholder: no cached avatar (FR-006) and nothing left over from a previous account.
+    if (hydrated){ clearAvatarNode(node); return; }
     if(profile&&window.ArcadeAvatars){window.ArcadeAvatars.apply(node,profile);return;}
     node.textContent=computeInitials(name);
   }
@@ -366,9 +413,10 @@
     return fallback || key;
   }
 
-  function renderUser(user, profile){
+  function renderUser(user, profile, hydrated){
     state.user = user || null;
     state.profile = profile || null;
+    state.profileHydrated = !!(user && profile && hydrated);
     var name = t('guest', 'Guest');
     var email = t('signInToSyncProgress', 'Sign in to sync progress');
 
@@ -379,8 +427,11 @@
 
     var initials = computeInitials(name);
 
-    applyProfileAvatar(nodes.initials, profile, name);
-    applyProfileAvatar(nodes.menuInitials, profile, name);
+    // Until the session is known, keep the empty placeholder: a signed-in player must not see a guest avatar first.
+    if (user || state.resolved){
+      applyProfileAvatar(nodes.initials, profile, name, state.profileHydrated);
+      applyProfileAvatar(nodes.menuInitials, profile, name, state.profileHydrated);
+    }
     if (nodes.label){ nodes.label.textContent = user ? name : t('signIn', 'Sign in'); }
     if (nodes.menuName){ nodes.menuName.textContent = name; }
     if (nodes.menuEmail){ nodes.menuEmail.textContent = email; }
@@ -395,23 +446,82 @@
 
   function refreshProfile(user, uiGeneration, hadCachedProfile){
     if (!user) return;
-    var load = window.ProfileClient && typeof window.ProfileClient.getMe === 'function'
-      ? window.ProfileClient.getMe()
-      : getAccessToken().then(function(accessToken){
-        if (!accessToken) throw new Error('not_authenticated');
-        return fetch(window.ArcadeApi ? window.ArcadeApi.url('/.netlify/functions/profile-me') : '/.netlify/functions/profile-me', { headers: { Authorization: 'Bearer ' + accessToken } }).then(function(response){
-          if (!response.ok) throw new Error('profile_request_failed');
-          return response.json();
-        });
-      });
-    load.then(function(profile){
+    var hasProfileClient = !!(window.ProfileClient && typeof window.ProfileClient.getMe === 'function');
+    var hasChipsClient = !!(window.ChipsClient);
+    // ProfileClient and ChipsClient are later deferred scripts: until DOMContentLoaded (all deferred scripts have run),
+    // wait, so repeated session events share ProfileClient's one in-flight read with includePoker instead of sending
+    // premature or duplicate requests. Pages without ProfileClient or ChipsClient proceed after that.
+    if ((!hasProfileClient || !hasChipsClient) && !domContentLoaded){
+      var waited = false;
+      var deferredSessionGen = profileSessionGeneration;
+      var retry = function(){
+        if (waited) return;
+        waited = true;
+        domContentLoaded = true;
+        // A sign-out or account switch during the wait supersedes this read; the new session starts its own.
+        var ui = userUiState();
+        if (profileSessionGeneration !== deferredSessionGen || !state.user || state.user.id !== user.id || (ui && !ui.isCurrent(user.id, uiGeneration))) return;
+        // A later session event may already have confirmed the profile through ProfileClient during the wait.
+        if (profileConfirmedUserId === String(user.id)) return;
+        refreshProfile(user, uiGeneration, hadCachedProfile);
+      };
+      doc.addEventListener('DOMContentLoaded', retry, { once: true });
+      // Fallback for a script injected after DOMContentLoaded: the window load still arrives.
+      if (typeof window.addEventListener === 'function') window.addEventListener('load', retry, { once: true });
+      return;
+    }
+    var sessionGen = profileSessionGeneration;
+    var load;
+    if (hasProfileClient){
+      var confirmKey = String(user.id) + ':' + sessionGen;
+      if (profileConfirmationInFlight[confirmKey]){
+        load = profileConfirmationInFlight[confirmKey];
+      } else {
+        if (window.ChipsClient){
+          load = window.ProfileClient.getMe(false, { includePoker: true }).catch(function(err){
+            var ui = userUiState();
+            var isCurrent = profileSessionGeneration === sessionGen && state.user && state.user.id === user.id && (!ui || ui.isCurrent(user.id, uiGeneration));
+            if (!isCurrent) throw err;
+            return window.ProfileClient.getMe();
+          });
+        } else {
+          load = window.ProfileClient.getMe();
+        }
+        profileConfirmationInFlight[confirmKey] = load;
+        var clearConfirmation = function(){
+          if (profileConfirmationInFlight[confirmKey] === load){
+            delete profileConfirmationInFlight[confirmKey];
+          }
+        };
+        load.then(clearConfirmation, clearConfirmation);
+      }
+    } else {
+      load = fetchRawProfile(user, sessionGen);
+    }
+    load.then(function(rawProfile){
+      // A late answer from an earlier session never confirms the current one (ProfileClient path only).
+      if (hasProfileClient && profileSessionGeneration !== sessionGen) return;
       var ui = userUiState();
       if (!state.user || state.user.id !== user.id || (ui && !ui.isCurrent(user.id, uiGeneration))) return;
+      var profile = sanitizeProfile(rawProfile);
       if (ui) ui.publish(user.id, 'profile', profile, Date.now());
       else setUserUiState('ready');
+      if (hasProfileClient) {
+        profileConfirmedUserId = String(user.id);
+      }
       renderUser(user, profile);
     }).catch(function(error){
       var ui = userUiState();
+      // #1313: only the ProfileClient path skips late failures of an earlier session or user; the legal-page
+      // fallback (no ProfileClient) keeps its previous handling unchanged.
+      if (hasProfileClient){
+        var isCurrent = profileSessionGeneration === sessionGen && state.user && String(state.user.id) === String(user.id) && (!ui || ui.isCurrent(user.id, uiGeneration));
+        if (!isCurrent){
+          logDiag('profile:topbar_load_failed', { code: error && error.code ? error.code : 'request_failed' });
+          return;
+        }
+        profileConfirmedUserId = null;
+      }
       if (ui) ui.markRefreshFailed(user.id, uiGeneration, !!hadCachedProfile);
       else setUserUiState(hadCachedProfile ? 'stale' : 'loading');
       logDiag('profile:topbar_load_failed', { code: error && error.code ? error.code : 'request_failed' });
@@ -419,23 +529,39 @@
   }
 
   function applyResolvedUser(user){
+    state.resolved = true;
     var previousUserId = state.user && state.user.id ? String(state.user.id) : null;
     var ui = userUiState();
     var nextUserId = user && user.id ? String(user.id) : null;
     // Token refresh and repeated sign-in events do not change the profile owner.
     if (previousUserId !== nextUserId && window.ProfileClient && typeof window.ProfileClient.clear === 'function') window.ProfileClient.clear();
     if (!user || !user.id){
+      profileSessionGeneration += 1;
+      profileConfirmedUserId = null;
+      rawProfileInFlight = {};
+      profileConfirmationInFlight = {};
       if (ui && previousUserId) ui.clearUser(previousUserId);
       if (ui) ui.setAnonymous(); else setUserUiState('anonymous');
       renderUser(null, null);
       return;
     }
     var userId = String(user.id);
+    if (previousUserId !== userId){
+      profileSessionGeneration += 1;
+      profileConfirmedUserId = null;
+      rawProfileInFlight = {};
+      profileConfirmationInFlight = {};
+    }
     if (ui && previousUserId && previousUserId !== userId) ui.clearUser(previousUserId);
+    if (previousUserId === userId && profileConfirmedUserId === userId && window.ProfileClient && typeof window.ProfileClient.getMe === 'function'){
+      renderUser(user, state.profile);
+      return;
+    }
     var hydrated = ui ? ui.hydrate(userId) : { generation: 0, profile: null };
     if (!ui) setUserUiState('loading');
-    // Hydrated names are useful; cached avatars need a fresh server confirmation.
-    renderUser(user, hydrated.profile ? { displayName: hydrated.profile.displayName } : null);
+    // The avatar marker is kept even before ProfileClient has loaded, so a later re-render (langchange) still has it.
+    var initialProfile = hydrated.profile ? { displayName: hydrated.profile.displayName, avatar: hydrated.profile.avatar } : null;
+    renderUser(user, initialProfile, true);
     if (ui && hydrated.profile) ui.markSliceApplied(userId, 'profile', 'hydrated');
     refreshProfile(user, hydrated.generation, !!hydrated.profile);
   }
@@ -541,7 +667,13 @@
     doc.addEventListener('keydown', handleEscape);
     if (nodes.menuAction){ nodes.menuAction.addEventListener('click', handleAction); }
     if (nodes.menuUser){ nodes.menuUser.addEventListener('click', handleMenuUserClick); }
-    doc.addEventListener('langchange', function(){ renderUser(state.user, state.profile); });
+    doc.addEventListener('langchange', function(){ renderUser(state.user, state.profile, state.profileHydrated); });
+    // ProfileClient is a later deferred script: once it exists, show the cached avatar the first render had to skip.
+    function renderHydratedWithProfileClient(){
+      if (state.profileHydrated && window.ProfileClient && typeof window.ProfileClient.applyAvatar === 'function') renderUser(state.user, state.profile, true);
+    }
+    doc.addEventListener('DOMContentLoaded', renderHydratedWithProfileClient, { once: true });
+    if (typeof window.addEventListener === 'function') window.addEventListener('load', renderHydratedWithProfileClient, { once: true });
     doc.addEventListener('profile:updated', function(event){
       if (!state.user) return;
       var profile = event && event.detail ? event.detail : state.profile;

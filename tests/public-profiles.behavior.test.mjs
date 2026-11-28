@@ -72,11 +72,82 @@ function transactionForProfile(row, updateError = null) {
 test("profile helper delegates idempotent creation to the database function", async () => {
   let called = null;
   const result = await ensureUserProfile(USER_ID, {
-    executeSql: async (query, params) => { called = { query, params }; return [dbProfile()]; },
+    executeSql: async (query, params) => {
+      called = { query, params };
+      if (query.includes("from public.user_profiles")) return [];
+      return [dbProfile()];
+    },
   });
   assert.match(called.query, /from public\.ensure_user_profile\(\$1::uuid\)/);
   assert.deepEqual(called.params, [USER_ID]);
   assert.equal(result.leaderboardVisible, true);
+});
+
+test("ensureUserProfile returns existing profile without beginSql or ensure_user_profile", async () => {
+  let beginSqlCalled = false;
+  let ensureFuncCalled = false;
+  const existingRow = dbProfile({ displayName: "Existing User" });
+
+  const result = await ensureUserProfile(USER_ID, {
+    beginSql: async () => {
+      beginSqlCalled = true;
+      throw new Error("beginSql should not be called for existing profile");
+    },
+    executeSql: async (query, params) => {
+      if (query.includes("ensure_user_profile")) {
+        ensureFuncCalled = true;
+        throw new Error("ensure_user_profile should not be called for existing profile");
+      }
+      if (query.includes("from public.user_profiles")) {
+        return [existingRow];
+      }
+      return [];
+    },
+  });
+
+  assert.equal(beginSqlCalled, false);
+  assert.equal(ensureFuncCalled, false);
+  assert.equal(result.displayName, "Existing User");
+  assert.equal(result.userId, USER_ID);
+});
+
+test("ensureUserProfile uses locked path with beginSql when profile is missing", async () => {
+  let beginSqlCalled = false;
+  let ensureFuncCalled = false;
+  const createdRow = dbProfile({ displayName: "Created User" });
+
+  const result = await ensureUserProfile(USER_ID, {
+    env: { ACCOUNT_DELETION_ENABLED: "1" },
+    beginSql: async (cb) => {
+      beginSqlCalled = true;
+      const tx = {
+        unsafe: async (query, params) => {
+          if (query.includes("ensure_user_profile")) {
+            ensureFuncCalled = true;
+            return [createdRow];
+          }
+          if (query.includes("select pg_advisory_xact_lock")) {
+            return [];
+          }
+          if (query.includes("auth.users")) {
+            return [{ present: true, deleting: false }];
+          }
+          return [];
+        },
+      };
+      return cb(tx);
+    },
+    executeSql: async (query, params) => {
+      if (query.includes("from public.user_profiles")) {
+        return [];
+      }
+      return [];
+    },
+  });
+
+  assert.equal(beginSqlCalled, true);
+  assert.equal(ensureFuncCalled, true);
+  assert.equal(result.displayName, "Created User");
 });
 
 test("public projection never returns internal identity or avatar storage key", () => {
@@ -218,6 +289,49 @@ test("profile helper rejects non-boolean leaderboard visibility before a databas
 test("profile-me rejects all former manual identity fields before invoking persistence", async () => {
  const handler=createProfileMeHandler({verifySupabaseJwt:async()=>({valid:true,userId:USER_ID}),updateUserProfile:async()=>{throw Error("must not write");}});
  for(const payload of [{handle:"custom-player"},{displayName:"Manual"},{bio:"Text"}])assert.equal((await handler(event("PATCH",payload))).statusCode,400);
+});
+
+test("profile-me slow timing splits the profile phase into read and photos, without identifiers", async () => {
+  const logs = [];
+  let clock = 0;
+  const realNow = Date.now;
+  Date.now = () => clock;
+  try {
+    const handler = createProfileMeHandler({
+      verifySupabaseJwt: async () => { clock += 100; return { valid: true, userId: USER_ID }; },
+      ensureUserProfile: async () => { clock += 300; return profile(); },
+      attachPublishedPhotos: async (profiles) => { clock += 700; return profiles; },
+      klog: (kind, data) => logs.push({ kind, data }),
+    });
+    assert.equal((await handler(event("GET"))).statusCode, 200);
+  } finally {
+    Date.now = realNow;
+  }
+  const timing = logs.find((entry) => entry.kind === "profile_me_timing");
+  assert.deepEqual(timing.data, { method: "GET", poker: false, authMs: 100, profileMs: 1000, readMs: 300, photosMs: 700, totalMs: 1100 });
+});
+
+test("profile-me GET checks the account lifecycle once in the profile transaction; PATCH keeps the JWT check", async () => {
+  const verified = [];
+  let active = true;
+  const handler = createProfileMeHandler({
+    verifySupabaseJwt: async (_token, options) => { verified.push(options && options.allowDeleting === true); return { valid: true, userId: USER_ID }; },
+    ensureUserProfile: async () => { if (!active) throw Object.assign(new Error("account_not_active"), { code: "account_not_active" }); return profile(); },
+    updateUserProfile: async () => profile(),
+  });
+  assert.equal((await handler(event("GET"))).statusCode, 200);
+  active = false;
+  const denied = await handler(event("GET", null, { includePoker: "1" }));
+  assert.equal(denied.statusCode, 401);
+  assert.deepEqual(JSON.parse(denied.body), { error: "unauthorized" });
+  active = true;
+  assert.equal((await handler(event("PATCH", { leaderboardVisible: true }))).statusCode, 200);
+  assert.deepEqual(verified, [true, true, false]);
+  // An unavailable database during that check denies access as a server error and returns no profile data.
+  const outage = createProfileMeHandler({ verifySupabaseJwt: async () => ({ valid: true, userId: USER_ID }), ensureUserProfile: async () => { throw new Error("connection terminated"); } });
+  const failed = await outage(event("GET"));
+  assert.equal(failed.statusCode, 500);
+  assert.deepEqual(JSON.parse(failed.body), { error: "server_error" });
 });
 
 test("profile-me includePoker returns the full authoritative table projection and balance", async () => {

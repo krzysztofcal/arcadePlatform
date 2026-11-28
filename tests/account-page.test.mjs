@@ -1373,12 +1373,264 @@ test('One Google click during revalidation preserves draft while Save waits for 
 });
 
 
+test('An unresolved photo status adds no Google tile, so the catalog keeps its count and images (#1309)',async()=>{
+ const h=await avatarPickerHarness();let presentation={state:'pending',avatar:null};h.windowObj.ProfileGooglePhoto={getPresentation:()=>presentation,getChoice:()=>null,isArcadeSelectionLocked:()=>false};
+ h.setPolicy(6);const gallery=h.get('arcadeAvatarGallery');assert.equal(gallery.children.length,6);const first=gallery.children[0];
+ presentation=null;h.document.dispatchEvent({type:'profile:photo-status'});assert.equal(gallery.children.length,6);assert.equal(gallery.children[0],first);
+ presentation={state:'pending',avatar:null};h.document.dispatchEvent({type:'profile:photo-status'});assert.equal(gallery.children[0],first);
+ // A Google photo already in use keeps a stable placeholder tile while its status is still loading.
+ h.setProfile({handle:'first',avatarVariant:h.variants[0],avatarRevision:4,avatar:{type:'uploaded'}});assert.equal(gallery.children.length,7);const google=gallery.children.find(b=>b.dataset.variant==='google');
+ assert.equal(google.children[0].dataset.avatarLoading,'true');assert.equal(google.disabled,true);
+ presentation=null;h.document.dispatchEvent({type:'profile:photo-status'});assert.equal(gallery.children.find(b=>b.dataset.variant==='google'),google);
+});
+
 test('Google pending, ready and unavailable states update the same tile and preserve the sixteen catalog choices',async()=>{
- const h=await avatarPickerHarness();let presentation={state:'pending',avatar:null};h.windowObj.ProfileGooglePhoto={getPresentation:()=>presentation,getChoice:()=>presentation&&presentation.state==='ready'?presentation.avatar:null,isArcadeSelectionLocked:()=>false};
+ const h=await avatarPickerHarness();let presentation={state:'pending',avatar:null,copyKnown:true};h.windowObj.ProfileGooglePhoto={getPresentation:()=>presentation,getChoice:()=>presentation&&presentation.state==='ready'?presentation.avatar:null,isArcadeSelectionLocked:()=>false};
  h.setPolicy(16);const gallery=h.get('arcadeAvatarGallery');assert.equal(gallery.children.length,17);const initialGoogle=gallery.children.find(b=>b.dataset.variant==='google');h.document.dispatchEvent({type:'profile:photo-status'});assert.equal(gallery.children.find(b=>b.dataset.variant==='google'),initialGoogle);
  const google=gallery.children.find(b=>b.dataset.variant==='google'),image=google.children[0],catalog=gallery.children.filter(b=>b!==google);
  assert.equal(gallery.children.length,17);assert.equal(image.dataset.avatarLoading,'true');assert.equal(google.attributes['data-saved'],'false');assert.equal(google.disabled,true);
  presentation={state:'ready',avatar:{type:'uploaded',url:'synthetic-confirmed'}};h.document.dispatchEvent({type:'profile:photo-status'});assert.equal(gallery.children.find(b=>b.dataset.variant==='google'),google);assert.ok(catalog.every(b=>gallery.children.includes(b)));assert.equal(google.disabled,false);
  presentation={state:'unavailable',avatar:null};h.document.dispatchEvent({type:'profile:photo-status'});assert.equal(gallery.children.find(b=>b.dataset.variant==='google'),google);assert.equal(image.dataset.avatarLoading,undefined);assert.equal(image.textContent,'—');assert.equal(google.disabled,true);assert.equal(gallery.children.filter(b=>b.attributes['aria-pressed']==='true').length,1);
  presentation=null;h.document.dispatchEvent({type:'profile:photo-status'});assert.equal(gallery.children.length,16);
+});
+
+function buildAccountReadContext(chipsClient, options = {}) {
+  const h = buildContext(chipsClient, options);
+  const docListeners = new Map();
+  h.document.addEventListener = (type, handler) => {
+    const list = docListeners.get(type) || [];
+    list.push(handler);
+    docListeners.set(type, list);
+  };
+  h.document.removeEventListener = (type, handler) => {
+    const list = (docListeners.get(type) || []).filter(item => item !== handler);
+    docListeners.set(type, list);
+  };
+  h.document.dispatchEvent = (event) => {
+    const list = docListeners.get(event?.type) || [];
+    list.forEach(handler => handler(event));
+  };
+  for (const id of [
+    "publicProfileEditor",
+    "publicDisplayName",
+    "publicHandle",
+    "publicProfileUrl",
+    "publicProfileSave",
+    "publicProfileSaveLabel",
+    "publicProfileSaveStatus",
+  ]) {
+    h.document.__nodes.set(id, createElement("div", id));
+  }
+  return h;
+}
+
+test("with ChipsClient.fetchTopbarSnapshot returning {balance: 42, poker: null}, balance renders 42 and fetchBalance is NOT called; ProfileClient.getMe called only with {includePoker:true} on entry", async () => {
+  let fetchBalanceCalls = 0;
+  let topbarSnapshotCalls = 0;
+  const getMeCalls = [];
+
+  const chipsClient = {
+    fetchTopbarSnapshot() {
+      topbarSnapshotCalls++;
+      return Promise.resolve({ balance: 42, poker: null });
+    },
+    fetchBalance() {
+      fetchBalanceCalls++;
+      return Promise.resolve({ balance: 999 });
+    },
+    fetchLedger() {
+      return Promise.resolve({ items: [], nextCursor: null });
+    },
+  };
+
+  const { windowObj, document } = buildAccountReadContext(chipsClient);
+  windowObj.ProfileClient = {
+    getMe(force, options) {
+      getMeCalls.push({ force, options });
+      return Promise.resolve({
+        handle: "tester",
+        displayName: "Tester",
+        poker: { tables: [] },
+      });
+    },
+  };
+
+  const context = vm.createContext({
+    window: windowObj,
+    document,
+    requestAnimationFrame: windowObj.requestAnimationFrame,
+    CustomEvent: function (type, opts) {
+      this.type = type;
+      this.detail = opts && opts.detail;
+    },
+  });
+  vm.runInContext(source, context);
+
+  await flush();
+  await flush();
+  await flush();
+
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "42");
+  assert.equal(fetchBalanceCalls, 0, "fetchBalance must not be called when fetchTopbarSnapshot succeeds");
+  assert.ok(topbarSnapshotCalls > 0, "fetchTopbarSnapshot should be called");
+  assert.ok(getMeCalls.length > 0, "ProfileClient.getMe should be called");
+  assert.ok(
+    getMeCalls.every(call => call.options && call.options.includePoker === true),
+    "ProfileClient.getMe must be called only with {includePoker:true} on entry"
+  );
+});
+
+test("fetchTopbarSnapshot rejects (e.g. {code:'not_authenticated'}) -> fetchBalance is called and its balance renders (panel stays visible)", async () => {
+  let fetchBalanceCalls = 0;
+  let topbarSnapshotCalls = 0;
+
+  const chipsClient = {
+    fetchTopbarSnapshot() {
+      topbarSnapshotCalls++;
+      return Promise.reject({ code: "not_authenticated" });
+    },
+    fetchBalance() {
+      fetchBalanceCalls++;
+      return Promise.resolve({ balance: 84 });
+    },
+    fetchLedger() {
+      return Promise.resolve({ items: [], nextCursor: null });
+    },
+  };
+
+  const { windowObj, document } = buildAccountReadContext(chipsClient);
+  windowObj.ProfileClient = {
+    getMe(force, options) {
+      return Promise.resolve({
+        handle: "tester",
+        displayName: "Tester",
+      });
+    },
+  };
+
+  const context = vm.createContext({
+    window: windowObj,
+    document,
+    requestAnimationFrame: windowObj.requestAnimationFrame,
+    CustomEvent: function (type, opts) {
+      this.type = type;
+      this.detail = opts && opts.detail;
+    },
+  });
+  vm.runInContext(source, context);
+
+  await flush();
+  await flush();
+  await flush();
+
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "84");
+  assert.equal(fetchBalanceCalls, 1, "fetchBalance must be called after snapshot rejection");
+  assert.equal(document.getElementById("chipPanel").hidden, false, "chipPanel must stay visible");
+});
+
+test("getMe with includePoker rejects with {code:'server_error'} -> base getMe fallback renders the profile", async () => {
+  const getMeCalls = [];
+
+  const chipsClient = {
+    fetchTopbarSnapshot() {
+      return Promise.resolve({ balance: 42, poker: null });
+    },
+    fetchBalance() {
+      return Promise.resolve({ balance: 42 });
+    },
+    fetchLedger() {
+      return Promise.resolve({ items: [], nextCursor: null });
+    },
+  };
+
+  const { windowObj, document } = buildAccountReadContext(chipsClient);
+  windowObj.ProfileClient = {
+    getMe(force, options) {
+      getMeCalls.push({ force, options });
+      if (options && options.includePoker) {
+        return Promise.reject({ code: "server_error" });
+      }
+      return Promise.resolve({
+        handle: "fallbackuser",
+        displayName: "Fallback User",
+      });
+    },
+  };
+
+  const context = vm.createContext({
+    window: windowObj,
+    document,
+    requestAnimationFrame: windowObj.requestAnimationFrame,
+    CustomEvent: function (type, opts) {
+      this.type = type;
+      this.detail = opts && opts.detail;
+    },
+  });
+  vm.runInContext(source, context);
+
+  await flush();
+  await flush();
+  await flush();
+
+  assert.equal(document.getElementById("publicDisplayName").textContent, "Fallback User");
+  assert.equal(document.getElementById("publicHandle").textContent, "@fallbackuser");
+  assert.equal(document.getElementById("publicProfileEditor").hidden, false);
+  const pokerCall = getMeCalls.find(c => c.options && c.options.includePoker);
+  const baseCall = getMeCalls.find(c => !c.options || !c.options.includePoker);
+  assert.ok(pokerCall, "getMe should be called with includePoker:true first");
+  assert.ok(baseCall, "getMe should fall back to base read without includePoker");
+});
+
+test("dispatching chips:tx-complete calls fetchBalance", async () => {
+  let fetchBalanceCalls = 0;
+
+  const chipsClient = {
+    fetchTopbarSnapshot() {
+      return Promise.resolve({ balance: 42, poker: null });
+    },
+    fetchBalance() {
+      fetchBalanceCalls++;
+      return Promise.resolve({ balance: 100 });
+    },
+    fetchLedger() {
+      return Promise.resolve({ items: [], nextCursor: null });
+    },
+  };
+
+  const { windowObj, document } = buildAccountReadContext(chipsClient);
+  windowObj.ProfileClient = {
+    getMe(force, options) {
+      return Promise.resolve({
+        handle: "tester",
+        displayName: "Tester",
+      });
+    },
+  };
+
+  const context = vm.createContext({
+    window: windowObj,
+    document,
+    requestAnimationFrame: windowObj.requestAnimationFrame,
+    CustomEvent: function (type, opts) {
+      this.type = type;
+      this.detail = opts && opts.detail;
+    },
+  });
+  vm.runInContext(source, context);
+
+  await flush();
+  await flush();
+  await flush();
+
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "42");
+  assert.equal(fetchBalanceCalls, 0, "initial entry should not call fetchBalance");
+
+  document.dispatchEvent({ type: "chips:tx-complete" });
+
+  await flush();
+  await flush();
+  await flush();
+
+  assert.equal(fetchBalanceCalls, 1, "dispatching chips:tx-complete must call fetchBalance");
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "100");
 });

@@ -342,13 +342,16 @@
   }
 
   function renderChipBadgeBalance(amount, uiState){
+    const raw = amount && typeof amount === 'object' && amount.balance !== undefined ? amount.balance : amount;
+    const num = raw == null ? null : Number(raw);
+    const valid = Number.isFinite(num) ? num : null;
     const formatKey = 'format' + 'CompactNumber';
     const formatter = window && window.ArcadeFormat && typeof window.ArcadeFormat[formatKey] === 'function'
       ? window.ArcadeFormat[formatKey]
       : null;
-    const text = amount == null ? '—' : formatter ? formatter(amount) : String(Math.round(amount));
+    const text = valid == null ? '—' : formatter ? formatter(valid) : String(Math.round(valid));
     setChipBadge(text, { loading: false });
-    chipHasHydratedValue = amount != null;
+    chipHasHydratedValue = valid != null;
     if (window.UserUiState && typeof window.UserUiState.markActiveSliceApplied === 'function'){
       window.UserUiState.markActiveSliceApplied('chips', uiState || 'ready');
     }
@@ -467,10 +470,17 @@
         const canClaim = !!(status && status.eligible && !status.alreadyClaimed);
         setWelcomeBonusBadgeVisible(canClaim, status && status.amount);
       } catch (err){
-        if (err && err.code === 'not_authenticated'){
-          setAuthState(AuthState.SIGNED_OUT);
-        }
         hideWelcomeBonusBadge();
+        if (err && err.code === 'not_authenticated' && requestGeneration === welcomeBonusRequestGeneration){
+          if (window && window.SupabaseAuth && typeof window.SupabaseAuth.getCurrentUser === 'function'){
+            try {
+              const user = await window.SupabaseAuth.getCurrentUser();
+              if (!user && requestGeneration === welcomeBonusRequestGeneration){
+                setAuthState(AuthState.SIGNED_OUT);
+              }
+            } catch (_err){}
+          }
+        }
       } finally {
         welcomeBonusInFlight = null;
         if (welcomeBonusRefreshQueued){
@@ -532,7 +542,10 @@
       return;
     }
     chipsClientWaitTries = 0;
-    refreshPokerBadge();
+    const hasSnapshot = typeof window.ChipsClient.fetchTopbarSnapshot === 'function' && !!(window.ProfileClient && typeof window.ProfileClient.getMe === 'function');
+    if (!hasSnapshot){
+      refreshPokerBadge();
+    }
     if (chipInFlight){ return chipInFlight; }
     if (!chipHasHydratedValue) setChipBadge('', { loading: true });
     const requestGeneration = chipRequestGeneration;
@@ -549,13 +562,44 @@
             reject(err);
           }, timeoutMs);
         });
-        const balance = await Promise.race([window.ChipsClient.fetchBalance(), timeoutPromise]);
-        if (requestGeneration !== chipRequestGeneration) return;
-        if (uiContext && ui && typeof ui.isCurrent === 'function' && !ui.isCurrent(uiContext.userId, uiContext.generation)) return;
-        const raw = balance && balance.balance != null ? Number(balance.balance) : null;
-        const value = Number.isFinite(raw) ? raw : null;
-        renderChipBadgeBalance(value);
+        if (hasSnapshot){
+          let snapshot = null;
+          let snapshotFailed = false;
+          try {
+            snapshot = await Promise.race([window.ChipsClient.fetchTopbarSnapshot(), timeoutPromise]);
+          } catch (snapErr){
+            if (snapErr && snapErr.code === 'timeout') throw snapErr;
+            if (requestGeneration !== chipRequestGeneration) return;
+            if (uiContext && ui && typeof ui.isCurrent === 'function' && !ui.isCurrent(uiContext.userId, uiContext.generation)) return;
+            renderPokerBadge(null);
+            snapshotFailed = true;
+          }
+          if (snapshotFailed){
+            const balance = await Promise.race([window.ChipsClient.fetchBalance(), timeoutPromise]);
+            if (requestGeneration !== chipRequestGeneration) return;
+            if (uiContext && ui && typeof ui.isCurrent === 'function' && !ui.isCurrent(uiContext.userId, uiContext.generation)) return;
+            const raw = balance && balance.balance != null ? Number(balance.balance) : null;
+            const value = Number.isFinite(raw) ? raw : null;
+            renderChipBadgeBalance(value);
+          } else {
+            if (requestGeneration !== chipRequestGeneration) return;
+            if (uiContext && ui && typeof ui.isCurrent === 'function' && !ui.isCurrent(uiContext.userId, uiContext.generation)) return;
+            renderChipBadgeBalance(snapshot ? snapshot.balance : null);
+            renderPokerBadge(snapshot ? snapshot.poker : null);
+          }
+        } else {
+          const balance = await Promise.race([window.ChipsClient.fetchBalance(), timeoutPromise]);
+          if (requestGeneration !== chipRequestGeneration) return;
+          if (uiContext && ui && typeof ui.isCurrent === 'function' && !ui.isCurrent(uiContext.userId, uiContext.generation)) return;
+          const raw = balance && balance.balance != null ? Number(balance.balance) : null;
+          const value = Number.isFinite(raw) ? raw : null;
+          renderChipBadgeBalance(value);
+        }
       } catch (err){
+        if (timeoutId){ clearTimeout(timeoutId); timeoutId = null; }
+        if (hasSnapshot && requestGeneration === chipRequestGeneration){
+          renderPokerBadge(null);
+        }
         if (err && err.code === 'timeout'){
           if (!retainCachedChipBadge()) hideChipBadge();
           return;
@@ -565,8 +609,17 @@
           return;
         }
         if (err && err.code === 'not_authenticated'){
-          setAuthState(AuthState.SIGNED_OUT);
-          hideChipBadge();
+          if (!retainCachedChipBadge()) hideChipBadge();
+          const isCurrent = requestGeneration === chipRequestGeneration && (!uiContext || !ui || typeof ui.isCurrent !== 'function' || ui.isCurrent(uiContext.userId, uiContext.generation));
+          if (isCurrent && window && window.SupabaseAuth && typeof window.SupabaseAuth.getCurrentUser === 'function'){
+            try {
+              const user = await window.SupabaseAuth.getCurrentUser();
+              const stillCurrent = requestGeneration === chipRequestGeneration && (!uiContext || !ui || typeof ui.isCurrent !== 'function' || ui.isCurrent(uiContext.userId, uiContext.generation));
+              if (!user && stillCurrent){
+                setAuthState(AuthState.SIGNED_OUT);
+              }
+            } catch (_err){}
+          }
           return;
         }
         if (!retainCachedChipBadge()) hideChipBadge();

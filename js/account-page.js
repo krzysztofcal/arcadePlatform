@@ -8,12 +8,14 @@
   var chipsInFlight = null;
   var welcomeBonusInFlight = null;
   var publicProfileInFlight = null;
+  var pokerProjectionInFlight = null;
   var publicProfile = null;
   var avatarSelection = null;
   var avatarSaving = null;
   var avatarMessage = '';
   var publicProfileGeneration = 0;
   var profileLoadState = 'idle';
+  var pokerLoadState = 'idle';
   var publicProfileSaveResetTimer = null;
   var passwordRecoveryActive = false;
   var signupConfirmationPending = false;
@@ -279,7 +281,9 @@
       renderAvatarGallery();
       publicProfileGeneration += 1;
       profileLoadState = 'idle';
+      pokerLoadState = 'idle';
       publicProfileInFlight = null;
+      pokerProjectionInFlight = null;
     }
 
     // Toggle panels
@@ -297,6 +301,10 @@
       clearPokerProjection();
       setBlockVisibility(nodes.publicProfileEditor, false);
       clearChips();
+      profileLoadState = 'idle';
+      pokerLoadState = 'idle';
+      publicProfileInFlight = null;
+      pokerProjectionInFlight = null;
       return;
     }
 
@@ -304,8 +312,16 @@
     var displayName = meta.full_name || meta.name || user.email || 'Player';
     if (nodes.userEmail){ nodes.userEmail.textContent = user.email || 'Unknown email'; }
     if (nodes.userName){ nodes.userName.textContent = displayName; }
-    clearPokerProjection();
-    loadPublicProfile(true);
+    // #1309: profile + Poker now come from one shared read; a failed shared read falls back to the base profile read; each renders itself.
+    // A repeated auth event for the same account keeps the shown Poker projection while it is refreshed.
+    if (previousUserKey !== nextUserKey) clearPokerProjection();
+    var sameUser = previousUserKey === nextUserKey;
+    if (!sameUser || (profileLoadState !== 'success' && profileLoadState !== 'loading' && !publicProfileInFlight)){
+      loadPublicProfile(true);
+    }
+    if (!sameUser || (pokerLoadState !== 'success' && pokerLoadState !== 'loading' && !pokerProjectionInFlight)){
+      loadPokerProjection(true);
+    }
   }
 
   function setPublicProfileErrors(errors){
@@ -339,14 +355,16 @@
     if(followSaved)avatarSelection=savedAvatarSelection()||null;
     setBlockVisibility(nodes.publicProfileEditor, !!profile);
     if (nodes.publicProfileBrowserHint) nodes.publicProfileBrowserHint.hidden = !window.MobilePoker;
+    var ownUserId = currentUser ? getUserKey(currentUser) : null;
+    var avatarOpts = ownUserId ? { ownUserId: ownUserId } : undefined;
     if (!profile){
-      if (window.ProfileClient && window.ProfileClient.applyAvatar) window.ProfileClient.applyAvatar(doc.getElementById('accountSummaryAvatar'), null);
+      if (window.ProfileClient && window.ProfileClient.applyAvatar) window.ProfileClient.applyAvatar(doc.getElementById('accountSummaryAvatar'), null, avatarOpts);
       return;
     }
     if (window.ProfileClient && window.ProfileClient.applyAvatar){
-      window.ProfileClient.applyAvatar(nodes.publicProfileAvatar, profile);
+      window.ProfileClient.applyAvatar(nodes.publicProfileAvatar, profile, avatarOpts);
       var summaryAv = doc.getElementById('accountSummaryAvatar');
-      if (summaryAv) window.ProfileClient.applyAvatar(summaryAv, profile);
+      if (summaryAv) window.ProfileClient.applyAvatar(summaryAv, profile, avatarOpts);
     }
     if (nodes.publicDisplayName) nodes.publicDisplayName.textContent = profile.displayName || '';
     if(nodes.publicHandle)nodes.publicHandle.textContent='@'+(profile.handle||'');
@@ -505,6 +523,10 @@
     var gallery=doc.getElementById('arcadeAvatarGallery');
     if(!gallery)return;
     var allowed=allowedAvatarVariants(true),presentation=googleAvatarPresentation(),choices=[];
+    // #1309: an unresolved photo status alone adds no tile, so the gallery does not flip 6/7 (16/17) and rebuild.
+    // A tile appears for a known consented copy or a Google photo already in use; it then only changes its state.
+    if(presentation&&presentation.state==='pending'&&presentation.copyKnown!==true&&!hasGoogleAvatar())presentation=null;
+    else if(!presentation&&hasGoogleAvatar())presentation={state:'pending',avatar:null};
     if(window.ArcadeAvatars&&publicProfile&&currentUser){
       choices=window.ArcadeAvatars.variants.filter(function(variant){return allowed.indexOf(variant)!==-1;});
       if(presentation)choices.push('google');
@@ -602,23 +624,36 @@
 
   function loadPublicProfile(force, retried){
     if (!currentUser || !window.ProfileClient || typeof window.ProfileClient.getMe !== 'function') return Promise.resolve(null);
-    if (publicProfileInFlight) return publicProfileInFlight;
+    // A forced refresh never reuses an older local read (it may predate a profile write); ProfileClient already
+    // shares one network read between identical, still-fresh requests. Only the latest request renders (#1309).
+    if (!force && publicProfileInFlight) return publicProfileInFlight;
     var requestedUserKey = getUserKey(currentUser);
     var requestedGeneration = publicProfileGeneration;
+    var request;
+    function superseded(){ return publicProfileInFlight !== request; }
     var stage = 'read';
     profileLoadState = 'loading';
     setStatus(t('profileLoading', 'Loading your profile…'), 'info', 'profile');
-    var request = window.ProfileClient.getMe(!!force, { includePoker: true }).then(function(profile){
-      if (requestedUserKey !== getUserKey(currentUser) || requestedGeneration !== publicProfileGeneration) return null;
+    var readPromise;
+    if (window.ChipsClient){
+      readPromise = window.ProfileClient.getMe(!!force, { includePoker: true }).catch(function(err){
+        if (err && err.code === 'stale_identity') throw err;
+        if (superseded() || requestedUserKey !== getUserKey(currentUser) || requestedGeneration !== publicProfileGeneration) throw err;
+        return window.ProfileClient.getMe(!!force);
+      });
+    } else {
+      readPromise = window.ProfileClient.getMe(!!force);
+    }
+    request = readPromise.then(function(profile){
+      if (superseded() || requestedUserKey !== getUserKey(currentUser) || requestedGeneration !== publicProfileGeneration) return null;
       stage = 'render_public_profile';
       renderPublicProfile(profile);
-      stage = 'render_poker_projection';
-      renderPokerProjection(profile);
       stage = 'status';
       profileLoadState = 'success';
       if (!nodes.status || nodes.status.dataset.source === 'profile') setStatus(t('signedIn', 'Signed in.'), 'success', 'profile');
       return profile;
     }).catch(function(error){
+      if (superseded()) return null;
       if (error && error.code === 'stale_identity'){
         // Cancellation is not a failed profile. One fresh read, only for this identity.
         if (!retried && requestedUserKey === getUserKey(currentUser) && requestedGeneration === publicProfileGeneration){
@@ -641,13 +676,47 @@
       }, requestedUserKey, requestedGeneration);
       if (requestedUserKey === getUserKey(currentUser) && requestedGeneration === publicProfileGeneration){
         setBlockVisibility(nodes.publicProfileEditor, false);
-        clearPokerProjection();
         profileLoadState = 'error';
         setStatus(t('publicProfileLoadError', 'Could not load your public profile. Please refresh and try again.'), 'error', 'profile');
       }
       return null;
     }).finally(function(){ if (publicProfileInFlight === request) publicProfileInFlight = null; });
     publicProfileInFlight = request;
+    return request;
+  }
+
+  // The Poker section loads and fails on its own: unavailable Poker never hides the profile or the avatar.
+  function loadPokerProjection(force, retried){
+    if (!currentUser || !window.ProfileClient || typeof window.ProfileClient.getMe !== 'function') return Promise.resolve(null);
+    if (!force && pokerProjectionInFlight) return pokerProjectionInFlight;
+    var requestedUserKey = getUserKey(currentUser);
+    var requestedGeneration = publicProfileGeneration;
+    var request;
+    function isCurrent(){ return pokerProjectionInFlight === request && requestedUserKey === getUserKey(currentUser) && requestedGeneration === publicProfileGeneration; }
+    pokerLoadState = 'loading';
+    request = window.ProfileClient.getMe(!!force, { includePoker: true }).then(function(profile){
+      if (isCurrent()){
+        // An answer without a Poker projection (WS unavailable) is not a successful read: the next event retries.
+        pokerLoadState = profile && profile.poker ? 'success' : 'error';
+        renderPokerProjection(profile);
+      }
+      return profile;
+    }).catch(function(error){
+      if (!isCurrent()) return null;
+      // A cancelled read is not a Poker failure: one fresh read for the same identity, as for the profile.
+      if (error && error.code === 'stale_identity' && !retried){
+        if (pokerProjectionInFlight === request) pokerProjectionInFlight = null;
+        return loadPokerProjection(true, true);
+      }
+      if (error && error.code === 'stale_identity'){
+        pokerLoadState = 'idle';
+      } else {
+        pokerLoadState = 'error';
+        try { renderPokerProjection(null); } catch (_err){ klog('account:poker_render_failed', {}); }
+      }
+      return null;
+    }).finally(function(){ if (pokerProjectionInFlight === request) pokerProjectionInFlight = null; });
+    pokerProjectionInFlight = request;
     return request;
   }
 
@@ -1103,7 +1172,7 @@
     if (!nodes.chipLedgerPagination && shouldLoadMore()) loadLedgerPage();
   }
 
-  async function loadChips(){
+  async function loadChips(fresh){
     if (
       !currentUser ||
       !window ||
@@ -1128,7 +1197,18 @@
 
     chipsInFlight = (async function(){
       try {
-        var balance = await window.ChipsClient.fetchBalance();
+        var balance = null;
+        if (!fresh && typeof window.ChipsClient.fetchTopbarSnapshot === 'function'){
+          try {
+            var snapshot = await window.ChipsClient.fetchTopbarSnapshot();
+            if (snapshot && snapshot.balance != null){
+              balance = { balance: snapshot.balance };
+            }
+          } catch (_snapshotErr){}
+        }
+        if (!balance){
+          balance = await window.ChipsClient.fetchBalance();
+        }
         renderChipBalance(balance);
         await loadLedgerPage();
         setChipStatus('', '');
@@ -1674,7 +1754,7 @@
     window.addEventListener('hashchange', function(){ deletionLinkFocused = false; focusDeletionLink(); });
     hydrateUser();
 
-    doc.addEventListener('chips:tx-complete', loadChips);
+    doc.addEventListener('chips:tx-complete', function(){ loadChips(true); });
     doc.addEventListener('profile:terms-status', renderAvatarGallery);
     doc.addEventListener('profile:photo-status', renderAvatarGallery);
     doc.addEventListener('profile:updated', function(event){ renderPublicProfile(event && event.detail ? event.detail : null); });

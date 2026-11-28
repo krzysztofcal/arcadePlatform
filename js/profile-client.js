@@ -3,9 +3,15 @@
 
   var ME_URL = '/.netlify/functions/profile-me';
   var PUBLIC_URL = '/.netlify/functions/profile-public?handle=';
-  var cache = null;
-  var inFlight = null;
+  // #1309: no finished answer is kept, so a lost, overlapping or later-applied write can never leave a stale
+  // profile behind. Identical reads share one in-flight request per kind (base / includePoker), also when
+  // forced, but only if no profile write or invalidation happened since that request started.
+  var inFlight = { base: null, poker: null };
+  var writeSeq = 0;
+  var writesInFlight = 0;
   var publicGeneration = 0;
+  var photoLoads = {};
+  var storageUsable = true;
 
   function klog(kind, data){
     try { if (window.KLog && typeof window.KLog.log === 'function') window.KLog.log(kind, data || {}); } catch (_err){}
@@ -29,6 +35,60 @@
     } catch (_err){ return 0; }
   }
 
+  function photoPath(url){
+    if (typeof url !== 'string' || !PHOTO_URL_RE.test(url)) return null;
+    var storage = window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.SUPABASE_URL;
+    if (typeof storage !== 'string') return null;
+    var prefix = storage.replace(/\/$/, '') + '/storage/v1/object/sign/profile-avatar-uploads/';
+    if (url.indexOf(prefix) !== 0) return null;
+    var rest = url.slice(prefix.length).split('?')[0];
+    return /^pending\/[0-9a-f-]{36}$/.test(rest) ? rest : null;
+  }
+
+  function downloadPhoto(url){
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = controller ? setTimeout(function(){ controller.abort(); }, 15000) : null;
+    var options = { mode: 'cors', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', redirect: 'error' };
+    if (controller) options.signal = controller.signal;
+    return fetch(url, options).then(function(res){
+      if (!res.ok) throw new Error('http_' + res.status);
+      var contentType = res.headers && typeof res.headers.get === 'function' ? (res.headers.get('content-type') || '') : '';
+      if (contentType && contentType.indexOf('image/webp') === -1) throw new Error('invalid_content_type');
+      return res.blob();
+    }).then(function(blob){
+      // The 15 s limit covers the body read too; it is cleared only once the body has arrived.
+      if (timer) clearTimeout(timer);
+      if (!blob || blob.size > 49152) throw new Error('image_too_large');
+      if (blob.type && blob.type.indexOf('image/webp') === -1) throw new Error('invalid_blob_type');
+      if (typeof FileReader !== 'undefined'){
+        return new Promise(function(resolve, reject){
+          var reader = new FileReader();
+          reader.onload = function(){ resolve(reader.result); };
+          reader.onerror = function(){ reject(new Error('filereader_failed')); };
+          reader.readAsDataURL(blob);
+        });
+      }
+      if (typeof blob.arrayBuffer === 'function'){
+        return blob.arrayBuffer().then(function(buf){
+          var b64;
+          if (typeof Buffer !== 'undefined') b64 = Buffer.from(buf).toString('base64');
+          else {
+            var bytes = new Uint8Array(buf);
+            var bin = '';
+            for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            b64 = btoa(bin);
+          }
+          return 'data:image/webp;base64,' + b64;
+        });
+      }
+      throw new Error('cannot_convert_blob');
+    }).catch(function(err){
+      if (timer) clearTimeout(timer);
+      klog('profile:own_photo_failed', { code: err && err.message ? err.message : 'download_failed' });
+      throw err;
+    });
+  }
+
   function applyPhoto(node, profile){
     var avatar = profile && profile.avatar;
     if (!avatar || avatar.type !== 'uploaded' || typeof avatar.url !== 'string' || !PHOTO_URL_RE.test(avatar.url)) return false;
@@ -48,24 +108,128 @@
     image.onload = function(){
       if (node.dataset.avatarUrl !== url) return;
       if (Date.now() >= deadline){ fallback(); return; }
+      clearTimeout(node.profileAvatarExpiry);
+      delete node.profileAvatarExpiry;
       delete node.dataset.avatarLoading;if(node.setAttribute)node.setAttribute('aria-busy','false');
       node.textContent = ''; node.style.backgroundImage = 'url("' + url + '")';
+      var path = photoPath(url);
+      if (path) node.dataset.avatarShownPath = path;
     };
-    function fallback(){ if (node.dataset.avatarUrl === url) applyAvatar(node, null); }
+    function fallback(){
+      if (node.dataset.avatarUrl === url){
+        clearTimeout(node.profileAvatarExpiry);
+        delete node.profileAvatarExpiry;
+        delete node.dataset.avatarShownPath;
+        applyAvatar(node, null);
+      }
+    }
     image.onerror = fallback;
     node.profileAvatarExpiry = setTimeout(fallback, remaining);
     image.src = url;
     return true;
   }
 
-  function applyAvatar(node, profile){
+  function applyAvatar(node, profile, options){
     if (!node) return;
+    var currentPath = profile && profile.avatar && (profile.avatar.path || (typeof profile.avatar.url === 'string' ? photoPath(profile.avatar.url) : null));
+    if (currentPath && node.dataset.avatarShownPath === currentPath) return;
+
     // Cancel old image callbacks and hide the previous photo before any fallback loads.
     clearTimeout(node.profileAvatarExpiry);
     delete node.profileAvatarExpiry;
-    delete node.dataset.avatarUrl;delete node.dataset.avatarLoading;if(node.setAttribute)node.setAttribute('aria-busy','false');
+    delete node.dataset.avatarUrl;
+    delete node.dataset.avatarLoading;
+    delete node.dataset.avatarWant;
+    delete node.dataset.avatarShownPath;
+    if (node.setAttribute) node.setAttribute('aria-busy', 'false');
     node.style.backgroundImage = '';
     node.classList.remove('profile-avatar--uploaded');
+
+    var ownUserId = options && options.ownUserId ? String(options.ownUserId) : null;
+    if (ownUserId && storageUsable){
+      var ui = window.UserUiState;
+      var photoRes = ui && typeof ui.readPhoto === 'function' ? ui.readPhoto(ownUserId) : { available: false };
+      if (!photoRes.available){
+        storageUsable = false;
+      } else {
+        var avatar = profile && profile.avatar;
+        if (avatar && avatar.type === 'default'){
+          if (typeof ui.clearPhoto === 'function') ui.clearPhoto(ownUserId);
+        } else if (avatar && avatar.type === 'uploaded'){
+          if (!avatar.url){
+            if (photoRes.record){
+              node.classList.add('profile-avatar--uploaded');
+              node.style.backgroundSize = 'cover';
+              node.style.backgroundPosition = 'center';
+              node.textContent = '';
+              node.style.backgroundImage = 'url("' + photoRes.record.dataUrl + '")';
+              node.dataset.avatarShownPath = photoRes.record.path;
+              return;
+            }
+            node.textContent = 'AH';
+            return;
+          }
+          var path = photoPath(avatar.url);
+          if (path){
+            if (photoRes.record && photoRes.record.path === path){
+              node.classList.add('profile-avatar--uploaded');
+              node.style.backgroundSize = 'cover';
+              node.style.backgroundPosition = 'center';
+              node.textContent = '';
+              node.style.backgroundImage = 'url("' + photoRes.record.dataUrl + '")';
+              node.dataset.avatarShownPath = path;
+              return;
+            }
+            // A link that has already expired is not fetched; the plain path below shows today's fallback.
+            if (photoExpiresAt(avatar.url) > Date.now()){
+              node.dataset.avatarWant = path;
+              node.dataset.avatarLoading = 'true';
+              if (node.setAttribute) node.setAttribute('aria-busy', 'true');
+              node.classList.add('profile-avatar--uploaded');
+              node.style.backgroundSize = 'cover';
+              node.style.backgroundPosition = 'center';
+              node.textContent = '';
+
+              var loadKey = ownUserId + '|' + path;
+              if (!photoLoads[loadKey]){
+                // One shared entry per user and path covers the download, the session check and the save,
+                // so a render during the check joins it instead of downloading again.
+                var photoUrl = avatar.url;
+                var capturedGen = publicGeneration;
+                var entry = downloadPhoto(photoUrl).then(async function(dataUrl){
+                  var nowUser = await currentUserId();
+                  if (nowUser !== ownUserId || publicGeneration !== capturedGen) throw new Error('stale_session');
+                  // Checked after the session check, so a link that expired during it is not shown or saved.
+                  if (photoExpiresAt(photoUrl) <= Date.now()) throw new Error('link_expired');
+                  if (ui && typeof ui.writePhoto === 'function' && !ui.writePhoto(ownUserId, { path: path, dataUrl: dataUrl })) storageUsable = false;
+                  return dataUrl;
+                });
+                photoLoads[loadKey] = entry;
+                var release = function(){ if (photoLoads[loadKey] === entry) delete photoLoads[loadKey]; };
+                entry.then(release, release);
+              }
+              photoLoads[loadKey].then(function(dataUrl){
+                if (node.dataset.avatarWant !== path) return;
+                delete node.dataset.avatarLoading;
+                delete node.dataset.avatarWant;
+                if (node.setAttribute) node.setAttribute('aria-busy', 'false');
+                node.textContent = '';
+                node.style.backgroundImage = 'url("' + dataUrl + '")';
+                node.dataset.avatarShownPath = path;
+              }).catch(function(){
+                if (node.dataset.avatarWant !== path) return;
+                delete node.dataset.avatarLoading;
+                delete node.dataset.avatarWant;
+                if (node.setAttribute) node.setAttribute('aria-busy', 'false');
+                applyAvatar(node, null);
+              });
+              return;
+            }
+          }
+        }
+      }
+    }
+
     if (applyPhoto(node, profile)) return;
     // Missing confirmation or an unusable photo is not a confirmed Arcade selection.
     if (!profile || !profile.avatar || profile.avatar.type === 'uploaded'){ node.textContent = 'AH'; return; }
@@ -93,8 +257,10 @@
   }
 
   async function parse(response){
-    var body = {};
-    try { body = await response.json(); } catch (_err){}
+    var body = {}, unreadable = false;
+    try { body = await response.json(); } catch (_err){ unreadable = true; }
+    // A successful status with a lost or unreadable body is not a profile: never return or announce it (#1309).
+    if (response.ok && (unreadable || !body || typeof body !== 'object' || Array.isArray(body))) throw Object.assign(new Error('invalid_response'), { code: 'invalid_response', status: response.status });
     if (response.ok) return body;
     var error = new Error(body && body.error ? body.error : 'request_failed');
     error.code = body && body.error ? body.error : 'request_failed';
@@ -129,29 +295,36 @@
     var includePoker = !!(options && options.includePoker);
     var userId = await currentUserId();
     if (!userId || generation !== publicGeneration) throw staleIdentityError();
-    if (cache && cache.profile.avatar && cache.profile.avatar.type === 'uploaded' && photoExpiresAt(cache.profile.avatar.url) <= Date.now()) cache = null;
-    if (!force && cache && cache.userId === userId && (!includePoker || cache.includePoker === true)) return cache.profile;
-    if (!force && inFlight && inFlight.userId === userId && inFlight.includePoker === includePoker) return inFlight.promise;
+    var kind = includePoker ? 'poker' : 'base';
+    var current = inFlight[kind];
+    if (current && current.userId === userId && current.seq === writeSeq && current.generation === generation) return current.promise;
+    var seq = writeSeq;
     var url = includePoker ? ME_URL + '?includePoker=1' : ME_URL;
     var request = authedFetch(url, { method: 'GET' }).then(parse).then(async function(profile){
       if (await currentUserId() !== userId || generation !== publicGeneration) throw staleIdentityError();
-      cache = { userId: userId, profile: profile, includePoker: includePoker };
       return profile;
     });
-    inFlight = { userId: userId, includePoker: includePoker, promise: request };
-    request.finally(function(){ if (inFlight && inFlight.promise === request) inFlight = null; }).catch(function(){});
+    var entry = { userId: userId, seq: seq, generation: generation, promise: request };
+    inFlight[kind] = entry;
+    request.finally(function(){ if (inFlight[kind] === entry) inFlight[kind] = null; }).catch(function(){});
     return request;
   }
 
   async function updateMe(payload, guard){
     var userId = guard?guard.userId:await currentUserId();
     if (!userId) throw staleIdentityError();
-    var response = await authedFetch(ME_URL, { method: 'PATCH', body: JSON.stringify(payload || {}) }, guard);
+    var generation = publicGeneration;
+    var seq = writeSeq += 1;
+    var response;
+    writesInFlight += 1;
+    try { response = await authedFetch(ME_URL, { method: 'PATCH', body: JSON.stringify(payload || {}) }, guard); }
+    finally { writeSeq += 1; seq += 1; writesInFlight -= 1; }
     var profile = await parse(response);
-    if (await currentUserId() !== userId) throw staleIdentityError();
+    if (await currentUserId() !== userId || generation !== publicGeneration) throw staleIdentityError();
     if(guard&&!guard.isCurrent())throw Object.assign(new Error('stale_profile'),{code:'stale_profile'});
-    cache = { userId: userId, profile: profile, includePoker: false };
-    notify(profile);
+    // Announce only an answer no other write or invalidation can have overtaken; the server order of
+    // overlapping writes is unknown. Listeners that miss it read the profile again on their next event.
+    if (writesInFlight === 0 && seq === writeSeq) notify(profile);
     return profile;
   }
 
@@ -167,8 +340,17 @@
     return profile;
   }
 
-  function clear(){ publicGeneration += 1; cache = null; inFlight = null; }
+  function clear(){ publicGeneration += 1; writeSeq += 1; inFlight = { base: null, poker: null }; }
 
-  window.ProfileClient = { getMe: getMe, updateMe: updateMe, getPublic: getPublic, clear: clear, applyAvatar: applyAvatar, initials: initials };
+  // A profile change made by another endpoint (for example a Google photo action): later reads start fresh.
+  function invalidate(){ writeSeq += 1; }
+
+  // Such a change in progress also counts as a write, so no overlapping profile answer is announced.
+  function beginWrite(){
+    var open = true; writeSeq += 1; writesInFlight += 1;
+    return function done(){ if (!open) return; open = false; writeSeq += 1; writesInFlight -= 1; };
+  }
+
+  window.ProfileClient = { getMe: getMe, updateMe: updateMe, getPublic: getPublic, clear: clear, invalidate: invalidate, beginWrite: beginWrite, applyAvatar: applyAvatar, initials: initials, photoPath: photoPath };
   klog('profile:client_ready', {});
 })();

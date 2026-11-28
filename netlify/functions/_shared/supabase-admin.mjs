@@ -1,4 +1,4 @@
-import { accountDeletionEnabled, assertAccountActive } from '../../../shared/account-deletion.mjs';
+import { accountDeletionEnabled, assertAccountActiveUnlocked } from '../../../shared/account-deletion.mjs';
 import crypto from "crypto";
 import postgres from "postgres";
 import { buildApiCorsPolicy, buildCorsHeaders } from "./api-cors.mjs";
@@ -199,7 +199,7 @@ async function verifySupabaseJwtRemote(token) {
     return buildJwtAuthResult({ provided: true, valid: false, reason: "remote_verify_failed" });
   }
   if (!response || !response.ok) {
-    return buildJwtAuthResult({ provided: true, valid: false, reason: "remote_verify_rejected" });
+    return buildJwtAuthResult({ provided: true, valid: false, reason: response?.status >= 500 || response?.status === 429 ? "remote_verify_failed" : "remote_verify_rejected" });
   }
   let user;
   try {
@@ -237,7 +237,7 @@ const verifySupabaseJwt = async (token, { allowDeleting = false } = {}) => {
   const finish = async (result, mode = "local") => {
     logAuthTiming(start, mode);
     if (result.valid && accountDeletionEnabled() && !allowDeleting) {
-      try { await beginSql((tx) => assertAccountActive(tx, result.userId)); }
+      try { await beginSql((tx) => assertAccountActiveUnlocked(tx, result.userId)); }
       catch { return buildJwtAuthResult({ provided:true,valid:false,reason:'account_not_active' }); }
     }
     return result;
