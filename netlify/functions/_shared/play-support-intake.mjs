@@ -1,0 +1,23 @@
+import { createHash } from 'node:crypto';
+import { runPlaySupportWork } from './play-support-work.mjs';
+
+export function createPlaySupportIntake({ environment, packageName, codec, store, publisher }) {
+  const hash = token => createHash('sha256').update(token).digest();
+  return {
+    enqueue({ token, messageId, eventAt }) {
+      const tokenHash = hash(token);
+      const envelope = codec.encrypt(token, { environment, packageName, tokenHash: tokenHash.toString('hex') });
+      return store.enqueue(packageName, tokenHash, envelope, { messageId, eventAt });
+    },
+
+    process({ token }, expectedPurchase) {
+      return runPlaySupportWork({
+        environment, packageName, tokenHash: hash(token), store, publisher, codec, expectedPurchase
+      });
+    },
+
+    isComplete({ token, messageId }) {
+      return store.isComplete(packageName, hash(token), messageId);
+    }
+  };
+}

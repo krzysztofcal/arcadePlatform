@@ -16,7 +16,7 @@ function retryDelay(failureCount, retryAfter, random) {
 }
 
 export async function runPlaySupportWork({
-  packageName, environment, tokenHash = null, store, publisher, codec,
+  packageName, environment, tokenHash = null, store, publisher, codec, expectedPurchase,
   now = Date.now, random = Math.random
 }) {
   if (PACKAGE_NAMES.get(environment) !== packageName || typeof packageName !== 'string') {
@@ -43,6 +43,12 @@ export async function runPlaySupportWork({
     // Resolve the provider's stable ID against the locally scoped SQL
     // binding; UNKNOWN or conflicting mappings never create ownership.
     accountBinding = purchase?.obfuscatedExternalAccountId;
+    if (expectedPurchase && (accountBinding !== expectedPurchase.binding ||
+        (expectedPurchase.sku && purchase?.productLineItem?.[0]?.productId !== expectedPurchase.sku))) {
+      // Leave the authoritative queue for RTDN or reconciliation. A native
+      // submission cannot apply the second observation to another account.
+      return reschedule('RETRY', 0, false);
+    }
     observed = inspectPlaySupportPurchase(purchase, { accountBinding, environment });
     if (observed.state === 'REJECTED') {
       return reschedule('SUPPORT_REQUIRED', retryDelay(claim.failureCount, null, random), true, observed.reason);
