@@ -129,7 +129,7 @@ export function googleSignInResource(clientId) {
 }
 
 // Pin to the OWNER-provisioned dedicated Spark project once its configuration is supplied.
-const FIREBASE_PROJECT_ID = null;
+const FIREBASE_PROJECT_ID = 'arcade-poker-diagnostics';
 const FIREBASE_CRASHLYTICS_DEPENDENCIES = ['com.google.firebase:firebase-crashlytics:21.1.0'];
 const CRASHLYTICS_GRADLE_CLASSPATH = 'com.google.firebase:firebase-crashlytics-gradle:3.0.8';
 const DIAGNOSTICS_COLLECTION = { stage: false, production: false };
