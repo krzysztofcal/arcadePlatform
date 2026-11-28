@@ -132,7 +132,8 @@ export function googleSignInResource(clientId) {
 const FIREBASE_PROJECT_ID = 'arcade-poker-diagnostics';
 const FIREBASE_CRASHLYTICS_DEPENDENCIES = ['com.google.firebase:firebase-crashlytics:21.1.0'];
 const CRASHLYTICS_GRADLE_CLASSPATH = 'com.google.firebase:firebase-crashlytics-gradle:3.0.8';
-const DIAGNOSTICS_COLLECTION = { stage: false, production: false };
+// D5 Stage QA control Draft ONLY (never merged): Stage collection on for synthetic OWNER-device QA.
+const DIAGNOSTICS_COLLECTION = { stage: true, production: false };
 
 export function assertFirebaseConfig(json, appId, projectId) {
   if (!projectId) throw new Error('Firebase Spark project ID is not pinned in configure-android.mjs');
@@ -159,7 +160,7 @@ export function configureDiagnosticsManifest(xml, channel) {
       || /firebase_crashlytics_collection_enabled|poker_diagnostics_enabled/.test(xml)) {
     throw new Error('Unexpected Android template diagnostics metadata');
   }
-  return xml.replace('</application>', `<meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
+  return xml.replace('</application>', `<meta-data android:name="firebase_crashlytics_collection_enabled" android:value="${DIAGNOSTICS_COLLECTION[channel]}" />
     <meta-data android:name="poker_diagnostics_enabled" android:value="${DIAGNOSTICS_COLLECTION[channel]}" />
 </application>`);
 }

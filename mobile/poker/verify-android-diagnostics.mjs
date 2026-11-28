@@ -20,7 +20,9 @@ if (!permissions.includes('android.permission.INTERNET') || permissions.some(per
 const metadata = [...manifest.matchAll(/<meta-data\b[^>]*>/g)].map(match => match[0]);
 for (const name of ['firebase_crashlytics_collection_enabled', 'poker_diagnostics_enabled']) {
   const entries = metadata.filter(tag => tag.includes(`android:name="${name}"`));
-  if (entries.length !== 1 || !/\bandroid:value="false"/.test(entries[0])) {
-    throw new Error(`Expected exactly one explicit off value for ${name}`);
+  // D5 Stage QA control Draft ONLY (never merged): Stage expects on, Production stays off.
+  const expected = channel === 'stage' ? 'true' : 'false';
+  if (entries.length !== 1 || !entries[0].includes(`android:value="${expected}"`)) {
+    throw new Error(`Expected exactly one explicit ${expected} value for ${name}`);
   }
 }

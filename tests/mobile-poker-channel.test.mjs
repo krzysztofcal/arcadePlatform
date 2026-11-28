@@ -749,8 +749,10 @@ test('both Android channels default diagnostics to off and reject ambiguous meta
   const template = '<application></application>';
   for (const channel of ['stage', 'production']) {
     const manifest = configureDiagnosticsManifest(template, channel);
-    assert.match(manifest, /name="firebase_crashlytics_collection_enabled" android:value="false"/);
-    assert.match(manifest, /name="poker_diagnostics_enabled" android:value="false"/);
+    // D5 Stage QA control Draft ONLY (never merged): Stage on, Production off.
+    const expected = channel === 'stage' ? 'true' : 'false';
+    assert.match(manifest, new RegExp(`name="firebase_crashlytics_collection_enabled" android:value="${expected}"`));
+    assert.match(manifest, new RegExp(`name="poker_diagnostics_enabled" android:value="${expected}"`));
     assert.throws(() => configureDiagnosticsManifest(manifest, channel), /metadata/);
     assert.throws(() => buildResources(channel, 'untrusted'), /source SHA/);
   }
