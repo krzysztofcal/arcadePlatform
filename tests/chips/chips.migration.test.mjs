@@ -121,9 +121,18 @@ const expectNegativeBalanceGuard = async (sql) => {
 
 const dropAndRecreateSchema = async (sql) => {
   await assertTestDatabase(sql);
-  await sql.unsafe("drop schema if exists private cascade;");
-  await sql.unsafe("drop schema if exists public cascade;");
+  await assertDisposableRoleFixtureCluster(sql);
+  // Reset role and schema state created by the Stage migrations in this
+  // disposable cluster before replaying the migration sequence.
+  await sql.unsafe("drop schema if exists arcade_ws_api, arcade_play_api, private, public cascade;");
+  for (const role of ["play_support_owner", "arcade_ws_runtime", "play_support_writer"]) {
+    if ((await sql`select 1 from pg_catalog.pg_roles where rolname = ${role}`).length) {
+      await sql.unsafe(`drop owned by "${role}"`);
+      await sql.unsafe(`drop role "${role}"`);
+    }
+  }
   await sql.unsafe("create schema public;");
+  await sql.unsafe("grant usage on schema public to public;");
 };
 
 const migrationsDir = path.join(process.cwd(), "supabase", "migrations");
