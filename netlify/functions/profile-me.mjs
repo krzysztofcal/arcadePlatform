@@ -70,6 +70,7 @@ function createProfileMeHandler(deps = {}) {
   const attachPhotos = deps.attachPublishedPhotos || attachPublishedPhotos;
   const readBalance = deps.getUserBalance || getUserBalance;
   const log = deps.klog || klog;
+  const now = deps.now || Date.now;
   const loadPoker = deps.loadPokerProjection || ((userId) => loadWsAccountPokerProjection({
     userId,
     env: deps.env || process.env,
@@ -88,36 +89,64 @@ function createProfileMeHandler(deps = {}) {
     // for an uncommitted deletion start); a deleting or missing profile takes the locked path. The 401 is unchanged;
     // PATCH keeps the JWT check.
     const read = event.httpMethod === "GET";
-    const startedAt = Date.now();
+    const startedAt = now();
     const auth = await verifyJwt(extractBearerToken(event.headers), { allowDeleting: read });
     if (!auth.valid || !auth.userId) return json(401, cors, { error: "unauthorized" });
-    const authMs = Date.now() - startedAt;
+    const authMs = now() - startedAt;
     const withPoker = read && wantsPokerProjection(event);
-    const timing = (profileMs) => {
-      const totalMs = Date.now() - startedAt;
-      if (totalMs >= PROFILE_ME_SLOW_MS) log("profile_me_timing", { method: event.httpMethod, poker: withPoker, authMs, profileMs, totalMs });
+    let pokerPromise = null;
+    if (withPoker) {
+      try {
+        pokerPromise = Promise.resolve(loadPoker(auth.userId));
+      } catch (error) {
+        pokerPromise = Promise.reject(error);
+      }
+      pokerPromise.catch(() => {});
+    }
+    const timing = (readMs, photosMs) => {
+      const profileMs = readMs + photosMs;
+      const totalMs = now() - startedAt;
+      if (totalMs >= PROFILE_ME_SLOW_MS) {
+        log("profile_me_timing", {
+          method: event.httpMethod,
+          poker: withPoker,
+          authMs,
+          profileMs,
+          readMs,
+          photosMs,
+          totalMs
+        });
+      }
     };
 
     try {
       let profile;
+      let readMs = 0;
+      let photosMs = 0;
       try {
-        [profile] = await attachPhotos([read
+        const patch = read ? null : validatePatch(parseBody(event.body));
+        const readStart = now();
+        const rawProfile = read
           ? await ensureProfile(auth.userId)
-          : await updateProfile(auth.userId, validatePatch(parseBody(event.body)))]);
+          : await updateProfile(auth.userId, patch);
+        readMs = now() - readStart;
+
+        const photosStart = now();
+        [profile] = await attachPhotos([rawProfile]);
+        photosMs = now() - photosStart;
       } catch (error) {
         if (read && error?.code === "account_not_active") return json(401, cors, { error: "unauthorized" });
         throw error;
       }
-      const profileMs = Date.now() - startedAt - authMs;
       if (!withPoker) {
         const response = json(200, cors, ownerProfile(profile));
-        timing(profileMs);
+        timing(readMs, photosMs);
         return response;
       }
 
       const [balanceResult, pokerResult] = await Promise.allSettled([
         readBalance(auth.userId),
-        loadPoker(auth.userId)
+        pokerPromise
       ]);
       if (balanceResult.status !== "fulfilled") {
         throw balanceResult.reason;
@@ -141,7 +170,7 @@ function createProfileMeHandler(deps = {}) {
         balance: normalizeBalanceSnapshot(balanceResult.value),
         poker
       });
-      timing(profileMs);
+      timing(readMs, photosMs);
       return response;
     } catch (error) {
       const status = Number(error?.status) || 500;

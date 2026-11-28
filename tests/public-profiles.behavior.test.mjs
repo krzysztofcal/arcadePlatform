@@ -341,7 +341,136 @@ test("profile-me includePoker returns the full authoritative table projection an
   assert.equal(body.poker.inPoker, true);
   assert.equal(body.poker.tables[0].tableId, tableId);
   assert.equal(body.poker.tables[0].leaving, true);
-  assert.deepEqual(calls, [["balance", USER_ID], ["poker", USER_ID]]);
+  assert.deepEqual(calls, [["poker", USER_ID], ["balance", USER_ID]]);
+});
+
+test("profile-me starts loadPoker before ensureUserProfile resolves and returns complete response", async () => {
+  let pokerStarted = false;
+  let resolveProfile;
+  const profileDeferred = new Promise((resolve) => {
+    resolveProfile = resolve;
+  });
+
+  const handler = createProfileMeHandler({
+    verifySupabaseJwt: async () => ({ valid: true, userId: USER_ID }),
+    ensureUserProfile: async () => {
+      assert.equal(pokerStarted, true, "loadPoker must already be started when ensureUserProfile runs");
+      await profileDeferred;
+      return profile();
+    },
+    getUserBalance: async () => ({ balance: 735 }),
+    loadPokerProjection: async () => {
+      pokerStarted = true;
+      return {
+        inPoker: true,
+        tables: [{ tableId: "table-1", status: "OPEN", seatNo: 1, seatStatus: "ACTIVE", stack: 500, stakes: { sb: 5, bb: 10 }, maxPlayers: 6, stateVersion: 1, handStatus: null, leaving: false }]
+      };
+    }
+  });
+
+  const responsePromise = handler(event("GET", null, { includePoker: "1" }));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(pokerStarted, true);
+  resolveProfile();
+
+  const response = await responsePromise;
+  assert.equal(response.statusCode, 200);
+  const body = JSON.parse(response.body);
+  assert.equal(body.handle, "blue-fox-482731");
+  assert.equal(body.balance, 735);
+  assert.equal(body.poker.inPoker, true);
+  assert.equal(body.poker.tables[0].tableId, "table-1");
+});
+
+test("profile-me returns 401 on account_not_active with includePoker without unhandled rejection", async () => {
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on("unhandledRejection", onUnhandled);
+
+  try {
+    const handler = createProfileMeHandler({
+      verifySupabaseJwt: async () => ({ valid: true, userId: USER_ID }),
+      ensureUserProfile: async () => {
+        const error = new Error("account_not_active");
+        error.code = "account_not_active";
+        throw error;
+      },
+      loadPokerProjection: async () => {
+        throw new Error("ws_server_network_error");
+      }
+    });
+
+    const response = await handler(event("GET", null, { includePoker: "1" }));
+    assert.equal(response.statusCode, 401);
+    assert.deepEqual(JSON.parse(response.body), { error: "unauthorized" });
+
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(unhandled.length, 0);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("profile-me never calls loadPoker for GET without includePoker or for PATCH", async () => {
+  let loadPokerCalls = 0;
+  const handler = createProfileMeHandler({
+    verifySupabaseJwt: async () => ({ valid: true, userId: USER_ID }),
+    ensureUserProfile: async () => profile(),
+    updateUserProfile: async () => profile(),
+    getUserBalance: async () => ({ balance: 735 }),
+    loadPokerProjection: async () => {
+      loadPokerCalls += 1;
+      return null;
+    }
+  });
+
+  const getWithoutPoker = await handler(event("GET"));
+  assert.equal(getWithoutPoker.statusCode, 200);
+  assert.equal(loadPokerCalls, 0);
+
+  const getWithDifferentQuery = await handler(event("GET", null, { other: "1" }));
+  assert.equal(getWithDifferentQuery.statusCode, 200);
+  assert.equal(loadPokerCalls, 0);
+
+  const patch = await handler(event("PATCH", { leaderboardVisible: true }));
+  assert.equal(patch.statusCode, 200);
+  assert.equal(loadPokerCalls, 0);
+});
+
+test("profile-me logs timing with readMs and photosMs without userId for slow requests", async () => {
+  const logs = [];
+  let t = 1000;
+  const handler = createProfileMeHandler({
+    verifySupabaseJwt: async () => ({ valid: true, userId: USER_ID }),
+    ensureUserProfile: async () => {
+      t += 500;
+      return profile();
+    },
+    attachPublishedPhotos: async (profiles) => {
+      t += 600;
+      return profiles;
+    },
+    now: () => (t += 10),
+    klog: (kind, data) => logs.push({ kind, data })
+  });
+
+  const response = await handler(event("GET"));
+  assert.equal(response.statusCode, 200);
+
+  const timingLog = logs.find((l) => l.kind === "profile_me_timing");
+  assert.ok(timingLog, "profile_me_timing must be logged for requests >= PROFILE_ME_SLOW_MS");
+  const data = timingLog.data;
+  assert.equal(data.method, "GET");
+  assert.equal(data.poker, false);
+  assert.equal(typeof data.authMs, "number");
+  assert.equal(typeof data.profileMs, "number");
+  assert.equal(typeof data.readMs, "number");
+  assert.equal(typeof data.photosMs, "number");
+  assert.equal(typeof data.totalMs, "number");
+  assert.ok(data.totalMs >= 1000);
+  assert.equal(data.profileMs, data.readMs + data.photosMs);
+  assert.equal("userId" in data, false);
+  assert.equal(JSON.stringify(data).includes(USER_ID), false);
 });
 
 test("profile-me keeps the correct balance when authoritative poker projection is unavailable", async () => {
