@@ -1358,7 +1358,7 @@
     {
       "file": "20261128175727_play_support_checkout.sql",
       "version": "20261128175727",
-      "sha256": "23ea31f455834dba8465803f4c8bf1009b3a06a08cda46dc524d92398facc2ee",
+      "sha256": "1d538410906445de427291949d1fd34f29ced41a516205232a2a4d32065b3ce5",
       "category": "needs-production-equivalent",
       "purpose": "#1285 Stage checkout attempt contract; no sale enablement; separate Stage apply and Production equivalent require OWNER approval"
     }

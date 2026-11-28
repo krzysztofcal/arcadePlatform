@@ -28,7 +28,7 @@ test('checkout rechecks account gates and signs only the authorized attempt afte
           assert.equal(gateChecks, commitCount * 2 + 1);
           assert.deepEqual([actor, sku, action, intent, attempt], [userId, 'supporter_bronze', 'recover', intentId, attemptId]);
           assert.deepEqual(hash, createHash('sha256').update(Buffer.from(attemptProof, 'hex')).digest());
-          return [{ outcome: 'AUTHORIZED', intent_id: intent, account_binding: accountBinding, expires_at: new Date(now + 60000) }];
+          return [{ outcome: 'AUTHORIZED', intent_id: intent, account_binding: accountBinding, expires_at: new Date(now + 61000) }];
         }
       });
       commitCount++;

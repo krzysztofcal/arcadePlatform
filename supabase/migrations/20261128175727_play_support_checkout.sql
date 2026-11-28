@@ -27,7 +27,9 @@ begin
       or p_sku not in ('supporter_bronze', 'supporter_silver', 'supporter_gold')
       or p_action is null or p_action not in ('prepare', 'authorize', 'recover', 'cancel')
       or (p_action = 'prepare' and (p_intent_id is not null or p_attempt_id is not null or p_proof_hash is not null))
-      or (p_action = 'cancel' and (p_intent_id is null or p_attempt_id is not null or p_proof_hash is not null))
+      or (p_action = 'cancel' and (p_intent_id is null
+        or (p_attempt_id is null and p_proof_hash is not null)
+        or (p_attempt_id is not null and pg_catalog.octet_length(p_proof_hash) is distinct from 32)))
       or (p_action in ('authorize', 'recover') and
         (p_intent_id is null or p_attempt_id is null or pg_catalog.octet_length(p_proof_hash) is distinct from 32))
     then
@@ -57,13 +59,7 @@ begin
     select i.* into slot from private.play_support_intents i
       where i.binding_id = binding and i.sku = p_sku and i.state <> 'CLOSED' for update;
 
-    if p_action = 'cancel' and slot.id = p_intent_id
-      and slot.state = 'PREPARED' and slot.native_attempt_id is null then
-      update private.play_support_intents i
-        set state = 'CLOSED', closed_at = checked_at, close_reason = 'NOT_INVOKED'
-        where i.id = slot.id;
-      return query select 'CLOSED'::text, null::uuid, null::text, null::timestamptz;
-    elsif binding is null or exists (
+    if binding is null or exists (
       select 1 from private.play_support_entitlements e
         where e.user_id = p_user_id and e.sku = p_sku
     ) or exists (
@@ -72,6 +68,17 @@ begin
           and r.provider_state not in ('CANCELLED', 'VOID', 'REVOKED'))
     ) then
       return query select 'DENIED'::text, null::uuid, null::text, null::timestamptz;
+    elsif p_action = 'cancel' and slot.id = p_intent_id and (
+      (slot.state = 'PREPARED' and slot.native_attempt_id is null and p_attempt_id is null)
+      or (slot.state = 'LAUNCH_UNRESOLVED' and slot.native_attempt_id = p_attempt_id
+        and slot.attempt_proof_hash = p_proof_hash)
+    ) then
+      -- Only internal calls with a fenced, durable NOT_INVOKED marker may
+      -- present the associated attempt proof. Preserve the attempt ID.
+      update private.play_support_intents i
+        set state = 'CLOSED', closed_at = checked_at, close_reason = 'NOT_INVOKED'
+        where i.id = slot.id;
+      return query select 'CLOSED'::text, null::uuid, null::text, null::timestamptz;
     elsif p_action = 'prepare' then
       if slot.state = 'PREPARED' and slot.native_attempt_id is null and slot.permit_expires_at <= checked_at then
         update private.play_support_intents i
@@ -95,7 +102,7 @@ begin
       or (slot.state = 'LAUNCH_UNRESOLVED'
         and slot.native_attempt_id = p_attempt_id and slot.attempt_proof_hash = p_proof_hash)
     ) then
-      if slot.state = 'PREPARED' or slot.permit_expires_at <= checked_at then
+      if slot.state = 'PREPARED' or slot.permit_expires_at <= checked_at + interval '2 seconds' then
         begin
           update private.play_support_intents i
             set state = 'LAUNCH_UNRESOLVED', native_attempt_id = p_attempt_id,

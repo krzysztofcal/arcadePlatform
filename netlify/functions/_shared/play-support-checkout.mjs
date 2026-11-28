@@ -16,11 +16,14 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, signin
   // Only a trusted transport may supply the current, independently verified userId.
   return async function checkout(userId, input) {
     const { action, sku, intentId = null, attemptId = null, attemptProof = null } = input ?? {};
+    // For an associated attempt the trusted caller must have durably recorded
+    // cancellation before SDK invocation and fenced late launch responses.
+    const cancelAttempt = action === 'cancel' && (attemptId !== null || attemptProof !== null);
     const launch = action === 'authorize' || action === 'recover';
     if (typeof userId !== 'string' || !uuid.test(userId) || !skus.has(sku) ||
         !(launch || action === 'prepare' || action === 'cancel') ||
         (action === 'prepare' ? intentId !== null : typeof intentId !== 'string' || !uuid.test(intentId)) ||
-        (launch
+        (launch || cancelAttempt
           ? typeof attemptId !== 'string' || !uuid.test(attemptId) ||
             typeof attemptProof !== 'string' || !proof.test(attemptProof)
           : attemptId !== null || attemptProof !== null)) {
@@ -28,7 +31,7 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, signin
     }
     if (await canCheckout(userId) !== true) return { outcome: 'DENIED' };
 
-    const proofHash = launch ? createHash('sha256').update(attemptProof, 'hex').digest() : null;
+    const proofHash = launch || cancelAttempt ? createHash('sha256').update(attemptProof, 'hex').digest() : null;
     const row = await beginSupportSql(async tx => {
       const [result] = await tx.unsafe(
         'select * from arcade_play_api.play_support_checkout($1,$2,$3,$4,$5,$6)',
@@ -44,10 +47,10 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, signin
     if (row?.outcome !== 'AUTHORIZED' || !launch || row.intent_id !== intentId ||
         !/^[0-9a-f]{32}$/.test(row.account_binding ?? '')) return { outcome: 'DENIED' };
 
+    if (await canCheckout(userId) !== true) return { outcome: 'DENIED' };
     const iat = Math.floor(now() / 1000);
-    const exp = Math.floor(new Date(row.expires_at).getTime() / 1000);
-    if (!Number.isFinite(exp) || exp <= iat || exp > iat + 60 ||
-        await canCheckout(userId) !== true) return { outcome: 'DENIED' };
+    const exp = Math.min(Math.floor(new Date(row.expires_at).getTime() / 1000), iat + 60);
+    if (!Number.isFinite(exp) || exp <= iat) return { outcome: 'DENIED' };
     const claims = {
       iss: issuer, aud: audience, jti: randomUUID(), iat, exp, purpose: 'launch',
       binding: row.account_binding, sku, intent: intentId, attempt: attemptId
