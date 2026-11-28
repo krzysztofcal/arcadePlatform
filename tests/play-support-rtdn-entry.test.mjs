@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHmac, generateKeyPairSync } from 'node:crypto';
 import entry, { createStageRtdnEntry } from '../netlify/functions/play-support-rtdn.mjs';
+
+import reconcile, { createStageReconcileEntry } from '../netlify/functions/play-support-reconcile.mjs';
 
 const build = {
   context: 'deploy-preview', deployId: 'fixture-id', origin: 'https://fixture-id--fixture.netlify.app',
@@ -24,9 +26,9 @@ test('checked-in fallback, production and mismatched deployment identities remai
   assert.equal((await handler(request(), context)).status, 503);
 });
 
-test('the approved route rejects an unauthenticated request before opening the payment pool', async () => {
+function stageEnv() {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-  const env = {
+  return {
     PLAY_SUPPORT_STAGE_SOURCE_SHA: build.sha,
     PLAY_SUPPORT_DB_URL: 'postgresql://play_support_writer:fixture@db.krydukthwdvccggbyjfw.supabase.co/postgres',
     PLAY_SUPPORT_PUBLISHER_CREDENTIALS: JSON.stringify({
@@ -37,8 +39,47 @@ test('the approved route rejects an unauthenticated request before opening the p
     PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT: 'push@fixture.iam.gserviceaccount.com',
     PLAY_SUPPORT_PUSH_SUBSCRIPTION: 'projects/fixture/subscriptions/play-stage'
   };
+}
+
+test('the approved route rejects an unauthenticated request before opening the payment pool', async () => {
+  const env = stageEnv();
   let connections = 0;
   const handler = createStageRtdnEntry(build, env, () => { connections++; throw new Error('unexpected connection'); });
   assert.equal((await handler(request(), context)).status, 401);
   assert.equal(connections, 0);
+});
+
+test('one approved recovery call claims the next Stage item without a caller-supplied target', async () => {
+  const time = 1700000000000;
+  const token = 'a'.repeat(64);
+  const env = { ...stageEnv(), PLAY_SUPPORT_STAGE_RUNNER_TOKEN: token,
+    PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS: String(time + 60000) };
+  const bearer = createHmac('sha256', Buffer.from(token, 'hex')).update(build.deployId + ':' + build.sha).digest('hex');
+  let calls = 0;
+  const handler = createStageReconcileEntry(build, env, {
+    now: () => time,
+    runWork: async input => {
+      calls++;
+      assert.equal(input.environment, 'stage');
+      assert.equal(input.packageName, 'pl.kcswh.arcadepoker.stage');
+      assert.equal(input.tokenHash, undefined);
+      return { state: 'PENDING', reason: 'internal' };
+    }
+  });
+  const recovery = (auth = bearer, suffix = '') => new Request(
+    build.origin + '/.netlify/functions/play-support-reconcile' + suffix,
+    { method: 'POST', headers: { Authorization: 'Bearer ' + auth } }
+  );
+  assert.equal((await reconcile(recovery(), context)).status, 404);
+  assert.equal((await handler(recovery(), { ...context, deploy: { ...context.deploy, id: 'other' } })).status, 404);
+  assert.equal((await handler(recovery(token), context)).status, 401);
+  assert.equal((await handler(recovery(bearer, '?token=other'), context)).status, 400);
+  assert.equal(calls, 0);
+  const response = await handler(recovery(), context);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { state: 'PENDING' });
+  assert.equal(calls, 1);
+  env.PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS = String(time);
+  assert.equal((await handler(recovery(), context)).status, 404);
+  assert.equal(calls, 1);
 });
