@@ -1438,6 +1438,13 @@
     "sha256": "ec06fc6335a9bcef120f1a2fbbc353c4cd9582c1e489071c71342a46ef417982",
     "category": "needs-production-equivalent",
     "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
-  }
+  },
+    {
+      "file": "20261128175727_play_support_checkout.sql",
+      "version": "20261128175727",
+      "sha256": "1d538410906445de427291949d1fd34f29ced41a516205232a2a4d32065b3ce5",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 Stage checkout attempt contract; no sale enablement; separate Stage apply and Production equivalent require OWNER approval"
+    }
   ]
 }
