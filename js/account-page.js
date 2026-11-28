@@ -312,7 +312,7 @@
     var displayName = meta.full_name || meta.name || user.email || 'Player';
     if (nodes.userEmail){ nodes.userEmail.textContent = user.email || 'Unknown email'; }
     if (nodes.userName){ nodes.userName.textContent = displayName; }
-    // #1309: the basic profile never waits for the slower Poker projection (balance + WS); each renders itself.
+    // #1309: profile + Poker now come from one shared read; a failed shared read falls back to the base profile read; each renders itself.
     // A repeated auth event for the same account keeps the shown Poker projection while it is refreshed.
     if (previousUserKey !== nextUserKey) clearPokerProjection();
     var sameUser = previousUserKey === nextUserKey;
@@ -634,7 +634,17 @@
     var stage = 'read';
     profileLoadState = 'loading';
     setStatus(t('profileLoading', 'Loading your profile…'), 'info', 'profile');
-    request = window.ProfileClient.getMe(!!force).then(function(profile){
+    var readPromise;
+    if (window.ChipsClient){
+      readPromise = window.ProfileClient.getMe(!!force, { includePoker: true }).catch(function(err){
+        if (err && err.code === 'stale_identity') throw err;
+        if (superseded() || requestedUserKey !== getUserKey(currentUser) || requestedGeneration !== publicProfileGeneration) throw err;
+        return window.ProfileClient.getMe(!!force);
+      });
+    } else {
+      readPromise = window.ProfileClient.getMe(!!force);
+    }
+    request = readPromise.then(function(profile){
       if (superseded() || requestedUserKey !== getUserKey(currentUser) || requestedGeneration !== publicProfileGeneration) return null;
       stage = 'render_public_profile';
       renderPublicProfile(profile);
@@ -1162,7 +1172,7 @@
     if (!nodes.chipLedgerPagination && shouldLoadMore()) loadLedgerPage();
   }
 
-  async function loadChips(){
+  async function loadChips(fresh){
     if (
       !currentUser ||
       !window ||
@@ -1187,7 +1197,18 @@
 
     chipsInFlight = (async function(){
       try {
-        var balance = await window.ChipsClient.fetchBalance();
+        var balance = null;
+        if (!fresh && typeof window.ChipsClient.fetchTopbarSnapshot === 'function'){
+          try {
+            var snapshot = await window.ChipsClient.fetchTopbarSnapshot();
+            if (snapshot && snapshot.balance != null){
+              balance = { balance: snapshot.balance };
+            }
+          } catch (_snapshotErr){}
+        }
+        if (!balance){
+          balance = await window.ChipsClient.fetchBalance();
+        }
         renderChipBalance(balance);
         await loadLedgerPage();
         setChipStatus('', '');
@@ -1733,7 +1754,7 @@
     window.addEventListener('hashchange', function(){ deletionLinkFocused = false; focusDeletionLink(); });
     hydrateUser();
 
-    doc.addEventListener('chips:tx-complete', loadChips);
+    doc.addEventListener('chips:tx-complete', function(){ loadChips(true); });
     doc.addEventListener('profile:terms-status', renderAvatarGallery);
     doc.addEventListener('profile:photo-status', renderAvatarGallery);
     doc.addEventListener('profile:updated', function(event){ renderPublicProfile(event && event.detail ? event.detail : null); });
