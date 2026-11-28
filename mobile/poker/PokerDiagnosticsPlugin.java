@@ -44,7 +44,7 @@ public class PokerDiagnosticsPlugin extends Plugin {
                 if (metadata == null || !metadata.getBoolean("poker_diagnostics_enabled", false)) return;
                 channel = context.getString(R.string.poker_build_channel);
                 FirebaseCrashlytics sdk = FirebaseCrashlytics.getInstance();
-                sdk.setCustomKey("build_channel", channel);
+                sdk.setCustomKey("channel", channel);
                 sdk.setCustomKey("source_sha", context.getString(R.string.poker_source_sha));
                 reporter = sdk;
             } catch (Exception | LinkageError ignored) {
@@ -97,6 +97,8 @@ public class PokerDiagnosticsPlugin extends Plugin {
         String grouping = code + ":" + stage;
         if (!RECORDED.add(grouping)) return;
         try {
+            keys.putString("code", code);
+            keys.putString("stage", stage);
             Exception diagnostic = new PokerDiagnostic(grouping);
             diagnostic.setStackTrace(new StackTraceElement[]{ new StackTraceElement("PokerDiagnostic", code, stage, 1) });
             reporter.recordException(diagnostic, keys.build());
