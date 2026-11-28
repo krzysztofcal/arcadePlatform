@@ -93,17 +93,21 @@ function createProfileMeHandler(deps = {}) {
     if (!auth.valid || !auth.userId) return json(401, cors, { error: "unauthorized" });
     const authMs = Date.now() - startedAt;
     const withPoker = read && wantsPokerProjection(event);
+    // #1313: profileMs = readMs (profile read/write) + photosMs (published photo lookup and signing).
+    let readMs = 0;
     const timing = (profileMs) => {
       const totalMs = Date.now() - startedAt;
-      if (totalMs >= PROFILE_ME_SLOW_MS) log("profile_me_timing", { method: event.httpMethod, poker: withPoker, authMs, profileMs, totalMs });
+      if (totalMs >= PROFILE_ME_SLOW_MS) log("profile_me_timing", { method: event.httpMethod, poker: withPoker, authMs, profileMs, readMs, photosMs: profileMs - readMs, totalMs });
     };
 
     try {
       let profile;
       try {
-        [profile] = await attachPhotos([read
+        const ownProfile = read
           ? await ensureProfile(auth.userId)
-          : await updateProfile(auth.userId, validatePatch(parseBody(event.body)))]);
+          : await updateProfile(auth.userId, validatePatch(parseBody(event.body)));
+        readMs = Date.now() - startedAt - authMs;
+        [profile] = await attachPhotos([ownProfile]);
       } catch (error) {
         if (read && error?.code === "account_not_active") return json(401, cors, { error: "unauthorized" });
         throw error;
