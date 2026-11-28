@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { rootCertificates } from 'node:tls';
 import entry, { createStageRtdnEntry } from '../netlify/functions/play-support-rtdn.mjs';
 
 const build = {
@@ -30,7 +29,6 @@ test('the approved route rejects an unauthenticated request before opening the p
   const env = {
     PLAY_SUPPORT_STAGE_SOURCE_SHA: build.sha,
     PLAY_SUPPORT_DB_URL: 'postgresql://play_support_writer:fixture@db.krydukthwdvccggbyjfw.supabase.co/postgres',
-    PLAY_SUPPORT_DB_CA: rootCertificates[0],
     PLAY_SUPPORT_PUBLISHER_CREDENTIALS: JSON.stringify({
       client_email: 'fixture@fixture.iam.gserviceaccount.com',
       private_key: privateKey.export({ type: 'pkcs8', format: 'pem' })

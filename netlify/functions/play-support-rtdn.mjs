@@ -3,6 +3,7 @@ import {
   BUILD_DEPLOY_CONTEXT, BUILD_DEPLOY_ID, BUILD_IMMUTABLE_ORIGIN, BUILD_SOURCE_SHA
 } from './_generated/deploy-context.mjs';
 import { playSupportStageConnection } from './_shared/play-support-db.mjs';
+import { PLAY_SUPPORT_STAGE_CA } from './_shared/play-support-stage-ca.mjs';
 import { createPlaySupportPublisher } from './_shared/play-support-publisher.mjs';
 import { createPlaySupportPushVerifier } from './_shared/play-support-rtdn-auth.mjs';
 import { createPlaySupportRtdnRuntime } from './_shared/play-support-rtdn-runtime.mjs';
@@ -27,7 +28,7 @@ export function createStageRtdnEntry(build, env, connect = postgres) {
     if (request.method !== 'POST') return new Response(null, { status: 405 });
     try {
       if (!handler) {
-        const connection = playSupportStageConnection(env.PLAY_SUPPORT_DB_URL, env.PLAY_SUPPORT_DB_CA);
+        const connection = playSupportStageConnection(env.PLAY_SUPPORT_DB_URL, PLAY_SUPPORT_STAGE_CA);
         const credentials = JSON.parse(env.PLAY_SUPPORT_PUBLISHER_CREDENTIALS);
         const keyring = JSON.parse(env.PLAY_SUPPORT_TOKEN_KEYRING);
         const codec = createPlaySupportTokenCodec({

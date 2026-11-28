@@ -4,6 +4,7 @@ import {
   BUILD_DEPLOY_CONTEXT, BUILD_DEPLOY_ID, BUILD_IMMUTABLE_ORIGIN, BUILD_SOURCE_SHA
 } from './_generated/deploy-context.mjs';
 import { playSupportStageConnection } from './_shared/play-support-db.mjs';
+import { PLAY_SUPPORT_STAGE_CA } from './_shared/play-support-stage-ca.mjs';
 
 const SITE_ID = 'f7e19a84-28f7-41f7-978a-f3b4552a404d';
 const PATH = '/.netlify/functions/play-support-db-proof';
@@ -29,7 +30,7 @@ export function createStageDbProof(build, env, connect = postgres) {
     }
 
     try {
-      sql ??= connect(playSupportStageConnection(env.PLAY_SUPPORT_DB_URL, env.PLAY_SUPPORT_DB_CA));
+      sql ??= connect(playSupportStageConnection(env.PLAY_SUPPORT_DB_URL, PLAY_SUPPORT_STAGE_CA));
       const ok = await sql.begin('read only', async tx => {
         await tx`set local statement_timeout = '3s'`;
         const [proof] = await tx`

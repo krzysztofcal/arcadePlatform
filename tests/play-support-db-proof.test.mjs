@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { rootCertificates } from 'node:tls';
+import { PLAY_SUPPORT_STAGE_CA } from '../netlify/functions/_shared/play-support-stage-ca.mjs';
 import { createStageDbProof } from '../netlify/functions/play-support-db-proof.mjs';
 
 const site = { id: 'f7e19a84-28f7-41f7-978a-f3b4552a404d' };
@@ -12,7 +12,6 @@ const env = {
   PLAY_SUPPORT_STAGE_PROBE_SOURCE_SHA: build.sha,
   PLAY_SUPPORT_STAGE_PROBE_TOKEN_SHA256: createHash('sha256').update(secret).digest('hex'),
   PLAY_SUPPORT_DB_URL: 'postgresql://play_support_writer.krydukthwdvccggbyjfw:fake@aws-0-eu-west-3.pooler.supabase.com:6543/postgres',
-  PLAY_SUPPORT_DB_CA: rootCertificates[0]
 };
 function request(token = secret, origin = build.origin) {
   return new Request(origin + '/.netlify/functions/play-support-db-proof', {
@@ -22,6 +21,7 @@ function request(token = secret, origin = build.origin) {
 function fixture(rows = [{ ok: true }]) {
   const calls = [];
   const connect = options => {
+    assert.deepEqual(options.ssl, { ca: PLAY_SUPPORT_STAGE_CA, rejectUnauthorized: true });
     calls.push(options.username);
     return {
       async begin(mode, run) {

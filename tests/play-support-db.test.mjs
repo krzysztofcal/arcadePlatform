@@ -1,9 +1,15 @@
 import test from 'node:test';
-import { rootCertificates } from 'node:tls';
+import { X509Certificate } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { playSupportStageConnection } from '../netlify/functions/_shared/play-support-db.mjs';
 
-const ca = rootCertificates[0];
+import { PLAY_SUPPORT_STAGE_CA as ca } from '../netlify/functions/_shared/play-support-stage-ca.mjs';
+
+test('bundled Stage trust anchor matches the verified Supabase CA', () => {
+  const certificate = new X509Certificate(ca);
+  assert.equal(certificate.ca, true);
+  assert.equal(certificate.fingerprint256, '80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA');
+});
 const ref = 'krydukthwdvccggbyjfw';
 const role = 'play_support_writer';
 const direct = `postgresql://${role}:fake%40secret@db.${ref}.supabase.co:5432/postgres`;
