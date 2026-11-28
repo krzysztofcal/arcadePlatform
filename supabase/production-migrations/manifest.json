@@ -1354,6 +1354,90 @@
       "sha256": "c3549077a36de0f96dfb9265ba9d218cfcd9a6339eec89915cae4e7998a89330",
       "category": "needs-production-equivalent",
       "purpose": "#1140 voluntary Google photo consent; prepared Stage schema only; separate OWNER Stage apply and Production equivalent/review/GO required; no activation"
-    }
+    },
+  {
+    "file": "20261126231626_play_support_storage.sql",
+    "version": "20261126231626",
+    "sha256": "f982bef08c7f288fcde62889dbbc1435433ca27ef090f356b16e27c319f36c35",
+    "category": "needs-production-equivalent",
+    "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
+  },
+  {
+    "file": "20261126232538_play_support_transitions.sql",
+    "version": "20261126232538",
+    "sha256": "1e3569d3e1d9e9aa3218bcb09c8fa010022e5f702a184cf21d4840aa7307c5d4",
+    "category": "needs-production-equivalent",
+    "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
+  },
+  {
+    "file": "20261126232845_play_support_account_cleanup.sql",
+    "version": "20261126232845",
+    "sha256": "8d33b28cced074d23a96514be65ea2d6792d64a968f84ca088582d47f27f42dd",
+    "category": "needs-production-equivalent",
+    "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
+  },
+  {
+    "file": "20261127111609_play_support_transition_ownership.sql",
+    "version": "20261127111609",
+    "sha256": "3f3ee36fee7d4be026cdd5805f72943ac4c953e8ef94cd73fd51f8a880e09719",
+    "category": "needs-production-equivalent",
+    "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
+  },
+  {
+    "file": "20261127113505_play_support_ws_boundary.sql",
+    "version": "20261127113505",
+    "sha256": "869dc7093ac18221c6d92cc7af57b729521254feaf60eba9e2698448a5621c5f",
+    "category": "needs-production-equivalent",
+    "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
+  },
+  {
+    "file": "20261127125138_play_support_ws_account_status.sql",
+    "version": "20261127125138",
+    "sha256": "35ada9ca0e2d19027dc01cc356fc0d87198e31bb3178e785e447bf28a4bb3ba9",
+    "category": "needs-production-equivalent",
+    "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
+  },
+  {
+    "file": "20261127133441_play_support_acknowledgement.sql",
+    "version": "20261127133441",
+    "sha256": "b334656f1e23733cb4c559122e79884effcb42382dd465e1dfeda70f4d706e45",
+    "category": "needs-production-equivalent",
+    "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
+  },
+  {
+    "file": "20261127134007_play_support_inbox_claim.sql",
+    "version": "20261127134007",
+    "sha256": "f7e08f1428bb24e417fd6a46ab207eed44f4a834d9f052bd416f3c2bad93a7c1",
+    "category": "needs-production-equivalent",
+    "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
+  },
+  {
+    "file": "20261127134314_play_support_provider_evidence.sql",
+    "version": "20261127134314",
+    "sha256": "4bda3fea3ffa70b6d504aecc98c12f556e1f21a5f56a5b0f77ca2cc4f4cf872d",
+    "category": "needs-production-equivalent",
+    "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
+  },
+  {
+    "file": "20261127134437_play_support_inbox_ingress.sql",
+    "version": "20261127134437",
+    "sha256": "6f1124e446d4d49853d5b2ffc387569433165c9fbf467a693c3480465bee77a0",
+    "category": "needs-production-equivalent",
+    "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
+  },
+  {
+    "file": "20261127134702_play_support_writer_acl.sql",
+    "version": "20261127134702",
+    "sha256": "efb0327a8857872827d43056494f78079a46f045be7b621f37c25845009956fc",
+    "category": "needs-production-equivalent",
+    "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
+  },
+  {
+    "file": "20261127135500_play_support_inbox_status.sql",
+    "version": "20261127135500",
+    "sha256": "ec06fc6335a9bcef120f1a2fbbc353c4cd9582c1e489071c71342a46ef417982",
+    "category": "needs-production-equivalent",
+    "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
+  }
   ]
 }
