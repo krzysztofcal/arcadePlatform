@@ -291,6 +291,26 @@ test("profile-me rejects all former manual identity fields before invoking persi
  for(const payload of [{handle:"custom-player"},{displayName:"Manual"},{bio:"Text"}])assert.equal((await handler(event("PATCH",payload))).statusCode,400);
 });
 
+test("profile-me slow timing splits the profile phase into read and photos, without identifiers", async () => {
+  const logs = [];
+  let clock = 0;
+  const realNow = Date.now;
+  Date.now = () => clock;
+  try {
+    const handler = createProfileMeHandler({
+      verifySupabaseJwt: async () => { clock += 100; return { valid: true, userId: USER_ID }; },
+      ensureUserProfile: async () => { clock += 300; return profile(); },
+      attachPublishedPhotos: async (profiles) => { clock += 700; return profiles; },
+      klog: (kind, data) => logs.push({ kind, data }),
+    });
+    assert.equal((await handler(event("GET"))).statusCode, 200);
+  } finally {
+    Date.now = realNow;
+  }
+  const timing = logs.find((entry) => entry.kind === "profile_me_timing");
+  assert.deepEqual(timing.data, { method: "GET", poker: false, authMs: 100, profileMs: 1000, readMs: 300, photosMs: 700, totalMs: 1100 });
+});
+
 test("profile-me GET checks the account lifecycle once in the profile transaction; PATCH keeps the JWT check", async () => {
   const verified = [];
   let active = true;
