@@ -181,3 +181,10 @@ than retrying indefinitely.
 - The coordinator added one 2-line guard after the Codex review. The review closed at 0 P0/P1/P2 in two rounds; findings were re-rated per REVIEW.md §2.
 - Lesson: precise scope in the task file plus coordinator severity re-rating prevents review-driven growth.
 - On the critical path. Coordinator about 40 min (estimate). Coordinator tokens unknown.
+
+### Attempt 23 — /account.html reuses the shared includePoker read, #1315, PR #1368 (Claude Code)
+
+- One run: externally timed 581 s (measured), wrapper 579 s; CLI total 306,524 tokens (CLI-reported; 45,270 thinking included; cache read 6,253,556). Model: gemini-3.8-flash-high.
+- Accepted first pass: only `js/account-page.js` (+31/−5) and four new tests (+241), the exact scope requested, no existing assertion removed, no test values in production code.
+- Verified on the Deploy Preview: 3 reads per entry became 1; on a forced session refresh 2 became 1. Codex round 1 had two findings, both re-rated to P3 per REVIEW.md §2 and rejected (one refuted by measurement); no code change after review.
+- On the critical path. Coordinator spec, review, Deploy Preview measurement and review handling about 60 min (estimate). Coordinator tokens unknown.
