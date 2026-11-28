@@ -1354,6 +1354,13 @@
       "sha256": "c3549077a36de0f96dfb9265ba9d218cfcd9a6339eec89915cae4e7998a89330",
       "category": "needs-production-equivalent",
       "purpose": "#1140 voluntary Google photo consent; prepared Stage schema only; separate OWNER Stage apply and Production equivalent/review/GO required; no activation"
+    },
+    {
+      "file": "20261128175727_play_support_checkout.sql",
+      "version": "20261128175727",
+      "sha256": "23ea31f455834dba8465803f4c8bf1009b3a06a08cda46dc524d92398facc2ee",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 Stage checkout attempt contract; no sale enablement; separate Stage apply and Production equivalent require OWNER approval"
     }
   ]
 }
