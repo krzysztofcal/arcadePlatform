@@ -55,7 +55,6 @@ export function createPlaySupportVerification({
 
       try {
         if (await allowSubmission(request, scope.binding) !== true) return reply(403);
-        if (await recoveryHealthy() !== true) return reply(503);
         // Admit only authoritative evidence matching the signed account scope.
         // The shared worker re-reads Google under its lease before applying.
         const purchase = await publisher.readPurchase(token);

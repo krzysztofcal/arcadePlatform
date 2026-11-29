@@ -6,7 +6,7 @@ import entry, { createStageRtdnEntry } from '../netlify/functions/play-support-r
 import reconcile, { createStageReconcileEntry } from '../netlify/functions/play-support-reconcile.mjs';
 
 const build = {
-  context: 'deploy-preview', deployId: 'fixture-id', origin: 'https://fixture-id--fixture.netlify.app',
+  context: 'deploy-preview', deployId: 'b'.repeat(24), origin: 'https://fixture-id--fixture.netlify.app',
   sha: 'a'.repeat(40)
 };
 const context = { site: { id: 'f7e19a84-28f7-41f7-978a-f3b4552a404d' },
@@ -56,8 +56,17 @@ test('one approved recovery call claims the next Stage item without a caller-sup
     PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS: String(time + 60000) };
   const bearer = createHmac('sha256', Buffer.from(token, 'hex')).update(build.deployId + ':' + build.sha).digest('hex');
   let calls = 0;
+  let redisFails = false;
+  const writes = [];
   const handler = createStageReconcileEntry(build, env, {
     now: () => time,
+    getRedis: async () => ({
+      async setex(...args) {
+        if (redisFails) throw new Error('redis unavailable');
+        writes.push(args.slice(0, 3));
+        return 'OK';
+      }
+    }),
     runWork: async input => {
       calls++;
       assert.equal(input.environment, 'stage');
@@ -79,7 +88,11 @@ test('one approved recovery call claims the next Stage item without a caller-sup
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { state: 'PENDING' });
   assert.equal(calls, 1);
+  assert.deepEqual(writes, [[`kcswh:stage:play-support:recovery:${build.deployId}:${build.sha}`, 30, String(time + 30000)]]);
+  redisFails = true;
+  assert.equal((await handler(recovery(), context)).status, 200);
   env.PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS = String(time);
   assert.equal((await handler(recovery(), context)).status, 404);
-  assert.equal(calls, 1);
+  assert.equal(calls, 2);
+  assert.equal(writes.length, 1);
 });

@@ -4,24 +4,25 @@ import {
   BUILD_DEPLOY_CONTEXT, BUILD_DEPLOY_ID, BUILD_IMMUTABLE_ORIGIN, BUILD_SOURCE_SHA
 } from './_generated/deploy-context.mjs';
 import { createPlaySupportStageRuntime, matchesPlaySupportStage } from './_shared/play-support-stage-runtime.mjs';
+import { createStageRecoveryHeartbeat, stageRunnerDeadline } from './_shared/play-support-stage-heartbeat.mjs';
 import { runPlaySupportWork } from './_shared/play-support-work.mjs';
 
 const path = '/.netlify/functions/play-support-reconcile';
 const tokenPattern = /^[a-f0-9]{64}$/;
-const states = new Set(['NO_WORK', 'COMPLETE', 'PENDING', 'RETRY', 'STALE', 'SUPPORT_REQUIRED']);
+const healthyStates = new Set(['NO_WORK', 'COMPLETE', 'PENDING']);
+const states = new Set([...healthyStates, 'RETRY', 'STALE', 'SUPPORT_REQUIRED']);
 
 export function createStageReconcileEntry(build, env, {
-  connect = postgres, runWork = runPlaySupportWork, now = Date.now
+  connect = postgres, runWork = runPlaySupportWork, now = Date.now, getRedis
 } = {}) {
   let runtime;
+  const heartbeat = createStageRecoveryHeartbeat(build, env, { now, getRedis });
   return async (request, context) => {
     const reply = status => new Response(null, { status, headers: { 'Cache-Control': 'no-store' } });
     const token = env.PLAY_SUPPORT_STAGE_RUNNER_TOKEN;
-    const expiresAt = Number(env.PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS);
-    const time = now();
+    const expiresAt = stageRunnerDeadline(env, now());
     if (!matchesPlaySupportStage(request, context, build, env, path) ||
-        !tokenPattern.test(token ?? '') || !Number.isSafeInteger(expiresAt) ||
-        expiresAt <= time || expiresAt - time > 30 * 60_000) return reply(404);
+        !expiresAt) return reply(404);
     if (request.method !== 'POST') return reply(405);
     if (request.body || new URL(request.url).search) return reply(400);
     const auth = request.headers.get('authorization') ?? '';
@@ -34,6 +35,8 @@ export function createStageReconcileEntry(build, env, {
       runtime ??= createPlaySupportStageRuntime(env, connect);
       const { state } = await runWork(runtime);
       if (!states.has(state)) return reply(503);
+      // A Redis outage must not stop the supervisor from draining purchases.
+      if (healthyStates.has(state)) await heartbeat.refresh(expiresAt);
       return Response.json({ state }, { headers: { 'Cache-Control': 'no-store' } });
     } catch {
       return reply(503);
