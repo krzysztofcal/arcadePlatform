@@ -300,6 +300,47 @@ async function assertPlaySupportIncidentHandoff(sql) {
   }
 }
 
+async function assertPlaySupportVerifiedVoid(sql) {
+  const rollback = new Error("rollback verified void fixture");
+  try {
+    await sql.begin(async tx => {
+      const user = "00000000-0000-4000-8000-000000000001";
+      const binding = "f".repeat(32);
+      const pkg = "pl.kcswh.arcadepoker.stage";
+      const old = Buffer.alloc(32, 5);
+      const replacement = Buffer.alloc(32, 6);
+      await tx`insert into private.play_support_bindings values (${binding}, 'stage', ${user}::uuid)`;
+      await tx.unsafe("set local role play_support_writer");
+      const claim = async (hash) => {
+        await tx`select arcade_play_api.play_support_enqueue_inbox(${pkg}, ${hash}, 1,
+          ${Buffer.alloc(12)}, ${Buffer.alloc(1)}, ${Buffer.alloc(16)}, null, null)`;
+        return (await tx`select * from arcade_play_api.play_support_claim_with_void(${pkg}, ${hash})`)[0];
+      };
+      const apply = async (work, order, state) => (await tx`select * from arcade_play_api.play_support_apply_purchase(
+        ${pkg}, ${work.token_hash}, ${work.generation}::bigint, ${binding}, 'supporter_bronze',
+        ${state}, true, ${order}, clock_timestamp(), false)`)[0];
+      const oldWork = await claim(old);
+      const original = await apply(oldWork, "old-order", "PURCHASED");
+      assert.equal(original.outcome, "GRANTED");
+      assert.equal((await apply(oldWork, "old-order", "CANCELLED")).outcome, "VOID_UNRESOLVED");
+      await tx`select arcade_play_api.play_support_record_verified_void(${pkg}, ${old}, 'old-order')`;
+      const revoke = async () => (await tx`select * from arcade_play_api.play_support_apply_verified_void(
+        ${pkg}, ${old}, ${oldWork.generation}::bigint)`)[0];
+      assert.equal((await revoke()).outcome, "REVOKED");
+      const newWork = await claim(replacement);
+      const newer = await apply(newWork, "new-order", "PURCHASED");
+      assert.equal(newer.outcome, "GRANTED");
+      assert.equal((await revoke()).outcome, "ALREADY_ABSENT");
+      await tx.unsafe("reset role");
+      const [entitlement] = await tx`select source_receipt_id from private.play_support_entitlements where user_id = ${user}`;
+      assert.equal(entitlement.source_receipt_id, newer.receipt_id);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
+
 const assertPokerBotQuarantineSchema = async (sql) => {
   const requiredColumns = await sql`
     select table_name, column_name, is_nullable, column_default
@@ -5595,6 +5636,7 @@ async function main() {
   await assertPlaySupportAckDeadline(sql, true);
   await assertPlaySupportAckDeadline(sql, false);
   await assertPlaySupportIncidentHandoff(sql);
+  await assertPlaySupportVerifiedVoid(sql);
   await assertPokerBotQuarantineSchema(sql);
   await expectFrozenLegacyAllowlistHashGuard(sql);
   await ensureGenesisFixture(sql);

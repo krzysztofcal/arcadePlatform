@@ -1473,6 +1473,13 @@
       "sha256": "99189baf9500972edb0a081c6898472409ed6e191873a71301f3dc5231de88b3",
       "category": "needs-production-equivalent",
       "purpose": "#1285 T008.2 scoped incident evidence and operator acceptance; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129195333_play_support_verified_void.sql",
+      "version": "20261129195333",
+      "sha256": "16528cc2e8e46ec0f5fb90b20f1fb93275544ea71039fb7eec88ead7f3e5c2ef",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.3 exact verified void evidence and receipt-specific revocation; separate Stage apply and Production equivalent require OWNER approval"
     }
   ]
 }

@@ -4,10 +4,10 @@ import { runPlaySupportWork } from './play-support-work.mjs';
 export function createPlaySupportIntake({ environment, packageName, codec, store, publisher }) {
   const hash = token => createHash('sha256').update(token).digest();
   return {
-    enqueue({ token, messageId, eventAt, realStageBinding }) {
+    enqueue({ token, messageId, eventAt, realStageBinding, verifiedVoidOrder }) {
       const tokenHash = hash(token);
       const envelope = codec.encrypt(token, { environment, packageName, tokenHash: tokenHash.toString('hex') });
-      return store.enqueue(packageName, tokenHash, envelope, { messageId, eventAt, realStageBinding });
+      return store.enqueue(packageName, tokenHash, envelope, { messageId, eventAt, realStageBinding, verifiedVoidOrder });
     },
 
     process({ token }, expectedPurchase, signal) {

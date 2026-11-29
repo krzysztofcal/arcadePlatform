@@ -39,6 +39,18 @@ export async function runPlaySupportWork({
     token = codec.decrypt(claim.envelope, {
       environment, packageName, tokenHash: claim.tokenHash.toString('hex')
     });
+    if (claim.verifiedVoid) {
+      applied = await store.applyVerifiedVoid(claim);
+      if (applied.outcome === 'STALE') return { state: 'STALE' };
+      if (!['REVOKED', 'ALREADY_ABSENT'].includes(applied.outcome) || !applied.receiptId) {
+        return reschedule('SUPPORT_REQUIRED', retryDelay(claim.failureCount, null, random), true);
+      }
+      if (!applied.ackUncertain) {
+        if (await store.complete(applied.receiptId, claim.generation)) return { state: 'COMPLETE' };
+        return reschedule('RETRY', retryDelay(claim.failureCount, null, random), true);
+      }
+      // Only an unresolved ACK needs another provider observation.
+    }
     const purchase = await publisher.readPurchase(token, signal);
     // Resolve the provider's stable ID against the locally scoped SQL
     // binding; UNKNOWN or conflicting mappings never create ownership.
@@ -60,7 +72,7 @@ export async function runPlaySupportWork({
       return reschedule('SUPPORT_REQUIRED', retryDelay(claim.failureCount, null, random), true, observed.reason);
     }
 
-    applied = await store.applyPurchase({
+    applied = claim.verifiedVoid ? applied : await store.applyPurchase({
       ...observed, accountBinding, packageName, generation: claim.generation,
       tokenHash: claim.tokenHash, isTest: environment === 'stage'
     });
