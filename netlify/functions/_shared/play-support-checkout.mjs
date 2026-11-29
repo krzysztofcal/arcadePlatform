@@ -5,13 +5,17 @@ import {
 
 const proof = /^[0-9a-f]{64}$/;
 
-export function createPlaySupportCheckout({ beginSupportSql, canCheckout, signingKey, now = Date.now }) {
-  if (typeof beginSupportSql !== 'function' || typeof canCheckout !== 'function' ||
+export function createPlaySupportCheckout({ beginSupportSql, canCheckout, recoveryHealthy, signingKey, now = Date.now }) {
+  if (typeof beginSupportSql !== 'function' || typeof canCheckout !== 'function' || typeof recoveryHealthy !== 'function' ||
       !Buffer.isBuffer(signingKey) || signingKey.length < 32) {
     throw new Error('play_support_checkout_config');
   }
 
   const capabilities = createPlaySupportCapabilities(signingKey, now);
+
+  const runnerReady = async () => {
+    try { return await recoveryHealthy() === true; } catch { return false; }
+  };
 
   // Only a trusted transport may supply the current, independently verified userId.
   return async function checkout(userId, input) {
@@ -29,7 +33,7 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, signin
           : attemptId !== null || attemptProof !== null)) {
       return { outcome: 'DENIED' };
     }
-    if (await canCheckout(userId) !== true) return { outcome: 'DENIED' };
+    if (await canCheckout(userId) !== true || (action !== 'cancel' && !await runnerReady())) return { outcome: 'DENIED' };
 
     const proofHash = launch || cancelAttempt ? createHash('sha256').update(attemptProof, 'hex').digest() : null;
     const row = await beginSupportSql(async tx => {
@@ -47,7 +51,7 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, signin
     if (row?.outcome !== 'AUTHORIZED' || !launch || row.intent_id !== intentId ||
         !playSupportBinding.test(row.account_binding ?? '')) return { outcome: 'DENIED' };
 
-    if (await canCheckout(userId) !== true) return { outcome: 'DENIED' };
+    if (await canCheckout(userId) !== true || !await runnerReady()) return { outcome: 'DENIED' };
     const permit = capabilities.issue({
       purpose: 'launch', binding: row.account_binding, sku, intent: intentId, attempt: attemptId
     }, new Date(row.expires_at).getTime());

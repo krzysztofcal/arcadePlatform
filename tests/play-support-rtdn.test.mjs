@@ -23,10 +23,10 @@ function push({ authorization = 'Bearer test', notice, ...extra } = {}) {
   });
 }
 
-function fixture({ state = 'COMPLETE', settled = false, persisted = true } = {}) {
+function fixture({ state = 'COMPLETE', settled = false, persisted = true, recoveryHealthy } = {}) {
   const calls = [];
   const handler = createPlaySupportRtdnHandler({
-    ...target, now: () => now,
+    ...target, recoveryHealthy, now: () => now,
     verifyAuthorization: async authorization => authorization === 'Bearer test',
     enqueue: async input => { calls.push(['enqueue', input]); return persisted; },
     process: async input => { calls.push(['process', input]); return { state }; },
@@ -49,7 +49,13 @@ test('authenticates and pins subscription/app before recording a notification', 
 });
 
 test('keeps unfinished work retryable and acknowledges a previously settled duplicate', async () => {
-  assert.equal((await fixture({ state: 'PENDING' }).handler(push())).status, 503);
+  for (const [recoveryHealthy, status] of [[async () => true, 204], [async () => false, 503],
+    [async () => { throw new Error('redis unavailable'); }, 503]]) {
+    const f = fixture({ state: 'PENDING', recoveryHealthy });
+    assert.equal((await f.handler(push())).status, status);
+    assert.deepEqual(f.calls.map(([name]) => name), ['enqueue', 'process']);
+  }
+  assert.equal((await fixture({ state: 'RETRY', recoveryHealthy: async () => true }).handler(push())).status, 503);
   assert.equal((await fixture({ persisted: false }).handler(push())).status, 503);
   assert.equal((await fixture({ state: 'NO_WORK', settled: true }).handler(push())).status, 204);
   assert.equal((await fixture({ state: 'NO_WORK' }).handler(push())).status, 503);

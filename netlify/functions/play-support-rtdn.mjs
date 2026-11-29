@@ -5,12 +5,14 @@ import {
 import { createPlaySupportPushVerifier } from './_shared/play-support-rtdn-auth.mjs';
 import { createPlaySupportRtdnRuntime } from './_shared/play-support-rtdn-runtime.mjs';
 
+import { createStageRecoveryHeartbeat } from './_shared/play-support-stage-heartbeat.mjs';
 import { createPlaySupportStageRuntime, matchesPlaySupportStage } from './_shared/play-support-stage-runtime.mjs';
 
 const PATH = '/.netlify/functions/play-support-rtdn';
 
 export function createStageRtdnEntry(build, env, connect = postgres) {
   let handler;
+  const heartbeat = createStageRecoveryHeartbeat(build, env);
   return async (request, context) => {
     if (!matchesPlaySupportStage(request, context, build, env, PATH)) {
       return new Response(null, { status: 404 });
@@ -23,7 +25,7 @@ export function createStageRtdnEntry(build, env, connect = postgres) {
           audience: build.origin + PATH, serviceAccountEmail: env.PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT
         });
         handler = createPlaySupportRtdnRuntime({
-          ...runtime, subscription: env.PLAY_SUPPORT_PUSH_SUBSCRIPTION, verifyAuthorization
+          ...runtime, subscription: env.PLAY_SUPPORT_PUSH_SUBSCRIPTION, verifyAuthorization, recoveryHealthy: heartbeat.healthy
         });
       }
       return await handler(request);

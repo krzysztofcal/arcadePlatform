@@ -20,7 +20,7 @@ async function readPush(request) {
 // The handler is wired with a verified deployment target and scoped storage.
 // HTTP success is delivery acknowledgement, never acknowledgement to Play.
 export function createPlaySupportRtdnHandler({
-  environment, packageName, subscription, verifyAuthorization, enqueue, process, isComplete, now = Date.now
+  environment, packageName, subscription, verifyAuthorization, enqueue, process, isComplete, recoveryHealthy = async () => false, now = Date.now
 }) {
   if (typeof packageName !== 'string' || PACKAGES.get(environment) !== packageName ||
       typeof subscription !== 'string' || !/^projects\/[a-z0-9-]+\/subscriptions\/[a-zA-Z0-9_.~-]+$/.test(subscription) ||
@@ -73,8 +73,8 @@ export function createPlaySupportRtdnHandler({
       if (!await enqueue(input)) return reply(503);
       const result = await process(input);
       if (result.state === 'COMPLETE' || (result.state === 'NO_WORK' && await isComplete(input))) return reply(204);
-      // Pending deliveries remain retryable until the deployed recovery owner
-      // is proven; an inbox commit or another worker's lease is insufficient.
+      if (environment === 'stage' && result.state === 'PENDING' && await recoveryHealthy() === true) return reply(204);
+      // Other unfinished deliveries remain retryable.
       return reply(503);
     } catch {
       return reply(503);

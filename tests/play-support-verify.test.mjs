@@ -104,10 +104,15 @@ test('pending submission persists without grant or ack and requires healthy reco
   assert.equal(await f.submit(capabilities.issue({ ...scope, sku: 'supporter_silver' }, time + 60000)), 202);
   // The mismatched SKU consumed one provider observation but never enqueued.
   assert.deepEqual(f.events, ['read']);
-  const g = fixture(pending, pending);
+  const g = fixture(pending, pending, pending, pending);
   assert.equal(await g.submit(capabilities.issue(scope, time + 60000)), 202);
   assert.deepEqual(g.events, ['read', 'queued', 'read', 'PENDING', 'retry']);
   g.stopRecovery();
   assert.equal(await g.submit(capabilities.issue(scope, time + 60000)), 503);
-  assert.equal(g.events.length, 5);
+  assert.deepEqual(g.events.slice(5), ['read', 'queued', 'read', 'PENDING', 'retry']);
+  const alreadyPurchased = fixture();
+  alreadyPurchased.stopRecovery();
+  const restore = await alreadyPurchased.verification.issueRestore(user);
+  assert.equal(await alreadyPurchased.submit(restore), 202);
+  assert.ok(alreadyPurchased.events.includes('ack'));
 });
