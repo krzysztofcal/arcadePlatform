@@ -66,20 +66,22 @@ export async function runPlaySupportWork({
     if (applied.outcome === 'PENDING') {
       return reschedule('PENDING', environment === 'stage' ? 10_000 : 300_000, false);
     }
+    const granted = applied.outcome === 'GRANTED' || applied.outcome === 'ALREADY_GRANTED';
+    if (applied.receiptId) {
+      const ack = await runPlaySupportAcknowledgement({
+        receipt: { id: applied.receiptId, generation: claim.generation, sku: observed.sku, accountBinding, environment },
+        token, store, publisher, observation: observed, allowSend: granted
+      });
+      if (ack.state === 'STALE') return ack;
+      if (ack.state === 'RECHECK_RECEIPT') return reschedule('RETRY', retryDelay(claim.failureCount, null, random), true);
+      if (granted && ack.state !== 'CONFIRMED' && !(ack.state === 'NO_ATTEMPT' && observed.acknowledged)) {
+        return reschedule('RETRY', retryDelay(claim.failureCount, ack.retryAfterMs, random), true);
+      }
+    }
     if (SUPPORT_OUTCOMES.has(applied.outcome)) {
       return reschedule('SUPPORT_REQUIRED', retryDelay(claim.failureCount, null, random), true, applied.outcome);
     }
-
-    if (applied.outcome === 'GRANTED' || applied.outcome === 'ALREADY_GRANTED') {
-      const ack = await runPlaySupportAcknowledgement({
-        receipt: { id: applied.receiptId, generation: claim.generation, sku: observed.sku, accountBinding, environment },
-        token, store, publisher
-      });
-      if (ack.state === 'STALE') return ack;
-      if (ack.state !== 'CONFIRMED' && !(ack.state === 'NO_ATTEMPT' && observed.acknowledged)) {
-        return reschedule('RETRY', retryDelay(claim.failureCount, ack.retryAfterMs, random), true);
-      }
-    } else if (!['REVOKED', 'ALREADY_ABSENT', 'TERMINAL'].includes(applied.outcome)) {
+    if (!granted && !['REVOKED', 'ALREADY_ABSENT', 'TERMINAL'].includes(applied.outcome)) {
       return reschedule('RETRY', retryDelay(claim.failureCount, null, random), true);
     }
 

@@ -47,6 +47,7 @@ export function inspectPlaySupportPurchase(purchase, { environment, accountBindi
     sku: productId,
     orderId: typeof orderId === 'string' && orderId.length <= 128 ? orderId : null,
     acknowledged: ack === ACKNOWLEDGED,
+    acknowledgementKnown: ack === ACKNOWLEDGED || ack === ACK_PENDING,
     completedAt: state === 'PURCHASED' && typeof purchaseCompletionTime === 'string' &&
       purchaseCompletionTime.length <= 40 && Number.isFinite(Date.parse(purchaseCompletionTime))
       ? purchaseCompletionTime : null

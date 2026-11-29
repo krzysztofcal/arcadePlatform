@@ -227,6 +227,42 @@ async function assertPlaySupportAttemptContract(sql) {
   }
 }
 
+async function assertPlaySupportAckDeadline(sql, stage) {
+  const rollback = new Error("rollback ACK fixture");
+  try {
+    await sql.begin(async tx => {
+      const user = "00000000-0000-4000-8000-000000000001";
+      const binding = "a".repeat(32);
+      const packageName = stage ? "pl.kcswh.arcadepoker.stage" : "pl.kcswh.arcadepoker";
+      const deadlineMs = stage ? 180000 : 3 * 86400000;
+      const urgent = Buffer.alloc(32, 1);
+      const ordinary = Buffer.alloc(32, 2);
+      const completed = new Date(Date.now() - deadlineMs + (stage ? 55000 : 4 * 60000));
+      await tx`insert into private.play_support_bindings values (${binding}, ${stage ? 'stage' : 'production'}, ${user}::uuid)`;
+      await tx.unsafe("set local role play_support_writer");
+      for (const hash of [ordinary, urgent]) {
+        await tx`select arcade_play_api.play_support_enqueue_inbox(${packageName}, ${hash}, 1,
+          ${Buffer.alloc(12)}, ${Buffer.alloc(1)}, ${Buffer.alloc(16)}, null, null)`;
+      }
+      const [claimed] = await tx`select * from arcade_play_api.play_support_claim_inbox(${packageName}, ${urgent})`;
+      const [receipt] = await tx`select * from arcade_play_api.play_support_apply_purchase(
+        ${packageName}, ${urgent}, ${claimed.generation}::bigint, ${binding}, 'supporter_bronze',
+        'PURCHASED', ${stage}, 'synthetic-ack-order', ${completed}::timestamptz, false)`;
+      assert.equal(receipt.outcome, "GRANTED");
+      await tx`select arcade_play_api.play_support_reschedule_inbox(
+        ${packageName}, ${urgent}, ${claimed.generation}::bigint, clock_timestamp(), false)`;
+      const [next] = await tx`select * from arcade_play_api.play_support_claim_inbox(${packageName}, null::bytea)`;
+      assert.deepEqual(next.token_hash, urgent);
+      await tx.unsafe("reset role");
+      const [row] = await tx`select ack_deadline_at from private.play_support_inbox where token_hash = ${urgent}`;
+      assert.equal(row.ack_deadline_at.valueOf(), completed.valueOf() + deadlineMs);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
+
 const assertPokerBotQuarantineSchema = async (sql) => {
   const requiredColumns = await sql`
     select table_name, column_name, is_nullable, column_default
@@ -5519,6 +5555,8 @@ async function main() {
 
   await runMigrations(sql, migrationsWithoutBootstrapSeeds);
   await assertPlaySupportAttemptContract(sql);
+  await assertPlaySupportAckDeadline(sql, true);
+  await assertPlaySupportAckDeadline(sql, false);
   await assertPokerBotQuarantineSchema(sql);
   await expectFrozenLegacyAllowlistHashGuard(sql);
   await ensureGenesisFixture(sql);
