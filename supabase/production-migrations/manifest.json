@@ -1463,7 +1463,7 @@
     {
       "file": "20261129163936_play_support_ack_deadline.sql",
       "version": "20261129163936",
-      "sha256": "7bef248512faed9004cd878b22201e65863feffc235fb1b4e41974ffda96a57b",
+      "sha256": "bf88fc72aef5024ebb02a3e767015e6d673b1b5030a31c2b06d3d71e306c315f",
       "category": "needs-production-equivalent",
       "purpose": "#1285 T008.2 provider-derived ACK deadline and bounded claim ordering; separate Stage apply and Production equivalent require OWNER approval"
     }

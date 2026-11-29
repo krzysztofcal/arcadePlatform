@@ -73,6 +73,7 @@ export async function runPlaySupportWork({
         token, store, publisher, observation: observed, allowSend: granted
       });
       if (ack.state === 'STALE') return ack;
+      if (ack.state === 'RECHECK_RECEIPT') return reschedule('RETRY', retryDelay(claim.failureCount, null, random), true);
       if (granted && ack.state !== 'CONFIRMED' && !(ack.state === 'NO_ATTEMPT' && observed.acknowledged)) {
         return reschedule('RETRY', retryDelay(claim.failureCount, ack.retryAfterMs, random), true);
       }

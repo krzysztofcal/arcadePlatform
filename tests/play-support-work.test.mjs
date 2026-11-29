@@ -83,6 +83,12 @@ test('terminal receipt settles acknowledged evidence without issuing another ACK
   assert.deepEqual(await f.run(), { state: 'COMPLETE' });
   assert.deepEqual(f.calls, [['apply', 'CANCELLED', 'mock_binding', 3], ['finish', 'CONFIRMED'], ['complete']]);
 
+  const ambiguous = fixture({
+    observation: { ...observation, acknowledgementState: undefined }, apply: 'TERMINAL', previousAck: 'in-flight'
+  });
+  assert.deepEqual(await ambiguous.run(), { state: 'RETRY' });
+  assert.deepEqual(ambiguous.calls, [['apply', 'CANCELLED', 'mock_binding', 3], ['reschedule', time + 30000, true]]);
+
   const ineligible = fixture({ apply: 'ACCOUNT_INACTIVE', previousAck: 'in-flight', ackOutcome: 'NOT_ELIGIBLE' });
   assert.deepEqual(await ineligible.run(), { state: 'SUPPORT_REQUIRED', reason: 'ACCOUNT_INACTIVE' });
   assert.deepEqual(ineligible.calls, [

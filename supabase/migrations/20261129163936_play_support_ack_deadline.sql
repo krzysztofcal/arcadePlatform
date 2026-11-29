@@ -26,7 +26,7 @@ begin
         else least(i.ack_deadline_at,
           case when pg_catalog.isfinite(purchase.completed_at)
             then purchase.completed_at + case when purchase.is_test then interval '3 minutes' else interval '3 days' end
-            else pg_catalog.clock_timestamp() end)
+            else '-infinity'::timestamptz end)
         end
       where i.token_hash = p_token_hash and i.package_name = p_package_name
         and i.generation = p_generation and i.lease_until > pg_catalog.clock_timestamp();
@@ -39,7 +39,10 @@ $deadline$);
     raise exception 'unexpected play support claim definition';
   end if;
   execute pg_catalog.replace(definition, claim_marker, $order$order by
-    case when i.ack_deadline_at <= claimed_at + interval '2 minutes' then i.ack_deadline_at end nulls last,
+    case when i.ack_deadline_at = '-infinity'::timestamptz
+      or (i.ack_deadline_at > claimed_at and i.ack_deadline_at <= claimed_at +
+        case when i.package_name = 'pl.kcswh.arcadepoker.stage' then interval '2 minutes' else interval '24 hours' end)
+      then i.ack_deadline_at end nulls last,
     i.next_check_at, i.token_hash$order$);
 
   select pg_catalog.pg_get_functiondef('arcade_play_api.play_support_complete_inbox(uuid,bigint)'::regprocedure)
@@ -56,3 +59,24 @@ $install$;
 
 revoke create on schema arcade_play_api from play_support_owner;
 revoke play_support_owner from current_user granted by current_user;
+
+do $boundary$
+begin
+  if pg_catalog.has_schema_privilege('play_support_owner', 'arcade_play_api', 'CREATE')
+    or pg_catalog.pg_has_role(current_user, 'play_support_owner', 'SET')
+      and not exists (select 1 from pg_catalog.pg_roles where rolname = current_user and rolsuper)
+    or exists (
+      select 1 from pg_catalog.pg_proc p
+      cross join lateral pg_catalog.aclexplode(coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))) a
+      where p.oid in (
+        'arcade_play_api.play_support_apply_purchase(text,bytea,bigint,text,text,text,boolean,text,timestamptz,boolean)'::regprocedure,
+        'arcade_play_api.play_support_claim_inbox(text,bytea)'::regprocedure,
+        'arcade_play_api.play_support_complete_inbox(uuid,bigint)'::regprocedure)
+        and (p.proowner <> 'play_support_owner'::regrole or not p.prosecdef
+          or a.grantee not in (p.proowner, 'play_support_writer'::regrole)
+          or (a.grantee = 'play_support_writer'::regrole and a.is_grantable))
+    ) then
+    raise exception 'unexpected play support ACK deadline privilege';
+  end if;
+end;
+$boundary$;
