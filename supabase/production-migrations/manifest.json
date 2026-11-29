@@ -1445,6 +1445,13 @@
       "sha256": "1d538410906445de427291949d1fd34f29ced41a516205232a2a4d32065b3ce5",
       "category": "needs-production-equivalent",
       "purpose": "#1285 Stage checkout attempt contract; no sale enablement; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129115213_play_support_restore_binding.sql",
+      "version": "20261129115213",
+      "sha256": "fed06f8641d92bee90b3c81472bcca64ec1f8f08c7587b393c766dcb8f9297e0",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 scoped Stage restore binding lookup; separate Stage apply and Production equivalent require OWNER approval"
     }
   ]
 }
