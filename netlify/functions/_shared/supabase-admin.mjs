@@ -181,7 +181,7 @@ function normalizeSupabaseUrl(raw) {
   }
 }
 
-async function verifySupabaseJwtRemote(token) {
+async function verifySupabaseJwtRemote(token, requestOptions) {
   const baseUrl = normalizeSupabaseUrl(SUPABASE_URL);
   if (!baseUrl || !SUPABASE_AUTH_API_KEY) {
     return buildJwtAuthResult({ provided: true, valid: false, reason: "remote_verify_unconfigured" });
@@ -189,6 +189,7 @@ async function verifySupabaseJwtRemote(token) {
   let response;
   try {
     response = await fetch(baseUrl + "/auth/v1/user", {
+      ...requestOptions,
       method: "GET",
       headers: {
         apikey: SUPABASE_AUTH_API_KEY,
@@ -350,5 +351,6 @@ export {
   extractBearerToken,
   klog,
   verifySupabaseJwt,
+  verifySupabaseJwtRemote,
   beginSql,
 };

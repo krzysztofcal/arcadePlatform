@@ -121,9 +121,18 @@ const expectNegativeBalanceGuard = async (sql) => {
 
 const dropAndRecreateSchema = async (sql) => {
   await assertTestDatabase(sql);
-  await sql.unsafe("drop schema if exists private cascade;");
-  await sql.unsafe("drop schema if exists public cascade;");
+  await assertDisposableRoleFixtureCluster(sql);
+  // Reset role and schema state created by the Stage migrations in this
+  // disposable cluster before replaying the migration sequence.
+  await sql.unsafe("drop schema if exists arcade_ws_api, arcade_play_api, private, public cascade;");
+  for (const role of ["play_support_owner", "arcade_ws_runtime", "play_support_writer"]) {
+    if ((await sql`select 1 from pg_catalog.pg_roles where rolname = ${role}`).length) {
+      await sql.unsafe(`drop owned by "${role}"`);
+      await sql.unsafe(`drop role "${role}"`);
+    }
+  }
   await sql.unsafe("create schema public;");
+  await sql.unsafe("grant usage on schema public to public;");
 };
 
 const migrationsDir = path.join(process.cwd(), "supabase", "migrations");
@@ -164,6 +173,132 @@ const runMigrations = async (sql, files) => {
     await runMigration(sql, file);
   }
 };
+
+async function assertPlaySupportAttemptContract(sql) {
+  const user = "00000000-0000-4000-8000-000000000001";
+  const other = "00000000-0000-4000-8000-000000000002";
+  const attempt = "10000000-0000-4000-8000-000000000001";
+  const proof = Buffer.alloc(32, 1);
+  const sku = "supporter_bronze";
+  const packageName = "pl.kcswh.arcadepoker.stage";
+  const rollback = new Error("rollback attempt fixture");
+  try {
+    await sql.begin(async tx => {
+      const checkout = async (actor, action, intent = null, native = null, hash = null) => {
+        const [row] = await tx`select * from arcade_play_api.play_support_checkout(
+          ${actor}::uuid,${sku},${action},${intent}::uuid,${native}::uuid,${hash}::bytea)`;
+        return row;
+      };
+      await tx.unsafe("set local role play_support_writer");
+      const pristine = await checkout(user, "prepare");
+      assert.equal((await checkout(user, "cancel", pristine.intent_id)).outcome, "CLOSED");
+      const current = await checkout(user, "prepare");
+      assert.notEqual(current.intent_id, pristine.intent_id);
+      const authorized = await checkout(user, "authorize", current.intent_id, attempt, proof);
+      assert.equal(authorized.outcome, "AUTHORIZED");
+      assert.equal((await checkout(user, "cancel", current.intent_id, attempt, proof)).outcome, "DENIED");
+      assert.equal((await checkout(other, "recover", current.intent_id, attempt, proof)).outcome, "DENIED");
+      assert.equal((await checkout(user, "recover", current.intent_id, attempt, Buffer.alloc(32, 2))).outcome, "DENIED");
+
+      // A receipt for a previous intent can arrive again after a new launch.
+      await tx.unsafe("reset role");
+      const oldHash = Buffer.alloc(32, 3);
+      await tx`insert into private.play_support_receipts
+        (package_name, token_hash, binding_id, intent_id, sku, provider_state, is_test)
+        values (${packageName}, ${oldHash}, ${authorized.account_binding}, ${pristine.intent_id}, ${sku}, 'REVOKED', true)`;
+      await tx`insert into private.play_support_inbox (token_hash, package_name, generation, lease_until)
+        values (${oldHash}, ${packageName}, 1, clock_timestamp() + interval '30 seconds')`;
+      await tx`update private.play_support_intents set created_at = clock_timestamp() - interval '25 hours',
+        permit_expires_at = clock_timestamp() - interval '1 hour' where id = ${current.intent_id}`;
+
+      await tx.unsafe("set local role play_support_writer");
+      const [replay] = await tx`select * from arcade_play_api.play_support_apply_purchase(
+        ${packageName}, ${oldHash}, 1::bigint, ${authorized.account_binding}, ${sku}, 'PURCHASED', true, null, null, false)`;
+      assert.equal(replay.outcome, "TERMINAL");
+      assert.equal((await checkout(user, "prepare")).outcome, "BLOCKED");
+      assert.equal((await checkout(user, "cancel", current.intent_id)).outcome, "DENIED");
+      const recovered = await checkout(user, "recover", current.intent_id, attempt, proof);
+      assert.equal(recovered.outcome, "AUTHORIZED");
+      assert.equal(recovered.intent_id, current.intent_id);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
+
+async function assertPlaySupportAckDeadline(sql, stage) {
+  const rollback = new Error("rollback ACK fixture");
+  try {
+    await sql.begin(async tx => {
+      const user = "00000000-0000-4000-8000-000000000001";
+      const binding = "a".repeat(32);
+      const packageName = stage ? "pl.kcswh.arcadepoker.stage" : "pl.kcswh.arcadepoker";
+      const deadlineMs = stage ? 180000 : 3 * 86400000;
+      const urgent = Buffer.alloc(32, 1);
+      const ordinary = Buffer.alloc(32, 2);
+      const completed = new Date(Date.now() - deadlineMs + (stage ? 55000 : 4 * 60000));
+      await tx`insert into private.play_support_bindings values (${binding}, ${stage ? 'stage' : 'production'}, ${user}::uuid)`;
+      await tx.unsafe("set local role play_support_writer");
+      for (const hash of [ordinary, urgent]) {
+        await tx`select arcade_play_api.play_support_enqueue_inbox(${packageName}, ${hash}, 1,
+          ${Buffer.alloc(12)}, ${Buffer.alloc(1)}, ${Buffer.alloc(16)}, null, null)`;
+      }
+      const [claimed] = await tx`select * from arcade_play_api.play_support_claim_inbox(${packageName}, ${urgent})`;
+      const [receipt] = await tx`select * from arcade_play_api.play_support_apply_purchase(
+        ${packageName}, ${urgent}, ${claimed.generation}::bigint, ${binding}, 'supporter_bronze',
+        'PURCHASED', ${stage}, 'synthetic-ack-order', ${completed}::timestamptz, false)`;
+      assert.equal(receipt.outcome, "GRANTED");
+      await tx`select arcade_play_api.play_support_reschedule_inbox(
+        ${packageName}, ${urgent}, ${claimed.generation}::bigint, clock_timestamp(), false)`;
+      const [next] = await tx`select * from arcade_play_api.play_support_claim_inbox(${packageName}, null::bytea)`;
+      assert.deepEqual(next.token_hash, urgent);
+      await tx.unsafe("reset role");
+      const [row] = await tx`select ack_deadline_at from private.play_support_inbox where token_hash = ${urgent}`;
+      assert.equal(row.ack_deadline_at.valueOf(), completed.valueOf() + deadlineMs);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
+
+async function assertPlaySupportIncidentHandoff(sql) {
+  const rollback = new Error("rollback Play incident fixture");
+  try {
+    await sql.begin(async tx => {
+      const pkg = "pl.kcswh.arcadepoker.stage";
+      const binding = "a".repeat(32);
+      const hash = Buffer.alloc(32, 4);
+      await tx`insert into private.play_support_bindings values
+        (${binding}, 'stage', '00000000-0000-4000-8000-000000000001')`;
+      await tx`insert into private.play_support_inbox (package_name, token_hash, generation, lease_until)
+        values (${pkg}, ${hash}, 1, clock_timestamp() + interval '30 seconds')`;
+      const [acl] = await tx`select has_function_privilege('play_support_writer',
+        'private.play_support_accept_incident(bytea,text,text)', 'EXECUTE') as allowed`;
+      assert.equal(acl.allowed, false);
+      await tx.unsafe("set local role play_support_writer");
+      const safe = async () => (await tx`select arcade_play_api.play_support_stage_checkout_safe() as safe`)[0].safe;
+      const record = async generation => (await tx`select arcade_play_api.play_support_record_incident(
+        ${pkg}, ${hash}, ${generation}::bigint, 'REAL_STAGE_PURCHASE', ${binding}) as done`)[0].done;
+      assert.equal(await record(2), false);
+      assert.equal(await safe(), true);
+      assert.equal(await record(1), true);
+      assert.equal(await safe(), false);
+      await tx.unsafe("reset role");
+      const [accepted] = await tx`select private.play_support_accept_incident(
+        ${hash}, 'REAL_STAGE_PURCHASE', 'fixture-operator') as done`;
+      assert.equal(accepted.done, true);
+      const [row] = await tx`select support_operator, generation from private.play_support_inbox where token_hash = ${hash}`;
+      assert.equal(row.support_operator, "fixture-operator");
+      assert.equal(Number(row.generation), 1);
+      assert.equal(await safe(), false);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
 
 const assertPokerBotQuarantineSchema = async (sql) => {
   const requiredColumns = await sql`
@@ -5456,6 +5591,10 @@ async function main() {
   await dropAndRecreateSchema(sql);
 
   await runMigrations(sql, migrationsWithoutBootstrapSeeds);
+  await assertPlaySupportAttemptContract(sql);
+  await assertPlaySupportAckDeadline(sql, true);
+  await assertPlaySupportAckDeadline(sql, false);
+  await assertPlaySupportIncidentHandoff(sql);
   await assertPokerBotQuarantineSchema(sql);
   await expectFrozenLegacyAllowlistHashGuard(sql);
   await ensureGenesisFixture(sql);

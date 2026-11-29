@@ -115,5 +115,6 @@ test('reads one pinned page of void evidence and refuses an expired window witho
   assert.equal(queries[1].get('startTime'), null);
   await assert.rejects(publisher.listVoidedPurchases({ startMs: now - 31 * 86400000, endMs: now }),
     { code: 'play_support_invalid_void_window' });
+  await assert.rejects(publisher.listVoidedPurchases({ startMs, endMs: now }, AbortSignal.abort()));
   assert.equal(queries.length, 2);
 });

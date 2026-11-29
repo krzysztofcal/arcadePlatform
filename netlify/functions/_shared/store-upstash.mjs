@@ -600,11 +600,16 @@ function createMemoryStore() {
   };
 }
 
-async function call(cmd, ...args) {
+function call(cmd, ...args) {
+  return callWithSignal(cmd, undefined, ...args);
+}
+
+async function callWithSignal(cmd, signal, ...args) {
   const url = `${BASE}/${cmd}/${args.map(encodeURIComponent).join("/")}`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${TOKEN}` },
     cache: "no-store",
+    signal,
   });
   if (!res.ok) throw new Error(`Upstash ${cmd} failed: ${res.status}`);
   const data = await res.json();
@@ -625,10 +630,12 @@ const remoteStore = {
     if (!Array.isArray(result) || !Array.isArray(result[1])) throw new Error('invalid_scan_result');
     return { cursor: String(result[0]), keys: result[1] };
   },
-  async get(key) { return call("GET", key); },
+  async get(key, { signal } = {}) { return callWithSignal("GET", signal, key); },
   async mget(keys) { return keys.length ? call("MGET", ...keys) : []; },
   async set(key, value) { return call("SET", key, String(value)); },
-  async setex(key, seconds, value) { return call("SETEX", key, String(seconds), String(value)); },
+  async setex(key, seconds, value, { signal } = {}) {
+    return callWithSignal("SETEX", signal, key, String(seconds), String(value));
+  },
   async setNxEx(key, seconds, value) { return remoteStore.eval(SET_NX_EX_SCRIPT, [key], [String(value), String(seconds)]); },
   async incrBy(key, delta) { return call("INCRBY", key, String(delta)); },
   async decrBy(key, delta) { return call("DECRBY", key, String(delta)); },

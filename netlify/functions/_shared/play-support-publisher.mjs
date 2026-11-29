@@ -65,13 +65,15 @@ export function createPlaySupportPublisher({ environment, credentials, fetchImpl
     throw failure('play_support_publisher_config');
   }
 
-  async function request(url, options, json = true, phase = 'purchase') {
+  async function request(url, options, json = true, phase = 'purchase', budget) {
     let response;
     try {
+      budget?.throwIfAborted();
+      const timeout = AbortSignal.timeout(5000);
       response = await fetchImpl(url, {
         ...options,
         redirect: 'error',
-        signal: AbortSignal.timeout(5000)
+        signal: budget ? AbortSignal.any([timeout, budget]) : timeout
       });
     } catch {
       throw failure('play_support_publisher_unavailable', { phase });
@@ -129,8 +131,19 @@ export function createPlaySupportPublisher({ environment, credentials, fetchImpl
     return refreshing;
   }
 
-  async function callPlay(path, method, json, phase = 'purchase') {
-    const bearer = await accessToken();
+  async function callPlay(path, method, json, budget, phase = 'purchase') {
+    budget?.throwIfAborted();
+    let abort;
+    let bearer;
+    try {
+      const access = accessToken();
+      bearer = budget ? await Promise.race([access, new Promise((_, reject) => {
+        abort = () => reject(failure('play_support_publisher_budget'));
+        budget.addEventListener('abort', abort, { once: true });
+      })]) : await access;
+    } finally {
+      if (abort) budget.removeEventListener('abort', abort);
+    }
     try {
       return await request(PUBLISHER_ROOT + '/' + packageName + path, {
         method,
@@ -140,7 +153,7 @@ export function createPlaySupportPublisher({ environment, credentials, fetchImpl
           ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {})
         },
         ...(method === 'POST' ? { body: '{}' } : {})
-      }, json, phase);
+      }, json, phase, budget);
     } catch (error) {
       if (error.status === 401 && cachedToken === bearer) expiresAt = 0;
       throw error;
@@ -148,10 +161,10 @@ export function createPlaySupportPublisher({ environment, credentials, fetchImpl
   }
 
   return {
-    async readPurchase(token) {
-      return callPlay('/purchases/productsv2/tokens/' + encodeToken(token), 'GET', true);
+    async readPurchase(token, budget) {
+      return callPlay('/purchases/productsv2/tokens/' + encodeToken(token), 'GET', true, budget);
     },
-    async listVoidedPurchases({ startMs, endMs, pageToken = null }) {
+    async listVoidedPurchases({ startMs, endMs, pageToken = null }, budget) {
       const currentTime = now();
       if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) ||
           startMs < currentTime - 30 * 86_400_000 || startMs >= endMs || endMs > currentTime ||
@@ -169,7 +182,7 @@ export function createPlaySupportPublisher({ environment, credentials, fetchImpl
         query.set('startTime', String(startMs));
         query.set('endTime', String(endMs));
       }
-      const result = await callPlay('/purchases/voidedpurchases?' + query, 'GET', true, 'voided');
+      const result = await callPlay('/purchases/voidedpurchases?' + query, 'GET', true, budget, 'voided');
       const purchases = result.voidedPurchases ?? [];
       const pagination = result.tokenPagination;
       const nextPageToken = pagination?.nextPageToken ?? null;
@@ -182,9 +195,9 @@ export function createPlaySupportPublisher({ environment, credentials, fetchImpl
       }
       return { purchases, nextPageToken };
     },
-    async acknowledge(sku, token) {
+    async acknowledge(sku, token, budget) {
       if (!SKUS.has(sku)) throw failure('play_support_invalid_sku');
-      return callPlay('/purchases/products/' + sku + '/tokens/' + encodeToken(token) + ':acknowledge', 'POST', false);
+      return callPlay('/purchases/products/' + sku + '/tokens/' + encodeToken(token) + ':acknowledge', 'POST', false, budget);
     }
   };
 }

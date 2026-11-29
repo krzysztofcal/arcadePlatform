@@ -47,8 +47,15 @@ export function inspectPlaySupportPurchase(purchase, { environment, accountBindi
     sku: productId,
     orderId: typeof orderId === 'string' && orderId.length <= 128 ? orderId : null,
     acknowledged: ack === ACKNOWLEDGED,
+    acknowledgementKnown: ack === ACKNOWLEDGED || ack === ACK_PENDING,
     completedAt: state === 'PURCHASED' && typeof purchaseCompletionTime === 'string' &&
       purchaseCompletionTime.length <= 40 && Number.isFinite(Date.parse(purchaseCompletionTime))
       ? purchaseCompletionTime : null
   };
+}
+
+// Only call on an authenticated response for the pinned Stage package.
+export function isRealStagePurchase(purchase, accountBinding, sku) {
+  const observation = inspectPlaySupportPurchase(purchase, { environment: 'production', accountBinding, sku });
+  return observation.state === 'PURCHASED' && Boolean(observation.orderId?.trim());
 }
