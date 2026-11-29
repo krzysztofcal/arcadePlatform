@@ -40,7 +40,7 @@ function fixture(build = target()) {
       : { valid: false },
     getRedis: async () => ({ get: async () => heartbeat ? String(Date.now() + 25000) : null }),
     createRuntime: () => ({
-      beginSupportSql: async fn => fn({ unsafe: async (sql, [userId]) => {
+      beginSupportSql: async fn => fn({ unsafe: async (sql, [userId] = []) => {
         assert.equal(userId, user);
         const restore = sql.includes('play_support_restore_binding');
         calls.push(restore ? 'restore' : 'checkout');
@@ -54,6 +54,7 @@ function fixture(build = target()) {
         productLineItem: [{ productId: 'supporter_gold', productOfferDetails: { quantity: 1 } }]
       }) },
       store: {
+        stageCheckoutSafe: async () => true,
         enqueue: async () => { calls.push('enqueue'); return true; },
         claim: async () => ({ tokenHash: Buffer.alloc(32), generation: 1, failureCount: 0 }),
         applyPurchase: async () => { calls.push('pending'); return { outcome: 'PENDING', receiptId: 'fixture' }; },

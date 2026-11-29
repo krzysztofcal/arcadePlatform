@@ -10,9 +10,9 @@ export function createPlaySupportIntake({ environment, packageName, codec, store
       return store.enqueue(packageName, tokenHash, envelope, { messageId, eventAt });
     },
 
-    process({ token }, expectedPurchase) {
+    process({ token }, expectedPurchase, signal) {
       return runPlaySupportWork({
-        environment, packageName, tokenHash: hash(token), store, publisher, codec, expectedPurchase
+        environment, packageName, tokenHash: hash(token), store, publisher, codec, expectedPurchase, signal
       });
     },
 

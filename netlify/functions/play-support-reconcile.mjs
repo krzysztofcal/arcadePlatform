@@ -10,7 +10,7 @@ import { runPlaySupportWork } from './_shared/play-support-work.mjs';
 const path = '/.netlify/functions/play-support-reconcile';
 const tokenPattern = /^[a-f0-9]{64}$/;
 const healthyStates = new Set(['NO_WORK', 'COMPLETE', 'PENDING']);
-const states = new Set([...healthyStates, 'RETRY', 'STALE', 'SUPPORT_REQUIRED']);
+const states = new Set([...healthyStates, 'RETRY', 'STALE', 'SUPPORT_REQUIRED', 'REAL_STAGE_PURCHASE']);
 
 export function createStageReconcileEntry(build, env, {
   connect = postgres, runWork = runPlaySupportWork, now = Date.now, getRedis
@@ -37,7 +37,9 @@ export function createStageReconcileEntry(build, env, {
       if (!states.has(state)) return reply(503);
       // A Redis outage must not stop the supervisor from draining purchases.
       if (healthyStates.has(state)) await heartbeat.refresh(expiresAt);
-      return Response.json({ state }, { headers: { 'Cache-Control': 'no-store' } });
+      // An incident recorded by native verification may be waiting on backoff.
+      const checkoutPaused = !await runtime.store.stageCheckoutSafe();
+      return Response.json({ state, checkoutPaused }, { headers: { 'Cache-Control': 'no-store' } });
     } catch {
       return reply(503);
     }

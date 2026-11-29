@@ -22,6 +22,7 @@ function fixture({ observation = purchase, apply = 'GRANTED', completes = true, 
   const calls = [];
   const store = {
     claim: async () => claim,
+    recordIncident: async (_, reason) => { calls.push(['incident', reason]); return true; },
     applyPurchase: async input => {
       calls.push(['apply', input.state, input.accountBinding, input.generation]);
       return { outcome: apply, receiptId };
@@ -58,8 +59,8 @@ test('pending and mismatched package context never grant or acknowledge', async 
   assert.deepEqual(await pending.run(), { state: 'PENDING' });
   assert.deepEqual(pending.calls, [['apply', 'PENDING', 'mock_binding', 3], ['reschedule', time + 10000, false]]);
   const invalid = fixture({ observation: { ...purchase, testPurchaseContext: undefined } });
-  assert.deepEqual(await invalid.run(), { state: 'SUPPORT_REQUIRED', reason: 'unexpected_purchase_context' });
-  assert.deepEqual(invalid.calls, [['reschedule', time + 30000, true]]);
+  assert.deepEqual(await invalid.run(), { state: 'REAL_STAGE_PURCHASE' });
+  assert.deepEqual(invalid.calls, [['incident', 'REAL_STAGE_PURCHASE'], ['reschedule', time + 30000, true]]);
 });
 
 test('a newer event observed during completion leaves work queued for another read', async () => {
@@ -92,6 +93,6 @@ test('terminal receipt settles acknowledged evidence without issuing another ACK
   const ineligible = fixture({ apply: 'ACCOUNT_INACTIVE', previousAck: 'in-flight', ackOutcome: 'NOT_ELIGIBLE' });
   assert.deepEqual(await ineligible.run(), { state: 'SUPPORT_REQUIRED', reason: 'ACCOUNT_INACTIVE' });
   assert.deepEqual(ineligible.calls, [
-    ['apply', 'PURCHASED', 'mock_binding', 3], ['finish', 'NOT_ACKNOWLEDGED'], ['reschedule', time + 30000, true]
+    ['apply', 'PURCHASED', 'mock_binding', 3], ['finish', 'NOT_ACKNOWLEDGED'], ['incident', 'ACCOUNT_INACTIVE'], ['reschedule', time + 30000, true]
   ]);
 });

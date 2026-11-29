@@ -1,6 +1,6 @@
 import { createPlaySupportCapabilities, playSupportBinding, playSupportUuid } from './play-support-capability.mjs';
 import { createPlaySupportIntake } from './play-support-intake.mjs';
-import { inspectPlaySupportPurchase } from './play-support-purchase.mjs';
+import { inspectPlaySupportPurchase, isRealStagePurchase } from './play-support-purchase.mjs';
 
 const environment = 'stage';
 const packageName = 'pl.kcswh.arcadepoker.stage';
@@ -57,13 +57,16 @@ export function createPlaySupportVerification({
         if (await allowSubmission(request, scope.binding) !== true) return reply(403);
         // Admit only authoritative evidence matching the signed account scope.
         // The shared worker re-reads Google under its lease before applying.
-        const purchase = await publisher.readPurchase(token);
+        const signal = AbortSignal.timeout(10000);
+        const purchase = await publisher.readPurchase(token, signal);
         const observed = inspectPlaySupportPurchase(purchase, {
           environment, accountBinding: scope.binding, sku: scope.sku
         });
-        if (observed.state === 'REJECTED') return reply(202);
+        const realStagePurchase = isRealStagePurchase(purchase, scope.binding, scope.sku);
+        if (observed.state === 'REJECTED' && !realStagePurchase) return reply(202);
         if (!await intake.enqueue({ token })) return reply(503);
-        const result = await intake.process({ token }, scope);
+        const result = await intake.process({ token }, scope, signal);
+        if (realStagePurchase || result.state === 'REAL_STAGE_PURCHASE') return reply(503);
         if (result.state !== 'COMPLETE' && await recoveryHealthy() !== true) return reply(503);
         return reply(202);
       } catch {
