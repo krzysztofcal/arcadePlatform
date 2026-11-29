@@ -311,6 +311,16 @@ async function assertPlaySupportVerifiedVoid(sql) {
       const replacement = Buffer.alloc(32, 6);
       await tx`insert into private.play_support_bindings values (${binding}, 'stage', ${user}::uuid)`;
       await tx.unsafe("set local role play_support_writer");
+      const [cursor] = await tx`select * from arcade_play_api.play_support_void_cursor(${pkg})`;
+      const checkpoint = async (current, end, next) => (await tx`
+        select arcade_play_api.play_support_advance_void_cursor(${pkg}, ${current.checked_through},
+          ${current.window_end}, ${current.page_token}, ${end}, ${next}) as ok`)[0].ok;
+      const end = new Date(Date.now() - 5000);
+      assert.equal(await checkpoint(cursor, end, "next"), true);
+      assert.equal(await checkpoint(cursor, end, null), false);
+      const [page] = await tx`select * from arcade_play_api.play_support_void_cursor(${pkg})`;
+      assert.equal(page.page_token, "next");
+      assert.equal(await checkpoint(page, end, null), true);
       const claim = async (hash) => {
         await tx`select arcade_play_api.play_support_enqueue_inbox(${pkg}, ${hash}, 1,
           ${Buffer.alloc(12)}, ${Buffer.alloc(1)}, ${Buffer.alloc(16)}, null, null)`;
@@ -319,6 +329,28 @@ async function assertPlaySupportVerifiedVoid(sql) {
       const apply = async (work, order, state) => (await tx`select * from arcade_play_api.play_support_apply_purchase(
         ${pkg}, ${work.token_hash}, ${work.generation}::bigint, ${binding}, 'supporter_bronze',
         ${state}, true, ${order}, clock_timestamp(), false)`)[0];
+      const absent = Buffer.alloc(32, 7);
+      const absentWork = await claim(absent);
+      const [hint] = await tx`select arcade_play_api.play_support_record_void_hint(${pkg}, ${absent}, 'absent-order') as ok`;
+      assert.equal(hint.ok, true);
+      assert.equal((await apply(absentWork, "absent-order", "PURCHASED")).outcome, "STALE");
+      const complete = async (hash, order) => (await tx`select
+        arcade_play_api.play_support_void_complete(${pkg}, ${hash}, ${order}) as ok`)[0].ok;
+      assert.equal(await complete(absent, "absent-order"), false);
+      await tx`select arcade_play_api.play_support_record_verified_void(${pkg}, ${absent}, 'absent-order')`;
+      const [absentResult] = await tx`select * from arcade_play_api.play_support_apply_verified_void(
+        ${pkg}, ${absent}, ${absentWork.generation}::bigint)`;
+      assert.equal(absentResult.outcome, "VOID_WITHOUT_RECEIPT");
+      assert.equal(await complete(absent, "absent-order"), true);
+      assert.equal(await complete(absent, "different-order"), false);
+      const pending = Buffer.alloc(32, 8);
+      const pendingWork = await claim(pending);
+      assert.equal((await apply(pendingWork, null, "PENDING")).outcome, "PENDING");
+      await tx`select arcade_play_api.play_support_record_verified_void(${pkg}, ${pending}, 'pending-order')`;
+      const [pendingVoid] = await tx`select * from arcade_play_api.play_support_apply_verified_void(
+        ${pkg}, ${pending}, ${pendingWork.generation}::bigint)`;
+      assert.equal(pendingVoid.outcome, "ALREADY_ABSENT");
+      assert.equal(await complete(pending, "pending-order"), true);
       const oldWork = await claim(old);
       const original = await apply(oldWork, "old-order", "PURCHASED");
       assert.equal(original.outcome, "GRANTED");

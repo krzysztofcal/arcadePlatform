@@ -55,11 +55,14 @@ export function createPlaySupportRtdnHandler({
     if (notice.testNotification && !oneTime && !notice.voidedPurchaseNotification && !notice.subscriptionNotification) {
       return reply(204);
     }
-    // Voids need their own authoritative reconciliation. Do not consume them
-    // as if a ProductPurchaseV2 observation alone handled the event.
-    if (notice.voidedPurchaseNotification) return reply(503);
-    if (!oneTime) return reply(400);
-    const token = oneTime.purchaseToken;
+    const voided = notice.voidedPurchaseNotification;
+    if (voided && (oneTime || notice.subscriptionNotification || notice.testNotification)) return reply(400);
+    if (voided?.productType === 1 || (voided?.productType === 2 && voided?.refundType === 2)) return reply(204);
+    if (voided && (voided.productType !== 2 || voided.refundType !== 1 ||
+        typeof voided.orderId !== 'string' || !voided.orderId || voided.orderId.length > 128 ||
+        voided.orderId.trim() !== voided.orderId)) return reply(400);
+    if (!oneTime && !voided) return reply(400);
+    const token = (voided ?? oneTime).purchaseToken;
     const messageId = push.message.messageId;
     const stamp = Number(notice.eventTimeMillis);
     if (typeof token !== 'string' || !token || Buffer.byteLength(token) > 8192 ||
@@ -70,6 +73,12 @@ export function createPlaySupportRtdnHandler({
 
     const input = { environment, packageName, token, messageId, eventAt: new Date(stamp) };
     try {
+      if (voided) {
+        const hinted = { ...input, voidHint: voided.orderId };
+        if (await isComplete(hinted)) return reply(204);
+        if (!await enqueue(hinted)) return reply(503);
+        return reply(await isComplete(hinted) ? 204 : 503);
+      }
       if (!await enqueue(input)) return reply(503);
       const result = await process(input);
       if (result.state === 'COMPLETE' || (result.state === 'NO_WORK' && await isComplete(input))) return reply(204);

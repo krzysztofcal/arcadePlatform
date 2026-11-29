@@ -60,6 +60,7 @@ test('one approved recovery call claims the next Stage item without a caller-sup
   const writes = [];
   const handler = createStageReconcileEntry(build, env, {
     now: () => time,
+    scanVoids: async () => 'VOID_NOT_DUE',
     connect: () => ({ begin: fn => fn({ unsafe: async () => [{ safe: true }] }) }),
     getRedis: async () => ({
       async setex(...args) {
@@ -87,7 +88,7 @@ test('one approved recovery call claims the next Stage item without a caller-sup
   assert.equal(calls, 0);
   const response = await handler(recovery(), context);
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { state: 'PENDING', checkoutPaused: false });
+  assert.deepEqual(await response.json(), { state: 'PENDING', checkoutPaused: false, voidState: 'VOID_NOT_DUE' });
   assert.equal(calls, 1);
   assert.deepEqual(writes, [[`kcswh:stage:play-support:recovery:${build.deployId}:${build.sha}`, 30, String(time + 30000)]]);
   redisFails = true;

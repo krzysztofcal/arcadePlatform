@@ -36,11 +36,13 @@ export async function runPlaySupportWork({
   let observed;
   let accountBinding;
   try {
+    if (claim.voidPending) return reschedule('RETRY', 60_000, false);
     token = codec.decrypt(claim.envelope, {
       environment, packageName, tokenHash: claim.tokenHash.toString('hex')
     });
     if (claim.verifiedVoid) {
       applied = await store.applyVerifiedVoid(claim);
+      if (applied.outcome === 'VOID_WITHOUT_RECEIPT') return { state: 'COMPLETE' };
       if (applied.outcome === 'STALE') return { state: 'STALE' };
       if (!['REVOKED', 'ALREADY_ABSENT'].includes(applied.outcome) || !applied.receiptId) {
         return reschedule('SUPPORT_REQUIRED', retryDelay(claim.failureCount, null, random), true);
