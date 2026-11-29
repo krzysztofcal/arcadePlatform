@@ -1452,6 +1452,13 @@
       "sha256": "fed06f8641d92bee90b3c81472bcca64ec1f8f08c7587b393c766dcb8f9297e0",
       "category": "needs-production-equivalent",
       "purpose": "#1285 scoped Stage restore binding lookup; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129140230_play_support_attempt_contract.sql",
+      "version": "20261129140230",
+      "sha256": "f5420900ccfb35cb51cc97a04db91ef1637744abbff6cdd4c8621a8817a82f91",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.1 Stage checkout exact-attempt guard; separate Stage apply and Production equivalent require OWNER approval"
     }
   ]
 }

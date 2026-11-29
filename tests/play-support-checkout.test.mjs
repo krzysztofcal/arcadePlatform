@@ -54,6 +54,8 @@ test('checkout rechecks account gates and signs only the authorized attempt afte
   assert.deepEqual(await checkout(userId, input), { outcome: 'DENIED' });
   assert.deepEqual(await checkout(userId, input), { outcome: 'DENIED' });
   assert.equal(commitCount, 2);
+  assert.deepEqual(await checkout(userId, { ...input, action: 'cancel' }), { outcome: 'DENIED' });
+  assert.equal(commitCount, 2);
   gateClosesAtCommit = false;
   recoveryHealthy = async () => false;
   assert.deepEqual(await checkout(userId, { action: 'prepare', sku: input.sku }), { outcome: 'DENIED' });
