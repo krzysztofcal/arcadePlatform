@@ -31,5 +31,5 @@ export function createPlaySupportStageRuntime(env, connect) {
     return sql.begin(fn);
   };
   const store = createPlaySupportWorkStore(beginSupportSql);
-  return { ...playSupportStage, codec, publisher, store };
+  return { ...playSupportStage, beginSupportSql, codec, publisher, store };
 }
