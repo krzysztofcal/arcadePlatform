@@ -1470,7 +1470,7 @@
     {
       "file": "20261129185002_play_support_incidents.sql",
       "version": "20261129185002",
-      "sha256": "a805964d1cb06d4aabe78207a9aa497d3e6d80e23ec82439bdc9826aebe7d278",
+      "sha256": "99189baf9500972edb0a081c6898472409ed6e191873a71301f3dc5231de88b3",
       "category": "needs-production-equivalent",
       "purpose": "#1285 T008.2 scoped incident evidence and operator acceptance; separate Stage apply and Production equivalent require OWNER approval"
     }

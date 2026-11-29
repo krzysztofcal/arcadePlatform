@@ -27,8 +27,9 @@ function fixture(...observations) {
   let now = time;
   const codec = createPlaySupportTokenCodec({ activeVersion: 1, keys: new Map([[1, key]]) });
   const store = {
-    enqueue: async (pkg, tokenHash, envelope) => {
+    enqueue: async (pkg, tokenHash, envelope, { realStageBinding }) => {
       events.push('queued');
+      if (realStageBinding) events.push('REAL_STAGE_PURCHASE');
       claim = { envelope, tokenHash, generation: 1, failureCount: 0 };
       return true;
     },
@@ -123,5 +124,5 @@ test('an attributable real Stage purchase remains durable and receives no grant 
   const f = fixture(real, real);
   const bearer = await f.verification.issueRestore(user);
   assert.equal(await f.submit(bearer), 503);
-  assert.deepEqual(f.events, ['read', 'queued', 'read', 'REAL_STAGE_PURCHASE', 'retry']);
+  assert.deepEqual(f.events, ['read', 'queued', 'REAL_STAGE_PURCHASE']);
 });

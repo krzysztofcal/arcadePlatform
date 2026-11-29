@@ -64,9 +64,10 @@ export function createPlaySupportVerification({
         });
         const realStagePurchase = isRealStagePurchase(purchase, scope.binding, scope.sku);
         if (observed.state === 'REJECTED' && !realStagePurchase) return reply(202);
-        if (!await intake.enqueue({ token })) return reply(503);
+        if (!await intake.enqueue({ token, realStageBinding: realStagePurchase ? scope.binding : null })) return reply(503);
+        if (realStagePurchase) return reply(503);
         const result = await intake.process({ token }, scope, signal);
-        if (realStagePurchase || result.state === 'REAL_STAGE_PURCHASE') return reply(503);
+        if (result.state === 'REAL_STAGE_PURCHASE') return reply(503);
         if (result.state !== 'COMPLETE' && await recoveryHealthy() !== true) return reply(503);
         return reply(202);
       } catch {

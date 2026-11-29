@@ -30,7 +30,7 @@ begin
   begin
     if p_reason is null or p_reason not in (
       'REAL_STAGE_PURCHASE', 'UNBOUND', 'MISMATCH', 'ACCOUNT_INACTIVE', 'DUPLICATE_SKU', 'INELIGIBLE'
-    ) or (p_reason = 'REAL_STAGE_PURCHASE' and (
+    ) or (p_generation is null and p_reason <> 'REAL_STAGE_PURCHASE') or (p_reason = 'REAL_STAGE_PURCHASE' and (
       p_package is distinct from 'pl.kcswh.arcadepoker.stage' or not exists (
         select 1 from private.play_support_bindings b where b.id = p_binding and b.environment = 'stage'
       )
@@ -41,8 +41,8 @@ begin
         support_opened_at = case when i.support_reason = p_reason then i.support_opened_at else pg_catalog.clock_timestamp() end,
         support_operator = case when i.support_reason = p_reason then i.support_operator end,
         support_accepted_at = case when i.support_reason = p_reason then i.support_accepted_at end
-    where i.package_name = p_package and i.token_hash = p_hash and i.generation = p_generation
-      and i.lease_until > pg_catalog.clock_timestamp()
+    where i.package_name = p_package and i.token_hash = p_hash
+      and (p_generation is null or (i.generation = p_generation and i.lease_until > pg_catalog.clock_timestamp()))
       and (i.support_reason is distinct from 'REAL_STAGE_PURCHASE' or p_reason = 'REAL_STAGE_PURCHASE');
     return found;
   end;
@@ -75,6 +75,7 @@ begin
     from public, anon, authenticated, service_role, play_support_writer;
   grant execute on function arcade_play_api.play_support_record_incident(text,bytea,bigint,text,text),
     arcade_play_api.play_support_stage_checkout_safe() to play_support_writer;
+  grant execute on function private.play_support_accept_incident(bytea,text,text) to postgres;
   perform pg_catalog.set_config('role', previous_role, true);
 end;
 $install$;
