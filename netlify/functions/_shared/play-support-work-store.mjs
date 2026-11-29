@@ -20,7 +20,7 @@ export function createPlaySupportWorkStore(beginSupportSql) {
       return row?.result === true;
     },
 
-    async enqueue(packageName, tokenHash, envelope, { messageId = null, eventAt = null, realStageBinding = null } = {}) {
+    async enqueue(packageName, tokenHash, envelope, { messageId = null, eventAt = null, realStageBinding = null, verifiedVoidOrder = null } = {}) {
       return beginSupportSql(async tx => {
         const [row] = await tx.unsafe(
           'select arcade_play_api.play_support_enqueue_inbox($1,$2,$3,$4,$5,$6,$7,$8) as result',
@@ -34,23 +34,37 @@ export function createPlaySupportWorkStore(beginSupportSql) {
           );
           if (incident?.result !== true) throw new Error('play_support_incident_unconfirmed');
         }
+        if (verifiedVoidOrder !== null) {
+          const [voidEvidence] = await tx.unsafe(
+            'select arcade_play_api.play_support_record_verified_void($1,$2,$3) as result',
+            [packageName, tokenHash, verifiedVoidOrder]
+          );
+          if (voidEvidence?.result !== true) throw new Error('play_support_void_evidence_unconfirmed');
+        }
         return true;
       });
     },
 
     async claim(packageName, tokenHash) {
-      const row = await query('select * from arcade_play_api.play_support_claim_inbox($1,$2)', [packageName, tokenHash]);
+      const row = await query('select * from arcade_play_api.play_support_claim_with_void($1,$2)', [packageName, tokenHash]);
       if (!row?.token_hash) return null;
       return {
         packageName,
         tokenHash: row.token_hash,
         generation: row.generation,
         failureCount: Number(row.failure_count),
+        verifiedVoid: row.verified_void === true,
         envelope: {
           keyVersion: row.token_key_version, nonce: row.token_nonce,
           ciphertext: row.token_ciphertext, tag: row.token_tag
         }
       };
+    },
+
+    async applyVerifiedVoid(claim) {
+      const row = await query('select * from arcade_play_api.play_support_apply_verified_void($1,$2,$3)',
+        [claim.packageName, claim.tokenHash, claim.generation]);
+      return { outcome: row?.outcome, receiptId: row?.receipt_id, ackUncertain: row?.ack_uncertain === true };
     },
 
     async applyPurchase(purchase) {

@@ -18,10 +18,11 @@ const purchase = {
   } }]
 };
 
-function fixture({ observation = purchase, apply = 'GRANTED', completes = true, ackOutcome, previousAck = null } = {}) {
+function fixture({ observation = purchase, apply = 'GRANTED', completes = true, ackOutcome, previousAck = null, verifiedVoid = false } = {}) {
   const calls = [];
   const store = {
-    claim: async () => claim,
+    claim: async () => ({ ...claim, verifiedVoid }),
+    applyVerifiedVoid: async () => { calls.push(['verified-void']); return { outcome: 'REVOKED', receiptId }; },
     recordIncident: async (_, reason) => { calls.push(['incident', reason]); return true; },
     applyPurchase: async input => {
       calls.push(['apply', input.state, input.accountBinding, input.generation]);
@@ -95,4 +96,10 @@ test('terminal receipt settles acknowledged evidence without issuing another ACK
   assert.deepEqual(ineligible.calls, [
     ['apply', 'PURCHASED', 'mock_binding', 3], ['finish', 'NOT_ACKNOWLEDGED'], ['incident', 'ACCOUNT_INACTIVE'], ['reschedule', time + 30000, true]
   ]);
+});
+
+test('verified void settles the original receipt without a purchase read or new ACK', async () => {
+  const f = fixture({ verifiedVoid: true });
+  assert.deepEqual(await f.run(), { state: 'COMPLETE' });
+  assert.deepEqual(f.calls, [['verified-void'], ['complete']]);
 });
