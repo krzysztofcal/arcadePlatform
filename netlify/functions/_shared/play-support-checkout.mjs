@@ -20,14 +20,11 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, recove
   // Only a trusted transport may supply the current, independently verified userId.
   return async function checkout(userId, input) {
     const { action, sku, intentId = null, attemptId = null, attemptProof = null } = input ?? {};
-    // For an associated attempt the trusted caller must have durably recorded
-    // cancellation before SDK invocation and fenced late launch responses.
-    const cancelAttempt = action === 'cancel' && (attemptId !== null || attemptProof !== null);
     const launch = action === 'authorize' || action === 'recover';
     if (typeof userId !== 'string' || !uuid.test(userId) || !skus.has(sku) ||
         !(launch || action === 'prepare' || action === 'cancel') ||
         (action === 'prepare' ? intentId !== null : typeof intentId !== 'string' || !uuid.test(intentId)) ||
-        (launch || cancelAttempt
+        (launch
           ? typeof attemptId !== 'string' || !uuid.test(attemptId) ||
             typeof attemptProof !== 'string' || !proof.test(attemptProof)
           : attemptId !== null || attemptProof !== null)) {
@@ -35,7 +32,7 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, recove
     }
     if (await canCheckout(userId) !== true || (action !== 'cancel' && !await runnerReady())) return { outcome: 'DENIED' };
 
-    const proofHash = launch || cancelAttempt ? createHash('sha256').update(attemptProof, 'hex').digest() : null;
+    const proofHash = launch ? createHash('sha256').update(attemptProof, 'hex').digest() : null;
     const row = await beginSupportSql(async tx => {
       const [result] = await tx.unsafe(
         'select * from arcade_play_api.play_support_checkout($1,$2,$3,$4,$5,$6)',

@@ -174,6 +174,59 @@ const runMigrations = async (sql, files) => {
   }
 };
 
+async function assertPlaySupportAttemptContract(sql) {
+  const user = "00000000-0000-4000-8000-000000000001";
+  const other = "00000000-0000-4000-8000-000000000002";
+  const attempt = "10000000-0000-4000-8000-000000000001";
+  const proof = Buffer.alloc(32, 1);
+  const sku = "supporter_bronze";
+  const packageName = "pl.kcswh.arcadepoker.stage";
+  const rollback = new Error("rollback attempt fixture");
+  try {
+    await sql.begin(async tx => {
+      const checkout = async (actor, action, intent = null, native = null, hash = null) => {
+        const [row] = await tx`select * from arcade_play_api.play_support_checkout(
+          ${actor}::uuid,${sku},${action},${intent}::uuid,${native}::uuid,${hash}::bytea)`;
+        return row;
+      };
+      await tx.unsafe("set local role play_support_writer");
+      const pristine = await checkout(user, "prepare");
+      assert.equal((await checkout(user, "cancel", pristine.intent_id)).outcome, "CLOSED");
+      const current = await checkout(user, "prepare");
+      assert.notEqual(current.intent_id, pristine.intent_id);
+      const authorized = await checkout(user, "authorize", current.intent_id, attempt, proof);
+      assert.equal(authorized.outcome, "AUTHORIZED");
+      assert.equal((await checkout(user, "cancel", current.intent_id, attempt, proof)).outcome, "DENIED");
+      assert.equal((await checkout(other, "recover", current.intent_id, attempt, proof)).outcome, "DENIED");
+      assert.equal((await checkout(user, "recover", current.intent_id, attempt, Buffer.alloc(32, 2))).outcome, "DENIED");
+
+      // A receipt for a previous intent can arrive again after a new launch.
+      await tx.unsafe("reset role");
+      const oldHash = Buffer.alloc(32, 3);
+      await tx`insert into private.play_support_receipts
+        (package_name, token_hash, binding_id, intent_id, sku, provider_state, is_test)
+        values (${packageName}, ${oldHash}, ${authorized.account_binding}, ${pristine.intent_id}, ${sku}, 'REVOKED', true)`;
+      await tx`insert into private.play_support_inbox (token_hash, package_name, generation, lease_until)
+        values (${oldHash}, ${packageName}, 1, clock_timestamp() + interval '30 seconds')`;
+      await tx`update private.play_support_intents set created_at = clock_timestamp() - interval '25 hours',
+        permit_expires_at = clock_timestamp() - interval '1 hour' where id = ${current.intent_id}`;
+
+      await tx.unsafe("set local role play_support_writer");
+      const [replay] = await tx`select * from arcade_play_api.play_support_apply_purchase(
+        ${packageName}, ${oldHash}, 1::bigint, ${authorized.account_binding}, ${sku}, 'PURCHASED', true, null, null, false)`;
+      assert.equal(replay.outcome, "TERMINAL");
+      assert.equal((await checkout(user, "prepare")).outcome, "BLOCKED");
+      assert.equal((await checkout(user, "cancel", current.intent_id)).outcome, "DENIED");
+      const recovered = await checkout(user, "recover", current.intent_id, attempt, proof);
+      assert.equal(recovered.outcome, "AUTHORIZED");
+      assert.equal(recovered.intent_id, current.intent_id);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
+
 const assertPokerBotQuarantineSchema = async (sql) => {
   const requiredColumns = await sql`
     select table_name, column_name, is_nullable, column_default
@@ -5465,6 +5518,7 @@ async function main() {
   await dropAndRecreateSchema(sql);
 
   await runMigrations(sql, migrationsWithoutBootstrapSeeds);
+  await assertPlaySupportAttemptContract(sql);
   await assertPokerBotQuarantineSchema(sql);
   await expectFrozenLegacyAllowlistHashGuard(sql);
   await ensureGenesisFixture(sql);
