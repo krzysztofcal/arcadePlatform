@@ -131,7 +131,7 @@ export function createPlaySupportPublisher({ environment, credentials, fetchImpl
     return refreshing;
   }
 
-  async function callPlay(path, method, json, budget) {
+  async function callPlay(path, method, json, budget, phase = 'purchase') {
     budget?.throwIfAborted();
     let abort;
     let bearer;
@@ -153,7 +153,7 @@ export function createPlaySupportPublisher({ environment, credentials, fetchImpl
           ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {})
         },
         ...(method === 'POST' ? { body: '{}' } : {})
-      }, json, 'purchase', budget);
+      }, json, phase, budget);
     } catch (error) {
       if (error.status === 401 && cachedToken === bearer) expiresAt = 0;
       throw error;
@@ -163,6 +163,37 @@ export function createPlaySupportPublisher({ environment, credentials, fetchImpl
   return {
     async readPurchase(token, budget) {
       return callPlay('/purchases/productsv2/tokens/' + encodeToken(token), 'GET', true, budget);
+    },
+    async listVoidedPurchases({ startMs, endMs, pageToken = null }, budget) {
+      const currentTime = now();
+      if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) ||
+          startMs < currentTime - 30 * 86_400_000 || startMs >= endMs || endMs > currentTime ||
+          (pageToken !== null && (typeof pageToken !== 'string' || !/^[\x21-\x7e]{1,2048}$/.test(pageToken)))) {
+        throw failure('play_support_invalid_void_window');
+      }
+      const query = new URLSearchParams({
+        type: '0',
+        includeQuantityBasedPartialRefund: 'true',
+        maxResults: '50'
+      });
+      // Use the flat v3 Discovery parameters, also used by Google's curl sample.
+      if (pageToken) query.set('token', pageToken);
+      else {
+        query.set('startTime', String(startMs));
+        query.set('endTime', String(endMs));
+      }
+      const result = await callPlay('/purchases/voidedpurchases?' + query, 'GET', true, budget, 'voided');
+      const purchases = result.voidedPurchases ?? [];
+      const pagination = result.tokenPagination;
+      const nextPageToken = pagination?.nextPageToken ?? null;
+      if (!Array.isArray(purchases) || purchases.length > 50 ||
+          purchases.some(purchase => !purchase || typeof purchase !== 'object' || Array.isArray(purchase)) ||
+          (pagination != null && (typeof pagination !== 'object' || Array.isArray(pagination))) ||
+          (nextPageToken !== null && (typeof nextPageToken !== 'string' || nextPageToken === pageToken ||
+            !/^[\x21-\x7e]{1,2048}$/.test(nextPageToken)))) {
+        throw failure('play_support_publisher_response', { phase: 'voided' });
+      }
+      return { purchases, nextPageToken };
     },
     async acknowledge(sku, token, budget) {
       if (!SKUS.has(sku)) throw failure('play_support_invalid_sku');
