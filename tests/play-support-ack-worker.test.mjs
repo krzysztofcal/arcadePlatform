@@ -57,7 +57,7 @@ test('fresh claim reconciles a previous acknowledgement without sending it twice
   ]);
 
   const cancelled = fixture({ previous: 'previous-attempt', provider: {
-    ...purchase, purchaseStateContext: { purchaseState: 'CANCELLED' }
+    ...purchase, acknowledgementState: undefined, purchaseStateContext: { purchaseState: 'CANCELLED' }
   } });
   assert.deepEqual(await cancelled.run(), { state: 'RECHECK_RECEIPT' });
   assert.ok(!cancelled.calls.some(([name]) => name === 'ack' || name === 'finish'));

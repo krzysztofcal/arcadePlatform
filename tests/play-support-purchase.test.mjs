@@ -19,7 +19,7 @@ const purchase = {
 test('extracts authoritative purchase facts without treating pending as fulfilled', () => {
   assert.deepEqual(inspectPlaySupportPurchase(purchase, expected), {
     state: 'PURCHASED', sku: expected.sku, orderId: purchase.orderId,
-    acknowledged: false, completedAt: purchase.purchaseCompletionTime
+    acknowledged: false, acknowledgementKnown: true, completedAt: purchase.purchaseCompletionTime
   });
   for (const state of ['PENDING', 'CANCELLED']) {
     const result = inspectPlaySupportPurchase({

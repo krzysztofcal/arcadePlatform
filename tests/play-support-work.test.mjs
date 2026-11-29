@@ -18,7 +18,7 @@ const purchase = {
   } }]
 };
 
-function fixture({ observation = purchase, apply = 'GRANTED', completes = true, ackOutcome } = {}) {
+function fixture({ observation = purchase, apply = 'GRANTED', completes = true, ackOutcome, previousAck = null } = {}) {
   const calls = [];
   const store = {
     claim: async () => claim,
@@ -26,7 +26,7 @@ function fixture({ observation = purchase, apply = 'GRANTED', completes = true, 
       calls.push(['apply', input.state, input.accountBinding, input.generation]);
       return { outcome: apply, receiptId };
     },
-    recoverAck: async () => null,
+    recoverAck: async () => previousAck,
     beginAck: async () => { calls.push(['begin']); return 'mock-attempt'; },
     finishAck: async (id, generation, attempt, status) => { calls.push(['finish', status]); return ackOutcome ?? status; },
     complete: async () => { calls.push(['complete']); return completes; },
@@ -72,4 +72,20 @@ test('unrecognized acknowledgement state never completes a purchase', async () =
   const f = fixture({ ackOutcome: 'UNRECOGNIZED' });
   assert.deepEqual(await f.run(), { state: 'RETRY' });
   assert.ok(!f.calls.some(([name]) => name === 'complete'));
+});
+
+test('terminal receipt settles acknowledged evidence without issuing another ACK', async () => {
+  const observation = {
+    ...purchase, purchaseStateContext: { purchaseState: 'CANCELLED' },
+    acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED'
+  };
+  const f = fixture({ observation, apply: 'TERMINAL', previousAck: 'in-flight' });
+  assert.deepEqual(await f.run(), { state: 'COMPLETE' });
+  assert.deepEqual(f.calls, [['apply', 'CANCELLED', 'mock_binding', 3], ['finish', 'CONFIRMED'], ['complete']]);
+
+  const ineligible = fixture({ apply: 'ACCOUNT_INACTIVE', previousAck: 'in-flight', ackOutcome: 'NOT_ELIGIBLE' });
+  assert.deepEqual(await ineligible.run(), { state: 'SUPPORT_REQUIRED', reason: 'ACCOUNT_INACTIVE' });
+  assert.deepEqual(ineligible.calls, [
+    ['apply', 'PURCHASED', 'mock_binding', 3], ['finish', 'NOT_ACKNOWLEDGED'], ['reschedule', time + 30000, true]
+  ]);
 });

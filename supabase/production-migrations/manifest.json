@@ -1459,6 +1459,13 @@
       "sha256": "f5420900ccfb35cb51cc97a04db91ef1637744abbff6cdd4c8621a8817a82f91",
       "category": "needs-production-equivalent",
       "purpose": "#1285 T008.1 Stage checkout exact-attempt guard; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129163936_play_support_ack_deadline.sql",
+      "version": "20261129163936",
+      "sha256": "7bef248512faed9004cd878b22201e65863feffc235fb1b4e41974ffda96a57b",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.2 provider-derived ACK deadline and bounded claim ordering; separate Stage apply and Production equivalent require OWNER approval"
     }
   ]
 }
