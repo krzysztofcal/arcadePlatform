@@ -21,9 +21,10 @@ async function main([deployId, sha, duration]) {
       signal: AbortSignal.timeout(Math.max(1, Math.min(15000, Math.floor(stopAt - started))))
     });
     if (!response.ok) throw new Error('runner_unconfirmed');
-    const { state, checkoutPaused } = await response.json();
+    const { state, checkoutPaused, voidState } = await response.json();
     if (!states.has(state)) throw new Error('runner_unconfirmed');
     process.stdout.write(state + '\n');
+    if (voidState === 'VOID_HISTORY_GAP' || voidState === 'VOID_RETRY') process.stdout.write(voidState + '\n');
     if (checkoutPaused === true) process.stdout.write('STAGE_CHECKOUT_PAUSED_NOTIFY_OWNER\n');
     const remaining = Math.min(stopAt - performance.now(), started + 10000 - performance.now());
     if (remaining > 0) await sleep(remaining);

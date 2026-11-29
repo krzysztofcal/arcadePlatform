@@ -164,8 +164,9 @@ export function createPlaySupportPublisher({ environment, credentials, fetchImpl
     async readPurchase(token, budget) {
       return callPlay('/purchases/productsv2/tokens/' + encodeToken(token), 'GET', true, budget);
     },
-    async listVoidedPurchases({ startMs, endMs, pageToken = null }, budget) {
+    async listVoidedPurchases({ startMs, endMs, pageToken = null, pageSize = 50 }, budget) {
       const currentTime = now();
+      if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 50) throw failure('play_support_invalid_void_window');
       if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) ||
           startMs < currentTime - 30 * 86_400_000 || startMs >= endMs || endMs > currentTime ||
           (pageToken !== null && (typeof pageToken !== 'string' || !/^[\x21-\x7e]{1,2048}$/.test(pageToken)))) {
@@ -174,7 +175,7 @@ export function createPlaySupportPublisher({ environment, credentials, fetchImpl
       const query = new URLSearchParams({
         type: '0',
         includeQuantityBasedPartialRefund: 'true',
-        maxResults: '50'
+        maxResults: String(pageSize)
       });
       // Use the flat v3 Discovery parameters, also used by Google's curl sample.
       if (pageToken) query.set('token', pageToken);
@@ -186,7 +187,7 @@ export function createPlaySupportPublisher({ environment, credentials, fetchImpl
       const purchases = result.voidedPurchases ?? [];
       const pagination = result.tokenPagination;
       const nextPageToken = pagination?.nextPageToken ?? null;
-      if (!Array.isArray(purchases) || purchases.length > 50 ||
+      if (!Array.isArray(purchases) || purchases.length > pageSize ||
           purchases.some(purchase => !purchase || typeof purchase !== 'object' || Array.isArray(purchase)) ||
           (pagination != null && (typeof pagination !== 'object' || Array.isArray(pagination))) ||
           (nextPageToken !== null && (typeof nextPageToken !== 'string' || nextPageToken === pageToken ||

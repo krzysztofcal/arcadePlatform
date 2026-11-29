@@ -1480,6 +1480,13 @@
       "sha256": "16528cc2e8e46ec0f5fb90b20f1fb93275544ea71039fb7eec88ead7f3e5c2ef",
       "category": "needs-production-equivalent",
       "purpose": "#1285 T008.3 exact verified void evidence and receipt-specific revocation; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129201238_play_support_void_cursor.sql",
+      "version": "20261129201238",
+      "sha256": "aab091eb75ed5848e5219c2fcb32c807f4cd06ba38efcafd989924b084d15b1b",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.3 Stage void cursor and RTDN evidence; separate Stage apply and Production equivalent require OWNER approval"
     }
   ]
 }

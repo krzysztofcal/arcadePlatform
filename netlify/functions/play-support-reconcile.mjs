@@ -5,6 +5,7 @@ import {
 } from './_generated/deploy-context.mjs';
 import { createPlaySupportStageRuntime, matchesPlaySupportStage } from './_shared/play-support-stage-runtime.mjs';
 import { createStageRecoveryHeartbeat, stageRunnerDeadline } from './_shared/play-support-stage-heartbeat.mjs';
+import { reconcilePlaySupportVoids } from './_shared/play-support-void-reconcile.mjs';
 import { runPlaySupportWork } from './_shared/play-support-work.mjs';
 
 const path = '/.netlify/functions/play-support-reconcile';
@@ -13,7 +14,7 @@ const healthyStates = new Set(['NO_WORK', 'COMPLETE', 'PENDING']);
 const states = new Set([...healthyStates, 'RETRY', 'STALE', 'SUPPORT_REQUIRED', 'REAL_STAGE_PURCHASE']);
 
 export function createStageReconcileEntry(build, env, {
-  connect = postgres, runWork = runPlaySupportWork, now = Date.now, getRedis
+  connect = postgres, runWork = runPlaySupportWork, scanVoids = reconcilePlaySupportVoids, now = Date.now, getRedis
 } = {}) {
   let runtime;
   const heartbeat = createStageRecoveryHeartbeat(build, env, { now, getRedis });
@@ -33,13 +34,15 @@ export function createStageReconcileEntry(build, env, {
 
     try {
       runtime ??= createPlaySupportStageRuntime(env, connect);
-      const { state } = await runWork(runtime);
+      const input = { ...runtime, signal: AbortSignal.timeout(10000) };
+      const { state } = await runWork(input);
       if (!states.has(state)) return reply(503);
+      const voidState = await scanVoids(input).catch(() => 'VOID_RETRY');
       // A Redis outage must not stop the supervisor from draining purchases.
-      if (healthyStates.has(state)) await heartbeat.refresh(expiresAt);
+      if (healthyStates.has(state) && !['VOID_HISTORY_GAP', 'VOID_RETRY'].includes(voidState)) await heartbeat.refresh(expiresAt);
       // An incident recorded by native verification may be waiting on backoff.
       const checkoutPaused = !await runtime.store.stageCheckoutSafe();
-      return Response.json({ state, checkoutPaused }, { headers: { 'Cache-Control': 'no-store' } });
+      return Response.json({ state, checkoutPaused, voidState }, { headers: { 'Cache-Control': 'no-store' } });
     } catch {
       return reply(503);
     }

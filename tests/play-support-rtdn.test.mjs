@@ -133,3 +133,18 @@ test('runtime stores only encrypted token evidence and verifies a settled duplic
   assert.equal((await handler(push())).status, 204);
   assert.deepEqual(calls, ['enqueue', 'claim', 'provider', 'complete', 'enqueue', 'claim', 'settled']);
 });
+
+test('a full RTDN void is durable before retry and consumes no unverified entitlement', async () => {
+  const notice = { oneTimeProductNotification: undefined,
+    voidedPurchaseNotification: { productType: 2, refundType: 1, purchaseToken: token, orderId: 'void-order' } };
+  const f = fixture();
+  assert.equal((await f.handler(push({ notice }))).status, 503);
+  assert.deepEqual(f.calls.map(([name]) => name), ['enqueue']);
+  assert.equal(f.calls[0][1].voidHint, 'void-order');
+  const settled = fixture({ settled: true });
+  assert.equal((await settled.handler(push({ notice }))).status, 204);
+  assert.equal((await f.handler(push({ notice: {
+    ...notice, voidedPurchaseNotification: { ...notice.voidedPurchaseNotification, refundType: 2 }
+  } }))).status, 204);
+  assert.equal(f.calls.length, 1);
+});
