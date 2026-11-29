@@ -1,5 +1,5 @@
 import { runPlaySupportAcknowledgement } from './play-support-ack-worker.mjs';
-import { inspectPlaySupportPurchase } from './play-support-purchase.mjs';
+import { inspectPlaySupportPurchase, isRealStagePurchase } from './play-support-purchase.mjs';
 
 const PACKAGE_NAMES = new Map([
   ['stage', 'pl.kcswh.arcadepoker.stage'],
@@ -17,7 +17,7 @@ function retryDelay(failureCount, retryAfter, random) {
 
 export async function runPlaySupportWork({
   packageName, environment, tokenHash = null, store, publisher, codec, expectedPurchase,
-  now = Date.now, random = Math.random
+  now = Date.now, random = Math.random, signal = AbortSignal.timeout(10000)
 }) {
   if (PACKAGE_NAMES.get(environment) !== packageName || typeof packageName !== 'string') {
     throw new Error('play_support_work_target');
@@ -39,7 +39,7 @@ export async function runPlaySupportWork({
     token = codec.decrypt(claim.envelope, {
       environment, packageName, tokenHash: claim.tokenHash.toString('hex')
     });
-    const purchase = await publisher.readPurchase(token);
+    const purchase = await publisher.readPurchase(token, signal);
     // Resolve the provider's stable ID against the locally scoped SQL
     // binding; UNKNOWN or conflicting mappings never create ownership.
     accountBinding = purchase?.obfuscatedExternalAccountId;
@@ -48,6 +48,12 @@ export async function runPlaySupportWork({
       // Leave the authoritative queue for RTDN or reconciliation. A native
       // submission cannot apply the second observation to another account.
       return reschedule('RETRY', 0, false);
+    }
+    if (environment === 'stage' && isRealStagePurchase(purchase, accountBinding)) {
+      if (!await store.recordIncident(claim, 'REAL_STAGE_PURCHASE', accountBinding)) {
+        return reschedule('RETRY', retryDelay(claim.failureCount, null, random), true);
+      }
+      return reschedule('REAL_STAGE_PURCHASE', retryDelay(claim.failureCount, null, random), true);
     }
     observed = inspectPlaySupportPurchase(purchase, { accountBinding, environment });
     if (observed.state === 'REJECTED') {
@@ -70,7 +76,7 @@ export async function runPlaySupportWork({
     if (applied.receiptId) {
       const ack = await runPlaySupportAcknowledgement({
         receipt: { id: applied.receiptId, generation: claim.generation, sku: observed.sku, accountBinding, environment },
-        token, store, publisher, observation: observed, allowSend: granted
+        token, store, publisher, signal, observation: observed, allowSend: granted
       });
       if (ack.state === 'STALE') return ack;
       if (ack.state === 'RECHECK_RECEIPT') return reschedule('RETRY', retryDelay(claim.failureCount, null, random), true);
@@ -79,6 +85,9 @@ export async function runPlaySupportWork({
       }
     }
     if (SUPPORT_OUTCOMES.has(applied.outcome)) {
+      if (!await store.recordIncident(claim, applied.outcome, accountBinding)) {
+        return reschedule('RETRY', retryDelay(claim.failureCount, null, random), true);
+      }
       return reschedule('SUPPORT_REQUIRED', retryDelay(claim.failureCount, null, random), true, applied.outcome);
     }
     if (!granted && !['REVOKED', 'ALREADY_ABSENT', 'TERMINAL'].includes(applied.outcome)) {

@@ -1466,6 +1466,13 @@
       "sha256": "bf88fc72aef5024ebb02a3e767015e6d673b1b5030a31c2b06d3d71e306c315f",
       "category": "needs-production-equivalent",
       "purpose": "#1285 T008.2 provider-derived ACK deadline and bounded claim ordering; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129185002_play_support_incidents.sql",
+      "version": "20261129185002",
+      "sha256": "99189baf9500972edb0a081c6898472409ed6e191873a71301f3dc5231de88b3",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.2 scoped incident evidence and operator acceptance; separate Stage apply and Production equivalent require OWNER approval"
     }
   ]
 }

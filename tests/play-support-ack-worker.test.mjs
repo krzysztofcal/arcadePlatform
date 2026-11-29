@@ -26,9 +26,9 @@ function fixture({ previous = null, provider = purchase, lost = false, begin = '
     }
   };
   const publisher = {
-    readPurchase: async (...args) => { calls.push(['read', ...args]); return provider; },
+    readPurchase: async (...args) => { calls.push(['read', args[0]]); return provider; },
     acknowledge: async (...args) => {
-      calls.push(['ack', ...args]);
+      calls.push(['ack', ...args.slice(0, 2)]);
       if (lost) throw new Error('private provider response');
     }
   };

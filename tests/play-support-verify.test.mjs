@@ -27,12 +27,14 @@ function fixture(...observations) {
   let now = time;
   const codec = createPlaySupportTokenCodec({ activeVersion: 1, keys: new Map([[1, key]]) });
   const store = {
-    enqueue: async (pkg, tokenHash, envelope) => {
+    enqueue: async (pkg, tokenHash, envelope, { realStageBinding }) => {
       events.push('queued');
+      if (realStageBinding) events.push('REAL_STAGE_PURCHASE');
       claim = { envelope, tokenHash, generation: 1, failureCount: 0 };
       return true;
     },
     claim: async () => granted ? null : claim,
+    recordIncident: async (_, reason) => { events.push(reason); return true; },
     applyPurchase: async observation => {
       assert.equal(observation.accountBinding, binding);
       events.push(observation.state);
@@ -115,4 +117,12 @@ test('pending submission persists without grant or ack and requires healthy reco
   const restore = await alreadyPurchased.verification.issueRestore(user);
   assert.equal(await alreadyPurchased.submit(restore), 202);
   assert.ok(alreadyPurchased.events.includes('ack'));
+});
+
+test('an attributable real Stage purchase remains durable and receives no grant or ACK', async () => {
+  const real = { ...purchase, testPurchaseContext: undefined };
+  const f = fixture(real, real);
+  const bearer = await f.verification.issueRestore(user);
+  assert.equal(await f.submit(bearer), 503);
+  assert.deepEqual(f.events, ['read', 'queued', 'REAL_STAGE_PURCHASE']);
 });

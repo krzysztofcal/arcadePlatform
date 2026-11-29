@@ -263,6 +263,43 @@ async function assertPlaySupportAckDeadline(sql, stage) {
   }
 }
 
+async function assertPlaySupportIncidentHandoff(sql) {
+  const rollback = new Error("rollback Play incident fixture");
+  try {
+    await sql.begin(async tx => {
+      const pkg = "pl.kcswh.arcadepoker.stage";
+      const binding = "a".repeat(32);
+      const hash = Buffer.alloc(32, 4);
+      await tx`insert into private.play_support_bindings values
+        (${binding}, 'stage', '00000000-0000-4000-8000-000000000001')`;
+      await tx`insert into private.play_support_inbox (package_name, token_hash, generation, lease_until)
+        values (${pkg}, ${hash}, 1, clock_timestamp() + interval '30 seconds')`;
+      const [acl] = await tx`select has_function_privilege('play_support_writer',
+        'private.play_support_accept_incident(bytea,text,text)', 'EXECUTE') as allowed`;
+      assert.equal(acl.allowed, false);
+      await tx.unsafe("set local role play_support_writer");
+      const safe = async () => (await tx`select arcade_play_api.play_support_stage_checkout_safe() as safe`)[0].safe;
+      const record = async generation => (await tx`select arcade_play_api.play_support_record_incident(
+        ${pkg}, ${hash}, ${generation}::bigint, 'REAL_STAGE_PURCHASE', ${binding}) as done`)[0].done;
+      assert.equal(await record(2), false);
+      assert.equal(await safe(), true);
+      assert.equal(await record(1), true);
+      assert.equal(await safe(), false);
+      await tx.unsafe("reset role");
+      const [accepted] = await tx`select private.play_support_accept_incident(
+        ${hash}, 'REAL_STAGE_PURCHASE', 'fixture-operator') as done`;
+      assert.equal(accepted.done, true);
+      const [row] = await tx`select support_operator, generation from private.play_support_inbox where token_hash = ${hash}`;
+      assert.equal(row.support_operator, "fixture-operator");
+      assert.equal(Number(row.generation), 1);
+      assert.equal(await safe(), false);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
+
 const assertPokerBotQuarantineSchema = async (sql) => {
   const requiredColumns = await sql`
     select table_name, column_name, is_nullable, column_default
@@ -5557,6 +5594,7 @@ async function main() {
   await assertPlaySupportAttemptContract(sql);
   await assertPlaySupportAckDeadline(sql, true);
   await assertPlaySupportAckDeadline(sql, false);
+  await assertPlaySupportIncidentHandoff(sql);
   await assertPokerBotQuarantineSchema(sql);
   await expectFrozenLegacyAllowlistHashGuard(sql);
   await ensureGenesisFixture(sql);

@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const states = new Set(['NO_WORK', 'COMPLETE', 'PENDING', 'RETRY', 'STALE', 'SUPPORT_REQUIRED']);
+const states = new Set(['NO_WORK', 'COMPLETE', 'PENDING', 'RETRY', 'STALE', 'SUPPORT_REQUIRED', 'REAL_STAGE_PURCHASE']);
 
 async function main([deployId, sha, duration]) {
   const token = process.env.PLAY_SUPPORT_STAGE_RUNNER_TOKEN;
@@ -21,9 +21,10 @@ async function main([deployId, sha, duration]) {
       signal: AbortSignal.timeout(Math.max(1, Math.min(15000, Math.floor(stopAt - started))))
     });
     if (!response.ok) throw new Error('runner_unconfirmed');
-    const { state } = await response.json();
+    const { state, checkoutPaused } = await response.json();
     if (!states.has(state)) throw new Error('runner_unconfirmed');
     process.stdout.write(state + '\n');
+    if (checkoutPaused === true) process.stdout.write('STAGE_CHECKOUT_PAUSED_NOTIFY_OWNER\n');
     const remaining = Math.min(stopAt - performance.now(), started + 10000 - performance.now());
     if (remaining > 0) await sleep(remaining);
   }

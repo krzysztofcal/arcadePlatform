@@ -91,7 +91,7 @@ export function createStagePlayClientEntry(path, route, {
           return row?.binding ?? null;
         });
         checkout = createPlaySupportCheckout({
-          beginSupportSql: runtime.beginSupportSql, canCheckout: async () => true, recoveryHealthy, signingKey
+          beginSupportSql: runtime.beginSupportSql, canCheckout: async (_, action) => action === 'cancel' || await runtime.store.stageCheckoutSafe(), recoveryHealthy, signingKey
         });
         verification = createPlaySupportVerification({
           ...runtime, signingKey, recoveryHealthy, getActiveBinding, allowSubmission: async () => true

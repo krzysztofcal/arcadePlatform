@@ -8,12 +8,34 @@ export function createPlaySupportWorkStore(beginSupportSql) {
   return {
     ...createPlaySupportAckStore(beginSupportSql),
 
-    async enqueue(packageName, tokenHash, envelope, { messageId = null, eventAt = null } = {}) {
-      const row = await query(
-        'select arcade_play_api.play_support_enqueue_inbox($1,$2,$3,$4,$5,$6,$7,$8) as result',
-        [packageName, tokenHash, envelope.keyVersion, envelope.nonce, envelope.ciphertext, envelope.tag, messageId, eventAt]
-      );
+    async stageCheckoutSafe() {
+      const row = await query('select arcade_play_api.play_support_stage_checkout_safe() as safe', []);
+      if (typeof row?.safe !== 'boolean') throw new Error('play_support_incident_gate_unconfirmed');
+      return row.safe;
+    },
+
+    async recordIncident(claim, reason, binding) {
+      const row = await query('select arcade_play_api.play_support_record_incident($1,$2,$3,$4,$5) as result',
+        [claim.packageName, claim.tokenHash, claim.generation, reason, binding ?? null]);
       return row?.result === true;
+    },
+
+    async enqueue(packageName, tokenHash, envelope, { messageId = null, eventAt = null, realStageBinding = null } = {}) {
+      return beginSupportSql(async tx => {
+        const [row] = await tx.unsafe(
+          'select arcade_play_api.play_support_enqueue_inbox($1,$2,$3,$4,$5,$6,$7,$8) as result',
+          [packageName, tokenHash, envelope.keyVersion, envelope.nonce, envelope.ciphertext, envelope.tag, messageId, eventAt]
+        );
+        if (row?.result !== true) return false;
+        if (realStageBinding !== null) {
+          const [incident] = await tx.unsafe(
+            "select arcade_play_api.play_support_record_incident($1,$2,null,'REAL_STAGE_PURCHASE',$3) as result",
+            [packageName, tokenHash, realStageBinding]
+          );
+          if (incident?.result !== true) throw new Error('play_support_incident_unconfirmed');
+        }
+        return true;
+      });
     },
 
     async claim(packageName, tokenHash) {

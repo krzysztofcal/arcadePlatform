@@ -53,3 +53,9 @@ export function inspectPlaySupportPurchase(purchase, { environment, accountBindi
       ? purchaseCompletionTime : null
   };
 }
+
+// Only call on an authenticated response for the pinned Stage package.
+export function isRealStagePurchase(purchase, accountBinding, sku) {
+  const observation = inspectPlaySupportPurchase(purchase, { environment: 'production', accountBinding, sku });
+  return observation.state === 'PURCHASED' && Boolean(observation.orderId?.trim());
+}

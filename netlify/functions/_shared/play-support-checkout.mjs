@@ -30,7 +30,7 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, recove
           : attemptId !== null || attemptProof !== null)) {
       return { outcome: 'DENIED' };
     }
-    if (await canCheckout(userId) !== true || (action !== 'cancel' && !await runnerReady())) return { outcome: 'DENIED' };
+    if ((action !== 'cancel' && !await runnerReady()) || await canCheckout(userId, action) !== true) return { outcome: 'DENIED' };
 
     const proofHash = launch ? createHash('sha256').update(attemptProof, 'hex').digest() : null;
     const row = await beginSupportSql(async tx => {
@@ -48,7 +48,7 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, recove
     if (row?.outcome !== 'AUTHORIZED' || !launch || row.intent_id !== intentId ||
         !playSupportBinding.test(row.account_binding ?? '')) return { outcome: 'DENIED' };
 
-    if (await canCheckout(userId) !== true || !await runnerReady()) return { outcome: 'DENIED' };
+    if (!await runnerReady() || await canCheckout(userId) !== true) return { outcome: 'DENIED' };
     const permit = capabilities.issue({
       purpose: 'launch', binding: row.account_binding, sku, intent: intentId, attempt: attemptId
     }, new Date(row.expires_at).getTime());
