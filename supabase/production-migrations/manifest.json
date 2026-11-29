@@ -1487,6 +1487,13 @@
       "sha256": "aab091eb75ed5848e5219c2fcb32c807f4cd06ba38efcafd989924b084d15b1b",
       "category": "needs-production-equivalent",
       "purpose": "#1285 T008.3 Stage void cursor and RTDN evidence; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129204422_play_support_deletion_worker_acl.sql",
+      "version": "20261129204422",
+      "sha256": "412a0e0c5a540de1b59d690cfd69b6a607168dc64842493cb33c8fcbec8c00ac",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.4 scoped Play cleanup for the existing deletion worker; Stage apply and Production equivalent require separate OWNER approval"
     }
   ]
 }

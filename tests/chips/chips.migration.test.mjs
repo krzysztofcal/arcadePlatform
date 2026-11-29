@@ -373,6 +373,85 @@ async function assertPlaySupportVerifiedVoid(sql) {
   }
 }
 
+async function assertPlaySupportAccountDeletion(sql) {
+  const rollback = new Error("rollback Play deletion fixture");
+  try {
+    await sql.begin(async tx => {
+      const user = "00000000-0000-4000-8000-000000000001";
+      const other = "00000000-0000-4000-8000-000000000002";
+      const request = "30000000-0000-4000-8000-000000000001";
+      const binding = "d".repeat(32);
+      const pkg = "pl.kcswh.arcadepoker.stage";
+      const skus = ["supporter_bronze", "supporter_silver", "supporter_gold"];
+      const receipts = [];
+      await tx`insert into private.play_support_bindings values (${binding}, 'stage', ${user})`;
+      await tx`insert into private.play_support_preferences(user_id, selected_sku) values (${user}, ${skus[0]})`;
+      await tx`insert into private.play_support_intents(binding_id, sku, state, permit_expires_at)
+        values (${binding}, ${skus[0]}, 'PREPARED', clock_timestamp())`;
+      await tx.unsafe("set local role play_support_writer");
+      for (const [index, sku] of skus.entries()) {
+        const hash = Buffer.alloc(32, 20 + index);
+        await tx`select arcade_play_api.play_support_enqueue_inbox(${pkg}, ${hash}, 1,
+          ${Buffer.alloc(12)}, ${Buffer.alloc(1)}, ${Buffer.alloc(16)}, null, null)`;
+        const [job] = await tx`select * from arcade_play_api.play_support_claim_with_void(${pkg}, ${hash})`;
+        const [receipt] = await tx`select * from arcade_play_api.play_support_apply_purchase(
+          ${pkg}, ${hash}, ${job.generation}::bigint, ${binding}, ${sku}, 'PURCHASED', true,
+          ${'deletion-order-' + index}, clock_timestamp(), ${index === 2})`;
+        assert.equal(receipt.outcome, "GRANTED");
+        receipts.push({ id: receipt.receipt_id, hash, generation: job.generation });
+      }
+      const inflight = receipts[1];
+      const [attempt] = await tx`select arcade_play_api.play_support_begin_ack(${inflight.id},
+        ${inflight.generation}::bigint) as id`;
+      assert.ok(attempt.id);
+      await tx.unsafe("reset role");
+      await tx`insert into public.account_deletion_requests(request_id, old_user_id, status, phase, lease_generation, lease_until)
+        values (${request}, ${user}, 'PROCESSING', 'poker', 2, clock_timestamp() + interval '2 minutes')`;
+      const cleanup = (runner, owner = user, generation = 2) => runner`
+        select private.play_support_delete_account(${owner}::uuid, ${request}::uuid, ${generation}::bigint)`;
+      const denied = (owner, generation) => assert.rejects(
+        tx.savepoint(inner => cleanup(inner, owner, generation)), /deletion_lease_lost/);
+      await denied(user, 2);
+      await tx`update public.account_deletion_requests set phase = 'cleanup' where request_id = ${request}`;
+      await denied(other, 2);
+      await denied(user, 1);
+      await tx`update public.account_deletion_requests set lease_until = clock_timestamp() where request_id = ${request}`;
+      await denied(user, 2);
+      await tx`update public.account_deletion_requests set lease_until = clock_timestamp() + interval '2 minutes'
+        where request_id = ${request}`;
+      await cleanup(tx);
+      await cleanup(tx);
+      assert.equal((await tx`select user_id from private.play_support_bindings where id = ${binding}`)[0].user_id, null);
+      assert.equal((await tx`select close_reason from private.play_support_intents where binding_id = ${binding}`)[0].close_reason, "SUPPORT");
+      assert.equal((await tx`select 1 from private.play_support_entitlements where user_id = ${user}`).length, 0);
+      assert.equal((await tx`select 1 from private.play_support_preferences where user_id = ${user}`).length, 0);
+      const states = await tx`select fulfilment, ack_state, support_required_at is not null as support
+        from private.play_support_receipts where binding_id = ${binding} order by order_id`;
+      assert.deepEqual([...states], [
+        { fulfilment: "REMOVED", ack_state: "NOT_ELIGIBLE", support: true },
+        { fulfilment: "REMOVED", ack_state: "IN_FLIGHT", support: true },
+        { fulfilment: "REMOVED", ack_state: "CONFIRMED", support: false }
+      ]);
+      await tx.unsafe("set local role play_support_writer");
+      const [late] = await tx`select arcade_play_api.play_support_finish_ack(${inflight.id},
+        ${inflight.generation}::bigint, ${attempt.id}, 'CONFIRMED') as state`;
+      assert.equal(late.state, "CONFIRMED");
+      const [first] = receipts;
+      const [deniedAck] = await tx`select arcade_play_api.play_support_begin_ack(${first.id}, ${first.generation}::bigint) as id`;
+      assert.equal(deniedAck.id, null);
+      const [replay] = await tx`select * from arcade_play_api.play_support_apply_purchase(
+        ${pkg}, ${first.hash}, ${first.generation}::bigint, ${binding}, ${skus[0]}, 'PURCHASED', true,
+        'deletion-order-0', clock_timestamp(), false)`;
+      assert.equal(replay.outcome, "ACCOUNT_INACTIVE");
+      await tx.unsafe("reset role");
+      assert.equal((await tx`select 1 from private.play_support_entitlements where user_id = ${user}`).length, 0);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
+
 const assertPokerBotQuarantineSchema = async (sql) => {
   const requiredColumns = await sql`
     select table_name, column_name, is_nullable, column_default
@@ -5669,6 +5748,7 @@ async function main() {
   await assertPlaySupportAckDeadline(sql, false);
   await assertPlaySupportIncidentHandoff(sql);
   await assertPlaySupportVerifiedVoid(sql);
+  await assertPlaySupportAccountDeletion(sql);
   await assertPokerBotQuarantineSchema(sql);
   await expectFrozenLegacyAllowlistHashGuard(sql);
   await ensureGenesisFixture(sql);
