@@ -213,6 +213,7 @@ savings. Reporting batches are not limits. Do not create a second switch here.
 - For live debugging, add `-f`; for recent bounded output, add `--no-pager -n 200`.
 
 ### Rule
+- For Netlify Preview configuration under #1385, use the [trusted-main workflow runbook](docs/netlify-preview-agent.md). Keep sensitive feature activation, the rebuild proof and VPS installation under their separate OWNER gates.
 - Follow the mandatory release, Root on Demand and Supabase egress rules in [AGENTS.md](AGENTS.md); use [VPS Admin Operation](docs/vps-admin-operations.md) for catalogued root operations with owner approval.
 - No Docker assumptions unless explicitly present
 - When investigating WS preview or production behavior, check the relevant journald service before inferring from code alone.

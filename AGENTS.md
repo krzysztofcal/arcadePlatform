@@ -62,6 +62,8 @@ This is a real-time gaming platform (poker + arcade), not a typical CRUD app.
   - Do not use a whole-variable upsert (such as the Netlify MCP `manage-env-vars` upsert): it may replace the values of other contexts.
   - This GO covers only the flag value in that context. It never covers other contexts (including `branch-deploy` and `production`), secrets, other Netlify settings or a Production publish. A feature activation that needs its own scope, and tests that write shared Stage data, JOIN tables or change the ledger, still need their own GO.
 
+- **Netlify Preview Configuration (#1385):** after separate OWNER activation, use `netlify-preview-config.yml` on trusted `main` for its supported exact-PR operations. The workflow has its own scope and does not inherit permission to write the global `deploy-preview` context from the older feature-flag procedure. The agent can inspect/verify. Account-deletion overrides require personal OWNER dispatch, the exact confirmation and a verified branch freeze with no bypass. Never use the older global flag procedure for account deletion. The dedicated PAT belongs only to `netlify-preview-agent`; no PR code, build or artifact may receive it. API rebuild remains unavailable until the separate controlled proof and reviewed enablement. See [Netlify Preview agent operations](docs/netlify-preview-agent.md).
+
 ---
 
 ## 🧠 Core Rules (CRITICAL)

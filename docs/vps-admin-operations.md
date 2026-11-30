@@ -35,6 +35,8 @@ This reuses the T004 release pattern (`ws-server-deploy.yml` job `deploy`, `ws-p
 | `github-app-key-quarantine` | After OWNER accepts new gh/Git behavior: verify the replacement signer through metadata-only info output (one scoped token is minted and discarded), then reuse the existing descriptor-based quarantine for only `.arcade-code-agent/app.pem`. Does not rotate/revoke the key or invalidate existing tokens. |
 | `ws-preview-isolation-provision` | Full read-only preflight, then hard-kick/stop only Preview, verify empty cgroup, backup and isolate deploy/runtime identities; leaves Preview stopped. Occupied tables do not block Stage. No receipt or settlement guarantee. |
 | `ws-preview-isolation-rollback` | Requires stopped Preview and protected manifest; revokes new key and restores original files, leaving Preview stopped. No automatic retry/start. |
+| `stage-deletion-window-activate` | After OWNER proves Stage admission is OFF, prepares the reviewed ON file through the installed #1117 helper. The running process needs a separate approved WS Preview deploy to read it. |
+| `stage-deletion-window-restore` | After OWNER proves Stage admission is OFF and all accepted requests are terminal, restores the exact OFF file through the same helper. |
 
 See [Preview activation/recovery](../specs/1159-ci-cd-release-safety/ws-preview-access-implementation.md). After an attempted stop or partial mutation, FAILED requires inspecting protected manifest/unit state; never infer unchanged state from a failed request.
 
@@ -138,6 +140,9 @@ available on the VPS only after the helper and sudoers file are reinstalled with
 With prevent self-review, a run dispatched by the owner cannot be approved by the same owner. Agent requests need
 the release agent App (`vars.WS_RELEASE_AGENT`, T004 activation step 5), which comes only after the owner token has
 left `copilot` (T004-3); until then the agent cannot request an operation that it could also approve.
+
+The Stage deletion entries require a fresh attempt-1 App dispatch, the existing OWNER approval, and current main when the root executor verifies the run. They run one pinned Python command and do not restart WS. Install the merged catalog through the [#1385 OWNER procedure](netlify-preview-agent.md#reinstall-the-existing-vps-catalog). The existing SSH identity, key and Environment stay in place.
+
 
 ## GitHub App key isolation
 
