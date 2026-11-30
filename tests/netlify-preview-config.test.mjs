@@ -20,7 +20,8 @@ const environment = (request, actor = owner) => ({
   GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: actor, GH_READ_TOKEN: 'github-test-token'
 });
 
-function fixture({ drift = false, secret = false, frozen = true, otherBuild = false, proof = false, repeat = false, rejected = false, allowedBranches = ['main'], badBranchRecord = false } = {}) {
+function fixture({ drift = false, secret = false, frozen = true, otherBuild = false, proof = false, repeat = false, rejected = false, allowedBranches = ['main'], badBranchRecord = false,
+  updateRule = { type: 'update', parameters: { update_allows_fetch_and_merge: false } } } = {}) {
   let override = null;
   const mutations = [];
   const preserved = { id: 'keep', value: '0', context: 'production' };
@@ -53,7 +54,7 @@ function fixture({ drift = false, secret = false, frozen = true, otherBuild = fa
         [{ type: 'update', ruleset_id: proof ? 28392207 : 10, ruleset_source_type: 'Repository' }] : []);
       if (path === '/rulesets/' + (proof ? 28392207 : 10)) return reply({ target: 'branch', enforcement: 'active', bypass_actors: [],
         conditions: { ref_name: { include: ['refs/heads/' + target.branch], exclude: [] } },
-        rules: [{ type: 'update', parameters: { update_allows_fetch_and_merge: false } }] });
+        rules: [updateRule] });
     }
     if (u.hostname === 'api.netlify.com') {
       assert.equal(init.headers.Authorization, 'Bearer netlify-test-token');
@@ -98,7 +99,7 @@ function fixture({ drift = false, secret = false, frozen = true, otherBuild = fa
     throw new Error('unexpected_test_request');
   };
   const run = async (request, actor) => {
-    const env = { ...environment(request, actor), GITHUB_RUN_NUMBER: repeat ? '5' : '4',
+    const env = { ...environment(request, actor), GITHUB_RUN_NUMBER: repeat ? '6' : '5',
       GITHUB_WORKFLOW_REF: repo + '/.github/workflows/netlify-preview-config.yml@refs/heads/main' };
     const { digest } = await runPreviewConfig('preflight', env, fetchImpl);
     return runPreviewConfig('operate', { ...env, PREFLIGHT_DIGEST: digest, NETLIFY_AUTH_TOKEN: 'netlify-test-token' }, fetchImpl, async () => {});
@@ -206,5 +207,26 @@ test('proof inspect is agent-readable without its POST slot and reports precise 
     assert.equal(diagnosis.checks[key], false);
     assert.equal((await failure.run(proofRequest)).status, 'PROOF_PREFLIGHT_BLOCKED');
     assert.deepEqual(failure.mutations, []);
+  }
+});
+
+
+test('freeze accepts GitHub update rules with the default omitted or explicitly false', async () => {
+  const { confirmation, ...request } = proofRequest;
+  const inspect = { ...request, operation: 'inspect', proof: true };
+  for (const updateRule of [
+    { type: 'update' },
+    { type: 'update', parameters: { update_allows_fetch_and_merge: false } }
+  ]) {
+    const { run } = fixture({ proof: true, updateRule });
+    assert.equal((await run(inspect, app)).status, 'PROOF_PREFLIGHT_PASS');
+  }
+  for (const parameters of [null, {}, [], { update_allows_fetch_and_merge: true },
+    { update_allows_fetch_and_merge: null }, { update_allows_fetch_and_merge: false, unknown: true }]) {
+    const { run, mutations } = fixture({ proof: true, updateRule: { type: 'update', parameters } });
+    const result = await run(proofRequest);
+    assert.equal(result.status, 'PROOF_PREFLIGHT_BLOCKED');
+    assert.equal(result.checks.branch_freeze, false);
+    assert.deepEqual(mutations, []);
   }
 });

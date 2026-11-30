@@ -15,7 +15,7 @@ const deployPattern = /^[0-9a-f]{24}$/;
 const proof = Object.freeze({
   pr: 1388, sha: '0c04cdee4441ebaa89ec5344befc9b0ecc8604d2',
   branch: 'codex/1385-activation', deployId: '6b0d55524e6296940118bb6a',
-  runNumber: '4', ruleset: 28392207
+  runNumber: '5', ruleset: 28392207
 });
 const scopes = ['builds', 'functions', 'post_processing', 'runtime'];
 const rules = {
@@ -237,7 +237,9 @@ async function checkFreeze(github, branch, rulesetId) {
   requireCondition(ruleSet.enforcement === 'active' && ruleSet.target === 'branch' &&
     (!Object.hasOwn(ruleSet, 'bypass_actors') ||
       (Array.isArray(ruleSet.bypass_actors) && ruleSet.bypass_actors.length === 0)) &&
-    ruleSet.rules?.some(rule => rule.type === 'update' && rule.parameters?.update_allows_fetch_and_merge === false) &&
+    ruleSet.rules?.some(rule => rule.type === 'update' &&
+      (!Object.hasOwn(rule, 'parameters') || (rule.parameters && !Array.isArray(rule.parameters) &&
+        Object.keys(rule.parameters).length === 1 && rule.parameters.update_allows_fetch_and_merge === false))) &&
     ruleSet.conditions?.ref_name?.include?.length === 1 &&
     ruleSet.conditions.ref_name.include[0] === 'refs/heads/' + branch &&
     ruleSet.conditions.ref_name.exclude?.length === 0, 'branch_freeze_required');
