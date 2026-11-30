@@ -69,17 +69,57 @@ export function readRequest(env) {
   return input;
 }
 
-function client(base, token, fetchImpl) {
+function readRetryDelay(response, rateLimited) {
+  const retryAfter = response.headers.get('retry-after');
+  const exhausted = response.headers.get('x-ratelimit-remaining') === '0';
+  if (!rateLimited && ![408, 500, 502, 503, 504].includes(response.status)) return null;
+  let wait = 500;
+  if (retryAfter !== null) {
+    const ms = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+    wait = Math.max(wait, ms);
+  }
+  if (exhausted && rateLimited) {
+    const reset = response.headers.get('x-ratelimit-reset');
+    if (!/^\d+$/.test(reset ?? '')) return null;
+    wait = Math.max(wait, Number(reset) * 1000 - Date.now() + 1000);
+  } else if (rateLimited && retryAfter === null) {
+    return null;
+  }
+  return Number.isFinite(wait) && wait <= 2000 ? wait : null;
+}
+
+function client(provider, base, token, fetchImpl, delay) {
   return async (path, { method = 'GET', body, optional = false } = {}) => {
-    const response = await fetchImpl(base + path, {
-      method, redirect: 'error', signal: AbortSignal.timeout(12000),
-      headers: { Accept: 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}),
-        ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      ...(body ? { body: JSON.stringify(body) } : {})
-    });
-    if (optional && response.status === 404) return null;
-    requireCondition(response.ok, 'provider_http_' + response.status);
-    return response.status === 204 ? null : response.json();
+    const operation = provider + '_' + method.toLowerCase();
+    for (let attempt = 0; ; attempt++) {
+      let response;
+      try {
+        response = await fetchImpl(base + path, {
+          method, redirect: 'error', signal: AbortSignal.timeout(12000),
+          headers: { Accept: 'application/json', Authorization: 'Bearer ' + token,
+            ...(body ? { 'Content-Type': 'application/json' } : {}) },
+          ...(body ? { body: JSON.stringify(body) } : {})
+        });
+      } catch (error) {
+        if (method !== 'GET' || attempt !== 0 ||
+          !(error instanceof TypeError || error?.name === 'TimeoutError')) {
+          throw new Error(operation + '_transport');
+        }
+        await delay(500);
+        continue;
+      }
+      if (optional && response.status === 404) return null;
+      if (response.ok) {
+        if (response.status === 204) return null;
+        try { return await response.json(); } catch { throw new Error(operation + '_invalid_json'); }
+      }
+      const rateLimited = response.status === 429 || (provider === 'github' && response.status === 403 &&
+        (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after')));
+      const wait = method === 'GET' && attempt === 0 ? readRetryDelay(response, rateLimited) : null;
+      if (wait === null) throw new Error(operation + (rateLimited ? '_rate_limited_' : '_http_') + response.status);
+      await response.body?.cancel().catch(() => {});
+      await delay(wait);
+    }
   };
 }
 
@@ -228,6 +268,7 @@ async function readConfiguration(netlify, branch, selectedRule, agentOperation) 
     const values = getValues(own);
     requireCondition(values.filter(value => ['all', 'deploy-preview', 'branch-deploy'].includes(value.context))
       .every(value => value.value === rule.baseline ||
+        (!rule.agent && value.value === '') ||
         (rule === rules.tracking && value.context === 'deploy-preview' && value.value === '1') ||
         (rule.agent && value.value === rule.on)), 'inherited_configuration_unconfirmed');
     const override = singleValue(values, 'branch', branch)?.value ?? null;
@@ -247,12 +288,12 @@ async function verifyDeletion(netlify, branch, origin, fetchImpl) {
   const setting = singleValue(values, 'branch', branch) ?? singleValue(values, 'deploy-preview') ??
     singleValue(values, 'all');
   const expected = setting ? setting.value : '0';
-  requireCondition(expected === '0' || expected === '1', 'deletion_override_unconfirmed');
+  requireCondition(expected === '' || expected === '0' || expected === '1', 'deletion_override_unconfirmed');
   const probe = await fetchImpl(origin + '/.netlify/functions/account-delete', {
     redirect: 'error', signal: AbortSignal.timeout(10000)
   });
   requireCondition((expected === '1' && probe.status === 401) ||
-    (expected === '0' && probe.status === 503 && (await probe.json())?.error === 'account_deletion_unavailable'),
+    (expected !== '1' && probe.status === 503 && (await probe.json())?.error === 'account_deletion_unavailable'),
   'preview_effect_unconfirmed');
 }
 
@@ -322,14 +363,14 @@ export async function runPreviewConfig(mode, env, fetchImpl = fetch, delay = sle
   const input = readRequest(env);
   requireCondition(['preflight', 'operate'].includes(mode), 'invalid_mode');
   const githubBase = 'https://api.github.com/repos/' + repo;
-  const github = client(githubBase, env.GH_READ_TOKEN, fetchImpl);
-  const publicGithub = client(githubBase, null, fetchImpl);
-  await checkEnvironment(publicGithub);
+  requireCondition(env.GH_READ_TOKEN, 'github_read_token_required');
+  const github = client('github', githubBase, env.GH_READ_TOKEN, fetchImpl, delay);
+  await checkEnvironment(github);
   const branch = await resolvePr(input, github, env);
   const digest = createHash('sha256').update(JSON.stringify([env.GITHUB_SHA, branch, input])).digest('hex');
   if (mode === 'preflight') return { digest };
   requireCondition(env.PREFLIGHT_DIGEST === digest && env.NETLIFY_AUTH_TOKEN, 'preflight_unconfirmed');
-  const netlify = client('https://api.netlify.com/api/v1', env.NETLIFY_AUTH_TOKEN, fetchImpl);
+  const netlify = client('netlify', 'https://api.netlify.com/api/v1', env.NETLIFY_AUTH_TOKEN, fetchImpl, delay);
   const deployment = await preview(input, branch, netlify, fetchImpl);
   const { operation } = input;
   if (operation === 'rebuild') {
@@ -339,13 +380,15 @@ export async function runPreviewConfig(mode, env, fetchImpl = fetch, delay = sle
   const sharedPath = '/accounts/' + account + '/env/' + rule.key;
   const keyPath = sharedPath + '?site_id=' + site;
   const target = operation === 'restore-1384-alias' ? 'deploy-preview-1384' : branch;
-  const currentEntry = await netlify(keyPath);
-  requireCondition(currentEntry.key === rule.key, 'environment_key_refused');
-  const current = singleValue(getValues(currentEntry), 'branch', target);
-  if (operation === 'inspect') {
-    return { status: 'INSPECTED', deployId: deployment.id,
-      override: !current ? 'absent' : current.value === rule.on ? 'on' :
-        current.value === rule.baseline ? 'baseline' : 'unexpected' };
+  if (operation === 'inspect' || operation === 'verify') {
+    const entry = await netlify(keyPath);
+    requireCondition(entry.key === rule.key, 'environment_key_refused');
+    const current = singleValue(getValues(entry), 'branch', target);
+    if (operation === 'inspect') {
+      return { status: 'INSPECTED', deployId: deployment.id,
+        override: !current ? 'absent' : current.value === rule.on ? 'on' :
+          current.value === rule.baseline ? 'baseline' : 'unexpected' };
+    }
   }
   if (operation === 'verify') {
     requireCondition(deployment.id !== input.previousDeployId, 'new_deploy_required');
