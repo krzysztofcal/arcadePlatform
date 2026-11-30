@@ -20,7 +20,7 @@ const environment = (request, actor = owner) => ({
   GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: actor, GH_READ_TOKEN: 'github-test-token'
 });
 
-function fixture({ drift = false, secret = false, frozen = true, otherBuild = false, rejected = false, allowedBranches = ['main'], badBranchRecord = false, productionLocked = true, sensitiveOn = false,
+function fixture({ drift = false, secret = false, frozen = true, otherBuild = false, rejected = false, allowedBranches = ['main'], badBranchRecord = false, productionLocked = true, sensitiveOn = false, inherited = {},
   updateRule = { type: 'update', parameters: { update_allows_fetch_and_merge: false } } } = {}) {
   let override = null;
   const mutations = [];
@@ -84,7 +84,7 @@ function fixture({ drift = false, secret = false, frozen = true, otherBuild = fa
         }
         const name = decodeURIComponent(u.pathname.split('/').at(-1));
         return reply({ key: name, is_secret: secret, scopes: configScopes,
-          values: [preserved, ...(override?.key === name ? [override] : []),
+          values: [preserved, ...(inherited[name] ?? []), ...(override?.key === name ? [override] : []),
             ...(sensitiveOn && name === key ? [{ context: 'branch', context_parameter: branch, value: '1' }] : [])] });
       }
     }
@@ -198,4 +198,30 @@ test('rejected retry reports safe diagnostics and does not resend POST', async (
   assert.equal(result.requestId, 'diagnostic-422');
   assert.equal(result.productionUnchanged, true);
   assert.deepEqual(mutations, [['POST', '/api/v1/deploys/' + id + '/retry']]);
+});
+
+
+test('inherited empty deletion settings allow a scoped write and verify as OFF', async () => {
+  const empty = ['deploy-preview', 'branch-deploy'].map(context => ({ context, value: '' }));
+  const { run, mutations } = fixture({ inherited: {
+    [key]: empty,
+    ACCOUNT_DELETION_AVATAR_TRACKING_ENABLED: [
+      { context: 'deploy-preview', value: '1' }, { context: 'branch-deploy', value: '' }
+    ],
+    ACCOUNT_DELETION_AVATAR_TRACKING_MARKER: empty
+  } });
+  assert.equal((await run({ ...base, operation: 'verify', previousDeployId: 'b'.repeat(24) }, app)).status,
+    'DELETION_ENDPOINT_VERIFIED');
+  assert.equal((await run(enable)).status, 'CONFIG_SAVED_REBUILD_REQUIRED');
+  assert.equal(mutations.length, 1);
+});
+
+test('unknown inherited deletion values fail closed before write or verification', async () => {
+  for (const value of [' ', 'true', null]) {
+    const { run, mutations } = fixture({ inherited: { [key]: [{ context: 'deploy-preview', value }] } });
+    await assert.rejects(run(enable), /inherited_configuration_unconfirmed/);
+    await assert.rejects(run({ ...base, operation: 'verify', previousDeployId: 'b'.repeat(24) }, app),
+      /deletion_override_unconfirmed/);
+    assert.deepEqual(mutations, []);
+  }
 });

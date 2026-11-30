@@ -228,6 +228,7 @@ async function readConfiguration(netlify, branch, selectedRule, agentOperation) 
     const values = getValues(own);
     requireCondition(values.filter(value => ['all', 'deploy-preview', 'branch-deploy'].includes(value.context))
       .every(value => value.value === rule.baseline ||
+        (!rule.agent && value.value === '') ||
         (rule === rules.tracking && value.context === 'deploy-preview' && value.value === '1') ||
         (rule.agent && value.value === rule.on)), 'inherited_configuration_unconfirmed');
     const override = singleValue(values, 'branch', branch)?.value ?? null;
@@ -247,12 +248,12 @@ async function verifyDeletion(netlify, branch, origin, fetchImpl) {
   const setting = singleValue(values, 'branch', branch) ?? singleValue(values, 'deploy-preview') ??
     singleValue(values, 'all');
   const expected = setting ? setting.value : '0';
-  requireCondition(expected === '0' || expected === '1', 'deletion_override_unconfirmed');
+  requireCondition(expected === '' || expected === '0' || expected === '1', 'deletion_override_unconfirmed');
   const probe = await fetchImpl(origin + '/.netlify/functions/account-delete', {
     redirect: 'error', signal: AbortSignal.timeout(10000)
   });
   requireCondition((expected === '1' && probe.status === 401) ||
-    (expected === '0' && probe.status === 503 && (await probe.json())?.error === 'account_deletion_unavailable'),
+    (expected !== '1' && probe.status === 503 && (await probe.json())?.error === 'account_deletion_unavailable'),
   'preview_effect_unconfirmed');
 }
 
