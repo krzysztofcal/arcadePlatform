@@ -3,6 +3,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import postgres from "postgres";
+import { createStagePlayClientEntry } from "../../netlify/functions/_shared/play-support-stage-client.mjs";
+import { createPlaySupportTokenCodec } from "../../netlify/functions/_shared/play-support-token.mjs";
+import { createPlaySupportWorkStore } from "../../netlify/functions/_shared/play-support-work-store.mjs";
+import { runPlaySupportWork } from "../../netlify/functions/_shared/play-support-work.mjs";
 import { createPruneStore } from "../../scripts/ops/chips-ledger-archive-prune.mjs";
 import { collectExecutionSnapshot } from "../../scripts/ops/chips-ledger-legacy-stage-allowlist-execute.mjs";
 import {
@@ -173,6 +177,163 @@ const runMigrations = async (sql, files) => {
     await runMigration(sql, file);
   }
 };
+
+async function assertPlaySupportProcessor(sql) {
+  const user = crypto.randomUUID();
+  const other = crypto.randomUUID();
+  const sku = "supporter_gold";
+  const token = "synthetic-processor-proof-token";
+  const tokenHash = crypto.createHash("sha256").update(token).digest();
+  const attemptProof = "c".repeat(64);
+  const packageName = "pl.kcswh.arcadepoker.stage";
+  const environment = "stage";
+  const beginSupportSql = fn => sql.begin(async tx => {
+    await tx.unsafe("set local role play_support_writer");
+    return fn(tx);
+  });
+  const store = createPlaySupportWorkStore(beginSupportSql);
+  const codec = createPlaySupportTokenCodec({ activeVersion: 1, keys: new Map([[1, Buffer.alloc(32, 7)]]) });
+  const observer = postgres(dbUrl, { max: 1 });
+  let accountBinding;
+  let purchaseState = "PENDING";
+  let acknowledgements = 0;
+  let acknowledged = false;
+  const publisher = {
+    async readPurchase(purchaseToken) {
+      assert.equal(purchaseToken, token);
+      return {
+        obfuscatedExternalAccountId: accountBinding,
+        testPurchaseContext: { fopType: "TEST" },
+        purchaseStateContext: { purchaseState },
+        acknowledgementState: acknowledged ? "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" : "ACKNOWLEDGEMENT_STATE_PENDING",
+        orderId: purchaseState === "PURCHASED" ? "synthetic-processor-proof-order" : undefined,
+        purchaseCompletionTime: new Date().toISOString(),
+        productLineItem: [{ productId: sku, productOfferDetails: {
+          quantity: 1, consumptionState: "CONSUMPTION_STATE_YET_TO_BE_CONSUMED"
+        } }]
+      };
+    },
+    async acknowledge(product, purchaseToken) {
+      acknowledgements++;
+      assert.equal(product, sku);
+      assert.equal(purchaseToken, token);
+      // A separate connection must see the committed grant before the provider call.
+      const [grant] = await observer`
+        select e.user_id, r.fulfilment, r.ack_state
+        from private.play_support_entitlements e
+        join private.play_support_receipts r on r.id = e.source_receipt_id
+        where r.token_hash = ${tokenHash}
+      `;
+      assert.deepEqual({ ...grant }, { user_id: user, fulfilment: "GRANTED", ack_state: "IN_FLIGHT" });
+      assert.equal(await store.claim(packageName, tokenHash), null, "A second claim cannot steal the ACK lease");
+      acknowledged = true;
+    }
+  };
+
+  const target = {
+    context: "deploy-preview", deployId: "a".repeat(24), sha: "b".repeat(40),
+    origin: "https://synthetic-processor-proof.example"
+  };
+  const env = {
+    SUPABASE_URL: "https://krydukthwdvccggbyjfw.supabase.co",
+    PLAY_SUPPORT_STAGE_SOURCE_SHA: target.sha,
+    PLAY_SUPPORT_STAGE_TEST_USER_IDS: [user, other].join(","),
+    PLAY_SUPPORT_STAGE_SALES_ENABLED: "1",
+    PLAY_SUPPORT_STAGE_RUNNER_TOKEN: "a".repeat(64),
+    PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS: String(Date.now() + 120000),
+    PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: Buffer.alloc(32, 9).toString("base64")
+  };
+  const deps = {
+    target, env,
+    verifyJwt: async actor => ({
+      valid: actor === user || actor === other, userId: actor,
+      user: { claims: { aud: "authenticated", role: "authenticated" } }
+    }),
+    getRedis: async () => ({ get: async () => String(Date.now() + 25000) }),
+    createRuntime: () => ({ beginSupportSql, store, codec, publisher })
+  };
+  const context = {
+    site: { id: "f7e19a84-28f7-41f7-978a-f3b4552a404d" },
+    deploy: { context: target.context, id: target.deployId }
+  };
+  const intentPath = "/.netlify/functions/play-support-intent";
+  const verifyPath = "/.netlify/functions/play-support-verify";
+  const intent = createStagePlayClientEntry(intentPath, "intent", deps);
+  const verify = createStagePlayClientEntry(verifyPath, "verify", deps);
+  const request = (path, body, bearer) => new Request(target.origin + path, {
+    method: "POST", headers: { authorization: "Bearer " + bearer }, body: JSON.stringify(body)
+  });
+  const checkout = (actor, body) => intent(request(intentPath, body, actor), context);
+  const submit = async permit => {
+    const response = await verify(request(verifyPath, { token }, permit), context);
+    assert.equal(response.status, 202);
+    assert.equal(await response.text(), "");
+  };
+
+  try {
+    await sql`insert into auth.users (id) values (${user}), (${other})`;
+    const prepared = await (await checkout(user, { action: "prepare", sku })).json();
+    assert.equal(prepared.outcome, "PREPARED");
+    const launch = { sku, intentId: prepared.intentId, attemptId: crypto.randomUUID(), attemptProof };
+    const authorized = await (await checkout(user, { action: "authorize", ...launch })).json();
+    assert.equal(authorized.outcome, "AUTHORIZED");
+    accountBinding = authorized.accountBinding;
+    const recovered = await (await checkout(user, { action: "recover", ...launch })).json();
+    assert.equal(recovered.intentId, prepared.intentId);
+    assert.equal(recovered.attemptId, launch.attemptId);
+    assert.equal((await checkout(other, { action: "recover", ...launch })).status, 409);
+
+    await submit(authorized.permit);
+    const [pending] = await observer`
+      select r.provider_state, r.fulfilment, i.next_check_at, i.lease_until
+      from private.play_support_receipts r join private.play_support_inbox i using (token_hash)
+      where r.token_hash = ${tokenHash}
+    `;
+    assert.equal(pending.provider_state, "PENDING");
+    assert.equal(pending.fulfilment, "NOT_GRANTED");
+    assert.ok(pending.next_check_at);
+    assert.equal(pending.lease_until, null);
+    assert.equal(acknowledgements, 0);
+    assert.equal((await observer`select 1 from private.play_support_entitlements where user_id = ${user}`).length, 0);
+
+    purchaseState = "PURCHASED";
+    // Make the durable retry due without sleeping or replacing the claim routine.
+    await sql`update private.play_support_inbox set next_check_at = clock_timestamp() where token_hash = ${tokenHash}`;
+    assert.deepEqual(await runPlaySupportWork({ environment, packageName, store, codec, publisher }),
+      { state: "COMPLETE" });
+    assert.equal(acknowledgements, 1);
+    const [original] = await observer`
+      select e.grant_event_id, r.ack_state
+      from private.play_support_entitlements e join private.play_support_receipts r on e.source_receipt_id = r.id
+      where r.token_hash = ${tokenHash} and e.user_id = ${user}
+    `;
+    assert.equal(original.ack_state, "CONFIRMED");
+
+    const restore = await (await checkout(user, { action: "restore" })).json();
+    await submit(restore.permit);
+    assert.equal((await (await checkout(other, { action: "prepare", sku })).json()).outcome, "PREPARED");
+    const foreign = await (await checkout(other, { action: "restore" })).json();
+    await submit(foreign.permit);
+    const grants = await observer`
+      select user_id, grant_event_id from private.play_support_entitlements where user_id in (${user}, ${other})
+    `;
+    assert.deepEqual(grants.map(row => ({ ...row })), [{ user_id: user, grant_event_id: original.grant_event_id }]);
+    assert.equal(acknowledgements, 1);
+  } finally {
+    await observer.end({ timeout: 5 });
+    await sql.begin(async tx => {
+      await tx`delete from private.play_support_entitlements where source_receipt_id in (
+        select id from private.play_support_receipts where token_hash = ${tokenHash})`;
+      await tx`delete from private.play_support_inbox where token_hash = ${tokenHash}`;
+      await tx`delete from private.play_support_receipts where token_hash = ${tokenHash}`;
+      await tx`delete from private.play_support_intents where binding_id in (
+        select id from private.play_support_bindings where environment = ${environment} and user_id in (${user}, ${other}))`;
+      await tx`delete from private.play_support_bindings where environment = ${environment} and user_id in (${user}, ${other})`;
+      await tx`delete from auth.users where id in (${user}, ${other})`;
+    });
+  }
+  console.log("Play Support processor: PostgreSQL checkout, pending recovery, committed ACK, restore and isolation PASS");
+}
 
 async function assertPlaySupportAttemptContract(sql) {
   const user = "00000000-0000-4000-8000-000000000001";
@@ -5749,6 +5910,7 @@ async function main() {
   await assertPlaySupportIncidentHandoff(sql);
   await assertPlaySupportVerifiedVoid(sql);
   await assertPlaySupportAccountDeletion(sql);
+  await assertPlaySupportProcessor(sql);
   await assertPokerBotQuarantineSchema(sql);
   await expectFrozenLegacyAllowlistHashGuard(sql);
   await ensureGenesisFixture(sql);
