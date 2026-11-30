@@ -15,7 +15,7 @@ const deployPattern = /^[0-9a-f]{24}$/;
 const proof = Object.freeze({
   pr: 1388, sha: '0c04cdee4441ebaa89ec5344befc9b0ecc8604d2',
   branch: 'codex/1385-activation', deployId: '6b0d55524e6296940118bb6a',
-  runNumber: '2'
+  runNumber: '4', ruleset: 28392207
 });
 const scopes = ['builds', 'functions', 'post_processing', 'runtime'];
 const rules = {
@@ -43,13 +43,15 @@ export function readRequest(env) {
     Object.hasOwn(rules, rule), 'invalid_request');
   requireCondition(operation !== 'rebuild', 'api_rebuild_disabled');
   const fields = {
-    inspect: [], verify: ['previousDeployId'],
+    inspect: Object.hasOwn(input, 'proof') ? ['proof'] : [], verify: ['previousDeployId'],
     set: ['expected', 'confirmation'], restore: ['value', 'confirmation'],
     'restore-1384-alias': ['confirmation'], 'prove-retry': ['confirmation']
   };
   requireCondition(Object.hasOwn(fields, operation) &&
     Object.keys(input).length === 4 + fields[operation].length &&
     fields[operation].every(field => Object.hasOwn(input, field)), 'invalid_request');
+  if (Object.hasOwn(input, 'proof')) requireCondition(operation === 'inspect' && input.proof === true &&
+    pr === proof.pr && sha === proof.sha && rule === 'deletion', 'proof_scope_refused');
   if (operation === 'verify') requireCondition(deployPattern.test(input.previousDeployId ?? ''), 'invalid_request');
   if (operation === 'set') requireCondition(input.expected === null ||
     (rules[rule].baseline !== null && input.expected === rules[rule].baseline), 'invalid_request');
@@ -174,29 +176,62 @@ async function preview(input, branch, netlify, fetchImpl) {
   return { id, origin };
 }
 
-async function verifyExclusiveTarget(github, netlify, input, branch) {
+async function exclusiveTargetChecks(github, netlify, input, branch) {
   const query = new URLSearchParams({ state: 'open', head: owner + ':' + branch, per_page: '2' });
-  const [prs, resource, deployed, history] = await Promise.all([
+  const reads = await Promise.allSettled([
     github('/pulls?' + query), netlify('/sites/' + site),
     netlify('/sites/' + site + '/deployed-branches'),
     netlify('/sites/' + site + '/deploys?per_page=25&branch=' + encodeURIComponent(branch))
   ]);
+  const [prs, resource, deployed, history] = reads.map(result =>
+    result.status === 'fulfilled' ? result.value : null);
   const policy = resource?.build_settings;
-  requireCondition(resource?.id === site && resource.account_id === account && policy?.repo_branch === 'main' &&
-    policy.repo_path === repo && Array.isArray(policy.allowed_branches) && policy.allowed_branches.length === 0 &&
-    Array.isArray(prs) && prs.length === 1 && prs[0].number === input.pr &&
-    Array.isArray(deployed) && deployed.every(item => item.name !== branch) &&
-    Array.isArray(history) && history.length < 25 && history.filter(item => item.branch === branch).every(item =>
-      item.context === 'deploy-preview' && item.review_id === input.pr &&
-      ['ready', 'error'].includes(item.state)), 'preview_exclusivity_unconfirmed');
+  const allowed = policy?.allowed_branches;
+  const explicitList = Array.isArray(allowed) && allowed.length > 0 &&
+    allowed.every(value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9/_-]{0,159}$/.test(value));
+  // An empty allowlist can mean all branches. Unknown shapes or patterns
+  // cannot prove that the selected branch is excluded.
+  const branchPolicy = explicitList && !allowed.includes(branch);
+  return {
+    checks: {
+      site_identity: resource?.id === site && resource.account_id === account &&
+        policy?.repo_branch === 'main' && policy.repo_path === repo,
+      branch_policy: branchPolicy,
+      single_pr: Array.isArray(prs) && prs.length === 1 && prs[0]?.number === input.pr,
+      deployed_branches: Array.isArray(deployed) &&
+        deployed.every(item => typeof item?.name === 'string' && item.name.length > 0 && item.name !== branch),
+      deploy_history: Array.isArray(history) && history.length > 0 && history.length < 25 &&
+        history.every(item => item?.branch === branch && item.context === 'deploy-preview' &&
+          item.review_id === input.pr && ['ready', 'error'].includes(item.state))
+    },
+    shape: {
+      reads: reads.map(result => result.status),
+      buildSettingsPresent: !!policy && typeof policy === 'object',
+      allowedBranchesType: Array.isArray(allowed) ? 'array' : allowed === null ? 'null' : typeof allowed,
+      allowedBranchesCount: Array.isArray(allowed) ? allowed.length : null,
+      allowedBranchesIncludesTarget: Array.isArray(allowed) ? allowed.includes(branch) : null,
+      branchDeployFlag: typeof policy?.branch_deploy === 'boolean' ? policy.branch_deploy : null,
+      deployedBranchesCount: Array.isArray(deployed) ? deployed.length : null,
+      deployedBranchesMissingName: Array.isArray(deployed) ? deployed.filter(item => typeof item?.name !== 'string' || !item.name).length : null,
+      deployedBranchesIncludesTarget: Array.isArray(deployed) ? deployed.some(item => item?.name === branch) : null,
+      deployHistoryCount: Array.isArray(history) ? history.length : null,
+      deployHistoryOtherBranch: Array.isArray(history) ? history.filter(item => item?.branch !== branch).length : null
+    }
+  };
 }
 
-async function checkFreeze(github, branch) {
+async function verifyExclusiveTarget(github, netlify, input, branch) {
+  const { checks } = await exclusiveTargetChecks(github, netlify, input, branch);
+  for (const [key, ok] of Object.entries(checks)) requireCondition(ok, 'preview_' + key + '_unconfirmed');
+}
+
+async function checkFreeze(github, branch, rulesetId) {
   // GitHub hides bypass actors from read-only callers. The OWNER must also
   // attest the exact freeze in the personally dispatched confirmation.
   const applicable = await github('/rules/branches/' + encodeURIComponent(branch));
   requireCondition(Array.isArray(applicable), 'branch_freeze_required');
-  const update = applicable.find(rule => rule.type === 'update' && rule.ruleset_source_type === 'Repository');
+  const update = applicable.find(rule => rule.type === 'update' && rule.ruleset_source_type === 'Repository' &&
+    (rulesetId === undefined || rule.ruleset_id === rulesetId));
   requireCondition(Number.isSafeInteger(update?.ruleset_id) && update.ruleset_id > 0, 'branch_freeze_required');
   const ruleSet = await github('/rulesets/' + update.ruleset_id);
   requireCondition(ruleSet.enforcement === 'active' && ruleSet.target === 'branch' &&
@@ -236,15 +271,35 @@ async function checkProofOff(netlify, origin, fetchImpl) {
     'proof_deletion_not_off');
 }
 
-async function proveRetry({ input, branch, deployment, env, github, netlify, fetchImpl, delay }) {
+async function proofPreflight({ input, branch, deployment, env, github, netlify, fetchImpl }) {
   requireCondition(branch === proof.branch && deployment.id === proof.deployId, 'proof_deploy_refused');
-  await verifyExclusiveTarget(github, netlify, input, branch);
-  await checkProofOff(netlify, deployment.origin, fetchImpl);
-  const productionId = await readPublished(netlify);
-  await checkFreeze(github, branch);
-  requireCondition(await resolvePr(input, github, env) === branch &&
-    (await preview(input, branch, netlify, fetchImpl)).id === proof.deployId &&
-    await readPublished(netlify) === productionId, 'proof_target_changed');
+  const result = await exclusiveTargetChecks(github, netlify, input, branch);
+  const check = async (name, fn) => {
+    try {
+      const value = await fn();
+      result.checks[name] = true;
+      return value;
+    } catch {
+      result.checks[name] = false;
+      return null;
+    }
+  };
+  const productionId = await check('production_lock', () => readPublished(netlify));
+  await check('benign_configuration', () => checkProofOff(netlify, deployment.origin, fetchImpl));
+  await check('branch_freeze', () => checkFreeze(github, branch, proof.ruleset));
+  await check('target_recheck', async () => {
+    requireCondition(await resolvePr(input, github, env) === branch &&
+      (await preview(input, branch, netlify, fetchImpl)).id === proof.deployId &&
+      productionId !== null && await readPublished(netlify) === productionId, 'proof_target_changed');
+  });
+  return { status: Object.values(result.checks).every(Boolean) ? 'PROOF_PREFLIGHT_PASS' : 'PROOF_PREFLIGHT_BLOCKED',
+    ...result, deployId: deployment.id, productionId };
+}
+
+async function proveRetry({ input, branch, deployment, env, github, netlify, fetchImpl, delay }) {
+  const preflight = await proofPreflight({ input, branch, deployment, env, github, netlify, fetchImpl });
+  if (preflight.status !== 'PROOF_PREFLIGHT_PASS') return preflight;
+  const { productionId } = preflight;
 
   let httpStatus = null;
   let requestId = null;
@@ -271,7 +326,7 @@ async function proveRetry({ input, branch, deployment, env, github, netlify, fet
       if (observed.deployId !== deployment.id) {
         const rebuilt = await preview(input, branch, netlify, fetchImpl);
         requireCondition(rebuilt.id === observed.deployId && rebuilt.id !== productionId, 'proof_target_changed');
-        await checkFreeze(github, branch);
+        await checkFreeze(github, branch, proof.ruleset);
         await checkProofOff(netlify, rebuilt.origin, fetchImpl);
         requireCondition(await readPublished(netlify) === productionId, 'proof_target_changed');
         return { status: 'RETRY_PROVED', oldDeployId: deployment.id, deployId: rebuilt.id,
@@ -307,6 +362,9 @@ export async function runPreviewConfig(mode, env, fetchImpl = fetch, delay = sle
   const netlify = client('https://api.netlify.com/api/v1', env.NETLIFY_AUTH_TOKEN, fetchImpl);
   const deployment = await preview(input, branch, netlify, fetchImpl);
   const { operation } = input;
+  if (operation === 'inspect' && input.proof === true) {
+    return proofPreflight({ input, branch, deployment, env, github, netlify, fetchImpl });
+  }
   if (operation === 'prove-retry') {
     return proveRetry({ input, branch, deployment, env, github, netlify, fetchImpl, delay });
   }
@@ -398,7 +456,7 @@ async function main() {
     const summary = JSON.stringify(result);
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'Netlify Preview: `' + summary + '`\n');
     process.stdout.write(summary + '\n');
-    if (result.status === 'RETRY_PROOF_UNCONFIRMED') process.exitCode = 1;
+    if (['RETRY_PROOF_UNCONFIRMED', 'PROOF_PREFLIGHT_BLOCKED'].includes(result.status)) process.exitCode = 1;
   }
 }
 

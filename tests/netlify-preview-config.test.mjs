@@ -20,7 +20,7 @@ const environment = (request, actor = owner) => ({
   GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: actor, GH_READ_TOKEN: 'github-test-token'
 });
 
-function fixture({ drift = false, secret = false, frozen = true, otherBuild = false, proof = false, repeat = false, rejected = false } = {}) {
+function fixture({ drift = false, secret = false, frozen = true, otherBuild = false, proof = false, repeat = false, rejected = false, allowedBranches = ['main'], badBranchRecord = false } = {}) {
   let override = null;
   const mutations = [];
   const preserved = { id: 'keep', value: '0', context: 'production' };
@@ -50,8 +50,8 @@ function fixture({ drift = false, secret = false, frozen = true, otherBuild = fa
         protection_rules: [{ type: 'branch_policy' }],
         deployment_branch_policy: { custom_branch_policies: true, protected_branches: false } });
       if (path.startsWith('/rules/branches/')) return reply(frozen ?
-        [{ type: 'update', ruleset_id: 10, ruleset_source_type: 'Repository' }] : []);
-      if (path === '/rulesets/10') return reply({ target: 'branch', enforcement: 'active', bypass_actors: [],
+        [{ type: 'update', ruleset_id: proof ? 28392207 : 10, ruleset_source_type: 'Repository' }] : []);
+      if (path === '/rulesets/' + (proof ? 28392207 : 10)) return reply({ target: 'branch', enforcement: 'active', bypass_actors: [],
         conditions: { ref_name: { include: ['refs/heads/' + target.branch], exclude: [] } },
         rules: [{ type: 'update', parameters: { update_allows_fetch_and_merge: false } }] });
     }
@@ -68,10 +68,10 @@ function fixture({ drift = false, secret = false, frozen = true, otherBuild = fa
         return reply({ id: newId });
       }
       if (u.pathname.endsWith('/deploys')) return reply([metadata, ...(otherBuild ? [{ ...metadata, state: 'building' }] : [])]);
-      if (u.pathname.endsWith('/deployed-branches')) return reply([]);
+      if (u.pathname.endsWith('/deployed-branches')) return reply(badBranchRecord ? [{}] : []);
       if (u.pathname.endsWith('/sites/' + site)) return reply({ id: site, account_id: account, name: 'playkcswh',
         published_deploy: { id: 'c'.repeat(24), locked: true },
-        build_settings: { repo_path: repo, repo_branch: 'main', allowed_branches: [] } });
+        build_settings: { repo_path: repo, repo_branch: 'main', allowed_branches: allowedBranches } });
       if (u.pathname.includes('/env/')) {
         if (!u.searchParams.has('site_id')) return reply({}, 404);
         if (init.method === 'PATCH') {
@@ -98,7 +98,7 @@ function fixture({ drift = false, secret = false, frozen = true, otherBuild = fa
     throw new Error('unexpected_test_request');
   };
   const run = async (request, actor) => {
-    const env = { ...environment(request, actor), GITHUB_RUN_NUMBER: repeat ? '3' : '2',
+    const env = { ...environment(request, actor), GITHUB_RUN_NUMBER: repeat ? '5' : '4',
       GITHUB_WORKFLOW_REF: repo + '/.github/workflows/netlify-preview-config.yml@refs/heads/main' };
     const { digest } = await runPreviewConfig('preflight', env, fetchImpl);
     return runPreviewConfig('operate', { ...env, PREFLIGHT_DIGEST: digest, NETLIFY_AUTH_TOKEN: 'netlify-test-token' }, fetchImpl, async () => {});
@@ -135,7 +135,7 @@ test('fails before mutation on secret, missing freeze or concurrent build and de
   for (const [options, error] of [
     [{ secret: true }, /environment_key_refused/],
     [{ frozen: false }, /branch_freeze_required/],
-    [{ otherBuild: true }, /preview_exclusivity_unconfirmed/]
+    [{ otherBuild: true }, /preview_deploy_history_unconfirmed/]
   ]) {
     const { run, mutations } = fixture(options);
     await assert.rejects(run(enable), error);
@@ -162,12 +162,15 @@ const proofRequest = { operation: 'prove-retry', pr: 1388,
 test('retry proof is OWNER-only, consumes the first dispatch and performs one exact POST', async () => {
   for (const [options, actor, pattern] of [
     [{}, app, /owner_confirmation_required/], [{ repeat: true }, owner, /proof_run_not_reserved/],
-    [{ frozen: false }, owner, /branch_freeze_required/]
+
   ]) {
     const { run, mutations } = fixture({ ...options, proof: true });
     await assert.rejects(run(proofRequest, actor), pattern);
     assert.deepEqual(mutations, []);
   }
+  const blocked = fixture({ proof: true, frozen: false });
+  assert.equal((await blocked.run(proofRequest)).checks.branch_freeze, false);
+  assert.deepEqual(blocked.mutations, []);
   const { run, mutations } = fixture({ proof: true });
   const result = await run(proofRequest);
   assert.equal(result.status, 'RETRY_PROVED');
@@ -181,4 +184,27 @@ test('rejected retry reports sanitized diagnostics and only reads back afterward
     category: 'http_rejected', requestId: 'diagnostic-422', aliasDeployId: '6b0d55524e6296940118bb6a',
     productionUnchanged: true });
   assert.equal(mutations.length, 1);
+});
+
+
+test('proof inspect is agent-readable without its POST slot and reports precise policy and shape failures', async () => {
+  const { confirmation, ...request } = proofRequest;
+  const inspect = { ...request, operation: 'inspect', proof: true };
+  const pass = fixture({ proof: true, repeat: true });
+  assert.equal((await pass.run(inspect, app)).status, 'PROOF_PREFLIGHT_PASS');
+  assert.deepEqual(pass.mutations, []);
+  for (const [options, key] of [
+    [{ allowedBranches: [] }, 'branch_policy'],
+    [{ allowedBranches: ['codex/*'] }, 'branch_policy'],
+    [{ allowedBranches: ['codex/1385-activation'] }, 'branch_policy'],
+    [{ badBranchRecord: true }, 'deployed_branches'],
+    [{ otherBuild: true }, 'deploy_history']
+  ]) {
+    const failure = fixture({ proof: true, ...options });
+    const diagnosis = await failure.run(inspect, app);
+    assert.equal(diagnosis.status, 'PROOF_PREFLIGHT_BLOCKED');
+    assert.equal(diagnosis.checks[key], false);
+    assert.equal((await failure.run(proofRequest)).status, 'PROOF_PREFLIGHT_BLOCKED');
+    assert.deepEqual(failure.mutations, []);
+  }
 });
