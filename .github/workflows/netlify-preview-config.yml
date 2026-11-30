@@ -1,5 +1,4 @@
 name: Netlify Preview Configuration
-run-name: "${{ fromJSON(inputs.request).operation == 'prove-retry' && 'Netlify Preview Retry Proof #1388' || 'Netlify Preview Configuration' }}"
 
 on:
   workflow_dispatch:
