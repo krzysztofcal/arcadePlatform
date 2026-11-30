@@ -142,6 +142,22 @@ export const APPROVAL = Object.freeze({
     sideEffects: "Updates the protected backup manifest and journal; dedicated accounts remain inert. No automatic WS start, restart or DRAIN removal.",
     rollback: "No automatic undo or retry. Inspect the protected recovery state and obtain a separate reviewed recovery decision from OWNER.",
   },
+  "stage-deletion-window-activate": {
+    title: "Prepare the protected Stage account-deletion WS configuration",
+    readOnly: false,
+    changes: "After OWNER verifies Stage admission is OFF, invokes the pinned helper activate command. It changes only the reviewed Stage Preview environment and protected window record.",
+    risk: "The next separately approved Preview restart can start the deletion worker. Shared database admission must remain OFF during preparation.",
+    sideEffects: "Protected configuration and audit only. No restart, database or provider operations.",
+    rollback: "After proving Stage admission is OFF and all accepted requests are complete, request the separate stage-deletion-window-restore operation. Inspect protected state after uncertain results.",
+  },
+  "stage-deletion-window-restore": {
+    title: "Restore the protected Stage account-deletion WS configuration",
+    readOnly: false,
+    changes: "Before approval, OWNER verifies Stage admission is OFF and every accepted deletion is terminal. The pinned helper restores the exact saved OFF configuration.",
+    risk: "A later restart disables the running deletion worker. Do not request restore while any deletion still requires worker recovery.",
+    sideEffects: "Protected configuration and audit only. No restart, database or provider operations.",
+    rollback: "Preserve the protected window record. Any new activation needs a separate approved request; never retry automatically.",
+  },
   "volume-workdir-prepare": {
     title: "Prepare the fixed copilot work directory on the Hetzner volume",
     readOnly: false,
@@ -191,6 +207,8 @@ const IMPLEMENTATION_FILES = {
   "github-app-key-quarantine": ["infra/vps/github-app-token.py"],
   "ws-preview-isolation-provision": PREVIEW_IMPLEMENTATION,
   "ws-preview-isolation-rollback": PREVIEW_IMPLEMENTATION,
+  "stage-deletion-window-activate": ["infra/vps/stage-deletion-window.py", "infra/vps/stage-vps-admin.sh"],
+  "stage-deletion-window-restore": ["infra/vps/stage-deletion-window.py", "infra/vps/stage-vps-admin.sh"],
 };
 
 const SHA = /^[0-9a-f]{40}$/;
