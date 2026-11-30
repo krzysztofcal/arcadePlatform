@@ -272,6 +272,8 @@ When solving a problem:
 
 Follow the mandatory application-dialog rule in `AGENTS.md` for new and modified code. Reuse the accessible `accountDeletionDialog` pattern in `account.html`, `confirmAccountDeletion()` in `js/account-page.js`, and the shared `.account-delete-dialog` styles in `css/profile-account.css`. Native Android Back handling for open HTML dialogs lives in `mobile/poker/runtime.js`. Do not rewrite historical dialogs outside the task scope.
 
-## Netlify Preview configuration (#1385)
+## Preview operations (#1385)
 
-Use the GitHub App and the main-only workflow for allowlisted branch-local flag changes, restoration and retry. Follow the [Netlify Preview operations runbook](docs/netlify-preview-operations.md) for authorization, readback and the #1384 handoff.
+- Netlify flag inspection, change, restore, rebuild and readback: [Netlify Preview agent runbook](docs/netlify-preview-agent.md).
+- Stage account deletion window preparation and restore: [VPS Admin Runbook](docs/vps-admin-operations.md#stage-account-deletion-window-1385).
+- Authorization and coordinator/worker roles are defined in [AGENTS.md](AGENTS.md).
