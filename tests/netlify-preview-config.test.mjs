@@ -20,10 +20,12 @@ const environment = (request, actor = owner) => ({
   GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: actor, GH_READ_TOKEN: 'github-test-token'
 });
 
-function fixture({ drift = false, secret = false, frozen = true, otherBuild = false, rejected = false, allowedBranches = ['main'], badBranchRecord = false, productionLocked = true, sensitiveOn = false, inherited = {},
+function fixture({ drift = false, secret = false, frozen = true, otherBuild = false, rejected = false, allowedBranches = ['main'], badBranchRecord = false, productionLocked = true, sensitiveOn = false, inherited = {}, environmentResponses = [], patchStatus = 200,
   updateRule = { type: 'update', parameters: { update_allows_fetch_and_merge: false } } } = {}) {
   let override = null;
   const mutations = [];
+  const waits = [];
+  const environmentAuth = [];
   const preserved = { id: 'keep', value: '0', context: 'production' };
   const configScopes = ['builds', 'functions', 'post_processing', 'runtime'];
   const target = { pr: 42, branch, sha, id, alias };
@@ -44,6 +46,11 @@ function fixture({ drift = false, secret = false, frozen = true, otherBuild = fa
       if (path === '/pulls') return reply([pr]);
       if (path.endsWith('/deployment-branch-policies')) return reply({ total_count: 1,
         branch_policies: [{ type: 'branch', name: 'main' }] });
+      if (path.startsWith('/environments/') && !path.endsWith('/deployment-branch-policies')) {
+        environmentAuth.push(init.headers.Authorization);
+        const scripted = environmentResponses.shift();
+        if (scripted) return scripted;
+      }
       if (path.startsWith('/environments/')) return reply({ name: 'netlify-preview-agent', can_admins_bypass: false,
         protection_rules: [{ type: 'branch_policy' }],
         deployment_branch_policy: { custom_branch_policies: true, protected_branches: false } });
@@ -75,6 +82,7 @@ function fixture({ drift = false, secret = false, frozen = true, otherBuild = fa
         if (init.method === 'PATCH') {
           const body = JSON.parse(init.body);
           mutations.push([init.method, u.pathname, body]);
+          if (patchStatus !== 200) return reply({}, patchStatus);
           override = { ...body, key: decodeURIComponent(u.pathname.split('/').at(-1)), id: 'one' };
           if (drift) preserved.value = 'changed';
         } else if (init.method === 'DELETE') {
@@ -98,10 +106,10 @@ function fixture({ drift = false, secret = false, frozen = true, otherBuild = fa
   };
   const run = async (request, actor) => {
     const env = environment(request, actor);
-    const { digest } = await runPreviewConfig('preflight', env, fetchImpl);
-    return runPreviewConfig('operate', { ...env, PREFLIGHT_DIGEST: digest, NETLIFY_AUTH_TOKEN: 'netlify-test-token' }, fetchImpl, async () => {});
+    const { digest } = await runPreviewConfig('preflight', env, fetchImpl, async ms => { waits.push(ms); });
+    return runPreviewConfig('operate', { ...env, PREFLIGHT_DIGEST: digest, NETLIFY_AUTH_TOKEN: 'netlify-test-token' }, fetchImpl, async ms => { waits.push(ms); });
   };
-  return { run, mutations };
+  return { run, mutations, waits, environmentAuth };
 }
 
 const enable = { ...base, operation: 'set', expected: null,
@@ -224,4 +232,34 @@ test('unknown inherited deletion values fail closed before write or verification
       /deletion_override_unconfirmed/);
     assert.deepEqual(mutations, []);
   }
+});
+
+
+test('uses the existing GitHub token and retries a throttled read once', async () => {
+  const { run, waits, environmentAuth } = fixture({ environmentResponses: [
+    new Response(null, { status: 403, headers: { 'Retry-After': '1' } })
+  ] });
+  assert.equal((await run(base, app)).status, 'INSPECTED');
+  assert.deepEqual(waits, [1000]);
+  assert.deepEqual(environmentAuth, Array(3).fill('Bearer github-test-token'));
+});
+
+test('rejects permission failures and long cooldowns without retrying', async () => {
+  for (const [headers, expected] of [[{}, /github_get_http_403/],
+    [{ 'Retry-After': '60' }, /github_get_rate_limited_403/]]) {
+    const { run, waits, environmentAuth, mutations } = fixture({ environmentResponses: [
+      new Response(null, { status: 403, headers })
+    ] });
+    await assert.rejects(run(enable), expected);
+    assert.deepEqual(waits, []);
+    assert.equal(environmentAuth.length, 1);
+    assert.deepEqual(mutations, []);
+  }
+});
+
+test('does not retry a failed Netlify write even on a transient status', async () => {
+  const { run, mutations, waits } = fixture({ patchStatus: 503 });
+  await assert.rejects(run(enable), /netlify_patch_http_503/);
+  assert.equal(mutations.length, 1);
+  assert.deepEqual(waits, []);
 });
