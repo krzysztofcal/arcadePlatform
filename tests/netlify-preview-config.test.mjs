@@ -20,23 +20,30 @@ const environment = (request, actor = owner) => ({
   GITHUB_ACTOR: actor, GITHUB_TRIGGERING_ACTOR: actor, GH_READ_TOKEN: 'github-test-token'
 });
 
-function fixture({ drift = false, secret = false, frozen = true, otherBuild = false } = {}) {
+function fixture({ drift = false, secret = false, frozen = true, otherBuild = false, proof = false, repeat = false, rejected = false } = {}) {
   let override = null;
   const mutations = [];
   const preserved = { id: 'keep', value: '0', context: 'production' };
   const configScopes = ['builds', 'functions', 'post_processing', 'runtime'];
-  const metadata = { id, site_id: site, review_id: 42, branch, commit_ref: sha, context: 'deploy-preview',
-    state: 'ready', deploy_ssl_url: alias };
+  const target = proof ? {
+    pr: 1388, branch: 'codex/1385-activation', sha: '0c04cdee4441ebaa89ec5344befc9b0ecc8604d2',
+    id: '6b0d55524e6296940118bb6a', alias: 'https://deploy-preview-1388--playkcswh.netlify.app'
+  } : { pr: 42, branch, sha, id, alias };
+  const newId = 'b'.repeat(24);
+  let publishedAlias = target.id;
+  const metadata = { id: target.id, site_id: site, review_id: target.pr, branch: target.branch,
+    commit_ref: target.sha, context: 'deploy-preview', state: 'ready', deploy_ssl_url: target.alias };
   const fetchImpl = async (url, init) => {
     const u = new URL(url);
     const reply = (data, status = 200) => Response.json(data, { status });
     if (u.hostname === 'api.github.com') {
       const path = u.pathname.replace('/repos/' + repo, '');
       if (path === '/commits/main') return reply({ sha: main });
-      const target = { number: 42, state: 'open', draft: false, head: { ref: branch, sha, repo: { full_name: repo } },
+      const pr = { number: target.pr, state: 'open', draft: false,
+        head: { ref: target.branch, sha: target.sha, repo: { full_name: repo } },
         base: { ref: 'main', repo: { full_name: repo } } };
-      if (path === '/pulls/42') return reply(target);
-      if (path === '/pulls') return reply([target]);
+      if (path === '/pulls/' + target.pr) return reply(pr);
+      if (path === '/pulls') return reply([pr]);
       if (path.endsWith('/deployment-branch-policies')) return reply({ total_count: 1,
         branch_policies: [{ type: 'branch', name: 'main' }] });
       if (path.startsWith('/environments/')) return reply({ name: 'netlify-preview-agent', can_admins_bypass: false,
@@ -45,15 +52,25 @@ function fixture({ drift = false, secret = false, frozen = true, otherBuild = fa
       if (path.startsWith('/rules/branches/')) return reply(frozen ?
         [{ type: 'update', ruleset_id: 10, ruleset_source_type: 'Repository' }] : []);
       if (path === '/rulesets/10') return reply({ target: 'branch', enforcement: 'active', bypass_actors: [],
-        conditions: { ref_name: { include: ['refs/heads/' + branch], exclude: [] } },
+        conditions: { ref_name: { include: ['refs/heads/' + target.branch], exclude: [] } },
         rules: [{ type: 'update', parameters: { update_allows_fetch_and_merge: false } }] });
     }
     if (u.hostname === 'api.netlify.com') {
       assert.equal(init.headers.Authorization, 'Bearer netlify-test-token');
-      if (u.pathname.endsWith('/deploys/' + id)) return reply(metadata);
+      if (u.pathname.endsWith('/deploys/' + target.id)) return reply(metadata);
+      if (u.pathname.endsWith('/deploys/' + newId)) return reply({ ...metadata, id: newId });
+      if (u.pathname === '/api/v1/deploys/' + target.id + '/retry') {
+        assert.equal(init.method, 'POST');
+        assert.equal(u.search, '');
+        mutations.push(['POST', u.pathname]);
+        if (rejected) return new Response(null, { status: 422, headers: { 'x-request-id': 'diagnostic-422' } });
+        publishedAlias = newId;
+        return reply({ id: newId });
+      }
       if (u.pathname.endsWith('/deploys')) return reply([metadata, ...(otherBuild ? [{ ...metadata, state: 'building' }] : [])]);
       if (u.pathname.endsWith('/deployed-branches')) return reply([]);
-      if (u.pathname.endsWith('/sites/' + site)) return reply({ id: site, account_id: account,
+      if (u.pathname.endsWith('/sites/' + site)) return reply({ id: site, account_id: account, name: 'playkcswh',
+        published_deploy: { id: 'c'.repeat(24), locked: true },
         build_settings: { repo_path: repo, repo_branch: 'main', allowed_branches: [] } });
       if (u.pathname.includes('/env/')) {
         if (!u.searchParams.has('site_id')) return reply({}, 404);
@@ -74,16 +91,17 @@ function fixture({ drift = false, secret = false, frozen = true, otherBuild = fa
     }
     assert(!init.headers?.Authorization);
     if (u.pathname === '/js/build-info.js') return new Response(
-      'window.BUILD_INFO = ' + JSON.stringify({ deployId: id, commitHash: sha, context: 'deploy-preview' }) + ';');
+      'window.BUILD_INFO = ' + JSON.stringify({ deployId: u.hostname.startsWith(newId) ? newId : u.origin === target.alias ? publishedAlias : target.id, commitHash: target.sha, context: 'deploy-preview' }) + ';');
     if (u.pathname === '/js/auth/supabase-config.js') return new Response(
       'SUPABASE_URL: "https://krydukthwdvccggbyjfw.supabase.co"');
     if (u.pathname === '/.netlify/functions/account-delete') return reply({ error: 'account_deletion_unavailable' }, 503);
     throw new Error('unexpected_test_request');
   };
   const run = async (request, actor) => {
-    const env = environment(request, actor);
+    const env = { ...environment(request, actor), GITHUB_RUN_NUMBER: repeat ? '3' : '2',
+      GITHUB_WORKFLOW_REF: repo + '/.github/workflows/netlify-preview-config.yml@refs/heads/main' };
     const { digest } = await runPreviewConfig('preflight', env, fetchImpl);
-    return runPreviewConfig('operate', { ...env, PREFLIGHT_DIGEST: digest, NETLIFY_AUTH_TOKEN: 'netlify-test-token' }, fetchImpl);
+    return runPreviewConfig('operate', { ...env, PREFLIGHT_DIGEST: digest, NETLIFY_AUTH_TOKEN: 'netlify-test-token' }, fetchImpl, async () => {});
   };
   return { run, mutations };
 }
@@ -134,4 +152,33 @@ test('verify requires a new exact deploy and checks the function on its immutabl
   assert.equal((await run({ ...base, operation: 'verify', previousDeployId: 'b'.repeat(24) })).status,
     'DELETION_ENDPOINT_VERIFIED');
   assert.equal(mutations.length, 0);
+});
+
+
+const proofRequest = { operation: 'prove-retry', pr: 1388,
+  expectedHeadSha: '0c04cdee4441ebaa89ec5344befc9b0ecc8604d2', rule: 'deletion',
+  confirmation: 'prove-retry 1388 0c04cdee4441ebaa89ec5344befc9b0ecc8604d2 6b0d55524e6296940118bb6a OWNER_VERIFIED_FREEZE_NO_BYPASS' };
+
+test('retry proof is OWNER-only, consumes the first dispatch and performs one exact POST', async () => {
+  for (const [options, actor, pattern] of [
+    [{}, app, /owner_confirmation_required/], [{ repeat: true }, owner, /proof_run_not_reserved/],
+    [{ frozen: false }, owner, /branch_freeze_required/]
+  ]) {
+    const { run, mutations } = fixture({ ...options, proof: true });
+    await assert.rejects(run(proofRequest, actor), pattern);
+    assert.deepEqual(mutations, []);
+  }
+  const { run, mutations } = fixture({ proof: true });
+  const result = await run(proofRequest);
+  assert.equal(result.status, 'RETRY_PROVED');
+  assert.deepEqual(mutations, [['POST', '/api/v1/deploys/6b0d55524e6296940118bb6a/retry']]);
+});
+
+test('rejected retry reports sanitized diagnostics and only reads back afterward', async () => {
+  const { run, mutations } = fixture({ proof: true, rejected: true });
+  const result = await run(proofRequest);
+  assert.deepEqual(result, { status: 'RETRY_PROOF_UNCONFIRMED', phase: 'post', httpStatus: 422,
+    category: 'http_rejected', requestId: 'diagnostic-422', aliasDeployId: '6b0d55524e6296940118bb6a',
+    productionUnchanged: true });
+  assert.equal(mutations.length, 1);
 });

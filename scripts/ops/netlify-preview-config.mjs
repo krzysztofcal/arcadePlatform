@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 const repo = 'krzysztofcal/arcadePlatform';
 const owner = 'krzysztofcal';
@@ -11,6 +12,11 @@ const stage = 'https://krydukthwdvccggbyjfw.supabase.co';
 const suffix = '--playkcswh.netlify.app';
 const shaPattern = /^[0-9a-f]{40}$/;
 const deployPattern = /^[0-9a-f]{24}$/;
+const proof = Object.freeze({
+  pr: 1388, sha: '0c04cdee4441ebaa89ec5344befc9b0ecc8604d2',
+  branch: 'codex/1385-activation', deployId: '6b0d55524e6296940118bb6a',
+  runNumber: '2'
+});
 const scopes = ['builds', 'functions', 'post_processing', 'runtime'];
 const rules = {
   deletion: { key: 'ACCOUNT_DELETION_ENABLED', baseline: '0', on: '1' },
@@ -39,7 +45,7 @@ export function readRequest(env) {
   const fields = {
     inspect: [], verify: ['previousDeployId'],
     set: ['expected', 'confirmation'], restore: ['value', 'confirmation'],
-    'restore-1384-alias': ['confirmation']
+    'restore-1384-alias': ['confirmation'], 'prove-retry': ['confirmation']
   };
   requireCondition(Object.hasOwn(fields, operation) &&
     Object.keys(input).length === 4 + fields[operation].length &&
@@ -51,6 +57,18 @@ export function readRequest(env) {
     (rules[rule].baseline !== null && input.value === rules[rule].baseline), 'invalid_request');
   if (operation === 'restore-1384-alias') {
     requireCondition(pr === 1384 && sha === 'b56f80c0a0593b3295d4357cff563d4022180b27', 'legacy_scope_refused');
+  }
+  if (operation === 'prove-retry') {
+    requireCondition(pr === proof.pr && sha === proof.sha && rule === 'deletion', 'proof_scope_refused');
+    // Reserve exactly one GitHub-assigned run number. Removing old run
+    // records cannot make a new dispatch reuse that number.
+    requireCondition(env.GITHUB_RUN_NUMBER === proof.runNumber &&
+      env.GITHUB_WORKFLOW_REF === repo + '/.github/workflows/netlify-preview-config.yml@refs/heads/main',
+    'proof_run_not_reserved');
+    requireCondition(env.GITHUB_ACTOR === owner &&
+      input.confirmation === `prove-retry ${proof.pr} ${proof.sha} ${proof.deployId} OWNER_VERIFIED_FREEZE_NO_BYPASS`,
+    'owner_confirmation_required');
+    return input;
   }
   if (Object.hasOwn(input, 'confirmation')) {
     const state = operation === 'set' ? input.expected : operation === 'restore' ? input.value : null;
@@ -190,7 +208,91 @@ async function checkFreeze(github, branch) {
     ruleSet.conditions.ref_name.exclude?.length === 0, 'branch_freeze_required');
 }
 
-export async function runPreviewConfig(mode, env, fetchImpl = fetch) {
+async function readPublished(netlify) {
+  const resource = await netlify('/sites/' + site);
+  const published = resource?.published_deploy;
+  requireCondition(resource?.id === site && resource.account_id === account && resource.name === 'playkcswh' &&
+    resource.build_settings?.repo_path === repo && resource.build_settings.repo_branch === 'main' &&
+    published?.locked === true && deployPattern.test(published.id ?? '') && published.id !== proof.deployId,
+  'proof_production_lock_unconfirmed');
+  return published.id;
+}
+
+async function checkProofOff(netlify, origin, fetchImpl) {
+  for (const rule of Object.values(rules)) {
+    const path = '/accounts/' + account + '/env/' + rule.key;
+    const [own, shared] = await Promise.all([netlify(path + '?site_id=' + site), netlify(path, { optional: true })]);
+    requireCondition(shared === null && own.key === rule.key &&
+      getValues(own).filter(value => ['all', 'deploy-preview', 'branch-deploy'].includes(value.context) ||
+        someTarget(value, 'branch', proof.branch)).every(value =>
+        value.value === '' || value.value === rule.baseline ||
+        (rule === rules.tracking && value.context === 'deploy-preview' && value.value === '1')),
+    'proof_benign_config_unconfirmed');
+  }
+  const result = await fetchImpl(origin + '/.netlify/functions/account-delete', {
+    redirect: 'error', signal: AbortSignal.timeout(10000)
+  });
+  requireCondition(result.status === 503 && (await result.json())?.error === 'account_deletion_unavailable',
+    'proof_deletion_not_off');
+}
+
+async function proveRetry({ input, branch, deployment, env, github, netlify, fetchImpl, delay }) {
+  requireCondition(branch === proof.branch && deployment.id === proof.deployId, 'proof_deploy_refused');
+  await verifyExclusiveTarget(github, netlify, input, branch);
+  await checkProofOff(netlify, deployment.origin, fetchImpl);
+  const productionId = await readPublished(netlify);
+  await checkFreeze(github, branch);
+  requireCondition(await resolvePr(input, github, env) === branch &&
+    (await preview(input, branch, netlify, fetchImpl)).id === proof.deployId &&
+    await readPublished(netlify) === productionId, 'proof_target_changed');
+
+  let httpStatus = null;
+  let requestId = null;
+  let phase = 'post';
+  try {
+    const response = await fetchImpl('https://api.netlify.com/api/v1/deploys/' + proof.deployId + '/retry', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15000),
+      headers: { Authorization: 'Bearer ' + env.NETLIFY_AUTH_TOKEN, Accept: 'application/json' }
+    });
+    httpStatus = response.status;
+    const correlation = response.headers.get('x-nf-request-id') ?? response.headers.get('x-request-id');
+    if (/^[A-Za-z0-9_-]{8,96}$/.test(correlation ?? '') && !correlation.includes(env.NETLIFY_AUTH_TOKEN)) {
+      requestId = correlation;
+    }
+    requireCondition(response.ok, 'http_rejected');
+    // Provider response shape is undocumented. Prove success from readback.
+    phase = 'readback';
+    const alias = 'https://deploy-preview-' + proof.pr + suffix;
+    for (let tick = 0; tick < 24; tick++) {
+      requireCondition(await resolvePr(input, github, env) === branch &&
+        await readPublished(netlify) === productionId, 'proof_target_changed');
+      const observed = await publicBuild(alias, fetchImpl);
+      requireCondition(observed.commitHash === proof.sha && observed.context === 'deploy-preview', 'proof_target_changed');
+      if (observed.deployId !== deployment.id) {
+        const rebuilt = await preview(input, branch, netlify, fetchImpl);
+        requireCondition(rebuilt.id === observed.deployId && rebuilt.id !== productionId, 'proof_target_changed');
+        await checkFreeze(github, branch);
+        await checkProofOff(netlify, rebuilt.origin, fetchImpl);
+        requireCondition(await readPublished(netlify) === productionId, 'proof_target_changed');
+        return { status: 'RETRY_PROVED', oldDeployId: deployment.id, deployId: rebuilt.id,
+          sha: proof.sha, branch, productionId, httpStatus, requestId };
+      }
+      await delay(5000);
+    }
+    throw new Error('proof_alias_not_advanced');
+  } catch (error) {
+    const category = ['http_rejected', 'proof_target_changed', 'proof_alias_not_advanced'].includes(error?.message)
+      ? error.message : phase === 'post' ? (error?.name === 'TimeoutError' ? 'timeout' : 'network_or_response_error')
+        : 'readback_unconfirmed';
+    const alias = await publicBuild('https://deploy-preview-' + proof.pr + suffix, fetchImpl).catch(() => null);
+    const observedProduction = await readPublished(netlify).catch(() => null);
+    return { status: 'RETRY_PROOF_UNCONFIRMED', phase, httpStatus, category, requestId,
+      aliasDeployId: deployPattern.test(alias?.deployId ?? '') ? alias.deployId : null,
+      productionUnchanged: observedProduction === null ? null : observedProduction === productionId };
+  }
+}
+
+export async function runPreviewConfig(mode, env, fetchImpl = fetch, delay = sleep) {
   const input = readRequest(env);
   requireCondition(['preflight', 'operate'].includes(mode), 'invalid_mode');
   const githubBase = 'https://api.github.com/repos/' + repo;
@@ -198,12 +300,16 @@ export async function runPreviewConfig(mode, env, fetchImpl = fetch) {
   const publicGithub = client(githubBase, null, fetchImpl);
   await checkEnvironment(publicGithub);
   const branch = await resolvePr(input, github, env);
+  if (input.operation === 'prove-retry') requireCondition(branch === proof.branch, 'proof_scope_refused');
   const digest = createHash('sha256').update(JSON.stringify([env.GITHUB_SHA, branch, input])).digest('hex');
   if (mode === 'preflight') return { digest };
   requireCondition(env.PREFLIGHT_DIGEST === digest && env.NETLIFY_AUTH_TOKEN, 'preflight_unconfirmed');
   const netlify = client('https://api.netlify.com/api/v1', env.NETLIFY_AUTH_TOKEN, fetchImpl);
   const deployment = await preview(input, branch, netlify, fetchImpl);
   const { operation } = input;
+  if (operation === 'prove-retry') {
+    return proveRetry({ input, branch, deployment, env, github, netlify, fetchImpl, delay });
+  }
   const rule = rules[input.rule];
   const sharedPath = '/accounts/' + account + '/env/' + rule.key;
   const keyPath = sharedPath + '?site_id=' + site;
@@ -292,6 +398,7 @@ async function main() {
     const summary = JSON.stringify(result);
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'Netlify Preview: `' + summary + '`\n');
     process.stdout.write(summary + '\n');
+    if (result.status === 'RETRY_PROOF_UNCONFIRMED') process.exitCode = 1;
   }
 }
 
