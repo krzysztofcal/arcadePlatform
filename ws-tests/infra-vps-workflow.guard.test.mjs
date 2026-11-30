@@ -1256,8 +1256,11 @@ test("VPS admin workflow shows the request before approval and reaches arcade-ad
 
   const conditions = [request, operate].map((job) => job.match(/\n    if: \$\{\{ (.+) \}\}\n/)[1]);
   assert.equal(conditions[0], conditions[1], "both jobs use the same identity condition");
-  const evaluate = ({ actor, triggeringActor = actor, agent = "release-agent[bot]", event = "workflow_dispatch", ref = "refs/heads/main" }) => {
+  const evaluate = ({ actor, triggeringActor = actor, agent = "release-agent[bot]", event = "workflow_dispatch",
+    ref = "refs/heads/main", operation = "ledger-dispatchers-status", attempt = "1" }) => {
     const js = conditions[1]
+      .replaceAll("inputs.operation", JSON.stringify(operation))
+      .replaceAll("github.run_attempt", JSON.stringify(attempt))
       .replaceAll("github.event_name", JSON.stringify(event))
       .replaceAll("github.ref", JSON.stringify(ref))
       .replaceAll("github.triggering_actor", JSON.stringify(triggeringActor))
@@ -1276,6 +1279,12 @@ test("VPS admin workflow shows the request before approval and reaches arcade-ad
   assert.equal(evaluate({ actor: "someone" }), false);
   assert.equal(evaluate({ actor: "krzysztofcal", ref: "refs/heads/feature" }), false);
   assert.equal(evaluate({ actor: "krzysztofcal", event: "push" }), false);
+
+  for (const operation of ["stage-deletion-window-activate", "stage-deletion-window-restore"]) {
+    assert.equal(evaluate({ actor: "krzysztofcal", operation }), true);
+    assert.equal(evaluate({ actor: "krzysztofcal", operation, attempt: "2" }), false);
+  }
+  assert.equal(evaluate({ actor: "krzysztofcal", attempt: "2" }), true, "existing catalog policy stays intact");
 
   // The staging script checks the existing account itself, not only copilot's groups.
   const stage = fileText("infra/vps/stage-vps-admin.sh");
@@ -2112,4 +2121,45 @@ test("WWW read-only SSH catalog keeps fixed command and separate preparation/enr
   assert.equal(result.status, 0, result.stderr);
   const sha = 'a'.repeat(40);
   assert.equal(vpsWsRelease(`/opt/ws-server/releases/${sha}/ws-server\n${JSON.stringify({ releaseSha: sha, environment: 'production', deployRef: 'main' })}\n\n2026-11-15T10:00:00Z\nActiveState=active\nExecMainStartTimestamp=@1794736860\n`), sha);
+});
+
+
+test("Stage deletion window requires the exact first-attempt OWNER-approved run and invokes fixed argv", async () => {
+  const { OPERATIONS } = await import("../infra/vps/vps-admin.mjs");
+  const github = "https://api.github.com/repos/krzysztofcal/arcadePlatform";
+  const owner = { login: "krzysztofcal" };
+  const agent = { login: "arcade-code-agent[bot]" };
+  const runId = "41700000099";
+  const sha = "8".repeat(40);
+  const url = github + "/actions/runs/" + runId;
+  for (const action of ["activate", "restore"]) {
+    const operation = "stage-deletion-window-" + action;
+    const phase = action === "activate" ? "on" : "off";
+    for (const scenario of ["approved", "rerun", "wrong-operation", "wrong-reviewer", "old-main", "wrong-helper", "partial"]) {
+      const calls = [];
+      const host = {
+        verifyStageWindowHelper: () => scenario !== "wrong-helper",
+        run(argv) {
+          const endpoint = argv.at(-1);
+          if (endpoint === url) return { status: 0, stdout: JSON.stringify({
+            id: Number(runId), run_attempt: scenario === "rerun" ? 2 : 1, event: "workflow_dispatch",
+            path: ".github/workflows/vps-admin-operation.yml", head_branch: "main", status: "in_progress", head_sha: sha,
+            actor: agent, triggering_actor: agent,
+            display_title: `VPS Admin: ${scenario === "wrong-operation" ? "ledger-dispatchers-status" : operation} (requested by ${agent.login})`
+          }) };
+          if (endpoint === github + "/commits/main") return { status: 0, stdout: scenario === "old-main" ? "9".repeat(40) : sha };
+          if (endpoint === url + "/approvals") return { status: 0, stdout: JSON.stringify([{
+            state: "approved", user: scenario === "wrong-reviewer" ? agent : owner, environments: [{ name: "vps-admin" }]
+          }]) };
+          calls.push(argv);
+          return { status: scenario === "partial" ? 1 : 0,
+            stdout: JSON.stringify({ phase, restart: false, providerOperations: false }) };
+        }
+      };
+      const result = OPERATIONS[operation](host, runId);
+      assert.equal(result.ok, scenario === "approved", JSON.stringify({ operation, scenario, result }));
+      assert.deepEqual(calls, ["approved", "partial"].includes(scenario)
+        ? [["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-ws-preview-v3/stage-deletion-window.py", action]] : []);
+    }
+  }
 });
