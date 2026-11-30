@@ -1,4 +1,5 @@
 name: Netlify Preview Configuration
+run-name: "${{ fromJSON(inputs.request).operation == 'prove-retry' && 'Netlify Preview Retry Proof #1388' || 'Netlify Preview Configuration' }}"
 
 on:
   workflow_dispatch:
@@ -44,7 +45,7 @@ jobs:
     needs: preflight
     if: ${{ github.run_attempt == '1' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     environment: netlify-preview-agent
     steps:
       - uses: actions/checkout@v4
