@@ -18,6 +18,8 @@ Cmnd_Alias ARCADE_ADMIN_COMMANDS = \
     /usr/local/sbin/arcade-vps-admin github-app-key-quarantine *, \
     /usr/local/sbin/arcade-vps-admin ws-preview-isolation-provision *, \
     /usr/local/sbin/arcade-vps-admin ws-preview-isolation-rollback *, \
+    /usr/local/sbin/arcade-vps-admin stage-deletion-window-activate *, \
+    /usr/local/sbin/arcade-vps-admin stage-deletion-window-restore *, \
     /usr/local/sbin/arcade-vps-admin volume-workdir-prepare *, \
     /usr/local/sbin/arcade-vps-admin codex-bwrap-apparmor-check *, \
     /usr/local/sbin/arcade-vps-admin codex-bwrap-apparmor-install *, \

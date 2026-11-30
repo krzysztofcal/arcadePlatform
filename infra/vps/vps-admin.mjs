@@ -20,6 +20,8 @@ const UNITS = LEDGER.flatMap((u) => [`${u}.service`, `${u}.timer`]);
 const PAUSE_DEADLINE_MS = 300000;
 const REPO = "krzysztofcal/arcadePlatform";
 const COMMIT = /^[0-9a-f]{40}$/;
+const STAGE_WINDOW_HELPER = "/usr/local/libexec/arcade-ws-preview-v3/stage-deletion-window.py";
+const STAGE_WINDOW_SHA = "e85a640354a2e4357f772c9104e71c98f6dbfc04faf581341e7380c607a534ec";
 // Only values systemd documents for these properties are accepted; anything else is unverifiable.
 const EXPECTED = {
   User: /^[a-z_][a-z0-9_-]{0,31}$/,
@@ -32,6 +34,7 @@ const HOST = {
     const result = spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout });
     return { status: result.status, stdout: (result.stdout || "").trim() };
   },
+  verifyStageWindowHelper,
   sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   now: () => Date.now(),
   lockFile: "/run/arcade-vps-admin.lock",
@@ -268,6 +271,63 @@ function quarantineSnapshots(host, runId) {
 const curl = (host, url, extra = []) => host.run(["/usr/bin/curl", "-fsS", "--proto", "=https", "--max-time", "20", ...extra, url]);
 const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
 const gitBlob = (bytes) => crypto.createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+
+function verifyStageWindowHelper() {
+  for (let dir = path.dirname(STAGE_WINDOW_HELPER); dir !== "/"; dir = path.dirname(dir)) {
+    const stat = lstatOrNull(dir);
+    if (!stat?.isDirectory() || stat.uid !== 0 || stat.gid !== 0 || (stat.mode & 0o022)) return false;
+  }
+  const fd = fs.openSync(STAGE_WINDOW_HELPER, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    return stat.isFile() && stat.uid === 0 && stat.gid === 0 && stat.nlink === 1 &&
+      (stat.mode & 0o7777) === 0o644 && stat.size <= 65536 &&
+      sha256(fs.readFileSync(fd)) === STAGE_WINDOW_SHA;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function stageDeletionWindow(host, runId, action) {
+  const url = `https://api.github.com/repos/${REPO}/actions/runs/${runId}`;
+  const read = (endpoint) => {
+    const response = curl(host, endpoint);
+    if (response.status !== 0) throw new Unverifiable("stage_window_github");
+    try { return JSON.parse(response.stdout); }
+    catch { throw new Unverifiable("stage_window_github"); }
+  };
+  const run = read(url);
+  const actor = run?.actor?.login;
+  if (String(run?.id) !== String(runId) || run?.run_attempt !== 1 || run?.event !== "workflow_dispatch" ||
+      run?.path !== ".github/workflows/vps-admin-operation.yml" || run?.head_branch !== "main" ||
+      run?.status !== "in_progress" || !COMMIT.test(run.head_sha ?? "") ||
+      !["krzysztofcal", "arcade-code-agent[bot]"].includes(actor) || run.triggering_actor?.login !== actor ||
+      run.display_title !== `VPS Admin: stage-deletion-window-${action} (requested by ${actor})`) {
+    return { ok: false, blocked: "stage_window_run_refused" };
+  }
+  const reviews = read(url + "/approvals");
+  const relevant = Array.isArray(reviews) ? reviews.filter(review =>
+    review?.environments?.some(env => env.name === "vps-admin")) : [];
+  if (relevant.length !== 1 || relevant[0].state !== "approved" || relevant[0].user?.login !== "krzysztofcal") {
+    return { ok: false, blocked: "stage_window_owner_approval_required" };
+  }
+  const main = curl(host, `https://api.github.com/repos/${REPO}/commits/main`, ["-H", "Accept: application/vnd.github.sha"]);
+  if (main.status !== 0 || main.stdout !== run.head_sha) return { ok: false, blocked: "stage_window_main_unconfirmed" };
+  if (!host.verifyStageWindowHelper()) return { ok: false, blocked: "stage_window_helper_unverified" };
+
+  const result = host.run(["/usr/bin/python3", "-I", "-B", STAGE_WINDOW_HELPER, action], 30000);
+  const phase = action === "activate" ? "on" : "off";
+  try {
+    const evidence = JSON.parse(result.stdout);
+    if (result.status === 0 && evidence?.phase === phase &&
+        evidence.restart === false && evidence.providerOperations === false) {
+      return { ok: true, details: `phase=${phase} restart=false provider_operations=false` };
+    }
+  } catch {
+    // Do not emit helper diagnostics or automatically repeat a partial operation.
+  }
+  return { ok: false, failed: "stage_window_inspect_protected_state_no_retry" };
+}
 
 // Installs the Production dispatcher script from GitHub at the commit of this run. The run must be the in-progress
 // VPS Admin workflow_dispatch on main and main must still point at that commit, so only reviewed main code is
@@ -764,6 +824,8 @@ export const OPERATIONS = Object.freeze({
       return { ok: false, failed: "preview_isolation_inspect_protected_manifest" };
     },
   ])),
+  "stage-deletion-window-activate": (host, runId) => stageDeletionWindow(host, runId, "activate"),
+  "stage-deletion-window-restore": (host, runId) => stageDeletionWindow(host, runId, "restore"),
   "volume-workdir-prepare": prepareVolumeWorkdir,
   ...Object.fromEntries(["check", "install", "rollback"].map((action) => [
     `codex-bwrap-apparmor-${action}`, (host, runId) => {
