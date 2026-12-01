@@ -784,11 +784,9 @@ public class PokerDiagnosticsPlugin extends Plugin {
         // Step 6: relaunch via :restart process only if still in foreground, then kill main process.
         if (isAppInForeground(context)) {
             try {
-                Intent mainIntent = Intent.makeRestartActivityTask(new ComponentName(context, MainActivity.class));
                 Intent restart = new Intent(context, PokerRestartActivity.class);
                 restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 restart.putExtra(PokerRestartActivity.EXTRA_MAIN_PID, Process.myPid());
-                restart.putExtra(PokerRestartActivity.EXTRA_RESTART_INTENT, mainIntent);
                 context.startActivity(restart);
             } catch (Exception | LinkageError ignored) {
                 // Fall through to process termination.
