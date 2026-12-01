@@ -1838,3 +1838,11 @@ test('D7 and D9 workflows resolve Preview bindings for every build tree without 
   assert.match(yml, /d9-\$\{dir#src-\}-preview-binding\.json/);
   assert.match(yml, /SECURITY_CJS_PATH="\$dir\/mobile\/poker\/security\.cjs"/);
 });
+
+test('parseApksignerCertSha256 reads the CI build-tools V2 Signer format', async () => {
+  const { parseApksignerCertSha256 } = await import('../scripts/qa/android-diagnostics-helpers.mjs');
+  const hex = 'cd'.repeat(32);
+  const out = `Verifies\nNumber of signers: 1\nV2 Signer: certificate DN: C=US, O=Android, CN=Android Debug\nV2 Signer: certificate SHA-256 digest: ${hex}\nV2 Signer: public key SHA-256 digest: ${'ef'.repeat(32)}\n`;
+  assert.equal(parseApksignerCertSha256(out), hex);
+  assert.equal(parseApksignerCertSha256('Number of signers: 1\n'), '');
+});

@@ -2726,8 +2726,8 @@ export function bumpConsentVersionInSource(filesMap) {
  * Parse Signer #1 SHA-256 certificate digest from `apksigner verify --verbose --print-certs`.
  */
 export function parseApksignerCertSha256(apksignerOutput) {
-  // apksigner prints 'Signer #1 …' or, for v3.x lineage blocks, 'Signer (minSdkVersion=…) …'.
-  const m = String(apksignerOutput || '').match(/Signer(?: #\d+| \([^)]*\))? certificate SHA-256 digest:\s*([0-9a-fA-F]{2}(?::?[0-9a-fA-F]{2}){31})/i);
+  // apksigner formats: 'V2 Signer: certificate SHA-256 digest: …' (CI build-tools), 'Signer #1 certificate …', 'Signer (minSdkVersion=…) certificate …'.
+  const m = String(apksignerOutput || '').match(/^[^\n]*Signer[^\n]*?:?\s*certificate SHA-256 digest:\s*([0-9a-fA-F]{2}(?::?[0-9a-fA-F]{2}){31})/im);
   return m ? m[1].replace(/:/g, '').toLowerCase() : '';
 }
 
