@@ -145,6 +145,16 @@ ANTIGRAVITY_DELEGATION: enabled
 
 ---
 
+## Official documentation first (mandatory)
+
+Applies to Codex, Claude Code and Antigravity, including coordinators before they delegate.
+
+- Before planning, delegating or implementing work with an external SDK, API, service or CI tool, read its official documentation for the features in use: setup, API reference, data collection/privacy and the recommended way to test it.
+- In the plan and PR description, link the official pages behind key assumptions. Mark anything not confirmed by documentation or a test as unverified.
+- When a test shows behaviour the documentation does not describe, record it in the relevant spec, README or PR so later agents do not rediscover it. Lesson: [#1306](https://github.com/krzysztofcal/arcadePlatform/issues/1306) / [#1400](https://github.com/krzysztofcal/arcadePlatform/pull/1400) spent several CI rounds on Crashlytics behaviour partly covered by its docs (reports cached while collection is off, `deleteUnsentReports()`, NDK for native crashes).
+
+---
+
 ## Application dialogs (mandatory)
 
 All application-owned confirmations, alerts, prompts and popups MUST use custom, accessible UI components consistent with Arcade Hub's design system. Do not use `window.alert()`, `window.confirm()` or `window.prompt()` for application UX. Reuse existing dialog components before creating new ones. Native browser/OS security and permission prompts are exempt.
