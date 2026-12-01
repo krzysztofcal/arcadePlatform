@@ -3144,8 +3144,25 @@ async function driveAccountToggleViaCdp(options = {}) {
   });
 }
 
+// App contract (PR agy/1306-t014-consent): window.PokerDiagnosticsQa.setFault(name) / clearFaults().
+// Crash faults are consumed once; fail_* faults stay armed until clearFaults().
+const QA_FAULT_NAMES = Object.freeze({
+  qaCrashBeforeCutoff: 'crash_before_cutoff',
+  qaCrashAfterCutoff: 'crash_after_cutoff',
+  qaCrashDuringPrefsWrite: 'crash_during_prefs_write',
+  qaFailNextPrefsWrite: 'fail_prefs_write',
+  qaFailReconcileWrite: 'fail_reconcile_write',
+  qaFailNextCleanup: 'fail_cleanup',
+});
+
 async function armQaCrashOrFailureHook(hookName) {
-  return callPokerDiagnosticsQaViaCdp(hookName, undefined, { navigateTo: null, allowError: true });
+  const fault = QA_FAULT_NAMES[hookName];
+  if (!fault) throw new Error(`Unknown QA hook ${hookName}`);
+  return callPokerDiagnosticsQaViaCdp('setFault', fault, { navigateTo: null, allowError: true });
+}
+
+async function clearQaFaults() {
+  return callPokerDiagnosticsQaViaCdp('clearFaults', undefined, { navigateTo: null, allowError: true });
 }
 
 async function triggerWithdrawalWithArmedCrashHook(hookName, pidBefore) {
@@ -3588,6 +3605,7 @@ async function cmdTestT014Core() {
     await armQaCrashOrFailureHook('qaFailNextCleanup');
     const d13GrantAttempt = await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null, allowError: true });
     const d13ConsentAfterFail = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    await clearQaFaults();
     forceStopAndStartApp();
     await waitForAppSettle(4);
     const d13FilesAfterRetry = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
@@ -3611,12 +3629,13 @@ async function cmdTestT014Core() {
     const d10GrantFail = await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null, allowError: true });
     const d10AfterGrantFail = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
     const d10GrantFiles = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+    await clearQaFaults();
     // Now grant normally, then inject prefs write failure on withdrawal + reconcile
     await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
     await waitForAppSettle(3);
     const d10PidBefore = resolveMainAppPidSafe();
     await armQaCrashOrFailureHook('qaFailNextPrefsWrite');
-    await armQaCrashOrFailureHook('qaFailNextPrefsWrite');
+    await armQaCrashOrFailureHook('qaFailReconcileWrite');
     const d10LogStart = readLogcatLineCount(logcatPath) + 1;
     await driveAccountToggleViaCdp({ targetGranted: false });
     await waitForProcessRestart(d10PidBefore, 20);
