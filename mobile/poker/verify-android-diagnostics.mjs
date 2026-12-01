@@ -65,11 +65,12 @@ export function verifyMergedDiagnosticsManifest(manifest, channel) {
   if (!appNamePattern.test(appAttrs)) {
     throw new Error('Expected PokerApplication as android:name in the final Android manifest');
   }
-  if (!/\bandroid:dataExtractionRules="(?:@xml\/poker_diagnostics_data_extraction_rules|@0x[0-9a-fA-F]+)"/.test(appAttrs)) {
-    throw new Error('Expected android:dataExtractionRules in the final Android manifest');
-  }
-  if (!/\bandroid:fullBackupContent="(?:@xml\/poker_diagnostics_full_backup_content|@0x[0-9a-fA-F]+)"/.test(appAttrs)) {
-    throw new Error('Expected android:fullBackupContent in the final Android manifest');
+  // apkanalyzer prints resource references in tool-specific forms (@xml/name, @0x7f..., @ref/...); require a reference.
+  const appAttrNames = [...appAttrs.matchAll(/\b([A-Za-z]+:[A-Za-z]+)=/g)].map(match => match[1]);
+  for (const attr of ['android:dataExtractionRules', 'android:fullBackupContent']) {
+    if (!new RegExp(`\\b${attr}="@[^"\\s]+"`).test(appAttrs)) {
+      throw new Error(`Expected ${attr} in the final Android manifest (application attributes: ${appAttrNames.join(', ')})`);
+    }
   }
 
   const startupBlock = manifest.match(/<provider\b[^>]*\bandroid:name="androidx\.startup\.InitializationProvider"[^>]*>([\s\S]*?)<\/provider>/);
