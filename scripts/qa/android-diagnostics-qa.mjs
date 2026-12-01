@@ -1241,6 +1241,9 @@ async function cmdTestB() {
   if (!outDir || !apkDir || !onSha) throw new Error('QA_OUT_DIR, APK_DIR, ON_SHA are required');
   mkdirSync(outDir, { recursive: true });
 
+  // adb root restarts adbd, which would end an already running background logcat (run 46660061502 lost the
+  // crash-window lines). Switch to root first, then start logcat.
+  const adbRootOk = await ensureAdbRoot();
   const logcatPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'qa-logcat-b.txt');
   const logcatHandle = startBackgroundLogcat(logcatPath);
 
@@ -1291,7 +1294,7 @@ async function cmdTestB() {
     checks.push({ id: 'b_install_cold_start', phase: 'Test B', name: 'Install & cold start (collection ON)', status: 'PASS', details: `PR #${onPr} (${onSha.slice(0, 8)}, route=${state.routeDevByWindow.cold_start})` });
 
     currentPhase = 'test-b:adb-root';
-    if (!(await ensureAdbRoot())) throw new Error('adb root unavailable; cannot enforce a deterministic offline phase');
+    if (!adbRootOk) throw new Error('adb root unavailable; cannot enforce a deterministic offline phase');
 
     currentPhase = 'test-b:offline-disable';
     assertEmulatorAlive(currentPhase);
