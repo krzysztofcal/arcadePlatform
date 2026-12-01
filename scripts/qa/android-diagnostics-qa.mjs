@@ -21,6 +21,9 @@ import {
   parseAppFilesListing,
   parseForegroundPackageResumed,
   parseUiAutomatorNodes,
+  redactFileListing,
+  selectMainProcessPid,
+  verifyCrashWindowLogcat,
 } from './android-diagnostics-helpers.mjs';
 
 const PACKAGE_ID = 'pl.kcswh.arcadepoker.stage';
@@ -570,6 +573,23 @@ function getAppPid() {
   return res.stdout.trim().split(/\s+/).filter(Boolean)[0] || '';
 }
 
+function resolveMainAppPid() {
+  const res = adbAllowFail(['shell', 'pidof', PACKAGE_ID], { timeoutMs: 10_000 });
+  if (!res.ok || !res.stdout.trim()) return '';
+  const pids = res.stdout.trim().split(/\s+/).filter((t) => /^[0-9]+$/.test(t));
+  const cmdlinesByPid = Object.create(null);
+  for (const pid of pids) {
+    let cmdRes = adbAllowFail(['exec-out', 'cat', `/proc/${pid}/cmdline`], { timeoutMs: 5_000 });
+    if (!cmdRes.ok || !cmdRes.stdout) {
+      cmdRes = adbAllowFail(['exec-out', 'run-as', PACKAGE_ID, 'cat', `/proc/${pid}/cmdline`], { timeoutMs: 5_000 });
+    }
+    if (cmdRes.ok && cmdRes.stdout) {
+      cmdlinesByPid[pid] = cmdRes.stdout;
+    }
+  }
+  return selectMainProcessPid(res.stdout, cmdlinesByPid, PACKAGE_ID);
+}
+
 function getAppForegroundState() {
   const res = adbAllowFail(['shell', 'dumpsys', 'activity', 'activities'], { timeoutMs: 15_000 });
   if (!res.ok) return { inForeground: false, matchedLines: [] };
@@ -586,11 +606,13 @@ function readLogcatLineCount(logcatPath) {
 }
 
 function printCrashWindowEvidence({ phaseLabel, logcatPath, startLine }) {
+  let crashWindowRaw = '';
   process.stdout.write(`\n[qa-crash] === ${phaseLabel} crash-window logcat (max 60) ===\n`);
   if (logcatPath && existsSync(logcatPath)) {
     try {
       const lines = readFileSync(logcatPath, 'utf8').split(/\r?\n/).slice(Math.max(0, startLine - 1));
-      const matched = filterCrashWindowLogcatLines(lines.join('\n'), 60);
+      crashWindowRaw = lines.join('\n');
+      const matched = filterCrashWindowLogcatLines(crashWindowRaw, 60);
       process.stdout.write(`${matched.length ? matched.join('\n') : '(no matching crash-window logcat lines)'}\n`);
     } catch (err) {
       process.stdout.write(`(unable to read crash-window logcat: ${err.message})\n`);
@@ -601,50 +623,53 @@ function printCrashWindowEvidence({ phaseLabel, logcatPath, startLine }) {
 
   const crashlyticsFilesRes = adbAllowFail(['shell', 'run-as', PACKAGE_ID, 'find', 'files/.crashlytics.v3', '-type', 'f'], { timeoutMs: 15_000 });
   const fileNames = crashlyticsFilesRes.ok
-    ? crashlyticsFilesRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).sort()
+    ? redactFileListing(crashlyticsFilesRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean))
     : [];
   process.stdout.write(`[qa-crash] === ${phaseLabel} files/.crashlytics.v3 before relaunch (${fileNames.length}) ===\n`);
   process.stdout.write(`${fileNames.length ? fileNames.join('\n') : `(none; ok=${crashlyticsFilesRes.ok})`}\n`);
+
+  return verifyCrashWindowLogcat(crashWindowRaw, PACKAGE_ID);
 }
 
 async function triggerAndVerifyAppCrash({ phaseLabel, logcatPath }) {
-  let pidBefore = getAppPid();
+  let pidBefore = '';
+  try {
+    pidBefore = resolveMainAppPid();
+  } catch {
+    pidBefore = '';
+  }
   let fg = getAppForegroundState();
   if (!pidBefore || !fg.inForeground) {
     logInfo(`${phaseLabel}: app not alive/foreground before crash (pid=${pidBefore || 'none'}, fg=${fg.inForeground}); bringing to foreground`);
     coldStartApp();
     await waitForAppSettle(2);
-    pidBefore = getAppPid();
+    pidBefore = resolveMainAppPid();
     fg = getAppForegroundState();
   }
   if (!pidBefore) {
-    throw new Error(`${phaseLabel}: app process not alive before am crash`);
+    throw new Error(`${phaseLabel}: main app process PID not found before am crash`);
   }
-  logInfo(`${phaseLabel}: pre-crash state pid=${pidBefore}, foreground=${fg.inForeground}`);
+  logInfo(`${phaseLabel}: pre-crash state mainPid=${pidBefore}, foreground=${fg.inForeground}`);
 
   const startLine = readLogcatLineCount(logcatPath);
-  let crashMethod = 'am_crash_user0';
-  const pkgCrash = adbAllowFail(['shell', 'am', 'crash', '--user', '0', PACKAGE_ID], { timeoutMs: 20_000 });
-  logInfo(`${phaseLabel}: am crash --user 0 ${PACKAGE_ID} ok=${pkgCrash.ok} out="${(pkgCrash.stdout || pkgCrash.stderr).trim()}"`);
+  const pidCrash = adbAllowFail(['shell', 'am', 'crash', pidBefore], { timeoutMs: 20_000 });
+  logInfo(`${phaseLabel}: am crash ${pidBefore} ok=${pidCrash.ok} out="${(pidCrash.stdout || pidCrash.stderr).trim()}"`);
   await waitForAppSettle(3);
 
-  let pidAfter = getAppPid();
-  if (pidAfter === pidBefore) {
-    crashMethod = 'am_crash_pid';
-    const pidCrash = adbAllowFail(['shell', 'am', 'crash', pidBefore], { timeoutMs: 20_000 });
-    logInfo(`${phaseLabel}: am crash ${pidBefore} ok=${pidCrash.ok} out="${(pidCrash.stdout || pidCrash.stderr).trim()}"`);
-    await waitForAppSettle(3);
-    pidAfter = getAppPid();
-  }
-
+  const pidAfter = getAppPid();
   await waitForAppSettle(1);
-  printCrashWindowEvidence({ phaseLabel, logcatPath, startLine });
+  const logcatCheck = printCrashWindowEvidence({ phaseLabel, logcatPath, startLine });
 
   if (pidAfter && pidAfter === pidBefore) {
-    throw new Error(`${phaseLabel}: app PID ${pidBefore} unchanged after am crash (${crashMethod})`);
+    throw new Error(`${phaseLabel}: main app PID ${pidBefore} unchanged after am crash`);
+  }
+  if (!logcatCheck.hasJavaFatalProcess || logcatCheck.hasNativeCrash) {
+    throw new Error(
+      `${phaseLabel}: expected Java FATAL EXCEPTION for ${PACKAGE_ID} without Native crash (javaFatal=${logcatCheck.hasJavaFatalProcess}, nativeCrash=${logcatCheck.hasNativeCrash}, sandboxedLines=${logcatCheck.sandboxedProcessLines.length})`,
+    );
   }
 
-  return `alive=true, foreground=${fg.inForeground}, pidBefore=${pidBefore}, pidAfter=${pidAfter || 'gone'}, method=${crashMethod}`;
+  return `alive=true, foreground=${fg.inForeground}, pidBefore=${pidBefore}, pidAfter=${pidAfter || 'gone'}, method=am_crash_pid, javaFatal=${logcatCheck.hasJavaFatalProcess}, nativeCrash=${logcatCheck.hasNativeCrash}`;
 }
 
 function forceStopAndStartApp() {
@@ -712,7 +737,7 @@ async function cmdTestA() {
     const triggerInfo = await triggerSelfTest();
     checks.push({ id: 'a_selftest_trigger', phase: 'Test A', name: 'Trigger Diagnostics self-test button', status: 'PASS', details: `Triggered via ${triggerInfo.method}` });
 
-    await waitForAppSettle(4);
+    await waitForAppSettle(6);
     currentPhase = 'test-a:crash-relaunch';
     assertEmulatorAlive(currentPhase);
     const crashDetails = await triggerAndVerifyAppCrash({ phaseLabel: 'Test A', logcatPath });
@@ -726,7 +751,7 @@ async function cmdTestA() {
     currentPhase = 'test-a:inspect-files';
     assertEmulatorAlive(currentPhase);
     const { lsListing, filePaths } = listAppFilesViaRunAs();
-    state.filesListing = lsListing;
+    state.filesListing = redactFileListing(lsListing);
     const reportCheck = assertNoCrashlyticsReports(filePaths);
     checks.push({
       id: 'a_no_report_files',
@@ -734,8 +759,8 @@ async function cmdTestA() {
       name: 'No Crashlytics report/event files on disk',
       status: reportCheck.ok ? 'PASS' : 'FAIL',
       details: reportCheck.ok
-        ? `0 report/event files across ${lsListing.length} listed entries`
-        : `Unexpected report paths: ${reportCheck.foundReportPaths.join(', ')}`,
+        ? `0 report/event files across ${state.filesListing.length} listed entries`
+        : `Unexpected report paths: ${redactFileListing(reportCheck.foundReportPaths).join(', ')}`,
     });
 
     state.executionCompleted = true;
@@ -851,6 +876,7 @@ async function cmdTestB() {
     onlineStartEpoch: null,
     onlineEndEpoch: null,
     offlineFilesListing: [],
+    preRelaunchFilesListing: [],
     onlineFilesListing: [],
     allowlistedKeys: {},
     detectedEvents: { hasFatal: false, nonFatals: [] },
@@ -880,11 +906,17 @@ async function cmdTestB() {
     currentPhase = 'test-b:selftest';
     assertEmulatorAlive(currentPhase);
     const triggerInfo = await triggerSelfTest();
-    await waitForAppSettle(4);
+    await waitForAppSettle(6);
 
     currentPhase = 'test-b:offline-crash-relaunch';
     assertEmulatorAlive(currentPhase);
     const crashDetails = await triggerAndVerifyAppCrash({ phaseLabel: 'Test B', logcatPath });
+
+    // Capture pre-relaunch snapshot before Crashlytics finalizes/moves open-sessions on relaunch.
+    const preRelaunchListing = listAppFilesViaRunAs();
+    state.preRelaunchFilesListing = redactFileListing(preRelaunchListing.lsListing);
+    const preRelaunchFilesMap = readCrashlyticsFilesMap(preRelaunchListing.filePaths);
+
     assertEmulatorAlive('test-b:offline-relaunch');
     coldStartApp();
     await waitForAppSettle(15);
@@ -900,9 +932,10 @@ async function cmdTestB() {
     currentPhase = 'test-b:inspect-offline-files';
     assertEmulatorAlive(currentPhase);
     const offlineListing = listAppFilesViaRunAs();
-    state.offlineFilesListing = offlineListing.lsListing;
-    const filesMap = readCrashlyticsFilesMap(offlineListing.filePaths);
-    const reportAudit = assertPendingOfflineReports({ filesMap, expectedSha: onSha });
+    state.offlineFilesListing = redactFileListing(offlineListing.lsListing);
+    const postRelaunchFilesMap = readCrashlyticsFilesMap(offlineListing.filePaths);
+    const combinedFilesMap = { ...preRelaunchFilesMap, ...postRelaunchFilesMap };
+    const reportAudit = assertPendingOfflineReports({ filesMap: combinedFilesMap, expectedSha: onSha });
 
     state.allowlistedKeys = reportAudit.keyValidation.allowlistedKeys;
     state.detectedEvents = {
@@ -972,7 +1005,7 @@ async function cmdTestB() {
         break;
       }
     }
-    state.onlineFilesListing = latestOnline.lsListing;
+    state.onlineFilesListing = redactFileListing(latestOnline.lsListing);
     state.onlineEndEpoch = Date.now() / 1000;
 
     const remainingPending = latestOnline.filePaths.filter(isCrashlyticsPendingReportFilePath);
@@ -983,7 +1016,7 @@ async function cmdTestB() {
       status: drained && remainingPending.length === 0 ? 'PASS' : 'FAIL',
       details: remainingPending.length === 0
         ? 'Pending Crashlytics report files drained within ~3 min'
-        : `Remaining pending files: ${remainingPending.join(', ')}`,
+        : `Remaining pending files: ${redactFileListing(remainingPending).join(', ')}`,
     });
 
     state.executionCompleted = true;
@@ -1130,13 +1163,14 @@ function cmdVerifyBAndReport() {
     overallStatus,
     checks: allChecks,
     testA: {
-      filesListing: resA.filesListing || [],
+      filesListing: redactFileListing(resA.filesListing || []),
       networkHostCounts: resA.networkHostCounts || {},
       matchedDiagnosticsHosts: resA.matchedDiagnosticsHosts || {},
     },
     testB: {
-      offlineFilesListing: resB.offlineFilesListing || [],
-      onlineFilesListing: resB.onlineFilesListing || [],
+      preRelaunchFilesListing: redactFileListing(resB.preRelaunchFilesListing || []),
+      offlineFilesListing: redactFileListing(resB.offlineFilesListing || []),
+      onlineFilesListing: redactFileListing(resB.onlineFilesListing || []),
       allowlistedKeys: resB.allowlistedKeys || {},
       detectedEvents: resB.detectedEvents || {},
       offlineNetworkHostCounts: offlineNet.hostCounts,

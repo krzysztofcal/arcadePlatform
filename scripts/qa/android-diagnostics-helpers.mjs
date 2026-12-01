@@ -565,6 +565,94 @@ export function parseForegroundPackageResumed(dumpsysOutput, packageName) {
   };
 }
 
+/**
+ * Select the single main app process PID whose /proc/<pid>/cmdline equals packageName.
+ */
+export function selectMainProcessPid(pidofOutput, cmdlinesByPid, packageName) {
+  const pids = String(pidofOutput || '')
+    .trim()
+    .split(/\s+/)
+    .filter((token) => /^[0-9]+$/.test(token));
+  if (pids.length === 0) {
+    throw new Error(`No PID found for ${packageName}`);
+  }
+  if (pids.length === 1) {
+    const pid = pids[0];
+    const cmd = cmdlinesByPid && Object.hasOwn(cmdlinesByPid, pid)
+      ? String(cmdlinesByPid[pid] || '').split('\0')[0].trim()
+      : packageName;
+    if (cmd && cmd !== packageName) {
+      throw new Error(`Single PID ${pid} has cmdline "${cmd}", expected "${packageName}"`);
+    }
+    return pid;
+  }
+
+  const exactMatches = pids.filter((pid) => {
+    const raw = cmdlinesByPid && Object.hasOwn(cmdlinesByPid, pid) ? String(cmdlinesByPid[pid] || '') : '';
+    const procName = raw.split('\0')[0].trim();
+    return procName === packageName;
+  });
+  if (exactMatches.length !== 1) {
+    throw new Error(`Expected exactly 1 main process PID for ${packageName} among [${pids.join(', ')}], matched [${exactMatches.join(', ')}]`);
+  }
+  return exactMatches[0];
+}
+
+/**
+ * Verify that crash-window logcat shows a Java fatal in packageName (not WebView sandboxed renderer)
+ * and that am_crash did not record a Native crash.
+ */
+export function verifyCrashWindowLogcat(crashWindowText, packageName) {
+  const lines = String(crashWindowText || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const pkgEscaped = String(packageName || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const processRe = new RegExp(`Process:\\s*${pkgEscaped}(?:\\s|,|$)`);
+  const nativeAmCrashRe = new RegExp(`am_crash.*${pkgEscaped}.*Native crash`, 'i');
+
+  const hasFatalExceptionHeader = lines.some((l) => /FATAL EXCEPTION:/i.test(l));
+  const matchedProcessLines = lines.filter((l) => processRe.test(l));
+  const nativeCrashLines = lines.filter((l) => nativeAmCrashRe.test(l));
+  const sandboxedProcessLines = lines.filter((l) => /Process:\s*com\.google\.android\.webview:sandboxed_process/i.test(l));
+
+  const hasJavaFatalProcess = hasFatalExceptionHeader && matchedProcessLines.length > 0;
+  const hasNativeCrash = nativeCrashLines.length > 0;
+  return {
+    ok: hasJavaFatalProcess && !hasNativeCrash,
+    hasFatalExceptionHeader,
+    hasJavaFatalProcess,
+    hasNativeCrash,
+    matchedProcessLines,
+    nativeCrashLines,
+    sandboxedProcessLines,
+  };
+}
+
+export function redactFilePath(relPath) {
+  const parts = String(relPath || '').replace(/\\/g, '/').split('/');
+  const out = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    let seg = parts[i];
+    const prev = i > 0 ? parts[i - 1] : '';
+    if (prev === 'open-sessions' || prev === 'reports' || prev === 'priority-reports' || prev === 'native-reports') {
+      out.push('<SID>');
+      continue;
+    }
+    if (/^aqs\.[A-Za-z0-9_-]{8,}$/.test(seg)) {
+      out.push('aqs.<ID>');
+      continue;
+    }
+    seg = seg.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<ID>');
+    if (/^[0-9a-f]{16,}$/i.test(seg) || /^[A-Za-z0-9_-]{24,}$/.test(seg) && prev === '.crashlytics.v3') {
+      seg = '<ID>';
+    }
+    out.push(seg);
+  }
+  return out.join('/');
+}
+
+export function redactFileListing(paths) {
+  return [...new Set((paths || []).map(redactFilePath).filter(Boolean))].sort();
+}
+
 const CHECK_METADATA = {
   a_install_launch: { phase: 'Test A', name: 'Install & cold start (collection OFF)' },
   a_selftest_trigger: { phase: 'Test A', name: 'Trigger Diagnostics self-test button' },
@@ -661,9 +749,14 @@ export function formatStepSummaryMarkdown(summary) {
     lines.push(`| ${check.name} | ${check.phase} | **${check.status}** | ${details} |`);
   }
 
+  const testAFiles = redactFileListing(summary.testA?.filesListing || []);
+  const testBPreFiles = redactFileListing(summary.testB?.preRelaunchFilesListing || []);
+  const testBOfflineFiles = redactFileListing(summary.testB?.offlineFilesListing || []);
+  const testBOnlineFiles = redactFileListing(summary.testB?.onlineFilesListing || []);
+
   lines.push('');
   lines.push('### Test A (Collection OFF) — Safe Evidence');
-  lines.push(`- App \`files/\` entries (${(summary.testA?.filesListing || []).length}): \`${JSON.stringify(summary.testA?.filesListing || [])}\``);
+  lines.push(`- App \`files/\` entries (${testAFiles.length}): \`${JSON.stringify(testAFiles)}\``);
   lines.push(`- Diagnostics hosts observed: \`${JSON.stringify(summary.testA?.matchedDiagnosticsHosts || {})}\``);
   lines.push(`- All captured hostnames (counts): \`${JSON.stringify(summary.testA?.networkHostCounts || {})}\``);
 
@@ -671,8 +764,9 @@ export function formatStepSummaryMarkdown(summary) {
   lines.push('### Test B (Collection ON) — Safe Evidence');
   lines.push(`- Allowlisted custom keys: \`${JSON.stringify(summary.testB?.allowlistedKeys || {})}\``);
   lines.push(`- Detected events: \`${JSON.stringify(summary.testB?.detectedEvents || {})}\``);
-  lines.push(`- Offline \`files/\` entries (${(summary.testB?.offlineFilesListing || []).length}): \`${JSON.stringify(summary.testB?.offlineFilesListing || [])}\``);
-  lines.push(`- Online \`files/\` entries after drain wait (${(summary.testB?.onlineFilesListing || []).length}): \`${JSON.stringify(summary.testB?.onlineFilesListing || [])}\``);
+  lines.push(`- Pre-relaunch offline \`files/\` entries (${testBPreFiles.length}): \`${JSON.stringify(testBPreFiles)}\``);
+  lines.push(`- Post-relaunch offline \`files/\` entries (${testBOfflineFiles.length}): \`${JSON.stringify(testBOfflineFiles)}\``);
+  lines.push(`- Online \`files/\` entries after drain wait (${testBOnlineFiles.length}): \`${JSON.stringify(testBOnlineFiles)}\``);
   lines.push(`- Offline diagnostics hosts: \`${JSON.stringify(summary.testB?.offlineDiagnosticsHosts || {})}\``);
   lines.push(`- Online diagnostics hosts: \`${JSON.stringify(summary.testB?.onlineDiagnosticsHosts || {})}\``);
   lines.push('');

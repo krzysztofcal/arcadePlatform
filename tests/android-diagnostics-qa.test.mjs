@@ -18,8 +18,11 @@ import {
   parseAppFilesListing,
   parseForegroundPackageResumed,
   parseUiAutomatorNodes,
+  redactFileListing,
   selectLatestArtifactRun,
+  selectMainProcessPid,
   validateCustomKeys,
+  verifyCrashWindowLogcat,
 } from '../scripts/qa/android-diagnostics-helpers.mjs';
 
 const TEST_SHA = '92302ed8'.padEnd(40, '0');
@@ -429,4 +432,105 @@ test('parseForegroundPackageResumed and filterCrashWindowLogcatLines parse crash
     '12-01 11:00:00.040 I/ActivityManager: Process pl.kcswh.arcadepoker.stage (pid 1234) has died',
   ].join('\n');
   assert.equal(filterCrashWindowLogcatLines(logcat, 60).length, 4);
+});
+
+test('assertPendingOfflineReports detects 3 pending non-fatals from exact pre-relaunch open-sessions listing', () => {
+  const preRelaunchFiles = {
+    'files/.crashlytics.v3/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/open-sessions/SYNTHETIC_SID_01/keys': JSON.stringify({
+      channel: 'stage',
+      source_sha: TEST_SHA,
+    }),
+    'files/.crashlytics.v3/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/open-sessions/SYNTHETIC_SID_01/report': JSON.stringify({
+      sdkVersion: '21.1.0',
+    }),
+    'files/.crashlytics.v3/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/open-sessions/SYNTHETIC_SID_01/event0000000000': JSON.stringify({
+      type: 'error',
+      app: {
+        customAttributes: [
+          { key: 'code', value: 'selftest' },
+          { key: 'stage', value: 'handled' },
+        ],
+      },
+    }),
+    'files/.crashlytics.v3/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/open-sessions/SYNTHETIC_SID_01/event0000000001': JSON.stringify({
+      type: 'error',
+      app: {
+        customAttributes: [
+          { key: 'code', value: 'js_uncaught' },
+          { key: 'stage', value: 'window' },
+          { key: 'js_file', value: 'diagnostics-selftest.js' },
+          { key: 'js_line', value: '8' },
+        ],
+      },
+    }),
+    'files/.crashlytics.v3/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/open-sessions/SYNTHETIC_SID_01/event0000000002': JSON.stringify({
+      type: 'error',
+      app: {
+        customAttributes: [
+          { key: 'code', value: 'js_unhandled_rejection' },
+          { key: 'stage', value: 'window' },
+        ],
+      },
+    }),
+  };
+
+  const result = assertPendingOfflineReports({ filesMap: preRelaunchFiles, expectedSha: TEST_SHA });
+  assert.equal(result.pendingFilesOk, true);
+  assert.equal(result.pendingReportFiles.length, 3);
+  assert.equal(result.keyValidation.ok, true);
+  assert.equal(result.piiOk, true);
+  assert.deepEqual(result.detectedNonFatals, [
+    'js_uncaught:window',
+    'js_unhandled_rejection:window',
+    'selftest:handled',
+  ]);
+});
+
+test('selectMainProcessPid, verifyCrashWindowLogcat, and redactFileListing enforce main-process crash and safe evidence', () => {
+  const pid = selectMainProcessPid(
+    '4102 3976',
+    {
+      '4102': 'com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0\0',
+      '3976': 'pl.kcswh.arcadepoker.stage\0',
+    },
+    'pl.kcswh.arcadepoker.stage',
+  );
+  assert.equal(pid, '3976');
+
+  assert.throws(() => selectMainProcessPid(
+    '4102 3976',
+    {
+      '4102': 'com.google.android.webview:sandboxed_process0\0',
+      '3976': 'pl.kcswh.arcadepoker.stage:other\0',
+    },
+    'pl.kcswh.arcadepoker.stage',
+  ));
+
+  const goodCrash = verifyCrashWindowLogcat([
+    '12-01 11:15:00.000 E/AndroidRuntime: FATAL EXCEPTION: main',
+    '12-01 11:15:00.001 E/AndroidRuntime: Process: pl.kcswh.arcadepoker.stage, PID: 3976',
+    '12-01 11:15:00.002 E/AndroidRuntime: android.app.RemoteServiceException$CrashedByAdbException: shell-induced crash',
+    '12-01 11:15:00.010 I/am_crash: [3976,0,pl.kcswh.arcadepoker.stage,999,CrashedByAdbException,shell-induced crash,ActivityThread.java,1]',
+  ].join('\n'), 'pl.kcswh.arcadepoker.stage');
+  assert.equal(goodCrash.ok, true);
+
+  const rendererCrash = verifyCrashWindowLogcat([
+    '12-01 11:15:00.000 E/AndroidRuntime: FATAL EXCEPTION: main',
+    '12-01 11:15:00.001 E/AndroidRuntime: Process: com.google.android.webview:sandboxed_process0, PID: 4102',
+    '12-01 11:15:00.010 I/am_crash: [3976,0,pl.kcswh.arcadepoker.stage,999,Native crash,Trap,unknown,0]',
+  ].join('\n'), 'pl.kcswh.arcadepoker.stage');
+  assert.equal(rendererCrash.ok, false);
+  assert.equal(rendererCrash.hasNativeCrash, true);
+
+  assert.deepEqual(redactFileListing([
+    'files/.crashlytics.v3/abcdef0123456789abcdef0123456789/open-sessions/67BBB8C5031F00010FF0E229896BA9BE/aqs.1234567890abcdef1234',
+    'files/.crashlytics.v3/abcdef0123456789abcdef0123456789/open-sessions/67BBB8C5031F00010FF0E229896BA9BE/internal-keys',
+    'files/.crashlytics.v3/abcdef0123456789abcdef0123456789/open-sessions/67BBB8C5031F00010FF0E229896BA9BE/report',
+    'files/.crashlytics.v3/abcdef0123456789abcdef0123456789/open-sessions/67BBB8C5031F00010FF0E229896BA9BE/start-time',
+  ]), [
+    'files/.crashlytics.v3/<ID>/open-sessions/<SID>/aqs.<ID>',
+    'files/.crashlytics.v3/<ID>/open-sessions/<SID>/internal-keys',
+    'files/.crashlytics.v3/<ID>/open-sessions/<SID>/report',
+    'files/.crashlytics.v3/<ID>/open-sessions/<SID>/start-time',
+  ]);
 });
