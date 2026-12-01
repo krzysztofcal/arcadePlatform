@@ -10,6 +10,7 @@ import {
   assertPendingOfflineReports,
   evaluateOverallStatus,
   extractHostsFromCaptureText,
+  filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
   finalizePhaseChecks,
   findUiNodeByLabel,
@@ -18,6 +19,7 @@ import {
   isCrashlyticsPendingReportFilePath,
   isUploadHost,
   parseAppFilesListing,
+  parseForegroundPackageResumed,
   parseUiAutomatorNodes,
 } from './android-diagnostics-helpers.mjs';
 
@@ -121,9 +123,9 @@ function findWebViewDevToolsSocket() {
 }
 
 function startBackgroundLogcat(logcatPath) {
-  adbAllowFail(['logcat', '-c'], { timeoutMs: 10_000 });
+  adbAllowFail(['logcat', '-b', 'main', '-b', 'system', '-b', 'crash', '-b', 'events', '-c'], { timeoutMs: 10_000 });
   const fd = openSync(logcatPath, 'w');
-  const child = spawn('adb', ['logcat', '-v', 'time'], {
+  const child = spawn('adb', ['logcat', '-b', 'main', '-b', 'system', '-b', 'crash', '-b', 'events', '-v', 'time'], {
     stdio: ['ignore', fd, fd],
     detached: false,
   });
@@ -562,8 +564,87 @@ function coldStartApp() {
   adb(['shell', 'am', 'start', '-W', '-n', ACTIVITY_NAME], { timeoutMs: 60_000 });
 }
 
-function crashApp() {
-  adb(['shell', 'am', 'crash', PACKAGE_ID]);
+function getAppPid() {
+  const res = adbAllowFail(['shell', 'pidof', PACKAGE_ID], { timeoutMs: 10_000 });
+  if (!res.ok) return '';
+  return res.stdout.trim().split(/\s+/).filter(Boolean)[0] || '';
+}
+
+function getAppForegroundState() {
+  const res = adbAllowFail(['shell', 'dumpsys', 'activity', 'activities'], { timeoutMs: 15_000 });
+  if (!res.ok) return { inForeground: false, matchedLines: [] };
+  return parseForegroundPackageResumed(res.stdout, PACKAGE_ID);
+}
+
+function readLogcatLineCount(logcatPath) {
+  if (!logcatPath || !existsSync(logcatPath)) return 0;
+  try {
+    return readFileSync(logcatPath, 'utf8').split(/\r?\n/).length;
+  } catch {
+    return 0;
+  }
+}
+
+function printCrashWindowEvidence({ phaseLabel, logcatPath, startLine }) {
+  process.stdout.write(`\n[qa-crash] === ${phaseLabel} crash-window logcat (max 60) ===\n`);
+  if (logcatPath && existsSync(logcatPath)) {
+    try {
+      const lines = readFileSync(logcatPath, 'utf8').split(/\r?\n/).slice(Math.max(0, startLine - 1));
+      const matched = filterCrashWindowLogcatLines(lines.join('\n'), 60);
+      process.stdout.write(`${matched.length ? matched.join('\n') : '(no matching crash-window logcat lines)'}\n`);
+    } catch (err) {
+      process.stdout.write(`(unable to read crash-window logcat: ${err.message})\n`);
+    }
+  } else {
+    process.stdout.write('(logcat file missing)\n');
+  }
+
+  const crashlyticsFilesRes = adbAllowFail(['shell', 'run-as', PACKAGE_ID, 'find', 'files/.crashlytics.v3', '-type', 'f'], { timeoutMs: 15_000 });
+  const fileNames = crashlyticsFilesRes.ok
+    ? crashlyticsFilesRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).sort()
+    : [];
+  process.stdout.write(`[qa-crash] === ${phaseLabel} files/.crashlytics.v3 before relaunch (${fileNames.length}) ===\n`);
+  process.stdout.write(`${fileNames.length ? fileNames.join('\n') : `(none; ok=${crashlyticsFilesRes.ok})`}\n`);
+}
+
+async function triggerAndVerifyAppCrash({ phaseLabel, logcatPath }) {
+  let pidBefore = getAppPid();
+  let fg = getAppForegroundState();
+  if (!pidBefore || !fg.inForeground) {
+    logInfo(`${phaseLabel}: app not alive/foreground before crash (pid=${pidBefore || 'none'}, fg=${fg.inForeground}); bringing to foreground`);
+    coldStartApp();
+    await waitForAppSettle(2);
+    pidBefore = getAppPid();
+    fg = getAppForegroundState();
+  }
+  if (!pidBefore) {
+    throw new Error(`${phaseLabel}: app process not alive before am crash`);
+  }
+  logInfo(`${phaseLabel}: pre-crash state pid=${pidBefore}, foreground=${fg.inForeground}`);
+
+  const startLine = readLogcatLineCount(logcatPath);
+  let crashMethod = 'am_crash_user0';
+  const pkgCrash = adbAllowFail(['shell', 'am', 'crash', '--user', '0', PACKAGE_ID], { timeoutMs: 20_000 });
+  logInfo(`${phaseLabel}: am crash --user 0 ${PACKAGE_ID} ok=${pkgCrash.ok} out="${(pkgCrash.stdout || pkgCrash.stderr).trim()}"`);
+  await waitForAppSettle(3);
+
+  let pidAfter = getAppPid();
+  if (pidAfter === pidBefore) {
+    crashMethod = 'am_crash_pid';
+    const pidCrash = adbAllowFail(['shell', 'am', 'crash', pidBefore], { timeoutMs: 20_000 });
+    logInfo(`${phaseLabel}: am crash ${pidBefore} ok=${pidCrash.ok} out="${(pidCrash.stdout || pidCrash.stderr).trim()}"`);
+    await waitForAppSettle(3);
+    pidAfter = getAppPid();
+  }
+
+  await waitForAppSettle(1);
+  printCrashWindowEvidence({ phaseLabel, logcatPath, startLine });
+
+  if (pidAfter && pidAfter === pidBefore) {
+    throw new Error(`${phaseLabel}: app PID ${pidBefore} unchanged after am crash (${crashMethod})`);
+  }
+
+  return `alive=true, foreground=${fg.inForeground}, pidBefore=${pidBefore}, pidAfter=${pidAfter || 'gone'}, method=${crashMethod}`;
 }
 
 function forceStopAndStartApp() {
@@ -621,6 +702,7 @@ async function cmdTestA() {
 
     currentPhase = 'test-a:cold-start';
     assertEmulatorAlive(currentPhase);
+    adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseCrashlytics', 'DEBUG'], { timeoutMs: 10_000 });
     coldStartApp();
     await waitForAppSettle(3);
     checks.push({ id: 'a_install_launch', phase: 'Test A', name: 'Install & cold start (collection OFF)', status: 'PASS', details: `PR #${offPr} (${offSha.slice(0, 8)})` });
@@ -633,14 +715,13 @@ async function cmdTestA() {
     await waitForAppSettle(4);
     currentPhase = 'test-a:crash-relaunch';
     assertEmulatorAlive(currentPhase);
-    crashApp();
-    await waitForAppSettle(3);
+    const crashDetails = await triggerAndVerifyAppCrash({ phaseLabel: 'Test A', logcatPath });
     assertEmulatorAlive('test-a:relaunch');
     coldStartApp();
     logInfo('Test A waiting ~90s after relaunch...');
     await waitForAppSettle(90);
     assertEmulatorAlive('test-a:post-wait');
-    checks.push({ id: 'a_crash_relaunch', phase: 'Test A', name: 'am crash + relaunch + 90s wait', status: 'PASS', details: 'Completed 90s post-relaunch observation' });
+    checks.push({ id: 'a_crash_relaunch', phase: 'Test A', name: 'am crash + relaunch + 90s wait', status: 'PASS', details: `${crashDetails}; completed 90s wait` });
 
     currentPhase = 'test-a:inspect-files';
     assertEmulatorAlive(currentPhase);
@@ -785,6 +866,7 @@ async function cmdTestB() {
 
     currentPhase = 'test-b:cold-start';
     assertEmulatorAlive(currentPhase);
+    adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseCrashlytics', 'DEBUG'], { timeoutMs: 10_000 });
     coldStartApp();
     await waitForAppSettle(10);
     checks.push({ id: 'b_install_cold_start', phase: 'Test B', name: 'Install & cold start (collection ON)', status: 'PASS', details: `PR #${onPr} (${onSha.slice(0, 8)})` });
@@ -802,8 +884,7 @@ async function cmdTestB() {
 
     currentPhase = 'test-b:offline-crash-relaunch';
     assertEmulatorAlive(currentPhase);
-    crashApp();
-    await waitForAppSettle(3);
+    const crashDetails = await triggerAndVerifyAppCrash({ phaseLabel: 'Test B', logcatPath });
     assertEmulatorAlive('test-b:offline-relaunch');
     coldStartApp();
     await waitForAppSettle(15);
@@ -813,7 +894,7 @@ async function cmdTestB() {
       phase: 'Test B',
       name: 'Offline self-test, am crash, and offline relaunch',
       status: 'PASS',
-      details: `Triggered via ${triggerInfo.method}`,
+      details: `Triggered via ${triggerInfo.method}; ${crashDetails}`,
     });
 
     currentPhase = 'test-b:inspect-offline-files';

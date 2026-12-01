@@ -66,6 +66,7 @@ export const DEPENDENT_CHECK_IDS = new Set([
 ]);
 
 const LOGCAT_DIAGNOSTIC_RE = /(?:FATAL|AndroidRuntime|lowmemorykiller|lmkd|Watchdog|qemu|crash)/i;
+const CRASH_WINDOW_LOGCAT_RE = /(?:AndroidRuntime|FirebaseCrashlytics|CrashedByAdb|RemoteServiceException|am_crash|ActivityManager:\s*Process\s+pl\.kcswh)/;
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}/;
@@ -226,7 +227,7 @@ export function isCrashlyticsReportArtifactPath(relPath) {
   if (/(?:^|\/)(?:priority-reports|reports|native-reports)\/[^/]+$/.test(normalized)) {
     return true;
   }
-  if (/(?:^|\/)open-sessions\/[^/]+\/(?:event[^/]*|keys)$/.test(normalized)) {
+  if (/(?:^|\/)open-sessions\/[^/]+\/(?:event[^/]*|keys|crash)$/.test(normalized)) {
     return true;
   }
   return false;
@@ -238,7 +239,7 @@ export function isCrashlyticsPendingReportFilePath(relPath) {
   if (/(?:^|\/)(?:priority-reports|reports|native-reports)\/[^/]+$/.test(normalized)) {
     return true;
   }
-  if (/(?:^|\/)open-sessions\/[^/]+\/event[^/]*$/.test(normalized)) {
+  if (/(?:^|\/)open-sessions\/[^/]+\/(?:event[^/]*|crash)$/.test(normalized)) {
     return true;
   }
   return false;
@@ -293,7 +294,7 @@ function collectFromParsedJson(node, state, pathHint) {
     }
   }
 
-  if (node.type === 'crash' && (node.app || node.timestamp !== undefined)) {
+  if (node.type === 'crash' && !Array.isArray(node.frames)) {
     state.hasFatal = true;
   }
   if (typeof node.type === 'string' && /RemoteServiceException|RuntimeException/i.test(node.type)) {
@@ -368,6 +369,11 @@ export function validateCustomKeys(customKeysMap, expectedSha) {
 
 /**
  * Inspect Crashlytics pending offline files (never returns raw file contents).
+ *
+ * Crashlytics 21.1.0 fatal indicators on disk:
+ * - Pre-finalization: `open-sessions/<id>/event<seq>_` (trailing `_` = high-priority fatal event),
+ *   `open-sessions/<id>/crash` marker, or event JSON with `"type":"crash"`.
+ * - Post-finalization: `priority-reports/<id>` or synthesized report JSON containing an event with `"type":"crash"`.
  */
 export function assertPendingOfflineReports({ filesMap, expectedSha }) {
   const state = {
@@ -387,7 +393,12 @@ export function assertPendingOfflineReports({ filesMap, expectedSha }) {
 
     if (isCrashlyticsPendingReportFilePath(relPath)) {
       pendingReportFiles.push(relPath);
-      if (/(?:^|\/)priority-reports\/[^/]+$/.test(relPath.replace(/\\/g, '/'))) {
+      const norm = relPath.replace(/\\/g, '/');
+      if (
+        /(?:^|\/)priority-reports\/[^/]+$/.test(norm)
+        || /(?:^|\/)open-sessions\/[^/]+\/crash$/.test(norm)
+        || /(?:^|\/)open-sessions\/[^/]+\/event[^/]*_$/.test(norm)
+      ) {
         state.hasFatal = true;
       }
     }
@@ -532,6 +543,26 @@ export function filterDiagnosticLogcatLines(text, maxLines = 80) {
     .map((line) => line.trimEnd())
     .filter((line) => line && LOGCAT_DIAGNOSTIC_RE.test(line));
   return maxLines > 0 ? matched.slice(-maxLines) : matched;
+}
+
+export function filterCrashWindowLogcatLines(text, maxLines = 60) {
+  const matched = String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter((line) => line && CRASH_WINDOW_LOGCAT_RE.test(line));
+  return maxLines > 0 ? matched.slice(-maxLines) : matched;
+}
+
+export function parseForegroundPackageResumed(dumpsysOutput, packageName) {
+  const pkg = String(packageName || '').trim();
+  const matchedLines = String(dumpsysOutput || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /(?:topResumedActivity|mResumedActivity)/.test(line) && (!pkg || line.includes(pkg)));
+  return {
+    inForeground: matchedLines.length > 0,
+    matchedLines,
+  };
 }
 
 const CHECK_METADATA = {

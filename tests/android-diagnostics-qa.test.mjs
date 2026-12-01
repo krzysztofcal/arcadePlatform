@@ -10,11 +10,13 @@ import {
   assertPendingOfflineReports,
   evaluateOverallStatus,
   extractHostsFromCaptureText,
+  filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
   finalizePhaseChecks,
   findUiNodeByLabel,
   isDiagnosticsHost,
   parseAppFilesListing,
+  parseForegroundPackageResumed,
   parseUiAutomatorNodes,
   selectLatestArtifactRun,
   validateCustomKeys,
@@ -351,4 +353,80 @@ test('filterDiagnosticLogcatLines keeps matching lines and caps tail length', ()
     '12-01 10:41:21.000 E/Watchdog: Blocked in monitor',
     '12-01 10:41:22.000 E/CrashHandler: native crash',
   ]);
+});
+
+test('assertPendingOfflineReports detects Crashlytics 21.1.0 fatal markers and crash JSON', () => {
+  const nonFatalsOnly = {
+    'files/.crashlytics.v3/s1/open-sessions/sess1/keys': JSON.stringify({ channel: 'stage', source_sha: TEST_SHA }),
+    'files/.crashlytics.v3/s1/reports/sess1': JSON.stringify({
+      session: {
+        events: [
+          { type: 'error', app: { customAttributes: [{ key: 'code', value: 'selftest' }, { key: 'stage', value: 'handled' }] } },
+          { type: 'error', app: { customAttributes: [{ key: 'code', value: 'js_uncaught' }, { key: 'stage', value: 'window' }] } },
+          { type: 'error', app: { customAttributes: [{ key: 'code', value: 'js_unhandled_rejection' }, { key: 'stage', value: 'window' }] } },
+        ],
+      },
+    }),
+  };
+  const noFatal = assertPendingOfflineReports({ filesMap: nonFatalsOnly, expectedSha: TEST_SHA });
+  assert.equal(noFatal.hasFatal, false);
+  assert.equal(noFatal.codesOk, false);
+
+  // Pre-finalization high-priority fatal event file (`event..._`) with minimal `{"type":"crash"}`
+  const preFinalizationEvent = assertPendingOfflineReports({
+    filesMap: {
+      ...nonFatalsOnly,
+      'files/.crashlytics.v3/s1/open-sessions/sess1/event0000000003_': JSON.stringify({ type: 'crash' }),
+    },
+    expectedSha: TEST_SHA,
+  });
+  assert.equal(preFinalizationEvent.hasFatal, true);
+  assert.equal(preFinalizationEvent.codesOk, true);
+
+  // Explicit `open-sessions/<id>/crash` marker file
+  const openSessionCrashMarker = assertPendingOfflineReports({
+    filesMap: {
+      ...nonFatalsOnly,
+      'files/.crashlytics.v3/s1/open-sessions/sess1/crash': '',
+    },
+    expectedSha: TEST_SHA,
+  });
+  assert.equal(openSessionCrashMarker.hasFatal, true);
+  assert.equal(openSessionCrashMarker.codesOk, true);
+
+  // Synthesized report JSON containing `{ type: 'crash' }` inside `reports/<id>`
+  const reportTypeCrash = assertPendingOfflineReports({
+    filesMap: {
+      ...nonFatalsOnly,
+      'files/.crashlytics.v3/s1/reports/sess2': JSON.stringify({ session: { events: [{ type: 'crash' }] } }),
+    },
+    expectedSha: TEST_SHA,
+  });
+  assert.equal(reportTypeCrash.hasFatal, true);
+  assert.equal(reportTypeCrash.codesOk, true);
+});
+
+test('parseForegroundPackageResumed and filterCrashWindowLogcatLines parse crash evidence', () => {
+  const dumpsys = [
+    '  topResumedActivity=ActivityRecord{abc u0 com.android.launcher3/.Launcher t1}',
+    '  mResumedActivity: ActivityRecord{def u0 pl.kcswh.arcadepoker.stage/.MainActivity t2}',
+  ].join('\n');
+  const fg = parseForegroundPackageResumed(dumpsys, 'pl.kcswh.arcadepoker.stage');
+  assert.equal(fg.inForeground, true);
+  assert.equal(fg.matchedLines.length, 1);
+
+  const notFg = parseForegroundPackageResumed(
+    '  topResumedActivity=ActivityRecord{abc u0 com.android.launcher3/.Launcher t1}',
+    'pl.kcswh.arcadepoker.stage',
+  );
+  assert.equal(notFg.inForeground, false);
+
+  const logcat = [
+    '12-01 11:00:00.000 I/am_crash: [1234,0,pl.kcswh.arcadepoker.stage,999,CrashedByAdbException,shell-induced crash]',
+    '12-01 11:00:00.010 D/Unrelated: noise',
+    '12-01 11:00:00.020 E/AndroidRuntime: android.app.RemoteServiceException$CrashedByAdbException: shell-induced crash',
+    '12-01 11:00:00.030 D/FirebaseCrashlytics: Writing fatal event',
+    '12-01 11:00:00.040 I/ActivityManager: Process pl.kcswh.arcadepoker.stage (pid 1234) has died',
+  ].join('\n');
+  assert.equal(filterCrashWindowLogcatLines(logcat, 60).length, 4);
 });
