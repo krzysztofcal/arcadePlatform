@@ -1,0 +1,817 @@
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import {
+  assertNoCrashlyticsReports,
+  assertPendingOfflineReports,
+  extractHostsFromCaptureText,
+  findUiNodeByLabel,
+  formatStepSummaryMarkdown,
+  isCrashlyticsDataPath,
+  isCrashlyticsPendingReportFilePath,
+  isUploadHost,
+  parseAppFilesListing,
+  parseUiAutomatorNodes,
+} from './android-diagnostics-helpers.mjs';
+
+const PACKAGE_ID = 'pl.kcswh.arcadepoker.stage';
+const ACTIVITY_NAME = `${PACKAGE_ID}/.MainActivity`;
+const CDP_PORT = 9222;
+const SELFTEST_LABEL = 'Diagnostics self-test';
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function logInfo(msg) {
+  process.stdout.write(`[qa] ${msg}\n`);
+}
+
+function runCmd(bin, args, options = {}) {
+  return execFileSync(bin, args, {
+    encoding: options.encoding ?? 'utf8',
+    maxBuffer: 32 * 1024 * 1024,
+    timeout: options.timeoutMs ?? 60_000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function runCmdAllowFail(bin, args, options = {}) {
+  try {
+    return {
+      ok: true,
+      stdout: runCmd(bin, args, options),
+      stderr: '',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      stdout: err.stdout ? String(err.stdout) : '',
+      stderr: err.stderr ? String(err.stderr) : err.message,
+    };
+  }
+}
+
+function adb(args, options = {}) {
+  return runCmd('adb', args, options);
+}
+
+function adbAllowFail(args, options = {}) {
+  return runCmdAllowFail('adb', args, options);
+}
+
+function findApkPath(apkDir, expectedSha) {
+  const exact = path.join(apkDir, `arcade-poker-stage-${expectedSha}.apk`);
+  if (existsSync(exact)) return exact;
+  const entries = readdirSync(apkDir).filter((name) => /^arcade-poker-stage-.*\.apk$/.test(name));
+  if (entries.length === 1) return path.join(apkDir, entries[0]);
+  throw new Error(`Expected APK arcade-poker-stage-${expectedSha}.apk not found in ${apkDir}`);
+}
+
+function listAppFilesViaRunAs() {
+  const lsRes = adbAllowFail(['shell', 'run-as', PACKAGE_ID, 'ls', '-R', 'files']);
+  const lsListing = lsRes.ok ? parseAppFilesListing(lsRes.stdout, 'files') : [];
+
+  const findRes = adbAllowFail(['shell', 'run-as', PACKAGE_ID, 'find', 'files', '-type', 'f']);
+  const filePaths = findRes.ok
+    ? findRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).sort()
+    : lsListing;
+
+  return {
+    lsListing,
+    filePaths,
+  };
+}
+
+function readCrashlyticsFilesMap(filePaths) {
+  const filesMap = Object.create(null);
+  for (const relPath of filePaths) {
+    if (!isCrashlyticsDataPath(relPath)) continue;
+    const catRes = adbAllowFail(['exec-out', 'run-as', PACKAGE_ID, 'cat', relPath], { timeoutMs: 15_000 });
+    if (catRes.ok) {
+      filesMap[relPath] = catRes.stdout;
+    }
+  }
+  return filesMap;
+}
+
+function findWebViewDevToolsSocket() {
+  const res = adbAllowFail(['shell', 'cat', '/proc/net/unix']);
+  if (!res.ok) return null;
+  const pidRes = adbAllowFail(['shell', 'pidof', PACKAGE_ID]);
+  const pid = pidRes.ok ? pidRes.stdout.trim().split(/\s+/)[0] : '';
+
+  const sockets = [];
+  for (const match of res.stdout.matchAll(/@(webview_devtools_remote(?:_\d+)?)/g)) {
+    if (!sockets.includes(match[1])) sockets.push(match[1]);
+  }
+  if (!sockets.length) return null;
+  if (pid) {
+    const exact = sockets.find((s) => s === `webview_devtools_remote_${pid}`);
+    if (exact) return exact;
+  }
+  return sockets[0];
+}
+
+class CdpSession {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.ws = null;
+  }
+
+  async connect() {
+    await new Promise((resolve, reject) => {
+      const ws = new WebSocket(this.wsUrl);
+      this.ws = ws;
+      const timer = setTimeout(() => {
+        ws.close();
+        reject(new Error('CDP WebSocket connect timeout'));
+      }, 10_000);
+
+      ws.addEventListener('open', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      ws.addEventListener('error', (event) => {
+        clearTimeout(timer);
+        reject(new Error(`CDP WebSocket error: ${event?.message || 'unknown'}`));
+      });
+      ws.addEventListener('close', () => {
+        for (const { reject: rej, timer: t } of this.pending.values()) {
+          clearTimeout(t);
+          rej(new Error('CDP WebSocket closed'));
+        }
+        this.pending.clear();
+      });
+      ws.addEventListener('message', (event) => {
+        let msg;
+        try {
+          msg = JSON.parse(String(event.data));
+        } catch {
+          return;
+        }
+        if (msg.id && this.pending.has(msg.id)) {
+          const entry = this.pending.get(msg.id);
+          this.pending.delete(msg.id);
+          clearTimeout(entry.timer);
+          if (msg.error) {
+            entry.reject(new Error(`CDP ${msg.error.message || 'error'}`));
+          } else {
+            entry.resolve(msg.result);
+          }
+        }
+      });
+    });
+  }
+
+  send(method, params = {}) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('CDP WebSocket not open'));
+    }
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP ${method} timed out`));
+      }, 10_000);
+      this.pending.set(id, { resolve, reject, timer });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evaluate(expression) {
+    const res = await this.send('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res?.exceptionDetails) {
+      throw new Error(`CDP evaluation exception: ${res.exceptionDetails.text || 'error'}`);
+    }
+    return res?.result?.value;
+  }
+
+  close() {
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+async function listCdpTargets() {
+  const response = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`);
+  if (!response.ok) {
+    throw new Error(`CDP /json/list returned ${response.status}`);
+  }
+  return response.json();
+}
+
+function pickWebViewTarget(targets) {
+  const pages = (Array.isArray(targets) ? targets : []).filter((t) => t && t.type === 'page' && t.webSocketDebuggerUrl);
+  return pages.find((t) => typeof t.url === 'string' && t.url.startsWith('https://localhost')) || pages[0] || null;
+}
+
+async function triggerSelfTestViaCdp(socketName) {
+  adbAllowFail(['forward', '--remove', `tcp:${CDP_PORT}`]);
+  adb(['forward', `tcp:${CDP_PORT}`, `localabstract:${socketName}`]);
+  try {
+    let targets = null;
+    for (let i = 0; i < 10; i += 1) {
+      try {
+        targets = await listCdpTargets();
+        if (pickWebViewTarget(targets)) break;
+      } catch {
+        // Wait for DevTools HTTP endpoint to accept connections.
+      }
+      await sleep(1000);
+    }
+
+    let target = pickWebViewTarget(targets);
+    if (!target) {
+      throw new Error('No WebView page target exposed via CDP');
+    }
+
+    let session = new CdpSession(target.webSocketDebuggerUrl);
+    await session.connect();
+    try {
+      const pathNow = await session.evaluate('window.location.pathname');
+      if (pathNow !== '/account.html') {
+        logInfo(`CDP navigating from ${pathNow} to /account.html`);
+        await session.evaluate("window.location.assign('/account.html')");
+        session.close();
+        await sleep(2500);
+
+        let reconnected = false;
+        for (let i = 0; i < 10; i += 1) {
+          try {
+            const refreshed = await listCdpTargets();
+            const nextTarget = pickWebViewTarget(refreshed);
+            if (nextTarget) {
+              session = new CdpSession(nextTarget.webSocketDebuggerUrl);
+              await session.connect();
+              reconnected = true;
+              break;
+            }
+          } catch {
+            // Retry target attach after navigation.
+          }
+          await sleep(1000);
+        }
+        if (!reconnected) {
+          throw new Error('Failed to reattach CDP after navigating to /account.html');
+        }
+      }
+
+      let clicked = false;
+      for (let i = 0; i < 15; i += 1) {
+        const result = await session.evaluate(`(() => {
+          if (window.location.pathname !== '/account.html') {
+            return { ready: false, reason: 'path:' + window.location.pathname };
+          }
+          const buttons = Array.from(document.querySelectorAll('button'));
+          const btn = buttons.find((b) => (b.textContent || '').trim() === '${SELFTEST_LABEL}');
+          if (!btn) {
+            return { ready: false, reason: 'button_missing', readyState: document.readyState };
+          }
+          btn.click();
+          return { ready: true, path: window.location.pathname };
+        })()`);
+        if (result && result.ready) {
+          clicked = true;
+          break;
+        }
+        await sleep(1000);
+      }
+      if (!clicked) {
+        throw new Error(`Button "${SELFTEST_LABEL}" not found on /account.html via CDP`);
+      }
+    } finally {
+      session.close();
+    }
+  } finally {
+    adbAllowFail(['forward', '--remove', `tcp:${CDP_PORT}`]);
+  }
+}
+
+function dumpUiNodes() {
+  const dumpPath = '/sdcard/qa_window_dump.xml';
+  adb(['shell', 'uiautomator', 'dump', dumpPath], { timeoutMs: 25_000 });
+  const xml = adb(['exec-out', 'cat', dumpPath], { timeoutMs: 15_000 });
+  adbAllowFail(['shell', 'rm', '-f', dumpPath]);
+  return parseUiAutomatorNodes(xml);
+}
+
+function getScreenSize() {
+  const res = adbAllowFail(['shell', 'wm', 'size']);
+  const match = res.stdout.match(/(\d+)x(\d+)/);
+  if (!match) return { width: 1080, height: 1920 };
+  return { width: Number(match[1]), height: Number(match[2]) };
+}
+
+async function triggerSelfTestViaUiAutomator() {
+  let nodes = [];
+  let selfTestNode = null;
+
+  for (let i = 0; i < 12; i += 1) {
+    nodes = dumpUiNodes();
+    selfTestNode = findUiNodeByLabel(nodes, SELFTEST_LABEL);
+    if (selfTestNode) break;
+    const profileNode = findUiNodeByLabel(nodes, 'Profile') || findUiNodeByLabel(nodes, 'Account');
+    if (profileNode) {
+      logInfo(`uiautomator tapping Profile at (${profileNode.centerX}, ${profileNode.centerY})`);
+      adb(['shell', 'input', 'tap', String(profileNode.centerX), String(profileNode.centerY)]);
+      await sleep(3500);
+      break;
+    }
+    await sleep(1500);
+  }
+
+  if (!selfTestNode) {
+    const { width, height } = getScreenSize();
+    const x = Math.floor(width / 2);
+    const yStart = Math.floor(height * 0.78);
+    const yEnd = Math.floor(height * 0.25);
+
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      nodes = dumpUiNodes();
+      selfTestNode = findUiNodeByLabel(nodes, SELFTEST_LABEL);
+      if (selfTestNode) break;
+      adb(['shell', 'input', 'swipe', String(x), String(yStart), String(x), String(yEnd), '300']);
+      await sleep(1200);
+    }
+  }
+
+  if (!selfTestNode) {
+    throw new Error(`Button "${SELFTEST_LABEL}" not found via uiautomator fallback`);
+  }
+
+  logInfo(`uiautomator tapping "${SELFTEST_LABEL}" at (${selfTestNode.centerX}, ${selfTestNode.centerY})`);
+  adb(['shell', 'input', 'tap', String(selfTestNode.centerX), String(selfTestNode.centerY)]);
+}
+
+async function triggerSelfTest() {
+  let socketName = null;
+  for (let i = 0; i < 15; i += 1) {
+    socketName = findWebViewDevToolsSocket();
+    if (socketName) break;
+    await sleep(1000);
+  }
+
+  if (socketName) {
+    logInfo(`Found WebView DevTools socket ${socketName}; using CDP`);
+    await triggerSelfTestViaCdp(socketName);
+    return { method: 'cdp', socketName };
+  }
+
+  logInfo('No webview_devtools_remote socket exposed; falling back to uiautomator');
+  await triggerSelfTestViaUiAutomator();
+  return { method: 'uiautomator', socketName: null };
+}
+
+function setEmulatorNetwork(enabled) {
+  if (enabled) {
+    adbAllowFail(['shell', 'cmd', 'connectivity', 'airplane-mode', 'disable']);
+    adbAllowFail(['shell', 'svc', 'wifi', 'enable']);
+    adbAllowFail(['shell', 'svc', 'data', 'enable']);
+  } else {
+    adbAllowFail(['shell', 'svc', 'wifi', 'disable']);
+    adbAllowFail(['shell', 'svc', 'data', 'disable']);
+    adbAllowFail(['shell', 'cmd', 'connectivity', 'airplane-mode', 'enable']);
+  }
+}
+
+async function waitForAppSettle(seconds) {
+  await sleep(seconds * 1000);
+}
+
+function installFreshApk(apkPath) {
+  adbAllowFail(['uninstall', PACKAGE_ID]);
+  adb(['install', '-r', apkPath], { timeoutMs: 120_000 });
+}
+
+function coldStartApp() {
+  adb(['shell', 'am', 'start', '-W', '-n', ACTIVITY_NAME], { timeoutMs: 60_000 });
+}
+
+function crashApp() {
+  adb(['shell', 'am', 'crash', PACKAGE_ID]);
+}
+
+function forceStopAndStartApp() {
+  adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID]);
+  coldStartApp();
+}
+
+function runTshark(pcapPath) {
+  if (!existsSync(pcapPath)) {
+    throw new Error(`Packet capture file missing: ${pcapPath}`);
+  }
+  return runCmd(
+    'tshark',
+    [
+      '-r', pcapPath,
+      '-Y', 'dns.qry.name || tls.handshake.extensions_server_name || http.host',
+      '-T', 'fields',
+      '-e', 'frame.time_epoch',
+      '-e', 'dns.qry.name',
+      '-e', 'tls.handshake.extensions_server_name',
+      '-e', 'http.host',
+    ],
+    { timeoutMs: 60_000 },
+  );
+}
+
+async function cmdTestA() {
+  const outDir = process.env.QA_OUT_DIR;
+  const apkDir = process.env.APK_DIR;
+  const offPr = process.env.OFF_PR || '1308';
+  const offSha = process.env.OFF_SHA;
+  if (!outDir || !apkDir || !offSha) throw new Error('QA_OUT_DIR, APK_DIR, OFF_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+
+  const checks = [];
+  const state = {
+    offPr,
+    offSha,
+    testStartEpoch: Date.now() / 1000,
+    filesListing: [],
+    checks,
+  };
+
+  try {
+    const apkPath = findApkPath(apkDir, offSha);
+    installFreshApk(apkPath);
+    coldStartApp();
+    await waitForAppSettle(8);
+    checks.push({ id: 'a_install_launch', phase: 'Test A', name: 'Install & cold start (collection OFF)', status: 'PASS', details: `PR #${offPr} (${offSha.slice(0, 8)})` });
+
+    const triggerInfo = await triggerSelfTest();
+    checks.push({ id: 'a_selftest_trigger', phase: 'Test A', name: 'Trigger Diagnostics self-test button', status: 'PASS', details: `Triggered via ${triggerInfo.method}` });
+
+    await waitForAppSettle(4);
+    crashApp();
+    await waitForAppSettle(3);
+    coldStartApp();
+    logInfo('Test A waiting ~90s after relaunch...');
+    await waitForAppSettle(90);
+    checks.push({ id: 'a_crash_relaunch', phase: 'Test A', name: 'am crash + relaunch + 90s wait', status: 'PASS', details: 'Completed 90s post-relaunch observation' });
+
+    const { lsListing, filePaths } = listAppFilesViaRunAs();
+    state.filesListing = lsListing;
+    const reportCheck = assertNoCrashlyticsReports(filePaths);
+    checks.push({
+      id: 'a_no_report_files',
+      phase: 'Test A',
+      name: 'No Crashlytics report/event files on disk',
+      status: reportCheck.ok ? 'PASS' : 'FAIL',
+      details: reportCheck.ok
+        ? `0 report/event files across ${lsListing.length} listed entries`
+        : `Unexpected report paths: ${reportCheck.foundReportPaths.join(', ')}`,
+    });
+  } catch (err) {
+    checks.push({
+      id: 'a_emulator_error',
+      phase: 'Test A',
+      name: 'Test A emulator execution',
+      status: 'FAIL',
+      details: err.message,
+    });
+  } finally {
+    writeFileSync(path.join(outDir, 'test-a-emulator.json'), JSON.stringify(state, null, 2));
+  }
+}
+
+function cmdVerifyA() {
+  const outDir = process.env.QA_OUT_DIR;
+  const pcapPath = process.env.PCAP_PATH;
+  if (!outDir || !pcapPath) throw new Error('QA_OUT_DIR and PCAP_PATH are required');
+
+  const emuPath = path.join(outDir, 'test-a-emulator.json');
+  const emu = existsSync(emuPath)
+    ? JSON.parse(readFileSync(emuPath, 'utf8'))
+    : { offPr: process.env.OFF_PR || '1308', offSha: process.env.OFF_SHA || '', testStartEpoch: 0, filesListing: [], checks: [{ id: 'a_missing_state', phase: 'Test A', name: 'Test A emulator state', status: 'FAIL', details: 'test-a-emulator.json missing' }] };
+
+  let hostSummary = { hostCounts: {}, diagnosticsHosts: {}, totalEvents: 0 };
+  try {
+    const tsharkText = runTshark(pcapPath);
+    hostSummary = extractHostsFromCaptureText(tsharkText, { minEpoch: emu.testStartEpoch });
+    const foundDiag = Object.keys(hostSummary.diagnosticsHosts);
+    emu.checks.push({
+      id: 'a_no_diagnostics_network',
+      phase: 'Test A',
+      name: 'No Crashlytics/Installations DNS or TLS SNI',
+      status: foundDiag.length === 0 ? 'PASS' : 'FAIL',
+      details: foundDiag.length === 0
+        ? `0 diagnostics hosts (${Object.keys(hostSummary.hostCounts).length} total observed hosts)`
+        : `Unexpected diagnostics hosts: ${foundDiag.join(', ')}`,
+    });
+  } catch (err) {
+    emu.checks.push({
+      id: 'a_no_diagnostics_network',
+      phase: 'Test A',
+      name: 'No Crashlytics/Installations DNS or TLS SNI',
+      status: 'FAIL',
+      details: err.message,
+    });
+  }
+
+  const result = {
+    ...emu,
+    networkHostCounts: hostSummary.hostCounts,
+    matchedDiagnosticsHosts: hostSummary.diagnosticsHosts,
+  };
+  writeFileSync(path.join(outDir, 'test-a-result.json'), JSON.stringify(result, null, 2));
+}
+
+async function cmdTestB() {
+  const outDir = process.env.QA_OUT_DIR;
+  const apkDir = process.env.APK_DIR;
+  const onPr = process.env.ON_PR || '1373';
+  const onSha = process.env.ON_SHA;
+  if (!outDir || !apkDir || !onSha) throw new Error('QA_OUT_DIR, APK_DIR, ON_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+
+  const checks = [];
+  const state = {
+    onPr,
+    onSha,
+    offlineStartEpoch: null,
+    onlineStartEpoch: null,
+    onlineEndEpoch: null,
+    offlineFilesListing: [],
+    onlineFilesListing: [],
+    allowlistedKeys: {},
+    detectedEvents: { hasFatal: false, nonFatals: [] },
+    checks,
+  };
+
+  try {
+    const apkPath = findApkPath(apkDir, onSha);
+    installFreshApk(apkPath);
+    coldStartApp();
+    await waitForAppSettle(15);
+    checks.push({ id: 'b_install_cold_start', phase: 'Test B', name: 'Install & cold start (collection ON)', status: 'PASS', details: `PR #${onPr} (${onSha.slice(0, 8)})` });
+
+    setEmulatorNetwork(false);
+    await waitForAppSettle(3);
+    state.offlineStartEpoch = Date.now() / 1000;
+
+    const triggerInfo = await triggerSelfTest();
+    await waitForAppSettle(4);
+    crashApp();
+    await waitForAppSettle(3);
+    coldStartApp();
+    await waitForAppSettle(15);
+
+    checks.push({
+      id: 'b_offline_selftest_crash',
+      phase: 'Test B',
+      name: 'Offline self-test, am crash, and offline relaunch',
+      status: 'PASS',
+      details: `Triggered via ${triggerInfo.method}`,
+    });
+
+    const offlineListing = listAppFilesViaRunAs();
+    state.offlineFilesListing = offlineListing.lsListing;
+    const filesMap = readCrashlyticsFilesMap(offlineListing.filePaths);
+    const reportAudit = assertPendingOfflineReports({ filesMap, expectedSha: onSha });
+
+    state.allowlistedKeys = reportAudit.keyValidation.allowlistedKeys;
+    state.detectedEvents = {
+      hasFatal: reportAudit.hasFatal,
+      nonFatals: reportAudit.detectedNonFatals,
+    };
+
+    checks.push({
+      id: 'b_offline_pending_reports',
+      phase: 'Test B',
+      name: 'Pending Crashlytics reports stored while offline',
+      status: reportAudit.pendingFilesOk ? 'PASS' : 'FAIL',
+      details: reportAudit.pendingFilesOk
+        ? `${reportAudit.pendingReportFiles.length} pending report/event file(s) found`
+        : 'No pending Crashlytics report/event files found while offline',
+    });
+
+    checks.push({
+      id: 'b_offline_custom_keys_allowlist',
+      phase: 'Test B',
+      name: 'Custom keys allowlist, channel=stage, exact source_sha',
+      status: reportAudit.keyValidation.ok ? 'PASS' : 'FAIL',
+      details: reportAudit.keyValidation.ok
+        ? `Keys verified: ${Object.keys(reportAudit.keyValidation.allowlistedKeys).join(', ')}`
+        : `disallowed=[${reportAudit.keyValidation.disallowedKeys.join(', ')}], channelOk=${reportAudit.keyValidation.channelOk}, shaOk=${reportAudit.keyValidation.shaOk}`,
+    });
+
+    checks.push({
+      id: 'b_offline_no_pii',
+      phase: 'Test B',
+      name: 'No email, JWT, URL, or self-test message text in reports',
+      status: reportAudit.piiOk ? 'PASS' : 'FAIL',
+      details: reportAudit.piiOk
+        ? `Inspected ${reportAudit.inspectedFilesCount} Crashlytics file(s); 0 PII findings`
+        : `Findings: ${reportAudit.piiFindings.map((f) => f.kind).join(', ')}`,
+    });
+
+    checks.push({
+      id: 'b_offline_expected_codes',
+      phase: 'Test B',
+      name: 'Expected fatal + 3 non-fatal codes present',
+      status: reportAudit.codesOk ? 'PASS' : 'FAIL',
+      details: reportAudit.codesOk
+        ? `fatal=${reportAudit.hasFatal}, nonFatals=${reportAudit.detectedNonFatals.join(', ')}`
+        : `fatal=${reportAudit.hasFatal}, detected=[${reportAudit.detectedNonFatals.join(', ')}], missing=[${reportAudit.missingNonFatals.join(', ')}]`,
+    });
+
+    state.onlineStartEpoch = Date.now() / 1000;
+    setEmulatorNetwork(true);
+    await waitForAppSettle(8);
+    forceStopAndStartApp();
+
+    let drained = false;
+    let latestOnline = listAppFilesViaRunAs();
+    for (let elapsed = 0; elapsed < 180; elapsed += 10) {
+      await waitForAppSettle(10);
+      latestOnline = listAppFilesViaRunAs();
+      const remaining = latestOnline.filePaths.filter(isCrashlyticsPendingReportFilePath);
+      if (elapsed >= 10 && remaining.length === 0) {
+        drained = true;
+        await waitForAppSettle(10);
+        break;
+      }
+    }
+    state.onlineFilesListing = latestOnline.lsListing;
+    state.onlineEndEpoch = Date.now() / 1000;
+
+    const remainingPending = latestOnline.filePaths.filter(isCrashlyticsPendingReportFilePath);
+    checks.push({
+      id: 'b_online_reports_drained',
+      phase: 'Test B',
+      name: 'Pending report files drained after online relaunch',
+      status: drained && remainingPending.length === 0 ? 'PASS' : 'FAIL',
+      details: remainingPending.length === 0
+        ? 'Pending Crashlytics report files drained within ~3 min'
+        : `Remaining pending files: ${remainingPending.join(', ')}`,
+    });
+  } catch (err) {
+    checks.push({
+      id: 'b_emulator_error',
+      phase: 'Test B',
+      name: 'Test B emulator execution',
+      status: 'FAIL',
+      details: err.message,
+    });
+  } finally {
+    if (!state.onlineEndEpoch) state.onlineEndEpoch = Date.now() / 1000;
+    writeFileSync(path.join(outDir, 'test-b-emulator.json'), JSON.stringify(state, null, 2));
+  }
+}
+
+function cmdVerifyBAndReport() {
+  const outDir = process.env.QA_OUT_DIR;
+  const pcapPath = process.env.PCAP_PATH;
+  const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+  if (!outDir) throw new Error('QA_OUT_DIR is required');
+  mkdirSync(outDir, { recursive: true });
+
+  const aPath = path.join(outDir, 'test-a-result.json');
+  const bPath = path.join(outDir, 'test-b-emulator.json');
+
+  const resA = existsSync(aPath)
+    ? JSON.parse(readFileSync(aPath, 'utf8'))
+    : { offPr: process.env.OFF_PR || '1308', offSha: process.env.OFF_SHA || '', filesListing: [], networkHostCounts: {}, matchedDiagnosticsHosts: {}, checks: [{ id: 'a_missing_result', phase: 'Test A', name: 'Test A result', status: 'FAIL', details: 'test-a-result.json missing' }] };
+
+  const resB = existsSync(bPath)
+    ? JSON.parse(readFileSync(bPath, 'utf8'))
+    : { onPr: process.env.ON_PR || '1373', onSha: process.env.ON_SHA || '', offlineFilesListing: [], onlineFilesListing: [], allowlistedKeys: {}, detectedEvents: {}, checks: [{ id: 'b_missing_result', phase: 'Test B', name: 'Test B result', status: 'FAIL', details: 'test-b-emulator.json missing' }] };
+
+  let offlineNet = { hostCounts: {}, diagnosticsHosts: {}, totalEvents: 0 };
+  let onlineNet = { hostCounts: {}, diagnosticsHosts: {}, totalEvents: 0 };
+
+  if (pcapPath && existsSync(pcapPath)) {
+    try {
+      const tsharkText = runTshark(pcapPath);
+      if (typeof resB.offlineStartEpoch === 'number' && typeof resB.onlineStartEpoch === 'number') {
+        offlineNet = extractHostsFromCaptureText(tsharkText, {
+          minEpoch: resB.offlineStartEpoch,
+          maxEpoch: resB.onlineStartEpoch,
+        });
+        const offlineDiag = Object.keys(offlineNet.diagnosticsHosts);
+        resB.checks.push({
+          id: 'b_offline_no_network',
+          phase: 'Test B',
+          name: 'No diagnostics traffic while offline',
+          status: offlineDiag.length === 0 ? 'PASS' : 'FAIL',
+          details: offlineDiag.length === 0
+            ? '0 diagnostics hosts during offline window'
+            : `Unexpected offline diagnostics hosts: ${offlineDiag.join(', ')}`,
+        });
+      }
+
+      if (typeof resB.onlineStartEpoch === 'number') {
+        onlineNet = extractHostsFromCaptureText(tsharkText, {
+          minEpoch: resB.onlineStartEpoch,
+          maxEpoch: (resB.onlineEndEpoch || Date.now() / 1000) + 5,
+        });
+        const uploadHosts = Object.keys(onlineNet.diagnosticsHosts).filter(isUploadHost);
+        resB.checks.push({
+          id: 'b_online_upload_network',
+          phase: 'Test B',
+          name: 'Online relaunch shows Crashlytics/Installations DNS/SNI',
+          status: uploadHosts.length > 0 ? 'PASS' : 'FAIL',
+          details: uploadHosts.length > 0
+            ? `Observed upload hosts: ${uploadHosts.join(', ')}`
+            : `No Crashlytics/Installations host observed (all online hosts: ${Object.keys(onlineNet.hostCounts).join(', ') || 'none'})`,
+        });
+      }
+    } catch (err) {
+      resB.checks.push({
+        id: 'b_pcap_error',
+        phase: 'Test B',
+        name: 'Analyze Test B pcap',
+        status: 'FAIL',
+        details: err.message,
+      });
+    }
+  } else {
+    resB.checks.push({
+      id: 'b_pcap_missing',
+      phase: 'Test B',
+      name: 'Test B pcap present',
+      status: 'FAIL',
+      details: `Missing pcap: ${pcapPath || '(unset)'}`,
+    });
+  }
+
+  const allChecks = [...(resA.checks || []), ...(resB.checks || [])];
+  const summary = {
+    generatedAt: new Date().toISOString(),
+    offPr: resA.offPr || process.env.OFF_PR || '1308',
+    offSha: resA.offSha || process.env.OFF_SHA || '',
+    offRunId: process.env.OFF_RUN_ID || '',
+    onPr: resB.onPr || process.env.ON_PR || '1373',
+    onSha: resB.onSha || process.env.ON_SHA || '',
+    onRunId: process.env.ON_RUN_ID || '',
+    overallStatus: allChecks.every((c) => c.status === 'PASS') ? 'PASS' : 'FAIL',
+    checks: allChecks,
+    testA: {
+      filesListing: resA.filesListing || [],
+      networkHostCounts: resA.networkHostCounts || {},
+      matchedDiagnosticsHosts: resA.matchedDiagnosticsHosts || {},
+    },
+    testB: {
+      offlineFilesListing: resB.offlineFilesListing || [],
+      onlineFilesListing: resB.onlineFilesListing || [],
+      allowlistedKeys: resB.allowlistedKeys || {},
+      detectedEvents: resB.detectedEvents || {},
+      offlineNetworkHostCounts: offlineNet.hostCounts,
+      offlineDiagnosticsHosts: offlineNet.diagnosticsHosts,
+      onlineNetworkHostCounts: onlineNet.hostCounts,
+      onlineDiagnosticsHosts: onlineNet.diagnosticsHosts,
+    },
+  };
+
+  const md = formatStepSummaryMarkdown(summary);
+  writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
+  writeFileSync(path.join(outDir, 'summary.md'), md);
+
+  if (summaryFile) {
+    appendFileSync(summaryFile, `${md}\n`, 'utf8');
+  }
+  process.stdout.write(`${md}\n`);
+
+  if (summary.overallStatus !== 'PASS') {
+    process.exitCode = 1;
+  }
+}
+
+async function main() {
+  const mode = process.argv[2];
+  if (mode === 'test-a') {
+    await cmdTestA();
+    return;
+  }
+  if (mode === 'verify-a') {
+    cmdVerifyA();
+    return;
+  }
+  if (mode === 'test-b') {
+    await cmdTestB();
+    return;
+  }
+  if (mode === 'verify-b') {
+    cmdVerifyBAndReport();
+    return;
+  }
+  throw new Error(`Unknown mode: ${mode}`);
+}
+
+main().catch((err) => {
+  process.stderr.write(`android-diagnostics-qa failed: ${err.message}\n`);
+  process.exit(1);
+});

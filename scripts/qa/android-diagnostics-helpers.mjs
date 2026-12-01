@@ -1,0 +1,522 @@
+export const ALLOWED_CUSTOM_KEYS = Object.freeze([
+  'channel',
+  'source_sha',
+  'code',
+  'stage',
+  'js_file',
+  'js_line',
+]);
+
+const ALLOWED_KEY_SET = new Set(ALLOWED_CUSTOM_KEYS);
+
+export const DIAGNOSTICS_HOST_PATTERNS = Object.freeze([
+  /crashlytics/i,
+  /firebaseinstallations\.googleapis\.com/i,
+  /firebaselogging/i,
+  /firebase-settings/i,
+  /app-measurement/i,
+]);
+
+export const UPLOAD_HOST_PATTERNS = Object.freeze([
+  /crashlytics/i,
+  /firebaseinstallations\.googleapis\.com/i,
+]);
+
+export const EXPECTED_NON_FATAL_CODES = Object.freeze([
+  'selftest:handled',
+  'js_uncaught:window',
+  'js_unhandled_rejection:window',
+]);
+
+const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}/;
+const URL_RE = /https?:\/\//i;
+const SELFTEST_MESSAGE_RE = /Diagnostics self-test/i;
+
+export function normalizeHostname(raw) {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw.trim().replace(/\.+$/, '').toLowerCase();
+  if (!cleaned || !/^[a-z0-9.-]+$/.test(cleaned)) return '';
+  return cleaned;
+}
+
+export function isDiagnosticsHost(hostname) {
+  const host = normalizeHostname(hostname);
+  if (!host) return false;
+  return DIAGNOSTICS_HOST_PATTERNS.some((re) => re.test(host));
+}
+
+export function isUploadHost(hostname) {
+  const host = normalizeHostname(hostname);
+  if (!host) return false;
+  return UPLOAD_HOST_PATTERNS.some((re) => re.test(host));
+}
+
+/**
+ * Extract hostnames and counts from tshark tab-separated field output
+ * (`frame.time_epoch`, `dns.qry.name`, `tls.handshake.extensions_server_name`, `http.host`)
+ * or tcpdump text output (DNS queries and SNI/Host headers).
+ */
+export function extractHostsFromCaptureText(text, options = {}) {
+  const minEpoch = typeof options.minEpoch === 'number' && Number.isFinite(options.minEpoch)
+    ? options.minEpoch
+    : null;
+  const maxEpoch = typeof options.maxEpoch === 'number' && Number.isFinite(options.maxEpoch)
+    ? options.maxEpoch
+    : null;
+
+  const hostCounts = Object.create(null);
+  const diagnosticsHosts = Object.create(null);
+  let totalEvents = 0;
+
+  const recordHost = (candidate) => {
+    const clean = normalizeHostname(String(candidate || '').split(':')[0]);
+    if (!clean) return;
+    hostCounts[clean] = (hostCounts[clean] || 0) + 1;
+    totalEvents += 1;
+    if (isDiagnosticsHost(clean)) {
+      diagnosticsHosts[clean] = (diagnosticsHosts[clean] || 0) + 1;
+    }
+  };
+
+  const lines = String(text || '').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (line.includes('\t')) {
+      const cols = line.split('\t');
+      const maybeEpoch = Number(cols[0]);
+      const hasEpoch = cols.length >= 2 && cols[0] !== '' && Number.isFinite(maybeEpoch);
+      if (hasEpoch) {
+        if (minEpoch !== null && maybeEpoch < minEpoch) continue;
+        if (maxEpoch !== null && maybeEpoch > maxEpoch) continue;
+      }
+      const fieldCols = hasEpoch ? cols.slice(1) : cols;
+      for (const col of fieldCols) {
+        if (!col) continue;
+        for (const item of col.split(',')) {
+          recordHost(item);
+        }
+      }
+      continue;
+    }
+
+    const epochMatch = line.match(/^(\d{9,}(?:\.\d+)?)\s+/);
+    if (epochMatch) {
+      const epoch = Number(epochMatch[1]);
+      if (minEpoch !== null && epoch < minEpoch) continue;
+      if (maxEpoch !== null && epoch > maxEpoch) continue;
+    }
+
+    let matchedTcpdump = false;
+    for (const m of line.matchAll(/\b(?:A|AAAA|CNAME|HTTPS|SVCB|PTR|TXT|SRV)\?\s+([A-Za-z0-9._-]+)/g)) {
+      matchedTcpdump = true;
+      recordHost(m[1]);
+    }
+    for (const m of line.matchAll(/\b(?:Server Name|SNI|Host)\s*[:=]\s*([A-Za-z0-9.-]+)/gi)) {
+      matchedTcpdump = true;
+      recordHost(m[1]);
+    }
+
+    if (!matchedTcpdump && /^[A-Za-z0-9.-]+\.[A-Za-z]{2,}\.?$/.test(line)) {
+      recordHost(line);
+    }
+  }
+
+  return {
+    hostCounts: sortObjectByKey(hostCounts),
+    diagnosticsHosts: sortObjectByKey(diagnosticsHosts),
+    totalEvents,
+  };
+}
+
+function sortObjectByKey(obj) {
+  const out = {};
+  for (const key of Object.keys(obj).sort()) {
+    out[key] = obj[key];
+  }
+  return out;
+}
+
+/**
+ * Parse `ls -R` (or `find -type f`) output under `files` into sorted unique relative paths.
+ */
+export function parseAppFilesListing(output, rootDir = 'files') {
+  const raw = String(output || '').replace(/\r/g, '');
+  const lines = raw.split('\n');
+  const paths = new Set();
+  let currentDir = '';
+  let sawHeader = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      currentDir = '';
+      continue;
+    }
+    if (trimmed.endsWith(':') && !trimmed.includes(' ')) {
+      sawHeader = true;
+      currentDir = trimmed.slice(0, -1).replace(/\/+$/, '');
+      if (currentDir) paths.add(currentDir);
+      continue;
+    }
+    if (sawHeader) {
+      const name = trimmed.replace(/\/+$/, '');
+      if (!name || name === '.' || name === '..') continue;
+      const joined = currentDir ? `${currentDir}/${name}` : name;
+      paths.add(joined);
+    } else if (trimmed.startsWith(`${rootDir}/`) || trimmed === rootDir) {
+      paths.add(trimmed.replace(/\/+$/, ''));
+    } else {
+      paths.add(`${rootDir}/${trimmed.replace(/\/+$/, '')}`);
+    }
+  }
+
+  return [...paths].sort();
+}
+
+export function isCrashlyticsDataPath(relPath) {
+  const normalized = String(relPath || '').replace(/\\/g, '/');
+  return /(?:^|\/)(?:\.crashlytics\.v\d+|\.com\.google\.firebase\.crashlytics[^/]*)(?:\/|$)/.test(normalized);
+}
+
+export function isCrashlyticsReportArtifactPath(relPath) {
+  const normalized = String(relPath || '').replace(/\\/g, '/');
+  if (!isCrashlyticsDataPath(normalized)) return false;
+  if (/(?:^|\/)(?:priority-reports|reports|native-reports)\/[^/]+$/.test(normalized)) {
+    return true;
+  }
+  if (/(?:^|\/)open-sessions\/[^/]+\/(?:event[^/]*|keys)$/.test(normalized)) {
+    return true;
+  }
+  return false;
+}
+
+export function isCrashlyticsPendingReportFilePath(relPath) {
+  const normalized = String(relPath || '').replace(/\\/g, '/');
+  if (!isCrashlyticsDataPath(normalized)) return false;
+  if (/(?:^|\/)(?:priority-reports|reports|native-reports)\/[^/]+$/.test(normalized)) {
+    return true;
+  }
+  if (/(?:^|\/)open-sessions\/[^/]+\/event[^/]*$/.test(normalized)) {
+    return true;
+  }
+  return false;
+}
+
+export function isCrashlyticsSettingsFile(relPath) {
+  return /(?:^|\/)com\.crashlytics\.settings\.json$/i.test(String(relPath || '').replace(/\\/g, '/'));
+}
+
+export function assertNoCrashlyticsReports(filePaths) {
+  const reportPaths = (filePaths || [])
+    .map((p) => String(p))
+    .filter(isCrashlyticsReportArtifactPath)
+    .sort();
+  return {
+    ok: reportPaths.length === 0,
+    foundReportPaths: reportPaths,
+  };
+}
+
+function addCustomKeyValue(targetMap, key, value) {
+  if (!key || typeof key !== 'string') return;
+  if (!Object.hasOwn(targetMap, key)) {
+    targetMap[key] = [];
+  }
+  const strVal = value === null || value === undefined ? '' : String(value);
+  if (!targetMap[key].includes(strVal)) {
+    targetMap[key].push(strVal);
+  }
+}
+
+function collectFromParsedJson(node, state, pathHint) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectFromParsedJson(item, state, pathHint);
+    return;
+  }
+
+  for (const attrField of ['customAttributes', 'customKeys', 'custom_keys']) {
+    if (!Object.hasOwn(node, attrField)) continue;
+    const val = node[attrField];
+    if (Array.isArray(val)) {
+      for (const entry of val) {
+        if (entry && typeof entry === 'object' && typeof entry.key === 'string') {
+          addCustomKeyValue(state.customKeys, entry.key, entry.value);
+        }
+      }
+    } else if (val && typeof val === 'object') {
+      for (const [k, v] of Object.entries(val)) {
+        addCustomKeyValue(state.customKeys, k, v);
+      }
+    }
+  }
+
+  if (node.type === 'crash' && (node.app || node.timestamp !== undefined)) {
+    state.hasFatal = true;
+  }
+  if (typeof node.type === 'string' && /RemoteServiceException|RuntimeException/i.test(node.type)) {
+    state.hasFatal = true;
+  }
+  if (typeof node.reason === 'string') {
+    const match = node.reason.match(/^([a-z0-9_]+:[a-z0-9_]+)$/);
+    if (match && EXPECTED_NON_FATAL_CODES.includes(match[1])) {
+      state.nonFatalCodes.add(match[1]);
+    }
+  }
+  if (Array.isArray(node.frames)) {
+    for (const frame of node.frames) {
+      if (!frame || typeof frame !== 'object') continue;
+      if (typeof frame.symbol === 'string' && frame.symbol.startsWith('PokerDiagnostic.') && typeof frame.file === 'string') {
+        const code = frame.symbol.slice('PokerDiagnostic.'.length);
+        const grouping = `${code}:${frame.file}`;
+        if (EXPECTED_NON_FATAL_CODES.includes(grouping)) {
+          state.nonFatalCodes.add(grouping);
+        }
+      }
+    }
+  }
+
+  // Also infer code:stage from customAttributes pairs within the same event/app object.
+  if (Array.isArray(node.customAttributes)) {
+    let code = null;
+    let stage = null;
+    for (const entry of node.customAttributes) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (entry.key === 'code') code = String(entry.value || '');
+      if (entry.key === 'stage') stage = String(entry.value || '');
+    }
+    if (code && stage) {
+      const grouping = `${code}:${stage}`;
+      if (EXPECTED_NON_FATAL_CODES.includes(grouping)) {
+        state.nonFatalCodes.add(grouping);
+      }
+    }
+  }
+
+  for (const child of Object.values(node)) {
+    if (child && typeof child === 'object') {
+      collectFromParsedJson(child, state, pathHint);
+    }
+  }
+}
+
+export function validateCustomKeys(customKeysMap, expectedSha) {
+  const keys = Object.keys(customKeysMap || {});
+  const disallowedKeys = keys.filter((k) => !ALLOWED_KEY_SET.has(k)).sort();
+  const safeKeys = {};
+  for (const key of ALLOWED_CUSTOM_KEYS) {
+    if (Object.hasOwn(customKeysMap, key)) {
+      safeKeys[key] = [...customKeysMap[key]];
+    }
+  }
+
+  const channelValues = safeKeys.channel || [];
+  const shaValues = safeKeys.source_sha || [];
+  const channelOk = channelValues.length > 0 && channelValues.every((v) => v === 'stage');
+  const shaOk = Boolean(expectedSha) && shaValues.length > 0 && shaValues.every((v) => v === expectedSha);
+
+  return {
+    ok: disallowedKeys.length === 0 && channelOk && shaOk,
+    disallowedKeys,
+    channelOk,
+    shaOk,
+    allowlistedKeys: safeKeys,
+  };
+}
+
+/**
+ * Inspect Crashlytics pending offline files (never returns raw file contents).
+ */
+export function assertPendingOfflineReports({ filesMap, expectedSha }) {
+  const state = {
+    customKeys: Object.create(null),
+    nonFatalCodes: new Set(),
+    hasFatal: false,
+  };
+
+  const inspectedFiles = [];
+  const pendingReportFiles = [];
+  const piiFindings = [];
+
+  for (const [relPath, rawContent] of Object.entries(filesMap || {}).sort(([a], [b]) => a.localeCompare(b))) {
+    if (!isCrashlyticsDataPath(relPath) || isCrashlyticsSettingsFile(relPath)) continue;
+    const content = String(rawContent || '');
+    inspectedFiles.push(relPath);
+
+    if (isCrashlyticsPendingReportFilePath(relPath)) {
+      pendingReportFiles.push(relPath);
+      if (/(?:^|\/)priority-reports\/[^/]+$/.test(relPath.replace(/\\/g, '/'))) {
+        state.hasFatal = true;
+      }
+    }
+
+    const baseName = relPath.split('/').pop();
+    const isPiiScanned = isCrashlyticsPendingReportFilePath(relPath)
+      || baseName === 'keys'
+      || baseName === 'user-data'
+      || baseName === 'report';
+
+    if (isPiiScanned) {
+      if (EMAIL_RE.test(content)) piiFindings.push({ file: relPath, kind: 'email_pattern' });
+      if (JWT_RE.test(content)) piiFindings.push({ file: relPath, kind: 'jwt_pattern' });
+      if (URL_RE.test(content)) piiFindings.push({ file: relPath, kind: 'url_pattern' });
+      if (SELFTEST_MESSAGE_RE.test(content)) piiFindings.push({ file: relPath, kind: 'selftest_message_text' });
+    }
+
+    if (baseName === 'keys') {
+      try {
+        const parsed = JSON.parse(content);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [k, v] of Object.entries(parsed)) {
+            addCustomKeyValue(state.customKeys, k, v);
+          }
+        }
+      } catch {
+        // Ignore non-JSON key files.
+      }
+      continue;
+    }
+
+    if (isCrashlyticsPendingReportFilePath(relPath) || baseName === 'report') {
+      try {
+        const parsed = JSON.parse(content);
+        collectFromParsedJson(parsed, state, relPath);
+      } catch {
+        // Ignore non-JSON or truncated files.
+      }
+    }
+  }
+
+  const keyValidation = validateCustomKeys(state.customKeys, expectedSha);
+  const detectedNonFatals = [...state.nonFatalCodes].sort();
+  const missingNonFatals = EXPECTED_NON_FATAL_CODES.filter((c) => !state.nonFatalCodes.has(c));
+  const codesOk = state.hasFatal && missingNonFatals.length === 0;
+
+  return {
+    pendingFilesOk: pendingReportFiles.length > 0,
+    pendingReportFiles,
+    inspectedFilesCount: inspectedFiles.length,
+    piiOk: piiFindings.length === 0,
+    piiFindings,
+    keyValidation,
+    codesOk,
+    hasFatal: state.hasFatal,
+    detectedNonFatals,
+    missingNonFatals,
+  };
+}
+
+/**
+ * Parse Android `uiautomator dump` XML into nodes with decoded text/content-desc and center coords.
+ */
+export function parseUiAutomatorNodes(xml) {
+  const decodeXml = (s) => String(s || '')
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&apos;', "'");
+
+  const nodes = [];
+  for (const match of String(xml || '').matchAll(/<node\b([^>]+?)\/?>/g)) {
+    const attrs = match[1];
+    const getAttr = (name) => {
+      const m = attrs.match(new RegExp(`\\b${name}="([^"]*)"`));
+      return m ? decodeXml(m[1]) : '';
+    };
+    const boundsStr = getAttr('bounds');
+    const b = boundsStr.match(/^\[(\d+),(\d+)\]\[(\d+),(\d+)\]$/);
+    if (!b) continue;
+    const left = Number(b[1]);
+    const top = Number(b[2]);
+    const right = Number(b[3]);
+    const bottom = Number(b[4]);
+    nodes.push({
+      text: getAttr('text'),
+      contentDesc: getAttr('content-desc'),
+      resourceId: getAttr('resource-id'),
+      className: getAttr('class'),
+      bounds: { left, top, right, bottom },
+      centerX: Math.floor((left + right) / 2),
+      centerY: Math.floor((top + bottom) / 2),
+    });
+  }
+  return nodes;
+}
+
+export function findUiNodeByLabel(nodes, label) {
+  const target = String(label || '').trim().toLowerCase();
+  return (nodes || []).find((node) => {
+    const t = node.text.trim().toLowerCase();
+    const d = node.contentDesc.trim().toLowerCase();
+    return t === target || d === target;
+  }) || null;
+}
+
+export function selectLatestArtifactRun({ runs, artifactsByRunId, prNumber, headSha }) {
+  const expectedArtifact = `arcade-poker-stage-pr-${prNumber}-${headSha}`;
+  const eligibleRuns = (runs || [])
+    .filter((run) => run && run.status === 'completed' && run.conclusion === 'success' && run.head_sha === headSha)
+    .slice()
+    .sort((a, b) => (b.run_number || 0) - (a.run_number || 0) || Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0));
+
+  let sawExpired = false;
+  for (const run of eligibleRuns) {
+    const artifacts = artifactsByRunId.get(run.id) || [];
+    const match = artifacts.find((art) => art && art.name === expectedArtifact);
+    if (!match) continue;
+    if (match.expired) {
+      sawExpired = true;
+      continue;
+    }
+    return {
+      runId: String(run.id),
+      runNumber: run.run_number,
+      artifactName: expectedArtifact,
+      artifactId: match.id,
+    };
+  }
+
+  if (sawExpired) {
+    throw new Error(`Artifact ${expectedArtifact} found only in expired workflow run(s)`);
+  }
+  throw new Error(`No successful android-poc.yml run with non-expired artifact ${expectedArtifact}`);
+}
+
+export function formatStepSummaryMarkdown(summary) {
+  const lines = [
+    '## Android Crashlytics Diagnostics QA',
+    '',
+    `- **Collection OFF PR**: #${summary.offPr} (\`${summary.offSha}\`, run \`${summary.offRunId}\`)`,
+    `- **Collection ON PR**: #${summary.onPr} (\`${summary.onSha}\`, run \`${summary.onRunId}\`)`,
+    '',
+    '| Check | Phase | Result | Details |',
+    '|---|---|---|---|',
+  ];
+
+  for (const check of summary.checks || []) {
+    const details = String(check.details || '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    lines.push(`| ${check.name} | ${check.phase} | **${check.status}** | ${details} |`);
+  }
+
+  lines.push('');
+  lines.push('### Test A (Collection OFF) — Safe Evidence');
+  lines.push(`- App \`files/\` entries (${(summary.testA?.filesListing || []).length}): \`${JSON.stringify(summary.testA?.filesListing || [])}\``);
+  lines.push(`- Diagnostics hosts observed: \`${JSON.stringify(summary.testA?.matchedDiagnosticsHosts || {})}\``);
+  lines.push(`- All captured hostnames (counts): \`${JSON.stringify(summary.testA?.networkHostCounts || {})}\``);
+
+  lines.push('');
+  lines.push('### Test B (Collection ON) — Safe Evidence');
+  lines.push(`- Allowlisted custom keys: \`${JSON.stringify(summary.testB?.allowlistedKeys || {})}\``);
+  lines.push(`- Detected events: \`${JSON.stringify(summary.testB?.detectedEvents || {})}\``);
+  lines.push(`- Offline \`files/\` entries (${(summary.testB?.offlineFilesListing || []).length}): \`${JSON.stringify(summary.testB?.offlineFilesListing || [])}\``);
+  lines.push(`- Online \`files/\` entries after drain wait (${(summary.testB?.onlineFilesListing || []).length}): \`${JSON.stringify(summary.testB?.onlineFilesListing || [])}\``);
+  lines.push(`- Offline diagnostics hosts: \`${JSON.stringify(summary.testB?.offlineDiagnosticsHosts || {})}\``);
+  lines.push(`- Online diagnostics hosts: \`${JSON.stringify(summary.testB?.onlineDiagnosticsHosts || {})}\``);
+  lines.push('');
+  return lines.join('\n');
+}

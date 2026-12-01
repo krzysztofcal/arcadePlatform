@@ -1,0 +1,102 @@
+import { appendFileSync } from 'node:fs';
+import { selectLatestArtifactRun } from './android-diagnostics-helpers.mjs';
+
+const PR_RE = /^[1-9][0-9]*$/;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+async function githubGet(url, token) {
+  const response = await fetch(url, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${token}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'arcade-platform-android-diagnostics-qa',
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`GitHub API ${response.status} for ${url}`);
+  }
+  return response.json();
+}
+
+async function resolvePrArtifact({ repo, prNumber, token }) {
+  if (!PR_RE.test(String(prNumber || ''))) {
+    throw new Error(`Invalid PR number: ${prNumber}`);
+  }
+  const pr = await githubGet(`https://api.github.com/repos/${repo}/pulls/${prNumber}`, token);
+  if (pr?.head?.repo?.full_name !== repo) {
+    throw new Error(`PR #${prNumber} is not from same repository ${repo}`);
+  }
+  const headSha = pr?.head?.sha;
+  if (!headSha || !/^[0-9a-f]{40}$/.test(headSha)) {
+    throw new Error(`PR #${prNumber} has invalid head SHA`);
+  }
+
+  const runsPayload = await githubGet(
+    `https://api.github.com/repos/${repo}/actions/workflows/android-poc.yml/runs?head_sha=${headSha}&per_page=30`,
+    token,
+  );
+  const runs = Array.isArray(runsPayload?.workflow_runs) ? runsPayload.workflow_runs : [];
+  const successfulRuns = runs.filter(
+    (r) => r && r.status === 'completed' && r.conclusion === 'success' && r.head_sha === headSha,
+  );
+
+  const artifactsByRunId = new Map();
+  for (const run of successfulRuns) {
+    const artPayload = await githubGet(
+      `https://api.github.com/repos/${repo}/actions/runs/${run.id}/artifacts?per_page=50`,
+      token,
+    );
+    artifactsByRunId.set(run.id, Array.isArray(artPayload?.artifacts) ? artPayload.artifacts : []);
+  }
+
+  const selected = selectLatestArtifactRun({
+    runs: successfulRuns,
+    artifactsByRunId,
+    prNumber,
+    headSha,
+  });
+
+  return {
+    prNumber: String(prNumber),
+    headSha,
+    runId: selected.runId,
+    artifactName: selected.artifactName,
+  };
+}
+
+async function main() {
+  const token = process.env.GITHUB_TOKEN;
+  const repo = process.env.GITHUB_REPOSITORY;
+  const offPr = (process.env.OFF_PR || '1308').trim();
+  const onPr = (process.env.ON_PR || '1373').trim();
+  const outputPath = process.env.GITHUB_OUTPUT;
+
+  if (!token) throw new Error('GITHUB_TOKEN is required');
+  if (!repo || !REPO_RE.test(repo)) throw new Error('Valid GITHUB_REPOSITORY is required');
+
+  const off = await resolvePrArtifact({ repo, prNumber: offPr, token });
+  const on = await resolvePrArtifact({ repo, prNumber: onPr, token });
+
+  const lines = [
+    `off_pr=${off.prNumber}`,
+    `off_sha=${off.headSha}`,
+    `off_run_id=${off.runId}`,
+    `off_artifact_name=${off.artifactName}`,
+    `on_pr=${on.prNumber}`,
+    `on_sha=${on.headSha}`,
+    `on_run_id=${on.runId}`,
+    `on_artifact_name=${on.artifactName}`,
+  ];
+
+  if (outputPath) {
+    appendFileSync(outputPath, `${lines.join('\n')}\n`, 'utf8');
+  }
+  process.stdout.write(`Resolved OFF PR #${off.prNumber} (${off.headSha}) run ${off.runId} -> ${off.artifactName}\n`);
+  process.stdout.write(`Resolved ON  PR #${on.prNumber} (${on.headSha}) run ${on.runId} -> ${on.artifactName}\n`);
+}
+
+main().catch((err) => {
+  process.stderr.write(`resolve-android-artifacts failed: ${err.message}\n`);
+  process.exit(1);
+});
