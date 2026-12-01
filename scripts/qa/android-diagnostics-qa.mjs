@@ -12,6 +12,7 @@ import {
   EXPECTED_TEST_C_CHECK_IDS,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
+  buildRunAsShellCommand,
   computeUidNetstatsDelta,
   evaluateConsoleEvents,
   evaluateOverallStatus,
@@ -34,6 +35,7 @@ import {
   isCrashlyticsDataPath,
   isCrashlyticsPendingReportFilePath,
   matchForbiddenPreConsentPaths,
+  parseAndValidateRunAsAppDataListing,
   parseAppFilesListing,
   parseAppUidFromPackageDumpsys,
   parseDefaultRouteDev,
@@ -121,22 +123,23 @@ function listAppFilesViaRunAs() {
 }
 
 function listFullAppDataDirViaRunAs() {
-  const idRes = adbAllowFail(['shell', 'run-as', PACKAGE_ID, 'id'], { timeoutMs: 10_000 });
+  const idRes = adbAllowFail(['shell', buildRunAsShellCommand(PACKAGE_ID, 'id')], { timeoutMs: 10_000 });
   if (!idRes.ok) {
     throw new Error(`run-as unavailable for ${PACKAGE_ID}: ${(idRes.stderr || idRes.stdout).trim()}`);
   }
-  const cmd = 'ls -1A; for d in files shared_prefs databases cache code_cache no_backup; do if [ -e "$d" ]; then find "$d"; fi; done; true';
-  const res = adbAllowFail(['shell', 'run-as', PACKAGE_ID, 'sh', '-c', cmd], { timeoutMs: 25_000 });
-  if (!res.ok) {
-    throw new Error(`run-as app data listing failed: ${(res.stderr || res.stdout).trim()}`);
+  const cmd = buildRunAsShellCommand(PACKAGE_ID, 'cd . && find .');
+  const res = adbAllowFail(['shell', cmd], { timeoutMs: 25_000 });
+  const parsed = parseAndValidateRunAsAppDataListing({
+    ok: res.ok,
+    stdout: res.stdout,
+    stderr: res.stderr,
+  });
+  if (!parsed.ok) {
+    throw new Error(
+      `run-as app data listing failed (${parsed.reason}): paths=${parsed.paths.length}, stderr="${String(res.stderr || '').trim().slice(0, 200)}"`,
+    );
   }
-  const paths = new Set();
-  for (const rawLine of String(res.stdout || '').split(/\r?\n/)) {
-    const clean = rawLine.trim().replace(/^\.\//, '').replace(/\/+$/, '');
-    if (!clean || clean === '.' || clean === '..') continue;
-    paths.add(clean);
-  }
-  return [...paths].sort();
+  return parsed.paths;
 }
 
 function findSdkBinary(toolName) {
@@ -934,7 +937,7 @@ function readLogcatLineCount(logcatPath) {
   }
 }
 
-function printCrashWindowEvidence({ phaseLabel, logcatPath, startLine }) {
+function printCrashWindowEvidence({ phaseLabel, logcatPath, startLine, pid = '' }) {
   let crashWindowRaw = '';
   process.stdout.write(`\n[qa-crash] === ${phaseLabel} crash-window logcat (max 60) ===\n`);
   if (logcatPath && existsSync(logcatPath)) {
@@ -957,7 +960,7 @@ function printCrashWindowEvidence({ phaseLabel, logcatPath, startLine }) {
   process.stdout.write(`[qa-crash] === ${phaseLabel} files/.crashlytics.v3 before relaunch (${fileNames.length}) ===\n`);
   process.stdout.write(`${fileNames.length ? fileNames.join('\n') : `(none; ok=${crashlyticsFilesRes.ok})`}\n`);
 
-  return verifyCrashWindowLogcat(crashWindowRaw, PACKAGE_ID);
+  return verifyCrashWindowLogcat(crashWindowRaw, PACKAGE_ID, { pid });
 }
 
 function printSdkLifecycleLogcatWindow({ label, logcatPath, startLine, endLine, appPids = [] }) {
@@ -978,7 +981,7 @@ function printSdkLifecycleLogcatWindow({ label, logcatPath, startLine, endLine, 
   }
 }
 
-async function triggerAndVerifyAppCrash({ phaseLabel, logcatPath }) {
+async function triggerAndVerifyAppCrash({ phaseLabel, logcatPath, allowForceStopAfterAmCrash = false }) {
   let pidBefore = '';
   try {
     pidBefore = resolveMainAppPid();
@@ -1010,18 +1013,36 @@ async function triggerAndVerifyAppCrash({ phaseLabel, logcatPath }) {
       break;
     }
   }
-  const logcatCheck = printCrashWindowEvidence({ phaseLabel, logcatPath, startLine });
+  const logcatCheck = printCrashWindowEvidence({ phaseLabel, logcatPath, startLine, pid: pidBefore });
 
-  if (pidAfter && pidAfter === pidBefore) {
-    throw new Error(`${phaseLabel}: main app PID ${pidBefore} unchanged after am crash (waited 20s)`);
-  }
   if (!logcatCheck.hasJavaFatalProcess || logcatCheck.hasNativeCrash) {
     throw new Error(
       `${phaseLabel}: expected Java FATAL EXCEPTION for ${PACKAGE_ID} without Native crash (javaFatal=${logcatCheck.hasJavaFatalProcess}, nativeCrash=${logcatCheck.hasNativeCrash}, sandboxedLines=${logcatCheck.sandboxedProcessLines.length})`,
     );
   }
 
-  return `alive=true, foreground=${fg.inForeground}, pidBefore=${pidBefore}, pidAfter=${pidAfter || 'gone'}, method=am_crash_pid, javaFatal=${logcatCheck.hasJavaFatalProcess}, nativeCrash=${logcatCheck.hasNativeCrash}`;
+  let crashCompletion = 'pid_exit';
+  if (pidAfter && pidAfter === pidBefore) {
+    if (!allowForceStopAfterAmCrash) {
+      throw new Error(`${phaseLabel}: main app PID ${pidBefore} unchanged after am crash (waited 20s)`);
+    }
+    if (!logcatCheck.hasJavaFatalForPid || !logcatCheck.hasAmCrashForPid) {
+      throw new Error(
+        `${phaseLabel}: main app PID ${pidBefore} unchanged after am crash (waited 20s; javaFatalForPid=${logcatCheck.hasJavaFatalForPid}, amCrashForPid=${logcatCheck.hasAmCrashForPid})`,
+      );
+    }
+    logInfo(`${phaseLabel}: PID ${pidBefore} still alive after 20s with FATAL EXCEPTION + am_crash; forcing am force-stop ${PACKAGE_ID}`);
+    adb(['shell', 'am', 'force-stop', PACKAGE_ID], { timeoutMs: 15_000 });
+    await waitForAppSettle(1);
+    pidAfter = getAppPid();
+    if (pidAfter && pidAfter === pidBefore) {
+      throw new Error(`${phaseLabel}: main app PID ${pidBefore} still alive after am force-stop`);
+    }
+    crashCompletion = 'am_crash+force_stop';
+  }
+
+  const completionSuffix = allowForceStopAfterAmCrash ? `, crashCompletion=${crashCompletion}` : '';
+  return `alive=true, foreground=${fg.inForeground}, pidBefore=${pidBefore}, pidAfter=${pidAfter || 'gone'}, method=am_crash_pid, javaFatal=${logcatCheck.hasJavaFatalProcess}, nativeCrash=${logcatCheck.hasNativeCrash}${completionSuffix}`;
 }
 
 function forceStopAndStartApp() {
@@ -2205,6 +2226,8 @@ async function cmdTestC() {
 
     currentPhase = 'test-c:network-preflight';
     assertEmulatorAlive(currentPhase);
+    const hideDialogsRes = adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
+    logInfo(`Test C settings put global hide_error_dialogs 1 ok=${hideDialogsRes.ok}${hideDialogsRes.stderr ? ` err=${hideDialogsRes.stderr.trim()}` : ''}`);
     await ensureEmulatorEth0InternetReady('Test C', 90);
     state.emulatorClockOffsetMs = measureEmulatorClockOffsetMs();
     logInfo(`Test C emulator clock offset: ${state.emulatorClockOffsetMs}ms`);
@@ -2268,7 +2291,11 @@ async function cmdTestC() {
 
     currentPhase = 'test-c:pre-crash-relaunch';
     assertEmulatorAlive(currentPhase);
-    const preCrashDetails = await triggerAndVerifyAppCrash({ phaseLabel: 'Test C PRE', logcatPath });
+    const preCrashDetails = await triggerAndVerifyAppCrash({
+      phaseLabel: 'Test C PRE',
+      logcatPath,
+      allowForceStopAfterAmCrash: true,
+    });
     state.routeDevByWindow.pre_crash_to_relaunch = probeDefaultRouteDev().dev || 'none';
     assertEmulatorAlive('test-c:pre-relaunch');
 
@@ -2377,6 +2404,7 @@ async function cmdTestC() {
     if (postPidInitial) state.observedAppPids.post.push(postPidInitial);
     await waitForAppSettle(5);
 
+    currentPhase = 'test-c:post-inspect-files';
     let postFilePaths = listFullAppDataDirViaRunAs();
     let postFileMatch = matchForbiddenPreConsentPaths(postFilePaths);
 
@@ -2403,7 +2431,11 @@ async function cmdTestC() {
 
     currentPhase = 'test-c:post-crash-relaunch';
     assertEmulatorAlive(currentPhase);
-    const postCrashDetails = await triggerAndVerifyAppCrash({ phaseLabel: 'Test C POST', logcatPath });
+    const postCrashDetails = await triggerAndVerifyAppCrash({
+      phaseLabel: 'Test C POST',
+      logcatPath,
+      allowForceStopAfterAmCrash: true,
+    });
     assertEmulatorAlive('test-c:post-relaunch');
     postRelaunchLogStart = readLogcatLineCount(logcatPath) + 1;
 

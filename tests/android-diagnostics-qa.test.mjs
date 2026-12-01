@@ -12,6 +12,7 @@ import {
   EXPECTED_TEST_C_CHECK_IDS,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
+  buildRunAsShellCommand,
   computePcapClockOffset,
   computeUidNetstatsDelta,
   evaluateConsoleEvents,
@@ -36,6 +37,7 @@ import {
   isInternetHost,
   isOfflineRouteAndDnsDown,
   matchForbiddenPreConsentPaths,
+  parseAndValidateRunAsAppDataListing,
   parseAppFilesListing,
   parseAppUidFromPackageDumpsys,
   parseDefaultRouteDev,
@@ -43,6 +45,7 @@ import {
   parsePcapIoStatSummary,
   parseUiAutomatorNodes,
   parseUidNetstatsBytes,
+  quotePosixShellArg,
   redactFileListing,
   redactInstallationTokens,
   scanObjectForPii,
@@ -1417,4 +1420,69 @@ test('evaluateTestCPreLogcat, evaluateTestCPostLogcat, evaluateTestCNetworkCheck
   assert.match(md, /firebase-settings\.crashlytics\.com|Static Manifest Check/);
   assert.equal(EXPECTED_CONSOLE_C_CHECK_IDS.length, 5);
   assert.equal(isDiagnosticsHost('firebase-settings.crashlytics.com'), true);
+});
+
+test('quotePosixShellArg, buildRunAsShellCommand, and parseAndValidateRunAsAppDataListing enforce run-as quoting and depth sanity', () => {
+  assert.equal(quotePosixShellArg('cd . && find .'), "'cd . && find .'");
+  assert.equal(quotePosixShellArg("a'b"), "'a'\\''b'");
+
+  const cmd = buildRunAsShellCommand('pl.kcswh.arcadepoker.stage', 'cd . && find .');
+  assert.equal(cmd, "run-as 'pl.kcswh.arcadepoker.stage' sh -c 'cd . && find .'");
+
+  // Top-level-only output (symptom of unquoted adb shell splitting run-as) must fail closed
+  const shallowOnly = parseAndValidateRunAsAppDataListing({
+    ok: true,
+    stdout: '.\n./app_webview\n./cache\n./code_cache\n./databases\n./files\n./no_backup\n./shared_prefs\n',
+    stderr: '',
+  });
+  assert.equal(shallowOnly.ok, false);
+  assert.equal(shallowOnly.hasNestedEntry, false);
+  assert.equal(shallowOnly.reason, 'no_nested_entries');
+
+  // Permission denied in stderr or stdout must fail closed
+  const permStderr = parseAndValidateRunAsAppDataListing({
+    ok: true,
+    stdout: './files\n./files/a\n',
+    stderr: 'find: ./files: Permission denied',
+  });
+  assert.equal(permStderr.ok, false);
+  assert.equal(permStderr.permissionDenied, true);
+  assert.equal(permStderr.reason, 'permission_denied');
+
+  const permStdout = parseAndValidateRunAsAppDataListing({
+    ok: true,
+    stdout: './files\nfind: ./shared_prefs: Permission denied\n./files/a\n',
+    stderr: '',
+  });
+  assert.equal(permStdout.ok, false);
+  assert.equal(permStdout.permissionDenied, true);
+
+  // Recursive listing with nested entries passes
+  const valid = parseAndValidateRunAsAppDataListing({
+    ok: true,
+    stdout: '.\n./files\n./files/.crashlytics.v3\n./files/.crashlytics.v3/abc/report\n./shared_prefs\n./shared_prefs/poker_diagnostics_consent.xml\n',
+    stderr: '',
+  });
+  assert.equal(valid.ok, true);
+  assert.equal(valid.hasNestedEntry, true);
+  assert.ok(valid.paths.includes('files/.crashlytics.v3/abc/report'));
+  assert.ok(valid.paths.includes('shared_prefs/poker_diagnostics_consent.xml'));
+});
+
+test('verifyCrashWindowLogcat checks FATAL EXCEPTION and am_crash for exact main PID', () => {
+  const crashLog = [
+    '12-01 14:02:18.000 E/AndroidRuntime: FATAL EXCEPTION: main',
+    '12-01 14:02:18.001 E/AndroidRuntime: Process: pl.kcswh.arcadepoker.stage, PID: 4512',
+    '12-01 14:02:18.002 E/AndroidRuntime: android.app.RemoteServiceException$CrashedByAdbException: shell-induced crash',
+    '12-01 14:02:18.010 I/am_crash: [4512,0,pl.kcswh.arcadepoker.stage,999,CrashedByAdbException,shell-induced crash,ActivityThread.java,1]',
+  ].join('\n');
+
+  const exactPid = verifyCrashWindowLogcat(crashLog, 'pl.kcswh.arcadepoker.stage', { pid: '4512' });
+  assert.equal(exactPid.ok, true);
+  assert.equal(exactPid.hasJavaFatalForPid, true);
+  assert.equal(exactPid.hasAmCrashForPid, true);
+
+  const otherPid = verifyCrashWindowLogcat(crashLog, 'pl.kcswh.arcadepoker.stage', { pid: '9999' });
+  assert.equal(otherPid.hasJavaFatalForPid, false);
+  assert.equal(otherPid.hasAmCrashForPid, false);
 });

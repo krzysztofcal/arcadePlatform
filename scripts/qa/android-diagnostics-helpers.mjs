@@ -760,6 +760,66 @@ export function inspectMergedManifestForFirebaseInit(manifestText) {
   };
 }
 
+export function quotePosixShellArg(value) {
+  return `'${String(value ?? '').replace(/'/g, `'\\''`)}'`;
+}
+
+export function buildRunAsShellCommand(packageName, innerCommand) {
+  return `run-as ${quotePosixShellArg(packageName)} sh -c ${quotePosixShellArg(innerCommand)}`;
+}
+
+export function parseAndValidateRunAsAppDataListing({ stdout = '', stderr = '', ok = true }) {
+  const stderrText = String(stderr || '');
+  const stdoutText = String(stdout || '');
+  if (
+    /permission denied/i.test(stderrText)
+    || /(?:^|\n)[^\n]*:\s*permission denied\b/i.test(stdoutText)
+  ) {
+    return {
+      ok: false,
+      paths: [],
+      hasNestedEntry: false,
+      permissionDenied: true,
+      reason: 'permission_denied',
+    };
+  }
+  if (!ok) {
+    return {
+      ok: false,
+      paths: [],
+      hasNestedEntry: false,
+      permissionDenied: false,
+      reason: 'command_failed',
+    };
+  }
+
+  const pathsSet = new Set();
+  for (const rawLine of stdoutText.split(/\r?\n/)) {
+    const clean = rawLine.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!clean || clean === '.' || clean === '..') continue;
+    pathsSet.add(clean);
+  }
+  const paths = [...pathsSet].sort();
+  const hasNestedEntry = paths.some((p) => /^[^/]+\/[^/]+/.test(p));
+  if (!hasNestedEntry) {
+    return {
+      ok: false,
+      paths,
+      hasNestedEntry: false,
+      permissionDenied: false,
+      reason: 'no_nested_entries',
+    };
+  }
+
+  return {
+    ok: true,
+    paths,
+    hasNestedEntry: true,
+    permissionDenied: false,
+    reason: 'ok',
+  };
+}
+
 function addCustomKeyValue(targetMap, key, value) {
   if (!key || typeof key !== 'string') return;
   if (!Object.hasOwn(targetMap, key)) {
@@ -1256,7 +1316,7 @@ export function selectMainProcessPid(pidofOutput, cmdlinesByPid, packageName) {
  * Verify that crash-window logcat shows a Java fatal in packageName (not WebView sandboxed renderer)
  * and that am_crash did not record a Native crash.
  */
-export function verifyCrashWindowLogcat(crashWindowText, packageName) {
+export function verifyCrashWindowLogcat(crashWindowText, packageName, options = {}) {
   const lines = String(crashWindowText || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const pkgEscaped = String(packageName || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const processRe = new RegExp(`Process:\\s*${pkgEscaped}(?:\\s|,|$)`);
@@ -1267,13 +1327,27 @@ export function verifyCrashWindowLogcat(crashWindowText, packageName) {
   const nativeCrashLines = lines.filter((l) => nativeAmCrashRe.test(l));
   const sandboxedProcessLines = lines.filter((l) => /Process:\s*com\.google\.android\.webview:sandboxed_process/i.test(l));
 
+  const targetPid = String(options?.pid || '').trim();
+  let matchedProcessForPidLines = [];
+  let amCrashForPidLines = [];
+  if (/^\d+$/.test(targetPid)) {
+    const pidProcessRe = new RegExp(`Process:\\s*${pkgEscaped}\\s*,\\s*PID:\\s*${targetPid}(?:\\b|$)`);
+    const amCrashPidRe = new RegExp(`\\bam_crash\\b.*\\[${targetPid}\\s*,[^\\]]*\\b${pkgEscaped}\\b`);
+    matchedProcessForPidLines = lines.filter((l) => pidProcessRe.test(l));
+    amCrashForPidLines = lines.filter((l) => amCrashPidRe.test(l));
+  }
+
   const hasJavaFatalProcess = hasFatalExceptionHeader && matchedProcessLines.length > 0;
   const hasNativeCrash = nativeCrashLines.length > 0;
+  const hasJavaFatalForPid = hasFatalExceptionHeader && matchedProcessForPidLines.length > 0;
+  const hasAmCrashForPid = amCrashForPidLines.length > 0;
   return {
     ok: hasJavaFatalProcess && !hasNativeCrash,
     hasFatalExceptionHeader,
     hasJavaFatalProcess,
     hasNativeCrash,
+    hasJavaFatalForPid,
+    hasAmCrashForPid,
     matchedProcessLines,
     nativeCrashLines,
     sandboxedProcessLines,
