@@ -909,7 +909,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for dir in src-v1 src-v2; do
+          # src-v2 is created later as a copy of src-v1 (same commit, same Preview); resolve once, reuse for v2.
+          for dir in src-v1; do
             test "$(git -C "$dir" rev-parse HEAD)" = "${{ steps.resolve.outputs.t014_sha }}"
             binding="${{ runner.temp }}/d9-${dir#src-}-preview-binding.json"
             PR_NUMBER="${{ steps.resolve.outputs.t014_pr }}" \
@@ -922,6 +923,7 @@ jobs:
               exit 1
             fi
           done
+          cp "${{ runner.temp }}/d9-v1-preview-binding.json" "${{ runner.temp }}/d9-v2-preview-binding.json"
 
       - name: Bump consent version in v2 copy & install mobile deps
         shell: bash

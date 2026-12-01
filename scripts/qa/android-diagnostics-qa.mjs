@@ -3485,7 +3485,8 @@ function cmdVerifyApkPairSignature() {
   const shaA = parseApksignerCertSha256(outA);
   const shaB = parseApksignerCertSha256(outB);
   if (!shaA || !shaB || shaA !== shaB) {
-    throw new Error(`APK signing certificate mismatch: shaA=${shaA || 'missing'}, shaB=${shaB || 'missing'}`);
+    const digestLines = (text) => String(text || '').split(/\r?\n/).filter((l) => /digest|Signer|Verified/i.test(l)).slice(0, 8).join(' | ');
+    throw new Error(`APK signing certificate mismatch: shaA=${shaA || 'missing'}, shaB=${shaB || 'missing'}; A: ${digestLines(outA)}; B: ${digestLines(outB)}`);
   }
   process.stdout.write(`Verified matching APK signing certificate SHA-256: ${shaA}\n`);
 }
