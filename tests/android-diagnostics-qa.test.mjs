@@ -1125,3 +1125,22 @@ test('Test B offline check fails only on diagnostics connections (SNI/HTTP), not
   const failRes = evaluateTestBNetworkChecks({ offlineNet: withSni, hasOfflineRange: true, executionCompleted: true });
   assert.equal(failRes.checks.find((c) => c.id === 'b_offline_no_network').status, 'FAIL');
 });
+
+test('Test B offline network check is NOT_RUN when the offline phase was not maintained', () => {
+  const base = 1700000000;
+  const offlineNet = extractHostsFromCaptureText(`${base + 5}\t\tcrashlyticsreports-pa.googleapis.com\t\n`, { minEpoch: base, maxEpoch: base + 60 });
+  const res = evaluateTestBNetworkChecks({ offlineNet, hasOfflineRange: true, executionCompleted: true, offlineMaintained: false });
+  const check = res.checks.find((c) => c.id === 'b_offline_no_network');
+  assert.equal(check.status, 'NOT_RUN');
+  assert.match(check.details, /offline_not_maintained/);
+  assert.ok(EXPECTED_TEST_B_CHECK_IDS.includes('b_offline_maintained'));
+});
+
+test('offline enforcement uses root iptables DROP rules, never airplane mode or Wi-Fi enable', () => {
+  const qaScript = readFileSync('scripts/qa/android-diagnostics-qa.mjs', 'utf8');
+  assert.match(qaScript, /'-I', 'OUTPUT', '1', '!', '-o', 'lo', '-j', 'DROP'/);
+  assert.match(qaScript, /'-D', 'OUTPUT', '!', '-o', 'lo', '-j', 'DROP'/);
+  const setNet = qaScript.match(/function setEmulatorNetwork[\s\S]*?\n\}/)[0];
+  assert.doesNotMatch(setNet, /airplane-mode/);
+  assert.doesNotMatch(setNet, /'wifi', 'enable'/);
+});

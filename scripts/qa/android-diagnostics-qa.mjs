@@ -23,7 +23,6 @@ import {
   formatStepSummaryMarkdown,
   isCrashlyticsDataPath,
   isCrashlyticsPendingReportFilePath,
-  isOfflineRouteAndDnsDown,
   parseAppFilesListing,
   parseAppUidFromPackageDumpsys,
   parseDefaultRouteDev,
@@ -556,13 +555,45 @@ async function triggerSelfTest() {
   return { method: 'uiautomator', socketName: null };
 }
 
+// `svc data disable` does not govern the emulator's eth0, which comes back within seconds (run 46658184686
+// uploaded reports inside the "offline" window). Offline is therefore enforced with root iptables/ip6tables
+// rules that drop all non-loopback egress, keeping only adbd's TCP port in case adb uses the network transport.
+const OFFLINE_RULES = [
+  ['-I', 'OUTPUT', '1', '!', '-o', 'lo', '-j', 'DROP'],
+  ['-I', 'OUTPUT', '1', '-p', 'tcp', '--sport', '5555', '-j', 'ACCEPT'],
+];
+const OFFLINE_RULES_REMOVE = [
+  ['-D', 'OUTPUT', '-p', 'tcp', '--sport', '5555', '-j', 'ACCEPT'],
+  ['-D', 'OUTPUT', '!', '-o', 'lo', '-j', 'DROP'],
+];
+
+async function ensureAdbRoot() {
+  adbAllowFail(['root'], { timeoutMs: 20_000 });
+  for (let i = 0; i < 15; i += 1) {
+    await sleep(2000);
+    adbAllowFail(['wait-for-device'], { timeoutMs: 30_000 });
+    const id = adbAllowFail(['shell', 'id', '-u'], { timeoutMs: 5_000 });
+    if (id.ok && String(id.stdout).trim() === '0') return true;
+  }
+  return false;
+}
+
 function setEmulatorNetwork(enabled) {
   // Always keep Wi-Fi disabled so traffic stays on eth0/radio (captured by QEMU -tcpdump, never netsim).
   adbAllowFail(['shell', 'svc', 'wifi', 'disable']);
   if (enabled) {
+    for (const bin of ['iptables', 'ip6tables']) {
+      for (const rule of OFFLINE_RULES_REMOVE) adbAllowFail(['shell', bin, '-w', ...rule]);
+    }
     adbAllowFail(['shell', 'svc', 'data', 'enable']);
-  } else {
-    adbAllowFail(['shell', 'svc', 'data', 'disable']);
+    return;
+  }
+  adbAllowFail(['shell', 'svc', 'data', 'disable']);
+  for (const bin of ['iptables', 'ip6tables']) {
+    for (const rule of OFFLINE_RULES) {
+      const res = adbAllowFail(['shell', bin, '-w', ...rule]);
+      if (!res.ok) throw new Error(`Offline enforcement failed: ${bin} ${rule.join(' ')}: ${(res.stderr || res.stdout).trim().slice(0, 200)}`);
+    }
   }
 }
 
@@ -651,23 +682,23 @@ async function ensureEmulatorEth0InternetReady(phaseLabel, maxWaitSec = 90) {
   return last;
 }
 
+function isEmulatorOffline() {
+  // With iptables DROP the route stays, so offline means: DNS does not resolve AND the HTTP probe fails.
+  const probe = checkEmulatorEth0Connectivity();
+  return { offline: !probe.dnsOk && !probe.httpOk, details: probe.details };
+}
+
 async function waitForEmulatorNetworkDown(phaseLabel, maxWaitSec = 30) {
+  let last = null;
   for (let waited = 0; waited <= maxWaitSec; waited += 2) {
     if (waited > 0) await waitForAppSettle(2);
-    const routeRes = adbAllowFail(['shell', 'ip', 'route', 'get', '8.8.8.8'], { timeoutMs: 5_000 });
-    const dnsRes = adbAllowFail(['shell', 'ping', '-c', '1', '-W', '2', 'connectivitycheck.gstatic.com'], { timeoutMs: 5_000 });
-    const down = isOfflineRouteAndDnsDown({
-      routeOutput: routeRes.stdout,
-      routeOk: routeRes.ok,
-      dnsOutput: dnsRes.stdout,
-      dnsOk: dnsRes.ok,
-    });
-    if (down) {
-      logInfo(`${phaseLabel}: emulator network confirmed down (no route + DNS failure) after ${waited}s`);
+    last = isEmulatorOffline();
+    if (last.offline) {
+      logInfo(`${phaseLabel}: emulator network confirmed down (DNS + HTTP fail) after ${waited}s`);
       return { down: true, waitedSec: waited };
     }
   }
-  throw new Error(`${phaseLabel}: emulator route/DNS still up ${maxWaitSec}s after svc data disable`);
+  throw new Error(`${phaseLabel}: emulator DNS/HTTP still up ${maxWaitSec}s after offline enforcement (${last?.details || ''})`);
 }
 
 function resolveAppUid() {
@@ -1259,6 +1290,9 @@ async function cmdTestB() {
     state.routeDevByWindow.cold_start = probeDefaultRouteDev().dev || 'none';
     checks.push({ id: 'b_install_cold_start', phase: 'Test B', name: 'Install & cold start (collection ON)', status: 'PASS', details: `PR #${onPr} (${onSha.slice(0, 8)}, route=${state.routeDevByWindow.cold_start})` });
 
+    currentPhase = 'test-b:adb-root';
+    if (!(await ensureAdbRoot())) throw new Error('adb root unavailable; cannot enforce a deterministic offline phase');
+
     currentPhase = 'test-b:offline-disable';
     assertEmulatorAlive(currentPhase);
     setEmulatorNetwork(false);
@@ -1348,6 +1382,20 @@ async function cmdTestB() {
       name: 'On-device fatal + 3 non-fatal codes snapshot',
       status: 'INFO',
       details: `fatal=${reportAudit.hasFatal}, detected=[${reportAudit.detectedNonFatals.join(', ')}] (authoritative check is Crashlytics console)`,
+    });
+
+    currentPhase = 'test-b:offline-maintained';
+    assertEmulatorAlive(currentPhase);
+    const offlineEndProbe = isEmulatorOffline();
+    state.offlineMaintained = offlineEndProbe.offline;
+    checks.push({
+      id: 'b_offline_maintained',
+      phase: 'Test B',
+      name: 'Offline phase maintained until going online',
+      status: offlineEndProbe.offline ? 'PASS' : 'FAIL',
+      details: offlineEndProbe.offline
+        ? `DNS + HTTP still failing at end of offline phase (${offlineEndProbe.details})`
+        : `offline_not_maintained: connectivity returned during the offline phase (${offlineEndProbe.details})`,
     });
 
     currentPhase = 'test-b:online-enable';
@@ -1738,6 +1786,7 @@ function cmdVerifyBAndReport() {
         hasOfflineRange,
         hasOnlineRange,
         executionCompleted: bCompleted,
+        offlineMaintained: resB.offlineMaintained !== false,
       });
       onlineInternetHosts = netBEval.onlineInternetHosts;
       resB.checks.push(...netBEval.checks);

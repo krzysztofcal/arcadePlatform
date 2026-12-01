@@ -46,6 +46,7 @@ export const EXPECTED_TEST_B_CHECK_IDS = Object.freeze([
   'b_offline_custom_keys_allowlist',
   'b_offline_no_pii',
   'b_offline_expected_codes',
+  'b_offline_maintained',
   'b_offline_no_network',
   'b_online_reports_drained',
   'b_online_network_verified',
@@ -80,6 +81,7 @@ export const DEPENDENT_CHECK_IDS = new Set([
   'b_offline_custom_keys_allowlist',
   'b_offline_no_pii',
   'b_offline_expected_codes',
+  'b_offline_maintained',
   'b_offline_no_network',
   'b_online_reports_drained',
   'b_online_network_verified',
@@ -239,6 +241,7 @@ export function evaluateTestBNetworkChecks({
   hasOfflineRange = false,
   hasOnlineRange = false,
   executionCompleted = false,
+  offlineMaintained = true,
 }) {
   const onlineInternetHosts = getNonDiagnosticsInternetHosts(onlineNet?.hostCounts || {});
   const checks = [];
@@ -246,7 +249,15 @@ export function evaluateTestBNetworkChecks({
     return { checks, onlineInternetHosts, routeDevByWindow };
   }
 
-  if (hasOfflineRange) {
+  if (hasOfflineRange && offlineMaintained === false) {
+    checks.push({
+      id: 'b_offline_no_network',
+      phase: 'Test B',
+      name: 'No diagnostics connection (TLS SNI/HTTP) while offline',
+      status: 'NOT_RUN',
+      details: 'NOT_RUN because the offline phase was not maintained (offline_not_maintained)',
+    });
+  } else if (hasOfflineRange) {
     // While offline the emulator's on-link resolver (10.0.2.3) still answers DNS, so the SDK's retry can emit
     // DNS queries without any route to the internet. Only a TLS SNI / HTTP Host to a diagnostics host is a
     // connection attempt; DNS-only lookups are reported but do not fail the check.
