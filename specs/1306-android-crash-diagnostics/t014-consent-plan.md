@@ -31,8 +31,11 @@ The Firebase docs do not describe removing `FirebaseInitProvider`. The emulator 
   - `version`: integer consent-text version (starts at `1`). A stored `granted` with a lower version than the build's current version is treated as `unset` and the player is asked again; the SDK stays off until then.
   - `decided_at`: epoch ms, local only (no server record).
   - `cleanup_pending`: boolean, set on withdrawal and when an upgrade finds legacy SDK files (§4.4).
-- **Writes** use `commit()` (synchronous), and the state is persisted **before** any SDK call.
-- **Eligibility:** the existing manifest flag `poker_diagnostics_enabled` (build-time, per channel) stays the outer gate.
+- **Writes** use `commit()` (synchronous), and the state is persisted **before** any SDK call. A failed write is handled explicitly (R1/T014-04):
+  - **Grant write fails:** no SDK init; the UI reports an error and the state stays as it was.
+  - **Withdrawal write fails:** nothing changes in the flow (R3-02). The authoritative withdrawal record is the system-stored gate component, disabled in §4.3 step 1 **before** the prefs write. The sequence continues with the normal restart. §4.1 treats a disabled gate as `denied` whatever the prefs say, and retries writing `denied` + `cleanup_pending` (reconcile). If that also fails, the SDK stays off and the Account toggle shows "off" with a note that saving failed. The player does not need to retry for the cutoff to hold. D10 covers this path.
+- **Backup and device transfer:** the Capacitor 8.5.3 template ships `android:allowBackup="true"`, and `configure-android.mjs` does not change it. T014b adds `android:dataExtractionRules` (API 31+) and `android:fullBackupContent` (older) that exclude `poker_diagnostics_consent` and every SDK path from §4.4 from cloud backup and device transfer. A restored install then starts as `unset` with no SDK activity (D11). Whether to exclude more of the app's data from backup is out of scope.
+- **Eligibility:** the existing manifest flag `poker_diagnostics_enabled` (build-time, per channel) stays the outer gate. It is enforced **natively**, before any consent write, component change or Firebase call, in every bridge method and in §4.1. Hiding the UI is not the gate (R2-07).
   - When it is `false`, no consent UI is shown, the state is ignored and the SDK never starts.
   - Production stays `false` until Gate F. T014 does not change Production eligibility.
 
@@ -43,30 +46,36 @@ Everything goes through the existing accessible dialog pattern (`accountDeletion
    - Content: short purpose text, what is sent (crash/error reports with device model, Android version, app version, stack trace and a random installation ID; no e-mail, no account ID, no message content), "you can change this anytime in Account", and a link to the Privacy Policy (a5 from T015; Stage may use draft text until T015).
    - Buttons: **"Zgadzam się / I agree"** and **"Nie, dziękuję / No, thanks"**, with equal visual weight (no dark pattern).
    - Back or close without a choice leaves the state `unset`. The SDK stays off and the prompt returns at the next cold start.
-2. **Account toggle**. A "Raporty o awariach / Crash reports" section in `account.html`, shown only inside the Android app when the plugin reports an eligible build. Turning it on is the same as "I agree". Turning it off starts withdrawal (§4.3), with a confirmation dialog that explains the restart.
+2. **Account toggle**. A "Raporty o awariach / Crash reports" section in `account.html`, shown only inside the Android app when the plugin reports an eligible build. Turning it on is the same as "I agree". Turning it off first shows a confirmation dialog ("Wyłączyć raporty? Aplikacja uruchomi się ponownie"). Only the confirmation button starts withdrawal (§4.3); after it there is **no further UI wait**.
    - **Open check:** whether `account.html` is reachable for guests and offline players on Android. If it is not, the toggle also goes into a place that guests can reach (lobby menu). T014a verifies this first.
 
 ## 4. Native behaviour
 
 ### 4.1 Process start (`Application.onCreate`)
-Add a generated `PokerApplication extends Application`, registered via `android:name` in `configure-android.mjs` (fail closed on unexpected template). Init moves out of plugin `load()`, so crashes during early start are also covered after consent (a gap in the spike). Process start always runs `Application.onCreate` first, whatever started the process: Activity, JobService or receiver.
-- **Eligible and `granted` with the current version:** `FirebaseApp.initializeApp` → `setCrashlyticsCollectionEnabled(true)` → custom keys. Main process only, guarded by a process-name check.
-- **Otherwise:** no Firebase API call at all. If `cleanup_pending` is set, or any known SDK path exists, run the no-init cleanup (§4.4) first, then clear `cleanup_pending`.
+Add a generated `PokerApplication extends Application`, registered via `android:name` in `configure-android.mjs` (fail closed on unexpected template). Init moves out of plugin `load()`, so crashes during early start are also covered after consent (a gap in the spike). `Application.onCreate` runs before any Activity, Service or BroadcastReceiver, but **after** ContentProviders (R1/T014-03). Two consequences: T014a audits every provider in the merged manifest (androidx.startup, FileProvider, any Firebase/DataTransport provider), and DataTransport is not gated by skipping `initializeApp` alone. It is gated by the component kill switch (§4.7).
+- **Eligible, `granted` with the current version, `cleanup_pending` false, and the gate component enabled (§4.7):** enable the transport components (§4.7) → `FirebaseApp.initializeApp` → `setCrashlyticsCollectionEnabled(true)` → custom keys → **attach the app-side reporter** (R1/T014-07; the spike only attached it on grant). Main process only, guarded by a process-name check.
+- **Otherwise:** no Firebase API call at all. Synchronously, before `onCreate` returns (services and receivers are created only after it returns): disable the transport components, cancel this app's jobs and delete the DataTransport queue database. A component start already requested by the system (for example after an upgrade that kept an earlier "enabled" override, R2-04) then finds an empty queue. If `cleanup_pending` is set, or any known SDK path exists, run the no-init cleanup (§4.4). Clear `cleanup_pending` **only if the cleanup verifies success** (R1/T014-06). On failure the flag stays, the SDK stays off and the cleanup is retried at the next start.
 
 ### 4.2 Grant
-Persist `granted` + version (`commit`) → `initializeApp` (if needed) → `deleteUnsentReports()` → `setCrashlyticsCollectionEnabled(true)` → custom keys → enable the app-side reporter. This is the spike sequence that was verified.
+Native eligibility check first (§2). Grant is serialized with all other consent changes. If consent is already `granted` with the current version and Firebase is running in this process, the call is a **no-op** that returns the current state, with no cleanup (R2-06). The cleanup may only run in a process where Firebase has not started. If `cleanup_pending` is set or SDK paths exist (and Firebase has not started), run the no-init cleanup first and **refuse the grant if it does not verify** (show an error; the SDK stays off; R1/T014-06). Then: persist `granted` + version (`commit`; stop on failure) → enable the gate component → enable the transport components → `initializeApp` (if needed) → `deleteUnsentReports()` → `setCrashlyticsCollectionEnabled(true)` → custom keys → attach the app-side reporter. This is the spike sequence that was verified, plus the cleanup precondition. `deleteUnsentReports()` only covers Crashlytics' own report files. The DataTransport queue is covered by the cleanup, which removes `databases/com.google.android.datatransport.events*`.
 
 ### 4.3 Withdrawal (SDK is running in this process)
-`setCrashlyticsCollectionEnabled(false)` only takes effect at the next launch. A fatal crash after withdrawal would still be handled by the Crashlytics handler installed in this process: the spike logcat shows reports enqueued to DataTransport at crash time. The safe cutoff is therefore a **controlled restart**:
-1. Persist `denied` and `cleanup_pending=true` (`commit`), and immediately set the app-side reporter to `null` (no new JS/native non-fatals).
-2. `setCrashlyticsCollectionEnabled(false)` (persisted override, defence in depth).
-3. `FirebaseInstallations.getInstance().delete()` (removes the FID server-side), waiting at most about 5 s. The result is recorded locally (`fid_delete=ok|failed|timeout`), without the ID itself.
-4. Cancel all of this app's JobScheduler jobs. The app schedules none of its own, so these are only DataTransport upload jobs; T014b verifies that against the merged manifest and dependencies.
-5. Show the dialog "Aplikacja uruchomi się ponownie, aby wyłączyć raporty" (one button), then restart the process: schedule the launch intent, then `Process.killProcess`. On the next start, §4.1 runs the cleanup before anything else.
+`setCrashlyticsCollectionEnabled(false)` only takes effect at the next launch. The Crashlytics handler installed in this process would still handle a fatal crash: the spike logcat shows reports enqueued to DataTransport at crash time. The cutoff is defined as **the moment the gate component is disabled** (step 1), which happens immediately after the native withdrawal call starts (R3-01). Before that point the withdrawal has not been received: a crash or kill then leaves consent in effect, and after restart the toggle still shows "on". After that point no process death can bring consent back, because §4.1 requires the enabled gate. The sequence is short, bounded and non-interactive, ends with a process restart (R1/T014-01, R2-01, R3-01), and does no app-storage I/O before step 4:
+1. Disable the gate component (`setComponentEnabledSetting`, a single system call; durable system-side record; **cutoff**).
+2. Install a process-wide default uncaught-exception handler that kills the process **without** delegating to Crashlytics (`Process.killProcess`). From here on, a crash is never handed to the SDK. T014b verifies this on the emulator, including Stage hooks that crash right after step 1 and during step 4.
+3. Cut the app-side reporter (`null`), disable the transport components (§4.7) and cancel all of this app's JobScheduler jobs.
+4. Persist `denied` and `cleanup_pending=true` (`commit`); a failure follows §2. An upload that is already in flight on the network cannot be recalled. D5 measures whether any report created before withdrawal is delivered after the confirmation, and the result is disclosed in the policy (T015).
+5. Depends on **T014-D4** (below). Under option (b): `FirebaseInstallations.getInstance().delete()`, the only SDK call after the cutoff. It is the deletion that T013c and the OWNER's D4 next steps made mandatory, and it exists to erase the FID. Wait at most 5 s. If it has not finished by then, the process is killed anyway, so nothing is left running (§T014-D1). The result (`fid_delete=ok|failed|timeout|interrupted`) is recorded locally without the ID.
+6. Restart without further UI: schedule the launch intent, then `Process.killProcess`. On the next start, §4.1 runs the verified cleanup before anything else.
 
-**OWNER decision T014-D1:** if the FID delete fails (offline, timeout), what then?
-- **(a) Recommended:** accept and disclose. The FID stays on Google's side until its retention lapses (Firebase privacy page: until delete is called; it does not mention expiry for inactivity). The policy text (T015) states this honestly.
-- **(b)** Keep `fid_delete_pending` and, at a later start with network, briefly start Firebase with collection off, only to call `delete()`, then clean up again. This creates local SDK activity after withdrawal, which conflicts with the D4 = C principle. Not recommended.
+**OWNER decision T014-D1:** what if the FID delete does not complete (offline, timeout)?
+- **(a) Recommended:** accept and disclose. The Firebase privacy page says an FID is retained until the delete API is called and mentions no expiry for inactivity. The policy (T015) must say honestly that if the deletion does not complete (for example, withdrawal while offline), the previous installation ID may remain on Google's side. There is no later in-app path to delete that previous ID, because re-enabling creates a new one (R2-05). No automatic expiry is promised.
+- **(b) Rejected:** re-initialising Firebase later without consent only to delete the FID. That is SDK activity without consent and conflicts with D4 = C (R1/T014-02).
+
+**OWNER decision T014-D4** (R2-03; a real conflict between two requirements). Disabling components stops **future** transport work, but a DataTransport upload that the live process already took from the queue cannot be stopped from app code, except by killing the process. The SDK exposes no API to abort it.
+- **(a) Kill immediately:** no FID delete in the old process. The in-flight window shrinks to the time until the kill (milliseconds). The FID always remains on Google's side and is disclosed, as in T014-D1(a). This conflicts with the OWNER's D4 next step "`FirebaseInstallations.delete()` przy wycofaniu".
+- **(b) Recommended:** keep the FID delete with its ≤5 s cap, as the OWNER's D4 next steps require. The cost: during those ≤5 s, a report that was **created under valid consent** and already taken from the queue may finish uploading. No report created after the cutoff can be uploaded (steps 1–3). The window is measured by D4/D5 (forced job run just before withdrawal) and disclosed in T015.
+- Either option needs OWNER confirmation before T014b starts.
 
 ### 4.4 No-init cleanup (withdrawal, upgrade, re-enable)
 Delete these paths without starting the SDK. The categories were confirmed by the spike POST inventory (`.crashlytics.v3`, `firebaseSessions`, `FirebaseHeartBeat`, `PersistedInstallation`, `generatefid.lock`, DataTransport) and the T013a files. Entries marked *(expected)* are not confirmed yet; T014a pins their exact names from the Test C artifact:
@@ -81,14 +90,25 @@ Delete these paths without starting the SDK. The categories were confirmed by th
 - `shared_prefs/com.google.android.gms.appid*` *(expected)*
 - any other path in the emulator inventory, mapped to its exact name in T014b
 
-Then cancel this app's JobScheduler jobs. The exact list is taken from the redacted inventory in the Test C artifact and asserted by the emulator test. Unknown Firebase-like paths make the test **fail** instead of being silently ignored. The cleanup must be idempotent and must not touch the app's own data (WebView, Supabase session, audio, consent prefs).
+The transport components stay disabled (§4.7) and this app's JobScheduler jobs are cancelled **before** any file is deleted, so no transport work can run during cleanup. The cleanup then **verifies** that no listed path remains; only then is it a success (§4.1). The exact list is taken from the redacted inventory in the Test C artifact and asserted by the emulator test. Unknown Firebase-like paths make the test **fail** instead of being silently ignored. The cleanup must be idempotent and must not touch the app's own data (WebView, Supabase session, audio, consent prefs).
 
 ### 4.5 Upgrade from the current `main` build
 Installs of the current `main` build (versions with `FirebaseInitProvider`, collection off) already have SDK session files. The first start of the T014 build finds them with state `unset` → `cleanup_pending` path → cleanup → prompt.
 - This mainly affects internal testers of post-#1308 builds (T014a confirms which Play builds contain #1308). It is still tested.
 
 ### 4.6 Re-enable after withdrawal
-State `denied` → grant (§4.2). The cleanup has already removed old files, and `deleteUnsentReports()` runs before enabling anyway. A new FID is generated, which is expected and disclosed.
+State `denied` → grant (§4.2), including the verified-cleanup precondition, so nothing from the withdrawn period can be uploaded after re-enable. A new FID is generated, which is expected and disclosed.
+
+### 4.7 Gate component and transport component kill switch (R1/T014-03, R2-02, R2-04)
+A **gate component** (a no-op disabled-by-default `activity-alias` or receiver generated by `configure-android.mjs`) is enabled only by an explicit, successful grant and disabled at the start of every withdrawal. The system stores its enabled state outside the app's data, so it remains a valid withdrawal record even if the app's prefs write fails. §4.1 never enables it on its own.
+
+The merged manifest declares DataTransport entry points, which T014a pins from the APK with `aapt2`:
+- `com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService`;
+- `com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver`;
+- `com.google.android.datatransport.runtime.backends.TransportBackendDiscovery`;
+- any Firebase component services.
+
+Whenever the state is not a verified `granted`, `PackageManager.setComponentEnabledSetting(..., COMPONENT_ENABLED_STATE_DISABLED, DONT_KILL_APP)` disables them, so the system cannot start them for queued work, even after an upgrade or reboot. They are enabled only in §4.1/§4.2 just before init. The component state is checked at every start. A manifest-level default (`android:enabled="false"` via `configure-android.mjs`) makes a fresh or upgraded install start disabled before any code runs.
 
 ## 5. JS / bridge contract
 - `PokerDiagnostics.getConsent()` → `{eligible, state, version, firebaseInitialized}`.
@@ -104,27 +124,35 @@ Every scenario is fail-closed and uses the same evidence types as Test C: recurs
 | D1 | Fresh install → prompt → **No, thanks** → self-test, crash, relaunch | 0 SDK files, 0 diagnostics traffic, 0 console events; state `denied`; no prompt at next start |
 | D2 | Fresh install → Back without a choice | as D1, but state `unset` and the prompt returns at the next cold start |
 | D3 | **Grant** via prompt → self-test, crash, relaunch | 1 FATAL + selftest in the console after consent, nothing before (Test C equivalent) |
-| D4 | Granted → **withdraw** in Account → restart | After restart: 0 SDK files (cleanup), 0 diagnostics traffic in later windows, no console events with event time after withdrawal; `fid_delete` recorded |
-| D5 | Granted → go **offline** → crash (report queued) → withdraw → back online | the queued report never appears in the console; no `crashlyticsreports-pa` traffic after withdrawal |
+| D4 | Granted → **withdraw** in Account (confirm) → automatic restart; variants: Stage-hook crash right after the cutoff (step 1), crash during the prefs write, and a forced kill **before** step 1 | after the cutoff: no new report creation reaches the console; the only diagnostics traffic is the FID delete call (option b) or none (option a); after restart: gate disabled, 0 SDK files, transport components disabled, `fid_delete` recorded. Kill before step 1: consent still in effect after restart (toggle "on"), which is expected |
+| D15 | Online in-flight variant: granted, a report queued, forced job run (`cmd jobscheduler run -f`), withdrawal confirmed while the upload is observed to have started | classifies the result: an upload that started **before** the cutoff may complete (option b only, measured and disclosed in T015); a report **created after** the cutoff is never delivered; measured window ≤ the 5 s cap |
+| D5 | Granted → go **offline** → crash (report queued) → relaunch offline → withdraw → back online, plus a forced job run (`cmd jobscheduler run -f`) | the report created before withdrawal is never delivered (console, by issue/event time); no `crashlyticsreports-pa` traffic after the confirmation |
 | D6 | Withdrawn → restart → **re-enable** | events after re-enable only; nothing from the withdrawn period |
-| D7 | **Upgrade**: install the current `main` APK → run → install the T014 APK over it (same signature) | the first T014 start removes legacy SDK files before the prompt; with no choice, 0 diagnostics traffic |
-| D8 | Production-channel artifact | `poker_diagnostics_enabled=false` → no prompt, no SDK, Stage QA hook absent (static + package tests) |
-| D9 | Consent version bump (Stage test build) | stored older `granted` → prompt again, SDK off until answered |
+| D7 | **Upgrade**: install the current `main` APK → run and crash (legacy files + queued transport work) → install the T014 APK over it (same signature) → **system-triggered start first** (`cmd jobscheduler run -f` / broadcast) before opening the lobby | no transport component can run (disabled); the first start removes legacy files before the prompt; with no choice, 0 diagnostics traffic |
+| D10 | Injected consent-write failure (Stage test hook) on grant and on withdrawal; for withdrawal also a reconcile failure at the next start | grant: SDK not started, error shown; withdrawal: normal restart, gate disabled ⇒ `denied` despite stale prefs, SDK off, no diagnostics traffic after the cutoff except the option-(b) FID call; a reconcile failure keeps the SDK off and shows the "saving failed" note |
+| D11 | Backup/transfer restore of a `granted` install (`bmgr` backup + restore onto a fresh install) | the restored install is `unset`, with no SDK files, no traffic and the prompt shown |
+| D12 | Granted → kill → cold start **without** re-granting → self-test | the self-test non-fatal reaches the console (the reporter is attached on start) |
+| D13 | Injected cleanup failure (Stage test hook) → grant attempt | grant refused, SDK stays off, cleanup retried next start |
+| D14 | Grant twice in a row (and grant while Firebase is running) | second call is a no-op; no cleanup; SDK files and queue intact |
+| D8 | Production-channel artifact (eligibility `false`) | no prompt; a **direct** bridge call `setConsent({granted:true})` is rejected natively, the state stays unchanged and there are no SDK files or traffic; Stage QA hook absent (static + package tests) |
+| D9 | Consent version bump: a `granted` install with queued transport work (offline crash) is upgraded to a build with a higher consent version → **system-triggered job start** before opening the app | the kept component override cannot upload: the queue is deleted in `onCreate`, components disabled, 0 diagnostics traffic; prompt shown, SDK off until answered |
 
 - **D7 needs a stable signing key** across the two APKs. Either the QA job builds both from source in one run with the same debug keystore, or the OWNER provisions a QA-only debug keystore secret. **OWNER decision T014-D2.** Recommended: one QA job builds both, so no new secret is needed.
-- **SDK update rule:** any change to the pinned Firebase versions must re-run D1–D7 before merge.
+- **SDK update rule:** any change to the pinned Firebase versions must re-run D1–D15 before merge.
 
 ## 7. Tasks (replace T014 in `tasks.md`)
-- **T014a:** verify that guests and offline players can reach `account.html`, and choose the toggle location. Also verify the cleanup path inventory against the Test C artifact.
+- **T014a:** verify that guests and offline players can reach `account.html`, and choose the toggle location. Pin the exact cleanup path inventory from the Test C artifact, and audit all providers and DataTransport/Firebase components in the merged manifest (§4.1, §4.7).
 - **T014b** (agy, Stage-gated):
   - native consent store;
   - `PokerApplication` init and no-init cleanup;
   - grant, refusal and withdrawal with restart;
-  - FID delete and JobScheduler cancel;
+  - FID delete, JobScheduler cancel and transport component kill switch (§4.7);
+  - backup/transfer exclusion rules (§2);
+  - Stage-only failure-injection hooks for D10/D13;
   - eligibility flag;
   - fundamental unit tests.
 - **T014c** (agy): first-launch dialog and Account toggle (EN/PL, existing dialog pattern), Stage draft text.
-- **T014d** (agy, stacked on #1406 or its successor): emulator scenarios D1–D9 in `Android Diagnostics QA`.
+- **T014d** (agy, stacked on #1406 or its successor): emulator scenarios D1–D15 in `Android Diagnostics QA`.
 - **T014e** (coordinator):
   - review, including removed assertions and test literals;
   - independent review (Codex);
@@ -138,4 +166,5 @@ Every scenario is fail-closed and uses the same evidence types as Test C: recurs
 ## 8. Open OWNER decisions
 - **T014-D1:** a failed FID delete on withdrawal. Recommended (a): accept and disclose.
 - **T014-D2:** signing for the upgrade test. Recommended: build both APKs in one QA job.
-- **T014-D3:** controlled restart on withdrawal (§4.3). Recommended: yes. Without a restart, a crash after withdrawal in the same session can still be enqueued.
+- **T014-D3:** controlled restart on withdrawal (§4.3). Recommended: yes. Without a restart, the Crashlytics handler stays live in the old process.
+- **T014-D4:** FID delete in the old process vs the in-flight upload window (§4.3). Recommended (b): keep the delete with the ≤5 s cap, and disclose.
