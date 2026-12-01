@@ -3,6 +3,7 @@ import { baseHeaders, beginSql, corsHeaders, extractBearerToken, klog, verifySup
 import { checkWsBuyInCapability } from "./_shared/poker-ws-runtime-notify.mjs";
 import { evaluatePokerProgression, isConfiguredPokerBuyIn, readPokerProgression } from "../../shared/poker-domain/poker-progression.mjs";
 import { DEFAULT_CASH_TABLE_BUY_IN_CHIPS, isCanonicalPokerStakes } from "../../shared/poker-domain/table-economy.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const mergeHeaders = (next) => ({ ...baseHeaders(), ...(next || {}) });
 
@@ -156,7 +157,7 @@ async function readPokerAccess(tx, userId) {
   return { automaticClass, override, effectiveClass, revision, automaticSlowAt };
 }
 
-export async function handler(event) {
+async function handler(event) {
   if (process.env.CHIPS_ENABLED !== "1") {
     return { statusCode: 404, headers: baseHeaders(), body: JSON.stringify({ error: "not_found" }) };
   }
@@ -237,3 +238,6 @@ export async function handler(event) {
     return { statusCode: 500, headers: mergeHeaders(cors), body: JSON.stringify({ error: code }) };
   }
 }
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

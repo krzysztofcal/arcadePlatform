@@ -60,7 +60,7 @@ test('V3 missing Redis credentials denies reads, writes, rate limits and XP HTTP
       assert.equal(m.isMemoryStore,false); assert.equal(m.xpStoreUnavailable,true);
       for(const operation of [()=>m.store.get('key'),()=>m.store.set('key','value'),()=>m.atomicRateLimitIncr('key'),()=>m.getUserProfile('id'),()=>m.saveUserProfile({userId:'id',totalXp:1})])await assert.rejects(operation,{code:'xp_store_unavailable',status:503});
       for(const name of ['calculate-xp','start-session','xp-leaderboard','xp-leaderboard-me','profile-public','admin-xp-leaderboard-maintenance']){
-        const {handler}=await import('./netlify/functions/'+name+'.mjs');
+        const {legacyHandler: handler}=await import('./netlify/functions/'+name+'.mjs');
         const gated=['profile-public','xp-leaderboard'].includes(name);
         const result=await handler({httpMethod:gated?'GET':'POST',headers:{origin:'https://deploy-preview-1124--playkcswh.netlify.app',authorization:'Bearer '+jwt},body:'{}'});
         assert.equal(result.statusCode,503,name); assert.equal(JSON.parse(result.body).error,'xp_store_unavailable',name);

@@ -1438,6 +1438,62 @@
     "sha256": "ec06fc6335a9bcef120f1a2fbbc353c4cd9582c1e489071c71342a46ef417982",
     "category": "needs-production-equivalent",
     "purpose": "#1285 Stage payment foundation; already recorded on Stage; separate Production equivalent, review and OWNER approval required"
-  }
+  },
+    {
+      "file": "20261128175727_play_support_checkout.sql",
+      "version": "20261128175727",
+      "sha256": "1d538410906445de427291949d1fd34f29ced41a516205232a2a4d32065b3ce5",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 Stage checkout attempt contract; no sale enablement; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129115213_play_support_restore_binding.sql",
+      "version": "20261129115213",
+      "sha256": "fed06f8641d92bee90b3c81472bcca64ec1f8f08c7587b393c766dcb8f9297e0",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 scoped Stage restore binding lookup; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129140230_play_support_attempt_contract.sql",
+      "version": "20261129140230",
+      "sha256": "f5420900ccfb35cb51cc97a04db91ef1637744abbff6cdd4c8621a8817a82f91",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.1 Stage checkout exact-attempt guard; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129163936_play_support_ack_deadline.sql",
+      "version": "20261129163936",
+      "sha256": "bf88fc72aef5024ebb02a3e767015e6d673b1b5030a31c2b06d3d71e306c315f",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.2 provider-derived ACK deadline and bounded claim ordering; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129185002_play_support_incidents.sql",
+      "version": "20261129185002",
+      "sha256": "99189baf9500972edb0a081c6898472409ed6e191873a71301f3dc5231de88b3",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.2 scoped incident evidence and operator acceptance; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129195333_play_support_verified_void.sql",
+      "version": "20261129195333",
+      "sha256": "16528cc2e8e46ec0f5fb90b20f1fb93275544ea71039fb7eec88ead7f3e5c2ef",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.3 exact verified void evidence and receipt-specific revocation; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129201238_play_support_void_cursor.sql",
+      "version": "20261129201238",
+      "sha256": "aab091eb75ed5848e5219c2fcb32c807f4cd06ba38efcafd989924b084d15b1b",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.3 Stage void cursor and RTDN evidence; separate Stage apply and Production equivalent require OWNER approval"
+    },
+    {
+      "file": "20261129204422_play_support_deletion_worker_acl.sql",
+      "version": "20261129204422",
+      "sha256": "412a0e0c5a540de1b59d690cfd69b6a607168dc64842493cb33c8fcbec8c00ac",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.4 scoped Play cleanup for the existing deletion worker; Stage apply and Production equivalent require separate OWNER approval"
+    }
   ]
 }

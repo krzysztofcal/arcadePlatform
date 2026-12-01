@@ -302,6 +302,14 @@ export function createAccountDeletionRuntime({ beginSql, leaveFromTable, disconn
         await lockAccountLifecycle(tx,[context.userId]);
         const request = await context.assertLease(tx);
         if (!request.progress?.walletRetirement?.retiredAt) throw Object.assign(new Error('financial_mismatch'),{code:'financial_mismatch'});
+        // Databases without Play storage have no billing state to clean up.
+        // Once present, a missing routine or permission rolls back cleanup.
+        const [billing] = await tx.unsafe(
+          "select pg_catalog.to_regclass('private.play_support_bindings') is not null as installed");
+        if (billing?.installed === true) {
+          await tx.unsafe('select private.play_support_delete_account($1,$2,$3);',
+            [context.userId, context.requestId, context.generation]);
+        }
         await tx.unsafe('update public.bonus_campaigns set created_by=null where created_by=$1;',[context.userId]);
         await tx.unsafe('update public.bonus_campaign_eligible_users set created_by=null where created_by=$1;',[context.userId]);
         await tx.unsafe('delete from public.bonus_campaign_eligible_users where user_id=$1;',[context.userId]);

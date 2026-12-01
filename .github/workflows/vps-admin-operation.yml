@@ -29,6 +29,8 @@ on:
           - github-app-key-quarantine
           - ws-preview-isolation-provision
           - ws-preview-isolation-rollback
+          - stage-deletion-window-activate
+          - stage-deletion-window-restore
           - volume-workdir-prepare
           - codex-bwrap-apparmor-check
           - codex-bwrap-apparmor-install
@@ -55,7 +57,7 @@ jobs:
   # reason, revision and requester in this job's summary while approving the operate job.
   request:
     name: "1. Review request: ${{ inputs.operation }}"
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && ((github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) || (vars.WS_RELEASE_AGENT != '' && github.actor == vars.WS_RELEASE_AGENT && github.triggering_actor == vars.WS_RELEASE_AGENT)) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && ((inputs.operation != 'stage-deletion-window-activate' && inputs.operation != 'stage-deletion-window-restore') || github.run_attempt == '1') && ((github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) || (vars.WS_RELEASE_AGENT != '' && github.actor == vars.WS_RELEASE_AGENT && github.triggering_actor == vars.WS_RELEASE_AGENT)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -89,7 +91,7 @@ jobs:
   operate:
     name: "2. Run on the VPS after approval: ${{ inputs.operation }}"
     needs: request
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && ((github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) || (vars.WS_RELEASE_AGENT != '' && github.actor == vars.WS_RELEASE_AGENT && github.triggering_actor == vars.WS_RELEASE_AGENT)) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && ((inputs.operation != 'stage-deletion-window-activate' && inputs.operation != 'stage-deletion-window-restore') || github.run_attempt == '1') && ((github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) || (vars.WS_RELEASE_AGENT != '' && github.actor == vars.WS_RELEASE_AGENT && github.triggering_actor == vars.WS_RELEASE_AGENT)) }}
     runs-on: ubuntu-latest
     environment: vps-admin
     timeout-minutes: 15

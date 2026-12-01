@@ -10,6 +10,7 @@ import {
 } from "./_shared/admin-ops.mjs";
 import { baseHeaders, corsHeaders, executeSql, klog } from "./_shared/supabase-admin.mjs";
 import { CANONICAL_POKER_BOT_POOL_KEYS } from "../../shared/poker-domain/table-economy.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 async function loadPokerEscrowResidualSummary(runSql = executeSql) {
   try {
@@ -344,10 +345,12 @@ const handler = createAdminOpsSummaryHandler();
 
 export {
   createAdminOpsSummaryHandler,
-  handler,
+  handler as legacyHandler,
   loadLedgerCapacity,
   loadPokerEscrowResidualSummary,
   loadPokerBotPolicySummary,
   loadOpsSummary,
   resolveLedgerDbWarningMb,
 };
+
+export default withLegacyHandler(handler);

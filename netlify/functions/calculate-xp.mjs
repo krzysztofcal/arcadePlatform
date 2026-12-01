@@ -30,6 +30,7 @@ import {
   resolveXpSessionSecret,
   verifySignedXpSessionToken,
 } from "./_shared/xp-server-session.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 // ============================================================================
 // Configuration Constants
@@ -658,7 +659,7 @@ export function createXpTiming(clock = () => performance.now()) {
 // Main Handler
 // ============================================================================
 
-export async function handler(event) {
+async function handler(event) {
   const timing = createXpTiming();
   let response;
   try { response = await handleCalculateXp(event, timing); return response; }
@@ -670,6 +671,7 @@ export async function handler(event) {
     } catch (_) {}
   }
 }
+export { handler as legacyHandler };
 
 async function handleCalculateXp(event, timing) {
   const origin = event.headers?.origin;
@@ -1082,3 +1084,5 @@ export async function applyBoost(userId, sessionId, multiplier, durationMs, { an
 
 // Export game rules for reference
 export { GAME_XP_RULES };
+
+export default withLegacyHandler(handler);

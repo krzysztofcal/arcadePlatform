@@ -3,6 +3,7 @@ import { badRequest, parseUuid } from "./_shared/admin-ops.mjs";
 import { getUserBalance, listUserLedger } from "./_shared/chips-ledger.mjs";
 import { baseHeaders, corsHeaders, executeSql } from "./_shared/supabase-admin.mjs";
 import { parseStakes } from "./_shared/poker-stakes.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function readUserId(event) {
   const qs = event.queryStringParameters || {};
@@ -258,6 +259,8 @@ const handler = createAdminUserDetailsHandler();
 
 export {
   createAdminUserDetailsHandler,
-  handler,
+  handler as legacyHandler,
   loadUserDetails,
 };
+
+export default withLegacyHandler(handler);

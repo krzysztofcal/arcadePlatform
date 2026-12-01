@@ -1,6 +1,7 @@
 import { adminAuthErrorResponse, requireAdminUser } from "./_shared/admin-auth.mjs";
 import { getUserBalance } from "./_shared/chips-ledger.mjs";
 import { baseHeaders, corsHeaders, klog } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -69,5 +70,7 @@ const handler = createAdminUserBalanceHandler();
 
 export {
   createAdminUserBalanceHandler,
-  handler,
+  handler as legacyHandler,
 };
+
+export default withLegacyHandler(handler);

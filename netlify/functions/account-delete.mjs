@@ -1,5 +1,6 @@
 import { baseHeaders, corsHeaders, extractBearerToken, verifySupabaseJwt, beginSql } from './_shared/supabase-admin.mjs';
 import { accountDeletionEnabled, requestDeletion, getDeletionStatus, issueDeletionStatusAccess, readDeletionStatusAccess } from '../../shared/account-deletion.mjs';
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 export function createAccountDeleteHandler(deps = {}) {
   const env = deps.env || process.env;
@@ -49,4 +50,7 @@ export function createAccountDeleteHandler(deps = {}) {
     }
   };
 }
-export const handler = createAccountDeleteHandler();
+const handler = createAccountDeleteHandler();
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

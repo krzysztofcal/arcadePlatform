@@ -8,7 +8,7 @@ async function loadCalculateHandler(envOverrides = {}) {
     process.env[key] = value;
   }
   const cacheBuster = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  const { handler } = await import(`../../netlify/functions/calculate-xp.mjs?cache=${cacheBuster}`);
+  const { legacyHandler: handler } = await import(`../../netlify/functions/calculate-xp.mjs?cache=${cacheBuster}`);
   return async (event) => {
     try { return await handler(event); }
     finally {

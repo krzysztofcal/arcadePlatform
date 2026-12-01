@@ -1,0 +1,63 @@
+name: Netlify Preview Configuration
+
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: 'JSON request: pr, expectedHeadSha, operation, rule and any operation-specific fields'
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: netlify-preview-config-playkcswh
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: >-
+      ${{ github.repository == 'krzysztofcal/arcadePlatform' && github.ref == 'refs/heads/main'
+      && github.event_name == 'workflow_dispatch' && github.run_attempt == '1'
+      && github.actor == github.triggering_actor
+      && (github.actor == 'krzysztofcal' || github.actor == 'arcade-code-agent[bot]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      digest: ${{ steps.check.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: check
+        env:
+          GH_READ_TOKEN: ${{ github.token }}
+          PREVIEW_REQUEST: ${{ inputs.request }}
+        run: node scripts/ops/netlify-preview-config.mjs preflight
+  operate:
+    needs: preflight
+    if: ${{ github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: netlify-preview-agent
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - env:
+          GH_READ_TOKEN: ${{ github.token }}
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          PREVIEW_REQUEST: ${{ inputs.request }}
+          PREFLIGHT_DIGEST: ${{ needs.preflight.outputs.digest }}
+        run: node scripts/ops/netlify-preview-config.mjs operate

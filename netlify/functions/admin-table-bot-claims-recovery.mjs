@@ -2,6 +2,7 @@ import { adminAuthErrorResponse, requireAdminUser } from "./_shared/admin-auth.m
 import { parseIdempotencyKey, parseJsonBody, parseOptionalText, parseUuid } from "./_shared/admin-ops.mjs";
 import { baseHeaders, corsHeaders, klog } from "./_shared/supabase-admin.mjs";
 import { buildStageIdentity } from "./admin-stage-identity.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const WS_PREVIEW_ORIGIN = "https://ws-preview.kcswh.pl";
 const CONFIRMATION = "REPAIR BOT CLAIMS AND CLOSE";
@@ -241,9 +242,11 @@ const handler = createAdminTableBotClaimsRecoveryHandler();
 export {
   CONFIRMATION,
   createAdminTableBotClaimsRecoveryHandler,
-  handler,
+  handler as legacyHandler,
   isValidRecoveryResponse,
   parseBody,
   proxyRecovery,
   resolvePreviewBaseUrl,
 };
+
+export default withLegacyHandler(handler);

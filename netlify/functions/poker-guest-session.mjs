@@ -1,5 +1,6 @@
 import { createHmac, randomInt, randomUUID } from "node:crypto";
 import { buildApiCorsPolicy, buildCorsHeaders } from "./_shared/api-cors.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function klog(kind, data) {
   const payload = data && typeof data === "object" ? ` ${JSON.stringify(data)}` : "";
@@ -76,7 +77,7 @@ function randomGuestNickname() {
   return `Guest${suffix}`;
 }
 
-export async function handler(event) {
+async function handler(event) {
   const origin = getHeader(event.headers, "origin");
   const originCors = corsHeaders(origin);
   const optionsHeaders = originCors || baseHeaders();
@@ -114,3 +115,6 @@ export async function handler(event) {
     body: JSON.stringify({ ok: true, token, userId: guestId, guestId, nickname, tableId, mode: "guest", expiresInSec }),
   };
 }
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

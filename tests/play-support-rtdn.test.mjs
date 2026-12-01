@@ -23,10 +23,10 @@ function push({ authorization = 'Bearer test', notice, ...extra } = {}) {
   });
 }
 
-function fixture({ state = 'COMPLETE', settled = false, persisted = true } = {}) {
+function fixture({ state = 'COMPLETE', settled = false, persisted = true, recoveryHealthy } = {}) {
   const calls = [];
   const handler = createPlaySupportRtdnHandler({
-    ...target, now: () => now,
+    ...target, recoveryHealthy, now: () => now,
     verifyAuthorization: async authorization => authorization === 'Bearer test',
     enqueue: async input => { calls.push(['enqueue', input]); return persisted; },
     process: async input => { calls.push(['process', input]); return { state }; },
@@ -49,7 +49,13 @@ test('authenticates and pins subscription/app before recording a notification', 
 });
 
 test('keeps unfinished work retryable and acknowledges a previously settled duplicate', async () => {
-  assert.equal((await fixture({ state: 'PENDING' }).handler(push())).status, 503);
+  for (const [recoveryHealthy, status] of [[async () => true, 204], [async () => false, 503],
+    [async () => { throw new Error('redis unavailable'); }, 503]]) {
+    const f = fixture({ state: 'PENDING', recoveryHealthy });
+    assert.equal((await f.handler(push())).status, status);
+    assert.deepEqual(f.calls.map(([name]) => name), ['enqueue', 'process']);
+  }
+  assert.equal((await fixture({ state: 'RETRY', recoveryHealthy: async () => true }).handler(push())).status, 503);
   assert.equal((await fixture({ persisted: false }).handler(push())).status, 503);
   assert.equal((await fixture({ state: 'NO_WORK', settled: true }).handler(push())).status, 204);
   assert.equal((await fixture({ state: 'NO_WORK' }).handler(push())).status, 503);
@@ -126,4 +132,19 @@ test('runtime stores only encrypted token evidence and verifies a settled duplic
   assert.equal((await handler(push())).status, 204);
   assert.equal((await handler(push())).status, 204);
   assert.deepEqual(calls, ['enqueue', 'claim', 'provider', 'complete', 'enqueue', 'claim', 'settled']);
+});
+
+test('a full RTDN void is durable before retry and consumes no unverified entitlement', async () => {
+  const notice = { oneTimeProductNotification: undefined,
+    voidedPurchaseNotification: { productType: 2, refundType: 1, purchaseToken: token, orderId: 'void-order' } };
+  const f = fixture();
+  assert.equal((await f.handler(push({ notice }))).status, 503);
+  assert.deepEqual(f.calls.map(([name]) => name), ['enqueue']);
+  assert.equal(f.calls[0][1].voidHint, 'void-order');
+  const settled = fixture({ settled: true });
+  assert.equal((await settled.handler(push({ notice }))).status, 204);
+  assert.equal((await f.handler(push({ notice: {
+    ...notice, voidedPurchaseNotification: { ...notice.voidedPurchaseNotification, refundType: 2 }
+  } }))).status, 204);
+  assert.equal(f.calls.length, 1);
 });

@@ -1,5 +1,6 @@
 import { baseHeaders, corsHeaders, extractBearerToken, klog, verifySupabaseJwt } from "./_shared/supabase-admin.mjs";
 import { postTransaction } from "./_shared/chips-ledger.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const parseBody = (body) => {
   if (!body) return {};
@@ -47,7 +48,7 @@ function buildEntries(txType, amount) {
   }
 }
 
-export async function handler(event) {
+async function handler(event) {
   if (!CHIPS_ENABLED) {
     return { statusCode: 404, headers: baseHeaders(), body: JSON.stringify({ error: "not_found" }) };
   }
@@ -191,3 +192,6 @@ export async function handler(event) {
     return { statusCode: status, headers: cors, body: JSON.stringify(body) };
   }
 }
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

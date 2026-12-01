@@ -21,22 +21,25 @@ export function createPlaySupportAckStore(beginSupportSql) {
 
 // The caller owns the inbox lease and has durably applied provider evidence
 // and grant. Store operations return only after their transaction commits.
-export async function runPlaySupportAcknowledgement({ receipt, token, store, publisher }) {
+export async function runPlaySupportAcknowledgement({ receipt, token, store, publisher, observation, allowSend = true, signal }) {
   const { id, generation, sku } = receipt;
   const previous = await store.recoverAck(id, generation);
   if (previous) {
-    const observed = inspectPlaySupportPurchase(await publisher.readPurchase(token), receipt);
-    if (observed.state !== 'PURCHASED') return { state: 'RECHECK_RECEIPT' };
+    const observed = observation ?? inspectPlaySupportPurchase(await publisher.readPurchase(token, signal), receipt);
+    if (observed.state !== 'PURCHASED' &&
+        !(observed.state === 'CANCELLED' && observed.acknowledgementKnown)) return { state: 'RECHECK_RECEIPT' };
     const state = await store.finishAck(id, generation, previous,
       observed.acknowledged ? 'CONFIRMED' : 'NOT_ACKNOWLEDGED');
     if (state !== 'DUE') return { state };
   }
 
+  if (!allowSend) return { state: 'NO_ATTEMPT' };
+  signal?.throwIfAborted();
   const attemptId = await store.beginAck(id, generation);
   if (!attemptId) return { state: 'NO_ATTEMPT' };
 
   try {
-    await publisher.acknowledge(sku, token);
+    await publisher.acknowledge(sku, token, signal);
   } catch (error) {
     const state = await store.finishAck(id, generation, attemptId, 'UNCERTAIN');
     // Preserve provider throttling for the scheduler without retaining errors.

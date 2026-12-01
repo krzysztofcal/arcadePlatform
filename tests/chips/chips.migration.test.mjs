@@ -3,6 +3,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import postgres from "postgres";
+import { createStagePlayClientEntry } from "../../netlify/functions/_shared/play-support-stage-client.mjs";
+import { createPlaySupportTokenCodec } from "../../netlify/functions/_shared/play-support-token.mjs";
+import { createPlaySupportWorkStore } from "../../netlify/functions/_shared/play-support-work-store.mjs";
+import { runPlaySupportWork } from "../../netlify/functions/_shared/play-support-work.mjs";
 import { createPruneStore } from "../../scripts/ops/chips-ledger-archive-prune.mjs";
 import { collectExecutionSnapshot } from "../../scripts/ops/chips-ledger-legacy-stage-allowlist-execute.mjs";
 import {
@@ -173,6 +177,441 @@ const runMigrations = async (sql, files) => {
     await runMigration(sql, file);
   }
 };
+
+async function assertPlaySupportProcessor(sql) {
+  const user = crypto.randomUUID();
+  const other = crypto.randomUUID();
+  const sku = "supporter_gold";
+  const token = "synthetic-processor-proof-token";
+  const tokenHash = crypto.createHash("sha256").update(token).digest();
+  const attemptProof = "c".repeat(64);
+  const packageName = "pl.kcswh.arcadepoker.stage";
+  const environment = "stage";
+  const beginSupportSql = fn => sql.begin(async tx => {
+    await tx.unsafe("set local role play_support_writer");
+    return fn(tx);
+  });
+  const store = createPlaySupportWorkStore(beginSupportSql);
+  const codec = createPlaySupportTokenCodec({ activeVersion: 1, keys: new Map([[1, Buffer.alloc(32, 7)]]) });
+  const observer = postgres(dbUrl, { max: 1 });
+  let accountBinding;
+  let purchaseState = "PENDING";
+  let acknowledgements = 0;
+  let acknowledged = false;
+  const publisher = {
+    async readPurchase(purchaseToken) {
+      assert.equal(purchaseToken, token);
+      return {
+        obfuscatedExternalAccountId: accountBinding,
+        testPurchaseContext: { fopType: "TEST" },
+        purchaseStateContext: { purchaseState },
+        acknowledgementState: acknowledged ? "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" : "ACKNOWLEDGEMENT_STATE_PENDING",
+        orderId: purchaseState === "PURCHASED" ? "synthetic-processor-proof-order" : undefined,
+        purchaseCompletionTime: new Date().toISOString(),
+        productLineItem: [{ productId: sku, productOfferDetails: {
+          quantity: 1, consumptionState: "CONSUMPTION_STATE_YET_TO_BE_CONSUMED"
+        } }]
+      };
+    },
+    async acknowledge(product, purchaseToken) {
+      acknowledgements++;
+      assert.equal(product, sku);
+      assert.equal(purchaseToken, token);
+      // A separate connection must see the committed grant before the provider call.
+      const [grant] = await observer`
+        select e.user_id, r.fulfilment, r.ack_state
+        from private.play_support_entitlements e
+        join private.play_support_receipts r on r.id = e.source_receipt_id
+        where r.token_hash = ${tokenHash}
+      `;
+      assert.deepEqual({ ...grant }, { user_id: user, fulfilment: "GRANTED", ack_state: "IN_FLIGHT" });
+      assert.equal(await store.claim(packageName, tokenHash), null, "A second claim cannot steal the ACK lease");
+      acknowledged = true;
+    }
+  };
+
+  const target = {
+    context: "deploy-preview", deployId: "a".repeat(24), sha: "b".repeat(40),
+    origin: "https://synthetic-processor-proof.example"
+  };
+  const env = {
+    SUPABASE_URL: "https://krydukthwdvccggbyjfw.supabase.co",
+    PLAY_SUPPORT_STAGE_SOURCE_SHA: target.sha,
+    PLAY_SUPPORT_STAGE_TEST_USER_IDS: [user, other].join(","),
+    PLAY_SUPPORT_STAGE_SALES_ENABLED: "1",
+    PLAY_SUPPORT_STAGE_RUNNER_TOKEN: "a".repeat(64),
+    PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS: String(Date.now() + 120000),
+    PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: Buffer.alloc(32, 9).toString("base64")
+  };
+  const deps = {
+    target, env,
+    verifyJwt: async actor => ({
+      valid: actor === user || actor === other, userId: actor,
+      user: { claims: { aud: "authenticated", role: "authenticated" } }
+    }),
+    getRedis: async () => ({ get: async () => String(Date.now() + 25000) }),
+    createRuntime: () => ({ beginSupportSql, store, codec, publisher })
+  };
+  const context = {
+    site: { id: "f7e19a84-28f7-41f7-978a-f3b4552a404d" },
+    deploy: { context: target.context, id: target.deployId }
+  };
+  const intentPath = "/.netlify/functions/play-support-intent";
+  const verifyPath = "/.netlify/functions/play-support-verify";
+  const intent = createStagePlayClientEntry(intentPath, "intent", deps);
+  const verify = createStagePlayClientEntry(verifyPath, "verify", deps);
+  const request = (path, body, bearer) => new Request(target.origin + path, {
+    method: "POST", headers: { authorization: "Bearer " + bearer }, body: JSON.stringify(body)
+  });
+  const checkout = (actor, body) => intent(request(intentPath, body, actor), context);
+  const submit = async permit => {
+    const response = await verify(request(verifyPath, { token }, permit), context);
+    assert.equal(response.status, 202);
+    assert.equal(await response.text(), "");
+  };
+
+  try {
+    await sql`insert into auth.users (id) values (${user}), (${other})`;
+    const prepared = await (await checkout(user, { action: "prepare", sku })).json();
+    assert.equal(prepared.outcome, "PREPARED");
+    const launch = { sku, intentId: prepared.intentId, attemptId: crypto.randomUUID(), attemptProof };
+    const authorized = await (await checkout(user, { action: "authorize", ...launch })).json();
+    assert.equal(authorized.outcome, "AUTHORIZED");
+    accountBinding = authorized.accountBinding;
+    const recovered = await (await checkout(user, { action: "recover", ...launch })).json();
+    assert.equal(recovered.intentId, prepared.intentId);
+    assert.equal(recovered.attemptId, launch.attemptId);
+    assert.equal((await checkout(other, { action: "recover", ...launch })).status, 409);
+
+    await submit(authorized.permit);
+    const [pending] = await observer`
+      select r.provider_state, r.fulfilment, i.next_check_at, i.lease_until
+      from private.play_support_receipts r join private.play_support_inbox i using (token_hash)
+      where r.token_hash = ${tokenHash}
+    `;
+    assert.equal(pending.provider_state, "PENDING");
+    assert.equal(pending.fulfilment, "NOT_GRANTED");
+    assert.ok(pending.next_check_at);
+    assert.equal(pending.lease_until, null);
+    assert.equal(acknowledgements, 0);
+    assert.equal((await observer`select 1 from private.play_support_entitlements where user_id = ${user}`).length, 0);
+
+    purchaseState = "PURCHASED";
+    // Make the durable retry due without sleeping or replacing the claim routine.
+    await sql`update private.play_support_inbox set next_check_at = clock_timestamp() where token_hash = ${tokenHash}`;
+    assert.deepEqual(await runPlaySupportWork({ environment, packageName, store, codec, publisher }),
+      { state: "COMPLETE" });
+    assert.equal(acknowledgements, 1);
+    const [original] = await observer`
+      select e.grant_event_id, r.ack_state
+      from private.play_support_entitlements e join private.play_support_receipts r on e.source_receipt_id = r.id
+      where r.token_hash = ${tokenHash} and e.user_id = ${user}
+    `;
+    assert.equal(original.ack_state, "CONFIRMED");
+
+    const restore = await (await checkout(user, { action: "restore" })).json();
+    await submit(restore.permit);
+    assert.equal((await (await checkout(other, { action: "prepare", sku })).json()).outcome, "PREPARED");
+    const foreign = await (await checkout(other, { action: "restore" })).json();
+    await submit(foreign.permit);
+    const grants = await observer`
+      select user_id, grant_event_id from private.play_support_entitlements where user_id in (${user}, ${other})
+    `;
+    assert.deepEqual(grants.map(row => ({ ...row })), [{ user_id: user, grant_event_id: original.grant_event_id }]);
+    assert.equal(acknowledgements, 1);
+  } finally {
+    await observer.end({ timeout: 5 });
+    await sql.begin(async tx => {
+      await tx`delete from private.play_support_entitlements where source_receipt_id in (
+        select id from private.play_support_receipts where token_hash = ${tokenHash})`;
+      await tx`delete from private.play_support_inbox where token_hash = ${tokenHash}`;
+      await tx`delete from private.play_support_receipts where token_hash = ${tokenHash}`;
+      await tx`delete from private.play_support_intents where binding_id in (
+        select id from private.play_support_bindings where environment = ${environment} and user_id in (${user}, ${other}))`;
+      await tx`delete from private.play_support_bindings where environment = ${environment} and user_id in (${user}, ${other})`;
+      await tx`delete from auth.users where id in (${user}, ${other})`;
+    });
+  }
+  console.log("Play Support processor: PostgreSQL checkout, pending recovery, committed ACK, restore and isolation PASS");
+}
+
+async function assertPlaySupportAttemptContract(sql) {
+  const user = "00000000-0000-4000-8000-000000000001";
+  const other = "00000000-0000-4000-8000-000000000002";
+  const attempt = "10000000-0000-4000-8000-000000000001";
+  const proof = Buffer.alloc(32, 1);
+  const sku = "supporter_bronze";
+  const packageName = "pl.kcswh.arcadepoker.stage";
+  const rollback = new Error("rollback attempt fixture");
+  try {
+    await sql.begin(async tx => {
+      const checkout = async (actor, action, intent = null, native = null, hash = null) => {
+        const [row] = await tx`select * from arcade_play_api.play_support_checkout(
+          ${actor}::uuid,${sku},${action},${intent}::uuid,${native}::uuid,${hash}::bytea)`;
+        return row;
+      };
+      await tx.unsafe("set local role play_support_writer");
+      const pristine = await checkout(user, "prepare");
+      assert.equal((await checkout(user, "cancel", pristine.intent_id)).outcome, "CLOSED");
+      const current = await checkout(user, "prepare");
+      assert.notEqual(current.intent_id, pristine.intent_id);
+      const authorized = await checkout(user, "authorize", current.intent_id, attempt, proof);
+      assert.equal(authorized.outcome, "AUTHORIZED");
+      assert.equal((await checkout(user, "cancel", current.intent_id, attempt, proof)).outcome, "DENIED");
+      assert.equal((await checkout(other, "recover", current.intent_id, attempt, proof)).outcome, "DENIED");
+      assert.equal((await checkout(user, "recover", current.intent_id, attempt, Buffer.alloc(32, 2))).outcome, "DENIED");
+
+      // A receipt for a previous intent can arrive again after a new launch.
+      await tx.unsafe("reset role");
+      const oldHash = Buffer.alloc(32, 3);
+      await tx`insert into private.play_support_receipts
+        (package_name, token_hash, binding_id, intent_id, sku, provider_state, is_test)
+        values (${packageName}, ${oldHash}, ${authorized.account_binding}, ${pristine.intent_id}, ${sku}, 'REVOKED', true)`;
+      await tx`insert into private.play_support_inbox (token_hash, package_name, generation, lease_until)
+        values (${oldHash}, ${packageName}, 1, clock_timestamp() + interval '30 seconds')`;
+      await tx`update private.play_support_intents set created_at = clock_timestamp() - interval '25 hours',
+        permit_expires_at = clock_timestamp() - interval '1 hour' where id = ${current.intent_id}`;
+
+      await tx.unsafe("set local role play_support_writer");
+      const [replay] = await tx`select * from arcade_play_api.play_support_apply_purchase(
+        ${packageName}, ${oldHash}, 1::bigint, ${authorized.account_binding}, ${sku}, 'PURCHASED', true, null, null, false)`;
+      assert.equal(replay.outcome, "TERMINAL");
+      assert.equal((await checkout(user, "prepare")).outcome, "BLOCKED");
+      assert.equal((await checkout(user, "cancel", current.intent_id)).outcome, "DENIED");
+      const recovered = await checkout(user, "recover", current.intent_id, attempt, proof);
+      assert.equal(recovered.outcome, "AUTHORIZED");
+      assert.equal(recovered.intent_id, current.intent_id);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
+
+async function assertPlaySupportAckDeadline(sql, stage) {
+  const rollback = new Error("rollback ACK fixture");
+  try {
+    await sql.begin(async tx => {
+      const user = "00000000-0000-4000-8000-000000000001";
+      const binding = "a".repeat(32);
+      const packageName = stage ? "pl.kcswh.arcadepoker.stage" : "pl.kcswh.arcadepoker";
+      const deadlineMs = stage ? 180000 : 3 * 86400000;
+      const urgent = Buffer.alloc(32, 1);
+      const ordinary = Buffer.alloc(32, 2);
+      const completed = new Date(Date.now() - deadlineMs + (stage ? 55000 : 4 * 60000));
+      await tx`insert into private.play_support_bindings values (${binding}, ${stage ? 'stage' : 'production'}, ${user}::uuid)`;
+      await tx.unsafe("set local role play_support_writer");
+      for (const hash of [ordinary, urgent]) {
+        await tx`select arcade_play_api.play_support_enqueue_inbox(${packageName}, ${hash}, 1,
+          ${Buffer.alloc(12)}, ${Buffer.alloc(1)}, ${Buffer.alloc(16)}, null, null)`;
+      }
+      const [claimed] = await tx`select * from arcade_play_api.play_support_claim_inbox(${packageName}, ${urgent})`;
+      const [receipt] = await tx`select * from arcade_play_api.play_support_apply_purchase(
+        ${packageName}, ${urgent}, ${claimed.generation}::bigint, ${binding}, 'supporter_bronze',
+        'PURCHASED', ${stage}, 'synthetic-ack-order', ${completed}::timestamptz, false)`;
+      assert.equal(receipt.outcome, "GRANTED");
+      await tx`select arcade_play_api.play_support_reschedule_inbox(
+        ${packageName}, ${urgent}, ${claimed.generation}::bigint, clock_timestamp(), false)`;
+      const [next] = await tx`select * from arcade_play_api.play_support_claim_inbox(${packageName}, null::bytea)`;
+      assert.deepEqual(next.token_hash, urgent);
+      await tx.unsafe("reset role");
+      const [row] = await tx`select ack_deadline_at from private.play_support_inbox where token_hash = ${urgent}`;
+      assert.equal(row.ack_deadline_at.valueOf(), completed.valueOf() + deadlineMs);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
+
+async function assertPlaySupportIncidentHandoff(sql) {
+  const rollback = new Error("rollback Play incident fixture");
+  try {
+    await sql.begin(async tx => {
+      const pkg = "pl.kcswh.arcadepoker.stage";
+      const binding = "a".repeat(32);
+      const hash = Buffer.alloc(32, 4);
+      await tx`insert into private.play_support_bindings values
+        (${binding}, 'stage', '00000000-0000-4000-8000-000000000001')`;
+      await tx`insert into private.play_support_inbox (package_name, token_hash, generation, lease_until)
+        values (${pkg}, ${hash}, 1, clock_timestamp() + interval '30 seconds')`;
+      const [acl] = await tx`select has_function_privilege('play_support_writer',
+        'private.play_support_accept_incident(bytea,text,text)', 'EXECUTE') as allowed`;
+      assert.equal(acl.allowed, false);
+      await tx.unsafe("set local role play_support_writer");
+      const safe = async () => (await tx`select arcade_play_api.play_support_stage_checkout_safe() as safe`)[0].safe;
+      const record = async generation => (await tx`select arcade_play_api.play_support_record_incident(
+        ${pkg}, ${hash}, ${generation}::bigint, 'REAL_STAGE_PURCHASE', ${binding}) as done`)[0].done;
+      assert.equal(await record(2), false);
+      assert.equal(await safe(), true);
+      assert.equal(await record(1), true);
+      assert.equal(await safe(), false);
+      await tx.unsafe("reset role");
+      const [accepted] = await tx`select private.play_support_accept_incident(
+        ${hash}, 'REAL_STAGE_PURCHASE', 'fixture-operator') as done`;
+      assert.equal(accepted.done, true);
+      const [row] = await tx`select support_operator, generation from private.play_support_inbox where token_hash = ${hash}`;
+      assert.equal(row.support_operator, "fixture-operator");
+      assert.equal(Number(row.generation), 1);
+      assert.equal(await safe(), false);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
+
+async function assertPlaySupportVerifiedVoid(sql) {
+  const rollback = new Error("rollback verified void fixture");
+  try {
+    await sql.begin(async tx => {
+      const user = "00000000-0000-4000-8000-000000000001";
+      const binding = "f".repeat(32);
+      const pkg = "pl.kcswh.arcadepoker.stage";
+      const old = Buffer.alloc(32, 5);
+      const replacement = Buffer.alloc(32, 6);
+      await tx`insert into private.play_support_bindings values (${binding}, 'stage', ${user}::uuid)`;
+      await tx.unsafe("set local role play_support_writer");
+      const [cursor] = await tx`select * from arcade_play_api.play_support_void_cursor(${pkg})`;
+      const checkpoint = async (current, end, next) => (await tx`
+        select arcade_play_api.play_support_advance_void_cursor(${pkg}, ${current.checked_through},
+          ${current.window_end}, ${current.page_token}, ${end}, ${next}) as ok`)[0].ok;
+      const end = new Date(Date.now() - 5000);
+      assert.equal(await checkpoint(cursor, end, "next"), true);
+      assert.equal(await checkpoint(cursor, end, null), false);
+      const [page] = await tx`select * from arcade_play_api.play_support_void_cursor(${pkg})`;
+      assert.equal(page.page_token, "next");
+      assert.equal(await checkpoint(page, end, null), true);
+      const claim = async (hash) => {
+        await tx`select arcade_play_api.play_support_enqueue_inbox(${pkg}, ${hash}, 1,
+          ${Buffer.alloc(12)}, ${Buffer.alloc(1)}, ${Buffer.alloc(16)}, null, null)`;
+        return (await tx`select * from arcade_play_api.play_support_claim_with_void(${pkg}, ${hash})`)[0];
+      };
+      const apply = async (work, order, state) => (await tx`select * from arcade_play_api.play_support_apply_purchase(
+        ${pkg}, ${work.token_hash}, ${work.generation}::bigint, ${binding}, 'supporter_bronze',
+        ${state}, true, ${order}, clock_timestamp(), false)`)[0];
+      const absent = Buffer.alloc(32, 7);
+      const absentWork = await claim(absent);
+      const [hint] = await tx`select arcade_play_api.play_support_record_void_hint(${pkg}, ${absent}, 'absent-order') as ok`;
+      assert.equal(hint.ok, true);
+      assert.equal((await apply(absentWork, "absent-order", "PURCHASED")).outcome, "STALE");
+      const complete = async (hash, order) => (await tx`select
+        arcade_play_api.play_support_void_complete(${pkg}, ${hash}, ${order}) as ok`)[0].ok;
+      assert.equal(await complete(absent, "absent-order"), false);
+      await tx`select arcade_play_api.play_support_record_verified_void(${pkg}, ${absent}, 'absent-order')`;
+      const [absentResult] = await tx`select * from arcade_play_api.play_support_apply_verified_void(
+        ${pkg}, ${absent}, ${absentWork.generation}::bigint)`;
+      assert.equal(absentResult.outcome, "VOID_WITHOUT_RECEIPT");
+      assert.equal(await complete(absent, "absent-order"), true);
+      assert.equal(await complete(absent, "different-order"), false);
+      const pending = Buffer.alloc(32, 8);
+      const pendingWork = await claim(pending);
+      assert.equal((await apply(pendingWork, null, "PENDING")).outcome, "PENDING");
+      await tx`select arcade_play_api.play_support_record_verified_void(${pkg}, ${pending}, 'pending-order')`;
+      const [pendingVoid] = await tx`select * from arcade_play_api.play_support_apply_verified_void(
+        ${pkg}, ${pending}, ${pendingWork.generation}::bigint)`;
+      assert.equal(pendingVoid.outcome, "ALREADY_ABSENT");
+      assert.equal(await complete(pending, "pending-order"), true);
+      const oldWork = await claim(old);
+      const original = await apply(oldWork, "old-order", "PURCHASED");
+      assert.equal(original.outcome, "GRANTED");
+      assert.equal((await apply(oldWork, "old-order", "CANCELLED")).outcome, "VOID_UNRESOLVED");
+      await tx`select arcade_play_api.play_support_record_verified_void(${pkg}, ${old}, 'old-order')`;
+      const revoke = async () => (await tx`select * from arcade_play_api.play_support_apply_verified_void(
+        ${pkg}, ${old}, ${oldWork.generation}::bigint)`)[0];
+      assert.equal((await revoke()).outcome, "REVOKED");
+      const newWork = await claim(replacement);
+      const newer = await apply(newWork, "new-order", "PURCHASED");
+      assert.equal(newer.outcome, "GRANTED");
+      assert.equal((await revoke()).outcome, "ALREADY_ABSENT");
+      await tx.unsafe("reset role");
+      const [entitlement] = await tx`select source_receipt_id from private.play_support_entitlements where user_id = ${user}`;
+      assert.equal(entitlement.source_receipt_id, newer.receipt_id);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
+
+async function assertPlaySupportAccountDeletion(sql) {
+  const rollback = new Error("rollback Play deletion fixture");
+  try {
+    await sql.begin(async tx => {
+      const user = "00000000-0000-4000-8000-000000000001";
+      const other = "00000000-0000-4000-8000-000000000002";
+      const request = "30000000-0000-4000-8000-000000000001";
+      const binding = "d".repeat(32);
+      const pkg = "pl.kcswh.arcadepoker.stage";
+      const skus = ["supporter_bronze", "supporter_silver", "supporter_gold"];
+      const receipts = [];
+      await tx`insert into private.play_support_bindings values (${binding}, 'stage', ${user})`;
+      await tx`insert into private.play_support_preferences(user_id, selected_sku) values (${user}, ${skus[0]})`;
+      await tx`insert into private.play_support_intents(binding_id, sku, state, permit_expires_at)
+        values (${binding}, ${skus[0]}, 'PREPARED', clock_timestamp())`;
+      await tx.unsafe("set local role play_support_writer");
+      for (const [index, sku] of skus.entries()) {
+        const hash = Buffer.alloc(32, 20 + index);
+        await tx`select arcade_play_api.play_support_enqueue_inbox(${pkg}, ${hash}, 1,
+          ${Buffer.alloc(12)}, ${Buffer.alloc(1)}, ${Buffer.alloc(16)}, null, null)`;
+        const [job] = await tx`select * from arcade_play_api.play_support_claim_with_void(${pkg}, ${hash})`;
+        const [receipt] = await tx`select * from arcade_play_api.play_support_apply_purchase(
+          ${pkg}, ${hash}, ${job.generation}::bigint, ${binding}, ${sku}, 'PURCHASED', true,
+          ${'deletion-order-' + index}, clock_timestamp(), ${index === 2})`;
+        assert.equal(receipt.outcome, "GRANTED");
+        receipts.push({ id: receipt.receipt_id, hash, generation: job.generation });
+      }
+      const inflight = receipts[1];
+      const [attempt] = await tx`select arcade_play_api.play_support_begin_ack(${inflight.id},
+        ${inflight.generation}::bigint) as id`;
+      assert.ok(attempt.id);
+      await tx.unsafe("reset role");
+      await tx`insert into public.account_deletion_requests(request_id, old_user_id, status, phase, lease_generation, lease_until)
+        values (${request}, ${user}, 'PROCESSING', 'poker', 2, clock_timestamp() + interval '2 minutes')`;
+      const cleanup = (runner, owner = user, generation = 2) => runner`
+        select private.play_support_delete_account(${owner}::uuid, ${request}::uuid, ${generation}::bigint)`;
+      const denied = (owner, generation) => assert.rejects(
+        tx.savepoint(inner => cleanup(inner, owner, generation)), /deletion_lease_lost/);
+      await denied(user, 2);
+      await tx`update public.account_deletion_requests set phase = 'cleanup' where request_id = ${request}`;
+      await denied(other, 2);
+      await denied(user, 1);
+      await tx`update public.account_deletion_requests set lease_until = clock_timestamp() where request_id = ${request}`;
+      await denied(user, 2);
+      await tx`update public.account_deletion_requests set lease_until = clock_timestamp() + interval '2 minutes'
+        where request_id = ${request}`;
+      await cleanup(tx);
+      await cleanup(tx);
+      assert.equal((await tx`select user_id from private.play_support_bindings where id = ${binding}`)[0].user_id, null);
+      assert.equal((await tx`select close_reason from private.play_support_intents where binding_id = ${binding}`)[0].close_reason, "SUPPORT");
+      assert.equal((await tx`select 1 from private.play_support_entitlements where user_id = ${user}`).length, 0);
+      assert.equal((await tx`select 1 from private.play_support_preferences where user_id = ${user}`).length, 0);
+      const states = await tx`select fulfilment, ack_state, support_required_at is not null as support
+        from private.play_support_receipts where binding_id = ${binding} order by order_id`;
+      assert.deepEqual([...states], [
+        { fulfilment: "REMOVED", ack_state: "NOT_ELIGIBLE", support: true },
+        { fulfilment: "REMOVED", ack_state: "IN_FLIGHT", support: true },
+        { fulfilment: "REMOVED", ack_state: "CONFIRMED", support: false }
+      ]);
+      await tx.unsafe("set local role play_support_writer");
+      const [late] = await tx`select arcade_play_api.play_support_finish_ack(${inflight.id},
+        ${inflight.generation}::bigint, ${attempt.id}, 'CONFIRMED') as state`;
+      assert.equal(late.state, "CONFIRMED");
+      const [first] = receipts;
+      const [deniedAck] = await tx`select arcade_play_api.play_support_begin_ack(${first.id}, ${first.generation}::bigint) as id`;
+      assert.equal(deniedAck.id, null);
+      const [replay] = await tx`select * from arcade_play_api.play_support_apply_purchase(
+        ${pkg}, ${first.hash}, ${first.generation}::bigint, ${binding}, ${skus[0]}, 'PURCHASED', true,
+        'deletion-order-0', clock_timestamp(), false)`;
+      assert.equal(replay.outcome, "ACCOUNT_INACTIVE");
+      await tx.unsafe("reset role");
+      assert.equal((await tx`select 1 from private.play_support_entitlements where user_id = ${user}`).length, 0);
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
 
 const assertPokerBotQuarantineSchema = async (sql) => {
   const requiredColumns = await sql`
@@ -5465,6 +5904,13 @@ async function main() {
   await dropAndRecreateSchema(sql);
 
   await runMigrations(sql, migrationsWithoutBootstrapSeeds);
+  await assertPlaySupportAttemptContract(sql);
+  await assertPlaySupportAckDeadline(sql, true);
+  await assertPlaySupportAckDeadline(sql, false);
+  await assertPlaySupportIncidentHandoff(sql);
+  await assertPlaySupportVerifiedVoid(sql);
+  await assertPlaySupportAccountDeletion(sql);
+  await assertPlaySupportProcessor(sql);
   await assertPokerBotQuarantineSchema(sql);
   await expectFrozenLegacyAllowlistHashGuard(sql);
   await ensureGenesisFixture(sql);

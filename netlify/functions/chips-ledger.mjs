@@ -1,5 +1,6 @@
 import { baseHeaders, corsHeaders, extractBearerToken, klog, verifySupabaseJwt } from "./_shared/supabase-admin.mjs";
 import { listUserLedger, listUserLedgerAfterSeq, listUserLedgerPage } from "./_shared/chips-ledger.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function resolveLedgerVersion(env) {
   for (const key of ["COMMIT_REF", "DEPLOY_ID", "BUILD_ID"]) {
@@ -126,4 +127,7 @@ export function createChipsLedgerHandler(deps = {}) {
   };
 }
 
-export const handler = createChipsLedgerHandler();
+const handler = createChipsLedgerHandler();
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

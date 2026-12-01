@@ -9,7 +9,7 @@ process.env.XP_RATE_LIMIT_WINDOW_SEC = '2';
 process.env.XP_KEY_NS = `test:rate-key:${Date.now()}`;
 process.env.XP_CORS_ALLOW = 'http://127.0.0.1:4173';
 
-const { handler, createXpTiming } = await import('../netlify/functions/calculate-xp.mjs');
+const { legacyHandler: handler, createXpTiming } = await import('../netlify/functions/calculate-xp.mjs');
 
 let windowOffset = 0;
 const post = (ip, userId = `user-${Date.now()}`) => {

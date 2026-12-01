@@ -20,7 +20,7 @@ async function readPush(request) {
 // The handler is wired with a verified deployment target and scoped storage.
 // HTTP success is delivery acknowledgement, never acknowledgement to Play.
 export function createPlaySupportRtdnHandler({
-  environment, packageName, subscription, verifyAuthorization, enqueue, process, isComplete, now = Date.now
+  environment, packageName, subscription, verifyAuthorization, enqueue, process, isComplete, recoveryHealthy = async () => false, now = Date.now
 }) {
   if (typeof packageName !== 'string' || PACKAGES.get(environment) !== packageName ||
       typeof subscription !== 'string' || !/^projects\/[a-z0-9-]+\/subscriptions\/[a-zA-Z0-9_.~-]+$/.test(subscription) ||
@@ -55,11 +55,14 @@ export function createPlaySupportRtdnHandler({
     if (notice.testNotification && !oneTime && !notice.voidedPurchaseNotification && !notice.subscriptionNotification) {
       return reply(204);
     }
-    // Voids need their own authoritative reconciliation. Do not consume them
-    // as if a ProductPurchaseV2 observation alone handled the event.
-    if (notice.voidedPurchaseNotification) return reply(503);
-    if (!oneTime) return reply(400);
-    const token = oneTime.purchaseToken;
+    const voided = notice.voidedPurchaseNotification;
+    if (voided && (oneTime || notice.subscriptionNotification || notice.testNotification)) return reply(400);
+    if (voided?.productType === 1 || (voided?.productType === 2 && voided?.refundType === 2)) return reply(204);
+    if (voided && (voided.productType !== 2 || voided.refundType !== 1 ||
+        typeof voided.orderId !== 'string' || !voided.orderId || voided.orderId.length > 128 ||
+        voided.orderId.trim() !== voided.orderId)) return reply(400);
+    if (!oneTime && !voided) return reply(400);
+    const token = (voided ?? oneTime).purchaseToken;
     const messageId = push.message.messageId;
     const stamp = Number(notice.eventTimeMillis);
     if (typeof token !== 'string' || !token || Buffer.byteLength(token) > 8192 ||
@@ -70,11 +73,17 @@ export function createPlaySupportRtdnHandler({
 
     const input = { environment, packageName, token, messageId, eventAt: new Date(stamp) };
     try {
+      if (voided) {
+        const hinted = { ...input, voidHint: voided.orderId };
+        if (await isComplete(hinted)) return reply(204);
+        if (!await enqueue(hinted)) return reply(503);
+        return reply(await isComplete(hinted) ? 204 : 503);
+      }
       if (!await enqueue(input)) return reply(503);
       const result = await process(input);
       if (result.state === 'COMPLETE' || (result.state === 'NO_WORK' && await isComplete(input))) return reply(204);
-      // Pending deliveries remain retryable until the deployed recovery owner
-      // is proven; an inbox commit or another worker's lease is insufficient.
+      if (environment === 'stage' && result.state === 'PENDING' && await recoveryHealthy() === true) return reply(204);
+      // Other unfinished deliveries remain retryable.
       return reply(503);
     } catch {
       return reply(503);

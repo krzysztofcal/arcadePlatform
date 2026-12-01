@@ -12,6 +12,7 @@ import {
 } from "./_shared/admin-ops.mjs";
 import { baseHeaders, corsHeaders, executeSql } from "./_shared/supabase-admin.mjs";
 import { parseStakes } from "./_shared/poker-stakes.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const SORT_SQL = {
   last_activity_desc: "coalesce(last_activity_at, updated_at, created_at) desc, created_at desc",
@@ -207,6 +208,8 @@ const handler = createAdminTablesListHandler();
 
 export {
   createAdminTablesListHandler,
-  handler,
+  handler as legacyHandler,
   listTables,
 };
+
+export default withLegacyHandler(handler);

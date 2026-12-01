@@ -1,6 +1,7 @@
 import { adminAuthErrorResponse, requireAdminUser } from "./_shared/admin-auth.mjs";
 import { badRequest, buildPagination, escapeLike, parseBoolFlag, parsePageLimit, parseTimestamp, parseUuid } from "./_shared/admin-ops.mjs";
 import { baseHeaders, corsHeaders, executeSql } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const SORT_SQL = {
   last_activity_desc: "last_activity_at desc nulls last, created_at desc",
@@ -210,6 +211,8 @@ const handler = createAdminUsersListHandler();
 
 export {
   createAdminUsersListHandler,
-  handler,
+  handler as legacyHandler,
   listUsers,
 };
+
+export default withLegacyHandler(handler);

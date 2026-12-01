@@ -18,15 +18,17 @@ const purchase = {
   } }]
 };
 
-function fixture({ observation = purchase, apply = 'GRANTED', completes = true, ackOutcome } = {}) {
+function fixture({ observation = purchase, apply = 'GRANTED', completes = true, ackOutcome, previousAck = null, verifiedVoid = false } = {}) {
   const calls = [];
   const store = {
-    claim: async () => claim,
+    claim: async () => ({ ...claim, verifiedVoid }),
+    applyVerifiedVoid: async () => { calls.push(['verified-void']); return { outcome: 'REVOKED', receiptId }; },
+    recordIncident: async (_, reason) => { calls.push(['incident', reason]); return true; },
     applyPurchase: async input => {
       calls.push(['apply', input.state, input.accountBinding, input.generation]);
       return { outcome: apply, receiptId };
     },
-    recoverAck: async () => null,
+    recoverAck: async () => previousAck,
     beginAck: async () => { calls.push(['begin']); return 'mock-attempt'; },
     finishAck: async (id, generation, attempt, status) => { calls.push(['finish', status]); return ackOutcome ?? status; },
     complete: async () => { calls.push(['complete']); return completes; },
@@ -58,8 +60,8 @@ test('pending and mismatched package context never grant or acknowledge', async 
   assert.deepEqual(await pending.run(), { state: 'PENDING' });
   assert.deepEqual(pending.calls, [['apply', 'PENDING', 'mock_binding', 3], ['reschedule', time + 10000, false]]);
   const invalid = fixture({ observation: { ...purchase, testPurchaseContext: undefined } });
-  assert.deepEqual(await invalid.run(), { state: 'SUPPORT_REQUIRED', reason: 'unexpected_purchase_context' });
-  assert.deepEqual(invalid.calls, [['reschedule', time + 30000, true]]);
+  assert.deepEqual(await invalid.run(), { state: 'REAL_STAGE_PURCHASE' });
+  assert.deepEqual(invalid.calls, [['incident', 'REAL_STAGE_PURCHASE'], ['reschedule', time + 30000, true]]);
 });
 
 test('a newer event observed during completion leaves work queued for another read', async () => {
@@ -72,4 +74,32 @@ test('unrecognized acknowledgement state never completes a purchase', async () =
   const f = fixture({ ackOutcome: 'UNRECOGNIZED' });
   assert.deepEqual(await f.run(), { state: 'RETRY' });
   assert.ok(!f.calls.some(([name]) => name === 'complete'));
+});
+
+test('terminal receipt settles acknowledged evidence without issuing another ACK', async () => {
+  const observation = {
+    ...purchase, purchaseStateContext: { purchaseState: 'CANCELLED' },
+    acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED'
+  };
+  const f = fixture({ observation, apply: 'TERMINAL', previousAck: 'in-flight' });
+  assert.deepEqual(await f.run(), { state: 'COMPLETE' });
+  assert.deepEqual(f.calls, [['apply', 'CANCELLED', 'mock_binding', 3], ['finish', 'CONFIRMED'], ['complete']]);
+
+  const ambiguous = fixture({
+    observation: { ...observation, acknowledgementState: undefined }, apply: 'TERMINAL', previousAck: 'in-flight'
+  });
+  assert.deepEqual(await ambiguous.run(), { state: 'RETRY' });
+  assert.deepEqual(ambiguous.calls, [['apply', 'CANCELLED', 'mock_binding', 3], ['reschedule', time + 30000, true]]);
+
+  const ineligible = fixture({ apply: 'ACCOUNT_INACTIVE', previousAck: 'in-flight', ackOutcome: 'NOT_ELIGIBLE' });
+  assert.deepEqual(await ineligible.run(), { state: 'SUPPORT_REQUIRED', reason: 'ACCOUNT_INACTIVE' });
+  assert.deepEqual(ineligible.calls, [
+    ['apply', 'PURCHASED', 'mock_binding', 3], ['finish', 'NOT_ACKNOWLEDGED'], ['incident', 'ACCOUNT_INACTIVE'], ['reschedule', time + 30000, true]
+  ]);
+});
+
+test('verified void settles the original receipt without a purchase read or new ACK', async () => {
+  const f = fixture({ verifiedVoid: true });
+  assert.deepEqual(await f.run(), { state: 'COMPLETE' });
+  assert.deepEqual(f.calls, [['verified-void'], ['complete']]);
 });
