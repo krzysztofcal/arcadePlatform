@@ -1157,6 +1157,9 @@ export function formatStepSummaryMarkdown(summary) {
   if (summary.testA?.internetHostsByWindow) {
     lines.push(`- Non-diagnostics internet hosts by window: \`${JSON.stringify(summary.testA.internetHostsByWindow)}\``);
   }
+  if (summary.testA?.uidNetstats) {
+    lines.push(`- App UID network counters (secondary, informational): \`${JSON.stringify(summary.testA.uidNetstats)}\``);
+  }
   lines.push(`- All captured hostnames (counts): \`${JSON.stringify(summary.testA?.networkHostCounts || {})}\``);
 
   lines.push('');
@@ -1181,4 +1184,154 @@ export function formatStepSummaryMarkdown(summary) {
   }
   lines.push('');
   return lines.join('\n');
+}
+
+export function parseAppUidFromPackageDumpsys(output) {
+  const text = String(output || '');
+  const trimmed = text.trim();
+  if (/^\d+$/.test(trimmed)) return trimmed;
+  const match = text.match(/\b(?:userId|appId)=(\d+)\b/);
+  return match ? match[1] : '';
+}
+
+function parseDumpsysNetstatsUidBytes(dumpsysOutput, uidStr) {
+  const lines = String(dumpsysOutput || '').split(/\r?\n/);
+  const hasUidStatsSection = lines.some((l) => /^Uid stats:/i.test(l.trim()));
+
+  let currentSection = '';
+  let inUidBlock = false;
+  let currentSet = 'DEFAULT';
+  const buckets = { nonAll: { rxBytes: 0, txBytes: 0, entries: 0 }, all: { rxBytes: 0, txBytes: 0, entries: 0 } };
+
+  const addBytes = (setKey, rx, tx) => {
+    const target = setKey === 'ALL' ? buckets.all : buckets.nonAll;
+    target.rxBytes += rx;
+    target.txBytes += tx;
+    target.entries += 1;
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (!/^\s/.test(rawLine) && /:$/.test(line) && !/^NetworkStatsHistory:/i.test(line)) {
+      currentSection = line;
+      inUidBlock = false;
+      continue;
+    }
+
+    if (hasUidStatsSection && !/^Uid stats:/i.test(currentSection)) {
+      inUidBlock = false;
+      continue;
+    }
+
+    const uidMatch = line.match(/\buid=(\d+)\b/);
+    if (uidMatch) {
+      const lineUid = uidMatch[1];
+      const tagMatch = line.match(/\btag=(0x[0-9a-f]+)\b/i);
+      const isZeroTag = !tagMatch || /^0x0+$/i.test(tagMatch[1]);
+      const setMatch = line.match(/\bset=(DEFAULT|FOREGROUND|BACKGROUND|ALL)\b/i);
+      currentSet = setMatch ? setMatch[1].toUpperCase() : 'DEFAULT';
+      inUidBlock = lineUid === uidStr && isZeroTag;
+
+      const inlineRx = line.match(/\b(?:rxBytes|rb)=(\d+)\b/);
+      const inlineTx = line.match(/\b(?:txBytes|tb)=(\d+)\b/);
+      if (inUidBlock && (inlineRx || inlineTx)) {
+        addBytes(currentSet, Number(inlineRx?.[1] || 0), Number(inlineTx?.[1] || 0));
+      }
+      continue;
+    }
+
+    if (inUidBlock) {
+      const histRx = line.match(/\b(?:rb|rxBytes)=(\d+)\b/);
+      const histTx = line.match(/\b(?:tb|txBytes)=(\d+)\b/);
+      if (histRx || histTx) {
+        addBytes(currentSet, Number(histRx?.[1] || 0), Number(histTx?.[1] || 0));
+      }
+    }
+  }
+
+  const chosen = buckets.nonAll.entries > 0 ? buckets.nonAll : buckets.all;
+  return {
+    available: chosen.entries > 0,
+    source: chosen.entries > 0 ? 'dumpsys_netstats' : 'none',
+    uid: uidStr,
+    rxBytes: chosen.rxBytes,
+    txBytes: chosen.txBytes,
+    matchedEntries: chosen.entries,
+  };
+}
+
+function parseXtQtaguidUidBytes(xtQtaguidOutput, uidStr) {
+  const lines = String(xtQtaguidOutput || '').split(/\r?\n/);
+  let rxBytes = 0;
+  let txBytes = 0;
+  let matchedEntries = 0;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('idx')) continue;
+    const cols = line.split(/\s+/);
+    if (cols.length < 8) continue;
+    const [, iface, acctTag, uidCol, , rxCol, , txCol] = cols;
+    if (iface === 'lo') continue;
+    if (uidCol === uidStr && /^0x0+$/i.test(acctTag)) {
+      const rx = Number(rxCol);
+      const tx = Number(txCol);
+      if (Number.isFinite(rx) && Number.isFinite(tx)) {
+        rxBytes += rx;
+        txBytes += tx;
+        matchedEntries += 1;
+      }
+    }
+  }
+
+  return {
+    available: matchedEntries > 0,
+    source: matchedEntries > 0 ? 'xt_qtaguid' : 'none',
+    uid: uidStr,
+    rxBytes,
+    txBytes,
+    matchedEntries,
+  };
+}
+
+export function parseUidNetstatsBytes({ dumpsysOutput = '', xtQtaguidOutput = '', uid = '' }) {
+  const uidStr = String(uid || '').trim();
+  if (!/^\d+$/.test(uidStr)) {
+    return { available: false, source: 'none', uid: uidStr, rxBytes: 0, txBytes: 0, matchedEntries: 0 };
+  }
+  const dumpsysParsed = parseDumpsysNetstatsUidBytes(dumpsysOutput, uidStr);
+  if (dumpsysParsed.available) return dumpsysParsed;
+
+  const xtParsed = parseXtQtaguidUidBytes(xtQtaguidOutput, uidStr);
+  if (xtParsed.available) return xtParsed;
+
+  return { available: false, source: 'none', uid: uidStr, rxBytes: 0, txBytes: 0, matchedEntries: 0 };
+}
+
+export function computeUidNetstatsDelta(before, after) {
+  const uid = after?.uid || before?.uid || '';
+  const available = Boolean(before?.available && after?.available);
+  return {
+    uid,
+    available,
+    source: after?.source || before?.source || 'none',
+    beforeRxBytes: before?.rxBytes ?? 0,
+    beforeTxBytes: before?.txBytes ?? 0,
+    afterRxBytes: after?.rxBytes ?? 0,
+    afterTxBytes: after?.txBytes ?? 0,
+    deltaRxBytes: available ? Math.max(0, (after.rxBytes || 0) - (before.rxBytes || 0)) : null,
+    deltaTxBytes: available ? Math.max(0, (after.txBytes || 0) - (before.txBytes || 0)) : null,
+  };
+}
+
+export function parsePcapIoStatSummary(ioStatText) {
+  const text = String(ioStatText || '');
+  // Matches tshark `-q -z io,stat,0` row like `| 0.000 <> 120.5 |   185 |   24680 |`
+  const rowMatch = text.match(/\|\s*[0-9.]+\s*<>\s*(?:[0-9.]+|Dur)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|/i);
+  if (rowMatch) {
+    return { frames: Number(rowMatch[1]), bytes: Number(rowMatch[2]) };
+  }
+  return { frames: null, bytes: null };
 }

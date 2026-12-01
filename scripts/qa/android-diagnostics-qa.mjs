@@ -9,6 +9,7 @@ import {
   EXPECTED_TEST_B_CHECK_IDS,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
+  computeUidNetstatsDelta,
   evaluateConsoleEvents,
   evaluateOverallStatus,
   evaluateTestANetworkChecks,
@@ -23,8 +24,11 @@ import {
   isCrashlyticsDataPath,
   isCrashlyticsPendingReportFilePath,
   parseAppFilesListing,
+  parseAppUidFromPackageDumpsys,
   parseForegroundPackageResumed,
+  parsePcapIoStatSummary,
   parseUiAutomatorNodes,
+  parseUidNetstatsBytes,
   redactFileListing,
   selectMainProcessPid,
   signServiceAccountJwt,
@@ -562,43 +566,101 @@ function setEmulatorNetwork(enabled) {
   }
 }
 
+function printEmulatorNetworkDiagnostics(label) {
+  const res = adbAllowFail(
+    ['shell', 'ip -brief addr; echo "---ROUTES---"; ip route; echo "---PROPS---"; getprop | grep -iE "dns|net\\."'],
+    { timeoutMs: 10_000 },
+  );
+  const lines = String(res.stdout || res.stderr || '')
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter(Boolean)
+    .slice(0, 60);
+  process.stdout.write(`\n[qa-net] === ${label} (ok=${res.ok}) ===\n${lines.join('\n') || '(empty)'}\n`);
+}
+
 function checkEmulatorConnectivity() {
   const pingIp = adbAllowFail(['shell', 'ping', '-c', '1', '-W', '5', '8.8.8.8'], { timeoutMs: 8_000 });
-  if (pingIp.ok) {
-    return { ready: true, method: 'ping_8_8_8_8' };
-  }
   const dnsCheck = adbAllowFail(['shell', 'ping', '-c', '1', '-W', '5', 'connectivitycheck.gstatic.com'], { timeoutMs: 8_000 });
   const dnsResolved = /PING\s+\S+\s+\([0-9a-f.:]+\)/i.test(dnsCheck.stdout || '');
-  if (dnsCheck.ok || dnsResolved) {
-    return { ready: true, method: dnsCheck.ok ? 'ping_gstatic' : 'dns_gstatic' };
-  }
+  const ready = Boolean(pingIp.ok && (dnsCheck.ok || dnsResolved));
   return {
-    ready: false,
-    method: 'none',
-    details: `ping8888="${(pingIp.stdout || pingIp.stderr).trim()}" dns="${(dnsCheck.stdout || dnsCheck.stderr).trim()}"`,
+    ready,
+    pingOk: pingIp.ok,
+    dnsOk: Boolean(dnsCheck.ok || dnsResolved),
+    method: ready ? 'ping_8_8_8_8+dns_gstatic' : 'none',
+    details: `ping8888_ok=${pingIp.ok}("${(pingIp.stdout || pingIp.stderr).trim().split(/\r?\n/)[0] || ''}") dns_ok=${Boolean(dnsCheck.ok || dnsResolved)}("${(dnsCheck.stdout || dnsCheck.stderr).trim().split(/\r?\n/)[0] || ''}")`,
   };
 }
 
 async function ensureEmulatorInternetReady() {
+  printEmulatorNetworkDiagnostics('Test A start (before boot connectivity wait)');
+
   const initial = checkEmulatorConnectivity();
   if (initial.ready) {
-    logInfo(`Emulator internet preflight OK (${initial.method})`);
+    logInfo(`Emulator boot-time connectivity ready immediately (${initial.method})`);
     return initial;
   }
 
-  logInfo(`Emulator internet appears down (${initial.details}); enabling wifi/data & disabling airplane mode and waiting up to 60s...`);
-  setEmulatorNetwork(true);
-  for (let waited = 5; waited <= 60; waited += 5) {
+  logInfo(`Waiting up to 120s for boot-time emulator connectivity without toggles (${initial.details})...`);
+  for (let waited = 5; waited <= 120; waited += 5) {
     await waitForAppSettle(5);
     const probe = checkEmulatorConnectivity();
     if (probe.ready) {
-      logInfo(`Emulator internet recovered after ${waited}s (${probe.method})`);
+      logInfo(`Emulator boot-time connectivity ready after ${waited}s without toggles (${probe.method})`);
+      printEmulatorNetworkDiagnostics('Test A after boot connectivity ready');
+      return probe;
+    }
+    if (waited % 20 === 0) {
+      logInfo(`Still waiting for boot-time connectivity (${waited}s/120s): ${probe.details}`);
+    }
+  }
+
+  // Fallback only if still down after 120s: enable data/wifi WITHOUT touching airplane-mode in Test A.
+  logInfo('Boot-time connectivity still down after 120s; attempting svc data/wifi enable fallback (no airplane-mode)...');
+  adbAllowFail(['shell', 'svc', 'data', 'enable']);
+  adbAllowFail(['shell', 'svc', 'wifi', 'enable']);
+  for (let waited = 5; waited <= 30; waited += 5) {
+    await waitForAppSettle(5);
+    const probe = checkEmulatorConnectivity();
+    if (probe.ready) {
+      logInfo(`Emulator connectivity recovered after fallback +${waited}s (${probe.method})`);
+      printEmulatorNetworkDiagnostics('Test A after fallback recovery');
       return probe;
     }
   }
+
   const last = checkEmulatorConnectivity();
-  logInfo(`Warning: emulator internet preflight still not verified after 60s (${last.details || 'timeout'})`);
+  logInfo(`Warning: emulator internet preflight still not verified after boot wait + fallback (${last.details})`);
+  printEmulatorNetworkDiagnostics('Test A after failed connectivity wait');
   return last;
+}
+
+function resolveAppUid() {
+  const runAsId = adbAllowFail(['shell', 'run-as', PACKAGE_ID, 'id', '-u'], { timeoutMs: 5_000 });
+  if (runAsId.ok) {
+    const parsed = parseAppUidFromPackageDumpsys(runAsId.stdout);
+    if (parsed) return parsed;
+  }
+  const pkgDump = adbAllowFail(['shell', 'dumpsys', 'package', PACKAGE_ID], { timeoutMs: 10_000 });
+  if (pkgDump.ok) {
+    const parsed = parseAppUidFromPackageDumpsys(pkgDump.stdout);
+    if (parsed) return parsed;
+  }
+  return '';
+}
+
+function captureAppUidNetstats(uid) {
+  if (!uid) {
+    return { available: false, source: 'none', uid: '', rxBytes: 0, txBytes: 0, matchedEntries: 0 };
+  }
+  const dumpsysRes = adbAllowFail(['shell', 'dumpsys', 'netstats', 'detail'], { timeoutMs: 15_000 });
+  const xtRes = adbAllowFail(['shell', 'cat', '/proc/net/xt_qtaguid/stats'], { timeoutMs: 5_000 });
+  return parseUidNetstatsBytes({
+    dumpsysOutput: dumpsysRes.ok ? dumpsysRes.stdout : '',
+    xtQtaguidOutput: xtRes.ok ? xtRes.stdout : '',
+    uid,
+  });
 }
 
 async function waitForAppSettle(seconds) {
@@ -766,6 +828,32 @@ function runTshark(pcapPath) {
   );
 }
 
+function inspectPcapStats(label, pcapPath) {
+  if (!pcapPath || !existsSync(pcapPath)) {
+    process.stdout.write(`\n[qa-pcap] === ${label} pcap missing (${pcapPath || 'unset'}) ===\n`);
+    return { exists: false, fileBytes: 0, frames: null, bytes: null };
+  }
+  let fileBytes = 0;
+  try {
+    fileBytes = statSync(pcapPath).size;
+  } catch {
+    fileBytes = 0;
+  }
+  const ioStat = runCmdAllowFail('tshark', ['-r', pcapPath, '-q', '-z', 'io,stat,0'], { timeoutMs: 30_000 });
+  const parsed = parsePcapIoStatSummary(ioStat.stdout);
+  const capinfos = runCmdAllowFail('capinfos', ['-M', '-c', '-d', '-u', pcapPath], { timeoutMs: 15_000 });
+  process.stdout.write(
+    `\n[qa-pcap] === ${label} pcap stats: path=${pcapPath} sizeBytes=${fileBytes} frames=${parsed.frames ?? 'unknown'} ioBytes=${parsed.bytes ?? 'unknown'} ===\n`,
+  );
+  if (ioStat.stdout || ioStat.stderr) {
+    process.stdout.write(`${(ioStat.stdout || ioStat.stderr).trim()}\n`);
+  }
+  if (capinfos.ok && capinfos.stdout.trim()) {
+    process.stdout.write(`${capinfos.stdout.trim()}\n`);
+  }
+  return { exists: true, fileBytes, frames: parsed.frames, bytes: parsed.bytes };
+}
+
 async function cmdTestA() {
   const outDir = process.env.QA_OUT_DIR;
   const apkDir = process.env.APK_DIR;
@@ -787,6 +875,9 @@ async function cmdTestA() {
   let winDLogEnd = null;
   let winDPrinted = false;
   const winDAppPids = [];
+  let appUid = '';
+  let uidNetstatsBefore = null;
+  let uidNetstatsCapturedAfter = false;
   const state = {
     offPr,
     offSha,
@@ -803,6 +894,7 @@ async function cmdTestA() {
       winA: null,
       winD: [],
     },
+    uidNetstats: null,
     filesListing: [],
     checks,
   };
@@ -822,6 +914,9 @@ async function cmdTestA() {
     assertEmulatorAlive(currentPhase);
     const apkPath = findApkPath(apkDir, offSha);
     installFreshApk(apkPath);
+    appUid = resolveAppUid();
+    uidNetstatsBefore = captureAppUidNetstats(appUid);
+    logInfo(`Test A resolved appUid=${appUid || 'unknown'} baseline netstats=${JSON.stringify(uidNetstatsBefore)}`);
 
     currentPhase = 'test-a:cold-start';
     assertEmulatorAlive(currentPhase);
@@ -890,6 +985,11 @@ async function cmdTestA() {
 
     checks.push({ id: 'a_crash_relaunch', phase: 'Test A', name: 'am crash + relaunch + 90s wait', status: 'PASS', details: `${crashDetails}; completed 90s wait` });
 
+    const uidNetstatsAfter = captureAppUidNetstats(appUid);
+    state.uidNetstats = computeUidNetstatsDelta(uidNetstatsBefore, uidNetstatsAfter);
+    uidNetstatsCapturedAfter = true;
+    process.stdout.write(`\n[qa-net] === Test A per-UID netstats (uid=${appUid || 'unknown'}) ===\n${JSON.stringify(state.uidNetstats)}\n`);
+
     currentPhase = 'test-a:inspect-files';
     assertEmulatorAlive(currentPhase);
     const { lsListing, filePaths } = listAppFilesViaRunAs();
@@ -921,6 +1021,11 @@ async function cmdTestA() {
     process.exitCode = 1;
   } finally {
     logcatHandle.stop();
+    if (!uidNetstatsCapturedAfter && appUid) {
+      const uidNetstatsAfter = captureAppUidNetstats(appUid);
+      state.uidNetstats = computeUidNetstatsDelta(uidNetstatsBefore, uidNetstatsAfter);
+      process.stdout.write(`\n[qa-net] === Test A per-UID netstats (partial/finally, uid=${appUid}) ===\n${JSON.stringify(state.uidNetstats)}\n`);
+    }
     if (!winAPrinted) {
       printSdkLifecycleLogcatWindow({
         label: 'Test A window (a) install+cold-start',
@@ -965,10 +1070,14 @@ function cmdVerifyA() {
   let diagnosticsHostsByWindow = {};
   let internetHostsByWindow = {};
 
+  inspectPcapStats('Test A', pcapPath);
+
   if (existsSync(pcapPath)) {
     try {
       const tsharkText = runTshark(pcapPath);
+      const unfilteredHostSummary = extractHostsFromCaptureText(tsharkText);
       hostSummary = extractHostsFromCaptureText(tsharkText, { minEpoch: emu.testStartEpoch });
+      logInfo(`Test A capture hosts: unfiltered=${JSON.stringify(unfilteredHostSummary.hostCounts)}, postStart=${JSON.stringify(hostSummary.hostCounts)}`);
       const hostSummaryByWindow = {};
       for (const [winKey, range] of Object.entries(emu.windows || {})) {
         if (!Array.isArray(range) || typeof range[0] !== 'number') continue;
@@ -1515,6 +1624,10 @@ function cmdVerifyBAndReport() {
   let onlineNet = { hostCounts: {}, diagnosticsHosts: {}, totalEvents: 0 };
   let onlineInternetHosts = {};
 
+  if (pcapPath) {
+    inspectPcapStats('Test B', pcapPath);
+  }
+
   if (pcapPath && existsSync(pcapPath)) {
     try {
       const tsharkText = runTshark(pcapPath);
@@ -1611,6 +1724,7 @@ function cmdVerifyBAndReport() {
       matchedDiagnosticsHosts: resA.matchedDiagnosticsHosts || {},
       diagnosticsHostsByWindow: resA.diagnosticsHostsByWindow || {},
       internetHostsByWindow: resA.internetHostsByWindow || {},
+      uidNetstats: resA.uidNetstats || null,
     },
     testB: {
       preRelaunchFilesListing: redactFileListing(resB.preRelaunchFilesListing || []),

@@ -9,6 +9,7 @@ import {
   EXPECTED_TEST_B_CHECK_IDS,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
+  computeUidNetstatsDelta,
   evaluateConsoleEvents,
   evaluateOverallStatus,
   evaluateTestANetworkChecks,
@@ -24,8 +25,11 @@ import {
   isDiagnosticsHost,
   isInternetHost,
   parseAppFilesListing,
+  parseAppUidFromPackageDumpsys,
   parseForegroundPackageResumed,
+  parsePcapIoStatSummary,
   parseUiAutomatorNodes,
+  parseUidNetstatsBytes,
   redactFileListing,
   redactInstallationTokens,
   scanObjectForPii,
@@ -878,4 +882,82 @@ test('Console PII scan skips Crashlytics metadata fields while still catching PI
     'event.logs[1]',
     'event.threads[0].name',
   ]);
+});
+
+test('parseUidNetstatsBytes, computeUidNetstatsDelta, parseAppUidFromPackageDumpsys, and parsePcapIoStatSummary handle real formats', () => {
+  assert.equal(parseAppUidFromPackageDumpsys('10185\n'), '10185');
+  assert.equal(parseAppUidFromPackageDumpsys('  userId=10185 gids=[]\n'), '10185');
+
+  const dumpsysBefore = [
+    'Dev stats:',
+    '  ident=[{type=1}] uid=10185 set=DEFAULT tag=0x0',
+    '    st=1733050000 rb=99999 rp=99 tb=99999 tp=99 op=0',
+    'Uid stats:',
+    '  ident=[{type=1, subType=0}] uid=10185 set=DEFAULT tag=0x0',
+    '    NetworkStatsHistory: bucketDuration=7200',
+    '      st=1733050000 rb=100 rp=1 tb=50 tp=1 op=0',
+    '  ident=[{type=1, subType=0}] uid=10185 set=FOREGROUND tag=0x0',
+    '    NetworkStatsHistory: bucketDuration=7200',
+    '      st=1733050000 rb=200 rp=2 tb=150 tp=2 op=0',
+    '  ident=[{type=1, subType=0}] uid=10999 set=FOREGROUND tag=0x0',
+    '      st=1733050000 rb=50000 rp=50 tb=50000 tp=50 op=0',
+    'Uid tag stats:',
+    '  ident=[{type=1, subType=0}] uid=10185 set=FOREGROUND tag=0x1234',
+    '      st=1733050000 rb=8888 rp=8 tb=8888 tp=8 op=0',
+  ].join('\n');
+
+  const dumpsysAfter = dumpsysBefore.replace('rb=200 rp=2 tb=150 tp=2', 'rb=2400 rp=10 tb=950 tp=7');
+
+  const before = parseUidNetstatsBytes({ dumpsysOutput: dumpsysBefore, uid: '10185' });
+  const after = parseUidNetstatsBytes({ dumpsysOutput: dumpsysAfter, uid: '10185' });
+  assert.equal(before.available, true);
+  assert.equal(before.source, 'dumpsys_netstats');
+  assert.equal(before.rxBytes, 300);
+  assert.equal(before.txBytes, 200);
+
+  const delta = computeUidNetstatsDelta(before, after);
+  assert.equal(delta.deltaRxBytes, 2200);
+  assert.equal(delta.deltaTxBytes, 800);
+
+  const xtStats = [
+    'idx iface acct_tag_hex uid_tag_int cnt_set rx_bytes rx_packets tx_bytes tx_packets',
+    '2 lo 0x0 10185 0 999 9 999 9',
+    '3 wlan0 0x0 10185 1 1200 4 400 3',
+    '4 wlan0 0x01 10185 1 500 2 100 1',
+  ].join('\n');
+  const xtParsed = parseUidNetstatsBytes({ xtQtaguidOutput: xtStats, uid: '10185' });
+  assert.equal(xtParsed.source, 'xt_qtaguid');
+  assert.equal(xtParsed.rxBytes, 1200);
+  assert.equal(xtParsed.txBytes, 400);
+
+  const ioStat = [
+    '=== IO Statistics ===',
+    '| Duration: 125.432 secs |',
+    '| Interval | Frames | Bytes |',
+    '| 0.000 <> Dur | 142 | 19480 |',
+  ].join('\n');
+  assert.deepEqual(parsePcapIoStatSummary(ioStat), { frames: 142, bytes: 19480 });
+
+  const md = formatStepSummaryMarkdown({
+    overallStatus: 'PASS',
+    offPr: '1308',
+    offSha: TEST_SHA,
+    offRunId: '1',
+    onPr: '1373',
+    onSha: TEST_SHA,
+    onRunId: '2',
+    checks: [],
+    testA: {
+      uidNetstats: delta,
+    },
+  });
+  assert.match(md, /App UID network counters \(secondary, informational\):/);
+  assert.match(md, /"deltaRxBytes":2200/);
+
+  // Verify Test A connectivity preflight never calls setEmulatorNetwork / 'airplane-mode' command
+  const qaScript = readFileSync('scripts/qa/android-diagnostics-qa.mjs', 'utf8');
+  const ensureFnMatch = qaScript.match(/async function ensureEmulatorInternetReady[\s\S]*?\n\}/);
+  assert.ok(ensureFnMatch);
+  assert.doesNotMatch(ensureFnMatch[0], /'airplane-mode'/);
+  assert.doesNotMatch(ensureFnMatch[0], /setEmulatorNetwork/);
 });
