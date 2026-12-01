@@ -11,6 +11,8 @@ import {
   assertPendingOfflineReports,
   evaluateConsoleEvents,
   evaluateOverallStatus,
+  evaluateTestANetworkChecks,
+  evaluateTestBNetworkChecks,
   extractHostsFromCaptureText,
   filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
@@ -18,12 +20,15 @@ import {
   finalizePhaseChecks,
   findUiNodeByLabel,
   formatStepSummaryMarkdown,
+  getNonDiagnosticsInternetHosts,
   isDiagnosticsHost,
+  isInternetHost,
   parseAppFilesListing,
   parseForegroundPackageResumed,
   parseUiAutomatorNodes,
   redactFileListing,
   redactInstallationTokens,
+  scanObjectForPii,
   selectLatestArtifactRun,
   selectMainProcessPid,
   signServiceAccountJwt,
@@ -278,6 +283,8 @@ test('android-diagnostics-qa workflow obeys permissions, timeout, and safe artif
   assert.match(yml, /-gpu swangle_indirect\b/);
   assert.match(yml, /-no-metrics\b/);
   assert.doesNotMatch(yml, /swiftshader_indirect/);
+  assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 2);
+  assert.doesNotMatch(yml, /target:\s*google_apis\b/);
 });
 
 test('finalizePhaseChecks fails closed with NOT_RUN when emulator execution is incomplete', () => {
@@ -690,22 +697,24 @@ test('signServiceAccountJwt signs valid RS256 JWT and workflow scopes secret str
   assert.equal(secretMatches.length, 2, 'secret name and value should appear only on verify-console step');
 });
 
-test('filterSdkLifecycleLogcatLines captures SDK tags, redacts FID/installation tokens, preserves identifiers, and caps at 60 lines', () => {
+test('filterSdkLifecycleLogcatLines captures SDK tags, redacts FID/installation tokens, annotates FirebaseInstallations PIDs, and caps at 60 lines', () => {
   const sampleLines = [
-    '01-01 00:00:01.000  1000  1000 D UnrelatedTag: ignore me',
-    '01-01 00:00:01.100  1000  1000 D FirebaseCrashlytics: Initializing Crashlytics isCrashlyticsCollectionEnabled=false',
-    '01-01 00:00:01.200  1000  1000 D FirebaseInstallations: Generated FID c9X2kPq8_Zm0Tr4WvBn3Lp9Q auth=abcdef0123456789abcdef0123456789',
-    '01-01 00:00:01.300  1000  1000 D FirebaseSessions: SessionLifecycleClient bound FirebaseInstallationsException check',
-    ...Array.from({ length: 70 }, (_, idx) => `01-01 00:00:02.${String(idx).padStart(3, '0')}  1000  1000 D FirebaseCrashlytics: heartbeat_${idx}`),
+    '01-01 00:00:01.000 D/UnrelatedTag( 1000): ignore me',
+    '01-01 00:00:01.100 D/FirebaseCrashlytics( 4321): Initializing Crashlytics isCrashlyticsCollectionEnabled=false',
+    '01-01 00:00:01.200 D/FirebaseInstallations( 4321): Generated FID c9X2kPq8_Zm0Tr4WvBn3Lp9Q auth=abcdef0123456789abcdef0123456789',
+    '01-01 00:00:01.250 D/FirebaseInstallations( 9876): Background system call',
+    '01-01 00:00:01.300 D/FirebaseSessions( 4321): SessionLifecycleClient bound FirebaseInstallationsException check',
+    ...Array.from({ length: 70 }, (_, idx) => `01-01 00:00:02.${String(idx).padStart(3, '0')} D/FirebaseCrashlytics( 4321): heartbeat_${idx}`),
   ].join('\n');
 
-  const filtered = filterSdkLifecycleLogcatLines(sampleLines);
+  const filtered = filterSdkLifecycleLogcatLines(sampleLines, 60, { appPids: ['4321'] });
   assert.equal(filtered.length, 60);
   assert.match(filtered[0], /isCrashlyticsCollectionEnabled=false/);
   assert.doesNotMatch(filtered[1], /c9X2kPq8_Zm0Tr4WvBn3Lp9Q/);
   assert.doesNotMatch(filtered[1], /abcdef0123456789abcdef0123456789/);
-  assert.match(filtered[1], /Generated FID <id> auth=<id>/);
-  assert.match(filtered[2], /FirebaseInstallationsException/);
+  assert.match(filtered[1], /Generated FID <id> auth=<id> \[pid=4321 matchesAppPid=true appPids=4321\]/);
+  assert.match(filtered[2], /Background system call \[pid=9876 matchesAppPid=false appPids=4321\]/);
+  assert.match(filtered[3], /FirebaseInstallationsException/);
   assert.equal(redactInstallationTokens('fid=dAbCdEfG1234567890_xyz'), 'fid=<id>');
 });
 
@@ -748,10 +757,125 @@ test('Test A per-window epoch slicing attributes diagnostics hosts and formatSte
       filesListing: [],
       matchedDiagnosticsHosts: { 'firebaseinstallations.googleapis.com': 1, 'firebase-settings.crashlytics.com': 1 },
       diagnosticsHostsByWindow,
+      internetHostsByWindow: { a_install_cold_start: { 'connectivitycheck.gstatic.com': 1 }, d_relaunch_wait: { 'deploy-preview-1155--playkcswh.netlify.app': 2 } },
       networkHostCounts: { 'firebaseinstallations.googleapis.com': 1, 'arcade-poker.pl': 1, 'firebase-settings.crashlytics.com': 1 },
+    },
+    testB: {
+      onlineInternetHosts: { 'deploy-preview-1155--playkcswh.netlify.app': 2 },
     },
   });
   assert.match(md, /Diagnostics hosts by window:/);
+  assert.match(md, /Non-diagnostics internet hosts by window:/);
+  assert.match(md, /Online non-diagnostics internet hosts:/);
   assert.match(md, /a_install_cold_start/);
   assert.match(md, /d_relaunch_wait/);
+});
+
+test('positive network control rejects vacuous android.local captures and passes when non-diagnostics internet hosts appear', () => {
+  assert.equal(isInternetHost('android.local'), false);
+  assert.equal(isInternetHost('127.0.0.1'), false);
+  assert.equal(isInternetHost('deploy-preview-1155--playkcswh.netlify.app'), true);
+
+  assert.deepEqual(
+    getNonDiagnosticsInternetHosts({
+      'android.local': 18,
+      'firebaseinstallations.googleapis.com': 2,
+      'connectivitycheck.gstatic.com': 1,
+    }),
+    { 'connectivitycheck.gstatic.com': 1 },
+  );
+
+  // Vacuous run (only android.local) -> FAIL network_not_verified + NOT_RUN dependent check
+  const vacuousA = evaluateTestANetworkChecks({
+    hostSummary: { hostCounts: { 'android.local': 18 }, diagnosticsHosts: {} },
+    hostSummaryByWindow: {
+      a_install_cold_start: { hostCounts: { 'android.local': 9 }, diagnosticsHosts: {} },
+      d_relaunch_wait: { hostCounts: { 'android.local': 9 }, diagnosticsHosts: {} },
+    },
+    executionCompleted: true,
+  });
+  const vacNet = vacuousA.checks.find((c) => c.id === 'a_network_verified');
+  const vacNoDiag = vacuousA.checks.find((c) => c.id === 'a_no_diagnostics_network');
+  assert.equal(vacNet.status, 'FAIL');
+  assert.match(vacNet.details, /network_not_verified/);
+  assert.equal(vacNoDiag.status, 'NOT_RUN');
+
+  // Window (d) dark while window (a) OK -> still fails network_not_verified
+  const missingWinD = evaluateTestANetworkChecks({
+    hostSummary: { hostCounts: { 'connectivitycheck.gstatic.com': 2 }, diagnosticsHosts: {} },
+    hostSummaryByWindow: {
+      a_install_cold_start: { hostCounts: { 'connectivitycheck.gstatic.com': 2 }, diagnosticsHosts: {} },
+      d_relaunch_wait: { hostCounts: {}, diagnosticsHosts: {} },
+    },
+    executionCompleted: true,
+  });
+  assert.equal(missingWinD.checks.find((c) => c.id === 'a_network_verified').status, 'FAIL');
+  assert.equal(missingWinD.checks.find((c) => c.id === 'a_no_diagnostics_network').status, 'NOT_RUN');
+
+  // Valid internet hosts in both (a) and (d) with 0 diagnostics hosts -> PASS + PASS
+  const passA = evaluateTestANetworkChecks({
+    hostSummary: {
+      hostCounts: { 'connectivitycheck.gstatic.com': 2, 'deploy-preview-1155--playkcswh.netlify.app': 4 },
+      diagnosticsHosts: {},
+    },
+    hostSummaryByWindow: {
+      a_install_cold_start: { hostCounts: { 'connectivitycheck.gstatic.com': 2 }, diagnosticsHosts: {} },
+      d_relaunch_wait: { hostCounts: { 'deploy-preview-1155--playkcswh.netlify.app': 4 }, diagnosticsHosts: {} },
+    },
+    executionCompleted: true,
+  });
+  assert.equal(passA.checks.find((c) => c.id === 'a_network_verified').status, 'PASS');
+  assert.equal(passA.checks.find((c) => c.id === 'a_no_diagnostics_network').status, 'PASS');
+
+  // Test B online window without non-diagnostics internet host -> FAIL network_not_verified + NOT_RUN upload check
+  const vacuousB = evaluateTestBNetworkChecks({
+    offlineNet: { hostCounts: {}, diagnosticsHosts: {} },
+    onlineNet: { hostCounts: { 'android.local': 4 }, diagnosticsHosts: {} },
+    hasOfflineRange: true,
+    hasOnlineRange: true,
+    executionCompleted: true,
+  });
+  assert.equal(vacuousB.checks.find((c) => c.id === 'b_offline_no_network').status, 'PASS');
+  assert.equal(vacuousB.checks.find((c) => c.id === 'b_online_network_verified').status, 'FAIL');
+  assert.match(vacuousB.checks.find((c) => c.id === 'b_online_network_verified').details, /network_not_verified/);
+  assert.equal(vacuousB.checks.find((c) => c.id === 'b_online_upload_network').status, 'NOT_RUN');
+});
+
+test('Console PII scan skips Crashlytics metadata fields while still catching PII in payload fields', () => {
+  const metadataCleanEvent = {
+    name: 'projects/123/apps/android/events/evt-1',
+    sampleEvent: 'https://console.firebase.google.com/project/demo/crashlytics/event/1',
+    issueId: 'iss_fatal',
+    eventTime: '2026-12-01T12:00:10.000Z',
+    installationUuid: 'synth-install-uuid-1',
+    issue: {
+      id: 'iss_fatal',
+      name: 'projects/123/apps/android/issues/iss_fatal',
+      sampleEvent: 'https://console.firebase.google.com/project/demo/crashlytics/issue/iss_fatal/sample',
+      uri: 'https://console.firebase.google.com/project/demo/crashlytics/app/android:pl.kcswh/issues/iss_fatal',
+      title: 'CrashedByAdbException',
+      errorType: 'FATAL',
+    },
+    customKeys: { channel: 'stage', source_sha: TEST_SHA },
+    exceptions: [{ type: 'CrashedByAdbException', exceptionMessage: 'Requested by adb' }],
+    threads: [{ name: 'main', crashed: true }],
+    blameFrame: { symbol: 'MainActivity.run', file: 'MainActivity.java' },
+    logs: ['Stage WebView initialized'],
+  };
+
+  assert.deepEqual(scanObjectForPii(metadataCleanEvent), []);
+
+  const payloadLeakyEvent = {
+    ...metadataCleanEvent,
+    threads: [{ name: 'https://leak.example.com/user', crashed: false }],
+    blameFrame: { symbol: 'fn', file: 'https://api.example.com/token' },
+    logs: ['Diagnostics self-test leaked in log', 'eyJhbGciOiJIUzI1NiJ9.payload.sig'],
+  };
+  const findings = scanObjectForPii(payloadLeakyEvent);
+  assert.deepEqual(findings.map((f) => f.path).sort(), [
+    'event.blameFrame.file',
+    'event.logs[0]',
+    'event.logs[1]',
+    'event.threads[0].name',
+  ]);
 });

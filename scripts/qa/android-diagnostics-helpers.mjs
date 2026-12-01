@@ -35,6 +35,7 @@ export const EXPECTED_TEST_A_CHECK_IDS = Object.freeze([
   'a_selftest_trigger',
   'a_crash_relaunch',
   'a_no_report_files',
+  'a_network_verified',
   'a_no_diagnostics_network',
 ]);
 
@@ -47,6 +48,7 @@ export const EXPECTED_TEST_B_CHECK_IDS = Object.freeze([
   'b_offline_expected_codes',
   'b_offline_no_network',
   'b_online_reports_drained',
+  'b_online_network_verified',
   'b_online_upload_network',
 ]);
 
@@ -72,6 +74,7 @@ export const INFO_ALLOWED_CHECK_IDS = new Set([
 
 export const DEPENDENT_CHECK_IDS = new Set([
   'a_no_report_files',
+  'a_network_verified',
   'a_no_diagnostics_network',
   'b_offline_pending_reports',
   'b_offline_custom_keys_allowlist',
@@ -79,6 +82,7 @@ export const DEPENDENT_CHECK_IDS = new Set([
   'b_offline_expected_codes',
   'b_offline_no_network',
   'b_online_reports_drained',
+  'b_online_network_verified',
   'b_online_upload_network',
   ...EXPECTED_CONSOLE_CHECK_IDS,
 ]);
@@ -91,6 +95,8 @@ const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}/;
 const URL_RE = /https?:\/\//i;
 const SELFTEST_MESSAGE_RE = /Diagnostics self-test/i;
+const IPV4_LITERAL_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const LOCAL_HOST_SUFFIX_RE = /\.(?:local|localdomain|localhost|lan|home|internal)$/i;
 
 export function normalizeHostname(raw) {
   if (typeof raw !== 'string') return '';
@@ -109,6 +115,145 @@ export function isUploadHost(hostname) {
   const host = normalizeHostname(hostname);
   if (!host) return false;
   return UPLOAD_HOST_PATTERNS.some((re) => re.test(host));
+}
+
+export function isInternetHost(hostname) {
+  const host = normalizeHostname(hostname);
+  if (!host || host === 'localhost' || !host.includes('.')) return false;
+  if (IPV4_LITERAL_RE.test(host) || LOCAL_HOST_SUFFIX_RE.test(host)) return false;
+  return true;
+}
+
+export function getNonDiagnosticsInternetHosts(hostCounts) {
+  const out = {};
+  for (const [host, count] of Object.entries(hostCounts || {})) {
+    const clean = normalizeHostname(host);
+    if (!clean) continue;
+    if (isInternetHost(clean) && !isDiagnosticsHost(clean)) {
+      out[clean] = (out[clean] || 0) + (Number(count) || 0);
+    }
+  }
+  return out;
+}
+
+function formatHostCountsInline(hostCounts) {
+  const entries = Object.entries(hostCounts || {});
+  return entries.map(([h, c]) => `${h}:${c}`).join(',') || 'none';
+}
+
+export function evaluateTestANetworkChecks({ hostSummary, hostSummaryByWindow = {}, executionCompleted = false }) {
+  const diagnosticsHostsByWindow = {};
+  const internetHostsByWindow = {};
+  for (const [winKey, summary] of Object.entries(hostSummaryByWindow)) {
+    diagnosticsHostsByWindow[winKey] = summary?.diagnosticsHosts || {};
+    internetHostsByWindow[winKey] = getNonDiagnosticsInternetHosts(summary?.hostCounts || {});
+  }
+
+  const checks = [];
+  if (!executionCompleted) {
+    return { checks, diagnosticsHostsByWindow, internetHostsByWindow };
+  }
+
+  const winAInternet = internetHostsByWindow.a_install_cold_start || {};
+  const winDInternet = internetHostsByWindow.d_relaunch_wait || {};
+  const hasWinAInternet = Object.keys(winAInternet).length > 0;
+  const hasWinDInternet = Object.keys(winDInternet).length > 0;
+  const networkVerified = hasWinAInternet && hasWinDInternet;
+
+  checks.push({
+    id: 'a_network_verified',
+    phase: 'Test A',
+    name: 'Test A internet control (non-diagnostics host in windows a & d)',
+    status: networkVerified ? 'PASS' : 'FAIL',
+    details: networkVerified
+      ? `win(a)=[${formatHostCountsInline(winAInternet)}]; win(d)=[${formatHostCountsInline(winDInternet)}]`
+      : `network_not_verified: missing non-diagnostics internet host (win(a)=${formatHostCountsInline(winAInternet)}, win(d)=${formatHostCountsInline(winDInternet)}; all=[${Object.keys(hostSummary?.hostCounts || {}).join(', ') || 'none'}])`,
+  });
+
+  const foundDiag = Object.keys(hostSummary?.diagnosticsHosts || {});
+  const windowSummary = Object.entries(diagnosticsHostsByWindow)
+    .map(([k, hosts]) => {
+      const entries = Object.entries(hosts);
+      return entries.length ? `${k}=[${entries.map(([h, c]) => `${h}:${c}`).join(',')}]` : `${k}=0`;
+    })
+    .join('; ');
+  const windowSuffix = windowSummary ? `; windows: ${windowSummary}` : '';
+
+  if (!networkVerified) {
+    checks.push({
+      id: 'a_no_diagnostics_network',
+      phase: 'Test A',
+      name: 'No Crashlytics/Installations DNS or TLS SNI',
+      status: 'NOT_RUN',
+      details: `NOT_RUN because positive network control failed (network_not_verified)${windowSuffix}`,
+    });
+  } else {
+    checks.push({
+      id: 'a_no_diagnostics_network',
+      phase: 'Test A',
+      name: 'No Crashlytics/Installations DNS or TLS SNI',
+      status: foundDiag.length === 0 ? 'PASS' : 'FAIL',
+      details: foundDiag.length === 0
+        ? `0 diagnostics hosts (${Object.keys(hostSummary?.hostCounts || {}).length} total observed hosts${windowSuffix})`
+        : `Unexpected diagnostics hosts: ${foundDiag.join(', ')}${windowSuffix}`,
+    });
+  }
+
+  return { checks, diagnosticsHostsByWindow, internetHostsByWindow };
+}
+
+export function evaluateTestBNetworkChecks({
+  offlineNet = { hostCounts: {}, diagnosticsHosts: {} },
+  onlineNet = { hostCounts: {}, diagnosticsHosts: {} },
+  hasOfflineRange = false,
+  hasOnlineRange = false,
+  executionCompleted = false,
+}) {
+  const onlineInternetHosts = getNonDiagnosticsInternetHosts(onlineNet?.hostCounts || {});
+  const checks = [];
+  if (!executionCompleted) {
+    return { checks, onlineInternetHosts };
+  }
+
+  if (hasOfflineRange) {
+    const offlineDiag = Object.keys(offlineNet?.diagnosticsHosts || {});
+    checks.push({
+      id: 'b_offline_no_network',
+      phase: 'Test B',
+      name: 'No diagnostics traffic while offline',
+      status: offlineDiag.length === 0 ? 'PASS' : 'FAIL',
+      details: offlineDiag.length === 0
+        ? '0 diagnostics hosts during offline window'
+        : `Unexpected offline diagnostics hosts: ${offlineDiag.join(', ')}`,
+    });
+  }
+
+  if (hasOnlineRange) {
+    const onlineNetOk = Object.keys(onlineInternetHosts).length > 0;
+    const uploadHosts = Object.keys(onlineNet?.diagnosticsHosts || {}).filter(isUploadHost);
+    checks.push({
+      id: 'b_online_network_verified',
+      phase: 'Test B',
+      name: 'Test B online internet control (non-diagnostics host)',
+      status: onlineNetOk ? 'PASS' : 'FAIL',
+      details: onlineNetOk
+        ? `online internet hosts: ${formatHostCountsInline(onlineInternetHosts)}`
+        : `network_not_verified: 0 non-diagnostics internet hosts in online window (all=[${Object.keys(onlineNet?.hostCounts || {}).join(', ') || 'none'}])`,
+    });
+    checks.push({
+      id: 'b_online_upload_network',
+      phase: 'Test B',
+      name: 'Online relaunch shows Crashlytics/Installations DNS/SNI',
+      status: !onlineNetOk ? 'NOT_RUN' : (uploadHosts.length > 0 ? 'PASS' : 'FAIL'),
+      details: !onlineNetOk
+        ? 'NOT_RUN because Test B online network control failed (network_not_verified)'
+        : (uploadHosts.length > 0
+            ? `Observed upload hosts: ${uploadHosts.join(', ')}`
+            : `No Crashlytics/Installations host observed (all online hosts: ${Object.keys(onlineNet?.hostCounts || {}).join(', ') || 'none'})`),
+    });
+  }
+
+  return { checks, onlineInternetHosts };
 }
 
 /**
@@ -579,18 +724,44 @@ export function redactInstallationTokens(text) {
     '$1<id>',
   );
   out = out.replace(/(?<![A-Za-z0-9_./:-])[A-Za-z0-9+/_-]{20,}(?:={1,2})?(?![A-Za-z0-9_./:=-])/g, (token) => {
+    if (/^[VDIWEFA]\/[A-Za-z0-9._-]+$/i.test(token)) return token;
     if (token.length >= 22 && /[0-9_+/=-]/.test(token)) return '<id>';
     return token;
   });
   return out;
 }
 
-export function filterSdkLifecycleLogcatLines(text, maxLines = 60) {
+export function extractLogcatPid(line) {
+  const s = String(line || '');
+  // `-v time` format: `MM-DD HH:MM:SS.mmm L/Tag( 1234): ...`
+  const timeMatch = s.match(/^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+[VDIWEFA]\/[^\s(]+\(\s*(\d+)\):/);
+  if (timeMatch) return timeMatch[1];
+  // `-v threadtime` format: `MM-DD HH:MM:SS.mmm  1234  5678 D Tag: ...`
+  const threadMatch = s.match(/^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+(\d+)\s+\d+\s+[VDIWEFA]\s+/);
+  if (threadMatch) return threadMatch[1];
+  return '';
+}
+
+export function filterSdkLifecycleLogcatLines(text, maxLines = 60, options = {}) {
+  const appPidSet = new Set(
+    (Array.isArray(options?.appPids) ? options.appPids : [])
+      .map((p) => String(p || '').trim())
+      .filter((p) => /^\d+$/.test(p)),
+  );
   const matched = String(text || '')
     .split(/\r?\n/)
     .map((line) => line.trimEnd())
     .filter((line) => line && SDK_LIFECYCLE_LOGCAT_RE.test(line))
-    .map(redactInstallationTokens);
+    .map((line) => {
+      const redacted = redactInstallationTokens(line);
+      if (/FirebaseInstallations/i.test(line)) {
+        const logPid = extractLogcatPid(line);
+        const matchesApp = !logPid || appPidSet.size === 0 ? 'unknown' : String(appPidSet.has(logPid));
+        const appPidDesc = appPidSet.size > 0 ? [...appPidSet].join(',') : 'none';
+        return `${redacted} [pid=${logPid || 'unknown'} matchesAppPid=${matchesApp} appPids=${appPidDesc}]`;
+      }
+      return redacted;
+    });
   return maxLines > 0 ? matched.slice(0, maxLines) : matched;
 }
 
@@ -699,6 +870,7 @@ const CHECK_METADATA = {
   a_selftest_trigger: { phase: 'Test A', name: 'Trigger Diagnostics self-test button' },
   a_crash_relaunch: { phase: 'Test A', name: 'am crash + relaunch + 90s wait' },
   a_no_report_files: { phase: 'Test A', name: 'No Crashlytics report/event files on disk' },
+  a_network_verified: { phase: 'Test A', name: 'Test A internet control (non-diagnostics host in windows a & d)' },
   a_no_diagnostics_network: { phase: 'Test A', name: 'No Crashlytics/Installations DNS or TLS SNI' },
   b_install_cold_start: { phase: 'Test B', name: 'Install & cold start (collection ON)' },
   b_offline_selftest_crash: { phase: 'Test B', name: 'Offline self-test, am crash, and offline relaunch' },
@@ -708,6 +880,7 @@ const CHECK_METADATA = {
   b_offline_expected_codes: { phase: 'Test B', name: 'Expected fatal + 3 non-fatal codes present' },
   b_offline_no_network: { phase: 'Test B', name: 'No diagnostics traffic while offline' },
   b_online_reports_drained: { phase: 'Test B', name: 'Pending report files drained after online relaunch' },
+  b_online_network_verified: { phase: 'Test B', name: 'Test B online internet control (non-diagnostics host)' },
   b_online_upload_network: { phase: 'Test B', name: 'Online relaunch shows Crashlytics/Installations DNS/SNI' },
   console_fatal: { phase: 'Console', name: 'Crashlytics console has FATAL CrashedByAdbException' },
   console_nonfatals: { phase: 'Console', name: 'Crashlytics console has 3 expected non-fatal codes' },
@@ -716,9 +889,17 @@ const CHECK_METADATA = {
 };
 
 const PII_SKIP_KEYS = new Set(['installationUuid', 'installation_uuid']);
+const PII_SKIP_PATHS = new Set([
+  'event.name',
+  'event.sampleEvent',
+  'event.issue.uri',
+  'event.issue.sampleEvent',
+  'event.issue.name',
+]);
 
 export function scanObjectForPii(value, options = {}) {
   const skipKeys = options.skipKeys || PII_SKIP_KEYS;
+  const skipPaths = options.skipPaths || PII_SKIP_PATHS;
   const findings = [];
 
   const visit = (node, pathLabel) => {
@@ -739,7 +920,9 @@ export function scanObjectForPii(value, options = {}) {
     if (typeof node === 'object') {
       for (const [k, v] of Object.entries(node)) {
         if (skipKeys.has(k)) continue;
-        visit(v, pathLabel ? `${pathLabel}.${k}` : k);
+        const nextPath = pathLabel ? `${pathLabel}.${k}` : k;
+        if (skipPaths.has(nextPath)) continue;
+        visit(v, nextPath);
       }
     }
   };
@@ -971,6 +1154,9 @@ export function formatStepSummaryMarkdown(summary) {
   if (summary.testA?.diagnosticsHostsByWindow) {
     lines.push(`- Diagnostics hosts by window: \`${JSON.stringify(summary.testA.diagnosticsHostsByWindow)}\``);
   }
+  if (summary.testA?.internetHostsByWindow) {
+    lines.push(`- Non-diagnostics internet hosts by window: \`${JSON.stringify(summary.testA.internetHostsByWindow)}\``);
+  }
   lines.push(`- All captured hostnames (counts): \`${JSON.stringify(summary.testA?.networkHostCounts || {})}\``);
 
   lines.push('');
@@ -982,6 +1168,9 @@ export function formatStepSummaryMarkdown(summary) {
   lines.push(`- Online \`files/\` entries after drain wait (${testBOnlineFiles.length}): \`${JSON.stringify(testBOnlineFiles)}\``);
   lines.push(`- Offline diagnostics hosts: \`${JSON.stringify(summary.testB?.offlineDiagnosticsHosts || {})}\``);
   lines.push(`- Online diagnostics hosts: \`${JSON.stringify(summary.testB?.onlineDiagnosticsHosts || {})}\``);
+  if (summary.testB?.onlineInternetHosts) {
+    lines.push(`- Online non-diagnostics internet hosts: \`${JSON.stringify(summary.testB.onlineInternetHosts)}\``);
+  }
 
   if (summary.console) {
     lines.push('');

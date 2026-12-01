@@ -11,6 +11,8 @@ import {
   assertPendingOfflineReports,
   evaluateConsoleEvents,
   evaluateOverallStatus,
+  evaluateTestANetworkChecks,
+  evaluateTestBNetworkChecks,
   extractHostsFromCaptureText,
   filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
@@ -20,7 +22,6 @@ import {
   formatStepSummaryMarkdown,
   isCrashlyticsDataPath,
   isCrashlyticsPendingReportFilePath,
-  isUploadHost,
   parseAppFilesListing,
   parseForegroundPackageResumed,
   parseUiAutomatorNodes,
@@ -561,6 +562,45 @@ function setEmulatorNetwork(enabled) {
   }
 }
 
+function checkEmulatorConnectivity() {
+  const pingIp = adbAllowFail(['shell', 'ping', '-c', '1', '-W', '5', '8.8.8.8'], { timeoutMs: 8_000 });
+  if (pingIp.ok) {
+    return { ready: true, method: 'ping_8_8_8_8' };
+  }
+  const dnsCheck = adbAllowFail(['shell', 'ping', '-c', '1', '-W', '5', 'connectivitycheck.gstatic.com'], { timeoutMs: 8_000 });
+  const dnsResolved = /PING\s+\S+\s+\([0-9a-f.:]+\)/i.test(dnsCheck.stdout || '');
+  if (dnsCheck.ok || dnsResolved) {
+    return { ready: true, method: dnsCheck.ok ? 'ping_gstatic' : 'dns_gstatic' };
+  }
+  return {
+    ready: false,
+    method: 'none',
+    details: `ping8888="${(pingIp.stdout || pingIp.stderr).trim()}" dns="${(dnsCheck.stdout || dnsCheck.stderr).trim()}"`,
+  };
+}
+
+async function ensureEmulatorInternetReady() {
+  const initial = checkEmulatorConnectivity();
+  if (initial.ready) {
+    logInfo(`Emulator internet preflight OK (${initial.method})`);
+    return initial;
+  }
+
+  logInfo(`Emulator internet appears down (${initial.details}); enabling wifi/data & disabling airplane mode and waiting up to 60s...`);
+  setEmulatorNetwork(true);
+  for (let waited = 5; waited <= 60; waited += 5) {
+    await waitForAppSettle(5);
+    const probe = checkEmulatorConnectivity();
+    if (probe.ready) {
+      logInfo(`Emulator internet recovered after ${waited}s (${probe.method})`);
+      return probe;
+    }
+  }
+  const last = checkEmulatorConnectivity();
+  logInfo(`Warning: emulator internet preflight still not verified after 60s (${last.details || 'timeout'})`);
+  return last;
+}
+
 async function waitForAppSettle(seconds) {
   await sleep(seconds * 1000);
 }
@@ -638,8 +678,8 @@ function printCrashWindowEvidence({ phaseLabel, logcatPath, startLine }) {
   return verifyCrashWindowLogcat(crashWindowRaw, PACKAGE_ID);
 }
 
-function printSdkLifecycleLogcatWindow({ label, logcatPath, startLine, endLine }) {
-  process.stdout.write(`\n[qa-sdk] === ${label} Firebase SDK logcat (max 60, redacted) ===\n`);
+function printSdkLifecycleLogcatWindow({ label, logcatPath, startLine, endLine, appPids = [] }) {
+  process.stdout.write(`\n[qa-sdk] === ${label} Firebase SDK logcat (max 60, redacted, appPids=${appPids.join(',') || 'unknown'}) ===\n`);
   if (!logcatPath || !existsSync(logcatPath)) {
     process.stdout.write('(logcat file missing)\n');
     return;
@@ -649,7 +689,7 @@ function printSdkLifecycleLogcatWindow({ label, logcatPath, startLine, endLine }
     const from = Math.max(0, (startLine || 1) - 1);
     const to = typeof endLine === 'number' && endLine >= from ? endLine : allLines.length;
     const windowRaw = allLines.slice(from, to).join('\n');
-    const matched = filterSdkLifecycleLogcatLines(windowRaw, 60);
+    const matched = filterSdkLifecycleLogcatLines(windowRaw, 60, { appPids });
     process.stdout.write(`${matched.length ? matched.join('\n') : '(no matching FirebaseInstallations/Crashlytics/Sessions logcat lines)'}\n`);
   } catch (err) {
     process.stdout.write(`(unable to read SDK logcat window: ${err.message})\n`);
@@ -738,13 +778,15 @@ async function cmdTestA() {
   const logcatHandle = startBackgroundLogcat(logcatPath);
 
   const checks = [];
-  const winAStart = Date.now() / 1000;
-  const winALogStart = readLogcatLineCount(logcatPath) + 1;
+  let winAStart = Date.now() / 1000;
+  let winALogStart = readLogcatLineCount(logcatPath) + 1;
   let winALogEnd = null;
   let winAPrinted = false;
+  let winAAppPid = '';
   let winDLogStart = null;
   let winDLogEnd = null;
   let winDPrinted = false;
+  const winDAppPids = [];
   const state = {
     offPr,
     offSha,
@@ -757,12 +799,25 @@ async function cmdTestA() {
       c_crash_to_relaunch: [null, null],
       d_relaunch_wait: [null, null],
     },
+    observedAppPids: {
+      winA: null,
+      winD: [],
+    },
     filesListing: [],
     checks,
   };
 
   let currentPhase = 'test-a:init';
   try {
+    currentPhase = 'test-a:network-preflight';
+    assertEmulatorAlive(currentPhase);
+    await ensureEmulatorInternetReady();
+
+    winAStart = Date.now() / 1000;
+    winALogStart = readLogcatLineCount(logcatPath) + 1;
+    state.testStartEpoch = winAStart;
+    state.windows.a_install_cold_start[0] = winAStart;
+
     currentPhase = 'test-a:install';
     assertEmulatorAlive(currentPhase);
     const apkPath = findApkPath(apkDir, offSha);
@@ -774,13 +829,21 @@ async function cmdTestA() {
     adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseInstallations', 'DEBUG'], { timeoutMs: 10_000 });
     coldStartApp();
     await waitForAppSettle(3);
-    checks.push({ id: 'a_install_launch', phase: 'Test A', name: 'Install & cold start (collection OFF)', status: 'PASS', details: `PR #${offPr} (${offSha.slice(0, 8)})` });
+    winAAppPid = resolveMainAppPid() || getAppPid();
+    state.observedAppPids.winA = winAAppPid || null;
+    checks.push({ id: 'a_install_launch', phase: 'Test A', name: 'Install & cold start (collection OFF)', status: 'PASS', details: `PR #${offPr} (${offSha.slice(0, 8)}, pid=${winAAppPid || 'unknown'})` });
 
     const winBStart = Date.now() / 1000;
     state.windows.a_install_cold_start[1] = winBStart;
     state.windows.b_selftest_before_crash[0] = winBStart;
     winALogEnd = readLogcatLineCount(logcatPath);
-    printSdkLifecycleLogcatWindow({ label: 'Test A window (a) install+cold-start', logcatPath, startLine: winALogStart, endLine: winALogEnd });
+    printSdkLifecycleLogcatWindow({
+      label: 'Test A window (a) install+cold-start',
+      logcatPath,
+      startLine: winALogStart,
+      endLine: winALogEnd,
+      appPids: winAAppPid ? [winAAppPid] : [],
+    });
     winAPrinted = true;
 
     currentPhase = 'test-a:selftest';
@@ -804,14 +867,25 @@ async function cmdTestA() {
     winDLogStart = readLogcatLineCount(logcatPath) + 1;
 
     coldStartApp();
+    const relaunchPidInitial = resolveMainAppPid() || getAppPid();
+    if (relaunchPidInitial) winDAppPids.push(relaunchPidInitial);
     logInfo('Test A waiting ~90s after relaunch...');
     await waitForAppSettle(90);
     assertEmulatorAlive('test-a:post-wait');
+    const relaunchPidPost = resolveMainAppPid() || getAppPid();
+    if (relaunchPidPost && !winDAppPids.includes(relaunchPidPost)) winDAppPids.push(relaunchPidPost);
+    state.observedAppPids.winD = [...winDAppPids];
 
     const winDEnd = Date.now() / 1000;
     state.windows.d_relaunch_wait[1] = winDEnd;
     winDLogEnd = readLogcatLineCount(logcatPath);
-    printSdkLifecycleLogcatWindow({ label: 'Test A window (d) relaunch+90s-wait', logcatPath, startLine: winDLogStart, endLine: winDLogEnd });
+    printSdkLifecycleLogcatWindow({
+      label: 'Test A window (d) relaunch+90s-wait',
+      logcatPath,
+      startLine: winDLogStart,
+      endLine: winDLogEnd,
+      appPids: winDAppPids,
+    });
     winDPrinted = true;
 
     checks.push({ id: 'a_crash_relaunch', phase: 'Test A', name: 'am crash + relaunch + 90s wait', status: 'PASS', details: `${crashDetails}; completed 90s wait` });
@@ -848,10 +922,22 @@ async function cmdTestA() {
   } finally {
     logcatHandle.stop();
     if (!winAPrinted) {
-      printSdkLifecycleLogcatWindow({ label: 'Test A window (a) install+cold-start', logcatPath, startLine: winALogStart, endLine: winALogEnd });
+      printSdkLifecycleLogcatWindow({
+        label: 'Test A window (a) install+cold-start',
+        logcatPath,
+        startLine: winALogStart,
+        endLine: winALogEnd,
+        appPids: winAAppPid ? [winAAppPid] : [],
+      });
     }
     if (winDLogStart !== null && !winDPrinted) {
-      printSdkLifecycleLogcatWindow({ label: 'Test A window (d) relaunch+90s-wait', logcatPath, startLine: winDLogStart, endLine: winDLogEnd });
+      printSdkLifecycleLogcatWindow({
+        label: 'Test A window (d) relaunch+90s-wait',
+        logcatPath,
+        startLine: winDLogStart,
+        endLine: winDLogEnd,
+        appPids: winDAppPids,
+      });
     }
     writeFileSync(path.join(outDir, 'test-a-emulator.json'), JSON.stringify(state, null, 2));
   }
@@ -876,55 +962,59 @@ function cmdVerifyA() {
 
   const executionCompleted = emu.executionCompleted === true;
   let hostSummary = { hostCounts: {}, diagnosticsHosts: {}, totalEvents: 0 };
-  const diagnosticsHostsByWindow = {};
+  let diagnosticsHostsByWindow = {};
+  let internetHostsByWindow = {};
 
   if (existsSync(pcapPath)) {
     try {
       const tsharkText = runTshark(pcapPath);
       hostSummary = extractHostsFromCaptureText(tsharkText, { minEpoch: emu.testStartEpoch });
+      const hostSummaryByWindow = {};
       for (const [winKey, range] of Object.entries(emu.windows || {})) {
         if (!Array.isArray(range) || typeof range[0] !== 'number') continue;
-        const winHosts = extractHostsFromCaptureText(tsharkText, {
+        hostSummaryByWindow[winKey] = extractHostsFromCaptureText(tsharkText, {
           minEpoch: range[0],
           ...(typeof range[1] === 'number' ? { maxEpoch: range[1] } : {}),
         });
-        diagnosticsHostsByWindow[winKey] = winHosts.diagnosticsHosts;
       }
-      if (executionCompleted) {
-        const foundDiag = Object.keys(hostSummary.diagnosticsHosts);
-        const windowSummary = Object.entries(diagnosticsHostsByWindow)
-          .map(([k, hosts]) => {
-            const entries = Object.entries(hosts);
-            return entries.length ? `${k}=[${entries.map(([h, c]) => `${h}:${c}`).join(',')}]` : `${k}=0`;
-          })
-          .join('; ');
-        const windowSuffix = windowSummary ? `; windows: ${windowSummary}` : '';
-        emu.checks.push({
-          id: 'a_no_diagnostics_network',
-          phase: 'Test A',
-          name: 'No Crashlytics/Installations DNS or TLS SNI',
-          status: foundDiag.length === 0 ? 'PASS' : 'FAIL',
-          details: foundDiag.length === 0
-            ? `0 diagnostics hosts (${Object.keys(hostSummary.hostCounts).length} total observed hosts${windowSuffix})`
-            : `Unexpected diagnostics hosts: ${foundDiag.join(', ')}${windowSuffix}`,
-        });
-      }
+      const netEval = evaluateTestANetworkChecks({
+        hostSummary,
+        hostSummaryByWindow,
+        executionCompleted,
+      });
+      diagnosticsHostsByWindow = netEval.diagnosticsHostsByWindow;
+      internetHostsByWindow = netEval.internetHostsByWindow;
+      emu.checks.push(...netEval.checks);
     } catch (err) {
+      emu.checks.push({
+        id: 'a_network_verified',
+        phase: 'Test A',
+        name: 'Test A internet control (non-diagnostics host in windows a & d)',
+        status: executionCompleted ? 'FAIL' : 'NOT_RUN',
+        details: err.message,
+      });
       emu.checks.push({
         id: 'a_no_diagnostics_network',
         phase: 'Test A',
         name: 'No Crashlytics/Installations DNS or TLS SNI',
-        status: executionCompleted ? 'FAIL' : 'NOT_RUN',
-        details: err.message,
+        status: 'NOT_RUN',
+        details: `NOT_RUN: pcap analysis error (${err.message})`,
       });
     }
   } else if (executionCompleted) {
     emu.checks.push({
+      id: 'a_network_verified',
+      phase: 'Test A',
+      name: 'Test A internet control (non-diagnostics host in windows a & d)',
+      status: 'FAIL',
+      details: `Packet capture file missing: ${pcapPath}`,
+    });
+    emu.checks.push({
       id: 'a_no_diagnostics_network',
       phase: 'Test A',
       name: 'No Crashlytics/Installations DNS or TLS SNI',
-      status: 'FAIL',
-      details: `Packet capture file missing: ${pcapPath}`,
+      status: 'NOT_RUN',
+      details: `NOT_RUN: packet capture file missing (${pcapPath})`,
     });
   }
 
@@ -942,6 +1032,7 @@ function cmdVerifyA() {
     networkHostCounts: hostSummary.hostCounts,
     matchedDiagnosticsHosts: hostSummary.diagnosticsHosts,
     diagnosticsHostsByWindow,
+    internetHostsByWindow,
   };
   writeFileSync(path.join(outDir, 'test-a-result.json'), JSON.stringify(result, null, 2));
 }
@@ -1422,47 +1513,36 @@ function cmdVerifyBAndReport() {
   const bCompleted = resB.executionCompleted === true;
   let offlineNet = { hostCounts: {}, diagnosticsHosts: {}, totalEvents: 0 };
   let onlineNet = { hostCounts: {}, diagnosticsHosts: {}, totalEvents: 0 };
+  let onlineInternetHosts = {};
 
   if (pcapPath && existsSync(pcapPath)) {
     try {
       const tsharkText = runTshark(pcapPath);
-      if (typeof resB.offlineStartEpoch === 'number' && typeof resB.onlineStartEpoch === 'number') {
+      const hasOfflineRange = typeof resB.offlineStartEpoch === 'number' && typeof resB.onlineStartEpoch === 'number';
+      if (hasOfflineRange) {
         offlineNet = extractHostsFromCaptureText(tsharkText, {
           minEpoch: resB.offlineStartEpoch,
           maxEpoch: resB.onlineStartEpoch,
         });
-        if (bCompleted) {
-          const offlineDiag = Object.keys(offlineNet.diagnosticsHosts);
-          resB.checks.push({
-            id: 'b_offline_no_network',
-            phase: 'Test B',
-            name: 'No diagnostics traffic while offline',
-            status: offlineDiag.length === 0 ? 'PASS' : 'FAIL',
-            details: offlineDiag.length === 0
-              ? '0 diagnostics hosts during offline window'
-              : `Unexpected offline diagnostics hosts: ${offlineDiag.join(', ')}`,
-          });
-        }
       }
 
-      if (typeof resB.onlineStartEpoch === 'number') {
+      const hasOnlineRange = typeof resB.onlineStartEpoch === 'number';
+      if (hasOnlineRange) {
         onlineNet = extractHostsFromCaptureText(tsharkText, {
           minEpoch: resB.onlineStartEpoch,
           maxEpoch: (resB.onlineEndEpoch || Date.now() / 1000) + 5,
         });
-        if (bCompleted) {
-          const uploadHosts = Object.keys(onlineNet.diagnosticsHosts).filter(isUploadHost);
-          resB.checks.push({
-            id: 'b_online_upload_network',
-            phase: 'Test B',
-            name: 'Online relaunch shows Crashlytics/Installations DNS/SNI',
-            status: uploadHosts.length > 0 ? 'PASS' : 'FAIL',
-            details: uploadHosts.length > 0
-              ? `Observed upload hosts: ${uploadHosts.join(', ')}`
-              : `No Crashlytics/Installations host observed (all online hosts: ${Object.keys(onlineNet.hostCounts).join(', ') || 'none'})`,
-          });
-        }
       }
+
+      const netBEval = evaluateTestBNetworkChecks({
+        offlineNet,
+        onlineNet,
+        hasOfflineRange,
+        hasOnlineRange,
+        executionCompleted: bCompleted,
+      });
+      onlineInternetHosts = netBEval.onlineInternetHosts;
+      resB.checks.push(...netBEval.checks);
     } catch (err) {
       resB.checks.push({
         id: 'b_pcap_error',
@@ -1530,6 +1610,7 @@ function cmdVerifyBAndReport() {
       networkHostCounts: resA.networkHostCounts || {},
       matchedDiagnosticsHosts: resA.matchedDiagnosticsHosts || {},
       diagnosticsHostsByWindow: resA.diagnosticsHostsByWindow || {},
+      internetHostsByWindow: resA.internetHostsByWindow || {},
     },
     testB: {
       preRelaunchFilesListing: redactFileListing(resB.preRelaunchFilesListing || []),
@@ -1541,6 +1622,7 @@ function cmdVerifyBAndReport() {
       offlineDiagnosticsHosts: offlineNet.diagnosticsHosts,
       onlineNetworkHostCounts: onlineNet.hostCounts,
       onlineDiagnosticsHosts: onlineNet.diagnosticsHosts,
+      onlineInternetHosts,
     },
     console: {
       matchedEventCount: resConsole.matchedEventCount ?? 0,
