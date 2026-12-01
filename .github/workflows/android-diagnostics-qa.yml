@@ -542,7 +542,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.resolve.outputs.main_sha }}
+          ref: ${{ steps.resolve.outputs.main_checkout_ref }}
           path: src-main
           persist-credentials: false
 
@@ -556,13 +556,23 @@ jobs:
         working-directory: src-t014
         run: node --test tests/mobile-poker-security.test.mjs tests/mobile-poker-preview.test.mjs tests/mobile-poker-audio.test.mjs tests/mobile-poker-channel.test.mjs
 
-      - name: Resolve matching native Preview for T014 PR
+      - name: Resolve matching native Preview for main merged PR and T014 PR
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ steps.resolve.outputs.t014_pr }}
-          SOURCE_SHA: ${{ steps.resolve.outputs.t014_sha }}
-          MOBILE_PREVIEW_BINDING: ${{ runner.temp }}/d7-preview-binding.json
-        run: node src-t014/mobile/poker/preview-preflight.mjs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C src-main rev-parse HEAD)" = "${{ steps.resolve.outputs.main_preview_sha }}"
+          test "$(git -C src-t014 rev-parse HEAD)" = "${{ steps.resolve.outputs.t014_sha }}"
+          PR_NUMBER="${{ steps.resolve.outputs.main_pr }}" \
+            SOURCE_SHA="${{ steps.resolve.outputs.main_preview_sha }}" \
+            MOBILE_PREVIEW_BINDING="${{ runner.temp }}/d7-main-preview-binding.json" \
+            SECURITY_CJS_PATH="src-main/mobile/poker/security.cjs" \
+            node scripts/qa/android-diagnostics-qa.mjs resolve-merged-preview-binding
+          PR_NUMBER="${{ steps.resolve.outputs.t014_pr }}" \
+            SOURCE_SHA="${{ steps.resolve.outputs.t014_sha }}" \
+            MOBILE_PREVIEW_BINDING="${{ runner.temp }}/d7-preview-binding.json" \
+            node src-t014/mobile/poker/preview-preflight.mjs
 
       - name: Locked mobile dependencies (main & T014)
         shell: bash
@@ -581,17 +591,16 @@ jobs:
           (cd src-t014/mobile/poker && node licensed-audio.mjs decrypt)
 
       - name: Build main and T014 debug APKs with shared debug keystore
-        env:
-          PR_NUMBER: ${{ steps.resolve.outputs.t014_pr }}
-          SOURCE_SHA: ${{ steps.resolve.outputs.t014_sha }}
-          MOBILE_PREVIEW_BINDING: ${{ runner.temp }}/d7-preview-binding.json
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/apk-d7" "${RUNNER_TEMP}/qa-out-t014-d7"
           (
             cd src-main/mobile/poker
-            env -u CI -u GITHUB_ACTIONS node package-web.mjs
+            PR_NUMBER="${{ steps.resolve.outputs.main_pr }}" \
+              SOURCE_SHA="${{ steps.resolve.outputs.main_preview_sha }}" \
+              MOBILE_PREVIEW_BINDING="${{ runner.temp }}/d7-main-preview-binding.json" \
+              node package-web.mjs
             ./node_modules/.bin/cap add android
             node configure-android.mjs
             ./node_modules/.bin/cap sync android
@@ -600,7 +609,10 @@ jobs:
           )
           (
             cd src-t014/mobile/poker
-            node package-web.mjs
+            PR_NUMBER="${{ steps.resolve.outputs.t014_pr }}" \
+              SOURCE_SHA="${{ steps.resolve.outputs.t014_sha }}" \
+              MOBILE_PREVIEW_BINDING="${{ runner.temp }}/d7-preview-binding.json" \
+              node package-web.mjs
             ./node_modules/.bin/cap add android
             node configure-android.mjs
             ./node_modules/.bin/cap sync android

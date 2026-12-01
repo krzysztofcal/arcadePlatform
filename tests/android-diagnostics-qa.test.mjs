@@ -46,6 +46,7 @@ import {
   formatT014SummaryMarkdown,
   formatTestCStepSummaryMarkdown,
   getNonDiagnosticsInternetHosts,
+  hasAppLogcatLines,
   inspectMergedManifestForFirebaseInit,
   inspectT014MergedManifest,
   isDiagnosticsHost,
@@ -1723,4 +1724,87 @@ test('T014 check sets fail closed when D11 is NOT_RUN and formatT014SummaryMarkd
   });
   assert.equal(zeroNet.checks[0].status, 'PASS');
   assert.equal(zeroNet.checks[1].status, 'PASS');
+});
+
+test('inspectT014MergedManifest parses real aapt2 http://schemas.android.com/apk/res/android attributes and rejects vacuous manifests', () => {
+  const realAapt2Stage = [
+    'N: android=http://schemas.android.com/apk/res/android',
+    '  E: manifest (line=2)',
+    '    A: package="pl.kcswh.arcadepoker.stage" (Raw: "pl.kcswh.arcadepoker.stage")',
+    '    E: application (line=15)',
+    '      E: meta-data (line=20)',
+    '        A: http://schemas.android.com/apk/res/android:name(0x01010003)="firebase_crashlytics_collection_enabled" (Raw: "firebase_crashlytics_collection_enabled")',
+    '        A: http://schemas.android.com/apk/res/android:value(0x01010024)=(type 0x12)0x0',
+    '      E: meta-data (line=25)',
+    '        A: http://schemas.android.com/apk/res/android:name(0x01010003)="poker_diagnostics_enabled" (Raw: "poker_diagnostics_enabled")',
+    '        A: http://schemas.android.com/apk/res/android:value(0x01010024)=(type 0x12)0xffffffff',
+    '      E: receiver (line=30)',
+    '        A: http://schemas.android.com/apk/res/android:name(0x01010003)=".PokerDiagnosticsGateReceiver" (Raw: ".PokerDiagnosticsGateReceiver")',
+    '        A: http://schemas.android.com/apk/res/android:enabled(0x0101000e)=(type 0x12)0x0',
+    '        A: http://schemas.android.com/apk/res/android:exported(0x01010010)=(type 0x12)0x0',
+    '      E: service (line=40)',
+    '        A: http://schemas.android.com/apk/res/android:name(0x01010003)="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService" (Raw: "com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService")',
+    '        A: http://schemas.android.com/apk/res/android:enabled(0x0101000e)=(type 0x12)0x0',
+  ].join('\n');
+
+  const parsedStage = inspectT014MergedManifest(realAapt2Stage, 'pl.kcswh.arcadepoker.stage');
+  assert.equal(parsedStage.ok, true);
+  assert.equal(parsedStage.pokerDiagnosticsEnabled, 'true');
+  assert.equal(parsedStage.crashlyticsCollectionEnabled, 'false');
+  assert.equal(parsedStage.transportDefaultsDisabled, true);
+  assert.equal(parsedStage.gateDefaultsDisabled, true);
+  assert.deepEqual(parsedStage.gateComponents.map((g) => g.name), ['pl.kcswh.arcadepoker.stage.PokerDiagnosticsGateReceiver']);
+
+  // Missing DataTransport components must FAIL (never vacuous PASS)
+  const noTransport = realAapt2Stage.replace(/JobInfoSchedulerService/g, 'UnrelatedService');
+  const parsedNoTransport = inspectT014MergedManifest(noTransport, 'pl.kcswh.arcadepoker.stage');
+  assert.equal(parsedNoTransport.transportDefaultsDisabled, false);
+  assert.equal(parsedNoTransport.ok, false);
+
+  // Missing gate receiver must FAIL (never vacuous PASS)
+  const noGate = realAapt2Stage.replace(/\.PokerDiagnosticsGateReceiver/g, '.UnrelatedReceiver');
+  const parsedNoGate = inspectT014MergedManifest(noGate, 'pl.kcswh.arcadepoker.stage');
+  assert.equal(parsedNoGate.gateDefaultsDisabled, false);
+  assert.equal(parsedNoGate.ok, false);
+
+  // Missing poker_diagnostics_enabled must FAIL
+  const noElig = realAapt2Stage.replace(/poker_diagnostics_enabled/g, 'other_meta');
+  const parsedNoElig = inspectT014MergedManifest(noElig, 'pl.kcswh.arcadepoker.stage');
+  assert.equal(parsedNoElig.pokerDiagnosticsEnabled, null);
+  assert.equal(parsedNoElig.ok, false);
+
+  // areComponentsDisabledInRuntime fails closed on empty target list or missing package
+  assert.equal(areComponentsDisabledInRuntime([], [], { foundPackage: true }).allDisabled, false);
+  assert.equal(areComponentsDisabledInRuntime(['a.B'], [{ name: 'a.B', enabled: 'false' }], { foundPackage: false }).allDisabled, false);
+});
+
+test('app logcat parsers match exact withdrawal cutoff_ms and fid_delete lines and hasAppLogcatLines rejects empty windows', () => {
+  const exactAppLog = [
+    '12-01 21:55:00.123 I/PokerDiagnostics( 7100): withdrawal cutoff_ms=1796162100123',
+    '12-01 21:55:00.456 I/PokerDiagnostics( 7100): withdrawal fid_delete=timeout',
+  ].join('\n');
+
+  const cutoff = parseCutoffTimestampFromLogcat(exactAppLog, { appPids: ['7100'] });
+  assert.equal(cutoff.found, true);
+  assert.equal(cutoff.source, 'explicit_ms');
+  assert.equal(cutoff.cutoffMs, 1796162100123);
+
+  const fid = parseFidDeleteFromLogcat(exactAppLog, ['7100']);
+  assert.equal(fid.found, true);
+  assert.equal(fid.status, 'timeout');
+
+  assert.equal(hasAppLogcatLines('', 'pl.kcswh.arcadepoker.stage', ['7100']), false);
+  assert.equal(hasAppLogcatLines('12-01 21:55:00.000 D/Unrelated( 999): noise', 'pl.kcswh.arcadepoker.stage', ['7100']), false);
+  assert.equal(hasAppLogcatLines(exactAppLog, 'pl.kcswh.arcadepoker.stage', ['7100']), true);
+});
+
+test('D7 workflow builds main and T014 trees with separate SOURCE_SHA and Preview bindings without bypassing CI', () => {
+  const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
+  assert.doesNotMatch(yml, /env -u CI -u GITHUB_ACTIONS/);
+  assert.match(yml, /resolve-merged-preview-binding/);
+  assert.match(yml, /SOURCE_SHA="\$\{\{\s*steps\.resolve\.outputs\.main_preview_sha\s*\}\}"/);
+  assert.match(yml, /MOBILE_PREVIEW_BINDING="\$\{\{\s*runner\.temp\s*\}\}\/d7-main-preview-binding\.json"/);
+
+  const qaScript = readFileSync('scripts/qa/android-diagnostics-qa.mjs', 'utf8');
+  assert.match(qaScript, /if \(toolName === 'aapt2' \|\| toolName === 'apksigner'\)/);
 });

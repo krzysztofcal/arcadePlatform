@@ -2256,7 +2256,7 @@ export function parseCutoffTimestampFromLogcat(logcatText, options = {}) {
     const info = extractLogcatLineInfo(line);
     if (!info || info.tag !== 'PokerDiagnostics') continue;
     if (pidSet.size > 0 && !pidSet.has(info.pid)) continue;
-    if (!/\bcutoff\b/i.test(info.message)) continue;
+    if (!/\bcutoff(?:_ms|_at|_iso)?\b/i.test(info.message)) continue;
 
     const msMatch = info.message.match(/\bcutoff(?:_ms|_at)?=(\d{12,})\b/i);
     if (msMatch) {
@@ -2450,9 +2450,41 @@ export function parseDumpsysPackageComponents(dumpsysOutput, packageName) {
 }
 
 /**
+ * Return true if `logcatText` contains at least one line emitted by the app or naming `packageName`.
+ * Used to fail closed when `adb logcat` died and a window is vacuously empty.
+ */
+export function hasAppLogcatLines(logcatText, packageName, appPids = []) {
+  const pidSet = normalizePidSet(appPids);
+  const pkg = String(packageName || '').trim();
+  for (const rawLine of String(logcatText || '').split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    if (pkg && line.includes(pkg)) return true;
+    const info = extractLogcatLineInfo(line);
+    if (!info) continue;
+    if (pidSet.size > 0 && pidSet.has(info.pid)) return true;
+    if (info.tag === 'PokerDiagnostics' && (pidSet.size === 0 || pidSet.has(info.pid))) return true;
+  }
+  return false;
+}
+
+/**
  * Verify that every component in `componentNames` is effectively disabled at runtime.
  */
 export function areComponentsDisabledInRuntime(componentNames, manifestComponents = [], pkgComponents = {}) {
+  const targets = Array.isArray(componentNames) ? componentNames.filter(Boolean) : [];
+  if (targets.length === 0) {
+    return {
+      allDisabled: false,
+      enabledUnexpectedly: ['no_target_components'],
+    };
+  }
+  if (pkgComponents?.foundPackage === false) {
+    return {
+      allDisabled: false,
+      enabledUnexpectedly: ['package_not_found'],
+    };
+  }
   const disabledSet = new Set(pkgComponents.disabledComponents || []);
   const enabledSet = new Set(pkgComponents.enabledComponents || []);
   const manifestEnabledByName = new Map(
@@ -2460,7 +2492,7 @@ export function areComponentsDisabledInRuntime(componentNames, manifestComponent
   );
 
   const enabledUnexpectedly = [];
-  for (const name of componentNames || []) {
+  for (const name of targets) {
     if (enabledSet.has(name)) {
       enabledUnexpectedly.push(name);
       continue;
@@ -2486,6 +2518,14 @@ function normalizeAapt2BoolAttr(rawValue) {
   return strMatch ? strMatch[1] : null;
 }
 
+function resolveComponentClassName(rawName, packageName) {
+  const name = String(rawName || '').trim();
+  if (!name) return '';
+  if (name.startsWith('.') && packageName) return `${packageName}${name}`;
+  if (!name.includes('.') && packageName) return `${packageName}.${name}`;
+  return name;
+}
+
 /**
  * Inspect merged AndroidManifest (aapt2 xmltree or apkanalyzer XML) for T014 gates,
  * eligibility metadata, gate component, and DataTransport component defaults.
@@ -2497,9 +2537,12 @@ export function inspectT014MergedManifest(manifestText, expectedPackage = '') {
     return {
       ...base,
       packageName: '',
+      packageOk: false,
       pokerDiagnosticsEnabled: null,
       transportComponents: [],
       gateComponents: [],
+      transportDefaultsDisabled: false,
+      gateDefaultsDisabled: false,
       ok: false,
     };
   }
@@ -2509,13 +2552,23 @@ export function inspectT014MergedManifest(manifestText, expectedPackage = '') {
   if (pkgXmlMatch) {
     packageName = pkgXmlMatch[1];
   } else {
-    const pkgAaptMatch = text.match(/A:\s*package="([^"]+)"/);
+    const pkgAaptMatch = text.match(/A:\s*(?:http:\/\/schemas\.android\.com\/apk\/res\/android:|android:)?package="([^"]+)"/);
     if (pkgAaptMatch) packageName = pkgAaptMatch[1];
   }
 
   let pokerDiagnosticsEnabled = null;
   const transportComponents = [];
   const gateComponents = [];
+
+  const classifyComponent = (tag, rawName, enabled) => {
+    const name = resolveComponentClassName(rawName, packageName);
+    if (!name) return;
+    if (/datatransport|firebase/i.test(name)) {
+      transportComponents.push({ tag, name, enabled });
+    } else if (/PokerDiagnostics|DiagnosticsGate|ConsentGate/i.test(name)) {
+      gateComponents.push({ tag, name, enabled });
+    }
+  };
 
   if (/<manifest\b/i.test(text)) {
     const diagMeta = text.match(/<meta-data\b[^>]*android:name="poker_diagnostics_enabled"[^>]*android:value="([^"]*)"/i)
@@ -2524,14 +2577,9 @@ export function inspectT014MergedManifest(manifestText, expectedPackage = '') {
 
     for (const m of text.matchAll(/<(service|receiver|activity-alias)\b([^>]*)>/gi)) {
       const attrs = m[2];
-      const name = attrs.match(/\bandroid:name="([^"]+)"/i)?.[1] || '';
+      const rawName = attrs.match(/\bandroid:name="([^"]+)"/i)?.[1] || '';
       const enabled = attrs.match(/\bandroid:enabled="([^"]+)"/i)?.[1]?.toLowerCase() ?? null;
-      if (!name) continue;
-      if (/datatransport|firebase/i.test(name)) {
-        transportComponents.push({ tag: m[1].toLowerCase(), name, enabled });
-      } else if (/PokerDiagnostics|DiagnosticsGate|ConsentGate/i.test(name)) {
-        gateComponents.push({ tag: m[1].toLowerCase(), name, enabled });
-      }
+      classifyComponent(m[1].toLowerCase(), rawName, enabled);
     }
   } else {
     const lines = text.split(/\r?\n/);
@@ -2541,11 +2589,7 @@ export function inspectT014MergedManifest(manifestText, expectedPackage = '') {
       if (currentEl.tag === 'meta-data' && currentEl.name === 'poker_diagnostics_enabled') {
         pokerDiagnosticsEnabled = currentEl.value ? currentEl.value.toLowerCase() : null;
       } else if (['service', 'receiver', 'activity-alias'].includes(currentEl.tag) && currentEl.name) {
-        if (/datatransport|firebase/i.test(currentEl.name)) {
-          transportComponents.push({ tag: currentEl.tag, name: currentEl.name, enabled: currentEl.enabled });
-        } else if (/PokerDiagnostics|DiagnosticsGate|ConsentGate/i.test(currentEl.name)) {
-          gateComponents.push({ tag: currentEl.tag, name: currentEl.name, enabled: currentEl.enabled });
-        }
+        classifyComponent(currentEl.tag, currentEl.name, currentEl.enabled);
       }
       currentEl = null;
     };
@@ -2560,7 +2604,7 @@ export function inspectT014MergedManifest(manifestText, expectedPackage = '') {
       if (!currentEl) continue;
       const attrMatch = line.match(/^(\s*)A:\s*(.+)$/);
       if (!attrMatch || attrMatch[1].length <= currentEl.indent) continue;
-      const attr = attrMatch[2];
+      const attr = attrMatch[2].replace(/^http:\/\/schemas\.android\.com\/apk\/res\/android:/, 'android:');
       if (/^android:name\(/.test(attr)) {
         const nm = attr.match(/="([^"]*)"/) || attr.match(/\(Raw:\s*"([^"]*)"\)/);
         if (nm) currentEl.name = nm[1];
@@ -2574,9 +2618,10 @@ export function inspectT014MergedManifest(manifestText, expectedPackage = '') {
   }
 
   const packageOk = !expectedPackage || packageName === expectedPackage;
-  const transportDefaultsDisabled = transportComponents
-    .filter((c) => DATATRANSPORT_COMPONENT_NAMES.includes(c.name))
-    .every((c) => c.enabled === 'false');
+  const matchedTransport = transportComponents.filter((c) => DATATRANSPORT_COMPONENT_NAMES.includes(c.name));
+  const transportDefaultsDisabled = matchedTransport.length >= 1 && matchedTransport.every((c) => c.enabled === 'false');
+  const gateDefaultsDisabled = gateComponents.length >= 1 && gateComponents.every((c) => c.enabled === 'false');
+  const eligibleAttrPresent = pokerDiagnosticsEnabled === 'true' || pokerDiagnosticsEnabled === 'false';
 
   return {
     ...base,
@@ -2586,7 +2631,8 @@ export function inspectT014MergedManifest(manifestText, expectedPackage = '') {
     transportComponents,
     gateComponents,
     transportDefaultsDisabled,
-    ok: base.ok && packageOk && base.crashlyticsCollectionEnabled === 'false',
+    gateDefaultsDisabled,
+    ok: base.ok && packageOk && base.crashlyticsCollectionEnabled === 'false' && eligibleAttrPresent && transportDefaultsDisabled && gateDefaultsDisabled,
   };
 }
 

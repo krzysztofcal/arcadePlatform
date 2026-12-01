@@ -70,6 +70,69 @@ async function resolvePrArtifact({ repo, prNumber, token }) {
   };
 }
 
+async function resolveMergedPrPreviewForCommit({ repo, commitSha, token }) {
+  const pulls = await githubGet(
+    `https://api.github.com/repos/${repo}/commits/${commitSha}/pulls?per_page=10`,
+    token,
+  );
+  const candidates = (Array.isArray(pulls) ? pulls : []).filter(
+    (p) => p && p.head?.repo?.full_name === repo && p.merged_at && /^[0-9a-f]{40}$/.test(p.head?.sha || ''),
+  );
+  // Prefer PR whose merge_commit_sha matches commitSha directly.
+  candidates.sort((a, b) => Number(b.merge_commit_sha === commitSha) - Number(a.merge_commit_sha === commitSha));
+  for (const pr of candidates) {
+    const statusPayload = await githubGet(
+      `https://api.github.com/repos/${repo}/commits/${pr.head.sha}/status`,
+      token,
+    );
+    const expectedOrigin = `https://deploy-preview-${pr.number}--playkcswh.netlify.app`;
+    const preview = (statusPayload?.statuses || []).find((s) => s && s.context === 'netlify/playkcswh/deploy-preview');
+    if (preview?.state === 'success') {
+      try {
+        const parsed = new URL(preview.target_url);
+        if (parsed.origin === expectedOrigin) {
+          return {
+            prNumber: String(pr.number),
+            headSha: pr.head.sha,
+            checkoutRef: `refs/pull/${pr.number}/head`,
+          };
+        }
+      } catch {
+        // Ignore invalid target_url and keep searching.
+      }
+    }
+  }
+  return null;
+}
+
+async function resolveMainWithPreview({ repo, t014Sha, token }) {
+  const mainCommit = await githubGet(`https://api.github.com/repos/${repo}/commits/main`, token);
+  const mainSha = mainCommit?.sha;
+  if (!mainSha || !/^[0-9a-f]{40}$/.test(mainSha)) {
+    throw new Error('Failed to resolve main HEAD SHA');
+  }
+  let preview = await resolveMergedPrPreviewForCommit({ repo, commitSha: mainSha, token });
+  let mergeBaseSha = '';
+  if (!preview && t014Sha) {
+    const compare = await githubGet(`https://api.github.com/repos/${repo}/compare/${mainSha}...${t014Sha}`, token);
+    mergeBaseSha = compare?.merge_base_commit?.sha || '';
+    if (/^[0-9a-f]{40}$/.test(mergeBaseSha)) {
+      preview = await resolveMergedPrPreviewForCommit({ repo, commitSha: mergeBaseSha, token });
+    }
+  }
+  if (!preview) {
+    throw new Error(
+      `BLOCKED: no live Netlify Deploy Preview found for main (${mainSha})${mergeBaseSha ? ` or merge-base (${mergeBaseSha})` : ''}`,
+    );
+  }
+  return {
+    mainSha,
+    mainPr: preview.prNumber,
+    mainPreviewSha: preview.headSha,
+    mainCheckoutRef: preview.checkoutRef,
+  };
+}
+
 async function main() {
   const token = process.env.GITHUB_TOKEN;
   const repo = process.env.GITHUB_REPOSITORY;
@@ -87,12 +150,15 @@ async function main() {
     const sourceOnly = process.env.T014_SOURCE_ONLY === '1';
     const resolveMain = process.env.RESOLVE_MAIN === '1';
     const lines = [];
+    let resolvedT014Sha = '';
     if (sourceOnly) {
       const head = await resolvePrHead({ repo, prNumber: t014Pr, token });
+      resolvedT014Sha = head.headSha;
       lines.push(`t014_pr=${head.prNumber}`, `t014_sha=${head.headSha}`);
       process.stdout.write(`Resolved T014 PR #${head.prNumber} (${head.headSha}) source-only\n`);
     } else {
       const t014 = await resolvePrArtifact({ repo, prNumber: t014Pr, token });
+      resolvedT014Sha = t014.headSha;
       lines.push(
         `t014_pr=${t014.prNumber}`,
         `t014_sha=${t014.headSha}`,
@@ -102,13 +168,16 @@ async function main() {
       process.stdout.write(`Resolved T014 PR #${t014.prNumber} (${t014.headSha}) run ${t014.runId} -> ${t014.artifactName}\n`);
     }
     if (resolveMain) {
-      const mainCommit = await githubGet(`https://api.github.com/repos/${repo}/commits/main`, token);
-      const mainSha = mainCommit?.sha;
-      if (!mainSha || !/^[0-9a-f]{40}$/.test(mainSha)) {
-        throw new Error('Failed to resolve main HEAD SHA');
-      }
-      lines.push(`main_sha=${mainSha}`);
-      process.stdout.write(`Resolved main HEAD (${mainSha})\n`);
+      const mainInfo = await resolveMainWithPreview({ repo, t014Sha: resolvedT014Sha, token });
+      lines.push(
+        `main_sha=${mainInfo.mainSha}`,
+        `main_pr=${mainInfo.mainPr}`,
+        `main_preview_sha=${mainInfo.mainPreviewSha}`,
+        `main_checkout_ref=${mainInfo.mainCheckoutRef}`,
+      );
+      process.stdout.write(
+        `Resolved main HEAD (${mainInfo.mainSha}) -> PR #${mainInfo.mainPr} preview SHA ${mainInfo.mainPreviewSha} (${mainInfo.mainCheckoutRef})\n`,
+      );
     }
     if (outputPath) {
       appendFileSync(outputPath, `${lines.join('\n')}\n`, 'utf8');
