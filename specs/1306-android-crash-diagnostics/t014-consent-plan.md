@@ -1,6 +1,6 @@
 # T014 — Diagnostics consent: grant, refusal, withdrawal and upgrade (plan)
 
-**Status:** plan for OWNER approval. No code is approved by this document.
+**Status:** APPROVED by the OWNER on 2026-12-01 with all recommendations: T014-D1 (a), T014-D2 build both APKs in one QA job, T014-D3 yes, T014-D4 (b). Implementation proceeds under the existing gates (no Production eligibility, no merge without OWNER).
 **Inputs:**
 - D4 = C (OWNER, 2026-12-01, [#1306 comment 7323575908](https://github.com/krzysztofcal/arcadePlatform/issues/1306#issuecomment-7323575908)): opt-in, and the SDK must not start before consent.
 - Spike result: PASS 17/17, [#1306 comment 7325047339](https://github.com/krzysztofcal/arcadePlatform/issues/1306#issuecomment-7325047339), APK Draft #1405, emulator Test C Draft #1406.
@@ -56,7 +56,7 @@ Everything goes through the existing accessible dialog pattern (`accountDeletion
    - Buttons: **"Zgadzam się / I agree"** and **"Nie, dziękuję / No, thanks"**, with equal visual weight (no dark pattern).
    - Back or close without a choice leaves the state `unset`. The SDK stays off and the prompt returns at the next cold start.
 2. **Account toggle**. A "Raporty o awariach / Crash reports" section in `account.html`, shown only inside the Android app when the plugin reports an eligible build. Turning it on is the same as "I agree". Turning it off first shows a confirmation dialog ("Wyłączyć raporty? Aplikacja uruchomi się ponownie"). Only the confirmation button starts withdrawal (§4.3); after it there is **no further UI wait**.
-   - **Open check:** whether `account.html` is reachable for guests and offline players on Android. If it is not, the toggle also goes into a place that guests can reach (lobby menu). T014a verifies this first.
+   - **T014a result:** the toggle goes into the existing "More" section (`#accountMore`). It sits outside the signed-in `#accountPanel`, so guests see it, and `account.html` is packaged in the APK, so it works offline. T014c confirms this with a guest-mode emulator screenshot.
 
 ## 4. Native behaviour
 
@@ -89,17 +89,14 @@ Before step 6 starts the `:restart` Activity, the app checks that it is still in
 - Either option needs OWNER confirmation before T014b starts.
 
 ### 4.4 No-init cleanup (withdrawal, upgrade, re-enable)
-Delete these paths without starting the SDK. The categories were confirmed by the spike POST inventory (`.crashlytics.v3`, `firebaseSessions`, `FirebaseHeartBeat`, `PersistedInstallation`, `generatefid.lock`, DataTransport) and the T013a files. Entries marked *(expected)* are not confirmed yet; T014a pins their exact names from the Test C artifact:
-- `files/.crashlytics.v3/`
-- `files/datastore/firebaseSessions*`
-- `files/datastore/FirebaseHeartBeat*`
-- `files/PersistedInstallation*`
+Delete these paths without starting the SDK. The categories were confirmed by the spike POST inventory (`.crashlytics.v3`, `firebaseSessions`, `FirebaseHeartBeat`, `PersistedInstallation`, `generatefid.lock`, DataTransport) and the T013a files. **T014a result:** the exact list below is the diff between the PRE and POST app-data inventories of run 46738504770. Nothing else appeared, apart from WebView data that the app already had before consent:
+- `files/.crashlytics.v3/` (whole directory)
+- `files/datastore/firebaseSessions/` (whole directory)
+- `files/datastore/FirebaseHeartBeat*.preferences_pb` (one file; the name encodes the app id, so it is matched by prefix in code and listed exactly in backup rules)
 - `files/generatefid.lock`
-- `databases/com.google.android.datatransport.events*`
-- `no_backup/com.google.android.gms.appid*` *(expected)*
-- `shared_prefs/com.google.firebase.crashlytics*` *(expected)*
-- `shared_prefs/com.google.android.gms.appid*` *(expected)*
-- any other path in the emulator inventory, mapped to its exact name in T014b
+- `no_backup/PersistedInstallation.*.json` (one file, the FID; never backed up anyway)
+- `databases/com.google.android.datatransport.events` and `…events-journal` (plus `-wal`/`-shm` if present)
+- `shared_prefs/com.google.firebase.crashlytics.xml`
 
 The transport components stay disabled (§4.7) and this app's JobScheduler jobs are cancelled **before** any file is deleted, so no transport work can run during cleanup. The cleanup then **verifies** that no listed path remains; only then is it a success (§4.1). The exact list is taken from the redacted inventory in the Test C artifact and asserted by the emulator test. Unknown Firebase-like paths make the test **fail** instead of being silently ignored. The cleanup must be idempotent and must not touch the app's own data (WebView, Supabase session, audio, consent prefs).
 
