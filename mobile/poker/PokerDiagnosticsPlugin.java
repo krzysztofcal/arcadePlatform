@@ -716,6 +716,12 @@ public class PokerDiagnosticsPlugin extends Plugin {
                     Runtime.getRuntime().halt(10);
                 });
 
+                // Stage QA (D4b): process death between step 1 and the cutoff.
+                if (isQaFault(context, "crash_before_cutoff", true)) {
+                    Process.killProcess(Process.myPid());
+                    Runtime.getRuntime().halt(11);
+                }
+
                 // Step 2: write marker, then disable gate component (cutoff).
                 writeWithdrawnMarker(context);
                 setGateEnabled(context, false);
