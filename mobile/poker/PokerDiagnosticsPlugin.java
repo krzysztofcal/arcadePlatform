@@ -1,10 +1,14 @@
 package pl.kcswh.arcadepoker.stage;
 
-import android.content.pm.PackageManager;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.util.Log;
+import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.google.firebase.FirebaseApp;
 import com.google.firebase.crashlytics.CustomKeysAndValues;
 import com.google.firebase.crashlytics.FirebaseCrashlytics;
 import java.util.Arrays;
@@ -17,6 +21,9 @@ import java.util.regex.Pattern;
 
 @CapacitorPlugin(name = "PokerDiagnostics")
 public class PokerDiagnosticsPlugin extends Plugin {
+    private static final String LOG_TAG = "PokerDiagnostics";
+    private static final String CONSENT_PREFS = "poker_diagnostics_consent";
+    private static final String CONSENT_KEY = "granted";
     private static final Map<String, List<String>> ALLOWED = new HashMap<>();
     static {
         ALLOWED.put("google_credential", Arrays.asList("credential_manager", "unexpected_credential", "config_missing"));
@@ -33,25 +40,113 @@ public class PokerDiagnosticsPlugin extends Plugin {
     private static FirebaseCrashlytics reporter;
     private static String channel;
 
+    private static boolean isConsentGranted(Context context) {
+        return context.getSharedPreferences(CONSENT_PREFS, Context.MODE_PRIVATE).getBoolean(CONSENT_KEY, false);
+    }
+
+    private static void activateReporter(FirebaseCrashlytics sdk, Context context, String buildChannel) {
+        channel = buildChannel;
+        sdk.setCustomKey("channel", channel);
+        sdk.setCustomKey("source_sha", context.getString(R.string.poker_source_sha));
+        reporter = sdk;
+        Log.i(LOG_TAG, "consent=true firebase=initialized");
+    }
+
     @Override
     public void load() {
-        // FirebaseInitProvider runs earlier. This controls only the app's explicit non-fatal reports.
         synchronized (PokerDiagnosticsPlugin.class) {
             try {
+                Context context = getContext();
+                if (!isConsentGranted(context)) {
+                    Log.i(LOG_TAG, "consent=false firebase=skipped");
+                    return;
+                }
+                String buildChannel = context.getString(R.string.poker_build_channel);
+                if (!"stage".equals(buildChannel)) {
+                    Log.i(LOG_TAG, "consent=false firebase=skipped");
+                    return;
+                }
+                if (FirebaseApp.getApps(context).isEmpty()) {
+                    FirebaseApp.initializeApp(context);
+                }
+                if (FirebaseApp.getApps(context).isEmpty()) {
+                    reporter = null;
+                    return;
+                }
                 FirebaseCrashlytics sdk = FirebaseCrashlytics.getInstance();
-                // Fatal crashes are cached on device while collection is off; discard them at startup.
-                if (!sdk.isCrashlyticsCollectionEnabled()) sdk.deleteUnsentReports();
-                var context = getContext();
-                var metadata = context.getPackageManager()
-                    .getApplicationInfo(context.getPackageName(), PackageManager.GET_META_DATA).metaData;
-                if (metadata == null || !metadata.getBoolean("poker_diagnostics_enabled", false)) return;
-                channel = context.getString(R.string.poker_build_channel);
-                sdk.setCustomKey("channel", channel);
-                sdk.setCustomKey("source_sha", context.getString(R.string.poker_source_sha));
-                reporter = sdk;
+                sdk.setCrashlyticsCollectionEnabled(true);
+                activateReporter(sdk, context, buildChannel);
             } catch (Exception | LinkageError ignored) {
                 reporter = null;
             }
+        }
+    }
+
+    @PluginMethod
+    public void setConsent(PluginCall call) {
+        synchronized (PokerDiagnosticsPlugin.class) {
+            try {
+                Context context = getContext();
+                String buildChannel = context.getString(R.string.poker_build_channel);
+                if (!"stage".equals(buildChannel)) {
+                    call.reject("Diagnostics consent spike is stage-only", "unavailable");
+                    return;
+                }
+                Boolean granted = call.getBoolean("granted");
+                if (granted == null) {
+                    call.reject("Missing granted boolean", "invalid_request");
+                    return;
+                }
+                if (!granted) {
+                    JSObject result = new JSObject();
+                    result.put("error", "not_supported_in_spike");
+                    result.put("granted", isConsentGranted(context));
+                    result.put("firebaseInitialized", !FirebaseApp.getApps(context).isEmpty());
+                    call.resolve(result);
+                    return;
+                }
+                SharedPreferences prefs = context.getSharedPreferences(CONSENT_PREFS, Context.MODE_PRIVATE);
+                if (!prefs.edit().putBoolean(CONSENT_KEY, true).commit()) {
+                    call.reject("Failed to persist consent", "persist_failed");
+                    return;
+                }
+                if (FirebaseApp.getApps(context).isEmpty()) {
+                    FirebaseApp.initializeApp(context);
+                }
+                boolean firebaseInitialized = !FirebaseApp.getApps(context).isEmpty();
+                if (firebaseInitialized) {
+                    FirebaseCrashlytics sdk = FirebaseCrashlytics.getInstance();
+                    sdk.deleteUnsentReports();
+                    sdk.setCrashlyticsCollectionEnabled(true);
+                    activateReporter(sdk, context, buildChannel);
+                }
+                JSObject result = new JSObject();
+                result.put("granted", true);
+                result.put("firebaseInitialized", firebaseInitialized);
+                call.resolve(result);
+            } catch (Exception | LinkageError err) {
+                reporter = null;
+                call.reject("Diagnostics initialization failed", "failed");
+            }
+        }
+    }
+
+    @PluginMethod
+    public void getConsent(PluginCall call) {
+        synchronized (PokerDiagnosticsPlugin.class) {
+            boolean granted = false;
+            boolean firebaseInitialized = false;
+            try {
+                Context context = getContext();
+                granted = isConsentGranted(context);
+                firebaseInitialized = !FirebaseApp.getApps(context).isEmpty();
+            } catch (Exception | LinkageError ignored) {
+                // Keep fail-closed defaults without affecting app behavior.
+            }
+            JSObject result = new JSObject();
+            result.put("granted", granted);
+            result.put("firebaseInitialized", firebaseInitialized);
+            call.resolve(result);
         }
     }
 

@@ -749,3 +749,45 @@ test('JS diagnostics forwards only bounded categories and local source coordinat
     { code: 'js_unhandled_rejection', stage: 'offline' },
   ]);
 });
+
+test('JS diagnostics exposes PokerDiagnosticsQa only on Stage and forwards consent calls as Promises', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const diagnosticsSrc = readFileSync(new URL('../mobile/poker/diagnostics.js', import.meta.url), 'utf8');
+  const boot = (channel) => {
+    const docEvents = {};
+    const calls = [];
+    const window = {
+      location: { origin: 'https://localhost', pathname: '/account.html' },
+      addEventListener() {},
+      document: { addEventListener(name, fn) { docEvents[name] = fn; } },
+      Capacitor: {
+        Plugins: {
+          PokerDiagnostics: {
+            async setConsent(payload) { calls.push(['setConsent', { ...payload }]); return { granted: true, firebaseInitialized: true }; },
+            async getConsent() { calls.push(['getConsent']); return { granted: true, firebaseInitialized: true }; },
+          },
+        },
+      },
+    };
+    runInNewContext(diagnosticsSrc, { window, URL });
+    assert.equal(window.PokerDiagnosticsQa, undefined, 'QA hook stays absent before config loads');
+    window.MobilePokerSecurity = { bind: () => ({ channel }) };
+    window.MOBILE_POKER_CONFIG = {};
+    docEvents.DOMContentLoaded();
+    return { window, calls };
+  };
+
+  const stage = boot('stage');
+  assert.ok(stage.window.PokerDiagnosticsQa);
+  assert.deepEqual(await stage.window.PokerDiagnosticsQa.setConsent(true), { granted: true, firebaseInitialized: true });
+  assert.deepEqual(await stage.window.PokerDiagnosticsQa.setConsent({ granted: false }), { granted: true, firebaseInitialized: true });
+  assert.deepEqual(await stage.window.PokerDiagnosticsQa.getConsent(), { granted: true, firebaseInitialized: true });
+  assert.deepEqual(stage.calls, [
+    ['setConsent', { granted: true }],
+    ['setConsent', { granted: false }],
+    ['getConsent'],
+  ]);
+
+  const prod = boot('production');
+  assert.equal(prod.window.PokerDiagnosticsQa, undefined, 'QA hook stays absent on Production');
+});

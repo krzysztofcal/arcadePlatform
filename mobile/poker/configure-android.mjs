@@ -164,6 +164,25 @@ export function configureDiagnosticsManifest(xml, channel) {
 </application>`);
 }
 
+export function disableFirebaseAutoInit(xml) {
+  if (!/<manifest\b/.test(xml) || !xml.includes('</application>')) {
+    throw new Error('Unexpected Android template manifest');
+  }
+  if (/FirebaseInitProvider/.test(xml)) {
+    throw new Error('FirebaseInitProvider already configured');
+  }
+  if (/xmlns:tools=/.test(xml) && !xml.includes('xmlns:tools="http://schemas.android.com/tools"')) {
+    throw new Error('Unexpected Android tools namespace');
+  }
+  const out = xml.includes('xmlns:tools="http://schemas.android.com/tools"')
+    ? xml
+    : xml.replace(/<manifest\b/, '<manifest xmlns:tools="http://schemas.android.com/tools"');
+  return out.replace(
+    '</application>',
+    '    <provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="${applicationId}.firebaseinitprovider" tools:node="remove" />\n</application>'
+  );
+}
+
 export function buildResources(channel, sha) {
   if (!Object.hasOwn(DIAGNOSTICS_COLLECTION, channel) || !/^[0-9a-f]{40}$/.test(sha)) {
     throw new Error('Invalid Android diagnostics channel or source SHA');
@@ -211,6 +230,7 @@ if (isDirectRun()) {
   xml = configureManifest(xml, channel);
   xml = removeUnusedLibraryPermissions(xml);
   xml = configureDiagnosticsManifest(xml, channel);
+  xml = disableFirebaseAutoInit(xml);
   await writeFile(file, xml);
 
   const gradleFile = new URL('./android/app/build.gradle', import.meta.url);

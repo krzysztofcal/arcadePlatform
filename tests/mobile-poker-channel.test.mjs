@@ -19,7 +19,8 @@ import {
   googleWebClientId,
   googleSignInResource,
   GOOGLE_SIGNIN_DEPENDENCIES,
-  removeUnusedLibraryPermissions
+  removeUnusedLibraryPermissions,
+  disableFirebaseAutoInit
 } from '../mobile/poker/configure-android.mjs';
 
 // Synthetic, well-formed public Web OAuth client ID (not a real client).
@@ -756,21 +757,75 @@ test('both Android channels default diagnostics to off and reject ambiguous meta
   }
 });
 
-test('PokerDiagnosticsPlugin.load deletes cached reports while collection is off before diagnostics early return', () => {
-  const pluginSrc = readFileSync(new URL('../mobile/poker/PokerDiagnosticsPlugin.java', import.meta.url), 'utf8');
-  const loadStart = pluginSrc.indexOf('public void load()');
-  const loadEnd = pluginSrc.indexOf('@PluginMethod', loadStart);
-  assert.ok(loadStart !== -1 && loadEnd > loadStart, 'load() method bounds found');
-  const loadBody = pluginSrc.slice(loadStart, loadEnd);
+test('disableFirebaseAutoInit removes FirebaseInitProvider and ensures tools namespace on configured manifest', () => {
+  const out = disableFirebaseAutoInit('<manifest><application></application></manifest>');
+  assert.match(out, /^<manifest xmlns:tools="http:\/\/schemas\.android\.com\/tools">/);
+  assert.ok(out.includes('<provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="${applicationId}.firebaseinitprovider" tools:node="remove" />'));
+  assert.throws(() => disableFirebaseAutoInit(out), /already configured/);
+  assert.throws(() => disableFirebaseAutoInit('<application></application>'), /manifest/);
+  assert.throws(() => disableFirebaseAutoInit('<manifest><application>'), /manifest/);
+  assert.throws(() => disableFirebaseAutoInit('<manifest xmlns:tools="https://other.test"><application></application></manifest>'), /tools namespace/);
 
+  for (const [dir, channel, extraEnv] of [
+    [androidFixture(), undefined, {}],
+    [androidProductionFixture(), 'production', {
+      MOBILE_VERSION_NAME: '1.2.3',
+      MOBILE_VERSION_CODE: '42',
+      MOBILE_GOOGLE_WEB_CLIENT_ID: TEST_GOOGLE_WEB_CLIENT_ID,
+    }],
+  ]) {
+    try {
+      const env = { ...process.env, ...extraEnv };
+      if (channel) env.MOBILE_CHANNEL = channel;
+      else delete env.MOBILE_CHANNEL;
+      const run = spawnSync(process.execPath, ['configure-android.mjs'], { cwd: dir, env, encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      const manifest = readFileSync(path.join(dir, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+      assert.match(manifest, /<manifest\b[^>]*xmlns:tools="http:\/\/schemas\.android\.com\/tools"/);
+      assert.ok(manifest.includes('<provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="${applicationId}.firebaseinitprovider" tools:node="remove" />'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('PokerDiagnosticsPlugin gates Firebase init on consent and orders setConsent before enabling collection', () => {
+  const pluginSrc = readFileSync(new URL('../mobile/poker/PokerDiagnosticsPlugin.java', import.meta.url), 'utf8');
+  assert.match(pluginSrc, /CONSENT_PREFS\s*=\s*"poker_diagnostics_consent"/);
+  assert.match(pluginSrc, /CONSENT_KEY\s*=\s*"granted"/);
+  assert.match(pluginSrc, /Log\.i\(LOG_TAG,\s*"consent=false firebase=skipped"\)/);
+  assert.match(pluginSrc, /Log\.i\(LOG_TAG,\s*"consent=true firebase=initialized"\)/);
+
+  const loadStart = pluginSrc.indexOf('public void load()');
+  const setConsentStart = pluginSrc.indexOf('public void setConsent(');
+  const getConsentStart = pluginSrc.indexOf('public void getConsent(');
+  const reportStart = pluginSrc.indexOf('public void report(');
+  assert.ok(loadStart !== -1 && setConsentStart > loadStart && getConsentStart > setConsentStart && reportStart > getConsentStart);
+
+  const loadBody = pluginSrc.slice(loadStart, setConsentStart);
   const tryPos = loadBody.indexOf('try {');
   const catchPos = loadBody.indexOf('catch (Exception | LinkageError');
-  const earlyReturnPos = loadBody.indexOf('poker_diagnostics_enabled');
-  const guardMatch = /if\s*\(\s*!\s*([A-Za-z_][A-Za-z0-9_]*)\.isCrashlyticsCollectionEnabled\(\)\s*\)\s*\1\.deleteUnsentReports\(\)\s*;/.exec(loadBody);
-
+  const consentCheckPos = loadBody.indexOf('isConsentGranted(');
+  const firebaseAppPos = loadBody.indexOf('FirebaseApp');
+  const crashlyticsPos = loadBody.indexOf('FirebaseCrashlytics');
   assert.ok(tryPos !== -1 && catchPos > tryPos, 'load() uses defensive Exception | LinkageError catch');
-  assert.ok(guardMatch, 'deleteUnsentReports() must be guarded by !isCrashlyticsCollectionEnabled()');
-  assert.ok(guardMatch.index > tryPos && guardMatch.index < catchPos, 'deleteUnsentReports() must be inside defensive try/catch');
-  assert.ok(earlyReturnPos !== -1 && guardMatch.index < earlyReturnPos, 'deleteUnsentReports() must run before poker_diagnostics_enabled early return');
+  assert.ok(consentCheckPos > tryPos && consentCheckPos < catchPos, 'consent check is inside defensive try/catch');
+  assert.ok(firebaseAppPos > consentCheckPos && crashlyticsPos > consentCheckPos, 'load() must not reference FirebaseApp or FirebaseCrashlytics before consent check');
+  assert.equal(loadBody.includes('deleteUnsentReports'), false, 'load() must not discard consented crash reports');
+
+  const setConsentBody = pluginSrc.slice(setConsentStart, getConsentStart);
+  assert.match(setConsentBody, /!"stage"\.equals\(buildChannel\)/, 'setConsent is restricted to stage');
+  assert.match(setConsentBody, /"not_supported_in_spike"/, 'withdrawal resolves with not_supported_in_spike');
+  assert.match(setConsentBody, /\.putBoolean\(CONSENT_KEY,\s*true\)\.commit\(\)/, 'commits consent synchronously');
+  const initPos = setConsentBody.indexOf('FirebaseApp.initializeApp(');
+  const deletePos = setConsentBody.indexOf('deleteUnsentReports()');
+  const enablePos = setConsentBody.indexOf('setCrashlyticsCollectionEnabled(true)');
+  assert.ok(initPos !== -1 && deletePos > initPos && enablePos > deletePos, 'setConsent runs initializeApp -> deleteUnsentReports -> setCrashlyticsCollectionEnabled(true)');
+
+  const getConsentBody = pluginSrc.slice(getConsentStart, reportStart);
+  assert.match(getConsentBody, /!FirebaseApp\.getApps\(/);
+  assert.equal(getConsentBody.includes('initializeApp'), false, 'getConsent must not initialize Firebase');
+  assert.equal(getConsentBody.includes('FirebaseCrashlytics'), false, 'getConsent must not touch Crashlytics');
+
   assert.equal(pluginSrc.includes('sendUnsentReports'), false, 'never calls sendUnsentReports');
 });

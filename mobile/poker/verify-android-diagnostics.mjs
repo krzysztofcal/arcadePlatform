@@ -24,3 +24,6 @@ for (const name of ['firebase_crashlytics_collection_enabled', 'poker_diagnostic
     throw new Error(`Expected exactly one explicit off value for ${name}`);
   }
 }
+if (manifest.includes('com.google.firebase.provider.FirebaseInitProvider')) {
+  throw new Error('FirebaseInitProvider must be removed from the final Android manifest');
+}
