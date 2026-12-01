@@ -13,6 +13,7 @@
     diagnosticsConsentAgree: { en: 'I agree', pl: 'Zgadzam się' },
     diagnosticsConsentDecline: { en: 'No, thanks', pl: 'Nie, dziękuję' },
     diagnosticsGrantFailed: { en: 'Could not enable crash reports. Try again.', pl: 'Nie udało się włączyć raportów o awariach. Spróbuj ponownie.' },
+    diagnosticsChoiceSaveFailed: { en: 'Could not save your choice. Try again.', pl: 'Nie udało się zapisać wyboru. Spróbuj ponownie.' },
     diagnosticsPromptClose: { en: 'Close', pl: 'Zamknij' },
     diagnosticsAccountTitle: { en: 'Crash reports', pl: 'Raporty o awariach' },
     diagnosticsAccountDesc: {
@@ -303,12 +304,13 @@
       privacyLink.setAttribute('href', privacyHref());
       declineBtn.textContent = tr('diagnosticsConsentDecline');
       agreeBtn.textContent = tr('diagnosticsConsentAgree');
-      if (!errorEl.hidden) errorEl.textContent = tr('diagnosticsGrantFailed');
+      if (!errorEl.hidden) errorEl.textContent = tr(errorKey);
     }
     langRefreshers.push(updateTexts);
     updateTexts();
 
     var submitting = false;
+    var errorKey = 'diagnosticsGrantFailed';
     function setBusy(nextBusy){
       submitting = nextBusy;
       declineBtn.disabled = nextBusy;
@@ -336,7 +338,8 @@
         if (dialog.open) dialog.close('declined');
       }).catch(function(){
         setBusy(false);
-        errorEl.textContent = tr('diagnosticsGrantFailed');
+        errorKey = 'diagnosticsChoiceSaveFailed';
+        errorEl.textContent = tr(errorKey);
         errorEl.hidden = false;
       });
     });
@@ -351,11 +354,13 @@
           if (dialog.open) dialog.close('granted');
           return;
         }
-        errorEl.textContent = tr('diagnosticsGrantFailed');
+        errorKey = 'diagnosticsGrantFailed';
+        errorEl.textContent = tr(errorKey);
         errorEl.hidden = false;
       }).catch(function(){
         setBusy(false);
-        errorEl.textContent = tr('diagnosticsGrantFailed');
+        errorKey = 'diagnosticsGrantFailed';
+        errorEl.textContent = tr(errorKey);
         errorEl.hidden = false;
       });
     });
@@ -551,7 +556,11 @@
       }
     });
 
+    var withdrawing = false;
     confirmYes.addEventListener('click', function(){
+      if (withdrawing) return;
+      withdrawing = true;
+      confirmYes.disabled = true;
       closeConfirm('confirm');
       toggle.disabled = true;
       toggle.checked = false;
@@ -568,19 +577,26 @@
           return;
         }
         if (progressDialog.open) progressDialog.close();
+        withdrawing = false;
+        confirmYes.disabled = false;
         toggle.disabled = false;
         toggle.checked = !!(result && result.state === 'granted');
         activeNoteKey = result && result.saveFailed ? 'diagnosticsSaveFailedNote' : '';
         renderNote();
       }).catch(function(){
         if (progressDialog.open) progressDialog.close();
-        toggle.disabled = false;
         Promise.resolve(bridge.getConsent()).then(function(state){
           toggle.checked = !!(state && state.state === 'granted');
-          activeNoteKey = state && state.saveFailed ? 'diagnosticsSaveFailedNote' : '';
+          activeNoteKey = state && state.saveFailed ? 'diagnosticsSaveFailedNote' : 'diagnosticsChoiceSaveFailed';
           renderNote();
         }).catch(function(){
           toggle.checked = true;
+          activeNoteKey = 'diagnosticsChoiceSaveFailed';
+          renderNote();
+        }).then(function(){
+          withdrawing = false;
+          confirmYes.disabled = false;
+          toggle.disabled = false;
         });
       });
     });

@@ -589,6 +589,7 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     diagnosticsConsentAgree: { en: 'I agree', pl: 'Zgadzam się' },
     diagnosticsConsentDecline: { en: 'No, thanks', pl: 'Nie, dziękuję' },
     diagnosticsGrantFailed: { en: 'Could not enable crash reports. Try again.', pl: 'Nie udało się włączyć raportów o awariach. Spróbuj ponownie.' },
+    diagnosticsChoiceSaveFailed: { en: 'Could not save your choice. Try again.', pl: 'Nie udało się zapisać wyboru. Spróbuj ponownie.' },
     diagnosticsPromptClose: { en: 'Close', pl: 'Zamknij' },
     diagnosticsAccountTitle: { en: 'Crash reports', pl: 'Raporty o awariach' },
     diagnosticsAccountDesc: { en: 'Send crash and error reports (device model, Android version, app version, stack trace and a random installation ID; no email, account ID or message content).', pl: 'Wysyłaj raporty o awariach i błędach (model urządzenia, wersja Androida, wersja aplikacji, ślad stosu i losowy identyfikator instalacji; bez e-maila, ID konta ani treści wiadomości).' },
