@@ -247,16 +247,22 @@ export function evaluateTestBNetworkChecks({
   }
 
   if (hasOfflineRange) {
+    // While offline the emulator's on-link resolver (10.0.2.3) still answers DNS, so the SDK's retry can emit
+    // DNS queries without any route to the internet. Only a TLS SNI / HTTP Host to a diagnostics host is a
+    // connection attempt; DNS-only lookups are reported but do not fail the check.
     const offlineDiag = Object.keys(offlineNet?.diagnosticsHosts || {});
-    const diagDescriptions = offlineDiag.map((h) => formatHostTimestampOffsets(h, offlineNet?.diagnosticsHostOffsetsSec));
+    const offlineConn = Object.keys(offlineNet?.diagnosticsConnectionHosts || {});
+    const offlineDnsOnly = offlineDiag.filter((h) => !offlineConn.includes(h));
+    const describe = (hosts) => hosts.map((h) => formatHostTimestampOffsets(h, offlineNet?.diagnosticsHostOffsetsSec)).join('; ');
+    const dnsNote = offlineDnsOnly.length ? `; DNS-only lookups (no connection): ${describe(offlineDnsOnly)}` : '';
     checks.push({
       id: 'b_offline_no_network',
       phase: 'Test B',
-      name: 'No diagnostics traffic while offline',
-      status: offlineDiag.length === 0 ? 'PASS' : 'FAIL',
-      details: offlineDiag.length === 0
-        ? '0 diagnostics hosts during offline window'
-        : `Unexpected offline diagnostics hosts: ${diagDescriptions.join('; ')}`,
+      name: 'No diagnostics connection (TLS SNI/HTTP) while offline',
+      status: offlineConn.length === 0 ? 'PASS' : 'FAIL',
+      details: offlineConn.length === 0
+        ? `0 diagnostics connections during offline window${dnsNote}`
+        : `Unexpected offline diagnostics connections: ${describe(offlineConn)}${dnsNote}`,
     });
   }
 
@@ -310,15 +316,18 @@ export function extractHostsFromCaptureText(text, options = {}) {
   const hostCounts = Object.create(null);
   const diagnosticsHosts = Object.create(null);
   const diagnosticsHostOffsetsSec = Object.create(null);
+  // Hosts seen in a TLS SNI or HTTP Host field (an actual connection attempt), as opposed to DNS queries only.
+  const diagnosticsConnectionHosts = Object.create(null);
   let totalEvents = 0;
 
-  const recordHost = (candidate, lineEpoch = null) => {
+  const recordHost = (candidate, lineEpoch = null, isConnection = true) => {
     const clean = normalizeHostname(String(candidate || '').split(':')[0]);
     if (!clean) return;
     hostCounts[clean] = (hostCounts[clean] || 0) + 1;
     totalEvents += 1;
     if (isDiagnosticsHost(clean)) {
       diagnosticsHosts[clean] = (diagnosticsHosts[clean] || 0) + 1;
+      if (isConnection) diagnosticsConnectionHosts[clean] = (diagnosticsConnectionHosts[clean] || 0) + 1;
       if (minEpoch !== null && lineEpoch !== null && Number.isFinite(lineEpoch)) {
         if (!diagnosticsHostOffsetsSec[clean]) diagnosticsHostOffsetsSec[clean] = [];
         diagnosticsHostOffsetsSec[clean].push(Number((lineEpoch - minEpoch).toFixed(3)));
@@ -340,12 +349,13 @@ export function extractHostsFromCaptureText(text, options = {}) {
         if (maxEpoch !== null && maybeEpoch > maxEpoch) continue;
       }
       const fieldCols = hasEpoch ? cols.slice(1) : cols;
-      for (const col of fieldCols) {
-        if (!col) continue;
+      // runTshark field order: dns.qry.name, tls.handshake.extensions_server_name, http.host.
+      fieldCols.forEach((col, idx) => {
+        if (!col) return;
         for (const item of col.split(',')) {
-          recordHost(item, hasEpoch ? maybeEpoch : null);
+          recordHost(item, hasEpoch ? maybeEpoch : null, idx !== 0);
         }
-      }
+      });
       continue;
     }
 
@@ -360,7 +370,7 @@ export function extractHostsFromCaptureText(text, options = {}) {
     let matchedTcpdump = false;
     for (const m of line.matchAll(/\b(?:A|AAAA|CNAME|HTTPS|SVCB|PTR|TXT|SRV)\?\s+([A-Za-z0-9._-]+)/g)) {
       matchedTcpdump = true;
-      recordHost(m[1], lineEpoch);
+      recordHost(m[1], lineEpoch, false);
     }
     for (const m of line.matchAll(/\b(?:Server Name|SNI|Host)\s*[:=]\s*([A-Za-z0-9.-]+)/gi)) {
       matchedTcpdump = true;
@@ -376,6 +386,7 @@ export function extractHostsFromCaptureText(text, options = {}) {
     hostCounts: sortObjectByKey(hostCounts),
     diagnosticsHosts: sortObjectByKey(diagnosticsHosts),
     diagnosticsHostOffsetsSec: sortObjectByKey(diagnosticsHostOffsetsSec),
+    diagnosticsConnectionHosts: sortObjectByKey(diagnosticsConnectionHosts),
     totalEvents,
   };
 }

@@ -1103,3 +1103,25 @@ test('Test B offline boundary helper requires no route + DNS failure and offline
   assert.match(offlineCheck.details, /crashlyticsreports-pa\.googleapis\.com \(\+15\.50s\)/);
   assert.match(offlineCheck.details, /firebaselogging-pa\.googleapis\.com \(\+1\.25s\)/);
 });
+
+test('Test B offline check fails only on diagnostics connections (SNI/HTTP), not on DNS-only lookups', () => {
+  const base = 1700000000;
+  const dnsOnly = extractHostsFromCaptureText(
+    `${base + 28}\tfirebaselogging-pa.googleapis.com\t\t\n`,
+    { minEpoch: base, maxEpoch: base + 100 },
+  );
+  assert.deepEqual(Object.keys(dnsOnly.diagnosticsHosts), ['firebaselogging-pa.googleapis.com']);
+  assert.deepEqual(Object.keys(dnsOnly.diagnosticsConnectionHosts), []);
+  const passRes = evaluateTestBNetworkChecks({ offlineNet: dnsOnly, hasOfflineRange: true, executionCompleted: true });
+  const passCheck = passRes.checks.find((c) => c.id === 'b_offline_no_network');
+  assert.equal(passCheck.status, 'PASS');
+  assert.match(passCheck.details, /DNS-only lookups \(no connection\): firebaselogging-pa\.googleapis\.com \(\+28\.00s\)/);
+
+  const withSni = extractHostsFromCaptureText(
+    `${base + 28}\tfirebaselogging-pa.googleapis.com\t\t\n${base + 29}\t\tfirebaselogging-pa.googleapis.com\t\n`,
+    { minEpoch: base, maxEpoch: base + 100 },
+  );
+  assert.deepEqual(Object.keys(withSni.diagnosticsConnectionHosts), ['firebaselogging-pa.googleapis.com']);
+  const failRes = evaluateTestBNetworkChecks({ offlineNet: withSni, hasOfflineRange: true, executionCompleted: true });
+  assert.equal(failRes.checks.find((c) => c.id === 'b_offline_no_network').status, 'FAIL');
+});
