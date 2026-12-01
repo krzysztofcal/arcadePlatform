@@ -85,6 +85,7 @@ export const DEPENDENT_CHECK_IDS = new Set([
 
 const LOGCAT_DIAGNOSTIC_RE = /(?:FATAL|AndroidRuntime|lowmemorykiller|lmkd|Watchdog|qemu|crash)/i;
 const CRASH_WINDOW_LOGCAT_RE = /(?:AndroidRuntime|FirebaseCrashlytics|CrashedByAdb|RemoteServiceException|am_crash|ActivityManager:\s*Process\s+pl\.kcswh)/;
+const SDK_LIFECYCLE_LOGCAT_RE = /(?:FirebaseInstallations|FirebaseCrashlytics|FirebaseSessions)/;
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}/;
@@ -571,6 +572,28 @@ export function filterCrashWindowLogcatLines(text, maxLines = 60) {
   return maxLines > 0 ? matched.slice(-maxLines) : matched;
 }
 
+export function redactInstallationTokens(text) {
+  let out = String(text || '');
+  out = out.replace(
+    /(\b(?:fid|installation(?:_?id|_?uuid)?|auth_?token|refresh_?token)\s*[:=]\s*["']?)([A-Za-z0-9+/=_-]{16,})/gi,
+    '$1<id>',
+  );
+  out = out.replace(/(?<![A-Za-z0-9_./:-])[A-Za-z0-9+/_-]{20,}(?:={1,2})?(?![A-Za-z0-9_./:=-])/g, (token) => {
+    if (token.length >= 22 && /[0-9_+/=-]/.test(token)) return '<id>';
+    return token;
+  });
+  return out;
+}
+
+export function filterSdkLifecycleLogcatLines(text, maxLines = 60) {
+  const matched = String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter((line) => line && SDK_LIFECYCLE_LOGCAT_RE.test(line))
+    .map(redactInstallationTokens);
+  return maxLines > 0 ? matched.slice(0, maxLines) : matched;
+}
+
 export function parseForegroundPackageResumed(dumpsysOutput, packageName) {
   const pkg = String(packageName || '').trim();
   const matchedLines = String(dumpsysOutput || '')
@@ -945,6 +968,9 @@ export function formatStepSummaryMarkdown(summary) {
   lines.push('### Test A (Collection OFF) — Safe Evidence');
   lines.push(`- App \`files/\` entries (${testAFiles.length}): \`${JSON.stringify(testAFiles)}\``);
   lines.push(`- Diagnostics hosts observed: \`${JSON.stringify(summary.testA?.matchedDiagnosticsHosts || {})}\``);
+  if (summary.testA?.diagnosticsHostsByWindow) {
+    lines.push(`- Diagnostics hosts by window: \`${JSON.stringify(summary.testA.diagnosticsHostsByWindow)}\``);
+  }
   lines.push(`- All captured hostnames (counts): \`${JSON.stringify(summary.testA?.networkHostCounts || {})}\``);
 
   lines.push('');

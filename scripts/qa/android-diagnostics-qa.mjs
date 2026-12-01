@@ -14,6 +14,7 @@ import {
   extractHostsFromCaptureText,
   filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
+  filterSdkLifecycleLogcatLines,
   finalizePhaseChecks,
   findUiNodeByLabel,
   formatStepSummaryMarkdown,
@@ -637,6 +638,24 @@ function printCrashWindowEvidence({ phaseLabel, logcatPath, startLine }) {
   return verifyCrashWindowLogcat(crashWindowRaw, PACKAGE_ID);
 }
 
+function printSdkLifecycleLogcatWindow({ label, logcatPath, startLine, endLine }) {
+  process.stdout.write(`\n[qa-sdk] === ${label} Firebase SDK logcat (max 60, redacted) ===\n`);
+  if (!logcatPath || !existsSync(logcatPath)) {
+    process.stdout.write('(logcat file missing)\n');
+    return;
+  }
+  try {
+    const allLines = readFileSync(logcatPath, 'utf8').split(/\r?\n/);
+    const from = Math.max(0, (startLine || 1) - 1);
+    const to = typeof endLine === 'number' && endLine >= from ? endLine : allLines.length;
+    const windowRaw = allLines.slice(from, to).join('\n');
+    const matched = filterSdkLifecycleLogcatLines(windowRaw, 60);
+    process.stdout.write(`${matched.length ? matched.join('\n') : '(no matching FirebaseInstallations/Crashlytics/Sessions logcat lines)'}\n`);
+  } catch (err) {
+    process.stdout.write(`(unable to read SDK logcat window: ${err.message})\n`);
+  }
+}
+
 async function triggerAndVerifyAppCrash({ phaseLabel, logcatPath }) {
   let pidBefore = '';
   try {
@@ -660,14 +679,19 @@ async function triggerAndVerifyAppCrash({ phaseLabel, logcatPath }) {
   const startLine = readLogcatLineCount(logcatPath);
   const pidCrash = adbAllowFail(['shell', 'am', 'crash', pidBefore], { timeoutMs: 20_000 });
   logInfo(`${phaseLabel}: am crash ${pidBefore} ok=${pidCrash.ok} out="${(pidCrash.stdout || pidCrash.stderr).trim()}"`);
-  await waitForAppSettle(3);
 
-  const pidAfter = getAppPid();
-  await waitForAppSettle(1);
+  let pidAfter = pidBefore;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    await waitForAppSettle(1);
+    pidAfter = getAppPid();
+    if (!pidAfter || pidAfter !== pidBefore) {
+      break;
+    }
+  }
   const logcatCheck = printCrashWindowEvidence({ phaseLabel, logcatPath, startLine });
 
   if (pidAfter && pidAfter === pidBefore) {
-    throw new Error(`${phaseLabel}: main app PID ${pidBefore} unchanged after am crash`);
+    throw new Error(`${phaseLabel}: main app PID ${pidBefore} unchanged after am crash (waited 20s)`);
   }
   if (!logcatCheck.hasJavaFatalProcess || logcatCheck.hasNativeCrash) {
     throw new Error(
@@ -714,12 +738,25 @@ async function cmdTestA() {
   const logcatHandle = startBackgroundLogcat(logcatPath);
 
   const checks = [];
+  const winAStart = Date.now() / 1000;
+  const winALogStart = readLogcatLineCount(logcatPath) + 1;
+  let winALogEnd = null;
+  let winAPrinted = false;
+  let winDLogStart = null;
+  let winDLogEnd = null;
+  let winDPrinted = false;
   const state = {
     offPr,
     offSha,
     executionCompleted: false,
     failedPhase: null,
-    testStartEpoch: Date.now() / 1000,
+    testStartEpoch: winAStart,
+    windows: {
+      a_install_cold_start: [winAStart, null],
+      b_selftest_before_crash: [null, null],
+      c_crash_to_relaunch: [null, null],
+      d_relaunch_wait: [null, null],
+    },
     filesListing: [],
     checks,
   };
@@ -734,9 +771,17 @@ async function cmdTestA() {
     currentPhase = 'test-a:cold-start';
     assertEmulatorAlive(currentPhase);
     adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseCrashlytics', 'DEBUG'], { timeoutMs: 10_000 });
+    adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseInstallations', 'DEBUG'], { timeoutMs: 10_000 });
     coldStartApp();
     await waitForAppSettle(3);
     checks.push({ id: 'a_install_launch', phase: 'Test A', name: 'Install & cold start (collection OFF)', status: 'PASS', details: `PR #${offPr} (${offSha.slice(0, 8)})` });
+
+    const winBStart = Date.now() / 1000;
+    state.windows.a_install_cold_start[1] = winBStart;
+    state.windows.b_selftest_before_crash[0] = winBStart;
+    winALogEnd = readLogcatLineCount(logcatPath);
+    printSdkLifecycleLogcatWindow({ label: 'Test A window (a) install+cold-start', logcatPath, startLine: winALogStart, endLine: winALogEnd });
+    winAPrinted = true;
 
     currentPhase = 'test-a:selftest';
     assertEmulatorAlive(currentPhase);
@@ -744,14 +789,31 @@ async function cmdTestA() {
     checks.push({ id: 'a_selftest_trigger', phase: 'Test A', name: 'Trigger Diagnostics self-test button', status: 'PASS', details: `Triggered via ${triggerInfo.method}` });
 
     await waitForAppSettle(6);
+    const winCStart = Date.now() / 1000;
+    state.windows.b_selftest_before_crash[1] = winCStart;
+    state.windows.c_crash_to_relaunch[0] = winCStart;
+
     currentPhase = 'test-a:crash-relaunch';
     assertEmulatorAlive(currentPhase);
     const crashDetails = await triggerAndVerifyAppCrash({ phaseLabel: 'Test A', logcatPath });
     assertEmulatorAlive('test-a:relaunch');
+
+    const winDStart = Date.now() / 1000;
+    state.windows.c_crash_to_relaunch[1] = winDStart;
+    state.windows.d_relaunch_wait[0] = winDStart;
+    winDLogStart = readLogcatLineCount(logcatPath) + 1;
+
     coldStartApp();
     logInfo('Test A waiting ~90s after relaunch...');
     await waitForAppSettle(90);
     assertEmulatorAlive('test-a:post-wait');
+
+    const winDEnd = Date.now() / 1000;
+    state.windows.d_relaunch_wait[1] = winDEnd;
+    winDLogEnd = readLogcatLineCount(logcatPath);
+    printSdkLifecycleLogcatWindow({ label: 'Test A window (d) relaunch+90s-wait', logcatPath, startLine: winDLogStart, endLine: winDLogEnd });
+    winDPrinted = true;
+
     checks.push({ id: 'a_crash_relaunch', phase: 'Test A', name: 'am crash + relaunch + 90s wait', status: 'PASS', details: `${crashDetails}; completed 90s wait` });
 
     currentPhase = 'test-a:inspect-files';
@@ -785,6 +847,12 @@ async function cmdTestA() {
     process.exitCode = 1;
   } finally {
     logcatHandle.stop();
+    if (!winAPrinted) {
+      printSdkLifecycleLogcatWindow({ label: 'Test A window (a) install+cold-start', logcatPath, startLine: winALogStart, endLine: winALogEnd });
+    }
+    if (winDLogStart !== null && !winDPrinted) {
+      printSdkLifecycleLogcatWindow({ label: 'Test A window (d) relaunch+90s-wait', logcatPath, startLine: winDLogStart, endLine: winDLogEnd });
+    }
     writeFileSync(path.join(outDir, 'test-a-emulator.json'), JSON.stringify(state, null, 2));
   }
 }
@@ -808,21 +876,37 @@ function cmdVerifyA() {
 
   const executionCompleted = emu.executionCompleted === true;
   let hostSummary = { hostCounts: {}, diagnosticsHosts: {}, totalEvents: 0 };
+  const diagnosticsHostsByWindow = {};
 
   if (existsSync(pcapPath)) {
     try {
       const tsharkText = runTshark(pcapPath);
       hostSummary = extractHostsFromCaptureText(tsharkText, { minEpoch: emu.testStartEpoch });
+      for (const [winKey, range] of Object.entries(emu.windows || {})) {
+        if (!Array.isArray(range) || typeof range[0] !== 'number') continue;
+        const winHosts = extractHostsFromCaptureText(tsharkText, {
+          minEpoch: range[0],
+          ...(typeof range[1] === 'number' ? { maxEpoch: range[1] } : {}),
+        });
+        diagnosticsHostsByWindow[winKey] = winHosts.diagnosticsHosts;
+      }
       if (executionCompleted) {
         const foundDiag = Object.keys(hostSummary.diagnosticsHosts);
+        const windowSummary = Object.entries(diagnosticsHostsByWindow)
+          .map(([k, hosts]) => {
+            const entries = Object.entries(hosts);
+            return entries.length ? `${k}=[${entries.map(([h, c]) => `${h}:${c}`).join(',')}]` : `${k}=0`;
+          })
+          .join('; ');
+        const windowSuffix = windowSummary ? `; windows: ${windowSummary}` : '';
         emu.checks.push({
           id: 'a_no_diagnostics_network',
           phase: 'Test A',
           name: 'No Crashlytics/Installations DNS or TLS SNI',
           status: foundDiag.length === 0 ? 'PASS' : 'FAIL',
           details: foundDiag.length === 0
-            ? `0 diagnostics hosts (${Object.keys(hostSummary.hostCounts).length} total observed hosts)`
-            : `Unexpected diagnostics hosts: ${foundDiag.join(', ')}`,
+            ? `0 diagnostics hosts (${Object.keys(hostSummary.hostCounts).length} total observed hosts${windowSuffix})`
+            : `Unexpected diagnostics hosts: ${foundDiag.join(', ')}${windowSuffix}`,
         });
       }
     } catch (err) {
@@ -857,6 +941,7 @@ function cmdVerifyA() {
     checks: finalizedChecks,
     networkHostCounts: hostSummary.hostCounts,
     matchedDiagnosticsHosts: hostSummary.diagnosticsHosts,
+    diagnosticsHostsByWindow,
   };
   writeFileSync(path.join(outDir, 'test-a-result.json'), JSON.stringify(result, null, 2));
 }
@@ -900,6 +985,7 @@ async function cmdTestB() {
     currentPhase = 'test-b:cold-start';
     assertEmulatorAlive(currentPhase);
     adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseCrashlytics', 'DEBUG'], { timeoutMs: 10_000 });
+    adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseInstallations', 'DEBUG'], { timeoutMs: 10_000 });
     coldStartApp();
     await waitForAppSettle(10);
     checks.push({ id: 'b_install_cold_start', phase: 'Test B', name: 'Install & cold start (collection ON)', status: 'PASS', details: `PR #${onPr} (${onSha.slice(0, 8)})` });
@@ -1443,6 +1529,7 @@ function cmdVerifyBAndReport() {
       filesListing: redactFileListing(resA.filesListing || []),
       networkHostCounts: resA.networkHostCounts || {},
       matchedDiagnosticsHosts: resA.matchedDiagnosticsHosts || {},
+      diagnosticsHostsByWindow: resA.diagnosticsHostsByWindow || {},
     },
     testB: {
       preRelaunchFilesListing: redactFileListing(resB.preRelaunchFilesListing || []),

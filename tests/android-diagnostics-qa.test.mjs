@@ -14,6 +14,7 @@ import {
   extractHostsFromCaptureText,
   filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
+  filterSdkLifecycleLogcatLines,
   finalizePhaseChecks,
   findUiNodeByLabel,
   formatStepSummaryMarkdown,
@@ -22,6 +23,7 @@ import {
   parseForegroundPackageResumed,
   parseUiAutomatorNodes,
   redactFileListing,
+  redactInstallationTokens,
   selectLatestArtifactRun,
   selectMainProcessPid,
   signServiceAccountJwt,
@@ -686,4 +688,70 @@ test('signServiceAccountJwt signs valid RS256 JWT and workflow scopes secret str
   const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
   const secretMatches = yml.match(/FIREBASE_CRASHLYTICS_RO_KEY/g) || [];
   assert.equal(secretMatches.length, 2, 'secret name and value should appear only on verify-console step');
+});
+
+test('filterSdkLifecycleLogcatLines captures SDK tags, redacts FID/installation tokens, preserves identifiers, and caps at 60 lines', () => {
+  const sampleLines = [
+    '01-01 00:00:01.000  1000  1000 D UnrelatedTag: ignore me',
+    '01-01 00:00:01.100  1000  1000 D FirebaseCrashlytics: Initializing Crashlytics isCrashlyticsCollectionEnabled=false',
+    '01-01 00:00:01.200  1000  1000 D FirebaseInstallations: Generated FID c9X2kPq8_Zm0Tr4WvBn3Lp9Q auth=abcdef0123456789abcdef0123456789',
+    '01-01 00:00:01.300  1000  1000 D FirebaseSessions: SessionLifecycleClient bound FirebaseInstallationsException check',
+    ...Array.from({ length: 70 }, (_, idx) => `01-01 00:00:02.${String(idx).padStart(3, '0')}  1000  1000 D FirebaseCrashlytics: heartbeat_${idx}`),
+  ].join('\n');
+
+  const filtered = filterSdkLifecycleLogcatLines(sampleLines);
+  assert.equal(filtered.length, 60);
+  assert.match(filtered[0], /isCrashlyticsCollectionEnabled=false/);
+  assert.doesNotMatch(filtered[1], /c9X2kPq8_Zm0Tr4WvBn3Lp9Q/);
+  assert.doesNotMatch(filtered[1], /abcdef0123456789abcdef0123456789/);
+  assert.match(filtered[1], /Generated FID <id> auth=<id>/);
+  assert.match(filtered[2], /FirebaseInstallationsException/);
+  assert.equal(redactInstallationTokens('fid=dAbCdEfG1234567890_xyz'), 'fid=<id>');
+});
+
+test('Test A per-window epoch slicing attributes diagnostics hosts and formatStepSummaryMarkdown prints breakdown', () => {
+  const tsharkOutput = [
+    '1005.000\tfirebaseinstallations.googleapis.com\t',
+    '1025.000\tarcade-poker.pl\t',
+    '1050.000\t\tfirebase-settings.crashlytics.com',
+  ].join('\n');
+
+  const windows = {
+    a_install_cold_start: [1000, 1010],
+    b_selftest_before_crash: [1010, 1030],
+    c_crash_to_relaunch: [1030, 1040],
+    d_relaunch_wait: [1040, 1130],
+  };
+
+  const diagnosticsHostsByWindow = {};
+  for (const [k, [minEpoch, maxEpoch]] of Object.entries(windows)) {
+    diagnosticsHostsByWindow[k] = extractHostsFromCaptureText(tsharkOutput, { minEpoch, maxEpoch }).diagnosticsHosts;
+  }
+
+  assert.deepEqual(diagnosticsHostsByWindow, {
+    a_install_cold_start: { 'firebaseinstallations.googleapis.com': 1 },
+    b_selftest_before_crash: {},
+    c_crash_to_relaunch: {},
+    d_relaunch_wait: { 'firebase-settings.crashlytics.com': 1 },
+  });
+
+  const md = formatStepSummaryMarkdown({
+    overallStatus: 'FAIL',
+    offPr: '1308',
+    offSha: TEST_SHA,
+    offRunId: '1',
+    onPr: '1373',
+    onSha: TEST_SHA,
+    onRunId: '2',
+    checks: [],
+    testA: {
+      filesListing: [],
+      matchedDiagnosticsHosts: { 'firebaseinstallations.googleapis.com': 1, 'firebase-settings.crashlytics.com': 1 },
+      diagnosticsHostsByWindow,
+      networkHostCounts: { 'firebaseinstallations.googleapis.com': 1, 'arcade-poker.pl': 1, 'firebase-settings.crashlytics.com': 1 },
+    },
+  });
+  assert.match(md, /Diagnostics hosts by window:/);
+  assert.match(md, /a_install_cold_start/);
+  assert.match(md, /d_relaunch_wait/);
 });
