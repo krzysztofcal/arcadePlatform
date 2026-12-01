@@ -146,6 +146,20 @@ export function parseDefaultRouteDev(ipRouteGetOutput) {
   return match ? match[1] : '';
 }
 
+export function isOfflineRouteAndDnsDown({ routeOutput = '', routeOk = false, dnsOutput = '', dnsOk = false }) {
+  const routeDev = routeOk ? parseDefaultRouteDev(routeOutput) : '';
+  const dnsResolved = Boolean(dnsOk) || /PING\s+\S+\s+\([0-9a-f.:]+\)/i.test(String(dnsOutput || ''));
+  return !routeDev && !dnsResolved;
+}
+
+function formatHostTimestampOffsets(host, offsetsMap) {
+  const list = offsetsMap?.[host];
+  if (!Array.isArray(list) || list.length === 0) return host;
+  const shown = list.slice(0, 5).map((s) => `${s >= 0 ? '+' : ''}${s.toFixed(2)}s`).join(', ');
+  const suffix = list.length > 5 ? `, +${list.length - 5} more` : '';
+  return `${host} (${shown}${suffix})`;
+}
+
 export function evaluateTestANetworkChecks({
   hostSummary,
   hostSummaryByWindow = {},
@@ -234,6 +248,7 @@ export function evaluateTestBNetworkChecks({
 
   if (hasOfflineRange) {
     const offlineDiag = Object.keys(offlineNet?.diagnosticsHosts || {});
+    const diagDescriptions = offlineDiag.map((h) => formatHostTimestampOffsets(h, offlineNet?.diagnosticsHostOffsetsSec));
     checks.push({
       id: 'b_offline_no_network',
       phase: 'Test B',
@@ -241,7 +256,7 @@ export function evaluateTestBNetworkChecks({
       status: offlineDiag.length === 0 ? 'PASS' : 'FAIL',
       details: offlineDiag.length === 0
         ? '0 diagnostics hosts during offline window'
-        : `Unexpected offline diagnostics hosts: ${offlineDiag.join(', ')}`,
+        : `Unexpected offline diagnostics hosts: ${diagDescriptions.join('; ')}`,
     });
   }
 
@@ -294,15 +309,20 @@ export function extractHostsFromCaptureText(text, options = {}) {
 
   const hostCounts = Object.create(null);
   const diagnosticsHosts = Object.create(null);
+  const diagnosticsHostOffsetsSec = Object.create(null);
   let totalEvents = 0;
 
-  const recordHost = (candidate) => {
+  const recordHost = (candidate, lineEpoch = null) => {
     const clean = normalizeHostname(String(candidate || '').split(':')[0]);
     if (!clean) return;
     hostCounts[clean] = (hostCounts[clean] || 0) + 1;
     totalEvents += 1;
     if (isDiagnosticsHost(clean)) {
       diagnosticsHosts[clean] = (diagnosticsHosts[clean] || 0) + 1;
+      if (minEpoch !== null && lineEpoch !== null && Number.isFinite(lineEpoch)) {
+        if (!diagnosticsHostOffsetsSec[clean]) diagnosticsHostOffsetsSec[clean] = [];
+        diagnosticsHostOffsetsSec[clean].push(Number((lineEpoch - minEpoch).toFixed(3)));
+      }
     }
   };
 
@@ -323,37 +343,39 @@ export function extractHostsFromCaptureText(text, options = {}) {
       for (const col of fieldCols) {
         if (!col) continue;
         for (const item of col.split(',')) {
-          recordHost(item);
+          recordHost(item, hasEpoch ? maybeEpoch : null);
         }
       }
       continue;
     }
 
     const epochMatch = line.match(/^(\d{9,}(?:\.\d+)?)\s+/);
+    let lineEpoch = null;
     if (epochMatch) {
-      const epoch = Number(epochMatch[1]);
-      if (minEpoch !== null && epoch < minEpoch) continue;
-      if (maxEpoch !== null && epoch > maxEpoch) continue;
+      lineEpoch = Number(epochMatch[1]);
+      if (minEpoch !== null && lineEpoch < minEpoch) continue;
+      if (maxEpoch !== null && lineEpoch > maxEpoch) continue;
     }
 
     let matchedTcpdump = false;
     for (const m of line.matchAll(/\b(?:A|AAAA|CNAME|HTTPS|SVCB|PTR|TXT|SRV)\?\s+([A-Za-z0-9._-]+)/g)) {
       matchedTcpdump = true;
-      recordHost(m[1]);
+      recordHost(m[1], lineEpoch);
     }
     for (const m of line.matchAll(/\b(?:Server Name|SNI|Host)\s*[:=]\s*([A-Za-z0-9.-]+)/gi)) {
       matchedTcpdump = true;
-      recordHost(m[1]);
+      recordHost(m[1], lineEpoch);
     }
 
     if (!matchedTcpdump && /^[A-Za-z0-9.-]+\.[A-Za-z]{2,}\.?$/.test(line)) {
-      recordHost(line);
+      recordHost(line, lineEpoch);
     }
   }
 
   return {
     hostCounts: sortObjectByKey(hostCounts),
     diagnosticsHosts: sortObjectByKey(diagnosticsHosts),
+    diagnosticsHostOffsetsSec: sortObjectByKey(diagnosticsHostOffsetsSec),
     totalEvents,
   };
 }

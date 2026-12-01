@@ -23,6 +23,7 @@ import {
   formatStepSummaryMarkdown,
   isCrashlyticsDataPath,
   isCrashlyticsPendingReportFilePath,
+  isOfflineRouteAndDnsDown,
   parseAppFilesListing,
   parseAppUidFromPackageDumpsys,
   parseDefaultRouteDev,
@@ -650,6 +651,25 @@ async function ensureEmulatorEth0InternetReady(phaseLabel, maxWaitSec = 90) {
   return last;
 }
 
+async function waitForEmulatorNetworkDown(phaseLabel, maxWaitSec = 30) {
+  for (let waited = 0; waited <= maxWaitSec; waited += 2) {
+    if (waited > 0) await waitForAppSettle(2);
+    const routeRes = adbAllowFail(['shell', 'ip', 'route', 'get', '8.8.8.8'], { timeoutMs: 5_000 });
+    const dnsRes = adbAllowFail(['shell', 'ping', '-c', '1', '-W', '2', 'connectivitycheck.gstatic.com'], { timeoutMs: 5_000 });
+    const down = isOfflineRouteAndDnsDown({
+      routeOutput: routeRes.stdout,
+      routeOk: routeRes.ok,
+      dnsOutput: dnsRes.stdout,
+      dnsOk: dnsRes.ok,
+    });
+    if (down) {
+      logInfo(`${phaseLabel}: emulator network confirmed down (no route + DNS failure) after ${waited}s`);
+      return { down: true, waitedSec: waited };
+    }
+  }
+  throw new Error(`${phaseLabel}: emulator route/DNS still up ${maxWaitSec}s after svc data disable`);
+}
+
 function resolveAppUid() {
   const runAsId = adbAllowFail(['shell', 'run-as', PACKAGE_ID, 'id', '-u'], { timeoutMs: 5_000 });
   if (runAsId.ok) {
@@ -1201,6 +1221,7 @@ async function cmdTestB() {
     executionCompleted: false,
     failedPhase: null,
     offlineStartEpoch: null,
+    offlineEndEpoch: null,
     onlineStartEpoch: null,
     onlineEndEpoch: null,
     routeDevByWindow: {
@@ -1233,14 +1254,15 @@ async function cmdTestB() {
     adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseCrashlytics', 'DEBUG'], { timeoutMs: 10_000 });
     adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseInstallations', 'DEBUG'], { timeoutMs: 10_000 });
     coldStartApp();
-    await waitForAppSettle(10);
+    // Wait ~10s after online cold start so Firebase startup transport traffic completes before disabling data.
+    await waitForAppSettle(12);
     state.routeDevByWindow.cold_start = probeDefaultRouteDev().dev || 'none';
     checks.push({ id: 'b_install_cold_start', phase: 'Test B', name: 'Install & cold start (collection ON)', status: 'PASS', details: `PR #${onPr} (${onSha.slice(0, 8)}, route=${state.routeDevByWindow.cold_start})` });
 
     currentPhase = 'test-b:offline-disable';
     assertEmulatorAlive(currentPhase);
     setEmulatorNetwork(false);
-    await waitForAppSettle(3);
+    await waitForEmulatorNetworkDown('Test B', 30);
     state.routeDevByWindow.offline = probeDefaultRouteDev().dev || 'none';
     state.offlineStartEpoch = Date.now() / 1000;
 
@@ -1330,7 +1352,9 @@ async function cmdTestB() {
 
     currentPhase = 'test-b:online-enable';
     assertEmulatorAlive(currentPhase);
-    state.onlineStartEpoch = Date.now() / 1000;
+    const boundaryEpoch = Date.now() / 1000;
+    state.offlineEndEpoch = boundaryEpoch;
+    state.onlineStartEpoch = boundaryEpoch;
     setEmulatorNetwork(true);
     for (let waited = 3; waited <= 30; waited += 3) {
       await waitForAppSettle(3);
@@ -1690,11 +1714,12 @@ function cmdVerifyBAndReport() {
   if (pcapPath && existsSync(pcapPath)) {
     try {
       const tsharkText = runTshark(pcapPath);
-      const hasOfflineRange = typeof resB.offlineStartEpoch === 'number' && typeof resB.onlineStartEpoch === 'number';
+      const offlineEnd = typeof resB.offlineEndEpoch === 'number' ? resB.offlineEndEpoch : resB.onlineStartEpoch;
+      const hasOfflineRange = typeof resB.offlineStartEpoch === 'number' && typeof offlineEnd === 'number';
       if (hasOfflineRange) {
         offlineNet = extractHostsFromCaptureText(tsharkText, {
           minEpoch: resB.offlineStartEpoch,
-          maxEpoch: resB.onlineStartEpoch,
+          maxEpoch: offlineEnd,
         });
       }
 

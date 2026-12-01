@@ -24,6 +24,7 @@ import {
   getNonDiagnosticsInternetHosts,
   isDiagnosticsHost,
   isInternetHost,
+  isOfflineRouteAndDnsDown,
   parseAppFilesListing,
   parseAppUidFromPackageDumpsys,
   parseDefaultRouteDev,
@@ -1033,4 +1034,72 @@ test('parseDefaultRouteDev fails positive control when wlan0 carries the default
   assert.equal(wlan0B.checks.find((c) => c.id === 'b_online_network_verified').status, 'FAIL');
   assert.match(wlan0B.checks.find((c) => c.id === 'b_online_network_verified').details, /wlan0 default route/);
   assert.equal(wlan0B.checks.find((c) => c.id === 'b_online_upload_network').status, 'NOT_RUN');
+});
+
+test('Test B offline boundary helper requires no route + DNS failure and offline diagnostics details include relative packet offsets', () => {
+  // Route still present -> not offline
+  assert.equal(
+    isOfflineRouteAndDnsDown({
+      routeOutput: '8.8.8.8 via 10.0.2.2 dev eth0 src 10.0.2.15 uid 0',
+      routeOk: true,
+      dnsOutput: 'ping: bad address',
+      dnsOk: false,
+    }),
+    false,
+  );
+  // Route missing but DNS still cached/resolved -> not offline
+  assert.equal(
+    isOfflineRouteAndDnsDown({
+      routeOutput: 'RTNETLINK answers: Network is unreachable',
+      routeOk: false,
+      dnsOutput: 'PING connectivitycheck.gstatic.com (142.251.150.120): 56 data bytes',
+      dnsOk: false,
+    }),
+    false,
+  );
+  // Both route down and DNS failed -> offline confirmed
+  assert.equal(
+    isOfflineRouteAndDnsDown({
+      routeOutput: 'RTNETLINK answers: Network is unreachable',
+      routeOk: false,
+      dnsOutput: 'ping: bad address \'connectivitycheck.gstatic.com\'',
+      dnsOk: false,
+    }),
+    true,
+  );
+
+  // Offline packet windowing + relative timestamp offset formatting
+  const offlineStartEpoch = 2000.0;
+  const offlineEndEpoch = 2040.0;
+  const tsharkOutput = [
+    '1998.500\tfirebaselogging-pa.googleapis.com\t', // pre-offline startup traffic (excluded)
+    '2001.250\tfirebaselogging-pa.googleapis.com\t', // inside offline (+1.25s)
+    '2015.500\t\tcrashlyticsreports-pa.googleapis.com', // inside offline (+15.50s)
+    '2042.000\t\tcrashlyticsreports-pa.googleapis.com', // post-offline online upload (excluded)
+  ].join('\n');
+
+  const offlineNet = extractHostsFromCaptureText(tsharkOutput, {
+    minEpoch: offlineStartEpoch,
+    maxEpoch: offlineEndEpoch,
+  });
+  assert.deepEqual(offlineNet.diagnosticsHostOffsetsSec, {
+    'crashlyticsreports-pa.googleapis.com': [15.5],
+    'firebaselogging-pa.googleapis.com': [1.25],
+  });
+
+  const evalRes = evaluateTestBNetworkChecks({
+    offlineNet,
+    onlineNet: {
+      hostCounts: { 'connectivitycheck.gstatic.com': 1, 'crashlyticsreports-pa.googleapis.com': 1 },
+      diagnosticsHosts: { 'crashlyticsreports-pa.googleapis.com': 1 },
+    },
+    routeDevByWindow: { cold_start: 'eth0', offline: 'none', online: 'eth0' },
+    hasOfflineRange: true,
+    hasOnlineRange: true,
+    executionCompleted: true,
+  });
+  const offlineCheck = evalRes.checks.find((c) => c.id === 'b_offline_no_network');
+  assert.equal(offlineCheck.status, 'FAIL');
+  assert.match(offlineCheck.details, /crashlyticsreports-pa\.googleapis\.com \(\+15\.50s\)/);
+  assert.match(offlineCheck.details, /firebaselogging-pa\.googleapis\.com \(\+1\.25s\)/);
 });
