@@ -377,6 +377,9 @@ test('releaseVersion: stage fixed, production valid, invalid or missing inputs t
   assert.deepEqual(releaseVersion('stage', { MOBILE_VERSION_NAME: 'bad', MOBILE_VERSION_CODE: 'bad' }), { name: '0.0.1', code: 1 });
 
   // Production valid
+  assert.deepEqual(releaseVersion('stage', { MOBILE_STAGE_AAB: '1', MOBILE_VERSION_NAME: '0.1.0', MOBILE_VERSION_CODE: '2' }), { name: '0.1.0', code: 2 });
+  assert.throws(() => releaseVersion('stage', { MOBILE_STAGE_AAB: '1', MOBILE_VERSION_NAME: '0.1.0', MOBILE_VERSION_CODE: 'bad' }), /Invalid MOBILE_VERSION_CODE/);
+
   assert.deepEqual(releaseVersion('production', { MOBILE_VERSION_NAME: '1.0.0', MOBILE_VERSION_CODE: '1' }), { name: '1.0.0', code: 1 });
   assert.deepEqual(releaseVersion('production', { MOBILE_VERSION_NAME: '10.20.300', MOBILE_VERSION_CODE: '2100000000' }), { name: '10.20.300', code: 2100000000 });
 
