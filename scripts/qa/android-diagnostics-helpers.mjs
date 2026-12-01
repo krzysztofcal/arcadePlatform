@@ -316,6 +316,36 @@ export function evaluateTestBNetworkChecks({
  * (`frame.time_epoch`, `dns.qry.name`, `tls.handshake.extensions_server_name`, `http.host`)
  * or tcpdump text output (DNS queries and SNI/Host headers).
  */
+export const PCAP_MARKER_PREFIX = 'qa-marker-';
+
+/**
+ * The emulator's -tcpdump timestamps can drift from the host clock by a few seconds (runs 11, 12, 14 put the
+ * post-online upload burst ~3-4 s inside the offline window). Markers are DNS queries with unique names sent at
+ * known host epochs; offset = median(pcapEpoch - hostEpoch). Windows are shifted by this offset.
+ */
+export function computePcapClockOffset(text, markers = []) {
+  const firstSeen = new Map();
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const cols = rawLine.trim().split('\t');
+    if (cols.length < 2) continue;
+    const epoch = Number(cols[0]);
+    if (!Number.isFinite(epoch)) continue;
+    for (const item of String(cols[1] || '').split(',')) {
+      const name = normalizeHostname(item);
+      if (name && name.startsWith(PCAP_MARKER_PREFIX) && !firstSeen.has(name)) firstSeen.set(name, epoch);
+    }
+  }
+  const offsets = [];
+  for (const m of Array.isArray(markers) ? markers : []) {
+    const name = normalizeHostname(m?.name);
+    if (name && firstSeen.has(name) && Number.isFinite(m?.hostEpoch)) offsets.push(firstSeen.get(name) - m.hostEpoch);
+  }
+  offsets.sort((a, b) => a - b);
+  const mid = Math.floor(offsets.length / 2);
+  const offsetSec = offsets.length === 0 ? 0 : (offsets.length % 2 ? offsets[mid] : (offsets[mid - 1] + offsets[mid]) / 2);
+  return { offsetSec: Number(offsetSec.toFixed(3)), found: offsets.length, total: Array.isArray(markers) ? markers.length : 0, offsets };
+}
+
 export function extractHostsFromCaptureText(text, options = {}) {
   const minEpoch = typeof options.minEpoch === 'number' && Number.isFinite(options.minEpoch)
     ? options.minEpoch
@@ -333,7 +363,7 @@ export function extractHostsFromCaptureText(text, options = {}) {
 
   const recordHost = (candidate, lineEpoch = null, isConnection = true) => {
     const clean = normalizeHostname(String(candidate || '').split(':')[0]);
-    if (!clean) return;
+    if (!clean || clean.startsWith(PCAP_MARKER_PREFIX)) return;
     hostCounts[clean] = (hostCounts[clean] || 0) + 1;
     totalEvents += 1;
     if (isDiagnosticsHost(clean)) {

@@ -9,6 +9,7 @@ import {
   EXPECTED_TEST_B_CHECK_IDS,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
+  computePcapClockOffset,
   computeUidNetstatsDelta,
   evaluateConsoleEvents,
   evaluateOverallStatus,
@@ -1143,4 +1144,23 @@ test('offline enforcement uses root iptables DROP rules, never airplane mode or 
   const setNet = qaScript.match(/function setEmulatorNetwork[\s\S]*?\n\}/)[0];
   assert.doesNotMatch(setNet, /airplane-mode/);
   assert.doesNotMatch(setNet, /'wifi', 'enable'/);
+});
+
+test('computePcapClockOffset measures capture clock drift from marker DNS queries and markers are not counted as hosts', () => {
+  const text = [
+    '1700000010.500\tqa-marker-b-start-1700000014000.example.com\t\t',
+    '1700000020.000\tdeploy-preview-1373--playkcswh.netlify.app\t\t',
+    '1700000046.250\tqa-marker-b-online-1700000050000.example.com\t\t',
+  ].join('\n');
+  const clock = computePcapClockOffset(text, [
+    { name: 'qa-marker-b-start-1700000014000.example.com', hostEpoch: 1700000014 },
+    { name: 'qa-marker-b-online-1700000050000.example.com', hostEpoch: 1700000050 },
+    { name: 'qa-marker-missing.example.com', hostEpoch: 1700000060 },
+  ]);
+  assert.equal(clock.found, 2);
+  assert.equal(clock.total, 3);
+  assert.equal(clock.offsetSec, -3.625);
+  const hosts = extractHostsFromCaptureText(text);
+  assert.deepEqual(Object.keys(hosts.hostCounts), ['deploy-preview-1373--playkcswh.netlify.app']);
+  assert.equal(computePcapClockOffset('', []).offsetSec, 0);
 });

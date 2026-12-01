@@ -20,6 +20,7 @@ import {
   filterSdkLifecycleLogcatLines,
   finalizePhaseChecks,
   findUiNodeByLabel,
+  computePcapClockOffset,
   formatStepSummaryMarkdown,
   isCrashlyticsDataPath,
   isCrashlyticsPendingReportFilePath,
@@ -578,6 +579,15 @@ async function ensureAdbRoot() {
   return false;
 }
 
+function emitPcapMarker(state, label) {
+  // A DNS query with a unique name at a known host epoch, used to calibrate the capture clock.
+  const ms = Date.now();
+  const name = `qa-marker-${label}-${ms}.example.com`;
+  adbAllowFail(['shell', 'ping', '-c', '1', '-W', '1', name], { timeoutMs: 5_000 });
+  if (!Array.isArray(state.pcapMarkers)) state.pcapMarkers = [];
+  state.pcapMarkers.push({ name, hostEpoch: ms / 1000 });
+}
+
 function setEmulatorNetwork(enabled) {
   // Always keep Wi-Fi disabled so traffic stays on eth0/radio (captured by QEMU -tcpdump, never netsim).
   adbAllowFail(['shell', 'svc', 'wifi', 'disable']);
@@ -982,6 +992,7 @@ async function cmdTestA() {
     currentPhase = 'test-a:network-preflight';
     assertEmulatorAlive(currentPhase);
     await ensureEmulatorEth0InternetReady('Test A', 90);
+    emitPcapMarker(state, 'a-start');
 
     winAStart = Date.now() / 1000;
     winALogStart = readLogcatLineCount(logcatPath) + 1;
@@ -1049,6 +1060,7 @@ async function cmdTestA() {
     logInfo('Test A waiting ~90s after relaunch...');
     await waitForAppSettle(90);
     assertEmulatorAlive('test-a:post-wait');
+    emitPcapMarker(state, 'a-end');
     const winDRoutePost = probeDefaultRouteDev().dev || 'none';
     state.routeDevByWindow.d_relaunch_wait = (winDRouteInitial === 'wlan0' || winDRoutePost === 'wlan0')
       ? 'wlan0'
@@ -1161,15 +1173,18 @@ function cmdVerifyA() {
   if (existsSync(pcapPath)) {
     try {
       const tsharkText = runTshark(pcapPath);
+      const clockA = computePcapClockOffset(tsharkText, emu.pcapMarkers || []);
+      const offA = clockA.offsetSec;
+      logInfo(`Test A capture clock offset ${offA}s (markers found ${clockA.found}/${clockA.total})`);
       const unfilteredHostSummary = extractHostsFromCaptureText(tsharkText);
-      hostSummary = extractHostsFromCaptureText(tsharkText, { minEpoch: emu.testStartEpoch });
+      hostSummary = extractHostsFromCaptureText(tsharkText, { minEpoch: emu.testStartEpoch + offA });
       logInfo(`Test A capture hosts: unfiltered=${JSON.stringify(unfilteredHostSummary.hostCounts)}, postStart=${JSON.stringify(hostSummary.hostCounts)}`);
       const hostSummaryByWindow = {};
       for (const [winKey, range] of Object.entries(emu.windows || {})) {
         if (!Array.isArray(range) || typeof range[0] !== 'number') continue;
         hostSummaryByWindow[winKey] = extractHostsFromCaptureText(tsharkText, {
-          minEpoch: range[0],
-          ...(typeof range[1] === 'number' ? { maxEpoch: range[1] } : {}),
+          minEpoch: range[0] + offA,
+          ...(typeof range[1] === 'number' ? { maxEpoch: range[1] + offA } : {}),
         });
       }
       const netEval = evaluateTestANetworkChecks({
@@ -1276,6 +1291,7 @@ async function cmdTestB() {
     currentPhase = 'test-b:network-preflight';
     assertEmulatorAlive(currentPhase);
     await ensureEmulatorEth0InternetReady('Test B', 90);
+    emitPcapMarker(state, 'b-start');
     state.testBStartEpoch = Date.now() / 1000;
 
     currentPhase = 'test-b:install';
@@ -1298,6 +1314,7 @@ async function cmdTestB() {
 
     currentPhase = 'test-b:offline-disable';
     assertEmulatorAlive(currentPhase);
+    emitPcapMarker(state, 'b-pre-offline');
     setEmulatorNetwork(false);
     await waitForEmulatorNetworkDown('Test B', 30);
     state.routeDevByWindow.offline = probeDefaultRouteDev().dev || 'none';
@@ -1411,6 +1428,7 @@ async function cmdTestB() {
       await waitForAppSettle(3);
       if (checkEmulatorEth0Connectivity().ready) {
         logInfo(`Test B online eth0 connectivity ready after ${waited}s`);
+        emitPcapMarker(state, 'b-online');
         break;
       }
     }
@@ -1765,20 +1783,23 @@ function cmdVerifyBAndReport() {
   if (pcapPath && existsSync(pcapPath)) {
     try {
       const tsharkText = runTshark(pcapPath);
+      const clockB = computePcapClockOffset(tsharkText, resB.pcapMarkers || []);
+      const offB = clockB.offsetSec;
+      logInfo(`Test B capture clock offset ${offB}s (markers found ${clockB.found}/${clockB.total})`);
       const offlineEnd = typeof resB.offlineEndEpoch === 'number' ? resB.offlineEndEpoch : resB.onlineStartEpoch;
       const hasOfflineRange = typeof resB.offlineStartEpoch === 'number' && typeof offlineEnd === 'number';
       if (hasOfflineRange) {
         offlineNet = extractHostsFromCaptureText(tsharkText, {
-          minEpoch: resB.offlineStartEpoch,
-          maxEpoch: offlineEnd,
+          minEpoch: resB.offlineStartEpoch + offB,
+          maxEpoch: offlineEnd + offB,
         });
       }
 
       const hasOnlineRange = typeof resB.onlineStartEpoch === 'number';
       if (hasOnlineRange) {
         onlineNet = extractHostsFromCaptureText(tsharkText, {
-          minEpoch: resB.onlineStartEpoch,
-          maxEpoch: (resB.onlineEndEpoch || Date.now() / 1000) + 5,
+          minEpoch: resB.onlineStartEpoch + offB,
+          maxEpoch: (resB.onlineEndEpoch || Date.now() / 1000) + 5 + offB,
         });
       }
 
