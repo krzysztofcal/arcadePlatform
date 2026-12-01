@@ -757,3 +757,22 @@ test('both Android channels default diagnostics to off and reject ambiguous meta
     assert.throws(() => buildResources(channel, 'untrusted'), /source SHA/);
   }
 });
+
+test('PokerDiagnosticsPlugin.load deletes cached reports while collection is off before diagnostics early return', () => {
+  const pluginSrc = readFileSync(new URL('../mobile/poker/PokerDiagnosticsPlugin.java', import.meta.url), 'utf8');
+  const loadStart = pluginSrc.indexOf('public void load()');
+  const loadEnd = pluginSrc.indexOf('@PluginMethod', loadStart);
+  assert.ok(loadStart !== -1 && loadEnd > loadStart, 'load() method bounds found');
+  const loadBody = pluginSrc.slice(loadStart, loadEnd);
+
+  const tryPos = loadBody.indexOf('try {');
+  const catchPos = loadBody.indexOf('catch (Exception | LinkageError');
+  const earlyReturnPos = loadBody.indexOf('poker_diagnostics_enabled');
+  const guardMatch = /if\s*\(\s*!\s*([A-Za-z_][A-Za-z0-9_]*)\.isCrashlyticsCollectionEnabled\(\)\s*\)\s*\1\.deleteUnsentReports\(\)\s*;/.exec(loadBody);
+
+  assert.ok(tryPos !== -1 && catchPos > tryPos, 'load() uses defensive Exception | LinkageError catch');
+  assert.ok(guardMatch, 'deleteUnsentReports() must be guarded by !isCrashlyticsCollectionEnabled()');
+  assert.ok(guardMatch.index > tryPos && guardMatch.index < catchPos, 'deleteUnsentReports() must be inside defensive try/catch');
+  assert.ok(earlyReturnPos !== -1 && guardMatch.index < earlyReturnPos, 'deleteUnsentReports() must run before poker_diagnostics_enabled early return');
+  assert.equal(pluginSrc.includes('sendUnsentReports'), false, 'never calls sendUnsentReports');
+});

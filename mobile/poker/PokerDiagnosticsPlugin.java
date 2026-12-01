@@ -38,12 +38,14 @@ public class PokerDiagnosticsPlugin extends Plugin {
         // FirebaseInitProvider runs earlier. This controls only the app's explicit non-fatal reports.
         synchronized (PokerDiagnosticsPlugin.class) {
             try {
+                FirebaseCrashlytics sdk = FirebaseCrashlytics.getInstance();
+                // Fatal crashes are cached on device while collection is off; discard them at startup.
+                if (!sdk.isCrashlyticsCollectionEnabled()) sdk.deleteUnsentReports();
                 var context = getContext();
                 var metadata = context.getPackageManager()
                     .getApplicationInfo(context.getPackageName(), PackageManager.GET_META_DATA).metaData;
                 if (metadata == null || !metadata.getBoolean("poker_diagnostics_enabled", false)) return;
                 channel = context.getString(R.string.poker_build_channel);
-                FirebaseCrashlytics sdk = FirebaseCrashlytics.getInstance();
                 sdk.setCustomKey("channel", channel);
                 sdk.setCustomKey("source_sha", context.getString(R.string.poker_source_sha));
                 reporter = sdk;

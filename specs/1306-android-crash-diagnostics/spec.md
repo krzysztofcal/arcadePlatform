@@ -47,7 +47,7 @@ In Play builds, diagnostic processing starts only after the applicable D4 condit
 
 D5 permits separately authorised, unmerged Stage QA with synthetic data on the OWNER’s test device.
 
-Reports from an unauthorised period must never upload. If an older build can have left a backlog, a reviewed migration must establish its safe disposition before enabling any SDK sender.
+Reports from an unauthorised period must never upload. While Crashlytics automatic collection is off, `PokerDiagnosticsPlugin.load()` deletes locally cached reports at startup via `deleteUnsentReports()`. If an older build can have left a backlog, a reviewed migration must establish its safe disposition before enabling any SDK sender.
 **Independent test**:
 - The merged manifest and on-device startup match the approved D4 mode, including the pre-choice state and any persisted SDK override.
 - T013a verifies network, local storage and upgrade behaviour with the approved test matrix.

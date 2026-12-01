@@ -88,7 +88,7 @@ Collection defaults to off. Before any enablement, demonstrate that an unauthori
   - **Plugin registration**: add `PokerDiagnosticsPlugin` to the copy loop at `configure-android.mjs:250`, and
     `registerPlugin(PokerDiagnosticsPlugin.class);` in the generated `MainActivity.onCreate`.
 - **`mobile/poker/PokerDiagnosticsPlugin.java`** (new, about 70 lines, `@CapacitorPlugin(name = "PokerDiagnostics")`):
-  - `load()` applies the bridge policy and sets custom keys on the authorised path. It runs after provider startup and cannot guard Firebase initialisation.
+  - `load()` applies the bridge policy and sets custom keys on the authorised path; before the `poker_diagnostics_enabled` early return, it calls `deleteUnsentReports()` while `!isCrashlyticsCollectionEnabled()` so cached reports are deleted at startup. It runs after provider startup and cannot guard Firebase initialisation.
   - For legacy data, keep upload blocked until pre-authorisation data is excluded, including any persisted SDK enablement and previously queued transport jobs. On Android the public `deleteUnsentReports()` queues deletion while automatic collection is disabled and returns without a completion result. It is a no-op while automatic collection is enabled. No first-run purge marker based on the call returning. Never use `sendUnsentReports()` to activate diagnostics.
   - If an upgrade can carry pending reports, demonstrate a supported migration with off-state verification and a same-install upgrade test. If clearance cannot be demonstrated, keep activation blocked and return to the OWNER. A clean install can be assessed separately from an upgrade.
   - `@PluginMethod report(call)`:
