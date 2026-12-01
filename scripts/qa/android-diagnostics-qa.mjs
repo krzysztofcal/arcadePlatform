@@ -219,6 +219,36 @@ function printEmulatorFailureDiagnostics({ phase, reason, logcatPath }) {
     emit('emulator log tail', '(no emulator log files found)');
   }
 
+  const androidRunnerDir = '/tmp/android-runner';
+  if (existsSync(androidRunnerDir)) {
+    try {
+      const entries = readdirSync(androidRunnerDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      const lines = entries.map((entry) => {
+        const full = path.join(androidRunnerDir, entry.name);
+        let size = '?';
+        try {
+          size = String(statSync(full).size);
+        } catch {
+          // Ignore stat errors.
+        }
+        return `${entry.isDirectory() ? 'dir ' : 'file'} ${size.padStart(10, ' ')} ${entry.name}`;
+      });
+      emit('/tmp/android-runner/ listing', lines.join('\n') || '(empty)');
+
+      const crashEntries = entries
+        .filter((e) => /^emu-crash/i.test(e.name))
+        .map((e) => path.join(androidRunnerDir, e.name));
+      for (const crashEntry of crashEntries) {
+        const lsCrash = runCmdAllowFail('ls', ['-la', crashEntry], { timeoutMs: 10_000 });
+        emit(`ls -la ${crashEntry}`, lsCrash.stdout || lsCrash.stderr);
+      }
+    } catch (err) {
+      emit('/tmp/android-runner/ listing', `(error: ${err.message})`);
+    }
+  } else {
+    emit('/tmp/android-runner/ listing', '(directory not present)');
+  }
+
   if (logcatPath && existsSync(logcatPath)) {
     try {
       const filtered = filterDiagnosticLogcatLines(readFileSync(logcatPath, 'utf8'), 80);
@@ -415,6 +445,8 @@ async function triggerSelfTestViaCdp(socketName) {
       if (!clicked) {
         throw new Error(`Button "${SELFTEST_LABEL}" not found on /account.html via CDP`);
       }
+      // Allow the self-test click and scheduled 0ms/250ms error handlers to settle before closing CDP.
+      await sleep(1500);
     } finally {
       session.close();
     }

@@ -264,6 +264,9 @@ test('android-diagnostics-qa workflow obeys permissions, timeout, and safe artif
   assert.match(yml, /ram-size:\s*4096M\b/);
   assert.match(yml, /disk-size:\s*6000M\b/);
   assert.match(yml, /cores:\s*\$\{\{\s*steps\.preflight\.outputs\.emulator_cores\s*\}\}/);
+  assert.match(yml, /-gpu swangle_indirect\b/);
+  assert.match(yml, /-no-metrics\b/);
+  assert.doesNotMatch(yml, /swiftshader_indirect/);
 });
 
 test('finalizePhaseChecks fails closed with NOT_RUN when emulator execution is incomplete', () => {
