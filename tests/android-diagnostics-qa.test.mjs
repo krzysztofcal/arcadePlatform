@@ -3,9 +3,15 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   ALLOWED_CUSTOM_KEYS,
+  EXPECTED_ALL_CHECK_IDS,
+  EXPECTED_TEST_A_CHECK_IDS,
+  EXPECTED_TEST_B_CHECK_IDS,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
+  evaluateOverallStatus,
   extractHostsFromCaptureText,
+  filterDiagnosticLogcatLines,
+  finalizePhaseChecks,
   findUiNodeByLabel,
   isDiagnosticsHost,
   parseAppFilesListing,
@@ -255,4 +261,91 @@ test('android-diagnostics-qa workflow obeys permissions, timeout, and safe artif
   assert.doesNotMatch(yml, /path:.*logcat/);
   assert.match(yml, /actions\/download-artifact@v4/);
   assert.match(yml, /reactivecircus\/android-emulator-runner@v2/);
+  assert.match(yml, /ram-size:\s*4096M\b/);
+  assert.match(yml, /disk-size:\s*6000M\b/);
+  assert.match(yml, /cores:\s*\$\{\{\s*steps\.preflight\.outputs\.emulator_cores\s*\}\}/);
+});
+
+test('finalizePhaseChecks fails closed with NOT_RUN when emulator execution is incomplete', () => {
+  const abortedA = finalizePhaseChecks({
+    existingChecks: [
+      { id: 'a_install_launch', phase: 'Test A', name: 'Install & cold start (collection OFF)', status: 'PASS', details: 'ok' },
+      { id: 'a_no_diagnostics_network', phase: 'Test A', name: 'No Crashlytics/Installations DNS or TLS SNI', status: 'PASS', details: 'must not stay PASS' },
+      { id: 'a_emulator_error', phase: 'Test A', name: 'Test A emulator execution', status: 'FAIL', details: 'device not found' },
+    ],
+    executionCompleted: false,
+    expectedIds: EXPECTED_TEST_A_CHECK_IDS,
+    incompleteReason: 'Test A aborted early',
+  });
+
+  const byIdA = Object.fromEntries(abortedA.map((c) => [c.id, c]));
+  assert.equal(byIdA.a_install_launch.status, 'PASS');
+  assert.equal(byIdA.a_selftest_trigger.status, 'NOT_RUN');
+  assert.equal(byIdA.a_crash_relaunch.status, 'NOT_RUN');
+  assert.equal(byIdA.a_no_report_files.status, 'NOT_RUN');
+  assert.equal(byIdA.a_no_diagnostics_network.status, 'NOT_RUN');
+  assert.equal(byIdA.a_emulator_error.status, 'FAIL');
+  assert.equal(evaluateOverallStatus(abortedA, EXPECTED_TEST_A_CHECK_IDS), 'FAIL');
+
+  const abortedB = finalizePhaseChecks({
+    existingChecks: [
+      { id: 'b_install_cold_start', phase: 'Test B', name: 'Install & cold start (collection ON)', status: 'PASS', details: 'ok' },
+      { id: 'b_offline_pending_reports', phase: 'Test B', name: 'Pending Crashlytics reports stored while offline', status: 'PASS', details: 'ok' },
+      { id: 'b_offline_custom_keys_allowlist', phase: 'Test B', name: 'Custom keys allowlist, channel=stage, exact source_sha', status: 'PASS', details: 'ok' },
+      { id: 'b_emulator_error', phase: 'Test B', name: 'Test B emulator execution', status: 'FAIL', details: 'died' },
+    ],
+    executionCompleted: false,
+    expectedIds: EXPECTED_TEST_B_CHECK_IDS,
+    incompleteReason: 'Test B aborted early',
+  });
+  for (const depId of [
+    'b_offline_pending_reports',
+    'b_offline_custom_keys_allowlist',
+    'b_offline_no_pii',
+    'b_offline_expected_codes',
+    'b_offline_no_network',
+    'b_online_reports_drained',
+    'b_online_upload_network',
+  ]) {
+    const found = abortedB.find((c) => c.id === depId);
+    assert.ok(found, `missing ${depId}`);
+    assert.equal(found.status, 'NOT_RUN', `${depId} must be NOT_RUN when incomplete`);
+  }
+  assert.equal(evaluateOverallStatus(abortedB, EXPECTED_TEST_B_CHECK_IDS), 'FAIL');
+});
+
+test('evaluateOverallStatus requires every expected check id to be present and PASS', () => {
+  const allPass = EXPECTED_ALL_CHECK_IDS.map((id) => ({ id, phase: 'QA', name: id, status: 'PASS', details: 'ok' }));
+  assert.equal(evaluateOverallStatus(allPass, EXPECTED_ALL_CHECK_IDS), 'PASS');
+
+  const missingOne = allPass.filter((c) => c.id !== 'b_online_upload_network');
+  assert.equal(evaluateOverallStatus(missingOne, EXPECTED_ALL_CHECK_IDS), 'FAIL');
+
+  const oneNotRun = allPass.map((c) => (c.id === 'a_no_diagnostics_network' ? { ...c, status: 'NOT_RUN' } : c));
+  assert.equal(evaluateOverallStatus(oneNotRun, EXPECTED_ALL_CHECK_IDS), 'FAIL');
+
+  const extraFail = [...allPass, { id: 'a_emulator_error', phase: 'Test A', name: 'err', status: 'FAIL', details: 'boom' }];
+  assert.equal(evaluateOverallStatus(extraFail, EXPECTED_ALL_CHECK_IDS), 'FAIL');
+});
+
+test('filterDiagnosticLogcatLines keeps matching lines and caps tail length', () => {
+  const raw = [
+    '12-01 10:41:17.000 I/ActivityManager: Start proc',
+    '12-01 10:41:18.000 E/AndroidRuntime: FATAL EXCEPTION: main',
+    '12-01 10:41:19.000 D/SomeNoise: ignored line',
+    '12-01 10:41:20.000 W/lmkd: lowmemorykiller killing process',
+    '12-01 10:41:21.000 E/Watchdog: Blocked in monitor',
+    '12-01 10:41:22.000 E/CrashHandler: native crash',
+  ].join('\n');
+
+  assert.deepEqual(filterDiagnosticLogcatLines(raw, 80), [
+    '12-01 10:41:18.000 E/AndroidRuntime: FATAL EXCEPTION: main',
+    '12-01 10:41:20.000 W/lmkd: lowmemorykiller killing process',
+    '12-01 10:41:21.000 E/Watchdog: Blocked in monitor',
+    '12-01 10:41:22.000 E/CrashHandler: native crash',
+  ]);
+  assert.deepEqual(filterDiagnosticLogcatLines(raw, 2), [
+    '12-01 10:41:21.000 E/Watchdog: Blocked in monitor',
+    '12-01 10:41:22.000 E/CrashHandler: native crash',
+  ]);
 });

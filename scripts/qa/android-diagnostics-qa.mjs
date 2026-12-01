@@ -1,10 +1,17 @@
-import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
+  EXPECTED_ALL_CHECK_IDS,
+  EXPECTED_TEST_A_CHECK_IDS,
+  EXPECTED_TEST_B_CHECK_IDS,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
+  evaluateOverallStatus,
   extractHostsFromCaptureText,
+  filterDiagnosticLogcatLines,
+  finalizePhaseChecks,
   findUiNodeByLabel,
   formatStepSummaryMarkdown,
   isCrashlyticsDataPath,
@@ -96,9 +103,9 @@ function readCrashlyticsFilesMap(filePaths) {
 }
 
 function findWebViewDevToolsSocket() {
-  const res = adbAllowFail(['shell', 'cat', '/proc/net/unix']);
+  const res = adbAllowFail(['shell', 'cat', '/proc/net/unix'], { timeoutMs: 10_000 });
   if (!res.ok) return null;
-  const pidRes = adbAllowFail(['shell', 'pidof', PACKAGE_ID]);
+  const pidRes = adbAllowFail(['shell', 'pidof', PACKAGE_ID], { timeoutMs: 5_000 });
   const pid = pidRes.ok ? pidRes.stdout.trim().split(/\s+/)[0] : '';
 
   const sockets = [];
@@ -111,6 +118,123 @@ function findWebViewDevToolsSocket() {
     if (exact) return exact;
   }
   return sockets[0];
+}
+
+function startBackgroundLogcat(logcatPath) {
+  adbAllowFail(['logcat', '-c'], { timeoutMs: 10_000 });
+  const fd = openSync(logcatPath, 'w');
+  const child = spawn('adb', ['logcat', '-v', 'time'], {
+    stdio: ['ignore', fd, fd],
+    detached: false,
+  });
+  child.on('error', () => {
+    // Best-effort diagnostic logcat capture.
+  });
+  return {
+    stop() {
+      try {
+        if (!child.killed) child.kill('SIGTERM');
+      } catch {
+        // Ignore kill error.
+      }
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close error.
+      }
+    },
+  };
+}
+
+function collectCandidateEmulatorLogFiles() {
+  const candidates = [];
+  const tryScanDir = (dirPath, matcher) => {
+    try {
+      if (!existsSync(dirPath)) return;
+      for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+        const full = path.join(dirPath, entry.name);
+        if (entry.isFile() && matcher.test(entry.name)) {
+          candidates.push(full);
+        } else if (entry.isDirectory() && matcher.test(entry.name)) {
+          tryScanDir(full, /\.(log|txt)$|emu-crash|stderr|stdout/i);
+        }
+      }
+    } catch {
+      // Ignore unreadable directories.
+    }
+  };
+
+  tryScanDir('/tmp', /^(?:android-|emu-|emulator).*$/i);
+  tryScanDir(path.join(os.homedir(), '.android', 'avd'), /\.(?:avd|log)$/i);
+  if (process.env.RUNNER_TEMP) {
+    tryScanDir(process.env.RUNNER_TEMP, /emulator.*\.(?:log|txt)$/i);
+  }
+  return candidates.sort((a, b) => {
+    try {
+      return statSync(b).mtimeMs - statSync(a).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }).slice(0, 5);
+}
+
+function printEmulatorFailureDiagnostics({ phase, reason, logcatPath }) {
+  const emit = (title, body) => {
+    process.stderr.write(`\n[qa-diag] === ${title} ===\n${String(body || '(empty)').trimEnd()}\n`);
+  };
+
+  emit('Failure Context', `phase=${phase}\nreason=${reason}`);
+
+  const adbDevices = runCmdAllowFail('adb', ['devices', '-l'], { timeoutMs: 10_000 });
+  emit('adb devices -l', adbDevices.stdout || adbDevices.stderr);
+
+  const pgrepQemu = runCmdAllowFail('pgrep', ['-a', 'qemu'], { timeoutMs: 10_000 });
+  const pgrepEmu = runCmdAllowFail('pgrep', ['-a', 'emulator'], { timeoutMs: 10_000 });
+  emit('pgrep qemu/emulator', [pgrepQemu.stdout, pgrepEmu.stdout].filter(Boolean).join('\n') || '(no matching qemu/emulator processes)');
+
+  const freeMem = runCmdAllowFail('free', ['-m'], { timeoutMs: 10_000 });
+  emit('free -m', freeMem.stdout || freeMem.stderr);
+
+  let dmesgRes = runCmdAllowFail('sudo', ['-n', 'dmesg'], { timeoutMs: 10_000 });
+  if (!dmesgRes.ok) {
+    dmesgRes = runCmdAllowFail('dmesg', [], { timeoutMs: 10_000 });
+  }
+  const dmesgTail = String(dmesgRes.stdout || dmesgRes.stderr || '')
+    .split(/\r?\n/)
+    .slice(-40)
+    .join('\n');
+  emit('dmesg | tail -n 40', dmesgTail);
+
+  const emuLogs = collectCandidateEmulatorLogFiles();
+  if (emuLogs.length > 0) {
+    for (const logFile of emuLogs) {
+      try {
+        const tail = readFileSync(logFile, 'utf8').split(/\r?\n/).slice(-40).join('\n');
+        emit(`emulator log tail (${path.basename(logFile)})`, tail);
+      } catch {
+        // Ignore unreadable log file.
+      }
+    }
+  } else {
+    emit('emulator log tail', '(no emulator log files found)');
+  }
+
+  if (logcatPath && existsSync(logcatPath)) {
+    try {
+      const filtered = filterDiagnosticLogcatLines(readFileSync(logcatPath, 'utf8'), 80);
+      emit('filtered logcat (FATAL|AndroidRuntime|lowmemorykiller|lmkd|Watchdog|qemu|crash, max 80)', filtered.join('\n') || '(no matching lines)');
+    } catch (err) {
+      emit('filtered logcat', `(unable to read logcat: ${err.message})`);
+    }
+  }
+}
+
+function assertEmulatorAlive(phaseLabel) {
+  const res = adbAllowFail(['get-state'], { timeoutMs: 10_000 });
+  const state = res.stdout.trim();
+  if (!res.ok || state !== 'device') {
+    throw new Error(`adb get-state failed before ${phaseLabel}: state="${state}" stderr="${res.stderr.trim()}"`);
+  }
 }
 
 class CdpSession {
@@ -299,12 +423,25 @@ async function triggerSelfTestViaCdp(socketName) {
   }
 }
 
-function dumpUiNodes() {
+async function dumpUiNodes() {
   const dumpPath = '/sdcard/qa_window_dump.xml';
-  adb(['shell', 'uiautomator', 'dump', dumpPath], { timeoutMs: 25_000 });
-  const xml = adb(['exec-out', 'cat', dumpPath], { timeoutMs: 15_000 });
-  adbAllowFail(['shell', 'rm', '-f', dumpPath]);
-  return parseUiAutomatorNodes(xml);
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      adb(['shell', 'uiautomator', 'dump', '--compressed', dumpPath], { timeoutMs: 25_000 });
+      const xml = adb(['exec-out', 'cat', dumpPath], { timeoutMs: 15_000 });
+      adbAllowFail(['shell', 'rm', '-f', dumpPath]);
+      return parseUiAutomatorNodes(xml);
+    } catch (err) {
+      lastErr = err;
+      logInfo(`uiautomator dump attempt ${attempt}/3 failed: ${err.message}`);
+      if (attempt < 3) {
+        adbAllowFail(['wait-for-device'], { timeoutMs: 15_000 });
+        await sleep(1000);
+      }
+    }
+  }
+  throw lastErr;
 }
 
 function getScreenSize() {
@@ -319,14 +456,14 @@ async function triggerSelfTestViaUiAutomator() {
   let selfTestNode = null;
 
   for (let i = 0; i < 12; i += 1) {
-    nodes = dumpUiNodes();
+    nodes = await dumpUiNodes();
     selfTestNode = findUiNodeByLabel(nodes, SELFTEST_LABEL);
     if (selfTestNode) break;
     const profileNode = findUiNodeByLabel(nodes, 'Profile') || findUiNodeByLabel(nodes, 'Account');
     if (profileNode) {
       logInfo(`uiautomator tapping Profile at (${profileNode.centerX}, ${profileNode.centerY})`);
       adb(['shell', 'input', 'tap', String(profileNode.centerX), String(profileNode.centerY)]);
-      await sleep(3500);
+      await sleep(3000);
       break;
     }
     await sleep(1500);
@@ -339,7 +476,7 @@ async function triggerSelfTestViaUiAutomator() {
     const yEnd = Math.floor(height * 0.25);
 
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      nodes = dumpUiNodes();
+      nodes = await dumpUiNodes();
       selfTestNode = findUiNodeByLabel(nodes, SELFTEST_LABEL);
       if (selfTestNode) break;
       adb(['shell', 'input', 'swipe', String(x), String(yStart), String(x), String(yEnd), '300']);
@@ -356,13 +493,7 @@ async function triggerSelfTestViaUiAutomator() {
 }
 
 async function triggerSelfTest() {
-  let socketName = null;
-  for (let i = 0; i < 15; i += 1) {
-    socketName = findWebViewDevToolsSocket();
-    if (socketName) break;
-    await sleep(1000);
-  }
-
+  const socketName = findWebViewDevToolsSocket();
   if (socketName) {
     logInfo(`Found WebView DevTools socket ${socketName}; using CDP`);
     await triggerSelfTestViaCdp(socketName);
@@ -435,33 +566,52 @@ async function cmdTestA() {
   if (!outDir || !apkDir || !offSha) throw new Error('QA_OUT_DIR, APK_DIR, OFF_SHA are required');
   mkdirSync(outDir, { recursive: true });
 
+  const logcatPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'qa-logcat-a.txt');
+  const logcatHandle = startBackgroundLogcat(logcatPath);
+
   const checks = [];
   const state = {
     offPr,
     offSha,
+    executionCompleted: false,
+    failedPhase: null,
     testStartEpoch: Date.now() / 1000,
     filesListing: [],
     checks,
   };
 
+  let currentPhase = 'test-a:init';
   try {
+    currentPhase = 'test-a:install';
+    assertEmulatorAlive(currentPhase);
     const apkPath = findApkPath(apkDir, offSha);
     installFreshApk(apkPath);
+
+    currentPhase = 'test-a:cold-start';
+    assertEmulatorAlive(currentPhase);
     coldStartApp();
-    await waitForAppSettle(8);
+    await waitForAppSettle(3);
     checks.push({ id: 'a_install_launch', phase: 'Test A', name: 'Install & cold start (collection OFF)', status: 'PASS', details: `PR #${offPr} (${offSha.slice(0, 8)})` });
 
+    currentPhase = 'test-a:selftest';
+    assertEmulatorAlive(currentPhase);
     const triggerInfo = await triggerSelfTest();
     checks.push({ id: 'a_selftest_trigger', phase: 'Test A', name: 'Trigger Diagnostics self-test button', status: 'PASS', details: `Triggered via ${triggerInfo.method}` });
 
     await waitForAppSettle(4);
+    currentPhase = 'test-a:crash-relaunch';
+    assertEmulatorAlive(currentPhase);
     crashApp();
     await waitForAppSettle(3);
+    assertEmulatorAlive('test-a:relaunch');
     coldStartApp();
     logInfo('Test A waiting ~90s after relaunch...');
     await waitForAppSettle(90);
+    assertEmulatorAlive('test-a:post-wait');
     checks.push({ id: 'a_crash_relaunch', phase: 'Test A', name: 'am crash + relaunch + 90s wait', status: 'PASS', details: 'Completed 90s post-relaunch observation' });
 
+    currentPhase = 'test-a:inspect-files';
+    assertEmulatorAlive(currentPhase);
     const { lsListing, filePaths } = listAppFilesViaRunAs();
     state.filesListing = lsListing;
     const reportCheck = assertNoCrashlyticsReports(filePaths);
@@ -474,15 +624,23 @@ async function cmdTestA() {
         ? `0 report/event files across ${lsListing.length} listed entries`
         : `Unexpected report paths: ${reportCheck.foundReportPaths.join(', ')}`,
     });
+
+    state.executionCompleted = true;
   } catch (err) {
+    state.executionCompleted = false;
+    state.failedPhase = currentPhase;
+    logcatHandle.stop();
+    printEmulatorFailureDiagnostics({ phase: currentPhase, reason: err.message, logcatPath });
     checks.push({
       id: 'a_emulator_error',
       phase: 'Test A',
       name: 'Test A emulator execution',
       status: 'FAIL',
-      details: err.message,
+      details: `${currentPhase}: ${err.message}`,
     });
+    process.exitCode = 1;
   } finally {
+    logcatHandle.stop();
     writeFileSync(path.join(outDir, 'test-a-emulator.json'), JSON.stringify(state, null, 2));
   }
 }
@@ -495,34 +653,64 @@ function cmdVerifyA() {
   const emuPath = path.join(outDir, 'test-a-emulator.json');
   const emu = existsSync(emuPath)
     ? JSON.parse(readFileSync(emuPath, 'utf8'))
-    : { offPr: process.env.OFF_PR || '1308', offSha: process.env.OFF_SHA || '', testStartEpoch: 0, filesListing: [], checks: [{ id: 'a_missing_state', phase: 'Test A', name: 'Test A emulator state', status: 'FAIL', details: 'test-a-emulator.json missing' }] };
+    : {
+        offPr: process.env.OFF_PR || '1308',
+        offSha: process.env.OFF_SHA || '',
+        executionCompleted: false,
+        testStartEpoch: 0,
+        filesListing: [],
+        checks: [{ id: 'a_missing_state', phase: 'Test A', name: 'Test A emulator state', status: 'FAIL', details: 'test-a-emulator.json missing' }],
+      };
 
+  const executionCompleted = emu.executionCompleted === true;
   let hostSummary = { hostCounts: {}, diagnosticsHosts: {}, totalEvents: 0 };
-  try {
-    const tsharkText = runTshark(pcapPath);
-    hostSummary = extractHostsFromCaptureText(tsharkText, { minEpoch: emu.testStartEpoch });
-    const foundDiag = Object.keys(hostSummary.diagnosticsHosts);
-    emu.checks.push({
-      id: 'a_no_diagnostics_network',
-      phase: 'Test A',
-      name: 'No Crashlytics/Installations DNS or TLS SNI',
-      status: foundDiag.length === 0 ? 'PASS' : 'FAIL',
-      details: foundDiag.length === 0
-        ? `0 diagnostics hosts (${Object.keys(hostSummary.hostCounts).length} total observed hosts)`
-        : `Unexpected diagnostics hosts: ${foundDiag.join(', ')}`,
-    });
-  } catch (err) {
+
+  if (existsSync(pcapPath)) {
+    try {
+      const tsharkText = runTshark(pcapPath);
+      hostSummary = extractHostsFromCaptureText(tsharkText, { minEpoch: emu.testStartEpoch });
+      if (executionCompleted) {
+        const foundDiag = Object.keys(hostSummary.diagnosticsHosts);
+        emu.checks.push({
+          id: 'a_no_diagnostics_network',
+          phase: 'Test A',
+          name: 'No Crashlytics/Installations DNS or TLS SNI',
+          status: foundDiag.length === 0 ? 'PASS' : 'FAIL',
+          details: foundDiag.length === 0
+            ? `0 diagnostics hosts (${Object.keys(hostSummary.hostCounts).length} total observed hosts)`
+            : `Unexpected diagnostics hosts: ${foundDiag.join(', ')}`,
+        });
+      }
+    } catch (err) {
+      emu.checks.push({
+        id: 'a_no_diagnostics_network',
+        phase: 'Test A',
+        name: 'No Crashlytics/Installations DNS or TLS SNI',
+        status: executionCompleted ? 'FAIL' : 'NOT_RUN',
+        details: err.message,
+      });
+    }
+  } else if (executionCompleted) {
     emu.checks.push({
       id: 'a_no_diagnostics_network',
       phase: 'Test A',
       name: 'No Crashlytics/Installations DNS or TLS SNI',
       status: 'FAIL',
-      details: err.message,
+      details: `Packet capture file missing: ${pcapPath}`,
     });
   }
 
+  const finalizedChecks = finalizePhaseChecks({
+    existingChecks: emu.checks,
+    executionCompleted,
+    expectedIds: EXPECTED_TEST_A_CHECK_IDS,
+    incompleteReason: `Not run because Test A emulator execution did not complete${emu.failedPhase ? ` (failed at ${emu.failedPhase})` : ''}`,
+  });
+
   const result = {
     ...emu,
+    executionCompleted,
+    checks: finalizedChecks,
     networkHostCounts: hostSummary.hostCounts,
     matchedDiagnosticsHosts: hostSummary.diagnosticsHosts,
   };
@@ -537,10 +725,15 @@ async function cmdTestB() {
   if (!outDir || !apkDir || !onSha) throw new Error('QA_OUT_DIR, APK_DIR, ON_SHA are required');
   mkdirSync(outDir, { recursive: true });
 
+  const logcatPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'qa-logcat-b.txt');
+  const logcatHandle = startBackgroundLogcat(logcatPath);
+
   const checks = [];
   const state = {
     onPr,
     onSha,
+    executionCompleted: false,
+    failedPhase: null,
     offlineStartEpoch: null,
     onlineStartEpoch: null,
     onlineEndEpoch: null,
@@ -551,21 +744,35 @@ async function cmdTestB() {
     checks,
   };
 
+  let currentPhase = 'test-b:init';
   try {
+    currentPhase = 'test-b:install';
+    assertEmulatorAlive(currentPhase);
     const apkPath = findApkPath(apkDir, onSha);
     installFreshApk(apkPath);
+
+    currentPhase = 'test-b:cold-start';
+    assertEmulatorAlive(currentPhase);
     coldStartApp();
-    await waitForAppSettle(15);
+    await waitForAppSettle(10);
     checks.push({ id: 'b_install_cold_start', phase: 'Test B', name: 'Install & cold start (collection ON)', status: 'PASS', details: `PR #${onPr} (${onSha.slice(0, 8)})` });
 
+    currentPhase = 'test-b:offline-disable';
+    assertEmulatorAlive(currentPhase);
     setEmulatorNetwork(false);
     await waitForAppSettle(3);
     state.offlineStartEpoch = Date.now() / 1000;
 
+    currentPhase = 'test-b:selftest';
+    assertEmulatorAlive(currentPhase);
     const triggerInfo = await triggerSelfTest();
     await waitForAppSettle(4);
+
+    currentPhase = 'test-b:offline-crash-relaunch';
+    assertEmulatorAlive(currentPhase);
     crashApp();
     await waitForAppSettle(3);
+    assertEmulatorAlive('test-b:offline-relaunch');
     coldStartApp();
     await waitForAppSettle(15);
 
@@ -577,6 +784,8 @@ async function cmdTestB() {
       details: `Triggered via ${triggerInfo.method}`,
     });
 
+    currentPhase = 'test-b:inspect-offline-files';
+    assertEmulatorAlive(currentPhase);
     const offlineListing = listAppFilesViaRunAs();
     state.offlineFilesListing = offlineListing.lsListing;
     const filesMap = readCrashlyticsFilesMap(offlineListing.filePaths);
@@ -628,15 +837,20 @@ async function cmdTestB() {
         : `fatal=${reportAudit.hasFatal}, detected=[${reportAudit.detectedNonFatals.join(', ')}], missing=[${reportAudit.missingNonFatals.join(', ')}]`,
     });
 
+    currentPhase = 'test-b:online-enable';
+    assertEmulatorAlive(currentPhase);
     state.onlineStartEpoch = Date.now() / 1000;
     setEmulatorNetwork(true);
     await waitForAppSettle(8);
+    assertEmulatorAlive('test-b:online-relaunch');
     forceStopAndStartApp();
 
+    currentPhase = 'test-b:online-drain-poll';
     let drained = false;
     let latestOnline = listAppFilesViaRunAs();
     for (let elapsed = 0; elapsed < 180; elapsed += 10) {
       await waitForAppSettle(10);
+      assertEmulatorAlive(`test-b:online-drain@${elapsed}s`);
       latestOnline = listAppFilesViaRunAs();
       const remaining = latestOnline.filePaths.filter(isCrashlyticsPendingReportFilePath);
       if (elapsed >= 10 && remaining.length === 0) {
@@ -658,15 +872,23 @@ async function cmdTestB() {
         ? 'Pending Crashlytics report files drained within ~3 min'
         : `Remaining pending files: ${remainingPending.join(', ')}`,
     });
+
+    state.executionCompleted = true;
   } catch (err) {
+    state.executionCompleted = false;
+    state.failedPhase = currentPhase;
+    logcatHandle.stop();
+    printEmulatorFailureDiagnostics({ phase: currentPhase, reason: err.message, logcatPath });
     checks.push({
       id: 'b_emulator_error',
       phase: 'Test B',
       name: 'Test B emulator execution',
       status: 'FAIL',
-      details: err.message,
+      details: `${currentPhase}: ${err.message}`,
     });
+    process.exitCode = 1;
   } finally {
+    logcatHandle.stop();
     if (!state.onlineEndEpoch) state.onlineEndEpoch = Date.now() / 1000;
     writeFileSync(path.join(outDir, 'test-b-emulator.json'), JSON.stringify(state, null, 2));
   }
@@ -684,12 +906,35 @@ function cmdVerifyBAndReport() {
 
   const resA = existsSync(aPath)
     ? JSON.parse(readFileSync(aPath, 'utf8'))
-    : { offPr: process.env.OFF_PR || '1308', offSha: process.env.OFF_SHA || '', filesListing: [], networkHostCounts: {}, matchedDiagnosticsHosts: {}, checks: [{ id: 'a_missing_result', phase: 'Test A', name: 'Test A result', status: 'FAIL', details: 'test-a-result.json missing' }] };
+    : {
+        offPr: process.env.OFF_PR || '1308',
+        offSha: process.env.OFF_SHA || '',
+        executionCompleted: false,
+        filesListing: [],
+        networkHostCounts: {},
+        matchedDiagnosticsHosts: {},
+        checks: finalizePhaseChecks({
+          existingChecks: [{ id: 'a_missing_result', phase: 'Test A', name: 'Test A result', status: 'FAIL', details: 'test-a-result.json missing' }],
+          executionCompleted: false,
+          expectedIds: EXPECTED_TEST_A_CHECK_IDS,
+          incompleteReason: 'Test A result file missing',
+        }),
+      };
 
   const resB = existsSync(bPath)
     ? JSON.parse(readFileSync(bPath, 'utf8'))
-    : { onPr: process.env.ON_PR || '1373', onSha: process.env.ON_SHA || '', offlineFilesListing: [], onlineFilesListing: [], allowlistedKeys: {}, detectedEvents: {}, checks: [{ id: 'b_missing_result', phase: 'Test B', name: 'Test B result', status: 'FAIL', details: 'test-b-emulator.json missing' }] };
+    : {
+        onPr: process.env.ON_PR || '1373',
+        onSha: process.env.ON_SHA || '',
+        executionCompleted: false,
+        offlineFilesListing: [],
+        onlineFilesListing: [],
+        allowlistedKeys: {},
+        detectedEvents: {},
+        checks: [{ id: 'b_missing_result', phase: 'Test B', name: 'Test B result', status: 'FAIL', details: 'test-b-emulator.json missing' }],
+      };
 
+  const bCompleted = resB.executionCompleted === true;
   let offlineNet = { hostCounts: {}, diagnosticsHosts: {}, totalEvents: 0 };
   let onlineNet = { hostCounts: {}, diagnosticsHosts: {}, totalEvents: 0 };
 
@@ -701,16 +946,18 @@ function cmdVerifyBAndReport() {
           minEpoch: resB.offlineStartEpoch,
           maxEpoch: resB.onlineStartEpoch,
         });
-        const offlineDiag = Object.keys(offlineNet.diagnosticsHosts);
-        resB.checks.push({
-          id: 'b_offline_no_network',
-          phase: 'Test B',
-          name: 'No diagnostics traffic while offline',
-          status: offlineDiag.length === 0 ? 'PASS' : 'FAIL',
-          details: offlineDiag.length === 0
-            ? '0 diagnostics hosts during offline window'
-            : `Unexpected offline diagnostics hosts: ${offlineDiag.join(', ')}`,
-        });
+        if (bCompleted) {
+          const offlineDiag = Object.keys(offlineNet.diagnosticsHosts);
+          resB.checks.push({
+            id: 'b_offline_no_network',
+            phase: 'Test B',
+            name: 'No diagnostics traffic while offline',
+            status: offlineDiag.length === 0 ? 'PASS' : 'FAIL',
+            details: offlineDiag.length === 0
+              ? '0 diagnostics hosts during offline window'
+              : `Unexpected offline diagnostics hosts: ${offlineDiag.join(', ')}`,
+          });
+        }
       }
 
       if (typeof resB.onlineStartEpoch === 'number') {
@@ -718,27 +965,29 @@ function cmdVerifyBAndReport() {
           minEpoch: resB.onlineStartEpoch,
           maxEpoch: (resB.onlineEndEpoch || Date.now() / 1000) + 5,
         });
-        const uploadHosts = Object.keys(onlineNet.diagnosticsHosts).filter(isUploadHost);
-        resB.checks.push({
-          id: 'b_online_upload_network',
-          phase: 'Test B',
-          name: 'Online relaunch shows Crashlytics/Installations DNS/SNI',
-          status: uploadHosts.length > 0 ? 'PASS' : 'FAIL',
-          details: uploadHosts.length > 0
-            ? `Observed upload hosts: ${uploadHosts.join(', ')}`
-            : `No Crashlytics/Installations host observed (all online hosts: ${Object.keys(onlineNet.hostCounts).join(', ') || 'none'})`,
-        });
+        if (bCompleted) {
+          const uploadHosts = Object.keys(onlineNet.diagnosticsHosts).filter(isUploadHost);
+          resB.checks.push({
+            id: 'b_online_upload_network',
+            phase: 'Test B',
+            name: 'Online relaunch shows Crashlytics/Installations DNS/SNI',
+            status: uploadHosts.length > 0 ? 'PASS' : 'FAIL',
+            details: uploadHosts.length > 0
+              ? `Observed upload hosts: ${uploadHosts.join(', ')}`
+              : `No Crashlytics/Installations host observed (all online hosts: ${Object.keys(onlineNet.hostCounts).join(', ') || 'none'})`,
+          });
+        }
       }
     } catch (err) {
       resB.checks.push({
         id: 'b_pcap_error',
         phase: 'Test B',
         name: 'Analyze Test B pcap',
-        status: 'FAIL',
+        status: bCompleted ? 'FAIL' : 'NOT_RUN',
         details: err.message,
       });
     }
-  } else {
+  } else if (bCompleted) {
     resB.checks.push({
       id: 'b_pcap_missing',
       phase: 'Test B',
@@ -748,7 +997,15 @@ function cmdVerifyBAndReport() {
     });
   }
 
-  const allChecks = [...(resA.checks || []), ...(resB.checks || [])];
+  const finalizedBChecks = finalizePhaseChecks({
+    existingChecks: resB.checks,
+    executionCompleted: bCompleted,
+    expectedIds: EXPECTED_TEST_B_CHECK_IDS,
+    incompleteReason: `Not run because Test B emulator execution did not complete${resB.failedPhase ? ` (failed at ${resB.failedPhase})` : ''}`,
+  });
+
+  const allChecks = [...(resA.checks || []), ...finalizedBChecks];
+  const overallStatus = evaluateOverallStatus(allChecks, EXPECTED_ALL_CHECK_IDS);
   const summary = {
     generatedAt: new Date().toISOString(),
     offPr: resA.offPr || process.env.OFF_PR || '1308',
@@ -757,7 +1014,7 @@ function cmdVerifyBAndReport() {
     onPr: resB.onPr || process.env.ON_PR || '1373',
     onSha: resB.onSha || process.env.ON_SHA || '',
     onRunId: process.env.ON_RUN_ID || '',
-    overallStatus: allChecks.every((c) => c.status === 'PASS') ? 'PASS' : 'FAIL',
+    overallStatus,
     checks: allChecks,
     testA: {
       filesListing: resA.filesListing || [],

@@ -67,10 +67,19 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/apk-on
 
-      - name: Verify APK checksums, enable KVM, and install tshark
+      - name: Verify APK checksums, inspect host resources, enable KVM, and install tshark
+        id: preflight
         shell: bash
         run: |
           set -euo pipefail
+          free -m
+          CPU_CORES="$(nproc)"
+          echo "Host CPU cores: ${CPU_CORES}"
+          if [ "$CPU_CORES" -ge 4 ]; then
+            echo "emulator_cores=4" >> "$GITHUB_OUTPUT"
+          else
+            echo "emulator_cores=2" >> "$GITHUB_OUTPUT"
+          fi
           (cd "${RUNNER_TEMP}/apk-off" && sha256sum -c SHA256SUMS)
           (cd "${RUNNER_TEMP}/apk-on" && sha256sum -c SHA256SUMS)
           mkdir -p "${RUNNER_TEMP}/qa-out"
@@ -89,6 +98,9 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
           avd-name: qa_off
           force-avd-creation: true
           disable-animations: true
@@ -118,6 +130,9 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
           avd-name: qa_on
           force-avd-creation: true
           disable-animations: true

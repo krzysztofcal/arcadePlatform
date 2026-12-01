@@ -28,6 +28,45 @@ export const EXPECTED_NON_FATAL_CODES = Object.freeze([
   'js_unhandled_rejection:window',
 ]);
 
+export const EXPECTED_TEST_A_CHECK_IDS = Object.freeze([
+  'a_install_launch',
+  'a_selftest_trigger',
+  'a_crash_relaunch',
+  'a_no_report_files',
+  'a_no_diagnostics_network',
+]);
+
+export const EXPECTED_TEST_B_CHECK_IDS = Object.freeze([
+  'b_install_cold_start',
+  'b_offline_selftest_crash',
+  'b_offline_pending_reports',
+  'b_offline_custom_keys_allowlist',
+  'b_offline_no_pii',
+  'b_offline_expected_codes',
+  'b_offline_no_network',
+  'b_online_reports_drained',
+  'b_online_upload_network',
+]);
+
+export const EXPECTED_ALL_CHECK_IDS = Object.freeze([
+  ...EXPECTED_TEST_A_CHECK_IDS,
+  ...EXPECTED_TEST_B_CHECK_IDS,
+]);
+
+export const DEPENDENT_CHECK_IDS = new Set([
+  'a_no_report_files',
+  'a_no_diagnostics_network',
+  'b_offline_pending_reports',
+  'b_offline_custom_keys_allowlist',
+  'b_offline_no_pii',
+  'b_offline_expected_codes',
+  'b_offline_no_network',
+  'b_online_reports_drained',
+  'b_online_upload_network',
+]);
+
+const LOGCAT_DIAGNOSTIC_RE = /(?:FATAL|AndroidRuntime|lowmemorykiller|lmkd|Watchdog|qemu|crash)/i;
+
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{8,}/;
 const URL_RE = /https?:\/\//i;
@@ -487,10 +526,98 @@ export function selectLatestArtifactRun({ runs, artifactsByRunId, prNumber, head
   throw new Error(`No successful android-poc.yml run with non-expired artifact ${expectedArtifact}`);
 }
 
+export function filterDiagnosticLogcatLines(text, maxLines = 80) {
+  const matched = String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter((line) => line && LOGCAT_DIAGNOSTIC_RE.test(line));
+  return maxLines > 0 ? matched.slice(-maxLines) : matched;
+}
+
+const CHECK_METADATA = {
+  a_install_launch: { phase: 'Test A', name: 'Install & cold start (collection OFF)' },
+  a_selftest_trigger: { phase: 'Test A', name: 'Trigger Diagnostics self-test button' },
+  a_crash_relaunch: { phase: 'Test A', name: 'am crash + relaunch + 90s wait' },
+  a_no_report_files: { phase: 'Test A', name: 'No Crashlytics report/event files on disk' },
+  a_no_diagnostics_network: { phase: 'Test A', name: 'No Crashlytics/Installations DNS or TLS SNI' },
+  b_install_cold_start: { phase: 'Test B', name: 'Install & cold start (collection ON)' },
+  b_offline_selftest_crash: { phase: 'Test B', name: 'Offline self-test, am crash, and offline relaunch' },
+  b_offline_pending_reports: { phase: 'Test B', name: 'Pending Crashlytics reports stored while offline' },
+  b_offline_custom_keys_allowlist: { phase: 'Test B', name: 'Custom keys allowlist, channel=stage, exact source_sha' },
+  b_offline_no_pii: { phase: 'Test B', name: 'No email, JWT, URL, or self-test message text in reports' },
+  b_offline_expected_codes: { phase: 'Test B', name: 'Expected fatal + 3 non-fatal codes present' },
+  b_offline_no_network: { phase: 'Test B', name: 'No diagnostics traffic while offline' },
+  b_online_reports_drained: { phase: 'Test B', name: 'Pending report files drained after online relaunch' },
+  b_online_upload_network: { phase: 'Test B', name: 'Online relaunch shows Crashlytics/Installations DNS/SNI' },
+};
+
+/**
+ * Enforce fail-closed check statuses for an emulator phase: if executionCompleted is false,
+ * every dependent check and any unreached expected check becomes NOT_RUN (never PASS).
+ */
+export function finalizePhaseChecks({
+  existingChecks = [],
+  executionCompleted = false,
+  expectedIds = [],
+  incompleteReason = 'Emulator execution did not complete',
+}) {
+  const byId = new Map();
+  const extra = [];
+
+  for (const check of existingChecks) {
+    if (!check || typeof check.id !== 'string') continue;
+    let normalized = { ...check };
+    if (!executionCompleted && DEPENDENT_CHECK_IDS.has(normalized.id) && normalized.status !== 'FAIL') {
+      normalized = {
+        ...normalized,
+        status: 'NOT_RUN',
+        details: incompleteReason,
+      };
+    }
+    if (expectedIds.includes(normalized.id)) {
+      byId.set(normalized.id, normalized);
+    } else {
+      extra.push(normalized);
+    }
+  }
+
+  const ordered = [];
+  for (const id of expectedIds) {
+    if (byId.has(id)) {
+      ordered.push(byId.get(id));
+    } else {
+      const meta = CHECK_METADATA[id] || { phase: 'QA', name: id };
+      ordered.push({
+        id,
+        phase: meta.phase,
+        name: meta.name,
+        status: 'NOT_RUN',
+        details: incompleteReason,
+      });
+    }
+  }
+  return [...ordered, ...extra];
+}
+
+/**
+ * Overall status is PASS only when every expected check id is present and PASS,
+ * and no check has FAIL, NOT_RUN, or any non-PASS status.
+ */
+export function evaluateOverallStatus(checks, expectedCheckIds = EXPECTED_ALL_CHECK_IDS) {
+  if (!Array.isArray(checks) || checks.length === 0) return 'FAIL';
+  if (checks.some((c) => !c || c.status !== 'PASS')) return 'FAIL';
+  const passedIds = new Set(checks.map((c) => c.id));
+  for (const expectedId of expectedCheckIds) {
+    if (!passedIds.has(expectedId)) return 'FAIL';
+  }
+  return 'PASS';
+}
+
 export function formatStepSummaryMarkdown(summary) {
   const lines = [
     '## Android Crashlytics Diagnostics QA',
     '',
+    `- **Overall Status**: **${summary.overallStatus || 'FAIL'}**`,
     `- **Collection OFF PR**: #${summary.offPr} (\`${summary.offSha}\`, run \`${summary.offRunId}\`)`,
     `- **Collection ON PR**: #${summary.onPr} (\`${summary.onSha}\`, run \`${summary.onRunId}\`)`,
     '',
