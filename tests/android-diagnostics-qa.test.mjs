@@ -52,6 +52,7 @@ import {
   isDiagnosticsHost,
   isInternetHost,
   isOfflineRouteAndDnsDown,
+  isPidRunningInPidof,
   matchForbiddenPreConsentPaths,
   parseAndValidateRunAsAppDataListing,
   parseApksignerCertSha256,
@@ -68,6 +69,7 @@ import {
   parseProcessDiedTimestampFromLogcat,
   parseUiAutomatorNodes,
   parseUidNetstatsBytes,
+  pickWebViewDevToolsSocket,
   quotePosixShellArg,
   redactFileListing,
   redactInstallationTokens,
@@ -1807,4 +1809,32 @@ test('D7 workflow builds main and T014 trees with separate SOURCE_SHA and Previe
 
   const qaScript = readFileSync('scripts/qa/android-diagnostics-qa.mjs', 'utf8');
   assert.match(qaScript, /if \(toolName === 'aapt2' \|\| toolName === 'apksigner'\)/);
+});
+
+test('isPidRunningInPidof and pickWebViewDevToolsSocket avoid stale PID/socket races after crash', () => {
+  assert.equal(isPidRunningInPidof('7100 7152\n', '7100'), true);
+  assert.equal(isPidRunningInPidof('7100 7152\n', '710'), false);
+  assert.equal(isPidRunningInPidof('7152\n', '7100'), false);
+  assert.equal(isPidRunningInPidof('', '7100'), false);
+  assert.equal(isPidRunningInPidof('7100', ''), false);
+
+  const procUnix = [
+    '00000000: 00000002 00000000 00010000 0001 01 12345 @webview_devtools_remote_7100',
+    '00000000: 00000002 00000000 00010000 0001 01 12346 @webview_devtools_remote_7200',
+  ].join('\n');
+
+  assert.equal(pickWebViewDevToolsSocket(procUnix, '7200', { requirePidMatch: true }), 'webview_devtools_remote_7200');
+  assert.equal(pickWebViewDevToolsSocket(procUnix, '7300', { requirePidMatch: true }), null);
+  assert.equal(pickWebViewDevToolsSocket(procUnix, '', { requirePidMatch: true }), null);
+  assert.equal(pickWebViewDevToolsSocket(procUnix, '7300'), 'webview_devtools_remote_7100');
+  assert.equal(pickWebViewDevToolsSocket('nothing here', '7200'), null);
+});
+
+test('D7 and D9 workflows resolve Preview bindings for every build tree without synchronize shortcut', () => {
+  const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
+  assert.doesNotMatch(yml, /preview-preflight\.mjs/);
+  assert.match(yml, /d7-main-preview-binding\.json/);
+  assert.match(yml, /d7-preview-binding\.json/);
+  assert.match(yml, /d9-\$\{dir#src-\}-preview-binding\.json/);
+  assert.match(yml, /SECURITY_CJS_PATH="\$dir\/mobile\/poker\/security\.cjs"/);
 });

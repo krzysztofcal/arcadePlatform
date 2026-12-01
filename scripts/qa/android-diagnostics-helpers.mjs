@@ -3006,3 +3006,30 @@ export function formatT014SummaryMarkdown(summary) {
   lines.push('');
   return lines.join('\n');
 }
+
+export function isPidRunningInPidof(pidofStdout, targetPid) {
+  const normalizedTarget = String(targetPid || '').trim();
+  if (!/^\d+$/.test(normalizedTarget)) return false;
+  const pids = String(pidofStdout || '')
+    .trim()
+    .split(/\s+/)
+    .filter((token) => /^\d+$/.test(token));
+  return pids.includes(normalizedTarget);
+}
+
+export function pickWebViewDevToolsSocket(procNetUnixStdout, appPid = '', options = {}) {
+  const { requirePidMatch = false } = options;
+  const sockets = [];
+  for (const match of String(procNetUnixStdout || '').matchAll(/@(webview_devtools_remote(?:_\d+)?)/g)) {
+    if (!sockets.includes(match[1])) sockets.push(match[1]);
+  }
+  const normalizedPid = String(appPid || '').trim();
+  if (normalizedPid) {
+    const exact = sockets.find((s) => s === `webview_devtools_remote_${normalizedPid}`);
+    if (exact) return exact;
+    if (requirePidMatch) return null;
+  } else if (requirePidMatch) {
+    return null;
+  }
+  return sockets[0] || null;
+}

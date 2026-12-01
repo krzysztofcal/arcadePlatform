@@ -58,6 +58,7 @@ import {
   inspectT014MergedManifest,
   isCrashlyticsDataPath,
   isCrashlyticsPendingReportFilePath,
+  isPidRunningInPidof,
   matchForbiddenPreConsentPaths,
   parseAndValidateRunAsAppDataListing,
   parseApksignerCertSha256,
@@ -74,6 +75,7 @@ import {
   parseProcessDiedTimestampFromLogcat,
   parseUiAutomatorNodes,
   parseUidNetstatsBytes,
+  pickWebViewDevToolsSocket,
   redactFileListing,
   selectMainProcessPid,
   signServiceAccountJwt,
@@ -243,22 +245,16 @@ function readCrashlyticsFilesMap(filePaths) {
   return filesMap;
 }
 
-function findWebViewDevToolsSocket(pkgName = PACKAGE_ID) {
+function findWebViewDevToolsSocket(pkgName = PACKAGE_ID, options = {}) {
+  const { targetPid = '', requirePidMatch = false } = options;
   const res = adbAllowFail(['shell', 'cat', '/proc/net/unix'], { timeoutMs: 10_000 });
   if (!res.ok) return null;
-  const pidRes = adbAllowFail(['shell', 'pidof', pkgName], { timeoutMs: 5_000 });
-  const pid = pidRes.ok ? pidRes.stdout.trim().split(/\s+/)[0] : '';
-
-  const sockets = [];
-  for (const match of res.stdout.matchAll(/@(webview_devtools_remote(?:_\d+)?)/g)) {
-    if (!sockets.includes(match[1])) sockets.push(match[1]);
+  let pid = String(targetPid || '').trim();
+  if (!pid) {
+    const pidRes = adbAllowFail(['shell', 'pidof', pkgName], { timeoutMs: 5_000 });
+    pid = pidRes.ok ? pidRes.stdout.trim().split(/\s+/)[0] : '';
   }
-  if (!sockets.length) return null;
-  if (pid) {
-    const exact = sockets.find((s) => s === `webview_devtools_remote_${pid}`);
-    if (exact) return exact;
-  }
-  return sockets[0];
+  return pickWebViewDevToolsSocket(res.stdout, pid, { requirePidMatch });
 }
 
 function startBackgroundLogcat(logcatPath) {
@@ -573,9 +569,9 @@ function pickWebViewTarget(targets) {
   return pages.find((t) => typeof t.url === 'string' && t.url.startsWith('https://localhost')) || pages[0] || null;
 }
 
-async function waitForWebViewDevToolsSocket(maxWaitSec = 20, pkgName = PACKAGE_ID) {
+async function waitForWebViewDevToolsSocket(maxWaitSec = 20, pkgName = PACKAGE_ID, options = {}) {
   for (let i = 0; i < maxWaitSec; i += 1) {
-    const socket = findWebViewDevToolsSocket(pkgName);
+    const socket = findWebViewDevToolsSocket(pkgName, options);
     if (socket) return socket;
     await sleep(1000);
   }
@@ -3241,15 +3237,63 @@ async function triggerWithdrawalWithArmedCrashHook(hookName, pidBefore) {
   return { hookRes, triggeredDirectly: false };
 }
 
-async function waitForProcessDeath(oldPid, maxWaitSec = 15) {
+async function waitForProcessDeath(oldPid, maxWaitSec = 20, pkgName = PACKAGE_ID) {
+  if (!oldPid) {
+    const pidNow = resolveMainAppPidSafe(pkgName);
+    return { died: !pidNow, pidAfter: pidNow || '' };
+  }
   for (let i = 0; i < maxWaitSec * 2; i += 1) {
-    const pidNow = getAppPid();
-    if (!pidNow || pidNow !== oldPid) {
-      return { died: true, pidAfter: pidNow || '' };
+    const pidRes = adbAllowFail(['shell', 'pidof', pkgName], { timeoutMs: 10_000 });
+    const pidofStdout = pidRes.ok ? pidRes.stdout : '';
+    if (!isPidRunningInPidof(pidofStdout, oldPid)) {
+      return { died: true, pidAfter: resolveMainAppPidSafe(pkgName) || '' };
     }
     await sleep(500);
   }
-  return { died: false, pidAfter: getAppPid() };
+  return { died: false, pidAfter: resolveMainAppPidSafe(pkgName) || '' };
+}
+
+async function relaunchAfterArmedCrashAndWaitForWebView(oldPid, phaseLabel, options = {}) {
+  const {
+    maxDeathWaitSec = 20,
+    maxSocketWaitSec = 35,
+    pkgName = PACKAGE_ID,
+  } = options;
+  const death = await waitForProcessDeath(oldPid, maxDeathWaitSec, pkgName);
+  if (!death.died) {
+    logInfo(`${phaseLabel}: expected process death for pid=${oldPid} within ${maxDeathWaitSec}s, but pid still alive (${death.pidAfter || 'unknown'})`);
+    return { death, newPid: death.pidAfter || '', socketName: null };
+  }
+
+  // Let ActivityManager finish crash teardown before cleanly force-stopping/launching.
+  await sleep(1000);
+  adbAllowFail(['shell', 'am', 'force-stop', pkgName], { timeoutMs: 15_000 });
+  coldStartApp();
+
+  const retryAtSec = Math.floor(maxSocketWaitSec / 2);
+  let retried = false;
+  for (let sec = 0; sec < maxSocketWaitSec; sec += 1) {
+    const newPid = resolveMainAppPidSafe(pkgName);
+    const fg = newPid ? getAppForegroundState(pkgName) : { inForeground: false };
+    if (newPid && newPid !== oldPid && fg.inForeground) {
+      const socketName = findWebViewDevToolsSocket(pkgName, { targetPid: newPid, requirePidMatch: true });
+      if (socketName) {
+        await waitForAppSettle(2);
+        return { death, newPid, socketName };
+      }
+    }
+    if (!retried && sec >= retryAtSec) {
+      retried = true;
+      logInfo(`${phaseLabel}: retrying coldStartApp after ${sec}s without foreground WebView socket`);
+      adbAllowFail(['shell', 'am', 'force-stop', pkgName], { timeoutMs: 15_000 });
+      coldStartApp();
+    }
+    await sleep(1000);
+  }
+
+  const finalPid = resolveMainAppPidSafe(pkgName);
+  logInfo(`${phaseLabel}: timed out after ${maxSocketWaitSec}s waiting for WebView DevTools socket (pid=${finalPid || 'none'})`);
+  return { death, newPid: finalPid || '', socketName: null };
 }
 
 async function waitForProcessRestart(oldPid, maxWaitSec = 20) {
@@ -3655,9 +3699,13 @@ async function cmdTestT014Core() {
     const d12Prompt = await inspectPromptViaCdp(3);
     const d12Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
     await triggerSelfTest();
-    const d12Remaining = await waitForPendingReportsDrain(60);
+    await waitForAppSettle(4);
     const d12LogEnd = readLogcatLineCount(logcatPath);
     const d12LogEval = evaluateTestCPostLogcat(readLogcatWindow(logcatPath, d12LogStart, d12LogEnd), d12Pid ? [d12Pid] : []);
+    // Crashlytics uploads queued non-fatal events at the next online app launch.
+    forceStopAndStartApp();
+    await waitForAppSettle(4);
+    const d12Remaining = await waitForPendingReportsDrain(90);
     const d12End = Date.now() / 1000;
     state.scenarioWindows.d12 = [d12Start, d12End];
     const d12Ok = !d12Prompt.visible && d12Consent?.state === 'granted' && d12Consent?.firebaseInitialized === true && d12LogEval.ok && d12Remaining.length === 0;
@@ -4028,24 +4076,25 @@ async function cmdTestT014Withdrawal() {
     const d4a1PidBefore = resolveMainAppPidSafe();
     const d4a1LogStart = readLogcatLineCount(logcatPath) + 1;
     await triggerWithdrawalWithArmedCrashHook('qaCrashAfterCutoff', d4a1PidBefore);
-    const d4a1Death = await waitForProcessDeath(d4a1PidBefore, 15);
-    coldStartApp();
-    await waitForAppSettle(3);
+    const d4a1Relaunch = await relaunchAfterArmedCrashAndWaitForWebView(d4a1PidBefore, 'D4a-1');
+    const d4a1Death = d4a1Relaunch.death;
     const d4a1LogEnd = readLogcatLineCount(logcatPath);
     const d4a1LogText = readLogcatWindow(logcatPath, d4a1LogStart, d4a1LogEnd);
     const d4a1HasLogLines = hasAppLogcatLines(d4a1LogText, PACKAGE_ID, [d4a1PidBefore]);
     const d4a1Cutoff = parseCutoffTimestampFromLogcat(d4a1LogText, { ...state.clockInfo, appPids: [d4a1PidBefore] });
     const d4a1Fid = parseFidDeleteFromLogcat(d4a1LogText, [d4a1PidBefore]);
-    const d4a1Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    const d4a1Consent = (d4a1Death.died && d4a1Relaunch.socketName)
+      ? await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null })
+      : null;
     const d4a1Comp = verifyRuntimeComponentsDisabled(manifestInfo);
     const d4a1Files = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
-    const d4a1Ok = d4a1HasLogLines && d4a1Cutoff.found && d4a1Death.died && d4a1Consent?.state === 'denied' && d4a1Consent?.firebaseInitialized === false && d4a1Comp.allDisabled && d4a1Files.ok && !d4a1Fid.found;
+    const d4a1Ok = d4a1HasLogLines && d4a1Cutoff.found && d4a1Death.died && Boolean(d4a1Relaunch.socketName) && d4a1Consent?.state === 'denied' && d4a1Consent?.firebaseInitialized === false && d4a1Comp.allDisabled && d4a1Files.ok && !d4a1Fid.found;
     checks.push({
       id: 'd4a_crash_after_cutoff',
       phase: 'D4a',
       name: 'Crash right after step 2 cutoff -> reconciled denied, 0 files, no fid_delete',
       status: d4a1Ok ? 'PASS' : 'FAIL',
-      details: `hasLog=${d4a1HasLogLines}, cutoff=${d4a1Cutoff.found}, died=${d4a1Death.died}, consent=${JSON.stringify(d4a1Consent)}, compDisabled=${d4a1Comp.allDisabled}, cleanFiles=${d4a1Files.ok}, fidNotExecuted=${!d4a1Fid.found}`,
+      details: `hasLog=${d4a1HasLogLines}, cutoff=${d4a1Cutoff.found}, died=${d4a1Death.died}, socket=${Boolean(d4a1Relaunch.socketName)}, consent=${JSON.stringify(d4a1Consent)}, compDisabled=${d4a1Comp.allDisabled}, cleanFiles=${d4a1Files.ok}, fidNotExecuted=${!d4a1Fid.found}`,
     });
 
     // D4a Variant 2: crash during prefs write (step 4)
@@ -4060,27 +4109,28 @@ async function cmdTestT014Withdrawal() {
     const d4a2PidBefore = resolveMainAppPidSafe();
     const d4a2LogStart = readLogcatLineCount(logcatPath) + 1;
     await triggerWithdrawalWithArmedCrashHook('qaCrashDuringPrefsWrite', d4a2PidBefore);
-    const d4a2Death = await waitForProcessDeath(d4a2PidBefore, 15);
-    coldStartApp();
-    await waitForAppSettle(3);
+    const d4a2Relaunch = await relaunchAfterArmedCrashAndWaitForWebView(d4a2PidBefore, 'D4a-2');
+    const d4a2Death = d4a2Relaunch.death;
     const d4a2LogEnd = readLogcatLineCount(logcatPath);
     const d4a2LogText = readLogcatWindow(logcatPath, d4a2LogStart, d4a2LogEnd);
     const d4a2HasLogLines = hasAppLogcatLines(d4a2LogText, PACKAGE_ID, [d4a2PidBefore]);
     const d4a2Cutoff = parseCutoffTimestampFromLogcat(d4a2LogText, { ...state.clockInfo, appPids: [d4a2PidBefore] });
     const d4a2Fid = parseFidDeleteFromLogcat(d4a2LogText, [d4a2PidBefore]);
-    const d4a2Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    const d4a2Consent = (d4a2Death.died && d4a2Relaunch.socketName)
+      ? await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null })
+      : null;
     const d4a2Comp = verifyRuntimeComponentsDisabled(manifestInfo);
     const d4a2Files = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
     await runOnlineNoDiagWindow(state, 'd4a', 20);
     const d4aEnd = Date.now() / 1000;
     state.scenarioWindows.d4a = [d4aStart, d4aEnd];
-    const d4a2Ok = d4a2HasLogLines && d4a2Cutoff.found && d4a2Death.died && d4a2Consent?.state === 'denied' && d4a2Consent?.firebaseInitialized === false && d4a2Comp.allDisabled && d4a2Files.ok && !d4a2Fid.found;
+    const d4a2Ok = d4a2HasLogLines && d4a2Cutoff.found && d4a2Death.died && Boolean(d4a2Relaunch.socketName) && d4a2Consent?.state === 'denied' && d4a2Consent?.firebaseInitialized === false && d4a2Comp.allDisabled && d4a2Files.ok && !d4a2Fid.found;
     checks.push({
       id: 'd4a_crash_during_prefs_write',
       phase: 'D4a',
       name: 'Crash during step 4 prefs write -> reconciled denied, 0 files, no fid_delete',
       status: d4a2Ok ? 'PASS' : 'FAIL',
-      details: `hasLog=${d4a2HasLogLines}, cutoff=${d4a2Cutoff.found}, died=${d4a2Death.died}, consent=${JSON.stringify(d4a2Consent)}, compDisabled=${d4a2Comp.allDisabled}, cleanFiles=${d4a2Files.ok}, fidNotExecuted=${!d4a2Fid.found}`,
+      details: `hasLog=${d4a2HasLogLines}, cutoff=${d4a2Cutoff.found}, died=${d4a2Death.died}, socket=${Boolean(d4a2Relaunch.socketName)}, consent=${JSON.stringify(d4a2Consent)}, compDisabled=${d4a2Comp.allDisabled}, cleanFiles=${d4a2Files.ok}, fidNotExecuted=${!d4a2Fid.found}`,
     });
 
     // D4b: Forced kill between steps 1 and 2
@@ -4095,20 +4145,24 @@ async function cmdTestT014Withdrawal() {
     await waitForAppSettle(3);
     const d4bPidBefore = resolveMainAppPidSafe();
     await triggerWithdrawalWithArmedCrashHook('qaCrashBeforeCutoff', d4bPidBefore);
-    const d4bDeath = await waitForProcessDeath(d4bPidBefore, 15);
-    coldStartApp();
-    await waitForAppSettle(4);
-    const d4bConsent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
-    const d4bToggleInfo = await driveAccountToggleViaCdp({ readOnly: true });
+    const d4bRelaunch = await relaunchAfterArmedCrashAndWaitForWebView(d4bPidBefore, 'D4b');
+    const d4bDeath = d4bRelaunch.death;
+    const d4bReady = d4bDeath.died && Boolean(d4bRelaunch.socketName);
+    const d4bConsent = d4bReady
+      ? await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null })
+      : null;
+    const d4bToggleInfo = d4bReady
+      ? await driveAccountToggleViaCdp({ readOnly: true })
+      : null;
     const d4bEnd = Date.now() / 1000;
     state.scenarioWindows.d4b = [d4bStart, d4bEnd];
-    const d4bOk = d4bDeath.died && d4bConsent?.state === 'granted' && d4bConsent?.firebaseInitialized === true && d4bToggleInfo?.isChecked === true;
+    const d4bOk = d4bReady && d4bConsent?.state === 'granted' && d4bConsent?.firebaseInitialized === true && d4bToggleInfo?.isChecked === true;
     checks.push({
       id: 'd4b_kill_before_cutoff',
       phase: 'D4b',
       name: 'Kill between steps 1 and 2 keeps consent granted',
       status: d4bOk ? 'PASS' : 'FAIL',
-      details: `died=${d4bDeath.died}, consent=${JSON.stringify(d4bConsent)}, toggleOn=${d4bToggleInfo?.isChecked}`,
+      details: `died=${d4bDeath.died}, socket=${Boolean(d4bRelaunch.socketName)}, consent=${JSON.stringify(d4bConsent)}, toggleOn=${d4bToggleInfo?.isChecked}`,
     });
 
     // D5: Granted -> offline -> crash -> relaunch offline -> withdraw -> back online + cmd jobscheduler run -f
@@ -5143,9 +5197,13 @@ async function cmdResolveMergedPreviewBinding() {
     throw new Error('preview_stage_receipt_mismatch');
   }
 
-  mkdirSync(path.dirname(outPath), { recursive: true });
-  writeFileSync(outPath, `${JSON.stringify(binding, null, 2)}\n`);
-  logInfo(`Verified merged PR #${prNumber} (${sourceSha}) Deploy Preview binding -> ${outPath}`);
+  const resolvedOutPath = path.resolve(outPath);
+  mkdirSync(path.dirname(resolvedOutPath), { recursive: true });
+  writeFileSync(resolvedOutPath, `${JSON.stringify(binding, null, 2)}\n`);
+  if (!existsSync(resolvedOutPath) || statSync(resolvedOutPath).size === 0) {
+    throw new Error(`Failed to write Preview binding to ${resolvedOutPath}`);
+  }
+  logInfo(`Verified PR #${prNumber} (${pr.merged_at ? 'merged' : pr.state}, ${sourceSha}) Deploy Preview binding -> ${resolvedOutPath}`);
 }
 
 async function main() {

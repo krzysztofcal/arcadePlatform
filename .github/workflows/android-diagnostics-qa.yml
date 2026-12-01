@@ -572,7 +572,14 @@ jobs:
           PR_NUMBER="${{ steps.resolve.outputs.t014_pr }}" \
             SOURCE_SHA="${{ steps.resolve.outputs.t014_sha }}" \
             MOBILE_PREVIEW_BINDING="${{ runner.temp }}/d7-preview-binding.json" \
-            node src-t014/mobile/poker/preview-preflight.mjs
+            SECURITY_CJS_PATH="src-t014/mobile/poker/security.cjs" \
+            node scripts/qa/android-diagnostics-qa.mjs resolve-merged-preview-binding
+          for binding in "${{ runner.temp }}/d7-main-preview-binding.json" "${{ runner.temp }}/d7-preview-binding.json"; do
+            if [ ! -s "$binding" ]; then
+              echo "::error::Expected D7 Preview binding file was not written: $binding" >&2
+              exit 1
+            fi
+          done
 
       - name: Locked mobile dependencies (main & T014)
         shell: bash
@@ -896,13 +903,25 @@ jobs:
           path: src-v1
           persist-credentials: false
 
-      - name: Resolve matching native Preview for T014 PR
+      - name: Resolve matching native Preview for T014 PR (v1 & v2)
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ steps.resolve.outputs.t014_pr }}
-          SOURCE_SHA: ${{ steps.resolve.outputs.t014_sha }}
-          MOBILE_PREVIEW_BINDING: ${{ runner.temp }}/d9-preview-binding.json
-        run: node src-v1/mobile/poker/preview-preflight.mjs
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in src-v1 src-v2; do
+            test "$(git -C "$dir" rev-parse HEAD)" = "${{ steps.resolve.outputs.t014_sha }}"
+            binding="${{ runner.temp }}/d9-${dir#src-}-preview-binding.json"
+            PR_NUMBER="${{ steps.resolve.outputs.t014_pr }}" \
+              SOURCE_SHA="${{ steps.resolve.outputs.t014_sha }}" \
+              MOBILE_PREVIEW_BINDING="$binding" \
+              SECURITY_CJS_PATH="$dir/mobile/poker/security.cjs" \
+              node scripts/qa/android-diagnostics-qa.mjs resolve-merged-preview-binding
+            if [ ! -s "$binding" ]; then
+              echo "::error::Expected D9 Preview binding file for $dir was not written: $binding" >&2
+              exit 1
+            fi
+          done
 
       - name: Bump consent version in v2 copy & install mobile deps
         shell: bash
@@ -927,14 +946,18 @@ jobs:
         env:
           PR_NUMBER: ${{ steps.resolve.outputs.t014_pr }}
           SOURCE_SHA: ${{ steps.resolve.outputs.t014_sha }}
-          MOBILE_PREVIEW_BINDING: ${{ runner.temp }}/d9-preview-binding.json
         shell: bash
         run: |
           set -euo pipefail
           for dir in src-v1 src-v2; do
+            binding="${{ runner.temp }}/d9-${dir#src-}-preview-binding.json"
+            if [ ! -s "$binding" ]; then
+              echo "::error::Missing D9 Preview binding for $dir: $binding" >&2
+              exit 1
+            fi
             (
               cd "$dir/mobile/poker"
-              node package-web.mjs
+              MOBILE_PREVIEW_BINDING="$binding" node package-web.mjs
               ./node_modules/.bin/cap add android
               node configure-android.mjs
               ./node_modules/.bin/cap sync android
