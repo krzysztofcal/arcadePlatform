@@ -3,6 +3,7 @@ import { baseHeaders, corsHeaders, executeSql, extractBearerToken, klog, verifyS
 import { googlePhotoEnabled } from "./_shared/profile-photo-publication.mjs";
 import { signedPhotoUrls } from "./_shared/profile-avatar.mjs";
 import { GOOGLE_PHOTO_TABLE_NOTICE_VERSION } from "./_shared/profile-google-photo.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VERSION = /^\d{1,10}\.\d{1,19}$/;
@@ -106,4 +107,7 @@ export function createPokerTablePhotoHandler({
   };
 }
 
-export const handler = createPokerTablePhotoHandler();
+const handler = createPokerTablePhotoHandler();
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

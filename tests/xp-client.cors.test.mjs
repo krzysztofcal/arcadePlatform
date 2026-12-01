@@ -79,7 +79,7 @@ async function createHandler(ns = 'test:cors') {
   process.env.XP_DEBUG = '0';
   process.env.XP_KEY_NS = ns;
   process.env.XP_CORS_ALLOW = 'https://allowed.test';
-  const { handler } = await import('../netlify/functions/calculate-xp.mjs?cors=' + ns);
+  const { legacyHandler: handler } = await import('../netlify/functions/calculate-xp.mjs?cors=' + ns);
   return handler;
 }
 

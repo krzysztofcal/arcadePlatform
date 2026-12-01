@@ -38,7 +38,7 @@ vi.mock("../netlify/functions/_shared/chips-ledger.mjs", () => ({
 
 async function loadHandler() {
   const mod = await import("../netlify/functions/chips-tx.mjs");
-  return { handler: mod.handler };
+  return { handler: mod.legacyHandler };
 }
 
 const baseEvent = (body, headers = {}) => ({

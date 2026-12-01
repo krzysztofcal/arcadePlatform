@@ -90,12 +90,12 @@ vi.mock("../netlify/functions/_shared/store-upstash.mjs", () => ({
 
 async function loadCalculateXp() {
   const mod = await import("../netlify/functions/calculate-xp.mjs");
-  return { handler: mod.handler };
+  return { handler: mod.legacyHandler };
 }
 
 async function loadStartSession() {
   const mod = await import("../netlify/functions/start-session.mjs");
-  return { handler: mod.handler };
+  return { handler: mod.legacyHandler };
 }
 
 describe("JWT verification and identity selection", () => {

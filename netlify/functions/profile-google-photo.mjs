@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { atomicRateLimitIncr, xpStoreUnavailableResponse } from "./_shared/store-upstash.mjs";
 import { baseHeaders, corsHeaders, extractBearerToken, klog, verifySupabaseJwt } from "./_shared/supabase-admin.mjs";
 import { googlePhotoEnabled, googlePhotoStatus, importGooglePhoto, withdrawGooglePhoto, selectGooglePhoto, upgradeGooglePhotoConsent, ownerGooglePhotoPreview } from "./_shared/profile-google-photo.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 // #1140 UGC phase D, signed-in accounts only, 404 unless GOOGLE_PHOTO_IMPORT_ENABLED=1:
 // GET -> { noticeVersion, googleLinked, consent, photoInUse }
@@ -111,4 +112,6 @@ function createProfileGooglePhotoHandler(deps = {}) {
 
 const handler = createProfileGooglePhotoHandler();
 
-export { createProfileGooglePhotoHandler, handler };
+export { createProfileGooglePhotoHandler, handler as legacyHandler };
+
+export default withLegacyHandler(handler);

@@ -17,7 +17,7 @@ function signJwt({ payload, secret }) {
 
 async function loadHandler() {
   const mod = await import(`../netlify/functions/ws-mint-token.mjs?cache=${Date.now()}_${Math.random()}`);
-  return mod.handler;
+  return mod.legacyHandler;
 }
 
 function postEvent({ headers = {}, body }) {

@@ -1,6 +1,7 @@
 import { adminAuthErrorResponse, requireAdminUser } from "./_shared/admin-auth.mjs";
 import { baseHeaders, corsHeaders, klog } from "./_shared/supabase-admin.mjs";
 import { buildStageIdentity } from "./admin-stage-identity.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const WS_ORIGINS = Object.freeze({
   preview: "https://ws-preview.kcswh.pl",
@@ -256,9 +257,11 @@ const handler = createAdminPokerLogControlHandler();
 export {
   CATEGORIES,
   createAdminPokerLogControlHandler,
-  handler,
+  handler as legacyHandler,
   normalizeSnapshot,
   parseBody,
   proxyControl,
   resolveTarget,
 };
+
+export default withLegacyHandler(handler);

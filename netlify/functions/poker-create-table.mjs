@@ -7,6 +7,7 @@ import { createPokerTableWithState } from "./_shared/poker-table-init.mjs";
 import { checkWsBuyInCapability, notifyWsLobbyMaterialize } from "./_shared/poker-ws-runtime-notify.mjs";
 import { calculateCanonicalPokerStakes, DEFAULT_CASH_TABLE_BUY_IN_CHIPS } from "../../shared/poker-domain/table-economy.mjs";
 import { isConfiguredPokerBuyIn, resolvePokerBuyInTiers } from "../../shared/poker-domain/poker-progression.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const mergeHeaders = (next) => ({ ...baseHeaders(), ...(next || {}) });
 
@@ -42,7 +43,7 @@ const parseBuyIn = (value) => {
   return num;
 };
 
-export async function handler(event) {
+async function handler(event) {
   if (process.env.CHIPS_ENABLED !== "1") {
     return { statusCode: 404, headers: baseHeaders(), body: JSON.stringify({ error: "not_found" }) };
   }
@@ -156,3 +157,6 @@ export async function handler(event) {
     body: JSON.stringify({ tableId, escrowSystemKey }),
   };
 }
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

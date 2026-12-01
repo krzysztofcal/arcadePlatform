@@ -6,7 +6,7 @@ async function createHandler(ns = 'test:session') {
   process.env.XP_DEBUG = '1';
   process.env.XP_KEY_NS = ns;
   process.env.XP_SESSION_RATE_LIMIT_ENABLED = '0'; // Disable rate limiting for tests
-  const { handler, verifySessionToken, validateServerSession } = await import('../netlify/functions/start-session.mjs?ns=' + ns);
+  const { legacyHandler: handler, verifySessionToken, validateServerSession } = await import('../netlify/functions/start-session.mjs?ns=' + ns);
   return { handler, verifySessionToken, validateServerSession };
 }
 

@@ -449,7 +449,7 @@ async function loadLedger() {
 
 async function loadTxHandler() {
   const mod = await import("../netlify/functions/chips-tx.mjs");
-  return { handler: mod.handler };
+  return { handler: mod.legacyHandler };
 }
 
 describe("chips ledger idempotency and validation", () => {
@@ -1770,7 +1770,7 @@ describe("chips handlers security and gating", () => {
 
   it("treats blank after as cursor-mode", async () => {
     process.env.CHIPS_ENABLED = "1";
-    const { handler: ledgerHandler } = await import("../netlify/functions/chips-ledger.mjs");
+    const { legacyHandler: ledgerHandler } = await import("../netlify/functions/chips-ledger.mjs");
     const ledgerResult = await ledgerHandler({
       httpMethod: "GET",
       headers: { authorization: "Bearer 00000000-0000-4000-8000-00000000001d", origin: "https://arcade.test" },
@@ -1784,7 +1784,7 @@ describe("chips handlers security and gating", () => {
 
   it("prefers cursor mode when cursor and after are provided", async () => {
     process.env.CHIPS_ENABLED = "1";
-    const { handler: ledgerHandler } = await import("../netlify/functions/chips-ledger.mjs");
+    const { legacyHandler: ledgerHandler } = await import("../netlify/functions/chips-ledger.mjs");
     const { postTransaction, listUserLedger } = await loadLedger();
     await postTransaction({
       userId: "00000000-0000-4000-8000-00000000001b",
@@ -1810,7 +1810,7 @@ describe("chips handlers security and gating", () => {
 
   it("uses legacy paging when after is provided without cursor", async () => {
     process.env.CHIPS_ENABLED = "1";
-    const { handler: ledgerHandler } = await import("../netlify/functions/chips-ledger.mjs");
+    const { legacyHandler: ledgerHandler } = await import("../netlify/functions/chips-ledger.mjs");
     const { postTransaction } = await loadLedger();
     await postTransaction({
       userId: "00000000-0000-4000-8000-00000000001c",
@@ -1840,7 +1840,7 @@ describe("chips handlers security and gating", () => {
   it("returns 404 when chips are disabled", async () => {
     process.env.CHIPS_ENABLED = "0";
     const { handler: txHandler } = await loadTxHandler();
-    const { handler: ledgerHandler } = await import("../netlify/functions/chips-ledger.mjs");
+    const { legacyHandler: ledgerHandler } = await import("../netlify/functions/chips-ledger.mjs");
 
     const txResult = await txHandler({ httpMethod: "POST", headers: {}, body: "{}" });
     expect(txResult.statusCode).toBe(404);
@@ -1854,7 +1854,7 @@ describe("chips handlers security and gating", () => {
   it("requires authorization headers", async () => {
     process.env.CHIPS_ENABLED = "1";
     const { handler: txHandler } = await loadTxHandler();
-    const { handler: ledgerHandler } = await import("../netlify/functions/chips-ledger.mjs");
+    const { legacyHandler: ledgerHandler } = await import("../netlify/functions/chips-ledger.mjs");
 
     const txResult = await txHandler({ httpMethod: "POST", headers: { origin: "https://arcade.test" }, body: "{}" });
     expect(txResult.statusCode).toBe(401);

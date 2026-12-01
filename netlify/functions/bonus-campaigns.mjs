@@ -1,5 +1,6 @@
 import { claimBonusCampaign, listBonusCampaignStatuses } from "./_shared/bonus-campaigns.mjs";
 import { baseHeaders, corsHeaders, extractBearerToken, klog, verifySupabaseJwt } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function json(statusCode, headers, body) {
   return { statusCode, headers, body: JSON.stringify(body) };
@@ -132,5 +133,7 @@ const handler = createBonusCampaignsHandler();
 
 export {
   createBonusCampaignsHandler,
-  handler,
+  handler as legacyHandler,
 };
+
+export default withLegacyHandler(handler);

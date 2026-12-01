@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { atomicRateLimitIncr, xpStoreUnavailableResponse } from "./_shared/store-upstash.mjs";
 import { baseHeaders, corsHeaders, extractBearerToken, verifySupabaseJwt, klog } from "./_shared/supabase-admin.mjs";
 import { createReport, ugcSafetyEnabled } from "./_shared/ugc-safety.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 // #1140 UGC phase B: POST {targetHandle | targetUserId, reason, context: "profile" | "table", tableId?}.
 // Signed-in users only; at most UGC_REPORT_LIMIT_PER_HOUR reports per user and hour (default 10), failing closed.
@@ -65,4 +66,6 @@ function createUgcReportHandler(deps = {}) {
 
 const handler = createUgcReportHandler();
 
-export { createUgcReportHandler, handler };
+export { createUgcReportHandler, handler as legacyHandler };
+
+export default withLegacyHandler(handler);

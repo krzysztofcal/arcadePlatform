@@ -3,7 +3,7 @@ import test from "node:test";
 import { createHmac } from "node:crypto";
 
 import { withEnv } from "./helpers/xp-test-helpers.mjs";
-import { handler as pokerGuestSessionHandler } from "../netlify/functions/poker-guest-session.mjs";
+import { legacyHandler as pokerGuestSessionHandler } from "../netlify/functions/poker-guest-session.mjs";
 import { verifyToken } from "../ws-server/poker/auth/verify-token.mjs";
 
 function base64urlJson(value) {

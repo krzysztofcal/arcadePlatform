@@ -10,6 +10,7 @@ import {
   leaderboardEnabled,
 } from "./_shared/xp-leaderboard-http.mjs";
 import { parseLeaderboardQuery, readLeaderboardPage } from "./_shared/xp-leaderboard-read.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function createXpLeaderboardHandler(deps = {}) {
   const env = deps.env || process.env;
@@ -70,4 +71,6 @@ function createXpLeaderboardHandler(deps = {}) {
 
 const handler = createXpLeaderboardHandler();
 
-export { createXpLeaderboardHandler, handler };
+export { createXpLeaderboardHandler, handler as legacyHandler };
+
+export default withLegacyHandler(handler);
