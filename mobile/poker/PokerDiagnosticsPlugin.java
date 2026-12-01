@@ -514,23 +514,22 @@ public class PokerDiagnosticsPlugin extends Plugin {
     }
 
     private static boolean isQaFault(Context context, String fault, boolean consume) {
+        boolean active = false;
         /* STAGE_QA_START */
         try {
-            if (!isEligible(context) || !"stage".equals(context.getString(R.string.poker_build_channel))) {
-                return false;
+            if (isEligible(context) && "stage".equals(context.getString(R.string.poker_build_channel))) {
+                Set<String> faults = readQaFaults(context);
+                active = faults.contains(fault);
+                if (active && consume) {
+                    faults.remove(fault);
+                    writeQaFaults(context, faults);
+                }
             }
-            Set<String> faults = readQaFaults(context);
-            boolean active = faults.contains(fault);
-            if (active && consume) {
-                faults.remove(fault);
-                writeQaFaults(context, faults);
-            }
-            return active;
         } catch (Exception | LinkageError ignored) {
-            return false;
+            active = false;
         }
         /* STAGE_QA_END */
-        return false;
+        return active;
     }
 
     /* STAGE_QA_START */
