@@ -2,6 +2,7 @@ import { baseHeaders, beginSql, corsHeaders, extractBearerToken, klog, verifySup
 import { normalizeJsonState } from "./_shared/poker-state-utils.mjs";
 import { parseStakes } from "./_shared/poker-stakes.mjs";
 import { isValidUuid } from "./_shared/poker-utils.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const parseTableId = (event) => {
   const value = event.queryStringParameters?.tableId;
@@ -37,7 +38,7 @@ const redactDeterminism = (meta) => {
 
 const allowDeterminismExport = () => process.env.POKER_DEBUG_EXPORT === "true";
 
-export async function handler(event) {
+async function handler(event) {
   const origin = event.headers?.origin || event.headers?.Origin;
   const cors = corsHeaders(origin);
   const mergeHeaders = (next) => ({ ...baseHeaders(), ...(next || {}) });
@@ -154,3 +155,6 @@ export async function handler(event) {
     return { statusCode: 500, headers: mergeHeaders(cors), body: JSON.stringify({ error: "server_error" }) };
   }
 }
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

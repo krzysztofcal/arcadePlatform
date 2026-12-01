@@ -74,7 +74,7 @@ async function loadHandlerWithEnv(requireActivityValue) {
     return Promise.resolve({ count: current });
   });
   return {
-    handler: module.handler,
+    handler: module.legacyHandler,
     GAME_XP_RULES: module.GAME_XP_RULES,
     store: freshStore,
     restore: () => {
@@ -86,7 +86,7 @@ async function loadHandlerWithEnv(requireActivityValue) {
 
 // Now import the handler
 const module = await import("../netlify/functions/calculate-xp.mjs");
-const { handler, GAME_XP_RULES } = module;
+const { legacyHandler: handler, GAME_XP_RULES } = module;
 
 // Get reference to mocked store
 const { store, atomicRateLimitIncr } = await import("../netlify/functions/_shared/store-upstash.mjs");
@@ -711,7 +711,7 @@ describe("GAME_XP_RULES", () => {
         freshStore._reset?.();
         freshStore.eval.mockResolvedValue([12, 12, 12, 12, Date.now(), 0]);
 
-        const response = await module.handler({
+        const response = await module.legacyHandler({
           httpMethod: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({

@@ -1,6 +1,7 @@
 import { adminAuthErrorResponse, requireAdminUser } from "./_shared/admin-auth.mjs";
 import { badRequest, parseIdempotencyKey, parseJsonBody, parseOptionalText, parseUuid, runAdminTableAction } from "./_shared/admin-ops.mjs";
 import { baseHeaders, corsHeaders, klog } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function parseForceCloseBody(body, adminUserId) {
   const payload = parseJsonBody(body);
@@ -89,5 +90,7 @@ const handler = createAdminTableForceCloseHandler();
 
 export {
   createAdminTableForceCloseHandler,
-  handler,
+  handler as legacyHandler,
 };
+
+export default withLegacyHandler(handler);

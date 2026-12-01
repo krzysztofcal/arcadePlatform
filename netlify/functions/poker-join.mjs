@@ -1,4 +1,5 @@
 import { baseHeaders, corsHeaders, klog } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const RETIRED_RESPONSE = {
   ok: false,
@@ -6,7 +7,7 @@ const RETIRED_RESPONSE = {
   message: "Browser gameplay join is WS-only. This legacy HTTP endpoint is retired and unsupported for normal gameplay usage."
 };
 
-export async function handler(event) {
+async function handler(event) {
   const method = String(event?.httpMethod || "GET").toUpperCase();
 
   if (method === "OPTIONS") {
@@ -25,3 +26,6 @@ export async function handler(event) {
     body: JSON.stringify(RETIRED_RESPONSE)
   };
 }
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

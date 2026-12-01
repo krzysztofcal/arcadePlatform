@@ -4,6 +4,7 @@ import { baseHeaders, corsHeaders, extractBearerToken, verifySupabaseJwt, klog }
 import { findPublicProfile, publicProfile } from "./_shared/user-profile.mjs";
 import { attachPublishedPhotos } from "./_shared/profile-photo-publication.mjs";
 import { computeXpLevel } from "./_shared/xp-level.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const RATE_LIMIT_PER_MIN = Math.max(0, Number(process.env.PROFILE_PUBLIC_RATE_LIMIT_IP_PER_MIN || 60));
 
@@ -82,4 +83,6 @@ function createProfilePublicHandler(deps = {}) {
 
 const handler = createProfilePublicHandler();
 
-export { createProfilePublicHandler, handler, publicProfilesEnabled };
+export { createProfilePublicHandler, handler as legacyHandler, publicProfilesEnabled };
+
+export default withLegacyHandler(handler);

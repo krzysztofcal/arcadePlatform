@@ -1,6 +1,7 @@
 import { adminAuthErrorResponse, requireAdminUser } from "./_shared/admin-auth.mjs";
 import { createTableMeta, evaluatePersistedTableSnapshot, loadPersistedTableSnapshot, notFound, parseUuid } from "./_shared/admin-ops.mjs";
 import { baseHeaders, corsHeaders } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 async function evaluateTable(tableId, env = process.env) {
   const snapshot = await loadPersistedTableSnapshot(tableId);
@@ -54,5 +55,7 @@ const handler = createAdminTableEvaluateHandler();
 export {
   createAdminTableEvaluateHandler,
   evaluateTable,
-  handler,
+  handler as legacyHandler,
 };
+
+export default withLegacyHandler(handler);

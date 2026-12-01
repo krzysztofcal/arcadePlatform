@@ -92,12 +92,12 @@ const hash = (s) => crypto.createHash("sha256").update(s).digest("hex");
 
 async function loadStartSession() {
   const mod = await import("../netlify/functions/start-session.mjs");
-  return { handler: mod.handler };
+  return { handler: mod.legacyHandler };
 }
 
 async function loadCalculateXp() {
   const mod = await import("../netlify/functions/calculate-xp.mjs");
-  return { handler: mod.handler };
+  return { handler: mod.legacyHandler };
 }
 
 describe("session token plumbing", () => {

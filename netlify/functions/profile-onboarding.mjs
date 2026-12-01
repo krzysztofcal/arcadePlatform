@@ -2,6 +2,7 @@ import {baseHeaders,corsHeaders,extractBearerToken,verifySupabaseJwt,beginSql,kl
 import {verifyToken} from '../../ws-server/poker/auth/verify-token.mjs';
 import {readTermsStatus,acceptTerms} from '../../shared/profile-terms.mjs';
 import {PUBLIC_AVATAR_VARIANTS} from '../../shared/profile-avatar-projection.mjs';
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 export function createOnboardingHandler(deps={}){
  const env=deps.env||process.env;
  return async event=>{
@@ -38,4 +39,7 @@ export function createOnboardingHandler(deps={}){
   }
  };
 }
-export const handler=createOnboardingHandler();
+const handler=createOnboardingHandler();
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

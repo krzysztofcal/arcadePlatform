@@ -1,4 +1,5 @@
 import { baseHeaders, corsHeaders } from './_shared/supabase-admin.mjs';
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 // Phase A retires public file upload/removal. Existing manifests remain for V2 purge.
 function createAvatarUploadUrlHandler(){
  return async function handler(event){
@@ -8,4 +9,6 @@ function createAvatarUploadUrlHandler(){
  };
 }
 const handler=createAvatarUploadUrlHandler();
-export {handler,createAvatarUploadUrlHandler};
+export {handler as legacyHandler,createAvatarUploadUrlHandler};
+
+export default withLegacyHandler(handler);

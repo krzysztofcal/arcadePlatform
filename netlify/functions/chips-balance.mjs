@@ -1,9 +1,10 @@
 import { baseHeaders, corsHeaders, extractBearerToken, klog, verifySupabaseJwt } from "./_shared/supabase-admin.mjs";
 import { getUserBalance } from "./_shared/chips-ledger.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const CHIPS_ENABLED = process.env.CHIPS_ENABLED === "1";
 
-export async function handler(event) {
+async function handler(event) {
   if (!CHIPS_ENABLED) {
     return { statusCode: 404, headers: baseHeaders(), body: JSON.stringify({ error: "not_found" }) };
   }
@@ -49,3 +50,6 @@ export async function handler(event) {
     return { statusCode: 500, headers: cors, body: JSON.stringify({ error: "server_error" }) };
   }
 }
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

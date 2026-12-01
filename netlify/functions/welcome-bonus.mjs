@@ -1,5 +1,6 @@
 import { claimWelcomeBonus, getWelcomeBonusStatus } from "./_shared/welcome-bonus.mjs";
 import { baseHeaders, corsHeaders, extractBearerToken, klog, verifySupabaseJwt } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function json(statusCode, headers, body) {
   return { statusCode, headers, body: JSON.stringify(body) };
@@ -88,5 +89,7 @@ const handler = createWelcomeBonusHandler();
 
 export {
   createWelcomeBonusHandler,
-  handler,
+  handler as legacyHandler,
 };
+
+export default withLegacyHandler(handler);

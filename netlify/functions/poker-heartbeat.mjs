@@ -1,4 +1,5 @@
 import { baseHeaders, corsHeaders, klog } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const RETIRED_RESPONSE = {
   ok: false,
@@ -6,7 +7,7 @@ const RETIRED_RESPONSE = {
   message: "Gameplay heartbeat is WS-owned. This legacy HTTP endpoint is retired and non-authoritative."
 };
 
-export async function handler(event) {
+async function handler(event) {
   const method = String(event?.httpMethod || "GET").toUpperCase();
   if (method === "OPTIONS") return { statusCode: 204, headers: corsHeaders(), body: "" };
 
@@ -22,3 +23,6 @@ export async function handler(event) {
     body: JSON.stringify(RETIRED_RESPONSE)
   };
 }
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

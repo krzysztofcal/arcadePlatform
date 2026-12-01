@@ -19,6 +19,7 @@ import {
   klog,
   verifySupabaseJwt,
 } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function json(statusCode, obj, origin) {
   const headers = corsHeaders(origin);
@@ -139,7 +140,7 @@ async function checkFavorite(userId, gameId, origin) {
   }
 }
 
-export async function handler(event) {
+async function handler(event) {
   const origin = event.headers?.origin;
   const method = event.httpMethod;
 
@@ -203,3 +204,6 @@ export async function handler(event) {
       return json(405, { error: "method_not_allowed" }, origin);
   }
 }
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

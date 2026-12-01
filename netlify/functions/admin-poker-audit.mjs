@@ -1,6 +1,7 @@
 import { adminAuthErrorResponse, requireAdminUser } from "./_shared/admin-auth.mjs";
 import { badRequest } from "./_shared/admin-ops.mjs";
 import { baseHeaders, corsHeaders, executeSql } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
@@ -401,8 +402,10 @@ const handler = createAdminPokerAuditHandler();
 
 export {
   createAdminPokerAuditHandler,
-  handler,
+  handler as legacyHandler,
   loadPokerAudit,
   parseMeta,
   selectedHandFromRows
 };
+
+export default withLegacyHandler(handler);

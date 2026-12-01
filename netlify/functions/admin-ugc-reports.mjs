@@ -2,6 +2,7 @@ import { adminAuthErrorResponse, requireAdminUser } from "./_shared/admin-auth.m
 import { baseHeaders, corsHeaders, klog } from "./_shared/supabase-admin.mjs";
 import { ugcSafetyEnabled } from "./_shared/ugc-safety.mjs";
 import { decideReport, listReports, unrestrictProfile } from "./_shared/ugc-moderation.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 // #1140 UGC phase C, allowlisted admins only (ADMIN_USER_IDS):
 // GET ?status=pending|resolved|dismissed&after=<id>&limit=<n> -> { pendingCount, removedWithDeletedAccount, reports, next }
@@ -57,4 +58,6 @@ function createAdminUgcReportsHandler(deps = {}) {
 
 const handler = createAdminUgcReportsHandler();
 
-export { createAdminUgcReportsHandler, handler };
+export { createAdminUgcReportsHandler, handler as legacyHandler };
+
+export default withLegacyHandler(handler);
