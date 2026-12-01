@@ -21,7 +21,7 @@ on:
       gatePr:
         description: Open same-repo PR number for consent-gated Stage APK (0 skips Test C)
         required: false
-        default: '0'
+        default: '1405'
         type: string
 
 permissions:
@@ -189,7 +189,7 @@ jobs:
           retention-days: 7
 
   consent-gating-qa:
-    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.gatePr || '0') != '0'
+    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.gatePr || '1405') != '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -205,7 +205,7 @@ jobs:
         id: resolve
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          GATE_PR: ${{ inputs.gatePr || '0' }}
+          GATE_PR: ${{ inputs.gatePr || '1405' }}
         run: node scripts/qa/resolve-android-artifacts.mjs
 
       - name: Download consent-gated Stage APK artifact
