@@ -13,6 +13,7 @@ import {
   parseUuid,
 } from "./_shared/admin-ops.mjs";
 import { baseHeaders, beginSql, corsHeaders, executeSql, klog } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const CODE_RE = /^[a-z0-9][a-z0-9_-]*$/;
 const STATUSES = new Set(["draft", "scheduled", "active", "paused", "ended"]);
@@ -475,8 +476,10 @@ const handler = createAdminBonusCampaignsHandler();
 export {
   createAdminBonusCampaignsHandler,
   createBonusCampaign,
-  handler,
+  handler as legacyHandler,
   listBonusCampaigns,
   setBonusCampaignStatus,
   updateBonusCampaign,
 };
+
+export default withLegacyHandler(handler);

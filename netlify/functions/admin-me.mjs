@@ -1,5 +1,6 @@
 import { adminAuthErrorResponse, requireAdminUser } from "./_shared/admin-auth.mjs";
 import { baseHeaders, corsHeaders } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function createAdminMeHandler(deps = {}) {
   const env = deps.env || process.env;
@@ -40,5 +41,7 @@ const handler = createAdminMeHandler();
 
 export {
   createAdminMeHandler,
-  handler,
+  handler as legacyHandler,
 };
+
+export default withLegacyHandler(handler);

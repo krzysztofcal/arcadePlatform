@@ -10,6 +10,7 @@ import {
   resolveXpSessionSecret,
   verifySignedXpSessionToken,
 } from "./_shared/xp-server-session.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 // Configuration
 const SESSION_TTL_SEC = getXpPolicy().sessionTtlSec; // 7 days default
@@ -169,7 +170,7 @@ export async function touchSession(sessionId, { userId = null, anonymous = false
   }
 }
 
-export async function handler(event) {
+async function handler(event) {
   const origin = event.headers?.origin;
 
   // SECURITY: Validate CORS before any side effects.
@@ -315,3 +316,6 @@ export async function handler(event) {
 
   return json(200, response, origin);
 }
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

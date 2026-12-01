@@ -129,7 +129,7 @@ const handlerPromise = (async () => {
   for (const fnName of Object.keys(functionHandlers)) {
     try {
       const module = await import(`../netlify/functions/${fnName}.mjs`);
-      functionHandlers[fnName] = module.handler || module.default?.handler;
+      functionHandlers[fnName] = module.legacyHandler || module.default?.handler;
     } catch (e) {
       console.warn(`Warning: Could not load ${fnName} function:`, e.message);
     }

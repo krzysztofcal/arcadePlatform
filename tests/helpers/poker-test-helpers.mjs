@@ -89,12 +89,11 @@ return executePokerLeave;`
 
 export const loadPokerHandler = (filePath, mocks) => {
   const source = fs.readFileSync(path.join(root, filePath), "utf8");
-  const withoutImports = stripImports(source);
-  const rewritten = withoutImports.replace(/export\s+(async\s+)?function\s+handler\s*\(/, (_m, asyncKw) => {
-    return `${asyncKw ? "async " : ""}function handler(`;
-  });
+  const rewritten = stripImports(source)
+    .replace(/^export \{ handler as legacyHandler \};$/gm, "")
+    .replace(/^export default withLegacyHandler\(handler\);$/gm, "");
   if (!rewritten.includes("function handler(")) {
-    throw new Error(`[poker-test-helpers] Failed to rewrite handler export in ${filePath}`);
+    throw new Error(`[poker-test-helpers] Could not find handler in ${filePath}`);
   }
   const declared = getDeclaredIdentifiers(rewritten);
   const injectable = [

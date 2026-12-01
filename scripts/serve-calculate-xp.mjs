@@ -1,5 +1,5 @@
 import http from "node:http";
-import { handler } from "../netlify/functions/calculate-xp.mjs";
+import { legacyHandler as handler } from "../netlify/functions/calculate-xp.mjs";
 
 const PATH = "/.netlify/functions/calculate-xp";
 

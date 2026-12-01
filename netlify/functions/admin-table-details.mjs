@@ -9,6 +9,7 @@ import {
   resolveEnvVisibility,
 } from "./_shared/admin-ops.mjs";
 import { baseHeaders, corsHeaders, executeSql } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function readTableId(event) {
   const qs = event.queryStringParameters || {};
@@ -155,6 +156,8 @@ const handler = createAdminTableDetailsHandler();
 
 export {
   createAdminTableDetailsHandler,
-  handler,
+  handler as legacyHandler,
   loadTableDetails,
 };
+
+export default withLegacyHandler(handler);

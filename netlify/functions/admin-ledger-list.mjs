@@ -9,6 +9,7 @@ import {
   parseUuid,
 } from "./_shared/admin-ops.mjs";
 import { baseHeaders, corsHeaders, executeSql } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function buildLedgerFilters(qs = {}) {
   const positiveOnly = parseBoolFlag(qs.positiveOnly);
@@ -156,6 +157,8 @@ const handler = createAdminLedgerListHandler();
 
 export {
   createAdminLedgerListHandler,
-  handler,
+  handler as legacyHandler,
   listLedger,
 };
+
+export default withLegacyHandler(handler);

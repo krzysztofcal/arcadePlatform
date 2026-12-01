@@ -13,6 +13,7 @@ import {
   MIN_SLOW_HYSTERESIS_BPS,
   MAX_SLOW_HYSTERESIS_BPS
 } from "../../shared/poker-domain/bot-access.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
 const POLICY_FIELDS = [
@@ -257,4 +258,6 @@ function createAdminPokerPolicyHandler(deps = {}) {
 
 const handler = createAdminPokerPolicyHandler();
 
-export { createAdminPokerPolicyHandler, handler, loadPokerPolicy, updatePokerPolicy };
+export { createAdminPokerPolicyHandler, handler as legacyHandler, loadPokerPolicy, updatePokerPolicy };
+
+export default withLegacyHandler(handler);

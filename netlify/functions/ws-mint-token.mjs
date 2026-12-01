@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { buildApiCorsPolicy, buildCorsHeaders } from "./_shared/api-cors.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function klog(kind, data) {
   const payload = data && typeof data === "object" ? ` ${JSON.stringify(data)}` : "";
@@ -227,7 +228,7 @@ function invalidRequest(headers) {
   return { statusCode: 400, headers, body: JSON.stringify({ error: "invalid_request" }) };
 }
 
-export async function handler(event) {
+async function handler(event) {
   if (process.env.WS_MINT_ENABLED === "0") {
     return { statusCode: 503, headers: baseHeaders(), body: JSON.stringify({ error: "disabled" }) };
   }
@@ -314,3 +315,6 @@ export async function handler(event) {
     body: JSON.stringify({ ok: true, token: wsToken, userId, mode: "user", expiresInSec }),
   };
 }
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

@@ -9,6 +9,7 @@ import {
   validateMaintenanceTarget,
   verifyMaintenanceApplyToken,
 } from "./_shared/xp-leaderboard-maintenance.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function createAdminXpLeaderboardMaintenanceHandler(deps = {}) {
   const env = deps.env || process.env;
@@ -76,4 +77,6 @@ function createAdminXpLeaderboardMaintenanceHandler(deps = {}) {
 
 const handler = createAdminXpLeaderboardMaintenanceHandler();
 
-export { createAdminXpLeaderboardMaintenanceHandler, handler };
+export { createAdminXpLeaderboardMaintenanceHandler, handler as legacyHandler };
+
+export default withLegacyHandler(handler);

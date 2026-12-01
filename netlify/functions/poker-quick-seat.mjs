@@ -12,6 +12,7 @@ import {
 import { assertActivePokerTableCapacity, lockUserTableSlots } from "../../shared/poker-domain/table-participation.mjs";
 import { hasPokerPoolSchema, readPokerAccessSnapshot } from "../../shared/poker-domain/bot-access.mjs";
 import { normalizeRequestId } from "./_shared/poker-request-id.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const DEFAULT_MAX_PLAYERS = 6;
 const SINGLE_PLAYER_REQUEST_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -307,7 +308,7 @@ const recommendSeatAtTable = async (tx, { tableId, userId, maxPlayers, buyIn, ta
   };
 };
 
-export async function handler(event) {
+async function handler(event) {
   if (process.env.CHIPS_ENABLED !== "1") {
     return { statusCode: 404, headers: baseHeaders(), body: JSON.stringify({ error: "not_found" }) };
   }
@@ -700,3 +701,6 @@ export async function handler(event) {
     return { statusCode: 500, headers: mergeHeaders(cors), body: JSON.stringify({ error: "server_error" }) };
   }
 }
+export { handler as legacyHandler };
+
+export default withLegacyHandler(handler);

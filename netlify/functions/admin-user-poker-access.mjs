@@ -3,6 +3,7 @@ import { badRequest, parseJsonBody, parseUuid } from "./_shared/admin-ops.mjs";
 import { baseHeaders, corsHeaders, executeSql, klog } from "./_shared/supabase-admin.mjs";
 import { notifyWsPokerAccessMutation } from "./_shared/poker-ws-runtime-notify.mjs";
 import { ACCESS_OVERRIDES, normalizeAccessOverride } from "../../shared/poker-domain/bot-access.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function normalizeAccessRow(row) {
   if (!row) return null;
@@ -108,4 +109,6 @@ function createAdminUserPokerAccessHandler(deps = {}) {
 
 const handler = createAdminUserPokerAccessHandler();
 
-export { createAdminUserPokerAccessHandler, handler, loadPokerAccess };
+export { createAdminUserPokerAccessHandler, handler as legacyHandler, loadPokerAccess };
+
+export default withLegacyHandler(handler);

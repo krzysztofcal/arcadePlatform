@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { atomicRateLimitIncr, xpStoreUnavailableResponse } from "./_shared/store-upstash.mjs";
 import { baseHeaders, corsHeaders, extractBearerToken, verifySupabaseJwt, klog } from "./_shared/supabase-admin.mjs";
 import { blockUser, listBlocks, ugcSafetyEnabled, unblockUser } from "./_shared/ugc-safety.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 // #1140 UGC phase B: the caller's own blocks. GET lists them, POST {targetHandle | targetUserId} blocks,
 // DELETE ?userId=<uuid> unblocks. A block only filters the caller's view; it changes no game or chips state.
@@ -72,4 +73,6 @@ function createUserBlocksHandler(deps = {}) {
 
 const handler = createUserBlocksHandler();
 
-export { createUserBlocksHandler, handler };
+export { createUserBlocksHandler, handler as legacyHandler };
+
+export default withLegacyHandler(handler);
