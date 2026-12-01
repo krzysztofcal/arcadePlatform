@@ -724,6 +724,7 @@ public class PokerDiagnosticsPlugin extends Plugin {
                 // Step 2: write marker, then disable gate component (cutoff).
                 writeWithdrawnMarker(context);
                 setGateEnabled(context, false);
+                Log.i(LOG_TAG, "withdrawal cutoff_ms=" + System.currentTimeMillis());
                 reporter = null;
 
                 JSObject result = buildConsentObject(context, true);
@@ -779,6 +780,7 @@ public class PokerDiagnosticsPlugin extends Plugin {
             fidOutcome = "failed";
         }
         recordFidDeleteOutcome(context, fidOutcome);
+        Log.i(LOG_TAG, "withdrawal fid_delete=" + fidOutcome);
 
         // Step 6: relaunch via :restart process only if still in foreground, then kill main process.
         if (isAppInForeground(context)) {
