@@ -183,7 +183,9 @@ clients. See the [execution plan](../../specs/1306-android-crash-diagnostics/pla
 for the project settings and device verification matrix.
 
 Both channels default to Crashlytics automatic collection off. The native
-bridge also declines app-originated non-fatal reports. Firebase initialization
+bridge also declines app-originated non-fatal reports. While automatic
+collection is off, `PokerDiagnosticsPlugin.load()` deletes locally cached
+reports at startup via `deleteUnsentReports()`. Firebase initialization
 can precede Capacitor startup, and local reports, identifiers, Sessions,
 Installations and transport may still be involved. Stage verification must
 inspect these effects and measure network traffic before any activation decision.
