@@ -19,7 +19,7 @@ async function githubGet(url, token) {
   return response.json();
 }
 
-async function resolvePrArtifact({ repo, prNumber, token }) {
+async function resolvePrHead({ repo, prNumber, token }) {
   if (!PR_RE.test(String(prNumber || ''))) {
     throw new Error(`Invalid PR number: ${prNumber}`);
   }
@@ -31,6 +31,11 @@ async function resolvePrArtifact({ repo, prNumber, token }) {
   if (!headSha || !/^[0-9a-f]{40}$/.test(headSha)) {
     throw new Error(`PR #${prNumber} has invalid head SHA`);
   }
+  return { prNumber: String(prNumber), headSha };
+}
+
+async function resolvePrArtifact({ repo, prNumber, token }) {
+  const { headSha } = await resolvePrHead({ repo, prNumber, token });
 
   const runsPayload = await githubGet(
     `https://api.github.com/repos/${repo}/actions/workflows/android-poc.yml/runs?head_sha=${headSha}&per_page=30`,
@@ -69,11 +74,47 @@ async function main() {
   const token = process.env.GITHUB_TOKEN;
   const repo = process.env.GITHUB_REPOSITORY;
   const gatePrRaw = process.env.GATE_PR;
+  const t014PrRaw = process.env.T014_PR;
   const isGateMode = gatePrRaw !== undefined && String(gatePrRaw).trim() !== '';
+  const isT014Mode = t014PrRaw !== undefined && String(t014PrRaw).trim() !== '';
   const outputPath = process.env.GITHUB_OUTPUT;
 
   if (!token) throw new Error('GITHUB_TOKEN is required');
   if (!repo || !REPO_RE.test(repo)) throw new Error('Valid GITHUB_REPOSITORY is required');
+
+  if (isT014Mode) {
+    const t014Pr = String(t014PrRaw).trim();
+    const sourceOnly = process.env.T014_SOURCE_ONLY === '1';
+    const resolveMain = process.env.RESOLVE_MAIN === '1';
+    const lines = [];
+    if (sourceOnly) {
+      const head = await resolvePrHead({ repo, prNumber: t014Pr, token });
+      lines.push(`t014_pr=${head.prNumber}`, `t014_sha=${head.headSha}`);
+      process.stdout.write(`Resolved T014 PR #${head.prNumber} (${head.headSha}) source-only\n`);
+    } else {
+      const t014 = await resolvePrArtifact({ repo, prNumber: t014Pr, token });
+      lines.push(
+        `t014_pr=${t014.prNumber}`,
+        `t014_sha=${t014.headSha}`,
+        `t014_run_id=${t014.runId}`,
+        `t014_artifact_name=${t014.artifactName}`,
+      );
+      process.stdout.write(`Resolved T014 PR #${t014.prNumber} (${t014.headSha}) run ${t014.runId} -> ${t014.artifactName}\n`);
+    }
+    if (resolveMain) {
+      const mainCommit = await githubGet(`https://api.github.com/repos/${repo}/commits/main`, token);
+      const mainSha = mainCommit?.sha;
+      if (!mainSha || !/^[0-9a-f]{40}$/.test(mainSha)) {
+        throw new Error('Failed to resolve main HEAD SHA');
+      }
+      lines.push(`main_sha=${mainSha}`);
+      process.stdout.write(`Resolved main HEAD (${mainSha})\n`);
+    }
+    if (outputPath) {
+      appendFileSync(outputPath, `${lines.join('\n')}\n`, 'utf8');
+    }
+    return;
+  }
 
   if (isGateMode) {
     const gatePr = String(gatePrRaw).trim();
