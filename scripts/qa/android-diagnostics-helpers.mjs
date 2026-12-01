@@ -141,7 +141,17 @@ function formatHostCountsInline(hostCounts) {
   return entries.map(([h, c]) => `${h}:${c}`).join(',') || 'none';
 }
 
-export function evaluateTestANetworkChecks({ hostSummary, hostSummaryByWindow = {}, executionCompleted = false }) {
+export function parseDefaultRouteDev(ipRouteGetOutput) {
+  const match = String(ipRouteGetOutput || '').match(/\bdev\s+([^\s]+)/);
+  return match ? match[1] : '';
+}
+
+export function evaluateTestANetworkChecks({
+  hostSummary,
+  hostSummaryByWindow = {},
+  routeDevByWindow = {},
+  executionCompleted = false,
+}) {
   const diagnosticsHostsByWindow = {};
   const internetHostsByWindow = {};
   for (const [winKey, summary] of Object.entries(hostSummaryByWindow)) {
@@ -151,23 +161,29 @@ export function evaluateTestANetworkChecks({ hostSummary, hostSummaryByWindow = 
 
   const checks = [];
   if (!executionCompleted) {
-    return { checks, diagnosticsHostsByWindow, internetHostsByWindow };
+    return { checks, diagnosticsHostsByWindow, internetHostsByWindow, routeDevByWindow };
   }
 
   const winAInternet = internetHostsByWindow.a_install_cold_start || {};
   const winDInternet = internetHostsByWindow.d_relaunch_wait || {};
   const hasWinAInternet = Object.keys(winAInternet).length > 0;
   const hasWinDInternet = Object.keys(winDInternet).length > 0;
-  const networkVerified = hasWinAInternet && hasWinDInternet;
+  const wlan0Windows = Object.entries(routeDevByWindow || {})
+    .filter(([, dev]) => dev === 'wlan0')
+    .map(([win]) => win);
+  const routeSummary = Object.entries(routeDevByWindow || {})
+    .map(([win, dev]) => `${win}=${dev || 'none'}`)
+    .join(', ');
+  const networkVerified = hasWinAInternet && hasWinDInternet && wlan0Windows.length === 0;
 
   checks.push({
     id: 'a_network_verified',
     phase: 'Test A',
-    name: 'Test A internet control (non-diagnostics host in windows a & d)',
+    name: 'Test A internet control (eth0 route, non-diagnostics host in windows a & d)',
     status: networkVerified ? 'PASS' : 'FAIL',
     details: networkVerified
-      ? `win(a)=[${formatHostCountsInline(winAInternet)}]; win(d)=[${formatHostCountsInline(winDInternet)}]`
-      : `network_not_verified: missing non-diagnostics internet host (win(a)=${formatHostCountsInline(winAInternet)}, win(d)=${formatHostCountsInline(winDInternet)}; all=[${Object.keys(hostSummary?.hostCounts || {}).join(', ') || 'none'}])`,
+      ? `win(a)=[${formatHostCountsInline(winAInternet)}]; win(d)=[${formatHostCountsInline(winDInternet)}]${routeSummary ? `; routes: ${routeSummary}` : ''}`
+      : `network_not_verified: ${wlan0Windows.length > 0 ? `wlan0 default route in [${wlan0Windows.join(', ')}]` : 'missing non-diagnostics internet host'} (win(a)=${formatHostCountsInline(winAInternet)}, win(d)=${formatHostCountsInline(winDInternet)}${routeSummary ? `, routes: ${routeSummary}` : ''}; all=[${Object.keys(hostSummary?.hostCounts || {}).join(', ') || 'none'}])`,
   });
 
   const foundDiag = Object.keys(hostSummary?.diagnosticsHosts || {});
@@ -199,12 +215,13 @@ export function evaluateTestANetworkChecks({ hostSummary, hostSummaryByWindow = 
     });
   }
 
-  return { checks, diagnosticsHostsByWindow, internetHostsByWindow };
+  return { checks, diagnosticsHostsByWindow, internetHostsByWindow, routeDevByWindow };
 }
 
 export function evaluateTestBNetworkChecks({
   offlineNet = { hostCounts: {}, diagnosticsHosts: {} },
   onlineNet = { hostCounts: {}, diagnosticsHosts: {} },
+  routeDevByWindow = {},
   hasOfflineRange = false,
   hasOnlineRange = false,
   executionCompleted = false,
@@ -212,7 +229,7 @@ export function evaluateTestBNetworkChecks({
   const onlineInternetHosts = getNonDiagnosticsInternetHosts(onlineNet?.hostCounts || {});
   const checks = [];
   if (!executionCompleted) {
-    return { checks, onlineInternetHosts };
+    return { checks, onlineInternetHosts, routeDevByWindow };
   }
 
   if (hasOfflineRange) {
@@ -229,16 +246,22 @@ export function evaluateTestBNetworkChecks({
   }
 
   if (hasOnlineRange) {
-    const onlineNetOk = Object.keys(onlineInternetHosts).length > 0;
+    const wlan0Windows = Object.entries(routeDevByWindow || {})
+      .filter(([win, dev]) => win !== 'offline' && dev === 'wlan0')
+      .map(([win]) => win);
+    const routeSummary = Object.entries(routeDevByWindow || {})
+      .map(([win, dev]) => `${win}=${dev || 'none'}`)
+      .join(', ');
+    const onlineNetOk = Object.keys(onlineInternetHosts).length > 0 && wlan0Windows.length === 0;
     const uploadHosts = Object.keys(onlineNet?.diagnosticsHosts || {}).filter(isUploadHost);
     checks.push({
       id: 'b_online_network_verified',
       phase: 'Test B',
-      name: 'Test B online internet control (non-diagnostics host)',
+      name: 'Test B online internet control (eth0 route, non-diagnostics host)',
       status: onlineNetOk ? 'PASS' : 'FAIL',
       details: onlineNetOk
-        ? `online internet hosts: ${formatHostCountsInline(onlineInternetHosts)}`
-        : `network_not_verified: 0 non-diagnostics internet hosts in online window (all=[${Object.keys(onlineNet?.hostCounts || {}).join(', ') || 'none'}])`,
+        ? `online internet hosts: ${formatHostCountsInline(onlineInternetHosts)}${routeSummary ? `; routes: ${routeSummary}` : ''}`
+        : `network_not_verified: ${wlan0Windows.length > 0 ? `wlan0 default route in [${wlan0Windows.join(', ')}]` : '0 non-diagnostics internet hosts in online window'}${routeSummary ? ` (routes: ${routeSummary})` : ''} (all=[${Object.keys(onlineNet?.hostCounts || {}).join(', ') || 'none'}])`,
     });
     checks.push({
       id: 'b_online_upload_network',
@@ -253,7 +276,7 @@ export function evaluateTestBNetworkChecks({
     });
   }
 
-  return { checks, onlineInternetHosts };
+  return { checks, onlineInternetHosts, routeDevByWindow };
 }
 
 /**
@@ -1157,7 +1180,10 @@ export function formatStepSummaryMarkdown(summary) {
   if (summary.testA?.internetHostsByWindow) {
     lines.push(`- Non-diagnostics internet hosts by window: \`${JSON.stringify(summary.testA.internetHostsByWindow)}\``);
   }
-  if (summary.testA?.uidNetstats) {
+  if (summary.testA?.routeDevByWindow) {
+    lines.push(`- Default route interface by window: \`${JSON.stringify(summary.testA.routeDevByWindow)}\``);
+  }
+  if (summary.testA?.uidNetstats?.available) {
     lines.push(`- App UID network counters (secondary, informational): \`${JSON.stringify(summary.testA.uidNetstats)}\``);
   }
   lines.push(`- All captured hostnames (counts): \`${JSON.stringify(summary.testA?.networkHostCounts || {})}\``);
@@ -1173,6 +1199,9 @@ export function formatStepSummaryMarkdown(summary) {
   lines.push(`- Online diagnostics hosts: \`${JSON.stringify(summary.testB?.onlineDiagnosticsHosts || {})}\``);
   if (summary.testB?.onlineInternetHosts) {
     lines.push(`- Online non-diagnostics internet hosts: \`${JSON.stringify(summary.testB.onlineInternetHosts)}\``);
+  }
+  if (summary.testB?.routeDevByWindow) {
+    lines.push(`- Default route interface by window: \`${JSON.stringify(summary.testB.routeDevByWindow)}\``);
   }
 
   if (summary.console) {
@@ -1214,7 +1243,10 @@ function parseDumpsysNetstatsUidBytes(dumpsysOutput, uidStr) {
     const line = rawLine.trim();
     if (!line) continue;
 
-    if (!/^\s/.test(rawLine) && /:$/.test(line) && !/^NetworkStatsHistory:/i.test(line)) {
+    if (
+      /^(?:Active interfaces|Active UID interfaces|Dev stats|Xt stats|Uid stats|Uid tag stats):/i.test(line)
+      || (!/^\s/.test(rawLine) && /:$/.test(line) && !/^NetworkStatsHistory:/i.test(line))
+    ) {
       currentSection = line;
       inUidBlock = false;
       continue;
@@ -1312,17 +1344,18 @@ export function parseUidNetstatsBytes({ dumpsysOutput = '', xtQtaguidOutput = ''
 
 export function computeUidNetstatsDelta(before, after) {
   const uid = after?.uid || before?.uid || '';
-  const available = Boolean(before?.available && after?.available);
+  const available = Boolean(after?.available);
   return {
     uid,
     available,
+    beforeAvailable: Boolean(before?.available),
     source: after?.source || before?.source || 'none',
     beforeRxBytes: before?.rxBytes ?? 0,
     beforeTxBytes: before?.txBytes ?? 0,
     afterRxBytes: after?.rxBytes ?? 0,
     afterTxBytes: after?.txBytes ?? 0,
-    deltaRxBytes: available ? Math.max(0, (after.rxBytes || 0) - (before.rxBytes || 0)) : null,
-    deltaTxBytes: available ? Math.max(0, (after.txBytes || 0) - (before.txBytes || 0)) : null,
+    deltaRxBytes: available ? Math.max(0, (after.rxBytes || 0) - (before?.rxBytes || 0)) : null,
+    deltaTxBytes: available ? Math.max(0, (after.txBytes || 0) - (before?.txBytes || 0)) : null,
   };
 }
 

@@ -104,7 +104,7 @@ jobs:
           avd-name: qa_off
           force-avd-creation: true
           disable-animations: true
-          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -tcpdump ${{ runner.temp }}/test-a.pcap
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-a.pcap
           script: node scripts/qa/android-diagnostics-qa.mjs test-a
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out
@@ -136,7 +136,7 @@ jobs:
           avd-name: qa_on
           force-avd-creation: true
           disable-animations: true
-          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -tcpdump ${{ runner.temp }}/test-b.pcap
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-b.pcap
           script: node scripts/qa/android-diagnostics-qa.mjs test-b
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out

@@ -26,6 +26,7 @@ import {
   isInternetHost,
   parseAppFilesListing,
   parseAppUidFromPackageDumpsys,
+  parseDefaultRouteDev,
   parseForegroundPackageResumed,
   parsePcapIoStatSummary,
   parseUiAutomatorNodes,
@@ -289,6 +290,7 @@ test('android-diagnostics-qa workflow obeys permissions, timeout, and safe artif
   assert.doesNotMatch(yml, /swiftshader_indirect/);
   assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 2);
   assert.doesNotMatch(yml, /target:\s*google_apis\b/);
+  assert.equal((yml.match(/-feature -Wifi\b/g) || []).length, 2);
 });
 
 test('finalizePhaseChecks fails closed with NOT_RUN when emulator execution is incomplete', () => {
@@ -949,15 +951,86 @@ test('parseUidNetstatsBytes, computeUidNetstatsDelta, parseAppUidFromPackageDump
     checks: [],
     testA: {
       uidNetstats: delta,
+      routeDevByWindow: { a_install_cold_start: 'eth0', d_relaunch_wait: 'eth0' },
+    },
+    testB: {
+      routeDevByWindow: { cold_start: 'eth0', offline: 'none', online: 'eth0' },
     },
   });
   assert.match(md, /App UID network counters \(secondary, informational\):/);
   assert.match(md, /"deltaRxBytes":2200/);
+  assert.match(md, /Default route interface by window: `\{"a_install_cold_start":"eth0","d_relaunch_wait":"eth0"\}`/);
 
-  // Verify Test A connectivity preflight never calls setEmulatorNetwork / 'airplane-mode' command
+  // Unavailable netstats omitted from summary
+  const mdNoNetstats = formatStepSummaryMarkdown({
+    overallStatus: 'PASS',
+    offPr: '1308',
+    offSha: TEST_SHA,
+    offRunId: '1',
+    onPr: '1373',
+    onSha: TEST_SHA,
+    onRunId: '2',
+    checks: [],
+    testA: { uidNetstats: { available: false, source: 'none' } },
+  });
+  assert.doesNotMatch(mdNoNetstats, /App UID network counters/);
+
+  // Fresh-install baseline (before.available === false) with post-test bucket still yields delta
+  const freshDelta = computeUidNetstatsDelta({ available: false, rxBytes: 0, txBytes: 0 }, after);
+  assert.equal(freshDelta.available, true);
+  assert.equal(freshDelta.deltaRxBytes, 2500);
+  assert.equal(freshDelta.deltaTxBytes, 1000);
+
+  // Verify eth0-only readiness and Test B mobile-data toggling
   const qaScript = readFileSync('scripts/qa/android-diagnostics-qa.mjs', 'utf8');
-  const ensureFnMatch = qaScript.match(/async function ensureEmulatorInternetReady[\s\S]*?\n\}/);
+  const ensureFnMatch = qaScript.match(/async function ensureEmulatorEth0InternetReady[\s\S]*?\n\}/);
   assert.ok(ensureFnMatch);
   assert.doesNotMatch(ensureFnMatch[0], /'airplane-mode'/);
-  assert.doesNotMatch(ensureFnMatch[0], /setEmulatorNetwork/);
+  assert.doesNotMatch(ensureFnMatch[0], /'8\.8\.8\.8'/);
+  const setNetMatch = qaScript.match(/function setEmulatorNetwork[\s\S]*?\n\}/);
+  assert.ok(setNetMatch);
+  assert.match(setNetMatch[0], /'svc', 'wifi', 'disable'/);
+  assert.match(setNetMatch[0], /'svc', 'data', 'enable'/);
+  assert.match(setNetMatch[0], /'svc', 'data', 'disable'/);
+  assert.doesNotMatch(setNetMatch[0], /'wifi', 'enable'/);
+});
+
+test('parseDefaultRouteDev fails positive control when wlan0 carries the default route', () => {
+  assert.equal(parseDefaultRouteDev('8.8.8.8 via 10.0.2.2 dev eth0 src 10.0.2.15 uid 0'), 'eth0');
+  assert.equal(parseDefaultRouteDev('8.8.8.8 via 10.0.2.2 dev wlan0 src 10.0.2.16 uid 0'), 'wlan0');
+  assert.equal(parseDefaultRouteDev('RTNETLINK answers: Network is unreachable'), '');
+
+  const wlan0A = evaluateTestANetworkChecks({
+    hostSummary: {
+      hostCounts: { 'connectivitycheck.gstatic.com': 2, 'deploy-preview-1155--playkcswh.netlify.app': 2 },
+      diagnosticsHosts: {},
+    },
+    hostSummaryByWindow: {
+      a_install_cold_start: { hostCounts: { 'connectivitycheck.gstatic.com': 2 }, diagnosticsHosts: {} },
+      d_relaunch_wait: { hostCounts: { 'deploy-preview-1155--playkcswh.netlify.app': 2 }, diagnosticsHosts: {} },
+    },
+    routeDevByWindow: {
+      a_install_cold_start: 'wlan0',
+      d_relaunch_wait: 'eth0',
+    },
+    executionCompleted: true,
+  });
+  assert.equal(wlan0A.checks.find((c) => c.id === 'a_network_verified').status, 'FAIL');
+  assert.match(wlan0A.checks.find((c) => c.id === 'a_network_verified').details, /wlan0 default route/);
+  assert.equal(wlan0A.checks.find((c) => c.id === 'a_no_diagnostics_network').status, 'NOT_RUN');
+
+  const wlan0B = evaluateTestBNetworkChecks({
+    offlineNet: { hostCounts: {}, diagnosticsHosts: {} },
+    onlineNet: {
+      hostCounts: { 'connectivitycheck.gstatic.com': 2, 'crashlyticsreports-pa.googleapis.com': 1 },
+      diagnosticsHosts: { 'crashlyticsreports-pa.googleapis.com': 1 },
+    },
+    routeDevByWindow: { cold_start: 'eth0', offline: 'none', online: 'wlan0' },
+    hasOfflineRange: true,
+    hasOnlineRange: true,
+    executionCompleted: true,
+  });
+  assert.equal(wlan0B.checks.find((c) => c.id === 'b_online_network_verified').status, 'FAIL');
+  assert.match(wlan0B.checks.find((c) => c.id === 'b_online_network_verified').details, /wlan0 default route/);
+  assert.equal(wlan0B.checks.find((c) => c.id === 'b_online_upload_network').status, 'NOT_RUN');
 });

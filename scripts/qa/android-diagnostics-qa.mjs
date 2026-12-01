@@ -25,6 +25,7 @@ import {
   isCrashlyticsPendingReportFilePath,
   parseAppFilesListing,
   parseAppUidFromPackageDumpsys,
+  parseDefaultRouteDev,
   parseForegroundPackageResumed,
   parsePcapIoStatSummary,
   parseUiAutomatorNodes,
@@ -555,20 +556,27 @@ async function triggerSelfTest() {
 }
 
 function setEmulatorNetwork(enabled) {
+  // Always keep Wi-Fi disabled so traffic stays on eth0/radio (captured by QEMU -tcpdump, never netsim).
+  adbAllowFail(['shell', 'svc', 'wifi', 'disable']);
   if (enabled) {
-    adbAllowFail(['shell', 'cmd', 'connectivity', 'airplane-mode', 'disable']);
-    adbAllowFail(['shell', 'svc', 'wifi', 'enable']);
     adbAllowFail(['shell', 'svc', 'data', 'enable']);
   } else {
-    adbAllowFail(['shell', 'svc', 'wifi', 'disable']);
     adbAllowFail(['shell', 'svc', 'data', 'disable']);
-    adbAllowFail(['shell', 'cmd', 'connectivity', 'airplane-mode', 'enable']);
   }
+}
+
+function probeDefaultRouteDev() {
+  const res = adbAllowFail(['shell', 'ip', 'route', 'get', '8.8.8.8'], { timeoutMs: 5_000 });
+  const raw = String(res.stdout || res.stderr || '').trim().split(/\r?\n/)[0] || '';
+  return {
+    dev: res.ok ? parseDefaultRouteDev(res.stdout) : '',
+    raw,
+  };
 }
 
 function printEmulatorNetworkDiagnostics(label) {
   const res = adbAllowFail(
-    ['shell', 'ip -brief addr; echo "---ROUTES---"; ip route; echo "---PROPS---"; getprop | grep -iE "dns|net\\."'],
+    ['shell', 'ip -brief addr; echo "---ROUTES---"; ip route; echo "---ROUTE-8.8.8.8---"; ip route get 8.8.8.8 2>&1 || true; echo "---PROPS---"; getprop | grep -iE "dns|net\\."'],
     { timeoutMs: 10_000 },
   );
   const lines = String(res.stdout || res.stderr || '')
@@ -579,60 +587,66 @@ function printEmulatorNetworkDiagnostics(label) {
   process.stdout.write(`\n[qa-net] === ${label} (ok=${res.ok}) ===\n${lines.join('\n') || '(empty)'}\n`);
 }
 
-function checkEmulatorConnectivity() {
-  const pingIp = adbAllowFail(['shell', 'ping', '-c', '1', '-W', '5', '8.8.8.8'], { timeoutMs: 8_000 });
-  const dnsCheck = adbAllowFail(['shell', 'ping', '-c', '1', '-W', '5', 'connectivitycheck.gstatic.com'], { timeoutMs: 8_000 });
+function checkEmulatorEth0Connectivity() {
+  const route = probeDefaultRouteDev();
+  const routeOk = Boolean(route.dev && route.dev !== 'wlan0');
+
+  const dnsCheck = adbAllowFail(['shell', 'ping', '-c', '1', '-W', '3', 'connectivitycheck.gstatic.com'], { timeoutMs: 6_000 });
   const dnsResolved = /PING\s+\S+\s+\([0-9a-f.:]+\)/i.test(dnsCheck.stdout || '');
-  const ready = Boolean(pingIp.ok && (dnsCheck.ok || dnsResolved));
+  const dnsOk = Boolean(dnsCheck.ok || dnsResolved);
+
+  const httpCmd = 'if command -v curl >/dev/null 2>&1; then curl -fsSI --max-time 5 http://connectivitycheck.gstatic.com/generate_204; '
+    + 'elif command -v nc >/dev/null 2>&1; then printf "HEAD /generate_204 HTTP/1.0\\r\\nHost: connectivitycheck.gstatic.com\\r\\nConnection: close\\r\\n\\r\\n" | nc -w 5 connectivitycheck.gstatic.com 80; '
+    + 'elif command -v toybox >/dev/null 2>&1; then printf "HEAD /generate_204 HTTP/1.0\\r\\nHost: connectivitycheck.gstatic.com\\r\\nConnection: close\\r\\n\\r\\n" | toybox nc -w 5 connectivitycheck.gstatic.com 80; fi';
+  const httpRes = adbAllowFail(['shell', httpCmd], { timeoutMs: 10_000 });
+  const httpStatusLine = (String(httpRes.stdout || '').match(/HTTP\/\d\.\d\s+\d{3}[^\r\n]*/i) || [''])[0];
+  const httpOk = /^HTTP\/\d\.\d\s+[23]\d\d/i.test(httpStatusLine);
+
+  const ready = Boolean(routeOk && dnsOk && httpOk);
   return {
     ready,
-    pingOk: pingIp.ok,
-    dnsOk: Boolean(dnsCheck.ok || dnsResolved),
-    method: ready ? 'ping_8_8_8_8+dns_gstatic' : 'none',
-    details: `ping8888_ok=${pingIp.ok}("${(pingIp.stdout || pingIp.stderr).trim().split(/\r?\n/)[0] || ''}") dns_ok=${Boolean(dnsCheck.ok || dnsResolved)}("${(dnsCheck.stdout || dnsCheck.stderr).trim().split(/\r?\n/)[0] || ''}")`,
+    routeDev: route.dev || 'none',
+    routeOk,
+    dnsOk,
+    httpOk,
+    method: ready ? `eth0:${route.dev}+dns+http(${httpStatusLine})` : 'none',
+    details: `routeDev=${route.dev || 'none'} dnsOk=${dnsOk} httpOk=${httpOk}("${httpStatusLine || (httpRes.stderr || httpRes.stdout).trim().split(/\r?\n/)[0] || ''}")`,
   };
 }
 
-async function ensureEmulatorInternetReady() {
-  printEmulatorNetworkDiagnostics('Test A start (before boot connectivity wait)');
+async function ensureEmulatorEth0InternetReady(phaseLabel, maxWaitSec = 90) {
+  printEmulatorNetworkDiagnostics(`${phaseLabel} start (before eth0 setup)`);
 
-  const initial = checkEmulatorConnectivity();
+  // Force Wi-Fi off and mobile data on so traffic goes through eth0 (captured by -tcpdump, never netsim wlan0).
+  adbAllowFail(['shell', 'svc', 'wifi', 'disable']);
+  adbAllowFail(['shell', 'svc', 'data', 'enable']);
+
+  const initial = checkEmulatorEth0Connectivity();
   if (initial.ready) {
-    logInfo(`Emulator boot-time connectivity ready immediately (${initial.method})`);
+    logInfo(`${phaseLabel}: eth0 internet ready immediately (${initial.method})`);
+    printEmulatorNetworkDiagnostics(`${phaseLabel} eth0 ready`);
     return initial;
   }
 
-  logInfo(`Waiting up to 120s for boot-time emulator connectivity without toggles (${initial.details})...`);
-  for (let waited = 5; waited <= 120; waited += 5) {
+  logInfo(`${phaseLabel}: waiting up to ${maxWaitSec}s for eth0 DNS + HTTP readiness (${initial.details})...`);
+  for (let waited = 5; waited <= maxWaitSec; waited += 5) {
     await waitForAppSettle(5);
-    const probe = checkEmulatorConnectivity();
+    // Keep wifi disabled in case system restored it right after boot
+    adbAllowFail(['shell', 'svc', 'wifi', 'disable']);
+    const probe = checkEmulatorEth0Connectivity();
     if (probe.ready) {
-      logInfo(`Emulator boot-time connectivity ready after ${waited}s without toggles (${probe.method})`);
-      printEmulatorNetworkDiagnostics('Test A after boot connectivity ready');
+      logInfo(`${phaseLabel}: eth0 internet ready after ${waited}s (${probe.method})`);
+      printEmulatorNetworkDiagnostics(`${phaseLabel} after eth0 ready`);
       return probe;
     }
-    if (waited % 20 === 0) {
-      logInfo(`Still waiting for boot-time connectivity (${waited}s/120s): ${probe.details}`);
+    if (waited % 15 === 0) {
+      logInfo(`${phaseLabel}: still waiting for eth0 internet (${waited}s/${maxWaitSec}s): ${probe.details}`);
     }
   }
 
-  // Fallback only if still down after 120s: enable data/wifi WITHOUT touching airplane-mode in Test A.
-  logInfo('Boot-time connectivity still down after 120s; attempting svc data/wifi enable fallback (no airplane-mode)...');
-  adbAllowFail(['shell', 'svc', 'data', 'enable']);
-  adbAllowFail(['shell', 'svc', 'wifi', 'enable']);
-  for (let waited = 5; waited <= 30; waited += 5) {
-    await waitForAppSettle(5);
-    const probe = checkEmulatorConnectivity();
-    if (probe.ready) {
-      logInfo(`Emulator connectivity recovered after fallback +${waited}s (${probe.method})`);
-      printEmulatorNetworkDiagnostics('Test A after fallback recovery');
-      return probe;
-    }
-  }
-
-  const last = checkEmulatorConnectivity();
-  logInfo(`Warning: emulator internet preflight still not verified after boot wait + fallback (${last.details})`);
-  printEmulatorNetworkDiagnostics('Test A after failed connectivity wait');
+  const last = checkEmulatorEth0Connectivity();
+  logInfo(`${phaseLabel}: warning - eth0 internet still not verified after ${maxWaitSec}s (${last.details})`);
+  printEmulatorNetworkDiagnostics(`${phaseLabel} after eth0 wait timeout`);
   return last;
 }
 
@@ -653,6 +667,13 @@ function resolveAppUid() {
 function captureAppUidNetstats(uid) {
   if (!uid) {
     return { available: false, source: 'none', uid: '', rxBytes: 0, txBytes: 0, matchedEntries: 0 };
+  }
+  const uidDumpRes = adbAllowFail(['shell', 'dumpsys', 'netstats', '--uid'], { timeoutMs: 15_000 });
+  if (uidDumpRes.ok && uidDumpRes.stdout) {
+    const parsedUidDump = parseUidNetstatsBytes({ dumpsysOutput: uidDumpRes.stdout, uid });
+    if (parsedUidDump.available) {
+      return { ...parsedUidDump, source: 'dumpsys_netstats_uid' };
+    }
   }
   const dumpsysRes = adbAllowFail(['shell', 'dumpsys', 'netstats', 'detail'], { timeoutMs: 15_000 });
   const xtRes = adbAllowFail(['shell', 'cat', '/proc/net/xt_qtaguid/stats'], { timeoutMs: 5_000 });
@@ -890,6 +911,12 @@ async function cmdTestA() {
       c_crash_to_relaunch: [null, null],
       d_relaunch_wait: [null, null],
     },
+    routeDevByWindow: {
+      a_install_cold_start: '',
+      b_selftest_before_crash: '',
+      c_crash_to_relaunch: '',
+      d_relaunch_wait: '',
+    },
     observedAppPids: {
       winA: null,
       winD: [],
@@ -903,7 +930,7 @@ async function cmdTestA() {
   try {
     currentPhase = 'test-a:network-preflight';
     assertEmulatorAlive(currentPhase);
-    await ensureEmulatorInternetReady();
+    await ensureEmulatorEth0InternetReady('Test A', 90);
 
     winAStart = Date.now() / 1000;
     winALogStart = readLogcatLineCount(logcatPath) + 1;
@@ -924,9 +951,10 @@ async function cmdTestA() {
     adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseInstallations', 'DEBUG'], { timeoutMs: 10_000 });
     coldStartApp();
     await waitForAppSettle(3);
+    state.routeDevByWindow.a_install_cold_start = probeDefaultRouteDev().dev || 'none';
     winAAppPid = resolveMainAppPid() || getAppPid();
     state.observedAppPids.winA = winAAppPid || null;
-    checks.push({ id: 'a_install_launch', phase: 'Test A', name: 'Install & cold start (collection OFF)', status: 'PASS', details: `PR #${offPr} (${offSha.slice(0, 8)}, pid=${winAAppPid || 'unknown'})` });
+    checks.push({ id: 'a_install_launch', phase: 'Test A', name: 'Install & cold start (collection OFF)', status: 'PASS', details: `PR #${offPr} (${offSha.slice(0, 8)}, pid=${winAAppPid || 'unknown'}, route=${state.routeDevByWindow.a_install_cold_start})` });
 
     const winBStart = Date.now() / 1000;
     state.windows.a_install_cold_start[1] = winBStart;
@@ -944,6 +972,7 @@ async function cmdTestA() {
     currentPhase = 'test-a:selftest';
     assertEmulatorAlive(currentPhase);
     const triggerInfo = await triggerSelfTest();
+    state.routeDevByWindow.b_selftest_before_crash = probeDefaultRouteDev().dev || 'none';
     checks.push({ id: 'a_selftest_trigger', phase: 'Test A', name: 'Trigger Diagnostics self-test button', status: 'PASS', details: `Triggered via ${triggerInfo.method}` });
 
     await waitForAppSettle(6);
@@ -954,6 +983,7 @@ async function cmdTestA() {
     currentPhase = 'test-a:crash-relaunch';
     assertEmulatorAlive(currentPhase);
     const crashDetails = await triggerAndVerifyAppCrash({ phaseLabel: 'Test A', logcatPath });
+    state.routeDevByWindow.c_crash_to_relaunch = probeDefaultRouteDev().dev || 'none';
     assertEmulatorAlive('test-a:relaunch');
 
     const winDStart = Date.now() / 1000;
@@ -964,9 +994,14 @@ async function cmdTestA() {
     coldStartApp();
     const relaunchPidInitial = resolveMainAppPid() || getAppPid();
     if (relaunchPidInitial) winDAppPids.push(relaunchPidInitial);
+    const winDRouteInitial = probeDefaultRouteDev().dev || 'none';
     logInfo('Test A waiting ~90s after relaunch...');
     await waitForAppSettle(90);
     assertEmulatorAlive('test-a:post-wait');
+    const winDRoutePost = probeDefaultRouteDev().dev || 'none';
+    state.routeDevByWindow.d_relaunch_wait = (winDRouteInitial === 'wlan0' || winDRoutePost === 'wlan0')
+      ? 'wlan0'
+      : (winDRoutePost !== 'none' ? winDRoutePost : winDRouteInitial);
     const relaunchPidPost = resolveMainAppPid() || getAppPid();
     if (relaunchPidPost && !winDAppPids.includes(relaunchPidPost)) winDAppPids.push(relaunchPidPost);
     state.observedAppPids.winD = [...winDAppPids];
@@ -1089,6 +1124,7 @@ function cmdVerifyA() {
       const netEval = evaluateTestANetworkChecks({
         hostSummary,
         hostSummaryByWindow,
+        routeDevByWindow: emu.routeDevByWindow || {},
         executionCompleted,
       });
       diagnosticsHostsByWindow = netEval.diagnosticsHostsByWindow;
@@ -1167,6 +1203,11 @@ async function cmdTestB() {
     offlineStartEpoch: null,
     onlineStartEpoch: null,
     onlineEndEpoch: null,
+    routeDevByWindow: {
+      cold_start: '',
+      offline: '',
+      online: '',
+    },
     offlineFilesListing: [],
     preRelaunchFilesListing: [],
     onlineFilesListing: [],
@@ -1177,6 +1218,11 @@ async function cmdTestB() {
 
   let currentPhase = 'test-b:init';
   try {
+    currentPhase = 'test-b:network-preflight';
+    assertEmulatorAlive(currentPhase);
+    await ensureEmulatorEth0InternetReady('Test B', 90);
+    state.testBStartEpoch = Date.now() / 1000;
+
     currentPhase = 'test-b:install';
     assertEmulatorAlive(currentPhase);
     const apkPath = findApkPath(apkDir, onSha);
@@ -1188,12 +1234,14 @@ async function cmdTestB() {
     adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseInstallations', 'DEBUG'], { timeoutMs: 10_000 });
     coldStartApp();
     await waitForAppSettle(10);
-    checks.push({ id: 'b_install_cold_start', phase: 'Test B', name: 'Install & cold start (collection ON)', status: 'PASS', details: `PR #${onPr} (${onSha.slice(0, 8)})` });
+    state.routeDevByWindow.cold_start = probeDefaultRouteDev().dev || 'none';
+    checks.push({ id: 'b_install_cold_start', phase: 'Test B', name: 'Install & cold start (collection ON)', status: 'PASS', details: `PR #${onPr} (${onSha.slice(0, 8)}, route=${state.routeDevByWindow.cold_start})` });
 
     currentPhase = 'test-b:offline-disable';
     assertEmulatorAlive(currentPhase);
     setEmulatorNetwork(false);
     await waitForAppSettle(3);
+    state.routeDevByWindow.offline = probeDefaultRouteDev().dev || 'none';
     state.offlineStartEpoch = Date.now() / 1000;
 
     currentPhase = 'test-b:selftest';
@@ -1284,7 +1332,14 @@ async function cmdTestB() {
     assertEmulatorAlive(currentPhase);
     state.onlineStartEpoch = Date.now() / 1000;
     setEmulatorNetwork(true);
-    await waitForAppSettle(8);
+    for (let waited = 3; waited <= 30; waited += 3) {
+      await waitForAppSettle(3);
+      if (checkEmulatorEth0Connectivity().ready) {
+        logInfo(`Test B online eth0 connectivity ready after ${waited}s`);
+        break;
+      }
+    }
+    const onlineRoutePre = probeDefaultRouteDev().dev || 'none';
     assertEmulatorAlive('test-b:online-relaunch');
     forceStopAndStartApp();
 
@@ -1302,6 +1357,10 @@ async function cmdTestB() {
         break;
       }
     }
+    const onlineRoutePost = probeDefaultRouteDev().dev || 'none';
+    state.routeDevByWindow.online = (onlineRoutePre === 'wlan0' || onlineRoutePost === 'wlan0')
+      ? 'wlan0'
+      : (onlineRoutePost !== 'none' ? onlineRoutePost : onlineRoutePre);
     state.onlineFilesListing = redactFileListing(latestOnline.lsListing);
     state.onlineEndEpoch = Date.now() / 1000;
 
@@ -1650,6 +1709,7 @@ function cmdVerifyBAndReport() {
       const netBEval = evaluateTestBNetworkChecks({
         offlineNet,
         onlineNet,
+        routeDevByWindow: resB.routeDevByWindow || {},
         hasOfflineRange,
         hasOnlineRange,
         executionCompleted: bCompleted,
@@ -1724,6 +1784,7 @@ function cmdVerifyBAndReport() {
       matchedDiagnosticsHosts: resA.matchedDiagnosticsHosts || {},
       diagnosticsHostsByWindow: resA.diagnosticsHostsByWindow || {},
       internetHostsByWindow: resA.internetHostsByWindow || {},
+      routeDevByWindow: resA.routeDevByWindow || {},
       uidNetstats: resA.uidNetstats || null,
     },
     testB: {
@@ -1737,6 +1798,7 @@ function cmdVerifyBAndReport() {
       onlineNetworkHostCounts: onlineNet.hostCounts,
       onlineDiagnosticsHosts: onlineNet.diagnosticsHosts,
       onlineInternetHosts,
+      routeDevByWindow: resB.routeDevByWindow || {},
     },
     console: {
       matchedEventCount: resConsole.matchedEventCount ?? 0,
