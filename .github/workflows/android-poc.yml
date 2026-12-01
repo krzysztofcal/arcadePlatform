@@ -269,6 +269,14 @@ jobs:
             .preview.sourceSha==$sha and .preview.netlify.context=="deploy-preview" and
             (.preview.netlify.deployId|test("^[0-9a-f]{24}$"))
           ' unsigned/build-receipt.json >/dev/null
+      - name: Revalidate Stage Preview after signing approval
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export MOBILE_PREVIEW_BINDING="$RUNNER_TEMP/stage-aab-preview-binding.json"
+          jq .preview unsigned/build-receipt.json > "$MOBILE_PREVIEW_BINDING"
+          node mobile/poker/preview-preflight.mjs --verify
       - name: Sign with the Stage upload key
         env:
           ANDROID_UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_STAGE_UPLOAD_KEYSTORE_BASE64 }}

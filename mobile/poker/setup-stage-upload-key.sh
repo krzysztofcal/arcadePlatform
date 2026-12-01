@@ -22,7 +22,7 @@ fi
 
 key_dir="$HOME/arcade-stage-play-upload"
 mkdir -m 700 -- "$key_dir"
-openssl rand -hex 32 > "$key_dir/store-password"
+openssl rand -hex 32 | tr -d "\n" > "$key_dir/store-password"
 chmod 600 "$key_dir/store-password"
 keytool -genkeypair -storetype PKCS12 -keystore "$key_dir/upload.p12" -alias upload \
   -keyalg RSA -keysize 3072 -validity 10000 -dname "CN=Arcade Poker Stage Upload" \
@@ -48,12 +48,12 @@ gh api "$endpoint/deployment-branch-policies" | jq -e '
 ' >/dev/null
 test "$(gh api "$endpoint/secrets" --jq .total_count)" = 0
 
-base64 -w0 "$key_dir/upload.p12" | gh secret set ANDROID_STAGE_UPLOAD_KEYSTORE_BASE64 --env "$environment" --repo "$repo"
+base64 < "$key_dir/upload.p12" | tr -d "\n" | gh secret set ANDROID_STAGE_UPLOAD_KEYSTORE_BASE64 --env "$environment" --repo "$repo"
 gh secret set ANDROID_STAGE_UPLOAD_STORE_PASSWORD --env "$environment" --repo "$repo" < "$key_dir/store-password"
 gh variable set ANDROID_STAGE_UPLOAD_CERT_SHA256 --env "$environment" --repo "$repo" --body "$cert"
 gh api "$endpoint/secrets" | jq -e '
   ([.secrets[].name]|sort) == ["ANDROID_STAGE_UPLOAD_KEYSTORE_BASE64","ANDROID_STAGE_UPLOAD_STORE_PASSWORD"]
 ' >/dev/null
-gh variable get ANDROID_STAGE_UPLOAD_CERT_SHA256 --env "$environment" --repo "$repo" --json value |
-  jq -e --arg cert "$cert" '.value==$cert' >/dev/null
+gh variable list --env "$environment" --repo "$repo" --json name,value |
+  jq -e --arg cert "$cert" 'map(select(.name=="ANDROID_STAGE_UPLOAD_CERT_SHA256")|.value)==[$cert]' >/dev/null
 printf 'STAGE_UPLOAD_KEY_READY\nCertificate SHA-256: %s\nPrivate OWNER backup: %s\n' "$cert" "$key_dir"
