@@ -68,12 +68,31 @@ async function resolvePrArtifact({ repo, prNumber, token }) {
 async function main() {
   const token = process.env.GITHUB_TOKEN;
   const repo = process.env.GITHUB_REPOSITORY;
-  const offPr = (process.env.OFF_PR || '1308').trim();
-  const onPr = (process.env.ON_PR || '1373').trim();
+  const gatePrRaw = process.env.GATE_PR;
+  const isGateMode = gatePrRaw !== undefined && String(gatePrRaw).trim() !== '';
   const outputPath = process.env.GITHUB_OUTPUT;
 
   if (!token) throw new Error('GITHUB_TOKEN is required');
   if (!repo || !REPO_RE.test(repo)) throw new Error('Valid GITHUB_REPOSITORY is required');
+
+  if (isGateMode) {
+    const gatePr = String(gatePrRaw).trim();
+    const gate = await resolvePrArtifact({ repo, prNumber: gatePr, token });
+    const lines = [
+      `gate_pr=${gate.prNumber}`,
+      `gate_sha=${gate.headSha}`,
+      `gate_run_id=${gate.runId}`,
+      `gate_artifact_name=${gate.artifactName}`,
+    ];
+    if (outputPath) {
+      appendFileSync(outputPath, `${lines.join('\n')}\n`, 'utf8');
+    }
+    process.stdout.write(`Resolved GATE PR #${gate.prNumber} (${gate.headSha}) run ${gate.runId} -> ${gate.artifactName}\n`);
+    return;
+  }
+
+  const offPr = (process.env.OFF_PR || '1308').trim();
+  const onPr = (process.env.ON_PR || '1373').trim();
 
   const off = await resolvePrArtifact({ repo, prNumber: offPr, token });
   const on = await resolvePrArtifact({ repo, prNumber: onPr, token });

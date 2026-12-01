@@ -15,6 +15,7 @@ export const DIAGNOSTICS_HOST_PATTERNS = Object.freeze([
   /crashlytics/i,
   /firebaseinstallations\.googleapis\.com/i,
   /firebaselogging/i,
+  /firebase-settings\.crashlytics\.com/i,
   /firebase-settings/i,
   /app-measurement/i,
 ]);
@@ -66,11 +67,40 @@ export const EXPECTED_ALL_CHECK_IDS = Object.freeze([
   ...EXPECTED_CONSOLE_CHECK_IDS,
 ]);
 
+export const EXPECTED_TEST_C_CHECK_IDS = Object.freeze([
+  'c_static_no_firebase_init_provider',
+  'c_pre_install_consent_false',
+  'c_pre_selftest_crash_relaunch',
+  'c_pre_no_forbidden_files',
+  'c_pre_logcat_skipped',
+  'c_pre_network_verified',
+  'c_pre_no_diagnostics_network',
+  'c_post_set_consent_true',
+  'c_post_files_present',
+  'c_post_selftest_crash_relaunch',
+  'c_post_logcat_initialized',
+  'c_post_upload_network',
+]);
+
+export const EXPECTED_CONSOLE_C_CHECK_IDS = Object.freeze([
+  'console_c_zero_pre_events',
+  'console_c_fatal',
+  'console_c_nonfatal',
+  'console_c_keys_allowlist',
+  'console_c_no_pii',
+]);
+
+export const EXPECTED_ALL_TEST_C_CHECK_IDS = Object.freeze([
+  ...EXPECTED_TEST_C_CHECK_IDS,
+  ...EXPECTED_CONSOLE_C_CHECK_IDS,
+]);
+
 export const INFO_ALLOWED_CHECK_IDS = new Set([
   'b_offline_pending_reports',
   'b_offline_expected_codes',
   'b_offline_custom_keys_allowlist',
   'b_offline_no_pii',
+  'c_post_upload_network',
 ]);
 
 export const DEPENDENT_CHECK_IDS = new Set([
@@ -87,6 +117,16 @@ export const DEPENDENT_CHECK_IDS = new Set([
   'b_online_network_verified',
   'b_online_upload_network',
   ...EXPECTED_CONSOLE_CHECK_IDS,
+  'c_pre_no_forbidden_files',
+  'c_pre_logcat_skipped',
+  'c_pre_network_verified',
+  'c_pre_no_diagnostics_network',
+  'c_post_set_consent_true',
+  'c_post_files_present',
+  'c_post_selftest_crash_relaunch',
+  'c_post_logcat_initialized',
+  'c_post_upload_network',
+  ...EXPECTED_CONSOLE_C_CHECK_IDS,
 ]);
 
 const LOGCAT_DIAGNOSTIC_RE = /(?:FATAL|AndroidRuntime|lowmemorykiller|lmkd|Watchdog|qemu|crash)/i;
@@ -162,11 +202,18 @@ function formatHostTimestampOffsets(host, offsetsMap) {
   return `${host} (${shown}${suffix})`;
 }
 
-export function evaluateTestANetworkChecks({
+function evaluatePreConsentNetworkWindowChecks({
   hostSummary,
   hostSummaryByWindow = {},
   routeDevByWindow = {},
   executionCompleted = false,
+  coldStartWindowKey,
+  relaunchWindowKey,
+  phase,
+  networkCheckId,
+  networkCheckName,
+  noDiagCheckId,
+  noDiagCheckName,
 }) {
   const diagnosticsHostsByWindow = {};
   const internetHostsByWindow = {};
@@ -177,29 +224,29 @@ export function evaluateTestANetworkChecks({
 
   const checks = [];
   if (!executionCompleted) {
-    return { checks, diagnosticsHostsByWindow, internetHostsByWindow, routeDevByWindow };
+    return { checks, diagnosticsHostsByWindow, internetHostsByWindow, routeDevByWindow, networkVerified: false };
   }
 
-  const winAInternet = internetHostsByWindow.a_install_cold_start || {};
-  const winDInternet = internetHostsByWindow.d_relaunch_wait || {};
-  const hasWinAInternet = Object.keys(winAInternet).length > 0;
-  const hasWinDInternet = Object.keys(winDInternet).length > 0;
+  const winColdInternet = internetHostsByWindow[coldStartWindowKey] || {};
+  const winRelaunchInternet = internetHostsByWindow[relaunchWindowKey] || {};
+  const hasColdInternet = Object.keys(winColdInternet).length > 0;
+  const hasRelaunchInternet = Object.keys(winRelaunchInternet).length > 0;
   const wlan0Windows = Object.entries(routeDevByWindow || {})
     .filter(([, dev]) => dev === 'wlan0')
     .map(([win]) => win);
   const routeSummary = Object.entries(routeDevByWindow || {})
     .map(([win, dev]) => `${win}=${dev || 'none'}`)
     .join(', ');
-  const networkVerified = hasWinAInternet && hasWinDInternet && wlan0Windows.length === 0;
+  const networkVerified = hasColdInternet && hasRelaunchInternet && wlan0Windows.length === 0;
 
   checks.push({
-    id: 'a_network_verified',
-    phase: 'Test A',
-    name: 'Test A internet control (eth0 route, non-diagnostics host in windows a & d)',
+    id: networkCheckId,
+    phase,
+    name: networkCheckName,
     status: networkVerified ? 'PASS' : 'FAIL',
     details: networkVerified
-      ? `win(a)=[${formatHostCountsInline(winAInternet)}]; win(d)=[${formatHostCountsInline(winDInternet)}]${routeSummary ? `; routes: ${routeSummary}` : ''}`
-      : `network_not_verified: ${wlan0Windows.length > 0 ? `wlan0 default route in [${wlan0Windows.join(', ')}]` : 'missing non-diagnostics internet host'} (win(a)=${formatHostCountsInline(winAInternet)}, win(d)=${formatHostCountsInline(winDInternet)}${routeSummary ? `, routes: ${routeSummary}` : ''}; all=[${Object.keys(hostSummary?.hostCounts || {}).join(', ') || 'none'}])`,
+      ? `win(${coldStartWindowKey})=[${formatHostCountsInline(winColdInternet)}]; win(${relaunchWindowKey})=[${formatHostCountsInline(winRelaunchInternet)}]${routeSummary ? `; routes: ${routeSummary}` : ''}`
+      : `network_not_verified: ${wlan0Windows.length > 0 ? `wlan0 default route in [${wlan0Windows.join(', ')}]` : 'missing non-diagnostics internet host'} (win(${coldStartWindowKey})=${formatHostCountsInline(winColdInternet)}, win(${relaunchWindowKey})=${formatHostCountsInline(winRelaunchInternet)}${routeSummary ? `, routes: ${routeSummary}` : ''}; all=[${Object.keys(hostSummary?.hostCounts || {}).join(', ') || 'none'}])`,
   });
 
   const foundDiag = Object.keys(hostSummary?.diagnosticsHosts || {});
@@ -213,17 +260,17 @@ export function evaluateTestANetworkChecks({
 
   if (!networkVerified) {
     checks.push({
-      id: 'a_no_diagnostics_network',
-      phase: 'Test A',
-      name: 'No Crashlytics/Installations DNS or TLS SNI',
+      id: noDiagCheckId,
+      phase,
+      name: noDiagCheckName,
       status: 'NOT_RUN',
       details: `NOT_RUN because positive network control failed (network_not_verified)${windowSuffix}`,
     });
   } else {
     checks.push({
-      id: 'a_no_diagnostics_network',
-      phase: 'Test A',
-      name: 'No Crashlytics/Installations DNS or TLS SNI',
+      id: noDiagCheckId,
+      phase,
+      name: noDiagCheckName,
       status: foundDiag.length === 0 ? 'PASS' : 'FAIL',
       details: foundDiag.length === 0
         ? `0 diagnostics hosts (${Object.keys(hostSummary?.hostCounts || {}).length} total observed hosts${windowSuffix})`
@@ -231,7 +278,94 @@ export function evaluateTestANetworkChecks({
     });
   }
 
+  return { checks, diagnosticsHostsByWindow, internetHostsByWindow, routeDevByWindow, networkVerified };
+}
+
+export function evaluateTestANetworkChecks({
+  hostSummary,
+  hostSummaryByWindow = {},
+  routeDevByWindow = {},
+  executionCompleted = false,
+}) {
+  const { checks, diagnosticsHostsByWindow, internetHostsByWindow } = evaluatePreConsentNetworkWindowChecks({
+    hostSummary,
+    hostSummaryByWindow,
+    routeDevByWindow,
+    executionCompleted,
+    coldStartWindowKey: 'a_install_cold_start',
+    relaunchWindowKey: 'd_relaunch_wait',
+    phase: 'Test A',
+    networkCheckId: 'a_network_verified',
+    networkCheckName: 'Test A internet control (eth0 route, non-diagnostics host in windows a & d)',
+    noDiagCheckId: 'a_no_diagnostics_network',
+    noDiagCheckName: 'No Crashlytics/Installations DNS or TLS SNI',
+  });
   return { checks, diagnosticsHostsByWindow, internetHostsByWindow, routeDevByWindow };
+}
+
+export function evaluateTestCNetworkChecks({
+  preHostSummary,
+  preHostSummaryByWindow = {},
+  postHostSummary = { hostCounts: {}, diagnosticsHosts: {}, diagnosticsConnectionHosts: {} },
+  routeDevByWindow = {},
+  executionCompleted = false,
+}) {
+  const preRoutes = {};
+  for (const [k, v] of Object.entries(routeDevByWindow || {})) {
+    if (k.startsWith('pre_')) preRoutes[k] = v;
+  }
+  const preEval = evaluatePreConsentNetworkWindowChecks({
+    hostSummary: preHostSummary,
+    hostSummaryByWindow: preHostSummaryByWindow,
+    routeDevByWindow: preRoutes,
+    executionCompleted,
+    coldStartWindowKey: 'pre_install_cold_start',
+    relaunchWindowKey: 'pre_relaunch_wait',
+    phase: 'Test C PRE',
+    networkCheckId: 'c_pre_network_verified',
+    networkCheckName: 'PRE internet control (eth0 route, non-diagnostics host in cold-start & relaunch)',
+    noDiagCheckId: 'c_pre_no_diagnostics_network',
+    noDiagCheckName: 'PRE zero DNS/SNI to Crashlytics/Installations/Logging/settings hosts',
+  });
+
+  const postInternetHosts = getNonDiagnosticsInternetHosts(postHostSummary?.hostCounts || {});
+  const checks = [...preEval.checks];
+  if (!executionCompleted) {
+    return {
+      checks,
+      preDiagnosticsHostsByWindow: preEval.diagnosticsHostsByWindow,
+      preInternetHostsByWindow: preEval.internetHostsByWindow,
+      postInternetHosts,
+      routeDevByWindow,
+    };
+  }
+
+  const targetHost = 'crashlyticsreports-pa.googleapis.com';
+  const postDiagHosts = postHostSummary?.diagnosticsHosts || {};
+  const postConnHosts = postHostSummary?.diagnosticsConnectionHosts || {};
+  const hasTargetHost = Object.keys(postDiagHosts).includes(targetHost);
+  const targetConnCount = postConnHosts[targetHost] || 0;
+  const targetTotalCount = postDiagHosts[targetHost] || 0;
+  const postRoute = routeDevByWindow?.post_consent_to_upload || 'none';
+  const uploadOk = hasTargetHost && postRoute !== 'wlan0';
+
+  checks.push({
+    id: 'c_post_upload_network',
+    phase: 'Test C POST',
+    name: `POST capture observes ${targetHost} (informational if network flakes)`,
+    status: uploadOk ? 'PASS' : 'INFO',
+    details: uploadOk
+      ? `Observed ${targetHost} (total=${targetTotalCount}, SNI/HTTP=${targetConnCount}, route=${postRoute}, postDiagnostics=[${formatHostCountsInline(postDiagHosts)}])`
+      : `No ${targetHost} capture observed on eth0 (route=${postRoute}, postDiagnostics=[${formatHostCountsInline(postDiagHosts)}], allPostHosts=[${formatHostCountsInline(postHostSummary?.hostCounts || {})}]); console verification is authoritative`,
+  });
+
+  return {
+    checks,
+    preDiagnosticsHostsByWindow: preEval.diagnosticsHostsByWindow,
+    preInternetHostsByWindow: preEval.internetHostsByWindow,
+    postInternetHosts,
+    routeDevByWindow,
+  };
 }
 
 export function evaluateTestBNetworkChecks({
@@ -518,6 +652,111 @@ export function assertNoCrashlyticsReports(filePaths) {
   return {
     ok: reportPaths.length === 0,
     foundReportPaths: reportPaths,
+  };
+}
+
+export const FORBIDDEN_PRE_CONSENT_RULES = Object.freeze([
+  { category: 'dot_crashlytics', token: '.crashlytics', re: /\.crashlytics/i },
+  { category: 'crashlytics', token: 'crashlytics', re: /crashlytics/i },
+  { category: 'firebase_sessions', token: 'firebaseSessions', re: /firebasesessions/i },
+  { category: 'firebase_heartbeat', token: 'FirebaseHeartBeat', re: /firebaseheartbeat/i },
+  { category: 'generatefid_lock', token: 'generatefid.lock', re: /generatefid\.lock/i },
+  { category: 'persisted_installation', token: 'PersistedInstallation', re: /persistedinstallation/i },
+  { category: 'com_google_firebase', token: 'com.google.firebase', re: /com\.google\.firebase/i },
+  { category: 'datatransport', token: 'com.google.android.datatransport', re: /com\.google\.android\.datatransport/i },
+  { category: 'firebase', token: 'firebase', re: /firebase/i },
+]);
+
+export function matchForbiddenPreConsentPaths(filePaths) {
+  const matchedSet = new Set();
+  const matchedCategories = new Set();
+  const categoryCounts = Object.create(null);
+
+  for (const rawPath of filePaths || []) {
+    const normalized = String(rawPath || '').replace(/\\/g, '/').replace(/^\.\//, '').trim();
+    if (!normalized) continue;
+    const hitRules = FORBIDDEN_PRE_CONSENT_RULES.filter((rule) => rule.re.test(normalized));
+    if (hitRules.length === 0) continue;
+    matchedSet.add(normalized);
+    const primary = hitRules[0].category;
+    categoryCounts[primary] = (categoryCounts[primary] || 0) + 1;
+    for (const r of hitRules) {
+      matchedCategories.add(r.category);
+    }
+  }
+
+  const matchedPaths = [...matchedSet].sort();
+  return {
+    ok: matchedPaths.length === 0,
+    matchedPaths,
+    redactedMatchedPaths: redactFileListing(matchedPaths),
+    matchedCategories: [...matchedCategories].sort(),
+    categoryCounts: sortObjectByKey(categoryCounts),
+  };
+}
+
+export function summarizeAppDataCategories(filePaths) {
+  const counts = Object.create(null);
+  const redacted = redactFileListing(filePaths);
+  for (const relPath of redacted) {
+    const clean = relPath.replace(/^\.\//, '');
+    const top = clean.split('/')[0] || 'other';
+    counts[top] = (counts[top] || 0) + 1;
+  }
+  return {
+    totalRedactedEntries: redacted.length,
+    rootCounts: sortObjectByKey(counts),
+    redactedEntries: redacted,
+  };
+}
+
+export function inspectMergedManifestForFirebaseInit(manifestText) {
+  const text = String(manifestText || '');
+  if (!text.trim()) {
+    return {
+      ok: false,
+      hasFirebaseInitProvider: false,
+      crashlyticsCollectionEnabled: null,
+      providerMatches: [],
+      reason: 'empty_manifest',
+    };
+  }
+
+  const providerMatches = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (/FirebaseInitProvider/i.test(line)) {
+      providerMatches.push(line.trim());
+    }
+  }
+  const hasFirebaseInitProvider = providerMatches.length > 0;
+
+  let crashlyticsCollectionEnabled = null;
+  const xmlMetaMatch = text.match(
+    /<meta-data\b[^>]*android:name="firebase_crashlytics_collection_enabled"[^>]*android:value="([^"]*)"/i,
+  ) || text.match(
+    /<meta-data\b[^>]*android:value="([^"]*)"[^>]*android:name="firebase_crashlytics_collection_enabled"/i,
+  );
+  if (xmlMetaMatch) {
+    crashlyticsCollectionEnabled = xmlMetaMatch[1].toLowerCase();
+  } else {
+    const lines = text.split(/\r?\n/);
+    const idx = lines.findIndex((l) => /firebase_crashlytics_collection_enabled/.test(l));
+    if (idx !== -1) {
+      const windowText = lines.slice(idx, Math.min(lines.length, idx + 4)).join('\n');
+      if (/value\([^)]*\)\s*=\s*(?:"?false"?|\(type 0x12\)0x0\b)/i.test(windowText)) {
+        crashlyticsCollectionEnabled = 'false';
+      } else if (/value\([^)]*\)\s*=\s*(?:"?true"?|\(type 0x12\)0xffffffff\b|\(type 0x12\)0x1\b)/i.test(windowText)) {
+        crashlyticsCollectionEnabled = 'true';
+      }
+    }
+  }
+
+  return {
+    ok: !hasFirebaseInitProvider,
+    hasFirebaseInitProvider,
+    crashlyticsCollectionEnabled,
+    providerMatches,
+    reason: hasFirebaseInitProvider ? 'firebase_init_provider_present' : 'absent',
   };
 }
 
@@ -839,6 +1078,112 @@ export function extractLogcatPid(line) {
   return '';
 }
 
+export function extractLogcatLineInfo(line) {
+  const s = String(line || '');
+  const timeMatch = s.match(/^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+([VDIWEFA])\/([^\s(]+)\(\s*(\d+)\):\s*(.*)$/);
+  if (timeMatch) {
+    return { level: timeMatch[1], tag: timeMatch[2], pid: timeMatch[3], message: timeMatch[4] };
+  }
+  const threadMatch = s.match(/^\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+\s+(\d+)\s+\d+\s+([VDIWEFA])\s+([^\s:]+)\s*:\s*(.*)$/);
+  if (threadMatch) {
+    return { level: threadMatch[2], tag: threadMatch[3], pid: threadMatch[1], message: threadMatch[4] };
+  }
+  return null;
+}
+
+function normalizePidSet(appPids) {
+  return new Set(
+    (Array.isArray(appPids) ? appPids : [])
+      .map((p) => String(p || '').trim())
+      .filter((p) => /^\d+$/.test(p)),
+  );
+}
+
+export function evaluateTestCPreLogcat(logcatText, appPids = []) {
+  const pidSet = normalizePidSet(appPids);
+  if (pidSet.size === 0) {
+    return {
+      ok: false,
+      hasConsentSkipped: false,
+      skippedLines: [],
+      forbiddenInitLines: [],
+      reason: 'missing_app_pids',
+    };
+  }
+
+  const skippedLines = [];
+  const forbiddenInitLines = [];
+  for (const rawLine of String(logcatText || '').split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    const info = extractLogcatLineInfo(line);
+    if (!info || !pidSet.has(info.pid)) continue;
+
+    if (
+      info.tag === 'PokerDiagnostics'
+      && /\bconsent=false\b/i.test(info.message)
+      && /\bfirebase=skipped\b/i.test(info.message)
+    ) {
+      skippedLines.push(redactInstallationTokens(line));
+    }
+
+    const isForbiddenSdkTag = /^(?:FirebaseApp|FirebaseCrashlytics|FirebaseInitProvider)$/i.test(info.tag);
+    const isNonDiagInitLine = info.tag !== 'PokerDiagnostics' && (
+      /\b(?:FirebaseApp|FirebaseCrashlytics|FirebaseInitProvider)\b.*\binitializ/i.test(info.message)
+      || /\bInitializing\s+(?:all\s+Firebase|Firebase\s+Crashlytics)\b/i.test(info.message)
+    );
+    if (isForbiddenSdkTag || isNonDiagInitLine) {
+      forbiddenInitLines.push(redactInstallationTokens(line));
+    }
+  }
+
+  const hasConsentSkipped = skippedLines.length > 0;
+  return {
+    ok: hasConsentSkipped && forbiddenInitLines.length === 0,
+    hasConsentSkipped,
+    skippedLines: skippedLines.slice(-10),
+    forbiddenInitLines: forbiddenInitLines.slice(0, 20),
+    reason: !hasConsentSkipped
+      ? 'missing_consent_false_firebase_skipped'
+      : (forbiddenInitLines.length > 0 ? 'forbidden_firebase_init_lines' : 'ok'),
+  };
+}
+
+export function evaluateTestCPostLogcat(logcatText, appPids = []) {
+  const pidSet = normalizePidSet(appPids);
+  if (pidSet.size === 0) {
+    return {
+      ok: false,
+      hasConsentInitialized: false,
+      initializedLines: [],
+      reason: 'missing_app_pids',
+    };
+  }
+
+  const initializedLines = [];
+  for (const rawLine of String(logcatText || '').split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    const info = extractLogcatLineInfo(line);
+    if (!info || !pidSet.has(info.pid)) continue;
+
+    if (
+      info.tag === 'PokerDiagnostics'
+      && /\bconsent=true\b/i.test(info.message)
+      && /\bfirebase=initialized\b/i.test(info.message)
+    ) {
+      initializedLines.push(redactInstallationTokens(line));
+    }
+  }
+
+  return {
+    ok: initializedLines.length > 0,
+    hasConsentInitialized: initializedLines.length > 0,
+    initializedLines: initializedLines.slice(-10),
+    reason: initializedLines.length > 0 ? 'ok' : 'missing_consent_true_firebase_initialized',
+  };
+}
+
 export function filterSdkLifecycleLogcatLines(text, maxLines = 60, options = {}) {
   const appPidSet = new Set(
     (Array.isArray(options?.appPids) ? options.appPids : [])
@@ -983,6 +1328,23 @@ const CHECK_METADATA = {
   console_nonfatals: { phase: 'Console', name: 'Crashlytics console has 3 expected non-fatal codes' },
   console_keys_allowlist: { phase: 'Console', name: 'Crashlytics console customKeys allowlist and channel=stage' },
   console_no_pii: { phase: 'Console', name: 'Crashlytics console events contain no PII' },
+  c_static_no_firebase_init_provider: { phase: 'Test C Static', name: 'Merged manifest has no FirebaseInitProvider' },
+  c_pre_install_consent_false: { phase: 'Test C PRE', name: 'PRE install, cold start & getConsent()=false' },
+  c_pre_selftest_crash_relaunch: { phase: 'Test C PRE', name: 'PRE self-test, am crash, relaunch & 90s observe' },
+  c_pre_no_forbidden_files: { phase: 'Test C PRE', name: 'PRE app data dir has zero Firebase/Crashlytics files' },
+  c_pre_logcat_skipped: { phase: 'Test C PRE', name: 'PRE logcat consent=false firebase=skipped & no Firebase init' },
+  c_pre_network_verified: { phase: 'Test C PRE', name: 'PRE internet control (eth0 route, non-diagnostics host)' },
+  c_pre_no_diagnostics_network: { phase: 'Test C PRE', name: 'PRE zero DNS/SNI to diagnostics hosts' },
+  c_post_set_consent_true: { phase: 'Test C POST', name: 'POST setConsent({granted:true}) resolves initialized=true' },
+  c_post_files_present: { phase: 'Test C POST', name: 'POST app data dir finds Firebase/Crashlytics files' },
+  c_post_selftest_crash_relaunch: { phase: 'Test C POST', name: 'POST self-test, am crash, relaunch & upload wait' },
+  c_post_logcat_initialized: { phase: 'Test C POST', name: 'POST relaunch logcat consent=true firebase=initialized' },
+  c_post_upload_network: { phase: 'Test C POST', name: 'POST capture observes crashlyticsreports-pa.googleapis.com' },
+  console_c_zero_pre_events: { phase: 'Console C', name: 'Crashlytics console has ZERO events from PRE window' },
+  console_c_fatal: { phase: 'Console C', name: 'Crashlytics console has exactly 1 POST FATAL CrashedByAdbException' },
+  console_c_nonfatal: { phase: 'Console C', name: 'Crashlytics console has 1 POST NON_FATAL selftest:handled' },
+  console_c_keys_allowlist: { phase: 'Console C', name: 'Crashlytics console customKeys allowlist, channel=stage & source_sha' },
+  console_c_no_pii: { phase: 'Console C', name: 'Crashlytics console events contain no PII' },
 };
 
 const PII_SKIP_KEYS = new Set(['installationUuid', 'installation_uuid']);
@@ -1055,6 +1417,66 @@ export function signServiceAccountJwt({
   return `${unsigned}.${signature}`;
 }
 
+function extractConsoleEventDetails(ev, issuesById) {
+  const issueFromMap = ev.issueId && issuesById instanceof Map ? issuesById.get(ev.issueId) : null;
+  const issue = { ...(issueFromMap || {}), ...(ev.issue || {}) };
+  const issueId = issue.id || ev.issueId || 'unknown';
+  const errorType = issue.errorType || ev.errorType || '';
+
+  const exceptionTexts = [];
+  if (issue.title) exceptionTexts.push(String(issue.title));
+  if (issue.subtitle) exceptionTexts.push(String(issue.subtitle));
+  for (const ex of ev.exceptions || []) {
+    if (!ex || typeof ex !== 'object') continue;
+    if (ex.type) exceptionTexts.push(String(ex.type));
+    if (ex.exceptionMessage) exceptionTexts.push(String(ex.exceptionMessage));
+    for (const frame of ex.frames || []) {
+      if (frame?.symbol && frame?.file && String(frame.symbol).startsWith('PokerDiagnostic.')) {
+        const c = String(frame.symbol).slice('PokerDiagnostic.'.length);
+        exceptionTexts.push(`${c}:${frame.file}`);
+      }
+    }
+  }
+  for (const err of ev.errors || []) {
+    if (err?.title) exceptionTexts.push(String(err.title));
+  }
+  if (ev.customKeys?.code && ev.customKeys?.stage) {
+    exceptionTexts.push(`${ev.customKeys.code}:${ev.customKeys.stage}`);
+  }
+
+  const combinedText = exceptionTexts.join('\n');
+  const isCrashedByAdbFatal = errorType === 'FATAL' && /CrashedByAdbException/.test(combinedText);
+  const matchedCodes = [];
+  if (errorType === 'NON_FATAL' || !errorType) {
+    for (const code of EXPECTED_NON_FATAL_CODES) {
+      if (combinedText.includes(code)) {
+        matchedCodes.push(code);
+      }
+    }
+  }
+
+  return {
+    issue,
+    issueId,
+    errorType,
+    isCrashedByAdbFatal,
+    matchedCodes,
+  };
+}
+
+function recordIssueSummary(issueSummariesMap, details) {
+  if (!issueSummariesMap.has(details.issueId)) {
+    issueSummariesMap.set(details.issueId, {
+      issueId: details.issueId,
+      title: String(details.issue.title || ''),
+      subtitle: String(details.issue.subtitle || ''),
+      errorType: String(details.errorType || ''),
+      eventCount: 0,
+    });
+  }
+  issueSummariesMap.get(details.issueId).eventCount += 1;
+}
+
 export function evaluateConsoleEvents({ events = [], issuesById = new Map(), testBStartMs = 0, expectedSha = '' }) {
   const matchedEvents = [];
   const customKeys = Object.create(null);
@@ -1071,11 +1493,6 @@ export function evaluateConsoleEvents({ events = [], issuesById = new Map(), tes
 
     matchedEvents.push(ev);
 
-    const issueFromMap = ev.issueId && issuesById instanceof Map ? issuesById.get(ev.issueId) : null;
-    const issue = { ...(issueFromMap || {}), ...(ev.issue || {}) };
-    const issueId = issue.id || ev.issueId || 'unknown';
-    const errorType = issue.errorType || ev.errorType || '';
-
     if (ev.customKeys && typeof ev.customKeys === 'object' && !Array.isArray(ev.customKeys)) {
       for (const [k, v] of Object.entries(ev.customKeys)) {
         addCustomKeyValue(customKeys, k, v);
@@ -1084,49 +1501,14 @@ export function evaluateConsoleEvents({ events = [], issuesById = new Map(), tes
 
     piiFindings.push(...scanObjectForPii(ev));
 
-    const exceptionTexts = [];
-    if (issue.title) exceptionTexts.push(String(issue.title));
-    if (issue.subtitle) exceptionTexts.push(String(issue.subtitle));
-    for (const ex of ev.exceptions || []) {
-      if (!ex || typeof ex !== 'object') continue;
-      if (ex.type) exceptionTexts.push(String(ex.type));
-      if (ex.exceptionMessage) exceptionTexts.push(String(ex.exceptionMessage));
-      for (const frame of ex.frames || []) {
-        if (frame?.symbol && frame?.file && String(frame.symbol).startsWith('PokerDiagnostic.')) {
-          const c = String(frame.symbol).slice('PokerDiagnostic.'.length);
-          exceptionTexts.push(`${c}:${frame.file}`);
-        }
-      }
-    }
-    for (const err of ev.errors || []) {
-      if (err?.title) exceptionTexts.push(String(err.title));
-    }
-    if (ev.customKeys?.code && ev.customKeys?.stage) {
-      exceptionTexts.push(`${ev.customKeys.code}:${ev.customKeys.stage}`);
-    }
-
-    const combinedText = exceptionTexts.join('\n');
-    if (errorType === 'FATAL' && /CrashedByAdbException/.test(combinedText)) {
+    const details = extractConsoleEventDetails(ev, issuesById);
+    if (details.isCrashedByAdbFatal) {
       fatalCount += 1;
     }
-    if (errorType === 'NON_FATAL' || !errorType) {
-      for (const code of EXPECTED_NON_FATAL_CODES) {
-        if (combinedText.includes(code)) {
-          nonFatalCodes.add(code);
-        }
-      }
+    for (const code of details.matchedCodes) {
+      nonFatalCodes.add(code);
     }
-
-    if (!issueSummariesMap.has(issueId)) {
-      issueSummariesMap.set(issueId, {
-        issueId,
-        title: String(issue.title || ''),
-        subtitle: String(issue.subtitle || ''),
-        errorType: String(errorType || ''),
-        eventCount: 0,
-      });
-    }
-    issueSummariesMap.get(issueId).eventCount += 1;
+    recordIssueSummary(issueSummariesMap, details);
   }
 
   const rawKeyVal = validateCustomKeys(customKeys, expectedSha);
@@ -1146,6 +1528,92 @@ export function evaluateConsoleEvents({ events = [], issuesById = new Map(), tes
     nonFatalsOk: missingNonFatals.length === 0,
     keyValidation,
     piiOk: matchedEvents.length > 0 && piiFindings.length === 0,
+    piiFindings,
+    issueSummaries: [...issueSummariesMap.values()].sort((a, b) => a.issueId.localeCompare(b.issueId)),
+  };
+}
+
+export function evaluateTestCConsoleEvents({
+  events = [],
+  issuesById = new Map(),
+  testCStartMs = 0,
+  consentGrantedMs = 0,
+  expectedSha = '',
+}) {
+  const preEvents = [];
+  const preEventSummaries = [];
+  const postEvents = [];
+  const customKeys = Object.create(null);
+  const piiFindings = [];
+  const nonFatalCodes = new Set();
+  const issueSummariesMap = new Map();
+  let postFatalCount = 0;
+  let crashedByAdbFatalCount = 0;
+  let selftestHandledCount = 0;
+  let unexpectedPostNonFatalCount = 0;
+
+  for (const ev of events) {
+    if (!ev || typeof ev !== 'object') continue;
+    const evTimeMs = Date.parse(ev.eventTime || '');
+    if (!Number.isFinite(evTimeMs) || evTimeMs < testCStartMs) continue;
+    if (!expectedSha || ev.customKeys?.source_sha !== expectedSha) continue;
+
+    const details = extractConsoleEventDetails(ev, issuesById);
+    if (evTimeMs < consentGrantedMs) {
+      preEvents.push(ev);
+      preEventSummaries.push({
+        issueId: details.issueId,
+        errorType: String(details.errorType || ''),
+        eventTime: String(ev.eventTime || ''),
+        codes: details.matchedCodes,
+      });
+      continue;
+    }
+
+    postEvents.push(ev);
+    if (ev.customKeys && typeof ev.customKeys === 'object' && !Array.isArray(ev.customKeys)) {
+      for (const [k, v] of Object.entries(ev.customKeys)) {
+        addCustomKeyValue(customKeys, k, v);
+      }
+    }
+    piiFindings.push(...scanObjectForPii(ev));
+
+    if (details.errorType === 'FATAL') {
+      postFatalCount += 1;
+      if (details.isCrashedByAdbFatal) crashedByAdbFatalCount += 1;
+    } else if (details.errorType === 'NON_FATAL' || !details.errorType) {
+      for (const code of details.matchedCodes) {
+        nonFatalCodes.add(code);
+      }
+      if (details.matchedCodes.includes('selftest:handled')) {
+        selftestHandledCount += 1;
+      } else if (details.matchedCodes.length === 0) {
+        unexpectedPostNonFatalCount += 1;
+      }
+    }
+    recordIssueSummary(issueSummariesMap, details);
+  }
+
+  const rawKeyVal = validateCustomKeys(customKeys, expectedSha);
+  const keyValidation = {
+    ...rawKeyVal,
+    ok: postEvents.length > 0 && rawKeyVal.ok,
+  };
+
+  return {
+    preEventCount: preEvents.length,
+    zeroPreEventsOk: preEvents.length === 0,
+    preEventSummaries,
+    postEventCount: postEvents.length,
+    postFatalCount,
+    crashedByAdbFatalCount,
+    postFatalOk: postFatalCount === 1 && crashedByAdbFatalCount === 1,
+    selftestHandledCount,
+    unexpectedPostNonFatalCount,
+    selftestNonFatalOk: selftestHandledCount === 1 && unexpectedPostNonFatalCount === 0,
+    nonFatalCodes: [...nonFatalCodes].sort(),
+    keyValidation,
+    piiOk: postEvents.length > 0 && piiFindings.length === 0,
     piiFindings,
     issueSummaries: [...issueSummariesMap.values()].sort((a, b) => a.issueId.localeCompare(b.issueId)),
   };
@@ -1282,6 +1750,64 @@ export function formatStepSummaryMarkdown(summary) {
     lines.push('');
     lines.push('### Test B — Crashlytics Console Verification');
     lines.push(`- Matched console events: \`${summary.console.matchedEventCount ?? 0}\` (fatal: \`${summary.console.fatalCount ?? 0}\`, non-fatals: \`${JSON.stringify(summary.console.nonFatalCodes || [])}\`)`);
+    lines.push(`- Console allowlisted custom keys: \`${JSON.stringify(summary.console.allowlistedKeys || {})}\``);
+    lines.push(`- Console issues: \`${JSON.stringify(summary.console.issueSummaries || [])}\``);
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
+export function formatTestCStepSummaryMarkdown(summary) {
+  const lines = [
+    '## Android Consent-Gating QA (Test C)',
+    '',
+    `- **Overall Status**: **${summary.overallStatus || 'FAIL'}**`,
+    `- **Gate PR**: #${summary.gatePr} (\`${summary.gateSha}\`, run \`${summary.gateRunId}\`)`,
+    '',
+    '| Check | Phase | Result | Details |',
+    '|---|---|---|---|',
+  ];
+
+  for (const check of summary.checks || []) {
+    const details = String(check.details || '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    lines.push(`| ${check.name} | ${check.phase} | **${check.status}** | ${details} |`);
+  }
+
+  lines.push('');
+  lines.push('### Static Manifest Check');
+  lines.push(`- Tool: \`${summary.staticManifest?.tool || 'unknown'}\`, \`FirebaseInitProvider\` present: \`${Boolean(summary.staticManifest?.hasFirebaseInitProvider)}\`, \`firebase_crashlytics_collection_enabled\`: \`${summary.staticManifest?.crashlyticsCollectionEnabled ?? 'unknown'}\``);
+
+  lines.push('');
+  lines.push('### Test C Phase PRE (No Consent) — Safe Evidence');
+  lines.push(`- PRE crash timestamp: \`${summary.pre?.crashTimestampIso || 'none'}\``);
+  lines.push(`- App data dir categories (redacted counts): \`${JSON.stringify(summary.pre?.fileCategories?.rootCounts || {})}\` (total redacted entries: \`${summary.pre?.fileCategories?.totalRedactedEntries ?? 0}\`)`);
+  lines.push(`- Forbidden pre-consent file categories matched: \`${JSON.stringify(summary.pre?.forbiddenFileCategories || {})}\``);
+  lines.push(`- PRE diagnostics hosts observed: \`${JSON.stringify(summary.pre?.diagnosticsHosts || {})}\``);
+  if (summary.pre?.diagnosticsHostsByWindow) {
+    lines.push(`- PRE diagnostics hosts by window: \`${JSON.stringify(summary.pre.diagnosticsHostsByWindow)}\``);
+  }
+  if (summary.pre?.internetHostsByWindow) {
+    lines.push(`- PRE non-diagnostics internet hosts by window: \`${JSON.stringify(summary.pre.internetHostsByWindow)}\``);
+  }
+  if (summary.pre?.routeDevByWindow) {
+    lines.push(`- PRE default route interface by window: \`${JSON.stringify(summary.pre.routeDevByWindow)}\``);
+  }
+  lines.push(`- PRE all captured hostnames (counts): \`${JSON.stringify(summary.pre?.networkHostCounts || {})}\``);
+
+  lines.push('');
+  lines.push('### Test C Phase POST (Consent Granted) — Safe Evidence');
+  lines.push(`- Consent granted timestamp: \`${summary.post?.consentGrantedTimestampIso || 'none'}\``);
+  lines.push(`- POST positive file control categories matched: \`${JSON.stringify(summary.post?.matchedFileCategories || {})}\` (matched redacted paths: \`${summary.post?.matchedFileCount ?? 0}\`)`);
+  lines.push(`- POST drain file categories (redacted counts): \`${JSON.stringify(summary.post?.drainFileCategories?.rootCounts || {})}\``);
+  lines.push(`- POST diagnostics hosts observed: \`${JSON.stringify(summary.post?.diagnosticsHosts || {})}\` (connections: \`${JSON.stringify(summary.post?.diagnosticsConnectionHosts || {})}\`)`);
+  lines.push(`- POST non-diagnostics internet hosts: \`${JSON.stringify(summary.post?.internetHosts || {})}\``);
+  lines.push(`- POST all captured hostnames (counts): \`${JSON.stringify(summary.post?.networkHostCounts || {})}\``);
+
+  if (summary.console) {
+    lines.push('');
+    lines.push('### Test C — Crashlytics Console Verification');
+    lines.push(`- PRE window console events (expected 0): \`${summary.console.preEventCount ?? 0}\``);
+    lines.push(`- POST window console events: \`${summary.console.postEventCount ?? 0}\` (fatal: \`${summary.console.postFatalCount ?? 0}\`, selftest:handled: \`${summary.console.selftestHandledCount ?? 0}\`, non-fatals: \`${JSON.stringify(summary.console.nonFatalCodes || [])}\`)`);
     lines.push(`- Console allowlisted custom keys: \`${JSON.stringify(summary.console.allowlistedKeys || {})}\``);
     lines.push(`- Console issues: \`${JSON.stringify(summary.console.issueSummaries || [])}\``);
   }

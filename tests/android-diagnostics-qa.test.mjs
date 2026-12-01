@@ -5,8 +5,11 @@ import { readFileSync } from 'node:fs';
 import {
   ALLOWED_CUSTOM_KEYS,
   EXPECTED_ALL_CHECK_IDS,
+  EXPECTED_ALL_TEST_C_CHECK_IDS,
+  EXPECTED_CONSOLE_C_CHECK_IDS,
   EXPECTED_TEST_A_CHECK_IDS,
   EXPECTED_TEST_B_CHECK_IDS,
+  EXPECTED_TEST_C_CHECK_IDS,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
   computePcapClockOffset,
@@ -15,6 +18,10 @@ import {
   evaluateOverallStatus,
   evaluateTestANetworkChecks,
   evaluateTestBNetworkChecks,
+  evaluateTestCConsoleEvents,
+  evaluateTestCNetworkChecks,
+  evaluateTestCPostLogcat,
+  evaluateTestCPreLogcat,
   extractHostsFromCaptureText,
   filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
@@ -22,10 +29,13 @@ import {
   finalizePhaseChecks,
   findUiNodeByLabel,
   formatStepSummaryMarkdown,
+  formatTestCStepSummaryMarkdown,
   getNonDiagnosticsInternetHosts,
+  inspectMergedManifestForFirebaseInit,
   isDiagnosticsHost,
   isInternetHost,
   isOfflineRouteAndDnsDown,
+  matchForbiddenPreConsentPaths,
   parseAppFilesListing,
   parseAppUidFromPackageDumpsys,
   parseDefaultRouteDev,
@@ -39,6 +49,7 @@ import {
   selectLatestArtifactRun,
   selectMainProcessPid,
   signServiceAccountJwt,
+  summarizeAppDataCategories,
   validateCustomKeys,
   verifyCrashWindowLogcat,
 } from '../scripts/qa/android-diagnostics-helpers.mjs';
@@ -290,9 +301,14 @@ test('android-diagnostics-qa workflow obeys permissions, timeout, and safe artif
   assert.match(yml, /-gpu swangle_indirect\b/);
   assert.match(yml, /-no-metrics\b/);
   assert.doesNotMatch(yml, /swiftshader_indirect/);
-  assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 2);
+  assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 3);
   assert.doesNotMatch(yml, /target:\s*google_apis\b/);
-  assert.equal((yml.match(/-feature -Wifi\b/g) || []).length, 2);
+  assert.equal((yml.match(/-feature -Wifi\b/g) || []).length, 3);
+  assert.match(yml, /^\s*gatePr:\s*\n[\s\S]*?default:\s*'0'/m);
+  assert.match(yml, /consent-gating-qa:/);
+  assert.match(yml, /avd-name:\s*qa_consent_gate\b/);
+  assert.match(yml, /-tcpdump \$\{\{ runner\.temp \}\}\/test-c\.pcap/);
+  assert.match(yml, /path: \$\{\{ runner\.temp \}\}\/qa-out-c\/summary\.\*/);
 });
 
 test('finalizePhaseChecks fails closed with NOT_RUN when emulator execution is incomplete', () => {
@@ -702,7 +718,7 @@ test('signServiceAccountJwt signs valid RS256 JWT and workflow scopes secret str
 
   const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
   const secretMatches = yml.match(/FIREBASE_CRASHLYTICS_RO_KEY/g) || [];
-  assert.equal(secretMatches.length, 2, 'secret name and value should appear only on verify-console step');
+  assert.equal(secretMatches.length, 4, 'secret name and value should appear only on verify-console and verify-console-c steps');
 });
 
 test('filterSdkLifecycleLogcatLines captures SDK tags, redacts FID/installation tokens, annotates FirebaseInstallations PIDs, and caps at 60 lines', () => {
@@ -1163,4 +1179,242 @@ test('computePcapClockOffset measures capture clock drift from marker DNS querie
   const hosts = extractHostsFromCaptureText(text);
   assert.deepEqual(Object.keys(hosts.hostCounts), ['deploy-preview-1373--playkcswh.netlify.app']);
   assert.equal(computePcapClockOffset('', []).offsetSec, 0);
+});
+
+test('matchForbiddenPreConsentPaths detects all forbidden Firebase/Crashlytics tokens case-insensitively and allows consent prefs', () => {
+  const cleanPaths = [
+    'files',
+    'files/WebView/Default/Cookies',
+    'shared_prefs',
+    'shared_prefs/poker_diagnostics_consent.xml',
+    'databases/webview.db',
+    'cache/WebView',
+    'code_cache/com.android.opengl.shaders_cache',
+    'no_backup/androidx.work.workdb',
+  ];
+  const clean = matchForbiddenPreConsentPaths(cleanPaths);
+  assert.equal(clean.ok, true);
+  assert.deepEqual(clean.matchedPaths, []);
+  const cleanSummary = summarizeAppDataCategories(cleanPaths);
+  assert.equal(cleanSummary.rootCounts.shared_prefs, 2);
+
+  const dirtyPaths = [
+    ...cleanPaths,
+    'files/.crashlytics.v3/abcdef0123456789abcdef0123456789/open-sessions/67BBB8C5031F00010FF0E229896BA9BE/report',
+    'files/datastore/firebaseSessions/session_data.pb',
+    'shared_prefs/FirebaseHeartBeat1_418869484819_android_45844b9992950df63ccee6.xml',
+    'files/generatefid.lock',
+    'files/PersistedInstallation.abcdef0123456789abcdef0123456789.json',
+    'shared_prefs/com.google.firebase.crashlytics.xml',
+    'databases/com.google.android.datatransport.events',
+    'no_backup/com.google.firebase.installations.xml',
+    'cache/CRASHLYTICS-tmp',
+    'code_cache/FIREBASE_cache',
+  ];
+  const dirty = matchForbiddenPreConsentPaths(dirtyPaths);
+  assert.equal(dirty.ok, false);
+  assert.equal(dirty.matchedPaths.length, 10);
+  assert.ok(dirty.matchedCategories.includes('dot_crashlytics'));
+  assert.ok(dirty.matchedCategories.includes('crashlytics'));
+  assert.ok(dirty.matchedCategories.includes('firebase_sessions'));
+  assert.ok(dirty.matchedCategories.includes('firebase_heartbeat'));
+  assert.ok(dirty.matchedCategories.includes('generatefid_lock'));
+  assert.ok(dirty.matchedCategories.includes('persisted_installation'));
+  assert.ok(dirty.matchedCategories.includes('com_google_firebase'));
+  assert.ok(dirty.matchedCategories.includes('datatransport'));
+  assert.ok(dirty.matchedCategories.includes('firebase'));
+  assert.ok(dirty.redactedMatchedPaths.some((p) => p.includes('.crashlytics.v3/<ID>/open-sessions/<SID>/report')));
+});
+
+test('inspectMergedManifestForFirebaseInit detects FirebaseInitProvider across aapt2 xmltree and apkanalyzer XML', () => {
+  assert.equal(inspectMergedManifestForFirebaseInit('').ok, false);
+  assert.equal(inspectMergedManifestForFirebaseInit('').reason, 'empty_manifest');
+
+  const aapt2Clean = [
+    'N: android=http://schemas.android.com/apk/res/android',
+    '  E: application (line=20)',
+    '    E: meta-data (line=25)',
+    '      A: android:name(0x01010003)="firebase_crashlytics_collection_enabled" (Raw: "firebase_crashlytics_collection_enabled")',
+    '      A: android:value(0x01010024)=(type 0x12)0x0',
+    '    E: provider (line=30)',
+    '      A: android:name(0x01010003)="androidx.core.content.FileProvider" (Raw: "androidx.core.content.FileProvider")',
+  ].join('\n');
+  const cleanRes = inspectMergedManifestForFirebaseInit(aapt2Clean);
+  assert.equal(cleanRes.ok, true);
+  assert.equal(cleanRes.hasFirebaseInitProvider, false);
+  assert.equal(cleanRes.crashlyticsCollectionEnabled, 'false');
+
+  const aapt2Leaky = `${aapt2Clean}\n    E: provider (line=40)\n      A: android:name(0x01010003)="com.google.firebase.provider.FirebaseInitProvider"`;
+  const leakyRes = inspectMergedManifestForFirebaseInit(aapt2Leaky);
+  assert.equal(leakyRes.ok, false);
+  assert.equal(leakyRes.hasFirebaseInitProvider, true);
+
+  const xmlClean = '<manifest><application><meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false"/></application></manifest>';
+  assert.equal(inspectMergedManifestForFirebaseInit(xmlClean).ok, true);
+  assert.equal(inspectMergedManifestForFirebaseInit(xmlClean).crashlyticsCollectionEnabled, 'false');
+
+  const xmlLeaky = '<manifest><application><provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="pl.kcswh.firebaseinitprovider"/></application></manifest>';
+  assert.equal(inspectMergedManifestForFirebaseInit(xmlLeaky).ok, false);
+  assert.equal(inspectMergedManifestForFirebaseInit(xmlLeaky).hasFirebaseInitProvider, true);
+});
+
+test('evaluateTestCConsoleEvents enforces zero PRE events, exactly 1 POST FATAL, and 1 selftest:handled', () => {
+  const testCStartMs = Date.parse('2026-12-01T14:00:00.000Z');
+  const consentGrantedMs = Date.parse('2026-12-01T14:02:00.000Z');
+  const issuesById = new Map([
+    ['iss_fatal', { id: 'iss_fatal', title: 'CrashedByAdbException', subtitle: 'shell-induced crash', errorType: 'FATAL' }],
+    ['iss_nf_1', { id: 'iss_nf_1', title: 'PokerDiagnostic.selftest', subtitle: 'selftest:handled', errorType: 'NON_FATAL' }],
+  ]);
+
+  const validEvents = [
+    {
+      issueId: 'iss_fatal',
+      eventTime: '2026-12-01T14:02:20.000Z',
+      installationUuid: 'https://ignored.example/user@example.com',
+      customKeys: { channel: 'stage', source_sha: TEST_SHA },
+      exceptions: [{ type: 'android.app.RemoteServiceException$CrashedByAdbException', exceptionMessage: 'shell-induced crash' }],
+    },
+    {
+      issueId: 'iss_nf_1',
+      eventTime: '2026-12-01T14:02:10.000Z',
+      customKeys: { channel: 'stage', source_sha: TEST_SHA, code: 'selftest', stage: 'handled' },
+      exceptions: [{ type: 'PokerDiagnostic', exceptionMessage: 'selftest:handled' }],
+    },
+  ];
+
+  const pass = evaluateTestCConsoleEvents({
+    events: validEvents,
+    issuesById,
+    testCStartMs,
+    consentGrantedMs,
+    expectedSha: TEST_SHA,
+  });
+  assert.equal(pass.zeroPreEventsOk, true);
+  assert.equal(pass.preEventCount, 0);
+  assert.equal(pass.postFatalOk, true);
+  assert.equal(pass.postFatalCount, 1);
+  assert.equal(pass.selftestNonFatalOk, true);
+  assert.equal(pass.selftestHandledCount, 1);
+  assert.equal(pass.keyValidation.ok, true);
+  assert.equal(pass.piiOk, true);
+
+  // Leaked PRE crash fails zeroPreEventsOk
+  const withPreLeak = evaluateTestCConsoleEvents({
+    events: [
+      {
+        issueId: 'iss_fatal',
+        eventTime: '2026-12-01T14:00:45.000Z',
+        customKeys: { channel: 'stage', source_sha: TEST_SHA },
+        exceptions: [{ type: 'CrashedByAdbException', exceptionMessage: 'shell' }],
+      },
+      ...validEvents,
+    ],
+    issuesById,
+    testCStartMs,
+    consentGrantedMs,
+    expectedSha: TEST_SHA,
+  });
+  assert.equal(withPreLeak.zeroPreEventsOk, false);
+  assert.equal(withPreLeak.preEventCount, 1);
+
+  // Duplicate POST FATAL fails postFatalOk (must be exactly 1)
+  const withTwoFatals = evaluateTestCConsoleEvents({
+    events: [
+      ...validEvents,
+      { ...validEvents[0], eventTime: '2026-12-01T14:02:25.000Z' },
+    ],
+    issuesById,
+    testCStartMs,
+    consentGrantedMs,
+    expectedSha: TEST_SHA,
+  });
+  assert.equal(withTwoFatals.postFatalOk, false);
+  assert.equal(withTwoFatals.postFatalCount, 2);
+
+  // Duplicate selftest:handled fails selftestNonFatalOk (must be exactly 1)
+  const withTwoNonFatals = evaluateTestCConsoleEvents({
+    events: [
+      ...validEvents,
+      { ...validEvents[1], eventTime: '2026-12-01T14:02:15.000Z' },
+    ],
+    issuesById,
+    testCStartMs,
+    consentGrantedMs,
+    expectedSha: TEST_SHA,
+  });
+  assert.equal(withTwoNonFatals.selftestNonFatalOk, false);
+  assert.equal(withTwoNonFatals.selftestHandledCount, 2);
+});
+
+test('evaluateTestCPreLogcat, evaluateTestCPostLogcat, evaluateTestCNetworkChecks, and Test C summary work fail-closed', () => {
+  const preOk = evaluateTestCPreLogcat([
+    '12-01 14:00:05.000 I/PokerDiagnostics( 5001): consent=false firebase=skipped',
+    '12-01 14:00:06.000 D/FirebaseApp( 9999): Initializing Firebase in GMS (unrelated pid)',
+  ].join('\n'), ['5001']);
+  assert.equal(preOk.ok, true);
+
+  const preInitLeak = evaluateTestCPreLogcat([
+    '12-01 14:00:05.000 I/PokerDiagnostics( 5001): consent=false firebase=skipped',
+    '12-01 14:00:07.000 I/FirebaseCrashlytics( 5001): Initializing Firebase Crashlytics 21.1.0',
+  ].join('\n'), ['5001']);
+  assert.equal(preInitLeak.ok, false);
+  assert.equal(preInitLeak.forbiddenInitLines.length, 1);
+
+  assert.equal(evaluateTestCPreLogcat('12-01 14:00:05.000 I/PokerDiagnostics( 5001): consent=false firebase=skipped', []).ok, false);
+
+  const postOk = evaluateTestCPostLogcat(
+    '12-01 14:02:30.000 I/PokerDiagnostics( 5012): consent=true firebase=initialized',
+    ['5012'],
+  );
+  assert.equal(postOk.ok, true);
+
+  // Positive network control failure in PRE -> c_pre_no_diagnostics_network is NOT_RUN; POST flaked upload is INFO
+  const netFailPre = evaluateTestCNetworkChecks({
+    preHostSummary: { hostCounts: { 'android.local': 4 }, diagnosticsHosts: {} },
+    preHostSummaryByWindow: {
+      pre_install_cold_start: { hostCounts: { 'android.local': 2 }, diagnosticsHosts: {} },
+      pre_relaunch_wait: { hostCounts: { 'android.local': 2 }, diagnosticsHosts: {} },
+    },
+    postHostSummary: { hostCounts: { 'deploy-preview-1405--playkcswh.netlify.app': 1 }, diagnosticsHosts: {}, diagnosticsConnectionHosts: {} },
+    routeDevByWindow: { pre_install_cold_start: 'eth0', pre_relaunch_wait: 'eth0', post_consent_to_upload: 'eth0' },
+    executionCompleted: true,
+  });
+  assert.equal(netFailPre.checks.find((c) => c.id === 'c_pre_network_verified').status, 'FAIL');
+  assert.equal(netFailPre.checks.find((c) => c.id === 'c_pre_no_diagnostics_network').status, 'NOT_RUN');
+  assert.equal(netFailPre.checks.find((c) => c.id === 'c_post_upload_network').status, 'INFO');
+
+  // Test C overall status allows INFO on c_post_upload_network and fails on incomplete execution
+  const infoChecks = EXPECTED_ALL_TEST_C_CHECK_IDS.map((id) => ({
+    id,
+    phase: 'Test C',
+    name: id,
+    status: id === 'c_post_upload_network' ? 'INFO' : 'PASS',
+    details: 'ok',
+  }));
+  assert.equal(evaluateOverallStatus(infoChecks, EXPECTED_ALL_TEST_C_CHECK_IDS), 'PASS');
+
+  const abortedC = finalizePhaseChecks({
+    existingChecks: [{ id: 'c_static_no_firebase_init_provider', phase: 'Test C Static', name: 'static', status: 'FAIL', details: 'present' }],
+    executionCompleted: false,
+    expectedIds: EXPECTED_TEST_C_CHECK_IDS,
+    incompleteReason: 'static manifest failed',
+  });
+  assert.equal(abortedC.find((c) => c.id === 'c_static_no_firebase_init_provider').status, 'FAIL');
+  assert.equal(abortedC.find((c) => c.id === 'c_pre_no_forbidden_files').status, 'NOT_RUN');
+
+  const md = formatTestCStepSummaryMarkdown({
+    overallStatus: 'PASS',
+    gatePr: '1405',
+    gateSha: TEST_SHA,
+    gateRunId: '999',
+    checks: infoChecks,
+    staticManifest: { tool: 'aapt2', hasFirebaseInitProvider: false, crashlyticsCollectionEnabled: 'false' },
+    pre: { crashTimestampIso: '2026-12-01T14:00:30.000Z', fileCategories: { totalRedactedEntries: 2, rootCounts: { files: 2 } }, forbiddenFileCategories: {} },
+    post: { consentGrantedTimestampIso: '2026-12-01T14:02:00.000Z', matchedFileCategories: { dot_crashlytics: 2 }, matchedFileCount: 2 },
+    console: { preEventCount: 0, postEventCount: 2, postFatalCount: 1, selftestHandledCount: 1, nonFatalCodes: ['selftest:handled'], allowlistedKeys: { channel: ['stage'] }, issueSummaries: [] },
+  });
+  assert.match(md, /Android Consent-Gating QA \(Test C\)/);
+  assert.match(md, /firebase-settings\.crashlytics\.com|Static Manifest Check/);
+  assert.equal(EXPECTED_CONSOLE_C_CHECK_IDS.length, 5);
+  assert.equal(isDiagnosticsHost('firebase-settings.crashlytics.com'), true);
 });
