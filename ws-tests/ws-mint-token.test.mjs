@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { handler } from "../netlify/functions/ws-mint-token.mjs";
+import { legacyHandler as handler } from "../netlify/functions/ws-mint-token.mjs";
 
 function toBase64UrlJson(value){
   return Buffer.from(JSON.stringify(value), "utf8").toString("base64url");

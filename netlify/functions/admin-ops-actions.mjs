@@ -1,6 +1,7 @@
 import { adminAuthErrorResponse, requireAdminUser } from "./_shared/admin-auth.mjs";
 import { badRequest, parseIdempotencyKey, parseJsonBody, parseOptionalText, resolveJanitorConfig, runAdminTableAction } from "./_shared/admin-ops.mjs";
 import { baseHeaders, corsHeaders, executeSql, klog } from "./_shared/supabase-admin.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function parseBody(body) {
   const payload = parseJsonBody(body);
@@ -151,6 +152,8 @@ const handler = createAdminOpsActionsHandler();
 
 export {
   createAdminOpsActionsHandler,
-  handler,
+  handler as legacyHandler,
   runOpsAction,
 };
+
+export default withLegacyHandler(handler);

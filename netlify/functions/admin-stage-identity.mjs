@@ -1,6 +1,7 @@
 import { adminAuthErrorResponse, requireAdminUser } from "./_shared/admin-auth.mjs";
 import { baseHeaders, corsHeaders, klog } from "./_shared/supabase-admin.mjs";
 import { BUILD_DEPLOY_CONTEXT } from "./_generated/deploy-context.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 function normalizeString(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -179,9 +180,11 @@ const handler = createAdminStageIdentityHandler();
 export {
   buildStageIdentity,
   createAdminStageIdentityHandler,
-  handler,
+  handler as legacyHandler,
   parseProjectRefFromDbUrl,
   parseProjectRefFromSupabaseUrl,
   parseProjectRefFromSupabaseJwt,
   resolveDatabaseTarget,
 };
+
+export default withLegacyHandler(handler);

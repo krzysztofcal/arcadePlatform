@@ -3,6 +3,7 @@ import { getUserBalance } from "./_shared/chips-ledger.mjs";
 import { loadWsAccountPokerProjection, normalizeAccountPokerProjection } from "./_shared/poker-ws-runtime-notify.mjs";
 import { ensureUserProfile, ownerProfile, updateUserProfile } from "./_shared/user-profile.mjs";
 import { attachPublishedPhotos } from "./_shared/profile-photo-publication.mjs";
+import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 // Aggregate durations only (no user or account data), and only for slow requests.
 const PROFILE_ME_SLOW_MS = 1000;
@@ -159,4 +160,6 @@ function createProfileMeHandler(deps = {}) {
 
 const handler = createProfileMeHandler();
 
-export { createProfileMeHandler, handler };
+export { createProfileMeHandler, handler as legacyHandler };
+
+export default withLegacyHandler(handler);
