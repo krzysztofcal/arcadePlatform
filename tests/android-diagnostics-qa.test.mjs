@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
   ALLOWED_CUSTOM_KEYS,
@@ -8,12 +9,14 @@ import {
   EXPECTED_TEST_B_CHECK_IDS,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
+  evaluateConsoleEvents,
   evaluateOverallStatus,
   extractHostsFromCaptureText,
   filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
   finalizePhaseChecks,
   findUiNodeByLabel,
+  formatStepSummaryMarkdown,
   isDiagnosticsHost,
   parseAppFilesListing,
   parseForegroundPackageResumed,
@@ -21,6 +24,7 @@ import {
   redactFileListing,
   selectLatestArtifactRun,
   selectMainProcessPid,
+  signServiceAccountJwt,
   validateCustomKeys,
   verifyCrashWindowLogcat,
 } from '../scripts/qa/android-diagnostics-helpers.mjs';
@@ -533,4 +537,153 @@ test('selectMainProcessPid, verifyCrashWindowLogcat, and redactFileListing enfor
     'files/.crashlytics.v3/<ID>/open-sessions/<SID>/report',
     'files/.crashlytics.v3/<ID>/open-sessions/<SID>/start-time',
   ]);
+});
+
+test('evaluateConsoleEvents filters by eventTime and source_sha, skips installationUuid, and validates fatal/non-fatals/keys/PII', () => {
+  const testBStartMs = Date.parse('2026-12-01T12:00:00.000Z');
+  const issuesById = new Map([
+    ['iss_fatal', { id: 'iss_fatal', title: 'android.app.RemoteServiceException$CrashedByAdbException', subtitle: 'shell-induced crash', errorType: 'FATAL' }],
+    ['iss_nf_1', { id: 'iss_nf_1', title: 'PokerDiagnostic.selftest', subtitle: 'selftest:handled', errorType: 'NON_FATAL' }],
+    ['iss_nf_2', { id: 'iss_nf_2', title: 'PokerDiagnostic.js_uncaught', subtitle: 'js_uncaught:window', errorType: 'NON_FATAL' }],
+    ['iss_nf_3', { id: 'iss_nf_3', title: 'PokerDiagnostic.js_unhandled_rejection', subtitle: 'js_unhandled_rejection:window', errorType: 'NON_FATAL' }],
+  ]);
+
+  const events = [
+    // Ignored: older than testBStartMs
+    {
+      issueId: 'iss_nf_1',
+      eventTime: '2026-12-01T11:59:50.000Z',
+      customKeys: { channel: 'stage', source_sha: TEST_SHA, disallowed_old: 'https://evil.test user@example.com' },
+    },
+    // Ignored: wrong source_sha
+    {
+      issueId: 'iss_nf_1',
+      eventTime: '2026-12-01T12:00:10.000Z',
+      customKeys: { channel: 'stage', source_sha: 'deadbeef'.padEnd(40, '0'), disallowed_other: '1' },
+    },
+    // Valid FATAL
+    {
+      issueId: 'iss_fatal',
+      eventTime: '2026-12-01T12:00:30.000Z',
+      installationUuid: 'https://ignored.example/user@example.com/eyJignoredtoken123',
+      customKeys: { channel: 'stage', source_sha: TEST_SHA },
+      exceptions: [{ type: 'android.app.RemoteServiceException$CrashedByAdbException', exceptionMessage: 'shell-induced crash' }],
+    },
+    // Valid NON_FATAL 1
+    {
+      issueId: 'iss_nf_1',
+      eventTime: '2026-12-01T12:00:20.000Z',
+      installationUuid: 'synth-install-uuid-1',
+      customKeys: { channel: 'stage', source_sha: TEST_SHA, code: 'selftest', stage: 'handled' },
+      exceptions: [{ type: 'PokerDiagnostic', exceptionMessage: 'selftest:handled' }],
+    },
+    // Valid NON_FATAL 2
+    {
+      issueId: 'iss_nf_2',
+      eventTime: '2026-12-01T12:00:21.000Z',
+      installationUuid: 'synth-install-uuid-1',
+      customKeys: { channel: 'stage', source_sha: TEST_SHA, code: 'js_uncaught', stage: 'window', js_file: 'diagnostics-selftest.js', js_line: '8' },
+      exceptions: [{ type: 'PokerDiagnostic', exceptionMessage: 'js_uncaught:window' }],
+    },
+    // Valid NON_FATAL 3
+    {
+      issueId: 'iss_nf_3',
+      eventTime: '2026-12-01T12:00:22.000Z',
+      installationUuid: 'synth-install-uuid-1',
+      customKeys: { channel: 'stage', source_sha: TEST_SHA, code: 'js_unhandled_rejection', stage: 'window' },
+      exceptions: [{ type: 'PokerDiagnostic', exceptionMessage: 'js_unhandled_rejection:window' }],
+    },
+  ];
+
+  const pass = evaluateConsoleEvents({ events, issuesById, testBStartMs, expectedSha: TEST_SHA });
+  assert.equal(pass.matchedEventCount, 4);
+  assert.equal(pass.fatalCount, 1);
+  assert.equal(pass.fatalOk, true);
+  assert.equal(pass.nonFatalsOk, true);
+  assert.deepEqual(pass.nonFatalCodes, [
+    'js_uncaught:window',
+    'js_unhandled_rejection:window',
+    'selftest:handled',
+  ]);
+  assert.equal(pass.keyValidation.ok, true);
+  assert.equal(pass.piiOk, true);
+  assert.equal(JSON.stringify(pass).includes('synth-install-uuid-1'), false);
+
+  // Disallowed custom key + PII in exceptionMessage fails
+  const leaky = evaluateConsoleEvents({
+    events: [
+      ...events,
+      {
+        issueId: 'iss_nf_1',
+        eventTime: '2026-12-01T12:00:25.000Z',
+        customKeys: { channel: 'stage', source_sha: TEST_SHA, user_id: '42' },
+        exceptions: [{ type: 'PokerDiagnostic', exceptionMessage: 'Diagnostics self-test https://localhost/account.html' }],
+      },
+    ],
+    issuesById,
+    testBStartMs,
+    expectedSha: TEST_SHA,
+  });
+  assert.equal(leaky.keyValidation.ok, false);
+  assert.deepEqual(leaky.keyValidation.disallowedKeys, ['user_id']);
+  assert.equal(leaky.piiOk, false);
+  assert.deepEqual(leaky.piiFindings.map((f) => f.kind).sort(), ['selftest_message_text', 'url_pattern']);
+});
+
+test('evaluateOverallStatus allows INFO on demoted on-device checks and enforces console checks', () => {
+  const infoAllowed = new Set(['b_offline_pending_reports', 'b_offline_expected_codes', 'b_offline_custom_keys_allowlist', 'b_offline_no_pii']);
+  const checks = EXPECTED_ALL_CHECK_IDS.map((id) => ({
+    id,
+    phase: 'QA',
+    name: id,
+    status: infoAllowed.has(id) ? 'INFO' : 'PASS',
+    details: 'ok',
+  }));
+  assert.equal(evaluateOverallStatus(checks, EXPECTED_ALL_CHECK_IDS), 'PASS');
+
+  const summaryMd = formatStepSummaryMarkdown({
+    overallStatus: 'PASS',
+    offPr: '1308',
+    offSha: TEST_SHA,
+    offRunId: '1',
+    onPr: '1373',
+    onSha: TEST_SHA,
+    onRunId: '2',
+    checks,
+    console: {
+      matchedEventCount: 4,
+      fatalCount: 1,
+      nonFatalCodes: ['js_uncaught:window', 'js_unhandled_rejection:window', 'selftest:handled'],
+      allowlistedKeys: { channel: ['stage'], source_sha: [TEST_SHA] },
+      issueSummaries: [{ issueId: 'iss_fatal', title: 'CrashedByAdbException', subtitle: 'shell', errorType: 'FATAL', eventCount: 1 }],
+    },
+  });
+  assert.match(summaryMd, /Test B — Crashlytics Console Verification/);
+
+  const infoOnHardCheck = checks.map((c) => (c.id === 'console_fatal' ? { ...c, status: 'INFO' } : c));
+  assert.equal(evaluateOverallStatus(infoOnHardCheck, EXPECTED_ALL_CHECK_IDS), 'FAIL');
+});
+
+test('signServiceAccountJwt signs valid RS256 JWT and workflow scopes secret strictly to verify-console', () => {
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const jwt = signServiceAccountJwt({
+    clientEmail: 'qa-ro@example.iam.gserviceaccount.com',
+    privateKey: pem,
+    nowSec: 1733050000,
+  });
+  const parts = jwt.split('.');
+  assert.equal(parts.length, 3);
+  const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  assert.equal(claims.iss, 'qa-ro@example.iam.gserviceaccount.com');
+  assert.equal(claims.scope, 'https://www.googleapis.com/auth/cloud-platform');
+
+  const verifier = createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  verifier.end();
+  assert.equal(verifier.verify(publicKey, parts[2], 'base64url'), true);
+
+  const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
+  const secretMatches = yml.match(/FIREBASE_CRASHLYTICS_RO_KEY/g) || [];
+  assert.equal(secretMatches.length, 2, 'secret name and value should appear only on verify-console step');
 });

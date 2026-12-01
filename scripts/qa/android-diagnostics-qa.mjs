@@ -4,10 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   EXPECTED_ALL_CHECK_IDS,
+  EXPECTED_CONSOLE_CHECK_IDS,
   EXPECTED_TEST_A_CHECK_IDS,
   EXPECTED_TEST_B_CHECK_IDS,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
+  evaluateConsoleEvents,
   evaluateOverallStatus,
   extractHostsFromCaptureText,
   filterCrashWindowLogcatLines,
@@ -23,6 +25,7 @@ import {
   parseUiAutomatorNodes,
   redactFileListing,
   selectMainProcessPid,
+  signServiceAccountJwt,
   verifyCrashWindowLogcat,
 } from './android-diagnostics-helpers.mjs';
 
@@ -30,6 +33,9 @@ const PACKAGE_ID = 'pl.kcswh.arcadepoker.stage';
 const ACTIVITY_NAME = `${PACKAGE_ID}/.MainActivity`;
 const CDP_PORT = 9222;
 const SELFTEST_LABEL = 'Diagnostics self-test';
+const CRASHLYTICS_PROJECT_NUMBER = '418869484819';
+const CRASHLYTICS_STAGE_APP_ID = '1:418869484819:android:45844b9992950df63ccee6';
+const CRASHLYTICS_BASE_URL = `https://firebasecrashlytics.googleapis.com/v1alpha/projects/${CRASHLYTICS_PROJECT_NUMBER}/apps/${CRASHLYTICS_STAGE_APP_ID}`;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -870,6 +876,7 @@ async function cmdTestB() {
   const state = {
     onPr,
     onSha,
+    testBStartEpoch: Date.now() / 1000,
     executionCompleted: false,
     failedPhase: null,
     offlineStartEpoch: null,
@@ -943,44 +950,48 @@ async function cmdTestB() {
       nonFatals: reportAudit.detectedNonFatals,
     };
 
+    const hasInspectedEventFiles = reportAudit.pendingReportFiles.length > 0;
+
     checks.push({
       id: 'b_offline_pending_reports',
       phase: 'Test B',
       name: 'Pending Crashlytics reports stored while offline',
-      status: reportAudit.pendingFilesOk ? 'PASS' : 'FAIL',
+      status: 'INFO',
       details: reportAudit.pendingFilesOk
         ? `${reportAudit.pendingReportFiles.length} pending report/event file(s) found`
-        : 'No pending Crashlytics report/event files found while offline',
+        : 'No pending Crashlytics report/event files found on disk (authoritative check is Crashlytics console)',
     });
 
     checks.push({
       id: 'b_offline_custom_keys_allowlist',
       phase: 'Test B',
-      name: 'Custom keys allowlist, channel=stage, exact source_sha',
-      status: reportAudit.keyValidation.ok ? 'PASS' : 'FAIL',
-      details: reportAudit.keyValidation.ok
-        ? `Keys verified: ${Object.keys(reportAudit.keyValidation.allowlistedKeys).join(', ')}`
-        : `disallowed=[${reportAudit.keyValidation.disallowedKeys.join(', ')}], channelOk=${reportAudit.keyValidation.channelOk}, shaOk=${reportAudit.keyValidation.shaOk}`,
+      name: 'On-device custom keys allowlist, channel=stage, exact source_sha',
+      status: hasInspectedEventFiles ? (reportAudit.keyValidation.ok ? 'PASS' : 'FAIL') : 'INFO',
+      details: !hasInspectedEventFiles
+        ? 'No on-device event files inspected; deferred to Crashlytics console check'
+        : (reportAudit.keyValidation.ok
+            ? `Keys verified: ${Object.keys(reportAudit.keyValidation.allowlistedKeys).join(', ')}`
+            : `disallowed=[${reportAudit.keyValidation.disallowedKeys.join(', ')}], channelOk=${reportAudit.keyValidation.channelOk}, shaOk=${reportAudit.keyValidation.shaOk}`),
     });
 
     checks.push({
       id: 'b_offline_no_pii',
       phase: 'Test B',
-      name: 'No email, JWT, URL, or self-test message text in reports',
-      status: reportAudit.piiOk ? 'PASS' : 'FAIL',
-      details: reportAudit.piiOk
-        ? `Inspected ${reportAudit.inspectedFilesCount} Crashlytics file(s); 0 PII findings`
-        : `Findings: ${reportAudit.piiFindings.map((f) => f.kind).join(', ')}`,
+      name: 'On-device no email, JWT, URL, or self-test message text in reports',
+      status: hasInspectedEventFiles ? (reportAudit.piiOk ? 'PASS' : 'FAIL') : 'INFO',
+      details: !hasInspectedEventFiles
+        ? 'No on-device event files inspected; deferred to Crashlytics console check'
+        : (reportAudit.piiOk
+            ? `Inspected ${reportAudit.inspectedFilesCount} Crashlytics file(s); 0 PII findings`
+            : `Findings: ${reportAudit.piiFindings.map((f) => f.kind).join(', ')}`),
     });
 
     checks.push({
       id: 'b_offline_expected_codes',
       phase: 'Test B',
-      name: 'Expected fatal + 3 non-fatal codes present',
-      status: reportAudit.codesOk ? 'PASS' : 'FAIL',
-      details: reportAudit.codesOk
-        ? `fatal=${reportAudit.hasFatal}, nonFatals=${reportAudit.detectedNonFatals.join(', ')}`
-        : `fatal=${reportAudit.hasFatal}, detected=[${reportAudit.detectedNonFatals.join(', ')}], missing=[${reportAudit.missingNonFatals.join(', ')}]`,
+      name: 'On-device fatal + 3 non-fatal codes snapshot',
+      status: 'INFO',
+      details: `fatal=${reportAudit.hasFatal}, detected=[${reportAudit.detectedNonFatals.join(', ')}] (authoritative check is Crashlytics console)`,
     });
 
     currentPhase = 'test-b:online-enable';
@@ -1040,6 +1051,247 @@ async function cmdTestB() {
   }
 }
 
+async function exchangeGoogleAccessToken(serviceAccount) {
+  const tokenUri = serviceAccount.token_uri || 'https://oauth2.googleapis.com/token';
+  const assertion = signServiceAccountJwt({
+    clientEmail: serviceAccount.client_email,
+    privateKey: serviceAccount.private_key,
+    tokenUri,
+    scope: 'https://www.googleapis.com/auth/cloud-platform',
+  });
+  const body = new URLSearchParams({
+    grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+    assertion,
+  });
+  const response = await fetch(tokenUri, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+  if (!response.ok) {
+    throw new Error(`OAuth token exchange failed with HTTP ${response.status}`);
+  }
+  const json = await response.json();
+  if (!json?.access_token) {
+    throw new Error('OAuth token response missing access_token');
+  }
+  return json.access_token;
+}
+
+async function crashlyticsApiGet(url, accessToken) {
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+    },
+  });
+  if (!response.ok) {
+    throw new Error(`Crashlytics API HTTP ${response.status}`);
+  }
+  return response.json();
+}
+
+async function fetchConsoleEventsForWindow({ accessToken, startTimeIso, endTimeIso }) {
+  const topIssuesUrl = new URL(`${CRASHLYTICS_BASE_URL}/reports/topIssues`);
+  topIssuesUrl.searchParams.set('filter.interval.start_time', startTimeIso);
+  topIssuesUrl.searchParams.set('filter.interval.end_time', endTimeIso);
+  topIssuesUrl.searchParams.set('page_size', '50');
+
+  const topIssues = await crashlyticsApiGet(topIssuesUrl.toString(), accessToken);
+  const groups = Array.isArray(topIssues?.groups) ? topIssues.groups : [];
+  const issuesById = new Map();
+  const allEvents = [];
+
+  for (const group of groups) {
+    const issue = group?.issue;
+    if (!issue?.id) continue;
+    issuesById.set(issue.id, issue);
+
+    let pageToken = '';
+    for (let page = 0; page < 5; page += 1) {
+      const eventsUrl = new URL(`${CRASHLYTICS_BASE_URL}/events`);
+      eventsUrl.searchParams.set('filter.issue.id', issue.id);
+      eventsUrl.searchParams.set('filter.interval.start_time', startTimeIso);
+      eventsUrl.searchParams.set('filter.interval.end_time', endTimeIso);
+      eventsUrl.searchParams.set('page_size', '50');
+      if (pageToken) eventsUrl.searchParams.set('page_token', pageToken);
+
+      const eventsPayload = await crashlyticsApiGet(eventsUrl.toString(), accessToken);
+      const events = Array.isArray(eventsPayload?.events) ? eventsPayload.events : [];
+      for (const ev of events) {
+        allEvents.push({
+          ...ev,
+          issueId: issue.id,
+          issue: { ...issue, ...(ev.issue || {}) },
+        });
+      }
+      pageToken = eventsPayload?.nextPageToken || '';
+      if (!pageToken) break;
+    }
+  }
+
+  return { issuesById, allEvents };
+}
+
+async function cmdVerifyConsole() {
+  const outDir = process.env.QA_OUT_DIR;
+  const onSha = process.env.ON_SHA;
+  if (!outDir || !onSha) throw new Error('QA_OUT_DIR and ON_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+
+  const bPath = path.join(outDir, 'test-b-emulator.json');
+  const resB = existsSync(bPath) ? JSON.parse(readFileSync(bPath, 'utf8')) : null;
+  const writeConsoleOut = (payload) => {
+    writeFileSync(path.join(outDir, 'test-b-console.json'), JSON.stringify(payload, null, 2));
+  };
+
+  if (!resB || resB.executionCompleted !== true) {
+    const checks = finalizePhaseChecks({
+      existingChecks: [],
+      executionCompleted: false,
+      expectedIds: EXPECTED_CONSOLE_CHECK_IDS,
+      incompleteReason: 'Test B emulator execution did not complete',
+    });
+    writeConsoleOut({ consoleCompleted: false, checks, matchedEventCount: 0, fatalCount: 0, nonFatalCodes: [], allowlistedKeys: {}, issueSummaries: [] });
+    process.exitCode = 1;
+    return;
+  }
+
+  const rawKey = process.env.FIREBASE_CRASHLYTICS_RO_KEY;
+  if (!rawKey || !rawKey.trim()) {
+    const checks = finalizePhaseChecks({
+      existingChecks: [],
+      executionCompleted: false,
+      expectedIds: EXPECTED_CONSOLE_CHECK_IDS,
+      incompleteReason: 'FIREBASE_CRASHLYTICS_RO_KEY secret is missing',
+    });
+    writeConsoleOut({ consoleCompleted: false, checks, matchedEventCount: 0, fatalCount: 0, nonFatalCodes: [], allowlistedKeys: {}, issueSummaries: [] });
+    process.exitCode = 1;
+    return;
+  }
+
+  let serviceAccount;
+  try {
+    serviceAccount = JSON.parse(rawKey);
+  } catch {
+    const checks = finalizePhaseChecks({
+      existingChecks: [],
+      executionCompleted: false,
+      expectedIds: EXPECTED_CONSOLE_CHECK_IDS,
+      incompleteReason: 'FIREBASE_CRASHLYTICS_RO_KEY is not valid JSON',
+    });
+    writeConsoleOut({ consoleCompleted: false, checks, matchedEventCount: 0, fatalCount: 0, nonFatalCodes: [], allowlistedKeys: {}, issueSummaries: [] });
+    process.exitCode = 1;
+    return;
+  }
+
+  const testBStartMs = Math.floor((resB.testBStartEpoch || Date.now() / 1000) * 1000);
+  const startTimeIso = new Date(testBStartMs).toISOString();
+  const deadlineMs = Date.now() + 8 * 60 * 1000;
+  let evaluation = evaluateConsoleEvents({ events: [], issuesById: new Map(), testBStartMs, expectedSha: onSha });
+
+  try {
+    const accessToken = await exchangeGoogleAccessToken(serviceAccount);
+    serviceAccount = null;
+
+    let poll = 0;
+    while (true) {
+      poll += 1;
+      const endTimeIso = new Date().toISOString();
+      const { issuesById, allEvents } = await fetchConsoleEventsForWindow({
+        accessToken,
+        startTimeIso,
+        endTimeIso,
+      });
+      evaluation = evaluateConsoleEvents({
+        events: allEvents,
+        issuesById,
+        testBStartMs,
+        expectedSha: onSha,
+      });
+      logInfo(`Console poll #${poll}: issues=${issuesById.size}, matchedEvents=${evaluation.matchedEventCount}, fatal=${evaluation.fatalCount}, nonFatals=[${evaluation.nonFatalCodes.join(', ')}]`);
+
+      if (evaluation.fatalOk && evaluation.nonFatalsOk) {
+        break;
+      }
+      if (Date.now() >= deadlineMs) {
+        break;
+      }
+      await sleep(15_000);
+    }
+  } catch (err) {
+    const checks = finalizePhaseChecks({
+      existingChecks: [{
+        id: 'console_api_error',
+        phase: 'Console',
+        name: 'Crashlytics console API query',
+        status: 'FAIL',
+        details: err.message,
+      }],
+      executionCompleted: false,
+      expectedIds: EXPECTED_CONSOLE_CHECK_IDS,
+      incompleteReason: `Console verification error: ${err.message}`,
+    });
+    writeConsoleOut({ consoleCompleted: false, checks, matchedEventCount: 0, fatalCount: 0, nonFatalCodes: [], allowlistedKeys: {}, issueSummaries: [] });
+    process.exitCode = 1;
+    return;
+  }
+
+  const checks = [
+    {
+      id: 'console_fatal',
+      phase: 'Console',
+      name: 'Crashlytics console has FATAL CrashedByAdbException',
+      status: evaluation.fatalOk ? 'PASS' : 'FAIL',
+      details: evaluation.fatalOk
+        ? `fatalCount=${evaluation.fatalCount} (CrashedByAdbException)`
+        : `fatalCount=${evaluation.fatalCount} (expected >= 1 CrashedByAdbException FATAL)`,
+    },
+    {
+      id: 'console_nonfatals',
+      phase: 'Console',
+      name: 'Crashlytics console has 3 expected non-fatal codes',
+      status: evaluation.nonFatalsOk ? 'PASS' : 'FAIL',
+      details: evaluation.nonFatalsOk
+        ? `nonFatals=${evaluation.nonFatalCodes.join(', ')}`
+        : `detected=[${evaluation.nonFatalCodes.join(', ')}], missing=[${evaluation.missingNonFatals.join(', ')}]`,
+    },
+    {
+      id: 'console_keys_allowlist',
+      phase: 'Console',
+      name: 'Crashlytics console customKeys allowlist and channel=stage',
+      status: evaluation.keyValidation.ok ? 'PASS' : 'FAIL',
+      details: evaluation.keyValidation.ok
+        ? `Keys verified across ${evaluation.matchedEventCount} event(s): ${Object.keys(evaluation.keyValidation.allowlistedKeys).join(', ')}`
+        : `matchedEvents=${evaluation.matchedEventCount}, disallowed=[${evaluation.keyValidation.disallowedKeys.join(', ')}], channelOk=${evaluation.keyValidation.channelOk}, shaOk=${evaluation.keyValidation.shaOk}`,
+    },
+    {
+      id: 'console_no_pii',
+      phase: 'Console',
+      name: 'Crashlytics console events contain no PII',
+      status: evaluation.piiOk ? 'PASS' : 'FAIL',
+      details: evaluation.piiOk
+        ? `Scanned ${evaluation.matchedEventCount} event(s); 0 PII findings`
+        : `matchedEvents=${evaluation.matchedEventCount}, findings=[${evaluation.piiFindings.map((f) => `${f.path}:${f.kind}`).join(', ')}]`,
+    },
+  ];
+
+  writeConsoleOut({
+    consoleCompleted: true,
+    checks,
+    matchedEventCount: evaluation.matchedEventCount,
+    fatalCount: evaluation.fatalCount,
+    nonFatalCodes: evaluation.nonFatalCodes,
+    allowlistedKeys: evaluation.keyValidation.allowlistedKeys,
+    issueSummaries: evaluation.issueSummaries,
+  });
+
+  if (checks.some((c) => c.status !== 'PASS')) {
+    process.exitCode = 1;
+  }
+}
+
 function cmdVerifyBAndReport() {
   const outDir = process.env.QA_OUT_DIR;
   const pcapPath = process.env.PCAP_PATH;
@@ -1049,6 +1301,7 @@ function cmdVerifyBAndReport() {
 
   const aPath = path.join(outDir, 'test-a-result.json');
   const bPath = path.join(outDir, 'test-b-emulator.json');
+  const cPath = path.join(outDir, 'test-b-console.json');
 
   const resA = existsSync(aPath)
     ? JSON.parse(readFileSync(aPath, 'utf8'))
@@ -1150,7 +1403,31 @@ function cmdVerifyBAndReport() {
     incompleteReason: `Not run because Test B emulator execution did not complete${resB.failedPhase ? ` (failed at ${resB.failedPhase})` : ''}`,
   });
 
-  const allChecks = [...(resA.checks || []), ...finalizedBChecks];
+  const resConsole = existsSync(cPath)
+    ? JSON.parse(readFileSync(cPath, 'utf8'))
+    : {
+        consoleCompleted: false,
+        matchedEventCount: 0,
+        fatalCount: 0,
+        nonFatalCodes: [],
+        allowlistedKeys: {},
+        issueSummaries: [],
+        checks: finalizePhaseChecks({
+          existingChecks: [],
+          executionCompleted: false,
+          expectedIds: EXPECTED_CONSOLE_CHECK_IDS,
+          incompleteReason: 'Crashlytics console verification step did not run',
+        }),
+      };
+
+  const finalizedConsoleChecks = finalizePhaseChecks({
+    existingChecks: resConsole.checks || [],
+    executionCompleted: resConsole.consoleCompleted === true,
+    expectedIds: EXPECTED_CONSOLE_CHECK_IDS,
+    incompleteReason: 'Crashlytics console verification did not complete',
+  });
+
+  const allChecks = [...(resA.checks || []), ...finalizedBChecks, ...finalizedConsoleChecks];
   const overallStatus = evaluateOverallStatus(allChecks, EXPECTED_ALL_CHECK_IDS);
   const summary = {
     generatedAt: new Date().toISOString(),
@@ -1177,6 +1454,13 @@ function cmdVerifyBAndReport() {
       offlineDiagnosticsHosts: offlineNet.diagnosticsHosts,
       onlineNetworkHostCounts: onlineNet.hostCounts,
       onlineDiagnosticsHosts: onlineNet.diagnosticsHosts,
+    },
+    console: {
+      matchedEventCount: resConsole.matchedEventCount ?? 0,
+      fatalCount: resConsole.fatalCount ?? 0,
+      nonFatalCodes: resConsole.nonFatalCodes || [],
+      allowlistedKeys: resConsole.allowlistedKeys || {},
+      issueSummaries: resConsole.issueSummaries || [],
     },
   };
 
@@ -1206,6 +1490,10 @@ async function main() {
   }
   if (mode === 'test-b') {
     await cmdTestB();
+    return;
+  }
+  if (mode === 'verify-console') {
+    await cmdVerifyConsole();
     return;
   }
   if (mode === 'verify-b') {

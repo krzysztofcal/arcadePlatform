@@ -144,6 +144,15 @@ jobs:
           ON_PR: ${{ steps.resolve.outputs.on_pr }}
           ON_SHA: ${{ steps.resolve.outputs.on_sha }}
 
+      - name: Verify Test B Crashlytics console events
+        id: verify_console
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' && steps.download_off.outcome == 'success' && steps.download_on.outcome == 'success' }}
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out
+          ON_SHA: ${{ steps.resolve.outputs.on_sha }}
+          FIREBASE_CRASHLYTICS_RO_KEY: ${{ secrets.FIREBASE_CRASHLYTICS_RO_KEY }}
+        run: node scripts/qa/android-diagnostics-qa.mjs verify-console
+
       - name: Verify Test B capture and publish step summary
         id: report
         if: ${{ !cancelled() && steps.resolve.outcome == 'success' && steps.download_off.outcome == 'success' && steps.download_on.outcome == 'success' }}

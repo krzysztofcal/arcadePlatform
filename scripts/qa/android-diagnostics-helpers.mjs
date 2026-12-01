@@ -1,3 +1,5 @@
+import { createSign } from 'node:crypto';
+
 export const ALLOWED_CUSTOM_KEYS = Object.freeze([
   'channel',
   'source_sha',
@@ -48,9 +50,24 @@ export const EXPECTED_TEST_B_CHECK_IDS = Object.freeze([
   'b_online_upload_network',
 ]);
 
+export const EXPECTED_CONSOLE_CHECK_IDS = Object.freeze([
+  'console_fatal',
+  'console_nonfatals',
+  'console_keys_allowlist',
+  'console_no_pii',
+]);
+
 export const EXPECTED_ALL_CHECK_IDS = Object.freeze([
   ...EXPECTED_TEST_A_CHECK_IDS,
   ...EXPECTED_TEST_B_CHECK_IDS,
+  ...EXPECTED_CONSOLE_CHECK_IDS,
+]);
+
+export const INFO_ALLOWED_CHECK_IDS = new Set([
+  'b_offline_pending_reports',
+  'b_offline_expected_codes',
+  'b_offline_custom_keys_allowlist',
+  'b_offline_no_pii',
 ]);
 
 export const DEPENDENT_CHECK_IDS = new Set([
@@ -63,6 +80,7 @@ export const DEPENDENT_CHECK_IDS = new Set([
   'b_offline_no_network',
   'b_online_reports_drained',
   'b_online_upload_network',
+  ...EXPECTED_CONSOLE_CHECK_IDS,
 ]);
 
 const LOGCAT_DIAGNOSTIC_RE = /(?:FATAL|AndroidRuntime|lowmemorykiller|lmkd|Watchdog|qemu|crash)/i;
@@ -668,7 +686,167 @@ const CHECK_METADATA = {
   b_offline_no_network: { phase: 'Test B', name: 'No diagnostics traffic while offline' },
   b_online_reports_drained: { phase: 'Test B', name: 'Pending report files drained after online relaunch' },
   b_online_upload_network: { phase: 'Test B', name: 'Online relaunch shows Crashlytics/Installations DNS/SNI' },
+  console_fatal: { phase: 'Console', name: 'Crashlytics console has FATAL CrashedByAdbException' },
+  console_nonfatals: { phase: 'Console', name: 'Crashlytics console has 3 expected non-fatal codes' },
+  console_keys_allowlist: { phase: 'Console', name: 'Crashlytics console customKeys allowlist and channel=stage' },
+  console_no_pii: { phase: 'Console', name: 'Crashlytics console events contain no PII' },
 };
+
+const PII_SKIP_KEYS = new Set(['installationUuid', 'installation_uuid']);
+
+export function scanObjectForPii(value, options = {}) {
+  const skipKeys = options.skipKeys || PII_SKIP_KEYS;
+  const findings = [];
+
+  const visit = (node, pathLabel) => {
+    if (node === null || node === undefined) return;
+    if (typeof node === 'string') {
+      if (EMAIL_RE.test(node)) findings.push({ path: pathLabel, kind: 'email_pattern' });
+      if (JWT_RE.test(node)) findings.push({ path: pathLabel, kind: 'jwt_pattern' });
+      if (URL_RE.test(node)) findings.push({ path: pathLabel, kind: 'url_pattern' });
+      if (SELFTEST_MESSAGE_RE.test(node)) findings.push({ path: pathLabel, kind: 'selftest_message_text' });
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        visit(node[i], `${pathLabel}[${i}]`);
+      }
+      return;
+    }
+    if (typeof node === 'object') {
+      for (const [k, v] of Object.entries(node)) {
+        if (skipKeys.has(k)) continue;
+        visit(v, pathLabel ? `${pathLabel}.${k}` : k);
+      }
+    }
+  };
+
+  visit(value, 'event');
+  return findings;
+}
+
+export function signServiceAccountJwt({
+  clientEmail,
+  privateKey,
+  tokenUri = 'https://oauth2.googleapis.com/token',
+  scope = 'https://www.googleapis.com/auth/cloud-platform',
+  nowSec = Math.floor(Date.now() / 1000),
+}) {
+  if (!clientEmail || !privateKey) {
+    throw new Error('Service account key missing client_email or private_key');
+  }
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const claims = Buffer.from(JSON.stringify({
+    iss: clientEmail,
+    sub: clientEmail,
+    aud: tokenUri,
+    scope,
+    iat: nowSec,
+    exp: nowSec + 3600,
+  })).toString('base64url');
+  const unsigned = `${header}.${claims}`;
+  const signer = createSign('RSA-SHA256');
+  signer.update(unsigned);
+  signer.end();
+  const signature = signer.sign(privateKey).toString('base64url');
+  return `${unsigned}.${signature}`;
+}
+
+export function evaluateConsoleEvents({ events = [], issuesById = new Map(), testBStartMs = 0, expectedSha = '' }) {
+  const matchedEvents = [];
+  const customKeys = Object.create(null);
+  const piiFindings = [];
+  const nonFatalCodes = new Set();
+  const issueSummariesMap = new Map();
+  let fatalCount = 0;
+
+  for (const ev of events) {
+    if (!ev || typeof ev !== 'object') continue;
+    const evTimeMs = Date.parse(ev.eventTime || '');
+    if (!Number.isFinite(evTimeMs) || evTimeMs < testBStartMs) continue;
+    if (!expectedSha || ev.customKeys?.source_sha !== expectedSha) continue;
+
+    matchedEvents.push(ev);
+
+    const issueFromMap = ev.issueId && issuesById instanceof Map ? issuesById.get(ev.issueId) : null;
+    const issue = { ...(issueFromMap || {}), ...(ev.issue || {}) };
+    const issueId = issue.id || ev.issueId || 'unknown';
+    const errorType = issue.errorType || ev.errorType || '';
+
+    if (ev.customKeys && typeof ev.customKeys === 'object' && !Array.isArray(ev.customKeys)) {
+      for (const [k, v] of Object.entries(ev.customKeys)) {
+        addCustomKeyValue(customKeys, k, v);
+      }
+    }
+
+    piiFindings.push(...scanObjectForPii(ev));
+
+    const exceptionTexts = [];
+    if (issue.title) exceptionTexts.push(String(issue.title));
+    if (issue.subtitle) exceptionTexts.push(String(issue.subtitle));
+    for (const ex of ev.exceptions || []) {
+      if (!ex || typeof ex !== 'object') continue;
+      if (ex.type) exceptionTexts.push(String(ex.type));
+      if (ex.exceptionMessage) exceptionTexts.push(String(ex.exceptionMessage));
+      for (const frame of ex.frames || []) {
+        if (frame?.symbol && frame?.file && String(frame.symbol).startsWith('PokerDiagnostic.')) {
+          const c = String(frame.symbol).slice('PokerDiagnostic.'.length);
+          exceptionTexts.push(`${c}:${frame.file}`);
+        }
+      }
+    }
+    for (const err of ev.errors || []) {
+      if (err?.title) exceptionTexts.push(String(err.title));
+    }
+    if (ev.customKeys?.code && ev.customKeys?.stage) {
+      exceptionTexts.push(`${ev.customKeys.code}:${ev.customKeys.stage}`);
+    }
+
+    const combinedText = exceptionTexts.join('\n');
+    if (errorType === 'FATAL' && /CrashedByAdbException/.test(combinedText)) {
+      fatalCount += 1;
+    }
+    if (errorType === 'NON_FATAL' || !errorType) {
+      for (const code of EXPECTED_NON_FATAL_CODES) {
+        if (combinedText.includes(code)) {
+          nonFatalCodes.add(code);
+        }
+      }
+    }
+
+    if (!issueSummariesMap.has(issueId)) {
+      issueSummariesMap.set(issueId, {
+        issueId,
+        title: String(issue.title || ''),
+        subtitle: String(issue.subtitle || ''),
+        errorType: String(errorType || ''),
+        eventCount: 0,
+      });
+    }
+    issueSummariesMap.get(issueId).eventCount += 1;
+  }
+
+  const rawKeyVal = validateCustomKeys(customKeys, expectedSha);
+  const keyValidation = {
+    ...rawKeyVal,
+    ok: matchedEvents.length > 0 && rawKeyVal.ok,
+  };
+  const detectedNonFatals = [...nonFatalCodes].sort();
+  const missingNonFatals = EXPECTED_NON_FATAL_CODES.filter((c) => !nonFatalCodes.has(c));
+
+  return {
+    matchedEventCount: matchedEvents.length,
+    fatalCount,
+    fatalOk: fatalCount >= 1,
+    nonFatalCodes: detectedNonFatals,
+    missingNonFatals,
+    nonFatalsOk: missingNonFatals.length === 0,
+    keyValidation,
+    piiOk: matchedEvents.length > 0 && piiFindings.length === 0,
+    piiFindings,
+    issueSummaries: [...issueSummariesMap.values()].sort((a, b) => a.issueId.localeCompare(b.issueId)),
+  };
+}
 
 /**
  * Enforce fail-closed check statuses for an emulator phase: if executionCompleted is false,
@@ -719,15 +897,24 @@ export function finalizePhaseChecks({
 }
 
 /**
- * Overall status is PASS only when every expected check id is present and PASS,
- * and no check has FAIL, NOT_RUN, or any non-PASS status.
+ * Overall status is PASS only when every expected check id is present and PASS
+ * (or INFO for explicitly allowed informational checks), and no check has FAIL, NOT_RUN, or any non-PASS/INFO status.
  */
 export function evaluateOverallStatus(checks, expectedCheckIds = EXPECTED_ALL_CHECK_IDS) {
   if (!Array.isArray(checks) || checks.length === 0) return 'FAIL';
-  if (checks.some((c) => !c || c.status !== 'PASS')) return 'FAIL';
-  const passedIds = new Set(checks.map((c) => c.id));
+  const byId = new Map();
+  for (const check of checks) {
+    if (!check || (check.status !== 'PASS' && check.status !== 'INFO')) return 'FAIL';
+    if (typeof check.id === 'string') byId.set(check.id, check);
+  }
   for (const expectedId of expectedCheckIds) {
-    if (!passedIds.has(expectedId)) return 'FAIL';
+    const check = byId.get(expectedId);
+    if (!check) return 'FAIL';
+    if (INFO_ALLOWED_CHECK_IDS.has(expectedId)) {
+      if (check.status !== 'PASS' && check.status !== 'INFO') return 'FAIL';
+    } else if (check.status !== 'PASS') {
+      return 'FAIL';
+    }
   }
   return 'PASS';
 }
@@ -769,6 +956,14 @@ export function formatStepSummaryMarkdown(summary) {
   lines.push(`- Online \`files/\` entries after drain wait (${testBOnlineFiles.length}): \`${JSON.stringify(testBOnlineFiles)}\``);
   lines.push(`- Offline diagnostics hosts: \`${JSON.stringify(summary.testB?.offlineDiagnosticsHosts || {})}\``);
   lines.push(`- Online diagnostics hosts: \`${JSON.stringify(summary.testB?.onlineDiagnosticsHosts || {})}\``);
+
+  if (summary.console) {
+    lines.push('');
+    lines.push('### Test B — Crashlytics Console Verification');
+    lines.push(`- Matched console events: \`${summary.console.matchedEventCount ?? 0}\` (fatal: \`${summary.console.fatalCount ?? 0}\`, non-fatals: \`${JSON.stringify(summary.console.nonFatalCodes || [])}\`)`);
+    lines.push(`- Console allowlisted custom keys: \`${JSON.stringify(summary.console.allowlistedKeys || {})}\``);
+    lines.push(`- Console issues: \`${JSON.stringify(summary.console.issueSummaries || [])}\``);
+  }
   lines.push('');
   return lines.join('\n');
 }
