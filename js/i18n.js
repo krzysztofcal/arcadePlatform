@@ -582,7 +582,22 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     pokerReaction_ambient_here_we_go: { en: 'Here we go!', pl: 'Zaczynamy!' },
     pokerReaction_ambient_your_move: { en: 'Your move.', pl: 'Twój ruch.' },
     pokerReaction_ambient_lets_play: { en: "Let's play.", pl: 'Zagrajmy.' },
-    pokerReaction_ambient_thinking: { en: 'Thinking...', pl: 'Myślę...' }
+    pokerReaction_ambient_thinking: { en: 'Thinking...', pl: 'Myślę...' },
+    diagnosticsPromptTitle: { en: 'Crash and error reports', pl: 'Raporty o awariach i błędach' },
+    diagnosticsPromptBody: { en: 'Help improve Arcade Poker by sending crash and error reports. Reports include device model, Android version, app version, stack trace and a random installation ID. They do not include your email, account ID or message content. You can change this anytime in Account.', pl: 'Pomóż ulepszać Arcade Poker, wysyłając raporty o awariach i błędach. Raporty zawierają model urządzenia, wersję Androida, wersję aplikacji, ślad stosu oraz losowy identyfikator instalacji. Nie zawierają adresu e-mail, identyfikatora konta ani treści wiadomości. Możesz to zmienić w dowolnym momencie w Koncie.' },
+    diagnosticsPrivacyLink: { en: 'Privacy Policy', pl: 'Polityka prywatności' },
+    diagnosticsConsentAgree: { en: 'I agree', pl: 'Zgadzam się' },
+    diagnosticsConsentDecline: { en: 'No, thanks', pl: 'Nie, dziękuję' },
+    diagnosticsGrantFailed: { en: 'Could not enable crash reports. Try again.', pl: 'Nie udało się włączyć raportów o awariach. Spróbuj ponownie.' },
+    diagnosticsPromptClose: { en: 'Close', pl: 'Zamknij' },
+    diagnosticsAccountTitle: { en: 'Crash reports', pl: 'Raporty o awariach' },
+    diagnosticsAccountDesc: { en: 'Send crash and error reports (device model, Android version, app version, stack trace and a random installation ID; no email, account ID or message content).', pl: 'Wysyłaj raporty o awariach i błędach (model urządzenia, wersja Androida, wersja aplikacji, ślad stosu i losowy identyfikator instalacji; bez e-maila, ID konta ani treści wiadomości).' },
+    diagnosticsSaveFailedNote: { en: 'Crash reports are off, but saving your choice failed.', pl: 'Raporty o awariach są wyłączone, ale nie udało się zapisać wyboru.' },
+    diagnosticsWithdrawDialogTitle: { en: 'Turn off reports?', pl: 'Wyłączyć raporty?' },
+    diagnosticsWithdrawDialogBody: { en: 'The app will restart.', pl: 'Aplikacja uruchomi się ponownie.' },
+    diagnosticsWithdrawConfirm: { en: 'Turn off', pl: 'Wyłącz' },
+    diagnosticsProgressTitle: { en: 'Turning off reports…', pl: 'Wyłączanie raportów…' },
+    diagnosticsProgressNote: { en: 'The app will restart shortly.', pl: 'Aplikacja za chwilę uruchomi się ponownie.' }
   };
 
   let currentLang = 'en';
