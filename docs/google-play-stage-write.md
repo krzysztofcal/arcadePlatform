@@ -26,3 +26,8 @@ The source of a publication is a successful attempt-1 `android-poc.yml` workflow
 Coordinate a window without simultaneous Console catalog edits. If the readback fails or the response is ambiguous, inspect the provider state before preparing a new request. GitHub reruns cannot execute a write.
 
 [Product batch API](https://developers.google.com/android-publisher/api-ref/rest/v3/monetization.onetimeproducts/batchUpdate) · [Purchase option activation](https://developers.google.com/android-publisher/api-ref/rest/v3/monetization.onetimeproducts.purchaseOptions/batchUpdateStates) · [Play tracks](https://developers.google.com/android-publisher/tracks) · [Play permissions](https://support.google.com/googleplay/android-developer/answer/10019561)
+
+If a Bronze price run returns `publisher_http_403` before writing, dispatch
+`{"operation":"diagnose"}` through the same OWNER-approved environment. It
+runs only the fixed Bronze GET and the non-mutating Google price conversion
+calculation, with a sanitized result per phase. It does not update the catalog.

@@ -49,12 +49,14 @@ function normalizedCatalog(product) {
 }
 export function parseRequest(r) {
   const format = {
+    diagnose: 'operation',
     create: 'operation sku title description region price',
     price: 'operation sku region from to snapshot',
     activate: 'operation sku snapshot',
     publish: 'operation runId artifactId artifactDigest aabSha256 versionCode snapshot'
   };
   requireThat(r && Object.hasOwn(format,r.operation) && shape(r,format[r.operation]), 'request_invalid');
+  if (r.operation === 'diagnose') return r;
   if (r.operation === 'publish') {
     requireThat(positive(r.runId) && positive(r.artifactId) && positive(r.versionCode) &&
       r.versionCode <= 2100000000 && [r.artifactDigest,r.aabSha256,r.snapshot].every(x=>matches(x,sha256)), 'publish_request_invalid');
@@ -77,6 +79,22 @@ async function regionVersion(api, price) {
   const result = await api('POST','/pricing:convertRegionPrices',{price});
   requireThat(matches(result.regionVersion?.version,/^[0-9]{4}\/[0-9]{2}$/), 'regions_version_unconfirmed');
   return result.regionVersion;
+}
+export async function diagnosePrice(api) {
+  const calls = [
+    ['product_read', () => api('GET','/oneTimeProducts/supporter_bronze')],
+    ['convert_region_prices', () => regionVersion(api,{currencyCode:'PLN',units:'4',nanos:990000000})]
+  ];
+  const results = {};
+  for (const [phase,run] of calls) {
+    try {
+      await run();
+      results[phase] = 'ok';
+    } catch (error) {
+      results[phase] = Number.isInteger(error?.status) ? 'http_' + error.status : 'unconfirmed';
+    }
+  }
+  return results;
 }
 async function writeThenRead(write, read, accepted) {
   let uncertain = false;
@@ -323,6 +341,13 @@ async function main(mode) {
     return;
   }
   const {api,upload} = await publisher(JSON.parse(process.env.PLAY_STAGE_WRITER_JSON),true);
+  if (request.operation === 'diagnose') {
+    const results = await diagnosePrice(api);
+    const report = JSON.stringify(results);
+    console.log(report);
+    await appendFile(process.env.GITHUB_STEP_SUMMARY,'Stage price diagnostics: `'+report+'`\n');
+    return;
+  }
   if (request.operation === 'publish') {
     const binary = await readFile(join(process.env.RUNNER_TEMP,'play-stage-aab','arcade-poker-stage.aab'));
     requireThat(createHash('sha256').update(binary).digest('hex') === request.aabSha256,'prepared_aab_mismatch');
