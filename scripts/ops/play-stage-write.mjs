@@ -1,0 +1,307 @@
+import { createHash, sign } from 'node:crypto';
+import { appendFile, readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { environmentFailures, ownerApproved } from '../www-release-actions.mjs';
+
+const repo = 'krzysztofcal/arcadePlatform';
+const stage = 'pl.kcswh.arcadepoker.stage';
+const environment = 'google-play-stage-write';
+const owner = 'krzysztofcal';
+const root = 'https://androidpublisher.googleapis.com';
+const app = '/androidpublisher/v3/applications/' + stage;
+const releasePath = '/tracks/internal/releases';
+const sha256 = /^[a-f0-9]{64}$/;
+function requireThat(ok, code) { if (!ok) throw new Error(code); }
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+  }
+  return value;
+}
+export function digest(value) {
+  return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+}
+function shape(value, fields) {
+  return value && Object.keys(value).sort().join(',') === fields.split(' ').sort().join(',');
+}
+function matches(value, regex) { return typeof value === 'string' && regex.test(value); }
+function positive(n) { return Number.isSafeInteger(n) && n > 0; }
+function money(value) {
+  return value && Object.keys(value).every(key=>['currencyCode','units','nanos'].includes(key)) &&
+    matches(value.currencyCode,/^[A-Z]{3}$/) && matches(value.units ?? '0', /^(0|[1-9][0-9]{0,5})$/) &&
+    Number.isInteger(value.nanos ?? 0) && (value.nanos ?? 0) >= 0 && (value.nanos ?? 0) < 1e9 &&
+    ((value.units ?? '0') !== '0' || (value.nanos ?? 0) > 0);
+}
+export function parseRequest(r) {
+  const format = {
+    create: 'operation sku title description region price',
+    price: 'operation sku region from to snapshot',
+    activate: 'operation sku snapshot',
+    publish: 'operation runId artifactId artifactDigest aabSha256 versionCode snapshot'
+  };
+  requireThat(r && Object.hasOwn(format,r.operation) && shape(r,format[r.operation]), 'request_invalid');
+  if (r.operation === 'publish') {
+    requireThat(positive(r.runId) && positive(r.artifactId) && positive(r.versionCode) &&
+      r.versionCode <= 2100000000 && [r.artifactDigest,r.aabSha256,r.snapshot].every(x=>matches(x,sha256)), 'publish_request_invalid');
+  } else {
+    requireThat(matches(r.sku, /^supporter_[a-z0-9_]{1,48}$/), 'sku_invalid');
+    if (r.operation === 'create') {
+      requireThat(matches(r.title,/^[^\p{C}]{1,55}$/u) && matches(r.description,/^[^\p{C}]{1,200}$/u) && matches(r.region,/^[A-Z]{2}$/) && money(r.price), 'draft_invalid');
+    } else {
+      requireThat(matches(r.snapshot,sha256), 'snapshot_invalid');
+      if (r.operation === 'price') requireThat(matches(r.region,/^[A-Z]{2}$/) && money(r.from) && money(r.to) && r.from.currencyCode === r.to.currencyCode && digest(r.from) !== digest(r.to), 'price_invalid');
+    }
+  }
+  return r;
+}
+
+function checkProduct(product, sku) {
+  requireThat(product.packageName === stage && product.productId === sku && Array.isArray(product.purchaseOptions), 'product_identity_changed');
+}
+async function regionVersion(api, price) {
+  const result = await api('POST','/pricing:convertRegionPrices',{price});
+  requireThat(matches(result.regionVersion?.version,/^[0-9]{4}\/[0-9]{2}$/), 'regions_version_unconfirmed');
+  return result.regionVersion;
+}
+async function writeThenRead(write, read, accepted) {
+  let uncertain = false;
+  try { await write(); } catch { uncertain = true; }
+  let result;
+  try { result = await read(); } catch { throw new Error('mutation_readback_unconfirmed'); }
+  requireThat(accepted(result), uncertain ? 'mutation_unconfirmed' : 'mutation_readback_mismatch');
+  return result;
+}
+export async function catalog(r,api) {
+  const path = '/oneTimeProducts/' + r.sku;
+  const read = () => api('GET',path);
+  const initial = await read().catch(error => {
+    if (r.operation === 'create' && error.status === 404 && error.providerStatus === 'NOT_FOUND') return null;
+    throw error;
+  });
+  const activation = r.operation === 'activate';
+  let expected;
+  let request;
+  let version;
+  if (r.operation === 'create') {
+    requireThat(initial === null,'product_already_exists');
+    const config = {regionCode:r.region,availability:'AVAILABLE',price:r.price};
+    expected = {packageName:stage,productId:r.sku,listings:[{languageCode:'pl-PL',title:r.title,description:r.description}],
+      purchaseOptions:[{purchaseOptionId:'buy',buyOption:{},regionalPricingAndAvailabilityConfigs:[config]}]};
+    version = await regionVersion(api,r.price);
+    request = {...expected};
+  } else {
+    checkProduct(initial,r.sku);
+    requireThat(digest(initial) === r.snapshot,'snapshot_changed');
+    expected = structuredClone(initial);
+    const options = expected.purchaseOptions.filter(option => option.purchaseOptionId === 'buy' && option.buyOption);
+    requireThat(options.length === 1,'buy_option_unconfirmed');
+    const [option] = options;
+    if (activation) {
+      requireThat(option.state === 'DRAFT','buy_option_not_draft');
+      option.state = 'ACTIVE';
+    } else {
+      const regions = option.regionalPricingAndAvailabilityConfigs.filter(region => region.regionCode === r.region);
+      requireThat(regions.length === 1 && digest(regions[0].price) === digest(r.from),'previous_price_changed');
+      regions[0].price = r.to;
+      version = await regionVersion(api,r.to);
+      request = {packageName:stage,productId:r.sku,
+        purchaseOptions:expected.purchaseOptions.map(({ state, ...writable }) => writable)};
+    }
+  }
+  // Check again after the regions lookup, directly before the mutation.
+  let current;
+  try { current = await read(); } catch (error) {
+    if (r.operation !== 'create' || error.status !== 404 || error.providerStatus !== 'NOT_FOUND') throw error;
+    current = null;
+  }
+  requireThat(digest(current) === digest(initial),'snapshot_changed');
+  await writeThenRead(
+    () => activation ? api('POST',path + '/purchaseOptions:batchUpdateStates',{
+      requests:[{activatePurchaseOptionRequest:{packageName:stage,productId:r.sku,purchaseOptionId:'buy'}}]
+    }) : api('POST','/oneTimeProducts:batchUpdate',{requests:[{oneTimeProduct:request,
+      updateMask:r.operation === 'create' ? 'listings,purchaseOptions' : 'purchaseOptions',
+      regionsVersion:version,allowMissing:r.operation === 'create'}]}),
+    read,
+    result => {
+      if (r.operation !== 'create') return digest(result) === digest(expected);
+      const option = result.purchaseOptions?.[0];
+      return result.packageName === stage && result.productId === r.sku &&
+        digest(result.listings) === digest(expected.listings) && result.purchaseOptions.length === 1 &&
+        option.purchaseOptionId === 'buy' && option.state === 'DRAFT' && option.buyOption &&
+        digest(option.regionalPricingAndAvailabilityConfigs) === digest(expected.purchaseOptions[0].regionalPricingAndAvailabilityConfigs);
+    }
+  );
+}
+export function verifyRelease(state,r) {
+  requireThat(digest(state) === r.snapshot,'snapshot_changed');
+  const releases = state.releases ?? [];
+  requireThat(Array.isArray(releases) && releases.length <= 1 && releases.every(release =>
+    release.releaseLifecycleState === 'RELEASE_LIFECYCLE_STATE_PUBLISHED' &&
+    release.activeArtifacts?.length === 1 &&
+    positive(release.activeArtifacts[0].versionCode) &&
+    release.activeArtifacts[0].versionCode < r.versionCode),'internal_track_unconfirmed');
+}
+export async function publish(r,api,upload) {
+  verifyRelease(await api('GET',releasePath),r);
+  const edit = await api('POST','/edits',{});
+  requireThat(matches(edit.id,/^[0-9]{1,40}$/),'edit_id_invalid');
+  const path = '/edits/' + edit.id;
+  const bundle = await upload(edit.id);
+  requireThat(bundle.versionCode === r.versionCode,'uploaded_version_mismatch');
+  await api('PUT',path + '/tracks/internal',{track:'internal',releases:[{versionCodes:[String(r.versionCode)],status:'completed'}]});
+  await api('POST',path + ':validate');
+  verifyRelease(await api('GET',releasePath),r);
+  await writeThenRead(() => api('POST',path + ':commit'), () => api('GET',releasePath),
+    data => data.releases?.some(release =>
+      release.releaseLifecycleState !== 'RELEASE_LIFECYCLE_STATE_UNSPECIFIED' &&
+      release.activeArtifacts?.some(item => item.versionCode === r.versionCode)));
+}
+
+const githubHeaders = () => ({Authorization:'Bearer ' + process.env.GH_TOKEN,Accept:'application/vnd.github+json'});
+async function github(path) {
+  const response = await fetch('https://api.github.com/repos/' + repo + '/' + path,{
+    headers:githubHeaders(),redirect:'error',signal:AbortSignal.timeout(15000)
+  });
+  requireThat(response.ok,'github_http_' + response.status);
+  return response.json();
+}
+async function responseJson(response,phase) {
+  if (response.ok) return response.json();
+  const body = await response.json().catch(()=>null);
+  const providerStatus = body?.error?.status === 'NOT_FOUND' ? 'NOT_FOUND' : undefined;
+  throw Object.assign(new Error(phase + '_http_' + response.status),{status:response.status,providerStatus});
+}
+async function publisher(credentials,writer) {
+  const expected = (writer ? 'play-console-stage-writer' : 'play-console-stage-mcp') +
+    '@arcade-hub-stage-1100.iam.gserviceaccount.com';
+  requireThat(credentials?.type === 'service_account' && credentials.project_id === 'arcade-hub-stage-1100' &&
+    credentials.client_email === expected,'publisher_identity_invalid');
+  const endpoint = 'https://oauth2.googleapis.com/token';
+  const base64 = value=>Buffer.from(JSON.stringify(value)).toString('base64url');
+  const iat = Math.floor(Date.now()/1000);
+  const jwt = base64({alg:'RS256',typ:'JWT'}) + '.' + base64({
+    iss:expected,aud:endpoint,scope:'https://www.googleapis.com/auth/androidpublisher',iat,exp:iat+300
+  });
+  const result = await responseJson(await fetch(endpoint,{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),
+    body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion:jwt+'.'+sign('RSA-SHA256',Buffer.from(jwt),credentials.private_key).toString('base64url')})
+  }),'oauth');
+  requireThat(matches(result.access_token,/^[\x21-\x7e]{1,4096}$/) &&
+    String(result.token_type).toLowerCase() === 'bearer','oauth_response_invalid');
+  const headers = {Authorization:'Bearer '+result.access_token};
+  return {
+    api:async (method,path,body)=>responseJson(await fetch(root+app+path,{
+      method,headers:{...headers,'Content-Type':'application/json'},redirect:'error',signal:AbortSignal.timeout(30000),
+      body:body === undefined ? undefined : JSON.stringify(body)
+    }),'publisher'),
+    upload:async (editId,binary)=>responseJson(await fetch(root+'/upload'+app+'/edits/'+editId+'/bundles?uploadType=media',{
+      method:'POST',headers:{...headers,'Content-Type':'application/octet-stream'},body:binary,
+      redirect:'error',signal:AbortSignal.timeout(180000)
+    }),'bundle')
+  };
+}
+
+const stageCert = '2D:A0:0A:C8:DE:34:23:D8:1F:69:03:1B:75:73:BE:99:87:0E:3B:E6:2D:DA:D3:FD:02:C5:EC:54:B8:5B:98:15';
+async function signedArtifact(r,download) {
+  const [run,jobs,artifact,workflow] = await Promise.all([
+    github('actions/runs/'+r.runId),github('actions/runs/'+r.runId+'/attempts/1/jobs'),
+    github('actions/artifacts/'+r.artifactId),github('actions/workflows/android-poc.yml')
+  ]);
+  requireThat(run.id === r.runId && run.workflow_id === workflow.id && workflow.path === '.github/workflows/android-poc.yml' &&
+    run.event === 'workflow_dispatch' && run.head_branch === 'main' && run.head_repository?.full_name === repo &&
+    run.run_attempt === 1 && run.conclusion === 'success' &&
+    jobs.jobs?.filter(job=>job.name === 'sign-stage-aab' && job.conclusion === 'success').length === 1,
+  'signing_run_unconfirmed');
+  requireThat(artifact.id === r.artifactId && artifact.expired === false &&
+    artifact.workflow_run?.id === r.runId && artifact.digest === 'sha256:'+r.artifactDigest &&
+    matches(artifact.name,new RegExp('^arcade-poker-stage-aab-signed-'+r.versionCode+'-[a-f0-9]{40}$')),
+  'signed_artifact_unconfirmed');
+  if (!download) return;
+  const dir = join(process.env.RUNNER_TEMP,'play-stage-aab');
+  execFileSync('gh',['run','download',String(r.runId),'--repo',repo,'--name',artifact.name,'--dir',dir],{stdio:'pipe'});
+  const file = join(dir,'arcade-poker-stage.aab');
+  const binary = await readFile(file);
+  const receipt = JSON.parse(await readFile(join(dir,'signed-release-receipt.json'),'utf8'));
+  requireThat(createHash('sha256').update(binary).digest('hex') === r.aabSha256 &&
+    receipt.signedAabSha256 === r.aabSha256 && receipt.signed === true &&
+    receipt.runId === r.runId && receipt.runAttempt === 1 && receipt.appId === stage && receipt.channel === 'stage' &&
+    Number(receipt.versionCode) === r.versionCode && receipt.uploadCertificateSha256 === stageCert &&
+    artifact.name === 'arcade-poker-stage-aab-signed-'+r.versionCode+'-'+receipt.sha &&
+    matches(receipt.sha,/^[a-f0-9]{40}$/) && matches(receipt.versionName,/^[0-9]+\.[0-9]+\.[0-9]+$/) &&
+    positive(receipt.prNumber) && typeof receipt.stageBilling === 'boolean','signed_receipt_mismatch');
+  const javaEnv = {...process.env, LANG:'C', LC_ALL:'C'};
+  const sig = execFileSync('jarsigner',['-verify','-verbose',file],{encoding:'utf8',env:javaEnv,maxBuffer:10e6});
+  requireThat(sig.includes('jar verified') && !/unsigned entries|jar is unsigned/i.test(sig),'signed_bundle_invalid');
+  const cert = execFileSync('keytool',['-printcert','-jarfile',file],{encoding:'utf8',env:javaEnv});
+  requireThat((cert.match(/^Signer #/gm) ?? []).length === 1 &&
+    cert.match(/SHA256:\s+([A-F0-9:]{95})/)?.[1] === stageCert,'signed_bundle_certificate_mismatch');
+  // Caller exposes the Publisher credential only in a subsequent process.
+  const unsignedReceipt = join(dir,'build-receipt.json');
+  const { writeFile } = await import('node:fs/promises');
+  await writeFile(unsignedReceipt,JSON.stringify(receipt),{flag:'wx'});
+  execFileSync('bash',['mobile/poker/verify-stage-aab.sh',file],{
+    env:{...javaEnv,PR_NUMBER:String(receipt.prNumber),SOURCE_SHA:receipt.sha,
+      MOBILE_VERSION_NAME:receipt.versionName,MOBILE_VERSION_CODE:String(r.versionCode),
+      MOBILE_STAGE_BILLING:receipt.stageBilling ? '1' : '0'},stdio:'pipe'
+  });
+}
+async function gate() {
+  requireThat(process.env.GITHUB_REPOSITORY === repo && process.env.GITHUB_REF === 'refs/heads/main' &&
+    process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && process.env.GITHUB_RUN_ATTEMPT === '1' &&
+    process.env.GITHUB_ACTOR === 'arcade-code-agent[bot]' && process.env.GITHUB_TRIGGERING_ACTOR === process.env.GITHUB_ACTOR &&
+    matches(process.env.GITHUB_RUN_ID,/^[1-9][0-9]+$/),'dispatch_invalid');
+  const [settings,branches] = await Promise.all([
+    github('environments/'+environment),github('environments/'+environment+'/deployment-branch-policies')
+  ]);
+  requireThat(environmentFailures(settings,branches,owner).length === 0,'environment_protection_invalid');
+}
+async function main(mode) {
+  if (mode === 'snapshot') {
+    // Local read-only helper uses the existing MCP identity, never the writer.
+    const path = process.argv[3];
+    requireThat(path === releasePath || matches(path,/^\/oneTimeProducts\/supporter_[a-z0-9_]{1,48}$/),'snapshot_scope_invalid');
+    const config = JSON.parse(await readFile('/home/copilot/.config/arcadeplatform/google-play-stage-mcp.json','utf8'));
+    const {api} = await publisher(config,false);
+    const data = await api('GET',path);
+    const display = path === releasePath ? data : {sku:data.productId,options:data.purchaseOptions.map(option=>({
+      id:option.purchaseOptionId,state:option.state,pl:option.regionalPricingAndAvailabilityConfigs.find(region=>region.regionCode==='PL')
+    }))};
+    console.log(JSON.stringify({snapshot:digest(data),...display}));
+    return;
+  }
+  await gate();
+  const request = parseRequest(JSON.parse(process.env.PLAY_REQUEST));
+  const hash = digest(request);
+  if (mode === 'preflight') {
+    if (request.operation === 'publish') await signedArtifact(request,false);
+    await appendFile(process.env.GITHUB_OUTPUT,'digest='+hash+'\n');
+    await appendFile(process.env.GITHUB_STEP_SUMMARY,'## OWNER approval for Arcade Poker Stage\n\n' +
+      'SHA-256 `'+hash+'`\n\n```json\n'+JSON.stringify(request,null,2)+'\n```\n');
+    return;
+  }
+  requireThat(['prepare','operate'].includes(mode) && process.env.PREFLIGHT_DIGEST === hash &&
+    ownerApproved(await github('actions/runs/'+process.env.GITHUB_RUN_ID+'/approvals'),environment,owner),'owner_approval_missing');
+  if (mode === 'prepare') {
+    if (request.operation === 'publish') await signedArtifact(request,true);
+    return;
+  }
+  const {api,upload} = await publisher(JSON.parse(process.env.PLAY_STAGE_WRITER_JSON),true);
+  if (request.operation === 'publish') {
+    const binary = await readFile(join(process.env.RUNNER_TEMP,'play-stage-aab','arcade-poker-stage.aab'));
+    requireThat(createHash('sha256').update(binary).digest('hex') === request.aabSha256,'prepared_aab_mismatch');
+    await publish(request,api,editId=>upload(editId,binary));
+  } else {
+    await catalog(request,api);
+  }
+  await appendFile(process.env.GITHUB_STEP_SUMMARY,'STAGE_PLAY_WRITE_VERIFIED '+request.operation+' '+hash+'\n');
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv[2]).catch(error=>{
+    console.error(matches(error?.message,/^[a-z][a-z0-9_]{2,80}$/) ? error.message : 'stage_play_operation_unconfirmed');
+    process.exitCode = 1;
+  });
+}
