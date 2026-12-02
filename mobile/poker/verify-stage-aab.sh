@@ -21,16 +21,19 @@ import { dirname, join } from "node:path";
 
 const [, , aab, stageConfig, manifestPath] = process.argv;
 const manifest = readFileSync(manifestPath,"utf8");
-const origins = [...manifest.matchAll(/<meta-data\b[^>]*\bandroid:name="poker_billing_origin"[^>]*>/g)];
+const billingMeta = [...manifest.matchAll(/<meta-data\b[^>]*\bandroid:name="(poker_billing_(?:preview|branch))"[^>]*>/g)];
 if (process.env.MOBILE_STAGE_BILLING === "1") {
   const receipt = JSON.parse(readFileSync(join(dirname(aab),"build-receipt.json"),"utf8"));
-  const id = receipt.preview?.netlify?.deployId;
-  if (!/^[a-f0-9]{24}$/.test(id ?? "") || origins.length !== 1 ||
-      !origins[0][0].includes('android:value="https://' + id + '--playkcswh.netlify.app"')) {
-    throw new Error("stage_aab_billing_origin_mismatch");
+  const branch = receipt.preview?.netlify?.branch;
+  const alias = "https://deploy-preview-" + process.env.PR_NUMBER + "--playkcswh.netlify.app";
+  const expected = { poker_billing_preview: alias, poker_billing_branch: branch };
+  if (!/^[A-Za-z0-9._/-]{1,160}$/.test(branch ?? "") || billingMeta.length !== 2 ||
+      Object.entries(expected).some(([name,value]) => !billingMeta.some(([tag,key]) =>
+        key === name && tag.includes('android:value="' + value + '"')))) {
+    throw new Error("stage_aab_billing_identity_mismatch");
   }
-} else if (origins.length !== 0) {
-  throw new Error("unexpected_stage_aab_billing_origin");
+} else if (billingMeta.length !== 0) {
+  throw new Error("unexpected_stage_aab_billing_identity");
 }
 const script = execFileSync("unzip", ["-p", aab, "base/assets/public/mobile/config.js"], { encoding: "utf8" });
 const match = /^window\.MOBILE_POKER_CONFIG = (\{.*\});\n$/s.exec(script);
