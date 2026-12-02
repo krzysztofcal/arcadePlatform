@@ -188,3 +188,12 @@ than retrying indefinitely.
 - Accepted first pass: only `js/account-page.js` (+31/−5) and four new tests (+241), the exact scope requested, no existing assertion removed, no test values in production code.
 - Verified on the Deploy Preview: 3 reads per entry became 1; on a forced session refresh 2 became 1. Codex round 1 had two findings, both re-rated to P3 per REVIEW.md §2 and rejected (one refuted by measurement); no code change after review.
 - On the critical path. Coordinator spec, review, Deploy Preview measurement and review handling about 60 min (estimate). Coordinator tokens unknown.
+
+### Attempt 24 — #1306 emulator Crashlytics QA, PR #1400, and `deleteUnsentReports()` for PR #1308 (Claude Code)
+
+- QA workflow: 11 successful runs in one conversation (wrapper wall 78–442 s each, measured). The CLI cumulative conversation total was 3,395,286 tokens (CLI-reported; cache and thinking included per CLI). Two launches stopped on "Individual quota reached" with no output; one of them left complete uncommitted work, which the coordinator reviewed and committed. One more launch failed immediately because the wrapper's default model `gemini-3.8-flash-high` no longer exists (fixed by passing `--model gemini-4-hydrogen-high`). Model: gemini-4-hydrogen-high.
+- `deleteUnsentReports()` change: one run, 135.5 s (measured), 137,801 tokens (CLI-reported). Accepted first pass, with no assertion removed.
+- Quality: every run did the requested scope. Two silent rewrites of existing tests matched intentional design changes and were verified as equal or stronger. One detection regression (pending-report patterns) was caught by the coordinator. Fail-closed reporting had to be requested explicitly: the first version produced a vacuous PASS.
+- Most of the rounds went into emulator behaviour that the docs do not describe: GPU mode, WebView renderer vs main-process crash, netsim Wi-Fi not captured, `svc data` not covering eth0, capture clock offset. The coordinator diagnosed these from run evidence. Several were partly avoidable by reading the official docs first (see PR #1402).
+- The coordinator made the last four fixes directly while the worker was over quota: DNS-only vs connection split, iptables offline, adb root ordering, clock markers and apt retry.
+- On the critical path. Coordinator about 5 h, mostly waiting on CI runs (estimate). Coordinator tokens unknown; no measured net saving.

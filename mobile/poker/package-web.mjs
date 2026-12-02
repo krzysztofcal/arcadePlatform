@@ -64,7 +64,11 @@ async function copy(name){
 }
 const diagnosticsPath = 'mobile/diagnostics.js';
 const selfTestPath = 'mobile/diagnostics-selftest.js';
-const diagnostics = await readFile(path.join(here, 'diagnostics.js'));
+let diagnostics = await readFile(path.join(here, 'diagnostics.js'), 'utf8');
+if (channel === 'production') {
+  diagnostics = diagnostics.replace(/\n?\s*\/\* STAGE_QA_START \*\/[\s\S]*?\/\* STAGE_QA_END \*\//g, '');
+  if (diagnostics.includes('PokerDiagnosticsQa')) throw new Error('Stage diagnostics QA hook in Production package');
+}
 await put(diagnosticsPath, diagnostics);
 if (channel === 'stage') await put(selfTestPath, await readFile(path.join(here, 'diagnostics-selftest.js')));
 await put('mobile/config.js', 'window.MOBILE_POKER_CONFIG = ' + JSON.stringify(config) + ';\n');
