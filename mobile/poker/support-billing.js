@@ -1,0 +1,116 @@
+(function(){
+  'use strict';
+  var cap = window.Capacitor;
+  if (!cap || typeof cap.isPluginAvailable !== 'function' || !cap.isPluginAvailable('PokerSupportBilling')) return;
+  var billing = cap.Plugins.PokerSupportBilling;
+  var auth = window.SupabaseAuth;
+  var mobile = window.MobilePoker;
+  var statusAnchor = document.getElementById('accountStatus');
+  if (!billing || !auth || !mobile || !statusAnchor) return;
+  var polish = document.documentElement.lang === 'pl';
+  var text = polish ? {
+    title: 'Odznaki wspierających', load: 'Pokaż ceny w Google Play', restore: 'Przywróć zakupy',
+    unavailable: 'Zakupy są teraz niedostępne.', submitted: 'Przekazano zakup do sprawdzenia.',
+    restore_checked: 'Sprawdzono zakupy dla tego konta.', restore_required: 'Sprawdź zakupy przez Przywróć zakupy.',
+    canceled_restore_available: 'Okno zakupu zamknięte. Jeśli płatność nastąpiła, przywróć zakup.',
+    bronze: 'Brązowa', silver: 'Srebrna', gold: 'Złota'
+  } : {
+    title: 'Supporter badges', load: 'Show Google Play prices', restore: 'Restore purchases',
+    unavailable: 'Purchases are currently unavailable.', submitted: 'Purchase submitted for verification.',
+    restore_checked: 'Checked purchases for this account.', restore_required: 'Use Restore purchases to check any existing purchase.',
+    canceled_restore_available: 'Purchase window closed. Restore the purchase if a payment went through.',
+    bronze: 'Bronze', silver: 'Silver', gold: 'Gold'
+  };
+  var panel = document.createElement('section');
+  var title = document.createElement('h2');
+  title.textContent = text.title;
+  panel.appendChild(title);
+  var actions = document.createElement('div');
+  var status = document.createElement('p');
+  status.setAttribute('role','status');
+  panel.append(actions,status);
+  statusAnchor.insertAdjacentElement('afterend',panel);
+  var priceButtons = [];
+  var busy = false;
+  var account = null;
+  var generation = 0;
+  var controls = [button(text.load,prices),button(text.restore,function(){ checkout(null,false); })];
+  function button(label, action){
+    var node = document.createElement('button');
+    node.type = 'button';
+    node.className = 'btn gh';
+    node.textContent = label;
+    node.addEventListener('click',action);
+    actions.appendChild(node);
+    return node;
+  }
+  function changeAccount(next){
+    if (account !== next) {
+      account = next;
+      ++generation;
+      status.textContent = '';
+    }
+    return billing.setSupportAccount({account: next});
+  }
+  function lock(value){
+    busy = value;
+    controls.concat(priceButtons).forEach(function(node){ node.disabled=value; });
+  }
+  mobile.clearSupportAccount = function(){ return changeAccount(null).catch(function(){}); };
+  auth.onAuthChange(function(_event,user){ changeAccount(user ? user.id : null).catch(function(){}); });
+  window.addEventListener('pagehide',mobile.clearSupportAccount);
+
+  async function prices(){
+    if (busy) return;
+    lock(true);
+    var marker = generation;
+    try {
+      var result = await billing.getSupportProducts();
+      if (generation !== marker) return;
+      priceButtons.forEach(function(node){ node.remove(); });
+      priceButtons = [];
+      var names = {supporter_bronze:'bronze',supporter_silver:'silver',supporter_gold:'gold'};
+      result.products.forEach(function(product){
+        if (!Object.hasOwn(names,product.sku)) return;
+        priceButtons.push(button(text[names[product.sku]]+' · '+product.price,function(){ checkout(product.sku,false); }));
+      });
+      status.textContent = priceButtons.length ? '' : text.unavailable;
+    } catch (_error) {
+      if (generation === marker) status.textContent = text.unavailable;
+    } finally { lock(false); }
+  }
+
+  async function checkout(sku,pendingOnly){
+    if (busy) return;
+    lock(true);
+    var marker = generation;
+    try {
+      var client = auth.getClient();
+      var result = client && await client.auth.getSession();
+      var session = result && result.data && result.data.session;
+      if (marker !== generation) return;
+      if (!session || result.error || !session.user || (account && session.user.id !== account)) {
+        if (!pendingOnly) status.textContent = text.unavailable;
+        return;
+      }
+      var changed = changeAccount(session.user.id);
+      marker = generation;
+      await changed;
+      if (marker !== generation) return;
+      var input = {account: session.user.id, accessToken: session.access_token};
+      var reply = sku
+        ? await billing.startSupportPurchase(Object.assign(input,{sku:sku}))
+        : await billing.restoreSupportPurchases(Object.assign(input,{pendingOnly:pendingOnly}));
+      if (marker === generation && (!pendingOnly || reply.state === 'submitted')) {
+        status.textContent = Object.hasOwn(text,reply.state) ? text[reply.state] : text.unavailable;
+      }
+    } catch (_error) {
+      if (!pendingOnly && marker === generation) status.textContent = text.unavailable;
+    } finally { lock(false); }
+  }
+
+  if (cap.Plugins.App) cap.Plugins.App.addListener('appStateChange',function(event){
+    if (event.isActive) checkout(null,true);
+  });
+  checkout(null,true);
+})();

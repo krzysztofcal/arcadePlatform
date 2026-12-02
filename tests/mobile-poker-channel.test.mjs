@@ -645,7 +645,13 @@ test('opt-in Stage AAB registers Billing and requires its permission in the arti
   const env = { ...process.env, MOBILE_CHANNEL: 'stage', MOBILE_STAGE_AAB: '1',
     MOBILE_STAGE_BILLING: '1', MOBILE_VERSION_NAME: '0.2.0', MOBILE_VERSION_CODE: '2' };
   try {
-    copyFileSync(path.join(rootDir, 'mobile/poker/PokerSupportBillingPlugin.java'), path.join(dir, 'PokerSupportBillingPlugin.java'));
+    for (const name of ['PokerSupportBillingPlugin.java', 'PlayCheckoutFence.java']) {
+      copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
+    }
+    const sha = 'a'.repeat(40);
+    writeFileSync(path.join(dir, 'www/build-receipt.json'), JSON.stringify({ sha, stageBilling: true, prNumber: 23,
+      preview: { netlify: { deployId: 'b'.repeat(24), sourceSha: sha, context: 'deploy-preview', reviewId: 23,
+        siteId: 'f7e19a84-28f7-41f7-978a-f3b4552a404d' } } }));
     const run = spawnSync(process.execPath, ['configure-android.mjs'], { cwd: dir, env, encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
     const android = path.join(dir, 'android/app');
@@ -653,6 +659,7 @@ test('opt-in Stage AAB registers Billing and requires its permission in the arti
     const java = path.join(android, 'src/main/java/pl/kcswh/arcadepoker/stage');
     assert.match(readFileSync(path.join(java, 'MainActivity.java'), 'utf8'), /registerPlugin\(PokerSupportBillingPlugin\.class\)/);
     assert.ok(existsSync(path.join(java, 'PokerSupportBillingPlugin.java')));
+    assert.match(readFileSync(path.join(android, 'src/main/AndroidManifest.xml'), 'utf8'), /https:\/\/b{24}--playkcswh\.netlify\.app/);
     const manifest = path.join(dir, 'merged.xml');
     const base = '<manifest package="pl.kcswh.arcadepoker.stage"><uses-permission android:name="android.permission.INTERNET"/>';
     const permission = '<uses-permission android:name="com.android.vending.BILLING"/>';

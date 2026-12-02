@@ -1,10 +1,17 @@
 package pl.kcswh.arcadepoker.stage;
 
+import android.app.Activity;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
 import com.android.billingclient.api.BillingClient;
 import com.android.billingclient.api.BillingClientStateListener;
 import com.android.billingclient.api.BillingResult;
+import com.android.billingclient.api.BillingFlowParams;
+import com.android.billingclient.api.Purchase;
+import com.android.billingclient.api.QueryPurchasesParams;
 import com.android.billingclient.api.PendingPurchasesParams;
 import com.android.billingclient.api.ProductDetails;
 import com.android.billingclient.api.QueryProductDetailsParams;
@@ -14,7 +21,23 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+import org.json.JSONException;
+import org.json.JSONObject;
 import java.util.List;
 
 @CapacitorPlugin(name = "PokerSupportBilling")
@@ -24,10 +47,362 @@ public class PokerSupportBillingPlugin extends Plugin {
     private final Handler main = new Handler(Looper.getMainLooper());
     private BillingClient catalogClient;
 
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private PlayCheckoutFence fence;
+    private String currentAccount;
+    private Operation active;
+
+    private static final class Operation {
+        final PluginCall call;
+        BillingClient client;
+        String permit;
+        boolean submitting;
+        Runnable timeout;
+
+        Operation(PluginCall call) { this.call = call; }
+    }
+
+    @Override
+    public void load() {
+        File storage = getContext().getNoBackupFilesDir();
+        fence = new PlayCheckoutFence(new PlayCheckoutFence.Store() {
+            private File file(String slot) { return new File(storage, "play-attempt-" + slot); }
+
+            public String read(String slot) {
+                File saved = file(slot);
+                if (!saved.exists()) return null;
+                try (var reader = new BufferedReader(new InputStreamReader(new FileInputStream(saved), StandardCharsets.UTF_8))) {
+                    String value = reader.readLine();
+                    if (value == null || reader.readLine() != null) throw new IOException();
+                    return value;
+                } catch (IOException error) { throw new IllegalStateException(); }
+            }
+
+            public boolean write(String slot, String value) {
+                File temp = new File(storage, "play-attempt-" + slot + ".new");
+                try (var out = new FileOutputStream(temp)) {
+                    out.write(value.getBytes(StandardCharsets.UTF_8));
+                    out.getFD().sync();
+                } catch (IOException error) {
+                    return false;
+                }
+                return temp.renameTo(file(slot));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setSupportAccount(PluginCall call) {
+        String account = call.getString("account");
+        main.post(() -> {
+            String next = PlayCheckoutFence.uuid(account) ? account : null;
+            if (!Objects.equals(next, currentAccount)) {
+                currentAccount = next;
+                if (active != null) finish(active,"account_changed");
+            }
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void startSupportPurchase(PluginCall call) {
+        String sku = call.getString("sku");
+        if (!SKUS.contains(sku)) { call.reject("invalid_product"); return; }
+        begin(call, sku);
+    }
+
+    @PluginMethod
+    public void restoreSupportPurchases(PluginCall call) {
+        begin(call, null);
+    }
+
+    private void begin(PluginCall call, String sku) {
+        String token = call.getString("accessToken");
+        String account = call.getString("account");
+        main.post(() -> {
+            if (active != null || catalogClient != null) { call.reject("billing_busy"); return; }
+            if (!accountPage() || !PlayCheckoutFence.uuid(account) || !account.equals(currentAccount) || !account.equals(jwtSubject(token))) {
+                call.reject("account_changed");
+                return;
+            }
+            Operation op = new Operation(call);
+            active = op;
+            String slot = sku == null ? null : account + ":" + sku;
+            PlayCheckoutFence.Attempt attempt;
+            try {
+                attempt = slot == null ? null : fence.read(slot);
+                if (sku == null && Boolean.TRUE.equals(call.getBoolean("pendingOnly")) &&
+                    SKUS.stream().noneMatch(candidate -> {
+                        PlayCheckoutFence.Attempt entry = fence.read(account + ":" + candidate);
+                        return entry != null && entry.invoked;
+                    })) {
+                    finish(op,"no_purchases");
+                    return;
+                }
+            } catch (RuntimeException error) {
+                finish(op,"storage_unavailable");
+                return;
+            }
+            if (attempt != null && attempt.invoked) {
+                finish(op,"restore_required");
+                return;
+            }
+            op.timeout = () -> finish(op,"billing_timeout");
+            main.postDelayed(op.timeout, 120_000);
+            op.client = BillingClient.newBuilder(getContext())
+                .setListener((result, purchases) -> main.post(() -> purchased(op,result,purchases)))
+                .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
+                .build();
+            op.client.startConnection(new BillingClientStateListener() {
+                @Override public void onBillingSetupFinished(BillingResult result) {
+                    main.post(() -> {
+                        if (active != op) return;
+                        if (!ok(result)) { finish(op,"play_unavailable"); return; }
+                        if (sku == null) restore(op,token);
+                        else productForLaunch(op,token,sku,slot,attempt);
+                    });
+                }
+                @Override public void onBillingServiceDisconnected() {
+                    main.post(() -> { if (!op.submitting) finish(op,"play_disconnected"); });
+                }
+            });
+        });
+    }
+
+    private void productForLaunch(Operation op, String token, String sku, String slot, PlayCheckoutFence.Attempt attempt) {
+        op.client.queryProductDetailsAsync(productsQuery(Collections.singletonList(sku)), (result, details) -> main.post(() -> {
+            if (active != op) return;
+            var products = details == null ? null : details.getProductDetailsList();
+            if (!ok(result) || products == null || products.size()!=1 || !sku.equals(products.get(0).getProductId())) {
+                finish(op,"product_unavailable");
+                return;
+            }
+            ProductDetails product = products.get(0);
+            var offers = product.getOneTimePurchaseOfferDetailsList();
+            if (offers == null || offers.size()!=1 || offers.get(0).getOfferToken().isEmpty()) {
+                finish(op,"product_unavailable");
+                return;
+            }
+            if (attempt == null) {
+                request(op, "intent", token, object("action","prepare","sku",sku), reply -> {
+                    if (!"PREPARED".equals(reply.optString("outcome"))) { finish(op,"checkout_blocked"); return; }
+                    PlayCheckoutFence.Attempt prepared;
+                    try { prepared = fence.prepare(slot,reply.optString("intentId")); }
+                    catch (RuntimeException error) { finish(op,"storage_unavailable"); return; }
+                    authorize(op,token,sku,slot,prepared,product,offers.get(0).getOfferToken());
+                });
+            } else {
+                authorize(op,token,sku,slot,attempt,product,offers.get(0).getOfferToken());
+            }
+        }));
+    }
+
+    private void authorize(Operation op, String token, String sku, String slot, PlayCheckoutFence.Attempt attempt,
+                           ProductDetails product, String offerToken) {
+        request(op,"intent",token,object("action","authorize","sku",sku,"intentId",attempt.intent,
+            "attemptId",attempt.id,"attemptProof",attempt.proof), reply -> {
+            String binding = reply.optString("accountBinding");
+            String permit = reply.optString("permit");
+            if (!"AUTHORIZED".equals(reply.optString("outcome")) || !attempt.intent.equals(reply.optString("intentId"))
+                || !attempt.id.equals(reply.optString("attemptId")) || !binding.matches("[0-9a-f]{32}")
+                || !freshLaunchPermit(permit,binding,sku,attempt)) { finish(op,"checkout_blocked"); return; }
+            Activity activity = getActivity();
+            if (activity == null || activity.isFinishing() || activity.isDestroyed() || !activity.hasWindowFocus() || !accountPage()) { finish(op,"play_unavailable"); return; }
+            BillingFlowParams params = BillingFlowParams.newBuilder().setObfuscatedAccountId(binding)
+                .setProductDetailsParamsList(Collections.singletonList(BillingFlowParams.ProductDetailsParams.newBuilder()
+                    .setProductDetails(product).setOfferToken(offerToken).build())).build();
+            try {
+                if (!fence.markInvoked(slot,attempt)) { finish(op,"restore_required"); return; }
+            } catch (RuntimeException error) { finish(op,"storage_unavailable"); return; }
+            if (!freshLaunchPermit(permit,binding,sku,attempt)) { finish(op,"restore_required"); return; }
+            op.permit = permit;
+            try {
+                if (!ok(op.client.launchBillingFlow(activity,params))) finish(op,"restore_required");
+            } catch (RuntimeException error) {
+                finish(op,"restore_required");
+            }
+        });
+    }
+
+    private void purchased(Operation op, BillingResult result, List<Purchase> purchases) {
+        if (active != op || op.permit == null || op.submitting) return;
+        String permit = op.permit;
+        op.permit = null;
+        if (!ok(result) || purchases == null || purchases.isEmpty()) {
+            finish(op, result.getResponseCode()==BillingClient.BillingResponseCode.USER_CANCELED
+               ? "canceled_restore_available" : "restore_required");
+            return;
+        }
+        try {
+            if (jwtClaims(permit).optLong("exp") > System.currentTimeMillis()/1000 + 2) {
+                submit(op,permit,purchases,false);
+                return;
+            }
+        } catch (JSONException | IllegalArgumentException error) { /* request a fresh account-scoped permit */ }
+        request(op,"intent",op.call.getString("accessToken"),object("action","restore"),reply -> {
+            String fresh = reply.optString("permit");
+            if (!bearer(fresh,2048)) finish(op,"restore_required");
+            else submit(op,fresh,purchases,false);
+        });
+    }
+
+    private void restore(Operation op, String token) {
+        request(op,"intent",token,object("action","restore"),reply -> {
+            String permit = reply.optString("permit");
+            if (!bearer(permit,2048)) { finish(op,"restore_unavailable"); return; }
+            op.client.queryPurchasesAsync(QueryPurchasesParams.newBuilder()
+                .setProductType(BillingClient.ProductType.INAPP).build(), (result,purchases) -> main.post(() -> {
+                    if (active != op) return;
+                    if (!ok(result)) { finish(op,"restore_unavailable"); return; }
+                    submit(op,permit,purchases,true);
+                }));
+        });
+    }
+
+    private void submit(Operation op, String permit, List<Purchase> purchases, boolean restoring) {
+        if (op.submitting) return;
+        op.submitting = true;
+        io.execute(() -> {
+            String state = "no_purchases";
+            try {
+                for (Purchase purchase : purchases) {
+                    if (purchase.getProducts().size()!=1 || !SKUS.contains(purchase.getProducts().get(0)) ||
+                        !(purchase.getPurchaseState()==Purchase.PurchaseState.PURCHASED ||
+                          purchase.getPurchaseState()==Purchase.PurchaseState.PENDING)) continue;
+                    backend("verify",permit,object("token",purchase.getPurchaseToken()));
+                    state = "submitted";
+                }
+            } catch (Exception error) { state = "restore_required"; }
+            String outcome = state;
+            main.post(() -> finish(op,restoring && !"restore_required".equals(outcome) ? "restore_checked" : outcome));
+        });
+    }
+
+    private void request(Operation op, String route, String token, JSObject payload, Consumer<JSONObject> next) {
+        io.execute(() -> {
+            try {
+                JSONObject response = backend(route,token,payload);
+                main.post(() -> { if (active==op) next.accept(response); });
+            } catch (Exception error) {
+                main.post(() -> finish(op,"backend_unavailable"));
+            }
+        });
+    }
+
+    private JSONObject backend(String route, String token, JSObject payload) throws Exception {
+        ApplicationInfo app = getContext().getPackageManager().getApplicationInfo(getContext().getPackageName(),
+            PackageManager.GET_META_DATA);
+        String origin = app.metaData == null ? "" : app.metaData.getString("poker_billing_origin","");
+        if (!"pl.kcswh.arcadepoker.stage".equals(app.packageName)
+            || !origin.matches("https://[a-f0-9]{24}--playkcswh\\.netlify\\.app") || !bearer(token,4096)) throw new IOException();
+        HttpURLConnection conn = (HttpURLConnection) new URL(origin+"/.netlify/functions/play-support-"+route).openConnection();
+        try {
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(12000);
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Authorization","Bearer "+token);
+            conn.setRequestProperty("Content-Type","application/json");
+            conn.setDoOutput(true);
+            try (var out = conn.getOutputStream()) { out.write(payload.toString().getBytes(StandardCharsets.UTF_8)); }
+            int status = conn.getResponseCode();
+            if (route.equals("verify") && status==202) return new JSONObject();
+            if (route.equals("intent") && (status==200 || status==409)) {
+                try (var in = status==409 ? conn.getErrorStream() : conn.getInputStream()) {
+                    if (in == null) throw new IOException();
+                    byte[] data = new byte[4097];
+                    int size = 0;
+                    while (size < data.length) {
+                        int n = in.read(data,size,data.length-size);
+                        if (n < 0) break;
+                        size += n;
+                    }
+                    if (size>4096) throw new IOException();
+                    return new JSONObject(new String(data,0,size,StandardCharsets.UTF_8));
+                }
+            }
+            throw new IOException();
+        } finally { conn.disconnect(); }
+    }
+
+    private boolean accountPage() {
+        String url = getBridge().getWebView().getUrl();
+        return url != null && url.matches("https://localhost/account[.]html(?:[?#].*)?");
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (active != null) finish(active,"account_changed");
+        if (catalogClient != null) {
+            BillingClient client = catalogClient;
+            catalogClient = null;
+            client.endConnection();
+        }
+        main.removeCallbacksAndMessages(null);
+        io.shutdownNow();
+        super.handleOnDestroy();
+    }
+
+    private void finish(Operation op, String state) {
+        if (active != op) return;
+        active = null;
+        if (op.timeout != null) main.removeCallbacks(op.timeout);
+        op.permit = null;
+        if (op.client != null) op.client.endConnection();
+        op.call.resolve(object("state",state));
+    }
+
+    private static boolean ok(BillingResult result) {
+        return result.getResponseCode()==BillingClient.BillingResponseCode.OK;
+    }
+
+    private static boolean bearer(String value,int limit) {
+        return value != null && value.length()<=limit && value.matches("[A-Za-z0-9_.-]+");
+    }
+
+    private static JSONObject jwtClaims(String token) throws JSONException {
+        if (!bearer(token,4096)) throw new JSONException("invalid");
+        String[] pieces = token.split("\\.");
+        if (pieces.length!=3) throw new JSONException("invalid");
+        return new JSONObject(new String(Base64.decode(pieces[1],Base64.URL_SAFE | Base64.NO_WRAP),StandardCharsets.UTF_8));
+    }
+
+    private static String jwtSubject(String token) {
+        try { return jwtClaims(token).optString("sub"); }
+        catch (JSONException | IllegalArgumentException error) { return null; }
+    }
+
+    private static boolean freshLaunchPermit(String permit,String binding,String sku,PlayCheckoutFence.Attempt attempt) {
+        try {
+            JSONObject claims = jwtClaims(permit);
+            long now = System.currentTimeMillis()/1000;
+            return bearer(permit,2048) && "launch".equals(claims.optString("purpose")) &&
+                "arcade-play-support-stage".equals(claims.optString("iss")) &&
+                "pl.kcswh.arcadepoker.stage".equals(claims.optString("aud")) &&
+                binding.equals(claims.optString("binding")) && sku.equals(claims.optString("sku")) &&
+                attempt.intent.equals(claims.optString("intent")) && attempt.id.equals(claims.optString("attempt")) &&
+                claims.optLong("iat",Long.MAX_VALUE)<=now && claims.optLong("exp")>now &&
+                claims.optLong("exp")-now<=60;
+        } catch (JSONException | IllegalArgumentException error) { return false; }
+    }
+
+    private static JSObject object(String... fields) {
+        JSObject result = new JSObject();
+        for (int i=0;i<fields.length;i+=2) result.put(fields[i],fields[i+1]);
+        return result;
+    }
+
+    private static QueryProductDetailsParams productsQuery(List<String> skus) {
+        return QueryProductDetailsParams.newBuilder().setProductList(skus.stream().map(sku ->
+            QueryProductDetailsParams.Product.newBuilder().setProductId(sku)
+                .setProductType(BillingClient.ProductType.INAPP).build()
+        ).collect(java.util.stream.Collectors.toList())).build();
+    }
+
     @PluginMethod
     public void getSupportProducts(PluginCall call) {
         main.post(() -> {
-            if (catalogClient != null) {
+            if (catalogClient != null || active != null) {
                 call.reject("catalog_busy");
                 return;
             }
@@ -48,12 +423,7 @@ public class PokerSupportBillingPlugin extends Plugin {
                             complete(client, call, null);
                             return;
                         }
-                        QueryProductDetailsParams params = QueryProductDetailsParams.newBuilder()
-                            .setProductList(SKUS.stream().map(sku ->
-                                QueryProductDetailsParams.Product.newBuilder().setProductId(sku)
-                                    .setProductType(BillingClient.ProductType.INAPP).build()
-                            ).collect(java.util.stream.Collectors.toList())).build();
-                        client.queryProductDetailsAsync(params, (reply, details) -> main.post(() -> {
+                        client.queryProductDetailsAsync(productsQuery(SKUS), (reply, details) -> main.post(() -> {
                             if (catalogClient != client) return;
                             main.removeCallbacks(timeout);
                             complete(client, call, reply.getResponseCode() == BillingClient.BillingResponseCode.OK

@@ -71,6 +71,7 @@ await put('mobile/config.js', 'window.MOBILE_POKER_CONFIG = ' + JSON.stringify(c
 await put('mobile/security.js', await readFile(path.join(here, 'security.cjs')));
 await put('mobile/audio.js', await readFile(path.join(here, 'audio.js')));
 await put('mobile/runtime.js', await readFile(path.join(here, 'runtime.js')));
+if (stageBilling) await put('mobile/support-billing.js', await readFile(path.join(here, 'support-billing.js')));
 await put('mobile/mobile.css', await readFile(path.join(here, 'mobile.css')));
 await put('js/auth/supabase-config.js', 'window.SUPABASE_CONFIG = ' + JSON.stringify({ SUPABASE_URL: config.supabaseUrl, SUPABASE_ANON_KEY: config.supabaseAnonKey, AUTH_GOOGLE_ENABLED: true }) + ';\n');
 await put('js/build-info.js', 'window.BUILD_INFO = ' + JSON.stringify({ commit: config.sha, pokerWsUrl: config.wsUrl, mobileVersion: version.name }) + '; window.__POKER_WS_URL = ' + JSON.stringify(config.wsUrl) + ';\n');
@@ -131,7 +132,10 @@ for (const name of pages) {
     html = '<!doctype html><html lang="'+(name.includes('.pl.html')?'pl':'en')+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Arcade Poker</title><link rel="stylesheet" href="/css/legal-document.css"></head><body>'+main+'</body></html>';
   }
   if (name === 'poker/index.html') {
-    html = html.replace('<head>', '<head>' + launchStyle + launch.match(/<script src="\/mobile\/poker\/launch\.js"[^>]*><\/script>/)[0]);
+    if (stageBilling && name === 'account.html') {
+    html = html.replace('</body>', '<script src="/mobile/support-billing.js" defer></script>\n</body>');
+  }
+  html = html.replace('<head>', '<head>' + launchStyle + launch.match(/<script src="\/mobile\/poker\/launch\.js"[^>]*><\/script>/)[0]);
     html = html.replace('<body class="poker-lobby">', '<body class="poker-lobby">' + launchBody);
     // sidebar.js owns the one shared APK navigation on Lobby and Account.
     html = html.replace(/<nav class="shortcuts"[\s\S]*?<\/nav>/, '');
