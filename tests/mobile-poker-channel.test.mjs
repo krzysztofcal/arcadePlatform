@@ -16,6 +16,7 @@ import {
   APPROVED_PRODUCTION_APP_ID,
   assertChannelIdentity,
   releaseVersion,
+  stageBillingEnabled,
   googleWebClientId,
   googleSignInResource,
   GOOGLE_SIGNIN_DEPENDENCIES,
@@ -370,6 +371,14 @@ test('assertChannelIdentity: stage with Stage id passes, mismatches throw, produ
   assert.throws(() => assertChannelIdentity('bogus', 'pl.kcswh.arcadepoker'), /Unknown MOBILE_CHANNEL/);
 });
 
+test('Billing is available only in an explicitly enabled Stage AAB', () => {
+  assert.equal(stageBillingEnabled('stage', {}), false);
+  assert.equal(stageBillingEnabled('production', {}), false);
+  assert.equal(stageBillingEnabled('stage', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), true);
+  assert.throws(() => stageBillingEnabled('stage', { MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
+  assert.throws(() => stageBillingEnabled('production', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
+});
+
 test('releaseVersion: stage fixed, production valid, invalid or missing inputs throw', () => {
   // Stage is fixed and ignores env
   assert.deepEqual(releaseVersion('stage'), { name: '0.0.1', code: 1 });
@@ -628,6 +637,37 @@ test('configure script: unset channel configures Stage, also through a symlinked
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('opt-in Stage AAB registers Billing and requires its permission in the artifact', () => {
+  const dir = androidFixture();
+  const env = { ...process.env, MOBILE_CHANNEL: 'stage', MOBILE_STAGE_AAB: '1',
+    MOBILE_STAGE_BILLING: '1', MOBILE_VERSION_NAME: '0.2.0', MOBILE_VERSION_CODE: '2' };
+  try {
+    copyFileSync(path.join(rootDir, 'mobile/poker/PokerSupportBillingPlugin.java'), path.join(dir, 'PokerSupportBillingPlugin.java'));
+    const run = spawnSync(process.execPath, ['configure-android.mjs'], { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const android = path.join(dir, 'android/app');
+    assert.match(readFileSync(path.join(android, 'build.gradle'), 'utf8'), /com\.android\.billingclient:billing:9\.1\.0/);
+    const java = path.join(android, 'src/main/java/pl/kcswh/arcadepoker/stage');
+    assert.match(readFileSync(path.join(java, 'MainActivity.java'), 'utf8'), /registerPlugin\(PokerSupportBillingPlugin\.class\)/);
+    assert.ok(existsSync(path.join(java, 'PokerSupportBillingPlugin.java')));
+    const manifest = path.join(dir, 'merged.xml');
+    const base = '<manifest package="pl.kcswh.arcadepoker.stage"><uses-permission android:name="android.permission.INTERNET"/>';
+    const permission = '<uses-permission android:name="com.android.vending.BILLING"/>';
+    const app = '<application><meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false"/>' +
+      '<meta-data android:name="poker_diagnostics_enabled" android:value="false"/></application></manifest>';
+    const verify = options => spawnSync(process.execPath,
+      [path.join(rootDir, 'mobile/poker/verify-android-diagnostics.mjs'), manifest, 'stage'],
+      { env: options, encoding: 'utf8' });
+    writeFileSync(manifest, base + permission + app);
+    assert.equal(verify(env).status, 0);
+    assert.notEqual(verify({ ...env, MOBILE_STAGE_BILLING: '0' }).status, 0);
+    writeFileSync(manifest, base + app);
+    assert.notEqual(verify(env).status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

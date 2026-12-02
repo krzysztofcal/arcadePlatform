@@ -15,6 +15,10 @@ on:
         description: Build and request protected signing of a Stage AAB
         type: boolean
         default: false
+      stageBilling:
+        description: Include the Stage-only Google Play product catalog in the Stage AAB
+        type: boolean
+        default: false
       versionName:
         description: Stage AAB version name (x.y.z)
         type: string
@@ -67,6 +71,7 @@ jobs:
       SOURCE_SHA: ${{ github.event.pull_request.head.sha || inputs.sourceSha }}
       PR_NUMBER: ${{ github.event.pull_request.number || inputs.prNumber }}
       MOBILE_STAGE_AAB: ${{ inputs.stageAab && '1' || '0' }}
+      MOBILE_STAGE_BILLING: ${{ inputs.stageBilling && '1' || '0' }}
       MOBILE_VERSION_NAME: ${{ inputs.versionName }}
       MOBILE_VERSION_CODE: ${{ inputs.versionCode }}
       GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2 -Xmx2g'
@@ -84,6 +89,7 @@ jobs:
           free -h
           test "$(df -Pk . | awk 'NR==2 {print $4}')" -ge 6291456
           test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$MOBILE_STAGE_BILLING" != 1 || test "$MOBILE_STAGE_AAB" = 1
           if [ "$MOBILE_STAGE_AAB" = 1 ]; then
             [[ "$MOBILE_VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
             [[ "$MOBILE_VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]]
@@ -95,7 +101,7 @@ jobs:
           echo "MOBILE_PREVIEW_BINDING=$RUNNER_TEMP/mobile-preview-binding.json" >> "$GITHUB_ENV"
       # These tests run only here, so test-only synchronize must not skip them.
       - name: Fundamental security checks
-        run: env -u MOBILE_STAGE_AAB -u MOBILE_VERSION_NAME -u MOBILE_VERSION_CODE node --test tests/mobile-poker-security.test.mjs tests/mobile-poker-preview.test.mjs tests/mobile-poker-audio.test.mjs tests/mobile-poker-channel.test.mjs
+        run: env -u MOBILE_STAGE_AAB -u MOBILE_STAGE_BILLING -u MOBILE_VERSION_NAME -u MOBILE_VERSION_CODE node --test tests/mobile-poker-security.test.mjs tests/mobile-poker-preview.test.mjs tests/mobile-poker-audio.test.mjs tests/mobile-poker-channel.test.mjs
       - name: Resolve matching native Preview before build costs
         id: preview
         env:
@@ -215,6 +221,8 @@ jobs:
       PR_NUMBER: ${{ inputs.prNumber }}
       MOBILE_VERSION_NAME: ${{ inputs.versionName }}
       MOBILE_VERSION_CODE: ${{ inputs.versionCode }}
+      MOBILE_STAGE_AAB: '1'
+      MOBILE_STAGE_BILLING: ${{ inputs.stageBilling && '1' || '0' }}
       STAGE_UPLOAD_CERT_SHA256: ${{ vars.ANDROID_STAGE_UPLOAD_CERT_SHA256 }}
     steps:
       - uses: actions/checkout@v4
@@ -261,8 +269,8 @@ jobs:
           set -euo pipefail
           (cd unsigned && sha256sum -c SHA256SUMS)
           bash mobile/poker/verify-stage-aab.sh unsigned/unsigned.aab
-          jq -e --arg sha "$SOURCE_SHA" --arg v "$MOBILE_VERSION_NAME" --arg n "$MOBILE_VERSION_CODE" --arg pr "$PR_NUMBER" '
-            .sha==$sha and .channel=="stage" and .appId=="pl.kcswh.arcadepoker.stage" and
+          jq -e --arg billing "$MOBILE_STAGE_BILLING" --arg sha "$SOURCE_SHA" --arg v "$MOBILE_VERSION_NAME" --arg n "$MOBILE_VERSION_CODE" --arg pr "$PR_NUMBER" '
+            (.stageBilling == ($billing == "1")) and .sha==$sha and .channel=="stage" and .appId=="pl.kcswh.arcadepoker.stage" and
             .supabaseProjectRef=="krydukthwdvccggbyjfw" and .versionName==$v and
             (.versionCode|tostring)==$n and (.prNumber|tostring)==$pr and
             .apiOrigin==("https://deploy-preview-"+$pr+"--playkcswh.netlify.app") and

@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import security from './security.cjs';
 import { assertLobbyPackaged, lobbyEntry } from './licensed-audio.mjs';
-import { assertChannelIdentity, releaseVersion, resolveChannel } from './configure-android.mjs';
+import { assertChannelIdentity, releaseVersion, stageBillingEnabled, resolveChannel } from './configure-android.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const out = path.join(here, 'www');
@@ -17,6 +17,7 @@ const appId = capacitorConfig?.appId;
 const channel = resolveChannel(process.env);
 assertChannelIdentity(channel, appId);
 const version = releaseVersion(channel);
+const stageBilling = stageBillingEnabled(channel);
 let config;
 let key;
 let binding = null;
@@ -202,5 +203,5 @@ for (const name of [...pages, 'index.html']) {
 }
 const pkgVersion = JSON.parse(await readFile(path.join(here, 'package.json'), 'utf8')).version;
 const channelFields = channel === 'production' || process.env.MOBILE_STAGE_AAB === '1' ? { channel, versionName: version.name } : {};
-await put('build-receipt.json', JSON.stringify({ sha: config.sha, ...channelFields, prNumber: binding?.prNumber || null, preview: binding || null, appId: capacitorConfig.appId, version: pkgVersion, versionCode: version.code, apiOrigin: config.apiOrigin, supabaseUrl: config.supabaseUrl, supabaseProjectRef: key.ref, wsUrl: config.wsUrl, audio: { files: audioFiles }, securityChecks: { csp: 'PASS', sri: 'PASS', checkedPages: pages.length + 1 }, sourcePages: pages, updateModel: 'bundled assets; new APK required' }, null, 2));
+await put('build-receipt.json', JSON.stringify({ sha: config.sha, ...channelFields, ...(process.env.MOBILE_STAGE_AAB === '1' ? { stageBilling } : {}), prNumber: binding?.prNumber || null, preview: binding || null, appId: capacitorConfig.appId, version: pkgVersion, versionCode: version.code, apiOrigin: config.apiOrigin, supabaseUrl: config.supabaseUrl, supabaseProjectRef: key.ref, wsUrl: config.wsUrl, audio: { files: audioFiles }, securityChecks: { csp: 'PASS', sri: 'PASS', checkedPages: pages.length + 1 }, sourcePages: pages, updateModel: 'bundled assets; new APK required' }, null, 2));
 process.stdout.write('Packaged shared Poker/account assets at SHA ' + config.sha + '\n');
