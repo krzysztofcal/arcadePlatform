@@ -99,15 +99,17 @@ export async function diagnosePrice(api) {
 async function writeThenRead(write, read, accepted) {
   let writeFailure;
   try { await write(); } catch (error) {
-    writeFailure = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599
+    const code = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599
       ? 'mutation_http_' + error.status
       : 'mutation_unconfirmed';
+    writeFailure = Object.assign(new Error(code),{google:error?.google});
   }
   let result;
   try { result = await read(); } catch {
-    throw new Error(writeFailure ? writeFailure + '_readback_unconfirmed' : 'mutation_readback_unconfirmed');
+    const code = writeFailure ? writeFailure.message + '_readback_unconfirmed' : 'mutation_readback_unconfirmed';
+    throw Object.assign(new Error(code),{google:writeFailure?.google});
   }
-  requireThat(accepted(result),writeFailure ?? 'mutation_readback_mismatch');
+  if (!accepted(result)) throw writeFailure ?? new Error('mutation_readback_mismatch');
   return result;
 }
 export async function catalog(r,api) {
@@ -144,7 +146,8 @@ export async function catalog(r,api) {
       regions[0].price = r.to;
       version = initial.regionsVersion;
       requireThat(matches(version?.version,/^[0-9]{4}\/[0-9]{2}$/), 'regions_version_unconfirmed');
-      request = {packageName:stage,productId:r.sku,
+      requireThat(Array.isArray(initial.listings) && initial.listings.length > 0,'product_listings_unconfirmed');
+      request = {packageName:stage,productId:r.sku,listings:initial.listings,
         purchaseOptions:expected.purchaseOptions.map(({ state, ...writable }) => writable)};
     }
   }
@@ -206,11 +209,29 @@ async function github(path) {
   requireThat(response.ok,'github_http_' + response.status);
   return response.json();
 }
+export function googleErrorDetails(error) {
+  const values = Array.isArray(error?.details) ? error.details : [];
+  const info = values.find(detail => detail?.['@type'] === 'type.googleapis.com/google.rpc.ErrorInfo');
+  const bad = values.find(detail => detail?.['@type'] === 'type.googleapis.com/google.rpc.BadRequest');
+  const legacy = Array.isArray(error?.errors) ? error.errors : [];
+  const violations = Array.isArray(bad?.fieldViolations) ? bad.fieldViolations : [];
+  const safeReason = value => matches(value,/^[A-Za-z][A-Za-z0-9_]{0,62}$/);
+  const fields = [...violations.slice(0,8).map(item=>item?.field),
+    ...legacy.slice(0,8).filter(item=>item?.locationType === 'parameter').map(item=>item.location)]
+    .filter(field => matches(field,/^[a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z][a-zA-Z0-9_]*|\[[0-9]{1,4}\])*$/) &&
+      field.length <= 120 && /^(requests|oneTimeProduct|listings|purchaseOptions|regionsVersion|updateMask|allowMissing|latencyTolerance|packageName|productId)(?:[.\[]|$)/.test(field));
+  return {
+    ...(matches(error?.status,/^[A-Z][A-Z_]{1,39}$/) && {status:error.status}),
+    ...(safeReason(info?.reason) && {reason:info.reason}),
+    ...(safeReason(legacy[0]?.reason) && {legacyReason:legacy[0].reason}),
+    ...(fields.length && {fields:[...new Set(fields)].slice(0,8)})
+  };
+}
 async function responseJson(response,phase) {
   if (response.ok) return response.json();
   const body = await response.json().catch(()=>null);
-  const providerStatus = body?.error?.status === 'NOT_FOUND' ? 'NOT_FOUND' : undefined;
-  throw Object.assign(new Error(phase + '_http_' + response.status),{status:response.status,providerStatus});
+  const google = googleErrorDetails(body?.error);
+  throw Object.assign(new Error(phase + '_http_' + response.status),{status:response.status,providerStatus:google.status,google});
 }
 export async function publisher(credentials,writer) {
   const expected = (writer ? 'play-console-stage-writer' : 'play-console-stage-mcp') +
@@ -367,6 +388,7 @@ async function main(mode) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv[2]).catch(error=>{
     console.error(matches(error?.message,/^[a-z][a-z0-9_]{2,80}$/) ? error.message : 'stage_play_operation_unconfirmed');
+    if (error?.google && Object.keys(error.google).length) console.error('google_error ' + JSON.stringify(error.google));
     process.exitCode = 1;
   });
 }
