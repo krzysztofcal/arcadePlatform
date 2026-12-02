@@ -197,3 +197,14 @@ than retrying indefinitely.
 - Most of the rounds went into emulator behaviour that the docs do not describe: GPU mode, WebView renderer vs main-process crash, netsim Wi-Fi not captured, `svc data` not covering eth0, capture clock offset. The coordinator diagnosed these from run evidence. Several were partly avoidable by reading the official docs first (see PR #1402).
 - The coordinator made the last four fixes directly while the worker was over quota: DNS-only vs connection split, iptables offline, adb root ordering, clock markers and apt retry.
 - On the critical path. Coordinator about 5 h, mostly waiting on CI runs (estimate). Coordinator tokens unknown; no measured net saving.
+
+### Attempt 25 — #1306 D4=C consent-gating spike: APK PR #1405 and emulator Test C PR #1406 (Claude Code)
+
+- Two parallel tasks. The first launch of both failed in 3 s because the wrapper default model `gemini-3.8-flash-high` no longer exists. The relaunch used `--model gemini-4-hydrogen-high`; the wrapper default was then updated locally at OWNER request.
+- Spike APK: one run, 322 s wrapper wall (measured), 222,608 tokens (CLI-reported). Accepted first pass; the only removed assertion was the intentionally superseded `deleteUnsentReports()`-in-`load()` guard.
+- Test C: two runs in one conversation, 461 s + 147 s (measured), cumulative 404,412 tokens (CLI-reported). The first version refactored the shared Test A network check against instructions; the coordinator verified it as a parameter extraction with unchanged semantics. The coordinator fixed the `pull_request` default for `gatePr` and its test.
+- Emulator run 1 exposed two harness bugs, both diagnosed by the coordinator from logs:
+  - unquoted `adb shell run-as … sh -c` listed only top-level entries; the POST positive control caught it;
+  - the repeated-crash dialog kept the process alive.
+  The follow-up fix was accepted; run 46738504770 PASSED 17/17.
+- On the critical path. Coordinator about 1.5 h including CI waits (estimate). Coordinator tokens unknown; no measured net saving.

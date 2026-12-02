@@ -4,16 +4,24 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   EXPECTED_ALL_CHECK_IDS,
+  EXPECTED_ALL_TEST_C_CHECK_IDS,
   EXPECTED_CONSOLE_CHECK_IDS,
+  EXPECTED_CONSOLE_C_CHECK_IDS,
   EXPECTED_TEST_A_CHECK_IDS,
   EXPECTED_TEST_B_CHECK_IDS,
+  EXPECTED_TEST_C_CHECK_IDS,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
+  buildRunAsShellCommand,
   computeUidNetstatsDelta,
   evaluateConsoleEvents,
   evaluateOverallStatus,
   evaluateTestANetworkChecks,
   evaluateTestBNetworkChecks,
+  evaluateTestCConsoleEvents,
+  evaluateTestCNetworkChecks,
+  evaluateTestCPostLogcat,
+  evaluateTestCPreLogcat,
   extractHostsFromCaptureText,
   filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
@@ -22,8 +30,12 @@ import {
   findUiNodeByLabel,
   computePcapClockOffset,
   formatStepSummaryMarkdown,
+  formatTestCStepSummaryMarkdown,
+  inspectMergedManifestForFirebaseInit,
   isCrashlyticsDataPath,
   isCrashlyticsPendingReportFilePath,
+  matchForbiddenPreConsentPaths,
+  parseAndValidateRunAsAppDataListing,
   parseAppFilesListing,
   parseAppUidFromPackageDumpsys,
   parseDefaultRouteDev,
@@ -34,6 +46,7 @@ import {
   redactFileListing,
   selectMainProcessPid,
   signServiceAccountJwt,
+  summarizeAppDataCategories,
   verifyCrashWindowLogcat,
 } from './android-diagnostics-helpers.mjs';
 
@@ -107,6 +120,84 @@ function listAppFilesViaRunAs() {
     lsListing,
     filePaths,
   };
+}
+
+function listFullAppDataDirViaRunAs() {
+  const idRes = adbAllowFail(['shell', buildRunAsShellCommand(PACKAGE_ID, 'id')], { timeoutMs: 10_000 });
+  if (!idRes.ok) {
+    throw new Error(`run-as unavailable for ${PACKAGE_ID}: ${(idRes.stderr || idRes.stdout).trim()}`);
+  }
+  const cmd = buildRunAsShellCommand(PACKAGE_ID, 'cd . && find .');
+  const res = adbAllowFail(['shell', cmd], { timeoutMs: 25_000 });
+  const parsed = parseAndValidateRunAsAppDataListing({
+    ok: res.ok,
+    stdout: res.stdout,
+    stderr: res.stderr,
+  });
+  if (!parsed.ok) {
+    throw new Error(
+      `run-as app data listing failed (${parsed.reason}): paths=${parsed.paths.length}, stderr="${String(res.stderr || '').trim().slice(0, 200)}"`,
+    );
+  }
+  return parsed.paths;
+}
+
+function findSdkBinary(toolName) {
+  const pathCheck = runCmdAllowFail('which', [toolName], { timeoutMs: 5_000 });
+  if (pathCheck.ok && pathCheck.stdout.trim()) {
+    return pathCheck.stdout.trim().split(/\r?\n/)[0];
+  }
+  const sdkRoots = [
+    process.env.ANDROID_HOME,
+    process.env.ANDROID_SDK_ROOT,
+    '/usr/local/lib/android/sdk',
+  ].filter(Boolean);
+  for (const sdkRoot of sdkRoots) {
+    if (!existsSync(sdkRoot)) continue;
+    if (toolName === 'aapt2') {
+      const btDir = path.join(sdkRoot, 'build-tools');
+      if (existsSync(btDir)) {
+        const versions = readdirSync(btDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+        for (const ver of versions) {
+          const candidate = path.join(btDir, ver, 'aapt2');
+          if (existsSync(candidate)) return candidate;
+        }
+      }
+    } else if (toolName === 'apkanalyzer') {
+      const cmdDir = path.join(sdkRoot, 'cmdline-tools');
+      if (existsSync(cmdDir)) {
+        const versions = readdirSync(cmdDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+        for (const ver of versions) {
+          const candidate = path.join(cmdDir, ver, 'bin', 'apkanalyzer');
+          if (existsSync(candidate)) return candidate;
+        }
+      }
+      const legacy = path.join(sdkRoot, 'tools', 'bin', 'apkanalyzer');
+      if (existsSync(legacy)) return legacy;
+    }
+  }
+  return '';
+}
+
+function dumpApkMergedManifest(apkPath) {
+  const aapt2Bin = findSdkBinary('aapt2');
+  if (aapt2Bin) {
+    let res = runCmdAllowFail(aapt2Bin, ['dump', 'xmltree', '--file', 'AndroidManifest.xml', apkPath], { timeoutMs: 30_000 });
+    if (!res.ok || !res.stdout.trim()) {
+      res = runCmdAllowFail(aapt2Bin, ['dump', 'xmltree', apkPath, '--file', 'AndroidManifest.xml'], { timeoutMs: 30_000 });
+    }
+    if (res.ok && res.stdout.trim()) {
+      return { tool: 'aapt2', text: res.stdout };
+    }
+  }
+  const apkAnalyzerBin = findSdkBinary('apkanalyzer');
+  if (apkAnalyzerBin) {
+    const res = runCmdAllowFail(apkanalyzerBin, ['manifest', 'print', apkPath], { timeoutMs: 30_000 });
+    if (res.ok && res.stdout.trim()) {
+      return { tool: 'apkanalyzer', text: res.stdout };
+    }
+  }
+  throw new Error('Unable to dump merged AndroidManifest.xml via aapt2 or apkanalyzer');
 }
 
 function readCrashlyticsFilesMap(filePaths) {
@@ -390,9 +481,19 @@ function pickWebViewTarget(targets) {
   return pages.find((t) => typeof t.url === 'string' && t.url.startsWith('https://localhost')) || pages[0] || null;
 }
 
-async function triggerSelfTestViaCdp(socketName) {
+async function waitForWebViewDevToolsSocket(maxWaitSec = 20) {
+  for (let i = 0; i < maxWaitSec; i += 1) {
+    const socket = findWebViewDevToolsSocket();
+    if (socket) return socket;
+    await sleep(1000);
+  }
+  return null;
+}
+
+async function withWebViewCdpSession(socketName, fn) {
   adbAllowFail(['forward', '--remove', `tcp:${CDP_PORT}`]);
   adb(['forward', `tcp:${CDP_PORT}`, `localabstract:${socketName}`]);
+  let activeSession = null;
   try {
     let targets = null;
     for (let i = 0; i < 10; i += 1) {
@@ -405,73 +506,113 @@ async function triggerSelfTestViaCdp(socketName) {
       await sleep(1000);
     }
 
-    let target = pickWebViewTarget(targets);
+    const target = pickWebViewTarget(targets);
     if (!target) {
       throw new Error('No WebView page target exposed via CDP');
     }
 
-    let session = new CdpSession(target.webSocketDebuggerUrl);
-    await session.connect();
-    try {
-      const pathNow = await session.evaluate('window.location.pathname');
-      if (pathNow !== '/account.html') {
-        logInfo(`CDP navigating from ${pathNow} to /account.html`);
-        await session.evaluate("window.location.assign('/account.html')");
-        session.close();
-        await sleep(2500);
+    activeSession = new CdpSession(target.webSocketDebuggerUrl);
+    await activeSession.connect();
 
-        let reconnected = false;
-        for (let i = 0; i < 10; i += 1) {
-          try {
-            const refreshed = await listCdpTargets();
-            const nextTarget = pickWebViewTarget(refreshed);
-            if (nextTarget) {
-              session = new CdpSession(nextTarget.webSocketDebuggerUrl);
-              await session.connect();
-              reconnected = true;
-              break;
-            }
-          } catch {
-            // Retry target attach after navigation.
-          }
-          await sleep(1000);
-        }
-        if (!reconnected) {
-          throw new Error('Failed to reattach CDP after navigating to /account.html');
-        }
-      }
+    const ensureOnAccountPage = async () => {
+      const pathNow = await activeSession.evaluate('window.location.pathname');
+      if (pathNow === '/account.html') return;
+      logInfo(`CDP navigating from ${pathNow} to /account.html`);
+      await activeSession.evaluate("window.location.assign('/account.html')");
+      activeSession.close();
+      await sleep(2500);
 
-      let clicked = false;
-      for (let i = 0; i < 15; i += 1) {
-        const result = await session.evaluate(`(() => {
-          if (window.location.pathname !== '/account.html') {
-            return { ready: false, reason: 'path:' + window.location.pathname };
+      let reconnected = false;
+      for (let i = 0; i < 10; i += 1) {
+        try {
+          const refreshed = await listCdpTargets();
+          const nextTarget = pickWebViewTarget(refreshed);
+          if (nextTarget) {
+            activeSession = new CdpSession(nextTarget.webSocketDebuggerUrl);
+            await activeSession.connect();
+            reconnected = true;
+            break;
           }
-          const buttons = Array.from(document.querySelectorAll('button'));
-          const btn = buttons.find((b) => (b.textContent || '').trim() === '${SELFTEST_LABEL}');
-          if (!btn) {
-            return { ready: false, reason: 'button_missing', readyState: document.readyState };
-          }
-          btn.click();
-          return { ready: true, path: window.location.pathname };
-        })()`);
-        if (result && result.ready) {
-          clicked = true;
-          break;
+        } catch {
+          // Retry target attach after navigation.
         }
         await sleep(1000);
       }
-      if (!clicked) {
-        throw new Error(`Button "${SELFTEST_LABEL}" not found on /account.html via CDP`);
+      if (!reconnected) {
+        throw new Error('Failed to reattach CDP after navigating to /account.html');
       }
-      // Allow the self-test click and scheduled 0ms/250ms error handlers to settle before closing CDP.
-      await sleep(1500);
-    } finally {
-      session.close();
-    }
+    };
+
+    return await fn({
+      getSession: () => activeSession,
+      ensureOnAccountPage,
+    });
   } finally {
+    if (activeSession) activeSession.close();
     adbAllowFail(['forward', '--remove', `tcp:${CDP_PORT}`]);
   }
+}
+
+async function triggerSelfTestViaCdp(socketName) {
+  return withWebViewCdpSession(socketName, async ({ getSession, ensureOnAccountPage }) => {
+    await ensureOnAccountPage();
+    const session = getSession();
+    let clicked = false;
+    for (let i = 0; i < 15; i += 1) {
+      const result = await session.evaluate(`(() => {
+        if (window.location.pathname !== '/account.html') {
+          return { ready: false, reason: 'path:' + window.location.pathname };
+        }
+        const buttons = Array.from(document.querySelectorAll('button'));
+        const btn = buttons.find((b) => (b.textContent || '').trim() === '${SELFTEST_LABEL}');
+        if (!btn) {
+          return { ready: false, reason: 'button_missing', readyState: document.readyState };
+        }
+        btn.click();
+        return { ready: true, path: window.location.pathname };
+      })()`);
+      if (result && result.ready) {
+        clicked = true;
+        break;
+      }
+      await sleep(1000);
+    }
+    if (!clicked) {
+      throw new Error(`Button "${SELFTEST_LABEL}" not found on /account.html via CDP`);
+    }
+    // Allow the self-test click and scheduled 0ms/250ms error handlers to settle before closing CDP.
+    await sleep(1500);
+  });
+}
+
+async function callPokerDiagnosticsQaViaCdp(methodName, argObj = undefined) {
+  const socketName = await waitForWebViewDevToolsSocket(20);
+  if (!socketName) {
+    throw new Error(`WebView DevTools socket not exposed for PokerDiagnosticsQa.${methodName}()`);
+  }
+  return withWebViewCdpSession(socketName, async ({ getSession, ensureOnAccountPage }) => {
+    await ensureOnAccountPage();
+    const session = getSession();
+    const argJson = argObj === undefined ? '' : JSON.stringify(argObj);
+    let ready = false;
+    for (let i = 0; i < 15; i += 1) {
+      const probe = await session.evaluate(
+        `Boolean(window.PokerDiagnosticsQa && typeof window.PokerDiagnosticsQa[${JSON.stringify(methodName)}] === 'function')`,
+      );
+      if (probe === true) {
+        ready = true;
+        break;
+      }
+      await sleep(1000);
+    }
+    if (!ready) {
+      throw new Error(`window.PokerDiagnosticsQa.${methodName} not available via CDP`);
+    }
+    const expr = argObj === undefined
+      ? `window.PokerDiagnosticsQa[${JSON.stringify(methodName)}]()`
+      : `window.PokerDiagnosticsQa[${JSON.stringify(methodName)}](${argJson})`;
+    return session.evaluate(expr);
+  });
 }
 
 async function dumpUiNodes() {
@@ -796,7 +937,7 @@ function readLogcatLineCount(logcatPath) {
   }
 }
 
-function printCrashWindowEvidence({ phaseLabel, logcatPath, startLine }) {
+function printCrashWindowEvidence({ phaseLabel, logcatPath, startLine, pid = '' }) {
   let crashWindowRaw = '';
   process.stdout.write(`\n[qa-crash] === ${phaseLabel} crash-window logcat (max 60) ===\n`);
   if (logcatPath && existsSync(logcatPath)) {
@@ -819,7 +960,7 @@ function printCrashWindowEvidence({ phaseLabel, logcatPath, startLine }) {
   process.stdout.write(`[qa-crash] === ${phaseLabel} files/.crashlytics.v3 before relaunch (${fileNames.length}) ===\n`);
   process.stdout.write(`${fileNames.length ? fileNames.join('\n') : `(none; ok=${crashlyticsFilesRes.ok})`}\n`);
 
-  return verifyCrashWindowLogcat(crashWindowRaw, PACKAGE_ID);
+  return verifyCrashWindowLogcat(crashWindowRaw, PACKAGE_ID, { pid });
 }
 
 function printSdkLifecycleLogcatWindow({ label, logcatPath, startLine, endLine, appPids = [] }) {
@@ -840,7 +981,7 @@ function printSdkLifecycleLogcatWindow({ label, logcatPath, startLine, endLine, 
   }
 }
 
-async function triggerAndVerifyAppCrash({ phaseLabel, logcatPath }) {
+async function triggerAndVerifyAppCrash({ phaseLabel, logcatPath, allowForceStopAfterAmCrash = false }) {
   let pidBefore = '';
   try {
     pidBefore = resolveMainAppPid();
@@ -872,18 +1013,36 @@ async function triggerAndVerifyAppCrash({ phaseLabel, logcatPath }) {
       break;
     }
   }
-  const logcatCheck = printCrashWindowEvidence({ phaseLabel, logcatPath, startLine });
+  const logcatCheck = printCrashWindowEvidence({ phaseLabel, logcatPath, startLine, pid: pidBefore });
 
-  if (pidAfter && pidAfter === pidBefore) {
-    throw new Error(`${phaseLabel}: main app PID ${pidBefore} unchanged after am crash (waited 20s)`);
-  }
   if (!logcatCheck.hasJavaFatalProcess || logcatCheck.hasNativeCrash) {
     throw new Error(
       `${phaseLabel}: expected Java FATAL EXCEPTION for ${PACKAGE_ID} without Native crash (javaFatal=${logcatCheck.hasJavaFatalProcess}, nativeCrash=${logcatCheck.hasNativeCrash}, sandboxedLines=${logcatCheck.sandboxedProcessLines.length})`,
     );
   }
 
-  return `alive=true, foreground=${fg.inForeground}, pidBefore=${pidBefore}, pidAfter=${pidAfter || 'gone'}, method=am_crash_pid, javaFatal=${logcatCheck.hasJavaFatalProcess}, nativeCrash=${logcatCheck.hasNativeCrash}`;
+  let crashCompletion = 'pid_exit';
+  if (pidAfter && pidAfter === pidBefore) {
+    if (!allowForceStopAfterAmCrash) {
+      throw new Error(`${phaseLabel}: main app PID ${pidBefore} unchanged after am crash (waited 20s)`);
+    }
+    if (!logcatCheck.hasJavaFatalForPid || !logcatCheck.hasAmCrashForPid) {
+      throw new Error(
+        `${phaseLabel}: main app PID ${pidBefore} unchanged after am crash (waited 20s; javaFatalForPid=${logcatCheck.hasJavaFatalForPid}, amCrashForPid=${logcatCheck.hasAmCrashForPid})`,
+      );
+    }
+    logInfo(`${phaseLabel}: PID ${pidBefore} still alive after 20s with FATAL EXCEPTION + am_crash; forcing am force-stop ${PACKAGE_ID}`);
+    adb(['shell', 'am', 'force-stop', PACKAGE_ID], { timeoutMs: 15_000 });
+    await waitForAppSettle(1);
+    pidAfter = getAppPid();
+    if (pidAfter && pidAfter === pidBefore) {
+      throw new Error(`${phaseLabel}: main app PID ${pidBefore} still alive after am force-stop`);
+    }
+    crashCompletion = 'am_crash+force_stop';
+  }
+
+  const completionSuffix = allowForceStopAfterAmCrash ? `, crashCompletion=${crashCompletion}` : '';
+  return `alive=true, foreground=${fg.inForeground}, pidBefore=${pidBefore}, pidAfter=${pidAfter || 'gone'}, method=am_crash_pid, javaFatal=${logcatCheck.hasJavaFatalProcess}, nativeCrash=${logcatCheck.hasNativeCrash}${completionSuffix}`;
 }
 
 function forceStopAndStartApp() {
@@ -1572,41 +1731,28 @@ async function fetchConsoleEventsForWindow({ accessToken, startTimeIso, endTimeI
   return { issuesById, allEvents };
 }
 
-async function cmdVerifyConsole() {
-  const outDir = process.env.QA_OUT_DIR;
-  const onSha = process.env.ON_SHA;
-  if (!outDir || !onSha) throw new Error('QA_OUT_DIR and ON_SHA are required');
-  mkdirSync(outDir, { recursive: true });
-
-  const bPath = path.join(outDir, 'test-b-emulator.json');
-  const resB = existsSync(bPath) ? JSON.parse(readFileSync(bPath, 'utf8')) : null;
-  const writeConsoleOut = (payload) => {
-    writeFileSync(path.join(outDir, 'test-b-console.json'), JSON.stringify(payload, null, 2));
-  };
-
-  if (!resB || resB.executionCompleted !== true) {
-    const checks = finalizePhaseChecks({
-      existingChecks: [],
-      executionCompleted: false,
-      expectedIds: EXPECTED_CONSOLE_CHECK_IDS,
-      incompleteReason: 'Test B emulator execution did not complete',
-    });
-    writeConsoleOut({ consoleCompleted: false, checks, matchedEventCount: 0, fatalCount: 0, nonFatalCodes: [], allowlistedKeys: {}, issueSummaries: [] });
-    process.exitCode = 1;
-    return;
-  }
-
+async function pollCrashlyticsConsole({
+  expectedIds,
+  startTimeIso,
+  incompleteCheckId,
+  incompleteCheckPhase,
+  emptyPayload,
+  writeOut,
+  evaluate,
+  isReady,
+  logLabel,
+}) {
   const rawKey = process.env.FIREBASE_CRASHLYTICS_RO_KEY;
   if (!rawKey || !rawKey.trim()) {
     const checks = finalizePhaseChecks({
       existingChecks: [],
       executionCompleted: false,
-      expectedIds: EXPECTED_CONSOLE_CHECK_IDS,
+      expectedIds,
       incompleteReason: 'FIREBASE_CRASHLYTICS_RO_KEY secret is missing',
     });
-    writeConsoleOut({ consoleCompleted: false, checks, matchedEventCount: 0, fatalCount: 0, nonFatalCodes: [], allowlistedKeys: {}, issueSummaries: [] });
+    writeOut({ ...emptyPayload, consoleCompleted: false, checks });
     process.exitCode = 1;
-    return;
+    return null;
   }
 
   let serviceAccount;
@@ -1616,18 +1762,16 @@ async function cmdVerifyConsole() {
     const checks = finalizePhaseChecks({
       existingChecks: [],
       executionCompleted: false,
-      expectedIds: EXPECTED_CONSOLE_CHECK_IDS,
+      expectedIds,
       incompleteReason: 'FIREBASE_CRASHLYTICS_RO_KEY is not valid JSON',
     });
-    writeConsoleOut({ consoleCompleted: false, checks, matchedEventCount: 0, fatalCount: 0, nonFatalCodes: [], allowlistedKeys: {}, issueSummaries: [] });
+    writeOut({ ...emptyPayload, consoleCompleted: false, checks });
     process.exitCode = 1;
-    return;
+    return null;
   }
 
-  const testBStartMs = Math.floor((resB.testBStartEpoch || Date.now() / 1000) * 1000);
-  const startTimeIso = new Date(testBStartMs).toISOString();
   const deadlineMs = Date.now() + 8 * 60 * 1000;
-  let evaluation = evaluateConsoleEvents({ events: [], issuesById: new Map(), testBStartMs, expectedSha: onSha });
+  let evaluation = evaluate([], new Map());
 
   try {
     const accessToken = await exchangeGoogleAccessToken(serviceAccount);
@@ -1642,18 +1786,10 @@ async function cmdVerifyConsole() {
         startTimeIso,
         endTimeIso,
       });
-      evaluation = evaluateConsoleEvents({
-        events: allEvents,
-        issuesById,
-        testBStartMs,
-        expectedSha: onSha,
-      });
-      logInfo(`Console poll #${poll}: issues=${issuesById.size}, matchedEvents=${evaluation.matchedEventCount}, fatal=${evaluation.fatalCount}, nonFatals=[${evaluation.nonFatalCodes.join(', ')}]`);
+      evaluation = evaluate(allEvents, issuesById);
+      logInfo(logLabel(poll, issuesById.size, evaluation));
 
-      if (evaluation.fatalOk && evaluation.nonFatalsOk) {
-        break;
-      }
-      if (Date.now() >= deadlineMs) {
+      if (isReady(evaluation) || Date.now() >= deadlineMs) {
         break;
       }
       await sleep(15_000);
@@ -1661,20 +1797,74 @@ async function cmdVerifyConsole() {
   } catch (err) {
     const checks = finalizePhaseChecks({
       existingChecks: [{
-        id: 'console_api_error',
-        phase: 'Console',
+        id: incompleteCheckId,
+        phase: incompleteCheckPhase,
         name: 'Crashlytics console API query',
         status: 'FAIL',
         details: err.message,
       }],
       executionCompleted: false,
-      expectedIds: EXPECTED_CONSOLE_CHECK_IDS,
+      expectedIds,
       incompleteReason: `Console verification error: ${err.message}`,
     });
-    writeConsoleOut({ consoleCompleted: false, checks, matchedEventCount: 0, fatalCount: 0, nonFatalCodes: [], allowlistedKeys: {}, issueSummaries: [] });
+    writeOut({ ...emptyPayload, consoleCompleted: false, checks });
+    process.exitCode = 1;
+    return null;
+  }
+
+  return evaluation;
+}
+
+async function cmdVerifyConsole() {
+  const outDir = process.env.QA_OUT_DIR;
+  const onSha = process.env.ON_SHA;
+  if (!outDir || !onSha) throw new Error('QA_OUT_DIR and ON_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+
+  const bPath = path.join(outDir, 'test-b-emulator.json');
+  const resB = existsSync(bPath) ? JSON.parse(readFileSync(bPath, 'utf8')) : null;
+  const writeConsoleOut = (payload) => {
+    writeFileSync(path.join(outDir, 'test-b-console.json'), JSON.stringify(payload, null, 2));
+  };
+  const emptyPayload = {
+    matchedEventCount: 0,
+    fatalCount: 0,
+    nonFatalCodes: [],
+    allowlistedKeys: {},
+    issueSummaries: [],
+  };
+
+  if (!resB || resB.executionCompleted !== true) {
+    const checks = finalizePhaseChecks({
+      existingChecks: [],
+      executionCompleted: false,
+      expectedIds: EXPECTED_CONSOLE_CHECK_IDS,
+      incompleteReason: 'Test B emulator execution did not complete',
+    });
+    writeConsoleOut({ consoleCompleted: false, checks, ...emptyPayload });
     process.exitCode = 1;
     return;
   }
+
+  const testBStartMs = Math.floor((resB.testBStartEpoch || Date.now() / 1000) * 1000);
+  const startTimeIso = new Date(testBStartMs).toISOString();
+  const evaluation = await pollCrashlyticsConsole({
+    expectedIds: EXPECTED_CONSOLE_CHECK_IDS,
+    startTimeIso,
+    incompleteCheckId: 'console_api_error',
+    incompleteCheckPhase: 'Console',
+    emptyPayload,
+    writeOut: writeConsoleOut,
+    evaluate: (allEvents, issuesById) => evaluateConsoleEvents({
+      events: allEvents,
+      issuesById,
+      testBStartMs,
+      expectedSha: onSha,
+    }),
+    isReady: (ev) => ev.fatalOk && ev.nonFatalsOk,
+    logLabel: (poll, issuesCount, ev) => `Console poll #${poll}: issues=${issuesCount}, matchedEvents=${ev.matchedEventCount}, fatal=${ev.fatalCount}, nonFatals=[${ev.nonFatalCodes.join(', ')}]`,
+  });
+  if (!evaluation) return;
 
   const checks = [
     {
@@ -1921,6 +2111,752 @@ function cmdVerifyBAndReport() {
   }
 }
 
+function readLogcatWindow(logcatPath, startLine, endLine) {
+  if (!logcatPath || !existsSync(logcatPath)) return '';
+  try {
+    const allLines = readFileSync(logcatPath, 'utf8').split(/\r?\n/);
+    const from = Math.max(0, (startLine || 1) - 1);
+    const to = typeof endLine === 'number' && endLine >= from ? endLine : allLines.length;
+    return allLines.slice(from, to).join('\n');
+  } catch {
+    return '';
+  }
+}
+
+function measureEmulatorClockOffsetMs() {
+  const hostBefore = Date.now();
+  const res = adbAllowFail(['shell', 'date', '+%s'], { timeoutMs: 5_000 });
+  const hostAfter = Date.now();
+  if (!res.ok) return 0;
+  const sec = Number(String(res.stdout || '').trim());
+  if (!Number.isFinite(sec)) return 0;
+  const hostMidSec = (hostBefore + hostAfter) / 2000;
+  return Math.round((sec - hostMidSec) * 1000);
+}
+
+async function cmdTestC() {
+  const outDir = process.env.QA_OUT_DIR;
+  const apkDir = process.env.APK_DIR;
+  const gatePr = process.env.GATE_PR || '0';
+  const gateSha = process.env.GATE_SHA;
+  if (!outDir || !apkDir || !gateSha) throw new Error('QA_OUT_DIR, APK_DIR, GATE_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+
+  const logcatPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'qa-logcat-c.txt');
+  const logcatHandle = startBackgroundLogcat(logcatPath);
+
+  const checks = [];
+  const state = {
+    gatePr,
+    gateSha,
+    executionCompleted: false,
+    failedPhase: null,
+    emulatorClockOffsetMs: 0,
+    staticManifest: {
+      tool: '',
+      hasFirebaseInitProvider: null,
+      crashlyticsCollectionEnabled: null,
+    },
+    testCStartEpoch: Date.now() / 1000,
+    preStartEpoch: null,
+    preCrashEpoch: null,
+    preCrashTimestampIso: '',
+    preEndEpoch: null,
+    consentStartEpoch: null,
+    consentGrantedTimestampIso: '',
+    postStartEpoch: null,
+    postEndEpoch: null,
+    preWindows: {
+      pre_install_cold_start: [null, null],
+      pre_selftest_before_crash: [null, null],
+      pre_crash_to_relaunch: [null, null],
+      pre_relaunch_wait: [null, null],
+    },
+    routeDevByWindow: {
+      pre_install_cold_start: '',
+      pre_selftest_before_crash: '',
+      pre_crash_to_relaunch: '',
+      pre_relaunch_wait: '',
+      post_consent_to_upload: '',
+    },
+    observedAppPids: {
+      pre: [],
+      post: [],
+      postRelaunch: [],
+    },
+    preFileCategories: { totalRedactedEntries: 0, rootCounts: {}, redactedEntries: [] },
+    preForbiddenFileCategories: {},
+    postMatchedFileCategories: {},
+    postMatchedFileCount: 0,
+    postDrainFileCategories: { totalRedactedEntries: 0, rootCounts: {}, redactedEntries: [] },
+    pcapMarkers: [],
+    checks,
+  };
+
+  let preLogStart = null;
+  let preLogEnd = null;
+  let preLogPrinted = false;
+  let postRelaunchLogStart = null;
+  let postRelaunchLogEnd = null;
+  let postLogPrinted = false;
+  let currentPhase = 'test-c:init';
+
+  try {
+    currentPhase = 'test-c:static-manifest';
+    const apkPath = findApkPath(apkDir, gateSha);
+    const dumped = dumpApkMergedManifest(apkPath);
+    const manifestCheck = inspectMergedManifestForFirebaseInit(dumped.text);
+    state.staticManifest = {
+      tool: dumped.tool,
+      hasFirebaseInitProvider: manifestCheck.hasFirebaseInitProvider,
+      crashlyticsCollectionEnabled: manifestCheck.crashlyticsCollectionEnabled,
+    };
+    checks.push({
+      id: 'c_static_no_firebase_init_provider',
+      phase: 'Test C Static',
+      name: 'Merged manifest has no FirebaseInitProvider',
+      status: manifestCheck.ok ? 'PASS' : 'FAIL',
+      details: manifestCheck.ok
+        ? `tool=${dumped.tool}, FirebaseInitProvider absent, firebase_crashlytics_collection_enabled=${manifestCheck.crashlyticsCollectionEnabled ?? 'unset'}`
+        : `tool=${dumped.tool}, reason=${manifestCheck.reason}, matches=[${manifestCheck.providerMatches.join('; ').slice(0, 200)}]`,
+    });
+    if (!manifestCheck.ok) {
+      throw new Error(`Static manifest check failed: ${manifestCheck.reason}`);
+    }
+
+    currentPhase = 'test-c:network-preflight';
+    assertEmulatorAlive(currentPhase);
+    const hideDialogsRes = adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
+    logInfo(`Test C settings put global hide_error_dialogs 1 ok=${hideDialogsRes.ok}${hideDialogsRes.stderr ? ` err=${hideDialogsRes.stderr.trim()}` : ''}`);
+    await ensureEmulatorEth0InternetReady('Test C', 90);
+    state.emulatorClockOffsetMs = measureEmulatorClockOffsetMs();
+    logInfo(`Test C emulator clock offset: ${state.emulatorClockOffsetMs}ms`);
+    emitPcapMarker(state, 'c-start');
+
+    const preWinAStart = Date.now() / 1000;
+    state.testCStartEpoch = preWinAStart;
+    state.preStartEpoch = preWinAStart;
+    state.preWindows.pre_install_cold_start[0] = preWinAStart;
+    preLogStart = readLogcatLineCount(logcatPath) + 1;
+
+    currentPhase = 'test-c:pre-install';
+    assertEmulatorAlive(currentPhase);
+    installFreshApk(apkPath);
+
+    currentPhase = 'test-c:pre-cold-start';
+    assertEmulatorAlive(currentPhase);
+    adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseCrashlytics', 'DEBUG'], { timeoutMs: 10_000 });
+    adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseInstallations', 'DEBUG'], { timeoutMs: 10_000 });
+    adbAllowFail(['shell', 'setprop', 'log.tag.FirebaseSessions', 'DEBUG'], { timeoutMs: 10_000 });
+    adbAllowFail(['shell', 'setprop', 'log.tag.PokerDiagnostics', 'DEBUG'], { timeoutMs: 10_000 });
+    coldStartApp();
+    await waitForAppSettle(5);
+    state.routeDevByWindow.pre_install_cold_start = probeDefaultRouteDev().dev || 'none';
+    const prePid1 = resolveMainAppPid() || getAppPid();
+    if (prePid1) state.observedAppPids.pre.push(prePid1);
+
+    currentPhase = 'test-c:pre-get-consent';
+    const preConsent = await callPokerDiagnosticsQaViaCdp('getConsent');
+    const preConsentOk = Boolean(
+      preConsent
+      && preConsent.granted === false
+      && preConsent.firebaseInitialized === false,
+    );
+    checks.push({
+      id: 'c_pre_install_consent_false',
+      phase: 'Test C PRE',
+      name: 'PRE install, cold start & getConsent()=false',
+      status: preConsentOk ? 'PASS' : 'FAIL',
+      details: `PR #${gatePr} (${gateSha.slice(0, 8)}, pid=${prePid1 || 'unknown'}, route=${state.routeDevByWindow.pre_install_cold_start}, getConsent=${JSON.stringify(preConsent)})`,
+    });
+    if (!preConsentOk) {
+      throw new Error(`Expected getConsent()={granted:false,firebaseInitialized:false}, got ${JSON.stringify(preConsent)}`);
+    }
+
+    const preWinBStart = Date.now() / 1000;
+    state.preWindows.pre_install_cold_start[1] = preWinBStart;
+    state.preWindows.pre_selftest_before_crash[0] = preWinBStart;
+
+    currentPhase = 'test-c:pre-selftest';
+    assertEmulatorAlive(currentPhase);
+    const preTriggerInfo = await triggerSelfTest();
+    state.routeDevByWindow.pre_selftest_before_crash = probeDefaultRouteDev().dev || 'none';
+    await waitForAppSettle(6);
+
+    const preWinCStart = Date.now() / 1000;
+    state.preWindows.pre_selftest_before_crash[1] = preWinCStart;
+    state.preWindows.pre_crash_to_relaunch[0] = preWinCStart;
+    state.preCrashEpoch = preWinCStart;
+    state.preCrashTimestampIso = new Date(Math.floor(preWinCStart * 1000)).toISOString();
+
+    currentPhase = 'test-c:pre-crash-relaunch';
+    assertEmulatorAlive(currentPhase);
+    const preCrashDetails = await triggerAndVerifyAppCrash({
+      phaseLabel: 'Test C PRE',
+      logcatPath,
+      allowForceStopAfterAmCrash: true,
+    });
+    state.routeDevByWindow.pre_crash_to_relaunch = probeDefaultRouteDev().dev || 'none';
+    assertEmulatorAlive('test-c:pre-relaunch');
+
+    const preWinDStart = Date.now() / 1000;
+    state.preWindows.pre_crash_to_relaunch[1] = preWinDStart;
+    state.preWindows.pre_relaunch_wait[0] = preWinDStart;
+
+    coldStartApp();
+    const prePid2Initial = resolveMainAppPid() || getAppPid();
+    if (prePid2Initial && !state.observedAppPids.pre.includes(prePid2Initial)) {
+      state.observedAppPids.pre.push(prePid2Initial);
+    }
+    const preWinDRouteInitial = probeDefaultRouteDev().dev || 'none';
+    logInfo('Test C PRE waiting ~90s after relaunch...');
+    await waitForAppSettle(90);
+    assertEmulatorAlive('test-c:pre-post-wait');
+    emitPcapMarker(state, 'c-pre-end');
+    const preWinDRoutePost = probeDefaultRouteDev().dev || 'none';
+    state.routeDevByWindow.pre_relaunch_wait = (preWinDRouteInitial === 'wlan0' || preWinDRoutePost === 'wlan0')
+      ? 'wlan0'
+      : (preWinDRoutePost !== 'none' ? preWinDRoutePost : preWinDRouteInitial);
+    const prePid2Post = resolveMainAppPid() || getAppPid();
+    if (prePid2Post && !state.observedAppPids.pre.includes(prePid2Post)) {
+      state.observedAppPids.pre.push(prePid2Post);
+    }
+
+    const preEnd = Date.now() / 1000;
+    state.preWindows.pre_relaunch_wait[1] = preEnd;
+    state.preEndEpoch = preEnd;
+    preLogEnd = readLogcatLineCount(logcatPath);
+
+    checks.push({
+      id: 'c_pre_selftest_crash_relaunch',
+      phase: 'Test C PRE',
+      name: 'PRE self-test, am crash, relaunch & 90s observe',
+      status: 'PASS',
+      details: `Triggered via ${preTriggerInfo.method}; ${preCrashDetails}; crashAt=${state.preCrashTimestampIso}; completed 90s wait`,
+    });
+
+    currentPhase = 'test-c:pre-inspect-files';
+    assertEmulatorAlive(currentPhase);
+    const preAllDataPaths = listFullAppDataDirViaRunAs();
+    state.preFileCategories = summarizeAppDataCategories(preAllDataPaths);
+    const preForbidden = matchForbiddenPreConsentPaths(preAllDataPaths);
+    state.preForbiddenFileCategories = preForbidden.categoryCounts;
+    checks.push({
+      id: 'c_pre_no_forbidden_files',
+      phase: 'Test C PRE',
+      name: 'PRE app data dir has zero Firebase/Crashlytics files',
+      status: preForbidden.ok ? 'PASS' : 'FAIL',
+      details: preForbidden.ok
+        ? `0 forbidden files across ${preAllDataPaths.length} entries (roots=${JSON.stringify(state.preFileCategories.rootCounts)})`
+        : `Forbidden categories=${JSON.stringify(preForbidden.categoryCounts)}, paths=${preForbidden.redactedMatchedPaths.slice(0, 10).join(', ')}`,
+    });
+
+    currentPhase = 'test-c:pre-inspect-logcat';
+    const preLogText = readLogcatWindow(logcatPath, preLogStart, preLogEnd);
+    const preLogEval = evaluateTestCPreLogcat(preLogText, state.observedAppPids.pre);
+    printSdkLifecycleLogcatWindow({
+      label: 'Test C PRE full window',
+      logcatPath,
+      startLine: preLogStart,
+      endLine: preLogEnd,
+      appPids: state.observedAppPids.pre,
+    });
+    preLogPrinted = true;
+    checks.push({
+      id: 'c_pre_logcat_skipped',
+      phase: 'Test C PRE',
+      name: 'PRE logcat consent=false firebase=skipped & no Firebase init',
+      status: preLogEval.ok ? 'PASS' : 'FAIL',
+      details: preLogEval.ok
+        ? `consent=false firebase=skipped matched (${preLogEval.skippedLines.length} line(s)); 0 FirebaseApp/FirebaseCrashlytics init lines for pids [${state.observedAppPids.pre.join(',')}]`
+        : `reason=${preLogEval.reason}, hasSkipped=${preLogEval.hasConsentSkipped}, forbiddenLines=${preLogEval.forbiddenInitLines.length}, pids=[${state.observedAppPids.pre.join(',')}]`,
+    });
+
+    currentPhase = 'test-c:post-preflight';
+    assertEmulatorAlive(currentPhase);
+    await ensureEmulatorEth0InternetReady('Test C POST', 30);
+    emitPcapMarker(state, 'c-post-start');
+
+    const consentStart = Date.now() / 1000;
+    state.consentStartEpoch = consentStart;
+    state.postStartEpoch = consentStart;
+    state.consentGrantedTimestampIso = new Date(Math.floor(consentStart * 1000)).toISOString();
+
+    currentPhase = 'test-c:post-set-consent';
+    const postConsent = await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true });
+    const postConsentOk = Boolean(
+      postConsent
+      && postConsent.granted === true
+      && postConsent.firebaseInitialized === true,
+    );
+    checks.push({
+      id: 'c_post_set_consent_true',
+      phase: 'Test C POST',
+      name: 'POST setConsent({granted:true}) resolves initialized=true',
+      status: postConsentOk ? 'PASS' : 'FAIL',
+      details: `setConsent(${JSON.stringify({ granted: true })}) -> ${JSON.stringify(postConsent)}`,
+    });
+    if (!postConsentOk) {
+      throw new Error(`Expected setConsent({granted:true})={granted:true,firebaseInitialized:true}, got ${JSON.stringify(postConsent)}`);
+    }
+
+    const postPidInitial = resolveMainAppPid() || getAppPid();
+    if (postPidInitial) state.observedAppPids.post.push(postPidInitial);
+    await waitForAppSettle(5);
+
+    currentPhase = 'test-c:post-inspect-files';
+    let postFilePaths = listFullAppDataDirViaRunAs();
+    let postFileMatch = matchForbiddenPreConsentPaths(postFilePaths);
+
+    currentPhase = 'test-c:post-selftest';
+    assertEmulatorAlive(currentPhase);
+    const postTriggerInfo = await triggerSelfTest();
+    await waitForAppSettle(6);
+
+    if (postFileMatch.ok) {
+      postFilePaths = listFullAppDataDirViaRunAs();
+      postFileMatch = matchForbiddenPreConsentPaths(postFilePaths);
+    }
+    state.postMatchedFileCategories = postFileMatch.categoryCounts;
+    state.postMatchedFileCount = postFileMatch.redactedMatchedPaths.length;
+    checks.push({
+      id: 'c_post_files_present',
+      phase: 'Test C POST',
+      name: 'POST app data dir finds Firebase/Crashlytics files',
+      status: !postFileMatch.ok ? 'PASS' : 'FAIL',
+      details: !postFileMatch.ok
+        ? `Positive file control matched ${postFileMatch.redactedMatchedPaths.length} redacted path(s): categories=${JSON.stringify(postFileMatch.categoryCounts)}`
+        : `Positive file control failed: 0 Firebase/Crashlytics files found across ${postFilePaths.length} entries`,
+    });
+
+    currentPhase = 'test-c:post-crash-relaunch';
+    assertEmulatorAlive(currentPhase);
+    const postCrashDetails = await triggerAndVerifyAppCrash({
+      phaseLabel: 'Test C POST',
+      logcatPath,
+      allowForceStopAfterAmCrash: true,
+    });
+    assertEmulatorAlive('test-c:post-relaunch');
+    postRelaunchLogStart = readLogcatLineCount(logcatPath) + 1;
+
+    coldStartApp();
+    const postRelaunchPidInitial = resolveMainAppPid() || getAppPid();
+    if (postRelaunchPidInitial) {
+      state.observedAppPids.postRelaunch.push(postRelaunchPidInitial);
+      if (!state.observedAppPids.post.includes(postRelaunchPidInitial)) {
+        state.observedAppPids.post.push(postRelaunchPidInitial);
+      }
+    }
+    const postRoutePre = probeDefaultRouteDev().dev || 'none';
+
+    currentPhase = 'test-c:post-upload-wait';
+    let latestPostPaths = listFullAppDataDirViaRunAs();
+    for (let elapsed = 0; elapsed < 180; elapsed += 10) {
+      await waitForAppSettle(10);
+      assertEmulatorAlive(`test-c:post-upload@${elapsed}s`);
+      latestPostPaths = listFullAppDataDirViaRunAs();
+      const remaining = latestPostPaths.filter(isCrashlyticsPendingReportFilePath);
+      if (elapsed >= 20 && remaining.length === 0) {
+        await waitForAppSettle(10);
+        break;
+      }
+    }
+    const postRoutePost = probeDefaultRouteDev().dev || 'none';
+    state.routeDevByWindow.post_consent_to_upload = (postRoutePre === 'wlan0' || postRoutePost === 'wlan0')
+      ? 'wlan0'
+      : (postRoutePost !== 'none' ? postRoutePost : postRoutePre);
+    emitPcapMarker(state, 'c-post-end');
+
+    const postRelaunchPidPost = resolveMainAppPid() || getAppPid();
+    if (postRelaunchPidPost && !state.observedAppPids.postRelaunch.includes(postRelaunchPidPost)) {
+      state.observedAppPids.postRelaunch.push(postRelaunchPidPost);
+      if (!state.observedAppPids.post.includes(postRelaunchPidPost)) {
+        state.observedAppPids.post.push(postRelaunchPidPost);
+      }
+    }
+    state.postDrainFileCategories = summarizeAppDataCategories(latestPostPaths);
+    state.postEndEpoch = Date.now() / 1000;
+    postRelaunchLogEnd = readLogcatLineCount(logcatPath);
+
+    const remainingPendingPost = latestPostPaths.filter(isCrashlyticsPendingReportFilePath);
+    checks.push({
+      id: 'c_post_selftest_crash_relaunch',
+      phase: 'Test C POST',
+      name: 'POST self-test, am crash, relaunch & upload wait',
+      status: remainingPendingPost.length === 0 ? 'PASS' : 'FAIL',
+      details: remainingPendingPost.length === 0
+        ? `Triggered via ${postTriggerInfo.method}; ${postCrashDetails}; pending files drained`
+        : `Triggered via ${postTriggerInfo.method}; ${postCrashDetails}; remaining pending=[${redactFileListing(remainingPendingPost).join(', ')}]`,
+    });
+
+    currentPhase = 'test-c:post-inspect-logcat';
+    const postRelaunchLogText = readLogcatWindow(logcatPath, postRelaunchLogStart, postRelaunchLogEnd);
+    const postLogEval = evaluateTestCPostLogcat(postRelaunchLogText, state.observedAppPids.postRelaunch);
+    printSdkLifecycleLogcatWindow({
+      label: 'Test C POST relaunch window',
+      logcatPath,
+      startLine: postRelaunchLogStart,
+      endLine: postRelaunchLogEnd,
+      appPids: state.observedAppPids.postRelaunch,
+    });
+    postLogPrinted = true;
+    checks.push({
+      id: 'c_post_logcat_initialized',
+      phase: 'Test C POST',
+      name: 'POST relaunch logcat consent=true firebase=initialized',
+      status: postLogEval.ok ? 'PASS' : 'FAIL',
+      details: postLogEval.ok
+        ? `consent=true firebase=initialized matched (${postLogEval.initializedLines.length} line(s)) for relaunch pids [${state.observedAppPids.postRelaunch.join(',')}]`
+        : `reason=${postLogEval.reason} for relaunch pids [${state.observedAppPids.postRelaunch.join(',')}]`,
+    });
+
+    state.executionCompleted = true;
+  } catch (err) {
+    state.executionCompleted = false;
+    state.failedPhase = currentPhase;
+    logcatHandle.stop();
+    if (currentPhase !== 'test-c:static-manifest') {
+      printEmulatorFailureDiagnostics({ phase: currentPhase, reason: err.message, logcatPath });
+    }
+    checks.push({
+      id: 'c_emulator_error',
+      phase: 'Test C',
+      name: 'Test C execution',
+      status: 'FAIL',
+      details: `${currentPhase}: ${err.message}`,
+    });
+    process.exitCode = 1;
+  } finally {
+    logcatHandle.stop();
+    if (preLogStart !== null && !preLogPrinted) {
+      printSdkLifecycleLogcatWindow({
+        label: 'Test C PRE partial window',
+        logcatPath,
+        startLine: preLogStart,
+        endLine: preLogEnd,
+        appPids: state.observedAppPids.pre,
+      });
+    }
+    if (postRelaunchLogStart !== null && !postLogPrinted) {
+      printSdkLifecycleLogcatWindow({
+        label: 'Test C POST relaunch partial window',
+        logcatPath,
+        startLine: postRelaunchLogStart,
+        endLine: postRelaunchLogEnd,
+        appPids: state.observedAppPids.postRelaunch,
+      });
+    }
+    if (!state.postEndEpoch) state.postEndEpoch = Date.now() / 1000;
+    writeFileSync(path.join(outDir, 'test-c-emulator.json'), JSON.stringify(state, null, 2));
+  }
+}
+
+async function cmdVerifyConsoleC() {
+  const outDir = process.env.QA_OUT_DIR;
+  const gateSha = process.env.GATE_SHA;
+  if (!outDir || !gateSha) throw new Error('QA_OUT_DIR and GATE_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+
+  const cEmuPath = path.join(outDir, 'test-c-emulator.json');
+  const resC = existsSync(cEmuPath) ? JSON.parse(readFileSync(cEmuPath, 'utf8')) : null;
+  const writeConsoleOut = (payload) => {
+    writeFileSync(path.join(outDir, 'test-c-console.json'), JSON.stringify(payload, null, 2));
+  };
+  const emptyPayload = {
+    preEventCount: 0,
+    postEventCount: 0,
+    postFatalCount: 0,
+    selftestHandledCount: 0,
+    nonFatalCodes: [],
+    allowlistedKeys: {},
+    issueSummaries: [],
+  };
+
+  if (!resC || resC.executionCompleted !== true) {
+    const checks = finalizePhaseChecks({
+      existingChecks: [],
+      executionCompleted: false,
+      expectedIds: EXPECTED_CONSOLE_C_CHECK_IDS,
+      incompleteReason: 'Test C emulator execution did not complete',
+    });
+    writeConsoleOut({ consoleCompleted: false, checks, ...emptyPayload });
+    process.exitCode = 1;
+    return;
+  }
+
+  const clockOffsetMs = Number(resC.emulatorClockOffsetMs || 0);
+  const testCStartMs = Math.floor((resC.testCStartEpoch || Date.now() / 1000) * 1000) + clockOffsetMs - 5000;
+  const consentGrantedMs = Math.floor((resC.consentStartEpoch || Date.now() / 1000) * 1000) + clockOffsetMs - 2000;
+  const startTimeIso = new Date(testCStartMs).toISOString();
+
+  const evaluation = await pollCrashlyticsConsole({
+    expectedIds: EXPECTED_CONSOLE_C_CHECK_IDS,
+    startTimeIso,
+    incompleteCheckId: 'console_c_api_error',
+    incompleteCheckPhase: 'Console C',
+    emptyPayload,
+    writeOut: writeConsoleOut,
+    evaluate: (allEvents, issuesById) => evaluateTestCConsoleEvents({
+      events: allEvents,
+      issuesById,
+      testCStartMs,
+      consentGrantedMs,
+      expectedSha: gateSha,
+    }),
+    isReady: (ev) => ev.postFatalOk && ev.selftestNonFatalOk,
+    logLabel: (poll, issuesCount, ev) => `Console C poll #${poll}: issues=${issuesCount}, preEvents=${ev.preEventCount}, postEvents=${ev.postEventCount}, postFatal=${ev.postFatalCount}, selftestHandled=${ev.selftestHandledCount}`,
+  });
+  if (!evaluation) return;
+
+  const checks = [
+    {
+      id: 'console_c_zero_pre_events',
+      phase: 'Console C',
+      name: 'Crashlytics console has ZERO events from PRE window',
+      status: evaluation.zeroPreEventsOk ? 'PASS' : 'FAIL',
+      details: evaluation.zeroPreEventsOk
+        ? `0 PRE-window events before ${new Date(consentGrantedMs).toISOString()}`
+        : `Unexpected PRE-window events (${evaluation.preEventCount}): ${JSON.stringify(evaluation.preEventSummaries)}`,
+    },
+    {
+      id: 'console_c_fatal',
+      phase: 'Console C',
+      name: 'Crashlytics console has exactly 1 POST FATAL CrashedByAdbException',
+      status: evaluation.postFatalOk ? 'PASS' : 'FAIL',
+      details: evaluation.postFatalOk
+        ? `postFatalCount=1 (CrashedByAdbException) after consent`
+        : `postFatalCount=${evaluation.postFatalCount}, crashedByAdbFatalCount=${evaluation.crashedByAdbFatalCount} (expected 1)`,
+    },
+    {
+      id: 'console_c_nonfatal',
+      phase: 'Console C',
+      name: 'Crashlytics console has 1 POST NON_FATAL selftest:handled',
+      status: evaluation.selftestNonFatalOk ? 'PASS' : 'FAIL',
+      details: evaluation.selftestNonFatalOk
+        ? `selftestHandledCount=1 (codes=[${evaluation.nonFatalCodes.join(', ')}])`
+        : `selftestHandledCount=${evaluation.selftestHandledCount}, unexpectedNonFatals=${evaluation.unexpectedPostNonFatalCount}, codes=[${evaluation.nonFatalCodes.join(', ')}]`,
+    },
+    {
+      id: 'console_c_keys_allowlist',
+      phase: 'Console C',
+      name: 'Crashlytics console customKeys allowlist, channel=stage & source_sha',
+      status: evaluation.keyValidation.ok ? 'PASS' : 'FAIL',
+      details: evaluation.keyValidation.ok
+        ? `Keys verified across ${evaluation.postEventCount} POST event(s): ${Object.keys(evaluation.keyValidation.allowlistedKeys).join(', ')}`
+        : `postEvents=${evaluation.postEventCount}, disallowed=[${evaluation.keyValidation.disallowedKeys.join(', ')}], channelOk=${evaluation.keyValidation.channelOk}, shaOk=${evaluation.keyValidation.shaOk}`,
+    },
+    {
+      id: 'console_c_no_pii',
+      phase: 'Console C',
+      name: 'Crashlytics console events contain no PII',
+      status: evaluation.piiOk ? 'PASS' : 'FAIL',
+      details: evaluation.piiOk
+        ? `Scanned ${evaluation.postEventCount} POST event(s); 0 PII findings`
+        : `postEvents=${evaluation.postEventCount}, findings=[${evaluation.piiFindings.map((f) => `${f.path}:${f.kind}`).join(', ')}]`,
+    },
+  ];
+
+  writeConsoleOut({
+    consoleCompleted: true,
+    checks,
+    preEventCount: evaluation.preEventCount,
+    postEventCount: evaluation.postEventCount,
+    postFatalCount: evaluation.postFatalCount,
+    selftestHandledCount: evaluation.selftestHandledCount,
+    nonFatalCodes: evaluation.nonFatalCodes,
+    allowlistedKeys: evaluation.keyValidation.allowlistedKeys,
+    issueSummaries: evaluation.issueSummaries,
+  });
+
+  if (checks.some((c) => c.status !== 'PASS')) {
+    process.exitCode = 1;
+  }
+}
+
+function cmdVerifyCAndReport() {
+  const outDir = process.env.QA_OUT_DIR;
+  const pcapPath = process.env.PCAP_PATH;
+  const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+  if (!outDir) throw new Error('QA_OUT_DIR is required');
+  mkdirSync(outDir, { recursive: true });
+
+  const cEmuPath = path.join(outDir, 'test-c-emulator.json');
+  const cConsolePath = path.join(outDir, 'test-c-console.json');
+
+  const resC = existsSync(cEmuPath)
+    ? JSON.parse(readFileSync(cEmuPath, 'utf8'))
+    : {
+        gatePr: process.env.GATE_PR || '0',
+        gateSha: process.env.GATE_SHA || '',
+        executionCompleted: false,
+        staticManifest: { tool: '', hasFirebaseInitProvider: null, crashlyticsCollectionEnabled: null },
+        preFileCategories: { totalRedactedEntries: 0, rootCounts: {} },
+        preForbiddenFileCategories: {},
+        postMatchedFileCategories: {},
+        postMatchedFileCount: 0,
+        postDrainFileCategories: { totalRedactedEntries: 0, rootCounts: {} },
+        routeDevByWindow: {},
+        checks: [{ id: 'c_missing_result', phase: 'Test C', name: 'Test C result', status: 'FAIL', details: 'test-c-emulator.json missing' }],
+      };
+
+  const cCompleted = resC.executionCompleted === true;
+  let preHostSummary = { hostCounts: {}, diagnosticsHosts: {}, diagnosticsConnectionHosts: {}, totalEvents: 0 };
+  let postHostSummary = { hostCounts: {}, diagnosticsHosts: {}, diagnosticsConnectionHosts: {}, totalEvents: 0 };
+  let preDiagnosticsHostsByWindow = {};
+  let preInternetHostsByWindow = {};
+  let postInternetHosts = {};
+
+  if (pcapPath) {
+    inspectPcapStats('Test C', pcapPath);
+  }
+
+  if (pcapPath && existsSync(pcapPath)) {
+    try {
+      const tsharkText = runTshark(pcapPath);
+      const clockC = computePcapClockOffset(tsharkText, resC.pcapMarkers || []);
+      const offC = clockC.offsetSec;
+      logInfo(`Test C capture clock offset ${offC}s (markers found ${clockC.found}/${clockC.total})`);
+
+      if (typeof resC.preStartEpoch === 'number' && typeof resC.preEndEpoch === 'number') {
+        preHostSummary = extractHostsFromCaptureText(tsharkText, {
+          minEpoch: resC.preStartEpoch + offC,
+          maxEpoch: resC.preEndEpoch + offC,
+        });
+      }
+      const preHostSummaryByWindow = {};
+      for (const [winKey, range] of Object.entries(resC.preWindows || {})) {
+        if (!Array.isArray(range) || typeof range[0] !== 'number') continue;
+        preHostSummaryByWindow[winKey] = extractHostsFromCaptureText(tsharkText, {
+          minEpoch: range[0] + offC,
+          ...(typeof range[1] === 'number' ? { maxEpoch: range[1] + offC } : {}),
+        });
+      }
+      if (typeof resC.postStartEpoch === 'number') {
+        postHostSummary = extractHostsFromCaptureText(tsharkText, {
+          minEpoch: resC.postStartEpoch + offC,
+          maxEpoch: (resC.postEndEpoch || Date.now() / 1000) + 5 + offC,
+        });
+      }
+
+      const netCEval = evaluateTestCNetworkChecks({
+        preHostSummary,
+        preHostSummaryByWindow,
+        postHostSummary,
+        routeDevByWindow: resC.routeDevByWindow || {},
+        executionCompleted: cCompleted,
+      });
+      preDiagnosticsHostsByWindow = netCEval.preDiagnosticsHostsByWindow;
+      preInternetHostsByWindow = netCEval.preInternetHostsByWindow;
+      postInternetHosts = netCEval.postInternetHosts;
+      resC.checks.push(...netCEval.checks);
+    } catch (err) {
+      resC.checks.push({
+        id: 'c_pcap_error',
+        phase: 'Test C',
+        name: 'Analyze Test C pcap',
+        status: cCompleted ? 'FAIL' : 'NOT_RUN',
+        details: err.message,
+      });
+    }
+  } else if (cCompleted) {
+    resC.checks.push({
+      id: 'c_pcap_missing',
+      phase: 'Test C',
+      name: 'Test C pcap present',
+      status: 'FAIL',
+      details: `Missing pcap: ${pcapPath || '(unset)'}`,
+    });
+  }
+
+  const finalizedCChecks = finalizePhaseChecks({
+    existingChecks: resC.checks,
+    executionCompleted: cCompleted,
+    expectedIds: EXPECTED_TEST_C_CHECK_IDS,
+    incompleteReason: `Not run because Test C execution did not complete${resC.failedPhase ? ` (failed at ${resC.failedPhase})` : ''}`,
+  });
+
+  const resConsoleC = existsSync(cConsolePath)
+    ? JSON.parse(readFileSync(cConsolePath, 'utf8'))
+    : {
+        consoleCompleted: false,
+        preEventCount: 0,
+        postEventCount: 0,
+        postFatalCount: 0,
+        selftestHandledCount: 0,
+        nonFatalCodes: [],
+        allowlistedKeys: {},
+        issueSummaries: [],
+        checks: finalizePhaseChecks({
+          existingChecks: [],
+          executionCompleted: false,
+          expectedIds: EXPECTED_CONSOLE_C_CHECK_IDS,
+          incompleteReason: 'Crashlytics console verification step did not run',
+        }),
+      };
+
+  const finalizedConsoleCChecks = finalizePhaseChecks({
+    existingChecks: resConsoleC.checks || [],
+    executionCompleted: resConsoleC.consoleCompleted === true,
+    expectedIds: EXPECTED_CONSOLE_C_CHECK_IDS,
+    incompleteReason: 'Crashlytics console-C verification did not complete',
+  });
+
+  const allChecks = [...finalizedCChecks, ...finalizedConsoleCChecks];
+  const overallStatus = evaluateOverallStatus(allChecks, EXPECTED_ALL_TEST_C_CHECK_IDS);
+
+  const summary = {
+    generatedAt: new Date().toISOString(),
+    gatePr: resC.gatePr || process.env.GATE_PR || '0',
+    gateSha: resC.gateSha || process.env.GATE_SHA || '',
+    gateRunId: process.env.GATE_RUN_ID || '',
+    overallStatus,
+    checks: allChecks,
+    staticManifest: resC.staticManifest || {},
+    pre: {
+      crashTimestampIso: resC.preCrashTimestampIso || '',
+      fileCategories: resC.preFileCategories || { totalRedactedEntries: 0, rootCounts: {} },
+      forbiddenFileCategories: resC.preForbiddenFileCategories || {},
+      networkHostCounts: preHostSummary.hostCounts,
+      diagnosticsHosts: preHostSummary.diagnosticsHosts,
+      diagnosticsHostsByWindow: preDiagnosticsHostsByWindow,
+      internetHostsByWindow: preInternetHostsByWindow,
+      routeDevByWindow: resC.routeDevByWindow || {},
+    },
+    post: {
+      consentGrantedTimestampIso: resC.consentGrantedTimestampIso || '',
+      matchedFileCategories: resC.postMatchedFileCategories || {},
+      matchedFileCount: resC.postMatchedFileCount ?? 0,
+      drainFileCategories: resC.postDrainFileCategories || { totalRedactedEntries: 0, rootCounts: {} },
+      networkHostCounts: postHostSummary.hostCounts,
+      diagnosticsHosts: postHostSummary.diagnosticsHosts,
+      diagnosticsConnectionHosts: postHostSummary.diagnosticsConnectionHosts,
+      internetHosts: postInternetHosts,
+    },
+    console: {
+      preEventCount: resConsoleC.preEventCount ?? 0,
+      postEventCount: resConsoleC.postEventCount ?? 0,
+      postFatalCount: resConsoleC.postFatalCount ?? 0,
+      selftestHandledCount: resConsoleC.selftestHandledCount ?? 0,
+      nonFatalCodes: resConsoleC.nonFatalCodes || [],
+      allowlistedKeys: resConsoleC.allowlistedKeys || {},
+      issueSummaries: resConsoleC.issueSummaries || [],
+    },
+  };
+
+  const md = formatTestCStepSummaryMarkdown(summary);
+  writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
+  writeFileSync(path.join(outDir, 'summary.md'), md);
+
+  if (summaryFile) {
+    appendFileSync(summaryFile, `${md}\n`, 'utf8');
+  }
+  process.stdout.write(`${md}\n`);
+
+  if (summary.overallStatus !== 'PASS') {
+    process.exitCode = 1;
+  }
+}
+
 async function main() {
   const mode = process.argv[2];
   if (mode === 'test-a') {
@@ -1941,6 +2877,18 @@ async function main() {
   }
   if (mode === 'verify-b') {
     cmdVerifyBAndReport();
+    return;
+  }
+  if (mode === 'test-c') {
+    await cmdTestC();
+    return;
+  }
+  if (mode === 'verify-console-c') {
+    await cmdVerifyConsoleC();
+    return;
+  }
+  if (mode === 'verify-c') {
+    cmdVerifyCAndReport();
     return;
   }
   throw new Error(`Unknown mode: ${mode}`);
