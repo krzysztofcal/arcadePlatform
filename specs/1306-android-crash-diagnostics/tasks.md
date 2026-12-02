@@ -94,7 +94,7 @@ Format: `[ID] [P?] [Story] Description`.
   1. The existing workflow builds and signs the AAB; the OWNER uploads it to the internal track.
   2. Verify the Play-installed version, SHA and collection state, and a native `google_credential` report if one occurs naturally (never forced on Production).
   3. Check Android vitals separately; a low sample does not prove anything is missing.
-  4. Add the `mobile/poker/README.md` runbook section.
+  4. Add the `mobile/poker/README.md` runbook section. **Done 2026-12-02.**
   5. The OWNER accepts #1306.
 
 ## Dependencies

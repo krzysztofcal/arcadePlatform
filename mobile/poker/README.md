@@ -182,13 +182,47 @@ Firebase Spark project and the matching project ID pinned in
 clients. See the [execution plan](../../specs/1306-android-crash-diagnostics/plan.md)
 for the project settings and device verification matrix.
 
-Both channels default to Crashlytics automatic collection off. The native
-bridge also declines app-originated non-fatal reports. While automatic
-collection is off, `PokerDiagnosticsPlugin.load()` deletes locally cached
-reports at startup via `deleteUnsentReports()`. Firebase initialization
-can precede Capacitor startup, and local reports, identifiers, Sessions,
-Installations and transport may still be involved. Stage verification must
-inspect these effects and measure network traffic before any activation decision.
+**How it works (T014, opt-in):** both channels are eligible (`DIAGNOSTICS_COLLECTION`
+in `configure-android.mjs`; Production since Gate F, #1419). Eligibility only allows
+the consent UI. Firebase/Crashlytics starts only after the player agrees, either in the
+first-launch prompt or in Account → More → "Crash reports". Before consent nothing is
+stored or sent.
+
+The removed `FirebaseInitProvider`, the DataTransport components disabled by default
+and the backup rules are checked on every built artifact by `verify-android-diagnostics.mjs`.
+Design and decisions: [T014 plan](../../specs/1306-android-crash-diagnostics/t014-consent-plan.md).
+Disclosure: Privacy a7 (`#crash-reports`).
+
+**Where to look:**
+- Firebase console → project `arcade-poker-diagnostics` → Crashlytics. Filter by app
+  (`pl.kcswh.arcadepoker` or `.stage`) and version; the custom keys `channel` and
+  `source_sha` identify the build.
+- App-side non-fatals use codes from the native allowlist (`google_*`, `auth_callback_failed`,
+  `js_uncaught`, `js_unhandled_rejection`; `selftest` on Stage only). They carry no message,
+  URL or user ID.
+- Google Play Console → Android vitals (crashes/ANRs). This is independent of the in-app
+  consent and only covers users who share diagnostics with Google. A small sample does not
+  prove a crash-free app.
+- Reports arrive only from consenting players, so counts are lower than the real crash rate.
+
+**Triage:** group by issue, check `source_sha` against the release record, and reproduce on
+the Stage APK. Never force a crash on a Production install. The Stage self-test bar and the
+`PokerDiagnosticsQa` fault hooks exist only in the Stage build.
+
+**Turning diagnostics off:**
+- *Per player:* the Account toggle. It sets a durable gate, kills the Crashlytics handler,
+  requests FID deletion (≤5 s), restarts the app and cleans SDK files without init. If the
+  device is offline, the old FID may remain at Google; the policy states this.
+- *For everyone:* a reviewed PR sets the channel to `false` in `DIAGNOSTICS_COLLECTION`. The
+  next build hides the prompt and toggle and never initialises Firebase. Existing installs
+  keep their previous behaviour until updated. Also update Privacy and Play Data Safety.
+
+**Retention (Google):** Crashlytics keeps stack traces and identifiers for 90 days, then
+starts deletion. Reports cannot be deleted per player (no account ID).
+
+**Emulator QA:** the `Android Diagnostics QA` workflow, scenarios D1–D15, runs on manual
+dispatch only (input `t014Pr` = an open Draft PR). Re-run it before merging any change to
+the consent code, the Firebase versions or the Android manifest steps.
 
 ### Stage AAB for Google Play Internal testing (#1403)
 
