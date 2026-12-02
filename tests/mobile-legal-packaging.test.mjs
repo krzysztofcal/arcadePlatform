@@ -124,10 +124,10 @@ test('approved legal content, historical policies and active a5 survive the real
       const alias = await readFile(path.join(root, `legal/privacy.${lang}.html`), 'utf8');
       assert.match(alias, /id="account-deletion"/);
       assert.match(alias, /href="mailto:contact@kcswh\.pl"/);
-      // #1140 release B: active Privacy aliases carry the approved a6 text; historical checks remain intact.
-      const active = await readFile(path.join(root, `legal/privacy.2026-11-26-a6.${lang}.html`), 'utf8');
+      // #1306 Gate F: active Privacy aliases carry the approved a7 text (optional Android crash reports); historical checks remain intact.
+      const active = await readFile(path.join(root, `legal/privacy.${a7.privacyVersion}.${lang}.html`), 'utf8');
       const inner = html => html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/)[1];
-      assert.equal(inner(alias), inner(active), 'active Privacy alias must equal the approved a6 text');
+      assert.equal(inner(alias), inner(active), 'active Privacy alias must equal the approved a7 text');
       const packagedAlias = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.${lang}.html`), 'utf8');
       assert.equal(main(packagedAlias), main(alias), 'packaging changed the active Privacy alias');
       const legacy = await readFile(path.join(root, `legal/privacy.2026-10-26-a1.${lang}.html`), 'utf8');

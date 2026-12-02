@@ -141,7 +141,9 @@ export function googleSignInResource(clientId) {
 const FIREBASE_PROJECT_ID = 'arcade-poker-diagnostics';
 const FIREBASE_CRASHLYTICS_DEPENDENCIES = ['com.google.firebase:firebase-crashlytics:21.1.0'];
 const CRASHLYTICS_GRADLE_CLASSPATH = 'com.google.firebase:firebase-crashlytics-gradle:3.0.8';
-const DIAGNOSTICS_COLLECTION = { stage: true, production: false };
+// #1306 Gate F (OWNER GO 2026-12-02): both channels are eligible. Eligibility only allows the consent prompt;
+// Firebase/Crashlytics still starts only after the player's explicit consent (T014).
+export const DIAGNOSTICS_COLLECTION = Object.freeze({ stage: true, production: true });
 
 const BACKUP_EXCLUDED_ITEMS = [
   { domain: 'sharedpref', path: 'poker_diagnostics_consent.xml' },

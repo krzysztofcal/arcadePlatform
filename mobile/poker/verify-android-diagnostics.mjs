@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { assertChannelIdentity, stageBillingEnabled } from './configure-android.mjs';
+import { DIAGNOSTICS_COLLECTION, assertChannelIdentity, stageBillingEnabled } from './configure-android.mjs';
 
 const ALLOWED_PROVIDERS = new Set([
   'androidx.core.content.FileProvider',
@@ -45,7 +45,7 @@ export function verifyMergedDiagnosticsManifest(manifest, channel) {
   }
 
   const metadata = [...manifest.matchAll(/<meta-data\b[^>]*>/g)].map(match => match[0]);
-  const expectedEligibility = channel === 'stage' ? 'true' : 'false';
+  const expectedEligibility = String(DIAGNOSTICS_COLLECTION[channel] === true);
   for (const [name, expectedValue] of [
     ['firebase_crashlytics_collection_enabled', 'false'],
     ['poker_diagnostics_enabled', expectedEligibility],
