@@ -13,7 +13,6 @@ final class PlayBillingPreviewTarget {
 
     private static final String SUFFIX = "--playkcswh.netlify.app";
     private static final Pattern ALIAS = Pattern.compile("https://deploy-preview-([1-9][0-9]{0,8})--playkcswh[.]netlify[.]app");
-    private static final Pattern BUILD_INFO = Pattern.compile("window[.]BUILD_INFO\\s*=\\s*(\\{[\\s\\S]*\\});?\\s*$");
     private static final String SITE = "f7e19a84-28f7-41f7-978a-f3b4552a404d";
     private String origin;
 
@@ -23,9 +22,11 @@ final class PlayBillingPreviewTarget {
         if (!preview.matches() || !branch.matches("[A-Za-z0-9._/-]{1,160}") ||
             !sha.matches("[a-f0-9]{40}")) throw new IOException();
         String pr = preview.group(1);
-        Matcher buildInfo = BUILD_INFO.matcher(read.get(alias + "/js/build-info.js?sha=" + sha));
-        if (!buildInfo.find()) throw new IOException();
-        JSONObject build = new JSONObject(buildInfo.group(1));
+        String buildInfo = read.get(alias + "/js/build-info.js?sha=" + sha).trim();
+        String assignment = "window.BUILD_INFO = ";
+        int start = buildInfo.indexOf(assignment);
+        if (start < 0 || !buildInfo.endsWith(";")) throw new IOException();
+        JSONObject build = new JSONObject(buildInfo.substring(start + assignment.length(), buildInfo.length() - 1));
         String deployId = build.optString("deployId");
         if (!deployId.matches("[a-f0-9]{24}") || !sha.equals(build.optString("commitHash")) ||
             !pr.equals(build.optString("reviewId")) || !"deploy-preview".equals(build.optString("context")) ||
