@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import security from './security.cjs';
 import { assertLobbyPackaged, lobbyEntry } from './licensed-audio.mjs';
-import { assertChannelIdentity, releaseVersion, resolveChannel } from './configure-android.mjs';
+import { assertChannelIdentity, releaseVersion, stageBillingEnabled, resolveChannel } from './configure-android.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const out = path.join(here, 'www');
@@ -17,6 +17,7 @@ const appId = capacitorConfig?.appId;
 const channel = resolveChannel(process.env);
 assertChannelIdentity(channel, appId);
 const version = releaseVersion(channel);
+const stageBilling = stageBillingEnabled(channel);
 let config;
 let key;
 let binding = null;
@@ -61,6 +62,11 @@ async function copy(name){
     }
   }
 }
+const diagnosticsPath = 'mobile/diagnostics.js';
+const selfTestPath = 'mobile/diagnostics-selftest.js';
+const diagnostics = await readFile(path.join(here, 'diagnostics.js'));
+await put(diagnosticsPath, diagnostics);
+if (channel === 'stage') await put(selfTestPath, await readFile(path.join(here, 'diagnostics-selftest.js')));
 await put('mobile/config.js', 'window.MOBILE_POKER_CONFIG = ' + JSON.stringify(config) + ';\n');
 await put('mobile/security.js', await readFile(path.join(here, 'security.cjs')));
 await put('mobile/audio.js', await readFile(path.join(here, 'audio.js')));
@@ -108,7 +114,11 @@ for (const name of pages) {
     html = html.replaceAll(sourceHash, packagedHash);
     const audioHash = hash(await readFile(path.join(out, 'mobile/audio.js')));
     if (!html.includes('script-src ')) throw new Error('Missing script-src anchor in poker/offline/play.html');
-    html = html.replace('script-src ', `script-src '${audioHash}' `);
+    const diagnosticsHash = hash(diagnostics);
+    html = html.replace('script-src ', `script-src '${audioHash}' '${diagnosticsHash}' `);
+    const offlineEntry = '<script src="/poker/offline/avatar-catalog.generated.js"';
+    if (!html.includes(offlineEntry)) throw new Error('Missing Offline script entry point');
+    html = html.replace(offlineEntry, `<script src="/${diagnosticsPath}" integrity="${diagnosticsHash}"></script>` + offlineEntry);
     const rendererTag = '<script src="/poker/offline/renderer.generated.js"';
     if (!html.includes(rendererTag)) throw new Error('Missing renderer script tag in poker/offline/play.html');
     html = html.replace(rendererTag, `<script src="/mobile/audio.js" integrity="${audioHash}" defer></script>` + rendererTag);
@@ -154,7 +164,13 @@ for (const name of pages) {
   }
   const hashes = [...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(m => "'sha256-" + createHash('sha256').update(m[1]).digest('base64') + "'");
   const csp = `default-src 'self'; script-src 'self' ${hashes.join(' ')} ${name === 'poker/index.html' ? "'" + launch.match(/integrity="([^"]+)"/)[1] + "'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${config.supabaseUrl}; connect-src 'self' ${config.apiOrigin} ${config.supabaseUrl} ${config.wsUrl}; font-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'`;
-  html = html.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<script src="/mobile/config.js"></script>\n<script src="/mobile/security.js"></script>\n<script src="/mobile/audio.js" defer></script>\n<script src="/mobile/runtime.js" defer></script>\n<link rel="stylesheet" href="/mobile/mobile.css">');
+  html = html.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<script src="/mobile/diagnostics.js"></script>\n<script src="/mobile/config.js"></script>\n<script src="/mobile/security.js"></script>\n<script src="/mobile/audio.js" defer></script>\n<script src="/mobile/runtime.js" defer></script>\n<link rel="stylesheet" href="/mobile/mobile.css">');
+  if (channel === 'stage' && name === 'account.html') {
+    html = html.replace('</body>', `<script src="/${selfTestPath}" defer></script></body>`);
+  }
+  if (channel === 'production' && (copied.has(selfTestPath) || html.includes(selfTestPath))) {
+    throw new Error('Stage diagnostics self-test in Production package');
+  }
   await put(name, html);
 }
 await cp(path.join(root, 'poker/assets'), path.join(out, 'poker/assets'), { recursive: true });
@@ -186,6 +202,6 @@ for (const name of [...pages, 'index.html']) {
   }
 }
 const pkgVersion = JSON.parse(await readFile(path.join(here, 'package.json'), 'utf8')).version;
-const channelFields = channel === 'production' ? { channel, versionName: version.name } : {};
-await put('build-receipt.json', JSON.stringify({ sha: config.sha, ...channelFields, prNumber: binding?.prNumber || null, preview: binding || null, appId: capacitorConfig.appId, version: pkgVersion, versionCode: version.code, apiOrigin: config.apiOrigin, supabaseUrl: config.supabaseUrl, supabaseProjectRef: key.ref, wsUrl: config.wsUrl, audio: { files: audioFiles }, securityChecks: { csp: 'PASS', sri: 'PASS', checkedPages: pages.length + 1 }, sourcePages: pages, updateModel: 'bundled assets; new APK required' }, null, 2));
+const channelFields = channel === 'production' || process.env.MOBILE_STAGE_AAB === '1' ? { channel, versionName: version.name } : {};
+await put('build-receipt.json', JSON.stringify({ sha: config.sha, ...channelFields, ...(process.env.MOBILE_STAGE_AAB === '1' ? { stageBilling } : {}), prNumber: binding?.prNumber || null, preview: binding || null, appId: capacitorConfig.appId, version: pkgVersion, versionCode: version.code, apiOrigin: config.apiOrigin, supabaseUrl: config.supabaseUrl, supabaseProjectRef: key.ref, wsUrl: config.wsUrl, audio: { files: audioFiles }, securityChecks: { csp: 'PASS', sri: 'PASS', checkedPages: pages.length + 1 }, sourcePages: pages, updateModel: 'bundled assets; new APK required' }, null, 2));
 process.stdout.write('Packaged shared Poker/account assets at SHA ' + config.sha + '\n');

@@ -8,11 +8,15 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   callbackIntentFilter,
+  assertFirebaseConfig,
+  buildResources,
+  configureDiagnosticsManifest,
   configureManifest,
   resolveChannel,
   APPROVED_PRODUCTION_APP_ID,
   assertChannelIdentity,
   releaseVersion,
+  stageBillingEnabled,
   googleWebClientId,
   googleSignInResource,
   GOOGLE_SIGNIN_DEPENDENCIES,
@@ -367,6 +371,14 @@ test('assertChannelIdentity: stage with Stage id passes, mismatches throw, produ
   assert.throws(() => assertChannelIdentity('bogus', 'pl.kcswh.arcadepoker'), /Unknown MOBILE_CHANNEL/);
 });
 
+test('Billing is available only in an explicitly enabled Stage AAB', () => {
+  assert.equal(stageBillingEnabled('stage', {}), false);
+  assert.equal(stageBillingEnabled('production', {}), false);
+  assert.equal(stageBillingEnabled('stage', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), true);
+  assert.throws(() => stageBillingEnabled('stage', { MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
+  assert.throws(() => stageBillingEnabled('production', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
+});
+
 test('releaseVersion: stage fixed, production valid, invalid or missing inputs throw', () => {
   // Stage is fixed and ignores env
   assert.deepEqual(releaseVersion('stage'), { name: '0.0.1', code: 1 });
@@ -374,6 +386,9 @@ test('releaseVersion: stage fixed, production valid, invalid or missing inputs t
   assert.deepEqual(releaseVersion('stage', { MOBILE_VERSION_NAME: 'bad', MOBILE_VERSION_CODE: 'bad' }), { name: '0.0.1', code: 1 });
 
   // Production valid
+  assert.deepEqual(releaseVersion('stage', { MOBILE_STAGE_AAB: '1', MOBILE_VERSION_NAME: '0.1.0', MOBILE_VERSION_CODE: '2' }), { name: '0.1.0', code: 2 });
+  assert.throws(() => releaseVersion('stage', { MOBILE_STAGE_AAB: '1', MOBILE_VERSION_NAME: '0.1.0', MOBILE_VERSION_CODE: 'bad' }), /Invalid MOBILE_VERSION_CODE/);
+
   assert.deepEqual(releaseVersion('production', { MOBILE_VERSION_NAME: '1.0.0', MOBILE_VERSION_CODE: '1' }), { name: '1.0.0', code: 1 });
   assert.deepEqual(releaseVersion('production', { MOBILE_VERSION_NAME: '10.20.300', MOBILE_VERSION_CODE: '2100000000' }), { name: '10.20.300', code: 2100000000 });
 
@@ -425,10 +440,41 @@ test('capacitor.production.json equals capacitor.config.json except appId and ap
   assert.deepEqual(prodRest, stageRest);
 });
 
+function addFirebaseFixture(dir) {
+  const configure = path.join(dir, 'configure-android.mjs');
+  writeFileSync(configure, readFileSync(configure, 'utf8').replace(
+    /^const FIREBASE_PROJECT_ID = .*;$/m, "const FIREBASE_PROJECT_ID = 'poker-test';"
+  ));
+  writeFileSync(path.join(dir, 'google-services.json'), JSON.stringify({
+    project_info: { project_id: 'poker-test', project_number: '123456789' },
+    client: ['pl.kcswh.arcadepoker', 'pl.kcswh.arcadepoker.stage'].map((appId, index) => ({
+      client_info: {
+        mobilesdk_app_id: `1:123456789:android:aabbccdd${index}`,
+        android_client_info: { package_name: appId },
+      },
+      api_key: [{ current_key: 'AIza' + 'a'.repeat(35) }],
+    })),
+  }));
+  mkdirSync(path.join(dir, 'www'));
+  writeFileSync(path.join(dir, 'www/build-receipt.json'), JSON.stringify({ sha: 'a'.repeat(40) }));
+  writeFileSync(path.join(dir, 'android/build.gradle'), "classpath 'com.google.gms:google-services:4.4.4'\n");
+  const appGradle = path.join(dir, 'android/app/build.gradle');
+  writeFileSync(appGradle, readFileSync(appGradle, 'utf8') + `
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found")
+}
+`);
+}
+
 // Minimal writable copy of the generated Android tree; never touches mobile/poker itself.
 function androidFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'configure-android-'));
-  for (const name of ['configure-android.mjs', 'capacitor.config.json', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'launch-mark.xml']) {
+  for (const name of ['configure-android.mjs', 'capacitor.config.json', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'launch-mark.xml']) {
     copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
   }
   const files = {
@@ -442,6 +488,7 @@ function androidFixture() {
     writeFileSync(path.join(dir, name), value);
   }
   mkdirSync(path.join(dir, 'android/app/src/main/res/drawable'), { recursive: true });
+  addFirebaseFixture(dir);
   return dir;
 }
 function treeSnapshot(dir) {
@@ -465,7 +512,7 @@ function runConfigure(dir, channel) {
 
 function androidProductionFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'configure-android-prod-'));
-  for (const name of ['configure-android.mjs', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'launch-mark.xml']) {
+  for (const name of ['configure-android.mjs', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'launch-mark.xml']) {
     copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
   }
   copyFileSync(path.join(rootDir, 'mobile/poker/capacitor.production.json'), path.join(dir, 'capacitor.config.json'));
@@ -480,6 +527,7 @@ function androidProductionFixture() {
     writeFileSync(path.join(dir, name), value);
   }
   mkdirSync(path.join(dir, 'android/app/src/main/res/drawable'), { recursive: true });
+  addFirebaseFixture(dir);
   return dir;
 }
 
@@ -592,6 +640,37 @@ test('configure script: unset channel configures Stage, also through a symlinked
   }
 });
 
+test('opt-in Stage AAB registers Billing and requires its permission in the artifact', () => {
+  const dir = androidFixture();
+  const env = { ...process.env, MOBILE_CHANNEL: 'stage', MOBILE_STAGE_AAB: '1',
+    MOBILE_STAGE_BILLING: '1', MOBILE_VERSION_NAME: '0.2.0', MOBILE_VERSION_CODE: '2' };
+  try {
+    copyFileSync(path.join(rootDir, 'mobile/poker/PokerSupportBillingPlugin.java'), path.join(dir, 'PokerSupportBillingPlugin.java'));
+    const run = spawnSync(process.execPath, ['configure-android.mjs'], { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const android = path.join(dir, 'android/app');
+    assert.match(readFileSync(path.join(android, 'build.gradle'), 'utf8'), /com\.android\.billingclient:billing:9\.1\.0/);
+    const java = path.join(android, 'src/main/java/pl/kcswh/arcadepoker/stage');
+    assert.match(readFileSync(path.join(java, 'MainActivity.java'), 'utf8'), /registerPlugin\(PokerSupportBillingPlugin\.class\)/);
+    assert.ok(existsSync(path.join(java, 'PokerSupportBillingPlugin.java')));
+    const manifest = path.join(dir, 'merged.xml');
+    const base = '<manifest package="pl.kcswh.arcadepoker.stage"><uses-permission android:name="android.permission.INTERNET"/>';
+    const permission = '<uses-permission android:name="com.android.vending.BILLING"/>';
+    const app = '<application><meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false"/>' +
+      '<meta-data android:name="poker_diagnostics_enabled" android:value="false"/></application></manifest>';
+    const verify = options => spawnSync(process.execPath,
+      [path.join(rootDir, 'mobile/poker/verify-android-diagnostics.mjs'), manifest, 'stage'],
+      { env: options, encoding: 'utf8' });
+    writeFileSync(manifest, base + permission + app);
+    assert.equal(verify(env).status, 0);
+    assert.notEqual(verify({ ...env, MOBILE_STAGE_BILLING: '0' }).status, 0);
+    writeFileSync(manifest, base + app);
+    assert.notEqual(verify(env).status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('importing configure-android.mjs performs no file writes', async () => {
   const dir = androidFixture();
   try {
@@ -693,4 +772,48 @@ test('sign-release-aab.sh: synthetic upload key signs only with the pinned certi
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test('Firebase configuration fails closed for a foreign project or ambiguous app', () => {
+  const appId = 'pl.kcswh.arcadepoker.stage';
+  const client = {
+    client_info: { mobilesdk_app_id: '1:123456789:android:aabbccdd', android_client_info: { package_name: appId } },
+    api_key: [{ current_key: 'AIza' + 'a'.repeat(35) }],
+  };
+  const config = { project_info: { project_id: 'poker-test', project_number: '123456789' }, client: [client] };
+  assert.doesNotThrow(() => assertFirebaseConfig(config, appId, 'poker-test'));
+  assert.throws(() => assertFirebaseConfig(config, appId, null), /pinned/);
+  assert.throws(() => assertFirebaseConfig(config, appId, 'other-project'), /project/);
+  assert.throws(() => assertFirebaseConfig(config, 'pl.kcswh.arcadepoker', 'poker-test'), /client/);
+  assert.throws(() => assertFirebaseConfig({ ...config, client: [client, client] }, appId, 'poker-test'), /client/);
+});
+
+test('both Android channels default diagnostics to off and reject ambiguous metadata', () => {
+  const template = '<application></application>';
+  for (const channel of ['stage', 'production']) {
+    const manifest = configureDiagnosticsManifest(template, channel);
+    assert.match(manifest, /name="firebase_crashlytics_collection_enabled" android:value="false"/);
+    assert.match(manifest, /name="poker_diagnostics_enabled" android:value="false"/);
+    assert.throws(() => configureDiagnosticsManifest(manifest, channel), /metadata/);
+    assert.throws(() => buildResources(channel, 'untrusted'), /source SHA/);
+  }
+});
+
+test('PokerDiagnosticsPlugin.load deletes cached reports while collection is off before diagnostics early return', () => {
+  const pluginSrc = readFileSync(new URL('../mobile/poker/PokerDiagnosticsPlugin.java', import.meta.url), 'utf8');
+  const loadStart = pluginSrc.indexOf('public void load()');
+  const loadEnd = pluginSrc.indexOf('@PluginMethod', loadStart);
+  assert.ok(loadStart !== -1 && loadEnd > loadStart, 'load() method bounds found');
+  const loadBody = pluginSrc.slice(loadStart, loadEnd);
+
+  const tryPos = loadBody.indexOf('try {');
+  const catchPos = loadBody.indexOf('catch (Exception | LinkageError');
+  const earlyReturnPos = loadBody.indexOf('poker_diagnostics_enabled');
+  const guardMatch = /if\s*\(\s*!\s*([A-Za-z_][A-Za-z0-9_]*)\.isCrashlyticsCollectionEnabled\(\)\s*\)\s*\1\.deleteUnsentReports\(\)\s*;/.exec(loadBody);
+
+  assert.ok(tryPos !== -1 && catchPos > tryPos, 'load() uses defensive Exception | LinkageError catch');
+  assert.ok(guardMatch, 'deleteUnsentReports() must be guarded by !isCrashlyticsCollectionEnabled()');
+  assert.ok(guardMatch.index > tryPos && guardMatch.index < catchPos, 'deleteUnsentReports() must be inside defensive try/catch');
+  assert.ok(earlyReturnPos !== -1 && guardMatch.index < earlyReturnPos, 'deleteUnsentReports() must run before poker_diagnostics_enabled early return');
+  assert.equal(pluginSrc.includes('sendUnsentReports'), false, 'never calls sendUnsentReports');
 });
