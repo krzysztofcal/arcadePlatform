@@ -1163,12 +1163,12 @@ export function assertPendingOfflineReports({ filesMap, expectedSha }) {
  */
 export function parseUiAutomatorNodes(xml) {
   const decodeXml = (s) => String(s || '')
-    .replaceAll('&amp;', '&')
     .replaceAll('&lt;', '<')
     .replaceAll('&gt;', '>')
     .replaceAll('&quot;', '"')
     .replaceAll('&#39;', "'")
-    .replaceAll('&apos;', "'");
+    .replaceAll('&apos;', "'")
+    .replaceAll('&amp;', '&'); // last, so '&amp;lt;' decodes to '&lt;' (no double unescape)
 
   const nodes = [];
   for (const match of String(xml || '').matchAll(/<node\b([^>]+?)\/?>/g)) {
@@ -1980,7 +1980,7 @@ export function formatStepSummaryMarkdown(summary) {
   ];
 
   for (const check of summary.checks || []) {
-    const details = String(check.details || '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    const details = String(check.details || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
     lines.push(`| ${check.name} | ${check.phase} | **${check.status}** | ${details} |`);
   }
 
