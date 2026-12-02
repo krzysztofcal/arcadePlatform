@@ -27,6 +27,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -55,6 +56,7 @@ public class PokerSupportBillingPlugin extends Plugin {
 
     private static final class Operation {
         final PluginCall call;
+        final PlayBillingPreviewTarget target = new PlayBillingPreviewTarget();
         BillingClient client;
         String permit;
         long permitDeadline;
@@ -278,7 +280,7 @@ public class PokerSupportBillingPlugin extends Plugin {
                     if (purchase.getProducts().size()!=1 || !SKUS.contains(purchase.getProducts().get(0)) ||
                         !(purchase.getPurchaseState()==Purchase.PurchaseState.PURCHASED ||
                           purchase.getPurchaseState()==Purchase.PurchaseState.PENDING)) continue;
-                    backend("verify",permit,object("token",purchase.getPurchaseToken()));
+                    backend(op,"verify",permit,object("token",purchase.getPurchaseToken()));
                     state = "submitted";
                 }
             } catch (Exception error) { state = "restore_required"; }
@@ -290,7 +292,7 @@ public class PokerSupportBillingPlugin extends Plugin {
     private void request(Operation op, String route, String token, JSObject payload, Consumer<JSONObject> next) {
         io.execute(() -> {
             try {
-                JSONObject response = backend(route,token,payload);
+                JSONObject response = backend(op,route,token,payload);
                 main.post(() -> { if (active==op) next.accept(response); });
             } catch (Exception error) {
                 main.post(() -> finish(op,"backend_unavailable"));
@@ -298,12 +300,13 @@ public class PokerSupportBillingPlugin extends Plugin {
         });
     }
 
-    private JSONObject backend(String route, String token, JSObject payload) throws Exception {
+    private JSONObject backend(Operation op, String route, String token, JSObject payload) throws Exception {
         ApplicationInfo app = getContext().getPackageManager().getApplicationInfo(getContext().getPackageName(),
             PackageManager.GET_META_DATA);
-        String origin = app.metaData == null ? "" : app.metaData.getString("poker_billing_origin","");
-        if (!"pl.kcswh.arcadepoker.stage".equals(app.packageName)
-            || !origin.matches("https://[a-f0-9]{24}--playkcswh\\.netlify\\.app") || !bearer(token,4096)) throw new IOException();
+        if (!"pl.kcswh.arcadepoker.stage".equals(app.packageName) || app.metaData == null || !bearer(token,4096)) throw new IOException();
+        String origin = op.target.resolve(app.metaData.getString("poker_billing_preview",""),
+            app.metaData.getString("poker_billing_branch",""), getContext().getString(R.string.poker_source_sha),
+            PokerSupportBillingPlugin::publicMetadata);
         long started = SystemClock.elapsedRealtime();
         HttpURLConnection conn = (HttpURLConnection) new URL(origin+"/.netlify/functions/play-support-"+route).openConnection();
         try {
@@ -320,15 +323,7 @@ public class PokerSupportBillingPlugin extends Plugin {
             if (route.equals("intent") && (status==200 || status==409)) {
                 try (var in = status==409 ? conn.getErrorStream() : conn.getInputStream()) {
                     if (in == null) throw new IOException();
-                    byte[] data = new byte[4097];
-                    int size = 0;
-                    while (size < data.length) {
-                        int n = in.read(data,size,data.length-size);
-                        if (n < 0) break;
-                        size += n;
-                    }
-                    if (size>4096) throw new IOException();
-                    JSONObject reply = new JSONObject(new String(data,0,size,StandardCharsets.UTF_8));
+                    JSONObject reply = new JSONObject(readBounded(in,4096));
                     reply.put("_serverDate",conn.getHeaderFieldDate("Date",-1));
                     reply.put("_started",started);
                     return reply;
@@ -336,6 +331,33 @@ public class PokerSupportBillingPlugin extends Plugin {
             }
             throw new IOException();
         } finally { conn.disconnect(); }
+    }
+
+    private static String publicMetadata(String url) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            conn.setRequestProperty("Cache-Control", "no-cache");
+            if (conn.getResponseCode() != 200) throw new IOException();
+            try (InputStream input = conn.getInputStream()) {
+                return readBounded(input,32768);
+            }
+        } finally { conn.disconnect(); }
+    }
+
+    private static String readBounded(InputStream input,int limit) throws IOException {
+        byte[] data = new byte[limit+1];
+        int size = 0;
+        while (size < data.length) {
+            int n = input.read(data,size,data.length-size);
+            if (n < 0) break;
+            size += n;
+        }
+        if (size>limit) throw new IOException();
+        return new String(data,0,size,StandardCharsets.UTF_8);
     }
 
     private boolean accountPage() {
