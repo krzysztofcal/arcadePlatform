@@ -132,10 +132,7 @@ for (const name of pages) {
     html = '<!doctype html><html lang="'+(name.includes('.pl.html')?'pl':'en')+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Arcade Poker</title><link rel="stylesheet" href="/css/legal-document.css"></head><body>'+main+'</body></html>';
   }
   if (name === 'poker/index.html') {
-    if (stageBilling && name === 'account.html') {
-    html = html.replace('</body>', '<script src="/mobile/support-billing.js" defer></script>\n</body>');
-  }
-  html = html.replace('<head>', '<head>' + launchStyle + launch.match(/<script src="\/mobile\/poker\/launch\.js"[^>]*><\/script>/)[0]);
+    html = html.replace('<head>', '<head>' + launchStyle + launch.match(/<script src="\/mobile\/poker\/launch\.js"[^>]*><\/script>/)[0]);
     html = html.replace('<body class="poker-lobby">', '<body class="poker-lobby">' + launchBody);
     // sidebar.js owns the one shared APK navigation on Lobby and Account.
     html = html.replace(/<nav class="shortcuts"[\s\S]*?<\/nav>/, '');
@@ -169,6 +166,9 @@ for (const name of pages) {
   const hashes = [...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(m => "'sha256-" + createHash('sha256').update(m[1]).digest('base64') + "'");
   const csp = `default-src 'self'; script-src 'self' ${hashes.join(' ')} ${name === 'poker/index.html' ? "'" + launch.match(/integrity="([^"]+)"/)[1] + "'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${config.supabaseUrl}; connect-src 'self' ${config.apiOrigin} ${config.supabaseUrl} ${config.wsUrl}; font-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'`;
   html = html.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<script src="/mobile/diagnostics.js"></script>\n<script src="/mobile/config.js"></script>\n<script src="/mobile/security.js"></script>\n<script src="/mobile/audio.js" defer></script>\n<script src="/mobile/runtime.js" defer></script>\n<link rel="stylesheet" href="/mobile/mobile.css">');
+  if (stageBilling && name === 'account.html') {
+    html = html.replace('</body>', '<script src="/mobile/support-billing.js" defer></script>\n</body>');
+  }
   if (channel === 'stage' && name === 'account.html') {
     html = html.replace('</body>', `<script src="/${selfTestPath}" defer></script></body>`);
   }

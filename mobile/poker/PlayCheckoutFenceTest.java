@@ -19,7 +19,7 @@ public final class PlayCheckoutFenceTest {
         String slot = "account:bronze";
         String intent = "00000000-0000-4000-8000-000000000001";
         PlayCheckoutFence first = new PlayCheckoutFence(store);
-        PlayCheckoutFence.Attempt attempt = first.prepare(slot, intent);
+        PlayCheckoutFence.Attempt attempt = first.prepare(slot, intent, null);
         check(!attempt.invoked && attempt.proof.length() == 64);
         PlayCheckoutFence rebooted = new PlayCheckoutFence(store);
         check(rebooted.read(slot).id.equals(attempt.id));
@@ -33,7 +33,7 @@ public final class PlayCheckoutFenceTest {
             public String read(String key) { return disk.get(key); }
             public boolean write(String key, String value) { return false; }
         };
-        PlayCheckoutFence.Attempt other = first.prepare("other:bronze", intent);
+        PlayCheckoutFence.Attempt other = first.prepare("other:bronze", intent, null);
         check(!new PlayCheckoutFence(broken).markInvoked("other:bronze", other));
         check(!first.read("other:bronze").invoked);
         check(!first.markInvoked("other:bronze", attempt));
@@ -41,9 +41,19 @@ public final class PlayCheckoutFenceTest {
             new PlayCheckoutFence.Attempt(otherIntent(), other.id, other.proof, false)));
         disk.put("bad:bronze", "corrupt");
         try {
-            first.prepare("bad:bronze", intent);
+            first.prepare("bad:bronze", intent, null);
             throw new AssertionError();
         } catch (IllegalStateException expected) { }
         check("corrupt".equals(disk.get("bad:bronze")));
+        PlayCheckoutFence.Attempt unresolved = rebooted.read(slot);
+        try {
+            rebooted.prepare(slot,intent,unresolved);
+            throw new AssertionError();
+        } catch (IllegalStateException expected) { }
+        check(rebooted.read(slot).invoked);
+        PlayCheckoutFence.Attempt replacement = rebooted.prepare(slot,otherIntent(),unresolved);
+        check(!replacement.invoked && !replacement.id.equals(unresolved.id));
+        check(!rebooted.markInvoked(slot,unresolved));
+        check(rebooted.markInvoked(slot,replacement));
     }
 }

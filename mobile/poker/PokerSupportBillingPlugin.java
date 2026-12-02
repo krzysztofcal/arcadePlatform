@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Base64;
 import com.android.billingclient.api.BillingClient;
 import com.android.billingclient.api.BillingClientStateListener;
@@ -56,6 +57,7 @@ public class PokerSupportBillingPlugin extends Plugin {
         final PluginCall call;
         BillingClient client;
         String permit;
+        long permitDeadline;
         boolean submitting;
         Runnable timeout;
 
@@ -143,10 +145,6 @@ public class PokerSupportBillingPlugin extends Plugin {
                 finish(op,"storage_unavailable");
                 return;
             }
-            if (attempt != null && attempt.invoked) {
-                finish(op,"restore_required");
-                return;
-            }
             op.timeout = () -> finish(op,"billing_timeout");
             main.postDelayed(op.timeout, 120_000);
             op.client = BillingClient.newBuilder(getContext())
@@ -183,29 +181,41 @@ public class PokerSupportBillingPlugin extends Plugin {
                 finish(op,"product_unavailable");
                 return;
             }
-            if (attempt == null) {
-                request(op, "intent", token, object("action","prepare","sku",sku), reply -> {
-                    if (!"PREPARED".equals(reply.optString("outcome"))) { finish(op,"checkout_blocked"); return; }
-                    PlayCheckoutFence.Attempt prepared;
-                    try { prepared = fence.prepare(slot,reply.optString("intentId")); }
-                    catch (RuntimeException error) { finish(op,"storage_unavailable"); return; }
-                    authorize(op,token,sku,slot,prepared,product,offers.get(0).getOfferToken());
-                });
-            } else {
-                authorize(op,token,sku,slot,attempt,product,offers.get(0).getOfferToken());
-            }
+            String offer = offers.get(0).getOfferToken();
+            if (attempt == null || attempt.invoked) prepare(op,token,sku,slot,attempt,product,offer);
+            else authorize(op,token,sku,slot,attempt,product,offer,true);
         }));
     }
 
+    private void prepare(Operation op,String token,String sku,String slot,PlayCheckoutFence.Attempt previous,
+                         ProductDetails product,String offer) {
+        request(op,"intent",token,object("action","prepare","sku",sku),reply -> {
+            String intent = reply.optString("intentId");
+            if (!"PREPARED".equals(reply.optString("outcome")) || (previous != null && previous.intent.equals(intent))) {
+                finish(op,previous != null && previous.invoked ? "restore_required" : "checkout_blocked");
+                return;
+            }
+            PlayCheckoutFence.Attempt prepared;
+            try { prepared = fence.prepare(slot,intent,previous); }
+            catch (RuntimeException error) { finish(op,"storage_unavailable"); return; }
+            authorize(op,token,sku,slot,prepared,product,offer,false);
+        });
+    }
+
     private void authorize(Operation op, String token, String sku, String slot, PlayCheckoutFence.Attempt attempt,
-                           ProductDetails product, String offerToken) {
+                           ProductDetails product, String offerToken, boolean mayPrepare) {
         request(op,"intent",token,object("action","authorize","sku",sku,"intentId",attempt.intent,
             "attemptId",attempt.id,"attemptProof",attempt.proof), reply -> {
+            if (mayPrepare && "DENIED".equals(reply.optString("outcome"))) {
+                prepare(op,token,sku,slot,attempt,product,offerToken);
+                return;
+            }
             String binding = reply.optString("accountBinding");
             String permit = reply.optString("permit");
+            long deadline = launchDeadline(reply,permit,binding,sku,attempt);
             if (!"AUTHORIZED".equals(reply.optString("outcome")) || !attempt.intent.equals(reply.optString("intentId"))
                 || !attempt.id.equals(reply.optString("attemptId")) || !binding.matches("[0-9a-f]{32}")
-                || !freshLaunchPermit(permit,binding,sku,attempt)) { finish(op,"checkout_blocked"); return; }
+                || deadline <= SystemClock.elapsedRealtime()) { finish(op,"checkout_blocked"); return; }
             Activity activity = getActivity();
             if (activity == null || activity.isFinishing() || activity.isDestroyed() || !activity.hasWindowFocus() || !accountPage()) { finish(op,"play_unavailable"); return; }
             BillingFlowParams params = BillingFlowParams.newBuilder().setObfuscatedAccountId(binding)
@@ -214,8 +224,9 @@ public class PokerSupportBillingPlugin extends Plugin {
             try {
                 if (!fence.markInvoked(slot,attempt)) { finish(op,"restore_required"); return; }
             } catch (RuntimeException error) { finish(op,"storage_unavailable"); return; }
-            if (!freshLaunchPermit(permit,binding,sku,attempt)) { finish(op,"restore_required"); return; }
+            if (deadline <= SystemClock.elapsedRealtime()) { finish(op,"restore_required"); return; }
             op.permit = permit;
+            op.permitDeadline = deadline;
             try {
                 if (!ok(op.client.launchBillingFlow(activity,params))) finish(op,"restore_required");
             } catch (RuntimeException error) {
@@ -233,12 +244,10 @@ public class PokerSupportBillingPlugin extends Plugin {
                ? "canceled_restore_available" : "restore_required");
             return;
         }
-        try {
-            if (jwtClaims(permit).optLong("exp") > System.currentTimeMillis()/1000 + 2) {
-                submit(op,permit,purchases,false);
-                return;
-            }
-        } catch (JSONException | IllegalArgumentException error) { /* request a fresh account-scoped permit */ }
+        if (op.permitDeadline > SystemClock.elapsedRealtime() + 2000) {
+            submit(op,permit,purchases,false);
+            return;
+        }
         request(op,"intent",op.call.getString("accessToken"),object("action","restore"),reply -> {
             String fresh = reply.optString("permit");
             if (!bearer(fresh,2048)) finish(op,"restore_required");
@@ -295,6 +304,7 @@ public class PokerSupportBillingPlugin extends Plugin {
         String origin = app.metaData == null ? "" : app.metaData.getString("poker_billing_origin","");
         if (!"pl.kcswh.arcadepoker.stage".equals(app.packageName)
             || !origin.matches("https://[a-f0-9]{24}--playkcswh\\.netlify\\.app") || !bearer(token,4096)) throw new IOException();
+        long started = SystemClock.elapsedRealtime();
         HttpURLConnection conn = (HttpURLConnection) new URL(origin+"/.netlify/functions/play-support-"+route).openConnection();
         try {
             conn.setInstanceFollowRedirects(false);
@@ -318,7 +328,10 @@ public class PokerSupportBillingPlugin extends Plugin {
                         size += n;
                     }
                     if (size>4096) throw new IOException();
-                    return new JSONObject(new String(data,0,size,StandardCharsets.UTF_8));
+                    JSONObject reply = new JSONObject(new String(data,0,size,StandardCharsets.UTF_8));
+                    reply.put("_serverDate",conn.getHeaderFieldDate("Date",-1));
+                    reply.put("_started",started);
+                    return reply;
                 }
             }
             throw new IOException();
@@ -372,18 +385,24 @@ public class PokerSupportBillingPlugin extends Plugin {
         catch (JSONException | IllegalArgumentException error) { return null; }
     }
 
-    private static boolean freshLaunchPermit(String permit,String binding,String sku,PlayCheckoutFence.Attempt attempt) {
+    private static long launchDeadline(JSONObject reply,String permit,String binding,String sku,
+                                       PlayCheckoutFence.Attempt attempt) {
         try {
             JSONObject claims = jwtClaims(permit);
-            long now = System.currentTimeMillis()/1000;
-            return bearer(permit,2048) && "launch".equals(claims.optString("purpose")) &&
-                "arcade-play-support-stage".equals(claims.optString("iss")) &&
-                "pl.kcswh.arcadepoker.stage".equals(claims.optString("aud")) &&
-                binding.equals(claims.optString("binding")) && sku.equals(claims.optString("sku")) &&
-                attempt.intent.equals(claims.optString("intent")) && attempt.id.equals(claims.optString("attempt")) &&
-                claims.optLong("iat",Long.MAX_VALUE)<=now && claims.optLong("exp")>now &&
-                claims.optLong("exp")-now<=60;
-        } catch (JSONException | IllegalArgumentException error) { return false; }
+            long serverDate = reply.optLong("_serverDate",-1);
+            long started = reply.optLong("_started",-1);
+            long issued = claims.optLong("iat",-1);
+            long expiry = claims.optLong("exp",-1);
+            if (!bearer(permit,2048) || !"launch".equals(claims.optString("purpose")) ||
+                !"arcade-play-support-stage".equals(claims.optString("iss")) ||
+                !"pl.kcswh.arcadepoker.stage".equals(claims.optString("aud")) ||
+                !binding.equals(claims.optString("binding")) || !sku.equals(claims.optString("sku")) ||
+                !attempt.intent.equals(claims.optString("intent")) || !attempt.id.equals(claims.optString("attempt")) ||
+                started < 0 || issued < 0 || expiry < issued || expiry-issued > 60 || serverDate < 0 ||
+                issued > serverDate/1000+1 || expiry < serverDate/1000) return 0;
+            // HTTP Date has second resolution. Subtract a second and charge all request time to the permit.
+            return started + (expiry-serverDate/1000-1)*1000;
+        } catch (JSONException | IllegalArgumentException error) { return 0; }
     }
 
     private static JSObject object(String... fields) {

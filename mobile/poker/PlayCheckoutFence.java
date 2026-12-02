@@ -40,8 +40,10 @@ final class PlayCheckoutFence {
         return new Attempt(parts[0], parts[1], parts[2], parts[3].equals("1"));
     }
 
-    Attempt prepare(String slot, String intent) {
-        if (!uuid(intent) || read(slot) != null) throw new IllegalStateException();
+    Attempt prepare(String slot, String intent, Attempt previous) {
+        Attempt current = read(slot);
+        if (!uuid(intent) || (current == null ? previous != null :
+            !matches(current,previous) || current.intent.equals(intent))) throw new IllegalStateException();
         byte[] random = new byte[32];
         new SecureRandom().nextBytes(random);
         StringBuilder proof = new StringBuilder(64);
@@ -54,10 +56,14 @@ final class PlayCheckoutFence {
         return attempt;
     }
 
+    private boolean matches(Attempt current, Attempt expected) {
+        return expected != null && current.id.equals(expected.id) && current.intent.equals(expected.intent)
+            && current.proof.equals(expected.proof) && current.invoked==expected.invoked;
+    }
+
     boolean markInvoked(String slot, Attempt expected) {
         Attempt current = read(slot);
-        return current != null && !current.invoked && current.id.equals(expected.id)
-            && current.intent.equals(expected.intent) && current.proof.equals(expected.proof)
+        return current != null && !current.invoked && matches(current,expected)
             && store.write(slot, current.intent + ":" + current.id + ":" + current.proof + ":1");
     }
 }

@@ -34,6 +34,7 @@
   var busy = false;
   var account = null;
   var generation = 0;
+  var accountBlocked = false;
   var controls = [button(text.load,prices),button(text.restore,function(){ checkout(null,false); })];
   function button(label, action){
     var node = document.createElement('button');
@@ -56,9 +57,16 @@
     busy = value;
     controls.concat(priceButtons).forEach(function(node){ node.disabled=value; });
   }
-  mobile.clearSupportAccount = function(){ return changeAccount(null).catch(function(){}); };
-  auth.onAuthChange(function(_event,user){ changeAccount(user ? user.id : null).catch(function(){}); });
-  window.addEventListener('pagehide',mobile.clearSupportAccount);
+  mobile.clearSupportAccount = function(){
+    accountBlocked = true;
+    return changeAccount(null).catch(function(){});
+  };
+  auth.onAuthChange(function(event,user){
+    if (event === 'SIGNED_OUT') accountBlocked = true;
+    if (event === 'SIGNED_IN' && user) accountBlocked = false;
+    changeAccount(accountBlocked || !user ? null : user.id).catch(function(){});
+  });
+  window.addEventListener('pagehide',function(){ changeAccount(null).catch(function(){}); });
 
   async function prices(){
     if (busy) return;
@@ -81,7 +89,7 @@
   }
 
   async function checkout(sku,pendingOnly){
-    if (busy) return;
+    if (busy || accountBlocked) return;
     lock(true);
     var marker = generation;
     try {
@@ -101,7 +109,7 @@
       var reply = sku
         ? await billing.startSupportPurchase(Object.assign(input,{sku:sku}))
         : await billing.restoreSupportPurchases(Object.assign(input,{pendingOnly:pendingOnly}));
-      if (marker === generation && (!pendingOnly || reply.state === 'submitted')) {
+      if (marker === generation && (!pendingOnly || reply.state === 'restore_checked')) {
         status.textContent = Object.hasOwn(text,reply.state) ? text[reply.state] : text.unavailable;
       }
     } catch (_error) {
@@ -109,8 +117,5 @@
     } finally { lock(false); }
   }
 
-  if (cap.Plugins.App) cap.Plugins.App.addListener('appStateChange',function(event){
-    if (event.isActive) checkout(null,true);
-  });
   checkout(null,true);
 })();
