@@ -59,7 +59,7 @@ test('draft creation and activation are distinct and never retry an ambiguous wr
       state = body.requests[0].oneTimeProduct;
       state.purchaseOptions[0].state = 'DRAFT';
     } else if (rejection) {
-      throw new Error('timeout');
+      throw Object.assign(new Error('private upstream body'),{status:403});
     } else {
       state.purchaseOptions[0].state = 'ACTIVE';
     }
@@ -69,7 +69,7 @@ test('draft creation and activation are distinct and never retry an ambiguous wr
   assert.equal(state.purchaseOptions[0].state,'DRAFT');
   const activate = {operation:'activate',sku:product.productId,snapshot:digest(state)};
   rejection = true;
-  await assert.rejects(catalog(activate,api),/mutation_unconfirmed/);
+  await assert.rejects(catalog(activate,api),/^Error: mutation_http_403$/);
   assert.equal(writes,2);
   rejection = false;
   await catalog(activate,api);

@@ -97,11 +97,17 @@ export async function diagnosePrice(api) {
   return results;
 }
 async function writeThenRead(write, read, accepted) {
-  let uncertain = false;
-  try { await write(); } catch { uncertain = true; }
+  let writeFailure;
+  try { await write(); } catch (error) {
+    writeFailure = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599
+      ? 'mutation_http_' + error.status
+      : 'mutation_unconfirmed';
+  }
   let result;
-  try { result = await read(); } catch { throw new Error('mutation_readback_unconfirmed'); }
-  requireThat(accepted(result), uncertain ? 'mutation_unconfirmed' : 'mutation_readback_mismatch');
+  try { result = await read(); } catch {
+    throw new Error(writeFailure ? writeFailure + '_readback_unconfirmed' : 'mutation_readback_unconfirmed');
+  }
+  requireThat(accepted(result),writeFailure ?? 'mutation_readback_mismatch');
   return result;
 }
 export async function catalog(r,api) {
