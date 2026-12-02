@@ -3005,7 +3005,7 @@ export function formatT014SummaryMarkdown(summary) {
   lines.push('|---|---|---|---|');
 
   for (const check of summary.checks || []) {
-    const details = String(check.details || '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    const details = String(check.details || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
     lines.push(`| ${check.name} | ${check.phase} | **${check.status}** | ${details} |`);
   }
 
