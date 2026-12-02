@@ -396,13 +396,17 @@ export function buildResources(channel, sha) {
 function billingManifest(xml, receipt) {
   const deploy = receipt.preview?.netlify;
   if (receipt.stageBilling !== true || !/^[a-f0-9]{24}$/.test(deploy?.deployId ?? '') ||
+      !/^[A-Za-z0-9._/-]{1,160}$/.test(deploy.branch ?? '') ||
+      !Number.isSafeInteger(receipt.prNumber) || receipt.prNumber < 1 ||
       deploy.sourceSha !== receipt.sha || deploy.context !== 'deploy-preview' || deploy.reviewId !== receipt.prNumber ||
       deploy.siteId !== 'f7e19a84-28f7-41f7-978a-f3b4552a404d' || !xml.includes('</application>') ||
-      xml.includes('poker_billing_origin')) {
-    throw new Error('Billing requires a verified immutable Stage deploy');
+      /poker_billing_(preview|branch)/.test(xml)) {
+    throw new Error('Billing requires a verified Stage Preview identity');
   }
-  return xml.replace('</application>', '<meta-data android:name="poker_billing_origin" android:value="https://' +
-    deploy.deployId + '--playkcswh.netlify.app" />\n</application>');
+  return xml.replace('</application>',
+    '<meta-data android:name="poker_billing_preview" android:value="https://deploy-preview-' +
+    receipt.prNumber + '--playkcswh.netlify.app" />\n' +
+    '<meta-data android:name="poker_billing_branch" android:value="' + deploy.branch + '" />\n</application>');
 }
 
 // Compare canonical paths so a symlinked invocation still configures (never a silent no-op).
@@ -558,7 +562,7 @@ import com.getcapacitor.WebViewListener;`);
     '        registerPlugin(PokerDiagnosticsPlugin.class);\n        registerPlugin(PokerSupportBillingPlugin.class);');
   await writeFile(activityFile, activity);
   const plugins = ['PokerAudioPlugin', 'PokerGoogleSignInPlugin', 'PokerDiagnosticsPlugin'];
-  if (billing) plugins.push('PokerSupportBillingPlugin', 'PlayCheckoutFence');
+  if (billing) plugins.push('PokerSupportBillingPlugin', 'PlayCheckoutFence', 'PlayBillingPreviewTarget');
   for (const name of plugins) {
     let pluginSrc = await readFile(new URL(`./${name}.java`, import.meta.url), 'utf8');
     const firstLine = pluginSrc.split(/\r?\n/, 1)[0];

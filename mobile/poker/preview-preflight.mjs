@@ -46,10 +46,11 @@ export async function waitForPreview({repository,prNumber,sourceSha,token,fetch=
   };
   const currentHead=async()=>{
     const pr=await read(`https://api.github.com/repos/${repository}/pulls/${prNumber}`,true);
-    if(pr.state!=='open'||!pr.draft||pr.head?.repo?.full_name!==repository||pr.head.sha!==sourceSha)throw new Error('source_pr_changed');
+    if(pr.state!=='open'||!pr.draft||pr.head?.repo?.full_name!==repository||pr.head.sha!==sourceSha||typeof pr.head.ref!=='string')throw new Error('source_pr_changed');
+    return pr.head.ref;
   };
   while(now()<deadline){
-    await currentHead();
+    const branch=await currentHead();
     const status=await read(`https://api.github.com/repos/${repository}/commits/${sourceSha}/status`,true);
     const preview=status.statuses?.find(s=>s.context==='netlify/playkcswh/deploy-preview');
     if(preview&&['failure','error'].includes(preview.state))throw new Error('preview_failed');
@@ -60,11 +61,12 @@ export async function waitForPreview({repository,prNumber,sourceSha,token,fetch=
       let build;try{build=JSON.parse(source.match(/window\.BUILD_INFO\s*=\s*(\{[\s\S]*\})\s*;?\s*$/)[1]);}catch{throw new Error('preview_build_info_invalid');}
       if(build.commitHash!==sourceSha||build.context!=='deploy-preview'||Number(build.reviewId)!==prNumber||build.siteName!=='playkcswh'||build.deployUrl!==origin||!/^[a-f0-9]{24}$/.test(build.deployId||''))throw new Error('preview_build_info_mismatch');
       const deploy=await read(`https://api.netlify.com/api/v1/deploys/${build.deployId}`);
-      const binding={prNumber,sourceSha,apiOrigin:origin,netlify:{deployId:deploy.id,sourceSha:deploy.commit_ref,reviewId:Number(deploy.review_id),context:deploy.context,state:deploy.state,siteId:deploy.site_id,siteName:deploy.name,origin:deploy.deploy_ssl_url},verifiedAt:new Date().toISOString(),waitMs:now()-started};
+      if(deploy.branch!==branch)throw new Error('preview_branch_mismatch');
+      const binding={prNumber,sourceSha,apiOrigin:origin,netlify:{branch,deployId:deploy.id,sourceSha:deploy.commit_ref,reviewId:Number(deploy.review_id),context:deploy.context,state:deploy.state,siteId:deploy.site_id,siteName:deploy.name,origin:deploy.deploy_ssl_url},verifiedAt:new Date().toISOString(),waitMs:now()-started};
       security.forPreview(stage,binding,prNumber,sourceSha);
       const receipt=await read(`${origin}/netlify/functions/_generated/stage-context-receipt.json?sha=${sourceSha}`);
       if(receipt.sourceSha!==sourceSha||receipt.deployId!==deploy.id||receipt.context!=='deploy-preview'||receipt.artifactIdentity!=='netlify-functions'||receipt.origin!==origin||receipt.supabaseProjectRef!=='krydukthwdvccggbyjfw'||receipt.redisVersion!=='3'||receipt.redisEnvironment!=='stage'||receipt.namespace!=='kcswh:stage:xp:v3'||receipt.wsUrl!==stage.wsUrl)throw new Error('preview_stage_receipt_mismatch');
-      await currentHead();
+      if(await currentHead()!==branch)throw new Error('source_pr_changed');
       if(now()>=deadline)throw new Error('preview_timeout');
       binding.waitMs=now()-started;
       return binding;
