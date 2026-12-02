@@ -4,7 +4,7 @@ import { digest, catalog, parseRequest, verifyRelease } from '../scripts/ops/pla
 
 const packageName = 'pl.kcswh.arcadepoker.stage';
 const money = (units, nanos) => ({ currencyCode: 'PLN', units, nanos });
-const product = { regionsVersion:{version:'2026/01'}, packageName, productId: 'supporter_bronze', purchaseOptions: [{
+const product = { listings:[{languageCode:'pl-PL',title:'Bronze',description:'Badge'}], regionsVersion:{version:'2026/01'}, packageName, productId: 'supporter_bronze', purchaseOptions: [{
   purchaseOptionId: 'buy', state: 'ACTIVE', buyOption: {},
   regionalPricingAndAvailabilityConfigs: [
     { regionCode: 'PL', availability: 'AVAILABLE', price: money('6', 90000000) },
@@ -22,6 +22,9 @@ test('price changes exactly one region and refuses drift before writing', async 
     assert.notEqual(path,'/pricing:convertRegionPrices');
     if (method === 'POST') {
       assert.deepEqual(body.requests[0].regionsVersion,product.regionsVersion);
+      assert.deepEqual(body.requests[0].oneTimeProduct.listings,product.listings);
+      assert.equal(body.requests[0].updateMask,'purchaseOptions');
+      assert.equal(body.requests[0].allowMissing,false);
       result.purchaseOptions = body.requests[0].oneTimeProduct.purchaseOptions;
       result.purchaseOptions[0].state = 'ACTIVE';
       return {};
@@ -59,7 +62,7 @@ test('draft creation and activation are distinct and never retry an ambiguous wr
       state = body.requests[0].oneTimeProduct;
       state.purchaseOptions[0].state = 'DRAFT';
     } else if (rejection) {
-      throw new Error('timeout');
+      throw Object.assign(new Error('private upstream body'),{status:403,google:{status:'PERMISSION_DENIED'}});
     } else {
       state.purchaseOptions[0].state = 'ACTIVE';
     }
@@ -69,7 +72,7 @@ test('draft creation and activation are distinct and never retry an ambiguous wr
   assert.equal(state.purchaseOptions[0].state,'DRAFT');
   const activate = {operation:'activate',sku:product.productId,snapshot:digest(state)};
   rejection = true;
-  await assert.rejects(catalog(activate,api),/mutation_unconfirmed/);
+  await assert.rejects(catalog(activate,api),{message:'mutation_http_403',google:{status:'PERMISSION_DENIED'}});
   assert.equal(writes,2);
   rejection = false;
   await catalog(activate,api);
@@ -154,4 +157,20 @@ test('price refuses a missing product regionsVersion before posting', async () =
     assert.equal(method,'GET');
     return unversioned;
   }), /regions_version_unconfirmed/);
+});
+
+test('retains Google structured codes and field paths without response text or metadata', async () => {
+  const {googleErrorDetails} = await import('../scripts/ops/play-stage-write.mjs');
+  assert.deepEqual(googleErrorDetails({status:'INVALID_ARGUMENT',message:'private body',
+    errors:[{reason:'invalid',locationType:'parameter',location:'updateMask'}],
+    details:[
+      {'@type':'type.googleapis.com/google.rpc.ErrorInfo',reason:'INVALID_FIELD',metadata:{private:'value'}},
+      {'@type':'type.googleapis.com/google.rpc.BadRequest',fieldViolations:[
+        {field:'requests[0].oneTimeProduct.listings',description:'private value'},
+        {field:'private.token'},
+        {field:'purchaseOptions["private"]'}
+      ]}
+    ]
+  }),{status:'INVALID_ARGUMENT',reason:'INVALID_FIELD',legacyReason:'invalid',
+    fields:['requests[0].oneTimeProduct.listings','updateMask']});
 });
