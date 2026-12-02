@@ -1,5 +1,5 @@
 import { createHash, sign } from 'node:crypto';
-import { appendFile, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -31,9 +31,21 @@ function matches(value, regex) { return typeof value === 'string' && regex.test(
 function positive(n) { return Number.isSafeInteger(n) && n > 0; }
 function money(value) {
   return value && Object.keys(value).every(key=>['currencyCode','units','nanos'].includes(key)) &&
-    matches(value.currencyCode,/^[A-Z]{3}$/) && matches(value.units ?? '0', /^(0|[1-9][0-9]{0,5})$/) &&
-    Number.isInteger(value.nanos ?? 0) && (value.nanos ?? 0) >= 0 && (value.nanos ?? 0) < 1e9 &&
+    matches(value.currencyCode,/^[A-Z]{3}$/) && matches(Object.hasOwn(value,'units') ? value.units : '0', /^(0|[1-9][0-9]{0,5})$/) &&
+    Number.isInteger(Object.hasOwn(value,'nanos') ? value.nanos : 0) && (value.nanos ?? 0) >= 0 && (value.nanos ?? 0) < 1e9 &&
     ((value.units ?? '0') !== '0' || (value.nanos ?? 0) > 0);
+}
+function normalizedPrice(value) {
+  return {currencyCode:value.currencyCode,units:value.units ?? '0',nanos:value.nanos ?? 0};
+}
+function normalizedCatalog(product) {
+  const copy = structuredClone(product);
+  for (const option of copy.purchaseOptions ?? []) {
+    for (const config of option.regionalPricingAndAvailabilityConfigs ?? []) {
+      if (config.price) config.price = normalizedPrice(config.price);
+    }
+  }
+  return copy;
 }
 export function parseRequest(r) {
   const format = {
@@ -52,7 +64,7 @@ export function parseRequest(r) {
       requireThat(matches(r.title,/^[^\p{C}]{1,55}$/u) && matches(r.description,/^[^\p{C}]{1,200}$/u) && matches(r.region,/^[A-Z]{2}$/) && money(r.price), 'draft_invalid');
     } else {
       requireThat(matches(r.snapshot,sha256), 'snapshot_invalid');
-      if (r.operation === 'price') requireThat(matches(r.region,/^[A-Z]{2}$/) && money(r.from) && money(r.to) && r.from.currencyCode === r.to.currencyCode && digest(r.from) !== digest(r.to), 'price_invalid');
+      if (r.operation === 'price') requireThat(matches(r.region,/^[A-Z]{2}$/) && money(r.from) && money(r.to) && r.from.currencyCode === r.to.currencyCode && digest(normalizedPrice(r.from)) !== digest(normalizedPrice(r.to)), 'price_invalid');
     }
   }
   return r;
@@ -104,7 +116,7 @@ export async function catalog(r,api) {
       option.state = 'ACTIVE';
     } else {
       const regions = option.regionalPricingAndAvailabilityConfigs.filter(region => region.regionCode === r.region);
-      requireThat(regions.length === 1 && digest(regions[0].price) === digest(r.from),'previous_price_changed');
+      requireThat(regions.length === 1 && digest(normalizedPrice(regions[0].price)) === digest(normalizedPrice(r.from)),'previous_price_changed');
       regions[0].price = r.to;
       version = await regionVersion(api,r.to);
       request = {packageName:stage,productId:r.sku,
@@ -126,12 +138,13 @@ export async function catalog(r,api) {
       regionsVersion:version,allowMissing:r.operation === 'create'}]}),
     read,
     result => {
-      if (r.operation !== 'create') return digest(result) === digest(expected);
+      if (r.operation !== 'create') return digest(normalizedCatalog(result)) === digest(normalizedCatalog(expected));
       const option = result.purchaseOptions?.[0];
       return result.packageName === stage && result.productId === r.sku &&
         digest(result.listings) === digest(expected.listings) && result.purchaseOptions.length === 1 &&
         option.purchaseOptionId === 'buy' && option.state === 'DRAFT' && option.buyOption &&
-        digest(option.regionalPricingAndAvailabilityConfigs) === digest(expected.purchaseOptions[0].regionalPricingAndAvailabilityConfigs);
+        digest(normalizedCatalog(result).purchaseOptions[0].regionalPricingAndAvailabilityConfigs) ===
+        digest(normalizedCatalog(expected).purchaseOptions[0].regionalPricingAndAvailabilityConfigs);
     }
   );
 }
@@ -174,7 +187,7 @@ async function responseJson(response,phase) {
   const providerStatus = body?.error?.status === 'NOT_FOUND' ? 'NOT_FOUND' : undefined;
   throw Object.assign(new Error(phase + '_http_' + response.status),{status:response.status,providerStatus});
 }
-async function publisher(credentials,writer) {
+export async function publisher(credentials,writer) {
   const expected = (writer ? 'play-console-stage-writer' : 'play-console-stage-mcp') +
     '@arcade-hub-stage-1100.iam.gserviceaccount.com';
   requireThat(credentials?.type === 'service_account' && credentials.project_id === 'arcade-hub-stage-1100' &&
@@ -206,11 +219,7 @@ async function publisher(credentials,writer) {
 }
 
 const stageCert = '2D:A0:0A:C8:DE:34:23:D8:1F:69:03:1B:75:73:BE:99:87:0E:3B:E6:2D:DA:D3:FD:02:C5:EC:54:B8:5B:98:15';
-async function signedArtifact(r,download) {
-  const [run,jobs,artifact,workflow] = await Promise.all([
-    github('actions/runs/'+r.runId),github('actions/runs/'+r.runId+'/attempts/1/jobs'),
-    github('actions/artifacts/'+r.artifactId),github('actions/workflows/android-poc.yml')
-  ]);
+export function verifyArtifactMetadata(r,run,jobs,artifact,workflow) {
   requireThat(run.id === r.runId && run.workflow_id === workflow.id && workflow.path === '.github/workflows/android-poc.yml' &&
     run.event === 'workflow_dispatch' && run.head_branch === 'main' && run.head_repository?.full_name === repo &&
     run.run_attempt === 1 && run.conclusion === 'success' &&
@@ -220,9 +229,27 @@ async function signedArtifact(r,download) {
     artifact.workflow_run?.id === r.runId && artifact.digest === 'sha256:'+r.artifactDigest &&
     matches(artifact.name,new RegExp('^arcade-poker-stage-aab-signed-'+r.versionCode+'-[a-f0-9]{40}$')),
   'signed_artifact_unconfirmed');
+}
+
+async function signedArtifact(r,download) {
+  const [run,jobs,artifact,workflow] = await Promise.all([
+    github('actions/runs/'+r.runId),github('actions/runs/'+r.runId+'/attempts/1/jobs'),
+    github('actions/artifacts/'+r.artifactId),github('actions/workflows/android-poc.yml')
+  ]);
+  verifyArtifactMetadata(r,run,jobs,artifact,workflow);
   if (!download) return;
   const dir = join(process.env.RUNNER_TEMP,'play-stage-aab');
-  execFileSync('gh',['run','download',String(r.runId),'--repo',repo,'--name',artifact.name,'--dir',dir],{stdio:'pipe'});
+  const archive = execFileSync('gh',['api','repos/'+repo+'/actions/artifacts/'+r.artifactId+'/zip'],
+    {maxBuffer:128*1024*1024,stdio:'pipe'});
+  requireThat(createHash('sha256').update(archive).digest('hex') === r.artifactDigest,'downloaded_artifact_digest_mismatch');
+  await mkdir(dir);
+  const zip = join(dir,'artifact.zip');
+  await writeFile(zip,archive,{flag:'wx'});
+  const entries = execFileSync('unzip',['-Z1',zip],{encoding:'utf8'}).trim().split('\n').sort().join(',');
+  requireThat(entries === 'SHA256SUMS,arcade-poker-stage.aab,signed-release-receipt.json','signed_archive_invalid');
+  for (const name of ['arcade-poker-stage.aab','signed-release-receipt.json']) {
+    await writeFile(join(dir,name),execFileSync('unzip',['-p',zip,name],{maxBuffer:128*1024*1024}),{flag:'wx'});
+  }
   const file = join(dir,'arcade-poker-stage.aab');
   const binary = await readFile(file);
   const receipt = JSON.parse(await readFile(join(dir,'signed-release-receipt.json'),'utf8'));
@@ -241,19 +268,25 @@ async function signedArtifact(r,download) {
     cert.match(/SHA256:\s+([A-F0-9:]{95})/)?.[1] === stageCert,'signed_bundle_certificate_mismatch');
   // Caller exposes the Publisher credential only in a subsequent process.
   const unsignedReceipt = join(dir,'build-receipt.json');
-  const { writeFile } = await import('node:fs/promises');
   await writeFile(unsignedReceipt,JSON.stringify(receipt),{flag:'wx'});
   execFileSync('bash',['mobile/poker/verify-stage-aab.sh',file],{
-    env:{...javaEnv,PR_NUMBER:String(receipt.prNumber),SOURCE_SHA:receipt.sha,
+    env:{...javaEnv,MOBILE_STAGE_AAB:'1',PR_NUMBER:String(receipt.prNumber),SOURCE_SHA:receipt.sha,
       MOBILE_VERSION_NAME:receipt.versionName,MOBILE_VERSION_CODE:String(r.versionCode),
       MOBILE_STAGE_BILLING:receipt.stageBilling ? '1' : '0'},stdio:'pipe'
   });
 }
+export function verifyDispatch(env) {
+  requireThat(env.GITHUB_REPOSITORY === repo && env.GITHUB_REF === 'refs/heads/main' &&
+    env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_RUN_ATTEMPT === '1' &&
+    env.GITHUB_ACTOR === 'arcade-code-agent[bot]' && env.GITHUB_TRIGGERING_ACTOR === env.GITHUB_ACTOR &&
+    matches(env.GITHUB_RUN_ID,/^[1-9][0-9]+$/),'dispatch_invalid');
+}
+export function verifyApproval(mode,requestDigest,preflightDigest,reviews) {
+  requireThat(['prepare','operate'].includes(mode) && preflightDigest === requestDigest &&
+    ownerApproved(reviews,environment,owner),'owner_approval_missing');
+}
 async function gate() {
-  requireThat(process.env.GITHUB_REPOSITORY === repo && process.env.GITHUB_REF === 'refs/heads/main' &&
-    process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' && process.env.GITHUB_RUN_ATTEMPT === '1' &&
-    process.env.GITHUB_ACTOR === 'arcade-code-agent[bot]' && process.env.GITHUB_TRIGGERING_ACTOR === process.env.GITHUB_ACTOR &&
-    matches(process.env.GITHUB_RUN_ID,/^[1-9][0-9]+$/),'dispatch_invalid');
+  verifyDispatch(process.env);
   const [settings,branches] = await Promise.all([
     github('environments/'+environment),github('environments/'+environment+'/deployment-branch-policies')
   ]);
@@ -283,8 +316,8 @@ async function main(mode) {
       'SHA-256 `'+hash+'`\n\n```json\n'+JSON.stringify(request,null,2)+'\n```\n');
     return;
   }
-  requireThat(['prepare','operate'].includes(mode) && process.env.PREFLIGHT_DIGEST === hash &&
-    ownerApproved(await github('actions/runs/'+process.env.GITHUB_RUN_ID+'/approvals'),environment,owner),'owner_approval_missing');
+  verifyApproval(mode,hash,process.env.PREFLIGHT_DIGEST,
+    await github('actions/runs/'+process.env.GITHUB_RUN_ID+'/approvals'));
   if (mode === 'prepare') {
     if (request.operation === 'publish') await signedArtifact(request,true);
     return;

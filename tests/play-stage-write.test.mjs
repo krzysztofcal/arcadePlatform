@@ -93,3 +93,41 @@ test('release commits only to Internal and refuses a changed track before commit
   await assert.rejects(publish(r,api,async()=>({versionCode:3})),/snapshot_changed/);
   assert.equal(committed,false);
 });
+
+test('normalizes omitted zero money fields and rejects nulls or equivalent prices', async () => {
+  assert.throws(()=>parseRequest({...price,to:{currencyCode:'PLN',units:'5',nanos:null}}));
+  assert.throws(()=>parseRequest({...price,from:money('5',0),to:{currencyCode:'PLN',units:'5'}}));
+  let state = structuredClone(product);
+  const api = async (method,path,body) => {
+    if (method === 'GET') return state;
+    if (path.endsWith('pricing:convertRegionPrices')) return {regionVersion:{version:'2022/02'}};
+    state.purchaseOptions = structuredClone(body.requests[0].oneTimeProduct.purchaseOptions);
+    state.purchaseOptions[0].state='ACTIVE';
+    delete state.purchaseOptions[0].regionalPricingAndAvailabilityConfigs[0].price.nanos;
+    return {};
+  };
+  await catalog({...price,to:money('5',0)},api);
+  assert.deepEqual(state.purchaseOptions[0].regionalPricingAndAvailabilityConfigs[0].price,{currencyCode:'PLN',units:'5'});
+});
+
+test('rejects actor, approval, credential and artifact provenance drift', async () => {
+  const {publisher,verifyApproval,verifyArtifactMetadata,verifyDispatch} = await import('../scripts/ops/play-stage-write.mjs');
+  const repo = 'krzysztofcal/arcadePlatform';
+  assert.throws(()=>verifyDispatch({GITHUB_REPOSITORY:repo,GITHUB_ACTOR:'krzysztofcal'}), /dispatch_invalid/);
+  const approvals = [{state:'approved',user:{login:'krzysztofcal'},environments:[{name:'google-play-stage-write'}]}];
+  verifyApproval('operate','approved','approved',approvals);
+  assert.throws(()=>verifyApproval('operate','changed','approved',approvals), /owner_approval_missing/);
+  assert.throws(()=>verifyApproval('operate','approved','approved',[]), /owner_approval_missing/);
+  await assert.rejects(publisher({type:'service_account',project_id:'arcade-hub-stage-1100',
+    client_email:'play-support-stage@arcade-hub-stage-1100.iam.gserviceaccount.com'},true), /publisher_identity_invalid/);
+  const request = {runId:1,artifactId:2,versionCode:3,artifactDigest:'a'.repeat(64)};
+  const run = {id:1,workflow_id:5,head_branch:'main',event:'workflow_dispatch',
+    head_repository:{full_name:repo},run_attempt:1,conclusion:'success'};
+  const jobs = {jobs:[{name:'sign-stage-aab',conclusion:'success'}]};
+  const artifact = {id:2,expired:false,workflow_run:{id:1},digest:'sha256:'+request.artifactDigest,
+    name:'arcade-poker-stage-aab-signed-3-'+'a'.repeat(40)};
+  const workflow = {id:5,path:'.github/workflows/android-poc.yml'};
+  verifyArtifactMetadata(request,run,jobs,artifact,workflow);
+  assert.throws(()=>verifyArtifactMetadata(request,{...run,run_attempt:2},jobs,artifact,workflow), /signing_run_unconfirmed/);
+  assert.throws(()=>verifyArtifactMetadata(request,run,jobs,{...artifact,digest:'wrong'},workflow), /signed_artifact_unconfirmed/);
+});
