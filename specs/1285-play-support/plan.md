@@ -1,6 +1,6 @@
 # Supporter Badges V1 — Implementation Plan
 
-> Historical foundation authorization is recorded below. Post-audit changes are planning-only until fresh OWNER implementation GO. Shared Stage operations, T013, T020A and Production retain separate gates.
+> OWNER approved T013 implementation on 2026-12-02. T008.6 remains open and must pass with checkout OFF before the first T020A test purchase. Run that smoke at the start of one separately authorized supervised Stage window. Production retains separate gates.
 > Canonical issue: https://github.com/krzysztofcal/arcadePlatform/issues/1285
 > Plan review: https://github.com/krzysztofcal/arcadePlatform/issues/1285#issuecomment-7204794686
 

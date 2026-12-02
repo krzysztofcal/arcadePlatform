@@ -302,7 +302,7 @@ function connectClient(port) {
   });
 }
 
-function nextMessage(ws, timeoutMs = 5000, label = "") {
+function nextMessage(ws, timeoutMs = 5000, label = "", matches = () => true) {
   return new Promise((resolve, reject) => {
     const cleanup = () => {
       clearTimeout(timer);
@@ -312,8 +312,10 @@ function nextMessage(ws, timeoutMs = 5000, label = "") {
     };
 
     const onMessage = (event) => {
+      const frame = JSON.parse(String(messagePayload(event)));
+      if (!matches(frame)) return;
       cleanup();
-      resolve(JSON.parse(String(messagePayload(event))));
+      resolve(frame);
     };
 
     const onError = (event) => {
@@ -338,21 +340,8 @@ function nextMessage(ws, timeoutMs = 5000, label = "") {
 }
 
 
-async function nextMessageOfType(ws, type, timeoutMs = 5000, label = "", skipTypes = []) {
-  const started = Date.now();
-  while (true) {
-    const remaining = timeoutMs - (Date.now() - started);
-    if (remaining <= 0) {
-      throw new Error(`Timed out waiting for websocket message type: ${type}${label ? ` (${label})` : ""}`);
-    }
-    const frame = await nextMessage(ws, remaining, label);
-    if (frame?.type === type) {
-      return frame;
-    }
-    if (skipTypes.includes(frame?.type)) {
-      continue;
-    }
-  }
+function nextMessageOfType(ws, type, timeoutMs = 5000, label = "") {
+  return nextMessage(ws, timeoutMs, label, (frame) => frame?.type === type);
 }
 
 function attemptMessage(ws, timeoutMs = 1000) {
@@ -520,6 +509,17 @@ test("ws implementation resolves from same dependency graph as ws-server", () =>
 
 
 
+
+test("nextMessageOfType receives a matching frame immediately after an unrelated frame", async () => {
+  const ws = new EventEmitter();
+  const expected = { type: "table_reaction" };
+  const pending = nextMessageOfType(ws, expected.type, 100);
+
+  ws.emit("message", JSON.stringify({ type: "commandResult" }));
+  ws.emit("message", JSON.stringify(expected));
+
+  assert.deepEqual(await pending, expected);
+});
 
 test("expectNoFrameOfType ignores unrelated frames and fails on disallowed frames", async () => {
   const ws = new EventEmitter();
@@ -1066,7 +1066,7 @@ test("observe-only mode keeps seated persisted user table_leave authoritative", 
       ts: "2026-02-28T00:00:21Z",
       payload: { tableId }
     });
-    const leaveResult = await nextMessageOfType(ws, "commandResult", 5000, "leaveResult", ["table_state"]);
+    const leaveResult = await nextMessageOfType(ws, "commandResult", 5000, "leaveResult");
     assert.ok(["accepted", "rejected"].includes(leaveResult.payload.status));
 
     if (leaveResult.payload.status === "rejected") {
@@ -1082,7 +1082,7 @@ test("observe-only mode keeps seated persisted user table_leave authoritative", 
       ts: "2026-02-28T00:00:22Z",
       payload: { tableId }
     });
-    const resyncState = await nextMessageOfType(ws, "table_state", 5000, "resyncAfterLeave", ["commandResult"]);
+    const resyncState = await nextMessageOfType(ws, "table_state", 5000, "resyncAfterLeave");
     if (leaveResult.payload.status === "accepted") {
       assert.deepEqual(resyncState.payload.members, []);
     } else {
@@ -1222,14 +1222,14 @@ test("duplicate act requestId does not emit additional advancing state frame", a
     sendFrame(ws, { version: "1.0", type: "table_join", requestId: "join-idem", ts: "2026-02-28T00:06:00Z", payload: { tableId } });
     await nextMessageOfType(ws, "commandResult", 5000, "joinIdem");
     sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId: "snap-idem-1", ts: "2026-02-28T00:06:01Z", payload: { tableId, view: "snapshot" } });
-    const base = await nextMessageOfType(ws, "stateSnapshot", 5000, "baseIdem", ["commandResult"]);
+    const base = await nextMessageOfType(ws, "stateSnapshot", 5000, "baseIdem");
 
     sendFrame(ws, { version: "1.0", type: "act", requestId: "act-idem", ts: "2026-02-28T00:06:02Z", payload: { tableId, handId: base.payload.public.hand.handId, action: "fold" } });
-    const accepted = await nextMessageOfType(ws, "commandResult", 5000, "idemAccepted", ["stateSnapshot", "statePatch"]);
+    const accepted = await nextMessageOfType(ws, "commandResult", 5000, "idemAccepted");
     assert.equal(accepted.payload.status, "accepted");
 
     sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId: "snap-idem-2", ts: "2026-02-28T00:06:02Z", payload: { tableId, view: "snapshot" } });
-    const afterFirst = await nextMessageOfType(ws, "stateSnapshot", 5000, "afterFirstAct", ["commandResult"]);
+    const afterFirst = await nextMessageOfType(ws, "stateSnapshot", 5000, "afterFirstAct");
     assert.equal(afterFirst.type, "stateSnapshot");
     let latestVersion = afterFirst.payload.stateVersion;
     for (;;) {
@@ -1258,7 +1258,7 @@ test("duplicate act requestId does not emit additional advancing state frame", a
     await expectNoFrameOfType(ws, ["stateSnapshot", "statePatch"], 500);
 
     sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId: "snap-idem-3", ts: "2026-02-28T00:06:04Z", payload: { tableId, view: "snapshot" } });
-    const afterReplay = await nextMessageOfType(ws, "stateSnapshot", 5000, "afterReplayAct", ["commandResult"]);
+    const afterReplay = await nextMessageOfType(ws, "stateSnapshot", 5000, "afterReplayAct");
     assert.equal(afterReplay.type, "stateSnapshot");
     assert.equal(afterReplay.payload.stateVersion, latestVersion);
 
@@ -1302,12 +1302,12 @@ test("timeout sweep emits at most one immediate transition for a single due turn
     sendFrame(ws, { version: "1.0", type: "table_join", requestId: "join-timeout-once", ts: "2026-02-28T00:07:00Z", payload: { tableId } });
     await nextMessageOfType(ws, "commandResult", 5000, "joinTimeoutOnce");
     sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId: "snap-timeout-once", ts: "2026-02-28T00:07:01Z", payload: { tableId, view: "snapshot" } });
-    const base = await nextMessageOfType(ws, "stateSnapshot", 5000, "baseTimeoutOnce", ["commandResult"]);
+    const base = await nextMessageOfType(ws, "stateSnapshot", 5000, "baseTimeoutOnce");
 
     let advanced = null;
     const started = Date.now();
     while (Date.now() - started < 5000) {
-      const frame = await nextMessageOfType(ws, "stateSnapshot", 5000 - (Date.now() - started), "timeoutFirstUpdate", ["commandResult", "statePatch"]);
+      const frame = await nextMessageOfType(ws, "stateSnapshot", 5000 - (Date.now() - started), "timeoutFirstUpdate");
       if (frame.payload.stateVersion > base.payload.stateVersion) {
         advanced = frame;
         break;
@@ -1600,7 +1600,7 @@ test("default non-override leave path does not fabricate success from WS members
       ts: "2026-02-28T00:08:02Z",
       payload: { tableId }
     });
-    const leaveResult = await nextMessageOfType(actor, "commandResult", 5000, "leaveNoFabricatedResult", ["stateSnapshot"]);
+    const leaveResult = await nextMessageOfType(actor, "commandResult", 5000, "leaveNoFabricatedResult");
     assert.equal(leaveResult.payload.status, "rejected");
     assert.equal(typeof leaveResult.payload.reason, "string");
     assert.notEqual(leaveResult.payload.reason.length, 0);
@@ -1697,7 +1697,7 @@ test("authoritative invalid-success-shape leave (actor still in seats) is reject
       ts: "2026-02-28T00:09:03Z",
       payload: { tableId }
     });
-    const leaveResult = await nextMessageOfType(actor, "commandResult", 5000, "leaveInvalidShapeResult", ["stateSnapshot"]);
+    const leaveResult = await nextMessageOfType(actor, "commandResult", 5000, "leaveInvalidShapeResult");
     assert.equal(leaveResult.payload.status, "rejected");
     assert.equal(leaveResult.payload.reason, "authoritative_state_invalid");
 
@@ -1775,7 +1775,7 @@ test("persisted table_join does not immediately resync due to false bootstrap co
       ts: "2026-02-28T05:00:02Z",
       payload: { tableId }
     });
-    const repeatAck = await nextMessageOfType(ws, "commandResult", 5000, "joinChain2Ack", ["table_state"]);
+    const repeatAck = await nextMessageOfType(ws, "commandResult", 5000, "joinChain2Ack");
     assert.equal(repeatAck.payload.status, "accepted");
     assert.equal(repeatAck.payload.reason, "already_joined");
     sendFrame(ws, {
@@ -2012,7 +2012,7 @@ test("real authoritative join with historical non-ACTIVE seat retries to the nex
     await auth(ws, secret, "00000000-0000-4000-8000-000000000013", "auth-real-auth-historical-seat");
 
     sendFrame(ws, { version: "1.0", type: "table_join", requestId: "real-auth-historical-seat-join", ts: "2026-02-28T05:56:00Z", payload: { tableId, buyIn: 100 } });
-    const ack = await nextMessageOfType(ws, "commandResult", 5000, "realAuthHistoricalSeatAck", ["table_state"]);
+    const ack = await nextMessageOfType(ws, "commandResult", 5000, "realAuthHistoricalSeatAck");
     assert.equal(ack.payload.status, "accepted");
     sendFrame(ws, {
       version: "1.0",
