@@ -1082,10 +1082,17 @@ async function ensureEmulatorReadyBeforeScenarios(phaseLabel, options = {}) {
   let net = await ensureEmulatorEth0InternetReady(phaseLabel, eth0WaitSec);
   if (!net.ready || !net.routeOk) {
     logInfo(`[qa-preflight] ${phaseLabel}: eth0 route/connectivity not ready (${net.details}); retrying readiness wait once (${retryEth0WaitSec}s)...`);
-    adbAllowFail(['shell', 'svc', 'data', 'disable'], { timeoutMs: 10_000 });
+    // Seen on hosted runners: the image boots with the virtio Wi-Fi route (wlan0) and the radio interface eth0 DOWN.
+    // Waiting alone never brings eth0 up; restart the radio via an airplane-mode cycle, then re-enable mobile data.
+    adbAllowFail(['shell', 'svc', 'wifi', 'disable'], { timeoutMs: 10_000 });
+    adbAllowFail(['shell', 'cmd', 'connectivity', 'airplane-mode', 'enable'], { timeoutMs: 10_000 });
+    await sleep(4000);
+    adbAllowFail(['shell', 'cmd', 'connectivity', 'airplane-mode', 'disable'], { timeoutMs: 10_000 });
     await sleep(2000);
     adbAllowFail(['shell', 'svc', 'wifi', 'disable'], { timeoutMs: 10_000 });
     adbAllowFail(['shell', 'svc', 'data', 'enable'], { timeoutMs: 10_000 });
+    const ethUp = adbAllowFail(['shell', 'ip', 'link', 'show', 'eth0'], { timeoutMs: 10_000 });
+    logInfo(`[qa-preflight] ${phaseLabel}: after radio cycle: ${(ethUp.stdout || '').trim().split('\n')[0] || 'eth0 state unknown'}`);
     net = await ensureEmulatorEth0InternetReady(`${phaseLabel} (eth0 retry)`, retryEth0WaitSec);
   }
   if (!net.routeOk) {
