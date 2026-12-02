@@ -645,7 +645,7 @@ test('configure script: unset channel configures Stage, also through a symlinked
 
 const validMerged = (channel) => {
     const appId = channel === 'production' ? 'pl.kcswh.arcadepoker' : 'pl.kcswh.arcadepoker.stage';
-    const eligible = channel === 'stage' ? 'true' : 'false';
+    const eligible = 'true';
     return `<manifest package="${appId}">
       <uses-permission android:name="android.permission.INTERNET" />
       <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -825,9 +825,9 @@ test('Firebase configuration fails closed for a foreign project or ambiguous app
   assert.throws(() => assertFirebaseConfig({ ...config, client: [client, client] }, appId, 'poker-test'), /client/);
 });
 
-test('Stage enables diagnostics eligibility while Production stays off; collection metadata defaults off on both', () => {
+test('Both channels are diagnostics-eligible (Gate F); collection metadata defaults off on both', () => {
   const template = '<application></application>';
-  for (const [channel, expectedEligibility] of [['stage', 'true'], ['production', 'false']]) {
+  for (const [channel, expectedEligibility] of [['stage', 'true'], ['production', 'true']]) {
     const manifest = configureDiagnosticsManifest(template, channel);
     assert.match(manifest, /name="firebase_crashlytics_collection_enabled" android:value="false"/);
     assert.match(manifest, new RegExp(`name="poker_diagnostics_enabled" android:value="${expectedEligibility}"`));
@@ -940,8 +940,8 @@ test('verifyMergedDiagnosticsManifest enforces provider, component enabled=false
     /dataExtractionRules/
   );
   assert.throws(
-    () => verifyMergedDiagnosticsManifest(validMerged('production').replace('poker_diagnostics_enabled" android:value="false"', 'poker_diagnostics_enabled" android:value="true"'), 'production'),
-    /explicit false value for poker_diagnostics_enabled/
+    () => verifyMergedDiagnosticsManifest(validMerged('production').replace('poker_diagnostics_enabled" android:value="true"', 'poker_diagnostics_enabled" android:value="false"'), 'production'),
+    /explicit true value for poker_diagnostics_enabled/
   );
 });
 

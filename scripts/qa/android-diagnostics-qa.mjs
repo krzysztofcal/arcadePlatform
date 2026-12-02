@@ -5463,11 +5463,12 @@ async function cmdTestT014D8() {
   try {
     const manifestInfo = inspectT014MergedManifest(dumpApkMergedManifest(prodApk).text, prodPkg);
     const hookCheck = checkPackagedBundleForStageQaHook(collectTextFilesMap(prodWwwDir));
-    const staticOk = manifestInfo.ok && manifestInfo.pokerDiagnosticsEnabled === 'false' && hookCheck.ok;
+    // #1306 Gate F: Production is diagnostics-eligible (consent prompt), but the Stage QA hook must stay out of the bundle.
+    const staticOk = manifestInfo.ok && manifestInfo.pokerDiagnosticsEnabled === 'true' && hookCheck.ok;
     checks.push({
       id: 'd8_static_production_manifest_and_bundle',
       phase: 'D8',
-      name: 'Production APK manifest & www bundle omit Stage QA hook and disable diagnostics',
+      name: 'Production APK manifest is eligible (Gate F) & www bundle omits the Stage QA hook',
       status: staticOk ? 'PASS' : 'FAIL',
       details: `pkg=${manifestInfo.packageName}, eligible=${manifestInfo.pokerDiagnosticsEnabled}, firebaseInit=${manifestInfo.hasFirebaseInitProvider}, hookFindings=${hookCheck.findings.length}`,
     });
@@ -5498,8 +5499,8 @@ async function cmdTestT014D8() {
     checks.push({
       id: 'd8_emulator_no_prompt_no_files',
       phase: 'D8',
-      name: 'Production APK emulator cold start has no prompt & 0 SDK files',
-      status: (!promptNode && prodFiles.ok) ? 'PASS' : 'FAIL',
+      name: 'Production APK emulator cold start shows the consent prompt & 0 SDK files before consent',
+      status: (promptNode && prodFiles.ok) ? 'PASS' : 'FAIL',
       details: `promptUiFound=${Boolean(promptNode)}, cleanFiles=${prodFiles.ok}`,
     });
 
@@ -5515,17 +5516,9 @@ async function cmdTestT014D8() {
         const qaAbsent = typeof window.PokerDiagnosticsQa === 'undefined';
         const plugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.PokerDiagnostics;
         if (!plugin) return { qaAbsent, pluginFound: false };
-        const before = await plugin.getConsent();
-        let rejected = false;
-        let rejectMsg = '';
-        try {
-          await plugin.setConsent({ granted: true });
-        } catch (err) {
-          rejected = true;
-          rejectMsg = err && err.message ? err.message : String(err);
-        }
+        // Never grant on Production: that would send real events to the Production console.
         const after = await plugin.getConsent();
-        return { qaAbsent, pluginFound: true, before, rejected, rejectMsg, after };
+        return { qaAbsent, pluginFound: true, after };
       })()`);
     });
     await runOnlineNoDiagWindow(state, 'd8', 20);
@@ -5533,15 +5526,14 @@ async function cmdTestT014D8() {
     const probeFiles = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs(prodPkg));
     const bridgeOk = bridgeResult?.qaAbsent === true
       && bridgeResult?.pluginFound === true
-      && bridgeResult?.rejected === true
-      && bridgeResult?.after?.eligible === false
+      && bridgeResult?.after?.eligible === true
       && bridgeResult?.after?.firebaseInitialized === false
       && bridgeResult?.after?.state !== 'granted'
       && probeFiles.ok;
     checks.push({
       id: 'd8_direct_bridge_rejected',
       phase: 'D8',
-      name: 'Direct PokerDiagnostics.setConsent({granted:true}) rejected natively on Production',
+      name: 'Production bridge: Stage QA hook absent, eligible, Firebase not initialised before consent',
       status: bridgeOk ? 'PASS' : 'FAIL',
       details: JSON.stringify(bridgeResult),
     });
