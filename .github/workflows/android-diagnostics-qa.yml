@@ -32,6 +32,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
   group: android-diagnostics-qa-${{ github.event.pull_request.number || format('{0}-{1}-{2}-{3}', inputs.offPr, inputs.onPr, inputs.gatePr, inputs.t014Pr) }}
@@ -994,6 +995,9 @@ jobs:
       pull-requests: read
       statuses: read
       actions: read
+    outputs:
+      t014_pr: ${{ steps.resolve.outputs.t014_pr }}
+      t014_sha: ${{ steps.resolve.outputs.t014_sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -1174,15 +1178,15 @@ jobs:
           BASE_APK: ${{ runner.temp }}/apk-d9/base.apk
           BUMPED_APK: ${{ runner.temp }}/apk-d9/bumped.apk
           BUILD_META_PATH: ${{ runner.temp }}/apk-d9/d9-build-meta.json
-          T014_PR: ${{ steps.resolve.outputs.t014_pr }}
-          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          T014_PR: ${{ needs.t014-d9-build.outputs.t014_pr }}
+          T014_SHA: ${{ needs.t014-d9-build.outputs.t014_sha }}
 
       - name: Verify D9 Crashlytics console events
         id: verify_console_t014_d9
         if: ${{ !cancelled() && steps.resolve.outcome == 'success' && steps.download_d9.outcome == 'success' }}
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d9
-          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          T014_SHA: ${{ needs.t014-d9-build.outputs.t014_sha }}
           FIREBASE_CRASHLYTICS_RO_KEY: ${{ secrets.FIREBASE_CRASHLYTICS_RO_KEY }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-console-t014-d9
 
@@ -1192,8 +1196,8 @@ jobs:
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d9
           PCAP_PATH: ${{ runner.temp }}/test-t014-d9.pcap
-          T014_PR: ${{ steps.resolve.outputs.t014_pr }}
-          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          T014_PR: ${{ needs.t014-d9-build.outputs.t014_pr }}
+          T014_SHA: ${{ needs.t014-d9-build.outputs.t014_sha }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-d9
 
       - name: Upload SAFE D9 summary artifact (no pcap or raw logcat)

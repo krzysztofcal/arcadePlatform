@@ -55,19 +55,45 @@ async function resolvePrArtifact({ repo, prNumber, token }) {
     artifactsByRunId.set(run.id, Array.isArray(artPayload?.artifacts) ? artPayload.artifacts : []);
   }
 
-  const selected = selectLatestArtifactRun({
-    runs: successfulRuns,
-    artifactsByRunId,
-    prNumber,
-    headSha,
-  });
-
-  return {
-    prNumber: String(prNumber),
-    headSha,
-    runId: selected.runId,
-    artifactName: selected.artifactName,
-  };
+  try {
+    const selected = selectLatestArtifactRun({
+      runs: successfulRuns,
+      artifactsByRunId,
+      prNumber,
+      headSha,
+    });
+    return {
+      prNumber: String(prNumber),
+      headSha,
+      runId: selected.runId,
+      artifactName: selected.artifactName,
+    };
+  } catch (err) {
+    // android-poc.yml reuses the previous APK (klog mobile_apk_reused) when the head commit changes nothing that is
+    // packaged, and then uploads no new artifact. Accept that only when android-poc succeeded for the exact head SHA,
+    // and use the newest earlier artifact of the same PR whose commit is an ancestor of head. The returned headSha is
+    // the APK's own source SHA, so console checks filter on the source_sha actually embedded in the APK.
+    if (successfulRuns.length === 0) throw err;
+    const prRuns = await githubGet(
+      `https://api.github.com/repos/${repo}/actions/workflows/android-poc.yml/runs?event=pull_request&status=success&per_page=50`,
+      token,
+    );
+    const candidates = (Array.isArray(prRuns?.workflow_runs) ? prRuns.workflow_runs : [])
+      .filter((r) => r && r.head_sha && r.head_sha !== headSha
+        && Array.isArray(r.pull_requests) && r.pull_requests.some((pr) => String(pr.number) === String(prNumber)))
+      .sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0));
+    for (const run of candidates) {
+      const artPayload = await githubGet(`https://api.github.com/repos/${repo}/actions/runs/${run.id}/artifacts?per_page=50`, token);
+      const expected = `arcade-poker-stage-pr-${prNumber}-${run.head_sha}`;
+      const art = (Array.isArray(artPayload?.artifacts) ? artPayload.artifacts : []).find((a) => a && a.name === expected && !a.expired);
+      if (!art) continue;
+      const cmp = await githubGet(`https://api.github.com/repos/${repo}/compare/${run.head_sha}...${headSha}`, token);
+      if (cmp?.status !== 'ahead' || cmp?.behind_by !== 0) continue;
+      process.stdout.write(`PR #${prNumber} head ${headSha} reused APK from ancestor ${run.head_sha} (run ${run.id})\n`);
+      return { prNumber: String(prNumber), headSha: run.head_sha, runId: String(run.id), artifactName: expected };
+    }
+    throw err;
+  }
 }
 
 async function resolveMergedPrPreviewForCommit({ repo, commitSha, token }) {
