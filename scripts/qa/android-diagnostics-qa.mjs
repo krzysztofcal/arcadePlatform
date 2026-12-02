@@ -42,11 +42,13 @@ import {
   evaluateTestCPostLogcat,
   evaluateTestCPreLogcat,
   evaluateWindowZeroDiagnosticsNetwork,
+  extractDumpsysComponentStates,
   extractHostsFromCaptureText,
   filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
   filterSdkLifecycleLogcatLines,
   finalizePhaseChecks,
+  findPokerDiagnosticsConsentSkippedInWindow,
   findUiNodeByLabel,
   computePcapClockOffset,
   formatStepSummaryMarkdown,
@@ -58,6 +60,7 @@ import {
   inspectT014MergedManifest,
   isCrashlyticsDataPath,
   isCrashlyticsPendingReportFilePath,
+  isEmulatorBootedState,
   isPidRunningInPidof,
   matchForbiddenPreConsentPaths,
   parseAndValidateRunAsAppDataListing,
@@ -932,6 +935,74 @@ async function ensureEmulatorEth0InternetReady(phaseLabel, maxWaitSec = 90) {
   return last;
 }
 
+function probeEmulatorBootState() {
+  const stateRes = adbAllowFail(['get-state'], { timeoutMs: 10_000 });
+  const adbState = stateRes.ok ? stateRes.stdout.trim() : (stateRes.stderr || stateRes.stdout).trim();
+  const bootCompletedRes = stateRes.ok && adbState === 'device'
+    ? adbAllowFail(['shell', 'getprop', 'sys.boot_completed'], { timeoutMs: 10_000 })
+    : { ok: false, stdout: '' };
+  const bootAnimRes = stateRes.ok && adbState === 'device'
+    ? adbAllowFail(['shell', 'getprop', 'init.svc.bootanim'], { timeoutMs: 10_000 })
+    : { ok: false, stdout: '' };
+  return isEmulatorBootedState({
+    adbState: stateRes.ok ? adbState : `err:${adbState}`,
+    bootCompleted: bootCompletedRes.ok ? bootCompletedRes.stdout : '',
+    bootAnim: bootAnimRes.ok ? bootAnimRes.stdout : '',
+  });
+}
+
+async function waitUntilEmulatorBooted(maxWaitSec = 45) {
+  adbAllowFail(['wait-for-device'], { timeoutMs: 20_000 });
+  let latest = probeEmulatorBootState();
+  if (latest.ready) return latest;
+  for (let waited = 3; waited <= maxWaitSec; waited += 3) {
+    await waitForAppSettle(3);
+    latest = probeEmulatorBootState();
+    if (latest.ready) return latest;
+  }
+  return latest;
+}
+
+async function ensureEmulatorReadyBeforeScenarios(phaseLabel, options = {}) {
+  const {
+    bootWaitSec = 45,
+    retryBootWaitSec = 45,
+    eth0WaitSec = 90,
+    retryEth0WaitSec = 60,
+  } = options;
+
+  let boot = probeEmulatorBootState();
+  if (!boot.ready) {
+    logInfo(`[qa-preflight] ${phaseLabel}: emulator dead/booting (${boot.details}); waiting up to ${bootWaitSec}s...`);
+    boot = await waitUntilEmulatorBooted(bootWaitSec);
+  }
+  if (!boot.ready) {
+    logInfo(`[qa-preflight] ${phaseLabel}: emulator still not ready after first wait (${boot.details}); retrying bounded readiness wait (${retryBootWaitSec}s)...`);
+    adbAllowFail(['reconnect', 'offline'], { timeoutMs: 10_000 });
+    await sleep(3000);
+    boot = await waitUntilEmulatorBooted(retryBootWaitSec);
+  }
+  if (!boot.ready) {
+    throw new Error(`Emulator dead/booting before ${phaseLabel} after readiness retry: ${boot.details}`);
+  }
+
+  adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
+
+  let net = await ensureEmulatorEth0InternetReady(phaseLabel, eth0WaitSec);
+  if (!net.ready || !net.routeOk) {
+    logInfo(`[qa-preflight] ${phaseLabel}: eth0 route/connectivity not ready (${net.details}); retrying readiness wait once (${retryEth0WaitSec}s)...`);
+    adbAllowFail(['shell', 'svc', 'data', 'disable'], { timeoutMs: 10_000 });
+    await sleep(2000);
+    adbAllowFail(['shell', 'svc', 'wifi', 'disable'], { timeoutMs: 10_000 });
+    adbAllowFail(['shell', 'svc', 'data', 'enable'], { timeoutMs: 10_000 });
+    net = await ensureEmulatorEth0InternetReady(`${phaseLabel} (eth0 retry)`, retryEth0WaitSec);
+  }
+  if (!net.routeOk) {
+    throw new Error(`${phaseLabel}: emulator has no eth0 default route after readiness retry (${net.details})`);
+  }
+  return net;
+}
+
 function isEmulatorOffline() {
   // With iptables DROP the route stays, so offline means: DNS does not resolve AND the HTTP probe fails.
   const probe = checkEmulatorEth0Connectivity();
@@ -998,10 +1069,14 @@ function coldStartApp(activityName = ACTIVITY_NAME) {
   adb(['shell', 'am', 'start', '-W', '-n', activityName], { timeoutMs: 60_000 });
 }
 
-function getAppPid(pkgName = PACKAGE_ID) {
+function getAllAppPids(pkgName = PACKAGE_ID) {
   const res = adbAllowFail(['shell', 'pidof', pkgName], { timeoutMs: 10_000 });
-  if (!res.ok) return '';
-  return res.stdout.trim().split(/\s+/).filter(Boolean)[0] || '';
+  if (!res.ok || !res.stdout.trim()) return [];
+  return res.stdout.trim().split(/\s+/).filter((t) => /^[0-9]+$/.test(t));
+}
+
+function getAppPid(pkgName = PACKAGE_ID) {
+  return getAllAppPids(pkgName)[0] || '';
 }
 
 function resolveMainAppPid(pkgName = PACKAGE_ID) {
@@ -1251,8 +1326,7 @@ async function cmdTestA() {
   let currentPhase = 'test-a:init';
   try {
     currentPhase = 'test-a:network-preflight';
-    assertEmulatorAlive(currentPhase);
-    await ensureEmulatorEth0InternetReady('Test A', 90);
+    await ensureEmulatorReadyBeforeScenarios('Test A');
     emitPcapMarker(state, 'a-start');
 
     winAStart = Date.now() / 1000;
@@ -1550,8 +1624,7 @@ async function cmdTestB() {
   let currentPhase = 'test-b:init';
   try {
     currentPhase = 'test-b:network-preflight';
-    assertEmulatorAlive(currentPhase);
-    await ensureEmulatorEth0InternetReady('Test B', 90);
+    await ensureEmulatorReadyBeforeScenarios('Test B');
     emitPcapMarker(state, 'b-start');
     state.testBStartEpoch = Date.now() / 1000;
 
@@ -2327,10 +2400,7 @@ async function cmdTestC() {
     }
 
     currentPhase = 'test-c:network-preflight';
-    assertEmulatorAlive(currentPhase);
-    const hideDialogsRes = adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
-    logInfo(`Test C settings put global hide_error_dialogs 1 ok=${hideDialogsRes.ok}${hideDialogsRes.stderr ? ` err=${hideDialogsRes.stderr.trim()}` : ''}`);
-    await ensureEmulatorEth0InternetReady('Test C', 90);
+    await ensureEmulatorReadyBeforeScenarios('Test C');
     state.emulatorClockOffsetMs = measureEmulatorClockOffsetMs();
     logInfo(`Test C emulator clock offset: ${state.emulatorClockOffsetMs}ms`);
     emitPcapMarker(state, 'c-start');
@@ -3387,6 +3457,104 @@ function triggerSystemStartBeforeLobby(pkgName = PACKAGE_ID) {
   };
 }
 
+async function runPostUpgradeSystemTriggerWithEvidence({
+  phaseLabel,
+  pkgName = PACKAGE_ID,
+  manifestInfo,
+  logcatPath,
+  maxWaitSec = 20,
+}) {
+  const trackedComponents = [
+    ...DATATRANSPORT_COMPONENT_NAMES,
+    ...((manifestInfo?.gateComponents || []).map((g) => g.name)),
+  ];
+  const allPidsBefore = getAllAppPids(pkgName);
+  const wasRunningBeforeTrigger = allPidsBefore.length > 0;
+  const compBefore = verifyRuntimeComponentsDisabled(manifestInfo, pkgName);
+  const beforeStates = extractDumpsysComponentStates(compBefore.pkgComponents, trackedComponents).states;
+
+  const trigLogStart = readLogcatLineCount(logcatPath) + 1;
+  const sysTrigger = triggerSystemStartBeforeLobby(pkgName);
+
+  const observedNewPidsSet = new Set();
+  let diagEval = { foundConsentSkipped: false, consentSkippedPids: [], pidsSeen: [], lines: [] };
+  for (let sec = 0; sec <= maxWaitSec; sec += 1) {
+    for (const pid of getAllAppPids(pkgName)) {
+      if (!allPidsBefore.includes(pid)) observedNewPidsSet.add(pid);
+    }
+    const trigLogEnd = readLogcatLineCount(logcatPath);
+    const trigLogText = readLogcatWindow(logcatPath, trigLogStart, trigLogEnd);
+    diagEval = findPokerDiagnosticsConsentSkippedInWindow(trigLogText, [...observedNewPidsSet], allPidsBefore);
+    if (diagEval.foundConsentSkipped) {
+      // Allow a brief beat after logging for any adjacent PackageManager disable call to settle.
+      await sleep(1000);
+      break;
+    }
+    if (sec < maxWaitSec) await sleep(1000);
+  }
+
+  let compAfter = verifyRuntimeComponentsDisabled(manifestInfo, pkgName);
+  if (diagEval.foundConsentSkipped && !compAfter.allDisabled) {
+    await sleep(2000);
+    compAfter = verifyRuntimeComponentsDisabled(manifestInfo, pkgName);
+  }
+  const finalLogEnd = readLogcatLineCount(logcatPath);
+  diagEval = findPokerDiagnosticsConsentSkippedInWindow(
+    readLogcatWindow(logcatPath, trigLogStart, finalLogEnd),
+    [...observedNewPidsSet],
+    allPidsBefore,
+  );
+  const afterStates = extractDumpsysComponentStates(compAfter.pkgComponents, trackedComponents).states;
+
+  let diagnosis = 'components_disabled_after_trigger';
+  if (!compAfter.allDisabled) {
+    if (diagEval.foundConsentSkipped && !wasRunningBeforeTrigger) {
+      diagnosis = 'app_bug_components_enabled_after_consent_skipped';
+    } else if (wasRunningBeforeTrigger) {
+      diagnosis = 'app_already_running_before_trigger';
+    } else {
+      diagnosis = 'no_new_pid_consent_skipped_log_within_timeout';
+    }
+  }
+
+  const allObservedNewPids = [...new Set([
+    ...observedNewPidsSet,
+    ...(diagEval.pidsSeen || []).filter((pid) => !allPidsBefore.includes(pid)),
+  ])];
+
+  const evidence = {
+    diagnosis,
+    wasRunningBeforeTrigger,
+    allPidsBefore,
+    observedNewPids: allObservedNewPids,
+    jobsFound: sysTrigger.jobsFound.length,
+    jobRunOutputs: sysTrigger.jobRunOutputs,
+    broadcastOk: sysTrigger.broadcastOk,
+    broadcastOutput: sysTrigger.broadcastOutput,
+    beforeStates,
+    afterStates,
+    enabledUnexpectedlyAfter: compAfter.enabledUnexpectedly,
+    foundConsentSkipped: diagEval.foundConsentSkipped,
+    consentSkippedPids: diagEval.consentSkippedPids,
+    pidsSeenInDiagLog: diagEval.pidsSeen,
+    pokerDiagnosticsLines: diagEval.lines,
+  };
+
+  process.stdout.write(
+    `\n[qa-trigger] === ${phaseLabel} system-trigger evidence ===\n`
+    + `diagnosis=${evidence.diagnosis}\n`
+    + `wasRunningBefore=${evidence.wasRunningBeforeTrigger}, allPidsBefore=${JSON.stringify(evidence.allPidsBefore)}, observedNewPids=${JSON.stringify(evidence.observedNewPids)}\n`
+    + `jobsFound=${evidence.jobsFound}, jobRunOutputs=${JSON.stringify(evidence.jobRunOutputs)}, broadcastOk=${evidence.broadcastOk}\n`
+    + `beforeStates=${JSON.stringify(evidence.beforeStates)}\n`
+    + `afterStates=${JSON.stringify(evidence.afterStates)}\n`
+    + `consentSkippedFound=${evidence.foundConsentSkipped}, consentSkippedPids=${JSON.stringify(evidence.consentSkippedPids)}\n`
+    + `PokerDiagnostics lines (${evidence.pokerDiagnosticsLines.length}):\n`
+    + `${evidence.pokerDiagnosticsLines.length ? evidence.pokerDiagnosticsLines.join('\n') : '(none)'}\n`,
+  );
+
+  return { sysTrigger, compAfter, evidence };
+}
+
 function runBmgrBackupAndRestore(apkPath, pkgName = PACKAGE_ID) {
   const enabledRes = adbAllowFail(['shell', 'bmgr', 'enabled'], { timeoutMs: 10_000 });
   if (!enabledRes.ok || /not\s+supported/i.test(`${enabledRes.stdout} ${enabledRes.stderr}`)) {
@@ -3517,7 +3685,7 @@ async function cmdTestT014Core() {
   mkdirSync(outDir, { recursive: true });
 
   const logcatPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'qa-logcat-t014-core.txt');
-  const logcatHandle = startBackgroundLogcat(logcatPath);
+  let logcatHandle = null;
   const checks = [];
   const state = {
     t014Pr,
@@ -3559,9 +3727,9 @@ async function cmdTestT014Core() {
     if (!staticOk) throw new Error('Static manifest check failed for T014 Core');
 
     currentPhase = 't014-core:preflight';
-    assertEmulatorAlive(currentPhase);
-    adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
-    await ensureEmulatorEth0InternetReady('T014 Core', 90);
+    await ensureEmulatorReadyBeforeScenarios('T014 Core');
+    logcatHandle = startBackgroundLogcat(logcatPath);
+    await logcatHandle.ensureRunning(currentPhase);
     state.clockInfo = probeDeviceClockInfo();
     emitPcapMarker(state, 't014-core-start');
     state.coreStartEpoch = Date.now() / 1000;
@@ -3839,12 +4007,12 @@ async function cmdTestT014Core() {
   } catch (err) {
     state.executionCompleted = false;
     state.failedPhase = currentPhase;
-    logcatHandle.stop();
+    if (logcatHandle) logcatHandle.stop();
     printEmulatorFailureDiagnostics({ phase: currentPhase, reason: err.message, logcatPath });
     checks.push({ id: 't014_core_error', phase: 'T014 Core', name: 'T014 Core execution', status: 'FAIL', details: `${currentPhase}: ${err.message}` });
     process.exitCode = 1;
   } finally {
-    logcatHandle.stop();
+    if (logcatHandle) logcatHandle.stop();
     writeFileSync(path.join(outDir, 't014-core-emulator.json'), JSON.stringify(state, null, 2));
   }
 }
@@ -4015,9 +4183,7 @@ async function cmdTestT014Withdrawal() {
     const apkPath = findApkPath(apkDir, t014Sha);
     const manifestInfo = inspectT014MergedManifest(dumpApkMergedManifest(apkPath).text, PACKAGE_ID);
     currentPhase = 't014-withdrawal:preflight';
-    assertEmulatorAlive(currentPhase);
-    adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
-    await ensureEmulatorEth0InternetReady('T014 Withdrawal', 90);
+    await ensureEmulatorReadyBeforeScenarios('T014 Withdrawal');
     await ensureAdbRoot();
     logcatHandle = startBackgroundLogcat(logcatPath);
     await logcatHandle.ensureRunning('t014-withdrawal:preflight');
@@ -4485,7 +4651,7 @@ async function cmdTestT014D7() {
   mkdirSync(outDir, { recursive: true });
 
   const logcatPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'qa-logcat-t014-d7.txt');
-  const logcatHandle = startBackgroundLogcat(logcatPath);
+  let logcatHandle = null;
   const checks = [];
   const state = {
     t014Pr,
@@ -4493,6 +4659,7 @@ async function cmdTestT014D7() {
     mainSha,
     executionCompleted: false,
     failedPhase: null,
+    d7Evidence: null,
     windows: {},
     routeDevByWindow: {},
     pcapMarkers: [],
@@ -4516,9 +4683,9 @@ async function cmdTestT014D7() {
     if (!sameSig) throw new Error('D7 APKs do not share signing certificate');
 
     const manifestInfo = inspectT014MergedManifest(dumpApkMergedManifest(t014Apk).text, PACKAGE_ID);
-    assertEmulatorAlive('d7:preflight');
-    adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
-    await ensureEmulatorEth0InternetReady('D7', 90);
+    await ensureEmulatorReadyBeforeScenarios('D7');
+    logcatHandle = startBackgroundLogcat(logcatPath);
+    await logcatHandle.ensureRunning('d7:preflight');
     emitPcapMarker(state, 'd7-start');
 
     // Step 1: install main APK -> run + crash -> verify legacy SDK files exist
@@ -4532,37 +4699,66 @@ async function cmdTestT014D7() {
     coldStartApp();
     await waitForAppSettle(5);
     adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID], { timeoutMs: 10_000 });
-    const legacyMatch = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+    const mainAllPaths = listFullAppDataDirViaRunAs();
+    const legacyMatch = matchForbiddenPreConsentPaths(mainAllPaths);
+    const redactedMainInventory = redactFileListing(mainAllPaths);
+    const redactedMainForbidden = redactFileListing(legacyMatch.matchedPaths);
+    process.stdout.write(
+      `\n[qa-d7] === main APK legacy inventory (all=${redactedMainInventory.length}, forbidden=${redactedMainForbidden.length}) ===\n`
+      + `all: ${JSON.stringify(redactedMainInventory)}\n`
+      + `forbidden: ${JSON.stringify(redactedMainForbidden)}\n`,
+    );
     checks.push({
       id: 'd7_main_legacy_files_present',
       phase: 'D7',
       name: 'main APK run + crash produces legacy SDK files',
       status: !legacyMatch.ok ? 'PASS' : 'FAIL',
-      details: `legacyCategories=${JSON.stringify(legacyMatch.categoryCounts)}`,
+      details: `legacyCategories=${JSON.stringify(legacyMatch.categoryCounts)}, forbiddenPaths=${JSON.stringify(redactedMainForbidden)}`,
     });
 
     // Step 2: install T014 APK OVER main -> system-triggered start BEFORE opening lobby
     currentPhase = 'd7:upgrade-system-trigger';
+    const filterNonDbPaths = (paths) => (paths || []).filter((p) => !/^databases\/com\.google\.android\.datatransport\.events/i.test(p));
     const d7WindowStart = Date.now() / 1000;
     adb(['install', '-r', t014Apk], { timeoutMs: 120_000 });
     setDiagnosticsLogProps();
+    const beforeSysPaths = listFullAppDataDirViaRunAs();
+    const beforeSysNonDb = matchForbiddenPreConsentPaths(filterNonDbPaths(beforeSysPaths));
+    const redactedBeforeSys = redactFileListing(beforeSysNonDb.matchedPaths);
+
     const sysTrigger = triggerSystemStartBeforeLobby(PACKAGE_ID);
     await waitForAppSettle(5);
     const compAfterSys = verifyRuntimeComponentsDisabled(manifestInfo);
     const afterSysPaths = listFullAppDataDirViaRunAs();
     // Empty datatransport db may be recreated after onCreate per §4.1; non-db SDK files must be removed before prompt.
-    const remainingNonDbLegacy = matchForbiddenPreConsentPaths(
-      afterSysPaths.filter((p) => !/^databases\/com\.google\.android\.datatransport\.events/i.test(p)),
-    );
+    const remainingNonDbLegacy = matchForbiddenPreConsentPaths(filterNonDbPaths(afterSysPaths));
+    const redactedAfterSys = redactFileListing(remainingNonDbLegacy.matchedPaths);
     await runOnlineNoDiagWindow(state, 'd7', 15);
     // Open lobby, verify prompt shown & state unset, wait without choosing
     coldStartApp();
     await waitForAppSettle(4);
     const d7Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
     const d7Prompt = await inspectPromptViaCdp(10);
+    const afterColdPaths = listFullAppDataDirViaRunAs();
+    const afterColdNonDb = matchForbiddenPreConsentPaths(filterNonDbPaths(afterColdPaths));
+    const redactedAfterCold = redactFileListing(afterColdNonDb.matchedPaths);
     await waitForAppSettle(15);
     state.windows.d7 = [d7WindowStart, Date.now() / 1000];
     state.routeDevByWindow.d7 = probePositiveInternetControl();
+
+    state.d7Evidence = {
+      mainLegacyInventory: redactedMainInventory,
+      mainLegacyForbidden: redactedMainForbidden,
+      beforeSysRemaining: redactedBeforeSys,
+      afterSysRemaining: redactedAfterSys,
+      afterColdRemaining: redactedAfterCold,
+    };
+    process.stdout.write(
+      `\n[qa-d7] === upgrade non-DB forbidden remaining paths (redacted) ===\n`
+      + `beforeSysTrigger (${redactedBeforeSys.length}): ${JSON.stringify(redactedBeforeSys)}\n`
+      + `afterSysTrigger (${redactedAfterSys.length}): ${JSON.stringify(redactedAfterSys)}\n`
+      + `afterFirstColdStart (${redactedAfterCold.length}): ${JSON.stringify(redactedAfterCold)}\n`,
+    );
 
     const d7CleanupOk = compAfterSys.allDisabled && remainingNonDbLegacy.ok && d7Consent?.state === 'unset' && d7Prompt.visible;
     checks.push({
@@ -4570,7 +4766,7 @@ async function cmdTestT014D7() {
       phase: 'D7',
       name: 'Upgrade to T014 + system-triggered start disables transport & cleans legacy files',
       status: d7CleanupOk ? 'PASS' : 'FAIL',
-      details: `compDisabled=${compAfterSys.allDisabled}, nonDbLegacyClean=${remainingNonDbLegacy.ok}, jobsRun=${sysTrigger.jobRunOutputs.length}, consent=${JSON.stringify(d7Consent)}, prompt=${d7Prompt.visible}`,
+      details: `compDisabled=${compAfterSys.allDisabled}, nonDbLegacyClean=${remainingNonDbLegacy.ok}, jobsRun=${sysTrigger.jobRunOutputs.length}, consent=${JSON.stringify(d7Consent)}, prompt=${d7Prompt.visible}, beforeSysRemaining=${JSON.stringify(redactedBeforeSys)}, afterSysRemaining=${JSON.stringify(redactedAfterSys)}, afterColdRemaining=${JSON.stringify(redactedAfterCold)}`,
     });
 
     emitPcapMarker(state, 'd7-end');
@@ -4578,12 +4774,12 @@ async function cmdTestT014D7() {
   } catch (err) {
     state.executionCompleted = false;
     state.failedPhase = currentPhase;
-    logcatHandle.stop();
+    if (logcatHandle) logcatHandle.stop();
     printEmulatorFailureDiagnostics({ phase: currentPhase, reason: err.message, logcatPath });
     checks.push({ id: 'd7_error', phase: 'D7', name: 'D7 execution', status: 'FAIL', details: `${currentPhase}: ${err.message}` });
     process.exitCode = 1;
   } finally {
-    logcatHandle.stop();
+    if (logcatHandle) logcatHandle.stop();
     writeFileSync(path.join(outDir, 't014-d7-emulator.json'), JSON.stringify(state, null, 2));
   }
 }
@@ -4624,6 +4820,7 @@ function cmdVerifyT014D7() {
     mainSha: resEmu.mainSha,
     overallStatus,
     checks: allChecks,
+    d7Evidence: resEmu.d7Evidence || null,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
   };
   const md = formatT014SummaryMarkdown(summary);
@@ -4685,9 +4882,7 @@ async function cmdTestT014D8() {
     if (!staticOk || !pkgTestsPassed) throw new Error('D8 static or package checks failed');
 
     currentPhase = 'd8:preflight';
-    assertEmulatorAlive(currentPhase);
-    adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
-    await ensureEmulatorEth0InternetReady('D8', 90);
+    await ensureEmulatorReadyBeforeScenarios('D8');
     emitPcapMarker(state, 'd8-start');
 
     const d8Start = Date.now() / 1000;
@@ -4832,6 +5027,7 @@ async function cmdTestT014D9() {
     d9Versions: { baseVersion: d9Versions.previousVersion, bumpedVersion: d9Versions.nextVersion },
     executionCompleted: false,
     failedPhase: null,
+    d9TriggerEvidence: null,
     clockInfo: { offsetMs: 0, tzOffsetMs: 0, year: new Date().getUTCFullYear(), refMonth: new Date().getUTCMonth() + 1 },
     d9StartEpoch: Date.now() / 1000,
     d9AgreeEpoch: null,
@@ -4859,9 +5055,7 @@ async function cmdTestT014D9() {
     if (!sameSig) throw new Error('D9 APKs do not share signing certificate');
 
     const manifestInfo = inspectT014MergedManifest(dumpApkMergedManifest(bumpedApk).text, PACKAGE_ID);
-    assertEmulatorAlive('d9:preflight');
-    adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
-    await ensureEmulatorEth0InternetReady('D9', 90);
+    await ensureEmulatorReadyBeforeScenarios('D9');
     await ensureAdbRoot();
     logcatHandle = startBackgroundLogcat(logcatPath);
     await logcatHandle.ensureRunning('d9:preflight');
@@ -4884,21 +5078,44 @@ async function cmdTestT014D9() {
     coldStartApp();
     await waitForAppSettle(8);
     setEmulatorNetwork(true);
-    await ensureEmulatorEth0InternetReady('D9 pass1 online', 30);
+    let d9Pass1Online = await ensureEmulatorEth0InternetReady('D9 pass1 online', 60);
+    if (!d9Pass1Online.routeOk) {
+      adbAllowFail(['shell', 'svc', 'data', 'disable'], { timeoutMs: 10_000 });
+      await sleep(2000);
+      adbAllowFail(['shell', 'svc', 'wifi', 'disable'], { timeoutMs: 10_000 });
+      adbAllowFail(['shell', 'svc', 'data', 'enable'], { timeoutMs: 10_000 });
+      d9Pass1Online = await ensureEmulatorEth0InternetReady('D9 pass1 online (retry)', 30);
+    }
     // Upgrade before opening app -> system-triggered job start
     const d9PreChoiceStart = Date.now() / 1000;
     adb(['install', '-r', bumpedApk], { timeoutMs: 120_000 });
     setDiagnosticsLogProps();
-    const sysTrigger1 = triggerSystemStartBeforeLobby(PACKAGE_ID);
+    const trig1 = await runPostUpgradeSystemTriggerWithEvidence({
+      phaseLabel: 'D9 pass1',
+      pkgName: PACKAGE_ID,
+      manifestInfo,
+      logcatPath,
+      maxWaitSec: 20,
+    });
+    const sysTrigger1 = trig1.sysTrigger;
     await runOnlineNoDiagWindow(state, 'd9_pre_choice', 18);
     state.windows.d9_pre_choice = [d9PreChoiceStart, state.windows.d9_pre_choice[1]];
-    const compBeforePrompt = verifyRuntimeComponentsDisabled(manifestInfo);
+    const compBeforePrompt = trig1.compAfter.allDisabled
+      ? trig1.compAfter
+      : verifyRuntimeComponentsDisabled(manifestInfo);
+    if (!trig1.compAfter.allDisabled && compBeforePrompt.allDisabled) {
+      const tracked = [...DATATRANSPORT_COMPONENT_NAMES, ...((manifestInfo?.gateComponents || []).map((g) => g.name))];
+      trig1.evidence.afterStates = extractDumpsysComponentStates(compBeforePrompt.pkgComponents, tracked).states;
+      trig1.evidence.enabledUnexpectedlyAfter = [];
+      trig1.evidence.diagnosis = 'delayed_disable_after_18s_window';
+    }
+    state.d9TriggerEvidence = trig1.evidence;
     checks.push({
       id: 'd9_upgrade_system_trigger_disabled',
       phase: 'D9',
       name: 'Upgrade to higher consent version + system trigger disables transport',
       status: compBeforePrompt.allDisabled ? 'PASS' : 'FAIL',
-      details: `compDisabled=${compBeforePrompt.allDisabled}, jobsRun=${sysTrigger1.jobRunOutputs.length}`,
+      details: `compDisabled=${compBeforePrompt.allDisabled}, enabled=${JSON.stringify(compBeforePrompt.enabledUnexpectedly)}, jobsRun=${sysTrigger1.jobRunOutputs.length}, wasRunningBefore=${trig1.evidence.wasRunningBeforeTrigger}, newPids=${JSON.stringify(trig1.evidence.observedNewPids)}, consentSkipped=${trig1.evidence.foundConsentSkipped}, diagnosis=${trig1.evidence.diagnosis}, beforeStates=${JSON.stringify(trig1.evidence.beforeStates)}, afterStates=${JSON.stringify(trig1.evidence.afterStates)}, diagLines=${JSON.stringify(trig1.evidence.pokerDiagnosticsLines)}`,
     });
 
     currentPhase = 'd9:pass1-refuse';
@@ -4940,7 +5157,7 @@ async function cmdTestT014D9() {
     coldStartApp();
     await waitForAppSettle(8);
     setEmulatorNetwork(true);
-    await ensureEmulatorEth0InternetReady('D9 pass2 online', 30);
+    await ensureEmulatorEth0InternetReady('D9 pass2 online', 60);
     adb(['install', '-r', bumpedApk], { timeoutMs: 120_000 });
     setDiagnosticsLogProps();
     triggerSystemStartBeforeLobby(PACKAGE_ID);
@@ -5091,6 +5308,7 @@ function cmdVerifyT014D9() {
     d9Versions: resEmu.d9Versions || null,
     overallStatus,
     checks: allChecks,
+    d9TriggerEvidence: resEmu.d9TriggerEvidence || null,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
     console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
   };

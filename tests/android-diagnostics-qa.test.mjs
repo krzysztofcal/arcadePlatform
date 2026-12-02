@@ -36,11 +36,13 @@ import {
   evaluateTestCPostLogcat,
   evaluateTestCPreLogcat,
   evaluateWindowZeroDiagnosticsNetwork,
+  extractDumpsysComponentStates,
   extractHostsFromCaptureText,
   filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
   filterSdkLifecycleLogcatLines,
   finalizePhaseChecks,
+  findPokerDiagnosticsConsentSkippedInWindow,
   findUiNodeByLabel,
   formatStepSummaryMarkdown,
   formatT014SummaryMarkdown,
@@ -50,6 +52,7 @@ import {
   inspectMergedManifestForFirebaseInit,
   inspectT014MergedManifest,
   isDiagnosticsHost,
+  isEmulatorBootedState,
   isInternetHost,
   isOfflineRouteAndDnsDown,
   isPidRunningInPidof,
@@ -1845,4 +1848,78 @@ test('parseApksignerCertSha256 reads the CI build-tools V2 Signer format', async
   const out = `Verifies\nNumber of signers: 1\nV2 Signer: certificate DN: C=US, O=Android, CN=Android Debug\nV2 Signer: certificate SHA-256 digest: ${hex}\nV2 Signer: public key SHA-256 digest: ${'ef'.repeat(32)}\n`;
   assert.equal(parseApksignerCertSha256(out), hex);
   assert.equal(parseApksignerCertSha256('Number of signers: 1\n'), '');
+});
+
+test('isEmulatorBootedState detects offline/booting vs booted emulator', () => {
+  assert.equal(isEmulatorBootedState({ adbState: 'device', bootCompleted: '1', bootAnim: 'stopped' }).ready, true);
+  assert.equal(isEmulatorBootedState({ adbState: 'offline', bootCompleted: '1', bootAnim: 'stopped' }).ready, false);
+  assert.equal(isEmulatorBootedState({ adbState: 'device', bootCompleted: '', bootAnim: 'running' }).ready, false);
+  assert.equal(isEmulatorBootedState({ adbState: 'device', bootCompleted: '0', bootAnim: 'stopped' }).ready, false);
+});
+
+test('extractDumpsysComponentStates and findPokerDiagnosticsConsentSkippedInWindow inspect D9 trigger evidence', () => {
+  const states = extractDumpsysComponentStates(
+    {
+      foundPackage: true,
+      enabledComponents: [DATATRANSPORT_COMPONENT_NAMES[0]],
+      disabledComponents: [DATATRANSPORT_COMPONENT_NAMES[1]],
+    },
+    [...DATATRANSPORT_COMPONENT_NAMES, 'pl.kcswh.arcadepoker.stage.GateReceiver'],
+  );
+  assert.equal(states.foundPackage, true);
+  assert.equal(states.states[DATATRANSPORT_COMPONENT_NAMES[0]], 'enabled');
+  assert.equal(states.states[DATATRANSPORT_COMPONENT_NAMES[1]], 'disabled');
+  assert.equal(states.states['pl.kcswh.arcadepoker.stage.GateReceiver'], 'default');
+
+  const logText = [
+    '12-01 23:00:00.100 I/PokerDiagnostics( 4100): consent=true firebase=initialized',
+    '12-01 23:00:05.200 I/PokerDiagnostics( 8210): consent=false firebase=skipped token=deadbeefcafebabe1234',
+    '12-01 23:00:05.300 D/OtherTag( 8210): ignored',
+  ].join('\n');
+
+  const skippedOnlyOld = findPokerDiagnosticsConsentSkippedInWindow(logText, ['4100'], ['4100']);
+  assert.equal(skippedOnlyOld.foundConsentSkipped, false);
+
+  const skippedNewPid = findPokerDiagnosticsConsentSkippedInWindow(logText, ['8210'], ['4100']);
+  assert.equal(skippedNewPid.foundConsentSkipped, true);
+  assert.deepEqual(skippedNewPid.consentSkippedPids, ['8210']);
+  assert.deepEqual(skippedNewPid.pidsSeen, ['4100', '8210']);
+  assert.equal(skippedNewPid.lines.length, 2);
+});
+
+test('formatT014SummaryMarkdown renders redacted D7 legacy inventory and D9 trigger evidence', () => {
+  const md = formatT014SummaryMarkdown({
+    title: 'Test Summary',
+    overallStatus: 'FAIL',
+    t014Pr: '1412',
+    t014Sha: TEST_SHA,
+    checks: [],
+    d7Evidence: {
+      mainLegacyInventory: ['shared_prefs/com.google.firebase.crashlytics.xml', 'files/f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6/open'],
+      mainLegacyForbidden: ['shared_prefs/com.google.firebase.crashlytics.xml'],
+      beforeSysRemaining: ['files/com.google.firebase.crashlytics.settings.json'],
+      afterSysRemaining: ['files/com.google.firebase.crashlytics.settings.json'],
+      afterColdRemaining: [],
+    },
+    d9TriggerEvidence: {
+      diagnosis: 'app_bug_components_enabled_after_consent_skipped',
+      wasRunningBeforeTrigger: false,
+      allPidsBefore: [],
+      observedNewPids: ['8210'],
+      jobsFound: 1,
+      jobRunOutputs: [{ jobId: '42', ok: true, output: 'Running job' }],
+      broadcastOk: true,
+      beforeStates: { [DATATRANSPORT_COMPONENT_NAMES[0]]: 'enabled' },
+      afterStates: { [DATATRANSPORT_COMPONENT_NAMES[0]]: 'enabled' },
+      foundConsentSkipped: true,
+      consentSkippedPids: ['8210'],
+      pokerDiagnosticsLines: ['12-01 23:00:05.200 I/PokerDiagnostics( 8210): consent=false firebase=skipped'],
+    },
+  });
+  assert.match(md, /### D7 Legacy File Cleanup Evidence \(Redacted\)/);
+  assert.match(md, /com\.google\.firebase\.crashlytics\.settings\.json/);
+  assert.doesNotMatch(md, /f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6/);
+  assert.match(md, /### D9 Upgrade \+ System Trigger Evidence \(Redacted\)/);
+  assert.match(md, /app_bug_components_enabled_after_consent_skipped/);
+  assert.match(md, /consent=false firebase=skipped/);
 });

@@ -2989,6 +2989,42 @@ export function formatT014SummaryMarkdown(summary) {
     lines.push(`- Last diagnostics packet after cutoff: \`${summary.d15Window.inFlightPacketWindowMs ?? 'unknown'} ms\``);
   }
 
+  if (summary.d7Evidence) {
+    const ev = summary.d7Evidence;
+    const renderPaths = (arr) => {
+      const safe = redactFileListing(arr || []);
+      return safe.length ? safe.map((p) => `\`${p}\``).join(', ') : '(none)';
+    };
+    lines.push('');
+    lines.push('### D7 Legacy File Cleanup Evidence (Redacted)');
+    lines.push(`- \`main\` APK full redacted inventory (${(ev.mainLegacyInventory || []).length}): ${renderPaths(ev.mainLegacyInventory)}`);
+    lines.push(`- \`main\` APK forbidden legacy matches (${(ev.mainLegacyForbidden || []).length}): ${renderPaths(ev.mainLegacyForbidden)}`);
+    lines.push(`- Remaining non-DB forbidden paths after \`install -r\`, BEFORE system trigger (${(ev.beforeSysRemaining || []).length}): ${renderPaths(ev.beforeSysRemaining)}`);
+    lines.push(`- Remaining non-DB forbidden paths AFTER system trigger (${(ev.afterSysRemaining || []).length}): ${renderPaths(ev.afterSysRemaining)}`);
+    lines.push(`- Remaining non-DB forbidden paths AFTER first cold start (${(ev.afterColdRemaining || []).length}): ${renderPaths(ev.afterColdRemaining)}`);
+  }
+
+  if (summary.d9TriggerEvidence) {
+    const ev = summary.d9TriggerEvidence;
+    lines.push('');
+    lines.push('### D9 Upgrade + System Trigger Evidence (Redacted)');
+    lines.push(`- Diagnosis: \`${ev.diagnosis || 'unknown'}\``);
+    lines.push(`- App already running before trigger: \`${Boolean(ev.wasRunningBeforeTrigger)}\` (pidsBefore=${JSON.stringify(ev.allPidsBefore || [])}, observedNewPids=${JSON.stringify(ev.observedNewPids || [])})`);
+    lines.push(`- Trigger outputs: jobsFound=${ev.jobsFound ?? 0}, outputs=${JSON.stringify(ev.jobRunOutputs || [])}, broadcastOk=${Boolean(ev.broadcastOk)}`);
+    lines.push(`- Component states BEFORE trigger: \`${JSON.stringify(ev.beforeStates || {})}\``);
+    lines.push(`- Component states AFTER trigger wait: \`${JSON.stringify(ev.afterStates || {})}\``);
+    lines.push(`- \`consent=false firebase=skipped\` from new pid: found=\`${Boolean(ev.foundConsentSkipped)}\`, pids=${JSON.stringify(ev.consentSkippedPids || [])}`);
+    const safeLines = (ev.pokerDiagnosticsLines || []).map((l) => redactInstallationTokens(l));
+    if (safeLines.length) {
+      lines.push('- Redacted `PokerDiagnostics` logcat lines:');
+      for (const l of safeLines) {
+        lines.push(`  - \`${l.replace(/`/g, "'")}\``);
+      }
+    } else {
+      lines.push('- Redacted `PokerDiagnostics` logcat lines: (none)');
+    }
+  }
+
   if (summary.windows && Object.keys(summary.windows).length > 0) {
     lines.push('');
     lines.push('### Network Windows (Safe Redacted Summary)');
@@ -3006,6 +3042,75 @@ export function formatT014SummaryMarkdown(summary) {
   }
   lines.push('');
   return lines.join('\n');
+}
+
+export function isEmulatorBootedState({ adbState = '', bootCompleted = '', bootAnim = '' } = {}) {
+  const state = String(adbState || '').trim();
+  const completed = String(bootCompleted || '').trim();
+  const anim = String(bootAnim || '').trim();
+  const ready = state === 'device' && completed === '1' && anim !== 'running';
+  return {
+    ready,
+    adbState: state || 'unknown',
+    bootCompleted: completed || 'unset',
+    bootAnim: anim || 'unset',
+    details: `adbState=${state || 'unknown'}, sys.boot_completed=${completed || 'unset'}, init.svc.bootanim=${anim || 'unset'}`,
+  };
+}
+
+export function extractDumpsysComponentStates(pkgComponents = {}, componentNames = []) {
+  const enabledSet = new Set(pkgComponents?.enabledComponents || []);
+  const disabledSet = new Set(pkgComponents?.disabledComponents || []);
+  const states = Object.create(null);
+  for (const name of componentNames || []) {
+    if (!name) continue;
+    if (enabledSet.has(name)) {
+      states[name] = 'enabled';
+    } else if (disabledSet.has(name)) {
+      states[name] = 'disabled';
+    } else {
+      states[name] = 'default';
+    }
+  }
+  return {
+    foundPackage: Boolean(pkgComponents?.foundPackage),
+    states,
+  };
+}
+
+export function findPokerDiagnosticsConsentSkippedInWindow(logcatText, candidatePids = [], excludedPids = []) {
+  const candidateSet = normalizePidSet(candidatePids);
+  const excludedSet = normalizePidSet(excludedPids);
+  const lines = [];
+  const pidsSeenSet = new Set();
+  const consentSkippedSet = new Set();
+
+  for (const rawLine of String(logcatText || '').split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    const info = extractLogcatLineInfo(line);
+    if (!info || info.tag !== 'PokerDiagnostics') continue;
+    if (info.pid) pidsSeenSet.add(info.pid);
+    lines.push(redactInstallationTokens(line));
+    const isNewPid = Boolean(info.pid) && !excludedSet.has(info.pid);
+    const matchesCandidate = candidateSet.size === 0 || candidateSet.has(info.pid);
+    if (
+      isNewPid
+      && matchesCandidate
+      && /\bconsent=false\b/i.test(info.message)
+      && /\bfirebase=skipped\b/i.test(info.message)
+    ) {
+      consentSkippedSet.add(info.pid);
+    }
+  }
+
+  const consentSkippedPids = [...consentSkippedSet];
+  return {
+    foundConsentSkipped: consentSkippedPids.length > 0,
+    consentSkippedPids,
+    pidsSeen: [...pidsSeenSet],
+    lines: lines.slice(-40),
+  };
 }
 
 export function isPidRunningInPidof(pidofStdout, targetPid) {
