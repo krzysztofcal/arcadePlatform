@@ -54,6 +54,7 @@
     // sign-in waits until this clear has finished.
     clearGoogleCredential: function(){
       googleGeneration++;
+      if (typeof window.MobilePoker.clearSupportAccount === 'function') window.MobilePoker.clearSupportAccount();
       var cap2 = window.Capacitor;
       var native = cap2 && cap2.Plugins && cap2.Plugins.PokerGoogleSignIn;
       if (bound.channel !== 'production' || !native) return Promise.resolve(false);

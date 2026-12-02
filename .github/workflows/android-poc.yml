@@ -118,6 +118,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21.0.10+7.0.LTS'
+      - name: Native Play checkout fence regression
+        if: steps.preview.outputs.build == 'true'
+        run: |
+          javac -d "$RUNNER_TEMP/play-checkout" mobile/poker/PlayCheckoutFence{,Test}.java
+          java -cp "$RUNNER_TEMP/play-checkout" pl.kcswh.arcadepoker.stage.PlayCheckoutFenceTest
       - name: Locked mobile dependencies
         if: steps.preview.outputs.build == 'true'
         working-directory: mobile/poker

@@ -14,11 +14,24 @@ test "$(java -jar "$jar" dump manifest --bundle "$aab" --xpath '/manifest/@andro
 test "$(java -jar "$jar" dump manifest --bundle "$aab" --xpath '/manifest/@android:versionName')" = "$MOBILE_VERSION_NAME"
 grep -q 'android:scheme="arcadepoker-stage"' "$work/manifest.xml"
 ! grep -Eq 'android:debuggable="true"|android:host="play\.kcswh\.pl"' "$work/manifest.xml" || exit 1
-node --input-type=module - "$aab" "$(dirname "$0")/stage-public.json" <<'JS'
+node --input-type=module - "$aab" "$(dirname "$0")/stage-public.json" "$work/manifest.xml" <<'JS'
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
-const [, , aab, stageConfig] = process.argv;
+const [, , aab, stageConfig, manifestPath] = process.argv;
+const manifest = readFileSync(manifestPath,"utf8");
+const origins = [...manifest.matchAll(/<meta-data\b[^>]*\bandroid:name="poker_billing_origin"[^>]*>/g)];
+if (process.env.MOBILE_STAGE_BILLING === "1") {
+  const receipt = JSON.parse(readFileSync(join(dirname(aab),"build-receipt.json"),"utf8"));
+  const id = receipt.preview?.netlify?.deployId;
+  if (!/^[a-f0-9]{24}$/.test(id ?? "") || origins.length !== 1 ||
+      !origins[0][0].includes('android:value="https://' + id + '--playkcswh.netlify.app"')) {
+    throw new Error("stage_aab_billing_origin_mismatch");
+  }
+} else if (origins.length !== 0) {
+  throw new Error("unexpected_stage_aab_billing_origin");
+}
 const script = execFileSync("unzip", ["-p", aab, "base/assets/public/mobile/config.js"], { encoding: "utf8" });
 const match = /^window\.MOBILE_POKER_CONFIG = (\{.*\});\n$/s.exec(script);
 if (!match) throw new Error("stage_aab_config_missing");
