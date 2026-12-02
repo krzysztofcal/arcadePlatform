@@ -173,3 +173,49 @@ The Production APK signs in with Google through Android Credential Manager (`Pok
   - the Supabase Google provider accepting that Web client ID as audience;
   - a signed AAB with versionCode ≥ 2 tested through Play internal testing on the Galaxy S24+.
 - **Breaking for optional Google photo import:** ID-token sign-in provides no `session.provider_token`. The photo reconnect flow (`js/profile-google-photo.js`, owned separately, see #1295) cannot obtain Google photo proof from this login in the Production APK, and must handle that explicitly.
+
+### Android diagnostics (#1306)
+
+Android builds require `mobile/poker/google-services.json` from the dedicated
+Firebase Spark project and the matching project ID pinned in
+`configure-android.mjs`. The file must contain the Stage and Production Android
+clients. See the [execution plan](../../specs/1306-android-crash-diagnostics/plan.md)
+for the project settings and device verification matrix.
+
+Both channels default to Crashlytics automatic collection off. The native
+bridge also declines app-originated non-fatal reports. While automatic
+collection is off, `PokerDiagnosticsPlugin.load()` deletes locally cached
+reports at startup via `deleteUnsentReports()`. Firebase initialization
+can precede Capacitor startup, and local reports, identifiers, Sessions,
+Installations and transport may still be involved. Stage verification must
+inspect these effects and measure network traffic before any activation decision.
+
+### Stage AAB for Google Play Internal testing (#1403)
+
+Use the existing **Android Poker M0 APK** workflow on main with `stageAab=true`,
+`prNumber`, `sourceSha`, `versionName` and `versionCode`. Use an open same-repository Draft PR
+whose tree matches the exact workflow main revision and whose Netlify Stage Preview is ready.
+The manual Stage mode packages an unsigned release bundle on a GitHub-hosted runner.
+The separate `sign-stage-aab` job uses only the code on main and the verified artifact of
+the same workflow run. Re-runs cannot sign. The normal debug APK and Production AAB workflows are unaffected.
+
+One-time OWNER setup for the protected `android-stage-signing` Environment:
+
+- Use a separate RSA PKCS#12 upload keystore with alias `upload`. Keep an OWNER-controlled
+  private backup and password. Google Play uses the initial upload certificate as the upload
+  identity for future Stage releases.
+- Restrict the Environment to branch `main`, require `krzysztofcal` as the sole reviewer,
+  allow the OWNER to review their own dispatch, and turn off admin bypass.
+- Store only Stage credentials as `ANDROID_STAGE_UPLOAD_KEYSTORE_BASE64` and
+  `ANDROID_STAGE_UPLOAD_STORE_PASSWORD` in that Environment. Set its
+  `ANDROID_STAGE_UPLOAD_CERT_SHA256` variable to the public uppercase colon-separated
+  SHA-256 fingerprint. The job rejects the Production upload certificate.
+
+After approval, download the signed Stage AAB and receipt from the successful run and compare
+`SHA256SUMS`, package `pl.kcswh.arcadepoker.stage`, Preview ID and version. Upload only in
+**Arcade Poker Stage → Internal testing** and increment the version code for each later upload.
+Then retry the Stage Publisher preflight from #1285.
+
+[Android upload signing](https://developer.android.com/studio/publish/app-signing) ·
+[Bundle validation](https://developer.android.com/tools/bundletool) ·
+[Protected GitHub Environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)

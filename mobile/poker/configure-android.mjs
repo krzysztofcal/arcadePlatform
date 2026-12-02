@@ -1,4 +1,4 @@
-import { readFile, writeFile, copyFile } from 'node:fs/promises';
+import { readFile, writeFile, copyFile, mkdir } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,10 +74,10 @@ export function assertChannelIdentity(channel, appId) {
 }
 
 export function releaseVersion(channel, env = process.env) {
-  if (channel === 'stage') {
+  if (channel === 'stage' && env?.MOBILE_STAGE_AAB !== '1') {
     return { name: '0.0.1', code: 1 };
   }
-  if (channel === 'production') {
+  if (channel === 'production' || channel === 'stage') {
     const name = env?.MOBILE_VERSION_NAME;
     if (typeof name !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(name)) {
       throw new Error('Invalid MOBILE_VERSION_NAME');
@@ -90,6 +90,15 @@ export function releaseVersion(channel, env = process.env) {
     return { name, code: Number(codeStr) };
   }
   throw new Error('Unknown MOBILE_CHANNEL');
+}
+
+export function stageBillingEnabled(channel, env = process.env) {
+  const mode = env.MOBILE_STAGE_BILLING;
+  if (mode === undefined || mode === '' || mode === '0') return false;
+  if (mode !== '1' || channel !== 'stage' || env.MOBILE_STAGE_AAB !== '1') {
+    throw new Error('Play Billing requires an explicitly enabled Stage AAB');
+  }
+  return true;
 }
 
 // #1300: public Google Web OAuth client ID (Supabase/Google token audience) for native sign-in. Production requires it;
@@ -128,6 +137,262 @@ export function googleSignInResource(clientId) {
   return `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="poker_google_web_client_id" translatable="false">${clientId}</string>\n</resources>\n`;
 }
 
+// Pin to the OWNER-provisioned dedicated Spark project once its configuration is supplied.
+const FIREBASE_PROJECT_ID = 'arcade-poker-diagnostics';
+const FIREBASE_CRASHLYTICS_DEPENDENCIES = ['com.google.firebase:firebase-crashlytics:21.1.0'];
+const CRASHLYTICS_GRADLE_CLASSPATH = 'com.google.firebase:firebase-crashlytics-gradle:3.0.8';
+const DIAGNOSTICS_COLLECTION = { stage: true, production: false };
+
+const BACKUP_EXCLUDED_ITEMS = [
+  { domain: 'sharedpref', path: 'poker_diagnostics_consent.xml' },
+  { domain: 'sharedpref', path: 'com.google.firebase.crashlytics.xml' },
+  { domain: 'file', path: '.crashlytics.v3' },
+  { domain: 'file', path: 'datastore' },
+  { domain: 'file', path: 'generatefid.lock' },
+  { domain: 'database', path: 'com.google.android.datatransport.events' },
+  { domain: 'database', path: 'com.google.android.datatransport.events-journal' },
+  { domain: 'database', path: 'com.google.android.datatransport.events-wal' },
+  { domain: 'database', path: 'com.google.android.datatransport.events-shm' },
+];
+
+export function buildDataExtractionRulesXml() {
+  const excludes = BACKUP_EXCLUDED_ITEMS
+    .map(({ domain, path: p }) => `        <exclude domain="${domain}" path="${p}" />`)
+    .join('\n');
+  return `<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+${excludes}
+    </cloud-backup>
+    <device-transfer>
+${excludes}
+    </device-transfer>
+</data-extraction-rules>
+`;
+}
+
+export function buildFullBackupContentXml() {
+  const excludes = BACKUP_EXCLUDED_ITEMS
+    .map(({ domain, path: p }) => `    <exclude domain="${domain}" path="${p}" />`)
+    .join('\n');
+  return `<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+${excludes}
+</full-backup-content>
+`;
+}
+
+export function buildPokerApplicationJava(appId) {
+  return `package ${appId};
+
+import android.app.ActivityManager;
+import android.app.Application;
+import android.content.Context;
+import android.os.Build;
+import android.os.Process;
+import java.util.List;
+
+public class PokerApplication extends Application {
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        if (!isMainProcess(this)) {
+            return;
+        }
+        PokerDiagnosticsPlugin.onApplicationCreate(this);
+    }
+
+    private static boolean isMainProcess(Context context) {
+        String processName = null;
+        if (Build.VERSION.SDK_INT >= 28) {
+            processName = Application.getProcessName();
+        } else {
+            int pid = Process.myPid();
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
+                if (procs != null) {
+                    for (ActivityManager.RunningAppProcessInfo proc : procs) {
+                        if (proc.pid == pid) {
+                            processName = proc.processName;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return context.getPackageName().equals(processName);
+    }
+}
+`;
+}
+
+export function buildPokerDiagnosticsGateReceiverJava(appId) {
+  return `package ${appId};
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+
+public class PokerDiagnosticsGateReceiver extends BroadcastReceiver {
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        // No-op component whose PackageManager enabled state acts as the durable consent gate.
+    }
+}
+`;
+}
+
+export function buildPokerRestartActivityJava(appId) {
+  return `package ${appId};
+
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Bundle;
+import android.os.Process;
+import java.util.List;
+
+public class PokerRestartActivity extends Activity {
+    static final String EXTRA_MAIN_PID = "poker_restart_main_pid";
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        final int mainPid = getIntent() != null ? getIntent().getIntExtra(EXTRA_MAIN_PID, -1) : -1;
+        Thread thread = new Thread(() -> {
+            waitForProcessExit(mainPid);
+            runOnUiThread(() -> {
+                try {
+                    Intent launch = Intent.makeRestartActivityTask(
+                        new ComponentName(PokerRestartActivity.this, MainActivity.class)
+                    );
+                    startActivity(launch);
+                } finally {
+                    finish();
+                    Process.killProcess(Process.myPid());
+                    Runtime.getRuntime().halt(0);
+                }
+            });
+        }, "poker-restart");
+        thread.setDaemon(false);
+        thread.start();
+    }
+
+    private void waitForProcessExit(int pid) {
+        if (pid <= 0) return;
+        ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null) return;
+        for (int i = 0; i < 20; i++) {
+            boolean alive = false;
+            List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
+            if (procs != null) {
+                for (ActivityManager.RunningAppProcessInfo proc : procs) {
+                    if (proc.pid == pid) {
+                        alive = true;
+                        break;
+                    }
+                }
+            }
+            if (!alive) return;
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+    }
+}
+`;
+}
+
+export function stripStageQaJava(src, channel) {
+  if (channel !== 'production') return src;
+  const stripped = src.replace(/\n?\s*\/\* STAGE_QA_START \*\/[\s\S]*?\/\* STAGE_QA_END \*\//g, '');
+  if (/STAGE_QA|setQaFault|poker_qa_faults/.test(stripped)) {
+    throw new Error('Stage diagnostics QA hook in Production Java');
+  }
+  return stripped;
+}
+
+export function assertFirebaseConfig(json, appId, projectId) {
+  if (!projectId) throw new Error('Firebase Spark project ID is not pinned in configure-android.mjs');
+  const project = json?.project_info;
+  if (project?.project_id !== projectId || !/^[0-9]+$/.test(project.project_number)) {
+    throw new Error('Firebase project does not match the pinned project');
+  }
+  const clients = Array.isArray(json.client)
+    ? json.client.filter(client => client?.client_info?.android_client_info?.package_name === appId)
+    : [];
+  const client = clients[0];
+  const sdkAppId = client?.client_info?.mobilesdk_app_id;
+  if (clients.length !== 1 || typeof sdkAppId !== 'string'
+      || !sdkAppId.startsWith(`1:${project.project_number}:android:`)
+      || !/^1:[0-9]+:android:[a-f0-9]+$/.test(sdkAppId)
+      || !Array.isArray(client.api_key) || client.api_key.length !== 1
+      || !/^AIza[A-Za-z0-9_-]{35}$/.test(client.api_key[0]?.current_key)) {
+    throw new Error(`Expected one valid Firebase Android client for ${appId}`);
+  }
+}
+
+export function configureDiagnosticsManifest(xml, channel) {
+  const appMatch = /<application\b([^>]*)>/.exec(xml);
+  if (!Object.hasOwn(DIAGNOSTICS_COLLECTION, channel) || !appMatch || !xml.includes('</application>')
+      || /firebase_crashlytics_collection_enabled|poker_diagnostics_enabled|PokerApplication|PokerRestartActivity|PokerDiagnosticsGateReceiver|dataExtractionRules|fullBackupContent/.test(xml)
+      || /\bandroid:name\s*=/.test(appMatch[1])) {
+    throw new Error('Unexpected Android template diagnostics metadata');
+  }
+  const out = xml.replace(
+    /<application\b/,
+    '<application android:name=".PokerApplication" android:dataExtractionRules="@xml/poker_diagnostics_data_extraction_rules" android:fullBackupContent="@xml/poker_diagnostics_full_backup_content"'
+  );
+  return out.replace('</application>', `<meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
+    <meta-data android:name="poker_diagnostics_enabled" android:value="${DIAGNOSTICS_COLLECTION[channel]}" />
+    <receiver android:name=".PokerDiagnosticsGateReceiver" android:enabled="false" android:exported="false" />
+    <activity android:name=".PokerRestartActivity" android:exported="false" android:process=":restart" android:theme="@style/AppTheme.NoActionBar" android:excludeFromRecents="true" />
+</application>`);
+}
+
+export function disableFirebaseAutoInit(xml) {
+  if (!/<manifest\b/.test(xml) || !xml.includes('</application>')) {
+    throw new Error('Unexpected Android template manifest');
+  }
+  if (/FirebaseInitProvider|JobInfoSchedulerService|AlarmManagerSchedulerBroadcastReceiver|TransportBackendDiscovery|ComponentDiscoveryService|SessionLifecycleService/.test(xml)) {
+    throw new Error('FirebaseInitProvider already configured');
+  }
+  if (/xmlns:tools=/.test(xml) && !xml.includes('xmlns:tools="http://schemas.android.com/tools"')) {
+    throw new Error('Unexpected Android tools namespace');
+  }
+  const out = xml.includes('xmlns:tools="http://schemas.android.com/tools"')
+    ? xml
+    : xml.replace(/<manifest\b/, '<manifest xmlns:tools="http://schemas.android.com/tools"');
+  return out.replace(
+    '</application>',
+    `    <provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="\${applicationId}.firebaseinitprovider" tools:node="remove" />
+    <service android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService" android:enabled="false" tools:node="merge" />
+    <receiver android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver" android:enabled="false" tools:node="merge" />
+    <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" android:enabled="false" tools:node="merge" />
+    <service android:name="com.google.firebase.components.ComponentDiscoveryService" android:enabled="false" tools:node="merge" />
+    <service android:name="com.google.firebase.sessions.SessionLifecycleService" android:enabled="false" tools:node="merge" tools:replace="android:enabled" />
+</application>`
+  );
+}
+
+export function buildResources(channel, sha) {
+  if (!Object.hasOwn(DIAGNOSTICS_COLLECTION, channel) || !/^[0-9a-f]{40}$/.test(sha)) {
+    throw new Error('Invalid Android diagnostics channel or source SHA');
+  }
+  return `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="poker_build_channel" translatable="false">${channel}</string>
+    <string name="poker_source_sha" translatable="false">${sha}</string>
+</resources>
+`;
+}
+
 // Compare canonical paths so a symlinked invocation still configures (never a silent no-op).
 function isDirectRun() {
   if (!process.argv[1]) return false;
@@ -140,13 +405,31 @@ if (isDirectRun()) {
   const appId = capacitorConfig?.appId;
   assertChannelIdentity(channel, appId);
   const version = releaseVersion(channel, process.env);
+  const billing = stageBillingEnabled(channel);
   const googleClientId = googleWebClientId(channel, process.env);
   const packagePath = appId.split('.').join('/');
+
+  const firebaseFile = new URL('./google-services.json', import.meta.url);
+  let firebaseConfig;
+  try {
+    firebaseConfig = JSON.parse(await readFile(firebaseFile, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('Missing mobile/poker/google-services.json from the dedicated Firebase Spark project');
+    if (error instanceof SyntaxError) throw new Error('Invalid mobile/poker/google-services.json');
+    throw error;
+  }
+  for (const packageName of [APPROVED_PRODUCTION_APP_ID, 'pl.kcswh.arcadepoker.stage']) {
+    assertFirebaseConfig(firebaseConfig, packageName, FIREBASE_PROJECT_ID);
+  }
+  const receipt = JSON.parse(await readFile(new URL('./www/build-receipt.json', import.meta.url), 'utf8'));
+  const resources = buildResources(channel, receipt.sha);
 
   const file = new URL('./android/app/src/main/AndroidManifest.xml', import.meta.url);
   let xml = await readFile(file, 'utf8');
   xml = configureManifest(xml, channel);
   xml = removeUnusedLibraryPermissions(xml);
+  xml = configureDiagnosticsManifest(xml, channel);
+  xml = disableFirebaseAutoInit(xml);
   await writeFile(file, xml);
 
   const gradleFile = new URL('./android/app/build.gradle', import.meta.url);
@@ -156,7 +439,18 @@ if (isDirectRun()) {
   gradle = gradle.replace('versionCode 1', `versionCode ${version.code}`);
   const capacitorDependency = "    implementation project(':capacitor-android')\n";
   if (!gradle.includes(capacitorDependency)) throw new Error('Unexpected Android template dependencies');
-  gradle = gradle.replace(capacitorDependency, capacitorDependency + GOOGLE_SIGNIN_DEPENDENCIES.map(dep => `    implementation "${dep}"\n`).join(''));
+  gradle = gradle.replace(capacitorDependency, capacitorDependency + [...GOOGLE_SIGNIN_DEPENDENCIES, ...FIREBASE_CRASHLYTICS_DEPENDENCIES].map(dep => `    implementation "${dep}"\n`).join(''));
+  if (billing) gradle = gradle.replace(capacitorDependency, capacitorDependency + '    implementation "com.android.billingclient:billing:9.1.0"\n');
+  const servicesBlock = /\ntry \{\n    def servicesJSON = file\('google-services\.json'\)[\s\S]*?\n\} catch\(Exception e\) \{[^}]*\}\s*$/;
+  if (!servicesBlock.test(gradle)) throw new Error('Unexpected Android template Google Services block');
+  gradle = gradle.replace(servicesBlock, "\napply plugin: 'com.google.gms.google-services'\napply plugin: 'com.google.firebase.crashlytics'\n");
+  const rootGradleFile = new URL('./android/build.gradle', import.meta.url);
+  const rootGradle = await readFile(rootGradleFile, 'utf8');
+  const servicesClasspath = "classpath 'com.google.gms:google-services:4.4.4'";
+  if (rootGradle.split(servicesClasspath).length !== 2) throw new Error('Unexpected Android template Google Services classpath');
+  await writeFile(rootGradleFile, rootGradle.replace(servicesClasspath,
+    `${servicesClasspath}\n        classpath '${CRASHLYTICS_GRADLE_CLASSPATH}'`));
+  await copyFile(firebaseFile, new URL('./android/app/google-services.json', import.meta.url));
   await writeFile(gradleFile, gradle);
 
   // One inset owner: full table background, safe content; native margins elsewhere.
@@ -188,6 +482,7 @@ import com.getcapacitor.WebViewListener;`);
         SplashScreen.installSplashScreen(this);
         registerPlugin(PokerAudioPlugin.class);
         registerPlugin(PokerGoogleSignInPlugin.class);
+        registerPlugin(PokerDiagnosticsPlugin.class);
         super.onCreate(savedInstanceState);
         getWindow().getDecorView().setBackgroundColor(android.graphics.Color.rgb(10, 15, 20));
         EdgeToEdge.enable(this);
@@ -246,16 +541,30 @@ import com.getcapacitor.WebViewListener;`);
         ViewCompat.requestApplyInsets(bridge.getWebView());
     }
 }`);
+  if (billing) activity = activity.replace('        registerPlugin(PokerDiagnosticsPlugin.class);',
+    '        registerPlugin(PokerDiagnosticsPlugin.class);\n        registerPlugin(PokerSupportBillingPlugin.class);');
   await writeFile(activityFile, activity);
-  for (const name of ['PokerAudioPlugin', 'PokerGoogleSignInPlugin']) {
+  const plugins = ['PokerAudioPlugin', 'PokerGoogleSignInPlugin', 'PokerDiagnosticsPlugin'];
+  if (billing) plugins.push('PokerSupportBillingPlugin');
+  for (const name of plugins) {
     let pluginSrc = await readFile(new URL(`./${name}.java`, import.meta.url), 'utf8');
     const firstLine = pluginSrc.split(/\r?\n/, 1)[0];
     if (firstLine !== 'package pl.kcswh.arcadepoker.stage;') {
       throw new Error(`${name} package header missing`);
     }
     pluginSrc = pluginSrc.replace('package pl.kcswh.arcadepoker.stage;', `package ${appId};`);
+    if (name === 'PokerDiagnosticsPlugin') {
+      pluginSrc = stripStageQaJava(pluginSrc, channel);
+    }
     await writeFile(new URL(`./android/app/src/main/java/${packagePath}/${name}.java`, import.meta.url), pluginSrc);
   }
+  await writeFile(new URL(`./android/app/src/main/java/${packagePath}/PokerApplication.java`, import.meta.url), buildPokerApplicationJava(appId));
+  await writeFile(new URL(`./android/app/src/main/java/${packagePath}/PokerDiagnosticsGateReceiver.java`, import.meta.url), buildPokerDiagnosticsGateReceiverJava(appId));
+  await writeFile(new URL(`./android/app/src/main/java/${packagePath}/PokerRestartActivity.java`, import.meta.url), buildPokerRestartActivityJava(appId));
+  await mkdir(new URL('./android/app/src/main/res/xml', import.meta.url), { recursive: true });
+  await writeFile(new URL('./android/app/src/main/res/xml/poker_diagnostics_data_extraction_rules.xml', import.meta.url), buildDataExtractionRulesXml());
+  await writeFile(new URL('./android/app/src/main/res/xml/poker_diagnostics_full_backup_content.xml', import.meta.url), buildFullBackupContentXml());
+  await writeFile(new URL('./android/app/src/main/res/values/poker_diagnostics.xml', import.meta.url), resources);
   if (googleClientId) await writeFile(new URL('./android/app/src/main/res/values/poker_google_signin.xml', import.meta.url), googleSignInResource(googleClientId));
 
   // Keep the launch window and WebView on the same dark brand surface.

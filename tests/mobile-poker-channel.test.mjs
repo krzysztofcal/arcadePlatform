@@ -8,16 +8,23 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   callbackIntentFilter,
+  assertFirebaseConfig,
+  buildResources,
+  configureDiagnosticsManifest,
   configureManifest,
   resolveChannel,
   APPROVED_PRODUCTION_APP_ID,
   assertChannelIdentity,
   releaseVersion,
+  stageBillingEnabled,
   googleWebClientId,
   googleSignInResource,
   GOOGLE_SIGNIN_DEPENDENCIES,
-  removeUnusedLibraryPermissions
+  removeUnusedLibraryPermissions,
+  disableFirebaseAutoInit,
+  stripStageQaJava
 } from '../mobile/poker/configure-android.mjs';
+import { verifyMergedDiagnosticsManifest } from '../mobile/poker/verify-android-diagnostics.mjs';
 
 // Synthetic, well-formed public Web OAuth client ID (not a real client).
 const TEST_GOOGLE_WEB_CLIENT_ID = '123456789012-abcdefghijklmnopqrstuvwxyz012345.apps.googleusercontent.com';
@@ -367,6 +374,14 @@ test('assertChannelIdentity: stage with Stage id passes, mismatches throw, produ
   assert.throws(() => assertChannelIdentity('bogus', 'pl.kcswh.arcadepoker'), /Unknown MOBILE_CHANNEL/);
 });
 
+test('Billing is available only in an explicitly enabled Stage AAB', () => {
+  assert.equal(stageBillingEnabled('stage', {}), false);
+  assert.equal(stageBillingEnabled('production', {}), false);
+  assert.equal(stageBillingEnabled('stage', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), true);
+  assert.throws(() => stageBillingEnabled('stage', { MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
+  assert.throws(() => stageBillingEnabled('production', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
+});
+
 test('releaseVersion: stage fixed, production valid, invalid or missing inputs throw', () => {
   // Stage is fixed and ignores env
   assert.deepEqual(releaseVersion('stage'), { name: '0.0.1', code: 1 });
@@ -374,6 +389,9 @@ test('releaseVersion: stage fixed, production valid, invalid or missing inputs t
   assert.deepEqual(releaseVersion('stage', { MOBILE_VERSION_NAME: 'bad', MOBILE_VERSION_CODE: 'bad' }), { name: '0.0.1', code: 1 });
 
   // Production valid
+  assert.deepEqual(releaseVersion('stage', { MOBILE_STAGE_AAB: '1', MOBILE_VERSION_NAME: '0.1.0', MOBILE_VERSION_CODE: '2' }), { name: '0.1.0', code: 2 });
+  assert.throws(() => releaseVersion('stage', { MOBILE_STAGE_AAB: '1', MOBILE_VERSION_NAME: '0.1.0', MOBILE_VERSION_CODE: 'bad' }), /Invalid MOBILE_VERSION_CODE/);
+
   assert.deepEqual(releaseVersion('production', { MOBILE_VERSION_NAME: '1.0.0', MOBILE_VERSION_CODE: '1' }), { name: '1.0.0', code: 1 });
   assert.deepEqual(releaseVersion('production', { MOBILE_VERSION_NAME: '10.20.300', MOBILE_VERSION_CODE: '2100000000' }), { name: '10.20.300', code: 2100000000 });
 
@@ -425,10 +443,41 @@ test('capacitor.production.json equals capacitor.config.json except appId and ap
   assert.deepEqual(prodRest, stageRest);
 });
 
+function addFirebaseFixture(dir) {
+  const configure = path.join(dir, 'configure-android.mjs');
+  writeFileSync(configure, readFileSync(configure, 'utf8').replace(
+    /^const FIREBASE_PROJECT_ID = .*;$/m, "const FIREBASE_PROJECT_ID = 'poker-test';"
+  ));
+  writeFileSync(path.join(dir, 'google-services.json'), JSON.stringify({
+    project_info: { project_id: 'poker-test', project_number: '123456789' },
+    client: ['pl.kcswh.arcadepoker', 'pl.kcswh.arcadepoker.stage'].map((appId, index) => ({
+      client_info: {
+        mobilesdk_app_id: `1:123456789:android:aabbccdd${index}`,
+        android_client_info: { package_name: appId },
+      },
+      api_key: [{ current_key: 'AIza' + 'a'.repeat(35) }],
+    })),
+  }));
+  mkdirSync(path.join(dir, 'www'));
+  writeFileSync(path.join(dir, 'www/build-receipt.json'), JSON.stringify({ sha: 'a'.repeat(40) }));
+  writeFileSync(path.join(dir, 'android/build.gradle'), "classpath 'com.google.gms:google-services:4.4.4'\n");
+  const appGradle = path.join(dir, 'android/app/build.gradle');
+  writeFileSync(appGradle, readFileSync(appGradle, 'utf8') + `
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found")
+}
+`);
+}
+
 // Minimal writable copy of the generated Android tree; never touches mobile/poker itself.
 function androidFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'configure-android-'));
-  for (const name of ['configure-android.mjs', 'capacitor.config.json', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'launch-mark.xml']) {
+  for (const name of ['configure-android.mjs', 'capacitor.config.json', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'launch-mark.xml']) {
     copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
   }
   const files = {
@@ -442,6 +491,7 @@ function androidFixture() {
     writeFileSync(path.join(dir, name), value);
   }
   mkdirSync(path.join(dir, 'android/app/src/main/res/drawable'), { recursive: true });
+  addFirebaseFixture(dir);
   return dir;
 }
 function treeSnapshot(dir) {
@@ -465,7 +515,7 @@ function runConfigure(dir, channel) {
 
 function androidProductionFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'configure-android-prod-'));
-  for (const name of ['configure-android.mjs', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'launch-mark.xml']) {
+  for (const name of ['configure-android.mjs', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'launch-mark.xml']) {
     copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
   }
   copyFileSync(path.join(rootDir, 'mobile/poker/capacitor.production.json'), path.join(dir, 'capacitor.config.json'));
@@ -480,6 +530,7 @@ function androidProductionFixture() {
     writeFileSync(path.join(dir, name), value);
   }
   mkdirSync(path.join(dir, 'android/app/src/main/res/drawable'), { recursive: true });
+  addFirebaseFixture(dir);
   return dir;
 }
 
@@ -592,6 +643,64 @@ test('configure script: unset channel configures Stage, also through a symlinked
   }
 });
 
+const validMerged = (channel) => {
+    const appId = channel === 'production' ? 'pl.kcswh.arcadepoker' : 'pl.kcswh.arcadepoker.stage';
+    const eligible = channel === 'stage' ? 'true' : 'false';
+    return `<manifest package="${appId}">
+      <uses-permission android:name="android.permission.INTERNET" />
+      <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+      <uses-permission android:name="${appId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+      <application android:name="${appId}.PokerApplication" android:dataExtractionRules="@0x7f110001" android:fullBackupContent="@0x7f110002">
+        <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
+        <meta-data android:name="poker_diagnostics_enabled" android:value="${eligible}" />
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${appId}.fileprovider" />
+        <provider android:name="androidx.startup.InitializationProvider" android:authorities="${appId}.androidx-startup">
+          <meta-data android:name="androidx.lifecycle.ProcessLifecycleInitializer" android:value="androidx.startup" />
+        </provider>
+        <receiver android:name="${appId}.PokerDiagnosticsGateReceiver" android:enabled="false" android:exported="false" />
+        <activity android:name="${appId}.PokerRestartActivity" android:exported="false" android:process=":restart" />
+        <service android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService" android:enabled="false" />
+        <receiver android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver" android:enabled="false" />
+        <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" android:enabled="false" />
+        <service android:name="com.google.firebase.components.ComponentDiscoveryService" android:enabled="false" />
+        <service android:name="com.google.firebase.sessions.SessionLifecycleService" android:enabled="false" />
+      </application>
+    </manifest>`;
+  };
+
+test('opt-in Stage AAB registers Billing and requires its permission in the artifact', () => {
+  const dir = androidFixture();
+  const env = { ...process.env, MOBILE_CHANNEL: 'stage', MOBILE_STAGE_AAB: '1',
+    MOBILE_STAGE_BILLING: '1', MOBILE_VERSION_NAME: '0.2.0', MOBILE_VERSION_CODE: '2' };
+  try {
+    copyFileSync(path.join(rootDir, 'mobile/poker/PokerSupportBillingPlugin.java'), path.join(dir, 'PokerSupportBillingPlugin.java'));
+    const run = spawnSync(process.execPath, ['configure-android.mjs'], { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const android = path.join(dir, 'android/app');
+    assert.match(readFileSync(path.join(android, 'build.gradle'), 'utf8'), /com\.android\.billingclient:billing:9\.1\.0/);
+    const java = path.join(android, 'src/main/java/pl/kcswh/arcadepoker/stage');
+    assert.match(readFileSync(path.join(java, 'MainActivity.java'), 'utf8'), /registerPlugin\(PokerSupportBillingPlugin\.class\)/);
+    assert.ok(existsSync(path.join(java, 'PokerSupportBillingPlugin.java')));
+    const manifest = path.join(dir, 'merged.xml');
+    // T014 (#1306): use a complete merged Stage manifest so the diagnostics checks pass and only Billing varies.
+    const merged = validMerged('stage');
+    const cut = merged.indexOf('<application');
+    const base = merged.slice(0, cut);
+    const permission = '<uses-permission android:name="com.android.vending.BILLING"/>';
+    const app = merged.slice(cut);
+    const verify = options => spawnSync(process.execPath,
+      [path.join(rootDir, 'mobile/poker/verify-android-diagnostics.mjs'), manifest, 'stage'],
+      { env: options, encoding: 'utf8' });
+    writeFileSync(manifest, base + permission + app);
+    assert.equal(verify(env).status, 0);
+    assert.notEqual(verify({ ...env, MOBILE_STAGE_BILLING: '0' }).status, 0);
+    writeFileSync(manifest, base + app);
+    assert.notEqual(verify(env).status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('importing configure-android.mjs performs no file writes', async () => {
   const dir = androidFixture();
   try {
@@ -693,4 +802,200 @@ test('sign-release-aab.sh: synthetic upload key signs only with the pinned certi
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+});
+
+test('Firebase configuration fails closed for a foreign project or ambiguous app', () => {
+  const appId = 'pl.kcswh.arcadepoker.stage';
+  const client = {
+    client_info: { mobilesdk_app_id: '1:123456789:android:aabbccdd', android_client_info: { package_name: appId } },
+    api_key: [{ current_key: 'AIza' + 'a'.repeat(35) }],
+  };
+  const config = { project_info: { project_id: 'poker-test', project_number: '123456789' }, client: [client] };
+  assert.doesNotThrow(() => assertFirebaseConfig(config, appId, 'poker-test'));
+  assert.throws(() => assertFirebaseConfig(config, appId, null), /pinned/);
+  assert.throws(() => assertFirebaseConfig(config, appId, 'other-project'), /project/);
+  assert.throws(() => assertFirebaseConfig(config, 'pl.kcswh.arcadepoker', 'poker-test'), /client/);
+  assert.throws(() => assertFirebaseConfig({ ...config, client: [client, client] }, appId, 'poker-test'), /client/);
+});
+
+test('Stage enables diagnostics eligibility while Production stays off; collection metadata defaults off on both', () => {
+  const template = '<application></application>';
+  for (const [channel, expectedEligibility] of [['stage', 'true'], ['production', 'false']]) {
+    const manifest = configureDiagnosticsManifest(template, channel);
+    assert.match(manifest, /name="firebase_crashlytics_collection_enabled" android:value="false"/);
+    assert.match(manifest, new RegExp(`name="poker_diagnostics_enabled" android:value="${expectedEligibility}"`));
+    assert.match(manifest, /android:name="\.PokerApplication"/);
+    assert.match(manifest, /android:dataExtractionRules="@xml\/poker_diagnostics_data_extraction_rules"/);
+    assert.match(manifest, /android:fullBackupContent="@xml\/poker_diagnostics_full_backup_content"/);
+    assert.match(manifest, /<receiver android:name="\.PokerDiagnosticsGateReceiver" android:enabled="false" android:exported="false" \/>/);
+    assert.match(manifest, /<activity android:name="\.PokerRestartActivity" android:exported="false" android:process=":restart"/);
+    assert.throws(() => configureDiagnosticsManifest(manifest, channel), /metadata/);
+    assert.throws(() => buildResources(channel, 'untrusted'), /source SHA/);
+  }
+});
+
+test('disableFirebaseAutoInit removes FirebaseInitProvider, disables DataTransport/Firebase components, and configures Stage/Production fixtures', () => {
+  const out = disableFirebaseAutoInit('<manifest><application></application></manifest>');
+  assert.match(out, /^<manifest xmlns:tools="http:\/\/schemas\.android\.com\/tools">/);
+  assert.ok(out.includes('<provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="${applicationId}.firebaseinitprovider" tools:node="remove" />'));
+  for (const [tag, cls] of [
+    ['service', 'com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService'],
+    ['receiver', 'com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver'],
+    ['service', 'com.google.android.datatransport.runtime.backends.TransportBackendDiscovery'],
+    ['service', 'com.google.firebase.components.ComponentDiscoveryService'],
+    ['service', 'com.google.firebase.sessions.SessionLifecycleService'],
+  ]) {
+    assert.match(out, new RegExp(`<${tag} android:name="${cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" android:enabled="false" tools:node="merge"`), cls);
+  }
+  assert.throws(() => disableFirebaseAutoInit(out), /already configured/);
+  assert.throws(() => disableFirebaseAutoInit('<application></application>'), /manifest/);
+  assert.throws(() => disableFirebaseAutoInit('<manifest><application>'), /manifest/);
+  assert.throws(() => disableFirebaseAutoInit('<manifest xmlns:tools="https://other.test"><application></application></manifest>'), /tools namespace/);
+
+  for (const [dir, channel, extraEnv] of [
+    [androidFixture(), undefined, {}],
+    [androidProductionFixture(), 'production', {
+      MOBILE_VERSION_NAME: '1.2.3',
+      MOBILE_VERSION_CODE: '42',
+      MOBILE_GOOGLE_WEB_CLIENT_ID: TEST_GOOGLE_WEB_CLIENT_ID,
+    }],
+  ]) {
+    try {
+      const env = { ...process.env, ...extraEnv };
+      if (channel) env.MOBILE_CHANNEL = channel;
+      else delete env.MOBILE_CHANNEL;
+      const run = spawnSync(process.execPath, ['configure-android.mjs'], { cwd: dir, env, encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      const effectiveChannel = channel || 'stage';
+      const pkgDir = effectiveChannel === 'production' ? 'pl/kcswh/arcadepoker' : 'pl/kcswh/arcadepoker/stage';
+      const manifest = readFileSync(path.join(dir, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+      assert.match(manifest, /<manifest\b[^>]*xmlns:tools="http:\/\/schemas\.android\.com\/tools"/);
+      assert.ok(manifest.includes('<provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="${applicationId}.firebaseinitprovider" tools:node="remove" />'));
+      assert.ok(manifest.includes('android:name=".PokerApplication"'));
+
+      const appJava = readFileSync(path.join(dir, `android/app/src/main/java/${pkgDir}/PokerApplication.java`), 'utf8');
+      assert.match(appJava, /super\.onCreate\(\);\s*if \(!isMainProcess\(this\)\) \{\s*return;\s*\}/);
+      assert.ok(appJava.includes('PokerDiagnosticsPlugin.onApplicationCreate(this);'));
+      assert.ok(existsSync(path.join(dir, `android/app/src/main/java/${pkgDir}/PokerDiagnosticsGateReceiver.java`)));
+      const restartJava = readFileSync(path.join(dir, `android/app/src/main/java/${pkgDir}/PokerRestartActivity.java`), 'utf8');
+      assert.ok(restartJava.includes('MainActivity.class'));
+
+      const dataExtractionXml = readFileSync(path.join(dir, 'android/app/src/main/res/xml/poker_diagnostics_data_extraction_rules.xml'), 'utf8');
+      const fullBackupXml = readFileSync(path.join(dir, 'android/app/src/main/res/xml/poker_diagnostics_full_backup_content.xml'), 'utf8');
+      for (const xmlText of [dataExtractionXml, fullBackupXml]) {
+        assert.equal(xmlText.includes('*'), false, 'backup rules must not contain wildcards');
+        for (const exact of ['poker_diagnostics_consent.xml', 'com.google.firebase.crashlytics.xml', '.crashlytics.v3', 'datastore', 'generatefid.lock', 'com.google.android.datatransport.events']) {
+          assert.ok(xmlText.includes(exact), exact);
+        }
+      }
+      assert.ok(dataExtractionXml.includes('<cloud-backup>') && dataExtractionXml.includes('<device-transfer>'));
+
+      const pluginJava = readFileSync(path.join(dir, `android/app/src/main/java/${pkgDir}/PokerDiagnosticsPlugin.java`), 'utf8');
+      if (effectiveChannel === 'production') {
+        assert.equal(/setQaFault|poker_qa_faults|STAGE_QA/.test(pluginJava), false, 'Production Java strips Stage QA hooks');
+      } else {
+        assert.ok(pluginJava.includes('setQaFault'), 'Stage Java keeps Stage QA hooks');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  assert.throws(() => stripStageQaJava('setQaFault', 'production'), /Stage diagnostics QA hook/);
+});
+
+test('verifyMergedDiagnosticsManifest enforces provider, component enabled=false, allowlist, eligibility, and backup rules', () => {
+
+  assert.doesNotThrow(() => verifyMergedDiagnosticsManifest(validMerged('stage'), 'stage'));
+  assert.doesNotThrow(() => verifyMergedDiagnosticsManifest(validMerged('production'), 'production'));
+
+  assert.throws(
+    () => verifyMergedDiagnosticsManifest(validMerged('stage').replace('</application>', '<provider android:name="com.google.firebase.provider.FirebaseInitProvider" /></application>'), 'stage'),
+    /FirebaseInitProvider/
+  );
+  assert.throws(
+    () => verifyMergedDiagnosticsManifest(validMerged('stage').replace('JobInfoSchedulerService" android:enabled="false"', 'JobInfoSchedulerService" android:enabled="true"'), 'stage'),
+    /enabled="false"/
+  );
+  assert.throws(
+    () => verifyMergedDiagnosticsManifest(validMerged('stage').replace('AlarmManagerSchedulerBroadcastReceiver" android:enabled="false"', 'AlarmManagerSchedulerBroadcastReceiver"'), 'stage'),
+    /enabled="false"/
+  );
+  assert.throws(
+    () => verifyMergedDiagnosticsManifest(validMerged('stage').replace('</application>', '<service android:name="com.google.firebase.crashlytics.UnknownService" android:enabled="false" /></application>'), 'stage'),
+    /Unknown Firebase\/DataTransport service/
+  );
+  assert.throws(
+    () => verifyMergedDiagnosticsManifest(validMerged('stage').replace('</application>', '<provider android:name="com.example.UnknownProvider" /></application>'), 'stage'),
+    /unknown Android provider/
+  );
+  assert.throws(
+    () => verifyMergedDiagnosticsManifest(validMerged('stage').replace(' android:dataExtractionRules="@0x7f110001"', ''), 'stage'),
+    /dataExtractionRules/
+  );
+  assert.throws(
+    () => verifyMergedDiagnosticsManifest(validMerged('production').replace('poker_diagnostics_enabled" android:value="false"', 'poker_diagnostics_enabled" android:value="true"'), 'production'),
+    /explicit false value for poker_diagnostics_enabled/
+  );
+});
+
+test('PokerDiagnosticsPlugin enforces native eligibility, consent state machine, no-init cleanup, and withdrawal cutoff order', () => {
+  const pluginSrc = readFileSync(new URL('../mobile/poker/PokerDiagnosticsPlugin.java', import.meta.url), 'utf8');
+  assert.match(pluginSrc, /CONSENT_PREFS\s*=\s*"poker_diagnostics_consent"/);
+  assert.match(pluginSrc, /WITHDRAWN_MARKER_NAME\s*=\s*"withdrawn_marker"/);
+  assert.match(pluginSrc, /Log\.i\(LOG_TAG,\s*"consent=false firebase=skipped"\)/);
+  assert.match(pluginSrc, /Log\.i\(LOG_TAG,\s*"consent=true firebase=initialized"\)/);
+
+  const onAppStart = pluginSrc.indexOf('static void onApplicationCreate(');
+  const setConsentStart = pluginSrc.indexOf('public void setConsent(');
+  const runWithdrawStart = pluginSrc.indexOf('private static void runAsyncWithdrawal(');
+  const getConsentStart = pluginSrc.indexOf('public void getConsent(');
+  const reportStart = pluginSrc.indexOf('public void report(');
+  assert.ok(onAppStart !== -1 && setConsentStart > onAppStart && runWithdrawStart > setConsentStart && getConsentStart > runWithdrawStart && reportStart > getConsentStart);
+
+  const onAppBody = pluginSrc.slice(onAppStart, pluginSrc.indexOf('private static void registerLifecycleCallbacks('));
+  const consentGuardPos = onAppBody.indexOf('if (eligible && "granted".equals(effectiveState) && !cleanupPending && gateEnabled)');
+  const appFirebasePos = onAppBody.indexOf('FirebaseApp');
+  const appCrashlyticsPos = onAppBody.indexOf('FirebaseCrashlytics');
+  assert.ok(consentGuardPos !== -1 && appFirebasePos > consentGuardPos && appCrashlyticsPos > consentGuardPos, 'onApplicationCreate gates Firebase on eligible + granted + !cleanupPending + gateEnabled');
+  assert.ok(onAppBody.includes('setTransportComponentsEnabled(context, false)'), 'disables transport components when not consented');
+  assert.ok(onAppBody.includes('cancelDiagnosticsJobs(context)'), 'cancels DataTransport jobs by ComponentName');
+  assert.ok(onAppBody.includes('deleteDataTransportQueueDb(context)'), 'deletes DataTransport queue db');
+  assert.ok(onAppBody.includes('clearCleanupPending(context, prefs)'), 'clears cleanup_pending only after verified cleanup');
+
+  for (const sdkPath of ['.crashlytics.v3', 'firebaseSessions', 'FirebaseHeartBeat', '.preferences_pb', 'generatefid.lock', 'PersistedInstallation.', 'com.google.android.datatransport.events', 'com.google.firebase.crashlytics.xml']) {
+    assert.ok(pluginSrc.includes(sdkPath), `cleanup covers ${sdkPath}`);
+  }
+  assert.equal(pluginSrc.includes('cancelAll('), false, 'never calls JobScheduler.cancelAll()');
+
+  const setConsentBody = pluginSrc.slice(setConsentStart, runWithdrawStart);
+  assert.ok(setConsentBody.includes('isEligible(context)'), 'setConsent enforces native eligibility');
+  assert.equal(setConsentBody.includes('!"stage".equals(buildChannel)'), false, 'setConsent uses eligibility gate rather than stage-only channel check');
+  assert.ok(setConsentBody.includes('runNoInitCleanup(context)'), 'grant checks no-init cleanup precondition');
+  assert.ok(setConsentBody.includes('commitConsentState('), 'persists consent synchronously via commit()');
+  const initPos = setConsentBody.indexOf('FirebaseApp.initializeApp(');
+  const deletePos = setConsentBody.indexOf('deleteUnsentReports()');
+  const enablePos = setConsentBody.indexOf('setCrashlyticsCollectionEnabled(true)');
+  assert.ok(initPos !== -1 && deletePos > initPos && enablePos > deletePos, 'grant runs initializeApp -> deleteUnsentReports -> setCrashlyticsCollectionEnabled(true)');
+
+  const uncaughtPos = setConsentBody.indexOf('Thread.setDefaultUncaughtExceptionHandler');
+  const markerPos = setConsentBody.indexOf('writeWithdrawnMarker(context)', uncaughtPos);
+  const gateOffPos = setConsentBody.indexOf('setGateEnabled(context, false)', markerPos);
+  const resolvePos = setConsentBody.indexOf('call.resolve(result)', gateOffPos);
+  assert.ok(uncaughtPos !== -1 && markerPos > uncaughtPos && gateOffPos > markerPos && resolvePos > gateOffPos, 'withdrawal installs kill handler -> writes marker -> disables gate (cutoff) -> resolves call');
+
+  const asyncWithdrawBody = pluginSrc.slice(runWithdrawStart, getConsentStart);
+  const step3Pos = asyncWithdrawBody.indexOf('cancelDiagnosticsJobs(context)');
+  const step4Pos = asyncWithdrawBody.indexOf('commitConsentState(');
+  const step5Pos = asyncWithdrawBody.indexOf('FirebaseInstallations.getInstance().delete()');
+  const step6FgPos = asyncWithdrawBody.indexOf('isAppInForeground(context)');
+  const step6RestartPos = asyncWithdrawBody.indexOf('PokerRestartActivity.class');
+  const step6KillPos = asyncWithdrawBody.indexOf('Process.killProcess(Process.myPid())');
+  assert.ok(step3Pos !== -1 && step4Pos > step3Pos && step5Pos > step4Pos && step6FgPos > step5Pos && step6RestartPos > step6FgPos && step6KillPos > step6RestartPos, 'async withdrawal executes steps 3 -> 4 -> 5 -> 6 in exact order');
+  assert.ok(asyncWithdrawBody.includes('FID_DELETE_TIMEOUT_MS, TimeUnit.MILLISECONDS'), 'FID delete enforces 5 s timeout');
+
+  const getConsentBody = pluginSrc.slice(getConsentStart, reportStart);
+  assert.ok(getConsentBody.includes('isEligible(context)'));
+  assert.equal(getConsentBody.includes('initializeApp'), false, 'getConsent must not initialize Firebase');
+  assert.equal(getConsentBody.includes('FirebaseCrashlytics'), false, 'getConsent must not touch Crashlytics');
+  assert.equal(pluginSrc.includes('sendUnsentReports'), false, 'never calls sendUnsentReports');
 });

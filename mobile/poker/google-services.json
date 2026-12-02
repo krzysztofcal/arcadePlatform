@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "418869484819",
+    "project_id": "arcade-poker-diagnostics",
+    "storage_bucket": "arcade-poker-diagnostics.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:418869484819:android:047ffd97eb5a0b7b3ccee6",
+        "android_client_info": {
+          "package_name": "pl.kcswh.arcadepoker"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD2_HXF7EisNLtSjFNiKsOv-EQLJ2-AtHc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:418869484819:android:45844b9992950df63ccee6",
+        "android_client_info": {
+          "package_name": "pl.kcswh.arcadepoker.stage"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD2_HXF7EisNLtSjFNiKsOv-EQLJ2-AtHc"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

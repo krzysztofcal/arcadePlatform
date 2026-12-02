@@ -21,12 +21,12 @@ on:
       gatePr:
         description: Open same-repo PR number for consent-gated Stage APK (0 skips Test C)
         required: false
-        default: '1405'
+        default: '0'
         type: string
       t014Pr:
         description: Open same-repo PR number for T014 consent Stage APK (0 skips T014 D1-D15 jobs)
         required: false
-        default: '1412'
+        default: '0'
         type: string
 
 permissions:
@@ -197,7 +197,8 @@ jobs:
           retention-days: 7
 
   consent-gating-qa:
-    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.gatePr || '1405') != '0'
+    # Test C targets the historical spike APK (PR #1405, closed unmerged after T014 landed); manual dispatch only.
+    if: github.event_name == 'workflow_dispatch' && (inputs.gatePr || '0') != '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -213,7 +214,7 @@ jobs:
         id: resolve
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          GATE_PR: ${{ inputs.gatePr || '1405' }}
+          GATE_PR: ${{ inputs.gatePr || '0' }}
         run: node scripts/qa/resolve-android-artifacts.mjs
 
       - name: Download consent-gated Stage APK artifact
@@ -305,7 +306,7 @@ jobs:
           retention-days: 7
 
   t014-consent-core-qa:
-    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '1412') != '0'
+    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -321,7 +322,7 @@ jobs:
         id: resolve
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          T014_PR: ${{ inputs.t014Pr || '1412' }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
         run: node scripts/qa/resolve-android-artifacts.mjs
 
       - name: Download T014 Stage APK artifact
@@ -417,7 +418,7 @@ jobs:
 
   t014-withdrawal-a-qa:
     needs: [t014-consent-core-qa]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '1412') != '0' && needs.t014-consent-core-qa.result != 'skipped' }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0' && needs.t014-consent-core-qa.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -433,7 +434,7 @@ jobs:
         id: resolve
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          T014_PR: ${{ inputs.t014Pr || '1412' }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
         run: node scripts/qa/resolve-android-artifacts.mjs
 
       - name: Download T014 Stage APK artifact
@@ -529,7 +530,7 @@ jobs:
 
   t014-withdrawal-b-qa:
     needs: [t014-withdrawal-a-qa]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '1412') != '0' && needs.t014-withdrawal-a-qa.result != 'skipped' }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0' && needs.t014-withdrawal-a-qa.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -545,7 +546,7 @@ jobs:
         id: resolve
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          T014_PR: ${{ inputs.t014Pr || '1412' }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
         run: node scripts/qa/resolve-android-artifacts.mjs
 
       - name: Download T014 Stage APK artifact
@@ -631,7 +632,7 @@ jobs:
           retention-days: 7
 
   t014-d7-upgrade-qa:
-    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '1412') != '0'
+    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0'
     permissions:
       contents: read
       pull-requests: read
@@ -659,7 +660,7 @@ jobs:
         id: resolve
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          T014_PR: ${{ inputs.t014Pr || '1412' }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
           T014_SOURCE_ONLY: '1'
           RESOLVE_MAIN: '1'
         run: node scripts/qa/resolve-android-artifacts.mjs
@@ -818,7 +819,7 @@ jobs:
           retention-days: 7
 
   t014-d8-production-qa:
-    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '1412') != '0'
+    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0'
     permissions:
       contents: read
       pull-requests: read
@@ -850,7 +851,7 @@ jobs:
         id: resolve
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          T014_PR: ${{ inputs.t014Pr || '1412' }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
           T014_SOURCE_ONLY: '1'
         run: node scripts/qa/resolve-android-artifacts.mjs
 
@@ -989,7 +990,7 @@ jobs:
           retention-days: 7
 
   t014-d9-build:
-    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '1412') != '0'
+    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0'
     permissions:
       contents: read
       pull-requests: read
@@ -1020,7 +1021,7 @@ jobs:
         id: resolve
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          T014_PR: ${{ inputs.t014Pr || '1412' }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
           T014_SOURCE_ONLY: '1'
         run: node scripts/qa/resolve-android-artifacts.mjs
 
@@ -1107,7 +1108,7 @@ jobs:
 
   t014-d9-qa:
     needs: [t014-d9-build, t014-withdrawal-b-qa]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '1412') != '0' && needs.t014-d9-build.result == 'success' && needs.t014-withdrawal-b-qa.result != 'skipped' }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0' && needs.t014-d9-build.result == 'success' && needs.t014-withdrawal-b-qa.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -1123,7 +1124,7 @@ jobs:
         id: resolve
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          T014_PR: ${{ inputs.t014Pr || '1412' }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
           T014_SOURCE_ONLY: '1'
         run: node scripts/qa/resolve-android-artifacts.mjs
 

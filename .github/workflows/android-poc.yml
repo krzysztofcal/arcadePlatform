@@ -11,6 +11,20 @@ on:
         description: Exact current PR HEAD SHA with a matching native Preview
         required: true
         type: string
+      stageAab:
+        description: Build and request protected signing of a Stage AAB
+        type: boolean
+        default: false
+      stageBilling:
+        description: Include the Stage-only Google Play product catalog in the Stage AAB
+        type: boolean
+        default: false
+      versionName:
+        description: Stage AAB version name (x.y.z)
+        type: string
+      versionCode:
+        description: Stage AAB version code (increment for each Play upload)
+        type: string
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
@@ -47,12 +61,19 @@ concurrency:
 
 jobs:
   debug-apk:
-    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+        (!inputs.stageAab || (github.ref == 'refs/heads/main' && github.run_attempt == 1)))
+      || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       SOURCE_SHA: ${{ github.event.pull_request.head.sha || inputs.sourceSha }}
       PR_NUMBER: ${{ github.event.pull_request.number || inputs.prNumber }}
+      MOBILE_STAGE_AAB: ${{ inputs.stageAab && '1' || '0' }}
+      MOBILE_STAGE_BILLING: ${{ inputs.stageBilling && '1' || '0' }}
+      MOBILE_VERSION_NAME: ${{ inputs.versionName }}
+      MOBILE_VERSION_CODE: ${{ inputs.versionCode }}
       GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2 -Xmx2g'
     steps:
       - uses: actions/checkout@v4
@@ -68,10 +89,19 @@ jobs:
           free -h
           test "$(df -Pk . | awk 'NR==2 {print $4}')" -ge 6291456
           test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$MOBILE_STAGE_BILLING" != 1 || test "$MOBILE_STAGE_AAB" = 1
+          if [ "$MOBILE_STAGE_AAB" = 1 ]; then
+            [[ "$MOBILE_VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            [[ "$MOBILE_VERSION_CODE" =~ ^[1-9][0-9]{0,9}$ ]]
+            test "$MOBILE_VERSION_CODE" -le 2100000000
+            git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+            test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+            test "$(git rev-parse HEAD^{tree})" = "$(git rev-parse FETCH_HEAD^{tree})"
+          fi
           echo "MOBILE_PREVIEW_BINDING=$RUNNER_TEMP/mobile-preview-binding.json" >> "$GITHUB_ENV"
       # These tests run only here, so test-only synchronize must not skip them.
       - name: Fundamental security checks
-        run: node --test tests/mobile-poker-security.test.mjs tests/mobile-poker-preview.test.mjs tests/mobile-poker-audio.test.mjs tests/mobile-poker-channel.test.mjs
+        run: env -u MOBILE_STAGE_AAB -u MOBILE_STAGE_BILLING -u MOBILE_VERSION_NAME -u MOBILE_VERSION_CODE node --test tests/mobile-poker-security.test.mjs tests/mobile-poker-preview.test.mjs tests/mobile-poker-audio.test.mjs tests/mobile-poker-channel.test.mjs
       - name: Resolve matching native Preview before build costs
         id: preview
         env:
@@ -115,7 +145,7 @@ jobs:
           node configure-android.mjs
           ./node_modules/.bin/cap sync android
       - name: Build debug APK on hosted runner only
-        if: steps.preview.outputs.build == 'true'
+        if: steps.preview.outputs.build == 'true' && !inputs.stageAab
         working-directory: mobile/poker/android
         run: |
           set -euo pipefail
@@ -123,13 +153,21 @@ jobs:
           test "$(df -Pk . | awk 'NR==2 {print $4}')" -ge 4194304
           chmod +x gradlew
           ./gradlew --no-daemon --max-workers=2 assembleDebug
+      - name: Build unsigned Stage AAB on hosted runner only
+        if: steps.preview.outputs.build == 'true' && inputs.stageAab
+        working-directory: mobile/poker/android
+        run: |
+          set -euo pipefail
+          test "$(df -Pk . | awk 'NR==2 {print $4}')" -ge 4194304
+          chmod +x gradlew
+          ./gradlew --no-daemon --max-workers=2 bundleRelease
       - name: Revalidate source and Preview before artifact publication
         if: steps.preview.outputs.build == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node mobile/poker/preview-preflight.mjs --verify
       - name: APK and exact-source receipt
-        if: steps.preview.outputs.build == 'true'
+        if: steps.preview.outputs.build == 'true' && !inputs.stageAab
         working-directory: mobile/poker
         run: |
           set -euo pipefail
@@ -138,14 +176,132 @@ jobs:
           APK_SIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
           "$APK_SIGNER" verify --verbose --print-certs "artifacts/arcade-poker-stage-${SOURCE_SHA}.apk" > artifacts/signature.txt
           grep -q 'CN=Android Debug' artifacts/signature.txt
+          APK_ANALYZER="$(find "$ANDROID_HOME/cmdline-tools" -name apkanalyzer -type f | sort -V | tail -n 1)"
+          test -x "$APK_ANALYZER"
+          "$APK_ANALYZER" manifest print "artifacts/arcade-poker-stage-${SOURCE_SHA}.apk" > artifacts/manifest.txt
+          node verify-android-diagnostics.mjs artifacts/manifest.txt stage
           cp www/build-receipt.json artifacts/
           (node --version; java -version 2>&1; cat android/variables.gradle; cat android/gradle/wrapper/gradle-wrapper.properties; ./android/gradlew -p android --version; df -h .) > artifacts/toolchain.txt
           (cd artifacts && sha256sum *.apk > SHA256SUMS)
           cat artifacts/build-receipt.json >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: steps.preview.outputs.build == 'true'
+        if: steps.preview.outputs.build == 'true' && !inputs.stageAab
         with:
           name: arcade-poker-stage-pr-${{ env.PR_NUMBER }}-${{ env.SOURCE_SHA }}
           path: mobile/poker/artifacts/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify and record the unsigned Stage AAB
+        if: steps.preview.outputs.build == 'true' && inputs.stageAab
+        working-directory: mobile/poker
+        run: |
+          set -euo pipefail
+          mkdir stage-aab
+          cp android/app/build/outputs/bundle/release/app-release.aab stage-aab/unsigned.aab
+          cp www/build-receipt.json stage-aab/build-receipt.json
+          bash verify-stage-aab.sh stage-aab/unsigned.aab
+          jarsigner -J-Duser.language=en -verify stage-aab/unsigned.aab | grep -q 'jar is unsigned'
+          (cd stage-aab && sha256sum unsigned.aab > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: steps.preview.outputs.build == 'true' && inputs.stageAab
+        with:
+          name: arcade-poker-stage-aab-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: mobile/poker/stage-aab/
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-stage-aab:
+    needs: debug-apk
+    if: github.event_name == 'workflow_dispatch' && inputs.stageAab && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: android-stage-signing
+    env:
+      SOURCE_SHA: ${{ inputs.sourceSha }}
+      PR_NUMBER: ${{ inputs.prNumber }}
+      MOBILE_VERSION_NAME: ${{ inputs.versionName }}
+      MOBILE_VERSION_CODE: ${{ inputs.versionCode }}
+      MOBILE_STAGE_AAB: '1'
+      MOBILE_STAGE_BILLING: ${{ inputs.stageBilling && '1' || '0' }}
+      STAGE_UPLOAD_CERT_SHA256: ${{ vars.ANDROID_STAGE_UPLOAD_CERT_SHA256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21.0.10+7.0.LTS'
+      - name: Verify Stage signing protection and OWNER approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = krzysztofcal/arcadePlatform
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$STAGE_UPLOAD_CERT_SHA256" =~ ^([0-9A-F]{2}:){31}[0-9A-F]{2}$ ]]
+          ! grep -Fq "$STAGE_UPLOAD_CERT_SHA256" .github/workflows/android-release-aab.yml || exit 1
+          node --input-type=module -e '
+            import { environmentFailures, ownerApproved } from "./scripts/www-release-actions.mjs";
+            const api = async path => {
+              const r = await fetch("https://api.github.com/repos/krzysztofcal/arcadePlatform/" + path,
+                { redirect: "error", headers: { authorization: "Bearer " + process.env.GH_TOKEN } });
+              if (!r.ok) throw new Error("stage_signing_api_" + r.status);
+              return r.json();
+            };
+            const path = "environments/android-stage-signing";
+            const failures = environmentFailures(await api(path), await api(path + "/deployment-branch-policies"), "krzysztofcal");
+            if (failures.length) throw new Error(failures.join(","));
+            if (!ownerApproved(await api("actions/runs/" + process.env.GITHUB_RUN_ID + "/approvals"), "android-stage-signing", "krzysztofcal")) {
+              throw new Error("owner_stage_signing_approval_missing");
+            }
+          '
+      - uses: actions/download-artifact@v4
+        with:
+          name: arcade-poker-stage-aab-unsigned-${{ github.run_id }}-1
+          path: unsigned
+      - name: Verify the exact Stage artifact before signing
+        run: |
+          set -euo pipefail
+          (cd unsigned && sha256sum -c SHA256SUMS)
+          bash mobile/poker/verify-stage-aab.sh unsigned/unsigned.aab
+          jq -e --arg billing "$MOBILE_STAGE_BILLING" --arg sha "$SOURCE_SHA" --arg v "$MOBILE_VERSION_NAME" --arg n "$MOBILE_VERSION_CODE" --arg pr "$PR_NUMBER" '
+            (.stageBilling == ($billing == "1")) and .sha==$sha and .channel=="stage" and .appId=="pl.kcswh.arcadepoker.stage" and
+            .supabaseProjectRef=="krydukthwdvccggbyjfw" and .versionName==$v and
+            (.versionCode|tostring)==$n and (.prNumber|tostring)==$pr and
+            .apiOrigin==("https://deploy-preview-"+$pr+"--playkcswh.netlify.app") and
+            .preview.sourceSha==$sha and .preview.netlify.context=="deploy-preview" and
+            (.preview.netlify.deployId|test("^[0-9a-f]{24}$"))
+          ' unsigned/build-receipt.json >/dev/null
+      - name: Revalidate Stage Preview after signing approval
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export MOBILE_PREVIEW_BINDING="$RUNNER_TEMP/stage-aab-preview-binding.json"
+          jq .preview unsigned/build-receipt.json > "$MOBILE_PREVIEW_BINDING"
+          node mobile/poker/preview-preflight.mjs --verify
+      - name: Sign with the Stage upload key
+        env:
+          ANDROID_UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_STAGE_UPLOAD_KEYSTORE_BASE64 }}
+          ANDROID_UPLOAD_STORE_PASSWORD: ${{ secrets.ANDROID_STAGE_UPLOAD_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir signed
+          UNSIGNED_AAB=unsigned/unsigned.aab SIGNED_AAB=signed/arcade-poker-stage.aab             EXPECTED_UPLOAD_CERT_SHA256="$STAGE_UPLOAD_CERT_SHA256" bash mobile/poker/sign-release-aab.sh
+      - name: Stage signed receipt
+        run: |
+          set -euo pipefail
+          hash=$(sha256sum signed/arcade-poker-stage.aab | cut -d' ' -f1)
+          jq --arg hash "$hash" --arg cert "$STAGE_UPLOAD_CERT_SHA256" --arg run "$GITHUB_RUN_ID"             '. + {signed: true, runId: ($run|tonumber), runAttempt: 1, signedAabSha256: $hash, uploadCertificateSha256: $cert}'             unsigned/build-receipt.json > signed/signed-release-receipt.json
+          (cd signed && sha256sum arcade-poker-stage.aab > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arcade-poker-stage-aab-signed-${{ inputs.versionCode }}-${{ inputs.sourceSha }}
+          path: signed/
           if-no-files-found: error
           retention-days: 7
