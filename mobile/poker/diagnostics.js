@@ -371,7 +371,8 @@
       try {
         if (typeof dialog.showModal === 'function') dialog.showModal();
         else dialog.setAttribute('open', '');
-        if (agreeBtn.focus) agreeBtn.focus();
+        // Neutral initial focus: do not pre-select either consent answer.
+        if (closeBtn.focus) closeBtn.focus();
       } catch (_err){}
     });
   }
