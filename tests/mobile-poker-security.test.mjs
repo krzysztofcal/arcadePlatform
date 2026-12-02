@@ -749,3 +749,282 @@ test('JS diagnostics forwards only bounded categories and local source coordinat
     { code: 'js_unhandled_rejection', stage: 'offline' },
   ]);
 });
+
+test('JS diagnostics exposes PokerDiagnosticsQa only on Stage (stripped in Production) and forwards consent/fault calls', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const diagnosticsSrc = readFileSync(new URL('../mobile/poker/diagnostics.js', import.meta.url), 'utf8');
+  const boot = (src, channel) => {
+    const docEvents = {};
+    const calls = [];
+    const window = {
+      location: { origin: 'https://localhost', pathname: '/account.html' },
+      addEventListener() {},
+      document: { addEventListener(name, fn) { docEvents[name] = fn; } },
+      Capacitor: {
+        Plugins: {
+          PokerDiagnostics: {
+            async setConsent(payload) { calls.push(['setConsent', { ...payload }]); return { eligible: true, state: 'granted', firebaseInitialized: true }; },
+            async getConsent() { calls.push(['getConsent']); return { eligible: true, state: 'granted', firebaseInitialized: true }; },
+            async setQaFault(payload) { calls.push(['setQaFault', { ...payload }]); },
+          },
+        },
+      },
+    };
+    runInNewContext(src, { window, URL });
+    assert.equal(window.PokerDiagnosticsQa, undefined, 'QA hook stays absent before config loads');
+    window.MobilePokerSecurity = { bind: () => ({ channel }) };
+    window.MOBILE_POKER_CONFIG = {};
+    if (docEvents.DOMContentLoaded) docEvents.DOMContentLoaded();
+    return { window, calls };
+  };
+
+  const stage = boot(diagnosticsSrc, 'stage');
+  assert.ok(stage.window.PokerDiagnosticsQa);
+  assert.deepEqual(await stage.window.PokerDiagnosticsQa.setConsent(true), { eligible: true, state: 'granted', firebaseInitialized: true });
+  assert.deepEqual(await stage.window.PokerDiagnosticsQa.setConsent({ granted: false }), { eligible: true, state: 'granted', firebaseInitialized: true });
+  assert.deepEqual(await stage.window.PokerDiagnosticsQa.getConsent(), { eligible: true, state: 'granted', firebaseInitialized: true });
+  await stage.window.PokerDiagnosticsQa.setFault('crash_after_cutoff');
+  await stage.window.PokerDiagnosticsQa.clearFaults();
+  assert.deepEqual(stage.calls, [
+    ['setConsent', { granted: true }],
+    ['setConsent', { granted: false }],
+    ['getConsent'],
+    ['setQaFault', { fault: 'crash_after_cutoff', enabled: true }],
+    ['setQaFault', { fault: 'clear', enabled: false }],
+  ]);
+
+  const prod = boot(diagnosticsSrc, 'production');
+  assert.equal(prod.window.PokerDiagnosticsQa, undefined, 'QA hook stays absent on Production');
+
+  const stripped = diagnosticsSrc.replace(/\n?\s*\/\* STAGE_QA_START \*\/[\s\S]*?\/\* STAGE_QA_END \*\//g, '');
+  assert.equal(stripped.includes('PokerDiagnosticsQa'), false, 'Production package strips Stage QA block');
+  const strippedBoot = boot(stripped, 'production');
+  assert.equal(strippedBoot.window.PokerDiagnosticsQa, undefined);
+});
+
+test('JS diagnostics consent UI: first-launch prompt, Account toggle in #accountMore, saveFailed note, and non-dismissable withdrawal progress', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const diagnosticsSrc = readFileSync(new URL('../mobile/poker/diagnostics.js', import.meta.url), 'utf8');
+  const i18nSrc = readFileSync(new URL('../js/i18n.js', import.meta.url), 'utf8');
+
+  function makeElement(tag, ownerDoc) {
+    const listeners = {};
+    const attrs = {};
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      className: '',
+      type: '',
+      textContent: '',
+      hidden: false,
+      disabled: false,
+      checked: false,
+      open: false,
+      returnValue: '',
+      dataset: {},
+      children: [],
+      isConnected: false,
+      style: {},
+      setAttribute(name, val) {
+        attrs[name] = String(val);
+        if (name === 'id') el.id = String(val);
+      },
+      getAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null; },
+      appendChild(child) {
+        el.children.push(child);
+        child.parentNode = el;
+        if (el === ownerDoc.body || el.isConnected) markConnected(child, true);
+        if (child.id) ownerDoc._byId.set(child.id, child);
+        return child;
+      },
+      addEventListener(name, fn) { (listeners[name] = listeners[name] || []).push(fn); },
+      dispatchEvent(event) {
+        let notPrevented = true;
+        const wrapped = Object.assign({
+          defaultPrevented: false,
+          preventDefault() { this.defaultPrevented = true; notPrevented = false; },
+        }, event);
+        for (const fn of listeners[wrapped.type] || []) fn.call(el, wrapped);
+        return notPrevented && !wrapped.defaultPrevented;
+      },
+      click() { el.dispatchEvent({ type: 'click', target: el }); },
+      focus() { ownerDoc.activeElement = el; },
+      showModal() { el.open = true; },
+      close(val) {
+        el.open = false;
+        if (val !== undefined) el.returnValue = String(val);
+        el.dispatchEvent({ type: 'close' });
+      },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    };
+    function markConnected(node, val) {
+      node.isConnected = val;
+      if (node.id) ownerDoc._byId.set(node.id, node);
+      for (const ch of node.children || []) markConnected(ch, val);
+    }
+    return el;
+  }
+
+  function createHarness({ pathname, lang = 'en', consentState, setConsentImpl, storage }) {
+    const store = storage || new Map();
+    const docListeners = {};
+    const byId = new Map();
+    const document = {
+      readyState: 'loading',
+      documentElement: { lang },
+      activeElement: null,
+      _byId: byId,
+      createElement: (tag) => makeElement(tag, document),
+      createTextNode: (text) => ({ nodeType: 3, textContent: text, children: [] }),
+      getElementById: (id) => byId.get(id) || null,
+      querySelector: (sel) => (sel === 'dialog[open]' ? [...byId.values()].find(e => e.tagName === 'DIALOG' && e.open) || null : null),
+      querySelectorAll: () => [],
+      addEventListener: (name, fn) => { (docListeners[name] = docListeners[name] || []).push(fn); },
+      dispatchEvent: (event) => { for (const fn of docListeners[event.type] || []) fn(event); },
+      body: null,
+    };
+    document.body = makeElement('body', document);
+    document.body.isConnected = true;
+    if (pathname === '/account.html') {
+      const more = makeElement('section', document);
+      more.id = 'accountMore';
+      document.body.appendChild(more);
+    }
+
+    const calls = [];
+    const sessionStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+    };
+    const window = {
+      location: { origin: 'https://localhost', pathname, search: '', href: 'https://localhost' + pathname },
+      navigator: { language: lang },
+      localStorage: { getItem: () => lang },
+      sessionStorage,
+      document,
+      addEventListener() {},
+      Capacitor: {
+        Plugins: {
+          PokerDiagnostics: {
+            async getConsent() { return { ...consentState }; },
+            async setConsent(payload) {
+              calls.push({ ...payload });
+              if (setConsentImpl) return setConsentImpl(payload);
+              return { eligible: true, state: payload.granted ? 'granted' : 'denied', version: 1, firebaseInitialized: !!payload.granted, saveFailed: false, restarting: false };
+            },
+          },
+        },
+      },
+    };
+    runInNewContext(i18nSrc, {
+      window,
+      document,
+      location: window.location,
+      navigator: window.navigator,
+      localStorage: window.localStorage,
+      URL,
+      URLSearchParams,
+      CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } },
+      history: { replaceState() {} },
+    });
+    runInNewContext(diagnosticsSrc, { window, URL, URLSearchParams });
+    document.readyState = 'interactive';
+    for (const fn of docListeners.DOMContentLoaded || []) fn();
+    return { window, document, calls, store };
+  }
+
+  // 1. Prompt shown on /poker/index.html when eligible + unset, once per cold start; Back/close leaves unset.
+  const sharedStorage = new Map();
+  const lobby = createHarness({
+    pathname: '/poker/index.html',
+    lang: 'pl',
+    consentState: { eligible: true, state: 'unset', version: 1, firebaseInitialized: false, saveFailed: false },
+    storage: sharedStorage,
+  });
+  await new Promise(setImmediate);
+  const dialog = lobby.document.getElementById('diagnosticsConsentDialog');
+  assert.ok(dialog && dialog.open, 'first-launch prompt opens on Lobby when unset');
+  assert.equal(lobby.document.getElementById('diagnosticsConsentAgree').textContent, 'Zgadzam się');
+  assert.equal(lobby.document.getElementById('diagnosticsConsentDecline').textContent, 'Nie, dziękuję');
+  assert.equal(lobby.document.getElementById('diagnosticsConsentAgree').className, lobby.document.getElementById('diagnosticsConsentDecline').className, 'buttons have equal visual weight');
+  assert.equal(lobby.document.getElementById('diagnosticsPromptPrivacy').getAttribute('href'), '/legal/privacy.pl.html');
+
+  // Dismiss via cancel (Android Back) -> does not call setConsent.
+  assert.equal(dialog.dispatchEvent({ type: 'cancel' }), true);
+  dialog.close();
+  assert.equal(lobby.calls.length, 0, 'Back/close leaves consent unset');
+
+  // Same cold start navigating to Offline does not re-prompt.
+  const offlineSecond = createHarness({
+    pathname: '/poker/offline/play.html',
+    consentState: { eligible: true, state: 'unset', version: 1, firebaseInitialized: false, saveFailed: false },
+    storage: sharedStorage,
+  });
+  await new Promise(setImmediate);
+  assert.equal(offlineSecond.document.getElementById('diagnosticsConsentDialog'), null, 'prompt shown at most once per cold start');
+
+  // 2. Offline entry opened first on a fresh cold start DOES prompt, and grant error keeps dialog open.
+  const offlineFirst = createHarness({
+    pathname: '/poker/offline/play.html',
+    lang: 'en',
+    consentState: { eligible: true, state: 'unset', version: 1, firebaseInitialized: false, saveFailed: false },
+    setConsentImpl: async () => { throw new Error('persist_failed'); },
+  });
+  await new Promise(setImmediate);
+  const offlineDialog = offlineFirst.document.getElementById('diagnosticsConsentDialog');
+  assert.ok(offlineDialog && offlineDialog.open, 'Offline entry shows prompt if opened first');
+  offlineFirst.document.getElementById('diagnosticsConsentAgree').click();
+  await new Promise(setImmediate);
+  assert.equal(offlineDialog.open, true, 'dialog stays open when grant fails');
+  assert.equal(offlineFirst.document.getElementById('diagnosticsPromptError').hidden, false);
+
+  // 3. Ineligible build shows neither prompt nor Account toggle.
+  const ineligibleLobby = createHarness({
+    pathname: '/poker/index.html',
+    consentState: { eligible: false, state: 'unset', version: 1, firebaseInitialized: false, saveFailed: false },
+  });
+  await new Promise(setImmediate);
+  assert.equal(ineligibleLobby.document.getElementById('diagnosticsConsentDialog'), null);
+  const ineligibleAccount = createHarness({
+    pathname: '/account.html',
+    consentState: { eligible: false, state: 'unset', version: 1, firebaseInitialized: false, saveFailed: false },
+  });
+  await new Promise(setImmediate);
+  assert.equal(ineligibleAccount.document.getElementById('diagnosticsConsentSetting'), null);
+
+  // 4. Account toggle in #accountMore: shows saveFailed note, confirmation dialog, and non-dismissable progress state.
+  const accountFailedSave = createHarness({
+    pathname: '/account.html',
+    lang: 'pl',
+    consentState: { eligible: true, state: 'denied', version: 1, firebaseInitialized: false, saveFailed: true },
+  });
+  await new Promise(setImmediate);
+  assert.equal(accountFailedSave.document.getElementById('diagnosticsConsentToggle').checked, false);
+  assert.equal(accountFailedSave.document.getElementById('diagnosticsConsentNote').hidden, false);
+
+  const accountGranted = createHarness({
+    pathname: '/account.html',
+    lang: 'pl',
+    consentState: { eligible: true, state: 'granted', version: 1, firebaseInitialized: true, saveFailed: false },
+    setConsentImpl: async (payload) => ({ eligible: true, state: 'denied', version: 1, firebaseInitialized: true, saveFailed: false, restarting: !payload.granted }),
+  });
+  await new Promise(setImmediate);
+  const toggle = accountGranted.document.getElementById('diagnosticsConsentToggle');
+  assert.equal(toggle.checked, true);
+  toggle.checked = false;
+  toggle.dispatchEvent({ type: 'change' });
+  const withdrawDialog = accountGranted.document.getElementById('diagnosticsWithdrawDialog');
+  assert.ok(withdrawDialog && withdrawDialog.open, 'turning off opens confirmation dialog first');
+  assert.equal(accountGranted.calls.length, 0, 'withdrawal does not start before confirmation');
+
+  // Confirm withdrawal -> opens non-dismissable "Wyłączanie raportów…" progress dialog.
+  accountGranted.document.getElementById('diagnosticsWithdrawConfirm').click();
+  await new Promise(setImmediate);
+  assert.deepEqual(accountGranted.calls, [{ granted: false }]);
+  const progressDialog = accountGranted.document.getElementById('diagnosticsProgressDialog');
+  assert.ok(progressDialog && progressDialog.open, 'progress dialog opens on confirm');
+  assert.equal(accountGranted.document.getElementById('diagnosticsProgressTitle').textContent, 'Wyłączanie raportów…');
+  assert.equal(progressDialog.dispatchEvent({ type: 'cancel' }), false, 'progress dialog prevents Android Back / cancel');
+  assert.equal(progressDialog.open, true);
+});
