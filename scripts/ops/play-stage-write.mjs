@@ -116,7 +116,7 @@ export async function catalog(r,api) {
       option.state = 'ACTIVE';
     } else {
       const regions = option.regionalPricingAndAvailabilityConfigs.filter(region => region.regionCode === r.region);
-      requireThat(regions.length === 1 && digest(normalizedPrice(regions[0].price)) === digest(normalizedPrice(r.from)),'previous_price_changed');
+      requireThat(regions.length === 1 && money(regions[0].price) && digest(normalizedPrice(regions[0].price)) === digest(normalizedPrice(r.from)),'previous_price_changed');
       regions[0].price = r.to;
       version = await regionVersion(api,r.to);
       request = {packageName:stage,productId:r.sku,
