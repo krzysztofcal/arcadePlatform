@@ -83,6 +83,7 @@ Format: `[ID] [P?] [Story] Description`.
   - [ ] T014d Emulator scenarios D1–D15 in `Android Diagnostics QA`.
   - [ ] T014e Coordinator review, independent review, evidence in #1306; close #1405 unmerged.
 - [ ] T015 [US3] The a5 Privacy candidate, a WWW-affecting PR with a Deploy Preview:
+  - **Update 2026-12-02:** a5 and a6 were taken by other work (a6 is active). The candidate is therefore **Privacy a7** (`legal/privacy.2026-12-02-a7.{en,pl}.html`, based on a6), with `specs/1306-android-crash-diagnostics/legal-candidate-a7/manifest.json`. The aliases stay on a6 until the OWNER publishes.
   - `legal/privacy.<date>-a5.{en,pl}.html` and `specs/1306-android-crash-diagnostics/legal-candidate-a5/manifest.json`;
   - the a5 block in `tests/mobile-legal-packaging.test.mjs`, the aliases and the `package-web.mjs` `legalPages` entry;
   - the Play Data Safety draft in #1306.

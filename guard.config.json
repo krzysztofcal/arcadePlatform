@@ -26,6 +26,8 @@
       ":(exclude)legal/terms.2026-11-26-a3.en.html",
       ":(exclude)legal/privacy.2026-11-26-a6.pl.html",
       ":(exclude)legal/privacy.2026-11-26-a6.en.html",
+      ":(exclude)legal/privacy.2026-12-02-a7.pl.html",
+      ":(exclude)legal/privacy.2026-12-02-a7.en.html",
       "tests/index.html"
     ]
   },

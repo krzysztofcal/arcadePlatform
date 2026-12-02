@@ -97,12 +97,18 @@ test('approved legal content, historical policies and active a5 survive the real
       const source = await readFile(path.join(root, page), 'utf8');
       assert.equal(createHash('sha256').update(source).digest('hex'), expectedHash, `legal file changed: ${page}`);
     }
+    // #1306 T015: the Privacy a7 candidate (optional Android crash reports) and its a6 base stay byte-identical to the manifest.
+    const a7 = JSON.parse(await readFile(path.join(root, 'specs/1306-android-crash-diagnostics/legal-candidate-a7/manifest.json'), 'utf8'));
+    for (const [page, expectedHash] of Object.entries({ ...a7.basedOn, ...a7.files })) {
+      const source = await readFile(path.join(root, page), 'utf8');
+      assert.equal(createHash('sha256').update(source).digest('hex'), expectedHash, `legal file changed: ${page}`);
+    }
     assert.ok(!receipt.sourcePages.some(page => page.startsWith('legal/terms.') && page.includes(a4.candidateVersion)), 'a4 adds no Terms page');
     for (const lang of ['pl', 'en']) {
       for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a3']) {
         assert.ok(receipt.sourcePages.includes(`legal/terms.${version}.${lang}.html`));
       }
-      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a6']) {
+      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a6', a7.privacyVersion]) {
         assert.ok(receipt.sourcePages.includes(`legal/privacy.${version}.${lang}.html`));
       }
       const packagedTermsA3 = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.2026-11-26-a3.${lang}.html`), 'utf8');
@@ -111,6 +117,10 @@ test('approved legal content, historical policies and active a5 survive the real
       const packagedPrivacyA6 = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.2026-11-26-a6.${lang}.html`), 'utf8');
       const privacyA6 = await readFile(path.join(root, `legal/privacy.2026-11-26-a6.${lang}.html`), 'utf8');
       assert.equal(main(packagedPrivacyA6), main(privacyA6));
+      const packagedPrivacyA7 = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.${a7.privacyVersion}.${lang}.html`), 'utf8');
+      const privacyA7 = await readFile(path.join(root, `legal/privacy.${a7.privacyVersion}.${lang}.html`), 'utf8');
+      assert.equal(main(packagedPrivacyA7), main(privacyA7));
+      assert.match(privacyA7, /id="crash-reports"/);
       const alias = await readFile(path.join(root, `legal/privacy.${lang}.html`), 'utf8');
       assert.match(alias, /id="account-deletion"/);
       assert.match(alias, /href="mailto:contact@kcswh\.pl"/);
