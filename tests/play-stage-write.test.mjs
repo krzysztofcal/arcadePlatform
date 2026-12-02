@@ -131,3 +131,18 @@ test('rejects actor, approval, credential and artifact provenance drift', async 
   assert.throws(()=>verifyArtifactMetadata(request,{...run,run_attempt:2},jobs,artifact,workflow), /signing_run_unconfirmed/);
   assert.throws(()=>verifyArtifactMetadata(request,run,jobs,{...artifact,digest:'wrong'},workflow), /signed_artifact_unconfirmed/);
 });
+
+test('writer diagnostic reports the blocked phase and cannot send a catalog mutation', async () => {
+  const {diagnosePrice} = await import('../scripts/ops/play-stage-write.mjs');
+  const calls = [];
+  const result = await diagnosePrice(async (method,path) => {
+    calls.push([method,path]);
+    if (method === 'POST') throw Object.assign(new Error('private upstream body'),{status:403});
+    return {};
+  });
+  assert.deepEqual(result,{product_read:'ok',convert_region_prices:'http_403'});
+  assert.deepEqual(calls,[
+    ['GET','/oneTimeProducts/supporter_bronze'],['POST','/pricing:convertRegionPrices']
+  ]);
+  assert.throws(()=>parseRequest({operation:'diagnose',sku:'another_sku'}));
+});
