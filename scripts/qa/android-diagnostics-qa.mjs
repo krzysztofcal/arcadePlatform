@@ -3405,7 +3405,7 @@ async function waitForPendingReportsDrain(maxWaitSec = 90) {
   return latestPaths.filter(isCrashlyticsPendingReportFilePath);
 }
 
-function verifyRuntimeComponentsDisabled(manifestInfo, pkgName = PACKAGE_ID) {
+function verifyRuntimeComponentsDisabled(manifestInfo, pkgName = PACKAGE_ID, { includeGate = true } = {}) {
   const manifestTransport = (manifestInfo?.transportComponents || []).filter((c) => DATATRANSPORT_COMPONENT_NAMES.includes(c.name));
   const manifestGates = manifestInfo?.gateComponents || [];
   if (manifestTransport.length === 0 || manifestGates.length === 0) {
@@ -3420,13 +3420,15 @@ function verifyRuntimeComponentsDisabled(manifestInfo, pkgName = PACKAGE_ID) {
     return { allDisabled: false, enabledUnexpectedly: ['dumpsys_package_failed'], pkgComponents: {} };
   }
   const pkgComponents = parseDumpsysPackageComponents(pkgDump.stdout, pkgName);
+  // The gate may legitimately stay enabled when an older-version grant is read as `unset` (plan §2/§4.7);
+  // callers checking only the transport kill switch pass includeGate=false.
   const targets = [
     ...DATATRANSPORT_COMPONENT_NAMES,
-    ...manifestGates.map((g) => g.name),
+    ...(includeGate ? manifestGates.map((g) => g.name) : []),
   ];
   const manifestList = [
     ...(manifestInfo?.transportComponents || []),
-    ...manifestGates,
+    ...(includeGate ? manifestGates : []),
   ];
   const res = areComponentsDisabledInRuntime(targets, manifestList, pkgComponents);
   return { ...res, pkgComponents };
@@ -3470,7 +3472,7 @@ async function runPostUpgradeSystemTriggerWithEvidence({
   ];
   const allPidsBefore = getAllAppPids(pkgName);
   const wasRunningBeforeTrigger = allPidsBefore.length > 0;
-  const compBefore = verifyRuntimeComponentsDisabled(manifestInfo, pkgName);
+  const compBefore = verifyRuntimeComponentsDisabled(manifestInfo, pkgName, { includeGate: false });
   const beforeStates = extractDumpsysComponentStates(compBefore.pkgComponents, trackedComponents).states;
 
   const trigLogStart = readLogcatLineCount(logcatPath) + 1;
@@ -3493,10 +3495,10 @@ async function runPostUpgradeSystemTriggerWithEvidence({
     if (sec < maxWaitSec) await sleep(1000);
   }
 
-  let compAfter = verifyRuntimeComponentsDisabled(manifestInfo, pkgName);
+  let compAfter = verifyRuntimeComponentsDisabled(manifestInfo, pkgName, { includeGate: false });
   if (diagEval.foundConsentSkipped && !compAfter.allDisabled) {
     await sleep(2000);
-    compAfter = verifyRuntimeComponentsDisabled(manifestInfo, pkgName);
+    compAfter = verifyRuntimeComponentsDisabled(manifestInfo, pkgName, { includeGate: false });
   }
   const finalLogEnd = readLogcatLineCount(logcatPath);
   diagEval = findPokerDiagnosticsConsentSkippedInWindow(
@@ -4760,13 +4762,20 @@ async function cmdTestT014D7() {
       + `afterFirstColdStart (${redactedAfterCold.length}): ${JSON.stringify(redactedAfterCold)}\n`,
     );
 
-    const d7CleanupOk = compAfterSys.allDisabled && remainingNonDbLegacy.ok && d7Consent?.state === 'unset' && d7Prompt.visible;
+    // If the system trigger actually started the process (jobs ran), legacy files must already be gone then.
+    // If no job existed (jobsRun=0), no process started, so files at rest are acceptable until the first start,
+    // which must remove them before the prompt (plan §4.5). Components must be disabled in both cases.
+    const sysStartedProcess = sysTrigger.jobRunOutputs.length > 0;
+    const d7CleanupOk = compAfterSys.allDisabled
+      && (!sysStartedProcess || remainingNonDbLegacy.ok)
+      && afterColdNonDb.ok
+      && d7Consent?.state === 'unset' && d7Prompt.visible;
     checks.push({
       id: 'd7_upgrade_system_trigger_cleanup',
       phase: 'D7',
-      name: 'Upgrade to T014 + system-triggered start disables transport & cleans legacy files',
+      name: 'Upgrade to T014: transport disabled at rest, legacy files removed by the first process start',
       status: d7CleanupOk ? 'PASS' : 'FAIL',
-      details: `compDisabled=${compAfterSys.allDisabled}, nonDbLegacyClean=${remainingNonDbLegacy.ok}, jobsRun=${sysTrigger.jobRunOutputs.length}, consent=${JSON.stringify(d7Consent)}, prompt=${d7Prompt.visible}, beforeSysRemaining=${JSON.stringify(redactedBeforeSys)}, afterSysRemaining=${JSON.stringify(redactedAfterSys)}, afterColdRemaining=${JSON.stringify(redactedAfterCold)}`,
+      details: `compDisabled=${compAfterSys.allDisabled}, nonDbLegacyCleanAfterSys=${remainingNonDbLegacy.ok}, sysStartedProcess=${sysTrigger.jobRunOutputs.length > 0}, cleanAfterFirstStart=${afterColdNonDb.ok}, jobsRun=${sysTrigger.jobRunOutputs.length}, consent=${JSON.stringify(d7Consent)}, prompt=${d7Prompt.visible}, beforeSysRemaining=${JSON.stringify(redactedBeforeSys)}, afterSysRemaining=${JSON.stringify(redactedAfterSys)}, afterColdRemaining=${JSON.stringify(redactedAfterCold)}`,
     });
 
     emitPcapMarker(state, 'd7-end');
@@ -5075,8 +5084,13 @@ async function cmdTestT014D9() {
     setEmulatorNetwork(false);
     await waitForEmulatorNetworkDown('D9 pass1', 30);
     await triggerAndVerifyAppCrash({ phaseLabel: 'D9 pass1 offline', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+    // Relaunch offline so the report is queued, then stop the app and upgrade while still offline. Going online with
+    // the v1 app running would (correctly) upload under the still-valid v1 consent and void the scenario.
     coldStartApp();
     await waitForAppSettle(8);
+    adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID]);
+    const d9PreChoiceStart = Date.now() / 1000;
+    adb(['install', '-r', bumpedApk], { timeoutMs: 120_000 });
     setEmulatorNetwork(true);
     let d9Pass1Online = await ensureEmulatorEth0InternetReady('D9 pass1 online', 60);
     if (!d9Pass1Online.routeOk) {
@@ -5086,9 +5100,7 @@ async function cmdTestT014D9() {
       adbAllowFail(['shell', 'svc', 'data', 'enable'], { timeoutMs: 10_000 });
       d9Pass1Online = await ensureEmulatorEth0InternetReady('D9 pass1 online (retry)', 30);
     }
-    // Upgrade before opening app -> system-triggered job start
-    const d9PreChoiceStart = Date.now() / 1000;
-    adb(['install', '-r', bumpedApk], { timeoutMs: 120_000 });
+    // Upgraded while offline above -> system-triggered job start before opening the app
     setDiagnosticsLogProps();
     const trig1 = await runPostUpgradeSystemTriggerWithEvidence({
       phaseLabel: 'D9 pass1',
@@ -5156,9 +5168,10 @@ async function cmdTestT014D9() {
     await triggerAndVerifyAppCrash({ phaseLabel: 'D9 pass2 offline', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
     coldStartApp();
     await waitForAppSettle(8);
+    adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID]);
+    adb(['install', '-r', bumpedApk], { timeoutMs: 120_000 });
     setEmulatorNetwork(true);
     await ensureEmulatorEth0InternetReady('D9 pass2 online', 60);
-    adb(['install', '-r', bumpedApk], { timeoutMs: 120_000 });
     setDiagnosticsLogProps();
     triggerSystemStartBeforeLobby(PACKAGE_ID);
     await waitForAppSettle(5);
