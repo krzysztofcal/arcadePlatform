@@ -1160,12 +1160,28 @@ async function waitForAppSettle(seconds) {
 }
 
 function installFreshApk(apkPath, pkgName = PACKAGE_ID) {
-  adbAllowFail(['uninstall', pkgName]);
-  adb(['install', '-r', apkPath], { timeoutMs: 120_000 });
+  // Right after an `am crash` scenario the package manager / ActivityManager can stall one adb call
+  // (seen as spawnSync adb ETIMEDOUT at the start of the next scenario). Stop the app first, then retry once.
+  adbAllowFail(['shell', 'am', 'force-stop', pkgName], { timeoutMs: 20_000 });
+  adbAllowFail(['uninstall', pkgName], { timeoutMs: 60_000 });
+  try {
+    adb(['install', '-r', apkPath], { timeoutMs: 120_000 });
+  } catch (err) {
+    logInfo(`installFreshApk: first install attempt failed (${String(err?.message || err).slice(0, 160)}); retrying once`);
+    adbAllowFail(['wait-for-device'], { timeoutMs: 60_000 });
+    adbAllowFail(['uninstall', pkgName], { timeoutMs: 60_000 });
+    adb(['install', '-r', apkPath], { timeoutMs: 180_000 });
+  }
 }
 
 function coldStartApp(activityName = ACTIVITY_NAME) {
-  adb(['shell', 'am', 'start', '-W', '-n', activityName], { timeoutMs: 60_000 });
+  try {
+    adb(['shell', 'am', 'start', '-W', '-n', activityName], { timeoutMs: 60_000 });
+  } catch (err) {
+    // `am start -W` can wait forever for a "fully drawn" report after a crash; start without waiting instead.
+    logInfo(`coldStartApp: am start -W failed (${String(err?.message || err).slice(0, 160)}); retrying without -W`);
+    adb(['shell', 'am', 'start', '-n', activityName], { timeoutMs: 30_000 });
+  }
 }
 
 function getAllAppPids(pkgName = PACKAGE_ID) {
