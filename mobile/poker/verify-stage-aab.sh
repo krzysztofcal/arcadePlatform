@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Validate the actual binary manifest before Stage signing.
+set -euo pipefail
+aab="$1"
+work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/verify-stage-aab.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+jar="$work/bundletool.jar"
+curl -fsSL "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar" -o "$jar"
+printf '%s  %s\n' a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29 "$jar" | sha256sum -c
+java -jar "$jar" validate --bundle "$aab"
+java -jar "$jar" dump manifest --bundle "$aab" > "$work/manifest.xml"
+node "$(dirname "$0")/verify-android-diagnostics.mjs" "$work/manifest.xml" stage
+test "$(java -jar "$jar" dump manifest --bundle "$aab" --xpath '/manifest/@android:versionCode')" = "$MOBILE_VERSION_CODE"
+test "$(java -jar "$jar" dump manifest --bundle "$aab" --xpath '/manifest/@android:versionName')" = "$MOBILE_VERSION_NAME"
+grep -q 'android:scheme="arcadepoker-stage"' "$work/manifest.xml"
+! grep -Eq 'android:debuggable="true"|android:host="play\.kcswh\.pl"' "$work/manifest.xml" || exit 1
+node --input-type=module - "$aab" "$(dirname "$0")/stage-public.json" <<'JS'
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+
+const [, , aab, stageConfig] = process.argv;
+const script = execFileSync("unzip", ["-p", aab, "base/assets/public/mobile/config.js"], { encoding: "utf8" });
+const match = /^window\.MOBILE_POKER_CONFIG = (\{.*\});\n$/s.exec(script);
+if (!match) throw new Error("stage_aab_config_missing");
+const packaged = JSON.parse(match[1]);
+const stage = JSON.parse(readFileSync(stageConfig, "utf8"));
+const pr = process.env.PR_NUMBER;
+if (!/^[1-9][0-9]*$/.test(pr ?? "") ||
+    packaged.apiOrigin !== `https://deploy-preview-${pr}--playkcswh.netlify.app` ||
+    packaged.sha !== process.env.SOURCE_SHA ||
+    ["supabaseUrl", "supabaseAnonKey", "wsUrl"].some(field => packaged[field] !== stage[field])) {
+  throw new Error("stage_aab_config_mismatch");
+}
+JS

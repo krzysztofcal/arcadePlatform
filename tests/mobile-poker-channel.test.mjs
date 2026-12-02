@@ -16,6 +16,7 @@ import {
   APPROVED_PRODUCTION_APP_ID,
   assertChannelIdentity,
   releaseVersion,
+  stageBillingEnabled,
   googleWebClientId,
   googleSignInResource,
   GOOGLE_SIGNIN_DEPENDENCIES,
@@ -373,6 +374,14 @@ test('assertChannelIdentity: stage with Stage id passes, mismatches throw, produ
   assert.throws(() => assertChannelIdentity('bogus', 'pl.kcswh.arcadepoker'), /Unknown MOBILE_CHANNEL/);
 });
 
+test('Billing is available only in an explicitly enabled Stage AAB', () => {
+  assert.equal(stageBillingEnabled('stage', {}), false);
+  assert.equal(stageBillingEnabled('production', {}), false);
+  assert.equal(stageBillingEnabled('stage', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), true);
+  assert.throws(() => stageBillingEnabled('stage', { MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
+  assert.throws(() => stageBillingEnabled('production', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
+});
+
 test('releaseVersion: stage fixed, production valid, invalid or missing inputs throw', () => {
   // Stage is fixed and ignores env
   assert.deepEqual(releaseVersion('stage'), { name: '0.0.1', code: 1 });
@@ -380,6 +389,9 @@ test('releaseVersion: stage fixed, production valid, invalid or missing inputs t
   assert.deepEqual(releaseVersion('stage', { MOBILE_VERSION_NAME: 'bad', MOBILE_VERSION_CODE: 'bad' }), { name: '0.0.1', code: 1 });
 
   // Production valid
+  assert.deepEqual(releaseVersion('stage', { MOBILE_STAGE_AAB: '1', MOBILE_VERSION_NAME: '0.1.0', MOBILE_VERSION_CODE: '2' }), { name: '0.1.0', code: 2 });
+  assert.throws(() => releaseVersion('stage', { MOBILE_STAGE_AAB: '1', MOBILE_VERSION_NAME: '0.1.0', MOBILE_VERSION_CODE: 'bad' }), /Invalid MOBILE_VERSION_CODE/);
+
   assert.deepEqual(releaseVersion('production', { MOBILE_VERSION_NAME: '1.0.0', MOBILE_VERSION_CODE: '1' }), { name: '1.0.0', code: 1 });
   assert.deepEqual(releaseVersion('production', { MOBILE_VERSION_NAME: '10.20.300', MOBILE_VERSION_CODE: '2100000000' }), { name: '10.20.300', code: 2100000000 });
 
@@ -631,6 +643,64 @@ test('configure script: unset channel configures Stage, also through a symlinked
   }
 });
 
+const validMerged = (channel) => {
+    const appId = channel === 'production' ? 'pl.kcswh.arcadepoker' : 'pl.kcswh.arcadepoker.stage';
+    const eligible = channel === 'stage' ? 'true' : 'false';
+    return `<manifest package="${appId}">
+      <uses-permission android:name="android.permission.INTERNET" />
+      <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+      <uses-permission android:name="${appId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
+      <application android:name="${appId}.PokerApplication" android:dataExtractionRules="@0x7f110001" android:fullBackupContent="@0x7f110002">
+        <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
+        <meta-data android:name="poker_diagnostics_enabled" android:value="${eligible}" />
+        <provider android:name="androidx.core.content.FileProvider" android:authorities="${appId}.fileprovider" />
+        <provider android:name="androidx.startup.InitializationProvider" android:authorities="${appId}.androidx-startup">
+          <meta-data android:name="androidx.lifecycle.ProcessLifecycleInitializer" android:value="androidx.startup" />
+        </provider>
+        <receiver android:name="${appId}.PokerDiagnosticsGateReceiver" android:enabled="false" android:exported="false" />
+        <activity android:name="${appId}.PokerRestartActivity" android:exported="false" android:process=":restart" />
+        <service android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService" android:enabled="false" />
+        <receiver android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver" android:enabled="false" />
+        <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" android:enabled="false" />
+        <service android:name="com.google.firebase.components.ComponentDiscoveryService" android:enabled="false" />
+        <service android:name="com.google.firebase.sessions.SessionLifecycleService" android:enabled="false" />
+      </application>
+    </manifest>`;
+  };
+
+test('opt-in Stage AAB registers Billing and requires its permission in the artifact', () => {
+  const dir = androidFixture();
+  const env = { ...process.env, MOBILE_CHANNEL: 'stage', MOBILE_STAGE_AAB: '1',
+    MOBILE_STAGE_BILLING: '1', MOBILE_VERSION_NAME: '0.2.0', MOBILE_VERSION_CODE: '2' };
+  try {
+    copyFileSync(path.join(rootDir, 'mobile/poker/PokerSupportBillingPlugin.java'), path.join(dir, 'PokerSupportBillingPlugin.java'));
+    const run = spawnSync(process.execPath, ['configure-android.mjs'], { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const android = path.join(dir, 'android/app');
+    assert.match(readFileSync(path.join(android, 'build.gradle'), 'utf8'), /com\.android\.billingclient:billing:9\.1\.0/);
+    const java = path.join(android, 'src/main/java/pl/kcswh/arcadepoker/stage');
+    assert.match(readFileSync(path.join(java, 'MainActivity.java'), 'utf8'), /registerPlugin\(PokerSupportBillingPlugin\.class\)/);
+    assert.ok(existsSync(path.join(java, 'PokerSupportBillingPlugin.java')));
+    const manifest = path.join(dir, 'merged.xml');
+    // T014 (#1306): use a complete merged Stage manifest so the diagnostics checks pass and only Billing varies.
+    const merged = validMerged('stage');
+    const cut = merged.indexOf('<application');
+    const base = merged.slice(0, cut);
+    const permission = '<uses-permission android:name="com.android.vending.BILLING"/>';
+    const app = merged.slice(cut);
+    const verify = options => spawnSync(process.execPath,
+      [path.join(rootDir, 'mobile/poker/verify-android-diagnostics.mjs'), manifest, 'stage'],
+      { env: options, encoding: 'utf8' });
+    writeFileSync(manifest, base + permission + app);
+    assert.equal(verify(env).status, 0);
+    assert.notEqual(verify({ ...env, MOBILE_STAGE_BILLING: '0' }).status, 0);
+    writeFileSync(manifest, base + app);
+    assert.notEqual(verify(env).status, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('importing configure-android.mjs performs no file writes', async () => {
   const dir = androidFixture();
   try {
@@ -834,30 +904,6 @@ test('disableFirebaseAutoInit removes FirebaseInitProvider, disables DataTranspo
 });
 
 test('verifyMergedDiagnosticsManifest enforces provider, component enabled=false, allowlist, eligibility, and backup rules', () => {
-  const validMerged = (channel) => {
-    const appId = channel === 'production' ? 'pl.kcswh.arcadepoker' : 'pl.kcswh.arcadepoker.stage';
-    const eligible = channel === 'stage' ? 'true' : 'false';
-    return `<manifest package="${appId}">
-      <uses-permission android:name="android.permission.INTERNET" />
-      <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-      <uses-permission android:name="${appId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
-      <application android:name="${appId}.PokerApplication" android:dataExtractionRules="@0x7f110001" android:fullBackupContent="@0x7f110002">
-        <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
-        <meta-data android:name="poker_diagnostics_enabled" android:value="${eligible}" />
-        <provider android:name="androidx.core.content.FileProvider" android:authorities="${appId}.fileprovider" />
-        <provider android:name="androidx.startup.InitializationProvider" android:authorities="${appId}.androidx-startup">
-          <meta-data android:name="androidx.lifecycle.ProcessLifecycleInitializer" android:value="androidx.startup" />
-        </provider>
-        <receiver android:name="${appId}.PokerDiagnosticsGateReceiver" android:enabled="false" android:exported="false" />
-        <activity android:name="${appId}.PokerRestartActivity" android:exported="false" android:process=":restart" />
-        <service android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService" android:enabled="false" />
-        <receiver android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver" android:enabled="false" />
-        <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" android:enabled="false" />
-        <service android:name="com.google.firebase.components.ComponentDiscoveryService" android:enabled="false" />
-        <service android:name="com.google.firebase.sessions.SessionLifecycleService" android:enabled="false" />
-      </application>
-    </manifest>`;
-  };
 
   assert.doesNotThrow(() => verifyMergedDiagnosticsManifest(validMerged('stage'), 'stage'));
   assert.doesNotThrow(() => verifyMergedDiagnosticsManifest(validMerged('production'), 'production'));

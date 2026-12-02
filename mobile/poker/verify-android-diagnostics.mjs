@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { assertChannelIdentity } from './configure-android.mjs';
+import { assertChannelIdentity, stageBillingEnabled } from './configure-android.mjs';
 
 const ALLOWED_PROVIDERS = new Set([
   'androidx.core.content.FileProvider',
@@ -37,7 +37,10 @@ export function verifyMergedDiagnosticsManifest(manifest, channel) {
     'android.permission.ACCESS_NETWORK_STATE',
     appId + '.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION',
   ]);
-  if (!permissions.includes('android.permission.INTERNET') || permissions.some(permission => !allowedPermissions.has(permission))) {
+  const billing = stageBillingEnabled(channel);
+  if (billing) allowedPermissions.add('com.android.vending.BILLING');
+  if (permissions.includes('com.android.vending.BILLING') !== billing ||
+      !permissions.includes('android.permission.INTERNET') || permissions.some(permission => !allowedPermissions.has(permission))) {
     throw new Error('Unexpected permission set in the final Android manifest');
   }
 

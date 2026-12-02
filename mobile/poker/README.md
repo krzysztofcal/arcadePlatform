@@ -189,3 +189,33 @@ reports at startup via `deleteUnsentReports()`. Firebase initialization
 can precede Capacitor startup, and local reports, identifiers, Sessions,
 Installations and transport may still be involved. Stage verification must
 inspect these effects and measure network traffic before any activation decision.
+
+### Stage AAB for Google Play Internal testing (#1403)
+
+Use the existing **Android Poker M0 APK** workflow on main with `stageAab=true`,
+`prNumber`, `sourceSha`, `versionName` and `versionCode`. Use an open same-repository Draft PR
+whose tree matches the exact workflow main revision and whose Netlify Stage Preview is ready.
+The manual Stage mode packages an unsigned release bundle on a GitHub-hosted runner.
+The separate `sign-stage-aab` job uses only the code on main and the verified artifact of
+the same workflow run. Re-runs cannot sign. The normal debug APK and Production AAB workflows are unaffected.
+
+One-time OWNER setup for the protected `android-stage-signing` Environment:
+
+- Use a separate RSA PKCS#12 upload keystore with alias `upload`. Keep an OWNER-controlled
+  private backup and password. Google Play uses the initial upload certificate as the upload
+  identity for future Stage releases.
+- Restrict the Environment to branch `main`, require `krzysztofcal` as the sole reviewer,
+  allow the OWNER to review their own dispatch, and turn off admin bypass.
+- Store only Stage credentials as `ANDROID_STAGE_UPLOAD_KEYSTORE_BASE64` and
+  `ANDROID_STAGE_UPLOAD_STORE_PASSWORD` in that Environment. Set its
+  `ANDROID_STAGE_UPLOAD_CERT_SHA256` variable to the public uppercase colon-separated
+  SHA-256 fingerprint. The job rejects the Production upload certificate.
+
+After approval, download the signed Stage AAB and receipt from the successful run and compare
+`SHA256SUMS`, package `pl.kcswh.arcadepoker.stage`, Preview ID and version. Upload only in
+**Arcade Poker Stage → Internal testing** and increment the version code for each later upload.
+Then retry the Stage Publisher preflight from #1285.
+
+[Android upload signing](https://developer.android.com/studio/publish/app-signing) ·
+[Bundle validation](https://developer.android.com/tools/bundletool) ·
+[Protected GitHub Environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
