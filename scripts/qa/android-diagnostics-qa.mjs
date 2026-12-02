@@ -1,49 +1,91 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  DATATRANSPORT_COMPONENT_NAMES,
   EXPECTED_ALL_CHECK_IDS,
+  EXPECTED_ALL_T014_CORE_CHECK_IDS,
+  EXPECTED_ALL_T014_D9_CHECK_IDS,
+  EXPECTED_ALL_T014_WITHDRAWAL_A_CHECK_IDS,
+  EXPECTED_ALL_T014_WITHDRAWAL_B_CHECK_IDS,
   EXPECTED_ALL_TEST_C_CHECK_IDS,
   EXPECTED_CONSOLE_CHECK_IDS,
   EXPECTED_CONSOLE_C_CHECK_IDS,
+  EXPECTED_T014_CORE_CHECK_IDS,
+  EXPECTED_T014_CORE_CONSOLE_CHECK_IDS,
+  EXPECTED_T014_D7_CHECK_IDS,
+  EXPECTED_T014_D8_CHECK_IDS,
+  EXPECTED_T014_D9_CHECK_IDS,
+  EXPECTED_T014_D9_CONSOLE_CHECK_IDS,
+  EXPECTED_T014_WITHDRAWAL_A_CHECK_IDS,
+  EXPECTED_T014_WITHDRAWAL_A_CONSOLE_CHECK_IDS,
+  EXPECTED_T014_WITHDRAWAL_B_CHECK_IDS,
+  EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS,
   EXPECTED_TEST_A_CHECK_IDS,
   EXPECTED_TEST_B_CHECK_IDS,
   EXPECTED_TEST_C_CHECK_IDS,
+  areComponentsDisabledInRuntime,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
   buildRunAsShellCommand,
+  bumpConsentVersionInSource,
+  checkPackagedBundleForStageQaHook,
   computeUidNetstatsDelta,
+  evaluateBmgrResult,
   evaluateConsoleEvents,
+  evaluateD15InFlightWindow,
   evaluateOverallStatus,
+  evaluateT014ConsoleWindow,
   evaluateTestANetworkChecks,
   evaluateTestBNetworkChecks,
   evaluateTestCConsoleEvents,
   evaluateTestCNetworkChecks,
   evaluateTestCPostLogcat,
   evaluateTestCPreLogcat,
+  evaluateWindowZeroDiagnosticsNetwork,
+  extractDumpsysComponentStates,
   extractHostsFromCaptureText,
   filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
   filterSdkLifecycleLogcatLines,
   finalizePhaseChecks,
+  findPokerDiagnosticsConsentSkippedInWindow,
   findUiNodeByLabel,
   computePcapClockOffset,
   formatStepSummaryMarkdown,
+  formatT014SummaryMarkdown,
   formatTestCStepSummaryMarkdown,
+  getNonDiagnosticsInternetHosts,
+  hasAppLogcatLines,
+  hasConnectedEmulatorDevice,
   inspectMergedManifestForFirebaseInit,
+  inspectT014MergedManifest,
   isCrashlyticsDataPath,
   isCrashlyticsPendingReportFilePath,
+  isEmulatorBootedState,
+  isPidRunningInPidof,
+  isPngBuffer,
   matchForbiddenPreConsentPaths,
   parseAndValidateRunAsAppDataListing,
+  parseApksignerCertSha256,
   parseAppFilesListing,
   parseAppUidFromPackageDumpsys,
+  parseBmgrTransports,
+  parseCutoffTimestampFromLogcat,
   parseDefaultRouteDev,
+  parseDumpsysPackageComponents,
+  parseFidDeleteFromLogcat,
   parseForegroundPackageResumed,
+  parseJobSchedulerJobs,
   parsePcapIoStatSummary,
+  parseProcessDiedTimestampFromLogcat,
   parseUiAutomatorNodes,
   parseUidNetstatsBytes,
+  pickWebViewDevToolsSocket,
   redactFileListing,
+  resolveEmulatorIncompleteReason,
   selectMainProcessPid,
   signServiceAccountJwt,
   summarizeAppDataCategories,
@@ -91,12 +133,56 @@ function runCmdAllowFail(bin, args, options = {}) {
   }
 }
 
+let monitorEmulatorLoss = false;
+
+class EmulatorLostError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'EmulatorLostError';
+    this.code = 'EMULATOR_LOST';
+    this.reason = 'emulator_lost';
+  }
+}
+
+function isEmulatorPresentInAdbDevices() {
+  const res = runCmdAllowFail('adb', ['devices'], { timeoutMs: 8_000 });
+  return {
+    present: Boolean(res.ok && hasConnectedEmulatorDevice(res.stdout)),
+    stdout: res.stdout,
+    stderr: res.stderr,
+  };
+}
+
+function throwIfEmulatorLostInScenario(contextLabel, errMessage = '') {
+  if (!monitorEmulatorLoss) return;
+  const dev = isEmulatorPresentInAdbDevices();
+  if (!dev.present) {
+    throw new EmulatorLostError(`emulator_lost (${contextLabel}): ${String(errMessage || 'adb devices empty/offline').trim().slice(0, 200)}`);
+  }
+}
+
 function adb(args, options = {}) {
-  return runCmd('adb', args, options);
+  try {
+    return runCmd('adb', args, options);
+  } catch (err) {
+    if (args[0] !== 'devices') {
+      throwIfEmulatorLostInScenario(`adb ${args.slice(0, 3).join(' ')}`, err.message);
+    }
+    throw err;
+  }
 }
 
 function adbAllowFail(args, options = {}) {
-  return runCmdAllowFail('adb', args, options);
+  const res = runCmdAllowFail('adb', args, options);
+  if (
+    !res.ok
+    && args[0] !== 'devices'
+    && monitorEmulatorLoss
+    && /ETIMEDOUT|no devices\/emulators found|device '.*' not found|closed|offline/i.test(res.stderr || '')
+  ) {
+    throwIfEmulatorLostInScenario(`adb ${args.slice(0, 3).join(' ')}`, res.stderr);
+  }
+  return res;
 }
 
 function findApkPath(apkDir, expectedSha) {
@@ -122,12 +208,12 @@ function listAppFilesViaRunAs() {
   };
 }
 
-function listFullAppDataDirViaRunAs() {
-  const idRes = adbAllowFail(['shell', buildRunAsShellCommand(PACKAGE_ID, 'id')], { timeoutMs: 10_000 });
+function listFullAppDataDirViaRunAs(pkgName = PACKAGE_ID) {
+  const idRes = adbAllowFail(['shell', buildRunAsShellCommand(pkgName, 'id')], { timeoutMs: 10_000 });
   if (!idRes.ok) {
-    throw new Error(`run-as unavailable for ${PACKAGE_ID}: ${(idRes.stderr || idRes.stdout).trim()}`);
+    throw new Error(`run-as unavailable for ${pkgName}: ${(idRes.stderr || idRes.stdout).trim()}`);
   }
-  const cmd = buildRunAsShellCommand(PACKAGE_ID, 'cd . && find .');
+  const cmd = buildRunAsShellCommand(pkgName, 'cd . && find .');
   const res = adbAllowFail(['shell', cmd], { timeoutMs: 25_000 });
   const parsed = parseAndValidateRunAsAppDataListing({
     ok: res.ok,
@@ -154,12 +240,12 @@ function findSdkBinary(toolName) {
   ].filter(Boolean);
   for (const sdkRoot of sdkRoots) {
     if (!existsSync(sdkRoot)) continue;
-    if (toolName === 'aapt2') {
+    if (toolName === 'aapt2' || toolName === 'apksigner') {
       const btDir = path.join(sdkRoot, 'build-tools');
       if (existsSync(btDir)) {
         const versions = readdirSync(btDir).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
         for (const ver of versions) {
-          const candidate = path.join(btDir, ver, 'aapt2');
+          const candidate = path.join(btDir, ver, toolName);
           if (existsSync(candidate)) return candidate;
         }
       }
@@ -212,46 +298,101 @@ function readCrashlyticsFilesMap(filePaths) {
   return filesMap;
 }
 
-function findWebViewDevToolsSocket() {
+function findWebViewDevToolsSocket(pkgName = PACKAGE_ID, options = {}) {
+  const { targetPid = '', requirePidMatch = false } = options;
   const res = adbAllowFail(['shell', 'cat', '/proc/net/unix'], { timeoutMs: 10_000 });
   if (!res.ok) return null;
-  const pidRes = adbAllowFail(['shell', 'pidof', PACKAGE_ID], { timeoutMs: 5_000 });
-  const pid = pidRes.ok ? pidRes.stdout.trim().split(/\s+/)[0] : '';
-
-  const sockets = [];
-  for (const match of res.stdout.matchAll(/@(webview_devtools_remote(?:_\d+)?)/g)) {
-    if (!sockets.includes(match[1])) sockets.push(match[1]);
+  let pid = String(targetPid || '').trim();
+  if (!pid) {
+    const pidRes = adbAllowFail(['shell', 'pidof', pkgName], { timeoutMs: 5_000 });
+    pid = pidRes.ok ? pidRes.stdout.trim().split(/\s+/)[0] : '';
   }
-  if (!sockets.length) return null;
-  if (pid) {
-    const exact = sockets.find((s) => s === `webview_devtools_remote_${pid}`);
-    if (exact) return exact;
-  }
-  return sockets[0];
+  return pickWebViewDevToolsSocket(res.stdout, pid, { requirePidMatch });
 }
 
 function startBackgroundLogcat(logcatPath) {
-  adbAllowFail(['logcat', '-b', 'main', '-b', 'system', '-b', 'crash', '-b', 'events', '-c'], { timeoutMs: 10_000 });
-  const fd = openSync(logcatPath, 'w');
-  const child = spawn('adb', ['logcat', '-b', 'main', '-b', 'system', '-b', 'crash', '-b', 'events', '-v', 'time'], {
-    stdio: ['ignore', fd, fd],
-    detached: false,
-  });
-  child.on('error', () => {
-    // Best-effort diagnostic logcat capture.
-  });
-  return {
-    stop() {
+  let fd = null;
+  let child = null;
+  let exited = false;
+  let stopped = false;
+
+  const spawnReader = (clearBuffer) => {
+    adbAllowFail(['wait-for-device'], { timeoutMs: 20_000 });
+    if (clearBuffer) {
+      adbAllowFail(['logcat', '-b', 'main', '-b', 'system', '-b', 'crash', '-b', 'events', '-c'], { timeoutMs: 10_000 });
+    }
+    fd = openSync(logcatPath, clearBuffer ? 'w' : 'a');
+    exited = false;
+    const args = ['logcat', '-b', 'main', '-b', 'system', '-b', 'crash', '-b', 'events', '-v', 'time'];
+    if (!clearBuffer) args.push('-T', '1');
+    const proc = spawn('adb', args, {
+      stdio: ['ignore', fd, fd],
+      detached: false,
+    });
+    child = proc;
+    proc.on('error', () => {
+      if (child === proc) exited = true;
+    });
+    proc.on('exit', () => {
+      if (child === proc) exited = true;
+    });
+  };
+
+  const closeCurrent = () => {
+    if (child) {
       try {
         if (!child.killed) child.kill('SIGTERM');
       } catch {
         // Ignore kill error.
       }
+      child = null;
+    }
+    if (fd !== null) {
       try {
         closeSync(fd);
       } catch {
         // Ignore close error.
       }
+      fd = null;
+    }
+  };
+
+  const getSize = () => {
+    try {
+      return statSync(logcatPath).size;
+    } catch {
+      return 0;
+    }
+  };
+
+  const probeGrowth = async (tag) => {
+    const before = getSize();
+    adbAllowFail(['shell', 'log', '-t', 'PokerDiagnosticsQA', tag], { timeoutMs: 5_000 });
+    for (let i = 0; i < 10; i += 1) {
+      await sleep(250);
+      if (getSize() > before && !exited) return true;
+    }
+    return false;
+  };
+
+  spawnReader(true);
+
+  return {
+    async ensureRunning(label = 'phase') {
+      if (stopped) return;
+      if (!exited && child && child.exitCode === null && child.signalCode === null) {
+        if (await probeGrowth(`probe:${label}`)) return;
+      }
+      logInfo(`Logcat capture inactive at ${label} (exited=${exited}); restarting adb logcat...`);
+      closeCurrent();
+      spawnReader(false);
+      if (!(await probeGrowth(`probe:${label}:restarted`))) {
+        throw new Error(`Logcat capture dead and failed to restart at ${label}`);
+      }
+    },
+    stop() {
+      stopped = true;
+      closeCurrent();
     },
   };
 }
@@ -370,11 +511,52 @@ function printEmulatorFailureDiagnostics({ phase, reason, logcatPath }) {
 }
 
 function assertEmulatorAlive(phaseLabel) {
+  const dev = isEmulatorPresentInAdbDevices();
+  if (!dev.present) {
+    throw new EmulatorLostError(`emulator_lost before ${phaseLabel}: adb devices returned no ready emulator`);
+  }
   const res = adbAllowFail(['get-state'], { timeoutMs: 10_000 });
   const state = res.stdout.trim();
   if (!res.ok || state !== 'device') {
+    if (!isEmulatorPresentInAdbDevices().present) {
+      throw new EmulatorLostError(`emulator_lost before ${phaseLabel}: adb devices empty after get-state`);
+    }
     throw new Error(`adb get-state failed before ${phaseLabel}: state="${state}" stderr="${res.stderr.trim()}"`);
   }
+}
+
+function handleEmulatorRunFailure({
+  err,
+  state,
+  currentPhase,
+  logcatPath,
+  logcatHandle = null,
+  checks,
+  errorCheckId,
+  errorPhase,
+  errorName,
+  skipAdbDiagOnStatic = false,
+}) {
+  monitorEmulatorLoss = false;
+  state.executionCompleted = false;
+  state.failedPhase = currentPhase;
+  const lost = err instanceof EmulatorLostError || err?.code === 'EMULATOR_LOST' || !isEmulatorPresentInAdbDevices().present;
+  if (lost) {
+    state.failureReason = 'emulator_lost';
+  }
+  if (logcatHandle) logcatHandle.stop();
+  const diagReason = lost ? `emulator_lost (${err.message})` : err.message;
+  if (!skipAdbDiagOnStatic) {
+    printEmulatorFailureDiagnostics({ phase: currentPhase, reason: diagReason, logcatPath });
+  }
+  checks.push({
+    id: errorCheckId,
+    phase: errorPhase,
+    name: errorName,
+    status: 'FAIL',
+    details: `${lost ? 'emulator_lost: ' : ''}${currentPhase}: ${err.message}`,
+  });
+  process.exitCode = 1;
 }
 
 class CdpSession {
@@ -481,9 +663,9 @@ function pickWebViewTarget(targets) {
   return pages.find((t) => typeof t.url === 'string' && t.url.startsWith('https://localhost')) || pages[0] || null;
 }
 
-async function waitForWebViewDevToolsSocket(maxWaitSec = 20) {
+async function waitForWebViewDevToolsSocket(maxWaitSec = 20, pkgName = PACKAGE_ID, options = {}) {
   for (let i = 0; i < maxWaitSec; i += 1) {
-    const socket = findWebViewDevToolsSocket();
+    const socket = findWebViewDevToolsSocket(pkgName, options);
     if (socket) return socket;
     await sleep(1000);
   }
@@ -514,11 +696,11 @@ async function withWebViewCdpSession(socketName, fn) {
     activeSession = new CdpSession(target.webSocketDebuggerUrl);
     await activeSession.connect();
 
-    const ensureOnAccountPage = async () => {
+    const ensureOnPath = async (targetPath) => {
       const pathNow = await activeSession.evaluate('window.location.pathname');
-      if (pathNow === '/account.html') return;
-      logInfo(`CDP navigating from ${pathNow} to /account.html`);
-      await activeSession.evaluate("window.location.assign('/account.html')");
+      if (pathNow === targetPath) return;
+      logInfo(`CDP navigating from ${pathNow} to ${targetPath}`);
+      await activeSession.evaluate(`window.location.assign(${JSON.stringify(targetPath)})`);
       activeSession.close();
       await sleep(2500);
 
@@ -539,13 +721,15 @@ async function withWebViewCdpSession(socketName, fn) {
         await sleep(1000);
       }
       if (!reconnected) {
-        throw new Error('Failed to reattach CDP after navigating to /account.html');
+        throw new Error(`Failed to reattach CDP after navigating to ${targetPath}`);
       }
     };
+    const ensureOnAccountPage = () => ensureOnPath('/account.html');
 
     return await fn({
       getSession: () => activeSession,
       ensureOnAccountPage,
+      ensureOnPath,
     });
   } finally {
     if (activeSession) activeSession.close();
@@ -585,13 +769,15 @@ async function triggerSelfTestViaCdp(socketName) {
   });
 }
 
-async function callPokerDiagnosticsQaViaCdp(methodName, argObj = undefined) {
-  const socketName = await waitForWebViewDevToolsSocket(20);
+async function callPokerDiagnosticsQaViaCdp(methodName, argObj = undefined, options = {}) {
+  const pkgName = options.pkgName || PACKAGE_ID;
+  const navigateTo = options.navigateTo === undefined ? '/account.html' : options.navigateTo;
+  const socketName = await waitForWebViewDevToolsSocket(20, pkgName);
   if (!socketName) {
     throw new Error(`WebView DevTools socket not exposed for PokerDiagnosticsQa.${methodName}()`);
   }
-  return withWebViewCdpSession(socketName, async ({ getSession, ensureOnAccountPage }) => {
-    await ensureOnAccountPage();
+  return withWebViewCdpSession(socketName, async ({ getSession, ensureOnPath }) => {
+    if (navigateTo) await ensureOnPath(navigateTo);
     const session = getSession();
     const argJson = argObj === undefined ? '' : JSON.stringify(argObj);
     let ready = false;
@@ -611,7 +797,14 @@ async function callPokerDiagnosticsQaViaCdp(methodName, argObj = undefined) {
     const expr = argObj === undefined
       ? `window.PokerDiagnosticsQa[${JSON.stringify(methodName)}]()`
       : `window.PokerDiagnosticsQa[${JSON.stringify(methodName)}](${argJson})`;
-    return session.evaluate(expr);
+    try {
+      return await session.evaluate(expr);
+    } catch (err) {
+      if (options.allowError) {
+        return { error: err.message };
+      }
+      throw err;
+    }
   });
 }
 
@@ -833,6 +1026,82 @@ async function ensureEmulatorEth0InternetReady(phaseLabel, maxWaitSec = 90) {
   return last;
 }
 
+function probeEmulatorBootState() {
+  const stateRes = adbAllowFail(['get-state'], { timeoutMs: 10_000 });
+  const adbState = stateRes.ok ? stateRes.stdout.trim() : (stateRes.stderr || stateRes.stdout).trim();
+  const bootCompletedRes = stateRes.ok && adbState === 'device'
+    ? adbAllowFail(['shell', 'getprop', 'sys.boot_completed'], { timeoutMs: 10_000 })
+    : { ok: false, stdout: '' };
+  const bootAnimRes = stateRes.ok && adbState === 'device'
+    ? adbAllowFail(['shell', 'getprop', 'init.svc.bootanim'], { timeoutMs: 10_000 })
+    : { ok: false, stdout: '' };
+  return isEmulatorBootedState({
+    adbState: stateRes.ok ? adbState : `err:${adbState}`,
+    bootCompleted: bootCompletedRes.ok ? bootCompletedRes.stdout : '',
+    bootAnim: bootAnimRes.ok ? bootAnimRes.stdout : '',
+  });
+}
+
+async function waitUntilEmulatorBooted(maxWaitSec = 45) {
+  adbAllowFail(['wait-for-device'], { timeoutMs: 20_000 });
+  let latest = probeEmulatorBootState();
+  if (latest.ready) return latest;
+  for (let waited = 3; waited <= maxWaitSec; waited += 3) {
+    await waitForAppSettle(3);
+    latest = probeEmulatorBootState();
+    if (latest.ready) return latest;
+  }
+  return latest;
+}
+
+async function ensureEmulatorReadyBeforeScenarios(phaseLabel, options = {}) {
+  const {
+    bootWaitSec = 45,
+    retryBootWaitSec = 45,
+    eth0WaitSec = 90,
+    retryEth0WaitSec = 60,
+  } = options;
+
+  let boot = probeEmulatorBootState();
+  if (!boot.ready) {
+    logInfo(`[qa-preflight] ${phaseLabel}: emulator dead/booting (${boot.details}); waiting up to ${bootWaitSec}s...`);
+    boot = await waitUntilEmulatorBooted(bootWaitSec);
+  }
+  if (!boot.ready) {
+    logInfo(`[qa-preflight] ${phaseLabel}: emulator still not ready after first wait (${boot.details}); retrying bounded readiness wait (${retryBootWaitSec}s)...`);
+    adbAllowFail(['reconnect', 'offline'], { timeoutMs: 10_000 });
+    await sleep(3000);
+    boot = await waitUntilEmulatorBooted(retryBootWaitSec);
+  }
+  if (!boot.ready) {
+    throw new Error(`Emulator dead/booting before ${phaseLabel} after readiness retry: ${boot.details}`);
+  }
+
+  adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
+
+  let net = await ensureEmulatorEth0InternetReady(phaseLabel, eth0WaitSec);
+  if (!net.ready || !net.routeOk) {
+    logInfo(`[qa-preflight] ${phaseLabel}: eth0 route/connectivity not ready (${net.details}); retrying readiness wait once (${retryEth0WaitSec}s)...`);
+    // Seen on hosted runners: the image boots with the virtio Wi-Fi route (wlan0) and the radio interface eth0 DOWN.
+    // Waiting alone never brings eth0 up; restart the radio via an airplane-mode cycle, then re-enable mobile data.
+    adbAllowFail(['shell', 'svc', 'wifi', 'disable'], { timeoutMs: 10_000 });
+    adbAllowFail(['shell', 'cmd', 'connectivity', 'airplane-mode', 'enable'], { timeoutMs: 10_000 });
+    await sleep(4000);
+    adbAllowFail(['shell', 'cmd', 'connectivity', 'airplane-mode', 'disable'], { timeoutMs: 10_000 });
+    await sleep(2000);
+    adbAllowFail(['shell', 'svc', 'wifi', 'disable'], { timeoutMs: 10_000 });
+    adbAllowFail(['shell', 'svc', 'data', 'enable'], { timeoutMs: 10_000 });
+    const ethUp = adbAllowFail(['shell', 'ip', 'link', 'show', 'eth0'], { timeoutMs: 10_000 });
+    logInfo(`[qa-preflight] ${phaseLabel}: after radio cycle: ${(ethUp.stdout || '').trim().split('\n')[0] || 'eth0 state unknown'}`);
+    net = await ensureEmulatorEth0InternetReady(`${phaseLabel} (eth0 retry)`, retryEth0WaitSec);
+  }
+  if (!net.routeOk) {
+    throw new Error(`${phaseLabel}: emulator has no eth0 default route after readiness retry (${net.details})`);
+  }
+  monitorEmulatorLoss = true;
+  return net;
+}
+
 function isEmulatorOffline() {
   // With iptables DROP the route stays, so offline means: DNS does not resolve AND the HTTP probe fails.
   const probe = checkEmulatorEth0Connectivity();
@@ -890,42 +1159,62 @@ async function waitForAppSettle(seconds) {
   await sleep(seconds * 1000);
 }
 
-function installFreshApk(apkPath) {
-  adbAllowFail(['uninstall', PACKAGE_ID]);
-  adb(['install', '-r', apkPath], { timeoutMs: 120_000 });
+function installFreshApk(apkPath, pkgName = PACKAGE_ID) {
+  // Right after an `am crash` scenario the package manager / ActivityManager can stall one adb call
+  // (seen as spawnSync adb ETIMEDOUT at the start of the next scenario). Stop the app first, then retry once.
+  adbAllowFail(['shell', 'am', 'force-stop', pkgName], { timeoutMs: 20_000 });
+  adbAllowFail(['uninstall', pkgName], { timeoutMs: 60_000 });
+  try {
+    adb(['install', '-r', apkPath], { timeoutMs: 120_000 });
+  } catch (err) {
+    logInfo(`installFreshApk: first install attempt failed (${String(err?.message || err).slice(0, 160)}); retrying once`);
+    adbAllowFail(['wait-for-device'], { timeoutMs: 60_000 });
+    adbAllowFail(['uninstall', pkgName], { timeoutMs: 60_000 });
+    adb(['install', '-r', apkPath], { timeoutMs: 180_000 });
+  }
 }
 
-function coldStartApp() {
-  adb(['shell', 'am', 'start', '-W', '-n', ACTIVITY_NAME], { timeoutMs: 60_000 });
+function coldStartApp(activityName = ACTIVITY_NAME) {
+  try {
+    adb(['shell', 'am', 'start', '-W', '-n', activityName], { timeoutMs: 60_000 });
+  } catch (err) {
+    // `am start -W` can wait forever for a "fully drawn" report after a crash; start without waiting instead.
+    logInfo(`coldStartApp: am start -W failed (${String(err?.message || err).slice(0, 160)}); retrying without -W`);
+    adb(['shell', 'am', 'start', '-n', activityName], { timeoutMs: 30_000 });
+  }
 }
 
-function getAppPid() {
-  const res = adbAllowFail(['shell', 'pidof', PACKAGE_ID], { timeoutMs: 10_000 });
-  if (!res.ok) return '';
-  return res.stdout.trim().split(/\s+/).filter(Boolean)[0] || '';
+function getAllAppPids(pkgName = PACKAGE_ID) {
+  const res = adbAllowFail(['shell', 'pidof', pkgName], { timeoutMs: 10_000 });
+  if (!res.ok || !res.stdout.trim()) return [];
+  return res.stdout.trim().split(/\s+/).filter((t) => /^[0-9]+$/.test(t));
 }
 
-function resolveMainAppPid() {
-  const res = adbAllowFail(['shell', 'pidof', PACKAGE_ID], { timeoutMs: 10_000 });
+function getAppPid(pkgName = PACKAGE_ID) {
+  return getAllAppPids(pkgName)[0] || '';
+}
+
+function resolveMainAppPid(pkgName = PACKAGE_ID) {
+  const res = adbAllowFail(['shell', 'pidof', pkgName], { timeoutMs: 10_000 });
   if (!res.ok || !res.stdout.trim()) return '';
   const pids = res.stdout.trim().split(/\s+/).filter((t) => /^[0-9]+$/.test(t));
   const cmdlinesByPid = Object.create(null);
   for (const pid of pids) {
     let cmdRes = adbAllowFail(['exec-out', 'cat', `/proc/${pid}/cmdline`], { timeoutMs: 5_000 });
     if (!cmdRes.ok || !cmdRes.stdout) {
-      cmdRes = adbAllowFail(['exec-out', 'run-as', PACKAGE_ID, 'cat', `/proc/${pid}/cmdline`], { timeoutMs: 5_000 });
+      cmdRes = adbAllowFail(['exec-out', 'run-as', pkgName, 'cat', `/proc/${pid}/cmdline`], { timeoutMs: 5_000 });
     }
     if (cmdRes.ok && cmdRes.stdout) {
       cmdlinesByPid[pid] = cmdRes.stdout;
     }
   }
-  return selectMainProcessPid(res.stdout, cmdlinesByPid, PACKAGE_ID);
+  return selectMainProcessPid(res.stdout, cmdlinesByPid, pkgName);
 }
 
-function getAppForegroundState() {
+function getAppForegroundState(pkgName = PACKAGE_ID) {
   const res = adbAllowFail(['shell', 'dumpsys', 'activity', 'activities'], { timeoutMs: 15_000 });
   if (!res.ok) return { inForeground: false, matchedLines: [] };
-  return parseForegroundPackageResumed(res.stdout, PACKAGE_ID);
+  return parseForegroundPackageResumed(res.stdout, pkgName);
 }
 
 function readLogcatLineCount(logcatPath) {
@@ -981,7 +1270,10 @@ function printSdkLifecycleLogcatWindow({ label, logcatPath, startLine, endLine, 
   }
 }
 
-async function triggerAndVerifyAppCrash({ phaseLabel, logcatPath, allowForceStopAfterAmCrash = false }) {
+async function triggerAndVerifyAppCrash({ phaseLabel, logcatPath, logcatHandle = null, allowForceStopAfterAmCrash = false }) {
+  if (logcatHandle && typeof logcatHandle.ensureRunning === 'function') {
+    await logcatHandle.ensureRunning(`${phaseLabel}:pre-crash`);
+  }
   let pidBefore = '';
   try {
     pidBefore = resolveMainAppPid();
@@ -1149,8 +1441,7 @@ async function cmdTestA() {
   let currentPhase = 'test-a:init';
   try {
     currentPhase = 'test-a:network-preflight';
-    assertEmulatorAlive(currentPhase);
-    await ensureEmulatorEth0InternetReady('Test A', 90);
+    await ensureEmulatorReadyBeforeScenarios('Test A');
     emitPcapMarker(state, 'a-start');
 
     winAStart = Date.now() / 1000;
@@ -1264,19 +1555,19 @@ async function cmdTestA() {
 
     state.executionCompleted = true;
   } catch (err) {
-    state.executionCompleted = false;
-    state.failedPhase = currentPhase;
-    logcatHandle.stop();
-    printEmulatorFailureDiagnostics({ phase: currentPhase, reason: err.message, logcatPath });
-    checks.push({
-      id: 'a_emulator_error',
-      phase: 'Test A',
-      name: 'Test A emulator execution',
-      status: 'FAIL',
-      details: `${currentPhase}: ${err.message}`,
+    handleEmulatorRunFailure({
+      err,
+      state,
+      currentPhase,
+      logcatPath,
+      logcatHandle,
+      checks,
+      errorCheckId: 'a_emulator_error',
+      errorPhase: 'Test A',
+      errorName: 'Test A emulator execution',
     });
-    process.exitCode = 1;
   } finally {
+    monitorEmulatorLoss = false;
     logcatHandle.stop();
     if (!uidNetstatsCapturedAfter && appUid) {
       const uidNetstatsAfter = captureAppUidNetstats(appUid);
@@ -1392,7 +1683,10 @@ function cmdVerifyA() {
     existingChecks: emu.checks,
     executionCompleted,
     expectedIds: EXPECTED_TEST_A_CHECK_IDS,
-    incompleteReason: `Not run because Test A emulator execution did not complete${emu.failedPhase ? ` (failed at ${emu.failedPhase})` : ''}`,
+    incompleteReason: resolveEmulatorIncompleteReason(
+      emu,
+      `Not run because Test A emulator execution did not complete${emu.failedPhase ? ` (failed at ${emu.failedPhase})` : ''}`,
+    ),
   });
 
   const result = {
@@ -1448,8 +1742,7 @@ async function cmdTestB() {
   let currentPhase = 'test-b:init';
   try {
     currentPhase = 'test-b:network-preflight';
-    assertEmulatorAlive(currentPhase);
-    await ensureEmulatorEth0InternetReady('Test B', 90);
+    await ensureEmulatorReadyBeforeScenarios('Test B');
     emitPcapMarker(state, 'b-start');
     state.testBStartEpoch = Date.now() / 1000;
 
@@ -1629,19 +1922,19 @@ async function cmdTestB() {
 
     state.executionCompleted = true;
   } catch (err) {
-    state.executionCompleted = false;
-    state.failedPhase = currentPhase;
-    logcatHandle.stop();
-    printEmulatorFailureDiagnostics({ phase: currentPhase, reason: err.message, logcatPath });
-    checks.push({
-      id: 'b_emulator_error',
-      phase: 'Test B',
-      name: 'Test B emulator execution',
-      status: 'FAIL',
-      details: `${currentPhase}: ${err.message}`,
+    handleEmulatorRunFailure({
+      err,
+      state,
+      currentPhase,
+      logcatPath,
+      logcatHandle,
+      checks,
+      errorCheckId: 'b_emulator_error',
+      errorPhase: 'Test B',
+      errorName: 'Test B emulator execution',
     });
-    process.exitCode = 1;
   } finally {
+    monitorEmulatorLoss = false;
     logcatHandle.stop();
     if (!state.onlineEndEpoch) state.onlineEndEpoch = Date.now() / 1000;
     writeFileSync(path.join(outDir, 'test-b-emulator.json'), JSON.stringify(state, null, 2));
@@ -1741,6 +2034,7 @@ async function pollCrashlyticsConsole({
   evaluate,
   isReady,
   logLabel,
+  maxWaitMs = 8 * 60 * 1000,
 }) {
   const rawKey = process.env.FIREBASE_CRASHLYTICS_RO_KEY;
   if (!rawKey || !rawKey.trim()) {
@@ -1770,7 +2064,7 @@ async function pollCrashlyticsConsole({
     return null;
   }
 
-  const deadlineMs = Date.now() + 8 * 60 * 1000;
+  const deadlineMs = Date.now() + maxWaitMs;
   let evaluation = evaluate([], new Map());
 
   try {
@@ -2027,7 +2321,10 @@ function cmdVerifyBAndReport() {
     existingChecks: resB.checks,
     executionCompleted: bCompleted,
     expectedIds: EXPECTED_TEST_B_CHECK_IDS,
-    incompleteReason: `Not run because Test B emulator execution did not complete${resB.failedPhase ? ` (failed at ${resB.failedPhase})` : ''}`,
+    incompleteReason: resolveEmulatorIncompleteReason(
+      resB,
+      `Not run because Test B emulator execution did not complete${resB.failedPhase ? ` (failed at ${resB.failedPhase})` : ''}`,
+    ),
   });
 
   const resConsole = existsSync(cPath)
@@ -2225,10 +2522,7 @@ async function cmdTestC() {
     }
 
     currentPhase = 'test-c:network-preflight';
-    assertEmulatorAlive(currentPhase);
-    const hideDialogsRes = adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
-    logInfo(`Test C settings put global hide_error_dialogs 1 ok=${hideDialogsRes.ok}${hideDialogsRes.stderr ? ` err=${hideDialogsRes.stderr.trim()}` : ''}`);
-    await ensureEmulatorEth0InternetReady('Test C', 90);
+    await ensureEmulatorReadyBeforeScenarios('Test C');
     state.emulatorClockOffsetMs = measureEmulatorClockOffsetMs();
     logInfo(`Test C emulator clock offset: ${state.emulatorClockOffsetMs}ms`);
     emitPcapMarker(state, 'c-start');
@@ -2512,21 +2806,20 @@ async function cmdTestC() {
 
     state.executionCompleted = true;
   } catch (err) {
-    state.executionCompleted = false;
-    state.failedPhase = currentPhase;
-    logcatHandle.stop();
-    if (currentPhase !== 'test-c:static-manifest') {
-      printEmulatorFailureDiagnostics({ phase: currentPhase, reason: err.message, logcatPath });
-    }
-    checks.push({
-      id: 'c_emulator_error',
-      phase: 'Test C',
-      name: 'Test C execution',
-      status: 'FAIL',
-      details: `${currentPhase}: ${err.message}`,
+    handleEmulatorRunFailure({
+      err,
+      state,
+      currentPhase,
+      logcatPath,
+      logcatHandle,
+      checks,
+      errorCheckId: 'c_emulator_error',
+      errorPhase: 'Test C',
+      errorName: 'Test C execution',
+      skipAdbDiagOnStatic: currentPhase === 'test-c:static-manifest',
     });
-    process.exitCode = 1;
   } finally {
+    monitorEmulatorLoss = false;
     logcatHandle.stop();
     if (preLogStart !== null && !preLogPrinted) {
       printSdkLifecycleLogcatWindow({
@@ -2772,7 +3065,10 @@ function cmdVerifyCAndReport() {
     existingChecks: resC.checks,
     executionCompleted: cCompleted,
     expectedIds: EXPECTED_TEST_C_CHECK_IDS,
-    incompleteReason: `Not run because Test C execution did not complete${resC.failedPhase ? ` (failed at ${resC.failedPhase})` : ''}`,
+    incompleteReason: resolveEmulatorIncompleteReason(
+      resC,
+      `Not run because Test C execution did not complete${resC.failedPhase ? ` (failed at ${resC.failedPhase})` : ''}`,
+    ),
   });
 
   const resConsoleC = existsSync(cConsolePath)
@@ -2857,41 +3153,2950 @@ function cmdVerifyCAndReport() {
   }
 }
 
+function setDiagnosticsLogProps() {
+  for (const tag of ['FirebaseCrashlytics', 'FirebaseInstallations', 'FirebaseSessions', 'PokerDiagnostics']) {
+    adbAllowFail(['shell', 'setprop', `log.tag.${tag}`, 'DEBUG'], { timeoutMs: 10_000 });
+  }
+}
+
+function probeDeviceClockInfo() {
+  const hostBefore = Date.now();
+  const secRes = adbAllowFail(['shell', 'date', '+%s'], { timeoutMs: 5_000 });
+  const hostAfter = Date.now();
+  const tzRes = adbAllowFail(['shell', 'date', '+%z'], { timeoutMs: 5_000 });
+  let offsetMs = 0;
+  if (secRes.ok) {
+    const sec = Number(String(secRes.stdout || '').trim());
+    if (Number.isFinite(sec)) {
+      offsetMs = Math.round((sec - (hostBefore + hostAfter) / 2000) * 1000);
+    }
+  }
+  let tzOffsetMs = 0;
+  const tzMatch = String(tzRes.stdout || '').trim().match(/^([+-])(\d{2})(\d{2})$/);
+  if (tzMatch) {
+    const sign = tzMatch[1] === '-' ? -1 : 1;
+    tzOffsetMs = sign * (Number(tzMatch[2]) * 60 + Number(tzMatch[3])) * 60 * 1000;
+  }
+  const now = new Date();
+  return {
+    offsetMs,
+    tzOffsetMs,
+    year: now.getUTCFullYear(),
+    refMonth: now.getUTCMonth() + 1,
+  };
+}
+
+function collectTextFilesMap(rootDir) {
+  const out = Object.create(null);
+  const walk = (dirPath) => {
+    for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === 'android' || entry.name === '.git') continue;
+      const full = path.join(dirPath, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && /\.(?:js|mjs|cjs|java|xml|json|html)$/i.test(entry.name)) {
+        const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+        out[rel] = readFileSync(full, 'utf8');
+      }
+    }
+  };
+  walk(rootDir);
+  return out;
+}
+
+function probePositiveInternetControl() {
+  const conn = checkEmulatorEth0Connectivity();
+  return conn.routeDev || 'none';
+}
+
+async function runOnlineNoDiagWindow(state, winKey, durationSec = 20) {
+  const start = Date.now() / 1000;
+  const initialRoute = probePositiveInternetControl();
+  await waitForAppSettle(durationSec);
+  const endRoute = probePositiveInternetControl();
+  const routeDev = (initialRoute === 'wlan0' || endRoute === 'wlan0')
+    ? 'wlan0'
+    : (endRoute !== 'none' ? endRoute : initialRoute);
+  state.windows[winKey] = [start, Date.now() / 1000];
+  state.routeDevByWindow[winKey] = routeDev;
+  return state.windows[winKey];
+}
+
+async function inspectPromptViaCdp(maxWaitSec = 10) {
+  const socketName = await waitForWebViewDevToolsSocket(15);
+  if (!socketName) throw new Error('WebView DevTools socket not exposed for prompt check');
+  return withWebViewCdpSession(socketName, async ({ getSession }) => {
+    const session = getSession();
+    const expr = `(() => {
+      const visible = (el) => {
+        if (!el || el.hidden) return false;
+        const st = window.getComputedStyle(el);
+        if (!st || st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const btns = Array.from(document.querySelectorAll('button')).filter(visible);
+      const agree = btns.find((b) => /^(?:i agree|zgadzam się)$/i.test((b.textContent || '').trim()));
+      const decline = btns.find((b) => /^(?:no,?\\s*thanks|nie,?\\s*dziękuję)$/i.test((b.textContent || '').trim()));
+      return {
+        path: window.location.pathname,
+        agreeFound: Boolean(agree),
+        declineFound: Boolean(decline),
+        visible: Boolean(agree && decline),
+      };
+    })()`;
+    let last = { visible: false };
+    for (let i = 0; i < maxWaitSec; i += 1) {
+      last = await session.evaluate(expr);
+      if (last?.visible) return last;
+      await sleep(1000);
+    }
+    return last;
+  });
+}
+
+async function clickPromptChoiceViaCdp(choice) {
+  const socketName = await waitForWebViewDevToolsSocket(15);
+  if (!socketName) throw new Error(`WebView DevTools socket not exposed for prompt choice=${choice}`);
+  return withWebViewCdpSession(socketName, async ({ getSession }) => {
+    const session = getSession();
+    const pattern = choice === 'agree'
+      ? '^(?:i agree|zgadzam się)$'
+      : '^(?:no,?\\s*thanks|nie,?\\s*dziękuję)$';
+    for (let i = 0; i < 15; i += 1) {
+      const res = await session.evaluate(`(() => {
+        const visible = (el) => {
+          if (!el || el.hidden) return false;
+          const st = window.getComputedStyle(el);
+          if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        };
+        const re = new RegExp(${JSON.stringify(pattern)}, 'i');
+        const btn = Array.from(document.querySelectorAll('button')).find((b) => visible(b) && re.test((b.textContent || '').trim()));
+        if (!btn) return { clicked: false };
+        btn.click();
+        return { clicked: true, label: (btn.textContent || '').trim(), path: window.location.pathname };
+      })()`);
+      if (res?.clicked) {
+        await sleep(1500);
+        return res;
+      }
+      await sleep(1000);
+    }
+    throw new Error(`Consent prompt button for choice="${choice}" not found via CDP`);
+  });
+}
+
+async function driveAccountToggleViaCdp(options = {}) {
+  const {
+    targetGranted = null,
+    readOnly = false,
+    preOpenConfirmOnly = false,
+    confirmOpenNow = false,
+    onAfterConfirmClick = null,
+  } = options;
+  const socketName = await waitForWebViewDevToolsSocket(15);
+  if (!socketName) throw new Error('WebView DevTools socket not exposed for Account toggle');
+  return withWebViewCdpSession(socketName, async ({ getSession, ensureOnPath }) => {
+    if (!confirmOpenNow) {
+      await ensureOnPath('/account.html');
+    }
+    const session = getSession();
+
+    const readSectionExpr = `(() => {
+      const more = document.getElementById('accountMore') || document.body;
+      const headings = Array.from(more.querySelectorAll('h2,h3,h4,legend,label,span,div,p,section'));
+      const container = headings.find((el) => /crash reports|raporty o awariach/i.test(el.textContent || '') && el.querySelector('button, input[type="checkbox"], [role="switch"]'))
+        || more.querySelector('[data-diagnostics-consent], #diagnosticsConsentSection')
+        || more;
+      const ctrl = container.querySelector('input[type="checkbox"], [role="switch"], button');
+      const visible = Boolean(ctrl && !ctrl.hidden && window.getComputedStyle(ctrl).display !== 'none');
+      const isChecked = ctrl ? (ctrl.type === 'checkbox' ? Boolean(ctrl.checked) : (ctrl.getAttribute('aria-checked') === 'true' || /turn off|wyłącz/i.test(ctrl.textContent || ''))) : null;
+      return {
+        found: Boolean(ctrl),
+        visible,
+        isChecked,
+        sectionText: (container.textContent || '').trim().slice(0, 400),
+      };
+    })()`;
+
+    if (readOnly) {
+      for (let i = 0; i < 10; i += 1) {
+        const info = await session.evaluate(readSectionExpr);
+        if (info?.found) return info;
+        await sleep(1000);
+      }
+      return session.evaluate(readSectionExpr);
+    }
+
+    if (!confirmOpenNow) {
+      let toggled = false;
+      for (let i = 0; i < 12; i += 1) {
+        const res = await session.evaluate(`(() => {
+          const more = document.getElementById('accountMore') || document.body;
+          const container = Array.from(more.querySelectorAll('section,div,fieldset')).find(
+            (el) => /crash reports|raporty o awariach/i.test(el.textContent || '') && el.querySelector('button, input[type="checkbox"], [role="switch"]')
+          ) || more.querySelector('[data-diagnostics-consent], #diagnosticsConsentSection');
+          if (!container) return { ready: false, reason: 'section_missing' };
+          const ctrl = container.querySelector('input[type="checkbox"], [role="switch"], button');
+          if (!ctrl) return { ready: false, reason: 'ctrl_missing' };
+          const isChecked = ctrl.type === 'checkbox' ? Boolean(ctrl.checked) : (ctrl.getAttribute('aria-checked') === 'true' || /turn off|wyłącz/i.test(ctrl.textContent || ''));
+          if (${JSON.stringify(targetGranted)} !== null && isChecked === ${JSON.stringify(Boolean(targetGranted))}) {
+            return { ready: true, alreadyDesired: true, isChecked };
+          }
+          ctrl.click();
+          return { ready: true, clicked: true, wasChecked: isChecked };
+        })()`);
+        if (res?.ready) {
+          toggled = true;
+          if (res.alreadyDesired || targetGranted === true) {
+            await sleep(1500);
+            return res;
+          }
+          break;
+        }
+        await sleep(1000);
+      }
+      if (!toggled) {
+        throw new Error('Account crash-reports toggle not found via CDP');
+      }
+      if (preOpenConfirmOnly) {
+        await sleep(800);
+        return { preOpened: true };
+      }
+    }
+
+    // Confirm withdrawal in the custom confirmation dialog.
+    for (let i = 0; i < 10; i += 1) {
+      try {
+        const confirmRes = await session.evaluate(`(() => {
+          const visible = (el) => {
+            if (!el || el.hidden) return false;
+            const st = window.getComputedStyle(el);
+            if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
+          const dialogs = Array.from(document.querySelectorAll('dialog[open], [role="dialog"], .account-delete-dialog')).filter(visible);
+          const dlg = dialogs[dialogs.length - 1];
+          if (!dlg) return { confirmed: false };
+          const btns = Array.from(dlg.querySelectorAll('button')).filter(visible);
+          const confirmBtn = btns.find((b) => /^(?:turn off|disable|confirm|wyłącz|wyłącz raporty|ok|yes|tak)$/i.test((b.textContent || '').trim()))
+            || btns.find((b) => !/^(?:cancel|close|anuluj|zamknij|×|x)$/i.test((b.textContent || '').trim()));
+          if (!confirmBtn) return { confirmed: false };
+          confirmBtn.click();
+          return { confirmed: true, label: (confirmBtn.textContent || '').trim() };
+        })()`);
+        if (confirmRes?.confirmed) {
+          if (typeof onAfterConfirmClick === 'function') {
+            try {
+              await onAfterConfirmClick(session, confirmRes);
+            } catch {
+              // Screenshot capture is best-effort only.
+            }
+          }
+          return confirmRes;
+        }
+      } catch (err) {
+        // Process may die/restart immediately upon confirmation (expected for D4a/D4b/D4).
+        return { confirmed: true, cdpDisconnected: err.message };
+      }
+      await sleep(500);
+    }
+    throw new Error('Account withdrawal confirmation dialog button not found via CDP');
+  });
+}
+
+function createScreenCaptureSession(outDir) {
+  const screensDir = path.join(outDir, 'screens');
+  mkdirSync(screensDir, { recursive: true });
+  const records = [];
+  return {
+    screensDir,
+    records,
+    flush() {
+      try {
+        writeFileSync(path.join(screensDir, 'screens-manifest.json'), `${JSON.stringify({ screens: records }, null, 2)}\n`);
+      } catch {
+        // Ignore screenshot manifest write errors.
+      }
+    },
+  };
+}
+
+function captureForegroundAppPng(screenSession, { id, phase, label, fileName, pkgName = PACKAGE_ID }) {
+  try {
+    if (!isEmulatorPresentInAdbDevices().present) {
+      screenSession.records.push({ id, phase, label, file: fileName, status: 'missing', reason: 'emulator_lost' });
+      return false;
+    }
+    const fg = getAppForegroundState(pkgName);
+    if (!fg.inForeground) {
+      logInfo(`[qa-screen] Skipping ${fileName}: app ${pkgName} not in foreground`);
+      screenSession.records.push({ id, phase, label, file: fileName, status: 'missing', reason: 'app_not_in_foreground' });
+      return false;
+    }
+    const pngBuf = execFileSync('adb', ['exec-out', 'screencap', '-p'], {
+      encoding: null,
+      timeoutMs: 20_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    if (!isPngBuffer(pngBuf)) {
+      screenSession.records.push({ id, phase, label, file: fileName, status: 'missing', reason: 'invalid_png_header' });
+      return false;
+    }
+    writeFileSync(path.join(screenSession.screensDir, fileName), pngBuf);
+    screenSession.records.push({ id, phase, label, file: fileName, status: 'captured', bytes: pngBuf.length });
+    logInfo(`[qa-screen] Captured ${fileName} (${pngBuf.length} bytes)`);
+    return true;
+  } catch (err) {
+    screenSession.records.push({ id, phase, label, file: fileName, status: 'missing', reason: String(err.message || 'screencap_failed').slice(0, 160) });
+    logInfo(`[qa-screen] Missing ${fileName}: ${err.message}`);
+    return false;
+  }
+}
+
+async function captureFirstLaunchPromptLanguageScreens(screenSession) {
+  try {
+    const socketName = await waitForWebViewDevToolsSocket(10);
+    if (!socketName) {
+      for (const lang of ['pl', 'en']) {
+        screenSession.records.push({ id: `core_prompt_${lang}`, phase: 'D1', label: `First-launch consent prompt (${lang.toUpperCase()})`, file: `core-prompt-${lang}.png`, status: 'missing', reason: 'cdp_socket_missing' });
+      }
+      return;
+    }
+    await withWebViewCdpSession(socketName, async ({ getSession }) => {
+      const session = getSession();
+      const initial = await session.evaluate(`(() => {
+        const lang = (window.I18N && typeof window.I18N.getLang === 'function' && window.I18N.getLang())
+          || document.documentElement.lang
+          || '';
+        return { lang };
+      })()`);
+
+      for (const lang of ['pl', 'en']) {
+        const prep = await session.evaluate(`(() => {
+          if (window.I18N && typeof window.I18N.setLang === 'function') {
+            window.I18N.setLang(${JSON.stringify(lang)});
+          } else {
+            const btn = document.querySelector('.lang-btn[data-lang=' + ${JSON.stringify(lang)} + ']');
+            if (btn) btn.click();
+          }
+          const visible = (el) => {
+            if (!el || el.hidden) return false;
+            const st = window.getComputedStyle(el);
+            if (!st || st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          };
+          const dlg = [document.getElementById('pokerDiagnosticsConsentDialog'), ...document.querySelectorAll('dialog[open], [role="dialog"]')]
+            .find((el) => visible(el) && /(?:i agree|zgadzam się|no, thanks|nie, dziękuję)/i.test(el.textContent || ''));
+          if (dlg && typeof dlg.scrollIntoView === 'function') {
+            dlg.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
+          }
+          const activeLang = (window.I18N && typeof window.I18N.getLang === 'function' && window.I18N.getLang()) || null;
+          return { visible: Boolean(dlg), activeLang };
+        })()`);
+        await sleep(500);
+        if (prep?.visible) {
+          captureForegroundAppPng(screenSession, {
+            id: `core_prompt_${lang}`,
+            phase: 'D1',
+            label: `First-launch consent prompt (${lang.toUpperCase()}, active=${prep.activeLang || 'unknown'})`,
+            fileName: `core-prompt-${lang}.png`,
+          });
+        } else {
+          screenSession.records.push({ id: `core_prompt_${lang}`, phase: 'D1', label: `First-launch consent prompt (${lang.toUpperCase()})`, file: `core-prompt-${lang}.png`, status: 'missing', reason: 'prompt_not_visible' });
+        }
+      }
+
+      if (initial?.lang === 'pl' || initial?.lang === 'en') {
+        await session.evaluate(`(() => {
+          if (window.I18N && typeof window.I18N.setLang === 'function') window.I18N.setLang(${JSON.stringify(initial.lang)});
+        })()`);
+        await sleep(300);
+      }
+    });
+  } catch (err) {
+    logInfo(`[qa-screen] Failed PL/EN prompt captures: ${err.message}`);
+  }
+}
+
+async function captureAccountSectionScreen(screenSession, { id, phase, label, fileName }) {
+  try {
+    const socketName = await waitForWebViewDevToolsSocket(12);
+    if (!socketName) {
+      screenSession.records.push({ id, phase, label, file: fileName, status: 'missing', reason: 'cdp_socket_missing' });
+      return false;
+    }
+    let ready = false;
+    await withWebViewCdpSession(socketName, async ({ getSession, ensureOnPath }) => {
+      await ensureOnPath('/account.html');
+      const session = getSession();
+      for (let i = 0; i < 8; i += 1) {
+        const res = await session.evaluate(`(() => {
+          const more = document.getElementById('accountMore') || document.body;
+          const container = Array.from(more.querySelectorAll('section,div,fieldset')).find(
+            (el) => /crash reports|raporty o awariach/i.test(el.textContent || '') && el.querySelector('button, input[type="checkbox"], [role="switch"]')
+          ) || more.querySelector('[data-diagnostics-consent], #diagnosticsConsentSection') || more;
+          if (!container) return { ok: false };
+          container.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
+          const r = container.getBoundingClientRect();
+          return { ok: r.width > 0 && r.height > 0 };
+        })()`);
+        if (res?.ok) {
+          ready = true;
+          break;
+        }
+        await sleep(500);
+      }
+    });
+    await sleep(400);
+    if (!ready) {
+      screenSession.records.push({ id, phase, label, file: fileName, status: 'missing', reason: 'account_more_section_missing' });
+      return false;
+    }
+    return captureForegroundAppPng(screenSession, { id, phase, label, fileName });
+  } catch (err) {
+    screenSession.records.push({ id, phase, label, file: fileName, status: 'missing', reason: String(err.message || 'capture_error').slice(0, 160) });
+    return false;
+  }
+}
+
+// App contract (PR agy/1306-t014-consent): window.PokerDiagnosticsQa.setFault(name) / clearFaults().
+// Crash faults are consumed once; fail_* faults stay armed until clearFaults().
+const QA_FAULT_NAMES = Object.freeze({
+  qaCrashBeforeCutoff: 'crash_before_cutoff',
+  qaCrashAfterCutoff: 'crash_after_cutoff',
+  qaCrashDuringPrefsWrite: 'crash_during_prefs_write',
+  qaFailNextPrefsWrite: 'fail_prefs_write',
+  qaFailReconcileWrite: 'fail_reconcile_write',
+  qaFailNextCleanup: 'fail_cleanup',
+});
+
+async function armQaCrashOrFailureHook(hookName) {
+  const fault = QA_FAULT_NAMES[hookName];
+  if (!fault) throw new Error(`Unknown QA hook ${hookName}`);
+  return callPokerDiagnosticsQaViaCdp('setFault', fault, { navigateTo: null, allowError: true });
+}
+
+async function clearQaFaults() {
+  return callPokerDiagnosticsQaViaCdp('clearFaults', undefined, { navigateTo: null, allowError: true });
+}
+
+async function triggerWithdrawalWithArmedCrashHook(hookName, pidBefore) {
+  const hookRes = await armQaCrashOrFailureHook(hookName);
+  const pidNow = getAppPid();
+  if (!pidNow || pidNow !== pidBefore || (hookRes?.error && /closed|target|socket/i.test(hookRes.error))) {
+    return { hookRes, triggeredDirectly: true };
+  }
+  await driveAccountToggleViaCdp({ targetGranted: false });
+  return { hookRes, triggeredDirectly: false };
+}
+
+async function waitForProcessDeath(oldPid, maxWaitSec = 20, pkgName = PACKAGE_ID) {
+  if (!oldPid) {
+    const pidNow = resolveMainAppPidSafe(pkgName);
+    return { died: !pidNow, pidAfter: pidNow || '' };
+  }
+  for (let i = 0; i < maxWaitSec * 2; i += 1) {
+    const pidRes = adbAllowFail(['shell', 'pidof', pkgName], { timeoutMs: 10_000 });
+    const pidofStdout = pidRes.ok ? pidRes.stdout : '';
+    if (!isPidRunningInPidof(pidofStdout, oldPid)) {
+      return { died: true, pidAfter: resolveMainAppPidSafe(pkgName) || '' };
+    }
+    await sleep(500);
+  }
+  return { died: false, pidAfter: resolveMainAppPidSafe(pkgName) || '' };
+}
+
+async function relaunchAfterArmedCrashAndWaitForWebView(oldPid, phaseLabel, options = {}) {
+  const {
+    maxDeathWaitSec = 20,
+    maxSocketWaitSec = 35,
+    pkgName = PACKAGE_ID,
+  } = options;
+  const death = await waitForProcessDeath(oldPid, maxDeathWaitSec, pkgName);
+  if (!death.died) {
+    logInfo(`${phaseLabel}: expected process death for pid=${oldPid} within ${maxDeathWaitSec}s, but pid still alive (${death.pidAfter || 'unknown'})`);
+    return { death, newPid: death.pidAfter || '', socketName: null };
+  }
+
+  // Let ActivityManager finish crash teardown before cleanly force-stopping/launching.
+  await sleep(1000);
+  adbAllowFail(['shell', 'am', 'force-stop', pkgName], { timeoutMs: 15_000 });
+  coldStartApp();
+
+  const retryAtSec = Math.floor(maxSocketWaitSec / 2);
+  let retried = false;
+  for (let sec = 0; sec < maxSocketWaitSec; sec += 1) {
+    const newPid = resolveMainAppPidSafe(pkgName);
+    const fg = newPid ? getAppForegroundState(pkgName) : { inForeground: false };
+    if (newPid && newPid !== oldPid && fg.inForeground) {
+      const socketName = findWebViewDevToolsSocket(pkgName, { targetPid: newPid, requirePidMatch: true });
+      if (socketName) {
+        await waitForAppSettle(2);
+        return { death, newPid, socketName };
+      }
+    }
+    if (!retried && sec >= retryAtSec) {
+      retried = true;
+      logInfo(`${phaseLabel}: retrying coldStartApp after ${sec}s without foreground WebView socket`);
+      adbAllowFail(['shell', 'am', 'force-stop', pkgName], { timeoutMs: 15_000 });
+      coldStartApp();
+    }
+    await sleep(1000);
+  }
+
+  const finalPid = resolveMainAppPidSafe(pkgName);
+  logInfo(`${phaseLabel}: timed out after ${maxSocketWaitSec}s waiting for WebView DevTools socket (pid=${finalPid || 'none'})`);
+  return { death, newPid: finalPid || '', socketName: null };
+}
+
+async function waitForProcessRestart(oldPid, maxWaitSec = 20) {
+  let sawExit = false;
+  for (let i = 0; i < maxWaitSec * 2; i += 1) {
+    const pidNow = resolveMainAppPidSafe();
+    if (!pidNow || pidNow !== oldPid) sawExit = true;
+    if (sawExit && pidNow && pidNow !== oldPid) {
+      const fg = getAppForegroundState();
+      if (fg.inForeground) {
+        return { restarted: true, newPid: pidNow };
+      }
+    }
+    await sleep(500);
+  }
+  return { restarted: false, newPid: resolveMainAppPidSafe() };
+}
+
+function resolveMainAppPidSafe(pkgName = PACKAGE_ID) {
+  try {
+    return resolveMainAppPid(pkgName);
+  } catch {
+    return getAppPid(pkgName);
+  }
+}
+
+async function waitForPendingReportsDrain(maxWaitSec = 90) {
+  let latestPaths = listFullAppDataDirViaRunAs();
+  for (let elapsed = 0; elapsed < maxWaitSec; elapsed += 10) {
+    await waitForAppSettle(10);
+    assertEmulatorAlive(`drain-wait@${elapsed}s`);
+    latestPaths = listFullAppDataDirViaRunAs();
+    const remaining = latestPaths.filter(isCrashlyticsPendingReportFilePath);
+    if (elapsed >= 20 && remaining.length === 0) {
+      await waitForAppSettle(5);
+      break;
+    }
+  }
+  return latestPaths.filter(isCrashlyticsPendingReportFilePath);
+}
+
+function verifyRuntimeComponentsDisabled(manifestInfo, pkgName = PACKAGE_ID, { includeGate = true } = {}) {
+  const manifestTransport = (manifestInfo?.transportComponents || []).filter((c) => DATATRANSPORT_COMPONENT_NAMES.includes(c.name));
+  const manifestGates = manifestInfo?.gateComponents || [];
+  if (manifestTransport.length === 0 || manifestGates.length === 0) {
+    return {
+      allDisabled: false,
+      enabledUnexpectedly: ['missing_manifest_components'],
+      pkgComponents: {},
+    };
+  }
+  const pkgDump = adbAllowFail(['shell', 'dumpsys', 'package', pkgName], { timeoutMs: 15_000 });
+  if (!pkgDump.ok) {
+    return { allDisabled: false, enabledUnexpectedly: ['dumpsys_package_failed'], pkgComponents: {} };
+  }
+  const pkgComponents = parseDumpsysPackageComponents(pkgDump.stdout, pkgName);
+  // The gate may legitimately stay enabled when an older-version grant is read as `unset` (plan §2/§4.7);
+  // callers checking only the transport kill switch pass includeGate=false.
+  const targets = [
+    ...DATATRANSPORT_COMPONENT_NAMES,
+    ...(includeGate ? manifestGates.map((g) => g.name) : []),
+  ];
+  const manifestList = [
+    ...(manifestInfo?.transportComponents || []),
+    ...(includeGate ? manifestGates : []),
+  ];
+  const res = areComponentsDisabledInRuntime(targets, manifestList, pkgComponents);
+  return { ...res, pkgComponents };
+}
+
+function triggerSystemStartBeforeLobby(pkgName = PACKAGE_ID) {
+  const dumpRes = adbAllowFail(['shell', 'dumpsys', 'jobscheduler'], { timeoutMs: 15_000 });
+  const jobs = dumpRes.ok ? parseJobSchedulerJobs(dumpRes.stdout, pkgName) : [];
+  const jobRunOutputs = [];
+  for (const job of jobs) {
+    const runRes = adbAllowFail(['shell', 'cmd', 'jobscheduler', 'run', '-f', pkgName, job.jobId], { timeoutMs: 15_000 });
+    jobRunOutputs.push({
+      jobId: job.jobId,
+      service: job.service,
+      ok: runRes.ok,
+      output: `${runRes.stdout} ${runRes.stderr}`.trim().slice(0, 200),
+    });
+  }
+  const bcastRes = adbAllowFail([
+    'shell', 'am', 'broadcast', '-n',
+    `${pkgName}/com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver`,
+  ], { timeoutMs: 15_000 });
+  return {
+    jobsFound: jobs,
+    jobRunOutputs,
+    broadcastOk: bcastRes.ok,
+    broadcastOutput: `${bcastRes.stdout} ${bcastRes.stderr}`.trim().slice(0, 200),
+  };
+}
+
+async function runPostUpgradeSystemTriggerWithEvidence({
+  phaseLabel,
+  pkgName = PACKAGE_ID,
+  manifestInfo,
+  logcatPath,
+  maxWaitSec = 20,
+}) {
+  const trackedComponents = [
+    ...DATATRANSPORT_COMPONENT_NAMES,
+    ...((manifestInfo?.gateComponents || []).map((g) => g.name)),
+  ];
+  const allPidsBefore = getAllAppPids(pkgName);
+  const wasRunningBeforeTrigger = allPidsBefore.length > 0;
+  const compBefore = verifyRuntimeComponentsDisabled(manifestInfo, pkgName, { includeGate: false });
+  const beforeStates = extractDumpsysComponentStates(compBefore.pkgComponents, trackedComponents).states;
+
+  const trigLogStart = readLogcatLineCount(logcatPath) + 1;
+  const sysTrigger = triggerSystemStartBeforeLobby(pkgName);
+
+  const observedNewPidsSet = new Set();
+  let diagEval = { foundConsentSkipped: false, consentSkippedPids: [], pidsSeen: [], lines: [] };
+  for (let sec = 0; sec <= maxWaitSec; sec += 1) {
+    for (const pid of getAllAppPids(pkgName)) {
+      if (!allPidsBefore.includes(pid)) observedNewPidsSet.add(pid);
+    }
+    const trigLogEnd = readLogcatLineCount(logcatPath);
+    const trigLogText = readLogcatWindow(logcatPath, trigLogStart, trigLogEnd);
+    diagEval = findPokerDiagnosticsConsentSkippedInWindow(trigLogText, [...observedNewPidsSet], allPidsBefore);
+    if (diagEval.foundConsentSkipped) {
+      // Allow a brief beat after logging for any adjacent PackageManager disable call to settle.
+      await sleep(1000);
+      break;
+    }
+    if (sec < maxWaitSec) await sleep(1000);
+  }
+
+  let compAfter = verifyRuntimeComponentsDisabled(manifestInfo, pkgName, { includeGate: false });
+  if (diagEval.foundConsentSkipped && !compAfter.allDisabled) {
+    await sleep(2000);
+    compAfter = verifyRuntimeComponentsDisabled(manifestInfo, pkgName, { includeGate: false });
+  }
+  const finalLogEnd = readLogcatLineCount(logcatPath);
+  diagEval = findPokerDiagnosticsConsentSkippedInWindow(
+    readLogcatWindow(logcatPath, trigLogStart, finalLogEnd),
+    [...observedNewPidsSet],
+    allPidsBefore,
+  );
+  const afterStates = extractDumpsysComponentStates(compAfter.pkgComponents, trackedComponents).states;
+
+  let diagnosis = 'components_disabled_after_trigger';
+  if (!compAfter.allDisabled) {
+    if (diagEval.foundConsentSkipped && !wasRunningBeforeTrigger) {
+      diagnosis = 'app_bug_components_enabled_after_consent_skipped';
+    } else if (wasRunningBeforeTrigger) {
+      diagnosis = 'app_already_running_before_trigger';
+    } else {
+      diagnosis = 'no_new_pid_consent_skipped_log_within_timeout';
+    }
+  }
+
+  const allObservedNewPids = [...new Set([
+    ...observedNewPidsSet,
+    ...(diagEval.pidsSeen || []).filter((pid) => !allPidsBefore.includes(pid)),
+  ])];
+
+  const evidence = {
+    diagnosis,
+    wasRunningBeforeTrigger,
+    allPidsBefore,
+    observedNewPids: allObservedNewPids,
+    jobsFound: sysTrigger.jobsFound.length,
+    jobRunOutputs: sysTrigger.jobRunOutputs,
+    broadcastOk: sysTrigger.broadcastOk,
+    broadcastOutput: sysTrigger.broadcastOutput,
+    beforeStates,
+    afterStates,
+    enabledUnexpectedlyAfter: compAfter.enabledUnexpectedly,
+    foundConsentSkipped: diagEval.foundConsentSkipped,
+    consentSkippedPids: diagEval.consentSkippedPids,
+    pidsSeenInDiagLog: diagEval.pidsSeen,
+    pokerDiagnosticsLines: diagEval.lines,
+  };
+
+  process.stdout.write(
+    `\n[qa-trigger] === ${phaseLabel} system-trigger evidence ===\n`
+    + `diagnosis=${evidence.diagnosis}\n`
+    + `wasRunningBefore=${evidence.wasRunningBeforeTrigger}, allPidsBefore=${JSON.stringify(evidence.allPidsBefore)}, observedNewPids=${JSON.stringify(evidence.observedNewPids)}\n`
+    + `jobsFound=${evidence.jobsFound}, jobRunOutputs=${JSON.stringify(evidence.jobRunOutputs)}, broadcastOk=${evidence.broadcastOk}\n`
+    + `beforeStates=${JSON.stringify(evidence.beforeStates)}\n`
+    + `afterStates=${JSON.stringify(evidence.afterStates)}\n`
+    + `consentSkippedFound=${evidence.foundConsentSkipped}, consentSkippedPids=${JSON.stringify(evidence.consentSkippedPids)}\n`
+    + `PokerDiagnostics lines (${evidence.pokerDiagnosticsLines.length}):\n`
+    + `${evidence.pokerDiagnosticsLines.length ? evidence.pokerDiagnosticsLines.join('\n') : '(none)'}\n`,
+  );
+
+  return { sysTrigger, compAfter, evidence };
+}
+
+function runBmgrBackupAndRestore(apkPath, pkgName = PACKAGE_ID) {
+  const enabledRes = adbAllowFail(['shell', 'bmgr', 'enabled'], { timeoutMs: 10_000 });
+  if (!enabledRes.ok || /not\s+supported/i.test(`${enabledRes.stdout} ${enabledRes.stderr}`)) {
+    return { supported: false, restored: false, reason: `bmgr enabled unavailable: ${(enabledRes.stderr || enabledRes.stdout).trim()}` };
+  }
+  adbAllowFail(['shell', 'bmgr', 'enable', 'true'], { timeoutMs: 10_000 });
+  const transportsRes = adbAllowFail(['shell', 'bmgr', 'list', 'transports'], { timeoutMs: 10_000 });
+  const parsedTransports = parseBmgrTransports(transportsRes.stdout);
+  if (!parsedTransports.localTransport) {
+    return { supported: false, restored: false, reason: `No LocalTransport in bmgr list transports (${parsedTransports.transports.join(', ') || 'none'})` };
+  }
+  adbAllowFail(['shell', 'bmgr', 'transport', parsedTransports.localTransport], { timeoutMs: 10_000 });
+  const backupRes = adbAllowFail(['shell', 'bmgr', 'backupnow', pkgName], { timeoutMs: 30_000 });
+  const backupEval = evaluateBmgrResult({ output: backupRes.stdout, stderr: backupRes.stderr, ok: backupRes.ok });
+  if (!backupEval.supported) {
+    return { supported: false, restored: false, reason: `bmgr backupnow unsupported: ${backupEval.reason}` };
+  }
+  if (!backupEval.success) {
+    return { supported: true, restored: false, reason: `bmgr backupnow failed: ${backupEval.reason}` };
+  }
+
+  installFreshApk(apkPath, pkgName);
+  let restoreRes = adbAllowFail(['shell', 'bmgr', 'restore', '1', pkgName], { timeoutMs: 30_000 });
+  let restoreEval = evaluateBmgrResult({ output: restoreRes.stdout, stderr: restoreRes.stderr, ok: restoreRes.ok });
+  if (!restoreEval.success) {
+    restoreRes = adbAllowFail(['shell', 'bmgr', 'restore', pkgName], { timeoutMs: 30_000 });
+    restoreEval = evaluateBmgrResult({ output: restoreRes.stdout, stderr: restoreRes.stderr, ok: restoreRes.ok });
+  }
+  if (!restoreEval.supported) {
+    return { supported: false, restored: false, reason: `bmgr restore unsupported: ${restoreEval.reason}` };
+  }
+  return {
+    supported: true,
+    restored: restoreEval.success,
+    transport: parsedTransports.localTransport,
+    reason: restoreEval.reason,
+  };
+}
+
+function analyzePcapWindows(pcapPath, pcapMarkers, windows) {
+  const tsharkText = runTshark(pcapPath);
+  const clock = computePcapClockOffset(tsharkText, pcapMarkers || []);
+  const offsetSec = clock.offsetSec;
+  const summaries = {};
+  for (const [winKey, range] of Object.entries(windows || {})) {
+    if (!Array.isArray(range) || typeof range[0] !== 'number') continue;
+    summaries[winKey] = extractHostsFromCaptureText(tsharkText, {
+      minEpoch: range[0] + offsetSec,
+      ...(typeof range[1] === 'number' ? { maxEpoch: range[1] + offsetSec } : {}),
+    });
+  }
+  return { tsharkText, offsetSec, clock, summaries };
+}
+
+function buildSafeWindowReportMap(summaries, routeDevByWindow) {
+  const out = {};
+  for (const [winKey, summary] of Object.entries(summaries || {})) {
+    out[winKey] = {
+      routeDev: routeDevByWindow?.[winKey] || 'none',
+      diagnosticsHosts: summary?.diagnosticsHosts || {},
+      internetHosts: getNonDiagnosticsInternetHosts(summary?.hostCounts || {}),
+    };
+  }
+  return out;
+}
+
+function cmdBumpConsentVersion() {
+  const mobilePokerDir = process.argv[3];
+  const metaOutPath = process.argv[4] || '';
+  if (!mobilePokerDir) throw new Error('Usage: bump-consent-version <mobilePokerDir> [metaOutPath]');
+  const filesMap = collectTextFilesMap(mobilePokerDir);
+  const bumped = bumpConsentVersionInSource(filesMap);
+  for (const [relPath, updated] of Object.entries(bumped.updatedFiles)) {
+    writeFileSync(path.join(mobilePokerDir, relPath), updated, 'utf8');
+  }
+  const meta = {
+    previousVersion: bumped.previousVersion,
+    nextVersion: bumped.nextVersion,
+    matchedLocations: bumped.matchedLocations,
+  };
+  if (metaOutPath) {
+    mkdirSync(path.dirname(metaOutPath), { recursive: true });
+    writeFileSync(metaOutPath, JSON.stringify(meta, null, 2));
+  }
+  process.stdout.write(`${JSON.stringify(meta)}\n`);
+}
+
+function cmdVerifyApkPairSignature() {
+  const apkA = process.argv[3];
+  const apkB = process.argv[4];
+  if (!apkA || !apkB) throw new Error('Usage: verify-apk-pair-signature <apkA> <apkB>');
+  const apksigner = findSdkBinary('apksigner');
+  if (!apksigner) throw new Error('apksigner binary not found');
+  const outA = runCmd(apksigner, ['verify', '--verbose', '--print-certs', apkA], { timeoutMs: 30_000 });
+  const outB = runCmd(apksigner, ['verify', '--verbose', '--print-certs', apkB], { timeoutMs: 30_000 });
+  const shaA = parseApksignerCertSha256(outA);
+  const shaB = parseApksignerCertSha256(outB);
+  if (!shaA || !shaB || shaA !== shaB) {
+    const digestLines = (text) => String(text || '').split(/\r?\n/).filter((l) => /digest|Signer|Verified/i.test(l)).slice(0, 8).join(' | ');
+    throw new Error(`APK signing certificate mismatch: shaA=${shaA || 'missing'}, shaB=${shaB || 'missing'}; A: ${digestLines(outA)}; B: ${digestLines(outB)}`);
+  }
+  process.stdout.write(`Verified matching APK signing certificate SHA-256: ${shaA}\n`);
+}
+
+function cmdVerifyD8Static() {
+  const apkPath = process.argv[3];
+  const wwwDir = process.argv[4];
+  if (!apkPath || !wwwDir) throw new Error('Usage: verify-d8-static <apkPath> <wwwDir>');
+  const dumped = dumpApkMergedManifest(apkPath);
+  const manifest = inspectT014MergedManifest(dumped.text, 'pl.kcswh.arcadepoker');
+  if (!manifest.ok || manifest.pokerDiagnosticsEnabled !== 'false') {
+    throw new Error(`D8 static manifest check failed: ok=${manifest.ok}, pokerDiagnosticsEnabled=${manifest.pokerDiagnosticsEnabled}, hasFirebaseInit=${manifest.hasFirebaseInitProvider}`);
+  }
+  const bundleFiles = collectTextFilesMap(wwwDir);
+  const hookCheck = checkPackagedBundleForStageQaHook(bundleFiles);
+  if (!hookCheck.ok) {
+    throw new Error(`D8 static bundle check found Stage QA hook symbols: ${JSON.stringify(hookCheck.findings)}`);
+  }
+  process.stdout.write(`D8 static verification PASS: tool=${dumped.tool}, pkg=${manifest.packageName}, pokerDiagnosticsEnabled=${manifest.pokerDiagnosticsEnabled}, bundleFiles=${Object.keys(bundleFiles).length}\n`);
+}
+
+async function cmdTestT014Core() {
+  const outDir = process.env.QA_OUT_DIR;
+  const apkDir = process.env.APK_DIR;
+  const t014Pr = process.env.T014_PR || '0';
+  const t014Sha = process.env.T014_SHA;
+  if (!outDir || !apkDir || !t014Sha) throw new Error('QA_OUT_DIR, APK_DIR, T014_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+
+  const logcatPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'qa-logcat-t014-core.txt');
+  let logcatHandle = null;
+  const screenSession = createScreenCaptureSession(outDir);
+  const checks = [];
+  const state = {
+    t014Pr,
+    t014Sha,
+    executionCompleted: false,
+    failedPhase: null,
+    clockInfo: { offsetMs: 0, tzOffsetMs: 0, year: new Date().getUTCFullYear(), refMonth: new Date().getUTCMonth() + 1 },
+    staticManifest: null,
+    coreStartEpoch: Date.now() / 1000,
+    scenarioWindows: {},
+    windows: {},
+    routeDevByWindow: {},
+    pcapMarkers: [],
+    checks,
+  };
+
+  let currentPhase = 't014-core:init';
+  try {
+    currentPhase = 't014-core:static-manifest';
+    const apkPath = findApkPath(apkDir, t014Sha);
+    const dumped = dumpApkMergedManifest(apkPath);
+    const manifestInfo = inspectT014MergedManifest(dumped.text, PACKAGE_ID);
+    state.staticManifest = {
+      tool: dumped.tool,
+      packageName: manifestInfo.packageName,
+      hasFirebaseInitProvider: manifestInfo.hasFirebaseInitProvider,
+      crashlyticsCollectionEnabled: manifestInfo.crashlyticsCollectionEnabled,
+      pokerDiagnosticsEnabled: manifestInfo.pokerDiagnosticsEnabled,
+      transportDefaultsDisabled: manifestInfo.transportDefaultsDisabled,
+    };
+    const staticOk = manifestInfo.ok && manifestInfo.pokerDiagnosticsEnabled === 'true' && manifestInfo.transportDefaultsDisabled;
+    checks.push({
+      id: 't014_core_static_manifest',
+      phase: 'T014 Static',
+      name: 'Merged manifest has no FirebaseInitProvider, eligibility=true, components disabled',
+      status: staticOk ? 'PASS' : 'FAIL',
+      details: `tool=${dumped.tool}, firebaseInit=${manifestInfo.hasFirebaseInitProvider}, collection=${manifestInfo.crashlyticsCollectionEnabled}, eligible=${manifestInfo.pokerDiagnosticsEnabled}, transportDisabled=${manifestInfo.transportDefaultsDisabled}`,
+    });
+    if (!staticOk) throw new Error('Static manifest check failed for T014 Core');
+
+    currentPhase = 't014-core:preflight';
+    await ensureEmulatorReadyBeforeScenarios('T014 Core');
+    logcatHandle = startBackgroundLogcat(logcatPath);
+    await logcatHandle.ensureRunning(currentPhase);
+    state.clockInfo = probeDeviceClockInfo();
+    emitPcapMarker(state, 't014-core-start');
+    state.coreStartEpoch = Date.now() / 1000;
+
+    // D1: Fresh install -> prompt -> No, thanks -> selftest, crash, relaunch
+    currentPhase = 't014-core:d1';
+    await logcatHandle.ensureRunning(currentPhase);
+    const d1Start = Date.now() / 1000;
+    const d1LogStart = readLogcatLineCount(logcatPath) + 1;
+    installFreshApk(apkPath);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(4);
+    const d1Pid1 = resolveMainAppPidSafe();
+    const d1Prompt = await inspectPromptViaCdp(10);
+    if (!d1Prompt.visible) throw new Error('D1: expected consent prompt on fresh install');
+    await captureFirstLaunchPromptLanguageScreens(screenSession);
+    await clickPromptChoiceViaCdp('decline');
+    const d1ConsentAfter = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    await triggerSelfTest();
+    await waitForAppSettle(4);
+    await triggerAndVerifyAppCrash({ phaseLabel: 'D1', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+    coldStartApp();
+    await waitForAppSettle(3);
+    const d1Pid2 = resolveMainAppPidSafe();
+    const d1RePrompt = await inspectPromptViaCdp(4);
+    await runOnlineNoDiagWindow(state, 'd1', 20);
+    const d1LogEnd = readLogcatLineCount(logcatPath);
+    const d1Files = listFullAppDataDirViaRunAs();
+    const d1Forbidden = matchForbiddenPreConsentPaths(d1Files);
+    const d1LogEval = evaluateTestCPreLogcat(readLogcatWindow(logcatPath, d1LogStart, d1LogEnd), [d1Pid1, d1Pid2].filter(Boolean));
+    const d1End = Date.now() / 1000;
+    state.scenarioWindows.d1 = [d1Start, d1End];
+    const d1Ok = d1ConsentAfter?.state === 'denied' && d1ConsentAfter?.firebaseInitialized === false && !d1RePrompt.visible && d1Forbidden.ok && d1LogEval.ok;
+    checks.push({
+      id: 'd1_refusal_no_thanks',
+      phase: 'D1',
+      name: 'Prompt No, thanks -> denied, 0 SDK files, no re-prompt',
+      status: d1Ok ? 'PASS' : 'FAIL',
+      details: `consent=${JSON.stringify(d1ConsentAfter)}, reprompt=${d1RePrompt.visible}, forbiddenFiles=${d1Forbidden.matchedPaths.length}, logcatOk=${d1LogEval.ok}`,
+    });
+    // Evidence only: Account #accountMore toggle in OFF state (signed-out guest after D1 decline).
+    await captureAccountSectionScreen(screenSession, {
+      id: 'core_account_toggle_off',
+      phase: 'D1',
+      label: 'Account #accountMore crash-reports toggle OFF (guest)',
+      fileName: 'core-account-toggle-off.png',
+    });
+
+    // D2: Fresh install -> Back without choice -> unset, 0 SDK files, prompt returns
+    currentPhase = 't014-core:d2';
+    await logcatHandle.ensureRunning(currentPhase);
+    const d2Start = Date.now() / 1000;
+    const d2LogStart = readLogcatLineCount(logcatPath) + 1;
+    installFreshApk(apkPath);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(4);
+    const d2Pid1 = resolveMainAppPidSafe();
+    const d2Prompt = await inspectPromptViaCdp(10);
+    if (!d2Prompt.visible) throw new Error('D2: expected consent prompt on fresh install');
+    adb(['shell', 'input', 'keyevent', '4'], { timeoutMs: 10_000 });
+    await waitForAppSettle(2);
+    const d2ConsentAfter = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    await triggerSelfTest();
+    await waitForAppSettle(4);
+    await triggerAndVerifyAppCrash({ phaseLabel: 'D2', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+    coldStartApp();
+    await waitForAppSettle(4);
+    const d2Pid2 = resolveMainAppPidSafe();
+    const d2PromptReturns = await inspectPromptViaCdp(10);
+    await runOnlineNoDiagWindow(state, 'd2', 20);
+    const d2LogEnd = readLogcatLineCount(logcatPath);
+    const d2Files = listFullAppDataDirViaRunAs();
+    const d2Forbidden = matchForbiddenPreConsentPaths(d2Files);
+    const d2LogEval = evaluateTestCPreLogcat(readLogcatWindow(logcatPath, d2LogStart, d2LogEnd), [d2Pid1, d2Pid2].filter(Boolean));
+    const d2End = Date.now() / 1000;
+    state.scenarioWindows.d2 = [d2Start, d2End];
+    const d2Ok = d2ConsentAfter?.state === 'unset' && d2ConsentAfter?.firebaseInitialized === false && d2PromptReturns.visible && d2Forbidden.ok && d2LogEval.ok;
+    checks.push({
+      id: 'd2_back_keeps_unset',
+      phase: 'D2',
+      name: 'Prompt Back -> unset, 0 SDK files, prompt returns',
+      status: d2Ok ? 'PASS' : 'FAIL',
+      details: `consent=${JSON.stringify(d2ConsentAfter)}, promptReturns=${d2PromptReturns.visible}, forbiddenFiles=${d2Forbidden.matchedPaths.length}, logcatOk=${d2LogEval.ok}`,
+    });
+
+    // D3: Grant via prompt -> selftest, crash, relaunch -> upload
+    currentPhase = 't014-core:d3';
+    await logcatHandle.ensureRunning(currentPhase);
+    const d3Start = Date.now() / 1000;
+    installFreshApk(apkPath);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(4);
+    const d3Prompt = await inspectPromptViaCdp(10);
+    if (!d3Prompt.visible) throw new Error('D3: expected consent prompt');
+    const d3ConsentEpoch = Date.now() / 1000;
+    await clickPromptChoiceViaCdp('agree');
+    const d3ConsentAfter = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    await triggerSelfTest();
+    await waitForAppSettle(4);
+    const d3PostFiles = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+    await triggerAndVerifyAppCrash({ phaseLabel: 'D3', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+    coldStartApp();
+    const d3Remaining = await waitForPendingReportsDrain(90);
+    const d3End = Date.now() / 1000;
+    state.scenarioWindows.d3 = [d3Start, d3End, d3ConsentEpoch];
+    const d3Ok = d3ConsentAfter?.state === 'granted' && d3ConsentAfter?.firebaseInitialized === true && !d3PostFiles.ok && d3Remaining.length === 0;
+    checks.push({
+      id: 'd3_grant_and_upload',
+      phase: 'D3',
+      name: 'Grant via prompt -> selftest, crash, drain',
+      status: d3Ok ? 'PASS' : 'FAIL',
+      details: `consent=${JSON.stringify(d3ConsentAfter)}, sdkFiles=${d3PostFiles.matchedPaths.length}, remainingPending=${d3Remaining.length}`,
+    });
+
+    // D14: Grant twice in a row while Firebase is running (shares D3 install)
+    currentPhase = 't014-core:d14';
+    await logcatHandle.ensureRunning(currentPhase);
+    const d14BeforeFiles = listFullAppDataDirViaRunAs().filter((p) => /PersistedInstallation|crashlytics/i.test(p));
+    const d14Call1 = await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    const d14Call2 = await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    const d14AfterFiles = listFullAppDataDirViaRunAs().filter((p) => /PersistedInstallation|crashlytics/i.test(p));
+    const d14FilesPreserved = d14BeforeFiles.length > 0 && d14BeforeFiles.every((p) => d14AfterFiles.includes(p));
+    const d14Ok = d14Call1?.state === 'granted' && d14Call1?.firebaseInitialized === true
+      && d14Call2?.state === 'granted' && d14Call2?.firebaseInitialized === true && d14FilesPreserved;
+    checks.push({
+      id: 'd14_idempotent_grant',
+      phase: 'D14',
+      name: 'Double grant while running is a no-op with intact SDK files',
+      status: d14Ok ? 'PASS' : 'FAIL',
+      details: `call1=${JSON.stringify(d14Call1)}, call2=${JSON.stringify(d14Call2)}, filesPreserved=${d14FilesPreserved}`,
+    });
+
+    // D12: Kill -> cold start without re-granting -> selftest (shares D3/D14 install)
+    currentPhase = 't014-core:d12';
+    await logcatHandle.ensureRunning(currentPhase);
+    const d12Start = Date.now() / 1000;
+    const d12LogStart = readLogcatLineCount(logcatPath) + 1;
+    forceStopAndStartApp();
+    await waitForAppSettle(4);
+    const d12Pid = resolveMainAppPidSafe();
+    const d12Prompt = await inspectPromptViaCdp(3);
+    const d12Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    await triggerSelfTest();
+    await waitForAppSettle(4);
+    const d12LogEnd = readLogcatLineCount(logcatPath);
+    const d12LogEval = evaluateTestCPostLogcat(readLogcatWindow(logcatPath, d12LogStart, d12LogEnd), d12Pid ? [d12Pid] : []);
+    // Crashlytics uploads queued non-fatal events at the next online app launch.
+    forceStopAndStartApp();
+    await waitForAppSettle(4);
+    const d12Remaining = await waitForPendingReportsDrain(90);
+    const d12End = Date.now() / 1000;
+    state.scenarioWindows.d12 = [d12Start, d12End];
+    const d12Ok = !d12Prompt.visible && d12Consent?.state === 'granted' && d12Consent?.firebaseInitialized === true && d12LogEval.ok && d12Remaining.length === 0;
+    checks.push({
+      id: 'd12_cold_start_selftest',
+      phase: 'D12',
+      name: 'Cold start without re-granting attaches reporter & sends selftest',
+      status: d12Ok ? 'PASS' : 'FAIL',
+      details: `reprompt=${d12Prompt.visible}, consent=${JSON.stringify(d12Consent)}, logcatOk=${d12LogEval.ok}, remaining=${d12Remaining.length}`,
+    });
+    // Evidence only: Account #accountMore toggle in ON state (signed-out guest with granted consent).
+    await captureAccountSectionScreen(screenSession, {
+      id: 'core_account_toggle_on',
+      phase: 'D12',
+      label: 'Account #accountMore crash-reports toggle ON (guest)',
+      fileName: 'core-account-toggle-on.png',
+    });
+
+    // D13: Injected cleanup failure -> grant refused -> cleanup retried next start
+    currentPhase = 't014-core:d13';
+    await logcatHandle.ensureRunning(currentPhase);
+    installFreshApk(apkPath);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(3);
+    await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    await waitForAppSettle(3);
+    const d13PidBefore = resolveMainAppPidSafe();
+    await armQaCrashOrFailureHook('qaFailNextCleanup');
+    await driveAccountToggleViaCdp({ targetGranted: false });
+    await waitForProcessRestart(d13PidBefore, 20);
+    await waitForAppSettle(3);
+    await armQaCrashOrFailureHook('qaFailNextCleanup');
+    const d13GrantAttempt = await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null, allowError: true });
+    const d13ConsentAfterFail = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    await clearQaFaults();
+    forceStopAndStartApp();
+    await waitForAppSettle(4);
+    const d13FilesAfterRetry = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+    const d13Refused = Boolean(d13GrantAttempt?.error) || d13ConsentAfterFail?.firebaseInitialized === false;
+    const d13Ok = d13Refused && d13ConsentAfterFail?.firebaseInitialized === false && d13FilesAfterRetry.ok;
+    checks.push({
+      id: 'd13_cleanup_failure_refuses_grant',
+      phase: 'D13',
+      name: 'Injected cleanup failure refuses grant and retries next start',
+      status: d13Ok ? 'PASS' : 'FAIL',
+      details: `grantAttempt=${JSON.stringify(d13GrantAttempt)}, afterFail=${JSON.stringify(d13ConsentAfterFail)}, cleanAfterRetry=${d13FilesAfterRetry.ok}`,
+    });
+
+    // D10: Injected prefs write failure on grant, withdrawal & reconcile
+    currentPhase = 't014-core:d10';
+    await logcatHandle.ensureRunning(currentPhase);
+    installFreshApk(apkPath);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(4);
+    await armQaCrashOrFailureHook('qaFailNextPrefsWrite');
+    const d10GrantFail = await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null, allowError: true });
+    const d10AfterGrantFail = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    const d10GrantFiles = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+    await clearQaFaults();
+    // Now grant normally, then inject prefs write failure on withdrawal + reconcile
+    await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    await waitForAppSettle(3);
+    const d10PidBefore = resolveMainAppPidSafe();
+    await armQaCrashOrFailureHook('qaFailNextPrefsWrite');
+    await armQaCrashOrFailureHook('qaFailReconcileWrite');
+    const d10LogStart = readLogcatLineCount(logcatPath) + 1;
+    await driveAccountToggleViaCdp({ targetGranted: false });
+    await waitForProcessRestart(d10PidBefore, 20);
+    await waitForAppSettle(3);
+    const d10AfterWithdraw = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    const d10AccountInfo = await driveAccountToggleViaCdp({ readOnly: true });
+    const d10WithdrawFiles = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+    await runOnlineNoDiagWindow(state, 'd10', 20);
+    const d10LogEnd = readLogcatLineCount(logcatPath);
+    const d10LogText = readLogcatWindow(logcatPath, d10LogStart, d10LogEnd);
+    const d10HasLogLines = hasAppLogcatLines(d10LogText, PACKAGE_ID, [d10PidBefore]);
+    const d10Cutoff = parseCutoffTimestampFromLogcat(d10LogText, state.clockInfo);
+    if (d10Cutoff.found) state.windows.d10 = [(d10Cutoff.cutoffMs - state.clockInfo.offsetMs) / 1000 + 6, state.windows.d10[1]];
+    const d10GrantOk = (Boolean(d10GrantFail?.error) || d10AfterGrantFail?.firebaseInitialized === false) && d10AfterGrantFail?.state === 'unset' && d10GrantFiles.ok;
+    const d10NoteOk = !d10AfterWithdraw?.saveFailed || /fail|error|nie udało|błąd|zapisa/i.test(d10AccountInfo?.sectionText || '');
+    const d10WithdrawOk = d10AfterWithdraw?.state === 'denied' && d10AfterWithdraw?.firebaseInitialized === false && d10WithdrawFiles.ok && d10NoteOk && d10HasLogLines && d10Cutoff.found;
+    checks.push({
+      id: 'd10_prefs_write_failure',
+      phase: 'D10',
+      name: 'Injected prefs write failure on grant, withdrawal & reconcile',
+      status: (d10GrantOk && d10WithdrawOk) ? 'PASS' : 'FAIL',
+      details: `grantFailOk=${d10GrantOk}, withdrawOk=${d10WithdrawOk}, hasLog=${d10HasLogLines}, cutoff=${d10Cutoff.found}, saveFailed=${Boolean(d10AfterWithdraw?.saveFailed)}, noteOk=${d10NoteOk}, afterWithdraw=${JSON.stringify(d10AfterWithdraw)}`,
+    });
+    // Evidence only: D10 "saving failed" note state in #accountMore.
+    await captureAccountSectionScreen(screenSession, {
+      id: 'core_d10_saving_failed',
+      phase: 'D10',
+      label: 'D10 Account #accountMore saving-failed note state (guest)',
+      fileName: 'core-d10-saving-failed.png',
+    });
+
+    // D11: bmgr backup + restore onto a fresh install (NOT_RUN if unsupported by emulator image)
+    currentPhase = 't014-core:d11';
+    await logcatHandle.ensureRunning(currentPhase);
+    installFreshApk(apkPath);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(3);
+    await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    await waitForAppSettle(4);
+    const bmgrRes = runBmgrBackupAndRestore(apkPath);
+    if (!bmgrRes.supported) {
+      checks.push({
+        id: 'd11_bmgr_backup_restore',
+        phase: 'D11',
+        name: 'bmgr backup + restore of granted install yields unset & prompt',
+        status: 'NOT_RUN',
+        details: `Emulator image cannot run bmgr backup/restore: ${bmgrRes.reason}`,
+      });
+    } else if (!bmgrRes.restored) {
+      checks.push({
+        id: 'd11_bmgr_backup_restore',
+        phase: 'D11',
+        name: 'bmgr backup + restore of granted install yields unset & prompt',
+        status: 'FAIL',
+        details: `bmgr restore failed: ${bmgrRes.reason}`,
+      });
+    } else {
+      coldStartApp();
+      await waitForAppSettle(4);
+      const d11Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+      const d11Prompt = await inspectPromptViaCdp(10);
+      const d11Files = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+      await runOnlineNoDiagWindow(state, 'd11', 20);
+      const d11Ok = d11Consent?.state === 'unset' && d11Consent?.firebaseInitialized === false && d11Prompt.visible && d11Files.ok;
+      checks.push({
+        id: 'd11_bmgr_backup_restore',
+        phase: 'D11',
+        name: 'bmgr backup + restore of granted install yields unset & prompt',
+        status: d11Ok ? 'PASS' : 'FAIL',
+        details: `transport=${bmgrRes.transport}, consent=${JSON.stringify(d11Consent)}, prompt=${d11Prompt.visible}, cleanFiles=${d11Files.ok}`,
+      });
+    }
+
+    emitPcapMarker(state, 't014-core-end');
+    state.executionCompleted = true;
+  } catch (err) {
+    handleEmulatorRunFailure({
+      err,
+      state,
+      currentPhase,
+      logcatPath,
+      logcatHandle,
+      checks,
+      errorCheckId: 't014_core_error',
+      errorPhase: 'T014 Core',
+      errorName: 'T014 Core execution',
+      skipAdbDiagOnStatic: currentPhase === 't014-core:static-manifest',
+    });
+  } finally {
+    monitorEmulatorLoss = false;
+    if (logcatHandle) logcatHandle.stop();
+    screenSession.flush();
+    writeFileSync(path.join(outDir, 't014-core-emulator.json'), JSON.stringify(state, null, 2));
+  }
+}
+
+async function cmdVerifyConsoleT014Core() {
+  const outDir = process.env.QA_OUT_DIR;
+  const t014Sha = process.env.T014_SHA;
+  if (!outDir || !t014Sha) throw new Error('QA_OUT_DIR and T014_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+  const res = existsSync(path.join(outDir, 't014-core-emulator.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-core-emulator.json'), 'utf8'))
+    : null;
+  const writeOut = (payload) => writeFileSync(path.join(outDir, 't014-core-console.json'), JSON.stringify(payload, null, 2));
+  const emptyPayload = { totalEventCount: 0, allowlistedKeys: {}, issueSummaries: [] };
+
+  if (!res || res.executionCompleted !== true) {
+    writeOut({
+      consoleCompleted: false,
+      checks: finalizePhaseChecks({
+        existingChecks: [],
+        executionCompleted: false,
+        expectedIds: EXPECTED_T014_CORE_CONSOLE_CHECK_IDS,
+        incompleteReason: resolveEmulatorIncompleteReason(res, 'T014 Core emulator execution incomplete'),
+      }),
+      ...emptyPayload,
+    });
+    process.exitCode = 1;
+    return;
+  }
+
+  const offsetMs = Number(res.clockInfo?.offsetMs || 0);
+  const toDeviceMs = (epochSec) => Math.floor(epochSec * 1000) + offsetMs;
+  const d1Win = (res.scenarioWindows?.d1 || [0, 0]).map(toDeviceMs);
+  const d2Win = (res.scenarioWindows?.d2 || [0, 0]).map(toDeviceMs);
+  const d3Win = (res.scenarioWindows?.d3 || [0, 0, 0]).map(toDeviceMs);
+  const d12Win = (res.scenarioWindows?.d12 || [0, 0]).map(toDeviceMs);
+  const overallStartIso = new Date(Math.floor(res.coreStartEpoch * 1000) + offsetMs - 5000).toISOString();
+
+  const evaluation = await pollCrashlyticsConsole({
+    expectedIds: EXPECTED_T014_CORE_CONSOLE_CHECK_IDS,
+    startTimeIso: overallStartIso,
+    incompleteCheckId: 'console_t014_core_api_error',
+    incompleteCheckPhase: 'Console Core',
+    emptyPayload,
+    writeOut,
+    evaluate: (allEvents, issuesById) => {
+      const d1 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d1Win[0] - 2000, windowEndMs: d1Win[1] + 2000, expectedSha: t014Sha });
+      const d2 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d2Win[0] - 2000, windowEndMs: d2Win[1] + 2000, expectedSha: t014Sha });
+      const d3 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d3Win[0] - 2000, windowEndMs: d3Win[1] + 2000, cutoffMs: d3Win[2] - 2000, expectedSha: t014Sha });
+      const d12 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d12Win[0] - 2000, windowEndMs: d12Win[1] + 2000, expectedSha: t014Sha });
+      const all = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d1Win[0] - 2000, expectedSha: t014Sha });
+      return { d1, d2, d3, d12, all };
+    },
+    isReady: (ev) => ev.d3.postCutoff.crashedByAdbFatalCount >= 1 && ev.d3.postCutoff.selftestHandledCount >= 1 && ev.d12.postCutoff.selftestHandledCount >= 1,
+    logLabel: (poll, issuesCount, ev) => `Console T014 Core poll #${poll}: issues=${issuesCount}, d1=${ev.d1.totalEventCount}, d2=${ev.d2.totalEventCount}, d3=${ev.d3.postCutoff.eventCount}, d12=${ev.d12.postCutoff.eventCount}`,
+  });
+  if (!evaluation) return;
+
+  const { d1, d2, d3, d12, all } = evaluation;
+  const checks = [
+    { id: 'console_d1_zero_events', phase: 'Console Core', name: 'D1 console has ZERO events', status: d1.totalEventCount === 0 ? 'PASS' : 'FAIL', details: `d1Events=${d1.totalEventCount}` },
+    { id: 'console_d2_zero_events', phase: 'Console Core', name: 'D2 console has ZERO events', status: d2.totalEventCount === 0 ? 'PASS' : 'FAIL', details: `d2Events=${d2.totalEventCount}` },
+    { id: 'console_d3_events', phase: 'Console Core', name: 'D3 console has 1 FATAL + selftest after consent, 0 before', status: (d3.preCutoff.eventCount === 0 && d3.postCutoff.crashedByAdbFatalCount === 1 && d3.postCutoff.selftestHandledCount >= 1) ? 'PASS' : 'FAIL', details: `pre=${d3.preCutoff.eventCount}, postFatal=${d3.postCutoff.crashedByAdbFatalCount}, postSelftest=${d3.postCutoff.selftestHandledCount}` },
+    { id: 'console_d12_selftest', phase: 'Console Core', name: 'D12 console has selftest:handled on cold start', status: d12.postCutoff.selftestHandledCount >= 1 ? 'PASS' : 'FAIL', details: `d12Selftest=${d12.postCutoff.selftestHandledCount}` },
+    { id: 'console_t014_core_keys_allowlist', phase: 'Console Core', name: 'T014 Core console customKeys allowlist, channel=stage & source_sha', status: (all.totalEventCount > 0 && all.keyValidation.ok) ? 'PASS' : 'FAIL', details: `events=${all.totalEventCount}, disallowed=[${all.keyValidation.disallowedKeys.join(',')}]` },
+    { id: 'console_t014_core_no_pii', phase: 'Console Core', name: 'T014 Core console events contain no PII', status: (all.totalEventCount > 0 && all.piiOk) ? 'PASS' : 'FAIL', details: `events=${all.totalEventCount}, findings=${all.piiFindings.length}` },
+  ];
+
+  writeOut({ consoleCompleted: true, checks, totalEventCount: all.totalEventCount, allowlistedKeys: all.keyValidation.allowlistedKeys, issueSummaries: all.issueSummaries });
+  if (checks.some((c) => c.status !== 'PASS')) process.exitCode = 1;
+}
+
+function cmdVerifyT014Core() {
+  const outDir = process.env.QA_OUT_DIR;
+  const pcapPath = process.env.PCAP_PATH;
+  const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+  if (!outDir) throw new Error('QA_OUT_DIR is required');
+  mkdirSync(outDir, { recursive: true });
+
+  const resEmu = existsSync(path.join(outDir, 't014-core-emulator.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-core-emulator.json'), 'utf8'))
+    : { t014Pr: process.env.T014_PR || '0', t014Sha: process.env.T014_SHA || '', executionCompleted: false, checks: [], windows: {}, routeDevByWindow: {}, pcapMarkers: [] };
+  const emuOk = resEmu.executionCompleted === true;
+  let windowSummaries = {};
+  if (pcapPath) inspectPcapStats('T014 Core', pcapPath);
+  if (emuOk && pcapPath && existsSync(pcapPath)) {
+    const { summaries } = analyzePcapWindows(pcapPath, resEmu.pcapMarkers, resEmu.windows);
+    windowSummaries = summaries;
+    resEmu.checks.push(
+      ...evaluateWindowZeroDiagnosticsNetwork({
+        hostSummary: summaries.d1,
+        routeDev: resEmu.routeDevByWindow?.d1 || 'none',
+        phase: 'D1',
+        netCheckId: 'd1_network_verified',
+        netCheckName: 'D1 internet control (eth0 route, non-diagnostics host)',
+        noDiagCheckId: 'd1_no_diagnostics_network',
+        noDiagCheckName: 'D1 zero diagnostics DNS/SNI',
+      }).checks,
+      ...evaluateWindowZeroDiagnosticsNetwork({
+        hostSummary: summaries.d2,
+        routeDev: resEmu.routeDevByWindow?.d2 || 'none',
+        phase: 'D2',
+        netCheckId: 'd2_network_verified',
+        netCheckName: 'D2 internet control (eth0 route, non-diagnostics host)',
+        noDiagCheckId: 'd2_no_diagnostics_network',
+        noDiagCheckName: 'D2 zero diagnostics DNS/SNI',
+      }).checks,
+      ...evaluateWindowZeroDiagnosticsNetwork({
+        hostSummary: summaries.d10,
+        routeDev: resEmu.routeDevByWindow?.d10 || 'none',
+        phase: 'D10',
+        netCheckId: 'd10_network_verified',
+        netCheckName: 'D10 internet control (eth0 route, non-diagnostics host)',
+        noDiagCheckId: 'd10_no_crashlytics_network',
+        noDiagCheckName: 'D10 zero Crashlytics upload after cutoff',
+        uploadOnly: true,
+      }).checks,
+    );
+  }
+
+  const resConsole = existsSync(path.join(outDir, 't014-core-console.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-core-console.json'), 'utf8'))
+    : { consoleCompleted: false, checks: [], totalEventCount: 0, allowlistedKeys: {}, issueSummaries: [] };
+
+  const coreIncompleteReason = resolveEmulatorIncompleteReason(resEmu, 'Emulator execution did not complete');
+  const allChecks = [
+    ...finalizePhaseChecks({ existingChecks: resEmu.checks, executionCompleted: emuOk, expectedIds: EXPECTED_T014_CORE_CHECK_IDS, incompleteReason: coreIncompleteReason }),
+    ...finalizePhaseChecks({ existingChecks: resConsole.checks, executionCompleted: resConsole.consoleCompleted === true, expectedIds: EXPECTED_T014_CORE_CONSOLE_CHECK_IDS, incompleteReason: coreIncompleteReason === 'emulator_lost' ? 'emulator_lost' : undefined }),
+  ];
+  const overallStatus = evaluateOverallStatus(allChecks, EXPECTED_ALL_T014_CORE_CHECK_IDS);
+  const summary = {
+    title: 'Android T014 Consent QA — Core (D1–D3, D10–D14)',
+    generatedAt: new Date().toISOString(),
+    t014Pr: resEmu.t014Pr || process.env.T014_PR || '0',
+    t014Sha: resEmu.t014Sha || process.env.T014_SHA || '',
+    overallStatus,
+    checks: allChecks,
+    windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
+    console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+  };
+  const md = formatT014SummaryMarkdown(summary);
+  writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
+  writeFileSync(path.join(outDir, 'summary.md'), md);
+  if (summaryFile) appendFileSync(summaryFile, `${md}\n`, 'utf8');
+  process.stdout.write(`${md}\n`);
+  if (overallStatus !== 'PASS') process.exitCode = 1;
+}
+
+async function cmdTestT014WithdrawalA() {
+  const outDir = process.env.QA_OUT_DIR;
+  const apkDir = process.env.APK_DIR;
+  const t014Pr = process.env.T014_PR || '0';
+  const t014Sha = process.env.T014_SHA;
+  if (!outDir || !apkDir || !t014Sha) throw new Error('QA_OUT_DIR, APK_DIR, T014_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+
+  const logcatPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'qa-logcat-t014-withdrawal-a.txt');
+  let logcatHandle = null;
+  const screenSession = createScreenCaptureSession(outDir);
+  const checks = [];
+  const state = {
+    t014Pr,
+    t014Sha,
+    executionCompleted: false,
+    failedPhase: null,
+    clockInfo: { offsetMs: 0, tzOffsetMs: 0, year: new Date().getUTCFullYear(), refMonth: new Date().getUTCMonth() + 1 },
+    withdrawalStartEpoch: Date.now() / 1000,
+    scenarioWindows: {},
+    cutoffs: {},
+    windows: {},
+    routeDevByWindow: {},
+    pcapMarkers: [],
+    checks,
+  };
+
+  let currentPhase = 't014-withdrawal-a:init';
+  try {
+    const apkPath = findApkPath(apkDir, t014Sha);
+    const manifestInfo = inspectT014MergedManifest(dumpApkMergedManifest(apkPath).text, PACKAGE_ID);
+    currentPhase = 't014-withdrawal-a:preflight';
+    await ensureEmulatorReadyBeforeScenarios('T014 Withdrawal A');
+    await ensureAdbRoot();
+    logcatHandle = startBackgroundLogcat(logcatPath);
+    await logcatHandle.ensureRunning('t014-withdrawal-a:preflight');
+    state.clockInfo = probeDeviceClockInfo();
+    emitPcapMarker(state, 't014-wa-start');
+    state.withdrawalStartEpoch = Date.now() / 1000;
+
+    // D4: Granted -> withdraw in Account -> automatic restart via :restart
+    currentPhase = 't014-withdrawal-a:d4';
+    await logcatHandle.ensureRunning(currentPhase);
+    const d4Start = Date.now() / 1000;
+    installFreshApk(apkPath);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(3);
+    await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    await waitForAppSettle(3);
+    const d4PidBefore = resolveMainAppPidSafe();
+    await driveAccountToggleViaCdp({ targetGranted: false, preOpenConfirmOnly: true });
+    try {
+      const sockDlg = await waitForWebViewDevToolsSocket(5);
+      if (sockDlg) {
+        await withWebViewCdpSession(sockDlg, async ({ getSession }) => {
+          await getSession().evaluate(`(() => {
+            const dialogs = Array.from(document.querySelectorAll('dialog[open], [role="dialog"], .account-delete-dialog'));
+            const dlg = dialogs[dialogs.length - 1];
+            if (dlg && typeof dlg.scrollIntoView === 'function') dlg.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
+          })()`);
+        });
+        await sleep(300);
+        captureForegroundAppPng(screenSession, {
+          id: 'withdrawal_confirm_dialog',
+          phase: 'D4',
+          label: 'Account withdrawal confirmation dialog',
+          fileName: 'withdrawal-a-confirm-dialog.png',
+        });
+      } else {
+        screenSession.records.push({ id: 'withdrawal_confirm_dialog', phase: 'D4', label: 'Account withdrawal confirmation dialog', file: 'withdrawal-a-confirm-dialog.png', status: 'missing', reason: 'cdp_socket_missing' });
+      }
+    } catch (err) {
+      screenSession.records.push({ id: 'withdrawal_confirm_dialog', phase: 'D4', label: 'Account withdrawal confirmation dialog', file: 'withdrawal-a-confirm-dialog.png', status: 'missing', reason: String(err.message || 'confirm_capture_error').slice(0, 160) });
+    }
+
+    let progressCaptured = false;
+    const d4LogStart = readLogcatLineCount(logcatPath) + 1;
+    await driveAccountToggleViaCdp({
+      targetGranted: false,
+      confirmOpenNow: true,
+      onAfterConfirmClick: async (session) => {
+        await sleep(120);
+        const progressVisible = await session.evaluate(`(() => {
+          const text = (document.body && document.body.innerText) || '';
+          const matchEl = Array.from(document.querySelectorAll('dialog[open], [role="dialog"], button, p, div, span')).find(
+            (el) => /wyłączanie raportów|turning off|disabling/i.test(el.textContent || '')
+          );
+          if (matchEl && typeof matchEl.scrollIntoView === 'function') {
+            matchEl.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
+          }
+          return /wyłączanie raportów|turning off|disabling/i.test(text);
+        })()`);
+        if (progressVisible) {
+          progressCaptured = captureForegroundAppPng(screenSession, {
+            id: 'withdrawal_progress_state',
+            phase: 'D4',
+            label: 'Withdrawal "Wyłączanie raportów…" progress state',
+            fileName: 'withdrawal-a-progress.png',
+          });
+        }
+      },
+    });
+    if (!progressCaptured && !screenSession.records.some((r) => r.id === 'withdrawal_progress_state')) {
+      screenSession.records.push({
+        id: 'withdrawal_progress_state',
+        phase: 'D4',
+        label: 'Withdrawal "Wyłączanie raportów…" progress state',
+        file: 'withdrawal-a-progress.png',
+        status: 'missing',
+        reason: 'progress_text_not_observed_before_process_restart',
+      });
+    }
+
+    const d4Restart = await waitForProcessRestart(d4PidBefore, 20);
+    await waitForAppSettle(3);
+    const d4LogEnd = readLogcatLineCount(logcatPath);
+    const d4LogText = readLogcatWindow(logcatPath, d4LogStart, d4LogEnd);
+    const d4HasLogLines = hasAppLogcatLines(d4LogText, PACKAGE_ID, [d4PidBefore]);
+    const d4Cutoff = parseCutoffTimestampFromLogcat(d4LogText, { ...state.clockInfo, appPids: [d4PidBefore] });
+    const d4Fid = parseFidDeleteFromLogcat(d4LogText, [d4PidBefore]);
+    const d4Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    const d4Comp = verifyRuntimeComponentsDisabled(manifestInfo);
+    const d4Files = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+    await runOnlineNoDiagWindow(state, 'd4', 20);
+    const d4End = Date.now() / 1000;
+    if (d4Cutoff.found) {
+      state.windows.d4 = [(d4Cutoff.cutoffMs - state.clockInfo.offsetMs) / 1000 + 6, state.windows.d4[1]];
+      state.cutoffs.d4 = d4Cutoff.cutoffMs;
+    }
+    state.scenarioWindows.d4 = [d4Start, d4End];
+    const d4Ok = d4HasLogLines && d4Restart.restarted && d4Cutoff.found && d4Fid.found && d4Consent?.state === 'denied' && d4Consent?.firebaseInitialized === false && d4Comp.allDisabled && d4Files.ok;
+    checks.push({
+      id: 'd4_withdraw_restart',
+      phase: 'D4',
+      name: 'Withdraw in Account -> :restart, gate/transport disabled, 0 SDK files, fid_delete',
+      status: d4Ok ? 'PASS' : 'FAIL',
+      details: `hasLog=${d4HasLogLines}, restarted=${d4Restart.restarted}, cutoff=${d4Cutoff.found}, fid_delete=${d4Fid.status || 'missing'}, compDisabled=${d4Comp.allDisabled}, cleanFiles=${d4Files.ok}`,
+    });
+
+    // D4a Variant 1: crash right after cutoff (step 2)
+    currentPhase = 't014-withdrawal-a:d4a-1';
+    await logcatHandle.ensureRunning(currentPhase);
+    const d4aStart = Date.now() / 1000;
+    installFreshApk(apkPath);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(3);
+    await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    await waitForAppSettle(3);
+    const d4a1PidBefore = resolveMainAppPidSafe();
+    const d4a1LogStart = readLogcatLineCount(logcatPath) + 1;
+    await triggerWithdrawalWithArmedCrashHook('qaCrashAfterCutoff', d4a1PidBefore);
+    const d4a1Relaunch = await relaunchAfterArmedCrashAndWaitForWebView(d4a1PidBefore, 'D4a-1');
+    const d4a1Death = d4a1Relaunch.death;
+    const d4a1LogEnd = readLogcatLineCount(logcatPath);
+    const d4a1LogText = readLogcatWindow(logcatPath, d4a1LogStart, d4a1LogEnd);
+    const d4a1HasLogLines = hasAppLogcatLines(d4a1LogText, PACKAGE_ID, [d4a1PidBefore]);
+    const d4a1Cutoff = parseCutoffTimestampFromLogcat(d4a1LogText, { ...state.clockInfo, appPids: [d4a1PidBefore] });
+    const d4a1Fid = parseFidDeleteFromLogcat(d4a1LogText, [d4a1PidBefore]);
+    const d4a1Consent = (d4a1Death.died && d4a1Relaunch.socketName)
+      ? await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null })
+      : null;
+    const d4a1Comp = verifyRuntimeComponentsDisabled(manifestInfo);
+    const d4a1Files = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+    const d4a1Ok = d4a1HasLogLines && d4a1Cutoff.found && d4a1Death.died && Boolean(d4a1Relaunch.socketName) && d4a1Consent?.state === 'denied' && d4a1Consent?.firebaseInitialized === false && d4a1Comp.allDisabled && d4a1Files.ok && !d4a1Fid.found;
+    checks.push({
+      id: 'd4a_crash_after_cutoff',
+      phase: 'D4a',
+      name: 'Crash right after step 2 cutoff -> reconciled denied, 0 files, no fid_delete',
+      status: d4a1Ok ? 'PASS' : 'FAIL',
+      details: `hasLog=${d4a1HasLogLines}, cutoff=${d4a1Cutoff.found}, died=${d4a1Death.died}, socket=${Boolean(d4a1Relaunch.socketName)}, consent=${JSON.stringify(d4a1Consent)}, compDisabled=${d4a1Comp.allDisabled}, cleanFiles=${d4a1Files.ok}, fidNotExecuted=${!d4a1Fid.found}`,
+    });
+
+    // D4a Variant 2: crash during prefs write (step 4)
+    currentPhase = 't014-withdrawal-a:d4a-2';
+    await logcatHandle.ensureRunning(currentPhase);
+    installFreshApk(apkPath);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(3);
+    await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    await waitForAppSettle(3);
+    const d4a2PidBefore = resolveMainAppPidSafe();
+    const d4a2LogStart = readLogcatLineCount(logcatPath) + 1;
+    await triggerWithdrawalWithArmedCrashHook('qaCrashDuringPrefsWrite', d4a2PidBefore);
+    const d4a2Relaunch = await relaunchAfterArmedCrashAndWaitForWebView(d4a2PidBefore, 'D4a-2');
+    const d4a2Death = d4a2Relaunch.death;
+    const d4a2LogEnd = readLogcatLineCount(logcatPath);
+    const d4a2LogText = readLogcatWindow(logcatPath, d4a2LogStart, d4a2LogEnd);
+    const d4a2HasLogLines = hasAppLogcatLines(d4a2LogText, PACKAGE_ID, [d4a2PidBefore]);
+    const d4a2Cutoff = parseCutoffTimestampFromLogcat(d4a2LogText, { ...state.clockInfo, appPids: [d4a2PidBefore] });
+    const d4a2Fid = parseFidDeleteFromLogcat(d4a2LogText, [d4a2PidBefore]);
+    const d4a2Consent = (d4a2Death.died && d4a2Relaunch.socketName)
+      ? await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null })
+      : null;
+    const d4a2Comp = verifyRuntimeComponentsDisabled(manifestInfo);
+    const d4a2Files = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+    await runOnlineNoDiagWindow(state, 'd4a', 20);
+    const d4aEnd = Date.now() / 1000;
+    state.scenarioWindows.d4a = [d4aStart, d4aEnd];
+    const d4a2Ok = d4a2HasLogLines && d4a2Cutoff.found && d4a2Death.died && Boolean(d4a2Relaunch.socketName) && d4a2Consent?.state === 'denied' && d4a2Consent?.firebaseInitialized === false && d4a2Comp.allDisabled && d4a2Files.ok && !d4a2Fid.found;
+    checks.push({
+      id: 'd4a_crash_during_prefs_write',
+      phase: 'D4a',
+      name: 'Crash during step 4 prefs write -> reconciled denied, 0 files, no fid_delete',
+      status: d4a2Ok ? 'PASS' : 'FAIL',
+      details: `hasLog=${d4a2HasLogLines}, cutoff=${d4a2Cutoff.found}, died=${d4a2Death.died}, socket=${Boolean(d4a2Relaunch.socketName)}, consent=${JSON.stringify(d4a2Consent)}, compDisabled=${d4a2Comp.allDisabled}, cleanFiles=${d4a2Files.ok}, fidNotExecuted=${!d4a2Fid.found}`,
+    });
+
+    // D4b: Forced kill between steps 1 and 2
+    currentPhase = 't014-withdrawal-a:d4b';
+    await logcatHandle.ensureRunning(currentPhase);
+    const d4bStart = Date.now() / 1000;
+    installFreshApk(apkPath);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(3);
+    await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    await waitForAppSettle(3);
+    const d4bPidBefore = resolveMainAppPidSafe();
+    await triggerWithdrawalWithArmedCrashHook('qaCrashBeforeCutoff', d4bPidBefore);
+    const d4bRelaunch = await relaunchAfterArmedCrashAndWaitForWebView(d4bPidBefore, 'D4b');
+    const d4bDeath = d4bRelaunch.death;
+    const d4bReady = d4bDeath.died && Boolean(d4bRelaunch.socketName);
+    const d4bConsent = d4bReady
+      ? await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null })
+      : null;
+    const d4bToggleInfo = d4bReady
+      ? await driveAccountToggleViaCdp({ readOnly: true })
+      : null;
+    const d4bEnd = Date.now() / 1000;
+    state.scenarioWindows.d4b = [d4bStart, d4bEnd];
+    const d4bOk = d4bReady && d4bConsent?.state === 'granted' && d4bConsent?.firebaseInitialized === true && d4bToggleInfo?.isChecked === true;
+    checks.push({
+      id: 'd4b_kill_before_cutoff',
+      phase: 'D4b',
+      name: 'Kill between steps 1 and 2 keeps consent granted',
+      status: d4bOk ? 'PASS' : 'FAIL',
+      details: `died=${d4bDeath.died}, socket=${Boolean(d4bRelaunch.socketName)}, consent=${JSON.stringify(d4bConsent)}, toggleOn=${d4bToggleInfo?.isChecked}`,
+    });
+
+    emitPcapMarker(state, 't014-wa-end');
+    state.executionCompleted = true;
+  } catch (err) {
+    handleEmulatorRunFailure({
+      err,
+      state,
+      currentPhase,
+      logcatPath,
+      logcatHandle,
+      checks,
+      errorCheckId: 't014_withdrawal_a_error',
+      errorPhase: 'T014 Withdrawal A',
+      errorName: 'T014 Withdrawal A execution',
+    });
+  } finally {
+    monitorEmulatorLoss = false;
+    if (logcatHandle) logcatHandle.stop();
+    screenSession.flush();
+    writeFileSync(path.join(outDir, 't014-withdrawal-a-emulator.json'), JSON.stringify(state, null, 2));
+  }
+}
+
+async function cmdVerifyConsoleT014WithdrawalA() {
+  const outDir = process.env.QA_OUT_DIR;
+  const t014Sha = process.env.T014_SHA;
+  if (!outDir || !t014Sha) throw new Error('QA_OUT_DIR and T014_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+  const res = existsSync(path.join(outDir, 't014-withdrawal-a-emulator.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-withdrawal-a-emulator.json'), 'utf8'))
+    : null;
+  const writeOut = (payload) => writeFileSync(path.join(outDir, 't014-withdrawal-a-console.json'), JSON.stringify(payload, null, 2));
+  const emptyPayload = { totalEventCount: 0, allowlistedKeys: {}, issueSummaries: [] };
+
+  if (!res || res.executionCompleted !== true) {
+    writeOut({
+      consoleCompleted: false,
+      checks: finalizePhaseChecks({
+        existingChecks: [],
+        executionCompleted: false,
+        expectedIds: EXPECTED_T014_WITHDRAWAL_A_CONSOLE_CHECK_IDS,
+        incompleteReason: resolveEmulatorIncompleteReason(res, 'T014 Withdrawal A emulator execution incomplete'),
+      }),
+      ...emptyPayload,
+    });
+    process.exitCode = 1;
+    return;
+  }
+
+  const offsetMs = Number(res.clockInfo?.offsetMs || 0);
+  const toDeviceMs = (epochSec) => Math.floor(epochSec * 1000) + offsetMs;
+  const d4Win = (res.scenarioWindows?.d4 || [0, 0]).map(toDeviceMs);
+  const d4CutoffMs = Number(res.cutoffs?.d4 || d4Win[0]);
+  const d4aWin = (res.scenarioWindows?.d4a || [0, 0]).map(toDeviceMs);
+  const d4bWin = (res.scenarioWindows?.d4b || [0, 0]).map(toDeviceMs);
+  const startTimeIso = new Date(Math.floor(res.withdrawalStartEpoch * 1000) + offsetMs - 5000).toISOString();
+
+  const evaluation = await pollCrashlyticsConsole({
+    expectedIds: EXPECTED_T014_WITHDRAWAL_A_CONSOLE_CHECK_IDS,
+    startTimeIso,
+    incompleteCheckId: 'console_t014_withdrawal_a_api_error',
+    incompleteCheckPhase: 'Console Withdrawal A',
+    emptyPayload,
+    writeOut,
+    maxWaitMs: 60_000,
+    evaluate: (allEvents, issuesById) => {
+      const d4 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d4Win[0] - 2000, windowEndMs: d4Win[1] + 2000, cutoffMs: d4CutoffMs, expectedSha: t014Sha });
+      const d4a = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d4aWin[0] - 2000, windowEndMs: d4aWin[1] + 2000, expectedSha: t014Sha });
+      const d4b = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d4bWin[0] - 2000, windowEndMs: d4bWin[1] + 2000, expectedSha: t014Sha });
+      const all = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d4Win[0] - 2000, expectedSha: t014Sha });
+      return { d4, d4a, d4b, all };
+    },
+    isReady: (ev) => ev.d4.postCutoff.eventCount > 0 || ev.d4a.totalEventCount > 0 || ev.d4b.totalEventCount > 0,
+    logLabel: (poll, issuesCount, ev) => `Console T014 Withdrawal A poll #${poll}: issues=${issuesCount}, d4Post=${ev.d4.postCutoff.eventCount}, d4a=${ev.d4a.totalEventCount}, d4b=${ev.d4b.totalEventCount}`,
+  });
+  if (!evaluation) return;
+
+  const { d4, d4a, d4b, all } = evaluation;
+  const checks = [
+    { id: 'console_d4_zero_post_cutoff_events', phase: 'Console Withdrawal', name: 'D4 console has zero post-cutoff events', status: d4.postCutoff.eventCount === 0 ? 'PASS' : 'FAIL', details: `postCutoffEvents=${d4.postCutoff.eventCount}` },
+    { id: 'console_d4a_zero_events', phase: 'Console Withdrawal', name: 'D4a console has zero crash events', status: d4a.totalEventCount === 0 ? 'PASS' : 'FAIL', details: `d4aEvents=${d4a.totalEventCount}` },
+    { id: 'console_d4b_zero_events', phase: 'Console Withdrawal', name: 'D4b console has zero crash events', status: d4b.totalEventCount === 0 ? 'PASS' : 'FAIL', details: `d4bEvents=${d4b.totalEventCount}` },
+  ];
+
+  writeOut({
+    consoleCompleted: true,
+    checks,
+    totalEventCount: all.totalEventCount,
+    allowlistedKeys: all.keyValidation.allowlistedKeys,
+    issueSummaries: all.issueSummaries,
+  });
+  if (checks.some((c) => c.status !== 'PASS')) process.exitCode = 1;
+}
+
+function cmdVerifyT014WithdrawalA() {
+  const outDir = process.env.QA_OUT_DIR;
+  const pcapPath = process.env.PCAP_PATH;
+  const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+  if (!outDir) throw new Error('QA_OUT_DIR is required');
+  mkdirSync(outDir, { recursive: true });
+
+  const resEmu = existsSync(path.join(outDir, 't014-withdrawal-a-emulator.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-withdrawal-a-emulator.json'), 'utf8'))
+    : { t014Pr: process.env.T014_PR || '0', t014Sha: process.env.T014_SHA || '', executionCompleted: false, checks: [], windows: {}, routeDevByWindow: {}, pcapMarkers: [] };
+  const resConsole = existsSync(path.join(outDir, 't014-withdrawal-a-console.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-withdrawal-a-console.json'), 'utf8'))
+    : { consoleCompleted: false, checks: [], totalEventCount: 0, allowlistedKeys: {}, issueSummaries: [] };
+
+  const emuOk = resEmu.executionCompleted === true;
+  let windowSummaries = {};
+  if (pcapPath) inspectPcapStats('T014 Withdrawal A', pcapPath);
+  if (emuOk && pcapPath && existsSync(pcapPath)) {
+    const { summaries } = analyzePcapWindows(pcapPath, resEmu.pcapMarkers, resEmu.windows);
+    windowSummaries = summaries;
+
+    resEmu.checks.push(
+      ...evaluateWindowZeroDiagnosticsNetwork({
+        hostSummary: summaries.d4,
+        routeDev: resEmu.routeDevByWindow?.d4 || 'none',
+        phase: 'D4',
+        netCheckId: 'd4_network_verified',
+        netCheckName: 'D4 post-cutoff internet control',
+        noDiagCheckId: 'd4_no_post_cutoff_upload_network',
+        noDiagCheckName: 'D4 zero post-cutoff Crashlytics upload traffic',
+        uploadOnly: true,
+      }).checks,
+      {
+        id: 'd4a_no_diagnostics_network',
+        phase: 'D4a',
+        name: 'D4a zero diagnostics traffic after cutoff',
+        status: Object.keys(summaries.d4a?.diagnosticsHosts || {}).length === 0 ? 'PASS' : 'FAIL',
+        details: `diagHosts=${JSON.stringify(summaries.d4a?.diagnosticsHosts || {})}`,
+      },
+    );
+  }
+
+  const incompleteReason = resolveEmulatorIncompleteReason(resEmu, 'Emulator execution did not complete');
+  const allChecks = [
+    ...finalizePhaseChecks({ existingChecks: resEmu.checks, executionCompleted: emuOk, expectedIds: EXPECTED_T014_WITHDRAWAL_A_CHECK_IDS, incompleteReason }),
+    ...finalizePhaseChecks({ existingChecks: resConsole.checks, executionCompleted: resConsole.consoleCompleted === true, expectedIds: EXPECTED_T014_WITHDRAWAL_A_CONSOLE_CHECK_IDS, incompleteReason: incompleteReason === 'emulator_lost' ? 'emulator_lost' : undefined }),
+  ];
+  const overallStatus = evaluateOverallStatus(allChecks, EXPECTED_ALL_T014_WITHDRAWAL_A_CHECK_IDS);
+  const summary = {
+    title: 'Android T014 Consent QA — Withdrawal A (D4, D4a, D4b)',
+    generatedAt: new Date().toISOString(),
+    t014Pr: resEmu.t014Pr || process.env.T014_PR || '0',
+    t014Sha: resEmu.t014Sha || process.env.T014_SHA || '',
+    overallStatus,
+    checks: allChecks,
+    windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
+    console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+  };
+  const md = formatT014SummaryMarkdown(summary);
+  writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
+  writeFileSync(path.join(outDir, 'summary.md'), md);
+  if (summaryFile) appendFileSync(summaryFile, `${md}\n`, 'utf8');
+  process.stdout.write(`${md}\n`);
+  if (overallStatus !== 'PASS') process.exitCode = 1;
+}
+
+async function cmdTestT014WithdrawalB() {
+  const outDir = process.env.QA_OUT_DIR;
+  const apkDir = process.env.APK_DIR;
+  const t014Pr = process.env.T014_PR || '0';
+  const t014Sha = process.env.T014_SHA;
+  if (!outDir || !apkDir || !t014Sha) throw new Error('QA_OUT_DIR, APK_DIR, T014_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+
+  const logcatPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'qa-logcat-t014-withdrawal-b.txt');
+  let logcatHandle = null;
+  const checks = [];
+  const state = {
+    t014Pr,
+    t014Sha,
+    executionCompleted: false,
+    failedPhase: null,
+    clockInfo: { offsetMs: 0, tzOffsetMs: 0, year: new Date().getUTCFullYear(), refMonth: new Date().getUTCMonth() + 1 },
+    withdrawalStartEpoch: Date.now() / 1000,
+    scenarioWindows: {},
+    d15Measurement: null,
+    windows: {},
+    routeDevByWindow: {},
+    pcapMarkers: [],
+    checks,
+  };
+
+  let currentPhase = 't014-withdrawal-b:init';
+  try {
+    const apkPath = findApkPath(apkDir, t014Sha);
+    const manifestInfo = inspectT014MergedManifest(dumpApkMergedManifest(apkPath).text, PACKAGE_ID);
+    currentPhase = 't014-withdrawal-b:preflight';
+    await ensureEmulatorReadyBeforeScenarios('T014 Withdrawal B');
+    await ensureAdbRoot();
+    logcatHandle = startBackgroundLogcat(logcatPath);
+    await logcatHandle.ensureRunning('t014-withdrawal-b:preflight');
+    state.clockInfo = probeDeviceClockInfo();
+    emitPcapMarker(state, 't014-wb-start');
+    state.withdrawalStartEpoch = Date.now() / 1000;
+
+    // D5: Granted -> offline -> crash -> relaunch offline -> withdraw -> back online + cmd jobscheduler run -f
+    currentPhase = 't014-withdrawal-b:d5';
+    await logcatHandle.ensureRunning(currentPhase);
+    const d5Start = Date.now() / 1000;
+    installFreshApk(apkPath);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(3);
+    await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    await waitForAppSettle(3);
+    setEmulatorNetwork(false);
+    await waitForEmulatorNetworkDown('D5', 30);
+    await triggerAndVerifyAppCrash({ phaseLabel: 'D5 offline', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+    coldStartApp();
+    await waitForAppSettle(8);
+    const d5PidBeforeWithdraw = resolveMainAppPidSafe();
+    await driveAccountToggleViaCdp({ targetGranted: false });
+    await waitForProcessRestart(d5PidBeforeWithdraw, 20);
+    await waitForAppSettle(3);
+    const d5Files = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+    const d5Comp = verifyRuntimeComponentsDisabled(manifestInfo);
+    setEmulatorNetwork(true);
+    await ensureEmulatorEth0InternetReady('D5 back online', 60);
+    const d5SysTrigger = triggerSystemStartBeforeLobby(PACKAGE_ID);
+    await runOnlineNoDiagWindow(state, 'd5', 25);
+    const d5End = Date.now() / 1000;
+    state.scenarioWindows.d5 = [d5Start, d5End];
+    const d5Ok = d5Files.ok && d5Comp.allDisabled;
+    checks.push({
+      id: 'd5_offline_withdraw_online',
+      phase: 'D5',
+      name: 'Offline crash -> withdraw -> back online + jobscheduler run -> 0 SDK files',
+      status: d5Ok ? 'PASS' : 'FAIL',
+      details: `cleanFiles=${d5Files.ok}, compDisabled=${d5Comp.allDisabled}, jobsRun=${d5SysTrigger.jobRunOutputs.length}`,
+    });
+
+    // D6: Withdrawn -> restart -> re-enable -> selftest, crash, drain (reuses D5 withdrawn install)
+    currentPhase = 't014-withdrawal-b:d6';
+    await logcatHandle.ensureRunning(currentPhase);
+    const d6Start = Date.now() / 1000;
+    forceStopAndStartApp();
+    await waitForAppSettle(3);
+    const d6ReenableEpoch = Date.now() / 1000;
+    await driveAccountToggleViaCdp({ targetGranted: true });
+    await waitForAppSettle(3);
+    const d6Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    await triggerSelfTest();
+    await waitForAppSettle(4);
+    await triggerAndVerifyAppCrash({ phaseLabel: 'D6', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+    coldStartApp();
+    const d6Remaining = await waitForPendingReportsDrain(90);
+    const d6End = Date.now() / 1000;
+    state.scenarioWindows.d6 = [d6Start, d6End, d6ReenableEpoch];
+    const d6Ok = d6Consent?.state === 'granted' && d6Consent?.firebaseInitialized === true && d6Remaining.length === 0;
+    checks.push({
+      id: 'd6_reenable_after_withdraw',
+      phase: 'D6',
+      name: 'Withdrawn -> restart -> re-enable -> selftest + crash drain',
+      status: d6Ok ? 'PASS' : 'FAIL',
+      details: `consent=${JSON.stringify(d6Consent)}, remainingPending=${d6Remaining.length}`,
+    });
+
+    // D15: Online in-flight variant (report queued, cmd jobscheduler run -f, withdrawal confirmed)
+    currentPhase = 't014-withdrawal-b:d15';
+    await logcatHandle.ensureRunning(currentPhase);
+    const d15Start = Date.now() / 1000;
+    installFreshApk(apkPath);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(3);
+    await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    await waitForAppSettle(3);
+    setEmulatorNetwork(false);
+    await waitForEmulatorNetworkDown('D15', 30);
+    await triggerSelfTest();
+    await waitForAppSettle(3);
+    await triggerAndVerifyAppCrash({ phaseLabel: 'D15 offline', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+    coldStartApp();
+    await waitForAppSettle(8);
+    const d15Jobs = parseJobSchedulerJobs(adbAllowFail(['shell', 'dumpsys', 'jobscheduler'], { timeoutMs: 15_000 }).stdout, PACKAGE_ID);
+    const d15DataJobs = d15Jobs.filter((j) => j.isDataTransport);
+    setEmulatorNetwork(true);
+    await ensureEmulatorEth0InternetReady('D15 online', 60);
+    await driveAccountToggleViaCdp({ targetGranted: false, preOpenConfirmOnly: true });
+    await logcatHandle.ensureRunning('t014-withdrawal-b:d15-inflight');
+    const d15PidBefore = resolveMainAppPidSafe();
+    const d15LogStart = readLogcatLineCount(logcatPath) + 1;
+    for (const job of (d15DataJobs.length ? d15DataJobs : d15Jobs)) {
+      adbAllowFail(['shell', 'cmd', 'jobscheduler', 'run', '-f', PACKAGE_ID, job.jobId], { timeoutMs: 10_000 });
+    }
+    await driveAccountToggleViaCdp({ targetGranted: false, confirmOpenNow: true });
+    const d15Restart = await waitForProcessRestart(d15PidBefore, 20);
+    await waitForAppSettle(10);
+    const d15LogEnd = readLogcatLineCount(logcatPath);
+    const d15LogText = readLogcatWindow(logcatPath, d15LogStart, d15LogEnd);
+    const d15HasLogLines = hasAppLogcatLines(d15LogText, PACKAGE_ID, [d15PidBefore]);
+    const d15Cutoff = parseCutoffTimestampFromLogcat(d15LogText, { ...state.clockInfo, appPids: [d15PidBefore] });
+    const d15Died = parseProcessDiedTimestampFromLogcat(d15LogText, PACKAGE_ID, d15PidBefore, state.clockInfo);
+    const d15Comp = verifyRuntimeComponentsDisabled(manifestInfo);
+    const d15Files = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+    const d15End = Date.now() / 1000;
+    state.scenarioWindows.d15 = [d15Start, d15End];
+    state.d15Measurement = {
+      cutoffMs: d15Cutoff.cutoffMs,
+      processExitMs: d15Died.timestampMs,
+      cutoffHostEpoch: d15Cutoff.found ? (d15Cutoff.cutoffMs - state.clockInfo.offsetMs) / 1000 : null,
+      jobsTriggered: d15DataJobs.length || d15Jobs.length,
+    };
+    const d15Ok = d15HasLogLines && d15Restart.restarted && d15Cutoff.found && d15Comp.allDisabled && d15Files.ok;
+    checks.push({
+      id: 'd15_in_flight_withdraw',
+      phase: 'D15',
+      name: 'Online in-flight upload + withdrawal confirms restart & cleanup',
+      status: d15Ok ? 'PASS' : 'FAIL',
+      details: `hasLog=${d15HasLogLines}, restarted=${d15Restart.restarted}, cutoffFound=${d15Cutoff.found}, compDisabled=${d15Comp.allDisabled}, cleanFiles=${d15Files.ok}`,
+    });
+
+    emitPcapMarker(state, 't014-wb-end');
+    state.executionCompleted = true;
+  } catch (err) {
+    handleEmulatorRunFailure({
+      err,
+      state,
+      currentPhase,
+      logcatPath,
+      logcatHandle,
+      checks,
+      errorCheckId: 't014_withdrawal_b_error',
+      errorPhase: 'T014 Withdrawal B',
+      errorName: 'T014 Withdrawal B execution',
+    });
+  } finally {
+    monitorEmulatorLoss = false;
+    if (isEmulatorPresentInAdbDevices().present) {
+      setEmulatorNetwork(true);
+    }
+    if (logcatHandle) logcatHandle.stop();
+    writeFileSync(path.join(outDir, 't014-withdrawal-b-emulator.json'), JSON.stringify(state, null, 2));
+  }
+}
+
+async function cmdVerifyConsoleT014WithdrawalB() {
+  const outDir = process.env.QA_OUT_DIR;
+  const t014Sha = process.env.T014_SHA;
+  if (!outDir || !t014Sha) throw new Error('QA_OUT_DIR and T014_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+  const res = existsSync(path.join(outDir, 't014-withdrawal-b-emulator.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-withdrawal-b-emulator.json'), 'utf8'))
+    : null;
+  const writeOut = (payload) => writeFileSync(path.join(outDir, 't014-withdrawal-b-console.json'), JSON.stringify(payload, null, 2));
+  const emptyPayload = { totalEventCount: 0, allowlistedKeys: {}, issueSummaries: [], d15PreCount: 0, d15PostCount: 0 };
+
+  if (!res || res.executionCompleted !== true) {
+    writeOut({
+      consoleCompleted: false,
+      checks: finalizePhaseChecks({
+        existingChecks: [],
+        executionCompleted: false,
+        expectedIds: EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS,
+        incompleteReason: resolveEmulatorIncompleteReason(res, 'T014 Withdrawal B emulator execution incomplete'),
+      }),
+      ...emptyPayload,
+    });
+    process.exitCode = 1;
+    return;
+  }
+
+  const offsetMs = Number(res.clockInfo?.offsetMs || 0);
+  const toDeviceMs = (epochSec) => Math.floor(epochSec * 1000) + offsetMs;
+  const d5Win = (res.scenarioWindows?.d5 || [0, 0]).map(toDeviceMs);
+  const d6Win = (res.scenarioWindows?.d6 || [0, 0, 0]).map(toDeviceMs);
+  const d15Win = (res.scenarioWindows?.d15 || [0, 0]).map(toDeviceMs);
+  const d15CutoffMs = Number(res.d15Measurement?.cutoffMs || d15Win[1]);
+  const startTimeIso = new Date(Math.floor(res.withdrawalStartEpoch * 1000) + offsetMs - 5000).toISOString();
+
+  const evaluation = await pollCrashlyticsConsole({
+    expectedIds: EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS,
+    startTimeIso,
+    incompleteCheckId: 'console_t014_withdrawal_b_api_error',
+    incompleteCheckPhase: 'Console Withdrawal B',
+    emptyPayload,
+    writeOut,
+    evaluate: (allEvents, issuesById) => {
+      const d5 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d5Win[0] - 2000, windowEndMs: d5Win[1] + 2000, expectedSha: t014Sha });
+      const d6 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d6Win[0] - 2000, windowEndMs: d6Win[1] + 2000, cutoffMs: d6Win[2] - 2000, expectedSha: t014Sha });
+      const d15 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d15Win[0] - 2000, windowEndMs: d15Win[1] + 2000, cutoffMs: d15CutoffMs, expectedSha: t014Sha });
+      const all = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d5Win[0] - 2000, expectedSha: t014Sha });
+      return { d5, d6, d15, all };
+    },
+    isReady: (ev) => ev.d6.postCutoff.crashedByAdbFatalCount >= 1 && ev.d6.postCutoff.selftestHandledCount >= 1,
+    logLabel: (poll, issuesCount, ev) => `Console T014 Withdrawal B poll #${poll}: issues=${issuesCount}, d6Post=${ev.d6.postCutoff.eventCount}, d5=${ev.d5.totalEventCount}, d15Pre=${ev.d15.preCutoff.eventCount}, d15Post=${ev.d15.postCutoff.eventCount}`,
+  });
+  if (!evaluation) return;
+
+  const { d5, d6, d15, all } = evaluation;
+  const checks = [
+    { id: 'console_d5_zero_events', phase: 'Console Withdrawal', name: 'D5 pre-withdrawal offline crash never reaches console', status: d5.totalEventCount === 0 ? 'PASS' : 'FAIL', details: `d5Events=${d5.totalEventCount}` },
+    { id: 'console_d6_post_reenable_only', phase: 'Console Withdrawal', name: 'D6 console has events after re-enable only', status: (d6.preCutoff.eventCount === 0 && d6.postCutoff.crashedByAdbFatalCount === 1 && d6.postCutoff.selftestHandledCount >= 1) ? 'PASS' : 'FAIL', details: `pre=${d6.preCutoff.eventCount}, postFatal=${d6.postCutoff.crashedByAdbFatalCount}, postSelftest=${d6.postCutoff.selftestHandledCount}` },
+    { id: 'console_d15_classified', phase: 'Console Withdrawal', name: 'D15 console classifies pre-cutoff only & zero post-cutoff leaks', status: d15.postCutoff.eventCount === 0 ? 'PASS' : 'FAIL', details: `preCutoffEvents=${d15.preCutoff.eventCount}, postCutoffEvents=${d15.postCutoff.eventCount}` },
+    { id: 'console_t014_withdrawal_keys_allowlist', phase: 'Console Withdrawal', name: 'T014 Withdrawal console customKeys allowlist, channel=stage & source_sha', status: (all.totalEventCount > 0 && all.keyValidation.ok) ? 'PASS' : 'FAIL', details: `events=${all.totalEventCount}, disallowed=[${all.keyValidation.disallowedKeys.join(',')}]` },
+    { id: 'console_t014_withdrawal_no_pii', phase: 'Console Withdrawal', name: 'T014 Withdrawal console events contain no PII', status: (all.totalEventCount > 0 && all.piiOk) ? 'PASS' : 'FAIL', details: `events=${all.totalEventCount}, findings=${all.piiFindings.length}` },
+  ];
+
+  writeOut({
+    consoleCompleted: true,
+    checks,
+    totalEventCount: all.totalEventCount,
+    allowlistedKeys: all.keyValidation.allowlistedKeys,
+    issueSummaries: all.issueSummaries,
+    d15PreCount: d15.preCutoff.eventCount,
+    d15PostCount: d15.postCutoff.eventCount,
+  });
+  if (checks.some((c) => c.status !== 'PASS')) process.exitCode = 1;
+}
+
+function cmdVerifyT014WithdrawalB() {
+  const outDir = process.env.QA_OUT_DIR;
+  const pcapPath = process.env.PCAP_PATH;
+  const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+  if (!outDir) throw new Error('QA_OUT_DIR is required');
+  mkdirSync(outDir, { recursive: true });
+
+  const resEmu = existsSync(path.join(outDir, 't014-withdrawal-b-emulator.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-withdrawal-b-emulator.json'), 'utf8'))
+    : { t014Pr: process.env.T014_PR || '0', t014Sha: process.env.T014_SHA || '', executionCompleted: false, checks: [], windows: {}, routeDevByWindow: {}, pcapMarkers: [] };
+  const resConsole = existsSync(path.join(outDir, 't014-withdrawal-b-console.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-withdrawal-b-console.json'), 'utf8'))
+    : { consoleCompleted: false, checks: [], totalEventCount: 0, allowlistedKeys: {}, issueSummaries: [], d15PreCount: 0, d15PostCount: 0 };
+
+  const emuOk = resEmu.executionCompleted === true;
+  let windowSummaries = {};
+  let d15Window = null;
+  if (pcapPath) inspectPcapStats('T014 Withdrawal B', pcapPath);
+  if (emuOk && pcapPath && existsSync(pcapPath)) {
+    const { tsharkText, offsetSec, summaries } = analyzePcapWindows(pcapPath, resEmu.pcapMarkers, resEmu.windows);
+    windowSummaries = summaries;
+
+    let lastDiagnosticsPacketMs = null;
+    if (typeof resEmu.d15Measurement?.cutoffHostEpoch === 'number') {
+      const d15Net = extractHostsFromCaptureText(tsharkText, {
+        minEpoch: resEmu.d15Measurement.cutoffHostEpoch + offsetSec,
+        maxEpoch: resEmu.d15Measurement.cutoffHostEpoch + offsetSec + 20,
+      });
+      const offsets = Object.values(d15Net.diagnosticsHostOffsetsSec || {}).flat();
+      if (offsets.length > 0) {
+        lastDiagnosticsPacketMs = resEmu.d15Measurement.cutoffMs + Math.round(Math.max(...offsets) * 1000);
+      }
+    }
+    d15Window = evaluateD15InFlightWindow({
+      cutoffMs: resEmu.d15Measurement?.cutoffMs,
+      processExitMs: resEmu.d15Measurement?.processExitMs,
+      lastDiagnosticsPacketMs,
+      preCutoffEventCount: resConsole.d15PreCount ?? 0,
+      postCutoffEventCount: resConsole.d15PostCount ?? 0,
+    });
+
+    resEmu.checks.push(
+      {
+        id: 'd5_no_upload_network',
+        phase: 'D5',
+        name: 'D5 zero crashlyticsreports-pa traffic after withdrawal',
+        status: Object.keys(summaries.d5?.diagnosticsHosts || {}).filter((h) => /crashlyticsreports-pa/i.test(h)).length === 0 ? 'PASS' : 'FAIL',
+        details: `diagHosts=${JSON.stringify(summaries.d5?.diagnosticsHosts || {})}`,
+      },
+      {
+        id: 'd15_window_within_cap',
+        phase: 'D15',
+        name: 'D15 measured in-flight/kill window <= 5s cap',
+        status: d15Window.ok ? 'PASS' : 'FAIL',
+        details: `class=${d15Window.classification}, cutoffToKillMs=${d15Window.cutoffToKillMs}, inFlightPacketWindowMs=${d15Window.inFlightPacketWindowMs}, reason=${d15Window.reason}`,
+      },
+    );
+  }
+
+  const incompleteReason = resolveEmulatorIncompleteReason(resEmu, 'Emulator execution did not complete');
+  const allChecks = [
+    ...finalizePhaseChecks({ existingChecks: resEmu.checks, executionCompleted: emuOk, expectedIds: EXPECTED_T014_WITHDRAWAL_B_CHECK_IDS, incompleteReason }),
+    ...finalizePhaseChecks({ existingChecks: resConsole.checks, executionCompleted: resConsole.consoleCompleted === true, expectedIds: EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS, incompleteReason: incompleteReason === 'emulator_lost' ? 'emulator_lost' : undefined }),
+  ];
+  const overallStatus = evaluateOverallStatus(allChecks, EXPECTED_ALL_T014_WITHDRAWAL_B_CHECK_IDS);
+  const summary = {
+    title: 'Android T014 Consent QA — Withdrawal B (D5, D6, D15)',
+    generatedAt: new Date().toISOString(),
+    t014Pr: resEmu.t014Pr || process.env.T014_PR || '0',
+    t014Sha: resEmu.t014Sha || process.env.T014_SHA || '',
+    overallStatus,
+    d15Window,
+    checks: allChecks,
+    windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
+    console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+  };
+  const md = formatT014SummaryMarkdown(summary);
+  writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
+  writeFileSync(path.join(outDir, 'summary.md'), md);
+  if (summaryFile) appendFileSync(summaryFile, `${md}\n`, 'utf8');
+  process.stdout.write(`${md}\n`);
+  if (overallStatus !== 'PASS') process.exitCode = 1;
+}
+
+async function cmdTestT014D7() {
+  const outDir = process.env.QA_OUT_DIR;
+  const mainApk = process.env.MAIN_APK;
+  const t014Apk = process.env.T014_APK;
+  const t014Pr = process.env.T014_PR || '0';
+  const t014Sha = process.env.T014_SHA || '';
+  const mainSha = process.env.MAIN_SHA || '';
+  if (!outDir || !mainApk || !t014Apk) throw new Error('QA_OUT_DIR, MAIN_APK, T014_APK are required');
+  mkdirSync(outDir, { recursive: true });
+
+  const logcatPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'qa-logcat-t014-d7.txt');
+  let logcatHandle = null;
+  const checks = [];
+  const state = {
+    t014Pr,
+    t014Sha,
+    mainSha,
+    executionCompleted: false,
+    failedPhase: null,
+    d7Evidence: null,
+    windows: {},
+    routeDevByWindow: {},
+    pcapMarkers: [],
+    checks,
+  };
+
+  let currentPhase = 'd7:init';
+  try {
+    const apksigner = findSdkBinary('apksigner');
+    if (!apksigner) throw new Error('apksigner missing');
+    const certMain = parseApksignerCertSha256(runCmd(apksigner, ['verify', '--verbose', '--print-certs', mainApk]));
+    const certT014 = parseApksignerCertSha256(runCmd(apksigner, ['verify', '--verbose', '--print-certs', t014Apk]));
+    const sameSig = Boolean(certMain && certT014 && certMain === certT014);
+    checks.push({
+      id: 'd7_same_debug_signature',
+      phase: 'D7',
+      name: 'main and T014 APKs share the exact debug signing certificate',
+      status: sameSig ? 'PASS' : 'FAIL',
+      details: `mainCert=${certMain.slice(0, 16)}, t014Cert=${certT014.slice(0, 16)}`,
+    });
+    if (!sameSig) throw new Error('D7 APKs do not share signing certificate');
+
+    const manifestInfo = inspectT014MergedManifest(dumpApkMergedManifest(t014Apk).text, PACKAGE_ID);
+    await ensureEmulatorReadyBeforeScenarios('D7');
+    logcatHandle = startBackgroundLogcat(logcatPath);
+    await logcatHandle.ensureRunning('d7:preflight');
+    emitPcapMarker(state, 'd7-start');
+
+    // Step 1: install main APK -> run + crash -> verify legacy SDK files exist
+    currentPhase = 'd7:main-legacy';
+    await logcatHandle.ensureRunning(currentPhase);
+    installFreshApk(mainApk);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(5);
+    await triggerAndVerifyAppCrash({ phaseLabel: 'D7 main', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+    coldStartApp();
+    await waitForAppSettle(5);
+    adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID], { timeoutMs: 10_000 });
+    const mainAllPaths = listFullAppDataDirViaRunAs();
+    const legacyMatch = matchForbiddenPreConsentPaths(mainAllPaths);
+    const redactedMainInventory = redactFileListing(mainAllPaths);
+    const redactedMainForbidden = redactFileListing(legacyMatch.matchedPaths);
+    process.stdout.write(
+      `\n[qa-d7] === main APK legacy inventory (all=${redactedMainInventory.length}, forbidden=${redactedMainForbidden.length}) ===\n`
+      + `all: ${JSON.stringify(redactedMainInventory)}\n`
+      + `forbidden: ${JSON.stringify(redactedMainForbidden)}\n`,
+    );
+    checks.push({
+      id: 'd7_main_legacy_files_present',
+      phase: 'D7',
+      name: 'main APK run + crash produces legacy SDK files',
+      status: !legacyMatch.ok ? 'PASS' : 'FAIL',
+      details: `legacyCategories=${JSON.stringify(legacyMatch.categoryCounts)}, forbiddenPaths=${JSON.stringify(redactedMainForbidden)}`,
+    });
+
+    // Step 2: install T014 APK OVER main -> system-triggered start BEFORE opening lobby
+    currentPhase = 'd7:upgrade-system-trigger';
+    const filterNonDbPaths = (paths) => (paths || []).filter((p) => !/^databases\/com\.google\.android\.datatransport\.events/i.test(p));
+    const d7WindowStart = Date.now() / 1000;
+    adb(['install', '-r', t014Apk], { timeoutMs: 120_000 });
+    setDiagnosticsLogProps();
+    const beforeSysPaths = listFullAppDataDirViaRunAs();
+    const beforeSysNonDb = matchForbiddenPreConsentPaths(filterNonDbPaths(beforeSysPaths));
+    const redactedBeforeSys = redactFileListing(beforeSysNonDb.matchedPaths);
+
+    const sysTrigger = triggerSystemStartBeforeLobby(PACKAGE_ID);
+    await waitForAppSettle(5);
+    const compAfterSys = verifyRuntimeComponentsDisabled(manifestInfo);
+    const afterSysPaths = listFullAppDataDirViaRunAs();
+    // Empty datatransport db may be recreated after onCreate per §4.1; non-db SDK files must be removed before prompt.
+    const remainingNonDbLegacy = matchForbiddenPreConsentPaths(filterNonDbPaths(afterSysPaths));
+    const redactedAfterSys = redactFileListing(remainingNonDbLegacy.matchedPaths);
+    await runOnlineNoDiagWindow(state, 'd7', 15);
+    // Open lobby, verify prompt shown & state unset, wait without choosing
+    coldStartApp();
+    await waitForAppSettle(4);
+    const d7Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    const d7Prompt = await inspectPromptViaCdp(10);
+    const afterColdPaths = listFullAppDataDirViaRunAs();
+    const afterColdNonDb = matchForbiddenPreConsentPaths(filterNonDbPaths(afterColdPaths));
+    const redactedAfterCold = redactFileListing(afterColdNonDb.matchedPaths);
+    await waitForAppSettle(15);
+    state.windows.d7 = [d7WindowStart, Date.now() / 1000];
+    state.routeDevByWindow.d7 = probePositiveInternetControl();
+
+    state.d7Evidence = {
+      mainLegacyInventory: redactedMainInventory,
+      mainLegacyForbidden: redactedMainForbidden,
+      beforeSysRemaining: redactedBeforeSys,
+      afterSysRemaining: redactedAfterSys,
+      afterColdRemaining: redactedAfterCold,
+    };
+    process.stdout.write(
+      `\n[qa-d7] === upgrade non-DB forbidden remaining paths (redacted) ===\n`
+      + `beforeSysTrigger (${redactedBeforeSys.length}): ${JSON.stringify(redactedBeforeSys)}\n`
+      + `afterSysTrigger (${redactedAfterSys.length}): ${JSON.stringify(redactedAfterSys)}\n`
+      + `afterFirstColdStart (${redactedAfterCold.length}): ${JSON.stringify(redactedAfterCold)}\n`,
+    );
+
+    // If the system trigger actually started the process (jobs ran), legacy files must already be gone then.
+    // If no job existed (jobsRun=0), no process started, so files at rest are acceptable until the first start,
+    // which must remove them before the prompt (plan §4.5). Components must be disabled in both cases.
+    const sysStartedProcess = sysTrigger.jobRunOutputs.length > 0;
+    const d7CleanupOk = compAfterSys.allDisabled
+      && (!sysStartedProcess || remainingNonDbLegacy.ok)
+      && afterColdNonDb.ok
+      && d7Consent?.state === 'unset' && d7Prompt.visible;
+    checks.push({
+      id: 'd7_upgrade_system_trigger_cleanup',
+      phase: 'D7',
+      name: 'Upgrade to T014: transport disabled at rest, legacy files removed by the first process start',
+      status: d7CleanupOk ? 'PASS' : 'FAIL',
+      details: `compDisabled=${compAfterSys.allDisabled}, nonDbLegacyCleanAfterSys=${remainingNonDbLegacy.ok}, sysStartedProcess=${sysTrigger.jobRunOutputs.length > 0}, cleanAfterFirstStart=${afterColdNonDb.ok}, jobsRun=${sysTrigger.jobRunOutputs.length}, consent=${JSON.stringify(d7Consent)}, prompt=${d7Prompt.visible}, beforeSysRemaining=${JSON.stringify(redactedBeforeSys)}, afterSysRemaining=${JSON.stringify(redactedAfterSys)}, afterColdRemaining=${JSON.stringify(redactedAfterCold)}`,
+    });
+
+    emitPcapMarker(state, 'd7-end');
+    state.executionCompleted = true;
+  } catch (err) {
+    handleEmulatorRunFailure({
+      err,
+      state,
+      currentPhase,
+      logcatPath,
+      logcatHandle,
+      checks,
+      errorCheckId: 'd7_error',
+      errorPhase: 'D7',
+      errorName: 'D7 execution',
+    });
+  } finally {
+    monitorEmulatorLoss = false;
+    if (logcatHandle) logcatHandle.stop();
+    writeFileSync(path.join(outDir, 't014-d7-emulator.json'), JSON.stringify(state, null, 2));
+  }
+}
+
+function cmdVerifyT014D7() {
+  const outDir = process.env.QA_OUT_DIR;
+  const pcapPath = process.env.PCAP_PATH;
+  const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+  if (!outDir) throw new Error('QA_OUT_DIR is required');
+  mkdirSync(outDir, { recursive: true });
+
+  const resEmu = existsSync(path.join(outDir, 't014-d7-emulator.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-d7-emulator.json'), 'utf8'))
+    : { t014Pr: process.env.T014_PR || '0', t014Sha: process.env.T014_SHA || '', mainSha: process.env.MAIN_SHA || '', executionCompleted: false, checks: [], windows: {}, routeDevByWindow: {}, pcapMarkers: [] };
+  const emuOk = resEmu.executionCompleted === true;
+  let windowSummaries = {};
+  if (pcapPath) inspectPcapStats('T014 D7', pcapPath);
+  if (emuOk && pcapPath && existsSync(pcapPath)) {
+    const { summaries } = analyzePcapWindows(pcapPath, resEmu.pcapMarkers, resEmu.windows);
+    windowSummaries = summaries;
+    resEmu.checks.push(...evaluateWindowZeroDiagnosticsNetwork({
+      hostSummary: summaries.d7,
+      routeDev: resEmu.routeDevByWindow?.d7 || 'none',
+      phase: 'D7',
+      netCheckId: 'd7_network_verified',
+      netCheckName: 'D7 internet control (eth0 route, non-diagnostics host)',
+      noDiagCheckId: 'd7_no_diagnostics_network',
+      noDiagCheckName: 'D7 zero diagnostics traffic before consent',
+    }).checks);
+  }
+  const allChecks = finalizePhaseChecks({
+    existingChecks: resEmu.checks,
+    executionCompleted: emuOk,
+    expectedIds: EXPECTED_T014_D7_CHECK_IDS,
+    incompleteReason: resolveEmulatorIncompleteReason(resEmu, 'Emulator execution did not complete'),
+  });
+  const overallStatus = evaluateOverallStatus(allChecks, EXPECTED_T014_D7_CHECK_IDS);
+  const summary = {
+    title: 'Android T014 Consent QA — D7 Upgrade from main',
+    generatedAt: new Date().toISOString(),
+    t014Pr: resEmu.t014Pr,
+    t014Sha: resEmu.t014Sha,
+    mainSha: resEmu.mainSha,
+    overallStatus,
+    checks: allChecks,
+    d7Evidence: resEmu.d7Evidence || null,
+    windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
+  };
+  const md = formatT014SummaryMarkdown(summary);
+  writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
+  writeFileSync(path.join(outDir, 'summary.md'), md);
+  if (summaryFile) appendFileSync(summaryFile, `${md}\n`, 'utf8');
+  process.stdout.write(`${md}\n`);
+  if (overallStatus !== 'PASS') process.exitCode = 1;
+}
+
+async function cmdTestT014D8() {
+  const outDir = process.env.QA_OUT_DIR;
+  const prodApk = process.env.PROD_APK;
+  const prodProbeApk = process.env.PROD_PROBE_APK;
+  const prodWwwDir = process.env.PROD_WWW_DIR;
+  const t014Pr = process.env.T014_PR || '0';
+  const t014Sha = process.env.T014_SHA || '';
+  const pkgTestsPassed = process.env.D8_PACKAGE_TESTS_PASSED === 'true';
+  if (!outDir || !prodApk || !prodProbeApk || !prodWwwDir) {
+    throw new Error('QA_OUT_DIR, PROD_APK, PROD_PROBE_APK, PROD_WWW_DIR are required');
+  }
+  mkdirSync(outDir, { recursive: true });
+
+  const prodPkg = 'pl.kcswh.arcadepoker';
+  const prodActivity = `${prodPkg}/.MainActivity`;
+  const logcatPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'qa-logcat-t014-d8.txt');
+  let logcatHandle = null;
+  const checks = [];
+  const state = {
+    t014Pr,
+    t014Sha,
+    executionCompleted: false,
+    failedPhase: null,
+    windows: {},
+    routeDevByWindow: {},
+    pcapMarkers: [],
+    checks,
+  };
+
+  let currentPhase = 'd8:static';
+  try {
+    const manifestInfo = inspectT014MergedManifest(dumpApkMergedManifest(prodApk).text, prodPkg);
+    const hookCheck = checkPackagedBundleForStageQaHook(collectTextFilesMap(prodWwwDir));
+    const staticOk = manifestInfo.ok && manifestInfo.pokerDiagnosticsEnabled === 'false' && hookCheck.ok;
+    checks.push({
+      id: 'd8_static_production_manifest_and_bundle',
+      phase: 'D8',
+      name: 'Production APK manifest & www bundle omit Stage QA hook and disable diagnostics',
+      status: staticOk ? 'PASS' : 'FAIL',
+      details: `pkg=${manifestInfo.packageName}, eligible=${manifestInfo.pokerDiagnosticsEnabled}, firebaseInit=${manifestInfo.hasFirebaseInitProvider}, hookFindings=${hookCheck.findings.length}`,
+    });
+    checks.push({
+      id: 'd8_package_security_tests',
+      phase: 'D8',
+      name: 'mobile-poker security & channel package tests pass',
+      status: pkgTestsPassed ? 'PASS' : 'FAIL',
+      details: `D8_PACKAGE_TESTS_PASSED=${pkgTestsPassed}`,
+    });
+    if (!staticOk || !pkgTestsPassed) throw new Error('D8 static or package checks failed');
+
+    currentPhase = 'd8:preflight';
+    await ensureEmulatorReadyBeforeScenarios('D8');
+    logcatHandle = startBackgroundLogcat(logcatPath);
+    await logcatHandle.ensureRunning('d8:preflight');
+    emitPcapMarker(state, 'd8-start');
+
+    const d8Start = Date.now() / 1000;
+    currentPhase = 'd8:unmodified-prod';
+    installFreshApk(prodApk, prodPkg);
+    setDiagnosticsLogProps();
+    coldStartApp(prodActivity);
+    await waitForAppSettle(8);
+    const uiNodes = await dumpUiNodes();
+    const promptNode = findUiNodeByLabel(uiNodes, 'I agree') || findUiNodeByLabel(uiNodes, 'Zgadzam się');
+    const prodFiles = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs(prodPkg));
+    checks.push({
+      id: 'd8_emulator_no_prompt_no_files',
+      phase: 'D8',
+      name: 'Production APK emulator cold start has no prompt & 0 SDK files',
+      status: (!promptNode && prodFiles.ok) ? 'PASS' : 'FAIL',
+      details: `promptUiFound=${Boolean(promptNode)}, cleanFiles=${prodFiles.ok}`,
+    });
+
+    currentPhase = 'd8:direct-bridge-probe';
+    adb(['install', '-r', prodProbeApk], { timeoutMs: 120_000 });
+    coldStartApp(prodActivity);
+    await waitForAppSettle(4);
+    const socketName = await waitForWebViewDevToolsSocket(20, prodPkg);
+    if (!socketName) throw new Error('CDP socket missing on Production CDP-probe APK');
+    const bridgeResult = await withWebViewCdpSession(socketName, async ({ getSession }) => {
+      const session = getSession();
+      return session.evaluate(`(async () => {
+        const qaAbsent = typeof window.PokerDiagnosticsQa === 'undefined';
+        const plugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.PokerDiagnostics;
+        if (!plugin) return { qaAbsent, pluginFound: false };
+        const before = await plugin.getConsent();
+        let rejected = false;
+        let rejectMsg = '';
+        try {
+          await plugin.setConsent({ granted: true });
+        } catch (err) {
+          rejected = true;
+          rejectMsg = err && err.message ? err.message : String(err);
+        }
+        const after = await plugin.getConsent();
+        return { qaAbsent, pluginFound: true, before, rejected, rejectMsg, after };
+      })()`);
+    });
+    await runOnlineNoDiagWindow(state, 'd8', 20);
+    state.windows.d8 = [d8Start, state.windows.d8[1]];
+    const probeFiles = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs(prodPkg));
+    const bridgeOk = bridgeResult?.qaAbsent === true
+      && bridgeResult?.pluginFound === true
+      && bridgeResult?.rejected === true
+      && bridgeResult?.after?.eligible === false
+      && bridgeResult?.after?.firebaseInitialized === false
+      && bridgeResult?.after?.state !== 'granted'
+      && probeFiles.ok;
+    checks.push({
+      id: 'd8_direct_bridge_rejected',
+      phase: 'D8',
+      name: 'Direct PokerDiagnostics.setConsent({granted:true}) rejected natively on Production',
+      status: bridgeOk ? 'PASS' : 'FAIL',
+      details: JSON.stringify(bridgeResult),
+    });
+
+    emitPcapMarker(state, 'd8-end');
+    state.executionCompleted = true;
+  } catch (err) {
+    handleEmulatorRunFailure({
+      err,
+      state,
+      currentPhase,
+      logcatPath,
+      logcatHandle,
+      checks,
+      errorCheckId: 'd8_error',
+      errorPhase: 'D8',
+      errorName: 'D8 execution',
+      skipAdbDiagOnStatic: currentPhase === 'd8:static',
+    });
+  } finally {
+    monitorEmulatorLoss = false;
+    if (logcatHandle) logcatHandle.stop();
+    writeFileSync(path.join(outDir, 't014-d8-emulator.json'), JSON.stringify(state, null, 2));
+  }
+}
+
+function cmdVerifyT014D8() {
+  const outDir = process.env.QA_OUT_DIR;
+  const pcapPath = process.env.PCAP_PATH;
+  const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+  if (!outDir) throw new Error('QA_OUT_DIR is required');
+  mkdirSync(outDir, { recursive: true });
+
+  const resEmu = existsSync(path.join(outDir, 't014-d8-emulator.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-d8-emulator.json'), 'utf8'))
+    : { t014Pr: process.env.T014_PR || '0', t014Sha: process.env.T014_SHA || '', executionCompleted: false, checks: [], windows: {}, routeDevByWindow: {}, pcapMarkers: [] };
+  const emuOk = resEmu.executionCompleted === true;
+  let windowSummaries = {};
+  if (pcapPath) inspectPcapStats('T014 D8', pcapPath);
+  if (emuOk && pcapPath && existsSync(pcapPath)) {
+    const { summaries } = analyzePcapWindows(pcapPath, resEmu.pcapMarkers, resEmu.windows);
+    windowSummaries = summaries;
+    resEmu.checks.push(...evaluateWindowZeroDiagnosticsNetwork({
+      hostSummary: summaries.d8,
+      routeDev: resEmu.routeDevByWindow?.d8 || 'none',
+      phase: 'D8',
+      netCheckId: 'd8_network_verified',
+      netCheckName: 'D8 internet control (eth0 route, non-diagnostics host)',
+      noDiagCheckId: 'd8_no_diagnostics_network',
+      noDiagCheckName: 'D8 zero diagnostics traffic on Production',
+    }).checks);
+  }
+  const allChecks = finalizePhaseChecks({
+    existingChecks: resEmu.checks,
+    executionCompleted: emuOk,
+    expectedIds: EXPECTED_T014_D8_CHECK_IDS,
+    incompleteReason: resolveEmulatorIncompleteReason(resEmu, 'Emulator execution did not complete'),
+  });
+  const overallStatus = evaluateOverallStatus(allChecks, EXPECTED_T014_D8_CHECK_IDS);
+  const summary = {
+    title: 'Android T014 Consent QA — D8 Production Gate',
+    generatedAt: new Date().toISOString(),
+    t014Pr: resEmu.t014Pr,
+    t014Sha: resEmu.t014Sha,
+    overallStatus,
+    checks: allChecks,
+    windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
+  };
+  const md = formatT014SummaryMarkdown(summary);
+  writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
+  writeFileSync(path.join(outDir, 'summary.md'), md);
+  if (summaryFile) appendFileSync(summaryFile, `${md}\n`, 'utf8');
+  process.stdout.write(`${md}\n`);
+  if (overallStatus !== 'PASS') process.exitCode = 1;
+}
+
+async function cmdTestT014D9() {
+  const outDir = process.env.QA_OUT_DIR;
+  const baseApk = process.env.BASE_APK;
+  const bumpedApk = process.env.BUMPED_APK;
+  const buildMetaPath = process.env.BUILD_META_PATH;
+  const t014Pr = process.env.T014_PR || '0';
+  const t014Sha = process.env.T014_SHA || '';
+  if (!outDir || !baseApk || !bumpedApk) throw new Error('QA_OUT_DIR, BASE_APK, BUMPED_APK are required');
+  mkdirSync(outDir, { recursive: true });
+
+  const d9Versions = buildMetaPath && existsSync(buildMetaPath)
+    ? JSON.parse(readFileSync(buildMetaPath, 'utf8'))
+    : { previousVersion: 1, nextVersion: 2 };
+  const logcatPath = path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'qa-logcat-t014-d9.txt');
+  let logcatHandle = null;
+  const checks = [];
+  const state = {
+    t014Pr,
+    t014Sha,
+    d9Versions: { baseVersion: d9Versions.previousVersion, bumpedVersion: d9Versions.nextVersion },
+    executionCompleted: false,
+    failedPhase: null,
+    d9TriggerEvidence: null,
+    clockInfo: { offsetMs: 0, tzOffsetMs: 0, year: new Date().getUTCFullYear(), refMonth: new Date().getUTCMonth() + 1 },
+    d9StartEpoch: Date.now() / 1000,
+    d9AgreeEpoch: null,
+    d9EndEpoch: null,
+    windows: {},
+    routeDevByWindow: {},
+    pcapMarkers: [],
+    checks,
+  };
+
+  let currentPhase = 'd9:init';
+  try {
+    const apksigner = findSdkBinary('apksigner');
+    if (!apksigner) throw new Error('apksigner missing');
+    const certBase = parseApksignerCertSha256(runCmd(apksigner, ['verify', '--verbose', '--print-certs', baseApk]));
+    const certBumped = parseApksignerCertSha256(runCmd(apksigner, ['verify', '--verbose', '--print-certs', bumpedApk]));
+    const sameSig = Boolean(certBase && certBumped && certBase === certBumped);
+    checks.push({
+      id: 'd9_same_debug_signature',
+      phase: 'D9',
+      name: 'Base and consent-version-bumped APKs share debug signing certificate',
+      status: sameSig ? 'PASS' : 'FAIL',
+      details: `baseCert=${certBase.slice(0, 16)}, bumpedCert=${certBumped.slice(0, 16)}`,
+    });
+    if (!sameSig) throw new Error('D9 APKs do not share signing certificate');
+
+    const manifestInfo = inspectT014MergedManifest(dumpApkMergedManifest(bumpedApk).text, PACKAGE_ID);
+    await ensureEmulatorReadyBeforeScenarios('D9');
+    await ensureAdbRoot();
+    logcatHandle = startBackgroundLogcat(logcatPath);
+    await logcatHandle.ensureRunning('d9:preflight');
+    state.clockInfo = probeDeviceClockInfo();
+    emitPcapMarker(state, 'd9-start');
+    state.d9StartEpoch = Date.now() / 1000;
+
+    // Pass 1: granted v1 -> offline crash -> upgrade to v2 -> system trigger -> No, thanks
+    currentPhase = 'd9:pass1-v1-offline';
+    await logcatHandle.ensureRunning(currentPhase);
+    installFreshApk(baseApk);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(3);
+    await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    await waitForAppSettle(3);
+    setEmulatorNetwork(false);
+    await waitForEmulatorNetworkDown('D9 pass1', 30);
+    await triggerAndVerifyAppCrash({ phaseLabel: 'D9 pass1 offline', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+    // Relaunch offline so the report is queued, then stop the app and upgrade while still offline. Going online with
+    // the v1 app running would (correctly) upload under the still-valid v1 consent and void the scenario.
+    coldStartApp();
+    await waitForAppSettle(8);
+    adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID]);
+    const d9PreChoiceStart = Date.now() / 1000;
+    adb(['install', '-r', bumpedApk], { timeoutMs: 120_000 });
+    setEmulatorNetwork(true);
+    let d9Pass1Online = await ensureEmulatorEth0InternetReady('D9 pass1 online', 60);
+    if (!d9Pass1Online.routeOk) {
+      adbAllowFail(['shell', 'svc', 'data', 'disable'], { timeoutMs: 10_000 });
+      await sleep(2000);
+      adbAllowFail(['shell', 'svc', 'wifi', 'disable'], { timeoutMs: 10_000 });
+      adbAllowFail(['shell', 'svc', 'data', 'enable'], { timeoutMs: 10_000 });
+      d9Pass1Online = await ensureEmulatorEth0InternetReady('D9 pass1 online (retry)', 30);
+    }
+    // Upgraded while offline above -> system-triggered job start before opening the app
+    setDiagnosticsLogProps();
+    const trig1 = await runPostUpgradeSystemTriggerWithEvidence({
+      phaseLabel: 'D9 pass1',
+      pkgName: PACKAGE_ID,
+      manifestInfo,
+      logcatPath,
+      maxWaitSec: 20,
+    });
+    const sysTrigger1 = trig1.sysTrigger;
+    await runOnlineNoDiagWindow(state, 'd9_pre_choice', 18);
+    state.windows.d9_pre_choice = [d9PreChoiceStart, state.windows.d9_pre_choice[1]];
+    const compBeforePrompt = trig1.compAfter.allDisabled
+      ? trig1.compAfter
+      : verifyRuntimeComponentsDisabled(manifestInfo);
+    if (!trig1.compAfter.allDisabled && compBeforePrompt.allDisabled) {
+      const tracked = [...DATATRANSPORT_COMPONENT_NAMES, ...((manifestInfo?.gateComponents || []).map((g) => g.name))];
+      trig1.evidence.afterStates = extractDumpsysComponentStates(compBeforePrompt.pkgComponents, tracked).states;
+      trig1.evidence.enabledUnexpectedlyAfter = [];
+      trig1.evidence.diagnosis = 'delayed_disable_after_18s_window';
+    }
+    state.d9TriggerEvidence = trig1.evidence;
+    checks.push({
+      id: 'd9_upgrade_system_trigger_disabled',
+      phase: 'D9',
+      name: 'Upgrade to higher consent version + system trigger disables transport',
+      status: compBeforePrompt.allDisabled ? 'PASS' : 'FAIL',
+      details: `compDisabled=${compBeforePrompt.allDisabled}, enabled=${JSON.stringify(compBeforePrompt.enabledUnexpectedly)}, jobsRun=${sysTrigger1.jobRunOutputs.length}, wasRunningBefore=${trig1.evidence.wasRunningBeforeTrigger}, newPids=${JSON.stringify(trig1.evidence.observedNewPids)}, consentSkipped=${trig1.evidence.foundConsentSkipped}, diagnosis=${trig1.evidence.diagnosis}, beforeStates=${JSON.stringify(trig1.evidence.beforeStates)}, afterStates=${JSON.stringify(trig1.evidence.afterStates)}, diagLines=${JSON.stringify(trig1.evidence.pokerDiagnosticsLines)}`,
+    });
+
+    currentPhase = 'd9:pass1-refuse';
+    coldStartApp();
+    await waitForAppSettle(4);
+    const consentBeforeChoice = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    const prompt1 = await inspectPromptViaCdp(10);
+    if (!prompt1.visible) throw new Error('D9 pass1: expected re-prompt after version bump');
+    await clickPromptChoiceViaCdp('decline');
+    const consentAfterRefuse = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    const compAfterRefuse = verifyRuntimeComponentsDisabled(manifestInfo);
+    const filesAfterRefuse = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+    await runOnlineNoDiagWindow(state, 'd9_refuse', 20);
+    const refuseOk = consentBeforeChoice?.state === 'unset'
+      && consentAfterRefuse?.state === 'denied'
+      && consentAfterRefuse?.firebaseInitialized === false
+      && compAfterRefuse.allDisabled
+      && filesAfterRefuse.ok;
+    checks.push({
+      id: 'd9_refuse_after_bump',
+      phase: 'D9',
+      name: 'D9 No, thanks -> denied, gate disabled, SDK off',
+      status: refuseOk ? 'PASS' : 'FAIL',
+      details: `beforeChoice=${JSON.stringify(consentBeforeChoice)}, afterRefuse=${JSON.stringify(consentAfterRefuse)}, compDisabled=${compAfterRefuse.allDisabled}, cleanFiles=${filesAfterRefuse.ok}`,
+    });
+
+    // Pass 2: fresh run -> granted v1 -> offline crash -> upgrade to v2 -> system trigger -> I agree
+    currentPhase = 'd9:pass2-agree';
+    await logcatHandle.ensureRunning(currentPhase);
+    installFreshApk(baseApk);
+    setDiagnosticsLogProps();
+    coldStartApp();
+    await waitForAppSettle(3);
+    await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
+    await waitForAppSettle(3);
+    setEmulatorNetwork(false);
+    await waitForEmulatorNetworkDown('D9 pass2', 30);
+    await triggerAndVerifyAppCrash({ phaseLabel: 'D9 pass2 offline', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+    coldStartApp();
+    await waitForAppSettle(8);
+    adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID]);
+    adb(['install', '-r', bumpedApk], { timeoutMs: 120_000 });
+    setEmulatorNetwork(true);
+    await ensureEmulatorEth0InternetReady('D9 pass2 online', 60);
+    setDiagnosticsLogProps();
+    triggerSystemStartBeforeLobby(PACKAGE_ID);
+    await waitForAppSettle(5);
+    coldStartApp();
+    await waitForAppSettle(4);
+    const prompt2 = await inspectPromptViaCdp(10);
+    if (!prompt2.visible) throw new Error('D9 pass2: expected re-prompt after version bump');
+    state.d9AgreeEpoch = Date.now() / 1000;
+    await clickPromptChoiceViaCdp('agree');
+    const consentAfterAgree = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+    await triggerSelfTest();
+    await waitForAppSettle(4);
+    await triggerAndVerifyAppCrash({ phaseLabel: 'D9 post-agree', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+    coldStartApp();
+    const d9Remaining = await waitForPendingReportsDrain(90);
+    state.d9EndEpoch = Date.now() / 1000;
+    const agreeOk = consentAfterAgree?.state === 'granted' && consentAfterAgree?.firebaseInitialized === true && d9Remaining.length === 0;
+    checks.push({
+      id: 'd9_agree_after_bump',
+      phase: 'D9',
+      name: 'D9 fresh run I agree -> granted & post-consent upload drained',
+      status: agreeOk ? 'PASS' : 'FAIL',
+      details: `consent=${JSON.stringify(consentAfterAgree)}, remainingPending=${d9Remaining.length}`,
+    });
+
+    emitPcapMarker(state, 'd9-end');
+    state.executionCompleted = true;
+  } catch (err) {
+    handleEmulatorRunFailure({
+      err,
+      state,
+      currentPhase,
+      logcatPath,
+      logcatHandle,
+      checks,
+      errorCheckId: 'd9_error',
+      errorPhase: 'D9',
+      errorName: 'D9 execution',
+    });
+  } finally {
+    monitorEmulatorLoss = false;
+    if (isEmulatorPresentInAdbDevices().present) {
+      setEmulatorNetwork(true);
+    }
+    if (logcatHandle) logcatHandle.stop();
+    writeFileSync(path.join(outDir, 't014-d9-emulator.json'), JSON.stringify(state, null, 2));
+  }
+}
+
+async function cmdVerifyConsoleT014D9() {
+  const outDir = process.env.QA_OUT_DIR;
+  const t014Sha = process.env.T014_SHA;
+  if (!outDir || !t014Sha) throw new Error('QA_OUT_DIR and T014_SHA are required');
+  mkdirSync(outDir, { recursive: true });
+  const res = existsSync(path.join(outDir, 't014-d9-emulator.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-d9-emulator.json'), 'utf8'))
+    : null;
+  const writeOut = (payload) => writeFileSync(path.join(outDir, 't014-d9-console.json'), JSON.stringify(payload, null, 2));
+  const emptyPayload = { totalEventCount: 0, allowlistedKeys: {}, issueSummaries: [] };
+
+  if (!res || res.executionCompleted !== true || typeof res.d9AgreeEpoch !== 'number') {
+    writeOut({
+      consoleCompleted: false,
+      checks: finalizePhaseChecks({
+        existingChecks: [],
+        executionCompleted: false,
+        expectedIds: EXPECTED_T014_D9_CONSOLE_CHECK_IDS,
+        incompleteReason: resolveEmulatorIncompleteReason(res, 'D9 emulator execution incomplete'),
+      }),
+      ...emptyPayload,
+    });
+    process.exitCode = 1;
+    return;
+  }
+
+  const offsetMs = Number(res.clockInfo?.offsetMs || 0);
+  const startMs = Math.floor(res.d9StartEpoch * 1000) + offsetMs - 5000;
+  const agreeMs = Math.floor(res.d9AgreeEpoch * 1000) + offsetMs - 2000;
+  const endMs = Math.floor((res.d9EndEpoch || Date.now() / 1000) * 1000) + offsetMs + 2000;
+
+  const evaluation = await pollCrashlyticsConsole({
+    expectedIds: EXPECTED_T014_D9_CONSOLE_CHECK_IDS,
+    startTimeIso: new Date(startMs).toISOString(),
+    incompleteCheckId: 'console_d9_api_error',
+    incompleteCheckPhase: 'Console D9',
+    emptyPayload,
+    writeOut,
+    evaluate: (allEvents, issuesById) => evaluateT014ConsoleWindow({
+      events: allEvents,
+      issuesById,
+      windowStartMs: startMs,
+      windowEndMs: endMs,
+      cutoffMs: agreeMs,
+      expectedSha: t014Sha,
+    }),
+    isReady: (ev) => ev.postCutoff.crashedByAdbFatalCount >= 1 && ev.postCutoff.selftestHandledCount >= 1,
+    logLabel: (poll, issuesCount, ev) => `Console D9 poll #${poll}: issues=${issuesCount}, preConsent=${ev.preCutoff.eventCount}, postConsent=${ev.postCutoff.eventCount}`,
+  });
+  if (!evaluation) return;
+
+  const checks = [
+    { id: 'console_d9_zero_pre_consent_events', phase: 'Console D9', name: 'D9 console has zero events from pre-upgrade/refusal windows', status: evaluation.preCutoff.eventCount === 0 ? 'PASS' : 'FAIL', details: `preConsentEvents=${evaluation.preCutoff.eventCount}` },
+    { id: 'console_d9_post_consent_events', phase: 'Console D9', name: 'D9 console has post-consent events after I agree only', status: (evaluation.postCutoff.crashedByAdbFatalCount === 1 && evaluation.postCutoff.selftestHandledCount >= 1) ? 'PASS' : 'FAIL', details: `postFatal=${evaluation.postCutoff.crashedByAdbFatalCount}, postSelftest=${evaluation.postCutoff.selftestHandledCount}` },
+    { id: 'console_d9_keys_allowlist', phase: 'Console D9', name: 'D9 console customKeys allowlist, channel=stage & source_sha', status: (evaluation.totalEventCount > 0 && evaluation.keyValidation.ok) ? 'PASS' : 'FAIL', details: `events=${evaluation.totalEventCount}, disallowed=[${evaluation.keyValidation.disallowedKeys.join(',')}]` },
+    { id: 'console_d9_no_pii', phase: 'Console D9', name: 'D9 console events contain no PII', status: (evaluation.totalEventCount > 0 && evaluation.piiOk) ? 'PASS' : 'FAIL', details: `events=${evaluation.totalEventCount}, findings=${evaluation.piiFindings.length}` },
+  ];
+
+  writeOut({ consoleCompleted: true, checks, totalEventCount: evaluation.totalEventCount, allowlistedKeys: evaluation.keyValidation.allowlistedKeys, issueSummaries: evaluation.issueSummaries });
+  if (checks.some((c) => c.status !== 'PASS')) process.exitCode = 1;
+}
+
+function cmdVerifyT014D9() {
+  const outDir = process.env.QA_OUT_DIR;
+  const pcapPath = process.env.PCAP_PATH;
+  const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+  if (!outDir) throw new Error('QA_OUT_DIR is required');
+  mkdirSync(outDir, { recursive: true });
+
+  const resEmu = existsSync(path.join(outDir, 't014-d9-emulator.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-d9-emulator.json'), 'utf8'))
+    : { t014Pr: process.env.T014_PR || '0', t014Sha: process.env.T014_SHA || '', executionCompleted: false, checks: [], windows: {}, routeDevByWindow: {}, pcapMarkers: [] };
+  const resConsole = existsSync(path.join(outDir, 't014-d9-console.json'))
+    ? JSON.parse(readFileSync(path.join(outDir, 't014-d9-console.json'), 'utf8'))
+    : { consoleCompleted: false, checks: [], totalEventCount: 0, allowlistedKeys: {}, issueSummaries: [] };
+
+  const emuOk = resEmu.executionCompleted === true;
+  let windowSummaries = {};
+  if (pcapPath) inspectPcapStats('T014 D9', pcapPath);
+  if (emuOk && pcapPath && existsSync(pcapPath)) {
+    const { summaries } = analyzePcapWindows(pcapPath, resEmu.pcapMarkers, resEmu.windows);
+    windowSummaries = summaries;
+    resEmu.checks.push(
+      ...evaluateWindowZeroDiagnosticsNetwork({
+        hostSummary: summaries.d9_pre_choice,
+        routeDev: resEmu.routeDevByWindow?.d9_pre_choice || 'none',
+        phase: 'D9',
+        netCheckId: 'd9_pre_choice_network_verified',
+        netCheckName: 'D9 pre-choice internet control',
+        noDiagCheckId: 'd9_pre_choice_no_diagnostics_network',
+        noDiagCheckName: 'D9 zero diagnostics traffic before answering version-bump prompt',
+      }).checks,
+      ...evaluateWindowZeroDiagnosticsNetwork({
+        hostSummary: summaries.d9_refuse,
+        routeDev: resEmu.routeDevByWindow?.d9_refuse || 'none',
+        phase: 'D9',
+        netCheckId: 'd9_refuse_network_verified',
+        netCheckName: 'D9 refusal internet control',
+        noDiagCheckId: 'd9_refuse_no_diagnostics_network',
+        noDiagCheckName: 'D9 zero diagnostics traffic after No, thanks',
+      }).checks,
+    );
+  }
+
+  const d9IncompleteReason = resolveEmulatorIncompleteReason(resEmu, 'Emulator execution did not complete');
+  const allChecks = [
+    ...finalizePhaseChecks({ existingChecks: resEmu.checks, executionCompleted: emuOk, expectedIds: EXPECTED_T014_D9_CHECK_IDS, incompleteReason: d9IncompleteReason }),
+    ...finalizePhaseChecks({ existingChecks: resConsole.checks, executionCompleted: resConsole.consoleCompleted === true, expectedIds: EXPECTED_T014_D9_CONSOLE_CHECK_IDS, incompleteReason: d9IncompleteReason === 'emulator_lost' ? 'emulator_lost' : undefined }),
+  ];
+  const overallStatus = evaluateOverallStatus(allChecks, EXPECTED_ALL_T014_D9_CHECK_IDS);
+  const summary = {
+    title: 'Android T014 Consent QA — D9 Consent Version Bump',
+    generatedAt: new Date().toISOString(),
+    t014Pr: resEmu.t014Pr,
+    t014Sha: resEmu.t014Sha,
+    d9Versions: resEmu.d9Versions || null,
+    overallStatus,
+    checks: allChecks,
+    d9TriggerEvidence: resEmu.d9TriggerEvidence || null,
+    windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
+    console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+  };
+  const md = formatT014SummaryMarkdown(summary);
+  writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
+  writeFileSync(path.join(outDir, 'summary.md'), md);
+  if (summaryFile) appendFileSync(summaryFile, `${md}\n`, 'utf8');
+  process.stdout.write(`${md}\n`);
+  if (overallStatus !== 'PASS') process.exitCode = 1;
+}
+
+async function cmdResolveMergedPreviewBinding() {
+  const repository = process.env.GITHUB_REPOSITORY || 'krzysztofcal/arcadePlatform';
+  const token = process.env.GITHUB_TOKEN;
+  const prNumber = Number(process.env.PR_NUMBER);
+  const sourceSha = process.env.SOURCE_SHA;
+  const outPath = process.env.MOBILE_PREVIEW_BINDING;
+  const securityPath = path.resolve(process.env.SECURITY_CJS_PATH || 'mobile/poker/security.cjs');
+
+  if (!token) throw new Error('GITHUB_TOKEN is required');
+  if (!Number.isSafeInteger(prNumber) || prNumber < 1 || !/^[a-f0-9]{40}$/.test(sourceSha || '')) {
+    throw new Error(`Invalid PR_NUMBER (${process.env.PR_NUMBER}) or SOURCE_SHA (${sourceSha})`);
+  }
+  if (!outPath) throw new Error('MOBILE_PREVIEW_BINDING is required');
+
+  const require = createRequire(import.meta.url);
+  const security = require(securityPath);
+  const stage = { supabaseUrl: 'https://krydukthwdvccggbyjfw.supabase.co', wsUrl: 'wss://ws-preview.kcswh.pl/ws' };
+  const origin = `https://deploy-preview-${prNumber}--playkcswh.netlify.app`;
+
+  const read = async (url, isGithub = false, asText = false) => {
+    const res = await fetch(url, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+      headers: isGithub
+        ? { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' }
+        : { 'Cache-Control': 'no-cache' },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+    return asText ? res.text() : res.json();
+  };
+
+  const pr = await read(`https://api.github.com/repos/${repository}/pulls/${prNumber}`, true);
+  if (pr?.head?.repo?.full_name !== repository || pr?.head?.sha !== sourceSha || (!pr.merged_at && pr.state !== 'open')) {
+    throw new Error(`PR #${prNumber} does not match expected repository/head SHA ${sourceSha}`);
+  }
+  const status = await read(`https://api.github.com/repos/${repository}/commits/${sourceSha}/status`, true);
+  const preview = (status.statuses || []).find((s) => s.context === 'netlify/playkcswh/deploy-preview');
+  if (preview?.state !== 'success') {
+    throw new Error(`No successful Netlify Deploy Preview status for PR #${prNumber} (${sourceSha})`);
+  }
+  const statusUrl = new URL(preview.target_url);
+  if (statusUrl.origin !== origin || !['', '/'].includes(statusUrl.pathname) || statusUrl.search || statusUrl.hash) {
+    throw new Error(`Invalid preview target_url: ${preview.target_url}`);
+  }
+
+  const buildInfoSrc = await read(`${origin}/js/build-info.js?sha=${sourceSha}`, false, true);
+  const buildMatch = buildInfoSrc.match(/window\.BUILD_INFO\s*=\s*(\{[\s\S]*\})\s*;?\s*$/);
+  if (!buildMatch) throw new Error('preview_build_info_invalid');
+  const build = JSON.parse(buildMatch[1]);
+  if (
+    build.commitHash !== sourceSha
+    || build.context !== 'deploy-preview'
+    || Number(build.reviewId) !== prNumber
+    || build.siteName !== 'playkcswh'
+    || build.deployUrl !== origin
+    || !/^[a-f0-9]{24}$/.test(build.deployId || '')
+  ) {
+    throw new Error('preview_build_info_mismatch');
+  }
+
+  const deploy = await read(`https://api.netlify.com/api/v1/deploys/${build.deployId}`);
+  const binding = {
+    prNumber,
+    sourceSha,
+    apiOrigin: origin,
+    netlify: {
+      deployId: deploy.id,
+      sourceSha: deploy.commit_ref,
+      reviewId: Number(deploy.review_id),
+      context: deploy.context,
+      state: deploy.state,
+      siteId: deploy.site_id,
+      siteName: deploy.name,
+      origin: deploy.deploy_ssl_url,
+    },
+    verifiedAt: new Date().toISOString(),
+    waitMs: 0,
+  };
+  security.forPreview(stage, binding, prNumber, sourceSha);
+
+  const receipt = await read(`${origin}/netlify/functions/_generated/stage-context-receipt.json?sha=${sourceSha}`);
+  if (
+    receipt.sourceSha !== sourceSha
+    || receipt.deployId !== deploy.id
+    || receipt.context !== 'deploy-preview'
+    || receipt.artifactIdentity !== 'netlify-functions'
+    || receipt.origin !== origin
+    || receipt.supabaseProjectRef !== 'krydukthwdvccggbyjfw'
+    || receipt.redisVersion !== '3'
+    || receipt.redisEnvironment !== 'stage'
+    || receipt.namespace !== 'kcswh:stage:xp:v3'
+    || receipt.wsUrl !== stage.wsUrl
+  ) {
+    throw new Error('preview_stage_receipt_mismatch');
+  }
+
+  const resolvedOutPath = path.resolve(outPath);
+  mkdirSync(path.dirname(resolvedOutPath), { recursive: true });
+  writeFileSync(resolvedOutPath, `${JSON.stringify(binding, null, 2)}\n`);
+  if (!existsSync(resolvedOutPath) || statSync(resolvedOutPath).size === 0) {
+    throw new Error(`Failed to write Preview binding to ${resolvedOutPath}`);
+  }
+  logInfo(`Verified PR #${prNumber} (${pr.merged_at ? 'merged' : pr.state}, ${sourceSha}) Deploy Preview binding -> ${resolvedOutPath}`);
+}
+
 async function main() {
   const mode = process.argv[2];
-  if (mode === 'test-a') {
-    await cmdTestA();
-    return;
+  const handlers = {
+    'test-a': cmdTestA,
+    'verify-a': cmdVerifyA,
+    'test-b': cmdTestB,
+    'verify-console': cmdVerifyConsole,
+    'verify-b': cmdVerifyBAndReport,
+    'test-c': cmdTestC,
+    'verify-console-c': cmdVerifyConsoleC,
+    'verify-c': cmdVerifyCAndReport,
+    'bump-consent-version': cmdBumpConsentVersion,
+    'verify-apk-pair-signature': cmdVerifyApkPairSignature,
+    'verify-d8-static': cmdVerifyD8Static,
+    'resolve-merged-preview-binding': cmdResolveMergedPreviewBinding,
+    'test-t014-core': cmdTestT014Core,
+    'verify-console-t014-core': cmdVerifyConsoleT014Core,
+    'verify-t014-core': cmdVerifyT014Core,
+    'test-t014-withdrawal-a': cmdTestT014WithdrawalA,
+    'verify-console-t014-withdrawal-a': cmdVerifyConsoleT014WithdrawalA,
+    'verify-t014-withdrawal-a': cmdVerifyT014WithdrawalA,
+    'test-t014-withdrawal-b': cmdTestT014WithdrawalB,
+    'verify-console-t014-withdrawal-b': cmdVerifyConsoleT014WithdrawalB,
+    'verify-t014-withdrawal-b': cmdVerifyT014WithdrawalB,
+    'test-t014-d7': cmdTestT014D7,
+    'verify-t014-d7': cmdVerifyT014D7,
+    'test-t014-d8': cmdTestT014D8,
+    'verify-t014-d8': cmdVerifyT014D8,
+    'test-t014-d9': cmdTestT014D9,
+    'verify-console-t014-d9': cmdVerifyConsoleT014D9,
+    'verify-t014-d9': cmdVerifyT014D9,
+  };
+  const handler = handlers[mode];
+  if (!handler) {
+    throw new Error(`Unknown mode: ${mode}`);
   }
-  if (mode === 'verify-a') {
-    cmdVerifyA();
-    return;
-  }
-  if (mode === 'test-b') {
-    await cmdTestB();
-    return;
-  }
-  if (mode === 'verify-console') {
-    await cmdVerifyConsole();
-    return;
-  }
-  if (mode === 'verify-b') {
-    cmdVerifyBAndReport();
-    return;
-  }
-  if (mode === 'test-c') {
-    await cmdTestC();
-    return;
-  }
-  if (mode === 'verify-console-c') {
-    await cmdVerifyConsoleC();
-    return;
-  }
-  if (mode === 'verify-c') {
-    cmdVerifyCAndReport();
-    return;
-  }
-  throw new Error(`Unknown mode: ${mode}`);
+  await handler();
 }
 
 main().catch((err) => {

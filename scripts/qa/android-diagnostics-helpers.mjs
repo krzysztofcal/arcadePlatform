@@ -95,6 +95,135 @@ export const EXPECTED_ALL_TEST_C_CHECK_IDS = Object.freeze([
   ...EXPECTED_CONSOLE_C_CHECK_IDS,
 ]);
 
+export const EXPECTED_T014_CORE_CHECK_IDS = Object.freeze([
+  't014_core_static_manifest',
+  'd1_refusal_no_thanks',
+  'd1_network_verified',
+  'd1_no_diagnostics_network',
+  'd2_back_keeps_unset',
+  'd2_network_verified',
+  'd2_no_diagnostics_network',
+  'd3_grant_and_upload',
+  'd14_idempotent_grant',
+  'd12_cold_start_selftest',
+  'd13_cleanup_failure_refuses_grant',
+  'd10_prefs_write_failure',
+  'd10_network_verified',
+  'd10_no_crashlytics_network',
+  'd11_bmgr_backup_restore',
+]);
+
+export const EXPECTED_T014_CORE_CONSOLE_CHECK_IDS = Object.freeze([
+  'console_d1_zero_events',
+  'console_d2_zero_events',
+  'console_d3_events',
+  'console_d12_selftest',
+  'console_t014_core_keys_allowlist',
+  'console_t014_core_no_pii',
+]);
+
+export const EXPECTED_ALL_T014_CORE_CHECK_IDS = Object.freeze([
+  ...EXPECTED_T014_CORE_CHECK_IDS,
+  ...EXPECTED_T014_CORE_CONSOLE_CHECK_IDS,
+]);
+
+export const EXPECTED_T014_WITHDRAWAL_A_CHECK_IDS = Object.freeze([
+  'd4_withdraw_restart',
+  'd4_network_verified',
+  'd4_no_post_cutoff_upload_network',
+  'd4a_crash_after_cutoff',
+  'd4a_crash_during_prefs_write',
+  'd4a_no_diagnostics_network',
+  'd4b_kill_before_cutoff',
+]);
+
+export const EXPECTED_T014_WITHDRAWAL_A_CONSOLE_CHECK_IDS = Object.freeze([
+  'console_d4_zero_post_cutoff_events',
+  'console_d4a_zero_events',
+  'console_d4b_zero_events',
+]);
+
+export const EXPECTED_ALL_T014_WITHDRAWAL_A_CHECK_IDS = Object.freeze([
+  ...EXPECTED_T014_WITHDRAWAL_A_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_A_CONSOLE_CHECK_IDS,
+]);
+
+export const EXPECTED_T014_WITHDRAWAL_B_CHECK_IDS = Object.freeze([
+  'd5_offline_withdraw_online',
+  'd5_no_upload_network',
+  'd6_reenable_after_withdraw',
+  'd15_in_flight_withdraw',
+  'd15_window_within_cap',
+]);
+
+export const EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS = Object.freeze([
+  'console_d5_zero_events',
+  'console_d6_post_reenable_only',
+  'console_d15_classified',
+  'console_t014_withdrawal_keys_allowlist',
+  'console_t014_withdrawal_no_pii',
+]);
+
+export const EXPECTED_ALL_T014_WITHDRAWAL_B_CHECK_IDS = Object.freeze([
+  ...EXPECTED_T014_WITHDRAWAL_B_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS,
+]);
+
+export const EXPECTED_T014_WITHDRAWAL_CHECK_IDS = Object.freeze([
+  ...EXPECTED_T014_WITHDRAWAL_A_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_B_CHECK_IDS,
+]);
+
+export const EXPECTED_T014_WITHDRAWAL_CONSOLE_CHECK_IDS = Object.freeze([
+  ...EXPECTED_T014_WITHDRAWAL_A_CONSOLE_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS,
+]);
+
+export const EXPECTED_ALL_T014_WITHDRAWAL_CHECK_IDS = Object.freeze([
+  ...EXPECTED_T014_WITHDRAWAL_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_CONSOLE_CHECK_IDS,
+]);
+
+export const EXPECTED_T014_D7_CHECK_IDS = Object.freeze([
+  'd7_same_debug_signature',
+  'd7_main_legacy_files_present',
+  'd7_upgrade_system_trigger_cleanup',
+  'd7_network_verified',
+  'd7_no_diagnostics_network',
+]);
+
+export const EXPECTED_T014_D8_CHECK_IDS = Object.freeze([
+  'd8_static_production_manifest_and_bundle',
+  'd8_package_security_tests',
+  'd8_emulator_no_prompt_no_files',
+  'd8_direct_bridge_rejected',
+  'd8_network_verified',
+  'd8_no_diagnostics_network',
+]);
+
+export const EXPECTED_T014_D9_CHECK_IDS = Object.freeze([
+  'd9_same_debug_signature',
+  'd9_upgrade_system_trigger_disabled',
+  'd9_pre_choice_network_verified',
+  'd9_pre_choice_no_diagnostics_network',
+  'd9_refuse_after_bump',
+  'd9_refuse_network_verified',
+  'd9_refuse_no_diagnostics_network',
+  'd9_agree_after_bump',
+]);
+
+export const EXPECTED_T014_D9_CONSOLE_CHECK_IDS = Object.freeze([
+  'console_d9_zero_pre_consent_events',
+  'console_d9_post_consent_events',
+  'console_d9_keys_allowlist',
+  'console_d9_no_pii',
+]);
+
+export const EXPECTED_ALL_T014_D9_CHECK_IDS = Object.freeze([
+  ...EXPECTED_T014_D9_CHECK_IDS,
+  ...EXPECTED_T014_D9_CONSOLE_CHECK_IDS,
+]);
+
 export const INFO_ALLOWED_CHECK_IDS = new Set([
   'b_offline_pending_reports',
   'b_offline_expected_codes',
@@ -127,6 +256,16 @@ export const DEPENDENT_CHECK_IDS = new Set([
   'c_post_logcat_initialized',
   'c_post_upload_network',
   ...EXPECTED_CONSOLE_C_CHECK_IDS,
+  ...EXPECTED_T014_CORE_CHECK_IDS.filter((id) => id !== 't014_core_static_manifest' && id !== 'd1_refusal_no_thanks'),
+  ...EXPECTED_T014_CORE_CONSOLE_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_A_CHECK_IDS.filter((id) => id !== 'd4_withdraw_restart'),
+  ...EXPECTED_T014_WITHDRAWAL_A_CONSOLE_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_B_CHECK_IDS.filter((id) => id !== 'd5_offline_withdraw_online'),
+  ...EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS,
+  ...EXPECTED_T014_D7_CHECK_IDS.filter((id) => id !== 'd7_same_debug_signature'),
+  ...EXPECTED_T014_D8_CHECK_IDS.filter((id) => id !== 'd8_static_production_manifest_and_bundle' && id !== 'd8_package_security_tests'),
+  ...EXPECTED_T014_D9_CHECK_IDS.filter((id) => id !== 'd9_same_debug_signature'),
+  ...EXPECTED_T014_D9_CONSOLE_CHECK_IDS,
 ]);
 
 const LOGCAT_DIAGNOSTIC_RE = /(?:FATAL|AndroidRuntime|lowmemorykiller|lmkd|Watchdog|qemu|crash)/i;
@@ -1419,6 +1558,70 @@ const CHECK_METADATA = {
   console_c_nonfatal: { phase: 'Console C', name: 'Crashlytics console has 1 POST NON_FATAL selftest:handled' },
   console_c_keys_allowlist: { phase: 'Console C', name: 'Crashlytics console customKeys allowlist, channel=stage & source_sha' },
   console_c_no_pii: { phase: 'Console C', name: 'Crashlytics console events contain no PII' },
+  t014_core_static_manifest: { phase: 'T014 Static', name: 'Merged manifest has no FirebaseInitProvider, eligibility=true, components disabled' },
+  d1_refusal_no_thanks: { phase: 'D1', name: 'Prompt No, thanks -> denied, 0 SDK files, no re-prompt' },
+  d1_network_verified: { phase: 'D1', name: 'D1 internet control (eth0 route, non-diagnostics host)' },
+  d1_no_diagnostics_network: { phase: 'D1', name: 'D1 zero diagnostics DNS/SNI' },
+  d2_back_keeps_unset: { phase: 'D2', name: 'Prompt Back -> unset, 0 SDK files, prompt returns' },
+  d2_network_verified: { phase: 'D2', name: 'D2 internet control (eth0 route, non-diagnostics host)' },
+  d2_no_diagnostics_network: { phase: 'D2', name: 'D2 zero diagnostics DNS/SNI' },
+  d3_grant_and_upload: { phase: 'D3', name: 'Grant via prompt -> selftest, crash, drain' },
+  d14_idempotent_grant: { phase: 'D14', name: 'Double grant while running is a no-op with intact SDK files' },
+  d12_cold_start_selftest: { phase: 'D12', name: 'Cold start without re-granting attaches reporter & sends selftest' },
+  d13_cleanup_failure_refuses_grant: { phase: 'D13', name: 'Injected cleanup failure refuses grant and retries next start' },
+  d10_prefs_write_failure: { phase: 'D10', name: 'Injected prefs write failure on grant, withdrawal & reconcile' },
+  d10_network_verified: { phase: 'D10', name: 'D10 internet control (eth0 route, non-diagnostics host)' },
+  d10_no_crashlytics_network: { phase: 'D10', name: 'D10 zero Crashlytics upload after cutoff' },
+  d11_bmgr_backup_restore: { phase: 'D11', name: 'bmgr backup + restore of granted install yields unset & prompt' },
+  console_d1_zero_events: { phase: 'Console Core', name: 'D1 console has ZERO events' },
+  console_d2_zero_events: { phase: 'Console Core', name: 'D2 console has ZERO events' },
+  console_d3_events: { phase: 'Console Core', name: 'D3 console has 1 FATAL + selftest after consent, 0 before' },
+  console_d12_selftest: { phase: 'Console Core', name: 'D12 console has selftest:handled on cold start' },
+  console_t014_core_keys_allowlist: { phase: 'Console Core', name: 'T014 Core console customKeys allowlist, channel=stage & source_sha' },
+  console_t014_core_no_pii: { phase: 'Console Core', name: 'T014 Core console events contain no PII' },
+  d4_withdraw_restart: { phase: 'D4', name: 'Withdraw in Account -> :restart, gate/transport disabled, 0 SDK files, fid_delete' },
+  d4_network_verified: { phase: 'D4', name: 'D4 post-cutoff internet control' },
+  d4_no_post_cutoff_upload_network: { phase: 'D4', name: 'D4 zero post-cutoff Crashlytics upload traffic' },
+  d4a_crash_after_cutoff: { phase: 'D4a', name: 'Crash right after step 2 cutoff -> reconciled denied, 0 files, no fid_delete' },
+  d4a_crash_during_prefs_write: { phase: 'D4a', name: 'Crash during step 4 prefs write -> reconciled denied, 0 files, no fid_delete' },
+  d4a_no_diagnostics_network: { phase: 'D4a', name: 'D4a zero diagnostics traffic after cutoff' },
+  d4b_kill_before_cutoff: { phase: 'D4b', name: 'Kill between steps 1 and 2 keeps consent granted' },
+  d5_offline_withdraw_online: { phase: 'D5', name: 'Offline crash -> withdraw -> back online + jobscheduler run -> 0 SDK files' },
+  d5_no_upload_network: { phase: 'D5', name: 'D5 zero crashlyticsreports-pa traffic after withdrawal' },
+  d6_reenable_after_withdraw: { phase: 'D6', name: 'Withdrawn -> restart -> re-enable -> selftest + crash drain' },
+  d15_in_flight_withdraw: { phase: 'D15', name: 'Online in-flight upload + withdrawal confirms restart & cleanup' },
+  d15_window_within_cap: { phase: 'D15', name: 'D15 measured in-flight/kill window <= 5s cap' },
+  console_d4_zero_post_cutoff_events: { phase: 'Console Withdrawal', name: 'D4 console has zero post-cutoff events' },
+  console_d4a_zero_events: { phase: 'Console Withdrawal', name: 'D4a console has zero crash events' },
+  console_d4b_zero_events: { phase: 'Console Withdrawal', name: 'D4b console has zero crash events' },
+  console_d5_zero_events: { phase: 'Console Withdrawal', name: 'D5 pre-withdrawal offline crash never reaches console' },
+  console_d6_post_reenable_only: { phase: 'Console Withdrawal', name: 'D6 console has events after re-enable only' },
+  console_d15_classified: { phase: 'Console Withdrawal', name: 'D15 console classifies pre-cutoff only & zero post-cutoff leaks' },
+  console_t014_withdrawal_keys_allowlist: { phase: 'Console Withdrawal', name: 'T014 Withdrawal console customKeys allowlist, channel=stage & source_sha' },
+  console_t014_withdrawal_no_pii: { phase: 'Console Withdrawal', name: 'T014 Withdrawal console events contain no PII' },
+  d7_same_debug_signature: { phase: 'D7', name: 'main and T014 APKs share the exact debug signing certificate' },
+  d7_main_legacy_files_present: { phase: 'D7', name: 'main APK run + crash produces legacy SDK files' },
+  d7_upgrade_system_trigger_cleanup: { phase: 'D7', name: 'Upgrade to T014 + system-triggered start disables transport & cleans legacy files' },
+  d7_network_verified: { phase: 'D7', name: 'D7 internet control (eth0 route, non-diagnostics host)' },
+  d7_no_diagnostics_network: { phase: 'D7', name: 'D7 zero diagnostics traffic before consent' },
+  d8_static_production_manifest_and_bundle: { phase: 'D8', name: 'Production APK manifest & www bundle omit Stage QA hook and disable diagnostics' },
+  d8_package_security_tests: { phase: 'D8', name: 'mobile-poker security & channel package tests pass' },
+  d8_emulator_no_prompt_no_files: { phase: 'D8', name: 'Production APK emulator cold start has no prompt & 0 SDK files' },
+  d8_direct_bridge_rejected: { phase: 'D8', name: 'Direct PokerDiagnostics.setConsent({granted:true}) rejected natively on Production' },
+  d8_network_verified: { phase: 'D8', name: 'D8 internet control (eth0 route, non-diagnostics host)' },
+  d8_no_diagnostics_network: { phase: 'D8', name: 'D8 zero diagnostics traffic on Production' },
+  d9_same_debug_signature: { phase: 'D9', name: 'Base and consent-version-bumped APKs share debug signing certificate' },
+  d9_upgrade_system_trigger_disabled: { phase: 'D9', name: 'Upgrade to higher consent version + system trigger disables transport' },
+  d9_pre_choice_network_verified: { phase: 'D9', name: 'D9 pre-choice internet control' },
+  d9_pre_choice_no_diagnostics_network: { phase: 'D9', name: 'D9 zero diagnostics traffic before answering version-bump prompt' },
+  d9_refuse_after_bump: { phase: 'D9', name: 'D9 No, thanks -> denied, gate disabled, SDK off' },
+  d9_refuse_network_verified: { phase: 'D9', name: 'D9 refusal internet control' },
+  d9_refuse_no_diagnostics_network: { phase: 'D9', name: 'D9 zero diagnostics traffic after No, thanks' },
+  d9_agree_after_bump: { phase: 'D9', name: 'D9 fresh run I agree -> granted & post-consent upload drained' },
+  console_d9_zero_pre_consent_events: { phase: 'Console D9', name: 'D9 console has zero events from pre-upgrade/refusal windows' },
+  console_d9_post_consent_events: { phase: 'Console D9', name: 'D9 console has post-consent events after I agree only' },
+  console_d9_keys_allowlist: { phase: 'Console D9', name: 'D9 console customKeys allowlist, channel=stage & source_sha' },
+  console_d9_no_pii: { phase: 'Console D9', name: 'D9 console events contain no PII' },
 };
 
 const PII_SKIP_KEYS = new Set(['installationUuid', 'installation_uuid']);
@@ -2041,4 +2244,965 @@ export function parsePcapIoStatSummary(ioStatText) {
     return { frames: Number(rowMatch[1]), bytes: Number(rowMatch[2]) };
   }
   return { frames: null, bytes: null };
+}
+
+export const DATATRANSPORT_COMPONENT_NAMES = Object.freeze([
+  'com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService',
+  'com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver',
+  'com.google.android.datatransport.runtime.backends.TransportBackendDiscovery',
+]);
+
+/**
+ * Parse a logcat line's `MM-DD HH:MM:SS.mmm` header into UTC epoch milliseconds.
+ */
+export function parseLogcatHeaderEpochMs(line, options = {}) {
+  const m = String(line || '').match(/^(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})\.(\d{3})\s+/);
+  if (!m) return null;
+  const month = Number(m[1]);
+  const day = Number(m[2]);
+  const hour = Number(m[3]);
+  const minute = Number(m[4]);
+  const second = Number(m[5]);
+  const ms = Number(m[6]);
+  const tzOffsetMs = Number.isFinite(options.tzOffsetMs) ? options.tzOffsetMs : 0;
+  let year = Number.isFinite(options.year) ? options.year : new Date().getUTCFullYear();
+  if (Number.isFinite(options.refMonth) && month === 12 && options.refMonth === 1) {
+    year -= 1;
+  }
+  return Date.UTC(year, month - 1, day, hour, minute, second, ms) - tzOffsetMs;
+}
+
+/**
+ * Extract the step-2 withdrawal cutoff timestamp from `PokerDiagnostics` logcat lines.
+ * Prefers explicit `cutoff_ms` / `cutoff_iso` / `cutoff` fields, falling back to logcat header timestamp.
+ */
+export function parseCutoffTimestampFromLogcat(logcatText, options = {}) {
+  const pidSet = normalizePidSet(options.appPids);
+  for (const rawLine of String(logcatText || '').split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    const info = extractLogcatLineInfo(line);
+    if (!info || info.tag !== 'PokerDiagnostics') continue;
+    if (pidSet.size > 0 && !pidSet.has(info.pid)) continue;
+    if (!/\bcutoff(?:_ms|_at|_iso)?\b/i.test(info.message)) continue;
+
+    const msMatch = info.message.match(/\bcutoff(?:_ms|_at)?=(\d{12,})\b/i);
+    if (msMatch) {
+      return {
+        found: true,
+        cutoffMs: Number(msMatch[1]),
+        source: 'explicit_ms',
+        pid: info.pid,
+        line: redactInstallationTokens(line),
+      };
+    }
+    const isoMatch = info.message.match(/\bcutoff(?:_iso)?=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+-]+Z?)\b/i);
+    if (isoMatch) {
+      const parsed = Date.parse(isoMatch[1]);
+      if (Number.isFinite(parsed)) {
+        return {
+          found: true,
+          cutoffMs: parsed,
+          source: 'explicit_iso',
+          pid: info.pid,
+          line: redactInstallationTokens(line),
+        };
+      }
+    }
+    const headerMs = parseLogcatHeaderEpochMs(line, options);
+    if (Number.isFinite(headerMs)) {
+      return {
+        found: true,
+        cutoffMs: headerMs,
+        source: 'logcat_header',
+        pid: info.pid,
+        line: redactInstallationTokens(line),
+      };
+    }
+  }
+  return { found: false, cutoffMs: null, source: 'none', pid: '', line: '' };
+}
+
+/**
+ * Extract `fid_delete=ok|failed|timeout|interrupted|not_executed` from `PokerDiagnostics` logcat lines.
+ */
+export function parseFidDeleteFromLogcat(logcatText, appPids = []) {
+  const pidSet = normalizePidSet(appPids);
+  for (const rawLine of String(logcatText || '').split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    const info = extractLogcatLineInfo(line);
+    if (!info || info.tag !== 'PokerDiagnostics') continue;
+    if (pidSet.size > 0 && !pidSet.has(info.pid)) continue;
+    const match = info.message.match(/\bfid_delete=(ok|failed|timeout|interrupted|not_executed)\b/i);
+    if (match) {
+      return {
+        found: true,
+        status: match[1].toLowerCase(),
+        pid: info.pid,
+        line: redactInstallationTokens(line),
+      };
+    }
+  }
+  return { found: false, status: '', pid: '', line: '' };
+}
+
+/**
+ * Extract main-process death or restart timestamp from logcat for D15 window measurement.
+ */
+export function parseProcessDiedTimestampFromLogcat(logcatText, packageName, pid, options = {}) {
+  const pkgEsc = String(packageName || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pidEsc = String(pid || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const diedRe = pidEsc
+    ? new RegExp(`Process\\s+${pkgEsc}\\s*\\(pid\\s+${pidEsc}\\)\\s+has\\s+died|Killing\\s+${pidEsc}:${pkgEsc}\\b`, 'i')
+    : new RegExp(`Process\\s+${pkgEsc}\\s*\\(pid\\s+\\d+\\)\\s+has\\s+died`, 'i');
+
+  for (const rawLine of String(logcatText || '').split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    if (!diedRe.test(line)) continue;
+    const ts = parseLogcatHeaderEpochMs(line, options);
+    if (Number.isFinite(ts)) {
+      return { found: true, timestampMs: ts, line: redactInstallationTokens(line) };
+    }
+  }
+  return { found: false, timestampMs: null, line: '' };
+}
+
+/**
+ * Parse `adb shell dumpsys jobscheduler` entries belonging to `packageName`.
+ */
+export function parseJobSchedulerJobs(dumpsysOutput, packageName) {
+  const pkg = String(packageName || '').trim();
+  const lines = String(dumpsysOutput || '').split(/\r?\n/);
+  const jobs = [];
+  let current = null;
+
+  const flush = () => {
+    if (!current) return;
+    const isMatch = current.pkg === pkg || current.lines.some((l) => l.includes(`${pkg}/`));
+    if (isMatch) {
+      let service = current.service;
+      if (!service) {
+        for (const l of current.lines) {
+          const m = l.match(new RegExp(`${pkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/([^\\s}]+)`));
+          if (m) {
+            service = m[1];
+            break;
+          }
+        }
+      }
+      const isDataTransport = /datatransport|JobInfoSchedulerService|firebase/i.test(service);
+      jobs.push({
+        jobId: current.jobId,
+        service,
+        isDataTransport,
+      });
+    }
+    current = null;
+  };
+
+  for (const rawLine of lines) {
+    const headerMatch = rawLine.match(/^\s*JOB\s+#[^/]+\/(-?\d+):\s+\S+\s+([^\s/]+)\/([^\s]+)/);
+    if (headerMatch) {
+      flush();
+      current = {
+        jobId: headerMatch[1],
+        pkg: headerMatch[2],
+        service: headerMatch[3],
+        lines: [rawLine],
+      };
+      continue;
+    }
+    if (current) {
+      if (/^\s*$/.test(rawLine) || (/^\S/.test(rawLine) && !/^\s*JOB\b/.test(rawLine))) {
+        flush();
+      } else {
+        current.lines.push(rawLine);
+      }
+    }
+  }
+  flush();
+
+  const dedup = new Map();
+  for (const job of jobs) {
+    if (!dedup.has(job.jobId)) dedup.set(job.jobId, job);
+  }
+  return [...dedup.values()];
+}
+
+/**
+ * Parse `disabledComponents` and `enabledComponents` for User 0 from `dumpsys package <pkg>`.
+ */
+export function parseDumpsysPackageComponents(dumpsysOutput, packageName) {
+  const pkg = String(packageName || '').trim();
+  const lines = String(dumpsysOutput || '').split(/\r?\n/);
+  const disabledComponents = new Set();
+  const enabledComponents = new Set();
+  let inPkg = !pkg;
+  let mode = '';
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (pkg && trimmed.startsWith('Package [')) {
+      inPkg = trimmed.includes(`[${pkg}]`);
+      mode = '';
+      continue;
+    }
+    if (!inPkg) continue;
+
+    if (/^disabledComponents:/i.test(trimmed)) {
+      mode = 'disabled';
+      continue;
+    }
+    if (/^enabledComponents:/i.test(trimmed)) {
+      mode = 'enabled';
+      continue;
+    }
+    if (/^[A-Za-z0-9_.-]+:/.test(trimmed) || /^User\s+\d+:/.test(trimmed)) {
+      mode = '';
+      continue;
+    }
+    if (mode && trimmed) {
+      const compName = trimmed.startsWith('.') && pkg ? `${pkg}${trimmed}` : trimmed;
+      if (mode === 'disabled') disabledComponents.add(compName);
+      else if (mode === 'enabled') enabledComponents.add(compName);
+    }
+  }
+
+  return {
+    foundPackage: inPkg || disabledComponents.size > 0 || enabledComponents.size > 0,
+    disabledComponents: [...disabledComponents].sort(),
+    enabledComponents: [...enabledComponents].sort(),
+  };
+}
+
+/**
+ * Return true if `logcatText` contains at least one line emitted by the app or naming `packageName`.
+ * Used to fail closed when `adb logcat` died and a window is vacuously empty.
+ */
+export function hasAppLogcatLines(logcatText, packageName, appPids = []) {
+  const pidSet = normalizePidSet(appPids);
+  const pkg = String(packageName || '').trim();
+  for (const rawLine of String(logcatText || '').split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    if (pkg && line.includes(pkg)) return true;
+    const info = extractLogcatLineInfo(line);
+    if (!info) continue;
+    if (pidSet.size > 0 && pidSet.has(info.pid)) return true;
+    if (info.tag === 'PokerDiagnostics' && (pidSet.size === 0 || pidSet.has(info.pid))) return true;
+  }
+  return false;
+}
+
+/**
+ * Verify that every component in `componentNames` is effectively disabled at runtime.
+ */
+export function areComponentsDisabledInRuntime(componentNames, manifestComponents = [], pkgComponents = {}) {
+  const targets = Array.isArray(componentNames) ? componentNames.filter(Boolean) : [];
+  if (targets.length === 0) {
+    return {
+      allDisabled: false,
+      enabledUnexpectedly: ['no_target_components'],
+    };
+  }
+  if (pkgComponents?.foundPackage === false) {
+    return {
+      allDisabled: false,
+      enabledUnexpectedly: ['package_not_found'],
+    };
+  }
+  const disabledSet = new Set(pkgComponents.disabledComponents || []);
+  const enabledSet = new Set(pkgComponents.enabledComponents || []);
+  const manifestEnabledByName = new Map(
+    (manifestComponents || []).map((c) => [c.name, c.enabled]),
+  );
+
+  const enabledUnexpectedly = [];
+  for (const name of targets) {
+    if (enabledSet.has(name)) {
+      enabledUnexpectedly.push(name);
+      continue;
+    }
+    if (disabledSet.has(name)) {
+      continue;
+    }
+    const manifestDefault = manifestEnabledByName.get(name);
+    if (manifestDefault !== 'false') {
+      enabledUnexpectedly.push(name);
+    }
+  }
+  return {
+    allDisabled: enabledUnexpectedly.length === 0,
+    enabledUnexpectedly,
+  };
+}
+
+function normalizeAapt2BoolAttr(rawValue) {
+  if (/value\([^)]*\)\s*=\s*(?:"?false"?|\(type 0x12\)0x0\b)/i.test(rawValue)) return 'false';
+  if (/value\([^)]*\)\s*=\s*(?:"?true"?|\(type 0x12\)0xffffffff\b|\(type 0x12\)0x1\b)/i.test(rawValue)) return 'true';
+  const strMatch = rawValue.match(/\(Raw:\s*"([^"]*)"\)/) || rawValue.match(/="([^"]*)"/);
+  return strMatch ? strMatch[1] : null;
+}
+
+function resolveComponentClassName(rawName, packageName) {
+  const name = String(rawName || '').trim();
+  if (!name) return '';
+  if (name.startsWith('.') && packageName) return `${packageName}${name}`;
+  if (!name.includes('.') && packageName) return `${packageName}.${name}`;
+  return name;
+}
+
+/**
+ * Inspect merged AndroidManifest (aapt2 xmltree or apkanalyzer XML) for T014 gates,
+ * eligibility metadata, gate component, and DataTransport component defaults.
+ */
+export function inspectT014MergedManifest(manifestText, expectedPackage = '') {
+  const base = inspectMergedManifestForFirebaseInit(manifestText);
+  const text = String(manifestText || '');
+  if (!text.trim()) {
+    return {
+      ...base,
+      packageName: '',
+      packageOk: false,
+      pokerDiagnosticsEnabled: null,
+      transportComponents: [],
+      gateComponents: [],
+      transportDefaultsDisabled: false,
+      gateDefaultsDisabled: false,
+      ok: false,
+    };
+  }
+
+  let packageName = '';
+  const pkgXmlMatch = text.match(/<manifest\b[^>]*\bpackage="([^"]+)"/i);
+  if (pkgXmlMatch) {
+    packageName = pkgXmlMatch[1];
+  } else {
+    const pkgAaptMatch = text.match(/A:\s*(?:http:\/\/schemas\.android\.com\/apk\/res\/android:|android:)?package="([^"]+)"/);
+    if (pkgAaptMatch) packageName = pkgAaptMatch[1];
+  }
+
+  let pokerDiagnosticsEnabled = null;
+  const transportComponents = [];
+  const gateComponents = [];
+
+  const classifyComponent = (tag, rawName, enabled) => {
+    const name = resolveComponentClassName(rawName, packageName);
+    if (!name) return;
+    if (/datatransport|firebase/i.test(name)) {
+      transportComponents.push({ tag, name, enabled });
+    } else if (/PokerDiagnostics|DiagnosticsGate|ConsentGate/i.test(name)) {
+      gateComponents.push({ tag, name, enabled });
+    }
+  };
+
+  if (/<manifest\b/i.test(text)) {
+    const diagMeta = text.match(/<meta-data\b[^>]*android:name="poker_diagnostics_enabled"[^>]*android:value="([^"]*)"/i)
+      || text.match(/<meta-data\b[^>]*android:value="([^"]*)"[^>]*android:name="poker_diagnostics_enabled"/i);
+    if (diagMeta) pokerDiagnosticsEnabled = diagMeta[1].toLowerCase();
+
+    for (const m of text.matchAll(/<(service|receiver|activity-alias)\b([^>]*)>/gi)) {
+      const attrs = m[2];
+      const rawName = attrs.match(/\bandroid:name="([^"]+)"/i)?.[1] || '';
+      const enabled = attrs.match(/\bandroid:enabled="([^"]+)"/i)?.[1]?.toLowerCase() ?? null;
+      classifyComponent(m[1].toLowerCase(), rawName, enabled);
+    }
+  } else {
+    const lines = text.split(/\r?\n/);
+    let currentEl = null;
+    const flushEl = () => {
+      if (!currentEl) return;
+      if (currentEl.tag === 'meta-data' && currentEl.name === 'poker_diagnostics_enabled') {
+        pokerDiagnosticsEnabled = currentEl.value ? currentEl.value.toLowerCase() : null;
+      } else if (['service', 'receiver', 'activity-alias'].includes(currentEl.tag) && currentEl.name) {
+        classifyComponent(currentEl.tag, currentEl.name, currentEl.enabled);
+      }
+      currentEl = null;
+    };
+
+    for (const line of lines) {
+      const elMatch = line.match(/^(\s*)E:\s*(\S+)/);
+      if (elMatch) {
+        flushEl();
+        currentEl = { indent: elMatch[1].length, tag: elMatch[2].toLowerCase(), name: '', enabled: null, value: null };
+        continue;
+      }
+      if (!currentEl) continue;
+      const attrMatch = line.match(/^(\s*)A:\s*(.+)$/);
+      if (!attrMatch || attrMatch[1].length <= currentEl.indent) continue;
+      const attr = attrMatch[2].replace(/^http:\/\/schemas\.android\.com\/apk\/res\/android:/, 'android:');
+      if (/^android:name\(/.test(attr)) {
+        const nm = attr.match(/="([^"]*)"/) || attr.match(/\(Raw:\s*"([^"]*)"\)/);
+        if (nm) currentEl.name = nm[1];
+      } else if (/^android:enabled\(/.test(attr)) {
+        currentEl.enabled = normalizeAapt2BoolAttr(`value()=${attr.split('=').slice(1).join('=')}`);
+      } else if (/^android:value\(/.test(attr)) {
+        currentEl.value = normalizeAapt2BoolAttr(attr);
+      }
+    }
+    flushEl();
+  }
+
+  const packageOk = !expectedPackage || packageName === expectedPackage;
+  const matchedTransport = transportComponents.filter((c) => DATATRANSPORT_COMPONENT_NAMES.includes(c.name));
+  const transportDefaultsDisabled = matchedTransport.length >= 1 && matchedTransport.every((c) => c.enabled === 'false');
+  const gateDefaultsDisabled = gateComponents.length >= 1 && gateComponents.every((c) => c.enabled === 'false');
+  const eligibleAttrPresent = pokerDiagnosticsEnabled === 'true' || pokerDiagnosticsEnabled === 'false';
+
+  return {
+    ...base,
+    packageName,
+    packageOk,
+    pokerDiagnosticsEnabled,
+    transportComponents,
+    gateComponents,
+    transportDefaultsDisabled,
+    gateDefaultsDisabled,
+    ok: base.ok && packageOk && base.crashlyticsCollectionEnabled === 'false' && eligibleAttrPresent && transportDefaultsDisabled && gateDefaultsDisabled,
+  };
+}
+
+/**
+ * Verify that Production `www/` packaged files contain zero Stage QA hook symbols or markers.
+ */
+export function checkPackagedBundleForStageQaHook(filesMap) {
+  const forbiddenPatterns = [
+    { kind: 'stage_qa_marker', re: /STAGE_QA_(?:START|END)/ },
+    { kind: 'poker_diagnostics_qa', re: /\bPokerDiagnosticsQa\b/ },
+    { kind: 'qa_hook_method', re: /\b(?:qaCrashAfterCutoff|qaCrashDuringPrefsWrite|qaCrashBeforeCutoff|qaFailNextPrefsWrite|qaFailNextCleanup)\b/ },
+  ];
+  const findings = [];
+  for (const [relPath, content] of Object.entries(filesMap || {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const text = String(content || '');
+    for (const pat of forbiddenPatterns) {
+      if (pat.re.test(text)) {
+        findings.push({ file: relPath, kind: pat.kind });
+      }
+    }
+  }
+  return {
+    ok: findings.length === 0,
+    findings,
+  };
+}
+
+/**
+ * Locate and increment the integer consent version in `mobile/poker/` source files for D9.
+ * Fails closed if zero matches or ambiguous distinct values are found.
+ */
+export function bumpConsentVersionInSource(filesMap) {
+  const candidates = [];
+  const patterns = [
+    {
+      kind: 'java_or_js_const',
+      re: /(\b(?:CURRENT_CONSENT_VERSION|DIAGNOSTICS_CONSENT_VERSION|CONSENT_TEXT_VERSION|CONSENT_VERSION)\s*=\s*)(\d+)(\b)/g,
+    },
+    {
+      kind: 'android_xml_int',
+      re: /(<integer\s+name="poker_diagnostics_consent_version"[^>]*>)(\d+)(<\/integer>)/g,
+    },
+  ];
+
+  for (const [filePath, raw] of Object.entries(filesMap || {}).sort(([a], [b]) => a.localeCompare(b))) {
+    const content = String(raw || '');
+    for (const { kind, re } of patterns) {
+      for (const match of content.matchAll(re)) {
+        candidates.push({
+          filePath,
+          kind,
+          version: Number(match[2]),
+          index: match.index,
+          fullMatch: match[0],
+          prefix: match[1],
+          suffix: match[3],
+        });
+      }
+    }
+  }
+
+  if (candidates.length === 0) {
+    throw new Error('Consent version constant not found in mobile/poker sources');
+  }
+  const uniqueVersions = [...new Set(candidates.map((c) => c.version))];
+  if (uniqueVersions.length !== 1) {
+    throw new Error(`Ambiguous consent version values found: ${uniqueVersions.join(', ')}`);
+  }
+
+  const previousVersion = uniqueVersions[0];
+  const nextVersion = previousVersion + 1;
+  const editsByFile = new Map();
+  for (const cand of candidates) {
+    const current = editsByFile.get(cand.filePath) ?? String(filesMap[cand.filePath]);
+    let updated = current;
+    for (const { re } of patterns) {
+      updated = updated.replace(re, (_, prefix, num, suffix) => `${prefix}${Number(num) + 1}${suffix}`);
+    }
+    editsByFile.set(cand.filePath, updated);
+  }
+
+  return {
+    previousVersion,
+    nextVersion,
+    updatedFiles: Object.fromEntries(editsByFile.entries()),
+    matchedLocations: candidates.map((c) => `${c.filePath}:${c.kind}`),
+  };
+}
+
+/**
+ * Parse Signer #1 SHA-256 certificate digest from `apksigner verify --verbose --print-certs`.
+ */
+export function parseApksignerCertSha256(apksignerOutput) {
+  // apksigner formats: 'V2 Signer: certificate SHA-256 digest: …' (CI build-tools), 'Signer #1 certificate …', 'Signer (minSdkVersion=…) certificate …'.
+  const m = String(apksignerOutput || '').match(/^[^\n]*Signer[^\n]*?:?\s*certificate SHA-256 digest:\s*([0-9a-fA-F]{2}(?::?[0-9a-fA-F]{2}){31})/im);
+  return m ? m[1].replace(/:/g, '').toLowerCase() : '';
+}
+
+/**
+ * Parse `adb shell bmgr list transports` output and identify an available local transport.
+ */
+export function parseBmgrTransports(output) {
+  const lines = String(output || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const transports = [];
+  let selected = '';
+  for (const line of lines) {
+    const active = line.startsWith('*');
+    const clean = line.replace(/^\*\s*/, '').trim();
+    if (!clean || !clean.includes('/')) continue;
+    transports.push(clean);
+    if (active) selected = clean;
+  }
+  const localTransport = transports.find((t) => /LocalTransport/i.test(t)) || '';
+  return { transports, selected, localTransport };
+}
+
+/**
+ * Evaluate whether `bmgr backupnow` or `bmgr restore` succeeded or if emulator lacks backup support.
+ */
+export function evaluateBmgrResult({ output = '', stderr = '', ok = true }) {
+  const combined = `${output}\n${stderr}`;
+  if (/Transport not available|Backup is not enabled|LocalTransport.*not found|Unknown command|No backup data/i.test(combined)) {
+    return { supported: false, success: false, reason: combined.trim().slice(0, 200) };
+  }
+  if (/result:\s*Success/i.test(combined) || (ok && /Restore finished|done/i.test(combined))) {
+    return { supported: true, success: true, reason: 'ok' };
+  }
+  return { supported: ok, success: false, reason: combined.trim().slice(0, 200) || 'bmgr_failed' };
+}
+
+/**
+ * Reusable evaluator for an online window expecting zero diagnostics traffic (DNS or SNI/HTTP)
+ * gated by a positive internet control on `eth0`.
+ */
+export function evaluateWindowZeroDiagnosticsNetwork({
+  hostSummary = { hostCounts: {}, diagnosticsHosts: {}, diagnosticsConnectionHosts: {} },
+  routeDev = 'none',
+  phase,
+  netCheckId,
+  netCheckName,
+  noDiagCheckId,
+  noDiagCheckName,
+  uploadOnly = false,
+}) {
+  const internetHosts = getNonDiagnosticsInternetHosts(hostSummary?.hostCounts || {});
+  const netVerified = Object.keys(internetHosts).length > 0 && routeDev !== 'wlan0';
+  const checks = [
+    {
+      id: netCheckId,
+      phase,
+      name: netCheckName,
+      status: netVerified ? 'PASS' : 'FAIL',
+      details: netVerified
+        ? `internet=[${formatHostCountsInline(internetHosts)}], route=${routeDev}`
+        : `network_not_verified: ${routeDev === 'wlan0' ? 'wlan0 default route' : 'missing non-diagnostics internet host'} (route=${routeDev}, all=[${Object.keys(hostSummary?.hostCounts || {}).join(', ') || 'none'}])`,
+    },
+  ];
+
+  const diagHosts = uploadOnly
+    ? Object.fromEntries(Object.entries(hostSummary?.diagnosticsHosts || {}).filter(([h]) => /crashlyticsreports-pa/i.test(h)))
+    : (hostSummary?.diagnosticsHosts || {});
+  const foundDiag = Object.keys(diagHosts);
+
+  if (!netVerified) {
+    checks.push({
+      id: noDiagCheckId,
+      phase,
+      name: noDiagCheckName,
+      status: 'NOT_RUN',
+      details: 'NOT_RUN because positive internet control failed (network_not_verified)',
+    });
+  } else {
+    checks.push({
+      id: noDiagCheckId,
+      phase,
+      name: noDiagCheckName,
+      status: foundDiag.length === 0 ? 'PASS' : 'FAIL',
+      details: foundDiag.length === 0
+        ? `0 forbidden diagnostics hosts (${Object.keys(hostSummary?.hostCounts || {}).length} total observed hosts)`
+        : `Unexpected diagnostics hosts: ${formatHostCountsInline(diagHosts)}`,
+    });
+  }
+
+  return { checks, internetHosts, diagHosts, netVerified };
+}
+
+/**
+ * Evaluate Crashlytics console events inside a scenario window `[windowStartMs, windowEndMs]`,
+ * optionally split by `cutoffMs` into pre-cutoff and post-cutoff events.
+ */
+export function evaluateT014ConsoleWindow({
+  events = [],
+  issuesById = new Map(),
+  windowStartMs = 0,
+  windowEndMs = Number.POSITIVE_INFINITY,
+  cutoffMs = null,
+  expectedSha = '',
+}) {
+  const preCutoffEvents = [];
+  const postCutoffEvents = [];
+  const allMatchedEvents = [];
+  const customKeys = Object.create(null);
+  const piiFindings = [];
+  const issueSummariesMap = new Map();
+
+  const summarizeCounts = (list) => {
+    let fatalCount = 0;
+    let crashedByAdbFatalCount = 0;
+    let selftestHandledCount = 0;
+    const nonFatalCodes = new Set();
+    for (const item of list) {
+      const { details } = item;
+      if (details.errorType === 'FATAL') {
+        fatalCount += 1;
+        if (details.isCrashedByAdbFatal) crashedByAdbFatalCount += 1;
+      } else if (details.errorType === 'NON_FATAL' || !details.errorType) {
+        for (const code of details.matchedCodes) nonFatalCodes.add(code);
+        if (details.matchedCodes.includes('selftest:handled')) selftestHandledCount += 1;
+      }
+    }
+    return {
+      eventCount: list.length,
+      fatalCount,
+      crashedByAdbFatalCount,
+      selftestHandledCount,
+      nonFatalCodes: [...nonFatalCodes].sort(),
+    };
+  };
+
+  for (const ev of events) {
+    if (!ev || typeof ev !== 'object') continue;
+    const evTimeMs = Date.parse(ev.eventTime || '');
+    if (!Number.isFinite(evTimeMs) || evTimeMs < windowStartMs || evTimeMs > windowEndMs) continue;
+    if (!expectedSha || ev.customKeys?.source_sha !== expectedSha) continue;
+
+    const details = extractConsoleEventDetails(ev, issuesById);
+    const entry = { ev, evTimeMs, details };
+    allMatchedEvents.push(entry);
+
+    if (ev.customKeys && typeof ev.customKeys === 'object' && !Array.isArray(ev.customKeys)) {
+      for (const [k, v] of Object.entries(ev.customKeys)) {
+        addCustomKeyValue(customKeys, k, v);
+      }
+    }
+    piiFindings.push(...scanObjectForPii(ev));
+    recordIssueSummary(issueSummariesMap, details);
+
+    if (typeof cutoffMs === 'number' && Number.isFinite(cutoffMs)) {
+      if (evTimeMs < cutoffMs) preCutoffEvents.push(entry);
+      else postCutoffEvents.push(entry);
+    } else {
+      postCutoffEvents.push(entry);
+    }
+  }
+
+  const rawKeyVal = validateCustomKeys(customKeys, expectedSha);
+  return {
+    totalEventCount: allMatchedEvents.length,
+    preCutoff: summarizeCounts(preCutoffEvents),
+    postCutoff: summarizeCounts(postCutoffEvents),
+    keyValidation: {
+      ...rawKeyVal,
+      ok: allMatchedEvents.length === 0 ? true : rawKeyVal.ok,
+    },
+    piiOk: piiFindings.length === 0,
+    piiFindings,
+    issueSummaries: [...issueSummariesMap.values()].sort((a, b) => a.issueId.localeCompare(b.issueId)),
+  };
+}
+
+/**
+ * Evaluate D15 measured in-flight upload / kill window against the 5 s cap (with 500 ms teardown tolerance).
+ */
+export function evaluateD15InFlightWindow({
+  cutoffMs,
+  processExitMs,
+  lastDiagnosticsPacketMs = null,
+  preCutoffEventCount = 0,
+  postCutoffEventCount = 0,
+  capMs = 5500,
+}) {
+  if (!Number.isFinite(cutoffMs) || !Number.isFinite(processExitMs) || processExitMs < cutoffMs) {
+    return {
+      ok: false,
+      classification: 'missing_timestamps',
+      cutoffToKillMs: null,
+      inFlightPacketWindowMs: null,
+      reason: 'Missing or inverted cutoff/processExit timestamps',
+    };
+  }
+  const cutoffToKillMs = Math.round(processExitMs - cutoffMs);
+  const inFlightPacketWindowMs = Number.isFinite(lastDiagnosticsPacketMs)
+    ? Math.max(0, Math.round(lastDiagnosticsPacketMs - cutoffMs))
+    : 0;
+
+  if (postCutoffEventCount > 0) {
+    return {
+      ok: false,
+      classification: 'post_cutoff_leak',
+      cutoffToKillMs,
+      inFlightPacketWindowMs,
+      reason: `postCutoffEventCount=${postCutoffEventCount}`,
+    };
+  }
+  if (cutoffToKillMs > capMs || inFlightPacketWindowMs > capMs) {
+    return {
+      ok: false,
+      classification: 'exceeded_cap',
+      cutoffToKillMs,
+      inFlightPacketWindowMs,
+      reason: `cutoffToKillMs=${cutoffToKillMs}, inFlightPacketWindowMs=${inFlightPacketWindowMs} > capMs=${capMs}`,
+    };
+  }
+
+  let classification = 'aborted_by_kill_no_post_cutoff_leak';
+  if (preCutoffEventCount > 0 && inFlightPacketWindowMs > 0) {
+    classification = 'pre_cutoff_uploaded_in_flight_within_cap';
+  } else if (preCutoffEventCount > 0) {
+    classification = 'pre_cutoff_uploaded_before_cutoff';
+  }
+
+  return {
+    ok: true,
+    classification,
+    cutoffToKillMs,
+    inFlightPacketWindowMs,
+    reason: 'ok',
+  };
+}
+
+export function formatT014SummaryMarkdown(summary) {
+  const lines = [
+    `## ${summary.title || 'Android T014 Consent QA'}`,
+    '',
+    `- **Overall Status**: **${summary.overallStatus || 'FAIL'}**`,
+    `- **T014 PR**: #${summary.t014Pr || '0'} (\`${summary.t014Sha || ''}\`)`,
+  ];
+  if (summary.mainSha) lines.push(`- **Main SHA (D7)**: \`${summary.mainSha}\``);
+  if (summary.d9Versions) lines.push(`- **D9 Consent Versions**: \`${summary.d9Versions.baseVersion} -> ${summary.d9Versions.bumpedVersion}\``);
+  lines.push('');
+  lines.push('| Check | Phase | Result | Details |');
+  lines.push('|---|---|---|---|');
+
+  for (const check of summary.checks || []) {
+    const details = String(check.details || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    lines.push(`| ${check.name} | ${check.phase} | **${check.status}** | ${details} |`);
+  }
+
+  if (summary.d15Window) {
+    lines.push('');
+    lines.push('### D15 Measured In-Flight Window');
+    lines.push(`- Classification: \`${summary.d15Window.classification}\``);
+    lines.push(`- Cutoff-to-process-kill: \`${summary.d15Window.cutoffToKillMs ?? 'unknown'} ms\``);
+    lines.push(`- Last diagnostics packet after cutoff: \`${summary.d15Window.inFlightPacketWindowMs ?? 'unknown'} ms\``);
+  }
+
+  if (summary.d7Evidence) {
+    const ev = summary.d7Evidence;
+    const renderPaths = (arr) => {
+      const safe = redactFileListing(arr || []);
+      return safe.length ? safe.map((p) => `\`${p}\``).join(', ') : '(none)';
+    };
+    lines.push('');
+    lines.push('### D7 Legacy File Cleanup Evidence (Redacted)');
+    lines.push(`- \`main\` APK full redacted inventory (${(ev.mainLegacyInventory || []).length}): ${renderPaths(ev.mainLegacyInventory)}`);
+    lines.push(`- \`main\` APK forbidden legacy matches (${(ev.mainLegacyForbidden || []).length}): ${renderPaths(ev.mainLegacyForbidden)}`);
+    lines.push(`- Remaining non-DB forbidden paths after \`install -r\`, BEFORE system trigger (${(ev.beforeSysRemaining || []).length}): ${renderPaths(ev.beforeSysRemaining)}`);
+    lines.push(`- Remaining non-DB forbidden paths AFTER system trigger (${(ev.afterSysRemaining || []).length}): ${renderPaths(ev.afterSysRemaining)}`);
+    lines.push(`- Remaining non-DB forbidden paths AFTER first cold start (${(ev.afterColdRemaining || []).length}): ${renderPaths(ev.afterColdRemaining)}`);
+  }
+
+  if (summary.d9TriggerEvidence) {
+    const ev = summary.d9TriggerEvidence;
+    lines.push('');
+    lines.push('### D9 Upgrade + System Trigger Evidence (Redacted)');
+    lines.push(`- Diagnosis: \`${ev.diagnosis || 'unknown'}\``);
+    lines.push(`- App already running before trigger: \`${Boolean(ev.wasRunningBeforeTrigger)}\` (pidsBefore=${JSON.stringify(ev.allPidsBefore || [])}, observedNewPids=${JSON.stringify(ev.observedNewPids || [])})`);
+    lines.push(`- Trigger outputs: jobsFound=${ev.jobsFound ?? 0}, outputs=${JSON.stringify(ev.jobRunOutputs || [])}, broadcastOk=${Boolean(ev.broadcastOk)}`);
+    lines.push(`- Component states BEFORE trigger: \`${JSON.stringify(ev.beforeStates || {})}\``);
+    lines.push(`- Component states AFTER trigger wait: \`${JSON.stringify(ev.afterStates || {})}\``);
+    lines.push(`- \`consent=false firebase=skipped\` from new pid: found=\`${Boolean(ev.foundConsentSkipped)}\`, pids=${JSON.stringify(ev.consentSkippedPids || [])}`);
+    const safeLines = (ev.pokerDiagnosticsLines || []).map((l) => redactInstallationTokens(l));
+    if (safeLines.length) {
+      lines.push('- Redacted `PokerDiagnostics` logcat lines:');
+      for (const l of safeLines) {
+        lines.push(`  - \`${l.replace(/`/g, "'")}\``);
+      }
+    } else {
+      lines.push('- Redacted `PokerDiagnostics` logcat lines: (none)');
+    }
+  }
+
+  if (summary.windows && Object.keys(summary.windows).length > 0) {
+    lines.push('');
+    lines.push('### Network Windows (Safe Redacted Summary)');
+    for (const [winKey, winData] of Object.entries(summary.windows)) {
+      lines.push(`- \`${winKey}\`: route=\`${winData.routeDev || 'none'}\`, diag=\`${JSON.stringify(winData.diagnosticsHosts || {})}\`, internet=\`${JSON.stringify(winData.internetHosts || {})}\``);
+    }
+  }
+
+  if (summary.console) {
+    lines.push('');
+    lines.push('### Crashlytics Console Verification');
+    lines.push(`- Matched console events: \`${summary.console.totalEventCount ?? 0}\``);
+    lines.push(`- Console allowlisted custom keys: \`${JSON.stringify(summary.console.allowlistedKeys || {})}\``);
+    lines.push(`- Console issues: \`${JSON.stringify(summary.console.issueSummaries || [])}\``);
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
+export function isEmulatorBootedState({ adbState = '', bootCompleted = '', bootAnim = '' } = {}) {
+  const state = String(adbState || '').trim();
+  const completed = String(bootCompleted || '').trim();
+  const anim = String(bootAnim || '').trim();
+  const ready = state === 'device' && completed === '1' && anim !== 'running';
+  return {
+    ready,
+    adbState: state || 'unknown',
+    bootCompleted: completed || 'unset',
+    bootAnim: anim || 'unset',
+    details: `adbState=${state || 'unknown'}, sys.boot_completed=${completed || 'unset'}, init.svc.bootanim=${anim || 'unset'}`,
+  };
+}
+
+export function extractDumpsysComponentStates(pkgComponents = {}, componentNames = []) {
+  const enabledSet = new Set(pkgComponents?.enabledComponents || []);
+  const disabledSet = new Set(pkgComponents?.disabledComponents || []);
+  const states = Object.create(null);
+  for (const name of componentNames || []) {
+    if (!name) continue;
+    if (enabledSet.has(name)) {
+      states[name] = 'enabled';
+    } else if (disabledSet.has(name)) {
+      states[name] = 'disabled';
+    } else {
+      states[name] = 'default';
+    }
+  }
+  return {
+    foundPackage: Boolean(pkgComponents?.foundPackage),
+    states,
+  };
+}
+
+export function findPokerDiagnosticsConsentSkippedInWindow(logcatText, candidatePids = [], excludedPids = []) {
+  const candidateSet = normalizePidSet(candidatePids);
+  const excludedSet = normalizePidSet(excludedPids);
+  const lines = [];
+  const pidsSeenSet = new Set();
+  const consentSkippedSet = new Set();
+
+  for (const rawLine of String(logcatText || '').split(/\r?\n/)) {
+    const line = rawLine.trimEnd();
+    if (!line) continue;
+    const info = extractLogcatLineInfo(line);
+    if (!info || info.tag !== 'PokerDiagnostics') continue;
+    if (info.pid) pidsSeenSet.add(info.pid);
+    lines.push(redactInstallationTokens(line));
+    const isNewPid = Boolean(info.pid) && !excludedSet.has(info.pid);
+    const matchesCandidate = candidateSet.size === 0 || candidateSet.has(info.pid);
+    if (
+      isNewPid
+      && matchesCandidate
+      && /\bconsent=false\b/i.test(info.message)
+      && /\bfirebase=skipped\b/i.test(info.message)
+    ) {
+      consentSkippedSet.add(info.pid);
+    }
+  }
+
+  const consentSkippedPids = [...consentSkippedSet];
+  return {
+    foundConsentSkipped: consentSkippedPids.length > 0,
+    consentSkippedPids,
+    pidsSeen: [...pidsSeenSet],
+    lines: lines.slice(-40),
+  };
+}
+
+export function isPidRunningInPidof(pidofStdout, targetPid) {
+  const normalizedTarget = String(targetPid || '').trim();
+  if (!/^\d+$/.test(normalizedTarget)) return false;
+  const pids = String(pidofStdout || '')
+    .trim()
+    .split(/\s+/)
+    .filter((token) => /^\d+$/.test(token));
+  return pids.includes(normalizedTarget);
+}
+
+export function pickWebViewDevToolsSocket(procNetUnixStdout, appPid = '', options = {}) {
+  const { requirePidMatch = false } = options;
+  const sockets = [];
+  for (const match of String(procNetUnixStdout || '').matchAll(/@(webview_devtools_remote(?:_\d+)?)/g)) {
+    if (!sockets.includes(match[1])) sockets.push(match[1]);
+  }
+  const normalizedPid = String(appPid || '').trim();
+  if (normalizedPid) {
+    const exact = sockets.find((s) => s === `webview_devtools_remote_${normalizedPid}`);
+    if (exact) return exact;
+    if (requirePidMatch) return null;
+  } else if (requirePidMatch) {
+    return null;
+  }
+  return sockets[0] || null;
+}
+
+export function parseAdbDevicesList(adbDevicesStdout) {
+  const devices = [];
+  for (const rawLine of String(adbDevicesStdout || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('List of devices attached') || line.startsWith('* daemon')) continue;
+    const match = line.match(/^(\S+)\s+(\S+)(?:\s+.*)?$/);
+    if (match) {
+      devices.push({ serial: match[1], state: match[2] });
+    }
+  }
+  return devices;
+}
+
+export function hasConnectedEmulatorDevice(adbDevicesStdout) {
+  return parseAdbDevicesList(adbDevicesStdout).some((d) => d.state === 'device');
+}
+
+export function resolveEmulatorIncompleteReason(emulatorResult, fallbackReason = 'Emulator execution did not complete') {
+  if (!emulatorResult || typeof emulatorResult !== 'object') return fallbackReason;
+  if (emulatorResult.failureReason === 'emulator_lost') return 'emulator_lost';
+  if (Array.isArray(emulatorResult.checks) && emulatorResult.checks.some((c) => typeof c?.details === 'string' && /\bemulator_lost\b/.test(c.details))) {
+    return 'emulator_lost';
+  }
+  return fallbackReason;
+}
+
+export function isPngBuffer(buf) {
+  return Buffer.isBuffer(buf)
+    && buf.length >= 8
+    && buf[0] === 0x89
+    && buf[1] === 0x50
+    && buf[2] === 0x4e
+    && buf[3] === 0x47
+    && buf[4] === 0x0d
+    && buf[5] === 0x0a
+    && buf[6] === 0x1a
+    && buf[7] === 0x0a;
 }
