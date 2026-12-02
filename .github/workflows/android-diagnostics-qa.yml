@@ -29,7 +29,9 @@ concurrency:
 
 jobs:
   diagnostics-qa:
-    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)
+    # Test A/B use historical control APKs (PR #1308 collection OFF, closed control PR #1373 collection ON);
+    # run them only on manual dispatch with explicit open PR inputs.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
