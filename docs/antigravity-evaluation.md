@@ -208,3 +208,27 @@ than retrying indefinitely.
   - the repeated-crash dialog kept the process alive.
   The follow-up fix was accepted; run 46738504770 PASSED 17/17.
 - On the critical path. Coordinator about 1.5 h including CI waits (estimate). Coordinator tokens unknown; no measured net saving.
+
+### Attempt 26 — #1306 T014 diagnostics consent: app PR #1412 and emulator scenarios D1–D15 PR #1413 (Claude Code)
+
+- App (T014b+c): one run, 852 s wrapper wall (measured), 588,158 tokens (CLI-reported). Accepted. Two existing assertions were changed, both as required by the approved plan.
+- The coordinator later made seven fixes:
+  - three compile and CI-check issues invisible without javac on the VPS (missing constant, unreachable return in the stripped Production build, apkanalyzer reference format);
+  - a D4b QA hook;
+  - cutoff/FID log lines for QA;
+  - two UI fixes from the Antigravity review (P3);
+  - neutral initial focus in the consent prompt, found on the emulator screenshots.
+- QA (T014d): five runs in one conversation, 686 + 433 + 265 + 307 s (measured), plus one run stopped on "Individual quota reached" after 451 s. The cumulative conversation total reached 2,021,920 tokens (CLI-reported). The coordinator finished the quota-stopped work (job split, screenshot uploads, tests).
+- Quality: the main gaps were harness bugs, all found by the coordinator from run evidence:
+  - a fail-open aapt2 parser (vacuous PASS with zero components);
+  - hook API mismatch with the app;
+  - D12 needing a relaunch to drain non-fatals;
+  - the D9 scenario uploading under still-valid v1 consent;
+  - the D7 criterion;
+  - emulator boot with wlan0 instead of eth0 (radio-cycle recovery);
+  - adb stalls after crash scenarios.
+
+  No app consent bug was found by the emulator scenarios.
+- Result: control run 46800723047 on app commit d501e158: 70/70 checks PASS across all T014 jobs.
+- Reviews: Antigravity (gemini-4-hydrogen-high) code review had no native findings, and two UI P3 findings (both fixed; round 2 had no findings).
+- On the critical path. The coordinator spent about 10 h, mostly waiting for 10 emulator runs (estimate). Coordinator tokens unknown; no measured net saving.
