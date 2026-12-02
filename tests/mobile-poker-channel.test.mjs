@@ -775,7 +775,7 @@ test('disableFirebaseAutoInit removes FirebaseInitProvider, disables DataTranspo
     ['service', 'com.google.firebase.components.ComponentDiscoveryService'],
     ['service', 'com.google.firebase.sessions.SessionLifecycleService'],
   ]) {
-    assert.match(out, new RegExp(`<${tag} android:name="${cls.replace(/\./g, '\\.')}" android:enabled="false" tools:node="merge"`), cls);
+    assert.match(out, new RegExp(`<${tag} android:name="${cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}" android:enabled="false" tools:node="merge"`), cls);
   }
   assert.throws(() => disableFirebaseAutoInit(out), /already configured/);
   assert.throws(() => disableFirebaseAutoInit('<application></application>'), /manifest/);
