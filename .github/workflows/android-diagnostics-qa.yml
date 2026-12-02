@@ -23,13 +23,19 @@ on:
         required: false
         default: '0'
         type: string
+      t014Pr:
+        description: Open same-repo PR number for T014 consent Stage APK (0 skips T014 D1-D15 jobs)
+        required: false
+        default: '0'
+        type: string
 
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 concurrency:
-  group: android-diagnostics-qa-${{ github.event.pull_request.number || format('{0}-{1}-{2}', inputs.offPr, inputs.onPr, inputs.gatePr) }}
+  group: android-diagnostics-qa-${{ github.event.pull_request.number || format('{0}-{1}-{2}-{3}', inputs.offPr, inputs.onPr, inputs.gatePr, inputs.t014Pr) }}
   cancel-in-progress: true
 
 jobs:
@@ -296,5 +302,910 @@ jobs:
         with:
           name: android-diagnostics-qa-test-c-summary-${{ github.run_id }}
           path: ${{ runner.temp }}/qa-out-c/summary.*
+          if-no-files-found: warn
+          retention-days: 7
+
+  t014-consent-core-qa:
+    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+
+      - name: Resolve T014 Stage APK workflow run and artifact
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
+        run: node scripts/qa/resolve-android-artifacts.mjs
+
+      - name: Download T014 Stage APK artifact
+        id: download_t014
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.resolve.outputs.t014_artifact_name }}
+          run-id: ${{ steps.resolve.outputs.t014_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/apk-t014
+
+      - name: Verify APK checksums, inspect host resources, enable KVM, and install tshark
+        id: preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          free -m
+          CPU_CORES="$(nproc)"
+          if [ "$CPU_CORES" -ge 4 ]; then echo "emulator_cores=4" >> "$GITHUB_OUTPUT"; else echo "emulator_cores=2" >> "$GITHUB_OUTPUT"; fi
+          (cd "${RUNNER_TEMP}/apk-t014" && sha256sum -c SHA256SUMS)
+          mkdir -p "${RUNNER_TEMP}/qa-out-t014-core"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          for attempt in 1 2 3; do
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 20
+          done
+
+      - name: Run T014 Core scenarios on Android emulator (D1-D3, D10-D14)
+        id: test_t014_core
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_t014_core
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-core.pcap
+          script: node scripts/qa/android-diagnostics-qa.mjs test-t014-core
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-core
+          APK_DIR: ${{ runner.temp }}/apk-t014
+          T014_PR: ${{ steps.resolve.outputs.t014_pr }}
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+
+      - name: Verify T014 Core Crashlytics console events
+        id: verify_console_t014_core
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' && steps.download_t014.outcome == 'success' }}
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-core
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          FIREBASE_CRASHLYTICS_RO_KEY: ${{ secrets.FIREBASE_CRASHLYTICS_RO_KEY }}
+        run: node scripts/qa/android-diagnostics-qa.mjs verify-console-t014-core
+
+      - name: Verify T014 Core capture and publish step summary
+        id: report_t014_core
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' && steps.download_t014.outcome == 'success' }}
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-core
+          PCAP_PATH: ${{ runner.temp }}/test-t014-core.pcap
+          T014_PR: ${{ steps.resolve.outputs.t014_pr }}
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+        run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-core
+
+      - name: Upload SAFE T014 Core summary artifact (no pcap or raw logcat)
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-diagnostics-qa-t014-core-summary-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-out-t014-core/summary.*
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload T014 UI screenshots (Stage, guest, synthetic)
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-diagnostics-qa-t014-screens-core-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-out-t014-core/screens/
+          if-no-files-found: warn
+          retention-days: 7
+
+  t014-withdrawal-a-qa:
+    needs: [t014-consent-core-qa]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0' && needs.t014-consent-core-qa.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+
+      - name: Resolve T014 Stage APK workflow run and artifact
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
+        run: node scripts/qa/resolve-android-artifacts.mjs
+
+      - name: Download T014 Stage APK artifact
+        id: download_t014
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.resolve.outputs.t014_artifact_name }}
+          run-id: ${{ steps.resolve.outputs.t014_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/apk-t014
+
+      - name: Verify APK checksums, inspect host resources, enable KVM, and install tshark
+        id: preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          free -m
+          CPU_CORES="$(nproc)"
+          if [ "$CPU_CORES" -ge 4 ]; then echo "emulator_cores=4" >> "$GITHUB_OUTPUT"; else echo "emulator_cores=2" >> "$GITHUB_OUTPUT"; fi
+          (cd "${RUNNER_TEMP}/apk-t014" && sha256sum -c SHA256SUMS)
+          mkdir -p "${RUNNER_TEMP}/qa-out-t014-withdrawal-a"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          for attempt in 1 2 3; do
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 20
+          done
+
+      - name: Run T014 Withdrawal scenarios on Android emulator (D4, D4a, D4b)
+        id: test_t014_withdrawal_a
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_t014_withdrawal_a
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-withdrawal-a.pcap
+          script: node scripts/qa/android-diagnostics-qa.mjs test-t014-withdrawal-a
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-withdrawal-a
+          APK_DIR: ${{ runner.temp }}/apk-t014
+          T014_PR: ${{ steps.resolve.outputs.t014_pr }}
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+
+      - name: Verify T014 Withdrawal Crashlytics console events
+        id: verify_console_t014_withdrawal_a
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' && steps.download_t014.outcome == 'success' }}
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-withdrawal-a
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          FIREBASE_CRASHLYTICS_RO_KEY: ${{ secrets.FIREBASE_CRASHLYTICS_RO_KEY }}
+        run: node scripts/qa/android-diagnostics-qa.mjs verify-console-t014-withdrawal-a
+
+      - name: Verify T014 Withdrawal capture and publish step summary
+        id: report_t014_withdrawal_a
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' && steps.download_t014.outcome == 'success' }}
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-withdrawal-a
+          PCAP_PATH: ${{ runner.temp }}/test-t014-withdrawal-a.pcap
+          T014_PR: ${{ steps.resolve.outputs.t014_pr }}
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+        run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-withdrawal-a
+
+      - name: Upload SAFE T014 Withdrawal summary artifact (no pcap or raw logcat)
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-diagnostics-qa-t014-withdrawal-a-summary-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-out-t014-withdrawal-a/summary.*
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload T014 UI screenshots (Stage, guest, synthetic)
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-diagnostics-qa-t014-screens-withdrawal-a-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-out-t014-withdrawal-a/screens/
+          if-no-files-found: warn
+          retention-days: 7
+
+  t014-withdrawal-b-qa:
+    needs: [t014-withdrawal-a-qa]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0' && needs.t014-withdrawal-a-qa.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+
+      - name: Resolve T014 Stage APK workflow run and artifact
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
+        run: node scripts/qa/resolve-android-artifacts.mjs
+
+      - name: Download T014 Stage APK artifact
+        id: download_t014
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ steps.resolve.outputs.t014_artifact_name }}
+          run-id: ${{ steps.resolve.outputs.t014_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/apk-t014
+
+      - name: Verify APK checksums, inspect host resources, enable KVM, and install tshark
+        id: preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          free -m
+          CPU_CORES="$(nproc)"
+          if [ "$CPU_CORES" -ge 4 ]; then echo "emulator_cores=4" >> "$GITHUB_OUTPUT"; else echo "emulator_cores=2" >> "$GITHUB_OUTPUT"; fi
+          (cd "${RUNNER_TEMP}/apk-t014" && sha256sum -c SHA256SUMS)
+          mkdir -p "${RUNNER_TEMP}/qa-out-t014-withdrawal-b"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          for attempt in 1 2 3; do
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 20
+          done
+
+      - name: Run T014 Withdrawal scenarios on Android emulator (D5, D6, D15)
+        id: test_t014_withdrawal_b
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_t014_withdrawal_b
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-withdrawal-b.pcap
+          script: node scripts/qa/android-diagnostics-qa.mjs test-t014-withdrawal-b
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-withdrawal-b
+          APK_DIR: ${{ runner.temp }}/apk-t014
+          T014_PR: ${{ steps.resolve.outputs.t014_pr }}
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+
+      - name: Verify T014 Withdrawal Crashlytics console events
+        id: verify_console_t014_withdrawal_b
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' && steps.download_t014.outcome == 'success' }}
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-withdrawal-b
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          FIREBASE_CRASHLYTICS_RO_KEY: ${{ secrets.FIREBASE_CRASHLYTICS_RO_KEY }}
+        run: node scripts/qa/android-diagnostics-qa.mjs verify-console-t014-withdrawal-b
+
+      - name: Verify T014 Withdrawal capture and publish step summary
+        id: report_t014_withdrawal_b
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' && steps.download_t014.outcome == 'success' }}
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-withdrawal-b
+          PCAP_PATH: ${{ runner.temp }}/test-t014-withdrawal-b.pcap
+          T014_PR: ${{ steps.resolve.outputs.t014_pr }}
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+        run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-withdrawal-b
+
+      - name: Upload SAFE T014 Withdrawal summary artifact (no pcap or raw logcat)
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-diagnostics-qa-t014-withdrawal-b-summary-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-out-t014-withdrawal-b/summary.*
+          if-no-files-found: warn
+          retention-days: 7
+
+  t014-d7-upgrade-qa:
+    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0'
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2 -Xmx2g'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21.0.10+7.0.LTS'
+
+      - name: Resolve T014 PR head and main HEAD SHA
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
+          T014_SOURCE_ONLY: '1'
+          RESOLVE_MAIN: '1'
+        run: node scripts/qa/resolve-android-artifacts.mjs
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolve.outputs.main_checkout_ref }}
+          path: src-main
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolve.outputs.t014_sha }}
+          path: src-t014
+          persist-credentials: false
+
+      - name: Fundamental security checks on T014 source
+        working-directory: src-t014
+        run: node --test tests/mobile-poker-security.test.mjs tests/mobile-poker-preview.test.mjs tests/mobile-poker-audio.test.mjs tests/mobile-poker-channel.test.mjs
+
+      - name: Resolve matching native Preview for main merged PR and T014 PR
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C src-main rev-parse HEAD)" = "${{ steps.resolve.outputs.main_preview_sha }}"
+          test "$(git -C src-t014 rev-parse HEAD)" = "${{ steps.resolve.outputs.t014_sha }}"
+          PR_NUMBER="${{ steps.resolve.outputs.main_pr }}" \
+            SOURCE_SHA="${{ steps.resolve.outputs.main_preview_sha }}" \
+            MOBILE_PREVIEW_BINDING="${{ runner.temp }}/d7-main-preview-binding.json" \
+            SECURITY_CJS_PATH="src-main/mobile/poker/security.cjs" \
+            node scripts/qa/android-diagnostics-qa.mjs resolve-merged-preview-binding
+          PR_NUMBER="${{ steps.resolve.outputs.t014_pr }}" \
+            SOURCE_SHA="${{ steps.resolve.outputs.t014_sha }}" \
+            MOBILE_PREVIEW_BINDING="${{ runner.temp }}/d7-preview-binding.json" \
+            SECURITY_CJS_PATH="src-t014/mobile/poker/security.cjs" \
+            node scripts/qa/android-diagnostics-qa.mjs resolve-merged-preview-binding
+          for binding in "${{ runner.temp }}/d7-main-preview-binding.json" "${{ runner.temp }}/d7-preview-binding.json"; do
+            if [ ! -s "$binding" ]; then
+              echo "::error::Expected D7 Preview binding file was not written: $binding" >&2
+              exit 1
+            fi
+          done
+
+      - name: Locked mobile dependencies (main & T014)
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd src-main/mobile/poker && npm ci --ignore-scripts --no-audit --no-fund)
+          (cd src-t014/mobile/poker && npm ci --ignore-scripts --no-audit --no-fund)
+
+      - name: Decrypt licensed lobby music for main & T014 (fails closed)
+        env:
+          MOBILE_LOBBY_MUSIC_KEY: ${{ secrets.MOBILE_LOBBY_MUSIC_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd src-main/mobile/poker && node licensed-audio.mjs decrypt)
+          (cd src-t014/mobile/poker && node licensed-audio.mjs decrypt)
+
+      - name: Build main and T014 debug APKs with shared debug keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/apk-d7" "${RUNNER_TEMP}/qa-out-t014-d7"
+          (
+            cd src-main/mobile/poker
+            PR_NUMBER="${{ steps.resolve.outputs.main_pr }}" \
+              SOURCE_SHA="${{ steps.resolve.outputs.main_preview_sha }}" \
+              MOBILE_PREVIEW_BINDING="${{ runner.temp }}/d7-main-preview-binding.json" \
+              node package-web.mjs
+            ./node_modules/.bin/cap add android
+            node configure-android.mjs
+            ./node_modules/.bin/cap sync android
+            cd android && chmod +x gradlew && ./gradlew --no-daemon --max-workers=2 assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/apk-d7/main.apk"
+          )
+          (
+            cd src-t014/mobile/poker
+            PR_NUMBER="${{ steps.resolve.outputs.t014_pr }}" \
+              SOURCE_SHA="${{ steps.resolve.outputs.t014_sha }}" \
+              MOBILE_PREVIEW_BINDING="${{ runner.temp }}/d7-preview-binding.json" \
+              node package-web.mjs
+            ./node_modules/.bin/cap add android
+            node configure-android.mjs
+            ./node_modules/.bin/cap sync android
+            cd android && chmod +x gradlew && ./gradlew --no-daemon --max-workers=2 assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/apk-d7/t014.apk"
+          )
+          node scripts/qa/android-diagnostics-qa.mjs verify-apk-pair-signature "${RUNNER_TEMP}/apk-d7/main.apk" "${RUNNER_TEMP}/apk-d7/t014.apk"
+
+      - name: Inspect host resources, enable KVM, and install tshark
+        id: preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          free -m
+          CPU_CORES="$(nproc)"
+          if [ "$CPU_CORES" -ge 4 ]; then echo "emulator_cores=4" >> "$GITHUB_OUTPUT"; else echo "emulator_cores=2" >> "$GITHUB_OUTPUT"; fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          for attempt in 1 2 3; do
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 20
+          done
+
+      - name: Run D7 upgrade scenario on Android emulator
+        id: test_t014_d7
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_t014_d7
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-d7.pcap
+          script: node scripts/qa/android-diagnostics-qa.mjs test-t014-d7
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d7
+          MAIN_APK: ${{ runner.temp }}/apk-d7/main.apk
+          T014_APK: ${{ runner.temp }}/apk-d7/t014.apk
+          T014_PR: ${{ steps.resolve.outputs.t014_pr }}
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          MAIN_SHA: ${{ steps.resolve.outputs.main_sha }}
+
+      - name: Verify D7 capture and publish step summary
+        id: report_t014_d7
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d7
+          PCAP_PATH: ${{ runner.temp }}/test-t014-d7.pcap
+          T014_PR: ${{ steps.resolve.outputs.t014_pr }}
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          MAIN_SHA: ${{ steps.resolve.outputs.main_sha }}
+        run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-d7
+
+      - name: Upload SAFE D7 summary artifact (no pcap or raw logcat)
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-diagnostics-qa-t014-d7-summary-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-out-t014-d7/summary.*
+          if-no-files-found: warn
+          retention-days: 7
+
+  t014-d8-production-qa:
+    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0'
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2 -Xmx2g'
+      MOBILE_CHANNEL: production
+      MOBILE_VERSION_NAME: '0.0.1'
+      MOBILE_VERSION_CODE: '1'
+      MOBILE_GOOGLE_WEB_CLIENT_ID: ${{ vars.MOBILE_GOOGLE_WEB_CLIENT_ID || '100000000000-qa000000000000000000000000.apps.googleusercontent.com' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21.0.10+7.0.LTS'
+
+      - name: Resolve T014 PR head SHA
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
+          T014_SOURCE_ONLY: '1'
+        run: node scripts/qa/resolve-android-artifacts.mjs
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolve.outputs.t014_sha }}
+          path: src-t014
+          persist-credentials: false
+
+      - name: Run mobile-poker security & channel package tests
+        id: pkg_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          if (cd src-t014 && node --test tests/mobile-poker-security.test.mjs tests/mobile-poker-preview.test.mjs tests/mobile-poker-audio.test.mjs tests/mobile-poker-channel.test.mjs); then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+      - name: Prepare Production and Production-CDP-probe directories & install deps
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -a src-t014 src-t014-probe
+          (cd src-t014/mobile/poker && npm ci --ignore-scripts --no-audit --no-fund)
+          (cd src-t014-probe/mobile/poker && npm ci --ignore-scripts --no-audit --no-fund)
+
+      - name: Decrypt licensed lobby music for Production builds (fails closed)
+        env:
+          MOBILE_LOBBY_MUSIC_KEY: ${{ secrets.MOBILE_LOBBY_MUSIC_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd src-t014/mobile/poker && node licensed-audio.mjs decrypt)
+          (cd src-t014-probe/mobile/poker && node licensed-audio.mjs decrypt)
+
+      - name: Build Production and Production-CDP-probe APKs
+        env:
+          SOURCE_SHA: ${{ steps.resolve.outputs.t014_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/apk-d8" "${RUNNER_TEMP}/qa-out-t014-d8"
+          (
+            cd src-t014/mobile/poker
+            cp capacitor.production.json capacitor.config.json
+            node package-web.mjs
+            ./node_modules/.bin/cap add android
+            node configure-android.mjs
+            ./node_modules/.bin/cap sync android
+            cd android && chmod +x gradlew && ./gradlew --no-daemon --max-workers=2 assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/apk-d8/prod.apk"
+          )
+          node scripts/qa/android-diagnostics-qa.mjs verify-d8-static "${RUNNER_TEMP}/apk-d8/prod.apk" "src-t014/mobile/poker/www"
+          (
+            cd src-t014-probe/mobile/poker
+            node -e '
+              const fs = require("node:fs");
+              const cfg = JSON.parse(fs.readFileSync("capacitor.production.json", "utf8"));
+              cfg.android = { ...(cfg.android || {}), webContentsDebuggingEnabled: true };
+              fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
+            '
+            node package-web.mjs
+            ./node_modules/.bin/cap add android
+            node configure-android.mjs
+            ./node_modules/.bin/cap sync android
+            cd android && chmod +x gradlew && ./gradlew --no-daemon --max-workers=2 assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/apk-d8/prod-probe.apk"
+          )
+
+      - name: Inspect host resources, enable KVM, and install tshark
+        id: preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          free -m
+          CPU_CORES="$(nproc)"
+          if [ "$CPU_CORES" -ge 4 ]; then echo "emulator_cores=4" >> "$GITHUB_OUTPUT"; else echo "emulator_cores=2" >> "$GITHUB_OUTPUT"; fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          for attempt in 1 2 3; do
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 20
+          done
+
+      - name: Run D8 Production gate scenario on Android emulator
+        id: test_t014_d8
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_t014_d8
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-d8.pcap
+          script: node scripts/qa/android-diagnostics-qa.mjs test-t014-d8
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d8
+          PROD_APK: ${{ runner.temp }}/apk-d8/prod.apk
+          PROD_PROBE_APK: ${{ runner.temp }}/apk-d8/prod-probe.apk
+          PROD_WWW_DIR: src-t014/mobile/poker/www
+          T014_PR: ${{ steps.resolve.outputs.t014_pr }}
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          D8_PACKAGE_TESTS_PASSED: ${{ steps.pkg_tests.outputs.passed }}
+
+      - name: Verify D8 capture and publish step summary
+        id: report_t014_d8
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d8
+          PCAP_PATH: ${{ runner.temp }}/test-t014-d8.pcap
+          T014_PR: ${{ steps.resolve.outputs.t014_pr }}
+          T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+        run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-d8
+
+      - name: Upload SAFE D8 summary artifact (no pcap or raw logcat)
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-diagnostics-qa-t014-d8-summary-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-out-t014-d8/summary.*
+          if-no-files-found: warn
+          retention-days: 7
+
+  t014-d9-build:
+    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0'
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+      actions: read
+    outputs:
+      t014_pr: ${{ steps.resolve.outputs.t014_pr }}
+      t014_sha: ${{ steps.resolve.outputs.t014_sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GRADLE_OPTS: '-Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2 -Xmx2g'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21.0.10+7.0.LTS'
+
+      - name: Resolve T014 PR head SHA
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
+          T014_SOURCE_ONLY: '1'
+        run: node scripts/qa/resolve-android-artifacts.mjs
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.resolve.outputs.t014_sha }}
+          path: src-v1
+          persist-credentials: false
+
+      - name: Resolve matching native Preview for T014 PR (v1 & v2)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # src-v2 is created later as a copy of src-v1 (same commit, same Preview); resolve once, reuse for v2.
+          for dir in src-v1; do
+            test "$(git -C "$dir" rev-parse HEAD)" = "${{ steps.resolve.outputs.t014_sha }}"
+            binding="${{ runner.temp }}/d9-${dir#src-}-preview-binding.json"
+            PR_NUMBER="${{ steps.resolve.outputs.t014_pr }}" \
+              SOURCE_SHA="${{ steps.resolve.outputs.t014_sha }}" \
+              MOBILE_PREVIEW_BINDING="$binding" \
+              SECURITY_CJS_PATH="$dir/mobile/poker/security.cjs" \
+              node scripts/qa/android-diagnostics-qa.mjs resolve-merged-preview-binding
+            if [ ! -s "$binding" ]; then
+              echo "::error::Expected D9 Preview binding file for $dir was not written: $binding" >&2
+              exit 1
+            fi
+          done
+          cp "${{ runner.temp }}/d9-v1-preview-binding.json" "${{ runner.temp }}/d9-v2-preview-binding.json"
+
+      - name: Bump consent version in v2 copy & install mobile deps
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/apk-d9"
+          cp -a src-v1 src-v2
+          node scripts/qa/android-diagnostics-qa.mjs bump-consent-version src-v2/mobile/poker "${RUNNER_TEMP}/apk-d9/d9-build-meta.json"
+          (cd src-v1/mobile/poker && npm ci --ignore-scripts --no-audit --no-fund)
+          (cd src-v2/mobile/poker && npm ci --ignore-scripts --no-audit --no-fund)
+
+      - name: Decrypt licensed lobby music for v1 & v2 (fails closed)
+        env:
+          MOBILE_LOBBY_MUSIC_KEY: ${{ secrets.MOBILE_LOBBY_MUSIC_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd src-v1/mobile/poker && node licensed-audio.mjs decrypt)
+          (cd src-v2/mobile/poker && node licensed-audio.mjs decrypt)
+
+      - name: Build base and version-bumped APKs with shared debug keystore
+        env:
+          PR_NUMBER: ${{ steps.resolve.outputs.t014_pr }}
+          SOURCE_SHA: ${{ steps.resolve.outputs.t014_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in src-v1 src-v2; do
+            binding="${{ runner.temp }}/d9-${dir#src-}-preview-binding.json"
+            if [ ! -s "$binding" ]; then
+              echo "::error::Missing D9 Preview binding for $dir: $binding" >&2
+              exit 1
+            fi
+            (
+              cd "$dir/mobile/poker"
+              MOBILE_PREVIEW_BINDING="$binding" node package-web.mjs
+              ./node_modules/.bin/cap add android
+              node configure-android.mjs
+              ./node_modules/.bin/cap sync android
+              cd android && chmod +x gradlew && ./gradlew --no-daemon --max-workers=2 assembleDebug
+            )
+          done
+          cp src-v1/mobile/poker/android/app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/apk-d9/base.apk"
+          cp src-v2/mobile/poker/android/app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/apk-d9/bumped.apk"
+          node scripts/qa/android-diagnostics-qa.mjs verify-apk-pair-signature "${RUNNER_TEMP}/apk-d9/base.apk" "${RUNNER_TEMP}/apk-d9/bumped.apk"
+          (cd "${RUNNER_TEMP}/apk-d9" && sha256sum *.apk > SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: t014-d9-apks-${{ github.run_id }}
+          path: ${{ runner.temp }}/apk-d9/
+          if-no-files-found: error
+          retention-days: 7
+
+  t014-d9-qa:
+    needs: [t014-d9-build, t014-withdrawal-b-qa]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0' && needs.t014-d9-build.result == 'success' && needs.t014-withdrawal-b-qa.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+
+      - name: Resolve T014 PR head SHA
+        id: resolve
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
+          T014_SOURCE_ONLY: '1'
+        run: node scripts/qa/resolve-android-artifacts.mjs
+
+      - name: Download D9 paired APKs
+        id: download_d9
+        uses: actions/download-artifact@v4
+        with:
+          name: t014-d9-apks-${{ github.run_id }}
+          path: ${{ runner.temp }}/apk-d9
+
+      - name: Verify APK checksums, inspect host resources, enable KVM, and install tshark
+        id: preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          free -m
+          CPU_CORES="$(nproc)"
+          if [ "$CPU_CORES" -ge 4 ]; then echo "emulator_cores=4" >> "$GITHUB_OUTPUT"; else echo "emulator_cores=2" >> "$GITHUB_OUTPUT"; fi
+          (cd "${RUNNER_TEMP}/apk-d9" && sha256sum -c SHA256SUMS)
+          mkdir -p "${RUNNER_TEMP}/qa-out-t014-d9"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules > /dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          for attempt in 1 2 3; do
+            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 20
+          done
+
+      - name: Run D9 consent version bump scenario on Android emulator
+        id: test_t014_d9
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_t014_d9
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-d9.pcap
+          script: node scripts/qa/android-diagnostics-qa.mjs test-t014-d9
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d9
+          BASE_APK: ${{ runner.temp }}/apk-d9/base.apk
+          BUMPED_APK: ${{ runner.temp }}/apk-d9/bumped.apk
+          BUILD_META_PATH: ${{ runner.temp }}/apk-d9/d9-build-meta.json
+          T014_PR: ${{ needs.t014-d9-build.outputs.t014_pr }}
+          T014_SHA: ${{ needs.t014-d9-build.outputs.t014_sha }}
+
+      - name: Verify D9 Crashlytics console events
+        id: verify_console_t014_d9
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' && steps.download_d9.outcome == 'success' }}
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d9
+          T014_SHA: ${{ needs.t014-d9-build.outputs.t014_sha }}
+          FIREBASE_CRASHLYTICS_RO_KEY: ${{ secrets.FIREBASE_CRASHLYTICS_RO_KEY }}
+        run: node scripts/qa/android-diagnostics-qa.mjs verify-console-t014-d9
+
+      - name: Verify D9 capture and publish step summary
+        id: report_t014_d9
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' && steps.download_d9.outcome == 'success' }}
+        env:
+          QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d9
+          PCAP_PATH: ${{ runner.temp }}/test-t014-d9.pcap
+          T014_PR: ${{ needs.t014-d9-build.outputs.t014_pr }}
+          T014_SHA: ${{ needs.t014-d9-build.outputs.t014_sha }}
+        run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-d9
+
+      - name: Upload SAFE D9 summary artifact (no pcap or raw logcat)
+        if: ${{ !cancelled() && steps.resolve.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-diagnostics-qa-t014-d9-summary-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-out-t014-d9/summary.*
           if-no-files-found: warn
           retention-days: 7

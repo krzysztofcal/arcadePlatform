@@ -4,47 +4,75 @@ import { createVerify, generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import {
   ALLOWED_CUSTOM_KEYS,
+  DATATRANSPORT_COMPONENT_NAMES,
   EXPECTED_ALL_CHECK_IDS,
+  EXPECTED_ALL_T014_CORE_CHECK_IDS,
+  EXPECTED_ALL_T014_D9_CHECK_IDS,
+  EXPECTED_ALL_T014_WITHDRAWAL_CHECK_IDS,
   EXPECTED_ALL_TEST_C_CHECK_IDS,
   EXPECTED_CONSOLE_C_CHECK_IDS,
+  EXPECTED_T014_D7_CHECK_IDS,
+  EXPECTED_T014_D8_CHECK_IDS,
   EXPECTED_TEST_A_CHECK_IDS,
   EXPECTED_TEST_B_CHECK_IDS,
   EXPECTED_TEST_C_CHECK_IDS,
+  areComponentsDisabledInRuntime,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
   buildRunAsShellCommand,
+  bumpConsentVersionInSource,
+  checkPackagedBundleForStageQaHook,
   computePcapClockOffset,
   computeUidNetstatsDelta,
+  evaluateBmgrResult,
   evaluateConsoleEvents,
+  evaluateD15InFlightWindow,
   evaluateOverallStatus,
+  evaluateT014ConsoleWindow,
   evaluateTestANetworkChecks,
   evaluateTestBNetworkChecks,
   evaluateTestCConsoleEvents,
   evaluateTestCNetworkChecks,
   evaluateTestCPostLogcat,
   evaluateTestCPreLogcat,
+  evaluateWindowZeroDiagnosticsNetwork,
+  extractDumpsysComponentStates,
   extractHostsFromCaptureText,
   filterCrashWindowLogcatLines,
   filterDiagnosticLogcatLines,
   filterSdkLifecycleLogcatLines,
   finalizePhaseChecks,
+  findPokerDiagnosticsConsentSkippedInWindow,
   findUiNodeByLabel,
   formatStepSummaryMarkdown,
+  formatT014SummaryMarkdown,
   formatTestCStepSummaryMarkdown,
   getNonDiagnosticsInternetHosts,
+  hasAppLogcatLines,
   inspectMergedManifestForFirebaseInit,
+  inspectT014MergedManifest,
   isDiagnosticsHost,
+  isEmulatorBootedState,
   isInternetHost,
   isOfflineRouteAndDnsDown,
+  isPidRunningInPidof,
   matchForbiddenPreConsentPaths,
   parseAndValidateRunAsAppDataListing,
+  parseApksignerCertSha256,
   parseAppFilesListing,
   parseAppUidFromPackageDumpsys,
+  parseBmgrTransports,
+  parseCutoffTimestampFromLogcat,
   parseDefaultRouteDev,
+  parseDumpsysPackageComponents,
+  parseFidDeleteFromLogcat,
   parseForegroundPackageResumed,
+  parseJobSchedulerJobs,
   parsePcapIoStatSummary,
+  parseProcessDiedTimestampFromLogcat,
   parseUiAutomatorNodes,
   parseUidNetstatsBytes,
+  pickWebViewDevToolsSocket,
   quotePosixShellArg,
   redactFileListing,
   redactInstallationTokens,
@@ -304,11 +332,19 @@ test('android-diagnostics-qa workflow obeys permissions, timeout, and safe artif
   assert.match(yml, /-gpu swangle_indirect\b/);
   assert.match(yml, /-no-metrics\b/);
   assert.doesNotMatch(yml, /swiftshader_indirect/);
-  assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 3);
+  assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 9);
   assert.doesNotMatch(yml, /target:\s*google_apis\b/);
-  assert.equal((yml.match(/-feature -Wifi\b/g) || []).length, 3);
+  assert.equal((yml.match(/-feature -Wifi\b/g) || []).length, 9);
   assert.match(yml, /^\s*gatePr:\s*\n[\s\S]*?default:\s*'0'/m);
+  assert.match(yml, /^\s*t014Pr:\s*\n[\s\S]*?default:\s*'0'/m);
   assert.match(yml, /consent-gating-qa:/);
+  assert.match(yml, /t014-consent-core-qa:/);
+  assert.match(yml, /t014-withdrawal-a-qa:/);
+  assert.match(yml, /t014-withdrawal-b-qa:\n    needs: \[t014-withdrawal-a-qa\]/);
+  assert.match(yml, /t014-d7-upgrade-qa:/);
+  assert.match(yml, /t014-d8-production-qa:/);
+  assert.match(yml, /t014-d9-build:/);
+  assert.match(yml, /t014-d9-qa:/);
   assert.match(yml, /avd-name:\s*qa_consent_gate\b/);
   assert.match(yml, /-tcpdump \$\{\{ runner\.temp \}\}\/test-c\.pcap/);
   assert.match(yml, /path: \$\{\{ runner\.temp \}\}\/qa-out-c\/summary\.\*/);
@@ -721,7 +757,7 @@ test('signServiceAccountJwt signs valid RS256 JWT and workflow scopes secret str
 
   const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
   const secretMatches = yml.match(/FIREBASE_CRASHLYTICS_RO_KEY/g) || [];
-  assert.equal(secretMatches.length, 4, 'secret name and value should appear only on verify-console and verify-console-c steps');
+  assert.equal(secretMatches.length, 12, 'secret name and value should appear only on the 6 verify-console* steps');
 });
 
 test('filterSdkLifecycleLogcatLines captures SDK tags, redacts FID/installation tokens, annotates FirebaseInstallations PIDs, and caps at 60 lines', () => {
@@ -1485,4 +1521,406 @@ test('verifyCrashWindowLogcat checks FATAL EXCEPTION and am_crash for exact main
   const otherPid = verifyCrashWindowLogcat(crashLog, 'pl.kcswh.arcadepoker.stage', { pid: '9999' });
   assert.equal(otherPid.hasJavaFatalForPid, false);
   assert.equal(otherPid.hasAmCrashForPid, false);
+});
+
+test('T014 logcat parsers extract step-2 cutoff, fid_delete status, and process-died timestamps', () => {
+  const log = [
+    '12-01 15:10:00.123 I/PokerDiagnostics( 6100): withdrawal=cutoff cutoff_ms=1796137800123',
+    '12-01 15:10:00.450 I/PokerDiagnostics( 6100): fid_delete=ok',
+    '12-01 15:10:01.200 I/ActivityManager(  500): Process pl.kcswh.arcadepoker.stage (pid 6100) has died: fg TOP',
+    '12-01 15:10:02.000 I/PokerDiagnostics( 6200): withdrawal=cutoff',
+  ].join('\n');
+
+  const cutoff1 = parseCutoffTimestampFromLogcat(log, { appPids: ['6100'] });
+  assert.equal(cutoff1.found, true);
+  assert.equal(cutoff1.source, 'explicit_ms');
+  assert.equal(cutoff1.cutoffMs, 1796137800123);
+
+  const cutoff2 = parseCutoffTimestampFromLogcat(log, { appPids: ['6200'], year: 2026, tzOffsetMs: 0 });
+  assert.equal(cutoff2.found, true);
+  assert.equal(cutoff2.source, 'logcat_header');
+  assert.equal(cutoff2.cutoffMs, Date.UTC(2026, 11, 1, 15, 10, 2, 0));
+
+  const fid = parseFidDeleteFromLogcat(log, ['6100']);
+  assert.equal(fid.found, true);
+  assert.equal(fid.status, 'ok');
+
+  const died = parseProcessDiedTimestampFromLogcat(log, 'pl.kcswh.arcadepoker.stage', '6100', { year: 2026, tzOffsetMs: 0 });
+  assert.equal(died.found, true);
+  assert.equal(died.timestampMs, Date.UTC(2026, 11, 1, 15, 10, 1, 200));
+});
+
+test('parseJobSchedulerJobs, parseDumpsysPackageComponents, and areComponentsDisabledInRuntime parse Android dumpsys', () => {
+  const jobDump = [
+    '  JOB #u0a195/-123456: 7a8b9c0 pl.kcswh.arcadepoker.stage/com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService',
+    '    u0a195 tag=*job*/pl.kcswh.arcadepoker.stage/com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService',
+    '  JOB #u0a195/42: abc pl.kcswh.arcadepoker.stage/androidx.work.impl.background.systemjob.SystemJobService',
+    '  JOB #u0a199/99: def com.other.app/SomeService',
+  ].join('\n');
+
+  const jobs = parseJobSchedulerJobs(jobDump, 'pl.kcswh.arcadepoker.stage');
+  assert.equal(jobs.length, 2);
+  assert.equal(jobs[0].jobId, '-123456');
+  assert.equal(jobs[0].isDataTransport, true);
+  assert.equal(jobs[1].jobId, '42');
+  assert.equal(jobs[1].isDataTransport, false);
+
+  const pkgDump = [
+    'Package [pl.kcswh.arcadepoker.stage] (1234):',
+    '  User 0: ceDataInode=123 installed=true',
+    '    disabledComponents:',
+    '      com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService',
+    '      com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver',
+    '      com.google.android.datatransport.runtime.backends.TransportBackendDiscovery',
+    '      pl.kcswh.arcadepoker.stage.PokerDiagnosticsGate',
+    '    enabledComponents:',
+    '      androidx.work.impl.background.systemrestart.RescheduleReceiver',
+  ].join('\n');
+
+  const parsedPkg = parseDumpsysPackageComponents(pkgDump, 'pl.kcswh.arcadepoker.stage');
+  assert.equal(parsedPkg.foundPackage, true);
+  const check = areComponentsDisabledInRuntime(
+    [...DATATRANSPORT_COMPONENT_NAMES, 'pl.kcswh.arcadepoker.stage.PokerDiagnosticsGate'],
+    [],
+    parsedPkg,
+  );
+  assert.equal(check.allDisabled, true);
+
+  const enabledPkg = parseDumpsysPackageComponents(
+    pkgDump.replace('    enabledComponents:\n', '    enabledComponents:\n      pl.kcswh.arcadepoker.stage.PokerDiagnosticsGate\n'),
+    'pl.kcswh.arcadepoker.stage',
+  );
+  const failCheck = areComponentsDisabledInRuntime(['pl.kcswh.arcadepoker.stage.PokerDiagnosticsGate'], [], enabledPkg);
+  assert.equal(failCheck.allDisabled, false);
+  assert.deepEqual(failCheck.enabledUnexpectedly, ['pl.kcswh.arcadepoker.stage.PokerDiagnosticsGate']);
+});
+
+test('inspectT014MergedManifest, checkPackagedBundleForStageQaHook, and bumpConsentVersionInSource validate D7/D8/D9', () => {
+  const xmlProd = [
+    '<manifest package="pl.kcswh.arcadepoker">',
+    '<application>',
+    '<meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false"/>',
+    '<meta-data android:name="poker_diagnostics_enabled" android:value="false"/>',
+    '<service android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService" android:enabled="false"/>',
+    '<receiver android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver" android:enabled="false"/>',
+    '<service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" android:enabled="false"/>',
+    '<activity-alias android:name="pl.kcswh.arcadepoker.PokerDiagnosticsGate" android:enabled="false"/>',
+    '</application></manifest>',
+  ].join('');
+  const prodManifest = inspectT014MergedManifest(xmlProd, 'pl.kcswh.arcadepoker');
+  assert.equal(prodManifest.ok, true);
+  assert.equal(prodManifest.pokerDiagnosticsEnabled, 'false');
+  assert.equal(prodManifest.transportDefaultsDisabled, true);
+  assert.equal(prodManifest.gateComponents.length, 1);
+
+  assert.equal(checkPackagedBundleForStageQaHook({ 'mobile/diagnostics.js': 'window.MobilePokerDiagnostics = {};' }).ok, true);
+  assert.equal(checkPackagedBundleForStageQaHook({ 'mobile/diagnostics.js': 'window.PokerDiagnosticsQa = {};' }).ok, false);
+
+  const bumped = bumpConsentVersionInSource({
+    'PokerDiagnosticsPlugin.java': 'private static final int CONSENT_VERSION = 1;',
+    'configure-android.mjs': 'const OTHER = 42;',
+  });
+  assert.equal(bumped.previousVersion, 1);
+  assert.equal(bumped.nextVersion, 2);
+  assert.match(bumped.updatedFiles['PokerDiagnosticsPlugin.java'], /CONSENT_VERSION = 2/);
+  assert.throws(() => bumpConsentVersionInSource({ 'a.js': 'const x = 1;' }));
+  assert.throws(() => bumpConsentVersionInSource({ 'a.java': 'CONSENT_VERSION = 1;', 'b.js': 'CONSENT_VERSION = 2;' }));
+});
+
+test('parseApksignerCertSha256, bmgr helpers, evaluateT014ConsoleWindow, and evaluateD15InFlightWindow work fail-closed', () => {
+  const sha = parseApksignerCertSha256('Signer #1 certificate SHA-256 digest: AABBCCDD'.padEnd(103, '0'));
+  assert.equal(sha.length, 64);
+
+  const transports = parseBmgrTransports('  * com.android.localtransport/.LocalTransport\n    com.google.android.gms/.backup.BackupTransportService');
+  assert.equal(transports.localTransport, 'com.android.localtransport/.LocalTransport');
+  assert.equal(evaluateBmgrResult({ output: 'Package pl.kcswh.arcadepoker.stage with result: Success', ok: true }).success, true);
+  assert.equal(evaluateBmgrResult({ output: 'Transport not available', ok: false }).supported, false);
+
+  const issuesById = new Map([
+    ['iss_fatal', { id: 'iss_fatal', title: 'CrashedByAdbException', errorType: 'FATAL' }],
+    ['iss_nf', { id: 'iss_nf', title: 'PokerDiagnostic.selftest', errorType: 'NON_FATAL' }],
+  ]);
+  const baseMs = Date.parse('2026-12-01T16:00:00.000Z');
+  const cutoffMs = baseMs + 10_000;
+  const evalWin = evaluateT014ConsoleWindow({
+    events: [
+      { issueId: 'iss_nf', eventTime: new Date(baseMs + 2000).toISOString(), customKeys: { channel: 'stage', source_sha: TEST_SHA, code: 'selftest', stage: 'handled' } },
+      { issueId: 'iss_fatal', eventTime: new Date(baseMs + 20_000).toISOString(), customKeys: { channel: 'stage', source_sha: TEST_SHA }, exceptions: [{ type: 'CrashedByAdbException' }] },
+    ],
+    issuesById,
+    windowStartMs: baseMs,
+    windowEndMs: baseMs + 30_000,
+    cutoffMs,
+    expectedSha: TEST_SHA,
+  });
+  assert.equal(evalWin.preCutoff.selftestHandledCount, 1);
+  assert.equal(evalWin.postCutoff.crashedByAdbFatalCount, 1);
+
+  const d15Ok = evaluateD15InFlightWindow({
+    cutoffMs,
+    processExitMs: cutoffMs + 2400,
+    lastDiagnosticsPacketMs: cutoffMs + 1800,
+    preCutoffEventCount: 1,
+    postCutoffEventCount: 0,
+  });
+  assert.equal(d15Ok.ok, true);
+  assert.equal(d15Ok.classification, 'pre_cutoff_uploaded_in_flight_within_cap');
+
+  const d15Leak = evaluateD15InFlightWindow({
+    cutoffMs,
+    processExitMs: cutoffMs + 1500,
+    preCutoffEventCount: 0,
+    postCutoffEventCount: 1,
+  });
+  assert.equal(d15Leak.ok, false);
+  assert.equal(d15Leak.classification, 'post_cutoff_leak');
+
+  const d15Slow = evaluateD15InFlightWindow({
+    cutoffMs,
+    processExitMs: cutoffMs + 7000,
+    preCutoffEventCount: 0,
+    postCutoffEventCount: 0,
+  });
+  assert.equal(d15Slow.ok, false);
+  assert.equal(d15Slow.classification, 'exceeded_cap');
+});
+
+test('T014 check sets fail closed when D11 is NOT_RUN and formatT014SummaryMarkdown renders D15 window', () => {
+  const coreChecks = EXPECTED_ALL_T014_CORE_CHECK_IDS.map((id) => ({
+    id,
+    phase: 'QA',
+    name: id,
+    status: id === 'd11_bmgr_backup_restore' ? 'NOT_RUN' : 'PASS',
+    details: 'not supported on image',
+  }));
+  assert.equal(evaluateOverallStatus(coreChecks, EXPECTED_ALL_T014_CORE_CHECK_IDS), 'FAIL');
+
+  const allCorePass = coreChecks.map((c) => ({ ...c, status: 'PASS' }));
+  assert.equal(evaluateOverallStatus(allCorePass, EXPECTED_ALL_T014_CORE_CHECK_IDS), 'PASS');
+
+  const d7Checks = EXPECTED_T014_D7_CHECK_IDS.map((id) => ({ id, phase: 'D7', name: id, status: 'PASS', details: 'ok' }));
+  assert.equal(evaluateOverallStatus(d7Checks, EXPECTED_T014_D7_CHECK_IDS), 'PASS');
+  const d8Checks = EXPECTED_T014_D8_CHECK_IDS.map((id) => ({ id, phase: 'D8', name: id, status: 'PASS', details: 'ok' }));
+  assert.equal(evaluateOverallStatus(d8Checks, EXPECTED_T014_D8_CHECK_IDS), 'PASS');
+  const d9Checks = EXPECTED_ALL_T014_D9_CHECK_IDS.map((id) => ({ id, phase: 'D9', name: id, status: 'PASS', details: 'ok' }));
+  assert.equal(evaluateOverallStatus(d9Checks, EXPECTED_ALL_T014_D9_CHECK_IDS), 'PASS');
+
+  const withdrawalChecks = EXPECTED_ALL_T014_WITHDRAWAL_CHECK_IDS.map((id) => ({ id, phase: 'W', name: id, status: 'PASS', details: 'ok' }));
+  assert.equal(evaluateOverallStatus(withdrawalChecks, EXPECTED_ALL_T014_WITHDRAWAL_CHECK_IDS), 'PASS');
+
+  const md = formatT014SummaryMarkdown({
+    title: 'Android T014 Consent QA — Withdrawal',
+    overallStatus: 'PASS',
+    t014Pr: '1410',
+    t014Sha: TEST_SHA,
+    checks: withdrawalChecks,
+    d15Window: { classification: 'pre_cutoff_uploaded_in_flight_within_cap', cutoffToKillMs: 2100, inFlightPacketWindowMs: 1400 },
+  });
+  assert.match(md, /D15 Measured In-Flight Window/);
+  assert.match(md, /Cutoff-to-process-kill: `2100 ms`/);
+
+  const zeroNet = evaluateWindowZeroDiagnosticsNetwork({
+    hostSummary: { hostCounts: { 'connectivitycheck.gstatic.com': 1 }, diagnosticsHosts: {} },
+    routeDev: 'eth0',
+    phase: 'D1',
+    netCheckId: 'd1_network_verified',
+    netCheckName: 'net',
+    noDiagCheckId: 'd1_no_diagnostics_network',
+    noDiagCheckName: 'no_diag',
+  });
+  assert.equal(zeroNet.checks[0].status, 'PASS');
+  assert.equal(zeroNet.checks[1].status, 'PASS');
+});
+
+test('inspectT014MergedManifest parses real aapt2 http://schemas.android.com/apk/res/android attributes and rejects vacuous manifests', () => {
+  const realAapt2Stage = [
+    'N: android=http://schemas.android.com/apk/res/android',
+    '  E: manifest (line=2)',
+    '    A: package="pl.kcswh.arcadepoker.stage" (Raw: "pl.kcswh.arcadepoker.stage")',
+    '    E: application (line=15)',
+    '      E: meta-data (line=20)',
+    '        A: http://schemas.android.com/apk/res/android:name(0x01010003)="firebase_crashlytics_collection_enabled" (Raw: "firebase_crashlytics_collection_enabled")',
+    '        A: http://schemas.android.com/apk/res/android:value(0x01010024)=(type 0x12)0x0',
+    '      E: meta-data (line=25)',
+    '        A: http://schemas.android.com/apk/res/android:name(0x01010003)="poker_diagnostics_enabled" (Raw: "poker_diagnostics_enabled")',
+    '        A: http://schemas.android.com/apk/res/android:value(0x01010024)=(type 0x12)0xffffffff',
+    '      E: receiver (line=30)',
+    '        A: http://schemas.android.com/apk/res/android:name(0x01010003)=".PokerDiagnosticsGateReceiver" (Raw: ".PokerDiagnosticsGateReceiver")',
+    '        A: http://schemas.android.com/apk/res/android:enabled(0x0101000e)=(type 0x12)0x0',
+    '        A: http://schemas.android.com/apk/res/android:exported(0x01010010)=(type 0x12)0x0',
+    '      E: service (line=40)',
+    '        A: http://schemas.android.com/apk/res/android:name(0x01010003)="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService" (Raw: "com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService")',
+    '        A: http://schemas.android.com/apk/res/android:enabled(0x0101000e)=(type 0x12)0x0',
+  ].join('\n');
+
+  const parsedStage = inspectT014MergedManifest(realAapt2Stage, 'pl.kcswh.arcadepoker.stage');
+  assert.equal(parsedStage.ok, true);
+  assert.equal(parsedStage.pokerDiagnosticsEnabled, 'true');
+  assert.equal(parsedStage.crashlyticsCollectionEnabled, 'false');
+  assert.equal(parsedStage.transportDefaultsDisabled, true);
+  assert.equal(parsedStage.gateDefaultsDisabled, true);
+  assert.deepEqual(parsedStage.gateComponents.map((g) => g.name), ['pl.kcswh.arcadepoker.stage.PokerDiagnosticsGateReceiver']);
+
+  // Missing DataTransport components must FAIL (never vacuous PASS)
+  const noTransport = realAapt2Stage.replace(/JobInfoSchedulerService/g, 'UnrelatedService');
+  const parsedNoTransport = inspectT014MergedManifest(noTransport, 'pl.kcswh.arcadepoker.stage');
+  assert.equal(parsedNoTransport.transportDefaultsDisabled, false);
+  assert.equal(parsedNoTransport.ok, false);
+
+  // Missing gate receiver must FAIL (never vacuous PASS)
+  const noGate = realAapt2Stage.replace(/\.PokerDiagnosticsGateReceiver/g, '.UnrelatedReceiver');
+  const parsedNoGate = inspectT014MergedManifest(noGate, 'pl.kcswh.arcadepoker.stage');
+  assert.equal(parsedNoGate.gateDefaultsDisabled, false);
+  assert.equal(parsedNoGate.ok, false);
+
+  // Missing poker_diagnostics_enabled must FAIL
+  const noElig = realAapt2Stage.replace(/poker_diagnostics_enabled/g, 'other_meta');
+  const parsedNoElig = inspectT014MergedManifest(noElig, 'pl.kcswh.arcadepoker.stage');
+  assert.equal(parsedNoElig.pokerDiagnosticsEnabled, null);
+  assert.equal(parsedNoElig.ok, false);
+
+  // areComponentsDisabledInRuntime fails closed on empty target list or missing package
+  assert.equal(areComponentsDisabledInRuntime([], [], { foundPackage: true }).allDisabled, false);
+  assert.equal(areComponentsDisabledInRuntime(['a.B'], [{ name: 'a.B', enabled: 'false' }], { foundPackage: false }).allDisabled, false);
+});
+
+test('app logcat parsers match exact withdrawal cutoff_ms and fid_delete lines and hasAppLogcatLines rejects empty windows', () => {
+  const exactAppLog = [
+    '12-01 21:55:00.123 I/PokerDiagnostics( 7100): withdrawal cutoff_ms=1796162100123',
+    '12-01 21:55:00.456 I/PokerDiagnostics( 7100): withdrawal fid_delete=timeout',
+  ].join('\n');
+
+  const cutoff = parseCutoffTimestampFromLogcat(exactAppLog, { appPids: ['7100'] });
+  assert.equal(cutoff.found, true);
+  assert.equal(cutoff.source, 'explicit_ms');
+  assert.equal(cutoff.cutoffMs, 1796162100123);
+
+  const fid = parseFidDeleteFromLogcat(exactAppLog, ['7100']);
+  assert.equal(fid.found, true);
+  assert.equal(fid.status, 'timeout');
+
+  assert.equal(hasAppLogcatLines('', 'pl.kcswh.arcadepoker.stage', ['7100']), false);
+  assert.equal(hasAppLogcatLines('12-01 21:55:00.000 D/Unrelated( 999): noise', 'pl.kcswh.arcadepoker.stage', ['7100']), false);
+  assert.equal(hasAppLogcatLines(exactAppLog, 'pl.kcswh.arcadepoker.stage', ['7100']), true);
+});
+
+test('D7 workflow builds main and T014 trees with separate SOURCE_SHA and Preview bindings without bypassing CI', () => {
+  const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
+  assert.doesNotMatch(yml, /env -u CI -u GITHUB_ACTIONS/);
+  assert.match(yml, /resolve-merged-preview-binding/);
+  assert.match(yml, /SOURCE_SHA="\$\{\{\s*steps\.resolve\.outputs\.main_preview_sha\s*\}\}"/);
+  assert.match(yml, /MOBILE_PREVIEW_BINDING="\$\{\{\s*runner\.temp\s*\}\}\/d7-main-preview-binding\.json"/);
+
+  const qaScript = readFileSync('scripts/qa/android-diagnostics-qa.mjs', 'utf8');
+  assert.match(qaScript, /if \(toolName === 'aapt2' \|\| toolName === 'apksigner'\)/);
+});
+
+test('isPidRunningInPidof and pickWebViewDevToolsSocket avoid stale PID/socket races after crash', () => {
+  assert.equal(isPidRunningInPidof('7100 7152\n', '7100'), true);
+  assert.equal(isPidRunningInPidof('7100 7152\n', '710'), false);
+  assert.equal(isPidRunningInPidof('7152\n', '7100'), false);
+  assert.equal(isPidRunningInPidof('', '7100'), false);
+  assert.equal(isPidRunningInPidof('7100', ''), false);
+
+  const procUnix = [
+    '00000000: 00000002 00000000 00010000 0001 01 12345 @webview_devtools_remote_7100',
+    '00000000: 00000002 00000000 00010000 0001 01 12346 @webview_devtools_remote_7200',
+  ].join('\n');
+
+  assert.equal(pickWebViewDevToolsSocket(procUnix, '7200', { requirePidMatch: true }), 'webview_devtools_remote_7200');
+  assert.equal(pickWebViewDevToolsSocket(procUnix, '7300', { requirePidMatch: true }), null);
+  assert.equal(pickWebViewDevToolsSocket(procUnix, '', { requirePidMatch: true }), null);
+  assert.equal(pickWebViewDevToolsSocket(procUnix, '7300'), 'webview_devtools_remote_7100');
+  assert.equal(pickWebViewDevToolsSocket('nothing here', '7200'), null);
+});
+
+test('D7 and D9 workflows resolve Preview bindings for every build tree without synchronize shortcut', () => {
+  const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
+  assert.doesNotMatch(yml, /preview-preflight\.mjs/);
+  assert.match(yml, /d7-main-preview-binding\.json/);
+  assert.match(yml, /d7-preview-binding\.json/);
+  assert.match(yml, /d9-\$\{dir#src-\}-preview-binding\.json/);
+  assert.match(yml, /SECURITY_CJS_PATH="\$dir\/mobile\/poker\/security\.cjs"/);
+});
+
+test('parseApksignerCertSha256 reads the CI build-tools V2 Signer format', async () => {
+  const { parseApksignerCertSha256 } = await import('../scripts/qa/android-diagnostics-helpers.mjs');
+  const hex = 'cd'.repeat(32);
+  const out = `Verifies\nNumber of signers: 1\nV2 Signer: certificate DN: C=US, O=Android, CN=Android Debug\nV2 Signer: certificate SHA-256 digest: ${hex}\nV2 Signer: public key SHA-256 digest: ${'ef'.repeat(32)}\n`;
+  assert.equal(parseApksignerCertSha256(out), hex);
+  assert.equal(parseApksignerCertSha256('Number of signers: 1\n'), '');
+});
+
+test('isEmulatorBootedState detects offline/booting vs booted emulator', () => {
+  assert.equal(isEmulatorBootedState({ adbState: 'device', bootCompleted: '1', bootAnim: 'stopped' }).ready, true);
+  assert.equal(isEmulatorBootedState({ adbState: 'offline', bootCompleted: '1', bootAnim: 'stopped' }).ready, false);
+  assert.equal(isEmulatorBootedState({ adbState: 'device', bootCompleted: '', bootAnim: 'running' }).ready, false);
+  assert.equal(isEmulatorBootedState({ adbState: 'device', bootCompleted: '0', bootAnim: 'stopped' }).ready, false);
+});
+
+test('extractDumpsysComponentStates and findPokerDiagnosticsConsentSkippedInWindow inspect D9 trigger evidence', () => {
+  const states = extractDumpsysComponentStates(
+    {
+      foundPackage: true,
+      enabledComponents: [DATATRANSPORT_COMPONENT_NAMES[0]],
+      disabledComponents: [DATATRANSPORT_COMPONENT_NAMES[1]],
+    },
+    [...DATATRANSPORT_COMPONENT_NAMES, 'pl.kcswh.arcadepoker.stage.GateReceiver'],
+  );
+  assert.equal(states.foundPackage, true);
+  assert.equal(states.states[DATATRANSPORT_COMPONENT_NAMES[0]], 'enabled');
+  assert.equal(states.states[DATATRANSPORT_COMPONENT_NAMES[1]], 'disabled');
+  assert.equal(states.states['pl.kcswh.arcadepoker.stage.GateReceiver'], 'default');
+
+  const logText = [
+    '12-01 23:00:00.100 I/PokerDiagnostics( 4100): consent=true firebase=initialized',
+    '12-01 23:00:05.200 I/PokerDiagnostics( 8210): consent=false firebase=skipped token=deadbeefcafebabe1234',
+    '12-01 23:00:05.300 D/OtherTag( 8210): ignored',
+  ].join('\n');
+
+  const skippedOnlyOld = findPokerDiagnosticsConsentSkippedInWindow(logText, ['4100'], ['4100']);
+  assert.equal(skippedOnlyOld.foundConsentSkipped, false);
+
+  const skippedNewPid = findPokerDiagnosticsConsentSkippedInWindow(logText, ['8210'], ['4100']);
+  assert.equal(skippedNewPid.foundConsentSkipped, true);
+  assert.deepEqual(skippedNewPid.consentSkippedPids, ['8210']);
+  assert.deepEqual(skippedNewPid.pidsSeen, ['4100', '8210']);
+  assert.equal(skippedNewPid.lines.length, 2);
+});
+
+test('formatT014SummaryMarkdown renders redacted D7 legacy inventory and D9 trigger evidence', () => {
+  const md = formatT014SummaryMarkdown({
+    title: 'Test Summary',
+    overallStatus: 'FAIL',
+    t014Pr: '1412',
+    t014Sha: TEST_SHA,
+    checks: [],
+    d7Evidence: {
+      mainLegacyInventory: ['shared_prefs/com.google.firebase.crashlytics.xml', 'files/f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6/open'],
+      mainLegacyForbidden: ['shared_prefs/com.google.firebase.crashlytics.xml'],
+      beforeSysRemaining: ['files/com.google.firebase.crashlytics.settings.json'],
+      afterSysRemaining: ['files/com.google.firebase.crashlytics.settings.json'],
+      afterColdRemaining: [],
+    },
+    d9TriggerEvidence: {
+      diagnosis: 'app_bug_components_enabled_after_consent_skipped',
+      wasRunningBeforeTrigger: false,
+      allPidsBefore: [],
+      observedNewPids: ['8210'],
+      jobsFound: 1,
+      jobRunOutputs: [{ jobId: '42', ok: true, output: 'Running job' }],
+      broadcastOk: true,
+      beforeStates: { [DATATRANSPORT_COMPONENT_NAMES[0]]: 'enabled' },
+      afterStates: { [DATATRANSPORT_COMPONENT_NAMES[0]]: 'enabled' },
+      foundConsentSkipped: true,
+      consentSkippedPids: ['8210'],
+      pokerDiagnosticsLines: ['12-01 23:00:05.200 I/PokerDiagnostics( 8210): consent=false firebase=skipped'],
+    },
+  });
+  assert.match(md, /### D7 Legacy File Cleanup Evidence \(Redacted\)/);
+  assert.match(md, /com\.google\.firebase\.crashlytics\.settings\.json/);
+  assert.doesNotMatch(md, /f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6/);
+  assert.match(md, /### D9 Upgrade \+ System Trigger Evidence \(Redacted\)/);
+  assert.match(md, /app_bug_components_enabled_after_consent_skipped/);
+  assert.match(md, /consent=false firebase=skipped/);
 });
