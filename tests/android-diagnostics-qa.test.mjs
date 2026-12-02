@@ -307,7 +307,7 @@ test('android-diagnostics-qa workflow obeys permissions, timeout, and safe artif
   assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 3);
   assert.doesNotMatch(yml, /target:\s*google_apis\b/);
   assert.equal((yml.match(/-feature -Wifi\b/g) || []).length, 3);
-  assert.match(yml, /^\s*gatePr:\s*\n[\s\S]*?default:\s*'[1-9][0-9]*'/m);
+  assert.match(yml, /^\s*gatePr:\s*\n[\s\S]*?default:\s*'0'/m);
   assert.match(yml, /consent-gating-qa:/);
   assert.match(yml, /avd-name:\s*qa_consent_gate\b/);
   assert.match(yml, /-tcpdump \$\{\{ runner\.temp \}\}\/test-c\.pcap/);
