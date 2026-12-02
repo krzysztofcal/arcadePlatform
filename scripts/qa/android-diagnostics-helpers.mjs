@@ -482,7 +482,7 @@ export function evaluateTestCNetworkChecks({
   const targetHost = 'crashlyticsreports-pa.googleapis.com';
   const postDiagHosts = postHostSummary?.diagnosticsHosts || {};
   const postConnHosts = postHostSummary?.diagnosticsConnectionHosts || {};
-  const hasTargetHost = Object.keys(postDiagHosts).includes(targetHost);
+  const hasTargetHost = Object.hasOwn(postDiagHosts, targetHost); // exact hostname key, not a URL match
   const targetConnCount = postConnHosts[targetHost] || 0;
   const targetTotalCount = postDiagHosts[targetHost] || 0;
   const postRoute = routeDevByWindow?.post_consent_to_upload || 'none';
@@ -2046,7 +2046,7 @@ export function formatTestCStepSummaryMarkdown(summary) {
   ];
 
   for (const check of summary.checks || []) {
-    const details = String(check.details || '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    const details = String(check.details || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
     lines.push(`| ${check.name} | ${check.phase} | **${check.status}** | ${details} |`);
   }
 
