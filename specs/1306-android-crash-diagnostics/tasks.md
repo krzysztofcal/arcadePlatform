@@ -76,6 +76,12 @@ Format: `[ID] [P?] [Story] Description`.
 
   The Draft is then closed without merging.
 - [ ] T014 [US3] When D4 requires a control, expose the approved choice in Account using existing UI patterns. Persist an explicit valid choice before permitting covered SDK activity. On refusal or withdrawal, block new app-side events, persist off and enforce the approved cutoff at the actual SDK/transport boundary. Firebase's disable call can take effect on next launch. Record any in-flight limits and verify that pending work cannot resume unauthorised. Stop activation if the approved cutoff cannot be met. QA covers fresh install, explicit allow, deny, withdrawal, offline queued work, restart, upgrade and re-enable.
+  - D4 = C (opt-in, SDK not started before consent) was decided on 2026-12-01. The emulator spike passed 17/17 (#1405, #1406). Detailed design, scenarios D1–D15 and open decisions T014-D1..D4: [`t014-consent-plan.md`](t014-consent-plan.md).
+  - [x] T014a Verify Account reachability for guests/offline and pin the exact cleanup path inventory.
+  - [ ] T014b Native consent store, `PokerApplication` init, no-init cleanup, grant/refusal/withdrawal with restart, FID delete, job cancel, eligibility flag.
+  - [ ] T014c First-launch dialog and Account toggle (EN/PL, existing dialog pattern).
+  - [ ] T014d Emulator scenarios D1–D15 in `Android Diagnostics QA`.
+  - [ ] T014e Coordinator review, independent review, evidence in #1306; close #1405 unmerged.
 - [ ] T015 [US3] The a5 Privacy candidate, a WWW-affecting PR with a Deploy Preview:
   - `legal/privacy.<date>-a5.{en,pl}.html` and `specs/1306-android-crash-diagnostics/legal-candidate-a5/manifest.json`;
   - the a5 block in `tests/mobile-legal-packaging.test.mjs`, the aliases and the `package-web.mjs` `legalPages` entry;
