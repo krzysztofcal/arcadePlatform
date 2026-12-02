@@ -127,7 +127,7 @@ export const EXPECTED_ALL_T014_CORE_CHECK_IDS = Object.freeze([
   ...EXPECTED_T014_CORE_CONSOLE_CHECK_IDS,
 ]);
 
-export const EXPECTED_T014_WITHDRAWAL_CHECK_IDS = Object.freeze([
+export const EXPECTED_T014_WITHDRAWAL_A_CHECK_IDS = Object.freeze([
   'd4_withdraw_restart',
   'd4_network_verified',
   'd4_no_post_cutoff_upload_network',
@@ -135,6 +135,20 @@ export const EXPECTED_T014_WITHDRAWAL_CHECK_IDS = Object.freeze([
   'd4a_crash_during_prefs_write',
   'd4a_no_diagnostics_network',
   'd4b_kill_before_cutoff',
+]);
+
+export const EXPECTED_T014_WITHDRAWAL_A_CONSOLE_CHECK_IDS = Object.freeze([
+  'console_d4_zero_post_cutoff_events',
+  'console_d4a_zero_events',
+  'console_d4b_zero_events',
+]);
+
+export const EXPECTED_ALL_T014_WITHDRAWAL_A_CHECK_IDS = Object.freeze([
+  ...EXPECTED_T014_WITHDRAWAL_A_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_A_CONSOLE_CHECK_IDS,
+]);
+
+export const EXPECTED_T014_WITHDRAWAL_B_CHECK_IDS = Object.freeze([
   'd5_offline_withdraw_online',
   'd5_no_upload_network',
   'd6_reenable_after_withdraw',
@@ -142,15 +156,27 @@ export const EXPECTED_T014_WITHDRAWAL_CHECK_IDS = Object.freeze([
   'd15_window_within_cap',
 ]);
 
-export const EXPECTED_T014_WITHDRAWAL_CONSOLE_CHECK_IDS = Object.freeze([
-  'console_d4_zero_post_cutoff_events',
-  'console_d4a_zero_events',
-  'console_d4b_zero_events',
+export const EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS = Object.freeze([
   'console_d5_zero_events',
   'console_d6_post_reenable_only',
   'console_d15_classified',
   'console_t014_withdrawal_keys_allowlist',
   'console_t014_withdrawal_no_pii',
+]);
+
+export const EXPECTED_ALL_T014_WITHDRAWAL_B_CHECK_IDS = Object.freeze([
+  ...EXPECTED_T014_WITHDRAWAL_B_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS,
+]);
+
+export const EXPECTED_T014_WITHDRAWAL_CHECK_IDS = Object.freeze([
+  ...EXPECTED_T014_WITHDRAWAL_A_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_B_CHECK_IDS,
+]);
+
+export const EXPECTED_T014_WITHDRAWAL_CONSOLE_CHECK_IDS = Object.freeze([
+  ...EXPECTED_T014_WITHDRAWAL_A_CONSOLE_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS,
 ]);
 
 export const EXPECTED_ALL_T014_WITHDRAWAL_CHECK_IDS = Object.freeze([
@@ -232,8 +258,10 @@ export const DEPENDENT_CHECK_IDS = new Set([
   ...EXPECTED_CONSOLE_C_CHECK_IDS,
   ...EXPECTED_T014_CORE_CHECK_IDS.filter((id) => id !== 't014_core_static_manifest' && id !== 'd1_refusal_no_thanks'),
   ...EXPECTED_T014_CORE_CONSOLE_CHECK_IDS,
-  ...EXPECTED_T014_WITHDRAWAL_CHECK_IDS.filter((id) => id !== 'd4_withdraw_restart'),
-  ...EXPECTED_T014_WITHDRAWAL_CONSOLE_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_A_CHECK_IDS.filter((id) => id !== 'd4_withdraw_restart'),
+  ...EXPECTED_T014_WITHDRAWAL_A_CONSOLE_CHECK_IDS,
+  ...EXPECTED_T014_WITHDRAWAL_B_CHECK_IDS.filter((id) => id !== 'd5_offline_withdraw_online'),
+  ...EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS,
   ...EXPECTED_T014_D7_CHECK_IDS.filter((id) => id !== 'd7_same_debug_signature'),
   ...EXPECTED_T014_D8_CHECK_IDS.filter((id) => id !== 'd8_static_production_manifest_and_bundle' && id !== 'd8_package_security_tests'),
   ...EXPECTED_T014_D9_CHECK_IDS.filter((id) => id !== 'd9_same_debug_signature'),
@@ -3138,4 +3166,43 @@ export function pickWebViewDevToolsSocket(procNetUnixStdout, appPid = '', option
     return null;
   }
   return sockets[0] || null;
+}
+
+export function parseAdbDevicesList(adbDevicesStdout) {
+  const devices = [];
+  for (const rawLine of String(adbDevicesStdout || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('List of devices attached') || line.startsWith('* daemon')) continue;
+    const match = line.match(/^(\S+)\s+(\S+)(?:\s+.*)?$/);
+    if (match) {
+      devices.push({ serial: match[1], state: match[2] });
+    }
+  }
+  return devices;
+}
+
+export function hasConnectedEmulatorDevice(adbDevicesStdout) {
+  return parseAdbDevicesList(adbDevicesStdout).some((d) => d.state === 'device');
+}
+
+export function resolveEmulatorIncompleteReason(emulatorResult, fallbackReason = 'Emulator execution did not complete') {
+  if (!emulatorResult || typeof emulatorResult !== 'object') return fallbackReason;
+  if (emulatorResult.failureReason === 'emulator_lost') return 'emulator_lost';
+  if (Array.isArray(emulatorResult.checks) && emulatorResult.checks.some((c) => typeof c?.details === 'string' && /\bemulator_lost\b/.test(c.details))) {
+    return 'emulator_lost';
+  }
+  return fallbackReason;
+}
+
+export function isPngBuffer(buf) {
+  return Buffer.isBuffer(buf)
+    && buf.length >= 8
+    && buf[0] === 0x89
+    && buf[1] === 0x50
+    && buf[2] === 0x4e
+    && buf[3] === 0x47
+    && buf[4] === 0x0d
+    && buf[5] === 0x0a
+    && buf[6] === 0x1a
+    && buf[7] === 0x0a;
 }

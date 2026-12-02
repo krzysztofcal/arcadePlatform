@@ -332,14 +332,15 @@ test('android-diagnostics-qa workflow obeys permissions, timeout, and safe artif
   assert.match(yml, /-gpu swangle_indirect\b/);
   assert.match(yml, /-no-metrics\b/);
   assert.doesNotMatch(yml, /swiftshader_indirect/);
-  assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 8);
+  assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 9);
   assert.doesNotMatch(yml, /target:\s*google_apis\b/);
-  assert.equal((yml.match(/-feature -Wifi\b/g) || []).length, 8);
+  assert.equal((yml.match(/-feature -Wifi\b/g) || []).length, 9);
   assert.match(yml, /^\s*gatePr:\s*\n[\s\S]*?default:\s*'[1-9][0-9]*'/m);
   assert.match(yml, /^\s*t014Pr:\s*\n[\s\S]*?default:\s*'[1-9][0-9]*'/m);
   assert.match(yml, /consent-gating-qa:/);
   assert.match(yml, /t014-consent-core-qa:/);
-  assert.match(yml, /t014-withdrawal-qa:/);
+  assert.match(yml, /t014-withdrawal-a-qa:/);
+  assert.match(yml, /t014-withdrawal-b-qa:\n    needs: \[t014-withdrawal-a-qa\]/);
   assert.match(yml, /t014-d7-upgrade-qa:/);
   assert.match(yml, /t014-d8-production-qa:/);
   assert.match(yml, /t014-d9-build:/);
@@ -756,7 +757,7 @@ test('signServiceAccountJwt signs valid RS256 JWT and workflow scopes secret str
 
   const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
   const secretMatches = yml.match(/FIREBASE_CRASHLYTICS_RO_KEY/g) || [];
-  assert.equal(secretMatches.length, 10, 'secret name and value should appear only on the 5 verify-console* steps');
+  assert.equal(secretMatches.length, 12, 'secret name and value should appear only on the 6 verify-console* steps');
 });
 
 test('filterSdkLifecycleLogcatLines captures SDK tags, redacts FID/installation tokens, annotates FirebaseInstallations PIDs, and caps at 60 lines', () => {
