@@ -92,6 +92,15 @@ export function releaseVersion(channel, env = process.env) {
   throw new Error('Unknown MOBILE_CHANNEL');
 }
 
+export function stageBillingEnabled(channel, env = process.env) {
+  const mode = env.MOBILE_STAGE_BILLING;
+  if (mode === undefined || mode === '' || mode === '0') return false;
+  if (mode !== '1' || channel !== 'stage' || env.MOBILE_STAGE_AAB !== '1') {
+    throw new Error('Play Billing requires an explicitly enabled Stage AAB');
+  }
+  return true;
+}
+
 // #1300: public Google Web OAuth client ID (Supabase/Google token audience) for native sign-in. Production requires it;
 // Stage keeps its existing browser OAuth and gets no client ID. Never a client secret.
 export const GOOGLE_WEB_CLIENT_ID = /^[0-9]{6,32}-[0-9a-z]{16,64}\.apps\.googleusercontent\.com$/;
@@ -188,6 +197,7 @@ if (isDirectRun()) {
   const appId = capacitorConfig?.appId;
   assertChannelIdentity(channel, appId);
   const version = releaseVersion(channel, process.env);
+  const billing = stageBillingEnabled(channel);
   const googleClientId = googleWebClientId(channel, process.env);
   const packagePath = appId.split('.').join('/');
 
@@ -221,6 +231,7 @@ if (isDirectRun()) {
   const capacitorDependency = "    implementation project(':capacitor-android')\n";
   if (!gradle.includes(capacitorDependency)) throw new Error('Unexpected Android template dependencies');
   gradle = gradle.replace(capacitorDependency, capacitorDependency + [...GOOGLE_SIGNIN_DEPENDENCIES, ...FIREBASE_CRASHLYTICS_DEPENDENCIES].map(dep => `    implementation "${dep}"\n`).join(''));
+  if (billing) gradle = gradle.replace(capacitorDependency, capacitorDependency + '    implementation "com.android.billingclient:billing:9.1.0"\n');
   const servicesBlock = /\ntry \{\n    def servicesJSON = file\('google-services\.json'\)[\s\S]*?\n\} catch\(Exception e\) \{[^}]*\}\s*$/;
   if (!servicesBlock.test(gradle)) throw new Error('Unexpected Android template Google Services block');
   gradle = gradle.replace(servicesBlock, "\napply plugin: 'com.google.gms.google-services'\napply plugin: 'com.google.firebase.crashlytics'\n");
@@ -321,8 +332,12 @@ import com.getcapacitor.WebViewListener;`);
         ViewCompat.requestApplyInsets(bridge.getWebView());
     }
 }`);
+  if (billing) activity = activity.replace('        registerPlugin(PokerDiagnosticsPlugin.class);',
+    '        registerPlugin(PokerDiagnosticsPlugin.class);\n        registerPlugin(PokerSupportBillingPlugin.class);');
   await writeFile(activityFile, activity);
-  for (const name of ['PokerAudioPlugin', 'PokerGoogleSignInPlugin', 'PokerDiagnosticsPlugin']) {
+  const plugins = ['PokerAudioPlugin', 'PokerGoogleSignInPlugin', 'PokerDiagnosticsPlugin'];
+  if (billing) plugins.push('PokerSupportBillingPlugin');
+  for (const name of plugins) {
     let pluginSrc = await readFile(new URL(`./${name}.java`, import.meta.url), 'utf8');
     const firstLine = pluginSrc.split(/\r?\n/, 1)[0];
     if (firstLine !== 'package pl.kcswh.arcadepoker.stage;') {

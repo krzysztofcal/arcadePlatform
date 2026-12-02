@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { assertChannelIdentity } from './configure-android.mjs';
+import { assertChannelIdentity, stageBillingEnabled } from './configure-android.mjs';
 
 const [manifestPath, channel] = process.argv.slice(2);
 const manifest = await readFile(manifestPath, 'utf8');
@@ -13,7 +13,10 @@ const allowed = new Set([
   'android.permission.ACCESS_NETWORK_STATE',
   appId + '.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION',
 ]);
-if (!permissions.includes('android.permission.INTERNET') || permissions.some(permission => !allowed.has(permission))) {
+const billing = stageBillingEnabled(channel);
+if (billing) allowed.add('com.android.vending.BILLING');
+if (permissions.includes('com.android.vending.BILLING') !== billing ||
+    !permissions.includes('android.permission.INTERNET') || permissions.some(permission => !allowed.has(permission))) {
   throw new Error('Unexpected permission set in the final Android manifest');
 }
 
