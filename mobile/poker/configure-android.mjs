@@ -74,10 +74,10 @@ export function assertChannelIdentity(channel, appId) {
 }
 
 export function releaseVersion(channel, env = process.env) {
-  if (channel === 'stage') {
+  if (channel === 'stage' && env?.MOBILE_STAGE_AAB !== '1') {
     return { name: '0.0.1', code: 1 };
   }
-  if (channel === 'production') {
+  if (channel === 'production' || channel === 'stage') {
     const name = env?.MOBILE_VERSION_NAME;
     if (typeof name !== 'string' || !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(name)) {
       throw new Error('Invalid MOBILE_VERSION_NAME');
