@@ -4,7 +4,7 @@ import { digest, catalog, parseRequest, verifyRelease } from '../scripts/ops/pla
 
 const packageName = 'pl.kcswh.arcadepoker.stage';
 const money = (units, nanos) => ({ currencyCode: 'PLN', units, nanos });
-const product = { packageName, productId: 'supporter_bronze', purchaseOptions: [{
+const product = { regionsVersion:{version:'2026/01'}, packageName, productId: 'supporter_bronze', purchaseOptions: [{
   purchaseOptionId: 'buy', state: 'ACTIVE', buyOption: {},
   regionalPricingAndAvailabilityConfigs: [
     { regionCode: 'PL', availability: 'AVAILABLE', price: money('6', 90000000) },
@@ -19,8 +19,9 @@ test('price changes exactly one region and refuses drift before writing', async 
   let result = structuredClone(product);
   const api = async (method, path, body) => {
     calls.push([method,path]);
-    if (path.endsWith('pricing:convertRegionPrices')) return { regionVersion:{version:'2022/02'} };
+    assert.notEqual(path,'/pricing:convertRegionPrices');
     if (method === 'POST') {
+      assert.deepEqual(body.requests[0].regionsVersion,product.regionsVersion);
       result.purchaseOptions = body.requests[0].oneTimeProduct.purchaseOptions;
       result.purchaseOptions[0].state = 'ACTIVE';
       return {};
@@ -145,4 +146,12 @@ test('writer diagnostic reports the blocked phase and cannot send a catalog muta
     ['GET','/oneTimeProducts/supporter_bronze'],['POST','/pricing:convertRegionPrices']
   ]);
   assert.throws(()=>parseRequest({operation:'diagnose',sku:'another_sku'}));
+});
+
+test('price refuses a missing product regionsVersion before posting', async () => {
+  const {regionsVersion, ...unversioned} = product;
+  await assert.rejects(catalog({...price,snapshot:digest(unversioned)},async method => {
+    assert.equal(method,'GET');
+    return unversioned;
+  }), /regions_version_unconfirmed/);
 });

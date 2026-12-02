@@ -136,12 +136,13 @@ export async function catalog(r,api) {
       const regions = option.regionalPricingAndAvailabilityConfigs.filter(region => region.regionCode === r.region);
       requireThat(regions.length === 1 && money(regions[0].price) && digest(normalizedPrice(regions[0].price)) === digest(normalizedPrice(r.from)),'previous_price_changed');
       regions[0].price = r.to;
-      version = await regionVersion(api,r.to);
+      version = initial.regionsVersion;
+      requireThat(matches(version?.version,/^[0-9]{4}\/[0-9]{2}$/), 'regions_version_unconfirmed');
       request = {packageName:stage,productId:r.sku,
         purchaseOptions:expected.purchaseOptions.map(({ state, ...writable }) => writable)};
     }
   }
-  // Check again after the regions lookup, directly before the mutation.
+  // Recheck the approved state directly before the mutation.
   let current;
   try { current = await read(); } catch (error) {
     if (r.operation !== 'create' || error.status !== 404 || error.providerStatus !== 'NOT_FOUND') throw error;
