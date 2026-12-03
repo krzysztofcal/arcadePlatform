@@ -1,0 +1,13 @@
+{
+  "privacyVersion": "2026-12-03-a8",
+  "status": "CANDIDATE_OWNER_TEXT_REVIEW",
+  "previousVersion": "2026-12-02-a7",
+  "basedOn": {
+    "legal/privacy.2026-12-02-a7.en.html": "147e1567dfae851f6c859af4af14de8858c3f9d9111bc0ae91bd7e967a45234e",
+    "legal/privacy.2026-12-02-a7.pl.html": "e7a9511a4de6cf65b40a52c1342027a2af14b7a40faf605be012f80e83751a36"
+  },
+  "files": {
+    "legal/privacy.2026-12-03-a8.en.html": "8a4e1c800e67b72f5561132d3084b12fec18b0fd3604f9ca2453543df93c37aa",
+    "legal/privacy.2026-12-03-a8.pl.html": "d10d6b3db76e64b9e018c09ef6d4a5f1e3c5085e5136f88fc33c3d952fba0bcf"
+  }
+}
