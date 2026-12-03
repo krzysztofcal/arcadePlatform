@@ -4,14 +4,14 @@ import { baseHeaders, corsHeaders, extractBearerToken, klog, verifySupabaseJwt }
 import { currentNotice, googlePhotoEnabled, googlePhotoStatus, GOOGLE_PHOTO_TABLE_NOTICE_VERSION, importGooglePhoto, withdrawGooglePhoto, selectGooglePhoto, upgradeGooglePhotoConsent, ownerGooglePhotoPreview } from "./_shared/profile-google-photo.mjs";
 import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
-// #1140 UGC phase D (#1427 adds anonymous notice GET), 404 unless GOOGLE_PHOTO_IMPORT_ENABLED=1 & UGC_SAFETY_ENABLED=1:
+// #1140 UGC phase D (#1427 adds anonymous notice GET and idToken import proof), 404 unless GOOGLE_PHOTO_IMPORT_ENABLED=1 & UGC_SAFETY_ENABLED=1:
 // GET (no Authorization) -> { noticeVersion, scope?, importEnabled: true } (no DB access)
 // GET (Bearer) -> { noticeVersion, googleLinked, consent, photoInUse, importEnabled }
-// POST { action: "import", consent: true, noticeVersion, providerToken } (at most 5 imports per account and hour)
+// POST { action: "import", consent: true, noticeVersion, providerToken | idToken } (at most 5 imports per account and hour; idToken requires GOOGLE_PHOTO_ID_TOKEN_AUDIENCES)
 // POST { action: "upgrade-consent", consent: true, noticeVersion, expectedConsentRevision } confirms g4 for the stored copy.
 // POST { action: "select", expectedRevision } reuses the owned consented copy; no Google proof/download.
 // POST { action: "withdraw" }
-// The request body carries a Google provider token: it is never logged.
+// The request body carries a Google provider or ID token: it is never logged.
 const IMPORT_LIMIT_PER_HOUR = 5;
 const MAX_BODY = 8192;
 

@@ -20,6 +20,7 @@
   var readFailed = false;
   var refreshing = false;
   var resolvingOwner = false;
+  var pendingAppliedOwner = null;
   var lastError = null;
   var anonymousNotice = null;
   var activeOperation = null;
@@ -65,18 +66,27 @@
     return error;
   }
 
-  // The session is read once per request; token, provider token and account all come from it.
-  async function request(method, body, expectedUser, withProviderToken, guard, signal){
+  // The session is read once per request; token, provider token/ID token and account all come from it.
+  async function request(method, body, expectedUser, proofMode, guard, signal){
     var session = await currentSession();
     if (!session || !session.access_token || !session.user || session.user.id !== expectedUser) throw staleError();
     var payload = body;
-    if (withProviderToken){
-      if (typeof session.provider_token !== 'string' || !session.provider_token){
+    if (proofMode){
+      var proof = null;
+      if (typeof proofMode === 'object'){
+        proof = proofMode;
+      } else if (typeof session.provider_token === 'string' && session.provider_token){
+        proof = { providerToken: session.provider_token };
+      } else if (window.MobilePoker && typeof window.MobilePoker.takeGoogleIdToken === 'function'){
+        var idToken = window.MobilePoker.takeGoogleIdToken();
+        if (typeof idToken === 'string' && idToken) proof = { idToken: idToken };
+      }
+      if (!proof){
         var missing = new Error('google_proof_required');
         missing.code = 'google_proof_required';
         throw missing;
       }
-      payload = Object.assign({}, body, { providerToken: session.provider_token });
+      payload = Object.assign({}, body, proof);
     }
     if(guard&&!guard.isCurrent())throw staleError();
     var headers = { Authorization: 'Bearer ' + session.access_token };
@@ -103,6 +113,9 @@
     var messages = {
       google_proof_required: t('googlePhotoReconnectNeeded', 'Google needs to confirm your identity again. Choose "Confirm with Google", then review the consent and choose "Use my Google photo" again.'),
       google_proof_invalid: t('googlePhotoReconnectNeeded', 'Google needs to confirm your identity again. Choose "Confirm with Google", then review the consent and choose "Use my Google photo" again.'),
+      google_canceled: t('authCallbackCancelled', 'Sign-in was cancelled. You can try again.'),
+      google_unavailable: t('googleFailed', 'Could not sign in with Google. Please try again.'),
+      google_failed: t('googleFailed', 'Could not sign in with Google. Please try again.'),
       google_photo_unavailable: t('googlePhotoUnavailable', 'Your Google account has no photo we can use. Your Arcade avatar stays.'),
       photo_copy_exists: t('googlePhotoNotInUse', 'Your copy is stored with consent. Choose Google in the avatar gallery and save to use it again.'),
       photo_copy_unavailable: t('googlePhotoCopyUnavailable', 'The stored Google photo is unavailable. Refresh before choosing it.'),
@@ -197,8 +210,9 @@
     activeOperation=null;busy=false;document.dispatchEvent(new CustomEvent('profile:photo-status'));
   }
 
-  async function run(action){
+  async function run(action, options){
     if (busy || !owner) return;
+    options = options || {};
     var expectedUser = owner;
     var expectedGeneration = ++generation;
     var operation={};activeOperation=operation;
@@ -208,12 +222,13 @@
     render(status);
     var panel=node('googlePhotoPanel');if(panel&&panel.setAttribute)panel.setAttribute('aria-busy','true');
     try {
+      var importBody = options.payload || Object.assign({ action: 'import', consent: true, noticeVersion: status && status.noticeVersion },
+        status && status.noticeVersion === '2026-11-21-g4' ? { scope: 'web-leaderboard-poker-signed-in' } : {});
       var result = action === 'withdraw'
         ? await request('POST', { action: 'withdraw' }, expectedUser, false)
         : action === 'upgrade-consent'
           ? await request('POST', { action: action, consent: true, noticeVersion: status.noticeVersion, expectedConsentRevision: status.consentRevision }, expectedUser, false)
-          : await request('POST', Object.assign({ action: 'import', consent: true, noticeVersion: status && status.noticeVersion },
-            status && status.noticeVersion === '2026-11-21-g4' ? { scope: 'web-leaderboard-poker-signed-in' } : {}), expectedUser, true);
+          : await request('POST', importBody, expectedUser, options.proof || true);
       if (expectedGeneration !== generation) return;
       lastError = null;
       statusResolved=true;photoState=hasCopy(result)?'pending':null;render(result);
@@ -230,7 +245,9 @@
     } catch (error){
       if (expectedGeneration !== generation) return;
       var code = error && error.code ? error.code : 'request_failed';
-      if(action==='import'||action==='upgrade-consent')lastError=code;
+      if(action==='import'||action==='upgrade-consent'){
+        lastError = (code === 'notice_version_changed' && options.suppressNoticeChangeError) ? null : code;
+      }
       klog('google_photo:action_failed', { action: action, code: code });
       if (code === 'stale_identity' || code === 'photo_copy_exists' || (!(error&&error.status)&&code!=='google_proof_required'&&code!=='google_proof_invalid')){
         if(action==='import')photoState='unavailable';
@@ -399,6 +416,75 @@
     return payload;
   }
 
+  function isNativeGoogle(){
+    return !!(window.MobilePoker && window.MobilePoker.nativeGoogle === true);
+  }
+
+  function clearPendingStorage(){
+    try { if (window.localStorage) window.localStorage.removeItem(PHOTO_CONSENT_KEY); } catch (_err){}
+  }
+
+  async function obtainNativeProof(){
+    if (!window.MobilePoker || typeof window.MobilePoker.googleIdTokenProof !== 'function') {
+      lastError = 'google_unavailable';
+      setState(errorText(lastError));
+      document.dispatchEvent(new CustomEvent('profile:photo-status'));
+      return null;
+    }
+    try {
+      var freshIdToken = await window.MobilePoker.googleIdTokenProof();
+      if (typeof freshIdToken !== 'string' || !freshIdToken) throw new Error('google_failed');
+      return { idToken: freshIdToken };
+    } catch (err) {
+      lastError = err && err.message ? String(err.message) : 'google_failed';
+      setState(errorText(lastError));
+      document.dispatchEvent(new CustomEvent('profile:photo-status'));
+      return null;
+    }
+  }
+
+  async function applyPendingConsent(expectedUser, expectedGeneration){
+    if (!expectedUser || owner !== expectedUser || generation !== expectedGeneration) return;
+    if (pendingAppliedOwner === expectedUser) return;
+    pendingAppliedOwner = expectedUser;
+    var pending = readPending();
+    clearPendingStorage();
+    if (!pending || pending.decision !== 'granted') {
+      if (pending) document.dispatchEvent(new CustomEvent('profile:photo-status'));
+      return;
+    }
+    var granted = !!(status && status.consent && status.consent.decision === 'granted');
+    if (granted || !status || status.importEnabled === false || status.googleLinked !== true || status.copyStored === true) {
+      document.dispatchEvent(new CustomEvent('profile:photo-status'));
+      return;
+    }
+    var session = await currentSession().catch(function(){ return null; });
+    if (owner !== expectedUser || generation !== expectedGeneration || !session || !session.access_token || !session.user || session.user.id !== expectedUser) {
+      document.dispatchEvent(new CustomEvent('profile:photo-status'));
+      return;
+    }
+    var proof = null;
+    if (typeof session.provider_token === 'string' && session.provider_token) {
+      proof = { providerToken: session.provider_token };
+    } else if (window.MobilePoker && typeof window.MobilePoker.takeGoogleIdToken === 'function') {
+      var idToken = window.MobilePoker.takeGoogleIdToken();
+      if (typeof idToken === 'string' && idToken) proof = { idToken: idToken };
+    }
+    if (!proof) {
+      document.dispatchEvent(new CustomEvent('profile:photo-status'));
+      if (typeof setTimeout === 'function') {
+        setTimeout(function(){
+          var grantEl = node('privacyPhotoGrant');
+          if (grantEl && typeof grantEl.focus === 'function') grantEl.focus();
+        }, 0);
+      }
+      return;
+    }
+    var importPayload = { action: 'import', consent: true, noticeVersion: pending.noticeVersion };
+    if (pending.scope) importPayload.scope = pending.scope;
+    await run('import', { payload: importPayload, proof: proof, suppressNoticeChangeError: true });
+  }
+
   async function requestImport(){
     if (busy || !owner || !status) return getStatus();
     var retryAfterInvalidProof = lastError === 'google_proof_invalid';
@@ -414,8 +500,22 @@
       return getStatus();
     }
     var session = await currentSession().catch(function(){ return null; });
-    if (!retryAfterInvalidProof && session && typeof session.provider_token === 'string' && session.provider_token) {
-      await run('import');
+    if (!retryAfterInvalidProof) {
+      if (session && typeof session.provider_token === 'string' && session.provider_token) {
+        await run('import');
+        return getStatus();
+      }
+      if (window.MobilePoker && typeof window.MobilePoker.takeGoogleIdToken === 'function') {
+        var takenToken = window.MobilePoker.takeGoogleIdToken();
+        if (typeof takenToken === 'string' && takenToken) {
+          await run('import', { proof: { idToken: takenToken } });
+          return getStatus();
+        }
+      }
+    }
+    if (isNativeGoogle()) {
+      var nativeProof = await obtainNativeProof();
+      if (nativeProof) await run('import', { proof: nativeProof });
       return getStatus();
     }
     render(status, true);
@@ -448,12 +548,12 @@
     try{
       var result=await request('GET',null,expectedUser,false,null,controller&&controller.signal);
       if(typeof result.copyStored!=='boolean'||typeof result.photoInUse!=='boolean'||!Object.prototype.hasOwnProperty.call(result,'consent'))throw new Error('invalid_photo_status');
-      if(current===generation&&owner===expectedUser){reading=false;readFailed=false;if(result.consent&&result.consent.decision==='granted')lastError=null;statusResolved=true;statusKnown=true;photoState=stateFor(result);render(result);}
+      if(current===generation&&owner===expectedUser){reading=false;readFailed=false;if(result.consent&&result.consent.decision==='granted')lastError=null;statusResolved=true;statusKnown=true;photoState=stateFor(result);render(result);await applyPendingConsent(expectedUser,current);}
     }catch(error){
       if(current!==generation||owner!==expectedUser)return;
       reading=false;
-      if(error&&error.code==='stale_identity'){readFailed=false;owner=null;lastError=null;render(null);}
-      else if(error&&error.status===404){readFailed=false;statusResolved=true;statusKnown=true;render(null);}
+      if(error&&error.code==='stale_identity'){readFailed=false;owner=null;pendingAppliedOwner=null;lastError=null;render(null);}
+      else if(error&&error.status===404){readFailed=false;statusResolved=true;statusKnown=true;render(null);await applyPendingConsent(expectedUser,current);}
       else if(error&&[401,403].indexOf(error.status)!==-1){readFailed=true;statusResolved=false;render(null);}
       else{
         readFailed=true;
@@ -488,7 +588,7 @@
     if(current!==generation)return;
     resolvingOwner=false;
     owner=user&&user.id?String(user.id):null;
-    if(owner!==previousOwner||!owner){activeOperation=null;busy=false;reading=false;readFailed=false;refreshing=false;statusKnown=false;lastError=null;anonymousNotice=null;render(null,false,owner?'pending':null);}
+    if(owner!==previousOwner||!owner){pendingAppliedOwner=null;activeOperation=null;busy=false;reading=false;readFailed=false;refreshing=false;statusKnown=false;lastError=null;anonymousNotice=null;render(null,false,owner?'pending':null);}
     if(!owner){
       reading=true;
       document.dispatchEvent(new CustomEvent('profile:photo-status'));
@@ -525,12 +625,18 @@
     var retry=node('googlePhotoRetry');if(retry)retry.addEventListener('click',function(){if(!busy&&owner&&(photoState==='unavailable'||profileFailed))load(true);});
     var reconnect = node('googlePhotoReconnect');
     if (reconnect) reconnect.addEventListener('click', function(){
+      if (isNativeGoogle()) {
+        obtainNativeProof().then(function(nativeProof){
+          if (nativeProof) run('import', { proof: nativeProof });
+        });
+        return;
+      }
       var auth = window.SupabaseAuth;
       if (!auth || typeof auth.signInWithGoogle !== 'function') return;
       auth.signInWithGoogle().catch(function(){ setState(errorText('request_failed')); });
     });
     var auth = window.SupabaseAuth;
-    if (auth && typeof auth.onAuthChange === 'function') auth.onAuthChange(function(_event,user){ if((busy||reading||refreshing||photoState==='pending')&&user&&String(user.id)===owner)return;if(!user||String(user.id)!==owner){owner=null;activeOperation=null;busy=false;reading=false;readFailed=false;refreshing=false;statusResolved=false;lastError=null;render(null);}load(); });
+    if (auth && typeof auth.onAuthChange === 'function') auth.onAuthChange(function(_event,user){ if((busy||reading||refreshing||photoState==='pending')&&user&&String(user.id)===owner)return;if(!user||String(user.id)!==owner){owner=null;pendingAppliedOwner=null;activeOperation=null;busy=false;reading=false;readFailed=false;refreshing=false;statusResolved=false;lastError=null;render(null);}load(); });
     load();
   }
 

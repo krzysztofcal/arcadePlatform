@@ -7,10 +7,11 @@ import { beginSql, executeSql } from "./supabase-admin.mjs";
 
 // #1140 UGC phase D: a voluntary, explicit, withdrawable Google profile photo.
 // - Consent is a separate unticked choice sent with this request; sign-in alone never imports or grants anything.
-// - Proof: the current Google provider token must return, from Google's fixed userinfo endpoint, the same `sub` as
+// - Proof: either a Google provider token (verified against Google's fixed userinfo endpoint) or a Google ID token
+//   (verified with RS256 against Google's JWKS and GOOGLE_PHOTO_ID_TOKEN_AUDIENCES) must prove the same `sub` as
 //   the account's server-side Google identity. user_metadata, e-mail or a client URL are never trusted.
 // - The photo is downloaded once from a fixed Google image host, re-encoded by the existing avatar normalizer and
-//   stored in the existing private avatar-source bucket. The provider token, Google URL and original image are never persisted or logged.
+//   stored in the existing private avatar-source bucket. Proof tokens, Google URL and original image are never persisted or logged.
 // - A moderator avatar hold (phase C) refuses the import; without the phase C table the import fails closed.
 export { googlePhotoEnabled };
 export const GOOGLE_PHOTO_NOTICE_VERSION = "2026-11-17-g2";
@@ -22,10 +23,15 @@ export function currentNotice(env = process.env) {
 }
 
 const USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo";
+const CERTS_URL = "https://www.googleapis.com/oauth2/v3/certs";
+const ID_TOKEN_ISSUERS = new Set(["accounts.google.com", "https://accounts.google.com"]);
+const VALID_KID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+const MAX_JWKS_BYTES = 64 * 1024;
 const PHOTO_HOST_RE = /^lh[3-6]\.googleusercontent\.com$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_PHOTO_BYTES = 1024 * 1024;
 const TIMEOUT_MS = 5000;
+const jwksCacheByFetch = new WeakMap();
 
 export function photoError(code, status = 409) {
   return Object.assign(new Error(code), { code, status });
@@ -122,6 +128,167 @@ async function verifyGoogleProof(providerToken, expectedSub, fetchImpl) {
   const info = await response.json().catch(() => null);
   if (!info || typeof info.sub !== "string" || info.sub !== expectedSub) throw photoError("google_proof_invalid", 403);
   return photoUrl(info.picture);
+}
+
+function allowedIdTokenAudiences(env = process.env) {
+  return String((env && env.GOOGLE_PHOTO_ID_TOKEN_AUDIENCES) || "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
+function parseMaxAgeMs(headers) {
+  const raw = headers && typeof headers.get === "function" ? String(headers.get("cache-control") || "") : "";
+  if (/\b(?:no-store|no-cache)\b/i.test(raw)) return 0;
+  const match = /(?:^|,)\s*max-age=(\d+)\s*(?:,|$)/i.exec(raw);
+  if (!match) return 300 * 1000;
+  const seconds = Number(match[1]);
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.min(seconds, 86400) * 1000;
+}
+
+async function readJwksPayload(response) {
+  if (response.body && typeof response.body[Symbol.asyncIterator] === "function") {
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.byteLength;
+      if (size > MAX_JWKS_BYTES) throw photoError("google_unavailable", 503);
+      chunks.push(Buffer.from(chunk));
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  }
+  if (typeof response.text === "function") {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > MAX_JWKS_BYTES) throw photoError("google_unavailable", 503);
+    return JSON.parse(text);
+  }
+  if (typeof response.json === "function") {
+    return response.json();
+  }
+  throw photoError("google_unavailable", 503);
+}
+
+async function fetchGoogleJwks(fetchImpl) {
+  let response;
+  try {
+    response = await fetchImpl(CERTS_URL, {
+      headers: { Accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch {
+    throw photoError("google_unavailable", 503);
+  }
+  if (!response || !response.ok) throw photoError("google_unavailable", 503);
+  let data;
+  try {
+    data = await readJwksPayload(response);
+  } catch (error) {
+    if (error?.code === "google_unavailable") throw error;
+    throw photoError("google_unavailable", 503);
+  }
+  const jwks = data && data.keys;
+  if (!Array.isArray(jwks) || jwks.length > 32) throw photoError("google_unavailable", 503);
+  const keys = new Map();
+  for (const jwk of jwks) {
+    if (
+      !jwk || jwk.kty !== "RSA" ||
+      (jwk.alg !== undefined && jwk.alg !== "RS256") ||
+      (jwk.use !== undefined && jwk.use !== "sig") ||
+      typeof jwk.kid !== "string" || !VALID_KID_RE.test(jwk.kid)
+    ) {
+      continue;
+    }
+    try {
+      const key = crypto.createPublicKey({ key: jwk, format: "jwk" });
+      if (key.asymmetricKeyDetails?.modulusLength < 2048 || keys.has(jwk.kid)) continue;
+      keys.set(jwk.kid, key);
+    } catch {
+      continue;
+    }
+  }
+  if (!keys.size) throw photoError("google_unavailable", 503);
+  return { keys, ttlMs: parseMaxAgeMs(response.headers) };
+}
+
+async function getGooglePublicKey(kid, fetchImpl, nowMs) {
+  let entry = jwksCacheByFetch.get(fetchImpl);
+  if (!entry) {
+    entry = { keys: new Map(), expiresAt: 0, refreshAfter: 0, inflight: null };
+    jwksCacheByFetch.set(fetchImpl, entry);
+  }
+  if (nowMs < entry.expiresAt && entry.keys.has(kid)) {
+    return entry.keys.get(kid);
+  }
+  if (!entry.inflight && (nowMs >= entry.expiresAt || nowMs >= entry.refreshAfter)) {
+    entry.refreshAfter = nowMs + 30 * 1000;
+    entry.inflight = fetchGoogleJwks(fetchImpl)
+      .then((loaded) => {
+        entry.keys = loaded.keys;
+        entry.expiresAt = Date.now() + loaded.ttlMs;
+      })
+      .finally(() => {
+        entry.inflight = null;
+      });
+  }
+  if (entry.inflight) await entry.inflight;
+  return entry.keys.get(kid) || null;
+}
+
+/**
+ * Verifies a Google Sign-In ID token (RS256) against Google's JWKS and returns the normalized photo URL.
+ */
+export async function verifyGoogleIdToken(idToken, expectedSub, fetchImpl = fetch, env = process.env) {
+  const audiences = allowedIdTokenAudiences(env);
+  if (!audiences.length) throw photoError("google_proof_required", 400);
+  if (typeof idToken !== "string" || idToken.length > 8192) throw photoError("google_proof_invalid", 403);
+  const parts = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)$/.exec(idToken);
+  if (!parts) throw photoError("google_proof_invalid", 403);
+  let header;
+  let claims;
+  try {
+    header = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    claims = JSON.parse(Buffer.from(parts[2], "base64url").toString("utf8"));
+  } catch {
+    throw photoError("google_proof_invalid", 403);
+  }
+  if (!header || typeof header !== "object" || Array.isArray(header) || !claims || typeof claims !== "object" || Array.isArray(claims)) {
+    throw photoError("google_proof_invalid", 403);
+  }
+  if (header.alg !== "RS256" || typeof header.kid !== "string" || !VALID_KID_RE.test(header.kid)) {
+    throw photoError("google_proof_invalid", 403);
+  }
+  if (typeof claims.iss !== "string" || !ID_TOKEN_ISSUERS.has(claims.iss)) {
+    throw photoError("google_proof_invalid", 403);
+  }
+  if (typeof claims.aud !== "string" || !audiences.includes(claims.aud)) {
+    throw photoError("google_proof_invalid", 403);
+  }
+  if (typeof claims.sub !== "string" || !claims.sub || claims.sub !== expectedSub) {
+    throw photoError("google_proof_invalid", 403);
+  }
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  if (
+    typeof claims.exp !== "number" || !Number.isFinite(claims.exp) ||
+    typeof claims.iat !== "number" || !Number.isFinite(claims.iat) ||
+    claims.exp <= nowSec ||
+    claims.iat < nowSec - 600 ||
+    claims.iat > nowSec + 60
+  ) {
+    throw photoError("google_proof_invalid", 403);
+  }
+  const key = await getGooglePublicKey(header.kid, fetchImpl, nowMs);
+  if (!key) throw photoError("google_proof_invalid", 403);
+  let verified = false;
+  try {
+    verified = crypto.verify("RSA-SHA256", Buffer.from(`${parts[1]}.${parts[2]}`), key, Buffer.from(parts[3], "base64url"));
+  } catch {
+    verified = false;
+  }
+  if (!verified) throw photoError("google_proof_invalid", 403);
+  return photoUrl(claims.picture);
 }
 
 async function downloadPhoto(url, fetchImpl) {
@@ -268,13 +435,23 @@ export async function upgradeGooglePhotoConsent(userId, input, deps = {}) {
 
 export async function importGooglePhoto(userId, input = {}, deps = {}) {
   const user = requireUser(userId);
-  const allowed = new Set(["action", "consent", "noticeVersion", "providerToken", "scope"]);
+  const allowed = new Set(["action", "consent", "noticeVersion", "providerToken", "idToken", "scope"]);
   if (!input || typeof input !== "object" || Object.keys(input).some((key) => !allowed.has(key))) throw photoError("invalid_request", 400);
   if (input.consent !== true) throw photoError("consent_required", 400);
-  if (input.noticeVersion !== currentNotice(deps.env || process.env)) throw photoError("notice_version_changed");
-  if (input.scope !== (input.noticeVersion === GOOGLE_PHOTO_TABLE_NOTICE_VERSION ? "web-leaderboard-poker-signed-in" : undefined)) throw photoError("notice_version_changed");
-  if (typeof input.providerToken !== "string" || !/^[\x21-\x7e]{16,4096}$/.test(input.providerToken)) throw photoError("google_proof_required", 400);
   const env = deps.env || process.env;
+  if (input.noticeVersion !== currentNotice(env)) throw photoError("notice_version_changed");
+  if (input.scope !== (input.noticeVersion === GOOGLE_PHOTO_TABLE_NOTICE_VERSION ? "web-leaderboard-poker-signed-in" : undefined)) throw photoError("notice_version_changed");
+  const hasProviderToken = input.providerToken !== undefined;
+  const hasIdToken = input.idToken !== undefined;
+  if (hasProviderToken && hasIdToken) throw photoError("invalid_request", 400);
+  if (!hasProviderToken && !hasIdToken) throw photoError("google_proof_required", 400);
+  if (hasProviderToken && (typeof input.providerToken !== "string" || !/^[\x21-\x7e]{16,4096}$/.test(input.providerToken))) {
+    throw photoError("google_proof_required", 400);
+  }
+  if (hasIdToken) {
+    if (typeof input.idToken !== "string" || !input.idToken) throw photoError("google_proof_required", 400);
+    if (!allowedIdTokenAudiences(env).length) throw photoError("google_proof_required", 400);
+  }
   if (env.ACCOUNT_DELETION_AVATAR_TRACKING_ENABLED !== '1' && !accountDeletionEnabled(env)) throw photoError('avatar_tracking_unavailable',503);
   const runTx = deps.beginSql || beginSql;
   const fetchImpl = deps.fetch || fetch;
@@ -287,7 +464,9 @@ export async function importGooglePhoto(userId, input = {}, deps = {}) {
     return { sub, revision: Number(profile.avatar_revision) };
   });
   // 2. Proof, download and normalization.
-  const url = await verifyGoogleProof(input.providerToken, before.sub, fetchImpl);
+  const url = hasIdToken
+    ? await verifyGoogleIdToken(input.idToken, before.sub, fetchImpl, env)
+    : await verifyGoogleProof(input.providerToken, before.sub, fetchImpl);
   let image;
   try {
     image = await normalizeAvatarImage(await downloadPhoto(url, fetchImpl), deps);

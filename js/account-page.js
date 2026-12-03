@@ -114,6 +114,7 @@
     nodes.publicAvatarSaveLabel = doc.getElementById('publicAvatarSaveLabel');
     nodes.publicAvatarStatus = doc.getElementById('publicAvatarStatus');
     nodes.privacyRowPhoto = doc.getElementById('privacyRowPhoto');
+    nodes.privacyRowAnalytics = doc.getElementById('privacyRowAnalytics');
   }
 
   function t(key, fallback){
@@ -1747,11 +1748,62 @@
   }
 
   var privacyPhotoRenderTimer = null;
+  var pendingPhotoIntent = null;
+  function readPrivacyPhotoIntent(){
+    try {
+      if (!window.location || !window.location.search || typeof URLSearchParams !== 'function') return null;
+      var value = new URLSearchParams(window.location.search).get('photo');
+      return value === 'grant' || value === 'withdraw' ? value : null;
+    } catch (_err){
+      return null;
+    }
+  }
+
+  function clearPrivacyPhotoIntent(){
+    try {
+      if (!window.history || typeof window.history.replaceState !== 'function' || !window.location) return;
+      var params = typeof URLSearchParams === 'function' ? new URLSearchParams(window.location.search || '') : null;
+      if (!params || !params.has('photo')) return;
+      params.delete('photo');
+      var qs = params.toString();
+      var nextUrl = (window.location.pathname || '/account.html') + (qs ? '?' + qs : '') + (window.location.hash || '');
+      window.history.replaceState(null, '', nextUrl);
+    } catch (_err){}
+  }
+
+  function handlePrivacyPhotoIntent(){
+    if (!pendingPhotoIntent) return;
+    var api = window.ProfileGooglePhoto;
+    if (!api || typeof api.getStatus !== 'function') return;
+    var info = api.getStatus();
+    if (!info || info.phase !== 'ready') return;
+    var intent = pendingPhotoIntent;
+    pendingPhotoIntent = null;
+    renderPrivacyPhotoRow();
+    var granted = !!(info.status && info.status.consent && info.status.consent.decision === 'granted');
+    if (intent === 'grant') {
+      if (!granted) {
+        var grantAction = doc.getElementById('privacyPhotoGrant');
+        if (grantAction && typeof grantAction.focus === 'function') {
+          if (typeof grantAction.scrollIntoView === 'function') grantAction.scrollIntoView({ block: 'center' });
+          grantAction.focus({ preventScroll: true });
+        }
+      }
+    } else if (intent === 'withdraw') {
+      if (granted) {
+        var withdrawBtn = doc.getElementById('googlePhotoWithdraw');
+        if (withdrawBtn && typeof withdrawBtn.click === 'function') withdrawBtn.click();
+      }
+    }
+    clearPrivacyPhotoIntent();
+  }
+
   function schedulePrivacyPhotoRender(){
     if (privacyPhotoRenderTimer) return;
     privacyPhotoRenderTimer = setTimeout(function(){
       privacyPhotoRenderTimer = null;
       renderPrivacyPhotoRow();
+      handlePrivacyPhotoIntent();
     }, 0);
   }
 
@@ -1930,13 +1982,60 @@
     });
   }
 
+  function renderPrivacyAnalyticsRow(){
+    var host = nodes.privacyRowAnalytics;
+    if (!host) return;
+    var api = window.ArcadeConsent;
+    if (!api || typeof api.showManager !== 'function') {
+      host.hidden = true;
+      host.textContent = '';
+      return;
+    }
+    host.hidden = false;
+    host.textContent = '';
+    var head = doc.createElement('div');
+    head.className = 'account-privacy__head';
+    var copy = doc.createElement('div');
+    copy.className = 'account-privacy__copy';
+    var title = doc.createElement('div');
+    title.className = 'account-privacy__title';
+    title.textContent = t('privacyRowAnalytics', 'Website analytics');
+    copy.appendChild(title);
+    try {
+      if (window.klaro && window.klaroConfig && typeof window.klaro.getManager === 'function') {
+        var analyticsGranted = window.klaro.getManager(window.klaroConfig).getConsent('googleAnalytics');
+        if (typeof analyticsGranted === 'boolean') {
+          var state = doc.createElement('p');
+          state.className = 'account-privacy__state';
+          state.textContent = analyticsGranted ? t('privacyStateOn', 'On') : t('privacyStateOff', 'Off');
+          copy.appendChild(state);
+        }
+      }
+    } catch (_err){}
+    var btn = doc.createElement('button');
+    btn.type = 'button';
+    btn.id = 'privacyAnalyticsManage';
+    btn.className = 'btn sm gh';
+    btn.textContent = t('privacyAnalyticsOpen', 'Manage analytics');
+    btn.addEventListener('click', function(){
+      if (window.ArcadeConsent && typeof window.ArcadeConsent.showManager === 'function') {
+        window.ArcadeConsent.showManager();
+      }
+    });
+    head.appendChild(copy);
+    head.appendChild(btn);
+    host.appendChild(head);
+  }
+
   function init(){
     auth = (typeof window !== 'undefined' && window.SupabaseAuth) ? window.SupabaseAuth : null;
     selectNodes();
+    pendingPhotoIntent = readPrivacyPhotoIntent();
     try { window.sessionStorage.removeItem('arcade:account-deletion-status'); } catch (_err){}
     setWelcomeBonusVisibility(false);
     wireEvents();
     window.addEventListener('hashchange', function(){ deletionLinkFocused = false; focusDeletionLink(); });
+    window.addEventListener('arcadeConsentChanged', renderPrivacyAnalyticsRow);
     hydrateUser();
 
     doc.addEventListener('chips:tx-complete', function(){ loadChips(true); });
@@ -1952,8 +2051,11 @@
       queueLedgerRender();
       if (deletionReceivedOwnerId) setStatus(deletionReceivedMessage(), 'success');
       renderPrivacyPhotoRow();
+      renderPrivacyAnalyticsRow();
     });
     renderPrivacyPhotoRow();
+    renderPrivacyAnalyticsRow();
+    if (pendingPhotoIntent) setTimeout(handlePrivacyPhotoIntent, 0);
   }
 
   if (doc.readyState === 'loading'){

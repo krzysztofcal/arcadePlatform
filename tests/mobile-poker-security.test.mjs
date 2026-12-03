@@ -720,6 +720,46 @@ test('#1300 native Google sign-in: Production only, SHA-256 nonce pairing, cance
   clears[1]();
   await chained;
   assert.equal(chainPicker, 1);
+
+  // #1427 T016: takeGoogleIdToken returns the token from the last successful sign-in once, clears on sign-out,
+  // and googleIdTokenProof runs the picker with a fresh nonce without a Supabase exchange.
+  let proofTokenCount = 0;
+  const proofNonces = [];
+  const tokenBoot = boot(prodConfig, {
+    signIn: async ({ nonce }) => {
+      proofNonces.push(nonce);
+      proofTokenCount += 1;
+      return { idToken: `id-token-${proofTokenCount}` };
+    },
+    clearCredential: async () => {},
+  });
+  const exchangeCalls = [];
+  const tokenClient = {
+    auth: {
+      signInWithIdToken: async (args) => {
+        exchangeCalls.push(args);
+        return { data: { session: { user: { id: 'u1' } } } };
+      },
+    },
+  };
+  assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), null);
+  await tokenBoot.window.MobilePoker.signInWithGoogle(tokenClient);
+  assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), 'id-token-1');
+  assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), null, 'takeGoogleIdToken is one-shot');
+
+  await tokenBoot.window.MobilePoker.signInWithGoogle(tokenClient);
+  await tokenBoot.window.MobilePoker.clearGoogleCredential();
+  assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), null, 'clearGoogleCredential clears the cached ID token');
+
+  const exchangesBeforeProof = exchangeCalls.length;
+  const proof = await tokenBoot.window.MobilePoker.googleIdTokenProof();
+  assert.equal(proof, 'id-token-3');
+  assert.equal(exchangeCalls.length, exchangesBeforeProof, 'googleIdTokenProof makes no Supabase exchange');
+  assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), null, 'googleIdTokenProof does not populate takeGoogleIdToken');
+  assert.equal(new Set(proofNonces).size, 3, 'each picker call uses a fresh nonce');
+
+  const stageProofBoot = boot(config, { signIn: async () => ({ idToken: 'x' }), clearCredential: async () => {} });
+  await assert.rejects(stageProofBoot.window.MobilePoker.googleIdTokenProof(), /google_unavailable/);
 });
 
 test('JS diagnostics forwards only bounded categories and local source coordinates', async () => {
