@@ -22,4 +22,5 @@ Uses `ProfileGooglePhoto.getStatus()` on the Account page. The rules apply in or
 5. No copy, and `importEnabled === false` → row hidden.
 6. `consent.decision === 'granted'` → On, with "Stop using" (existing `#googlePhotoWithdraw`).
 7. Not granted, and `copyStored === true` → Deletion pending.
-8. Otherwise → Off, with a grant action `ProfileGooglePhoto.requestImport()` that does the import with one proof step. If `lastError` is set, its reason is shown through `errorText()`.
+8. `googleLinked !== true` (for example, an e-mail account) → "Sign in with Google to use", with no action.
+9. Otherwise → Off, with a grant action `ProfileGooglePhoto.requestImport()` that does the import with one proof step. If `lastError` is set, its reason is shown through `errorText()`.

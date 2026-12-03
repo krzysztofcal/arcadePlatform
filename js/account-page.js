@@ -1945,6 +1945,17 @@
       return;
     }
 
+    if (info.status.importEnabled !== true) {
+      host.hidden = true;
+      return;
+    }
+
+    if (info.status.googleLinked !== true) {
+      host.hidden = false;
+      buildHeader(t('privacyStateSignIn', 'Sign in with Google to use'));
+      return;
+    }
+
     host.hidden = false;
     var grantSwitch = doc.createElement('input');
     grantSwitch.type = 'checkbox';

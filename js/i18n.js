@@ -609,6 +609,7 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     privacyStateOn: { en: 'On', pl: 'Włączone' },
     privacyStateOff: { en: 'Off', pl: 'Wyłączone' },
     privacyStatePendingSignIn: { en: 'On after Google sign-in', pl: 'Włączone po zalogowaniu przez Google' },
+    privacyStateSignIn: { en: 'Sign in with Google to use', pl: 'Zaloguj się przez Google, aby użyć' },
     privacyStateChecking: { en: 'Checking…', pl: 'Sprawdzanie…' },
     privacyStateDeletionPending: { en: 'Deletion pending', pl: 'Oczekuje na usunięcie' },
     privacyStateUnavailable: { en: 'Unavailable', pl: 'Niedostępne' },
