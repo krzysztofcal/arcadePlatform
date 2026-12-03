@@ -2030,6 +2030,7 @@ export function formatStepSummaryMarkdown(summary) {
     lines.push(`- Console allowlisted custom keys: \`${JSON.stringify(summary.console.allowlistedKeys || {})}\``);
     lines.push(`- Console issues: \`${JSON.stringify(summary.console.issueSummaries || [])}\``);
   }
+  lines.push(...formatScenarioSelectionSection(summary.scenarioSelection));
   lines.push('');
   return lines.join('\n');
 }
@@ -2088,6 +2089,7 @@ export function formatTestCStepSummaryMarkdown(summary) {
     lines.push(`- Console allowlisted custom keys: \`${JSON.stringify(summary.console.allowlistedKeys || {})}\``);
     lines.push(`- Console issues: \`${JSON.stringify(summary.console.issueSummaries || [])}\``);
   }
+  lines.push(...formatScenarioSelectionSection(summary.scenarioSelection));
   lines.push('');
   return lines.join('\n');
 }
@@ -3068,6 +3070,7 @@ export function formatT014SummaryMarkdown(summary) {
     lines.push(`- Console allowlisted custom keys: \`${JSON.stringify(summary.console.allowlistedKeys || {})}\``);
     lines.push(`- Console issues: \`${JSON.stringify(summary.console.issueSummaries || [])}\``);
   }
+  lines.push(...formatScenarioSelectionSection(summary.scenarioSelection));
   lines.push('');
   return lines.join('\n');
 }
@@ -3205,4 +3208,177 @@ export function isPngBuffer(buf) {
     && buf[5] === 0x0a
     && buf[6] === 0x1a
     && buf[7] === 0x0a;
+}
+
+export const T014_QA_SCENARIOS = Object.freeze(['core', 'withdrawal', 'd7', 'd8', 'd9']);
+export const HISTORICAL_QA_SCENARIOS = Object.freeze(['ab', 'c']);
+export const VALID_QA_SCENARIOS = Object.freeze([...T014_QA_SCENARIOS, ...HISTORICAL_QA_SCENARIOS]);
+export const QA_SCENARIO_JOBS = Object.freeze({
+  core: Object.freeze(['t014-consent-core-qa']),
+  withdrawal: Object.freeze(['t014-withdrawal-a-qa', 't014-withdrawal-b-qa']),
+  d7: Object.freeze(['t014-d7-upgrade-qa']),
+  d8: Object.freeze(['t014-d8-production-qa']),
+  d9: Object.freeze(['t014-d9-build', 't014-d9-qa']),
+  ab: Object.freeze(['diagnostics-qa']),
+  c: Object.freeze(['consent-gating-qa']),
+});
+
+/**
+ * Parse comma-separated QA scenario tokens (`core`, `withdrawal`, `d7`, `d8`, `d9`, `all`, `ab`, `c`).
+ * `all` selects all T014 scenarios and never selects historical `ab` or `c`.
+ */
+export function parseQaScenarios(rawInput = 'all') {
+  const trimmed = rawInput === undefined || rawInput === null ? '' : String(rawInput).trim();
+  const effective = trimmed === '' ? 'all' : trimmed;
+  const parts = effective.split(',').map((part) => part.trim().toLowerCase());
+  if (parts.some((part) => part === '')) {
+    throw new Error(
+      `Invalid QA scenarios "${effective}": empty scenario entry. Valid values: all, ${VALID_QA_SCENARIOS.join(', ')}`,
+    );
+  }
+
+  const unknown = parts.filter((part) => part !== 'all' && !VALID_QA_SCENARIOS.includes(part));
+  if (unknown.length > 0) {
+    throw new Error(
+      `Unknown QA scenario(s): ${[...new Set(unknown)].join(', ')}. Valid values: all, ${VALID_QA_SCENARIOS.join(', ')}`,
+    );
+  }
+
+  const selected = Object.fromEntries(VALID_QA_SCENARIOS.map((name) => [name, false]));
+  for (const token of parts) {
+    if (token === 'all') {
+      for (const name of T014_QA_SCENARIOS) selected[name] = true;
+    } else {
+      selected[token] = true;
+    }
+  }
+
+  return {
+    raw: effective,
+    selected: Object.freeze(selected),
+    normalized: VALID_QA_SCENARIOS.filter((name) => selected[name]),
+    unselected: VALID_QA_SCENARIOS.filter((name) => !selected[name]),
+  };
+}
+
+function formatScenarioSelectionSection(scenarioSelection) {
+  if (!scenarioSelection || typeof scenarioSelection !== 'object') return [];
+  const selectedList = Array.isArray(scenarioSelection.normalized)
+    ? scenarioSelection.normalized
+    : VALID_QA_SCENARIOS.filter((s) => Boolean(scenarioSelection.selected?.[s]));
+  const unselectedList = Array.isArray(scenarioSelection.unselected)
+    ? scenarioSelection.unselected
+    : VALID_QA_SCENARIOS.filter((s) => !scenarioSelection.selected?.[s]);
+  const lines = [
+    '',
+    '### Scenario Selection',
+    `- Requested \`scenarios\`: \`${scenarioSelection.raw || 'all'}\``,
+    `- Selected: ${selectedList.length ? selectedList.map((s) => `\`${s}\``).join(', ') : '(none)'}`,
+  ];
+  if (unselectedList.length > 0) {
+    lines.push(`- Unselected scenarios: ${unselectedList.map((s) => `\`${s}\`: **NOT SELECTED**`).join(', ')}`);
+  }
+  return lines;
+}
+
+/**
+ * Evaluate fail-closed run summary status per scenario from workflow needs results.
+ */
+export function evaluateQaRunSummary({ scenariosInput = 'all', t014Pr = '0', gatePr = '0', jobResults = {} } = {}) {
+  const selection = parseQaScenarios(scenariosInput);
+  const t014PrStr = String(t014Pr ?? '0').trim() || '0';
+  const gatePrStr = String(gatePr ?? '0').trim() || '0';
+
+  const rows = VALID_QA_SCENARIOS.map((scenario) => {
+    const jobs = QA_SCENARIO_JOBS[scenario];
+    if (!selection.selected[scenario]) {
+      return {
+        scenario,
+        selected: false,
+        jobs,
+        status: 'NOT SELECTED',
+        details: 'Unselected by scenarios input',
+      };
+    }
+    if (T014_QA_SCENARIOS.includes(scenario) && t014PrStr === '0') {
+      return {
+        scenario,
+        selected: true,
+        jobs,
+        status: 'NOT_RUN',
+        details: 't014Pr is 0',
+      };
+    }
+    if (scenario === 'c' && gatePrStr === '0') {
+      return {
+        scenario,
+        selected: true,
+        jobs,
+        status: 'NOT_RUN',
+        details: 'gatePr is 0',
+      };
+    }
+
+    const jobStates = jobs.map((job) => {
+      const entry = jobResults?.[job];
+      const rawResult = typeof entry === 'object' && entry !== null ? entry.result : entry;
+      return { job, result: String(rawResult || 'missing').trim().toLowerCase() };
+    });
+    const details = jobStates.map(({ job, result }) => `${job}=${result}`).join(', ');
+    if (jobStates.every((s) => s.result === 'success')) {
+      return { scenario, selected: true, jobs, status: 'PASS', details };
+    }
+    if (jobStates.some((s) => s.result === 'failure' || s.result === 'cancelled' || s.result === 'missing' || s.result === '')) {
+      return { scenario, selected: true, jobs, status: 'FAIL', details };
+    }
+    if (jobStates.some((s) => s.result === 'skipped')) {
+      return { scenario, selected: true, jobs, status: 'NOT_RUN', details };
+    }
+    return { scenario, selected: true, jobs, status: 'FAIL', details };
+  });
+
+  const selectedRows = rows.filter((row) => row.selected);
+  let overallStatus = 'NOT_RUN';
+  if (selectedRows.some((row) => row.status === 'FAIL')) {
+    overallStatus = 'FAIL';
+  } else if (selectedRows.some((row) => row.status === 'NOT_RUN')) {
+    overallStatus = 'INCOMPLETE';
+  } else if (selectedRows.length > 0 && selectedRows.every((row) => row.status === 'PASS')) {
+    overallStatus = 'PASS';
+  }
+
+  return {
+    generatedAt: new Date().toISOString(),
+    raw: selection.raw,
+    selected: selection.normalized,
+    unselected: selection.unselected,
+    t014Pr: t014PrStr,
+    gatePr: gatePrStr,
+    overallStatus,
+    rows,
+  };
+}
+
+/**
+ * Render the workflow-level QA scenario run summary table as Markdown.
+ */
+export function formatQaScenarioOverviewMarkdown(overview) {
+  const lines = [
+    '## Android Diagnostics QA — Scenario Summary',
+    '',
+    `- **Overall Status**: **${overview.overallStatus || 'FAIL'}**`,
+    `- **Requested \`scenarios\`**: \`${overview.raw || 'all'}\``,
+    `- **Selected**: ${overview.selected?.length ? overview.selected.map((s) => `\`${s}\``).join(', ') : '(none)'}`,
+    `- **T014 PR**: #${overview.t014Pr || '0'}, **Gate PR**: #${overview.gatePr || '0'}`,
+    '',
+    '| Scenario | Selected | Jobs | Result | Details |',
+    '|---|---|---|---|---|',
+  ];
+  for (const row of overview.rows || []) {
+    const jobsLabel = (row.jobs || []).map((j) => `\`${j}\``).join(', ');
+    const details = String(row.details || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    lines.push(`| \`${row.scenario}\` | ${row.selected ? 'yes' : 'no'} | ${jobsLabel} | **${row.status}** | ${details} |`);
+  }
+  lines.push('');
+  return lines.join('\n');
 }

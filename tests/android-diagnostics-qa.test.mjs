@@ -16,6 +16,10 @@ import {
   EXPECTED_TEST_A_CHECK_IDS,
   EXPECTED_TEST_B_CHECK_IDS,
   EXPECTED_TEST_C_CHECK_IDS,
+  HISTORICAL_QA_SCENARIOS,
+  QA_SCENARIO_JOBS,
+  T014_QA_SCENARIOS,
+  VALID_QA_SCENARIOS,
   areComponentsDisabledInRuntime,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
@@ -28,6 +32,7 @@ import {
   evaluateConsoleEvents,
   evaluateD15InFlightWindow,
   evaluateOverallStatus,
+  evaluateQaRunSummary,
   evaluateT014ConsoleWindow,
   evaluateTestANetworkChecks,
   evaluateTestBNetworkChecks,
@@ -44,6 +49,7 @@ import {
   finalizePhaseChecks,
   findPokerDiagnosticsConsentSkippedInWindow,
   findUiNodeByLabel,
+  formatQaScenarioOverviewMarkdown,
   formatStepSummaryMarkdown,
   formatT014SummaryMarkdown,
   formatTestCStepSummaryMarkdown,
@@ -70,6 +76,7 @@ import {
   parseJobSchedulerJobs,
   parsePcapIoStatSummary,
   parseProcessDiedTimestampFromLogcat,
+  parseQaScenarios,
   parseUiAutomatorNodes,
   parseUidNetstatsBytes,
   pickWebViewDevToolsSocket,
@@ -332,15 +339,16 @@ test('android-diagnostics-qa workflow obeys permissions, timeout, and safe artif
   assert.match(yml, /-gpu swangle_indirect\b/);
   assert.match(yml, /-no-metrics\b/);
   assert.doesNotMatch(yml, /swiftshader_indirect/);
-  assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 9);
+  assert.equal((yml.match(/uses:\s*reactivecircus\/android-emulator-runner@v2/g) || []).length, 17);
+  assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 17);
   assert.doesNotMatch(yml, /target:\s*google_apis\b/);
-  assert.equal((yml.match(/-feature -Wifi\b/g) || []).length, 9);
+  assert.equal((yml.match(/-feature -Wifi\b/g) || []).length, 17);
   assert.match(yml, /^\s*gatePr:\s*\n[\s\S]*?default:\s*'0'/m);
   assert.match(yml, /^\s*t014Pr:\s*\n[\s\S]*?default:\s*'0'/m);
   assert.match(yml, /consent-gating-qa:/);
   assert.match(yml, /t014-consent-core-qa:/);
   assert.match(yml, /t014-withdrawal-a-qa:/);
-  assert.match(yml, /t014-withdrawal-b-qa:\n    needs: \[t014-withdrawal-a-qa\]/);
+  assert.match(yml, /t014-withdrawal-b-qa:\n    needs: \[resolve-scenarios, t014-withdrawal-a-qa\]/);
   assert.match(yml, /t014-d7-upgrade-qa:/);
   assert.match(yml, /t014-d8-production-qa:/);
   assert.match(yml, /t014-d9-build:/);
@@ -1923,4 +1931,145 @@ test('formatT014SummaryMarkdown renders redacted D7 legacy inventory and D9 trig
   assert.match(md, /### D9 Upgrade \+ System Trigger Evidence \(Redacted\)/);
   assert.match(md, /app_bug_components_enabled_after_consent_skipped/);
   assert.match(md, /consent=false firebase=skipped/);
+});
+
+test('parseQaScenarios validates comma-separated subsets, keeps all excluding historical ab/c, and rejects unknown names', () => {
+  assert.deepEqual(T014_QA_SCENARIOS, ['core', 'withdrawal', 'd7', 'd8', 'd9']);
+  assert.deepEqual(HISTORICAL_QA_SCENARIOS, ['ab', 'c']);
+  assert.deepEqual(VALID_QA_SCENARIOS, ['core', 'withdrawal', 'd7', 'd8', 'd9', 'ab', 'c']);
+
+  const allParsed = parseQaScenarios('all');
+  assert.deepEqual(allParsed.normalized, ['core', 'withdrawal', 'd7', 'd8', 'd9']);
+  assert.deepEqual(allParsed.unselected, ['ab', 'c']);
+  assert.equal(allParsed.selected.ab, false);
+  assert.equal(allParsed.selected.c, false);
+
+  const emptyDefault = parseQaScenarios('');
+  assert.deepEqual(emptyDefault.normalized, ['core', 'withdrawal', 'd7', 'd8', 'd9']);
+
+  const single = parseQaScenarios('D8');
+  assert.deepEqual(single.normalized, ['d8']);
+  assert.equal(single.selected.d8, true);
+  assert.equal(single.selected.core, false);
+  assert.equal(single.selected.ab, false);
+
+  const subset = parseQaScenarios('core, d9');
+  assert.deepEqual(subset.normalized, ['core', 'd9']);
+  assert.deepEqual(subset.unselected, ['withdrawal', 'd7', 'd8', 'ab', 'c']);
+
+  const historical = parseQaScenarios('ab,c');
+  assert.deepEqual(historical.normalized, ['ab', 'c']);
+  assert.deepEqual(historical.unselected, ['core', 'withdrawal', 'd7', 'd8', 'd9']);
+
+  const combined = parseQaScenarios('all,ab');
+  assert.deepEqual(combined.normalized, ['core', 'withdrawal', 'd7', 'd8', 'd9', 'ab']);
+
+  assert.throws(() => parseQaScenarios('unknown'), /Unknown QA scenario\(s\): unknown/);
+  assert.throws(() => parseQaScenarios('d8,bogus'), /Unknown QA scenario\(s\): bogus/);
+  assert.throws(() => parseQaScenarios('core,'), /empty scenario entry/);
+  assert.throws(() => parseQaScenarios(',,'), /empty scenario entry/);
+});
+
+test('evaluateQaRunSummary and summary formatters report unselected scenarios as NOT SELECTED and fail closed', () => {
+  const passD8 = evaluateQaRunSummary({
+    scenariosInput: 'd8',
+    t014Pr: '1426',
+    jobResults: {
+      't014-d8-production-qa': { result: 'success' },
+      't014-consent-core-qa': { result: 'skipped' },
+    },
+  });
+  assert.equal(passD8.overallStatus, 'PASS');
+  const byScenarioD8 = Object.fromEntries(passD8.rows.map((r) => [r.scenario, r]));
+  assert.equal(byScenarioD8.d8.status, 'PASS');
+  assert.equal(byScenarioD8.core.status, 'NOT SELECTED');
+  assert.equal(byScenarioD8.withdrawal.status, 'NOT SELECTED');
+  assert.equal(byScenarioD8.d7.status, 'NOT SELECTED');
+  assert.equal(byScenarioD8.d9.status, 'NOT SELECTED');
+  assert.equal(byScenarioD8.ab.status, 'NOT SELECTED');
+  assert.equal(byScenarioD8.c.status, 'NOT SELECTED');
+
+  const md = formatQaScenarioOverviewMarkdown(passD8);
+  assert.match(md, /\| `d8` \| yes \| `t014-d8-production-qa` \| \*\*PASS\*\* \|/);
+  assert.match(md, /\| `core` \| no \| `t014-consent-core-qa` \| \*\*NOT SELECTED\*\* \|/);
+  assert.doesNotMatch(md, /`core`[^\n]*\*\*PASS\*\*/);
+
+  // Selected withdrawal-b skipped due to withdrawal-a failure must fail closed, never PASS.
+  const failedWithdrawal = evaluateQaRunSummary({
+    scenariosInput: 'withdrawal',
+    t014Pr: '1426',
+    jobResults: {
+      't014-withdrawal-a-qa': { result: 'failure' },
+      't014-withdrawal-b-qa': { result: 'skipped' },
+    },
+  });
+  assert.equal(failedWithdrawal.overallStatus, 'FAIL');
+  assert.equal(failedWithdrawal.rows.find((r) => r.scenario === 'withdrawal').status, 'FAIL');
+
+  // All selected but t014Pr=0 -> NOT_RUN, never PASS.
+  const noPr = evaluateQaRunSummary({
+    scenariosInput: 'all',
+    t014Pr: '0',
+    jobResults: {},
+  });
+  assert.equal(noPr.overallStatus, 'INCOMPLETE');
+  assert.ok(noPr.rows.filter((r) => r.selected).every((r) => r.status === 'NOT_RUN'));
+
+  const perJobMd = formatT014SummaryMarkdown({
+    title: 'D8 Summary',
+    overallStatus: 'PASS',
+    t014Pr: '1426',
+    t014Sha: TEST_SHA,
+    checks: [],
+    scenarioSelection: parseQaScenarios('d8'),
+  });
+  assert.match(perJobMd, /### Scenario Selection/);
+  assert.match(perJobMd, /`core`: \*\*NOT SELECTED\*\*/);
+});
+
+test('android-diagnostics-qa workflow supports scenario selection, Gradle/AVD/tshark caches, and 429 retry', () => {
+  const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
+  assert.match(yml, /^\s*scenarios:\s*\n[\s\S]*?default:\s*'all'/m);
+  assert.match(yml, /resolve-scenarios:[\s\S]*?node scripts\/qa\/android-diagnostics-qa\.mjs resolve-scenarios/);
+  assert.match(yml, /qa-summary:[\s\S]*?if:\s*\$\{\{\s*always\(\) && github\.event_name == 'workflow_dispatch' && needs\.resolve-scenarios\.result == 'success'\s*\}\}/);
+
+  // Every scenario job is gated on resolve-scenarios output.
+  for (const [job, outputKey] of [
+    ['diagnostics-qa', 'run_ab'],
+    ['consent-gating-qa', 'run_c'],
+    ['t014-consent-core-qa', 'run_core'],
+    ['t014-withdrawal-a-qa', 'run_withdrawal'],
+    ['t014-withdrawal-b-qa', 'run_withdrawal'],
+    ['t014-d7-upgrade-qa', 'run_d7'],
+    ['t014-d8-production-qa', 'run_d8'],
+    ['t014-d9-build', 'run_d9'],
+    ['t014-d9-qa', 'run_d9'],
+  ]) {
+    const jobSection = yml.match(new RegExp(`^  ${job}:[\\s\\S]*?(?=^  [a-z0-9-]+:|\\Z)`, 'm'));
+    assert.ok(jobSection, `Missing job ${job}`);
+    assert.match(jobSection[0], new RegExp(`needs\\.resolve-scenarios\\.outputs\\.${outputKey} == 'true'`));
+  }
+
+  // Serial chain allows skipped upstream ONLY when unselected, never when failed.
+  assert.match(yml, /t014-withdrawal-a-qa:[\s\S]*?needs\.resolve-scenarios\.outputs\.run_core != 'true' && needs\.t014-consent-core-qa\.result == 'skipped'/);
+  assert.match(yml, /t014-d9-qa:[\s\S]*?needs\.resolve-scenarios\.outputs\.run_withdrawal != 'true' && needs\.t014-withdrawal-b-qa\.result == 'skipped'/);
+
+  // Gradle cache and bounded 3-attempt retry across D7, D8, D9 builds.
+  assert.equal((yml.match(/~\/\.gradle\/caches/g) || []).length, 3);
+  assert.equal((yml.match(/~\/\.gradle\/wrapper/g) || []).length, 3);
+  assert.equal((yml.match(/run_gradle_with_retry\(\)/g) || []).length, 3);
+
+  // AVD snapshot cache + cache-creation steps + -no-snapshot-save + preserved -tcpdump.
+  assert.equal((yml.match(/~\/\.android\/avd\/\*/g) || []).length, 8);
+  assert.equal((yml.match(/if: steps\.avd_cache\.outputs\.cache-hit != 'true'/g) || []).length, 8);
+  assert.equal((yml.match(/-no-snapshot-save\b/g) || []).length, 9);
+  assert.equal((yml.match(/-tcpdump \$\{\{ runner\.temp \}\}\//g) || []).length, 9);
+  assert.equal((yml.match(/tshark-ubuntu-24\.04-v1/g) || []).length, 8);
+  assert.equal(Object.keys(QA_SCENARIO_JOBS).length, 7);
+
+  // android-poc.yml adds isolated Gradle cache in debug-apk without altering signing or preview logic.
+  const pocYml = readFileSync('.github/workflows/android-poc.yml', 'utf8');
+  assert.match(pocYml, /~\/\.gradle\/caches/);
+  assert.match(pocYml, /~\/\.gradle\/wrapper/);
+  assert.match(pocYml, /sign-stage-aab:[\s\S]*?environment:\s*android-stage-signing/);
 });

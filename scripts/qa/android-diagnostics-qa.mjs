@@ -37,6 +37,7 @@ import {
   evaluateConsoleEvents,
   evaluateD15InFlightWindow,
   evaluateOverallStatus,
+  evaluateQaRunSummary,
   evaluateT014ConsoleWindow,
   evaluateTestANetworkChecks,
   evaluateTestBNetworkChecks,
@@ -54,6 +55,7 @@ import {
   findPokerDiagnosticsConsentSkippedInWindow,
   findUiNodeByLabel,
   computePcapClockOffset,
+  formatQaScenarioOverviewMarkdown,
   formatStepSummaryMarkdown,
   formatT014SummaryMarkdown,
   formatTestCStepSummaryMarkdown,
@@ -81,6 +83,7 @@ import {
   parseJobSchedulerJobs,
   parsePcapIoStatSummary,
   parseProcessDiedTimestampFromLogcat,
+  parseQaScenarios,
   parseUiAutomatorNodes,
   parseUidNetstatsBytes,
   pickWebViewDevToolsSocket,
@@ -1077,6 +1080,7 @@ async function ensureEmulatorReadyBeforeScenarios(phaseLabel, options = {}) {
     throw new Error(`Emulator dead/booting before ${phaseLabel} after readiness retry: ${boot.details}`);
   }
 
+  await syncEmulatorClockIfStale(phaseLabel);
   adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
 
   let net = await ensureEmulatorEth0InternetReady(phaseLabel, eth0WaitSec);
@@ -2392,6 +2396,7 @@ function cmdVerifyBAndReport() {
       allowlistedKeys: resConsole.allowlistedKeys || {},
       issueSummaries: resConsole.issueSummaries || [],
     },
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
 
   const md = formatStepSummaryMarkdown(summary);
@@ -3137,6 +3142,7 @@ function cmdVerifyCAndReport() {
       allowlistedKeys: resConsoleC.allowlistedKeys || {},
       issueSummaries: resConsoleC.issueSummaries || [],
     },
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
 
   const md = formatTestCStepSummaryMarkdown(summary);
@@ -4473,6 +4479,7 @@ function cmdVerifyT014Core() {
     checks: allChecks,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
     console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
   const md = formatT014SummaryMarkdown(summary);
   writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
@@ -4874,6 +4881,7 @@ function cmdVerifyT014WithdrawalA() {
     checks: allChecks,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
     console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
   const md = formatT014SummaryMarkdown(summary);
   writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
@@ -5212,6 +5220,7 @@ function cmdVerifyT014WithdrawalB() {
     checks: allChecks,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
     console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
   const md = formatT014SummaryMarkdown(summary);
   writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
@@ -5421,6 +5430,7 @@ function cmdVerifyT014D7() {
     checks: allChecks,
     d7Evidence: resEmu.d7Evidence || null,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
   const md = formatT014SummaryMarkdown(summary);
   writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
@@ -5601,6 +5611,7 @@ function cmdVerifyT014D8() {
     overallStatus,
     checks: allChecks,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
   const md = formatT014SummaryMarkdown(summary);
   writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
@@ -5938,6 +5949,7 @@ function cmdVerifyT014D9() {
     d9TriggerEvidence: resEmu.d9TriggerEvidence || null,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
     console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
   const md = formatT014SummaryMarkdown(summary);
   writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
@@ -6052,9 +6064,74 @@ async function cmdResolveMergedPreviewBinding() {
   logInfo(`Verified PR #${prNumber} (${pr.merged_at ? 'merged' : pr.state}, ${sourceSha}) Deploy Preview binding -> ${resolvedOutPath}`);
 }
 
+async function syncEmulatorClockIfStale(phaseLabel) {
+  const initial = probeDeviceClockInfo();
+  if (Math.abs(initial.offsetMs) <= 10_000) return;
+  logInfo(`[qa-preflight] ${phaseLabel}: guest clock offset=${initial.offsetMs}ms (snapshot resume); syncing to host UTC...`);
+  const rooted = await ensureAdbRoot();
+  if (!rooted) {
+    logInfo(`[qa-preflight] ${phaseLabel}: unable to acquire adb root for clock sync; continuing with measured offsetMs=${initial.offsetMs}`);
+    return;
+  }
+  const now = new Date();
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const utcStamp = `${pad2(now.getUTCMonth() + 1)}${pad2(now.getUTCDate())}${pad2(now.getUTCHours())}${pad2(now.getUTCMinutes())}${now.getUTCFullYear()}.${pad2(now.getUTCSeconds())}`;
+  adbAllowFail(['shell', 'date', '-u', utcStamp], { timeoutMs: 10_000 });
+  adbAllowFail(['shell', 'am', 'broadcast', '-a', 'android.intent.action.TIME_SET'], { timeoutMs: 10_000 });
+  adbAllowFail(['unroot'], { timeoutMs: 10_000 });
+  adbAllowFail(['wait-for-device'], { timeoutMs: 20_000 });
+  const updated = probeDeviceClockInfo();
+  logInfo(`[qa-preflight] ${phaseLabel}: guest clock after sync offset=${updated.offsetMs}ms`);
+}
+
+function resolveOptionalScenarioSelection() {
+  const raw = process.env.QA_SCENARIOS;
+  if (raw === undefined || String(raw).trim() === '') return null;
+  return parseQaScenarios(raw);
+}
+
+function cmdResolveScenarios() {
+  const parsed = parseQaScenarios(process.env.QA_SCENARIOS ?? 'all');
+  const outputPath = process.env.GITHUB_OUTPUT;
+  const lines = [
+    `run_core=${parsed.selected.core}`,
+    `run_withdrawal=${parsed.selected.withdrawal}`,
+    `run_d7=${parsed.selected.d7}`,
+    `run_d8=${parsed.selected.d8}`,
+    `run_d9=${parsed.selected.d9}`,
+    `run_ab=${parsed.selected.ab}`,
+    `run_c=${parsed.selected.c}`,
+    `selected_scenarios=${parsed.normalized.join(',')}`,
+  ];
+  if (outputPath) {
+    appendFileSync(outputPath, `${lines.join('\n')}\n`, 'utf8');
+  }
+  logInfo(`Resolved scenarios (${parsed.raw}): selected=[${parsed.normalized.join(',')}] unselected=[${parsed.unselected.join(',')}]`);
+}
+
+function cmdSummarizeRun() {
+  const scenariosInput = process.env.QA_SCENARIOS ?? 'all';
+  const t014Pr = process.env.T014_PR || '0';
+  const gatePr = process.env.GATE_PR || '0';
+  const jobResults = process.env.QA_NEEDS_JSON ? JSON.parse(process.env.QA_NEEDS_JSON) : {};
+  const overview = evaluateQaRunSummary({ scenariosInput, t014Pr, gatePr, jobResults });
+  const md = formatQaScenarioOverviewMarkdown(overview);
+  const outDir = process.env.QA_OUT_DIR;
+  if (outDir) {
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(overview, null, 2));
+    writeFileSync(path.join(outDir, 'summary.md'), md);
+  }
+  const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+  if (summaryFile) appendFileSync(summaryFile, `${md}\n`, 'utf8');
+  process.stdout.write(`${md}\n`);
+}
+
 async function main() {
   const mode = process.argv[2];
   const handlers = {
+    'resolve-scenarios': cmdResolveScenarios,
+    'summarize-run': cmdSummarizeRun,
     'test-a': cmdTestA,
     'verify-a': cmdVerifyA,
     'test-b': cmdTestB,
