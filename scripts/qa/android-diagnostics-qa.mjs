@@ -16,6 +16,7 @@ import {
   EXPECTED_T014_CORE_CHECK_IDS,
   EXPECTED_T014_CORE_CONSOLE_CHECK_IDS,
   EXPECTED_T014_D7_CHECK_IDS,
+  EXPECTED_T014_D7_GATED_CHECK_IDS,
   EXPECTED_T014_D8_CHECK_IDS,
   EXPECTED_T014_D9_CHECK_IDS,
   EXPECTED_T014_D9_CONSOLE_CHECK_IDS,
@@ -33,6 +34,7 @@ import {
   bumpConsentVersionInSource,
   checkPackagedBundleForStageQaHook,
   computeUidNetstatsDelta,
+  detectD7OldBuildMode,
   evaluateBmgrResult,
   evaluateConsoleEvents,
   evaluateD15InFlightWindow,
@@ -5302,6 +5304,8 @@ async function cmdTestT014D7() {
     t014Pr,
     t014Sha,
     mainSha,
+    oldBuildMode: 'unknown',
+    oldBuildModeReason: '',
     executionCompleted: false,
     failedPhase: null,
     d7Evidence: null,
@@ -5327,99 +5331,227 @@ async function cmdTestT014D7() {
     });
     if (!sameSig) throw new Error('D7 APKs do not share signing certificate');
 
+    const mainManifestDump = dumpApkMergedManifest(mainApk);
+    const oldModeResult = detectD7OldBuildMode(mainManifestDump.text);
+    state.oldBuildMode = oldModeResult.mode;
+    state.oldBuildModeReason = `${oldModeResult.reason} (tool=${mainManifestDump.tool})`;
+    process.stdout.write(`\n[qa-d7] Detected oldBuildMode=${state.oldBuildMode} (${state.oldBuildModeReason})\n`);
+    if (!oldModeResult.determinable) {
+      state.failedPhase = 'd7:detect-old-build-mode';
+      state.executionCompleted = false;
+      return;
+    }
+
     const manifestInfo = inspectT014MergedManifest(dumpApkMergedManifest(t014Apk).text, PACKAGE_ID);
     await ensureEmulatorReadyBeforeScenarios('D7');
     logcatHandle = startBackgroundLogcat(logcatPath);
     await logcatHandle.ensureRunning('d7:preflight');
     emitPcapMarker(state, 'd7-start');
 
-    // Step 1: install main APK -> run + crash -> verify legacy SDK files exist
-    currentPhase = 'd7:main-legacy';
-    await logcatHandle.ensureRunning(currentPhase);
-    installFreshApk(mainApk);
-    setDiagnosticsLogProps();
-    coldStartApp();
-    await waitForAppSettle(5);
-    await triggerAndVerifyAppCrash({ phaseLabel: 'D7 main', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
-    coldStartApp();
-    await waitForAppSettle(5);
-    adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID], { timeoutMs: 10_000 });
-    const mainAllPaths = listFullAppDataDirViaRunAs();
-    const legacyMatch = matchForbiddenPreConsentPaths(mainAllPaths);
-    const redactedMainInventory = redactFileListing(mainAllPaths);
-    const redactedMainForbidden = redactFileListing(legacyMatch.matchedPaths);
-    process.stdout.write(
-      `\n[qa-d7] === main APK legacy inventory (all=${redactedMainInventory.length}, forbidden=${redactedMainForbidden.length}) ===\n`
-      + `all: ${JSON.stringify(redactedMainInventory)}\n`
-      + `forbidden: ${JSON.stringify(redactedMainForbidden)}\n`,
-    );
-    checks.push({
-      id: 'd7_main_legacy_files_present',
-      phase: 'D7',
-      name: 'main APK run + crash produces legacy SDK files',
-      status: !legacyMatch.ok ? 'PASS' : 'FAIL',
-      details: `legacyCategories=${JSON.stringify(legacyMatch.categoryCounts)}, forbiddenPaths=${JSON.stringify(redactedMainForbidden)}`,
-    });
+    if (state.oldBuildMode === 'legacy') {
+      // Legacy old build (FirebaseInitProvider present): crash creates legacy SDK files; upgrade cleans them.
+      currentPhase = 'd7:main-legacy';
+      await logcatHandle.ensureRunning(currentPhase);
+      installFreshApk(mainApk);
+      setDiagnosticsLogProps();
+      coldStartApp();
+      await waitForAppSettle(5);
+      await triggerAndVerifyAppCrash({ phaseLabel: 'D7 main', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+      coldStartApp();
+      await waitForAppSettle(5);
+      adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID], { timeoutMs: 10_000 });
+      const mainAllPaths = listFullAppDataDirViaRunAs();
+      const legacyMatch = matchForbiddenPreConsentPaths(mainAllPaths);
+      const redactedMainInventory = redactFileListing(mainAllPaths);
+      const redactedMainForbidden = redactFileListing(legacyMatch.matchedPaths);
+      process.stdout.write(
+        `\n[qa-d7] === main APK legacy inventory (all=${redactedMainInventory.length}, forbidden=${redactedMainForbidden.length}) ===\n`
+        + `all: ${JSON.stringify(redactedMainInventory)}\n`
+        + `forbidden: ${JSON.stringify(redactedMainForbidden)}\n`,
+      );
+      checks.push({
+        id: 'd7_main_legacy_files_present',
+        phase: 'D7',
+        name: 'main APK run + crash produces legacy SDK files',
+        status: !legacyMatch.ok ? 'PASS' : 'FAIL',
+        details: `oldBuildMode=legacy, legacyCategories=${JSON.stringify(legacyMatch.categoryCounts)}, forbiddenPaths=${JSON.stringify(redactedMainForbidden)}`,
+      });
 
-    // Step 2: install T014 APK OVER main -> system-triggered start BEFORE opening lobby
-    currentPhase = 'd7:upgrade-system-trigger';
-    const filterNonDbPaths = (paths) => (paths || []).filter((p) => !/^databases\/com\.google\.android\.datatransport\.events/i.test(p));
-    const d7WindowStart = Date.now() / 1000;
-    adb(['install', '-r', t014Apk], { timeoutMs: 120_000 });
-    setDiagnosticsLogProps();
-    const beforeSysPaths = listFullAppDataDirViaRunAs();
-    const beforeSysNonDb = matchForbiddenPreConsentPaths(filterNonDbPaths(beforeSysPaths));
-    const redactedBeforeSys = redactFileListing(beforeSysNonDb.matchedPaths);
+      // Step 2: install T014 APK OVER main -> system-triggered start BEFORE opening lobby
+      currentPhase = 'd7:upgrade-system-trigger';
+      const filterNonDbPaths = (paths) => (paths || []).filter((p) => !/^databases\/com\.google\.android\.datatransport\.events/i.test(p));
+      const d7WindowStart = Date.now() / 1000;
+      adb(['install', '-r', t014Apk], { timeoutMs: 120_000 });
+      setDiagnosticsLogProps();
+      const beforeSysPaths = listFullAppDataDirViaRunAs();
+      const beforeSysNonDb = matchForbiddenPreConsentPaths(filterNonDbPaths(beforeSysPaths));
+      const redactedBeforeSys = redactFileListing(beforeSysNonDb.matchedPaths);
 
-    const sysTrigger = triggerSystemStartBeforeLobby(PACKAGE_ID);
-    await waitForAppSettle(5);
-    const compAfterSys = verifyRuntimeComponentsDisabled(manifestInfo);
-    const afterSysPaths = listFullAppDataDirViaRunAs();
-    // Empty datatransport db may be recreated after onCreate per §4.1; non-db SDK files must be removed before prompt.
-    const remainingNonDbLegacy = matchForbiddenPreConsentPaths(filterNonDbPaths(afterSysPaths));
-    const redactedAfterSys = redactFileListing(remainingNonDbLegacy.matchedPaths);
-    await runOnlineNoDiagWindow(state, 'd7', 15);
-    // Open lobby, verify prompt shown & state unset, wait without choosing
-    coldStartApp();
-    await waitForAppSettle(4);
-    const d7Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
-    const d7Prompt = await inspectPromptViaCdp(10);
-    const afterColdPaths = listFullAppDataDirViaRunAs();
-    const afterColdNonDb = matchForbiddenPreConsentPaths(filterNonDbPaths(afterColdPaths));
-    const redactedAfterCold = redactFileListing(afterColdNonDb.matchedPaths);
-    await waitForAppSettle(15);
-    state.windows.d7 = [d7WindowStart, Date.now() / 1000];
-    state.routeDevByWindow.d7 = probePositiveInternetControl();
+      const sysTrigger = triggerSystemStartBeforeLobby(PACKAGE_ID);
+      await waitForAppSettle(5);
+      const compAfterSys = verifyRuntimeComponentsDisabled(manifestInfo);
+      const afterSysPaths = listFullAppDataDirViaRunAs();
+      // Empty datatransport db may be recreated after onCreate per §4.1; non-db SDK files must be removed before prompt.
+      const remainingNonDbLegacy = matchForbiddenPreConsentPaths(filterNonDbPaths(afterSysPaths));
+      const redactedAfterSys = redactFileListing(remainingNonDbLegacy.matchedPaths);
+      await runOnlineNoDiagWindow(state, 'd7', 15);
+      // Open lobby, verify prompt shown & state unset, wait without choosing
+      coldStartApp();
+      await waitForAppSettle(4);
+      const d7Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+      const d7Prompt = await inspectPromptViaCdp(10);
+      const afterColdPaths = listFullAppDataDirViaRunAs();
+      const afterColdNonDb = matchForbiddenPreConsentPaths(filterNonDbPaths(afterColdPaths));
+      const redactedAfterCold = redactFileListing(afterColdNonDb.matchedPaths);
+      await waitForAppSettle(15);
+      state.windows.d7 = [d7WindowStart, Date.now() / 1000];
+      state.routeDevByWindow.d7 = probePositiveInternetControl();
 
-    state.d7Evidence = {
-      mainLegacyInventory: redactedMainInventory,
-      mainLegacyForbidden: redactedMainForbidden,
-      beforeSysRemaining: redactedBeforeSys,
-      afterSysRemaining: redactedAfterSys,
-      afterColdRemaining: redactedAfterCold,
-    };
-    process.stdout.write(
-      `\n[qa-d7] === upgrade non-DB forbidden remaining paths (redacted) ===\n`
-      + `beforeSysTrigger (${redactedBeforeSys.length}): ${JSON.stringify(redactedBeforeSys)}\n`
-      + `afterSysTrigger (${redactedAfterSys.length}): ${JSON.stringify(redactedAfterSys)}\n`
-      + `afterFirstColdStart (${redactedAfterCold.length}): ${JSON.stringify(redactedAfterCold)}\n`,
-    );
+      state.d7Evidence = {
+        mainLegacyInventory: redactedMainInventory,
+        mainLegacyForbidden: redactedMainForbidden,
+        beforeSysRemaining: redactedBeforeSys,
+        afterSysRemaining: redactedAfterSys,
+        afterColdRemaining: redactedAfterCold,
+      };
+      process.stdout.write(
+        `\n[qa-d7] === upgrade non-DB forbidden remaining paths (redacted) ===\n`
+        + `beforeSysTrigger (${redactedBeforeSys.length}): ${JSON.stringify(redactedBeforeSys)}\n`
+        + `afterSysTrigger (${redactedAfterSys.length}): ${JSON.stringify(redactedAfterSys)}\n`
+        + `afterFirstColdStart (${redactedAfterCold.length}): ${JSON.stringify(redactedAfterCold)}\n`,
+      );
 
-    // If the system trigger actually started the process (jobs ran), legacy files must already be gone then.
-    // If no job existed (jobsRun=0), no process started, so files at rest are acceptable until the first start,
-    // which must remove them before the prompt (plan §4.5). Components must be disabled in both cases.
-    const sysStartedProcess = sysTrigger.jobRunOutputs.length > 0;
-    const d7CleanupOk = compAfterSys.allDisabled
-      && (!sysStartedProcess || remainingNonDbLegacy.ok)
-      && afterColdNonDb.ok
-      && d7Consent?.state === 'unset' && d7Prompt.visible;
-    checks.push({
-      id: 'd7_upgrade_system_trigger_cleanup',
-      phase: 'D7',
-      name: 'Upgrade to T014: transport disabled at rest, legacy files removed by the first process start',
-      status: d7CleanupOk ? 'PASS' : 'FAIL',
-      details: `compDisabled=${compAfterSys.allDisabled}, nonDbLegacyCleanAfterSys=${remainingNonDbLegacy.ok}, sysStartedProcess=${sysTrigger.jobRunOutputs.length > 0}, cleanAfterFirstStart=${afterColdNonDb.ok}, jobsRun=${sysTrigger.jobRunOutputs.length}, consent=${JSON.stringify(d7Consent)}, prompt=${d7Prompt.visible}, beforeSysRemaining=${JSON.stringify(redactedBeforeSys)}, afterSysRemaining=${JSON.stringify(redactedAfterSys)}, afterColdRemaining=${JSON.stringify(redactedAfterCold)}`,
-    });
+      const sysStartedProcess = sysTrigger.jobRunOutputs.length > 0;
+      const d7CleanupOk = compAfterSys.allDisabled
+        && (!sysStartedProcess || remainingNonDbLegacy.ok)
+        && afterColdNonDb.ok
+        && d7Consent?.state === 'unset' && d7Prompt.visible;
+      checks.push({
+        id: 'd7_upgrade_system_trigger_cleanup',
+        phase: 'D7',
+        name: 'Upgrade to T014: transport disabled at rest, legacy files removed by the first process start',
+        status: d7CleanupOk ? 'PASS' : 'FAIL',
+        details: `oldBuildMode=legacy, compDisabled=${compAfterSys.allDisabled}, nonDbLegacyCleanAfterSys=${remainingNonDbLegacy.ok}, sysStartedProcess=${sysTrigger.jobRunOutputs.length > 0}, cleanAfterFirstStart=${afterColdNonDb.ok}, jobsRun=${sysTrigger.jobRunOutputs.length}, consent=${JSON.stringify(d7Consent)}, prompt=${d7Prompt.visible}, beforeSysRemaining=${JSON.stringify(redactedBeforeSys)}, afterSysRemaining=${JSON.stringify(redactedAfterSys)}, afterColdRemaining=${JSON.stringify(redactedAfterCold)}`,
+      });
+    } else {
+      // T014 consent-gated old build (FirebaseInitProvider absent):
+      // 1) Before upgrade: run + crash without consent -> 0 SDK files, components disabled, 0 diagnostics traffic.
+      // 2) Upgrade with unset -> preserves unset (prompt shown, transport disabled, 0 SDK files).
+      // 3) Upgrade with explicit denied -> preserves denied (still denied, no re-prompt, gate/transport disabled, 0 SDK files).
+      const oldManifestInfo = inspectT014MergedManifest(mainManifestDump.text, PACKAGE_ID);
+      currentPhase = 'd7:main-gated-pre-upgrade';
+      await logcatHandle.ensureRunning(currentPhase);
+      const d7PreStart = Date.now() / 1000;
+      installFreshApk(mainApk);
+      setDiagnosticsLogProps();
+      coldStartApp();
+      await waitForAppSettle(5);
+      await triggerAndVerifyAppCrash({ phaseLabel: 'D7 main gated', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+      coldStartApp();
+      await waitForAppSettle(5);
+      const preConsent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+      const prePrompt = await inspectPromptViaCdp(10);
+      await runOnlineNoDiagWindow(state, 'd7_pre_upgrade', 15);
+      state.windows.d7_pre_upgrade = [d7PreStart, Date.now() / 1000];
+      state.routeDevByWindow.d7_pre_upgrade = probePositiveInternetControl();
+      adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID], { timeoutMs: 10_000 });
+      const prePaths = listFullAppDataDirViaRunAs();
+      const preFiles = matchForbiddenPreConsentPaths(prePaths);
+      const preComp = verifyRuntimeComponentsDisabled(oldManifestInfo);
+      const redactedPreForbidden = redactFileListing(preFiles.matchedPaths);
+      const preCleanOk = preFiles.ok
+        && preComp.allDisabled
+        && preConsent?.state === 'unset'
+        && preConsent?.firebaseInitialized === false
+        && prePrompt.visible;
+      checks.push({
+        id: 'd7_gated_pre_upgrade_clean',
+        phase: 'D7',
+        name: 'Pre-upgrade T014 build (unset): 0 SDK files & components disabled before consent',
+        status: preCleanOk ? 'PASS' : 'FAIL',
+        details: `oldBuildMode=gated, cleanFiles=${preFiles.ok}, compDisabled=${preComp.allDisabled}, preConsent=${JSON.stringify(preConsent)}, prompt=${prePrompt.visible}, forbidden=${JSON.stringify(redactedPreForbidden)}`,
+      });
+
+      // Upgrade path A: unset preserved across upgrade
+      currentPhase = 'd7:upgrade-gated-unset';
+      await logcatHandle.ensureRunning(currentPhase);
+      const d7PostStart = Date.now() / 1000;
+      adb(['install', '-r', t014Apk], { timeoutMs: 120_000 });
+      setDiagnosticsLogProps();
+      triggerSystemStartBeforeLobby(PACKAGE_ID);
+      await waitForAppSettle(5);
+      const compAfterSysUnset = verifyRuntimeComponentsDisabled(manifestInfo);
+      const filesAfterSysUnset = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+      coldStartApp();
+      await waitForAppSettle(4);
+      const consentAfterUnset = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+      const promptAfterUnset = await inspectPromptViaCdp(10);
+      const compAfterColdUnset = verifyRuntimeComponentsDisabled(manifestInfo);
+      const filesAfterColdUnset = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+      const unsetPreservedOk = compAfterSysUnset.allDisabled
+        && compAfterColdUnset.allDisabled
+        && filesAfterSysUnset.ok
+        && filesAfterColdUnset.ok
+        && consentAfterUnset?.state === 'unset'
+        && consentAfterUnset?.firebaseInitialized === false
+        && promptAfterUnset.visible;
+      checks.push({
+        id: 'd7_gated_upgrade_preserves_unset',
+        phase: 'D7',
+        name: 'Upgrade preserves unset consent -> prompt shown, transport disabled, 0 SDK files',
+        status: unsetPreservedOk ? 'PASS' : 'FAIL',
+        details: `oldBuildMode=gated, compSys=${compAfterSysUnset.allDisabled}, compCold=${compAfterColdUnset.allDisabled}, filesSys=${filesAfterSysUnset.ok}, filesCold=${filesAfterColdUnset.ok}, consent=${JSON.stringify(consentAfterUnset)}, prompt=${promptAfterUnset.visible}`,
+      });
+
+      // Upgrade path B: explicit denied set before upgrade preserved after upgrade
+      currentPhase = 'd7:upgrade-gated-denied';
+      await logcatHandle.ensureRunning(currentPhase);
+      installFreshApk(mainApk);
+      setDiagnosticsLogProps();
+      coldStartApp();
+      await waitForAppSettle(4);
+      const promptBeforeDecline = await inspectPromptViaCdp(10);
+      let preDeniedConsent = null;
+      if (promptBeforeDecline.visible) {
+        await clickPromptChoiceViaCdp('decline');
+        preDeniedConsent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+      }
+      const filesBeforeDeniedUpgrade = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+      adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID], { timeoutMs: 10_000 });
+      adb(['install', '-r', t014Apk], { timeoutMs: 120_000 });
+      setDiagnosticsLogProps();
+      triggerSystemStartBeforeLobby(PACKAGE_ID);
+      await waitForAppSettle(5);
+      const compAfterSysDenied = verifyRuntimeComponentsDisabled(manifestInfo);
+      const filesAfterSysDenied = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+      coldStartApp();
+      await waitForAppSettle(4);
+      const consentAfterDenied = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+      const promptAfterDenied = await inspectPromptViaCdp(4);
+      const compAfterColdDenied = verifyRuntimeComponentsDisabled(manifestInfo);
+      const filesAfterColdDenied = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+      await runOnlineNoDiagWindow(state, 'd7', 15);
+      state.windows.d7 = [d7PostStart, Date.now() / 1000];
+      state.routeDevByWindow.d7 = probePositiveInternetControl();
+
+      const deniedPreservedOk = promptBeforeDecline.visible
+        && preDeniedConsent?.state === 'denied'
+        && filesBeforeDeniedUpgrade.ok
+        && compAfterSysDenied.allDisabled
+        && compAfterColdDenied.allDisabled
+        && filesAfterSysDenied.ok
+        && filesAfterColdDenied.ok
+        && consentAfterDenied?.state === 'denied'
+        && consentAfterDenied?.firebaseInitialized === false
+        && !promptAfterDenied.visible;
+      checks.push({
+        id: 'd7_gated_upgrade_preserves_denied',
+        phase: 'D7',
+        name: 'Upgrade preserves explicit denied -> still denied, gate disabled, 0 SDK files',
+        status: deniedPreservedOk ? 'PASS' : 'FAIL',
+        details: `oldBuildMode=gated, prePrompt=${promptBeforeDecline.visible}, preConsent=${JSON.stringify(preDeniedConsent)}, preClean=${filesBeforeDeniedUpgrade.ok}, compSys=${compAfterSysDenied.allDisabled}, compCold=${compAfterColdDenied.allDisabled}, filesSys=${filesAfterSysDenied.ok}, filesCold=${filesAfterColdDenied.ok}, afterConsent=${JSON.stringify(consentAfterDenied)}, postPrompt=${promptAfterDenied.visible}`,
+      });
+    }
 
     emitPcapMarker(state, 'd7-end');
     state.executionCompleted = true;
@@ -5459,7 +5591,10 @@ function cmdVerifyT014D7() {
   let windowSummaries = {};
   let allChecks;
   let overallStatus;
+  let oldBuildMode = resEmu.oldBuildMode || 'unknown';
+  let oldBuildModeReason = resEmu.oldBuildModeReason || '';
   if (!mainFound) {
+    oldBuildMode = resEmu.oldBuildMode || 'unavailable';
     const reasonText = mainReason || 'No recent main commit has a live Deploy Preview';
     allChecks = EXPECTED_T014_D7_CHECK_IDS.map((id) => ({
       id,
@@ -5469,12 +5604,37 @@ function cmdVerifyT014D7() {
       details: reasonText,
     }));
     overallStatus = 'NOT_RUN';
+  } else if (oldBuildMode !== 'legacy' && oldBuildMode !== 'gated') {
+    const reasonText = oldBuildModeReason || resolveEmulatorIncompleteReason(resEmu, 'Unable to determine D7 oldBuildMode from merged manifest');
+    const existing = Array.isArray(resEmu.checks) ? [...resEmu.checks] : [];
+    existing.push({
+      id: 'd7_old_build_mode_undetermined',
+      phase: 'D7',
+      name: 'D7 base APK mode detection (legacy vs gated)',
+      status: 'NOT_RUN',
+      details: reasonText,
+    });
+    allChecks = existing;
+    overallStatus = existing.some((c) => c.status === 'FAIL') ? 'FAIL' : 'NOT_RUN';
   } else {
+    const isGatedMode = oldBuildMode === 'gated';
+    const expectedIds = isGatedMode ? EXPECTED_T014_D7_GATED_CHECK_IDS : EXPECTED_T014_D7_CHECK_IDS;
     const emuOk = resEmu.executionCompleted === true;
     if (pcapPath) inspectPcapStats('T014 D7', pcapPath);
     if (emuOk && pcapPath && existsSync(pcapPath)) {
       const { summaries } = analyzePcapWindows(pcapPath, resEmu.pcapMarkers, resEmu.windows);
       windowSummaries = summaries;
+      if (isGatedMode) {
+        resEmu.checks.push(...evaluateWindowZeroDiagnosticsNetwork({
+          hostSummary: summaries.d7_pre_upgrade,
+          routeDev: resEmu.routeDevByWindow?.d7_pre_upgrade || 'none',
+          phase: 'D7',
+          netCheckId: 'd7_pre_network_verified',
+          netCheckName: 'D7 pre-upgrade internet control (eth0 route, non-diagnostics host)',
+          noDiagCheckId: 'd7_pre_no_diagnostics_network',
+          noDiagCheckName: 'D7 pre-upgrade zero diagnostics traffic without consent',
+        }).checks);
+      }
       resEmu.checks.push(...evaluateWindowZeroDiagnosticsNetwork({
         hostSummary: summaries.d7,
         routeDev: resEmu.routeDevByWindow?.d7 || 'none',
@@ -5488,10 +5648,10 @@ function cmdVerifyT014D7() {
     allChecks = finalizePhaseChecks({
       existingChecks: resEmu.checks,
       executionCompleted: emuOk,
-      expectedIds: EXPECTED_T014_D7_CHECK_IDS,
+      expectedIds,
       incompleteReason: resolveEmulatorIncompleteReason(resEmu, 'Emulator execution did not complete'),
     });
-    overallStatus = evaluateOverallStatus(allChecks, EXPECTED_T014_D7_CHECK_IDS);
+    overallStatus = evaluateOverallStatus(allChecks, expectedIds);
   }
   const summary = {
     title: 'Android T014 Consent QA — D7 Upgrade from main',
@@ -5502,6 +5662,8 @@ function cmdVerifyT014D7() {
     mainHeadSha: mainHeadSha || resEmu.mainHeadSha || resEmu.mainSha || '',
     mainFound,
     mainReason: mainFound ? '' : (mainReason || 'No recent main commit has a live Deploy Preview'),
+    oldBuildMode,
+    oldBuildModeReason,
     overallStatus,
     checks: allChecks,
     d7Evidence: resEmu.d7Evidence || null,

@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createVerify, generateKeyPairSync } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   ALLOWED_CUSTOM_KEYS,
   DATATRANSPORT_COMPONENT_NAMES,
@@ -12,6 +15,7 @@ import {
   EXPECTED_ALL_TEST_C_CHECK_IDS,
   EXPECTED_CONSOLE_C_CHECK_IDS,
   EXPECTED_T014_D7_CHECK_IDS,
+  EXPECTED_T014_D7_GATED_CHECK_IDS,
   EXPECTED_T014_D8_CHECK_IDS,
   EXPECTED_TEST_A_CHECK_IDS,
   EXPECTED_TEST_B_CHECK_IDS,
@@ -29,6 +33,7 @@ import {
   checkPackagedBundleForStageQaHook,
   computePcapClockOffset,
   computeUidNetstatsDelta,
+  detectD7OldBuildMode,
   evaluateBmgrResult,
   evaluateConsoleEvents,
   evaluateD15InFlightWindow,
@@ -2226,4 +2231,109 @@ test('Stage 2 qa_run marker validation, console isolation, D8 CDP prompt check, 
   assert.match(qaScript, /document\.getElementById\('diagnosticsConsentDialog'\)/);
   assert.match(qaScript, /open:\s*Boolean\(dlg && dlg\.open\)/);
   assert.doesNotMatch(qaScript, /findUiNodeByLabel\(uiNodes, 'I agree'\)/);
+});
+
+test('Fix 1 & 2: D8 preflight/AVD cache consistency and D7 oldBuildMode manifest detection + verify fail-closed', () => {
+  // Fix 1: t014-d8-production-qa must NOT gate tshark_cache or preflight on main_found;
+  // every AVD cache key encodes full AVD config and matches creation + test steps.
+  const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
+  const d8Job = yml.match(/^  t014-d8-production-qa:[\s\S]*?(?=^  [a-z0-9-]+:|\Z)/m);
+  assert.ok(d8Job, 'Missing t014-d8-production-qa job');
+  assert.doesNotMatch(d8Job[0], /main_found/);
+  assert.match(d8Job[0], /id:\s*preflight[\s\S]*?\/dev\/kvm/);
+  assert.equal((yml.match(/key:\s*avd-v2-api34-default-x86_64-pixel6-c\$\{\{\s*steps\.preflight\.outputs\.emulator_cores\s*\}\}-r4096M-d6000M-anim1-swangle-nowifi-(?:qa_ab|qa_consent_gate|qa_t014_shared)/g) || []).length, 8);
+  assert.equal((yml.match(/^\s*ram-size:\s*4096M\s*$/gm) || []).length, 17);
+  assert.equal((yml.match(/^\s*disk-size:\s*6000M\s*$/gm) || []).length, 17);
+  assert.equal((yml.match(/^\s*disable-animations:\s*true\s*$/gm) || []).length, 17);
+  assert.equal((yml.match(/^\s*force-avd-creation:\s*false\s*$/gm) || []).length, 17);
+
+  // Fix 2: detectD7OldBuildMode classifies XML & aapt2 manifests and fails closed on invalid input.
+  const legacyXml = '<manifest package="pl.kcswh.arcadepoker.stage"><application><provider android:name="com.google.firebase.provider.FirebaseInitProvider" /></application></manifest>';
+  const legacyAapt2 = 'E: manifest (line=1)\n  E: application (line=2)\n    E: provider (line=3)\n      A: android:name="com.google.firebase.provider.FirebaseInitProvider"';
+  const gatedXml = '<manifest package="pl.kcswh.arcadepoker.stage"><application><activity android:name=".MainActivity"/></application></manifest>';
+  const gatedAapt2 = 'E: manifest (line=1)\n  E: application (line=2)\n    E: activity (line=3)';
+
+  assert.deepEqual(
+    { determinable: detectD7OldBuildMode(legacyXml).determinable, mode: detectD7OldBuildMode(legacyXml).mode },
+    { determinable: true, mode: 'legacy' },
+  );
+  assert.deepEqual(
+    { determinable: detectD7OldBuildMode(legacyAapt2).determinable, mode: detectD7OldBuildMode(legacyAapt2).mode },
+    { determinable: true, mode: 'legacy' },
+  );
+  assert.deepEqual(
+    { determinable: detectD7OldBuildMode(gatedXml).determinable, mode: detectD7OldBuildMode(gatedXml).mode },
+    { determinable: true, mode: 'gated' },
+  );
+  assert.deepEqual(
+    { determinable: detectD7OldBuildMode(gatedAapt2).determinable, mode: detectD7OldBuildMode(gatedAapt2).mode },
+    { determinable: true, mode: 'gated' },
+  );
+  for (const badManifest of ['', '   ', '<manifest package="x"/>', 'random-error-text']) {
+    const res = detectD7OldBuildMode(badManifest);
+    assert.equal(res.determinable, false);
+    assert.equal(res.mode, 'unknown');
+  }
+
+  // Gated check set requires all gated checks (never passes with missing checks).
+  assert.ok(EXPECTED_T014_D7_GATED_CHECK_IDS.includes('d7_gated_pre_upgrade_clean'));
+  assert.ok(EXPECTED_T014_D7_GATED_CHECK_IDS.includes('d7_gated_upgrade_preserves_unset'));
+  assert.ok(EXPECTED_T014_D7_GATED_CHECK_IDS.includes('d7_gated_upgrade_preserves_denied'));
+  assert.ok(EXPECTED_T014_D7_GATED_CHECK_IDS.includes('d7_pre_no_diagnostics_network'));
+  assert.ok(EXPECTED_T014_D7_GATED_CHECK_IDS.includes('d7_no_diagnostics_network'));
+  const gatedAllPass = EXPECTED_T014_D7_GATED_CHECK_IDS.map((id) => ({ id, phase: 'D7', name: id, status: 'PASS', details: 'ok' }));
+  assert.equal(evaluateOverallStatus(gatedAllPass, EXPECTED_T014_D7_GATED_CHECK_IDS), 'PASS');
+  assert.notEqual(
+    evaluateOverallStatus(gatedAllPass.filter((c) => c.id !== 'd7_gated_upgrade_preserves_denied'), EXPECTED_T014_D7_GATED_CHECK_IDS),
+    'PASS',
+  );
+
+  // Markdown renders oldBuildMode cleanly for legacy, gated, and unknown.
+  const gatedMd = formatT014SummaryMarkdown({
+    title: 'D7',
+    overallStatus: 'PASS',
+    t014Pr: '1430',
+    t014Sha: TEST_SHA,
+    mainSha: TEST_SHA,
+    oldBuildMode: 'gated',
+    oldBuildModeReason: 'firebase_init_provider_absent',
+    checks: [],
+  });
+  assert.match(gatedMd, /`oldBuildMode=gated` \(firebase_init_provider_absent\)/);
+
+  // verify-t014-d7 fails closed with NOT_RUN (non-zero exit) when oldBuildMode cannot be determined.
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'qa-d7-mode-test-'));
+  try {
+    writeFileSync(
+      path.join(tmpDir, 't014-d7-emulator.json'),
+      JSON.stringify({
+        t014Pr: '1430',
+        t014Sha: TEST_SHA,
+        mainSha: TEST_SHA,
+        oldBuildMode: 'unknown',
+        oldBuildModeReason: 'unparseable_manifest',
+        executionCompleted: false,
+        checks: [{ id: 'd7_same_debug_signature', phase: 'D7', name: 'sig', status: 'PASS', details: 'ok' }],
+        windows: {},
+        routeDevByWindow: {},
+        pcapMarkers: [],
+      }),
+    );
+    let exitedNonZero = false;
+    try {
+      execFileSync('node', ['scripts/qa/android-diagnostics-qa.mjs', 'verify-t014-d7'], {
+        env: { ...process.env, QA_OUT_DIR: tmpDir, MAIN_FOUND: 'true', MAIN_SHA: TEST_SHA, T014_PR: '1430', T014_SHA: TEST_SHA },
+        stdio: 'pipe',
+      });
+    } catch {
+      exitedNonZero = true;
+    }
+    assert.equal(exitedNonZero, true);
+    const written = JSON.parse(readFileSync(path.join(tmpDir, 'summary.json'), 'utf8'));
+    assert.equal(written.overallStatus, 'NOT_RUN');
+    assert.equal(written.oldBuildMode, 'unknown');
+    assert.ok(written.checks.some((c) => c.id === 'd7_old_build_mode_undetermined' && c.status === 'NOT_RUN'));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

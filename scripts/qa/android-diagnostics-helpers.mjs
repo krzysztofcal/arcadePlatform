@@ -204,6 +204,17 @@ export const EXPECTED_T014_D7_CHECK_IDS = Object.freeze([
   'd7_no_diagnostics_network',
 ]);
 
+export const EXPECTED_T014_D7_GATED_CHECK_IDS = Object.freeze([
+  'd7_same_debug_signature',
+  'd7_gated_pre_upgrade_clean',
+  'd7_pre_network_verified',
+  'd7_pre_no_diagnostics_network',
+  'd7_gated_upgrade_preserves_unset',
+  'd7_gated_upgrade_preserves_denied',
+  'd7_network_verified',
+  'd7_no_diagnostics_network',
+]);
+
 export const EXPECTED_T014_D8_CHECK_IDS = Object.freeze([
   'd8_static_production_manifest_and_bundle',
   'd8_package_security_tests',
@@ -275,6 +286,7 @@ export const DEPENDENT_CHECK_IDS = new Set([
   ...EXPECTED_T014_WITHDRAWAL_B_CHECK_IDS.filter((id) => id !== 'd5_offline_withdraw_online'),
   ...EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS,
   ...EXPECTED_T014_D7_CHECK_IDS.filter((id) => id !== 'd7_same_debug_signature'),
+  ...EXPECTED_T014_D7_GATED_CHECK_IDS.filter((id) => id !== 'd7_same_debug_signature'),
   ...EXPECTED_T014_D8_CHECK_IDS.filter((id) => id !== 'd8_static_production_manifest_and_bundle' && id !== 'd8_package_security_tests'),
   ...EXPECTED_T014_D9_CHECK_IDS.filter((id) => id !== 'd9_same_debug_signature'),
   ...EXPECTED_T014_D9_CONSOLE_CHECK_IDS,
@@ -908,6 +920,40 @@ export function inspectMergedManifestForFirebaseInit(manifestText) {
     crashlyticsCollectionEnabled,
     providerMatches,
     reason: hasFirebaseInitProvider ? 'firebase_init_provider_present' : 'absent',
+  };
+}
+
+/**
+ * Determine whether the base (`main`) APK in D7 uses pre-T014 eager initialization (`legacy`,
+ * FirebaseInitProvider present) or T014 consent-gated initialization (`gated`, FirebaseInitProvider absent).
+ * Returns `{ determinable: false, mode: 'unknown', ... }` on empty/unparseable manifests.
+ */
+export function detectD7OldBuildMode(manifestText) {
+  const text = String(manifestText || '');
+  const base = inspectMergedManifestForFirebaseInit(text);
+  const hasManifestRoot = /<manifest\b|\bE:\s*manifest\b/i.test(text);
+  const hasApplicationEl = /<application\b|\bE:\s*application\b/i.test(text);
+  if (base.reason === 'empty_manifest' || !hasManifestRoot || !hasApplicationEl) {
+    return {
+      determinable: false,
+      mode: 'unknown',
+      reason: base.reason === 'empty_manifest' ? 'empty_manifest' : 'unparseable_manifest',
+      manifestInfo: base,
+    };
+  }
+  if (base.hasFirebaseInitProvider) {
+    return {
+      determinable: true,
+      mode: 'legacy',
+      reason: 'firebase_init_provider_present',
+      manifestInfo: base,
+    };
+  }
+  return {
+    determinable: true,
+    mode: 'gated',
+    reason: 'firebase_init_provider_absent',
+    manifestInfo: base,
   };
 }
 
@@ -1623,6 +1669,11 @@ const CHECK_METADATA = {
   d7_same_debug_signature: { phase: 'D7', name: 'main and T014 APKs share the exact debug signing certificate' },
   d7_main_legacy_files_present: { phase: 'D7', name: 'main APK run + crash produces legacy SDK files' },
   d7_upgrade_system_trigger_cleanup: { phase: 'D7', name: 'Upgrade to T014 + system-triggered start disables transport & cleans legacy files' },
+  d7_gated_pre_upgrade_clean: { phase: 'D7', name: 'Pre-upgrade T014 build (unset): 0 SDK files & components disabled before consent' },
+  d7_pre_network_verified: { phase: 'D7', name: 'D7 pre-upgrade internet control (eth0 route, non-diagnostics host)' },
+  d7_pre_no_diagnostics_network: { phase: 'D7', name: 'D7 pre-upgrade zero diagnostics traffic without consent' },
+  d7_gated_upgrade_preserves_unset: { phase: 'D7', name: 'Upgrade preserves unset consent -> prompt shown, transport disabled, 0 SDK files' },
+  d7_gated_upgrade_preserves_denied: { phase: 'D7', name: 'Upgrade preserves explicit denied -> still denied, gate disabled, 0 SDK files' },
   d7_network_verified: { phase: 'D7', name: 'D7 internet control (eth0 route, non-diagnostics host)' },
   d7_no_diagnostics_network: { phase: 'D7', name: 'D7 zero diagnostics traffic before consent' },
   d8_static_production_manifest_and_bundle: { phase: 'D8', name: 'Production APK manifest is eligible (Gate F) & www bundle omits the Stage QA hook' },
@@ -3048,6 +3099,9 @@ export function formatT014SummaryMarkdown(summary) {
   }
   if (summary.mainFound === false && summary.mainReason) {
     lines.push(`- **Main Preview Status**: **NOT_RUN** (${summary.mainReason})`);
+  }
+  if (summary.oldBuildMode) {
+    lines.push(`- **Old Build Mode (D7)**: \`oldBuildMode=${summary.oldBuildMode}\`${summary.oldBuildModeReason ? ` (${summary.oldBuildModeReason})` : ''}`);
   }
   if (summary.d9Versions) lines.push(`- **D9 Consent Versions**: \`${summary.d9Versions.baseVersion} -> ${summary.d9Versions.bumpedVersion}\``);
   lines.push('');
