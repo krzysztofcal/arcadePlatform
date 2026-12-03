@@ -1028,3 +1028,14 @@ test('JS diagnostics consent UI: first-launch prompt, Account toggle in #account
   assert.equal(progressDialog.dispatchEvent({ type: 'cancel' }), false, 'progress dialog prevents Android Back / cancel');
   assert.equal(progressDialog.open, true);
 });
+
+test('#1306 consent prompt is marked handled only on an explicit choice or dismissal, not when shown', () => {
+  const src = readFileSync(new URL('../mobile/poker/diagnostics.js', import.meta.url), 'utf8');
+  const start = src.indexOf('function showFirstLaunchPrompt(');
+  const createAt = src.indexOf("doc.createElement('dialog')", start);
+  assert.ok(start > 0 && createAt > start, 'showFirstLaunchPrompt found');
+  // Opening the Privacy link leaves the page; marking before user action would hide the prompt on return.
+  assert.equal(src.slice(start, createAt).includes('markPrompted()'), false, 'prompt must not be marked when it is shown');
+  const dismiss = src.slice(src.indexOf('function dismiss(event){', start), src.indexOf('wireModalTrap(dialog, closeBtn', start));
+  assert.match(dismiss, /markPrompted\(\);[\s\S]*dialog\.close\('dismiss'\)/, 'dismiss (close button / Back) marks the prompt handled');
+});
