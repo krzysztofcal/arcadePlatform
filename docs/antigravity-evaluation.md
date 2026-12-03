@@ -249,3 +249,24 @@ than retrying indefinitely.
   - one regression (D8 lost its KVM preflight while D7 gating was edited) and one outdated D7 premise. The coordinator found both from run evidence, and agy fixed them in one follow-up;
   - no weakened assertions; the Production-strip assertions were strengthened.
 - On the critical path. Coordinator about 2.5 h including CI waits (estimate). Coordinator tokens unknown; no measured net saving.
+
+### Attempt 28 — #1427 consent screen and privacy center, PR #1432 (Claude Code)
+
+- Five runs:
+  - Stage A: 852 s, stopped on a quota error with all T001–T013 changes uncommitted;
+  - one retry: immediate quota error;
+  - Stage B: one retry after a quota error, then done and pushed;
+  - UI follow-up: refused with "quota reached, resets in 115 h".
+
+  CLI-reported tokens: Stage A 1,266,376; Stage B and follow-up unknown (not recorded separately).
+- Integration and fixes:
+  - the coordinator integrated Stage A from the uncommitted worktree diff after review;
+  - the coordinator made two small fixes: the photo row for non-Google accounts (from agy-review), and sticky consent actions (CSS).
+- Quality:
+  - Stage A and Stage B matched the Spec Kit contract;
+  - no weakened assertions: the old single-prompt test was rewritten to equivalent new-screen assertions;
+  - the server ID-token verification was complete (signature, iss, aud, exp, iat, sub, kid, fail-closed) with a full negative test matrix.
+- Verification:
+  - full `Android Diagnostics QA` (`scenarios=all`) PASS on 7a34bceb (run 47123330799);
+  - the first two QA runs failed because they were dispatched from `main` with the old harness (coordinator error).
+- On the critical path. Coordinator about 4 h including CI and quota waits (estimate). Coordinator tokens unknown; no measured net saving. The weekly agy quota is now exhausted.
