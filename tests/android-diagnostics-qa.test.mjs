@@ -18,6 +18,7 @@ import {
   EXPECTED_TEST_C_CHECK_IDS,
   HISTORICAL_QA_SCENARIOS,
   QA_SCENARIO_JOBS,
+  STAGE_ALLOWED_CUSTOM_KEYS,
   T014_QA_SCENARIOS,
   VALID_QA_SCENARIOS,
   areComponentsDisabledInRuntime,
@@ -62,6 +63,7 @@ import {
   isInternetHost,
   isOfflineRouteAndDnsDown,
   isPidRunningInPidof,
+  isValidQaRunMarker,
   matchForbiddenPreConsentPaths,
   parseAndValidateRunAsAppDataListing,
   parseApksignerCertSha256,
@@ -86,10 +88,12 @@ import {
   scanObjectForPii,
   selectLatestArtifactRun,
   selectMainProcessPid,
+  selectNewestMainPreviewCommit,
   signServiceAccountJwt,
   summarizeAppDataCategories,
   validateCustomKeys,
   verifyCrashWindowLogcat,
+  verifyLiveNetlifyPreview,
 } from '../scripts/qa/android-diagnostics-helpers.mjs';
 
 const TEST_SHA = '92302ed8'.padEnd(40, '0');
@@ -347,8 +351,8 @@ test('android-diagnostics-qa workflow obeys permissions, timeout, and safe artif
   assert.match(yml, /^\s*t014Pr:\s*\n[\s\S]*?default:\s*'0'/m);
   assert.match(yml, /consent-gating-qa:/);
   assert.match(yml, /t014-consent-core-qa:/);
-  assert.match(yml, /t014-withdrawal-a-qa:/);
-  assert.match(yml, /t014-withdrawal-b-qa:\n    needs: \[resolve-scenarios, t014-withdrawal-a-qa\]/);
+  assert.match(yml, /t014-withdrawal-a-qa:\n    needs: \[resolve-scenarios\]/);
+  assert.match(yml, /t014-withdrawal-b-qa:\n    needs: \[resolve-scenarios\]/);
   assert.match(yml, /t014-d7-upgrade-qa:/);
   assert.match(yml, /t014-d8-production-qa:/);
   assert.match(yml, /t014-d9-build:/);
@@ -2050,9 +2054,13 @@ test('android-diagnostics-qa workflow supports scenario selection, Gradle/AVD/ts
     assert.match(jobSection[0], new RegExp(`needs\\.resolve-scenarios\\.outputs\\.${outputKey} == 'true'`));
   }
 
-  // Serial chain allows skipped upstream ONLY when unselected, never when failed.
-  assert.match(yml, /t014-withdrawal-a-qa:[\s\S]*?needs\.resolve-scenarios\.outputs\.run_core != 'true' && needs\.t014-consent-core-qa\.result == 'skipped'/);
-  assert.match(yml, /t014-d9-qa:[\s\S]*?needs\.resolve-scenarios\.outputs\.run_withdrawal != 'true' && needs\.t014-withdrawal-b-qa\.result == 'skipped'/);
+  // Parallel consent jobs: withdrawal-a/b depend only on resolve-scenarios; d9-qa depends on resolve-scenarios + d9-build.
+  assert.match(yml, /t014-withdrawal-a-qa:\n    needs: \[resolve-scenarios\]/);
+  assert.match(yml, /t014-withdrawal-b-qa:\n    needs: \[resolve-scenarios\]/);
+  assert.match(yml, /t014-d9-qa:\n    needs: \[resolve-scenarios, t014-d9-build\]/);
+  assert.doesNotMatch(yml, /needs\.t014-consent-core-qa\.result/);
+  assert.doesNotMatch(yml, /needs\.t014-withdrawal-a-qa\.result/);
+  assert.doesNotMatch(yml, /needs\.t014-withdrawal-b-qa\.result/);
 
   // Gradle cache and bounded 3-attempt retry across D7, D8, D9 builds.
   assert.equal((yml.match(/~\/\.gradle\/caches/g) || []).length, 3);
@@ -2061,15 +2069,161 @@ test('android-diagnostics-qa workflow supports scenario selection, Gradle/AVD/ts
 
   // AVD snapshot cache + cache-creation steps + -no-snapshot-save + preserved -tcpdump.
   assert.equal((yml.match(/~\/\.android\/avd\/\*/g) || []).length, 8);
-  assert.equal((yml.match(/if: steps\.avd_cache\.outputs\.cache-hit != 'true'/g) || []).length, 8);
+  assert.equal((yml.match(/if:.*steps\.avd_cache\.outputs\.cache-hit != 'true'/g) || []).length, 8);
   assert.equal((yml.match(/-no-snapshot-save\b/g) || []).length, 9);
   assert.equal((yml.match(/-tcpdump \$\{\{ runner\.temp \}\}\//g) || []).length, 9);
   assert.equal((yml.match(/tshark-ubuntu-24\.04-v1/g) || []).length, 8);
   assert.equal(Object.keys(QA_SCENARIO_JOBS).length, 7);
+
+  // Stage 2 parallel per-job QA_RUN_MARKER env vars and D7 main_found gating.
+  for (const marker of ['core', 'withdrawal-a', 'withdrawal-b', 'd9']) {
+    assert.equal((yml.match(new RegExp(`QA_RUN_MARKER: \\$\\{\\{ github\\.run_id \\}\\}-${marker}\\b`, 'g')) || []).length, 3);
+  }
+  assert.match(yml, /MAIN_FOUND: \$\{\{ steps\.resolve\.outputs\.main_found \}\}/);
+  assert.match(yml, /MAIN_REASON: \$\{\{ steps\.resolve\.outputs\.main_reason \}\}/);
+  assert.match(yml, /MAIN_HEAD_SHA: \$\{\{ steps\.resolve\.outputs\.main_head_sha \}\}/);
 
   // android-poc.yml adds isolated Gradle cache in debug-apk without altering signing or preview logic.
   const pocYml = readFileSync('.github/workflows/android-poc.yml', 'utf8');
   assert.match(pocYml, /~\/\.gradle\/caches/);
   assert.match(pocYml, /~\/\.gradle\/wrapper/);
   assert.match(pocYml, /sign-stage-aab:[\s\S]*?environment:\s*android-stage-signing/);
+});
+
+test('Stage 2 qa_run marker validation, console isolation, D8 CDP prompt check, and D7 walkback work fail-closed', async () => {
+  assert.deepEqual(STAGE_ALLOWED_CUSTOM_KEYS, ['channel', 'source_sha', 'code', 'stage', 'js_file', 'js_line', 'qa_run']);
+  assert.equal(isValidQaRunMarker('47070001-withdrawal-a'), true);
+  assert.equal(isValidQaRunMarker('UPPER'), false);
+  assert.equal(isValidQaRunMarker('bad_underscore'), false);
+  assert.equal(isValidQaRunMarker('a'.repeat(41)), false);
+
+  // qa_run is rejected unless allowStageQaRun=true AND channel is stage.
+  const nonStageQaRun = validateCustomKeys({ channel: ['stage'], source_sha: [TEST_SHA], qa_run: ['47070001-core'] }, TEST_SHA);
+  assert.equal(nonStageQaRun.ok, false);
+  assert.deepEqual(nonStageQaRun.disallowedKeys, ['qa_run']);
+
+  const prodChannelQaRun = validateCustomKeys(
+    { channel: ['production'], source_sha: [TEST_SHA], qa_run: ['47070001-core'] },
+    TEST_SHA,
+    { allowStageQaRun: true, expectedRunMarker: '47070001-core' },
+  );
+  assert.equal(prodChannelQaRun.ok, false);
+  assert.equal(prodChannelQaRun.channelOk, false);
+  assert.deepEqual(prodChannelQaRun.disallowedKeys, ['qa_run']);
+
+  const stageQaRunOk = validateCustomKeys(
+    { channel: ['stage'], source_sha: [TEST_SHA], qa_run: ['47070001-core'] },
+    TEST_SHA,
+    { allowStageQaRun: true, expectedRunMarker: '47070001-core' },
+  );
+  assert.equal(stageQaRunOk.ok, true);
+  assert.equal(stageQaRunOk.runMarkerOk, true);
+
+  const stageQaRunMismatch = validateCustomKeys(
+    { channel: ['stage'], source_sha: [TEST_SHA], qa_run: ['47070001-other'] },
+    TEST_SHA,
+    { allowStageQaRun: true, expectedRunMarker: '47070001-core' },
+  );
+  assert.equal(stageQaRunMismatch.ok, false);
+  assert.equal(stageQaRunMismatch.runMarkerOk, false);
+
+  assert.equal(checkPackagedBundleForStageQaHook({ 'mobile/diagnostics.js': 'PokerDiagnosticsQa.setRunMarker("x")' }).ok, false);
+
+  // Console window filters by source_sha + qa_run and counts ignored events separately.
+  const issuesById = new Map([
+    ['iss_fatal', { id: 'iss_fatal', title: 'CrashedByAdbException', errorType: 'FATAL' }],
+    ['iss_nf', { id: 'iss_nf', title: 'PokerDiagnostic.selftest', errorType: 'NON_FATAL' }],
+  ]);
+  const baseMs = Date.parse('2026-12-02T10:00:00.000Z');
+  const markerWin = evaluateT014ConsoleWindow({
+    events: [
+      { issueId: 'iss_nf', eventTime: new Date(baseMs + 1000).toISOString(), customKeys: { channel: 'stage', source_sha: TEST_SHA } },
+      { issueId: 'iss_nf', eventTime: new Date(baseMs + 2000).toISOString(), customKeys: { channel: 'stage', source_sha: TEST_SHA, qa_run: '47070001-d9', code: 'selftest', stage: 'handled' } },
+      { issueId: 'iss_fatal', eventTime: new Date(baseMs + 3000).toISOString(), customKeys: { channel: 'stage', source_sha: TEST_SHA, qa_run: '47070001-core' }, exceptions: [{ type: 'CrashedByAdbException' }] },
+      { issueId: 'iss_nf', eventTime: new Date(baseMs + 4000).toISOString(), customKeys: { channel: 'stage', source_sha: TEST_SHA, qa_run: '47070001-core', code: 'selftest', stage: 'handled' } },
+    ],
+    issuesById,
+    windowStartMs: baseMs,
+    windowEndMs: baseMs + 10_000,
+    expectedSha: TEST_SHA,
+    expectedRunMarker: '47070001-core',
+  });
+  assert.equal(markerWin.totalEventCount, 2);
+  assert.equal(markerWin.postCutoff.crashedByAdbFatalCount, 1);
+  assert.equal(markerWin.postCutoff.selftestHandledCount, 1);
+  assert.equal(markerWin.keyValidation.ok, true);
+  assert.deepEqual(markerWin.ignoredEvents, { missingMarkerCount: 1, otherMarkerCount: 1 });
+
+  // verifyLiveNetlifyPreview verifies build-info + stage-context-receipt.json fail-closed.
+  const headA = 'a'.repeat(40);
+  const deployId = 'b'.repeat(24);
+  const mockFetchOk = async (url) => {
+    if (url.includes('build-info.js')) {
+      return {
+        ok: true,
+        text: async () => `window.BUILD_INFO = ${JSON.stringify({
+          commitHash: headA,
+          context: 'deploy-preview',
+          reviewId: 1420,
+          siteName: 'playkcswh',
+          deployUrl: 'https://deploy-preview-1420--playkcswh.netlify.app',
+          deployId,
+        })};`,
+      };
+    }
+    return { ok: true, json: async () => ({ sourceSha: headA, deployId }) };
+  };
+  const liveOk = await verifyLiveNetlifyPreview({ prNumber: 1420, headSha: headA, fetchFn: mockFetchOk });
+  assert.equal(liveOk.ok, true);
+  const liveExpired = await verifyLiveNetlifyPreview({
+    prNumber: 1420,
+    headSha: headA,
+    fetchFn: async () => ({ ok: false, status: 404 }),
+  });
+  assert.equal(liveExpired.ok, false);
+  assert.equal(liveExpired.reason, 'build_info_http_404');
+
+  // selectNewestMainPreviewCommit walks back over main commits and returns NOT_RUN payload when none is live.
+  const mainCommits = ['1'.repeat(40), '2'.repeat(40), '3'.repeat(40)];
+  const walked = await selectNewestMainPreviewCommit({
+    commits: mainCommits,
+    mergeBaseSha: '4'.repeat(40),
+    resolveCommitPreview: async (sha) => (sha === '3'.repeat(40)
+      ? { prNumber: 1419, headSha: 'c'.repeat(40), checkoutRef: '3'.repeat(40) }
+      : { prNumber: 1421, headSha: 'd'.repeat(40), checkoutRef: '1'.repeat(40) }),
+    verifyLivePreview: async ({ prNumber }) => ({ ok: prNumber === 1419 }),
+  });
+  assert.equal(walked.found, true);
+  assert.equal(walked.mainHeadSha, '1'.repeat(40));
+  assert.equal(walked.mainSha, '3'.repeat(40));
+  assert.equal(walked.mainPr, 1419);
+  assert.equal(walked.walkedBackCommits, 2);
+
+  const noneLive = await selectNewestMainPreviewCommit({
+    commits: mainCommits,
+    resolveCommitPreview: async () => ({ prNumber: 1421, headSha: 'd'.repeat(40), checkoutRef: '1'.repeat(40) }),
+    verifyLivePreview: async () => ({ ok: false }),
+  });
+  assert.equal(noneLive.found, false);
+  assert.match(noneLive.reason, /across 3 recent main commit/);
+
+  const notRunMd = formatT014SummaryMarkdown({
+    title: 'D7',
+    overallStatus: 'NOT_RUN',
+    t014Pr: '1426',
+    t014Sha: TEST_SHA,
+    mainFound: false,
+    mainHeadSha: '1'.repeat(40),
+    mainReason: noneLive.reason,
+    checks: [],
+  });
+  assert.match(notRunMd, /\*\*Overall Status\*\*: \*\*NOT_RUN\*\*/);
+  assert.match(notRunMd, /Main Preview Status\*\*: \*\*NOT_RUN\*\*/);
+
+  // Harness checks D8 static enabled='true' and D8 prompt via CDP diagnosticsConsentDialog.open.
+  const qaScript = readFileSync('scripts/qa/android-diagnostics-qa.mjs', 'utf8');
+  assert.match(qaScript, /manifest\.pokerDiagnosticsEnabled !== 'true'/);
+  assert.match(qaScript, /document\.getElementById\('diagnosticsConsentDialog'\)/);
+  assert.match(qaScript, /open:\s*Boolean\(dlg && dlg\.open\)/);
+  assert.doesNotMatch(qaScript, /findUiNodeByLabel\(uiNodes, 'I agree'\)/);
 });

@@ -1,5 +1,9 @@
 import { appendFileSync } from 'node:fs';
-import { selectLatestArtifactRun } from './android-diagnostics-helpers.mjs';
+import {
+  selectLatestArtifactRun,
+  selectNewestMainPreviewCommit,
+  verifyLiveNetlifyPreview,
+} from './android-diagnostics-helpers.mjs';
 
 const PR_RE = /^[1-9][0-9]*$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -132,31 +136,27 @@ async function resolveMergedPrPreviewForCommit({ repo, commitSha, token }) {
 }
 
 async function resolveMainWithPreview({ repo, t014Sha, token }) {
-  const mainCommit = await githubGet(`https://api.github.com/repos/${repo}/commits/main`, token);
-  const mainSha = mainCommit?.sha;
-  if (!mainSha || !/^[0-9a-f]{40}$/.test(mainSha)) {
+  const recentCommits = await githubGet(
+    `https://api.github.com/repos/${repo}/commits?sha=main&per_page=20`,
+    token,
+  );
+  const commits = Array.isArray(recentCommits) ? recentCommits : [];
+  const mainHeadSha = commits[0]?.sha;
+  if (!mainHeadSha || !/^[0-9a-f]{40}$/.test(mainHeadSha)) {
     throw new Error('Failed to resolve main HEAD SHA');
   }
-  let preview = await resolveMergedPrPreviewForCommit({ repo, commitSha: mainSha, token });
   let mergeBaseSha = '';
-  if (!preview && t014Sha) {
-    const compare = await githubGet(`https://api.github.com/repos/${repo}/compare/${mainSha}...${t014Sha}`, token);
+  if (t014Sha) {
+    const compare = await githubGet(`https://api.github.com/repos/${repo}/compare/${mainHeadSha}...${t014Sha}`, token);
     mergeBaseSha = compare?.merge_base_commit?.sha || '';
-    if (/^[0-9a-f]{40}$/.test(mergeBaseSha)) {
-      preview = await resolveMergedPrPreviewForCommit({ repo, commitSha: mergeBaseSha, token });
-    }
   }
-  if (!preview) {
-    throw new Error(
-      `BLOCKED: no live Netlify Deploy Preview found for main (${mainSha})${mergeBaseSha ? ` or merge-base (${mergeBaseSha})` : ''}`,
-    );
-  }
-  return {
-    mainSha,
-    mainPr: preview.prNumber,
-    mainPreviewSha: preview.headSha,
-    mainCheckoutRef: preview.checkoutRef,
-  };
+  return selectNewestMainPreviewCommit({
+    commits,
+    mergeBaseSha,
+    maxCommits: 20,
+    resolveCommitPreview: (commitSha) => resolveMergedPrPreviewForCommit({ repo, commitSha, token }),
+    verifyLivePreview: ({ prNumber, headSha }) => verifyLiveNetlifyPreview({ prNumber, headSha }),
+  });
 }
 
 async function main() {
@@ -195,15 +195,27 @@ async function main() {
     }
     if (resolveMain) {
       const mainInfo = await resolveMainWithPreview({ repo, t014Sha: resolvedT014Sha, token });
-      lines.push(
-        `main_sha=${mainInfo.mainSha}`,
-        `main_pr=${mainInfo.mainPr}`,
-        `main_preview_sha=${mainInfo.mainPreviewSha}`,
-        `main_checkout_ref=${mainInfo.mainCheckoutRef}`,
-      );
-      process.stdout.write(
-        `Resolved main HEAD (${mainInfo.mainSha}) -> PR #${mainInfo.mainPr} preview SHA ${mainInfo.mainPreviewSha} (${mainInfo.mainCheckoutRef})\n`,
-      );
+      if (mainInfo.found) {
+        lines.push(
+          'main_found=true',
+          `main_sha=${mainInfo.mainSha}`,
+          `main_head_sha=${mainInfo.mainHeadSha}`,
+          `main_pr=${mainInfo.mainPr}`,
+          `main_preview_sha=${mainInfo.mainPreviewSha}`,
+          `main_checkout_ref=${mainInfo.mainCheckoutRef}`,
+        );
+        process.stdout.write(
+          `Resolved main commit (${mainInfo.mainSha}, HEAD ${mainInfo.mainHeadSha}, walkedBack=${mainInfo.walkedBackCommits}) -> PR #${mainInfo.mainPr} preview SHA ${mainInfo.mainPreviewSha} (${mainInfo.mainCheckoutRef})\n`,
+        );
+      } else {
+        const cleanReason = String(mainInfo.reason || 'No live Netlify Deploy Preview found on recent main commits').replace(/[\r\n]+/g, ' ');
+        lines.push(
+          'main_found=false',
+          `main_head_sha=${mainInfo.mainHeadSha || ''}`,
+          `main_reason=${cleanReason}`,
+        );
+        process.stdout.write(`D7 main preview unresolved (NOT_RUN): ${cleanReason}\n`);
+      }
     }
     if (outputPath) {
       appendFileSync(outputPath, `${lines.join('\n')}\n`, 'utf8');

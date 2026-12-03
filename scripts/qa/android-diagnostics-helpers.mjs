@@ -9,7 +9,19 @@ export const ALLOWED_CUSTOM_KEYS = Object.freeze([
   'js_line',
 ]);
 
+export const STAGE_ALLOWED_CUSTOM_KEYS = Object.freeze([
+  ...ALLOWED_CUSTOM_KEYS,
+  'qa_run',
+]);
+
+export const QA_RUN_MARKER_RE = /^[a-z0-9-]{1,40}$/;
+
 const ALLOWED_KEY_SET = new Set(ALLOWED_CUSTOM_KEYS);
+const STAGE_ALLOWED_KEY_SET = new Set(STAGE_ALLOWED_CUSTOM_KEYS);
+
+export function isValidQaRunMarker(marker) {
+  return typeof marker === 'string' && QA_RUN_MARKER_RE.test(marker);
+}
 
 export const DIAGNOSTICS_HOST_PATTERNS = Object.freeze([
   /crashlytics/i,
@@ -1042,26 +1054,35 @@ function collectFromParsedJson(node, state, pathHint) {
   }
 }
 
-export function validateCustomKeys(customKeysMap, expectedSha) {
+export function validateCustomKeys(customKeysMap, expectedSha, options = {}) {
   const keys = Object.keys(customKeysMap || {});
-  const disallowedKeys = keys.filter((k) => !ALLOWED_KEY_SET.has(k)).sort();
+  const channelValues = Array.isArray(customKeysMap?.channel) ? customKeysMap.channel : [];
+  const channelOk = channelValues.length > 0 && channelValues.every((v) => v === 'stage');
+  const allowQaRun = Boolean(options?.allowStageQaRun) && channelOk;
+  const activeAllowlist = allowQaRun ? STAGE_ALLOWED_CUSTOM_KEYS : ALLOWED_CUSTOM_KEYS;
+  const activeKeySet = allowQaRun ? STAGE_ALLOWED_KEY_SET : ALLOWED_KEY_SET;
+
+  const disallowedKeys = keys.filter((k) => !activeKeySet.has(k)).sort();
   const safeKeys = {};
-  for (const key of ALLOWED_CUSTOM_KEYS) {
+  for (const key of activeAllowlist) {
     if (Object.hasOwn(customKeysMap, key)) {
       safeKeys[key] = [...customKeysMap[key]];
     }
   }
 
-  const channelValues = safeKeys.channel || [];
   const shaValues = safeKeys.source_sha || [];
-  const channelOk = channelValues.length > 0 && channelValues.every((v) => v === 'stage');
   const shaOk = Boolean(expectedSha) && shaValues.length > 0 && shaValues.every((v) => v === expectedSha);
+  const expectedRunMarker = typeof options?.expectedRunMarker === 'string' ? options.expectedRunMarker.trim() : '';
+  const runMarkerValues = safeKeys.qa_run || [];
+  const runMarkerOk = !expectedRunMarker
+    || (allowQaRun && runMarkerValues.length > 0 && runMarkerValues.every((v) => v === expectedRunMarker));
 
   return {
-    ok: disallowedKeys.length === 0 && channelOk && shaOk,
+    ok: disallowedKeys.length === 0 && channelOk && shaOk && runMarkerOk,
     disallowedKeys,
     channelOk,
     shaOk,
+    runMarkerOk,
     allowlistedKeys: safeKeys,
   };
 }
@@ -2673,7 +2694,7 @@ export function checkPackagedBundleForStageQaHook(filesMap) {
   const forbiddenPatterns = [
     { kind: 'stage_qa_marker', re: /STAGE_QA_(?:START|END)/ },
     { kind: 'poker_diagnostics_qa', re: /\bPokerDiagnosticsQa\b/ },
-    { kind: 'qa_hook_method', re: /\b(?:qaCrashAfterCutoff|qaCrashDuringPrefsWrite|qaCrashBeforeCutoff|qaFailNextPrefsWrite|qaFailNextCleanup)\b/ },
+    { kind: 'qa_hook_method', re: /\b(?:setRunMarker|qaCrashAfterCutoff|qaCrashDuringPrefsWrite|qaCrashBeforeCutoff|qaFailNextPrefsWrite|qaFailNextCleanup)\b/ },
   ];
   const findings = [];
   for (const [relPath, content] of Object.entries(filesMap || {}).sort(([a], [b]) => a.localeCompare(b))) {
@@ -2860,6 +2881,7 @@ export function evaluateT014ConsoleWindow({
   windowEndMs = Number.POSITIVE_INFINITY,
   cutoffMs = null,
   expectedSha = '',
+  expectedRunMarker = '',
 }) {
   const preCutoffEvents = [];
   const postCutoffEvents = [];
@@ -2867,6 +2889,8 @@ export function evaluateT014ConsoleWindow({
   const customKeys = Object.create(null);
   const piiFindings = [];
   const issueSummariesMap = new Map();
+  let ignoredMissingMarkerCount = 0;
+  let ignoredOtherMarkerCount = 0;
 
   const summarizeCounts = (list) => {
     let fatalCount = 0;
@@ -2897,6 +2921,17 @@ export function evaluateT014ConsoleWindow({
     const evTimeMs = Date.parse(ev.eventTime || '');
     if (!Number.isFinite(evTimeMs) || evTimeMs < windowStartMs || evTimeMs > windowEndMs) continue;
     if (!expectedSha || ev.customKeys?.source_sha !== expectedSha) continue;
+    if (expectedRunMarker) {
+      const evMarker = ev.customKeys?.qa_run;
+      if (!evMarker) {
+        ignoredMissingMarkerCount += 1;
+        continue;
+      }
+      if (evMarker !== expectedRunMarker) {
+        ignoredOtherMarkerCount += 1;
+        continue;
+      }
+    }
 
     const details = extractConsoleEventDetails(ev, issuesById);
     const entry = { ev, evTimeMs, details };
@@ -2918,7 +2953,10 @@ export function evaluateT014ConsoleWindow({
     }
   }
 
-  const rawKeyVal = validateCustomKeys(customKeys, expectedSha);
+  const rawKeyVal = validateCustomKeys(customKeys, expectedSha, {
+    allowStageQaRun: Boolean(expectedRunMarker),
+    expectedRunMarker,
+  });
   return {
     totalEventCount: allMatchedEvents.length,
     preCutoff: summarizeCounts(preCutoffEvents),
@@ -2930,6 +2968,10 @@ export function evaluateT014ConsoleWindow({
     piiOk: piiFindings.length === 0,
     piiFindings,
     issueSummaries: [...issueSummariesMap.values()].sort((a, b) => a.issueId.localeCompare(b.issueId)),
+    ignoredEvents: {
+      missingMarkerCount: ignoredMissingMarkerCount,
+      otherMarkerCount: ignoredOtherMarkerCount,
+    },
   };
 }
 
@@ -3001,6 +3043,12 @@ export function formatT014SummaryMarkdown(summary) {
     `- **T014 PR**: #${summary.t014Pr || '0'} (\`${summary.t014Sha || ''}\`)`,
   ];
   if (summary.mainSha) lines.push(`- **Main SHA (D7)**: \`${summary.mainSha}\``);
+  if (summary.mainHeadSha && summary.mainHeadSha !== summary.mainSha) {
+    lines.push(`- **Main HEAD (walked back to live preview)**: \`${summary.mainHeadSha}\``);
+  }
+  if (summary.mainFound === false && summary.mainReason) {
+    lines.push(`- **Main Preview Status**: **NOT_RUN** (${summary.mainReason})`);
+  }
   if (summary.d9Versions) lines.push(`- **D9 Consent Versions**: \`${summary.d9Versions.baseVersion} -> ${summary.d9Versions.bumpedVersion}\``);
   lines.push('');
   lines.push('| Check | Phase | Result | Details |');
@@ -3067,6 +3115,10 @@ export function formatT014SummaryMarkdown(summary) {
     lines.push('');
     lines.push('### Crashlytics Console Verification');
     lines.push(`- Matched console events: \`${summary.console.totalEventCount ?? 0}\``);
+    if (summary.console.qaRunMarker) {
+      const ig = summary.console.ignoredMarkerEvents || {};
+      lines.push(`- QA run marker (\`qa_run\`): \`${summary.console.qaRunMarker}\` (ignored events: missing=\`${ig.missingMarkerCount ?? 0}\`, other=\`${ig.otherMarkerCount ?? 0}\`)`);
+    }
     lines.push(`- Console allowlisted custom keys: \`${JSON.stringify(summary.console.allowlistedKeys || {})}\``);
     lines.push(`- Console issues: \`${JSON.stringify(summary.console.issueSummaries || [])}\``);
   }
@@ -3381,4 +3433,106 @@ export function formatQaScenarioOverviewMarkdown(overview) {
   }
   lines.push('');
   return lines.join('\n');
+}
+
+/**
+ * Verify that a Deploy Preview origin is live and serves matching build-info and stage-context receipt for headSha.
+ */
+export async function verifyLiveNetlifyPreview({ prNumber, headSha, fetchFn = fetch }) {
+  const num = Number(prNumber);
+  if (!Number.isSafeInteger(num) || num < 1 || !/^[0-9a-f]{40}$/.test(headSha || '')) {
+    return { ok: false, reason: 'invalid_pr_or_sha' };
+  }
+  const origin = `https://deploy-preview-${num}--playkcswh.netlify.app`;
+  const read = async (url, asText = false) => {
+    const res = await fetchFn(url, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    if (!res.ok) return { ok: false, status: res.status };
+    return { ok: true, value: asText ? await res.text() : await res.json() };
+  };
+
+  try {
+    const buildRes = await read(`${origin}/js/build-info.js?sha=${headSha}`, true);
+    if (!buildRes.ok) return { ok: false, reason: `build_info_http_${buildRes.status}` };
+    const buildMatch = String(buildRes.value || '').match(/window\.BUILD_INFO\s*=\s*(\{[\s\S]*\})\s*;?\s*$/);
+    if (!buildMatch) return { ok: false, reason: 'build_info_invalid' };
+    const build = JSON.parse(buildMatch[1]);
+    if (
+      build.commitHash !== headSha
+      || build.context !== 'deploy-preview'
+      || Number(build.reviewId) !== num
+      || build.siteName !== 'playkcswh'
+      || build.deployUrl !== origin
+      || !/^[a-f0-9]{24}$/.test(build.deployId || '')
+    ) {
+      return { ok: false, reason: 'build_info_mismatch' };
+    }
+
+    const receiptRes = await read(`${origin}/netlify/functions/_generated/stage-context-receipt.json?sha=${headSha}`, false);
+    if (!receiptRes.ok) return { ok: false, reason: `receipt_http_${receiptRes.status}` };
+    const receipt = receiptRes.value;
+    if (!receipt || receipt.sourceSha !== headSha || receipt.deployId !== build.deployId) {
+      return { ok: false, reason: 'receipt_mismatch' };
+    }
+
+    return { ok: true, origin, deployId: build.deployId };
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || err).slice(0, 120) };
+  }
+}
+
+/**
+ * Walk back over recent main commits (bounded by maxCommits) and pick the newest commit whose merged PR head
+ * still has a live, verifiable Deploy Preview. Returns { found: false, ... } if none is available.
+ */
+export async function selectNewestMainPreviewCommit({
+  commits = [],
+  mergeBaseSha = '',
+  resolveCommitPreview,
+  verifyLivePreview,
+  maxCommits = 20,
+}) {
+  const candidates = [];
+  const seen = new Set();
+  for (const rawSha of (commits || []).slice(0, maxCommits)) {
+    const sha = typeof rawSha === 'string' ? rawSha : rawSha?.sha;
+    if (/^[0-9a-f]{40}$/.test(sha || '') && !seen.has(sha)) {
+      seen.add(sha);
+      candidates.push(sha);
+    }
+  }
+  const mainHeadSha = candidates[0] || '';
+  if (/^[0-9a-f]{40}$/.test(mergeBaseSha || '') && !seen.has(mergeBaseSha)) {
+    seen.add(mergeBaseSha);
+    candidates.push(mergeBaseSha);
+  }
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const commitSha = candidates[i];
+    const preview = await resolveCommitPreview(commitSha);
+    if (!preview) continue;
+    const live = await verifyLivePreview({ prNumber: preview.prNumber, headSha: preview.headSha });
+    if (!live || live.ok !== true) continue;
+    return {
+      found: true,
+      mainSha: commitSha,
+      mainHeadSha,
+      mainPr: preview.prNumber,
+      mainPreviewSha: preview.headSha,
+      mainCheckoutRef: preview.checkoutRef,
+      walkedBackCommits: i,
+    };
+  }
+
+  return {
+    found: false,
+    mainHeadSha,
+    checkedCount: candidates.length,
+    reason: mainHeadSha
+      ? `No live verifiable Netlify Deploy Preview found across ${candidates.length} recent main commit(s) (HEAD ${mainHeadSha})`
+      : 'No main commits available to resolve a live Netlify Deploy Preview',
+  };
 }
