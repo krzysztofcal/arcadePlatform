@@ -3955,7 +3955,8 @@ function cmdVerifyD8Static() {
   if (!apkPath || !wwwDir) throw new Error('Usage: verify-d8-static <apkPath> <wwwDir>');
   const dumped = dumpApkMergedManifest(apkPath);
   const manifest = inspectT014MergedManifest(dumped.text, 'pl.kcswh.arcadepoker');
-  if (!manifest.ok || manifest.pokerDiagnosticsEnabled !== 'false') {
+  // #1306 Gate F: the Production artifact is consent-eligible (the SDK still starts only after consent).
+  if (!manifest.ok || manifest.pokerDiagnosticsEnabled !== 'true') {
     throw new Error(`D8 static manifest check failed: ok=${manifest.ok}, pokerDiagnosticsEnabled=${manifest.pokerDiagnosticsEnabled}, hasFirebaseInit=${manifest.hasFirebaseInitProvider}`);
   }
   const bundleFiles = collectTextFilesMap(wwwDir);

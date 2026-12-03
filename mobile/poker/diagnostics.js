@@ -227,8 +227,9 @@
   }
 
   function showFirstLaunchPrompt(bridge){
+    // Mark the prompt as handled only on an explicit choice or dismissal. Opening the Privacy
+    // link leaves the page; the prompt must return on the next lobby load while the state is unset.
     if (doc.getElementById('diagnosticsConsentDialog') || wasPrompted()) return;
-    markPrompted();
 
     var dialog = doc.createElement('dialog');
     dialog.id = 'diagnosticsConsentDialog';
@@ -323,6 +324,7 @@
         if (event && event.preventDefault) event.preventDefault();
         return;
       }
+      markPrompted();
       if (dialog.open) dialog.close('dismiss');
     }
 
@@ -335,6 +337,7 @@
       errorEl.hidden = true;
       Promise.resolve(bridge.setConsent({ granted: false })).then(function(){
         setBusy(false);
+        markPrompted();
         if (dialog.open) dialog.close('declined');
       }).catch(function(){
         setBusy(false);
@@ -351,6 +354,7 @@
       Promise.resolve(bridge.setConsent({ granted: true })).then(function(result){
         setBusy(false);
         if (result && result.state === 'granted') {
+          markPrompted();
           if (dialog.open) dialog.close('granted');
           return;
         }
