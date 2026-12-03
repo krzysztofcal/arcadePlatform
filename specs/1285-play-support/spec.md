@@ -1,6 +1,6 @@
 # Supporter Badges V1 — Specification
 
-> OWNER approved T013 implementation on 2026-12-02. T008.6 remains open and must pass with checkout OFF before the first T020A test purchase. Run that smoke at the start of one separately authorized supervised Stage window. Production retains separate gates.
+> The [2026-12-03 OWNER decision](https://github.com/krzysztofcal/arcadePlatform/issues/1285#issuecomment-7376832302) accepts the recovered checkout-OFF T008.6 evidence and defers historical Stage deploy and Publisher key retirement to T024. The first T020A purchase still needs separate OWNER GO. Production retains separate gates.
 > Canonical issue: https://github.com/krzysztofcal/arcadePlatform/issues/1285
 > Plan review: https://github.com/krzysztofcal/arcadePlatform/issues/1285#issuecomment-7204794686
 
