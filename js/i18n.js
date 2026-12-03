@@ -604,6 +604,8 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     privacyPolicyLink: { en: 'Privacy policy', pl: 'Polityka prywatności' },
     privacyRowCrash: { en: 'Crash reports', pl: 'Raporty o awariach' },
     privacyRowPhoto: { en: 'Google profile photo', pl: 'Zdjęcie profilowe Google' },
+    privacyRowAnalytics: { en: 'Website analytics', pl: 'Analityka strony' },
+    privacyAnalyticsOpen: { en: 'Manage analytics', pl: 'Zarządzaj analityką' },
     privacyStateOn: { en: 'On', pl: 'Włączone' },
     privacyStateOff: { en: 'Off', pl: 'Wyłączone' },
     privacyStatePendingSignIn: { en: 'On after Google sign-in', pl: 'Włączone po zalogowaniu przez Google' },
