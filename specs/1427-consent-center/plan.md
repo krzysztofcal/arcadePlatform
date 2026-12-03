@@ -2,51 +2,52 @@
 
 **Branch**: `1427-consent-center` | **Date**: 2026-12-03 | **Spec**: [spec.md](spec.md)
 
-**Input**: Feature specification from `/specs/1427-consent-center/spec.md`
+**Input**: Feature specification from `/specs/1427-consent-center/spec.md` (clarified 2026-12-03)
 
 ## Summary
 
-The work has three parts:
-- **Consent screen:** replace the single-purpose crash-report prompt in the Android app with one consent screen that has per-item switches plus "Reject all", "Accept all" and "Save".
-- **Privacy section:** add a "Privacy and consents" section to `account.html`, which serves both the website and the APK.
-- **Photo choice:** fold the Google photo choice into both, by handing over to the existing photo panel.
+The work has four parts:
+- **Consent screen:** one Android screen with crash and photo switches plus "Reject all", "Accept all" and "Save". It replaces the crash prompt and is shown until a first explicit choice.
+- **Pending photo choice:** a photo "yes" before sign-in is kept on the device. The next Google sign-in imports the photo with the proof from that same sign-in:
+  - the existing `providerToken` (website and Stage browser OAuth);
+  - a new Google **ID token** proof (Production native sign-in), verified on the server.
+- **Privacy section:** "Privacy and consents" in `account.html`, on the website and in the APK.
+- **Policy:** a Privacy policy update (a8) for the new consent place and timing.
 
-Everything reuses existing stores and flows:
-- the #1306 native crash consent;
-- the Google photo endpoint and client;
-- Klaro via `window.ArcadeConsent`.
-
-There are no server, schema or native changes. The decisions are in [research.md](research.md), R1–R13.
+The decisions are in [research.md](research.md), R1–R14.
 
 ## Technical Context
 
-**Language/Version**: Browser JavaScript (ES5-style IIFEs, JSP-compatible, no modules); HTML/CSS. The Android shell is Capacitor 8 and is not changed.
+**Language/Version**: Browser JavaScript (ES5-style IIFEs, JSP-compatible, no modules); Node 20 ESM for Netlify functions; HTML/CSS. There are no native (Java) changes.
 
 **Primary Dependencies**:
-- `mobile/poker/diagnostics.js` (APK-only consent UI and the `PokerDiagnostics` bridge);
-- `js/profile-google-photo.js` (`window.ProfileGooglePhoto`);
-- `js/account-page.js`;
-- `js/consent-services.js` (`window.ArcadeConsent.showManager`);
-- `js/i18n.js` (`window.I18N`).
+- `mobile/poker/diagnostics.js`, `mobile/poker/runtime.js`;
+- `js/profile-google-photo.js`, `js/account-page.js`, `js/consent-services.js`, `js/i18n.js`;
+- `netlify/functions/profile-google-photo.mjs` and `_shared/profile-google-photo.mjs`;
+- `node:crypto` for the JWT check. No new package.
 
-**Storage**: No new storage. Existing: native SharedPreferences (crash), the server photo consent, Klaro. New: the `localStorage` marker `arcade.photoOffer.v1:<userId>` and the `sessionStorage` key `mobilePokerPhotoOfferPrompted`.
+**Storage**: No schema change. New device-local `localStorage` keys: `arcade.photoConsent.v1` and `arcade.consentScreen.v1`.
 
-**Testing**: `node --test`, extending existing files only (`tests/mobile-poker-security.test.mjs`, `tests/android-diagnostics-qa.test.mjs`), plus the `Android Diagnostics QA` workflow.
+**Testing**: `node --test`, extending existing files only. Plus the `Android Diagnostics QA` workflow.
 
-**Target Platform**: The Android app (Stage and Production packages) and the website `account.html`.
+**Target Platform**: The Android app (Stage: browser OAuth; Production: native sign-in) and the website `account.html`.
 
-**Project Type**: Web pages plus a Capacitor mobile wrapper that packages the same pages.
+**Project Type**: Web pages and Netlify functions, plus a Capacitor wrapper that packages the same pages.
 
-**Performance Goals**: The consent screen appears within the existing launch-overlay wait. The photo status GET is lobby-only with a 3 s timeout.
+**Performance Goals**:
+- The screen appears within the existing launch-overlay wait.
+- The anonymous notice GET has a 3 s timeout.
+- The Google JWKS is cached in memory per function instance.
 
 **Constraints**:
-- Fail closed: no row when state is unknown, and no consent without an explicit action.
-- CSP: no new script file.
-- CSS one line per selector, scoped under `.account-privacy` and `.consent-screen`.
+- Fail closed: no row without a notice, no import without proof, no consent without an action.
+- No new script file, so no CSP change.
+- The SRI hash for `js/profile-google-photo.js` is updated.
 - `klog` only.
-- The dialog pattern from skills.md → Application dialogs.
+- One-line CSS scoped under `.account-privacy` and `.consent-screen`.
+- Tokens are never logged or stored.
 
-**Scale/Scope**: About 6 source files, 2 test files and 1 QA harness. Three consent purposes.
+**Scale/Scope**: About 9 source files, 3 test files, 1 QA harness and 1 legal text update (EN/PL).
 
 ## Constitution Check
 
@@ -54,15 +55,15 @@ There are no server, schema or native changes. The decisions are in [research.md
 
 | Gate | Status | Evidence |
 |---|---|---|
-| I. Simplicity and existing mechanisms | PASS | No new file or dependency. Extends `diagnostics.js`, `account-page.js` and `profile-google-photo.js`. Photo grant and withdraw stay in the existing panel. Analytics uses the existing `ArcadeConsent.showManager` (R1, R7). |
-| II. Authoritative runtime boundaries | PASS (N/A) | No poker, WS or table code is touched. |
-| III. Fail-closed and environment separation | PASS | An unknown photo state means no row or "Unavailable". A failed `setConsent` stops the save (R12). No Production target; `DIAGNOSTICS_COLLECTION` and `GOOGLE_PHOTO_IMPORT_ENABLED` are unchanged. |
-| IV. Platform, logging, style | PASS | IIFE and global pattern, `klog`, no new script so no CSP change, SRI hash for `js/profile-google-photo.js` updated in `account.html`, scoped one-line CSS. |
-| V. Fundamental tests, concrete plans | PASS | Only consent-recording invariants, in existing test files (R13). No rendering, CSS or glue tests. Concrete paths and functions are given below. No git commands. |
-| VI. VPS checkout placement | PASS | agy works in its own `agy/1427-*` worktree created through `scripts/ops/agent-workdir-preflight.mjs`. |
-| Deployment gates | PASS | Production AAB, WWW Candidate and Publish stay OWNER-gated and are out of scope. |
+| I. Simplicity and existing mechanisms | PASS | Extends the existing `import` action, consent record, panel, `ArcadeConsent.showManager` and T014 consent. No new file, dependency or migration. The D3 rule is one flag (R5). The ID-token proof is the smallest way to drop the second Google step that the OWNER chose (R2). |
+| II. Authoritative runtime boundaries | PASS (N/A) | No poker, WS or table code. |
+| III. Fail-closed and environment separation | PASS | Audience env unset → `idToken` rejected. A failed notice read → no photo row. Save failure → stop (R10). The pending choice is consumed once (R4). The Production env value and policy publication need OWNER GO (R11, R12). |
+| IV. Platform, logging, style | PASS | IIFEs, `klog`, no CSP change, SRI updated, scoped CSS. |
+| V. Fundamental tests, concrete plans | PASS | The server proof verification is a backend business rule. Consent invariants go in existing files. No UI, CSS or glue tests (R13). Concrete paths, no git commands. |
+| VI. VPS checkout placement | PASS | agy uses its own `agy/1427-*` worktree through `scripts/ops/agent-workdir-preflight.mjs`. |
+| Deployment gates | PASS | Production AAB, Production env, WWW Candidate and Publish stay OWNER-gated and out of scope. |
 
-**Post-design re-check (after Phase 1):** PASS. The data model adds only a UX marker, and the contracts reuse existing endpoints.
+**Post-design re-check:** PASS. The anonymous GET exposes only public configuration (notice version), with no DB access.
 
 ## Project Structure
 
@@ -70,51 +71,62 @@ There are no server, schema or native changes. The decisions are in [research.md
 
 ```text
 specs/1427-consent-center/
-├── spec.md
+├── spec.md                  # with Clarifications 2026-12-03
 ├── checklists/requirements.md
-├── plan.md              # this file
-├── research.md          # R1–R13
+├── plan.md
+├── research.md
 ├── data-model.md
 ├── quickstart.md
 ├── contracts/consent-ui.md
-└── tasks.md             # $speckit-tasks output
+├── review.md
+└── tasks.md
 ```
 
 ### Source Code (repository root)
 
 ```text
-account.html                          # #privacyCenter section; SRI hash of js/profile-google-photo.js
-js/account-page.js                    # renderPrivacyPhotoRow, renderPrivacyAnalyticsRow, handlePrivacyPhotoIntent
-js/profile-google-photo.js            # read-only ProfileGooglePhoto.getStatus()
-js/i18n.js                            # privacy* and consent* keys (EN/PL)
-css/profile-account.css               # .account-privacy rules
-mobile/poker/diagnostics.js           # showConsentScreen, loadPhotoOffer, save path, initConsentUi, mountAccountSetting target, FALLBACK_TEXT
-mobile/poker/mobile.css               # .consent-screen rules
-scripts/qa/android-diagnostics-qa.mjs # (+ android-diagnostics-helpers.mjs) selectors for the new screen
-tests/mobile-poker-security.test.mjs  # consent UI test extended
-tests/android-diagnostics-qa.test.mjs # harness selector expectations
+netlify/functions/_shared/profile-google-photo.mjs  # verifyGoogleIdToken, importGooglePhoto proof choice
+netlify/functions/profile-google-photo.mjs          # anonymous GET branch, header comment
+mobile/poker/runtime.js                             # takeGoogleIdToken, googleIdTokenProof
+mobile/poker/diagnostics.js                         # showConsentScreen, loadPhotoNotice, initConsentUi, mountAccountSetting target, FALLBACK_TEXT
+mobile/poker/mobile.css                             # .consent-screen
+js/profile-google-photo.js                          # getStatus, setPending, applyPendingConsent, proof selection
+js/account-page.js                                  # renderPrivacyPhotoRow, renderPrivacyAnalyticsRow, handlePrivacyPhotoIntent
+js/i18n.js                                          # privacy*, consent* keys
+css/profile-account.css                             # .account-privacy
+account.html                                        # #privacyCenter, SRI hash
+legal/ (a8 candidate, EN/PL)                        # photo consent place and timing (arcade-legal-docs process)
+tests/profile-google-photo.behavior.test.mjs        # server idToken and anonymous GET; client applyPendingConsent
+tests/mobile-poker-security.test.mjs                # consent screen invariants; takeGoogleIdToken
+scripts/qa/android-diagnostics-qa.mjs (+ helpers), tests/android-diagnostics-qa.test.mjs  # selectors
 ```
 
-**Structure Decision**: Existing layout. The website and the APK share `account.html` and `js/`, and APK-only code stays in `mobile/poker/`.
+**Structure Decision**: Existing layout. The website and the APK share `account.html` and `js/`. APK-only code stays in `mobile/poker/` and server code in `netlify/functions/`.
 
 ## Design notes (per user story)
 
-- **US1 (consent screen).** `diagnostics.js::showFirstLaunchPrompt` becomes `showConsentScreen(bridge, items, offer)` (contract §3).
-  - Selection happens in `initConsentUi`: `crash` when `state.eligible && state.state === 'unset'`, and `photo` when `loadPhotoOffer()` returns a non-null `{ userId }` (it never rejects; R10).
-  - Close, Back and Privacy link handling follow R11. The save order follows R12.
-- **US2 (privacy section).**
-  - `account.html` gets `#privacyCenter` (contract §2).
-  - `diagnostics.js::mountAccountSetting` targets `#privacyRowCrash`, falling back to `#accountMore`.
-  - `account-page.js::renderPrivacyPhotoRow` uses `ProfileGooglePhoto.getStatus()` and the data-model row rules, deferred per R9. "Manage" is shown only while `#googlePhotoPanel` is visible. When the state is On, "Stop using" triggers the existing `#googlePhotoWithdraw`, which opens its dialog (SC-003). Retry calls `ProfileGooglePhoto.load()`.
-- **US3 (photo).**
-  - The full screen, or a photo-only question (R2, R11), writes the marker (R6).
-  - "On" navigates to `/account.html?photo=1#privacyCenter`, and `account-page.js::handlePrivacyPhotoIntent` focuses the next panel step.
-- **US4 (analytics).** `account-page.js::renderPrivacyAnalyticsRow` is shown only when `window.ArcadeConsent` exists. Klaro is stripped from the APK, so the row is absent there.
+- **US1.** `diagnostics.js::initConsentUi`:
+  - on the lobby, when `arcade.consentScreen.v1 !== 'done'` and not `wasPrompted()`, it builds `rows`:
+    - crash: from `getConsent()` when `eligible`;
+    - photo: from `loadPhotoNotice()`, which uses the authenticated GET when a session exists and otherwise the anonymous GET, through `ArcadeApi.url`, and resolves to `null` on any failure; plus the guest pending choice;
+  - then it calls `showConsentScreen` (contract §5). The save order follows R10.
+- **US2.** `#privacyCenter` (contract §4).
+  - The crash row comes from `mountAccountSetting`.
+  - The photo row comes from `renderPrivacyPhotoRow` using the data-model derived view. Its actions:
+    - "Stop using" clicks the existing `#googlePhotoWithdraw`;
+    - the guest switch uses `ProfileGooglePhoto.setPending`;
+    - the signed-in grant action calls `ProfileGooglePhoto.requestImport()`, a one-proof-step import, and shows `lastError`.
+  - The analytics row comes from `renderPrivacyAnalyticsRow`.
+- **US3.**
+  - **Server:** `verifyGoogleIdToken` plus `importGooglePhoto` accepting `idToken` (R2), and the anonymous GET (R7).
+  - **Client:** `runtime.js` token hand-off (R3) and `profile-google-photo.js::applyPendingConsent` (R4).
+- **US4.** `renderPrivacyAnalyticsRow` is shown only when `window.ArcadeConsent` exists. Klaro is stripped in the APK.
 - **i18n.**
-  - Keys in `js/i18n.js`: `privacyCenterTitle`, `privacyCenterIntro`, `privacyPolicyLink`, `privacyRowCrash`, `privacyRowPhoto`, `privacyRowAnalytics`, `privacyStateOn`, `privacyStateOff`, `privacyStateSignIn`, `privacyStateChecking`, `privacyStateDeletionPending`, `privacyStateUnavailable`, `privacyRetry`, `privacyManage`, `privacyWithdraw`, `privacyAnalyticsOpen`.
-  - Keys in both `js/i18n.js` and the `diagnostics.js` `FALLBACK_TEXT`: `consentScreenTitle`, `consentScreenIntro`, `consentAcceptAll`, `consentRejectAll`, `consentSave`, `consentPhotoRowTitle`, `consentPhotoRowDesc`, `consentPhotoNextStep`.
-  - The photo notice text is not duplicated.
-- **Legal and Store.** Privacy policy a7 and Data safety are unchanged (FR-012).
+  - New `privacy*` keys in `js/i18n.js`: `privacyCenterTitle`, `privacyCenterIntro`, `privacyPolicyLink`, `privacyRowCrash`, `privacyRowPhoto`, `privacyRowAnalytics`, `privacyStateOn`, `privacyStateOff`, `privacyStatePendingSignIn`, `privacyStateChecking`, `privacyStateDeletionPending`, `privacyStateUnavailable`, `privacyRetry`, `privacyWithdraw`, `privacyAnalyticsOpen`.
+  - New `consent*` keys in `js/i18n.js` and the `FALLBACK_TEXT` table in `diagnostics.js`: `consentScreenTitle`, `consentScreenIntro`, `consentAcceptAll`, `consentRejectAll`, `consentSave`, `consentPhotoRowTitle`, `consentPhotoAtSignIn`.
+  - The notice text reuses `googlePhotoConsent` and `googlePhotoConsentG4` (copied into `FALLBACK_TEXT` only for the lobby fallback, with the same strings).
+  - Dynamic texts use the existing `dataset.i18n` and `langchange` pattern.
+- **Legal.** Privacy a8 (R11), through the `arcade-legal-docs` skill, with OWNER acceptance before any Production publication. Data safety is unchanged.
 
 ## Complexity Tracking
 

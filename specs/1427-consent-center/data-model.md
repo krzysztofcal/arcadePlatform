@@ -1,24 +1,25 @@
 # Data Model: Unified consent onboarding and privacy center (#1427)
 
-There are no schema, server or native storage changes. The feature reads existing records and adds one device-local UX marker.
+There are no schema or native storage changes. The feature reads existing records and adds two device-local values.
 
-| Entity | Owner / storage | Fields used | States and transitions | Change |
+| Entity | Storage | Fields | States and transitions | Change |
 |---|---|---|---|---|
-| CrashConsent | Native `PokerDiagnostics` (SharedPreferences and the gate component, #1306) | `eligible`, `state` from `getConsent()` | `unset → granted`, `unset → denied`, `granted ⇄ denied` (withdrawal with restart, existing) | none |
-| GooglePhotoConsent | Server, `netlify/functions/profile-google-photo.mjs` | `noticeVersion`, `googleLinked`, `importEnabled`, `consent.decision`, `consent.noticeVersion`, `copyStored`, `photoInUse` | none → granted (by `import`/`upgrade-consent` only); granted → withdrawn (`withdraw`); withdrawn with `copyStored` → deletion pending → none | none |
-| AnalyticsConsent | Klaro (browser storage), `js/consent-services.js` | managed by `window.ArcadeConsent.showManager()` | Klaro-defined | none |
-| PhotoOfferMarker | `localStorage` `arcade.photoOffer.v1:<userId>` | value | absent → `declined` (photo off saved), absent → `deferred-to-account` (photo on saved); never removed by the feature | **new, UX only, not consent** |
-| PromptSessionKeys | `sessionStorage` | `mobilePokerDiagnosticsPrompted` (existing), `mobilePokerPhotoOfferPrompted` (new) | set on close/Back/Escape or a choice; cleared by a cold start | one new key |
+| CrashConsent | Native `PokerDiagnostics` (#1306) | `eligible`, `state` from `getConsent()` | `unset → granted\|denied`, `granted ⇄ denied` (existing withdrawal with restart) | none |
+| GooglePhotoConsent | Server `private.profile_photo_consents` through `netlify/functions/profile-google-photo.mjs` | `noticeVersion`, `googleLinked`, `importEnabled`, `consent.decision`, `copyStored`, `photoInUse` | none → granted only by `import`/`upgrade-consent`; granted → withdrawn → (copy deleted) none | none (an `idToken` proof is added to `import`) |
+| PendingPhotoChoice | `localStorage` `arcade.photoConsent.v1` | `decision` (`'granted'`\|`'declined'`), `noticeVersion` (`'2026-11-17-g2'`\|`'2026-11-21-g4'`), `scope` (`'web-leaderboard-poker-signed-in'` for g4, absent for g2) | absent → written only for a guest (the screen or the guest row); cleared by the first signed-in `ready` (`applyPendingConsent`, whatever the outcome) or by a guest withdrawal in the section | **new** |
+| ConsentScreenCompletion | `localStorage` `arcade.consentScreen.v1` | `'done'` | absent → `done` on Reject all, Accept all or Save; never cleared by the feature | **new** |
+| PromptSession | `sessionStorage` `mobilePokerDiagnosticsPrompted` | `'1'` | set on close, Back or Escape; cleared by a cold start | existing |
+| AnalyticsConsent | Klaro | — | managed by `window.ArcadeConsent.showManager()` | none |
 
 ## Derived view: photo row state
 
-The row state comes from `ProfileGooglePhoto.getStatus()`. Rules are applied in order; the first match wins.
+Uses `ProfileGooglePhoto.getStatus()` on the Account page. The rules apply in order; the first match wins.
 
 1. `phase === 'loading'` → Checking.
-2. `phase === 'signedOut'` → Sign in with Google.
-3. `phase === 'error'` → Unavailable plus Retry.
-4. No copy, and `importEnabled === false` → row hidden.
-5. `consent.decision === 'granted'` → On.
-6. Not granted, and `copyStored === true` → Deletion pending.
-7. `googleLinked !== true` → Sign in with Google.
-8. Otherwise → Off.
+2. `phase === 'error'` → Unavailable plus Retry.
+3. `phase === 'signedOut'` and `pending.decision === 'granted'` → "On after Google sign-in", with a withdraw action that clears the pending choice.
+4. `phase === 'signedOut'` → Off, with a switch that writes the pending choice. This needs a notice from the anonymous GET; if there is none, the row is hidden.
+5. No copy, and `importEnabled === false` → row hidden.
+6. `consent.decision === 'granted'` → On, with "Stop using" (existing `#googlePhotoWithdraw`).
+7. Not granted, and `copyStored === true` → Deletion pending.
+8. Otherwise → Off, with a grant action `ProfileGooglePhoto.requestImport()` that does the import with one proof step. If `lastError` is set, its reason is shown through `errorText()`.
