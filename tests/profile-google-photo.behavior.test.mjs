@@ -700,3 +700,28 @@ test("g2 keeps WWW visibility and can confirm g4 for the same copy without reimp
   assert.equal(JSON.parse((await read()).body).photos[user], null);
   assert.equal((await publishedPhotoKeys([user], net.deps)).size, 0);
 });
+
+test("anonymous GET returns the active photo notice without auth or DB access, and 404 when disabled", async () => {
+  const make = (env) => createProfileGooglePhotoHandler({
+    env,
+    verifySupabaseJwt: async () => { assert.fail("anonymous GET must not verify JWT"); },
+    googlePhotoStatus: async () => { assert.fail("anonymous GET must not query DB"); },
+  });
+  const anonGet = { httpMethod: "GET", headers: { origin: "https://arcade.test" }, body: null };
+
+  const disabled = await make({})(anonGet);
+  assert.equal(disabled.statusCode, 404);
+  assert.deepEqual(JSON.parse(disabled.body), { error: "not_found" });
+
+  const g2 = await make({ GOOGLE_PHOTO_IMPORT_ENABLED: "1", UGC_SAFETY_ENABLED: "1" })(anonGet);
+  assert.equal(g2.statusCode, 200);
+  assert.deepEqual(JSON.parse(g2.body), { noticeVersion: photo.GOOGLE_PHOTO_NOTICE_VERSION, importEnabled: true });
+
+  const g4 = await make({ GOOGLE_PHOTO_IMPORT_ENABLED: "1", UGC_SAFETY_ENABLED: "1", POKER_TABLE_PHOTO_ENABLED: "1" })(anonGet);
+  assert.equal(g4.statusCode, 200);
+  assert.deepEqual(JSON.parse(g4.body), {
+    noticeVersion: photo.GOOGLE_PHOTO_TABLE_NOTICE_VERSION,
+    scope: "web-leaderboard-poker-signed-in",
+    importEnabled: true,
+  });
+});

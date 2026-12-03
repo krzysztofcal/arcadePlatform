@@ -1,11 +1,12 @@
 import crypto from "node:crypto";
 import { atomicRateLimitIncr, xpStoreUnavailableResponse } from "./_shared/store-upstash.mjs";
 import { baseHeaders, corsHeaders, extractBearerToken, klog, verifySupabaseJwt } from "./_shared/supabase-admin.mjs";
-import { googlePhotoEnabled, googlePhotoStatus, importGooglePhoto, withdrawGooglePhoto, selectGooglePhoto, upgradeGooglePhotoConsent, ownerGooglePhotoPreview } from "./_shared/profile-google-photo.mjs";
+import { currentNotice, googlePhotoEnabled, googlePhotoStatus, GOOGLE_PHOTO_TABLE_NOTICE_VERSION, importGooglePhoto, withdrawGooglePhoto, selectGooglePhoto, upgradeGooglePhotoConsent, ownerGooglePhotoPreview } from "./_shared/profile-google-photo.mjs";
 import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
-// #1140 UGC phase D, signed-in accounts only, 404 unless GOOGLE_PHOTO_IMPORT_ENABLED=1:
-// GET -> { noticeVersion, googleLinked, consent, photoInUse }
+// #1140 UGC phase D (#1427 adds anonymous notice GET), 404 unless GOOGLE_PHOTO_IMPORT_ENABLED=1 & UGC_SAFETY_ENABLED=1:
+// GET (no Authorization) -> { noticeVersion, scope?, importEnabled: true } (no DB access)
+// GET (Bearer) -> { noticeVersion, googleLinked, consent, photoInUse, importEnabled }
 // POST { action: "import", consent: true, noticeVersion, providerToken } (at most 5 imports per account and hour)
 // POST { action: "upgrade-consent", consent: true, noticeVersion, expectedConsentRevision } confirms g4 for the stored copy.
 // POST { action: "select", expectedRevision } reuses the owned consented copy; no Google proof/download.
@@ -36,17 +37,27 @@ function createProfileGooglePhotoHandler(deps = {}) {
   const log = deps.klog || klog;
   const allow = deps.allowImport || allowImport;
   const storeUnavailable = deps.xpStoreUnavailableResponse || xpStoreUnavailableResponse;
+  const notice = deps.currentNotice || currentNotice;
   return async function handler(event) {
     const origin = event.headers?.origin || event.headers?.Origin;
     const cors = corsHeaders(origin, { methods: "GET, POST, OPTIONS" });
     if (!cors) return json(403, baseHeaders(), { error: "forbidden_origin" });
     if (event.httpMethod === "OPTIONS") return { statusCode: 204, headers: cors, body: "" };
     if (event.httpMethod !== "GET" && event.httpMethod !== "POST") return json(405, cors, { error: "method_not_allowed" });
+    const importEnabled = googlePhotoEnabled(env);
+    const hasAuthHeader = !!(event.headers?.authorization || event.headers?.Authorization || event.headers?.AUTHORIZATION);
+    if (event.httpMethod === "GET" && !hasAuthHeader) {
+      if (!importEnabled) return json(404, cors, { error: "not_found" });
+      const noticeVersion = notice(env);
+      const body = noticeVersion === GOOGLE_PHOTO_TABLE_NOTICE_VERSION
+        ? { noticeVersion, scope: "web-leaderboard-poker-signed-in", importEnabled: true }
+        : { noticeVersion, importEnabled: true };
+      return json(200, cors, body);
+    }
     const readStarted=Date.now();
     const auth = await verifyJwt(extractBearerToken(event.headers));
     if (!auth?.valid || !auth.userId) return json(401, cors, { error: "unauthorized" });
     const readTimings={authMs:Date.now()-readStarted};
-    const importEnabled = googlePhotoEnabled(env);
     try {
       if (event.httpMethod === "GET") {
         // Disabling new imports must not hide an existing user's withdrawal controls.

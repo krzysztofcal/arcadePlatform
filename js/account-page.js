@@ -113,6 +113,7 @@
     nodes.publicAvatarSave = doc.getElementById('publicAvatarSave');
     nodes.publicAvatarSaveLabel = doc.getElementById('publicAvatarSaveLabel');
     nodes.publicAvatarStatus = doc.getElementById('publicAvatarStatus');
+    nodes.privacyRowPhoto = doc.getElementById('privacyRowPhoto');
   }
 
   function t(key, fallback){
@@ -1745,6 +1746,190 @@
     }
   }
 
+  var privacyPhotoRenderTimer = null;
+  function schedulePrivacyPhotoRender(){
+    if (privacyPhotoRenderTimer) return;
+    privacyPhotoRenderTimer = setTimeout(function(){
+      privacyPhotoRenderTimer = null;
+      renderPrivacyPhotoRow();
+    }, 0);
+  }
+
+  function photoNoticeKey(statusObj){
+    return statusObj && statusObj.noticeVersion === '2026-11-21-g4' ? 'googlePhotoConsentG4' : 'googlePhotoConsent';
+  }
+
+  function renderPrivacyPhotoRow(){
+    var host = nodes.privacyRowPhoto;
+    if (!host) return;
+    var api = window.ProfileGooglePhoto;
+    if (!api || typeof api.getStatus !== 'function') {
+      host.hidden = true;
+      host.textContent = '';
+      return;
+    }
+    var info = api.getStatus();
+    if (!info) {
+      host.hidden = true;
+      host.textContent = '';
+      return;
+    }
+    host.textContent = '';
+
+    function buildHeader(stateText, controlEl){
+      var head = doc.createElement('div');
+      head.className = 'account-privacy__head';
+      var copy = doc.createElement('div');
+      copy.className = 'account-privacy__copy';
+      var title = doc.createElement('div');
+      title.className = 'account-privacy__title';
+      title.textContent = t('privacyRowPhoto', 'Google profile photo');
+      var state = doc.createElement('p');
+      state.className = 'account-privacy__state';
+      state.textContent = stateText;
+      copy.appendChild(title);
+      copy.appendChild(state);
+      head.appendChild(copy);
+      if (controlEl) head.appendChild(controlEl);
+      host.appendChild(head);
+      return { head: head, copy: copy, title: title, state: state };
+    }
+
+    if (info.phase === 'loading') {
+      host.hidden = false;
+      buildHeader(t('privacyStateChecking', 'Checking…'));
+      return;
+    }
+
+    if (info.phase === 'error') {
+      host.hidden = false;
+      var retryBtn = doc.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.id = 'privacyPhotoRetry';
+      retryBtn.className = 'btn sm gh';
+      retryBtn.textContent = t('privacyRetry', 'Retry');
+      retryBtn.addEventListener('click', function(){
+        if (typeof api.load === 'function') api.load();
+      });
+      buildHeader(t('privacyStateUnavailable', 'Unavailable'), retryBtn);
+      return;
+    }
+
+    if (info.phase === 'signedOut' && info.pending && info.pending.decision === 'granted') {
+      host.hidden = false;
+      var clearBtn = doc.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.id = 'privacyPhotoWithdrawPending';
+      clearBtn.className = 'btn sm gh';
+      clearBtn.textContent = t('privacyWithdraw', 'Stop using');
+      clearBtn.addEventListener('click', function(){
+        clearBtn.disabled = true;
+        if (typeof api.setPending === 'function') {
+          Promise.resolve(api.setPending(null)).catch(function(){ clearBtn.disabled = false; });
+        }
+      });
+      buildHeader(t('privacyStatePendingSignIn', 'On after Google sign-in'), clearBtn);
+      return;
+    }
+
+    if (info.phase === 'signedOut') {
+      if (!info.status || info.status.importEnabled !== true || !info.status.noticeVersion) {
+        host.hidden = true;
+        return;
+      }
+      host.hidden = false;
+      var guestSwitch = doc.createElement('input');
+      guestSwitch.type = 'checkbox';
+      guestSwitch.id = 'privacyPhotoGuestSwitch';
+      guestSwitch.className = 'account-privacy__toggle';
+      guestSwitch.checked = false;
+      guestSwitch.setAttribute('aria-label', t('privacyRowPhoto', 'Google profile photo'));
+      var header4 = buildHeader(t('privacyStateOff', 'Off'), guestSwitch);
+      var notice4 = doc.createElement('p');
+      notice4.className = 'account-note sub';
+      notice4.id = 'privacyPhotoNotice';
+      var key4 = photoNoticeKey(info.status);
+      notice4.textContent = t(key4, key4 === 'googlePhotoConsentG4'
+        ? 'I agree to use my Google photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.'
+        : 'I agree that Arcade Hub copies my current Google profile photo once and shows it as my avatar to signed-in players. Our copy stays in private Storage; access links expire after 60 seconds. Anyone with a valid link can view or save the image. This is voluntary and I can withdraw at any time; copies already saved by others cannot be recalled.');
+      header4.copy.appendChild(notice4);
+      guestSwitch.setAttribute('aria-describedby', 'privacyPhotoNotice');
+      guestSwitch.addEventListener('change', function(){
+        guestSwitch.disabled = true;
+        var nextDecision = guestSwitch.checked ? 'granted' : 'declined';
+        if (typeof api.setPending === 'function') {
+          Promise.resolve(api.setPending(nextDecision)).catch(function(){
+            guestSwitch.checked = false;
+            guestSwitch.disabled = false;
+          });
+        }
+      });
+      return;
+    }
+
+    if (!info.status || (!info.status.copyStored && info.status.importEnabled === false)) {
+      host.hidden = true;
+      return;
+    }
+
+    if (info.status.consent && info.status.consent.decision === 'granted') {
+      host.hidden = false;
+      var withdrawBtn = doc.createElement('button');
+      withdrawBtn.type = 'button';
+      withdrawBtn.id = 'privacyPhotoWithdraw';
+      withdrawBtn.className = 'btn sm gh';
+      withdrawBtn.textContent = t('privacyWithdraw', 'Stop using');
+      withdrawBtn.addEventListener('click', function(){
+        var legacyWithdraw = doc.getElementById('googlePhotoWithdraw');
+        if (legacyWithdraw) legacyWithdraw.click();
+      });
+      buildHeader(t('privacyStateOn', 'On'), withdrawBtn);
+      return;
+    }
+
+    if (info.status.copyStored === true) {
+      host.hidden = false;
+      buildHeader(t('privacyStateDeletionPending', 'Deletion pending'));
+      return;
+    }
+
+    host.hidden = false;
+    var grantSwitch = doc.createElement('input');
+    grantSwitch.type = 'checkbox';
+    grantSwitch.id = 'privacyPhotoGrant';
+    grantSwitch.className = 'account-privacy__toggle';
+    grantSwitch.checked = false;
+    grantSwitch.setAttribute('aria-label', t('privacyRowPhoto', 'Google profile photo'));
+    var header8 = buildHeader(t('privacyStateOff', 'Off'), grantSwitch);
+    var notice8 = doc.createElement('p');
+    notice8.className = 'account-note sub';
+    notice8.id = 'privacyPhotoNotice';
+    var key8 = photoNoticeKey(info.status);
+    notice8.textContent = t(key8, key8 === 'googlePhotoConsentG4'
+      ? 'I agree to use my Google photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.'
+      : 'I agree that Arcade Hub copies my current Google profile photo once and shows it as my avatar to signed-in players. Our copy stays in private Storage; access links expire after 60 seconds. Anyone with a valid link can view or save the image. This is voluntary and I can withdraw at any time; copies already saved by others cannot be recalled.');
+    header8.copy.appendChild(notice8);
+    grantSwitch.setAttribute('aria-describedby', 'privacyPhotoNotice');
+    if (info.lastError) {
+      var errEl = doc.createElement('p');
+      errEl.className = 'account-note sub account-privacy__error';
+      errEl.setAttribute('role', 'alert');
+      errEl.textContent = typeof api.errorText === 'function'
+        ? api.errorText(info.lastError)
+        : t('googlePhotoError', 'Something went wrong. Your avatar was not changed.');
+      header8.copy.appendChild(errEl);
+    }
+    grantSwitch.addEventListener('change', function(){
+      if (!grantSwitch.checked) return;
+      grantSwitch.disabled = true;
+      if (typeof api.requestImport === 'function') {
+        Promise.resolve(api.requestImport()).catch(function(){}).then(function(){
+          schedulePrivacyPhotoRender();
+        });
+      }
+    });
+  }
+
   function init(){
     auth = (typeof window !== 'undefined' && window.SupabaseAuth) ? window.SupabaseAuth : null;
     selectNodes();
@@ -1757,6 +1942,7 @@
     doc.addEventListener('chips:tx-complete', function(){ loadChips(true); });
     doc.addEventListener('profile:terms-status', renderAvatarGallery);
     doc.addEventListener('profile:photo-status', renderAvatarGallery);
+    doc.addEventListener('profile:photo-status', schedulePrivacyPhotoRender);
     doc.addEventListener('profile:updated', function(event){ renderPublicProfile(event && event.detail ? event.detail : null); });
     doc.addEventListener('langchange', function(){
       if(publicProfile)renderAvatarGallery();
@@ -1765,7 +1951,9 @@
       if (accountPokerProjection !== undefined) renderPokerState(accountPokerProjection);
       queueLedgerRender();
       if (deletionReceivedOwnerId) setStatus(deletionReceivedMessage(), 'success');
+      renderPrivacyPhotoRow();
     });
+    renderPrivacyPhotoRow();
   }
 
   if (doc.readyState === 'loading'){

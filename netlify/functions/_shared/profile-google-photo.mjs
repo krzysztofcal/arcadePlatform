@@ -17,7 +17,7 @@ export const GOOGLE_PHOTO_NOTICE_VERSION = "2026-11-17-g2";
 export const GOOGLE_PHOTO_TABLE_NOTICE_VERSION = "2026-11-21-g4";
 const PREVIOUS_TABLE_NOTICE_VERSION = "2026-11-21-g3";
 
-function currentNotice(env) {
+export function currentNotice(env = process.env) {
   return env.POKER_TABLE_PHOTO_ENABLED === "1" ? GOOGLE_PHOTO_TABLE_NOTICE_VERSION : GOOGLE_PHOTO_NOTICE_VERSION;
 }
 

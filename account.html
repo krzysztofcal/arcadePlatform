@@ -50,7 +50,7 @@
   <script src="js/core/sidebar-model.js" defer></script>
   <script src="js/sidebar.js" defer></script>
   <script src="js/account-page.js" defer></script>
-  <script src="js/profile-google-photo.js" integrity="sha256-34/Z90wRHE1Vl54xNvSM0RyZqhviEeF4JMJfeGTSBXo=" crossorigin="anonymous" defer></script>
+  <script src="js/profile-google-photo.js" integrity="sha256-hJI+0kJVf85azlCWBcT8+KiYBKXxkbTQCO6D5hy9e38=" crossorigin="anonymous" defer></script>
   <link rel="stylesheet" href="js/vendor/klaro/klaro.css">
   <script src="js/klaro-config.js" defer></script>
   <script src="js/vendor/klaro/klaro.js" defer></script>
@@ -311,6 +311,15 @@
             </div>
           </div>
 
+        </section>
+
+        <section class="card account-privacy" id="privacyCenter" aria-labelledby="privacyCenterTitle">
+          <h2 class="h2" id="privacyCenterTitle" data-i18n="privacyCenterTitle">Privacy and consents</h2>
+          <p class="account-note sub" id="privacyCenterIntro" data-i18n="privacyCenterIntro">Manage your optional privacy choices anytime.</p>
+          <div id="privacyRowCrash" class="account-privacy__row" hidden></div>
+          <div id="privacyRowPhoto" class="account-privacy__row" hidden></div>
+          <div id="privacyRowAnalytics" class="account-privacy__row" hidden></div>
+          <p class="account-note sub account-privacy__footer"><a class="lk" id="privacyCenterPolicyLink" data-i18n="privacyPolicyLink" data-href-en="/legal/privacy.en.html" data-href-pl="/legal/privacy.pl.html" href="/legal/privacy.en.html">Privacy policy</a></p>
         </section>
 
         <section class="card account-more" id="accountMore" aria-labelledby="accountMoreTitle">
