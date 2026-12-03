@@ -472,6 +472,9 @@ public class PokerDiagnosticsPlugin extends Plugin {
         channel = context.getString(R.string.poker_build_channel);
         sdk.setCustomKey("channel", channel);
         sdk.setCustomKey("source_sha", context.getString(R.string.poker_source_sha));
+        /* STAGE_QA_START */
+        applyStageQaRunMarker(sdk, context);
+        /* STAGE_QA_END */
         reporter = sdk;
         Log.i(LOG_TAG, "consent=true firebase=initialized");
     }
@@ -534,6 +537,8 @@ public class PokerDiagnosticsPlugin extends Plugin {
 
     /* STAGE_QA_START */
     private static final String QA_FAULTS_FILE = "poker_qa_faults";
+    private static final String QA_RUN_MARKER_FILE = "poker_qa_run_marker";
+    private static final Pattern QA_RUN_MARKER_PATTERN = Pattern.compile("[a-z0-9-]{1,40}");
 
     private static Set<String> readQaFaults(Context context) {
         Set<String> faults = new HashSet<>();
@@ -612,6 +617,81 @@ public class PokerDiagnosticsPlugin extends Plugin {
                 call.resolve();
             } catch (Exception | LinkageError err) {
                 call.reject("Failed to configure QA fault", "failed");
+            }
+        }
+    }
+
+    private static String readQaRunMarker(Context context) {
+        try {
+            if (!isEligible(context) || !"stage".equals(context.getString(R.string.poker_build_channel))) {
+                return null;
+            }
+            File noBackup = context.getNoBackupFilesDir();
+            if (noBackup == null) return null;
+            File file = new File(noBackup, QA_RUN_MARKER_FILE);
+            if (!file.exists()) return null;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[128];
+            try (FileInputStream in = new FileInputStream(file)) {
+                int read;
+                while ((read = in.read(buf)) != -1) {
+                    out.write(buf, 0, read);
+                }
+            }
+            String marker = new String(out.toByteArray(), StandardCharsets.UTF_8).trim();
+            return QA_RUN_MARKER_PATTERN.matcher(marker).matches() ? marker : null;
+        } catch (Exception | LinkageError ignored) {
+            return null;
+        }
+    }
+
+    private static void writeQaRunMarker(Context context, String marker) {
+        try {
+            File noBackup = context.getNoBackupFilesDir();
+            if (noBackup == null) return;
+            File file = new File(noBackup, QA_RUN_MARKER_FILE);
+            if (marker == null || marker.isEmpty()) {
+                if (file.exists()) file.delete();
+                return;
+            }
+            if (!noBackup.exists()) noBackup.mkdirs();
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                out.write(marker.getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+        } catch (Exception | LinkageError ignored) {
+            // Best-effort QA hook write.
+        }
+    }
+
+    private static void applyStageQaRunMarker(FirebaseCrashlytics sdk, Context context) {
+        String marker = readQaRunMarker(context);
+        if (marker != null) {
+            sdk.setCustomKey("qa_run", marker);
+        }
+    }
+
+    @PluginMethod
+    public void setRunMarker(PluginCall call) {
+        synchronized (LOCK) {
+            try {
+                Context context = getContext();
+                if (!isEligible(context) || !"stage".equals(context.getString(R.string.poker_build_channel))) {
+                    call.reject("Stage QA hooks unavailable", "unavailable");
+                    return;
+                }
+                String marker = call.getString("marker");
+                if (marker == null || !QA_RUN_MARKER_PATTERN.matcher(marker).matches()) {
+                    call.reject("Invalid QA run marker", "invalid_request");
+                    return;
+                }
+                writeQaRunMarker(context, marker);
+                if (reporter != null) {
+                    reporter.setCustomKey("qa_run", marker);
+                }
+                call.resolve();
+            } catch (Exception | LinkageError err) {
+                call.reject("Failed to configure QA run marker", "failed");
             }
         }
     }

@@ -80,6 +80,10 @@
         },
         clearFaults: function(){
           return callQa('setQaFault', { fault: 'clear', enabled: false });
+        },
+        setRunMarker: function(marker){
+          var payload = (marker && typeof marker === 'object') ? marker : { marker: marker };
+          return callQa('setRunMarker', payload);
         }
       };
     } catch (_err){
