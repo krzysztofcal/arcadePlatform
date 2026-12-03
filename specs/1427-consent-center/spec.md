@@ -1,71 +1,157 @@
-# Feature Specification: Unified consent onboarding and privacy center (#1427)
+# Feature Specification: Unified consent onboarding and privacy center
 
 **Feature Branch**: `1427-consent-center`
+
 **Created**: 2026-12-03
-**Status**: Draft (plan review)
-**Input**: OWNER request in #1427 (mandatory M1 gate in #1140/#1138): consents are scattered across the app, and players should see and choose them in one place.
 
-## Context (verified on main @ 2950b3e7 + later merges)
-The optional consents and where they live today:
+**Status**: Draft
 
-| Consent | Where it is asked | Where it can be changed | Store / API | Scope |
-|---|---|---|---|---|
-| Crash and error reports (#1306, T014) | First-launch dialog on the Poker lobby (`mobile/poker/diagnostics.js::showFirstLaunchPrompt`) | Account → More toggle (`diagnostics.js::mountAccountSetting`) | Native SharedPreferences, gate component, `PokerDiagnostics.getConsent/setConsent` | Android app only |
-| Google profile photo (g2 web profile/leaderboard; g4 also Poker tables) | Account → Google photo panel (`account.html#googlePhotoPanel`, `js/profile-google-photo.js`) | Same panel; withdraw dialog `#googlePhotoWithdrawDialog` | Server records via `netlify/functions/profile-google-photo.mjs` (`import`, `upgrade-consent`, `select`, `withdraw`), notice versions in `_shared/profile-google-photo.mjs` | Signed-in Google accounts; web and app |
-| Website analytics (Google Analytics) | Klaro consent manager (`js/consent-manager.js`, `js/klaro-config.js`) | Klaro manager | Browser storage (Klaro) | WWW only; stripped from the APK (`mobile/poker/package-web.mjs`) |
+**Input**: User description: "#1427 — players currently meet optional consents in different places and at different times (crash reports in a one-off prompt, Google profile photo deep in Account, website analytics in a separate banner). Create one consent screen at first use and one place in Account where every optional consent can be seen and changed. Mandatory roadmap gate for the strategic goal (#1140)."
 
-Constraints:
-- Photo import needs a fresh Google `provider_token`. The Android app signs in natively with `signInWithIdToken` (`mobile/poker/runtime.js`), which yields **no** `provider_token`. An Android import therefore goes through the existing "Confirm with Google" reconnect step (`googlePhotoReconnect`).
-- Photo consent is per account (server). Crash consent is per installation (device). Analytics consent is per browser.
+## User Scenarios & Testing *(mandatory)*
 
-## User Scenarios
+### User Story 1 - One consent screen at first app launch (Priority: P1)
 
-### US1: One consent screen after install (P1)
-A new player opens the app for the first time and sees one screen with all optional consents. Each one is a separate switch with a short explanation and a link to the matching Privacy section. The screen has "Accept all", "Reject all" and "Save my choices". None of the switches is on by default.
+A new player opens the Android app for the first time and sees a single screen that lists every optional consent that can be decided right now. Each consent has:
+- a short explanation;
+- a link to the matching part of the Privacy policy;
+- its own switch, off by default.
 
-**Acceptance:**
-1. Fresh install: the screen replaces today's single crash-report dialog. No switch is pre-selected, and no choice is made before the player acts.
-2. "Reject all" and "Accept all" are equally prominent. Closing the screen or pressing Back counts as no decision: the SDK stays off and the screen returns at the next cold start (same as T014 D2). Opening a Privacy link and returning shows the screen again (#1426 behaviour).
-3. "Accept all" only applies to the items that are currently available (see US3). It never records consent for something the player cannot yet use.
+The player can accept everything, reject everything, or choose item by item, and the choice takes effect at once.
 
-### US2: Privacy center in Account (P1)
-A player opens Account → "Privacy and consents" and sees every optional consent with its current state. They can change any of them, and withdrawing is as easy as granting.
+**Why this priority**: The screen replaces today's single-purpose crash-report prompt. It is the main fix for the scattered consent experience that the OWNER reported, and it is the first thing every new player sees.
 
-**Acceptance:**
-1. The privacy center reuses the existing mechanisms:
-   - crash reports: T014 toggle and withdrawal with restart;
-   - Google photo: existing panel actions and withdraw dialog.
+**Independent Test**: Install the Stage app fresh and open it. One screen appears with all available consents switched off. Each of "Reject all", "Accept all" and "Save choices" stores exactly the shown choice, which can be checked in Account afterwards.
 
-   There is no second, parallel implementation.
-2. The state shown always matches the backing store (native `getConsent`; photo GET).
-3. Guests see the device-level items. Account-level items show "sign in with Google to use".
+**Acceptance Scenarios**:
 
-### US3: Google photo in the consent flow (P2)
-A signed-in Google player can choose the photo consent on the same screen or in the privacy center, with the same notice text as today (g2/g4). After the first Google sign-in, an undecided photo consent is offered once.
+1. **Given** a fresh installation, **When** the app opens, **Then** one consent screen appears, no consent switch is on, and nothing is collected before the player acts.
+2. **Given** the consent screen, **When** the player taps "Reject all", **Then** every optional consent on the screen is stored as refused, and the screen does not return on later launches.
+3. **Given** the consent screen, **When** the player taps "Accept all", **Then** every consent shown is switched on and saved. A consent that needs an extra confirmation (Google photo) continues to that confirmation and counts as granted only after it succeeds.
+4. **Given** the consent screen, **When** the player closes it or presses Back without choosing, **Then** nothing is stored, and the screen appears again at the next app start.
+5. **Given** the consent screen, **When** the player opens a Privacy policy link and comes back, **Then** the consent screen is shown again.
+6. **Given** saving a choice fails, **When** the player taps a save button, **Then** an error is shown, nothing is reported as saved, and the player stays on the screen.
 
-**Acceptance:**
-1. Consent to the photo is recorded only when the import actually happens: server record via `import`/`upgrade-consent` with the current notice version. Switching it on starts the existing import flow, including the "Confirm with Google" step on Android.
-2. Withdrawal uses the existing `withdraw` action and dialog.
+---
 
-### US4: Website analytics row (P3, WWW)
-On the website the privacy center shows an "Analytics" row that opens the existing Klaro manager. The row is absent in the APK.
+### User Story 2 - Privacy and consents section in Account (Priority: P1)
 
-### Edge cases
-- Existing installs that already decided on crash reports are not shown the onboarding screen again because of crash reports alone (see plan decision 1427-D3).
-- A failed write or import shows an error, and nothing is shown as granted unless it was stored.
-- Language switch EN/PL updates all texts. Android Back closes dialogs through `mobile/poker/runtime.js`.
+A player opens Account and finds one "Privacy and consents" section. It lists every optional consent that applies to the current app or website, with its current state. From there the player can grant or withdraw each one, and withdrawing takes no more effort than granting.
 
-## Requirements
-- **FR-001:** One onboarding screen with an independent switch per optional purpose. No pre-ticked switches.
-- **FR-002:** "Accept all" and "Reject all" are equally prominent, plus per-item save.
-- **FR-003:** The Account privacy center lists every optional consent with its live state. Withdrawal takes one action plus the existing confirmation.
-- **FR-004:** Reuse T014 and the photo APIs. No change to the consent semantics, the notice versions or the server schema.
-- **FR-005:** Android: analytics row absent. WWW: crash row absent. Photo row needs a signed-in Google account.
-- **FR-006:** Existing choices are preserved on update, and no one is silently opted in.
-- **FR-007:** Use the existing dialog pattern (AGENTS.md → Application dialogs) and EN/PL i18n. No `window.confirm`.
-- **FR-008:** No Production flag change, migration or Privacy policy wording change without separate OWNER GO. If the meaning of the disclosures changes, a new Privacy version follows the a7 process.
+**Why this priority**: Consent must be as easy to withdraw as to give, and players need one place to review it. Without this section, the consent screen alone is not enough.
 
-## Success criteria
-- **SC-001:** A new player can grant or refuse every optional consent from one screen in one step.
-- **SC-002:** Every consent can be changed later from one Account section, and the shown state matches the store in all emulator and device checks.
-- **SC-003:** No regression in T014 scenarios D1–D15 (`Android Diagnostics QA`, `scenarios=all`).
+**Independent Test**: In Account, every consent row shows the same state as the system actually stores. Changing a row and reloading Account shows the new state.
+
+**Acceptance Scenarios**:
+
+1. **Given** a player in the Android app, **When** they open Account, **Then** "Privacy and consents" shows a crash-report row and a Google photo row, each with its current state.
+2. **Given** a player on the website, **When** they open Account, **Then** the section shows the Google photo row and a website analytics row. There is no crash-report row.
+3. **Given** crash reports are on, **When** the player withdraws them in the section, **Then** the existing confirmation and withdrawal flow runs and the row then shows "Off".
+4. **Given** a guest or a player without a linked Google account, **When** they open the section, **Then** the Google photo row explains that a Google sign-in is needed, and offers no action that cannot work.
+5. **Given** the photo state cannot be read (network error), **When** the section is shown, **Then** the row says the state is unavailable, offers a retry, and never claims "Off" or "Sign in".
+
+---
+
+### User Story 3 - Google profile photo choice in the same flow (Priority: P2)
+
+A player signed in with Google can decide about using their Google profile photo from the consent screen or the privacy section. The notice they agree to is the same text as today. A player who signs in with Google for the first time after the first-launch screen is asked once about the photo, if they have not decided yet.
+
+**Why this priority**: The OWNER asked why the photo consent is separate. Bringing it into the same flow completes the unification. It depends on a Google sign-in, so it is less frequent than US1 and US2.
+
+**Independent Test**: Sign in with Google on the Stage app with no photo decision. The photo question appears once. Choosing "on" leads to the Google confirmation and the existing notice, and the photo becomes the avatar only after that succeeds. Choosing "off" stops the question from appearing again for this account on this device.
+
+**Acceptance Scenarios**:
+
+1. **Given** a Google-signed-in player with no photo decision, **When** the consent screen or the one-time question appears, **Then** it contains a photo switch, off by default.
+2. **Given** the player switches the photo on and saves, **When** the flow continues, **Then** they reach the existing Google confirmation and photo notice, and the photo consent is stored only after a successful import.
+3. **Given** the player switches the photo off and saves, **When** they open the app again, **Then** the photo question is not shown again for this account on this device. The photo can still be enabled later in Account.
+4. **Given** the photo consent is granted, **When** the player withdraws it in Account, **Then** the existing withdrawal confirmation runs and the stored copy is deleted as today.
+
+---
+
+### User Story 4 - Website analytics in the privacy section (Priority: P3)
+
+On the website, the "Privacy and consents" section includes a row for website analytics that opens the existing analytics consent manager.
+
+**Why this priority**: Analytics consent already has its own manager on the website. Linking it from the section completes the "one place" goal at minimal cost.
+
+**Independent Test**: On the website, open Account, then tap the analytics row action. The existing analytics consent manager opens, and the choice made there is kept.
+
+**Acceptance Scenarios**:
+
+1. **Given** the website Account page, **When** the player taps "Manage analytics", **Then** the existing analytics consent manager opens.
+2. **Given** the Android app, **When** the player opens Account, **Then** no analytics row is shown, because the app has no analytics.
+
+---
+
+### Edge Cases
+
+- **Existing installation with a crash decision but no photo decision:** the full screen is not shown again. Only the one-time photo question may appear, after a Google sign-in.
+- **Player chooses crash reports earlier in the session, then signs in with Google:** the one-time photo question can still appear in that session.
+- **Crash-report choice fails to save while the photo is switched on:** nothing continues to the photo step, and the error is shown.
+- **Photo import is turned off for the environment, or the account has no Google link:** no photo switch is shown on the consent screen.
+- **Photo consent was withdrawn but deletion of the stored copy is not yet confirmed:** the Account row shows "Deletion pending", not "Off".
+- **Language switch (EN/PL) while the screen is open:** all texts update.
+- **Android Back with a confirmation dialog open:** the dialog closes and nothing else happens.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+- **FR-001**: The Android app MUST show one consent screen at first launch instead of the separate crash-report prompt. It lists every optional consent decidable at that moment, each with its own switch that is off by default.
+- **FR-002**: The consent screen MUST offer "Reject all", "Accept all" and "Save choices" with equal visual prominence. No consent may be pre-selected.
+- **FR-003**: Closing the screen or pressing Back MUST store no consent. The screen MUST return at the next app start. Returning from a Privacy policy link MUST show the screen again.
+- **FR-004**: A failed save MUST show an error, MUST NOT report the consent as saved, and MUST stop any further step in the same save.
+- **FR-005**: Account MUST contain one "Privacy and consents" section on Android and on the website. It lists each applicable optional consent with a state that matches what is stored, including the pending and unavailable states.
+- **FR-006**: Withdrawing any consent from the section MUST take no more steps than granting it, apart from the existing safety confirmation.
+- **FR-007**: The Google photo consent MUST be recorded only after a successful photo import, with the current photo notice text. Its withdrawal MUST use the existing withdrawal and deletion.
+- **FR-008**: A Google-signed-in player with no photo decision MUST be asked about the photo at most once per account per device, unless they close the question without choosing.
+- **FR-009**: Existing decisions MUST be kept on update. No player may be opted in without an explicit action.
+- **FR-010**: The website section MUST link the existing analytics consent manager. The Android section MUST NOT show analytics.
+- **FR-011**: All new texts MUST be available in English and Polish and follow the app's language setting.
+- **FR-012**: The meaning of the processing disclosed in the Privacy policy and the Google Play Data safety form MUST NOT change.
+
+### Key Entities
+
+- **Crash-report consent**:
+  - per app installation;
+  - states: unset, granted, refused;
+  - already exists (#1306).
+- **Google photo consent**:
+  - per account;
+  - granted with a notice version, or none;
+  - a stored photo copy may still exist after withdrawal until deletion is confirmed;
+  - already exists.
+- **Website analytics consent**:
+  - per browser;
+  - managed by the existing website consent manager;
+  - already exists.
+- **Photo question marker** (new):
+  - per account per device;
+  - records only that the player already answered the one-time photo question ("declined" or "continued to Account");
+  - it is not a consent.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **SC-001**: A new player can grant or refuse all optional consents from one screen with a single tap, in under 30 seconds.
+- **SC-002**: 100% of consent rows in Account show the same state as stored, in every checked scenario (fresh install, granted, refused, withdrawn, deletion pending, read error).
+- **SC-003**: Withdrawing any consent from Account takes at most 2 taps, including the confirmation.
+- **SC-004**: No consent is ever recorded without an explicit player action in any checked scenario, including close, Back and save failure.
+- **SC-005**: All existing crash-report consent scenarios from #1306 still pass with no regression.
+
+## Assumptions
+
+These are the recommended defaults. They are pending OWNER confirmation through `$speckit-clarify`, and a different answer changes the plan.
+
+- **A1 (photo on the screen):** the photo switch on the Android consent screen hands over to the existing Account photo flow with the Google confirmation. There is no new native Google authorization.
+- **A2 (when to ask):** the screen is shown at first launch. The one-time photo question follows the first Google sign-in when the photo is undecided.
+- **A3 (existing players):** players who already decided about crash reports do not see the full screen again. They get at most the one-time photo question.
+- **A4 ("Accept all"):** the button applies only to the consents shown. A photo consent still needs the Google confirmation.
+- **A5 (website):** the privacy section is also added to the website Account page.
+- **A6 (photo question marker):** the marker is kept on the device only. There is no server change.
+- Crash reports remain Android-only, and analytics remain website-only.
+- Existing mechanisms are reused: the #1306 crash consent and withdrawal, the Google photo import, notice and withdrawal, the website analytics manager, the existing dialog style and the EN/PL texts.
+- No Privacy policy wording change is expected. If OWNER review of the screen wording reveals a disclosure change, it follows the standard policy update process.
+- Out of scope: new consent purposes, replacing the website analytics manager, any Production release (that needs a separate OWNER GO).
