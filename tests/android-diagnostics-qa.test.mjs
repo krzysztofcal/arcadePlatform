@@ -2225,10 +2225,14 @@ test('Stage 2 qa_run marker validation, console isolation, D8 CDP prompt check, 
   assert.match(notRunMd, /\*\*Overall Status\*\*: \*\*NOT_RUN\*\*/);
   assert.match(notRunMd, /Main Preview Status\*\*: \*\*NOT_RUN\*\*/);
 
-  // Harness checks D8 static enabled='true' and D8 prompt via CDP diagnosticsConsentDialog.open.
+  // Harness checks D8 static enabled='true', D8 prompt via CDP diagnosticsConsentDialog.open, and #1427 consent screen selectors.
   const qaScript = readFileSync('scripts/qa/android-diagnostics-qa.mjs', 'utf8');
   assert.match(qaScript, /manifest\.pokerDiagnosticsEnabled !== 'true'/);
   assert.match(qaScript, /document\.getElementById\('diagnosticsConsentDialog'\)/);
+  assert.match(qaScript, /document\.getElementById\('consentAcceptAll'\)/);
+  assert.match(qaScript, /document\.getElementById\('consentRejectAll'\)/);
+  assert.match(qaScript, /document\.getElementById\('consentSave'\)/);
+  assert.match(qaScript, /document\.getElementById\('privacyRowCrash'\)/);
   assert.match(qaScript, /open:\s*Boolean\(dlg && dlg\.open\)/);
   assert.doesNotMatch(qaScript, /findUiNodeByLabel\(uiNodes, 'I agree'\)/);
 });

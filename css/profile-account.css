@@ -121,3 +121,14 @@ dialog.account-delete-dialog::backdrop{background:rgba(0,0,0,.75);backdrop-filte
 
 .arcade-avatar-photo[data-avatar-loading="true"]::after{content:"";width:16px;height:16px;border:2px solid #526080;border-top-color:#6ee7e7;border-radius:50%;animation:public-avatar-spin .8s linear infinite;}
 .account-header-card .av[data-avatar-loading="true"]::after{content:"";width:16px;height:16px;border:2px solid #526080;border-top-color:#6ee7e7;border-radius:50%;animation:public-avatar-spin .8s linear infinite;}
+.account-privacy{display:flex;flex-direction:column;gap:12px;margin-bottom:18px;scroll-margin-top:80px;}
+.account-privacy__row{padding:12px 0;border-top:1px solid var(--bd);display:flex;flex-direction:column;gap:8px;}
+.account-privacy__row[hidden]{display:none!important;}
+.account-privacy__head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;}
+.account-privacy__copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;}
+.account-privacy__title{font-weight:700;font-size:15px;color:var(--tx);margin:0;}
+.account-privacy__state{font-size:13px;font-weight:600;color:var(--mu);margin:0;}
+.account-privacy__actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
+.account-privacy__toggle{width:22px;height:22px;min-width:22px;margin:2px 0 0;accent-color:var(--ac,#2fe0a0);cursor:pointer;}
+.account-privacy__error{color:var(--red,#ff7b7b);font-weight:600;margin:0;}
+.account-privacy__footer{margin:0;padding-top:8px;border-top:1px solid var(--bd);}

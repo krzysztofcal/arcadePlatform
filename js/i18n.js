@@ -598,7 +598,30 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     diagnosticsWithdrawDialogBody: { en: 'The app will restart.', pl: 'Aplikacja uruchomi się ponownie.' },
     diagnosticsWithdrawConfirm: { en: 'Turn off', pl: 'Wyłącz' },
     diagnosticsProgressTitle: { en: 'Turning off reports…', pl: 'Wyłączanie raportów…' },
-    diagnosticsProgressNote: { en: 'The app will restart shortly.', pl: 'Aplikacja za chwilę uruchomi się ponownie.' }
+    diagnosticsProgressNote: { en: 'The app will restart shortly.', pl: 'Aplikacja za chwilę uruchomi się ponownie.' },
+    privacyCenterTitle: { en: 'Privacy and consents', pl: 'Prywatność i zgody' },
+    privacyCenterIntro: { en: 'Manage your optional privacy choices anytime.', pl: 'Zarządzaj swoimi opcjonalnymi zgodami na prywatność w dowolnym momencie.' },
+    privacyPolicyLink: { en: 'Privacy policy', pl: 'Polityka prywatności' },
+    privacyRowCrash: { en: 'Crash reports', pl: 'Raporty o awariach' },
+    privacyRowPhoto: { en: 'Google profile photo', pl: 'Zdjęcie profilowe Google' },
+    privacyRowAnalytics: { en: 'Website analytics', pl: 'Analityka strony' },
+    privacyAnalyticsOpen: { en: 'Manage analytics', pl: 'Zarządzaj analityką' },
+    privacyStateOn: { en: 'On', pl: 'Włączone' },
+    privacyStateOff: { en: 'Off', pl: 'Wyłączone' },
+    privacyStatePendingSignIn: { en: 'On after Google sign-in', pl: 'Włączone po zalogowaniu przez Google' },
+    privacyStateSignIn: { en: 'Sign in with Google to use', pl: 'Zaloguj się przez Google, aby użyć' },
+    privacyStateChecking: { en: 'Checking…', pl: 'Sprawdzanie…' },
+    privacyStateDeletionPending: { en: 'Deletion pending', pl: 'Oczekuje na usunięcie' },
+    privacyStateUnavailable: { en: 'Unavailable', pl: 'Niedostępne' },
+    privacyRetry: { en: 'Retry', pl: 'Ponów' },
+    privacyWithdraw: { en: 'Stop using', pl: 'Przestań używać' },
+    consentScreenTitle: { en: 'Privacy choices', pl: 'Twoje zgody na prywatność' },
+    consentScreenIntro: { en: 'Choose which optional features you want to allow. You can change these anytime in Account.', pl: 'Wybierz opcjonalne funkcje, na które wyrażasz zgodę. Możesz to zmienić w dowolnym momencie w Koncie.' },
+    consentAcceptAll: { en: 'Accept all', pl: 'Akceptuj wszystko' },
+    consentRejectAll: { en: 'Reject all', pl: 'Odrzuć wszystko' },
+    consentSave: { en: 'Save choices', pl: 'Zapisz wybory' },
+    consentPhotoRowTitle: { en: 'Google profile photo', pl: 'Zdjęcie profilowe Google' },
+    consentPhotoAtSignIn: { en: 'Your Google photo will be imported at your next Google sign-in.', pl: 'Twoje zdjęcie Google zostanie zaimportowane przy następnym logowaniu przez Google.' }
   };
 
   let currentLang = 'en';

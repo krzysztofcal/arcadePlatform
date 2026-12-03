@@ -3,6 +3,11 @@
   if (window.location.origin !== 'https://localhost') return;
   var busy = false;
   var PROMPT_SESSION_KEY = 'mobilePokerDiagnosticsPrompted';
+  var CONSENT_SCREEN_KEY = 'arcade.consentScreen.v1';
+  var PHOTO_CONSENT_KEY = 'arcade.photoConsent.v1';
+  var PHOTO_ENDPOINT = '/.netlify/functions/profile-google-photo';
+  var G4_NOTICE_VERSION = '2026-11-21-g4';
+  var G4_SCOPE = 'web-leaderboard-poker-signed-in';
   var FALLBACK_TEXT = {
     diagnosticsPromptTitle: { en: 'Crash and error reports', pl: 'Raporty o awariach i błędach' },
     diagnosticsPromptBody: {
@@ -26,7 +31,16 @@
     diagnosticsWithdrawConfirm: { en: 'Turn off', pl: 'Wyłącz' },
     diagnosticsProgressTitle: { en: 'Turning off reports…', pl: 'Wyłączanie raportów…' },
     diagnosticsProgressNote: { en: 'The app will restart shortly.', pl: 'Aplikacja za chwilę uruchomi się ponownie.' },
-    cancel: { en: 'Cancel', pl: 'Anuluj' }
+    cancel: { en: 'Cancel', pl: 'Anuluj' },
+    consentScreenTitle: { en: 'Privacy choices', pl: 'Twoje zgody na prywatność' },
+    consentScreenIntro: { en: 'Choose which optional features you want to allow. You can change these anytime in Account.', pl: 'Wybierz opcjonalne funkcje, na które wyrażasz zgodę. Możesz to zmienić w dowolnym momencie w Koncie.' },
+    consentAcceptAll: { en: 'Accept all', pl: 'Akceptuj wszystko' },
+    consentRejectAll: { en: 'Reject all', pl: 'Odrzuć wszystko' },
+    consentSave: { en: 'Save choices', pl: 'Zapisz wybory' },
+    consentPhotoRowTitle: { en: 'Google profile photo', pl: 'Zdjęcie profilowe Google' },
+    consentPhotoAtSignIn: { en: 'Your Google photo will be imported at your next Google sign-in.', pl: 'Twoje zdjęcie Google zostanie zaimportowane przy następnym logowaniu przez Google.' },
+    googlePhotoConsent: { en: 'I agree that Arcade Hub copies my current Google profile photo once and shows it as my avatar to signed-in players. Our copy stays in private Storage; access links expire after 60 seconds. Anyone with a valid link can view or save the image. This is voluntary and I can withdraw at any time; copies already saved by others cannot be recalled.', pl: 'Zgadzam się, aby Arcade Hub jednorazowo skopiował moje aktualne zdjęcie profilowe Google i wyświetlał je jako mój awatar zalogowanym graczom. Nasza kopia pozostaje w prywatnym Storage; linki dostępu wygasają po 60 sekundach. Posiadacz ważnego linku może obejrzeć lub zapisać obraz. Zgoda jest dobrowolna i mogę ją wycofać w dowolnym momencie; nie można wycofać kopii już zapisanych przez inne osoby.' },
+    googlePhotoConsentG4: { en: 'I agree to use my Google photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.', pl: 'Zgadzam się na używanie mojego zdjęcia Google jako awatara w profilu WWW, rankingu i przy stołach Poker. Zdjęcie mogą zobaczyć zalogowani użytkownicy Arcade Hub, także obserwatorzy bez zajmowania miejsca. Arcade Hub przechowuje prywatną kopię. Krótkotrwały link do pobrania można przekazać, dopóki działa. Mogę wycofać zgodę, aby zatrzymać nowe linki. Wyświetlane zdjęcie może pozostać widoczne do kolejnego sprawdzenia, a zapisanych kopii nie można odzyskać.' }
   };
 
   function pluginBridge(){
@@ -230,16 +244,106 @@
     }
   }
 
-  function showFirstLaunchPrompt(bridge){
+  function readLocalStorage(key){
+    try {
+      return window.localStorage ? window.localStorage.getItem(key) : null;
+    } catch (_err){
+      return null;
+    }
+  }
+
+  function writeLocalStorage(key, value){
+    try {
+      if (window.localStorage) window.localStorage.setItem(key, String(value));
+    } catch (_err){}
+  }
+
+  function readPendingPhotoChoice(){
+    var raw = readLocalStorage(PHOTO_CONSENT_KEY);
+    if (!raw) return null;
+    try {
+      var parsed = JSON.parse(raw);
+      if (!parsed || (parsed.decision !== 'granted' && parsed.decision !== 'declined')) return null;
+      if (typeof parsed.noticeVersion !== 'string' || !parsed.noticeVersion) return null;
+      var out = { decision: parsed.decision, noticeVersion: parsed.noticeVersion };
+      if (typeof parsed.scope === 'string' && parsed.scope) out.scope = parsed.scope;
+      return out;
+    } catch (_err){
+      return null;
+    }
+  }
+
+  function writePendingPhotoChoice(decision, noticeVersion, scope){
+    var payload = { decision: decision, noticeVersion: noticeVersion };
+    if (scope) payload.scope = scope;
+    var existing = readPendingPhotoChoice();
+    if (existing && existing.decision === payload.decision && existing.noticeVersion === payload.noticeVersion && existing.scope === payload.scope) {
+      return;
+    }
+    writeLocalStorage(PHOTO_CONSENT_KEY, JSON.stringify(payload));
+  }
+
+  function loadPhotoNotice(){
+    try {
+      if (!window.ArcadeApi || typeof window.ArcadeApi.url !== 'function') return Promise.resolve(null);
+      var fetchFn = typeof window.fetch === 'function' ? window.fetch : (typeof fetch === 'function' ? fetch : null);
+      if (!fetchFn) return Promise.resolve(null);
+      var url = window.ArcadeApi.url(PHOTO_ENDPOINT);
+      if (!url) return Promise.resolve(null);
+      var sb = window.supabaseClient || (window.SupabaseAuth && typeof window.SupabaseAuth.getClient === 'function' ? window.SupabaseAuth.getClient() : null);
+      var sessionPromise = (sb && sb.auth && typeof sb.auth.getSession === 'function')
+        ? Promise.resolve(sb.auth.getSession())
+        : Promise.resolve(null);
+      return sessionPromise.then(function(res){
+        var session = res && res.data ? res.data.session : null;
+        var token = session && typeof session.access_token === 'string' && session.access_token ? session.access_token : null;
+        var signedIn = !!token;
+        var setTimer = typeof window.setTimeout === 'function' ? window.setTimeout : (typeof setTimeout === 'function' ? setTimeout : null);
+        var clearTimer = typeof window.clearTimeout === 'function' ? window.clearTimeout : (typeof clearTimeout === 'function' ? clearTimeout : null);
+        var controller = typeof AbortController === 'function' ? new AbortController() : null;
+        var timer = controller && setTimer ? setTimer(function(){ controller.abort(); }, 3000) : null;
+        var opts = {
+          method: 'GET',
+          headers: signedIn ? { Authorization: 'Bearer ' + token } : {},
+          credentials: 'omit'
+        };
+        if (controller) opts.signal = controller.signal;
+        return Promise.resolve(fetchFn(url, opts)).then(function(response){
+          if (!response || response.status !== 200) return null;
+          return Promise.resolve(response.json()).then(function(data){
+            if (!data || typeof data !== 'object' || typeof data.noticeVersion !== 'string' || !data.noticeVersion) return null;
+            var scope = typeof data.scope === 'string' && data.scope
+              ? data.scope
+              : (data.noticeVersion === G4_NOTICE_VERSION ? G4_SCOPE : undefined);
+            if (signedIn) {
+              var granted = !!(data.consent && data.consent.decision === 'granted');
+              if (!((data.importEnabled === true && data.googleLinked === true) || granted)) return null;
+              return { signedIn: true, granted: granted, noticeVersion: data.noticeVersion, scope: scope };
+            }
+            if (data.importEnabled !== true) return null;
+            return { signedIn: false, granted: false, noticeVersion: data.noticeVersion, scope: scope };
+          }, function(){ return null; });
+        }, function(){ return null; }).then(function(result){
+          if (timer !== null && clearTimer) clearTimer(timer);
+          return result;
+        });
+      }).catch(function(){ return null; });
+    } catch (_err){
+      return Promise.resolve(null);
+    }
+  }
+
+  function showConsentScreen(bridge, rows){
     // Mark the prompt as handled only on an explicit choice or dismissal. Opening the Privacy
-    // link leaves the page; the prompt must return on the next lobby load while the state is unset.
+    // link leaves the page; the prompt must return on the next lobby load while unfinished.
     if (doc.getElementById('diagnosticsConsentDialog') || wasPrompted()) return;
+    if (!rows || (!rows.crash && !rows.photo)) return;
 
     var dialog = doc.createElement('dialog');
     dialog.id = 'diagnosticsConsentDialog';
-    dialog.className = 'account-delete-dialog diagnostics-consent-dialog';
-    dialog.setAttribute('aria-labelledby', 'diagnosticsPromptTitle');
-    dialog.setAttribute('aria-describedby', 'diagnosticsPromptBody');
+    dialog.className = 'account-delete-dialog diagnostics-consent-dialog consent-screen';
+    dialog.setAttribute('aria-labelledby', 'consentScreenTitle');
+    dialog.setAttribute('aria-describedby', 'consentScreenIntro');
 
     var content = doc.createElement('div');
     content.className = 'account-delete-dialog__content';
@@ -247,21 +351,97 @@
     var header = doc.createElement('div');
     header.className = 'sh';
     var title = doc.createElement('h2');
-    title.id = 'diagnosticsPromptTitle';
+    title.id = 'consentScreenTitle';
     title.className = 'h2';
-    title.dataset.i18n = 'diagnosticsPromptTitle';
+    title.dataset.i18n = 'consentScreenTitle';
     var closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'close';
-    closeBtn.id = 'diagnosticsPromptClose';
+    closeBtn.id = 'consentScreenClose';
     closeBtn.textContent = '×';
     header.appendChild(title);
     header.appendChild(closeBtn);
 
-    var body = doc.createElement('p');
-    body.id = 'diagnosticsPromptBody';
-    body.className = 'sub';
-    body.dataset.i18n = 'diagnosticsPromptBody';
+    var intro = doc.createElement('p');
+    intro.id = 'consentScreenIntro';
+    intro.className = 'sub';
+    intro.dataset.i18n = 'consentScreenIntro';
+
+    var rowsHost = doc.createElement('div');
+    rowsHost.className = 'consent-screen__rows';
+
+    var crashTitle = null;
+    var crashSwitch = null;
+    var crashBody = null;
+    if (rows.crash) {
+      var crashRow = doc.createElement('div');
+      crashRow.id = 'consentCrashRow';
+      crashRow.className = 'consent-screen__row';
+      var crashHead = doc.createElement('div');
+      crashHead.className = 'consent-screen__row-head';
+      crashTitle = doc.createElement('label');
+      crashTitle.id = 'consentCrashTitle';
+      crashTitle.className = 'consent-screen__row-title';
+      crashTitle.setAttribute('for', 'consentCrash');
+      crashTitle.dataset.i18n = 'diagnosticsPromptTitle';
+      crashSwitch = doc.createElement('input');
+      crashSwitch.type = 'checkbox';
+      crashSwitch.id = 'consentCrash';
+      crashSwitch.className = 'consent-screen__switch';
+      crashSwitch.checked = rows.crash.state === 'granted';
+      crashSwitch.setAttribute('aria-labelledby', 'consentCrashTitle');
+      crashSwitch.setAttribute('aria-describedby', 'consentCrashBody');
+      crashHead.appendChild(crashTitle);
+      crashHead.appendChild(crashSwitch);
+      crashBody = doc.createElement('p');
+      crashBody.id = 'consentCrashBody';
+      crashBody.className = 'sub';
+      crashBody.dataset.i18n = 'diagnosticsPromptBody';
+      crashRow.appendChild(crashHead);
+      crashRow.appendChild(crashBody);
+      rowsHost.appendChild(crashRow);
+    }
+
+    var photoTitle = null;
+    var photoSwitch = null;
+    var photoBody = null;
+    var photoNote = null;
+    var photoConsentKey = rows.photo && rows.photo.noticeVersion === G4_NOTICE_VERSION ? 'googlePhotoConsentG4' : 'googlePhotoConsent';
+    if (rows.photo) {
+      var photoRow = doc.createElement('div');
+      photoRow.id = 'consentPhotoRow';
+      photoRow.className = 'consent-screen__row';
+      var photoHead = doc.createElement('div');
+      photoHead.className = 'consent-screen__row-head';
+      photoTitle = doc.createElement('label');
+      photoTitle.id = 'consentPhotoTitle';
+      photoTitle.className = 'consent-screen__row-title';
+      photoTitle.setAttribute('for', 'consentPhoto');
+      photoTitle.dataset.i18n = 'consentPhotoRowTitle';
+      photoSwitch = doc.createElement('input');
+      photoSwitch.type = 'checkbox';
+      photoSwitch.id = 'consentPhoto';
+      photoSwitch.className = 'consent-screen__switch';
+      photoSwitch.checked = rows.photo.granted === true;
+      photoSwitch.setAttribute('aria-labelledby', 'consentPhotoTitle');
+      photoSwitch.setAttribute('aria-describedby', 'consentPhotoBody');
+      photoHead.appendChild(photoTitle);
+      photoHead.appendChild(photoSwitch);
+      photoBody = doc.createElement('p');
+      photoBody.id = 'consentPhotoBody';
+      photoBody.className = 'sub';
+      photoBody.dataset.i18n = photoConsentKey;
+      photoRow.appendChild(photoHead);
+      photoRow.appendChild(photoBody);
+      if (!rows.photo.signedIn) {
+        photoNote = doc.createElement('p');
+        photoNote.id = 'consentPhotoSignInNote';
+        photoNote.className = 'sub consent-screen__note';
+        photoNote.dataset.i18n = 'consentPhotoAtSignIn';
+        photoRow.appendChild(photoNote);
+      }
+      rowsHost.appendChild(photoRow);
+    }
 
     var privacyWrap = doc.createElement('p');
     privacyWrap.className = 'sub';
@@ -280,47 +460,63 @@
     errorEl.hidden = true;
 
     var actions = doc.createElement('div');
-    actions.className = 'account-delete-dialog__actions';
-    var declineBtn = doc.createElement('button');
-    declineBtn.type = 'button';
-    declineBtn.className = 'btn gh diagnostics-consent-btn';
-    declineBtn.id = 'diagnosticsConsentDecline';
-    declineBtn.dataset.i18n = 'diagnosticsConsentDecline';
-    var agreeBtn = doc.createElement('button');
-    agreeBtn.type = 'button';
-    agreeBtn.className = 'btn gh diagnostics-consent-btn';
-    agreeBtn.id = 'diagnosticsConsentAgree';
-    agreeBtn.dataset.i18n = 'diagnosticsConsentAgree';
-    actions.appendChild(declineBtn);
-    actions.appendChild(agreeBtn);
+    actions.className = 'account-delete-dialog__actions consent-screen__actions';
+    var rejectAllBtn = doc.createElement('button');
+    rejectAllBtn.type = 'button';
+    rejectAllBtn.className = 'btn gh diagnostics-consent-btn';
+    rejectAllBtn.id = 'consentRejectAll';
+    rejectAllBtn.dataset.i18n = 'consentRejectAll';
+    var saveBtn = doc.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn gh diagnostics-consent-btn';
+    saveBtn.id = 'consentSave';
+    saveBtn.dataset.i18n = 'consentSave';
+    var acceptAllBtn = doc.createElement('button');
+    acceptAllBtn.type = 'button';
+    acceptAllBtn.className = 'btn gh diagnostics-consent-btn';
+    acceptAllBtn.id = 'consentAcceptAll';
+    acceptAllBtn.dataset.i18n = 'consentAcceptAll';
+    actions.appendChild(rejectAllBtn);
+    actions.appendChild(saveBtn);
+    actions.appendChild(acceptAllBtn);
 
     content.appendChild(header);
-    content.appendChild(body);
+    content.appendChild(intro);
+    content.appendChild(rowsHost);
     content.appendChild(privacyWrap);
     content.appendChild(errorEl);
     content.appendChild(actions);
     dialog.appendChild(content);
 
+    var errorKey = 'diagnosticsChoiceSaveFailed';
     function updateTexts(){
-      title.textContent = tr('diagnosticsPromptTitle');
+      title.textContent = tr('consentScreenTitle');
       closeBtn.setAttribute('aria-label', tr('diagnosticsPromptClose'));
-      body.textContent = tr('diagnosticsPromptBody');
+      intro.textContent = tr('consentScreenIntro');
+      if (crashTitle) crashTitle.textContent = tr('diagnosticsPromptTitle');
+      if (crashBody) crashBody.textContent = tr('diagnosticsPromptBody');
+      if (photoTitle) photoTitle.textContent = tr('consentPhotoRowTitle');
+      if (photoBody) photoBody.textContent = tr(photoConsentKey);
+      if (photoNote) photoNote.textContent = tr('consentPhotoAtSignIn');
       privacyLink.textContent = tr('diagnosticsPrivacyLink');
       privacyLink.setAttribute('href', privacyHref());
-      declineBtn.textContent = tr('diagnosticsConsentDecline');
-      agreeBtn.textContent = tr('diagnosticsConsentAgree');
+      rejectAllBtn.textContent = tr('consentRejectAll');
+      saveBtn.textContent = tr('consentSave');
+      acceptAllBtn.textContent = tr('consentAcceptAll');
       if (!errorEl.hidden) errorEl.textContent = tr(errorKey);
     }
     langRefreshers.push(updateTexts);
     updateTexts();
 
     var submitting = false;
-    var errorKey = 'diagnosticsGrantFailed';
     function setBusy(nextBusy){
       submitting = nextBusy;
-      declineBtn.disabled = nextBusy;
-      agreeBtn.disabled = nextBusy;
+      rejectAllBtn.disabled = nextBusy;
+      saveBtn.disabled = nextBusy;
+      acceptAllBtn.disabled = nextBusy;
       closeBtn.disabled = nextBusy;
+      if (crashSwitch) crashSwitch.disabled = nextBusy;
+      if (photoSwitch) photoSwitch.disabled = nextBusy;
     }
 
     function dismiss(event){
@@ -332,46 +528,59 @@
       if (dialog.open) dialog.close('dismiss');
     }
 
-    wireModalTrap(dialog, closeBtn, agreeBtn, dismiss);
+    wireModalTrap(dialog, closeBtn, acceptAllBtn, dismiss);
     closeBtn.addEventListener('click', dismiss);
 
-    declineBtn.addEventListener('click', function(){
+    function applyChoices(mode){
       if (submitting) return;
+      var wantCrash = mode === 'accept' ? true : (mode === 'reject' ? false : !!(crashSwitch && crashSwitch.checked));
+      var wantPhoto = mode === 'accept' ? true : (mode === 'reject' ? false : !!(photoSwitch && photoSwitch.checked));
       setBusy(true);
       errorEl.hidden = true;
-      Promise.resolve(bridge.setConsent({ granted: false })).then(function(){
+      var crashStep;
+      if (rows.crash) {
+        var crashMatches = (rows.crash.state === 'granted' && wantCrash) || (rows.crash.state === 'denied' && !wantCrash);
+        if (crashMatches) {
+          crashStep = Promise.resolve();
+        } else {
+          crashStep = Promise.resolve(bridge.setConsent({ granted: wantCrash })).then(function(result){
+            var expected = wantCrash ? 'granted' : 'denied';
+            if (!result || result.state !== expected) {
+              throw new Error('consent_save_failed');
+            }
+          });
+        }
+      } else {
+        crashStep = Promise.resolve();
+      }
+      crashStep.then(function(){
+        var navTarget = null;
+        if (rows.photo) {
+          if (rows.photo.signedIn) {
+            if (wantPhoto && rows.photo.granted !== true) navTarget = '/account.html?photo=grant#privacyCenter';
+            else if (!wantPhoto && rows.photo.granted === true) navTarget = '/account.html?photo=withdraw#privacyCenter';
+          } else {
+            writePendingPhotoChoice(wantPhoto ? 'granted' : 'declined', rows.photo.noticeVersion, rows.photo.scope);
+          }
+        }
+        writeLocalStorage(CONSENT_SCREEN_KEY, 'done');
         setBusy(false);
-        markPrompted();
-        if (dialog.open) dialog.close('declined');
+        if (dialog.open) dialog.close(mode);
+        if (navTarget && window.location) {
+          if (typeof window.location.assign === 'function') window.location.assign(navTarget);
+          else window.location.href = navTarget;
+        }
       }).catch(function(){
         setBusy(false);
         errorKey = 'diagnosticsChoiceSaveFailed';
         errorEl.textContent = tr(errorKey);
         errorEl.hidden = false;
       });
-    });
+    }
 
-    agreeBtn.addEventListener('click', function(){
-      if (submitting) return;
-      setBusy(true);
-      errorEl.hidden = true;
-      Promise.resolve(bridge.setConsent({ granted: true })).then(function(result){
-        setBusy(false);
-        if (result && result.state === 'granted') {
-          markPrompted();
-          if (dialog.open) dialog.close('granted');
-          return;
-        }
-        errorKey = 'diagnosticsGrantFailed';
-        errorEl.textContent = tr(errorKey);
-        errorEl.hidden = false;
-      }).catch(function(){
-        setBusy(false);
-        errorKey = 'diagnosticsGrantFailed';
-        errorEl.textContent = tr(errorKey);
-        errorEl.hidden = false;
-      });
-    });
+    rejectAllBtn.addEventListener('click', function(){ applyChoices('reject'); });
+    saveBtn.addEventListener('click', function(){ applyChoices('save'); });
+    acceptAllBtn.addEventListener('click', function(){ applyChoices('accept'); });
 
     doc.body.appendChild(dialog);
     waitForLaunchOverlay(function(){
@@ -379,15 +588,16 @@
       try {
         if (typeof dialog.showModal === 'function') dialog.showModal();
         else dialog.setAttribute('open', '');
-        // Neutral initial focus: do not pre-select either consent answer.
+        // Neutral initial focus: do not pre-select any consent answer.
         if (closeBtn.focus) closeBtn.focus();
       } catch (_err){}
     });
   }
 
   function mountAccountSetting(bridge, initialState){
-    var more = doc.getElementById('accountMore');
-    if (!more || doc.getElementById('diagnosticsConsentSetting')) return;
+    var crashHost = doc.getElementById('privacyRowCrash');
+    var target = crashHost || doc.getElementById('accountMore');
+    if (!target || doc.getElementById('diagnosticsConsentSetting')) return;
 
     var row = doc.createElement('div');
     row.className = 'li diagnostics-account-setting';
@@ -437,7 +647,8 @@
 
     row.appendChild(copy);
     row.appendChild(toggle);
-    more.appendChild(row);
+    target.appendChild(row);
+    if (crashHost) crashHost.hidden = false;
 
     // Withdrawal confirmation dialog (reuses .account-delete-dialog pattern).
     var confirmDialog = doc.createElement('dialog');
@@ -647,7 +858,6 @@
   function initConsentUi(){
     if (consentUiStarted) return;
     var bridge = pluginBridge();
-    if (!bridge || typeof bridge.getConsent !== 'function') return;
     var pathname = window.location && window.location.pathname || '';
     var isLobby = pathname === '/poker/' || pathname === '/poker/index.html';
     var isOffline = pathname === '/poker/offline/play.html';
@@ -655,16 +865,38 @@
     if (!isLobby && !isOffline && !isAccount) return;
     consentUiStarted = true;
 
-    Promise.resolve(bridge.getConsent()).then(function(state){
-      if (!state || state.eligible !== true) return;
-      if ((isLobby || isOffline) && state.state === 'unset') {
-        showFirstLaunchPrompt(bridge);
-      }
-      if (isAccount) {
+    var consentPromise = (bridge && typeof bridge.getConsent === 'function')
+      ? Promise.resolve(bridge.getConsent()).catch(function(){ return null; })
+      : Promise.resolve(null);
+
+    if (isAccount) {
+      consentPromise.then(function(state){
+        if (!state || state.eligible !== true || !bridge) return;
         mountAccountSetting(bridge, state);
+      });
+      return;
+    }
+
+    if (readLocalStorage(CONSENT_SCREEN_KEY) === 'done' || wasPrompted()) return;
+
+    Promise.all([consentPromise, loadPhotoNotice()]).then(function(results){
+      var state = results[0];
+      var notice = results[1];
+      var crashRow = (state && state.eligible === true && bridge && typeof bridge.setConsent === 'function')
+        ? { state: state.state === 'granted' || state.state === 'denied' ? state.state : 'unset' }
+        : null;
+      var photoRow = null;
+      if (notice) {
+        var pending = notice.signedIn ? null : readPendingPhotoChoice();
+        photoRow = {
+          signedIn: !!notice.signedIn,
+          granted: notice.signedIn ? notice.granted === true : !!(pending && pending.decision === 'granted'),
+          noticeVersion: notice.noticeVersion,
+          scope: notice.scope
+        };
       }
-    }).catch(function(){
-      // Fail closed: never show consent controls if bridge state cannot be read.
+      if (!crashRow && !photoRow) return;
+      showConsentScreen(bridge, { crash: crashRow, photo: photoRow });
     });
   }
 

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import test, { afterEach } from "node:test";
+import vm from "node:vm";
 import { PGlite } from "@electric-sql/pglite";
 import sharp from "sharp";
 
@@ -699,4 +700,315 @@ test("g2 keeps WWW visibility and can confirm g4 for the same copy without reimp
   await photo.withdrawGooglePhoto(user, upgraded);
   assert.equal(JSON.parse((await read()).body).photos[user], null);
   assert.equal((await publishedPhotoKeys([user], net.deps)).size, 0);
+});
+
+test("anonymous GET returns the active photo notice without auth or DB access, and 404 when disabled", async () => {
+  const make = (env) => createProfileGooglePhotoHandler({
+    env,
+    verifySupabaseJwt: async () => { assert.fail("anonymous GET must not verify JWT"); },
+    googlePhotoStatus: async () => { assert.fail("anonymous GET must not query DB"); },
+  });
+  const anonGet = { httpMethod: "GET", headers: { origin: "https://arcade.test" }, body: null };
+
+  const disabled = await make({})(anonGet);
+  assert.equal(disabled.statusCode, 404);
+  assert.deepEqual(JSON.parse(disabled.body), { error: "not_found" });
+
+  const g2 = await make({ GOOGLE_PHOTO_IMPORT_ENABLED: "1", UGC_SAFETY_ENABLED: "1" })(anonGet);
+  assert.equal(g2.statusCode, 200);
+  assert.deepEqual(JSON.parse(g2.body), { noticeVersion: photo.GOOGLE_PHOTO_NOTICE_VERSION, importEnabled: true });
+
+  const g4 = await make({ GOOGLE_PHOTO_IMPORT_ENABLED: "1", UGC_SAFETY_ENABLED: "1", POKER_TABLE_PHOTO_ENABLED: "1" })(anonGet);
+  assert.equal(g4.statusCode, 200);
+  assert.deepEqual(JSON.parse(g4.body), {
+    noticeVersion: photo.GOOGLE_PHOTO_TABLE_NOTICE_VERSION,
+    scope: "web-leaderboard-poker-signed-in",
+    importEnabled: true,
+  });
+});
+
+test("importGooglePhoto with idToken verifies RS256 JWKS, claims, audience env, and fails closed without importing", async () => {
+  const env = await database();
+  const id = await env.user();
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const { privateKey: wrongPrivateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "google-kid-1", alg: "RS256", use: "sig" };
+  const audience = "1234567890-web.apps.googleusercontent.com";
+  const signIdToken = (claims, header = { alg: "RS256", kid: "google-kid-1", typ: "JWT" }, key = privateKey) => {
+    const h = Buffer.from(JSON.stringify(header)).toString("base64url");
+    const c = Buffer.from(JSON.stringify(claims)).toString("base64url");
+    const s = sign("RSA-SHA256", Buffer.from(`${h}.${c}`), key).toString("base64url");
+    return `${h}.${c}.${s}`;
+  };
+  const nowSec = () => Math.floor(Date.now() / 1000);
+  const baseClaims = (over = {}) => ({
+    iss: "https://accounts.google.com",
+    aud: audience,
+    sub: "google-sub-1",
+    picture: PICTURE,
+    iat: nowSec(),
+    exp: nowSec() + 300,
+    ...over,
+  });
+
+  const makeNet = () => {
+    let jwksFetches = 0;
+    const base = network(env);
+    const origFetch = base.deps.fetch;
+    const fetch = async (url, options = {}) => {
+      if (String(url) === "https://www.googleapis.com/oauth2/v3/certs") {
+        jwksFetches += 1;
+        base.calls.push({ url: String(url), method: options.method || "GET" });
+        return new Response(JSON.stringify({ keys: [jwk] }), {
+          status: 200,
+          headers: { "content-type": "application/json", "cache-control": "public, max-age=3600" },
+        });
+      }
+      return origFetch(url, options);
+    };
+    const deps = {
+      ...base.deps,
+      fetch,
+      env: { ...base.deps.env, GOOGLE_PHOTO_ID_TOKEN_AUDIENCES: `other-client.apps.googleusercontent.com, ${audience}` },
+    };
+    return { deps, calls: base.calls, getJwksFetches: () => jwksFetches };
+  };
+
+  // Failure matrix: nothing is imported on any failure.
+  const sharedNet = makeNet();
+  const failures = [
+    ["unset audience env", { idToken: signIdToken(baseClaims()) }, { ...sharedNet.deps, env: { ...sharedNet.deps.env, GOOGLE_PHOTO_ID_TOKEN_AUDIENCES: "" } }, "google_proof_required"],
+    ["both providerToken and idToken", { providerToken: TOKEN, idToken: signIdToken(baseClaims()) }, sharedNet.deps, "invalid_request"],
+    ["wrong aud", { idToken: signIdToken(baseClaims({ aud: "wrong-aud" })) }, sharedNet.deps, "google_proof_invalid"],
+    ["wrong iss", { idToken: signIdToken(baseClaims({ iss: "https://evil.example.com" })) }, sharedNet.deps, "google_proof_invalid"],
+    ["wrong sub", { idToken: signIdToken(baseClaims({ sub: "other-sub" })) }, sharedNet.deps, "google_proof_invalid"],
+    ["exp passed", { idToken: signIdToken(baseClaims({ exp: nowSec() - 1 })) }, sharedNet.deps, "google_proof_invalid"],
+    ["iat older than 10 min", { idToken: signIdToken(baseClaims({ iat: nowSec() - 601 })) }, sharedNet.deps, "google_proof_invalid"],
+    ["bad signature", { idToken: signIdToken(baseClaims(), undefined, wrongPrivateKey) }, sharedNet.deps, "google_proof_invalid"],
+    ["unknown kid", { idToken: signIdToken(baseClaims(), { alg: "RS256", kid: "unknown-kid", typ: "JWT" }) }, sharedNet.deps, "google_proof_invalid"],
+  ];
+  for (const [label, extra, deps, code] of failures) {
+    await assert.rejects(
+      photo.importGooglePhoto(id, { action: "import", consent: true, noticeVersion: NOTICE, ...extra }, deps),
+      (e) => e.code === code,
+      label,
+    );
+  }
+  assert.deepEqual(await profileRow(env, id), { avatar_key: null, avatar_revision: 1, google_photo_suppressed: false });
+  assert.equal(await consentRow(env, id), undefined, "no consent row after failed idToken imports");
+  assert.equal((await env.executeSql("select count(*)::int n from public.profile_avatar_uploads", []))[0].n, 0);
+
+  // Valid idToken imports and caches JWKS per Cache-Control max-age across calls.
+  const okNet = makeNet();
+  const validStatus = await photo.importGooglePhoto(id, {
+    action: "import",
+    consent: true,
+    noticeVersion: NOTICE,
+    idToken: signIdToken(baseClaims({ iss: "accounts.google.com" })),
+  }, okNet.deps);
+  assert.equal(validStatus.photoInUse, true);
+  assert.equal(validStatus.consent.decision, "granted");
+  assert.equal(okNet.getJwksFetches(), 1);
+
+  const id2 = await env.user({ google: "google-sub-2" });
+  const secondStatus = await photo.importGooglePhoto(id2, {
+    action: "import",
+    consent: true,
+    noticeVersion: NOTICE,
+    idToken: signIdToken(baseClaims({ sub: "google-sub-2" })),
+  }, okNet.deps);
+  assert.equal(secondStatus.photoInUse, true);
+  assert.equal(okNet.getJwksFetches(), 1, "JWKS reused from memory cache within Cache-Control max-age");
+});
+
+test("profile-google-photo client applyPendingConsent imports once with pending notice/scope, always clears, and skips without proof", async () => {
+  const clientSource = await readFile(new URL("../js/profile-google-photo.js", import.meta.url), "utf8");
+  const flush = async () => {
+    for (let i = 0; i < 4; i += 1) await new Promise(setImmediate);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+
+  async function runClientScenario({
+    userId = "00000000-0000-4000-8000-000000000101",
+    providerToken = null,
+    takenIdToken = null,
+    nativeGoogle = false,
+    nativeProofToken = null,
+    pending = null,
+    getStatusResponse = {
+      noticeVersion: "2026-11-21-g4",
+      googleLinked: true,
+      importEnabled: true,
+      consent: null,
+      copyStored: false,
+      photoInUse: false,
+    },
+    postStatus = 200,
+    postResponse = {
+      noticeVersion: "2026-11-21-g4",
+      googleLinked: true,
+      importEnabled: true,
+      consent: { decision: "granted", noticeVersion: "2026-11-21-g4" },
+      copyStored: true,
+      photoInUse: true,
+      avatarRevision: 2,
+    },
+  } = {}) {
+    const localMap = new Map();
+    if (pending) localMap.set("arcade.photoConsent.v1", JSON.stringify(pending));
+    const fetchCalls = [];
+    const focused = [];
+    let signInWithGoogleCalls = 0;
+    let takeCalls = 0;
+    let currentIdToken = takenIdToken;
+    const grantBtn = { focus() { focused.push("privacyPhotoGrant"); } };
+    const docListeners = {};
+    const document = {
+      readyState: "complete",
+      getElementById(id) { return id === "privacyPhotoGrant" ? grantBtn : null; },
+      addEventListener(name, fn) { (docListeners[name] = docListeners[name] || []).push(fn); },
+      dispatchEvent() {},
+    };
+    const window = {
+      document,
+      localStorage: {
+        getItem: (k) => (localMap.has(k) ? localMap.get(k) : null),
+        setItem: (k, v) => { localMap.set(k, String(v)); },
+        removeItem: (k) => { localMap.delete(k); },
+      },
+      SupabaseAuth: {
+        getCurrentUser: async () => (userId ? { id: userId } : null),
+        getClient: () => ({
+          auth: {
+            getSession: async () => ({
+              data: {
+                session: userId ? { access_token: "acc-1", user: { id: userId }, provider_token: providerToken } : null,
+              },
+            }),
+          },
+        }),
+        onAuthChange() {},
+        signInWithGoogle: async () => { signInWithGoogleCalls += 1; },
+      },
+      MobilePoker: {
+        nativeGoogle,
+        takeGoogleIdToken() {
+          takeCalls += 1;
+          const out = currentIdToken;
+          currentIdToken = null;
+          return out;
+        },
+        googleIdTokenProof: async () => {
+          if (!nativeProofToken) throw new Error("google_canceled");
+          return nativeProofToken;
+        },
+      },
+      ProfileClient: {
+        getMe: async () => ({ avatarRevision: 2 }),
+        clear() {},
+        beginWrite: () => () => {},
+      },
+      setTimeout,
+      clearTimeout,
+    };
+    const fetch = async (url, opts = {}) => {
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      fetchCalls.push({ url, method: opts.method || "GET", body });
+      if ((opts.method || "GET") === "GET") {
+        return { ok: true, status: 200, json: async () => getStatusResponse };
+      }
+      return { ok: postStatus >= 200 && postStatus < 300, status: postStatus, json: async () => postResponse };
+    };
+    vm.runInNewContext(clientSource, {
+      window,
+      document,
+      fetch,
+      CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } },
+      AbortController,
+      setTimeout,
+      clearTimeout,
+    });
+    await flush();
+    return { api: window.ProfileGooglePhoto, localMap, fetchCalls, focused, getSignInCalls: () => signInWithGoogleCalls, getTakeCalls: () => takeCalls };
+  }
+
+  // 1. Granted pending with provider_token imports once with pending noticeVersion/scope and clears storage.
+  const withProvider = await runClientScenario({
+    providerToken: "prov-tok-1",
+    pending: { decision: "granted", noticeVersion: "2026-11-21-g4", scope: "web-leaderboard-poker-signed-in" },
+  });
+  const providerImports = withProvider.fetchCalls.filter((c) => c.method === "POST");
+  assert.equal(providerImports.length, 1);
+  assert.deepEqual(providerImports[0].body, {
+    action: "import",
+    consent: true,
+    noticeVersion: "2026-11-21-g4",
+    scope: "web-leaderboard-poker-signed-in",
+    providerToken: "prov-tok-1",
+  });
+  assert.equal(withProvider.localMap.has("arcade.photoConsent.v1"), false);
+  // Running load again for the same owner never re-applies.
+  withProvider.localMap.set("arcade.photoConsent.v1", JSON.stringify({ decision: "granted", noticeVersion: "2026-11-21-g4", scope: "web-leaderboard-poker-signed-in" }));
+  await withProvider.api.load();
+  await flush();
+  assert.equal(withProvider.fetchCalls.filter((c) => c.method === "POST").length, 1);
+
+  // 2. Granted pending with native takeGoogleIdToken sends idToken and pending g2 notice (no scope) and clears storage.
+  const withIdToken = await runClientScenario({
+    nativeGoogle: true,
+    takenIdToken: "native-id-tok-1",
+    pending: { decision: "granted", noticeVersion: "2026-11-17-g2" },
+  });
+  const idTokenImports = withIdToken.fetchCalls.filter((c) => c.method === "POST");
+  assert.equal(idTokenImports.length, 1);
+  assert.deepEqual(idTokenImports[0].body, {
+    action: "import",
+    consent: true,
+    noticeVersion: "2026-11-17-g2",
+    idToken: "native-id-tok-1",
+  });
+  assert.equal(withIdToken.localMap.has("arcade.photoConsent.v1"), false);
+
+  // 3. Declined pending, already-granted server consent, unlinked account, and missing proof never call import and always clear.
+  for (const [label, opts] of [
+    ["declined", { providerToken: "p", pending: { decision: "declined", noticeVersion: "2026-11-21-g4" } }],
+    ["already granted", { providerToken: "p", pending: { decision: "granted", noticeVersion: "2026-11-21-g4" }, getStatusResponse: { noticeVersion: "2026-11-21-g4", googleLinked: true, importEnabled: true, consent: { decision: "granted" }, copyStored: true, photoInUse: true } }],
+    ["no google link", { providerToken: "p", pending: { decision: "granted", noticeVersion: "2026-11-21-g4" }, getStatusResponse: { noticeVersion: "2026-11-21-g4", googleLinked: false, importEnabled: true, consent: null, copyStored: false, photoInUse: false } }],
+    ["no proof", { pending: { decision: "granted", noticeVersion: "2026-11-21-g4" } }],
+  ]) {
+    const res = await runClientScenario(opts);
+    assert.equal(res.fetchCalls.filter((c) => c.method === "POST").length, 0, `${label}: must not call import`);
+    assert.equal(res.localMap.has("arcade.photoConsent.v1"), false, `${label}: pending choice must be cleared`);
+    if (label === "no proof") assert.deepEqual(res.focused, ["privacyPhotoGrant"], "no proof focuses grant action");
+  }
+
+  // 4. Server errors including notice_version_changed still clear the pending choice.
+  const changedNotice = await runClientScenario({
+    providerToken: "prov-tok-2",
+    pending: { decision: "granted", noticeVersion: "2026-11-17-g2" },
+    postStatus: 409,
+    postResponse: { error: "notice_version_changed" },
+  });
+  assert.equal(changedNotice.localMap.has("arcade.photoConsent.v1"), false);
+  assert.equal(changedNotice.api.getStatus().lastError, null, "notice_version_changed offers current notice without error");
+
+  const unavailablePhoto = await runClientScenario({
+    providerToken: "prov-tok-3",
+    pending: { decision: "granted", noticeVersion: "2026-11-21-g4", scope: "web-leaderboard-poker-signed-in" },
+    postStatus: 404,
+    postResponse: { error: "google_photo_unavailable" },
+  });
+  assert.equal(unavailablePhoto.localMap.has("arcade.photoConsent.v1"), false);
+  assert.equal(unavailablePhoto.api.getStatus().lastError, "google_photo_unavailable");
+
+  // 5. Native user action requestImport uses googleIdTokenProof and never falls back to browser OAuth.
+  const nativeAction = await runClientScenario({
+    nativeGoogle: true,
+    nativeProofToken: "fresh-native-proof",
+  });
+  await nativeAction.api.requestImport();
+  const actionImports = nativeAction.fetchCalls.filter((c) => c.method === "POST");
+  assert.equal(actionImports.length, 1);
+  assert.equal(actionImports[0].body.idToken, "fresh-native-proof");
+  assert.equal(nativeAction.getSignInCalls(), 0, "native build never falls back to SupabaseAuth.signInWithGoogle");
 });

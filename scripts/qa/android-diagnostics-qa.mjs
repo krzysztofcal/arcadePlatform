@@ -3245,13 +3245,21 @@ async function inspectPromptViaCdp(maxWaitSec = 10) {
         return r.width > 0 && r.height > 0;
       };
       const btns = Array.from(document.querySelectorAll('button')).filter(visible);
-      const agree = btns.find((b) => /^(?:i agree|zgadzam się)$/i.test((b.textContent || '').trim()));
-      const decline = btns.find((b) => /^(?:no,?\\s*thanks|nie,?\\s*dziękuję)$/i.test((b.textContent || '').trim()));
+      const acceptAll = document.getElementById('consentAcceptAll');
+      const rejectAll = document.getElementById('consentRejectAll');
+      const saveBtn = document.getElementById('consentSave');
+      const hasNew = visible(acceptAll) && visible(rejectAll) && visible(saveBtn);
+      const legacyAgree = btns.find((b) => /^(?:i agree|zgadzam się)$/i.test((b.textContent || '').trim()));
+      const legacyDecline = btns.find((b) => /^(?:no,?\\s*thanks|nie,?\\s*dziękuję)$/i.test((b.textContent || '').trim()));
+      const crashSwitch = document.getElementById('consentCrash');
       return {
         path: window.location.pathname,
-        agreeFound: Boolean(agree),
-        declineFound: Boolean(decline),
-        visible: Boolean(agree && decline),
+        agreeFound: hasNew || Boolean(legacyAgree),
+        declineFound: hasNew || Boolean(legacyDecline),
+        saveFound: visible(saveBtn),
+        legacy: Boolean(!hasNew && legacyAgree && legacyDecline),
+        crashChecked: crashSwitch ? Boolean(crashSwitch.checked) : null,
+        visible: hasNew || Boolean(legacyAgree && legacyDecline),
       };
     })()`;
     let last = { visible: false };
@@ -3269,9 +3277,10 @@ async function clickPromptChoiceViaCdp(choice) {
   if (!socketName) throw new Error(`WebView DevTools socket not exposed for prompt choice=${choice}`);
   return withWebViewCdpSession(socketName, async ({ getSession }) => {
     const session = getSession();
+    const preferredId = choice === 'agree' ? 'consentAcceptAll' : 'consentRejectAll';
     const pattern = choice === 'agree'
-      ? '^(?:i agree|zgadzam się)$'
-      : '^(?:no,?\\s*thanks|nie,?\\s*dziękuję)$';
+      ? '^(?:accept all|akceptuj wszystko|i agree|zgadzam się)$'
+      : '^(?:reject all|odrzuć wszystko|no,?\\s*thanks|nie,?\\s*dziękuję)$';
     for (let i = 0; i < 15; i += 1) {
       const res = await session.evaluate(`(() => {
         const visible = (el) => {
@@ -3282,7 +3291,8 @@ async function clickPromptChoiceViaCdp(choice) {
           return r.width > 0 && r.height > 0;
         };
         const re = new RegExp(${JSON.stringify(pattern)}, 'i');
-        const btn = Array.from(document.querySelectorAll('button')).find((b) => visible(b) && re.test((b.textContent || '').trim()));
+        const byId = document.getElementById(${JSON.stringify(preferredId)});
+        const btn = (visible(byId) ? byId : null) || Array.from(document.querySelectorAll('button')).find((b) => visible(b) && re.test((b.textContent || '').trim()));
         if (!btn) return { clicked: false };
         btn.click();
         return { clicked: true, label: (btn.textContent || '').trim(), path: window.location.pathname };
@@ -3314,11 +3324,12 @@ async function driveAccountToggleViaCdp(options = {}) {
     const session = getSession();
 
     const readSectionExpr = `(() => {
-      const more = document.getElementById('accountMore') || document.body;
-      const headings = Array.from(more.querySelectorAll('h2,h3,h4,legend,label,span,div,p,section'));
-      const container = headings.find((el) => /crash reports|raporty o awariach/i.test(el.textContent || '') && el.querySelector('button, input[type="checkbox"], [role="switch"]'))
-        || more.querySelector('[data-diagnostics-consent], #diagnosticsConsentSection')
-        || more;
+      const root = document.getElementById('privacyRowCrash') || document.getElementById('privacyCenter') || document.getElementById('accountMore') || document.body;
+      const headings = Array.from(root.querySelectorAll('h2,h3,h4,legend,label,span,div,p,section'));
+      const container = document.getElementById('diagnosticsConsentSetting')
+        || headings.find((el) => /crash reports|raporty o awariach/i.test(el.textContent || '') && el.querySelector('button, input[type="checkbox"], [role="switch"]'))
+        || root.querySelector('[data-diagnostics-consent], #diagnosticsConsentSection')
+        || root;
       const ctrl = container.querySelector('input[type="checkbox"], [role="switch"], button');
       const visible = Boolean(ctrl && !ctrl.hidden && window.getComputedStyle(ctrl).display !== 'none');
       const isChecked = ctrl ? (ctrl.type === 'checkbox' ? Boolean(ctrl.checked) : (ctrl.getAttribute('aria-checked') === 'true' || /turn off|wyłącz/i.test(ctrl.textContent || ''))) : null;
@@ -3343,10 +3354,11 @@ async function driveAccountToggleViaCdp(options = {}) {
       let toggled = false;
       for (let i = 0; i < 12; i += 1) {
         const res = await session.evaluate(`(() => {
-          const more = document.getElementById('accountMore') || document.body;
-          const container = Array.from(more.querySelectorAll('section,div,fieldset')).find(
-            (el) => /crash reports|raporty o awariach/i.test(el.textContent || '') && el.querySelector('button, input[type="checkbox"], [role="switch"]')
-          ) || more.querySelector('[data-diagnostics-consent], #diagnosticsConsentSection');
+          const root = document.getElementById('privacyRowCrash') || document.getElementById('privacyCenter') || document.getElementById('accountMore') || document.body;
+          const container = document.getElementById('diagnosticsConsentSetting')
+            || Array.from(root.querySelectorAll('section,div,fieldset')).find(
+              (el) => /crash reports|raporty o awariach/i.test(el.textContent || '') && el.querySelector('button, input[type="checkbox"], [role="switch"]')
+            ) || root.querySelector('[data-diagnostics-consent], #diagnosticsConsentSection');
           if (!container) return { ready: false, reason: 'section_missing' };
           const ctrl = container.querySelector('input[type="checkbox"], [role="switch"], button');
           if (!ctrl) return { ready: false, reason: 'ctrl_missing' };
@@ -3499,8 +3511,8 @@ async function captureFirstLaunchPromptLanguageScreens(screenSession) {
             const r = el.getBoundingClientRect();
             return r.width > 0 && r.height > 0;
           };
-          const dlg = [document.getElementById('pokerDiagnosticsConsentDialog'), ...document.querySelectorAll('dialog[open], [role="dialog"]')]
-            .find((el) => visible(el) && /(?:i agree|zgadzam się|no, thanks|nie, dziękuję)/i.test(el.textContent || ''));
+          const dlg = [document.getElementById('diagnosticsConsentDialog'), document.getElementById('pokerDiagnosticsConsentDialog'), ...document.querySelectorAll('dialog[open], [role="dialog"]')]
+            .find((el) => visible(el) && /(?:accept all|akceptuj wszystko|reject all|odrzuć wszystko|i agree|zgadzam się|no, thanks|nie, dziękuję)/i.test(el.textContent || ''));
           if (dlg && typeof dlg.scrollIntoView === 'function') {
             dlg.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
           }
@@ -3545,10 +3557,11 @@ async function captureAccountSectionScreen(screenSession, { id, phase, label, fi
       const session = getSession();
       for (let i = 0; i < 8; i += 1) {
         const res = await session.evaluate(`(() => {
-          const more = document.getElementById('accountMore') || document.body;
-          const container = Array.from(more.querySelectorAll('section,div,fieldset')).find(
-            (el) => /crash reports|raporty o awariach/i.test(el.textContent || '') && el.querySelector('button, input[type="checkbox"], [role="switch"]')
-          ) || more.querySelector('[data-diagnostics-consent], #diagnosticsConsentSection') || more;
+          const root = document.getElementById('privacyCenter') || document.getElementById('accountMore') || document.body;
+          const container = document.getElementById('diagnosticsConsentSetting')
+            || Array.from(root.querySelectorAll('section,div,fieldset')).find(
+              (el) => /crash reports|raporty o awariach/i.test(el.textContent || '') && el.querySelector('button, input[type="checkbox"], [role="switch"]')
+            ) || root.querySelector('[data-diagnostics-consent], #diagnosticsConsentSection') || root;
           if (!container) return { ok: false };
           container.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
           const r = container.getBoundingClientRect();
@@ -4085,7 +4098,7 @@ async function cmdTestT014Core() {
     checks.push({
       id: 'd1_refusal_no_thanks',
       phase: 'D1',
-      name: 'Prompt No, thanks -> denied, 0 SDK files, no re-prompt',
+      name: 'Prompt Reject all -> denied, 0 SDK files, no re-prompt',
       status: d1Ok ? 'PASS' : 'FAIL',
       details: `consent=${JSON.stringify(d1ConsentAfter)}, reprompt=${d1RePrompt.visible}, forbiddenFiles=${d1Forbidden.matchedPaths.length}, logcatOk=${d1LogEval.ok}`,
     });
@@ -5534,6 +5547,9 @@ async function cmdTestT014D7() {
       state.windows.d7 = [d7PostStart, Date.now() / 1000];
       state.routeDevByWindow.d7 = probePositiveInternetControl();
 
+      const postDeniedPromptOk = promptBeforeDecline.legacy
+        ? (promptAfterDenied.visible && !promptAfterDenied.legacy && promptAfterDenied.crashChecked === false)
+        : !promptAfterDenied.visible;
       const deniedPreservedOk = promptBeforeDecline.visible
         && preDeniedConsent?.state === 'denied'
         && filesBeforeDeniedUpgrade.ok
@@ -5543,7 +5559,7 @@ async function cmdTestT014D7() {
         && filesAfterColdDenied.ok
         && consentAfterDenied?.state === 'denied'
         && consentAfterDenied?.firebaseInitialized === false
-        && !promptAfterDenied.visible;
+        && postDeniedPromptOk;
       checks.push({
         id: 'd7_gated_upgrade_preserves_denied',
         phase: 'D7',
@@ -6010,7 +6026,7 @@ async function cmdTestT014D9() {
     checks.push({
       id: 'd9_refuse_after_bump',
       phase: 'D9',
-      name: 'D9 No, thanks -> denied, gate disabled, SDK off',
+      name: 'D9 Reject all -> denied, gate disabled, SDK off',
       status: refuseOk ? 'PASS' : 'FAIL',
       details: `beforeChoice=${JSON.stringify(consentBeforeChoice)}, afterRefuse=${JSON.stringify(consentAfterRefuse)}, compDisabled=${compAfterRefuse.allDisabled}, cleanFiles=${filesAfterRefuse.ok}`,
     });
@@ -6054,7 +6070,7 @@ async function cmdTestT014D9() {
     checks.push({
       id: 'd9_agree_after_bump',
       phase: 'D9',
-      name: 'D9 fresh run I agree -> granted & post-consent upload drained',
+      name: 'D9 fresh run Accept all -> granted & post-consent upload drained',
       status: agreeOk ? 'PASS' : 'FAIL',
       details: `consent=${JSON.stringify(consentAfterAgree)}, remainingPending=${d9Remaining.length}`,
     });
@@ -6139,7 +6155,7 @@ async function cmdVerifyConsoleT014D9() {
   const ignoredNote = `qa_run=${qaRunMarker || 'none'}, ignoredMissing=${evaluation.ignoredEvents.missingMarkerCount}, ignoredOther=${evaluation.ignoredEvents.otherMarkerCount}`;
   const checks = [
     { id: 'console_d9_zero_pre_consent_events', phase: 'Console D9', name: 'D9 console has zero events from pre-upgrade/refusal windows', status: evaluation.preCutoff.eventCount === 0 ? 'PASS' : 'FAIL', details: `preConsentEvents=${evaluation.preCutoff.eventCount}` },
-    { id: 'console_d9_post_consent_events', phase: 'Console D9', name: 'D9 console has post-consent events after I agree only', status: (evaluation.postCutoff.crashedByAdbFatalCount === 1 && evaluation.postCutoff.selftestHandledCount >= 1) ? 'PASS' : 'FAIL', details: `postFatal=${evaluation.postCutoff.crashedByAdbFatalCount}, postSelftest=${evaluation.postCutoff.selftestHandledCount}` },
+    { id: 'console_d9_post_consent_events', phase: 'Console D9', name: 'D9 console has post-consent events after Accept all only', status: (evaluation.postCutoff.crashedByAdbFatalCount === 1 && evaluation.postCutoff.selftestHandledCount >= 1) ? 'PASS' : 'FAIL', details: `postFatal=${evaluation.postCutoff.crashedByAdbFatalCount}, postSelftest=${evaluation.postCutoff.selftestHandledCount}` },
     { id: 'console_d9_keys_allowlist', phase: 'Console D9', name: 'D9 console customKeys allowlist, channel=stage & source_sha', status: (evaluation.totalEventCount > 0 && evaluation.keyValidation.ok) ? 'PASS' : 'FAIL', details: `events=${evaluation.totalEventCount}, disallowed=[${evaluation.keyValidation.disallowedKeys.join(',')}], ${ignoredNote}` },
     { id: 'console_d9_no_pii', phase: 'Console D9', name: 'D9 console events contain no PII', status: (evaluation.totalEventCount > 0 && evaluation.piiOk) ? 'PASS' : 'FAIL', details: `events=${evaluation.totalEventCount}, findings=${evaluation.piiFindings.length}` },
   ];
@@ -6185,7 +6201,7 @@ function cmdVerifyT014D9() {
         netCheckId: 'd9_refuse_network_verified',
         netCheckName: 'D9 refusal internet control',
         noDiagCheckId: 'd9_refuse_no_diagnostics_network',
-        noDiagCheckName: 'D9 zero diagnostics traffic after No, thanks',
+        noDiagCheckName: 'D9 zero diagnostics traffic after Reject all',
       }).checks,
     );
   }

@@ -720,6 +720,46 @@ test('#1300 native Google sign-in: Production only, SHA-256 nonce pairing, cance
   clears[1]();
   await chained;
   assert.equal(chainPicker, 1);
+
+  // #1427 T016: takeGoogleIdToken returns the token from the last successful sign-in once, clears on sign-out,
+  // and googleIdTokenProof runs the picker with a fresh nonce without a Supabase exchange.
+  let proofTokenCount = 0;
+  const proofNonces = [];
+  const tokenBoot = boot(prodConfig, {
+    signIn: async ({ nonce }) => {
+      proofNonces.push(nonce);
+      proofTokenCount += 1;
+      return { idToken: `id-token-${proofTokenCount}` };
+    },
+    clearCredential: async () => {},
+  });
+  const exchangeCalls = [];
+  const tokenClient = {
+    auth: {
+      signInWithIdToken: async (args) => {
+        exchangeCalls.push(args);
+        return { data: { session: { user: { id: 'u1' } } } };
+      },
+    },
+  };
+  assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), null);
+  await tokenBoot.window.MobilePoker.signInWithGoogle(tokenClient);
+  assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), 'id-token-1');
+  assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), null, 'takeGoogleIdToken is one-shot');
+
+  await tokenBoot.window.MobilePoker.signInWithGoogle(tokenClient);
+  await tokenBoot.window.MobilePoker.clearGoogleCredential();
+  assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), null, 'clearGoogleCredential clears the cached ID token');
+
+  const exchangesBeforeProof = exchangeCalls.length;
+  const proof = await tokenBoot.window.MobilePoker.googleIdTokenProof();
+  assert.equal(proof, 'id-token-3');
+  assert.equal(exchangeCalls.length, exchangesBeforeProof, 'googleIdTokenProof makes no Supabase exchange');
+  assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), null, 'googleIdTokenProof does not populate takeGoogleIdToken');
+  assert.equal(new Set(proofNonces).size, 3, 'each picker call uses a fresh nonce');
+
+  const stageProofBoot = boot(config, { signIn: async () => ({ idToken: 'x' }), clearCredential: async () => {} });
+  await assert.rejects(stageProofBoot.window.MobilePoker.googleIdTokenProof(), /google_unavailable/);
 });
 
 test('JS diagnostics forwards only bounded categories and local source coordinates', async () => {
@@ -806,7 +846,7 @@ test('JS diagnostics exposes PokerDiagnosticsQa only on Stage (stripped in Produ
   assert.equal(strippedBoot.window.PokerDiagnosticsQa, undefined);
 });
 
-test('JS diagnostics consent UI: first-launch prompt, Account toggle in #accountMore, saveFailed note, and non-dismissable withdrawal progress', async () => {
+test('JS diagnostics consent UI: consent screen, Account toggle in #privacyRowCrash, saveFailed note, and non-dismissable withdrawal progress', async () => {
   const { runInNewContext } = await import('node:vm');
   const diagnosticsSrc = readFileSync(new URL('../mobile/poker/diagnostics.js', import.meta.url), 'utf8');
   const i18nSrc = readFileSync(new URL('../js/i18n.js', import.meta.url), 'utf8');
@@ -870,8 +910,10 @@ test('JS diagnostics consent UI: first-launch prompt, Account toggle in #account
     return el;
   }
 
-  function createHarness({ pathname, lang = 'en', consentState, setConsentImpl, storage }) {
+  function createHarness({ pathname, lang = 'en', consentState, setConsentImpl, storage, localMap, fetchImpl, supabaseClient, arcadeApi = true, includePrivacyRow = true }) {
     const store = storage || new Map();
+    const localStore = localMap || new Map([['lang', lang]]);
+    const navTargets = [];
     const docListeners = {};
     const byId = new Map();
     const document = {
@@ -891,6 +933,12 @@ test('JS diagnostics consent UI: first-launch prompt, Account toggle in #account
     document.body = makeElement('body', document);
     document.body.isConnected = true;
     if (pathname === '/account.html') {
+      if (includePrivacyRow) {
+        const crashHost = makeElement('div', document);
+        crashHost.id = 'privacyRowCrash';
+        crashHost.hidden = true;
+        document.body.appendChild(crashHost);
+      }
       const more = makeElement('section', document);
       more.id = 'accountMore';
       document.body.appendChild(more);
@@ -901,13 +949,29 @@ test('JS diagnostics consent UI: first-launch prompt, Account toggle in #account
       getItem: (k) => (store.has(k) ? store.get(k) : null),
       setItem: (k, v) => { store.set(k, String(v)); },
     };
+    const localStorage = {
+      getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+      setItem: (k, v) => { localStore.set(k, String(v)); },
+      removeItem: (k) => { localStore.delete(k); },
+    };
     const window = {
-      location: { origin: 'https://localhost', pathname, search: '', href: 'https://localhost' + pathname },
+      location: {
+        origin: 'https://localhost',
+        pathname,
+        search: '',
+        href: 'https://localhost' + pathname,
+        assign(target) { navTargets.push(target); this.href = target; },
+      },
       navigator: { language: lang },
-      localStorage: { getItem: () => lang },
+      localStorage,
       sessionStorage,
       document,
+      setTimeout,
+      clearTimeout,
       addEventListener() {},
+      ArcadeApi: arcadeApi ? { url: (p) => 'https://api.stage.test' + p } : undefined,
+      supabaseClient,
+      fetch: fetchImpl,
       Capacitor: {
         Plugins: {
           PokerDiagnostics: {
@@ -932,32 +996,48 @@ test('JS diagnostics consent UI: first-launch prompt, Account toggle in #account
       CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } },
       history: { replaceState() {} },
     });
-    runInNewContext(diagnosticsSrc, { window, URL, URLSearchParams });
+    runInNewContext(diagnosticsSrc, { window, URL, URLSearchParams, AbortController, setTimeout, clearTimeout });
     document.readyState = 'interactive';
     for (const fn of docListeners.DOMContentLoaded || []) fn();
-    return { window, document, calls, store };
+    return { window, document, calls, store, localStore, navTargets };
   }
 
-  // 1. Prompt shown on /poker/index.html when eligible + unset, once per cold start; Back/close leaves unset.
+  const flush = async () => {
+    for (let i = 0; i < 6; i += 1) await new Promise(setImmediate);
+  };
+
+  // 1. Consent screen shown on /poker/index.html when unfinished, once per cold start; Back/Privacy/Escape leave choices unset.
   const sharedStorage = new Map();
   const lobby = createHarness({
     pathname: '/poker/index.html',
     lang: 'pl',
     consentState: { eligible: true, state: 'unset', version: 1, firebaseInitialized: false, saveFailed: false },
     storage: sharedStorage,
+    fetchImpl: async () => ({ status: 200, json: async () => ({ noticeVersion: '2026-11-21-g4', scope: 'web-leaderboard-poker-signed-in', importEnabled: true }) }),
   });
-  await new Promise(setImmediate);
+  await flush();
   const dialog = lobby.document.getElementById('diagnosticsConsentDialog');
-  assert.ok(dialog && dialog.open, 'first-launch prompt opens on Lobby when unset');
-  assert.equal(lobby.document.getElementById('diagnosticsConsentAgree').textContent, 'Zgadzam się');
-  assert.equal(lobby.document.getElementById('diagnosticsConsentDecline').textContent, 'Nie, dziękuję');
-  assert.equal(lobby.document.getElementById('diagnosticsConsentAgree').className, lobby.document.getElementById('diagnosticsConsentDecline').className, 'buttons have equal visual weight');
+  assert.ok(dialog && dialog.open, 'consent screen opens on Lobby when unfinished');
+  assert.equal(lobby.document.getElementById('consentAcceptAll').textContent, 'Akceptuj wszystko');
+  assert.equal(lobby.document.getElementById('consentRejectAll').textContent, 'Odrzuć wszystko');
+  assert.equal(lobby.document.getElementById('consentSave').textContent, 'Zapisz wybory');
+  assert.equal(lobby.document.getElementById('consentAcceptAll').className, lobby.document.getElementById('consentRejectAll').className, 'buttons have equal visual weight');
+  assert.equal(lobby.document.getElementById('consentSave').className, lobby.document.getElementById('consentRejectAll').className, 'save button has equal visual weight');
   assert.equal(lobby.document.getElementById('diagnosticsPromptPrivacy').getAttribute('href'), '/legal/privacy.pl.html');
+  assert.equal(lobby.document.getElementById('consentCrash').checked, false);
+  assert.equal(lobby.document.getElementById('consentPhoto').checked, false);
 
-  // Dismiss via cancel (Android Back) -> does not call setConsent.
+  // Privacy link does not markPrompted.
+  lobby.document.getElementById('diagnosticsPromptPrivacy').click();
+  assert.equal(sharedStorage.get('mobilePokerDiagnosticsPrompted'), undefined, 'Privacy link does not call markPrompted');
+
+  // Dismiss via cancel (Android Back) -> marks prompted only; no setConsent, no photoConsent, no consentScreen.
   assert.equal(dialog.dispatchEvent({ type: 'cancel' }), true);
   dialog.close();
-  assert.equal(lobby.calls.length, 0, 'Back/close leaves consent unset');
+  assert.equal(sharedStorage.get('mobilePokerDiagnosticsPrompted'), '1', 'Back marks session prompted');
+  assert.equal(lobby.calls.length, 0, 'Back/close leaves crash consent unset');
+  assert.equal(lobby.localStore.get('arcade.photoConsent.v1'), undefined);
+  assert.equal(lobby.localStore.get('arcade.consentScreen.v1'), undefined);
 
   // Same cold start navigating to Offline does not re-prompt.
   const offlineSecond = createHarness({
@@ -965,47 +1045,65 @@ test('JS diagnostics consent UI: first-launch prompt, Account toggle in #account
     consentState: { eligible: true, state: 'unset', version: 1, firebaseInitialized: false, saveFailed: false },
     storage: sharedStorage,
   });
-  await new Promise(setImmediate);
-  assert.equal(offlineSecond.document.getElementById('diagnosticsConsentDialog'), null, 'prompt shown at most once per cold start');
+  await flush();
+  assert.equal(offlineSecond.document.getElementById('diagnosticsConsentDialog'), null, 'screen shown at most once per cold start');
 
-  // 2. Offline entry opened first on a fresh cold start DOES prompt, and grant error keeps dialog open.
+  // 2. Offline entry opened first on a fresh cold start DOES show crash row (no photo row), and setConsent failure stops save.
+  const offlineLocal = new Map([['lang', 'en']]);
   const offlineFirst = createHarness({
     pathname: '/poker/offline/play.html',
     lang: 'en',
+    localMap: offlineLocal,
+    arcadeApi: false,
     consentState: { eligible: true, state: 'unset', version: 1, firebaseInitialized: false, saveFailed: false },
     setConsentImpl: async () => { throw new Error('persist_failed'); },
   });
-  await new Promise(setImmediate);
+  await flush();
   const offlineDialog = offlineFirst.document.getElementById('diagnosticsConsentDialog');
-  assert.ok(offlineDialog && offlineDialog.open, 'Offline entry shows prompt if opened first');
-  offlineFirst.document.getElementById('diagnosticsConsentAgree').click();
-  await new Promise(setImmediate);
-  assert.equal(offlineDialog.open, true, 'dialog stays open when grant fails');
+  assert.ok(offlineDialog && offlineDialog.open, 'Offline entry shows screen if opened first');
+  assert.equal(offlineFirst.document.getElementById('consentPhoto'), null, 'no photo row when loadPhotoNotice returns null');
+  offlineFirst.document.getElementById('consentAcceptAll').click();
+  await flush();
+  assert.equal(offlineDialog.open, true, 'dialog stays open when setConsent fails');
   assert.equal(offlineFirst.document.getElementById('diagnosticsPromptError').hidden, false);
+  assert.equal(offlineFirst.document.getElementById('diagnosticsPromptError').textContent, 'Could not save your choice. Try again.');
+  assert.equal(offlineLocal.get('arcade.consentScreen.v1'), undefined);
 
-  // 3. Ineligible build shows neither prompt nor Account toggle.
+  // 3. Ineligible build + null photo notice shows neither screen nor Account toggle.
   const ineligibleLobby = createHarness({
     pathname: '/poker/index.html',
     consentState: { eligible: false, state: 'unset', version: 1, firebaseInitialized: false, saveFailed: false },
+    fetchImpl: async () => ({ status: 404, json: async () => ({ error: 'not_found' }) }),
   });
-  await new Promise(setImmediate);
+  await flush();
   assert.equal(ineligibleLobby.document.getElementById('diagnosticsConsentDialog'), null);
   const ineligibleAccount = createHarness({
     pathname: '/account.html',
     consentState: { eligible: false, state: 'unset', version: 1, firebaseInitialized: false, saveFailed: false },
   });
-  await new Promise(setImmediate);
+  await flush();
   assert.equal(ineligibleAccount.document.getElementById('diagnosticsConsentSetting'), null);
 
-  // 4. Account toggle in #accountMore: shows saveFailed note, confirmation dialog, and non-dismissable progress state.
+  // 4. Account toggle mounts in #privacyRowCrash (unhidden), with fallback to #accountMore; keeps saveFailed note & withdrawal dialogs.
   const accountFailedSave = createHarness({
     pathname: '/account.html',
     lang: 'pl',
     consentState: { eligible: true, state: 'denied', version: 1, firebaseInitialized: false, saveFailed: true },
   });
-  await new Promise(setImmediate);
+  await flush();
+  assert.equal(accountFailedSave.document.getElementById('privacyRowCrash').hidden, false, '#privacyRowCrash is unhidden');
+  assert.equal(accountFailedSave.document.getElementById('diagnosticsConsentSetting').parentNode, accountFailedSave.document.getElementById('privacyRowCrash'));
   assert.equal(accountFailedSave.document.getElementById('diagnosticsConsentToggle').checked, false);
   assert.equal(accountFailedSave.document.getElementById('diagnosticsConsentNote').hidden, false);
+
+  const accountFallback = createHarness({
+    pathname: '/account.html',
+    lang: 'en',
+    includePrivacyRow: false,
+    consentState: { eligible: true, state: 'denied', version: 1, firebaseInitialized: false, saveFailed: false },
+  });
+  await flush();
+  assert.equal(accountFallback.document.getElementById('diagnosticsConsentSetting').parentNode, accountFallback.document.getElementById('accountMore'), 'falls back to #accountMore');
 
   const accountGranted = createHarness({
     pathname: '/account.html',
@@ -1013,7 +1111,7 @@ test('JS diagnostics consent UI: first-launch prompt, Account toggle in #account
     consentState: { eligible: true, state: 'granted', version: 1, firebaseInitialized: true, saveFailed: false },
     setConsentImpl: async (payload) => ({ eligible: true, state: 'denied', version: 1, firebaseInitialized: true, saveFailed: false, restarting: !payload.granted }),
   });
-  await new Promise(setImmediate);
+  await flush();
   const toggle = accountGranted.document.getElementById('diagnosticsConsentToggle');
   assert.equal(toggle.checked, true);
   toggle.checked = false;
@@ -1024,20 +1122,165 @@ test('JS diagnostics consent UI: first-launch prompt, Account toggle in #account
 
   // Confirm withdrawal -> opens non-dismissable "Wyłączanie raportów…" progress dialog.
   accountGranted.document.getElementById('diagnosticsWithdrawConfirm').click();
-  await new Promise(setImmediate);
+  await flush();
   assert.deepEqual(accountGranted.calls, [{ granted: false }]);
   const progressDialog = accountGranted.document.getElementById('diagnosticsProgressDialog');
   assert.ok(progressDialog && progressDialog.open, 'progress dialog opens on confirm');
   assert.equal(accountGranted.document.getElementById('diagnosticsProgressTitle').textContent, 'Wyłączanie raportów…');
   assert.equal(progressDialog.dispatchEvent({ type: 'cancel' }), false, 'progress dialog prevents Android Back / cancel');
   assert.equal(progressDialog.open, true);
+
+  // 5. T004 consent screen matrix: Accept all, Reject all, Save, skip rules, setConsent failure atomicity, guest vs signed-in.
+  // 5a. Guest Accept all (g4) writes pending granted + completion, calls setConsent once, and suppresses next lobby show.
+  const guestAcceptMap = new Map([['lang', 'en']]);
+  const guestAccept = createHarness({
+    pathname: '/poker/index.html',
+    localMap: guestAcceptMap,
+    consentState: { eligible: true, state: 'unset', version: 1 },
+    fetchImpl: async () => ({ status: 200, json: async () => ({ noticeVersion: '2026-11-21-g4', scope: 'web-leaderboard-poker-signed-in', importEnabled: true }) }),
+  });
+  await flush();
+  guestAccept.document.getElementById('consentAcceptAll').click();
+  await flush();
+  assert.deepEqual(guestAccept.calls, [{ granted: true }]);
+  assert.deepEqual(JSON.parse(guestAcceptMap.get('arcade.photoConsent.v1')), {
+    decision: 'granted',
+    noticeVersion: '2026-11-21-g4',
+    scope: 'web-leaderboard-poker-signed-in',
+  });
+  assert.equal(guestAcceptMap.get('arcade.consentScreen.v1'), 'done');
+  assert.deepEqual(guestAccept.navTargets, []);
+
+  const afterDone = createHarness({
+    pathname: '/poker/index.html',
+    localMap: guestAcceptMap,
+    consentState: { eligible: true, state: 'unset', version: 1 },
+  });
+  await flush();
+  assert.equal(afterDone.document.getElementById('diagnosticsConsentDialog'), null, 'completed screen does not return');
+
+  // 5b. Guest Reject all (g2) writes declined without scope; Save on unset always calls setConsent({granted:false}).
+  const guestRejectMap = new Map([['lang', 'en']]);
+  const guestReject = createHarness({
+    pathname: '/poker/index.html',
+    localMap: guestRejectMap,
+    consentState: { eligible: true, state: 'unset', version: 1 },
+    fetchImpl: async () => ({ status: 200, json: async () => ({ noticeVersion: '2026-11-17-g2', importEnabled: true }) }),
+  });
+  await flush();
+  guestReject.document.getElementById('consentRejectAll').click();
+  await flush();
+  assert.deepEqual(guestReject.calls, [{ granted: false }]);
+  assert.deepEqual(JSON.parse(guestRejectMap.get('arcade.photoConsent.v1')), {
+    decision: 'declined',
+    noticeVersion: '2026-11-17-g2',
+  });
+  assert.equal(guestRejectMap.get('arcade.consentScreen.v1'), 'done');
+
+  const unsetSaveMap = new Map([['lang', 'en']]);
+  const unsetSave = createHarness({
+    pathname: '/poker/index.html',
+    localMap: unsetSaveMap,
+    consentState: { eligible: true, state: 'unset', version: 1 },
+    fetchImpl: async () => ({ status: 200, json: async () => ({ noticeVersion: '2026-11-17-g2', importEnabled: true }) }),
+  });
+  await flush();
+  unsetSave.document.getElementById('consentSave').click();
+  await flush();
+  assert.deepEqual(unsetSave.calls, [{ granted: false }], 'unset always calls setConsent even when switch stays off');
+
+  // 5c. Stored state equal to choice skips setConsent; failure writes nothing else.
+  const grantedSkipMap = new Map([['lang', 'en']]);
+  const grantedSkip = createHarness({
+    pathname: '/poker/index.html',
+    localMap: grantedSkipMap,
+    consentState: { eligible: true, state: 'granted', version: 1 },
+    fetchImpl: async () => ({ status: 200, json: async () => ({ noticeVersion: '2026-11-17-g2', importEnabled: true }) }),
+  });
+  await flush();
+  assert.equal(grantedSkip.document.getElementById('consentCrash').checked, true);
+  grantedSkip.document.getElementById('consentAcceptAll').click();
+  await flush();
+  assert.equal(grantedSkip.calls.length, 0, 'Accept all skips setConsent when crash already granted');
+  assert.equal(grantedSkipMap.get('arcade.consentScreen.v1'), 'done');
+
+  const failAtomicityMap = new Map([['lang', 'en']]);
+  const failAtomicity = createHarness({
+    pathname: '/poker/index.html',
+    localMap: failAtomicityMap,
+    consentState: { eligible: true, state: 'unset', version: 1 },
+    setConsentImpl: async () => { throw new Error('write_failed'); },
+    fetchImpl: async () => ({ status: 200, json: async () => ({ noticeVersion: '2026-11-21-g4', scope: 'web-leaderboard-poker-signed-in', importEnabled: true }) }),
+  });
+  await flush();
+  failAtomicity.document.getElementById('consentAcceptAll').click();
+  await flush();
+  assert.equal(failAtomicityMap.get('arcade.photoConsent.v1'), undefined, 'setConsent failure writes no photoConsent');
+  assert.equal(failAtomicityMap.get('arcade.consentScreen.v1'), undefined, 'setConsent failure writes no consentScreen');
+  assert.equal(failAtomicity.document.getElementById('diagnosticsPromptError').textContent, 'Could not save your choice. Try again.');
+
+  // 5d. Close button / Escape call markPrompted only; signed-in player never writes photoConsent and navigates only on change.
+  const escStorage = new Map();
+  const escHarness = createHarness({
+    pathname: '/poker/index.html',
+    storage: escStorage,
+    consentState: { eligible: true, state: 'unset', version: 1 },
+  });
+  await flush();
+  escHarness.document.getElementById('diagnosticsConsentDialog').dispatchEvent({ type: 'keydown', key: 'Escape' });
+  assert.equal(escStorage.get('mobilePokerDiagnosticsPrompted'), '1');
+  assert.equal(escHarness.calls.length, 0);
+  assert.equal(escHarness.localStore.get('arcade.consentScreen.v1'), undefined);
+
+  const signedInGrantMap = new Map([['lang', 'en']]);
+  const signedInGrant = createHarness({
+    pathname: '/poker/index.html',
+    localMap: signedInGrantMap,
+    consentState: { eligible: true, state: 'denied', version: 1 },
+    supabaseClient: { auth: { getSession: async () => ({ data: { session: { access_token: 'tok' } } }) } },
+    fetchImpl: async () => ({ status: 200, json: async () => ({ noticeVersion: '2026-11-21-g4', importEnabled: true, googleLinked: true, consent: null }) }),
+  });
+  await flush();
+  signedInGrant.document.getElementById('consentAcceptAll').click();
+  await flush();
+  assert.deepEqual(signedInGrant.calls, [{ granted: true }]);
+  assert.equal(signedInGrantMap.get('arcade.photoConsent.v1'), undefined, 'signed-in player never writes photoConsent');
+  assert.equal(signedInGrantMap.get('arcade.consentScreen.v1'), 'done');
+  assert.deepEqual(signedInGrant.navTargets, ['/account.html?photo=grant#privacyCenter']);
+
+  const signedInWithdrawMap = new Map([['lang', 'en']]);
+  const signedInWithdraw = createHarness({
+    pathname: '/poker/index.html',
+    localMap: signedInWithdrawMap,
+    consentState: { eligible: true, state: 'denied', version: 1 },
+    supabaseClient: { auth: { getSession: async () => ({ data: { session: { access_token: 'tok' } } }) } },
+    fetchImpl: async () => ({ status: 200, json: async () => ({ noticeVersion: '2026-11-21-g4', importEnabled: true, googleLinked: true, consent: { decision: 'granted' } }) }),
+  });
+  await flush();
+  assert.equal(signedInWithdraw.document.getElementById('consentPhoto').checked, true);
+  signedInWithdraw.document.getElementById('consentRejectAll').click();
+  await flush();
+  assert.equal(signedInWithdraw.calls.length, 0, 'Reject all skips setConsent when already denied');
+  assert.equal(signedInWithdrawMap.get('arcade.photoConsent.v1'), undefined);
+  assert.deepEqual(signedInWithdraw.navTargets, ['/account.html?photo=withdraw#privacyCenter']);
+
+  const signedInUnchanged = createHarness({
+    pathname: '/poker/index.html',
+    consentState: { eligible: true, state: 'denied', version: 1 },
+    supabaseClient: { auth: { getSession: async () => ({ data: { session: { access_token: 'tok' } } }) } },
+    fetchImpl: async () => ({ status: 200, json: async () => ({ noticeVersion: '2026-11-21-g4', importEnabled: true, googleLinked: true, consent: { decision: 'granted' } }) }),
+  });
+  await flush();
+  signedInUnchanged.document.getElementById('consentSave').click();
+  await flush();
+  assert.deepEqual(signedInUnchanged.navTargets, [], 'no navigation when signed-in photo switch is unchanged');
 });
 
 test('#1306 consent prompt is marked handled only on an explicit choice or dismissal, not when shown', () => {
   const src = readFileSync(new URL('../mobile/poker/diagnostics.js', import.meta.url), 'utf8');
-  const start = src.indexOf('function showFirstLaunchPrompt(');
+  const start = src.indexOf('function showConsentScreen(');
   const createAt = src.indexOf("doc.createElement('dialog')", start);
-  assert.ok(start > 0 && createAt > start, 'showFirstLaunchPrompt found');
+  assert.ok(start > 0 && createAt > start, 'showConsentScreen found');
   // Opening the Privacy link leaves the page; marking before user action would hide the prompt on return.
   assert.equal(src.slice(start, createAt).includes('markPrompted()'), false, 'prompt must not be marked when it is shown');
   const dismiss = src.slice(src.indexOf('function dismiss(event){', start), src.indexOf('wireModalTrap(dialog, closeBtn', start));

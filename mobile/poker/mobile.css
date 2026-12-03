@@ -34,3 +34,12 @@ body.mobile-poker-navigation .site-footer{position:static;display:flex;flex-wrap
 .diagnostics-account-setting__desc{margin:0}
 .diagnostics-account-setting__note{margin:4px 0 0;color:var(--red,#ff7b7b);font-weight:600}
 .diagnostics-account-setting__toggle{width:22px;height:22px;min-width:22px;margin:2px 0 0;accent-color:var(--ac,#2fe0a0);cursor:pointer}
+.consent-screen{max-width:480px;max-height:calc(100dvh - 32px);overflow:hidden}
+.consent-screen .account-delete-dialog__content{max-height:calc(100dvh - 34px);overflow-y:auto;padding-bottom:0}
+.consent-screen__rows{display:flex;flex-direction:column;gap:12px}
+.consent-screen__row{display:flex;flex-direction:column;gap:6px;padding:12px;border:1px solid var(--bd,#28334d);border-radius:14px;background:var(--sf2,#162038)}
+.consent-screen__row-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.consent-screen__row-title{font:700 14px/1.3 Poppins,system-ui,sans-serif;color:var(--tx,#edf3ff);cursor:pointer}
+.consent-screen__switch{width:22px;height:22px;min-width:22px;margin:0;accent-color:var(--ac,#2fe0a0);cursor:pointer}
+.consent-screen__note{font-size:12px!important}
+.consent-screen__actions{flex-wrap:wrap;position:sticky;bottom:0;z-index:1;margin:6px -24px 0;padding:12px 24px 20px;background:var(--sf,#10162a);border-top:1px solid var(--bd,#28334d)}
