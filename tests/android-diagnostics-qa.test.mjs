@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createVerify, generateKeyPairSync } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   ALLOWED_CUSTOM_KEYS,
   DATATRANSPORT_COMPONENT_NAMES,
@@ -12,10 +15,16 @@ import {
   EXPECTED_ALL_TEST_C_CHECK_IDS,
   EXPECTED_CONSOLE_C_CHECK_IDS,
   EXPECTED_T014_D7_CHECK_IDS,
+  EXPECTED_T014_D7_GATED_CHECK_IDS,
   EXPECTED_T014_D8_CHECK_IDS,
   EXPECTED_TEST_A_CHECK_IDS,
   EXPECTED_TEST_B_CHECK_IDS,
   EXPECTED_TEST_C_CHECK_IDS,
+  HISTORICAL_QA_SCENARIOS,
+  QA_SCENARIO_JOBS,
+  STAGE_ALLOWED_CUSTOM_KEYS,
+  T014_QA_SCENARIOS,
+  VALID_QA_SCENARIOS,
   areComponentsDisabledInRuntime,
   assertNoCrashlyticsReports,
   assertPendingOfflineReports,
@@ -24,10 +33,12 @@ import {
   checkPackagedBundleForStageQaHook,
   computePcapClockOffset,
   computeUidNetstatsDelta,
+  detectD7OldBuildMode,
   evaluateBmgrResult,
   evaluateConsoleEvents,
   evaluateD15InFlightWindow,
   evaluateOverallStatus,
+  evaluateQaRunSummary,
   evaluateT014ConsoleWindow,
   evaluateTestANetworkChecks,
   evaluateTestBNetworkChecks,
@@ -44,6 +55,7 @@ import {
   finalizePhaseChecks,
   findPokerDiagnosticsConsentSkippedInWindow,
   findUiNodeByLabel,
+  formatQaScenarioOverviewMarkdown,
   formatStepSummaryMarkdown,
   formatT014SummaryMarkdown,
   formatTestCStepSummaryMarkdown,
@@ -56,6 +68,7 @@ import {
   isInternetHost,
   isOfflineRouteAndDnsDown,
   isPidRunningInPidof,
+  isValidQaRunMarker,
   matchForbiddenPreConsentPaths,
   parseAndValidateRunAsAppDataListing,
   parseApksignerCertSha256,
@@ -70,6 +83,7 @@ import {
   parseJobSchedulerJobs,
   parsePcapIoStatSummary,
   parseProcessDiedTimestampFromLogcat,
+  parseQaScenarios,
   parseUiAutomatorNodes,
   parseUidNetstatsBytes,
   pickWebViewDevToolsSocket,
@@ -79,10 +93,12 @@ import {
   scanObjectForPii,
   selectLatestArtifactRun,
   selectMainProcessPid,
+  selectNewestMainPreviewCommit,
   signServiceAccountJwt,
   summarizeAppDataCategories,
   validateCustomKeys,
   verifyCrashWindowLogcat,
+  verifyLiveNetlifyPreview,
 } from '../scripts/qa/android-diagnostics-helpers.mjs';
 
 const TEST_SHA = '92302ed8'.padEnd(40, '0');
@@ -332,15 +348,16 @@ test('android-diagnostics-qa workflow obeys permissions, timeout, and safe artif
   assert.match(yml, /-gpu swangle_indirect\b/);
   assert.match(yml, /-no-metrics\b/);
   assert.doesNotMatch(yml, /swiftshader_indirect/);
-  assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 9);
+  assert.equal((yml.match(/uses:\s*reactivecircus\/android-emulator-runner@v2/g) || []).length, 17);
+  assert.equal((yml.match(/^\s*target:\s*default\s*$/gm) || []).length, 17);
   assert.doesNotMatch(yml, /target:\s*google_apis\b/);
-  assert.equal((yml.match(/-feature -Wifi\b/g) || []).length, 9);
+  assert.equal((yml.match(/-feature -Wifi\b/g) || []).length, 17);
   assert.match(yml, /^\s*gatePr:\s*\n[\s\S]*?default:\s*'0'/m);
   assert.match(yml, /^\s*t014Pr:\s*\n[\s\S]*?default:\s*'0'/m);
   assert.match(yml, /consent-gating-qa:/);
   assert.match(yml, /t014-consent-core-qa:/);
-  assert.match(yml, /t014-withdrawal-a-qa:/);
-  assert.match(yml, /t014-withdrawal-b-qa:\n    needs: \[t014-withdrawal-a-qa\]/);
+  assert.match(yml, /t014-withdrawal-a-qa:\n    needs: \[resolve-scenarios\]/);
+  assert.match(yml, /t014-withdrawal-b-qa:\n    needs: \[resolve-scenarios\]/);
   assert.match(yml, /t014-d7-upgrade-qa:/);
   assert.match(yml, /t014-d8-production-qa:/);
   assert.match(yml, /t014-d9-build:/);
@@ -1923,4 +1940,400 @@ test('formatT014SummaryMarkdown renders redacted D7 legacy inventory and D9 trig
   assert.match(md, /### D9 Upgrade \+ System Trigger Evidence \(Redacted\)/);
   assert.match(md, /app_bug_components_enabled_after_consent_skipped/);
   assert.match(md, /consent=false firebase=skipped/);
+});
+
+test('parseQaScenarios validates comma-separated subsets, keeps all excluding historical ab/c, and rejects unknown names', () => {
+  assert.deepEqual(T014_QA_SCENARIOS, ['core', 'withdrawal', 'd7', 'd8', 'd9']);
+  assert.deepEqual(HISTORICAL_QA_SCENARIOS, ['ab', 'c']);
+  assert.deepEqual(VALID_QA_SCENARIOS, ['core', 'withdrawal', 'd7', 'd8', 'd9', 'ab', 'c']);
+
+  const allParsed = parseQaScenarios('all');
+  assert.deepEqual(allParsed.normalized, ['core', 'withdrawal', 'd7', 'd8', 'd9']);
+  assert.deepEqual(allParsed.unselected, ['ab', 'c']);
+  assert.equal(allParsed.selected.ab, false);
+  assert.equal(allParsed.selected.c, false);
+
+  const emptyDefault = parseQaScenarios('');
+  assert.deepEqual(emptyDefault.normalized, ['core', 'withdrawal', 'd7', 'd8', 'd9']);
+
+  const single = parseQaScenarios('D8');
+  assert.deepEqual(single.normalized, ['d8']);
+  assert.equal(single.selected.d8, true);
+  assert.equal(single.selected.core, false);
+  assert.equal(single.selected.ab, false);
+
+  const subset = parseQaScenarios('core, d9');
+  assert.deepEqual(subset.normalized, ['core', 'd9']);
+  assert.deepEqual(subset.unselected, ['withdrawal', 'd7', 'd8', 'ab', 'c']);
+
+  const historical = parseQaScenarios('ab,c');
+  assert.deepEqual(historical.normalized, ['ab', 'c']);
+  assert.deepEqual(historical.unselected, ['core', 'withdrawal', 'd7', 'd8', 'd9']);
+
+  const combined = parseQaScenarios('all,ab');
+  assert.deepEqual(combined.normalized, ['core', 'withdrawal', 'd7', 'd8', 'd9', 'ab']);
+
+  assert.throws(() => parseQaScenarios('unknown'), /Unknown QA scenario\(s\): unknown/);
+  assert.throws(() => parseQaScenarios('d8,bogus'), /Unknown QA scenario\(s\): bogus/);
+  assert.throws(() => parseQaScenarios('core,'), /empty scenario entry/);
+  assert.throws(() => parseQaScenarios(',,'), /empty scenario entry/);
+});
+
+test('evaluateQaRunSummary and summary formatters report unselected scenarios as NOT SELECTED and fail closed', () => {
+  const passD8 = evaluateQaRunSummary({
+    scenariosInput: 'd8',
+    t014Pr: '1426',
+    jobResults: {
+      't014-d8-production-qa': { result: 'success' },
+      't014-consent-core-qa': { result: 'skipped' },
+    },
+  });
+  assert.equal(passD8.overallStatus, 'PASS');
+  const byScenarioD8 = Object.fromEntries(passD8.rows.map((r) => [r.scenario, r]));
+  assert.equal(byScenarioD8.d8.status, 'PASS');
+  assert.equal(byScenarioD8.core.status, 'NOT SELECTED');
+  assert.equal(byScenarioD8.withdrawal.status, 'NOT SELECTED');
+  assert.equal(byScenarioD8.d7.status, 'NOT SELECTED');
+  assert.equal(byScenarioD8.d9.status, 'NOT SELECTED');
+  assert.equal(byScenarioD8.ab.status, 'NOT SELECTED');
+  assert.equal(byScenarioD8.c.status, 'NOT SELECTED');
+
+  const md = formatQaScenarioOverviewMarkdown(passD8);
+  assert.match(md, /\| `d8` \| yes \| `t014-d8-production-qa` \| \*\*PASS\*\* \|/);
+  assert.match(md, /\| `core` \| no \| `t014-consent-core-qa` \| \*\*NOT SELECTED\*\* \|/);
+  assert.doesNotMatch(md, /`core`[^\n]*\*\*PASS\*\*/);
+
+  // Selected withdrawal-b skipped due to withdrawal-a failure must fail closed, never PASS.
+  const failedWithdrawal = evaluateQaRunSummary({
+    scenariosInput: 'withdrawal',
+    t014Pr: '1426',
+    jobResults: {
+      't014-withdrawal-a-qa': { result: 'failure' },
+      't014-withdrawal-b-qa': { result: 'skipped' },
+    },
+  });
+  assert.equal(failedWithdrawal.overallStatus, 'FAIL');
+  assert.equal(failedWithdrawal.rows.find((r) => r.scenario === 'withdrawal').status, 'FAIL');
+
+  // All selected but t014Pr=0 -> NOT_RUN, never PASS.
+  const noPr = evaluateQaRunSummary({
+    scenariosInput: 'all',
+    t014Pr: '0',
+    jobResults: {},
+  });
+  assert.equal(noPr.overallStatus, 'INCOMPLETE');
+  assert.ok(noPr.rows.filter((r) => r.selected).every((r) => r.status === 'NOT_RUN'));
+
+  const perJobMd = formatT014SummaryMarkdown({
+    title: 'D8 Summary',
+    overallStatus: 'PASS',
+    t014Pr: '1426',
+    t014Sha: TEST_SHA,
+    checks: [],
+    scenarioSelection: parseQaScenarios('d8'),
+  });
+  assert.match(perJobMd, /### Scenario Selection/);
+  assert.match(perJobMd, /`core`: \*\*NOT SELECTED\*\*/);
+});
+
+test('android-diagnostics-qa workflow supports scenario selection, Gradle/AVD/tshark caches, and 429 retry', () => {
+  const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
+  assert.match(yml, /^\s*scenarios:\s*\n[\s\S]*?default:\s*'all'/m);
+  assert.match(yml, /resolve-scenarios:[\s\S]*?node scripts\/qa\/android-diagnostics-qa\.mjs resolve-scenarios/);
+  assert.match(yml, /qa-summary:[\s\S]*?if:\s*\$\{\{\s*always\(\) && github\.event_name == 'workflow_dispatch' && needs\.resolve-scenarios\.result == 'success'\s*\}\}/);
+
+  // Every scenario job is gated on resolve-scenarios output.
+  for (const [job, outputKey] of [
+    ['diagnostics-qa', 'run_ab'],
+    ['consent-gating-qa', 'run_c'],
+    ['t014-consent-core-qa', 'run_core'],
+    ['t014-withdrawal-a-qa', 'run_withdrawal'],
+    ['t014-withdrawal-b-qa', 'run_withdrawal'],
+    ['t014-d7-upgrade-qa', 'run_d7'],
+    ['t014-d8-production-qa', 'run_d8'],
+    ['t014-d9-build', 'run_d9'],
+    ['t014-d9-qa', 'run_d9'],
+  ]) {
+    const jobSection = yml.match(new RegExp(`^  ${job}:[\\s\\S]*?(?=^  [a-z0-9-]+:|\\Z)`, 'm'));
+    assert.ok(jobSection, `Missing job ${job}`);
+    assert.match(jobSection[0], new RegExp(`needs\\.resolve-scenarios\\.outputs\\.${outputKey} == 'true'`));
+  }
+
+  // Parallel consent jobs: withdrawal-a/b depend only on resolve-scenarios; d9-qa depends on resolve-scenarios + d9-build.
+  assert.match(yml, /t014-withdrawal-a-qa:\n    needs: \[resolve-scenarios\]/);
+  assert.match(yml, /t014-withdrawal-b-qa:\n    needs: \[resolve-scenarios\]/);
+  assert.match(yml, /t014-d9-qa:\n    needs: \[resolve-scenarios, t014-d9-build\]/);
+  assert.doesNotMatch(yml, /needs\.t014-consent-core-qa\.result/);
+  assert.doesNotMatch(yml, /needs\.t014-withdrawal-a-qa\.result/);
+  assert.doesNotMatch(yml, /needs\.t014-withdrawal-b-qa\.result/);
+
+  // Gradle cache and bounded 3-attempt retry across D7, D8, D9 builds.
+  assert.equal((yml.match(/~\/\.gradle\/caches/g) || []).length, 3);
+  assert.equal((yml.match(/~\/\.gradle\/wrapper/g) || []).length, 3);
+  assert.equal((yml.match(/run_gradle_with_retry\(\)/g) || []).length, 3);
+
+  // AVD snapshot cache + cache-creation steps + -no-snapshot-save + preserved -tcpdump.
+  assert.equal((yml.match(/~\/\.android\/avd\/\*/g) || []).length, 8);
+  assert.equal((yml.match(/if:.*steps\.avd_cache\.outputs\.cache-hit != 'true'/g) || []).length, 8);
+  assert.equal((yml.match(/-no-snapshot-save\b/g) || []).length, 9);
+  assert.equal((yml.match(/-tcpdump \$\{\{ runner\.temp \}\}\//g) || []).length, 9);
+  assert.equal((yml.match(/tshark-ubuntu-24\.04-v1/g) || []).length, 8);
+  assert.equal(Object.keys(QA_SCENARIO_JOBS).length, 7);
+
+  // Stage 2 parallel per-job QA_RUN_MARKER env vars and D7 main_found gating.
+  for (const marker of ['core', 'withdrawal-a', 'withdrawal-b', 'd9']) {
+    assert.equal((yml.match(new RegExp(`QA_RUN_MARKER: \\$\\{\\{ github\\.run_id \\}\\}-${marker}\\b`, 'g')) || []).length, 3);
+  }
+  assert.match(yml, /MAIN_FOUND: \$\{\{ steps\.resolve\.outputs\.main_found \}\}/);
+  assert.match(yml, /MAIN_REASON: \$\{\{ steps\.resolve\.outputs\.main_reason \}\}/);
+  assert.match(yml, /MAIN_HEAD_SHA: \$\{\{ steps\.resolve\.outputs\.main_head_sha \}\}/);
+
+  // android-poc.yml adds isolated Gradle cache in debug-apk without altering signing or preview logic.
+  const pocYml = readFileSync('.github/workflows/android-poc.yml', 'utf8');
+  assert.match(pocYml, /~\/\.gradle\/caches/);
+  assert.match(pocYml, /~\/\.gradle\/wrapper/);
+  assert.match(pocYml, /sign-stage-aab:[\s\S]*?environment:\s*android-stage-signing/);
+});
+
+test('Stage 2 qa_run marker validation, console isolation, D8 CDP prompt check, and D7 walkback work fail-closed', async () => {
+  assert.deepEqual(STAGE_ALLOWED_CUSTOM_KEYS, ['channel', 'source_sha', 'code', 'stage', 'js_file', 'js_line', 'qa_run']);
+  assert.equal(isValidQaRunMarker('47070001-withdrawal-a'), true);
+  assert.equal(isValidQaRunMarker('UPPER'), false);
+  assert.equal(isValidQaRunMarker('bad_underscore'), false);
+  assert.equal(isValidQaRunMarker('a'.repeat(41)), false);
+
+  // qa_run is rejected unless allowStageQaRun=true AND channel is stage.
+  const nonStageQaRun = validateCustomKeys({ channel: ['stage'], source_sha: [TEST_SHA], qa_run: ['47070001-core'] }, TEST_SHA);
+  assert.equal(nonStageQaRun.ok, false);
+  assert.deepEqual(nonStageQaRun.disallowedKeys, ['qa_run']);
+
+  const prodChannelQaRun = validateCustomKeys(
+    { channel: ['production'], source_sha: [TEST_SHA], qa_run: ['47070001-core'] },
+    TEST_SHA,
+    { allowStageQaRun: true, expectedRunMarker: '47070001-core' },
+  );
+  assert.equal(prodChannelQaRun.ok, false);
+  assert.equal(prodChannelQaRun.channelOk, false);
+  assert.deepEqual(prodChannelQaRun.disallowedKeys, ['qa_run']);
+
+  const stageQaRunOk = validateCustomKeys(
+    { channel: ['stage'], source_sha: [TEST_SHA], qa_run: ['47070001-core'] },
+    TEST_SHA,
+    { allowStageQaRun: true, expectedRunMarker: '47070001-core' },
+  );
+  assert.equal(stageQaRunOk.ok, true);
+  assert.equal(stageQaRunOk.runMarkerOk, true);
+
+  const stageQaRunMismatch = validateCustomKeys(
+    { channel: ['stage'], source_sha: [TEST_SHA], qa_run: ['47070001-other'] },
+    TEST_SHA,
+    { allowStageQaRun: true, expectedRunMarker: '47070001-core' },
+  );
+  assert.equal(stageQaRunMismatch.ok, false);
+  assert.equal(stageQaRunMismatch.runMarkerOk, false);
+
+  assert.equal(checkPackagedBundleForStageQaHook({ 'mobile/diagnostics.js': 'PokerDiagnosticsQa.setRunMarker("x")' }).ok, false);
+
+  // Console window filters by source_sha + qa_run and counts ignored events separately.
+  const issuesById = new Map([
+    ['iss_fatal', { id: 'iss_fatal', title: 'CrashedByAdbException', errorType: 'FATAL' }],
+    ['iss_nf', { id: 'iss_nf', title: 'PokerDiagnostic.selftest', errorType: 'NON_FATAL' }],
+  ]);
+  const baseMs = Date.parse('2026-12-02T10:00:00.000Z');
+  const markerWin = evaluateT014ConsoleWindow({
+    events: [
+      { issueId: 'iss_nf', eventTime: new Date(baseMs + 1000).toISOString(), customKeys: { channel: 'stage', source_sha: TEST_SHA } },
+      { issueId: 'iss_nf', eventTime: new Date(baseMs + 2000).toISOString(), customKeys: { channel: 'stage', source_sha: TEST_SHA, qa_run: '47070001-d9', code: 'selftest', stage: 'handled' } },
+      { issueId: 'iss_fatal', eventTime: new Date(baseMs + 3000).toISOString(), customKeys: { channel: 'stage', source_sha: TEST_SHA, qa_run: '47070001-core' }, exceptions: [{ type: 'CrashedByAdbException' }] },
+      { issueId: 'iss_nf', eventTime: new Date(baseMs + 4000).toISOString(), customKeys: { channel: 'stage', source_sha: TEST_SHA, qa_run: '47070001-core', code: 'selftest', stage: 'handled' } },
+    ],
+    issuesById,
+    windowStartMs: baseMs,
+    windowEndMs: baseMs + 10_000,
+    expectedSha: TEST_SHA,
+    expectedRunMarker: '47070001-core',
+  });
+  assert.equal(markerWin.totalEventCount, 2);
+  assert.equal(markerWin.postCutoff.crashedByAdbFatalCount, 1);
+  assert.equal(markerWin.postCutoff.selftestHandledCount, 1);
+  assert.equal(markerWin.keyValidation.ok, true);
+  assert.deepEqual(markerWin.ignoredEvents, { missingMarkerCount: 1, otherMarkerCount: 1 });
+
+  // verifyLiveNetlifyPreview verifies build-info + stage-context-receipt.json fail-closed.
+  const headA = 'a'.repeat(40);
+  const deployId = 'b'.repeat(24);
+  const mockFetchOk = async (url) => {
+    if (url.includes('build-info.js')) {
+      return {
+        ok: true,
+        text: async () => `window.BUILD_INFO = ${JSON.stringify({
+          commitHash: headA,
+          context: 'deploy-preview',
+          reviewId: 1420,
+          siteName: 'playkcswh',
+          deployUrl: 'https://deploy-preview-1420--playkcswh.netlify.app',
+          deployId,
+        })};`,
+      };
+    }
+    return { ok: true, json: async () => ({ sourceSha: headA, deployId }) };
+  };
+  const liveOk = await verifyLiveNetlifyPreview({ prNumber: 1420, headSha: headA, fetchFn: mockFetchOk });
+  assert.equal(liveOk.ok, true);
+  const liveExpired = await verifyLiveNetlifyPreview({
+    prNumber: 1420,
+    headSha: headA,
+    fetchFn: async () => ({ ok: false, status: 404 }),
+  });
+  assert.equal(liveExpired.ok, false);
+  assert.equal(liveExpired.reason, 'build_info_http_404');
+
+  // selectNewestMainPreviewCommit walks back over main commits and returns NOT_RUN payload when none is live.
+  const mainCommits = ['1'.repeat(40), '2'.repeat(40), '3'.repeat(40)];
+  const walked = await selectNewestMainPreviewCommit({
+    commits: mainCommits,
+    mergeBaseSha: '4'.repeat(40),
+    resolveCommitPreview: async (sha) => (sha === '3'.repeat(40)
+      ? { prNumber: 1419, headSha: 'c'.repeat(40), checkoutRef: '3'.repeat(40) }
+      : { prNumber: 1421, headSha: 'd'.repeat(40), checkoutRef: '1'.repeat(40) }),
+    verifyLivePreview: async ({ prNumber }) => ({ ok: prNumber === 1419 }),
+  });
+  assert.equal(walked.found, true);
+  assert.equal(walked.mainHeadSha, '1'.repeat(40));
+  assert.equal(walked.mainSha, '3'.repeat(40));
+  assert.equal(walked.mainPr, 1419);
+  assert.equal(walked.walkedBackCommits, 2);
+
+  const noneLive = await selectNewestMainPreviewCommit({
+    commits: mainCommits,
+    resolveCommitPreview: async () => ({ prNumber: 1421, headSha: 'd'.repeat(40), checkoutRef: '1'.repeat(40) }),
+    verifyLivePreview: async () => ({ ok: false }),
+  });
+  assert.equal(noneLive.found, false);
+  assert.match(noneLive.reason, /across 3 recent main commit/);
+
+  const notRunMd = formatT014SummaryMarkdown({
+    title: 'D7',
+    overallStatus: 'NOT_RUN',
+    t014Pr: '1426',
+    t014Sha: TEST_SHA,
+    mainFound: false,
+    mainHeadSha: '1'.repeat(40),
+    mainReason: noneLive.reason,
+    checks: [],
+  });
+  assert.match(notRunMd, /\*\*Overall Status\*\*: \*\*NOT_RUN\*\*/);
+  assert.match(notRunMd, /Main Preview Status\*\*: \*\*NOT_RUN\*\*/);
+
+  // Harness checks D8 static enabled='true' and D8 prompt via CDP diagnosticsConsentDialog.open.
+  const qaScript = readFileSync('scripts/qa/android-diagnostics-qa.mjs', 'utf8');
+  assert.match(qaScript, /manifest\.pokerDiagnosticsEnabled !== 'true'/);
+  assert.match(qaScript, /document\.getElementById\('diagnosticsConsentDialog'\)/);
+  assert.match(qaScript, /open:\s*Boolean\(dlg && dlg\.open\)/);
+  assert.doesNotMatch(qaScript, /findUiNodeByLabel\(uiNodes, 'I agree'\)/);
+});
+
+test('Fix 1 & 2: D8 preflight/AVD cache consistency and D7 oldBuildMode manifest detection + verify fail-closed', () => {
+  // Fix 1: t014-d8-production-qa must NOT gate tshark_cache or preflight on main_found;
+  // every AVD cache key encodes full AVD config and matches creation + test steps.
+  const yml = readFileSync('.github/workflows/android-diagnostics-qa.yml', 'utf8');
+  const d8Job = yml.match(/^  t014-d8-production-qa:[\s\S]*?(?=^  [a-z0-9-]+:|\Z)/m);
+  assert.ok(d8Job, 'Missing t014-d8-production-qa job');
+  assert.doesNotMatch(d8Job[0], /main_found/);
+  assert.match(d8Job[0], /id:\s*preflight[\s\S]*?\/dev\/kvm/);
+  assert.equal((yml.match(/key:\s*avd-v2-api34-default-x86_64-pixel6-c\$\{\{\s*steps\.preflight\.outputs\.emulator_cores\s*\}\}-r4096M-d6000M-anim1-swangle-nowifi-(?:qa_ab|qa_consent_gate|qa_t014_shared)/g) || []).length, 8);
+  assert.equal((yml.match(/^\s*ram-size:\s*4096M\s*$/gm) || []).length, 17);
+  assert.equal((yml.match(/^\s*disk-size:\s*6000M\s*$/gm) || []).length, 17);
+  assert.equal((yml.match(/^\s*disable-animations:\s*true\s*$/gm) || []).length, 17);
+  assert.equal((yml.match(/^\s*force-avd-creation:\s*false\s*$/gm) || []).length, 17);
+
+  // Fix 2: detectD7OldBuildMode classifies XML & aapt2 manifests and fails closed on invalid input.
+  const legacyXml = '<manifest package="pl.kcswh.arcadepoker.stage"><application><provider android:name="com.google.firebase.provider.FirebaseInitProvider" /></application></manifest>';
+  const legacyAapt2 = 'E: manifest (line=1)\n  E: application (line=2)\n    E: provider (line=3)\n      A: android:name="com.google.firebase.provider.FirebaseInitProvider"';
+  const gatedXml = '<manifest package="pl.kcswh.arcadepoker.stage"><application><activity android:name=".MainActivity"/></application></manifest>';
+  const gatedAapt2 = 'E: manifest (line=1)\n  E: application (line=2)\n    E: activity (line=3)';
+
+  assert.deepEqual(
+    { determinable: detectD7OldBuildMode(legacyXml).determinable, mode: detectD7OldBuildMode(legacyXml).mode },
+    { determinable: true, mode: 'legacy' },
+  );
+  assert.deepEqual(
+    { determinable: detectD7OldBuildMode(legacyAapt2).determinable, mode: detectD7OldBuildMode(legacyAapt2).mode },
+    { determinable: true, mode: 'legacy' },
+  );
+  assert.deepEqual(
+    { determinable: detectD7OldBuildMode(gatedXml).determinable, mode: detectD7OldBuildMode(gatedXml).mode },
+    { determinable: true, mode: 'gated' },
+  );
+  assert.deepEqual(
+    { determinable: detectD7OldBuildMode(gatedAapt2).determinable, mode: detectD7OldBuildMode(gatedAapt2).mode },
+    { determinable: true, mode: 'gated' },
+  );
+  for (const badManifest of ['', '   ', '<manifest package="x"/>', 'random-error-text']) {
+    const res = detectD7OldBuildMode(badManifest);
+    assert.equal(res.determinable, false);
+    assert.equal(res.mode, 'unknown');
+  }
+
+  // Gated check set requires all gated checks (never passes with missing checks).
+  assert.ok(EXPECTED_T014_D7_GATED_CHECK_IDS.includes('d7_gated_pre_upgrade_clean'));
+  assert.ok(EXPECTED_T014_D7_GATED_CHECK_IDS.includes('d7_gated_upgrade_preserves_unset'));
+  assert.ok(EXPECTED_T014_D7_GATED_CHECK_IDS.includes('d7_gated_upgrade_preserves_denied'));
+  assert.ok(EXPECTED_T014_D7_GATED_CHECK_IDS.includes('d7_pre_no_diagnostics_network'));
+  assert.ok(EXPECTED_T014_D7_GATED_CHECK_IDS.includes('d7_no_diagnostics_network'));
+  const gatedAllPass = EXPECTED_T014_D7_GATED_CHECK_IDS.map((id) => ({ id, phase: 'D7', name: id, status: 'PASS', details: 'ok' }));
+  assert.equal(evaluateOverallStatus(gatedAllPass, EXPECTED_T014_D7_GATED_CHECK_IDS), 'PASS');
+  assert.notEqual(
+    evaluateOverallStatus(gatedAllPass.filter((c) => c.id !== 'd7_gated_upgrade_preserves_denied'), EXPECTED_T014_D7_GATED_CHECK_IDS),
+    'PASS',
+  );
+
+  // Markdown renders oldBuildMode cleanly for legacy, gated, and unknown.
+  const gatedMd = formatT014SummaryMarkdown({
+    title: 'D7',
+    overallStatus: 'PASS',
+    t014Pr: '1430',
+    t014Sha: TEST_SHA,
+    mainSha: TEST_SHA,
+    oldBuildMode: 'gated',
+    oldBuildModeReason: 'firebase_init_provider_absent',
+    checks: [],
+  });
+  assert.match(gatedMd, /`oldBuildMode=gated` \(firebase_init_provider_absent\)/);
+
+  // verify-t014-d7 fails closed with NOT_RUN (non-zero exit) when oldBuildMode cannot be determined.
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'qa-d7-mode-test-'));
+  try {
+    writeFileSync(
+      path.join(tmpDir, 't014-d7-emulator.json'),
+      JSON.stringify({
+        t014Pr: '1430',
+        t014Sha: TEST_SHA,
+        mainSha: TEST_SHA,
+        oldBuildMode: 'unknown',
+        oldBuildModeReason: 'unparseable_manifest',
+        executionCompleted: false,
+        checks: [{ id: 'd7_same_debug_signature', phase: 'D7', name: 'sig', status: 'PASS', details: 'ok' }],
+        windows: {},
+        routeDevByWindow: {},
+        pcapMarkers: [],
+      }),
+    );
+    let exitedNonZero = false;
+    try {
+      execFileSync('node', ['scripts/qa/android-diagnostics-qa.mjs', 'verify-t014-d7'], {
+        env: { ...process.env, QA_OUT_DIR: tmpDir, MAIN_FOUND: 'true', MAIN_SHA: TEST_SHA, T014_PR: '1430', T014_SHA: TEST_SHA },
+        stdio: 'pipe',
+      });
+    } catch {
+      exitedNonZero = true;
+    }
+    assert.equal(exitedNonZero, true);
+    const written = JSON.parse(readFileSync(path.join(tmpDir, 'summary.json'), 'utf8'));
+    assert.equal(written.overallStatus, 'NOT_RUN');
+    assert.equal(written.oldBuildMode, 'unknown');
+    assert.ok(written.checks.some((c) => c.id === 'd7_old_build_mode_undetermined' && c.status === 'NOT_RUN'));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

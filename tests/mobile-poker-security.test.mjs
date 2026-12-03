@@ -766,6 +766,7 @@ test('JS diagnostics exposes PokerDiagnosticsQa only on Stage (stripped in Produ
             async setConsent(payload) { calls.push(['setConsent', { ...payload }]); return { eligible: true, state: 'granted', firebaseInitialized: true }; },
             async getConsent() { calls.push(['getConsent']); return { eligible: true, state: 'granted', firebaseInitialized: true }; },
             async setQaFault(payload) { calls.push(['setQaFault', { ...payload }]); },
+            async setRunMarker(payload) { calls.push(['setRunMarker', { ...payload }]); },
           },
         },
       },
@@ -785,12 +786,14 @@ test('JS diagnostics exposes PokerDiagnosticsQa only on Stage (stripped in Produ
   assert.deepEqual(await stage.window.PokerDiagnosticsQa.getConsent(), { eligible: true, state: 'granted', firebaseInitialized: true });
   await stage.window.PokerDiagnosticsQa.setFault('crash_after_cutoff');
   await stage.window.PokerDiagnosticsQa.clearFaults();
+  await stage.window.PokerDiagnosticsQa.setRunMarker('47067673597-core');
   assert.deepEqual(stage.calls, [
     ['setConsent', { granted: true }],
     ['setConsent', { granted: false }],
     ['getConsent'],
     ['setQaFault', { fault: 'crash_after_cutoff', enabled: true }],
     ['setQaFault', { fault: 'clear', enabled: false }],
+    ['setRunMarker', { marker: '47067673597-core' }],
   ]);
 
   const prod = boot(diagnosticsSrc, 'production');
@@ -798,6 +801,7 @@ test('JS diagnostics exposes PokerDiagnosticsQa only on Stage (stripped in Produ
 
   const stripped = diagnosticsSrc.replace(/\n?\s*\/\* STAGE_QA_START \*\/[\s\S]*?\/\* STAGE_QA_END \*\//g, '');
   assert.equal(stripped.includes('PokerDiagnosticsQa'), false, 'Production package strips Stage QA block');
+  assert.equal(stripped.includes('setRunMarker'), false, 'Production package strips setRunMarker');
   const strippedBoot = boot(stripped, 'production');
   assert.equal(strippedBoot.window.PokerDiagnosticsQa, undefined);
 });

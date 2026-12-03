@@ -899,15 +899,19 @@ test('disableFirebaseAutoInit removes FirebaseInitProvider, disables DataTranspo
 
       const pluginJava = readFileSync(path.join(dir, `android/app/src/main/java/${pkgDir}/PokerDiagnosticsPlugin.java`), 'utf8');
       if (effectiveChannel === 'production') {
-        assert.equal(/setQaFault|poker_qa_faults|STAGE_QA/.test(pluginJava), false, 'Production Java strips Stage QA hooks');
+        assert.equal(/setQaFault|poker_qa_faults|setRunMarker|poker_qa_run_marker|qa_run|STAGE_QA/.test(pluginJava), false, 'Production Java strips Stage QA hooks');
       } else {
         assert.ok(pluginJava.includes('setQaFault'), 'Stage Java keeps Stage QA hooks');
+        assert.ok(pluginJava.includes('setRunMarker'), 'Stage Java keeps Stage QA run marker hook');
+        assert.ok(pluginJava.includes('qa_run'), 'Stage Java keeps Stage QA run marker custom key');
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
   assert.throws(() => stripStageQaJava('setQaFault', 'production'), /Stage diagnostics QA hook/);
+  assert.throws(() => stripStageQaJava('setRunMarker', 'production'), /Stage diagnostics QA hook/);
+  assert.throws(() => stripStageQaJava('qa_run', 'production'), /Stage diagnostics QA hook/);
 });
 
 test('verifyMergedDiagnosticsManifest enforces provider, component enabled=false, allowlist, eligibility, and backup rules', () => {

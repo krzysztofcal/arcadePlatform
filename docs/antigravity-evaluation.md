@@ -232,3 +232,20 @@ than retrying indefinitely.
 - Result: control run 46800723047 on app commit d501e158: 70/70 checks PASS across all T014 jobs.
 - Reviews: Antigravity (gemini-4-hydrogen-high) code review had no native findings, and two UI P3 findings (both fixed; round 2 had no findings).
 - On the critical path. The coordinator spent about 10 h, mostly waiting for 10 emulator runs (estimate). Coordinator tokens unknown; no measured net saving.
+
+### Attempt 27 — #1428 Android Diagnostics QA speed-up, PR #1430 (Claude Code)
+
+- Four runs in one conversation:
+  - stage 1: 604 s;
+  - stage 2: interrupted by a container restart after committing A.1, resumed for 896 s;
+  - follow-up fix: measured by the wrapper.
+
+  CLI-reported tokens: 371,677 (stage 1); 1,399,351 (stage 2 cumulative); follow-up not recorded separately.
+- Result:
+  - full suite (`scenarios=all`) from about 60 min to **8 min 36 s** (run 47084833542, 73/73 PASS);
+  - single scenario (`scenarios=d8`) **5 min 45 s** (run 47083851190, 7/7 PASS).
+- Quality:
+  - correct scenario selection and parallel `qa_run` markers on the first pass;
+  - one regression (D8 lost its KVM preflight while D7 gating was edited) and one outdated D7 premise. The coordinator found both from run evidence, and agy fixed them in one follow-up;
+  - no weakened assertions; the Production-strip assertions were strengthened.
+- On the critical path. Coordinator about 2.5 h including CI waits (estimate). Coordinator tokens unknown; no measured net saving.

@@ -314,7 +314,7 @@ public class PokerRestartActivity extends Activity {
 export function stripStageQaJava(src, channel) {
   if (channel !== 'production') return src;
   const stripped = src.replace(/\n?\s*\/\* STAGE_QA_START \*\/[\s\S]*?\/\* STAGE_QA_END \*\//g, '');
-  if (/STAGE_QA|setQaFault|poker_qa_faults/.test(stripped)) {
+  if (/STAGE_QA|setQaFault|poker_qa_faults|setRunMarker|poker_qa_run_marker|qa_run/.test(stripped)) {
     throw new Error('Stage diagnostics QA hook in Production Java');
   }
   return stripped;

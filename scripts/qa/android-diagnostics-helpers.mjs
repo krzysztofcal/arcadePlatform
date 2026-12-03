@@ -9,7 +9,19 @@ export const ALLOWED_CUSTOM_KEYS = Object.freeze([
   'js_line',
 ]);
 
+export const STAGE_ALLOWED_CUSTOM_KEYS = Object.freeze([
+  ...ALLOWED_CUSTOM_KEYS,
+  'qa_run',
+]);
+
+export const QA_RUN_MARKER_RE = /^[a-z0-9-]{1,40}$/;
+
 const ALLOWED_KEY_SET = new Set(ALLOWED_CUSTOM_KEYS);
+const STAGE_ALLOWED_KEY_SET = new Set(STAGE_ALLOWED_CUSTOM_KEYS);
+
+export function isValidQaRunMarker(marker) {
+  return typeof marker === 'string' && QA_RUN_MARKER_RE.test(marker);
+}
 
 export const DIAGNOSTICS_HOST_PATTERNS = Object.freeze([
   /crashlytics/i,
@@ -192,6 +204,17 @@ export const EXPECTED_T014_D7_CHECK_IDS = Object.freeze([
   'd7_no_diagnostics_network',
 ]);
 
+export const EXPECTED_T014_D7_GATED_CHECK_IDS = Object.freeze([
+  'd7_same_debug_signature',
+  'd7_gated_pre_upgrade_clean',
+  'd7_pre_network_verified',
+  'd7_pre_no_diagnostics_network',
+  'd7_gated_upgrade_preserves_unset',
+  'd7_gated_upgrade_preserves_denied',
+  'd7_network_verified',
+  'd7_no_diagnostics_network',
+]);
+
 export const EXPECTED_T014_D8_CHECK_IDS = Object.freeze([
   'd8_static_production_manifest_and_bundle',
   'd8_package_security_tests',
@@ -263,6 +286,7 @@ export const DEPENDENT_CHECK_IDS = new Set([
   ...EXPECTED_T014_WITHDRAWAL_B_CHECK_IDS.filter((id) => id !== 'd5_offline_withdraw_online'),
   ...EXPECTED_T014_WITHDRAWAL_B_CONSOLE_CHECK_IDS,
   ...EXPECTED_T014_D7_CHECK_IDS.filter((id) => id !== 'd7_same_debug_signature'),
+  ...EXPECTED_T014_D7_GATED_CHECK_IDS.filter((id) => id !== 'd7_same_debug_signature'),
   ...EXPECTED_T014_D8_CHECK_IDS.filter((id) => id !== 'd8_static_production_manifest_and_bundle' && id !== 'd8_package_security_tests'),
   ...EXPECTED_T014_D9_CHECK_IDS.filter((id) => id !== 'd9_same_debug_signature'),
   ...EXPECTED_T014_D9_CONSOLE_CHECK_IDS,
@@ -899,6 +923,40 @@ export function inspectMergedManifestForFirebaseInit(manifestText) {
   };
 }
 
+/**
+ * Determine whether the base (`main`) APK in D7 uses pre-T014 eager initialization (`legacy`,
+ * FirebaseInitProvider present) or T014 consent-gated initialization (`gated`, FirebaseInitProvider absent).
+ * Returns `{ determinable: false, mode: 'unknown', ... }` on empty/unparseable manifests.
+ */
+export function detectD7OldBuildMode(manifestText) {
+  const text = String(manifestText || '');
+  const base = inspectMergedManifestForFirebaseInit(text);
+  const hasManifestRoot = /<manifest\b|\bE:\s*manifest\b/i.test(text);
+  const hasApplicationEl = /<application\b|\bE:\s*application\b/i.test(text);
+  if (base.reason === 'empty_manifest' || !hasManifestRoot || !hasApplicationEl) {
+    return {
+      determinable: false,
+      mode: 'unknown',
+      reason: base.reason === 'empty_manifest' ? 'empty_manifest' : 'unparseable_manifest',
+      manifestInfo: base,
+    };
+  }
+  if (base.hasFirebaseInitProvider) {
+    return {
+      determinable: true,
+      mode: 'legacy',
+      reason: 'firebase_init_provider_present',
+      manifestInfo: base,
+    };
+  }
+  return {
+    determinable: true,
+    mode: 'gated',
+    reason: 'firebase_init_provider_absent',
+    manifestInfo: base,
+  };
+}
+
 export function quotePosixShellArg(value) {
   return `'${String(value ?? '').replace(/'/g, `'\\''`)}'`;
 }
@@ -1042,26 +1100,35 @@ function collectFromParsedJson(node, state, pathHint) {
   }
 }
 
-export function validateCustomKeys(customKeysMap, expectedSha) {
+export function validateCustomKeys(customKeysMap, expectedSha, options = {}) {
   const keys = Object.keys(customKeysMap || {});
-  const disallowedKeys = keys.filter((k) => !ALLOWED_KEY_SET.has(k)).sort();
+  const channelValues = Array.isArray(customKeysMap?.channel) ? customKeysMap.channel : [];
+  const channelOk = channelValues.length > 0 && channelValues.every((v) => v === 'stage');
+  const allowQaRun = Boolean(options?.allowStageQaRun) && channelOk;
+  const activeAllowlist = allowQaRun ? STAGE_ALLOWED_CUSTOM_KEYS : ALLOWED_CUSTOM_KEYS;
+  const activeKeySet = allowQaRun ? STAGE_ALLOWED_KEY_SET : ALLOWED_KEY_SET;
+
+  const disallowedKeys = keys.filter((k) => !activeKeySet.has(k)).sort();
   const safeKeys = {};
-  for (const key of ALLOWED_CUSTOM_KEYS) {
+  for (const key of activeAllowlist) {
     if (Object.hasOwn(customKeysMap, key)) {
       safeKeys[key] = [...customKeysMap[key]];
     }
   }
 
-  const channelValues = safeKeys.channel || [];
   const shaValues = safeKeys.source_sha || [];
-  const channelOk = channelValues.length > 0 && channelValues.every((v) => v === 'stage');
   const shaOk = Boolean(expectedSha) && shaValues.length > 0 && shaValues.every((v) => v === expectedSha);
+  const expectedRunMarker = typeof options?.expectedRunMarker === 'string' ? options.expectedRunMarker.trim() : '';
+  const runMarkerValues = safeKeys.qa_run || [];
+  const runMarkerOk = !expectedRunMarker
+    || (allowQaRun && runMarkerValues.length > 0 && runMarkerValues.every((v) => v === expectedRunMarker));
 
   return {
-    ok: disallowedKeys.length === 0 && channelOk && shaOk,
+    ok: disallowedKeys.length === 0 && channelOk && shaOk && runMarkerOk,
     disallowedKeys,
     channelOk,
     shaOk,
+    runMarkerOk,
     allowlistedKeys: safeKeys,
   };
 }
@@ -1602,6 +1669,11 @@ const CHECK_METADATA = {
   d7_same_debug_signature: { phase: 'D7', name: 'main and T014 APKs share the exact debug signing certificate' },
   d7_main_legacy_files_present: { phase: 'D7', name: 'main APK run + crash produces legacy SDK files' },
   d7_upgrade_system_trigger_cleanup: { phase: 'D7', name: 'Upgrade to T014 + system-triggered start disables transport & cleans legacy files' },
+  d7_gated_pre_upgrade_clean: { phase: 'D7', name: 'Pre-upgrade T014 build (unset): 0 SDK files & components disabled before consent' },
+  d7_pre_network_verified: { phase: 'D7', name: 'D7 pre-upgrade internet control (eth0 route, non-diagnostics host)' },
+  d7_pre_no_diagnostics_network: { phase: 'D7', name: 'D7 pre-upgrade zero diagnostics traffic without consent' },
+  d7_gated_upgrade_preserves_unset: { phase: 'D7', name: 'Upgrade preserves unset consent -> prompt shown, transport disabled, 0 SDK files' },
+  d7_gated_upgrade_preserves_denied: { phase: 'D7', name: 'Upgrade preserves explicit denied -> still denied, gate disabled, 0 SDK files' },
   d7_network_verified: { phase: 'D7', name: 'D7 internet control (eth0 route, non-diagnostics host)' },
   d7_no_diagnostics_network: { phase: 'D7', name: 'D7 zero diagnostics traffic before consent' },
   d8_static_production_manifest_and_bundle: { phase: 'D8', name: 'Production APK manifest is eligible (Gate F) & www bundle omits the Stage QA hook' },
@@ -2030,6 +2102,7 @@ export function formatStepSummaryMarkdown(summary) {
     lines.push(`- Console allowlisted custom keys: \`${JSON.stringify(summary.console.allowlistedKeys || {})}\``);
     lines.push(`- Console issues: \`${JSON.stringify(summary.console.issueSummaries || [])}\``);
   }
+  lines.push(...formatScenarioSelectionSection(summary.scenarioSelection));
   lines.push('');
   return lines.join('\n');
 }
@@ -2088,6 +2161,7 @@ export function formatTestCStepSummaryMarkdown(summary) {
     lines.push(`- Console allowlisted custom keys: \`${JSON.stringify(summary.console.allowlistedKeys || {})}\``);
     lines.push(`- Console issues: \`${JSON.stringify(summary.console.issueSummaries || [])}\``);
   }
+  lines.push(...formatScenarioSelectionSection(summary.scenarioSelection));
   lines.push('');
   return lines.join('\n');
 }
@@ -2671,7 +2745,7 @@ export function checkPackagedBundleForStageQaHook(filesMap) {
   const forbiddenPatterns = [
     { kind: 'stage_qa_marker', re: /STAGE_QA_(?:START|END)/ },
     { kind: 'poker_diagnostics_qa', re: /\bPokerDiagnosticsQa\b/ },
-    { kind: 'qa_hook_method', re: /\b(?:qaCrashAfterCutoff|qaCrashDuringPrefsWrite|qaCrashBeforeCutoff|qaFailNextPrefsWrite|qaFailNextCleanup)\b/ },
+    { kind: 'qa_hook_method', re: /\b(?:setRunMarker|qaCrashAfterCutoff|qaCrashDuringPrefsWrite|qaCrashBeforeCutoff|qaFailNextPrefsWrite|qaFailNextCleanup)\b/ },
   ];
   const findings = [];
   for (const [relPath, content] of Object.entries(filesMap || {}).sort(([a], [b]) => a.localeCompare(b))) {
@@ -2858,6 +2932,7 @@ export function evaluateT014ConsoleWindow({
   windowEndMs = Number.POSITIVE_INFINITY,
   cutoffMs = null,
   expectedSha = '',
+  expectedRunMarker = '',
 }) {
   const preCutoffEvents = [];
   const postCutoffEvents = [];
@@ -2865,6 +2940,8 @@ export function evaluateT014ConsoleWindow({
   const customKeys = Object.create(null);
   const piiFindings = [];
   const issueSummariesMap = new Map();
+  let ignoredMissingMarkerCount = 0;
+  let ignoredOtherMarkerCount = 0;
 
   const summarizeCounts = (list) => {
     let fatalCount = 0;
@@ -2895,6 +2972,17 @@ export function evaluateT014ConsoleWindow({
     const evTimeMs = Date.parse(ev.eventTime || '');
     if (!Number.isFinite(evTimeMs) || evTimeMs < windowStartMs || evTimeMs > windowEndMs) continue;
     if (!expectedSha || ev.customKeys?.source_sha !== expectedSha) continue;
+    if (expectedRunMarker) {
+      const evMarker = ev.customKeys?.qa_run;
+      if (!evMarker) {
+        ignoredMissingMarkerCount += 1;
+        continue;
+      }
+      if (evMarker !== expectedRunMarker) {
+        ignoredOtherMarkerCount += 1;
+        continue;
+      }
+    }
 
     const details = extractConsoleEventDetails(ev, issuesById);
     const entry = { ev, evTimeMs, details };
@@ -2916,7 +3004,10 @@ export function evaluateT014ConsoleWindow({
     }
   }
 
-  const rawKeyVal = validateCustomKeys(customKeys, expectedSha);
+  const rawKeyVal = validateCustomKeys(customKeys, expectedSha, {
+    allowStageQaRun: Boolean(expectedRunMarker),
+    expectedRunMarker,
+  });
   return {
     totalEventCount: allMatchedEvents.length,
     preCutoff: summarizeCounts(preCutoffEvents),
@@ -2928,6 +3019,10 @@ export function evaluateT014ConsoleWindow({
     piiOk: piiFindings.length === 0,
     piiFindings,
     issueSummaries: [...issueSummariesMap.values()].sort((a, b) => a.issueId.localeCompare(b.issueId)),
+    ignoredEvents: {
+      missingMarkerCount: ignoredMissingMarkerCount,
+      otherMarkerCount: ignoredOtherMarkerCount,
+    },
   };
 }
 
@@ -2999,6 +3094,15 @@ export function formatT014SummaryMarkdown(summary) {
     `- **T014 PR**: #${summary.t014Pr || '0'} (\`${summary.t014Sha || ''}\`)`,
   ];
   if (summary.mainSha) lines.push(`- **Main SHA (D7)**: \`${summary.mainSha}\``);
+  if (summary.mainHeadSha && summary.mainHeadSha !== summary.mainSha) {
+    lines.push(`- **Main HEAD (walked back to live preview)**: \`${summary.mainHeadSha}\``);
+  }
+  if (summary.mainFound === false && summary.mainReason) {
+    lines.push(`- **Main Preview Status**: **NOT_RUN** (${summary.mainReason})`);
+  }
+  if (summary.oldBuildMode) {
+    lines.push(`- **Old Build Mode (D7)**: \`oldBuildMode=${summary.oldBuildMode}\`${summary.oldBuildModeReason ? ` (${summary.oldBuildModeReason})` : ''}`);
+  }
   if (summary.d9Versions) lines.push(`- **D9 Consent Versions**: \`${summary.d9Versions.baseVersion} -> ${summary.d9Versions.bumpedVersion}\``);
   lines.push('');
   lines.push('| Check | Phase | Result | Details |');
@@ -3065,9 +3169,14 @@ export function formatT014SummaryMarkdown(summary) {
     lines.push('');
     lines.push('### Crashlytics Console Verification');
     lines.push(`- Matched console events: \`${summary.console.totalEventCount ?? 0}\``);
+    if (summary.console.qaRunMarker) {
+      const ig = summary.console.ignoredMarkerEvents || {};
+      lines.push(`- QA run marker (\`qa_run\`): \`${summary.console.qaRunMarker}\` (ignored events: missing=\`${ig.missingMarkerCount ?? 0}\`, other=\`${ig.otherMarkerCount ?? 0}\`)`);
+    }
     lines.push(`- Console allowlisted custom keys: \`${JSON.stringify(summary.console.allowlistedKeys || {})}\``);
     lines.push(`- Console issues: \`${JSON.stringify(summary.console.issueSummaries || [])}\``);
   }
+  lines.push(...formatScenarioSelectionSection(summary.scenarioSelection));
   lines.push('');
   return lines.join('\n');
 }
@@ -3205,4 +3314,279 @@ export function isPngBuffer(buf) {
     && buf[5] === 0x0a
     && buf[6] === 0x1a
     && buf[7] === 0x0a;
+}
+
+export const T014_QA_SCENARIOS = Object.freeze(['core', 'withdrawal', 'd7', 'd8', 'd9']);
+export const HISTORICAL_QA_SCENARIOS = Object.freeze(['ab', 'c']);
+export const VALID_QA_SCENARIOS = Object.freeze([...T014_QA_SCENARIOS, ...HISTORICAL_QA_SCENARIOS]);
+export const QA_SCENARIO_JOBS = Object.freeze({
+  core: Object.freeze(['t014-consent-core-qa']),
+  withdrawal: Object.freeze(['t014-withdrawal-a-qa', 't014-withdrawal-b-qa']),
+  d7: Object.freeze(['t014-d7-upgrade-qa']),
+  d8: Object.freeze(['t014-d8-production-qa']),
+  d9: Object.freeze(['t014-d9-build', 't014-d9-qa']),
+  ab: Object.freeze(['diagnostics-qa']),
+  c: Object.freeze(['consent-gating-qa']),
+});
+
+/**
+ * Parse comma-separated QA scenario tokens (`core`, `withdrawal`, `d7`, `d8`, `d9`, `all`, `ab`, `c`).
+ * `all` selects all T014 scenarios and never selects historical `ab` or `c`.
+ */
+export function parseQaScenarios(rawInput = 'all') {
+  const trimmed = rawInput === undefined || rawInput === null ? '' : String(rawInput).trim();
+  const effective = trimmed === '' ? 'all' : trimmed;
+  const parts = effective.split(',').map((part) => part.trim().toLowerCase());
+  if (parts.some((part) => part === '')) {
+    throw new Error(
+      `Invalid QA scenarios "${effective}": empty scenario entry. Valid values: all, ${VALID_QA_SCENARIOS.join(', ')}`,
+    );
+  }
+
+  const unknown = parts.filter((part) => part !== 'all' && !VALID_QA_SCENARIOS.includes(part));
+  if (unknown.length > 0) {
+    throw new Error(
+      `Unknown QA scenario(s): ${[...new Set(unknown)].join(', ')}. Valid values: all, ${VALID_QA_SCENARIOS.join(', ')}`,
+    );
+  }
+
+  const selected = Object.fromEntries(VALID_QA_SCENARIOS.map((name) => [name, false]));
+  for (const token of parts) {
+    if (token === 'all') {
+      for (const name of T014_QA_SCENARIOS) selected[name] = true;
+    } else {
+      selected[token] = true;
+    }
+  }
+
+  return {
+    raw: effective,
+    selected: Object.freeze(selected),
+    normalized: VALID_QA_SCENARIOS.filter((name) => selected[name]),
+    unselected: VALID_QA_SCENARIOS.filter((name) => !selected[name]),
+  };
+}
+
+function formatScenarioSelectionSection(scenarioSelection) {
+  if (!scenarioSelection || typeof scenarioSelection !== 'object') return [];
+  const selectedList = Array.isArray(scenarioSelection.normalized)
+    ? scenarioSelection.normalized
+    : VALID_QA_SCENARIOS.filter((s) => Boolean(scenarioSelection.selected?.[s]));
+  const unselectedList = Array.isArray(scenarioSelection.unselected)
+    ? scenarioSelection.unselected
+    : VALID_QA_SCENARIOS.filter((s) => !scenarioSelection.selected?.[s]);
+  const lines = [
+    '',
+    '### Scenario Selection',
+    `- Requested \`scenarios\`: \`${scenarioSelection.raw || 'all'}\``,
+    `- Selected: ${selectedList.length ? selectedList.map((s) => `\`${s}\``).join(', ') : '(none)'}`,
+  ];
+  if (unselectedList.length > 0) {
+    lines.push(`- Unselected scenarios: ${unselectedList.map((s) => `\`${s}\`: **NOT SELECTED**`).join(', ')}`);
+  }
+  return lines;
+}
+
+/**
+ * Evaluate fail-closed run summary status per scenario from workflow needs results.
+ */
+export function evaluateQaRunSummary({ scenariosInput = 'all', t014Pr = '0', gatePr = '0', jobResults = {} } = {}) {
+  const selection = parseQaScenarios(scenariosInput);
+  const t014PrStr = String(t014Pr ?? '0').trim() || '0';
+  const gatePrStr = String(gatePr ?? '0').trim() || '0';
+
+  const rows = VALID_QA_SCENARIOS.map((scenario) => {
+    const jobs = QA_SCENARIO_JOBS[scenario];
+    if (!selection.selected[scenario]) {
+      return {
+        scenario,
+        selected: false,
+        jobs,
+        status: 'NOT SELECTED',
+        details: 'Unselected by scenarios input',
+      };
+    }
+    if (T014_QA_SCENARIOS.includes(scenario) && t014PrStr === '0') {
+      return {
+        scenario,
+        selected: true,
+        jobs,
+        status: 'NOT_RUN',
+        details: 't014Pr is 0',
+      };
+    }
+    if (scenario === 'c' && gatePrStr === '0') {
+      return {
+        scenario,
+        selected: true,
+        jobs,
+        status: 'NOT_RUN',
+        details: 'gatePr is 0',
+      };
+    }
+
+    const jobStates = jobs.map((job) => {
+      const entry = jobResults?.[job];
+      const rawResult = typeof entry === 'object' && entry !== null ? entry.result : entry;
+      return { job, result: String(rawResult || 'missing').trim().toLowerCase() };
+    });
+    const details = jobStates.map(({ job, result }) => `${job}=${result}`).join(', ');
+    if (jobStates.every((s) => s.result === 'success')) {
+      return { scenario, selected: true, jobs, status: 'PASS', details };
+    }
+    if (jobStates.some((s) => s.result === 'failure' || s.result === 'cancelled' || s.result === 'missing' || s.result === '')) {
+      return { scenario, selected: true, jobs, status: 'FAIL', details };
+    }
+    if (jobStates.some((s) => s.result === 'skipped')) {
+      return { scenario, selected: true, jobs, status: 'NOT_RUN', details };
+    }
+    return { scenario, selected: true, jobs, status: 'FAIL', details };
+  });
+
+  const selectedRows = rows.filter((row) => row.selected);
+  let overallStatus = 'NOT_RUN';
+  if (selectedRows.some((row) => row.status === 'FAIL')) {
+    overallStatus = 'FAIL';
+  } else if (selectedRows.some((row) => row.status === 'NOT_RUN')) {
+    overallStatus = 'INCOMPLETE';
+  } else if (selectedRows.length > 0 && selectedRows.every((row) => row.status === 'PASS')) {
+    overallStatus = 'PASS';
+  }
+
+  return {
+    generatedAt: new Date().toISOString(),
+    raw: selection.raw,
+    selected: selection.normalized,
+    unselected: selection.unselected,
+    t014Pr: t014PrStr,
+    gatePr: gatePrStr,
+    overallStatus,
+    rows,
+  };
+}
+
+/**
+ * Render the workflow-level QA scenario run summary table as Markdown.
+ */
+export function formatQaScenarioOverviewMarkdown(overview) {
+  const lines = [
+    '## Android Diagnostics QA — Scenario Summary',
+    '',
+    `- **Overall Status**: **${overview.overallStatus || 'FAIL'}**`,
+    `- **Requested \`scenarios\`**: \`${overview.raw || 'all'}\``,
+    `- **Selected**: ${overview.selected?.length ? overview.selected.map((s) => `\`${s}\``).join(', ') : '(none)'}`,
+    `- **T014 PR**: #${overview.t014Pr || '0'}, **Gate PR**: #${overview.gatePr || '0'}`,
+    '',
+    '| Scenario | Selected | Jobs | Result | Details |',
+    '|---|---|---|---|---|',
+  ];
+  for (const row of overview.rows || []) {
+    const jobsLabel = (row.jobs || []).map((j) => `\`${j}\``).join(', ');
+    const details = String(row.details || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    lines.push(`| \`${row.scenario}\` | ${row.selected ? 'yes' : 'no'} | ${jobsLabel} | **${row.status}** | ${details} |`);
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
+/**
+ * Verify that a Deploy Preview origin is live and serves matching build-info and stage-context receipt for headSha.
+ */
+export async function verifyLiveNetlifyPreview({ prNumber, headSha, fetchFn = fetch }) {
+  const num = Number(prNumber);
+  if (!Number.isSafeInteger(num) || num < 1 || !/^[0-9a-f]{40}$/.test(headSha || '')) {
+    return { ok: false, reason: 'invalid_pr_or_sha' };
+  }
+  const origin = `https://deploy-preview-${num}--playkcswh.netlify.app`;
+  const read = async (url, asText = false) => {
+    const res = await fetchFn(url, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+      headers: { 'Cache-Control': 'no-cache' },
+    });
+    if (!res.ok) return { ok: false, status: res.status };
+    return { ok: true, value: asText ? await res.text() : await res.json() };
+  };
+
+  try {
+    const buildRes = await read(`${origin}/js/build-info.js?sha=${headSha}`, true);
+    if (!buildRes.ok) return { ok: false, reason: `build_info_http_${buildRes.status}` };
+    const buildMatch = String(buildRes.value || '').match(/window\.BUILD_INFO\s*=\s*(\{[\s\S]*\})\s*;?\s*$/);
+    if (!buildMatch) return { ok: false, reason: 'build_info_invalid' };
+    const build = JSON.parse(buildMatch[1]);
+    if (
+      build.commitHash !== headSha
+      || build.context !== 'deploy-preview'
+      || Number(build.reviewId) !== num
+      || build.siteName !== 'playkcswh'
+      || build.deployUrl !== origin
+      || !/^[a-f0-9]{24}$/.test(build.deployId || '')
+    ) {
+      return { ok: false, reason: 'build_info_mismatch' };
+    }
+
+    const receiptRes = await read(`${origin}/netlify/functions/_generated/stage-context-receipt.json?sha=${headSha}`, false);
+    if (!receiptRes.ok) return { ok: false, reason: `receipt_http_${receiptRes.status}` };
+    const receipt = receiptRes.value;
+    if (!receipt || receipt.sourceSha !== headSha || receipt.deployId !== build.deployId) {
+      return { ok: false, reason: 'receipt_mismatch' };
+    }
+
+    return { ok: true, origin, deployId: build.deployId };
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || err).slice(0, 120) };
+  }
+}
+
+/**
+ * Walk back over recent main commits (bounded by maxCommits) and pick the newest commit whose merged PR head
+ * still has a live, verifiable Deploy Preview. Returns { found: false, ... } if none is available.
+ */
+export async function selectNewestMainPreviewCommit({
+  commits = [],
+  mergeBaseSha = '',
+  resolveCommitPreview,
+  verifyLivePreview,
+  maxCommits = 20,
+}) {
+  const candidates = [];
+  const seen = new Set();
+  for (const rawSha of (commits || []).slice(0, maxCommits)) {
+    const sha = typeof rawSha === 'string' ? rawSha : rawSha?.sha;
+    if (/^[0-9a-f]{40}$/.test(sha || '') && !seen.has(sha)) {
+      seen.add(sha);
+      candidates.push(sha);
+    }
+  }
+  const mainHeadSha = candidates[0] || '';
+  if (/^[0-9a-f]{40}$/.test(mergeBaseSha || '') && !seen.has(mergeBaseSha)) {
+    seen.add(mergeBaseSha);
+    candidates.push(mergeBaseSha);
+  }
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const commitSha = candidates[i];
+    const preview = await resolveCommitPreview(commitSha);
+    if (!preview) continue;
+    const live = await verifyLivePreview({ prNumber: preview.prNumber, headSha: preview.headSha });
+    if (!live || live.ok !== true) continue;
+    return {
+      found: true,
+      mainSha: commitSha,
+      mainHeadSha,
+      mainPr: preview.prNumber,
+      mainPreviewSha: preview.headSha,
+      mainCheckoutRef: preview.checkoutRef,
+      walkedBackCommits: i,
+    };
+  }
+
+  return {
+    found: false,
+    mainHeadSha,
+    checkedCount: candidates.length,
+    reason: mainHeadSha
+      ? `No live verifiable Netlify Deploy Preview found across ${candidates.length} recent main commit(s) (HEAD ${mainHeadSha})`
+      : 'No main commits available to resolve a live Netlify Deploy Preview',
+  };
 }

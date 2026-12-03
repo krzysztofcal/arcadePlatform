@@ -28,6 +28,11 @@ on:
         required: false
         default: '0'
         type: string
+      scenarios:
+        description: 'Comma-separated scenarios to run (core, withdrawal, d7, d8, d9, all; manual historical: ab, c)'
+        required: false
+        default: 'all'
+        type: string
 
 permissions:
   contents: read
@@ -35,14 +40,43 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: android-diagnostics-qa-${{ github.event.pull_request.number || format('{0}-{1}-{2}-{3}', inputs.offPr, inputs.onPr, inputs.gatePr, inputs.t014Pr) }}
+  group: android-diagnostics-qa-${{ github.event.pull_request.number || format('{0}-{1}-{2}-{3}-{4}', inputs.offPr, inputs.onPr, inputs.gatePr, inputs.t014Pr, inputs.scenarios) }}
   cancel-in-progress: true
 
 jobs:
+  resolve-scenarios:
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run_core: ${{ steps.parse.outputs.run_core }}
+      run_withdrawal: ${{ steps.parse.outputs.run_withdrawal }}
+      run_d7: ${{ steps.parse.outputs.run_d7 }}
+      run_d8: ${{ steps.parse.outputs.run_d8 }}
+      run_d9: ${{ steps.parse.outputs.run_d9 }}
+      run_ab: ${{ steps.parse.outputs.run_ab }}
+      run_c: ${{ steps.parse.outputs.run_c }}
+      selected_scenarios: ${{ steps.parse.outputs.selected_scenarios }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+
+      - name: Validate and resolve QA scenarios
+        id: parse
+        env:
+          QA_SCENARIOS: ${{ inputs.scenarios || 'all' }}
+        run: node scripts/qa/android-diagnostics-qa.mjs resolve-scenarios
+
   diagnostics-qa:
+    needs: [resolve-scenarios]
     # Test A/B use historical control APKs (PR #1308 collection OFF, closed control PR #1373 collection ON);
-    # run them only on manual dispatch with explicit open PR inputs.
-    if: github.event_name == 'workflow_dispatch'
+    # run them only on manual dispatch when explicitly selected via scenarios=ab.
+    if: ${{ github.event_name == 'workflow_dispatch' && needs.resolve-scenarios.result == 'success' && needs.resolve-scenarios.outputs.run_ab == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -80,6 +114,13 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/apk-on
 
+      - name: Cache tshark deb packages
+        id: tshark_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tshark-debs
+          key: tshark-ubuntu-24.04-v1
+
       - name: Verify APK checksums, inspect host resources, enable KVM, and install tshark
         id: preflight
         shell: bash
@@ -100,15 +141,50 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           test -r /dev/kvm && test -w /dev/kvm
-          # Mirror hiccups made run 46672519287 skip Test A; retry the package fetch.
-          for attempt in 1 2 3; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
-              break
+          installed_from_cache=false
+          if [ -d "${RUNNER_TEMP}/tshark-debs" ] && ls "${RUNNER_TEMP}/tshark-debs"/*.deb >/dev/null 2>&1; then
+            if sudo DEBIAN_FRONTEND=noninteractive dpkg -i --skip-same-version "${RUNNER_TEMP}/tshark-debs"/*.deb && tshark --version >/dev/null 2>&1; then
+              installed_from_cache=true
             fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep 20
-          done
+          fi
+          if [ "$installed_from_cache" != "true" ]; then
+            mkdir -p "${RUNNER_TEMP}/tshark-debs/partial"
+            # Mirror hiccups made run 46672519287 skip Test A; retry the package fetch.
+            for attempt in 1 2 3; do
+              if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+                && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Dir::Cache::archives="${RUNNER_TEMP}/tshark-debs" -f install -y --no-install-recommends tshark; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              sleep 20
+            done
+          fi
+
+      - name: Cache AVD snapshot (Test A/B)
+        id: avd_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-v2-api34-default-x86_64-pixel6-c${{ steps.preflight.outputs.emulator_cores }}-r4096M-d6000M-anim1-swangle-nowifi-qa_ab
+
+      - name: Create AVD and generate snapshot for caching (Test A/B)
+        if: steps.avd_cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_ab
+          force-avd-creation: false
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -noaudio -no-boot-anim -feature -Wifi
+          script: adb shell settings put global hide_error_dialogs 1 && adb shell svc wifi disable && adb shell svc data enable && echo "Generated AVD snapshot for caching."
 
       - name: Run Test A on Android emulator (collection OFF)
         id: test_a
@@ -121,10 +197,10 @@ jobs:
           cores: ${{ steps.preflight.outputs.emulator_cores }}
           ram-size: 4096M
           disk-size: 6000M
-          avd-name: qa_off
-          force-avd-creation: true
+          avd-name: qa_ab
+          force-avd-creation: false
           disable-animations: true
-          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-a.pcap
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot-save -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-a.pcap
           script: node scripts/qa/android-diagnostics-qa.mjs test-a
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out
@@ -153,10 +229,10 @@ jobs:
           cores: ${{ steps.preflight.outputs.emulator_cores }}
           ram-size: 4096M
           disk-size: 6000M
-          avd-name: qa_on
-          force-avd-creation: true
+          avd-name: qa_ab
+          force-avd-creation: false
           disable-animations: true
-          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-b.pcap
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot-save -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-b.pcap
           script: node scripts/qa/android-diagnostics-qa.mjs test-b
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out
@@ -185,6 +261,7 @@ jobs:
           ON_PR: ${{ steps.resolve.outputs.on_pr }}
           ON_SHA: ${{ steps.resolve.outputs.on_sha }}
           ON_RUN_ID: ${{ steps.resolve.outputs.on_run_id }}
+          QA_SCENARIOS: ${{ inputs.scenarios || 'all' }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-b
 
       - name: Upload SAFE QA summary artifact (no pcap or raw logcat)
@@ -197,8 +274,9 @@ jobs:
           retention-days: 7
 
   consent-gating-qa:
-    # Test C targets the historical spike APK (PR #1405, closed unmerged after T014 landed); manual dispatch only.
-    if: github.event_name == 'workflow_dispatch' && (inputs.gatePr || '0') != '0'
+    needs: [resolve-scenarios]
+    # Test C targets the historical spike APK (PR #1405, closed unmerged after T014 landed); manual dispatch only when scenarios=c.
+    if: ${{ github.event_name == 'workflow_dispatch' && needs.resolve-scenarios.result == 'success' && needs.resolve-scenarios.outputs.run_c == 'true' && (inputs.gatePr || '0') != '0' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -226,6 +304,13 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/apk-gate
 
+      - name: Cache tshark deb packages
+        id: tshark_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tshark-debs
+          key: tshark-ubuntu-24.04-v1
+
       - name: Verify APK checksums, inspect host resources, enable KVM, and install tshark
         id: preflight
         shell: bash
@@ -245,14 +330,49 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           test -r /dev/kvm && test -w /dev/kvm
-          for attempt in 1 2 3; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
-              break
+          installed_from_cache=false
+          if [ -d "${RUNNER_TEMP}/tshark-debs" ] && ls "${RUNNER_TEMP}/tshark-debs"/*.deb >/dev/null 2>&1; then
+            if sudo DEBIAN_FRONTEND=noninteractive dpkg -i --skip-same-version "${RUNNER_TEMP}/tshark-debs"/*.deb && tshark --version >/dev/null 2>&1; then
+              installed_from_cache=true
             fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep 20
-          done
+          fi
+          if [ "$installed_from_cache" != "true" ]; then
+            mkdir -p "${RUNNER_TEMP}/tshark-debs/partial"
+            for attempt in 1 2 3; do
+              if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+                && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Dir::Cache::archives="${RUNNER_TEMP}/tshark-debs" -f install -y --no-install-recommends tshark; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              sleep 20
+            done
+          fi
+
+      - name: Cache AVD snapshot (Test C)
+        id: avd_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-v2-api34-default-x86_64-pixel6-c${{ steps.preflight.outputs.emulator_cores }}-r4096M-d6000M-anim1-swangle-nowifi-qa_consent_gate
+
+      - name: Create AVD and generate snapshot for caching (Test C)
+        if: steps.avd_cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_consent_gate
+          force-avd-creation: false
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -noaudio -no-boot-anim -feature -Wifi
+          script: adb shell settings put global hide_error_dialogs 1 && adb shell svc wifi disable && adb shell svc data enable && echo "Generated AVD snapshot for caching."
 
       - name: Run Test C on Android emulator (consent gating)
         id: test_c
@@ -266,9 +386,9 @@ jobs:
           ram-size: 4096M
           disk-size: 6000M
           avd-name: qa_consent_gate
-          force-avd-creation: true
+          force-avd-creation: false
           disable-animations: true
-          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-c.pcap
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot-save -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-c.pcap
           script: node scripts/qa/android-diagnostics-qa.mjs test-c
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-c
@@ -294,6 +414,7 @@ jobs:
           GATE_PR: ${{ steps.resolve.outputs.gate_pr }}
           GATE_SHA: ${{ steps.resolve.outputs.gate_sha }}
           GATE_RUN_ID: ${{ steps.resolve.outputs.gate_run_id }}
+          QA_SCENARIOS: ${{ inputs.scenarios || 'all' }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-c
 
       - name: Upload SAFE QA Test C summary artifact (no pcap or raw logcat)
@@ -306,7 +427,8 @@ jobs:
           retention-days: 7
 
   t014-consent-core-qa:
-    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0'
+    needs: [resolve-scenarios]
+    if: ${{ (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && needs.resolve-scenarios.result == 'success' && needs.resolve-scenarios.outputs.run_core == 'true' && (inputs.t014Pr || '0') != '0' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -334,6 +456,13 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/apk-t014
 
+      - name: Cache tshark deb packages
+        id: tshark_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tshark-debs
+          key: tshark-ubuntu-24.04-v1
+
       - name: Verify APK checksums, inspect host resources, enable KVM, and install tshark
         id: preflight
         shell: bash
@@ -348,14 +477,49 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           test -r /dev/kvm && test -w /dev/kvm
-          for attempt in 1 2 3; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
-              break
+          installed_from_cache=false
+          if [ -d "${RUNNER_TEMP}/tshark-debs" ] && ls "${RUNNER_TEMP}/tshark-debs"/*.deb >/dev/null 2>&1; then
+            if sudo DEBIAN_FRONTEND=noninteractive dpkg -i --skip-same-version "${RUNNER_TEMP}/tshark-debs"/*.deb && tshark --version >/dev/null 2>&1; then
+              installed_from_cache=true
             fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep 20
-          done
+          fi
+          if [ "$installed_from_cache" != "true" ]; then
+            mkdir -p "${RUNNER_TEMP}/tshark-debs/partial"
+            for attempt in 1 2 3; do
+              if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+                && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Dir::Cache::archives="${RUNNER_TEMP}/tshark-debs" -f install -y --no-install-recommends tshark; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              sleep 20
+            done
+          fi
+
+      - name: Cache AVD snapshot (T014 Core)
+        id: avd_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-v2-api34-default-x86_64-pixel6-c${{ steps.preflight.outputs.emulator_cores }}-r4096M-d6000M-anim1-swangle-nowifi-qa_t014_shared
+
+      - name: Create AVD and generate snapshot for caching (T014 Core)
+        if: steps.avd_cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_t014_shared
+          force-avd-creation: false
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -noaudio -no-boot-anim -feature -Wifi
+          script: adb shell settings put global hide_error_dialogs 1 && adb shell svc wifi disable && adb shell svc data enable && echo "Generated AVD snapshot for caching."
 
       - name: Run T014 Core scenarios on Android emulator (D1-D3, D10-D14)
         id: test_t014_core
@@ -368,16 +532,17 @@ jobs:
           cores: ${{ steps.preflight.outputs.emulator_cores }}
           ram-size: 4096M
           disk-size: 6000M
-          avd-name: qa_t014_core
-          force-avd-creation: true
+          avd-name: qa_t014_shared
+          force-avd-creation: false
           disable-animations: true
-          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-core.pcap
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot-save -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-core.pcap
           script: node scripts/qa/android-diagnostics-qa.mjs test-t014-core
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-core
           APK_DIR: ${{ runner.temp }}/apk-t014
           T014_PR: ${{ steps.resolve.outputs.t014_pr }}
           T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          QA_RUN_MARKER: ${{ github.run_id }}-core
 
       - name: Verify T014 Core Crashlytics console events
         id: verify_console_t014_core
@@ -385,6 +550,7 @@ jobs:
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-core
           T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          QA_RUN_MARKER: ${{ github.run_id }}-core
           FIREBASE_CRASHLYTICS_RO_KEY: ${{ secrets.FIREBASE_CRASHLYTICS_RO_KEY }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-console-t014-core
 
@@ -396,6 +562,8 @@ jobs:
           PCAP_PATH: ${{ runner.temp }}/test-t014-core.pcap
           T014_PR: ${{ steps.resolve.outputs.t014_pr }}
           T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          QA_RUN_MARKER: ${{ github.run_id }}-core
+          QA_SCENARIOS: ${{ inputs.scenarios || 'all' }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-core
 
       - name: Upload SAFE T014 Core summary artifact (no pcap or raw logcat)
@@ -417,8 +585,8 @@ jobs:
           retention-days: 7
 
   t014-withdrawal-a-qa:
-    needs: [t014-consent-core-qa]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0' && needs.t014-consent-core-qa.result != 'skipped' }}
+    needs: [resolve-scenarios]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && needs.resolve-scenarios.result == 'success' && needs.resolve-scenarios.outputs.run_withdrawal == 'true' && (inputs.t014Pr || '0') != '0' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -446,6 +614,13 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/apk-t014
 
+      - name: Cache tshark deb packages
+        id: tshark_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tshark-debs
+          key: tshark-ubuntu-24.04-v1
+
       - name: Verify APK checksums, inspect host resources, enable KVM, and install tshark
         id: preflight
         shell: bash
@@ -460,14 +635,49 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           test -r /dev/kvm && test -w /dev/kvm
-          for attempt in 1 2 3; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
-              break
+          installed_from_cache=false
+          if [ -d "${RUNNER_TEMP}/tshark-debs" ] && ls "${RUNNER_TEMP}/tshark-debs"/*.deb >/dev/null 2>&1; then
+            if sudo DEBIAN_FRONTEND=noninteractive dpkg -i --skip-same-version "${RUNNER_TEMP}/tshark-debs"/*.deb && tshark --version >/dev/null 2>&1; then
+              installed_from_cache=true
             fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep 20
-          done
+          fi
+          if [ "$installed_from_cache" != "true" ]; then
+            mkdir -p "${RUNNER_TEMP}/tshark-debs/partial"
+            for attempt in 1 2 3; do
+              if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+                && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Dir::Cache::archives="${RUNNER_TEMP}/tshark-debs" -f install -y --no-install-recommends tshark; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              sleep 20
+            done
+          fi
+
+      - name: Cache AVD snapshot (T014 Withdrawal A)
+        id: avd_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-v2-api34-default-x86_64-pixel6-c${{ steps.preflight.outputs.emulator_cores }}-r4096M-d6000M-anim1-swangle-nowifi-qa_t014_shared
+
+      - name: Create AVD and generate snapshot for caching (T014 Withdrawal A)
+        if: steps.avd_cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_t014_shared
+          force-avd-creation: false
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -noaudio -no-boot-anim -feature -Wifi
+          script: adb shell settings put global hide_error_dialogs 1 && adb shell svc wifi disable && adb shell svc data enable && echo "Generated AVD snapshot for caching."
 
       - name: Run T014 Withdrawal scenarios on Android emulator (D4, D4a, D4b)
         id: test_t014_withdrawal_a
@@ -480,16 +690,17 @@ jobs:
           cores: ${{ steps.preflight.outputs.emulator_cores }}
           ram-size: 4096M
           disk-size: 6000M
-          avd-name: qa_t014_withdrawal_a
-          force-avd-creation: true
+          avd-name: qa_t014_shared
+          force-avd-creation: false
           disable-animations: true
-          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-withdrawal-a.pcap
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot-save -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-withdrawal-a.pcap
           script: node scripts/qa/android-diagnostics-qa.mjs test-t014-withdrawal-a
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-withdrawal-a
           APK_DIR: ${{ runner.temp }}/apk-t014
           T014_PR: ${{ steps.resolve.outputs.t014_pr }}
           T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          QA_RUN_MARKER: ${{ github.run_id }}-withdrawal-a
 
       - name: Verify T014 Withdrawal Crashlytics console events
         id: verify_console_t014_withdrawal_a
@@ -497,6 +708,7 @@ jobs:
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-withdrawal-a
           T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          QA_RUN_MARKER: ${{ github.run_id }}-withdrawal-a
           FIREBASE_CRASHLYTICS_RO_KEY: ${{ secrets.FIREBASE_CRASHLYTICS_RO_KEY }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-console-t014-withdrawal-a
 
@@ -508,6 +720,8 @@ jobs:
           PCAP_PATH: ${{ runner.temp }}/test-t014-withdrawal-a.pcap
           T014_PR: ${{ steps.resolve.outputs.t014_pr }}
           T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          QA_RUN_MARKER: ${{ github.run_id }}-withdrawal-a
+          QA_SCENARIOS: ${{ inputs.scenarios || 'all' }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-withdrawal-a
 
       - name: Upload SAFE T014 Withdrawal summary artifact (no pcap or raw logcat)
@@ -529,8 +743,8 @@ jobs:
           retention-days: 7
 
   t014-withdrawal-b-qa:
-    needs: [t014-withdrawal-a-qa]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0' && needs.t014-withdrawal-a-qa.result != 'skipped' }}
+    needs: [resolve-scenarios]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && needs.resolve-scenarios.result == 'success' && needs.resolve-scenarios.outputs.run_withdrawal == 'true' && (inputs.t014Pr || '0') != '0' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -558,6 +772,13 @@ jobs:
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/apk-t014
 
+      - name: Cache tshark deb packages
+        id: tshark_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tshark-debs
+          key: tshark-ubuntu-24.04-v1
+
       - name: Verify APK checksums, inspect host resources, enable KVM, and install tshark
         id: preflight
         shell: bash
@@ -572,14 +793,49 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           test -r /dev/kvm && test -w /dev/kvm
-          for attempt in 1 2 3; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
-              break
+          installed_from_cache=false
+          if [ -d "${RUNNER_TEMP}/tshark-debs" ] && ls "${RUNNER_TEMP}/tshark-debs"/*.deb >/dev/null 2>&1; then
+            if sudo DEBIAN_FRONTEND=noninteractive dpkg -i --skip-same-version "${RUNNER_TEMP}/tshark-debs"/*.deb && tshark --version >/dev/null 2>&1; then
+              installed_from_cache=true
             fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep 20
-          done
+          fi
+          if [ "$installed_from_cache" != "true" ]; then
+            mkdir -p "${RUNNER_TEMP}/tshark-debs/partial"
+            for attempt in 1 2 3; do
+              if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+                && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Dir::Cache::archives="${RUNNER_TEMP}/tshark-debs" -f install -y --no-install-recommends tshark; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              sleep 20
+            done
+          fi
+
+      - name: Cache AVD snapshot (T014 Withdrawal B)
+        id: avd_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-v2-api34-default-x86_64-pixel6-c${{ steps.preflight.outputs.emulator_cores }}-r4096M-d6000M-anim1-swangle-nowifi-qa_t014_shared
+
+      - name: Create AVD and generate snapshot for caching (T014 Withdrawal B)
+        if: steps.avd_cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_t014_shared
+          force-avd-creation: false
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -noaudio -no-boot-anim -feature -Wifi
+          script: adb shell settings put global hide_error_dialogs 1 && adb shell svc wifi disable && adb shell svc data enable && echo "Generated AVD snapshot for caching."
 
       - name: Run T014 Withdrawal scenarios on Android emulator (D5, D6, D15)
         id: test_t014_withdrawal_b
@@ -592,16 +848,17 @@ jobs:
           cores: ${{ steps.preflight.outputs.emulator_cores }}
           ram-size: 4096M
           disk-size: 6000M
-          avd-name: qa_t014_withdrawal_b
-          force-avd-creation: true
+          avd-name: qa_t014_shared
+          force-avd-creation: false
           disable-animations: true
-          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-withdrawal-b.pcap
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot-save -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-withdrawal-b.pcap
           script: node scripts/qa/android-diagnostics-qa.mjs test-t014-withdrawal-b
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-withdrawal-b
           APK_DIR: ${{ runner.temp }}/apk-t014
           T014_PR: ${{ steps.resolve.outputs.t014_pr }}
           T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          QA_RUN_MARKER: ${{ github.run_id }}-withdrawal-b
 
       - name: Verify T014 Withdrawal Crashlytics console events
         id: verify_console_t014_withdrawal_b
@@ -609,6 +866,7 @@ jobs:
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-withdrawal-b
           T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          QA_RUN_MARKER: ${{ github.run_id }}-withdrawal-b
           FIREBASE_CRASHLYTICS_RO_KEY: ${{ secrets.FIREBASE_CRASHLYTICS_RO_KEY }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-console-t014-withdrawal-b
 
@@ -620,6 +878,8 @@ jobs:
           PCAP_PATH: ${{ runner.temp }}/test-t014-withdrawal-b.pcap
           T014_PR: ${{ steps.resolve.outputs.t014_pr }}
           T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          QA_RUN_MARKER: ${{ github.run_id }}-withdrawal-b
+          QA_SCENARIOS: ${{ inputs.scenarios || 'all' }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-withdrawal-b
 
       - name: Upload SAFE T014 Withdrawal summary artifact (no pcap or raw logcat)
@@ -632,7 +892,8 @@ jobs:
           retention-days: 7
 
   t014-d7-upgrade-qa:
-    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0'
+    needs: [resolve-scenarios]
+    if: ${{ (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && needs.resolve-scenarios.result == 'success' && needs.resolve-scenarios.outputs.run_d7 == 'true' && (inputs.t014Pr || '0') != '0' }}
     permissions:
       contents: read
       pull-requests: read
@@ -665,23 +926,38 @@ jobs:
           RESOLVE_MAIN: '1'
         run: node scripts/qa/resolve-android-artifacts.mjs
 
-      - uses: actions/checkout@v4
+      - if: steps.resolve.outputs.main_found == 'true'
+        uses: actions/checkout@v4
         with:
           ref: ${{ steps.resolve.outputs.main_checkout_ref }}
           path: src-main
           persist-credentials: false
 
-      - uses: actions/checkout@v4
+      - if: steps.resolve.outputs.main_found == 'true'
+        uses: actions/checkout@v4
         with:
           ref: ${{ steps.resolve.outputs.t014_sha }}
           path: src-t014
           persist-credentials: false
 
+      - name: Cache Gradle dependencies and wrapper
+        if: steps.resolve.outputs.main_found == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('src-main/mobile/poker/package-lock.json', 'src-main/mobile/poker/configure-android.mjs', 'src-t014/mobile/poker/package-lock.json', 'src-t014/mobile/poker/configure-android.mjs') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Fundamental security checks on T014 source
+        if: steps.resolve.outputs.main_found == 'true'
         working-directory: src-t014
         run: node --test tests/mobile-poker-security.test.mjs tests/mobile-poker-preview.test.mjs tests/mobile-poker-audio.test.mjs tests/mobile-poker-channel.test.mjs
 
       - name: Resolve matching native Preview for main merged PR and T014 PR
+        if: steps.resolve.outputs.main_found == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         shell: bash
@@ -707,6 +983,7 @@ jobs:
           done
 
       - name: Locked mobile dependencies (main & T014)
+        if: steps.resolve.outputs.main_found == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -714,6 +991,7 @@ jobs:
           (cd src-t014/mobile/poker && npm ci --ignore-scripts --no-audit --no-fund)
 
       - name: Decrypt licensed lobby music for main & T014 (fails closed)
+        if: steps.resolve.outputs.main_found == 'true'
         env:
           MOBILE_LOBBY_MUSIC_KEY: ${{ secrets.MOBILE_LOBBY_MUSIC_KEY }}
         shell: bash
@@ -723,9 +1001,28 @@ jobs:
           (cd src-t014/mobile/poker && node licensed-audio.mjs decrypt)
 
       - name: Build main and T014 debug APKs with shared debug keystore
+        if: steps.resolve.outputs.main_found == 'true'
         shell: bash
         run: |
           set -euo pipefail
+          run_gradle_with_retry() {
+            local log_file
+            log_file="$(mktemp)"
+            for attempt in 1 2 3; do
+              if ./gradlew --no-daemon --max-workers=2 assembleDebug 2>&1 | tee "$log_file"; then
+                rm -f "$log_file"
+                return 0
+              fi
+              if [ "$attempt" -lt 3 ] && grep -Eqi '(status code: 429|HTTP.*429|Too Many Requests|Could not GET|Could not HEAD|Connection reset|Read timed out)' "$log_file"; then
+                local delay=$((attempt * 20))
+                echo "Gradle failed with transient/429 error on attempt ${attempt}/3; retrying in ${delay}s..." >&2
+                sleep "$delay"
+                continue
+              fi
+              rm -f "$log_file"
+              return 1
+            done
+          }
           mkdir -p "${RUNNER_TEMP}/apk-d7" "${RUNNER_TEMP}/qa-out-t014-d7"
           (
             cd src-main/mobile/poker
@@ -736,7 +1033,7 @@ jobs:
             ./node_modules/.bin/cap add android
             node configure-android.mjs
             ./node_modules/.bin/cap sync android
-            cd android && chmod +x gradlew && ./gradlew --no-daemon --max-workers=2 assembleDebug
+            cd android && chmod +x gradlew && run_gradle_with_retry
             cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/apk-d7/main.apk"
           )
           (
@@ -748,13 +1045,22 @@ jobs:
             ./node_modules/.bin/cap add android
             node configure-android.mjs
             ./node_modules/.bin/cap sync android
-            cd android && chmod +x gradlew && ./gradlew --no-daemon --max-workers=2 assembleDebug
+            cd android && chmod +x gradlew && run_gradle_with_retry
             cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/apk-d7/t014.apk"
           )
           node scripts/qa/android-diagnostics-qa.mjs verify-apk-pair-signature "${RUNNER_TEMP}/apk-d7/main.apk" "${RUNNER_TEMP}/apk-d7/t014.apk"
 
+      - name: Cache tshark deb packages
+        id: tshark_cache
+        if: steps.resolve.outputs.main_found == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tshark-debs
+          key: tshark-ubuntu-24.04-v1
+
       - name: Inspect host resources, enable KVM, and install tshark
         id: preflight
+        if: steps.resolve.outputs.main_found == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -765,17 +1071,36 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           test -r /dev/kvm && test -w /dev/kvm
-          for attempt in 1 2 3; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
-              break
+          installed_from_cache=false
+          if [ -d "${RUNNER_TEMP}/tshark-debs" ] && ls "${RUNNER_TEMP}/tshark-debs"/*.deb >/dev/null 2>&1; then
+            if sudo DEBIAN_FRONTEND=noninteractive dpkg -i --skip-same-version "${RUNNER_TEMP}/tshark-debs"/*.deb && tshark --version >/dev/null 2>&1; then
+              installed_from_cache=true
             fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep 20
-          done
+          fi
+          if [ "$installed_from_cache" != "true" ]; then
+            mkdir -p "${RUNNER_TEMP}/tshark-debs/partial"
+            for attempt in 1 2 3; do
+              if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+                && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Dir::Cache::archives="${RUNNER_TEMP}/tshark-debs" -f install -y --no-install-recommends tshark; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              sleep 20
+            done
+          fi
 
-      - name: Run D7 upgrade scenario on Android emulator
-        id: test_t014_d7
+      - name: Cache AVD snapshot (D7)
+        id: avd_cache
+        if: steps.resolve.outputs.main_found == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-v2-api34-default-x86_64-pixel6-c${{ steps.preflight.outputs.emulator_cores }}-r4096M-d6000M-anim1-swangle-nowifi-qa_t014_shared
+
+      - name: Create AVD and generate snapshot for caching (D7)
+        if: steps.resolve.outputs.main_found == 'true' && steps.avd_cache.outputs.cache-hit != 'true'
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
@@ -785,10 +1110,28 @@ jobs:
           cores: ${{ steps.preflight.outputs.emulator_cores }}
           ram-size: 4096M
           disk-size: 6000M
-          avd-name: qa_t014_d7
-          force-avd-creation: true
+          avd-name: qa_t014_shared
+          force-avd-creation: false
           disable-animations: true
-          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-d7.pcap
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -noaudio -no-boot-anim -feature -Wifi
+          script: adb shell settings put global hide_error_dialogs 1 && adb shell svc wifi disable && adb shell svc data enable && echo "Generated AVD snapshot for caching."
+
+      - name: Run D7 upgrade scenario on Android emulator
+        id: test_t014_d7
+        if: steps.resolve.outputs.main_found == 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_t014_shared
+          force-avd-creation: false
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot-save -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-d7.pcap
           script: node scripts/qa/android-diagnostics-qa.mjs test-t014-d7
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d7
@@ -797,6 +1140,7 @@ jobs:
           T014_PR: ${{ steps.resolve.outputs.t014_pr }}
           T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
           MAIN_SHA: ${{ steps.resolve.outputs.main_sha }}
+          MAIN_HEAD_SHA: ${{ steps.resolve.outputs.main_head_sha }}
 
       - name: Verify D7 capture and publish step summary
         id: report_t014_d7
@@ -807,6 +1151,10 @@ jobs:
           T014_PR: ${{ steps.resolve.outputs.t014_pr }}
           T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
           MAIN_SHA: ${{ steps.resolve.outputs.main_sha }}
+          MAIN_HEAD_SHA: ${{ steps.resolve.outputs.main_head_sha }}
+          MAIN_FOUND: ${{ steps.resolve.outputs.main_found }}
+          MAIN_REASON: ${{ steps.resolve.outputs.main_reason }}
+          QA_SCENARIOS: ${{ inputs.scenarios || 'all' }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-d7
 
       - name: Upload SAFE D7 summary artifact (no pcap or raw logcat)
@@ -819,7 +1167,8 @@ jobs:
           retention-days: 7
 
   t014-d8-production-qa:
-    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0'
+    needs: [resolve-scenarios]
+    if: ${{ (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && needs.resolve-scenarios.result == 'success' && needs.resolve-scenarios.outputs.run_d8 == 'true' && (inputs.t014Pr || '0') != '0' }}
     permissions:
       contents: read
       pull-requests: read
@@ -861,6 +1210,16 @@ jobs:
           path: src-t014
           persist-credentials: false
 
+      - name: Cache Gradle dependencies and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('src-t014/mobile/poker/package-lock.json', 'src-t014/mobile/poker/configure-android.mjs') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Run mobile-poker security & channel package tests
         id: pkg_tests
         shell: bash
@@ -896,6 +1255,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          run_gradle_with_retry() {
+            local log_file
+            log_file="$(mktemp)"
+            for attempt in 1 2 3; do
+              if ./gradlew --no-daemon --max-workers=2 assembleDebug 2>&1 | tee "$log_file"; then
+                rm -f "$log_file"
+                return 0
+              fi
+              if [ "$attempt" -lt 3 ] && grep -Eqi '(status code: 429|HTTP.*429|Too Many Requests|Could not GET|Could not HEAD|Connection reset|Read timed out)' "$log_file"; then
+                local delay=$((attempt * 20))
+                echo "Gradle failed with transient/429 error on attempt ${attempt}/3; retrying in ${delay}s..." >&2
+                sleep "$delay"
+                continue
+              fi
+              rm -f "$log_file"
+              return 1
+            done
+          }
           mkdir -p "${RUNNER_TEMP}/apk-d8" "${RUNNER_TEMP}/qa-out-t014-d8"
           (
             cd src-t014/mobile/poker
@@ -904,7 +1281,7 @@ jobs:
             ./node_modules/.bin/cap add android
             node configure-android.mjs
             ./node_modules/.bin/cap sync android
-            cd android && chmod +x gradlew && ./gradlew --no-daemon --max-workers=2 assembleDebug
+            cd android && chmod +x gradlew && run_gradle_with_retry
             cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/apk-d8/prod.apk"
           )
           node scripts/qa/android-diagnostics-qa.mjs verify-d8-static "${RUNNER_TEMP}/apk-d8/prod.apk" "src-t014/mobile/poker/www"
@@ -920,9 +1297,16 @@ jobs:
             ./node_modules/.bin/cap add android
             node configure-android.mjs
             ./node_modules/.bin/cap sync android
-            cd android && chmod +x gradlew && ./gradlew --no-daemon --max-workers=2 assembleDebug
+            cd android && chmod +x gradlew && run_gradle_with_retry
             cp app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/apk-d8/prod-probe.apk"
           )
+
+      - name: Cache tshark deb packages
+        id: tshark_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tshark-debs
+          key: tshark-ubuntu-24.04-v1
 
       - name: Inspect host resources, enable KVM, and install tshark
         id: preflight
@@ -936,14 +1320,49 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           test -r /dev/kvm && test -w /dev/kvm
-          for attempt in 1 2 3; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
-              break
+          installed_from_cache=false
+          if [ -d "${RUNNER_TEMP}/tshark-debs" ] && ls "${RUNNER_TEMP}/tshark-debs"/*.deb >/dev/null 2>&1; then
+            if sudo DEBIAN_FRONTEND=noninteractive dpkg -i --skip-same-version "${RUNNER_TEMP}/tshark-debs"/*.deb && tshark --version >/dev/null 2>&1; then
+              installed_from_cache=true
             fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep 20
-          done
+          fi
+          if [ "$installed_from_cache" != "true" ]; then
+            mkdir -p "${RUNNER_TEMP}/tshark-debs/partial"
+            for attempt in 1 2 3; do
+              if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+                && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Dir::Cache::archives="${RUNNER_TEMP}/tshark-debs" -f install -y --no-install-recommends tshark; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              sleep 20
+            done
+          fi
+
+      - name: Cache AVD snapshot (D8)
+        id: avd_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-v2-api34-default-x86_64-pixel6-c${{ steps.preflight.outputs.emulator_cores }}-r4096M-d6000M-anim1-swangle-nowifi-qa_t014_shared
+
+      - name: Create AVD and generate snapshot for caching (D8)
+        if: steps.avd_cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_t014_shared
+          force-avd-creation: false
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -noaudio -no-boot-anim -feature -Wifi
+          script: adb shell settings put global hide_error_dialogs 1 && adb shell svc wifi disable && adb shell svc data enable && echo "Generated AVD snapshot for caching."
 
       - name: Run D8 Production gate scenario on Android emulator
         id: test_t014_d8
@@ -956,10 +1375,10 @@ jobs:
           cores: ${{ steps.preflight.outputs.emulator_cores }}
           ram-size: 4096M
           disk-size: 6000M
-          avd-name: qa_t014_d8
-          force-avd-creation: true
+          avd-name: qa_t014_shared
+          force-avd-creation: false
           disable-animations: true
-          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-d8.pcap
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot-save -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-d8.pcap
           script: node scripts/qa/android-diagnostics-qa.mjs test-t014-d8
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d8
@@ -978,6 +1397,7 @@ jobs:
           PCAP_PATH: ${{ runner.temp }}/test-t014-d8.pcap
           T014_PR: ${{ steps.resolve.outputs.t014_pr }}
           T014_SHA: ${{ steps.resolve.outputs.t014_sha }}
+          QA_SCENARIOS: ${{ inputs.scenarios || 'all' }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-d8
 
       - name: Upload SAFE D8 summary artifact (no pcap or raw logcat)
@@ -990,7 +1410,8 @@ jobs:
           retention-days: 7
 
   t014-d9-build:
-    if: (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0'
+    needs: [resolve-scenarios]
+    if: ${{ (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && needs.resolve-scenarios.result == 'success' && needs.resolve-scenarios.outputs.run_d9 == 'true' && (inputs.t014Pr || '0') != '0' }}
     permissions:
       contents: read
       pull-requests: read
@@ -1030,6 +1451,16 @@ jobs:
           ref: ${{ steps.resolve.outputs.t014_sha }}
           path: src-v1
           persist-credentials: false
+
+      - name: Cache Gradle dependencies and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('src-v1/mobile/poker/package-lock.json', 'src-v1/mobile/poker/configure-android.mjs') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
 
       - name: Resolve matching native Preview for T014 PR (v1 & v2)
         env:
@@ -1079,6 +1510,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          run_gradle_with_retry() {
+            local log_file
+            log_file="$(mktemp)"
+            for attempt in 1 2 3; do
+              if ./gradlew --no-daemon --max-workers=2 assembleDebug 2>&1 | tee "$log_file"; then
+                rm -f "$log_file"
+                return 0
+              fi
+              if [ "$attempt" -lt 3 ] && grep -Eqi '(status code: 429|HTTP.*429|Too Many Requests|Could not GET|Could not HEAD|Connection reset|Read timed out)' "$log_file"; then
+                local delay=$((attempt * 20))
+                echo "Gradle failed with transient/429 error on attempt ${attempt}/3; retrying in ${delay}s..." >&2
+                sleep "$delay"
+                continue
+              fi
+              rm -f "$log_file"
+              return 1
+            done
+          }
           for dir in src-v1 src-v2; do
             binding="${{ runner.temp }}/d9-${dir#src-}-preview-binding.json"
             if [ ! -s "$binding" ]; then
@@ -1091,7 +1540,7 @@ jobs:
               ./node_modules/.bin/cap add android
               node configure-android.mjs
               ./node_modules/.bin/cap sync android
-              cd android && chmod +x gradlew && ./gradlew --no-daemon --max-workers=2 assembleDebug
+              cd android && chmod +x gradlew && run_gradle_with_retry
             )
           done
           cp src-v1/mobile/poker/android/app/build/outputs/apk/debug/app-debug.apk "${RUNNER_TEMP}/apk-d9/base.apk"
@@ -1107,8 +1556,8 @@ jobs:
           retention-days: 7
 
   t014-d9-qa:
-    needs: [t014-d9-build, t014-withdrawal-b-qa]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && (inputs.t014Pr || '0') != '0' && needs.t014-d9-build.result == 'success' && needs.t014-withdrawal-b-qa.result != 'skipped' }}
+    needs: [resolve-scenarios, t014-d9-build]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == true)) && needs.resolve-scenarios.result == 'success' && needs.resolve-scenarios.outputs.run_d9 == 'true' && (inputs.t014Pr || '0') != '0' && needs.t014-d9-build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -1135,6 +1584,13 @@ jobs:
           name: t014-d9-apks-${{ github.run_id }}
           path: ${{ runner.temp }}/apk-d9
 
+      - name: Cache tshark deb packages
+        id: tshark_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tshark-debs
+          key: tshark-ubuntu-24.04-v1
+
       - name: Verify APK checksums, inspect host resources, enable KVM, and install tshark
         id: preflight
         shell: bash
@@ -1149,14 +1605,49 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           test -r /dev/kvm && test -w /dev/kvm
-          for attempt in 1 2 3; do
-            if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
-              && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends tshark; then
-              break
+          installed_from_cache=false
+          if [ -d "${RUNNER_TEMP}/tshark-debs" ] && ls "${RUNNER_TEMP}/tshark-debs"/*.deb >/dev/null 2>&1; then
+            if sudo DEBIAN_FRONTEND=noninteractive dpkg -i --skip-same-version "${RUNNER_TEMP}/tshark-debs"/*.deb && tshark --version >/dev/null 2>&1; then
+              installed_from_cache=true
             fi
-            if [ "$attempt" -eq 3 ]; then exit 1; fi
-            sleep 20
-          done
+          fi
+          if [ "$installed_from_cache" != "true" ]; then
+            mkdir -p "${RUNNER_TEMP}/tshark-debs/partial"
+            for attempt in 1 2 3; do
+              if sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 update \
+                && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o Dir::Cache::archives="${RUNNER_TEMP}/tshark-debs" -f install -y --no-install-recommends tshark; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then exit 1; fi
+              sleep 20
+            done
+          fi
+
+      - name: Cache AVD snapshot (D9)
+        id: avd_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-v2-api34-default-x86_64-pixel6-c${{ steps.preflight.outputs.emulator_cores }}-r4096M-d6000M-anim1-swangle-nowifi-qa_t014_shared
+
+      - name: Create AVD and generate snapshot for caching (D9)
+        if: steps.avd_cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          cores: ${{ steps.preflight.outputs.emulator_cores }}
+          ram-size: 4096M
+          disk-size: 6000M
+          avd-name: qa_t014_shared
+          force-avd-creation: false
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -noaudio -no-boot-anim -feature -Wifi
+          script: adb shell settings put global hide_error_dialogs 1 && adb shell svc wifi disable && adb shell svc data enable && echo "Generated AVD snapshot for caching."
 
       - name: Run D9 consent version bump scenario on Android emulator
         id: test_t014_d9
@@ -1169,10 +1660,10 @@ jobs:
           cores: ${{ steps.preflight.outputs.emulator_cores }}
           ram-size: 4096M
           disk-size: 6000M
-          avd-name: qa_t014_d9
-          force-avd-creation: true
+          avd-name: qa_t014_shared
+          force-avd-creation: false
           disable-animations: true
-          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-d9.pcap
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot-save -noaudio -no-boot-anim -feature -Wifi -tcpdump ${{ runner.temp }}/test-t014-d9.pcap
           script: node scripts/qa/android-diagnostics-qa.mjs test-t014-d9
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d9
@@ -1181,6 +1672,7 @@ jobs:
           BUILD_META_PATH: ${{ runner.temp }}/apk-d9/d9-build-meta.json
           T014_PR: ${{ needs.t014-d9-build.outputs.t014_pr }}
           T014_SHA: ${{ needs.t014-d9-build.outputs.t014_sha }}
+          QA_RUN_MARKER: ${{ github.run_id }}-d9
 
       - name: Verify D9 Crashlytics console events
         id: verify_console_t014_d9
@@ -1188,6 +1680,7 @@ jobs:
         env:
           QA_OUT_DIR: ${{ runner.temp }}/qa-out-t014-d9
           T014_SHA: ${{ needs.t014-d9-build.outputs.t014_sha }}
+          QA_RUN_MARKER: ${{ github.run_id }}-d9
           FIREBASE_CRASHLYTICS_RO_KEY: ${{ secrets.FIREBASE_CRASHLYTICS_RO_KEY }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-console-t014-d9
 
@@ -1199,6 +1692,8 @@ jobs:
           PCAP_PATH: ${{ runner.temp }}/test-t014-d9.pcap
           T014_PR: ${{ needs.t014-d9-build.outputs.t014_pr }}
           T014_SHA: ${{ needs.t014-d9-build.outputs.t014_sha }}
+          QA_RUN_MARKER: ${{ github.run_id }}-d9
+          QA_SCENARIOS: ${{ inputs.scenarios || 'all' }}
         run: node scripts/qa/android-diagnostics-qa.mjs verify-t014-d9
 
       - name: Upload SAFE D9 summary artifact (no pcap or raw logcat)
@@ -1207,5 +1702,46 @@ jobs:
         with:
           name: android-diagnostics-qa-t014-d9-summary-${{ github.run_id }}
           path: ${{ runner.temp }}/qa-out-t014-d9/summary.*
+          if-no-files-found: warn
+          retention-days: 7
+
+  qa-summary:
+    needs:
+      - resolve-scenarios
+      - diagnostics-qa
+      - consent-gating-qa
+      - t014-consent-core-qa
+      - t014-withdrawal-a-qa
+      - t014-withdrawal-b-qa
+      - t014-d7-upgrade-qa
+      - t014-d8-production-qa
+      - t014-d9-build
+      - t014-d9-qa
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && needs.resolve-scenarios.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+
+      - name: Publish workflow scenario summary
+        env:
+          QA_SCENARIOS: ${{ inputs.scenarios || 'all' }}
+          T014_PR: ${{ inputs.t014Pr || '0' }}
+          GATE_PR: ${{ inputs.gatePr || '0' }}
+          QA_NEEDS_JSON: ${{ toJSON(needs) }}
+          QA_OUT_DIR: ${{ runner.temp }}/qa-summary
+        run: node scripts/qa/android-diagnostics-qa.mjs summarize-run
+
+      - name: Upload SAFE workflow scenario summary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-diagnostics-qa-run-summary-${{ github.run_id }}
+          path: ${{ runner.temp }}/qa-summary/summary.*
           if-no-files-found: warn
           retention-days: 7

@@ -16,6 +16,7 @@ import {
   EXPECTED_T014_CORE_CHECK_IDS,
   EXPECTED_T014_CORE_CONSOLE_CHECK_IDS,
   EXPECTED_T014_D7_CHECK_IDS,
+  EXPECTED_T014_D7_GATED_CHECK_IDS,
   EXPECTED_T014_D8_CHECK_IDS,
   EXPECTED_T014_D9_CHECK_IDS,
   EXPECTED_T014_D9_CONSOLE_CHECK_IDS,
@@ -33,10 +34,12 @@ import {
   bumpConsentVersionInSource,
   checkPackagedBundleForStageQaHook,
   computeUidNetstatsDelta,
+  detectD7OldBuildMode,
   evaluateBmgrResult,
   evaluateConsoleEvents,
   evaluateD15InFlightWindow,
   evaluateOverallStatus,
+  evaluateQaRunSummary,
   evaluateT014ConsoleWindow,
   evaluateTestANetworkChecks,
   evaluateTestBNetworkChecks,
@@ -54,6 +57,7 @@ import {
   findPokerDiagnosticsConsentSkippedInWindow,
   findUiNodeByLabel,
   computePcapClockOffset,
+  formatQaScenarioOverviewMarkdown,
   formatStepSummaryMarkdown,
   formatT014SummaryMarkdown,
   formatTestCStepSummaryMarkdown,
@@ -67,6 +71,7 @@ import {
   isEmulatorBootedState,
   isPidRunningInPidof,
   isPngBuffer,
+  isValidQaRunMarker,
   matchForbiddenPreConsentPaths,
   parseAndValidateRunAsAppDataListing,
   parseApksignerCertSha256,
@@ -81,6 +86,7 @@ import {
   parseJobSchedulerJobs,
   parsePcapIoStatSummary,
   parseProcessDiedTimestampFromLogcat,
+  parseQaScenarios,
   parseUiAutomatorNodes,
   parseUidNetstatsBytes,
   pickWebViewDevToolsSocket,
@@ -1077,6 +1083,7 @@ async function ensureEmulatorReadyBeforeScenarios(phaseLabel, options = {}) {
     throw new Error(`Emulator dead/booting before ${phaseLabel} after readiness retry: ${boot.details}`);
   }
 
+  await syncEmulatorClockIfStale(phaseLabel);
   adbAllowFail(['shell', 'settings', 'put', 'global', 'hide_error_dialogs', '1'], { timeoutMs: 10_000 });
 
   let net = await ensureEmulatorEth0InternetReady(phaseLabel, eth0WaitSec);
@@ -2392,6 +2399,7 @@ function cmdVerifyBAndReport() {
       allowlistedKeys: resConsole.allowlistedKeys || {},
       issueSummaries: resConsole.issueSummaries || [],
     },
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
 
   const md = formatStepSummaryMarkdown(summary);
@@ -3137,6 +3145,7 @@ function cmdVerifyCAndReport() {
       allowlistedKeys: resConsoleC.allowlistedKeys || {},
       issueSummaries: resConsoleC.issueSummaries || [],
     },
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
 
   const md = formatTestCStepSummaryMarkdown(summary);
@@ -3932,6 +3941,21 @@ function cmdBumpConsentVersion() {
   process.stdout.write(`${JSON.stringify(meta)}\n`);
 }
 
+function resolveQaRunMarker(fallback = '') {
+  const raw = process.env.QA_RUN_MARKER !== undefined ? process.env.QA_RUN_MARKER : fallback;
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (!isValidQaRunMarker(trimmed)) {
+    throw new Error(`Invalid QA_RUN_MARKER "${trimmed}": must match [a-z0-9-]{1,40}`);
+  }
+  return trimmed;
+}
+
+async function applyStageQaRunMarkerIfSet(marker) {
+  if (!marker) return;
+  await callPokerDiagnosticsQaViaCdp('setRunMarker', marker, { navigateTo: null });
+}
+
 function cmdVerifyApkPairSignature() {
   const apkA = process.argv[3];
   const apkB = process.argv[4];
@@ -3972,6 +3996,7 @@ async function cmdTestT014Core() {
   const apkDir = process.env.APK_DIR;
   const t014Pr = process.env.T014_PR || '0';
   const t014Sha = process.env.T014_SHA;
+  const qaRunMarker = resolveQaRunMarker();
   if (!outDir || !apkDir || !t014Sha) throw new Error('QA_OUT_DIR, APK_DIR, T014_SHA are required');
   mkdirSync(outDir, { recursive: true });
 
@@ -3982,6 +4007,7 @@ async function cmdTestT014Core() {
   const state = {
     t014Pr,
     t014Sha,
+    qaRunMarker,
     executionCompleted: false,
     failedPhase: null,
     clockInfo: { offsetMs: 0, tzOffsetMs: 0, year: new Date().getUTCFullYear(), refMonth: new Date().getUTCMonth() + 1 },
@@ -4117,6 +4143,7 @@ async function cmdTestT014Core() {
     setDiagnosticsLogProps();
     coldStartApp();
     await waitForAppSettle(4);
+    await applyStageQaRunMarkerIfSet(qaRunMarker);
     const d3Prompt = await inspectPromptViaCdp(10);
     if (!d3Prompt.visible) throw new Error('D3: expected consent prompt');
     const d3ConsentEpoch = Date.now() / 1000;
@@ -4200,6 +4227,7 @@ async function cmdTestT014Core() {
     setDiagnosticsLogProps();
     coldStartApp();
     await waitForAppSettle(3);
+    await applyStageQaRunMarkerIfSet(qaRunMarker);
     await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
     await waitForAppSettle(3);
     const d13PidBefore = resolveMainAppPidSafe();
@@ -4231,6 +4259,7 @@ async function cmdTestT014Core() {
     setDiagnosticsLogProps();
     coldStartApp();
     await waitForAppSettle(4);
+    await applyStageQaRunMarkerIfSet(qaRunMarker);
     await armQaCrashOrFailureHook('qaFailNextPrefsWrite');
     const d10GrantFail = await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null, allowError: true });
     const d10AfterGrantFail = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
@@ -4280,6 +4309,7 @@ async function cmdTestT014Core() {
     setDiagnosticsLogProps();
     coldStartApp();
     await waitForAppSettle(3);
+    await applyStageQaRunMarkerIfSet(qaRunMarker);
     await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
     await waitForAppSettle(4);
     const bmgrRes = runBmgrBackupAndRestore(apkPath);
@@ -4365,6 +4395,7 @@ async function cmdVerifyConsoleT014Core() {
     return;
   }
 
+  const qaRunMarker = resolveQaRunMarker(res?.qaRunMarker || '');
   const offsetMs = Number(res.clockInfo?.offsetMs || 0);
   const toDeviceMs = (epochSec) => Math.floor(epochSec * 1000) + offsetMs;
   const d1Win = (res.scenarioWindows?.d1 || [0, 0]).map(toDeviceMs);
@@ -4381,29 +4412,30 @@ async function cmdVerifyConsoleT014Core() {
     emptyPayload,
     writeOut,
     evaluate: (allEvents, issuesById) => {
-      const d1 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d1Win[0] - 2000, windowEndMs: d1Win[1] + 2000, expectedSha: t014Sha });
-      const d2 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d2Win[0] - 2000, windowEndMs: d2Win[1] + 2000, expectedSha: t014Sha });
-      const d3 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d3Win[0] - 2000, windowEndMs: d3Win[1] + 2000, cutoffMs: d3Win[2] - 2000, expectedSha: t014Sha });
-      const d12 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d12Win[0] - 2000, windowEndMs: d12Win[1] + 2000, expectedSha: t014Sha });
-      const all = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d1Win[0] - 2000, expectedSha: t014Sha });
+      const d1 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d1Win[0] - 2000, windowEndMs: d1Win[1] + 2000, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
+      const d2 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d2Win[0] - 2000, windowEndMs: d2Win[1] + 2000, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
+      const d3 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d3Win[0] - 2000, windowEndMs: d3Win[1] + 2000, cutoffMs: d3Win[2] - 2000, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
+      const d12 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d12Win[0] - 2000, windowEndMs: d12Win[1] + 2000, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
+      const all = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d1Win[0] - 2000, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
       return { d1, d2, d3, d12, all };
     },
     isReady: (ev) => ev.d3.postCutoff.crashedByAdbFatalCount >= 1 && ev.d3.postCutoff.selftestHandledCount >= 1 && ev.d12.postCutoff.selftestHandledCount >= 1,
-    logLabel: (poll, issuesCount, ev) => `Console T014 Core poll #${poll}: issues=${issuesCount}, d1=${ev.d1.totalEventCount}, d2=${ev.d2.totalEventCount}, d3=${ev.d3.postCutoff.eventCount}, d12=${ev.d12.postCutoff.eventCount}`,
+    logLabel: (poll, issuesCount, ev) => `Console T014 Core poll #${poll}: issues=${issuesCount}, marker=${qaRunMarker || 'none'}, d1=${ev.d1.totalEventCount}, d2=${ev.d2.totalEventCount}, d3=${ev.d3.postCutoff.eventCount}, d12=${ev.d12.postCutoff.eventCount}, ignored(missing=${ev.all.ignoredEvents.missingMarkerCount},other=${ev.all.ignoredEvents.otherMarkerCount})`,
   });
   if (!evaluation) return;
 
   const { d1, d2, d3, d12, all } = evaluation;
+  const ignoredNote = `qa_run=${qaRunMarker || 'none'}, ignoredMissing=${all.ignoredEvents.missingMarkerCount}, ignoredOther=${all.ignoredEvents.otherMarkerCount}`;
   const checks = [
     { id: 'console_d1_zero_events', phase: 'Console Core', name: 'D1 console has ZERO events', status: d1.totalEventCount === 0 ? 'PASS' : 'FAIL', details: `d1Events=${d1.totalEventCount}` },
     { id: 'console_d2_zero_events', phase: 'Console Core', name: 'D2 console has ZERO events', status: d2.totalEventCount === 0 ? 'PASS' : 'FAIL', details: `d2Events=${d2.totalEventCount}` },
     { id: 'console_d3_events', phase: 'Console Core', name: 'D3 console has 1 FATAL + selftest after consent, 0 before', status: (d3.preCutoff.eventCount === 0 && d3.postCutoff.crashedByAdbFatalCount === 1 && d3.postCutoff.selftestHandledCount >= 1) ? 'PASS' : 'FAIL', details: `pre=${d3.preCutoff.eventCount}, postFatal=${d3.postCutoff.crashedByAdbFatalCount}, postSelftest=${d3.postCutoff.selftestHandledCount}` },
     { id: 'console_d12_selftest', phase: 'Console Core', name: 'D12 console has selftest:handled on cold start', status: d12.postCutoff.selftestHandledCount >= 1 ? 'PASS' : 'FAIL', details: `d12Selftest=${d12.postCutoff.selftestHandledCount}` },
-    { id: 'console_t014_core_keys_allowlist', phase: 'Console Core', name: 'T014 Core console customKeys allowlist, channel=stage & source_sha', status: (all.totalEventCount > 0 && all.keyValidation.ok) ? 'PASS' : 'FAIL', details: `events=${all.totalEventCount}, disallowed=[${all.keyValidation.disallowedKeys.join(',')}]` },
+    { id: 'console_t014_core_keys_allowlist', phase: 'Console Core', name: 'T014 Core console customKeys allowlist, channel=stage & source_sha', status: (all.totalEventCount > 0 && all.keyValidation.ok) ? 'PASS' : 'FAIL', details: `events=${all.totalEventCount}, disallowed=[${all.keyValidation.disallowedKeys.join(',')}], ${ignoredNote}` },
     { id: 'console_t014_core_no_pii', phase: 'Console Core', name: 'T014 Core console events contain no PII', status: (all.totalEventCount > 0 && all.piiOk) ? 'PASS' : 'FAIL', details: `events=${all.totalEventCount}, findings=${all.piiFindings.length}` },
   ];
 
-  writeOut({ consoleCompleted: true, checks, totalEventCount: all.totalEventCount, allowlistedKeys: all.keyValidation.allowlistedKeys, issueSummaries: all.issueSummaries });
+  writeOut({ consoleCompleted: true, checks, totalEventCount: all.totalEventCount, qaRunMarker, ignoredMarkerEvents: all.ignoredEvents, allowlistedKeys: all.keyValidation.allowlistedKeys, issueSummaries: all.issueSummaries });
   if (checks.some((c) => c.status !== 'PASS')) process.exitCode = 1;
 }
 
@@ -4473,7 +4505,8 @@ function cmdVerifyT014Core() {
     overallStatus,
     checks: allChecks,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
-    console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+    console: { totalEventCount: resConsole.totalEventCount ?? 0, qaRunMarker: resConsole.qaRunMarker || resEmu.qaRunMarker || '', ignoredMarkerEvents: resConsole.ignoredMarkerEvents || null, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
   const md = formatT014SummaryMarkdown(summary);
   writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
@@ -4488,6 +4521,7 @@ async function cmdTestT014WithdrawalA() {
   const apkDir = process.env.APK_DIR;
   const t014Pr = process.env.T014_PR || '0';
   const t014Sha = process.env.T014_SHA;
+  const qaRunMarker = resolveQaRunMarker();
   if (!outDir || !apkDir || !t014Sha) throw new Error('QA_OUT_DIR, APK_DIR, T014_SHA are required');
   mkdirSync(outDir, { recursive: true });
 
@@ -4498,6 +4532,7 @@ async function cmdTestT014WithdrawalA() {
   const state = {
     t014Pr,
     t014Sha,
+    qaRunMarker,
     executionCompleted: false,
     failedPhase: null,
     clockInfo: { offsetMs: 0, tzOffsetMs: 0, year: new Date().getUTCFullYear(), refMonth: new Date().getUTCMonth() + 1 },
@@ -4531,6 +4566,7 @@ async function cmdTestT014WithdrawalA() {
     setDiagnosticsLogProps();
     coldStartApp();
     await waitForAppSettle(3);
+    await applyStageQaRunMarkerIfSet(qaRunMarker);
     await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
     await waitForAppSettle(3);
     const d4PidBefore = resolveMainAppPidSafe();
@@ -4631,6 +4667,7 @@ async function cmdTestT014WithdrawalA() {
     setDiagnosticsLogProps();
     coldStartApp();
     await waitForAppSettle(3);
+    await applyStageQaRunMarkerIfSet(qaRunMarker);
     await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
     await waitForAppSettle(3);
     const d4a1PidBefore = resolveMainAppPidSafe();
@@ -4664,6 +4701,7 @@ async function cmdTestT014WithdrawalA() {
     setDiagnosticsLogProps();
     coldStartApp();
     await waitForAppSettle(3);
+    await applyStageQaRunMarkerIfSet(qaRunMarker);
     await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
     await waitForAppSettle(3);
     const d4a2PidBefore = resolveMainAppPidSafe();
@@ -4701,6 +4739,7 @@ async function cmdTestT014WithdrawalA() {
     setDiagnosticsLogProps();
     coldStartApp();
     await waitForAppSettle(3);
+    await applyStageQaRunMarkerIfSet(qaRunMarker);
     await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
     await waitForAppSettle(3);
     const d4bPidBefore = resolveMainAppPidSafe();
@@ -4773,6 +4812,7 @@ async function cmdVerifyConsoleT014WithdrawalA() {
     return;
   }
 
+  const qaRunMarker = resolveQaRunMarker(res?.qaRunMarker || '');
   const offsetMs = Number(res.clockInfo?.offsetMs || 0);
   const toDeviceMs = (epochSec) => Math.floor(epochSec * 1000) + offsetMs;
   const d4Win = (res.scenarioWindows?.d4 || [0, 0]).map(toDeviceMs);
@@ -4790,20 +4830,21 @@ async function cmdVerifyConsoleT014WithdrawalA() {
     writeOut,
     maxWaitMs: 60_000,
     evaluate: (allEvents, issuesById) => {
-      const d4 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d4Win[0] - 2000, windowEndMs: d4Win[1] + 2000, cutoffMs: d4CutoffMs, expectedSha: t014Sha });
-      const d4a = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d4aWin[0] - 2000, windowEndMs: d4aWin[1] + 2000, expectedSha: t014Sha });
-      const d4b = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d4bWin[0] - 2000, windowEndMs: d4bWin[1] + 2000, expectedSha: t014Sha });
-      const all = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d4Win[0] - 2000, expectedSha: t014Sha });
+      const d4 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d4Win[0] - 2000, windowEndMs: d4Win[1] + 2000, cutoffMs: d4CutoffMs, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
+      const d4a = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d4aWin[0] - 2000, windowEndMs: d4aWin[1] + 2000, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
+      const d4b = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d4bWin[0] - 2000, windowEndMs: d4bWin[1] + 2000, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
+      const all = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d4Win[0] - 2000, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
       return { d4, d4a, d4b, all };
     },
     isReady: (ev) => ev.d4.postCutoff.eventCount > 0 || ev.d4a.totalEventCount > 0 || ev.d4b.totalEventCount > 0,
-    logLabel: (poll, issuesCount, ev) => `Console T014 Withdrawal A poll #${poll}: issues=${issuesCount}, d4Post=${ev.d4.postCutoff.eventCount}, d4a=${ev.d4a.totalEventCount}, d4b=${ev.d4b.totalEventCount}`,
+    logLabel: (poll, issuesCount, ev) => `Console T014 Withdrawal A poll #${poll}: issues=${issuesCount}, marker=${qaRunMarker || 'none'}, d4Post=${ev.d4.postCutoff.eventCount}, d4a=${ev.d4a.totalEventCount}, d4b=${ev.d4b.totalEventCount}, ignored(missing=${ev.all.ignoredEvents.missingMarkerCount},other=${ev.all.ignoredEvents.otherMarkerCount})`,
   });
   if (!evaluation) return;
 
   const { d4, d4a, d4b, all } = evaluation;
+  const ignoredNote = `qa_run=${qaRunMarker || 'none'}, ignoredMissing=${all.ignoredEvents.missingMarkerCount}, ignoredOther=${all.ignoredEvents.otherMarkerCount}`;
   const checks = [
-    { id: 'console_d4_zero_post_cutoff_events', phase: 'Console Withdrawal', name: 'D4 console has zero post-cutoff events', status: d4.postCutoff.eventCount === 0 ? 'PASS' : 'FAIL', details: `postCutoffEvents=${d4.postCutoff.eventCount}` },
+    { id: 'console_d4_zero_post_cutoff_events', phase: 'Console Withdrawal', name: 'D4 console has zero post-cutoff events', status: d4.postCutoff.eventCount === 0 ? 'PASS' : 'FAIL', details: `postCutoffEvents=${d4.postCutoff.eventCount}, ${ignoredNote}` },
     { id: 'console_d4a_zero_events', phase: 'Console Withdrawal', name: 'D4a console has zero crash events', status: d4a.totalEventCount === 0 ? 'PASS' : 'FAIL', details: `d4aEvents=${d4a.totalEventCount}` },
     { id: 'console_d4b_zero_events', phase: 'Console Withdrawal', name: 'D4b console has zero crash events', status: d4b.totalEventCount === 0 ? 'PASS' : 'FAIL', details: `d4bEvents=${d4b.totalEventCount}` },
   ];
@@ -4812,6 +4853,8 @@ async function cmdVerifyConsoleT014WithdrawalA() {
     consoleCompleted: true,
     checks,
     totalEventCount: all.totalEventCount,
+    qaRunMarker,
+    ignoredMarkerEvents: all.ignoredEvents,
     allowlistedKeys: all.keyValidation.allowlistedKeys,
     issueSummaries: all.issueSummaries,
   });
@@ -4874,7 +4917,14 @@ function cmdVerifyT014WithdrawalA() {
     overallStatus,
     checks: allChecks,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
-    console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+    console: {
+      totalEventCount: resConsole.totalEventCount ?? 0,
+      qaRunMarker: resConsole.qaRunMarker || '',
+      ignoredMarkerEvents: resConsole.ignoredMarkerEvents || null,
+      allowlistedKeys: resConsole.allowlistedKeys || {},
+      issueSummaries: resConsole.issueSummaries || [],
+    },
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
   const md = formatT014SummaryMarkdown(summary);
   writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
@@ -4889,6 +4939,7 @@ async function cmdTestT014WithdrawalB() {
   const apkDir = process.env.APK_DIR;
   const t014Pr = process.env.T014_PR || '0';
   const t014Sha = process.env.T014_SHA;
+  const qaRunMarker = resolveQaRunMarker();
   if (!outDir || !apkDir || !t014Sha) throw new Error('QA_OUT_DIR, APK_DIR, T014_SHA are required');
   mkdirSync(outDir, { recursive: true });
 
@@ -4898,6 +4949,7 @@ async function cmdTestT014WithdrawalB() {
   const state = {
     t014Pr,
     t014Sha,
+    qaRunMarker,
     executionCompleted: false,
     failedPhase: null,
     clockInfo: { offsetMs: 0, tzOffsetMs: 0, year: new Date().getUTCFullYear(), refMonth: new Date().getUTCMonth() + 1 },
@@ -4931,6 +4983,7 @@ async function cmdTestT014WithdrawalB() {
     setDiagnosticsLogProps();
     coldStartApp();
     await waitForAppSettle(3);
+    await applyStageQaRunMarkerIfSet(qaRunMarker);
     await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
     await waitForAppSettle(3);
     setEmulatorNetwork(false);
@@ -4993,6 +5046,7 @@ async function cmdTestT014WithdrawalB() {
     setDiagnosticsLogProps();
     coldStartApp();
     await waitForAppSettle(3);
+    await applyStageQaRunMarkerIfSet(qaRunMarker);
     await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
     await waitForAppSettle(3);
     setEmulatorNetwork(false);
@@ -5090,6 +5144,7 @@ async function cmdVerifyConsoleT014WithdrawalB() {
     return;
   }
 
+  const qaRunMarker = resolveQaRunMarker(res?.qaRunMarker || '');
   const offsetMs = Number(res.clockInfo?.offsetMs || 0);
   const toDeviceMs = (epochSec) => Math.floor(epochSec * 1000) + offsetMs;
   const d5Win = (res.scenarioWindows?.d5 || [0, 0]).map(toDeviceMs);
@@ -5106,23 +5161,24 @@ async function cmdVerifyConsoleT014WithdrawalB() {
     emptyPayload,
     writeOut,
     evaluate: (allEvents, issuesById) => {
-      const d5 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d5Win[0] - 2000, windowEndMs: d5Win[1] + 2000, expectedSha: t014Sha });
-      const d6 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d6Win[0] - 2000, windowEndMs: d6Win[1] + 2000, cutoffMs: d6Win[2] - 2000, expectedSha: t014Sha });
-      const d15 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d15Win[0] - 2000, windowEndMs: d15Win[1] + 2000, cutoffMs: d15CutoffMs, expectedSha: t014Sha });
-      const all = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d5Win[0] - 2000, expectedSha: t014Sha });
+      const d5 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d5Win[0] - 2000, windowEndMs: d5Win[1] + 2000, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
+      const d6 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d6Win[0] - 2000, windowEndMs: d6Win[1] + 2000, cutoffMs: d6Win[2] - 2000, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
+      const d15 = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d15Win[0] - 2000, windowEndMs: d15Win[1] + 2000, cutoffMs: d15CutoffMs, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
+      const all = evaluateT014ConsoleWindow({ events: allEvents, issuesById, windowStartMs: d5Win[0] - 2000, expectedSha: t014Sha, expectedRunMarker: qaRunMarker });
       return { d5, d6, d15, all };
     },
     isReady: (ev) => ev.d6.postCutoff.crashedByAdbFatalCount >= 1 && ev.d6.postCutoff.selftestHandledCount >= 1,
-    logLabel: (poll, issuesCount, ev) => `Console T014 Withdrawal B poll #${poll}: issues=${issuesCount}, d6Post=${ev.d6.postCutoff.eventCount}, d5=${ev.d5.totalEventCount}, d15Pre=${ev.d15.preCutoff.eventCount}, d15Post=${ev.d15.postCutoff.eventCount}`,
+    logLabel: (poll, issuesCount, ev) => `Console T014 Withdrawal B poll #${poll}: issues=${issuesCount}, marker=${qaRunMarker || 'none'}, d6Post=${ev.d6.postCutoff.eventCount}, d5=${ev.d5.totalEventCount}, d15Pre=${ev.d15.preCutoff.eventCount}, d15Post=${ev.d15.postCutoff.eventCount}, ignored(missing=${ev.all.ignoredEvents.missingMarkerCount},other=${ev.all.ignoredEvents.otherMarkerCount})`,
   });
   if (!evaluation) return;
 
   const { d5, d6, d15, all } = evaluation;
+  const ignoredNote = `qa_run=${qaRunMarker || 'none'}, ignoredMissing=${all.ignoredEvents.missingMarkerCount}, ignoredOther=${all.ignoredEvents.otherMarkerCount}`;
   const checks = [
     { id: 'console_d5_zero_events', phase: 'Console Withdrawal', name: 'D5 pre-withdrawal offline crash never reaches console', status: d5.totalEventCount === 0 ? 'PASS' : 'FAIL', details: `d5Events=${d5.totalEventCount}` },
     { id: 'console_d6_post_reenable_only', phase: 'Console Withdrawal', name: 'D6 console has events after re-enable only', status: (d6.preCutoff.eventCount === 0 && d6.postCutoff.crashedByAdbFatalCount === 1 && d6.postCutoff.selftestHandledCount >= 1) ? 'PASS' : 'FAIL', details: `pre=${d6.preCutoff.eventCount}, postFatal=${d6.postCutoff.crashedByAdbFatalCount}, postSelftest=${d6.postCutoff.selftestHandledCount}` },
     { id: 'console_d15_classified', phase: 'Console Withdrawal', name: 'D15 console classifies pre-cutoff only & zero post-cutoff leaks', status: d15.postCutoff.eventCount === 0 ? 'PASS' : 'FAIL', details: `preCutoffEvents=${d15.preCutoff.eventCount}, postCutoffEvents=${d15.postCutoff.eventCount}` },
-    { id: 'console_t014_withdrawal_keys_allowlist', phase: 'Console Withdrawal', name: 'T014 Withdrawal console customKeys allowlist, channel=stage & source_sha', status: (all.totalEventCount > 0 && all.keyValidation.ok) ? 'PASS' : 'FAIL', details: `events=${all.totalEventCount}, disallowed=[${all.keyValidation.disallowedKeys.join(',')}]` },
+    { id: 'console_t014_withdrawal_keys_allowlist', phase: 'Console Withdrawal', name: 'T014 Withdrawal console customKeys allowlist, channel=stage & source_sha', status: (all.totalEventCount > 0 && all.keyValidation.ok) ? 'PASS' : 'FAIL', details: `events=${all.totalEventCount}, disallowed=[${all.keyValidation.disallowedKeys.join(',')}], ${ignoredNote}` },
     { id: 'console_t014_withdrawal_no_pii', phase: 'Console Withdrawal', name: 'T014 Withdrawal console events contain no PII', status: (all.totalEventCount > 0 && all.piiOk) ? 'PASS' : 'FAIL', details: `events=${all.totalEventCount}, findings=${all.piiFindings.length}` },
   ];
 
@@ -5130,6 +5186,8 @@ async function cmdVerifyConsoleT014WithdrawalB() {
     consoleCompleted: true,
     checks,
     totalEventCount: all.totalEventCount,
+    qaRunMarker,
+    ignoredMarkerEvents: all.ignoredEvents,
     allowlistedKeys: all.keyValidation.allowlistedKeys,
     issueSummaries: all.issueSummaries,
     d15PreCount: d15.preCutoff.eventCount,
@@ -5212,7 +5270,14 @@ function cmdVerifyT014WithdrawalB() {
     d15Window,
     checks: allChecks,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
-    console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+    console: {
+      totalEventCount: resConsole.totalEventCount ?? 0,
+      qaRunMarker: resConsole.qaRunMarker || '',
+      ignoredMarkerEvents: resConsole.ignoredMarkerEvents || null,
+      allowlistedKeys: resConsole.allowlistedKeys || {},
+      issueSummaries: resConsole.issueSummaries || [],
+    },
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
   const md = formatT014SummaryMarkdown(summary);
   writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
@@ -5239,6 +5304,8 @@ async function cmdTestT014D7() {
     t014Pr,
     t014Sha,
     mainSha,
+    oldBuildMode: 'unknown',
+    oldBuildModeReason: '',
     executionCompleted: false,
     failedPhase: null,
     d7Evidence: null,
@@ -5264,99 +5331,227 @@ async function cmdTestT014D7() {
     });
     if (!sameSig) throw new Error('D7 APKs do not share signing certificate');
 
+    const mainManifestDump = dumpApkMergedManifest(mainApk);
+    const oldModeResult = detectD7OldBuildMode(mainManifestDump.text);
+    state.oldBuildMode = oldModeResult.mode;
+    state.oldBuildModeReason = `${oldModeResult.reason} (tool=${mainManifestDump.tool})`;
+    process.stdout.write(`\n[qa-d7] Detected oldBuildMode=${state.oldBuildMode} (${state.oldBuildModeReason})\n`);
+    if (!oldModeResult.determinable) {
+      state.failedPhase = 'd7:detect-old-build-mode';
+      state.executionCompleted = false;
+      return;
+    }
+
     const manifestInfo = inspectT014MergedManifest(dumpApkMergedManifest(t014Apk).text, PACKAGE_ID);
     await ensureEmulatorReadyBeforeScenarios('D7');
     logcatHandle = startBackgroundLogcat(logcatPath);
     await logcatHandle.ensureRunning('d7:preflight');
     emitPcapMarker(state, 'd7-start');
 
-    // Step 1: install main APK -> run + crash -> verify legacy SDK files exist
-    currentPhase = 'd7:main-legacy';
-    await logcatHandle.ensureRunning(currentPhase);
-    installFreshApk(mainApk);
-    setDiagnosticsLogProps();
-    coldStartApp();
-    await waitForAppSettle(5);
-    await triggerAndVerifyAppCrash({ phaseLabel: 'D7 main', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
-    coldStartApp();
-    await waitForAppSettle(5);
-    adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID], { timeoutMs: 10_000 });
-    const mainAllPaths = listFullAppDataDirViaRunAs();
-    const legacyMatch = matchForbiddenPreConsentPaths(mainAllPaths);
-    const redactedMainInventory = redactFileListing(mainAllPaths);
-    const redactedMainForbidden = redactFileListing(legacyMatch.matchedPaths);
-    process.stdout.write(
-      `\n[qa-d7] === main APK legacy inventory (all=${redactedMainInventory.length}, forbidden=${redactedMainForbidden.length}) ===\n`
-      + `all: ${JSON.stringify(redactedMainInventory)}\n`
-      + `forbidden: ${JSON.stringify(redactedMainForbidden)}\n`,
-    );
-    checks.push({
-      id: 'd7_main_legacy_files_present',
-      phase: 'D7',
-      name: 'main APK run + crash produces legacy SDK files',
-      status: !legacyMatch.ok ? 'PASS' : 'FAIL',
-      details: `legacyCategories=${JSON.stringify(legacyMatch.categoryCounts)}, forbiddenPaths=${JSON.stringify(redactedMainForbidden)}`,
-    });
+    if (state.oldBuildMode === 'legacy') {
+      // Legacy old build (FirebaseInitProvider present): crash creates legacy SDK files; upgrade cleans them.
+      currentPhase = 'd7:main-legacy';
+      await logcatHandle.ensureRunning(currentPhase);
+      installFreshApk(mainApk);
+      setDiagnosticsLogProps();
+      coldStartApp();
+      await waitForAppSettle(5);
+      await triggerAndVerifyAppCrash({ phaseLabel: 'D7 main', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+      coldStartApp();
+      await waitForAppSettle(5);
+      adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID], { timeoutMs: 10_000 });
+      const mainAllPaths = listFullAppDataDirViaRunAs();
+      const legacyMatch = matchForbiddenPreConsentPaths(mainAllPaths);
+      const redactedMainInventory = redactFileListing(mainAllPaths);
+      const redactedMainForbidden = redactFileListing(legacyMatch.matchedPaths);
+      process.stdout.write(
+        `\n[qa-d7] === main APK legacy inventory (all=${redactedMainInventory.length}, forbidden=${redactedMainForbidden.length}) ===\n`
+        + `all: ${JSON.stringify(redactedMainInventory)}\n`
+        + `forbidden: ${JSON.stringify(redactedMainForbidden)}\n`,
+      );
+      checks.push({
+        id: 'd7_main_legacy_files_present',
+        phase: 'D7',
+        name: 'main APK run + crash produces legacy SDK files',
+        status: !legacyMatch.ok ? 'PASS' : 'FAIL',
+        details: `oldBuildMode=legacy, legacyCategories=${JSON.stringify(legacyMatch.categoryCounts)}, forbiddenPaths=${JSON.stringify(redactedMainForbidden)}`,
+      });
 
-    // Step 2: install T014 APK OVER main -> system-triggered start BEFORE opening lobby
-    currentPhase = 'd7:upgrade-system-trigger';
-    const filterNonDbPaths = (paths) => (paths || []).filter((p) => !/^databases\/com\.google\.android\.datatransport\.events/i.test(p));
-    const d7WindowStart = Date.now() / 1000;
-    adb(['install', '-r', t014Apk], { timeoutMs: 120_000 });
-    setDiagnosticsLogProps();
-    const beforeSysPaths = listFullAppDataDirViaRunAs();
-    const beforeSysNonDb = matchForbiddenPreConsentPaths(filterNonDbPaths(beforeSysPaths));
-    const redactedBeforeSys = redactFileListing(beforeSysNonDb.matchedPaths);
+      // Step 2: install T014 APK OVER main -> system-triggered start BEFORE opening lobby
+      currentPhase = 'd7:upgrade-system-trigger';
+      const filterNonDbPaths = (paths) => (paths || []).filter((p) => !/^databases\/com\.google\.android\.datatransport\.events/i.test(p));
+      const d7WindowStart = Date.now() / 1000;
+      adb(['install', '-r', t014Apk], { timeoutMs: 120_000 });
+      setDiagnosticsLogProps();
+      const beforeSysPaths = listFullAppDataDirViaRunAs();
+      const beforeSysNonDb = matchForbiddenPreConsentPaths(filterNonDbPaths(beforeSysPaths));
+      const redactedBeforeSys = redactFileListing(beforeSysNonDb.matchedPaths);
 
-    const sysTrigger = triggerSystemStartBeforeLobby(PACKAGE_ID);
-    await waitForAppSettle(5);
-    const compAfterSys = verifyRuntimeComponentsDisabled(manifestInfo);
-    const afterSysPaths = listFullAppDataDirViaRunAs();
-    // Empty datatransport db may be recreated after onCreate per §4.1; non-db SDK files must be removed before prompt.
-    const remainingNonDbLegacy = matchForbiddenPreConsentPaths(filterNonDbPaths(afterSysPaths));
-    const redactedAfterSys = redactFileListing(remainingNonDbLegacy.matchedPaths);
-    await runOnlineNoDiagWindow(state, 'd7', 15);
-    // Open lobby, verify prompt shown & state unset, wait without choosing
-    coldStartApp();
-    await waitForAppSettle(4);
-    const d7Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
-    const d7Prompt = await inspectPromptViaCdp(10);
-    const afterColdPaths = listFullAppDataDirViaRunAs();
-    const afterColdNonDb = matchForbiddenPreConsentPaths(filterNonDbPaths(afterColdPaths));
-    const redactedAfterCold = redactFileListing(afterColdNonDb.matchedPaths);
-    await waitForAppSettle(15);
-    state.windows.d7 = [d7WindowStart, Date.now() / 1000];
-    state.routeDevByWindow.d7 = probePositiveInternetControl();
+      const sysTrigger = triggerSystemStartBeforeLobby(PACKAGE_ID);
+      await waitForAppSettle(5);
+      const compAfterSys = verifyRuntimeComponentsDisabled(manifestInfo);
+      const afterSysPaths = listFullAppDataDirViaRunAs();
+      // Empty datatransport db may be recreated after onCreate per §4.1; non-db SDK files must be removed before prompt.
+      const remainingNonDbLegacy = matchForbiddenPreConsentPaths(filterNonDbPaths(afterSysPaths));
+      const redactedAfterSys = redactFileListing(remainingNonDbLegacy.matchedPaths);
+      await runOnlineNoDiagWindow(state, 'd7', 15);
+      // Open lobby, verify prompt shown & state unset, wait without choosing
+      coldStartApp();
+      await waitForAppSettle(4);
+      const d7Consent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+      const d7Prompt = await inspectPromptViaCdp(10);
+      const afterColdPaths = listFullAppDataDirViaRunAs();
+      const afterColdNonDb = matchForbiddenPreConsentPaths(filterNonDbPaths(afterColdPaths));
+      const redactedAfterCold = redactFileListing(afterColdNonDb.matchedPaths);
+      await waitForAppSettle(15);
+      state.windows.d7 = [d7WindowStart, Date.now() / 1000];
+      state.routeDevByWindow.d7 = probePositiveInternetControl();
 
-    state.d7Evidence = {
-      mainLegacyInventory: redactedMainInventory,
-      mainLegacyForbidden: redactedMainForbidden,
-      beforeSysRemaining: redactedBeforeSys,
-      afterSysRemaining: redactedAfterSys,
-      afterColdRemaining: redactedAfterCold,
-    };
-    process.stdout.write(
-      `\n[qa-d7] === upgrade non-DB forbidden remaining paths (redacted) ===\n`
-      + `beforeSysTrigger (${redactedBeforeSys.length}): ${JSON.stringify(redactedBeforeSys)}\n`
-      + `afterSysTrigger (${redactedAfterSys.length}): ${JSON.stringify(redactedAfterSys)}\n`
-      + `afterFirstColdStart (${redactedAfterCold.length}): ${JSON.stringify(redactedAfterCold)}\n`,
-    );
+      state.d7Evidence = {
+        mainLegacyInventory: redactedMainInventory,
+        mainLegacyForbidden: redactedMainForbidden,
+        beforeSysRemaining: redactedBeforeSys,
+        afterSysRemaining: redactedAfterSys,
+        afterColdRemaining: redactedAfterCold,
+      };
+      process.stdout.write(
+        `\n[qa-d7] === upgrade non-DB forbidden remaining paths (redacted) ===\n`
+        + `beforeSysTrigger (${redactedBeforeSys.length}): ${JSON.stringify(redactedBeforeSys)}\n`
+        + `afterSysTrigger (${redactedAfterSys.length}): ${JSON.stringify(redactedAfterSys)}\n`
+        + `afterFirstColdStart (${redactedAfterCold.length}): ${JSON.stringify(redactedAfterCold)}\n`,
+      );
 
-    // If the system trigger actually started the process (jobs ran), legacy files must already be gone then.
-    // If no job existed (jobsRun=0), no process started, so files at rest are acceptable until the first start,
-    // which must remove them before the prompt (plan §4.5). Components must be disabled in both cases.
-    const sysStartedProcess = sysTrigger.jobRunOutputs.length > 0;
-    const d7CleanupOk = compAfterSys.allDisabled
-      && (!sysStartedProcess || remainingNonDbLegacy.ok)
-      && afterColdNonDb.ok
-      && d7Consent?.state === 'unset' && d7Prompt.visible;
-    checks.push({
-      id: 'd7_upgrade_system_trigger_cleanup',
-      phase: 'D7',
-      name: 'Upgrade to T014: transport disabled at rest, legacy files removed by the first process start',
-      status: d7CleanupOk ? 'PASS' : 'FAIL',
-      details: `compDisabled=${compAfterSys.allDisabled}, nonDbLegacyCleanAfterSys=${remainingNonDbLegacy.ok}, sysStartedProcess=${sysTrigger.jobRunOutputs.length > 0}, cleanAfterFirstStart=${afterColdNonDb.ok}, jobsRun=${sysTrigger.jobRunOutputs.length}, consent=${JSON.stringify(d7Consent)}, prompt=${d7Prompt.visible}, beforeSysRemaining=${JSON.stringify(redactedBeforeSys)}, afterSysRemaining=${JSON.stringify(redactedAfterSys)}, afterColdRemaining=${JSON.stringify(redactedAfterCold)}`,
-    });
+      const sysStartedProcess = sysTrigger.jobRunOutputs.length > 0;
+      const d7CleanupOk = compAfterSys.allDisabled
+        && (!sysStartedProcess || remainingNonDbLegacy.ok)
+        && afterColdNonDb.ok
+        && d7Consent?.state === 'unset' && d7Prompt.visible;
+      checks.push({
+        id: 'd7_upgrade_system_trigger_cleanup',
+        phase: 'D7',
+        name: 'Upgrade to T014: transport disabled at rest, legacy files removed by the first process start',
+        status: d7CleanupOk ? 'PASS' : 'FAIL',
+        details: `oldBuildMode=legacy, compDisabled=${compAfterSys.allDisabled}, nonDbLegacyCleanAfterSys=${remainingNonDbLegacy.ok}, sysStartedProcess=${sysTrigger.jobRunOutputs.length > 0}, cleanAfterFirstStart=${afterColdNonDb.ok}, jobsRun=${sysTrigger.jobRunOutputs.length}, consent=${JSON.stringify(d7Consent)}, prompt=${d7Prompt.visible}, beforeSysRemaining=${JSON.stringify(redactedBeforeSys)}, afterSysRemaining=${JSON.stringify(redactedAfterSys)}, afterColdRemaining=${JSON.stringify(redactedAfterCold)}`,
+      });
+    } else {
+      // T014 consent-gated old build (FirebaseInitProvider absent):
+      // 1) Before upgrade: run + crash without consent -> 0 SDK files, components disabled, 0 diagnostics traffic.
+      // 2) Upgrade with unset -> preserves unset (prompt shown, transport disabled, 0 SDK files).
+      // 3) Upgrade with explicit denied -> preserves denied (still denied, no re-prompt, gate/transport disabled, 0 SDK files).
+      const oldManifestInfo = inspectT014MergedManifest(mainManifestDump.text, PACKAGE_ID);
+      currentPhase = 'd7:main-gated-pre-upgrade';
+      await logcatHandle.ensureRunning(currentPhase);
+      const d7PreStart = Date.now() / 1000;
+      installFreshApk(mainApk);
+      setDiagnosticsLogProps();
+      coldStartApp();
+      await waitForAppSettle(5);
+      await triggerAndVerifyAppCrash({ phaseLabel: 'D7 main gated', logcatPath, logcatHandle, allowForceStopAfterAmCrash: true });
+      coldStartApp();
+      await waitForAppSettle(5);
+      const preConsent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+      const prePrompt = await inspectPromptViaCdp(10);
+      await runOnlineNoDiagWindow(state, 'd7_pre_upgrade', 15);
+      state.windows.d7_pre_upgrade = [d7PreStart, Date.now() / 1000];
+      state.routeDevByWindow.d7_pre_upgrade = probePositiveInternetControl();
+      adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID], { timeoutMs: 10_000 });
+      const prePaths = listFullAppDataDirViaRunAs();
+      const preFiles = matchForbiddenPreConsentPaths(prePaths);
+      const preComp = verifyRuntimeComponentsDisabled(oldManifestInfo);
+      const redactedPreForbidden = redactFileListing(preFiles.matchedPaths);
+      const preCleanOk = preFiles.ok
+        && preComp.allDisabled
+        && preConsent?.state === 'unset'
+        && preConsent?.firebaseInitialized === false
+        && prePrompt.visible;
+      checks.push({
+        id: 'd7_gated_pre_upgrade_clean',
+        phase: 'D7',
+        name: 'Pre-upgrade T014 build (unset): 0 SDK files & components disabled before consent',
+        status: preCleanOk ? 'PASS' : 'FAIL',
+        details: `oldBuildMode=gated, cleanFiles=${preFiles.ok}, compDisabled=${preComp.allDisabled}, preConsent=${JSON.stringify(preConsent)}, prompt=${prePrompt.visible}, forbidden=${JSON.stringify(redactedPreForbidden)}`,
+      });
+
+      // Upgrade path A: unset preserved across upgrade
+      currentPhase = 'd7:upgrade-gated-unset';
+      await logcatHandle.ensureRunning(currentPhase);
+      const d7PostStart = Date.now() / 1000;
+      adb(['install', '-r', t014Apk], { timeoutMs: 120_000 });
+      setDiagnosticsLogProps();
+      triggerSystemStartBeforeLobby(PACKAGE_ID);
+      await waitForAppSettle(5);
+      const compAfterSysUnset = verifyRuntimeComponentsDisabled(manifestInfo);
+      const filesAfterSysUnset = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+      coldStartApp();
+      await waitForAppSettle(4);
+      const consentAfterUnset = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+      const promptAfterUnset = await inspectPromptViaCdp(10);
+      const compAfterColdUnset = verifyRuntimeComponentsDisabled(manifestInfo);
+      const filesAfterColdUnset = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+      const unsetPreservedOk = compAfterSysUnset.allDisabled
+        && compAfterColdUnset.allDisabled
+        && filesAfterSysUnset.ok
+        && filesAfterColdUnset.ok
+        && consentAfterUnset?.state === 'unset'
+        && consentAfterUnset?.firebaseInitialized === false
+        && promptAfterUnset.visible;
+      checks.push({
+        id: 'd7_gated_upgrade_preserves_unset',
+        phase: 'D7',
+        name: 'Upgrade preserves unset consent -> prompt shown, transport disabled, 0 SDK files',
+        status: unsetPreservedOk ? 'PASS' : 'FAIL',
+        details: `oldBuildMode=gated, compSys=${compAfterSysUnset.allDisabled}, compCold=${compAfterColdUnset.allDisabled}, filesSys=${filesAfterSysUnset.ok}, filesCold=${filesAfterColdUnset.ok}, consent=${JSON.stringify(consentAfterUnset)}, prompt=${promptAfterUnset.visible}`,
+      });
+
+      // Upgrade path B: explicit denied set before upgrade preserved after upgrade
+      currentPhase = 'd7:upgrade-gated-denied';
+      await logcatHandle.ensureRunning(currentPhase);
+      installFreshApk(mainApk);
+      setDiagnosticsLogProps();
+      coldStartApp();
+      await waitForAppSettle(4);
+      const promptBeforeDecline = await inspectPromptViaCdp(10);
+      let preDeniedConsent = null;
+      if (promptBeforeDecline.visible) {
+        await clickPromptChoiceViaCdp('decline');
+        preDeniedConsent = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+      }
+      const filesBeforeDeniedUpgrade = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+      adbAllowFail(['shell', 'am', 'force-stop', PACKAGE_ID], { timeoutMs: 10_000 });
+      adb(['install', '-r', t014Apk], { timeoutMs: 120_000 });
+      setDiagnosticsLogProps();
+      triggerSystemStartBeforeLobby(PACKAGE_ID);
+      await waitForAppSettle(5);
+      const compAfterSysDenied = verifyRuntimeComponentsDisabled(manifestInfo);
+      const filesAfterSysDenied = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+      coldStartApp();
+      await waitForAppSettle(4);
+      const consentAfterDenied = await callPokerDiagnosticsQaViaCdp('getConsent', undefined, { navigateTo: null });
+      const promptAfterDenied = await inspectPromptViaCdp(4);
+      const compAfterColdDenied = verifyRuntimeComponentsDisabled(manifestInfo);
+      const filesAfterColdDenied = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs());
+      await runOnlineNoDiagWindow(state, 'd7', 15);
+      state.windows.d7 = [d7PostStart, Date.now() / 1000];
+      state.routeDevByWindow.d7 = probePositiveInternetControl();
+
+      const deniedPreservedOk = promptBeforeDecline.visible
+        && preDeniedConsent?.state === 'denied'
+        && filesBeforeDeniedUpgrade.ok
+        && compAfterSysDenied.allDisabled
+        && compAfterColdDenied.allDisabled
+        && filesAfterSysDenied.ok
+        && filesAfterColdDenied.ok
+        && consentAfterDenied?.state === 'denied'
+        && consentAfterDenied?.firebaseInitialized === false
+        && !promptAfterDenied.visible;
+      checks.push({
+        id: 'd7_gated_upgrade_preserves_denied',
+        phase: 'D7',
+        name: 'Upgrade preserves explicit denied -> still denied, gate disabled, 0 SDK files',
+        status: deniedPreservedOk ? 'PASS' : 'FAIL',
+        details: `oldBuildMode=gated, prePrompt=${promptBeforeDecline.visible}, preConsent=${JSON.stringify(preDeniedConsent)}, preClean=${filesBeforeDeniedUpgrade.ok}, compSys=${compAfterSysDenied.allDisabled}, compCold=${compAfterColdDenied.allDisabled}, filesSys=${filesAfterSysDenied.ok}, filesCold=${filesAfterColdDenied.ok}, afterConsent=${JSON.stringify(consentAfterDenied)}, postPrompt=${promptAfterDenied.visible}`,
+      });
+    }
 
     emitPcapMarker(state, 'd7-end');
     state.executionCompleted = true;
@@ -5386,42 +5581,94 @@ function cmdVerifyT014D7() {
   if (!outDir) throw new Error('QA_OUT_DIR is required');
   mkdirSync(outDir, { recursive: true });
 
+  const mainFound = process.env.MAIN_FOUND !== 'false';
+  const mainReason = process.env.MAIN_REASON || '';
+  const mainHeadSha = process.env.MAIN_HEAD_SHA || '';
   const resEmu = existsSync(path.join(outDir, 't014-d7-emulator.json'))
     ? JSON.parse(readFileSync(path.join(outDir, 't014-d7-emulator.json'), 'utf8'))
-    : { t014Pr: process.env.T014_PR || '0', t014Sha: process.env.T014_SHA || '', mainSha: process.env.MAIN_SHA || '', executionCompleted: false, checks: [], windows: {}, routeDevByWindow: {}, pcapMarkers: [] };
-  const emuOk = resEmu.executionCompleted === true;
+    : { t014Pr: process.env.T014_PR || '0', t014Sha: process.env.T014_SHA || '', mainSha: process.env.MAIN_SHA || '', mainHeadSha, executionCompleted: false, checks: [], windows: {}, routeDevByWindow: {}, pcapMarkers: [] };
+
   let windowSummaries = {};
-  if (pcapPath) inspectPcapStats('T014 D7', pcapPath);
-  if (emuOk && pcapPath && existsSync(pcapPath)) {
-    const { summaries } = analyzePcapWindows(pcapPath, resEmu.pcapMarkers, resEmu.windows);
-    windowSummaries = summaries;
-    resEmu.checks.push(...evaluateWindowZeroDiagnosticsNetwork({
-      hostSummary: summaries.d7,
-      routeDev: resEmu.routeDevByWindow?.d7 || 'none',
+  let allChecks;
+  let overallStatus;
+  let oldBuildMode = resEmu.oldBuildMode || 'unknown';
+  let oldBuildModeReason = resEmu.oldBuildModeReason || '';
+  if (!mainFound) {
+    oldBuildMode = resEmu.oldBuildMode || 'unavailable';
+    const reasonText = mainReason || 'No recent main commit has a live Deploy Preview';
+    allChecks = EXPECTED_T014_D7_CHECK_IDS.map((id) => ({
+      id,
       phase: 'D7',
-      netCheckId: 'd7_network_verified',
-      netCheckName: 'D7 internet control (eth0 route, non-diagnostics host)',
-      noDiagCheckId: 'd7_no_diagnostics_network',
-      noDiagCheckName: 'D7 zero diagnostics traffic before consent',
-    }).checks);
+      name: id,
+      status: 'NOT_RUN',
+      details: reasonText,
+    }));
+    overallStatus = 'NOT_RUN';
+  } else if (oldBuildMode !== 'legacy' && oldBuildMode !== 'gated') {
+    const reasonText = oldBuildModeReason || resolveEmulatorIncompleteReason(resEmu, 'Unable to determine D7 oldBuildMode from merged manifest');
+    const existing = Array.isArray(resEmu.checks) ? [...resEmu.checks] : [];
+    existing.push({
+      id: 'd7_old_build_mode_undetermined',
+      phase: 'D7',
+      name: 'D7 base APK mode detection (legacy vs gated)',
+      status: 'NOT_RUN',
+      details: reasonText,
+    });
+    allChecks = existing;
+    overallStatus = existing.some((c) => c.status === 'FAIL') ? 'FAIL' : 'NOT_RUN';
+  } else {
+    const isGatedMode = oldBuildMode === 'gated';
+    const expectedIds = isGatedMode ? EXPECTED_T014_D7_GATED_CHECK_IDS : EXPECTED_T014_D7_CHECK_IDS;
+    const emuOk = resEmu.executionCompleted === true;
+    if (pcapPath) inspectPcapStats('T014 D7', pcapPath);
+    if (emuOk && pcapPath && existsSync(pcapPath)) {
+      const { summaries } = analyzePcapWindows(pcapPath, resEmu.pcapMarkers, resEmu.windows);
+      windowSummaries = summaries;
+      if (isGatedMode) {
+        resEmu.checks.push(...evaluateWindowZeroDiagnosticsNetwork({
+          hostSummary: summaries.d7_pre_upgrade,
+          routeDev: resEmu.routeDevByWindow?.d7_pre_upgrade || 'none',
+          phase: 'D7',
+          netCheckId: 'd7_pre_network_verified',
+          netCheckName: 'D7 pre-upgrade internet control (eth0 route, non-diagnostics host)',
+          noDiagCheckId: 'd7_pre_no_diagnostics_network',
+          noDiagCheckName: 'D7 pre-upgrade zero diagnostics traffic without consent',
+        }).checks);
+      }
+      resEmu.checks.push(...evaluateWindowZeroDiagnosticsNetwork({
+        hostSummary: summaries.d7,
+        routeDev: resEmu.routeDevByWindow?.d7 || 'none',
+        phase: 'D7',
+        netCheckId: 'd7_network_verified',
+        netCheckName: 'D7 internet control (eth0 route, non-diagnostics host)',
+        noDiagCheckId: 'd7_no_diagnostics_network',
+        noDiagCheckName: 'D7 zero diagnostics traffic before consent',
+      }).checks);
+    }
+    allChecks = finalizePhaseChecks({
+      existingChecks: resEmu.checks,
+      executionCompleted: emuOk,
+      expectedIds,
+      incompleteReason: resolveEmulatorIncompleteReason(resEmu, 'Emulator execution did not complete'),
+    });
+    overallStatus = evaluateOverallStatus(allChecks, expectedIds);
   }
-  const allChecks = finalizePhaseChecks({
-    existingChecks: resEmu.checks,
-    executionCompleted: emuOk,
-    expectedIds: EXPECTED_T014_D7_CHECK_IDS,
-    incompleteReason: resolveEmulatorIncompleteReason(resEmu, 'Emulator execution did not complete'),
-  });
-  const overallStatus = evaluateOverallStatus(allChecks, EXPECTED_T014_D7_CHECK_IDS);
   const summary = {
     title: 'Android T014 Consent QA — D7 Upgrade from main',
     generatedAt: new Date().toISOString(),
     t014Pr: resEmu.t014Pr,
     t014Sha: resEmu.t014Sha,
     mainSha: resEmu.mainSha,
+    mainHeadSha: mainHeadSha || resEmu.mainHeadSha || resEmu.mainSha || '',
+    mainFound,
+    mainReason: mainFound ? '' : (mainReason || 'No recent main commit has a live Deploy Preview'),
+    oldBuildMode,
+    oldBuildModeReason,
     overallStatus,
     checks: allChecks,
     d7Evidence: resEmu.d7Evidence || null,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
   const md = formatT014SummaryMarkdown(summary);
   writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
@@ -5494,16 +5741,7 @@ async function cmdTestT014D8() {
     setDiagnosticsLogProps();
     coldStartApp(prodActivity);
     await waitForAppSettle(8);
-    const uiNodes = await dumpUiNodes();
-    const promptNode = findUiNodeByLabel(uiNodes, 'I agree') || findUiNodeByLabel(uiNodes, 'Zgadzam się');
     const prodFiles = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs(prodPkg));
-    checks.push({
-      id: 'd8_emulator_no_prompt_no_files',
-      phase: 'D8',
-      name: 'Production APK emulator cold start shows the consent prompt & 0 SDK files before consent',
-      status: (promptNode && prodFiles.ok) ? 'PASS' : 'FAIL',
-      details: `promptUiFound=${Boolean(promptNode)}, cleanFiles=${prodFiles.ok}`,
-    });
 
     currentPhase = 'd8:direct-bridge-probe';
     adb(['install', '-r', prodProbeApk], { timeoutMs: 120_000 });
@@ -5511,9 +5749,24 @@ async function cmdTestT014D8() {
     await waitForAppSettle(4);
     const socketName = await waitForWebViewDevToolsSocket(20, prodPkg);
     if (!socketName) throw new Error('CDP socket missing on Production CDP-probe APK');
-    const bridgeResult = await withWebViewCdpSession(socketName, async ({ getSession }) => {
+    const promptPollDeadline = Date.now() + 20_000;
+    let promptProbe = { exists: false, open: false, path: '' };
+    let bridgeResult = null;
+    await withWebViewCdpSession(socketName, async ({ getSession }) => {
       const session = getSession();
-      return session.evaluate(`(async () => {
+      while (Date.now() < promptPollDeadline) {
+        promptProbe = await session.evaluate(`(() => {
+          const dlg = document.getElementById('diagnosticsConsentDialog');
+          return {
+            path: window.location.pathname,
+            exists: Boolean(dlg),
+            open: Boolean(dlg && dlg.open),
+          };
+        })()`);
+        if (promptProbe?.exists && promptProbe?.open) break;
+        await sleep(1000);
+      }
+      bridgeResult = await session.evaluate(`(async () => {
         const qaAbsent = typeof window.PokerDiagnosticsQa === 'undefined';
         const plugin = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.PokerDiagnostics;
         if (!plugin) return { qaAbsent, pluginFound: false };
@@ -5525,6 +5778,13 @@ async function cmdTestT014D8() {
     await runOnlineNoDiagWindow(state, 'd8', 20);
     state.windows.d8 = [d8Start, state.windows.d8[1]];
     const probeFiles = matchForbiddenPreConsentPaths(listFullAppDataDirViaRunAs(prodPkg));
+    checks.push({
+      id: 'd8_emulator_no_prompt_no_files',
+      phase: 'D8',
+      name: 'Production APK emulator cold start shows the consent prompt & 0 SDK files before consent',
+      status: (promptProbe?.exists && promptProbe?.open && prodFiles.ok) ? 'PASS' : 'FAIL',
+      details: `promptDialogExists=${Boolean(promptProbe?.exists)}, promptDialogOpen=${Boolean(promptProbe?.open)}, cleanProdFiles=${prodFiles.ok}, path=${promptProbe?.path || ''}`,
+    });
     const bridgeOk = bridgeResult?.qaAbsent === true
       && bridgeResult?.pluginFound === true
       && bridgeResult?.after?.eligible === true
@@ -5602,6 +5862,7 @@ function cmdVerifyT014D8() {
     overallStatus,
     checks: allChecks,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
   const md = formatT014SummaryMarkdown(summary);
   writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
@@ -5618,6 +5879,7 @@ async function cmdTestT014D9() {
   const buildMetaPath = process.env.BUILD_META_PATH;
   const t014Pr = process.env.T014_PR || '0';
   const t014Sha = process.env.T014_SHA || '';
+  const qaRunMarker = resolveQaRunMarker();
   if (!outDir || !baseApk || !bumpedApk) throw new Error('QA_OUT_DIR, BASE_APK, BUMPED_APK are required');
   mkdirSync(outDir, { recursive: true });
 
@@ -5630,6 +5892,7 @@ async function cmdTestT014D9() {
   const state = {
     t014Pr,
     t014Sha,
+    qaRunMarker,
     d9Versions: { baseVersion: d9Versions.previousVersion, bumpedVersion: d9Versions.nextVersion },
     executionCompleted: false,
     failedPhase: null,
@@ -5676,6 +5939,7 @@ async function cmdTestT014D9() {
     setDiagnosticsLogProps();
     coldStartApp();
     await waitForAppSettle(3);
+    await applyStageQaRunMarkerIfSet(qaRunMarker);
     await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
     await waitForAppSettle(3);
     setEmulatorNetwork(false);
@@ -5758,6 +6022,7 @@ async function cmdTestT014D9() {
     setDiagnosticsLogProps();
     coldStartApp();
     await waitForAppSettle(3);
+    await applyStageQaRunMarkerIfSet(qaRunMarker);
     await callPokerDiagnosticsQaViaCdp('setConsent', { granted: true }, { navigateTo: null });
     await waitForAppSettle(3);
     setEmulatorNetwork(false);
@@ -5844,6 +6109,7 @@ async function cmdVerifyConsoleT014D9() {
     return;
   }
 
+  const qaRunMarker = resolveQaRunMarker(res?.qaRunMarker || '');
   const offsetMs = Number(res.clockInfo?.offsetMs || 0);
   const startMs = Math.floor(res.d9StartEpoch * 1000) + offsetMs - 5000;
   const agreeMs = Math.floor(res.d9AgreeEpoch * 1000) + offsetMs - 2000;
@@ -5863,20 +6129,22 @@ async function cmdVerifyConsoleT014D9() {
       windowEndMs: endMs,
       cutoffMs: agreeMs,
       expectedSha: t014Sha,
+      expectedRunMarker: qaRunMarker,
     }),
     isReady: (ev) => ev.postCutoff.crashedByAdbFatalCount >= 1 && ev.postCutoff.selftestHandledCount >= 1,
-    logLabel: (poll, issuesCount, ev) => `Console D9 poll #${poll}: issues=${issuesCount}, preConsent=${ev.preCutoff.eventCount}, postConsent=${ev.postCutoff.eventCount}`,
+    logLabel: (poll, issuesCount, ev) => `Console D9 poll #${poll}: issues=${issuesCount}, marker=${qaRunMarker || 'none'}, preConsent=${ev.preCutoff.eventCount}, postConsent=${ev.postCutoff.eventCount}, ignored(missing=${ev.ignoredEvents.missingMarkerCount},other=${ev.ignoredEvents.otherMarkerCount})`,
   });
   if (!evaluation) return;
 
+  const ignoredNote = `qa_run=${qaRunMarker || 'none'}, ignoredMissing=${evaluation.ignoredEvents.missingMarkerCount}, ignoredOther=${evaluation.ignoredEvents.otherMarkerCount}`;
   const checks = [
     { id: 'console_d9_zero_pre_consent_events', phase: 'Console D9', name: 'D9 console has zero events from pre-upgrade/refusal windows', status: evaluation.preCutoff.eventCount === 0 ? 'PASS' : 'FAIL', details: `preConsentEvents=${evaluation.preCutoff.eventCount}` },
     { id: 'console_d9_post_consent_events', phase: 'Console D9', name: 'D9 console has post-consent events after I agree only', status: (evaluation.postCutoff.crashedByAdbFatalCount === 1 && evaluation.postCutoff.selftestHandledCount >= 1) ? 'PASS' : 'FAIL', details: `postFatal=${evaluation.postCutoff.crashedByAdbFatalCount}, postSelftest=${evaluation.postCutoff.selftestHandledCount}` },
-    { id: 'console_d9_keys_allowlist', phase: 'Console D9', name: 'D9 console customKeys allowlist, channel=stage & source_sha', status: (evaluation.totalEventCount > 0 && evaluation.keyValidation.ok) ? 'PASS' : 'FAIL', details: `events=${evaluation.totalEventCount}, disallowed=[${evaluation.keyValidation.disallowedKeys.join(',')}]` },
+    { id: 'console_d9_keys_allowlist', phase: 'Console D9', name: 'D9 console customKeys allowlist, channel=stage & source_sha', status: (evaluation.totalEventCount > 0 && evaluation.keyValidation.ok) ? 'PASS' : 'FAIL', details: `events=${evaluation.totalEventCount}, disallowed=[${evaluation.keyValidation.disallowedKeys.join(',')}], ${ignoredNote}` },
     { id: 'console_d9_no_pii', phase: 'Console D9', name: 'D9 console events contain no PII', status: (evaluation.totalEventCount > 0 && evaluation.piiOk) ? 'PASS' : 'FAIL', details: `events=${evaluation.totalEventCount}, findings=${evaluation.piiFindings.length}` },
   ];
 
-  writeOut({ consoleCompleted: true, checks, totalEventCount: evaluation.totalEventCount, allowlistedKeys: evaluation.keyValidation.allowlistedKeys, issueSummaries: evaluation.issueSummaries });
+  writeOut({ consoleCompleted: true, checks, totalEventCount: evaluation.totalEventCount, qaRunMarker, ignoredMarkerEvents: evaluation.ignoredEvents, allowlistedKeys: evaluation.keyValidation.allowlistedKeys, issueSummaries: evaluation.issueSummaries });
   if (checks.some((c) => c.status !== 'PASS')) process.exitCode = 1;
 }
 
@@ -5938,7 +6206,14 @@ function cmdVerifyT014D9() {
     checks: allChecks,
     d9TriggerEvidence: resEmu.d9TriggerEvidence || null,
     windows: buildSafeWindowReportMap(windowSummaries, resEmu.routeDevByWindow),
-    console: { totalEventCount: resConsole.totalEventCount ?? 0, allowlistedKeys: resConsole.allowlistedKeys || {}, issueSummaries: resConsole.issueSummaries || [] },
+    console: {
+      totalEventCount: resConsole.totalEventCount ?? 0,
+      qaRunMarker: resConsole.qaRunMarker || '',
+      ignoredMarkerEvents: resConsole.ignoredMarkerEvents || null,
+      allowlistedKeys: resConsole.allowlistedKeys || {},
+      issueSummaries: resConsole.issueSummaries || [],
+    },
+    scenarioSelection: resolveOptionalScenarioSelection(),
   };
   const md = formatT014SummaryMarkdown(summary);
   writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(summary, null, 2));
@@ -6053,9 +6328,74 @@ async function cmdResolveMergedPreviewBinding() {
   logInfo(`Verified PR #${prNumber} (${pr.merged_at ? 'merged' : pr.state}, ${sourceSha}) Deploy Preview binding -> ${resolvedOutPath}`);
 }
 
+async function syncEmulatorClockIfStale(phaseLabel) {
+  const initial = probeDeviceClockInfo();
+  if (Math.abs(initial.offsetMs) <= 10_000) return;
+  logInfo(`[qa-preflight] ${phaseLabel}: guest clock offset=${initial.offsetMs}ms (snapshot resume); syncing to host UTC...`);
+  const rooted = await ensureAdbRoot();
+  if (!rooted) {
+    logInfo(`[qa-preflight] ${phaseLabel}: unable to acquire adb root for clock sync; continuing with measured offsetMs=${initial.offsetMs}`);
+    return;
+  }
+  const now = new Date();
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const utcStamp = `${pad2(now.getUTCMonth() + 1)}${pad2(now.getUTCDate())}${pad2(now.getUTCHours())}${pad2(now.getUTCMinutes())}${now.getUTCFullYear()}.${pad2(now.getUTCSeconds())}`;
+  adbAllowFail(['shell', 'date', '-u', utcStamp], { timeoutMs: 10_000 });
+  adbAllowFail(['shell', 'am', 'broadcast', '-a', 'android.intent.action.TIME_SET'], { timeoutMs: 10_000 });
+  adbAllowFail(['unroot'], { timeoutMs: 10_000 });
+  adbAllowFail(['wait-for-device'], { timeoutMs: 20_000 });
+  const updated = probeDeviceClockInfo();
+  logInfo(`[qa-preflight] ${phaseLabel}: guest clock after sync offset=${updated.offsetMs}ms`);
+}
+
+function resolveOptionalScenarioSelection() {
+  const raw = process.env.QA_SCENARIOS;
+  if (raw === undefined || String(raw).trim() === '') return null;
+  return parseQaScenarios(raw);
+}
+
+function cmdResolveScenarios() {
+  const parsed = parseQaScenarios(process.env.QA_SCENARIOS ?? 'all');
+  const outputPath = process.env.GITHUB_OUTPUT;
+  const lines = [
+    `run_core=${parsed.selected.core}`,
+    `run_withdrawal=${parsed.selected.withdrawal}`,
+    `run_d7=${parsed.selected.d7}`,
+    `run_d8=${parsed.selected.d8}`,
+    `run_d9=${parsed.selected.d9}`,
+    `run_ab=${parsed.selected.ab}`,
+    `run_c=${parsed.selected.c}`,
+    `selected_scenarios=${parsed.normalized.join(',')}`,
+  ];
+  if (outputPath) {
+    appendFileSync(outputPath, `${lines.join('\n')}\n`, 'utf8');
+  }
+  logInfo(`Resolved scenarios (${parsed.raw}): selected=[${parsed.normalized.join(',')}] unselected=[${parsed.unselected.join(',')}]`);
+}
+
+function cmdSummarizeRun() {
+  const scenariosInput = process.env.QA_SCENARIOS ?? 'all';
+  const t014Pr = process.env.T014_PR || '0';
+  const gatePr = process.env.GATE_PR || '0';
+  const jobResults = process.env.QA_NEEDS_JSON ? JSON.parse(process.env.QA_NEEDS_JSON) : {};
+  const overview = evaluateQaRunSummary({ scenariosInput, t014Pr, gatePr, jobResults });
+  const md = formatQaScenarioOverviewMarkdown(overview);
+  const outDir = process.env.QA_OUT_DIR;
+  if (outDir) {
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(path.join(outDir, 'summary.json'), JSON.stringify(overview, null, 2));
+    writeFileSync(path.join(outDir, 'summary.md'), md);
+  }
+  const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+  if (summaryFile) appendFileSync(summaryFile, `${md}\n`, 'utf8');
+  process.stdout.write(`${md}\n`);
+}
+
 async function main() {
   const mode = process.argv[2];
   const handlers = {
+    'resolve-scenarios': cmdResolveScenarios,
+    'summarize-run': cmdSummarizeRun,
     'test-a': cmdTestA,
     'verify-a': cmdVerifyA,
     'test-b': cmdTestB,
