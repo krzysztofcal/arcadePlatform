@@ -103,12 +103,18 @@ test('approved legal content, historical policies and active a5 survive the real
       const source = await readFile(path.join(root, page), 'utf8');
       assert.equal(createHash('sha256').update(source).digest('hex'), expectedHash, `legal file changed: ${page}`);
     }
+    // #1427 T023: the approved Privacy a8 (photo consent on the app consent screen) and its a7 base stay byte-identical to the manifest.
+    const a8 = JSON.parse(await readFile(path.join(root, 'specs/1427-consent-center/legal-candidate-a8/manifest.json'), 'utf8'));
+    for (const [page, expectedHash] of Object.entries({ ...a8.basedOn, ...a8.files })) {
+      const source = await readFile(path.join(root, page), 'utf8');
+      assert.equal(createHash('sha256').update(source).digest('hex'), expectedHash, `legal file changed: ${page}`);
+    }
     assert.ok(!receipt.sourcePages.some(page => page.startsWith('legal/terms.') && page.includes(a4.candidateVersion)), 'a4 adds no Terms page');
     for (const lang of ['pl', 'en']) {
       for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a3']) {
         assert.ok(receipt.sourcePages.includes(`legal/terms.${version}.${lang}.html`));
       }
-      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a6', a7.privacyVersion]) {
+      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a6', a7.privacyVersion, a8.privacyVersion]) {
         assert.ok(receipt.sourcePages.includes(`legal/privacy.${version}.${lang}.html`));
       }
       const packagedTermsA3 = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.2026-11-26-a3.${lang}.html`), 'utf8');
@@ -121,13 +127,16 @@ test('approved legal content, historical policies and active a5 survive the real
       const privacyA7 = await readFile(path.join(root, `legal/privacy.${a7.privacyVersion}.${lang}.html`), 'utf8');
       assert.equal(main(packagedPrivacyA7), main(privacyA7));
       assert.match(privacyA7, /id="crash-reports"/);
+      const packagedPrivacyA8 = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.${a8.privacyVersion}.${lang}.html`), 'utf8');
+      const privacyA8 = await readFile(path.join(root, `legal/privacy.${a8.privacyVersion}.${lang}.html`), 'utf8');
+      assert.equal(main(packagedPrivacyA8), main(privacyA8));
       const alias = await readFile(path.join(root, `legal/privacy.${lang}.html`), 'utf8');
       assert.match(alias, /id="account-deletion"/);
       assert.match(alias, /href="mailto:contact@kcswh\.pl"/);
-      // #1306 Gate F: active Privacy aliases carry the approved a7 text (optional Android crash reports); historical checks remain intact.
-      const active = await readFile(path.join(root, `legal/privacy.${a7.privacyVersion}.${lang}.html`), 'utf8');
+      // #1427: active Privacy aliases carry the approved a8 text (photo consent on the app consent screen; a7 crash reports kept); historical checks remain intact.
+      const active = await readFile(path.join(root, `legal/privacy.${a8.privacyVersion}.${lang}.html`), 'utf8');
       const inner = html => html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/)[1];
-      assert.equal(inner(alias), inner(active), 'active Privacy alias must equal the approved a7 text');
+      assert.equal(inner(alias), inner(active), 'active Privacy alias must equal the approved a8 text');
       const packagedAlias = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.${lang}.html`), 'utf8');
       assert.equal(main(packagedAlias), main(alias), 'packaging changed the active Privacy alias');
       const legacy = await readFile(path.join(root, `legal/privacy.2026-10-26-a1.${lang}.html`), 'utf8');
