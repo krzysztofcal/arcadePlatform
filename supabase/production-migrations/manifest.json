@@ -1505,7 +1505,7 @@
     {
       "file": "20261204131100_play_support_operator_disposition.sql",
       "version": "20261204131100",
-      "sha256": "b9a283f2662b726750a62e81ecdb0b93449dc1a1ce44bce9d6a91b919e01c95c",
+      "sha256": "d1dba51913e2f40df67d9e2ec09c99843fc843e74fc8bf64ad8d952c5aff3be8",
       "category": "needs-production-equivalent",
       "purpose": "#1285 Stage-only operator disposition. Separate shared apply and exact OWNER approval for each use."
     }

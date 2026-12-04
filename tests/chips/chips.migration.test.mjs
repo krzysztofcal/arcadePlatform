@@ -396,7 +396,11 @@ async function assertPlaySupportAttemptContract(sql) {
         return row.closed;
       };
       assert.equal(await close(user), false);
-      await tx`update private.play_support_inbox set lease_until = null, next_check_at = null where token_hash = ${oldHash}`;
+      await tx`update private.play_support_inbox set lease_until = null, next_check_at = null,
+        support_reason = 'DUPLICATE_SKU', support_opened_at = clock_timestamp() where token_hash = ${oldHash}`;
+      assert.equal(await close(user), false);
+      await tx`update private.play_support_inbox set support_reason = null, support_opened_at = null
+        where token_hash = ${oldHash}`;
       assert.equal(await close(other), false);
       assert.equal(await close(user, ""), false);
       assert.equal(await close(user), true);

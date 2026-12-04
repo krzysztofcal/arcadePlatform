@@ -44,7 +44,8 @@ begin
       or exists (select 1 from pg_catalog.pg_stat_activity where usename = 'play_support_writer')
       or exists (
         select 1 from private.play_support_inbox w where w.package_name = 'pl.kcswh.arcadepoker.stage'
-          and (w.next_check_at is not null or w.lease_until > pg_catalog.clock_timestamp())
+          and (w.next_check_at is not null or w.lease_until > pg_catalog.clock_timestamp()
+            or (w.support_reason is not null and w.support_accepted_at is null))
       )
     then return false; end if;
 
@@ -67,6 +68,16 @@ begin
   revoke all on function private.play_support_close_stage_intent(uuid,uuid,text,text)
     from public, anon, authenticated, service_role, play_support_writer;
   grant execute on function private.play_support_close_stage_intent(uuid,uuid,text,text) to postgres;
+
+  if exists (
+    select 1 from pg_catalog.pg_proc p
+    cross join lateral pg_catalog.aclexplode(p.proacl) a
+    where p.oid = 'private.play_support_close_stage_intent(uuid,uuid,text,text)'::regprocedure
+      and (a.grantee not in ('play_support_owner'::regrole, 'postgres'::regrole)
+        or (a.grantee = 'postgres'::regrole and a.is_grantable))
+  ) then
+    raise exception 'unexpected play support disposition privilege';
+  end if;
 
   perform pg_catalog.set_config('role', previous_role, true);
 end;
