@@ -1494,6 +1494,13 @@
       "sha256": "412a0e0c5a540de1b59d690cfd69b6a607168dc64842493cb33c8fcbec8c00ac",
       "category": "needs-production-equivalent",
       "purpose": "#1285 T008.4 scoped Play cleanup for the existing deletion worker; Stage apply and Production equivalent require separate OWNER approval"
+    },
+    {
+      "file": "20261204131000_play_support_single_begin.sql",
+      "version": "20261204131000",
+      "sha256": "057d64e797d657d75ef2212d77628301c54cdc14199e7c3c35405f7ab0332e81",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 Replace experimental checkout actions with one idempotent native begin/reissue. Separate shared apply required."
     }
   ]
 }

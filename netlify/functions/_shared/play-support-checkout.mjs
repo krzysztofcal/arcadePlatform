@@ -17,42 +17,29 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, recove
     try { return await recoveryHealthy() === true; } catch { return false; }
   };
 
-  // Only a trusted transport may supply the current, independently verified userId.
   return async function checkout(userId, input) {
-    const { action, sku, intentId = null, attemptId = null, attemptProof = null } = input ?? {};
-    const launch = action === 'authorize' || action === 'recover';
+    const { sku, attemptId, attemptProof } = input ?? {};
     if (typeof userId !== 'string' || !uuid.test(userId) || !skus.has(sku) ||
-        !(launch || action === 'prepare' || action === 'cancel') ||
-        (action === 'prepare' ? intentId !== null : typeof intentId !== 'string' || !uuid.test(intentId)) ||
-        (launch
-          ? typeof attemptId !== 'string' || !uuid.test(attemptId) ||
-            typeof attemptProof !== 'string' || !proof.test(attemptProof)
-          : attemptId !== null || attemptProof !== null)) {
-      return { outcome: 'DENIED' };
-    }
-    if ((action !== 'cancel' && !await runnerReady()) || await canCheckout(userId, action) !== true) return { outcome: 'DENIED' };
+        typeof attemptId !== 'string' || !uuid.test(attemptId) ||
+        typeof attemptProof !== 'string' || !proof.test(attemptProof) ||
+        !await runnerReady() || await canCheckout(userId) !== true) return { outcome: 'DENIED' };
 
-    const proofHash = launch ? createHash('sha256').update(attemptProof, 'hex').digest() : null;
+    const proofHash = createHash('sha256').update(attemptProof, 'hex').digest();
     const row = await beginSupportSql(async tx => {
       const [result] = await tx.unsafe(
-        'select * from arcade_play_api.play_support_checkout($1,$2,$3,$4,$5,$6)',
-        [userId, sku, action, intentId, attemptId, proofHash]
+        'select * from arcade_play_api.play_support_checkout($1,$2,$3,$4)',
+        [userId, sku, attemptId, proofHash]
       );
       return result;
     });
-    if (row?.outcome === 'PREPARED' && action === 'prepare') {
-      return { outcome: row.outcome, intentId: row.intent_id };
-    }
-    if (row?.outcome === 'CLOSED' && action === 'cancel') return { outcome: row.outcome };
-    if (row?.outcome === 'BLOCKED') return { outcome: row.outcome };
-    if (row?.outcome !== 'AUTHORIZED' || !launch || row.intent_id !== intentId ||
-        !playSupportBinding.test(row.account_binding ?? '')) return { outcome: 'DENIED' };
+    if (row?.outcome === 'CLOSED') return { outcome: 'CLOSED' };
+    if (row?.outcome !== 'AUTHORIZED' || !playSupportBinding.test(row.account_binding ?? '') ||
+        !await runnerReady() || await canCheckout(userId) !== true) return { outcome: 'DENIED' };
 
-    if (!await runnerReady() || await canCheckout(userId) !== true) return { outcome: 'DENIED' };
     const permit = capabilities.issue({
-      purpose: 'launch', binding: row.account_binding, sku, intent: intentId, attempt: attemptId
+      purpose: 'launch', binding: row.account_binding, sku, attempt: attemptId
     }, new Date(row.expires_at).getTime());
     if (!permit) return { outcome: 'DENIED' };
-    return { outcome: 'AUTHORIZED', intentId, attemptId, accountBinding: row.account_binding, permit };
+    return { outcome: 'AUTHORIZED', accountBinding: row.account_binding, permit };
   };
 }

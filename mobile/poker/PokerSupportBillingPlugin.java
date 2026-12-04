@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
+import android.util.Log;
 import com.android.billingclient.api.BillingClient;
 import com.android.billingclient.api.BillingClientStateListener;
 import com.android.billingclient.api.BillingResult;
@@ -44,6 +45,7 @@ import java.util.List;
 
 @CapacitorPlugin(name = "PokerSupportBilling")
 public class PokerSupportBillingPlugin extends Plugin {
+    private static final String LOG_TAG = "StagePlayBilling";
     private static final List<String> SKUS =
         Arrays.asList("supporter_bronze", "supporter_silver", "supporter_gold");
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -53,9 +55,11 @@ public class PokerSupportBillingPlugin extends Plugin {
     private PlayCheckoutFence fence;
     private String currentAccount;
     private Operation active;
+    private int nextOperation;
 
     private static final class Operation {
         final PluginCall call;
+        final int number;
         final PlayBillingPreviewTarget target = new PlayBillingPreviewTarget();
         BillingClient client;
         String permit;
@@ -63,14 +67,17 @@ public class PokerSupportBillingPlugin extends Plugin {
         boolean submitting;
         Runnable timeout;
 
-        Operation(PluginCall call) { this.call = call; }
+        Operation(PluginCall call, int number) {
+            this.call = call;
+            this.number = number;
+        }
     }
 
     @Override
     public void load() {
         File storage = getContext().getNoBackupFilesDir();
         fence = new PlayCheckoutFence(new PlayCheckoutFence.Store() {
-            private File file(String slot) { return new File(storage, "play-attempt-" + slot); }
+            private File file(String slot) { return new File(storage, "play-begin-" + slot); }
 
             public String read(String slot) {
                 File saved = file(slot);
@@ -83,7 +90,7 @@ public class PokerSupportBillingPlugin extends Plugin {
             }
 
             public boolean write(String slot, String value) {
-                File temp = new File(storage, "play-attempt-" + slot + ".new");
+                File temp = new File(storage, "play-begin-" + slot + ".new");
                 try (var out = new FileOutputStream(temp)) {
                     out.write(value.getBytes(StandardCharsets.UTF_8));
                     out.getFD().sync();
@@ -129,7 +136,7 @@ public class PokerSupportBillingPlugin extends Plugin {
                 call.reject("account_changed");
                 return;
             }
-            Operation op = new Operation(call);
+            Operation op = new Operation(call, ++nextOperation);
             active = op;
             String slot = sku == null ? null : account + ":" + sku;
             PlayCheckoutFence.Attempt attempt;
@@ -184,39 +191,29 @@ public class PokerSupportBillingPlugin extends Plugin {
                 return;
             }
             String offer = offers.get(0).getOfferToken();
-            if (attempt == null || attempt.invoked) prepare(op,token,sku,slot,attempt,product,offer);
-            else authorize(op,token,sku,slot,attempt,product,offer,true);
+            try {
+                PlayCheckoutFence.Attempt selected = attempt == null ? fence.start(slot, null) : attempt;
+                requestLaunch(op,token,sku,slot,selected,product,offer,true);
+            } catch (RuntimeException error) { finish(op,"storage_unavailable"); }
         }));
     }
 
-    private void prepare(Operation op,String token,String sku,String slot,PlayCheckoutFence.Attempt previous,
-                         ProductDetails product,String offer) {
-        request(op,"intent",token,object("action","prepare","sku",sku),reply -> {
-            String intent = reply.optString("intentId");
-            if (!"PREPARED".equals(reply.optString("outcome")) || (previous != null && previous.intent.equals(intent))) {
-                finish(op,previous != null && previous.invoked ? "restore_required" : "checkout_blocked");
-                return;
-            }
-            PlayCheckoutFence.Attempt prepared;
-            try { prepared = fence.prepare(slot,intent,previous); }
-            catch (RuntimeException error) { finish(op,"storage_unavailable"); return; }
-            authorize(op,token,sku,slot,prepared,product,offer,false);
-        });
-    }
-
-    private void authorize(Operation op, String token, String sku, String slot, PlayCheckoutFence.Attempt attempt,
-                           ProductDetails product, String offerToken, boolean mayPrepare) {
-        request(op,"intent",token,object("action","authorize","sku",sku,"intentId",attempt.intent,
+    private void requestLaunch(Operation op, String token, String sku, String slot, PlayCheckoutFence.Attempt attempt,
+                               ProductDetails product, String offerToken, boolean mayReplace) {
+        request(op,"intent",token,object("action","begin","sku",sku,
             "attemptId",attempt.id,"attemptProof",attempt.proof), reply -> {
-            if (mayPrepare && "DENIED".equals(reply.optString("outcome"))) {
-                prepare(op,token,sku,slot,attempt,product,offerToken);
+            String outcome = reply.optString("outcome");
+            if (mayReplace && "CLOSED".equals(outcome)) {
+                try {
+                    requestLaunch(op,token,sku,slot,fence.start(slot,attempt),product,offerToken,false);
+                } catch (RuntimeException error) { finish(op,"storage_unavailable"); }
                 return;
             }
+            if (attempt.invoked) { finish(op,"restore_required"); return; }
             String binding = reply.optString("accountBinding");
             String permit = reply.optString("permit");
             long deadline = launchDeadline(reply,permit,binding,sku,attempt);
-            if (!"AUTHORIZED".equals(reply.optString("outcome")) || !attempt.intent.equals(reply.optString("intentId"))
-                || !attempt.id.equals(reply.optString("attemptId")) || !binding.matches("[0-9a-f]{32}")
+            if (!"AUTHORIZED".equals(outcome) || !binding.matches("[0-9a-f]{32}")
                 || deadline <= SystemClock.elapsedRealtime()) { finish(op,"checkout_blocked"); return; }
             Activity activity = getActivity();
             if (activity == null || activity.isFinishing() || activity.isDestroyed() || !activity.hasWindowFocus() || !accountPage()) { finish(op,"play_unavailable"); return; }
@@ -230,7 +227,9 @@ public class PokerSupportBillingPlugin extends Plugin {
             op.permit = permit;
             op.permitDeadline = deadline;
             try {
-                if (!ok(op.client.launchBillingFlow(activity,params))) finish(op,"restore_required");
+                BillingResult launch = op.client.launchBillingFlow(activity,params);
+                Log.i(LOG_TAG, "launch operation=" + op.number + " code=" + launch.getResponseCode());
+                if (!ok(launch)) finish(op,"restore_required");
             } catch (RuntimeException error) {
                 finish(op,"restore_required");
             }
@@ -238,7 +237,11 @@ public class PokerSupportBillingPlugin extends Plugin {
     }
 
     private void purchased(Operation op, BillingResult result, List<Purchase> purchases) {
-        if (active != op || op.permit == null || op.submitting) return;
+        boolean currentLaunch = active == op && op.permit != null && !op.submitting;
+        Log.i(LOG_TAG, "update operation=" + op.number + " code=" + (result == null ? "missing" : result.getResponseCode())
+            + " currentLaunch=" + currentLaunch + " hasPurchases=" + (purchases != null && !purchases.isEmpty()));
+        if (!currentLaunch) return;
+        if (result == null) { finish(op,"restore_required"); return; }
         String permit = op.permit;
         op.permit = null;
         if (!ok(result) || purchases == null || purchases.isEmpty()) {
@@ -419,7 +422,7 @@ public class PokerSupportBillingPlugin extends Plugin {
                 !"arcade-play-support-stage".equals(claims.optString("iss")) ||
                 !"pl.kcswh.arcadepoker.stage".equals(claims.optString("aud")) ||
                 !binding.equals(claims.optString("binding")) || !sku.equals(claims.optString("sku")) ||
-                !attempt.intent.equals(claims.optString("intent")) || !attempt.id.equals(claims.optString("attempt")) ||
+                !attempt.id.equals(claims.optString("attempt")) ||
                 started < 0 || issued < 0 || expiry < issued || expiry-issued > 60 || serverDate < 0 ||
                 issued > serverDate/1000+1 || expiry < serverDate/1000) return 0;
             // HTTP Date has second resolution. Subtract a second and charge all request time to the permit.

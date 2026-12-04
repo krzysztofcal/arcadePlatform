@@ -102,7 +102,7 @@ test('pending submission persists without grant or ack and requires healthy reco
   const pending = { ...purchase, purchaseStateContext: { purchaseState: 'PENDING' } };
   const f = fixture(pending, pending);
   const capabilities = createPlaySupportCapabilities(key, () => time);
-  const scope = { purpose: 'launch', binding, sku: 'supporter_gold', intent: user, attempt: user };
+  const scope = { purpose: 'launch', binding, sku: 'supporter_gold', attempt: user };
   assert.equal(await f.submit(capabilities.issue({ ...scope, sku: 'supporter_silver' }, time + 60000)), 202);
   // The mismatched SKU consumed one provider observation but never enqueued.
   assert.deepEqual(f.events, ['read']);

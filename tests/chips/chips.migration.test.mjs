@@ -272,16 +272,14 @@ async function assertPlaySupportProcessor(sql) {
 
   try {
     await sql`insert into auth.users (id) values (${user}), (${other})`;
-    const prepared = await (await checkout(user, { action: "prepare", sku })).json();
-    assert.equal(prepared.outcome, "PREPARED");
-    const launch = { sku, intentId: prepared.intentId, attemptId: crypto.randomUUID(), attemptProof };
-    const authorized = await (await checkout(user, { action: "authorize", ...launch })).json();
+    const launch = { action: "begin", sku, attemptId: crypto.randomUUID(), attemptProof };
+    const authorized = await (await checkout(user, launch)).json();
     assert.equal(authorized.outcome, "AUTHORIZED");
     accountBinding = authorized.accountBinding;
-    const recovered = await (await checkout(user, { action: "recover", ...launch })).json();
-    assert.equal(recovered.intentId, prepared.intentId);
-    assert.equal(recovered.attemptId, launch.attemptId);
-    assert.equal((await checkout(other, { action: "recover", ...launch })).status, 409);
+    const reissued = await (await checkout(user, launch)).json();
+    assert.equal(reissued.outcome, "AUTHORIZED");
+    assert.equal(reissued.accountBinding, accountBinding);
+    assert.equal((await checkout(other, launch)).status, 409);
 
     await submit(authorized.permit);
     const [pending] = await observer`
@@ -311,7 +309,7 @@ async function assertPlaySupportProcessor(sql) {
 
     const restore = await (await checkout(user, { action: "restore" })).json();
     await submit(restore.permit);
-    assert.equal((await (await checkout(other, { action: "prepare", sku })).json()).outcome, "PREPARED");
+    assert.equal((await (await checkout(other, { ...launch, attemptId: crypto.randomUUID() })).json()).outcome, "AUTHORIZED");
     const foreign = await (await checkout(other, { action: "restore" })).json();
     await submit(foreign.permit);
     const grants = await observer`
@@ -345,42 +343,57 @@ async function assertPlaySupportAttemptContract(sql) {
   const rollback = new Error("rollback attempt fixture");
   try {
     await sql.begin(async tx => {
-      const checkout = async (actor, action, intent = null, native = null, hash = null) => {
-        const [row] = await tx`select * from arcade_play_api.play_support_checkout(
-          ${actor}::uuid,${sku},${action},${intent}::uuid,${native}::uuid,${hash}::bytea)`;
-        return row;
+      const begin = async (actor, native, hash = proof) => {
+        const rows = await tx`select * from arcade_play_api.play_support_checkout(
+          ${actor}::uuid,${sku},${native}::uuid,${hash}::bytea)`;
+        assert.equal(rows.length, 1);
+        return rows[0];
       };
       await tx.unsafe("set local role play_support_writer");
-      const pristine = await checkout(user, "prepare");
-      assert.equal((await checkout(user, "cancel", pristine.intent_id)).outcome, "CLOSED");
-      const current = await checkout(user, "prepare");
-      assert.notEqual(current.intent_id, pristine.intent_id);
-      const authorized = await checkout(user, "authorize", current.intent_id, attempt, proof);
+      const authorized = await begin(user, attempt);
       assert.equal(authorized.outcome, "AUTHORIZED");
-      assert.equal((await checkout(user, "cancel", current.intent_id, attempt, proof)).outcome, "DENIED");
-      assert.equal((await checkout(other, "recover", current.intent_id, attempt, proof)).outcome, "DENIED");
-      assert.equal((await checkout(user, "recover", current.intent_id, attempt, Buffer.alloc(32, 2))).outcome, "DENIED");
+      assert.equal((await begin(user, attempt)).outcome, "AUTHORIZED");
+      assert.equal((await begin(other, attempt)).outcome, "DENIED");
+      assert.equal((await begin(user, attempt, Buffer.alloc(32, 2))).outcome, "DENIED");
+      assert.equal((await begin(user, crypto.randomUUID())).outcome, "DENIED");
 
       // A receipt for a previous intent can arrive again after a new launch.
       await tx.unsafe("reset role");
+      const pendingAttempt = crypto.randomUUID();
+      await tx`insert into private.play_support_receipts (package_name, token_hash, binding_id, sku, provider_state, is_test)
+        select ${packageName}, ${Buffer.alloc(32, 4)}, id, ${sku}, 'PENDING', true
+        from private.play_support_bindings where user_id = ${other} and environment = 'stage'`;
+      await tx.unsafe("set local role play_support_writer");
+      assert.equal((await begin(other, pendingAttempt)).outcome, "DENIED");
+      await tx.unsafe("reset role");
+      assert.equal((await tx`select id from private.play_support_intents where id = ${pendingAttempt}`).length, 0);
       const oldHash = Buffer.alloc(32, 3);
+      const oldIntent = crypto.randomUUID();
+      await tx`insert into private.play_support_intents
+        (id, binding_id, sku, state, permit_expires_at, closed_at, close_reason)
+        values (${oldIntent}, ${authorized.account_binding}, ${sku}, 'CLOSED', clock_timestamp(), clock_timestamp(), 'PERMIT_EXPIRED')`;
       await tx`insert into private.play_support_receipts
         (package_name, token_hash, binding_id, intent_id, sku, provider_state, is_test)
-        values (${packageName}, ${oldHash}, ${authorized.account_binding}, ${pristine.intent_id}, ${sku}, 'REVOKED', true)`;
+        values (${packageName}, ${oldHash}, ${authorized.account_binding}, ${oldIntent}, ${sku}, 'REVOKED', true)`;
       await tx`insert into private.play_support_inbox (token_hash, package_name, generation, lease_until)
         values (${oldHash}, ${packageName}, 1, clock_timestamp() + interval '30 seconds')`;
       await tx`update private.play_support_intents set created_at = clock_timestamp() - interval '25 hours',
-        permit_expires_at = clock_timestamp() - interval '1 hour' where id = ${current.intent_id}`;
+        permit_expires_at = clock_timestamp() - interval '1 hour' where id = ${attempt}`;
 
       await tx.unsafe("set local role play_support_writer");
       const [replay] = await tx`select * from arcade_play_api.play_support_apply_purchase(
         ${packageName}, ${oldHash}, 1::bigint, ${authorized.account_binding}, ${sku}, 'PURCHASED', true, null, null, false)`;
       assert.equal(replay.outcome, "TERMINAL");
-      assert.equal((await checkout(user, "prepare")).outcome, "BLOCKED");
-      assert.equal((await checkout(user, "cancel", current.intent_id)).outcome, "DENIED");
-      const recovered = await checkout(user, "recover", current.intent_id, attempt, proof);
-      assert.equal(recovered.outcome, "AUTHORIZED");
-      assert.equal(recovered.intent_id, current.intent_id);
+      assert.equal((await begin(user, crypto.randomUUID())).outcome, "DENIED");
+      assert.equal((await begin(user, attempt)).outcome, "AUTHORIZED");
+      await tx.unsafe("reset role");
+      // Model a separately authorized disposition, not a client-driven close.
+      await tx`update private.play_support_intents set state = 'CLOSED', close_reason = 'SUPPORT',
+        closed_at = clock_timestamp() where id = ${attempt}`;
+      await tx.unsafe("set local role play_support_writer");
+      assert.equal((await begin(user, attempt)).outcome, "CLOSED");
+      assert.equal((await begin(user, attempt, Buffer.alloc(32, 2))).outcome, "DENIED");
+      assert.equal((await begin(user, crypto.randomUUID())).outcome, "AUTHORIZED");
       throw rollback;
     });
   } catch (error) {
