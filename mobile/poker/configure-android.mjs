@@ -105,8 +105,8 @@ export const LAUNCHER_BACKGROUND = Object.freeze({ production: '#0a0f14', stage:
 const LAUNCHER_TEMPLATE_PNGS = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']
   .flatMap(density => ['ic_launcher', 'ic_launcher_round', 'ic_launcher_foreground'].map(name => `mipmap-${density}/${name}.png`));
 export function launcherIconResources(channel) {
+  if (!Object.hasOwn(LAUNCHER_BACKGROUND, channel)) throw new Error('Unknown MOBILE_CHANNEL');
   const background = LAUNCHER_BACKGROUND[channel];
-  if (!background) throw new Error('Unknown MOBILE_CHANNEL');
   const adaptive = '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
     + '    <background android:drawable="@color/poker_launcher_background" />\n'
     + '    <foreground android:drawable="@drawable/poker_launcher_foreground" />\n'

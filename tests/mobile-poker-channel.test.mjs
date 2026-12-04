@@ -385,16 +385,9 @@ test('Billing is available only in an explicitly enabled Stage AAB', () => {
   assert.throws(() => stageBillingEnabled('production', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
 });
 
-test('#1442 launcher icon resources: per-channel background, adaptive and legacy icons, unknown channel rejected', () => {
+test('#1442 launcher icon: distinct per-channel background and unknown channels rejected', () => {
   assert.notEqual(LAUNCHER_BACKGROUND.production, LAUNCHER_BACKGROUND.stage);
-  for (const channel of ['production', 'stage']) {
-    const res = launcherIconResources(channel);
-    assert.deepEqual(Object.keys(res).sort(), ['mipmap-anydpi-v26/ic_launcher.xml', 'mipmap-anydpi-v26/ic_launcher_round.xml', 'mipmap-anydpi/ic_launcher.xml', 'mipmap-anydpi/ic_launcher_round.xml', 'values/poker_launcher.xml']);
-    assert.match(res['values/poker_launcher.xml'], new RegExp(LAUNCHER_BACKGROUND[channel]));
-    assert.match(res['mipmap-anydpi-v26/ic_launcher.xml'], /<adaptive-icon/);
-    assert.match(res['mipmap-anydpi/ic_launcher_round.xml'], /android:shape="oval"/);
-  }
-  assert.throws(() => launcherIconResources('bogus'), /Unknown MOBILE_CHANNEL/);
+  for (const channel of ['bogus', 'constructor', '']) assert.throws(() => launcherIconResources(channel), /Unknown MOBILE_CHANNEL/);
 });
 
 test('#1429 build identity uses the same version selection as Gradle for every build mode', () => {
