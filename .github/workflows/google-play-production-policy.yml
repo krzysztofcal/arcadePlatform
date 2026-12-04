@@ -1,0 +1,72 @@
+name: Google Play Production Policy Write
+
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Exact Production policy operation (JSON, committed CSV path and SHA-256)
+        type: string
+        required: true
+  pull_request:
+    paths:
+      - '.github/workflows/google-play-production-policy.yml'
+      - 'scripts/ops/play-production-policy.mjs'
+      - 'tests/play-production-policy.test.mjs'
+      - 'scripts/www-release-actions.mjs'
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: google-play-production-policy-${{ github.event_name == 'workflow_dispatch' && 'live' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node --test tests/play-production-policy.test.mjs
+  preflight:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && github.repository == 'krzysztofcal/arcadePlatform'
+      && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+      && github.actor == 'arcade-code-agent[bot]' && github.actor == github.triggering_actor }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      digest: ${{ steps.request.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAY_REQUEST: ${{ inputs.request }}
+        run: node scripts/ops/play-production-policy.mjs preflight
+
+  operate:
+    needs: preflight
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: google-play-production-policy
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PLAY_REQUEST: ${{ inputs.request }}
+      PREFLIGHT_DIGEST: ${{ needs.preflight.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify OWNER approval, then submit the exact committed Data safety CSV
+        env:
+          PLAY_PRODUCTION_POLICY_WRITER_JSON: ${{ secrets.PLAY_PRODUCTION_POLICY_WRITER_JSON }}
+        run: node scripts/ops/play-production-policy.mjs operate
