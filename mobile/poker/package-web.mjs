@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import security from './security.cjs';
 import { assertLobbyPackaged, lobbyEntry } from './licensed-audio.mjs';
-import { assertChannelIdentity, releaseVersion, stageBillingEnabled, resolveChannel } from './configure-android.mjs';
+import { assertChannelIdentity, buildIdentity, releaseVersion, stageBillingEnabled, resolveChannel } from './configure-android.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const out = path.join(here, 'www');
@@ -71,7 +71,8 @@ if (channel === 'production') {
 }
 await put(diagnosticsPath, diagnostics);
 if (channel === 'stage') await put(selfTestPath, await readFile(path.join(here, 'diagnostics-selftest.js')));
-await put('mobile/config.js', 'window.MOBILE_POKER_CONFIG = ' + JSON.stringify(config) + ';\n');
+await put('mobile/config.js', 'window.MOBILE_POKER_CONFIG = ' + JSON.stringify(config) + ';\n'
+  + 'window.MOBILE_POKER_BUILD = Object.freeze(' + JSON.stringify(buildIdentity(channel, version, stageBilling, config.sha)) + ');\n');
 await put('mobile/security.js', await readFile(path.join(here, 'security.cjs')));
 await put('mobile/audio.js', await readFile(path.join(here, 'audio.js')));
 await put('mobile/runtime.js', await readFile(path.join(here, 'runtime.js')));
