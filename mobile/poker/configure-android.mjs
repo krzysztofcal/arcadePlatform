@@ -1,4 +1,4 @@
-import { readFile, writeFile, copyFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, copyFile, mkdir, rm } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -98,6 +98,42 @@ export function buildIdentity(channel, version, stageBilling, sha) {
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new Error('Invalid build SHA');
   const variant = channel === 'production' ? 'Production' : (stageBilling ? 'Stage Billing' : 'Stage');
   return { versionName: version.name, versionCode: version.code, variant, sha: sha.slice(0, 8) };
+}
+
+// #1442: launcher icon built from the splash mark; Stage gets a distinct background so the two apps differ on the home screen.
+export const LAUNCHER_BACKGROUND = Object.freeze({ production: '#0a0f14', stage: '#7a5200' });
+const LAUNCHER_TEMPLATE_PNGS = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']
+  .flatMap(density => ['ic_launcher', 'ic_launcher_round', 'ic_launcher_foreground'].map(name => `mipmap-${density}/${name}.png`));
+export function launcherIconResources(channel) {
+  const background = LAUNCHER_BACKGROUND[channel];
+  if (!background) throw new Error('Unknown MOBILE_CHANNEL');
+  const adaptive = '<?xml version="1.0" encoding="utf-8"?>\n<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+    + '    <background android:drawable="@color/poker_launcher_background" />\n'
+    + '    <foreground android:drawable="@drawable/poker_launcher_foreground" />\n'
+    + '    <monochrome android:drawable="@drawable/poker_launcher_monochrome" />\n</adaptive-icon>\n';
+  // API 24-25 (no adaptive icons): the same mark on a rounded square / circle.
+  const legacy = (shape, corners) => '<?xml version="1.0" encoding="utf-8"?>\n<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n'
+    + `    <item><shape android:shape="${shape}"><solid android:color="@color/poker_launcher_background" />${corners}</shape></item>\n`
+    + '    <item android:drawable="@drawable/poker_launcher_foreground" />\n</layer-list>\n';
+  return {
+    'values/poker_launcher.xml': `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="poker_launcher_background">${background}</color>\n</resources>\n`,
+    'mipmap-anydpi-v26/ic_launcher.xml': adaptive,
+    'mipmap-anydpi-v26/ic_launcher_round.xml': adaptive,
+    'mipmap-anydpi/ic_launcher.xml': legacy('rectangle', '<corners android:radius="12dp" />'),
+    'mipmap-anydpi/ic_launcher_round.xml': legacy('oval', ''),
+  };
+}
+export async function configureLauncherIcon(resDir, channel, sourceDir) {
+  const resources = launcherIconResources(channel);
+  for (const [name, value] of Object.entries(resources)) {
+    await mkdir(new URL(name.slice(0, name.lastIndexOf('/') + 1), resDir), { recursive: true });
+    await writeFile(new URL(name, resDir), value);
+  }
+  await mkdir(new URL('drawable/', resDir), { recursive: true });
+  await copyFile(new URL('./launcher-foreground.xml', sourceDir), new URL('drawable/poker_launcher_foreground.xml', resDir));
+  await copyFile(new URL('./launcher-monochrome.xml', sourceDir), new URL('drawable/poker_launcher_monochrome.xml', resDir));
+  // Remove the Capacitor template bitmaps so no density bucket can fall back to the default icon.
+  for (const name of LAUNCHER_TEMPLATE_PNGS) await rm(new URL(name, resDir), { force: true });
 }
 
 export function stageBillingEnabled(channel, env = process.env) {
@@ -604,4 +640,5 @@ import com.getcapacitor.WebViewListener;`);
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>`);
   await writeFile(stylesFile, styles);
   await copyFile(new URL('./launch-mark.xml', import.meta.url), new URL('./android/app/src/main/res/drawable/poker_launch_mark.xml', import.meta.url));
+  await configureLauncherIcon(new URL('./android/app/src/main/res/', import.meta.url), channel, new URL('./', import.meta.url));
 }

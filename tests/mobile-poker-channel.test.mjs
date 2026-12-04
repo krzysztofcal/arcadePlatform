@@ -18,6 +18,8 @@ import {
   releaseVersion,
   stageBillingEnabled,
   buildIdentity,
+  LAUNCHER_BACKGROUND,
+  launcherIconResources,
   googleWebClientId,
   googleSignInResource,
   GOOGLE_SIGNIN_DEPENDENCIES,
@@ -383,6 +385,18 @@ test('Billing is available only in an explicitly enabled Stage AAB', () => {
   assert.throws(() => stageBillingEnabled('production', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
 });
 
+test('#1442 launcher icon resources: per-channel background, adaptive and legacy icons, unknown channel rejected', () => {
+  assert.notEqual(LAUNCHER_BACKGROUND.production, LAUNCHER_BACKGROUND.stage);
+  for (const channel of ['production', 'stage']) {
+    const res = launcherIconResources(channel);
+    assert.deepEqual(Object.keys(res).sort(), ['mipmap-anydpi-v26/ic_launcher.xml', 'mipmap-anydpi-v26/ic_launcher_round.xml', 'mipmap-anydpi/ic_launcher.xml', 'mipmap-anydpi/ic_launcher_round.xml', 'values/poker_launcher.xml']);
+    assert.match(res['values/poker_launcher.xml'], new RegExp(LAUNCHER_BACKGROUND[channel]));
+    assert.match(res['mipmap-anydpi-v26/ic_launcher.xml'], /<adaptive-icon/);
+    assert.match(res['mipmap-anydpi/ic_launcher_round.xml'], /android:shape="oval"/);
+  }
+  assert.throws(() => launcherIconResources('bogus'), /Unknown MOBILE_CHANNEL/);
+});
+
 test('#1429 build identity uses the same version selection as Gradle for every build mode', () => {
   const sha = 'cdd4c0fa8f9eb877c8cb170b5fcb1526460da925';
   const stageAab = { MOBILE_STAGE_AAB: '1', MOBILE_VERSION_NAME: '0.1.1', MOBILE_VERSION_CODE: '2' };
@@ -496,7 +510,7 @@ try {
 // Minimal writable copy of the generated Android tree; never touches mobile/poker itself.
 function androidFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'configure-android-'));
-  for (const name of ['configure-android.mjs', 'capacitor.config.json', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'launch-mark.xml']) {
+  for (const name of ['configure-android.mjs', 'capacitor.config.json', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
     copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
   }
   const files = {
@@ -510,6 +524,8 @@ function androidFixture() {
     writeFileSync(path.join(dir, name), value);
   }
   mkdirSync(path.join(dir, 'android/app/src/main/res/drawable'), { recursive: true });
+  mkdirSync(path.join(dir, 'android/app/src/main/res/mipmap-hdpi'), { recursive: true });
+  writeFileSync(path.join(dir, 'android/app/src/main/res/mipmap-hdpi/ic_launcher.png'), 'template');
   addFirebaseFixture(dir);
   return dir;
 }
@@ -534,7 +550,7 @@ function runConfigure(dir, channel) {
 
 function androidProductionFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'configure-android-prod-'));
-  for (const name of ['configure-android.mjs', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'launch-mark.xml']) {
+  for (const name of ['configure-android.mjs', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
     copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
   }
   copyFileSync(path.join(rootDir, 'mobile/poker/capacitor.production.json'), path.join(dir, 'capacitor.config.json'));
@@ -549,8 +565,25 @@ function androidProductionFixture() {
     writeFileSync(path.join(dir, name), value);
   }
   mkdirSync(path.join(dir, 'android/app/src/main/res/drawable'), { recursive: true });
+  mkdirSync(path.join(dir, 'android/app/src/main/res/mipmap-hdpi'), { recursive: true });
+  writeFileSync(path.join(dir, 'android/app/src/main/res/mipmap-hdpi/ic_launcher.png'), 'template');
   addFirebaseFixture(dir);
   return dir;
+}
+
+
+// #1442: launcher icon comes from the splash mark; template bitmaps are removed; Stage background differs.
+function assertLauncherIcon(dir, channel) {
+  const res = path.join(dir, 'android/app/src/main/res');
+  assert.equal(existsSync(path.join(res, 'mipmap-hdpi/ic_launcher.png')), false, 'template launcher bitmap removed');
+  for (const name of ['mipmap-anydpi-v26/ic_launcher.xml', 'mipmap-anydpi-v26/ic_launcher_round.xml']) {
+    const xml = readFileSync(path.join(res, name), 'utf8');
+    assert.match(xml, /@drawable\/poker_launcher_foreground/);
+    assert.match(xml, /@drawable\/poker_launcher_monochrome/);
+  }
+  for (const name of ['mipmap-anydpi/ic_launcher.xml', 'mipmap-anydpi/ic_launcher_round.xml']) assert.match(readFileSync(path.join(res, name), 'utf8'), /@drawable\/poker_launcher_foreground/);
+  assert.equal(readFileSync(path.join(res, 'drawable/poker_launcher_foreground.xml'), 'utf8'), readFileSync(path.join(rootDir, 'mobile/poker/launcher-foreground.xml'), 'utf8'));
+  assert.match(readFileSync(path.join(res, 'values/poker_launcher.xml'), 'utf8'), new RegExp(LAUNCHER_BACKGROUND[channel]));
 }
 
 test('configure script: Production with Stage config and empty/unknown channels fail before any file write', () => {
@@ -631,6 +664,7 @@ test('configure script: Production in temporary tree with production config and 
     assert.equal(googlePlugin.split(/\r?\n/, 1)[0], 'package pl.kcswh.arcadepoker;');
     for (const dep of GOOGLE_SIGNIN_DEPENDENCIES) assert.ok(gradle.includes(`implementation "${dep}"`), dep);
     assert.equal(readFileSync(path.join(dir, 'android/app/src/main/res/values/poker_google_signin.xml'), 'utf8'), googleSignInResource(TEST_GOOGLE_WEB_CLIENT_ID));
+    assertLauncherIcon(dir, 'production');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -656,6 +690,7 @@ test('configure script: unset channel configures Stage, also through a symlinked
       // #1300: Stage compiles the native Google plugin but gets no client ID, so it keeps browser OAuth.
       assert.ok(existsSync(path.join(dir, 'android/app/src/main/java/pl/kcswh/arcadepoker/stage/PokerGoogleSignInPlugin.java')));
       assert.equal(existsSync(path.join(dir, 'android/app/src/main/res/values/poker_google_signin.xml')), false);
+      assertLauncherIcon(dir, 'stage');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
