@@ -387,9 +387,29 @@ async function assertPlaySupportAttemptContract(sql) {
       assert.equal((await begin(user, crypto.randomUUID())).outcome, "DENIED");
       assert.equal((await begin(user, attempt)).outcome, "AUTHORIZED");
       await tx.unsafe("reset role");
-      // Model a separately authorized disposition, not a client-driven close.
-      await tx`update private.play_support_intents set state = 'CLOSED', close_reason = 'SUPPORT',
-        closed_at = clock_timestamp() where id = ${attempt}`;
+      const [writer] = await tx`select has_function_privilege('play_support_writer',
+        'private.play_support_close_stage_intent(uuid,uuid,text,text)', 'EXECUTE') as allowed`;
+      assert.equal(writer.allowed, false);
+      const close = async (actor, caseRef = "SUPPORT-123") => {
+        const [row] = await tx`select private.play_support_close_stage_intent(
+          ${actor}::uuid, ${attempt}::uuid, 'operator', ${caseRef}) as closed`;
+        return row.closed;
+      };
+      assert.equal(await close(user), false);
+      await tx`update private.play_support_inbox set lease_until = null, next_check_at = null,
+        support_reason = 'DUPLICATE_SKU', support_opened_at = clock_timestamp() where token_hash = ${oldHash}`;
+      assert.equal(await close(user), false);
+      await tx`update private.play_support_inbox set support_reason = null, support_opened_at = null
+        where token_hash = ${oldHash}`;
+      assert.equal(await close(other), false);
+      assert.equal(await close(user, ""), false);
+      assert.equal(await close(user), true);
+      assert.equal(await close(user), false);
+      const [audit] = await tx`select state, close_reason, support_case_ref, support_operator
+        from private.play_support_intents where id = ${attempt}`;
+      assert.deepEqual({ ...audit }, {
+        state: "CLOSED", close_reason: "SUPPORT", support_case_ref: "SUPPORT-123", support_operator: "operator",
+      });
       await tx.unsafe("set local role play_support_writer");
       assert.equal((await begin(user, attempt)).outcome, "CLOSED");
       assert.equal((await begin(user, attempt, Buffer.alloc(32, 2))).outcome, "DENIED");
