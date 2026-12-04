@@ -17,6 +17,7 @@ import {
   assertChannelIdentity,
   releaseVersion,
   stageBillingEnabled,
+  buildIdentity,
   googleWebClientId,
   googleSignInResource,
   GOOGLE_SIGNIN_DEPENDENCIES,
@@ -380,6 +381,24 @@ test('Billing is available only in an explicitly enabled Stage AAB', () => {
   assert.equal(stageBillingEnabled('stage', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), true);
   assert.throws(() => stageBillingEnabled('stage', { MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
   assert.throws(() => stageBillingEnabled('production', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
+});
+
+test('#1429 build identity uses the same version selection as Gradle for every build mode', () => {
+  const sha = 'cdd4c0fa8f9eb877c8cb170b5fcb1526460da925';
+  const stageAab = { MOBILE_STAGE_AAB: '1', MOBILE_VERSION_NAME: '0.1.1', MOBILE_VERSION_CODE: '2' };
+  const billing = { ...stageAab, MOBILE_STAGE_BILLING: '1' };
+  const prod = { MOBILE_VERSION_NAME: '1.0.3', MOBILE_VERSION_CODE: '4' };
+  assert.deepEqual(buildIdentity('stage', releaseVersion('stage', {}), stageBillingEnabled('stage', {}), sha), { versionName: '0.0.1', versionCode: 1, variant: 'Stage', sha: 'cdd4c0fa' });
+  assert.deepEqual(buildIdentity('stage', releaseVersion('stage', stageAab), stageBillingEnabled('stage', stageAab), sha), { versionName: '0.1.1', versionCode: 2, variant: 'Stage', sha: 'cdd4c0fa' });
+  assert.deepEqual(buildIdentity('stage', releaseVersion('stage', billing), stageBillingEnabled('stage', billing), sha), { versionName: '0.1.1', versionCode: 2, variant: 'Stage Billing', sha: 'cdd4c0fa' });
+  assert.deepEqual(buildIdentity('production', releaseVersion('production', prod), stageBillingEnabled('production', {}), sha), { versionName: '1.0.3', versionCode: 4, variant: 'Production', sha: 'cdd4c0fa' });
+  assert.throws(() => buildIdentity('stage', releaseVersion('stage', {}), false, 'main'), /Invalid build SHA/);
+  const packageWeb = readFileSync(new URL('../mobile/poker/package-web.mjs', import.meta.url), 'utf8');
+  assert.match(packageWeb, /MOBILE_POKER_BUILD = Object\.freeze\(' \+ JSON\.stringify\(buildIdentity\(channel, version, stageBilling, config\.sha\)\)/);
+  const configure = readFileSync(new URL('../mobile/poker/configure-android.mjs', import.meta.url), 'utf8');
+  assert.match(configure, /versionName "\$\{version\.name\}"/);
+  assert.match(configure, /versionCode \$\{version\.code\}/);
+  assert.doesNotMatch(readFileSync(new URL('../account.html', import.meta.url), 'utf8'), /mobileBuildFooter/, 'WWW Account stays unchanged');
 });
 
 test('releaseVersion: stage fixed, production valid, invalid or missing inputs throw', () => {

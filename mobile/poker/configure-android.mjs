@@ -92,6 +92,14 @@ export function releaseVersion(channel, env = process.env) {
   throw new Error('Unknown MOBILE_CHANNEL');
 }
 
+// #1429: installed-build identity shown at the bottom of Account. Same inputs as the Gradle versionName/versionCode.
+export function buildIdentity(channel, version, stageBilling, sha) {
+  if (!version || typeof version.name !== 'string' || !Number.isInteger(version.code)) throw new Error('Invalid build version');
+  if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new Error('Invalid build SHA');
+  const variant = channel === 'production' ? 'Production' : (stageBilling ? 'Stage Billing' : 'Stage');
+  return { versionName: version.name, versionCode: version.code, variant, sha: sha.slice(0, 8) };
+}
+
 export function stageBillingEnabled(channel, env = process.env) {
   const mode = env.MOBILE_STAGE_BILLING;
   if (mode === undefined || mode === '' || mode === '0') return false;
