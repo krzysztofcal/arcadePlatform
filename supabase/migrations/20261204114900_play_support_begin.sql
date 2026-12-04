@@ -101,8 +101,9 @@ begin
       end;
       return query select 'AUTHORIZED'::text, slot.id, binding, slot.permit_expires_at;
     elsif p_action in ('begin', 'authorize', 'recover') and (p_action = 'begin' or slot.id = p_intent_id) and (
-      (p_action = 'authorize' and slot.state = 'PREPARED' and slot.native_attempt_id is null
-        and slot.permit_expires_at > checked_at)
+      (slot.state = 'PREPARED' and slot.native_attempt_id is null and
+        ((p_action = 'authorize' and slot.permit_expires_at > checked_at) or
+          (p_action = 'begin' and slot.permit_expires_at <= checked_at)))
       or (slot.state = 'LAUNCH_UNRESOLVED'
         and slot.native_attempt_id = p_attempt_id and slot.attempt_proof_hash = p_proof_hash)
     ) then

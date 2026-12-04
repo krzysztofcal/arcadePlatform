@@ -361,7 +361,17 @@ async function assertPlaySupportAttemptContract(sql) {
       assert.equal((await checkout(other, "cancel", begun.intent_id)).outcome, "DENIED");
       const pristine = await checkout(user, "prepare");
       assert.equal((await checkout(user, "cancel", pristine.intent_id)).outcome, "CLOSED");
-      const current = await checkout(user, "prepare");
+      const legacy = await checkout(user, "prepare");
+      assert.equal((await checkout(user, "begin", null, attempt, proof)).outcome, "DENIED");
+      await tx.unsafe("reset role");
+      await tx`update private.play_support_intents set permit_expires_at = clock_timestamp() - interval '1 second'
+        where id = ${legacy.intent_id}`;
+      await tx.unsafe("set local role play_support_writer");
+      const adopted = await checkout(user, "begin", null, attempt, proof);
+      assert.equal(adopted.outcome, "AUTHORIZED");
+      assert.equal(adopted.intent_id, legacy.intent_id);
+      assert.equal((await checkout(user, "begin", null, freshAttempt, proof)).outcome, "DENIED");
+      const current = adopted;
       assert.notEqual(current.intent_id, pristine.intent_id);
       const authorized = await checkout(user, "authorize", current.intent_id, attempt, proof);
       assert.equal(authorized.outcome, "AUTHORIZED");

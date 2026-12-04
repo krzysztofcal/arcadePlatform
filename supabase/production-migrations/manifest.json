@@ -1498,7 +1498,7 @@
     {
       "file": "20261204114900_play_support_begin.sql",
       "version": "20261204114900",
-      "sha256": "b306cc6d8e1fc581def5ab331480e73a04060b2abdbd22a0f5b988818ad7ba6a",
+      "sha256": "cf199070148fcc4c95d7f3d2d0a0be158cbdd7ccb8c9ffa2972581ffc6dcd93b",
       "category": "needs-production-equivalent",
       "purpose": "#1285 T008.1b idempotent native checkout begin/reissue. Shared Stage apply and Production equivalent require separate OWNER approval."
     }
