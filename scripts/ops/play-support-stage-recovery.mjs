@@ -16,13 +16,20 @@ async function main([deployId, sha, duration]) {
   const stopAt = performance.now() + minutes * 60000;
   while (performance.now() < stopAt) {
     const started = performance.now();
-    const response = await fetch(url, {
-      method: 'POST', headers: { Authorization: 'Bearer ' + bearer }, redirect: 'error',
-      signal: AbortSignal.timeout(Math.max(1, Math.min(15000, Math.floor(stopAt - started))))
+    let response;
+    try {
+      response = await fetch(url, {
+        method: 'POST', headers: { Authorization: 'Bearer ' + bearer }, redirect: 'error',
+        signal: AbortSignal.timeout(Math.max(1, Math.min(15000, Math.floor(stopAt - started))))
+      });
+    } catch (error) {
+      throw new Error(error?.name === 'TimeoutError' ? 'recovery_timeout' : 'recovery_transport');
+    }
+    if (!response.ok) throw new Error(`recovery_http_${response.status}`);
+    const { state, checkoutPaused, voidState } = await response.json().catch(() => {
+      throw new Error('recovery_response');
     });
-    if (!response.ok) throw new Error('runner_unconfirmed');
-    const { state, checkoutPaused, voidState } = await response.json();
-    if (!states.has(state)) throw new Error('runner_unconfirmed');
+    if (!states.has(state)) throw new Error('recovery_state');
     process.stdout.write(state + '\n');
     if (voidState === 'VOID_HISTORY_GAP' || voidState === 'VOID_RETRY') process.stdout.write(voidState + '\n');
     if (checkoutPaused === true) process.stdout.write('STAGE_CHECKOUT_PAUSED_NOTIFY_OWNER\n');
@@ -32,7 +39,9 @@ async function main([deployId, sha, duration]) {
   process.stdout.write('SESSION_ENDED_VERIFY_DISPOSITION\n');
 }
 
-main(process.argv.slice(2)).catch(() => {
-  process.stderr.write('STAGE_RECOVERY_STOPPED_VERIFY_DISPOSITION\n');
+main(process.argv.slice(2)).catch(error => {
+  const reason = /^(invalid_runner_config|recovery_(timeout|transport|response|state|http_[1-5][0-9]{2}))$/.test(error?.message)
+    ? error.message : 'unconfirmed';
+  process.stderr.write(`STAGE_RECOVERY_STOPPED_VERIFY_DISPOSITION ${reason}\n`);
   process.exitCode = 1;
 });
