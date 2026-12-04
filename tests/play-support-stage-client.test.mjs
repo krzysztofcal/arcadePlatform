@@ -13,7 +13,7 @@ const target = (id = 'a') => ({
   origin: `https://${id.repeat(24)}--playkcswh.netlify.app`
 });
 const context = (build = target()) => ({ site, deploy: { context: build.context, id: build.deployId } });
-const body = { action: 'prepare', sku: 'supporter_gold' };
+const body = { action: 'begin', sku: 'supporter_gold', attemptId: user, attemptProof: 'a'.repeat(64) };
 
 function request(name, input, credential = 'arcade-jwt', build = target()) {
   return new Request(build.origin + route(name), {
@@ -44,7 +44,7 @@ function fixture(build = target()) {
         assert.equal(userId, user);
         const restore = sql.includes('play_support_restore_binding');
         calls.push(restore ? 'restore' : 'checkout');
-        return restore ? [{ binding: active ? binding : null }] : [{ outcome: 'PREPARED', intent_id: user }];
+        return restore ? [{ binding: active ? binding : null }] : [{ outcome: 'AUTHORIZED', account_binding: binding, expires_at: new Date(Date.now() + 30000) }];
       } }),
       codec: { encrypt: () => ({ mocked: true }), decrypt: () => 'native-token' },
       publisher: { readPurchase: async () => ({
@@ -78,12 +78,13 @@ test('Stage checkout requires the exact deployment, account and active heartbeat
   assert.equal((await f.intent(request('intent', body), context())).status, 403);
   f.env.PLAY_SUPPORT_STAGE_SALES_ENABLED = '1';
   assert.equal((await f.intent(request('intent', body), context())).status, 409);
-  const cancel = { action: 'cancel', sku: body.sku, intentId: user, attemptId: user, attemptProof: 'a'.repeat(64) };
-  assert.equal((await f.intent(request('intent', cancel), context())).status, 400);
+  assert.equal((await f.intent(request('intent', { ...body, action: 'authorize' }), context())).status, 400);
   assert.deepEqual(f.calls, []);
   f.setHeartbeat();
-  const prepared = await f.intent(request('intent', body), context());
-  assert.deepEqual(await prepared.json(), { outcome: 'PREPARED', intentId: user });
+  const begun = await (await f.intent(request('intent', body), context())).json();
+  assert.equal(begun.outcome, 'AUTHORIZED');
+  assert.equal(begun.accountBinding, binding);
+  assert.equal(typeof begun.permit, 'string');
   assert.deepEqual(f.calls, ['checkout']);
 });
 

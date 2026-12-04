@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 
 const issuer = 'arcade-play-support-stage';
 const audience = 'pl.kcswh.arcadepoker.stage';
@@ -16,7 +16,7 @@ export function createPlaySupportCapabilities(key, now = Date.now) {
       const iat = seconds();
       const exp = Math.min(Math.floor(expiresAt / 1000), iat + 60);
       if (!Number.isFinite(exp) || exp <= iat) return null;
-      const claims = { ...scope, iss: issuer, aud: audience, jti: randomUUID(), iat, exp };
+      const claims = { ...scope, iss: issuer, aud: audience, iat, exp };
       const unsigned = header + '.' + Buffer.from(JSON.stringify(claims)).toString('base64url');
       return unsigned + '.' + sign(unsigned).toString('base64url');
     },
@@ -29,17 +29,17 @@ export function createPlaySupportCapabilities(key, now = Date.now) {
           !/^[A-Za-z0-9_-]{43}$/.test(signature)) return null;
       if (!timingSafeEqual(sign(header + '.' + payload), Buffer.from(signature, 'base64url'))) return null;
       try {
-        const { iss, aud, iat, exp, jti, purpose, binding, sku, intent, attempt } =
+        const { iss, aud, iat, exp, purpose, binding, sku, attempt } =
           JSON.parse(Buffer.from(payload, 'base64url').toString());
         const time = seconds();
         if (iss !== issuer || aud !== audience || !Number.isInteger(iat) || !Number.isInteger(exp) ||
-            iat > time || exp <= time || exp - iat > 60 || !playSupportUuid.test(jti) ||
+            iat > time || exp <= time || exp - iat > 60 ||
             typeof binding !== 'string' || !playSupportBinding.test(binding)) return null;
-        if (purpose === 'restore' && sku === undefined && intent === undefined && attempt === undefined) {
-          return { purpose, binding, jti };
+        if (purpose === 'restore' && sku === undefined && attempt === undefined) {
+          return { purpose, binding };
         }
-        if (purpose === 'launch' && playSupportSkus.has(sku) && playSupportUuid.test(intent) && playSupportUuid.test(attempt)) {
-          return { purpose, binding, sku, intent, attempt, jti };
+        if (purpose === 'launch' && playSupportSkus.has(sku) && playSupportUuid.test(attempt)) {
+          return { purpose, binding, sku, attempt };
         }
         return null;
       } catch {

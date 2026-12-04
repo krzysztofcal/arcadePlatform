@@ -10,7 +10,7 @@ import { createPlaySupportStageRuntime, matchesPlaySupportStage } from './play-s
 import { createPlaySupportVerification } from './play-support-verify.mjs';
 
 const stageUrl = 'https://krydukthwdvccggbyjfw.supabase.co';
-const checkoutKeys = new Set(['action', 'sku', 'intentId', 'attemptId', 'attemptProof']);
+const checkoutKeys = new Set(['action', 'sku', 'attemptId', 'attemptProof']);
 const build = {
   context: BUILD_DEPLOY_CONTEXT, deployId: BUILD_DEPLOY_ID, origin: BUILD_IMMUTABLE_ORIGIN, sha: BUILD_SOURCE_SHA
 };
@@ -34,11 +34,8 @@ async function readIntent(request) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const keys = Object.keys(input);
   if (input.action === 'restore') return keys.length === 1 ? input : null;
-  if (!keys.every(key => checkoutKeys.has(key)) ||
-      !['prepare', 'authorize', 'recover', 'cancel'].includes(input.action)) return null;
-  // An attempt proof binds identity, but does not prove BillingClient was not invoked.
-  // The public route may only cancel an untouched slot.
-  if (input.action === 'cancel' && (keys.includes('attemptId') || keys.includes('attemptProof'))) return null;
+  if (input.action !== 'begin' || keys.length !== checkoutKeys.size ||
+      !keys.every(key => checkoutKeys.has(key))) return null;
   return input;
 }
 
@@ -76,7 +73,7 @@ export function createStagePlayClientEntry(path, route, {
         actor = session.userId;
         try { input = await readIntent(request); } catch { return reply(400); }
         if (!input) return reply(400);
-        if (!['restore', 'cancel'].includes(input.action) &&
+        if (input.action !== 'restore' &&
             (env.PLAY_SUPPORT_STAGE_SALES_ENABLED !== '1' || !testAccounts.has(actor))) return reply(403);
       }
       if (!verification) {
@@ -91,7 +88,7 @@ export function createStagePlayClientEntry(path, route, {
           return row?.binding ?? null;
         });
         checkout = createPlaySupportCheckout({
-          beginSupportSql: runtime.beginSupportSql, canCheckout: async (_, action) => action === 'cancel' || await runtime.store.stageCheckoutSafe(), recoveryHealthy, signingKey
+          beginSupportSql: runtime.beginSupportSql, canCheckout: () => runtime.store.stageCheckoutSafe(), recoveryHealthy, signingKey
         });
         verification = createPlaySupportVerification({
           ...runtime, signingKey, recoveryHealthy, getActiveBinding, allowSubmission: async () => true
