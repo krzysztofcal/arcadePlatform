@@ -351,6 +351,14 @@ async function assertPlaySupportAttemptContract(sql) {
         return row;
       };
       await tx.unsafe("set local role play_support_writer");
+      const freshAttempt = "10000000-0000-4000-8000-000000000002";
+      const begun = await checkout(other, "begin", null, freshAttempt, proof);
+      assert.equal(begun.outcome, "AUTHORIZED");
+      const reissued = await checkout(other, "begin", null, freshAttempt, proof);
+      assert.equal(reissued.intent_id, begun.intent_id);
+      assert.equal((await checkout(other, "begin", null, freshAttempt, Buffer.alloc(32, 2))).outcome, "DENIED");
+      assert.equal((await checkout(user, "begin", null, freshAttempt, proof)).outcome, "DENIED");
+      assert.equal((await checkout(other, "cancel", begun.intent_id)).outcome, "DENIED");
       const pristine = await checkout(user, "prepare");
       assert.equal((await checkout(user, "cancel", pristine.intent_id)).outcome, "CLOSED");
       const current = await checkout(user, "prepare");

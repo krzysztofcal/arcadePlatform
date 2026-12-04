@@ -11,6 +11,7 @@ test('checkout rechecks account gates and signs only the authorized attempt afte
   const attemptProof = 'a'.repeat(64);
   const signingKey = Buffer.alloc(32, 1);
   const now = 1700000000000;
+  let expectedAction = 'recover';
   let gateChecks = 0;
   let commitCount = 0;
   let gateClosesAtCommit = false;
@@ -22,15 +23,15 @@ test('checkout rechecks account gates and signs only the authorized attempt afte
     canCheckout: async currentUser => {
       assert.equal(currentUser, userId);
       gateChecks++;
-      return !gateClosesAtCommit || commitCount === 1;
+      return !gateClosesAtCommit || commitCount === 2;
     },
     beginSupportSql: async run => {
       const row = await run({
         unsafe: async (_, [actor, sku, action, intent, attempt, hash]) => {
           assert.equal(gateChecks, commitCount * 2 + 1);
-          assert.deepEqual([actor, sku, action, intent, attempt], [userId, 'supporter_bronze', 'recover', intentId, attemptId]);
+          assert.deepEqual([actor, sku, action, intent, attempt], [userId, 'supporter_bronze', expectedAction, expectedAction === 'begin' ? null : intentId, attemptId]);
           assert.deepEqual(hash, createHash('sha256').update(Buffer.from(attemptProof, 'hex')).digest());
-          return [{ outcome: 'AUTHORIZED', intent_id: intent, account_binding: accountBinding, expires_at: new Date(now + 61000) }];
+          return [{ outcome: 'AUTHORIZED', intent_id: intentId, account_binding: accountBinding, expires_at: new Date(now + 61000) }];
         }
       });
       commitCount++;
@@ -50,16 +51,23 @@ test('checkout rechecks account gates and signs only the authorized attempt afte
     iss: 'arcade-play-support-stage', aud: 'pl.kcswh.arcadepoker.stage', iat: now / 1000, exp: now / 1000 + 60,
     purpose: 'launch', binding: accountBinding, sku: 'supporter_bronze', intent: intentId, attempt: attemptId
   });
+  recoveryHealthy = async () => true;
+  expectedAction = 'begin';
+  const begun = await checkout(userId, { action: 'begin', sku: input.sku, attemptId, attemptProof });
+  assert.equal(begun.outcome, 'AUTHORIZED');
+  assert.equal(begun.intentId, intentId);
+  expectedAction = 'recover';
   gateClosesAtCommit = true;
   assert.deepEqual(await checkout(userId, input), { outcome: 'DENIED' });
   assert.deepEqual(await checkout(userId, input), { outcome: 'DENIED' });
-  assert.equal(commitCount, 2);
+  assert.equal(commitCount, 3);
   assert.deepEqual(await checkout(userId, { ...input, action: 'cancel' }), { outcome: 'DENIED' });
-  assert.equal(commitCount, 2);
+  assert.equal(commitCount, 3);
   gateClosesAtCommit = false;
   recoveryHealthy = async () => false;
   assert.deepEqual(await checkout(userId, { action: 'prepare', sku: input.sku }), { outcome: 'DENIED' });
   recoveryHealthy = async () => { throw new Error('redis unavailable'); };
   assert.deepEqual(await checkout(userId, { ...input, action: 'authorize' }), { outcome: 'DENIED' });
-  assert.equal(commitCount, 2);
+  assert.equal(commitCount, 3);
+
 });

@@ -20,10 +20,11 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, recove
   // Only a trusted transport may supply the current, independently verified userId.
   return async function checkout(userId, input) {
     const { action, sku, intentId = null, attemptId = null, attemptProof = null } = input ?? {};
-    const launch = action === 'authorize' || action === 'recover';
+    const begin = action === 'begin';
+    const launch = begin || action === 'authorize' || action === 'recover';
     if (typeof userId !== 'string' || !uuid.test(userId) || !skus.has(sku) ||
         !(launch || action === 'prepare' || action === 'cancel') ||
-        (action === 'prepare' ? intentId !== null : typeof intentId !== 'string' || !uuid.test(intentId)) ||
+        (begin || action === 'prepare' ? intentId !== null : typeof intentId !== 'string' || !uuid.test(intentId)) ||
         (launch
           ? typeof attemptId !== 'string' || !uuid.test(attemptId) ||
             typeof attemptProof !== 'string' || !proof.test(attemptProof)
@@ -45,14 +46,15 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, recove
     }
     if (row?.outcome === 'CLOSED' && action === 'cancel') return { outcome: row.outcome };
     if (row?.outcome === 'BLOCKED') return { outcome: row.outcome };
-    if (row?.outcome !== 'AUTHORIZED' || !launch || row.intent_id !== intentId ||
+    if (row?.outcome !== 'AUTHORIZED' || !launch || !uuid.test(row.intent_id ?? '') ||
+        (!begin && row.intent_id !== intentId) ||
         !playSupportBinding.test(row.account_binding ?? '')) return { outcome: 'DENIED' };
 
     if (!await runnerReady() || await canCheckout(userId) !== true) return { outcome: 'DENIED' };
     const permit = capabilities.issue({
-      purpose: 'launch', binding: row.account_binding, sku, intent: intentId, attempt: attemptId
+      purpose: 'launch', binding: row.account_binding, sku, intent: row.intent_id, attempt: attemptId
     }, new Date(row.expires_at).getTime());
     if (!permit) return { outcome: 'DENIED' };
-    return { outcome: 'AUTHORIZED', intentId, attemptId, accountBinding: row.account_binding, permit };
+    return { outcome: 'AUTHORIZED', intentId: row.intent_id, attemptId, accountBinding: row.account_binding, permit };
   };
 }

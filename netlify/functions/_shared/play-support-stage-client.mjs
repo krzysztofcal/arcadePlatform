@@ -35,7 +35,7 @@ async function readIntent(request) {
   const keys = Object.keys(input);
   if (input.action === 'restore') return keys.length === 1 ? input : null;
   if (!keys.every(key => checkoutKeys.has(key)) ||
-      !['prepare', 'authorize', 'recover', 'cancel'].includes(input.action)) return null;
+      !['begin', 'prepare', 'authorize', 'recover', 'cancel'].includes(input.action)) return null;
   // An attempt proof binds identity, but does not prove BillingClient was not invoked.
   // The public route may only cancel an untouched slot.
   if (input.action === 'cancel' && (keys.includes('attemptId') || keys.includes('attemptProof'))) return null;
