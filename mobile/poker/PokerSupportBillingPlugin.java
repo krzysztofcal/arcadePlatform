@@ -7,6 +7,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
+import android.util.Log;
 import com.android.billingclient.api.BillingClient;
 import com.android.billingclient.api.BillingClientStateListener;
 import com.android.billingclient.api.BillingResult;
@@ -44,6 +45,7 @@ import java.util.List;
 
 @CapacitorPlugin(name = "PokerSupportBilling")
 public class PokerSupportBillingPlugin extends Plugin {
+    private static final String LOG_TAG = "StagePlayBilling";
     private static final List<String> SKUS =
         Arrays.asList("supporter_bronze", "supporter_silver", "supporter_gold");
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -53,9 +55,11 @@ public class PokerSupportBillingPlugin extends Plugin {
     private PlayCheckoutFence fence;
     private String currentAccount;
     private Operation active;
+    private int nextOperation;
 
     private static final class Operation {
         final PluginCall call;
+        final int number;
         final PlayBillingPreviewTarget target = new PlayBillingPreviewTarget();
         BillingClient client;
         String permit;
@@ -63,7 +67,10 @@ public class PokerSupportBillingPlugin extends Plugin {
         boolean submitting;
         Runnable timeout;
 
-        Operation(PluginCall call) { this.call = call; }
+        Operation(PluginCall call, int number) {
+            this.call = call;
+            this.number = number;
+        }
     }
 
     @Override
@@ -129,7 +136,7 @@ public class PokerSupportBillingPlugin extends Plugin {
                 call.reject("account_changed");
                 return;
             }
-            Operation op = new Operation(call);
+            Operation op = new Operation(call, ++nextOperation);
             active = op;
             String slot = sku == null ? null : account + ":" + sku;
             PlayCheckoutFence.Attempt attempt;
@@ -230,7 +237,9 @@ public class PokerSupportBillingPlugin extends Plugin {
             op.permit = permit;
             op.permitDeadline = deadline;
             try {
-                if (!ok(op.client.launchBillingFlow(activity,params))) finish(op,"restore_required");
+                BillingResult launch = op.client.launchBillingFlow(activity,params);
+                Log.i(LOG_TAG, "launch operation=" + op.number + " code=" + launch.getResponseCode());
+                if (!ok(launch)) finish(op,"restore_required");
             } catch (RuntimeException error) {
                 finish(op,"restore_required");
             }
@@ -238,7 +247,10 @@ public class PokerSupportBillingPlugin extends Plugin {
     }
 
     private void purchased(Operation op, BillingResult result, List<Purchase> purchases) {
-        if (active != op || op.permit == null || op.submitting) return;
+        boolean currentLaunch = active == op && op.permit != null && !op.submitting;
+        Log.i(LOG_TAG, "update operation=" + op.number + " code=" + result.getResponseCode()
+            + " currentLaunch=" + currentLaunch + " hasPurchases=" + (purchases != null && !purchases.isEmpty()));
+        if (!currentLaunch) return;
         String permit = op.permit;
         op.permit = null;
         if (!ok(result) || purchases == null || purchases.isEmpty()) {
