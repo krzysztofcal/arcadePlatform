@@ -1501,6 +1501,13 @@
       "sha256": "cf199070148fcc4c95d7f3d2d0a0be158cbdd7ccb8c9ffa2972581ffc6dcd93b",
       "category": "needs-production-equivalent",
       "purpose": "#1285 T008.1b idempotent native checkout begin/reissue. Shared Stage apply and Production equivalent require separate OWNER approval."
+    },
+    {
+      "file": "20261204115200_play_support_operator_disposition.sql",
+      "version": "20261204115200",
+      "sha256": "b9a283f2662b726750a62e81ecdb0b93449dc1a1ce44bce9d6a91b919e01c95c",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T008.1b Stage-only audited operator disposition. Separate approval required for shared apply and every use."
     }
   ]
 }

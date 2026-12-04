@@ -399,6 +399,27 @@ async function assertPlaySupportAttemptContract(sql) {
       const recovered = await checkout(user, "recover", current.intent_id, attempt, proof);
       assert.equal(recovered.outcome, "AUTHORIZED");
       assert.equal(recovered.intent_id, current.intent_id);
+      await tx.unsafe("reset role");
+      const dispositionName = 'private.play_support_close_stage_intent(uuid,uuid,text,text)';
+      const [writer] = await tx`select has_function_privilege('play_support_writer', ${dispositionName}, 'EXECUTE') as allowed`;
+      assert.equal(writer.allowed, false);
+      const close = async (actor, id, caseRef = "SUPPORT-123") => {
+        const [row] = await tx`select private.play_support_close_stage_intent(
+          ${actor}::uuid, ${id}::uuid, 'operator', ${caseRef}) as closed`;
+        return row.closed;
+      };
+      assert.equal(await close(other, begun.intent_id), false);
+      await tx`update private.play_support_inbox set lease_until = null, next_check_at = null where token_hash = ${oldHash}`;
+      assert.equal(await close(user, begun.intent_id), false);
+      assert.equal(await close(other, begun.intent_id, ""), false);
+      assert.equal(await close(other, begun.intent_id), true);
+      assert.equal(await close(other, begun.intent_id), false);
+      const [audit] = await tx`select state, close_reason, support_case_ref, support_operator
+        from private.play_support_intents where id = ${begun.intent_id}`;
+      assert.deepEqual({ ...audit }, {
+        state: "CLOSED", close_reason: "SUPPORT", support_case_ref: "SUPPORT-123", support_operator: "operator",
+      });
+
       throw rollback;
     });
   } catch (error) {
