@@ -81,6 +81,16 @@ WWW Deploy Preview exact PR SHA -> Stage Supabase + WS Preview; Stage APK same e
 - Between windows retain the Publisher key only in existing restricted custody with Stage-app-scoped grants. Historical snapshots may still contain credentials. An expired deploy-bound bearer and a non-reused writer password prevent normal recovery and checkout from reopening there. They do not revoke direct Google API use if a Publisher key is extracted. Keep old snapshots off all live aliases, fallback and Split Testing targets. A historical intent or verify handler may still answer GET with 405. A successful historical payment operation, recovery request or DB connection, or suspected credential exposure, requires immediate containment. Record every credential-bearing deploy ID created in the window for deferred retirement under T024. No rotation or new infrastructure is needed between clean windows.
 
 
+#### Supervised window handoff
+
+For a separately authorized window, carry one receipt from preparation through cleanup. Reuse the reviewed helpers and the protected workflow. Record the clean baseline deploy, frozen source, previous cleanup readback and target binding/SKU once. Archive the prior expired journal intact before creating a new one. Record the new immutable deploy and numerical remaining lifetime before admitting the writer. Configuration values and credentials stay outside the receipt.
+
+Admission may ignore closed intent history. Check the target binding/SKU for an open intent and check any unresolved receipts, due inbox work or active leases the Stage sweep could touch. If present, stop and retain the evidence. A failed stage prints only the operation and sanitized status. READY still requires restricted writer identity, the initial sweep and direct heartbeat verification.
+
+For the future callback attribution proof, record the supported client, launch context and sanitized result source. Exercise cancellation, synchronous failure, and an unrelated or delayed update arriving while a different launch is active. Verify a positive token can still reconcile independently. Keep automatic closure and linkage disabled if the client cannot distinguish these cases. No order confirmation or signed release is authorized by this plan.
+
+Keep the same receipt for writer shutdown, heartbeat expiry, removal of temporary values, the clean rebuild and historical recovery rejection. Track any credential-bearing deploy under T024. Never rebuild merely to clear an unresolved intent.
+
 ### B3. One-order Stage RTDN-OFF exception
 
 The [2026-12-03 OWNER decision](https://github.com/krzysztofcal/arcadePlatform/issues/1285#issuecomment-7377739151) waives the positive Stage RTDN target and audience check for one immediate supervised Bronze license order at PLN 6.09. Apply the exception only after this revision is merged and read-only provider evidence establishes isolation. Verify the Play Console RTDN setting for `pl.kcswh.arcadepoker.stage`. If a topic is configured, verify all subscriptions on that topic, including cross-project subscriptions, and any downstream consumer. Require evidence that none can route Stage payment work to Production or an unintended active endpoint. A 404 on the clean #1418 Preview is insufficient. Stop with checkout OFF if the route cannot be accounted for. Do not configure or send RTDN for this test.
