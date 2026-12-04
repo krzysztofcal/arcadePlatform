@@ -197,7 +197,29 @@
       exchanging = false;
     }
   }
+  // #1429: plain-text build identity at the bottom of Account (APK only; no network, no user data).
+  function renderBuildFooter(){
+    var build = window.MOBILE_POKER_BUILD;
+    var main = document.querySelector('main.layout');
+    if (!build || !main || document.getElementById('mobileBuildFooter')) return;
+    var siteFooter = document.querySelector('footer.site-footer');
+    var footer = document.createElement('div');
+    footer.id = 'mobileBuildFooter';
+    footer.className = 'mobile-build-footer';
+    var line1 = document.createElement('div');
+    line1.textContent = 'Arcade Poker \u00b7 v' + build.versionName + ' (' + build.versionCode + ')';
+    var line2 = document.createElement('div');
+    line2.textContent = build.variant + ' \u00b7 ' + build.sha;
+    footer.appendChild(line1);
+    footer.appendChild(line2);
+    // Very bottom of the page: after the shared site footer when present, otherwise at the end of the content.
+    if (siteFooter && siteFooter.parentNode) siteFooter.parentNode.insertBefore(footer, siteFooter.nextSibling);
+    else main.appendChild(footer);
+  }
   document.addEventListener('DOMContentLoaded', function(){
+    if (window.location.pathname === '/account.html') {
+      try { renderBuildFooter(); } catch (_err){ klog('mobile:build_footer_failed'); }
+    }
     try {
       browser = plugin('Browser');
       app = plugin('App');
