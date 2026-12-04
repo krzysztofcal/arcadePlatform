@@ -10,7 +10,7 @@
 | # | Requirement | Status | Evidence / gap |
 |---|---|---|---|
 | 1 | Login works inside the packaged app | **PASS** | Production uses native Google sign-in (Credential Manager → `signInWithIdToken`) and email/password. Stage uses browser OAuth. OWNER device PASS on Play Internal Production `1.0.3` (vc 4): sign-in, persistence and automatic Google photo import (#1300, #1307, #1427). |
-| 2 | Reviewer access to login-gated features | **OPEN — OWNER** | Online play, profile and CH need an account; Poker Offline does not. In Play Console → App content → **App access**, enter a dedicated Production test account (email/password) and short instructions. Use an account with no financial or personal data. |
+| 2 | Reviewer access to login-gated features | **PASS** | Play Console → App content → App access is configured with a dedicated reviewer account ("Arcade Poker reviewer account", email/password). The OWNER confirmed it 2026-12-04 and keeps the credentials current; they are not recorded here. Online play, profile and CH need an account; Poker Offline does not. |
 | 3 | In-app account deletion path | **PASS** (one device spot check left) | The in-app path is Account → Delete account (#1117 backend, #1135 UI). It is enabled on Production: `POST /.netlify/functions/account-delete` without auth returns 401, while the disabled state would return 503 (`account_deletion_unavailable`). OWNER: confirm once that the button is visible in `1.0.3` while signed in. |
 | 4 | Web deletion resource (usable after uninstall) | **PASS** | `https://play.kcswh.pl/account.html#account-deletion` loads for a guest in PL and EN. It names "Arcade Poker", gives the steps (sign in → Delete account → confirm) and a no-login alternative (`contact@kcswh.pl`). This meets Google's criteria: functional, app name, prominent pathway, request possible without the app. *Optional:* add a link to Privacy `#account-deletion` for the list of what is kept. |
 | 5 | Retention disclosure for partial deletion | **PASS** | Privacy a8 (LIVE), section `#account-deletion` (anchor link): the process removes the profile and sign-in identity after game participation and the virtual balance are handled. Logs, backups and integrity records are not promised to be deleted immediately. Settled-history retention (12-month cap, #1157) is described in the retention section. Google allows retention for security, fraud or regulatory reasons if it is disclosed in the privacy policy. *Nit:* the sentence "Request account deletion in Account **when the feature is available**" is outdated now that the feature is live. Change it only with the next legal version; on its own it does not require a new version. |
@@ -20,11 +20,10 @@
 
 ## OWNER actions in Play Console (no agent can do these)
 
-1. **App access:** add the reviewer test account and instructions (row 2).
-2. **Data safety → export the current CSV** and share it. The export contains no secrets. I will compare it with the live features (row 7) and prepare a corrected CSV for you to import. Nothing is submitted without your review.
-3. **Data safety → Data deletion:** check that it says account deletion is available, with the URL `https://play.kcswh.pl/account.html#account-deletion`.
-4. **Store settings → Privacy policy URL:** check that it is `https://play.kcswh.pl/legal/privacy.en.html`.
-5. **Device:** confirm the Delete account button in `1.0.3` (row 3).
+1. **Data safety → export the current CSV** and share it. The export contains no secrets. I will compare it with the live features (row 7) and prepare a corrected CSV for you to import. Nothing is submitted without your review.
+2. **Data safety → Data deletion:** check that it says account deletion is available, with the URL `https://play.kcswh.pl/account.html#account-deletion`.
+3. **Store settings → Privacy policy URL:** check that it is `https://play.kcswh.pl/legal/privacy.en.html`.
+4. **Device:** confirm the Delete account button in `1.0.3` (row 3).
 
 ## Not P04 (tracked elsewhere)
 
