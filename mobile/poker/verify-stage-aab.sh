@@ -17,7 +17,8 @@ grep -q 'android:scheme="arcadepoker-stage"' "$work/manifest.xml"
 node --input-type=module - "$aab" "$(dirname "$0")/stage-public.json" "$work/manifest.xml" <<'JS'
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const [, , aab, stageConfig, manifestPath] = process.argv;
 const manifest = readFileSync(manifestPath,"utf8");
@@ -36,9 +37,10 @@ if (process.env.MOBILE_STAGE_BILLING === "1") {
   throw new Error("unexpected_stage_aab_billing_identity");
 }
 const script = execFileSync("unzip", ["-p", aab, "base/assets/public/mobile/config.js"], { encoding: "utf8" });
-const match = /^window\.MOBILE_POKER_CONFIG = (\{.*\});\n$/s.exec(script);
-if (!match) throw new Error("stage_aab_config_missing");
-const packaged = JSON.parse(match[1]);
+const { verifyPackagedConfig } = await import(pathToFileURL(resolve(dirname(stageConfig), "configure-android.mjs")));
+const packaged = verifyPackagedConfig(script, "stage", {
+  name: process.env.MOBILE_VERSION_NAME, code: Number(process.env.MOBILE_VERSION_CODE)
+}, process.env.MOBILE_STAGE_BILLING === "1", process.env.SOURCE_SHA);
 const stage = JSON.parse(readFileSync(stageConfig, "utf8"));
 const pr = process.env.PR_NUMBER;
 if (!/^[1-9][0-9]*$/.test(pr ?? "") ||

@@ -100,6 +100,20 @@ export function buildIdentity(channel, version, stageBilling, sha) {
   return { versionName: version.name, versionCode: version.code, variant, sha: sha.slice(0, 8) };
 }
 
+export function verifyPackagedConfig(script, channel, version, stageBilling, sha) {
+  const match = /^window\.MOBILE_POKER_CONFIG = (\{[^\r\n]*\});\nwindow\.MOBILE_POKER_BUILD = Object\.freeze\((\{[^\r\n]*\})\);\n(?![\s\S])/.exec(script);
+  if (!match) throw new Error('packaged_config_format');
+  const config = JSON.parse(match[1]);
+  const identity = JSON.parse(match[2]);
+  if (JSON.stringify(config) !== match[1] || JSON.stringify(identity) !== match[2]) {
+    throw new Error('packaged_config_format');
+  }
+  if (match[2] !== JSON.stringify(buildIdentity(channel, version, stageBilling, sha))) {
+    throw new Error('packaged_build_identity_mismatch');
+  }
+  return config;
+}
+
 // #1442: launcher icon built from the splash mark; Stage gets a distinct background so the two apps differ on the home screen.
 export const LAUNCHER_BACKGROUND = Object.freeze({ production: '#0a0f14', stage: '#7a5200' });
 const LAUNCHER_TEMPLATE_PNGS = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']

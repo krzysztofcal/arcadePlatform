@@ -18,6 +18,7 @@ import {
   releaseVersion,
   stageBillingEnabled,
   buildIdentity,
+  verifyPackagedConfig,
   LAUNCHER_BACKGROUND,
   launcherIconResources,
   googleWebClientId,
@@ -1056,4 +1057,20 @@ test('PokerDiagnosticsPlugin enforces native eligibility, consent state machine,
   assert.equal(getConsentBody.includes('initializeApp'), false, 'getConsent must not initialize Firebase');
   assert.equal(getConsentBody.includes('FirebaseCrashlytics'), false, 'getConsent must not touch Crashlytics');
   assert.equal(pluginSrc.includes('sendUnsentReports'), false, 'never calls sendUnsentReports');
+});
+
+test('AAB verification accepts only the generated config and matching build identity', () => {
+  const sha = 'a'.repeat(40);
+  const version = { name: '0.1.2', code: 3 };
+  const config = { sha, apiOrigin: 'https://deploy-preview-1444--playkcswh.netlify.app' };
+  const assignments = (channel, billing, identity = buildIdentity(channel, version, billing, sha)) =>
+    'window.MOBILE_POKER_CONFIG = ' + JSON.stringify(config) + ';\n' +
+    'window.MOBILE_POKER_BUILD = Object.freeze(' + JSON.stringify(identity) + ');\n';
+  const script = assignments('stage', true);
+  assert.deepEqual(verifyPackagedConfig(script, 'stage', version, true, sha), config);
+  assert.deepEqual(verifyPackagedConfig(assignments('production', false), 'production', version, false, sha), config);
+  assert.throws(() => verifyPackagedConfig(script + 'alert(1);\n', 'stage', version, true, sha), /config_format/);
+  assert.throws(() => verifyPackagedConfig(script.replace('\nwindow.MOBILE_POKER_BUILD', '\nalert(1);\nwindow.MOBILE_POKER_BUILD'), 'stage', version, true, sha), /config_format/);
+  assert.throws(() => verifyPackagedConfig(assignments('stage', false), 'stage', version, true, sha), /build_identity_mismatch/);
+  assert.throws(() => verifyPackagedConfig(script, 'stage', { ...version, code: 4 }, true, sha), /build_identity_mismatch/);
 });

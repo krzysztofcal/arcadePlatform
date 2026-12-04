@@ -134,10 +134,11 @@ jobs:
           (node --version; java -version 2>&1; cat android/variables.gradle; cat android/gradle/wrapper/gradle-wrapper.properties; ./android/gradlew -p android --version; df -h .) > artifacts/toolchain.txt
 
           export AAB_DEST="$AAB_DEST"
-          node -e '
-            const fs = require("node:fs");
-            const cp = require("node:child_process");
-            const crypto = require("node:crypto");
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import cp from "node:child_process";
+            import crypto from "node:crypto";
+            import { verifyPackagedConfig } from "./configure-android.mjs";
 
             const manifest = fs.readFileSync("artifacts/manifest.txt", "utf8");
             const aabPath = process.env.AAB_DEST;
@@ -199,9 +200,9 @@ jobs:
 
             // 8. Packaged config.js must equal the pinned Production endpoints exactly.
             const configJs = cp.execFileSync("unzip", ["-p", aabPath, "base/assets/public/mobile/config.js"], { encoding: "utf8" });
-            const configMatch = configJs.match(/^window\.MOBILE_POKER_CONFIG = (\{.*\});\n$/s);
-            if (!configMatch) throw new Error("Unexpected packaged config.js format");
-            const packaged = JSON.parse(configMatch[1]);
+            const packaged = verifyPackagedConfig(configJs, "production", {
+              name: expectedName, code: Number(expectedCode)
+            }, false, process.env.SOURCE_SHA);
             const pinned = JSON.parse(fs.readFileSync("production-public.json", "utf8"));
             for (const field of ["apiOrigin", "supabaseUrl", "wsUrl", "supabaseAnonKey"]) {
               if (packaged[field] !== pinned[field]) throw new Error("Packaged config.js " + field + " differs from production-public.json");
