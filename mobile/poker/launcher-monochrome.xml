@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- #1442 themed (monochrome) icon: ring and spade of the splash mark, without the filled disc. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="120" android:viewportHeight="120">
+    <path android:fillColor="#00000000" android:strokeColor="#ffffff" android:strokeWidth="3" android:pathData="M60,26 A34,34 0,1 0,60,94 A34,34 0,1 0,60,26" />
+    <path android:fillColor="#ffffff" android:pathData="M60,39 C53,47 43,51 43,61 C43,69 53,73 58,66 L55,80 L65,80 L62,66 C67,73 77,69 77,61 C77,51 67,47 60,39 Z" />
+</vector>
