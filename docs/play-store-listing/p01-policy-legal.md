@@ -1,6 +1,6 @@
 # P01: Policy and legal early gate (#1140)
 
-**Status:** working audit, 2026-12-04. This is not legal advice and not a Google decision. It does not authorize any Play Console, pricing or Production change. The OWNER decides; a lawyer can confirm.
+**Status:** working audit, 2026-12-04. **PARKED by OWNER 2026-12-05:** the OWNER intends to ship Supporter Badges (#1285) before public release, so rows 2, 3 and 6 and decision D3 must be redone with paid badges in scope before submission. This is not legal advice and not a Google decision. It does not authorize any Play Console, pricing or Production change. The OWNER decides; a lawyer can confirm.
 **Scope:** Arcade Poker Production (`pl.kcswh.arcadepoker`). Current state: Play Internal only (`1.0.3`, vc 4). Production, open and closed tracks have no release.
 **Sources were read on 2026-12-04.** Short quotes are given below; the links are the authority.
 
