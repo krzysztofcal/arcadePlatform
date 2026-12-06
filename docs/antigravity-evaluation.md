@@ -270,3 +270,10 @@ than retrying indefinitely.
   - full `Android Diagnostics QA` (`scenarios=all`) PASS on 7a34bceb (run 47123330799);
   - the first two QA runs failed because they were dispatched from `main` with the old harness (coordinator error).
 - On the critical path. Coordinator about 4 h including CI and quota waits (estimate). Coordinator tokens unknown; no measured net saving. The weekly agy quota is now exhausted.
+
+### Attempt 29 — #1285 VC5 late Play purchase recovery (Claude Code)
+
+- Two runs: the initial task (timeout result while the sheet is open, plus resume-triggered pending restore) and one follow-up for resume before the delayed callback (late BillingClient bounded to 10 minutes, one queued recovery). Both DONE on the first attempt with no gate denials. CLI-reported tokens: 268,771 (initial); 331,661 (follow-up).
+- Quality: minimal diff in the two client files plus one fundamental node test (cases a–e). Capacitor 8.5.3 `handleOnResume`/`notifyListeners`/`addListener` behaviour was checked against the package sources. No existing assertions changed and no fixture literals in production code. No JDK on the host, so `PlayCheckoutFenceTest` runs in CI only.
+- Coordinator review found no defects. The coordinator reran the tests (34 pass, 1 keytool skip).
+- On the critical path. Coordinator about 30 min including review (estimate). Coordinator tokens unknown; no measured net saving.
