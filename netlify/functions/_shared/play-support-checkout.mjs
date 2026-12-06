@@ -32,7 +32,7 @@ export function createPlaySupportCheckout({ beginSupportSql, canCheckout, recove
       );
       return result;
     });
-    if (row?.outcome === 'CLOSED') return { outcome: 'CLOSED' };
+    if (row?.outcome === 'EXPIRED' || row?.outcome === 'RESERVED') return { outcome: row.outcome };
     if (row?.outcome !== 'AUTHORIZED' || !playSupportBinding.test(row.account_binding ?? '') ||
         !await runnerReady() || await canCheckout(userId) !== true) return { outcome: 'DENIED' };
 

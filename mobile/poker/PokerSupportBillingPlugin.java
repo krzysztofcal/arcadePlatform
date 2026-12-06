@@ -202,13 +202,16 @@ public class PokerSupportBillingPlugin extends Plugin {
         request(op,"intent",token,object("action","begin","sku",sku,
             "attemptId",attempt.id,"attemptProof",attempt.proof), reply -> {
             String outcome = reply.optString("outcome");
-            if (mayReplace && "CLOSED".equals(outcome)) {
+            if (mayReplace && "EXPIRED".equals(outcome)) {
                 try {
                     requestLaunch(op,token,sku,slot,fence.start(slot,attempt),product,offerToken,false);
                 } catch (RuntimeException error) { finish(op,"storage_unavailable"); }
                 return;
             }
-            if (attempt.invoked) { finish(op,"restore_required"); return; }
+            if ("RESERVED".equals(outcome) || (attempt.invoked && "AUTHORIZED".equals(outcome))) {
+                finish(op,"checkout_reserved");
+                return;
+            }
             String binding = reply.optString("accountBinding");
             String permit = reply.optString("permit");
             long deadline = launchDeadline(reply,permit,binding,sku,attempt);
@@ -415,8 +418,7 @@ public class PokerSupportBillingPlugin extends Plugin {
                 !attempt.id.equals(claims.optString("attempt")) ||
                 started < 0 || issued < 0 || expiry < issued || expiry-issued > 60 || serverDate < 0 ||
                 issued > serverDate/1000+1 || expiry < serverDate/1000) return 0;
-            // HTTP Date has second resolution. Subtract a second and charge all request time to the permit.
-            return started + (expiry-serverDate/1000-1)*1000;
+            return PlayCheckoutFence.launchDeadline(expiry, serverDate, started);
         } catch (JSONException | IllegalArgumentException error) { return 0; }
     }
 

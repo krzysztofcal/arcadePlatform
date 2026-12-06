@@ -12,11 +12,13 @@
     title: 'Odznaki wspierających', load: 'Pokaż ceny w Google Play', restore: 'Przywróć zakupy',
     unavailable: 'Zakupy są teraz niedostępne.', submitted: 'Przekazano zakup do sprawdzenia.',
     restore_checked: 'Sprawdzono zakupy dla tego konta.', restore_required: 'Sprawdź zakupy przez Przywróć zakupy.',
+    checkout_reserved: 'Zakup był niedawno rozpoczęty. Przywróć zakupy lub spróbuj ponownie za kilka minut.',
     bronze: 'Brązowa', silver: 'Srebrna', gold: 'Złota'
   } : {
     title: 'Supporter badges', load: 'Show Google Play prices', restore: 'Restore purchases',
     unavailable: 'Purchases are currently unavailable.', submitted: 'Purchase submitted for verification.',
     restore_checked: 'Checked purchases for this account.', restore_required: 'Use Restore purchases to check any existing purchase.',
+    checkout_reserved: 'A purchase was started recently. Restore purchases or try again in a few minutes.',
     bronze: 'Bronze', silver: 'Silver', gold: 'Gold'
   };
   var panel = document.createElement('section');

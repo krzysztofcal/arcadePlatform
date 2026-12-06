@@ -272,16 +272,19 @@ async function assertPlaySupportProcessor(sql) {
 
   try {
     await sql`insert into auth.users (id) values (${user}), (${other})`;
-    const launch = { action: "begin", sku, attemptId: crypto.randomUUID(), attemptProof };
-    const authorized = await (await checkout(user, launch)).json();
-    assert.equal(authorized.outcome, "AUTHORIZED");
+    const attempts = [0, 1].map(() => ({ action: "begin", sku, attemptId: crypto.randomUUID(), attemptProof }));
+    const launches = await Promise.all(attempts.map(async attempt => (await checkout(user, attempt)).json()));
+    assert.deepEqual(launches.map(result => result.outcome).sort(), ["AUTHORIZED", "RESERVED"]);
+    const winner = launches.findIndex(result => result.outcome === "AUTHORIZED");
+    const launch = attempts[winner];
+    const authorized = launches[winner];
     accountBinding = authorized.accountBinding;
     const reissued = await (await checkout(user, launch)).json();
     assert.equal(reissued.outcome, "AUTHORIZED");
     assert.equal(reissued.accountBinding, accountBinding);
     assert.equal((await checkout(other, launch)).status, 409);
 
-    await submit(authorized.permit);
+    await submit((await (await checkout(user, { action: "restore" })).json()).permit);
     const [pending] = await observer`
       select r.provider_state, r.fulfilment, i.next_check_at, i.lease_until
       from private.play_support_receipts r join private.play_support_inbox i using (token_hash)
@@ -355,65 +358,58 @@ async function assertPlaySupportAttemptContract(sql) {
       assert.equal((await begin(user, attempt)).outcome, "AUTHORIZED");
       assert.equal((await begin(other, attempt)).outcome, "DENIED");
       assert.equal((await begin(user, attempt, Buffer.alloc(32, 2))).outcome, "DENIED");
-      assert.equal((await begin(user, crypto.randomUUID())).outcome, "DENIED");
+      assert.equal((await begin(user, crypto.randomUUID())).outcome, "RESERVED");
 
-      // A receipt for a previous intent can arrive again after a new launch.
       await tx.unsafe("reset role");
-      const pendingAttempt = crypto.randomUUID();
-      await tx`insert into private.play_support_receipts (package_name, token_hash, binding_id, sku, provider_state, is_test)
-        select ${packageName}, ${Buffer.alloc(32, 4)}, id, ${sku}, 'PENDING', true
-        from private.play_support_bindings where user_id = ${other} and environment = 'stage'`;
+      const [initial] = await tx`
+        select created_at, permit_expires_at, reservation_expires_at
+        from private.play_support_intents where id = ${attempt}`;
+      assert.equal(initial.permit_expires_at - initial.created_at, 60_000);
+      assert.equal(initial.reservation_expires_at - initial.created_at, 300_000);
+      const nearEnd = new Date(Date.now() + 25_000);
+      await tx`update private.play_support_intents set reservation_expires_at = ${nearEnd},
+        permit_expires_at = clock_timestamp() where id = ${attempt}`;
       await tx.unsafe("set local role play_support_writer");
-      assert.equal((await begin(other, pendingAttempt)).outcome, "DENIED");
+      assert.equal((await begin(user, attempt)).expires_at.valueOf(), nearEnd.valueOf());
+
       await tx.unsafe("reset role");
-      assert.equal((await tx`select id from private.play_support_intents where id = ${pendingAttempt}`).length, 0);
-      const oldHash = Buffer.alloc(32, 3);
-      const oldIntent = crypto.randomUUID();
+      const historical = crypto.randomUUID();
       await tx`insert into private.play_support_intents
-        (id, binding_id, sku, state, permit_expires_at, closed_at, close_reason)
-        values (${oldIntent}, ${authorized.account_binding}, ${sku}, 'CLOSED', clock_timestamp(), clock_timestamp(), 'PERMIT_EXPIRED')`;
-      await tx`insert into private.play_support_receipts
-        (package_name, token_hash, binding_id, intent_id, sku, provider_state, is_test)
-        values (${packageName}, ${oldHash}, ${authorized.account_binding}, ${oldIntent}, ${sku}, 'REVOKED', true)`;
-      await tx`insert into private.play_support_inbox (token_hash, package_name, generation, lease_until)
-        values (${oldHash}, ${packageName}, 1, clock_timestamp() + interval '30 seconds')`;
-      await tx`update private.play_support_intents set created_at = clock_timestamp() - interval '25 hours',
-        permit_expires_at = clock_timestamp() - interval '1 hour' where id = ${attempt}`;
-
+        (id, binding_id, sku, state, native_attempt_id, attempt_proof_hash, permit_expires_at)
+        select ${historical}, id, ${sku}, 'LAUNCH_UNRESOLVED', ${historical}, ${proof}, clock_timestamp() - interval '1 day'
+        from private.play_support_bindings where user_id = ${other} and environment = 'stage'`;
+      await tx`update private.play_support_intents set reservation_expires_at = clock_timestamp(),
+        permit_expires_at = clock_timestamp() - interval '1 second' where id = ${attempt}`;
+      const hash = Buffer.alloc(32, 4);
+      await tx`insert into private.play_support_receipts (package_name, token_hash, binding_id, sku, provider_state, is_test)
+        values (${packageName}, ${hash}, ${authorized.account_binding}, ${sku}, 'UNKNOWN', true)`;
       await tx.unsafe("set local role play_support_writer");
-      const [replay] = await tx`select * from arcade_play_api.play_support_apply_purchase(
-        ${packageName}, ${oldHash}, 1::bigint, ${authorized.account_binding}, ${sku}, 'PURCHASED', true, null, null, false)`;
-      assert.equal(replay.outcome, "TERMINAL");
       assert.equal((await begin(user, crypto.randomUUID())).outcome, "DENIED");
-      assert.equal((await begin(user, attempt)).outcome, "AUTHORIZED");
+      assert.equal((await begin(other, historical)).outcome, "DENIED");
       await tx.unsafe("reset role");
+      await tx`update private.play_support_receipts set provider_state = 'PENDING' where token_hash = ${hash}`;
+      await tx.unsafe("set local role play_support_writer");
+      assert.equal((await begin(user, attempt)).outcome, "DENIED");
+      await tx.unsafe("reset role");
+      await tx`update private.play_support_receipts set provider_state = 'CANCELLED' where token_hash = ${hash}`;
+      await tx.unsafe("set local role play_support_writer");
+      assert.equal((await begin(user, attempt, Buffer.alloc(32, 2))).outcome, "DENIED");
+      assert.equal((await begin(user, attempt)).outcome, "EXPIRED");
+      const retry = crypto.randomUUID();
+      assert.equal((await begin(user, retry)).outcome, "AUTHORIZED");
+      assert.equal((await begin(user, attempt)).outcome, "EXPIRED");
+      await tx.unsafe("reset role");
+      const [retired] = await tx`select state, close_reason from private.play_support_intents where id = ${attempt}`;
+      assert.deepEqual({ ...retired }, { state: "CLOSED", close_reason: "RESERVATION_EXPIRED" });
+      const [retained] = await tx`select state, reservation_expires_at from private.play_support_intents where id = ${historical}`;
+      assert.deepEqual({ ...retained }, { state: "LAUNCH_UNRESOLVED", reservation_expires_at: null });
+
       const [writer] = await tx`select has_function_privilege('play_support_writer',
         'private.play_support_close_stage_intent(uuid,uuid,text,text)', 'EXECUTE') as allowed`;
       assert.equal(writer.allowed, false);
-      const close = async (actor, caseRef = "SUPPORT-123") => {
-        const [row] = await tx`select private.play_support_close_stage_intent(
-          ${actor}::uuid, ${attempt}::uuid, 'operator', ${caseRef}) as closed`;
-        return row.closed;
-      };
-      assert.equal(await close(user), false);
-      await tx`update private.play_support_inbox set lease_until = null, next_check_at = null,
-        support_reason = 'DUPLICATE_SKU', support_opened_at = clock_timestamp() where token_hash = ${oldHash}`;
-      assert.equal(await close(user), false);
-      await tx`update private.play_support_inbox set support_reason = null, support_opened_at = null
-        where token_hash = ${oldHash}`;
-      assert.equal(await close(other), false);
-      assert.equal(await close(user, ""), false);
-      assert.equal(await close(user), true);
-      assert.equal(await close(user), false);
-      const [audit] = await tx`select state, close_reason, support_case_ref, support_operator
-        from private.play_support_intents where id = ${attempt}`;
-      assert.deepEqual({ ...audit }, {
-        state: "CLOSED", close_reason: "SUPPORT", support_case_ref: "SUPPORT-123", support_operator: "operator",
-      });
-      await tx.unsafe("set local role play_support_writer");
-      assert.equal((await begin(user, attempt)).outcome, "CLOSED");
-      assert.equal((await begin(user, attempt, Buffer.alloc(32, 2))).outcome, "DENIED");
-      assert.equal((await begin(user, crypto.randomUUID())).outcome, "AUTHORIZED");
+      const [audit] = await tx`select private.play_support_close_stage_intent(
+        ${other}::uuid, ${historical}::uuid, 'operator', 'SUPPORT-123') as closed`;
+      assert.equal(audit.closed, true);
       throw rollback;
     });
   } catch (error) {
@@ -545,18 +541,36 @@ async function assertPlaySupportVerifiedVoid(sql) {
         ${pkg}, ${pending}, ${pendingWork.generation}::bigint)`;
       assert.equal(pendingVoid.outcome, "ALREADY_ABSENT");
       assert.equal(await complete(pending, "pending-order"), true);
+      const begin = async () => (await tx`select * from arcade_play_api.play_support_checkout(
+        ${user}::uuid, 'supporter_bronze', ${crypto.randomUUID()}::uuid, ${Buffer.alloc(32, 1)}::bytea)`)[0].outcome;
+      const voidReceipt = async (work, order) => {
+        await tx`select arcade_play_api.play_support_record_verified_void(${pkg}, ${work.token_hash}, ${order})`;
+        return (await tx`select * from arcade_play_api.play_support_apply_verified_void(
+          ${pkg}, ${work.token_hash}, ${work.generation}::bigint)`)[0].outcome;
+      };
       const oldWork = await claim(old);
       const original = await apply(oldWork, "old-order", "PURCHASED");
       assert.equal(original.outcome, "GRANTED");
+      assert.equal((await apply(oldWork, "old-order", "PURCHASED")).outcome, "ALREADY_GRANTED");
+      assert.equal(await begin(), "DENIED");
+      const duplicate = await claim(Buffer.alloc(32, 9));
+      assert.equal((await apply(duplicate, "duplicate-order", "PURCHASED")).outcome, "DUPLICATE_SKU");
+      assert.equal(await voidReceipt(duplicate, "duplicate-order"), "ALREADY_ABSENT");
+      await tx.unsafe("reset role");
+      const [retained] = await tx`select source_receipt_id from private.play_support_entitlements where user_id = ${user}`;
+      assert.equal(retained.source_receipt_id, original.receipt_id);
+      await tx.unsafe("set local role play_support_writer");
+      const liveDuplicate = await claim(Buffer.alloc(32, 10));
+      assert.equal((await apply(liveDuplicate, "live-duplicate-order", "PURCHASED")).outcome, "DUPLICATE_SKU");
       assert.equal((await apply(oldWork, "old-order", "CANCELLED")).outcome, "VOID_UNRESOLVED");
-      await tx`select arcade_play_api.play_support_record_verified_void(${pkg}, ${old}, 'old-order')`;
-      const revoke = async () => (await tx`select * from arcade_play_api.play_support_apply_verified_void(
-        ${pkg}, ${old}, ${oldWork.generation}::bigint)`)[0];
-      assert.equal((await revoke()).outcome, "REVOKED");
+      assert.equal(await voidReceipt(oldWork, "old-order"), "REVOKED");
+      assert.equal(await begin(), "DENIED");
+      assert.equal(await voidReceipt(liveDuplicate, "live-duplicate-order"), "ALREADY_ABSENT");
+      assert.equal(await begin(), "AUTHORIZED");
       const newWork = await claim(replacement);
       const newer = await apply(newWork, "new-order", "PURCHASED");
       assert.equal(newer.outcome, "GRANTED");
-      assert.equal((await revoke()).outcome, "ALREADY_ABSENT");
+      assert.equal((await apply(oldWork, "old-order", "PURCHASED")).outcome, "STALE");
       await tx.unsafe("reset role");
       const [entitlement] = await tx`select source_receipt_id from private.play_support_entitlements where user_id = ${user}`;
       assert.equal(entitlement.source_receipt_id, newer.receipt_id);
