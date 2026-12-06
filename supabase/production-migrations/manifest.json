@@ -1508,6 +1508,13 @@
       "sha256": "d1dba51913e2f40df67d9e2ec09c99843fc843e74fc8bf64ad8d952c5aff3be8",
       "category": "needs-production-equivalent",
       "purpose": "#1285 Stage-only operator disposition. Separate shared apply and exact OWNER approval for each use."
+    },
+    {
+      "file": "20261206215500_play_support_checkout_reservations.sql",
+      "version": "20261206215500",
+      "sha256": "af87d2c118cace32086c6d4c6a4d01b5361d9802a66dfd07e7b861d1122e8a84",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 F-2 Stage checkout reservations and receipt linkage retirement. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }
