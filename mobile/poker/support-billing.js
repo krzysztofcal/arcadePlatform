@@ -32,6 +32,7 @@
   statusAnchor.insertAdjacentElement('afterend',panel);
   var priceButtons = [];
   var busy = false;
+  var pendingRecovery = false;
   var account = null;
   var generation = 0;
   var accountBlocked = false;
@@ -49,6 +50,7 @@
     if (account !== next) {
       account = next;
       ++generation;
+      pendingRecovery = false;
       status.textContent = '';
     }
     return billing.setSupportAccount({account: next});
@@ -57,12 +59,27 @@
     busy = value;
     controls.concat(priceButtons).forEach(function(node){ node.disabled=value; });
   }
+  function release(marker){
+    var retry = pendingRecovery && !accountBlocked && marker === generation;
+    pendingRecovery = false;
+    lock(false);
+    if (retry) checkout(null,true);
+  }
+  function recover(){
+    if (accountBlocked) return;
+    if (busy) {
+      pendingRecovery = true;
+      return;
+    }
+    checkout(null,true);
+  }
   mobile.clearSupportAccount = function(){
     accountBlocked = true;
+    pendingRecovery = false;
     return changeAccount(null).catch(function(){});
   };
   auth.onAuthChange(function(event,user){
-    if (event === 'SIGNED_OUT') accountBlocked = true;
+    if (event === 'SIGNED_OUT') { accountBlocked = true; pendingRecovery = false; }
     if (event === 'SIGNED_IN' && user) accountBlocked = false;
     changeAccount(accountBlocked || !user ? null : user.id).catch(function(){});
   });
@@ -85,7 +102,7 @@
       status.textContent = priceButtons.length ? '' : text.unavailable;
     } catch (_error) {
       if (generation === marker) status.textContent = text.unavailable;
-    } finally { lock(false); }
+    } finally { release(marker); }
   }
 
   async function checkout(sku,pendingOnly){
@@ -114,7 +131,11 @@
       }
     } catch (_error) {
       if (!pendingOnly && marker === generation) status.textContent = text.unavailable;
-    } finally { lock(false); }
+    } finally { release(marker); }
+  }
+
+  if (typeof billing.addListener === 'function') {
+    Promise.resolve(billing.addListener('supportResume',recover)).catch(function(){});
   }
 
   checkout(null,true);
