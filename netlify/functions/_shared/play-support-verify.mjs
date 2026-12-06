@@ -48,7 +48,7 @@ export function createPlaySupportVerification({
       if (request.method !== 'POST') return reply(405);
       const auth = request.headers.get('authorization');
       const scope = auth?.startsWith('Bearer ') && capabilities.verify(auth.slice(7));
-      if (!scope) return reply(401);
+      if (scope?.purpose !== 'restore') return reply(401);
       let token;
       try { token = await readToken(request); } catch { return reply(400); }
       if (!token) return reply(400);
@@ -60,9 +60,9 @@ export function createPlaySupportVerification({
         const signal = AbortSignal.timeout(10000);
         const purchase = await publisher.readPurchase(token, signal);
         const observed = inspectPlaySupportPurchase(purchase, {
-          environment, accountBinding: scope.binding, sku: scope.sku
+          environment, accountBinding: scope.binding
         });
-        const realStagePurchase = isRealStagePurchase(purchase, scope.binding, scope.sku);
+        const realStagePurchase = isRealStagePurchase(purchase, scope.binding);
         if (observed.state === 'REJECTED' && !realStagePurchase) return reply(202);
         if (!await intake.enqueue({ token, realStageBinding: realStagePurchase ? scope.binding : null })) return reply(503);
         if (realStagePurchase) return reply(503);
