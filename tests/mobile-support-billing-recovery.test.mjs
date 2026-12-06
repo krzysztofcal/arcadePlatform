@@ -60,13 +60,10 @@ async function loadHarness({ session, purchaseImpl, restoreImpl }) {
 test('support-billing recovery on resume after restore_required, while busy, and after sign-out', async () => {
   const session = { user: { id: '11111111-1111-1111-1111-111111111111' }, access_token: 'jwt-access-1' };
   let finishPurchase;
-  let finishRestore = null;
   const h = await loadHarness({
     session,
     purchaseImpl: () => new Promise((resolve) => { finishPurchase = resolve; }),
-    restoreImpl: () => finishRestore
-      ? new Promise((resolve) => { finishRestore.resolve = resolve; })
-      : Promise.resolve({ state: 'no_purchases' })
+    restoreImpl: async () => ({ state: 'no_purchases' })
   });
   assert.equal(typeof h.listeners.supportResume, 'function');
   assert.equal(h.restoreCalls.length, 1);
@@ -75,19 +72,13 @@ test('support-billing recovery on resume after restore_required, while busy, and
   await h.buttons()[0].listeners.click[0]();
   const bronzeBtn = h.buttons().find((b) => b.textContent.includes('Bronze'));
   assert.ok(bronzeBtn);
+
+  // (a) Purchase resolves restore_required (e.g. 120s timeout while sheet open), then resume recovers once
   bronzeBtn.listeners.click[0]();
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(h.purchaseCalls.length, 1);
-
-  // (b1) Resume while purchase is pending does not start a second call
-  h.listeners.supportResume({});
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(h.restoreCalls.length, 0);
-
-  // (a) Purchase resolves restore_required (e.g. 120s timeout while sheet open), then resume recovers once
   finishPurchase({ state: 'restore_required' });
   await new Promise((resolve) => setTimeout(resolve, 0));
-  finishRestore = {};
   h.listeners.supportResume({});
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(h.restoreCalls.length, 1);
@@ -95,18 +86,54 @@ test('support-billing recovery on resume after restore_required, while busy, and
     account: session.user.id, accessToken: session.access_token, pendingOnly: true
   });
 
-  // (b2) Resume while restore is pending does not start a second call
+  // (b) Resume while a purchase call is still pending does not start a second concurrent call
+  bronzeBtn.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.purchaseCalls.length, 2);
   h.listeners.supportResume({});
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(h.restoreCalls.length, 1);
-  finishRestore.resolve({ state: 'restore_checked' });
+  finishPurchase({ state: 'restore_required' });
   await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.restoreCalls.length, 2);
 
   // (c) Resume after sign-out (accountBlocked) makes no call
   const sessionCallsBefore = h.getSessionCalls();
   h.emitAuthChange('SIGNED_OUT', null);
   h.listeners.supportResume({});
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(h.restoreCalls.length, 1);
+  assert.equal(h.restoreCalls.length, 2);
   assert.equal(h.getSessionCalls(), sessionCallsBefore);
+});
+
+test('queued recovery runs once after pending restore completes, and never after sign-out', async () => {
+  const session = { user: { id: '22222222-2222-2222-2222-222222222222' }, access_token: 'jwt-access-2' };
+  let finishRestore;
+  const h = await loadHarness({
+    session,
+    purchaseImpl: async () => ({ state: 'submitted' }),
+    restoreImpl: () => new Promise((resolve) => { finishRestore = resolve; })
+  });
+  assert.equal(h.restoreCalls.length, 1);
+
+  // (d) Recovery event during pending restore runs exactly one follow-up pendingOnly restore
+  h.listeners.supportResume({});
+  h.listeners.supportResume({});
+  assert.equal(h.restoreCalls.length, 1);
+  finishRestore({ state: 'no_purchases' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.restoreCalls.length, 2);
+  assert.deepEqual({ ...h.restoreCalls[1] }, {
+    account: session.user.id, accessToken: session.access_token, pendingOnly: true
+  });
+
+  // (e) Queued recovery followed by sign-out never runs, even after re-sign-in
+  h.listeners.supportResume({});
+  h.emitAuthChange('SIGNED_OUT', null);
+  finishRestore({ state: 'no_purchases' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.restoreCalls.length, 2);
+  h.emitAuthChange('SIGNED_IN', session.user);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.restoreCalls.length, 2);
 });

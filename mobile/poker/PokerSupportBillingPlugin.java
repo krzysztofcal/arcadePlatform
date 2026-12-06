@@ -50,6 +50,8 @@ public class PokerSupportBillingPlugin extends Plugin {
         Arrays.asList("supporter_bronze", "supporter_silver", "supporter_gold");
     private final Handler main = new Handler(Looper.getMainLooper());
     private BillingClient catalogClient;
+    private BillingClient lateClient;
+    private Runnable lateTimeout;
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private PlayCheckoutFence fence;
@@ -109,6 +111,7 @@ public class PokerSupportBillingPlugin extends Plugin {
             if (!Objects.equals(next, currentAccount)) {
                 currentAccount = next;
                 if (active != null) finish(active,"account_changed");
+                endLateClient();
             }
             call.resolve();
         });
@@ -153,7 +156,18 @@ public class PokerSupportBillingPlugin extends Plugin {
                 finish(op,"storage_unavailable");
                 return;
             }
-            op.timeout = () -> finish(op, op.launchOpen ? "restore_required" : "billing_timeout");
+            op.timeout = () -> {
+                if (op.launchOpen && op.client != null && active == op) {
+                    endLateClient();
+                    lateClient = op.client;
+                    op.client = null;
+                    lateTimeout = this::endLateClient;
+                    main.postDelayed(lateTimeout, 10 * 60_000L);
+                    finish(op, "restore_required");
+                } else {
+                    finish(op, "billing_timeout");
+                }
+            };
             main.postDelayed(op.timeout, 120_000);
             op.client = BillingClient.newBuilder(getContext())
                 .setListener((result, purchases) -> main.post(() -> purchased(op,result,purchases)))
@@ -242,7 +256,11 @@ public class PokerSupportBillingPlugin extends Plugin {
         boolean hasPurchases = purchases != null && !purchases.isEmpty();
         Log.i(LOG_TAG, "update operation=" + op.number + " code=" + (result == null ? "missing" : result.getResponseCode())
             + " currentLaunch=" + currentLaunch + " hasPurchases=" + hasPurchases);
-        if (!currentLaunch) return;
+        if (!currentLaunch) {
+            if (hasPurchases) notifyListeners("supportResume", new JSObject());
+            if (op != active) endLateClient();
+            return;
+        }
         op.launchOpen = false;
         // The listener has no launch ID. Treat any returned tokens as account-scoped
         // restore evidence and never use this update to release the attempt.
@@ -368,9 +386,22 @@ public class PokerSupportBillingPlugin extends Plugin {
         notifyListeners("supportResume", new JSObject());
     }
 
+    private void endLateClient() {
+        if (lateTimeout != null) {
+            main.removeCallbacks(lateTimeout);
+            lateTimeout = null;
+        }
+        if (lateClient != null) {
+            BillingClient client = lateClient;
+            lateClient = null;
+            client.endConnection();
+        }
+    }
+
     @Override
     protected void handleOnDestroy() {
         if (active != null) finish(active,"account_changed");
+        endLateClient();
         if (catalogClient != null) {
             BillingClient client = catalogClient;
             catalogClient = null;
