@@ -3,6 +3,7 @@ import { projectPublicPokerIdentity } from "../read-model/public-poker-identity.
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_PROFILE_CANDIDATES = 10;
+const DEFAULT_PROJECTION_TIMEOUT_MS = 500;
 
 function normalizeUserIds(userIds) {
   if (!Array.isArray(userIds)) {
@@ -15,8 +16,34 @@ function normalizeUserIds(userIds) {
     .slice(0, MAX_PROFILE_CANDIDATES);
 }
 
-export function createPublicProfileRepository({ env = process.env, beginSql = beginSqlWs } = {}) {
+async function awaitBoundedProjection(projectionQuery, remainingMs) {
+  let timer = null;
+  try {
+    const rows = await Promise.race([
+      projectionQuery,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve([]), Math.max(1, remainingMs));
+      })
+    ]);
+    return Array.isArray(rows) ? rows : [];
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export function createPublicProfileRepository({
+  env = process.env,
+  playSupportDbUrl = env?.PLAY_SUPPORT_WS_DB_URL,
+  beginSql = beginSqlWs,
+  projectionTimeoutMs = DEFAULT_PROJECTION_TIMEOUT_MS
+} = {}) {
   const storageBaseUrl = env.SUPABASE_URL || env.SUPABASE_URL_V2 || "";
+  const resolvedPlaySupportDbUrl = typeof playSupportDbUrl === "string" ? playSupportDbUrl.trim() : "";
+  const normalizedProjectionTimeoutMs = Number.isFinite(Number(projectionTimeoutMs)) && Number(projectionTimeoutMs) > 0
+    ? Math.trunc(Number(projectionTimeoutMs))
+    : DEFAULT_PROJECTION_TIMEOUT_MS;
 
   async function loadPublicProfiles(userIds) {
     const candidates = normalizeUserIds(userIds);
@@ -24,27 +51,67 @@ export function createPublicProfileRepository({ env = process.env, beginSql = be
       return {};
     }
 
-    return beginSql(async (tx) => {
-      const rows = await tx.unsafe(
-        `select user_id::text, handle, display_name, avatar_key, avatar_variant, public_profile_blocked
-         from public.user_profiles
-         where user_id = any($1::uuid[]) and public_profile_blocked = false;`,
-        [candidates]
-      );
-      const allowedIds = new Set(candidates);
-      const profiles = {};
-      for (const row of Array.isArray(rows) ? rows : []) {
-        const userId = typeof row?.user_id === "string" ? row.user_id.trim() : "";
-        if (!allowedIds.has(userId)) {
+    const startedAt = Date.now();
+    const profilePromise = beginSql(async (tx) => tx.unsafe(
+      `select user_id::text, handle, display_name, avatar_key, avatar_variant, public_profile_blocked
+       from public.user_profiles
+       where user_id = any($1::uuid[]) and public_profile_blocked = false;`,
+      [candidates]
+    ), { env });
+
+    const projectionQuery = resolvedPlaySupportDbUrl
+      ? Promise.resolve()
+          .then(() => beginSql(
+            (tx) => tx.unsafe(
+              `select user_id::text, badge_sku
+               from arcade_ws_api.play_support_public_projection($1::uuid[]);`,
+              [candidates]
+            ),
+            { env: { ...env, SUPABASE_DB_URL: resolvedPlaySupportDbUrl } }
+          ))
+          .catch(() => [])
+      : null;
+
+    const rows = await profilePromise;
+    const allowedIds = new Set(candidates);
+    const validRows = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const userId = typeof row?.user_id === "string" ? row.user_id.trim() : "";
+      if (!allowedIds.has(userId)) {
+        continue;
+      }
+      validRows.push({ userId, row });
+    }
+    if (validRows.length === 0) {
+      return {};
+    }
+
+    const badgeSkuByUserId = new Map();
+    if (projectionQuery) {
+      const remainingMs = normalizedProjectionTimeoutMs - (Date.now() - startedAt);
+      const badgeRows = await awaitBoundedProjection(projectionQuery, remainingMs);
+      for (const badgeRow of badgeRows) {
+        const userId = typeof badgeRow?.user_id === "string" ? badgeRow.user_id.trim() : "";
+        if (!allowedIds.has(userId) || badgeSkuByUserId.has(userId)) {
           continue;
         }
-        const projected = projectPublicPokerIdentity(row, { storageBaseUrl });
-        if (projected) {
-          profiles[userId] = projected;
+        if (typeof badgeRow?.badge_sku === "string") {
+          badgeSkuByUserId.set(userId, badgeRow.badge_sku);
         }
       }
-      return profiles;
-    }, { env });
+    }
+
+    const profiles = {};
+    for (const { userId, row } of validRows) {
+      const rowWithBadge = badgeSkuByUserId.has(userId)
+        ? { ...row, badge_sku: badgeSkuByUserId.get(userId) }
+        : row;
+      const projected = projectPublicPokerIdentity(rowWithBadge, { storageBaseUrl });
+      if (projected) {
+        profiles[userId] = projected;
+      }
+    }
+    return profiles;
   }
 
   return { loadPublicProfiles };
