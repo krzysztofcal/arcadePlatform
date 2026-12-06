@@ -62,8 +62,7 @@ public class PokerSupportBillingPlugin extends Plugin {
         final int number;
         final PlayBillingPreviewTarget target = new PlayBillingPreviewTarget();
         BillingClient client;
-        String permit;
-        long permitDeadline;
+        boolean launchOpen;
         boolean submitting;
         Runnable timeout;
 
@@ -203,13 +202,16 @@ public class PokerSupportBillingPlugin extends Plugin {
         request(op,"intent",token,object("action","begin","sku",sku,
             "attemptId",attempt.id,"attemptProof",attempt.proof), reply -> {
             String outcome = reply.optString("outcome");
-            if (mayReplace && "CLOSED".equals(outcome)) {
+            if (mayReplace && "EXPIRED".equals(outcome)) {
                 try {
                     requestLaunch(op,token,sku,slot,fence.start(slot,attempt),product,offerToken,false);
                 } catch (RuntimeException error) { finish(op,"storage_unavailable"); }
                 return;
             }
-            if (attempt.invoked) { finish(op,"restore_required"); return; }
+            if ("RESERVED".equals(outcome) || (attempt.invoked && "AUTHORIZED".equals(outcome))) {
+                finish(op,"checkout_reserved");
+                return;
+            }
             String binding = reply.optString("accountBinding");
             String permit = reply.optString("permit");
             long deadline = launchDeadline(reply,permit,binding,sku,attempt);
@@ -224,12 +226,11 @@ public class PokerSupportBillingPlugin extends Plugin {
                 if (!fence.markInvoked(slot,attempt)) { finish(op,"restore_required"); return; }
             } catch (RuntimeException error) { finish(op,"storage_unavailable"); return; }
             if (deadline <= SystemClock.elapsedRealtime()) { finish(op,"restore_required"); return; }
-            op.permit = permit;
-            op.permitDeadline = deadline;
             try {
                 BillingResult launch = op.client.launchBillingFlow(activity,params);
                 Log.i(LOG_TAG, "launch operation=" + op.number + " code=" + launch.getResponseCode());
-                if (!ok(launch)) finish(op,"restore_required");
+                op.launchOpen = ok(launch);
+                if (!op.launchOpen) finish(op,"restore_required");
             } catch (RuntimeException error) {
                 finish(op,"restore_required");
             }
@@ -237,26 +238,19 @@ public class PokerSupportBillingPlugin extends Plugin {
     }
 
     private void purchased(Operation op, BillingResult result, List<Purchase> purchases) {
-        boolean currentLaunch = active == op && op.permit != null && !op.submitting;
+        boolean currentLaunch = active == op && op.launchOpen;
+        boolean hasPurchases = purchases != null && !purchases.isEmpty();
         Log.i(LOG_TAG, "update operation=" + op.number + " code=" + (result == null ? "missing" : result.getResponseCode())
-            + " currentLaunch=" + currentLaunch + " hasPurchases=" + (purchases != null && !purchases.isEmpty()));
+            + " currentLaunch=" + currentLaunch + " hasPurchases=" + hasPurchases);
         if (!currentLaunch) return;
-        if (result == null) { finish(op,"restore_required"); return; }
-        String permit = op.permit;
-        op.permit = null;
-        if (!ok(result) || purchases == null || purchases.isEmpty()) {
-            finish(op, result.getResponseCode()==BillingClient.BillingResponseCode.USER_CANCELED
-               ? "canceled_restore_available" : "restore_required");
-            return;
-        }
-        if (op.permitDeadline > SystemClock.elapsedRealtime() + 2000) {
-            submit(op,permit,purchases,false);
-            return;
-        }
+        op.launchOpen = false;
+        // The listener has no launch ID. Treat any returned tokens as account-scoped
+        // restore evidence and never use this update to release the attempt.
+        if (!hasPurchases) { finish(op,"restore_required"); return; }
         request(op,"intent",op.call.getString("accessToken"),object("action","restore"),reply -> {
-            String fresh = reply.optString("permit");
-            if (!bearer(fresh,2048)) finish(op,"restore_required");
-            else submit(op,fresh,purchases,false);
+            String permit = reply.optString("permit");
+            if (!bearer(permit,2048)) finish(op,"restore_required");
+            else submit(op,permit,purchases,false);
         });
     }
 
@@ -385,7 +379,6 @@ public class PokerSupportBillingPlugin extends Plugin {
         if (active != op) return;
         active = null;
         if (op.timeout != null) main.removeCallbacks(op.timeout);
-        op.permit = null;
         if (op.client != null) op.client.endConnection();
         op.call.resolve(object("state",state));
     }
@@ -425,8 +418,7 @@ public class PokerSupportBillingPlugin extends Plugin {
                 !attempt.id.equals(claims.optString("attempt")) ||
                 started < 0 || issued < 0 || expiry < issued || expiry-issued > 60 || serverDate < 0 ||
                 issued > serverDate/1000+1 || expiry < serverDate/1000) return 0;
-            // HTTP Date has second resolution. Subtract a second and charge all request time to the permit.
-            return started + (expiry-serverDate/1000-1)*1000;
+            return PlayCheckoutFence.launchDeadline(expiry, serverDate, started);
         } catch (JSONException | IllegalArgumentException error) { return 0; }
     }
 

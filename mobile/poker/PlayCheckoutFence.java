@@ -29,6 +29,13 @@ final class PlayCheckoutFence {
         return value != null && value.matches("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
     }
 
+    static long launchDeadline(long expirySeconds, long serverDateMillis, long startedElapsed) {
+        if (serverDateMillis < 0 || startedElapsed < 0 || expirySeconds < 0) return 0;
+        long remaining = expirySeconds - serverDateMillis / 1000;
+        // HTTP Date has second resolution. Charge the full round-trip and one second of margin.
+        return remaining > 1 && remaining <= 61 ? startedElapsed + (remaining - 1) * 1000 : 0;
+    }
+
     Attempt read(String slot) {
         String stored = store.read(slot);
         if (stored == null) return null;

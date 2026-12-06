@@ -98,24 +98,28 @@ test('foreign evidence is opaque and cannot enter or mutate the native purchase 
   assert.deepEqual(f.events, ['read', 'read', 'queued', 'read', 'retry']);
 });
 
-test('pending submission persists without grant or ack and requires healthy recovery', async () => {
-  const pending = { ...purchase, purchaseStateContext: { purchaseState: 'PENDING' } };
-  const f = fixture(pending, pending);
+test('a launch permit cannot attribute or submit an unrelated purchase update', async () => {
+  const f = fixture();
   const capabilities = createPlaySupportCapabilities(key, () => time);
   const scope = { purpose: 'launch', binding, sku: 'supporter_gold', attempt: user };
-  assert.equal(await f.submit(capabilities.issue({ ...scope, sku: 'supporter_silver' }, time + 60000)), 202);
-  // The mismatched SKU consumed one provider observation but never enqueued.
-  assert.deepEqual(f.events, ['read']);
+  assert.equal(await f.submit(capabilities.issue(scope, time + 60000)), 401);
+  assert.deepEqual(f.events, []);
+  assert.equal(await f.submit(await f.verification.issueRestore(user)), 202);
+  assert.deepEqual(f.events, ['read', 'queued', 'read', 'PURCHASED', 'ack-attempt', 'ack']);
+});
+
+test('pending submission persists without grant or ack and requires healthy recovery', async () => {
+  const pending = { ...purchase, purchaseStateContext: { purchaseState: 'PENDING' } };
   const g = fixture(pending, pending, pending, pending);
-  assert.equal(await g.submit(capabilities.issue(scope, time + 60000)), 202);
+  const restore = await g.verification.issueRestore(user);
+  assert.equal(await g.submit(restore), 202);
   assert.deepEqual(g.events, ['read', 'queued', 'read', 'PENDING', 'retry']);
   g.stopRecovery();
-  assert.equal(await g.submit(capabilities.issue(scope, time + 60000)), 503);
+  assert.equal(await g.submit(restore), 503);
   assert.deepEqual(g.events.slice(5), ['read', 'queued', 'read', 'PENDING', 'retry']);
   const alreadyPurchased = fixture();
   alreadyPurchased.stopRecovery();
-  const restore = await alreadyPurchased.verification.issueRestore(user);
-  assert.equal(await alreadyPurchased.submit(restore), 202);
+  assert.equal(await alreadyPurchased.submit(await alreadyPurchased.verification.issueRestore(user)), 202);
   assert.ok(alreadyPurchased.events.includes('ack'));
 });
 
