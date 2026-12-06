@@ -117,5 +117,9 @@
     } finally { lock(false); }
   }
 
+  if (typeof billing.addListener === 'function') {
+    Promise.resolve(billing.addListener('supportResume',function(){ checkout(null,true); })).catch(function(){});
+  }
+
   checkout(null,true);
 })();

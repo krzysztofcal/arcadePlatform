@@ -153,7 +153,7 @@ public class PokerSupportBillingPlugin extends Plugin {
                 finish(op,"storage_unavailable");
                 return;
             }
-            op.timeout = () -> finish(op,"billing_timeout");
+            op.timeout = () -> finish(op, op.launchOpen ? "restore_required" : "billing_timeout");
             main.postDelayed(op.timeout, 120_000);
             op.client = BillingClient.newBuilder(getContext())
                 .setListener((result, purchases) -> main.post(() -> purchased(op,result,purchases)))
@@ -360,6 +360,12 @@ public class PokerSupportBillingPlugin extends Plugin {
     private boolean accountPage() {
         String url = getBridge().getWebView().getUrl();
         return url != null && url.matches("https://localhost/account[.]html(?:[?#].*)?");
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        notifyListeners("supportResume", new JSObject());
     }
 
     @Override
