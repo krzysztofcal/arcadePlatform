@@ -1522,6 +1522,13 @@
       "sha256": "039f17e97ba2611b5ca07723044745476388d9895dce9b6583454696e7a74b1a",
       "category": "needs-production-equivalent",
       "purpose": "#1285 T009 supporter badge owner preferences and public badge projection. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261207093000_play_support_celebration.sql",
+      "version": "20261207093000",
+      "sha256": "9cd97dedc3510fd8f68db8da2ffe0de8f4d2ecc04a3cd2762ebf21923f6195cc",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T016 supporter badge unlock celebration projection and atomic claim routine. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }

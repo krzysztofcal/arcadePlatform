@@ -703,7 +703,7 @@ test("supporter profile migration on disposable PostgreSQL", { skip: !process.en
       `);
       const dir = new URL("../supabase/migrations/", import.meta.url);
       const files = await readdir(dir);
-      for (const suffix of ["storage", "transitions", "account_cleanup", "transition_ownership", "ws_boundary", "profile_preferences"]) {
+      for (const suffix of ["storage", "transitions", "account_cleanup", "transition_ownership", "ws_boundary", "profile_preferences", "celebration"]) {
         await tx.unsafe(await readFile(new URL(files.find(file => file.endsWith(`_play_support_${suffix}.sql`)), dir), "utf8"));
       }
       await tx`insert into auth.users values (${USER_ID})`;
@@ -738,7 +738,18 @@ test("supporter profile migration on disposable PostgreSQL", { skip: !process.en
       assert.equal(await set(true, null, true), "ok");
       assert.equal((await owner()).supporterBadge, null);
       assert.equal(await publicBadge(), "gold");
+      const cel1 = (await owner()).supporterCelebration;
+      assert.ok(cel1 && ["bronze", "gold"].includes(cel1.tier) && typeof cel1.event === "string");
+      assert.equal((await tx`select private.play_support_claim_celebration('00000000-0000-4000-8000-000000000099', ${cel1.event}) as tier`)[0].tier, null);
+      assert.equal(ownerProfile(await patch({ claimSupporterCelebration: cel1.event })).tier, cel1.tier);
+      await assert.rejects(patch({ claimSupporterCelebration: cel1.event }), { code: "celebration_not_claimable", status: 409 });
+      assert.equal((await tx`select private.play_support_claim_celebration(${USER_ID}, ${cel1.event}) as tier`)[0].tier, null);
       await tx.unsafe("reset role");
+      const cel2 = (await owner()).supporterCelebration;
+      assert.ok(cel2 && cel2.event !== cel1.event);
+      await tx`update private.play_support_entitlements set granted_at = now() - interval '11 minutes' where user_id = ${USER_ID} and grant_event_id = ${cel2.event}::uuid`;
+      assert.equal((await owner()).supporterCelebration, undefined);
+      assert.equal((await tx`select private.play_support_claim_celebration(${USER_ID}, ${cel2.event}) as tier`)[0].tier, null);
       await tx`update public.user_profiles set public_profile_blocked = true`;
       const projected = async () => (await tx`select private.play_support_public_badge(${USER_ID}) as badge`)[0].badge;
       assert.equal(await projected(), null);
@@ -757,10 +768,40 @@ test("supporter profile migration on disposable PostgreSQL", { skip: !process.en
           has_table_privilege(${role}, 'private.play_support_entitlements', 'INSERT,UPDATE,DELETE') as entitlement_write`;
         const server = role === "service_role";
         assert.deepEqual({ ...acl }, { setter: server, owner_read: server, public_read: server, entitlement_write: false });
+        const [claimAcl] = await tx`select has_function_privilege(${role}, 'private.play_support_claim_celebration(uuid,text)', 'EXECUTE') as claim`;
+        assert.equal(claimAcl.claim, server);
       }
       throw rollback;
     }), error => error === rollback);
   } finally {
     await sql.end();
   }
+});
+
+test("profile-me celebration claim succeeds once, rejects replay, and handles absent badge fields", async () => {
+  const claimed = new Set();
+  const handler = createProfileMeHandler({
+    verifySupabaseJwt: async () => ({ valid: true, userId: USER_ID }),
+    attachPublishedPhotos: async profiles => profiles,
+    ensureUserProfile: async () => profile({ badgePreferences: undefined }),
+    updateUserProfile: async (_id, patch) => {
+      if (claimed.has(patch.claimSupporterCelebration)) {
+        throw Object.assign(new Error("celebration_not_claimable"), { code: "celebration_not_claimable", status: 409 });
+      }
+      claimed.add(patch.claimSupporterCelebration);
+      return profile({ badgePreferences: { owned: ["gold"], selected: null, visible: true, celebration: null }, claimedSupporterCelebrationTier: "gold" });
+    },
+  });
+  const getRes = await handler(event("GET"));
+  assert.equal(getRes.statusCode, 200);
+  assert.equal(Object.hasOwn(JSON.parse(getRes.body), "supporterCelebration"), false);
+  const badRes = await handler(event("PATCH", { claimSupporterCelebration: "" }));
+  assert.deepEqual([badRes.statusCode, JSON.parse(badRes.body)], [400, { error: "invalid_request" }]);
+  const okRes = await handler(event("PATCH", { claimSupporterCelebration: "ev-1" }));
+  assert.equal(okRes.statusCode, 200);
+  const okBody = JSON.parse(okRes.body);
+  assert.equal(okBody.tier, "gold");
+  assert.equal(Object.hasOwn(okBody, "supporterCelebration"), false);
+  const replayRes = await handler(event("PATCH", { claimSupporterCelebration: "ev-1" }));
+  assert.deepEqual([replayRes.statusCode, JSON.parse(replayRes.body)], [409, { error: "celebration_not_claimable" }]);
 });
