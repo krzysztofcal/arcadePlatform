@@ -49,6 +49,7 @@
   <script src="js/xp.js" defer></script>
   <script src="js/core/sidebar-model.js" defer></script>
   <script src="js/sidebar.js" defer></script>
+  <script src="/mobile/poker/support-billing.js" defer></script>
   <script src="js/account-page.js" defer></script>
   <script src="js/profile-google-photo.js" integrity="sha256-qJF3dwQc1aa04JgGIVTHfiVPxqgswsH672AD09tSymI=" crossorigin="anonymous" defer></script>
   <link rel="stylesheet" href="js/vendor/klaro/klaro.css">
@@ -280,6 +281,7 @@
                     </div>
                     <label class="supporter-badges__option"><input type="radio" name="supporterBadge" value=""> <span data-i18n="supporterAutomatic">Automatic (highest)</span></label>
                     <label class="supporter-badges__option"><input type="checkbox" id="supporterBadgeVisible"> <span data-i18n="supporterBadgeVisible">Show my badge publicly</span></label>
+                    <button class="btn sm gh supporter-badges__option" id="getSupporterBadges" type="button" aria-haspopup="dialog" aria-controls="supporterShopDialog" data-i18n="supporterGetBadges">Get badges</button>
                   </fieldset>
                   <button type="submit" class="public-profile-save btn sm gh" id="publicProfileSave" data-state="idle"><span id="publicProfileSaveLabel" data-i18n="profileSaveVisibility">Save visibility</span></button>
                   <span id="publicProfileSaveStatus" role="status"></span>

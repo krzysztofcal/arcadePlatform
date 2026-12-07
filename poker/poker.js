@@ -1467,6 +1467,7 @@
 
   // ========== LOBBY PAGE ==========
   function initLobby(){
+    if (window.SupporterShop) window.SupporterShop.bind(document.getElementById('pokerSupporterShop'));
     ensurePokerRecorder();
 
     var errorEl = document.getElementById('pokerError');
