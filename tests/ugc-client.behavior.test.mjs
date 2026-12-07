@@ -171,8 +171,9 @@ test("poker table filters only presentation of blocked players", async () => {
     ["seatAvatarSource", 1],
     ["renderSeatAvatar", 1],
     ["visibleGifts", 1],
+    ["seatSupporterBadge", 1],
     ["handleTableGift", 1]
-  ]), "block checks belong only to avatar, photo, gift and reaction presentation");
+  ]), "block checks belong only to avatar, photo, gift, supporter badge and reaction presentation");
 });
 
 test("gift badges received live from a player disappear once that player is blocked", async () => {
