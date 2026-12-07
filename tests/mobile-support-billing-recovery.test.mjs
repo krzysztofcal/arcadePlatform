@@ -167,7 +167,9 @@ test('both shop entry points open and close a preview without checkout when bill
   for (const lobby of [false, true]) {
     const h = await loadHarness({ native: false, lobby });
     const opener = h.makeNode('button');
+    opener.hidden = true;
     h.shop.bind(opener);
+    assert.equal(opener.hidden, false);
     opener.listeners.click[0]();
     const dialog = h.created.find((node) => node.tag === 'dialog');
     assert.equal(dialog.open, true);

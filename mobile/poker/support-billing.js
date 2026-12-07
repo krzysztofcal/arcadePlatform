@@ -19,7 +19,6 @@
   var title = element(content,'h2','h2');
   title.id = 'supporterShopTitle';
   var previews = element(content,'div','supporter-badges__tiers');
-  var note = element(content,'p','sub');
   var status = element(content,'p','sub');
   status.setAttribute('role','status');
   var actions = element(content,'div','account-delete-dialog__actions supporter-shop__actions');
@@ -70,8 +69,6 @@
   function t(key){ return window.I18N.t(key); }
   function render(){
     title.textContent = t('supporterBadges');
-    note.textContent = billing ? '' : t('supporterShopAndroid');
-    note.hidden = !!billing;
     close.textContent = t('supporterShopClose');
     if (continueLink) {
       continueLink.textContent = t('supporterShopAccount');
@@ -129,6 +126,7 @@
   }
   window.SupporterShop = { bind: function(trigger){
     if (!trigger) return;
+    trigger.hidden = false;
     trigger.addEventListener('click',function(){ open(trigger); });
     if (canCheckout && window.location.hash === '#supporterShop') open(trigger);
   } };

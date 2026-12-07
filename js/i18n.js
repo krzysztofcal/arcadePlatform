@@ -314,7 +314,6 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     supporterGetBadges: { en: 'Get badges', pl: 'Zdobądź odznaki' },
     supporterBuy: { en: 'Buy', pl: 'Kup' },
     supporterShopClose: { en: 'Close', pl: 'Zamknij' },
-    supporterShopAndroid: { en: 'Available in the Arcade Poker Android app.', pl: 'Dostępne w aplikacji Arcade Poker na Androida.' },
     supporterShopAccount: { en: 'Continue to account', pl: 'Przejdź do konta' },
     supporterShopPrices: { en: 'Show Google Play prices', pl: 'Pokaż ceny w Google Play' },
     supporterShopRestore: { en: 'Restore purchases', pl: 'Przywróć zakupy' },
