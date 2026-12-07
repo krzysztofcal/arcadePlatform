@@ -18,11 +18,14 @@ const purchase = {
   } }]
 };
 
-function fixture({ observation = purchase, apply = 'GRANTED', completes = true, ackOutcome, previousAck = null, verifiedVoid = false } = {}) {
+function fixture({
+  observation = purchase, apply = 'GRANTED', completes = true, ackOutcome, previousAck = null,
+  verifiedVoid = false, ackUncertain = false, decrypt = () => token
+} = {}) {
   const calls = [];
   const store = {
     claim: async () => ({ ...claim, verifiedVoid }),
-    applyVerifiedVoid: async () => { calls.push(['verified-void']); return { outcome: 'REVOKED', receiptId }; },
+    applyVerifiedVoid: async () => { calls.push(['verified-void']); return { outcome: 'REVOKED', receiptId, ackUncertain }; },
     recordIncident: async (_, reason) => { calls.push(['incident', reason]); return true; },
     applyPurchase: async input => {
       calls.push(['apply', input.state, input.accountBinding, input.generation]);
@@ -41,7 +44,7 @@ function fixture({ observation = purchase, apply = 'GRANTED', completes = true, 
     readPurchase: async () => observation,
     acknowledge: async () => { calls.push(['provider-confirm']); }
   };
-  const codec = { decrypt: () => token };
+  const codec = { decrypt };
   return { calls, run: () => runPlaySupportWork({
     packageName, environment: 'stage', store, publisher, codec, now: () => time, random: () => 0
   }) };
@@ -102,4 +105,29 @@ test('verified void settles the original receipt without a purchase read or new 
   const f = fixture({ verifiedVoid: true });
   assert.deepEqual(await f.run(), { state: 'COMPLETE' });
   assert.deepEqual(f.calls, [['verified-void'], ['complete']]);
+});
+
+test('verified void completes when token decryption fails unless ACK recovery needs a provider read', async () => {
+  const f = fixture({
+    verifiedVoid: true,
+    decrypt: () => { throw new Error('play_support_token_unavailable'); }
+  });
+  assert.deepEqual(await f.run(), { state: 'COMPLETE' });
+  assert.deepEqual(f.calls, [['verified-void'], ['complete']]);
+
+  const uncertain = fixture({
+    verifiedVoid: true,
+    ackUncertain: true,
+    decrypt: () => { throw new Error('play_support_token_unavailable'); }
+  });
+  assert.deepEqual(await uncertain.run(), { state: 'RETRY', reason: 'token_key_unavailable' });
+  assert.deepEqual(uncertain.calls, [['verified-void'], ['reschedule', time + 30000, true]]);
+});
+
+test('non-void claim with an undecryptable envelope reschedules RETRY with token_key_unavailable', async () => {
+  const f = fixture({
+    decrypt: () => { throw new Error('play_support_token_unavailable'); }
+  });
+  assert.deepEqual(await f.run(), { state: 'RETRY', reason: 'token_key_unavailable' });
+  assert.deepEqual(f.calls, [['reschedule', time + 30000, true]]);
 });

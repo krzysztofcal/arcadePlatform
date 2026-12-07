@@ -1529,6 +1529,13 @@
       "sha256": "9cd97dedc3510fd8f68db8da2ffe0de8f4d2ecc04a3cd2762ebf21923f6195cc",
       "category": "needs-production-equivalent",
       "purpose": "#1285 T016 supporter badge unlock celebration projection and atomic claim routine. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261207163000_play_support_inbox_key_upgrade.sql",
+      "version": "20261207163000",
+      "sha256": "90852f2844b3745061010d386bb4a18966833fde085174db91908027dba6d0bd",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 monotonic token key version upgrade on inbox enqueue. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }
