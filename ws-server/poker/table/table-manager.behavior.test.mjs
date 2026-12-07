@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { decideSettledBotFunding, readSettledBotFundingSnapshot, resolveSettledBotFundingSystemKey } from "../runtime/settled-bot-funding.mjs";
 import { __testOnly, createTableManager as createRuntimeTableManager } from "./table-manager.mjs";
+import { buildStateSnapshotPayload } from "../read-model/state-snapshot.mjs";
 import { isNewHandsHoldActive, isWsDrainActive, summarizeRestartFinancials } from "../runtime/new-hands-hold.mjs";
 
 function holdNewHands(t) {
@@ -3329,6 +3330,69 @@ test("public profile failure and timeout return initials fallback without reject
   assert.equal(result.reason, "public_profile_timeout");
   assert.equal("profile" in snapshot.seats[0], false);
   assert.equal(snapshot.members.length, 1);
+});
+
+test("supporterBadge flows into snapshot payload, clears on read without badge, and clears on occupant swap", async () => {
+  const userA = "00000000-0000-4000-8000-000000000601";
+  const userB = "00000000-0000-4000-8000-000000000602";
+  const tableId = "table_supporter_badge";
+  let badgeForA = "gold";
+  const tableManager = createTableManager({
+    maxSeats: 2,
+    publicProfileLoader: async (userIds) => {
+      if (userIds.includes(userA)) {
+        return {
+          [userA]: {
+            handle: "user-a-601",
+            displayName: "User A 601",
+            avatar: { type: "default", variant: "panda-pink" },
+            supporterBadge: badgeForA
+          }
+        };
+      }
+      return {
+        [userB]: {
+          handle: "user-b-602",
+          displayName: "User B 602",
+          avatar: { type: "default", variant: "fox-blue" },
+          supporterBadge: "invalid_tier"
+        }
+      };
+    }
+  });
+  const seatUser = (userId) => tableManager.restoreTableFromPersisted(tableId, {
+    coreState: {
+      version: 1,
+      roomId: tableId,
+      maxSeats: 2,
+      members: [{ userId, seat: 1 }],
+      seats: { [userId]: 1 },
+      seatDetailsByUserId: { [userId]: { isBot: false } },
+      publicStacks: {},
+      pokerState: null
+    }
+  });
+
+  seatUser(userA);
+  await tableManager.refreshPublicProfiles(tableId, { force: true });
+  const withBadge = buildStateSnapshotPayload({ tableSnapshot: tableManager.tableSnapshot(tableId, userA), userId: userA });
+  assert.equal(withBadge.public.seats[0].profile.supporterBadge, "gold");
+
+  badgeForA = null;
+  await tableManager.refreshPublicProfiles(tableId, { force: true });
+  const clearedRead = buildStateSnapshotPayload({ tableSnapshot: tableManager.tableSnapshot(tableId, userA), userId: userA });
+  assert.equal("supporterBadge" in clearedRead.public.seats[0].profile, false);
+
+  badgeForA = "silver";
+  await tableManager.refreshPublicProfiles(tableId, { force: true });
+  assert.equal(tableManager.tableSnapshot(tableId, userA).seats[0].profile.supporterBadge, "silver");
+
+  seatUser(userB);
+  assert.equal("profile" in tableManager.tableSnapshot(tableId, userB).seats[0], false);
+  await tableManager.refreshPublicProfiles(tableId, { force: true });
+  const swapped = buildStateSnapshotPayload({ tableSnapshot: tableManager.tableSnapshot(tableId, userB), userId: userB });
+  assert.equal(swapped.public.seats[0].profile.handle, "user-b-602");
+  assert.equal("supporterBadge" in swapped.public.seats[0].profile, false);
 });
 
 test("projects full current-user table ids from authoritative runtime membership", () => {
