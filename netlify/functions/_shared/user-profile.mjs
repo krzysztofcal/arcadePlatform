@@ -70,13 +70,20 @@ function publicProfile(profile, stats = null) {
 
 function ownerProfile(profile) {
   const badges = profile.badgePreferences;
+  const celebration = badges?.celebration;
   return {
     ...publicProfile({ ...profile, publicProfileBlocked: false, supporterBadge: undefined }),
     ...(badges && {
       ownedSupporterBadges: badges.owned,
       supporterBadge: badges.selected,
       supporterBadgeVisible: badges.visible,
+      ...(celebration && SUPPORTER_BADGES.includes(celebration.tier) && typeof celebration.event === "string" && celebration.event
+        ? { supporterCelebration: { tier: celebration.tier, event: celebration.event } }
+        : {}),
     }),
+    ...(SUPPORTER_BADGES.includes(profile.claimedSupporterCelebrationTier)
+      ? { tier: profile.claimedSupporterCelebrationTier }
+      : {}),
     avatarRevision: profile.avatarRevision || 1,
     avatarVariant: profile.avatarVariant,
     leaderboardVisible: profile.leaderboardVisible !== false,
@@ -148,19 +155,22 @@ async function findPublicProfile(handle, runSql = executeSql) {
 }
 
 function validBadgePatch(payload) {
+  const hasClaim = Object.hasOwn(payload, "claimSupporterCelebration");
   return (!Object.hasOwn(payload, "supporterBadge") || payload.supporterBadge === null ||
     SUPPORTER_BADGES.includes(payload.supporterBadge)) &&
-    (!Object.hasOwn(payload, "supporterBadgeVisible") || typeof payload.supporterBadgeVisible === "boolean");
+    (!Object.hasOwn(payload, "supporterBadgeVisible") || typeof payload.supporterBadgeVisible === "boolean") &&
+    (!hasClaim || (Object.keys(payload).length === 1 && typeof payload.claimSupporterCelebration === "string" && payload.claimSupporterCelebration.trim().length > 0 && payload.claimSupporterCelebration.length <= 128));
 }
 
 async function updateUserProfile(userId, payload = {}, deps = {}) {
-  const allowed = new Set(['avatarVariant','expectedRevision','leaderboardVisible','supporterBadge','supporterBadgeVisible']);
+  const allowed = new Set(['avatarVariant','expectedRevision','leaderboardVisible','supporterBadge','supporterBadgeVisible','claimSupporterCelebration']);
   if(Object.keys(payload).some(key=>!allowed.has(key))) throw profileError('profile_field_read_only');
   const choose = Object.hasOwn(payload,'avatarVariant');
   const visible = Object.hasOwn(payload,'leaderboardVisible');
   if(choose && (!PUBLIC_AVATAR_VARIANTS.includes(payload.avatarVariant) || !Number.isSafeInteger(payload.expectedRevision) || payload.expectedRevision<1)) throw profileError('invalid_avatar_choice');
   if(visible && typeof payload.leaderboardVisible!=='boolean')throw profileError('invalid_leaderboard_visibility');
   if (!validBadgePatch(payload)) throw profileError("invalid_request");
+  const claimCelebration = Object.hasOwn(payload, "claimSupporterCelebration");
   const selectBadge = Object.hasOwn(payload, "supporterBadge");
   const writeBadge = selectBadge || Object.hasOwn(payload, "supporterBadgeVisible");
   const lifecycle = accountDeletionEnabled(deps.env || process.env);
@@ -173,6 +183,19 @@ async function updateUserProfile(userId, payload = {}, deps = {}) {
   const syncVisibility = deps.syncLeaderboardVisibility || syncUserLeaderboardVisibility;
   if(legacyHide)await syncVisibility(userId,false,deps);
   const profile = await (deps.beginSql || beginSql)(async tx=>{
+    if (claimCelebration) {
+      if (lifecycle) await assertAccountActive(tx, userId);
+      else await lockAccountLifecycle(tx, [userId]);
+      const [claimed] = await tx.unsafe(
+        "select private.play_support_claim_celebration($1, $2) as tier;",
+        [userId, payload.claimSupporterCelebration.trim()],
+      );
+      if (!SUPPORTER_BADGES.includes(claimed?.tier)) throw profileError("celebration_not_claimable", 409);
+      const current = await readProfile(userId, (query, params) => tx.unsafe(query, params), { includeBadges: true });
+      if (!current) throw profileError("profile_not_found", 404);
+      current.claimedSupporterCelebrationTier = claimed.tier;
+      return current;
+    }
     if (writeBadge) {
       const [result] = await tx.unsafe(
         "select private.play_support_set_preference($1, $2, $3, $4) as outcome;",
