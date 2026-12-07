@@ -103,6 +103,11 @@
     disconnected: 'Live connection closed',
     error: 'Live table unavailable'
   };
+  var SUPPORTER_BADGE_TIERS = {
+    bronze: { en: 'Bronze supporter', pl: 'Brązowy wspierający' },
+    silver: { en: 'Silver supporter', pl: 'Srebrny wspierający' },
+    gold: { en: 'Gold supporter', pl: 'Złoty wspierający' }
+  };
   var CLOSED_TABLE_REDIRECT_SECONDS = 5;
   var WINNER_REVEAL_MS = 3_500;
   var REGULAR_REACTION_TTL_MS = 3_500;
@@ -239,6 +244,7 @@
   var pendingAutoRebuyConfirmationBuyIn = null;
   var renderedSeatAnchors = {};
   var renderedSeatAvatars = {};
+  var renderedSupporterBadges = [];
   var renderedSeatHud = {};
   var accountHudIdentity = null;
   var accountHudGeneration = 0;
@@ -1582,6 +1588,36 @@
     }
   }
 
+  function normalizeSupporterBadge(value){
+    if (typeof value !== 'string') return null;
+    var tier = value.trim();
+    return hasOwn(SUPPORTER_BADGE_TIERS, tier) ? tier : null;
+  }
+
+  function supporterBadgeLabel(tier){
+    var entry = hasOwn(SUPPORTER_BADGE_TIERS, tier) ? SUPPORTER_BADGE_TIERS[tier] : null;
+    if (!entry) return '';
+    var lang = document.documentElement && document.documentElement.lang === 'pl' ? 'pl' : 'en';
+    return entry[lang] || entry.en;
+  }
+
+  function seatSupporterBadge(seat){
+    if (!seat || seat.isBot === true || !seat.userId || ugcBlocked(seat.userId)) return null;
+    return seat.profile ? normalizeSupporterBadge(seat.profile.supporterBadge) : null;
+  }
+
+  function clearSupporterBadges(){
+    if (state && Array.isArray(state.seats)){
+      state.seats.forEach(function(seat){
+        if (seat && seat.profile && seat.profile.supporterBadge) seat.profile.supporterBadge = null;
+      });
+    }
+    renderedSupporterBadges.forEach(function(node){
+      if (node && node.parentNode) node.parentNode.removeChild(node);
+    });
+    renderedSupporterBadges = [];
+  }
+
   function normalizePokerProfile(rawProfile){
     if (!isObject(rawProfile)) return null;
     var handle = typeof rawProfile.handle === 'string' ? rawProfile.handle.trim().toLowerCase() : '';
@@ -1590,7 +1626,10 @@
     if (!/^[a-z0-9][a-z0-9_-]{2,23}$/.test(handle)) return null;
     if (displayName.length < 2 || displayName.length > 40 || /[\u0000-\u001f\u007f]/.test(displayName)) return null;
     if (!avatar) return null;
-    return { handle: handle, displayName: displayName, avatar: avatar };
+    var supporterBadge = normalizeSupporterBadge(rawProfile.supporterBadge);
+    var normalized = { handle: handle, displayName: displayName, avatar: avatar };
+    if (supporterBadge) normalized.supporterBadge = supporterBadge;
+    return normalized;
   }
 
   function hashBotPresentationKey(value){
@@ -1659,7 +1698,7 @@
     return seats;
   }
 
-  function normalizeSeatRows(payload, previousSeats, currentTableId){
+  function normalizeSeatRows(payload, previousSeats, currentTableId, authoritativeFull){
     var seatMap = {};
     var previousMap = {};
     var sourceSeats = [];
@@ -1696,7 +1735,12 @@
       var userId = typeof rawSeat.userId === 'string' && rawSeat.userId ? rawSeat.userId : (typeof previous.userId === 'string' ? previous.userId : null);
       var samePreviousUser = !!(userId && previous.userId === userId);
       var isBot = rawSeat.isBot === true || (samePreviousUser && previous.isBot === true) || /^bot[-_:]/i.test(userId || '');
-      var profile = isBot ? null : (normalizePokerProfile(rawSeat.profile) || (samePreviousUser ? normalizePokerProfile(previous.profile) : null));
+      var profilePresent = hasOwn(rawSeat, 'profile');
+      var profile = isBot ? null : (
+        profilePresent
+          ? normalizePokerProfile(rawSeat.profile)
+          : (authoritativeFull ? null : (samePreviousUser ? normalizePokerProfile(previous.profile) : null))
+      );
       var displayName = isBot
         ? 'Bot'
         : ((profile && profile.displayName) || rawSeat.displayName || rawSeat.name || rawSeat.username || rawSeat.userName || rawSeat.handle || (samePreviousUser ? previous.displayName : null) || null);
@@ -2457,7 +2501,7 @@
     if (resolvedMaxSeats) state.maxSeats = resolvedMaxSeats;
 
     var suppliedOwnSeat = hasOwn(payload, 'youSeat') ? payload.youSeat : hasOwn(youObj, 'seat') ? youObj.seat : undefined;
-    var nextSeats = normalizeSeatRows(payload, state.seats, state.tableId);
+    var nextSeats = normalizeSeatRows(payload, state.seats, state.tableId, authoritativeFull || !!(previousTableId && state.tableId && previousTableId !== state.tableId));
     if (inactivityExit && inactivityExit.status === 'removed') {
       suppliedOwnSeat = null;
       nextSeats = nextSeats.filter(function(seat){ return seat.userId !== state.currentUserId; });
@@ -4410,6 +4454,9 @@
     var quick = [config.avatar[0] + (rightSide ? -1 : 1) * (hud.avatarSize / 2 + 10),config.avatar[1] - 16];
     var marker = [config.avatar[0] + edge,config.avatar[1] + (hero ? 20 : leftSide || rightSide ? 48 : 28)];
     hud.marker = marker;
+    var badgeOffsetX = portrait ? 26 : 35;
+    var badgeOffsetY = portrait ? 23 : 31;
+    hud.supporterBadgePoint = [config.avatar[0] + (leftSide ? -badgeOffsetX : badgeOffsetX), config.avatar[1] + badgeOffsetY];
     // Preserve the shared reaction anchor; only Gift owns the avatar-edge position.
     var actionPoint = [config.avatar[0] + (rightSide ? -corner : corner),config.avatar[1] + (hero ? 12 : 8)];
     placeSeatNode(hud.quickAction,{origin:[0,0]},actionPoint,16,16);
@@ -5497,6 +5544,7 @@
     if (els.seatTransientLayer) els.seatTransientLayer.innerHTML = '';
     renderedSeatAnchors = {};
     renderedSeatAvatars = {};
+    renderedSupporterBadges = [];
     renderedSeatHud = {};
     renderedSeatBetAnchors = {};
     renderedSeatStackAnchors = {};
@@ -5576,6 +5624,25 @@
         if (initialsNode) initialsNode.textContent = initials(getDisplayName(seat));
       }
       updateSeatTurnClock(avatar, active ? getTurnClockState() : null);
+      var badgeTier = seatSupporterBadge(seat);
+      if (badgeTier){
+        var badgeLabel = supporterBadgeLabel(badgeTier);
+        var supporterBadge = document.createElement('img');
+        supporterBadge.className = 'poker-seat-supporter-badge';
+        supporterBadge.src = '/img/supporter/supporter-' + badgeTier + '-small.svg';
+        supporterBadge.alt = badgeLabel;
+        supporterBadge.setAttribute('aria-label', badgeLabel);
+        supporterBadge.setAttribute('title', badgeLabel);
+        supporterBadge.dataset.supporterTier = badgeTier;
+        supporterBadge.dataset.userId = seat.userId;
+        supporterBadge.decoding = 'async';
+        supporterBadge.addEventListener('error', function(){
+          if (supporterBadge.parentNode) supporterBadge.parentNode.removeChild(supporterBadge);
+        }, { once: true });
+        placeSeatNode(supporterBadge, hud, hud.supporterBadgePoint, 20, 20);
+        hud.portrait.appendChild(supporterBadge);
+        renderedSupporterBadges.push(supporterBadge);
+      }
 
       var autoRebuyIndicator = null;
       if (showAutoRebuyIndicator){
@@ -7603,6 +7670,7 @@
   }
 
   function stopLiveMode(){
+    clearSupporterBadges();
     clearCelebration();
     resetWinStreakSession();
     liveModeGeneration += 1;
@@ -7894,6 +7962,7 @@
             setJoinOperationPhase('checking');
           }
         } else if (status === 'reconnecting'){
+          clearSupporterBadges();
           cancelSettlementAnimations();
           clearCardFx();
           suppressSettlementAnimationUntilAuthoritativeSnapshot = true;
@@ -7909,6 +7978,7 @@
           if(info && info.reason==='terms_required')document.dispatchEvent(new CustomEvent('profile:terms-required'));
           syncClosedTableRedirectFromSignal(info && info.reason ? info.reason : null);
         } else if (status === 'resync'){
+          clearSupporterBadges();
           interruptTablePhotoRead();
           cancelSettlementAnimations();
           clearCardFx();
@@ -7918,6 +7988,7 @@
           renderControls();
           startSnapshotRecovery(gen);
         } else if (status === 'failed'){
+          clearSupporterBadges();
           interruptTablePhotoRead();
           stopSnapshotRecoveryTimer();
           cancelSettlementAnimations();
@@ -7926,6 +7997,7 @@
           state.statusText = LIVE_STATUS_COPY.error;
           setError(info && info.code ? info.code : 'Live connection failed');
         } else if (status === 'error'){
+          clearSupporterBadges();
           interruptTablePhotoRead();
           stopSnapshotRecoveryTimer();
           cancelSettlementAnimations();
@@ -7935,6 +8007,7 @@
           syncClosedTableRedirectFromSignal(info && info.code ? info.code : null);
           setError(info && info.code ? info.code : 'Live table unavailable');
         } else if (status === 'closed'){
+          clearSupporterBadges();
           interruptTablePhotoRead();
           stopSnapshotRecoveryTimer();
           cancelSettlementAnimations();
@@ -7948,6 +8021,7 @@
       onSnapshot: processSnapshotFrame,
       onProtocolError: function(info){
         if (gen !== liveModeGeneration) return;
+        clearSupporterBadges();
         clearCardFx();
         clearCelebration();
         resetWinStreakSession();
