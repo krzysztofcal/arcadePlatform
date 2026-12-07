@@ -76,8 +76,8 @@ const HOST = {
     uid: 0, gid: 0, ancestorRoot: "/",
   },
   previewEnv: {
-    file: "/opt/arcade-ws-preview/.env.preview",
-    uid: 0, gid: 0, ancestorRoot: "/",
+    dsnFile: "/etc/arcadeplatform/ws-preview-play-support.dsn",
+    uid: 0, dirGid: 0, group: "arcade-preview", ancestorRoot: "/",
     preflight: "/usr/local/sbin/arcade-ws-preview-env-preflight",
     unit: "ws-server-preview.service",
     healthUrl: "http://127.0.0.1:3001/healthz",
@@ -798,40 +798,29 @@ export function readBoundedStdin(maxBytes = 1024, fd = 0) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-function replaceEnvKey(text, key, value) {
-  let found = 0;
-  const out = text.split(/(?<=\n)/).map((line) => {
-    const body = line.replace(/\r?\n$/, "");
-    if (!body.trimStart().startsWith(`${key}=`)) return line;
-    found += 1;
-    return `${key}=${value}${line.slice(body.length)}`;
-  });
-  if (found > 1) return null;
-  if (found === 0) {
-    if (text.length && !text.endsWith("\n")) out[out.length - 1] += "\n";
-    out.push(`${key}=${value}\n`);
-  }
-  return out.join("");
-}
-
-function writeEnvBytesAtomic(host, cfg, bytes, expectedStat, suffix) {
-  const tmp = path.join(path.dirname(cfg.file), `.${path.basename(cfg.file)}.${suffix}`);
+function writeDsnBytesAtomic(host, file, uid, gid, bytes, expectedStat, suffix) {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${suffix}`);
   let tmpFd, created = false;
   try {
     try { tmpFd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600); }
     catch (error) { if (error.code === "EEXIST") return "temporary_path_exists"; throw error; }
     created = true;
     for (let off = 0; off < bytes.length;) off += fs.writeSync(tmpFd, bytes, off, bytes.length - off);
-    fs.fchownSync(tmpFd, cfg.uid, cfg.gid);
-    fs.fchmodSync(tmpFd, 0o600);
+    fs.fchownSync(tmpFd, uid, gid);
+    fs.fchmodSync(tmpFd, 0o640);
     fs.fsyncSync(tmpFd);
     fs.closeSync(tmpFd);
     tmpFd = undefined;
-    if (expectedStat && !sameFile(expectedStat, lstatOrNull(cfg.file))) return "preview_env_changed";
-    host.rename(tmp, cfg.file);
-    fsyncFd(fs.openSync(path.dirname(cfg.file), O_DIR), true);
-    const meta = lstatOrNull(cfg.file);
-    if (!meta?.isFile() || meta.uid !== cfg.uid || meta.gid !== cfg.gid || meta.nlink !== 1 || (meta.mode & 0o7777) !== 0o600) throw new Error("env_metadata");
+    const current = lstatOrNull(file);
+    if (expectedStat !== undefined && (expectedStat ? !sameFile(expectedStat, current) : current !== null)) return "dsn_file_changed";
+    host.rename(tmp, file);
+    fsyncFd(fs.openSync(path.dirname(file), O_DIR), true);
+    const readFd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const meta = fs.fstatSync(readFd);
+      if (!meta.isFile() || meta.uid !== uid || meta.gid !== gid || meta.nlink !== 1 || (meta.mode & 0o7777) !== 0o640
+        || !fs.readFileSync(readFd).equals(bytes)) throw new Error("dsn_metadata");
+    } finally { fs.closeSync(readFd); }
     return null;
   } finally {
     if (tmpFd !== undefined) fs.closeSync(tmpFd);
@@ -857,37 +846,53 @@ function setPreviewProjectionEnv(host, runId) {
     return { ok: false, blocked: "privileges_not_restricted" };
   }
   const cfg = host.previewEnv;
-  for (let dir = path.dirname(cfg.file); ; dir = path.dirname(dir)) {
+  for (let dir = path.dirname(cfg.dsnFile); ; dir = path.dirname(dir)) {
     const s = lstatOrNull(dir);
-    if (!s?.isDirectory() || s.uid !== cfg.uid || s.gid !== cfg.gid || (s.mode & 0o022)) return { ok: false, blocked: "untrusted_env_parent" };
+    if (!s?.isDirectory() || s.uid !== cfg.uid || s.gid !== cfg.dirGid || (s.mode & 0o022)) return { ok: false, blocked: "untrusted_dsn_parent" };
     if (dir === cfg.ancestorRoot) break;
-    if (path.dirname(dir) === dir) return { ok: false, blocked: "untrusted_env_parent" };
+    if (path.dirname(dir) === dir) return { ok: false, blocked: "untrusted_dsn_parent" };
   }
-  let fd, beforeStat, prev;
-  try {
-    fd = fs.openSync(cfg.file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-    beforeStat = fs.fstatSync(fd);
-    if (!beforeStat.isFile() || beforeStat.uid !== cfg.uid || beforeStat.gid !== cfg.gid
-      || beforeStat.nlink !== 1 || (beforeStat.mode & 0o7777) !== 0o600 || beforeStat.size > 1048576) return { ok: false, blocked: "untrusted_preview_env" };
-    prev = fs.readFileSync(fd);
-  } catch (error) {
-    if (["ENOENT", "ELOOP", "ENOTDIR"].includes(error.code)) return { ok: false, blocked: "untrusted_preview_env" };
-    throw new Unverifiable("preview_env_read");
-  } finally { if (fd !== undefined) fs.closeSync(fd); }
+  const grp = host.run(["/usr/bin/getent", "group", cfg.group]);
+  const g = grp.stdout.split(":");
+  if (grp.status !== 0 || g.length !== 4 || g[0] !== cfg.group || !/^[0-9]{1,9}$/.test(g[2])) {
+    return { ok: false, blocked: "preview_group_missing" };
+  }
+  const gid = Number(g[2]);
+  let fd, beforeStat = null, prev = null;
+  if (lstatOrNull(cfg.dsnFile) !== null) {
+    try {
+      fd = fs.openSync(cfg.dsnFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      beforeStat = fs.fstatSync(fd);
+      if (!beforeStat.isFile() || beforeStat.uid !== cfg.uid || beforeStat.gid !== gid
+        || beforeStat.nlink !== 1 || (beforeStat.mode & 0o7777) !== 0o640 || beforeStat.size > 1024) return { ok: false, blocked: "untrusted_dsn_file" };
+      prev = fs.readFileSync(fd);
+    } catch (error) {
+      if (["ENOENT", "ELOOP", "ENOTDIR"].includes(error.code)) return { ok: false, blocked: "untrusted_dsn_file" };
+      throw new Unverifiable("preview_dsn_read");
+    } finally { if (fd !== undefined) fs.closeSync(fd); }
+  }
+  if (host.run([cfg.preflight], 30000).status !== 0) return { ok: false, blocked: "preview_env_preflight_failed" };
 
-  const nextText = replaceEnvKey(prev.toString("utf8"), "PLAY_SUPPORT_WS_DB_URL", dsn);
-  if (nextText === null) return { ok: false, blocked: "duplicate_env_key" };
-  const next = Buffer.from(nextText, "utf8");
-  const changed = next.equals(prev) ? "no" : "yes";
+  const next = Buffer.from(`${dsn}\n`, "utf8");
+  const changed = prev !== null && next.equals(prev) ? "no" : "yes";
+  const restoreDsn = () => {
+    try {
+      if (prev !== null) return !writeDsnBytesAtomic(host, cfg.dsnFile, cfg.uid, gid, prev, undefined, `${runId}.restore.tmp`);
+      const cur = lstatOrNull(cfg.dsnFile);
+      if (cur) {
+        if (!cur.isFile() || cur.uid !== cfg.uid || cur.gid !== gid || cur.nlink !== 1 || (cur.mode & 0o7777) !== 0o640) return false;
+        fs.unlinkSync(cfg.dsnFile);
+        fsyncFd(fs.openSync(path.dirname(cfg.dsnFile), O_DIR), true);
+      }
+      return lstatOrNull(cfg.dsnFile) === null;
+    } catch { return false; }
+  };
   if (changed === "yes") {
-    try { const b = writeEnvBytesAtomic(host, cfg, next, beforeStat, `${runId}.tmp`); if (b) return { ok: false, blocked: b }; }
-    catch { return { ok: false, failed: "preview_env_write" }; }
+    try { const b = writeDsnBytesAtomic(host, cfg.dsnFile, cfg.uid, gid, next, beforeStat, `${runId}.tmp`); if (b) return { ok: false, blocked: b }; }
+    catch { return { ok: false, failed: "preview_dsn_write" }; }
   }
   if (host.run([cfg.preflight], 30000).status !== 0) {
-    if (changed === "yes") {
-      try { if (writeEnvBytesAtomic(host, cfg, prev, null, `${runId}.restore.tmp`) || !fs.readFileSync(cfg.file).equals(prev)) return { ok: false, failed: "preflight_failed_restore_failed" }; }
-      catch { return { ok: false, failed: "preflight_failed_restore_failed" }; }
-    }
+    if (changed === "yes" && !restoreDsn()) return { ok: false, failed: "preflight_failed_restore_failed" };
     return { ok: false, blocked: "preview_env_preflight_failed" };
   }
   const healthy = () => {
@@ -899,15 +904,10 @@ function setPreviewProjectionEnv(host, runId) {
     }
     return false;
   };
-  if (healthy()) return { ok: true, details: `key=set changed=${changed} restart=ok health=ok` };
-  // A failed restart or health check restores the previous bytes and restarts once more, like a failed preflight.
-  if (changed !== "yes") return { ok: false, failed: "preview_unhealthy_unchanged_env" };
-  try {
-    if (writeEnvBytesAtomic(host, cfg, prev, null, `${runId}.restore.tmp`) || !fs.readFileSync(cfg.file).equals(prev)) {
-      return { ok: false, failed: "preview_unhealthy_restore_failed" };
-    }
-  } catch { return { ok: false, failed: "preview_unhealthy_restore_failed" }; }
-  return { ok: false, failed: healthy() ? "preview_unhealthy_env_restored_health_ok" : "preview_unhealthy_env_restored_health_failed" };
+  if (healthy()) return { ok: true, details: `dsn=set changed=${changed} restart=ok health=ok` };
+  if (changed !== "yes") return { ok: false, failed: "preview_unhealthy_unchanged_dsn" };
+  if (!restoreDsn()) return { ok: false, failed: "preview_unhealthy_restore_failed" };
+  return { ok: false, failed: healthy() ? "preview_unhealthy_dsn_restored_health_ok" : "preview_unhealthy_dsn_restored_health_failed" };
 }
 
 export const OPERATIONS = Object.freeze({

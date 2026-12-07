@@ -2,6 +2,7 @@ import {requireCurrentTerms,cleanupExpiredGuestReceipts} from '../shared/profile
 import { accountDeletionEnabled, assertAccountActive, lockAccountLifecycle, queueAccountPrivateFrame } from '../shared/account-deletion.mjs';
 import { createGiftAdapter } from './poker/persistence/gift-adapter.mjs';
 import { handleGiftSendCommand } from './poker/handlers/gift.mjs';
+import { resolvePlaySupportWsDbUrl } from "./poker/profile/public-profile-repository.mjs";
 import http from "http";
 import fs from "node:fs";
 import WebSocket, { WebSocketServer } from "ws";
@@ -255,9 +256,7 @@ function resolveAuthoritativeJoinEnabled(rawValue, { hasSupabaseDbUrl = false, o
 }
 
 const hasSupabaseDbUrl = Boolean(process.env.SUPABASE_DB_URL);
-const playSupportWsDbUrl = typeof process.env.PLAY_SUPPORT_WS_DB_URL === "string"
-  ? process.env.PLAY_SUPPORT_WS_DB_URL.trim()
-  : "";
+const playSupportWsDbUrl = resolvePlaySupportWsDbUrl(process.env);
 const publicProfileStorageBaseUrl = process.env.SUPABASE_URL || process.env.SUPABASE_URL_V2 || "";
 const persistedBootstrapEnabled = Boolean(hasSupabaseDbUrl || process.env.WS_PERSISTED_BOOTSTRAP_FIXTURES_JSON || process.env.WS_PERSISTED_STATE_FILE);
 const persistedStateWriteEnabled = Boolean(process.env.SUPABASE_DB_URL || process.env.WS_PERSISTED_STATE_FILE);
@@ -298,7 +297,7 @@ function createPersistedBootstrapLoader({ env = process.env } = {}) {
   };
 }
 
-function createPublicProfileLoader({ env = process.env, playSupportDbUrl = env?.PLAY_SUPPORT_WS_DB_URL } = {}) {
+function createPublicProfileLoader({ env = process.env, playSupportDbUrl = resolvePlaySupportWsDbUrl(env) } = {}) {
   let repositoryPromise = null;
   async function loadRepository() {
     if (!repositoryPromise) {

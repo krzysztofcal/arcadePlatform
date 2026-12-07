@@ -2170,23 +2170,26 @@ test("Stage deletion window requires the exact first-attempt OWNER-approved run 
   }
 });
 
-test("VPS admin ws-preview-play-support-projection-env validates DSN, proves restricted privileges, rewrites atomically, and never leaks secrets", async () => {
+test("VPS admin ws-preview-play-support-projection-env validates DSN, proves restricted privileges, writes DSN file atomically, and never leaks secrets", async () => {
   const { runOperation, readBoundedStdin } = await import("../infra/vps/vps-admin.mjs");
   const op = "ws-preview-play-support-projection-env";
   const secretPass = "AbCdEfGhIjKlMnOpQrStUvWx_0123~.-";
   const validDsn = `postgresql://arcade_ws_runtime.krydukthwdvccggbyjfw:${secretPass}@aws-0-eu-west-3.pooler.supabase.com:6543/postgres`;
-  const baseEnv = "# preview\nPORT=3001\nSUPABASE_DB_URL=postgresql://postgres.krydukthwdvccggbyjfw:other@aws-0-eu-west-3.pooler.supabase.com:6543/postgres\n";
+  const baseEnv = "# preview\nPORT=3001\n";
 
-  const withFixture = (initialEnv, overrides, fn) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vps-proj-env-"));
+  const withFixture = (initialDsn, overrides, fn) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vps-proj-dsn-"));
     const envFile = path.join(dir, ".env.preview");
-    fs.writeFileSync(envFile, initialEnv, { mode: 0o600 });
+    const dsnFile = path.join(dir, "ws-preview-play-support.dsn");
+    fs.writeFileSync(envFile, baseEnv, { mode: 0o600 });
+    if (initialDsn !== null) fs.writeFileSync(dsnFile, initialDsn, { mode: 0o640 });
     const admin = fakeAdminHost();
     const calls = [];
+    let preflightCalls = 0;
     const host = {
       ...admin.host, rename: (from, to) => fs.renameSync(from, to),
       readStdin: () => ("stdin" in overrides ? overrides.stdin : validDsn),
-      previewEnv: { file: envFile, uid: process.getuid(), gid: process.getgid(), ancestorRoot: dir,
+      previewEnv: { dsnFile, uid: process.getuid(), dirGid: process.getgid(), group: "arcade-preview", ancestorRoot: dir,
         preflight: "/usr/local/sbin/arcade-ws-preview-env-preflight", unit: "ws-server-preview.service", healthUrl: "http://127.0.0.1:3001/healthz" },
       run(argv, timeout, opts) {
         if (argv[0] === "/usr/bin/logger") return admin.host.run(argv);
@@ -2199,14 +2202,22 @@ test("VPS admin ws-preview-play-support-projection-env validates DSN, proves res
           assert.match(opts?.env?.PGOPTIONS || "", /default_transaction_read_only=on/);
           return { status: overrides.psqlStatus ?? 0, stdout: overrides.psqlOut ?? "arcade_ws_runtime|f|f|f|f|f|0|t|f|0|0" };
         }
-        if (argv[0] === "/usr/local/sbin/arcade-ws-preview-env-preflight") return { status: overrides.preflightStatus ?? 0, stdout: "" };
+        if (argv[0] === "/usr/bin/getent") {
+          assert.deepEqual(argv, ["/usr/bin/getent", "group", "arcade-preview"]);
+          return overrides.getent ?? { status: 0, stdout: `arcade-preview:x:${process.getgid()}:` };
+        }
+        if (argv[0] === "/usr/local/sbin/arcade-ws-preview-env-preflight") {
+          preflightCalls += 1;
+          if (overrides.preflightFailOn === preflightCalls) return { status: 1, stdout: "" };
+          return { status: overrides.preflightStatus ?? 0, stdout: "" };
+        }
         if (argv[0] === "/usr/bin/systemctl") {
           assert.deepEqual(argv, ["/usr/bin/systemctl", "restart", "ws-server-preview.service"]);
           return { status: overrides.restartStatus ?? 0, stdout: "" };
         }
         if (argv[0] === "/usr/bin/curl") {
-          if (overrides.healthyWithoutKey) {
-            const ok = !fs.readFileSync(host.previewEnv.file, "utf8").includes("PLAY_SUPPORT_WS_DB_URL=");
+          if (overrides.healthyWithoutDsn) {
+            const ok = !fs.existsSync(dsnFile) || fs.readFileSync(dsnFile, "utf8") === initialDsn;
             return { status: ok ? 0 : 1, stdout: ok ? "ok" : "" };
           }
           return { status: overrides.healthStatus ?? 0, stdout: overrides.healthOut ?? "ok" };
@@ -2214,45 +2225,62 @@ test("VPS admin ws-preview-play-support-projection-env validates DSN, proves res
         return { status: 1, stdout: "" };
       },
     };
-    try { fn({ dir, envFile, admin, calls, host }); }
+    try { fn({ dir, envFile, dsnFile, admin, calls, host }); }
     finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(path.dirname(admin.host.lockFile), { recursive: true, force: true }); }
   };
 
-  withFixture(baseEnv, {}, ({ dir, envFile, admin, host }) => {
+  // Fresh create, replace, and unchanged writes: only dsnFile is written (0640), .env.preview stays untouched.
+  withFixture(null, {}, ({ dir, envFile, dsnFile, admin, host }) => {
     const res = runOperation(op, "501", host);
-    assert.equal(res.line, `ADMIN_OK ${op} key=set changed=yes restart=ok health=ok`);
-    assert.equal(fs.readFileSync(envFile, "utf8"), `${baseEnv}PLAY_SUPPORT_WS_DB_URL=${validDsn}\n`);
-    assert.equal(fs.statSync(envFile).mode & 0o7777, 0o600);
-    assert.deepEqual(fs.readdirSync(dir), [".env.preview"]);
+    assert.equal(res.line, `ADMIN_OK ${op} dsn=set changed=yes restart=ok health=ok`);
+    assert.equal(fs.readFileSync(dsnFile, "utf8"), `${validDsn}\n`);
+    assert.equal(fs.statSync(dsnFile).mode & 0o7777, 0o640);
+    assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
+    assert.deepEqual(fs.readdirSync(dir).sort(), [".env.preview", "ws-preview-play-support.dsn"]);
     assert.doesNotMatch(`${res.line}\n${admin.audits.join("\n")}`, new RegExp(secretPass));
   });
-  withFixture(`${baseEnv}PLAY_SUPPORT_WS_DB_URL=postgresql://old\nAFTER=1\n`, {}, ({ envFile, host }) => {
-    assert.equal(runOperation(op, "502", host).line, `ADMIN_OK ${op} key=set changed=yes restart=ok health=ok`);
-    assert.equal(fs.readFileSync(envFile, "utf8"), `${baseEnv}PLAY_SUPPORT_WS_DB_URL=${validDsn}\nAFTER=1\n`);
-  });
-  withFixture(`${baseEnv}PLAY_SUPPORT_WS_DB_URL=${validDsn}\nAFTER=1\n`, {}, ({ host }) => {
-    assert.equal(runOperation(op, "503", host).line, `ADMIN_OK ${op} key=set changed=no restart=ok health=ok`);
-  });
-  withFixture(baseEnv, { preflightStatus: 1 }, ({ envFile, calls, host }) => {
-    assert.equal(runOperation(op, "504", host).line, `ADMIN_BLOCKED ${op} preview_env_preflight_failed`);
+  withFixture("postgresql://old\n", {}, ({ envFile, dsnFile, host }) => {
+    assert.equal(runOperation(op, "502", host).line, `ADMIN_OK ${op} dsn=set changed=yes restart=ok health=ok`);
+    assert.equal(fs.readFileSync(dsnFile, "utf8"), `${validDsn}\n`);
     assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
-    assert.equal(fs.statSync(envFile).mode & 0o7777, 0o600);
+  });
+  withFixture(`${validDsn}\n`, {}, ({ host }) => {
+    assert.equal(runOperation(op, "503", host).line, `ADMIN_OK ${op} dsn=set changed=no restart=ok health=ok`);
+  });
+
+  // Missing group blocks without writing; pre-check preflight failure blocks without writing or restarting.
+  withFixture(null, { getent: { status: 2, stdout: "" } }, ({ dsnFile, calls, host }) => {
+    assert.equal(runOperation(op, "511", host).line, `ADMIN_BLOCKED ${op} preview_group_missing`);
+    assert.equal(fs.existsSync(dsnFile), false);
     assert.equal(calls.some((c) => c.argv[0] === "/usr/bin/systemctl"), false);
   });
-  // A failed health check restores the previous env bytes and restarts once more.
-  withFixture(baseEnv, { healthStatus: 1, healthOut: "" }, ({ envFile, host }) => {
-    assert.equal(runOperation(op, "509", host).line, `ADMIN_FAILED ${op} preview_unhealthy_env_restored_health_failed`);
-    assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
-    assert.equal(fs.statSync(envFile).mode & 0o7777, 0o600);
+  withFixture(null, { preflightFailOn: 1 }, ({ dsnFile, calls, host }) => {
+    assert.equal(runOperation(op, "504", host).line, `ADMIN_BLOCKED ${op} preview_env_preflight_failed`);
+    assert.equal(fs.existsSync(dsnFile), false);
+    assert.equal(calls.some((c) => c.argv[0] === "/usr/bin/systemctl"), false);
   });
-  withFixture(baseEnv, { healthyWithoutKey: true }, ({ dir, envFile, host }) => {
-    assert.equal(runOperation(op, "510", host).line, `ADMIN_FAILED ${op} preview_unhealthy_env_restored_health_ok`);
-    assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
+  withFixture("postgresql://old\n", { preflightFailOn: 2 }, ({ dsnFile, calls, host }) => {
+    assert.equal(runOperation(op, "512", host).line, `ADMIN_BLOCKED ${op} preview_env_preflight_failed`);
+    assert.equal(fs.readFileSync(dsnFile, "utf8"), "postgresql://old\n");
+    assert.equal(calls.some((c) => c.argv[0] === "/usr/bin/systemctl"), false);
+  });
+
+  // Failed health restores previous bytes (or removes newly created file) and restarts once more.
+  withFixture("postgresql://old\n", { healthStatus: 1, healthOut: "" }, ({ dsnFile, host }) => {
+    assert.equal(runOperation(op, "509", host).line, `ADMIN_FAILED ${op} preview_unhealthy_dsn_restored_health_failed`);
+    assert.equal(fs.readFileSync(dsnFile, "utf8"), "postgresql://old\n");
+    assert.equal(fs.statSync(dsnFile).mode & 0o7777, 0o640);
+  });
+  withFixture(null, { healthyWithoutDsn: true }, ({ dir, dsnFile, host }) => {
+    assert.equal(runOperation(op, "510", host).line, `ADMIN_FAILED ${op} preview_unhealthy_dsn_restored_health_ok`);
+    assert.equal(fs.existsSync(dsnFile), false);
     assert.deepEqual(fs.readdirSync(dir), [".env.preview"]);
   });
+
+  // DSN accept/reject and restricted-privilege proof.
   for (const len of [24, 128]) {
     const pass = "A".repeat(len);
-    withFixture(baseEnv, { stdin: validDsn.replace(secretPass, pass), expectedPass: pass }, ({ host }) => {
+    withFixture(null, { stdin: validDsn.replace(secretPass, pass), expectedPass: pass }, ({ host }) => {
       assert.equal(runOperation(op, "505", host).ok, true);
     });
   }
@@ -2263,10 +2291,10 @@ test("VPS admin ws-preview-play-support-projection-env validates DSN, proves res
     validDsn.replace(secretPass, "bad?pass_with_query_1234567"), validDsn.replace("aws-0-eu-west-3.pooler.supabase.com", "evil.example.com"),
     validDsn.replace(":6543/", ":5432/"), `${validDsn}?sslmode=disable`, `${validDsn}\nEXTRA=1`,
   ]) {
-    withFixture(baseEnv, { stdin: bad }, ({ envFile, calls, host }) => {
+    withFixture(null, { stdin: bad }, ({ dsnFile, calls, host }) => {
       assert.equal(runOperation(op, "506", host).line, `ADMIN_BLOCKED ${op} invalid_dsn`);
       assert.deepEqual(calls, []);
-      assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
+      assert.equal(fs.existsSync(dsnFile), false);
     });
   }
   for (const overrides of [
@@ -2275,9 +2303,9 @@ test("VPS admin ws-preview-play-support-projection-env validates DSN, proves res
     { psqlOut: "arcade_ws_runtime|f|f|f|f|f|0|t|f|1|0" }, { psqlOut: "arcade_ws_runtime|f|f|f|f|f|1|t|f|0|0" },
     { psqlOut: "arcade_ws_runtime|f|f|f|f|f|0|f|f|0|0" },
   ]) {
-    withFixture(baseEnv, overrides, ({ envFile, calls, host }) => {
+    withFixture(null, overrides, ({ dsnFile, calls, host }) => {
       assert.equal(runOperation(op, "507", host).line, `ADMIN_BLOCKED ${op} privileges_not_restricted`);
-      assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
+      assert.equal(fs.existsSync(dsnFile), false);
       assert.equal(calls.length, 1);
     });
   }

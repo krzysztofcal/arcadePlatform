@@ -1,9 +1,43 @@
+import fs from "node:fs";
 import { beginSqlWs } from "../bootstrap/persisted-bootstrap-db.mjs";
 import { projectPublicPokerIdentity } from "../read-model/public-poker-identity.mjs";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_PROFILE_CANDIDATES = 10;
 const DEFAULT_PROJECTION_TIMEOUT_MS = 500;
+export const PREVIEW_PLAY_SUPPORT_DSN_FILE = "/etc/arcadeplatform/ws-preview-play-support.dsn";
+const MAX_DSN_BYTES = 1024;
+const PREVIEW_DSN_PREFIX = "postgresql://arcade_ws_runtime.";
+
+export function resolvePlaySupportWsDbUrl(env = process.env, { dsnFile = PREVIEW_PLAY_SUPPORT_DSN_FILE } = {}) {
+  const fromEnv = typeof env?.PLAY_SUPPORT_WS_DB_URL === "string" ? env.PLAY_SUPPORT_WS_DB_URL.trim() : "";
+  if (fromEnv) return fromEnv;
+  if (env?.XP_REDIS_ENV !== "stage") return "";
+  let fd;
+  try {
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+    fd = fs.openSync(dsnFile, flags);
+    const meta = fs.fstatSync(fd);
+    if (!meta.isFile() || meta.size > MAX_DSN_BYTES) return "";
+    const buf = Buffer.allocUnsafe(MAX_DSN_BYTES + 1);
+    let total = 0;
+    for (;;) {
+      const n = fs.readSync(fd, buf, total, MAX_DSN_BYTES + 1 - total, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_DSN_BYTES) return "";
+    }
+    const raw = buf.subarray(0, total).toString("utf8").replace(/\r?\n$/, "");
+    if (!raw || /[\r\n\s]/.test(raw) || !raw.startsWith(PREVIEW_DSN_PREFIX)) return "";
+    return raw;
+  } catch {
+    return "";
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
 
 function normalizeUserIds(userIds) {
   if (!Array.isArray(userIds)) {
@@ -35,12 +69,15 @@ async function awaitBoundedProjection(projectionQuery, remainingMs) {
 
 export function createPublicProfileRepository({
   env = process.env,
-  playSupportDbUrl = env?.PLAY_SUPPORT_WS_DB_URL,
+  playSupportDbUrl,
+  dsnFile = PREVIEW_PLAY_SUPPORT_DSN_FILE,
   beginSql = beginSqlWs,
   projectionTimeoutMs = DEFAULT_PROJECTION_TIMEOUT_MS
 } = {}) {
   const storageBaseUrl = env.SUPABASE_URL || env.SUPABASE_URL_V2 || "";
-  const resolvedPlaySupportDbUrl = typeof playSupportDbUrl === "string" ? playSupportDbUrl.trim() : "";
+  const resolvedPlaySupportDbUrl = playSupportDbUrl === undefined
+    ? resolvePlaySupportWsDbUrl(env, { dsnFile })
+    : (typeof playSupportDbUrl === "string" ? playSupportDbUrl.trim() : "");
   const normalizedProjectionTimeoutMs = Number.isFinite(Number(projectionTimeoutMs)) && Number(projectionTimeoutMs) > 0
     ? Math.trunc(Number(projectionTimeoutMs))
     : DEFAULT_PROJECTION_TIMEOUT_MS;
