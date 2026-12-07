@@ -2204,7 +2204,13 @@ test("VPS admin ws-preview-play-support-projection-env validates DSN, proves res
           assert.deepEqual(argv, ["/usr/bin/systemctl", "restart", "ws-server-preview.service"]);
           return { status: overrides.restartStatus ?? 0, stdout: "" };
         }
-        if (argv[0] === "/usr/bin/curl") return { status: overrides.healthStatus ?? 0, stdout: overrides.healthOut ?? "ok" };
+        if (argv[0] === "/usr/bin/curl") {
+          if (overrides.healthyWithoutKey) {
+            const ok = !fs.readFileSync(host.previewEnv.file, "utf8").includes("PLAY_SUPPORT_WS_DB_URL=");
+            return { status: ok ? 0 : 1, stdout: ok ? "ok" : "" };
+          }
+          return { status: overrides.healthStatus ?? 0, stdout: overrides.healthOut ?? "ok" };
+        }
         return { status: 1, stdout: "" };
       },
     };
@@ -2233,8 +2239,16 @@ test("VPS admin ws-preview-play-support-projection-env validates DSN, proves res
     assert.equal(fs.statSync(envFile).mode & 0o7777, 0o600);
     assert.equal(calls.some((c) => c.argv[0] === "/usr/bin/systemctl"), false);
   });
-  withFixture(baseEnv, { healthStatus: 1, healthOut: "" }, ({ host }) => {
-    assert.equal(runOperation(op, "509", host).line, `ADMIN_FAILED ${op} preview_health_failed`);
+  // A failed health check restores the previous env bytes and restarts once more.
+  withFixture(baseEnv, { healthStatus: 1, healthOut: "" }, ({ envFile, host }) => {
+    assert.equal(runOperation(op, "509", host).line, `ADMIN_FAILED ${op} preview_unhealthy_env_restored_health_failed`);
+    assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
+    assert.equal(fs.statSync(envFile).mode & 0o7777, 0o600);
+  });
+  withFixture(baseEnv, { healthyWithoutKey: true }, ({ dir, envFile, host }) => {
+    assert.equal(runOperation(op, "510", host).line, `ADMIN_FAILED ${op} preview_unhealthy_env_restored_health_ok`);
+    assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
+    assert.deepEqual(fs.readdirSync(dir), [".env.preview"]);
   });
   for (const len of [24, 128]) {
     const pass = "A".repeat(len);

@@ -890,13 +890,24 @@ function setPreviewProjectionEnv(host, runId) {
     }
     return { ok: false, blocked: "preview_env_preflight_failed" };
   }
-  if (host.run(["/usr/bin/systemctl", "restart", cfg.unit], 60000).status !== 0) return { ok: false, failed: "preview_restart_failed" };
-  for (let i = 0; i < 30; i += 1) {
-    const h = host.run(["/usr/bin/curl", "-fsS", "--proto", "=http", "--max-time", "5", cfg.healthUrl], 10000);
-    if (h.status === 0 && h.stdout === "ok") return { ok: true, details: `key=set changed=${changed} restart=ok health=ok` };
-    if (i < 29) host.sleep(1000);
-  }
-  return { ok: false, failed: "preview_health_failed" };
+  const healthy = () => {
+    if (host.run(["/usr/bin/systemctl", "restart", cfg.unit], 60000).status !== 0) return false;
+    for (let i = 0; i < 30; i += 1) {
+      const h = host.run(["/usr/bin/curl", "-fsS", "--proto", "=http", "--max-time", "5", cfg.healthUrl], 10000);
+      if (h.status === 0 && h.stdout === "ok") return true;
+      if (i < 29) host.sleep(1000);
+    }
+    return false;
+  };
+  if (healthy()) return { ok: true, details: `key=set changed=${changed} restart=ok health=ok` };
+  // A failed restart or health check restores the previous bytes and restarts once more, like a failed preflight.
+  if (changed !== "yes") return { ok: false, failed: "preview_unhealthy_unchanged_env" };
+  try {
+    if (writeEnvBytesAtomic(host, cfg, prev, null, `${runId}.restore.tmp`) || !fs.readFileSync(cfg.file).equals(prev)) {
+      return { ok: false, failed: "preview_unhealthy_restore_failed" };
+    }
+  } catch { return { ok: false, failed: "preview_unhealthy_restore_failed" }; }
+  return { ok: false, failed: healthy() ? "preview_unhealthy_env_restored_health_ok" : "preview_unhealthy_env_restored_health_failed" };
 }
 
 export const OPERATIONS = Object.freeze({
