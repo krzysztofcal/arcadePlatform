@@ -255,6 +255,9 @@ function resolveAuthoritativeJoinEnabled(rawValue, { hasSupabaseDbUrl = false, o
 }
 
 const hasSupabaseDbUrl = Boolean(process.env.SUPABASE_DB_URL);
+const playSupportWsDbUrl = typeof process.env.PLAY_SUPPORT_WS_DB_URL === "string"
+  ? process.env.PLAY_SUPPORT_WS_DB_URL.trim()
+  : "";
 const publicProfileStorageBaseUrl = process.env.SUPABASE_URL || process.env.SUPABASE_URL_V2 || "";
 const persistedBootstrapEnabled = Boolean(hasSupabaseDbUrl || process.env.WS_PERSISTED_BOOTSTRAP_FIXTURES_JSON || process.env.WS_PERSISTED_STATE_FILE);
 const persistedStateWriteEnabled = Boolean(process.env.SUPABASE_DB_URL || process.env.WS_PERSISTED_STATE_FILE);
@@ -295,12 +298,12 @@ function createPersistedBootstrapLoader({ env = process.env } = {}) {
   };
 }
 
-function createPublicProfileLoader({ env = process.env } = {}) {
+function createPublicProfileLoader({ env = process.env, playSupportDbUrl = env?.PLAY_SUPPORT_WS_DB_URL } = {}) {
   let repositoryPromise = null;
   async function loadRepository() {
     if (!repositoryPromise) {
       repositoryPromise = import("./poker/profile/public-profile-repository.mjs")
-        .then((module) => module.createPublicProfileRepository({ env }));
+        .then((module) => module.createPublicProfileRepository({ env, playSupportDbUrl }));
     }
     return repositoryPromise;
   }
@@ -311,7 +314,9 @@ function createPublicProfileLoader({ env = process.env } = {}) {
 }
 
 const loadPersistedTableBootstrap = persistedBootstrapEnabled ? createPersistedBootstrapLoader() : null;
-const loadPublicProfiles = hasSupabaseDbUrl ? createPublicProfileLoader() : null;
+const loadPublicProfiles = hasSupabaseDbUrl
+  ? createPublicProfileLoader({ playSupportDbUrl: playSupportWsDbUrl })
+  : null;
 let persistedStateWriter = null;
 
 const tableManager = createTableManager({
