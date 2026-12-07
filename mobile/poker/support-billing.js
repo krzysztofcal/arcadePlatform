@@ -124,10 +124,95 @@
     readProfile(false);
     if (billing) prices();
   }
-  window.SupporterShop = { bind: function(trigger){
+  var INVITE_ACTIVE_DAYS = 3;
+  var INVITE_SNOOZE_DAYS = 14;
+  var UTC_DAY_MS = 86400000;
+  var inviteContext;
+  var inviteTrigger;
+  var invitation;
+  var inviteProfilePending = false;
+
+  async function considerInvite(){
+    if (!inviteContext) return;
+    var current = inviteContext();
+    if (invitation && invitation.open) {
+      if (accountBlocked || busy || !current.atRest || !current.profile ||
+          !client.supporterCollection(current.profile) || current.profile.ownedSupporterBadges.length) invitation.close();
+      return;
+    }
+    if (accountBlocked || !current.id || !current.profile || !client.supporterCollection(current.profile)) return;
+    var marker = generation;
+    try {
+      var hash = await window.crypto.subtle.digest('SHA-256',new TextEncoder().encode(current.id));
+      var key = 'supporter-invite:' + Array.from(new Uint8Array(hash),function(byte){
+        return ('0' + byte.toString(16)).slice(-2);
+      }).join('');
+      var latest = inviteContext();
+      if (accountBlocked || marker !== generation || latest.id !== current.id || latest.profile !== current.profile || document.hidden) return;
+      var storage = window.localStorage;
+      var state = JSON.parse(storage.getItem(key) || 'null') || { days: 0 };
+      var now = Date.now();
+      var day = Math.floor(now / UTC_DAY_MS);
+      if (state.never) return;
+      if (state.lastDay === undefined || day > state.lastDay) {
+        state.lastDay = day;
+        state.days = Math.min(INVITE_ACTIVE_DAYS,state.days + 1);
+        storage.setItem(key,JSON.stringify(state));
+      }
+      if (state.days !== INVITE_ACTIVE_DAYS || state.shownDay >= day || state.snoozeUntil > now ||
+          current.profile.ownedSupporterBadges.length || !latest.atRest || busy || inviteProfilePending || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not([hidden]), .klaro .cookie-modal')) return;
+      state.shownDay = day;
+      storage.setItem(key,JSON.stringify(state));
+      showInvite(key);
+    } catch (_error) {
+      // Storage and hashing are optional on this device.
+    }
+  }
+
+  function showInvite(key){
+    invitation = element(document.body,'dialog','account-delete-dialog');
+    invitation.id = 'supporterInviteDialog';
+    invitation.setAttribute('aria-labelledby','supporterInviteTitle');
+    var panel = element(invitation,'div','account-delete-dialog__content');
+    var heading = element(panel,'h2','h2');
+    heading.id = 'supporterInviteTitle';
+    var choices = element(panel,'div','account-delete-dialog__actions supporter-shop__actions');
+    function dismiss(never){
+      try {
+        var storage = window.localStorage;
+        var state = JSON.parse(storage.getItem(key));
+        if (never) state.never = true;
+        else state.snoozeUntil = Date.now() + INVITE_SNOOZE_DAYS * UTC_DAY_MS;
+        storage.setItem(key,JSON.stringify(state));
+      } catch (_error) {}
+      invitation.close();
+    }
+    var view = button(choices,function(){ dismiss(false); open(inviteTrigger); });
+    var later = button(choices,function(){ dismiss(false); });
+    var never = button(choices,function(){ dismiss(true); });
+    heading.textContent = t('supporterInviteTitle');
+    view.textContent = t('supporterInviteView');
+    later.textContent = t('supporterInviteLater');
+    never.textContent = t('supporterInviteNever');
+    invitation.addEventListener('cancel',function(event){ event.preventDefault(); dismiss(false); });
+    invitation.addEventListener('close',function(){
+      this.remove();
+      if (invitation === this) invitation = null;
+    });
+    invitation.showModal();
+    later.focus();
+  }
+
+  window.SupporterShop = { considerInvite: considerInvite, bind: function(trigger, readInviteContext){
     if (!trigger) return;
     trigger.hidden = false;
     trigger.addEventListener('click',function(){ open(trigger); });
+    if (canCheckout && readInviteContext && dialog.showModal) {
+      inviteContext = readInviteContext;
+      inviteTrigger = trigger;
+      document.addEventListener('visibilitychange',considerInvite);
+      document.addEventListener('close',considerInvite,true);
+    }
     if (canCheckout && window.location.hash === '#supporterShop') open(trigger);
   } };
   dialog.addEventListener('cancel',function(event){ event.preventDefault(); dialog.close(); });
@@ -136,13 +221,18 @@
   document.addEventListener('langchange',render);
   document.addEventListener('profile:updated',function(event){
     // Some profile writes omit the owner badge fields.
-    if (!event.detail || Object.prototype.hasOwnProperty.call(event.detail,'ownedSupporterBadges')) updateProfile(event.detail);
+    if (!event.detail || Object.prototype.hasOwnProperty.call(event.detail,'ownedSupporterBadges')) {
+      inviteProfilePending = false;
+      updateProfile(event.detail);
+    }
   });
   if (!auth) return;
 
   function changeAccount(next){
     if (account !== next) {
       account = next;
+      inviteProfilePending = false;
+      if (invitation && invitation.open) invitation.close();
       ++generation;
       pendingRecovery = false;
       message = '';
@@ -153,6 +243,7 @@
   }
   function lock(value){
     busy = value;
+    if (busy && invitation && invitation.open) invitation.close();
     render();
   }
   function release(marker){
@@ -161,6 +252,7 @@
     lock(false);
     if (retry) checkout(null,true);
     else if (billing && dialog.open && !catalogRequested) prices();
+    else considerInvite();
   }
   function recover(){
     if (accountBlocked) return;
@@ -229,7 +321,10 @@
       if (marker === generation && (!pendingOnly || reply.state === 'restore_checked')) {
         message = states.indexOf(reply.state) !== -1 ? reply.state : 'unavailable';
       }
-      if (marker === generation && (reply.state === 'submitted' || reply.state === 'restore_checked')) readProfile(true);
+      if (marker === generation && (reply.state === 'submitted' || reply.state === 'restore_checked')) {
+        inviteProfilePending = true;
+        readProfile(true);
+      }
     } catch (_error) {
       if (!pendingOnly && marker === generation) message = 'unavailable';
     } finally { release(marker); }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { webcrypto } from 'node:crypto';
 
 class ProfileEvent extends Event {
   constructor(type, { detail }) {
@@ -12,7 +13,7 @@ class ProfileEvent extends Event {
 
 const sourcePromise = readFile(new URL('../mobile/poker/support-billing.js', import.meta.url), 'utf8');
 
-async function loadHarness({ session, purchaseImpl, restoreImpl, native = true, lobby = false }) {
+async function loadHarness({ session, purchaseImpl, restoreImpl, native = true, lobby = false, inviteEnv = {} }) {
   const source = await sourcePromise;
   const created = [];
   const listeners = {};
@@ -30,10 +31,11 @@ async function loadHarness({ session, purchaseImpl, restoreImpl, native = true, 
       tag, textContent: '', disabled: false, listeners: {},
       focus() { this.focused = true; },
       showModal() { this.open = true; },
-      close() { this.open = false; (this.listeners.close || []).forEach((fn) => fn()); },
+      close() { this.open = false; (this.listeners.close || []).forEach((fn) => fn.call(this)); },
       setAttribute(key, value) { this[key] = value; }, appendChild() {},
       addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
     };
+    node.remove = () => created.splice(created.indexOf(node), 1);
     created.push(node);
     return node;
   }
@@ -60,15 +62,17 @@ async function loadHarness({ session, purchaseImpl, restoreImpl, native = true, 
       getClient() { return { auth: { async getSession() { sessionCalls++; return { data: { session }, error: null }; } } }; }
     },
     MobilePoker: {},
+    ...inviteEnv.window,
     addEventListener() {}
   };
   const document = {
     createElement: makeNode,
+    querySelector: () => null,
     body: makeNode('body'),
     addEventListener: documentEvents.addEventListener.bind(documentEvents),
     dispatchEvent: documentEvents.dispatchEvent.bind(documentEvents)
   };
-  vm.runInNewContext(source, { window, document, CustomEvent: ProfileEvent });
+  vm.runInNewContext(source, { window, document, CustomEvent: ProfileEvent, TextEncoder, Date: inviteEnv.Date || Date });
   await new Promise((resolve) => setTimeout(resolve, 0));
   return {
     listeners, restoreCalls, purchaseCalls, refreshes, profileUpdates,
@@ -204,4 +208,67 @@ test('native catalog maps Buy, Owned and Equipped and refreshes the profile once
   await restore.listeners.click[0]();
   assert.equal(h.refreshes.length, 2);
   assert.equal(h.profileUpdates.length, 2);
+});
+
+test('supporter invitation requires three UTC days and respects the snooze and permanent opt-out', async () => {
+  const values = new Map();
+  let time = Date.UTC(2026, 0, 1, 12);
+  const localStorage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+  const inviteEnv = { Date: { now: () => time }, window: { localStorage, crypto: webcrypto } };
+  const config = { session: null, inviteEnv };
+  const h = await loadHarness(config);
+  const context = { id: 'test-account', profile: null, atRest: true };
+  h.shop.bind(h.makeNode('button'), () => context);
+  const day = 86400000;
+  const prompt = () => h.created.find(node => node.id === 'supporterInviteDialog' && node.open);
+  const check = () => h.shop.considerInvite();
+  await check();
+  assert.equal(prompt(), undefined);
+  context.profile = { ownedSupporterBadges: [] };
+  await check();
+  await check();
+  assert.equal(prompt(), undefined);
+  time += 2 * day;
+  await check();
+  assert.equal(prompt(), undefined);
+  time += day;
+  context.profile.ownedSupporterBadges.push('bronze');
+  await check();
+  assert.equal(prompt(), undefined);
+  context.profile.ownedSupporterBadges = [];
+  context.atRest = false;
+  await check();
+  assert.equal(prompt(), undefined);
+  context.atRest = true;
+  await check();
+  assert.ok(prompt());
+  const reload = await loadHarness(config);
+  reload.shop.bind(reload.makeNode('button'), () => context);
+  await reload.shop.considerInvite();
+  assert.ok(!reload.created.some(node => node.id === 'supporterInviteDialog'));
+  const choose = key => h.buttons().find(node => node.textContent === key).listeners.click[0]();
+  choose('supporterInviteLater');
+  await check();
+  assert.equal(prompt(), undefined);
+  time += 14 * day - 1;
+  await check();
+  assert.equal(prompt(), undefined);
+  time += 1;
+  await check();
+  assert.ok(prompt());
+  choose('supporterInviteNever');
+  time += 100 * day;
+  await check();
+  assert.equal(prompt(), undefined);
+  assert.ok([...values.keys()].every(key => !key.includes(context.id)));
+
+  await reload.shop.considerInvite();
+  assert.ok(!reload.created.some(node => node.id === 'supporterInviteDialog'));
+
+  values.clear();
+  const absent = await loadHarness({ ...config, native: false });
+  absent.shop.bind(absent.makeNode('button'), () => context);
+  for (let visit = 0; visit < 3; visit++, time += day) await absent.shop.considerInvite();
+  assert.equal(values.size, 0);
+  assert.ok(!absent.created.some(node => node.id === 'supporterInviteDialog'));
 });
