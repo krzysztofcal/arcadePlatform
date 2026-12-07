@@ -5,6 +5,25 @@ const DISPLAY_NAME_CONTROL_RE = /[\u0000-\u001f\u007f]/;
 const SUPABASE_ORIGIN_RE = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i;
 const UPLOADED_AVATAR_PATH_RE = /^\/storage\/v1\/object\/public\/profile-avatars\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.webp$/i;
 const PUBLIC_AVATAR_VARIANT_SET = new Set([...PUBLIC_AVATAR_VARIANTS, "default"]);
+const SUPPORTER_BADGE_BY_SKU = Object.freeze({
+  supporter_bronze: "bronze",
+  supporter_silver: "silver",
+  supporter_gold: "gold"
+});
+const SUPPORTER_BADGE_SET = new Set(Object.values(SUPPORTER_BADGE_BY_SKU));
+
+function normalizeSupporterBadge(value) {
+  const badge = typeof value === "string" ? value.trim() : "";
+  return SUPPORTER_BADGE_SET.has(badge) ? badge : null;
+}
+
+function projectSupporterBadge(row) {
+  if (row && typeof row === "object" && row.badge_sku !== undefined) {
+    const sku = typeof row.badge_sku === "string" ? row.badge_sku.trim() : "";
+    return SUPPORTER_BADGE_BY_SKU[sku] ?? null;
+  }
+  return normalizeSupporterBadge(row?.supporterBadge);
+}
 
 function normalizeHandle(value) {
   const handle = typeof value === "string" ? value.trim().toLowerCase() : "";
@@ -64,7 +83,12 @@ export function normalizePublicPokerIdentity(value, { storageBaseUrl = "" } = {}
   if (!handle || !displayName || !avatar) {
     return null;
   }
-  return { handle, displayName, avatar };
+  const identity = { handle, displayName, avatar };
+  const supporterBadge = normalizeSupporterBadge(value.supporterBadge);
+  if (supporterBadge) {
+    identity.supporterBadge = supporterBadge;
+  }
+  return identity;
 }
 
 export function projectPublicPokerIdentity(row, { storageBaseUrl = "" } = {}) {
@@ -81,6 +105,7 @@ export function projectPublicPokerIdentity(row, { storageBaseUrl = "" } = {}) {
       avatarKey: row?.avatar_key ?? row?.avatarKey,
       avatarVariant: row?.avatar_variant ?? row?.avatarVariant,
       storageBaseUrl
-    })
+    }),
+    supporterBadge: projectSupporterBadge(row)
   }, { storageBaseUrl });
 }
