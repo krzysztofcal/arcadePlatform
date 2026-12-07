@@ -390,6 +390,7 @@
     var followSaved=avatarSelection===null||avatarSelection===savedAvatarSelection();
     publicProfile = profile || null;
     renderSupporterBadges(publicProfile);
+    if (window.SupporterShop) window.SupporterShop.considerInvite();
     if(followSaved)avatarSelection=savedAvatarSelection()||null;
     setBlockVisibility(nodes.publicProfileEditor, !!profile);
     if (nodes.publicProfileBrowserHint) nodes.publicProfileBrowserHint.hidden = !window.MobilePoker;
@@ -501,6 +502,7 @@
   function renderPokerProjection(profile){
     accountPokerProjection = profile && Object.prototype.hasOwnProperty.call(profile, 'poker') ? profile.poker : null;
     renderPokerState(accountPokerProjection);
+    if (window.SupporterShop) window.SupporterShop.considerInvite();
   }
 
   function allowedAvatarVariants(displayOnly){
@@ -1518,6 +1520,7 @@
 
   function showPasswordRecovery(){
     passwordRecoveryActive = true;
+    if (window.SupporterShop) window.SupporterShop.considerInvite();
     setBlockVisibility(nodes.forms, true);
     setBlockVisibility(nodes.account, false);
     if (nodes.signInForm) nodes.signInForm.hidden = true;
@@ -2104,10 +2107,19 @@
     host.appendChild(head);
   }
 
+  function supporterInviteContext(){
+    var id = currentUser && currentUser.id;
+    var tables = accountPokerProjection && accountPokerProjection.tables;
+    return { id: id, profile: publicProfile, atRest: !!(id && publicProfile && nodes.account && !nodes.account.hidden &&
+      pokerLoadState === 'success' && Array.isArray(tables) && !tables.length &&
+      !passwordRecoveryActive && !pendingPhotoIntent && window.ArcadeTerms && window.ArcadeTerms.isReady(id) &&
+      !doc.querySelector('.arcade-terms-prompt:not([hidden])')) };
+  }
+
   function init(){
     auth = (typeof window !== 'undefined' && window.SupabaseAuth) ? window.SupabaseAuth : null;
     selectNodes();
-    if (window.SupporterShop) window.SupporterShop.bind(doc.getElementById('getSupporterBadges'));
+    if (window.SupporterShop) window.SupporterShop.bind(doc.getElementById('getSupporterBadges'), supporterInviteContext);
     pendingPhotoIntent = readPrivacyPhotoIntent();
     try { window.sessionStorage.removeItem('arcade:account-deletion-status'); } catch (_err){}
     setWelcomeBonusVisibility(false);
@@ -2118,6 +2130,7 @@
 
     doc.addEventListener('chips:tx-complete', function(){ loadChips(true); });
     doc.addEventListener('profile:terms-status', renderAvatarGallery);
+    if (window.SupporterShop) doc.addEventListener('profile:terms-status', window.SupporterShop.considerInvite);
     doc.addEventListener('profile:photo-status', renderAvatarGallery);
     doc.addEventListener('profile:photo-status', schedulePrivacyPhotoRender);
     doc.addEventListener('profile:updated', function(event){ renderUpdatedProfile(event && event.detail ? event.detail : null); });
