@@ -29,3 +29,6 @@
 .profile-avatar--default,[data-avatar-variant="default"]{ background:linear-gradient(145deg,#355070,#6ee7e7); }
 @keyframes public-profile-stat-spin{ to{ transform:rotate(360deg); } }
 @media (max-width:600px){ .public-profile{ padding:16px 12px 60px; } .public-profile__card{ padding:20px 14px; } }
+.public-profile__name-row{ overflow-wrap:anywhere; display:flex; align-items:center; justify-content:center; gap:6px; }
+.public-profile__badge{ flex:none; }
+.public-profile__badge[hidden]{ display:none; }

@@ -107,6 +107,8 @@
     nodes.publicDisplayName = doc.getElementById('publicDisplayName');
     nodes.publicHandle = doc.getElementById('publicHandle');
     nodes.hideFromLeaderboard = doc.getElementById('hideFromLeaderboard');
+    nodes.supporterBadges = doc.getElementById('supporterBadges');
+    nodes.supporterBadgeVisible = doc.getElementById('supporterBadgeVisible');
     nodes.publicProfileSave = doc.getElementById('publicProfileSave');
     nodes.publicProfileSaveLabel = doc.getElementById('publicProfileSaveLabel');
     nodes.publicProfileSaveStatus = doc.getElementById('publicProfileSaveStatus');
@@ -280,6 +282,7 @@
       if (nextUserKey && deletionAttempt && nextUserKey !== deletionAttempt.ownerId) resetDeletionAttempt();
       avatarSelection = null; avatarSaving = null; avatarMessage = '';
       renderPublicProfile(null);
+      setPublicProfileSaveState('idle', '');
       renderAvatarGallery();
       publicProfileGeneration += 1;
       profileLoadState = 'idle';
@@ -334,26 +337,59 @@
 
   function setPublicProfileSaveState(state, message, messageKey){
     if (publicProfileSaveResetTimer){ clearTimeout(publicProfileSaveResetTimer); publicProfileSaveResetTimer = null; }
+    var saving = state === 'saving';
+    if (nodes.supporterBadges) nodes.supporterBadges.disabled = saving;
     if (nodes.publicProfileSave){
       nodes.publicProfileSave.dataset.state = state;
-      nodes.publicProfileSave.disabled = state === 'saving';
-      nodes.publicProfileSave.setAttribute('aria-busy', state === 'saving' ? 'true' : 'false');
+      nodes.publicProfileSave.disabled = saving;
+      nodes.publicProfileSave.setAttribute('aria-busy', String(saving));
     }
-    if (nodes.publicProfileSaveLabel){
-      nodes.publicProfileSaveLabel.textContent = state === 'saving'
-        ? t('savingPublicProfile', 'Saving...')
-        : state === 'saved' ? t('publicProfileSavedShort', 'Saved') : t('profileSaveVisibility', 'Save visibility');
-    }
-    if(nodes.publicProfileSaveLabel)nodes.publicProfileSaveLabel.dataset.i18n=state==='saving'?'savingPublicProfile':state==='saved'?'publicProfileSavedShort':'profileSaveVisibility';
+    updateProfileSaveLabel(state);
     if (nodes.publicProfileSaveStatus){nodes.publicProfileSaveStatus.textContent = message || '';if(messageKey)nodes.publicProfileSaveStatus.dataset.i18n=messageKey;else delete nodes.publicProfileSaveStatus.dataset.i18n;}
     if (state === 'saved'){
       publicProfileSaveResetTimer = setTimeout(function(){ setPublicProfileSaveState('idle', ''); }, 1800);
     }
   }
 
+  function updateProfileSaveLabel(state){
+    if (!nodes.publicProfileSaveLabel) return;
+    var preferences = nodes.supporterBadges && !nodes.supporterBadges.hidden;
+    var key = state === 'saving' ? 'savingPublicProfile' : state === 'saved' ? 'publicProfileSavedShort'
+      : preferences ? 'profileSavePreferences' : 'profileSaveVisibility';
+    var fallback = state === 'saving' ? 'Saving...' : state === 'saved' ? 'Saved'
+      : preferences ? 'Save preferences' : 'Save visibility';
+    nodes.publicProfileSaveLabel.dataset.i18n = key;
+    nodes.publicProfileSaveLabel.textContent = t(key, fallback);
+  }
+
+  function renderSupporterBadges(profile){
+    var fieldset = nodes.supporterBadges;
+    if (!fieldset) return;
+    var collection = window.ProfileClient && window.ProfileClient.supporterCollection && window.ProfileClient.supporterCollection(profile);
+    fieldset.hidden = !collection;
+    updateProfileSaveLabel(nodes.publicProfileSave.dataset.state);
+    if (!collection) return;
+    nodes.supporterBadgeVisible.checked = collection.visible;
+    Array.prototype.forEach.call(fieldset.querySelectorAll('input[type="radio"]'), function(input){
+      input.checked = (input.value || null) === collection.selected;
+      if (!input.value) return;
+      var owned = collection.owned.indexOf(input.value) !== -1;
+      var equipped = input.value === collection.equipped;
+      var label = input.parentNode;
+      var status = label.querySelector('.supporter-badges__state');
+      input.disabled = !owned;
+      label.dataset.owned = String(owned);
+      var key = equipped ? 'supporterEquipped' : owned ? 'supporterOwned' : 'supporterNotOwned';
+      status.dataset.i18n = key;
+      status.textContent = t(key, equipped ? 'Equipped' : owned ? 'Owned' : 'Not owned');
+      status.hidden = false;
+    });
+  }
+
   function renderPublicProfile(profile){
     var followSaved=avatarSelection===null||avatarSelection===savedAvatarSelection();
     publicProfile = profile || null;
+    renderSupporterBadges(publicProfile);
     if(followSaved)avatarSelection=savedAvatarSelection()||null;
     setBlockVisibility(nodes.publicProfileEditor, !!profile);
     if (nodes.publicProfileBrowserHint) nodes.publicProfileBrowserHint.hidden = !window.MobilePoker;
@@ -374,6 +410,18 @@
     if (nodes.hideFromLeaderboard) nodes.hideFromLeaderboard.checked = profile.leaderboardVisible === false;
     if (nodes.publicProfileUrl){ nodes.publicProfileUrl.href = window.MobilePoker ? window.MobilePoker.publicProfileUrl(profile.handle) : '/u/' + encodeURIComponent(profile.handle || ''); nodes.publicProfileUrl.textContent = '/u/' + (profile.handle || ''); }
     setPublicProfileErrors(null);
+  }
+
+  function renderUpdatedProfile(profile){
+    // Avatar and leaderboard writes can return a base profile without the badge projection.
+    if (profile && publicProfile && !Object.prototype.hasOwnProperty.call(profile, 'ownedSupporterBadges')){
+      profile = Object.assign({}, profile, {
+        ownedSupporterBadges: publicProfile.ownedSupporterBadges,
+        supporterBadge: publicProfile.supporterBadge,
+        supporterBadgeVisible: publicProfile.supporterBadgeVisible
+      });
+    }
+    renderPublicProfile(profile);
   }
 
   function abbreviatedTableId(tableId){
@@ -577,7 +625,7 @@
         : await window.ProfileClient.updateMe({avatarVariant:request.variant,expectedRevision:request.profile.avatarRevision},guard);
       if(!active())return;
       if(!sameAvatarProfile(publicProfile,request.profile)&&!sameAvatarProfile(publicProfile,profile))throw {code:'stale_profile'};
-      renderPublicProfile(profile);avatarSelection=savedAvatarSelection();avatarMessage='arcadeAvatarSaved';
+      renderUpdatedProfile(profile);avatarSelection=savedAvatarSelection();avatarMessage='arcadeAvatarSaved';
       window.ProfileClient.clear();
       avatarSaving=null;syncAvatarSelection();
       if(window.ProfileGooglePhoto)await window.ProfileGooglePhoto.load();
@@ -724,10 +772,28 @@
 
   function handlePublicProfileSave(event){
     event.preventDefault();
-    if(!publicProfile||!window.ProfileClient)return;
-    var visible=nodes.hideFromLeaderboard?!nodes.hideFromLeaderboard.checked:publicProfile.leaderboardVisible;
-    setPublicProfileSaveState('saving',t('savingPublicProfile','Saving...'),'savingPublicProfile');
-    window.ProfileClient.updateMe({leaderboardVisible:visible}).then(function(profile){renderPublicProfile(profile);setPublicProfileSaveState('saved',t('profileVisibilitySaved','Visibility saved.'),'profileVisibilitySaved');}).catch(function(){setPublicProfileSaveState('idle',t('profileVisibilityError','Could not save visibility.'),'profileVisibilityError');});
+    if (!publicProfile || !currentUser || !window.ProfileClient || nodes.publicProfileSave.disabled) return;
+    var client = window.ProfileClient;
+    var visible = nodes.hideFromLeaderboard ? !nodes.hideFromLeaderboard.checked : publicProfile.leaderboardVisible;
+    var fieldset = nodes.supporterBadges;
+    var preferences = fieldset && !fieldset.hidden;
+    var selected = preferences && fieldset.querySelector('input[name="supporterBadge"]:checked');
+    var payload = selected ? client.supporterPatch(client.supporterCollection(publicProfile), selected.value || null, nodes.supporterBadgeVisible.checked) : {};
+    if (visible !== publicProfile.leaderboardVisible || !Object.keys(payload).length) payload.leaderboardVisible = visible;
+    var owner = getUserKey(currentUser);
+    var generation = publicProfileGeneration;
+    function isCurrent(){ return owner === getUserKey(currentUser) && generation === publicProfileGeneration; }
+    setPublicProfileSaveState('saving', t('savingPublicProfile', 'Saving...'), 'savingPublicProfile');
+    client.updateMe(payload, { userId: owner, isCurrent: isCurrent }).then(function(profile){
+      if (!isCurrent()) return;
+      renderUpdatedProfile(profile);
+      var key = preferences ? 'profilePreferencesSaved' : 'profileVisibilitySaved';
+      setPublicProfileSaveState('saved', t(key, preferences ? 'Preferences saved.' : 'Visibility saved.'), key);
+    }).catch(function(){
+      if (!isCurrent()) return;
+      var key = preferences ? 'profilePreferencesError' : 'profileVisibilityError';
+      setPublicProfileSaveState('idle', t(key, preferences ? 'Could not save preferences.' : 'Could not save visibility.'), key);
+    });
   }
 
   function clearChips(){
@@ -2053,7 +2119,7 @@
     doc.addEventListener('profile:terms-status', renderAvatarGallery);
     doc.addEventListener('profile:photo-status', renderAvatarGallery);
     doc.addEventListener('profile:photo-status', schedulePrivacyPhotoRender);
-    doc.addEventListener('profile:updated', function(event){ renderPublicProfile(event && event.detail ? event.detail : null); });
+    doc.addEventListener('profile:updated', function(event){ renderUpdatedProfile(event && event.detail ? event.detail : null); });
     doc.addEventListener('langchange', function(){
       if(publicProfile)renderAvatarGallery();
       setWelcomeBonusVisibility(nodes.welcomeBonusPanel && !nodes.welcomeBonusPanel.hidden);
