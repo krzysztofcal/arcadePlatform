@@ -614,3 +614,138 @@ test("profile-public OPTIONS stays unauthenticated and verifier errors fail clos
  const options=await handler(event("OPTIONS"));assert.equal(options.statusCode,204);assert.equal(calls,0);
  const response=await handler(event("GET"));assert.equal(response.statusCode,500);assert.equal(calls,1);assert.equal(response.headers["cache-control"],"no-store");assert.equal(response.body.includes("private verifier detail"),false);
 });
+
+test("owner badge preference PATCH validates input and uses the verified account", async () => {
+  const calls = [];
+  const handler = createProfileMeHandler({
+    verifySupabaseJwt: async () => ({ valid: true, userId: USER_ID }),
+    attachPublishedPhotos: async profiles => profiles,
+    updateUserProfile: async (id, patch) => {
+      calls.push([id, patch]);
+      if (patch.supporterBadge === "silver") {
+        throw Object.assign(new Error("invalid_request"), { code: "invalid_request", status: 400 });
+      }
+      return profile({ badgePreferences: { owned: ["bronze"], selected: patch.supporterBadge, visible: false } });
+    },
+  });
+  for (const patch of [{ supporterBadge: "platinum" }, { supporterBadgeVisible: "false" }]) {
+    const response = await handler(event("PATCH", patch));
+    assert.deepEqual([response.statusCode, JSON.parse(response.body)], [400, { error: "invalid_request" }]);
+  }
+  assert.equal(calls.length, 0);
+  assert.equal((await handler(event("PATCH", { supporterBadge: "silver" }))).statusCode, 400);
+  for (const selected of ["bronze", null]) {
+    const patch = { supporterBadge: selected, supporterBadgeVisible: false };
+    const response = await handler(event("PATCH", patch));
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(calls.at(-1), [USER_ID, patch]);
+    const body = JSON.parse(response.body);
+    assert.deepEqual(body.ownedSupporterBadges, ["bronze"]);
+    assert.equal(body.supporterBadge, selected);
+    assert.equal(body.supporterBadgeVisible, false);
+  }
+});
+
+test("public profile omits the badge when its SQL projection fails", async () => {
+  const { findPublicProfile } = await import("../netlify/functions/_shared/user-profile.mjs");
+  const queries = [];
+  const found = await findPublicProfile(profile().handle, async query => {
+    queries.push(query);
+    if (queries.length === 1) throw Object.assign(new Error("projection unavailable"), { code: "42883" });
+    return [dbProfile()];
+  });
+  assert.match(queries[0], /play_support_public_badge/);
+  assert.doesNotMatch(queries[1], /play_support_public_badge/);
+  assert.equal(Object.hasOwn(publicProfile(found), "supporterBadge"), false);
+});
+
+test("supporter profile migration on disposable PostgreSQL", { skip: !process.env.PROFILE_BADGE_TEST_DB_URL }, async () => {
+  const { readFile, readdir } = await import("node:fs/promises");
+  const { default: postgres } = await import("postgres");
+  const { findPublicProfile } = await import("../netlify/functions/_shared/user-profile.mjs");
+  const url = new URL(process.env.PROFILE_BADGE_TEST_DB_URL);
+  assert.equal(url.hostname, "127.0.0.1");
+  assert.match(url.pathname, /_test$/);
+  const sql = postgres(url.href, { max: 1, prepare: false, onnotice: () => {} });
+  const rollback = new Error("rollback disposable profile fixtures");
+  try {
+    await assert.rejects(sql.begin(async tx => {
+      assert.match((await tx`show server_version`)[0].server_version, /^17\./);
+      await tx.unsafe(`
+        create role anon; create role authenticated; create role service_role;
+        create schema private; create schema auth;
+        grant usage on schema private to service_role;
+        create table auth.users(id uuid primary key);
+        create table public.account_deletion_requests(old_user_id uuid, request_id uuid,
+          lease_generation bigint, phase text, status text, lease_until timestamptz);
+        alter table public.account_deletion_requests enable row level security;
+        create table public.user_profiles(user_id uuid primary key, handle text, display_name text, avatar_key text,
+          avatar_variant text, avatar_revision integer, google_photo_suppressed boolean, leaderboard_visible boolean,
+          public_profile_blocked boolean default false);
+        alter table public.user_profiles enable row level security;
+        grant select on public.user_profiles to service_role;
+        create policy profile_read on public.user_profiles for select to service_role using (true);
+      `);
+      const dir = new URL("../supabase/migrations/", import.meta.url);
+      const files = await readdir(dir);
+      for (const suffix of ["storage", "transitions", "account_cleanup", "transition_ownership", "ws_boundary", "profile_preferences"]) {
+        await tx.unsafe(await readFile(new URL(files.find(file => file.endsWith(`_play_support_${suffix}.sql`)), dir), "utf8"));
+      }
+      await tx`insert into auth.users values (${USER_ID})`;
+      await tx`insert into public.user_profiles(user_id, handle) values (${USER_ID}, 'badge-user')`;
+      await tx`with receipts as (
+        insert into private.play_support_receipts(package_name, token_hash, sku, provider_state, is_test)
+        select 'pl.kcswh.arcadepoker.stage', sha256(convert_to(sku, 'UTF8')), sku, 'PURCHASED', true
+        from (values ('supporter_gold'), ('supporter_bronze')) v(sku) returning id, sku
+      ) insert into private.play_support_entitlements(user_id, sku, source_receipt_id)
+        select ${USER_ID}, sku, id from receipts`;
+      await tx.unsafe("set local role service_role");
+      const runSql = (query, params) => tx.unsafe(query, params);
+      const publicBadge = async () => publicProfile(await findPublicProfile("badge-user", runSql)).supporterBadge;
+      const owner = async () => ownerProfile(await ensureUserProfile(USER_ID, { executeSql: runSql, includeBadges: true }));
+      const set = async (select, sku, visible = null) =>
+        (await tx`select private.play_support_set_preference(${USER_ID}, ${select}, ${sku}, ${visible}) as result`)[0].result;
+      assert.deepEqual((await owner()).ownedSupporterBadges, ["bronze", "gold"]);
+      assert.equal(await publicBadge(), "gold");
+      const patch = payload => updateUserProfile(USER_ID, payload, {
+        executeSql: runSql, beginSql: callback => tx.savepoint(callback), env: {},
+      });
+      assert.equal(ownerProfile(await patch({ supporterBadge: "bronze" })).supporterBadge, "bronze");
+      assert.equal(await publicBadge(), "bronze");
+      await assert.rejects(patch({ supporterBadge: "silver" }), { code: "invalid_request", status: 400 });
+      assert.equal(await set(true, "supporter_silver", false), "invalid_badge");
+      assert.equal(await set(true, "supporter_unknown"), "invalid_badge");
+      assert.equal(await publicBadge(), "bronze");
+      assert.equal(await set(false, null, false), "ok");
+      assert.equal((await owner()).supporterBadge, "bronze");
+      assert.equal((await owner()).supporterBadgeVisible, false);
+      assert.equal(await publicBadge(), undefined);
+      assert.equal(await set(true, null, true), "ok");
+      assert.equal((await owner()).supporterBadge, null);
+      assert.equal(await publicBadge(), "gold");
+      await tx.unsafe("reset role");
+      await tx`update public.user_profiles set public_profile_blocked = true`;
+      const projected = async () => (await tx`select private.play_support_public_badge(${USER_ID}) as badge`)[0].badge;
+      assert.equal(await projected(), null);
+      await tx`update public.user_profiles set public_profile_blocked = false`;
+      await tx`insert into public.account_deletion_requests(old_user_id) values (${USER_ID})`;
+      assert.equal(await projected(), null);
+      assert.equal(await set(true, null), "inactive");
+      await tx`delete from public.account_deletion_requests`;
+      await tx`delete from auth.users`;
+      assert.equal(await projected(), null);
+      for (const role of ["anon", "authenticated", "arcade_ws_runtime", "service_role"]) {
+        const [acl] = await tx`select has_function_privilege(${role},
+          'private.play_support_set_preference(uuid,boolean,text,boolean)', 'EXECUTE') as setter,
+          has_function_privilege(${role}, 'private.play_support_owner_projection(uuid)', 'EXECUTE') as owner_read,
+          has_function_privilege(${role}, 'private.play_support_public_badge(uuid)', 'EXECUTE') as public_read,
+          has_table_privilege(${role}, 'private.play_support_entitlements', 'INSERT,UPDATE,DELETE') as entitlement_write`;
+        const server = role === "service_role";
+        assert.deepEqual({ ...acl }, { setter: server, owner_read: server, public_read: server, entitlement_write: false });
+      }
+      throw rollback;
+    }), error => error === rollback);
+  } finally {
+    await sql.end();
+  }
+});

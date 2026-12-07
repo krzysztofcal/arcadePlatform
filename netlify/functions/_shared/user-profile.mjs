@@ -5,6 +5,8 @@ import { syncUserLeaderboardVisibility } from "./xp-leaderboard-visibility.mjs";
 import { PUBLIC_AVATAR_VARIANTS, projectPublicAvatar } from "../../../shared/profile-avatar-projection.mjs";
 
 const RESERVED_HANDLES = new Set(["admin", "admin-api", "about", "account", "api", "assets", "auth", "contact", "game", "games", "help", "leaderboard", "legal", "login", "logout", "me", "poker", "privacy", "profile", "register", "settings", "signup", "static", "support", "terms", "user", "users", "xp"]);
+const SUPPORTER_BADGES = ["bronze", "silver", "gold"];
+const OWNER_BADGES_SQL = ", private.play_support_owner_projection(user_id) as badge_preferences";
 const HANDLE_RE = /^[a-z0-9][a-z0-9_-]{2,23}$/;
 
 function profileError(code, status = 400) {
@@ -26,6 +28,8 @@ function normalizeProfileRow(row) {
     googlePhotoSuppressed: row.google_photo_suppressed === true,
     leaderboardVisible: row.leaderboard_visible !== false,
     publicProfileBlocked: row.public_profile_blocked === true,
+    supporterBadge: row.supporter_badge,
+    badgePreferences: row.badge_preferences,
   };
 }
 
@@ -56,6 +60,7 @@ function publicProfile(profile, stats = null) {
     displayName: profile.displayName,
     avatar: profileAvatar(profile),
   };
+  if (SUPPORTER_BADGES.includes(profile.supporterBadge)) result.supporterBadge = profile.supporterBadge;
   if (stats) {
     result.xp = Math.max(0, Math.floor(Number(stats.xp) || 0));
     result.level = Math.max(1, Math.floor(Number(stats.level) || 1));
@@ -64,17 +69,23 @@ function publicProfile(profile, stats = null) {
 }
 
 function ownerProfile(profile) {
+  const badges = profile.badgePreferences;
   return {
-    ...publicProfile({ ...profile, publicProfileBlocked: false }),
+    ...publicProfile({ ...profile, publicProfileBlocked: false, supporterBadge: undefined }),
+    ...(badges && {
+      ownedSupporterBadges: badges.owned,
+      supporterBadge: badges.selected,
+      supporterBadgeVisible: badges.visible,
+    }),
     avatarRevision: profile.avatarRevision || 1,
     avatarVariant: profile.avatarVariant,
     leaderboardVisible: profile.leaderboardVisible !== false,
   };
 }
 
-async function readProfile(userId, runSql = executeSql, { activeOnly = false } = {}) {
+async function readProfile(userId, runSql = executeSql, { activeOnly = false, includeBadges = false } = {}) {
   const rows = await runSql(
-    `select user_id::text, handle, display_name, avatar_key, avatar_variant, avatar_revision, google_photo_suppressed, leaderboard_visible
+    `select user_id::text, handle, display_name, avatar_key, avatar_variant, avatar_revision, google_photo_suppressed, leaderboard_visible${includeBadges ? OWNER_BADGES_SQL : ""}
      from public.user_profiles where user_id = $1${activeOnly ? ` and ${accountActiveSql('$1')}` : ""} limit 1;`,
     [userId],
   );
@@ -88,7 +99,7 @@ async function ensureUserProfile(userId, deps = {}) {
   // Deletion on it requires an existing, non-deleting account, so profile-me GET (allowDeleting JWT) still reaches the
   // locked path below for a deleting account and gets account_not_active.
   if (!deps.profileTx && (!lifecycle || isAccountUuid(userId))) {
-    const existing = await readProfile(userId, deps.executeSql || executeSql, { activeOnly: lifecycle });
+    const existing = await readProfile(userId, deps.executeSql || executeSql, { activeOnly: lifecycle, includeBadges: deps.includeBadges });
     if (existing) return existing;
   }
   if (lifecycle && !deps.profileTx) {
@@ -100,7 +111,7 @@ async function ensureUserProfile(userId, deps = {}) {
   const runSql = deps.executeSql || executeSql;
   const rows = await runSql(
     `select user_id::text, handle, display_name, avatar_key, avatar_variant,
-            avatar_revision, google_photo_suppressed, leaderboard_visible
+            avatar_revision, google_photo_suppressed, leaderboard_visible${deps.includeBadges ? OWNER_BADGES_SQL : ""}
      from public.ensure_user_profile($1::uuid);`,
     [userId],
   );
@@ -112,28 +123,64 @@ async function ensureUserProfile(userId, deps = {}) {
 async function findPublicProfile(handle, runSql = executeSql) {
   const normalized = typeof handle === "string" ? handle.trim().toLowerCase() : "";
   if (!HANDLE_RE.test(normalized) || RESERVED_HANDLES.has(normalized)) return null;
-  const rows = await runSql(
-    `select user_id::text, handle, display_name, avatar_key, avatar_variant, avatar_revision, google_photo_suppressed, leaderboard_visible, public_profile_blocked
-     from public.user_profiles where lower(handle) = $1 and public_profile_blocked = false limit 1;`,
-    [normalized],
-  );
-  return normalizeProfileRow(rows?.[0]);
+  const query = (badgeColumn = "") =>
+    `select user_id::text, handle, display_name, avatar_key, avatar_variant, avatar_revision, google_photo_suppressed, leaderboard_visible, public_profile_blocked${badgeColumn}
+     from public.user_profiles where lower(handle) = $1 and public_profile_blocked = false limit 1;`;
+  try {
+    const rows = await runSql(query(", private.play_support_public_badge(user_id) as supporter_badge"), [normalized]);
+    return normalizeProfileRow(rows?.[0]);
+  } catch {
+    // Degrade to the original public profile if badge projection is unavailable.
+    const rows = await runSql(query(), [normalized]);
+    return normalizeProfileRow(rows?.[0]);
+  }
+}
+
+function validBadgePatch(payload) {
+  return (!Object.hasOwn(payload, "supporterBadge") || payload.supporterBadge === null ||
+    SUPPORTER_BADGES.includes(payload.supporterBadge)) &&
+    (!Object.hasOwn(payload, "supporterBadgeVisible") || typeof payload.supporterBadgeVisible === "boolean");
 }
 
 async function updateUserProfile(userId, payload = {}, deps = {}) {
-  const allowed = new Set(['avatarVariant','expectedRevision','leaderboardVisible']);
+  const allowed = new Set(['avatarVariant','expectedRevision','leaderboardVisible','supporterBadge','supporterBadgeVisible']);
   if(Object.keys(payload).some(key=>!allowed.has(key))) throw profileError('profile_field_read_only');
   const choose = Object.hasOwn(payload,'avatarVariant');
   const visible = Object.hasOwn(payload,'leaderboardVisible');
   if(choose && (!PUBLIC_AVATAR_VARIANTS.includes(payload.avatarVariant) || !Number.isSafeInteger(payload.expectedRevision) || payload.expectedRevision<1)) throw profileError('invalid_avatar_choice');
   if(visible && typeof payload.leaderboardVisible!=='boolean')throw profileError('invalid_leaderboard_visibility');
-  await ensureUserProfile(userId,deps);
+  if (!validBadgePatch(payload)) throw profileError("invalid_request");
+  const selectBadge = Object.hasOwn(payload, "supporterBadge");
+  const writeBadge = selectBadge || Object.hasOwn(payload, "supporterBadgeVisible");
   const lifecycle = accountDeletionEnabled(deps.env || process.env);
+  const legacyHide = visible && !payload.leaderboardVisible && !lifecycle;
+  const checkBeforeHide = legacyHide && selectBadge && payload.supporterBadge !== null;
+  const existing = await ensureUserProfile(userId, { ...deps, includeBadges: checkBeforeHide });
+  if (checkBeforeHide && !existing.badgePreferences?.owned.includes(payload.supporterBadge)) {
+    throw profileError("invalid_request");
+  }
   const syncVisibility = deps.syncLeaderboardVisibility || syncUserLeaderboardVisibility;
-  if(visible && !payload.leaderboardVisible && !lifecycle)await syncVisibility(userId,false,deps);
+  if(legacyHide)await syncVisibility(userId,false,deps);
   const profile = await (deps.beginSql || beginSql)(async tx=>{
-    if(accountDeletionEnabled(deps.env || process.env))await assertAccountActive(tx,userId);
-    else await lockAccountLifecycle(tx,[userId]);
+    if (writeBadge) {
+      const [result] = await tx.unsafe(
+        "select private.play_support_set_preference($1, $2, $3, $4) as outcome;",
+        [userId, selectBadge, payload.supporterBadge ? `supporter_${payload.supporterBadge}` : null,
+          payload.supporterBadgeVisible ?? null],
+      );
+      if (result?.outcome === "invalid_badge") throw profileError("invalid_request");
+      if (result?.outcome === "inactive") throw profileError("account_not_active", 401);
+      if (result?.outcome !== "ok") throw profileError("profile_badge_write_failed", 500);
+      if (!choose && !visible) {
+        const current = await readProfile(userId, (query, params) => tx.unsafe(query, params), { includeBadges: true });
+        if (!current) throw profileError("profile_not_found", 404);
+        return current;
+      }
+    } else if (lifecycle) {
+      await assertAccountActive(tx, userId);
+    } else {
+      await lockAccountLifecycle(tx, [userId]);
+    }
     const policy=choose ? await requireCurrentTerms(tx,{kind:'account',id:userId}) : null;
     if(choose && !policy.variantsEnabled && PUBLIC_AVATAR_VARIANTS.indexOf(payload.avatarVariant)>=6)throw profileError('avatar_variants_not_active',409);
     const [row]=await tx.unsafe(`select user_id::text,handle,display_name,avatar_key,avatar_variant,avatar_revision,google_photo_suppressed,leaderboard_visible from public.user_profiles where user_id=$1 for update;`,[userId]);
@@ -148,7 +195,7 @@ async function updateUserProfile(userId, payload = {}, deps = {}) {
       google_photo_suppressed=case when $3 then true else google_photo_suppressed end,
       avatar_revision=avatar_revision+case when $3 and not $4 then 1 else 0 end,
       leaderboard_visible=$5 where user_id=$1
-      returning user_id::text,handle,display_name,avatar_key,avatar_variant,avatar_revision,google_photo_suppressed,leaderboard_visible;`,
+      returning user_id::text,handle,display_name,avatar_key,avatar_variant,avatar_revision,google_photo_suppressed,leaderboard_visible${deps.includeBadges || writeBadge ? OWNER_BADGES_SQL : ""};`,
       [userId,choose?payload.avatarVariant:current.avatarVariant,choose,same,visible?payload.leaderboardVisible:current.leaderboardVisible]);
     return normalizeProfileRow(updated);
   });
@@ -194,4 +241,5 @@ export {
   publicProfile,
   updateUserAvatarKey,
   updateUserProfile,
+  validBadgePatch,
 };
