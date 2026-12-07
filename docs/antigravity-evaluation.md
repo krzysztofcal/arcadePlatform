@@ -277,3 +277,10 @@ than retrying indefinitely.
 - Quality: minimal diff in the two client files plus one fundamental node test (cases a–e). Capacitor 8.5.3 `handleOnResume`/`notifyListeners`/`addListener` behaviour was checked against the package sources. No existing assertions changed and no fixture literals in production code. No JDK on the host, so `PlayCheckoutFenceTest` runs in CI only.
 - Coordinator review found no defects. The coordinator reran the tests (34 pass, 1 keytool skip).
 - On the critical path. Coordinator about 30 min including review (estimate). Coordinator tokens unknown; no measured net saving.
+
+### Attempt 30 — #1285 T010 WS supporter badge, PR #1453 (Claude Code)
+
+- One run, DONE on the first attempt with no gate denials. CLI-reported tokens: 217,674.
+- Quality: badge read through the existing `arcade_ws_api` projection on an optional separate connection (per-URL pool, 500 ms bound, fail closed), carried through the existing cache into snapshots; no new frames, timers or queries per seat. No existing assertions changed.
+- Coordinator review found no defects; targeted WS tests rerun 121/121. Merged by the OWNER.
+- Parallel to Codex T009. Coordinator about 20 min (estimate). Coordinator tokens unknown.

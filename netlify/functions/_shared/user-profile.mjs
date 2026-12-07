@@ -92,7 +92,18 @@ async function readProfile(userId, runSql = executeSql, { activeOnly = false, in
   return normalizeProfileRow(rows?.[0]);
 }
 
+// Badge columns are optional: a missing or failing projection never blocks the owner profile.
 async function ensureUserProfile(userId, deps = {}) {
+  if (!deps.includeBadges || deps.profileTx) return ensureProfileRow(userId, deps);
+  try {
+    return await ensureProfileRow(userId, deps);
+  } catch (error) {
+    if (error?.status) throw error;
+    return ensureProfileRow(userId, { ...deps, includeBadges: false });
+  }
+}
+
+async function ensureProfileRow(userId, deps = {}) {
   if (typeof userId !== "string" || !userId.trim()) throw profileError("unauthorized", 401);
   const lifecycle = accountDeletionEnabled(deps.env || process.env);
   // Unlocked fast path for an existing profile (ensure_user_profile returns existing rows unchanged). With Account
@@ -105,7 +116,7 @@ async function ensureUserProfile(userId, deps = {}) {
   if (lifecycle && !deps.profileTx) {
     return (deps.beginSql || beginSql)(async (tx) => {
       await assertAccountActive(tx, userId);
-      return ensureUserProfile(userId, { ...deps, profileTx: tx, executeSql: (q,p) => tx.unsafe(q,p) });
+      return ensureProfileRow(userId, { ...deps, profileTx: tx, executeSql: (q,p) => tx.unsafe(q,p) });
     });
   }
   const runSql = deps.executeSql || executeSql;
@@ -195,7 +206,7 @@ async function updateUserProfile(userId, payload = {}, deps = {}) {
       google_photo_suppressed=case when $3 then true else google_photo_suppressed end,
       avatar_revision=avatar_revision+case when $3 and not $4 then 1 else 0 end,
       leaderboard_visible=$5 where user_id=$1
-      returning user_id::text,handle,display_name,avatar_key,avatar_variant,avatar_revision,google_photo_suppressed,leaderboard_visible${deps.includeBadges || writeBadge ? OWNER_BADGES_SQL : ""};`,
+      returning user_id::text,handle,display_name,avatar_key,avatar_variant,avatar_revision,google_photo_suppressed,leaderboard_visible${writeBadge ? OWNER_BADGES_SQL : ""};`,
       [userId,choose?payload.avatarVariant:current.avatarVariant,choose,same,visible?payload.leaderboardVisible:current.leaderboardVisible]);
     return normalizeProfileRow(updated);
   });

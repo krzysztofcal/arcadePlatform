@@ -111,6 +111,21 @@ test("ensureUserProfile returns existing profile without beginSql or ensure_user
   assert.equal(result.userId, USER_ID);
 });
 
+test("owner profile still loads without badges when the badge projection is unavailable", async () => {
+  const queries = [];
+  const result = await ensureUserProfile(USER_ID, {
+    includeBadges: true,
+    executeSql: async (query) => {
+      queries.push(query);
+      if (query.includes("play_support_owner_projection")) throw Object.assign(new Error("missing"), { code: "42883" });
+      return [dbProfile({ displayName: "Existing User" })];
+    },
+  });
+  assert.equal(result.displayName, "Existing User");
+  assert.equal(result.badgePreferences, undefined);
+  assert.equal(queries.length, 2);
+});
+
 test("ensureUserProfile uses locked path with beginSql when profile is missing", async () => {
   let beginSqlCalled = false;
   let ensureFuncCalled = false;
