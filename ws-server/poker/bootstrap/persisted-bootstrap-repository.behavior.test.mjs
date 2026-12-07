@@ -1,7 +1,10 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createPersistedBootstrapRepository } from "./persisted-bootstrap-repository.mjs";
-import { createPublicProfileRepository, __testOnly as profileRepositoryTestOnly } from "../profile/public-profile-repository.mjs";
+import { createPublicProfileRepository, resolvePlaySupportWsDbUrl, __testOnly as profileRepositoryTestOnly } from "../profile/public-profile-repository.mjs";
 
 test("fixture repository load is deterministic without DB env", async () => {
   const tableId = "table_fixture_repo";
@@ -168,5 +171,39 @@ test("public profile repository fails closed on projection error or timeout with
     assert.deepEqual(profiles, {
       [userId]: { handle: "safe-141", displayName: "Safe 141", avatar: { type: "default", variant: "orbit-green" } }
     });
+  }
+});
+
+test("resolvePlaySupportWsDbUrl prefers env, reads stage DSN file <= 1 KiB, and ignores non-stage or invalid files", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ws-proj-dsn-"));
+  const dsnFile = path.join(dir, "ws-preview-play-support.dsn");
+  const valid = "postgresql://arcade_ws_runtime.krydukthwdvccggbyjfw:secret@aws-0-eu-west-3.pooler.supabase.com:6543/postgres";
+  try {
+    fs.writeFileSync(dsnFile, `${valid}\n`, { mode: 0o640 });
+    assert.equal(resolvePlaySupportWsDbUrl({ XP_REDIS_ENV: "stage", PLAY_SUPPORT_WS_DB_URL: "postgresql://env-override" }, { dsnFile }), "postgresql://env-override");
+    assert.equal(resolvePlaySupportWsDbUrl({ XP_REDIS_ENV: "stage" }, { dsnFile }), valid);
+    assert.equal(resolvePlaySupportWsDbUrl({ XP_REDIS_ENV: "production" }, { dsnFile }), "");
+    assert.equal(resolvePlaySupportWsDbUrl({}, { dsnFile }), "");
+
+    const targets = [];
+    const uid = "00000000-0000-4000-8000-000000000151";
+    const repoStage = createPublicProfileRepository({
+      env: { SUPABASE_DB_URL: "postgres://profile-main", SUPABASE_URL: "https://stageabc.supabase.co", XP_REDIS_ENV: "stage" },
+      dsnFile,
+      beginSql: async (cb, { env }) => {
+        targets.push(env.SUPABASE_DB_URL);
+        return cb({ unsafe: async (q) => q.includes("play_support_public_projection") ? [] : [{ user_id: uid, public_profile_blocked: false, handle: "u", display_name: "U", avatar_key: null, avatar_variant: "orbit-green" }] });
+      },
+    });
+    await repoStage.loadPublicProfiles([uid]);
+    assert.deepEqual(targets.sort(), ["postgres://profile-main", valid]);
+
+    for (const bad of ["", "postgresql://postgres.ref:pw@host:6543/postgres\n", `${valid}\nEXTRA=1\n`, `${valid} extra\n`, `${valid}${"a".repeat(1025 - valid.length)}`]) {
+      fs.writeFileSync(dsnFile, bad, { mode: 0o640 });
+      assert.equal(resolvePlaySupportWsDbUrl({ XP_REDIS_ENV: "stage" }, { dsnFile }), "");
+    }
+    assert.equal(resolvePlaySupportWsDbUrl({ XP_REDIS_ENV: "stage" }, { dsnFile: path.join(dir, "missing.dsn") }), "");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -191,12 +191,12 @@ export const APPROVAL = Object.freeze({
     rollback: "No automatic reinstallation. A completed rollback retains its manifest and blocks another install at that state path; any later repair or partial recovery needs a separately reviewed OWNER decision.",
   },
   "ws-preview-play-support-projection-env": {
-    title: "Set PLAY_SUPPORT_WS_DB_URL in the WS Preview environment file and restart ws-server-preview",
+    title: "Write the WS Preview projection DSN file and restart ws-server-preview",
     readOnly: false,
-    changes: "Reads the candidate DSN from stdin, verifies exact arcade_ws_runtime.krydukthwdvccggbyjfw pooler shape and read-only restricted PostgreSQL privileges via psql, updates only PLAY_SUPPORT_WS_DB_URL in /opt/arcade-ws-preview/.env.preview (mode 0600, atomic rename), runs arcade-ws-preview-env-preflight (restoring previous bytes if it fails), restarts only ws-server-preview.service and requires local /healthz ok.",
-    risk: "Restarts ws-server-preview.service, disconnecting Stage players and potentially interrupting active Stage hands. Never touches Production ws-server.service or any other env key. Invalid DSN, excess privileges or preflight failure blocks before or restores after write without restart.",
-    sideEffects: "Updates PLAY_SUPPORT_WS_DB_URL in /opt/arcade-ws-preview/.env.preview and restarts ws-server-preview.service; writes standard arcade-vps-admin journal entries without printing the secret.",
-    rollback: "Approve this operation again with a rotated DSN, or update through a separately reviewed Preview maintenance procedure. Never edit .env.preview manually as an agent.",
+    changes: "Reads the candidate DSN from stdin, verifies exact arcade_ws_runtime.krydukthwdvccggbyjfw pooler shape and read-only restricted PostgreSQL privileges via psql, runs arcade-ws-preview-env-preflight unchanged before writing, atomically writes /etc/arcadeplatform/ws-preview-play-support.dsn (root:arcade-preview mode 0640), re-runs arcade-ws-preview-env-preflight, restarts only ws-server-preview.service and requires local /healthz ok.",
+    risk: "Restarts ws-server-preview.service, disconnecting Stage players and potentially interrupting active Stage hands. Never touches Production ws-server.service or .env.preview. Invalid DSN, excess privileges, missing arcade-preview group or preflight failure blocks cleanly; failed restart or health restores previous bytes (or removes the file) and restarts once more.",
+    sideEffects: "Writes /etc/arcadeplatform/ws-preview-play-support.dsn and restarts ws-server-preview.service; writes standard arcade-vps-admin journal entries without printing the secret.",
+    rollback: "Approve this operation again with a rotated DSN, or remove/update /etc/arcadeplatform/ws-preview-play-support.dsn through a separately reviewed Preview maintenance procedure.",
   },
 });
 
