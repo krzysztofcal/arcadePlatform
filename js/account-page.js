@@ -2107,6 +2107,7 @@
   function init(){
     auth = (typeof window !== 'undefined' && window.SupabaseAuth) ? window.SupabaseAuth : null;
     selectNodes();
+    if (window.SupporterShop) window.SupporterShop.bind(doc.getElementById('getSupporterBadges'));
     pendingPhotoIntent = readPrivacyPhotoIntent();
     try { window.sessionStorage.removeItem('arcade:account-deletion-status'); } catch (_err){}
     setWelcomeBonusVisibility(false);
