@@ -1242,7 +1242,13 @@ test("VPS admin workflow shows the request before approval and reaches arcade-ad
   assert.match(operate, /\n    needs: request\n/);
   assert.match(operate, /\n    environment: vps-admin\n/);
   assert.doesNotMatch(operate, /GITHUB_STEP_SUMMARY/);
-  assert.equal((operate.match(/secrets\./g) || []).length, 3, "only the three vps-admin secrets");
+  assert.deepEqual(
+    [...operate.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((m) => m[1]),
+    ["PLAY_SUPPORT_WS_PREVIEW_DB_URL", "VPS_ADMIN_HOST", "VPS_ADMIN_USER", "VPS_ADMIN_SSH_KEY"],
+    "only the four vps-admin secrets"
+  );
+  assert.match(operate, /PLAY_SUPPORT_WS_PREVIEW_DB_URL: \$\{\{ inputs\.operation == 'ws-preview-play-support-projection-env' && secrets\.PLAY_SUPPORT_WS_PREVIEW_DB_URL \|\| '' \}\}/);
+  assert.match(operate, /if \[ "\$OPERATION" = "ws-preview-play-support-projection-env" \]; then\n\s+RESULT="\$\(printf '%s' "\$PLAY_SUPPORT_WS_PREVIEW_DB_URL" \| sudo -n \/usr\/local\/sbin\/arcade-vps-admin "\$OPERATION" "\$ADMIN_RUN_ID" \|\| true\)"/);
   assert.match(operate, /\[ "\$\(id -un\)" = "arcade-admin" \]/);
   assert.match(operate, /"ADMIN_OK \$OPERATION "\*\) ;;/);
   assert.match(request, /\[\[ "\$CONFIRMATION" == "RUN \$OPERATION" \]\]/);
@@ -2161,5 +2167,136 @@ test("Stage deletion window requires the exact first-attempt OWNER-approved run 
       assert.deepEqual(calls, ["approved", "partial"].includes(scenario)
         ? [["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-ws-preview-v3/stage-deletion-window.py", action]] : []);
     }
+  }
+});
+
+test("VPS admin ws-preview-play-support-projection-env validates DSN, proves restricted privileges, rewrites atomically, and never leaks secrets", async () => {
+  const { runOperation, readBoundedStdin } = await import("../infra/vps/vps-admin.mjs");
+  const op = "ws-preview-play-support-projection-env";
+  const secretPass = "AbCdEfGhIjKlMnOpQrStUvWx_0123~.-";
+  const validDsn = `postgresql://arcade_ws_runtime.krydukthwdvccggbyjfw:${secretPass}@aws-0-eu-west-3.pooler.supabase.com:6543/postgres`;
+  const baseEnv = "# preview\nPORT=3001\nSUPABASE_DB_URL=postgresql://postgres.krydukthwdvccggbyjfw:other@aws-0-eu-west-3.pooler.supabase.com:6543/postgres\n";
+
+  const withFixture = (initialEnv, overrides, fn) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vps-proj-env-"));
+    const envFile = path.join(dir, ".env.preview");
+    fs.writeFileSync(envFile, initialEnv, { mode: 0o600 });
+    const admin = fakeAdminHost();
+    const calls = [];
+    const host = {
+      ...admin.host, rename: (from, to) => fs.renameSync(from, to),
+      readStdin: () => ("stdin" in overrides ? overrides.stdin : validDsn),
+      previewEnv: { file: envFile, uid: process.getuid(), gid: process.getgid(), ancestorRoot: dir,
+        preflight: "/usr/local/sbin/arcade-ws-preview-env-preflight", unit: "ws-server-preview.service", healthUrl: "http://127.0.0.1:3001/healthz" },
+      run(argv, timeout, opts) {
+        if (argv[0] === "/usr/bin/logger") return admin.host.run(argv);
+        calls.push({ argv, opts });
+        if (argv[0] === "/usr/bin/psql") {
+          assert.equal(argv.some((a) => a.includes(secretPass)), false);
+          assert.equal(opts?.env?.PGPASSWORD, overrides.expectedPass ?? secretPass);
+          assert.equal(opts?.env?.PGSSLMODE, "require");
+          assert.ok(Number(opts?.env?.PGCONNECT_TIMEOUT) > 0);
+          assert.match(opts?.env?.PGOPTIONS || "", /default_transaction_read_only=on/);
+          return { status: overrides.psqlStatus ?? 0, stdout: overrides.psqlOut ?? "arcade_ws_runtime|f|f|f|f|f|0|t|f|0|0" };
+        }
+        if (argv[0] === "/usr/local/sbin/arcade-ws-preview-env-preflight") return { status: overrides.preflightStatus ?? 0, stdout: "" };
+        if (argv[0] === "/usr/bin/systemctl") {
+          assert.deepEqual(argv, ["/usr/bin/systemctl", "restart", "ws-server-preview.service"]);
+          return { status: overrides.restartStatus ?? 0, stdout: "" };
+        }
+        if (argv[0] === "/usr/bin/curl") {
+          if (overrides.healthyWithoutKey) {
+            const ok = !fs.readFileSync(host.previewEnv.file, "utf8").includes("PLAY_SUPPORT_WS_DB_URL=");
+            return { status: ok ? 0 : 1, stdout: ok ? "ok" : "" };
+          }
+          return { status: overrides.healthStatus ?? 0, stdout: overrides.healthOut ?? "ok" };
+        }
+        return { status: 1, stdout: "" };
+      },
+    };
+    try { fn({ dir, envFile, admin, calls, host }); }
+    finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(path.dirname(admin.host.lockFile), { recursive: true, force: true }); }
+  };
+
+  withFixture(baseEnv, {}, ({ dir, envFile, admin, host }) => {
+    const res = runOperation(op, "501", host);
+    assert.equal(res.line, `ADMIN_OK ${op} key=set changed=yes restart=ok health=ok`);
+    assert.equal(fs.readFileSync(envFile, "utf8"), `${baseEnv}PLAY_SUPPORT_WS_DB_URL=${validDsn}\n`);
+    assert.equal(fs.statSync(envFile).mode & 0o7777, 0o600);
+    assert.deepEqual(fs.readdirSync(dir), [".env.preview"]);
+    assert.doesNotMatch(`${res.line}\n${admin.audits.join("\n")}`, new RegExp(secretPass));
+  });
+  withFixture(`${baseEnv}PLAY_SUPPORT_WS_DB_URL=postgresql://old\nAFTER=1\n`, {}, ({ envFile, host }) => {
+    assert.equal(runOperation(op, "502", host).line, `ADMIN_OK ${op} key=set changed=yes restart=ok health=ok`);
+    assert.equal(fs.readFileSync(envFile, "utf8"), `${baseEnv}PLAY_SUPPORT_WS_DB_URL=${validDsn}\nAFTER=1\n`);
+  });
+  withFixture(`${baseEnv}PLAY_SUPPORT_WS_DB_URL=${validDsn}\nAFTER=1\n`, {}, ({ host }) => {
+    assert.equal(runOperation(op, "503", host).line, `ADMIN_OK ${op} key=set changed=no restart=ok health=ok`);
+  });
+  withFixture(baseEnv, { preflightStatus: 1 }, ({ envFile, calls, host }) => {
+    assert.equal(runOperation(op, "504", host).line, `ADMIN_BLOCKED ${op} preview_env_preflight_failed`);
+    assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
+    assert.equal(fs.statSync(envFile).mode & 0o7777, 0o600);
+    assert.equal(calls.some((c) => c.argv[0] === "/usr/bin/systemctl"), false);
+  });
+  // A failed health check restores the previous env bytes and restarts once more.
+  withFixture(baseEnv, { healthStatus: 1, healthOut: "" }, ({ envFile, host }) => {
+    assert.equal(runOperation(op, "509", host).line, `ADMIN_FAILED ${op} preview_unhealthy_env_restored_health_failed`);
+    assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
+    assert.equal(fs.statSync(envFile).mode & 0o7777, 0o600);
+  });
+  withFixture(baseEnv, { healthyWithoutKey: true }, ({ dir, envFile, host }) => {
+    assert.equal(runOperation(op, "510", host).line, `ADMIN_FAILED ${op} preview_unhealthy_env_restored_health_ok`);
+    assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
+    assert.deepEqual(fs.readdirSync(dir), [".env.preview"]);
+  });
+  for (const len of [24, 128]) {
+    const pass = "A".repeat(len);
+    withFixture(baseEnv, { stdin: validDsn.replace(secretPass, pass), expectedPass: pass }, ({ host }) => {
+      assert.equal(runOperation(op, "505", host).ok, true);
+    });
+  }
+  for (const bad of [
+    "", null, validDsn.replace("postgresql://", "postgres://"), validDsn.replace("arcade_ws_runtime.", "postgres."),
+    validDsn.replace("krydukthwdvccggbyjfw", "otherprojectref12345"), validDsn.replace(secretPass, "A".repeat(23)),
+    validDsn.replace(secretPass, "A".repeat(129)), validDsn.replace(secretPass, "bad@pass_with_at_1234567890"),
+    validDsn.replace(secretPass, "bad?pass_with_query_1234567"), validDsn.replace("aws-0-eu-west-3.pooler.supabase.com", "evil.example.com"),
+    validDsn.replace(":6543/", ":5432/"), `${validDsn}?sslmode=disable`, `${validDsn}\nEXTRA=1`,
+  ]) {
+    withFixture(baseEnv, { stdin: bad }, ({ envFile, calls, host }) => {
+      assert.equal(runOperation(op, "506", host).line, `ADMIN_BLOCKED ${op} invalid_dsn`);
+      assert.deepEqual(calls, []);
+      assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
+    });
+  }
+  for (const overrides of [
+    { psqlStatus: 1 }, { psqlOut: "postgres|f|f|f|f|f|0|t|f|0|0" },
+    { psqlOut: "arcade_ws_runtime|t|f|f|f|f|0|t|f|0|0" }, { psqlOut: "arcade_ws_runtime|f|f|f|f|f|0|t|t|0|0" },
+    { psqlOut: "arcade_ws_runtime|f|f|f|f|f|0|t|f|1|0" }, { psqlOut: "arcade_ws_runtime|f|f|f|f|f|1|t|f|0|0" },
+    { psqlOut: "arcade_ws_runtime|f|f|f|f|f|0|f|f|0|0" },
+  ]) {
+    withFixture(baseEnv, overrides, ({ envFile, calls, host }) => {
+      assert.equal(runOperation(op, "507", host).line, `ADMIN_BLOCKED ${op} privileges_not_restricted`);
+      assert.equal(fs.readFileSync(envFile, "utf8"), baseEnv);
+      assert.equal(calls.length, 1);
+    });
+  }
+  const stdinDir = fs.mkdtempSync(path.join(os.tmpdir(), "vps-stdin-"));
+  const other = fakeAdminHost();
+  try {
+    fs.writeFileSync(path.join(stdinDir, "ok.txt"), "x".repeat(1024));
+    fs.writeFileSync(path.join(stdinDir, "big.txt"), "x".repeat(1025));
+    const okFd = fs.openSync(path.join(stdinDir, "ok.txt"), "r");
+    const bigFd = fs.openSync(path.join(stdinDir, "big.txt"), "r");
+    try {
+      assert.equal(readBoundedStdin(1024, okFd), "x".repeat(1024));
+      assert.equal(readBoundedStdin(1024, bigFd), null);
+    } finally { fs.closeSync(okFd); fs.closeSync(bigFd); }
+    assert.equal(runOperation("ledger-dispatchers-status", "508", {
+      ...other.host, readStdin() { throw new Error("must_not_read_stdin"); },
+    }).ok, true);
+  } finally {
+    fs.rmSync(stdinDir, { recursive: true, force: true });
+    fs.rmSync(path.dirname(other.host.lockFile), { recursive: true, force: true });
   }
 });

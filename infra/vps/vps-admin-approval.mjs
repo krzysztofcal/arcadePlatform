@@ -190,6 +190,14 @@ export const APPROVAL = Object.freeze({
     sideEffects: "No service, signal, restart, package removal, sysctl or Codex configuration change. No automatic retry or smoke. Evidence remains in root-only custody.",
     rollback: "No automatic reinstallation. A completed rollback retains its manifest and blocks another install at that state path; any later repair or partial recovery needs a separately reviewed OWNER decision.",
   },
+  "ws-preview-play-support-projection-env": {
+    title: "Set PLAY_SUPPORT_WS_DB_URL in the WS Preview environment file and restart ws-server-preview",
+    readOnly: false,
+    changes: "Reads the candidate DSN from stdin, verifies exact arcade_ws_runtime.krydukthwdvccggbyjfw pooler shape and read-only restricted PostgreSQL privileges via psql, updates only PLAY_SUPPORT_WS_DB_URL in /opt/arcade-ws-preview/.env.preview (mode 0600, atomic rename), runs arcade-ws-preview-env-preflight (restoring previous bytes if it fails), restarts only ws-server-preview.service and requires local /healthz ok.",
+    risk: "Restarts ws-server-preview.service, disconnecting Stage players and potentially interrupting active Stage hands. Never touches Production ws-server.service or any other env key. Invalid DSN, excess privileges or preflight failure blocks before or restores after write without restart.",
+    sideEffects: "Updates PLAY_SUPPORT_WS_DB_URL in /opt/arcade-ws-preview/.env.preview and restarts ws-server-preview.service; writes standard arcade-vps-admin journal entries without printing the secret.",
+    rollback: "Approve this operation again with a rotated DSN, or update through a separately reviewed Preview maintenance procedure. Never edit .env.preview manually as an agent.",
+  },
 });
 
 const REPOSITORY = "https://github.com/krzysztofcal/arcadePlatform";
