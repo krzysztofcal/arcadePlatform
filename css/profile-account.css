@@ -85,7 +85,8 @@ dialog.account-delete-dialog::backdrop{background:rgba(0,0,0,.75);backdrop-filte
 .public-profile-editor__avatar{position:relative;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;color:#fff;font:700 16px/1 Poppins,sans-serif;}
 .public-profile-editor__avatar.profile-avatar--uploaded{background-position:center;background-size:cover;}
 .public-profile-save{display:inline-flex!important;align-items:center;justify-content:center;gap:8px;min-height:42px;}
-.public-profile-save[data-state="saving"]{cursor:wait;opacity:.82;}
+.public-profile-save[data-state="saving"],.account-form .public-profile-save:disabled,.account-form .public-profile-save[data-state="saving"],.account-form .public-profile-save[aria-busy="true"]{background:var(--sf2);color:var(--mu);border:1px solid var(--bd);opacity:1;cursor:wait;filter:none;}
+.account-form .public-profile-save:disabled:not([data-state="saving"]):not([aria-busy="true"]){cursor:not-allowed;}
 .public-profile-save[data-state="saved"]{background:#86efac!important;color:#0b1020!important;animation:public-profile-save-pop .28s ease-out;}
 .public-profile-save__spinner{display:none;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;}
 .public-profile-save[data-state="saving"] .public-profile-save__spinner{display:inline-block;animation:public-profile-save-spin .7s linear infinite;}
@@ -136,7 +137,7 @@ dialog.account-delete-dialog::backdrop{background:rgba(0,0,0,.75);backdrop-filte
 .supporter-badges[hidden],.supporter-badges__state[hidden]{ display:none; }
 .supporter-badges legend{ padding:0 4px; font-weight:600; }
 .supporter-badges__tiers{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; }
-.supporter-badges__tier{ display:grid; justify-items:center; align-content:start; text-align:center; font-size:.8rem; overflow-wrap:anywhere; }
+.supporter-badges__tier{ display:grid; grid-template-rows:auto minmax(2.8em,auto) minmax(1.4em,auto) auto; gap:4px; justify-items:center; align-items:start; align-content:start; text-align:center; font-size:.8rem; line-height:1.4; overflow-wrap:anywhere; }
 .supporter-badges__tier img{ max-width:100%; height:auto; }
 .supporter-badges__tier[data-owned="false"] img{ filter:grayscale(1); opacity:.45; }
 .supporter-badges__state{ color:var(--mu); }
@@ -148,6 +149,11 @@ dialog.account-delete-dialog::backdrop{background:rgba(0,0,0,.75);backdrop-filte
 #supporterShopDialog .h2,#supporterShopDialog .sub{margin:0;}
 #supporterShopDialog .sub:empty{position:absolute;}
 #supporterShopDialog [hidden]{display:none;}
-#supporterShopDialog .supporter-badges__tier{gap:4px;}
-#supporterShopDialog .btn{white-space:normal;}
+#supporterShopDialog .supporter-badges__tier{gap:4px;grid-template-rows:auto minmax(2.8em,auto) minmax(1.4em,auto) minmax(1.4em,auto) auto;}
+#supporterShopDialog .btn{height:auto;min-height:38px;padding:6px 12px;white-space:normal;}
 .supporter-shop__actions{flex-wrap:wrap;justify-content:flex-end;}
+@supports(grid-template-rows:subgrid){
+.supporter-badges__tiers{grid-template-rows:auto minmax(2.8em,auto) minmax(1.4em,auto) auto;}
+#supporterShopDialog .supporter-badges__tiers{grid-template-rows:auto minmax(2.8em,auto) auto auto auto;}
+.supporter-badges__tier,#supporterShopDialog .supporter-badges__tier{grid-row:1 / -1;grid-template-rows:subgrid;}
+}
