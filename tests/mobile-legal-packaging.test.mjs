@@ -184,6 +184,14 @@ test('approved legal content, historical policies and active a5 survive the real
     assert.ok(receipt.audio.files.some(f => f.name === 'bonus_coins.mp3' && f.sha256 === bonusEntry.sha256), 'receipt includes bonus_coins.mp3');
 
     const table = await readFile(path.join(fixture, 'mobile/poker/www/poker/table-v2.html'), 'utf8');
+    for (const tier of ['bronze', 'silver', 'gold']) {
+      const svgPath = `img/supporter/supporter-${tier}-small.svg`;
+      assert.equal(
+        await readFile(path.join(fixture, 'mobile/poker/www', svgPath), 'utf8'),
+        await readFile(path.join(root, svgPath), 'utf8'),
+        `packaged ${svgPath} must match source`
+      );
+    }
     for (const [pageName, pageHtml] of [['poker/index.html', lobby], ['poker/table-v2.html', table], ['account.html', account]]) {
       const audioIdx = pageHtml.indexOf('<script src="/mobile/audio.js" defer></script>');
       const runtimeIdx = pageHtml.indexOf('<script src="/mobile/runtime.js" defer></script>');

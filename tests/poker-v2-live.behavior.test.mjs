@@ -328,6 +328,7 @@ function createHarness(options = {}){
     },
     document: {
       readyState: 'loading',
+      documentElement: { lang: options.lang || 'en' },
       addEventListener(type, fn){ documentEvents[type] = documentEvents[type] || []; documentEvents[type].push(fn); },
       getElementById(id){ return elements[id] || null; },
       querySelector(selector){
@@ -414,6 +415,7 @@ async function flush(){
 
   return {
     elements,
+    documentElement: sandbox.document.documentElement,
     themeImages,
     logs,
     windowLocation: sandbox.window.location,
@@ -7213,5 +7215,102 @@ test('dealer voice: dealing, all-in and next hand follow their presentation; a s
   // The next hand's snapshot is deferred until the 3.5 s winner reveal ends, so +2 s is never ahead of the table.
   assert.equal(await settle(null), 1, '“Next hand” once the payout has landed');
   assert.equal(await settle(500), 0, 'a recovery during the reveal drops the pending line');
+});
+
+test('supporter badge reconciles per occupant across snapshots, patches, avatar reuse, bots, spectator view, and connection reset', async () => {
+  const makeProfile = (handle, displayName, supporterBadge) => ({
+    handle, displayName, avatar: { type: 'default', variant: 'default' },
+    ...(supporterBadge !== undefined ? { supporterBadge } : {})
+  });
+  const seatBadges = (h) => descendants(h.elements.pokerSeatLayer)
+    .filter((node) => node.classList && node.classList.contains('poker-seat-supporter-badge'));
+  const badgeForUser = (h, userId) => seatBadges(h).find((node) => node.dataset.userId === userId);
+  const avatarForUser = (h, userId) => descendants(h.elements.pokerSeatLayer)
+    .find((node) => node.classList && node.classList.contains('poker-seat-avatar') && node.dataset.userId === userId);
+
+  const harness = createHarness();
+  harness.fireDomContentLoaded();
+  await harness.flush();
+  const ws = harness.getCreateOptions();
+  const snap = (kind, stateVersion, seats, members, extra = {}) => ws.onSnapshot({
+    kind,
+    payload: { tableId: 'table-1', stateVersion, ...(members ? { table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, members } } : {}), public: { seats, ...extra.public }, ...(extra.you ? { you: extra.you } : {}) }
+  });
+
+  snap('stateSnapshot', 1, [
+    { userId: 'user-1', seatNo: 1, status: 'ACTIVE', profile: makeProfile('player1', 'Player One', 'bronze') },
+    { userId: 'user-2', seatNo: 2, status: 'ACTIVE', profile: makeProfile('player2', 'Player Two', 'silver') },
+    { userId: 'user-3', seatNo: 3, status: 'ACTIVE', profile: makeProfile('player3', 'Player Three', 'gold') },
+    { userId: 'user-4', seatNo: 4, status: 'ACTIVE', profile: makeProfile('player4', 'Player Four', 'platinum') },
+    { userId: 'bot-5', seatNo: 5, status: 'ACTIVE', isBot: true, profile: makeProfile('bot5', 'Bot Five', 'gold') }
+  ], [{ userId: 'user-1', seat: 1 }, { userId: 'user-2', seat: 2 }, { userId: 'user-3', seat: 3 }, { userId: 'user-4', seat: 4 }, { userId: 'bot-5', seat: 5 }], { you: { seat: 1 } });
+  await harness.flush();
+
+  assert.equal(seatBadges(harness).length, 3, 'only valid human tiers render a badge');
+  assert.equal(badgeForUser(harness, 'user-1').src, '/img/supporter/supporter-bronze-small.svg');
+  assert.equal(badgeForUser(harness, 'user-1').getAttribute('aria-label'), 'Bronze supporter');
+  assert.equal(badgeForUser(harness, 'user-2').getAttribute('title'), 'Silver supporter');
+  assert.equal(badgeForUser(harness, 'user-3').getAttribute('aria-label'), 'Gold supporter');
+  assert.equal(badgeForUser(harness, 'user-4'), undefined, 'invalid tier renders nothing');
+  assert.equal(badgeForUser(harness, 'bot-5'), undefined, 'bots never render a supporter badge');
+
+  harness.documentElement.lang = 'pl';
+  harness.fireDocumentEvent('langchange');
+  await harness.flush();
+  assert.equal(badgeForUser(harness, 'user-1').getAttribute('aria-label'), 'Brązowy wspierający');
+  assert.equal(badgeForUser(harness, 'user-2').getAttribute('aria-label'), 'Srebrny wspierający');
+  assert.equal(badgeForUser(harness, 'user-3').getAttribute('aria-label'), 'Złoty wspierający');
+  harness.documentElement.lang = 'en';
+
+  const reusedAvatarBefore = avatarForUser(harness, 'user-1');
+  snap('statePatch', 2, [
+    { userId: 'user-1', seatNo: 1, status: 'ACTIVE' },
+    { userId: 'user-2', seatNo: 2, status: 'ACTIVE' },
+    { userId: 'user-3', seatNo: 3, status: 'ACTIVE' }
+  ], null, { public: { pot: { total: 10 } } });
+  await harness.flush();
+  assert.strictEqual(avatarForUser(harness, 'user-1'), reusedAvatarBefore, 'avatar DOM element is reused');
+  assert.equal(badgeForUser(harness, 'user-1').src, '/img/supporter/supporter-bronze-small.svg', 'partial update omitting profile keeps badge');
+
+  snap('statePatch', 3, [
+    { userId: 'user-1', seatNo: 1, status: 'ACTIVE', profile: makeProfile('player1', 'Player One', 'gold') },
+    { userId: 'user-2', seatNo: 2, status: 'ACTIVE', profile: makeProfile('player2', 'Player Two', null) },
+    { userId: 'user-3', seatNo: 3, status: 'ACTIVE' }
+  ]);
+  await harness.flush();
+  assert.strictEqual(avatarForUser(harness, 'user-1'), reusedAvatarBefore);
+  assert.equal(badgeForUser(harness, 'user-1').src, '/img/supporter/supporter-gold-small.svg', 'reused avatar reflects updated badge');
+  assert.equal(badgeForUser(harness, 'user-2'), undefined, 'explicit null in patch clears badge');
+  assert.equal(badgeForUser(harness, 'user-3').src, '/img/supporter/supporter-gold-small.svg');
+
+  snap('stateSnapshot', 4, [
+    { userId: 'user-1', seatNo: 1, status: 'ACTIVE', profile: makeProfile('player1', 'Player One') },
+    { userId: 'user-2', seatNo: 2, status: 'ACTIVE' },
+    { userId: 'user-9', seatNo: 3, status: 'ACTIVE', profile: makeProfile('player9', 'Player Nine') }
+  ], [{ userId: 'user-1', seat: 1 }, { userId: 'user-2', seat: 2 }, { userId: 'user-9', seat: 3 }], { you: { seat: 1 } });
+  await harness.flush();
+  assert.equal(seatBadges(harness).length, 0, 'full snapshot without field and occupant change clear all badges');
+
+  const spectator = createHarness({
+    token: null, search: '?tableId=table-1&guest=1',
+    guestSession: { token: 'guest-tok', tableId: 'table-1', guestId: 'guest-1', expiresAt: Date.now() + 60_000 }
+  });
+  spectator.fireDomContentLoaded();
+  await spectator.flush();
+  const specWs = spectator.getCreateOptions();
+  specWs.onSnapshot({
+    kind: 'stateSnapshot',
+    payload: {
+      tableId: 'table-1', stateVersion: 1,
+      table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, members: [{ userId: 'user-3', seat: 2 }] },
+      public: { seats: [{ userId: 'user-3', seatNo: 2, status: 'ACTIVE', profile: makeProfile('player3', 'Player Three', 'silver') }] },
+      you: { seat: null }
+    }
+  });
+  await spectator.flush();
+  assert.equal(badgeForUser(spectator, 'user-3').src, '/img/supporter/supporter-silver-small.svg', 'permitted guest spectator sees supporter badge');
+  specWs.onStatus('closed', { code: 1006 });
+  await spectator.flush();
+  assert.equal(seatBadges(spectator).length, 0, 'connection reset clears supporter badges');
 });
 
