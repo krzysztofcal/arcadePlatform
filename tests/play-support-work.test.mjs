@@ -20,7 +20,7 @@ const purchase = {
 
 function fixture({
   observation = purchase, apply = 'GRANTED', completes = true, ackOutcome, previousAck = null,
-  verifiedVoid = false, ackUncertain = false, decrypt = () => token
+  verifiedVoid = false, ackUncertain = false, decrypt = () => token, onRead = () => {}
 } = {}) {
   const calls = [];
   const store = {
@@ -41,7 +41,7 @@ function fixture({
     }
   };
   const publisher = {
-    readPurchase: async () => observation,
+    readPurchase: async (readToken) => { onRead(readToken); return observation; },
     acknowledge: async () => { calls.push(['provider-confirm']); }
   };
   const codec = { decrypt };
@@ -130,4 +130,14 @@ test('non-void claim with an undecryptable envelope reschedules RETRY with token
   });
   assert.deepEqual(await f.run(), { state: 'RETRY', reason: 'token_key_unavailable' });
   assert.deepEqual(f.calls, [['reschedule', time + 30000, true]]);
+});
+
+test('verified void with an uncertain ACK re-reads the provider and sends no new ACK', async () => {
+  const reads = [];
+  const f = fixture({ verifiedVoid: true, ackUncertain: true, onRead: readToken => reads.push(readToken) });
+  await f.run();
+  assert.deepEqual(reads, [token], 'the decrypted token is used for exactly one provider read');
+  assert.equal(f.calls[0][0], 'verified-void', 'the void is applied before the provider read');
+  assert.equal(f.calls.some(c => c[0] === 'begin' || c[0] === 'provider-confirm'), false, 'no new ACK after a revocation');
+  assert.equal(f.calls.some(c => c[0] === 'apply'), false, 'no purchase re-application after a verified void');
 });
