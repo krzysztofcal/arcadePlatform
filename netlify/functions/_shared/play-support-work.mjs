@@ -37,9 +37,6 @@ export async function runPlaySupportWork({
   let accountBinding;
   try {
     if (claim.voidPending) return reschedule('RETRY', 60_000, false);
-    token = codec.decrypt(claim.envelope, {
-      environment, packageName, tokenHash: claim.tokenHash.toString('hex')
-    });
     if (claim.verifiedVoid) {
       applied = await store.applyVerifiedVoid(claim);
       if (applied.outcome === 'VOID_WITHOUT_RECEIPT') return { state: 'COMPLETE' };
@@ -52,6 +49,13 @@ export async function runPlaySupportWork({
         return reschedule('RETRY', retryDelay(claim.failureCount, null, random), true);
       }
       // Only an unresolved ACK needs another provider observation.
+    }
+    try {
+      token = codec.decrypt(claim.envelope, {
+        environment, packageName, tokenHash: claim.tokenHash.toString('hex')
+      });
+    } catch {
+      return reschedule('RETRY', retryDelay(claim.failureCount, null, random), true, 'token_key_unavailable');
     }
     const purchase = await publisher.readPurchase(token, signal);
     // Resolve the provider's stable ID against the locally scoped SQL
