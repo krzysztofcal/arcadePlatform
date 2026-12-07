@@ -1,7 +1,7 @@
 import { baseHeaders, corsHeaders, extractBearerToken, klog, verifySupabaseJwt } from "./_shared/supabase-admin.mjs";
 import { getUserBalance } from "./_shared/chips-ledger.mjs";
 import { loadWsAccountPokerProjection, normalizeAccountPokerProjection } from "./_shared/poker-ws-runtime-notify.mjs";
-import { ensureUserProfile, ownerProfile, updateUserProfile } from "./_shared/user-profile.mjs";
+import { ensureUserProfile, ownerProfile, updateUserProfile, validBadgePatch } from "./_shared/user-profile.mjs";
 import { attachPublishedPhotos } from "./_shared/profile-photo-publication.mjs";
 import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
@@ -32,9 +32,9 @@ function parseBody(raw) {
 }
 
 function validatePatch(payload) {
-  const allowed = new Set(["avatarVariant", "expectedRevision", "leaderboardVisible"]);
+  const allowed = new Set(["avatarVariant", "expectedRevision", "leaderboardVisible", "supporterBadge", "supporterBadgeVisible"]);
   const keys = Object.keys(payload);
-  if (keys.length === 0 || keys.some((key) => !allowed.has(key))) {
+  if (keys.length === 0 || keys.some((key) => !allowed.has(key)) || !validBadgePatch(payload)) {
     const error = new Error("invalid_request");
     error.code = "invalid_request";
     error.status = 400;
@@ -66,8 +66,8 @@ function normalizeBalanceSnapshot(snapshot) {
 
 function createProfileMeHandler(deps = {}) {
   const verifyJwt = deps.verifySupabaseJwt || verifySupabaseJwt;
-  const ensureProfile = deps.ensureUserProfile || ensureUserProfile;
-  const updateProfile = deps.updateUserProfile || updateUserProfile;
+  const ensureProfile = deps.ensureUserProfile || ((id) => ensureUserProfile(id, { includeBadges: true }));
+  const updateProfile = deps.updateUserProfile || ((id, patch) => updateUserProfile(id, patch, { includeBadges: true }));
   const attachPhotos = deps.attachPublishedPhotos || attachPublishedPhotos;
   const readBalance = deps.getUserBalance || getUserBalance;
   const log = deps.klog || klog;
@@ -150,7 +150,7 @@ function createProfileMeHandler(deps = {}) {
       return response;
     } catch (error) {
       const status = Number(error?.status) || 500;
-      const publicCodes = new Set(["invalid_json", "invalid_request", "invalid_leaderboard_visibility", "profile_field_read_only", "invalid_avatar_choice", "stale_avatar_revision", "terms_required", "avatar_variants_not_active"]);
+      const publicCodes = new Set(["invalid_json", "invalid_request", "invalid_leaderboard_visibility", "profile_field_read_only", "invalid_avatar_choice", "stale_avatar_revision", "terms_required", "avatar_variants_not_active", "account_not_active"]);
       const code = publicCodes.has(error?.code) ? error.code : "server_error";
       klog("profile_me_failed", { userId: auth.userId, code, status });
       return json(status, cors, { error: code });

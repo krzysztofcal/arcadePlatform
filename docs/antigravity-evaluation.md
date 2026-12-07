@@ -278,6 +278,12 @@ than retrying indefinitely.
 - Coordinator review found no defects. The coordinator reran the tests (34 pass, 1 keytool skip).
 - On the critical path. Coordinator about 30 min including review (estimate). Coordinator tokens unknown; no measured net saving.
 
+### Attempt 30 — #1285 T010 WS supporter badge, PR #1453 (Claude Code)
+
+- One run, DONE on the first attempt with no gate denials. CLI-reported tokens: 217,674.
+- Quality: badge read through the existing `arcade_ws_api` projection on an optional separate connection (per-URL pool, 500 ms bound, fail closed), carried through the existing cache into snapshots; no new frames, timers or queries per seat. No existing assertions changed.
+- Coordinator review found no defects; targeted WS tests rerun 121/121. Merged by the OWNER.
+- Parallel to Codex T009. Coordinator about 20 min (estimate). Coordinator tokens unknown.
 ### Attempt 31 — #1285 T011 table supporter badge (Claude Code)
 
 - One run, DONE on the first attempt with no gate denials. CLI-reported tokens: 413,632.
