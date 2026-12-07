@@ -1515,6 +1515,13 @@
       "sha256": "af87d2c118cace32086c6d4c6a4d01b5361d9802a66dfd07e7b861d1122e8a84",
       "category": "needs-production-equivalent",
       "purpose": "#1285 F-2 Stage checkout reservations and receipt linkage retirement. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261207005132_play_support_profile_preferences.sql",
+      "version": "20261207005132",
+      "sha256": "039f17e97ba2611b5ca07723044745476388d9895dce9b6583454696e7a74b1a",
+      "category": "needs-production-equivalent",
+      "purpose": "#1285 T009 supporter badge owner preferences and public badge projection. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }
