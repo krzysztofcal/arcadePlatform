@@ -1735,12 +1735,11 @@
       var userId = typeof rawSeat.userId === 'string' && rawSeat.userId ? rawSeat.userId : (typeof previous.userId === 'string' ? previous.userId : null);
       var samePreviousUser = !!(userId && previous.userId === userId);
       var isBot = rawSeat.isBot === true || (samePreviousUser && previous.isBot === true) || /^bot[-_:]/i.test(userId || '');
-      var profilePresent = hasOwn(rawSeat, 'profile');
-      var profile = isBot ? null : (
-        profilePresent
-          ? normalizePokerProfile(rawSeat.profile)
-          : (authoritativeFull ? null : (samePreviousUser ? normalizePokerProfile(previous.profile) : null))
-      );
+      // Missing or null profiles keep the occupant's identity as before; only the badge clears on a full snapshot
+      // or an explicit profile without it (plan C). A partial update without a profile keeps the badge.
+      var previousProfile = samePreviousUser ? normalizePokerProfile(previous.profile) : null;
+      if (previousProfile && (authoritativeFull || hasOwn(rawSeat, 'profile'))) delete previousProfile.supporterBadge;
+      var profile = isBot ? null : (normalizePokerProfile(rawSeat.profile) || previousProfile);
       var displayName = isBot
         ? 'Bot'
         : ((profile && profile.displayName) || rawSeat.displayName || rawSeat.name || rawSeat.username || rawSeat.userName || rawSeat.handle || (samePreviousUser ? previous.displayName : null) || null);

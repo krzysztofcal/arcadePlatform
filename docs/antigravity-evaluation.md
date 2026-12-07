@@ -277,3 +277,10 @@ than retrying indefinitely.
 - Quality: minimal diff in the two client files plus one fundamental node test (cases a–e). Capacitor 8.5.3 `handleOnResume`/`notifyListeners`/`addListener` behaviour was checked against the package sources. No existing assertions changed and no fixture literals in production code. No JDK on the host, so `PlayCheckoutFenceTest` runs in CI only.
 - Coordinator review found no defects. The coordinator reran the tests (34 pass, 1 keytool skip).
 - On the critical path. Coordinator about 30 min including review (estimate). Coordinator tokens unknown; no measured net saving.
+
+### Attempt 31 — #1285 T011 table supporter badge (Claude Code)
+
+- One run, DONE on the first attempt with no gate denials. CLI-reported tokens: 413,632.
+- Quality: badge rendered from the existing snapshot field at the avatar edge (20 px, `pointer-events:none`, EN/PL label, no bots, blocked players masked), APK packaging covered, targeted tests 181/181, portrait screenshot provided and checked by the coordinator.
+- Coordinator fix: a full snapshot without a profile, or an explicit empty one, dropped the whole seat identity instead of only the badge. It now keeps the occupant's previous identity and clears just the badge (plan C). Tests rerun 180/180.
+- Coordinator about 25 min (estimate). Coordinator tokens unknown.
