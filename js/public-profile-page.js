@@ -5,6 +5,7 @@
   var avatar = document.getElementById('publicProfileAvatar');
   var identity = document.getElementById('publicProfileIdentity');
   var name = document.getElementById('publicProfileName');
+  var badge = document.getElementById('publicProfileBadge');
   var handle = document.getElementById('publicProfileHandle');
   var xp = document.getElementById('publicProfileXp');
   var level = document.getElementById('publicProfileLevel');
@@ -35,10 +36,24 @@
     return Number(value || 0).toLocaleString(locale);
   }
 
+  function renderBadge(masked){
+    if (!badge) return;
+    var tier = window.ProfileClient && window.ProfileClient.publicSupporterBadge && window.ProfileClient.publicSupporterBadge(currentProfile, masked);
+    badge.hidden = !tier;
+    if (tier){
+      badge.src = '/img/supporter/supporter-' + tier + '-small.svg';
+      badge.alt = t('supporter_' + tier, tier.charAt(0).toUpperCase() + tier.slice(1) + ' supporter');
+    } else {
+      badge.removeAttribute('src');
+      badge.alt = '';
+    }
+  }
+
   // #1140: a player blocked by the viewer is shown with the default Arcade avatar; re-applied when blocks change.
   function applyProfileAvatar(){
     if (!currentProfile || !window.ProfileClient || !window.ProfileClient.applyAvatar) return;
     var masked = !!(window.ArcadeUgc && typeof window.ArcadeUgc.isBlockedHandle === 'function' && window.ArcadeUgc.isBlockedHandle(currentProfile.handle));
+    renderBadge(masked);
     var key = String(currentProfile.handle || '') + (masked ? ':blocked' : ':shown');
     if (key === appliedAvatar) return;
     appliedAvatar = key;
@@ -71,6 +86,7 @@
     card.setAttribute('aria-busy', 'true');
     if (identity) identity.hidden = true;
     name.textContent = '';
+    renderBadge(true);
     handle.textContent = '';
     if (xp) xp.textContent = '';
     if (level) level.textContent = '';
@@ -124,6 +140,7 @@
 
   document.addEventListener('langchange', function(){
     if (!card.hidden && currentProfile) {
+      applyProfileAvatar();
       if (xp) xp.textContent = formatXp(currentProfile.xp);
       document.title = t('publicProfilePageTitle', 'Public profile') + ' • Arcade Hub';
     } else if (signIn && !signIn.hidden) showSignIn();
