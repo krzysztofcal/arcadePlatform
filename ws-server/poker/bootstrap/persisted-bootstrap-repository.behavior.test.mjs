@@ -103,3 +103,70 @@ test("pre-migration persisted bootstrap omits new columns and observes schema on
   available = true;
   assert.equal((await repo.load("legacy")).tableRow.is_slow_only, true);
 });
+
+test("public profile repository merges valid supporter badges, drops unknown SKUs, and ignores absent users", async () => {
+  const goldId = "00000000-0000-4000-8000-000000000131";
+  const unknownId = "00000000-0000-4000-8000-000000000132";
+  const absentId = "00000000-0000-4000-8000-000000000133";
+  const dbTargets = [];
+  const repository = createPublicProfileRepository({
+    env: {
+      SUPABASE_DB_URL: "postgres://profile-main",
+      PLAY_SUPPORT_WS_DB_URL: "postgres://badge-reader",
+      SUPABASE_URL: "https://stageabc.supabase.co"
+    },
+    beginSql: async (callback, { env }) => {
+      dbTargets.push(env.SUPABASE_DB_URL);
+      return callback({
+        unsafe: async (query) => {
+          if (query.includes("play_support_public_projection")) {
+            return [
+              { user_id: goldId, badge_sku: "supporter_gold" },
+              { user_id: unknownId, badge_sku: "supporter_platinum" },
+              { user_id: absentId, badge_sku: "supporter_bronze" }
+            ];
+          }
+          return [
+            { user_id: goldId, public_profile_blocked: false, handle: "gold-131", display_name: "Gold 131", avatar_key: null, avatar_variant: "panda-pink" },
+            { user_id: unknownId, public_profile_blocked: false, handle: "unk-132", display_name: "Unknown 132", avatar_key: null, avatar_variant: "fox-blue" }
+          ];
+        }
+      });
+    }
+  });
+
+  const profiles = await repository.loadPublicProfiles([goldId, unknownId, absentId]);
+  assert.deepEqual(dbTargets.sort(), ["postgres://badge-reader", "postgres://profile-main"]);
+  assert.equal(profiles[goldId]?.supporterBadge, "gold");
+  assert.equal("supporterBadge" in profiles[unknownId], false);
+  assert.equal(absentId in profiles, false);
+});
+
+test("public profile repository fails closed on projection error or timeout without failing profile load", async () => {
+  const userId = "00000000-0000-4000-8000-000000000141";
+  for (const mode of ["error", "timeout"]) {
+    const repository = createPublicProfileRepository({
+      env: {
+        SUPABASE_DB_URL: "postgres://profile-main",
+        PLAY_SUPPORT_WS_DB_URL: "postgres://badge-secret-url",
+        SUPABASE_URL: "https://stageabc.supabase.co"
+      },
+      projectionTimeoutMs: 10,
+      beginSql: async (callback, { env }) => callback({
+        unsafe: async (query) => {
+          if (query.includes("play_support_public_projection")) {
+            if (mode === "error") throw new Error("permission denied");
+            return new Promise(() => {});
+          }
+          assert.equal(env.SUPABASE_DB_URL, "postgres://profile-main");
+          return [{ user_id: userId, public_profile_blocked: false, handle: "safe-141", display_name: "Safe 141", avatar_key: null, avatar_variant: "orbit-green" }];
+        }
+      })
+    });
+
+    const profiles = await repository.loadPublicProfiles([userId]);
+    assert.deepEqual(profiles, {
+      [userId]: { handle: "safe-141", displayName: "Safe 141", avatar: { type: "default", variant: "orbit-green" } }
+    });
+  }
+});
