@@ -172,8 +172,12 @@ for (const name of pages) {
   const hashes = [...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(m => "'sha256-" + createHash('sha256').update(m[1]).digest('base64') + "'");
   const csp = `default-src 'self'; script-src 'self' ${hashes.join(' ')} ${name === 'poker/index.html' ? "'" + launch.match(/integrity="([^"]+)"/)[1] + "'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${config.supabaseUrl}; connect-src 'self' ${config.apiOrigin} ${config.supabaseUrl} ${config.wsUrl}; font-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'`;
   html = html.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<script src="/mobile/diagnostics.js"></script>\n<script src="/mobile/config.js"></script>\n<script src="/mobile/security.js"></script>\n<script src="/mobile/audio.js" defer></script>\n<script src="/mobile/runtime.js" defer></script>\n<link rel="stylesheet" href="/mobile/mobile.css">');
-  if (stageBilling && name === 'account.html') {
-    html = html.replace('</body>', '<script src="/mobile/support-billing.js" defer></script>\n</body>');
+  if (stageBilling && (name === 'account.html' || name === 'poker/index.html')) {
+    // The deferred page controller binds the shop during its initialization.
+    const controller = name === 'account.html' ? 'js/account-page.js' : '/poker/poker.js';
+    const entry = `<script src="${controller}"`;
+    if (!html.includes(entry)) throw new Error('Missing shop controller in ' + name);
+    html = html.replace(entry, '<script src="/mobile/support-billing.js" defer></script>\n  ' + entry);
   }
   if (channel === 'stage' && name === 'account.html') {
     html = html.replace('</body>', `<script src="/${selfTestPath}" defer></script></body>`);

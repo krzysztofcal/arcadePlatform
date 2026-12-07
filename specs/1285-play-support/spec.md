@@ -9,9 +9,10 @@
 - FR-002: Authenticated active Arcade UUID required. Approved design catalog (actual localized Play price shown, not hardcoded; EN-first EN/PL):
   | SKU | EN name | PLN design price |
   |---|---|---:|
-  | supporter_bronze | Bronze Supporter Badge | 4.99 |
-  | supporter_silver | Silver Supporter Badge | 14.99 |
+  | supporter_bronze | Bronze Supporter Badge | 9.99 |
+  | supporter_silver | Silver Supporter Badge | 19.99 |
   | supporter_gold | Gold Supporter Badge | 29.99 |
+  OWNER-approved final customer-facing prices (2026-12-07); the Stage catalog is configured to match (Bronze PLN 9.99, Silver PLN 19.99, Gold PLN 29.99, purchase option `buy`, ACTIVE, PL; read-only verified). The Production catalog stays separately gated.
   Catalog/territories/charges separately gated.
 - FR-003: Online Poker V2 shows one equipped static local badge at the avatar edge for players and permitted guest spectators. Only existing profile fetches and existing WS frames can discover or update badges. There is no badge-specific 60-second display SLA. A badge already visible may remain stale after hide, block, deletion or revoke until an existing refresh, a full snapshot without it, or occupant change. Public profile visibility remains authoritative on read. No purchase metadata or interference with table controls.
 - FR-004: Authenticated public profile: equipped badge beside name + visible collection under existing auth/moderation/block/access rules. No purchase amounts, dates, orders, receipt tokens.

@@ -3,26 +3,40 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
+class ProfileEvent extends Event {
+  constructor(type, { detail }) {
+    super(type);
+    this.detail = detail;
+  }
+}
+
 const sourcePromise = readFile(new URL('../mobile/poker/support-billing.js', import.meta.url), 'utf8');
 
-async function loadHarness({ session, purchaseImpl, restoreImpl }) {
+async function loadHarness({ session, purchaseImpl, restoreImpl, native = true, lobby = false }) {
   const source = await sourcePromise;
   const created = [];
   const listeners = {};
+  const documentEvents = new EventTarget();
+  const profileUpdates = [];
+  documentEvents.addEventListener('profile:updated', (event) => profileUpdates.push(event.detail));
   const restoreCalls = [];
   const purchaseCalls = [];
   let sessionCalls = 0;
   let authChange = null;
-  function makeNode() {
+  const refreshes = [];
+  const profile = { ownedSupporterBadges: ['silver', 'gold'], supporterBadge: 'gold' };
+  function makeNode(tag) {
     const node = {
-      textContent: '', disabled: false, listeners: {},
-      setAttribute() {}, insertAdjacentElement() {}, appendChild() {}, append() {}, remove() {},
+      tag, textContent: '', disabled: false, listeners: {},
+      focus() { this.focused = true; },
+      showModal() { this.open = true; },
+      close() { this.open = false; (this.listeners.close || []).forEach((fn) => fn()); },
+      setAttribute(key, value) { this[key] = value; }, appendChild() {},
       addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
     };
     created.push(node);
     return node;
   }
-  const statusAnchor = makeNode();
   const billing = {
     addListener(event, fn) {
       listeners[event] = fn;
@@ -34,7 +48,13 @@ async function loadHarness({ session, purchaseImpl, restoreImpl }) {
     restoreSupportPurchases(input) { restoreCalls.push(input); return restoreImpl(input); }
   };
   const window = {
-    Capacitor: { isPluginAvailable: (name) => name === 'PokerSupportBilling', Plugins: { PokerSupportBilling: billing } },
+    location: { pathname: lobby ? '/poker/' : '/account.html' },
+    ProfileClient: {
+      async getMe(force) { if (force) refreshes.push(force); return profile; },
+      supporterCollection(p) { return p && { owned: p.ownedSupporterBadges, equipped: p.supporterBadge }; }
+    },
+    I18N: { t: (key) => ({ supporterBuy: 'Buy', supporter_bronze: 'Bronze', supporterOwned: 'Owned', supporterEquipped: 'Equipped' })[key] || key },
+    Capacitor: native && { isPluginAvailable: (name) => name === 'PokerSupportBilling', Plugins: { PokerSupportBilling: billing } },
     SupabaseAuth: {
       onAuthChange(fn) { authChange = fn; },
       getClient() { return { auth: { async getSession() { sessionCalls++; return { data: { session }, error: null }; } } }; }
@@ -43,17 +63,19 @@ async function loadHarness({ session, purchaseImpl, restoreImpl }) {
     addEventListener() {}
   };
   const document = {
-    documentElement: { lang: 'en' },
-    getElementById: (id) => (id === 'accountStatus' ? statusAnchor : null),
-    createElement: makeNode
+    createElement: makeNode,
+    body: makeNode('body'),
+    addEventListener: documentEvents.addEventListener.bind(documentEvents),
+    dispatchEvent: documentEvents.dispatchEvent.bind(documentEvents)
   };
-  vm.runInNewContext(source, { window, document });
+  vm.runInNewContext(source, { window, document, CustomEvent: ProfileEvent });
   await new Promise((resolve) => setTimeout(resolve, 0));
   return {
-    listeners, restoreCalls, purchaseCalls,
+    listeners, restoreCalls, purchaseCalls, refreshes, profileUpdates,
+    shop: window.SupporterShop, makeNode, created,
     getSessionCalls: () => sessionCalls,
     emitAuthChange: (event, user) => authChange(event, user),
-    buttons: () => created.filter((n) => n.type === 'button')
+    buttons: () => created.filter((n) => n.type === 'button' && !n.hidden)
   };
 }
 
@@ -69,8 +91,11 @@ test('support-billing recovery on resume after restore_required, while busy, and
   assert.equal(h.restoreCalls.length, 1);
   h.restoreCalls.length = 0;
 
-  await h.buttons()[0].listeners.click[0]();
-  const bronzeBtn = h.buttons().find((b) => b.textContent.includes('Bronze'));
+  const opener = h.makeNode('button');
+  h.shop.bind(opener);
+  opener.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const bronzeBtn = h.buttons().find((b) => (b['aria-label'] || '').includes('Bronze'));
   assert.ok(bronzeBtn);
 
   // (a) Purchase resolves restore_required (e.g. 120s timeout while sheet open), then resume recovers once
@@ -136,4 +161,47 @@ test('queued recovery runs once after pending restore completes, and never after
   h.emitAuthChange('SIGNED_IN', session.user);
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(h.restoreCalls.length, 2);
+});
+
+test('both shop entry points open and close a preview without checkout when billing is absent', async () => {
+  for (const lobby of [false, true]) {
+    const h = await loadHarness({ native: false, lobby });
+    const opener = h.makeNode('button');
+    opener.hidden = true;
+    h.shop.bind(opener);
+    assert.equal(opener.hidden, false);
+    opener.listeners.click[0]();
+    const dialog = h.created.find((node) => node.tag === 'dialog');
+    assert.equal(dialog.open, true);
+    assert.equal(h.created.filter((node) => node.tag === 'img').length, 3);
+    assert.deepEqual(h.buttons().map((node) => node.textContent), ['supporterShopClose']);
+    dialog.listeners.cancel[0]({ preventDefault() {} });
+    assert.equal(dialog.open, false);
+    assert.equal(opener.focused, true);
+  }
+});
+
+test('native catalog maps Buy, Owned and Equipped and refreshes the profile once on submission', async () => {
+  const h = await loadHarness({
+    session: { user: { id: 'owner' }, access_token: 'jwt' },
+    purchaseImpl: async () => ({ state: 'submitted' }),
+    restoreImpl: async ({ pendingOnly }) => ({ state: pendingOnly ? 'no_purchases' : 'restore_checked' })
+  });
+  const opener = h.makeNode('button');
+  h.shop.bind(opener);
+  opener.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const buy = h.buttons().find((node) => (node['aria-label'] || '').includes('Bronze'));
+  assert.ok(buy);
+  assert.match(buy.textContent, /Buy.*4.99 PLN/);
+  assert.ok(h.created.some((node) => node.textContent === 'Owned'));
+  assert.ok(h.created.some((node) => node.textContent === 'Equipped'));
+  await buy.listeners.click[0]();
+  assert.equal(h.purchaseCalls.length, 1);
+  assert.equal(h.refreshes.length, 1);
+  assert.equal(h.profileUpdates.length, 1);
+  const restore = h.buttons().find((node) => node.textContent === 'supporterShopRestore');
+  await restore.listeners.click[0]();
+  assert.equal(h.refreshes.length, 2);
+  assert.equal(h.profileUpdates.length, 2);
 });

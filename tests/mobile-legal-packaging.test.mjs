@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, mkdtemp, cp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { readFile, mkdtemp, cp, mkdir, writeFile, rm, readdir, copyFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -16,7 +16,7 @@ const normalize = text => text.replace(/\s+/g, ' ').trim();
 const htmlText = html => normalize(html.replace(/<\/(?:p|h[1-6]|li|th|td|tr)>/g, ' ').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"));
 const markdownText = text => normalize(text.replace(/^\|[-| ]+\|\s*$/gm, '').replace(/^#{1,6} /gm, '').replace(/^- /gm, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\|/g, ' '));
 
-test('approved legal content, historical policies and active a5 survive the real web packager', async () => {
+test('approved legal content, historical policies and active a5 survive the real web packager', async (t) => {
   const fixture = await mkdtemp(path.join(tmpdir(), 'arcade-legal-package-'));
   try {
     await cp(root, fixture, { recursive: true, filter: source => !path.relative(root, source).split(path.sep).some(part => ['.git', 'node_modules', 'www'].includes(part)) });
@@ -222,6 +222,55 @@ test('approved legal content, historical policies and active a5 survive the real
     assert.doesNotMatch(offlinePlay, /\/mobile\/config\.js/, 'offline play references no /mobile/config.js');
     assert.doesNotMatch(offlinePlay, /\/mobile\/security\.js/, 'offline play references no /mobile/security.js');
     assert.doesNotMatch(offlinePlay, /supabase/i, 'offline play references no supabase');
+
+    const shopPages = [
+      ['account.html', 'getSupporterBadges', 'js/account-page.js'],
+      ['poker/index.html', 'pokerSupporterShop', '/poker/poker.js']
+    ];
+    const www = path.join(fixture, 'mobile/poker/www');
+    const billingPath = 'mobile/support-billing.js';
+    const packageEnv = { PATH: process.env.PATH, GIT_DIR: gitDir, GIT_WORK_TREE: fixture };
+
+    await t.test('shared shop pages never load the billing script', async () => {
+      for (const [page] of shopPages) {
+        assert.doesNotMatch(await readFile(path.join(root, page), 'utf8'), /support-billing\.js/, page);
+      }
+    });
+
+    for (const [channel, billing] of [['stage', false], ['stage', true], ['production', false]]) {
+      await t.test(`${channel} package with billing ${billing ? 'enabled' : 'disabled'}`, async () => {
+        if (billing || channel === 'production') {
+          await rm(www, { recursive: true });
+          if (channel === 'production') {
+            await copyFile(path.join(fixture, 'mobile/poker/capacitor.production.json'), path.join(fixture, 'mobile/poker/capacitor.config.json'));
+          }
+          execFileSync(process.execPath, ['mobile/poker/package-web.mjs'], {
+            cwd: fixture,
+            env: {
+              ...packageEnv,
+              MOBILE_CHANNEL: channel,
+              ...(billing ? { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' } : {}),
+              MOBILE_VERSION_NAME: '1.0.0',
+              MOBILE_VERSION_CODE: '1'
+            },
+            stdio: 'pipe'
+          });
+        }
+        const scripts = (await readdir(www, { recursive: true })).filter(file => path.basename(file) === 'support-billing.js');
+        assert.deepEqual(scripts, billing ? [billingPath] : []);
+        for (const [page, trigger, controller] of shopPages) {
+          const html = await readFile(path.join(www, page), 'utf8');
+          const entry = html.match(new RegExp(`<button\\b[^>]*\\bid="${trigger}"[^>]*>`))?.[0];
+          assert.match(entry || '', /\s+hidden(?=\s|>)/, `${page} shop entry starts hidden`);
+          const references = [...html.matchAll(/<script\b[^>]*src="([^"]*support-billing\.js)"[^>]*>/g)];
+          assert.deepEqual(references.map(match => match[1]), billing ? ['/' + billingPath] : [], page);
+          if (billing) {
+            const controllerIndex = html.indexOf(`<script src="${controller}"`);
+            assert.ok(controllerIndex > references[0].index, `${page} loads billing before its controller`);
+          }
+        }
+      });
+    }
   } finally {
     await rm(fixture, { recursive: true, force: true });
   }
