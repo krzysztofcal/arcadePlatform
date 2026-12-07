@@ -660,6 +660,80 @@ async function assertPlaySupportAccountDeletion(sql) {
   }
 }
 
+async function assertPlaySupportEnvelopeUpgrade(sql) {
+  const rollback = new Error("rollback Play envelope upgrade fixture");
+  try {
+    await sql.begin(async tx => {
+      const user = "00000000-0000-4000-8000-000000000001";
+      const binding = "e".repeat(32);
+      const pkg = "pl.kcswh.arcadepoker.stage";
+      const hash = Buffer.alloc(32, 31);
+      const env = (version, seed) => ({
+        version,
+        nonce: Buffer.alloc(12, seed),
+        ciphertext: Buffer.alloc(16 + version, seed + 1),
+        tag: Buffer.alloc(16, seed + 2)
+      });
+      const v1 = env(1, 10);
+      const v2 = env(2, 20);
+      const v2Same = env(2, 30);
+      const v1Lower = env(1, 40);
+      const v3OtherPkg = env(3, 50);
+
+      await tx`insert into private.play_support_bindings values (${binding}, 'stage', ${user}::uuid)`;
+      await tx.unsafe("set local role play_support_writer");
+      const enqueue = async (targetPkg, e) => (await tx`select arcade_play_api.play_support_enqueue_inbox(
+        ${targetPkg}, ${hash}, ${e.version}::integer, ${e.nonce}, ${e.ciphertext}, ${e.tag}, null, null) as ok`)[0].ok;
+      assert.equal(await enqueue(pkg, v1), true);
+      const [claimed] = await tx`select * from arcade_play_api.play_support_claim_inbox(${pkg}, ${hash})`;
+      const [receipt] = await tx`select * from arcade_play_api.play_support_apply_purchase(
+        ${pkg}, ${hash}, ${claimed.generation}::bigint, ${binding}, 'supporter_bronze',
+        'PURCHASED', true, 'envelope-upgrade-order', clock_timestamp(), true)`;
+      assert.equal(receipt.outcome, "GRANTED");
+
+      await tx.unsafe("reset role");
+      const snapshot = async () => {
+        const [inbox] = await tx`select package_name, token_key_version, token_nonce, token_ciphertext, token_tag,
+          generation, lease_until from private.play_support_inbox where token_hash = ${hash}`;
+        const [rcpt] = await tx`select id, binding_id, sku, provider_state, fulfilment, ack_state, order_id
+          from private.play_support_receipts where id = ${receipt.receipt_id}`;
+        const [bind] = await tx`select id, environment, user_id from private.play_support_bindings where id = ${binding}`;
+        return { inbox: { ...inbox }, rcpt: { ...rcpt }, bind: { ...bind } };
+      };
+      const before = await snapshot();
+      assert.ok(before.inbox.lease_until);
+
+      const assertEnvelope = (actual, expected) => {
+        assert.equal(actual.token_key_version, expected.version);
+        assert.deepEqual(actual.token_nonce, expected.nonce);
+        assert.deepEqual(actual.token_ciphertext, expected.ciphertext);
+        assert.deepEqual(actual.token_tag, expected.tag);
+      };
+
+      for (const [targetPkg, candidate, expectedOk, expectedEnv] of [
+        [pkg, v2, true, v2],
+        [pkg, v2Same, true, v2],
+        [pkg, v1Lower, true, v2],
+        ["pl.kcswh.arcadepoker", v3OtherPkg, false, v2]
+      ]) {
+        await tx.unsafe("set local role play_support_writer");
+        assert.equal(await enqueue(targetPkg, candidate), expectedOk);
+        await tx.unsafe("reset role");
+        const after = await snapshot();
+        assertEnvelope(after.inbox, expectedEnv);
+        assert.equal(after.inbox.package_name, pkg);
+        assert.equal(after.inbox.generation, before.inbox.generation);
+        assert.equal(after.inbox.lease_until.valueOf(), before.inbox.lease_until.valueOf());
+        assert.deepEqual(after.rcpt, before.rcpt);
+        assert.deepEqual(after.bind, before.bind);
+      }
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+}
+
 const assertPokerBotQuarantineSchema = async (sql) => {
   const requiredColumns = await sql`
     select table_name, column_name, is_nullable, column_default
@@ -5957,6 +6031,7 @@ async function main() {
   await assertPlaySupportIncidentHandoff(sql);
   await assertPlaySupportVerifiedVoid(sql);
   await assertPlaySupportAccountDeletion(sql);
+  await assertPlaySupportEnvelopeUpgrade(sql);
   await assertPlaySupportProcessor(sql);
   await assertPokerBotQuarantineSchema(sql);
   await expectFrozenLegacyAllowlistHashGuard(sql);
