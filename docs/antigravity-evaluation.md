@@ -290,3 +290,15 @@ than retrying indefinitely.
 - Quality: badge rendered from the existing snapshot field at the avatar edge (20 px, `pointer-events:none`, EN/PL label, no bots, blocked players masked), APK packaging covered, targeted tests 181/181, portrait screenshot provided and checked by the coordinator.
 - Coordinator fix: a full snapshot without a profile, or an explicit empty one, dropped the whole seat identity instead of only the badge. It now keeps the occupant's previous identity and clears just the badge (plan C). Tests rerun 180/180.
 - Coordinator about 25 min (estimate). Coordinator tokens unknown.
+
+### Attempt 32 — #1285 T016 badge unlock celebration, PR #1457 (Claude Code)
+
+- One run, DONE on the first attempt; one harmless gate denial (a `psql --version` probe). CLI-reported tokens: 434,642.
+- Quality: forward migration (owner celebration projection, atomic 10-minute claim), `profile-me` claim-before-render, self-contained client with its own EN/PL strings; final-frame screenshot matched the approved T004 design. agy checked the SQL only in an in-memory engine; the coordinator ran the real disposable PostgreSQL 17 contract (39 pass).
+- Coordinator integration after the T009 squash merge kept the reviewed tree unchanged. Coordinator about 30 min (estimate). Coordinator tokens unknown.
+
+### Attempt 33 — #1285 WS Preview projection env VPS Admin Operation, PR #1460 (Claude Code)
+
+- One run, DONE on the first attempt with no gate denials. CLI-reported tokens: 391,402.
+- Quality: one catalog operation, secret over stdin only for that operation, read-only privilege proof, single-key atomic env rewrite with preflight restore, preview-only restart and health check; the secrets-count assertion became stricter (exact four names).
+- Coordinator addition: restore the previous env bytes and restart once more when the restart or health check fails (two new test cases). Coordinator about 30 min (estimate). Coordinator tokens unknown.
