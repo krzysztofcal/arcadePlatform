@@ -258,6 +258,31 @@
                 </fieldset>
                 <form class="account-form" id="publicProfileForm">
                   <fieldset class="public-profile-editor__privacy" style="border:0;padding:0;margin:0;"><label style="display:flex;align-items:center;gap:8px;font-weight:600;"><input id="hideFromLeaderboard" type="checkbox"> <span data-i18n="hideFromLeaderboard">Hide my profile from the leaderboard</span></label><p class="account-note sub" style="margin-top:4px;" data-i18n="profileRemainsPublic">This does not hide your player profile from signed-in users.</p></fieldset>
+                  <fieldset class="supporter-badges" id="supporterBadges" hidden>
+                    <legend data-i18n="supporterBadges">Supporter badges</legend>
+                    <div class="supporter-badges__tiers">
+                      <label class="supporter-badges__tier">
+                        <img src="/img/supporter/supporter-bronze.svg" width="64" height="64" alt="" loading="lazy">
+                        <span data-i18n="supporter_bronze">Bronze supporter</span>
+                        <span class="supporter-badges__state" hidden></span>
+                        <input type="radio" name="supporterBadge" value="bronze">
+                      </label>
+                      <label class="supporter-badges__tier">
+                        <img src="/img/supporter/supporter-silver.svg" width="64" height="64" alt="" loading="lazy">
+                        <span data-i18n="supporter_silver">Silver supporter</span>
+                        <span class="supporter-badges__state" hidden></span>
+                        <input type="radio" name="supporterBadge" value="silver">
+                      </label>
+                      <label class="supporter-badges__tier">
+                        <img src="/img/supporter/supporter-gold.svg" width="64" height="64" alt="" loading="lazy">
+                        <span data-i18n="supporter_gold">Gold supporter</span>
+                        <span class="supporter-badges__state" hidden></span>
+                        <input type="radio" name="supporterBadge" value="gold">
+                      </label>
+                    </div>
+                    <label class="supporter-badges__option"><input type="radio" name="supporterBadge" value=""> <span data-i18n="supporterAutomatic">Automatic (highest)</span></label>
+                    <label class="supporter-badges__option"><input type="checkbox" id="supporterBadgeVisible"> <span data-i18n="supporterBadgeVisible">Show my badge publicly</span></label>
+                  </fieldset>
                   <button type="submit" class="public-profile-save btn sm gh" id="publicProfileSave" data-state="idle"><span id="publicProfileSaveLabel" data-i18n="profileSaveVisibility">Save visibility</span></button>
                   <span id="publicProfileSaveStatus" role="status"></span>
                 </form>

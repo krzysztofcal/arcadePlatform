@@ -204,7 +204,7 @@ test('avatar loading and expired photos stay neutral; late photo callbacks canno
 test('public profile masking passes only the default avatar when the viewer blocks the handle',async()=>{
  const source=await read('js/public-profile-page.js'),start=source.indexOf('  function applyProfileAvatar('),end=source.indexOf('\n  function render(',start);
  let blocked=false;const seen=[];
- const context={currentProfile:{handle:'target',displayName:'Player',avatar:{type:'uploaded',url:'private-photo-url'}},appliedAvatar:null,avatar:{},window:{ArcadeUgc:{isBlockedHandle:()=>blocked},ProfileClient:{applyAvatar:(_node,profile)=>seen.push(profile)}}};
+ const context={currentProfile:{handle:'target',displayName:'Player',avatar:{type:'uploaded',url:'private-photo-url'}},appliedAvatar:null,avatar:{},renderBadge(){},window:{ArcadeUgc:{isBlockedHandle:()=>blocked},ProfileClient:{applyAvatar:(_node,profile)=>seen.push(profile)}}};
  vm.runInNewContext(source.slice(start,end)+'\napplyProfileAvatar();',context);
  blocked=true;vm.runInNewContext(source.slice(start,end)+'\napplyProfileAvatar();',context);
  assert.equal(seen[0].avatar.type,'uploaded');assert.equal(seen[1].avatar.type,'default');assert.equal(seen[1].avatar.url,undefined);
@@ -494,4 +494,43 @@ test("profile-client own-photo cache, expiry prevention, and fallbacks", async (
     assert.equal(images.length, 1, "second node uses plain applyPhoto (Image created)");
     if (node2.profileAvatarExpiry) clearTimeout(node2.profileAvatarExpiry);
   }
+});
+
+async function supporterProfileClient(){
+  const window = {};
+  vm.runInNewContext(await read('js/profile-client.js'), { window });
+  return window.ProfileClient;
+}
+
+const supporterOwner = { ownedSupporterBadges: ['gold', 'bronze'], supporterBadge: null, supporterBadgeVisible: true };
+
+test('collection derives owned and equipped badges even when public visibility is off', async () => {
+  const { supporterCollection } = await supporterProfileClient();
+  const owner = supporterOwner;
+  assert.equal(supporterCollection({}), null);
+  const automatic = supporterCollection(owner);
+  assert.deepEqual(Array.from(automatic.owned).sort(), ['bronze', 'gold']);
+  assert.equal(automatic.equipped, 'gold');
+  assert.equal(supporterCollection({ ...owner, supporterBadge: 'bronze', supporterBadgeVisible: false }).equipped, 'bronze');
+  assert.equal(supporterCollection({ ...owner, supporterBadge: 'silver' }).equipped, 'gold');
+  assert.equal(supporterCollection({ ...owner, ownedSupporterBadges: [] }).equipped, null);
+});
+
+test('badge PATCH includes only changed, valid preferences', async () => {
+  const { supporterCollection, supporterPatch } = await supporterProfileClient();
+  const owner = supporterOwner;
+  const patch = (profile, selected, visible) => JSON.parse(JSON.stringify(supporterPatch(supporterCollection(profile), selected, visible)));
+  assert.deepEqual(patch(owner, 'bronze', true), { supporterBadge: 'bronze' });
+  assert.deepEqual(patch({ ...owner, supporterBadge: 'bronze' }, null, true), { supporterBadge: null });
+  assert.deepEqual(patch(owner, null, false), { supporterBadgeVisible: false });
+  assert.deepEqual(patch(owner, 'silver', true), {});
+  assert.deepEqual(patch({}, 'bronze', false), {});
+});
+
+test('public badge requires an allowlisted tier and an unmasked profile', async () => {
+  const { publicSupporterBadge } = await supporterProfileClient();
+  assert.equal(publicSupporterBadge({ supporterBadge: 'silver' }, false), 'silver');
+  assert.equal(publicSupporterBadge({ supporterBadge: 'silver' }, true), null);
+  assert.equal(publicSupporterBadge({}, false), null);
+  assert.equal(publicSupporterBadge({ supporterBadge: 'unknown' }, false), null);
 });

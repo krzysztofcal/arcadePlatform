@@ -284,3 +284,9 @@ than retrying indefinitely.
 - Quality: badge read through the existing `arcade_ws_api` projection on an optional separate connection (per-URL pool, 500 ms bound, fail closed), carried through the existing cache into snapshots; no new frames, timers or queries per seat. No existing assertions changed.
 - Coordinator review found no defects; targeted WS tests rerun 121/121. Merged by the OWNER.
 - Parallel to Codex T009. Coordinator about 20 min (estimate). Coordinator tokens unknown.
+### Attempt 31 — #1285 T011 table supporter badge (Claude Code)
+
+- One run, DONE on the first attempt with no gate denials. CLI-reported tokens: 413,632.
+- Quality: badge rendered from the existing snapshot field at the avatar edge (20 px, `pointer-events:none`, EN/PL label, no bots, blocked players masked), APK packaging covered, targeted tests 181/181, portrait screenshot provided and checked by the coordinator.
+- Coordinator fix: a full snapshot without a profile, or an explicit empty one, dropped the whole seat identity instead of only the badge. It now keeps the occupant's previous identity and clears just the badge (plan C). Tests rerun 180/180.
+- Coordinator about 25 min (estimate). Coordinator tokens unknown.

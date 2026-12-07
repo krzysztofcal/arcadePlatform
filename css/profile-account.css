@@ -132,3 +132,13 @@ dialog.account-delete-dialog::backdrop{background:rgba(0,0,0,.75);backdrop-filte
 .account-privacy__toggle{width:22px;height:22px;min-width:22px;margin:2px 0 0;accent-color:var(--ac,#2fe0a0);cursor:pointer;}
 .account-privacy__error{color:var(--red,#ff7b7b);font-weight:600;margin:0;}
 .account-privacy__footer{margin:0;padding-top:8px;border-top:1px solid var(--bd);}
+.supporter-badges{ min-width:0; margin:0; padding:8px; border:1px solid var(--bd); border-radius:12px; }
+.supporter-badges[hidden],.supporter-badges__state[hidden]{ display:none; }
+.supporter-badges legend{ padding:0 4px; font-weight:600; }
+.supporter-badges__tiers{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; }
+.supporter-badges__tier{ display:grid; justify-items:center; align-content:start; text-align:center; font-size:.8rem; overflow-wrap:anywhere; }
+.supporter-badges__tier img{ max-width:100%; height:auto; }
+.supporter-badges__tier[data-owned="false"] img{ filter:grayscale(1); opacity:.45; }
+.supporter-badges__state{ color:var(--mu); }
+.supporter-badges__option{ display:flex; align-items:center; gap:6px; margin-top:8px; }
+.supporter-badges input[type="radio"],.supporter-badges input[type="checkbox"]{ width:1rem; height:1rem; padding:0; flex:none; accent-color:var(--ac); }
