@@ -23,6 +23,7 @@ Cmnd_Alias ARCADE_ADMIN_COMMANDS = \
     /usr/local/sbin/arcade-vps-admin volume-workdir-prepare *, \
     /usr/local/sbin/arcade-vps-admin codex-bwrap-apparmor-check *, \
     /usr/local/sbin/arcade-vps-admin codex-bwrap-apparmor-install *, \
-    /usr/local/sbin/arcade-vps-admin codex-bwrap-apparmor-rollback *
+    /usr/local/sbin/arcade-vps-admin codex-bwrap-apparmor-rollback *, \
+    /usr/local/sbin/arcade-vps-admin ws-preview-play-support-projection-env *
 
 arcade-admin ALL=(root) NOPASSWD: ARCADE_ADMIN_COMMANDS

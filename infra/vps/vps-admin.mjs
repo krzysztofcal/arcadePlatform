@@ -22,6 +22,22 @@ const REPO = "krzysztofcal/arcadePlatform";
 const COMMIT = /^[0-9a-f]{40}$/;
 const STAGE_WINDOW_HELPER = "/usr/local/libexec/arcade-ws-preview-v3/stage-deletion-window.py";
 const STAGE_WINDOW_SHA = "e85a640354a2e4357f772c9104e71c98f6dbfc04faf581341e7380c607a534ec";
+const PROJECTION_DSN_RE = /^postgresql:\/\/arcade_ws_runtime\.krydukthwdvccggbyjfw:([A-Za-z0-9._~-]{24,128})@aws-0-eu-west-3\.pooler\.supabase\.com:6543\/postgres$/;
+const PROJECTION_SQL = [
+  "begin read only; set local statement_timeout = '5s'; select concat_ws('|', current_user,",
+  "case when r.rolsuper then 't' else 'f' end, case when r.rolcreaterole then 't' else 'f' end,",
+  "case when r.rolcreatedb then 't' else 'f' end, case when r.rolbypassrls then 't' else 'f' end,",
+  "case when r.rolreplication then 't' else 'f' end,",
+  "(select count(*) from pg_catalog.pg_auth_members m where m.member = r.oid),",
+  "case when pg_catalog.has_function_privilege(current_user, 'arcade_ws_api.play_support_public_projection(uuid[])', 'EXECUTE') then 't' else 'f' end,",
+  "case when pg_catalog.has_schema_privilege(current_user, 'private', 'USAGE') then 't' else 'f' end,",
+  "(select count(*) from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace",
+  "where n.nspname in ('public', 'private', 'auth') and c.relkind in ('r', 'p', 'v', 'm', 'f')",
+  "and (pg_catalog.has_table_privilege(current_user, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')",
+  "or pg_catalog.has_any_column_privilege(current_user, c.oid, 'INSERT,UPDATE'))),",
+  "(select count(*) from arcade_ws_api.play_support_public_projection('{}'::uuid[])))",
+  "from pg_catalog.pg_roles r where r.rolname = current_user; commit;",
+].join(" ");
 // Only values systemd documents for these properties are accepted; anything else is unverifiable.
 const EXPECTED = {
   User: /^[a-z_][a-z0-9_-]{0,31}$/,
@@ -30,10 +46,11 @@ const EXPECTED = {
 };
 
 const HOST = {
-  run(argv, timeout = 30000) {
-    const result = spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout });
+  run(argv, timeout = 30000, options = {}) {
+    const result = spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout, ...options });
     return { status: result.status, stdout: (result.stdout || "").trim() };
   },
+  readStdin: () => readBoundedStdin(1024),
   verifyStageWindowHelper,
   sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   now: () => Date.now(),
@@ -57,6 +74,13 @@ const HOST = {
     source: "infra/vps/github-app-token.py",
     dest: "/usr/local/sbin/arcade-github-app-token",
     uid: 0, gid: 0, ancestorRoot: "/",
+  },
+  previewEnv: {
+    file: "/opt/arcade-ws-preview/.env.preview",
+    uid: 0, gid: 0, ancestorRoot: "/",
+    preflight: "/usr/local/sbin/arcade-ws-preview-env-preflight",
+    unit: "ws-server-preview.service",
+    healthUrl: "http://127.0.0.1:3001/healthz",
   },
   // Verified files of the agent account that hold credentials or their recovery copies. They move into a root-only
   // quarantine kept for recovery; copilot cannot read them afterwards. Nothing else in copilot's home is touched.
@@ -755,6 +779,126 @@ function prepareVolumeWorkdir(host) {
   } finally { for (const fd of fds) fs.closeSync(fd); }
 }
 
+export function readBoundedStdin(maxBytes = 1024, fd = 0) {
+  const chunks = [];
+  let total = 0, retries = 0;
+  const buf = Buffer.allocUnsafe(maxBytes + 1);
+  for (;;) {
+    let n;
+    try { n = fs.readSync(fd, buf, 0, maxBytes + 1 - total, null); }
+    catch (error) {
+      if (error.code === "EINTR") continue;
+      if (error.code === "EAGAIN" && retries++ < 20) { HOST.sleep(5); continue; }
+      return null;
+    }
+    if (n === 0) break;
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+    if ((total += n) > maxBytes) return null;
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function replaceEnvKey(text, key, value) {
+  let found = 0;
+  const out = text.split(/(?<=\n)/).map((line) => {
+    const body = line.replace(/\r?\n$/, "");
+    if (!body.trimStart().startsWith(`${key}=`)) return line;
+    found += 1;
+    return `${key}=${value}${line.slice(body.length)}`;
+  });
+  if (found > 1) return null;
+  if (found === 0) {
+    if (text.length && !text.endsWith("\n")) out[out.length - 1] += "\n";
+    out.push(`${key}=${value}\n`);
+  }
+  return out.join("");
+}
+
+function writeEnvBytesAtomic(host, cfg, bytes, expectedStat, suffix) {
+  const tmp = path.join(path.dirname(cfg.file), `.${path.basename(cfg.file)}.${suffix}`);
+  let tmpFd, created = false;
+  try {
+    try { tmpFd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600); }
+    catch (error) { if (error.code === "EEXIST") return "temporary_path_exists"; throw error; }
+    created = true;
+    for (let off = 0; off < bytes.length;) off += fs.writeSync(tmpFd, bytes, off, bytes.length - off);
+    fs.fchownSync(tmpFd, cfg.uid, cfg.gid);
+    fs.fchmodSync(tmpFd, 0o600);
+    fs.fsyncSync(tmpFd);
+    fs.closeSync(tmpFd);
+    tmpFd = undefined;
+    if (expectedStat && !sameFile(expectedStat, lstatOrNull(cfg.file))) return "preview_env_changed";
+    host.rename(tmp, cfg.file);
+    fsyncFd(fs.openSync(path.dirname(cfg.file), O_DIR), true);
+    const meta = lstatOrNull(cfg.file);
+    if (!meta?.isFile() || meta.uid !== cfg.uid || meta.gid !== cfg.gid || meta.nlink !== 1 || (meta.mode & 0o7777) !== 0o600) throw new Error("env_metadata");
+    return null;
+  } finally {
+    if (tmpFd !== undefined) fs.closeSync(tmpFd);
+    if (created) fs.rmSync(tmp, { force: true });
+  }
+}
+
+function setPreviewProjectionEnv(host, runId) {
+  const raw = host.readStdin();
+  const dsn = typeof raw === "string" ? raw.replace(/\r?\n$/, "") : "";
+  const match = dsn.match(PROJECTION_DSN_RE);
+  if (!match) return { ok: false, blocked: "invalid_dsn" };
+  const psql = host.run([
+    "/usr/bin/psql", "-h", "aws-0-eu-west-3.pooler.supabase.com", "-p", "6543",
+    "-U", "arcade_ws_runtime.krydukthwdvccggbyjfw", "-d", "postgres",
+    "-X", "-Atq", "-v", "ON_ERROR_STOP=1", "-c", PROJECTION_SQL,
+  ], 15000, {
+    env: { PATH: "/usr/bin:/bin", PGPASSWORD: match[1], PGSSLMODE: "require", PGCONNECT_TIMEOUT: "10", PGOPTIONS: "-c default_transaction_read_only=on" },
+  });
+  const p = (psql.stdout || "").split("|");
+  if (psql.status !== 0 || p.length !== 11 || p[0] !== "arcade_ws_runtime" || p.slice(1, 6).some((v) => v !== "f")
+    || p[6] !== "0" || p[7] !== "t" || p[8] !== "f" || p[9] !== "0" || !/^[0-9]+$/.test(p[10])) {
+    return { ok: false, blocked: "privileges_not_restricted" };
+  }
+  const cfg = host.previewEnv;
+  for (let dir = path.dirname(cfg.file); ; dir = path.dirname(dir)) {
+    const s = lstatOrNull(dir);
+    if (!s?.isDirectory() || s.uid !== cfg.uid || s.gid !== cfg.gid || (s.mode & 0o022)) return { ok: false, blocked: "untrusted_env_parent" };
+    if (dir === cfg.ancestorRoot) break;
+    if (path.dirname(dir) === dir) return { ok: false, blocked: "untrusted_env_parent" };
+  }
+  let fd, beforeStat, prev;
+  try {
+    fd = fs.openSync(cfg.file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    beforeStat = fs.fstatSync(fd);
+    if (!beforeStat.isFile() || beforeStat.uid !== cfg.uid || beforeStat.gid !== cfg.gid
+      || beforeStat.nlink !== 1 || (beforeStat.mode & 0o7777) !== 0o600 || beforeStat.size > 1048576) return { ok: false, blocked: "untrusted_preview_env" };
+    prev = fs.readFileSync(fd);
+  } catch (error) {
+    if (["ENOENT", "ELOOP", "ENOTDIR"].includes(error.code)) return { ok: false, blocked: "untrusted_preview_env" };
+    throw new Unverifiable("preview_env_read");
+  } finally { if (fd !== undefined) fs.closeSync(fd); }
+
+  const nextText = replaceEnvKey(prev.toString("utf8"), "PLAY_SUPPORT_WS_DB_URL", dsn);
+  if (nextText === null) return { ok: false, blocked: "duplicate_env_key" };
+  const next = Buffer.from(nextText, "utf8");
+  const changed = next.equals(prev) ? "no" : "yes";
+  if (changed === "yes") {
+    try { const b = writeEnvBytesAtomic(host, cfg, next, beforeStat, `${runId}.tmp`); if (b) return { ok: false, blocked: b }; }
+    catch { return { ok: false, failed: "preview_env_write" }; }
+  }
+  if (host.run([cfg.preflight], 30000).status !== 0) {
+    if (changed === "yes") {
+      try { if (writeEnvBytesAtomic(host, cfg, prev, null, `${runId}.restore.tmp`) || !fs.readFileSync(cfg.file).equals(prev)) return { ok: false, failed: "preflight_failed_restore_failed" }; }
+      catch { return { ok: false, failed: "preflight_failed_restore_failed" }; }
+    }
+    return { ok: false, blocked: "preview_env_preflight_failed" };
+  }
+  if (host.run(["/usr/bin/systemctl", "restart", cfg.unit], 60000).status !== 0) return { ok: false, failed: "preview_restart_failed" };
+  for (let i = 0; i < 30; i += 1) {
+    const h = host.run(["/usr/bin/curl", "-fsS", "--proto", "=http", "--max-time", "5", cfg.healthUrl], 10000);
+    if (h.status === 0 && h.stdout === "ok") return { ok: true, details: `key=set changed=${changed} restart=ok health=ok` };
+    if (i < 29) host.sleep(1000);
+  }
+  return { ok: false, failed: "preview_health_failed" };
+}
+
 export const OPERATIONS = Object.freeze({
   "ledger-dispatchers-status": (host) => ({
     ok: true,
@@ -835,6 +979,7 @@ export const OPERATIONS = Object.freeze({
       return { ok: false, failed: "bwrap_inspect_protected_manifest_no_retry" };
     },
   ])),
+  "ws-preview-play-support-projection-env": setPreviewProjectionEnv,
 });
 
 function audit(host, fields) {

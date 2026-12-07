@@ -35,6 +35,7 @@ on:
           - codex-bwrap-apparmor-check
           - codex-bwrap-apparmor-install
           - codex-bwrap-apparmor-rollback
+          - ws-preview-play-support-projection-env
       reason:
         description: One line, 10-200 letters, digits, spaces or .,:;()/+=_- (shown to the approver before approval)
         required: true
@@ -102,6 +103,7 @@ jobs:
         env:
           OPERATION: ${{ inputs.operation }}
           ADMIN_RUN_ID: ${{ github.run_id }}
+          PLAY_SUPPORT_WS_PREVIEW_DB_URL: ${{ inputs.operation == 'ws-preview-play-support-projection-env' && secrets.PLAY_SUPPORT_WS_PREVIEW_DB_URL || '' }}
         with:
           host: ${{ secrets.VPS_ADMIN_HOST }}
           username: ${{ secrets.VPS_ADMIN_USER }}
@@ -109,11 +111,16 @@ jobs:
           fingerprint: SHA256:dDmTXhjkTP/9hCchXlrkpjnFT/a21QcpcmuvNO/ZBEY
           timeout: 2m
           command_timeout: 10m
-          envs: OPERATION,ADMIN_RUN_ID
+          envs: OPERATION,ADMIN_RUN_ID,PLAY_SUPPORT_WS_PREVIEW_DB_URL
           script: |
             set -eu
             [ "$(id -un)" = "arcade-admin" ] || { echo "VPS admin operations must run as arcade-admin"; exit 1; }
-            RESULT="$(sudo -n /usr/local/sbin/arcade-vps-admin "$OPERATION" "$ADMIN_RUN_ID" || true)"
+            if [ "$OPERATION" = "ws-preview-play-support-projection-env" ]; then
+              RESULT="$(printf '%s' "$PLAY_SUPPORT_WS_PREVIEW_DB_URL" | sudo -n /usr/local/sbin/arcade-vps-admin "$OPERATION" "$ADMIN_RUN_ID" || true)"
+              unset PLAY_SUPPORT_WS_PREVIEW_DB_URL
+            else
+              RESULT="$(sudo -n /usr/local/sbin/arcade-vps-admin "$OPERATION" "$ADMIN_RUN_ID" || true)"
+            fi
             echo "$RESULT"
             case "$RESULT" in
               "ADMIN_OK $OPERATION "*) ;;
