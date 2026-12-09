@@ -2344,3 +2344,14 @@ test("gcloud installer refuses unverified runs before package operations", async
   assert.equal(commands.length, 1);
   assert.equal(commands[0][0], "/usr/bin/curl");
 });
+
+test("gcloud transaction hook fails closed on other package actions and protocol drift", async () => {
+  const { isGoogleCloudPackagePlan } = await import("../infra/vps/vps-admin.mjs");
+  const section = "VERSION 2\nDir::Cache=/run/arcade-gcloud-test/cache\n\n";
+  const unpack = "google-cloud-cli - < 595.0.0-0 /run/arcade-gcloud-test/cache/archives/google-cloud-cli_595.0.0-0_amd64.deb";
+  const configure = "google-cloud-cli - < 595.0.0-0 **CONFIGURE**";
+  assert.equal(isGoogleCloudPackagePlan(section + unpack + "\n" + configure + "\n", "595.0.0-0"), true);
+  assert.equal(isGoogleCloudPackagePlan(section + unpack + "\n" + configure + "\nubuntu-keyring 1 = 1 **CONFIGURE**\n", "595.0.0-0"), false);
+  assert.equal(isGoogleCloudPackagePlan(section + configure + "\n", "595.0.0-0"), false);
+  assert.equal(isGoogleCloudPackagePlan((section + unpack + "\n" + configure).replace("VERSION 2", "VERSION 1"), "595.0.0-0"), false);
+});

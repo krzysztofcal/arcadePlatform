@@ -913,6 +913,15 @@ function setPreviewProjectionEnv(host, runId) {
 // The signing key is public. Pin the reviewed official key bytes and scope them to this source only.
 const GCLOUD_KEY_SHA = "3ecc63922b7795eb23fdc449ff9396f9114cb3cf186d6f5b53ad4cc3ebfbb11f";
 
+export function isGoogleCloudPackagePlan(input, version) {
+  const separator = input.indexOf("\n\n");
+  if (!input.startsWith("VERSION 2\n") || separator < 0) return false;
+  const actions = input.slice(separator + 2).trim().split("\n");
+  const prefix = `google-cloud-cli - < ${version} `;
+  return actions.length === 2 && actions[0].startsWith(prefix + "/") && actions[0].endsWith(".deb") &&
+    actions[1] === prefix + "**CONFIGURE**";
+}
+
 function installGoogleCloudCli(host, runId) {
   const operation = "google-cloud-cli-install";
   const runUrl = `https://api.github.com/repos/${REPO}/actions/runs/${runId}`;
@@ -1001,6 +1010,18 @@ function installGoogleCloudCli(host, runId) {
           !/^Inst google-cloud-cli \(/.test(changes[0]) || !/^Conf google-cloud-cli \(/.test(changes[1])) {
         return { ok: false, blocked: "gcloud_package_plan_changed" };
       }
+      // APT's real pre-install hook runs under its frontend lock, before any dpkg write. Recheck
+      // the actual transaction and pending package state there, independently of the earlier simulation.
+      const guard = workspace + "/verify-plan.cjs";
+      fs.writeFileSync(guard, [
+        '#!/usr/bin/node',
+        'const fs = require("node:fs");',
+        'const { spawnSync } = require("node:child_process");',
+        isGoogleCloudPackagePlan.toString(),
+        'const audit = spawnSync("/usr/bin/dpkg", ["--audit"], { encoding: "utf8", timeout: 10000 });',
+        `if (audit.status !== 0 || audit.stdout.trim() || !isGoogleCloudPackagePlan(fs.readFileSync(0, "utf8"), ${JSON.stringify(candidate)})) process.exit(1);`,
+      ].join("\n"), { flag: "wx", mode: 0o700 });
+      fs.appendFileSync(config, `\nDPkg::Pre-Install-Pkgs { "${guard}"; };\nDPkg::Tools::Options::${guard}::Version "2";\n`);
       if (!mainMatches()) return { ok: false, blocked: "gcloud_main_unconfirmed" };
       if (runApt(["--assume-yes", ...args], 420000).status !== 0) {
         return { ok: false, failed: "gcloud_install_inspect_package_state_no_retry" };
