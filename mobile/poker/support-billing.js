@@ -91,11 +91,11 @@
       var canBuy = row.buy && collection && !owned && price && !accountBlocked;
       row.name.textContent = t(row.sku);
       row.state.textContent = owned ? t(collection.equipped === tier ? 'supporterEquipped' : 'supporterOwned') : '';
-      row.price.textContent = canBuy ? '' : price;
+      row.price.textContent = price;
       if (row.buy) {
         row.buy.hidden = !canBuy;
         row.buy.disabled = busy || !canBuy;
-        row.buy.textContent = t('supporterBuy') + ' · ' + price;
+        row.buy.textContent = t('supporterBuy');
         row.buy.setAttribute('aria-label',t('supporterBuy') + ' ' + row.name.textContent + ' · ' + price);
       }
     });

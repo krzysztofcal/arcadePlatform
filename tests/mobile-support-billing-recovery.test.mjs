@@ -28,11 +28,11 @@ async function loadHarness({ session, purchaseImpl, restoreImpl, native = true, 
   const profile = { ownedSupporterBadges: ['silver', 'gold'], supporterBadge: 'gold' };
   function makeNode(tag) {
     const node = {
-      tag, textContent: '', disabled: false, listeners: {},
+      tag, textContent: '', disabled: false, listeners: {}, children: [],
       focus() { this.focused = true; },
       showModal() { this.open = true; },
       close() { this.open = false; (this.listeners.close || []).forEach((fn) => fn.call(this)); },
-      setAttribute(key, value) { this[key] = value; }, appendChild() {},
+      setAttribute(key, value) { this[key] = value; }, appendChild(child) { this.children.push(child); return child; },
       addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); }
     };
     node.remove = () => created.splice(created.indexOf(node), 1);
@@ -45,7 +45,15 @@ async function loadHarness({ session, purchaseImpl, restoreImpl, native = true, 
       return Promise.resolve({ remove: async () => { delete listeners[event]; } });
     },
     async setSupportAccount() {},
-    async getSupportProducts() { return { products: [{ sku: 'supporter_bronze', price: '4.99 PLN' }] }; },
+    async getSupportProducts() {
+      return {
+        products: [
+          { sku: 'supporter_bronze', price: '4.99 PLN' },
+          { sku: 'supporter_silver', price: '19.99 PLN' },
+          { sku: 'supporter_gold', price: '29.99 PLN' }
+        ]
+      };
+    },
     startSupportPurchase(input) { purchaseCalls.push(input); return purchaseImpl(input); },
     restoreSupportPurchases(input) { restoreCalls.push(input); return restoreImpl(input); }
   };
@@ -195,9 +203,20 @@ test('native catalog maps Buy, Owned and Equipped and refreshes the profile once
   h.shop.bind(opener);
   opener.listeners.click[0]();
   await new Promise((resolve) => setTimeout(resolve, 0));
+  const tierRows = h.created.filter((node) => node.className === 'supporter-badges__tier');
+  assert.equal(tierRows.length, 3);
+  for (const [index, expectedPrice, expectedHidden] of [[0, '4.99 PLN', false], [1, '19.99 PLN', true], [2, '29.99 PLN', true]]) {
+    const [, , , priceEl, buyBtn] = tierRows[index].children;
+    assert.equal(priceEl.textContent, expectedPrice);
+    assert.equal(buyBtn.hidden, expectedHidden);
+    assert.equal(buyBtn.textContent, 'Buy');
+    assert.doesNotMatch(buyBtn.textContent, /PLN/);
+    assert.ok((buyBtn['aria-label'] || '').includes(expectedPrice));
+  }
   const buy = h.buttons().find((node) => (node['aria-label'] || '').includes('Bronze'));
   assert.ok(buy);
-  assert.match(buy.textContent, /Buy.*4.99 PLN/);
+  assert.equal(buy.textContent, 'Buy');
+  assert.ok((buy['aria-label'] || '').includes('4.99 PLN'));
   assert.ok(h.created.some((node) => node.textContent === 'Owned'));
   assert.ok(h.created.some((node) => node.textContent === 'Equipped'));
   await buy.listeners.click[0]();
