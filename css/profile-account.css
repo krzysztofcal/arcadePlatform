@@ -149,11 +149,11 @@ dialog.account-delete-dialog::backdrop{background:rgba(0,0,0,.75);backdrop-filte
 #supporterShopDialog .h2,#supporterShopDialog .sub{margin:0;}
 #supporterShopDialog .sub:empty{position:absolute;}
 #supporterShopDialog [hidden]{display:none;}
-#supporterShopDialog .supporter-badges__tier{gap:4px;grid-template-rows:auto minmax(2.8em,auto) minmax(2.8em,auto) minmax(1.4em,auto) auto;}
+#supporterShopDialog .supporter-badges__tier{gap:4px;grid-template-rows:auto minmax(2.8em,auto) minmax(2.8em,auto) minmax(1.4em,auto) minmax(38px,auto);}
 #supporterShopDialog .btn{height:auto;min-height:38px;padding:6px 12px;white-space:normal;}
 .supporter-shop__actions{flex-wrap:wrap;justify-content:flex-end;}
 @supports(grid-template-rows:subgrid){
 .supporter-badges__tiers{grid-template-rows:auto minmax(2.8em,auto) minmax(1.4em,auto) auto;}
-#supporterShopDialog .supporter-badges__tiers{grid-template-rows:auto minmax(2.8em,auto) auto auto auto;}
+#supporterShopDialog .supporter-badges__tiers{grid-template-rows:auto minmax(2.8em,auto) auto auto minmax(38px,auto);}
 .supporter-badges__tier,#supporterShopDialog .supporter-badges__tier{grid-row:1 / -1;grid-template-rows:subgrid;}
 }
