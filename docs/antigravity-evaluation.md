@@ -302,3 +302,9 @@ than retrying indefinitely.
 - One run, DONE on the first attempt with no gate denials. CLI-reported tokens: 391,402.
 - Quality: one catalog operation, secret over stdin only for that operation, read-only privilege proof, single-key atomic env rewrite with preflight restore, preview-only restart and health check; the secrets-count assertion became stricter (exact four names).
 - Coordinator addition: restore the previous env bytes and restart once more when the restart or health check fails (two new test cases). Coordinator about 30 min (estimate). Coordinator tokens unknown.
+
+### Attempt 34 — #1285 VC8 90-minute Stage window and UI-03 shop price row (Claude Code)
+
+- One run, DONE on the first attempt in about 5 min with no gate denials. CLI-reported tokens: 437,022.
+- Quality: the server cap and the older ops runner moved from 30 to 90 minutes with one named constant each; the 30 s heartbeat TTL and fail-closed checks stayed unchanged; boundary tests were added. UI-03 kept the price in each button's aria-label, and agy sent before/after phone screenshots, which matched the OWNER finding. It replaced one assertion on purpose because the behaviour changed. It did not run two Billing tests (missing `postgres` in its checkout); the coordinator ran them (17/17).
+- Independent review (Codex backup reviewer, because agy authored the diff) found two P2s: the CSS fallback without `subgrid` could drop a price when a status label wrapped (pre-existing in UI-01), and SpecKit text that conflicted with the historical VC5 instructions. The coordinator fixed both (three lines) and measured the fallback in Chromium. Coordinator about 40 min (estimate). Coordinator tokens unknown.

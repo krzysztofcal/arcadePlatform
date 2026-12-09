@@ -1,13 +1,14 @@
 import { createHmac } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+const maxRunnerMinutes = 90;
 const states = new Set(['NO_WORK', 'COMPLETE', 'PENDING', 'RETRY', 'STALE', 'SUPPORT_REQUIRED', 'REAL_STAGE_PURCHASE']);
 
 async function main([deployId, sha, duration]) {
   const token = process.env.PLAY_SUPPORT_STAGE_RUNNER_TOKEN;
   const minutes = Number(duration);
   if (!/^[a-f0-9]{24}$/.test(deployId ?? '') || !/^[a-f0-9]{40}$/.test(sha ?? '') ||
-      !Number.isInteger(minutes) || minutes < 1 || minutes > 30 || !/^[a-f0-9]{64}$/.test(token ?? '')) {
+      !Number.isInteger(minutes) || minutes < 1 || minutes > maxRunnerMinutes || !/^[a-f0-9]{64}$/.test(token ?? '')) {
     throw new Error('invalid_runner_config');
   }
 
