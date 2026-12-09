@@ -910,6 +910,119 @@ function setPreviewProjectionEnv(host, runId) {
   return { ok: false, failed: healthy() ? "preview_unhealthy_dsn_restored_health_ok" : "preview_unhealthy_dsn_restored_health_failed" };
 }
 
+// The signing key is public. Pin the reviewed official key bytes and scope them to this source only.
+const GCLOUD_KEY_SHA = "3ecc63922b7795eb23fdc449ff9396f9114cb3cf186d6f5b53ad4cc3ebfbb11f";
+
+function installGoogleCloudCli(host, runId) {
+  const operation = "google-cloud-cli-install";
+  const runUrl = `https://api.github.com/repos/${REPO}/actions/runs/${runId}`;
+  function readJson(url) {
+    const response = curl(host, url);
+    try { return response.status === 0 ? JSON.parse(response.stdout) : null; }
+    catch { return null; }
+  }
+  const run = readJson(runUrl);
+  const actor = run?.actor?.login;
+  if (host.requester !== "arcade-admin" || String(run?.id) !== String(runId) || run?.run_attempt !== 1 ||
+      run.event !== "workflow_dispatch" || run.path !== ".github/workflows/vps-admin-operation.yml" ||
+      run.head_branch !== "main" || run.status !== "in_progress" || !COMMIT.test(run.head_sha ?? "") ||
+      !["krzysztofcal", "arcade-code-agent[bot]"].includes(actor) || run.triggering_actor?.login !== actor ||
+      run.display_title !== `VPS Admin: ${operation} (requested by ${actor})`) {
+    return { ok: false, blocked: "gcloud_run_unverified" };
+  }
+  const reviews = readJson(runUrl + "/approvals");
+  const approvals = Array.isArray(reviews) ? reviews.filter(review =>
+    review?.environments?.some(env => env.name === "vps-admin")) : [];
+  if (approvals.length !== 1 || approvals[0].state !== "approved" || approvals[0].user?.login !== "krzysztofcal") {
+    return { ok: false, blocked: "gcloud_owner_approval_required" };
+  }
+  const mainMatches = () => {
+    const main = curl(host, `https://api.github.com/repos/${REPO}/commits/main`, ["-H", "Accept: application/vnd.github.sha"]);
+    return main.status === 0 && main.stdout === run.head_sha;
+  };
+  if (!mainMatches()) return { ok: false, blocked: "gcloud_main_unconfirmed" };
+
+  for (const dir of ["/", "/run"]) {
+    const info = lstatOrNull(dir);
+    if (!info?.isDirectory() || info.uid !== 0 || info.gid !== 0 || (info.mode & 0o022)) {
+      return { ok: false, blocked: "gcloud_workspace_untrusted" };
+    }
+  }
+  if (!/^ID=ubuntu$/m.test(fs.readFileSync("/etc/os-release", "utf8"))) {
+    return { ok: false, blocked: "gcloud_requires_ubuntu" };
+  }
+
+  const workspace = fs.mkdtempSync("/run/arcade-gcloud-");
+  try {
+    fs.chmodSync(workspace, 0o755); // APT's _apt sandbox must be able to read the public key.
+    const key = workspace + "/google.asc";
+    const source = workspace + "/google.list";
+    const config = workspace + "/apt.conf";
+    for (const dir of ["empty", "lists/partial", "cache/archives/partial"]) {
+      fs.mkdirSync(workspace + "/" + dir, { recursive: true, mode: 0o755 });
+    }
+    const env = { PATH: "/usr/bin:/bin", HOME: workspace, LC_ALL: "C", DEBIAN_FRONTEND: "noninteractive" };
+    const download = host.run(["/usr/bin/curl", "-qfsS", "--proto", "=https", "--max-time", "20",
+      "--max-filesize", "65536", "--output", key, "https://packages.cloud.google.com/apt/doc/apt-key.gpg"], 25000, { env });
+    if (download.status !== 0 || !lstatOrNull(key)?.isFile() || sha256(fs.readFileSync(key)) !== GCLOUD_KEY_SHA) {
+      return { ok: false, blocked: "gcloud_signing_key_unverified" };
+    }
+    fs.chmodSync(key, 0o644);
+    fs.writeFileSync(source, `deb [signed-by=${key}] https://packages.cloud.google.com/apt cloud-sdk main\n`, { flag: "wx" });
+    // Isolate sources, index/cache and APT hooks from host configuration. The dpkg database remains the real host database.
+    fs.writeFileSync(config, [
+      `Dir::Etc::parts "${workspace}/empty";`, `Dir::Etc::main "${workspace}/empty.conf";`,
+      `Dir::Etc::sourceparts "${workspace}/empty";`,
+      `Dir::Etc::sourcelist "${source}";`, `Dir::State::lists "${workspace}/lists";`,
+      `Dir::Cache "${workspace}/cache";`, 'Acquire::Retries "0";', 'APT::Update::Error-Mode "any";',
+    ].join("\n"), { flag: "wx" });
+    const runApt = (args, timeout) => host.run(["/usr/bin/apt-get", ...args], timeout, { env: { ...env, APT_CONFIG: config } });
+    const audit = host.run(["/usr/bin/dpkg", "--audit"], 10000, { env });
+    if (audit.status !== 0 || audit.stdout) return { ok: false, blocked: "gcloud_dpkg_state_unverified" };
+    if (runApt(["update"], 90000).status !== 0) return { ok: false, failed: "gcloud_signed_index_update" };
+    const policy = host.run(["/usr/bin/apt-cache", "policy", "google-cloud-cli"], 10000,
+      { env: { ...env, APT_CONFIG: config } });
+    const candidate = policy.stdout.match(/^\s*Candidate: ([0-9][0-9A-Za-z.+:~\-]*)$/m)?.[1];
+    if (policy.status !== 0 || !candidate ||
+        !/^\s+\d+ https:\/\/packages\.cloud\.google\.com\/apt cloud-sdk\/main /m.test(policy.stdout)) {
+      return { ok: false, blocked: "gcloud_candidate_unverified" };
+    }
+    const installed = () => host.run(["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Abbrev} ${Version}", "google-cloud-cli"], 10000, { env });
+    const before = installed();
+    const alreadyInstalled = before.status === 0 && before.stdout === `ii  ${candidate}`;
+    if (!alreadyInstalled) {
+      if (before.status !== 1 || before.stdout || lstatOrNull("/usr/bin/gcloud")) {
+        return { ok: false, blocked: "gcloud_existing_package_or_binary" };
+      }
+      const args = ["--no-install-recommends", "--no-upgrade", "--no-remove", "install", `google-cloud-cli=${candidate}`];
+      const simulation = runApt(["--simulate", ...args], 15000);
+      const changes = simulation.stdout.split("\n").filter(line => /^(Inst|Conf|Remv|Purg) /.test(line));
+      if (simulation.status !== 0 || changes.length !== 2 ||
+          !/^Inst google-cloud-cli \(/.test(changes[0]) || !/^Conf google-cloud-cli \(/.test(changes[1])) {
+        return { ok: false, blocked: "gcloud_package_plan_changed" };
+      }
+      if (!mainMatches()) return { ok: false, blocked: "gcloud_main_unconfirmed" };
+      if (runApt(["--assume-yes", ...args], 420000).status !== 0) {
+        return { ok: false, failed: "gcloud_install_inspect_package_state_no_retry" };
+      }
+    }
+    const after = installed();
+    const owner = host.run(["/usr/bin/dpkg-query", "-S", "/usr/bin/gcloud"], 10000, { env });
+    const verify = host.run(["/usr/bin/dpkg", "--verify", "google-cloud-cli"], 30000, { env });
+    if (after.status !== 0 || after.stdout !== `ii  ${candidate}` ||
+        owner.status !== 0 || owner.stdout !== "google-cloud-cli: /usr/bin/gcloud" || verify.status !== 0 || verify.stdout) {
+      return { ok: false, failed: "gcloud_package_readback_no_retry" };
+    }
+    const version = host.run(["/usr/bin/gcloud", "version"], 15000, { env: { ...env, CLOUDSDK_CONFIG: workspace + "/sdk" } });
+    if (version.status !== 0 || !version.stdout.split("\n").includes(`Google Cloud SDK ${candidate.split("-")[0]}`)) {
+      return { ok: false, failed: "gcloud_version_readback_no_retry" };
+    }
+    return { ok: true, details: `${alreadyInstalled ? "already_installed" : "installed"} package_version=${candidate}` };
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+}
+
 export const OPERATIONS = Object.freeze({
   "ledger-dispatchers-status": (host) => ({
     ok: true,
@@ -951,6 +1064,7 @@ export const OPERATIONS = Object.freeze({
   "ledger-production-dispatcher-install": installProductionDispatcher,
   "ws-restart-gate-install": installWsRestartGate,
   "github-app-token-update": installGithubAppToken,
+  "google-cloud-cli-install": installGoogleCloudCli,
   ...Object.fromEntries(["prepare", "key-sync"].map((action) => [
     `www-ws-read-${action}`, (host, runId) => {
       const result = host.run(["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-vps-admin/www-ws-read.py", action, String(runId)], 180000);

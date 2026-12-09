@@ -31,6 +31,7 @@ This reuses the T004 release pattern (`ws-server-deploy.yml` job `deploy`, `ws-p
 | `stage-deletion-window-activate` | Prepares protected ON configuration for WS Preview through the pinned #1117 helper. |
 | `stage-deletion-window-restore` | Restores the exact saved OFF configuration through the same helper. |
 | `github-app-token-update` | Code-only update of the **existing** `/usr/local/sbin/arcade-github-app-token` from `infra/vps/github-app-token.py` at this approved run's exact current-main SHA. Requires trusted ancestors and root:root 0755 single-link target, verifies Git blob and Python AST syntax without execution, rechecks main and destination preimage, fsyncs and atomically renames, then verifies installed hash/owner/mode. No key access, signer execution, token issuance, account/sudo/client/App-setting/service change or automatic retry/rollback. Receipt includes commit, previous/new SHA-256 and observed replacement state on failure. |
+| `google-cloud-cli-install` | Installs only the official Google APT `google-cloud-cli` package under the separately approved operation. Uses the pinned Google key, a temporary isolated package source and a one-package install plan. Verifies the package and CLI version. No credentials, persistent APT source, service restarts, upgrades or IAM changes. See #1466. |
 | `www-ws-read-prepare` | Creates only a disabled dedicated WWW SSH reader, root-owned empty authorization and fixed wrapper; verifies SSH policy and existing metadata read/no-write access. No key, sudo rule or service/configuration change. |
 | `www-ws-read-key-sync` | Atomically syncs only its owned authorization slot from the fixed reviewed current-main public-key asset; empty asset revokes access. Enrollment requires complete verified preparation; empty-asset revocation accepts known interrupted key transitions and does not require WS/SSH/wrapper health. No free key/path/command input. |
 | `github-app-token-prepare` | Prepare only the fixed non-root signer account, protected empty key directory, executable and narrow run-as policy. No key read/copy, token mint, client switch or service operation. Partial failure requires protected-manifest inspection. |
@@ -658,3 +659,21 @@ Dispatch `stage-deletion-window-activate` or `stage-deletion-window-restore` onc
 `ws-preview-play-support-projection-env` writes only `/etc/arcadeplatform/ws-preview-play-support.dsn` (`root:arcade-preview` `0640`, leaving `/opt/arcade-ws-preview/.env.preview` byte-for-byte untouched) from the `vps-admin` environment secret `PLAY_SUPPORT_WS_PREVIEW_DB_URL` (passed only on the helper's stdin for this operation), verifies the exact `arcade_ws_runtime.krydukthwdvccggbyjfw` pooler DSN and read-only restricted PostgreSQL privileges via `/usr/bin/psql`, runs `/usr/local/sbin/arcade-ws-preview-env-preflight` before and after writing, and restarts only `ws-server-preview.service` with local `/healthz` verification. If the restart or health check fails, it restores the previous file bytes (or removes the file if none existed), restarts once more and reports `preview_unhealthy_dsn_restored_health_ok`, `…_health_failed` or `…_restore_failed`. If WS Preview stays unhealthy after the restore, the existing `WS Preview Deploy` of the current main SHA is the recovery path (WS Preview accepts hard restarts); a `…_restore_failed` result needs OWNER inspection of `/etc/arcadeplatform/ws-preview-play-support.dsn` before any retry.
 
 Before this operation can be dispatched or approved, the new catalog entry and sudoers line require the documented trusted OWNER reinstall from merged `main` via `infra/vps/stage-vps-admin.sh`, and `PLAY_SUPPORT_WS_PREVIEW_DB_URL` must be configured in the `vps-admin` GitHub Environment secrets.
+
+
+## OWNER-only Google Cloud CLI (#1466)
+
+After OWNER merges the catalog change, stage the trusted root-owned checkout with
+`infra/vps/stage-vps-admin.sh`. Request `google-cloud-cli-install` from current main with
+`RUN google-cloud-cli-install` and wait for OWNER approval of the fresh `vps-admin` run.
+If installation does not complete, inspect the package state before requesting anything further.
+
+Installation does not authorize login. Before authentication, the OWNER must record successful
+verification of the root SSH route and the effective privilege paths from `copilot` and
+`arcade-admin`, including service hooks, executable paths and protected configuration. Verify
+that `copilot` cannot traverse the root-only configuration path or read a harmless fixture.
+Google CLI credentials are for the OWNER alone under `/root/.config/gcloud/`, with a private
+Termux session and no agent-held key or forwarded agent. Use only the approved Stage window
+and the exact project, subscription and immutable deployment checks in the
+[OWNER procedure](https://github.com/krzysztofcal/arcadePlatform/issues/1466#issuecomment-7552501119).
+Keep Cloud Shell for VC8 until installation, isolation and the OWNER status comparison pass.

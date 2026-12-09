@@ -2328,3 +2328,19 @@ test("VPS admin ws-preview-play-support-projection-env validates DSN, proves res
     fs.rmSync(path.dirname(other.host.lockFile), { recursive: true, force: true });
   }
 });
+
+test("gcloud installer refuses unverified runs before package operations", async () => {
+  const { OPERATIONS } = await import("../infra/vps/vps-admin.mjs");
+  const install = OPERATIONS["google-cloud-cli-install"];
+  const commands = [];
+  const host = {
+    requester: "arcade-admin",
+    run(argv) {
+      commands.push(argv);
+      return { status: 1, stdout: "" };
+    },
+  };
+  assert.deepEqual(install(host, "41700000020"), { ok: false, blocked: "gcloud_run_unverified" });
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0][0], "/usr/bin/curl");
+});

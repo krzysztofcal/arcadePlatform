@@ -94,6 +94,14 @@ export const APPROVAL = Object.freeze({
     sideEffects: "Code-only replacement and journal receipts with commit and old/new SHA-256. No private-key access, token issuance, signer execution, account, sudo policy, client, service or Production change. No automatic retry or rollback.",
     rollback: "OWNER reviews/merges the intended previous signer code to main and separately approves this operation again. Never delete the key or rerun create-only preparation.",
   },
+  "google-cloud-cli-install": {
+    title: "Install the official Google Cloud CLI package for OWNER use",
+    readOnly: false,
+    changes: "Installs only google-cloud-cli from the fixed Google APT source using the pinned signing key and isolated temporary APT state. Requires a successful package plan and verifies the installed package and binary.",
+    risk: "Changes the VPS package database. An interrupted install can leave package state incomplete. An unexpected package plan, key or installed version blocks.",
+    sideEffects: "No credentials, IAM, service restart, shared APT source or general upgrade. A matching verified installed package is a no-op.",
+    rollback: "Inspect package state with OWNER custody. Any package removal requires a separately approved catalog operation. No automatic retry.",
+  },
   "www-ws-read-prepare": {
     title: "Prepare a dedicated disabled WWW evidence-only SSH identity",
     readOnly: false,
@@ -209,6 +217,7 @@ const IMPLEMENTATION_FILES = {
   "ledger-production-dispatcher-install": ["infra/vps/production-retention/arcade-chips-ledger-production-dispatch.sh"],
   "ws-restart-gate-install": ["infra/vps/ws-restart-gate.mjs"],
   "github-app-token-update": ["infra/vps/github-app-token.py", "infra/vps/vps-admin.mjs", "infra/vps/stage-vps-admin.sh"],
+  "google-cloud-cli-install": ["infra/vps/vps-admin.mjs", "infra/vps/stage-vps-admin.sh", "docs/vps-admin-operations.md"],
   "www-ws-read-prepare": ["infra/vps/www-ws-read.py", "scripts/www-production-release.mjs", "infra/vps/stage-vps-admin.sh", "infra/vps/prepare-ws-preview-v3.py"],
   "www-ws-read-key-sync": ["infra/vps/www-ws-read.py", "infra/vps/www-ws-read-owner.pub", "infra/vps/prepare-ws-preview-v3.py"],
   "github-app-token-prepare": ["infra/vps/github-app-token.py"],
