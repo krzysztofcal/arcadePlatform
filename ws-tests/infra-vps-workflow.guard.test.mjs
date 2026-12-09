@@ -2328,3 +2328,30 @@ test("VPS admin ws-preview-play-support-projection-env validates DSN, proves res
     fs.rmSync(path.dirname(other.host.lockFile), { recursive: true, force: true });
   }
 });
+
+test("gcloud installer refuses unverified runs before package operations", async () => {
+  const { OPERATIONS } = await import("../infra/vps/vps-admin.mjs");
+  const install = OPERATIONS["google-cloud-cli-install"];
+  const commands = [];
+  const host = {
+    requester: "arcade-admin",
+    run(argv) {
+      commands.push(argv);
+      return { status: 1, stdout: "" };
+    },
+  };
+  assert.deepEqual(install(host, "41700000020"), { ok: false, blocked: "gcloud_run_unverified" });
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0][0], "/usr/bin/curl");
+});
+
+test("gcloud transaction hook fails closed on other package actions and protocol drift", async () => {
+  const { isGoogleCloudPackagePlan } = await import("../infra/vps/vps-admin.mjs");
+  const section = "VERSION 2\nDir::Cache=/run/arcade-gcloud-test/cache\n\n";
+  const unpack = "google-cloud-cli - < 595.0.0-0 /run/arcade-gcloud-test/cache/archives/google-cloud-cli_595.0.0-0_amd64.deb";
+  const configure = "google-cloud-cli - < 595.0.0-0 **CONFIGURE**";
+  assert.equal(isGoogleCloudPackagePlan(section + unpack + "\n" + configure + "\n", "595.0.0-0"), true);
+  assert.equal(isGoogleCloudPackagePlan(section + unpack + "\n" + configure + "\nubuntu-keyring 1 = 1 **CONFIGURE**\n", "595.0.0-0"), false);
+  assert.equal(isGoogleCloudPackagePlan(section + configure + "\n", "595.0.0-0"), false);
+  assert.equal(isGoogleCloudPackagePlan((section + unpack + "\n" + configure).replace("VERSION 2", "VERSION 1"), "595.0.0-0"), false);
+});
