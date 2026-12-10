@@ -773,6 +773,7 @@ test('RTDN accepts Production subscription/package and cross-rejects Stage vs Pr
 
   // Valid Production oneTimeProductNotification enqueues exactly once with package pl.kcswh.arcadepoker and completes grant+ack.
   const enqueued = [];
+  const rtdnEvents = [];
   let claimedOnce = false;
   let storedEnvelope;
   let ackedOnPlay = 0;
@@ -799,11 +800,13 @@ test('RTDN accepts Production subscription/package and cross-rejects Stage vs Pr
     begin: async fn => fn({
       unsafe: async (sql, args) => {
         if (sql.includes('play_support_enqueue_inbox')) {
+          rtdnEvents.push('play_support_enqueue_inbox');
           enqueued.push({ pkg: args[0], tokenHash: args[1], keyVersion: args[2], messageId: args[6] });
           storedEnvelope = { tokenHash: args[1], keyVersion: args[2], nonce: args[3], ciphertext: args[4], tag: args[5] };
           return [{ result: true }];
         }
         if (sql.includes('play_support_claim_with_void')) {
+          rtdnEvents.push('play_support_claim_with_void');
           assert.equal(args[0], 'pl.kcswh.arcadepoker');
           if (claimedOnce) return [];
           claimedOnce = true;
@@ -815,14 +818,15 @@ test('RTDN accepts Production subscription/package and cross-rejects Stage vs Pr
           }];
         }
         if (sql.includes('play_support_apply_purchase')) {
+          rtdnEvents.push('play_support_apply_purchase');
           assert.equal(args[0], 'pl.kcswh.arcadepoker');
           assert.equal(args[6], false);
           return [{ outcome: 'GRANTED', receipt_id: 'prod-rtdn-receipt' }];
         }
-        if (sql.includes('play_support_recover_ack')) return [{ result: null }];
-        if (sql.includes('play_support_begin_ack')) return [{ result: 'rtdn-ack-attempt' }];
-        if (sql.includes('play_support_finish_ack')) return [{ result: 'CONFIRMED' }];
-        if (sql.includes('play_support_complete_inbox')) return [{ result: true }];
+        if (sql.includes('play_support_recover_ack')) { rtdnEvents.push('play_support_recover_ack'); return [{ result: null }]; }
+        if (sql.includes('play_support_begin_ack')) { rtdnEvents.push('play_support_begin_ack'); return [{ result: 'rtdn-ack-attempt' }]; }
+        if (sql.includes('play_support_finish_ack')) { rtdnEvents.push('play_support_finish_ack'); return [{ result: 'CONFIRMED' }]; }
+        if (sql.includes('play_support_complete_inbox')) { rtdnEvents.push('play_support_complete_inbox'); return [{ result: true }]; }
         throw new Error('unexpected_sql: ' + sql);
       }
     })
@@ -849,6 +853,7 @@ test('RTDN accepts Production subscription/package and cross-rejects Stage vs Pr
       if (url.endsWith(':acknowledge')) {
         assert.ok(url.includes('/applications/pl.kcswh.arcadepoker/purchases/products/supporter_gold/tokens/'));
         ackedOnPlay++;
+        rtdnEvents.push('google_acknowledge');
         return new Response(null, { status: 204 });
       }
       throw new Error('unexpected_fetch: ' + url);
@@ -860,6 +865,11 @@ test('RTDN accepts Production subscription/package and cross-rejects Stage vs Pr
   assert.deepEqual(enqueued[0].tokenHash, expectedTokenHash);
   assert.equal(enqueued[0].messageId, 'prod-otp-msg-1');
   assert.equal(ackedOnPlay, 1);
+  const ackIdx = rtdnEvents.indexOf('google_acknowledge');
+  assert.notEqual(ackIdx, -1);
+  assert.deepEqual(rtdnEvents.slice(ackIdx + 1), ['play_support_finish_ack', 'play_support_complete_inbox']);
+  assert.equal(rtdnEvents.filter(e => e === 'play_support_finish_ack').length, 1);
+  assert.equal(rtdnEvents.filter(e => e === 'play_support_complete_inbox').length, 1);
 
   // Missing Production push config fails closed (503).
   const missingPush = createPlaySupportRtdnEntry(prodBuild, prodEnv({ PLAY_SUPPORT_PUSH_SUBSCRIPTION: '' }));
@@ -1038,7 +1048,7 @@ test('intent status is side-effect-free and enforces Production and Stage checko
 
   assert.deepEqual(f.calls.filter(([name]) => name !== 'stageCheckoutSafe' && name !== 'heartbeatGet'), []);
 
-  // Stage status uses Stage begin rules (sales flag + allowlist + stageCheckoutSafe + heartbeat) and keeps 403 body empty.
+  // Stage status refusals return 403 {"outcome":"SALES_DISABLED"} + no-store; Stage begin responses stay unchanged.
   const stageBuild = {
     context: 'deploy-preview', deployId: 'a'.repeat(24), sha: 'b'.repeat(40),
     origin: `https://${'a'.repeat(24)}--playkcswh.netlify.app`
@@ -1069,28 +1079,38 @@ test('intent status is side-effect-free and enforces Production and Stage checko
       store: { stageCheckoutSafe: async () => { stageCalls.push('stageCheckoutSafe'); return stageSafe; } }
     })
   });
-  const stageReq = (bearer = 'jwt-1') => new Request(stageBuild.origin + '/.netlify/functions/play-support-intent', {
-    method: 'POST', headers: { Authorization: 'Bearer ' + bearer }, body: JSON.stringify({ action: 'status' })
+  const stageReq = (bearer = 'jwt-1', payload = { action: 'status' }) => new Request(stageBuild.origin + '/.netlify/functions/play-support-intent', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + bearer }, body: JSON.stringify(payload)
   });
 
   const sOff = await stageIntent(stageReq(), stageCtx);
   assert.equal(sOff.status, 403);
-  assert.equal(await sOff.text(), '');
+  assert.equal(sOff.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await sOff.json(), { outcome: 'SALES_DISABLED' });
+  const stageBeginOff = await stageIntent(stageReq('jwt-1', beginBody), stageCtx);
+  assert.equal(stageBeginOff.status, 403);
+  assert.equal(await stageBeginOff.text(), '');
 
   stageEnv.PLAY_SUPPORT_STAGE_SALES_ENABLED = '1';
   const sNotAllowlisted = await stageIntent(stageReq('jwt-2'), stageCtx);
   assert.equal(sNotAllowlisted.status, 403);
-  assert.equal(await sNotAllowlisted.text(), '');
+  assert.equal(sNotAllowlisted.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await sNotAllowlisted.json(), { outcome: 'SALES_DISABLED' });
+  const stageBeginNotAllowlisted = await stageIntent(stageReq('jwt-2', beginBody), stageCtx);
+  assert.equal(stageBeginNotAllowlisted.status, 403);
+  assert.equal(await stageBeginNotAllowlisted.text(), '');
 
   const sNoHeartbeat = await stageIntent(stageReq(), stageCtx);
   assert.equal(sNoHeartbeat.status, 403);
-  assert.equal(await sNoHeartbeat.text(), '');
+  assert.equal(sNoHeartbeat.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await sNoHeartbeat.json(), { outcome: 'SALES_DISABLED' });
 
   stageHealthy = true;
   stageSafe = false;
   const sPaused = await stageIntent(stageReq(), stageCtx);
   assert.equal(sPaused.status, 403);
-  assert.equal(await sPaused.text(), '');
+  assert.equal(sPaused.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await sPaused.json(), { outcome: 'SALES_DISABLED' });
 
   stageSafe = true;
   const sOk = await stageIntent(stageReq(), stageCtx);
@@ -1163,8 +1183,10 @@ test('T026-4: Production status and begin enforce per-account intent limiter bef
     createRuntime: () => { failCalls.push(['createRuntime']); throw new Error('unexpected_db_runtime'); }
   });
   assert.equal((await failingIntent(sReq(), prodContext())).status, 503);
+  assert.deepEqual(failCalls.map(([name]) => name), ['increment']);
+  failCalls.length = 0;
   assert.equal((await failingIntent(bReq(), prodContext())).status, 503);
-  assert.deepEqual(failCalls.map(([name]) => name), ['increment', 'increment']);
+  assert.deepEqual(failCalls.map(([name]) => name), ['increment']);
 });
 
 test('T026-R2-2: Production restore enforces per-account limiter across IPs, separate from intent, independent of sales/heartbeat', async () => {

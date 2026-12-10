@@ -130,7 +130,9 @@ export function createPlaySupportClientEntry(path, route, {
           }
         } else {
           if (isStage && (env.PLAY_SUPPORT_STAGE_SALES_ENABLED !== '1' || !testAccounts.has(actor))) {
-            return reply(403);
+            return input.action === 'status'
+              ? Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers })
+              : reply(403);
           }
           if (isProduction && env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED !== '1') {
             return Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers });
@@ -180,9 +182,7 @@ export function createPlaySupportClientEntry(path, route, {
       if (input.action === 'status') {
         const available = await canCheckout() === true && await recoveryHealthy() === true;
         if (available) return Response.json({ checkout: 'AVAILABLE' }, { headers });
-        return isProduction
-          ? Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers })
-          : reply(403);
+        return Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers });
       }
       if (isProduction && (await canCheckout() !== true || await recoveryHealthy() !== true)) {
         return Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers });
