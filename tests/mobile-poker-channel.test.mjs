@@ -17,6 +17,8 @@ import {
   assertChannelIdentity,
   releaseVersion,
   stageBillingEnabled,
+  productionBillingEnabled,
+  billingEnabled,
   buildIdentity,
   verifyPackagedConfig,
   LAUNCHER_BACKGROUND,
@@ -26,7 +28,8 @@ import {
   GOOGLE_SIGNIN_DEPENDENCIES,
   removeUnusedLibraryPermissions,
   disableFirebaseAutoInit,
-  stripStageQaJava
+  stripStageQaJava,
+  stripStageBillingJava
 } from '../mobile/poker/configure-android.mjs';
 import { verifyMergedDiagnosticsManifest } from '../mobile/poker/verify-android-diagnostics.mjs';
 
@@ -378,12 +381,27 @@ test('assertChannelIdentity: stage with Stage id passes, mismatches throw, produ
   assert.throws(() => assertChannelIdentity('bogus', 'pl.kcswh.arcadepoker'), /Unknown MOBILE_CHANNEL/);
 });
 
-test('Billing is available only in an explicitly enabled Stage AAB', () => {
+test('Billing is available only in an explicitly enabled Stage AAB or Production Billing build', () => {
   assert.equal(stageBillingEnabled('stage', {}), false);
   assert.equal(stageBillingEnabled('production', {}), false);
   assert.equal(stageBillingEnabled('stage', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), true);
   assert.throws(() => stageBillingEnabled('stage', { MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
   assert.throws(() => stageBillingEnabled('production', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' }), /Stage AAB/);
+
+  assert.equal(productionBillingEnabled('production', {}), false);
+  assert.equal(productionBillingEnabled('production', { MOBILE_PRODUCTION_BILLING: '' }), false);
+  assert.equal(productionBillingEnabled('production', { MOBILE_PRODUCTION_BILLING: '0' }), false);
+  assert.equal(productionBillingEnabled('production', { MOBILE_PRODUCTION_BILLING: '1' }), true);
+  assert.equal(billingEnabled('production', {}), false);
+  assert.equal(billingEnabled('production', { MOBILE_PRODUCTION_BILLING: '1' }), true);
+  for (const ch of ['stage', 'bogus', '']) {
+    assert.throws(() => productionBillingEnabled(ch, { MOBILE_PRODUCTION_BILLING: '1' }), /Production/);
+    assert.throws(() => billingEnabled(ch, { MOBILE_PRODUCTION_BILLING: '1' }), /Production/);
+  }
+  assert.throws(() => billingEnabled('stage', { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1', MOBILE_PRODUCTION_BILLING: '1' }), /Production/);
+  for (const bad of ['yes', 'true', '2', ' 1']) {
+    assert.throws(() => productionBillingEnabled('production', { MOBILE_PRODUCTION_BILLING: bad }), /Production/);
+  }
 });
 
 test('#1442 launcher icon: distinct per-channel background and unknown channels rejected', () => {
@@ -399,10 +417,11 @@ test('#1429 build identity uses the same version selection as Gradle for every b
   assert.deepEqual(buildIdentity('stage', releaseVersion('stage', {}), stageBillingEnabled('stage', {}), sha), { versionName: '0.0.1', versionCode: 1, variant: 'Stage', sha: 'cdd4c0fa' });
   assert.deepEqual(buildIdentity('stage', releaseVersion('stage', stageAab), stageBillingEnabled('stage', stageAab), sha), { versionName: '0.1.1', versionCode: 2, variant: 'Stage', sha: 'cdd4c0fa' });
   assert.deepEqual(buildIdentity('stage', releaseVersion('stage', billing), stageBillingEnabled('stage', billing), sha), { versionName: '0.1.1', versionCode: 2, variant: 'Stage Billing', sha: 'cdd4c0fa' });
-  assert.deepEqual(buildIdentity('production', releaseVersion('production', prod), stageBillingEnabled('production', {}), sha), { versionName: '1.0.3', versionCode: 4, variant: 'Production', sha: 'cdd4c0fa' });
+  assert.deepEqual(buildIdentity('production', releaseVersion('production', prod), billingEnabled('production', {}), sha), { versionName: '1.0.3', versionCode: 4, variant: 'Production', sha: 'cdd4c0fa' });
+  assert.deepEqual(buildIdentity('production', releaseVersion('production', prod), billingEnabled('production', { MOBILE_PRODUCTION_BILLING: '1' }), sha), { versionName: '1.0.3', versionCode: 4, variant: 'Production Billing', sha: 'cdd4c0fa' });
   assert.throws(() => buildIdentity('stage', releaseVersion('stage', {}), false, 'main'), /Invalid build SHA/);
   const packageWeb = readFileSync(new URL('../mobile/poker/package-web.mjs', import.meta.url), 'utf8');
-  assert.match(packageWeb, /MOBILE_POKER_BUILD = Object\.freeze\(' \+ JSON\.stringify\(buildIdentity\(channel, version, stageBilling, config\.sha\)\)/);
+  assert.match(packageWeb, /MOBILE_POKER_BUILD = Object\.freeze\(' \+ JSON\.stringify\(buildIdentity\(channel, version, billing, config\.sha\)\)/);
   const configure = readFileSync(new URL('../mobile/poker/configure-android.mjs', import.meta.url), 'utf8');
   assert.match(configure, /versionName "\$\{version\.name\}"/);
   assert.match(configure, /versionCode \$\{version\.code\}/);
@@ -538,6 +557,9 @@ function treeSnapshot(dir) {
 function runConfigure(dir, channel) {
   const env = { ...process.env };
   delete env.MOBILE_CHANNEL;
+  delete env.MOBILE_STAGE_AAB;
+  delete env.MOBILE_STAGE_BILLING;
+  delete env.MOBILE_PRODUCTION_BILLING;
   if (channel !== undefined) env.MOBILE_CHANNEL = channel;
   return spawnSync(process.execPath, ['configure-android.mjs'], { cwd: dir, env, encoding: 'utf8' });
 }
@@ -643,6 +665,7 @@ test('configure script: Production in temporary tree with production config and 
     const gradle = readFileSync(path.join(dir, 'android/app/build.gradle'), 'utf8');
     assert.ok(gradle.includes('versionName "1.2.3"'));
     assert.ok(gradle.includes('versionCode 42'));
+    assert.equal(gradle.includes('com.android.billingclient:billing'), false, 'Billing off adds no BillingClient dependency');
 
     const pluginPath = path.join(dir, 'android/app/src/main/java/pl/kcswh/arcadepoker/PokerAudioPlugin.java');
     assert.ok(existsSync(pluginPath));
@@ -654,6 +677,11 @@ test('configure script: Production in temporary tree with production config and 
     const activitySrc = readFileSync(activityPath, 'utf8');
     assert.ok(activitySrc.includes('registerPlugin(PokerAudioPlugin.class);'));
     assert.ok(activitySrc.includes('registerPlugin(PokerGoogleSignInPlugin.class);'));
+    assert.equal(activitySrc.includes('PokerSupportBillingPlugin'), false, 'Billing off registers no billing plugin');
+    assert.equal(existsSync(path.join(dir, 'android/app/src/main/java/pl/kcswh/arcadepoker/PokerSupportBillingPlugin.java')), false);
+    assert.equal(existsSync(path.join(dir, 'android/app/src/main/java/pl/kcswh/arcadepoker/PlayCheckoutFence.java')), false);
+    assert.equal(existsSync(path.join(dir, 'android/app/src/main/java/pl/kcswh/arcadepoker/PlayBillingPreviewTarget.java')), false);
+    assert.doesNotMatch(manifest, /poker_billing_/);
     const googlePlugin = readFileSync(path.join(dir, 'android/app/src/main/java/pl/kcswh/arcadepoker/PokerGoogleSignInPlugin.java'), 'utf8');
     assert.equal(googlePlugin.split(/\r?\n/, 1)[0], 'package pl.kcswh.arcadepoker;');
     for (const dep of GOOGLE_SIGNIN_DEPENDENCIES) assert.ok(gradle.includes(`implementation "${dep}"`), dep);
@@ -671,6 +699,9 @@ test('configure script: unset channel configures Stage, also through a symlinked
       if (viaLink) symlinkSync(path.join(dir, 'configure-android.mjs'), path.join(dir, 'configure-link.mjs'));
       const env = { ...process.env };
       delete env.MOBILE_CHANNEL;
+      delete env.MOBILE_STAGE_AAB;
+      delete env.MOBILE_STAGE_BILLING;
+      delete env.MOBILE_PRODUCTION_BILLING;
       const run = spawnSync(process.execPath, [viaLink ? 'configure-link.mjs' : 'configure-android.mjs'], { cwd: dir, env, encoding: 'utf8' });
       assert.equal(run.status, 0, run.stderr);
       const manifest = readFileSync(path.join(dir, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
@@ -756,6 +787,58 @@ test('opt-in Stage AAB registers Billing and requires its permission in the arti
   }
 });
 
+test('opt-in Production Billing registers plugin, fence, BillingClient and pinned Production origin without Stage resolver', () => {
+  const dir = androidProductionFixture();
+  const env = {
+    ...process.env,
+    MOBILE_CHANNEL: 'production',
+    MOBILE_PRODUCTION_BILLING: '1',
+    MOBILE_VERSION_NAME: '1.2.3',
+    MOBILE_VERSION_CODE: '42',
+    MOBILE_GOOGLE_WEB_CLIENT_ID: TEST_GOOGLE_WEB_CLIENT_ID
+  };
+  try {
+    for (const name of ['PokerSupportBillingPlugin.java', 'PlayCheckoutFence.java', 'security.cjs', 'production-public.json']) {
+      copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
+    }
+    const sha = 'a'.repeat(40);
+    writeFileSync(path.join(dir, 'www/build-receipt.json'), JSON.stringify({
+      sha, channel: 'production', productionBilling: true, appId: 'pl.kcswh.arcadepoker', apiOrigin: prodConfig.apiOrigin
+    }));
+    const run = spawnSync(process.execPath, ['configure-android.mjs'], { cwd: dir, env, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+
+    const android = path.join(dir, 'android/app');
+    assert.match(readFileSync(path.join(android, 'build.gradle'), 'utf8'), /com\.android\.billingclient:billing:9\.1\.0/);
+    const java = path.join(android, 'src/main/java/pl/kcswh/arcadepoker');
+    assert.match(readFileSync(path.join(java, 'MainActivity.java'), 'utf8'), /registerPlugin\(PokerSupportBillingPlugin\.class\)/);
+    assert.ok(existsSync(path.join(java, 'PlayCheckoutFence.java')));
+    assert.equal(readFileSync(path.join(java, 'PlayCheckoutFence.java'), 'utf8').split(/\r?\n/, 1)[0], 'package pl.kcswh.arcadepoker;');
+    assert.equal(existsSync(path.join(java, 'PlayBillingPreviewTarget.java')), false, 'PlayBillingPreviewTarget stays Stage-only');
+
+    const billingJava = readFileSync(path.join(java, 'PokerSupportBillingPlugin.java'), 'utf8');
+    assert.equal(billingJava.split(/\r?\n/, 1)[0], 'package pl.kcswh.arcadepoker;');
+    assert.equal(/PlayBillingPreviewTarget|STAGE_BILLING|poker_billing_preview|poker_billing_branch/.test(billingJava), false);
+    assert.match(billingJava, /https:\/\/play\.kcswh\.pl/);
+    assert.match(billingJava, /arcade-play-support-production/);
+    assert.match(billingJava, /checkout_disabled/);
+
+    const manifest = readFileSync(path.join(android, 'src/main/AndroidManifest.xml'), 'utf8');
+    assert.match(manifest, /<meta-data android:name="poker_billing_origin" android:value="https:\/\/play\.kcswh\.pl" \/>/);
+    assert.doesNotMatch(manifest, /poker_billing_(preview|branch)|deploy-preview|arcadepoker-stage/);
+
+    const merged = validMerged('production');
+    const cut = merged.indexOf('<application');
+    const billingMerged = merged.slice(0, cut) + '<uses-permission android:name="com.android.vending.BILLING"/>' + merged.slice(cut);
+    assert.doesNotThrow(() => verifyMergedDiagnosticsManifest(billingMerged, 'production', { MOBILE_PRODUCTION_BILLING: '1' }));
+    assert.throws(() => verifyMergedDiagnosticsManifest(billingMerged, 'production', {}), /Unexpected permission set/);
+    assert.throws(() => verifyMergedDiagnosticsManifest(merged, 'production', { MOBILE_PRODUCTION_BILLING: '1' }), /Unexpected permission set/);
+    assert.throws(() => stripStageBillingJava('PlayBillingPreviewTarget', 'production'), /Stage billing preview resolver/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('importing configure-android.mjs performs no file writes', async () => {
   const dir = androidFixture();
   try {
@@ -772,6 +855,8 @@ test('release workflow: sign-aab after release-aab, protected environment, secre
   const workflow = readFileSync(path.join(rootDir, '.github/workflows/android-release-aab.yml'), 'utf8');
   const [releaseJob, signJob] = workflow.split('\n  sign-aab:\n');
   assert.ok(signJob, 'sign-aab job exists');
+  assert.match(workflow, /productionBilling:\n\s+description:[^\n]+\n\s+type: boolean\n\s+default: false/);
+  assert.match(releaseJob, /MOBILE_PRODUCTION_BILLING:\s*\$\{\{\s*inputs\.productionBilling && '1' \|\| '0'\s*\}\}/);
   assert.match(releaseJob, /jar is unsigned/, 'the unsigned build still asserts an unsigned AAB');
   assert.doesNotMatch(releaseJob, /ANDROID_UPLOAD|secrets\.ANDROID/, 'no signing secret in the build job');
   assert.match(signJob, /^    needs: release-aab$/m);
@@ -1069,6 +1154,8 @@ test('AAB verification accepts only the generated config and matching build iden
   const script = assignments('stage', true);
   assert.deepEqual(verifyPackagedConfig(script, 'stage', version, true, sha), config);
   assert.deepEqual(verifyPackagedConfig(assignments('production', false), 'production', version, false, sha), config);
+  assert.deepEqual(verifyPackagedConfig(assignments('production', true), 'production', version, true, sha), config);
+  assert.throws(() => verifyPackagedConfig(assignments('production', false), 'production', version, true, sha), /build_identity_mismatch/);
   assert.throws(() => verifyPackagedConfig(script + 'alert(1);\n', 'stage', version, true, sha), /config_format/);
   assert.throws(() => verifyPackagedConfig(script.replace('\nwindow.MOBILE_POKER_BUILD', '\nalert(1);\nwindow.MOBILE_POKER_BUILD'), 'stage', version, true, sha), /config_format/);
   assert.throws(() => verifyPackagedConfig(assignments('stage', false), 'stage', version, true, sha), /build_identity_mismatch/);
