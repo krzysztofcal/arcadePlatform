@@ -31,7 +31,7 @@ export function createPlaySupportRtdnEntry(build, env, connect = postgres, { fet
       if (!handler) {
         const runtime = isStage
           ? createPlaySupportStageRuntime(env, connect)
-          : createPlaySupportProductionRuntime(env, connect);
+          : createPlaySupportProductionRuntime(env, connect, { fetchImpl });
         const audience = (isStage ? build.origin : PLAY_SUPPORT_PRODUCTION_ORIGIN) + PATH;
         const verifyAuthorization = createPlaySupportPushVerifier({
           audience, serviceAccountEmail: env.PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT, fetchImpl

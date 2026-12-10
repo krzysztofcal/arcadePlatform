@@ -125,7 +125,7 @@ export function matchesPlaySupportProductionSchedule(context, build, env) {
     (env?.CONTEXT === undefined || env.CONTEXT === 'production');
 }
 
-export function createPlaySupportProductionRuntime(env, connect) {
+export function createPlaySupportProductionRuntime(env, connect, options) {
   const connection = playSupportProductionConnection(env.PLAY_SUPPORT_DB_URL, env.PLAY_SUPPORT_DB_CA);
-  return createPlaySupportRuntime(playSupportProduction, connection, env, connect, { strictKeyring: true });
+  return createPlaySupportRuntime(playSupportProduction, connection, env, connect, { ...options, strictKeyring: true });
 }

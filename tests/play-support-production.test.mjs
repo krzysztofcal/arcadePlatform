@@ -20,6 +20,7 @@ import {
 import {
   createPlaySupportProductionRuntime, createProductionRecoveryHeartbeat,
   hasPlaySupportProductionConfig, matchesPlaySupportProduction,
+  matchesPlaySupportProductionSchedule,
   PLAY_SUPPORT_PRODUCTION_ORIGIN, PLAY_SUPPORT_PRODUCTION_SUPABASE_URL
 } from '../netlify/functions/_shared/play-support-production-runtime.mjs';
 
@@ -49,7 +50,7 @@ const { privateKey: pushPrivateKey, publicKey: pushPublicKey } = generateKeyPair
 function prodEnv(overrides = {}) {
   return {
     SUPABASE_URL: PLAY_SUPPORT_PRODUCTION_SUPABASE_URL,
-    PLAY_SUPPORT_DB_URL: 'postgresql://play_support_writer.otbqfijerkieoxwpxjnm:secret@aws-1-eu-west-3.pooler.supabase.com:6543/postgres',
+    PLAY_SUPPORT_DB_URL: 'postgresql://play_support_writer.otbqfijerkieoxwpxjnm:fixture-secret@aws-1-eu-west-3.pooler.supabase.com:6543/postgres',
     PLAY_SUPPORT_DB_CA: PLAY_SUPPORT_STAGE_CA,
     PLAY_SUPPORT_PUBLISHER_CREDENTIALS: JSON.stringify({
       client_email: 'prod-play@arcade-hub-prod.iam.gserviceaccount.com',
@@ -189,25 +190,30 @@ test('Production matcher accepts only exact published production context, site, 
   assert.equal(PROD_ORIGIN, PLAY_SUPPORT_PRODUCTION_ORIGIN);
   const path = '/.netlify/functions/play-support-intent';
   const req = (url = PROD_ORIGIN + path) => new Request(url, { method: 'POST' });
+  const baseCtx = prodContext();
+  const otherDeployId = 'd'.repeat(24);
+  const otherSiteId = '00000000-0000-0000-0000-000000000000';
 
-  assert.equal(matchesPlaySupportProduction(req(), prodContext(), prodBuild, prodEnv(), path), true);
-  assert.equal(matchesPlaySupportProduction(req(), prodContext({ deploy: { context: 'deploy-preview', id: prodBuild.deployId } }), prodBuild, prodEnv(), path), false);
-  assert.equal(matchesPlaySupportProduction(req(), prodContext({ deploy: { context: 'branch-deploy', id: prodBuild.deployId } }), prodBuild, prodEnv(), path), false);
-  assert.equal(matchesPlaySupportProduction(req(), prodContext({ deploy: { context: 'production', id: 'other' } }), prodBuild, prodEnv(), path), false);
-  assert.equal(matchesPlaySupportProduction(req(), prodContext({ deploy: { context: 'production', id: prodBuild.deployId, published: false } }), prodBuild, prodEnv(), path), false);
-  assert.equal(matchesPlaySupportProduction(req(), prodContext({ site: { id: 'wrong-site' } }), prodBuild, prodEnv(), path), false);
-  assert.equal(matchesPlaySupportProduction(req(), prodContext(), { ...prodBuild, context: 'deploy-preview' }, prodEnv(), path), false);
-  assert.equal(matchesPlaySupportProduction(req(), prodContext(), { ...prodBuild, sha: 'bad' }, prodEnv(), path), false);
-  assert.equal(matchesPlaySupportProduction(req(), prodContext(), prodBuild, prodEnv({ CONTEXT: 'deploy-preview' }), path), false);
-  assert.equal(matchesPlaySupportProduction(req(prodBuild.origin + path), prodContext(), prodBuild, prodEnv(), path), false);
-  assert.equal(matchesPlaySupportProduction(req('https://deploy-preview-1--playkcswh.netlify.app' + path), prodContext(), prodBuild, prodEnv(), path), false);
-  assert.equal(matchesPlaySupportProduction(req('http://play.kcswh.pl' + path), prodContext(), prodBuild, prodEnv(), path), false);
-  assert.equal(matchesPlaySupportProduction(req(PROD_ORIGIN + '/.netlify/functions/other'), prodContext(), prodBuild, prodEnv(), path), false);
+  assert.equal(matchesPlaySupportProduction(req(), baseCtx, prodBuild, prodEnv(), path), true);
+  // Single-field mutations from valid published production context:
+  assert.equal(matchesPlaySupportProduction(req(), { ...baseCtx, deploy: { ...baseCtx.deploy, context: 'deploy-preview' } }, prodBuild, prodEnv(), path), false);
+  assert.equal(matchesPlaySupportProduction(req(), { ...baseCtx, deploy: { ...baseCtx.deploy, context: 'branch-deploy' } }, prodBuild, prodEnv(), path), false);
+  assert.equal(matchesPlaySupportProduction(req(), { ...baseCtx, deploy: { ...baseCtx.deploy, id: otherDeployId } }, prodBuild, prodEnv(), path), false);
+  assert.equal(matchesPlaySupportProduction(req(), { ...baseCtx, deploy: { ...baseCtx.deploy, published: false } }, prodBuild, prodEnv(), path), false);
+  assert.equal(matchesPlaySupportProduction(req(), { ...baseCtx, site: { id: otherSiteId } }, prodBuild, prodEnv(), path), false);
+  assert.equal(matchesPlaySupportProduction(req(), baseCtx, { ...prodBuild, context: 'deploy-preview' }, prodEnv(), path), false);
+  assert.equal(matchesPlaySupportProduction(req(), baseCtx, { ...prodBuild, deployId: otherDeployId }, prodEnv(), path), false);
+  assert.equal(matchesPlaySupportProduction(req(), baseCtx, { ...prodBuild, sha: 'f'.repeat(39) }, prodEnv(), path), false);
+  assert.equal(matchesPlaySupportProduction(req(), baseCtx, prodBuild, prodEnv({ CONTEXT: 'deploy-preview' }), path), false);
+  assert.equal(matchesPlaySupportProduction(req(prodBuild.origin + path), baseCtx, prodBuild, prodEnv(), path), false);
+  assert.equal(matchesPlaySupportProduction(req('https://deploy-preview-1--playkcswh.netlify.app' + path), baseCtx, prodBuild, prodEnv(), path), false);
+  assert.equal(matchesPlaySupportProduction(req('http://play.kcswh.pl' + path), baseCtx, prodBuild, prodEnv(), path), false);
+  assert.equal(matchesPlaySupportProduction(req(PROD_ORIGIN + '/.netlify/functions/other'), baseCtx, prodBuild, prodEnv(), path), false);
 
   // Checked-in default entry points fail closed with 404 even with production context.
-  assert.equal((await intent(req(), prodContext())).status, 404);
-  assert.equal((await verify(req(PROD_ORIGIN + '/.netlify/functions/play-support-verify'), prodContext())).status, 404);
-  assert.equal((await rtdn(req(PROD_ORIGIN + '/.netlify/functions/play-support-rtdn'), prodContext())).status, 404);
+  assert.equal((await intent(req(), baseCtx)).status, 404);
+  assert.equal((await verify(req(PROD_ORIGIN + '/.netlify/functions/play-support-verify'), baseCtx)).status, 404);
+  assert.equal((await rtdn(req(PROD_ORIGIN + '/.netlify/functions/play-support-rtdn'), baseCtx)).status, 404);
 });
 
 test('Production runtime fails closed without Stage fallback on missing or invalid config', async () => {
@@ -371,18 +377,26 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
   const guardedEnv = new Proxy({}, {
     get() { touchedEnv = true; throw new Error('must_not_read_config'); }
   });
+  const baseCtx = prodContext();
+  const otherDeployId = 'd'.repeat(24);
+  const otherSiteId = '00000000-0000-0000-0000-000000000000';
+  assert.equal(matchesPlaySupportProductionSchedule(baseCtx, prodBuild, prodEnv()), true);
+  // Single-field mutations from valid published production context:
   for (const [r, b, c, e] of [
-    [scheduledReq(), { ...prodBuild, context: 'deploy-preview' }, prodContext({ deploy: { context: 'deploy-preview', id: prodBuild.deployId } }), guardedEnv],
-    [scheduledReq(), prodBuild, prodContext({ deploy: { context: 'branch-deploy', id: prodBuild.deployId } }), guardedEnv],
-    [scheduledReq(), prodBuild, prodContext({ site: { id: 'wrong-site' } }), guardedEnv],
-    [scheduledReq(), prodBuild, prodContext({ site: {} }), guardedEnv],
-    [scheduledReq(), prodBuild, prodContext({ deploy: {} }), guardedEnv],
-    [scheduledReq(), prodBuild, prodContext({ deploy: { context: 'production', id: 'wrong-deploy' } }), guardedEnv],
-    [scheduledReq(), prodBuild, prodContext({ deploy: { context: 'production', id: prodBuild.deployId, published: false } }), guardedEnv],
-    [scheduledReq(undefined, 'GET'), prodBuild, prodContext(), guardedEnv],
-    [scheduledReq({}), prodBuild, prodContext(), guardedEnv],
-    [scheduledReq({ next_run: 'not-a-date' }), prodBuild, prodContext(), guardedEnv],
-    [scheduledReq('not-json'), prodBuild, prodContext(), guardedEnv]
+    [scheduledReq(), { ...prodBuild, context: 'deploy-preview' }, baseCtx, guardedEnv],
+    [scheduledReq(), { ...prodBuild, deployId: otherDeployId }, baseCtx, guardedEnv],
+    [scheduledReq(), { ...prodBuild, sha: 'f'.repeat(39) }, baseCtx, guardedEnv],
+    [scheduledReq(), prodBuild, { ...baseCtx, deploy: { ...baseCtx.deploy, context: 'deploy-preview' } }, guardedEnv],
+    [scheduledReq(), prodBuild, { ...baseCtx, deploy: { ...baseCtx.deploy, context: 'branch-deploy' } }, guardedEnv],
+    [scheduledReq(), prodBuild, { ...baseCtx, deploy: { ...baseCtx.deploy, id: otherDeployId } }, guardedEnv],
+    [scheduledReq(), prodBuild, { ...baseCtx, deploy: { ...baseCtx.deploy, published: false } }, guardedEnv],
+    [scheduledReq(), prodBuild, { ...baseCtx, site: { id: otherSiteId } }, guardedEnv],
+    [scheduledReq(), prodBuild, { ...baseCtx, site: {} }, guardedEnv],
+    [scheduledReq(), prodBuild, { ...baseCtx, deploy: {} }, guardedEnv],
+    [scheduledReq(undefined, 'GET'), prodBuild, baseCtx, guardedEnv],
+    [scheduledReq({}), prodBuild, baseCtx, guardedEnv],
+    [scheduledReq({ next_run: 'not-a-date' }), prodBuild, baseCtx, guardedEnv],
+    [scheduledReq('not-json'), prodBuild, baseCtx, guardedEnv]
   ]) {
     const noOp = createProductionRecoveryEntry(b, e);
     assert.equal((await noOp(r, c)).status, 404);
@@ -531,20 +545,39 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
   assert.equal(voidGapRes.heartbeatRefreshed, false);
   assert.equal(unhealthyWrites, 0);
 
-  // Production heartbeat helper validates bounds and fails closed without XP v3 prod Redis.
-  let hbClock = 1_700_000_000_000;
+  const voidRetry = createProductionRecoveryEntry(prodBuild, prodEnv(), {
+    now: () => 1_700_000_000_000,
+    log: () => {},
+    getRedis: async () => ({ setNxEx: async () => 'OK', setex: async () => { unhealthyWrites++; return 'OK'; } }),
+    connect: () => ({ begin: fn => fn({ unsafe: async () => [] }) }),
+    runWork: async () => ({ state: 'NO_WORK' }),
+    scanVoids: async () => 'VOID_RETRY'
+  });
+  const voidRetryRes = await (await voidRetry(scheduledReq(), prodContext())).json();
+  assert.equal(voidRetryRes.voidState, 'VOID_RETRY');
+  assert.equal(voidRetryRes.heartbeatRefreshed, false);
+  assert.equal(unhealthyWrites, 0);
+
+  // Production heartbeat helper validates bounds and fails closed for non-numeric, expired, beyond-max-window, or missing XP v3 prod Redis.
+  const hbClock = 1_700_000_000_000;
+  let currentHbClock = hbClock;
   let stored = null;
   const hb = createProductionRecoveryHeartbeat(prodBuild, prodEnv(), {
-    now: () => hbClock,
+    now: () => currentHbClock,
     getRedis: async () => ({
       setex: async (_k, _ttl, val) => { stored = val; return 'OK'; },
       get: async () => stored
     })
   });
   assert.equal(await hb.healthy(), false);
+  stored = 'not-a-number';
+  assert.equal(await hb.healthy(), false);
+  stored = String(currentHbClock + 11 * 60_000 + 1);
+  assert.equal(await hb.healthy(), false);
+  stored = null;
   assert.equal(await hb.refresh(), true);
   assert.equal(await hb.healthy(), true);
-  hbClock += 660_000;
+  currentHbClock += 660_000;
   assert.equal(await hb.healthy(), false);
   assert.equal(await createProductionRecoveryHeartbeat(prodBuild, prodEnv({ XP_TEST_MODE: '1' })).healthy(), false);
 
@@ -684,7 +717,7 @@ test('RTDN accepts Production subscription/package and cross-rejects Stage vs Pr
   const stageCtx = { site: { id: SITE_ID }, deploy: { context: 'deploy-preview', id: stageBuild.deployId } };
   const stageEnv = prodEnv({
     PLAY_SUPPORT_STAGE_SOURCE_SHA: stageBuild.sha,
-    PLAY_SUPPORT_DB_URL: 'postgresql://play_support_writer:secret@db.krydukthwdvccggbyjfw.supabase.co:5432/postgres',
+    PLAY_SUPPORT_DB_URL: 'postgresql://play_support_writer:fixture-secret@db.krydukthwdvccggbyjfw.supabase.co:5432/postgres',
     PLAY_SUPPORT_PUSH_SUBSCRIPTION: 'projects/stage/subscriptions/play-stage'
   });
   const stageHandler = createPlaySupportRtdnEntry(stageBuild, stageEnv, () => ({ begin: async () => {} }), {
@@ -702,6 +735,95 @@ test('RTDN accepts Production subscription/package and cross-rejects Stage vs Pr
     url: stageBuild.origin + path, aud: stageBuild.origin + path,
     subscription: 'projects/stage/subscriptions/play-stage', pkg: 'pl.kcswh.arcadepoker'
   }), stageCtx)).status, 403);
+
+  // Valid Production oneTimeProductNotification enqueues exactly once with package pl.kcswh.arcadepoker and completes grant+ack.
+  const enqueued = [];
+  let claimedOnce = false;
+  let storedEnvelope;
+  let ackedOnPlay = 0;
+  const purchaseToken = 'prod-rtdn-purchase-token';
+  const rtdnPurchaseReq = new Request(PROD_ORIGIN + path, {
+    method: 'POST',
+    headers: { Authorization: makeBearer(PROD_ORIGIN + path) },
+    body: JSON.stringify({
+      subscription: env.PLAY_SUPPORT_PUSH_SUBSCRIPTION,
+      message: {
+        messageId: 'prod-otp-msg-1',
+        data: Buffer.from(JSON.stringify({
+          version: '1.0',
+          packageName: 'pl.kcswh.arcadepoker',
+          eventTimeMillis: String(Date.now()),
+          oneTimeProductNotification: { version: '1.0', notificationType: 1, purchaseToken }
+        })).toString('base64')
+      }
+    })
+  });
+  const { createHash } = await import('node:crypto');
+  const expectedTokenHash = createHash('sha256').update(purchaseToken).digest();
+  const rtdnProdPurchase = createPlaySupportRtdnEntry(prodBuild, env, () => ({
+    begin: async fn => fn({
+      unsafe: async (sql, args) => {
+        if (sql.includes('play_support_enqueue_inbox')) {
+          enqueued.push({ pkg: args[0], tokenHash: args[1], keyVersion: args[2], messageId: args[6] });
+          storedEnvelope = { keyVersion: args[2], nonce: args[3], ciphertext: args[4], tag: args[5] };
+          return [{ result: true }];
+        }
+        if (sql.includes('play_support_claim_with_void')) {
+          assert.equal(args[0], 'pl.kcswh.arcadepoker');
+          if (claimedOnce) return [];
+          claimedOnce = true;
+          return [{
+            token_hash: expectedTokenHash,
+            generation: 1, failure_count: 0, verified_void: false,
+            token_key_version: storedEnvelope.keyVersion, token_nonce: storedEnvelope.nonce,
+            token_ciphertext: storedEnvelope.ciphertext, token_tag: storedEnvelope.tag
+          }];
+        }
+        if (sql.includes('play_support_apply_purchase')) {
+          assert.equal(args[0], 'pl.kcswh.arcadepoker');
+          assert.equal(args[6], false);
+          return [{ outcome: 'GRANTED', receipt_id: 'prod-rtdn-receipt' }];
+        }
+        if (sql.includes('play_support_recover_ack')) return [{ result: null }];
+        if (sql.includes('play_support_begin_ack')) return [{ result: 'rtdn-ack-attempt' }];
+        if (sql.includes('play_support_finish_ack')) return [{ result: 'CONFIRMED' }];
+        if (sql.includes('play_support_complete_inbox')) return [{ result: true }];
+        throw new Error('unexpected_sql: ' + sql);
+      }
+    })
+  }), {
+    fetchImpl: async url => {
+      if (url === 'https://www.googleapis.com/oauth2/v3/certs') {
+        return Response.json({ keys: [{ ...pushPublicKey.export({ format: 'jwk' }), kid, use: 'sig', alg: 'RS256' }] });
+      }
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return Response.json({ access_token: 'mock-oauth-token', token_type: 'Bearer', expires_in: 3600 });
+      }
+      if (url.startsWith('https://androidpublisher.googleapis.com/androidpublisher/v3/applications/pl.kcswh.arcadepoker/purchases/productsv2/tokens/')) {
+        return Response.json({
+          obfuscatedExternalAccountId: binding,
+          purchaseStateContext: { purchaseState: 'PURCHASED' },
+          acknowledgementState: 'ACKNOWLEDGEMENT_STATE_PENDING',
+          orderId: 'GPA.9999-0000-1111',
+          purchaseCompletionTime: '2026-12-10T12:00:00Z',
+          productLineItem: [{ productId: 'supporter_gold', productOfferDetails: {
+            quantity: 1, consumptionState: 'CONSUMPTION_STATE_YET_TO_BE_CONSUMED'
+          } }]
+        });
+      }
+      if (url.endsWith(':acknowledge')) {
+        assert.ok(url.includes('/applications/pl.kcswh.arcadepoker/purchases/products/supporter_gold/tokens/'));
+        ackedOnPlay++;
+        return new Response(null, { status: 204 });
+      }
+      throw new Error('unexpected_fetch: ' + url);
+    }
+  });
+  assert.equal((await rtdnProdPurchase(rtdnPurchaseReq, prodContext())).status, 204);
+  assert.equal(enqueued.length, 1);
+  assert.equal(enqueued[0].pkg, 'pl.kcswh.arcadepoker');
+  assert.equal(enqueued[0].messageId, 'prod-otp-msg-1');
+  assert.equal(ackedOnPlay, 1);
 
   // Missing Production push config fails closed (503).
   const missingPush = createPlaySupportRtdnEntry(prodBuild, prodEnv({ PLAY_SUPPORT_PUSH_SUBSCRIPTION: '' }));
@@ -757,38 +879,69 @@ test('F-9: verify replay is bounded per account binding via store-upstash withou
   assert.equal((await submitSettled()).status, 202);
   assert.deepEqual(events, ['read', 'enqueue', 'read', 'ack', 'read', 'enqueue']);
 
-  // 2. Production client entry wires per-account binding guard reusing store-upstash atomicRateLimitIncr.
-  const f = makeClientFixture({ verifyLimit: 2, now: () => 1_700_000_120_000 });
-  const p1 = (await (await f.intentEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
+  // 2. Production client entry wires per-account binding guard via observable counter fake:
+  // two separately issued permits for the same binding and different tokens consume the same limit;
+  // a second binding has its own pool; after refusal there are zero Google calls and zero queue writes.
+  let verifyClock = 1_700_000_120_000;
+  const verifyLimiterCounts = new Map();
+  const verifyLimiterCalls = [];
+  const f = makeClientFixture({
+    verifyLimit: 2,
+    now: () => verifyClock,
+    increment: async (key, ttl) => {
+      const count = (verifyLimiterCounts.get(key) ?? 0) + 1;
+      verifyLimiterCounts.set(key, count);
+      verifyLimiterCalls.push({ key, ttl, count });
+      return { count, ttlSet: count === 1 };
+    }
+  });
+  const p1a = (await (await f.intentEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
+    method: 'POST', headers: { Authorization: 'Bearer jwt-1' }, body: JSON.stringify({ action: 'restore' })
+  }), prodContext())).json()).permit;
+  verifyClock += 1000;
+  const p1b = (await (await f.intentEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
     method: 'POST', headers: { Authorization: 'Bearer jwt-1' }, body: JSON.stringify({ action: 'restore' })
   }), prodContext())).json()).permit;
   const p2 = (await (await f.intentEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
     method: 'POST', headers: { Authorization: 'Bearer jwt-2' }, body: JSON.stringify({ action: 'restore' })
   }), prodContext())).json()).permit;
-  const sendVerify = (permit, token = 'tok') => f.verifyEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-verify', {
+  assert.notEqual(p1a, p1b);
+  const sendVerify = (permit, token) => f.verifyEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-verify', {
     method: 'POST', headers: { Authorization: 'Bearer ' + permit }, body: JSON.stringify({ token })
   }), prodContext());
 
-  assert.equal((await sendVerify(p1)).status, 202);
-  assert.equal((await sendVerify(p1)).status, 202);
-  const beforeBlocked = f.calls.length;
-  // Third replay for same account binding is rejected (403) with zero Publisher calls and zero DB writes.
-  assert.equal((await sendVerify(p1)).status, 403);
-  assert.equal(f.calls.length, beforeBlocked);
+  assert.equal((await sendVerify(p1a, 'token-one')).status, 202);
+  assert.equal((await sendVerify(p1b, 'token-two')).status, 202);
+  const callsAtQuota = f.calls.length;
+  // 3rd call for same binding with a separate token is refused (403) with zero Google calls and zero queue writes.
+  assert.equal((await sendVerify(p1a, 'token-three')).status, 403);
+  assert.equal(f.calls.length, callsAtQuota);
+  assert.equal(verifyLimiterCalls[0].key, verifyLimiterCalls[1].key);
+  assert.equal(verifyLimiterCalls[1].key, verifyLimiterCalls[2].key);
+  assert.equal(verifyLimiterCalls[2].count, 3);
+  assert.equal(verifyLimiterCalls[0].ttl, 60);
+  assert.ok(verifyLimiterCalls[0].key.includes(`:play-support:verify:ratelimit:${binding}:`));
 
-  // Separate account binding still has its own quota.
-  assert.equal((await sendVerify(p2)).status, 202);
+  // Separate binding has its own pool.
+  assert.equal((await sendVerify(p2, 'token-four')).status, 202);
+  assert.notEqual(verifyLimiterCalls[3].key, verifyLimiterCalls[0].key);
+  assert.ok(verifyLimiterCalls[3].key.includes(`:play-support:verify:ratelimit:${otherBinding}:`));
+  assert.equal(verifyLimiterCalls[3].count, 1);
 
-  // Store failure in per-account guard fails closed (503) without Publisher or DB calls.
+  // Store failure in per-account guard fails closed (503): record every call, assert limiter was called and SQL/Publisher/queue were NOT called.
+  const guardCalls = [];
   const failing = createPlaySupportClientEntry('/.netlify/functions/play-support-verify', 'verify', {
     target: prodBuild,
     env: prodEnv(),
-    increment: async () => { throw new Error('redis_down'); },
+    increment: async key => { guardCalls.push(['increment', key]); throw new Error('redis_down'); },
     createRuntime: () => ({
-      beginSupportSql: async () => { throw new Error('unexpected_sql'); },
+      beginSupportSql: async () => { guardCalls.push(['sql']); throw new Error('unexpected_sql'); },
       codec: { encrypt: () => {}, decrypt: () => {} },
-      publisher: { readPurchase: async () => { throw new Error('unexpected_publisher'); } },
-      store: {}
+      publisher: { readPurchase: async () => { guardCalls.push(['readPurchase']); throw new Error('unexpected_publisher'); } },
+      store: {
+        enqueue: async () => { guardCalls.push(['enqueue']); throw new Error('unexpected_enqueue'); },
+        claim: async () => { guardCalls.push(['claim']); throw new Error('unexpected_claim'); }
+      }
     })
   });
   const failingMint = makeClientFixture();
@@ -798,6 +951,8 @@ test('F-9: verify replay is bounded per account binding via store-upstash withou
   assert.equal((await failing(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-verify', {
     method: 'POST', headers: { Authorization: 'Bearer ' + pFail }, body: JSON.stringify({ token: 'tok' })
   }), prodContext())).status, 503);
+  assert.equal(guardCalls.length, 1);
+  assert.equal(guardCalls[0][0], 'increment');
 });
 
 test('intent status is side-effect-free and enforces Production and Stage checkout availability gates', async () => {
@@ -909,11 +1064,19 @@ test('intent status is side-effect-free and enforces Production and Stage checko
 });
 
 test('T026-4: Production status and begin enforce per-account intent limiter before DB or heartbeat reads', async () => {
+  const sharedCounts = new Map();
+  const limiterLog = [];
   const intentLimited = makeClientFixture({
     env: prodEnv({ PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }),
     intentLimit: 2,
     verifyLimit: 1,
-    now: () => 1_700_000_300_000
+    now: () => 1_700_000_300_000,
+    increment: async (key, ttl) => {
+      const count = (sharedCounts.get(key) ?? 0) + 1;
+      sharedCounts.set(key, count);
+      limiterLog.push({ key, ttl, count });
+      return { count, ttlSet: count === 1 };
+    }
   });
   const sReq = () => new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
     method: 'POST', headers: { Authorization: 'Bearer jwt-1' }, body: JSON.stringify({ action: 'status' })
@@ -924,8 +1087,13 @@ test('T026-4: Production status and begin enforce per-account intent limiter bef
 
   assert.equal((await intentLimited.intentEntry(sReq(), prodContext())).status, 200);
   assert.equal((await intentLimited.intentEntry(bReq(), prodContext())).status, 200);
+  assert.equal(limiterLog[0].key, limiterLog[1].key);
+  assert.equal(limiterLog[0].ttl, 60);
+  assert.ok(limiterLog[0].key.includes(`:play-support:intent:ratelimit:${user}:`));
+  assert.deepEqual(limiterLog.map(x => x.count), [1, 2]);
+
   const callsBeforeLimit = intentLimited.calls.length;
-  // 3rd call exceeds intent limit (2) -> 429 with zero DB or heartbeat reads.
+  // Exhausted shared pool refuses status AND begin (429) before any availability (DB/heartbeat) read.
   assert.equal((await intentLimited.intentEntry(sReq(), prodContext())).status, 429);
   assert.equal((await intentLimited.intentEntry(bReq(), prodContext())).status, 429);
   assert.equal(intentLimited.calls.length, callsBeforeLimit);
@@ -934,12 +1102,15 @@ test('T026-4: Production status and begin enforce per-account intent limiter bef
   assert.equal((await intentLimited.intentEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
     method: 'POST', headers: { Authorization: 'Bearer jwt-2' }, body: JSON.stringify({ action: 'status' })
   }), prodContext())).status, 200);
+  assert.notEqual(limiterLog.at(-1).key, limiterLog[0].key);
+  assert.equal(limiterLog.at(-1).count, 1);
   const pForVerify = (await (await intentLimited.intentEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
     method: 'POST', headers: { Authorization: 'Bearer jwt-1' }, body: JSON.stringify({ action: 'restore' })
   }), prodContext())).json()).permit;
   assert.equal((await intentLimited.verifyEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-verify', {
     method: 'POST', headers: { Authorization: 'Bearer ' + pForVerify }, body: JSON.stringify({ token: 'tok' })
   }), prodContext())).status, 202);
+  assert.ok(limiterLog.at(-1).key.includes(`:play-support:verify:ratelimit:${binding}:`));
   assert.equal((await intentLimited.verifyEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-verify', {
     method: 'POST', headers: { Authorization: 'Bearer ' + pForVerify }, body: JSON.stringify({ token: 'tok' })
   }), prodContext())).status, 403);

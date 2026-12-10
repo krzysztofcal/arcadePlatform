@@ -32,12 +32,12 @@ function parseStageKeyring(raw) {
   });
 }
 
-export function createPlaySupportRuntime(target, connection, env, connect, { strictKeyring = false } = {}) {
+export function createPlaySupportRuntime(target, connection, env, connect, { strictKeyring = false, fetchImpl } = {}) {
   const credentials = JSON.parse(env.PLAY_SUPPORT_PUBLISHER_CREDENTIALS);
   const codec = strictKeyring
     ? parseStrictKeyring(env.PLAY_SUPPORT_TOKEN_KEYRING)
     : parseStageKeyring(env.PLAY_SUPPORT_TOKEN_KEYRING);
-  const publisher = createPlaySupportPublisher({ ...target, credentials });
+  const publisher = createPlaySupportPublisher({ ...target, credentials, fetchImpl });
   let sql;
   const beginSupportSql = fn => {
     sql ??= connect(connection);
