@@ -2,6 +2,8 @@
 
 This runbook covers the Production side of Google Play Billing for supporter badges. Every step that changes Production keeps a separate OWNER GO. Agents prepare commands and verify read-only; they never set credentials, apply SQL, publish or activate.
 
+Exact OWNER commands for steps 2–5: [Play Support Production setup and deployment](play-support-production-setup.md).
+
 Code and evidence: T025 Production DB equivalent (#1471), T026 backend and scheduled recovery (#1473), T027 Android gate (#1472), the Stage acceptance record in [`specs/1285-play-support/tasks.md`](../specs/1285-play-support/tasks.md) (T020A, T025–T029).
 
 ## Order and gates
@@ -53,5 +55,5 @@ Without the complete, valid configuration every Production Play Support path sta
 ## Activation and stopping sales (OWNER only, each with its own GO)
 - **Activate (step 8):** the OWNER sets `PLAY_SUPPORT_PRODUCTION_SALES_ENABLED=1` in the Production context and then runs a Production deploy through the [WWW Production release](www-production-release.md); the flag has no effect before that deploy. Checkout is then offered only while the incident pause allows it and the recovery heartbeat is fresh. Confirm that the live Production deploy was built after the flag change, then the OWNER's status check (`{"checkout":"AVAILABLE"}`).
 - **Stop new sales:** the OWNER unsets the flag (or sets `0`) and runs a Production deploy through the same release procedure. Sales are stopped only once the OWNER has confirmed that the live Production deploy was built after the flag change (its deploy time in Netlify is later than the change, and the Production context shows the flag unset or `0`). A 403 `SALES_DISABLED` from the status check is only an additional signal, because a stale heartbeat or the incident pause gives the same reply; until the deploy is confirmed, treat checkout as open. Recovery, verify, restore and RTDN keep working for existing purchases; never remove the Billing schema, receipts or recovery.
-- **No faster switch exists today.** Stopping sales needs a Production deploy (minutes). Whether an immediate, deploy-free sales stop is required before launch is an open T021 decision.
+- **Emergency stop without a deploy (after #1475):** the OWNER sets the Production Redis key `kcswh:prod:play-support:sales-stop`; checkout refuses on the next request while verify, restore, RTDN and recovery keep processing existing purchases. Command: [setup → Emergency sales stop](play-support-production-setup.md#emergency-sales-stop-after-1475). Before #1475 is merged and released, stopping sales needs the flag change and a Production deploy.
 - **Recovery outage:** if the scheduler stops, the heartbeat expires within about 11 minutes and checkout closes on its own without a deploy. Investigate the scheduled function log before re-enabling anything.
