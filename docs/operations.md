@@ -193,6 +193,49 @@ where t.typname = 'chips_tx_type'
 
 Do not apply production migrations until the stage deploy preview and stage DB checks are green.
 
+#### Production apply (Play Support / Billing schema)
+
+Prepared only (`supabase/production-migrations/20261210120000_play_support_production.sql`); separate exact-file OWNER GO is required. Checkout and sales remain off (`NOLOGIN` roles `play_support_owner`, `play_support_writer`, and `arcade_ws_runtime` are created with no passwords; T029 credential provisioning and T026/T021 activation are separate gated steps), while WS account deletion starts calling `private.play_support_delete_account` immediately after apply whenever `private.play_support_bindings` exists.
+
+1. Read-only pre-checks:
+   - Verify the exact file matches the literal `APPROVED_SHA` from the OWNER's exact-file GO (`sha256sum -c -` stops on mismatch).
+   - Confirm PostgreSQL `server_version_num >= 160000` (16+), 73 applied versions ending at `20261107140000`, `20261107140000` receipt hash, `to_regclass(...)` is `null` for `private.play_support_inbox` and `private.play_support_receipts`, and no pre-existing `play_support` roles/APIs.
+   - Confirm without printing secrets that the WS Production account-deletion database principal is `postgres` (for example, parse only the username from the WS Production `SUPABASE_DB_URL` in the WS service environment without echoing the DSN or password), because immediately after apply WS account deletion calls `private.play_support_delete_account`, which only `postgres` may execute (same as Stage).
+
+```bash
+APPROVED_SHA="<exact sha256 from OWNER exact-file GO>"
+echo "$APPROVED_SHA  supabase/production-migrations/20261210120000_play_support_production.sql" | sha256sum -c -
+psql "$SUPABASE_PROD_DB_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
+select current_setting('server_version_num')::int as server_version_num, current_setting('server_version_num')::int >= 160000 as pg16_ok;
+select count(*) as applied_count, max(version) as latest_version from supabase_migrations.schema_migrations;
+select version, statements from supabase_migrations.schema_migrations where version in ('20261107120000','20261107130000','20261107140000') order by version;
+select to_regclass('private.play_support_inbox') as inbox_regclass, to_regclass('private.play_support_receipts') as receipts_regclass;
+select rolname from pg_roles where rolname in ('play_support_owner','play_support_writer','arcade_ws_runtime');
+select nspname from pg_namespace where nspname in ('arcade_play_api','arcade_ws_api');
+SQL
+```
+
+2. Apply with the exact session settings and the verified `APPROVED_SHA` literal:
+
+```bash
+psql "$SUPABASE_PROD_DB_URL" -X -v ON_ERROR_STOP=1 \
+  -c "set chips.production_project_ref = 'otbqfijerkieoxwpxjnm'" \
+  -c "set arcade.production_play_support_confirmation = 'INSTALL PLAY SUPPORT otbqfijerkieoxwpxjnm'" \
+  -c "set arcade.production_play_support_source_sha256 = '${APPROVED_SHA}'" \
+  -f supabase/production-migrations/20261210120000_play_support_production.sql
+unset APPROVED_SHA
+```
+
+3. Post-apply read-only verification:
+
+```sql
+select version, name, statements from supabase_migrations.schema_migrations where version = '20261210120000';
+select rolname, rolcanlogin, rolinherit, rolbypassrls from pg_roles where rolname in ('play_support_owner','play_support_writer','arcade_ws_runtime') order by rolname;
+select c.relname, c.relrowsecurity, pg_get_userbyid(c.relowner) as owner from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'private' and c.relname like 'play_support_%' and c.relkind = 'r' order by c.relname;
+select n.nspname, count(*)::int as routine_count from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname in ('arcade_play_api','arcade_ws_api') group by n.nspname order by n.nspname;
+select count(*)::int as private_routine_count from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'private' and p.proname like 'play_support_%';
+```
+
 ### Public profile avatar rollout
 
 Avatar uploads require migration `20260711103000_profile_avatar_storage.sql`, `SUPABASE_URL` (or `SUPABASE_URL_V2`), `SUPABASE_SERVICE_ROLE_KEY`, and the normal authenticated profile configuration in the Netlify Functions scope. The service-role key is never returned to the browser; only a short-lived, path-scoped Storage upload URL is returned.
