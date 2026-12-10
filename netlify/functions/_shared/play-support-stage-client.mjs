@@ -3,10 +3,15 @@ import postgres from 'postgres';
 import {
   BUILD_DEPLOY_CONTEXT, BUILD_DEPLOY_ID, BUILD_IMMUTABLE_ORIGIN, BUILD_SOURCE_SHA
 } from '../_generated/deploy-context.mjs';
-import { playSupportUuid } from './play-support-capability.mjs';
+import { playSupportBinding, playSupportUuid } from './play-support-capability.mjs';
 import { createPlaySupportCheckout } from './play-support-checkout.mjs';
+import {
+  createPlaySupportProductionRuntime, matchesPlaySupportProduction,
+  PLAY_SUPPORT_PRODUCTION_ORIGIN, PLAY_SUPPORT_PRODUCTION_SUPABASE_URL,
+  playSupportLog, playSupportProduction
+} from './play-support-production-runtime.mjs';
 import { createStageRecoveryHeartbeat } from './play-support-stage-heartbeat.mjs';
-import { createPlaySupportStageRuntime, matchesPlaySupportStage } from './play-support-stage-runtime.mjs';
+import { createPlaySupportStageRuntime, matchesPlaySupportStage, playSupportStage } from './play-support-stage-runtime.mjs';
 import { createPlaySupportVerification } from './play-support-verify.mjs';
 
 const stageUrl = 'https://krydukthwdvccggbyjfw.supabase.co';
@@ -15,10 +20,36 @@ const build = {
   context: BUILD_DEPLOY_CONTEXT, deployId: BUILD_DEPLOY_ID, origin: BUILD_IMMUTABLE_ORIGIN, sha: BUILD_SOURCE_SHA
 };
 
-async function verifyStageJwt(token) {
+async function verifyRemoteJwt(token) {
   const { verifySupabaseJwtRemote } = await import('./supabase-admin.mjs');
-  // Stage Auth verifies the session; billing SQL checks account lifecycle.
+  // Supabase Auth verifies the session; billing SQL checks account lifecycle.
   return verifySupabaseJwtRemote(token, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+}
+
+function createProductionVerifyGuard({ now = Date.now, limit = 10, increment } = {}) {
+  let incr = increment;
+  let ns;
+  return async (_request, binding) => {
+    if (!playSupportBinding.test(binding ?? '')) return false;
+    try {
+      if (!incr) {
+        const upstash = await import('./store-upstash.mjs');
+        incr = upstash.atomicRateLimitIncr;
+      }
+      if (!ns) {
+        const { resolveXpNamespace } = await import('./xp-ledger.mjs');
+        ns = resolveXpNamespace();
+      }
+      const key = `${ns}:play-support:verify:ratelimit:${binding}:${Math.floor(now() / 60_000)}`;
+      const { count } = await incr(key, 60);
+      return count <= limit;
+    } catch (error) {
+      playSupportLog('play_support_verify_rate_limit_failed', {
+        environment: 'production', message: error?.message || 'error'
+      });
+      throw error;
+    }
+  };
 }
 
 async function readIntent(request) {
@@ -39,22 +70,26 @@ async function readIntent(request) {
   return input;
 }
 
-export function createStagePlayClientEntry(path, route, {
-  target = build, env = process.env, connect = postgres, verifyJwt = verifyStageJwt,
-  createRuntime = createPlaySupportStageRuntime, getRedis
+export function createPlaySupportClientEntry(path, route, {
+  target = build, env = process.env, connect = postgres, verifyJwt = verifyRemoteJwt,
+  createRuntime, getRedis, allowSubmission, increment, verifyLimit, now = Date.now
 } = {}) {
   let checkout;
   let verification;
-  const heartbeat = createStageRecoveryHeartbeat(target, env, { getRedis });
+  const heartbeat = target.context === 'deploy-preview' ? createStageRecoveryHeartbeat(target, env, { getRedis }) : null;
   const testAccounts = new Set((env.PLAY_SUPPORT_STAGE_TEST_USER_IDS ?? '').split(',').map(value => value.trim())
     .filter(value => playSupportUuid.test(value)));
 
   return async (request, context) => {
     const headers = { 'Cache-Control': 'no-store' };
     const reply = status => new Response(null, { status, headers });
+    const isStage = matchesPlaySupportStage(request, context, target, env, path);
+    const isProduction = !isStage && matchesPlaySupportProduction(request, context, target, env, path);
+    const expectedOrigin = isStage ? target.origin : PLAY_SUPPORT_PRODUCTION_ORIGIN;
     const origin = request.headers.get('origin');
-    if (!matchesPlaySupportStage(request, context, target, env, path) ||
-        (origin !== null && origin !== target.origin) || new URL(request.url).search) return reply(404);
+    if ((!isStage && !isProduction) || (origin !== null && origin !== expectedOrigin) || new URL(request.url).search) {
+      return reply(404);
+    }
     if (request.method !== 'POST') return reply(405);
 
     try {
@@ -62,7 +97,8 @@ export function createStagePlayClientEntry(path, route, {
       let input;
       if (route === 'intent') {
         const supabaseUrl = env.SUPABASE_URL || env.SUPABASE_URL_V2 || '';
-        if (supabaseUrl.replace(/\/$/, '') !== stageUrl) return reply(503);
+        const expectedSupabaseUrl = isStage ? stageUrl : PLAY_SUPPORT_PRODUCTION_SUPABASE_URL;
+        if (supabaseUrl.replace(/\/$/, '') !== expectedSupabaseUrl) return reply(503);
         const auth = request.headers.get('authorization');
         if (!auth?.startsWith('Bearer ') || auth.length > 4096) return reply(401);
         const session = await verifyJwt(auth.slice(7));
@@ -73,25 +109,43 @@ export function createStagePlayClientEntry(path, route, {
         actor = session.userId;
         try { input = await readIntent(request); } catch { return reply(400); }
         if (!input) return reply(400);
-        if (input.action !== 'restore' &&
-            (env.PLAY_SUPPORT_STAGE_SALES_ENABLED !== '1' || !testAccounts.has(actor))) return reply(403);
+        if (input.action !== 'restore') {
+          const salesAllowed = isStage
+            ? env.PLAY_SUPPORT_STAGE_SALES_ENABLED === '1' && testAccounts.has(actor)
+            : env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1';
+          if (!salesAllowed) return reply(403);
+        }
       }
       if (!verification) {
         const secret = env.PLAY_SUPPORT_CAPABILITY_SIGNING_KEY ?? '';
         if (!/^[A-Za-z0-9+/]{43}=$/.test(secret)) return reply(503);
+        const domain = isStage ? 'arcade-play-support-stage' : 'arcade-play-support-production';
         const signingKey = createHmac('sha256', Buffer.from(secret, 'base64'))
-          .update('arcade-play-support-stage:' + target.deployId + ':' + target.sha).digest();
-        const runtime = createRuntime(env, connect);
-        const recoveryHealthy = heartbeat.healthy;
+          .update(domain + ':' + target.deployId + ':' + target.sha).digest();
+        const targetIdentity = isStage ? playSupportStage : playSupportProduction;
+        const runtime = {
+          ...targetIdentity,
+          ...(createRuntime
+            ? createRuntime(env, connect)
+            : (isStage ? createPlaySupportStageRuntime(env, connect) : createPlaySupportProductionRuntime(env, connect)))
+        };
+        const recoveryHealthy = isStage ? heartbeat.healthy : async () => true;
+        const canCheckout = isStage
+          ? () => runtime.store.stageCheckoutSafe()
+          : async () => env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1';
+        const verifyGuard = allowSubmission ?? (isStage
+          ? async () => true
+          : createProductionVerifyGuard({ now, limit: verifyLimit, increment }));
         const getActiveBinding = userId => runtime.beginSupportSql(async tx => {
           const [row] = await tx.unsafe('select arcade_play_api.play_support_restore_binding($1::uuid) as binding', [userId]);
           return row?.binding ?? null;
         });
         checkout = createPlaySupportCheckout({
-          beginSupportSql: runtime.beginSupportSql, canCheckout: () => runtime.store.stageCheckoutSafe(), recoveryHealthy, signingKey
+          beginSupportSql: runtime.beginSupportSql, canCheckout, recoveryHealthy, signingKey,
+          environment: runtime.environment, packageName: runtime.packageName, now
         });
         verification = createPlaySupportVerification({
-          ...runtime, signingKey, recoveryHealthy, getActiveBinding, allowSubmission: async () => true
+          ...runtime, signingKey, recoveryHealthy, getActiveBinding, allowSubmission: verifyGuard, now
         });
       }
       if (route === 'verify') return await verification.submit(request);
@@ -106,3 +160,5 @@ export function createStagePlayClientEntry(path, route, {
     }
   };
 }
+
+export const createStagePlayClientEntry = createPlaySupportClientEntry;
