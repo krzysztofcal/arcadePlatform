@@ -10,7 +10,7 @@
   var canCheckout = billing && auth && mobile && window.location.pathname === '/account.html';
   var client = window.ProfileClient;
   var tiers = ['bronze','silver','gold'];
-  var states = ['submitted','restore_checked','restore_required','checkout_reserved','cancelled','no_purchases'];
+  var states = ['submitted','restore_checked','restore_required','checkout_reserved','checkout_disabled','cancelled','no_purchases'];
   var dialog = document.createElement('dialog');
   dialog.id = 'supporterShopDialog';
   dialog.className = 'account-delete-dialog';
@@ -52,7 +52,9 @@
   var pendingRecovery = false;
   var account = null;
   var generation = 0;
+  var openGeneration = 0;
   var accountBlocked = false;
+  var checkoutAvailable = false;
 
   function element(parent, tag, className){
     var node = document.createElement(tag);
@@ -88,7 +90,7 @@
       var tier = tiers[index];
       var owned = collection && collection.owned.indexOf(tier) !== -1;
       var price = catalog[row.sku] || '';
-      var canBuy = row.buy && collection && !owned && price && !accountBlocked;
+      var canBuy = row.buy && collection && !owned && price && !accountBlocked && checkoutAvailable;
       row.name.textContent = t(row.sku);
       row.state.textContent = owned ? t(collection.equipped === tier ? 'supporterEquipped' : 'supporterOwned') : '';
       row.price.textContent = price;
@@ -116,13 +118,17 @@
   function open(trigger){
     if (dialog.open || !dialog.showModal) return;
     opener = trigger;
+    ++openGeneration;
     catalogRequested = false;
+    checkoutAvailable = false;
+    if (message === 'checkout_disabled') message = '';
     catalog = {};
     render();
     dialog.showModal();
     close.focus();
     readProfile(false);
     if (billing) prices();
+    if (canCheckout) checkStatus();
   }
   var INVITE_ACTIVE_DAYS = 3;
   var INVITE_SNOOZE_DAYS = 14;
@@ -235,6 +241,7 @@
       if (invitation && invitation.open) invitation.close();
       ++generation;
       pendingRecovery = false;
+      checkoutAvailable = false;
       message = '';
       updateProfile(null);
       if (next && dialog.open) readProfile(false);
@@ -270,7 +277,10 @@
   auth.onAuthChange(function(event,user){
     if (event === 'SIGNED_OUT') { accountBlocked = true; pendingRecovery = false; }
     if (event === 'SIGNED_IN' && user) accountBlocked = false;
-    Promise.resolve(changeAccount(accountBlocked || !user ? null : user.id)).catch(function(){});
+    var next = accountBlocked || !user ? null : user.id;
+    var changed = account !== next;
+    Promise.resolve(changeAccount(next)).catch(function(){});
+    if (changed && dialog.open && canCheckout && next) checkStatus();
   });
   window.addEventListener('pagehide',function(){
     Promise.resolve(changeAccount(null)).catch(function(){});
@@ -290,17 +300,56 @@
           catalog[product.sku] = product.price;
         }
       });
-      if (Object.keys(catalog).length === 0) message = 'unavailable';
+      if (Object.keys(catalog).length === 0) { if (!message) message = 'unavailable'; }
       else if (message === 'unavailable') message = '';
     } catch (_error) {
-      if (generation === marker) message = 'unavailable';
+      if (generation === marker && !message) message = 'unavailable';
     } finally { release(marker); }
+  }
+
+  async function checkStatus(){
+    if (accountBlocked || !dialog.open) return;
+    var marker = generation;
+    var openMarker = openGeneration;
+    try {
+      var client = auth.getClient();
+      var result = client && await client.auth.getSession();
+      var session = result && result.data && result.data.session;
+      if (marker !== generation || openMarker !== openGeneration || !dialog.open || accountBlocked) return;
+      if (!session || result.error || !session.user || (account && session.user.id !== account)) {
+        checkoutAvailable = false;
+        message = 'checkout_disabled';
+        render();
+        return;
+      }
+      var changed = changeAccount(session.user.id);
+      marker = generation;
+      await changed;
+      if (marker !== generation || openMarker !== openGeneration || !dialog.open || accountBlocked) return;
+      var reply = await billing.getSupportStatus({account: session.user.id, accessToken: session.access_token});
+      if (marker !== generation || openMarker !== openGeneration || !dialog.open || accountBlocked) return;
+      if (reply && reply.state === 'available') {
+        checkoutAvailable = true;
+        if (message === 'checkout_disabled') message = '';
+      } else {
+        checkoutAvailable = false;
+        message = 'checkout_disabled';
+      }
+    } catch (_error) {
+      if (marker === generation && openMarker === openGeneration && dialog.open && !accountBlocked) {
+        checkoutAvailable = false;
+        message = 'checkout_disabled';
+      }
+    } finally {
+      if (marker === generation && openMarker === openGeneration && dialog.open) render();
+    }
   }
 
   async function checkout(sku,pendingOnly){
     if (busy || accountBlocked) return;
     lock(true);
     var marker = generation;
+    var openMarker = openGeneration;
     try {
       var client = auth.getClient();
       var result = client && await client.auth.getSession();
@@ -318,8 +367,14 @@
       var reply = sku
         ? await billing.startSupportPurchase(Object.assign(input,{sku:sku}))
         : await billing.restoreSupportPurchases(Object.assign(input,{pendingOnly:pendingOnly}));
+      var sameOpen = !sku || (openMarker === openGeneration && dialog.open);
+      if (marker === generation && sku && reply.state === 'checkout_disabled') {
+        if (sameOpen) checkoutAvailable = false;
+      }
       if (marker === generation && (!pendingOnly || reply.state === 'restore_checked')) {
-        message = states.indexOf(reply.state) !== -1 ? reply.state : 'unavailable';
+        if (reply.state !== 'checkout_disabled' || sameOpen) {
+          message = states.indexOf(reply.state) !== -1 ? reply.state : 'unavailable';
+        }
       }
       if (marker === generation && (reply.state === 'submitted' || reply.state === 'restore_checked')) {
         inviteProfilePending = true;

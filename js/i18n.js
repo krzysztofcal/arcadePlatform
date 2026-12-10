@@ -329,6 +329,7 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     supporterShop_cancelled: { en: 'Purchase cancelled.', pl: 'Anulowano zakup.' },
     supporterShop_restore_required: { en: 'Purchase cancelled or still pending. Use Restore purchases to check.', pl: 'Zakup anulowano lub nadal oczekuje. Użyj opcji „Przywróć zakupy”, aby sprawdzić.' },
     supporterShop_checkout_reserved: { en: 'A purchase was started recently. Restore purchases or try again in a few minutes.', pl: 'Zakup był niedawno rozpoczęty. Przywróć zakupy lub spróbuj ponownie za kilka minut.' },
+    supporterShop_checkout_disabled: { en: 'Purchases are currently unavailable. You can still view your badges and restore purchases.', pl: 'Zakupy są teraz niedostępne. Nadal możesz przeglądać odznaki i przywracać zakupy.' },
     supporterNotOwned: { en: 'Not owned', pl: 'Nieposiadana' },
     profileSavePreferences: { en: 'Save preferences', pl: 'Zapisz ustawienia' },
     profilePreferencesSaved: { en: 'Preferences saved.', pl: 'Ustawienia zapisane.' },

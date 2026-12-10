@@ -231,25 +231,31 @@ test('approved legal content, historical policies and active a5 survive the real
     const billingPath = 'mobile/support-billing.js';
     const packageEnv = { PATH: process.env.PATH, GIT_DIR: gitDir, GIT_WORK_TREE: fixture };
 
-    await t.test('shared shop pages never load the billing script', async () => {
+    await t.test('shared shop pages and scripts never reference support-billing.js', async () => {
       for (const [page] of shopPages) {
         assert.doesNotMatch(await readFile(path.join(root, page), 'utf8'), /support-billing\.js/, page);
       }
+      for (const script of ['js/account-page.js', 'poker/poker.js', 'js/profile-client.js']) {
+        assert.doesNotMatch(await readFile(path.join(root, script), 'utf8'), /support-billing\.js/, script);
+      }
     });
 
-    for (const [channel, billing] of [['stage', false], ['stage', true], ['production', false]]) {
+    for (const [channel, billing] of [['stage', false], ['stage', true], ['production', false], ['production', true]]) {
       await t.test(`${channel} package with billing ${billing ? 'enabled' : 'disabled'}`, async () => {
         if (billing || channel === 'production') {
           await rm(www, { recursive: true });
           if (channel === 'production') {
             await copyFile(path.join(fixture, 'mobile/poker/capacitor.production.json'), path.join(fixture, 'mobile/poker/capacitor.config.json'));
           }
+          const billingEnv = billing
+            ? (channel === 'production' ? { MOBILE_PRODUCTION_BILLING: '1' } : { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' })
+            : {};
           execFileSync(process.execPath, ['mobile/poker/package-web.mjs'], {
             cwd: fixture,
             env: {
               ...packageEnv,
               MOBILE_CHANNEL: channel,
-              ...(billing ? { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' } : {}),
+              ...billingEnv,
               MOBILE_VERSION_NAME: '1.0.0',
               MOBILE_VERSION_CODE: '1'
             },
@@ -258,6 +264,15 @@ test('approved legal content, historical policies and active a5 survive the real
         }
         const scripts = (await readdir(www, { recursive: true })).filter(file => path.basename(file) === 'support-billing.js');
         assert.deepEqual(scripts, billing ? [billingPath] : []);
+        const packagedReceipt = JSON.parse(await readFile(path.join(www, 'build-receipt.json'), 'utf8'));
+        assert.equal(packagedReceipt.securityChecks.csp, 'PASS');
+        assert.equal(packagedReceipt.securityChecks.sri, 'PASS');
+        if (channel === 'production') {
+          assert.equal(packagedReceipt.apiOrigin, 'https://play.kcswh.pl');
+          assert.equal(packagedReceipt.appId, 'pl.kcswh.arcadepoker');
+          if (billing) assert.equal(packagedReceipt.productionBilling, true);
+          else assert.equal('productionBilling' in packagedReceipt, false);
+        }
         for (const [page, trigger, controller] of shopPages) {
           const html = await readFile(path.join(www, page), 'utf8');
           const entry = html.match(new RegExp(`<button\\b[^>]*\\bid="${trigger}"[^>]*>`))?.[0];
