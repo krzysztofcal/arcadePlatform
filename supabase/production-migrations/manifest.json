@@ -1245,8 +1245,8 @@
     },
     {
       "file": "20261210120000_play_support_production.sql",
-      "purpose": "#1285 T025 dark Production-equivalent Play Support (Billing) schema; NOLOGIN roles; separate exact-file OWNER GO required; no activation",
-      "sha256": "60096879addbc3b4b48ad0af3831d29af6efd4d0a457efe6c2874ffbadcefecb",
+      "purpose": "#1285 T025 Production-equivalent Play Support (Billing) schema; NOLOGIN roles; checkout OFF (account deletion cleanup active on apply); separate exact-file OWNER GO required",
+      "sha256": "a708118c7f9e920b7fe6afd0b0728f4cf44d94ecfd4aa401902b018703854ee7",
       "prerequisites": [
         "20261107140000_google_photo_consent.sql"
       ],

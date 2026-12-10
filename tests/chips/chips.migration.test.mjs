@@ -6328,7 +6328,7 @@ async function assertProductionPlaySupportEquivalent(sql, dbUrl) {
         await releaseConn1;
         return row;
       });
-      await slotAllocated;
+      await Promise.race([slotAllocated, tx1Promise]);
 
       tx2Promise = conn2Checkout(user, { sku: "supporter_bronze", attemptId: bronzeAttempt2, attemptProof });
       let waiting = false;

@@ -16,6 +16,8 @@ begin
  or (select system_identifier::text from pg_control_system()) is distinct from '7575202818581710058'
  or current_setting('arcade.production_play_support_confirmation',true) is distinct from 'INSTALL PLAY SUPPORT otbqfijerkieoxwpxjnm'
  then raise exception 'Production play support identity/confirmation mismatch'; end if;
+ if current_setting('server_version_num')::int < 160000
+ then raise exception 'PostgreSQL 16+ (server_version_num >= 160000) required for Play Support Production migration'; end if;
  source_hash:=current_setting('arcade.production_play_support_source_sha256',true);
  if source_hash is null or source_hash !~ '^[0-9a-f]{64}$' then raise exception 'Approved source hash receipt required'; end if;
  if not pg_try_advisory_xact_lock(hashtextextended('chips-ledger-production-automation-v1:otbqfijerkieoxwpxjnm',0)) then raise exception 'Production coordination busy'; end if;
@@ -96,7 +98,7 @@ create table private.play_support_intents (
   check (state = 'PREPARED' or state = 'CLOSED' or native_attempt_id is not null),
   check ((closed_at is not null) = (state = 'CLOSED')),
   check ((close_reason is not null) = (state = 'CLOSED')),
-  check ((state <> 'RESERVED' or reservation_expires_at is not null)
+  constraint play_support_reservation_deadline_check check ((state <> 'RESERVED' or reservation_expires_at is not null)
     and (reservation_expires_at is null or permit_expires_at <= reservation_expires_at)),
   unique (id, binding_id, sku)
 );
