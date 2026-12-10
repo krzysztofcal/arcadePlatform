@@ -15,6 +15,9 @@ import { createPlaySupportVerification } from '../netlify/functions/_shared/play
 import { PLAY_SUPPORT_STAGE_CA } from '../netlify/functions/_shared/play-support-stage-ca.mjs';
 import { createPlaySupportClientEntry } from '../netlify/functions/_shared/play-support-stage-client.mjs';
 import {
+  createPlaySupportStageRuntime
+} from '../netlify/functions/_shared/play-support-stage-runtime.mjs';
+import {
   createPlaySupportProductionRuntime, createProductionRecoveryHeartbeat,
   hasPlaySupportProductionConfig, matchesPlaySupportProduction,
   PLAY_SUPPORT_PRODUCTION_ORIGIN, PLAY_SUPPORT_PRODUCTION_SUPABASE_URL
@@ -62,11 +65,23 @@ function prodEnv(overrides = {}) {
     PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: Buffer.alloc(32, 9).toString('base64'),
     PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT: 'push-prod@arcade-hub-prod.iam.gserviceaccount.com',
     PLAY_SUPPORT_PUSH_SUBSCRIPTION: 'projects/arcade-hub-prod/subscriptions/play-prod',
+    XP_REDIS_VERSION: '3',
+    XP_REDIS_ENV: 'prod',
+    XP_KEY_NS: 'kcswh:prod:xp:v3',
+    UPSTASH_REDIS_REST_URL: 'https://redis.invalid',
+    UPSTASH_REDIS_REST_TOKEN: 'prod-redis-token',
     ...overrides
   };
 }
 
-function makeClientFixture({ env = prodEnv(), verifyLimit, now = Date.now, heartbeatHealthy = true, checkoutSafe = true, purchaseState = 'PURCHASED' } = {}) {
+function scheduledReq(body = { next_run: '2026-12-10T12:05:00Z' }, method = 'POST') {
+  return new Request('https://localhost', {
+    method,
+    ...(body !== undefined && method !== 'GET' ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {})
+  });
+}
+
+function makeClientFixture({ env = prodEnv(), verifyLimit, intentLimit, now = Date.now, heartbeatHealthy = true, checkoutSafe = true, purchaseState = 'PURCHASED', increment } = {}) {
   let active = true;
   let purchased = false;
   let safe = checkoutSafe;
@@ -82,10 +97,13 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, now = Date.now, heart
     target: prodBuild,
     env,
     verifyLimit,
+    intentLimit,
+    increment,
     now,
     getRedis: async () => ({
       get: async key => {
         assert.equal(key, 'kcswh:prod:play-support:recovery');
+        calls.push(['heartbeatGet']);
         if (redisThrows) throw new Error('redis_unavailable');
         return healthy ? String(now() + 5 * 60_000) : null;
       }
@@ -211,8 +229,57 @@ test('Production runtime fails closed without Stage fallback on missing or inval
     PLAY_SUPPORT_DB_URL: 'postgresql://play_support_writer:pw@db.krydukthwdvccggbyjfw.supabase.co:5432/postgres'
   }), () => ({ begin: async () => {} })), /play_support_production_db_config/);
 
+  // Unconfigured HTTP paths (intent, verify, rtdn) fail closed 503 BEFORE auth/JWKS/DB/Redis/Google work.
+  let sideEffects = 0;
+  for (const missingKey of [
+    'PLAY_SUPPORT_DB_URL', 'PLAY_SUPPORT_DB_CA', 'PLAY_SUPPORT_PUBLISHER_CREDENTIALS',
+    'PLAY_SUPPORT_TOKEN_KEYRING', 'PLAY_SUPPORT_CAPABILITY_SIGNING_KEY',
+    'PLAY_SUPPORT_PUSH_SUBSCRIPTION', 'PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT',
+    'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'XP_KEY_NS'
+  ]) {
+    const partialEnv = prodEnv({ [missingKey]: '' });
+    assert.equal(hasPlaySupportProductionConfig(partialEnv), false);
+    const unconfIntent = createPlaySupportClientEntry(path, 'intent', {
+      target: prodBuild, env: partialEnv,
+      verifyJwt: async () => { sideEffects++; throw new Error('unexpected_auth'); },
+      increment: async () => { sideEffects++; throw new Error('unexpected_redis'); },
+      connect: () => { sideEffects++; throw new Error('unexpected_db'); }
+    });
+    assert.equal((await unconfIntent(req(beginBody), prodContext())).status, 503);
+    const unconfVerify = createPlaySupportClientEntry('/.netlify/functions/play-support-verify', 'verify', {
+      target: prodBuild, env: partialEnv,
+      increment: async () => { sideEffects++; throw new Error('unexpected_redis'); },
+      connect: () => { sideEffects++; throw new Error('unexpected_db'); }
+    });
+    assert.equal((await unconfVerify(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-verify', { method: 'POST' }), prodContext())).status, 503);
+    const unconfRtdn = createPlaySupportRtdnEntry(prodBuild, partialEnv,
+      () => { sideEffects++; throw new Error('unexpected_db'); },
+      { fetchImpl: async () => { sideEffects++; throw new Error('unexpected_jwks'); } }
+    );
+    assert.equal((await unconfRtdn(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-rtdn', { method: 'POST' }), prodContext())).status, 503);
+  }
+  assert.equal(sideEffects, 0);
+
+  // T026-6: Production rejects non-canonical Base64 / non-integer keyring versions; Stage keeps main keyring parsing.
+  const unpaddedKey = Buffer.alloc(32, 1).toString('base64').replace(/=$/, '');
+  assert.throws(() => createPlaySupportProductionRuntime(prodEnv({
+    PLAY_SUPPORT_TOKEN_KEYRING: JSON.stringify({ activeVersion: 1, keys: { 1: unpaddedKey } })
+  }), () => ({ begin: async () => {} })), /play_support_keyring_config/);
+  assert.throws(() => createPlaySupportProductionRuntime(prodEnv({
+    PLAY_SUPPORT_TOKEN_KEYRING: JSON.stringify({ activeVersion: 1, keys: { '01': Buffer.alloc(32, 1).toString('base64') } })
+  }), () => ({ begin: async () => {} })), /play_support_keyring_config/);
+  const stageRuntime = createPlaySupportStageRuntime({
+    PLAY_SUPPORT_DB_URL: 'postgresql://play_support_writer:pw@db.krydukthwdvccggbyjfw.supabase.co:5432/postgres',
+    PLAY_SUPPORT_PUBLISHER_CREDENTIALS: prodEnv().PLAY_SUPPORT_PUBLISHER_CREDENTIALS,
+    PLAY_SUPPORT_TOKEN_KEYRING: JSON.stringify({ activeVersion: 1, keys: { 1: unpaddedKey } })
+  }, () => ({ begin: async () => {} }));
+  assert.equal(stageRuntime.environment, 'stage');
+
   const missingSigning = makeClientFixture({ env: prodEnv({ PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: '', PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }) });
   assert.equal((await missingSigning.intentEntry(req(beginBody), prodContext())).status, 503);
+
+  const badSigning = makeClientFixture({ env: prodEnv({ PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: 'invalid', PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }) });
+  assert.equal((await badSigning.intentEntry(req(beginBody), prodContext())).status, 503);
 
   const stageSupabase = makeClientFixture({ env: prodEnv({ SUPABASE_URL: 'https://krydukthwdvccggbyjfw.supabase.co', PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }) });
   assert.equal((await stageSupabase.intentEntry(req(beginBody), prodContext())).status, 503);
@@ -270,14 +337,17 @@ test('Production sales flag gates begin only; restore and verify stay active wit
   assert.equal(launchClaims.iss, 'arcade-play-support-production');
   assert.equal(launchClaims.aud, 'pl.kcswh.arcadepoker');
 
-  // Missing/failed recovery heartbeat refuses checkout (409 DENIED) and rejects PENDING verify (503).
+  // T026-5: Missing/failed recovery heartbeat refuses checkout with 403 SALES_DISABLED (no-store) and rejects PENDING verify (503).
   f.setHealthy(false);
   const unhealthyBegin = await f.intentEntry(intentReq(beginBody), prodContext());
-  assert.equal(unhealthyBegin.status, 409);
-  assert.deepEqual(await unhealthyBegin.json(), { outcome: 'DENIED' });
+  assert.equal(unhealthyBegin.status, 403);
+  assert.equal(unhealthyBegin.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await unhealthyBegin.json(), { outcome: 'SALES_DISABLED' });
   f.setHealthy(true);
   f.setRedisThrows(true);
-  assert.equal((await f.intentEntry(intentReq(beginBody), prodContext())).status, 409);
+  const redisErrBegin = await f.intentEntry(intentReq(beginBody), prodContext());
+  assert.equal(redisErrBegin.status, 403);
+  assert.deepEqual(await redisErrBegin.json(), { outcome: 'SALES_DISABLED' });
 
   const pendingFixture = makeClientFixture({
     env: prodEnv({ PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }),
@@ -294,22 +364,28 @@ test('Production sales flag gates begin only; restore and verify stay active wit
 test('Scheduled recovery runs work and void scan in Production only, respects budget and ignores Stage runner', async () => {
   assert.deepEqual(recoveryConfig, { schedule: '*/5 * * * *' });
 
-  // Checked-in default and non-production contexts return 404 without touching config.
-  assert.equal((await recovery(new Request('https://localhost'), prodContext())).status, 404);
+  // Checked-in default, invalid scheduled payloads, and non-production contexts return 404 without touching config.
+  assert.equal((await recovery(scheduledReq(), prodContext())).status, 404);
 
   let touchedEnv = false;
   const guardedEnv = new Proxy({}, {
     get() { touchedEnv = true; throw new Error('must_not_read_config'); }
   });
-  for (const [b, c, e] of [
-    [{ ...prodBuild, context: 'deploy-preview' }, prodContext({ deploy: { context: 'deploy-preview', id: prodBuild.deployId } }), guardedEnv],
-    [prodBuild, prodContext({ deploy: { context: 'branch-deploy', id: prodBuild.deployId } }), guardedEnv],
-    [prodBuild, prodContext({ site: { id: 'wrong-site' } }), guardedEnv],
-    [prodBuild, prodContext({ deploy: { context: 'production', id: 'wrong-deploy' } }), guardedEnv],
-    [prodBuild, prodContext({ deploy: { context: 'production', id: prodBuild.deployId, published: false } }), guardedEnv]
+  for (const [r, b, c, e] of [
+    [scheduledReq(), { ...prodBuild, context: 'deploy-preview' }, prodContext({ deploy: { context: 'deploy-preview', id: prodBuild.deployId } }), guardedEnv],
+    [scheduledReq(), prodBuild, prodContext({ deploy: { context: 'branch-deploy', id: prodBuild.deployId } }), guardedEnv],
+    [scheduledReq(), prodBuild, prodContext({ site: { id: 'wrong-site' } }), guardedEnv],
+    [scheduledReq(), prodBuild, prodContext({ site: {} }), guardedEnv],
+    [scheduledReq(), prodBuild, prodContext({ deploy: {} }), guardedEnv],
+    [scheduledReq(), prodBuild, prodContext({ deploy: { context: 'production', id: 'wrong-deploy' } }), guardedEnv],
+    [scheduledReq(), prodBuild, prodContext({ deploy: { context: 'production', id: prodBuild.deployId, published: false } }), guardedEnv],
+    [scheduledReq(undefined, 'GET'), prodBuild, prodContext(), guardedEnv],
+    [scheduledReq({}), prodBuild, prodContext(), guardedEnv],
+    [scheduledReq({ next_run: 'not-a-date' }), prodBuild, prodContext(), guardedEnv],
+    [scheduledReq('not-json'), prodBuild, prodContext(), guardedEnv]
   ]) {
     const noOp = createProductionRecoveryEntry(b, e);
-    assert.equal((await noOp(new Request('https://localhost'), c)).status, 404);
+    assert.equal((await noOp(r, c)).status, 404);
     assert.equal(touchedEnv, false);
   }
 
@@ -337,11 +413,47 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
       scanVoids: async () => { sideEffects++; throw new Error('unexpected_voids'); },
       getRedis: async () => { sideEffects++; throw new Error('unexpected_redis'); }
     });
-    const res = await unconfigured(new Request('https://localhost'), prodContext());
+    const res = await unconfigured(scheduledReq(), prodContext());
     assert.equal(res.status, 204);
     assert.equal(sideEffects, 0);
     assert.deepEqual(unconfLogs, [['play_support_recovery_unconfigured', { environment: 'production' }]]);
   }
+
+  // T026-1: Minimum 4-minute Redis lock skips repeated runs and unavailable Redis (never runs unguarded).
+  const lockLogs = [];
+  let lockSideEffects = 0;
+  let lockAcquired = false;
+  const lockable = createProductionRecoveryEntry(prodBuild, prodEnv(), {
+    log: (kind, data) => lockLogs.push([kind, data]),
+    getRedis: async () => ({
+      async setNxEx(key, ttl) {
+        assert.equal(key, 'kcswh:prod:play-support:recovery:lock');
+        assert.equal(ttl, 240);
+        if (lockAcquired) return null;
+        lockAcquired = true;
+        return 'OK';
+      },
+      async setex() { return 'OK'; }
+    }),
+    connect: () => ({ begin: fn => fn({ unsafe: async () => [] }) }),
+    runWork: async () => ({ state: 'NO_WORK' }),
+    scanVoids: async () => 'VOID_NOT_DUE'
+  });
+  assert.equal((await lockable(scheduledReq(), prodContext())).status, 200);
+  const throttledRes = await lockable(scheduledReq(), prodContext());
+  assert.equal(throttledRes.status, 204);
+  assert.deepEqual(lockLogs.at(-1), ['play_support_recovery_throttled', { environment: 'production' }]);
+
+  const noRedisLogs = [];
+  const noRedisRecovery = createProductionRecoveryEntry(prodBuild, prodEnv(), {
+    log: (kind, data) => noRedisLogs.push([kind, data]),
+    getRedis: async () => null,
+    createRuntime: () => { lockSideEffects++; throw new Error('unexpected_runtime'); },
+    runWork: async () => { lockSideEffects++; throw new Error('unexpected_work'); }
+  });
+  assert.equal((await noRedisRecovery(scheduledReq(), prodContext())).status, 204);
+  assert.equal(lockSideEffects, 0);
+  assert.deepEqual(noRedisLogs, [['play_support_recovery_redis_unavailable', { environment: 'production' }]]);
 
   // Production recovery works with sales OFF, without Stage runner token, and refreshes Production Redis heartbeat (11m TTL).
   const logs = [];
@@ -353,6 +465,7 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
     now: () => time,
     log: (kind, data) => logs.push([kind, data]),
     getRedis: async () => ({
+      async setNxEx() { return 'OK'; },
       async setex(...args) {
         writes.push(args.slice(0, 3));
         return 'OK';
@@ -374,7 +487,7 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
       return 'VOID_NOT_DUE';
     }
   });
-  const okRes = await handler(new Request('https://localhost', { method: 'POST', body: '{"next_run":"2026-12-10T12:05:00Z"}' }), prodContext());
+  const okRes = await handler(scheduledReq(), prodContext());
   assert.equal(okRes.status, 200);
   const summary = await okRes.json();
   assert.deepEqual(summary, {
@@ -397,24 +510,24 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
   const unhealthyWork = createProductionRecoveryEntry(prodBuild, prodEnv(), {
     now: () => 1_700_000_000_000,
     log: () => {},
-    getRedis: async () => ({ setex: async () => { unhealthyWrites++; return 'OK'; } }),
+    getRedis: async () => ({ setNxEx: async () => 'OK', setex: async () => { unhealthyWrites++; return 'OK'; } }),
     connect: () => ({ begin: fn => fn({ unsafe: async () => [] }) }),
     runWork: async () => ({ state: 'RETRY' }),
     scanVoids: async () => 'VOID_NOT_DUE'
   });
-  const unhealthyRes = await (await unhealthyWork(new Request('https://localhost'), prodContext())).json();
+  const unhealthyRes = await (await unhealthyWork(scheduledReq(), prodContext())).json();
   assert.equal(unhealthyRes.heartbeatRefreshed, false);
   assert.equal(unhealthyWrites, 0);
 
   const unhealthyVoid = createProductionRecoveryEntry(prodBuild, prodEnv(), {
     now: () => 1_700_000_000_000,
     log: () => {},
-    getRedis: async () => ({ setex: async () => { unhealthyWrites++; return 'OK'; } }),
+    getRedis: async () => ({ setNxEx: async () => 'OK', setex: async () => { unhealthyWrites++; return 'OK'; } }),
     connect: () => ({ begin: fn => fn({ unsafe: async () => [] }) }),
     runWork: async () => ({ state: 'NO_WORK' }),
     scanVoids: async () => 'VOID_HISTORY_GAP'
   });
-  const voidGapRes = await (await unhealthyVoid(new Request('https://localhost'), prodContext())).json();
+  const voidGapRes = await (await unhealthyVoid(scheduledReq(), prodContext())).json();
   assert.equal(voidGapRes.heartbeatRefreshed, false);
   assert.equal(unhealthyWrites, 0);
 
@@ -442,6 +555,7 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
   const budgeted = createProductionRecoveryEntry(prodBuild, prodEnv(), {
     now: () => budgetClock,
     log: () => {},
+    getRedis: async () => ({ setNxEx: async () => 'OK', setex: async () => 'OK' }),
     connect: () => ({ begin: fn => fn({ unsafe: async () => [] }) }),
     runWork: async () => {
       budgetWork++;
@@ -453,7 +567,7 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
       return 'VOID_PAGE_SAVED';
     }
   });
-  const budgetRes = await budgeted(new Request('https://localhost'), prodContext());
+  const budgetRes = await budgeted(scheduledReq(), prodContext());
   assert.equal(budgetRes.status, 200);
   const budgetSummary = await budgetRes.json();
   assert.equal(budgetWork, 3);
@@ -466,43 +580,54 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
   const capped = createProductionRecoveryEntry(prodBuild, prodEnv(), {
     now: () => 1_700_000_000_000,
     log: () => {},
+    getRedis: async () => ({ setNxEx: async () => 'OK', setex: async () => 'OK' }),
     connect: () => ({ begin: fn => fn({ unsafe: async () => [] }) }),
     runWork: async () => { capWork++; return { state: 'COMPLETE' }; },
     scanVoids: async () => 'VOID_NOT_DUE'
   });
-  const capSummary = await (await capped(new Request('https://localhost'), prodContext())).json();
+  const capSummary = await (await capped(scheduledReq(), prodContext())).json();
   assert.equal(capWork, 10);
   assert.equal(capSummary.processed, 10);
 
-  // Hard budget (25s) produces an already-aborted signal if reached.
+  // T026-3: Hard budget stops before steps without enough remaining time and skips heartbeat refresh.
   let hardClock = 1_700_000_000_000;
-  let hardAborted = null;
+  let hardVoids = 0;
+  let hardRefresh = 0;
   const hardBudgeted = createProductionRecoveryEntry(prodBuild, prodEnv(), {
     now: () => hardClock,
     log: () => {},
+    getRedis: async () => ({
+      setNxEx: async (_k, _t, _v, { signal }) => { assert.equal(signal.aborted, false); return 'OK'; },
+      setex: async () => { hardRefresh++; return 'OK'; }
+    }),
     connect: () => ({ begin: fn => fn({ unsafe: async () => [] }) }),
     softBudgetMs: 30_000,
     hardBudgetMs: 25_000,
+    minStepMs: 1_000,
     runWork: async ({ signal }) => {
-      hardAborted = signal.aborted;
-      hardClock += 26_000;
+      assert.equal(signal.aborted, false);
+      hardClock += 24_500;
       return { state: 'NO_WORK' };
     },
-    scanVoids: async ({ signal }) => {
-      assert.equal(signal.aborted, true);
+    scanVoids: async () => {
+      hardVoids++;
       return 'VOID_RETRY';
     }
   });
-  const hardSummary = await (await hardBudgeted(new Request('https://localhost'), prodContext())).json();
-  assert.equal(hardAborted, false);
-  assert.equal(hardSummary.voidState, 'VOID_RETRY');
+  const hardSummary = await (await hardBudgeted(scheduledReq(), prodContext())).json();
+  assert.equal(hardVoids, 0);
+  assert.equal(hardRefresh, 0);
+  assert.equal(hardSummary.voidState, 'VOID_DEFERRED');
+  assert.equal(hardSummary.heartbeatRefreshed, false);
+  assert.equal(hardSummary.stoppedByBudget, true);
 
   // Invalid non-empty Production config fails closed with 503 and sanitized log.
   const failedLogs = [];
   const broken = createProductionRecoveryEntry(prodBuild, prodEnv({ PLAY_SUPPORT_DB_CA: 'invalid' }), {
-    log: (kind, data) => failedLogs.push([kind, data])
+    log: (kind, data) => failedLogs.push([kind, data]),
+    getRedis: async () => ({ setNxEx: async () => 'OK' })
   });
-  assert.equal((await broken(new Request('https://localhost'), prodContext())).status, 503);
+  assert.equal((await broken(scheduledReq(), prodContext())).status, 503);
   assert.deepEqual(failedLogs, [['play_support_recovery_failed', {
     environment: 'production', code: 'play_support_production_db_config'
   }]]);
@@ -718,7 +843,8 @@ test('intent status is side-effect-free and enforces Production and Stage checko
   assert.equal(okRes.status, 200);
   assert.equal(okRes.headers.get('cache-control'), 'no-store');
   assert.deepEqual(await okRes.json(), { checkout: 'AVAILABLE' });
-  assert.deepEqual(f.calls.filter(([name]) => name !== 'stageCheckoutSafe'), []);
+
+  assert.deepEqual(f.calls.filter(([name]) => name !== 'stageCheckoutSafe' && name !== 'heartbeatGet'), []);
 
   // Stage status uses Stage begin rules (sales flag + allowlist + stageCheckoutSafe + heartbeat) and keeps 403 body empty.
   const stageBuild = {
@@ -780,4 +906,53 @@ test('intent status is side-effect-free and enforces Production and Stage checko
   assert.equal(sOk.headers.get('cache-control'), 'no-store');
   assert.deepEqual(await sOk.json(), { checkout: 'AVAILABLE' });
   assert.deepEqual(stageCalls.filter(c => c !== 'stageCheckoutSafe'), []);
+});
+
+test('T026-4: Production status and begin enforce per-account intent limiter before DB or heartbeat reads', async () => {
+  const intentLimited = makeClientFixture({
+    env: prodEnv({ PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }),
+    intentLimit: 2,
+    verifyLimit: 1,
+    now: () => 1_700_000_300_000
+  });
+  const sReq = () => new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
+    method: 'POST', headers: { Authorization: 'Bearer jwt-1' }, body: JSON.stringify({ action: 'status' })
+  });
+  const bReq = () => new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
+    method: 'POST', headers: { Authorization: 'Bearer jwt-1' }, body: JSON.stringify(beginBody)
+  });
+
+  assert.equal((await intentLimited.intentEntry(sReq(), prodContext())).status, 200);
+  assert.equal((await intentLimited.intentEntry(bReq(), prodContext())).status, 200);
+  const callsBeforeLimit = intentLimited.calls.length;
+  // 3rd call exceeds intent limit (2) -> 429 with zero DB or heartbeat reads.
+  assert.equal((await intentLimited.intentEntry(sReq(), prodContext())).status, 429);
+  assert.equal((await intentLimited.intentEntry(bReq(), prodContext())).status, 429);
+  assert.equal(intentLimited.calls.length, callsBeforeLimit);
+
+  // Separate user account still succeeds, and verify uses a separate Redis key from intent.
+  assert.equal((await intentLimited.intentEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
+    method: 'POST', headers: { Authorization: 'Bearer jwt-2' }, body: JSON.stringify({ action: 'status' })
+  }), prodContext())).status, 200);
+  const pForVerify = (await (await intentLimited.intentEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
+    method: 'POST', headers: { Authorization: 'Bearer jwt-1' }, body: JSON.stringify({ action: 'restore' })
+  }), prodContext())).json()).permit;
+  assert.equal((await intentLimited.verifyEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-verify', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + pForVerify }, body: JSON.stringify({ token: 'tok' })
+  }), prodContext())).status, 202);
+  assert.equal((await intentLimited.verifyEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-verify', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + pForVerify }, body: JSON.stringify({ token: 'tok' })
+  }), prodContext())).status, 403);
+
+  // Limiter Redis failure on status/begin fails closed (503) before any DB or heartbeat read.
+  const failingIntent = createPlaySupportClientEntry('/.netlify/functions/play-support-intent', 'intent', {
+    target: prodBuild,
+    env: prodEnv({ PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }),
+    verifyJwt: async () => ({ valid: true, userId: user, user: { claims: { aud: 'authenticated', role: 'authenticated' } } }),
+    increment: async () => { throw new Error('redis_down'); },
+    getRedis: async () => { throw new Error('unexpected_heartbeat_read'); },
+    createRuntime: () => { throw new Error('unexpected_db_runtime'); }
+  });
+  assert.equal((await failingIntent(sReq(), prodContext())).status, 503);
+  assert.equal((await failingIntent(bReq(), prodContext())).status, 503);
 });

@@ -7,8 +7,8 @@ import { playSupportBinding, playSupportUuid } from './play-support-capability.m
 import { createPlaySupportCheckout } from './play-support-checkout.mjs';
 import {
   createPlaySupportProductionRuntime, createProductionRecoveryHeartbeat,
-  matchesPlaySupportProduction, PLAY_SUPPORT_PRODUCTION_ORIGIN,
-  PLAY_SUPPORT_PRODUCTION_SUPABASE_URL, playSupportProduction
+  hasPlaySupportProductionConfig, matchesPlaySupportProduction,
+  PLAY_SUPPORT_PRODUCTION_ORIGIN, PLAY_SUPPORT_PRODUCTION_SUPABASE_URL, playSupportProduction
 } from './play-support-production-runtime.mjs';
 import { createStageRecoveryHeartbeat } from './play-support-stage-heartbeat.mjs';
 import { createPlaySupportStageRuntime, matchesPlaySupportStage, playSupportStage } from './play-support-stage-runtime.mjs';
@@ -27,11 +27,11 @@ async function verifyRemoteJwt(token) {
   return verifySupabaseJwtRemote(token, { signal: AbortSignal.timeout(5000), redirect: 'error' });
 }
 
-function createProductionVerifyGuard({ now = Date.now, limit = 10, increment } = {}) {
+function createProductionAccountLimiter({ scope, limit, now = Date.now, increment } = {}) {
   let incr = increment;
   let ns;
-  return async (_request, binding) => {
-    if (!playSupportBinding.test(binding ?? '')) return false;
+  return async accountKey => {
+    if (typeof accountKey !== 'string' || !accountKey) return false;
     try {
       if (!incr) {
         const upstash = await import('./store-upstash.mjs');
@@ -41,12 +41,12 @@ function createProductionVerifyGuard({ now = Date.now, limit = 10, increment } =
         const { resolveXpNamespace } = await import('./xp-ledger.mjs');
         ns = resolveXpNamespace();
       }
-      const key = `${ns}:play-support:verify:ratelimit:${binding}:${Math.floor(now() / 60_000)}`;
+      const key = `${ns}:play-support:${scope}:ratelimit:${accountKey}:${Math.floor(now() / 60_000)}`;
       const { count } = await incr(key, 60);
       return count <= limit;
     } catch (error) {
-      klog('play_support_verify_rate_limit_failed', {
-        environment: 'production', message: error?.message || 'error'
+      klog('play_support_rate_limit_failed', {
+        environment: 'production', scope, message: error?.message || 'error'
       });
       throw error;
     }
@@ -73,7 +73,7 @@ async function readIntent(request) {
 
 export function createPlaySupportClientEntry(path, route, {
   target = build, env = process.env, connect = postgres, verifyJwt = verifyRemoteJwt,
-  createRuntime, getRedis, allowSubmission, increment, verifyLimit, now = Date.now
+  createRuntime, getRedis, allowSubmission, increment, verifyLimit = 10, intentLimit = 20, now = Date.now
 } = {}) {
   let checkout;
   let verification;
@@ -82,6 +82,12 @@ export function createPlaySupportClientEntry(path, route, {
   let recoveryHealthy;
   const stageHeartbeat = target.context === 'deploy-preview' ? createStageRecoveryHeartbeat(target, env, { getRedis }) : null;
   const prodHeartbeat = target.context === 'production' ? createProductionRecoveryHeartbeat(target, env, { getRedis, now }) : null;
+  const intentLimiter = target.context === 'production'
+    ? createProductionAccountLimiter({ scope: 'intent', limit: intentLimit, now, increment })
+    : null;
+  const verifyLimiter = target.context === 'production'
+    ? createProductionAccountLimiter({ scope: 'verify', limit: verifyLimit, now, increment })
+    : null;
   const testAccounts = new Set((env.PLAY_SUPPORT_STAGE_TEST_USER_IDS ?? '').split(',').map(value => value.trim())
     .filter(value => playSupportUuid.test(value)));
 
@@ -96,6 +102,7 @@ export function createPlaySupportClientEntry(path, route, {
       return reply(404);
     }
     if (request.method !== 'POST') return reply(405);
+    if (isProduction && !hasPlaySupportProductionConfig(env)) return reply(503);
 
     try {
       let actor;
@@ -121,6 +128,9 @@ export function createPlaySupportClientEntry(path, route, {
           if (isProduction && env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED !== '1') {
             return Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers });
           }
+          if (isProduction && await intentLimiter(actor) !== true) {
+            return reply(429);
+          }
         }
       }
       if (!verification) {
@@ -142,7 +152,7 @@ export function createPlaySupportClientEntry(path, route, {
           : async () => env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1' && await runtime.store.stageCheckoutSafe();
         const verifyGuard = allowSubmission ?? (isStage
           ? async () => true
-          : createProductionVerifyGuard({ now, limit: verifyLimit, increment }));
+          : (_req, binding) => playSupportBinding.test(binding ?? '') && verifyLimiter(binding));
         const getActiveBinding = userId => runtime.beginSupportSql(async tx => {
           const [row] = await tx.unsafe('select arcade_play_api.play_support_restore_binding($1::uuid) as binding', [userId]);
           return row?.binding ?? null;
@@ -167,7 +177,7 @@ export function createPlaySupportClientEntry(path, route, {
           ? Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers })
           : reply(403);
       }
-      if (isProduction && await canCheckout() !== true) {
+      if (isProduction && (await canCheckout() !== true || await recoveryHealthy() !== true)) {
         return Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers });
       }
       const result = await checkout(actor, input);

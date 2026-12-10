@@ -6,6 +6,8 @@ export const PLAY_SUPPORT_PRODUCTION_SUPABASE_URL = 'https://otbqfijerkieoxwpxjn
 export const playSupportProduction = Object.freeze({ environment: 'production', packageName: 'pl.kcswh.arcadepoker' });
 const PRODUCTION_HEARTBEAT_TTL_MS = 11 * 60_000;
 const PRODUCTION_HEARTBEAT_KEY = 'kcswh:prod:play-support:recovery';
+const PRODUCTION_INTERVAL_SECONDS = 240;
+const PRODUCTION_INTERVAL_KEY = 'kcswh:prod:play-support:recovery:lock';
 const REQUIRED_PRODUCTION_CONFIG = [
   'PLAY_SUPPORT_DB_URL',
   'PLAY_SUPPORT_DB_CA',
@@ -13,11 +15,19 @@ const REQUIRED_PRODUCTION_CONFIG = [
   'PLAY_SUPPORT_TOKEN_KEYRING',
   'PLAY_SUPPORT_CAPABILITY_SIGNING_KEY',
   'PLAY_SUPPORT_PUSH_SUBSCRIPTION',
-  'PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT'
+  'PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT',
+  'UPSTASH_REDIS_REST_URL',
+  'UPSTASH_REDIS_REST_TOKEN'
 ];
 
 export function hasPlaySupportProductionConfig(env) {
-  return REQUIRED_PRODUCTION_CONFIG.every(key => typeof env?.[key] === 'string' && env[key].trim().length > 0);
+  const supabaseUrl = (env?.SUPABASE_URL || env?.SUPABASE_URL_V2 || '').trim();
+  return REQUIRED_PRODUCTION_CONFIG.every(key => typeof env?.[key] === 'string' && env[key].trim().length > 0) &&
+    supabaseUrl.replace(/\/$/, '') === PLAY_SUPPORT_PRODUCTION_SUPABASE_URL &&
+    env?.XP_TEST_MODE !== '1' &&
+    env?.XP_REDIS_VERSION === '3' &&
+    env?.XP_REDIS_ENV === 'prod' &&
+    env?.XP_KEY_NS === 'kcswh:prod:xp:v3';
 }
 
 async function productionRedis(env) {
@@ -27,29 +37,59 @@ async function productionRedis(env) {
   return isMemoryStore || xpStoreUnavailable ? null : store;
 }
 
+function withAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
+  let onAbort;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      onAbort = () => reject(signal.reason ?? new Error('aborted'));
+      signal.addEventListener('abort', onAbort, { once: true });
+    })
+  ]).finally(() => {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+  });
+}
+
 export function createProductionRecoveryHeartbeat(build, env, { now = Date.now, getRedis = productionRedis } = {}) {
   const key = validBuildIdentity(build) && (env?.CONTEXT === undefined || env.CONTEXT === 'production')
     ? PRODUCTION_HEARTBEAT_KEY : null;
   const ttlSeconds = Math.floor(PRODUCTION_HEARTBEAT_TTL_MS / 1000);
 
   return {
-    async refresh() {
+    async acquireRunLock(signal) {
       try {
-        if (!key) return false;
-        const redis = await getRedis(env);
+        if (!key || signal?.aborted) return 'unavailable';
+        const redis = await withAbort(getRedis(env), signal);
+        if (!redis || typeof redis.setNxEx !== 'function') return 'unavailable';
+        const result = await withAbort(
+          redis.setNxEx(PRODUCTION_INTERVAL_KEY, PRODUCTION_INTERVAL_SECONDS, String(now()), { signal }),
+          signal
+        );
+        return result === 'OK' ? 'acquired' : 'throttled';
+      } catch {
+        return 'unavailable';
+      }
+    },
+
+    async refresh(signal = AbortSignal.timeout(2000)) {
+      try {
+        if (!key || signal?.aborted) return false;
+        const redis = await withAbort(getRedis(env), signal);
         if (!redis) return false;
         const deadline = now() + PRODUCTION_HEARTBEAT_TTL_MS;
-        return await redis.setex(key, ttlSeconds, String(deadline), { signal: AbortSignal.timeout(2000) }) === 'OK';
+        return await withAbort(redis.setex(key, ttlSeconds, String(deadline), { signal }), signal) === 'OK';
       } catch {
         return false;
       }
     },
 
-    async healthy() {
+    async healthy(signal = AbortSignal.timeout(2000)) {
       try {
-        if (!key) return false;
-        const redis = await getRedis(env);
-        const recorded = Number(await redis?.get(key, { signal: AbortSignal.timeout(2000) }));
+        if (!key || signal?.aborted) return false;
+        const redis = await withAbort(getRedis(env), signal);
+        const recorded = Number(await withAbort(redis?.get(key, { signal }), signal));
         const time = now();
         return Number.isSafeInteger(recorded) && recorded > time &&
           recorded <= time + PRODUCTION_HEARTBEAT_TTL_MS;
@@ -76,14 +116,16 @@ export function matchesPlaySupportProduction(request, context, build, env, path)
 
 export function matchesPlaySupportProductionSchedule(context, build, env) {
   return validBuildIdentity(build) &&
-    (context?.site?.id === undefined || context.site.id === PLAY_SUPPORT_SITE_ID) &&
-    (context?.deploy?.context === undefined || context.deploy.context === 'production') &&
-    (context?.deploy?.id === undefined || context.deploy.id === build.deployId) &&
-    context?.deploy?.published !== false &&
+    (context?.site === undefined || context.site?.id === PLAY_SUPPORT_SITE_ID) &&
+    (context?.deploy === undefined || (
+      context.deploy?.context === 'production' &&
+      context.deploy?.id === build.deployId &&
+      context.deploy?.published !== false
+    )) &&
     (env?.CONTEXT === undefined || env.CONTEXT === 'production');
 }
 
 export function createPlaySupportProductionRuntime(env, connect) {
   const connection = playSupportProductionConnection(env.PLAY_SUPPORT_DB_URL, env.PLAY_SUPPORT_DB_CA);
-  return createPlaySupportRuntime(playSupportProduction, connection, env, connect);
+  return createPlaySupportRuntime(playSupportProduction, connection, env, connect, { strictKeyring: true });
 }

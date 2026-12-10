@@ -6,7 +6,8 @@ import { createPlaySupportPushVerifier } from './_shared/play-support-rtdn-auth.
 import { createPlaySupportRtdnRuntime } from './_shared/play-support-rtdn-runtime.mjs';
 
 import {
-  createPlaySupportProductionRuntime, matchesPlaySupportProduction, PLAY_SUPPORT_PRODUCTION_ORIGIN
+  createPlaySupportProductionRuntime, hasPlaySupportProductionConfig,
+  matchesPlaySupportProduction, PLAY_SUPPORT_PRODUCTION_ORIGIN
 } from './_shared/play-support-production-runtime.mjs';
 import { createStageRecoveryHeartbeat } from './_shared/play-support-stage-heartbeat.mjs';
 import { createPlaySupportStageRuntime, matchesPlaySupportStage } from './_shared/play-support-stage-runtime.mjs';
@@ -23,6 +24,9 @@ export function createPlaySupportRtdnEntry(build, env, connect = postgres, { fet
       return new Response(null, { status: 404 });
     }
     if (request.method !== 'POST') return new Response(null, { status: 405 });
+    if (isProduction && !hasPlaySupportProductionConfig(env)) {
+      return new Response(null, { status: 503 });
+    }
     try {
       if (!handler) {
         const runtime = isStage

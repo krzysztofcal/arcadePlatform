@@ -7,7 +7,7 @@ import { createPlaySupportWorkStore } from './play-support-work-store.mjs';
 export const PLAY_SUPPORT_SITE_ID = 'f7e19a84-28f7-41f7-978a-f3b4552a404d';
 export const playSupportStage = Object.freeze({ environment: 'stage', packageName: 'pl.kcswh.arcadepoker.stage' });
 
-function parseKeyring(raw) {
+function parseStrictKeyring(raw) {
   const keyring = JSON.parse(raw);
   if (!keyring || typeof keyring !== 'object' || Array.isArray(keyring) ||
       !Number.isSafeInteger(keyring.activeVersion) || keyring.activeVersion < 1 ||
@@ -24,9 +24,19 @@ function parseKeyring(raw) {
   return createPlaySupportTokenCodec({ activeVersion: keyring.activeVersion, keys });
 }
 
-export function createPlaySupportRuntime(target, connection, env, connect) {
+function parseStageKeyring(raw) {
+  const keyring = JSON.parse(raw);
+  return createPlaySupportTokenCodec({
+    activeVersion: keyring.activeVersion,
+    keys: new Map(Object.entries(keyring.keys).map(([version, key]) => [Number(version), Buffer.from(key, 'base64')]))
+  });
+}
+
+export function createPlaySupportRuntime(target, connection, env, connect, { strictKeyring = false } = {}) {
   const credentials = JSON.parse(env.PLAY_SUPPORT_PUBLISHER_CREDENTIALS);
-  const codec = parseKeyring(env.PLAY_SUPPORT_TOKEN_KEYRING);
+  const codec = strictKeyring
+    ? parseStrictKeyring(env.PLAY_SUPPORT_TOKEN_KEYRING)
+    : parseStageKeyring(env.PLAY_SUPPORT_TOKEN_KEYRING);
   const publisher = createPlaySupportPublisher({ ...target, credentials });
   let sql;
   const beginSupportSql = fn => {
