@@ -62,7 +62,9 @@ public class PokerSupportBillingPlugin extends Plugin {
     private static final class Operation {
         final PluginCall call;
         final int number;
+        /* STAGE_BILLING_START */
         final PlayBillingPreviewTarget target = new PlayBillingPreviewTarget();
+        /* STAGE_BILLING_END */
         BillingClient client;
         boolean launchOpen;
         boolean submitting;
@@ -114,6 +116,34 @@ public class PokerSupportBillingPlugin extends Plugin {
                 endLateClient();
             }
             call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void getSupportStatus(PluginCall call) {
+        String token = call.getString("accessToken");
+        String account = call.getString("account");
+        main.post(() -> {
+            if (!accountPage() || !PlayCheckoutFence.uuid(account) || !account.equals(currentAccount) || !account.equals(jwtSubject(token))) {
+                call.reject("account_changed");
+                return;
+            }
+            Operation op = new Operation(call, 0);
+            io.execute(() -> {
+                String state = "checkout_disabled";
+                try {
+                    JSONObject reply = backend(op, "intent", token, object("action", "status"));
+                    Object checkout = reply.opt("checkout");
+                    if (reply.optInt("_status", -1) == 200 && checkout instanceof String && "AVAILABLE".equals(checkout)) {
+                        state = "available";
+                    }
+                } catch (Exception ignored) { }
+                String result = state;
+                main.post(() -> {
+                    if (!account.equals(currentAccount)) call.reject("account_changed");
+                    else call.resolve(object("state", result));
+                });
+            });
         });
     }
 
@@ -226,6 +256,10 @@ public class PokerSupportBillingPlugin extends Plugin {
                 finish(op,"checkout_reserved");
                 return;
             }
+            if ("SALES_DISABLED".equals(outcome) || "REFUSED".equals(outcome)) {
+                finish(op,"checkout_disabled");
+                return;
+            }
             String binding = reply.optString("accountBinding");
             String permit = reply.optString("permit");
             long deadline = launchDeadline(reply,permit,binding,sku,attempt);
@@ -318,10 +352,23 @@ public class PokerSupportBillingPlugin extends Plugin {
     private JSONObject backend(Operation op, String route, String token, JSObject payload) throws Exception {
         ApplicationInfo app = getContext().getPackageManager().getApplicationInfo(getContext().getPackageName(),
             PackageManager.GET_META_DATA);
-        if (!"pl.kcswh.arcadepoker.stage".equals(app.packageName) || app.metaData == null || !bearer(token,4096)) throw new IOException();
-        String origin = op.target.resolve(app.metaData.getString("poker_billing_preview",""),
-            app.metaData.getString("poker_billing_branch",""), getContext().getString(R.string.poker_source_sha),
-            PokerSupportBillingPlugin::publicMetadata);
+        String channel = getContext().getString(R.string.poker_build_channel);
+        if (app.metaData == null || !bearer(token,4096)) throw new IOException();
+        String origin;
+        if ("production".equals(channel)) {
+            if (!"pl.kcswh.arcadepoker".equals(app.packageName)) throw new IOException();
+            origin = app.metaData.getString("poker_billing_origin","");
+            if (!"https://play.kcswh.pl".equals(origin)) throw new IOException();
+        /* STAGE_BILLING_START */
+        } else if ("stage".equals(channel)) {
+            if (!"pl.kcswh.arcadepoker.stage".equals(app.packageName)) throw new IOException();
+            origin = op.target.resolve(app.metaData.getString("poker_billing_preview",""),
+                app.metaData.getString("poker_billing_branch",""), getContext().getString(R.string.poker_source_sha),
+                PokerSupportBillingPlugin::publicMetadata);
+        /* STAGE_BILLING_END */
+        } else {
+            throw new IOException();
+        }
         long started = SystemClock.elapsedRealtime();
         HttpURLConnection conn = (HttpURLConnection) new URL(origin+"/.netlify/functions/play-support-"+route).openConnection();
         try {
@@ -335,10 +382,23 @@ public class PokerSupportBillingPlugin extends Plugin {
             try (var out = conn.getOutputStream()) { out.write(payload.toString().getBytes(StandardCharsets.UTF_8)); }
             int status = conn.getResponseCode();
             if (route.equals("verify") && status==202) return new JSONObject();
+            if (route.equals("intent") && status==403) {
+                try (var in = conn.getErrorStream()) {
+                    String body = in == null ? "" : readBounded(in,4096).trim();
+                    JSONObject reply = body.isEmpty() ? new JSONObject() : new JSONObject(body);
+                    Object rawOutcome = reply.opt("outcome");
+                    if (!(rawOutcome instanceof String) || ((String) rawOutcome).isEmpty()) reply.put("outcome","REFUSED");
+                    reply.put("_status",status);
+                    return reply;
+                } catch (IOException | JSONException ignored) {
+                    return new JSONObject().put("outcome","REFUSED").put("_status",status);
+                }
+            }
             if (route.equals("intent") && (status==200 || status==409)) {
                 try (var in = status==409 ? conn.getErrorStream() : conn.getInputStream()) {
                     if (in == null) throw new IOException();
                     JSONObject reply = new JSONObject(readBounded(in,4096));
+                    reply.put("_status",status);
                     reply.put("_serverDate",conn.getHeaderFieldDate("Date",-1));
                     reply.put("_started",started);
                     return reply;
@@ -440,17 +500,30 @@ public class PokerSupportBillingPlugin extends Plugin {
         catch (JSONException | IllegalArgumentException error) { return null; }
     }
 
-    private static long launchDeadline(JSONObject reply,String permit,String binding,String sku,
-                                       PlayCheckoutFence.Attempt attempt) {
+    private long launchDeadline(JSONObject reply,String permit,String binding,String sku,
+                                PlayCheckoutFence.Attempt attempt) {
         try {
+            String channel = getContext().getString(R.string.poker_build_channel);
+            String expectedIssuer;
+            String expectedAudience;
+            if ("production".equals(channel)) {
+                expectedIssuer = "arcade-play-support-production";
+                expectedAudience = "pl.kcswh.arcadepoker";
+            } else if ("stage".equals(channel)) {
+                expectedIssuer = "arcade-play-support-stage";
+                expectedAudience = "pl.kcswh.arcadepoker.stage";
+            } else {
+                return 0;
+            }
+            if (!expectedAudience.equals(getContext().getPackageName())) return 0;
             JSONObject claims = jwtClaims(permit);
             long serverDate = reply.optLong("_serverDate",-1);
             long started = reply.optLong("_started",-1);
             long issued = claims.optLong("iat",-1);
             long expiry = claims.optLong("exp",-1);
             if (!bearer(permit,2048) || !"launch".equals(claims.optString("purpose")) ||
-                !"arcade-play-support-stage".equals(claims.optString("iss")) ||
-                !"pl.kcswh.arcadepoker.stage".equals(claims.optString("aud")) ||
+                !expectedIssuer.equals(claims.optString("iss")) ||
+                !expectedAudience.equals(claims.optString("aud")) ||
                 !binding.equals(claims.optString("binding")) || !sku.equals(claims.optString("sku")) ||
                 !attempt.id.equals(claims.optString("attempt")) ||
                 started < 0 || issued < 0 || expiry < issued || expiry-issued > 60 || serverDate < 0 ||

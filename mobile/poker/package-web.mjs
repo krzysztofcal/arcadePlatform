@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import security from './security.cjs';
 import { assertLobbyPackaged, lobbyEntry } from './licensed-audio.mjs';
-import { assertChannelIdentity, buildIdentity, releaseVersion, stageBillingEnabled, resolveChannel } from './configure-android.mjs';
+import { assertChannelIdentity, billingEnabled, buildIdentity, releaseVersion, resolveChannel } from './configure-android.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const out = path.join(here, 'www');
@@ -17,7 +17,7 @@ const appId = capacitorConfig?.appId;
 const channel = resolveChannel(process.env);
 assertChannelIdentity(channel, appId);
 const version = releaseVersion(channel);
-const stageBilling = stageBillingEnabled(channel);
+const billing = billingEnabled(channel);
 let config;
 let key;
 let binding = null;
@@ -72,11 +72,11 @@ if (channel === 'production') {
 await put(diagnosticsPath, diagnostics);
 if (channel === 'stage') await put(selfTestPath, await readFile(path.join(here, 'diagnostics-selftest.js')));
 await put('mobile/config.js', 'window.MOBILE_POKER_CONFIG = ' + JSON.stringify(config) + ';\n'
-  + 'window.MOBILE_POKER_BUILD = Object.freeze(' + JSON.stringify(buildIdentity(channel, version, stageBilling, config.sha)) + ');\n');
+  + 'window.MOBILE_POKER_BUILD = Object.freeze(' + JSON.stringify(buildIdentity(channel, version, billing, config.sha)) + ');\n');
 await put('mobile/security.js', await readFile(path.join(here, 'security.cjs')));
 await put('mobile/audio.js', await readFile(path.join(here, 'audio.js')));
 await put('mobile/runtime.js', await readFile(path.join(here, 'runtime.js')));
-if (stageBilling) await put('mobile/support-billing.js', await readFile(path.join(here, 'support-billing.js')));
+if (billing) await put('mobile/support-billing.js', await readFile(path.join(here, 'support-billing.js')));
 await put('mobile/mobile.css', await readFile(path.join(here, 'mobile.css')));
 await put('js/auth/supabase-config.js', 'window.SUPABASE_CONFIG = ' + JSON.stringify({ SUPABASE_URL: config.supabaseUrl, SUPABASE_ANON_KEY: config.supabaseAnonKey, AUTH_GOOGLE_ENABLED: true }) + ';\n');
 await put('js/build-info.js', 'window.BUILD_INFO = ' + JSON.stringify({ commit: config.sha, pokerWsUrl: config.wsUrl, mobileVersion: version.name }) + '; window.__POKER_WS_URL = ' + JSON.stringify(config.wsUrl) + ';\n');
@@ -172,7 +172,7 @@ for (const name of pages) {
   const hashes = [...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(m => "'sha256-" + createHash('sha256').update(m[1]).digest('base64') + "'");
   const csp = `default-src 'self'; script-src 'self' ${hashes.join(' ')} ${name === 'poker/index.html' ? "'" + launch.match(/integrity="([^"]+)"/)[1] + "'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${config.supabaseUrl}; connect-src 'self' ${config.apiOrigin} ${config.supabaseUrl} ${config.wsUrl}; font-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'`;
   html = html.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<script src="/mobile/diagnostics.js"></script>\n<script src="/mobile/config.js"></script>\n<script src="/mobile/security.js"></script>\n<script src="/mobile/audio.js" defer></script>\n<script src="/mobile/runtime.js" defer></script>\n<link rel="stylesheet" href="/mobile/mobile.css">');
-  if (stageBilling && (name === 'account.html' || name === 'poker/index.html')) {
+  if (billing && (name === 'account.html' || name === 'poker/index.html')) {
     // The deferred page controller binds the shop during its initialization.
     const controller = name === 'account.html' ? 'js/account-page.js' : '/poker/poker.js';
     const entry = `<script src="${controller}"`;
@@ -217,5 +217,8 @@ for (const name of [...pages, 'index.html']) {
 }
 const pkgVersion = JSON.parse(await readFile(path.join(here, 'package.json'), 'utf8')).version;
 const channelFields = channel === 'production' || process.env.MOBILE_STAGE_AAB === '1' ? { channel, versionName: version.name } : {};
-await put('build-receipt.json', JSON.stringify({ sha: config.sha, ...channelFields, ...(process.env.MOBILE_STAGE_AAB === '1' ? { stageBilling } : {}), prNumber: binding?.prNumber || null, preview: binding || null, appId: capacitorConfig.appId, version: pkgVersion, versionCode: version.code, apiOrigin: config.apiOrigin, supabaseUrl: config.supabaseUrl, supabaseProjectRef: key.ref, wsUrl: config.wsUrl, audio: { files: audioFiles }, securityChecks: { csp: 'PASS', sri: 'PASS', checkedPages: pages.length + 1 }, sourcePages: pages, updateModel: 'bundled assets; new APK required' }, null, 2));
+const billingFields = process.env.MOBILE_STAGE_AAB === '1'
+  ? { stageBilling: billing }
+  : (channel === 'production' && billing ? { productionBilling: true } : {});
+await put('build-receipt.json', JSON.stringify({ sha: config.sha, ...channelFields, ...billingFields, prNumber: binding?.prNumber || null, preview: binding || null, appId: capacitorConfig.appId, version: pkgVersion, versionCode: version.code, apiOrigin: config.apiOrigin, supabaseUrl: config.supabaseUrl, supabaseProjectRef: key.ref, wsUrl: config.wsUrl, audio: { files: audioFiles }, securityChecks: { csp: 'PASS', sri: 'PASS', checkedPages: pages.length + 1 }, sourcePages: pages, updateModel: 'bundled assets; new APK required' }, null, 2));
 process.stdout.write('Packaged shared Poker/account assets at SHA ' + config.sha + '\n');

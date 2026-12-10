@@ -15,6 +15,10 @@ on:
         description: Play Store versionCode (integer <= 2100000000)
         required: true
         type: string
+      productionBilling:
+        description: Include Google Play supporter billing in the Production AAB (checkout stays disabled until backend activation)
+        type: boolean
+        default: false
 
 # Manual dispatch from main only: no pull_request trigger, so PR code never receives MOBILE_LOBBY_MUSIC_KEY here.
 permissions:
@@ -35,6 +39,7 @@ jobs:
       # Inputs pass through unchanged; empty or invalid values fail releaseVersion().
       MOBILE_VERSION_NAME: ${{ inputs.versionName }}
       MOBILE_VERSION_CODE: ${{ inputs.versionCode }}
+      MOBILE_PRODUCTION_BILLING: ${{ inputs.productionBilling && '1' || '0' }}
       DISPATCH_INPUT_SHA: ${{ inputs.sourceSha }}
       # #1300: public Google Web OAuth client ID (repository variable, not a secret); missing/invalid fails configure-android.mjs.
       MOBILE_GOOGLE_WEB_CLIENT_ID: ${{ vars.MOBILE_GOOGLE_WEB_CLIENT_ID }}
@@ -61,7 +66,7 @@ jobs:
           test "$(df -Pk . | awk 'NR==2 {print $4}')" -ge 6291456
           test "$RUNNER_ENVIRONMENT" = github-hosted
       - name: Fundamental security checks
-        run: node --test tests/mobile-poker-security.test.mjs tests/mobile-poker-preview.test.mjs tests/mobile-poker-audio.test.mjs tests/mobile-poker-channel.test.mjs
+        run: env -u MOBILE_PRODUCTION_BILLING -u MOBILE_VERSION_NAME -u MOBILE_VERSION_CODE node --test tests/mobile-poker-security.test.mjs tests/mobile-poker-preview.test.mjs tests/mobile-poker-audio.test.mjs tests/mobile-poker-channel.test.mjs
       - uses: actions/setup-node@v4
         with:
           node-version: '22.23.1'
@@ -71,6 +76,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21.0.10+7.0.LTS'
+      - name: Native Play checkout fence regression
+        if: inputs.productionBilling
+        run: |
+          javac -d "$RUNNER_TEMP/play-checkout" mobile/poker/PlayCheckoutFence{,Test}.java
+          java -cp "$RUNNER_TEMP/play-checkout" pl.kcswh.arcadepoker.stage.PlayCheckoutFenceTest
       - name: Locked mobile dependencies
         working-directory: mobile/poker
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -199,15 +209,32 @@ jobs:
             const permissions = [...manifest.matchAll(/<uses-permission(?:-sdk-\d+)?\b[^>]*\bandroid:name="([^"]+)"/g)].map(m => m[1]);
 
             // 8. Packaged config.js must equal the pinned Production endpoints exactly.
+            const productionBilling = process.env.MOBILE_PRODUCTION_BILLING === "1";
             const configJs = cp.execFileSync("unzip", ["-p", aabPath, "base/assets/public/mobile/config.js"], { encoding: "utf8" });
             const packaged = verifyPackagedConfig(configJs, "production", {
               name: expectedName, code: Number(expectedCode)
-            }, false, process.env.SOURCE_SHA);
+            }, productionBilling, process.env.SOURCE_SHA);
             const pinned = JSON.parse(fs.readFileSync("production-public.json", "utf8"));
             for (const field of ["apiOrigin", "supabaseUrl", "wsUrl", "supabaseAnonKey"]) {
               if (packaged[field] !== pinned[field]) throw new Error("Packaged config.js " + field + " differs from production-public.json");
             }
             if (packaged.sha !== process.env.SOURCE_SHA) throw new Error("Packaged config.js sha differs from SOURCE_SHA");
+
+            // 8b. Billing metadata and packaged script must match the productionBilling flag.
+            const billingMeta = [...manifest.matchAll(/<meta-data\b[^>]*\bandroid:name="(poker_billing_(?:origin|preview|branch))"[^>]*>/g)];
+            if (productionBilling) {
+              if (billingMeta.length !== 1 || billingMeta[0][1] !== "poker_billing_origin" ||
+                  !billingMeta[0][0].includes("android:value=\"" + pinned.apiOrigin + "\"")) {
+                throw new Error("Manifest Production billing origin mismatch");
+              }
+            } else if (billingMeta.length !== 0) {
+              throw new Error("Manifest contains unexpected billing metadata");
+            }
+            const aabList = cp.execFileSync("unzip", ["-l", aabPath], { encoding: "utf8" });
+            const hasSupportBilling = /\bbase\/assets\/public\/mobile\/support-billing\.js\b/.test(aabList);
+            if (hasSupportBilling !== productionBilling) {
+              throw new Error("AAB support-billing.js mismatch: expected " + productionBilling + ", got " + hasSupportBilling);
+            }
 
             // 9. jarsigner -verify output must contain "jar is unsigned"
             const jarsignerOut = cp.execFileSync("jarsigner", ["-verify", aabPath], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -232,6 +259,7 @@ jobs:
               targetSdk,
               permissions,
               diagnostics: { provider: "firebase-crashlytics", manifestDefault: false, buildEligibility: false },
+              ...(productionBilling ? { productionBilling: true } : {}),
               aabSha256,
               signed: false,
               googleWebClientId: process.env.MOBILE_GOOGLE_WEB_CLIENT_ID,
@@ -283,6 +311,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21.0.10+7.0.LTS'
+      - name: Native Play checkout fence regression
+        if: inputs.productionBilling
+        run: |
+          javac -d "$RUNNER_TEMP/play-checkout" mobile/poker/PlayCheckoutFence{,Test}.java
+          java -cp "$RUNNER_TEMP/play-checkout" pl.kcswh.arcadepoker.stage.PlayCheckoutFenceTest
       # GitHub auto-creates a referenced Environment without protection, so verify it before any secret is used.
       - name: Protected environment and OWNER approval (fails closed)
         env:

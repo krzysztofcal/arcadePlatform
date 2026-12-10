@@ -13,7 +13,7 @@ class ProfileEvent extends Event {
 
 const sourcePromise = readFile(new URL('../mobile/poker/support-billing.js', import.meta.url), 'utf8');
 
-async function loadHarness({ session, purchaseImpl, restoreImpl, native = true, lobby = false, inviteEnv = {} }) {
+async function loadHarness({ session, purchaseImpl, restoreImpl, statusImpl, native = true, lobby = false, inviteEnv = {} }) {
   const source = await sourcePromise;
   const created = [];
   const listeners = {};
@@ -22,6 +22,7 @@ async function loadHarness({ session, purchaseImpl, restoreImpl, native = true, 
   documentEvents.addEventListener('profile:updated', (event) => profileUpdates.push(event.detail));
   const restoreCalls = [];
   const purchaseCalls = [];
+  const statusCalls = [];
   let sessionCalls = 0;
   let authChange = null;
   const refreshes = [];
@@ -54,6 +55,10 @@ async function loadHarness({ session, purchaseImpl, restoreImpl, native = true, 
         ]
       };
     },
+    getSupportStatus(input) {
+      statusCalls.push(input);
+      return statusImpl ? statusImpl(input) : Promise.resolve({ state: 'available' });
+    },
     startSupportPurchase(input) { purchaseCalls.push(input); return purchaseImpl(input); },
     restoreSupportPurchases(input) { restoreCalls.push(input); return restoreImpl(input); }
   };
@@ -83,7 +88,7 @@ async function loadHarness({ session, purchaseImpl, restoreImpl, native = true, 
   vm.runInNewContext(source, { window, document, CustomEvent: ProfileEvent, TextEncoder, Date: inviteEnv.Date || Date });
   await new Promise((resolve) => setTimeout(resolve, 0));
   return {
-    listeners, restoreCalls, purchaseCalls, refreshes, profileUpdates,
+    listeners, restoreCalls, purchaseCalls, statusCalls, refreshes, profileUpdates,
     shop: window.SupporterShop, makeNode, created,
     getSessionCalls: () => sessionCalls,
     emitAuthChange: (event, user) => authChange(event, user),
@@ -290,4 +295,138 @@ test('supporter invitation requires three UTC days and respects the snooze and p
   for (let visit = 0; visit < 3; visit++, time += day) await absent.shop.considerInvite();
   assert.equal(values.size, 0);
   assert.ok(!absent.created.some(node => node.id === 'supporterInviteDialog'));
+});
+
+test('shop queries availability on every open: AVAILABLE enables Buy, disabled/invalid/error keeps Buy hidden, later open re-enables, restore stays independent', async () => {
+  const session = { user: { id: '33333333-3333-3333-3333-333333333333' }, access_token: 'jwt-access-3' };
+  const statusOutcomes = [
+    async () => ({ state: 'checkout_disabled' }), // 403 SALES_DISABLED or empty/invalid 403
+    async () => ({ state: 'unexpected' }),        // invalid non-AVAILABLE status
+    async () => { throw new Error('network'); },  // network/plugin error
+    async () => ({ state: 'available' })          // later open after backend activation
+  ];
+  let statusIndex = 0;
+  const h = await loadHarness({
+    session,
+    statusImpl: () => statusOutcomes[statusIndex++](),
+    purchaseImpl: async () => ({ state: 'checkout_disabled' }),
+    restoreImpl: async ({ pendingOnly }) => ({ state: pendingOnly ? 'no_purchases' : 'restore_checked' })
+  });
+  h.restoreCalls.length = 0;
+  const opener = h.makeNode('button');
+  h.shop.bind(opener);
+  const dialog = h.created.find((node) => node.tag === 'dialog');
+  const statusNode = h.created.find((node) => node.role === 'status');
+  const assertBuyDisabled = () => {
+    const tierRows = h.created.filter((node) => node.className === 'supporter-badges__tier');
+    assert.equal(tierRows.length, 3);
+    for (const row of tierRows) {
+      const [, , , , buyBtn] = row.children;
+      assert.equal(buyBtn.hidden, true);
+      assert.equal(buyBtn.disabled, true);
+    }
+    assert.equal(statusNode.textContent, 'supporterShop_checkout_disabled');
+    assert.ok(h.created.some((node) => node.textContent === 'Owned'));
+    assert.ok(h.created.some((node) => node.textContent === 'Equipped'));
+  };
+
+  // Opens 1-3: SALES_DISABLED, invalid status, and error keep Buy disabled with neutral message.
+  for (let i = 0; i < 3; i++) {
+    opener.listeners.click[0]();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(h.statusCalls.length, i + 1);
+    assertBuyDisabled();
+    dialog.close();
+  }
+
+  // Open 4: AVAILABLE re-enables Buy buttons (no sticky session-level disable).
+  opener.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.statusCalls.length, 4);
+  const buyBronze = h.buttons().find((node) => (node['aria-label'] || '').includes('Bronze'));
+  assert.ok(buyBronze);
+  assert.equal(statusNode.textContent, '');
+
+  // If begin still refuses server-side after AVAILABLE, that open disables Buy buttons cleanly.
+  await buyBronze.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.purchaseCalls.length, 1);
+  assertBuyDisabled();
+
+  // Restore and late-purchase recovery stay independent while checkout is disabled.
+  const disabled = await loadHarness({
+    session,
+    statusImpl: async () => ({ state: 'checkout_disabled' }),
+    purchaseImpl: async () => ({ state: 'checkout_disabled' }),
+    restoreImpl: async ({ pendingOnly }) => ({ state: pendingOnly ? 'no_purchases' : 'restore_checked' })
+  });
+  disabled.restoreCalls.length = 0;
+  const disabledOpener = disabled.makeNode('button');
+  disabled.shop.bind(disabledOpener);
+  disabledOpener.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const restore = disabled.buttons().find((node) => node.textContent === 'supporterShopRestore');
+  assert.ok(restore && !restore.disabled);
+  await restore.listeners.click[0]();
+  assert.equal(disabled.restoreCalls.length, 1);
+  assert.equal(disabled.restoreCalls[0].pendingOnly, false);
+  disabled.listeners.supportResume({});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(disabled.restoreCalls.length, 2);
+  assert.equal(disabled.restoreCalls[1].pendingOnly, true);
+  assert.equal(disabled.buttons().some((node) => node.textContent === 'Buy'), false);
+});
+
+test('repeated same-user auth events do not re-query status, and stale begin refusal from an older open does not disable a newer open', async () => {
+  const session = { user: { id: '44444444-4444-4444-4444-444444444444' }, access_token: 'jwt-access-4' };
+  let finishStaleBegin;
+  const h = await loadHarness({
+    session,
+    statusImpl: async () => ({ state: 'available' }),
+    purchaseImpl: () => new Promise((resolve) => { finishStaleBegin = resolve; }),
+    restoreImpl: async ({ pendingOnly }) => ({ state: pendingOnly ? 'no_purchases' : 'restore_checked' })
+  });
+  const opener = h.makeNode('button');
+  h.shop.bind(opener);
+  const dialog = h.created.find((node) => node.tag === 'dialog');
+  const statusNode = h.created.find((node) => node.role === 'status');
+
+  // Open 1: queries status once. Same-user auth events do NOT re-query status.
+  opener.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.statusCalls.length, 1);
+  h.emitAuthChange('TOKEN_REFRESHED', session.user);
+  h.emitAuthChange('SIGNED_IN', session.user);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.statusCalls.length, 1);
+
+  // Account sign-out then sign-in while dialog is open DOES re-query status.
+  h.emitAuthChange('SIGNED_OUT', null);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.statusCalls.length, 1);
+  h.emitAuthChange('SIGNED_IN', session.user);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.statusCalls.length, 2);
+
+  // Start begin on Open 1, close and reopen (Open 2 gets AVAILABLE), then resolve stale Open 1 refusal.
+  const buyBronze1 = h.buttons().find((node) => (node['aria-label'] || '').includes('Bronze'));
+  assert.ok(buyBronze1);
+  buyBronze1.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.purchaseCalls.length, 1);
+
+  dialog.close();
+  opener.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.statusCalls.length, 3);
+
+  finishStaleBegin({ state: 'checkout_disabled' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  // Newer Open 2 remains AVAILABLE, no checkout_disabled message, and busy lock is released.
+  const buyBronze2 = h.buttons().find((node) => (node['aria-label'] || '').includes('Bronze'));
+  assert.ok(buyBronze2 && !buyBronze2.disabled);
+  assert.equal(statusNode.textContent, '');
+  const restore = h.buttons().find((node) => node.textContent === 'supporterShopRestore');
+  assert.ok(restore && !restore.disabled);
 });
