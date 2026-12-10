@@ -134,7 +134,9 @@ public class PokerSupportBillingPlugin extends Plugin {
                 try {
                     JSONObject reply = backend(op, "intent", token, object("action", "status"));
                     Object checkout = reply.opt("checkout");
-                    if (checkout instanceof String && "AVAILABLE".equals(checkout)) state = "available";
+                    if (reply.optInt("_status", -1) == 200 && checkout instanceof String && "AVAILABLE".equals(checkout)) {
+                        state = "available";
+                    }
                 } catch (Exception ignored) { }
                 String result = state;
                 main.post(() -> {
@@ -386,15 +388,17 @@ public class PokerSupportBillingPlugin extends Plugin {
                     JSONObject reply = body.isEmpty() ? new JSONObject() : new JSONObject(body);
                     Object rawOutcome = reply.opt("outcome");
                     if (!(rawOutcome instanceof String) || ((String) rawOutcome).isEmpty()) reply.put("outcome","REFUSED");
+                    reply.put("_status",status);
                     return reply;
                 } catch (JSONException ignored) {
-                    return new JSONObject().put("outcome","REFUSED");
+                    return new JSONObject().put("outcome","REFUSED").put("_status",status);
                 }
             }
             if (route.equals("intent") && (status==200 || status==409)) {
                 try (var in = status==409 ? conn.getErrorStream() : conn.getInputStream()) {
                     if (in == null) throw new IOException();
                     JSONObject reply = new JSONObject(readBounded(in,4096));
+                    reply.put("_status",status);
                     reply.put("_serverDate",conn.getHeaderFieldDate("Date",-1));
                     reply.put("_started",started);
                     return reply;

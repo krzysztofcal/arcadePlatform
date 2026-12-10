@@ -278,8 +278,9 @@
     if (event === 'SIGNED_OUT') { accountBlocked = true; pendingRecovery = false; }
     if (event === 'SIGNED_IN' && user) accountBlocked = false;
     var next = accountBlocked || !user ? null : user.id;
+    var changed = account !== next;
     Promise.resolve(changeAccount(next)).catch(function(){});
-    if (dialog.open && canCheckout && next) checkStatus();
+    if (changed && dialog.open && canCheckout && next) checkStatus();
   });
   window.addEventListener('pagehide',function(){
     Promise.resolve(changeAccount(null)).catch(function(){});
@@ -348,6 +349,7 @@
     if (busy || accountBlocked) return;
     lock(true);
     var marker = generation;
+    var openMarker = openGeneration;
     try {
       var client = auth.getClient();
       var result = client && await client.auth.getSession();
@@ -365,11 +367,14 @@
       var reply = sku
         ? await billing.startSupportPurchase(Object.assign(input,{sku:sku}))
         : await billing.restoreSupportPurchases(Object.assign(input,{pendingOnly:pendingOnly}));
+      var sameOpen = !sku || (openMarker === openGeneration && dialog.open);
       if (marker === generation && sku && reply.state === 'checkout_disabled') {
-        checkoutAvailable = false;
+        if (sameOpen) checkoutAvailable = false;
       }
       if (marker === generation && (!pendingOnly || reply.state === 'restore_checked')) {
-        message = states.indexOf(reply.state) !== -1 ? reply.state : 'unavailable';
+        if (reply.state !== 'checkout_disabled' || sameOpen) {
+          message = states.indexOf(reply.state) !== -1 ? reply.state : 'unavailable';
+        }
       }
       if (marker === generation && (reply.state === 'submitted' || reply.state === 'restore_checked')) {
         inviteProfilePending = true;

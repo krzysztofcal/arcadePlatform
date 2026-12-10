@@ -376,3 +376,57 @@ test('shop queries availability on every open: AVAILABLE enables Buy, disabled/i
   assert.equal(disabled.restoreCalls[1].pendingOnly, true);
   assert.equal(disabled.buttons().some((node) => node.textContent === 'Buy'), false);
 });
+
+test('repeated same-user auth events do not re-query status, and stale begin refusal from an older open does not disable a newer open', async () => {
+  const session = { user: { id: '44444444-4444-4444-4444-444444444444' }, access_token: 'jwt-access-4' };
+  let finishStaleBegin;
+  const h = await loadHarness({
+    session,
+    statusImpl: async () => ({ state: 'available' }),
+    purchaseImpl: () => new Promise((resolve) => { finishStaleBegin = resolve; }),
+    restoreImpl: async ({ pendingOnly }) => ({ state: pendingOnly ? 'no_purchases' : 'restore_checked' })
+  });
+  const opener = h.makeNode('button');
+  h.shop.bind(opener);
+  const dialog = h.created.find((node) => node.tag === 'dialog');
+  const statusNode = h.created.find((node) => node.role === 'status');
+
+  // Open 1: queries status once. Same-user auth events do NOT re-query status.
+  opener.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.statusCalls.length, 1);
+  h.emitAuthChange('TOKEN_REFRESHED', session.user);
+  h.emitAuthChange('SIGNED_IN', session.user);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.statusCalls.length, 1);
+
+  // Account sign-out then sign-in while dialog is open DOES re-query status.
+  h.emitAuthChange('SIGNED_OUT', null);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.statusCalls.length, 1);
+  h.emitAuthChange('SIGNED_IN', session.user);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.statusCalls.length, 2);
+
+  // Start begin on Open 1, close and reopen (Open 2 gets AVAILABLE), then resolve stale Open 1 refusal.
+  const buyBronze1 = h.buttons().find((node) => (node['aria-label'] || '').includes('Bronze'));
+  assert.ok(buyBronze1);
+  buyBronze1.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.purchaseCalls.length, 1);
+
+  dialog.close();
+  opener.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.statusCalls.length, 3);
+
+  finishStaleBegin({ state: 'checkout_disabled' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  // Newer Open 2 remains AVAILABLE, no checkout_disabled message, and busy lock is released.
+  const buyBronze2 = h.buttons().find((node) => (node['aria-label'] || '').includes('Bronze'));
+  assert.ok(buyBronze2 && !buyBronze2.disabled);
+  assert.equal(statusNode.textContent, '');
+  const restore = h.buttons().find((node) => node.textContent === 'supporterShopRestore');
+  assert.ok(restore && !restore.disabled);
+});
