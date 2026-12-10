@@ -99,7 +99,7 @@ service-accounts keys create \"\$f\" --iam-account=play-support-production@$proj
 && cat \"\$f\"") || true
 case "$publisher" in
   '{'*'"client_email": "play-support-production@'*) ;;
-  *) stop "Publisher key not created" ;;
+  *) stop "Publisher key state unknown (no complete key returned). Before any rerun, list the keys read-only over the VPS route: gcloud iam service-accounts keys list --managed-by=user --iam-account=play-support-production@$project.iam.gserviceaccount.com" ;;
 esac
 
 key_id=$(PUBLISHER="$publisher" node -e 'process.stdout.write(JSON.parse(process.env.PUBLISHER).private_key_id||"")')
@@ -113,9 +113,9 @@ echo "OK configuration validated"
 
 # 4. Writes: Netlify Production values, keyring backup (never overwritten), then the writer login.
 umask 077
-mkdir -p ~/.play-support
-[ "$replace" = 1 ] && [ -e "$backup" ] && mv "$backup" "$backup.$(date +%s).replaced"
-printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$key" > "$backup"
+mkdir -p ~/.play-support || stop_after_key "cannot create ~/.play-support"
+if [ "$replace" = 1 ] && [ -e "$backup" ]; then mv "$backup" "$backup.$(date +%s).replaced" || stop_after_key "cannot keep the old keyring backup"; fi
+printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$key" > "$backup" || stop_after_key "cannot write the keyring backup"
 unset key
 for name in "${names[@]}"; do
   netlify env:set "$name" "$(node -e 'process.stdout.write(JSON.parse(process.env.NEW)[process.argv[1]])' "$name")" "${ctx[@]}" >/dev/null \
