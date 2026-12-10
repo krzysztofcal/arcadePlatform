@@ -1,6 +1,6 @@
 # T017 Billing release review
 
-Drafts for [#1285](https://github.com/krzysztofcal/arcadePlatform/issues/1285) and the existing [#1140](https://github.com/krzysztofcal/arcadePlatform/issues/1140) Play release. Based on Candidate 48663342408. Draft version labels are Terms 2026-12-10-a4 and Privacy 2026-12-10-a9. Confirm labels at release. The active aliases and accepted versions are left in place for this review.
+Drafts for [#1285](https://github.com/krzysztofcal/arcadePlatform/issues/1285) and the existing [#1140](https://github.com/krzysztofcal/arcadePlatform/issues/1140) Play release. Based on Candidate 48663342408. Draft version labels are Terms 2026-12-10-a4 and Privacy 2026-12-10-a9. Confirm labels at release. The PR prepares the active WWW aliases and Android legal packaging for these versions. Historical versions and acceptance receipts stay available. Production Terms enforcement remains a separate approved operation.
 
 ## Legal and OWNER-accepted support policy
 
@@ -20,7 +20,7 @@ Use the Play refund route or the existing human operator. No automatic financial
 
 ## Minimum retention recommendation
 
-These are proposed operating limits. The draft Privacy Policy uses purpose-based criteria because Production does not currently enforce these limits. Start with a monthly review and record the reason, reviewer and next review date for exceptions. A token fingerprint or order reference can remain personal data even after unlinking. [GDPR Articles 5, 6, 13 and 17](https://eur-lex.europa.eu/eli/reg/2016/679/oj)
+The OWNER accepted the monthly review and audited manual cleanup approach. The numeric review targets below are proposed operating limits. The draft Privacy Policy uses purpose-based criteria because Production does not currently enforce these limits. Start with a monthly review and record the reason, reviewer and next review date for exceptions. A token fingerprint or order reference can remain personal data even after unlinking. [GDPR Articles 5, 6, 13 and 17](https://eur-lex.europa.eu/eli/reg/2016/679/oj)
 
 | Record | Proposed default and justification |
 |---|---|
@@ -43,9 +43,7 @@ No existing Production purge enforces the proposed review targets. Until the man
 
 ## Production WS badge projection
 
-Step C configured the Billing writer for Netlify, which is separate from the WS projection identity. T025 already installed `arcade_ws_api.play_support_public_projection(uuid[])` and its restricted grants. A read-only Production check confirmed `arcade_ws_runtime` is passwordless and NOLOGIN, has USAGE and projection EXECUTE in `arcade_ws_api`, and has no usage on the private or Billing API schemas. It has zero sessions.
-
-The running WS reads `PLAY_SUPPORT_WS_DB_URL` at process startup. In Production it cannot fall back to the Preview DSN file. To enable projection after separate GO, provision a dedicated login for the existing Production `arcade_ws_runtime` role, verify the exact Production DSN and restricted role with a read-only connection check, and set `PLAY_SUPPORT_WS_DB_URL` in the existing protected Production WS service environment. Apply it through the standard gated WS restart and verify health, resume, and projection with separately authorized read-only evidence. Keep the primary WS database connection unchanged. Do not reuse the Billing writer, admin or Stage DSN. No migration or Preview catalog operation is needed. Until enabled, profile lookup continues without the badge projection. Evidence: `ws-server/poker/profile/public-profile-repository.mjs`, `ws-server/server.mjs`, and the T025 migration.
+Use the [prepared Production WS projection procedure](play-support-ws-production-projection.md). It provisions the existing restricted role under separate approval, keeps the signed Production service environment intact and uses one standard gated restart at the new release SHA.
 
 ## Billing Data Safety delta
 
@@ -53,11 +51,11 @@ The running WS reads `PLAY_SUPPORT_WS_DB_URL` at process startup. In Production 
 
 ## OWNER checklist
 
-- [ ] Confirm seller/trader disclosure, actual markets and rating, refund responsibility and checkout disclosures. Approve both legal language versions. The case-handling policy is already accepted.
-- [ ] Approve the minimum retention schedule, lawful accounting and claims exceptions, who reviews them, and how the periods can be enforced. Confirm data sharing and provider roles for the purchase flow.
-- [ ] In Production Play Console, export the latest Data Safety form and check just the Purchase history delta. Separately approve any submission. Use the already accepted EN/PL listing copy and verify the three one-time badge offers, local prices and availability. Approve any Console edits separately.
-- [ ] Read the highest uploaded version code in App Bundle Explorer and confirm the next version pair and upload certificate. Use the existing AAB workflow with `productionBilling: true` at the approved exact SHA when authorized. Preserve the signing and Play submission approvals.
-- [ ] Approve restricted Production WS projection provisioning and the standard gated restart separately. Confirm badge projection before any advertised Production badge rollout.
-- [ ] When ready to release the legal drafts, confirm version labels and update the public aliases and Android legal packaging through the existing review path. Retain the old copies and acceptance records. Coordinate with the separate WWW decision because advancing `main` invalidates the accepted Candidate. Sales activation still requires the separate Publisher, published recovery and RTDN gates.
+- [ ] **Legal.** Confirm the seller and trader details displayed by Play, markets, rating and checkout disclosures. Review the EN/PL Terms a4 and Privacy a9. Use the existing versions in this PR by default if approved.
+- [ ] **Retention.** Assign the existing support/operations owner a monthly review and approve any accounting or claims exceptions. The monthly audited manual approach is already accepted. Review and approve the exact first cleanup batch separately.
+- [ ] **Play Console.** Export the current Data Safety form. Confirm Purchase history is optional, collected and non-ephemeral, with functionality and fraud-prevention purposes. Confirm collected-only if the actual transfers fit the Console exemptions. Rebase the six answers onto the export, preferably before merging the reviewed release set to avoid a second WWW build. Check the three existing one-time badge offers and local prices, and approve submission of the accepted EN/PL listing separately.
+- [ ] **Android.** Check the highest uploaded code and upload certificate. Default to the next unused integer above the highest upload and version name 1.0.4 if the visible release is still 1.0.3. Approve the exact main AAB with `productionBilling: true`, then approve signing and Play submission separately.
+- [ ] **Release sequence.** Review and merge the complete release set before building one new sales-off WWW Candidate. Prefer the same release SHA for the separately approved WS projection configuration and gated restart. Verify Publisher access, then use the existing distinct OWNER decisions for WWW publication, recovery and RTDN verification, and eventual sales activation. The old Candidate can stay unpublished and expire.
+- [ ] **Terms enforcement.** After the published WWW serves both exact versioned a4 documents and compatible readers are proven, approve the DB policy switch from a3/ON to a4/ON separately. Production readback before review was a3/ON, 74 migration receipts, 8 Terms receipts and 14 profiles. Refresh inventory and fingerprints at execution. Reuse the guarded pattern in [the a3 operation](../specs/1140-production-activation/operations/terms-a3-activation.md) with fresh published WWW/API, live WS, document-hash and Android reader evidence. Do not reuse the historical no-APK attestation: a Production-package Internal build exists. Verify installed older readers can resolve a4 or complete their compatible update before switching. Preserve existing receipts and keep reacceptance on the existing dialog. No policy SQL runs through PR merge, WWW publish or AAB build.
 
-Sources checked on 2026-12-10 for these draft decisions. Public-facing text is intended for OWNER review, with the seller, data-sharing classification and enforceable retention still open.
+Public drafts are for OWNER review. Seller details, sharing classification, reader compatibility and first-batch retention evidence remain open.
