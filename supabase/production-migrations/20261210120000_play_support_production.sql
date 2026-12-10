@@ -1,4 +1,5 @@
 -- Prepared only. Exact-file Production GO required; no activation.
+-- Note: checkout stays off; account-deletion cleanup (private.play_support_delete_account) is active immediately after apply.
 begin;
 set local lock_timeout='2s';
 set local statement_timeout='15s';
