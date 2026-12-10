@@ -1,68 +1,110 @@
 #!/usr/bin/env bash
 # One-time Play Support Production configuration (#1285 T029). OWNER only, under a separate GO.
-# Run from Termux in the repository checkout:
+# Run from Termux in the repository checkout (linked to the playkcswh Netlify site):
 #   read -rsp 'Production admin DB URL: ' PROD_DB_ADMIN_URL; echo; export PROD_DB_ADMIN_URL
 #   bash scripts/ops/play-support-production-config.sh; unset PROD_DB_ADMIN_URL
-# Generates the token keyring, signing key and writer password locally, stores every value in the
-# Netlify Production context and enables the writer login. Prints only names, OK and STOP lines.
+# Refuses when Play Support values already exist. Before the first WWW release only, a failed or partial
+# run may be redone with --replace-before-release (regenerates everything). After the release, never rerun.
+# Generates the token keyring, signing key and writer password locally, validates the complete set with the
+# T026 configuration gate, then stores it in the Netlify Production context and enables the writer login.
+# Prints only names, OK and STOP lines.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+site_id=f7e19a84-28f7-41f7-978a-f3b4552a404d
+project_ref=otbqfijerkieoxwpxjnm
+system_id=7575202818581710058
 project=arcade-hub-stage-1100
 vps=root@91.98.174.191
 ctx=(--context production)
 ssh_opts=(-o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes)
+names=(PLAY_SUPPORT_TOKEN_KEYRING PLAY_SUPPORT_CAPABILITY_SIGNING_KEY PLAY_SUPPORT_DB_CA SUPABASE_URL
+  PLAY_SUPPORT_PUSH_SUBSCRIPTION PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT PLAY_SUPPORT_PUBLISHER_CREDENTIALS PLAY_SUPPORT_DB_URL)
+replace=0; [ "${1:-}" = --replace-before-release ] && replace=1
 
 stop() { echo "STOP: $*"; exit 1; }
-get() { netlify env:get "$1" "${ctx[@]}" 2>/dev/null || true; }
-put() { [ -n "$2" ] || stop "empty value for $1"; netlify env:set "$1" "$2" "${ctx[@]}" >/dev/null; echo "OK $1"; }
+# Reads one value from the single authoritative Production env snapshot (never from a failed CLI call).
+val() { node -e 'const e=JSON.parse(process.env.SNAPSHOT); const v=e[process.argv[1]]; process.stdout.write(typeof v==="string"?v:"")' "$1"; }
 
-# 1. Preconditions. Nothing is written before all of them pass.
+# 1. Identity and preconditions. Nothing is written before all of them pass.
 [ -n "${PROD_DB_ADMIN_URL:-}" ] || stop "set PROD_DB_ADMIN_URL in this session first"
-for name in UPSTASH_REDIS_REST_URL UPSTASH_REDIS_REST_TOKEN XP_REDIS_ENV XP_KEY_NS SUPABASE_DB_URL; do
-  [ -n "$(get "$name")" ] || stop "missing $name"
+linked=$(node -e 'try{process.stdout.write(require("./.netlify/state.json").siteId||"")}catch{}')
+[ "$linked" = "$site_id" ] && [ "${NETLIFY_SITE_ID:-$site_id}" = "$site_id" ] || stop "checkout is not linked to the playkcswh site"
+SNAPSHOT=$(netlify env:list --json "${ctx[@]}" 2>/dev/null) || stop "cannot read the Production environment"
+export SNAPSHOT
+node -e 'JSON.parse(process.env.SNAPSHOT)' 2>/dev/null || stop "unexpected Production environment listing"
+for name in UPSTASH_REDIS_REST_URL UPSTASH_REDIS_REST_TOKEN XP_REDIS_ENV XP_KEY_NS XP_REDIS_VERSION SUPABASE_DB_URL; do
+  [ -n "$(val "$name")" ] || stop "missing $name"
   echo "present $name"
 done
-[ "$(get XP_REDIS_ENV)" = prod ] && [ "$(get XP_KEY_NS)" = kcswh:prod:xp:v3 ] || stop "XP Redis is not the Production namespace"
-[ -z "$(get PLAY_SUPPORT_PRODUCTION_SALES_ENABLED)" ] || stop "sales flag is set; unset it first"
-host=$(get SUPABASE_DB_URL | sed -E 's#^.*@([^:/]+):.*$#\1#')
+[ -z "$(val PLAY_SUPPORT_PRODUCTION_SALES_ENABLED)" ] || stop "sales flag is set; unset it first"
+if [ "$replace" = 0 ]; then
+  for name in "${names[@]}"; do [ -z "$(val "$name")" ] || stop "$name already set; see the rerun rule"; done
+fi
+db_user=$(val SUPABASE_DB_URL | sed -E 's#^[a-z]+://([^:@/]+)[:@].*$#\1#')
+host=$(val SUPABASE_DB_URL | sed -E 's#^.*@([^:/]+):.*$#\1#')
+[ "$db_user" = "postgres.$project_ref" ] || stop "Production DB URL is not bound to project $project_ref"
 case "$host" in
   aws-0-eu-west-3.pooler.supabase.com|aws-1-eu-west-3.pooler.supabase.com) ;;
   *) stop "Production pooler host not recognised" ;;
 esac
+db_state=$(psql "$PROD_DB_ADMIN_URL" -X -A -t -q -v ON_ERROR_STOP=1 \
+  -c "select (select system_identifier::text from pg_control_system()) || '|' || coalesce((select rolcanlogin::text from pg_roles where rolname='play_support_writer'),'missing')") \
+  || stop "cannot read the Production database identity"
+case "$db_state" in
+  "$system_id|false"|"$system_id|f") ;;
+  "$system_id|true"|"$system_id|t") [ "$replace" = 1 ] || stop "play_support_writer already has login; see the rerun rule" ;;
+  "$system_id|missing") stop "play_support_writer missing; apply the T025 migration first" ;;
+  *) stop "admin connection is not the Production database" ;;
+esac
 
 # 2. Publisher key: created on the VPS by the OWNER-only gcloud route, passed through memory, never printed.
 # Each run creates a new key; delete unused keys of play-support-production in Google Cloud afterwards.
-publisher=$(ssh "${ssh_opts[@]}" "$vps" "umask 077; f=\$(mktemp); /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin \
-CLOUDSDK_CONFIG=/root/.config/gcloud /root/google-cloud-sdk/bin/gcloud --project=$project iam service-accounts keys create \
-\"\$f\" --iam-account=play-support-production@$project.iam.gserviceaccount.com >/dev/null 2>&1 && cat \"\$f\"; rm -f \"\$f\"") || true
+publisher=$(ssh "${ssh_opts[@]}" "$vps" "umask 077; f=\$(mktemp); trap 'rm -f \"\$f\"' EXIT; /usr/bin/env -i HOME=/root \
+PATH=/usr/bin:/bin CLOUDSDK_CONFIG=/root/.config/gcloud /root/google-cloud-sdk/bin/gcloud --project=$project iam \
+service-accounts keys create \"\$f\" --iam-account=play-support-production@$project.iam.gserviceaccount.com >/dev/null 2>&1 \
+&& cat \"\$f\"") || true
 case "$publisher" in
   '{'*'"client_email": "play-support-production@'*) ;;
   *) stop "Publisher key not created" ;;
 esac
 
-# 3. Generated and fixed values, stored in the Netlify Production context.
+# 3. Assemble and validate the complete configuration with the T026 gate before writing anything.
+key=$(openssl rand -base64 32)
+password=$(openssl rand -hex 32)
+writer_url="postgresql://play_support_writer.${project_ref}:${password}@${host}:6543/postgres"
+NEW=$(KEYRING="{\"activeVersion\":1,\"keys\":{\"1\":\"$key\"}}" SIGNING="$(openssl rand -base64 32)" PUBLISHER="$publisher" \
+  WRITER_URL="$writer_url" PROJECT="$project" node -e '
+  import("./netlify/functions/_shared/play-support-stage-ca.mjs").then(m => process.stdout.write(JSON.stringify({
+    PLAY_SUPPORT_TOKEN_KEYRING: process.env.KEYRING, PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: process.env.SIGNING,
+    PLAY_SUPPORT_DB_CA: m.PLAY_SUPPORT_STAGE_CA, SUPABASE_URL: "https://otbqfijerkieoxwpxjnm.supabase.co",
+    PLAY_SUPPORT_PUSH_SUBSCRIPTION: `projects/${process.env.PROJECT}/subscriptions/play-support-production-rtdn`,
+    PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT: `play-support-push-production@${process.env.PROJECT}.iam.gserviceaccount.com`,
+    PLAY_SUPPORT_PUBLISHER_CREDENTIALS: process.env.PUBLISHER, PLAY_SUPPORT_DB_URL: process.env.WRITER_URL })))')
+unset publisher writer_url
+export NEW
+node --input-type=module -e '
+  import { hasPlaySupportProductionConfig } from "./netlify/functions/_shared/play-support-production-runtime.mjs";
+  const env = { ...JSON.parse(process.env.SNAPSHOT), ...JSON.parse(process.env.NEW) };
+  delete env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED;
+  process.exit(hasPlaySupportProductionConfig(env) ? 0 : 1);' || stop "assembled configuration fails the T026 gate"
+echo "OK configuration validated"
+
+# 4. Writes: Netlify Production values, keyring backup (never overwritten), then the writer login.
 umask 077
 mkdir -p ~/.play-support
-key=$(openssl rand -base64 32)
-put PLAY_SUPPORT_TOKEN_KEYRING "{\"activeVersion\":1,\"keys\":{\"1\":\"$key\"}}"
-printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$key" > ~/.play-support/production-token-keyring.json
+backup=~/.play-support/production-token-keyring.json
+[ ! -e "$backup" ] || [ "$replace" = 1 ] || stop "$backup already exists"
+[ "$replace" = 1 ] && [ -e "$backup" ] && mv "$backup" "$backup.$(date +%s).replaced"
+printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$key" > "$backup"
 unset key
-put PLAY_SUPPORT_CAPABILITY_SIGNING_KEY "$(openssl rand -base64 32)"
-put PLAY_SUPPORT_DB_CA "$(node -e "import('./netlify/functions/_shared/play-support-stage-ca.mjs').then(m => process.stdout.write(m.PLAY_SUPPORT_STAGE_CA))")"
-put SUPABASE_URL https://otbqfijerkieoxwpxjnm.supabase.co
-put PLAY_SUPPORT_PUSH_SUBSCRIPTION "projects/$project/subscriptions/play-support-production-rtdn"
-put PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT "play-support-push-production@$project.iam.gserviceaccount.com"
-put PLAY_SUPPORT_PUBLISHER_CREDENTIALS "$publisher"
-unset publisher
-
-# 4. Writer login and connection. The password goes to psql on stdin, not on the command line.
-password=$(openssl rand -hex 32)
+for name in "${names[@]}"; do
+  netlify env:set "$name" "$(node -e 'process.stdout.write(JSON.parse(process.env.NEW)[process.argv[1]])' "$name")" "${ctx[@]}" >/dev/null \
+    || stop "could not store $name; rerun with --replace-before-release before the release"
+  echo "OK $name"
+done
 printf "alter role play_support_writer login password '%s';\n" "$password" |
-  psql "$PROD_DB_ADMIN_URL" -X -q -v ON_ERROR_STOP=1 -f - || stop "writer login not enabled"
+  psql "$PROD_DB_ADMIN_URL" -X -q -v ON_ERROR_STOP=1 -f - || stop "writer login not enabled; rerun with --replace-before-release"
+unset password NEW SNAPSHOT
 echo "OK writer login"
-writer_url="postgresql://play_support_writer.otbqfijerkieoxwpxjnm:${password}@${host}:6543/postgres"
-put PLAY_SUPPORT_DB_URL "$writer_url"
-unset password writer_url
-
-echo "DONE: Production configuration stored; sales flag unset. Keep ~/.play-support/production-token-keyring.json private."
+echo "DONE: Production configuration stored; sales flag unset. Keep $backup private."
