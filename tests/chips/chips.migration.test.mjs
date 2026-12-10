@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import postgres from "postgres";
+import { createPlaySupportCheckout } from "../../netlify/functions/_shared/play-support-checkout.mjs";
 import { createStagePlayClientEntry } from "../../netlify/functions/_shared/play-support-stage-client.mjs";
 import { createPlaySupportTokenCodec } from "../../netlify/functions/_shared/play-support-token.mjs";
 import { createPlaySupportWorkStore } from "../../netlify/functions/_shared/play-support-work-store.mjs";
@@ -6008,6 +6009,456 @@ async function assertProductionUgcEquivalents(sql, dbUrl) {
   process.stdout.write("[klog] assertProductionUgcEquivalents PASS: exact N(70)→N+1→N+2→N+3; refusal/late-error/RLS/seed/protected tables checked\n");
 }
 
+// #1285 T025: Production-equivalent Play Support (Billing) schema and T008.1b / processor proof.
+async function assertProductionPlaySupportEquivalent(sql, dbUrl) {
+  const [identity] = await sql.unsafe("select system_identifier::text from pg_catalog.pg_control_system();");
+  const fixtureSystemIdentifier = identity.system_identifier;
+  const canonicalSystemIdentifier = "7575202818581710058";
+
+  const prodDir = path.join(process.cwd(), "supabase", "production-migrations");
+  const fileName = "20261210120000_play_support_production.sql";
+  const raw = fs.readFileSync(path.join(prodDir, fileName), "utf8");
+  const hash = crypto.createHash("sha256").update(raw).digest("hex");
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(prodDir, "manifest.json"), "utf8"));
+  const manifestEntry = manifest.replacement_migrations.find(m => m.file === fileName);
+  assert.equal(manifestEntry?.sha256, hash, "manifest sha256 mismatch for Play Support Production replacement");
+
+  const file = raw.replaceAll(canonicalSystemIdentifier, fixtureSystemIdentifier);
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+  const rows = async (table) => plain(await sql.unsafe(`select to_jsonb(t) value from ${table} t order by to_jsonb(t)::text`));
+  const protectedTables = [
+    "auth.users",
+    "public.user_profiles",
+    "public.chips_accounts",
+    "public.chips_transactions",
+    "public.chips_entries",
+    "public.chips_transaction_idempotency",
+    "public.poker_state",
+    "public.poker_tables",
+    "public.poker_seats",
+    "public.poker_actions",
+    "public.account_deletion_requests",
+    "public.account_deletion_release",
+    "public.profile_avatar_uploads",
+    "private.account_avatar_objects",
+    "private.avatar_tracking_cutover",
+    "storage.buckets",
+    "storage.objects",
+  ];
+  const snapshot = async () => {
+    const data = {};
+    for (const t of protectedTables) data[t] = await rows(t);
+    return data;
+  };
+  const metadata = async () => plain(await sql`select * from supabase_migrations.schema_migrations order by version`);
+
+  const initialHistory = await metadata();
+  assert.equal(initialHistory.length, 73, "expected exact 73 versions before Play Support Production");
+  assert.equal(initialHistory[initialHistory.length - 1].version, "20261107140000");
+  const beforeAll = await snapshot();
+
+  const reject = async (text, pattern) => {
+    await assert.rejects(sql.unsafe(text), pattern);
+    await sql.unsafe("rollback;");
+  };
+
+  // --- Guard refusals ---
+  await sql.unsafe("set chips.production_project_ref = 'otbqfijerkieoxwpxjnm';");
+  await sql.unsafe("set arcade.production_play_support_confirmation = '';");
+  await sql.unsafe(`set arcade.production_play_support_source_sha256 = '${hash}';`);
+  await reject(file, /identity\/confirmation mismatch/);
+  await sql.unsafe("set arcade.production_play_support_confirmation = 'WRONG';");
+  await reject(file, /identity\/confirmation mismatch/);
+
+  await sql.unsafe("set arcade.production_play_support_confirmation = 'INSTALL PLAY SUPPORT otbqfijerkieoxwpxjnm';");
+  await sql.unsafe("set chips.production_project_ref = 'wrong';");
+  await reject(file, /identity\/confirmation mismatch/);
+  await sql.unsafe("set chips.production_project_ref = 'otbqfijerkieoxwpxjnm';");
+  await reject(file.replaceAll(fixtureSystemIdentifier, "0"), /identity\/confirmation mismatch/);
+
+  // Non-postgres current_user refusal
+  const bodyOnly = file.replace(/^begin;\s*/i, "").replace(/commit;\s*$/i, "");
+  await sql.begin(async tx => {
+    await tx.unsafe("set local role service_role");
+    await assert.rejects(tx.savepoint(sp => sp.unsafe(bodyOnly)), /identity\/confirmation mismatch/);
+  });
+
+  // Missing / invalid source hash receipt
+  await sql.unsafe("set arcade.production_play_support_source_sha256 = '';");
+  await reject(file, /Approved source hash receipt required/);
+  await sql.unsafe("set arcade.production_play_support_source_sha256 = 'not-a-valid-sha256';");
+  await reject(file, /Approved source hash receipt required/);
+  await sql.unsafe(`set arcade.production_play_support_source_sha256 = '${hash}';`);
+
+  // Coordination lock refusal
+  const locker = postgres(dbUrl, { max: 1, prepare: false });
+  try {
+    await locker.begin(async (tx) => {
+      await tx.unsafe("select pg_advisory_xact_lock(hashtextextended('chips-ledger-production-automation-v1:otbqfijerkieoxwpxjnm',0))");
+      await reject(file, /coordination busy/);
+    });
+  } finally {
+    await locker.end();
+  }
+
+  // History drift refusal
+  await sql`insert into supabase_migrations.schema_migrations(version) values('20990101000000');`;
+  await reject(file, /history drift/);
+  await sql`delete from supabase_migrations.schema_migrations where version='20990101000000';`;
+
+  // Predecessor source receipt drift refusal
+  const [{ statements: prevStatements }] = await sql`select statements from supabase_migrations.schema_migrations where version = '20261107140000';`;
+  await sql`update supabase_migrations.schema_migrations set statements = array['source_sha256=wrong00000000000000000000000000000000000000000000000000000000000'] where version = '20261107140000';`;
+  await reject(file, /prerequisite source receipt drift/);
+  await sql`update supabase_migrations.schema_migrations set statements = ${prevStatements} where version = '20261107140000';`;
+
+  // Objects already present refusal (role and table)
+  await sql.unsafe("create role play_support_owner nologin;");
+  await reject(file, /Unexpected existing play support objects/);
+  await sql.unsafe("drop role play_support_owner;");
+
+  await sql.unsafe("create table private.play_support_bindings (id text);");
+  await reject(file, /Unexpected existing play support objects/);
+  await sql.unsafe("drop table private.play_support_bindings;");
+
+  // Unexpected DML refusal & late error rollback
+  const extraDml = file.replace("execute $schema$", "execute $schema$update public.user_profiles set updated_at = now();");
+  await reject(extraDml, /Unexpected data DML/);
+
+  const lateError = file.replace(/commit;\s*$/i, "select 1/0;commit;");
+  await reject(lateError, (err) => err.code === "22012");
+  assert.deepEqual(await metadata(), initialHistory, "history unchanged after late error rollback");
+  assert.deepEqual(await snapshot(), beforeAll, "protected tables unchanged after late error rollback");
+  assert.equal((await sql`select to_regclass('private.play_support_bindings') t;`)[0].t, null);
+  assert.equal((await sql`select count(*)::int n from pg_roles where rolname in ('play_support_owner','play_support_writer','arcade_ws_runtime');`)[0].n, 0);
+
+  // --- Clean install (73 -> 74) ---
+  await sql.unsafe(file);
+  const historyAfter = await metadata();
+  assert.equal(historyAfter.length, 74, "74 versions after Play Support Production install");
+  assert.equal(historyAfter[historyAfter.length - 1].version, "20261210120000");
+  assert.deepEqual(historyAfter[historyAfter.length - 1].statements, [`source_sha256=${hash}`]);
+  assert.deepEqual(await snapshot(), beforeAll, "protected tables unchanged after clean install");
+
+  // Re-apply refusal
+  await reject(file, /history drift/);
+
+  // Verify NOLOGIN roles, no passwords, Stage-only operator exclusion, and schema state
+  const roleRows = await sql`
+    select r.rolname, r.rolcanlogin, r.rolinherit, r.rolbypassrls, a.rolpassword is null as no_password
+    from pg_roles r join pg_authid a on a.oid = r.oid
+    where r.rolname in ('play_support_owner', 'play_support_writer', 'arcade_ws_runtime')
+    order by r.rolname;
+  `;
+  assert.deepEqual(plain(roleRows), [
+    { rolname: "arcade_ws_runtime", rolcanlogin: false, rolinherit: false, rolbypassrls: false, no_password: true },
+    { rolname: "play_support_owner", rolcanlogin: false, rolinherit: false, rolbypassrls: false, no_password: true },
+    { rolname: "play_support_writer", rolcanlogin: false, rolinherit: false, rolbypassrls: false, no_password: true },
+  ]);
+  assert.equal((await sql`select to_regprocedure('private.play_support_close_stage_intent(uuid,uuid,text,text)') p;`)[0].p, null);
+  assert.equal((await sql`select to_regprocedure('private.play_support_accept_incident(bytea,text,text)') p;`)[0].p, null);
+
+  for (const table of [
+    "private.play_support_bindings",
+    "private.play_support_intents",
+    "private.play_support_receipts",
+    "private.play_support_entitlements",
+    "private.play_support_preferences",
+    "private.play_support_inbox",
+    "private.play_support_reconcile_cursor",
+  ]) {
+    const [info] = await sql.unsafe(`select relrowsecurity, pg_get_userbyid(relowner) as owner from pg_class where oid = '${table}'::regclass;`);
+    assert.equal(info.relrowsecurity, true, `${table} must have RLS enabled`);
+    assert.equal(info.owner, "play_support_owner", `${table} must be owned by play_support_owner`);
+    const [cnt] = await sql.unsafe(`select count(*)::int as count from ${table};`);
+    assert.equal(cnt.count, 0, `${table} must be empty`);
+  }
+
+  // Verify Stage package rejection and Production package acceptance
+  await sql.begin(async tx => {
+    await tx.unsafe("set local role play_support_writer");
+    assert.equal((await tx`select arcade_play_api.play_support_stage_checkout_safe() as safe`)[0].safe, true);
+    assert.equal((await tx`select * from arcade_play_api.play_support_void_cursor('pl.kcswh.arcadepoker.stage')`).length, 0);
+    assert.equal((await tx`select * from arcade_play_api.play_support_void_cursor('pl.kcswh.arcadepoker')`).length, 1);
+    assert.equal((await tx`select arcade_play_api.play_support_enqueue_inbox('pl.kcswh.arcadepoker.stage', ${Buffer.alloc(32, 9)}, 1, ${Buffer.alloc(12)}, ${Buffer.alloc(1)}, ${Buffer.alloc(16)}, null, null) as ok`)[0].ok, false);
+    assert.equal((await tx`select arcade_play_api.play_support_record_incident('pl.kcswh.arcadepoker', ${Buffer.alloc(32, 9)}, 1, 'REAL_STAGE_PURCHASE', null) as ok`)[0].ok, false);
+  });
+  await sql`delete from private.play_support_reconcile_cursor where package_name = 'pl.kcswh.arcadepoker'`;
+
+  // --- Shared processor path smoke (begin checkout -> receipt -> grant -> ack) & T008.1b cases ---
+  const user = crypto.randomUUID();
+  const other = crypto.randomUUID();
+  const packageName = "pl.kcswh.arcadepoker";
+  const environment = "production";
+  const token = "synthetic-production-processor-token";
+  const tokenHash = crypto.createHash("sha256").update(token).digest();
+  const attemptProof = "d".repeat(64);
+  const signingKey = Buffer.alloc(32, 11);
+  const writerPool = postgres(dbUrl, { max: 2, prepare: false });
+  const observer = postgres(dbUrl, { max: 1, prepare: false });
+  const beginSupportSql = fn => writerPool.begin(async tx => {
+    await tx.unsafe("set local role play_support_writer");
+    return fn(tx);
+  });
+  const store = createPlaySupportWorkStore(beginSupportSql);
+  const codec = createPlaySupportTokenCodec({ activeVersion: 1, keys: new Map([[1, Buffer.alloc(32, 12)]]) });
+  const checkout = createPlaySupportCheckout({
+    beginSupportSql,
+    canCheckout: () => store.stageCheckoutSafe(),
+    recoveryHealthy: async () => true,
+    signingKey
+  });
+
+  let accountBinding;
+  let otherBinding = null;
+  let acknowledgements = 0;
+  let acknowledged = false;
+  const publisher = {
+    async readPurchase(purchaseToken) {
+      assert.equal(purchaseToken, token);
+      return {
+        obfuscatedExternalAccountId: accountBinding,
+        purchaseStateContext: { purchaseState: "PURCHASED" },
+        acknowledgementState: acknowledged ? "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED" : "ACKNOWLEDGEMENT_STATE_PENDING",
+        orderId: "GPA.prod-smoke-order-1",
+        purchaseCompletionTime: new Date().toISOString(),
+        productLineItem: [{
+          productId: "supporter_gold",
+          productOfferDetails: { quantity: 1, consumptionState: "CONSUMPTION_STATE_YET_TO_BE_CONSUMED" }
+        }]
+      };
+    },
+    async acknowledge(product, purchaseToken) {
+      acknowledgements++;
+      assert.equal(product, "supporter_gold");
+      assert.equal(purchaseToken, token);
+      const [grant] = await observer`
+        select e.user_id, r.environment, r.is_test, r.fulfilment, r.ack_state
+        from private.play_support_entitlements e
+        join private.play_support_receipts r on r.id = e.source_receipt_id
+        where r.token_hash = ${tokenHash}
+      `;
+      assert.deepEqual({ ...grant }, {
+        user_id: user,
+        environment: "production",
+        is_test: false,
+        fulfilment: "GRANTED",
+        ack_state: "IN_FLIGHT"
+      });
+      acknowledged = true;
+    }
+  };
+
+  try {
+    await sql`insert into auth.users (id) values (${user}), (${other})`;
+
+    // 1. Shared processor path smoke (begin checkout -> receipt -> grant -> ack) with environment = 'production'
+    const goldAttempt = crypto.randomUUID();
+    const goldLaunch = await checkout(user, { sku: "supporter_gold", attemptId: goldAttempt, attemptProof });
+    assert.equal(goldLaunch.outcome, "AUTHORIZED");
+    accountBinding = goldLaunch.accountBinding;
+    const [bindingRow] = await sql`select environment from private.play_support_bindings where id = ${accountBinding}`;
+    assert.equal(bindingRow.environment, "production");
+
+    const envelope = codec.encrypt(token, { environment, packageName, tokenHash: tokenHash.toString("hex") });
+    assert.equal(await store.enqueue(packageName, tokenHash, envelope, {}), true);
+    assert.deepEqual(await runPlaySupportWork({ environment, packageName, store, codec, publisher }), { state: "COMPLETE" });
+    assert.equal(acknowledgements, 1);
+
+    const [settled] = await observer`
+      select r.environment, r.is_test, r.fulfilment, r.ack_state, i.ack_deadline_at
+      from private.play_support_receipts r
+      join private.play_support_inbox i using (token_hash)
+      where r.token_hash = ${tokenHash}
+    `;
+    assert.deepEqual({ ...settled }, {
+      environment: "production",
+      is_test: false,
+      fulfilment: "GRANTED",
+      ack_state: "CONFIRMED",
+      ack_deadline_at: null
+    });
+
+    // Verify WS and profile projections read Production entitlement
+    await sql.begin(async tx => {
+      await tx.unsafe("set local role arcade_ws_runtime");
+      const wsRows = await tx`select * from arcade_ws_api.play_support_public_projection(${[user]}::uuid[])`;
+      assert.deepEqual(plain(wsRows), [{ user_id: user, badge_sku: "supporter_gold" }]);
+    });
+    await sql.begin(async tx => {
+      await tx.unsafe("set local role service_role");
+      const [ownerProj] = await tx`select private.play_support_owner_projection(${user}::uuid) as p`;
+      assert.deepEqual(ownerProj.p.owned, ["gold"]);
+      assert.equal(ownerProj.p.visible, true);
+      assert.equal(ownerProj.p.celebration.tier, "gold");
+    });
+
+    // 2. T008.1b: Concurrent checkout allocates exactly one live slot (forced overlap via DB barrier)
+    const bronzeAttempt1 = crypto.randomUUID();
+    const bronzeAttempt2 = crypto.randomUUID();
+    const proofHash = crypto.createHash("sha256").update(attemptProof, "hex").digest();
+    const conn1 = postgres(dbUrl, { max: 1, prepare: false });
+    const conn2 = postgres(dbUrl, { max: 1, prepare: false });
+    let slotAllocatedResolve;
+    let releaseConn1Resolve;
+    const slotAllocated = new Promise(resolve => { slotAllocatedResolve = resolve; });
+    const releaseConn1 = new Promise(resolve => { releaseConn1Resolve = resolve; });
+    let tx1Promise;
+    let tx2Promise;
+    try {
+      const [{ pid: conn2Pid }] = await conn2.unsafe("select pg_backend_pid() as pid");
+      const conn2Checkout = createPlaySupportCheckout({
+        beginSupportSql: fn => conn2.begin(async tx => {
+          await tx.unsafe("set local role play_support_writer");
+          return fn(tx);
+        }),
+        canCheckout: () => store.stageCheckoutSafe(),
+        recoveryHealthy: async () => true,
+        signingKey
+      });
+      tx1Promise = conn1.begin(async tx1 => {
+        await tx1.unsafe("set local role play_support_writer");
+        const [row] = await tx1.unsafe(
+          "select * from arcade_play_api.play_support_checkout($1,$2,$3,$4)",
+          [user, "supporter_bronze", bronzeAttempt1, proofHash]
+        );
+        assert.equal(row.outcome, "AUTHORIZED");
+        slotAllocatedResolve();
+        await releaseConn1;
+        return row;
+      });
+      await Promise.race([slotAllocated, tx1Promise]);
+
+      let tx2Failed = false;
+      let tx2Error = null;
+      tx2Promise = conn2Checkout(user, { sku: "supporter_bronze", attemptId: bronzeAttempt2, attemptProof });
+      const tx2Settled = tx2Promise.catch(error => {
+        tx2Failed = true;
+        tx2Error = error;
+      });
+      let waiting = false;
+      for (let i = 0; i < 200 && !tx2Failed; i++) {
+        const [act] = await observer`
+          select wait_event_type = 'Lock' and wait_event = 'advisory' as waiting
+          from pg_stat_activity where pid = ${conn2Pid}
+        `;
+        if (act?.waiting) {
+          waiting = true;
+          break;
+        }
+        if (tx2Failed) break;
+        await Promise.race([new Promise(resolve => setTimeout(resolve, 10)), tx2Settled]);
+      }
+      if (tx2Failed) throw tx2Error;
+      assert.equal(waiting, true, "second checkout must wait on lifecycle lock while first holds uncommitted slot");
+      assert.equal((await observer`
+        select 1 from private.play_support_intents
+        where binding_id = ${accountBinding} and sku = 'supporter_bronze' and state <> 'CLOSED'
+      `).length, 0, "first checkout must still be uncommitted while second checkout is waiting");
+
+      releaseConn1Resolve();
+      const [firstOutcome, secondOutcome] = await Promise.all([tx1Promise, tx2Promise]);
+      assert.equal(firstOutcome.outcome, "AUTHORIZED");
+      assert.equal(secondOutcome.outcome, "RESERVED");
+    } finally {
+      slotAllocatedResolve?.();
+      releaseConn1Resolve?.();
+      await Promise.allSettled([tx1Promise, tx2Promise]);
+      await Promise.all([conn1.end({ timeout: 5 }), conn2.end({ timeout: 5 })]);
+    }
+    const winningAttempt = bronzeAttempt1;
+    const liveSlots = await sql`
+      select id, state, created_at, permit_expires_at, reservation_expires_at
+      from private.play_support_intents
+      where binding_id = ${accountBinding} and sku = 'supporter_bronze' and state <> 'CLOSED'
+    `;
+    assert.equal(liveSlots.length, 1, "concurrent checkout must allocate exactly one live slot");
+    assert.equal(liveSlots[0].id, winningAttempt);
+    assert.equal(liveSlots[0].state, "RESERVED");
+    assert.equal(liveSlots[0].permit_expires_at - liveSlots[0].created_at, 60_000);
+    assert.equal(liveSlots[0].reservation_expires_at - liveSlots[0].created_at, 300_000);
+
+    // 3. T008.1b: Same-attempt reissue never extends reservation expiry (and caps permit at reservation deadline)
+    const [reissueFixture] = await sql`
+      update private.play_support_intents
+      set reservation_expires_at = clock_timestamp() + interval '25 seconds',
+          permit_expires_at = clock_timestamp()
+      where id = ${winningAttempt}
+      returning reservation_expires_at
+    `;
+    const reissued = await checkout(user, { sku: "supporter_bronze", attemptId: winningAttempt, attemptProof });
+    assert.equal(reissued.outcome, "AUTHORIZED");
+    const [afterReissue] = await sql`
+      select permit_expires_at, reservation_expires_at
+      from private.play_support_intents where id = ${winningAttempt}
+    `;
+    assert.equal(afterReissue.reservation_expires_at.valueOf(), reissueFixture.reservation_expires_at.valueOf(), "reissue must never extend reservation expiry");
+    assert.equal(afterReissue.permit_expires_at.valueOf(), reissueFixture.reservation_expires_at.valueOf(), "reissued permit must cap at reservation deadline");
+
+    // 4. T008.1b: Expired reservation is retired at the next checkout
+    await sql`
+      update private.play_support_intents
+      set reservation_expires_at = clock_timestamp() - interval '1 second',
+          permit_expires_at = clock_timestamp() - interval '1 second'
+      where id = ${winningAttempt}
+    `;
+    const freshAttempt = crypto.randomUUID();
+    const freshLaunch = await checkout(user, { sku: "supporter_bronze", attemptId: freshAttempt, attemptProof });
+    assert.equal(freshLaunch.outcome, "AUTHORIZED");
+    const [retiredRow] = await sql`select state, close_reason from private.play_support_intents where id = ${winningAttempt}`;
+    assert.deepEqual({ ...retiredRow }, { state: "CLOSED", close_reason: "RESERVATION_EXPIRED" });
+    const afterExpiryLive = await sql`
+      select id, state from private.play_support_intents
+      where binding_id = ${accountBinding} and sku = 'supporter_bronze' and state <> 'CLOSED'
+    `;
+    assert.equal(afterExpiryLive.length, 1, "expected exactly one live slot after retiring expired reservation");
+    assert.deepEqual({ ...afterExpiryLive[0] }, { id: freshAttempt, state: "RESERVED" });
+    const expiredReplay = await checkout(user, { sku: "supporter_bronze", attemptId: winningAttempt, attemptProof });
+    assert.deepEqual(expiredReplay, { outcome: "EXPIRED" });
+
+    // 5. Account deletion cleanup integration on Production schema
+    const delLaunch = await checkout(other, { sku: "supporter_bronze", attemptId: crypto.randomUUID(), attemptProof });
+    assert.equal(delLaunch.outcome, "AUTHORIZED");
+    otherBinding = delLaunch.accountBinding;
+    const delReqId = crypto.randomUUID();
+    await sql`
+      insert into public.account_deletion_requests(request_id, old_user_id, status, phase, lease_generation, lease_until)
+      values (${delReqId}, ${other}, 'PROCESSING', 'cleanup', 1, clock_timestamp() + interval '2 minutes')
+    `;
+    for (const nonOwnerRole of ["play_support_writer", "arcade_ws_runtime", "service_role"]) {
+      await sql.begin(async tx => {
+        await tx.unsafe(`set local role ${nonOwnerRole}`);
+        await assert.rejects(
+          tx.savepoint(sp => sp`select private.play_support_delete_account(${other}::uuid, ${delReqId}::uuid, 1::bigint)`),
+          /permission denied/i
+        );
+      });
+    }
+    await sql`select private.play_support_delete_account(${other}::uuid, ${delReqId}::uuid, 1::bigint)`;
+    const [detached] = await sql`select user_id from private.play_support_bindings where id = ${delLaunch.accountBinding}`;
+    assert.equal(detached.user_id, null, "account deletion must detach binding user_id");
+    assert.equal((await sql`select close_reason from private.play_support_intents where binding_id = ${delLaunch.accountBinding}`)[0].close_reason, "SUPPORT");
+    await sql`delete from public.account_deletion_requests where request_id = ${delReqId}`;
+  } finally {
+    await Promise.all([writerPool.end({ timeout: 5 }), observer.end({ timeout: 5 })]);
+    await sql.begin(async tx => {
+      await tx`delete from private.play_support_entitlements where user_id in (${user}, ${other})`;
+      await tx`delete from private.play_support_preferences where user_id in (${user}, ${other})`;
+      await tx`delete from private.play_support_inbox where token_hash = ${tokenHash}`;
+      await tx`delete from private.play_support_receipts where token_hash = ${tokenHash}`;
+      await tx`delete from private.play_support_intents where binding_id in (
+        select id from private.play_support_bindings where user_id in (${user}, ${other}) or id = ${otherBinding})`;
+      await tx`delete from private.play_support_bindings where user_id in (${user}, ${other}) or id = ${otherBinding}`;
+      await tx`delete from auth.users where id in (${user}, ${other})`;
+    });
+    await sql.unsafe("set arcade.production_play_support_confirmation = '';");
+    await sql.unsafe("set arcade.production_play_support_source_sha256 = '';");
+  }
+
+  process.stdout.write("[klog] assertProductionPlaySupportEquivalent PASS: exact N(73)→N+1; guard refusals, NOLOGIN roles, production processor smoke, concurrent-slot serialization, same-attempt reissue deadline cap, expired-reservation retirement, and deletion cleanup verified\n");
+}
+
 async function main() {
   // Fundamental consent regressions run before any connection or fixture DDL.
   let reads = 0;
@@ -6112,6 +6563,7 @@ async function main() {
   await assertStageSettledRetentionNullExecute(sql);
   await assertProductionSettledRetentionInstall(sql);
   await assertProductionUgcEquivalents(sql, dbUrl);
+  await assertProductionPlaySupportEquivalent(sql, dbUrl);
 
   // The integration workflow reuses this disposable database for the
   // following Stage contract jobs. Leave it in the normal main-migration

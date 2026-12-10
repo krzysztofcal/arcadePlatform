@@ -127,6 +127,7 @@ function validateProductionManifest() {
     "20260914092000_chips_ledger_production_retention_activation.sql",
     "20260929201500_poker_bot_quarantine_production_contract.sql",
     "20260930211624_poker_bot_pool_refill_hourly.sql",
+    "20261210120000_play_support_production.sql",
   ]) {
     if (!replacementNames.has(required)) fail(`Missing Production replacement migration: ${required}`);
   }
@@ -148,6 +149,22 @@ function validateProductionManifest() {
     const replacement = replacements.find((entry) => entry?.file === file);
     if (!replacement || replacement.sha256 !== sha256(path.join(PRODUCTION_MIGRATIONS_DIR, file))) {
       fail(`Production replacement hash is missing or stale: ${file}`);
+    }
+    if (file === "20261210120000_play_support_production.sql") {
+      const expectedSources = forward
+        .filter((entry) => entry.file.includes("_play_support_") && entry.version !== "20261204131100")
+        .map((entry) => entry.version);
+      if (JSON.stringify(replacement.prerequisites) !== JSON.stringify(["20261107140000_google_photo_consent.sql"])) {
+        fail("Play Support Production replacement prerequisites mismatch");
+      }
+      if (JSON.stringify(replacement.source_versions) !== JSON.stringify(expectedSources)) {
+        fail("Play Support Production replacement source_versions mismatch");
+      }
+      if (!sql.startsWith("-- Prepared only. Exact-file Production GO required; no activation.\n")
+        || /\b(play_support_close_stage_intent|play_support_accept_incident)\b/.test(sql)
+        || /\bcreate\s+role\s+\S+[^;]*\b(login|password)\b/i.test(sql)) {
+        fail("Play Support Production replacement violates prepared/NOLOGIN/Stage-exclusion guard");
+      }
     }
   }
   process.stdout.write(`Validated ${sorted.length} migration files and ${productionFiles.length} Production replacements.\n`);

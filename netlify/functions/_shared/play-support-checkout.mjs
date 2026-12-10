@@ -5,13 +5,16 @@ import {
 
 const proof = /^[0-9a-f]{64}$/;
 
-export function createPlaySupportCheckout({ beginSupportSql, canCheckout, recoveryHealthy, signingKey, now = Date.now }) {
+export function createPlaySupportCheckout({
+  beginSupportSql, canCheckout, recoveryHealthy, signingKey,
+  environment = 'stage', packageName = 'pl.kcswh.arcadepoker.stage', now = Date.now
+}) {
   if (typeof beginSupportSql !== 'function' || typeof canCheckout !== 'function' || typeof recoveryHealthy !== 'function' ||
       !Buffer.isBuffer(signingKey) || signingKey.length < 32) {
     throw new Error('play_support_checkout_config');
   }
 
-  const capabilities = createPlaySupportCapabilities(signingKey, now);
+  const capabilities = createPlaySupportCapabilities(signingKey, now, { environment, packageName });
 
   const runnerReady = async () => {
     try { return await recoveryHealthy() === true; } catch { return false; }
