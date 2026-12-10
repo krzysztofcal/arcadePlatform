@@ -122,6 +122,23 @@ export function createProductionRecoveryHeartbeat(build, env, { now = Date.now, 
   };
 }
 
+// Emergency sales stop (OWNER): while this key exists, Production checkout is refused at once, without a deploy.
+// Only checkout reads it; verify, restore, RTDN and recovery keep processing existing purchases.
+export const PLAY_SUPPORT_PRODUCTION_SALES_STOP_KEY = 'kcswh:prod:play-support:sales-stop';
+
+export function createProductionSalesStop(env, { getRedis = productionRedis } = {}) {
+  return async function salesAllowed(signal = AbortSignal.timeout(2000)) {
+    try {
+      const redis = await withAbort(getRedis(env), signal);
+      if (!redis || typeof redis.get !== 'function') return false;
+      const value = await withAbort(redis.get(PLAY_SUPPORT_PRODUCTION_SALES_STOP_KEY, { signal }), signal);
+      return value === null;
+    } catch {
+      return false;
+    }
+  };
+}
+
 function validBuildIdentity(build) {
   return build?.context === 'production' && typeof build.deployId === 'string' && Boolean(build.deployId) &&
     /^[a-f0-9]{40}$/.test(build.sha ?? '');

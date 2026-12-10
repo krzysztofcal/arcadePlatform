@@ -6,7 +6,7 @@ import {
 import { playSupportBinding, playSupportUuid } from './play-support-capability.mjs';
 import { createPlaySupportCheckout } from './play-support-checkout.mjs';
 import {
-  createPlaySupportProductionRuntime, createProductionRecoveryHeartbeat,
+  createPlaySupportProductionRuntime, createProductionRecoveryHeartbeat, createProductionSalesStop,
   hasPlaySupportProductionConfig, matchesPlaySupportProduction,
   PLAY_SUPPORT_PRODUCTION_ORIGIN, PLAY_SUPPORT_PRODUCTION_SUPABASE_URL, playSupportProduction
 } from './play-support-production-runtime.mjs';
@@ -83,6 +83,7 @@ export function createPlaySupportClientEntry(path, route, {
   let recoveryHealthy;
   const stageHeartbeat = target.context === 'deploy-preview' ? createStageRecoveryHeartbeat(target, env, { getRedis }) : null;
   const prodHeartbeat = target.context === 'production' ? createProductionRecoveryHeartbeat(target, env, { getRedis, now }) : null;
+  const prodSalesAllowed = target.context === 'production' ? createProductionSalesStop(env, { getRedis }) : null;
   const intentLimiter = target.context === 'production'
     ? createProductionAccountLimiter({ scope: 'intent', limit: intentLimit, now, increment })
     : null;
@@ -135,7 +136,8 @@ export function createPlaySupportClientEntry(path, route, {
               ? Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers })
               : reply(403);
           }
-          if (isProduction && env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED !== '1') {
+          // The emergency stop is read once, before the limiter, so a stopped sale always answers SALES_DISABLED.
+          if (isProduction && (env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED !== '1' || await prodSalesAllowed() !== true)) {
             return Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers });
           }
           if (isProduction && await intentLimiter(actor) !== true) {
