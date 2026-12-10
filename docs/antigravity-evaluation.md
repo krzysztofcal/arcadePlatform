@@ -308,3 +308,27 @@ than retrying indefinitely.
 - One run, DONE on the first attempt in about 5 min with no gate denials. CLI-reported tokens: 437,022.
 - Quality: the server cap and the older ops runner moved from 30 to 90 minutes with one named constant each; the 30 s heartbeat TTL and fail-closed checks stayed unchanged; boundary tests were added. UI-03 kept the price in each button's aria-label, and agy sent before/after phone screenshots, which matched the OWNER finding. It replaced one assertion on purpose because the behaviour changed. It did not run two Billing tests (missing `postgres` in its checkout); the coordinator ran them (17/17).
 - Independent review (Codex backup reviewer, because agy authored the diff) found two P2s: the CSS fallback without `subgrid` could drop a price when a status label wrapped (pre-existing in UI-01), and SpecKit text that conflicted with the historical VC5 instructions. The coordinator fixed both (three lines) and measured the fallback in Chromium. Coordinator about 40 min (estimate). Coordinator tokens unknown.
+
+### Attempt 35 — #1285 T025 Production DB equivalent, PR #1471 (Claude Code)
+
+- Roles: implementation by Antigravity; coordination, review routing and integration by Claude Code. Token figures below are Antigravity CLI-reported totals for its runs.
+
+- Five runs: the initial pass ended PARTIAL only because the GO gate blocks `psql` even for a disposable database, so CI ran the PostgreSQL proof; four follow-ups applied independent review findings. CLI-reported tokens: 4,253,805 across the runs.
+- Quality: one guarded forward-only file faithful to the final Stage schema (all 7 tables and 31 routines, Production literals, NOLOGIN roles, grants equal to Stage), confirmed by a fresh read-only Claude Code reviewer; Codex reviewed the tests. Reviews added a real database barrier for the concurrency case, database-clock timing, a PostgreSQL 16 guard, a literal approved-hash check and a WS deletion-principal pre-check in the runbook.
+- Coordinator overhead: cross-stream contract, review routing (the Codex script refuses `.sql` files; the OWNER chose a fresh Claude Code reviewer for the SQL), and one OWNER exception for a final-round test fix. Coordinator tokens unknown.
+
+### Attempt 36 — #1285 T027 Production Android Billing gate, PR #1472 (Claude Code)
+
+- Roles: implementation by Antigravity; coordination, review routing and integration by Claude Code. Token figures below are Antigravity CLI-reported totals for its runs.
+
+- Five runs: the initial pass plus four follow-ups. CLI-reported tokens: 3,539,016 across the runs.
+- Quality: an opt-in production-only build flag reusing the existing plugin and shop; the Stage preview resolver stripped from Production. Review rounds replaced a click-then-refuse flow with a per-open availability check, removed a sticky disabled state, required HTTP 200 for availability and hardened 403 parsing. Removed assertions were each replaced by stronger ones (checked by the coordinator).
+- Coordinator overhead: the availability contract (intent `status`) coordinated with T026. Coordinator tokens unknown.
+
+### Attempt 37 — #1285 T026 Production backend and scheduled recovery, PR #1473 (Claude Code)
+
+- Roles: implementation by Antigravity; coordination, review routing and integration by Claude Code. Token figures below are Antigravity CLI-reported totals for its runs.
+
+- Eight runs: the initial pass plus seven follow-ups; the last (a CI fix) ended in AGY_ERROR with no report or commit, so the coordinator made that three-line fix directly (`615fc2fe`). CLI-reported tokens: 5,514,085 across the seven completed runs.
+- Quality: a Production runtime reusing the shared Play Support code, a published five-minute scheduled recovery with a Redis run lock and one deadline, a Production recovery heartbeat that gates checkout, per-account limits on every Production path, and a side-effect-free availability action. Codex review over three rounds found real gaps the implementer had missed (recovery health always true, missing incident pause, lenient scheduler identity, unbounded per-account reads, a loose config gate).
+- A coordinator instruction (reuse the shared `klog`) led to a static import that broke the chips migration suite through module-load order; caught by CI and fixed with the lazy load main already used. Coordinator tokens unknown.

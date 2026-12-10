@@ -204,7 +204,7 @@ Prepared only (`supabase/production-migrations/20261210120000_play_support_produ
 
 ```bash
 APPROVED_SHA="<exact sha256 from OWNER exact-file GO>"
-echo "$APPROVED_SHA  supabase/production-migrations/20261210120000_play_support_production.sql" | sha256sum -c -
+echo "$APPROVED_SHA  supabase/production-migrations/20261210120000_play_support_production.sql" | sha256sum -c - && \
 psql "$SUPABASE_PROD_DB_URL" -X -v ON_ERROR_STOP=1 <<'SQL'
 select current_setting('server_version_num')::int as server_version_num, current_setting('server_version_num')::int >= 160000 as pg16_ok;
 select count(*) as applied_count, max(version) as latest_version from supabase_migrations.schema_migrations;
@@ -212,8 +212,12 @@ select version, statements from supabase_migrations.schema_migrations where vers
 select to_regclass('private.play_support_inbox') as inbox_regclass, to_regclass('private.play_support_receipts') as receipts_regclass;
 select rolname from pg_roles where rolname in ('play_support_owner','play_support_writer','arcade_ws_runtime');
 select nspname from pg_namespace where nspname in ('arcade_play_api','arcade_ws_api');
+-- Effective roles of live connections (no secrets): the WS service's connections must show postgres.
+select usename, application_name, count(*) from pg_stat_activity where usename is not null group by 1, 2 order by 1, 2;
 SQL
 ```
+
+**STOP rule.** Continue to step 2 only if every result matches: `sha256sum` prints `OK` (the `&&` above skips the queries otherwise); `pg16_ok` is `t`; 73 applied versions ending at `20261107140000`; the three receipts read exactly `{source_sha256=328ea29e4cd7c661cc9a67b6103c724bce9e16767d9e1e17f077029e6a3844b6}` (`20261107120000`), `{source_sha256=b5b6b7921594e20e7aaae77f5fa49aca89cb0ece35b8c21915d906ef6d1d3412}` (`20261107130000`) and `{source_sha256=fb53427accf03afe87d47b159b2a4b6ff60baccda4755435477efe3ecefc6ac4}` (`20261107140000`), the `sha256` values of those files in `supabase/production-migrations/manifest.json`; both `to_regclass` values are null; no Play Support roles or schemas are listed; and the OWNER has confirmed that the running WS service connects as `postgres` (from the `pg_stat_activity` result or the username part of the WS Production DSN, never sharing the DSN). Any other result, an error, or any doubt: STOP, apply nothing, and report. The SQL guards also refuse most of these cases, but the pre-check decision comes first.
 
 2. Apply with the exact session settings and the verified `APPROVED_SHA` literal:
 
@@ -223,10 +227,14 @@ psql "$SUPABASE_PROD_DB_URL" -X -v ON_ERROR_STOP=1 \
   -c "set arcade.production_play_support_confirmation = 'INSTALL PLAY SUPPORT otbqfijerkieoxwpxjnm'" \
   -c "set arcade.production_play_support_source_sha256 = '${APPROVED_SHA}'" \
   -f supabase/production-migrations/20261210120000_play_support_production.sql
+rc=$?
 unset APPROVED_SHA
+[ "$rc" -eq 0 ] || echo "STOP: apply failed (psql exit $rc); do not continue"
 ```
 
-3. Post-apply read-only verification:
+If `psql` exits non-zero, STOP: the single transaction rolled back, so nothing was applied; report the error before any retry under a new GO.
+
+3. Post-apply read-only verification. Continue only if the version `20261210120000` row exists with `statements` equal to `{source_sha256=<the GO hash>}`, the three roles are NOLOGIN, and the Billing tables and routines are present; any mismatch or error: STOP and report.
 
 ```sql
 select version, name, statements from supabase_migrations.schema_migrations where version = '20261210120000';
