@@ -232,7 +232,7 @@ unset APPROVED_SHA
 [ "$rc" -eq 0 ] || echo "STOP: apply failed (psql exit $rc); do not continue"
 ```
 
-If `psql` exits non-zero, STOP: the single transaction rolled back, so nothing was applied; report the error before any retry under a new GO.
+If `psql` exits non-zero, STOP and do not retry. A SQL error inside the transaction rolls it back, but a connection loss during COMMIT leaves the outcome unknown. Before any retry, run the read-only checks from step 3 and record the state: if the version `20261210120000` row or any Play Support role, schema or table exists, the apply may have committed (or partly exists) and is investigated, never re-run; only a state identical to the step-1 pre-checks allows a retry, under a new exact-file GO.
 
 3. Post-apply read-only verification. Continue only if the version `20261210120000` row exists with `statements` equal to `{source_sha256=<the GO hash>}`, the three roles are NOLOGIN, and the Billing tables and routines are present; any mismatch or error: STOP and report.
 

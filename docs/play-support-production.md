@@ -45,7 +45,7 @@ The OWNER sets these in the **Production** deploy context; never in Deploy Previ
 Without the complete, valid configuration every Production Play Support path stays dark: HTTP paths return 503 without side effects and the scheduled recovery is a quiet no-op.
 
 ## Verification with sales off (after steps 2–4)
-- **Scheduled recovery (agent reads logs):** within 10 minutes the Netlify function log shows `play_support_recovery_ok` every 5 minutes, with no `play_support_recovery_failed`.
+- **Scheduled recovery (agent reads logs):** within 10 minutes the Netlify function log shows `play_support_recovery_ok` every 5 minutes with `"heartbeatRefreshed":true`, and no `play_support_recovery_failed`. A run with `heartbeatRefreshed:false` means checkout stays closed; investigate before continuing.
 - **Checkout stays off (OWNER):** in the Production app with Billing (or a signed-in `intent` `{"action":"status"}` request), the shop shows purchases unavailable / the reply is 403 `{"outcome":"SALES_DISABLED"}`. This check makes no database writes and no Google calls.
 - **RTDN (OWNER sends, agent reads):** the Play Console test notification reaches `play-support-rtdn` with HTTP 204.
 - **Database (read-only queries):** the writer role logs in only as configured; `private.play_support_*` tables exist and are empty; no support flags.
