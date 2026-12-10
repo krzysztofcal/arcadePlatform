@@ -132,7 +132,7 @@ export function createProductionSalesStop(env, { getRedis = productionRedis } = 
       const redis = await withAbort(getRedis(env), signal);
       if (!redis || typeof redis.get !== 'function') return false;
       const value = await withAbort(redis.get(PLAY_SUPPORT_PRODUCTION_SALES_STOP_KEY, { signal }), signal);
-      return value === null || value === undefined;
+      return value === null;
     } catch {
       return false;
     }

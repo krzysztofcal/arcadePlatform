@@ -136,7 +136,8 @@ export function createPlaySupportClientEntry(path, route, {
               ? Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers })
               : reply(403);
           }
-          if (isProduction && env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED !== '1') {
+          // The emergency stop is read once, before the limiter, so a stopped sale always answers SALES_DISABLED.
+          if (isProduction && (env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED !== '1' || await prodSalesAllowed() !== true)) {
             return Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers });
           }
           if (isProduction && await intentLimiter(actor) !== true) {
@@ -160,8 +161,7 @@ export function createPlaySupportClientEntry(path, route, {
         recoveryHealthy = isStage ? stageHeartbeat.healthy : prodHeartbeat.healthy;
         canCheckout = isStage
           ? () => runtime.store.stageCheckoutSafe()
-          : async () => env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1' && await prodSalesAllowed() &&
-            await runtime.store.stageCheckoutSafe();
+          : async () => env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1' && await runtime.store.stageCheckoutSafe();
         const verifyGuard = allowSubmission ?? (isStage
           ? async () => true
           : (_req, binding) => playSupportBinding.test(binding ?? '') && verifyLimiter(binding));

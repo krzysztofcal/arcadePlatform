@@ -108,7 +108,7 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, intentLimit, restoreL
         if (key === 'kcswh:prod:play-support:sales-stop') {
           calls.push(['salesStopGet']);
           if (redisThrows) throw new Error('redis_unavailable');
-          return salesStopped ? '1' : null;
+          return salesStopped === 'undefined' ? undefined : (salesStopped ? '1' : null);
         }
         assert.equal(key, 'kcswh:prod:play-support:recovery');
         calls.push(['heartbeatGet']);
@@ -1157,10 +1157,11 @@ test('T026-4: Production status and begin enforce per-account intent limiter bef
   assert.deepEqual(limiterLog.map(x => x.count), [1, 2]);
 
   const callsBeforeLimit = intentLimited.calls.length;
-  // Exhausted shared pool refuses status AND begin (429) before any availability (DB/heartbeat) read.
+  // Exhausted shared pool refuses status AND begin (429) before any availability (DB/heartbeat) read;
+  // the only earlier read is the emergency stop key, which must win over 429.
   assert.equal((await intentLimited.intentEntry(sReq(), prodContext())).status, 429);
   assert.equal((await intentLimited.intentEntry(bReq(), prodContext())).status, 429);
-  assert.equal(intentLimited.calls.length, callsBeforeLimit);
+  assert.deepEqual(intentLimited.calls.slice(callsBeforeLimit).map(([name]) => name), ['salesStopGet', 'salesStopGet']);
 
   // Separate user account still succeeds, and verify uses a separate Redis key from intent.
   assert.equal((await intentLimited.intentEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
@@ -1186,14 +1187,18 @@ test('T026-4: Production status and begin enforce per-account intent limiter bef
     env: prodEnv({ PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }),
     verifyJwt: async () => ({ valid: true, userId: user, user: { claims: { aud: 'authenticated', role: 'authenticated' } } }),
     increment: async key => { failCalls.push(['increment', key]); throw new Error('redis_down'); },
-    getRedis: async () => { failCalls.push(['getRedis']); throw new Error('unexpected_heartbeat_read'); },
+    getRedis: async () => ({ get: async key => {
+      if (key !== 'kcswh:prod:play-support:sales-stop') throw new Error('unexpected_heartbeat_read');
+      failCalls.push(['stopGet']);
+      return null;
+    } }),
     createRuntime: () => { failCalls.push(['createRuntime']); throw new Error('unexpected_db_runtime'); }
   });
   assert.equal((await failingIntent(sReq(), prodContext())).status, 503);
-  assert.deepEqual(failCalls.map(([name]) => name), ['increment']);
+  assert.deepEqual(failCalls.map(([name]) => name), ['stopGet', 'increment']);
   failCalls.length = 0;
   assert.equal((await failingIntent(bReq(), prodContext())).status, 503);
-  assert.deepEqual(failCalls.map(([name]) => name), ['increment']);
+  assert.deepEqual(failCalls.map(([name]) => name), ['stopGet', 'increment']);
 });
 
 test('T026-R2-2: Production restore enforces per-account limiter across IPs, separate from intent, independent of sales/heartbeat', async () => {
@@ -1310,8 +1315,25 @@ test('Emergency sales stop key refuses Production checkout at once; restore and 
   f.setSalesStop(false);
   assert.deepEqual(await (await f.intentEntry(intentReq({ action: 'status' }), prodContext())).json(), { checkout: 'AVAILABLE' });
 
-  // Redis unreadable: sales stop (fail closed).
+  // Redis unreadable or an unexpected reply: sales stop (fail closed).
   f.setRedisThrows(true);
   await refused({ action: 'status' });
   f.setRedisThrows(false);
+  f.setSalesStop('undefined');
+  await refused({ action: 'status' });
+  f.setSalesStop(false);
+
+  // Stop beats the per-account limiter: an exhausted account still gets SALES_DISABLED, not 429.
+  const limited = makeClientFixture({
+    env: prodEnv({ PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }), intentLimit: 1,
+    increment: async () => ({ count: 99 })
+  });
+  limited.setSalesStop(true);
+  for (const body of [{ action: 'status' }, beginBody]) {
+    const res = await limited.intentEntry(intentReq(body), prodContext());
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), { outcome: 'SALES_DISABLED' });
+  }
+  limited.setSalesStop(false);
+  assert.equal((await limited.intentEntry(intentReq({ action: 'status' }), prodContext())).status, 429);
 });
