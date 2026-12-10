@@ -65,7 +65,7 @@ async function readIntent(request) {
   const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const keys = Object.keys(input);
-  if (input.action === 'restore') return keys.length === 1 ? input : null;
+  if (input.action === 'restore' || input.action === 'status') return keys.length === 1 ? input : null;
   if (input.action !== 'begin' || keys.length !== checkoutKeys.size ||
       !keys.every(key => checkoutKeys.has(key))) return null;
   return input;
@@ -79,6 +79,7 @@ export function createPlaySupportClientEntry(path, route, {
   let verification;
   let runtime;
   let canCheckout;
+  let recoveryHealthy;
   const stageHeartbeat = target.context === 'deploy-preview' ? createStageRecoveryHeartbeat(target, env, { getRedis }) : null;
   const prodHeartbeat = target.context === 'production' ? createProductionRecoveryHeartbeat(target, env, { getRedis, now }) : null;
   const testAccounts = new Set((env.PLAY_SUPPORT_STAGE_TEST_USER_IDS ?? '').split(',').map(value => value.trim())
@@ -135,7 +136,7 @@ export function createPlaySupportClientEntry(path, route, {
             ? createRuntime(env, connect)
             : (isStage ? createPlaySupportStageRuntime(env, connect) : createPlaySupportProductionRuntime(env, connect)))
         };
-        const recoveryHealthy = isStage ? stageHeartbeat.healthy : prodHeartbeat.healthy;
+        recoveryHealthy = isStage ? stageHeartbeat.healthy : prodHeartbeat.healthy;
         canCheckout = isStage
           ? () => runtime.store.stageCheckoutSafe()
           : async () => env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1' && await runtime.store.stageCheckoutSafe();
@@ -158,6 +159,13 @@ export function createPlaySupportClientEntry(path, route, {
       if (input.action === 'restore') {
         const permit = await verification.issueRestore(actor);
         return permit ? Response.json({ permit }, { headers }) : reply(403);
+      }
+      if (input.action === 'status') {
+        const available = await canCheckout() === true && await recoveryHealthy() === true;
+        if (available) return Response.json({ checkout: 'AVAILABLE' }, { headers });
+        return isProduction
+          ? Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers })
+          : reply(403);
       }
       if (isProduction && await canCheckout() !== true) {
         return Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers });

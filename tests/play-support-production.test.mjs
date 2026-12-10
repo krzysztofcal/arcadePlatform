@@ -674,3 +674,110 @@ test('F-9: verify replay is bounded per account binding via store-upstash withou
     method: 'POST', headers: { Authorization: 'Bearer ' + pFail }, body: JSON.stringify({ token: 'tok' })
   }), prodContext())).status, 503);
 });
+
+test('intent status is side-effect-free and enforces Production and Stage checkout availability gates', async () => {
+  const f = makeClientFixture({ now: () => 1_700_000_240_000 });
+  const statusReq = (body = { action: 'status' }, bearer = 'jwt-1') => new Request(
+    PROD_ORIGIN + '/.netlify/functions/play-support-intent',
+    { method: 'POST', headers: { Authorization: 'Bearer ' + bearer }, body: JSON.stringify(body) }
+  );
+
+  // Auth, origin and payload validation match begin.
+  assert.equal((await f.intentEntry(statusReq({ action: 'status' }, 'bad'), prodContext())).status, 401);
+  assert.equal((await f.intentEntry(statusReq({ action: 'status', sku: 'supporter_gold' }), prodContext())).status, 400);
+  assert.equal((await f.intentEntry(new Request(prodBuild.origin + '/.netlify/functions/play-support-intent', {
+    method: 'POST', headers: { Authorization: 'Bearer jwt-1' }, body: JSON.stringify({ action: 'status' })
+  }), prodContext())).status, 404);
+
+  // Sales off -> 403 SALES_DISABLED.
+  const offRes = await f.intentEntry(statusReq(), prodContext());
+  assert.equal(offRes.status, 403);
+  assert.equal(offRes.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await offRes.json(), { outcome: 'SALES_DISABLED' });
+
+  // Sales on, incident paused -> 403 SALES_DISABLED.
+  f.env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED = '1';
+  f.setSafe(false);
+  const pausedRes = await f.intentEntry(statusReq(), prodContext());
+  assert.equal(pausedRes.status, 403);
+  assert.deepEqual(await pausedRes.json(), { outcome: 'SALES_DISABLED' });
+
+  // Sales on, incident clear, heartbeat missing/failed -> 403 SALES_DISABLED.
+  f.setSafe(true);
+  f.setHealthy(false);
+  const hbDownRes = await f.intentEntry(statusReq(), prodContext());
+  assert.equal(hbDownRes.status, 403);
+  assert.deepEqual(await hbDownRes.json(), { outcome: 'SALES_DISABLED' });
+  f.setHealthy(true);
+  f.setRedisThrows(true);
+  assert.equal((await f.intentEntry(statusReq(), prodContext())).status, 403);
+  f.setRedisThrows(false);
+
+  // All three conditions satisfied -> 200 {"checkout":"AVAILABLE"} with zero DB writes, Publisher calls or reservations.
+  const okRes = await f.intentEntry(statusReq(), prodContext());
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await okRes.json(), { checkout: 'AVAILABLE' });
+  assert.deepEqual(f.calls.filter(([name]) => name !== 'stageCheckoutSafe'), []);
+
+  // Stage status uses Stage begin rules (sales flag + allowlist + stageCheckoutSafe + heartbeat) and keeps 403 body empty.
+  const stageBuild = {
+    context: 'deploy-preview', deployId: 'a'.repeat(24), sha: 'b'.repeat(40),
+    origin: `https://${'a'.repeat(24)}--playkcswh.netlify.app`
+  };
+  const stageCtx = { site: { id: SITE_ID }, deploy: { context: 'deploy-preview', id: stageBuild.deployId } };
+  let stageHealthy = false;
+  let stageSafe = true;
+  const stageCalls = [];
+  const stageEnv = {
+    SUPABASE_URL: 'https://krydukthwdvccggbyjfw.supabase.co',
+    PLAY_SUPPORT_STAGE_SOURCE_SHA: stageBuild.sha,
+    PLAY_SUPPORT_STAGE_TEST_USER_IDS: user,
+    PLAY_SUPPORT_STAGE_RUNNER_TOKEN: 'a'.repeat(64),
+    PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS: String(Date.now() + 60_000),
+    PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: Buffer.alloc(32, 9).toString('base64')
+  };
+  const stageIntent = createPlaySupportClientEntry('/.netlify/functions/play-support-intent', 'intent', {
+    target: stageBuild,
+    env: stageEnv,
+    verifyJwt: async cred => cred === 'jwt-1'
+      ? { valid: true, userId: user, user: { claims: { aud: 'authenticated', role: 'authenticated' } } }
+      : { valid: true, userId: otherUser, user: { claims: { aud: 'authenticated', role: 'authenticated' } } },
+    getRedis: async () => ({ get: async () => stageHealthy ? String(Date.now() + 25_000) : null }),
+    createRuntime: () => ({
+      beginSupportSql: async () => { stageCalls.push('beginSupportSql'); throw new Error('unexpected_write'); },
+      codec: { encrypt: () => ({}), decrypt: () => '' },
+      publisher: { readPurchase: async () => { stageCalls.push('publisher'); throw new Error('unexpected_google'); } },
+      store: { stageCheckoutSafe: async () => { stageCalls.push('stageCheckoutSafe'); return stageSafe; } }
+    })
+  });
+  const stageReq = (bearer = 'jwt-1') => new Request(stageBuild.origin + '/.netlify/functions/play-support-intent', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + bearer }, body: JSON.stringify({ action: 'status' })
+  });
+
+  const sOff = await stageIntent(stageReq(), stageCtx);
+  assert.equal(sOff.status, 403);
+  assert.equal(await sOff.text(), '');
+
+  stageEnv.PLAY_SUPPORT_STAGE_SALES_ENABLED = '1';
+  const sNotAllowlisted = await stageIntent(stageReq('jwt-2'), stageCtx);
+  assert.equal(sNotAllowlisted.status, 403);
+  assert.equal(await sNotAllowlisted.text(), '');
+
+  const sNoHeartbeat = await stageIntent(stageReq(), stageCtx);
+  assert.equal(sNoHeartbeat.status, 403);
+  assert.equal(await sNoHeartbeat.text(), '');
+
+  stageHealthy = true;
+  stageSafe = false;
+  const sPaused = await stageIntent(stageReq(), stageCtx);
+  assert.equal(sPaused.status, 403);
+  assert.equal(await sPaused.text(), '');
+
+  stageSafe = true;
+  const sOk = await stageIntent(stageReq(), stageCtx);
+  assert.equal(sOk.status, 200);
+  assert.equal(sOk.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await sOk.json(), { checkout: 'AVAILABLE' });
+  assert.deepEqual(stageCalls.filter(c => c !== 'stageCheckoutSafe'), []);
+});
