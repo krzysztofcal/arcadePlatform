@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One-time Play Support Production configuration (#1285 T029). OWNER only, under a separate GO.
 # Run from Termux in the repository checkout (linked to the playkcswh Netlify site):
-#   read -rsp 'Production admin DB URL: ' PROD_DB_ADMIN_URL; echo; export PROD_DB_ADMIN_URL
-#   bash scripts/ops/play-support-production-config.sh; unset PROD_DB_ADMIN_URL
+#   ( read -rsp 'Production admin DB URL: ' PROD_DB_ADMIN_URL || exit 1; echo; export PROD_DB_ADMIN_URL
+#     exec bash scripts/ops/play-support-production-config.sh )
 # Refuses when Play Support values already exist. Before the first WWW release only, a failed or partial
 # run may be redone with --replace-before-release (regenerates everything). After the release, never rerun.
 # Generates the token keyring, signing key and writer password locally, validates the complete set with the
@@ -58,6 +58,39 @@ case "$db_state" in
   *) stop "admin connection is not the Production database" ;;
 esac
 
+backup=~/.play-support/production-token-keyring.json
+[ ! -e "$backup" ] || [ "$replace" = 1 ] || stop "$backup already exists"
+key=$(openssl rand -base64 32)
+password=$(openssl rand -hex 32)
+signing=$(openssl rand -base64 32)
+# assemble <publisher-json>: prints the complete new value set as JSON (in memory only).
+assemble() {
+  writer_url="postgresql://play_support_writer.${project_ref}:${password}@${host}:6543/postgres"
+  KEYRING="{\"activeVersion\":1,\"keys\":{\"1\":\"$key\"}}" SIGNING="$signing" PUBLISHER="$1" WRITER_URL="$writer_url" PROJECT="$project" node -e '
+  import("./netlify/functions/_shared/play-support-stage-ca.mjs").then(m => process.stdout.write(JSON.stringify({
+    PLAY_SUPPORT_TOKEN_KEYRING: process.env.KEYRING, PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: process.env.SIGNING,
+    PLAY_SUPPORT_DB_CA: m.PLAY_SUPPORT_STAGE_CA, SUPABASE_URL: "https://otbqfijerkieoxwpxjnm.supabase.co",
+    PLAY_SUPPORT_PUSH_SUBSCRIPTION: `projects/${process.env.PROJECT}/subscriptions/play-support-production-rtdn`,
+    PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT: `play-support-push-production@${process.env.PROJECT}.iam.gserviceaccount.com`,
+    PLAY_SUPPORT_PUBLISHER_CREDENTIALS: process.env.PUBLISHER, PLAY_SUPPORT_DB_URL: process.env.WRITER_URL })))'
+  unset writer_url
+}
+# gate: validates SNAPSHOT plus NEW with the T026 configuration gate (exit status only).
+gate() {
+  node --input-type=module -e '
+  import { hasPlaySupportProductionConfig } from "./netlify/functions/_shared/play-support-production-runtime.mjs";
+  const env = { ...JSON.parse(process.env.SNAPSHOT), ...JSON.parse(process.env.NEW) };
+  delete env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED;
+  process.exit(hasPlaySupportProductionConfig(env) ? 0 : 1);'
+}
+# Pre-check with a throwaway local credential, so no Publisher key is created for a configuration that would fail.
+probe=$(openssl genrsa 2048 2>/dev/null | node -e 'let k="";process.stdin.on("data",c=>k+=c).on("end",()=>process.stdout.write(JSON.stringify({type:"service_account",
+  project_id:process.argv[1],private_key_id:"probe",private_key:k,client_email:`play-support-production@${process.argv[1]}.iam.gserviceaccount.com`,
+  client_id:"0",token_uri:"https://oauth2.googleapis.com/token"})))' "$project")
+NEW=$(assemble "$probe"); export NEW
+unset probe
+gate || stop "configuration fails the T026 gate (checked before creating any key)"
+
 # 2. Publisher key: created on the VPS by the OWNER-only gcloud route, passed through memory, never printed.
 # Each run creates a new key; delete unused keys of play-support-production in Google Cloud afterwards.
 publisher=$(ssh "${ssh_opts[@]}" "$vps" "umask 077; f=\$(mktemp); trap 'rm -f \"\$f\"' EXIT; /usr/bin/env -i HOME=/root \
@@ -69,42 +102,28 @@ case "$publisher" in
   *) stop "Publisher key not created" ;;
 esac
 
-# 3. Assemble and validate the complete configuration with the T026 gate before writing anything.
-key=$(openssl rand -base64 32)
-password=$(openssl rand -hex 32)
-writer_url="postgresql://play_support_writer.${project_ref}:${password}@${host}:6543/postgres"
-NEW=$(KEYRING="{\"activeVersion\":1,\"keys\":{\"1\":\"$key\"}}" SIGNING="$(openssl rand -base64 32)" PUBLISHER="$publisher" \
-  WRITER_URL="$writer_url" PROJECT="$project" node -e '
-  import("./netlify/functions/_shared/play-support-stage-ca.mjs").then(m => process.stdout.write(JSON.stringify({
-    PLAY_SUPPORT_TOKEN_KEYRING: process.env.KEYRING, PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: process.env.SIGNING,
-    PLAY_SUPPORT_DB_CA: m.PLAY_SUPPORT_STAGE_CA, SUPABASE_URL: "https://otbqfijerkieoxwpxjnm.supabase.co",
-    PLAY_SUPPORT_PUSH_SUBSCRIPTION: `projects/${process.env.PROJECT}/subscriptions/play-support-production-rtdn`,
-    PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT: `play-support-push-production@${process.env.PROJECT}.iam.gserviceaccount.com`,
-    PLAY_SUPPORT_PUBLISHER_CREDENTIALS: process.env.PUBLISHER, PLAY_SUPPORT_DB_URL: process.env.WRITER_URL })))')
-unset publisher writer_url
-export NEW
-node --input-type=module -e '
-  import { hasPlaySupportProductionConfig } from "./netlify/functions/_shared/play-support-production-runtime.mjs";
-  const env = { ...JSON.parse(process.env.SNAPSHOT), ...JSON.parse(process.env.NEW) };
-  delete env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED;
-  process.exit(hasPlaySupportProductionConfig(env) ? 0 : 1);' || stop "assembled configuration fails the T026 gate"
+key_id=$(PUBLISHER="$publisher" node -e 'process.stdout.write(JSON.parse(process.env.PUBLISHER).private_key_id||"")')
+stop_after_key() { echo "STOP: $*"; echo "Unused Publisher key $key_id: delete it under a separate GO (gcloud iam service-accounts keys delete $key_id --iam-account=play-support-production@$project.iam.gserviceaccount.com)"; exit 1; }
+
+# 3. Final validation with the real credential, before any write.
+NEW=$(assemble "$publisher"); export NEW
+unset publisher
+gate || stop_after_key "assembled configuration fails the T026 gate"
 echo "OK configuration validated"
 
 # 4. Writes: Netlify Production values, keyring backup (never overwritten), then the writer login.
 umask 077
 mkdir -p ~/.play-support
-backup=~/.play-support/production-token-keyring.json
-[ ! -e "$backup" ] || [ "$replace" = 1 ] || stop "$backup already exists"
 [ "$replace" = 1 ] && [ -e "$backup" ] && mv "$backup" "$backup.$(date +%s).replaced"
 printf '{"activeVersion":1,"keys":{"1":"%s"}}\n' "$key" > "$backup"
 unset key
 for name in "${names[@]}"; do
   netlify env:set "$name" "$(node -e 'process.stdout.write(JSON.parse(process.env.NEW)[process.argv[1]])' "$name")" "${ctx[@]}" >/dev/null \
-    || stop "could not store $name; rerun with --replace-before-release before the release"
+    || stop_after_key "could not store $name; rerun with --replace-before-release before the release"
   echo "OK $name"
 done
 printf "alter role play_support_writer login password '%s';\n" "$password" |
-  psql "$PROD_DB_ADMIN_URL" -X -q -v ON_ERROR_STOP=1 -f - || stop "writer login not enabled; rerun with --replace-before-release"
-unset password NEW SNAPSHOT
+  psql "$PROD_DB_ADMIN_URL" -X -q -v ON_ERROR_STOP=1 -f - || stop_after_key "writer login not enabled; rerun with --replace-before-release"
+unset password signing NEW SNAPSHOT
 echo "OK writer login"
 echo "DONE: Production configuration stored; sales flag unset. Keep $backup private."
