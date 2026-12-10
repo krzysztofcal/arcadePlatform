@@ -73,7 +73,7 @@ async function readIntent(request) {
 
 export function createPlaySupportClientEntry(path, route, {
   target = build, env = process.env, connect = postgres, verifyJwt = verifyRemoteJwt,
-  createRuntime, getRedis, allowSubmission, increment, verifyLimit = 10, intentLimit = 20, now = Date.now
+  createRuntime, getRedis, allowSubmission, increment, verifyLimit = 10, intentLimit = 20, restoreLimit = 10, now = Date.now
 } = {}) {
   let checkout;
   let verification;
@@ -84,6 +84,9 @@ export function createPlaySupportClientEntry(path, route, {
   const prodHeartbeat = target.context === 'production' ? createProductionRecoveryHeartbeat(target, env, { getRedis, now }) : null;
   const intentLimiter = target.context === 'production'
     ? createProductionAccountLimiter({ scope: 'intent', limit: intentLimit, now, increment })
+    : null;
+  const restoreLimiter = target.context === 'production'
+    ? createProductionAccountLimiter({ scope: 'restore', limit: restoreLimit, now, increment })
     : null;
   const verifyLimiter = target.context === 'production'
     ? createProductionAccountLimiter({ scope: 'verify', limit: verifyLimit, now, increment })
@@ -121,7 +124,11 @@ export function createPlaySupportClientEntry(path, route, {
         actor = session.userId;
         try { input = await readIntent(request); } catch { return reply(400); }
         if (!input) return reply(400);
-        if (input.action !== 'restore') {
+        if (input.action === 'restore') {
+          if (isProduction && await restoreLimiter(actor) !== true) {
+            return reply(429);
+          }
+        } else {
           if (isStage && (env.PLAY_SUPPORT_STAGE_SALES_ENABLED !== '1' || !testAccounts.has(actor))) {
             return reply(403);
           }

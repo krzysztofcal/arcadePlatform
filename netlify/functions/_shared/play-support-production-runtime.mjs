@@ -1,5 +1,8 @@
 import { playSupportProductionConnection } from './play-support-db.mjs';
-import { createPlaySupportRuntime, PLAY_SUPPORT_SITE_ID } from './play-support-stage-runtime.mjs';
+import { createPlaySupportPublisher } from './play-support-publisher.mjs';
+import {
+  createPlaySupportRuntime, isCanonicalBase64Key32, parseStrictKeyring, PLAY_SUPPORT_SITE_ID
+} from './play-support-stage-runtime.mjs';
 
 export const PLAY_SUPPORT_PRODUCTION_ORIGIN = 'https://play.kcswh.pl';
 export const PLAY_SUPPORT_PRODUCTION_SUPABASE_URL = 'https://otbqfijerkieoxwpxjnm.supabase.co';
@@ -8,6 +11,8 @@ const PRODUCTION_HEARTBEAT_TTL_MS = 11 * 60_000;
 const PRODUCTION_HEARTBEAT_KEY = 'kcswh:prod:play-support:recovery';
 const PRODUCTION_INTERVAL_SECONDS = 240;
 const PRODUCTION_INTERVAL_KEY = 'kcswh:prod:play-support:recovery:lock';
+const PUSH_SUBSCRIPTION_PATTERN = /^projects\/[a-z0-9-]+\/subscriptions\/[a-zA-Z0-9_.~-]+$/;
+const PUSH_SERVICE_ACCOUNT_PATTERN = /^[^\s@]+@[^\s@]+\.gserviceaccount\.com$/;
 const REQUIRED_PRODUCTION_CONFIG = [
   'PLAY_SUPPORT_DB_URL',
   'PLAY_SUPPORT_DB_CA',
@@ -22,12 +27,29 @@ const REQUIRED_PRODUCTION_CONFIG = [
 
 export function hasPlaySupportProductionConfig(env) {
   const supabaseUrl = (env?.SUPABASE_URL || env?.SUPABASE_URL_V2 || '').trim();
-  return REQUIRED_PRODUCTION_CONFIG.every(key => typeof env?.[key] === 'string' && env[key].trim().length > 0) &&
-    supabaseUrl.replace(/\/$/, '') === PLAY_SUPPORT_PRODUCTION_SUPABASE_URL &&
-    env?.XP_TEST_MODE !== '1' &&
-    env?.XP_REDIS_VERSION === '3' &&
-    env?.XP_REDIS_ENV === 'prod' &&
-    env?.XP_KEY_NS === 'kcswh:prod:xp:v3';
+  if (!REQUIRED_PRODUCTION_CONFIG.every(key => typeof env?.[key] === 'string' && env[key].trim().length > 0) ||
+      supabaseUrl.replace(/\/$/, '') !== PLAY_SUPPORT_PRODUCTION_SUPABASE_URL ||
+      env?.XP_TEST_MODE === '1' || env?.XP_REDIS_VERSION !== '3' ||
+      env?.XP_REDIS_ENV !== 'prod' || env?.XP_KEY_NS !== 'kcswh:prod:xp:v3') {
+    return false;
+  }
+  try {
+    playSupportProductionConnection(env.PLAY_SUPPORT_DB_URL, env.PLAY_SUPPORT_DB_CA);
+    parseStrictKeyring(env.PLAY_SUPPORT_TOKEN_KEYRING);
+    createPlaySupportPublisher({
+      ...playSupportProduction,
+      credentials: JSON.parse(env.PLAY_SUPPORT_PUBLISHER_CREDENTIALS),
+      fetchImpl: () => {}
+    });
+    const redisUrl = new URL(env.UPSTASH_REDIS_REST_URL);
+    return isCanonicalBase64Key32(env.PLAY_SUPPORT_CAPABILITY_SIGNING_KEY) &&
+      PUSH_SUBSCRIPTION_PATTERN.test(env.PLAY_SUPPORT_PUSH_SUBSCRIPTION) &&
+      PUSH_SERVICE_ACCOUNT_PATTERN.test(env.PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT) &&
+      redisUrl.protocol === 'https:' && Boolean(redisUrl.hostname) &&
+      !/\s/.test(env.UPSTASH_REDIS_REST_TOKEN);
+  } catch {
+    return false;
+  }
 }
 
 async function productionRedis(env) {

@@ -82,7 +82,7 @@ function scheduledReq(body = { next_run: '2026-12-10T12:05:00Z' }, method = 'POS
   });
 }
 
-function makeClientFixture({ env = prodEnv(), verifyLimit, intentLimit, now = Date.now, heartbeatHealthy = true, checkoutSafe = true, purchaseState = 'PURCHASED', increment } = {}) {
+function makeClientFixture({ env = prodEnv(), verifyLimit, intentLimit, restoreLimit, now = Date.now, heartbeatHealthy = true, checkoutSafe = true, purchaseState = 'PURCHASED', increment } = {}) {
   let active = true;
   let purchased = false;
   let safe = checkoutSafe;
@@ -99,6 +99,7 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, intentLimit, now = Da
     env,
     verifyLimit,
     intentLimit,
+    restoreLimit,
     increment,
     now,
     getRedis: async () => ({
@@ -235,15 +236,27 @@ test('Production runtime fails closed without Stage fallback on missing or inval
     PLAY_SUPPORT_DB_URL: 'postgresql://play_support_writer:pw@db.krydukthwdvccggbyjfw.supabase.co:5432/postgres'
   }), () => ({ begin: async () => {} })), /play_support_production_db_config/);
 
-  // Unconfigured HTTP paths (intent, verify, rtdn) fail closed 503 BEFORE auth/JWKS/DB/Redis/Google work.
+  // Unconfigured or invalidly formatted Production envs fail closed 503 BEFORE auth/JWKS/DB/Redis/Google work.
   let sideEffects = 0;
-  for (const missingKey of [
-    'PLAY_SUPPORT_DB_URL', 'PLAY_SUPPORT_DB_CA', 'PLAY_SUPPORT_PUBLISHER_CREDENTIALS',
-    'PLAY_SUPPORT_TOKEN_KEYRING', 'PLAY_SUPPORT_CAPABILITY_SIGNING_KEY',
-    'PLAY_SUPPORT_PUSH_SUBSCRIPTION', 'PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT',
-    'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'XP_KEY_NS'
+  for (const override of [
+    ...([
+      'PLAY_SUPPORT_DB_URL', 'PLAY_SUPPORT_DB_CA', 'PLAY_SUPPORT_PUBLISHER_CREDENTIALS',
+      'PLAY_SUPPORT_TOKEN_KEYRING', 'PLAY_SUPPORT_CAPABILITY_SIGNING_KEY',
+      'PLAY_SUPPORT_PUSH_SUBSCRIPTION', 'PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT',
+      'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'XP_KEY_NS'
+    ].map(k => ({ [k]: '' }))),
+    { PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: 'invalid' },
+    { PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: Buffer.alloc(16, 9).toString('base64') },
+    { PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: Buffer.alloc(32, 0).toString('base64').slice(0, 42) + 'B=' },
+    { PLAY_SUPPORT_DB_CA: 'invalid' },
+    { PLAY_SUPPORT_DB_URL: 'https://invalid.invalid/postgres' },
+    { PLAY_SUPPORT_TOKEN_KEYRING: '{"activeVersion":1,"keys":{}}' },
+    { PLAY_SUPPORT_PUBLISHER_CREDENTIALS: '{"client_email":"bad","private_key":"bad"}' },
+    { PLAY_SUPPORT_PUSH_SUBSCRIPTION: 'bad-sub' },
+    { PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT: 'bad@example.com' },
+    { UPSTASH_REDIS_REST_URL: 'not-a-url' }
   ]) {
-    const partialEnv = prodEnv({ [missingKey]: '' });
+    const partialEnv = prodEnv(override);
     assert.equal(hasPlaySupportProductionConfig(partialEnv), false);
     const unconfIntent = createPlaySupportClientEntry(path, 'intent', {
       target: prodBuild, env: partialEnv,
@@ -266,20 +279,35 @@ test('Production runtime fails closed without Stage fallback on missing or inval
   }
   assert.equal(sideEffects, 0);
 
-  // T026-6: Production rejects non-canonical Base64 / non-integer keyring versions; Stage keeps main keyring parsing.
+  // T026-6 / T026-R2-3: Production rejects non-canonical Base64 (both unpadded and non-zero trailing bits) & non-integer keyring versions; Stage keeps main keyring parsing.
   const unpaddedKey = Buffer.alloc(32, 1).toString('base64').replace(/=$/, '');
+  const nonCanonicalKey = Buffer.alloc(32, 0).toString('base64').slice(0, 42) + 'B=';
+  assert.notEqual(Buffer.from(nonCanonicalKey, 'base64').toString('base64'), nonCanonicalKey);
   assert.throws(() => createPlaySupportProductionRuntime(prodEnv({
     PLAY_SUPPORT_TOKEN_KEYRING: JSON.stringify({ activeVersion: 1, keys: { 1: unpaddedKey } })
   }), () => ({ begin: async () => {} })), /play_support_keyring_config/);
+  assert.throws(() => createPlaySupportProductionRuntime(prodEnv({
+    PLAY_SUPPORT_TOKEN_KEYRING: JSON.stringify({ activeVersion: 1, keys: { 1: nonCanonicalKey } })
+  }), () => ({ begin: async () => {} })), /play_support_keyring_config/);
+  assert.equal(hasPlaySupportProductionConfig(prodEnv({
+    PLAY_SUPPORT_TOKEN_KEYRING: JSON.stringify({ activeVersion: 1, keys: { 1: nonCanonicalKey } })
+  })), false);
   assert.throws(() => createPlaySupportProductionRuntime(prodEnv({
     PLAY_SUPPORT_TOKEN_KEYRING: JSON.stringify({ activeVersion: 1, keys: { '01': Buffer.alloc(32, 1).toString('base64') } })
   }), () => ({ begin: async () => {} })), /play_support_keyring_config/);
-  const stageRuntime = createPlaySupportStageRuntime({
+  const stageDb = {
     PLAY_SUPPORT_DB_URL: 'postgresql://play_support_writer:pw@db.krydukthwdvccggbyjfw.supabase.co:5432/postgres',
-    PLAY_SUPPORT_PUBLISHER_CREDENTIALS: prodEnv().PLAY_SUPPORT_PUBLISHER_CREDENTIALS,
+    PLAY_SUPPORT_PUBLISHER_CREDENTIALS: prodEnv().PLAY_SUPPORT_PUBLISHER_CREDENTIALS
+  };
+  const stageRuntime = createPlaySupportStageRuntime({
+    ...stageDb,
     PLAY_SUPPORT_TOKEN_KEYRING: JSON.stringify({ activeVersion: 1, keys: { 1: unpaddedKey } })
   }, () => ({ begin: async () => {} }));
   assert.equal(stageRuntime.environment, 'stage');
+  assert.equal(createPlaySupportStageRuntime({
+    ...stageDb,
+    PLAY_SUPPORT_TOKEN_KEYRING: JSON.stringify({ activeVersion: 1, keys: { 1: nonCanonicalKey } })
+  }, () => ({ begin: async () => {} })).environment, 'stage');
 
   const missingSigning = makeClientFixture({ env: prodEnv({ PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: '', PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }) });
   assert.equal((await missingSigning.intentEntry(req(beginBody), prodContext())).status, 503);
@@ -409,13 +437,19 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
     new Request(PROD_ORIGIN + '/.netlify/functions/play-support-reconcile', { method: 'POST' }), prodContext()
   )).status, 404);
 
-  // Unconfigured Production env returns quiet 204 no-op with one klog line and zero runtime/connect/publisher/Redis calls.
-  for (const missingKey of [
-    'PLAY_SUPPORT_DB_URL', 'PLAY_SUPPORT_DB_CA', 'PLAY_SUPPORT_PUBLISHER_CREDENTIALS',
-    'PLAY_SUPPORT_TOKEN_KEYRING', 'PLAY_SUPPORT_CAPABILITY_SIGNING_KEY',
-    'PLAY_SUPPORT_PUSH_SUBSCRIPTION', 'PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT'
+  // Missing or locally invalid Production config (including invalid signing key / CA) returns quiet 204 no-op with one klog line and zero Redis/runtime/connect/publisher calls.
+  for (const override of [
+    ...([
+      'PLAY_SUPPORT_DB_URL', 'PLAY_SUPPORT_DB_CA', 'PLAY_SUPPORT_PUBLISHER_CREDENTIALS',
+      'PLAY_SUPPORT_TOKEN_KEYRING', 'PLAY_SUPPORT_CAPABILITY_SIGNING_KEY',
+      'PLAY_SUPPORT_PUSH_SUBSCRIPTION', 'PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT'
+    ].map(k => ({ [k]: '  ' }))),
+    { PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: 'invalid' },
+    { PLAY_SUPPORT_CAPABILITY_SIGNING_KEY: Buffer.alloc(16, 9).toString('base64') },
+    { PLAY_SUPPORT_DB_CA: 'invalid' },
+    { PLAY_SUPPORT_TOKEN_KEYRING: JSON.stringify({ activeVersion: 1, keys: { 1: Buffer.alloc(32, 0).toString('base64').slice(0, 42) + 'B=' } }) }
   ]) {
-    const partial = prodEnv({ [missingKey]: '  ' });
+    const partial = prodEnv(override);
     assert.equal(hasPlaySupportProductionConfig(partial), false);
     const unconfLogs = [];
     let sideEffects = 0;
@@ -654,11 +688,12 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
   assert.equal(hardSummary.heartbeatRefreshed, false);
   assert.equal(hardSummary.stoppedByBudget, true);
 
-  // Invalid non-empty Production config fails closed with 503 and sanitized log.
+  // Runtime failures after passing config validation and lock acquisition fail closed with 503 and sanitized log.
   const failedLogs = [];
-  const broken = createProductionRecoveryEntry(prodBuild, prodEnv({ PLAY_SUPPORT_DB_CA: 'invalid' }), {
+  const broken = createProductionRecoveryEntry(prodBuild, prodEnv(), {
     log: (kind, data) => failedLogs.push([kind, data]),
-    getRedis: async () => ({ setNxEx: async () => 'OK' })
+    getRedis: async () => ({ setNxEx: async () => 'OK' }),
+    createRuntime: () => { throw new Error('play_support_production_db_config'); }
   });
   assert.equal((await broken(scheduledReq(), prodContext())).status, 503);
   assert.deepEqual(failedLogs, [['play_support_recovery_failed', {
@@ -765,7 +800,7 @@ test('RTDN accepts Production subscription/package and cross-rejects Stage vs Pr
       unsafe: async (sql, args) => {
         if (sql.includes('play_support_enqueue_inbox')) {
           enqueued.push({ pkg: args[0], tokenHash: args[1], keyVersion: args[2], messageId: args[6] });
-          storedEnvelope = { keyVersion: args[2], nonce: args[3], ciphertext: args[4], tag: args[5] };
+          storedEnvelope = { tokenHash: args[1], keyVersion: args[2], nonce: args[3], ciphertext: args[4], tag: args[5] };
           return [{ result: true }];
         }
         if (sql.includes('play_support_claim_with_void')) {
@@ -773,7 +808,7 @@ test('RTDN accepts Production subscription/package and cross-rejects Stage vs Pr
           if (claimedOnce) return [];
           claimedOnce = true;
           return [{
-            token_hash: expectedTokenHash,
+            token_hash: storedEnvelope.tokenHash,
             generation: 1, failure_count: 0, verified_void: false,
             token_key_version: storedEnvelope.keyVersion, token_nonce: storedEnvelope.nonce,
             token_ciphertext: storedEnvelope.ciphertext, token_tag: storedEnvelope.tag
@@ -822,6 +857,7 @@ test('RTDN accepts Production subscription/package and cross-rejects Stage vs Pr
   assert.equal((await rtdnProdPurchase(rtdnPurchaseReq, prodContext())).status, 204);
   assert.equal(enqueued.length, 1);
   assert.equal(enqueued[0].pkg, 'pl.kcswh.arcadepoker');
+  assert.deepEqual(enqueued[0].tokenHash, expectedTokenHash);
   assert.equal(enqueued[0].messageId, 'prod-otp-msg-1');
   assert.equal(ackedOnPlay, 1);
 
@@ -910,6 +946,7 @@ test('F-9: verify replay is bounded per account binding via store-upstash withou
     method: 'POST', headers: { Authorization: 'Bearer ' + permit }, body: JSON.stringify({ token })
   }), prodContext());
 
+  verifyLimiterCalls.length = 0;
   assert.equal((await sendVerify(p1a, 'token-one')).status, 202);
   assert.equal((await sendVerify(p1b, 'token-two')).status, 202);
   const callsAtQuota = f.calls.length;
@@ -1116,14 +1153,99 @@ test('T026-4: Production status and begin enforce per-account intent limiter bef
   }), prodContext())).status, 403);
 
   // Limiter Redis failure on status/begin fails closed (503) before any DB or heartbeat read.
+  const failCalls = [];
   const failingIntent = createPlaySupportClientEntry('/.netlify/functions/play-support-intent', 'intent', {
     target: prodBuild,
     env: prodEnv({ PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }),
     verifyJwt: async () => ({ valid: true, userId: user, user: { claims: { aud: 'authenticated', role: 'authenticated' } } }),
-    increment: async () => { throw new Error('redis_down'); },
-    getRedis: async () => { throw new Error('unexpected_heartbeat_read'); },
-    createRuntime: () => { throw new Error('unexpected_db_runtime'); }
+    increment: async key => { failCalls.push(['increment', key]); throw new Error('redis_down'); },
+    getRedis: async () => { failCalls.push(['getRedis']); throw new Error('unexpected_heartbeat_read'); },
+    createRuntime: () => { failCalls.push(['createRuntime']); throw new Error('unexpected_db_runtime'); }
   });
   assert.equal((await failingIntent(sReq(), prodContext())).status, 503);
   assert.equal((await failingIntent(bReq(), prodContext())).status, 503);
+  assert.deepEqual(failCalls.map(([name]) => name), ['increment', 'increment']);
+});
+
+test('T026-R2-2: Production restore enforces per-account limiter across IPs, separate from intent, independent of sales/heartbeat', async () => {
+  const restoreCounts = new Map();
+  const restoreLog = [];
+  const restoreLimited = makeClientFixture({
+    env: prodEnv(),
+    heartbeatHealthy: false,
+    checkoutSafe: false,
+    restoreLimit: 2,
+    intentLimit: 1,
+    now: () => 1_700_000_360_000,
+    increment: async (key, ttl) => {
+      const count = (restoreCounts.get(key) ?? 0) + 1;
+      restoreCounts.set(key, count);
+      restoreLog.push({ key, ttl, count });
+      return { count, ttlSet: count === 1 };
+    }
+  });
+  const restoreReq = (ip, bearer = 'jwt-1') => new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + bearer, 'X-Forwarded-For': ip },
+    body: JSON.stringify({ action: 'restore' })
+  });
+
+  // Restore succeeds even with sales OFF, checkout paused, and heartbeat unhealthy, and shares one per-account counter across IPs.
+  assert.equal((await restoreLimited.intentEntry(restoreReq('198.51.100.1'), prodContext())).status, 200);
+  assert.equal((await restoreLimited.intentEntry(restoreReq('203.0.113.2'), prodContext())).status, 200);
+  assert.equal(restoreLog[0].key, restoreLog[1].key);
+  assert.equal(restoreLog[0].ttl, 60);
+  assert.ok(restoreLog[0].key.includes(`:play-support:restore:ratelimit:${user}:`));
+
+  const callsAtRestoreCap = restoreLimited.calls.length;
+  // 3rd restore across yet another IP is refused (429) without reading the binding.
+  assert.equal((await restoreLimited.intentEntry(restoreReq('192.0.2.3'), prodContext())).status, 429);
+  assert.equal(restoreLimited.calls.length, callsAtRestoreCap);
+
+  // Separate user account still succeeds on restore.
+  assert.equal((await restoreLimited.intentEntry(restoreReq('192.0.2.3', 'jwt-2'), prodContext())).status, 200);
+  assert.notEqual(restoreLog.at(-1).key, restoreLog[0].key);
+
+  // Restore limiter pool is completely separate from intent (status/begin) pool.
+  restoreLimited.env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED = '1';
+  restoreLimited.setSafe(true);
+  restoreLimited.setHealthy(true);
+  const statusRes = await restoreLimited.intentEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer jwt-1' },
+    body: JSON.stringify({ action: 'status' })
+  }), prodContext());
+  assert.equal(statusRes.status, 200);
+  assert.ok(restoreLog.at(-1).key.includes(`:play-support:intent:ratelimit:${user}:`));
+
+  // Exhausting intent limit leaves restore and another user unaffected (and vice versa).
+  assert.equal((await restoreLimited.intentEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer jwt-1' },
+    body: JSON.stringify({ action: 'status' })
+  }), prodContext())).status, 429);
+  assert.equal((await restoreLimited.intentEntry(restoreReq('198.51.100.4', 'jwt-2'), prodContext())).status, 200);
+
+  // Limiter Redis failure on restore fails closed (503) before runtime creation or binding read.
+  const restoreFailCalls = [];
+  const failingRestore = createPlaySupportClientEntry('/.netlify/functions/play-support-intent', 'intent', {
+    target: prodBuild,
+    env: prodEnv(),
+    verifyJwt: async () => ({ valid: true, userId: user, user: { claims: { aud: 'authenticated', role: 'authenticated' } } }),
+    increment: async key => { restoreFailCalls.push(['increment', key]); throw new Error('redis_down'); },
+    getRedis: async () => { restoreFailCalls.push(['getRedis']); throw new Error('unexpected_redis'); },
+    createRuntime: () => {
+      restoreFailCalls.push(['createRuntime']);
+      return {
+        beginSupportSql: async () => { restoreFailCalls.push(['bindingRead']); throw new Error('unexpected_binding_read'); },
+        codec: { encrypt: () => ({}), decrypt: () => '' },
+        publisher: { readPurchase: async () => ({}) },
+        store: {}
+      };
+    }
+  });
+  assert.equal((await failingRestore(restoreReq('198.51.100.1'), prodContext())).status, 503);
+  assert.equal(restoreFailCalls.length, 1);
+  assert.equal(restoreFailCalls[0][0], 'increment');
+  assert.ok(restoreFailCalls[0][1].includes(`:play-support:restore:ratelimit:${user}:`));
 });
