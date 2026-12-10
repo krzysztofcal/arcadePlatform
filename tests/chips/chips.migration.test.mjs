@@ -6330,9 +6330,15 @@ async function assertProductionPlaySupportEquivalent(sql, dbUrl) {
       });
       await Promise.race([slotAllocated, tx1Promise]);
 
+      let tx2Failed = false;
+      let tx2Error = null;
       tx2Promise = conn2Checkout(user, { sku: "supporter_bronze", attemptId: bronzeAttempt2, attemptProof });
+      const tx2Settled = tx2Promise.catch(error => {
+        tx2Failed = true;
+        tx2Error = error;
+      });
       let waiting = false;
-      for (let i = 0; i < 200; i++) {
+      for (let i = 0; i < 200 && !tx2Failed; i++) {
         const [act] = await observer`
           select wait_event_type = 'Lock' and wait_event = 'advisory' as waiting
           from pg_stat_activity where pid = ${conn2Pid}
@@ -6341,8 +6347,10 @@ async function assertProductionPlaySupportEquivalent(sql, dbUrl) {
           waiting = true;
           break;
         }
-        await new Promise(resolve => setTimeout(resolve, 10));
+        if (tx2Failed) break;
+        await Promise.race([new Promise(resolve => setTimeout(resolve, 10)), tx2Settled]);
       }
+      if (tx2Failed) throw tx2Error;
       assert.equal(waiting, true, "second checkout must wait on lifecycle lock while first holds uncommitted slot");
       assert.equal((await observer`
         select 1 from private.play_support_intents
