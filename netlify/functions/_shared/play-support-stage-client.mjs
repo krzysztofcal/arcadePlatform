@@ -13,7 +13,8 @@ import {
 import { createStageRecoveryHeartbeat } from './play-support-stage-heartbeat.mjs';
 import { createPlaySupportStageRuntime, matchesPlaySupportStage, playSupportStage } from './play-support-stage-runtime.mjs';
 import { createPlaySupportVerification } from './play-support-verify.mjs';
-import { klog } from './supabase-admin.mjs';
+// supabase-admin reads SUPABASE_DB_URL at load time; keep it lazy as on main.
+const klog = (event, data) => import('./supabase-admin.mjs').then(m => m.klog(event, data)).catch(() => {});
 
 const stageUrl = 'https://krydukthwdvccggbyjfw.supabase.co';
 const checkoutKeys = new Set(['action', 'sku', 'attemptId', 'attemptProof']);
