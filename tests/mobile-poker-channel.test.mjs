@@ -825,7 +825,8 @@ test('opt-in Production Billing registers plugin, fence, BillingClient and pinne
     assert.match(billingJava, /arcade-play-support-production/);
     assert.match(billingJava, /"SALES_DISABLED"\.equals\(outcome\) \|\| "REFUSED"\.equals\(outcome\)/);
     assert.equal(billingJava.includes('"DISABLED"'), false, 'DISABLED synonym dropped per contract');
-    assert.match(billingJava, /status==403[\s\S]*"REFUSED"/);
+    assert.match(billingJava, /status==403[\s\S]*Object rawOutcome = reply\.opt\("outcome"\);[\s\S]*!\(rawOutcome instanceof String\) \|\| \(\(String\) rawOutcome\)\.isEmpty\(\)[\s\S]*"REFUSED"/);
+    assert.match(billingJava, /getSupportStatus\(PluginCall call\)[\s\S]*object\("action", "status"\)[\s\S]*checkout instanceof String && "AVAILABLE"\.equals\(checkout\)/);
     assert.match(billingJava, /finish\(op,"checkout_disabled"\)/);
     const supportJs = readFileSync(path.join(rootDir, 'mobile/poker/support-billing.js'), 'utf8');
     assert.equal(supportJs.includes('checkout_blocked'), false);

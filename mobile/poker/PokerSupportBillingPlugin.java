@@ -120,6 +120,32 @@ public class PokerSupportBillingPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getSupportStatus(PluginCall call) {
+        String token = call.getString("accessToken");
+        String account = call.getString("account");
+        main.post(() -> {
+            if (!accountPage() || !PlayCheckoutFence.uuid(account) || !account.equals(currentAccount) || !account.equals(jwtSubject(token))) {
+                call.reject("account_changed");
+                return;
+            }
+            Operation op = new Operation(call, 0);
+            io.execute(() -> {
+                String state = "checkout_disabled";
+                try {
+                    JSONObject reply = backend(op, "intent", token, object("action", "status"));
+                    Object checkout = reply.opt("checkout");
+                    if (checkout instanceof String && "AVAILABLE".equals(checkout)) state = "available";
+                } catch (Exception ignored) { }
+                String result = state;
+                main.post(() -> {
+                    if (!account.equals(currentAccount)) call.reject("account_changed");
+                    else call.resolve(object("state", result));
+                });
+            });
+        });
+    }
+
+    @PluginMethod
     public void startSupportPurchase(PluginCall call) {
         String sku = call.getString("sku");
         if (!SKUS.contains(sku)) { call.reject("invalid_product"); return; }
@@ -358,7 +384,8 @@ public class PokerSupportBillingPlugin extends Plugin {
                 try (var in = conn.getErrorStream()) {
                     String body = in == null ? "" : readBounded(in,4096).trim();
                     JSONObject reply = body.isEmpty() ? new JSONObject() : new JSONObject(body);
-                    if (reply.isNull("outcome") || reply.optString("outcome","").isEmpty()) reply.put("outcome","REFUSED");
+                    Object rawOutcome = reply.opt("outcome");
+                    if (!(rawOutcome instanceof String) || ((String) rawOutcome).isEmpty()) reply.put("outcome","REFUSED");
                     return reply;
                 } catch (JSONException ignored) {
                     return new JSONObject().put("outcome","REFUSED");
