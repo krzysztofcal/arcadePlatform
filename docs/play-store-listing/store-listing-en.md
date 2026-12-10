@@ -44,13 +44,15 @@ Online and offline Texas Hold'em. Social poker with virtual chips only.
 
 ### Full Description
 > **Google Play Maximum Limit:** 4,000 characters  
-> **Exact Character Count:** **3612 characters** (with spaces)  
+> **Exact Character Count:** **3746 characters** (with spaces)
 > **Status:** COMPLIANT (PASS)
 
 ```text
-Welcome to Arcade Poker – an elegant, modern card room designed for poker fans and tactical thinkers who love classic No-Limit Texas Hold'em. Take your seat at the virtual table, read your opponents, and experience the pure thrill of poker with zero financial risk!
+Welcome to Arcade Poker – an elegant, modern card room designed for poker fans and tactical thinkers who love classic No-Limit Texas Hold'em. Take your seat at the virtual table, read your opponents, and experience poker played for virtual chips.
 
 Arcade Poker is a free-to-play social card game played only with virtual chips. Immerse yourself in a luxury casino ambiance, bluff, bet and build your virtual bankroll against other players or practise against bots. Choose from three modes: Poker Online and Single Player need an internet connection, while Poker Offline runs on your device without one.
+
+Optional one-time purchases through Google Play unlock cosmetic Supporter Badges. Poker remains free. Badges do not grant chips or gameplay advantages.
 
 CORE GAME FEATURES:
 

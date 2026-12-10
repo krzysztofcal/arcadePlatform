@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Regulamin • Arcade Hub</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../css/portal.css">
+  <link rel="stylesheet" href="../css/xp-badge.css">
+  <link rel="stylesheet" href="/css/xp-overlay.css">
+
+<script src="../js/analytics.js" defer></script>
+  <script src="/js/i18n.js" defer></script>
+  <script src="/js/auth/supabase-config.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js" defer></script>
+  <script src="/js/user-ui-state.js" defer></script>
+  <script src="/js/profile-avatar-catalog.js" defer></script>
+  <script src="/js/profile-client.js" integrity="sha256-sl8TkM7k/e2SuXYLHiqEMk+C4991hMKDGchHmtX+ywk=" crossorigin="anonymous" defer></script>
+  <script src="/js/auth/supabaseClient.js" defer></script>
+  <script src="/js/profile-onboarding.js" defer></script>
+  <script src="/js/chips/client.js" defer></script>
+  <script src="/js/core/number-format.js" defer></script>
+  <script src="/js/topbar.js" defer></script>
+  <script src="/js/xpClient.js" defer></script>
+  <script src="/js/ui/xp-overlay.js" defer></script>
+  <script src="../js/core/catalog.js" defer></script>
+  <script src="../js/core/search-utils.js" defer></script>
+  <script src="../js/search-popup.js" defer></script>
+  <script src="../js/search-popup-bootstrap.js" defer></script>
+  <script src="/js/core/sidebar-model.js" defer></script>
+  <script src="/js/sidebar.js" defer></script>
+  <script src="../js/xp/combo.js" defer></script>
+  <script src="../js/xp/scoring.js" defer></script>
+  <script src="../js/xp/core.js" defer></script>
+  <script src="../js/xp.js" defer></script>
+  <link rel="stylesheet" href="../js/vendor/klaro/klaro.css">
+  <script src="../js/klaro-config.js" defer></script>
+  <script src="../js/vendor/klaro/klaro.js" defer></script>
+  <script src="../js/consent-services.js" defer></script>
+</head>
+<body>
+  <div class="topbar" data-user-ui-state="pending" data-user-ui-profile-state="pending" data-user-ui-xp-state="pending" data-user-ui-chips-state="pending">
+    <div class="topbar-left">
+      <button class="hamburger" id="sbToggle" aria-label="Toggle navigation" aria-expanded="false">
+        <span></span><span></span><span></span>
+      </button>
+      <a href="../index.html" class="brand" aria-label="Arcade Hub home">
+        <div class="logo" aria-hidden="true"></div>
+        <h1>Arcade Hub</h1>
+      </a>
+      <div class="search search-box">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M21 21l-3.9-3.9M10.5 18a7.5 7.5 0 1 1 0-15 7.5 7.5 0 0 1 0 15z" stroke="#86e1e1" stroke-width="2" stroke-linecap="round"/></svg>
+        <input type="search" id="searchInput" data-i18n-aria="searchAria" data-i18n-placeholder="searchPlaceholder" aria-label="Szukaj gier" placeholder="Szukaj gier" />
+      </div>
+    </div>
+    <div class="topbar-right">
+      <a id="xpBadge" class="xp-badge xp-badge--loading" aria-live="polite" aria-busy="true" href="../xp.html">
+        <span class="xp-badge__label">Synchronizuję XP…</span>
+      </a>
+      <div class="avatar-shell" id="avatarShell">
+        <button type="button" class="avatar-btn" id="avatarButton" aria-haspopup="true" aria-expanded="false">
+          <span class="avatar-circle" id="avatarInitials" aria-hidden="true">AH</span>
+          <span class="avatar-label" id="avatarLabel">Zaloguj się</span>
+          <span class="avatar-caret" aria-hidden="true">▾</span>
+        </button>
+        <div class="avatar-menu" id="avatarMenu" hidden>
+          <div class="avatar-menu__user">
+            <div class="avatar-menu__initials" id="avatarMenuInitials" aria-hidden="true">AH</div>
+            <div class="avatar-menu__meta">
+              <div class="avatar-menu__name" id="avatarMenuName">Gość</div>
+              <div class="avatar-menu__email" id="avatarMenuEmail">Zaloguj się aby synchronizować</div>
+            </div>
+          </div>
+          <button type="button" class="avatar-menu__action" id="avatarMenuAction">Zaloguj się</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="shell">
+    <aside class="sidebar collapsed" id="sidebar" aria-label="Main navigation">
+      <nav class="sb-nav">
+        <ul class="sb-list"></ul>
+      </nav>
+    </aside>
+
+    <main style="padding:16px; font-family:Poppins, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; color:#e8eeff; background:#0b1020;">
+<h1>Regulamin Arcade Hub i Arcade Poker</h1>
+<p>Wersja: 2026-12-10-a4</p>
+<h2>1. Projekt i kontakt</h2>
+<p>Arcade Hub i Arcade Poker działają pod marką KCSWH. Operatorem jest Krzysztof Cal. Rozgrywka jest bezpłatna. Arcade Poker na Androida może oferować opcjonalne płatne odznaki wspierających w Google Play. Kontakt: <a href="mailto:contact@kcswh.pl">contact@kcswh.pl</a>.</p>
+<h2>2. Korzystanie z gier</h2>
+<p>Gry są udostępniane bez opłat. CH i Offline Chips są odrębnymi jednostkami gry. Nie mają wartości pieniężnej, nie podlegają wymianie na pieniądze i nie zapewniają nagród pieniężnych.</p>
+<p>Gra online i funkcje konta wymagają Internetu. Prywatna gra gościa z botami nie wymaga konta. Poker Offline działa na urządzeniu; jego postępy i Offline Chips nie są synchronizowane z grą online. Usunięcie danych aplikacji lub przeglądarki może usunąć lokalny zapis.</p>
+<p>Korzystanie ze strony wymaga przeglądarki obsługującej JavaScript, pliki cookie i zapisywanie danych na urządzeniu. Rejestracja przez e-mail wymaga dostępu do skrzynki oraz potwierdzenia adresu. Można też wybrać logowanie Google. Wymagania aplikacji Android są podawane przy jej udostępnieniu.</p>
+<h2>3. Konto, profil i akceptacja zasad</h2>
+<p>Rejestracja tworzy konto. Pierwsze logowanie Google również może utworzyć konto. Konto i automatycznie utworzony profil mogą powstać przed akceptacją regulaminu. Samo zalogowanie się nie oznacza jego akceptacji.</p>
+<p>Profil gracza jest domyślnie dostępny dla zalogowanych użytkowników. Po zalogowaniu mogą oni zobaczyć automatycznie nadaną nazwę i publiczny identyfikator gracza, avatar z katalogu, XP oraz poziom. E-mail i dane logowania nie należą do profilu publicznego. Dane rankingu są dostępne po zalogowaniu. Konto jest domyślnie widoczne w rankingu. Widoczność w rankingu można wyłączyć w ustawieniach Konta; nie ukrywa to publicznego profilu. Nazwa i avatar przy stole pozwalają rozpoznać uczestników gry.</p>
+<p>Gdy wymagana jest akceptacja aktualnego regulaminu, trzeba ją potwierdzić przed rozpoczęciem nowej gry po zalogowaniu, zmianą publicznego avatara, wysłaniem reakcji lub prezentu. Zapisujemy wersję i czas potwierdzenia. Akceptacja nie działa wstecz i nie jest zgodą na analitykę ani publikację zdjęcia Google. „Nie teraz” nie zapisuje akceptacji.</p>
+<p>Bez akceptacji nowej wersji nadal można przeczytać dokumenty, uzyskać pomoc, wylogować się, zażądać usunięcia konta i zmienić widoczność w rankingu. Można wznowić już rozpoczętą grę, opuścić stół i dokończyć jej rozliczenie. Prywatna gra gościa z botami oraz Offline nie wymagają potwierdzenia przed każdą grą.</p>
+<h2>4. Zasady zachowania</h2>
+<p>Nie podszywaj się pod innych, nie nękaj graczy, nie rozpowszechniaj treści bezprawnych, nie oszukuj i nie obchodź zabezpieczeń. Reakcje i prezenty są widoczne podczas gry. Nie udostępniaj danych logowania innym osobom.</p>
+<p>Avatar wybiera się z katalogu. Nie można samodzielnie zmieniać publicznej nazwy i identyfikatora gracza, dodawać opisu profilu ani przesyłać własnego zdjęcia. Nazwa i zdjęcie z konta Google nie są automatycznie publikowane w profilu gracza. Możesz osobno i dobrowolnie zezwolić na użycie aktualnego zdjęcia z profilu Google jako avatara; sposób jego przetwarzania opisuje Polityka prywatności. Zgodę możesz wycofać w Koncie.</p>
+<p>Gracza możesz zgłosić w aplikacji z jego profilu lub przy stole pokerowym, wybierając powód z ustalonej listy, a problemy możesz też zgłaszać na <a href="mailto:contact@kcswh.pl">contact@kcswh.pl</a>. Zgłoszony gracz nie dowiaduje się, kto go zgłosił. Nie wysyłaj fałszywych ani powtarzanych zgłoszeń; liczba zgłoszeń na godzinę jest ograniczona.</p>
+<p>Możesz zablokować gracza. Blokada jest Twoim prywatnym filtrem: na Twoich ekranach ukrywa avatar, reakcje i prezenty tego gracza, a przy stole pokerowym zdjęcia Google nie są pokazywane między Wami w obie strony. Nie zmienia miejsc, kolejki, kart, CH ani rozliczeń, a zablokowany gracz nie dostaje o niej informacji. Blokadę możesz w każdej chwili zdjąć.</p>
+<p>Zgłoszenia są rozpatrywane ręcznie przez moderatorów projektu; nie są podejmowane decyzje automatyczne. Jeżeli naruszenie Regulaminu zostanie potwierdzone, moderator może usunąć Twoje zaimportowane zdjęcie Google (jego kopia jest kasowana, a zamiast niego pokazujemy avatar Arcade) i zablokować kolejne importy albo ograniczyć widoczność Twojego publicznego profilu dla innych użytkowników. Te działania nie usuwają konta, CH ani historii gier. O ponowne rozpatrzenie decyzji lub zgłoszenie błędu możesz poprosić na <a href="mailto:contact@kcswh.pl">contact@kcswh.pl</a>.</p>
+<h2>5. Zakończenie korzystania i reklamacje</h2>
+<p>Możesz przestać korzystać z projektu i wylogować się. Wylogowanie nie usuwa konta ani lokalnych zapisów gry. Usunięcie konta można zgłosić w Koncie, jeżeli funkcja jest dostępna, albo przez <a href="mailto:contact@kcswh.pl">contact@kcswh.pl</a>. Procedura obejmuje zakończenie udziału w grze i obsługę wirtualnego salda; nie cofa zakończonych rozliczeń. Nie wymaga akceptacji nowej wersji regulaminu.</p>
+<p>Reklamację lub zgłoszenie błędu wyślij na <a href="mailto:contact@kcswh.pl">contact@kcswh.pl</a>. Opisz problem, czas zdarzenia i sposób kontaktu. Nie przesyłaj haseł, tokenów ani kodów logowania. Zgłoszenia są rozpatrywane indywidualnie, a odpowiedź jest przekazywana e-mailem. Do żądań dotyczących danych osobowych stosujemy terminy wynikające z RODO.</p>
+<h2>6. Dostępność i zmiany</h2>
+<p>Projekt może zawierać błędy i być czasowo niedostępny. Nie gwarantujemy działania bez przerw. Nie ogranicza to praw ani odpowiedzialności, których nie można wyłączyć na mocy prawa.</p>
+<p>Istotne zmiany regulaminu otrzymują nową wersję. Nie zmieniamy treści zaakceptowanej wersji pod tym samym oznaczeniem. Gdy nowe operacje wymagają akceptacji nowej wersji, wyświetlamy ją przed potwierdzeniem. Zasady przetwarzania danych określa odrębna Polityka prywatności.</p>
+<h2>7. Opcjonalne odznaki wspierających</h2>
+<p>Jeśli odznaki wspierających są dostępne, każdą z nich można kupić jednorazowo w aplikacji na Androida przez Google Play. Przed potwierdzeniem zakupu widzisz nazwę odznaki i cenę w lokalnej walucie. Odznaka ma charakter ozdobny. Nie daje żetonów, XP, przewagi w grze, wartości pieniężnej ani nagrody. Do zakupu i korzystania z odznaki potrzebne jest aktywne konto Arcade. Możesz wybrać odznakę do wyświetlenia spośród posiadanych lub ukryć swoje odznaki przed innymi.</p>
+<p>Odznakę przypisujemy do konta Arcade użytego przy zweryfikowanym zakupie. Płatność oczekująca nie odblokowuje odznaki. Jeśli po opłaceniu zakupu lub ponownej instalacji brakuje odznaki, zaloguj się na pierwotne konto Arcade, użyj pierwotnego konta Google Play i wybierz w aplikacji opcję przywrócenia zakupów. W czasie sprawdzania płatności lub przywracania nie kupuj tej samej odznaki ponownie. Zakupu nie można przenieść na inne konto. Historia zamówień Google Play pozostaje dostępna w Google Play.</p>
+<p>Brak odznaki, podwójne obciążenie lub inny problem z zakupem zgłoś na <a href="mailto:contact@kcswh.pl">contact@kcswh.pl</a>. Podaj numer zamówienia Google Play, jeśli go masz, nazwę odznaki i przybliżoną datę zakupu. Zachowaj dla siebie hasła, dane płatnicze, tokeny zakupów i kody logowania. Sprawdzamy zamówienie i w miarę możliwości przywracamy dostęp do zweryfikowanego zakupu. Jeśli potwierdzimy podwójne obciążenie lub nie możemy dostarczyć bądź przywrócić opłaconej odznaki, rozpatrzymy to konkretne zamówienie i odpowiedni sposób rozwiązania sprawy, w tym zwrot, jeżeli przysługuje. Możesz też skorzystać z <a href="https://support.google.com/googleplay/answer/2479637?hl=pl">procedury zwrotu Google Play</a>.</p>
+<p>Potwierdzone cofnięcie dostępu usuwa odznakę przypisaną do danego zakupu. Sam zwrot środków, przy którym zachowano uprawnienie do odznaki, nie usuwa jej. Regulamin nie ogranicza przysługujących Ci praw do odstąpienia od umowy, zwrotu środków ani środków ochrony w razie niedostarczenia treści cyfrowej lub jej niezgodności z umową.</p>
+<p>Usunięcie konta Arcade kończy dostęp do odznak na tym koncie i ich publiczne wyświetlanie. Nie powoduje automatycznego zwrotu środków ani przeniesienia zakupu na nowe konto. W sprawie zakupu możesz napisać do nas także po usunięciu konta, bez zakładania nowego konta i akceptowania nowego regulaminu. Do wyjaśnienia sprawy wykorzystujemy niezbędne informacje o zamówieniu. Nie odtwarzamy usuniętego konta.</p>
+</main>
+  </div>
+
+  <footer class="site-footer" role="contentinfo">
+    <nav class="footer-nav" aria-label="Footer">
+      <a class="ft-link" data-i18n="about" data-href-en="../about.en.html" data-href-pl="../about.pl.html" href="../about.pl.html">About</a>
+      <span class="sep">•</span>
+      <a class="ft-link" data-i18n="licenses" data-href-en="../about/licenses.html" data-href-pl="../about/licenses.html" href="../about/licenses.html">Licenses</a>
+      <span class="sep">•</span>
+      <a class="ft-link" data-i18n="terms" data-href-en="terms.en.html" data-href-pl="terms.pl.html" href="terms.pl.html">Terms</a>
+      <span class="sep">•</span>
+      <a class="ft-link" data-i18n="privacy" data-href-en="privacy.en.html" data-href-pl="privacy.pl.html" href="privacy.pl.html">Privacy</a>
+      <span class="sep">•</span>
+      <a class="ft-link" data-i18n="contact" href="mailto:contact@kcswh.pl">Contact</a>
+      <span class="sep">•</span>
+      <a class="ft-link manage-cookies" data-i18n="manageCookies"
+         id="manageCookies" href="#">Manage cookies</a>
+    </nav>
+    <div class="lang-switch" aria-label="Language">
+      <button type="button" class="lang-btn" data-lang="pl" aria-pressed="false">PL</button>
+      <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
+    </div>
+  </footer>
+  <script src="../js/consent-manager.js" defer></script>
+</body>
+</html>
