@@ -88,6 +88,7 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, intentLimit, restoreL
   let safe = checkoutSafe;
   let healthy = heartbeatHealthy;
   let redisThrows = false;
+  let salesStopped = false;
   let queuedClaim = null;
   const calls = [];
   const codec = createPlaySupportTokenCodec({
@@ -104,6 +105,11 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, intentLimit, restoreL
     now,
     getRedis: async () => ({
       get: async key => {
+        if (key === 'kcswh:prod:play-support:sales-stop') {
+          calls.push(['salesStopGet']);
+          if (redisThrows) throw new Error('redis_unavailable');
+          return salesStopped ? '1' : null;
+        }
         assert.equal(key, 'kcswh:prod:play-support:recovery');
         calls.push(['heartbeatGet']);
         if (redisThrows) throw new Error('redis_unavailable');
@@ -180,6 +186,7 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, intentLimit, restoreL
     env,
     setHealthy: value => { healthy = value; },
     setRedisThrows: value => { redisThrows = value; },
+    setSalesStop: value => { salesStopped = value; },
     setSafe: value => { safe = value; },
     deactivate: () => { active = false; },
     intentEntry: createPlaySupportClientEntry('/.netlify/functions/play-support-intent', 'intent', deps),
@@ -1046,7 +1053,7 @@ test('intent status is side-effect-free and enforces Production and Stage checko
   assert.equal(okRes.headers.get('cache-control'), 'no-store');
   assert.deepEqual(await okRes.json(), { checkout: 'AVAILABLE' });
 
-  assert.deepEqual(f.calls.filter(([name]) => name !== 'stageCheckoutSafe' && name !== 'heartbeatGet'), []);
+  assert.deepEqual(f.calls.filter(([name]) => !['stageCheckoutSafe', 'heartbeatGet', 'salesStopGet'].includes(name)), []);
 
   // Stage status refusals return 403 {"outcome":"SALES_DISABLED"} + no-store; Stage begin responses stay unchanged.
   const stageBuild = {
@@ -1270,4 +1277,41 @@ test('T026-R2-2: Production restore enforces per-account limiter across IPs, sep
   assert.equal(restoreFailCalls.length, 1);
   assert.equal(restoreFailCalls[0][0], 'increment');
   assert.ok(restoreFailCalls[0][1].includes(`:play-support:restore:ratelimit:${user}:`));
+});
+
+test('Emergency sales stop key refuses Production checkout at once; restore and verify keep working; Redis failure stops sales', async () => {
+  const f = makeClientFixture({ env: prodEnv({ PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }) });
+  const intentReq = body => new Request(PROD_ORIGIN + '/.netlify/functions/play-support-intent', {
+    method: 'POST', headers: { Authorization: 'Bearer jwt-1' }, body: JSON.stringify(body)
+  });
+  const refused = async body => {
+    const res = await f.intentEntry(intentReq(body), prodContext());
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), { outcome: 'SALES_DISABLED' });
+  };
+
+  assert.deepEqual(await (await f.intentEntry(intentReq({ action: 'status' }), prodContext())).json(), { checkout: 'AVAILABLE' });
+
+  // Stop key present: status and begin refused before any checkout DB read; restore and verify unaffected.
+  f.setSalesStop(true);
+  f.calls.length = 0;
+  await refused({ action: 'status' });
+  await refused(beginBody);
+  assert.equal(f.calls.some(([name]) => name === 'stageCheckoutSafe'), false);
+  const restoreRes = await f.intentEntry(intentReq({ action: 'restore' }), prodContext());
+  assert.equal(restoreRes.status, 200);
+  const { permit } = await restoreRes.json();
+  const verifyRes = await f.verifyEntry(new Request(PROD_ORIGIN + '/.netlify/functions/play-support-verify', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + permit }, body: JSON.stringify({ token: 'prod-native-token' })
+  }), prodContext());
+  assert.equal(verifyRes.status, 202);
+
+  // Key removed: checkout available again without a deploy.
+  f.setSalesStop(false);
+  assert.deepEqual(await (await f.intentEntry(intentReq({ action: 'status' }), prodContext())).json(), { checkout: 'AVAILABLE' });
+
+  // Redis unreadable: sales stop (fail closed).
+  f.setRedisThrows(true);
+  await refused({ action: 'status' });
+  f.setRedisThrows(false);
 });

@@ -6,7 +6,7 @@ import {
 import { playSupportBinding, playSupportUuid } from './play-support-capability.mjs';
 import { createPlaySupportCheckout } from './play-support-checkout.mjs';
 import {
-  createPlaySupportProductionRuntime, createProductionRecoveryHeartbeat,
+  createPlaySupportProductionRuntime, createProductionRecoveryHeartbeat, createProductionSalesStop,
   hasPlaySupportProductionConfig, matchesPlaySupportProduction,
   PLAY_SUPPORT_PRODUCTION_ORIGIN, PLAY_SUPPORT_PRODUCTION_SUPABASE_URL, playSupportProduction
 } from './play-support-production-runtime.mjs';
@@ -83,6 +83,7 @@ export function createPlaySupportClientEntry(path, route, {
   let recoveryHealthy;
   const stageHeartbeat = target.context === 'deploy-preview' ? createStageRecoveryHeartbeat(target, env, { getRedis }) : null;
   const prodHeartbeat = target.context === 'production' ? createProductionRecoveryHeartbeat(target, env, { getRedis, now }) : null;
+  const prodSalesAllowed = target.context === 'production' ? createProductionSalesStop(env, { getRedis }) : null;
   const intentLimiter = target.context === 'production'
     ? createProductionAccountLimiter({ scope: 'intent', limit: intentLimit, now, increment })
     : null;
@@ -159,7 +160,8 @@ export function createPlaySupportClientEntry(path, route, {
         recoveryHealthy = isStage ? stageHeartbeat.healthy : prodHeartbeat.healthy;
         canCheckout = isStage
           ? () => runtime.store.stageCheckoutSafe()
-          : async () => env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1' && await runtime.store.stageCheckoutSafe();
+          : async () => env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1' && await prodSalesAllowed() &&
+            await runtime.store.stageCheckoutSafe();
         const verifyGuard = allowSubmission ?? (isStage
           ? async () => true
           : (_req, binding) => playSupportBinding.test(binding ?? '') && verifyLimiter(binding));
