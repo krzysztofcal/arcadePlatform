@@ -390,7 +390,7 @@ public class PokerSupportBillingPlugin extends Plugin {
                     if (!(rawOutcome instanceof String) || ((String) rawOutcome).isEmpty()) reply.put("outcome","REFUSED");
                     reply.put("_status",status);
                     return reply;
-                } catch (JSONException ignored) {
+                } catch (IOException | JSONException ignored) {
                     return new JSONObject().put("outcome","REFUSED").put("_status",status);
                 }
             }

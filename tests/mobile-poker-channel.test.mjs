@@ -825,7 +825,7 @@ test('opt-in Production Billing registers plugin, fence, BillingClient and pinne
     assert.match(billingJava, /arcade-play-support-production/);
     assert.match(billingJava, /"SALES_DISABLED"\.equals\(outcome\) \|\| "REFUSED"\.equals\(outcome\)/);
     assert.equal(billingJava.includes('"DISABLED"'), false, 'DISABLED synonym dropped per contract');
-    assert.match(billingJava, /status==403[\s\S]*Object rawOutcome = reply\.opt\("outcome"\);[\s\S]*!\(rawOutcome instanceof String\) \|\| \(\(String\) rawOutcome\)\.isEmpty\(\)[\s\S]*"REFUSED"[\s\S]*reply\.put\("_status",status\)/);
+    assert.match(billingJava, /status==403[\s\S]*Object rawOutcome = reply\.opt\("outcome"\);[\s\S]*!\(rawOutcome instanceof String\) \|\| \(\(String\) rawOutcome\)\.isEmpty\(\)[\s\S]*"REFUSED"[\s\S]*reply\.put\("_status",status\)[\s\S]*catch \(IOException \| JSONException ignored\)[\s\S]*"REFUSED"[\s\S]*reply\.put\("_status",status\)/);
     assert.match(billingJava, /status==200 \|\| status==409[\s\S]*reply\.put\("_status",status\)/);
     assert.match(billingJava, /getSupportStatus\(PluginCall call\)[\s\S]*object\("action", "status"\)[\s\S]*reply\.optInt\("_status", -1\) == 200 && checkout instanceof String && "AVAILABLE"\.equals\(checkout\)/);
     assert.match(billingJava, /finish\(op,"checkout_disabled"\)/);
