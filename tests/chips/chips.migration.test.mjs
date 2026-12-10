@@ -6294,14 +6294,72 @@ async function assertProductionPlaySupportEquivalent(sql, dbUrl) {
       assert.equal(ownerProj.p.celebration.tier, "gold");
     });
 
-    // 2. T008.1b: Concurrent checkout allocates exactly one live slot
-    const bronzeAttempts = [crypto.randomUUID(), crypto.randomUUID()];
-    const concurrent = await Promise.all(
-      bronzeAttempts.map(attemptId => checkout(user, { sku: "supporter_bronze", attemptId, attemptProof }))
-    );
-    assert.deepEqual(concurrent.map(r => r.outcome).sort(), ["AUTHORIZED", "RESERVED"]);
-    const winnerIndex = concurrent.findIndex(r => r.outcome === "AUTHORIZED");
-    const winningAttempt = bronzeAttempts[winnerIndex];
+    // 2. T008.1b: Concurrent checkout allocates exactly one live slot (forced overlap via DB barrier)
+    const bronzeAttempt1 = crypto.randomUUID();
+    const bronzeAttempt2 = crypto.randomUUID();
+    const proofHash = crypto.createHash("sha256").update(attemptProof, "hex").digest();
+    const conn1 = postgres(dbUrl, { max: 1, prepare: false });
+    const conn2 = postgres(dbUrl, { max: 1, prepare: false });
+    let slotAllocatedResolve;
+    let releaseConn1Resolve;
+    const slotAllocated = new Promise(resolve => { slotAllocatedResolve = resolve; });
+    const releaseConn1 = new Promise(resolve => { releaseConn1Resolve = resolve; });
+    let tx1Promise;
+    let tx2Promise;
+    try {
+      const [{ pid: conn2Pid }] = await conn2.unsafe("select pg_backend_pid() as pid");
+      const conn2Checkout = createPlaySupportCheckout({
+        beginSupportSql: fn => conn2.begin(async tx => {
+          await tx.unsafe("set local role play_support_writer");
+          return fn(tx);
+        }),
+        canCheckout: () => store.stageCheckoutSafe(),
+        recoveryHealthy: async () => true,
+        signingKey
+      });
+      tx1Promise = conn1.begin(async tx1 => {
+        await tx1.unsafe("set local role play_support_writer");
+        const [row] = await tx1.unsafe(
+          "select * from arcade_play_api.play_support_checkout($1,$2,$3,$4)",
+          [user, "supporter_bronze", bronzeAttempt1, proofHash]
+        );
+        assert.equal(row.outcome, "AUTHORIZED");
+        slotAllocatedResolve();
+        await releaseConn1;
+        return row;
+      });
+      await slotAllocated;
+
+      tx2Promise = conn2Checkout(user, { sku: "supporter_bronze", attemptId: bronzeAttempt2, attemptProof });
+      let waiting = false;
+      for (let i = 0; i < 200; i++) {
+        const [act] = await observer`
+          select wait_event_type = 'Lock' and wait_event = 'advisory' as waiting
+          from pg_stat_activity where pid = ${conn2Pid}
+        `;
+        if (act?.waiting) {
+          waiting = true;
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      assert.equal(waiting, true, "second checkout must wait on lifecycle lock while first holds uncommitted slot");
+      assert.equal((await observer`
+        select 1 from private.play_support_intents
+        where binding_id = ${accountBinding} and sku = 'supporter_bronze' and state <> 'CLOSED'
+      `).length, 0, "first checkout must still be uncommitted while second checkout is waiting");
+
+      releaseConn1Resolve();
+      const [firstOutcome, secondOutcome] = await Promise.all([tx1Promise, tx2Promise]);
+      assert.equal(firstOutcome.outcome, "AUTHORIZED");
+      assert.equal(secondOutcome.outcome, "RESERVED");
+    } finally {
+      slotAllocatedResolve?.();
+      releaseConn1Resolve?.();
+      await Promise.allSettled([tx1Promise, tx2Promise]);
+      await Promise.all([conn1.end({ timeout: 5 }), conn2.end({ timeout: 5 })]);
+    }
+    const winningAttempt = bronzeAttempt1;
     const liveSlots = await sql`
       select id, state, created_at, permit_expires_at, reservation_expires_at
       from private.play_support_intents
@@ -6314,11 +6372,12 @@ async function assertProductionPlaySupportEquivalent(sql, dbUrl) {
     assert.equal(liveSlots[0].reservation_expires_at - liveSlots[0].created_at, 300_000);
 
     // 3. T008.1b: Same-attempt reissue never extends reservation expiry (and caps permit at reservation deadline)
-    const nearEnd = new Date(Date.now() + 25_000);
-    await sql`
+    const [reissueFixture] = await sql`
       update private.play_support_intents
-      set reservation_expires_at = ${nearEnd}, permit_expires_at = clock_timestamp()
+      set reservation_expires_at = clock_timestamp() + interval '25 seconds',
+          permit_expires_at = clock_timestamp()
       where id = ${winningAttempt}
+      returning reservation_expires_at
     `;
     const reissued = await checkout(user, { sku: "supporter_bronze", attemptId: winningAttempt, attemptProof });
     assert.equal(reissued.outcome, "AUTHORIZED");
@@ -6326,8 +6385,8 @@ async function assertProductionPlaySupportEquivalent(sql, dbUrl) {
       select permit_expires_at, reservation_expires_at
       from private.play_support_intents where id = ${winningAttempt}
     `;
-    assert.equal(afterReissue.reservation_expires_at.valueOf(), nearEnd.valueOf(), "reissue must never extend reservation expiry");
-    assert.equal(afterReissue.permit_expires_at.valueOf(), nearEnd.valueOf(), "reissued permit must cap at reservation deadline");
+    assert.equal(afterReissue.reservation_expires_at.valueOf(), reissueFixture.reservation_expires_at.valueOf(), "reissue must never extend reservation expiry");
+    assert.equal(afterReissue.permit_expires_at.valueOf(), reissueFixture.reservation_expires_at.valueOf(), "reissued permit must cap at reservation deadline");
 
     // 4. T008.1b: Expired reservation is retired at the next checkout
     await sql`
@@ -6336,19 +6395,19 @@ async function assertProductionPlaySupportEquivalent(sql, dbUrl) {
           permit_expires_at = clock_timestamp() - interval '1 second'
       where id = ${winningAttempt}
     `;
-    const expiredReplay = await checkout(user, { sku: "supporter_bronze", attemptId: winningAttempt, attemptProof });
-    assert.deepEqual(expiredReplay, { outcome: "EXPIRED" });
-    const [retiredRow] = await sql`select state, close_reason from private.play_support_intents where id = ${winningAttempt}`;
-    assert.deepEqual({ ...retiredRow }, { state: "CLOSED", close_reason: "RESERVATION_EXPIRED" });
-
     const freshAttempt = crypto.randomUUID();
     const freshLaunch = await checkout(user, { sku: "supporter_bronze", attemptId: freshAttempt, attemptProof });
     assert.equal(freshLaunch.outcome, "AUTHORIZED");
-    const [newLiveSlot] = await sql`
+    const [retiredRow] = await sql`select state, close_reason from private.play_support_intents where id = ${winningAttempt}`;
+    assert.deepEqual({ ...retiredRow }, { state: "CLOSED", close_reason: "RESERVATION_EXPIRED" });
+    const afterExpiryLive = await sql`
       select id, state from private.play_support_intents
       where binding_id = ${accountBinding} and sku = 'supporter_bronze' and state <> 'CLOSED'
     `;
-    assert.deepEqual({ ...newLiveSlot }, { id: freshAttempt, state: "RESERVED" });
+    assert.equal(afterExpiryLive.length, 1, "expected exactly one live slot after retiring expired reservation");
+    assert.deepEqual({ ...afterExpiryLive[0] }, { id: freshAttempt, state: "RESERVED" });
+    const expiredReplay = await checkout(user, { sku: "supporter_bronze", attemptId: winningAttempt, attemptProof });
+    assert.deepEqual(expiredReplay, { outcome: "EXPIRED" });
 
     // 5. Account deletion cleanup integration on Production schema
     const delLaunch = await checkout(other, { sku: "supporter_bronze", attemptId: crypto.randomUUID(), attemptProof });
@@ -6389,7 +6448,7 @@ async function assertProductionPlaySupportEquivalent(sql, dbUrl) {
     await sql.unsafe("set arcade.production_play_support_source_sha256 = '';");
   }
 
-  process.stdout.write("[klog] assertProductionPlaySupportEquivalent PASS: exact N(73)→N+1; guard refusals, NOLOGIN roles, production processor smoke, and T008.1b cases verified\n");
+  process.stdout.write("[klog] assertProductionPlaySupportEquivalent PASS: exact N(73)→N+1; guard refusals, NOLOGIN roles, production processor smoke, concurrent-slot serialization, same-attempt reissue deadline cap, expired-reservation retirement, and deletion cleanup verified\n");
 }
 
 async function main() {
