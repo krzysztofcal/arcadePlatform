@@ -293,54 +293,67 @@ test('supporter invitation requires three UTC days and respects the snooze and p
 });
 
 test('sales-off checkout refusal disables active purchase buttons, shows neutral message, and keeps badges and restore available', async () => {
-  for (const state of ['checkout_disabled', 'checkout_blocked']) {
-    const session = { user: { id: '33333333-3333-3333-3333-333333333333' }, access_token: 'jwt-access-3' };
-    const h = await loadHarness({
-      session,
-      purchaseImpl: async () => ({ state }),
-      restoreImpl: async ({ pendingOnly }) => ({ state: pendingOnly ? 'no_purchases' : 'restore_checked' })
-    });
-    h.restoreCalls.length = 0;
-    const opener = h.makeNode('button');
-    h.shop.bind(opener);
-    opener.listeners.click[0]();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+  const session = { user: { id: '33333333-3333-3333-3333-333333333333' }, access_token: 'jwt-access-3' };
+  const h = await loadHarness({
+    session,
+    purchaseImpl: async () => ({ state: 'checkout_disabled' }),
+    restoreImpl: async ({ pendingOnly }) => ({ state: pendingOnly ? 'no_purchases' : 'restore_checked' })
+  });
+  h.restoreCalls.length = 0;
+  const opener = h.makeNode('button');
+  h.shop.bind(opener);
+  opener.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
 
-    const buyBronze = h.buttons().find((node) => (node['aria-label'] || '').includes('Bronze'));
-    assert.ok(buyBronze);
-    await buyBronze.listeners.click[0]();
-    await new Promise((resolve) => setTimeout(resolve, 0));
+  const buyBronze = h.buttons().find((node) => (node['aria-label'] || '').includes('Bronze'));
+  assert.ok(buyBronze);
+  await buyBronze.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
 
-    assert.equal(h.purchaseCalls.length, 1);
-    const tierRows = h.created.filter((node) => node.className === 'supporter-badges__tier');
-    assert.equal(tierRows.length, 3);
-    for (const row of tierRows) {
-      const [, , , , buyBtn] = row.children;
-      assert.equal(buyBtn.hidden, true);
-      assert.equal(buyBtn.disabled, true);
-    }
-    const statusNode = h.created.find((node) => node.role === 'status');
-    assert.equal(statusNode.textContent, `supporterShop_${state}`);
-    assert.ok(h.created.some((node) => node.textContent === 'Owned'));
-    assert.ok(h.created.some((node) => node.textContent === 'Equipped'));
-
-    const restore = h.buttons().find((node) => node.textContent === 'supporterShopRestore');
-    assert.ok(restore && !restore.disabled);
-    await restore.listeners.click[0]();
-    assert.equal(h.restoreCalls.length, 1);
-    assert.equal(h.restoreCalls[0].pendingOnly, false);
-
-    // Late-purchase recovery remains available while active purchases stay disabled.
-    h.listeners.supportResume({});
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.equal(h.restoreCalls.length, 2);
-    assert.equal(h.restoreCalls[1].pendingOnly, true);
-
-    // Reopening the dialog keeps Buy buttons hidden until account change.
-    const dialog = h.created.find((node) => node.tag === 'dialog');
-    dialog.close();
-    opener.listeners.click[0]();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.equal(h.buttons().some((node) => node.textContent === 'Buy'), false);
+  assert.equal(h.purchaseCalls.length, 1);
+  const tierRows = h.created.filter((node) => node.className === 'supporter-badges__tier');
+  assert.equal(tierRows.length, 3);
+  for (const row of tierRows) {
+    const [, , , , buyBtn] = row.children;
+    assert.equal(buyBtn.hidden, true);
+    assert.equal(buyBtn.disabled, true);
   }
+  const statusNode = h.created.find((node) => node.role === 'status');
+  assert.equal(statusNode.textContent, 'supporterShop_checkout_disabled');
+  assert.ok(h.created.some((node) => node.textContent === 'Owned'));
+  assert.ok(h.created.some((node) => node.textContent === 'Equipped'));
+
+  const restore = h.buttons().find((node) => node.textContent === 'supporterShopRestore');
+  assert.ok(restore && !restore.disabled);
+  await restore.listeners.click[0]();
+  assert.equal(h.restoreCalls.length, 1);
+  assert.equal(h.restoreCalls[0].pendingOnly, false);
+
+  // Late-purchase recovery remains available while active purchases stay disabled.
+  h.listeners.supportResume({});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.restoreCalls.length, 2);
+  assert.equal(h.restoreCalls[1].pendingOnly, true);
+
+  // Reopening the dialog keeps Buy buttons hidden until account change.
+  const dialog = h.created.find((node) => node.tag === 'dialog');
+  dialog.close();
+  opener.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(h.buttons().some((node) => node.textContent === 'Buy'), false);
+
+  // Unknown/legacy blocked state maps to generic unavailable without permanently hiding Buy buttons.
+  const blocked = await loadHarness({
+    session,
+    purchaseImpl: async () => ({ state: 'checkout_blocked' }),
+    restoreImpl: async ({ pendingOnly }) => ({ state: pendingOnly ? 'no_purchases' : 'restore_checked' })
+  });
+  const blockedOpener = blocked.makeNode('button');
+  blocked.shop.bind(blockedOpener);
+  blockedOpener.listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await blocked.buttons().find((node) => (node['aria-label'] || '').includes('Bronze')).listeners.click[0]();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(blocked.created.find((node) => node.role === 'status').textContent, 'supporterShop_unavailable');
+  assert.equal(blocked.buttons().some((node) => node.textContent === 'Buy'), true);
 });

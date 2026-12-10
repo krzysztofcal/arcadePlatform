@@ -10,7 +10,7 @@
   var canCheckout = billing && auth && mobile && window.location.pathname === '/account.html';
   var client = window.ProfileClient;
   var tiers = ['bronze','silver','gold'];
-  var states = ['submitted','restore_checked','restore_required','checkout_reserved','checkout_disabled','checkout_blocked','cancelled','no_purchases'];
+  var states = ['submitted','restore_checked','restore_required','checkout_reserved','checkout_disabled','cancelled','no_purchases'];
   var dialog = document.createElement('dialog');
   dialog.id = 'supporterShopDialog';
   dialog.className = 'account-delete-dialog';
@@ -320,7 +320,7 @@
       var reply = sku
         ? await billing.startSupportPurchase(Object.assign(input,{sku:sku}))
         : await billing.restoreSupportPurchases(Object.assign(input,{pendingOnly:pendingOnly}));
-      if (marker === generation && sku && (reply.state === 'checkout_disabled' || reply.state === 'checkout_blocked')) {
+      if (marker === generation && sku && reply.state === 'checkout_disabled') {
         checkoutDisabled = true;
       }
       if (marker === generation && (!pendingOnly || reply.state === 'restore_checked')) {

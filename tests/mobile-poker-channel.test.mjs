@@ -765,7 +765,9 @@ test('opt-in Stage AAB registers Billing and requires its permission in the arti
     assert.match(readFileSync(path.join(android, 'build.gradle'), 'utf8'), /com\.android\.billingclient:billing:9\.1\.0/);
     const java = path.join(android, 'src/main/java/pl/kcswh/arcadepoker/stage');
     assert.match(readFileSync(path.join(java, 'MainActivity.java'), 'utf8'), /registerPlugin\(PokerSupportBillingPlugin\.class\)/);
-    assert.ok(existsSync(path.join(java, 'PokerSupportBillingPlugin.java')));
+    const stageBillingJava = readFileSync(path.join(java, 'PokerSupportBillingPlugin.java'), 'utf8');
+    assert.match(stageBillingJava, /status==403[\s\S]*"REFUSED"/);
+    assert.match(stageBillingJava, /"SALES_DISABLED"\.equals\(outcome\) \|\| "REFUSED"\.equals\(outcome\)[\s\S]*finish\(op,"checkout_disabled"\)/);
     assert.match(readFileSync(path.join(android, 'src/main/AndroidManifest.xml'), 'utf8'), /https:\/\/deploy-preview-23--playkcswh\.netlify\.app/);
     const manifest = path.join(dir, 'merged.xml');
     // T014 (#1306): use a complete merged Stage manifest so the diagnostics checks pass and only Billing varies.
@@ -821,7 +823,13 @@ test('opt-in Production Billing registers plugin, fence, BillingClient and pinne
     assert.equal(/PlayBillingPreviewTarget|STAGE_BILLING|poker_billing_preview|poker_billing_branch/.test(billingJava), false);
     assert.match(billingJava, /https:\/\/play\.kcswh\.pl/);
     assert.match(billingJava, /arcade-play-support-production/);
-    assert.match(billingJava, /checkout_disabled/);
+    assert.match(billingJava, /"SALES_DISABLED"\.equals\(outcome\) \|\| "REFUSED"\.equals\(outcome\)/);
+    assert.equal(billingJava.includes('"DISABLED"'), false, 'DISABLED synonym dropped per contract');
+    assert.match(billingJava, /status==403[\s\S]*"REFUSED"/);
+    assert.match(billingJava, /finish\(op,"checkout_disabled"\)/);
+    const supportJs = readFileSync(path.join(rootDir, 'mobile/poker/support-billing.js'), 'utf8');
+    assert.equal(supportJs.includes('checkout_blocked'), false);
+    assert.equal(readFileSync(path.join(rootDir, 'js/i18n.js'), 'utf8').includes('supporterShop_checkout_blocked'), false);
 
     const manifest = readFileSync(path.join(android, 'src/main/AndroidManifest.xml'), 'utf8');
     assert.match(manifest, /<meta-data android:name="poker_billing_origin" android:value="https:\/\/play\.kcswh\.pl" \/>/);

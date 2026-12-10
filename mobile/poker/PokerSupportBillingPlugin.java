@@ -228,7 +228,7 @@ public class PokerSupportBillingPlugin extends Plugin {
                 finish(op,"checkout_reserved");
                 return;
             }
-            if ("REFUSED".equals(outcome) || "SALES_DISABLED".equals(outcome) || "DISABLED".equals(outcome)) {
+            if ("SALES_DISABLED".equals(outcome) || "REFUSED".equals(outcome)) {
                 finish(op,"checkout_disabled");
                 return;
             }
@@ -358,7 +358,7 @@ public class PokerSupportBillingPlugin extends Plugin {
                 try (var in = conn.getErrorStream()) {
                     String body = in == null ? "" : readBounded(in,4096).trim();
                     JSONObject reply = body.isEmpty() ? new JSONObject() : new JSONObject(body);
-                    if (!reply.has("outcome")) reply.put("outcome","REFUSED");
+                    if (reply.isNull("outcome") || reply.optString("outcome","").isEmpty()) reply.put("outcome","REFUSED");
                     return reply;
                 } catch (JSONException ignored) {
                     return new JSONObject().put("outcome","REFUSED");
