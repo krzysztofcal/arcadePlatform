@@ -2,8 +2,10 @@ import { createPlaySupportCapabilities, playSupportBinding, playSupportUuid } fr
 import { createPlaySupportIntake } from './play-support-intake.mjs';
 import { inspectPlaySupportPurchase, isRealStagePurchase } from './play-support-purchase.mjs';
 
-const environment = 'stage';
-const packageName = 'pl.kcswh.arcadepoker.stage';
+const PACKAGES = new Map([
+  ['stage', 'pl.kcswh.arcadepoker.stage'],
+  ['production', 'pl.kcswh.arcadepoker']
+]);
 const maxBodyBytes = 12 * 1024;
 
 async function readToken(request) {
@@ -23,12 +25,14 @@ async function readToken(request) {
 }
 
 export function createPlaySupportVerification({
+  environment = 'stage', packageName = 'pl.kcswh.arcadepoker.stage',
   signingKey, getActiveBinding, allowSubmission, recoveryHealthy, codec, store, publisher, now = Date.now
 }) {
-  if ([getActiveBinding, allowSubmission, recoveryHealthy].some(fn => typeof fn !== 'function')) {
+  if (PACKAGES.get(environment) !== packageName ||
+      [getActiveBinding, allowSubmission, recoveryHealthy].some(fn => typeof fn !== 'function')) {
     throw new Error('play_support_verification_config');
   }
-  const capabilities = createPlaySupportCapabilities(signingKey, now);
+  const capabilities = createPlaySupportCapabilities(signingKey, now, { environment, packageName });
   const intake = createPlaySupportIntake({ environment, packageName, codec, store, publisher });
 
   return {
@@ -62,7 +66,7 @@ export function createPlaySupportVerification({
         const observed = inspectPlaySupportPurchase(purchase, {
           environment, accountBinding: scope.binding
         });
-        const realStagePurchase = isRealStagePurchase(purchase, scope.binding);
+        const realStagePurchase = environment === 'stage' && isRealStagePurchase(purchase, scope.binding);
         if (observed.state === 'REJECTED' && !realStagePurchase) return reply(202);
         if (!await intake.enqueue({ token, realStageBinding: realStagePurchase ? scope.binding : null })) return reply(503);
         if (realStagePurchase) return reply(503);
