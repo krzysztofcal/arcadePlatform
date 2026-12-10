@@ -93,14 +93,16 @@ export function releaseVersion(channel, env = process.env) {
 }
 
 // #1429: installed-build identity shown at the bottom of Account. Same inputs as the Gradle versionName/versionCode.
-export function buildIdentity(channel, version, stageBilling, sha) {
+export function buildIdentity(channel, version, billing, sha) {
   if (!version || typeof version.name !== 'string' || !Number.isInteger(version.code)) throw new Error('Invalid build version');
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new Error('Invalid build SHA');
-  const variant = channel === 'production' ? 'Production' : (stageBilling ? 'Stage Billing' : 'Stage');
+  const variant = channel === 'production'
+    ? (billing ? 'Production Billing' : 'Production')
+    : (billing ? 'Stage Billing' : 'Stage');
   return { versionName: version.name, versionCode: version.code, variant, sha: sha.slice(0, 8) };
 }
 
-export function verifyPackagedConfig(script, channel, version, stageBilling, sha) {
+export function verifyPackagedConfig(script, channel, version, billing, sha) {
   const match = /^window\.MOBILE_POKER_CONFIG = (\{[^\r\n]*\});\nwindow\.MOBILE_POKER_BUILD = Object\.freeze\((\{[^\r\n]*\})\);\n(?![\s\S])/.exec(script);
   if (!match) throw new Error('packaged_config_format');
   const config = JSON.parse(match[1]);
@@ -108,7 +110,7 @@ export function verifyPackagedConfig(script, channel, version, stageBilling, sha
   if (JSON.stringify(config) !== match[1] || JSON.stringify(identity) !== match[2]) {
     throw new Error('packaged_config_format');
   }
-  if (match[2] !== JSON.stringify(buildIdentity(channel, version, stageBilling, sha))) {
+  if (match[2] !== JSON.stringify(buildIdentity(channel, version, billing, sha))) {
     throw new Error('packaged_build_identity_mismatch');
   }
   return config;
@@ -157,6 +159,22 @@ export function stageBillingEnabled(channel, env = process.env) {
     throw new Error('Play Billing requires an explicitly enabled Stage AAB');
   }
   return true;
+}
+
+export function productionBillingEnabled(channel, env = process.env) {
+  const mode = env.MOBILE_PRODUCTION_BILLING;
+  if (mode === undefined || mode === '' || mode === '0') return false;
+  if (mode !== '1' || channel !== 'production') {
+    throw new Error('Production Play Billing requires MOBILE_CHANNEL=production and MOBILE_PRODUCTION_BILLING=1');
+  }
+  return true;
+}
+
+export function billingEnabled(channel, env = process.env) {
+  // Validate both flags unconditionally so a non-production channel cannot pass with MOBILE_PRODUCTION_BILLING=1.
+  const stage = stageBillingEnabled(channel, env);
+  const production = productionBillingEnabled(channel, env);
+  return stage || production;
 }
 
 // #1300: public Google Web OAuth client ID (Supabase/Google token audience) for native sign-in. Production requires it;
@@ -369,13 +387,26 @@ public class PokerRestartActivity extends Activity {
 `;
 }
 
-export function stripStageQaJava(src, channel) {
+function stripStageJavaBlock(src, channel, marker, forbidden, message) {
   if (channel !== 'production') return src;
-  const stripped = src.replace(/\n?\s*\/\* STAGE_QA_START \*\/[\s\S]*?\/\* STAGE_QA_END \*\//g, '');
-  if (/STAGE_QA|setQaFault|poker_qa_faults|setRunMarker|poker_qa_run_marker|qa_run/.test(stripped)) {
-    throw new Error('Stage diagnostics QA hook in Production Java');
+  const block = new RegExp(`\\n?\\s*\\/\\* ${marker}_START \\*\\/[\\s\\S]*?\\/\\* ${marker}_END \\*\\/`, 'g');
+  const stripped = src.replace(block, '');
+  if (forbidden.test(stripped)) {
+    throw new Error(message);
   }
   return stripped;
+}
+
+export function stripStageQaJava(src, channel) {
+  return stripStageJavaBlock(src, channel, 'STAGE_QA',
+    /STAGE_QA|setQaFault|poker_qa_faults|setRunMarker|poker_qa_run_marker|qa_run/,
+    'Stage diagnostics QA hook in Production Java');
+}
+
+export function stripStageBillingJava(src, channel) {
+  return stripStageJavaBlock(src, channel, 'STAGE_BILLING',
+    /STAGE_BILLING|PlayBillingPreviewTarget|poker_billing_preview|poker_billing_branch/,
+    'Stage billing preview resolver in Production Java');
 }
 
 export function assertFirebaseConfig(json, appId, projectId) {
@@ -453,14 +484,24 @@ export function buildResources(channel, sha) {
 `;
 }
 
-function billingManifest(xml, receipt) {
+function billingManifest(xml, channel, receipt, billingApiOrigin) {
+  if (!xml.includes('</application>') || /poker_billing_(preview|branch|origin)/.test(xml)) {
+    throw new Error('Billing metadata already configured or template missing');
+  }
+  if (channel === 'production') {
+    if (receipt.productionBilling !== true || receipt.appId !== APPROVED_PRODUCTION_APP_ID ||
+        billingApiOrigin !== 'https://play.kcswh.pl' || receipt.apiOrigin !== billingApiOrigin) {
+      throw new Error('Production Billing requires a verified Production receipt');
+    }
+    return xml.replace('</application>',
+      `<meta-data android:name="poker_billing_origin" android:value="${billingApiOrigin}" />\n</application>`);
+  }
   const deploy = receipt.preview?.netlify;
-  if (receipt.stageBilling !== true || !/^[a-f0-9]{24}$/.test(deploy?.deployId ?? '') ||
+  if (channel !== 'stage' || receipt.stageBilling !== true || !/^[a-f0-9]{24}$/.test(deploy?.deployId ?? '') ||
       !/^[A-Za-z0-9._/-]{1,160}$/.test(deploy.branch ?? '') ||
       !Number.isSafeInteger(receipt.prNumber) || receipt.prNumber < 1 ||
       deploy.sourceSha !== receipt.sha || deploy.context !== 'deploy-preview' || deploy.reviewId !== receipt.prNumber ||
-      deploy.siteId !== 'f7e19a84-28f7-41f7-978a-f3b4552a404d' || !xml.includes('</application>') ||
-      /poker_billing_(preview|branch)/.test(xml)) {
+      deploy.siteId !== 'f7e19a84-28f7-41f7-978a-f3b4552a404d') {
     throw new Error('Billing requires a verified Stage Preview identity');
   }
   return xml.replace('</application>',
@@ -481,9 +522,16 @@ if (isDirectRun()) {
   const appId = capacitorConfig?.appId;
   assertChannelIdentity(channel, appId);
   const version = releaseVersion(channel, process.env);
-  const billing = stageBillingEnabled(channel);
+  const billing = billingEnabled(channel);
   const googleClientId = googleWebClientId(channel, process.env);
   const packagePath = appId.split('.').join('/');
+  let billingApiOrigin = null;
+  if (billing && channel === 'production') {
+    const { default: security } = await import('./security.cjs');
+    const prodConfig = JSON.parse(await readFile(new URL('./production-public.json', import.meta.url), 'utf8'));
+    security.validateProduction(prodConfig);
+    billingApiOrigin = prodConfig.apiOrigin;
+  }
 
   const firebaseFile = new URL('./google-services.json', import.meta.url);
   let firebaseConfig;
@@ -506,7 +554,7 @@ if (isDirectRun()) {
   xml = removeUnusedLibraryPermissions(xml);
   xml = configureDiagnosticsManifest(xml, channel);
   xml = disableFirebaseAutoInit(xml);
-  if (billing) xml = billingManifest(xml, receipt);
+  if (billing) xml = billingManifest(xml, channel, receipt, billingApiOrigin);
   await writeFile(file, xml);
 
   const gradleFile = new URL('./android/app/build.gradle', import.meta.url);
@@ -622,7 +670,10 @@ import com.getcapacitor.WebViewListener;`);
     '        registerPlugin(PokerDiagnosticsPlugin.class);\n        registerPlugin(PokerSupportBillingPlugin.class);');
   await writeFile(activityFile, activity);
   const plugins = ['PokerAudioPlugin', 'PokerGoogleSignInPlugin', 'PokerDiagnosticsPlugin'];
-  if (billing) plugins.push('PokerSupportBillingPlugin', 'PlayCheckoutFence', 'PlayBillingPreviewTarget');
+  if (billing) {
+    plugins.push('PokerSupportBillingPlugin', 'PlayCheckoutFence');
+    if (channel === 'stage') plugins.push('PlayBillingPreviewTarget');
+  }
   for (const name of plugins) {
     let pluginSrc = await readFile(new URL(`./${name}.java`, import.meta.url), 'utf8');
     const firstLine = pluginSrc.split(/\r?\n/, 1)[0];
@@ -632,6 +683,8 @@ import com.getcapacitor.WebViewListener;`);
     pluginSrc = pluginSrc.replace('package pl.kcswh.arcadepoker.stage;', `package ${appId};`);
     if (name === 'PokerDiagnosticsPlugin') {
       pluginSrc = stripStageQaJava(pluginSrc, channel);
+    } else if (name === 'PokerSupportBillingPlugin') {
+      pluginSrc = stripStageBillingJava(pluginSrc, channel);
     }
     await writeFile(new URL(`./android/app/src/main/java/${packagePath}/${name}.java`, import.meta.url), pluginSrc);
   }

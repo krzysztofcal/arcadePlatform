@@ -10,7 +10,7 @@
   var canCheckout = billing && auth && mobile && window.location.pathname === '/account.html';
   var client = window.ProfileClient;
   var tiers = ['bronze','silver','gold'];
-  var states = ['submitted','restore_checked','restore_required','checkout_reserved','cancelled','no_purchases'];
+  var states = ['submitted','restore_checked','restore_required','checkout_reserved','checkout_disabled','checkout_blocked','cancelled','no_purchases'];
   var dialog = document.createElement('dialog');
   dialog.id = 'supporterShopDialog';
   dialog.className = 'account-delete-dialog';
@@ -53,6 +53,7 @@
   var account = null;
   var generation = 0;
   var accountBlocked = false;
+  var checkoutDisabled = false;
 
   function element(parent, tag, className){
     var node = document.createElement(tag);
@@ -88,7 +89,7 @@
       var tier = tiers[index];
       var owned = collection && collection.owned.indexOf(tier) !== -1;
       var price = catalog[row.sku] || '';
-      var canBuy = row.buy && collection && !owned && price && !accountBlocked;
+      var canBuy = row.buy && collection && !owned && price && !accountBlocked && !checkoutDisabled;
       row.name.textContent = t(row.sku);
       row.state.textContent = owned ? t(collection.equipped === tier ? 'supporterEquipped' : 'supporterOwned') : '';
       row.price.textContent = price;
@@ -235,6 +236,7 @@
       if (invitation && invitation.open) invitation.close();
       ++generation;
       pendingRecovery = false;
+      checkoutDisabled = false;
       message = '';
       updateProfile(null);
       if (next && dialog.open) readProfile(false);
@@ -318,6 +320,9 @@
       var reply = sku
         ? await billing.startSupportPurchase(Object.assign(input,{sku:sku}))
         : await billing.restoreSupportPurchases(Object.assign(input,{pendingOnly:pendingOnly}));
+      if (marker === generation && sku && (reply.state === 'checkout_disabled' || reply.state === 'checkout_blocked')) {
+        checkoutDisabled = true;
+      }
       if (marker === generation && (!pendingOnly || reply.state === 'restore_checked')) {
         message = states.indexOf(reply.state) !== -1 ? reply.state : 'unavailable';
       }
