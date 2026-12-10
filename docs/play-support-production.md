@@ -2,6 +2,8 @@
 
 This runbook covers the Production side of Google Play Billing for supporter badges. Every step that changes Production keeps a separate OWNER GO. Agents prepare commands and verify read-only; they never set credentials, apply SQL, publish or activate.
 
+Exact OWNER commands for steps 2–5: [Play Support Production setup and deployment](play-support-production-setup.md).
+
 Code and evidence: T025 Production DB equivalent (#1471), T026 backend and scheduled recovery (#1473), T027 Android gate (#1472), the Stage acceptance record in [`specs/1285-play-support/tasks.md`](../specs/1285-play-support/tasks.md) (T020A, T025–T029).
 
 ## Order and gates
@@ -28,7 +30,7 @@ Applying step 2 activates one thing immediately: WS account deletion starts call
 - **Catalog:** `supporter_bronze`, `supporter_silver` and `supporter_gold` at PLN 9.99 / 19.99 / 29.99, purchase option `buy`, checked read-only before activation.
 
 ### Netlify Production context only
-The OWNER sets these in the **Production** deploy context; never in Deploy Preview or branch contexts. Netlify functions read them at deploy time, so a change takes effect only with the next Production deploy (step 4 or the WWW release procedure). Agents may confirm that a name exists, never its value.
+The OWNER sets these in the **Production** deploy context; never in Deploy Preview or branch contexts. Billing secrets use Functions scope only, which needs a Netlify plan with scopes; otherwise an explicit recorded Production exception is required (see the setup procedure, step C). Netlify functions read them at deploy time, so a change takes effect only with the next Production deploy (step 4 or the WWW release procedure). Agents may confirm that a name exists, never its value.
 
 | Name | Content |
 |---|---|
@@ -38,7 +40,7 @@ The OWNER sets these in the **Production** deploy context; never in Deploy Previ
 | `PLAY_SUPPORT_TOKEN_KEYRING` | Persistent, versioned keyring (T020D): JSON with `activeVersion` and canonical Base64 32-byte keys. Rotation only adds a higher version and keeps earlier versions while any envelope uses them. Never regenerate per deploy. |
 | `PLAY_SUPPORT_CAPABILITY_SIGNING_KEY` | Launch-permit signing key (same format rule as Stage). |
 | `PLAY_SUPPORT_PUSH_SUBSCRIPTION`, `PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT` | The Production subscription and push identity from above. |
-| `SUPABASE_URL` | `https://otbqfijerkieoxwpxjnm.supabase.co` |
+| `SUPABASE_URL` | Existing shared application value; must already be `https://otbqfijerkieoxwpxjnm.supabase.co`. Validated, never changed by the Billing setup. |
 | Upstash Redis URL and token | The Production XP V3 Redis used for the recovery heartbeat, run lock and per-account limits. |
 | `PLAY_SUPPORT_PRODUCTION_SALES_ENABLED` | **Unset** until step 8. |
 
@@ -53,5 +55,5 @@ Without the complete, valid configuration every Production Play Support path sta
 ## Activation and stopping sales (OWNER only, each with its own GO)
 - **Activate (step 8):** the OWNER sets `PLAY_SUPPORT_PRODUCTION_SALES_ENABLED=1` in the Production context and then runs a Production deploy through the [WWW Production release](www-production-release.md); the flag has no effect before that deploy. Checkout is then offered only while the incident pause allows it and the recovery heartbeat is fresh. Confirm that the live Production deploy was built after the flag change, then the OWNER's status check (`{"checkout":"AVAILABLE"}`).
 - **Stop new sales:** the OWNER unsets the flag (or sets `0`) and runs a Production deploy through the same release procedure. Sales are stopped only once the OWNER has confirmed that the live Production deploy was built after the flag change (its deploy time in Netlify is later than the change, and the Production context shows the flag unset or `0`). A 403 `SALES_DISABLED` from the status check is only an additional signal, because a stale heartbeat or the incident pause gives the same reply; until the deploy is confirmed, treat checkout as open. Recovery, verify, restore and RTDN keep working for existing purchases; never remove the Billing schema, receipts or recovery.
-- **No faster switch exists today.** Stopping sales needs a Production deploy (minutes). Whether an immediate, deploy-free sales stop is required before launch is an open T021 decision.
+- **Emergency stop without a deploy (#1475):** the OWNER sets the Production Redis key `kcswh:prod:play-support:sales-stop`; checkout refuses on the next request while verify, restore, RTDN and recovery keep processing existing purchases. Command and its conditions: [setup → Emergency sales stop](play-support-production-setup.md#emergency-sales-stop-after-1475).
 - **Recovery outage:** if the scheduler stops, the heartbeat expires within about 11 minutes and checkout closes on its own without a deploy. Investigate the scheduled function log before re-enabling anything.
