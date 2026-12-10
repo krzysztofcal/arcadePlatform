@@ -3,8 +3,10 @@ import {
   BUILD_DEPLOY_CONTEXT, BUILD_DEPLOY_ID, BUILD_DEPLOY_ORIGIN, BUILD_SOURCE_SHA
 } from './_generated/deploy-context.mjs';
 import {
-  createPlaySupportProductionRuntime, matchesPlaySupportProductionSchedule, playSupportLog
+  createPlaySupportProductionRuntime, createProductionRecoveryHeartbeat,
+  hasPlaySupportProductionConfig, matchesPlaySupportProductionSchedule
 } from './_shared/play-support-production-runtime.mjs';
+import { klog } from './_shared/supabase-admin.mjs';
 import { reconcilePlaySupportVoids } from './_shared/play-support-void-reconcile.mjs';
 import { runPlaySupportWork } from './_shared/play-support-work.mjs';
 
@@ -12,7 +14,8 @@ const MAX_CANDIDATES = 10;
 const SOFT_BUDGET_MS = 20_000;
 const HARD_BUDGET_MS = 25_000;
 const STEP_TIMEOUT_MS = 10_000;
-const VALID_STATES = new Set(['NO_WORK', 'COMPLETE', 'PENDING', 'RETRY', 'STALE', 'SUPPORT_REQUIRED']);
+const HEALTHY_STATES = new Set(['NO_WORK', 'COMPLETE', 'PENDING']);
+const VALID_STATES = new Set([...HEALTHY_STATES, 'RETRY', 'STALE', 'SUPPORT_REQUIRED']);
 
 export const config = {
   schedule: '*/5 * * * *'
@@ -23,18 +26,24 @@ export function createProductionRecoveryEntry(build, env, {
   createRuntime = createPlaySupportProductionRuntime,
   runWork = runPlaySupportWork,
   scanVoids = reconcilePlaySupportVoids,
+  getRedis,
   now = Date.now,
-  log = playSupportLog,
+  log = klog,
   maxCandidates = MAX_CANDIDATES,
   softBudgetMs = SOFT_BUDGET_MS,
   hardBudgetMs = HARD_BUDGET_MS
 } = {}) {
   let runtime;
+  let heartbeat;
   return async (_request, context) => {
     const headers = { 'Cache-Control': 'no-store' };
     const reply = status => new Response(null, { status, headers });
     if (!matchesPlaySupportProductionSchedule(context, build, env)) {
       return reply(404);
+    }
+    if (!hasPlaySupportProductionConfig(env)) {
+      log('play_support_recovery_unconfigured', { environment: 'production' });
+      return reply(204);
     }
 
     const startedAt = now();
@@ -47,6 +56,7 @@ export function createProductionRecoveryEntry(build, env, {
 
     try {
       runtime ??= createRuntime(env, connect);
+      heartbeat ??= createProductionRecoveryHeartbeat(build, env, { now, getRedis });
       const counts = {};
       let processed = 0;
       let lastState = 'NO_WORK';
@@ -75,12 +85,17 @@ export function createProductionRecoveryEntry(build, env, {
         stoppedByBudget = true;
       }
 
+      const workHealthy = HEALTHY_STATES.has(lastState) && !counts.RETRY && !counts.STALE && !counts.SUPPORT_REQUIRED;
+      const voidHealthy = !['VOID_HISTORY_GAP', 'VOID_RETRY'].includes(voidState);
+      const heartbeatRefreshed = workHealthy && voidHealthy ? await heartbeat.refresh() : false;
+
       const summary = {
         environment: 'production',
         processed,
         counts,
         lastState,
         voidState,
+        heartbeatRefreshed,
         stoppedByBudget,
         elapsedMs: Math.max(0, now() - startedAt)
       };

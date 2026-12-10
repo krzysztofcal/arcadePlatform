@@ -6,13 +6,14 @@ import {
 import { playSupportBinding, playSupportUuid } from './play-support-capability.mjs';
 import { createPlaySupportCheckout } from './play-support-checkout.mjs';
 import {
-  createPlaySupportProductionRuntime, matchesPlaySupportProduction,
-  PLAY_SUPPORT_PRODUCTION_ORIGIN, PLAY_SUPPORT_PRODUCTION_SUPABASE_URL,
-  playSupportLog, playSupportProduction
+  createPlaySupportProductionRuntime, createProductionRecoveryHeartbeat,
+  matchesPlaySupportProduction, PLAY_SUPPORT_PRODUCTION_ORIGIN,
+  PLAY_SUPPORT_PRODUCTION_SUPABASE_URL, playSupportProduction
 } from './play-support-production-runtime.mjs';
 import { createStageRecoveryHeartbeat } from './play-support-stage-heartbeat.mjs';
 import { createPlaySupportStageRuntime, matchesPlaySupportStage, playSupportStage } from './play-support-stage-runtime.mjs';
 import { createPlaySupportVerification } from './play-support-verify.mjs';
+import { klog } from './supabase-admin.mjs';
 
 const stageUrl = 'https://krydukthwdvccggbyjfw.supabase.co';
 const checkoutKeys = new Set(['action', 'sku', 'attemptId', 'attemptProof']);
@@ -44,7 +45,7 @@ function createProductionVerifyGuard({ now = Date.now, limit = 10, increment } =
       const { count } = await incr(key, 60);
       return count <= limit;
     } catch (error) {
-      playSupportLog('play_support_verify_rate_limit_failed', {
+      klog('play_support_verify_rate_limit_failed', {
         environment: 'production', message: error?.message || 'error'
       });
       throw error;
@@ -76,7 +77,10 @@ export function createPlaySupportClientEntry(path, route, {
 } = {}) {
   let checkout;
   let verification;
-  const heartbeat = target.context === 'deploy-preview' ? createStageRecoveryHeartbeat(target, env, { getRedis }) : null;
+  let runtime;
+  let canCheckout;
+  const stageHeartbeat = target.context === 'deploy-preview' ? createStageRecoveryHeartbeat(target, env, { getRedis }) : null;
+  const prodHeartbeat = target.context === 'production' ? createProductionRecoveryHeartbeat(target, env, { getRedis, now }) : null;
   const testAccounts = new Set((env.PLAY_SUPPORT_STAGE_TEST_USER_IDS ?? '').split(',').map(value => value.trim())
     .filter(value => playSupportUuid.test(value)));
 
@@ -110,10 +114,12 @@ export function createPlaySupportClientEntry(path, route, {
         try { input = await readIntent(request); } catch { return reply(400); }
         if (!input) return reply(400);
         if (input.action !== 'restore') {
-          const salesAllowed = isStage
-            ? env.PLAY_SUPPORT_STAGE_SALES_ENABLED === '1' && testAccounts.has(actor)
-            : env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1';
-          if (!salesAllowed) return reply(403);
+          if (isStage && (env.PLAY_SUPPORT_STAGE_SALES_ENABLED !== '1' || !testAccounts.has(actor))) {
+            return reply(403);
+          }
+          if (isProduction && env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED !== '1') {
+            return Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers });
+          }
         }
       }
       if (!verification) {
@@ -123,16 +129,16 @@ export function createPlaySupportClientEntry(path, route, {
         const signingKey = createHmac('sha256', Buffer.from(secret, 'base64'))
           .update(domain + ':' + target.deployId + ':' + target.sha).digest();
         const targetIdentity = isStage ? playSupportStage : playSupportProduction;
-        const runtime = {
+        runtime = {
           ...targetIdentity,
           ...(createRuntime
             ? createRuntime(env, connect)
             : (isStage ? createPlaySupportStageRuntime(env, connect) : createPlaySupportProductionRuntime(env, connect)))
         };
-        const recoveryHealthy = isStage ? heartbeat.healthy : async () => true;
-        const canCheckout = isStage
+        const recoveryHealthy = isStage ? stageHeartbeat.healthy : prodHeartbeat.healthy;
+        canCheckout = isStage
           ? () => runtime.store.stageCheckoutSafe()
-          : async () => env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1';
+          : async () => env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1' && await runtime.store.stageCheckoutSafe();
         const verifyGuard = allowSubmission ?? (isStage
           ? async () => true
           : createProductionVerifyGuard({ now, limit: verifyLimit, increment }));
@@ -152,6 +158,9 @@ export function createPlaySupportClientEntry(path, route, {
       if (input.action === 'restore') {
         const permit = await verification.issueRestore(actor);
         return permit ? Response.json({ permit }, { headers }) : reply(403);
+      }
+      if (isProduction && await canCheckout() !== true) {
+        return Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers });
       }
       const result = await checkout(actor, input);
       return Response.json(result, { headers, status: result.outcome === 'DENIED' ? 409 : 200 });

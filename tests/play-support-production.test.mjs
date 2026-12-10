@@ -15,7 +15,8 @@ import { createPlaySupportVerification } from '../netlify/functions/_shared/play
 import { PLAY_SUPPORT_STAGE_CA } from '../netlify/functions/_shared/play-support-stage-ca.mjs';
 import { createPlaySupportClientEntry } from '../netlify/functions/_shared/play-support-stage-client.mjs';
 import {
-  createPlaySupportProductionRuntime, matchesPlaySupportProduction,
+  createPlaySupportProductionRuntime, createProductionRecoveryHeartbeat,
+  hasPlaySupportProductionConfig, matchesPlaySupportProduction,
   PLAY_SUPPORT_PRODUCTION_ORIGIN, PLAY_SUPPORT_PRODUCTION_SUPABASE_URL
 } from '../netlify/functions/_shared/play-support-production-runtime.mjs';
 
@@ -65,9 +66,12 @@ function prodEnv(overrides = {}) {
   };
 }
 
-function makeClientFixture({ env = prodEnv(), verifyLimit, now = Date.now } = {}) {
+function makeClientFixture({ env = prodEnv(), verifyLimit, now = Date.now, heartbeatHealthy = true, checkoutSafe = true, purchaseState = 'PURCHASED' } = {}) {
   let active = true;
   let purchased = false;
+  let safe = checkoutSafe;
+  let healthy = heartbeatHealthy;
+  let redisThrows = false;
   let queuedClaim = null;
   const calls = [];
   const codec = createPlaySupportTokenCodec({
@@ -79,6 +83,13 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, now = Date.now } = {}
     env,
     verifyLimit,
     now,
+    getRedis: async () => ({
+      get: async key => {
+        assert.equal(key, 'kcswh:prod:play-support:recovery');
+        if (redisThrows) throw new Error('redis_unavailable');
+        return healthy ? String(now() + 5 * 60_000) : null;
+      }
+    }),
     verifyJwt: async cred => {
       if (cred === 'jwt-1') return { valid: true, userId: user, user: { claims: { aud: 'authenticated', role: 'authenticated' } } };
       if (cred === 'jwt-2') return { valid: true, userId: otherUser, user: { claims: { aud: 'authenticated', role: 'authenticated' } } };
@@ -92,7 +103,7 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, now = Date.now } = {}
           calls.push([restore ? 'restore' : 'checkout', actor]);
           return restore
             ? [{ binding: active ? b : null }]
-            : [{ outcome: 'AUTHORIZED', account_binding: b, expires_at: new Date(Date.now() + 30_000) }];
+            : [{ outcome: 'AUTHORIZED', account_binding: b, expires_at: new Date(now() + 30_000) }];
         }
       }),
       codec,
@@ -101,7 +112,7 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, now = Date.now } = {}
           calls.push(['readPurchase']);
           return {
             obfuscatedExternalAccountId: binding,
-            purchaseStateContext: { purchaseState: 'PURCHASED' },
+            purchaseStateContext: { purchaseState },
             acknowledgementState: purchased ? 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED' : 'ACKNOWLEDGEMENT_STATE_PENDING',
             orderId: 'GPA.1234-5678-9012',
             purchaseCompletionTime: '2026-12-10T12:00:00Z',
@@ -114,7 +125,10 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, now = Date.now } = {}
         acknowledge: async () => { calls.push(['acknowledge']); }
       },
       store: {
-        stageCheckoutSafe: async () => { throw new Error('unexpected_stage_gate_call'); },
+        stageCheckoutSafe: async () => {
+          calls.push(['stageCheckoutSafe']);
+          return safe;
+        },
         enqueue: async (pkg, tokenHash, envelope) => {
           calls.push(['enqueue', pkg]);
           assert.equal(pkg, 'pl.kcswh.arcadepoker');
@@ -129,9 +143,9 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, now = Date.now } = {}
         applyPurchase: async input => {
           assert.equal(input.isTest, false);
           assert.equal(input.packageName, 'pl.kcswh.arcadepoker');
-          calls.push(['applyPurchase']);
-          purchased = true;
-          return { outcome: 'GRANTED', receiptId: 'prod-receipt' };
+          calls.push(['applyPurchase', input.state]);
+          purchased = input.state === 'PURCHASED';
+          return { outcome: purchased ? 'GRANTED' : 'PENDING', receiptId: 'prod-receipt' };
         },
         recoverAck: async () => null,
         beginAck: async () => { calls.push(['beginAck']); return 'ack-attempt-1'; },
@@ -144,6 +158,9 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, now = Date.now } = {}
   return {
     calls,
     env,
+    setHealthy: value => { healthy = value; },
+    setRedisThrows: value => { redisThrows = value; },
+    setSafe: value => { safe = value; },
     deactivate: () => { active = false; },
     intentEntry: createPlaySupportClientEntry('/.netlify/functions/play-support-intent', 'intent', deps),
     verifyEntry: createPlaySupportClientEntry('/.netlify/functions/play-support-verify', 'verify', deps)
@@ -218,8 +235,11 @@ test('Production sales flag gates begin only; restore and verify stay active wit
     body: JSON.stringify({ token })
   });
 
-  // Sales OFF -> begin refused (403), restore & verify still served.
-  assert.equal((await f.intentEntry(intentReq(beginBody), prodContext())).status, 403);
+  // Sales OFF -> begin refused (403 SALES_DISABLED with no-store), restore & verify still served.
+  const salesOffRes = await f.intentEntry(intentReq(beginBody), prodContext());
+  assert.equal(salesOffRes.status, 403);
+  assert.equal(salesOffRes.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await salesOffRes.json(), { outcome: 'SALES_DISABLED' });
   const restoreRes = await f.intentEntry(intentReq({ action: 'restore' }), prodContext());
   assert.equal(restoreRes.status, 200);
   const { permit } = await restoreRes.json();
@@ -230,8 +250,17 @@ test('Production sales flag gates begin only; restore and verify stay active wit
   assert.equal((await f.verifyEntry(verifyReq(permit), prodContext())).status, 202);
   assert.equal(f.calls.some(([c]) => c === 'applyPurchase'), true);
 
-  // Sales ON -> begin succeeds for user even though user is NOT in PLAY_SUPPORT_STAGE_TEST_USER_IDS.
+  // Incident pause (stageCheckoutSafe=false) -> begin returns 403 SALES_DISABLED even with sales flag ON; restore & verify still work.
   f.env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED = '1';
+  f.setSafe(false);
+  const pausedRes = await f.intentEntry(intentReq(beginBody), prodContext());
+  assert.equal(pausedRes.status, 403);
+  assert.equal(pausedRes.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await pausedRes.json(), { outcome: 'SALES_DISABLED' });
+  assert.equal((await f.intentEntry(intentReq({ action: 'restore' }), prodContext())).status, 200);
+
+  // Sales ON + incident clear -> begin succeeds for user even though user is NOT in PLAY_SUPPORT_STAGE_TEST_USER_IDS.
+  f.setSafe(true);
   const beginRes = await f.intentEntry(intentReq(beginBody), prodContext());
   assert.equal(beginRes.status, 200);
   const begun = await beginRes.json();
@@ -240,6 +269,26 @@ test('Production sales flag gates begin only; restore and verify stay active wit
   const launchClaims = JSON.parse(Buffer.from(begun.permit.split('.')[1], 'base64url').toString('utf8'));
   assert.equal(launchClaims.iss, 'arcade-play-support-production');
   assert.equal(launchClaims.aud, 'pl.kcswh.arcadepoker');
+
+  // Missing/failed recovery heartbeat refuses checkout (409 DENIED) and rejects PENDING verify (503).
+  f.setHealthy(false);
+  const unhealthyBegin = await f.intentEntry(intentReq(beginBody), prodContext());
+  assert.equal(unhealthyBegin.status, 409);
+  assert.deepEqual(await unhealthyBegin.json(), { outcome: 'DENIED' });
+  f.setHealthy(true);
+  f.setRedisThrows(true);
+  assert.equal((await f.intentEntry(intentReq(beginBody), prodContext())).status, 409);
+
+  const pendingFixture = makeClientFixture({
+    env: prodEnv({ PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }),
+    heartbeatHealthy: false,
+    purchaseState: 'PENDING',
+    now: () => 1_700_000_060_000
+  });
+  const pendingPermit = (await (await pendingFixture.intentEntry(intentReq({ action: 'restore' }), prodContext())).json()).permit;
+  assert.equal((await pendingFixture.verifyEntry(verifyReq(pendingPermit), prodContext())).status, 503);
+  pendingFixture.setHealthy(true);
+  assert.equal((await pendingFixture.verifyEntry(verifyReq(pendingPermit), prodContext())).status, 202);
 });
 
 test('Scheduled recovery runs work and void scan in Production only, respects budget and ignores Stage runner', async () => {
@@ -270,14 +319,45 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
     new Request(PROD_ORIGIN + '/.netlify/functions/play-support-reconcile', { method: 'POST' }), prodContext()
   )).status, 404);
 
-  // Production recovery works with sales OFF and without Stage runner token/heartbeat.
+  // Unconfigured Production env returns quiet 204 no-op with one klog line and zero runtime/connect/publisher/Redis calls.
+  for (const missingKey of [
+    'PLAY_SUPPORT_DB_URL', 'PLAY_SUPPORT_DB_CA', 'PLAY_SUPPORT_PUBLISHER_CREDENTIALS',
+    'PLAY_SUPPORT_TOKEN_KEYRING', 'PLAY_SUPPORT_CAPABILITY_SIGNING_KEY',
+    'PLAY_SUPPORT_PUSH_SUBSCRIPTION', 'PLAY_SUPPORT_PUSH_SERVICE_ACCOUNT'
+  ]) {
+    const partial = prodEnv({ [missingKey]: '  ' });
+    assert.equal(hasPlaySupportProductionConfig(partial), false);
+    const unconfLogs = [];
+    let sideEffects = 0;
+    const unconfigured = createProductionRecoveryEntry(prodBuild, partial, {
+      log: (kind, data) => unconfLogs.push([kind, data]),
+      createRuntime: () => { sideEffects++; throw new Error('unexpected_runtime'); },
+      connect: () => { sideEffects++; throw new Error('unexpected_connect'); },
+      runWork: async () => { sideEffects++; throw new Error('unexpected_work'); },
+      scanVoids: async () => { sideEffects++; throw new Error('unexpected_voids'); },
+      getRedis: async () => { sideEffects++; throw new Error('unexpected_redis'); }
+    });
+    const res = await unconfigured(new Request('https://localhost'), prodContext());
+    assert.equal(res.status, 204);
+    assert.equal(sideEffects, 0);
+    assert.deepEqual(unconfLogs, [['play_support_recovery_unconfigured', { environment: 'production' }]]);
+  }
+
+  // Production recovery works with sales OFF, without Stage runner token, and refreshes Production Redis heartbeat (11m TTL).
   const logs = [];
+  const writes = [];
   let time = 1_700_000_000_000;
   let workCalls = 0;
   let voidCalls = 0;
   const handler = createProductionRecoveryEntry(prodBuild, prodEnv(), {
     now: () => time,
     log: (kind, data) => logs.push([kind, data]),
+    getRedis: async () => ({
+      async setex(...args) {
+        writes.push(args.slice(0, 3));
+        return 'OK';
+      }
+    }),
     connect: () => ({ begin: fn => fn({ unsafe: async () => [] }) }),
     runWork: async input => {
       workCalls++;
@@ -303,12 +383,57 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
     counts: { COMPLETE: 2 },
     lastState: 'NO_WORK',
     voidState: 'VOID_NOT_DUE',
+    heartbeatRefreshed: true,
     stoppedByBudget: false,
     elapsedMs: 1500
   });
   assert.equal(workCalls, 3);
   assert.equal(voidCalls, 1);
+  assert.deepEqual(writes, [['kcswh:prod:play-support:recovery', 660, String(time + 660_000)]]);
   assert.deepEqual(logs, [['play_support_recovery_ok', summary]]);
+
+  // Unhealthy work state (RETRY) or void state (VOID_RETRY / VOID_HISTORY_GAP) must NOT refresh heartbeat.
+  let unhealthyWrites = 0;
+  const unhealthyWork = createProductionRecoveryEntry(prodBuild, prodEnv(), {
+    now: () => 1_700_000_000_000,
+    log: () => {},
+    getRedis: async () => ({ setex: async () => { unhealthyWrites++; return 'OK'; } }),
+    connect: () => ({ begin: fn => fn({ unsafe: async () => [] }) }),
+    runWork: async () => ({ state: 'RETRY' }),
+    scanVoids: async () => 'VOID_NOT_DUE'
+  });
+  const unhealthyRes = await (await unhealthyWork(new Request('https://localhost'), prodContext())).json();
+  assert.equal(unhealthyRes.heartbeatRefreshed, false);
+  assert.equal(unhealthyWrites, 0);
+
+  const unhealthyVoid = createProductionRecoveryEntry(prodBuild, prodEnv(), {
+    now: () => 1_700_000_000_000,
+    log: () => {},
+    getRedis: async () => ({ setex: async () => { unhealthyWrites++; return 'OK'; } }),
+    connect: () => ({ begin: fn => fn({ unsafe: async () => [] }) }),
+    runWork: async () => ({ state: 'NO_WORK' }),
+    scanVoids: async () => 'VOID_HISTORY_GAP'
+  });
+  const voidGapRes = await (await unhealthyVoid(new Request('https://localhost'), prodContext())).json();
+  assert.equal(voidGapRes.heartbeatRefreshed, false);
+  assert.equal(unhealthyWrites, 0);
+
+  // Production heartbeat helper validates bounds and fails closed without XP v3 prod Redis.
+  let hbClock = 1_700_000_000_000;
+  let stored = null;
+  const hb = createProductionRecoveryHeartbeat(prodBuild, prodEnv(), {
+    now: () => hbClock,
+    getRedis: async () => ({
+      setex: async (_k, _ttl, val) => { stored = val; return 'OK'; },
+      get: async () => stored
+    })
+  });
+  assert.equal(await hb.healthy(), false);
+  assert.equal(await hb.refresh(), true);
+  assert.equal(await hb.healthy(), true);
+  hbClock += 660_000;
+  assert.equal(await hb.healthy(), false);
+  assert.equal(await createProductionRecoveryHeartbeat(prodBuild, prodEnv({ XP_TEST_MODE: '1' })).healthy(), false);
 
   // Soft budget (20s) stops starting new candidates and defers void scan; maxCandidates (10) bounds loops.
   let budgetClock = 1_700_000_000_000;
@@ -372,9 +497,9 @@ test('Scheduled recovery runs work and void scan in Production only, respects bu
   assert.equal(hardAborted, false);
   assert.equal(hardSummary.voidState, 'VOID_RETRY');
 
-  // Missing Production config fails closed with 503 and sanitized log.
+  // Invalid non-empty Production config fails closed with 503 and sanitized log.
   const failedLogs = [];
-  const broken = createProductionRecoveryEntry(prodBuild, prodEnv({ PLAY_SUPPORT_DB_CA: '' }), {
+  const broken = createProductionRecoveryEntry(prodBuild, prodEnv({ PLAY_SUPPORT_DB_CA: 'invalid' }), {
     log: (kind, data) => failedLogs.push([kind, data])
   });
   assert.equal((await broken(new Request('https://localhost'), prodContext())).status, 503);
