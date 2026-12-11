@@ -10,7 +10,7 @@ import {
 } from './play-stage-write.mjs';
 
 const packageName = 'pl.kcswh.arcadepoker';
-const credential = 'play-console-production-internal@arcade-hub-stage-1100.iam.gserviceaccount.com';
+const credential = 'play-console-prod-internal@arcade-hub-stage-1100.iam.gserviceaccount.com';
 const environment = 'google-play-production-internal';
 const owner = 'krzysztofcal';
 const repo = 'krzysztofcal/arcadePlatform';
