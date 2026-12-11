@@ -1,0 +1,81 @@
+name: Google Play Production Internal
+
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Exact signed Production AAB and expected Internal version (JSON)
+        type: string
+        required: true
+  pull_request:
+    paths:
+      - '.github/workflows/google-play-production-internal.yml'
+      - 'scripts/ops/play-stage-write.mjs'
+      - 'scripts/ops/play-production-internal.mjs'
+      - 'tests/play-production-internal.test.mjs'
+      - 'scripts/www-release-actions.mjs'
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: google-play-production-internal-${{ github.event_name == 'workflow_dispatch' && 'live' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node --test tests/play-stage-write.test.mjs tests/play-production-internal.test.mjs
+  preflight:
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && github.repository == 'krzysztofcal/arcadePlatform'
+      && github.ref == 'refs/heads/main' && github.run_attempt == '1'
+      && github.actor == 'arcade-code-agent[bot]' && github.actor == github.triggering_actor }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      digest: ${{ steps.request.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAY_REQUEST: ${{ inputs.request }}
+        run: node scripts/ops/play-production-internal.mjs preflight
+
+  operate:
+    needs: preflight
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: google-play-production-internal
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PLAY_REQUEST: ${{ inputs.request }}
+      PREFLIGHT_DIGEST: ${{ needs.preflight.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21.0.10+7.0.LTS'
+      - name: Download the pinned manifest verifier
+        run: curl --fail --silent --show-error --location 'https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar' --output "$RUNNER_TEMP/bundletool-all-1.18.3.jar"
+      - name: Verify OWNER approval and the signed Production bundle
+        run: node scripts/ops/play-production-internal.mjs prepare
+      - name: Recheck approval and live state, then perform the exact operation
+        env:
+          PLAY_PRODUCTION_INTERNAL_JSON: ${{ secrets.PLAY_PRODUCTION_INTERNAL_JSON }}
+        run: node scripts/ops/play-production-internal.mjs operate
