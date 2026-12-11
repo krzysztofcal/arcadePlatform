@@ -10,7 +10,6 @@ const stage = 'pl.kcswh.arcadepoker.stage';
 const environment = 'google-play-stage-write';
 const owner = 'krzysztofcal';
 const root = 'https://androidpublisher.googleapis.com';
-const app = '/androidpublisher/v3/applications/' + stage;
 const releasePath = '/tracks/internal/releases';
 const sha256 = /^[a-f0-9]{64}$/;
 function requireThat(ok, code) { if (!ok) throw new Error(code); }
@@ -185,7 +184,10 @@ export function verifyRelease(state,r) {
     positive(release.activeArtifacts[0].versionCode) &&
     release.activeArtifacts[0].versionCode < r.versionCode),'internal_track_unconfirmed');
 }
-export async function publish(r,api,upload) {
+export async function publish(r,api,upload,accepted = data =>
+  data.releases?.some(release =>
+    release.releaseLifecycleState !== 'RELEASE_LIFECYCLE_STATE_UNSPECIFIED' &&
+    release.activeArtifacts?.some(item => item.versionCode === r.versionCode))) {
   verifyRelease(await api('GET',releasePath),r);
   const edit = await api('POST','/edits',{});
   requireThat(matches(edit.id,/^[0-9]{1,40}$/),'edit_id_invalid');
@@ -195,14 +197,11 @@ export async function publish(r,api,upload) {
   await api('PUT',path + '/tracks/internal',{track:'internal',releases:[{versionCodes:[String(r.versionCode)],status:'completed'}]});
   await api('POST',path + ':validate');
   verifyRelease(await api('GET',releasePath),r);
-  await writeThenRead(() => api('POST',path + ':commit'), () => api('GET',releasePath),
-    data => data.releases?.some(release =>
-      release.releaseLifecycleState !== 'RELEASE_LIFECYCLE_STATE_UNSPECIFIED' &&
-      release.activeArtifacts?.some(item => item.versionCode === r.versionCode)));
+  await writeThenRead(() => api('POST',path + ':commit'), () => api('GET',releasePath), accepted);
 }
 
 const githubHeaders = () => ({Authorization:'Bearer ' + process.env.GH_TOKEN,Accept:'application/vnd.github+json'});
-async function github(path) {
+export async function github(path) {
   const response = await fetch('https://api.github.com/repos/' + repo + '/' + path,{
     headers:githubHeaders(),redirect:'error',signal:AbortSignal.timeout(15000)
   });
@@ -236,6 +235,11 @@ async function responseJson(response,phase) {
 export async function publisher(credentials,writer) {
   const expected = (writer ? 'play-console-stage-writer' : 'play-console-stage-mcp') +
     '@arcade-hub-stage-1100.iam.gserviceaccount.com';
+  return publisherTransport(credentials,expected,stage);
+}
+
+export async function publisherTransport(credentials,expected,packageName) {
+  const app = '/androidpublisher/v3/applications/' + packageName;
   requireThat(credentials?.type === 'service_account' && credentials.project_id === 'arcade-hub-stage-1100' &&
     credentials.client_email === expected,'publisher_identity_invalid');
   const endpoint = 'https://oauth2.googleapis.com/token';
@@ -277,6 +281,30 @@ export function verifyArtifactMetadata(r,run,jobs,artifact,workflow) {
   'signed_artifact_unconfirmed');
 }
 
+export async function downloadSignedArchive(r,dir,bundleName) {
+  const archive = execFileSync('gh',['api','repos/'+repo+'/actions/artifacts/'+r.artifactId+'/zip'],
+    {maxBuffer:128*1024*1024,stdio:'pipe'});
+  requireThat(createHash('sha256').update(archive).digest('hex') === r.artifactDigest,'downloaded_artifact_digest_mismatch');
+  await mkdir(dir);
+  const zip = join(dir,'artifact.zip');
+  await writeFile(zip,archive,{flag:'wx'});
+  const entries = execFileSync('unzip',['-Z1',zip],{encoding:'utf8'}).trim().split('\n').sort().join(',');
+  requireThat(entries === ['SHA256SUMS', bundleName, 'signed-release-receipt.json'].sort().join(','),'signed_archive_invalid');
+  for (const name of [bundleName,'signed-release-receipt.json']) {
+    await writeFile(join(dir,name),execFileSync('unzip',['-p',zip,name],{maxBuffer:128*1024*1024}),{flag:'wx'});
+  }
+}
+
+export function verifyBundleSignature(file,uploadCert) {
+  const javaEnv = {...process.env, LANG:'C', LC_ALL:'C'};
+  const sig = execFileSync('jarsigner',['-verify','-verbose',file],{encoding:'utf8',env:javaEnv,maxBuffer:10e6});
+  requireThat(sig.includes('jar verified') && !/unsigned entries|jar is unsigned/i.test(sig),'signed_bundle_invalid');
+  const cert = execFileSync('keytool',['-printcert','-jarfile',file],{encoding:'utf8',env:javaEnv});
+  requireThat((cert.match(/^Signer #/gm) ?? []).length === 1 &&
+    cert.match(/SHA256:\s+([A-F0-9:]{95})/)?.[1] === uploadCert,'signed_bundle_certificate_mismatch');
+  return javaEnv;
+}
+
 async function signedArtifact(r,download) {
   const [run,jobs,artifact,workflow] = await Promise.all([
     github('actions/runs/'+r.runId),github('actions/runs/'+r.runId+'/attempts/1/jobs'),
@@ -285,17 +313,7 @@ async function signedArtifact(r,download) {
   verifyArtifactMetadata(r,run,jobs,artifact,workflow);
   if (!download) return;
   const dir = join(process.env.RUNNER_TEMP,'play-stage-aab');
-  const archive = execFileSync('gh',['api','repos/'+repo+'/actions/artifacts/'+r.artifactId+'/zip'],
-    {maxBuffer:128*1024*1024,stdio:'pipe'});
-  requireThat(createHash('sha256').update(archive).digest('hex') === r.artifactDigest,'downloaded_artifact_digest_mismatch');
-  await mkdir(dir);
-  const zip = join(dir,'artifact.zip');
-  await writeFile(zip,archive,{flag:'wx'});
-  const entries = execFileSync('unzip',['-Z1',zip],{encoding:'utf8'}).trim().split('\n').sort().join(',');
-  requireThat(entries === 'SHA256SUMS,arcade-poker-stage.aab,signed-release-receipt.json','signed_archive_invalid');
-  for (const name of ['arcade-poker-stage.aab','signed-release-receipt.json']) {
-    await writeFile(join(dir,name),execFileSync('unzip',['-p',zip,name],{maxBuffer:128*1024*1024}),{flag:'wx'});
-  }
+  await downloadSignedArchive(r,dir,'arcade-poker-stage.aab');
   const file = join(dir,'arcade-poker-stage.aab');
   const binary = await readFile(file);
   const receipt = JSON.parse(await readFile(join(dir,'signed-release-receipt.json'),'utf8'));
@@ -306,12 +324,7 @@ async function signedArtifact(r,download) {
     artifact.name === 'arcade-poker-stage-aab-signed-'+r.versionCode+'-'+receipt.sha &&
     matches(receipt.sha,/^[a-f0-9]{40}$/) && matches(receipt.versionName,/^[0-9]+\.[0-9]+\.[0-9]+$/) &&
     positive(receipt.prNumber) && typeof receipt.stageBilling === 'boolean','signed_receipt_mismatch');
-  const javaEnv = {...process.env, LANG:'C', LC_ALL:'C'};
-  const sig = execFileSync('jarsigner',['-verify','-verbose',file],{encoding:'utf8',env:javaEnv,maxBuffer:10e6});
-  requireThat(sig.includes('jar verified') && !/unsigned entries|jar is unsigned/i.test(sig),'signed_bundle_invalid');
-  const cert = execFileSync('keytool',['-printcert','-jarfile',file],{encoding:'utf8',env:javaEnv});
-  requireThat((cert.match(/^Signer #/gm) ?? []).length === 1 &&
-    cert.match(/SHA256:\s+([A-F0-9:]{95})/)?.[1] === stageCert,'signed_bundle_certificate_mismatch');
+  const javaEnv = verifyBundleSignature(file,stageCert);
   // Caller exposes the Publisher credential only in a subsequent process.
   const unsignedReceipt = join(dir,'build-receipt.json');
   await writeFile(unsignedReceipt,JSON.stringify(receipt),{flag:'wx'});
