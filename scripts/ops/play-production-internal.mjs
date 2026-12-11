@@ -127,8 +127,8 @@ async function prepareArtifact(r, dir) {
   const file = join(dir,name);
   const hash = checksum(await readFile(file));
   verifyReceipt(r,JSON.parse(await readFile(join(dir,'signed-release-receipt.json'),'utf8')),hash);
-  requireThat((await readFile(join(dir,'SHA256SUMS'),'utf8')).trim() === hash + '  ' + name,
-    'signed_checksum_file_mismatch');
+  const sums = execFileSync('unzip',['-p',join(dir,'artifact.zip'),'SHA256SUMS'],{encoding:'utf8'});
+  requireThat(sums.trim() === hash + '  ' + name,'signed_checksum_file_mismatch');
   verifyBundleSignature(file,cert);
   const jar = join(process.env.RUNNER_TEMP,'bundletool-all-1.18.3.jar');
   requireThat(checksum(await readFile(jar)) === 'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29',
