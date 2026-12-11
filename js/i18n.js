@@ -319,6 +319,7 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     supporterInviteNever: { en: "Don't show again", pl: 'Nie pokazuj ponownie' },
     supporterShopClose: { en: 'Close', pl: 'Zamknij' },
     supporterShopAccount: { en: 'Continue to account', pl: 'Przejdź do konta' },
+    supporterShopVisibility: { en: 'By default, other players can see your highest owned badge on eligible profiles and at tables. You can choose a different badge or hide badge display in Account.', pl: 'Domyślnie inni gracze mogą zobaczyć Twoją odznakę najwyższego poziomu w dostępnych im widokach profilu i przy stołach. W ustawieniach konta możesz wybrać inną odznakę lub wyłączyć ich wyświetlanie.' },
     supporterShopPrices: { en: 'Show Google Play prices', pl: 'Pokaż ceny w Google Play' },
     supporterShopRestore: { en: 'Restore purchases', pl: 'Przywróć zakupy' },
     supporterShopBusy: { en: 'Contacting Google Play…', pl: 'Łączenie z Google Play…' },

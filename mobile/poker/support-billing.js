@@ -18,6 +18,7 @@
   var content = element(dialog,'div','account-delete-dialog__content');
   var title = element(content,'h2','h2');
   title.id = 'supporterShopTitle';
+  var visibilityNotice = billing && element(content,'p','sub');
   var previews = element(content,'div','supporter-badges__tiers');
   var status = element(content,'p','sub');
   status.setAttribute('role','status');
@@ -71,6 +72,7 @@
   function t(key){ return window.I18N.t(key); }
   function render(){
     title.textContent = t('supporterBadges');
+    if (visibilityNotice) visibilityNotice.textContent = t('supporterShopVisibility');
     close.textContent = t('supporterShopClose');
     if (continueLink) {
       continueLink.textContent = t('supporterShopAccount');

@@ -97,7 +97,7 @@ for (const version of ['2026-11-26-a3', '2026-12-10-a4']) {
   for (const lang of ['en', 'pl']) legalPages.push(`legal/terms.${version}.${lang}.html`);
 }
 // Keep versioned Privacy documents alongside the current aliases.
-for (const version of ['2026-11-12-a3', '2026-11-20-a4', '2026-11-21-a5', '2026-11-26-a6', '2026-12-02-a7', '2026-12-03-a8', '2026-12-10-a9']) {
+for (const version of ['2026-11-12-a3', '2026-11-20-a4', '2026-11-21-a5', '2026-11-26-a6', '2026-12-02-a7', '2026-12-03-a8', '2026-12-10-a9', '2026-12-11-a10']) {
   for (const lang of ['en', 'pl']) legalPages.push(`legal/privacy.${version}.${lang}.html`);
 }
 const pages = ['poker/index.html', 'poker/table-v2.html', 'poker/offline/play.html', 'account.html', ...legalPages];
