@@ -4,20 +4,20 @@ The workflow uploads an already signed Production Billing AAB for `pl.kcswh.arca
 
 ## One-time OWNER setup
 
-1. Use the existing OWNER-only VPS root SSH and gcloud route from Termux. In `arcade-hub-stage-1100`, create `play-console-production-internal` with no project IAM roles. In Play Console, grant only **View app information (read-only)** and **Release apps to testing tracks** for Arcade Poker (`pl.kcswh.arcadepoker`). Leave account-wide grants empty.
+1. Use the existing OWNER-only VPS root SSH and gcloud route from Termux. In `arcade-hub-stage-1100`, create `play-console-prod-internal` with no project IAM roles. In Play Console, grant only **View app information (read-only)** and **Release apps to testing tracks** for Arcade Poker (`pl.kcswh.arcadepoker`). Leave account-wide grants empty.
 2. In GitHub, create `google-play-production-internal` with sole required reviewer `krzysztofcal`, self-review allowed, admin bypass disabled and exactly one custom deployment branch policy for `main`. The job checks this configuration before requesting approval and before writing.
 3. Create one key for the pinned service account via the same OWNER-only route. Upload it to the environment secret `PLAY_PRODUCTION_INTERNAL_JSON` using the OWNER's Termux `gh` session, passing key JSON via stdin. Remove the temporary key file when the secret write succeeds. Stage, Billing Publisher and the Data Safety writer keep their existing separate credentials.
 
 Create the account from Termux over the existing OWNER-only SSH route:
 
 ```bash
-ssh -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes root@91.98.174.191 '/usr/bin/env -i HOME=/root PATH=/usr/bin:/bin CLOUDSDK_CONFIG=/root/.config/gcloud /root/google-cloud-sdk/bin/gcloud --project=arcade-hub-stage-1100 iam service-accounts create play-console-production-internal --display-name="Arcade Poker Internal release"'
+ssh -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes root@91.98.174.191 '/usr/bin/env -i HOME=/root PATH=/usr/bin:/bin CLOUDSDK_CONFIG=/root/.config/gcloud /root/google-cloud-sdk/bin/gcloud --project=arcade-hub-stage-1100 iam service-accounts create play-console-prod-internal --display-name="Arcade Poker Internal release"'
 ```
 
 From Termux after the account, Play grant and environment exist, this streams the new key directly into the environment secret. If secret storage fails, inspect the service account's key inventory and dispose of the unused key before retrying.
 
 ```bash
-( set -o pipefail; ssh -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes root@91.98.174.191 'set -eu; umask 077; k=$(mktemp); trap '\''unlink "$k"'\'' EXIT; /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin CLOUDSDK_CONFIG=/root/.config/gcloud /root/google-cloud-sdk/bin/gcloud --project=arcade-hub-stage-1100 iam service-accounts keys create "$k" --iam-account=play-console-production-internal@arcade-hub-stage-1100.iam.gserviceaccount.com 1>&2; cat "$k"' | gh secret set PLAY_PRODUCTION_INTERNAL_JSON -R krzysztofcal/arcadePlatform --env google-play-production-internal )
+( set -o pipefail; ssh -o StrictHostKeyChecking=yes -o ForwardAgent=no -o ClearAllForwardings=yes root@91.98.174.191 'set -eu; umask 077; k=$(mktemp); trap '\''unlink "$k"'\'' EXIT; /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin CLOUDSDK_CONFIG=/root/.config/gcloud /root/google-cloud-sdk/bin/gcloud --project=arcade-hub-stage-1100 iam service-accounts keys create "$k" --iam-account=play-console-prod-internal@arcade-hub-stage-1100.iam.gserviceaccount.com 1>&2; cat "$k"' | gh secret set PLAY_PRODUCTION_INTERNAL_JSON -R krzysztofcal/arcadePlatform --env google-play-production-internal )
 ```
 
 ## First release
