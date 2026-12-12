@@ -29,6 +29,7 @@ run("node", ["--test", "tests/android-diagnostics-qa.test.mjs"], "android-diagno
 run("node", ["--test", "tests/www-production-release.test.mjs"], "www-production-release");
 run("node", ["--test", "tests/netlify-preview-config.test.mjs"], "netlify-preview-config");
 run("node", ["--test", "tests/pr-risk-tier.test.mjs"], "pr-risk-tier");
+run("node", ["--test", "tests/release-train-report.test.mjs"], "release-train-report");
 run("node", ["--test", "tests/netlify-runtime-adapter.behavior.test.mjs"], "netlify-runtime-adapter");
 
 run("node", ["tests/xp-client.test.mjs"], "xp-client");

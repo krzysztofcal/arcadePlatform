@@ -12,7 +12,7 @@ Sources: `scripts/ops/pr-risk-tier.mjs`, `.github/CODEOWNERS`, `.github/workflow
 
 ## How the gate works
 
-`.github/workflows/pr-risk-gate.yml` runs on `pull_request_target` using the base `main` checkout (`persist-credentials: false`, never PR head code), re-fetches the PR (failing if `head.sha` drifted from the event), reads `.github/CODEOWNERS` from the base checkout, and upserts one `<!-- pr-risk-gate -->` comment (`OWNER review required by CODEOWNERS: yes/no`).
+`.github/workflows/pr-risk-gate.yml` runs on `pull_request` (`persist-credentials: false`), re-fetches the PR (failing if `head.sha` or `base.sha` drifted), fetches `.github/CODEOWNERS` from the base commit via the GitHub API (`?ref=<base.sha>`), and upserts one `<!-- pr-risk-gate -->` comment (`OWNER review required by CODEOWNERS: yes/no`). Running PR-head code is acceptable because any PR modifying gate code touches owned `scripts/` or `.github/` paths and requires OWNER code-owner review (GitHub evaluates `CODEOWNERS` from the base branch; the gate does too). Fork PRs with a read-only token cannot post comments (HTTP 403 is logged to stderr/step summary), while the check still runs and enforces its verdict.
 
 - **Real ownership:** Ownership uses the current `filename` only (matching GitHub CODEOWNERS). A path is surely owned only when the last matching rule has owners under both case-sensitive and case-insensitive matching. Missing/empty CODEOWNERS, case disagreements, or renames out of an owned path (`split the PR or the OWNER merges via bypass`) fail closed in `enforce` mode.
 - **Modes:** `shadow` (default) always concludes `success` and reports what `enforce` would do. `enforce` succeeds only when at least one file is surely owned OR the PR is T0-eligible (`T0`, non-draft, base `main`, author `arcade-code-agent[bot]`, no file surely owned, valid review record for exact `head.sha` with `p0=0, p1=0, p2=0`).
@@ -63,3 +63,9 @@ gh api repos/krzysztofcal/arcadePlatform/rulesets/12958021 | jq -S . | diff -u /
 rm -f /tmp/rs12958021.json
 gh variable set PR_RISK_GATE_MODE --body shadow -R krzysztofcal/arcadePlatform
 ```
+
+## Release-train report
+
+`node scripts/ops/release-train-report.mjs --from <latest release-* tag> [--to origin/main] [--out report.md]`
+
+Local git only, with no network calls. For each first-parent commit, the report shows the PR, its tier and its CI areas. It also shows whether a WS Production deploy is needed, which `supabase/migrations/` files changed, which T2 changes need checking, and whether there are WWW changes.
