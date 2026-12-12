@@ -71,6 +71,10 @@ test('CODEOWNERS ? matches one non-slash character, like GitHub', () => {
   assert.deepEqual(ownersFor(rules, 'docs/ab.md'), []);
   assert.deepEqual(ownersFor(rules, 'docs/abc.md'), ['@o']);
   assert.equal(isSurelyOwnedPath(rules, 'docs/ab.md'), false);
+  const astral = parseCodeowners('* @o\n/docs/*\n/docs/a??.md @o\n');
+  assert.equal(isSurelyOwnedPath(astral, 'docs/a\u{1F600}.md'), false);
+  assert.equal(isSurelyOwnedPath(astral, 'docs/abc.md'), true);
+  assert.equal(isSurelyOwnedPath(rules, 'docs/z\u00f3\u0142w.md'), false);
 });
 
 test('parseReviewRecord validates strictly and applies last block', () => {

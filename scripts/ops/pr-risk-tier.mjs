@@ -119,7 +119,10 @@ export function ownersFor(rules, filePath, { caseInsensitive = false } = {}) {
   return matched ? matched.owners : [];
 }
 
+// Non-printable-ASCII paths are never "surely owned": glob semantics (e.g. `?` vs UTF-16/UTF-8 units) may
+// differ from GitHub, so such PRs fail closed in enforce mode.
 export const isSurelyOwnedPath = (rules, filePath) =>
+  typeof filePath === 'string' && !/[^\x20-\x7e]/.test(filePath) &&
   ownersFor(rules, filePath, { caseInsensitive: false }).length > 0 &&
   ownersFor(rules, filePath, { caseInsensitive: true }).length > 0;
 
