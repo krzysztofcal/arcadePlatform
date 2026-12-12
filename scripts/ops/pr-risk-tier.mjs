@@ -1,0 +1,329 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const GATE_MARKER = '<!-- pr-risk-gate -->';
+const SHA_RE = /^[0-9a-f]{40}$/;
+const INT_RE = /^(?:0|[1-9]\d*)$/;
+const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const BOT_AUTHOR = 'arcade-code-agent[bot]';
+const COMMENT_BOT = 'github-actions[bot]';
+const MAX_T0_FILES = 20, MAX_T0_LINES = 800, MAX_API_FILES = 3000, MAX_LISTED_FILES = 10;
+
+export const T0_CODEOWNERS_UNOWNED = Object.freeze([
+  '/docs/antigravity-evaluation.md', '/docs/*-plan.md', '/docs/*-audit.md',
+]);
+const OPERATIONAL_WORDS = Object.freeze([
+  'prod', 'release', 'deploy', 'restart', 'recovery', 'disaster', 'runbook',
+  'vps', 'ledger', 'migration', 'secret', 'billing', 'security', 'csp', 'guard',
+]);
+export const T0_CODEOWNERS_REOWNED = Object.freeze(
+  [...OPERATIONAL_WORDS, 'chips', 'escrow'].map((w) => `/docs/*${w}*`)
+);
+const T2_PREFIXES = Object.freeze([
+  'ws-server/', 'ws-tests/', 'shared/', 'poker/', 'mobile/', 'supabase/', 'netlify/',
+  'infra/', '.github/', '.claude/', '.specify/', '.agents/', 'scripts/', 'docs/ops/',
+  'specs/1159-', 'specs/1229-',
+]);
+const T2_FILES = new Set([
+  'netlify.toml', '_headers', 'package.json', 'package-lock.json', 'agents.md',
+  'claude.md', 'review.md', 'skills.md', '.gitattributes', '.gitmodules', 'guard.config.json',
+]);
+const T2_KEYWORDS = Object.freeze(['chips', 'ledger', 'billing', 'escrow', 'migration', 'secret']);
+const TIER_RANK = Object.freeze({ T0: 0, T1: 1, T2: 2 });
+const maxTier = (a, b) => (TIER_RANK[a] >= TIER_RANK[b] ? a : b);
+
+function hasOddPathSyntax(raw) {
+  return /[^\x20-\x7e]|\\/.test(raw) || raw !== raw.trim() ||
+    raw.startsWith('/') || raw.endsWith('/') || raw.includes('//') ||
+    raw.split('/').some((s) => !s || s === '.' || s === '..');
+}
+
+export function classifyPath(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return 'T1';
+  const slashed = filePath.trim().replaceAll('\\', '/').replace(/^(?:\.\/|\/)+/, '');
+  const lower = path.posix.normalize(slashed).replace(/^\/+/, '').toLowerCase();
+  if (!lower || lower === '.' || lower === '..' || lower.startsWith('../')) return 'T1';
+  if (T2_FILES.has(lower) || T2_PREFIXES.some((p) => lower.startsWith(p)) || T2_KEYWORDS.some((w) => lower.includes(w))) return 'T2';
+  const topDoc = /^docs\/([^/]+)$/.exec(lower);
+  if (topDoc && OPERATIONAL_WORDS.some((w) => topDoc[1].includes(w))) return 'T2';
+  if (hasOddPathSyntax(filePath)) return 'T1';
+  if (filePath === 'docs/antigravity-evaluation.md' || /^docs\/[^/]*-(?:plan|audit)\.md$/.test(filePath)) return 'T0';
+  return 'T1';
+}
+
+export function classifyPr(files, { truncated = false } = {}) {
+  const byTier = { T0: [], T1: [], T2: [] };
+  const reasons = [];
+  if (!Array.isArray(files) || files.length === 0) {
+    if (truncated) reasons.push(`PR file list truncated (>=${MAX_API_FILES} files)`);
+    reasons.push('empty or invalid PR file list; downgraded to T1 (fail-closed)');
+    return { tier: 'T1', reasons, byTier, fileCount: 0, changedLines: 0 };
+  }
+  let changedLines = 0, baseTier = 'T0';
+  for (const item of files) {
+    const fn = typeof item?.filename === 'string' ? item.filename : '';
+    const prev = typeof item?.previous_filename === 'string' ? item.previous_filename : '';
+    const fileTier = maxTier(classifyPath(fn), prev ? classifyPath(prev) : 'T0');
+    byTier[fileTier].push(fn || '(unknown)');
+    baseTier = maxTier(baseTier, fileTier);
+    const adds = Number.isFinite(item?.additions) ? Math.max(0, item.additions) : 0;
+    const dels = Number.isFinite(item?.deletions) ? Math.max(0, item.deletions) : 0;
+    const chg = Number.isFinite(item?.changes) ? Math.max(0, item.changes) : 0;
+    changedLines += Math.max(chg, adds + dels);
+  }
+  const fileCount = files.length;
+  let tier = baseTier;
+  if (byTier.T2.length > 0) reasons.push(`${byTier.T2.length} T2 high-risk file(s) matched`);
+  if (byTier.T1.length > 0) reasons.push(`${byTier.T1.length} T1 file(s) require OWNER review`);
+  if (truncated) { if (baseTier === 'T0') tier = 'T1'; reasons.push(`PR file list truncated (>=${MAX_API_FILES} files)`); }
+  if (baseTier === 'T0' && fileCount > MAX_T0_FILES) { tier = 'T1'; reasons.push(`file count ${fileCount} > ${MAX_T0_FILES}`); }
+  if (baseTier === 'T0' && changedLines > MAX_T0_LINES) { tier = 'T1'; reasons.push(`changed lines ${changedLines} > ${MAX_T0_LINES}`); }
+  if (tier === 'T0' && reasons.length === 0) reasons.push(`all ${fileCount} file(s) (${changedLines} lines) match T0 docs`);
+  return { tier, reasons, byTier, fileCount, changedLines };
+}
+
+function patternToRegex(pattern, caseInsensitive = false) {
+  let pat = pattern;
+  const dirOnly = pat.endsWith('/');
+  if (dirOnly) pat = pat.slice(0, -1);
+  if (pat.startsWith('/')) pat = pat.slice(1);
+  else if (!pat.includes('/')) pat = `**/${pat}`;
+  let re = '^';
+  for (let i = 0; i < pat.length; i++) {
+    if (pat[i] === '*') {
+      re += pat[i + 1] === '*' ? (pat[i + 2] === '/' ? ((i += 2), '(?:.*/)?') : ((i += 1), '.*')) : '[^/]*';
+    } else if (pat[i] === '?') re += '[^/]';
+    else re +=pat[i].replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(re + (dirOnly ? '/.*$' : '(?:/.*)?$'), caseInsensitive ? 'i' : '');
+}
+
+export function parseCodeowners(content) {
+  if (typeof content !== 'string' || !content.trim()) return [];
+  const rules = [];
+  for (const raw of content.split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const [pattern, ...owners] = line.split(/\s+/);
+    rules.push({ pattern, owners, regex: patternToRegex(pattern, false), regexCI: patternToRegex(pattern, true) });
+  }
+  return rules;
+}
+
+export function ownersFor(rules, filePath, { caseInsensitive = false } = {}) {
+  if (!Array.isArray(rules) || rules.length === 0 || typeof filePath !== 'string' || !filePath) return [];
+  let matched = null;
+  for (const r of rules) if ((caseInsensitive ? r.regexCI : r.regex)?.test(filePath)) matched = r;
+  return matched ? matched.owners : [];
+}
+
+// Non-printable-ASCII paths are never "surely owned": glob semantics (e.g. `?` vs UTF-16/UTF-8 units) may
+// differ from GitHub, so such PRs fail closed in enforce mode.
+export const isSurelyOwnedPath = (rules, filePath) =>
+  typeof filePath === 'string' && !/[^\x20-\x7e]/.test(filePath) &&
+  ownersFor(rules, filePath, { caseInsensitive: false }).length > 0 &&
+  ownersFor(rules, filePath, { caseInsensitive: true }).length > 0;
+
+const badReview = (error) => ({ ok: false, head: null, reviewer: null, p0: null, p1: null, p2: null, error });
+
+export function parseReviewRecord(body) {
+  if (typeof body !== 'string') return badReview('missing_pr_body');
+  const opens = [...body.matchAll(/<!--\s*pr-risk-review(?=\s|$)/g)];
+  if (opens.length === 0) return badReview('missing_review_record');
+  const start = opens.at(-1).index + opens.at(-1)[0].length;
+  const close = body.indexOf('-->', start);
+  if (close === -1) return badReview('unclosed_review_record');
+  const inner = body.slice(start, close);
+  const nl = inner.search(/\r?\n/);
+  if (nl === -1 || /[^\t ]/.test(inner.slice(0, nl))) return badReview('malformed_review_record_header');
+
+  const allowed = new Set(['head', 'reviewer', 'p0', 'p1', 'p2']);
+  const f = Object.create(null);
+  for (const line of inner.slice(nl).split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+    const kv = /^([a-z0-9_]+):\s*(.*)$/.exec(line);
+    if (!kv) return badReview('malformed_review_record_line');
+    if (!allowed.has(kv[1])) return badReview('unknown_review_field');
+    if (Object.hasOwn(f, kv[1])) return badReview('duplicate_review_field');
+    f[kv[1]] = kv[2].trim();
+  }
+  for (const k of allowed) if (!Object.hasOwn(f, k)) return badReview('missing_review_field');
+  if (!SHA_RE.test(f.head)) return badReview('invalid_review_head');
+  if (f.reviewer.length < 1 || f.reviewer.length > 200 || /[\x00-\x1f\x7f]/.test(f.reviewer)) return badReview('invalid_review_reviewer');
+  for (const k of ['p0', 'p1', 'p2']) if (!INT_RE.test(f[k]) || !Number.isSafeInteger(Number(f[k]))) return badReview('invalid_review_count');
+  return { ok: true, head: f.head, reviewer: f.reviewer, p0: Number(f.p0), p1: Number(f.p1), p2: Number(f.p2), error: null };
+}
+
+export function evaluateGate({ mode, pr, files, truncated = false, codeownersContent }) {
+  const effectiveMode = mode === 'enforce' ? 'enforce' : 'shadow';
+  const classification = classifyPr(files, { truncated });
+  const tier = classification.tier;
+  const review = parseReviewRecord(pr?.body ?? '');
+  const rules = typeof codeownersContent === 'string' ? parseCodeowners(codeownersContent) : [];
+  const codeownersValid = rules.length > 0;
+
+  let ownedCurrentCount = 0, ownedT0Count = 0, unownedNonT0Count = 0, renameOutCount = 0;
+  if (codeownersValid && Array.isArray(files)) {
+    for (const item of files) {
+      const fn = typeof item?.filename === 'string' ? item.filename : '';
+      const prev = typeof item?.previous_filename === 'string' ? item.previous_filename : '';
+      const ownedCur = fn ? isSurelyOwnedPath(rules, fn) : false;
+      const ownedPrev = prev ? isSurelyOwnedPath(rules, prev) : false;
+      const isT0 = classifyPath(fn) === 'T0' && (!prev || classifyPath(prev) === 'T0');
+      if (ownedCur) { ownedCurrentCount++; if (isT0) ownedT0Count++; }
+      else { if (ownedPrev) renameOutCount++; if (!isT0 || ownedPrev) unownedNonT0Count++; }
+    }
+  }
+
+  const ownerReviewRequired = codeownersValid && Array.isArray(files) && files.length > 0 && ownedCurrentCount > 0;
+  const headSha = typeof pr?.head?.sha === 'string' ? pr.head.sha : '';
+  const baseRef = typeof pr?.base?.ref === 'string' ? pr.base.ref : '';
+  const author = typeof pr?.user?.login === 'string' ? pr.user.login : '';
+  const reasons = [];
+  if (!codeownersValid) reasons.push('CODEOWNERS missing, unreadable, or empty');
+  if (ownedT0Count > 0) reasons.push('T0-classified file(s) are owned by CODEOWNERS');
+  if (renameOutCount > 0) reasons.push('rename out of an owned path – split the PR or the OWNER merges via bypass');
+  if (pr?.draft !== false) reasons.push('PR is a draft');
+  if (baseRef !== 'main') reasons.push(`base branch is "${baseRef || '(unknown)'}" (must be "main")`);
+  if (author !== BOT_AUTHOR) reasons.push(`PR author is "${author || '(unknown)'}" (must be "${BOT_AUTHOR}")`);
+  if (!SHA_RE.test(headSha)) reasons.push('PR head SHA missing or invalid');
+  if (!review.ok) reasons.push(`review record missing or invalid (${review.error})`);
+  else {
+    if (SHA_RE.test(headSha) && review.head !== headSha) reasons.push('review record head does not match PR head');
+    if (review.p0 > 0 || review.p1 > 0 || review.p2 > 0) reasons.push(`review has findings (p0=${review.p0}, p1=${review.p1}, p2=${review.p2})`);
+  }
+
+  const t0AutoMergeEligible = codeownersValid && tier === 'T0' && !ownerReviewRequired && reasons.length === 0;
+  let enforceConclusion = 'failure';
+  const enforceSummary = [];
+  if (!codeownersValid) {
+    enforceSummary.push('PR gate failed: CODEOWNERS missing, unreadable, or empty (fail-closed)');
+  } else if (ownerReviewRequired) {
+    enforceConclusion = 'success';
+    enforceSummary.push('OWNER code-owner review required (enforced by GitHub ruleset)', ...classification.reasons);
+  } else if (t0AutoMergeEligible) {
+    enforceConclusion = 'success';
+    enforceSummary.push('T0 auto-merge eligible: unowned docs only and verified review record', ...classification.reasons);
+  } else {
+    enforceSummary.push(unownedNonT0Count > 0
+      ? `PR gate failed: ${unownedNonT0Count} non-T0 file(s) not surely owned by CODEOWNERS`
+      : 'T0 auto-merge gate failed: PR has no CODEOWNERS-owned files and is not T0-eligible');
+    if (tier !== 'T0') enforceSummary.push(...classification.reasons);
+    enforceSummary.push(...reasons);
+  }
+
+  const conclusion = effectiveMode === 'enforce' ? enforceConclusion : 'success';
+  const summary = effectiveMode === 'enforce'
+    ? enforceSummary : [`Shadow mode (always success); enforce would decide: ${enforceConclusion}`, ...enforceSummary];
+  return { tier, conclusion, t0AutoMergeEligible, ownerReviewRequired, codeownersValid, summary, mode: effectiveMode, classification, review };
+}
+
+// Single-character strip avoids CodeQL multi-character HTML filtering alerts.
+const sanitizeInline = (value) => String(value ?? '').replace(/[`<>\r\n]/g, '').trim();
+
+export function renderDecisionPacket(result, pr, mode) {
+  const effectiveMode = mode === 'enforce' ? 'enforce' : 'shadow';
+  const { tier, conclusion, t0AutoMergeEligible, ownerReviewRequired, classification, review, summary } = result;
+  const { byTier, fileCount, changedLines } = classification;
+  const headSha = typeof pr?.head?.sha === 'string' && pr.head.sha ? pr.head.sha.slice(0, 7) : 'unknown';
+  const reviewStatus = !review.ok ? `invalid/missing (${review.error})`
+    : `ok (${sanitizeInline(review.reviewer) || 'unknown'}, ${review.head === pr?.head?.sha ? 'matches HEAD' : 'stale'}, p0=${review.p0}, p1=${review.p1}, p2=${review.p2})`;
+
+  const lines = [
+    GATE_MARKER, `### PR Risk Gate — ${tier}`,
+    `- **Mode / Verdict:** \`${effectiveMode}\` → **${conclusion}**`,
+    `- OWNER review required by CODEOWNERS: ${ownerReviewRequired ? 'yes' : 'no'}`,
+    `- **Head:** \`${headSha}\` | **Files:** ${fileCount} (T0:${byTier.T0.length}, T1:${byTier.T1.length}, T2:${byTier.T2.length}) | **Lines:** ${changedLines}`,
+    `- **Review record:** ${reviewStatus}`,
+  ];
+  if (t0AutoMergeEligible) lines.push(`- **Next step:** Coordinator may enable auto-merge (squash) as ${BOT_AUTHOR}`);
+  else if (Array.isArray(summary) && summary.length > 0) {
+    lines.push(`- **Details:** ${sanitizeInline(summary[0])}`);
+    for (const extra of summary.slice(1, 4)) lines.push(`  - ${sanitizeInline(extra)}`);
+  }
+  const ownedFiles = [...byTier.T2, ...byTier.T1];
+  if (ownedFiles.length > 0) {
+    lines.push(`- **T1/T2 files (${ownedFiles.length}):**`);
+    for (const f of ownedFiles.slice(0, MAX_LISTED_FILES)) lines.push(`  - \`${sanitizeInline(f)}\``);
+    if (ownedFiles.length > MAX_LISTED_FILES) lines.push(`  - ... and ${ownedFiles.length - MAX_LISTED_FILES} more`);
+  }
+  return lines.join('\n');
+}
+
+async function githubJson(fetchImpl, url, { method = 'GET', token, body } = {}) {
+  const res = await fetchImpl(url, {
+    method,
+    headers: {
+      Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}`,
+      'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'arcade-pr-risk-gate',
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) throw new Error(`GitHub API ${method} ${url} failed (${res.status})`);
+  return res.json();
+}
+
+export async function runGate({ env = process.env, fetchImpl = globalThis.fetch, apiBase = 'https://api.github.com', cwd = process.cwd() } = {}) {
+  if (typeof fetchImpl !== 'function') throw new Error('Global fetch is unavailable');
+  const { GITHUB_REPOSITORY: repo, GITHUB_TOKEN: token, GITHUB_EVENT_PATH: eventPath } = env;
+  const mode = env.PR_RISK_GATE_MODE === 'enforce' ? 'enforce' : 'shadow';
+  if (!repo || !REPO_RE.test(repo)) throw new Error('Invalid or missing GITHUB_REPOSITORY');
+  if (!token) throw new Error('Missing GITHUB_TOKEN');
+  if (!eventPath) throw new Error('Missing GITHUB_EVENT_PATH');
+
+  const event = JSON.parse(fs.readFileSync(eventPath, 'utf8'));
+  const prNumber = event?.pull_request?.number;
+  if (!Number.isSafeInteger(prNumber) || prNumber <= 0) throw new Error('Invalid pull_request.number');
+  const pr = await githubJson(fetchImpl, `${apiBase}/repos/${repo}/pulls/${prNumber}`, { token });
+  if (!pr || !SHA_RE.test(pr?.head?.sha ?? '')) throw new Error('Re-fetched PR missing valid head.sha');
+  const eventHeadSha = event?.pull_request?.head?.sha;
+  if (typeof eventHeadSha === 'string' && eventHeadSha.length > 0 && pr.head.sha !== eventHeadSha) {
+    throw new Error(`Re-fetched PR head SHA (${pr.head.sha}) differs from event head SHA (${eventHeadSha})`);
+  }
+
+  const files = [];
+  let truncated = false;
+  for (let page = 1; page <= MAX_API_FILES / 100; page++) {
+    const items = await githubJson(fetchImpl, `${apiBase}/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`, { token });
+    if (!Array.isArray(items)) throw new Error('Unexpected PR files response');
+    for (const item of items) { files.push(item); if (files.length >= MAX_API_FILES) { truncated = true; break; } }
+    if (truncated || items.length < 100) break;
+  }
+
+  let codeownersContent = '';
+  try { codeownersContent = fs.readFileSync(path.join(cwd, '.github', 'CODEOWNERS'), 'utf8'); } catch {}
+  const result = evaluateGate({ mode, pr, files, truncated, codeownersContent });
+  const packet = renderDecisionPacket(result, pr, mode);
+
+  let existing = null;
+  for (let page = 1; page <= 10; page++) {
+    const comments = await githubJson(fetchImpl, `${apiBase}/repos/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`, { token });
+    if (!Array.isArray(comments)) throw new Error('Unexpected comments response');
+    existing = comments.find((c) => c?.user?.login === COMMENT_BOT && typeof c?.body === 'string' && c.body.startsWith(GATE_MARKER));
+    if (existing || comments.length < 100) break;
+  }
+  await githubJson(fetchImpl, existing ? `${apiBase}/repos/${repo}/issues/comments/${existing.id}` : `${apiBase}/repos/${repo}/issues/${prNumber}/comments`, {
+    method: existing ? 'PATCH' : 'POST', token, body: { body: packet },
+  });
+  if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${packet}\n`);
+  return { result, packet, prNumber };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] !== 'gate') {
+    process.stderr.write('Usage: node scripts/ops/pr-risk-tier.mjs gate\n');
+    process.exitCode = 1;
+  } else {
+    try {
+      const { result, prNumber } = await runGate();
+      process.stdout.write(`PR #${prNumber}: tier=${result.tier} mode=${result.mode} conclusion=${result.conclusion}\n`);
+      if (result.conclusion === 'failure') process.exitCode = 1;
+    } catch (error) {
+      process.stderr.write(`PR Risk Gate error: ${error?.message || String(error)}\n`);
+      process.exitCode = 1;
+    }
+  }
+}
