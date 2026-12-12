@@ -35,7 +35,7 @@ const TIER_RANK = Object.freeze({ T0: 0, T1: 1, T2: 2 });
 const maxTier = (a, b) => (TIER_RANK[a] >= TIER_RANK[b] ? a : b);
 
 function hasOddPathSyntax(raw) {
-  return /[\x00-\x1f\x7f\\]/.test(raw) || raw !== raw.trim() ||
+  return /[^\x20-\x7e]|\\/.test(raw) || raw !== raw.trim() ||
     raw.startsWith('/') || raw.endsWith('/') || raw.includes('//') ||
     raw.split('/').some((s) => !s || s === '.' || s === '..');
 }
@@ -119,7 +119,10 @@ export function ownersFor(rules, filePath, { caseInsensitive = false } = {}) {
   return matched ? matched.owners : [];
 }
 
+// Non-printable-ASCII paths are never "surely owned": glob semantics (e.g. `?` vs UTF-16/UTF-8 units) may
+// differ from GitHub, so such PRs fail closed in enforce mode.
 export const isSurelyOwnedPath = (rules, filePath) =>
+  typeof filePath === 'string' && !/[^\x20-\x7e]/.test(filePath) &&
   ownersFor(rules, filePath, { caseInsensitive: false }).length > 0 &&
   ownersFor(rules, filePath, { caseInsensitive: true }).length > 0;
 

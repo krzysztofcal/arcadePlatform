@@ -54,14 +54,20 @@ test('CODEOWNERS single source of truth matches classifyPath across git ls-files
   assert.deepEqual(rules.filter((r) => r.owners.length === 0).map((r) => r.pattern), [...T0_CODEOWNERS_UNOWNED]);
   assert.deepEqual(rules.filter((r) => r.pattern.startsWith('/docs/*') && r.owners.includes('@krzysztofcal')).map((r) => r.pattern), [...T0_CODEOWNERS_REOWNED]);
 
-  const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
+  const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean);
   const synthetic = [
     'docs/antigravity-evaluation.md', 'docs/sample-plan.md', 'docs/sample-audit.md', 'docs/ops/x-plan.md',
     'docs/sub/x-plan.md', 'docs/prod-plan.md', 'docs/chips-plan.md', 'docs/escrow-audit.md',
     'DOCS/sample-plan.md', 'docs/sample-PLAN.md', 'specs/foo/plan.md', 'specs/1159-t/p.md',
-    'ws-server/a.mjs', 'js/app.js', '.github/CODEOWNERS',
+    'ws-server/a.mjs', 'js/app.js', '.github/CODEOWNERS', 'docs/\u017c\u00f3\u0142w-plan.md',
   ];
   for (const p of [...tracked, ...synthetic]) {
+    if (/[^\x20-\x7e]/.test(p)) {
+      // Non-ASCII paths fail closed: never T0 and never surely owned.
+      assert.notEqual(classifyPath(p), 'T0', p);
+      assert.equal(isSurelyOwnedPath(rules, p), false, p);
+      continue;
+    }
     assert.equal(classifyPath(p) === 'T0', ownersFor(rules, p, { caseInsensitive: false }).length === 0, p);
   }
 });
@@ -71,6 +77,24 @@ test('CODEOWNERS ? matches one non-slash character, like GitHub', () => {
   assert.deepEqual(ownersFor(rules, 'docs/ab.md'), []);
   assert.deepEqual(ownersFor(rules, 'docs/abc.md'), ['@o']);
   assert.equal(isSurelyOwnedPath(rules, 'docs/ab.md'), false);
+  const astral = parseCodeowners('* @o\n/docs/*\n/docs/a??.md @o\n');
+  assert.equal(isSurelyOwnedPath(astral, 'docs/a\u{1F600}.md'), false);
+  assert.equal(isSurelyOwnedPath(astral, 'docs/abc.md'), true);
+  assert.equal(isSurelyOwnedPath(rules, 'docs/z\u00f3\u0142w.md'), false);
+});
+
+test('non-ASCII paths are never T0 and fail closed in enforce', () => {
+  assert.equal(classifyPath('docs/\u017c\u00f3\u0142w-plan.md'), 'T1');
+  const codeownersContent = fs.readFileSync(path.resolve('.github/CODEOWNERS'), 'utf8');
+  const head = 'a'.repeat(40);
+  const pr = { draft: false, base: { ref: 'main' }, head: { sha: head }, user: { login: 'arcade-code-agent[bot]' },
+    body: `<!-- pr-risk-review\nhead: ${head}\nreviewer: r\np0: 0\np1: 0\np2: 0\n-->` };
+  for (const files of [[{ filename: 'docs/\u017c\u00f3\u0142w-plan.md', additions: 1, deletions: 0 }],
+    [{ filename: 'docs/x-plan.md', previous_filename: 'docs/\u017c\u00f3\u0142w-plan.md', additions: 1, deletions: 0 }]]) {
+    const r = evaluateGate({ mode: 'enforce', pr, files, codeownersContent });
+    assert.equal(r.t0AutoMergeEligible, false);
+    assert.equal(r.conclusion, 'failure');
+  }
 });
 
 test('parseReviewRecord validates strictly and applies last block', () => {
