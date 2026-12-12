@@ -74,6 +74,8 @@ if (channel === 'stage') await put(selfTestPath, await readFile(path.join(here, 
 await put('mobile/config.js', 'window.MOBILE_POKER_CONFIG = ' + JSON.stringify(config) + ';\n'
   + 'window.MOBILE_POKER_BUILD = Object.freeze(' + JSON.stringify(buildIdentity(channel, version, billing, config.sha)) + ');\n');
 await put('mobile/security.js', await readFile(path.join(here, 'security.cjs')));
+const offlineLabels = await readFile(path.join(here, 'offline-labels.js'));
+await put('mobile/offline-labels.js', offlineLabels);
 await put('mobile/audio.js', await readFile(path.join(here, 'audio.js')));
 await put('mobile/runtime.js', await readFile(path.join(here, 'runtime.js')));
 if (billing) await put('mobile/support-billing.js', await readFile(path.join(here, 'support-billing.js')));
@@ -122,10 +124,11 @@ for (const name of pages) {
     const audioHash = hash(await readFile(path.join(out, 'mobile/audio.js')));
     if (!html.includes('script-src ')) throw new Error('Missing script-src anchor in poker/offline/play.html');
     const diagnosticsHash = hash(diagnostics);
-    html = html.replace('script-src ', `script-src '${audioHash}' '${diagnosticsHash}' `);
+    const labelsHash = hash(offlineLabels);
+    html = html.replace('script-src ', `script-src '${labelsHash}' '${audioHash}' '${diagnosticsHash}' `);
     const offlineEntry = '<script src="/poker/offline/avatar-catalog.generated.js"';
     if (!html.includes(offlineEntry)) throw new Error('Missing Offline script entry point');
-    html = html.replace(offlineEntry, `<script src="/${diagnosticsPath}" integrity="${diagnosticsHash}"></script>` + offlineEntry);
+    html = html.replace(offlineEntry, `<script src="/mobile/offline-labels.js" integrity="${labelsHash}" defer></script><script src="/${diagnosticsPath}" integrity="${diagnosticsHash}"></script>` + offlineEntry);
     const rendererTag = '<script src="/poker/offline/renderer.generated.js"';
     if (!html.includes(rendererTag)) throw new Error('Missing renderer script tag in poker/offline/play.html');
     html = html.replace(rendererTag, `<script src="/mobile/audio.js" integrity="${audioHash}" defer></script>` + rendererTag);
@@ -140,6 +143,7 @@ for (const name of pages) {
   if (name === 'poker/index.html') {
     html = html.replace('<head>', '<head>' + launchStyle + launch.match(/<script src="\/mobile\/poker\/launch\.js"[^>]*><\/script>/)[0]);
     html = html.replace('<body class="poker-lobby">', '<body class="poker-lobby">' + launchBody);
+    html = html.replace('</head>', '<script src="/mobile/offline-labels.js" defer></script></head>');
     // sidebar.js owns the one shared APK navigation on Lobby and Account.
     html = html.replace(/<nav class="shortcuts"[\s\S]*?<\/nav>/, '');
   }
