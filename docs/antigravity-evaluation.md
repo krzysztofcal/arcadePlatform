@@ -341,15 +341,20 @@ than retrying indefinitely.
 
 ### Attempt 39 — PR risk tiers and T0 gate, PRs #1499, #1500, #1501 (Claude Code)
 
-- Roles: implementation by Antigravity; coordination, review routing, integration and two small fixes by Claude Code. Token figures are Antigravity CLI-reported totals.
+- Roles: implementation by Antigravity; coordination, review routing, integration and four small fixes by Claude Code (the `?` glob, two non-ASCII matching fixes, one guard test). Token figures are Antigravity CLI-reported totals.
 - Five runs, all DONE with no gate denials (first run 472 s). CLI-reported tokens: 286,591 + 360,677 + 414,217 + 753,766 + 1,094,656.
-  - Run 1 was the initial pass. Runs 2–3 applied coordinator and review findings.
-  - Run 4 cut the PR from about 1,900 to about 650 lines at the OWNER's request. It fixed CodeQL (sanitizer) and moved the release report into #1500.
-  - Run 5 switched the trigger to `pull_request` after the merge, because GitHub blocks `pull_request_target` in public repositories.
+  - Run 1: the initial pass.
+  - Runs 2–3: applied the coordinator's finding and review round 1.
+  - Run 4: cut #1499 from about 1,900 to about 650 lines at the OWNER's request, fixed two CodeQL high alerts (the sanitizer) and moved the release-train report into #1500.
+  - Run 5: after #1499 merged, the gate hit `startup_failure`, because GitHub restricts `pull_request_target` in public repositories by default. This run switched the trigger to `pull_request` in #1501.
 - Quality issues:
-  - The first pass trusted its own T1/T2 classification instead of real CODEOWNERS ownership (caught by the coordinator).
-  - It counted ownership through `previous_filename` (P1, independent review).
-  - The slim-down dropped `?` glob handling (P2, round 3).
-- An OWNER-requested Codex review (`gpt-6.3-astra`) found a P1 and two P2s in non-ASCII path matching. The coordinator fixed them by failing closed.
-- One assertion was changed on purpose: the rename-ownership semantics. agy's actionlint pass did not catch the public-repo `pull_request_target` block. It surfaced only as `startup_failure` after merge.
-- Coordinator overhead: high. It covered four review loops, a squash-merge restack and the post-merge diagnosis. The auto-mode classifier blocked agents from editing their own merge rules (`AGENTS.md`), so that text stays with the OWNER. Coordinator tokens unknown.
+  - The first pass trusted its own T1/T2 classification instead of real CODEOWNERS ownership. The coordinator caught it.
+  - It counted ownership through `previous_filename`. Round 1 of the independent review caught this as a P1.
+  - The slim-down dropped `?` glob handling. Round 3 caught it as a P2, and the coordinator fixed it.
+  - One assertion was changed on purpose: the rename-ownership semantics.
+  - The workflow checks did not flag the public-repo restriction before merge.
+- Independent review:
+  - #1499: fresh read-only Claude Code reviewers, three rounds.
+  - The fix commits then got an OWNER-requested Codex review (`gpt-6.3-astra`), three rounds: a P1 and a P2 in non-ASCII path matching, and a P2 in the guard test. The coordinator fixed them so that non-ASCII paths are never T0 and never treated as owned.
+  - #1500 and #1501: one Claude Code round each, P0–P2 0.
+- Coordinator overhead: about 4 h, including the post-merge diagnosis and a squash-merge restack (estimate). Coordinator tokens unknown. The auto-mode classifier blocked the coordinator from editing the merge rules in `AGENTS.md`/`CLAUDE.md`, so that text stays with the OWNER.
