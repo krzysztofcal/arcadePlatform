@@ -54,3 +54,55 @@ body.mobile-poker-navigation .footer-nav .sep:last-child{display:none}
 body.poker-lobby.mobile-poker-navigation .card.state{padding:18px 14px}
 body.poker-lobby.mobile-poker-navigation .card.state :is(h2,p){margin:0}
 body.poker-lobby.mobile-poker-navigation .card.state button{height:auto;min-height:46px;white-space:normal}
+/* Android Profile. Keep the public card within the editor's visibility boundary. */
+body.mobile-poker-navigation:has(#accountPanel:not([hidden])) .shell{padding-top:0;gap:0}
+body.mobile-poker-navigation:has(#accountPanel:not([hidden])) .xp-page{padding:0 2px;gap:0}
+body.mobile-poker-navigation:has(#accountPanel:not([hidden])) #accountStatus{margin-bottom:12px}
+body.mobile-poker-navigation:has(#accountPanel:not([hidden])) .xp-subtitle{display:none}
+body.mobile-poker-navigation:has(#accountPanel:not([hidden])) .xp-header{margin:0 0 10px!important}
+#accountPanel .account-desktop-grid{margin:0;gap:0;grid-template-columns:minmax(0,1fr)}
+#accountPanel .account-col-left,#accountPanel .account-col-right,#accountPanel #publicProfileForm{gap:0}
+#accountPanel #publicProfileEditor{padding:0;border:0;background:none;box-shadow:none}
+#accountPanel #publicProfileEditor[hidden],#accountPanel #chipPanel[hidden],.profile-row:has(>#supporterBadges[hidden]){display:none}
+.profile-hero{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px;padding:14px 16px 0;background:linear-gradient(120deg,#103932,#13232f 85%);border:1px solid #34796a;border-radius:20px}
+.profile-hero #publicProfileAvatar{width:62px;height:62px;border:2px solid #54e5bb;background-position:center;background-size:cover}
+.profile-hero p{margin:0;font-size:15px;color:#bed0db;line-height:1.35}
+.profile-hero strong{display:block;color:var(--tx);font-size:21px;font-weight:800}
+.profile-hero #publicProfileUrl{grid-column:1/-1;display:flex;align-items:center;min-height:48px;border-top:1px solid #766947;font-size:15px;font-weight:650;color:#54e5bb}
+#publicProfileBrowserHint{margin:7px 2px 0;font-size:13px;line-height:1.4;color:#becbd5}
+#accountPanel #publicProfileTitle,#accountPanel .account-col-right>h2{font-size:18px;font-weight:750;margin:15px 0 9px!important}
+.profile-row{min-width:0;background:var(--sf);border:1px solid var(--bd);border-top-width:0;padding:0 14px;scroll-margin-top:78px;overflow-wrap:anywhere}
+.profile-row:has(>#accountSummary),.profile-row:has(>#arcadeAvatarGallery),#accountPanel[hidden]~.profile-row:has(>#privacyCenter){border-radius:16px 16px 0 0;border-top-width:1px}
+.profile-row:has(>.public-profile-editor__privacy),.profile-row:has(#accountLanguageLabel){border-radius:0 0 16px 16px}
+.profile-row>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:12px;min-height:48px;padding:9px 0;font-size:15px;font-weight:700;line-height:1.35}
+.profile-row>summary::-webkit-details-marker{display:none}
+.profile-row>summary svg{width:21px;flex:none;fill:none;stroke:#54e5bb;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.profile-row>summary small{display:block;font-size:13px;font-weight:400;color:#bccbd7}
+.profile-row>summary>small{margin-left:auto}
+.profile-row>summary:after{content:"";flex:none;width:8px;height:8px;border:solid #adbecb;border-width:0 2px 2px 0;margin:0 3px 4px auto;transform:rotate(45deg)}
+.profile-row>summary:has(>small):after{margin-left:0}
+.profile-row[open]>summary:after{transform:rotate(225deg);margin-bottom:-4px}
+.profile-row[open]{padding-bottom:14px}
+.profile-row :is(#accountSummary,#chipPanel,#privacyCenter,#supporterBadges){background:none;border:0;box-shadow:none;padding:0;margin:0}
+.profile-row :is(#accountSummaryAvatar,#privacyCenterTitle,#accountLanguageLabel),.profile-row #chipPanel>.sh,.profile-row #supporterBadges legend{display:none}
+.profile-row fieldset{min-width:0}
+.profile-row #chipPanel,.profile-row #privacyCenter{scroll-margin-top:128px}
+.profile-row #chipPanel:has(#chipLedgerEmpty:not([hidden])) #chipLedgerScroll,.profile-row #chipLedgerPagination[hidden]{display:none}
+.profile-row .supporter-badges__option,.profile-row .public-profile-editor__privacy label{min-height:44px}
+.profile-row #hideFromLeaderboard{width:20px;height:20px;flex:none;accent-color:var(--ac)}
+.profile-row .account-note{line-height:1.45;font-size:14px}
+.profile-row #publicAvatarSave,.profile-row #getSupporterBadges{min-height:48px;white-space:normal;height:auto}
+#accountPanel #publicProfileForm:not(.profile-edited):not(:has(details[open])) #publicProfileSave[data-state=idle]{display:none!important}
+#accountPanel #publicProfileSave{margin-top:10px;min-height:48px}
+#accountPanel details:not([open])+#publicAvatarStatus[data-i18n=arcadeAvatarChecking],#accountPanel #publicAvatarStatus:empty,#accountPanel #publicProfileSaveStatus:empty{display:none}
+#accountPanel #publicAvatarStatus,#accountPanel #publicProfileSaveStatus{margin:6px 0;font-size:14px}
+#accountPanel:not([hidden])~#accountMore,#accountPanel:not([hidden])~.account-bottom-actions{margin-top:16px}
+#accountPanel .account-col-left>[data-ugc-section],#accountPanel #welcomeBonusPanel{margin:12px 0}
+.profile-row #privacyCenter .account-privacy__head{flex-wrap:wrap}
+.profile-row .account-privacy__copy{min-width:min(160px,100%)}
+.profile-row .lang-btn{min-height:44px}
+@media(min-width:640px) and (orientation:landscape){
+.profile-hero{grid-template-columns:auto minmax(0,1fr) minmax(0,40%);padding:10px 16px}
+.profile-hero #publicProfileUrl{grid-column:3;border:0;border-left:1px solid #766947;padding-left:16px;justify-content:center}
+.profile-hero #publicProfileAvatar{width:50px;height:50px}
+}
