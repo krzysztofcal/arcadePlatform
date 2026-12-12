@@ -54,14 +54,20 @@ test('CODEOWNERS single source of truth matches classifyPath across git ls-files
   assert.deepEqual(rules.filter((r) => r.owners.length === 0).map((r) => r.pattern), [...T0_CODEOWNERS_UNOWNED]);
   assert.deepEqual(rules.filter((r) => r.pattern.startsWith('/docs/*') && r.owners.includes('@krzysztofcal')).map((r) => r.pattern), [...T0_CODEOWNERS_REOWNED]);
 
-  const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
+  const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean);
   const synthetic = [
     'docs/antigravity-evaluation.md', 'docs/sample-plan.md', 'docs/sample-audit.md', 'docs/ops/x-plan.md',
     'docs/sub/x-plan.md', 'docs/prod-plan.md', 'docs/chips-plan.md', 'docs/escrow-audit.md',
     'DOCS/sample-plan.md', 'docs/sample-PLAN.md', 'specs/foo/plan.md', 'specs/1159-t/p.md',
-    'ws-server/a.mjs', 'js/app.js', '.github/CODEOWNERS',
+    'ws-server/a.mjs', 'js/app.js', '.github/CODEOWNERS', 'docs/\u017c\u00f3\u0142w-plan.md',
   ];
   for (const p of [...tracked, ...synthetic]) {
+    if (/[^\x20-\x7e]/.test(p)) {
+      // Non-ASCII paths fail closed: never T0 and never surely owned.
+      assert.notEqual(classifyPath(p), 'T0', p);
+      assert.equal(isSurelyOwnedPath(rules, p), false, p);
+      continue;
+    }
     assert.equal(classifyPath(p) === 'T0', ownersFor(rules, p, { caseInsensitive: false }).length === 0, p);
   }
 });
