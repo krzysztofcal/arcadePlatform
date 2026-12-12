@@ -657,6 +657,42 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     consentPhotoAtSignIn: { en: 'Your Google photo will be imported at your next Google sign-in.', pl: 'Twoje zdjęcie Google zostanie zaimportowane przy następnym logowaniu przez Google.' }
   };
 
+  if (window.MOBILE_POKER_CONFIG) Object.assign(dict, {
+    dailyTaken: { en: 'CLAIMED', pl: 'ODEBRANO' },
+    dailyNow: { en: 'CURRENT', pl: 'DZIŚ' },
+    dailyNext: { en: 'UPCOMING', pl: 'WKRÓTCE' },
+    streakDay: { en: 'STREAK · DAY ', pl: 'SERIA · DZIEŃ ' },
+    dailyRewards: { en: 'DAILY REWARDS', pl: 'NAGRODY DZIENNE' },
+    dailyReceipt: { en: 'REWARD CLAIMED · STREAK DAY ', pl: 'ODEBRANO · DZIEŃ SERII ' },
+    dailyWait: { en: 'PLEASE WAIT…', pl: 'POCZEKAJ…' },
+    dailyGet: { en: 'CLAIM', pl: 'ODBIERZ' },
+    dailyGot: { en: 'Daily reward claimed. Your streak keeps growing!', pl: 'Nagroda odebrana. Twoja seria rośnie!' },
+    dailyLogin: { en: 'Sign in or create an Arcade account to claim daily rewards.', pl: 'Zaloguj się, aby odebrać bonus.' },
+    dailyLoad: { en: 'Could not load Daily Bonus data. Reopen the panel to retry.', pl: 'Nie udało się wczytać bonusu. Otwórz panel ponownie.' },
+    dailyInactive: { en: 'Daily Bonus is not active yet.', pl: 'Bonus dzienny nie jest jeszcze aktywny.' },
+    dailyGuest: { en: 'Sign in with a registered account. Guests are not eligible.', pl: 'Zaloguj się na konto. Goście nie mogą odebrać bonusu.' },
+    dailyPaused: { en: 'Daily Bonus is temporarily paused.', pl: 'Bonus dzienny jest tymczasowo wstrzymany.' },
+    dailyAlready: { en: 'Already claimed today. Return after the next UTC reset.', pl: 'Dzisiejszy bonus odebrany. Wróć po kolejnym resecie UTC.' },
+    dailyUnavailable: { en: 'Daily Bonus is unavailable.', pl: 'Bonus dzienny jest niedostępny.' },
+    dailyRules: { en: 'A missed UTC day resets your streak. Day 4+ repeats indefinitely.', pl: 'Pominięcie dnia UTC zeruje serię. Dzień 4+ powtarza się bez końca.' },
+    dailyLoading: { en: 'Loading Daily Bonus…', pl: 'Wczytywanie bonusu…' },
+    dailyFailed: { en: 'Daily Bonus could not be claimed. Please check its status again.', pl: 'Nie udało się odebrać bonusu. Sprawdź jego stan.' },
+    dailyUnknown: { en: 'Claim could not be confirmed. Check status before retrying.', pl: 'Nie udało się potwierdzić odbioru. Przed kolejną próbą sprawdź stan.' },
+    dailyDay: { en: 'Day', pl: 'Dzień' },
+    dailySignInLabel: { en: 'Sign in / Create account', pl: 'Zaloguj się lub utwórz konto' },
+    dailyResetLabel: { en: 'Next UTC reset:', pl: 'Następny reset (UTC):' },
+    dailyEligibility: { en: 'Daily rewards are for signed-in players only.', pl: 'Bonus jest dostępny tylko dla zalogowanych graczy.' },
+    botTag: { en: 'VS BOTS', pl: 'Z BOTAMI' },
+    botMode: { en: 'Single Player', pl: 'Gra solo' },
+    pokerSingleSub: { en: 'Play against bots. Internet required.', pl: 'Graj z botami. Wymaga internetu.' },
+    pokerSingleAuthNotice: { en: 'Sign in to play against bots online.', pl: 'Zaloguj się, aby grać z botami online.' },
+    pokerFooter: { en: 'Arcade Poker · virtual chips · no cash-out', pl: 'Arcade Poker · wirtualne żetony · bez wypłat' },
+    offlinePlayNow: { en: 'Play offline', pl: 'Graj offline' },
+    offlineNewGame: { en: 'New game', pl: 'Nowa gra' },
+    offlineResumeLabel: { en: 'Resume game', pl: 'Wznów grę' },
+    resetOffline: { en: 'Reset offline progress', pl: 'Wyzeruj postęp offline' }
+  });
+
   let currentLang = 'en';
   let initialized = false;
   const analytics = window.Analytics;

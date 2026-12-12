@@ -141,10 +141,10 @@
         <article class="card mc tile--single" aria-label="Single Player">
           <div class="im" style="background-image:url(/poker/assets/lobby/single-v2.webp);">
             <img src="/poker/assets/lobby/single-v2.webp" alt="" class="poker-mode-img" style="display:none;" />
-            <span class="tag">VS BOTS</span>
+            <span class="tag" data-i18n="botTag">VS BOTS</span>
           </div>
           <div class="bd">
-            <h3>Single Player</h3>
+            <h3 data-i18n="botMode">Single Player</h3>
             <p class="sub" data-i18n="pokerSingleSub">One human. Bot opponents. Always online.</p>
             <div id="pokerSingleLobbyContent" hidden>
               <div id="pokerSingleResumeShell" class="quick-resume-shell" hidden>
@@ -174,7 +174,7 @@
             <p class="sub" data-i18n="pokerOfflineSub">Play with bots, even without internet.</p>
             <div id="offlineLobbyContent">
               <div id="offlineResumeShell" class="quick-resume-shell" hidden>
-                <button id="offlineResume" class="tile-action btn" type="button" hidden>RESUME GAME</button>
+                <button data-i18n="offlineResumeLabel" id="offlineResume" class="tile-action btn" type="button" hidden>RESUME GAME</button>
               </div>
               <div class="quick-tiers seg" role="group" aria-label="Offline buy-in">
                 <button class="quick-tier on" type="button" data-offline-buy-in="100" aria-pressed="true">100</button>
@@ -186,7 +186,7 @@
                 <strong data-offline-balance>5,000 Offline Chips</strong> — <span data-i18n="offlineChipsNotice">separate device-local balance not connected to CH.</span>
               </div>
               <p id="offlineError" role="alert" class="sub" style="color:var(--red);margin:0;"></p>
-              <button id="offlineRecoveryReset" class="poker-btn btn gh" type="button" hidden>Reset Offline Progress</button>
+              <button id="offlineRecoveryReset" class="poker-btn btn gh" type="button" hidden data-i18n="resetOffline">Reset Offline Progress</button>
             </div>
           </div>
         </article>
@@ -194,7 +194,7 @@
       <div class="poker-supporter-entry">
         <button id="pokerSupporterShop" hidden class="btn sm gh" type="button" aria-haspopup="dialog" aria-controls="supporterShopDialog" data-i18n="supporterBecome">Become a supporter</button>
       </div>
-      <div class="sub" style="text-align:center;font-size:13px;margin:24px 0 16px;">Arcade Poker · virtual chips · no cash-out</div>
+      <div class="sub" style="text-align:center;font-size:13px;margin:24px 0 16px;" data-i18n="pokerFooter">Arcade Poker · virtual chips · no cash-out</div>
     </div>
 
     <section id="pokerTablesView" class="lobby-subview" aria-labelledby="pokerTablesTitle" hidden>
@@ -259,13 +259,13 @@
             <h2 id="dailyTitle" class="h1" style="font-size:22px;margin:2px 0 0 0;" data-i18n="dailyBonus">DAILY BONUS</h2>
           </div>
         </div>
-        <p id="dailyEligibility" class="sub" style="margin:0;">Daily rewards are available only to signed-in Arcade players. Guest play does not qualify.</p>
+        <p id="dailyEligibility" class="sub" style="margin:0;" data-i18n="dailyEligibility">Daily rewards are available only to signed-in Arcade players. Guest play does not qualify.</p>
         <span id="dailyProgress" class="concept-tag" style="display:inline-block;width:max-content;">Sign in to claim</span>
         <div id="dailySuccess" class="bonus-success card hl" role="status" aria-live="polite" hidden style="text-align:center;padding:12px;">
           <strong style="font-size:18px;color:var(--ac);display:block;"></strong>
           <span class="sub"></span>
         </div>
-        <ol class="bonus-days days" aria-label="Daily rewards" style="margin:0;padding:0;list-style:none;">
+        <ol class="bonus-days days" aria-label="Daily rewards" data-i18n-aria="dailyRewards" style="margin:0;padding:0;list-style:none;">
           <li class="bonus-day bonus-day--upcoming day" data-daily-day="1">
             <strong>DAY 1</strong>
             <div class="day-illustration"><img src="/poker/assets/lobby/bonus-v2.webp" alt="" width="44" height="44" loading="lazy"></div>
@@ -294,8 +294,8 @@
         <p id="dailyDisclaimer" class="bonus-disclaimer sub" role="status" aria-live="polite" style="margin:0;">Sign in to claim. A missed UTC day resets your streak; Day 4+ repeats indefinitely.</p>
         <div class="bonus-footer" style="display:flex;flex-direction:column;gap:10px;">
           <button id="dailyClaim" class="claim-concept btn gold" type="button" disabled>CLAIM</button>
-          <button id="dailySignIn" class="claim-concept btn" type="button">Sign in / Create account</button>
-          <div class="availability sub" style="font-size:13px;">Next UTC reset: <strong id="dailyReset">—</strong></div>
+          <button id="dailySignIn" data-i18n="dailySignInLabel" class="claim-concept btn" type="button">Sign in / Create account</button>
+          <div class="availability sub" style="font-size:13px;"><span data-i18n="dailyResetLabel">Next UTC reset:</span> <strong id="dailyReset">—</strong></div>
         </div>
       </div>
     </section>
