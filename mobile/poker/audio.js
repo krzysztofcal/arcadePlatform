@@ -45,12 +45,12 @@
   // does not wait for decoding to finish: a claim confirmed before it does still gets only the
   // native 400 ms pending window (accepted M1 limitation, #1275 review R3).
   if (/^\/poker\/(index\.html)?$/.test(window.location && window.location.pathname || '')) window.MobilePokerAudio.preload(['bonus_coins']);
-  // One Sound setting, mounted into the existing menu of each APK screen: Table settings on the
-  // Online and Offline tables, the avatar menu on Lobby and Profile. The value lives natively.
+  // One native preference. Profile exposes it directly beside the title.
   function mount(){
     try {
       var panel = document.getElementById('pokerSocialSettingsPanel');
-      var host = panel || document.getElementById('avatarMenu');
+      var title = document.getElementById('accountTitle');
+      var host = panel || (title && title.parentNode) || document.getElementById('avatarMenu');
       if (!host || document.getElementById('mobileSoundSetting')) return;
       var label = document.createElement('label');
       var input = document.createElement('input');
@@ -62,12 +62,31 @@
       input.type = 'checkbox';
       input.id = 'mobileSoundPreference';
       label.appendChild(input);
-      label.appendChild(document.createTextNode(' Sound'));
+      if (title && !panel){
+        label.className = 'profile-sound';
+        input.setAttribute('role', 'switch');
+        var caption = document.createElement('span');
+        caption.dataset.i18n = 'profileSound';
+        caption.textContent = window.I18N ? window.I18N.t('profileSound') : 'Sound';
+        var icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        icon.setAttribute('viewBox', '0 0 24 24');
+        icon.setAttribute('aria-hidden', 'true');
+        var speaker = document.createElementNS(icon.namespaceURI, 'path');
+        speaker.setAttribute('d', 'M3 9h4l5-5v16l-5-5H3Z');
+        var waves = document.createElementNS(icon.namespaceURI, 'path');
+        waves.setAttribute('d', 'M16 8q4 4 0 8M19 5q7 7 0 14');
+        var mute = document.createElementNS(icon.namespaceURI, 'path');
+        mute.setAttribute('d', 'M16 9l6 6m0-6-6 6');
+        icon.append(speaker, waves, mute);
+        label.appendChild(icon);
+        label.appendChild(caption);
+      } else label.appendChild(document.createTextNode(' Sound'));
       input.addEventListener('change', function(){
         native('setEnabled', { enabled: input.checked }).then(function(state){ return state || native('getState'); }).then(show);
       });
       var first = panel && panel.querySelector('.poker-social-settings__option');
       if (first) first.parentNode.insertBefore(label, first);
+      else if (title && !panel) title.after(label);
       else host.appendChild(label);
       // Every document reads the one native value when it loads; nothing else can change it meanwhile.
       native('getState').then(show);

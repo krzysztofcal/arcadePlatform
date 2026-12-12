@@ -670,6 +670,9 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
   };
 
   if (window.MOBILE_POKER_CONFIG) Object.assign(dict, {
+    profileSound: { en: 'Sound', pl: 'Dźwięk' },
+    profileStreak: { en: 'Streak day {day}', pl: '{day}. dzień serii' },
+    profileClaim: { en: 'Claim', pl: 'Odbierz' },
     profileOpenLink: { en: 'Open public profile ↗', pl: 'Otwórz profil publiczny ↗' },
     profileBrowserSessionHint: { en: 'You may need to sign in separately in your browser.', pl: 'W przeglądarce może być potrzebne osobne logowanie.' },
     profileSettings: { en: 'My profile', pl: 'Mój profil' },
