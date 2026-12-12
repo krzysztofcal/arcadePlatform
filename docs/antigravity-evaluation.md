@@ -338,3 +338,23 @@ than retrying indefinitely.
 - One run, DONE on the first attempt in 345 s with no gate denials. CLI-reported tokens: 358,033 total (input 300,270, output 57,763; thinking 34,819 reported separately).
 - Quality: the lobby classifies tables as join, view or unavailable from the loaded progression data. The table screen gets a view-only mode (no Join, intro, auto-join or rejoin) with a notice, and there are EN/PL strings and 182/182 targeted tests. agy replaced the old locked-tier "Open"/Join assertions on purpose, because the contract changed. It did not check the Android render. The coordinator's screenshot from packaged assets showed that `mobile.css` loads before `poker.css`, so the view-only grid and the secondary button were overridden. The coordinator fixed this in `843a24a8` by moving four rules.
 - Independent review was agy-review (gemini-4-hydrogen-high), with one round and NO_FINDINGS. The reviewer and the author were both Antigravity, so this review was less independent than a Codex backup. Coordinator time was about 60 min, including screenshots and two Internal releases (estimate). Coordinator tokens unknown.
+
+### Attempt 39 — PR risk tiers and T0 gate, PRs #1499, #1500, #1501 (Claude Code)
+
+- Roles: implementation by Antigravity; coordination, review routing, integration and four small fixes by Claude Code (the `?` glob, two non-ASCII matching fixes, one guard test). Token figures are Antigravity CLI-reported totals.
+- Five runs, all DONE with no gate denials (first run 472 s). CLI-reported tokens: 286,591 + 360,677 + 414,217 + 753,766 + 1,094,656.
+  - Run 1: the initial pass.
+  - Runs 2–3: applied the coordinator's finding and review round 1.
+  - Run 4: cut #1499 from about 1,900 to about 650 lines at the OWNER's request, fixed two CodeQL high alerts (the sanitizer) and moved the release-train report into #1500.
+  - Run 5: after #1499 merged, the gate hit `startup_failure`, because GitHub restricts `pull_request_target` in public repositories by default. This run switched the trigger to `pull_request` in #1501.
+- Quality issues:
+  - The first pass trusted its own T1/T2 classification instead of real CODEOWNERS ownership. The coordinator caught it.
+  - It counted ownership through `previous_filename`. Round 1 of the independent review caught this as a P1.
+  - The slim-down dropped `?` glob handling. Round 3 caught it as a P2, and the coordinator fixed it.
+  - One assertion was changed on purpose: the rename-ownership semantics.
+  - The workflow checks did not flag the public-repo restriction before merge.
+- Independent review:
+  - #1499: fresh read-only Claude Code reviewers, three rounds.
+  - The fix commits then got an OWNER-requested Codex review (`gpt-6.3-astra`), three rounds: a P1 and a P2 in non-ASCII path matching, and a P2 in the guard test. The coordinator fixed them so that non-ASCII paths are never T0 and never treated as owned.
+  - #1500 and #1501: one Claude Code round each, P0–P2 0.
+- Coordinator overhead: about 4 h, including the post-merge diagnosis and a squash-merge restack (estimate). Coordinator tokens unknown. The auto-mode classifier blocked the coordinator from editing the merge rules in `AGENTS.md`/`CLAUDE.md`, so that text stays with the OWNER.
