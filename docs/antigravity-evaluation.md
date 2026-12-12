@@ -338,3 +338,18 @@ than retrying indefinitely.
 - One run, DONE on the first attempt in 345 s with no gate denials. CLI-reported tokens: 358,033 total (input 300,270, output 57,763; thinking 34,819 reported separately).
 - Quality: the lobby classifies tables as join, view or unavailable from the loaded progression data. The table screen gets a view-only mode (no Join, intro, auto-join or rejoin) with a notice, and there are EN/PL strings and 182/182 targeted tests. agy replaced the old locked-tier "Open"/Join assertions on purpose, because the contract changed. It did not check the Android render. The coordinator's screenshot from packaged assets showed that `mobile.css` loads before `poker.css`, so the view-only grid and the secondary button were overridden. The coordinator fixed this in `843a24a8` by moving four rules.
 - Independent review was agy-review (gemini-4-hydrogen-high), with one round and NO_FINDINGS. The reviewer and the author were both Antigravity, so this review was less independent than a Codex backup. Coordinator time was about 60 min, including screenshots and two Internal releases (estimate). Coordinator tokens unknown.
+
+### Attempt 39 — PR risk tiers and T0 gate, PRs #1499, #1500, #1501 (Claude Code)
+
+- Roles: implementation by Antigravity; coordination, review routing, integration and two small fixes by Claude Code. Token figures are Antigravity CLI-reported totals.
+- Five runs, all DONE with no gate denials (first run 472 s). CLI-reported tokens: 286,591 + 360,677 + 414,217 + 753,766 + 1,094,656.
+  - Run 1 was the initial pass. Runs 2–3 applied coordinator and review findings.
+  - Run 4 cut the PR from about 1,900 to about 650 lines at the OWNER's request. It fixed CodeQL (sanitizer) and moved the release report into #1500.
+  - Run 5 switched the trigger to `pull_request` after the merge, because GitHub blocks `pull_request_target` in public repositories.
+- Quality issues:
+  - The first pass trusted its own T1/T2 classification instead of real CODEOWNERS ownership (caught by the coordinator).
+  - It counted ownership through `previous_filename` (P1, independent review).
+  - The slim-down dropped `?` glob handling (P2, round 3).
+- An OWNER-requested Codex review (`gpt-6.3-astra`) found a P1 and two P2s in non-ASCII path matching. The coordinator fixed them by failing closed.
+- One assertion was changed on purpose: the rename-ownership semantics. agy's actionlint pass did not catch the public-repo `pull_request_target` block. It surfaced only as `startup_failure` after merge.
+- Coordinator overhead: high. It covered four review loops, a squash-merge restack and the post-merge diagnosis. The auto-mode classifier blocked agents from editing their own merge rules (`AGENTS.md`), so that text stays with the OWNER. Coordinator tokens unknown.
