@@ -106,3 +106,33 @@ body.mobile-poker-navigation:has(#accountPanel:not([hidden])) .xp-header{margin:
 .profile-hero #publicProfileUrl{grid-column:3;border:0;border-left:1px solid #766947;padding-left:16px;justify-content:center}
 .profile-hero #publicProfileAvatar{width:50px;height:50px}
 }
+
+/* Profile uses the existing Android sound preference and server-provided reward. */
+.xp-header:has(.profile-sound){display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px 8px}
+.xp-header:has(.profile-sound) #accountTitle{margin:0!important}
+.xp-header:has(.profile-sound) .xp-subtitle{grid-column:1/-1}
+.profile-sound{display:flex;align-items:center;gap:8px;min-height:48px;font-size:15px;font-weight:700;cursor:pointer}
+.profile-sound input{appearance:none;order:1;width:42px;height:24px;padding:3px;margin:0;background:#536172;border:0;border-radius:20px;cursor:pointer}
+.profile-sound input:before{content:"";display:block;width:18px;height:18px;background:white;border-radius:50%}
+.profile-sound input:checked{background:var(--ac)}
+.profile-sound input:checked:before{transform:translateX(18px)}
+.profile-sound svg{width:21px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.profile-sound input:checked+svg path:last-child,.profile-sound input:not(:checked)+svg path:nth-child(2){display:none}
+#welcomeBonusClaimButton[hidden]{display:none!important}
+#welcomeBonusPanel:has(.profile-daily){background:transparent;padding:0;border:0;box-shadow:none}
+#welcomeBonusPanel:has(.profile-daily) #welcomeBonusTitle{display:none}
+#bonusCampaignList .profile-daily{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:3px 12px;border:1px solid #987a42;border-radius:18px;padding:13px 14px;background:radial-gradient(circle at 12% 50%,#473620,transparent 34%),linear-gradient(110deg,#1d2328,#121f29);overflow-wrap:anywhere}
+.profile-daily:before{content:"";grid-row:1/4;width:100%;height:100%;background:url(/poker/assets/chips/chip-yellow-3.png) center/contain no-repeat}
+.profile-daily .account-bonus__title{font-size:15px;font-weight:800}
+.profile-daily strong{grid-column:2;font-weight:800;font-size:22px;line-height:1.15;color:#ffda83}
+.profile-daily small{grid-column:2;color:#bdcbd5;font-size:13px}
+.profile-daily .account-bonus__btn{grid-column:3;grid-row:1/4}
+#welcomeBonusPanel .account-bonus__btn{min-height:48px;padding:0 15px;border:0;border-radius:13px;font:800 15px system-ui,sans-serif;color:var(--ink);background:var(--ac);cursor:pointer}
+#welcomeBonusPanel .account-bonus__btn:disabled{opacity:.6;cursor:wait}
+#welcomeBonusPanel:has(.profile-daily) .account-bonus__item:not(.profile-daily){margin:10px 0;padding:14px;background:var(--sf);border:1px solid var(--bd);border-radius:16px}
+#accountPanel #welcomeBonusPanel:has(.profile-daily){margin-bottom:0}
+#welcomeBonusStatus[data-tone=error]{color:var(--red)}
+@media(max-width:359px){
+#bonusCampaignList .profile-daily{grid-template-columns:36px minmax(0,1fr) auto;column-gap:8px;padding:12px 10px}
+#welcomeBonusPanel .account-bonus__btn{padding:0 10px}
+}

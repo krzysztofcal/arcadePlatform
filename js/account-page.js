@@ -74,6 +74,18 @@
     label(nodes.publicProfileUrl, 'profileOpenLink');
     label(title, 'profileSettings');
 
+    // Keep the claim controls reachable even when the public profile fails to load.
+    nodes.placeBonuses = function(){
+      var panel = nodes.welcomeBonusPanel;
+      if (!panel.querySelector('.profile-daily')){
+        if (panel.parentNode !== account) account.appendChild(panel);
+      } else if (editor.hidden){
+        editor.before(panel);
+      } else {
+        title.before(panel);
+      }
+    };
+
     var avatar = row('profileAppearance', 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2Z', notice);
     avatar.append(doc.getElementById('arcadeAvatarGallery'), doc.getElementById('arcadeAvatarPhotoHint'),
       nodes.publicAvatarSave, doc.getElementById('googlePhotoPanel'));
@@ -112,6 +124,8 @@
       label(doc.getElementById('accountTitle'), hasUser ? 'profile' : 'accountTitle');
       personal.open = chips.open = avatar.open = ranking.open = badges.open = false;
       form.classList.remove('profile-edited');
+      nodes.dailyPending = false;
+      welcomeBonusInFlight = null;
       if (hasUser) revealTarget();
     };
   }
@@ -234,6 +248,7 @@
     if (!node) return;
     node.hidden = !isVisible;
     node.style.display = isVisible ? '' : 'none';
+    if (node === nodes.publicProfileEditor && nodes.placeBonuses) nodes.placeBonuses();
   }
 
   function setStatus(message, tone, source){
@@ -938,9 +953,20 @@
       wrapper.className = 'account-bonus__item';
       var heading = doc.createElement('div');
       heading.className = 'account-bonus__title';
-      heading.textContent = title + ' · +' + amount + ' CH';
+      var daily = nodes.mobileProfile && item.campaignType === 'poker_daily';
+      heading.textContent = daily ? t('dailyBonus') : title + ' · +' + amount + ' CH';
       wrapper.appendChild(heading);
-      if (description){
+      if (daily){
+        wrapper.classList.add('profile-daily');
+        var reward = doc.createElement('strong');
+        reward.textContent = '+' + amount + ' CH';
+        wrapper.appendChild(reward);
+        if (Number.isSafeInteger(item.streakDay) && item.streakDay > 0){
+          var streak = doc.createElement('small');
+          streak.textContent = tf('profileStreak', {day:item.streakDay});
+          wrapper.appendChild(streak);
+        }
+      } else if (description){
         var desc = doc.createElement('p');
         desc.className = 'account-note';
         desc.textContent = description;
@@ -950,10 +976,16 @@
       button.type = 'button';
       button.className = 'account-bonus__btn';
       button.dataset.bonusCode = item.code;
-      button.textContent = tf('claimBonusAmount', { amount: amount }, 'Claim +{amount} CH');
+      button.textContent = daily ? t('profileClaim') : tf('claimBonusAmount', { amount: amount }, 'Claim +{amount} CH');
+      if (daily){
+        button.setAttribute('aria-label', tf('claimBonusAmount', {amount:amount}));
+        button.disabled = !!nodes.dailyPending;
+      }
       wrapper.appendChild(button);
-      nodes.bonusCampaignList.appendChild(wrapper);
+      if (daily) nodes.bonusCampaignList.prepend(wrapper);
+      else nodes.bonusCampaignList.appendChild(wrapper);
     });
+    if (nodes.placeBonuses) nodes.placeBonuses();
   }
 
   function renderChipBalance(balance){
@@ -1403,18 +1435,20 @@
     }
     if (welcomeBonusInFlight) return welcomeBonusInFlight;
 
+    var generation = publicProfileGeneration;
     welcomeBonusInFlight = (async function(){
       try {
         var payload = await window.ChipsClient.fetchBonusCampaigns();
+        if (nodes.mobileProfile && generation !== publicProfileGeneration) return null;
         var items = payload && Array.isArray(payload.items) ? payload.items : [];
         renderBonusCampaigns(items);
         if (items.length > 0) setWelcomeBonusStatus('', '');
         return payload || null;
       } catch (_err){
-        setWelcomeBonusVisibility(false);
+        if (!nodes.mobileProfile || generation === publicProfileGeneration) setWelcomeBonusVisibility(false);
         return null;
       } finally {
-        welcomeBonusInFlight = null;
+        if (!nodes.mobileProfile || generation === publicProfileGeneration) welcomeBonusInFlight = null;
       }
     })();
 
@@ -1430,12 +1464,22 @@
       ? target.dataset.bonusCode
       : target && typeof target.getAttribute === 'function' ? target.getAttribute('data-bonus-code') : '';
     if (!currentUser || !code || !window || !window.ChipsClient || typeof window.ChipsClient.claimBonusCampaign !== 'function') return;
+    var daily = nodes.mobileProfile && target.closest('.profile-daily');
+    var generation = publicProfileGeneration;
+    if (daily && nodes.dailyPending) return;
+    if (daily) nodes.dailyPending = true;
     if (target) target.disabled = true;
     setWelcomeBonusStatus(t('claimingBonus', 'Claiming bonus...'), 'info');
     try {
       var result = await window.ChipsClient.claimBonusCampaign(code);
+      if (nodes.mobileProfile && generation !== publicProfileGeneration) return null;
       if (result && result.claimed){
-        setStatus(t('bonusAdded', WELCOME_BONUS_SUCCESS), 'success');
+        if (daily){
+          setStatus(t('bonusAdded', WELCOME_BONUS_SUCCESS), 'success', 'daily');
+          setTimeout(function(){
+            if (generation === publicProfileGeneration && nodes.status.dataset.source === 'daily') setStatus('', '');
+          }, 2400);
+        } else setStatus(t('bonusAdded', WELCOME_BONUS_SUCCESS), 'success');
         setWelcomeBonusStatus(t('bonusAdded', WELCOME_BONUS_SUCCESS), 'success');
         loadChips();
         await refreshWelcomeBonus(currentUser);
@@ -1444,9 +1488,15 @@
       setWelcomeBonusVisibility(false);
       return result || null;
     } catch (_err){
+      if (nodes.mobileProfile && generation !== publicProfileGeneration) return null;
       setWelcomeBonusStatus(t('bonusClaimError', 'Could not claim your bonus right now.'), 'error');
       if (target) target.disabled = false;
       return null;
+    } finally {
+      if (daily && generation === publicProfileGeneration){
+        nodes.dailyPending = false;
+        nodes.bonusCampaignList.querySelectorAll('.profile-daily button').forEach(function(button){ button.disabled = false; });
+      }
     }
   }
 
