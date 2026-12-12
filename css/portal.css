@@ -376,3 +376,17 @@ html.netlify-drawer-active #klaro .cookie-notice{ transform:translateY(calc(-1 *
 .shell main:is([style],.about-page,:has(> .page),:has(> .license-section)) h3{ font-size:16px; font-weight:700; color:var(--tx) !important; margin:18px 0 6px; }
 .shell main:is([style],.about-page,:has(> .page),:has(> .license-section)) p,.shell main:is([style],.about-page,:has(> .page),:has(> .license-section)) li{ font-size:15px; line-height:1.7; color:var(--tx); margin:0 0 12px; letter-spacing:normal; word-spacing:normal; }
 .shell main:is([style],.about-page,:has(> .page),:has(> .license-section)) a{ color:var(--ac); overflow-wrap:anywhere; }
+/* Web guest consent */
+dialog#webConsent{width:min(560px,calc(100% - 24px));max-height:90dvh;overflow:auto;margin:auto;padding:clamp(16px,4vw,26px);border:1px solid var(--bd);font:14px/1.5 Poppins,system-ui,sans-serif;}
+#webConsent[open]{display:flex;flex-direction:column;gap:12px;}
+#webConsent .account-delete-dialog__content{min-height:110px;overflow:auto;padding:3px;display:flex;flex-direction:column;gap:14px;}
+#webConsent h2{margin:0;padding-right:36px;font-size:21px;}
+#webConsent p{margin:0;color:var(--mu);}
+#webConsent label{display:flex;align-items:flex-start;gap:12px;background:var(--sf2);border:1px solid var(--bd);border-radius:14px;padding:14px;cursor:pointer;}
+#webConsent input{flex:none;width:20px;height:20px;margin:2px 0;accent-color:var(--ac);}
+#webConsent strong{display:block;margin-bottom:4px;}
+#webConsent label span span{font-size:13px;color:var(--mu);}
+#webConsent [role=alert]:empty{display:none;}
+#webConsent .account-delete-dialog__actions{display:flex;flex-direction:row;gap:8px;margin:0;}
+#webConsent .btn{flex:1 1 0;min-width:0;min-height:48px;padding:8px 4px;line-height:1.35;white-space:normal;overflow-wrap:anywhere;font-size:13px;}
+#webConsent .account-delete-dialog__close{top:8px;right:8px;color:inherit;}

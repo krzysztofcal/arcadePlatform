@@ -41,6 +41,20 @@
     if (!window.klaro || !window.klaroConfig || typeof window.klaro.getManager !== 'function') return false;
     var manager = window.klaro.getManager(window.klaroConfig);
     handleConsent('googleAnalytics', manager.getConsent('googleAnalytics'));
+    if (window.klaroConfig.noNotice && !manager.confirmed) {
+      function fallback(){
+        window.klaroConfig.noNotice = false;
+        if (!manager.confirmed) window.klaro.show(window.klaroConfig, false);
+      }
+      var script = document.createElement('script');
+      script.src = '/js/web-consent.js';
+      script.onerror = fallback;
+      script.onload = function(){
+        if (!window.showWebConsent) return fallback();
+        window.showWebConsent(manager).catch(fallback);
+      };
+      document.head.appendChild(script);
+    }
     manager.watch({
       update: function(_obj, name, data){
         if (name !== 'consents' || !data) return;
@@ -63,7 +77,33 @@
     },
   };
 
+  // A prior cookie choice (including one on the landing site) says nothing about photos.
+  function signInShortcut(){
+    var notice = document.getElementById('googleProfileNotice');
+    if (!notice || !window.I18N) return;
+    var link = document.createElement('a');
+    link.className = 'lk';
+    link.href = '#privacyRowPhoto';
+    link.onclick = function(){
+      var target = document.getElementById('privacyPhotoGuestSwitch') || document.getElementById('privacyPhotoWithdrawPending');
+      if (target) {
+        var section = target.closest('details');
+        if (section) section.open = true;
+        target.focus();
+      }
+    };
+    function refresh(){
+      link.hidden = !document.getElementById('privacyPhotoGuestSwitch') && !document.getElementById('privacyPhotoWithdrawPending');
+      link.textContent = window.I18N.t('privacyRowPhoto');
+    }
+    notice.appendChild(link);
+    refresh();
+    document.addEventListener('profile:photo-status', function(){ setTimeout(refresh, 0); });
+    document.addEventListener('langchange', refresh);
+  }
+
   document.addEventListener('DOMContentLoaded', function(){
+    signInShortcut();
     if (syncFromKlaro()) return;
     var attempts = 0;
     var timer = window.setInterval(function(){
