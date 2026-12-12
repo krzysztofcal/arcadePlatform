@@ -45,7 +45,7 @@
       node.textContent = t(key);
       return node;
     }
-    function row(key, icon, content){
+    function row(key, icon, content, subtitle){
       var details = doc.createElement('details');
       details.className = 'profile-row';
       var summary = doc.createElement('summary');
@@ -55,7 +55,10 @@
       svg.setAttribute('aria-hidden', 'true');
       path.setAttribute('d', icon);
       svg.appendChild(path);
-      summary.append(svg, label(doc.createElement('span'), key));
+      var copy = doc.createElement('span');
+      copy.append(label(doc.createElement('span'), key));
+      if (subtitle) copy.append(label(doc.createElement('small'), subtitle));
+      summary.append(svg, copy);
       details.append(summary, content);
       return details;
     }
@@ -85,8 +88,7 @@
     }, true);
 
     var account = nodes.account.querySelector('.account-col-right');
-    var personal = row('profilePrivate', 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3', doc.getElementById('accountSummary'));
-    personal.querySelector('summary span').append(label(doc.createElement('small'), 'profileEmail'));
+    var personal = row('profilePrivate', 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3', doc.getElementById('accountSummary'), 'profileEmail');
     var chips = row('profileHistory', 'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0M3 6v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0', nodes.chipPanel);
     chips.addEventListener('toggle', function(){ if (chips.open) queueLedgerRender(); });
     account.prepend(label(doc.createElement('h2'), 'account'), personal, chips);
