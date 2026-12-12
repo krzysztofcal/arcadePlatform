@@ -27,13 +27,22 @@
     return input;
   }
 
+  async function fetchNotice(){
+    var endpoint = '/.netlify/functions/profile-google-photo';
+    var controller = new AbortController();
+    var timer = setTimeout(function(){ controller.abort(); }, 3000);
+    try {
+      var response = await fetch(window.ArcadeApi ? window.ArcadeApi.url(endpoint) : endpoint, {
+        credentials: 'omit', signal: controller.signal
+      });
+      if (!response.ok) throw new Error('photo_unavailable');
+      return await response.json();
+    } finally { clearTimeout(timer); }
+  }
+
   window.showWebConsent = async function(manager){
     if (manager.confirmed || !(await guest())) throw new Error('ineligible');
-    var response = await fetch('/.netlify/functions/profile-google-photo', {
-      credentials: 'omit', signal: AbortSignal.timeout(3000)
-    });
-    if (!response.ok) throw new Error('photo_unavailable');
-    var notice = await response.json();
+    var notice = await fetchNotice();
     var g4 = notice.noticeVersion === '2026-11-21-g4' && notice.scope === 'web-leaderboard-poker-signed-in';
     var g2 = notice.noticeVersion === '2026-11-17-g2' && !notice.scope;
     var t = window.I18N.t;
@@ -94,6 +103,7 @@
     button(pl ? 'Zapisz wybór' : 'Save choices', null);
     button(pl ? 'Akceptuj wszystko' : 'Accept all', true);
     var dismiss = add(dialog, 'button', '×', 'account-delete-dialog__close');
+    dismiss.type = 'button';
     dismiss.setAttribute('aria-label', pl ? 'Zamknij' : 'Close');
     dismiss.onclick = function(){ dialog.close(); };
     var unsubscribe = auth.onAuthChange(function(_event, user){
