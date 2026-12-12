@@ -84,9 +84,10 @@
     var link = document.createElement('a');
     link.className = 'lk';
     link.href = '#privacyRowPhoto';
-    link.onclick = function(){
+    link.onclick = function(event){
       var target = document.getElementById('privacyPhotoGuestSwitch') || document.getElementById('privacyPhotoWithdrawPending');
       if (target) {
+        event.preventDefault();
         var section = target.closest('details');
         if (section) section.open = true;
         target.focus();
