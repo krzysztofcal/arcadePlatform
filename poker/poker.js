@@ -1467,7 +1467,14 @@
 
   // ========== LOBBY PAGE ==========
   function initLobby(){
-    if (window.SupporterShop) window.SupporterShop.bind(document.getElementById('pokerSupporterShop'));
+    if (window.SupporterShop){
+      var shopButton = document.getElementById('pokerSupporterShop');
+      var heading = document.querySelector('#pokerModesView h1');
+      if (window.MOBILE_POKER_CONFIG && heading && shopButton){
+        heading.parentNode.insertBefore(shopButton.parentNode, heading);
+      }
+      window.SupporterShop.bind(shopButton);
+    }
     ensurePokerRecorder();
 
     var errorEl = document.getElementById('pokerError');
