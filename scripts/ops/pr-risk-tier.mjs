@@ -35,7 +35,7 @@ const TIER_RANK = Object.freeze({ T0: 0, T1: 1, T2: 2 });
 const maxTier = (a, b) => (TIER_RANK[a] >= TIER_RANK[b] ? a : b);
 
 function hasOddPathSyntax(raw) {
-  return /[\x00-\x1f\x7f\\]/.test(raw) || raw !== raw.trim() ||
+  return /[^\x20-\x7e]|\\/.test(raw) || raw !== raw.trim() ||
     raw.startsWith('/') || raw.endsWith('/') || raw.includes('//') ||
     raw.split('/').some((s) => !s || s === '.' || s === '..');
 }

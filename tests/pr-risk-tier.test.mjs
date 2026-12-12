@@ -77,6 +77,20 @@ test('CODEOWNERS ? matches one non-slash character, like GitHub', () => {
   assert.equal(isSurelyOwnedPath(rules, 'docs/z\u00f3\u0142w.md'), false);
 });
 
+test('non-ASCII paths are never T0 and fail closed in enforce', () => {
+  assert.equal(classifyPath('docs/\u017c\u00f3\u0142w-plan.md'), 'T1');
+  const codeownersContent = fs.readFileSync(path.resolve('.github/CODEOWNERS'), 'utf8');
+  const head = 'a'.repeat(40);
+  const pr = { draft: false, base: { ref: 'main' }, head: { sha: head }, user: { login: 'arcade-code-agent[bot]' },
+    body: `<!-- pr-risk-review\nhead: ${head}\nreviewer: r\np0: 0\np1: 0\np2: 0\n-->` };
+  for (const files of [[{ filename: 'docs/\u017c\u00f3\u0142w-plan.md', additions: 1, deletions: 0 }],
+    [{ filename: 'docs/x-plan.md', previous_filename: 'docs/\u017c\u00f3\u0142w-plan.md', additions: 1, deletions: 0 }]]) {
+    const r = evaluateGate({ mode: 'enforce', pr, files, codeownersContent });
+    assert.equal(r.t0AutoMergeEligible, false);
+    assert.equal(r.conclusion, 'failure');
+  }
+});
+
 test('parseReviewRecord validates strictly and applies last block', () => {
   assert.deepEqual(parseReviewRecord(makeReview({ reviewer: 'claude-code' })), {
     ok: true, head: SHA_A, reviewer: 'claude-code', p0: 0, p1: 0, p2: 0, error: null,
