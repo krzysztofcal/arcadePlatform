@@ -7,9 +7,8 @@ body.mobile-poker-navigation .poker-tabs{display:none!important}
 body.mobile-poker-navigation{height:auto;min-height:100dvh;padding-bottom:64px!important}
 body.poker-lobby.mobile-poker-navigation .lobby{min-height:calc(100dvh - 64px - 64px)}
 body.mobile-poker-navigation .mobile-bottom-nav[data-poker-navigation]{height:64px;padding:6px 4px;gap:2px;grid-template-columns:repeat(5,minmax(0,1fr));box-sizing:border-box}
-body.mobile-poker-navigation .mobile-bottom-nav[data-poker-navigation] .mobile-bottom-nav__item{justify-self:center;width:100%;max-width:96px;min-width:0;min-height:48px;border-radius:12px;font:700 11px/1.1 Poppins,system-ui,sans-serif}
+body.mobile-poker-navigation .mobile-bottom-nav[data-poker-navigation] .mobile-bottom-nav__item{justify-self:center;width:100%;max-width:96px;min-width:0;min-height:48px;border-radius:12px;font:700 clamp(10px,3.05vw,12px)/1.1 Poppins,system-ui,sans-serif}
 body.mobile-poker-navigation .mobile-bottom-nav[data-poker-navigation] .mobile-bottom-nav__item.is-active{color:var(--ac);background:var(--glow)}
-body.mobile-poker-navigation .mobile-bottom-nav[data-poker-navigation] [data-nav-id="bonus"]:not(.is-active){color:var(--gold)}
 body.mobile-poker-navigation .mobile-bottom-nav[data-poker-navigation] .mobile-bottom-nav__item:focus-visible{outline:2px solid var(--ac);outline-offset:-2px}
 body.mobile-poker-navigation .mobile-bottom-nav[data-poker-navigation] .mobile-bottom-nav__icon{display:flex}
 body.mobile-poker-navigation .site-footer{position:static;display:flex;flex-wrap:wrap;width:auto;margin:16px 12px;transform:none}
@@ -44,3 +43,14 @@ body.mobile-poker-navigation .site-footer{position:static;display:flex;flex-wrap
 .consent-screen__note{font-size:12px!important}
 .consent-screen__actions{flex-wrap:wrap;position:sticky;bottom:0;z-index:1;margin:6px -24px 0;padding:12px 24px 20px;background:var(--sf,#10162a);border-top:1px solid var(--bd,#28334d)}
 .mobile-build-footer{margin:0;padding:8px 16px calc(16px + env(safe-area-inset-bottom,0px));text-align:center;color:var(--mu,#9fb0d0);font:500 12px/1.5 Poppins,system-ui,sans-serif;opacity:.8;user-select:text}
+body.mobile-poker-navigation #authForms{gap:12px;margin-bottom:12px}
+#authForms .account-auth-tabs{margin-bottom:0}
+#authForms .account-auth-tab,#forgotPasswordButton{min-height:44px;white-space:normal}
+#authForms .auth-panel{padding:16px;gap:12px}
+#googleProfileNotice .account-note{margin:0 0 6px}
+body.mobile-poker-navigation .xp-page h2.h2{font-size:19px;line-height:1.3}
+body.mobile-poker-navigation .xp-page{padding-bottom:0;margin-bottom:0}
+body.mobile-poker-navigation .footer-nav .sep:last-child{display:none}
+body.poker-lobby.mobile-poker-navigation .card.state{padding:18px 14px}
+body.poker-lobby.mobile-poker-navigation .card.state :is(h2,p){margin:0}
+body.poker-lobby.mobile-poker-navigation .card.state button{height:auto;min-height:46px;white-space:normal}
