@@ -40,6 +40,15 @@ This is a real-time gaming platform (poker + arcade), not a typical CRUD app.
 - **NEVER merge a pull request yourself.**
 - You may create PRs, run checks, and prepare them for review/merge.
 - Only merge if the user explicitly commands you to merge in that specific task.
+- **Exception — T0 auto-merge (OWNER decision 2026-12-12):** enabling GitHub auto-merge on an eligible T0 PR as *PR risk tiers and T0 auto-merge* below allows is the only merge an agent may start without a per-task OWNER command.
+
+### PR risk tiers and T0 auto-merge
+
+**PR_T0_AUTOMERGE_ENABLED: false**
+
+- Every PR to `main` gets a `PR Risk Gate` comment with its tier ([runbook](docs/pr-risk-gate.md)). T1 and T2 keep the OWNER code-owner review.
+- While the switch above is `true` and the repository variable `PR_RISK_GATE_MODE` is `enforce`, the coordinating agent may enable auto-merge (`ghx pr merge <n> --auto --squash`) as `arcade-code-agent[bot]` only when the current gate comment for the exact head SHA says T0 and auto-merge eligible. The PR body must hold a `pr-risk-review` record for that head with zero P0/P1/P2 from the independent review this file requires; any later push needs a new record.
+- Never for T1/T2, never with admin bypass, a direct merge call or OWNER credentials, and never in a PR that also changes the gate, CODEOWNERS or rulesets. A red or missing gate is a STOP. Only the OWNER changes the switch.
 
 ### Agent GitHub identity (#1229)
 
