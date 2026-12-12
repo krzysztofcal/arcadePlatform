@@ -147,6 +147,10 @@ for (const name of pages) {
     // sidebar.js owns the one shared APK navigation on Lobby and Account.
     html = html.replace(/<nav class="shortcuts"[\s\S]*?<\/nav>/, '');
   }
+  if (name === 'account.html') {
+    // These WWW destinations would both be rewritten to Account itself.
+    html = html.replace(/<a\b[^>]*href="\/(?:recently-played|xp)\.html"[^>]*>[^<]*<\/a>/g, '');
+  }
   // Only the table draws behind cutouts; other pages retain native viewport margins.
   if (name !== 'poker/table-v2.html') html = html.replace('viewport-fit=cover', 'viewport-fit=auto');
   // Presentation composition only; account forms and Poker DOM remain shared.

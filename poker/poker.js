@@ -1541,17 +1541,21 @@
       var completedDays = status && status.streakDay ? Math.min(status.streakDay - (status.alreadyClaimed ? 0 : 1), 4) : 0;
       bonusContainer.querySelectorAll('[data-daily-day]').forEach(function(cell){
         var day = Number(cell.dataset.dailyDay);
+        if (window.MOBILE_POKER_CONFIG){
+          var label = cell.querySelector('strong');
+          if (label) label.textContent = t('dailyDay', 'Day') + ' ' + day + (day === 4 ? '+' : '');
+        }
         var current = status && status.rewardDay === day;
         var completed = day <= completedDays;
         cell.className = 'bonus-day bonus-day--' + (completed ? 'completed' : current ? 'current' : 'upcoming')
           + (current && status.alreadyClaimed ? ' bonus-day--claimed' : '');
         var stateEl = cell.querySelector('.day-state');
-        if (stateEl) stateEl.textContent = completed ? 'CLAIMED' : current ? 'CURRENT' : 'UPCOMING';
+        if (stateEl) stateEl.textContent = completed ? t('dailyTaken', 'CLAIMED') : current ? t('dailyNow', 'CURRENT') : t('dailyNext', 'UPCOMING');
         var rewardEl = cell.querySelector('.reward-space');
         if (rewardEl) rewardEl.textContent = status && status.dailyRewards ? status.dailyRewards[day - 1] + ' CH' : '— CH';
       });
       var progressEl = document.getElementById('dailyProgress');
-      if (progressEl) progressEl.textContent = status && status.streakDay ? 'STREAK · DAY ' + status.streakDay : 'DAILY REWARDS';
+      if (progressEl) progressEl.textContent = status && status.streakDay ? t('streakDay', 'STREAK · DAY ') + status.streakDay : t('dailyRewards', 'DAILY REWARDS');
       var resetEl = document.getElementById('dailyReset');
       if (resetEl) resetEl.textContent = status && status.nextEligibleAt ? new Date(status.nextEligibleAt).toISOString().slice(0,16).replace('T', ' ') + ' UTC' : '—';
       bonusContainer.classList.toggle('daily-success', !!dailyReceipt);
@@ -1560,24 +1564,24 @@
         var strongEl = dailySuccess.querySelector('strong');
         if (strongEl) strongEl.textContent = '+' + dailyReceipt.amount + ' CH';
         var spanEl = dailySuccess.querySelector('span');
-        if (spanEl) spanEl.textContent = 'REWARD CLAIMED · STREAK DAY ' + dailyReceipt.streakDay;
+        if (spanEl) spanEl.textContent = t('dailyReceipt', 'REWARD CLAIMED · STREAK DAY ') + dailyReceipt.streakDay;
       }
       if (dailyClaimButton){
         dailyClaimButton.hidden = !!(status && status.alreadyClaimed);
         dailyClaimButton.disabled = dailyPending || welcomePending || !canClaim;
-        dailyClaimButton.textContent = dailyPending ? 'PLEASE WAIT…' : status && status.alreadyClaimed ? 'CLAIMED' : canClaim ? 'CLAIM ' + status.amount + ' CH' : 'CLAIM';
+        dailyClaimButton.textContent = dailyPending ? t('dailyWait', 'PLEASE WAIT…') : status && status.alreadyClaimed ? t('dailyTaken', 'CLAIMED') : canClaim ? t('dailyGet', 'CLAIM') + ' ' + status.amount + ' CH' : t('dailyGet', 'CLAIM');
       }
       if (welcomeBonusClaimBtn) welcomeBonusClaimBtn.disabled = welcomePending || dailyPending;
       if (dailySignInButton) dailySignInButton.hidden = lobbyAuthenticated && !(status && status.reason === 'guest_not_eligible');
-      var text = dailyReceipt ? 'Daily reward claimed. Your streak keeps growing!'
-        : !lobbyAuthenticated ? 'Sign in or create an Arcade account to claim daily rewards.'
-        : dailyLoadError ? 'Could not load Daily Bonus data. Reopen the panel to retry.'
-        : !status ? 'Daily Bonus is not active yet.'
-        : status.reason === 'guest_not_eligible' ? 'Sign in with a registered account. Guests are not eligible.'
-        : status.status === 'paused' ? 'Daily Bonus is temporarily paused.'
-        : status.alreadyClaimed ? 'Already claimed today. Return after the next UTC reset.'
-        : !canClaim ? 'Daily Bonus is unavailable.'
-        : 'A missed UTC day resets your streak. Day 4+ repeats indefinitely.';
+      var text = dailyReceipt ? t('dailyGot', 'Daily reward claimed. Your streak keeps growing!')
+        : !lobbyAuthenticated ? t('dailyLogin', 'Sign in or create an Arcade account to claim daily rewards.')
+        : dailyLoadError ? t('dailyLoad', 'Could not load Daily Bonus data. Reopen the panel to retry.')
+        : !status ? t('dailyInactive', 'Daily Bonus is not active yet.')
+        : status.reason === 'guest_not_eligible' ? t('dailyGuest', 'Sign in with a registered account. Guests are not eligible.')
+        : status.status === 'paused' ? t('dailyPaused', 'Daily Bonus is temporarily paused.')
+        : status.alreadyClaimed ? t('dailyAlready', 'Already claimed today. Return after the next UTC reset.')
+        : !canClaim ? t('dailyUnavailable', 'Daily Bonus is unavailable.')
+        : t('dailyRules', 'A missed UTC day resets your streak. Day 4+ repeats indefinitely.');
       if (dailyStatusMessage) dailyStatusMessage.textContent = message || text;
       updateBonusDot();
     }
@@ -1628,7 +1632,7 @@
         renderDailyBonus();
         return null;
       }
-      if (!bonusCampaignsAreFresh()) renderDailyBonus('Loading Daily Bonus…');
+      if (!bonusCampaignsAreFresh()) renderDailyBonus(t('dailyLoading', 'Loading Daily Bonus…'));
       await refreshWelcomeBonusBanner(force, allowPending);
       if (identity !== lobbyIdentityGeneration || !lobbyAuthenticated) return null;
       renderDailyBonus();
@@ -1664,12 +1668,12 @@
           if (result.claimed === true) playBonusCue();
         } else {
           await refreshDailyBonus(true, true);
-          message = 'Daily Bonus could not be claimed. Please check its status again.';
+          message = t('dailyFailed', 'Daily Bonus could not be claimed. Please check its status again.');
         }
       } catch (error){
         if (identity === lobbyIdentityGeneration){
           await refreshDailyBonus(true, true);
-          message = 'Claim could not be confirmed. Check status before retrying.';
+          message = t('dailyUnknown', 'Claim could not be confirmed. Check status before retrying.');
           klog('poker_daily_claim_failed', { reason: error.code || error.message || 'unknown' });
         }
       } finally {
@@ -1680,6 +1684,7 @@
         }
       }
     }
+    if (window.MOBILE_POKER_CONFIG) document.addEventListener('langchange', function(){ renderDailyBonus(); });
     if (dailySignInButton) dailySignInButton.addEventListener('click', openSignIn);
     if (dailyClaimButton) dailyClaimButton.addEventListener('click', claimDailyBonus);
 
@@ -1718,6 +1723,16 @@
 
     var pokerTablesLocked = document.getElementById('pokerTablesLocked');
     var pokerTablesContent = document.getElementById('pokerTablesContent');
+    if (window.MOBILE_POKER_CONFIG && pokerTablesContent){
+      var accessHelp = pokerTablesContent.querySelector('[data-i18n="pokerUnavailableNotice"]');
+      if (accessHelp){
+        accessHelp.dataset.i18n = 'tableAccessHelp';
+        accessHelp.textContent = t('tableAccessHelp', accessHelp.textContent);
+      }
+      document.addEventListener('langchange', function(){
+        if (tableList && tableList.querySelector('.poker-table-row')) renderTables(lobbyTables);
+      });
+    }
     var pokerProgressionLocked = document.getElementById('pokerProgressionLocked');
     var pokerProgressionContent = document.getElementById('pokerProgressionContent');
     var createDialog = document.getElementById('pokerCreateDialog');
@@ -1813,10 +1828,6 @@
     }
 
     function showLobbyView(view, focusTarget){
-      if (window.MOBILE_POKER_CONFIG && (view === 'tables' || view === 'progression') && !lobbyAuthenticated){
-        view = 'modes';
-        setError(errorEl, 'Sign in to browse persistent-chip tables and progression, or play as Guest.');
-      }
       if (['modes', 'tables', 'progression', 'bonus'].indexOf(view) === -1) view = 'modes';
       ['modes', 'tables', 'progression', 'bonus'].forEach(function(name){
         var node = document.getElementById('poker' + name.charAt(0).toUpperCase() + name.slice(1) + 'View');
@@ -1860,6 +1871,10 @@
       }
       var target = document.getElementById(view === 'modes' ? 'pokerQuickSeat' : view === 'tables' ? 'pokerTablesTitle' : view === 'progression' ? 'pokerProgressTitle' : 'dailyTitle');
       if (view === 'modes' && !lobbyAuthenticated) target = guestPlayBtn;
+      if (window.MOBILE_POKER_CONFIG && !lobbyAuthenticated){
+        if (view === 'tables') target = tablesSignIn;
+        if (view === 'progression') target = progSignIn;
+      }
       if (target && focusTarget !== false){
         if (target.tagName !== 'BUTTON') target.setAttribute('tabindex', '-1');
         target.focus({ preventScroll: true });
@@ -2490,7 +2505,8 @@
         selectedSingleBuyIn = null;
         renderQuickTiers();
         renderSingleTiers();
-        showLobbyView(isBonusViewOpen() ? 'bonus' : 'modes', false);
+        var mobileView = window.MOBILE_POKER_CONFIG && document.body.dataset.mobileLobbyView;
+        showLobbyView(mobileView || (isBonusViewOpen() ? 'bonus' : 'modes'), false);
         stopLobbyWs();
         setWelcomeBonusBannerVisible(false);
         if (authMsg) authMsg.hidden = false;
@@ -2517,6 +2533,10 @@
       if (singleAuthMsg) singleAuthMsg.hidden = true;
       if (singleLobbyContent) singleLobbyContent.hidden = false;
       stopAuthWatch();
+      if (window.MOBILE_POKER_CONFIG && !mobileLinkPending){
+        var view = document.body.dataset.mobileLobbyView;
+        if (view === 'tables' || view === 'progression') showLobbyView(view, false);
+      }
       refreshWelcomeBonusBanner();
       refreshProgression();
       if (isBonusViewOpen()) refreshDailyBonus();
@@ -2695,6 +2715,36 @@
           openBtn.textContent = 'Unavailable';
           openBtn.title = 'This table tier is not available for your current bankroll.';
           openBtn.disabled = true;
+        }
+        if (window.MOBILE_POKER_CONFIG){
+          var buyLabel = document.createElement('small');
+          buyLabel.textContent = t('buyIn', 'Buy-in');
+          buyInEl.prepend(buyLabel);
+          var blindsLabel = document.createElement('small');
+          blindsLabel.textContent = t('tableBlinds', 'Blinds');
+          stakesEl.prepend(blindsLabel);
+          var count = seatsEl.textContent;
+          seatsEl.setAttribute('role', 'img');
+          seatsEl.setAttribute('aria-label', t('tableOccupied', 'Occupied seats') + ' ' + count);
+          // Counts only. The lobby snapshot does not assign physical seat positions.
+          if (Number.isInteger(maxPlayers) && maxPlayers >= 2 && maxPlayers <= 6){
+            for (var i = 0; i < maxPlayers; i++){
+              var dot = document.createElement('i');
+              dot.className = i < seatCount ? 'occupied' : '';
+              dot.setAttribute('aria-hidden', 'true');
+              dot.style.left = (50 + 50 * Math.cos(2 * Math.PI * i / maxPlayers)) + '%';
+              dot.style.top = (50 + 50 * Math.sin(2 * Math.PI * i / maxPlayers)) + '%';
+              seatsEl.appendChild(dot);
+            }
+          }
+          var phase = tbl.status || 'OPEN';
+          if (phase === 'OPEN') phase = t('tableOpenStatus', 'Open');
+          if (phase === 'POSTING_BLINDS') phase = t('tablePosting', 'Posting blinds');
+          statusEl.textContent = phase + (tbl.slowOnly === true ? ' · ' + t('tableSlow', 'Slow') : '');
+          if (!canView){
+            openBtn.textContent = t('tableUnavailable', 'Unavailable');
+            openBtn.title = t('tableAccessHelp', 'Table access is restricted.');
+          }
         }
         row.appendChild(tid);
         row.appendChild(stakesEl);
