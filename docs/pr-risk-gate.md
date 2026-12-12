@@ -63,3 +63,9 @@ gh api repos/krzysztofcal/arcadePlatform/rulesets/12958021 | jq -S . | diff -u /
 rm -f /tmp/rs12958021.json
 gh variable set PR_RISK_GATE_MODE --body shadow -R krzysztofcal/arcadePlatform
 ```
+
+## Release-train report
+
+`node scripts/ops/release-train-report.mjs --from <latest release-* tag> [--to origin/main] [--out report.md]`
+
+Local git only, with no network calls. For each first-parent commit, the report shows the PR, its tier and its CI areas. It also shows whether a WS Production deploy is needed, which `supabase/migrations/` files changed, which T2 changes need checking, and whether there are WWW changes.
