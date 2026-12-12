@@ -363,17 +363,42 @@ test('evaluateGate enforces real CODEOWNERS ownership and fails closed on case d
   assert.equal(planCaseEnforce.t0AutoMergeEligible, false);
   assert.equal(planCaseEnforce.conclusion, 'failure');
 
-  // 3. Rename from surely-owned T2 into unowned T0 -> surely owned via previous_filename
-  const renameOwned = evaluateGate({
+  // 3. Rename from surely-owned T2 into unowned T0 -> ownership counts ONLY for current filename,
+  // so rename out of an owned path must fail enforce even with a valid review record
+  const renameOutOfOwned = evaluateGate({
     mode: 'enforce',
-    pr: makePr({ body: 'no review record' }),
-    files: [makeFile('docs/moved-plan.md', { status: 'renamed', previous_filename: 'ws-server/old.mjs' })],
+    pr: makePr(),
+    files: [makeFile('docs/x-plan.md', { status: 'renamed', previous_filename: 'netlify/functions/x.js' })],
     codeownersContent: REAL_CODEOWNERS,
   });
-  assert.equal(renameOwned.tier, 'T2');
-  assert.equal(renameOwned.ownerReviewRequired, true);
-  assert.equal(renameOwned.t0AutoMergeEligible, false);
-  assert.equal(renameOwned.conclusion, 'success');
+  assert.equal(renameOutOfOwned.tier, 'T2');
+  assert.equal(renameOutOfOwned.ownerReviewRequired, false);
+  assert.equal(renameOutOfOwned.t0AutoMergeEligible, false);
+  assert.equal(renameOutOfOwned.conclusion, 'failure');
+  assert.ok(renameOutOfOwned.summary.some((s) => s.includes('rename out of an owned path')));
+
+  // Removed owned file still counts as owned via its current filename
+  const removedOwned = evaluateGate({
+    mode: 'enforce',
+    pr: makePr({ body: 'no review record' }),
+    files: [makeFile('ws-server/old.mjs', { status: 'removed', additions: 0, deletions: 10, changes: 10 })],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(removedOwned.tier, 'T2');
+  assert.equal(removedOwned.ownerReviewRequired, true);
+  assert.equal(removedOwned.conclusion, 'success');
+
+  // Removed unowned T0 file stays unowned and T0-eligible with valid review record
+  const removedT0 = evaluateGate({
+    mode: 'enforce',
+    pr: makePr(),
+    files: [makeFile('docs/old-plan.md', { status: 'removed', additions: 0, deletions: 10, changes: 10 })],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(removedT0.tier, 'T0');
+  assert.equal(removedT0.ownerReviewRequired, false);
+  assert.equal(removedT0.t0AutoMergeEligible, true);
+  assert.equal(removedT0.conclusion, 'success');
 
   // 4. Consistency: if CODEOWNERS owns a classifier-T0 file, T0 auto-merge is ineligible
   const ownedT0 = evaluateGate({
@@ -435,7 +460,7 @@ test('runGate creates or updates one comment, writes summary, and fails closed o
   try {
     const eventPath = path.join(dir, 'event.json');
     const summaryPath = path.join(dir, 'summary.md');
-    fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 42 } }));
+    fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 42, head: { sha: VALID_SHA } } }));
 
     const env = {
       GITHUB_REPOSITORY: 'krzysztofcal/arcadePlatform',
@@ -484,6 +509,14 @@ test('runGate creates or updates one comment, writes summary, and fails closed o
     const missingRes = await runGate({ env, fetchImpl: mockFetchCreate, cwd: dir });
     assert.equal(missingRes.result.codeownersValid, false);
     assert.equal(missingRes.result.conclusion, 'failure');
+
+    // Re-fetched pr.head.sha differs from event.pull_request.head.sha -> throw (fail)
+    const staleEventPath = path.join(dir, 'stale-event.json');
+    fs.writeFileSync(staleEventPath, JSON.stringify({ pull_request: { number: 42, head: { sha: OTHER_SHA } } }));
+    await assert.rejects(
+      () => runGate({ env: { ...env, GITHUB_EVENT_PATH: staleEventPath }, fetchImpl: mockFetchCreate }),
+      /differs from event head SHA/
+    );
 
     // API error fails closed
     await assert.rejects(

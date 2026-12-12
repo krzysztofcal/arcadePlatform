@@ -122,3 +122,43 @@ test('release-train-report handles empty ranges cleanly', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('release-train-report rejects option-like refs, handles -z paths with spaces, and supports root commits', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-train-root-'));
+  const git = makeGit(dir);
+
+  try {
+    git(['init', '-q', '-b', 'main']);
+    git(['config', 'user.name', 'Release Test']);
+    git(['config', 'user.email', 'release@example.test']);
+
+    // Unrelated orphan root commit as --from so main's root commit is included in from..main
+    git(['checkout', '--orphan', 'orphan-base']);
+    fs.writeFileSync(path.join(dir, 'base.txt'), 'orphan\n');
+    git(['add', '.']);
+    git(['commit', '-qm', 'Orphan base']);
+
+    git(['checkout', '--orphan', 'main']);
+    git(['rm', '-rf', '.']);
+    fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'docs', 'my space plan-plan.md'), 'root\n');
+    git(['add', '.']);
+    git(['commit', '-qm', 'Root commit (#200)']);
+
+    const report = generateReleaseTrainReport({ from: 'orphan-base', to: 'main', cwd: dir });
+    assert.equal(report.commits.length, 1);
+    assert.equal(report.commits[0].pr, '#200');
+    assert.equal(report.commits[0].tier, 'T0');
+
+    assert.throws(
+      () => generateReleaseTrainReport({ from: '--upload-pack=evil', to: 'main', cwd: dir }),
+      /must not start with "-"/
+    );
+    assert.throws(
+      () => generateReleaseTrainReport({ from: 'orphan-base', to: '-n', cwd: dir }),
+      /must not start with "-"/
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

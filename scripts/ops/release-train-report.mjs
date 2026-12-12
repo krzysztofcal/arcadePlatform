@@ -20,18 +20,20 @@ function escapeCell(value) {
   return String(value ?? '').replace(/[\r\n]+/g, ' ').replaceAll('|', '\\|').trim();
 }
 
-function parseDiffTreeNameStatus(output) {
+function parseDiffTreeNameStatusZ(output) {
   const fileItems = [];
   const impactPaths = [];
   const migrationPaths = [];
 
-  for (const rawLine of output.split(/\r?\n/)) {
-    if (!rawLine) continue;
-    const parts = rawLine.split('\t');
-    const status = parts[0] || '';
-    if ((status.startsWith('R') || status.startsWith('C')) && parts.length >= 3) {
-      const previous_filename = parts[1];
-      const filename = parts[2];
+  const tokens = output.split('\0');
+  let i = 0;
+  while (i < tokens.length) {
+    const status = tokens[i++];
+    if (!status) continue;
+    if (status.startsWith('R') || status.startsWith('C')) {
+      const previous_filename = tokens[i++] ?? '';
+      const filename = tokens[i++] ?? '';
+      if (!filename) continue;
       fileItems.push({
         filename,
         previous_filename,
@@ -40,11 +42,13 @@ function parseDiffTreeNameStatus(output) {
         deletions: 0,
         changes: 0,
       });
-      impactPaths.push(filename, previous_filename);
+      impactPaths.push(filename);
+      if (previous_filename) impactPaths.push(previous_filename);
       if (filename.startsWith('supabase/migrations/')) migrationPaths.push(filename);
       if (previous_filename.startsWith('supabase/migrations/')) migrationPaths.push(previous_filename);
-    } else if (parts.length >= 2) {
-      const filename = parts[1];
+    } else {
+      const filename = tokens[i++] ?? '';
+      if (!filename) continue;
       fileItems.push({
         filename,
         status: status === 'A' ? 'added' : status === 'D' ? 'removed' : 'modified',
@@ -58,6 +62,11 @@ function parseDiffTreeNameStatus(output) {
   }
 
   return { fileItems, impactPaths, migrationPaths };
+}
+
+function hasParentCommit(sha, cwd) {
+  const res = spawnSync('git', ['rev-parse', '--verify', '--quiet', `${sha}^`], { cwd, encoding: 'utf8' });
+  return res.status === 0;
 }
 
 function formatAreas(impact) {
@@ -76,6 +85,12 @@ export function generateReleaseTrainReport({ from, to = 'origin/main', cwd = pro
   }
   const fromRef = from.trim();
   const toRef = (typeof to === 'string' && to.trim()) ? to.trim() : 'origin/main';
+  if (fromRef.startsWith('-')) {
+    throw new Error('Invalid --from ref: must not start with "-"');
+  }
+  if (toRef.startsWith('-')) {
+    throw new Error('Invalid --to ref: must not start with "-"');
+  }
 
   const fromSha = runGit(['rev-parse', '--verify', `${fromRef}^{commit}`], cwd).trim();
   const toSha = runGit(['rev-parse', '--verify', `${toRef}^{commit}`], cwd).trim();
@@ -96,11 +111,11 @@ export function generateReleaseTrainReport({ from, to = 'origin/main', cwd = pro
     const sha = line.slice(0, sep);
     const subject = line.slice(sep + 1);
 
-    const diffOutput = runGit(
-      ['-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '-r', '--name-status', '-M', `${sha}^`, sha],
-      cwd
-    );
-    const { fileItems, impactPaths, migrationPaths } = parseDiffTreeNameStatus(diffOutput);
+    const diffArgs = hasParentCommit(sha, cwd)
+      ? ['-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '-r', '--name-status', '-M', '-z', `${sha}^`, sha]
+      : ['-c', 'core.quotePath=false', 'diff-tree', '--no-commit-id', '-r', '--name-status', '-M', '-z', '--root', sha];
+    const diffOutput = runGit(diffArgs, cwd);
+    const { fileItems, impactPaths, migrationPaths } = parseDiffTreeNameStatusZ(diffOutput);
     for (const m of migrationPaths) allMigrations.add(m);
 
     const prClassification = classifyPr(fileItems);

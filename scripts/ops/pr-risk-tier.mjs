@@ -407,23 +407,30 @@ export function evaluateGate({ mode, pr, files, truncated = false, codeownersCon
   const surelyOwnedFiles = [];
   const unownedNonT0Files = [];
   const ownedT0Files = [];
+  const renameOutOfOwnedFiles = [];
 
   if (codeownersValid && Array.isArray(files)) {
     for (const item of files) {
       const filename = typeof item?.filename === 'string' ? item.filename : '';
       const prevFilename = typeof item?.previous_filename === 'string' ? item.previous_filename : '';
+      // GitHub CODEOWNERS evaluates only the current path on renames/deletions;
+      // ownership via previous_filename does not trigger GitHub OWNER review.
       const ownedCurrent = filename ? isSurelyOwnedPath(codeownersRules, filename) : false;
       const ownedPrev = prevFilename ? isSurelyOwnedPath(codeownersRules, prevFilename) : false;
-      const fileSurelyOwned = ownedCurrent || ownedPrev;
       const currentT0 = classifyPath(filename) === 'T0';
       const prevT0 = prevFilename ? classifyPath(prevFilename) === 'T0' : true;
       const fileIsT0 = currentT0 && prevT0;
 
-      if (fileSurelyOwned) {
+      if (ownedCurrent) {
         surelyOwnedFiles.push(filename || '(unknown)');
         if (fileIsT0) ownedT0Files.push(filename || '(unknown)');
-      } else if (!fileIsT0) {
-        unownedNonT0Files.push(filename || '(unknown)');
+      } else {
+        if (ownedPrev) {
+          renameOutOfOwnedFiles.push(filename || '(unknown)');
+        }
+        if (!fileIsT0 || ownedPrev) {
+          unownedNonT0Files.push(filename || '(unknown)');
+        }
       }
     }
   }
@@ -440,6 +447,9 @@ export function evaluateGate({ mode, pr, files, truncated = false, codeownersCon
   }
   if (ownedT0Files.length > 0) {
     ineligibilityReasons.push('T0-classified file(s) are owned by CODEOWNERS');
+  }
+  if (renameOutOfOwnedFiles.length > 0) {
+    ineligibilityReasons.push('rename out of an owned path – OWNER must approve and re-run');
   }
   if (pr?.draft !== false) {
     ineligibilityReasons.push('PR is a draft');
@@ -699,10 +709,16 @@ export async function runGate({
   if (!Number.isSafeInteger(prNumber) || prNumber <= 0) {
     throw new Error(`Invalid or missing pull_request.number in event payload`);
   }
+  const eventHeadSha = event?.pull_request?.head?.sha;
 
   const pr = await githubJson(fetchImpl, `${apiBase}/repos/${repo}/pulls/${prNumber}`, { token });
   if (!pr || typeof pr !== 'object' || !SHA_RE.test(pr?.head?.sha ?? '')) {
     throw new Error('Re-fetched PR payload missing valid head.sha');
+  }
+  if (typeof eventHeadSha === 'string' && eventHeadSha.length > 0 && pr.head.sha !== eventHeadSha) {
+    throw new Error(
+      `Re-fetched PR head SHA (${pr.head.sha}) differs from event head SHA (${eventHeadSha}); awaiting synchronize`
+    );
   }
 
   const { files, truncated } = await fetchAllPrFiles(fetchImpl, apiBase, repo, prNumber, token);

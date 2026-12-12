@@ -52,11 +52,12 @@ p2: 0
 -->
 ```
 
-`p0`, `p1`, and `p2` must be non-negative integers equal to `0`, and `head` must match the current PR `head.sha`. Both requirements apply together (`AND`): `.github/CODEOWNERS` enforces `@krzysztofcal` approval on every non-T0 path, while `PR Risk Gate` verifies that unowned T0 PRs stay within T0 scope and have a clean independent review for the exact HEAD commit.
+`p0`, `p1`, and `p2` must be non-negative integers equal to `0`, and `head` must match the current PR `head.sha`. Note that the gate validates the **review-record metadata** only — it cannot cryptographically prove that an independent AI review actually ran. Both requirements apply together (`AND`): `.github/CODEOWNERS` enforces `@krzysztofcal` approval on every owned non-T0 path, while `PR Risk Gate` verifies that unowned T0 PRs stay within T0 scope and carry clean current-HEAD review-record metadata.
 
 ### What agents may do with T0
 
-- Agents (`arcade-code-agent[bot]`) may enable auto-merge (squash) on a PR **only** when `PR Risk Gate` reports `t0AutoMergeEligible` (`T0`, non-draft, base `main`, author `arcade-code-agent[bot]`, valid current-HEAD review record with `p0=0, p1=0, p2=0`) and the repository switch `PR_T0_AUTOMERGE_ENABLED` in `AGENTS.md` is enabled.
+- `PR_T0_AUTOMERGE_ENABLED` and the agent auto-merge rule are **not yet present in `AGENTS.md`**: the OWNER must add them (agents are not allowed to edit their own merge rules). Until then, agents must never enable auto-merge.
+- Once `PR_T0_AUTOMERGE_ENABLED: true` is added by the OWNER, agents (`arcade-code-agent[bot]`) may enable auto-merge (squash) on a PR **only** when `PR Risk Gate` reports `t0AutoMergeEligible` (`T0`, non-draft, base `main`, author `arcade-code-agent[bot]`, valid current-HEAD review record with `p0=0, p1=0, p2=0`).
 - Agents must never merge `T1`/`T2` PRs or bypass OWNER approval.
 
 ## Release-train report
@@ -76,7 +77,7 @@ The report classifies each first-parent commit in `from..to` by risk tier and CI
 
 ## OWNER activation (Termux)
 
-Note: Until step 3 is applied, nothing becomes easier to merge (`required_approving_review_count: 1` still requires one approval on every PR). Run these steps in Termux using your logged-in `gh` CLI:
+Note: Until step 4 is applied, nothing becomes easier to merge (`required_approving_review_count: 1` still requires one approval on every PR). Before and after each `PUT`, inspect and compare the `GET` ruleset output to verify only the intended field changed. Run these steps in Termux using your logged-in `gh` CLI:
 
 1. Switch the workflow mode variable to `enforce`:
 
@@ -84,42 +85,51 @@ Note: Until step 3 is applied, nothing becomes easier to merge (`required_approv
 gh variable set PR_RISK_GATE_MODE --body enforce -R krzysztofcal/arcadePlatform
 ```
 
-2. Enable repository auto-merge:
+2. Update ruleset `12958021` ("main is protected"): add required status check context `PR Risk Gate` (`integration_id: 15368`) next to `actionlint` (compare `GET` output before and after `PUT`):
+
+```bash
+gh api repos/krzysztofcal/arcadePlatform/rulesets/12958021 | jq -S . > /tmp/rs12958021-before.json
+jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | if .type == "required_status_checks" then .parameters.required_status_checks = ((.parameters.required_status_checks // []) + [{context: "PR Risk Gate", integration_id: 15368}] | unique_by(.context)) else . end]} | del(.rules[].parameters | nulls)' /tmp/rs12958021-before.json \
+  | gh api -X PUT repos/krzysztofcal/arcadePlatform/rulesets/12958021 --input -
+gh api repos/krzysztofcal/arcadePlatform/rulesets/12958021 | jq -S . | diff -u /tmp/rs12958021-before.json - || true
+rm -f /tmp/rs12958021-before.json
+```
+
+3. Enable repository auto-merge:
 
 ```bash
 gh api -X PATCH repos/krzysztofcal/arcadePlatform -F allow_auto_merge=true
 ```
 
-3. Update ruleset `27014940` ("main requires OWNER code owner review"): set `required_approving_review_count` from `1` to `0` while keeping `require_code_owner_review: true`:
+4. Only after steps 1–3 are verified, update ruleset `27014940` ("main requires OWNER code owner review"): set `required_approving_review_count` from `1` to `0` while keeping `require_code_owner_review: true` (compare `GET` output before and after `PUT`):
 
 ```bash
-gh api repos/krzysztofcal/arcadePlatform/rulesets/27014940 \
-  | jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | if .type == "pull_request" then .parameters.required_approving_review_count = 0 | .parameters.require_code_owner_review = true else . end]}' \
+gh api repos/krzysztofcal/arcadePlatform/rulesets/27014940 | jq -S . > /tmp/rs27014940-before.json
+jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | if .type == "pull_request" then .parameters.required_approving_review_count = 0 | .parameters.require_code_owner_review = true else . end]} | del(.rules[].parameters | nulls)' /tmp/rs27014940-before.json \
   | gh api -X PUT repos/krzysztofcal/arcadePlatform/rulesets/27014940 --input -
+gh api repos/krzysztofcal/arcadePlatform/rulesets/27014940 | jq -S . | diff -u /tmp/rs27014940-before.json - || true
+rm -f /tmp/rs27014940-before.json
 ```
 
-4. Update ruleset `12958021` ("main is protected"): add required status check context `PR Risk Gate` (`integration_id: 15368`) next to `actionlint`:
-
-```bash
-gh api repos/krzysztofcal/arcadePlatform/rulesets/12958021 \
-  | jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | if .type == "required_status_checks" then .parameters.required_status_checks = ((.parameters.required_status_checks // []) + [{context: "PR Risk Gate", integration_id: 15368}] | unique_by(.context)) else . end]}' \
-  | gh api -X PUT repos/krzysztofcal/arcadePlatform/rulesets/12958021 --input -
-```
-
-5. Merge the `AGENTS.md` switch PR flipping `PR_T0_AUTOMERGE_ENABLED: true`.
+5. OWNER-only `AGENTS.md` switch: `PR_T0_AUTOMERGE_ENABLED` and the agent auto-merge rule are not in `AGENTS.md` yet (agents are not allowed to edit their own merge rules). The OWNER adds and merges `PR_T0_AUTOMERGE_ENABLED: true` and the T0 auto-merge rule to `AGENTS.md`; until then, agents never enable auto-merge.
 
 ### Rollback
 
-Reverse each step in order:
+Reverse in strict reverse order — restore `required_approving_review_count: 1` **first** (compare `GET` output before and after each `PUT`):
 
 ```bash
-gh variable set PR_RISK_GATE_MODE --body shadow -R krzysztofcal/arcadePlatform
-gh api repos/krzysztofcal/arcadePlatform/rulesets/27014940 \
-  | jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | if .type == "pull_request" then .parameters.required_approving_review_count = 1 else . end]}' \
+gh api repos/krzysztofcal/arcadePlatform/rulesets/27014940 | jq -S . > /tmp/rs27014940-before.json
+jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | if .type == "pull_request" then .parameters.required_approving_review_count = 1 else . end]} | del(.rules[].parameters | nulls)' /tmp/rs27014940-before.json \
   | gh api -X PUT repos/krzysztofcal/arcadePlatform/rulesets/27014940 --input -
-gh api repos/krzysztofcal/arcadePlatform/rulesets/12958021 \
-  | jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | if .type == "required_status_checks" then .parameters.required_status_checks = [.parameters.required_status_checks[] | select(.context != "PR Risk Gate")] else . end]}' \
+gh api repos/krzysztofcal/arcadePlatform/rulesets/27014940 | jq -S . | diff -u /tmp/rs27014940-before.json - || true
+rm -f /tmp/rs27014940-before.json
+gh api -X PATCH repos/krzysztofcal/arcadePlatform -F allow_auto_merge=false
+gh api repos/krzysztofcal/arcadePlatform/rulesets/12958021 | jq -S . > /tmp/rs12958021-before.json
+jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | if .type == "required_status_checks" then .parameters.required_status_checks = [.parameters.required_status_checks[] | select(.context != "PR Risk Gate")] else . end]} | del(.rules[].parameters | nulls)' /tmp/rs12958021-before.json \
   | gh api -X PUT repos/krzysztofcal/arcadePlatform/rulesets/12958021 --input -
+gh api repos/krzysztofcal/arcadePlatform/rulesets/12958021 | jq -S . | diff -u /tmp/rs12958021-before.json - || true
+rm -f /tmp/rs12958021-before.json
+gh variable set PR_RISK_GATE_MODE --body shadow -R krzysztofcal/arcadePlatform
 ```
 
-Also revert `PR_T0_AUTOMERGE_ENABLED` to `false` in `AGENTS.md` (and optionally set `allow_auto_merge=false`).
+Also revert `PR_T0_AUTOMERGE_ENABLED` to `false` in `AGENTS.md`.
