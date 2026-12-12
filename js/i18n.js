@@ -665,6 +665,16 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
   };
 
   if (window.MOBILE_POKER_CONFIG) Object.assign(dict, {
+    profileOpenLink: { en: 'Open public profile ↗', pl: 'Otwórz profil publiczny ↗' },
+    profileBrowserSessionHint: { en: 'You may need to sign in separately in your browser.', pl: 'W przeglądarce może być potrzebne osobne logowanie.' },
+    profileSettings: { en: 'My profile', pl: 'Mój profil' },
+    profileAppearance: { en: 'Avatar and photo', pl: 'Awatar i zdjęcie' },
+    profileBadges: { en: 'Supporter badges', pl: 'Odznaki wspierającego' },
+    profileRanking: { en: 'Leaderboard visibility', pl: 'Widoczność w rankingu' },
+    profilePrivate: { en: 'Account details', pl: 'Dane konta' },
+    profileEmail: { en: 'Private email address', pl: 'Prywatny adres e-mail' },
+    profileHistory: { en: 'Chips and history', pl: 'Żetony i historia' },
+    profileLanguage: { en: 'English', pl: 'Polski' },
     progressRoadmap: { en: 'Progress', pl: 'Postęp' },
     currentBankroll: { en: 'Your balance', pl: 'Twoje saldo' },
     progressNext: { en: 'Next buy-in', pl: 'Następne wpisowe' },

@@ -38,6 +38,84 @@
     totalPages: 0,
   };
 
+  // Compose the packaged Account page from the same controls and form owners as WWW.
+  function setupMobileProfile(){
+    function label(node, key){
+      node.dataset.i18n = key;
+      node.textContent = t(key);
+      return node;
+    }
+    function row(key, icon, content, subtitle){
+      var details = doc.createElement('details');
+      details.className = 'profile-row';
+      var summary = doc.createElement('summary');
+      var svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      var path = doc.createElementNS(svg.namespaceURI, 'path');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      path.setAttribute('d', icon);
+      svg.appendChild(path);
+      var copy = doc.createElement('span');
+      copy.append(label(doc.createElement('span'), key));
+      if (subtitle) copy.append(label(doc.createElement('small'), subtitle));
+      summary.append(svg, copy);
+      details.append(summary, content);
+      return details;
+    }
+
+    var editor = nodes.publicProfileEditor;
+    var form = nodes.publicProfileForm;
+    var hero = editor.querySelector('.sh');
+    var title = doc.getElementById('publicProfileTitle');
+    var notice = editor.querySelector('[data-i18n="publicProfileNotice"]');
+    var identity = nodes.publicDisplayName.parentNode;
+    hero.className = 'profile-hero';
+    hero.prepend(nodes.publicProfileAvatar, identity);
+    label(nodes.publicProfileUrl, 'profileOpenLink');
+    label(title, 'profileSettings');
+
+    var avatar = row('profileAppearance', 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2Z', notice);
+    avatar.append(doc.getElementById('arcadeAvatarGallery'), doc.getElementById('arcadeAvatarPhotoHint'),
+      nodes.publicAvatarSave, doc.getElementById('googlePhotoPanel'));
+    form.before(title, avatar, nodes.publicAvatarStatus);
+    var badges = row('profileBadges', 'M19 9a7 7 0 1 1-14 0 7 7 0 1 1 14 0M8 15l-2 7 6-3 6 3-2-7', nodes.supporterBadges);
+    var ranking = row('profileRanking', 'M3 21v-7h5v7Zm7 0V9h5v12Zm7 0V3h5v18Z', form.querySelector('.public-profile-editor__privacy'));
+    form.prepend(badges, ranking);
+    form.addEventListener('change', function(){ form.classList.add('profile-edited'); });
+    // The shop also opens from an invitation. Reveal its trigger before focus returns.
+    doc.addEventListener('close', function(event){
+      if (event.target.id === 'supporterShopDialog' && !nodes.supporterBadges.hidden) badges.open = true;
+    }, true);
+
+    var account = nodes.account.querySelector('.account-col-right');
+    var personal = row('profilePrivate', 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3', doc.getElementById('accountSummary'), 'profileEmail');
+    var chips = row('profileHistory', 'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0M3 6v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0', nodes.chipPanel);
+    chips.addEventListener('toggle', function(){ if (chips.open) queueLedgerRender(); });
+    account.prepend(label(doc.createElement('h2'), 'account'), personal, chips);
+    var privacy = row('privacyCenterTitle', 'M12 2l9 4v5q0 7-9 11Q3 18 3 11V6Z', doc.getElementById('privacyCenter'));
+    var language = row('menuLanguage', 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20', doc.getElementById('accountLanguageLabel').parentNode);
+    language.querySelector('summary').append(label(doc.createElement('small'), 'profileLanguage'));
+    doc.getElementById('accountMore').before(privacy, language);
+
+    function revealTarget(){
+      var hash = window.location.hash;
+      if (hash === '#supporterShop') badges.open = true;
+      if (hash === '#privacyCenter' || pendingPhotoIntent) privacy.open = true;
+      if (hash === '#chipPanel' && !nodes.account.hidden){
+        chips.open = true;
+        chips.scrollIntoView({block:'start'});
+      }
+    }
+    window.addEventListener('hashchange', revealTarget);
+    revealTarget();
+    return function(hasUser){
+      label(doc.getElementById('accountTitle'), hasUser ? 'profile' : 'accountTitle');
+      personal.open = chips.open = avatar.open = ranking.open = badges.open = false;
+      form.classList.remove('profile-edited');
+      if (hasUser) revealTarget();
+    };
+  }
+
   function selectNodes(){
     nodes.status = doc.getElementById('accountStatus');
     nodes.forms = doc.getElementById('authForms');
@@ -162,6 +240,7 @@
     if (!nodes.status) return;
     // A repeated Auth success must not replace a pending or failed profile read.
     if (source === 'auth' && currentUser && !deletionReceivedOwnerId && tone === 'success' && (profileLoadState === 'loading' || profileLoadState === 'error')) return;
+    if (nodes.mobileProfile && tone === 'success' && (source === 'auth' || source === 'profile') && message === t('signedIn', 'Signed in.')) message = '';
     if (deletionReceivedOwnerId){ message = deletionReceivedMessage(); tone = 'success'; }
     nodes.status.textContent = message || '';
     nodes.status.dataset.tone = tone || '';
@@ -294,6 +373,7 @@
     // Toggle panels
     setBlockVisibility(nodes.forms, !hasUser && !signupConfirmationPending);
     setBlockVisibility(nodes.account, hasUser);
+    if (nodes.mobileProfile && previousUserKey !== nextUserKey) nodes.mobileProfile(hasUser);
     setBlockVisibility(nodes.deletionInfo, !hasUser && !window.MOBILE_POKER_CONFIG);
     if (!hasUser) deletionLinkFocused = false;
     focusDeletionLink();
@@ -340,6 +420,7 @@
     var saving = state === 'saving';
     if (nodes.supporterBadges) nodes.supporterBadges.disabled = saving;
     if (nodes.publicProfileSave){
+      if (nodes.mobileProfile && state === 'saved') nodes.publicProfileForm.classList.remove('profile-edited');
       nodes.publicProfileSave.dataset.state = state;
       nodes.publicProfileSave.disabled = saving;
       nodes.publicProfileSave.setAttribute('aria-busy', String(saving));
@@ -409,7 +490,10 @@
     if(nodes.publicHandle)nodes.publicHandle.textContent='@'+(profile.handle||'');
     renderAvatarGallery();
     if (nodes.hideFromLeaderboard) nodes.hideFromLeaderboard.checked = profile.leaderboardVisible === false;
-    if (nodes.publicProfileUrl){ nodes.publicProfileUrl.href = window.MobilePoker ? window.MobilePoker.publicProfileUrl(profile.handle) : '/u/' + encodeURIComponent(profile.handle || ''); nodes.publicProfileUrl.textContent = '/u/' + (profile.handle || ''); }
+    if (nodes.publicProfileUrl){
+      nodes.publicProfileUrl.href = window.MobilePoker ? window.MobilePoker.publicProfileUrl(profile.handle) : '/u/' + encodeURIComponent(profile.handle || '');
+      if (!nodes.mobileProfile) nodes.publicProfileUrl.textContent = '/u/' + (profile.handle || '');
+    }
     setPublicProfileErrors(null);
   }
 
@@ -2119,8 +2203,9 @@
   function init(){
     auth = (typeof window !== 'undefined' && window.SupabaseAuth) ? window.SupabaseAuth : null;
     selectNodes();
-    if (window.SupporterShop) window.SupporterShop.bind(doc.getElementById('getSupporterBadges'), supporterInviteContext);
     pendingPhotoIntent = readPrivacyPhotoIntent();
+    if (window.MOBILE_POKER_CONFIG && window.MobilePoker && nodes.publicProfileEditor) nodes.mobileProfile = setupMobileProfile();
+    if (window.SupporterShop) window.SupporterShop.bind(doc.getElementById('getSupporterBadges'), supporterInviteContext);
     try { window.sessionStorage.removeItem('arcade:account-deletion-status'); } catch (_err){}
     setWelcomeBonusVisibility(false);
     wireEvents();
