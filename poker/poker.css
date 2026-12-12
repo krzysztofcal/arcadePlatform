@@ -386,6 +386,16 @@ body.poker-lobby .mc .im{height:160px;background:#000 center 30%/cover;position:
 body.poker-lobby .mc .im .tag{position:absolute;top:12px;left:12px;background:rgba(6,9,12,.82);color:#fff;padding:4px 10px;border-radius:99px;font-size:11px;font-weight:800;letter-spacing:.05em;}
 body.poker-lobby .mc .bd{padding:16px;display:flex;flex-direction:column;gap:10px;}
 body.poker-lobby .mc h3{font-size:20px;font-weight:800;letter-spacing:-.01em;margin:0;color:var(--tx);}
+body.mobile-poker-navigation .mc .bd > p.sub{margin:0 0 4px;}
+body.mobile-poker-navigation .tile--offline .quick-tier[aria-pressed="true"]{color:var(--ac);background:var(--glow);border-color:var(--ac);}
+body.mobile-poker-navigation #offlinePlay{background:var(--ac);color:var(--ink);border-color:var(--ac);}
+body.mobile-poker-navigation .bonus-heading .eyebrow{display:none;}
+body.mobile-poker-navigation .bonus-days{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;}
+body.mobile-poker-navigation .bonus-day{padding-inline:1px;overflow-wrap:anywhere;}
+body.mobile-poker-navigation .bonus-day img{max-width:100%;height:auto;}
+@media(max-height:400px) and (orientation:landscape){
+body.mobile-poker-navigation .mc .im{height:96px;}
+}
 body.poker-lobby .quick-tiers{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0;}
 body.poker-lobby .quick-tier{flex:1 1 auto;min-height:40px;padding:6px 10px;border:1px solid var(--bd);border-radius:9px;background:var(--bg2);color:var(--mu);font-size:13px;font-weight:700;cursor:pointer;text-align:center;}
 body.poker-lobby .quick-tier.on,body.poker-lobby .quick-tier[aria-pressed="true"]{background:var(--ac);color:var(--ink);border-color:var(--ac);font-weight:800;box-shadow:none;}
