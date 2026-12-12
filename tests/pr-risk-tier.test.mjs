@@ -12,13 +12,14 @@ import {
 
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
+const SHA_BASE = 'c'.repeat(40);
 const BOT = 'arcade-code-agent[bot]';
 const REAL_CODEOWNERS = fs.readFileSync(path.resolve('.github/CODEOWNERS'), 'utf8');
 
 const makeReview = ({ head = SHA_A, reviewer = 'claude-code', p0 = 0, p1 = 0, p2 = 0 } = {}) =>
   `Body\n\n<!-- pr-risk-review\nhead: ${head}\nreviewer: ${reviewer}\np0: ${p0}\np1: ${p1}\np2: ${p2}\n-->`;
 const makePr = (over = {}) => ({
-  number: 42, draft: false, head: { sha: SHA_A }, base: { ref: 'main' },
+  number: 42, draft: false, head: { sha: SHA_A }, base: { ref: 'main', sha: SHA_BASE },
   user: { login: BOT }, body: makeReview(), ...over,
 });
 const makeFile = (filename, extra = {}) => ({ filename, status: 'modified', additions: 10, deletions: 2, changes: 12, ...extra });
@@ -185,7 +186,7 @@ test('renderDecisionPacket sanitizes HTML/backticks, caps listed files at 10, an
   assert.ok(p1.includes('`js/x!--0--!.js`') && p1.includes('... and 2 more'));
 });
 
-test('runGate upserts one comment, checks event head match, fails on missing CODEOWNERS and API errors', async () => {
+test('runGate reads base CODEOWNERS via API, checks base/head SHAs, tolerates 403 comment, and fails closed', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-risk-gate-'));
   try {
     const eventPath = path.join(dir, 'event.json');
@@ -193,28 +194,61 @@ test('runGate upserts one comment, checks event head match, fails on missing COD
     fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 42, head: { sha: SHA_A } } }));
     const env = {
       GITHUB_REPOSITORY: 'krzysztofcal/arcadePlatform', GITHUB_TOKEN: 'tok',
-      GITHUB_EVENT_PATH: eventPath, GITHUB_STEP_SUMMARY: summaryPath, PR_RISK_GATE_MODE: 'enforce',
+      GITHUB_EVENT_PATH: eventPath, GITHUB_STEP_SUMMARY: summaryPath,
+      PR_RISK_GATE_MODE: 'enforce', PR_RISK_GATE_BASE_SHA: SHA_BASE,
     };
     const seen = [];
-    const mockFetch = (existing = []) => async (url, init = {}) => {
-      seen.push(`${init.method || 'GET'} ${url}`);
-      if (url.endsWith('/pulls/42')) return Response.json(makePr());
-      if (url.includes('/pulls/42/files')) return Response.json([makeFile('docs/a-plan.md')]);
-      if (url.includes('/issues/42/comments') && (init.method || 'GET') === 'GET') return Response.json(existing);
-      return Response.json({ id: 777 }, { status: 201 });
-    };
+    const mockFetch = ({ existing = [], codeowners = REAL_CODEOWNERS, contentsStatus = 200, commentStatus = 201 } = {}) =>
+      async (url, init = {}) => {
+        const method = init.method || 'GET';
+        seen.push(`${method} ${url}`);
+        if (url.endsWith('/pulls/42')) return Response.json(makePr());
+        if (url.includes('/pulls/42/files')) return Response.json([makeFile('docs/a-plan.md')]);
+        if (url.includes('/contents/.github/CODEOWNERS')) {
+          if (contentsStatus !== 200) return new Response('err', { status: contentsStatus });
+          return Response.json({ encoding: 'base64', content: Buffer.from(codeowners, 'utf8').toString('base64') });
+        }
+        if (url.includes('/issues/42/comments') && method === 'GET') return Response.json(existing);
+        if (commentStatus >= 400) return new Response('comment err', { status: commentStatus });
+        return Response.json({ id: 777 }, { status: commentStatus });
+      };
 
     const res = await runGate({ env, fetchImpl: mockFetch() });
     assert.equal(res.result.conclusion, 'success');
+    assert.ok(seen.some((s) => s.endsWith(`/contents/.github/CODEOWNERS?ref=${SHA_BASE}`)));
     assert.ok(seen.some((s) => s.startsWith('POST ') && s.endsWith('/issues/42/comments')));
     assert.ok(fs.readFileSync(summaryPath, 'utf8').includes(GATE_MARKER));
 
     seen.length = 0;
-    await runGate({ env, fetchImpl: mockFetch([{ id: 777, user: { login: 'github-actions[bot]' }, body: `${GATE_MARKER}\nold` }]) });
+    await runGate({ env, fetchImpl: mockFetch({ existing: [{ id: 777, user: { login: 'github-actions[bot]' }, body: `${GATE_MARKER}\nold` }] }) });
     assert.ok(seen.some((s) => s.startsWith('PATCH ') && s.endsWith('/issues/comments/777')));
 
-    const missing = await runGate({ env, fetchImpl: mockFetch(), cwd: dir });
+    // Base API CODEOWNERS overrides local .github/CODEOWNERS (PR-modified local file is ignored)
+    const apiOwned = await runGate({ env, fetchImpl: mockFetch({ codeowners: '* @krzysztofcal\n' }) });
+    assert.equal(apiOwned.result.ownerReviewRequired, true);
+    assert.equal(apiOwned.result.t0AutoMergeEligible, false);
+
+    // Contents API error -> empty CODEOWNERS -> enforce failure (fail closed)
+    const missing = await runGate({ env, fetchImpl: mockFetch({ contentsStatus: 500 }) });
+    assert.equal(missing.result.codeownersValid, false);
     assert.equal(missing.result.conclusion, 'failure');
+
+    // Fork PR 403 on comment POST/PATCH -> logs to step summary & stderr, keeps conclusion without throwing
+    const forkSummary = path.join(dir, 'fork-summary.md');
+    const forkPass = await runGate({ env: { ...env, GITHUB_STEP_SUMMARY: forkSummary }, fetchImpl: mockFetch({ commentStatus: 403 }) });
+    assert.equal(forkPass.result.conclusion, 'success');
+    assert.match(fs.readFileSync(forkSummary, 'utf8'), /HTTP 403/);
+    const forkFail = await runGate({ env: { ...env, GITHUB_STEP_SUMMARY: forkSummary }, fetchImpl: mockFetch({ contentsStatus: 404, commentStatus: 403 }) });
+    assert.equal(forkFail.result.conclusion, 'failure');
+
+    // Non-403 comment error still throws
+    await assert.rejects(() => runGate({ env, fetchImpl: mockFetch({ commentStatus: 500 }) }), /GitHub API POST/);
+
+    // Base SHA mismatch throws
+    await assert.rejects(
+      () => runGate({ env: { ...env, PR_RISK_GATE_BASE_SHA: SHA_B }, fetchImpl: mockFetch() }),
+      /differs from PR_RISK_GATE_BASE_SHA/
+    );
 
     const staleEvent = path.join(dir, 'stale.json');
     fs.writeFileSync(staleEvent, JSON.stringify({ pull_request: { number: 42, head: { sha: SHA_B } } }));

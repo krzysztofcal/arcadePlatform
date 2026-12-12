@@ -262,13 +262,17 @@ async function githubJson(fetchImpl, url, { method = 'GET', token, body } = {}) 
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     signal: AbortSignal.timeout(15000),
   });
-  if (!res.ok) throw new Error(`GitHub API ${method} ${url} failed (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(`GitHub API ${method} ${url} failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
   return res.json();
 }
 
-export async function runGate({ env = process.env, fetchImpl = globalThis.fetch, apiBase = 'https://api.github.com', cwd = process.cwd() } = {}) {
+export async function runGate({ env = process.env, fetchImpl = globalThis.fetch, apiBase = 'https://api.github.com' } = {}) {
   if (typeof fetchImpl !== 'function') throw new Error('Global fetch is unavailable');
-  const { GITHUB_REPOSITORY: repo, GITHUB_TOKEN: token, GITHUB_EVENT_PATH: eventPath } = env;
+  const { GITHUB_REPOSITORY: repo, GITHUB_TOKEN: token, GITHUB_EVENT_PATH: eventPath, PR_RISK_GATE_BASE_SHA: envBaseSha } = env;
   const mode = env.PR_RISK_GATE_MODE === 'enforce' ? 'enforce' : 'shadow';
   if (!repo || !REPO_RE.test(repo)) throw new Error('Invalid or missing GITHUB_REPOSITORY');
   if (!token) throw new Error('Missing GITHUB_TOKEN');
@@ -279,6 +283,10 @@ export async function runGate({ env = process.env, fetchImpl = globalThis.fetch,
   if (!Number.isSafeInteger(prNumber) || prNumber <= 0) throw new Error('Invalid pull_request.number');
   const pr = await githubJson(fetchImpl, `${apiBase}/repos/${repo}/pulls/${prNumber}`, { token });
   if (!pr || !SHA_RE.test(pr?.head?.sha ?? '')) throw new Error('Re-fetched PR missing valid head.sha');
+  if (!SHA_RE.test(pr?.base?.sha ?? '')) throw new Error('Re-fetched PR missing valid base.sha');
+  if (typeof envBaseSha === 'string' && envBaseSha.length > 0 && pr.base.sha !== envBaseSha) {
+    throw new Error(`Re-fetched PR base SHA (${pr.base.sha}) differs from PR_RISK_GATE_BASE_SHA (${envBaseSha})`);
+  }
   const eventHeadSha = event?.pull_request?.head?.sha;
   if (typeof eventHeadSha === 'string' && eventHeadSha.length > 0 && pr.head.sha !== eventHeadSha) {
     throw new Error(`Re-fetched PR head SHA (${pr.head.sha}) differs from event head SHA (${eventHeadSha})`);
@@ -294,7 +302,12 @@ export async function runGate({ env = process.env, fetchImpl = globalThis.fetch,
   }
 
   let codeownersContent = '';
-  try { codeownersContent = fs.readFileSync(path.join(cwd, '.github', 'CODEOWNERS'), 'utf8'); } catch {}
+  try {
+    const data = await githubJson(fetchImpl, `${apiBase}/repos/${repo}/contents/.github/CODEOWNERS?ref=${pr.base.sha}`, { token });
+    if (data?.encoding === 'base64' && typeof data?.content === 'string') {
+      codeownersContent = Buffer.from(data.content, 'base64').toString('utf8');
+    }
+  } catch {}
   const result = evaluateGate({ mode, pr, files, truncated, codeownersContent });
   const packet = renderDecisionPacket(result, pr, mode);
 
@@ -305,10 +318,19 @@ export async function runGate({ env = process.env, fetchImpl = globalThis.fetch,
     existing = comments.find((c) => c?.user?.login === COMMENT_BOT && typeof c?.body === 'string' && c.body.startsWith(GATE_MARKER));
     if (existing || comments.length < 100) break;
   }
-  await githubJson(fetchImpl, existing ? `${apiBase}/repos/${repo}/issues/comments/${existing.id}` : `${apiBase}/repos/${repo}/issues/${prNumber}/comments`, {
-    method: existing ? 'PATCH' : 'POST', token, body: { body: packet },
-  });
-  if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${packet}\n`);
+  let commentNote = '';
+  try {
+    await githubJson(fetchImpl, existing ? `${apiBase}/repos/${repo}/issues/comments/${existing.id}` : `${apiBase}/repos/${repo}/issues/${prNumber}/comments`, {
+      method: existing ? 'PATCH' : 'POST', token, body: { body: packet },
+    });
+  } catch (error) {
+    if (error?.status !== 403) throw error;
+    commentNote = 'PR Risk Gate note: unable to upsert PR comment (HTTP 403, read-only token on fork PR); continuing.';
+    process.stderr.write(`${commentNote}\n`);
+  }
+  if (env.GITHUB_STEP_SUMMARY) {
+    fs.appendFileSync(env.GITHUB_STEP_SUMMARY, commentNote ? `${packet}\n\n${commentNote}\n` : `${packet}\n`);
+  }
   return { result, packet, prNumber };
 }
 
