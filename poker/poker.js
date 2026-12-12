@@ -1718,6 +1718,16 @@
 
     var pokerTablesLocked = document.getElementById('pokerTablesLocked');
     var pokerTablesContent = document.getElementById('pokerTablesContent');
+    if (window.MOBILE_POKER_CONFIG && pokerTablesContent){
+      var accessHelp = pokerTablesContent.querySelector('[data-i18n="pokerUnavailableNotice"]');
+      if (accessHelp){
+        accessHelp.dataset.i18n = 'tableAccessHelp';
+        accessHelp.textContent = t('tableAccessHelp', accessHelp.textContent);
+      }
+      document.addEventListener('langchange', function(){
+        if (tableList && tableList.querySelector('.poker-table-row')) renderTables(lobbyTables);
+      });
+    }
     var pokerProgressionLocked = document.getElementById('pokerProgressionLocked');
     var pokerProgressionContent = document.getElementById('pokerProgressionContent');
     var createDialog = document.getElementById('pokerCreateDialog');
@@ -2695,6 +2705,36 @@
           openBtn.textContent = 'Unavailable';
           openBtn.title = 'This table tier is not available for your current bankroll.';
           openBtn.disabled = true;
+        }
+        if (window.MOBILE_POKER_CONFIG){
+          var buyLabel = document.createElement('small');
+          buyLabel.textContent = t('buyIn', 'Buy-in');
+          buyInEl.prepend(buyLabel);
+          var blindsLabel = document.createElement('small');
+          blindsLabel.textContent = t('tableBlinds', 'Blinds');
+          stakesEl.prepend(blindsLabel);
+          var count = seatsEl.textContent;
+          seatsEl.setAttribute('role', 'img');
+          seatsEl.setAttribute('aria-label', t('tableOccupied', 'Occupied seats') + ' ' + count);
+          // Counts only. The lobby snapshot does not assign physical seat positions.
+          if (Number.isInteger(maxPlayers) && maxPlayers >= 2 && maxPlayers <= 6){
+            for (var i = 0; i < maxPlayers; i++){
+              var dot = document.createElement('i');
+              dot.className = i < seatCount ? 'occupied' : '';
+              dot.setAttribute('aria-hidden', 'true');
+              dot.style.left = (50 + 50 * Math.cos(2 * Math.PI * i / maxPlayers)) + '%';
+              dot.style.top = (50 + 50 * Math.sin(2 * Math.PI * i / maxPlayers)) + '%';
+              seatsEl.appendChild(dot);
+            }
+          }
+          var phase = tbl.status || 'OPEN';
+          if (phase === 'OPEN') phase = t('tableOpenStatus', 'Open');
+          if (phase === 'POSTING_BLINDS') phase = t('tablePosting', 'Posting blinds');
+          statusEl.textContent = phase + (tbl.slowOnly === true ? ' · ' + t('tableSlow', 'Slow') : '');
+          if (!canView){
+            openBtn.textContent = t('tableUnavailable', 'Unavailable');
+            openBtn.title = t('tableAccessHelp', 'Table access is restricted.');
+          }
         }
         row.appendChild(tid);
         row.appendChild(stakesEl);
