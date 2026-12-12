@@ -1818,10 +1818,6 @@
     }
 
     function showLobbyView(view, focusTarget){
-      if (window.MOBILE_POKER_CONFIG && (view === 'tables' || view === 'progression') && !lobbyAuthenticated){
-        view = 'modes';
-        setError(errorEl, 'Sign in to browse persistent-chip tables and progression, or play as Guest.');
-      }
       if (['modes', 'tables', 'progression', 'bonus'].indexOf(view) === -1) view = 'modes';
       ['modes', 'tables', 'progression', 'bonus'].forEach(function(name){
         var node = document.getElementById('poker' + name.charAt(0).toUpperCase() + name.slice(1) + 'View');
@@ -1865,6 +1861,10 @@
       }
       var target = document.getElementById(view === 'modes' ? 'pokerQuickSeat' : view === 'tables' ? 'pokerTablesTitle' : view === 'progression' ? 'pokerProgressTitle' : 'dailyTitle');
       if (view === 'modes' && !lobbyAuthenticated) target = guestPlayBtn;
+      if (window.MOBILE_POKER_CONFIG && !lobbyAuthenticated){
+        if (view === 'tables') target = tablesSignIn;
+        if (view === 'progression') target = progSignIn;
+      }
       if (target && focusTarget !== false){
         if (target.tagName !== 'BUTTON') target.setAttribute('tabindex', '-1');
         target.focus({ preventScroll: true });
@@ -2495,7 +2495,8 @@
         selectedSingleBuyIn = null;
         renderQuickTiers();
         renderSingleTiers();
-        showLobbyView(isBonusViewOpen() ? 'bonus' : 'modes', false);
+        var mobileView = window.MOBILE_POKER_CONFIG && document.body.dataset.mobileLobbyView;
+        showLobbyView(mobileView || (isBonusViewOpen() ? 'bonus' : 'modes'), false);
         stopLobbyWs();
         setWelcomeBonusBannerVisible(false);
         if (authMsg) authMsg.hidden = false;
@@ -2522,6 +2523,10 @@
       if (singleAuthMsg) singleAuthMsg.hidden = true;
       if (singleLobbyContent) singleLobbyContent.hidden = false;
       stopAuthWatch();
+      if (window.MOBILE_POKER_CONFIG && !mobileLinkPending){
+        var view = document.body.dataset.mobileLobbyView;
+        if (view === 'tables' || view === 'progression') showLobbyView(view, false);
+      }
       refreshWelcomeBonusBanner();
       refreshProgression();
       if (isBonusViewOpen()) refreshDailyBonus();

@@ -228,7 +228,7 @@
     accountDeletionReceived: { en: 'We have received your account deletion request. You do not need to take any further action.', pl: 'Przyjęliśmy żądanie usunięcia konta. Nie musisz wykonywać żadnych dodatkowych czynności.' },
     mobileNavLobby: {en:'Lobby',pl:'Lobby'},
     mobileNavTables: {en:'Tables',pl:'Stoły'},
-    mobileNavProgression: {en:'Progression',pl:'Progression'},
+    mobileNavProgression: {en:'Progression',pl:'Postęp'},
     mobileNavBonus: {en:'Bonus',pl:'Bonus'},
     mobileNavProfile: {en:'Profile',pl:'Profil'},
     accountDeletionLookupFailed: { en: 'Could not check your account deletion status. No deletion request was sent by this attempt.', pl: 'Nie udało się sprawdzić statusu usuwania konta. Tym razem nie wysłano żądania usunięcia.' },
