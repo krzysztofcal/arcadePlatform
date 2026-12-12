@@ -17,7 +17,7 @@ Sources: `scripts/ops/pr-risk-tier.mjs`, `.github/CODEOWNERS`, `.github/workflow
 - **Real ownership:** Ownership uses the current `filename` only (matching GitHub CODEOWNERS). A path is surely owned only when the last matching rule has owners under both case-sensitive and case-insensitive matching. Missing/empty CODEOWNERS, case disagreements, or renames out of an owned path (`split the PR or the OWNER merges via bypass`) fail closed in `enforce` mode.
 - **Modes:** `shadow` (default) always concludes `success` and reports what `enforce` would do. `enforce` succeeds only when at least one file is surely owned OR the PR is T0-eligible (`T0`, non-draft, base `main`, author `arcade-code-agent[bot]`, no file surely owned, valid review record for exact `head.sha` with `p0=0, p1=0, p2=0`).
 - **Review record (last block wins):** `<!-- pr-risk-review\nhead: <40-hex>\nreviewer: <1-200 chars>\np0: 0\np1: 0\np2: 0\n-->`. Note: the gate validates review-record **metadata** only; it cannot prove an independent review ran.
-- **Agent rule:** `PR_T0_AUTOMERGE_ENABLED` and the agent auto-merge rule are not in `AGENTS.md` yet (the OWNER must add them). Until then, agents never enable auto-merge.
+- **Agent rule:** `AGENTS.md` → *PR risk tiers and T0 auto-merge* holds the switch `PR_T0_AUTOMERGE_ENABLED` (default `false`). Agents never enable auto-merge while it is `false` or `PR_RISK_GATE_MODE` is not `enforce`.
 
 ## OWNER activation (Termux)
 
@@ -44,7 +44,7 @@ jq '{name,target,enforcement,bypass_actors,conditions,rules:[.rules[]|if .type==
 gh api repos/krzysztofcal/arcadePlatform/rulesets/27014940 | jq -S . | diff -u /tmp/rs27014940.json - || true
 rm -f /tmp/rs27014940.json
 
-# 5. OWNER merges AGENTS.md flip PR adding PR_T0_AUTOMERGE_ENABLED: true
+# 5. OWNER merges a PR changing PR_T0_AUTOMERGE_ENABLED in AGENTS.md from false to true
 ```
 
 ### Rollback (reverse order; restore approvals to 1 first)
