@@ -486,6 +486,10 @@ body.mobile-poker-navigation #pokerTableList .poker-table-row .status{grid-area:
 body.mobile-poker-navigation #pokerTableList .poker-table-row .tid{grid-area:id;justify-self:end;color:var(--mu);font-size:12px;}
 body.mobile-poker-navigation #pokerTableList .poker-btn{grid-area:action;width:100%;margin:0;align-self:end;background:var(--ac);color:var(--ink);font:700 14px/1.25 Poppins,sans-serif;border:1px solid transparent;border-radius:12px;}
 body.mobile-poker-navigation #pokerTableList .poker-btn:disabled{background:var(--sf2);color:var(--mu);border-color:var(--bd);opacity:1;}
+body.mobile-poker-navigation #pokerTableList .poker-table-row.poker-table-row--view-only{grid-template-areas:"felt buy blinds" "state state id" "note note note" "action action action";}
+body.mobile-poker-navigation #pokerTableList .poker-table-row__note{grid-area:note;margin:0;font:500 12px/1.35 Poppins,sans-serif;color:var(--mu);}
+body.mobile-poker-navigation #pokerTableList .poker-btn.poker-btn--secondary{background:transparent;color:var(--tx);border:1px solid var(--bd);}
+body.mobile-poker-navigation #pokerTableList .poker-btn.poker-btn--secondary:hover:not(:disabled){background:var(--glow);border-color:var(--ac);}
 @media(max-height:400px) and (orientation:landscape){
 body.mobile-poker-navigation:has(#pokerTablesView:not([hidden])) .shell{padding-top:0;row-gap:0;}
 body.mobile-poker-navigation .poker-page:has(#pokerTablesView:not([hidden])){padding-top:0;}
