@@ -255,6 +255,7 @@
   var suggestedSeatNoParam = null;
   var shouldAutoJoin = false;
   var inactivityExit = null;
+  var viewOnlyAccess = null;
   var autoJoinAttempted = false;
   var autoJoinRetryTimer = null;
   var autoJoinRetryCount = 0;
@@ -1185,6 +1186,75 @@
     return Promise.resolve().then(function(){ return bridge.getAccessToken(); }).catch(function(){ return null; });
   }
 
+  function isViewOnlyMode(){
+    return !!viewOnlyAccess;
+  }
+
+  function formatTierLockedMessage(details, viewOnly){
+    var requiredBankroll = Number(details && details.requiredBankroll);
+    var balance = Number(details && details.balance);
+    var tableBuyIn = Number(details && details.buyIn);
+    var alreadyUnlocked = !!(details && details.unlocked === true)
+      || (Number.isSafeInteger(balance) && balance >= 0
+        && Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0
+        && balance >= requiredBankroll);
+    if (alreadyUnlocked){
+      if (viewOnly){
+        return Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0
+          ? 'View only: ' + formatNumber(tableBuyIn) + ' CH tables are unlocked but not available at your progression level.'
+          : 'View only: this table tier is unlocked but not available at your progression level.';
+      }
+      return Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0
+        ? formatNumber(tableBuyIn) + ' CH tables are unlocked but not currently available at your progression level.'
+        : 'This table tier is unlocked but not currently available at your progression level.';
+    }
+    if (Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0){
+      if (viewOnly){
+        return Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0
+          ? 'View only: you need at least ' + formatNumber(requiredBankroll) + ' CH to unlock ' + formatNumber(tableBuyIn) + ' CH tables.'
+          : 'View only: you need at least ' + formatNumber(requiredBankroll) + ' CH to unlock this table tier.';
+      }
+      var tierLabel = Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0 ? (' to unlock ' + formatNumber(tableBuyIn) + ' CH tables') : '';
+      return 'You need at least ' + formatNumber(requiredBankroll) + ' CH' + tierLabel + '.';
+    }
+    return viewOnly
+      ? "View only: this table's buy-in tier is not available for your current bankroll."
+      : 'This table tier is locked for your current bankroll.';
+  }
+
+  function buildViewOnlyAccessState(access, context){
+    var buyIn = Number(access && access.buyIn);
+    var tier = context && context.tier;
+    var rawRequired = access && access.requiredBankroll != null
+      ? access.requiredBankroll
+      : (tier ? tier.unlockBankroll : null);
+    var rawBalance = access && access.balance != null
+      ? access.balance
+      : (context ? context.balance : null);
+    var requiredBankroll = rawRequired == null ? NaN : Number(rawRequired);
+    var balance = rawBalance == null ? NaN : Number(rawBalance);
+    var unlocked = !!(access && access.unlocked === true)
+      || !!(tier && tier.unlocked === true)
+      || (Number.isSafeInteger(balance) && balance >= 0
+        && Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0
+        && balance >= requiredBankroll);
+    return {
+      reason: access && access.reason ? String(access.reason) : '',
+      buyIn: Number.isSafeInteger(buyIn) && buyIn > 0 ? buyIn : null,
+      requiredBankroll: Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0 ? requiredBankroll : null,
+      balance: Number.isSafeInteger(balance) && balance >= 0 ? balance : null,
+      unlocked: unlocked
+    };
+  }
+
+  function formatViewOnlyNotice(viewState){
+    if (!viewState || viewState.reason === 'removed_for_inactivity') return '';
+    if (!viewState.reason || viewState.reason === 'buy_in_tier_locked'){
+      return formatTierLockedMessage(viewState, true);
+    }
+    return 'View only: this table is not available to join with your current account access.';
+  }
+
   function fetchTableAccess(token){
     if (!token || !tableId) return Promise.reject(new Error('table_access_unauthorized'));
     var url = PROGRESSION_URL + '?tableId=' + encodeURIComponent(tableId);
@@ -1205,7 +1275,14 @@
       if (!access || access.tableId !== tableId){
         throw new Error('table_access_unavailable');
       }
-      return access;
+      var matchedTier = Array.isArray(body && body.tiers)
+        ? body.tiers.find(function(item){ return Number(item && item.buyIn) === Number(access.buyIn); })
+        : null;
+      return {
+        access: access,
+        balance: body && body.balance,
+        tier: matchedTier || null
+      };
     });
   }
 
@@ -1222,10 +1299,12 @@
     function isCurrentPreflight(){
       return preflightGeneration === authenticatedPreflightGeneration;
     }
-    return fetchTableAccess(token).then(function(access){
+    return fetchTableAccess(token).then(function(result){
       if (!isCurrentPreflight()) return false;
+      var access = result && result.access;
       if (access.inactivity) syncClosedTableRedirectFromSnapshot({ private: { inactivity: access.inactivity } });
       if (access.allowed !== true && access.viewAllowed !== true) {
+        viewOnlyAccess = null;
         currentAccessToken = null;
         stopLiveMode();
         state.statusText = LIVE_STATUS_COPY.error;
@@ -1235,12 +1314,21 @@
         render();
         return false;
       }
+      if (access.allowed === true) {
+        viewOnlyAccess = null;
+      } else {
+        viewOnlyAccess = buildViewOnlyAccessState(access, result);
+        shouldAutoJoin = false;
+        clearAutoJoinRetry();
+        if (spectatorJoinIntroActive) cancelSpectatorJoinIntro(false);
+      }
       currentAccessToken = token;
       if (Number.isSafeInteger(Number(access.buyIn)) && Number(access.buyIn) > 0) state.buyIn = Number(access.buyIn);
       startLiveMode(token);
       return true;
     }).catch(function(error){
       if (!isCurrentPreflight()) return false;
+      viewOnlyAccess = null;
       klog('poker_table_access_preflight_failed', { code: error && (error.message || error.code) ? (error.message || error.code) : 'unknown' });
       state.statusText = LIVE_STATUS_COPY.error;
       setError('This table is not available. Return to the lobby.');
@@ -4517,7 +4605,7 @@
   }
 
   function startSpectatorJoinIntro(){
-    if (prefersReducedMotion()) return;
+    if (isViewOnlyMode() || prefersReducedMotion()) return;
     if (!els.spectatorJoinIntro || !els.spectatorJoinIntroBtn || !els.joinBtn) return;
     spectatorJoinIntroActive = true;
     els.joinBtn.hidden = false;
@@ -4620,7 +4708,7 @@
     var joinPending = isJoinOperationPending();
     var waitingForAuthoritativeSeat = joinOperation.phase === 'active' && !seated;
     var isClosed = isClosedTableStatus(state.tableStatus) || closedTableRedirectRemaining > 0;
-    var canJoin = state.mode === 'live' && signedIn && !inactivityExit && !seated && !isClosed && !!state.tableId
+    var canJoin = state.mode === 'live' && signedIn && !inactivityExit && !isViewOnlyMode() && !seated && !isClosed && !!state.tableId
       && !state.reconnectGate && isWsReady() && state.hasAppliedAuthoritativeSnapshot === true
       && !joinPending && !waitingForAuthoritativeSeat;
     var occupiedSeatsCount = Array.isArray(state.seats)
@@ -6160,6 +6248,16 @@
       els.liveNotice.hidden = !!state.errorText || !(state.mode === 'live' && (!isWsReady() || state.reconnectGate));
       els.liveNotice.textContent = isGuestMode ? 'Connecting…' : isSignedIn() ? state.hasAppliedAuthoritativeSnapshot ? 'Reconnecting…' : 'Connecting…' : 'Sign in to join';
     }
+    if (els.viewOnlyNotice){
+      var viewNoticeText = state.mode === 'live' && isViewOnlyMode()
+        && !(inactivityExit && (inactivityExit.status === 'pending' || inactivityExit.status === 'removed'))
+        && !isClosedTableStatus(state.tableStatus) && closedTableRedirectRemaining === 0
+        && !state.errorText
+        ? formatViewOnlyNotice(viewOnlyAccess)
+        : '';
+      els.viewOnlyNotice.textContent = viewNoticeText;
+      els.viewOnlyNotice.hidden = !viewNoticeText;
+    }
     if (els.tableMeta) {
       var parts = [];
       if (state.tableId) parts.push('Table ' + state.tableId);
@@ -6403,7 +6501,7 @@
     var showLiveActionButtons = showActionButtons && !preactionMode;
     var actionControlsLocked = !liveReady || !usersTurn || controlsLocked || playerSittingOut;
     var joinPending = isJoinOperationPending();
-    var joinDisabled = !!inactivityExit || !signedIn || isGuestMode || seated || !state.tableId || !liveReady
+    var joinDisabled = !!inactivityExit || isViewOnlyMode() || !signedIn || isGuestMode || seated || !state.tableId || !liveReady
       || state.reconnectGate || !state.hasAppliedAuthoritativeSnapshot || joinPending
       || (joinOperation.phase === 'active' && !seated);
     if (!seated || !activeHand || isCurrentUserFolded() || playerSittingOut) clearQueuedPreaction();
@@ -6430,8 +6528,8 @@
       else els.joinBtn.removeAttribute('aria-busy');
     }
     syncJoinVisibility();
-    if (els.joinSeat) els.joinSeat.disabled = !!inactivityExit || !signedIn || seated || !liveReady;
-    if (els.joinBuyIn) els.joinBuyIn.disabled = !!inactivityExit || !signedIn || seated || !liveReady;
+    if (els.joinSeat) els.joinSeat.disabled = !!inactivityExit || isViewOnlyMode() || !signedIn || seated || !liveReady;
+    if (els.joinBuyIn) els.joinBuyIn.disabled = !!inactivityExit || isViewOnlyMode() || !signedIn || seated || !liveReady;
     if (els.joinSeat && suggestedSeatNoParam && !seated && !els.joinSeat.dataset.userEdited) {
       els.joinSeat.value = String(suggestedSeatNoParam);
     }
@@ -6698,6 +6796,7 @@
 
   function beginJoinOperation(payload, options){
     if (inactivityExit) return Promise.reject(new Error('removed_for_inactivity'));
+    if (isViewOnlyMode()) return Promise.reject(new Error(viewOnlyAccess.reason || 'buy_in_tier_locked'));
     var opts = options || {};
     if (isJoinOperationPending() && opts.resume !== true) return joinOperation.promise || Promise.resolve({ ok: true, pending: true });
     var requestId = typeof opts.requestId === 'string' && opts.requestId ? opts.requestId : buildJoinRequestId();
@@ -6740,7 +6839,7 @@
   }
 
   function resumePendingJoinOperation(){
-    if (inactivityExit) return false;
+    if (inactivityExit || isViewOnlyMode()) return false;
     if (!isGuestMode && state.reconnectGate) return false;
     if (!isGuestMode && !state.hasAppliedAuthoritativeSnapshot) return false;
     if (isGuestMode && isJoinOperationPending()) return true;
@@ -6853,22 +6952,7 @@
       return 'Single Player tables require authoritative game access.';
     }
     if (code === 'buy_in_tier_locked') {
-      var requiredBankroll = Number(error && error.requiredBankroll);
-      var balance = Number(error && error.balance);
-      var tableBuyIn = Number(error && error.buyIn);
-      var alreadyUnlocked = Number.isSafeInteger(balance) && balance >= 0
-        && Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0
-        && balance >= requiredBankroll;
-      if (alreadyUnlocked){
-        return Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0
-          ? formatNumber(tableBuyIn) + ' CH tables are unlocked but not currently available at your progression level.'
-          : 'This table tier is unlocked but not currently available at your progression level.';
-      }
-      if (Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0){
-        var tierLabel = Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0 ? (' to unlock ' + formatNumber(tableBuyIn) + ' CH tables') : '';
-        return 'You need at least ' + formatNumber(requiredBankroll) + ' CH' + tierLabel + '.';
-      }
-      return 'This table tier is locked for your current bankroll.';
+      return formatTierLockedMessage(error, false);
     }
     if (code !== 'insufficient_funds' && code !== 'insufficient_chips') {
       return error && error.message ? error.message : 'Failed to join';
@@ -6898,7 +6982,7 @@
   }
 
   function scheduleAutoJoinRetry(error){
-    if (!shouldAutoJoin || !isRetryableAutoJoinError(error) || autoJoinRetryTimer) return false;
+    if (isViewOnlyMode() || !shouldAutoJoin || !isRetryableAutoJoinError(error) || autoJoinRetryTimer) return false;
     if (autoJoinRetryCount >= AUTO_JOIN_RETRY_DELAYS_MS.length) return false;
     var delayMs = AUTO_JOIN_RETRY_DELAYS_MS[autoJoinRetryCount];
     autoJoinRetryCount += 1;
@@ -6915,7 +6999,7 @@
   }
 
   function autoJoinSeat(){
-    if (inactivityExit) return;
+    if (inactivityExit || isViewOnlyMode()) return;
     if (!isGuestMode && !state.hasAppliedAuthoritativeSnapshot) return;
     if (!isGuestMode && state.reconnectGate) return;
     if (!shouldAutoJoin) return;
@@ -6957,7 +7041,7 @@
   }
 
   function rejoinSeatAfterReconnect(){
-    if (inactivityExit) return false;
+    if (inactivityExit || isViewOnlyMode()) return false;
     if (isGuestMode) return false;
     if (state.reconnectGate) return false;
     if (!Number.isInteger(reconnectSeatNo) || reconnectSeatNo < 1) return false;
@@ -7367,6 +7451,7 @@
       handleAction('FOLD');
     });
     function handleManualJoinClick(){
+      if (isViewOnlyMode()) return;
       if (isJoinOperationPending() || joinOperation.phase === 'active') return;
       if (spectatorJoinIntroActive) {
         cancelSpectatorJoinIntro(true);
@@ -7508,6 +7593,7 @@
     els.roomEvent = document.getElementById('pokerRoomEvent');
     els.roomStatus = document.getElementById('pokerRoomStatus');
     els.liveNotice = document.getElementById('pokerLiveNotice');
+    els.viewOnlyNotice = document.getElementById('pokerV2ViewOnlyNotice');
     if (typeof document.querySelector === 'function') els.centerLayer = document.querySelector('.poker-center-layer');
     if (!els.scene) els.scene = els.screen;
     els.accountHud = document.getElementById('pokerAccountHud');
@@ -7614,6 +7700,7 @@
   }
 
   function startDemoMode(){
+    viewOnlyAccess = null;
     startTurnClock();
     resetQueuedPreactionState();
     state = cloneState(demoState);
@@ -7704,6 +7791,7 @@
   }
 
   function applySignedOutState(){
+    viewOnlyAccess = null;
     clearTablePhotos();
     resetInactivityExitForIdentity();
     lastKnownCurrentSeatNo = null;
@@ -7735,6 +7823,7 @@
     isGuestMode = false;
     currentGuestSession = null;
     if (!preservingState){
+      viewOnlyAccess = null;
       lastKnownCurrentSeatNo = null;
       state = createEmptyLiveState(tableId, user && user.id ? String(user.id) : null);
     } else state.reconnectGate = true;
@@ -7777,6 +7866,7 @@
     currentAccessToken = null;
     stopLiveMode();
     if (userChanged){
+      viewOnlyAccess = null;
       state = createEmptyLiveState(tableId, nextUserId);
       state.statusText = LIVE_STATUS_COPY.connecting;
       render();
@@ -8121,6 +8211,7 @@
     currentGuestSession = guestSessionCandidate;
     isGuestMode = !!(currentGuestSession && currentGuestSession.token);
     if (isGuestMode){
+      viewOnlyAccess = null;
       currentAccessToken = null;
       syncSocialPreferencesIdentity(null);
       startLiveMode(currentGuestSession.token);

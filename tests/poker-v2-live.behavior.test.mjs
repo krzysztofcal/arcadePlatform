@@ -114,7 +114,7 @@ function createHarness(options = {}){
     'pokerAutoRebuyPreference', 'pokerAutoRebuyPreferenceWrap', 'pokerAutoRebuyPreferenceHint',
     'pokerCardFxLayer', 'pokerRoomDealer', 'pokerSeatLayer', 'pokerSeatNameLayer', 'pokerSeatTransientLayer', 'pokerSeatChipLayer', 'pokerChipFxLayer', 'pokerReactionLayer', 'pokerPotPill', 'pokerPotChipStack', 'pokerCommunityCards', 'pokerDealerChip',
     'pokerHeroCards', 'pokerV2LiveStatus', 'pokerV2TableMeta', 'pokerV2TurnText',
-    'pokerV2StackText', 'pokerV2ErrorText', 'pokerV2SeatNo',
+    'pokerV2StackText', 'pokerV2ErrorText', 'pokerLiveNotice', 'pokerV2ViewOnlyNotice', 'pokerV2SeatNo',
     'pokerV2BuyIn', 'pokerV2JoinBtn', 'pokerV2StartBtn', 'pokerV2LeaveConfirmModal', 'pokerV2LeaveConfirmYes', 'pokerV2LeaveConfirmCancel',
     'pokerV2AutoRebuyConfirmModal', 'pokerV2AutoRebuyConfirmTitle', 'pokerV2AutoRebuyConfirmCopy', 'pokerV2AutoRebuyConfirmYes', 'pokerV2AutoRebuyConfirmCancel',
     'pokerV2ReactionControl', 'pokerV2ReactionBtn', 'pokerV2ReactionMenu',
@@ -133,6 +133,8 @@ function createHarness(options = {}){
     elements[id] = makeElement(id);
   });
   elements.pokerSpectatorJoinIntro.hidden = true;
+  elements.pokerLiveNotice.hidden = true;
+  elements.pokerV2ViewOnlyNotice.hidden = true;
   elements.pokerLobbyLink.href = '/poker/';
   elements.pokerV2SeatNo.value = '1';
   elements.pokerV2BuyIn.value = '100';
@@ -343,7 +345,8 @@ function createHarness(options = {}){
       const query = String(url).split("?")[1] || "";
       const requestedTableId = new URLSearchParams(query).get("tableId") || "table-1";
       const access = options.tableAccess || { tableId: requestedTableId, buyIn: 100, allowed: true, rejoin: false, reason: "available" };
-      return { ok: true, status: 200, json: async () => ({ tableAccess: { ...access, tableId: access.tableId || requestedTableId } }) };
+      const extraBody = options.progressionBody && typeof options.progressionBody === "object" ? options.progressionBody : {};
+      return { ok: true, status: 200, json: async () => ({ ...extraBody, tableAccess: { ...access, tableId: access.tableId || requestedTableId } }) };
     }),
     Date: FakeDate,
     atob(value){ return Buffer.from(String(value), 'base64').toString('binary'); },
@@ -855,34 +858,95 @@ test('poker v2 tears down the previous user socket and ignores stale access pref
   assert.equal(harness.getDestroyCount(), 1, 'stale result must not restore the destroyed socket');
 });
 
-test('poker v2 lets a locked-tier viewer observe the table but keeps authoritative seat denial', async () => {
+test('poker v2 lets a view-only viewer observe the table without Join, intro, or auto-join', async () => {
   const harness = createHarness({
-    tableAccess: { tableId: 'table-1', buyIn: 500, allowed: false, viewAllowed: true, rejoin: false, reason: 'buy_in_tier_locked' },
-    sendJoin(payload){
-      assert.equal(payload.buyIn, 500, 'the join command should use the authoritative table buy-in');
-      const error = new Error('buy_in_tier_locked');
-      error.code = 'buy_in_tier_locked';
-      error.requiredBankroll = 550;
-      error.balance = 500;
-      error.buyIn = 500;
-      return Promise.reject(error);
-    }
+    search: '?tableId=table-1&autoJoin=1',
+    sessionStorageEntries: {
+      'poker:pendingJoin:user-1:table-1': JSON.stringify({
+        requestId: 'req_pending_view_only',
+        payload: { tableId: 'table-1', buyIn: 500, autoSeat: true, preferredSeatNo: 1 }
+      })
+    },
+    tableAccess: { tableId: 'table-1', buyIn: 500, allowed: false, viewAllowed: true, rejoin: false, reason: 'buy_in_tier_locked' }
   });
   harness.fireDomContentLoaded();
   await harness.flush();
 
-  assert.equal(harness.getCreateCount(), 1, 'a locked-tier user should still start the live viewer');
+  assert.equal(harness.getCreateCount(), 1, 'a view-only user should still start the live viewer');
   sendInitialTableSnapshot(harness, { buyIn: 500 });
   await harness.flush();
-  await waitFor(() => harness.elements.pokerV2JoinBtn.hidden === false);
-  assert.equal(harness.elements.pokerV2JoinBtn.textContent, 'Join');
-
-  harness.elements.pokerV2JoinBtn.click();
+  harness.advanceTime(2000);
   await harness.flush();
 
-  assert.equal(harness.joinPayloads.length, 1, 'the viewer should still be able to attempt the authoritative seat command');
-  assert.equal(harness.elements.pokerV2ErrorText.textContent, 'You need at least 550 CH to unlock 500 CH tables.');
-  assert.equal(harness.elements.pokerV2JoinBtn.hidden, false, 'a rejected locked-tier seat should make Join actionable again');
+  assert.equal(harness.elements.pokerV2JoinBtn.hidden, true, 'view-only mode must hide Join');
+  assert.equal(harness.elements.pokerV2JoinBtn.disabled, true, 'view-only mode must disable Join');
+  assert.equal(harness.elements.pokerSpectatorJoinIntro.hidden, true, 'view-only mode must not start spectator join intro');
+  assert.equal(harness.joinPayloads.length, 0, 'view-only mode must not send auto-join or pending-join commands');
+  assert.equal(harness.elements.pokerV2ViewOnlyNotice.hidden, false, 'view-only notice should be visible');
+  assert.equal(harness.elements.pokerV2ViewOnlyNotice.textContent, "View only: this table's buy-in tier is not available for your current bankroll.");
+
+  harness.elements.pokerV2JoinBtn._listeners.click[0]({ preventDefault(){}, stopPropagation(){}, target: harness.elements.pokerV2JoinBtn });
+  await harness.flush();
+  assert.equal(harness.joinPayloads.length, 0, 'manual click handler must ignore join in view-only mode');
+
+  const noAutoJoinHarness = createHarness({
+    tableAccess: { tableId: 'table-1', buyIn: 500, allowed: false, viewAllowed: true, rejoin: false, reason: 'buy_in_tier_locked' }
+  });
+  noAutoJoinHarness.fireDomContentLoaded();
+  await noAutoJoinHarness.flush();
+  sendInitialTableSnapshot(noAutoJoinHarness, { buyIn: 500 });
+  await noAutoJoinHarness.flush();
+  noAutoJoinHarness.advanceTime(2000);
+  await noAutoJoinHarness.flush();
+  assert.equal(noAutoJoinHarness.elements.pokerV2JoinBtn.hidden, true);
+  assert.equal(noAutoJoinHarness.elements.pokerSpectatorJoinIntro.hidden, true, 'view-only mode without autoJoin must not start spectator intro');
+});
+
+test('poker v2 shows tier-specific view-only notices for too-high and too-low bankroll and keeps allowed Join intact', async () => {
+  const tooHighHarness = createHarness({
+    search: '?tableId=table-1&autoJoin=1',
+    progressionBody: {
+      balance: 3100,
+      tiers: [{ buyIn: 100, unlocked: true, unlockBankroll: 100, available: false }]
+    },
+    tableAccess: { tableId: 'table-1', buyIn: 100, allowed: false, viewAllowed: true, rejoin: false, reason: 'buy_in_tier_locked' }
+  });
+  tooHighHarness.fireDomContentLoaded();
+  await tooHighHarness.flush();
+  sendInitialTableSnapshot(tooHighHarness, { buyIn: 100 });
+  await tooHighHarness.flush();
+  assert.equal(tooHighHarness.elements.pokerV2JoinBtn.hidden, true);
+  assert.equal(tooHighHarness.elements.pokerV2JoinBtn.disabled, true);
+  assert.equal(tooHighHarness.joinPayloads.length, 0);
+  assert.equal(tooHighHarness.elements.pokerV2ViewOnlyNotice.hidden, false);
+  assert.equal(tooHighHarness.elements.pokerV2ViewOnlyNotice.textContent, 'View only: 100 CH tables are unlocked but not available at your progression level.');
+
+  const tooLowHarness = createHarness({
+    progressionBody: {
+      balance: 500,
+      tiers: [{ buyIn: 500, unlocked: false, unlockBankroll: 550, available: false }]
+    },
+    tableAccess: { tableId: 'table-1', buyIn: 500, allowed: false, viewAllowed: true, rejoin: false, reason: 'buy_in_tier_locked' }
+  });
+  tooLowHarness.fireDomContentLoaded();
+  await tooLowHarness.flush();
+  sendInitialTableSnapshot(tooLowHarness, { buyIn: 500 });
+  await tooLowHarness.flush();
+  assert.equal(tooLowHarness.elements.pokerV2JoinBtn.hidden, true);
+  assert.equal(tooLowHarness.elements.pokerV2JoinBtn.disabled, true);
+  assert.equal(tooLowHarness.elements.pokerV2ViewOnlyNotice.hidden, false);
+  assert.equal(tooLowHarness.elements.pokerV2ViewOnlyNotice.textContent, 'View only: you need at least 550 CH to unlock 500 CH tables.');
+
+  const allowedHarness = createHarness({
+    search: '?tableId=table-1&autoJoin=1',
+    tableAccess: { tableId: 'table-1', buyIn: 500, allowed: true, rejoin: false, reason: 'available' }
+  });
+  allowedHarness.fireDomContentLoaded();
+  await allowedHarness.flush();
+  sendInitialTableSnapshot(allowedHarness, { buyIn: 500 });
+  await allowedHarness.flush();
+  assert.equal(allowedHarness.elements.pokerV2ViewOnlyNotice.hidden, true, 'allowed table must hide view-only notice');
+  assert.equal(allowedHarness.joinPayloads.length, 1, 'allowed table with autoJoin=1 should send join as before');
 });
 
 test('poker v2 ignores stale auth tokens and initial identity results', async () => {

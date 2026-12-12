@@ -502,6 +502,8 @@ html,body{height:100%;min-height:0;overflow:hidden;}
 .poker-live-error,.poker-live-notice{position:absolute;top:100%;left:0;right:auto;max-width:100px;padding:4px 6px;border-radius:6px;background:rgba(9,16,21,.94);font-size:10px;line-height:13px;overflow-wrap:anywhere;}
 .poker-live-notice{color:#e8d3a0;}
 .poker-live-notice[hidden]{display:none;}
+.poker-view-only-notice{position:absolute;top:calc(100% + 4px);right:0;left:auto;max-width:min(320px,calc(100% - 108px));padding:4px 8px;border:1px solid rgba(232,211,160,.34);border-radius:6px;background:rgba(9,16,21,.94);color:#e8d3a0;font-size:10px;line-height:13px;overflow-wrap:anywhere;pointer-events:none;}
+.poker-view-only-notice[hidden]{display:none;}
 @media (orientation:landscape){
 .poker-scene-viewport{overflow:visible;}
 .poker-live-topbar{display:grid;grid-template-columns:minmax(0,1fr) 190px minmax(0,1fr);}

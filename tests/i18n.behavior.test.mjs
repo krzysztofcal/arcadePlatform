@@ -55,6 +55,11 @@ const requiredKeys = [
   'adminTitle',
   'adminUnauthorized',
   'adminSearchPlaceholder',
+  'tableJoin',
+  'tableWatch',
+  'tableViewOnlyTooHigh',
+  'tableViewOnlyLocked',
+  'tableViewOnlyLockedGeneric',
 ];
 for (const key of requiredKeys){
   const value = sandbox.window.I18N.t(key);
