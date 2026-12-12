@@ -1,0 +1,117 @@
+# PR Risk Gate
+
+Low-risk (`T0`) documentation PRs from `arcade-code-agent[bot]` can merge without OWNER approval once independent AI review and metadata checks pass, while `T1` and `T2` PRs continue to require `@krzysztofcal` code-owner review.
+
+Source of truth:
+- Classifier & gate CLI: `scripts/ops/pr-risk-tier.mjs`
+- Code owners: `.github/CODEOWNERS`
+- Workflow: `.github/workflows/pr-risk-gate.yml`
+- Release train report: `scripts/ops/release-train-report.mjs`
+
+## Risk tiers
+
+| Tier | Scope | Review & merge requirement |
+| --- | --- | --- |
+| **T0** | Top-level unowned docs only (`docs/antigravity-evaluation.md`, `docs/*-plan.md`, `docs/*-audit.md`), excluding operational/financial/security keywords (`prod`, `release`, `deploy`, `restart`, `recovery`, `disaster`, `runbook`, `vps`, `ledger`, `migration`, `secret`, `billing`, `security`, `csp`, `guard`, `chips`, `escrow`), `<= 20` files, `<= 800` changed lines, non-truncated file list | No CODEOWNERS match. Eligible for auto-merge when non-draft, base `main`, author `arcade-code-agent[bot]`, and a valid `pr-risk-review` record for the current `head.sha` reports `p0=0`, `p1=0`, `p2=0`. |
+| **T1** | Standard changes not matching T0 or T2 (e.g. `js/`, `css/`, `portal/`, `tests/`, `specs/` other than `1159-*`/`1229-*`, non-T0 `docs/`, or T0-only PRs downgraded for size/truncation/empty list, or unknown/odd paths) | Owned by `* @krzysztofcal` in `.github/CODEOWNERS`. OWNER approval required (and downgraded T0-only PRs fail the gate in `enforce` mode because CODEOWNERS does not cover their paths). |
+| **T2** | High-risk surfaces: `ws-server/`, `ws-tests/`, `shared/`, `poker/`, `mobile/`, `supabase/`, `netlify/`, `netlify.toml`, `_headers`, `infra/`, `.github/`, `.claude/`, `.specify/`, `.agents/`, `scripts/`, `package.json`, `package-lock.json`, `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `skills.md`, `.gitattributes`, `.gitmodules`, `guard.config.json`, `docs/ops/`, top-level `docs/` with operational words, `specs/1159-*`, `specs/1229-*`, or any path containing `chips`, `ledger`, `billing`, `escrow`, `migration`, `secret` (case-insensitive) | Owned by `@krzysztofcal` in `.github/CODEOWNERS`. OWNER approval required. |
+
+Note: Both `filename` and `previous_filename` (for renames) are classified; PR tier is the maximum file tier.
+
+## How the gate works
+
+The workflow `.github/workflows/pr-risk-gate.yml` runs on `pull_request_target` (checking out only the base `main` branch with `persist-credentials: false`, never PR head code) and executes `node scripts/ops/pr-risk-tier.mjs gate`. It re-fetches the PR from GitHub REST API, paginates PR files (up to 3,000, setting `truncated: true` if capped), evaluates the gate, and creates or updates one `<!-- pr-risk-gate -->` summary comment authored by `github-actions[bot]`.
+
+### Modes: `shadow` vs `enforce`
+
+- **`shadow` (default):** Always concludes `success` while logging in the decision packet what `enforce` would decide.
+- **`enforce`:**
+  - `T1`/`T2` PRs with owned files conclude `success` (`OWNER code-owner review required (enforced by GitHub ruleset)`).
+  - `T0` PRs conclude `success` only when `t0AutoMergeEligible` is `true`; otherwise they conclude `failure` with the exact reasons.
+  - Any PR with no CODEOWNERS-owned files that was downgraded from `T0` to `T1` (`>20` files, `>800` lines, empty, or truncated) also concludes `failure` so unowned large PRs cannot bypass review.
+
+### Review record format (AND with CODEOWNERS)
+
+To satisfy `T0` auto-merge eligibility, the PR description (`body`) must contain a review record block (the **last** block in the body wins):
+
+```markdown
+<!-- pr-risk-review
+head: <40-hex-sha>
+reviewer: <1-200 char reviewer identifier>
+p0: 0
+p1: 0
+p2: 0
+-->
+```
+
+`p0`, `p1`, and `p2` must be non-negative integers equal to `0`, and `head` must match the current PR `head.sha`. Both requirements apply together (`AND`): `.github/CODEOWNERS` enforces `@krzysztofcal` approval on every non-T0 path, while `PR Risk Gate` verifies that unowned T0 PRs stay within T0 scope and have a clean independent review for the exact HEAD commit.
+
+### What agents may do with T0
+
+- Agents (`arcade-code-agent[bot]`) may enable auto-merge (squash) on a PR **only** when `PR Risk Gate` reports `t0AutoMergeEligible` (`T0`, non-draft, base `main`, author `arcade-code-agent[bot]`, valid current-HEAD review record with `p0=0, p1=0, p2=0`) and the repository switch `PR_T0_AUTOMERGE_ENABLED` in `AGENTS.md` is enabled.
+- Agents must never merge `T1`/`T2` PRs or bypass OWNER approval.
+
+## Release-train report
+
+Run locally against Git history (no network calls):
+
+```bash
+node scripts/ops/release-train-report.mjs --from release-20261203-47135517007
+```
+
+Options:
+- `--from <git-ref>` (required, typically the latest `release-*` tag)
+- `--to <git-ref>` (optional, default `origin/main`)
+- `--out <file.md>` (optional, writes Markdown to a file instead of stdout)
+
+The report classifies each first-parent commit in `from..to` by risk tier and CI impact (`scripts/ci-impact.mjs`), and summarizes whether WS Production deploy (`deploy_ws`) is needed, which `supabase/migrations/` files changed, which T2 changes need review, and whether WWW changes (`web`) occurred.
+
+## OWNER activation (Termux)
+
+Note: Until step 3 is applied, nothing becomes easier to merge (`required_approving_review_count: 1` still requires one approval on every PR). Run these steps in Termux using your logged-in `gh` CLI:
+
+1. Switch the workflow mode variable to `enforce`:
+
+```bash
+gh variable set PR_RISK_GATE_MODE --body enforce -R krzysztofcal/arcadePlatform
+```
+
+2. Enable repository auto-merge:
+
+```bash
+gh api -X PATCH repos/krzysztofcal/arcadePlatform -F allow_auto_merge=true
+```
+
+3. Update ruleset `27014940` ("main requires OWNER code owner review"): set `required_approving_review_count` from `1` to `0` while keeping `require_code_owner_review: true`:
+
+```bash
+gh api repos/krzysztofcal/arcadePlatform/rulesets/27014940 \
+  | jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | if .type == "pull_request" then .parameters.required_approving_review_count = 0 | .parameters.require_code_owner_review = true else . end]}' \
+  | gh api -X PUT repos/krzysztofcal/arcadePlatform/rulesets/27014940 --input -
+```
+
+4. Update ruleset `12958021` ("main is protected"): add required status check context `PR Risk Gate` (`integration_id: 15368`) next to `actionlint`:
+
+```bash
+gh api repos/krzysztofcal/arcadePlatform/rulesets/12958021 \
+  | jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | if .type == "required_status_checks" then .parameters.required_status_checks = ((.parameters.required_status_checks // []) + [{context: "PR Risk Gate", integration_id: 15368}] | unique_by(.context)) else . end]}' \
+  | gh api -X PUT repos/krzysztofcal/arcadePlatform/rulesets/12958021 --input -
+```
+
+5. Merge the `AGENTS.md` switch PR flipping `PR_T0_AUTOMERGE_ENABLED: true`.
+
+### Rollback
+
+Reverse each step in order:
+
+```bash
+gh variable set PR_RISK_GATE_MODE --body shadow -R krzysztofcal/arcadePlatform
+gh api repos/krzysztofcal/arcadePlatform/rulesets/27014940 \
+  | jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | if .type == "pull_request" then .parameters.required_approving_review_count = 1 else . end]}' \
+  | gh api -X PUT repos/krzysztofcal/arcadePlatform/rulesets/27014940 --input -
+gh api repos/krzysztofcal/arcadePlatform/rulesets/12958021 \
+  | jq '{name, target, enforcement, bypass_actors, conditions, rules: [.rules[] | if .type == "required_status_checks" then .parameters.required_status_checks = [.parameters.required_status_checks[] | select(.context != "PR Risk Gate")] else . end]}' \
+  | gh api -X PUT repos/krzysztofcal/arcadePlatform/rulesets/12958021 --input -
+```
+
+Also revert `PR_T0_AUTOMERGE_ENABLED` to `false` in `AGENTS.md` (and optionally set `allow_auto_merge=false`).
