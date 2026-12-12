@@ -55,13 +55,18 @@
     var el=document.getElementById(id);
     if(el)el.textContent=labels[id];
   });
-  document.getElementById('pokerMenuToggle')?.setAttribute('aria-label','Menu stołu');
-  document.getElementById('pokerSocialSettingsClose')?.setAttribute('aria-label','Zamknij ustawienia stołu');
-  document.getElementById('pokerHandInfoClose')?.setAttribute('aria-label','Zamknij układy pokerowe');
+  function describe(id, text){
+    var control = document.getElementById(id);
+    if (control) control.setAttribute('aria-label', text);
+  }
+  describe('pokerMenuToggle', 'Menu stołu');
+  describe('pokerSocialSettingsClose', 'Zamknij ustawienia stołu');
+  describe('pokerHandInfoClose', 'Zamknij układy pokerowe');
   var hint=document.querySelector('#pokerSocialSettingsPanel .poker-social-settings__hint');
   if(hint)hint.textContent='Żetony offline i gra są zapisane na tym urządzeniu, niezależnie od CH online. Wyczyszczenie danych aplikacji usuwa postęp offline.';
   [['pokerReactionBubblesPreference','Dymki reakcji'],['pokerReactionHistoryPreference','Historia reakcji'],['pokerBotReactionsPreference','Reakcje botów']].forEach(function(pair){
-    var label=document.getElementById(pair[0])?.nextSibling;
-    if(label?.nodeType===3)label.textContent=' '+pair[1];
+    var input = document.getElementById(pair[0]);
+    var label = input && input.nextSibling;
+    if(label && label.nodeType===3)label.textContent=' '+pair[1];
   });
 })();
