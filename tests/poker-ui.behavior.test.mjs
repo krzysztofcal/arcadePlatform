@@ -578,16 +578,120 @@ assert.equal(lobbyHarness.getRequestLobbySnapshotCalls(), 1, 'lobby refresh shou
   });
   const lockedTableRow = lockedCreateHarness.elements.pokerTableList.children[0];
   const lockedOpenButton = lockedTableRow.children[5];
-  assert.equal(lockedOpenButton.textContent, 'Open', 'a valid locked-tier table should remain viewable');
+  const lockedNote = lockedTableRow.children[6];
+  assert.equal(lockedTableRow.dataset.access, 'view', 'a valid locked-tier table row should be classified as view');
+  assert.match(lockedTableRow.className, /\bpoker-table-row--view-only\b/, 'a view-only row should carry the view-only modifier class');
+  assert.equal(lockedOpenButton.textContent, 'Watch', 'a valid locked-tier table should display Watch');
+  assert.equal(lockedOpenButton.dataset.access, 'view', 'a valid locked-tier button should mark data-access=view');
+  assert.match(lockedOpenButton.className, /\bpoker-btn--secondary\b/, 'a view-only button should use secondary styling');
   assert.equal(lockedOpenButton.disabled, false, 'viewing a locked-tier table must not require bankroll progression');
+  assert.ok(lockedNote && lockedNote.className === 'poker-table-row__note', 'view-only row should include a reason note');
+  assert.equal(lockedNote.textContent, 'View only: this tier is locked.');
   lockedCreateHarness.elements.pokerTableList._listeners.click[0]({ target: lockedOpenButton });
-  assert.match(lockedCreateHarness.getLocationHref(), /tableId=table-view-locked/, 'locked-tier Open should route to the table viewer');
+  assert.match(lockedCreateHarness.getLocationHref(), /tableId=table-view-locked/, 'locked-tier Watch should route to the table viewer');
 
   lockedCreateHarness.elements.pokerCreate.click();
   await new Promise((resolve) => setTimeout(resolve, 0));
   const lockedCreateRequest = lockedCreateHarness.fetchRequests.find((entry) => entry.url.includes('poker-create-table'));
   assert.ok(lockedCreateRequest, 'create-table should reach the endpoint for a locked tier');
   assert.equal(JSON.parse(lockedCreateRequest.options.body).buyIn, 500);
+}
+
+{
+  const mixedProgression = {
+    availableBuyIns: [1000, 500],
+    rejoinableTableIds: ['table-rejoin-100'],
+    pokerAccess: {
+      automaticClass: 'NORMAL',
+      override: 'AUTO',
+      effectiveClass: 'NORMAL',
+      revision: 1,
+    },
+    tiers: [
+      { buyIn: 100, available: false, unlocked: true, unlockBankroll: 100, stakes: { sb: 1, bb: 2 } },
+      { buyIn: 500, available: true, unlocked: true, unlockBankroll: 550, stakes: { sb: 5, bb: 10 } },
+      { buyIn: 1000, available: true, unlocked: true, unlockBankroll: 1100, stakes: { sb: 10, bb: 20 } },
+      { buyIn: 5000, available: false, unlocked: false, unlockBankroll: 5500, stakes: { sb: 50, bb: 100 } }
+    ],
+    balance: 3100,
+    highestUnlockedBuyIn: 1000,
+    highestUnlockedIndex: 2
+  };
+  const accessHarness = loadLobbyHarness({
+    fetchResponse: async (url) => {
+      if (url.includes('poker-progression')) return { ok: true, status: 200, json: async () => mixedProgression };
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  accessHarness.getLobbyOptions().onLobbySnapshot({
+    kind: 'lobby_snapshot',
+    initial: true,
+    payload: {
+      tables: [
+        { tableId: 'table-join-500', status: 'OPEN', buyIn: 500, seatCount: 1, maxPlayers: 6, stakes: { sb: 5, bb: 10 } },
+        { tableId: 'table-view-too-high', status: 'OPEN', buyIn: 100, seatCount: 2, maxPlayers: 6, stakes: { sb: 1, bb: 2 } },
+        { tableId: 'table-view-too-low', status: 'OPEN', buyIn: 5000, seatCount: 0, maxPlayers: 6, stakes: { sb: 50, bb: 100 } },
+        { tableId: 'table-rejoin-100', status: 'OPEN', buyIn: 100, seatCount: 3, maxPlayers: 6, stakes: { sb: 1, bb: 2 } },
+        { tableId: 'table-unavailable-slow', status: 'OPEN', buyIn: 500, slowOnly: true, seatCount: 0, maxPlayers: 6, stakes: { sb: 5, bb: 10 } }
+      ]
+    }
+  });
+
+  const rows = accessHarness.elements.pokerTableList.children;
+  assert.equal(rows.length, 5);
+
+  const joinRow = rows[0];
+  const joinBtn = joinRow.children[5];
+  assert.equal(joinRow.dataset.access, 'join');
+  assert.equal(joinBtn.dataset.access, 'join');
+  assert.equal(joinBtn.textContent, 'Join');
+  assert.match(joinBtn.className, /\bpoker-btn--primary\b/);
+  assert.equal(joinBtn.disabled, false);
+  assert.equal(joinRow.children.length, 6, 'joinable row should not render a view-only note');
+  accessHarness.elements.pokerTableList._listeners.click[0]({ target: joinBtn });
+  assert.match(accessHarness.getLocationHref(), /tableId=table-join-500/);
+
+  const tooHighRow = rows[1];
+  const tooHighBtn = tooHighRow.children[5];
+  assert.equal(tooHighRow.dataset.access, 'view');
+  assert.match(tooHighRow.className, /\bpoker-table-row--view-only\b/);
+  assert.equal(tooHighBtn.dataset.access, 'view');
+  assert.equal(tooHighBtn.textContent, 'Watch');
+  assert.match(tooHighBtn.className, /\bpoker-btn--secondary\b/);
+  assert.equal(tooHighBtn.disabled, false);
+  assert.equal(tooHighRow.children[6].className, 'poker-table-row__note');
+  assert.equal(tooHighRow.children[6].textContent, 'View only: your bankroll is above this tier.');
+  accessHarness.elements.pokerTableList._listeners.click[0]({ target: tooHighBtn });
+  assert.match(accessHarness.getLocationHref(), /tableId=table-view-too-high/);
+
+  const tooLowRow = rows[2];
+  const tooLowBtn = tooLowRow.children[5];
+  assert.equal(tooLowRow.dataset.access, 'view');
+  assert.equal(tooLowBtn.textContent, 'Watch');
+  assert.equal(tooLowBtn.disabled, false);
+  assert.equal(tooLowRow.children[6].textContent, 'View only: unlock 5500 CH bankroll to join.');
+
+  const rejoinRow = rows[3];
+  const rejoinBtn = rejoinRow.children[5];
+  assert.equal(rejoinRow.dataset.access, 'join', 'rejoinable table in non-available tier should classify as join');
+  assert.equal(rejoinBtn.dataset.access, 'join');
+  assert.equal(rejoinBtn.textContent, 'Join');
+  assert.match(rejoinBtn.className, /\bpoker-btn--primary\b/);
+  assert.equal(rejoinBtn.disabled, false);
+  assert.equal(rejoinRow.children.length, 6);
+  accessHarness.elements.pokerTableList._listeners.click[0]({ target: rejoinBtn });
+  assert.match(accessHarness.getLocationHref(), /tableId=table-rejoin-100/);
+
+  const unavailableRow = rows[4];
+  const unavailableBtn = unavailableRow.children[5];
+  assert.equal(unavailableRow.dataset.access, 'unavailable');
+  assert.match(unavailableRow.className, /\bpoker-table-row--locked\b/);
+  assert.equal(unavailableBtn.dataset.access, 'unavailable');
+  assert.equal(unavailableBtn.textContent, 'Unavailable');
+  assert.equal(unavailableBtn.disabled, true);
 }
 
 {

@@ -1736,10 +1736,10 @@
         accessHelp.dataset.i18n = 'tableAccessHelp';
         accessHelp.textContent = t('tableAccessHelp', accessHelp.textContent);
       }
-      document.addEventListener('langchange', function(){
-        if (tableList && tableList.querySelector('.poker-table-row')) renderTables(lobbyTables);
-      });
     }
+    document.addEventListener('langchange', function(){
+      if (tableList && typeof tableList.querySelector === 'function' && tableList.querySelector('.poker-table-row')) renderTables(lobbyTables);
+    });
     var pokerProgressionLocked = document.getElementById('pokerProgressionLocked');
     var pokerProgressionContent = document.getElementById('pokerProgressionContent');
     var createDialog = document.getElementById('pokerCreateDialog');
@@ -2763,23 +2763,43 @@
       return !!(actual && expected && actual.sb === expected.sb && actual.bb === expected.bb);
     }
 
-    function canViewLobbyTable(table){
-      if (!progressionState || !table) return false;
+    function classifyLobbyTableAccess(table){
+      if (!progressionState || !table) return { access: 'unavailable', tier: null };
       var tableId = typeof table.tableId === 'string' ? table.tableId : table.id;
-      if (Array.isArray(progressionState.rejoinableTableIds) && progressionState.rejoinableTableIds.includes(tableId)) return true;
+      var buyIn = Number(table.buyIn);
+      var tier = Array.isArray(progressionState.tiers) ? progressionState.tiers.find(function(item){ return Number(item.buyIn) === buyIn; }) : null;
+      if (Array.isArray(progressionState.rejoinableTableIds) && progressionState.rejoinableTableIds.includes(tableId)){
+        return { access: 'join', tier: tier };
+      }
       var effectiveClass = progressionState.pokerAccess && progressionState.pokerAccess.effectiveClass;
-      if (effectiveClass !== 'NORMAL' && effectiveClass !== 'SLOW' && effectiveClass !== 'RESTRICTED') return false;
-      if (effectiveClass === 'SLOW' && table.slowOnly !== true) return false;
-      if (effectiveClass === 'NORMAL' && table.slowOnly === true) return false;
+      if (effectiveClass !== 'NORMAL' && effectiveClass !== 'SLOW' && effectiveClass !== 'RESTRICTED') return { access: 'unavailable', tier: null };
+      if (effectiveClass === 'SLOW' && table.slowOnly !== true) return { access: 'unavailable', tier: null };
+      if (effectiveClass === 'NORMAL' && table.slowOnly === true) return { access: 'unavailable', tier: null };
       var restrictedBotCount = Number(table.botCount);
       if (effectiveClass === 'RESTRICTED'
         && (table.slowOnly === true
           || table.lifecycleKind === 'CONTINUOUS_BOT'
           || !Number.isInteger(restrictedBotCount)
-          || restrictedBotCount !== 0)) return false;
-      var buyIn = Number(table.buyIn);
-      var tier = Array.isArray(progressionState.tiers) ? progressionState.tiers.find(function(item){ return Number(item.buyIn) === buyIn; }) : null;
-      return !!(tier && isCanonicalTableForTier(table, tier));
+          || restrictedBotCount !== 0)) return { access: 'unavailable', tier: null };
+      if (!tier || !isCanonicalTableForTier(table, tier)) return { access: 'unavailable', tier: null };
+      var isAvailableBuyIn = Array.isArray(progressionState.availableBuyIns)
+        && progressionState.availableBuyIns.some(function(item){ return Number(item) === buyIn; });
+      return { access: isAvailableBuyIn ? 'join' : 'view', tier: tier };
+    }
+
+    function canViewLobbyTable(table){
+      return classifyLobbyTableAccess(table).access !== 'unavailable';
+    }
+
+    function lobbyViewOnlyNoteText(tier){
+      if (tier && tier.unlocked === true){
+        return t('tableViewOnlyTooHigh', 'View only: your bankroll is above this tier.');
+      }
+      var unlockBankroll = tier ? Number(tier.unlockBankroll) : NaN;
+      if (Number.isSafeInteger(unlockBankroll) && unlockBankroll > 0){
+        return t('tableViewOnlyLocked', 'View only: unlock {amount} CH bankroll to join.').replace('{amount}', formatChips(unlockBankroll));
+      }
+      return t('tableViewOnlyLockedGeneric', 'View only: this tier is locked.');
     }
 
     function renderTables(tables){
@@ -2816,12 +2836,26 @@
         if (tbl.slowOnly === true){
           statusEl.textContent += ' · SLOW';
         }
+        var classification = classifyLobbyTableAccess(tbl);
+        var access = classification.access;
+        row.dataset.access = access;
         var openBtn = document.createElement('button');
+        openBtn.type = 'button';
         openBtn.className = 'poker-btn';
         openBtn.dataset.open = tableId;
-        openBtn.textContent = t('open', 'Open');
-        var canView = canViewLobbyTable(tbl);
-        if (!canView){
+        openBtn.dataset.access = access;
+        var noteEl = null;
+        if (access === 'join'){
+          openBtn.className += ' poker-btn--primary';
+          openBtn.textContent = t('tableJoin', 'Join');
+        } else if (access === 'view'){
+          row.className += ' poker-table-row--view-only';
+          openBtn.className += ' poker-btn--secondary';
+          openBtn.textContent = t('tableWatch', 'Watch');
+          noteEl = document.createElement('div');
+          noteEl.className = 'poker-table-row__note';
+          noteEl.textContent = lobbyViewOnlyNoteText(classification.tier);
+        } else {
           row.className += ' poker-table-row--locked';
           openBtn.textContent = 'Unavailable';
           openBtn.title = 'This table tier is not available for your current bankroll.';
@@ -2852,7 +2886,7 @@
           if (phase === 'OPEN') phase = t('tableOpenStatus', 'Open');
           if (phase === 'POSTING_BLINDS') phase = t('tablePosting', 'Posting blinds');
           statusEl.textContent = phase + (tbl.slowOnly === true ? ' · ' + t('tableSlow', 'Slow') : '');
-          if (!canView){
+          if (access === 'unavailable'){
             openBtn.textContent = t('tableUnavailable', 'Unavailable');
             openBtn.title = t('tableAccessHelp', 'Table access is restricted.');
           }
@@ -2863,6 +2897,7 @@
         row.appendChild(seatsEl);
         row.appendChild(statusEl);
         row.appendChild(openBtn);
+        if (noteEl) row.appendChild(noteEl);
         tableList.appendChild(row);
       });
     }

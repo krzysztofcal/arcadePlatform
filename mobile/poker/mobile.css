@@ -101,6 +101,10 @@ body.mobile-poker-navigation:has(#accountPanel:not([hidden])) .xp-header{margin:
 .profile-row #privacyCenter .account-privacy__head{flex-wrap:wrap}
 .profile-row .account-privacy__copy{min-width:min(160px,100%)}
 .profile-row .lang-btn{min-height:44px}
+body.mobile-poker-navigation #pokerTableList .poker-table-row--view-only{grid-template-areas:"felt buy blinds" "state state id" "note note note" "action action action"}
+body.mobile-poker-navigation #pokerTableList .poker-table-row__note{grid-area:note;margin:0;font:500 12px/1.35 Poppins,sans-serif;color:var(--mu)}
+body.mobile-poker-navigation #pokerTableList .poker-btn--secondary{background:transparent;color:var(--tx);border:1px solid var(--bd)}
+body.mobile-poker-navigation #pokerTableList .poker-btn--secondary:hover:not(:disabled){background:var(--glow);border-color:var(--ac)}
 @media(min-width:640px) and (orientation:landscape){
 .profile-hero{grid-template-columns:auto minmax(0,1fr) minmax(0,40%);padding:10px 16px}
 .profile-hero #publicProfileUrl{grid-column:3;border:0;border-left:1px solid #766947;padding-left:16px;justify-content:center}
