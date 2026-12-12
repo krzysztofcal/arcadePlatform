@@ -249,6 +249,56 @@
 .poker-progression-row--unavailable{border:1px solid rgba(247,201,72,.2);}
 
 .poker-progression-row__detail{color:var(--muted); text-align:right;}
+body.mobile-poker-navigation:has(#pokerProgressionView:not([hidden])) .shell{padding-top:0;row-gap:0;}
+body.mobile-poker-navigation .poker-page:has(#pokerProgressionView:not([hidden])){padding:0 2px 80px;}
+.mobile-progress{--mint:#54e5bb;font-variant-numeric:tabular-nums;font-family:system-ui,sans-serif;}
+.mobile-progress #pokerProgressTitle{margin:0 0 10px!important;font:700 22px system-ui,sans-serif;}
+.mobile-progress h3{margin:16px 0 8px;font-size:17px;}
+.mobile-progress .poker-progression-card{padding:16px;border:1px solid #32625e;border-radius:20px;background:url(assets/chips/chip-yellow-5.png) right 48px top 26px/48px auto no-repeat,url(assets/chips/chip-green-5.png) right 12px top 9px/60px auto no-repeat,linear-gradient(125deg,#113a37,#14242c 62%,#151f29);}
+.mobile-progress .poker-progression-card.long-balance{background:#142c31;}
+.mobile-progress #pokerProgressBankroll{font-family:system-ui,sans-serif;font-weight:750;line-height:1.2;overflow-wrap:anywhere;}
+.mobile-progress .long-balance #pokerProgressBankroll{font-size:23px!important;}
+.mobile-progress #pokerProgressBankroll span{font-size:20px;color:var(--mint);}
+.mobile-progress .sub,.mobile-progress .progress-pair{font-size:14px;color:#c6d3db;}
+.mobile-progress #progressGoal{display:grid;grid-template-columns:1fr auto;align-items:center;gap:8px 12px;border-top:1px solid #746744;padding-top:12px;}
+.mobile-progress .progress-pair,.mobile-progress #pokerProgressBankrollSub{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;}
+.mobile-progress #progressGoal .progress-pair{grid-column:1/-1;flex-wrap:wrap;}
+.mobile-progress .progress-pair strong{color:#f4f8fc;white-space:nowrap;}
+.mobile-progress #progressNextAmount{font-size:17px;}
+.mobile-progress #pokerProgressBar{height:9px;background:#0a151d;}
+.mobile-progress #pokerProgressBarFill{background:linear-gradient(90deg,#16b994,var(--mint));}
+.mobile-progress #progressPercent{color:var(--mint);font-size:15px;}
+.mobile-progress #pokerProgressBankrollSub{flex-wrap:wrap;font-size:13px;font-weight:600;color:var(--mint);}
+.mobile-progress #pokerProgressBankrollSub span{color:#c6d3db;}
+.mobile-progress #progressAvailable{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(126px,100%),1fr));gap:8px;font-size:14px;}
+.mobile-progress .progress-choice{display:grid;align-content:center;justify-items:center;gap:4px;padding:12px 4px;border:1px solid #364553;border-radius:15px;background:#16232e;font-size:12px;text-align:center;color:#c6d3db;}
+.mobile-progress .progress-choice strong{font-size:clamp(14px,4.4vw,18px);overflow-wrap:anywhere;color:#fff;}
+.mobile-progress .progress-choice strong:before{content:"";display:inline-block;width:12px;height:12px;border:3px dashed currentColor;box-shadow:0 0 0 1px currentColor,inset 0 0 0 1px currentColor;border-radius:50%;vertical-align:-2px;margin-right:6px;color:#b1c2d0;}
+.mobile-progress .highest{color:var(--mint);background:#10342f;border-color:#299e83;}
+.mobile-progress .highest strong:before{color:var(--mint);}
+.mobile-progress .poker-progression-roadmap{gap:0;}
+.mobile-progress .poker-progression-roadmap .progress-pair{position:relative;padding:11px 0 11px 27px;font-size:13px;text-align:right;flex-wrap:wrap;}
+.mobile-progress .poker-progression-roadmap .progress-pair:before{content:"";position:absolute;left:1px;top:calc(50% - 2px);width:12px;height:10px;border-radius:2px;background:#e6bc72;}
+.mobile-progress .poker-progression-roadmap .progress-pair:after{content:"";position:absolute;left:3px;top:calc(50% - 9px);width:8px;height:9px;border:2px solid #e6bc72;border-radius:6px 6px 0 0;}
+.mobile-progress .poker-progression-roadmap .unlocked:after{left:9px;}
+.mobile-progress .poker-progression-roadmap span{flex:1 1 115px;}
+.mobile-progress .progress-pair:not([hidden])~.progress-pair,.mobile-progress #progressToggle{border-top:1px solid #2d3b46;}
+.mobile-progress #progressToggle{width:100%;min-height:44px;background:transparent;color:var(--mint);font:inherit;font-weight:600;font-size:14px;border-width:1px 0 0;}
+.mobile-progress #progressToggle:after{content:"";display:inline-block;width:8px;height:8px;margin:0 0 3px 10px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg);}
+.mobile-progress #progressToggle[aria-expanded=true]:after{transform:rotate(225deg);vertical-align:-3px;}
+.mobile-progress>.sub{text-align:center;}
+@media(min-width:640px) and (orientation:landscape){
+.mobile-progress{display:grid;grid-template-columns:1fr 1fr;column-gap:16px;align-items:start;}
+.mobile-progress #pokerProgressTitle,.mobile-progress .poker-progression-celebration{grid-column:1/-1;}
+.mobile-progress .poker-progression-card{grid-column:1;grid-row:2/4;}
+.mobile-progress #progressOthers{grid-column:2;grid-row:2;margin-top:0;}
+.mobile-progress #progressOthers+.card{grid-column:2;grid-row:3/6;}
+.mobile-progress #pokerProgressTitle{font-size:18px;margin-bottom:4px!important;}
+.mobile-progress .poker-progression-card{padding:9px 12px;margin-bottom:0!important;background-size:35px auto,42px auto,auto;background-position:right 35px top 14px,right 9px top 5px,center;}
+.mobile-progress #pokerProgressBankroll{font-size:23px!important;margin-bottom:4px!important;}
+.mobile-progress #progressGoal{padding-top:5px;row-gap:2px;}
+.mobile-progress #progressOptions,.mobile-progress>.sub{grid-column:1;}
+}
 
 .poker-actions-row{display:flex; align-items:center; flex-wrap:wrap; gap:6px;}
 

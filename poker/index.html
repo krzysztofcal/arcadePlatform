@@ -234,6 +234,9 @@
         <div class="card poker-progression-card" style="margin-bottom:18px;">
           <div class="sub" data-i18n="currentBankroll">Current bankroll</div>
           <div id="pokerProgressBankroll" class="h1" style="font-size:34px;margin:2px 0 10px">— <span style="font-size:16px;color:var(--gold)">CH</span></div>
+          <div id="progressGoal" hidden>
+            <div class="progress-pair"><span data-i18n="progressNext">Next buy-in</span><strong id="progressNextAmount"></strong></div>
+          </div>
           <div class="bar g" id="pokerProgressBar"><i id="pokerProgressBarFill" style="width:0%"></i></div>
           <div class="sub" style="margin-top:8px" id="pokerProgressBankrollSub"></div>
         </div>
@@ -241,10 +244,16 @@
         <div id="pokerProgressCelebration" class="poker-progression-celebration" role="status" hidden></div>
 
         <h2 id="pokerProgressTitle" class="h2" style="margin:16px 0 10px;" data-i18n="progressRoadmap">Progress Roadmap</h2>
+        <div id="progressOptions" hidden>
+          <h3 data-i18n="progressOptions">Available buy-ins</h3>
+          <div id="progressAvailable"></div>
+        </div>
+        <h3 id="progressOthers" data-i18n="progressOthers" hidden>Other tiers</h3>
         <div class="card" style="padding:6px 16px;">
           <div id="pokerProgressRoadmap" class="poker-progression-roadmap">
             <div class="poker-loading">Loading progression...</div>
           </div>
+          <button type="button" id="progressToggle" aria-expanded="false" aria-controls="pokerProgressRoadmap" hidden>Show all tiers</button>
         </div>
         <div class="sub" style="font-size:13px;margin-top:8px" data-i18n="progressionHelp">Further tiers up to 5,000,000 CH. Single Player: max buy-in 1,000 CH.</div>
       </div>

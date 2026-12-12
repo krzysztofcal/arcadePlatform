@@ -2186,7 +2186,9 @@
       if (!progressionCelebration) return;
       var highest = Number(data && data.availableBuyIns && data.availableBuyIns[0]);
       if (!Number.isSafeInteger(highest) || highest <= 0) return;
-      progressionCelebration.textContent = '🎉 Congratulations! ' + formatChips(highest) + ' CH tables unlocked.';
+      progressionCelebration.textContent = progressToggle
+        ? window.I18N.format('progressUnlocked', {amount:progressNumber(highest) + ' CH'})
+        : '🎉 Congratulations! ' + formatChips(highest) + ' CH tables unlocked.';
       progressionCelebration.hidden = false;
       if (progressionCelebrationTimer) clearTimeout(progressionCelebrationTimer);
       progressionCelebrationTimer = setTimeout(function(){
@@ -2375,9 +2377,103 @@
       }
     }
 
+    // Android presentation only. The server owns the order, unlocks and current availability.
+    var progressToggle = window.MOBILE_POKER_CONFIG && document.getElementById('progressToggle');
+    var progressError = false;
+    if (progressToggle){
+      pokerProgressionContent.classList.add('mobile-progress');
+      pokerProgressionContent.prepend(document.getElementById('pokerProgressTitle'));
+      var meter = document.getElementById('pokerProgressBar');
+      var progressPercent = document.createElement('strong');
+      progressPercent.id = 'progressPercent';
+      document.getElementById('progressGoal').append(meter, progressPercent);
+      progressToggle.addEventListener('click', function(){
+        progressToggle.setAttribute('aria-expanded', String(progressToggle.getAttribute('aria-expanded') !== 'true'));
+        renderMobileProgress(progressionState);
+      });
+      document.addEventListener('langchange', function(){
+        renderMobileProgress(progressionState);
+      });
+      renderMobileProgress(null);
+    }
+
+    function progressNumber(value){
+      if (!Number.isSafeInteger(value)) return '—';
+      var formatted = value.toLocaleString('en-US');
+      return window.I18N.getLang() === 'pl' ? formatted.replace(/,/g, '\u00a0') : formatted;
+    }
+
+    function renderMobileProgress(data){
+      var tiers = data && Array.isArray(data.tiers) ? data.tiers : [];
+      var hasBalance = data && Number.isSafeInteger(data.balance);
+      var next = tiers.find(function(tier){ return !tier.unlocked; });
+      var goal = document.getElementById('progressGoal');
+      var sub = document.getElementById('pokerProgressBankrollSub');
+      var options = document.getElementById('progressAvailable');
+      var expanded = progressToggle.getAttribute('aria-expanded') === 'true';
+      var i18n = window.I18N;
+      progressionBankroll.parentNode.classList.toggle('long-balance', hasBalance && data.balance >= 100000);
+      progressionBankroll.textContent = hasBalance ? progressNumber(data.balance) : '—';
+      if (hasBalance){
+        var unit = document.createElement('span');
+        unit.textContent = ' CH';
+        progressionBankroll.appendChild(unit);
+      }
+      goal.hidden = !next;
+      sub.textContent = '';
+      if (next){
+        document.getElementById('progressNextAmount').textContent = progressNumber(next.buyIn) + ' CH';
+        document.getElementById('pokerProgressBarFill').style.width = next.progressPercent + '%';
+        progressPercent.textContent = next.progressPercent + '%';
+        sub.textContent = i18n.format('progressRemaining', {amount:progressNumber(next.remaining) + ' CH'});
+        var target = document.createElement('span');
+        target.textContent = i18n.format('progressGoal', {amount:progressNumber(next.unlockBankroll) + ' CH'});
+        sub.appendChild(target);
+      } else {
+        sub.textContent = i18n.t(tiers.length ? 'progressMax' : progressError ? 'progressFailed' : hasBalance ? 'progressEmpty' : 'progressLoading');
+      }
+
+      options.textContent = '';
+      progressionRoadmap.textContent = '';
+      document.getElementById('progressOptions').hidden = !tiers.length;
+      var others = tiers.filter(function(tier){ return !tier.available; });
+      var lastUnavailable = others.filter(function(tier){ return tier.unlocked; }).pop();
+      var compact = !expanded && others.length > 3;
+      var locked = 0;
+      tiers.forEach(function(tier){
+        var row = document.createElement('div');
+        var amount = document.createElement('strong');
+        var label = document.createElement('span');
+        amount.textContent = progressNumber(tier.buyIn) + ' CH';
+        row.append(amount, label);
+        if (tier.available){
+          var highest = data.availableBuyIns && tier.buyIn === data.availableBuyIns[0];
+          row.className = highest ? 'progress-choice highest' : 'progress-choice';
+          label.textContent = i18n.t(highest ? 'progressHighest' : 'progressAvailable');
+          options.appendChild(row);
+        } else {
+          row.className = tier.unlocked ? 'progress-pair unlocked' : 'progress-pair';
+          if (!tier.unlocked) locked++;
+          row.hidden = compact && (tier.unlocked ? tier !== lastUnavailable : locked > 2);
+          label.textContent = tier.unlocked ? i18n.t('progressUnavailable')
+            : i18n.format('progressRequires', {amount:progressNumber(tier.unlockBankroll) + ' CH'}) + (!compact ? ' · ' + tier.progressPercent + '%' : '');
+          progressionRoadmap.appendChild(row);
+        }
+      });
+      if (!options.childElementCount) options.textContent = i18n.t('progressNone');
+      var empty = !progressionRoadmap.childElementCount;
+      progressionRoadmap.parentNode.hidden = empty;
+      document.getElementById('progressOthers').hidden = empty;
+      progressToggle.hidden = others.length <= 3;
+      progressToggle.textContent = i18n.t(expanded ? 'progressHide' : 'progressShow');
+    }
+
     function renderProgression(data){
       progressionState = data && typeof data === 'object' ? data : null;
-      if (progressionBankroll){
+      if (progressToggle){
+        progressError = false;
+        renderMobileProgress(data);
+      } else if (progressionBankroll){
         progressionBankroll.textContent = 'Current bankroll: ' + formatChips(data && data.balance) + ' CH';
       }
       if (buyInInput && data && Array.isArray(data.tiers)){
@@ -2398,7 +2494,7 @@
       }
       renderQuickTiers();
       renderSingleTiers();
-      if (progressionRoadmap){
+      if (!progressToggle && progressionRoadmap){
         progressionRoadmap.innerHTML = '';
         var tiers = data && Array.isArray(data.tiers) ? data.tiers : [];
         tiers.forEach(function(tier, index){
@@ -2442,6 +2538,10 @@
       }).catch(function(err){
         if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration) return null;
         progressionState = null;
+        if (progressToggle){
+          progressError = true;
+          renderMobileProgress(null);
+        }
         selectedQuickBuyIn = null;
         selectedSingleBuyIn = null;
         renderQuickTiers();
@@ -2492,7 +2592,11 @@
       selectedQuickBuyIn = null;
       selectedSingleBuyIn = null;
       lobbyTables = [];
-      if (progressionBankroll) progressionBankroll.textContent = 'Loading bankroll…';
+      if (progressToggle){
+        progressError = false;
+        progressToggle.setAttribute('aria-expanded', 'false');
+        renderMobileProgress(null);
+      } else if (progressionBankroll) progressionBankroll.textContent = 'Loading bankroll…';
       if (progressionRoadmap) progressionRoadmap.innerHTML = '';
       if (progressionCelebration) progressionCelebration.hidden = true;
       if (tableList) tableList.innerHTML = '';
