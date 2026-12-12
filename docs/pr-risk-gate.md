@@ -20,15 +20,23 @@ Note: Both `filename` and `previous_filename` (for renames) are classified; PR t
 
 ## How the gate works
 
-The workflow `.github/workflows/pr-risk-gate.yml` runs on `pull_request_target` (checking out only the base `main` branch with `persist-credentials: false`, never PR head code) and executes `node scripts/ops/pr-risk-tier.mjs gate`. It re-fetches the PR from GitHub REST API, paginates PR files (up to 3,000, setting `truncated: true` if capped), evaluates the gate, and creates or updates one `<!-- pr-risk-gate -->` summary comment authored by `github-actions[bot]`.
+The workflow `.github/workflows/pr-risk-gate.yml` runs on `pull_request_target` (checking out only the base `main` branch with `persist-credentials: false`, never PR head code) and executes `node scripts/ops/pr-risk-tier.mjs gate`. It re-fetches the PR from GitHub REST API, paginates PR files (up to 3,000, setting `truncated: true` if capped), reads `.github/CODEOWNERS` from the base checkout, evaluates the gate, and creates or updates one `<!-- pr-risk-gate -->` summary comment authored by `github-actions[bot]` (showing `OWNER review required by CODEOWNERS: yes/no`).
+
+### Real CODEOWNERS ownership check
+
+Rather than assuming every `T1`/`T2` path is owned, `evaluateGate` parses `.github/CODEOWNERS` from the base checkout and checks both `filename` and `previous_filename`:
+- A path is **surely owned** only when the last matching `CODEOWNERS` rule has owners under **both** case-sensitive and case-insensitive matching.
+- `OWNER review required by CODEOWNERS` is `yes` when `.github/CODEOWNERS` is non-empty and at least one changed file is surely owned (so GitHub's ruleset will enforce `@krzysztofcal` review).
+- `T0` auto-merge eligibility requires `.github/CODEOWNERS` to be valid, every file to classify as `T0`, and no file to be surely owned.
+- Missing, unreadable, or empty `.github/CODEOWNERS` fails closed (`failure` in `enforce` mode).
+- Case-variant paths where classifier and `CODEOWNERS` disagree (for example `docs/Foo-PROD-plan.md` or `docs/foo-Plan.md`) are not surely owned and are not `T0`, so they fail closed in `enforce` mode.
 
 ### Modes: `shadow` vs `enforce`
 
 - **`shadow` (default):** Always concludes `success` while logging in the decision packet what `enforce` would decide.
 - **`enforce`:**
-  - `T1`/`T2` PRs with owned files conclude `success` (`OWNER code-owner review required (enforced by GitHub ruleset)`).
-  - `T0` PRs conclude `success` only when `t0AutoMergeEligible` is `true`; otherwise they conclude `failure` with the exact reasons.
-  - Any PR with no CODEOWNERS-owned files that was downgraded from `T0` to `T1` (`>20` files, `>800` lines, empty, or truncated) also concludes `failure` so unowned large PRs cannot bypass review.
+  - Concludes `success` when at least one changed file is surely owned in `.github/CODEOWNERS` (`OWNER code-owner review required (enforced by GitHub ruleset)`), OR when `t0AutoMergeEligible` is `true`.
+  - Concludes `failure` otherwise (missing/empty `CODEOWNERS`, unowned non-`T0` / case-variant paths, downgraded `T0` PRs with `>20` files / `>800` lines / empty / truncated, or `T0` PRs missing a valid current-HEAD review record).
 
 ### Review record format (AND with CODEOWNERS)
 

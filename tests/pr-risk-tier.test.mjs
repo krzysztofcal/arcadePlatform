@@ -11,10 +11,15 @@ import {
   classifyPath,
   classifyPr,
   evaluateGate,
+  isSurelyOwnedPath,
+  ownersFor,
+  parseCodeowners,
   parseReviewRecord,
   renderDecisionPacket,
   runGate,
 } from '../scripts/ops/pr-risk-tier.mjs';
+
+const REAL_CODEOWNERS = fs.readFileSync(path.resolve('.github/CODEOWNERS'), 'utf8');
 
 const VALID_SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
@@ -55,62 +60,6 @@ function makeFile(filename, extra = {}) {
     changes: 12,
     ...extra,
   };
-}
-
-function codeownersPatternToRegex(pattern) {
-  let pat = pattern;
-  const dirOnly = pat.endsWith('/');
-  if (dirOnly) pat = pat.slice(0, -1);
-
-  const anchored = pat.startsWith('/');
-  if (anchored) pat = pat.slice(1);
-  else if (!pat.includes('/')) pat = `**/${pat}`;
-
-  let regexStr = '^';
-  for (let i = 0; i < pat.length; i++) {
-    const ch = pat[i];
-    if (ch === '*') {
-      if (pat[i + 1] === '*') {
-        if (pat[i + 2] === '/') {
-          regexStr += '(?:.*/)?';
-          i += 2;
-        } else {
-          regexStr += '.*';
-          i += 1;
-        }
-      } else {
-        regexStr += '[^/]*';
-      }
-    } else if (ch === '?') {
-      regexStr += '[^/]';
-    } else {
-      regexStr += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-    }
-  }
-
-  regexStr += dirOnly ? '/.*$' : '(?:/.*)?$';
-  return new RegExp(regexStr);
-}
-
-function parseCodeowners(content) {
-  const rules = [];
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, '').trim();
-    if (!line) continue;
-    const parts = line.split(/\s+/);
-    const pattern = parts[0];
-    const owners = parts.slice(1);
-    rules.push({ pattern, owners, regex: codeownersPatternToRegex(pattern) });
-  }
-  return rules;
-}
-
-function lastMatchingOwners(rules, filePath) {
-  let matched = null;
-  for (const rule of rules) {
-    if (rule.regex.test(filePath)) matched = rule;
-  }
-  return matched ? matched.owners : [];
 }
 
 test('classifyPath classifies T0, T1, T2, renames, deletions, and case tricks', () => {
@@ -197,8 +146,7 @@ test('classifyPath classifies T0, T1, T2, renames, deletions, and case tricks', 
 });
 
 test('CODEOWNERS single source of truth matches classifyPath across git ls-files and synthetic samples', () => {
-  const codeownersContent = fs.readFileSync(path.resolve('.github/CODEOWNERS'), 'utf8');
-  const rules = parseCodeowners(codeownersContent);
+  const rules = parseCodeowners(REAL_CODEOWNERS);
 
   const unownedInFile = rules.filter((r) => r.owners.length === 0).map((r) => r.pattern);
   const reownedInFile = rules
@@ -248,7 +196,7 @@ test('CODEOWNERS single source of truth matches classifyPath across git ls-files
 
   for (const p of [...tracked, ...synthetic]) {
     const isT0 = classifyPath(p) === 'T0';
-    const owners = lastMatchingOwners(rules, p);
+    const owners = ownersFor(rules, p, { caseInsensitive: false });
     const isUnowned = owners.length === 0;
     assert.equal(isT0, isUnowned, `Mismatch for "${p}": classifyPath=${classifyPath(p)}, owners=${JSON.stringify(owners)}`);
   }
@@ -321,9 +269,10 @@ test('evaluateGate handles shadow and enforce across T0 eligible/ineligible and 
   const t2Files = [makeFile('ws-server/server.mjs')];
 
   // Enforce T0 eligible
-  const eligible = evaluateGate({ mode: 'enforce', pr: makePr(), files: t0Files });
+  const eligible = evaluateGate({ mode: 'enforce', pr: makePr(), files: t0Files, codeownersContent: REAL_CODEOWNERS });
   assert.equal(eligible.tier, 'T0');
   assert.equal(eligible.t0AutoMergeEligible, true);
+  assert.equal(eligible.ownerReviewRequired, false);
   assert.equal(eligible.conclusion, 'success');
 
   // Enforce T0 ineligible cases
@@ -341,27 +290,117 @@ test('evaluateGate handles shadow and enforce across T0 eligible/ineligible and 
   ];
 
   for (const [label, pr, files, truncated] of ineligibleCases) {
-    const enforced = evaluateGate({ mode: 'enforce', pr, files, truncated });
+    const enforced = evaluateGate({ mode: 'enforce', pr, files, truncated, codeownersContent: REAL_CODEOWNERS });
     assert.equal(enforced.t0AutoMergeEligible, false, `${label}: expected ineligible`);
     assert.equal(enforced.conclusion, 'failure', `${label}: expected enforce failure`);
 
-    const shadowed = evaluateGate({ mode: 'shadow', pr, files, truncated });
+    const shadowed = evaluateGate({ mode: 'shadow', pr, files, truncated, codeownersContent: REAL_CODEOWNERS });
     assert.equal(shadowed.t0AutoMergeEligible, false, `${label}: shadow expected ineligible`);
     assert.equal(shadowed.conclusion, 'success', `${label}: shadow must always succeed`);
     assert.match(shadowed.summary[0], /enforce would decide: failure/);
   }
 
-  // T1 and T2 succeed in both shadow and enforce (enforced by CODEOWNERS)
+  // T1 and T2 succeed in both shadow and enforce (surely owned in CODEOWNERS)
   for (const [label, files, expectedTier] of [['T1', t1Files, 'T1'], ['T2', t2Files, 'T2']]) {
-    const enforced = evaluateGate({ mode: 'enforce', pr: makePr(), files });
+    const enforced = evaluateGate({ mode: 'enforce', pr: makePr(), files, codeownersContent: REAL_CODEOWNERS });
     assert.equal(enforced.tier, expectedTier, label);
     assert.equal(enforced.t0AutoMergeEligible, false, label);
+    assert.equal(enforced.ownerReviewRequired, true, label);
     assert.equal(enforced.conclusion, 'success', label);
     assert.ok(enforced.summary.some((s) => s.includes('OWNER code-owner review required (enforced by GitHub ruleset)')));
 
-    const shadowed = evaluateGate({ mode: 'shadow', pr: makePr(), files });
+    const shadowed = evaluateGate({ mode: 'shadow', pr: makePr(), files, codeownersContent: REAL_CODEOWNERS });
     assert.equal(shadowed.conclusion, 'success', label);
     assert.match(shadowed.summary[0], /enforce would decide: success/);
+  }
+});
+
+test('evaluateGate enforces real CODEOWNERS ownership and fails closed on case disagreements or missing CODEOWNERS', () => {
+  const rules = parseCodeowners(REAL_CODEOWNERS);
+
+  // 1. Case-variant T2 doc: docs/Foo-PROD-plan.md
+  // Classifier sees T2, case-sensitive CODEOWNERS leaves it unowned under /docs/*-plan.md,
+  // case-insensitive CODEOWNERS matches /docs/*prod* -> NOT surely owned -> enforce fails even without review record.
+  assert.equal(classifyPath('docs/Foo-PROD-plan.md'), 'T2');
+  assert.deepEqual(ownersFor(rules, 'docs/Foo-PROD-plan.md', { caseInsensitive: false }), []);
+  assert.deepEqual(ownersFor(rules, 'docs/Foo-PROD-plan.md', { caseInsensitive: true }), ['@krzysztofcal']);
+  assert.equal(isSurelyOwnedPath(rules, 'docs/Foo-PROD-plan.md'), false);
+
+  const prodCaseEnforce = evaluateGate({
+    mode: 'enforce',
+    pr: makePr({ body: 'no review record' }),
+    files: [makeFile('docs/Foo-PROD-plan.md')],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(prodCaseEnforce.tier, 'T2');
+  assert.equal(prodCaseEnforce.ownerReviewRequired, false);
+  assert.equal(prodCaseEnforce.t0AutoMergeEligible, false);
+  assert.equal(prodCaseEnforce.conclusion, 'failure');
+
+  const prodCaseShadow = evaluateGate({
+    mode: 'shadow',
+    pr: makePr({ body: 'no review record' }),
+    files: [makeFile('docs/Foo-PROD-plan.md')],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(prodCaseShadow.conclusion, 'success');
+  assert.match(prodCaseShadow.summary[0], /enforce would decide: failure/);
+
+  // 2. T1 path under an unowned pattern only in case-insensitive mode: docs/foo-Plan.md
+  assert.equal(classifyPath('docs/foo-Plan.md'), 'T1');
+  assert.deepEqual(ownersFor(rules, 'docs/foo-Plan.md', { caseInsensitive: false }), ['@krzysztofcal']);
+  assert.deepEqual(ownersFor(rules, 'docs/foo-Plan.md', { caseInsensitive: true }), []);
+  assert.equal(isSurelyOwnedPath(rules, 'docs/foo-Plan.md'), false);
+
+  const planCaseEnforce = evaluateGate({
+    mode: 'enforce',
+    pr: makePr(),
+    files: [makeFile('docs/foo-Plan.md')],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(planCaseEnforce.tier, 'T1');
+  assert.equal(planCaseEnforce.ownerReviewRequired, false);
+  assert.equal(planCaseEnforce.t0AutoMergeEligible, false);
+  assert.equal(planCaseEnforce.conclusion, 'failure');
+
+  // 3. Rename from surely-owned T2 into unowned T0 -> surely owned via previous_filename
+  const renameOwned = evaluateGate({
+    mode: 'enforce',
+    pr: makePr({ body: 'no review record' }),
+    files: [makeFile('docs/moved-plan.md', { status: 'renamed', previous_filename: 'ws-server/old.mjs' })],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(renameOwned.tier, 'T2');
+  assert.equal(renameOwned.ownerReviewRequired, true);
+  assert.equal(renameOwned.t0AutoMergeEligible, false);
+  assert.equal(renameOwned.conclusion, 'success');
+
+  // 4. Consistency: if CODEOWNERS owns a classifier-T0 file, T0 auto-merge is ineligible
+  const ownedT0 = evaluateGate({
+    mode: 'enforce',
+    pr: makePr(),
+    files: [makeFile('docs/sample-plan.md')],
+    codeownersContent: '* @krzysztofcal\n',
+  });
+  assert.equal(ownedT0.tier, 'T0');
+  assert.equal(ownedT0.ownerReviewRequired, true);
+  assert.equal(ownedT0.t0AutoMergeEligible, false);
+  assert.equal(ownedT0.conclusion, 'success');
+
+  // 5. Missing or empty CODEOWNERS fails closed in enforce mode for both T0 and T2
+  for (const badCodeowners of ['', '   \n# comment only\n', undefined, null]) {
+    for (const files of [[makeFile('docs/sample-plan.md')], [makeFile('ws-server/server.mjs')]]) {
+      const missingRes = evaluateGate({
+        mode: 'enforce',
+        pr: makePr(),
+        files,
+        codeownersContent: badCodeowners,
+      });
+      assert.equal(missingRes.codeownersValid, false);
+      assert.equal(missingRes.ownerReviewRequired, false);
+      assert.equal(missingRes.t0AutoMergeEligible, false);
+      assert.equal(missingRes.conclusion, 'failure');
+    }
   }
 });
 
@@ -372,18 +411,20 @@ test('renderDecisionPacket includes marker, strips backticks, limits to 15 files
   });
 
   // T0 eligible packet
-  const t0Res = evaluateGate({ mode: 'enforce', pr, files: [makeFile('docs/ok-plan.md')] });
+  const t0Res = evaluateGate({ mode: 'enforce', pr, files: [makeFile('docs/ok-plan.md')], codeownersContent: REAL_CODEOWNERS });
   const t0Packet = renderDecisionPacket(t0Res, pr, 'enforce');
   assert.ok(t0Packet.startsWith(GATE_MARKER));
   assert.ok(!t0Packet.includes(secretSentinel));
+  assert.ok(t0Packet.includes('OWNER review required by CODEOWNERS: no'));
   assert.ok(t0Packet.includes('Coordinator may enable auto-merge (squash) as arcade-code-agent[bot]'));
 
   // T1/T2 packet with 18 files and backticks in filename
   const manyFiles = Array.from({ length: 18 }, (_, i) => makeFile(`js/\`weird\`-file-${i}.js`));
-  const t1Res = evaluateGate({ mode: 'enforce', pr, files: manyFiles });
+  const t1Res = evaluateGate({ mode: 'enforce', pr, files: manyFiles, codeownersContent: REAL_CODEOWNERS });
   const t1Packet = renderDecisionPacket(t1Res, pr, 'enforce');
   assert.ok(t1Packet.startsWith(GATE_MARKER));
   assert.ok(!t1Packet.includes(secretSentinel));
+  assert.ok(t1Packet.includes('OWNER review required by CODEOWNERS: yes'));
   assert.ok(t1Packet.includes('`js/weird-file-0.js`'));
   assert.ok(!t1Packet.includes('js/`weird`-file-0.js'));
   assert.ok(t1Packet.includes('... and 3 more'));
@@ -438,6 +479,11 @@ test('runGate creates or updates one comment, writes summary, and fails closed o
 
     await runGate({ env, fetchImpl: mockFetchPatch });
     assert.ok(patchRequests.some((r) => r.method === 'PATCH' && r.url.endsWith('/issues/comments/777')));
+
+    // Missing CODEOWNERS in workspace cwd fails closed in enforce mode
+    const missingRes = await runGate({ env, fetchImpl: mockFetchCreate, cwd: dir });
+    assert.equal(missingRes.result.codeownersValid, false);
+    assert.equal(missingRes.result.conclusion, 'failure');
 
     // API error fails closed
     await assert.rejects(

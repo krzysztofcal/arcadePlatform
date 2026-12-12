@@ -307,20 +307,140 @@ export function parseReviewRecord(body) {
   };
 }
 
+export function codeownersPatternToRegex(pattern, { caseInsensitive = false } = {}) {
+  let pat = pattern;
+  const dirOnly = pat.endsWith('/');
+  if (dirOnly) pat = pat.slice(0, -1);
+
+  const anchored = pat.startsWith('/');
+  if (anchored) pat = pat.slice(1);
+  else if (!pat.includes('/')) pat = `**/${pat}`;
+
+  let regexStr = '^';
+  for (let i = 0; i < pat.length; i++) {
+    const ch = pat[i];
+    if (ch === '*') {
+      if (pat[i + 1] === '*') {
+        if (pat[i + 2] === '/') {
+          regexStr += '(?:.*/)?';
+          i += 2;
+        } else {
+          regexStr += '.*';
+          i += 1;
+        }
+      } else {
+        regexStr += '[^/]*';
+      }
+    } else if (ch === '?') {
+      regexStr += '[^/]';
+    } else {
+      regexStr += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+
+  regexStr += dirOnly ? '/.*$' : '(?:/.*)?$';
+  return new RegExp(regexStr, caseInsensitive ? 'i' : '');
+}
+
+/**
+ * Parse `.github/CODEOWNERS` content into ordered rule objects.
+ */
+export function parseCodeowners(content) {
+  if (typeof content !== 'string' || !content.trim()) return [];
+  const rules = [];
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, '').trim();
+    if (!line) continue;
+    const parts = line.split(/\s+/);
+    const pattern = parts[0];
+    const owners = parts.slice(1);
+    rules.push({
+      pattern,
+      owners,
+      regex: codeownersPatternToRegex(pattern, { caseInsensitive: false }),
+      regexCaseInsensitive: codeownersPatternToRegex(pattern, { caseInsensitive: true }),
+    });
+  }
+  return rules;
+}
+
+/**
+ * Return the owners from the LAST matching CODEOWNERS rule for `filePath`.
+ */
+export function ownersFor(rules, filePath, { caseInsensitive = false } = {}) {
+  if (!Array.isArray(rules) || rules.length === 0 || typeof filePath !== 'string' || !filePath) {
+    return [];
+  }
+  let matched = null;
+  for (const rule of rules) {
+    const regex = caseInsensitive ? rule.regexCaseInsensitive : rule.regex;
+    if (regex && regex.test(filePath)) matched = rule;
+  }
+  return matched ? matched.owners : [];
+}
+
+/**
+ * A path is surely owned only if the last matching CODEOWNERS rule has owners
+ * under BOTH case-sensitive and case-insensitive matching.
+ */
+export function isSurelyOwnedPath(rules, filePath) {
+  if (!Array.isArray(rules) || rules.length === 0 || typeof filePath !== 'string' || !filePath) {
+    return false;
+  }
+  return (
+    ownersFor(rules, filePath, { caseInsensitive: false }).length > 0 &&
+    ownersFor(rules, filePath, { caseInsensitive: true }).length > 0
+  );
+}
+
 /**
  * Evaluate the PR risk gate in 'shadow' (default) or 'enforce' mode.
  */
-export function evaluateGate({ mode, pr, files, truncated = false }) {
+export function evaluateGate({ mode, pr, files, truncated = false, codeownersContent }) {
   const effectiveMode = mode === 'enforce' ? 'enforce' : 'shadow';
   const classification = classifyPr(files, { truncated });
   const tier = classification.tier;
   const review = parseReviewRecord(pr?.body ?? '');
+  const codeownersRules = typeof codeownersContent === 'string' ? parseCodeowners(codeownersContent) : [];
+  const codeownersValid = codeownersRules.length > 0;
+
+  const surelyOwnedFiles = [];
+  const unownedNonT0Files = [];
+  const ownedT0Files = [];
+
+  if (codeownersValid && Array.isArray(files)) {
+    for (const item of files) {
+      const filename = typeof item?.filename === 'string' ? item.filename : '';
+      const prevFilename = typeof item?.previous_filename === 'string' ? item.previous_filename : '';
+      const ownedCurrent = filename ? isSurelyOwnedPath(codeownersRules, filename) : false;
+      const ownedPrev = prevFilename ? isSurelyOwnedPath(codeownersRules, prevFilename) : false;
+      const fileSurelyOwned = ownedCurrent || ownedPrev;
+      const currentT0 = classifyPath(filename) === 'T0';
+      const prevT0 = prevFilename ? classifyPath(prevFilename) === 'T0' : true;
+      const fileIsT0 = currentT0 && prevT0;
+
+      if (fileSurelyOwned) {
+        surelyOwnedFiles.push(filename || '(unknown)');
+        if (fileIsT0) ownedT0Files.push(filename || '(unknown)');
+      } else if (!fileIsT0) {
+        unownedNonT0Files.push(filename || '(unknown)');
+      }
+    }
+  }
+
+  const ownerReviewRequired = codeownersValid && Array.isArray(files) && files.length > 0 && surelyOwnedFiles.length > 0;
 
   const headSha = typeof pr?.head?.sha === 'string' ? pr.head.sha : '';
   const baseRef = typeof pr?.base?.ref === 'string' ? pr.base.ref : '';
   const authorLogin = typeof pr?.user?.login === 'string' ? pr.user.login : '';
 
   const ineligibilityReasons = [];
+  if (!codeownersValid) {
+    ineligibilityReasons.push('CODEOWNERS file is missing, unreadable, or empty');
+  }
+  if (ownedT0Files.length > 0) {
+    ineligibilityReasons.push('T0-classified file(s) are owned by CODEOWNERS');
+  }
   if (pr?.draft !== false) {
     ineligibilityReasons.push('PR is a draft');
   }
@@ -348,13 +468,19 @@ export function evaluateGate({ mode, pr, files, truncated = false }) {
     }
   }
 
-  const t0AutoMergeEligible = tier === 'T0' && ineligibilityReasons.length === 0;
-  const hasOwnedFiles = classification.byTier.T1.length > 0 || classification.byTier.T2.length > 0;
+  const t0AutoMergeEligible =
+    codeownersValid &&
+    tier === 'T0' &&
+    !ownerReviewRequired &&
+    ineligibilityReasons.length === 0;
 
   let enforceConclusion;
   const enforceSummary = [];
 
-  if (hasOwnedFiles) {
+  if (!codeownersValid) {
+    enforceConclusion = 'failure';
+    enforceSummary.push('PR gate failed: CODEOWNERS is missing, unreadable, or empty (fail-closed)');
+  } else if (ownerReviewRequired) {
     enforceConclusion = 'success';
     enforceSummary.push('OWNER code-owner review required (enforced by GitHub ruleset)');
     enforceSummary.push(...classification.reasons);
@@ -363,10 +489,14 @@ export function evaluateGate({ mode, pr, files, truncated = false }) {
     enforceSummary.push('T0 auto-merge eligible: unowned docs only and verified independent review for current HEAD');
     enforceSummary.push(...classification.reasons);
   } else {
-    // Either T0 failed metadata/review checks, or T0-only PR was downgraded to T1
-    // due to >20 files / >800 lines / empty / truncated (no CODEOWNERS coverage).
     enforceConclusion = 'failure';
-    enforceSummary.push('T0 auto-merge gate failed: PR has no CODEOWNERS-owned files and is not T0-eligible');
+    if (unownedNonT0Files.length > 0) {
+      enforceSummary.push(
+        `PR gate failed: ${unownedNonT0Files.length} non-T0 file(s) are not surely owned by CODEOWNERS`
+      );
+    } else {
+      enforceSummary.push('T0 auto-merge gate failed: PR has no CODEOWNERS-owned files and is not T0-eligible');
+    }
     if (tier !== 'T0') {
       enforceSummary.push(...classification.reasons);
     }
@@ -385,6 +515,8 @@ export function evaluateGate({ mode, pr, files, truncated = false }) {
     tier,
     conclusion,
     t0AutoMergeEligible,
+    ownerReviewRequired,
+    codeownersValid,
     summary,
     mode: effectiveMode,
     classification,
@@ -408,7 +540,7 @@ const TIER_MEANING = Object.freeze({
  */
 export function renderDecisionPacket(result, pr, mode) {
   const effectiveMode = mode === 'enforce' ? 'enforce' : 'shadow';
-  const { tier, conclusion, t0AutoMergeEligible, classification, review, summary } = result;
+  const { tier, conclusion, t0AutoMergeEligible, ownerReviewRequired, classification, review, summary } = result;
   const { byTier, fileCount, changedLines } = classification;
   const headSha = typeof pr?.head?.sha === 'string' && pr.head.sha ? pr.head.sha.slice(0, 7) : 'unknown';
 
@@ -426,6 +558,7 @@ export function renderDecisionPacket(result, pr, mode) {
     `### PR Risk Gate — ${tier}`,
     `- **Tier:** ${TIER_MEANING[tier] ?? tier}`,
     `- **Mode / Verdict:** \`${effectiveMode}\` → **${conclusion}**`,
+    `- OWNER review required by CODEOWNERS: ${ownerReviewRequired ? 'yes' : 'no'}`,
     `- **Head:** \`${headSha}\``,
     `- **Files / Lines:** ${fileCount} file(s) (T0: ${byTier.T0.length}, T1: ${byTier.T1.length}, T2: ${byTier.T2.length}), ${changedLines} changed line(s)`,
     `- **Review record:** ${reviewStatus}`,
@@ -524,6 +657,14 @@ async function findExistingGateComment(fetchImpl, apiBase, repo, prNumber, token
   return null;
 }
 
+function readBaseCodeowners(cwd) {
+  try {
+    return fs.readFileSync(path.join(cwd, '.github', 'CODEOWNERS'), 'utf8');
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Execute the GitHub Actions `gate` command. Fails closed on any missing input or API error.
  */
@@ -531,6 +672,7 @@ export async function runGate({
   env = process.env,
   fetchImpl = globalThis.fetch,
   apiBase = 'https://api.github.com',
+  cwd = process.cwd(),
 } = {}) {
   if (typeof fetchImpl !== 'function') {
     throw new Error('Global fetch is unavailable');
@@ -564,7 +706,8 @@ export async function runGate({
   }
 
   const { files, truncated } = await fetchAllPrFiles(fetchImpl, apiBase, repo, prNumber, token);
-  const result = evaluateGate({ mode, pr, files, truncated });
+  const codeownersContent = readBaseCodeowners(cwd);
+  const result = evaluateGate({ mode, pr, files, truncated, codeownersContent });
   const packet = renderDecisionPacket(result, pr, mode);
 
   const existing = await findExistingGateComment(fetchImpl, apiBase, repo, prNumber, token);
