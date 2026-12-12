@@ -257,6 +257,8 @@ function loadLobbyHarness(options = {}){
   }
   if (options.mobileNav || options.dailyPanel) {
     for (const id of ['pokerModesView','pokerTablesView','pokerProgressionView','pokerBonusView','pokerTabModes','pokerTabBonus','dailyClaim','dailyProgress','dailyReset','dailySuccess','dailySignIn','dailyDisclaimer']) elements[id] = makeElement(id);
+    for (const id of ['pokerTablesLocked','pokerTablesContent','pokerProgressionLocked','pokerProgressionContent']) elements[id] = makeElement(id);
+    elements.pokerTablesContent.querySelector = () => null;
     elements.pokerBonusView.hidden = true;
     elements.pokerBonusView.querySelectorAll = () => [];
     elements.pokerTabModes.dataset.view = 'modes';
@@ -742,8 +744,13 @@ test('mobile lobby destinations use actual auth-gated view and Bonus opening nev
     const h = loadLobbyHarness({mobileNav:true, hash:'#tables', getAccessToken:async()=>authenticated?'token':null,
       chips:{fetchWelcomeBonusStatus:async()=>null,fetchBonusCampaigns:async()=>({items:[],dailyBonus:{eligible:true,alreadyClaimed:false,code:'daily',serverNow:new Date().toISOString(),nextEligibleAt:new Date(Date.now()+60000).toISOString()}}), claimBonusCampaign:async()=>{claims++;return {alreadyClaimed:true};}}});
     await settle();
-    assert.equal(h.mobileView(), authenticated?'tables':'modes');
-    h.navigateMobile('progression');assert.equal(h.mobileView(),authenticated?'progression':'modes');
+    assert.equal(h.mobileView(), 'tables');
+    assert.equal(h.elements.pokerTablesContent.hidden, !authenticated);
+    assert.equal(h.elements.pokerTablesLocked.hidden, authenticated);
+    h.navigateMobile('progression');
+    assert.equal(h.mobileView(), 'progression');
+    assert.equal(h.elements.pokerProgressionContent.hidden, !authenticated);
+    assert.equal(h.elements.pokerProgressionLocked.hidden, authenticated);
     h.navigateMobile('bonus');await settle();
     assert.equal(h.elements.pokerBonusView.hidden,false,'Bonus view is visible');assert.equal(h.elements.pokerModesView.hidden,true,'Lobby is hidden behind Bonus');
     assert.equal(h.mobileView(),'bonus');assert.equal(claims,0,'opening Bonus never claims');
@@ -791,7 +798,10 @@ test('guest auth polling preserves Bonus and never republishes unchanged navigat
   assert.equal(h.mobileNavEventCount(),bonusEvents,'no event means the shared bar is not rebuilt');
   assert.equal(h.elements.dailyClaim.disabled,true,'guest cannot claim');
   h.navigateMobile('tables');await settle();
-  assert.equal(h.mobileView(),'modes');assert.equal(h.elements.pokerTablesView.hidden,true,'auth guard still denies guest tables');
+  assert.equal(h.mobileView(),'tables');
+  assert.equal(h.elements.pokerTablesLocked.hidden,false);
+  assert.equal(h.elements.pokerTablesContent.hidden,true,'guest cannot browse tables');
   const deniedEvents=h.mobileNavEventCount();h.fireInterval(3000);await settle();
   assert.equal(h.mobileNavEventCount(),deniedEvents);
+  assert.equal(h.elements.pokerTablesContent.hidden,true,'auth poll keeps the list locked');
 });
