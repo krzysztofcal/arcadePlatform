@@ -66,6 +66,13 @@ test('CODEOWNERS single source of truth matches classifyPath across git ls-files
   }
 });
 
+test('CODEOWNERS ? matches one non-slash character, like GitHub', () => {
+  const rules = parseCodeowners('* @o\n/docs/a?.md\n');
+  assert.deepEqual(ownersFor(rules, 'docs/ab.md'), []);
+  assert.deepEqual(ownersFor(rules, 'docs/abc.md'), ['@o']);
+  assert.equal(isSurelyOwnedPath(rules, 'docs/ab.md'), false);
+});
+
 test('parseReviewRecord validates strictly and applies last block', () => {
   assert.deepEqual(parseReviewRecord(makeReview({ reviewer: 'claude-code' })), {
     ok: true, head: SHA_A, reviewer: 'claude-code', p0: 0, p1: 0, p2: 0, error: null,
