@@ -94,7 +94,8 @@ function patternToRegex(pattern, caseInsensitive = false) {
   for (let i = 0; i < pat.length; i++) {
     if (pat[i] === '*') {
       re += pat[i + 1] === '*' ? (pat[i + 2] === '/' ? ((i += 2), '(?:.*/)?') : ((i += 1), '.*')) : '[^/]*';
-    } else re += pat[i].replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    } else if (pat[i] === '?') re += '[^/]';
+    else re +=pat[i].replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
   return new RegExp(re + (dirOnly ? '/.*$' : '(?:/.*)?$'), caseInsensitive ? 'i' : '');
 }
