@@ -16,7 +16,7 @@ const normalize = text => text.replace(/\s+/g, ' ').trim();
 const htmlText = html => normalize(html.replace(/<\/(?:p|h[1-6]|li|th|td|tr)>/g, ' ').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"));
 const markdownText = text => normalize(text.replace(/^\|[-| ]+\|\s*$/gm, '').replace(/^#{1,6} /gm, '').replace(/^- /gm, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\|/g, ' '));
 
-test('approved legal content, historical policies and the active Billing aliases survive the real web packager', async (t) => {
+test('approved legal content, historical policies and the active legal aliases survive the real web packager', async (t) => {
   const fixture = await mkdtemp(path.join(tmpdir(), 'arcade-legal-package-'));
   try {
     await cp(root, fixture, { recursive: true, filter: source => !path.relative(root, source).split(path.sep).some(part => ['.git', 'node_modules', 'www'].includes(part)) });
@@ -114,7 +114,7 @@ test('approved legal content, historical policies and the active Billing aliases
       for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a3', '2026-12-10-a4']) {
         assert.ok(receipt.sourcePages.includes(`legal/terms.${version}.${lang}.html`));
       }
-      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a6', a7.privacyVersion, a8.privacyVersion, '2026-12-10-a9', '2026-12-11-a10']) {
+      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a6', a7.privacyVersion, a8.privacyVersion, '2026-12-10-a9', '2026-12-11-a10', '2026-12-13-a11']) {
         assert.ok(receipt.sourcePages.includes(`legal/privacy.${version}.${lang}.html`));
       }
       const packagedTermsA3 = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.2026-11-26-a3.${lang}.html`), 'utf8');
@@ -133,10 +133,10 @@ test('approved legal content, historical policies and the active Billing aliases
       const alias = await readFile(path.join(root, `legal/privacy.${lang}.html`), 'utf8');
       assert.match(alias, /id="account-deletion"/);
       assert.match(alias, /href="mailto:contact@kcswh\.pl"/);
-      // The Billing Privacy alias and its versioned page must agree in the packaged app.
-      const active = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.2026-12-11-a10.${lang}.html`), 'utf8');
+      // The active Privacy alias and its versioned page must agree in the packaged app.
+      const active = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.2026-12-13-a11.${lang}.html`), 'utf8');
       const inner = html => html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/)[1];
-      assert.equal(inner(alias), inner(active), 'active Privacy alias must equal Privacy a10');
+      assert.equal(inner(alias), inner(active), 'active Privacy alias must equal Privacy a11');
       const packagedAlias = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.${lang}.html`), 'utf8');
       assert.equal(main(packagedAlias), main(alias), 'packaging changed the active Privacy alias');
       const legacy = await readFile(path.join(root, `legal/privacy.2026-10-26-a1.${lang}.html`), 'utf8');
