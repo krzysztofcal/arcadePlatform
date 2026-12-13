@@ -42,8 +42,11 @@ Check Play Console for unrelated pending edits before approval. Avoid simultaneo
    Promotion of an already uploaded bundle is outside this workflow.
 2. Check the ALPHA heading, previous code, version, source, artifact and hashes in the preflight summary
    before approving `google-play-production-internal`. Internal requests keep the original JSON without a track field.
-3. The workflow verifies the signed Production Billing bundle, reads Alpha, uploads once, validates the staged
-   Alpha release and rechecks the full snapshot before committing. It does not change countries, testers or billing.
+3. The workflow verifies the signed Production Billing bundle, checks Alpha and uploads once.
+   For a first release it requires exactly one empty Alpha in the [edit track list](https://developers.google.com/android-publisher/api-ref/rest/v3/edits.tracks/list)
+   before and after upload, then compares the validated staged track before commit. Play invalidates
+   [concurrent edits](https://developers.google.com/android-publisher/edits). Replacements retain the
+   published release snapshot check. Both require a separate release history read after commit. It does not change countries, testers or billing.
 4. Read the [release lifecycle](https://developers.google.com/android-publisher/api-ref/rest/v3/applications.tracks.releases)
    in the summary. Only `PUBLISHED` confirms publication. `IN_REVIEW` needs Google review and
    `APPROVED_NOT_PUBLISHED` needs manual publication. Confirm tester access before recruiting.

@@ -167,9 +167,11 @@ async function main(mode) {
   const name = bundleName(r);
   const binary = await readFile(join(dir,name));
   requireThat(checksum(binary) === r.aabSha256,'prepared_aab_mismatch');
+  if (alpha) console.log('alpha_authenticating');
   const transport = await publisherTransport(JSON.parse(process.env.PLAY_PRODUCTION_INTERNAL_JSON),credential,packageName);
   if (alpha) {
-    const state = await publishAlpha(r,transport,binary);
+    // Only fixed stage markers, never provider messages, edit IDs or credentials.
+    const state = await publishAlpha(r,transport,binary,stage => console.log('alpha_' + stage));
     await appendFile(process.env.GITHUB_STEP_SUMMARY,'ALPHA ' + state + ' ' + digest(r) + '\n');
     return;
   }
@@ -179,7 +181,8 @@ async function main(mode) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv[2]).catch(error => {
-    console.error(matches(error?.message,/^[a-z][a-z0-9_]{2,80}$/) ? error.message : 'production_internal_unconfirmed');
+    console.error(matches(error?.message,/^[a-z][a-z0-9_]{2,80}$/) ? error.message :
+      (process.env.PLAY_TRACK === 'alpha' ? 'alpha_unconfirmed' : 'production_internal_unconfirmed'));
     process.exitCode = 1;
   });
 }

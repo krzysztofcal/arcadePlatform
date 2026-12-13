@@ -25,6 +25,9 @@ test('only explicit alpha permits zero and approval binds the requested track', 
   assert.throws(() => verifyApproval({...update,track},digest(update),reviews),/owner_approval_missing/);
 });
 
+const empty = {tracks:[{track:'internal'},{track:'alpha'}]};
+const staged = {track:'alpha',releases:[{versionCodes:['11'],status:'completed'}]};
+
 function fixture(reads, overrides = {}) {
   const calls = [];
   const transport = {
@@ -39,6 +42,7 @@ function fixture(reads, overrides = {}) {
       if (path.endsWith(':commit') && overrides.timeout) throw new Error('timeout');
     },
     async upload(id) {
+      calls.push('upload');
       assert.equal(id,'12');
       return {versionCode:11,sha256:overrides.hash ?? request.aabSha256};
     }
@@ -48,10 +52,11 @@ function fixture(reads, overrides = {}) {
 
 test('empty Alpha sends only the approved release and distinguishes review from serving', async () => {
   for (const status of ['IN_REVIEW','APPROVED_NOT_PUBLISHED','PUBLISHED']) {
-    const {calls,run} = fixture([{},{},state(release(11,status))]);
+    const {calls,run} = fixture([empty,empty,staged,state(release(11,status))]);
     assert.equal(await run(),'RELEASE_LIFECYCLE_STATE_' + status);
-    assert.deepEqual(calls, ['GET /tracks/alpha/releases','POST /edits','PUT /edits/12/tracks/alpha',
-      'POST /edits/12:validate','GET /tracks/alpha/releases','POST /edits/12:commit','GET /tracks/alpha/releases']);
+    assert.deepEqual(calls, ['POST /edits','GET /edits/12/tracks','upload',
+      'GET /edits/12/tracks','PUT /edits/12/tracks/alpha',
+      'POST /edits/12:validate','GET /edits/12/tracks/alpha','POST /edits/12:commit','GET /tracks/alpha/releases']);
   }
 });
 
@@ -64,8 +69,8 @@ test('replacement reconciles a timeout with an exact pending release and previou
 
 test('invalid inputs, drift and upload or track mismatches stop before commit', async () => {
   for (const [reads,overrides,r] of [
-    [[state(release(10))]], [[{releases:null}]], [[{nextPageToken:'more'}]], [[{},state(release(10))]],
-    [[{}],{id:'12/tracks/production'}], [[{}],{hash:'wrong'}], [[{}],{staged:{track:'internal'}}],
+    [[state(release(10))]], [[{releases:null}]], [[{nextPageToken:'more'}]], [[empty,{tracks:[{track:'alpha',releases:[{}]}]}]], [[empty,empty,{}]],
+    [[{}],{id:'12/tracks/production'}], [[empty],{hash:'wrong'}], [[empty,empty],{staged:{track:'internal'}}],
     [[{}],{},{...request,track:'production'}], [[state(release(10,'DRAFT'))],{},{...request,previousVersionCode:10}]
   ]) {
     const {calls,run} = fixture(reads,overrides);
@@ -77,8 +82,18 @@ test('invalid inputs, drift and upload or track mismatches stop before commit', 
 test('unconfirmed commit never triggers a second write', async () => {
   for (const row of [release(10), release(11,'DRAFT'),release(11,'NOT_SENT_FOR_REVIEW'),
     release(11,'NOT_APPROVED'),{...release(11),track:'internal'}]) {
-    const {calls,run} = fixture([state(),state(),state(row)],{timeout:true});
+    const {calls,run} = fixture([empty,empty,staged,state(row)],{timeout:true});
     await assert.rejects(run(),/mutation_unconfirmed/);
     assert.equal(calls.filter(c => c.endsWith(':commit')).length,1);
+  }
+});
+
+test('first upload requires one explicitly identified empty Alpha in the edit', async () => {
+  for (const result of [undefined,{}, {tracks:[]}, {tracks:[{track:'internal'}]},
+    {tracks:[{track:'alpha'},{track:'alpha'}]}, {tracks:[{track:'alpha',releases:null}]},
+    {tracks:[{track:'alpha',releases:[{status:'draft'}]}]}]) {
+    const {calls,run} = fixture([result]);
+    await assert.rejects(run(),/alpha_inventory_invalid|alpha_not_empty/);
+    assert.deepEqual(calls,['POST /edits','GET /edits/12/tracks']);
   }
 });
