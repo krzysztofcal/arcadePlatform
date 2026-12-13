@@ -1,6 +1,6 @@
 # P01 · Arcade Poker closed testing (#1140)
 
-**13 December 2026 · OWNER decisions pending.** This working assessment covers the Production package `pl.kcswh.arcadepoker`. Closed testing distributes the app to real people. Internal acceptance does not approve closed distribution, public release or any payment. Recheck the selected build and Console before uploading.
+**13 December 2026 · D1 scope selected, D2–D4 pending.** This working assessment covers the Production package `pl.kcswh.arcadepoker`. Closed testing distributes the app to real people. Internal acceptance does not approve closed distribution, public release or any payment. Recheck the selected build and Console before uploading.
 
 ## What changed since the December 4 audit
 
@@ -13,7 +13,7 @@
 
 ### D1 · Countries
 
-Propose Poland only for this first closed cohort. Confirm the closed track's actual countries, including any synchronization with Production, before selecting recruitment communities. A Polish assessment cannot establish eligibility elsewhere. Review additional countries before expanding.
+The OWNER selected all available countries and regions for closed testing because Reddit volunteers may live anywhere. This is a target, not a record of Console settings or a public release decision. Verify [closed track country targeting](https://support.google.com/googleplay/android-developer/answer/7550024?hl=en) independently of Production. Check regional ratings, simulated gambling restrictions and, if enabled, badge availability and prices before submission. The Polish analysis below cannot establish eligibility elsewhere. Record exclusions and bring any conflicts to the OWNER before distribution.
 
 ### D2 · Audience and content
 
@@ -25,9 +25,9 @@ Recommend recruiting only adults (18+) and selecting only adults in Play Console
 
 The working [Play classification](https://support.google.com/googleplay/android-developer/answer/9877032?hl=en) is simulated gambling. Players cannot redeem CH or Offline Chips for cash or material prizes. The badge price buys a specified appearance and does not buy chips, entries, odds, gameplay benefits or prizes. Keep real-money gambling links, promotion and gambling ads out of the app and listing. Reassess before any stake, prize, cash-out or chip-sale change.
 
-Prefer a closed build with `productionBilling=false` to avoid real charges during public recruitment. This only changes the selected bundle. Preserve the existing backend, catalog and Internal configuration. Verify that the installed variant has no checkout and disclose the test scope. Do not remove app-wide paid-feature disclosures solely because one variant omits the shop.
+Billing is undecided. For a gameplay-only test, use `productionBilling=false` to avoid real charges during public recruitment. This only changes the selected bundle. Preserve the existing backend, catalog and Internal configuration. Verify that the installed variant has no checkout and disclose the test scope. Do not remove app-wide paid-feature disclosures solely because one variant omits the shop.
 
-If the OWNER selects Billing, use the existing [Google Play Billing](https://support.google.com/googleplay/android-developer/answer/10281818?hl=en) path, verify regional price, ownership and refund information, and warn that purchases can cost real money. Joining a test track does not confer [license tester status](https://developer.android.com/google/play/billing/test). Require no purchase and do not ask public testers to exercise checkout. Decide public launch configuration separately.
+To test the actual regional shop, the OWNER can select `productionBilling=true`. In that case use the existing [Google Play Billing](https://support.google.com/googleplay/android-developer/answer/10281818?hl=en) path, verify regional price, ownership and refund information, and warn that purchases can cost real money. Joining a test track does not confer [license tester status](https://developer.android.com/google/play/billing/test). Require no purchase and do not ask public testers to exercise checkout. Decide public launch configuration separately.
 
 ### D4 · Polish classification
 
