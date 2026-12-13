@@ -7,7 +7,7 @@
 - #1285 delivered optional Bronze, Silver and Gold Supporter Badges. The OWNER accepted the Internal shop for VC5. The former assumption that the product has no paid content is obsolete.
 - #1484 and #1485 have final OWNER acceptance. Both [Polish](store-listing-pl.md) and [English](store-listing-en.md) listing drafts mention badges and target adults. Verify the actual Console copy, screenshots and offer against the chosen test build.
 - [Terms a4](../../legal/terms.2026-12-10-a4.en.html) sections 1–2 and 7 describe free gameplay, virtual chips and optional one-time purchases. There is no contractual 18+ minimum in this version. The listing's intended audience and a contractual age restriction are different. Do not promise in-app age verification. Decide separately whether to introduce a binding minimum, with a new Terms version and acceptance review if needed.
-- #1506 puts Privacy a11 on main. The public [English privacy URL](https://play.kcswh.pl/legal/privacy.en.html) still returned a10 on December 13. Check the actual live notice and the bundle together before inviting testers. Do not publish WWW as a side effect of this audit.
+- #1506 puts Privacy a11 on main. On December 13 the public Privacy pages ([PL](https://play.kcswh.pl/legal/privacy.pl.html), [EN](https://play.kcswh.pl/legal/privacy.en.html)) still served a10. Live Terms ([PL](https://play.kcswh.pl/legal/terms.pl.html), [EN](https://play.kcswh.pl/legal/terms.en.html)) served a4. Reconcile both languages with the bundle before Play Console submission. A WWW Production release requires separate OWNER approval. Do not publish WWW as a side effect of this audit.
 
 ## Assessment and decisions
 
