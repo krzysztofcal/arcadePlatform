@@ -95,7 +95,7 @@ export async function diagnosePrice(api) {
   }
   return results;
 }
-async function writeThenRead(write, read, accepted) {
+export async function writeThenRead(write, read, accepted) {
   let writeFailure;
   try { await write(); } catch (error) {
     const code = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599
