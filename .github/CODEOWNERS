@@ -1,2 +1,28 @@
 * @krzysztofcal
 
+# T0 low-risk documentation paths (unowned by CODEOWNERS so PR Risk Gate can
+# verify independent review + metadata without requiring OWNER approval).
+# Keep in sync with scripts/ops/pr-risk-tier.mjs and docs/pr-risk-gate.md.
+# GitHub evaluates CODEOWNERS top-to-bottom: last matching line wins.
+/docs/antigravity-evaluation.md
+/docs/*-plan.md
+/docs/*-audit.md
+
+# Re-own top-level docs matching operational / financial / security keywords:
+/docs/*prod* @krzysztofcal
+/docs/*release* @krzysztofcal
+/docs/*deploy* @krzysztofcal
+/docs/*restart* @krzysztofcal
+/docs/*recovery* @krzysztofcal
+/docs/*disaster* @krzysztofcal
+/docs/*runbook* @krzysztofcal
+/docs/*vps* @krzysztofcal
+/docs/*ledger* @krzysztofcal
+/docs/*migration* @krzysztofcal
+/docs/*secret* @krzysztofcal
+/docs/*billing* @krzysztofcal
+/docs/*security* @krzysztofcal
+/docs/*csp* @krzysztofcal
+/docs/*guard* @krzysztofcal
+/docs/*chips* @krzysztofcal
+/docs/*escrow* @krzysztofcal

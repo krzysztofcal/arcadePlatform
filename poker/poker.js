@@ -1467,6 +1467,14 @@
 
   // ========== LOBBY PAGE ==========
   function initLobby(){
+    if (window.SupporterShop){
+      var shopButton = document.getElementById('pokerSupporterShop');
+      var heading = document.querySelector('#pokerModesView h1');
+      if (window.MOBILE_POKER_CONFIG && heading && shopButton){
+        heading.parentNode.insertBefore(shopButton.parentNode, heading);
+      }
+      window.SupporterShop.bind(shopButton);
+    }
     ensurePokerRecorder();
 
     var errorEl = document.getElementById('pokerError');
@@ -1540,17 +1548,21 @@
       var completedDays = status && status.streakDay ? Math.min(status.streakDay - (status.alreadyClaimed ? 0 : 1), 4) : 0;
       bonusContainer.querySelectorAll('[data-daily-day]').forEach(function(cell){
         var day = Number(cell.dataset.dailyDay);
+        if (window.MOBILE_POKER_CONFIG){
+          var label = cell.querySelector('strong');
+          if (label) label.textContent = t('dailyDay', 'Day') + ' ' + day + (day === 4 ? '+' : '');
+        }
         var current = status && status.rewardDay === day;
         var completed = day <= completedDays;
         cell.className = 'bonus-day bonus-day--' + (completed ? 'completed' : current ? 'current' : 'upcoming')
           + (current && status.alreadyClaimed ? ' bonus-day--claimed' : '');
         var stateEl = cell.querySelector('.day-state');
-        if (stateEl) stateEl.textContent = completed ? 'CLAIMED' : current ? 'CURRENT' : 'UPCOMING';
+        if (stateEl) stateEl.textContent = completed ? t('dailyTaken', 'CLAIMED') : current ? t('dailyNow', 'CURRENT') : t('dailyNext', 'UPCOMING');
         var rewardEl = cell.querySelector('.reward-space');
         if (rewardEl) rewardEl.textContent = status && status.dailyRewards ? status.dailyRewards[day - 1] + ' CH' : '— CH';
       });
       var progressEl = document.getElementById('dailyProgress');
-      if (progressEl) progressEl.textContent = status && status.streakDay ? 'STREAK · DAY ' + status.streakDay : 'DAILY REWARDS';
+      if (progressEl) progressEl.textContent = status && status.streakDay ? t('streakDay', 'STREAK · DAY ') + status.streakDay : t('dailyRewards', 'DAILY REWARDS');
       var resetEl = document.getElementById('dailyReset');
       if (resetEl) resetEl.textContent = status && status.nextEligibleAt ? new Date(status.nextEligibleAt).toISOString().slice(0,16).replace('T', ' ') + ' UTC' : '—';
       bonusContainer.classList.toggle('daily-success', !!dailyReceipt);
@@ -1559,24 +1571,24 @@
         var strongEl = dailySuccess.querySelector('strong');
         if (strongEl) strongEl.textContent = '+' + dailyReceipt.amount + ' CH';
         var spanEl = dailySuccess.querySelector('span');
-        if (spanEl) spanEl.textContent = 'REWARD CLAIMED · STREAK DAY ' + dailyReceipt.streakDay;
+        if (spanEl) spanEl.textContent = t('dailyReceipt', 'REWARD CLAIMED · STREAK DAY ') + dailyReceipt.streakDay;
       }
       if (dailyClaimButton){
         dailyClaimButton.hidden = !!(status && status.alreadyClaimed);
         dailyClaimButton.disabled = dailyPending || welcomePending || !canClaim;
-        dailyClaimButton.textContent = dailyPending ? 'PLEASE WAIT…' : status && status.alreadyClaimed ? 'CLAIMED' : canClaim ? 'CLAIM ' + status.amount + ' CH' : 'CLAIM';
+        dailyClaimButton.textContent = dailyPending ? t('dailyWait', 'PLEASE WAIT…') : status && status.alreadyClaimed ? t('dailyTaken', 'CLAIMED') : canClaim ? t('dailyGet', 'CLAIM') + ' ' + status.amount + ' CH' : t('dailyGet', 'CLAIM');
       }
       if (welcomeBonusClaimBtn) welcomeBonusClaimBtn.disabled = welcomePending || dailyPending;
       if (dailySignInButton) dailySignInButton.hidden = lobbyAuthenticated && !(status && status.reason === 'guest_not_eligible');
-      var text = dailyReceipt ? 'Daily reward claimed. Your streak keeps growing!'
-        : !lobbyAuthenticated ? 'Sign in or create an Arcade account to claim daily rewards.'
-        : dailyLoadError ? 'Could not load Daily Bonus data. Reopen the panel to retry.'
-        : !status ? 'Daily Bonus is not active yet.'
-        : status.reason === 'guest_not_eligible' ? 'Sign in with a registered account. Guests are not eligible.'
-        : status.status === 'paused' ? 'Daily Bonus is temporarily paused.'
-        : status.alreadyClaimed ? 'Already claimed today. Return after the next UTC reset.'
-        : !canClaim ? 'Daily Bonus is unavailable.'
-        : 'A missed UTC day resets your streak. Day 4+ repeats indefinitely.';
+      var text = dailyReceipt ? t('dailyGot', 'Daily reward claimed. Your streak keeps growing!')
+        : !lobbyAuthenticated ? t('dailyLogin', 'Sign in or create an Arcade account to claim daily rewards.')
+        : dailyLoadError ? t('dailyLoad', 'Could not load Daily Bonus data. Reopen the panel to retry.')
+        : !status ? t('dailyInactive', 'Daily Bonus is not active yet.')
+        : status.reason === 'guest_not_eligible' ? t('dailyGuest', 'Sign in with a registered account. Guests are not eligible.')
+        : status.status === 'paused' ? t('dailyPaused', 'Daily Bonus is temporarily paused.')
+        : status.alreadyClaimed ? t('dailyAlready', 'Already claimed today. Return after the next UTC reset.')
+        : !canClaim ? t('dailyUnavailable', 'Daily Bonus is unavailable.')
+        : t('dailyRules', 'A missed UTC day resets your streak. Day 4+ repeats indefinitely.');
       if (dailyStatusMessage) dailyStatusMessage.textContent = message || text;
       updateBonusDot();
     }
@@ -1627,7 +1639,7 @@
         renderDailyBonus();
         return null;
       }
-      if (!bonusCampaignsAreFresh()) renderDailyBonus('Loading Daily Bonus…');
+      if (!bonusCampaignsAreFresh()) renderDailyBonus(t('dailyLoading', 'Loading Daily Bonus…'));
       await refreshWelcomeBonusBanner(force, allowPending);
       if (identity !== lobbyIdentityGeneration || !lobbyAuthenticated) return null;
       renderDailyBonus();
@@ -1663,12 +1675,12 @@
           if (result.claimed === true) playBonusCue();
         } else {
           await refreshDailyBonus(true, true);
-          message = 'Daily Bonus could not be claimed. Please check its status again.';
+          message = t('dailyFailed', 'Daily Bonus could not be claimed. Please check its status again.');
         }
       } catch (error){
         if (identity === lobbyIdentityGeneration){
           await refreshDailyBonus(true, true);
-          message = 'Claim could not be confirmed. Check status before retrying.';
+          message = t('dailyUnknown', 'Claim could not be confirmed. Check status before retrying.');
           klog('poker_daily_claim_failed', { reason: error.code || error.message || 'unknown' });
         }
       } finally {
@@ -1679,6 +1691,7 @@
         }
       }
     }
+    if (window.MOBILE_POKER_CONFIG) document.addEventListener('langchange', function(){ renderDailyBonus(); });
     if (dailySignInButton) dailySignInButton.addEventListener('click', openSignIn);
     if (dailyClaimButton) dailyClaimButton.addEventListener('click', claimDailyBonus);
 
@@ -1717,6 +1730,16 @@
 
     var pokerTablesLocked = document.getElementById('pokerTablesLocked');
     var pokerTablesContent = document.getElementById('pokerTablesContent');
+    if (window.MOBILE_POKER_CONFIG && pokerTablesContent){
+      var accessHelp = pokerTablesContent.querySelector('[data-i18n="pokerUnavailableNotice"]');
+      if (accessHelp){
+        accessHelp.dataset.i18n = 'tableAccessHelp';
+        accessHelp.textContent = t('tableAccessHelp', accessHelp.textContent);
+      }
+    }
+    document.addEventListener('langchange', function(){
+      if (tableList && typeof tableList.querySelector === 'function' && tableList.querySelector('.poker-table-row')) renderTables(lobbyTables);
+    });
     var pokerProgressionLocked = document.getElementById('pokerProgressionLocked');
     var pokerProgressionContent = document.getElementById('pokerProgressionContent');
     var createDialog = document.getElementById('pokerCreateDialog');
@@ -1812,10 +1835,6 @@
     }
 
     function showLobbyView(view, focusTarget){
-      if (window.MOBILE_POKER_CONFIG && (view === 'tables' || view === 'progression') && !lobbyAuthenticated){
-        view = 'modes';
-        setError(errorEl, 'Sign in to browse persistent-chip tables and progression, or play as Guest.');
-      }
       if (['modes', 'tables', 'progression', 'bonus'].indexOf(view) === -1) view = 'modes';
       ['modes', 'tables', 'progression', 'bonus'].forEach(function(name){
         var node = document.getElementById('poker' + name.charAt(0).toUpperCase() + name.slice(1) + 'View');
@@ -1859,6 +1878,10 @@
       }
       var target = document.getElementById(view === 'modes' ? 'pokerQuickSeat' : view === 'tables' ? 'pokerTablesTitle' : view === 'progression' ? 'pokerProgressTitle' : 'dailyTitle');
       if (view === 'modes' && !lobbyAuthenticated) target = guestPlayBtn;
+      if (window.MOBILE_POKER_CONFIG && !lobbyAuthenticated){
+        if (view === 'tables') target = tablesSignIn;
+        if (view === 'progression') target = progSignIn;
+      }
       if (target && focusTarget !== false){
         if (target.tagName !== 'BUTTON') target.setAttribute('tabindex', '-1');
         target.focus({ preventScroll: true });
@@ -2163,7 +2186,9 @@
       if (!progressionCelebration) return;
       var highest = Number(data && data.availableBuyIns && data.availableBuyIns[0]);
       if (!Number.isSafeInteger(highest) || highest <= 0) return;
-      progressionCelebration.textContent = '🎉 Congratulations! ' + formatChips(highest) + ' CH tables unlocked.';
+      progressionCelebration.textContent = progressToggle
+        ? window.I18N.format('progressUnlocked', {amount:progressNumber(highest) + ' CH'})
+        : '🎉 Congratulations! ' + formatChips(highest) + ' CH tables unlocked.';
       progressionCelebration.hidden = false;
       if (progressionCelebrationTimer) clearTimeout(progressionCelebrationTimer);
       progressionCelebrationTimer = setTimeout(function(){
@@ -2352,9 +2377,103 @@
       }
     }
 
+    // Android presentation only. The server owns the order, unlocks and current availability.
+    var progressToggle = window.MOBILE_POKER_CONFIG && document.getElementById('progressToggle');
+    var progressError = false;
+    if (progressToggle){
+      pokerProgressionContent.classList.add('mobile-progress');
+      pokerProgressionContent.prepend(document.getElementById('pokerProgressTitle'));
+      var meter = document.getElementById('pokerProgressBar');
+      var progressPercent = document.createElement('strong');
+      progressPercent.id = 'progressPercent';
+      document.getElementById('progressGoal').append(meter, progressPercent);
+      progressToggle.addEventListener('click', function(){
+        progressToggle.setAttribute('aria-expanded', String(progressToggle.getAttribute('aria-expanded') !== 'true'));
+        renderMobileProgress(progressionState);
+      });
+      document.addEventListener('langchange', function(){
+        renderMobileProgress(progressionState);
+      });
+      renderMobileProgress(null);
+    }
+
+    function progressNumber(value){
+      if (!Number.isSafeInteger(value)) return '—';
+      var formatted = value.toLocaleString('en-US');
+      return window.I18N.getLang() === 'pl' ? formatted.replace(/,/g, '\u00a0') : formatted;
+    }
+
+    function renderMobileProgress(data){
+      var tiers = data && Array.isArray(data.tiers) ? data.tiers : [];
+      var hasBalance = data && Number.isSafeInteger(data.balance);
+      var next = tiers.find(function(tier){ return !tier.unlocked; });
+      var goal = document.getElementById('progressGoal');
+      var sub = document.getElementById('pokerProgressBankrollSub');
+      var options = document.getElementById('progressAvailable');
+      var expanded = progressToggle.getAttribute('aria-expanded') === 'true';
+      var i18n = window.I18N;
+      progressionBankroll.parentNode.classList.toggle('long-balance', hasBalance && data.balance >= 100000);
+      progressionBankroll.textContent = hasBalance ? progressNumber(data.balance) : '—';
+      if (hasBalance){
+        var unit = document.createElement('span');
+        unit.textContent = ' CH';
+        progressionBankroll.appendChild(unit);
+      }
+      goal.hidden = !next;
+      sub.textContent = '';
+      if (next){
+        document.getElementById('progressNextAmount').textContent = progressNumber(next.buyIn) + ' CH';
+        document.getElementById('pokerProgressBarFill').style.width = next.progressPercent + '%';
+        progressPercent.textContent = next.progressPercent + '%';
+        sub.textContent = i18n.format('progressRemaining', {amount:progressNumber(next.remaining) + ' CH'});
+        var target = document.createElement('span');
+        target.textContent = i18n.format('progressGoal', {amount:progressNumber(next.unlockBankroll) + ' CH'});
+        sub.appendChild(target);
+      } else {
+        sub.textContent = i18n.t(tiers.length ? 'progressMax' : progressError ? 'progressFailed' : hasBalance ? 'progressEmpty' : 'progressLoading');
+      }
+
+      options.textContent = '';
+      progressionRoadmap.textContent = '';
+      document.getElementById('progressOptions').hidden = !tiers.length;
+      var others = tiers.filter(function(tier){ return !tier.available; });
+      var lastUnavailable = others.filter(function(tier){ return tier.unlocked; }).pop();
+      var compact = !expanded && others.length > 3;
+      var locked = 0;
+      tiers.forEach(function(tier){
+        var row = document.createElement('div');
+        var amount = document.createElement('strong');
+        var label = document.createElement('span');
+        amount.textContent = progressNumber(tier.buyIn) + ' CH';
+        row.append(amount, label);
+        if (tier.available){
+          var highest = data.availableBuyIns && tier.buyIn === data.availableBuyIns[0];
+          row.className = highest ? 'progress-choice highest' : 'progress-choice';
+          label.textContent = i18n.t(highest ? 'progressHighest' : 'progressAvailable');
+          options.appendChild(row);
+        } else {
+          row.className = tier.unlocked ? 'progress-pair unlocked' : 'progress-pair';
+          if (!tier.unlocked) locked++;
+          row.hidden = compact && (tier.unlocked ? tier !== lastUnavailable : locked > 2);
+          label.textContent = tier.unlocked ? i18n.t('progressUnavailable')
+            : i18n.format('progressRequires', {amount:progressNumber(tier.unlockBankroll) + ' CH'}) + (!compact ? ' · ' + tier.progressPercent + '%' : '');
+          progressionRoadmap.appendChild(row);
+        }
+      });
+      if (!options.childElementCount) options.textContent = i18n.t('progressNone');
+      var empty = !progressionRoadmap.childElementCount;
+      progressionRoadmap.parentNode.hidden = empty;
+      document.getElementById('progressOthers').hidden = empty;
+      progressToggle.hidden = others.length <= 3;
+      progressToggle.textContent = i18n.t(expanded ? 'progressHide' : 'progressShow');
+    }
+
     function renderProgression(data){
       progressionState = data && typeof data === 'object' ? data : null;
-      if (progressionBankroll){
+      if (progressToggle){
+        progressError = false;
+        renderMobileProgress(data);
+      } else if (progressionBankroll){
         progressionBankroll.textContent = 'Current bankroll: ' + formatChips(data && data.balance) + ' CH';
       }
       if (buyInInput && data && Array.isArray(data.tiers)){
@@ -2375,7 +2494,7 @@
       }
       renderQuickTiers();
       renderSingleTiers();
-      if (progressionRoadmap){
+      if (!progressToggle && progressionRoadmap){
         progressionRoadmap.innerHTML = '';
         var tiers = data && Array.isArray(data.tiers) ? data.tiers : [];
         tiers.forEach(function(tier, index){
@@ -2419,6 +2538,10 @@
       }).catch(function(err){
         if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration) return null;
         progressionState = null;
+        if (progressToggle){
+          progressError = true;
+          renderMobileProgress(null);
+        }
         selectedQuickBuyIn = null;
         selectedSingleBuyIn = null;
         renderQuickTiers();
@@ -2469,7 +2592,11 @@
       selectedQuickBuyIn = null;
       selectedSingleBuyIn = null;
       lobbyTables = [];
-      if (progressionBankroll) progressionBankroll.textContent = 'Loading bankroll…';
+      if (progressToggle){
+        progressError = false;
+        progressToggle.setAttribute('aria-expanded', 'false');
+        renderMobileProgress(null);
+      } else if (progressionBankroll) progressionBankroll.textContent = 'Loading bankroll…';
       if (progressionRoadmap) progressionRoadmap.innerHTML = '';
       if (progressionCelebration) progressionCelebration.hidden = true;
       if (tableList) tableList.innerHTML = '';
@@ -2489,7 +2616,8 @@
         selectedSingleBuyIn = null;
         renderQuickTiers();
         renderSingleTiers();
-        showLobbyView(isBonusViewOpen() ? 'bonus' : 'modes', false);
+        var mobileView = window.MOBILE_POKER_CONFIG && document.body.dataset.mobileLobbyView;
+        showLobbyView(mobileView || (isBonusViewOpen() ? 'bonus' : 'modes'), false);
         stopLobbyWs();
         setWelcomeBonusBannerVisible(false);
         if (authMsg) authMsg.hidden = false;
@@ -2516,6 +2644,10 @@
       if (singleAuthMsg) singleAuthMsg.hidden = true;
       if (singleLobbyContent) singleLobbyContent.hidden = false;
       stopAuthWatch();
+      if (window.MOBILE_POKER_CONFIG && !mobileLinkPending){
+        var view = document.body.dataset.mobileLobbyView;
+        if (view === 'tables' || view === 'progression') showLobbyView(view, false);
+      }
       refreshWelcomeBonusBanner();
       refreshProgression();
       if (isBonusViewOpen()) refreshDailyBonus();
@@ -2631,23 +2763,43 @@
       return !!(actual && expected && actual.sb === expected.sb && actual.bb === expected.bb);
     }
 
-    function canViewLobbyTable(table){
-      if (!progressionState || !table) return false;
+    function classifyLobbyTableAccess(table){
+      if (!progressionState || !table) return { access: 'unavailable', tier: null };
       var tableId = typeof table.tableId === 'string' ? table.tableId : table.id;
-      if (Array.isArray(progressionState.rejoinableTableIds) && progressionState.rejoinableTableIds.includes(tableId)) return true;
+      var buyIn = Number(table.buyIn);
+      var tier = Array.isArray(progressionState.tiers) ? progressionState.tiers.find(function(item){ return Number(item.buyIn) === buyIn; }) : null;
+      if (Array.isArray(progressionState.rejoinableTableIds) && progressionState.rejoinableTableIds.includes(tableId)){
+        return { access: 'join', tier: tier };
+      }
       var effectiveClass = progressionState.pokerAccess && progressionState.pokerAccess.effectiveClass;
-      if (effectiveClass !== 'NORMAL' && effectiveClass !== 'SLOW' && effectiveClass !== 'RESTRICTED') return false;
-      if (effectiveClass === 'SLOW' && table.slowOnly !== true) return false;
-      if (effectiveClass === 'NORMAL' && table.slowOnly === true) return false;
+      if (effectiveClass !== 'NORMAL' && effectiveClass !== 'SLOW' && effectiveClass !== 'RESTRICTED') return { access: 'unavailable', tier: null };
+      if (effectiveClass === 'SLOW' && table.slowOnly !== true) return { access: 'unavailable', tier: null };
+      if (effectiveClass === 'NORMAL' && table.slowOnly === true) return { access: 'unavailable', tier: null };
       var restrictedBotCount = Number(table.botCount);
       if (effectiveClass === 'RESTRICTED'
         && (table.slowOnly === true
           || table.lifecycleKind === 'CONTINUOUS_BOT'
           || !Number.isInteger(restrictedBotCount)
-          || restrictedBotCount !== 0)) return false;
-      var buyIn = Number(table.buyIn);
-      var tier = Array.isArray(progressionState.tiers) ? progressionState.tiers.find(function(item){ return Number(item.buyIn) === buyIn; }) : null;
-      return !!(tier && isCanonicalTableForTier(table, tier));
+          || restrictedBotCount !== 0)) return { access: 'unavailable', tier: null };
+      if (!tier || !isCanonicalTableForTier(table, tier)) return { access: 'unavailable', tier: null };
+      var isAvailableBuyIn = Array.isArray(progressionState.availableBuyIns)
+        && progressionState.availableBuyIns.some(function(item){ return Number(item) === buyIn; });
+      return { access: isAvailableBuyIn ? 'join' : 'view', tier: tier };
+    }
+
+    function canViewLobbyTable(table){
+      return classifyLobbyTableAccess(table).access !== 'unavailable';
+    }
+
+    function lobbyViewOnlyNoteText(tier){
+      if (tier && tier.unlocked === true){
+        return t('tableViewOnlyTooHigh', 'View only: your bankroll is above this tier.');
+      }
+      var unlockBankroll = tier ? Number(tier.unlockBankroll) : NaN;
+      if (Number.isSafeInteger(unlockBankroll) && unlockBankroll > 0){
+        return t('tableViewOnlyLocked', 'View only: unlock {amount} CH bankroll to join.').replace('{amount}', formatChips(unlockBankroll));
+      }
+      return t('tableViewOnlyLockedGeneric', 'View only: this tier is locked.');
     }
 
     function renderTables(tables){
@@ -2684,16 +2836,60 @@
         if (tbl.slowOnly === true){
           statusEl.textContent += ' · SLOW';
         }
+        var classification = classifyLobbyTableAccess(tbl);
+        var access = classification.access;
+        row.dataset.access = access;
         var openBtn = document.createElement('button');
+        openBtn.type = 'button';
         openBtn.className = 'poker-btn';
         openBtn.dataset.open = tableId;
-        openBtn.textContent = t('open', 'Open');
-        var canView = canViewLobbyTable(tbl);
-        if (!canView){
+        openBtn.dataset.access = access;
+        var noteEl = null;
+        if (access === 'join'){
+          openBtn.className += ' poker-btn--primary';
+          openBtn.textContent = t('tableJoin', 'Join');
+        } else if (access === 'view'){
+          row.className += ' poker-table-row--view-only';
+          openBtn.className += ' poker-btn--secondary';
+          openBtn.textContent = t('tableWatch', 'Watch');
+          noteEl = document.createElement('div');
+          noteEl.className = 'poker-table-row__note';
+          noteEl.textContent = lobbyViewOnlyNoteText(classification.tier);
+        } else {
           row.className += ' poker-table-row--locked';
           openBtn.textContent = 'Unavailable';
           openBtn.title = 'This table tier is not available for your current bankroll.';
           openBtn.disabled = true;
+        }
+        if (window.MOBILE_POKER_CONFIG){
+          var buyLabel = document.createElement('small');
+          buyLabel.textContent = t('buyIn', 'Buy-in');
+          buyInEl.prepend(buyLabel);
+          var blindsLabel = document.createElement('small');
+          blindsLabel.textContent = t('tableBlinds', 'Blinds');
+          stakesEl.prepend(blindsLabel);
+          var count = seatsEl.textContent;
+          seatsEl.setAttribute('role', 'img');
+          seatsEl.setAttribute('aria-label', t('tableOccupied', 'Occupied seats') + ' ' + count);
+          // Counts only. The lobby snapshot does not assign physical seat positions.
+          if (Number.isInteger(maxPlayers) && maxPlayers >= 2 && maxPlayers <= 6){
+            for (var i = 0; i < maxPlayers; i++){
+              var dot = document.createElement('i');
+              dot.className = i < seatCount ? 'occupied' : '';
+              dot.setAttribute('aria-hidden', 'true');
+              dot.style.left = (50 + 50 * Math.cos(2 * Math.PI * i / maxPlayers)) + '%';
+              dot.style.top = (50 + 50 * Math.sin(2 * Math.PI * i / maxPlayers)) + '%';
+              seatsEl.appendChild(dot);
+            }
+          }
+          var phase = tbl.status || 'OPEN';
+          if (phase === 'OPEN') phase = t('tableOpenStatus', 'Open');
+          if (phase === 'POSTING_BLINDS') phase = t('tablePosting', 'Posting blinds');
+          statusEl.textContent = phase + (tbl.slowOnly === true ? ' · ' + t('tableSlow', 'Slow') : '');
+          if (access === 'unavailable'){
+            openBtn.textContent = t('tableUnavailable', 'Unavailable');
+            openBtn.title = t('tableAccessHelp', 'Table access is restricted.');
+          }
         }
         row.appendChild(tid);
         row.appendChild(stakesEl);
@@ -2701,6 +2897,7 @@
         row.appendChild(seatsEl);
         row.appendChild(statusEl);
         row.appendChild(openBtn);
+        if (noteEl) row.appendChild(noteEl);
         tableList.appendChild(row);
       });
     }

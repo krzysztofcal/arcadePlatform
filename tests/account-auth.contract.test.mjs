@@ -789,6 +789,7 @@ async function accountRenderFixture(respond) {
     avatarSaving: null,
     avatarMessage: '',
     publicProfile: null,
+    publicProfileSaveResetTimer: null,
     deletionReceivedOwnerId: '',
     deletionAttempt: null,
     signupConfirmationPending: false,

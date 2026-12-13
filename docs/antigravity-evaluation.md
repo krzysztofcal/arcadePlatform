@@ -270,3 +270,91 @@ than retrying indefinitely.
   - full `Android Diagnostics QA` (`scenarios=all`) PASS on 7a34bceb (run 47123330799);
   - the first two QA runs failed because they were dispatched from `main` with the old harness (coordinator error).
 - On the critical path. Coordinator about 4 h including CI and quota waits (estimate). Coordinator tokens unknown; no measured net saving. The weekly agy quota is now exhausted.
+
+### Attempt 29 — #1285 VC5 late Play purchase recovery (Claude Code)
+
+- Two runs: the initial task (timeout result while the sheet is open, plus resume-triggered pending restore) and one follow-up for resume before the delayed callback (late BillingClient bounded to 10 minutes, one queued recovery). Both DONE on the first attempt with no gate denials. CLI-reported tokens: 268,771 (initial); 331,661 (follow-up).
+- Quality: minimal diff in the two client files plus one fundamental node test (cases a–e). Capacitor 8.5.3 `handleOnResume`/`notifyListeners`/`addListener` behaviour was checked against the package sources. No existing assertions changed and no fixture literals in production code. No JDK on the host, so `PlayCheckoutFenceTest` runs in CI only.
+- Coordinator review found no defects. The coordinator reran the tests (34 pass, 1 keytool skip).
+- On the critical path. Coordinator about 30 min including review (estimate). Coordinator tokens unknown; no measured net saving.
+
+### Attempt 30 — #1285 T010 WS supporter badge, PR #1453 (Claude Code)
+
+- One run, DONE on the first attempt with no gate denials. CLI-reported tokens: 217,674.
+- Quality: badge read through the existing `arcade_ws_api` projection on an optional separate connection (per-URL pool, 500 ms bound, fail closed), carried through the existing cache into snapshots; no new frames, timers or queries per seat. No existing assertions changed.
+- Coordinator review found no defects; targeted WS tests rerun 121/121. Merged by the OWNER.
+- Parallel to Codex T009. Coordinator about 20 min (estimate). Coordinator tokens unknown.
+### Attempt 31 — #1285 T011 table supporter badge (Claude Code)
+
+- One run, DONE on the first attempt with no gate denials. CLI-reported tokens: 413,632.
+- Quality: badge rendered from the existing snapshot field at the avatar edge (20 px, `pointer-events:none`, EN/PL label, no bots, blocked players masked), APK packaging covered, targeted tests 181/181, portrait screenshot provided and checked by the coordinator.
+- Coordinator fix: a full snapshot without a profile, or an explicit empty one, dropped the whole seat identity instead of only the badge. It now keeps the occupant's previous identity and clears just the badge (plan C). Tests rerun 180/180.
+- Coordinator about 25 min (estimate). Coordinator tokens unknown.
+
+### Attempt 32 — #1285 T016 badge unlock celebration, PR #1457 (Claude Code)
+
+- One run, DONE on the first attempt; one harmless gate denial (a `psql --version` probe). CLI-reported tokens: 434,642.
+- Quality: forward migration (owner celebration projection, atomic 10-minute claim), `profile-me` claim-before-render, self-contained client with its own EN/PL strings; final-frame screenshot matched the approved T004 design. agy checked the SQL only in an in-memory engine; the coordinator ran the real disposable PostgreSQL 17 contract (39 pass).
+- Coordinator integration after the T009 squash merge kept the reviewed tree unchanged. Coordinator about 30 min (estimate). Coordinator tokens unknown.
+
+### Attempt 33 — #1285 WS Preview projection env VPS Admin Operation, PR #1460 (Claude Code)
+
+- One run, DONE on the first attempt with no gate denials. CLI-reported tokens: 391,402.
+- Quality: one catalog operation, secret over stdin only for that operation, read-only privilege proof, single-key atomic env rewrite with preflight restore, preview-only restart and health check; the secrets-count assertion became stricter (exact four names).
+- Coordinator addition: restore the previous env bytes and restart once more when the restart or health check fails (two new test cases). Coordinator about 30 min (estimate). Coordinator tokens unknown.
+
+### Attempt 34 — #1285 VC8 90-minute Stage window and UI-03 shop price row (Claude Code)
+
+- One run, DONE on the first attempt in about 5 min with no gate denials. CLI-reported tokens: 437,022.
+- Quality: the server cap and the older ops runner moved from 30 to 90 minutes with one named constant each; the 30 s heartbeat TTL and fail-closed checks stayed unchanged; boundary tests were added. UI-03 kept the price in each button's aria-label, and agy sent before/after phone screenshots, which matched the OWNER finding. It replaced one assertion on purpose because the behaviour changed. It did not run two Billing tests (missing `postgres` in its checkout); the coordinator ran them (17/17).
+- Independent review (Codex backup reviewer, because agy authored the diff) found two P2s: the CSS fallback without `subgrid` could drop a price when a status label wrapped (pre-existing in UI-01), and SpecKit text that conflicted with the historical VC5 instructions. The coordinator fixed both (three lines) and measured the fallback in Chromium. Coordinator about 40 min (estimate). Coordinator tokens unknown.
+
+### Attempt 35 — #1285 T025 Production DB equivalent, PR #1471 (Claude Code)
+
+- Roles: implementation by Antigravity; coordination, review routing and integration by Claude Code. Token figures below are Antigravity CLI-reported totals for its runs.
+
+- Five runs: the initial pass ended PARTIAL only because the GO gate blocks `psql` even for a disposable database, so CI ran the PostgreSQL proof; four follow-ups applied independent review findings. CLI-reported tokens: 4,253,805 across the runs.
+- Quality: one guarded forward-only file faithful to the final Stage schema (all 7 tables and 31 routines, Production literals, NOLOGIN roles, grants equal to Stage), confirmed by a fresh read-only Claude Code reviewer; Codex reviewed the tests. Reviews added a real database barrier for the concurrency case, database-clock timing, a PostgreSQL 16 guard, a literal approved-hash check and a WS deletion-principal pre-check in the runbook.
+- Coordinator overhead: cross-stream contract, review routing (the Codex script refuses `.sql` files; the OWNER chose a fresh Claude Code reviewer for the SQL), and one OWNER exception for a final-round test fix. Coordinator tokens unknown.
+
+### Attempt 36 — #1285 T027 Production Android Billing gate, PR #1472 (Claude Code)
+
+- Roles: implementation by Antigravity; coordination, review routing and integration by Claude Code. Token figures below are Antigravity CLI-reported totals for its runs.
+
+- Five runs: the initial pass plus four follow-ups. CLI-reported tokens: 3,539,016 across the runs.
+- Quality: an opt-in production-only build flag reusing the existing plugin and shop; the Stage preview resolver stripped from Production. Review rounds replaced a click-then-refuse flow with a per-open availability check, removed a sticky disabled state, required HTTP 200 for availability and hardened 403 parsing. Removed assertions were each replaced by stronger ones (checked by the coordinator).
+- Coordinator overhead: the availability contract (intent `status`) coordinated with T026. Coordinator tokens unknown.
+
+### Attempt 37 — #1285 T026 Production backend and scheduled recovery, PR #1473 (Claude Code)
+
+- Roles: implementation by Antigravity; coordination, review routing and integration by Claude Code. Token figures below are Antigravity CLI-reported totals for its runs.
+
+- Eight runs: the initial pass plus seven follow-ups; the last (a CI fix) ended in AGY_ERROR with no report or commit, so the coordinator made that three-line fix directly (`615fc2fe`). CLI-reported tokens: 5,514,085 across the seven completed runs.
+- Quality: a Production runtime reusing the shared Play Support code, a published five-minute scheduled recovery with a Redis run lock and one deadline, a Production recovery heartbeat that gates checkout, per-account limits on every Production path, and a side-effect-free availability action. Codex review over three rounds found real gaps the implementer had missed (recovery health always true, missing incident pause, lenient scheduler identity, unbounded per-account reads, a loose config gate).
+- A coordinator instruction (reuse the shared `klog`) led to a static import that broke the chips migration suite through module-load order; caught by CI and fixed with the lazy load main already used. Coordinator tokens unknown.
+
+### Attempt 38 — #1495 lobby join vs view-only tables, PR #1496 (Claude Code)
+
+- One run, DONE on the first attempt in 345 s with no gate denials. CLI-reported tokens: 358,033 total (input 300,270, output 57,763; thinking 34,819 reported separately).
+- Quality: the lobby classifies tables as join, view or unavailable from the loaded progression data. The table screen gets a view-only mode (no Join, intro, auto-join or rejoin) with a notice, and there are EN/PL strings and 182/182 targeted tests. agy replaced the old locked-tier "Open"/Join assertions on purpose, because the contract changed. It did not check the Android render. The coordinator's screenshot from packaged assets showed that `mobile.css` loads before `poker.css`, so the view-only grid and the secondary button were overridden. The coordinator fixed this in `843a24a8` by moving four rules.
+- Independent review was agy-review (gemini-4-hydrogen-high), with one round and NO_FINDINGS. The reviewer and the author were both Antigravity, so this review was less independent than a Codex backup. Coordinator time was about 60 min, including screenshots and two Internal releases (estimate). Coordinator tokens unknown.
+
+### Attempt 39 — PR risk tiers and T0 gate, PRs #1499, #1500, #1501 (Claude Code)
+
+- Roles: implementation by Antigravity; coordination, review routing, integration and four small fixes by Claude Code (the `?` glob, two non-ASCII matching fixes, one guard test). Token figures are Antigravity CLI-reported totals.
+- Five runs, all DONE with no gate denials (first run 472 s). CLI-reported tokens: 286,591 + 360,677 + 414,217 + 753,766 + 1,094,656.
+  - Run 1: the initial pass.
+  - Runs 2–3: applied the coordinator's finding and review round 1.
+  - Run 4: cut #1499 from about 1,900 to about 650 lines at the OWNER's request, fixed two CodeQL high alerts (the sanitizer) and moved the release-train report into #1500.
+  - Run 5: after #1499 merged, the gate hit `startup_failure`, because GitHub restricts `pull_request_target` in public repositories by default. This run switched the trigger to `pull_request` in #1501.
+- Quality issues:
+  - The first pass trusted its own T1/T2 classification instead of real CODEOWNERS ownership. The coordinator caught it.
+  - It counted ownership through `previous_filename`. Round 1 of the independent review caught this as a P1.
+  - The slim-down dropped `?` glob handling. Round 3 caught it as a P2, and the coordinator fixed it.
+  - One assertion was changed on purpose: the rename-ownership semantics.
+  - The workflow checks did not flag the public-repo restriction before merge.
+- Independent review:
+  - #1499: fresh read-only Claude Code reviewers, three rounds.
+  - The fix commits then got an OWNER-requested Codex review (`gpt-6.3-astra`), three rounds: a P1 and a P2 in non-ASCII path matching, and a P2 in the guard test. The coordinator fixed them so that non-ASCII paths are never T0 and never treated as owned.
+  - #1500 and #1501: one Claude Code round each, P0–P2 0.
+- Coordinator overhead: about 4 h, including the post-merge diagnosis and a squash-merge restack (estimate). Coordinator tokens unknown. The auto-mode classifier blocked the coordinator from editing the merge rules in `AGENTS.md`/`CLAUDE.md`, so that text stays with the OWNER.

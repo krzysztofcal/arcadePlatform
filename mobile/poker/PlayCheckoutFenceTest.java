@@ -9,6 +9,17 @@ public final class PlayCheckoutFenceTest {
     }
 
     public static void main(String[] args) {
+        long serverDate = 1_800_000_000_000L;
+        long requestStarted = 2_000L;
+        long permitExpiry = serverDate / 1000 + 60;
+        long deadline = PlayCheckoutFence.launchDeadline(permitExpiry, serverDate, requestStarted);
+        // Any device wall clock, including before or after the signed expiry, is irrelevant.
+        check(deadline == 61_000L);
+        check(PlayCheckoutFence.launchDeadline(permitExpiry, -1, requestStarted) == 0);
+        check(PlayCheckoutFence.launchDeadline(serverDate / 1000, serverDate, requestStarted) == 0);
+        // Elapsed response time is charged from the original start, including a delayed response.
+        check(60_999L < deadline && 61_000L >= deadline);
+
         Map<String, String> disk = new HashMap<>();
         PlayCheckoutFence.Store store = new PlayCheckoutFence.Store() {
             public String read(String slot) { return disk.get(slot); }

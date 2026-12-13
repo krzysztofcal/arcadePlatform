@@ -47,7 +47,7 @@ try:
         ('.github/workflows/vps-admin-operation.yml', '          - ' + op + '\n')]:
         if (root/rel).read_text().count(marker) != 1:
             raise ValueError()
-    for op in ('www-ws-read-prepare', 'www-ws-read-key-sync'):
+    for op in ('www-ws-read-prepare', 'www-ws-read-key-sync', 'google-cloud-cli-install'):
         for rel, marker in [
             ('infra/vps/vps-admin-approval.mjs', '"' + op + '": {'),
             ('infra/vps/arcade-admin.sudoers', '/usr/local/sbin/arcade-vps-admin ' + op + ' *'),
@@ -55,6 +55,8 @@ try:
             if (root/rel).read_text().count(marker) != 1:
                 raise ValueError()
     helper = (root/'infra/vps/vps-admin.mjs').read_text()
+    if helper.count('"google-cloud-cli-install": installGoogleCloudCli,') != 1:
+        raise ValueError()
     if helper.count('`www-ws-read-${action}`') != 1 or helper.count('["prepare", "key-sync"].map((action)') != 1:
         raise ValueError()
 except (OSError, ValueError):

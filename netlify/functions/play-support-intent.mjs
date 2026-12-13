@@ -1,8 +1,8 @@
-import { createStagePlayClientEntry } from './_shared/play-support-stage-client.mjs';
+import { createPlaySupportClientEntry } from './_shared/play-support-stage-client.mjs';
 
 export const config = {
   path: '/.netlify/functions/play-support-intent',
   rateLimit: { action: 'rate_limit', aggregateBy: ['ip', 'domain'], windowSize: 60, windowLimit: 30 }
 };
 
-export default createStagePlayClientEntry(config.path, 'intent');
+export default createPlaySupportClientEntry(config.path, 'intent');

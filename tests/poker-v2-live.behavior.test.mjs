@@ -114,7 +114,7 @@ function createHarness(options = {}){
     'pokerAutoRebuyPreference', 'pokerAutoRebuyPreferenceWrap', 'pokerAutoRebuyPreferenceHint',
     'pokerCardFxLayer', 'pokerRoomDealer', 'pokerSeatLayer', 'pokerSeatNameLayer', 'pokerSeatTransientLayer', 'pokerSeatChipLayer', 'pokerChipFxLayer', 'pokerReactionLayer', 'pokerPotPill', 'pokerPotChipStack', 'pokerCommunityCards', 'pokerDealerChip',
     'pokerHeroCards', 'pokerV2LiveStatus', 'pokerV2TableMeta', 'pokerV2TurnText',
-    'pokerV2StackText', 'pokerV2ErrorText', 'pokerV2SeatNo',
+    'pokerV2StackText', 'pokerV2ErrorText', 'pokerLiveNotice', 'pokerV2ViewOnlyNotice', 'pokerV2SeatNo',
     'pokerV2BuyIn', 'pokerV2JoinBtn', 'pokerV2StartBtn', 'pokerV2LeaveConfirmModal', 'pokerV2LeaveConfirmYes', 'pokerV2LeaveConfirmCancel',
     'pokerV2AutoRebuyConfirmModal', 'pokerV2AutoRebuyConfirmTitle', 'pokerV2AutoRebuyConfirmCopy', 'pokerV2AutoRebuyConfirmYes', 'pokerV2AutoRebuyConfirmCancel',
     'pokerV2ReactionControl', 'pokerV2ReactionBtn', 'pokerV2ReactionMenu',
@@ -133,6 +133,8 @@ function createHarness(options = {}){
     elements[id] = makeElement(id);
   });
   elements.pokerSpectatorJoinIntro.hidden = true;
+  elements.pokerLiveNotice.hidden = true;
+  elements.pokerV2ViewOnlyNotice.hidden = true;
   elements.pokerLobbyLink.href = '/poker/';
   elements.pokerV2SeatNo.value = '1';
   elements.pokerV2BuyIn.value = '100';
@@ -328,6 +330,7 @@ function createHarness(options = {}){
     },
     document: {
       readyState: 'loading',
+      documentElement: { lang: options.lang || 'en' },
       addEventListener(type, fn){ documentEvents[type] = documentEvents[type] || []; documentEvents[type].push(fn); },
       getElementById(id){ return elements[id] || null; },
       querySelector(selector){
@@ -342,7 +345,8 @@ function createHarness(options = {}){
       const query = String(url).split("?")[1] || "";
       const requestedTableId = new URLSearchParams(query).get("tableId") || "table-1";
       const access = options.tableAccess || { tableId: requestedTableId, buyIn: 100, allowed: true, rejoin: false, reason: "available" };
-      return { ok: true, status: 200, json: async () => ({ tableAccess: { ...access, tableId: access.tableId || requestedTableId } }) };
+      const extraBody = options.progressionBody && typeof options.progressionBody === "object" ? options.progressionBody : {};
+      return { ok: true, status: 200, json: async () => ({ ...extraBody, tableAccess: { ...access, tableId: access.tableId || requestedTableId } }) };
     }),
     Date: FakeDate,
     atob(value){ return Buffer.from(String(value), 'base64').toString('binary'); },
@@ -414,6 +418,7 @@ async function flush(){
 
   return {
     elements,
+    documentElement: sandbox.document.documentElement,
     themeImages,
     logs,
     windowLocation: sandbox.window.location,
@@ -853,34 +858,95 @@ test('poker v2 tears down the previous user socket and ignores stale access pref
   assert.equal(harness.getDestroyCount(), 1, 'stale result must not restore the destroyed socket');
 });
 
-test('poker v2 lets a locked-tier viewer observe the table but keeps authoritative seat denial', async () => {
+test('poker v2 lets a view-only viewer observe the table without Join, intro, or auto-join', async () => {
   const harness = createHarness({
-    tableAccess: { tableId: 'table-1', buyIn: 500, allowed: false, viewAllowed: true, rejoin: false, reason: 'buy_in_tier_locked' },
-    sendJoin(payload){
-      assert.equal(payload.buyIn, 500, 'the join command should use the authoritative table buy-in');
-      const error = new Error('buy_in_tier_locked');
-      error.code = 'buy_in_tier_locked';
-      error.requiredBankroll = 550;
-      error.balance = 500;
-      error.buyIn = 500;
-      return Promise.reject(error);
-    }
+    search: '?tableId=table-1&autoJoin=1',
+    sessionStorageEntries: {
+      'poker:pendingJoin:user-1:table-1': JSON.stringify({
+        requestId: 'req_pending_view_only',
+        payload: { tableId: 'table-1', buyIn: 500, autoSeat: true, preferredSeatNo: 1 }
+      })
+    },
+    tableAccess: { tableId: 'table-1', buyIn: 500, allowed: false, viewAllowed: true, rejoin: false, reason: 'buy_in_tier_locked' }
   });
   harness.fireDomContentLoaded();
   await harness.flush();
 
-  assert.equal(harness.getCreateCount(), 1, 'a locked-tier user should still start the live viewer');
+  assert.equal(harness.getCreateCount(), 1, 'a view-only user should still start the live viewer');
   sendInitialTableSnapshot(harness, { buyIn: 500 });
   await harness.flush();
-  await waitFor(() => harness.elements.pokerV2JoinBtn.hidden === false);
-  assert.equal(harness.elements.pokerV2JoinBtn.textContent, 'Join');
-
-  harness.elements.pokerV2JoinBtn.click();
+  harness.advanceTime(2000);
   await harness.flush();
 
-  assert.equal(harness.joinPayloads.length, 1, 'the viewer should still be able to attempt the authoritative seat command');
-  assert.equal(harness.elements.pokerV2ErrorText.textContent, 'You need at least 550 CH to unlock 500 CH tables.');
-  assert.equal(harness.elements.pokerV2JoinBtn.hidden, false, 'a rejected locked-tier seat should make Join actionable again');
+  assert.equal(harness.elements.pokerV2JoinBtn.hidden, true, 'view-only mode must hide Join');
+  assert.equal(harness.elements.pokerV2JoinBtn.disabled, true, 'view-only mode must disable Join');
+  assert.equal(harness.elements.pokerSpectatorJoinIntro.hidden, true, 'view-only mode must not start spectator join intro');
+  assert.equal(harness.joinPayloads.length, 0, 'view-only mode must not send auto-join or pending-join commands');
+  assert.equal(harness.elements.pokerV2ViewOnlyNotice.hidden, false, 'view-only notice should be visible');
+  assert.equal(harness.elements.pokerV2ViewOnlyNotice.textContent, "View only: this table's buy-in tier is not available for your current bankroll.");
+
+  harness.elements.pokerV2JoinBtn._listeners.click[0]({ preventDefault(){}, stopPropagation(){}, target: harness.elements.pokerV2JoinBtn });
+  await harness.flush();
+  assert.equal(harness.joinPayloads.length, 0, 'manual click handler must ignore join in view-only mode');
+
+  const noAutoJoinHarness = createHarness({
+    tableAccess: { tableId: 'table-1', buyIn: 500, allowed: false, viewAllowed: true, rejoin: false, reason: 'buy_in_tier_locked' }
+  });
+  noAutoJoinHarness.fireDomContentLoaded();
+  await noAutoJoinHarness.flush();
+  sendInitialTableSnapshot(noAutoJoinHarness, { buyIn: 500 });
+  await noAutoJoinHarness.flush();
+  noAutoJoinHarness.advanceTime(2000);
+  await noAutoJoinHarness.flush();
+  assert.equal(noAutoJoinHarness.elements.pokerV2JoinBtn.hidden, true);
+  assert.equal(noAutoJoinHarness.elements.pokerSpectatorJoinIntro.hidden, true, 'view-only mode without autoJoin must not start spectator intro');
+});
+
+test('poker v2 shows tier-specific view-only notices for too-high and too-low bankroll and keeps allowed Join intact', async () => {
+  const tooHighHarness = createHarness({
+    search: '?tableId=table-1&autoJoin=1',
+    progressionBody: {
+      balance: 3100,
+      tiers: [{ buyIn: 100, unlocked: true, unlockBankroll: 100, available: false }]
+    },
+    tableAccess: { tableId: 'table-1', buyIn: 100, allowed: false, viewAllowed: true, rejoin: false, reason: 'buy_in_tier_locked' }
+  });
+  tooHighHarness.fireDomContentLoaded();
+  await tooHighHarness.flush();
+  sendInitialTableSnapshot(tooHighHarness, { buyIn: 100 });
+  await tooHighHarness.flush();
+  assert.equal(tooHighHarness.elements.pokerV2JoinBtn.hidden, true);
+  assert.equal(tooHighHarness.elements.pokerV2JoinBtn.disabled, true);
+  assert.equal(tooHighHarness.joinPayloads.length, 0);
+  assert.equal(tooHighHarness.elements.pokerV2ViewOnlyNotice.hidden, false);
+  assert.equal(tooHighHarness.elements.pokerV2ViewOnlyNotice.textContent, 'View only: 100 CH tables are unlocked but not available at your progression level.');
+
+  const tooLowHarness = createHarness({
+    progressionBody: {
+      balance: 500,
+      tiers: [{ buyIn: 500, unlocked: false, unlockBankroll: 550, available: false }]
+    },
+    tableAccess: { tableId: 'table-1', buyIn: 500, allowed: false, viewAllowed: true, rejoin: false, reason: 'buy_in_tier_locked' }
+  });
+  tooLowHarness.fireDomContentLoaded();
+  await tooLowHarness.flush();
+  sendInitialTableSnapshot(tooLowHarness, { buyIn: 500 });
+  await tooLowHarness.flush();
+  assert.equal(tooLowHarness.elements.pokerV2JoinBtn.hidden, true);
+  assert.equal(tooLowHarness.elements.pokerV2JoinBtn.disabled, true);
+  assert.equal(tooLowHarness.elements.pokerV2ViewOnlyNotice.hidden, false);
+  assert.equal(tooLowHarness.elements.pokerV2ViewOnlyNotice.textContent, 'View only: you need at least 550 CH to unlock 500 CH tables.');
+
+  const allowedHarness = createHarness({
+    search: '?tableId=table-1&autoJoin=1',
+    tableAccess: { tableId: 'table-1', buyIn: 500, allowed: true, rejoin: false, reason: 'available' }
+  });
+  allowedHarness.fireDomContentLoaded();
+  await allowedHarness.flush();
+  sendInitialTableSnapshot(allowedHarness, { buyIn: 500 });
+  await allowedHarness.flush();
+  assert.equal(allowedHarness.elements.pokerV2ViewOnlyNotice.hidden, true, 'allowed table must hide view-only notice');
+  assert.equal(allowedHarness.joinPayloads.length, 1, 'allowed table with autoJoin=1 should send join as before');
 });
 
 test('poker v2 ignores stale auth tokens and initial identity results', async () => {
@@ -7213,5 +7279,102 @@ test('dealer voice: dealing, all-in and next hand follow their presentation; a s
   // The next hand's snapshot is deferred until the 3.5 s winner reveal ends, so +2 s is never ahead of the table.
   assert.equal(await settle(null), 1, '“Next hand” once the payout has landed');
   assert.equal(await settle(500), 0, 'a recovery during the reveal drops the pending line');
+});
+
+test('supporter badge reconciles per occupant across snapshots, patches, avatar reuse, bots, spectator view, and connection reset', async () => {
+  const makeProfile = (handle, displayName, supporterBadge) => ({
+    handle, displayName, avatar: { type: 'default', variant: 'default' },
+    ...(supporterBadge !== undefined ? { supporterBadge } : {})
+  });
+  const seatBadges = (h) => descendants(h.elements.pokerSeatLayer)
+    .filter((node) => node.classList && node.classList.contains('poker-seat-supporter-badge'));
+  const badgeForUser = (h, userId) => seatBadges(h).find((node) => node.dataset.userId === userId);
+  const avatarForUser = (h, userId) => descendants(h.elements.pokerSeatLayer)
+    .find((node) => node.classList && node.classList.contains('poker-seat-avatar') && node.dataset.userId === userId);
+
+  const harness = createHarness();
+  harness.fireDomContentLoaded();
+  await harness.flush();
+  const ws = harness.getCreateOptions();
+  const snap = (kind, stateVersion, seats, members, extra = {}) => ws.onSnapshot({
+    kind,
+    payload: { tableId: 'table-1', stateVersion, ...(members ? { table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, members } } : {}), public: { seats, ...extra.public }, ...(extra.you ? { you: extra.you } : {}) }
+  });
+
+  snap('stateSnapshot', 1, [
+    { userId: 'user-1', seatNo: 1, status: 'ACTIVE', profile: makeProfile('player1', 'Player One', 'bronze') },
+    { userId: 'user-2', seatNo: 2, status: 'ACTIVE', profile: makeProfile('player2', 'Player Two', 'silver') },
+    { userId: 'user-3', seatNo: 3, status: 'ACTIVE', profile: makeProfile('player3', 'Player Three', 'gold') },
+    { userId: 'user-4', seatNo: 4, status: 'ACTIVE', profile: makeProfile('player4', 'Player Four', 'platinum') },
+    { userId: 'bot-5', seatNo: 5, status: 'ACTIVE', isBot: true, profile: makeProfile('bot5', 'Bot Five', 'gold') }
+  ], [{ userId: 'user-1', seat: 1 }, { userId: 'user-2', seat: 2 }, { userId: 'user-3', seat: 3 }, { userId: 'user-4', seat: 4 }, { userId: 'bot-5', seat: 5 }], { you: { seat: 1 } });
+  await harness.flush();
+
+  assert.equal(seatBadges(harness).length, 3, 'only valid human tiers render a badge');
+  assert.equal(badgeForUser(harness, 'user-1').src, '/img/supporter/supporter-bronze-small.svg');
+  assert.equal(badgeForUser(harness, 'user-1').getAttribute('aria-label'), 'Bronze supporter');
+  assert.equal(badgeForUser(harness, 'user-2').getAttribute('title'), 'Silver supporter');
+  assert.equal(badgeForUser(harness, 'user-3').getAttribute('aria-label'), 'Gold supporter');
+  assert.equal(badgeForUser(harness, 'user-4'), undefined, 'invalid tier renders nothing');
+  assert.equal(badgeForUser(harness, 'bot-5'), undefined, 'bots never render a supporter badge');
+
+  harness.documentElement.lang = 'pl';
+  harness.fireDocumentEvent('langchange');
+  await harness.flush();
+  assert.equal(badgeForUser(harness, 'user-1').getAttribute('aria-label'), 'Brązowy wspierający');
+  assert.equal(badgeForUser(harness, 'user-2').getAttribute('aria-label'), 'Srebrny wspierający');
+  assert.equal(badgeForUser(harness, 'user-3').getAttribute('aria-label'), 'Złoty wspierający');
+  harness.documentElement.lang = 'en';
+
+  const reusedAvatarBefore = avatarForUser(harness, 'user-1');
+  snap('statePatch', 2, [
+    { userId: 'user-1', seatNo: 1, status: 'ACTIVE' },
+    { userId: 'user-2', seatNo: 2, status: 'ACTIVE' },
+    { userId: 'user-3', seatNo: 3, status: 'ACTIVE' }
+  ], null, { public: { pot: { total: 10 } } });
+  await harness.flush();
+  assert.strictEqual(avatarForUser(harness, 'user-1'), reusedAvatarBefore, 'avatar DOM element is reused');
+  assert.equal(badgeForUser(harness, 'user-1').src, '/img/supporter/supporter-bronze-small.svg', 'partial update omitting profile keeps badge');
+
+  snap('statePatch', 3, [
+    { userId: 'user-1', seatNo: 1, status: 'ACTIVE', profile: makeProfile('player1', 'Player One', 'gold') },
+    { userId: 'user-2', seatNo: 2, status: 'ACTIVE', profile: makeProfile('player2', 'Player Two', null) },
+    { userId: 'user-3', seatNo: 3, status: 'ACTIVE' }
+  ]);
+  await harness.flush();
+  assert.strictEqual(avatarForUser(harness, 'user-1'), reusedAvatarBefore);
+  assert.equal(badgeForUser(harness, 'user-1').src, '/img/supporter/supporter-gold-small.svg', 'reused avatar reflects updated badge');
+  assert.equal(badgeForUser(harness, 'user-2'), undefined, 'explicit null in patch clears badge');
+  assert.equal(badgeForUser(harness, 'user-3').src, '/img/supporter/supporter-gold-small.svg');
+
+  snap('stateSnapshot', 4, [
+    { userId: 'user-1', seatNo: 1, status: 'ACTIVE', profile: makeProfile('player1', 'Player One') },
+    { userId: 'user-2', seatNo: 2, status: 'ACTIVE' },
+    { userId: 'user-9', seatNo: 3, status: 'ACTIVE', profile: makeProfile('player9', 'Player Nine') }
+  ], [{ userId: 'user-1', seat: 1 }, { userId: 'user-2', seat: 2 }, { userId: 'user-9', seat: 3 }], { you: { seat: 1 } });
+  await harness.flush();
+  assert.equal(seatBadges(harness).length, 0, 'full snapshot without field and occupant change clear all badges');
+
+  const spectator = createHarness({
+    token: null, search: '?tableId=table-1&guest=1',
+    guestSession: { token: 'guest-tok', tableId: 'table-1', guestId: 'guest-1', expiresAt: Date.now() + 60_000 }
+  });
+  spectator.fireDomContentLoaded();
+  await spectator.flush();
+  const specWs = spectator.getCreateOptions();
+  specWs.onSnapshot({
+    kind: 'stateSnapshot',
+    payload: {
+      tableId: 'table-1', stateVersion: 1,
+      table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, members: [{ userId: 'user-3', seat: 2 }] },
+      public: { seats: [{ userId: 'user-3', seatNo: 2, status: 'ACTIVE', profile: makeProfile('player3', 'Player Three', 'silver') }] },
+      you: { seat: null }
+    }
+  });
+  await spectator.flush();
+  assert.equal(badgeForUser(spectator, 'user-3').src, '/img/supporter/supporter-silver-small.svg', 'permitted guest spectator sees supporter badge');
+  specWs.onStatus('closed', { code: 1006 });
+  await spectator.flush();
+  assert.equal(seatBadges(spectator).length, 0, 'connection reset clears supporter badges');
 });
 

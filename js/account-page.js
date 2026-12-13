@@ -38,6 +38,98 @@
     totalPages: 0,
   };
 
+  // Compose the packaged Account page from the same controls and form owners as WWW.
+  function setupMobileProfile(){
+    function label(node, key){
+      node.dataset.i18n = key;
+      node.textContent = t(key);
+      return node;
+    }
+    function row(key, icon, content, subtitle){
+      var details = doc.createElement('details');
+      details.className = 'profile-row';
+      var summary = doc.createElement('summary');
+      var svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      var path = doc.createElementNS(svg.namespaceURI, 'path');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      path.setAttribute('d', icon);
+      svg.appendChild(path);
+      var copy = doc.createElement('span');
+      copy.append(label(doc.createElement('span'), key));
+      if (subtitle) copy.append(label(doc.createElement('small'), subtitle));
+      summary.append(svg, copy);
+      details.append(summary, content);
+      return details;
+    }
+
+    var editor = nodes.publicProfileEditor;
+    var form = nodes.publicProfileForm;
+    var hero = editor.querySelector('.sh');
+    var title = doc.getElementById('publicProfileTitle');
+    var notice = editor.querySelector('[data-i18n="publicProfileNotice"]');
+    var identity = nodes.publicDisplayName.parentNode;
+    hero.className = 'profile-hero';
+    hero.prepend(nodes.publicProfileAvatar, identity);
+    label(nodes.publicProfileUrl, 'profileOpenLink');
+    label(title, 'profileSettings');
+
+    // Keep the claim controls reachable even when the public profile fails to load.
+    nodes.placeBonuses = function(){
+      var panel = nodes.welcomeBonusPanel;
+      if (!panel.querySelector('.profile-daily')){
+        if (panel.parentNode !== account) account.appendChild(panel);
+      } else if (editor.hidden){
+        editor.before(panel);
+      } else {
+        title.before(panel);
+      }
+    };
+
+    var avatar = row('profileAppearance', 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2Z', notice);
+    avatar.append(doc.getElementById('arcadeAvatarGallery'), doc.getElementById('arcadeAvatarPhotoHint'),
+      nodes.publicAvatarSave, doc.getElementById('googlePhotoPanel'));
+    form.before(title, avatar, nodes.publicAvatarStatus);
+    var badges = row('profileBadges', 'M19 9a7 7 0 1 1-14 0 7 7 0 1 1 14 0M8 15l-2 7 6-3 6 3-2-7', nodes.supporterBadges);
+    var ranking = row('profileRanking', 'M3 21v-7h5v7Zm7 0V9h5v12Zm7 0V3h5v18Z', form.querySelector('.public-profile-editor__privacy'));
+    form.prepend(badges, ranking);
+    form.addEventListener('change', function(){ form.classList.add('profile-edited'); });
+    // The shop also opens from an invitation. Reveal its trigger before focus returns.
+    doc.addEventListener('close', function(event){
+      if (event.target.id === 'supporterShopDialog' && !nodes.supporterBadges.hidden) badges.open = true;
+    }, true);
+
+    var account = nodes.account.querySelector('.account-col-right');
+    var personal = row('profilePrivate', 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3', doc.getElementById('accountSummary'), 'profileEmail');
+    var chips = row('profileHistory', 'M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0M3 6v12a9 3 0 0 0 18 0V6M3 12a9 3 0 0 0 18 0', nodes.chipPanel);
+    chips.addEventListener('toggle', function(){ if (chips.open) queueLedgerRender(); });
+    account.prepend(label(doc.createElement('h2'), 'account'), personal, chips);
+    var privacy = row('privacyCenterTitle', 'M12 2l9 4v5q0 7-9 11Q3 18 3 11V6Z', doc.getElementById('privacyCenter'));
+    var language = row('menuLanguage', 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20', doc.getElementById('accountLanguageLabel').parentNode);
+    language.querySelector('summary').append(label(doc.createElement('small'), 'profileLanguage'));
+    doc.getElementById('accountMore').before(privacy, language);
+
+    function revealTarget(){
+      var hash = window.location.hash;
+      if (hash === '#supporterShop') badges.open = true;
+      if (hash === '#privacyCenter' || pendingPhotoIntent) privacy.open = true;
+      if (hash === '#chipPanel' && !nodes.account.hidden){
+        chips.open = true;
+        chips.scrollIntoView({block:'start'});
+      }
+    }
+    window.addEventListener('hashchange', revealTarget);
+    revealTarget();
+    return function(hasUser){
+      label(doc.getElementById('accountTitle'), hasUser ? 'profile' : 'accountTitle');
+      personal.open = chips.open = avatar.open = ranking.open = badges.open = false;
+      form.classList.remove('profile-edited');
+      nodes.dailyPending = false;
+      welcomeBonusInFlight = null;
+      if (hasUser) revealTarget();
+    };
+  }
+
   function selectNodes(){
     nodes.status = doc.getElementById('accountStatus');
     nodes.forms = doc.getElementById('authForms');
@@ -107,6 +199,8 @@
     nodes.publicDisplayName = doc.getElementById('publicDisplayName');
     nodes.publicHandle = doc.getElementById('publicHandle');
     nodes.hideFromLeaderboard = doc.getElementById('hideFromLeaderboard');
+    nodes.supporterBadges = doc.getElementById('supporterBadges');
+    nodes.supporterBadgeVisible = doc.getElementById('supporterBadgeVisible');
     nodes.publicProfileSave = doc.getElementById('publicProfileSave');
     nodes.publicProfileSaveLabel = doc.getElementById('publicProfileSaveLabel');
     nodes.publicProfileSaveStatus = doc.getElementById('publicProfileSaveStatus');
@@ -154,12 +248,14 @@
     if (!node) return;
     node.hidden = !isVisible;
     node.style.display = isVisible ? '' : 'none';
+    if (node === nodes.publicProfileEditor && nodes.placeBonuses) nodes.placeBonuses();
   }
 
   function setStatus(message, tone, source){
     if (!nodes.status) return;
     // A repeated Auth success must not replace a pending or failed profile read.
     if (source === 'auth' && currentUser && !deletionReceivedOwnerId && tone === 'success' && (profileLoadState === 'loading' || profileLoadState === 'error')) return;
+    if (nodes.mobileProfile && tone === 'success' && (source === 'auth' || source === 'profile') && message === t('signedIn', 'Signed in.')) message = '';
     if (deletionReceivedOwnerId){ message = deletionReceivedMessage(); tone = 'success'; }
     nodes.status.textContent = message || '';
     nodes.status.dataset.tone = tone || '';
@@ -280,6 +376,7 @@
       if (nextUserKey && deletionAttempt && nextUserKey !== deletionAttempt.ownerId) resetDeletionAttempt();
       avatarSelection = null; avatarSaving = null; avatarMessage = '';
       renderPublicProfile(null);
+      setPublicProfileSaveState('idle', '');
       renderAvatarGallery();
       publicProfileGeneration += 1;
       profileLoadState = 'idle';
@@ -291,6 +388,7 @@
     // Toggle panels
     setBlockVisibility(nodes.forms, !hasUser && !signupConfirmationPending);
     setBlockVisibility(nodes.account, hasUser);
+    if (nodes.mobileProfile && previousUserKey !== nextUserKey) nodes.mobileProfile(hasUser);
     setBlockVisibility(nodes.deletionInfo, !hasUser && !window.MOBILE_POKER_CONFIG);
     if (!hasUser) deletionLinkFocused = false;
     focusDeletionLink();
@@ -334,26 +432,61 @@
 
   function setPublicProfileSaveState(state, message, messageKey){
     if (publicProfileSaveResetTimer){ clearTimeout(publicProfileSaveResetTimer); publicProfileSaveResetTimer = null; }
+    var saving = state === 'saving';
+    if (nodes.supporterBadges) nodes.supporterBadges.disabled = saving;
     if (nodes.publicProfileSave){
+      if (nodes.mobileProfile && state === 'saved') nodes.publicProfileForm.classList.remove('profile-edited');
       nodes.publicProfileSave.dataset.state = state;
-      nodes.publicProfileSave.disabled = state === 'saving';
-      nodes.publicProfileSave.setAttribute('aria-busy', state === 'saving' ? 'true' : 'false');
+      nodes.publicProfileSave.disabled = saving;
+      nodes.publicProfileSave.setAttribute('aria-busy', String(saving));
     }
-    if (nodes.publicProfileSaveLabel){
-      nodes.publicProfileSaveLabel.textContent = state === 'saving'
-        ? t('savingPublicProfile', 'Saving...')
-        : state === 'saved' ? t('publicProfileSavedShort', 'Saved') : t('profileSaveVisibility', 'Save visibility');
-    }
-    if(nodes.publicProfileSaveLabel)nodes.publicProfileSaveLabel.dataset.i18n=state==='saving'?'savingPublicProfile':state==='saved'?'publicProfileSavedShort':'profileSaveVisibility';
+    updateProfileSaveLabel(state);
     if (nodes.publicProfileSaveStatus){nodes.publicProfileSaveStatus.textContent = message || '';if(messageKey)nodes.publicProfileSaveStatus.dataset.i18n=messageKey;else delete nodes.publicProfileSaveStatus.dataset.i18n;}
     if (state === 'saved'){
       publicProfileSaveResetTimer = setTimeout(function(){ setPublicProfileSaveState('idle', ''); }, 1800);
     }
   }
 
+  function updateProfileSaveLabel(state){
+    if (!nodes.publicProfileSaveLabel) return;
+    var preferences = nodes.supporterBadges && !nodes.supporterBadges.hidden;
+    var key = state === 'saving' ? 'savingPublicProfile' : state === 'saved' ? 'publicProfileSavedShort'
+      : preferences ? 'profileSavePreferences' : 'profileSaveVisibility';
+    var fallback = state === 'saving' ? 'Saving...' : state === 'saved' ? 'Saved'
+      : preferences ? 'Save preferences' : 'Save visibility';
+    nodes.publicProfileSaveLabel.dataset.i18n = key;
+    nodes.publicProfileSaveLabel.textContent = t(key, fallback);
+  }
+
+  function renderSupporterBadges(profile){
+    var fieldset = nodes.supporterBadges;
+    if (!fieldset) return;
+    var collection = window.ProfileClient && window.ProfileClient.supporterCollection && window.ProfileClient.supporterCollection(profile);
+    fieldset.hidden = !collection;
+    updateProfileSaveLabel(nodes.publicProfileSave.dataset.state);
+    if (!collection) return;
+    nodes.supporterBadgeVisible.checked = collection.visible;
+    Array.prototype.forEach.call(fieldset.querySelectorAll('input[type="radio"]'), function(input){
+      input.checked = (input.value || null) === collection.selected;
+      if (!input.value) return;
+      var owned = collection.owned.indexOf(input.value) !== -1;
+      var equipped = input.value === collection.equipped;
+      var label = input.parentNode;
+      var status = label.querySelector('.supporter-badges__state');
+      input.disabled = !owned;
+      label.dataset.owned = String(owned);
+      var key = equipped ? 'supporterEquipped' : owned ? 'supporterOwned' : 'supporterNotOwned';
+      status.dataset.i18n = key;
+      status.textContent = t(key, equipped ? 'Equipped' : owned ? 'Owned' : 'Not owned');
+      status.hidden = false;
+    });
+  }
+
   function renderPublicProfile(profile){
     var followSaved=avatarSelection===null||avatarSelection===savedAvatarSelection();
     publicProfile = profile || null;
+    renderSupporterBadges(publicProfile);
+    if (window.SupporterShop) window.SupporterShop.considerInvite();
     if(followSaved)avatarSelection=savedAvatarSelection()||null;
     setBlockVisibility(nodes.publicProfileEditor, !!profile);
     if (nodes.publicProfileBrowserHint) nodes.publicProfileBrowserHint.hidden = !window.MobilePoker;
@@ -372,8 +505,23 @@
     if(nodes.publicHandle)nodes.publicHandle.textContent='@'+(profile.handle||'');
     renderAvatarGallery();
     if (nodes.hideFromLeaderboard) nodes.hideFromLeaderboard.checked = profile.leaderboardVisible === false;
-    if (nodes.publicProfileUrl){ nodes.publicProfileUrl.href = window.MobilePoker ? window.MobilePoker.publicProfileUrl(profile.handle) : '/u/' + encodeURIComponent(profile.handle || ''); nodes.publicProfileUrl.textContent = '/u/' + (profile.handle || ''); }
+    if (nodes.publicProfileUrl){
+      nodes.publicProfileUrl.href = window.MobilePoker ? window.MobilePoker.publicProfileUrl(profile.handle) : '/u/' + encodeURIComponent(profile.handle || '');
+      if (!nodes.mobileProfile) nodes.publicProfileUrl.textContent = '/u/' + (profile.handle || '');
+    }
     setPublicProfileErrors(null);
+  }
+
+  function renderUpdatedProfile(profile){
+    // Avatar and leaderboard writes can return a base profile without the badge projection.
+    if (profile && publicProfile && !Object.prototype.hasOwnProperty.call(profile, 'ownedSupporterBadges')){
+      profile = Object.assign({}, profile, {
+        ownedSupporterBadges: publicProfile.ownedSupporterBadges,
+        supporterBadge: publicProfile.supporterBadge,
+        supporterBadgeVisible: publicProfile.supporterBadgeVisible
+      });
+    }
+    renderPublicProfile(profile);
   }
 
   function abbreviatedTableId(tableId){
@@ -453,6 +601,7 @@
   function renderPokerProjection(profile){
     accountPokerProjection = profile && Object.prototype.hasOwnProperty.call(profile, 'poker') ? profile.poker : null;
     renderPokerState(accountPokerProjection);
+    if (window.SupporterShop) window.SupporterShop.considerInvite();
   }
 
   function allowedAvatarVariants(displayOnly){
@@ -577,7 +726,7 @@
         : await window.ProfileClient.updateMe({avatarVariant:request.variant,expectedRevision:request.profile.avatarRevision},guard);
       if(!active())return;
       if(!sameAvatarProfile(publicProfile,request.profile)&&!sameAvatarProfile(publicProfile,profile))throw {code:'stale_profile'};
-      renderPublicProfile(profile);avatarSelection=savedAvatarSelection();avatarMessage='arcadeAvatarSaved';
+      renderUpdatedProfile(profile);avatarSelection=savedAvatarSelection();avatarMessage='arcadeAvatarSaved';
       window.ProfileClient.clear();
       avatarSaving=null;syncAvatarSelection();
       if(window.ProfileGooglePhoto)await window.ProfileGooglePhoto.load();
@@ -724,10 +873,28 @@
 
   function handlePublicProfileSave(event){
     event.preventDefault();
-    if(!publicProfile||!window.ProfileClient)return;
-    var visible=nodes.hideFromLeaderboard?!nodes.hideFromLeaderboard.checked:publicProfile.leaderboardVisible;
-    setPublicProfileSaveState('saving',t('savingPublicProfile','Saving...'),'savingPublicProfile');
-    window.ProfileClient.updateMe({leaderboardVisible:visible}).then(function(profile){renderPublicProfile(profile);setPublicProfileSaveState('saved',t('profileVisibilitySaved','Visibility saved.'),'profileVisibilitySaved');}).catch(function(){setPublicProfileSaveState('idle',t('profileVisibilityError','Could not save visibility.'),'profileVisibilityError');});
+    if (!publicProfile || !currentUser || !window.ProfileClient || nodes.publicProfileSave.disabled) return;
+    var client = window.ProfileClient;
+    var visible = nodes.hideFromLeaderboard ? !nodes.hideFromLeaderboard.checked : publicProfile.leaderboardVisible;
+    var fieldset = nodes.supporterBadges;
+    var preferences = fieldset && !fieldset.hidden;
+    var selected = preferences && fieldset.querySelector('input[name="supporterBadge"]:checked');
+    var payload = selected ? client.supporterPatch(client.supporterCollection(publicProfile), selected.value || null, nodes.supporterBadgeVisible.checked) : {};
+    if (visible !== publicProfile.leaderboardVisible || !Object.keys(payload).length) payload.leaderboardVisible = visible;
+    var owner = getUserKey(currentUser);
+    var generation = publicProfileGeneration;
+    function isCurrent(){ return owner === getUserKey(currentUser) && generation === publicProfileGeneration; }
+    setPublicProfileSaveState('saving', t('savingPublicProfile', 'Saving...'), 'savingPublicProfile');
+    client.updateMe(payload, { userId: owner, isCurrent: isCurrent }).then(function(profile){
+      if (!isCurrent()) return;
+      renderUpdatedProfile(profile);
+      var key = preferences ? 'profilePreferencesSaved' : 'profileVisibilitySaved';
+      setPublicProfileSaveState('saved', t(key, preferences ? 'Preferences saved.' : 'Visibility saved.'), key);
+    }).catch(function(){
+      if (!isCurrent()) return;
+      var key = preferences ? 'profilePreferencesError' : 'profileVisibilityError';
+      setPublicProfileSaveState('idle', t(key, preferences ? 'Could not save preferences.' : 'Could not save visibility.'), key);
+    });
   }
 
   function clearChips(){
@@ -786,9 +953,20 @@
       wrapper.className = 'account-bonus__item';
       var heading = doc.createElement('div');
       heading.className = 'account-bonus__title';
-      heading.textContent = title + ' · +' + amount + ' CH';
+      var daily = nodes.mobileProfile && item.campaignType === 'poker_daily';
+      heading.textContent = daily ? t('dailyBonus') : title + ' · +' + amount + ' CH';
       wrapper.appendChild(heading);
-      if (description){
+      if (daily){
+        wrapper.classList.add('profile-daily');
+        var reward = doc.createElement('strong');
+        reward.textContent = '+' + amount + ' CH';
+        wrapper.appendChild(reward);
+        if (Number.isSafeInteger(item.streakDay) && item.streakDay > 0){
+          var streak = doc.createElement('small');
+          streak.textContent = tf('profileStreak', {day:item.streakDay});
+          wrapper.appendChild(streak);
+        }
+      } else if (description){
         var desc = doc.createElement('p');
         desc.className = 'account-note';
         desc.textContent = description;
@@ -798,10 +976,16 @@
       button.type = 'button';
       button.className = 'account-bonus__btn';
       button.dataset.bonusCode = item.code;
-      button.textContent = tf('claimBonusAmount', { amount: amount }, 'Claim +{amount} CH');
+      button.textContent = daily ? t('profileClaim') : tf('claimBonusAmount', { amount: amount }, 'Claim +{amount} CH');
+      if (daily){
+        button.setAttribute('aria-label', tf('claimBonusAmount', {amount:amount}));
+        button.disabled = !!nodes.dailyPending;
+      }
       wrapper.appendChild(button);
-      nodes.bonusCampaignList.appendChild(wrapper);
+      if (daily) nodes.bonusCampaignList.prepend(wrapper);
+      else nodes.bonusCampaignList.appendChild(wrapper);
     });
+    if (nodes.placeBonuses) nodes.placeBonuses();
   }
 
   function renderChipBalance(balance){
@@ -1251,18 +1435,20 @@
     }
     if (welcomeBonusInFlight) return welcomeBonusInFlight;
 
+    var generation = publicProfileGeneration;
     welcomeBonusInFlight = (async function(){
       try {
         var payload = await window.ChipsClient.fetchBonusCampaigns();
+        if (nodes.mobileProfile && generation !== publicProfileGeneration) return null;
         var items = payload && Array.isArray(payload.items) ? payload.items : [];
         renderBonusCampaigns(items);
         if (items.length > 0) setWelcomeBonusStatus('', '');
         return payload || null;
       } catch (_err){
-        setWelcomeBonusVisibility(false);
+        if (!nodes.mobileProfile || generation === publicProfileGeneration) setWelcomeBonusVisibility(false);
         return null;
       } finally {
-        welcomeBonusInFlight = null;
+        if (!nodes.mobileProfile || generation === publicProfileGeneration) welcomeBonusInFlight = null;
       }
     })();
 
@@ -1278,12 +1464,22 @@
       ? target.dataset.bonusCode
       : target && typeof target.getAttribute === 'function' ? target.getAttribute('data-bonus-code') : '';
     if (!currentUser || !code || !window || !window.ChipsClient || typeof window.ChipsClient.claimBonusCampaign !== 'function') return;
+    var daily = nodes.mobileProfile && target.closest('.profile-daily');
+    var generation = publicProfileGeneration;
+    if (daily && nodes.dailyPending) return;
+    if (daily) nodes.dailyPending = true;
     if (target) target.disabled = true;
     setWelcomeBonusStatus(t('claimingBonus', 'Claiming bonus...'), 'info');
     try {
       var result = await window.ChipsClient.claimBonusCampaign(code);
+      if (nodes.mobileProfile && generation !== publicProfileGeneration) return null;
       if (result && result.claimed){
-        setStatus(t('bonusAdded', WELCOME_BONUS_SUCCESS), 'success');
+        if (daily){
+          setStatus(t('bonusAdded', WELCOME_BONUS_SUCCESS), 'success', 'daily');
+          setTimeout(function(){
+            if (generation === publicProfileGeneration && nodes.status.dataset.source === 'daily') setStatus('', '');
+          }, 2400);
+        } else setStatus(t('bonusAdded', WELCOME_BONUS_SUCCESS), 'success');
         setWelcomeBonusStatus(t('bonusAdded', WELCOME_BONUS_SUCCESS), 'success');
         loadChips();
         await refreshWelcomeBonus(currentUser);
@@ -1292,9 +1488,15 @@
       setWelcomeBonusVisibility(false);
       return result || null;
     } catch (_err){
+      if (nodes.mobileProfile && generation !== publicProfileGeneration) return null;
       setWelcomeBonusStatus(t('bonusClaimError', 'Could not claim your bonus right now.'), 'error');
       if (target) target.disabled = false;
       return null;
+    } finally {
+      if (daily && generation === publicProfileGeneration){
+        nodes.dailyPending = false;
+        nodes.bonusCampaignList.querySelectorAll('.profile-daily button').forEach(function(button){ button.disabled = false; });
+      }
     }
   }
 
@@ -1452,6 +1654,7 @@
 
   function showPasswordRecovery(){
     passwordRecoveryActive = true;
+    if (window.SupporterShop) window.SupporterShop.considerInvite();
     setBlockVisibility(nodes.forms, true);
     setBlockVisibility(nodes.account, false);
     if (nodes.signInForm) nodes.signInForm.hidden = true;
@@ -2038,10 +2241,21 @@
     host.appendChild(head);
   }
 
+  function supporterInviteContext(){
+    var id = currentUser && currentUser.id;
+    var tables = accountPokerProjection && accountPokerProjection.tables;
+    return { id: id, profile: publicProfile, atRest: !!(id && publicProfile && nodes.account && !nodes.account.hidden &&
+      pokerLoadState === 'success' && Array.isArray(tables) && !tables.length &&
+      !passwordRecoveryActive && !pendingPhotoIntent && window.ArcadeTerms && window.ArcadeTerms.isReady(id) &&
+      !doc.querySelector('.arcade-terms-prompt:not([hidden])')) };
+  }
+
   function init(){
     auth = (typeof window !== 'undefined' && window.SupabaseAuth) ? window.SupabaseAuth : null;
     selectNodes();
     pendingPhotoIntent = readPrivacyPhotoIntent();
+    if (window.MOBILE_POKER_CONFIG && window.MobilePoker && nodes.publicProfileEditor) nodes.mobileProfile = setupMobileProfile();
+    if (window.SupporterShop) window.SupporterShop.bind(doc.getElementById('getSupporterBadges'), supporterInviteContext);
     try { window.sessionStorage.removeItem('arcade:account-deletion-status'); } catch (_err){}
     setWelcomeBonusVisibility(false);
     wireEvents();
@@ -2051,9 +2265,10 @@
 
     doc.addEventListener('chips:tx-complete', function(){ loadChips(true); });
     doc.addEventListener('profile:terms-status', renderAvatarGallery);
+    if (window.SupporterShop) doc.addEventListener('profile:terms-status', window.SupporterShop.considerInvite);
     doc.addEventListener('profile:photo-status', renderAvatarGallery);
     doc.addEventListener('profile:photo-status', schedulePrivacyPhotoRender);
-    doc.addEventListener('profile:updated', function(event){ renderPublicProfile(event && event.detail ? event.detail : null); });
+    doc.addEventListener('profile:updated', function(event){ renderUpdatedProfile(event && event.detail ? event.detail : null); });
     doc.addEventListener('langchange', function(){
       if(publicProfile)renderAvatarGallery();
       setWelcomeBonusVisibility(nodes.welcomeBonusPanel && !nodes.welcomeBonusPanel.hidden);

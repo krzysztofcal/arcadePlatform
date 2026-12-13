@@ -340,6 +340,30 @@
     return profile;
   }
 
+  var supporterTiers = ['bronze', 'silver', 'gold'];
+
+  function supporterCollection(profile){
+    if (!profile || !Array.isArray(profile.ownedSupporterBadges) ||
+        typeof profile.supporterBadgeVisible !== 'boolean' ||
+        (profile.supporterBadge !== null && supporterTiers.indexOf(profile.supporterBadge) === -1)) return null;
+    var owned = supporterTiers.filter(function(tier){ return profile.ownedSupporterBadges.indexOf(tier) !== -1; });
+    var selected = owned.indexOf(profile.supporterBadge) !== -1 ? profile.supporterBadge : null;
+    return { owned: owned, selected: selected, equipped: selected || owned[owned.length - 1] || null, visible: profile.supporterBadgeVisible };
+  }
+
+  function supporterPatch(collection, selected, visible){
+    var patch = {};
+    if (!collection) return patch;
+    if (selected !== collection.selected && (selected === null || collection.owned.indexOf(selected) !== -1)) patch.supporterBadge = selected;
+    if (typeof visible === 'boolean' && visible !== collection.visible) patch.supporterBadgeVisible = visible;
+    return patch;
+  }
+
+  function publicSupporterBadge(profile, masked){
+    var tier = profile && profile.supporterBadge;
+    return !masked && supporterTiers.indexOf(tier) !== -1 ? tier : null;
+  }
+
   function clear(){ publicGeneration += 1; writeSeq += 1; inFlight = { base: null, poker: null }; }
 
   // A profile change made by another endpoint (for example a Google photo action): later reads start fresh.
@@ -351,6 +375,7 @@
     return function done(){ if (!open) return; open = false; writeSeq += 1; writesInFlight -= 1; };
   }
 
-  window.ProfileClient = { getMe: getMe, updateMe: updateMe, getPublic: getPublic, clear: clear, invalidate: invalidate, beginWrite: beginWrite, applyAvatar: applyAvatar, initials: initials, photoPath: photoPath };
+  window.ProfileClient = { getMe: getMe, updateMe: updateMe, getPublic: getPublic, clear: clear, invalidate: invalidate, beginWrite: beginWrite, applyAvatar: applyAvatar, initials: initials, photoPath: photoPath,
+    supporterCollection: supporterCollection, supporterPatch: supporterPatch, publicSupporterBadge: publicSupporterBadge };
   klog('profile:client_ready', {});
 })();

@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import security from './security.cjs';
 import { assertLobbyPackaged, lobbyEntry } from './licensed-audio.mjs';
-import { assertChannelIdentity, buildIdentity, releaseVersion, stageBillingEnabled, resolveChannel } from './configure-android.mjs';
+import { assertChannelIdentity, billingEnabled, buildIdentity, releaseVersion, resolveChannel } from './configure-android.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '../..');
 const out = path.join(here, 'www');
@@ -17,7 +17,7 @@ const appId = capacitorConfig?.appId;
 const channel = resolveChannel(process.env);
 assertChannelIdentity(channel, appId);
 const version = releaseVersion(channel);
-const stageBilling = stageBillingEnabled(channel);
+const billing = billingEnabled(channel);
 let config;
 let key;
 let binding = null;
@@ -72,11 +72,13 @@ if (channel === 'production') {
 await put(diagnosticsPath, diagnostics);
 if (channel === 'stage') await put(selfTestPath, await readFile(path.join(here, 'diagnostics-selftest.js')));
 await put('mobile/config.js', 'window.MOBILE_POKER_CONFIG = ' + JSON.stringify(config) + ';\n'
-  + 'window.MOBILE_POKER_BUILD = Object.freeze(' + JSON.stringify(buildIdentity(channel, version, stageBilling, config.sha)) + ');\n');
+  + 'window.MOBILE_POKER_BUILD = Object.freeze(' + JSON.stringify(buildIdentity(channel, version, billing, config.sha)) + ');\n');
 await put('mobile/security.js', await readFile(path.join(here, 'security.cjs')));
+const offlineLabels = await readFile(path.join(here, 'offline-labels.js'));
+await put('mobile/offline-labels.js', offlineLabels);
 await put('mobile/audio.js', await readFile(path.join(here, 'audio.js')));
 await put('mobile/runtime.js', await readFile(path.join(here, 'runtime.js')));
-if (stageBilling) await put('mobile/support-billing.js', await readFile(path.join(here, 'support-billing.js')));
+if (billing) await put('mobile/support-billing.js', await readFile(path.join(here, 'support-billing.js')));
 await put('mobile/mobile.css', await readFile(path.join(here, 'mobile.css')));
 await put('js/auth/supabase-config.js', 'window.SUPABASE_CONFIG = ' + JSON.stringify({ SUPABASE_URL: config.supabaseUrl, SUPABASE_ANON_KEY: config.supabaseAnonKey, AUTH_GOOGLE_ENABLED: true }) + ';\n');
 await put('js/build-info.js', 'window.BUILD_INFO = ' + JSON.stringify({ commit: config.sha, pokerWsUrl: config.wsUrl, mobileVersion: version.name }) + '; window.__POKER_WS_URL = ' + JSON.stringify(config.wsUrl) + ';\n');
@@ -92,18 +94,19 @@ for (const version of ['2026-10-26-a1', '2026-10-28-a2']) {
     for (const kind of ['terms', 'privacy']) legalPages.push(`legal/${kind}.${version}.${lang}.html`);
   }
 }
-// Keep Terms a3 alongside the current aliases. Bundling does not activate it.
-for (const version of ['2026-11-26-a3']) {
+// Keep versioned Terms alongside the current aliases for acceptance by policy version.
+for (const version of ['2026-11-26-a3', '2026-12-10-a4']) {
   for (const lang of ['en', 'pl']) legalPages.push(`legal/terms.${version}.${lang}.html`);
 }
-// Keep Privacy a3/a4, the g4 a5 candidate, a6, the #1306 a7 and the #1427 a8 alongside the current aliases. Bundling does not publish a policy.
-for (const version of ['2026-11-12-a3', '2026-11-20-a4', '2026-11-21-a5', '2026-11-26-a6', '2026-12-02-a7', '2026-12-03-a8']) {
+// Keep versioned Privacy documents alongside the current aliases.
+for (const version of ['2026-11-12-a3', '2026-11-20-a4', '2026-11-21-a5', '2026-11-26-a6', '2026-12-02-a7', '2026-12-03-a8', '2026-12-10-a9', '2026-12-11-a10', '2026-12-13-a11']) {
   for (const lang of ['en', 'pl']) legalPages.push(`legal/privacy.${version}.${lang}.html`);
 }
 const pages = ['poker/index.html', 'poker/table-v2.html', 'poker/offline/play.html', 'account.html', ...legalPages];
 await copy('css/profile-account.css');
 await copy('js/profile-onboarding.js');
 for(const variant of (await import('../../shared/profile-avatar-projection.mjs')).PUBLIC_AVATAR_VARIANTS)await copy('assets/avatars/arcade/'+variant+'.webp');
+for (const tier of ['bronze', 'silver', 'gold']) await copy('img/supporter/supporter-' + tier + '-small.svg');
 for (const name of pages) {
   let html = await readFile(path.join(root, name), 'utf8');
   if (name === 'poker/offline/play.html') {
@@ -121,10 +124,11 @@ for (const name of pages) {
     const audioHash = hash(await readFile(path.join(out, 'mobile/audio.js')));
     if (!html.includes('script-src ')) throw new Error('Missing script-src anchor in poker/offline/play.html');
     const diagnosticsHash = hash(diagnostics);
-    html = html.replace('script-src ', `script-src '${audioHash}' '${diagnosticsHash}' `);
+    const labelsHash = hash(offlineLabels);
+    html = html.replace('script-src ', `script-src '${labelsHash}' '${audioHash}' '${diagnosticsHash}' `);
     const offlineEntry = '<script src="/poker/offline/avatar-catalog.generated.js"';
     if (!html.includes(offlineEntry)) throw new Error('Missing Offline script entry point');
-    html = html.replace(offlineEntry, `<script src="/${diagnosticsPath}" integrity="${diagnosticsHash}"></script>` + offlineEntry);
+    html = html.replace(offlineEntry, `<script src="/mobile/offline-labels.js" integrity="${labelsHash}" defer></script><script src="/${diagnosticsPath}" integrity="${diagnosticsHash}"></script>` + offlineEntry);
     const rendererTag = '<script src="/poker/offline/renderer.generated.js"';
     if (!html.includes(rendererTag)) throw new Error('Missing renderer script tag in poker/offline/play.html');
     html = html.replace(rendererTag, `<script src="/mobile/audio.js" integrity="${audioHash}" defer></script>` + rendererTag);
@@ -139,8 +143,13 @@ for (const name of pages) {
   if (name === 'poker/index.html') {
     html = html.replace('<head>', '<head>' + launchStyle + launch.match(/<script src="\/mobile\/poker\/launch\.js"[^>]*><\/script>/)[0]);
     html = html.replace('<body class="poker-lobby">', '<body class="poker-lobby">' + launchBody);
+    html = html.replace('</head>', '<script src="/mobile/offline-labels.js" defer></script></head>');
     // sidebar.js owns the one shared APK navigation on Lobby and Account.
     html = html.replace(/<nav class="shortcuts"[\s\S]*?<\/nav>/, '');
+  }
+  if (name === 'account.html') {
+    // These WWW destinations would both be rewritten to Account itself.
+    html = html.replace(/<a\b[^>]*href="\/(?:recently-played|xp)\.html"[^>]*>[^<]*<\/a>/g, '');
   }
   // Only the table draws behind cutouts; other pages retain native viewport margins.
   if (name !== 'poker/table-v2.html') html = html.replace('viewport-fit=cover', 'viewport-fit=auto');
@@ -171,8 +180,12 @@ for (const name of pages) {
   const hashes = [...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(m => "'sha256-" + createHash('sha256').update(m[1]).digest('base64') + "'");
   const csp = `default-src 'self'; script-src 'self' ${hashes.join(' ')} ${name === 'poker/index.html' ? "'" + launch.match(/integrity="([^"]+)"/)[1] + "'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${config.supabaseUrl}; connect-src 'self' ${config.apiOrigin} ${config.supabaseUrl} ${config.wsUrl}; font-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'`;
   html = html.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<script src="/mobile/diagnostics.js"></script>\n<script src="/mobile/config.js"></script>\n<script src="/mobile/security.js"></script>\n<script src="/mobile/audio.js" defer></script>\n<script src="/mobile/runtime.js" defer></script>\n<link rel="stylesheet" href="/mobile/mobile.css">');
-  if (stageBilling && name === 'account.html') {
-    html = html.replace('</body>', '<script src="/mobile/support-billing.js" defer></script>\n</body>');
+  if (billing && (name === 'account.html' || name === 'poker/index.html')) {
+    // The deferred page controller binds the shop during its initialization.
+    const controller = name === 'account.html' ? 'js/account-page.js' : '/poker/poker.js';
+    const entry = `<script src="${controller}"`;
+    if (!html.includes(entry)) throw new Error('Missing shop controller in ' + name);
+    html = html.replace(entry, '<script src="/mobile/support-billing.js" defer></script>\n  ' + entry);
   }
   if (channel === 'stage' && name === 'account.html') {
     html = html.replace('</body>', `<script src="/${selfTestPath}" defer></script></body>`);
@@ -212,5 +225,8 @@ for (const name of [...pages, 'index.html']) {
 }
 const pkgVersion = JSON.parse(await readFile(path.join(here, 'package.json'), 'utf8')).version;
 const channelFields = channel === 'production' || process.env.MOBILE_STAGE_AAB === '1' ? { channel, versionName: version.name } : {};
-await put('build-receipt.json', JSON.stringify({ sha: config.sha, ...channelFields, ...(process.env.MOBILE_STAGE_AAB === '1' ? { stageBilling } : {}), prNumber: binding?.prNumber || null, preview: binding || null, appId: capacitorConfig.appId, version: pkgVersion, versionCode: version.code, apiOrigin: config.apiOrigin, supabaseUrl: config.supabaseUrl, supabaseProjectRef: key.ref, wsUrl: config.wsUrl, audio: { files: audioFiles }, securityChecks: { csp: 'PASS', sri: 'PASS', checkedPages: pages.length + 1 }, sourcePages: pages, updateModel: 'bundled assets; new APK required' }, null, 2));
+const billingFields = process.env.MOBILE_STAGE_AAB === '1'
+  ? { stageBilling: billing }
+  : (channel === 'production' && billing ? { productionBilling: true } : {});
+await put('build-receipt.json', JSON.stringify({ sha: config.sha, ...channelFields, ...billingFields, prNumber: binding?.prNumber || null, preview: binding || null, appId: capacitorConfig.appId, version: pkgVersion, versionCode: version.code, apiOrigin: config.apiOrigin, supabaseUrl: config.supabaseUrl, supabaseProjectRef: key.ref, wsUrl: config.wsUrl, audio: { files: audioFiles }, securityChecks: { csp: 'PASS', sri: 'PASS', checkedPages: pages.length + 1 }, sourcePages: pages, updateModel: 'bundled assets; new APK required' }, null, 2));
 process.stdout.write('Packaged shared Poker/account assets at SHA ' + config.sha + '\n');

@@ -103,6 +103,11 @@
     disconnected: 'Live connection closed',
     error: 'Live table unavailable'
   };
+  var SUPPORTER_BADGE_TIERS = {
+    bronze: { en: 'Bronze supporter', pl: 'Brązowy wspierający' },
+    silver: { en: 'Silver supporter', pl: 'Srebrny wspierający' },
+    gold: { en: 'Gold supporter', pl: 'Złoty wspierający' }
+  };
   var CLOSED_TABLE_REDIRECT_SECONDS = 5;
   var WINNER_REVEAL_MS = 3_500;
   var REGULAR_REACTION_TTL_MS = 3_500;
@@ -239,6 +244,7 @@
   var pendingAutoRebuyConfirmationBuyIn = null;
   var renderedSeatAnchors = {};
   var renderedSeatAvatars = {};
+  var renderedSupporterBadges = [];
   var renderedSeatHud = {};
   var accountHudIdentity = null;
   var accountHudGeneration = 0;
@@ -249,6 +255,7 @@
   var suggestedSeatNoParam = null;
   var shouldAutoJoin = false;
   var inactivityExit = null;
+  var viewOnlyAccess = null;
   var autoJoinAttempted = false;
   var autoJoinRetryTimer = null;
   var autoJoinRetryCount = 0;
@@ -1179,6 +1186,75 @@
     return Promise.resolve().then(function(){ return bridge.getAccessToken(); }).catch(function(){ return null; });
   }
 
+  function isViewOnlyMode(){
+    return !!viewOnlyAccess;
+  }
+
+  function formatTierLockedMessage(details, viewOnly){
+    var requiredBankroll = Number(details && details.requiredBankroll);
+    var balance = Number(details && details.balance);
+    var tableBuyIn = Number(details && details.buyIn);
+    var alreadyUnlocked = !!(details && details.unlocked === true)
+      || (Number.isSafeInteger(balance) && balance >= 0
+        && Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0
+        && balance >= requiredBankroll);
+    if (alreadyUnlocked){
+      if (viewOnly){
+        return Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0
+          ? 'View only: ' + formatNumber(tableBuyIn) + ' CH tables are unlocked but not available at your progression level.'
+          : 'View only: this table tier is unlocked but not available at your progression level.';
+      }
+      return Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0
+        ? formatNumber(tableBuyIn) + ' CH tables are unlocked but not currently available at your progression level.'
+        : 'This table tier is unlocked but not currently available at your progression level.';
+    }
+    if (Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0){
+      if (viewOnly){
+        return Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0
+          ? 'View only: you need at least ' + formatNumber(requiredBankroll) + ' CH to unlock ' + formatNumber(tableBuyIn) + ' CH tables.'
+          : 'View only: you need at least ' + formatNumber(requiredBankroll) + ' CH to unlock this table tier.';
+      }
+      var tierLabel = Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0 ? (' to unlock ' + formatNumber(tableBuyIn) + ' CH tables') : '';
+      return 'You need at least ' + formatNumber(requiredBankroll) + ' CH' + tierLabel + '.';
+    }
+    return viewOnly
+      ? "View only: this table's buy-in tier is not available for your current bankroll."
+      : 'This table tier is locked for your current bankroll.';
+  }
+
+  function buildViewOnlyAccessState(access, context){
+    var buyIn = Number(access && access.buyIn);
+    var tier = context && context.tier;
+    var rawRequired = access && access.requiredBankroll != null
+      ? access.requiredBankroll
+      : (tier ? tier.unlockBankroll : null);
+    var rawBalance = access && access.balance != null
+      ? access.balance
+      : (context ? context.balance : null);
+    var requiredBankroll = rawRequired == null ? NaN : Number(rawRequired);
+    var balance = rawBalance == null ? NaN : Number(rawBalance);
+    var unlocked = !!(access && access.unlocked === true)
+      || !!(tier && tier.unlocked === true)
+      || (Number.isSafeInteger(balance) && balance >= 0
+        && Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0
+        && balance >= requiredBankroll);
+    return {
+      reason: access && access.reason ? String(access.reason) : '',
+      buyIn: Number.isSafeInteger(buyIn) && buyIn > 0 ? buyIn : null,
+      requiredBankroll: Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0 ? requiredBankroll : null,
+      balance: Number.isSafeInteger(balance) && balance >= 0 ? balance : null,
+      unlocked: unlocked
+    };
+  }
+
+  function formatViewOnlyNotice(viewState){
+    if (!viewState || viewState.reason === 'removed_for_inactivity') return '';
+    if (!viewState.reason || viewState.reason === 'buy_in_tier_locked'){
+      return formatTierLockedMessage(viewState, true);
+    }
+    return 'View only: this table is not available to join with your current account access.';
+  }
+
   function fetchTableAccess(token){
     if (!token || !tableId) return Promise.reject(new Error('table_access_unauthorized'));
     var url = PROGRESSION_URL + '?tableId=' + encodeURIComponent(tableId);
@@ -1199,7 +1275,14 @@
       if (!access || access.tableId !== tableId){
         throw new Error('table_access_unavailable');
       }
-      return access;
+      var matchedTier = Array.isArray(body && body.tiers)
+        ? body.tiers.find(function(item){ return Number(item && item.buyIn) === Number(access.buyIn); })
+        : null;
+      return {
+        access: access,
+        balance: body && body.balance,
+        tier: matchedTier || null
+      };
     });
   }
 
@@ -1216,10 +1299,12 @@
     function isCurrentPreflight(){
       return preflightGeneration === authenticatedPreflightGeneration;
     }
-    return fetchTableAccess(token).then(function(access){
+    return fetchTableAccess(token).then(function(result){
       if (!isCurrentPreflight()) return false;
+      var access = result && result.access;
       if (access.inactivity) syncClosedTableRedirectFromSnapshot({ private: { inactivity: access.inactivity } });
       if (access.allowed !== true && access.viewAllowed !== true) {
+        viewOnlyAccess = null;
         currentAccessToken = null;
         stopLiveMode();
         state.statusText = LIVE_STATUS_COPY.error;
@@ -1229,12 +1314,21 @@
         render();
         return false;
       }
+      if (access.allowed === true) {
+        viewOnlyAccess = null;
+      } else {
+        viewOnlyAccess = buildViewOnlyAccessState(access, result);
+        shouldAutoJoin = false;
+        clearAutoJoinRetry();
+        if (spectatorJoinIntroActive) cancelSpectatorJoinIntro(false);
+      }
       currentAccessToken = token;
       if (Number.isSafeInteger(Number(access.buyIn)) && Number(access.buyIn) > 0) state.buyIn = Number(access.buyIn);
       startLiveMode(token);
       return true;
     }).catch(function(error){
       if (!isCurrentPreflight()) return false;
+      viewOnlyAccess = null;
       klog('poker_table_access_preflight_failed', { code: error && (error.message || error.code) ? (error.message || error.code) : 'unknown' });
       state.statusText = LIVE_STATUS_COPY.error;
       setError('This table is not available. Return to the lobby.');
@@ -1582,6 +1676,36 @@
     }
   }
 
+  function normalizeSupporterBadge(value){
+    if (typeof value !== 'string') return null;
+    var tier = value.trim();
+    return hasOwn(SUPPORTER_BADGE_TIERS, tier) ? tier : null;
+  }
+
+  function supporterBadgeLabel(tier){
+    var entry = hasOwn(SUPPORTER_BADGE_TIERS, tier) ? SUPPORTER_BADGE_TIERS[tier] : null;
+    if (!entry) return '';
+    var lang = document.documentElement && document.documentElement.lang === 'pl' ? 'pl' : 'en';
+    return entry[lang] || entry.en;
+  }
+
+  function seatSupporterBadge(seat){
+    if (!seat || seat.isBot === true || !seat.userId || ugcBlocked(seat.userId)) return null;
+    return seat.profile ? normalizeSupporterBadge(seat.profile.supporterBadge) : null;
+  }
+
+  function clearSupporterBadges(){
+    if (state && Array.isArray(state.seats)){
+      state.seats.forEach(function(seat){
+        if (seat && seat.profile && seat.profile.supporterBadge) seat.profile.supporterBadge = null;
+      });
+    }
+    renderedSupporterBadges.forEach(function(node){
+      if (node && node.parentNode) node.parentNode.removeChild(node);
+    });
+    renderedSupporterBadges = [];
+  }
+
   function normalizePokerProfile(rawProfile){
     if (!isObject(rawProfile)) return null;
     var handle = typeof rawProfile.handle === 'string' ? rawProfile.handle.trim().toLowerCase() : '';
@@ -1590,7 +1714,10 @@
     if (!/^[a-z0-9][a-z0-9_-]{2,23}$/.test(handle)) return null;
     if (displayName.length < 2 || displayName.length > 40 || /[\u0000-\u001f\u007f]/.test(displayName)) return null;
     if (!avatar) return null;
-    return { handle: handle, displayName: displayName, avatar: avatar };
+    var supporterBadge = normalizeSupporterBadge(rawProfile.supporterBadge);
+    var normalized = { handle: handle, displayName: displayName, avatar: avatar };
+    if (supporterBadge) normalized.supporterBadge = supporterBadge;
+    return normalized;
   }
 
   function hashBotPresentationKey(value){
@@ -1659,7 +1786,7 @@
     return seats;
   }
 
-  function normalizeSeatRows(payload, previousSeats, currentTableId){
+  function normalizeSeatRows(payload, previousSeats, currentTableId, authoritativeFull){
     var seatMap = {};
     var previousMap = {};
     var sourceSeats = [];
@@ -1696,7 +1823,11 @@
       var userId = typeof rawSeat.userId === 'string' && rawSeat.userId ? rawSeat.userId : (typeof previous.userId === 'string' ? previous.userId : null);
       var samePreviousUser = !!(userId && previous.userId === userId);
       var isBot = rawSeat.isBot === true || (samePreviousUser && previous.isBot === true) || /^bot[-_:]/i.test(userId || '');
-      var profile = isBot ? null : (normalizePokerProfile(rawSeat.profile) || (samePreviousUser ? normalizePokerProfile(previous.profile) : null));
+      // Missing or null profiles keep the occupant's identity as before; only the badge clears on a full snapshot
+      // or an explicit profile without it (plan C). A partial update without a profile keeps the badge.
+      var previousProfile = samePreviousUser ? normalizePokerProfile(previous.profile) : null;
+      if (previousProfile && (authoritativeFull || hasOwn(rawSeat, 'profile'))) delete previousProfile.supporterBadge;
+      var profile = isBot ? null : (normalizePokerProfile(rawSeat.profile) || previousProfile);
       var displayName = isBot
         ? 'Bot'
         : ((profile && profile.displayName) || rawSeat.displayName || rawSeat.name || rawSeat.username || rawSeat.userName || rawSeat.handle || (samePreviousUser ? previous.displayName : null) || null);
@@ -2457,7 +2588,7 @@
     if (resolvedMaxSeats) state.maxSeats = resolvedMaxSeats;
 
     var suppliedOwnSeat = hasOwn(payload, 'youSeat') ? payload.youSeat : hasOwn(youObj, 'seat') ? youObj.seat : undefined;
-    var nextSeats = normalizeSeatRows(payload, state.seats, state.tableId);
+    var nextSeats = normalizeSeatRows(payload, state.seats, state.tableId, authoritativeFull || !!(previousTableId && state.tableId && previousTableId !== state.tableId));
     if (inactivityExit && inactivityExit.status === 'removed') {
       suppliedOwnSeat = null;
       nextSeats = nextSeats.filter(function(seat){ return seat.userId !== state.currentUserId; });
@@ -4410,6 +4541,9 @@
     var quick = [config.avatar[0] + (rightSide ? -1 : 1) * (hud.avatarSize / 2 + 10),config.avatar[1] - 16];
     var marker = [config.avatar[0] + edge,config.avatar[1] + (hero ? 20 : leftSide || rightSide ? 48 : 28)];
     hud.marker = marker;
+    var badgeOffsetX = portrait ? 26 : 35;
+    var badgeOffsetY = portrait ? 23 : 31;
+    hud.supporterBadgePoint = [config.avatar[0] + (leftSide ? -badgeOffsetX : badgeOffsetX), config.avatar[1] + badgeOffsetY];
     // Preserve the shared reaction anchor; only Gift owns the avatar-edge position.
     var actionPoint = [config.avatar[0] + (rightSide ? -corner : corner),config.avatar[1] + (hero ? 12 : 8)];
     placeSeatNode(hud.quickAction,{origin:[0,0]},actionPoint,16,16);
@@ -4471,7 +4605,7 @@
   }
 
   function startSpectatorJoinIntro(){
-    if (prefersReducedMotion()) return;
+    if (isViewOnlyMode() || prefersReducedMotion()) return;
     if (!els.spectatorJoinIntro || !els.spectatorJoinIntroBtn || !els.joinBtn) return;
     spectatorJoinIntroActive = true;
     els.joinBtn.hidden = false;
@@ -4574,7 +4708,7 @@
     var joinPending = isJoinOperationPending();
     var waitingForAuthoritativeSeat = joinOperation.phase === 'active' && !seated;
     var isClosed = isClosedTableStatus(state.tableStatus) || closedTableRedirectRemaining > 0;
-    var canJoin = state.mode === 'live' && signedIn && !inactivityExit && !seated && !isClosed && !!state.tableId
+    var canJoin = state.mode === 'live' && signedIn && !inactivityExit && !isViewOnlyMode() && !seated && !isClosed && !!state.tableId
       && !state.reconnectGate && isWsReady() && state.hasAppliedAuthoritativeSnapshot === true
       && !joinPending && !waitingForAuthoritativeSeat;
     var occupiedSeatsCount = Array.isArray(state.seats)
@@ -5497,6 +5631,7 @@
     if (els.seatTransientLayer) els.seatTransientLayer.innerHTML = '';
     renderedSeatAnchors = {};
     renderedSeatAvatars = {};
+    renderedSupporterBadges = [];
     renderedSeatHud = {};
     renderedSeatBetAnchors = {};
     renderedSeatStackAnchors = {};
@@ -5576,6 +5711,25 @@
         if (initialsNode) initialsNode.textContent = initials(getDisplayName(seat));
       }
       updateSeatTurnClock(avatar, active ? getTurnClockState() : null);
+      var badgeTier = seatSupporterBadge(seat);
+      if (badgeTier){
+        var badgeLabel = supporterBadgeLabel(badgeTier);
+        var supporterBadge = document.createElement('img');
+        supporterBadge.className = 'poker-seat-supporter-badge';
+        supporterBadge.src = '/img/supporter/supporter-' + badgeTier + '-small.svg';
+        supporterBadge.alt = badgeLabel;
+        supporterBadge.setAttribute('aria-label', badgeLabel);
+        supporterBadge.setAttribute('title', badgeLabel);
+        supporterBadge.dataset.supporterTier = badgeTier;
+        supporterBadge.dataset.userId = seat.userId;
+        supporterBadge.decoding = 'async';
+        supporterBadge.addEventListener('error', function(){
+          if (supporterBadge.parentNode) supporterBadge.parentNode.removeChild(supporterBadge);
+        }, { once: true });
+        placeSeatNode(supporterBadge, hud, hud.supporterBadgePoint, 20, 20);
+        hud.portrait.appendChild(supporterBadge);
+        renderedSupporterBadges.push(supporterBadge);
+      }
 
       var autoRebuyIndicator = null;
       if (showAutoRebuyIndicator){
@@ -6094,6 +6248,16 @@
       els.liveNotice.hidden = !!state.errorText || !(state.mode === 'live' && (!isWsReady() || state.reconnectGate));
       els.liveNotice.textContent = isGuestMode ? 'Connecting…' : isSignedIn() ? state.hasAppliedAuthoritativeSnapshot ? 'Reconnecting…' : 'Connecting…' : 'Sign in to join';
     }
+    if (els.viewOnlyNotice){
+      var viewNoticeText = state.mode === 'live' && isViewOnlyMode()
+        && !(inactivityExit && (inactivityExit.status === 'pending' || inactivityExit.status === 'removed'))
+        && !isClosedTableStatus(state.tableStatus) && closedTableRedirectRemaining === 0
+        && !state.errorText
+        ? formatViewOnlyNotice(viewOnlyAccess)
+        : '';
+      els.viewOnlyNotice.textContent = viewNoticeText;
+      els.viewOnlyNotice.hidden = !viewNoticeText;
+    }
     if (els.tableMeta) {
       var parts = [];
       if (state.tableId) parts.push('Table ' + state.tableId);
@@ -6337,7 +6501,7 @@
     var showLiveActionButtons = showActionButtons && !preactionMode;
     var actionControlsLocked = !liveReady || !usersTurn || controlsLocked || playerSittingOut;
     var joinPending = isJoinOperationPending();
-    var joinDisabled = !!inactivityExit || !signedIn || isGuestMode || seated || !state.tableId || !liveReady
+    var joinDisabled = !!inactivityExit || isViewOnlyMode() || !signedIn || isGuestMode || seated || !state.tableId || !liveReady
       || state.reconnectGate || !state.hasAppliedAuthoritativeSnapshot || joinPending
       || (joinOperation.phase === 'active' && !seated);
     if (!seated || !activeHand || isCurrentUserFolded() || playerSittingOut) clearQueuedPreaction();
@@ -6364,8 +6528,8 @@
       else els.joinBtn.removeAttribute('aria-busy');
     }
     syncJoinVisibility();
-    if (els.joinSeat) els.joinSeat.disabled = !!inactivityExit || !signedIn || seated || !liveReady;
-    if (els.joinBuyIn) els.joinBuyIn.disabled = !!inactivityExit || !signedIn || seated || !liveReady;
+    if (els.joinSeat) els.joinSeat.disabled = !!inactivityExit || isViewOnlyMode() || !signedIn || seated || !liveReady;
+    if (els.joinBuyIn) els.joinBuyIn.disabled = !!inactivityExit || isViewOnlyMode() || !signedIn || seated || !liveReady;
     if (els.joinSeat && suggestedSeatNoParam && !seated && !els.joinSeat.dataset.userEdited) {
       els.joinSeat.value = String(suggestedSeatNoParam);
     }
@@ -6632,6 +6796,7 @@
 
   function beginJoinOperation(payload, options){
     if (inactivityExit) return Promise.reject(new Error('removed_for_inactivity'));
+    if (isViewOnlyMode()) return Promise.reject(new Error(viewOnlyAccess.reason || 'buy_in_tier_locked'));
     var opts = options || {};
     if (isJoinOperationPending() && opts.resume !== true) return joinOperation.promise || Promise.resolve({ ok: true, pending: true });
     var requestId = typeof opts.requestId === 'string' && opts.requestId ? opts.requestId : buildJoinRequestId();
@@ -6674,7 +6839,7 @@
   }
 
   function resumePendingJoinOperation(){
-    if (inactivityExit) return false;
+    if (inactivityExit || isViewOnlyMode()) return false;
     if (!isGuestMode && state.reconnectGate) return false;
     if (!isGuestMode && !state.hasAppliedAuthoritativeSnapshot) return false;
     if (isGuestMode && isJoinOperationPending()) return true;
@@ -6787,22 +6952,7 @@
       return 'Single Player tables require authoritative game access.';
     }
     if (code === 'buy_in_tier_locked') {
-      var requiredBankroll = Number(error && error.requiredBankroll);
-      var balance = Number(error && error.balance);
-      var tableBuyIn = Number(error && error.buyIn);
-      var alreadyUnlocked = Number.isSafeInteger(balance) && balance >= 0
-        && Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0
-        && balance >= requiredBankroll;
-      if (alreadyUnlocked){
-        return Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0
-          ? formatNumber(tableBuyIn) + ' CH tables are unlocked but not currently available at your progression level.'
-          : 'This table tier is unlocked but not currently available at your progression level.';
-      }
-      if (Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0){
-        var tierLabel = Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0 ? (' to unlock ' + formatNumber(tableBuyIn) + ' CH tables') : '';
-        return 'You need at least ' + formatNumber(requiredBankroll) + ' CH' + tierLabel + '.';
-      }
-      return 'This table tier is locked for your current bankroll.';
+      return formatTierLockedMessage(error, false);
     }
     if (code !== 'insufficient_funds' && code !== 'insufficient_chips') {
       return error && error.message ? error.message : 'Failed to join';
@@ -6832,7 +6982,7 @@
   }
 
   function scheduleAutoJoinRetry(error){
-    if (!shouldAutoJoin || !isRetryableAutoJoinError(error) || autoJoinRetryTimer) return false;
+    if (isViewOnlyMode() || !shouldAutoJoin || !isRetryableAutoJoinError(error) || autoJoinRetryTimer) return false;
     if (autoJoinRetryCount >= AUTO_JOIN_RETRY_DELAYS_MS.length) return false;
     var delayMs = AUTO_JOIN_RETRY_DELAYS_MS[autoJoinRetryCount];
     autoJoinRetryCount += 1;
@@ -6849,7 +6999,7 @@
   }
 
   function autoJoinSeat(){
-    if (inactivityExit) return;
+    if (inactivityExit || isViewOnlyMode()) return;
     if (!isGuestMode && !state.hasAppliedAuthoritativeSnapshot) return;
     if (!isGuestMode && state.reconnectGate) return;
     if (!shouldAutoJoin) return;
@@ -6891,7 +7041,7 @@
   }
 
   function rejoinSeatAfterReconnect(){
-    if (inactivityExit) return false;
+    if (inactivityExit || isViewOnlyMode()) return false;
     if (isGuestMode) return false;
     if (state.reconnectGate) return false;
     if (!Number.isInteger(reconnectSeatNo) || reconnectSeatNo < 1) return false;
@@ -7301,6 +7451,7 @@
       handleAction('FOLD');
     });
     function handleManualJoinClick(){
+      if (isViewOnlyMode()) return;
       if (isJoinOperationPending() || joinOperation.phase === 'active') return;
       if (spectatorJoinIntroActive) {
         cancelSpectatorJoinIntro(true);
@@ -7442,6 +7593,7 @@
     els.roomEvent = document.getElementById('pokerRoomEvent');
     els.roomStatus = document.getElementById('pokerRoomStatus');
     els.liveNotice = document.getElementById('pokerLiveNotice');
+    els.viewOnlyNotice = document.getElementById('pokerV2ViewOnlyNotice');
     if (typeof document.querySelector === 'function') els.centerLayer = document.querySelector('.poker-center-layer');
     if (!els.scene) els.scene = els.screen;
     els.accountHud = document.getElementById('pokerAccountHud');
@@ -7548,6 +7700,7 @@
   }
 
   function startDemoMode(){
+    viewOnlyAccess = null;
     startTurnClock();
     resetQueuedPreactionState();
     state = cloneState(demoState);
@@ -7603,6 +7756,7 @@
   }
 
   function stopLiveMode(){
+    clearSupporterBadges();
     clearCelebration();
     resetWinStreakSession();
     liveModeGeneration += 1;
@@ -7637,6 +7791,7 @@
   }
 
   function applySignedOutState(){
+    viewOnlyAccess = null;
     clearTablePhotos();
     resetInactivityExitForIdentity();
     lastKnownCurrentSeatNo = null;
@@ -7668,6 +7823,7 @@
     isGuestMode = false;
     currentGuestSession = null;
     if (!preservingState){
+      viewOnlyAccess = null;
       lastKnownCurrentSeatNo = null;
       state = createEmptyLiveState(tableId, user && user.id ? String(user.id) : null);
     } else state.reconnectGate = true;
@@ -7710,6 +7866,7 @@
     currentAccessToken = null;
     stopLiveMode();
     if (userChanged){
+      viewOnlyAccess = null;
       state = createEmptyLiveState(tableId, nextUserId);
       state.statusText = LIVE_STATUS_COPY.connecting;
       render();
@@ -7894,6 +8051,7 @@
             setJoinOperationPhase('checking');
           }
         } else if (status === 'reconnecting'){
+          clearSupporterBadges();
           cancelSettlementAnimations();
           clearCardFx();
           suppressSettlementAnimationUntilAuthoritativeSnapshot = true;
@@ -7909,6 +8067,7 @@
           if(info && info.reason==='terms_required')document.dispatchEvent(new CustomEvent('profile:terms-required'));
           syncClosedTableRedirectFromSignal(info && info.reason ? info.reason : null);
         } else if (status === 'resync'){
+          clearSupporterBadges();
           interruptTablePhotoRead();
           cancelSettlementAnimations();
           clearCardFx();
@@ -7918,6 +8077,7 @@
           renderControls();
           startSnapshotRecovery(gen);
         } else if (status === 'failed'){
+          clearSupporterBadges();
           interruptTablePhotoRead();
           stopSnapshotRecoveryTimer();
           cancelSettlementAnimations();
@@ -7926,6 +8086,7 @@
           state.statusText = LIVE_STATUS_COPY.error;
           setError(info && info.code ? info.code : 'Live connection failed');
         } else if (status === 'error'){
+          clearSupporterBadges();
           interruptTablePhotoRead();
           stopSnapshotRecoveryTimer();
           cancelSettlementAnimations();
@@ -7935,6 +8096,7 @@
           syncClosedTableRedirectFromSignal(info && info.code ? info.code : null);
           setError(info && info.code ? info.code : 'Live table unavailable');
         } else if (status === 'closed'){
+          clearSupporterBadges();
           interruptTablePhotoRead();
           stopSnapshotRecoveryTimer();
           cancelSettlementAnimations();
@@ -7948,6 +8110,7 @@
       onSnapshot: processSnapshotFrame,
       onProtocolError: function(info){
         if (gen !== liveModeGeneration) return;
+        clearSupporterBadges();
         clearCardFx();
         clearCelebration();
         resetWinStreakSession();
@@ -8048,6 +8211,7 @@
     currentGuestSession = guestSessionCandidate;
     isGuestMode = !!(currentGuestSession && currentGuestSession.token);
     if (isGuestMode){
+      viewOnlyAccess = null;
       currentAccessToken = null;
       syncSocialPreferencesIdentity(null);
       startLiveMode(currentGuestSession.token);

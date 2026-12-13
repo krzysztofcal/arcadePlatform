@@ -39,13 +39,15 @@ Poker Texas Hold'em online i offline. Graj z ludźmi i botami o wirtualne żeton
 
 ### Pełny opis (Full Description)
 > **Maksymalny limit Google Play:** 4000 znaków  
-> **Dokładna długość tekstu:** **3707 znaków** (ze spacjami)  
+> **Dokładna długość tekstu:** **3862 znaków** (ze spacjami)
 > **Status:** ZGODNE (PASS)
 
 ```text
-Witamy w Arcade Poker – eleganckim wirtualnym pokoju karcianym stworzonym z myślą o pasjonatach klasycznego No-Limit Texas Hold'em. Usiądź przy stole, sprawdź swoje umiejętności taktyczne i ciesz się czystą dynamiką pokera bez ryzyka finansowego!
+Witamy w Arcade Poker – eleganckim wirtualnym pokoju karcianym stworzonym z myślą o pasjonatach klasycznego No-Limit Texas Hold'em. Usiądź przy stole, sprawdź swoje umiejętności taktyczne i ciesz się grą w pokera na wirtualne żetony.
 
 Arcade Poker to gra społecznościowa (social casino) oparta wyłącznie na wirtualnych żetonach. Poczuj atmosferę luksusowego kasyna, blefuj, podbijaj i buduj swój wirtualny bankroll w grze z innymi graczami albo trenuj z botami. Do wyboru są trzy tryby: Poker Online i Single Player wymagają połączenia z Internetem, a Poker Offline działa na urządzeniu bez sieci.
+
+Opcjonalne jednorazowe zakupy w Google Play odblokowują ozdobne odznaki wspierających. Gra w pokera pozostaje bezpłatna. Odznaki nie dają żetonów ani przewagi w grze.
 
 KLUCZOWE CECHY GRY:
 

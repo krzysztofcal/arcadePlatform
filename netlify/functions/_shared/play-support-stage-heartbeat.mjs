@@ -1,10 +1,11 @@
 const ttlMs = 30_000;
+const maxRunnerWindowMs = 90 * 60_000;
 const redisTimeout = () => ({ signal: AbortSignal.timeout(2000) });
 
 export function stageRunnerDeadline(env, time) {
   const expiry = Number(env.PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS);
   return /^[a-f0-9]{64}$/.test(env.PLAY_SUPPORT_STAGE_RUNNER_TOKEN ?? '') &&
-    Number.isSafeInteger(expiry) && expiry > time && expiry - time <= 30 * 60_000 ? expiry : 0;
+    Number.isSafeInteger(expiry) && expiry > time && expiry - time <= maxRunnerWindowMs ? expiry : 0;
 }
 
 async function stageRedis(env) {

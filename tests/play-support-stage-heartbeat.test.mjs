@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createStageRecoveryHeartbeat } from '../netlify/functions/_shared/play-support-stage-heartbeat.mjs';
+import { createStageRecoveryHeartbeat, stageRunnerDeadline } from '../netlify/functions/_shared/play-support-stage-heartbeat.mjs';
 
 test('Stage heartbeat is scoped to one deploy and SHA and expires with the runner', async () => {
   let now = 1700000000000;
@@ -45,4 +45,36 @@ test('Stage heartbeat is scoped to one deploy and SHA and expires with the runne
   now = expiry;
   assert.equal(await heartbeat.healthy(), false);
   assert.equal(await heartbeat.refresh(expiry), false);
+});
+
+test('Stage runner window accepts up to 90 min while keeping heartbeat TTL capped at 30 s', async () => {
+  const now = 1700000000000;
+  const maxWindowMs = 90 * 60_000;
+  const token = 'd'.repeat(64);
+  const env = { PLAY_SUPPORT_STAGE_RUNNER_TOKEN: token, PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS: String(now + maxWindowMs) };
+  assert.equal(stageRunnerDeadline(env, now), now + maxWindowMs);
+  assert.equal(stageRunnerDeadline({ ...env, PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS: String(now + maxWindowMs + 1) }, now), 0);
+  assert.equal(stageRunnerDeadline({ ...env, PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS: String(now) }, now), 0);
+  assert.equal(stageRunnerDeadline({ ...env, PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS: String(now - 1) }, now), 0);
+  assert.equal(stageRunnerDeadline({ PLAY_SUPPORT_STAGE_RUNNER_EXPIRES_AT_MS: String(now + maxWindowMs) }, now), 0);
+  assert.equal(stageRunnerDeadline({ ...env, PLAY_SUPPORT_STAGE_RUNNER_TOKEN: 'd'.repeat(63) }, now), 0);
+  assert.equal(stageRunnerDeadline({ ...env, PLAY_SUPPORT_STAGE_RUNNER_TOKEN: 'D'.repeat(64) }, now), 0);
+
+  const build = { context: 'deploy-preview', deployId: 'a'.repeat(24), sha: 'b'.repeat(40) };
+  const writes = [];
+  const heartbeat = createStageRecoveryHeartbeat(build, { ...env, PLAY_SUPPORT_STAGE_SOURCE_SHA: build.sha }, {
+    now: () => now,
+    getRedis: async () => ({
+      async setex(key, ttl, value) {
+        writes.push({ key, ttl, value });
+        return 'OK';
+      }
+    })
+  });
+  assert.equal(await heartbeat.refresh(now + maxWindowMs), true);
+  assert.deepEqual(writes, [{
+    key: `kcswh:stage:play-support:recovery:${build.deployId}:${build.sha}`,
+    ttl: 30,
+    value: String(now + 30_000)
+  }]);
 });

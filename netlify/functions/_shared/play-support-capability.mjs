@@ -1,14 +1,21 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-const issuer = 'arcade-play-support-stage';
-const audience = 'pl.kcswh.arcadepoker.stage';
+const TARGETS = new Map([
+  ['stage', { issuer: 'arcade-play-support-stage', audience: 'pl.kcswh.arcadepoker.stage' }],
+  ['production', { issuer: 'arcade-play-support-production', audience: 'pl.kcswh.arcadepoker' }]
+]);
 const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
 export const playSupportUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const playSupportBinding = /^[0-9a-f]{32}$/;
 export const playSupportSkus = new Set(['supporter_bronze', 'supporter_silver', 'supporter_gold']);
 
-export function createPlaySupportCapabilities(key, now = Date.now) {
-  if (!Buffer.isBuffer(key) || key.length < 32) throw new Error('play_support_capability_config');
+export function createPlaySupportCapabilities(key, now = Date.now, { environment = 'stage', packageName } = {}) {
+  const target = TARGETS.get(environment);
+  if (!target || (packageName !== undefined && packageName !== target.audience) ||
+      !Buffer.isBuffer(key) || key.length < 32) {
+    throw new Error('play_support_capability_config');
+  }
+  const { issuer, audience } = target;
   const sign = value => createHmac('sha256', key).update(value).digest();
   const seconds = () => Math.floor(now() / 1000);
   return {

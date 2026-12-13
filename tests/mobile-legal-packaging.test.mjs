@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, mkdtemp, cp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { readFile, mkdtemp, cp, mkdir, writeFile, rm, readdir, copyFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -16,7 +16,7 @@ const normalize = text => text.replace(/\s+/g, ' ').trim();
 const htmlText = html => normalize(html.replace(/<\/(?:p|h[1-6]|li|th|td|tr)>/g, ' ').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'"));
 const markdownText = text => normalize(text.replace(/^\|[-| ]+\|\s*$/gm, '').replace(/^#{1,6} /gm, '').replace(/^- /gm, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\|/g, ' '));
 
-test('approved legal content, historical policies and active a5 survive the real web packager', async () => {
+test('approved legal content, historical policies and the active legal aliases survive the real web packager', async (t) => {
   const fixture = await mkdtemp(path.join(tmpdir(), 'arcade-legal-package-'));
   try {
     await cp(root, fixture, { recursive: true, filter: source => !path.relative(root, source).split(path.sep).some(part => ['.git', 'node_modules', 'www'].includes(part)) });
@@ -111,10 +111,10 @@ test('approved legal content, historical policies and active a5 survive the real
     }
     assert.ok(!receipt.sourcePages.some(page => page.startsWith('legal/terms.') && page.includes(a4.candidateVersion)), 'a4 adds no Terms page');
     for (const lang of ['pl', 'en']) {
-      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a3']) {
+      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a3', '2026-12-10-a4']) {
         assert.ok(receipt.sourcePages.includes(`legal/terms.${version}.${lang}.html`));
       }
-      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a6', a7.privacyVersion, a8.privacyVersion]) {
+      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a6', a7.privacyVersion, a8.privacyVersion, '2026-12-10-a9', '2026-12-11-a10', '2026-12-13-a11']) {
         assert.ok(receipt.sourcePages.includes(`legal/privacy.${version}.${lang}.html`));
       }
       const packagedTermsA3 = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.2026-11-26-a3.${lang}.html`), 'utf8');
@@ -133,17 +133,18 @@ test('approved legal content, historical policies and active a5 survive the real
       const alias = await readFile(path.join(root, `legal/privacy.${lang}.html`), 'utf8');
       assert.match(alias, /id="account-deletion"/);
       assert.match(alias, /href="mailto:contact@kcswh\.pl"/);
-      // #1427: active Privacy aliases carry the approved a8 text (photo consent on the app consent screen; a7 crash reports kept); historical checks remain intact.
-      const active = await readFile(path.join(root, `legal/privacy.${a8.privacyVersion}.${lang}.html`), 'utf8');
+      // The active Privacy alias and its versioned page must agree in the packaged app.
+      const active = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.2026-12-13-a11.${lang}.html`), 'utf8');
       const inner = html => html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/)[1];
-      assert.equal(inner(alias), inner(active), 'active Privacy alias must equal the approved a8 text');
+      assert.equal(inner(alias), inner(active), 'active Privacy alias must equal Privacy a11');
       const packagedAlias = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.${lang}.html`), 'utf8');
       assert.equal(main(packagedAlias), main(alias), 'packaging changed the active Privacy alias');
       const legacy = await readFile(path.join(root, `legal/privacy.2026-10-26-a1.${lang}.html`), 'utf8');
       assert.equal(createHash('sha256').update(legacy).digest('hex'), PRIVACY_A1_SHA256[lang], 'Privacy a1 must stay immutable');
-      // #1140 release B: the active Terms alias carries the approved a3 text; Terms a1/a2 stay immutable for past acceptances.
+      // Both the alias and the versioned link used by the acceptance dialog must be packaged.
       const terms = await readFile(path.join(root, `legal/terms.${lang}.html`), 'utf8');
-      assert.equal(inner(terms), inner(termsA3), 'active Terms alias must equal the approved a3 text');
+      const activeTerms = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.2026-12-10-a4.${lang}.html`), 'utf8');
+      assert.equal(inner(terms), inner(activeTerms), 'active Terms alias must equal Terms a4');
       const packagedTerms = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.${lang}.html`), 'utf8');
       assert.equal(main(packagedTerms), main(terms), 'packaging changed the active Terms alias');
       const termsA1 = await readFile(path.join(root, `legal/terms.2026-10-26-a1.${lang}.html`), 'utf8');
@@ -184,6 +185,14 @@ test('approved legal content, historical policies and active a5 survive the real
     assert.ok(receipt.audio.files.some(f => f.name === 'bonus_coins.mp3' && f.sha256 === bonusEntry.sha256), 'receipt includes bonus_coins.mp3');
 
     const table = await readFile(path.join(fixture, 'mobile/poker/www/poker/table-v2.html'), 'utf8');
+    for (const tier of ['bronze', 'silver', 'gold']) {
+      const svgPath = `img/supporter/supporter-${tier}-small.svg`;
+      assert.equal(
+        await readFile(path.join(fixture, 'mobile/poker/www', svgPath), 'utf8'),
+        await readFile(path.join(root, svgPath), 'utf8'),
+        `packaged ${svgPath} must match source`
+      );
+    }
     for (const [pageName, pageHtml] of [['poker/index.html', lobby], ['poker/table-v2.html', table], ['account.html', account]]) {
       const audioIdx = pageHtml.indexOf('<script src="/mobile/audio.js" defer></script>');
       const runtimeIdx = pageHtml.indexOf('<script src="/mobile/runtime.js" defer></script>');
@@ -214,6 +223,70 @@ test('approved legal content, historical policies and active a5 survive the real
     assert.doesNotMatch(offlinePlay, /\/mobile\/config\.js/, 'offline play references no /mobile/config.js');
     assert.doesNotMatch(offlinePlay, /\/mobile\/security\.js/, 'offline play references no /mobile/security.js');
     assert.doesNotMatch(offlinePlay, /supabase/i, 'offline play references no supabase');
+
+    const shopPages = [
+      ['account.html', 'getSupporterBadges', 'js/account-page.js'],
+      ['poker/index.html', 'pokerSupporterShop', '/poker/poker.js']
+    ];
+    const www = path.join(fixture, 'mobile/poker/www');
+    const billingPath = 'mobile/support-billing.js';
+    const packageEnv = { PATH: process.env.PATH, GIT_DIR: gitDir, GIT_WORK_TREE: fixture };
+
+    await t.test('shared shop pages and scripts never reference support-billing.js', async () => {
+      for (const [page] of shopPages) {
+        assert.doesNotMatch(await readFile(path.join(root, page), 'utf8'), /support-billing\.js/, page);
+      }
+      for (const script of ['js/account-page.js', 'poker/poker.js', 'js/profile-client.js']) {
+        assert.doesNotMatch(await readFile(path.join(root, script), 'utf8'), /support-billing\.js/, script);
+      }
+    });
+
+    for (const [channel, billing] of [['stage', false], ['stage', true], ['production', false], ['production', true]]) {
+      await t.test(`${channel} package with billing ${billing ? 'enabled' : 'disabled'}`, async () => {
+        if (billing || channel === 'production') {
+          await rm(www, { recursive: true });
+          if (channel === 'production') {
+            await copyFile(path.join(fixture, 'mobile/poker/capacitor.production.json'), path.join(fixture, 'mobile/poker/capacitor.config.json'));
+          }
+          const billingEnv = billing
+            ? (channel === 'production' ? { MOBILE_PRODUCTION_BILLING: '1' } : { MOBILE_STAGE_AAB: '1', MOBILE_STAGE_BILLING: '1' })
+            : {};
+          execFileSync(process.execPath, ['mobile/poker/package-web.mjs'], {
+            cwd: fixture,
+            env: {
+              ...packageEnv,
+              MOBILE_CHANNEL: channel,
+              ...billingEnv,
+              MOBILE_VERSION_NAME: '1.0.0',
+              MOBILE_VERSION_CODE: '1'
+            },
+            stdio: 'pipe'
+          });
+        }
+        const scripts = (await readdir(www, { recursive: true })).filter(file => path.basename(file) === 'support-billing.js');
+        assert.deepEqual(scripts, billing ? [billingPath] : []);
+        const packagedReceipt = JSON.parse(await readFile(path.join(www, 'build-receipt.json'), 'utf8'));
+        assert.equal(packagedReceipt.securityChecks.csp, 'PASS');
+        assert.equal(packagedReceipt.securityChecks.sri, 'PASS');
+        if (channel === 'production') {
+          assert.equal(packagedReceipt.apiOrigin, 'https://play.kcswh.pl');
+          assert.equal(packagedReceipt.appId, 'pl.kcswh.arcadepoker');
+          if (billing) assert.equal(packagedReceipt.productionBilling, true);
+          else assert.equal('productionBilling' in packagedReceipt, false);
+        }
+        for (const [page, trigger, controller] of shopPages) {
+          const html = await readFile(path.join(www, page), 'utf8');
+          const entry = html.match(new RegExp(`<button\\b[^>]*\\bid="${trigger}"[^>]*>`))?.[0];
+          assert.match(entry || '', /\s+hidden(?=\s|>)/, `${page} shop entry starts hidden`);
+          const references = [...html.matchAll(/<script\b[^>]*src="([^"]*support-billing\.js)"[^>]*>/g)];
+          assert.deepEqual(references.map(match => match[1]), billing ? ['/' + billingPath] : [], page);
+          if (billing) {
+            const controllerIndex = html.indexOf(`<script src="${controller}"`);
+            assert.ok(controllerIndex > references[0].index, `${page} loads billing before its controller`);
+          }
+        }
+      });
+    }
   } finally {
     await rm(fixture, { recursive: true, force: true });
   }

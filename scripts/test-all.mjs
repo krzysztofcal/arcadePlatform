@@ -23,10 +23,13 @@ const has = s => !!(process.env[s] && process.env[s] !== "0");
 
 run("node", ["scripts/syntax-check.mjs"], "syntax");
 run("node", ["--test", "tests/account-page.test.mjs"], "account-page");
+run("node", ["--test", "tests/supporter-celebration.behavior.test.mjs"], "supporter-celebration");
 run("node", ["--test", "tests/mobile-poker-security.test.mjs", "tests/mobile-poker-preview.test.mjs", "tests/mobile-poker-audio.test.mjs"], "mobile-poker-fundamentals");
 run("node", ["--test", "tests/android-diagnostics-qa.test.mjs"], "android-diagnostics-qa");
 run("node", ["--test", "tests/www-production-release.test.mjs"], "www-production-release");
 run("node", ["--test", "tests/netlify-preview-config.test.mjs"], "netlify-preview-config");
+run("node", ["--test", "tests/pr-risk-tier.test.mjs"], "pr-risk-tier");
+run("node", ["--test", "tests/release-train-report.test.mjs"], "release-train-report");
 run("node", ["--test", "tests/netlify-runtime-adapter.behavior.test.mjs"], "netlify-runtime-adapter");
 
 run("node", ["tests/xp-client.test.mjs"], "xp-client");

@@ -1,0 +1,33 @@
+/* #1285 T016: buyer-only Badge Unlock celebration (#795 visual language). One rule per selector. */
+@keyframes supporter-celebration-glow{0%{opacity:0;}100%{opacity:1;}}
+@keyframes supporter-celebration-hero{0%{opacity:0;transform:translateY(34px) scale(.62) rotate(-8deg);}55%{opacity:1;transform:translateY(-4px) scale(1.04) rotate(2deg);}100%{opacity:1;transform:translateY(0) scale(1) rotate(0deg);}}
+@keyframes supporter-celebration-ring{0%{opacity:0;transform:rotate(-18deg) scale(.55);}30%{opacity:.9;}100%{opacity:0;transform:rotate(6deg) scale(1.18);}}
+@keyframes supporter-celebration-spark{0%{opacity:0;transform:translate(0,0) scale(.4);}25%{opacity:.85;}100%{opacity:0;transform:translate(var(--x),var(--y)) scale(.3);}}
+@keyframes supporter-celebration-reveal{0%{opacity:0;transform:translateY(8px);}100%{opacity:1;transform:translateY(0);}}
+.supporter-celebration{margin:auto;padding:0;border:0;background:transparent;color:#fff0c7;max-width:min(420px,calc(100vw - 24px));width:100%;overflow:visible;}
+.supporter-celebration::backdrop{background:rgba(4,8,16,.84);backdrop-filter:blur(4px);animation:supporter-celebration-glow 500ms ease-out both;}
+.supporter-celebration--static::backdrop{animation:none;}
+.supporter-celebration__card{position:relative;display:grid;justify-items:center;gap:14px;padding:28px 22px 24px;border-radius:24px;border:1px solid rgba(255,222,153,.35);background:radial-gradient(circle at 50% 28%,rgba(54,41,14,.92),rgba(12,18,34,.97) 68%);box-shadow:0 24px 70px rgba(0,0,0,.78),0 0 40px rgba(255,200,70,.16);text-align:center;}
+.supporter-celebration__close{position:absolute;top:10px;right:10px;width:40px;height:40px;border:1px solid rgba(255,222,153,.28);border-radius:50%;background:rgba(12,18,34,.72);color:#fff0c7;font:700 20px/1 system-ui,sans-serif;cursor:pointer;}
+.supporter-celebration__stage{position:relative;display:grid;place-items:center;width:220px;height:210px;isolation:isolate;}
+.supporter-celebration__glow{position:absolute;inset:12px;border-radius:50%;background:radial-gradient(circle,rgba(255,211,107,.34),rgba(255,211,107,.08) 55%,transparent 72%);pointer-events:none;animation:supporter-celebration-glow 500ms ease-out both;}
+.supporter-celebration__ring{position:absolute;inset:14px 6px;border:1.5px solid rgba(255,222,153,.82);border-radius:50%;box-shadow:0 0 16px rgba(255,200,70,.35),inset 0 0 12px rgba(255,200,70,.15);pointer-events:none;animation:supporter-celebration-ring 1200ms 1100ms ease-out both;}
+.supporter-celebration__spark{position:absolute;left:50%;top:48%;width:4px;height:4px;border-radius:50%;background:#ffe6a7;box-shadow:0 0 6px #ffcd66;pointer-events:none;animation:supporter-celebration-spark 1100ms calc(1100ms + var(--delay,0ms)) ease-out both;}
+.supporter-celebration__badge{position:relative;z-index:1;width:160px;height:160px;object-fit:contain;filter:drop-shadow(0 12px 24px rgba(0,0,0,.55));animation:supporter-celebration-hero 1400ms 500ms cubic-bezier(.18,.7,.25,1) both;}
+.supporter-celebration__copy{display:grid;gap:6px;animation:supporter-celebration-reveal 500ms 1700ms ease-out both;}
+.supporter-celebration__title{margin:0;font:900 clamp(22px,5.2vw,30px)/1.1 Georgia,serif;letter-spacing:.08em;color:#fff0c7;text-shadow:0 2px 0 #604419,0 0 16px rgba(255,211,107,.5);}
+.supporter-celebration__tier{margin:0;font:700 18px/1.3 system-ui,sans-serif;color:#ffe6a7;}
+.supporter-celebration[data-tier="silver"] .supporter-celebration__tier{color:#e6ebf2;}
+.supporter-celebration[data-tier="bronze"] .supporter-celebration__tier{color:#f2b27a;}
+.supporter-celebration__thanks{margin:2px 0 0;font:500 14px/1.45 system-ui,sans-serif;color:#edddb7;}
+.supporter-celebration__status{margin:0;min-height:18px;font:600 13px/1.3 system-ui,sans-serif;color:#ffb4a2;}
+.supporter-celebration__status:empty{display:none;}
+.supporter-celebration__actions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;width:100%;margin-top:4px;animation:supporter-celebration-reveal 500ms 2100ms ease-out both;}
+.supporter-celebration__equip,.supporter-celebration__view{flex:1 1 136px;min-height:44px;padding:10px 16px;border-radius:12px;font:700 14px/1.2 system-ui,sans-serif;cursor:pointer;}
+.supporter-celebration__equip{border:1px solid #ffe7a6;background:linear-gradient(135deg,#ffe291,#d99a26);color:#231604;}
+.supporter-celebration__equip:disabled{opacity:.65;cursor:default;}
+.supporter-celebration__view{border:1px solid rgba(255,222,153,.4);background:rgba(255,255,255,.06);color:#fff0c7;}
+.supporter-celebration__close:focus-visible,.supporter-celebration__equip:focus-visible,.supporter-celebration__view:focus-visible{outline:2px solid #ffe6a7;outline-offset:2px;}
+.supporter-celebration--static .supporter-celebration__glow,.supporter-celebration--static .supporter-celebration__badge,.supporter-celebration--static .supporter-celebration__copy,.supporter-celebration--static .supporter-celebration__actions{animation:none;opacity:1;transform:none;}
+.supporter-celebration--static .supporter-celebration__ring,.supporter-celebration--static .supporter-celebration__spark{animation:none;opacity:0;}
+@media (prefers-reduced-motion:reduce){.supporter-celebration::backdrop,.supporter-celebration__glow,.supporter-celebration__badge,.supporter-celebration__copy,.supporter-celebration__actions{animation:none!important;opacity:1;transform:none;}.supporter-celebration__ring,.supporter-celebration__spark{animation:none!important;opacity:0;}}

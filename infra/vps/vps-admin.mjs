@@ -22,6 +22,22 @@ const REPO = "krzysztofcal/arcadePlatform";
 const COMMIT = /^[0-9a-f]{40}$/;
 const STAGE_WINDOW_HELPER = "/usr/local/libexec/arcade-ws-preview-v3/stage-deletion-window.py";
 const STAGE_WINDOW_SHA = "e85a640354a2e4357f772c9104e71c98f6dbfc04faf581341e7380c607a534ec";
+const PROJECTION_DSN_RE = /^postgresql:\/\/arcade_ws_runtime\.krydukthwdvccggbyjfw:([A-Za-z0-9._~-]{24,128})@aws-0-eu-west-3\.pooler\.supabase\.com:6543\/postgres$/;
+const PROJECTION_SQL = [
+  "begin read only; set local statement_timeout = '5s'; select concat_ws('|', current_user,",
+  "case when r.rolsuper then 't' else 'f' end, case when r.rolcreaterole then 't' else 'f' end,",
+  "case when r.rolcreatedb then 't' else 'f' end, case when r.rolbypassrls then 't' else 'f' end,",
+  "case when r.rolreplication then 't' else 'f' end,",
+  "(select count(*) from pg_catalog.pg_auth_members m where m.member = r.oid),",
+  "case when pg_catalog.has_function_privilege(current_user, 'arcade_ws_api.play_support_public_projection(uuid[])', 'EXECUTE') then 't' else 'f' end,",
+  "case when pg_catalog.has_schema_privilege(current_user, 'private', 'USAGE') then 't' else 'f' end,",
+  "(select count(*) from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace",
+  "where n.nspname in ('public', 'private', 'auth') and c.relkind in ('r', 'p', 'v', 'm', 'f')",
+  "and (pg_catalog.has_table_privilege(current_user, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE')",
+  "or pg_catalog.has_any_column_privilege(current_user, c.oid, 'INSERT,UPDATE'))),",
+  "(select count(*) from arcade_ws_api.play_support_public_projection('{}'::uuid[])))",
+  "from pg_catalog.pg_roles r where r.rolname = current_user; commit;",
+].join(" ");
 // Only values systemd documents for these properties are accepted; anything else is unverifiable.
 const EXPECTED = {
   User: /^[a-z_][a-z0-9_-]{0,31}$/,
@@ -30,10 +46,11 @@ const EXPECTED = {
 };
 
 const HOST = {
-  run(argv, timeout = 30000) {
-    const result = spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout });
+  run(argv, timeout = 30000, options = {}) {
+    const result = spawnSync(argv[0], argv.slice(1), { encoding: "utf8", timeout, ...options });
     return { status: result.status, stdout: (result.stdout || "").trim() };
   },
+  readStdin: () => readBoundedStdin(1024),
   verifyStageWindowHelper,
   sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   now: () => Date.now(),
@@ -57,6 +74,13 @@ const HOST = {
     source: "infra/vps/github-app-token.py",
     dest: "/usr/local/sbin/arcade-github-app-token",
     uid: 0, gid: 0, ancestorRoot: "/",
+  },
+  previewEnv: {
+    dsnFile: "/etc/arcadeplatform/ws-preview-play-support.dsn",
+    uid: 0, dirGid: 0, group: "arcade-preview", ancestorRoot: "/",
+    preflight: "/usr/local/sbin/arcade-ws-preview-env-preflight",
+    unit: "ws-server-preview.service",
+    healthUrl: "http://127.0.0.1:3001/healthz",
   },
   // Verified files of the agent account that hold credentials or their recovery copies. They move into a root-only
   // quarantine kept for recovery; copilot cannot read them afterwards. Nothing else in copilot's home is touched.
@@ -755,6 +779,271 @@ function prepareVolumeWorkdir(host) {
   } finally { for (const fd of fds) fs.closeSync(fd); }
 }
 
+export function readBoundedStdin(maxBytes = 1024, fd = 0) {
+  const chunks = [];
+  let total = 0, retries = 0;
+  const buf = Buffer.allocUnsafe(maxBytes + 1);
+  for (;;) {
+    let n;
+    try { n = fs.readSync(fd, buf, 0, maxBytes + 1 - total, null); }
+    catch (error) {
+      if (error.code === "EINTR") continue;
+      if (error.code === "EAGAIN" && retries++ < 20) { HOST.sleep(5); continue; }
+      return null;
+    }
+    if (n === 0) break;
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+    if ((total += n) > maxBytes) return null;
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function writeDsnBytesAtomic(host, file, uid, gid, bytes, expectedStat, suffix) {
+  const tmp = path.join(path.dirname(file), `.${path.basename(file)}.${suffix}`);
+  let tmpFd, created = false;
+  try {
+    try { tmpFd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600); }
+    catch (error) { if (error.code === "EEXIST") return "temporary_path_exists"; throw error; }
+    created = true;
+    for (let off = 0; off < bytes.length;) off += fs.writeSync(tmpFd, bytes, off, bytes.length - off);
+    fs.fchownSync(tmpFd, uid, gid);
+    fs.fchmodSync(tmpFd, 0o640);
+    fs.fsyncSync(tmpFd);
+    fs.closeSync(tmpFd);
+    tmpFd = undefined;
+    const current = lstatOrNull(file);
+    if (expectedStat !== undefined && (expectedStat ? !sameFile(expectedStat, current) : current !== null)) return "dsn_file_changed";
+    host.rename(tmp, file);
+    fsyncFd(fs.openSync(path.dirname(file), O_DIR), true);
+    const readFd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const meta = fs.fstatSync(readFd);
+      if (!meta.isFile() || meta.uid !== uid || meta.gid !== gid || meta.nlink !== 1 || (meta.mode & 0o7777) !== 0o640
+        || !fs.readFileSync(readFd).equals(bytes)) throw new Error("dsn_metadata");
+    } finally { fs.closeSync(readFd); }
+    return null;
+  } finally {
+    if (tmpFd !== undefined) fs.closeSync(tmpFd);
+    if (created) fs.rmSync(tmp, { force: true });
+  }
+}
+
+function setPreviewProjectionEnv(host, runId) {
+  const raw = host.readStdin();
+  const dsn = typeof raw === "string" ? raw.replace(/\r?\n$/, "") : "";
+  const match = dsn.match(PROJECTION_DSN_RE);
+  if (!match) return { ok: false, blocked: "invalid_dsn" };
+  const psql = host.run([
+    "/usr/bin/psql", "-h", "aws-0-eu-west-3.pooler.supabase.com", "-p", "6543",
+    "-U", "arcade_ws_runtime.krydukthwdvccggbyjfw", "-d", "postgres",
+    "-X", "-Atq", "-v", "ON_ERROR_STOP=1", "-c", PROJECTION_SQL,
+  ], 15000, {
+    env: { PATH: "/usr/bin:/bin", PGPASSWORD: match[1], PGSSLMODE: "require", PGCONNECT_TIMEOUT: "10", PGOPTIONS: "-c default_transaction_read_only=on" },
+  });
+  const p = (psql.stdout || "").split("|");
+  if (psql.status !== 0 || p.length !== 11 || p[0] !== "arcade_ws_runtime" || p.slice(1, 6).some((v) => v !== "f")
+    || p[6] !== "0" || p[7] !== "t" || p[8] !== "f" || p[9] !== "0" || !/^[0-9]+$/.test(p[10])) {
+    return { ok: false, blocked: "privileges_not_restricted" };
+  }
+  const cfg = host.previewEnv;
+  for (let dir = path.dirname(cfg.dsnFile); ; dir = path.dirname(dir)) {
+    const s = lstatOrNull(dir);
+    if (!s?.isDirectory() || s.uid !== cfg.uid || s.gid !== cfg.dirGid || (s.mode & 0o022)) return { ok: false, blocked: "untrusted_dsn_parent" };
+    if (dir === cfg.ancestorRoot) break;
+    if (path.dirname(dir) === dir) return { ok: false, blocked: "untrusted_dsn_parent" };
+  }
+  const grp = host.run(["/usr/bin/getent", "group", cfg.group]);
+  const g = grp.stdout.split(":");
+  if (grp.status !== 0 || g.length !== 4 || g[0] !== cfg.group || !/^[0-9]{1,9}$/.test(g[2])) {
+    return { ok: false, blocked: "preview_group_missing" };
+  }
+  const gid = Number(g[2]);
+  let fd, beforeStat = null, prev = null;
+  if (lstatOrNull(cfg.dsnFile) !== null) {
+    try {
+      fd = fs.openSync(cfg.dsnFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      beforeStat = fs.fstatSync(fd);
+      if (!beforeStat.isFile() || beforeStat.uid !== cfg.uid || beforeStat.gid !== gid
+        || beforeStat.nlink !== 1 || (beforeStat.mode & 0o7777) !== 0o640 || beforeStat.size > 1024) return { ok: false, blocked: "untrusted_dsn_file" };
+      prev = fs.readFileSync(fd);
+    } catch (error) {
+      if (["ENOENT", "ELOOP", "ENOTDIR"].includes(error.code)) return { ok: false, blocked: "untrusted_dsn_file" };
+      throw new Unverifiable("preview_dsn_read");
+    } finally { if (fd !== undefined) fs.closeSync(fd); }
+  }
+  if (host.run([cfg.preflight], 30000).status !== 0) return { ok: false, blocked: "preview_env_preflight_failed" };
+
+  const next = Buffer.from(`${dsn}\n`, "utf8");
+  const changed = prev !== null && next.equals(prev) ? "no" : "yes";
+  const restoreDsn = () => {
+    try {
+      if (prev !== null) return !writeDsnBytesAtomic(host, cfg.dsnFile, cfg.uid, gid, prev, undefined, `${runId}.restore.tmp`);
+      const cur = lstatOrNull(cfg.dsnFile);
+      if (cur) {
+        if (!cur.isFile() || cur.uid !== cfg.uid || cur.gid !== gid || cur.nlink !== 1 || (cur.mode & 0o7777) !== 0o640) return false;
+        fs.unlinkSync(cfg.dsnFile);
+        fsyncFd(fs.openSync(path.dirname(cfg.dsnFile), O_DIR), true);
+      }
+      return lstatOrNull(cfg.dsnFile) === null;
+    } catch { return false; }
+  };
+  if (changed === "yes") {
+    try { const b = writeDsnBytesAtomic(host, cfg.dsnFile, cfg.uid, gid, next, beforeStat, `${runId}.tmp`); if (b) return { ok: false, blocked: b }; }
+    catch { return { ok: false, failed: "preview_dsn_write" }; }
+  }
+  if (host.run([cfg.preflight], 30000).status !== 0) {
+    if (changed === "yes" && !restoreDsn()) return { ok: false, failed: "preflight_failed_restore_failed" };
+    return { ok: false, blocked: "preview_env_preflight_failed" };
+  }
+  const healthy = () => {
+    if (host.run(["/usr/bin/systemctl", "restart", cfg.unit], 60000).status !== 0) return false;
+    for (let i = 0; i < 30; i += 1) {
+      const h = host.run(["/usr/bin/curl", "-fsS", "--proto", "=http", "--max-time", "5", cfg.healthUrl], 10000);
+      if (h.status === 0 && h.stdout === "ok") return true;
+      if (i < 29) host.sleep(1000);
+    }
+    return false;
+  };
+  if (healthy()) return { ok: true, details: `dsn=set changed=${changed} restart=ok health=ok` };
+  if (changed !== "yes") return { ok: false, failed: "preview_unhealthy_unchanged_dsn" };
+  if (!restoreDsn()) return { ok: false, failed: "preview_unhealthy_restore_failed" };
+  return { ok: false, failed: healthy() ? "preview_unhealthy_dsn_restored_health_ok" : "preview_unhealthy_dsn_restored_health_failed" };
+}
+
+// The signing key is public. Pin the reviewed official key bytes and scope them to this source only.
+const GCLOUD_KEY_SHA = "3ecc63922b7795eb23fdc449ff9396f9114cb3cf186d6f5b53ad4cc3ebfbb11f";
+
+export function isGoogleCloudPackagePlan(input, version) {
+  const separator = input.indexOf("\n\n");
+  if (!input.startsWith("VERSION 2\n") || separator < 0) return false;
+  const actions = input.slice(separator + 2).trim().split("\n");
+  const prefix = `google-cloud-cli - < ${version} `;
+  return actions.length === 2 && actions[0].startsWith(prefix + "/") && actions[0].endsWith(".deb") &&
+    actions[1] === prefix + "**CONFIGURE**";
+}
+
+function installGoogleCloudCli(host, runId) {
+  const operation = "google-cloud-cli-install";
+  const runUrl = `https://api.github.com/repos/${REPO}/actions/runs/${runId}`;
+  function readJson(url) {
+    const response = curl(host, url);
+    try { return response.status === 0 ? JSON.parse(response.stdout) : null; }
+    catch { return null; }
+  }
+  const run = readJson(runUrl);
+  const actor = run?.actor?.login;
+  if (host.requester !== "arcade-admin" || String(run?.id) !== String(runId) || run?.run_attempt !== 1 ||
+      run.event !== "workflow_dispatch" || run.path !== ".github/workflows/vps-admin-operation.yml" ||
+      run.head_branch !== "main" || run.status !== "in_progress" || !COMMIT.test(run.head_sha ?? "") ||
+      !["krzysztofcal", "arcade-code-agent[bot]"].includes(actor) || run.triggering_actor?.login !== actor ||
+      run.display_title !== `VPS Admin: ${operation} (requested by ${actor})`) {
+    return { ok: false, blocked: "gcloud_run_unverified" };
+  }
+  const reviews = readJson(runUrl + "/approvals");
+  const approvals = Array.isArray(reviews) ? reviews.filter(review =>
+    review?.environments?.some(env => env.name === "vps-admin")) : [];
+  if (approvals.length !== 1 || approvals[0].state !== "approved" || approvals[0].user?.login !== "krzysztofcal") {
+    return { ok: false, blocked: "gcloud_owner_approval_required" };
+  }
+  const mainMatches = () => {
+    const main = curl(host, `https://api.github.com/repos/${REPO}/commits/main`, ["-H", "Accept: application/vnd.github.sha"]);
+    return main.status === 0 && main.stdout === run.head_sha;
+  };
+  if (!mainMatches()) return { ok: false, blocked: "gcloud_main_unconfirmed" };
+
+  for (const dir of ["/", "/run"]) {
+    const info = lstatOrNull(dir);
+    if (!info?.isDirectory() || info.uid !== 0 || info.gid !== 0 || (info.mode & 0o022)) {
+      return { ok: false, blocked: "gcloud_workspace_untrusted" };
+    }
+  }
+  if (!/^ID=ubuntu$/m.test(fs.readFileSync("/etc/os-release", "utf8"))) {
+    return { ok: false, blocked: "gcloud_requires_ubuntu" };
+  }
+
+  const workspace = fs.mkdtempSync("/run/arcade-gcloud-");
+  try {
+    fs.chmodSync(workspace, 0o755); // APT's _apt sandbox must be able to read the public key.
+    const key = workspace + "/google.asc";
+    const source = workspace + "/google.list";
+    const config = workspace + "/apt.conf";
+    for (const dir of ["empty", "lists/partial", "cache/archives/partial"]) {
+      fs.mkdirSync(workspace + "/" + dir, { recursive: true, mode: 0o755 });
+    }
+    const env = { PATH: "/usr/bin:/bin", HOME: workspace, LC_ALL: "C", DEBIAN_FRONTEND: "noninteractive" };
+    const download = host.run(["/usr/bin/curl", "-qfsS", "--proto", "=https", "--max-time", "20",
+      "--max-filesize", "65536", "--output", key, "https://packages.cloud.google.com/apt/doc/apt-key.gpg"], 25000, { env });
+    if (download.status !== 0 || !lstatOrNull(key)?.isFile() || sha256(fs.readFileSync(key)) !== GCLOUD_KEY_SHA) {
+      return { ok: false, blocked: "gcloud_signing_key_unverified" };
+    }
+    fs.chmodSync(key, 0o644);
+    fs.writeFileSync(source, `deb [signed-by=${key}] https://packages.cloud.google.com/apt cloud-sdk main\n`, { flag: "wx" });
+    // Isolate sources, index/cache and APT hooks from host configuration. The dpkg database remains the real host database.
+    fs.writeFileSync(config, [
+      `Dir::Etc::parts "${workspace}/empty";`, `Dir::Etc::main "${workspace}/empty.conf";`,
+      `Dir::Etc::sourceparts "${workspace}/empty";`,
+      `Dir::Etc::sourcelist "${source}";`, `Dir::State::lists "${workspace}/lists";`,
+      `Dir::Cache "${workspace}/cache";`, 'Acquire::Retries "0";', 'APT::Update::Error-Mode "any";',
+    ].join("\n"), { flag: "wx" });
+    const runApt = (args, timeout) => host.run(["/usr/bin/apt-get", ...args], timeout, { env: { ...env, APT_CONFIG: config } });
+    const audit = host.run(["/usr/bin/dpkg", "--audit"], 10000, { env });
+    if (audit.status !== 0 || audit.stdout) return { ok: false, blocked: "gcloud_dpkg_state_unverified" };
+    if (runApt(["update"], 90000).status !== 0) return { ok: false, failed: "gcloud_signed_index_update" };
+    const policy = host.run(["/usr/bin/apt-cache", "policy", "google-cloud-cli"], 10000,
+      { env: { ...env, APT_CONFIG: config } });
+    const candidate = policy.stdout.match(/^\s*Candidate: ([0-9][0-9A-Za-z.+:~\-]*)$/m)?.[1];
+    if (policy.status !== 0 || !candidate ||
+        !/^\s+\d+ https:\/\/packages\.cloud\.google\.com\/apt cloud-sdk\/main /m.test(policy.stdout)) {
+      return { ok: false, blocked: "gcloud_candidate_unverified" };
+    }
+    const installed = () => host.run(["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Abbrev} ${Version}", "google-cloud-cli"], 10000, { env });
+    const before = installed();
+    const alreadyInstalled = before.status === 0 && before.stdout === `ii  ${candidate}`;
+    if (!alreadyInstalled) {
+      if (before.status !== 1 || before.stdout || lstatOrNull("/usr/bin/gcloud")) {
+        return { ok: false, blocked: "gcloud_existing_package_or_binary" };
+      }
+      const args = ["--no-install-recommends", "--no-upgrade", "--no-remove", "install", `google-cloud-cli=${candidate}`];
+      const simulation = runApt(["--simulate", ...args], 15000);
+      const changes = simulation.stdout.split("\n").filter(line => /^(Inst|Conf|Remv|Purg) /.test(line));
+      if (simulation.status !== 0 || changes.length !== 2 ||
+          !/^Inst google-cloud-cli \(/.test(changes[0]) || !/^Conf google-cloud-cli \(/.test(changes[1])) {
+        return { ok: false, blocked: "gcloud_package_plan_changed" };
+      }
+      // APT's real pre-install hook runs under its frontend lock, before any dpkg write. Recheck
+      // the actual transaction and pending package state there, independently of the earlier simulation.
+      const guard = workspace + "/verify-plan.cjs";
+      fs.writeFileSync(guard, [
+        '#!/usr/bin/node',
+        'const fs = require("node:fs");',
+        'const { spawnSync } = require("node:child_process");',
+        isGoogleCloudPackagePlan.toString(),
+        'const audit = spawnSync("/usr/bin/dpkg", ["--audit"], { encoding: "utf8", timeout: 10000 });',
+        `if (audit.status !== 0 || audit.stdout.trim() || !isGoogleCloudPackagePlan(fs.readFileSync(0, "utf8"), ${JSON.stringify(candidate)})) process.exit(1);`,
+      ].join("\n"), { flag: "wx", mode: 0o700 });
+      fs.appendFileSync(config, `\nDPkg::Pre-Install-Pkgs { "${guard}"; };\nDPkg::Tools::Options::${guard}::Version "2";\n`);
+      if (!mainMatches()) return { ok: false, blocked: "gcloud_main_unconfirmed" };
+      if (runApt(["--assume-yes", ...args], 420000).status !== 0) {
+        return { ok: false, failed: "gcloud_install_inspect_package_state_no_retry" };
+      }
+    }
+    const after = installed();
+    const owner = host.run(["/usr/bin/dpkg-query", "-S", "/usr/bin/gcloud"], 10000, { env });
+    const verify = host.run(["/usr/bin/dpkg", "--verify", "google-cloud-cli"], 30000, { env });
+    if (after.status !== 0 || after.stdout !== `ii  ${candidate}` ||
+        owner.status !== 0 || owner.stdout !== "google-cloud-cli: /usr/bin/gcloud" || verify.status !== 0 || verify.stdout) {
+      return { ok: false, failed: "gcloud_package_readback_no_retry" };
+    }
+    const version = host.run(["/usr/bin/gcloud", "version"], 15000, { env: { ...env, CLOUDSDK_CONFIG: workspace + "/sdk" } });
+    if (version.status !== 0 || !version.stdout.split("\n").includes(`Google Cloud SDK ${candidate.split("-")[0]}`)) {
+      return { ok: false, failed: "gcloud_version_readback_no_retry" };
+    }
+    return { ok: true, details: `${alreadyInstalled ? "already_installed" : "installed"} package_version=${candidate}` };
+  } finally {
+    fs.rmSync(workspace, { recursive: true, force: true });
+  }
+}
+
 export const OPERATIONS = Object.freeze({
   "ledger-dispatchers-status": (host) => ({
     ok: true,
@@ -796,6 +1085,7 @@ export const OPERATIONS = Object.freeze({
   "ledger-production-dispatcher-install": installProductionDispatcher,
   "ws-restart-gate-install": installWsRestartGate,
   "github-app-token-update": installGithubAppToken,
+  "google-cloud-cli-install": installGoogleCloudCli,
   ...Object.fromEntries(["prepare", "key-sync"].map((action) => [
     `www-ws-read-${action}`, (host, runId) => {
       const result = host.run(["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-vps-admin/www-ws-read.py", action, String(runId)], 180000);
@@ -835,6 +1125,7 @@ export const OPERATIONS = Object.freeze({
       return { ok: false, failed: "bwrap_inspect_protected_manifest_no_retry" };
     },
   ])),
+  "ws-preview-play-support-projection-env": setPreviewProjectionEnv,
 });
 
 function audit(host, fields) {

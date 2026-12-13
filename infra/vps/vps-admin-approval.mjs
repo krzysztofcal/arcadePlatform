@@ -94,6 +94,14 @@ export const APPROVAL = Object.freeze({
     sideEffects: "Code-only replacement and journal receipts with commit and old/new SHA-256. No private-key access, token issuance, signer execution, account, sudo policy, client, service or Production change. No automatic retry or rollback.",
     rollback: "OWNER reviews/merges the intended previous signer code to main and separately approves this operation again. Never delete the key or rerun create-only preparation.",
   },
+  "google-cloud-cli-install": {
+    title: "Install the official Google Cloud CLI package for OWNER use",
+    readOnly: false,
+    changes: "Installs only google-cloud-cli from the fixed Google APT source using the pinned signing key and isolated temporary APT state. Requires a successful package plan and verifies the installed package and binary.",
+    risk: "Changes the VPS package database. An interrupted install can leave package state incomplete. An unexpected package plan, key or installed version blocks.",
+    sideEffects: "No credentials, IAM, service restart, shared APT source or general upgrade. A matching verified installed package is a no-op.",
+    rollback: "Inspect package state with OWNER custody. Any package removal requires a separately approved catalog operation. No automatic retry.",
+  },
   "www-ws-read-prepare": {
     title: "Prepare a dedicated disabled WWW evidence-only SSH identity",
     readOnly: false,
@@ -190,6 +198,14 @@ export const APPROVAL = Object.freeze({
     sideEffects: "No service, signal, restart, package removal, sysctl or Codex configuration change. No automatic retry or smoke. Evidence remains in root-only custody.",
     rollback: "No automatic reinstallation. A completed rollback retains its manifest and blocks another install at that state path; any later repair or partial recovery needs a separately reviewed OWNER decision.",
   },
+  "ws-preview-play-support-projection-env": {
+    title: "Write the WS Preview projection DSN file and restart ws-server-preview",
+    readOnly: false,
+    changes: "Reads the candidate DSN from stdin, verifies exact arcade_ws_runtime.krydukthwdvccggbyjfw pooler shape and read-only restricted PostgreSQL privileges via psql, runs arcade-ws-preview-env-preflight unchanged before writing, atomically writes /etc/arcadeplatform/ws-preview-play-support.dsn (root:arcade-preview mode 0640), re-runs arcade-ws-preview-env-preflight, restarts only ws-server-preview.service and requires local /healthz ok.",
+    risk: "Restarts ws-server-preview.service, disconnecting Stage players and potentially interrupting active Stage hands. Never touches Production ws-server.service or .env.preview. Invalid DSN, excess privileges, missing arcade-preview group or preflight failure blocks cleanly; failed restart or health restores previous bytes (or removes the file) and restarts once more.",
+    sideEffects: "Writes /etc/arcadeplatform/ws-preview-play-support.dsn and restarts ws-server-preview.service; writes standard arcade-vps-admin journal entries without printing the secret.",
+    rollback: "Approve this operation again with a rotated DSN, or remove/update /etc/arcadeplatform/ws-preview-play-support.dsn through a separately reviewed Preview maintenance procedure.",
+  },
 });
 
 const REPOSITORY = "https://github.com/krzysztofcal/arcadePlatform";
@@ -201,6 +217,7 @@ const IMPLEMENTATION_FILES = {
   "ledger-production-dispatcher-install": ["infra/vps/production-retention/arcade-chips-ledger-production-dispatch.sh"],
   "ws-restart-gate-install": ["infra/vps/ws-restart-gate.mjs"],
   "github-app-token-update": ["infra/vps/github-app-token.py", "infra/vps/vps-admin.mjs", "infra/vps/stage-vps-admin.sh"],
+  "google-cloud-cli-install": ["infra/vps/vps-admin.mjs", "infra/vps/stage-vps-admin.sh", "docs/vps-admin-operations.md"],
   "www-ws-read-prepare": ["infra/vps/www-ws-read.py", "scripts/www-production-release.mjs", "infra/vps/stage-vps-admin.sh", "infra/vps/prepare-ws-preview-v3.py"],
   "www-ws-read-key-sync": ["infra/vps/www-ws-read.py", "infra/vps/www-ws-read-owner.pub", "infra/vps/prepare-ws-preview-v3.py"],
   "github-app-token-prepare": ["infra/vps/github-app-token.py"],
