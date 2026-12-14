@@ -137,7 +137,9 @@
      var sentRequestId=requestId;
      if(!intent)throw Error('stale_identity');
      if(activeUserId)setWelcomePending(activeUserId,true);
-     var result=await api('POST',{action:'acceptTerms',version:intent.version,requestId:sentRequestId},intent);
+     var postBody={action:'acceptTerms',version:intent.version,requestId:sentRequestId};
+     if(!guestMode)postBody.welcomeMode='deferred';
+     var result=await api('POST',postBody,intent);
      if(intent.id!==identity||intent.generation!==generation)throw Error('stale_identity');
      var acceptedVersion=result.version||intent.version;
      var isPendingWelcome=!guestMode&&result.welcome&&result.welcome.outcome==='pending';

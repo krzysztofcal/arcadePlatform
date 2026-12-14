@@ -2,7 +2,7 @@ import {baseHeaders,corsHeaders,extractBearerToken,verifySupabaseJwt,beginSql,kl
 import {verifyToken} from '../../ws-server/poker/auth/verify-token.mjs';
 import {readTermsStatus,acceptTerms} from '../../shared/profile-terms.mjs';
 import {PUBLIC_AVATAR_VARIANTS} from '../../shared/profile-avatar-projection.mjs';
-import {checkFirstWelcomePending} from './_shared/bonus-campaigns.mjs';
+import {checkFirstWelcomePending,tryFirstWelcome} from './_shared/bonus-campaigns.mjs';
 import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 export function createOnboardingHandler(deps={}){
  const env=deps.env||process.env;
@@ -29,10 +29,12 @@ export function createOnboardingHandler(deps={}){
    if(event.httpMethod==='POST'){
     if(typeof event.body==='string'&&event.body.length>1024)return reply(413,{error:'invalid_request'});
     try{body=JSON.parse(event.body||'{}');}catch{return reply(400,{error:'invalid_json'});}
-    if(!body||Array.isArray(body)||typeof body!=='object'||body.action!=='acceptTerms'||Object.keys(body).some(k=>!['action','version','requestId'].includes(k)))return reply(400,{error:'invalid_request'});
+    if(!body||Array.isArray(body)||typeof body!=='object'||body.action!=='acceptTerms'||Object.keys(body).some(k=>!['action','version','requestId','welcomeMode'].includes(k)))return reply(400,{error:'invalid_request'});
+    if(body.welcomeMode!==undefined&&body.welcomeMode!=='deferred')return reply(400,{error:'invalid_request'});
    }
+   const deferredWelcome=event.httpMethod==='POST'&&body.welcomeMode==='deferred';
    const checkPending=deps.checkFirstWelcomePending||checkFirstWelcomePending;
-   const {state,welcome}=await (deps.beginSql||beginSql)(async tx=>{
+   const {state,welcome:txWelcome}=await (deps.beginSql||beginSql)(async tx=>{
     const txSql=(q,p=[])=>tx.unsafe(q,p);
     if(event.httpMethod==='GET'){
      const currentState=await readTermsStatus(tx,principal);
@@ -48,6 +50,7 @@ export function createOnboardingHandler(deps={}){
      return {state:currentState,welcome:pendingWelcome};
     }
     const acceptedState=await acceptTerms(tx,principal,body);
+    if(!deferredWelcome)return {state:acceptedState};
     let postWelcome={outcome:'not_eligible'};
     if(principal.kind==='account'){
      try{
@@ -59,6 +62,22 @@ export function createOnboardingHandler(deps={}){
     }
     return {state:acceptedState,welcome:postWelcome};
    });
+   let welcome=txWelcome;
+   if(event.httpMethod==='POST'&&!deferredWelcome){
+    welcome=principal.kind==='account'
+     ? await (deps.tryFirstWelcome||tryFirstWelcome)({
+        userId:principal.id,
+        requestId:body.requestId,
+        termsVersion:state.version,
+        env,
+        ...(deps.executeSql?{executeSql:deps.executeSql}:{}),
+        ...(deps.beginSql?{beginSql:deps.beginSql}:{}),
+        ...(deps.postTransaction?{postTransaction:deps.postTransaction}:{}),
+        ...(deps.assertAccountActive?{assertAccountActive:deps.assertAccountActive}:{}),
+        ...(deps.now!==undefined?{now:deps.now}:{}),
+       })
+     : {outcome:'not_eligible'};
+   }
    return reply(200,{...state,avatarVariants:PUBLIC_AVATAR_VARIANTS.slice(0,state.variantsEnabled?16:6),termsUrl:'/legal/terms.'+state.version+'.en.html',privacyUrl:'/legal/privacy.'+state.version+'.en.html',...(welcome?{welcome}:{})});
   }catch(error){
    klog('profile_terms_failed',{code:error?.code||'unavailable'});

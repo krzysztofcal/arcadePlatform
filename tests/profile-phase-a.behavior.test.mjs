@@ -402,6 +402,7 @@ test('automatic Welcome Bonus onboarding grants once on eligible first Terms rec
    verifySupabaseJwt:extraDeps.verifySupabaseJwt||(() => ({valid:false})),
    executeSql,
    beginSql,
+   postTransaction,
    ...extraDeps,
   });
   const mkWelcomeAuto=(envOverrides={},extraDeps={})=>createWelcomeAutoHandler({
@@ -435,18 +436,20 @@ test('automatic Welcome Bonus onboarding grants once on eligible first Terms rec
   assert.equal((await autoAuth(autoReq(uAuth,{requestId:'bad'}))).statusCode,400);
   assert.equal((await autoAuth(autoReq(uAuth,{requestId:'valid-req-1234'},'GET'))).statusCode,405);
 
-  // 1. Eligible first account -> terms POST returns pending without writing ledger; GET surfaces pending requestId without granting; welcome-auto grants once, balanced ledger, retries & duplicates do not double grant.
+  // 1. New client (welcomeMode: 'deferred'): terms POST returns pending without writing ledger; welcome-auto grants once; old inline retry afterwards cannot double-grant.
   const uEligible=randomUUID();
   await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T00:00:00Z',false)",[uEligible]);
   const hEligible=mkHandler({},{verifySupabaseJwt:async()=>({valid:true,userId:uEligible})});
   const wEligible=mkWelcomeAuto({},{verifySupabaseJwt:async()=>({valid:true,userId:uEligible})});
+  const invalidMode=await hEligible(req(uEligible,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'first-eligible-req-1',welcomeMode:'other'}));
+  assert.equal(invalidMode.statusCode,400);
   const getBefore=await hEligible(req(uEligible,'GET'));
   assert.equal(getBefore.statusCode,200);
   assert.equal(JSON.parse(getBefore.body).welcome,undefined);
-  const post1=await hEligible(req(uEligible,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'first-eligible-req-1'}));
+  const post1=await hEligible(req(uEligible,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'first-eligible-req-1',welcomeMode:'deferred'}));
   assert.equal(post1.statusCode,200);
   assert.deepEqual(JSON.parse(post1.body).welcome,{outcome:'pending'});
-  assert.equal((await db.query("select count(*)::int n from public.chips_transactions where user_id=$1",[uEligible])).rows[0].n,0,'terms POST must not grant synchronously');
+  assert.equal((await db.query("select count(*)::int n from public.chips_transactions where user_id=$1",[uEligible])).rows[0].n,0,'deferred terms POST must not grant synchronously');
   const getPending=await hEligible(req(uEligible,'GET'));
   assert.deepEqual(JSON.parse(getPending.body).welcome,{outcome:'pending',requestId:'first-eligible-req-1'});
   assert.equal((await db.query("select count(*)::int n from public.chips_transactions where user_id=$1",[uEligible])).rows[0].n,0,'GET handler must never grant');
@@ -466,11 +469,27 @@ test('automatic Welcome Bonus onboarding grants once on eligible first Terms rec
   const getAfterGrant=await hEligible(req(uEligible,'GET'));
   assert.equal(JSON.parse(getAfterGrant.body).welcome,undefined);
 
-  // Idempotent replay with same requestId -> already_claimed, no second credit.
+  // Mixing modes / idempotent replay -> already_claimed, no second credit.
   const autoReplay=await wEligible(autoReq(uEligible,{requestId:'first-eligible-req-1',version:'2026-10-26-a1'}));
   assert.deepEqual(JSON.parse(autoReplay.body),{outcome:'already_claimed'});
-  const retrySame=await hEligible(req(uEligible,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'first-eligible-req-1'}));
-  assert.deepEqual(JSON.parse(retrySame.body).welcome,{outcome:'already_claimed'});
+  const retryInline=await hEligible(req(uEligible,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'first-eligible-req-1'}));
+  assert.deepEqual(JSON.parse(retryInline.body).welcome,{outcome:'already_claimed'});
+  const retryDeferred=await hEligible(req(uEligible,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'first-eligible-req-1',welcomeMode:'deferred'}));
+  assert.deepEqual(JSON.parse(retryDeferred.body).welcome,{outcome:'already_claimed'});
+
+  // 1b. Old client body (no welcomeMode) -> profile-onboarding POST grants inline and subsequent welcome-auto cannot double-grant.
+  const uLegacyClient=randomUUID();
+  await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T00:30:00Z',false)",[uLegacyClient]);
+  const hLegacyClient=mkHandler({},{verifySupabaseJwt:async()=>({valid:true,userId:uLegacyClient})});
+  const wLegacyClient=mkWelcomeAuto({},{verifySupabaseJwt:async()=>({valid:true,userId:uLegacyClient})});
+  const inlineGrant=await hLegacyClient(req(uLegacyClient,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'legacy-inline-req-1'}));
+  assert.equal(inlineGrant.statusCode,200);
+  assert.deepEqual(JSON.parse(inlineGrant.body).welcome,{outcome:'granted',code:'welcome-2026',amount:500,balance:500});
+  const afterInlineAuto=await wLegacyClient(autoReq(uLegacyClient,{requestId:'legacy-inline-req-1',version:'2026-10-26-a1'}));
+  assert.deepEqual(JSON.parse(afterInlineAuto.body),{outcome:'already_claimed'});
+  assert.equal((await db.query("select count(*)::int n from public.chips_transactions where user_id=$1",[uLegacyClient])).rows[0].n,1);
+  assert.equal((await db.query("select balance::int b from public.chips_accounts where user_id=$1",[uLegacyClient])).rows[0].b,500);
+  assert.equal((await db.query('select sum(amount)::int s from public.chips_entries')).rows[0].s,0);
   // Repeat sign-in / different requestId -> not_eligible, no second credit.
   const repeatDiff=await hEligible(req(uEligible,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'first-eligible-req-2'}));
   assert.deepEqual(JSON.parse(repeatDiff.body).welcome,{outcome:'not_eligible'});
@@ -530,7 +549,7 @@ test('automatic Welcome Bonus onboarding grants once on eligible first Terms rec
   // 7. Bonus failure keeps onboarding success (terms committed) and welcome-auto yields pending_recovery; manual Claim recovers.
   const uFail=randomUUID();
   await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T04:00:00Z',false)",[uFail]);
-  const failTerms=await mkHandler({},{verifySupabaseJwt:async()=>({valid:true,userId:uFail})})(req(uFail));
+  const failTerms=await mkHandler({},{verifySupabaseJwt:async()=>({valid:true,userId:uFail})})(req(uFail,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'req-'+uFail.slice(0,8),welcomeMode:'deferred'}));
   assert.equal(failTerms.statusCode,200);
   assert.deepEqual(JSON.parse(failTerms.body).welcome,{outcome:'pending'});
   const failRes=await mkWelcomeAuto({},{
@@ -546,7 +565,7 @@ test('automatic Welcome Bonus onboarding grants once on eligible first Terms rec
   // 8. Transient SQLSTATE 40001 on first attempt takes assertAccountActive before ledger write and still grants once.
   const uRetry=randomUUID();
   await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T05:00:00Z',false)",[uRetry]);
-  const retryTerms=await mkHandler({},{verifySupabaseJwt:async()=>({valid:true,userId:uRetry})})(req(uRetry));
+  const retryTerms=await mkHandler({},{verifySupabaseJwt:async()=>({valid:true,userId:uRetry})})(req(uRetry,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'req-'+uRetry.slice(0,8),welcomeMode:'deferred'}));
   assert.deepEqual(JSON.parse(retryTerms.body).welcome,{outcome:'pending'});
   const callOrder=[];
   let triggerAttempts=0;
@@ -578,7 +597,7 @@ test('automatic Welcome Bonus onboarding grants once on eligible first Terms rec
   // 9. Exhausting all 3 40001 attempts returns pending_recovery while keeping committed Terms receipt.
   const uExhausted=randomUUID();
   await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T06:00:00Z',false)",[uExhausted]);
-  const exhaustedTerms=await mkHandler({},{verifySupabaseJwt:async()=>({valid:true,userId:uExhausted})})(req(uExhausted,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'exhausted-req-1'}));
+  const exhaustedTerms=await mkHandler({},{verifySupabaseJwt:async()=>({valid:true,userId:uExhausted})})(req(uExhausted,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'exhausted-req-1',welcomeMode:'deferred'}));
   assert.equal(exhaustedTerms.statusCode,200);
   assert.equal(JSON.parse(exhaustedTerms.body).current,true);
   let exhaustedClaims=0;
@@ -620,6 +639,7 @@ test('onboarding client closes dialog immediately on pending terms, calls welcom
  assert.ok(h.emittedEvents.some(e=>e.type==='profile:welcome-pending'&&e.detail?.pending===true&&e.detail?.userId===id));
  releasePost();await clicking;await h.flush();
  // Terms dialog closes immediately while welcome-auto is still in flight.
+ assert.equal(h.posts[0].body.welcomeMode,'deferred');
  assert.equal(h.dialog(),undefined);
  assert.equal(h.window.ArcadeTerms.isWelcomePending(id),true);
  assert.equal(h.welcomePosts.length,1);
