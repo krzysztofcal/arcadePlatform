@@ -1,3 +1,4 @@
+import { assertAccountActive } from "../../../shared/account-deletion.mjs";
 import { beginSql, executeSql, klog } from "./supabase-admin.mjs";
 import { postTransaction } from "./chips-ledger.mjs";
 
@@ -414,6 +415,11 @@ async function claimBonusCampaign(userId, campaignCode, deps = {}) {
   try {
     return await begin(async (sqlTx) => {
       const txSql = (query, params = []) => sqlTx.unsafe(query, params);
+      if (typeof deps.assertAccountActive === "function") {
+        await deps.assertAccountActive(sqlTx, userId);
+      } else if (deps.requireAccountActive === true || !deps.postTransaction) {
+        await assertAccountActive(sqlTx, userId);
+      }
       if (preflight.campaign.campaignType === "welcome") {
         await txSql("select pg_advisory_xact_lock(hashtextextended($1, 0));", [`welcome-bonus:${userId}`]);
       }
@@ -466,6 +472,8 @@ const WELCOME_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-
 const WELCOME_REQUEST_ID_RE = /^[a-zA-Z0-9_-]{8,96}$/;
 const WELCOME_CUTOFF_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 const BOUNDED_ERROR_CODE_RE = /^[a-z0-9_:-]{1,64}$/i;
+const WELCOME_AUTO_GRANT_MAX_ATTEMPTS = 3;
+const WELCOME_AUTO_GRANT_RETRY_DELAYS_MS = [50, 150];
 
 function parseAutoGrantCutoff(value) {
   const raw = typeof value === "string" ? value.trim() : "";
@@ -528,6 +536,9 @@ async function tryFirstWelcome({
   executeSql: runSql = executeSql,
   beginSql: begin = beginSql,
   postTransaction: writeTransaction = postTransaction,
+  assertAccountActive: assertActive = undefined,
+  requireAccountActive = true,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now = undefined,
 } = {}) {
   if (env?.CHIPS_ENABLED !== "1") return { outcome: "not_eligible" };
@@ -567,15 +578,29 @@ async function tryFirstWelcome({
     );
     if (!eligibleOnboarding) return { outcome: "not_eligible" };
 
-    const result = await claimBonusCampaign(userId, campaignCode, {
-      env,
-      executeSql: runSql,
-      beginSql: begin,
-      postTransaction: writeTransaction,
-      ...(now !== undefined ? { now } : {}),
-      expectedCampaignType: "welcome",
-      expectedClaimPolicy: "once",
-    });
+    let result;
+    for (let attempt = 1; attempt <= WELCOME_AUTO_GRANT_MAX_ATTEMPTS; attempt++) {
+      try {
+        result = await claimBonusCampaign(userId, campaignCode, {
+          env,
+          executeSql: runSql,
+          beginSql: begin,
+          postTransaction: writeTransaction,
+          requireAccountActive,
+          ...(typeof assertActive === "function" ? { assertAccountActive: assertActive } : {}),
+          ...(now !== undefined ? { now } : {}),
+          expectedCampaignType: "welcome",
+          expectedClaimPolicy: "once",
+        });
+        break;
+      } catch (claimError) {
+        if (claimError?.code !== "40001" || attempt >= WELCOME_AUTO_GRANT_MAX_ATTEMPTS) {
+          throw claimError;
+        }
+        const delayMs = WELCOME_AUTO_GRANT_RETRY_DELAYS_MS[attempt - 1] ?? 150;
+        if (delayMs > 0) await sleep(delayMs);
+      }
+    }
 
     if (result?.claimed === true) {
       const amount = Number(result.campaign?.amount);

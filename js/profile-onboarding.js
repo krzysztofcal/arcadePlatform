@@ -1,6 +1,6 @@
 (function(){
  'use strict';
- var ready=false,status=null,identity=null,generation=0,pending=null,requestId=null,dialog=null,prompt=null,displayed=null,welcomePendingId=null;
+ var ready=false,status=null,identity=null,generation=0,pending=null,requestId=null,dialog=null,prompt=null,displayed=null,welcomePendingId=null,submitting=false,submitGeneration=0;
  var pl=function(){return (window.I18N?window.I18N.getLang():document.documentElement.lang)==='pl';};
  function label(en,polish){return pl()?polish:en;}
  function isGuest(){return new URLSearchParams(location.search).get('guest')==='1';}
@@ -59,6 +59,15 @@
   var current=await credentials();if(!current||current.id!==principal.id)throw Error('stale_identity');
   identity=principal.id;return data;
  }
+ function setDialogBusy(busy){
+  if(!dialog)return;
+  var buttons=[dialog.querySelector('[data-terms-accept]'),dialog.querySelector('[data-terms-back]')];
+  for(var i=0;i<buttons.length;i++){
+   if(!buttons[i])continue;
+   buttons[i].disabled=!!busy;
+   buttons[i].setAttribute('aria-busy',busy?'true':'false');
+  }
+ }
  function close(){displayed=null;if(dialog&&dialog.open)dialog.close();if(pending){pending(false);pending=null;}}
  function setStatus(value){status=value;document.dispatchEvent(new CustomEvent('profile:terms-status'));}
  function show(){
@@ -67,11 +76,14 @@
    dialog=document.createElement('dialog');dialog.className='arcade-terms-dialog';dialog.setAttribute('aria-labelledby','arcadeTermsTitle');
    dialog.innerHTML='<h2 id="arcadeTermsTitle"></h2><p data-terms-copy></p><p><a data-terms-link target="_blank" rel="noopener">Terms</a> · <a data-privacy-link target="_blank" rel="noopener">Privacy</a></p><p data-terms-error role="status"></p><button type="button" data-terms-accept></button><button type="button" data-terms-back></button><p><a href="/account.html" data-terms-account></a> · <a href="mailto:contact@kcswh.pl">contact@kcswh.pl</a></p>';
    document.body.appendChild(dialog);
-   dialog.querySelector('[data-terms-back]').onclick=close;
-   dialog.addEventListener('cancel',function(){if(pending){pending(false);pending=null;}});
+   dialog.querySelector('[data-terms-back]').onclick=function(){if(submitting)return;close();};
+   dialog.addEventListener('cancel',function(event){if(submitting){if(event&&typeof event.preventDefault==='function')event.preventDefault();return;}if(pending){pending(false);pending=null;}});
    dialog.querySelector('[data-terms-accept]').onclick=async function(){
-    var button=this,error=dialog.querySelector('[data-terms-error]');button.disabled=true;button.setAttribute('aria-busy','true');
+    if(submitting)return;
+    var error=dialog.querySelector('[data-terms-error]');
     var intent=displayed,guestMode=isGuest(),activeUserId=!guestMode&&intent?intent.id:null;
+    var currentRun=++submitGeneration;
+    submitting=true;setDialogBusy(true);
     error.textContent=guestMode?'':label('Recording acceptance and checking your Welcome Bonus…','Zapisywanie akceptacji i sprawdzanie bonusu powitalnego…');
     try{
      if(!requestId)requestId='terms_'+(window.crypto&&crypto.randomUUID?crypto.randomUUID():Date.now()+'_'+Math.random().toString(36).slice(2));
@@ -101,7 +113,7 @@
       if(err.code==='terms_version_changed'){requestId=null;await refresh(true);}
      }
     }
-    finally{button.disabled=false;button.setAttribute('aria-busy','false');}
+    finally{if(currentRun===submitGeneration){submitting=false;setDialogBusy(false);}}
    };
   }
   dialog.querySelector('#arcadeTermsTitle').textContent=label('Terms & Conditions','Regulamin');
@@ -114,6 +126,7 @@
   dialog.querySelector('[data-terms-back]').textContent=label('Not now','Nie teraz');
   dialog.querySelector('[data-terms-account]').textContent=label('Account / Sign out / Delete account','Konto / Wylogowanie / Usuń konto');
   displayed={id:identity,version:status.version,generation:generation};
+  setDialogBusy(submitting);
   if(!dialog.open)dialog.showModal();
  }
  async function refresh(open,options){
@@ -133,10 +146,14 @@
     return true;
    }
    if(!(options&&options.skipReconcile)&&!isGuest())setWelcomePending(principal.id,false);
+   if(dialog&&dialog.open&&displayed&&displayed.id===identity){
+    if(displayed.version&&displayed.version!==result.version){requestId=null;show();}
+    else displayed={id:identity,version:result.version,generation:generation};
+   }
    if(!prompt){prompt=document.createElement('button');prompt.type='button';prompt.className='arcade-terms-prompt';prompt.onclick=show;document.body.appendChild(prompt);}
    prompt.textContent=label('Review Terms','Akceptuj regulamin');prompt.hidden=false;
    if(open&&location.pathname.indexOf('table-v2.html')===-1)show();
-  }catch(err){if(version===generation){if(err.message==='stale_identity'||err.status===401||err.status===403){identity=null;setStatus(null);}else setStatus(status);}log(err.code||'unavailable');}
+  }catch(err){if(version===generation){if(err.message==='stale_identity'||err.status===401||err.status===403){identity=null;setStatus(null);}else{setStatus(status);if(dialog&&dialog.open&&displayed&&displayed.id===identity)displayed={id:identity,version:displayed.version,generation:generation};}}log(err.code||'unavailable');}
  }
  window.ArcadeTerms={isReady:function(userId){return ready&&identity===userId;},isWelcomePending:function(userId){return !!(userId&&!isGuest()&&(welcomePendingId===userId||readPendingStorage(userId)));},getAvatarVariants:function(userId,displayOnly){
   if((!ready&&displayOnly!==true)||!status||identity!==userId||status.required&&!status.current||!Array.isArray(status.avatarVariants))return [];
