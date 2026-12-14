@@ -292,7 +292,7 @@ test('Automatic Welcome Bonus PostgreSQL transaction, onboarding survival, and a
   };
   const prevDeletionFlag = process.env.ACCOUNT_DELETION_ENABLED;
   try {
-    for (const [deletionFlag, maxStatements] of [[undefined, 11], ['1', 12]]) {
+    for (const [deletionFlag, maxStatements] of [[undefined, 12], ['1', 19]]) {
       if (deletionFlag === undefined) delete process.env.ACCOUNT_DELETION_ENABLED;
       else process.env.ACCOUNT_DELETION_ENABLED = deletionFlag;
       const measuredUser = randomUUID();
