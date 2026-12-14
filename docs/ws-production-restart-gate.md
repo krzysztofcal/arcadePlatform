@@ -25,8 +25,8 @@ Both restart paths also require `humanSeatsOpen=0` (ACTIVE non-bot seats on OPEN
 - `check` / `restart`: unchanged decision lines, with the two extra blockers.
 - `prepare <runId>`: makes the running process restart-ready for one release run.
   - It refuses any hold it does not own: an operator hold (`hold_owned_by_operator`), or another run's hold. It writes a marker `/etc/arcadeplatform/ws-hold/release-op` (`op=<runId> pid=<MainPID> stage=prepared`), then the hold.
-  - It waits up to 10 min for running hands (one pot per running hand) and transient work, writes `drain`, and waits up to 2 min for `RESTART_SAFE`. Then it prints `PREPARED`.
-  - Any presence, integrity or unverifiable reason stops at once: `balanceMismatches`, `invalidAmounts` beyond the running hands, `unresolvedRequests`, `dbVersionMismatches`, missing state or escrow, errors. On a stop or a timeout it removes only its own hold and marker. It never restarts.
+  - It waits up to 10 min for running hands (at most one pot and one `dbVersionMismatches` per running hand) and transient work, writes `drain`, and waits up to 2 min for `RESTART_SAFE`. Then it prints `PREPARED`.
+  - Any presence, integrity or unverifiable reason stops at once: `balanceMismatches`, `invalidAmounts` or `dbVersionMismatches` beyond the running hands (or any under `drain`), `unresolvedRequests`, missing state or escrow, errors. On a stop or a timeout it removes only its own hold and marker. It never restarts.
   - If the WS process changes while it waits, it stops with `prepare_<phase>_process_changed,hold_kept`, and the hold and marker stay for the owner.
   - A rerun of the same run continues only while the stage is `prepared` and the prepared process is still running.
 - `switching <runId>`: the point of no return. The workflow calls it under the deploy lock right before the link changes. It needs this run's marker, the unchanged prepared process and the hold set to `drain`, and it sets `stage=switching`. From then on `prepare` and `abort` refuse, so a switch whose link was later restored is never mistaken for "nothing happened".

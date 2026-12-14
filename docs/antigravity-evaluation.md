@@ -389,7 +389,13 @@ than retrying indefinitely.
 - Independent review: agy-review `gemini-4-hydrogen-high`, round 1 two P3 (auth fast path user/TTL check, cache generation vs awards), fixed; round 2 NO_FINDINGS.
 - Token usage run 1: total 1,726,740 (input 1,613,756, output 112,984, thinking 83,330). Run 2 unknown. Coordinator overhead about 45 min (estimate).
 
-### Attempt 43 — #1511 web analytics inspection (Codex)
+### Attempt 43 — #1525 WS restart gate waits on dbVersionMismatches while hands run (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/ws-gate-1525`, one run (`cca09c02`), DONE. Investigation first: the mismatch is a snapshot race in `buildNewHandsHoldStatus` (in-memory persisted version vs the DB read across three awaited queries) that converges once hands settle under hold; then an 8-line gate change, tests and runbook update.
+- Verified by the coordinator: diff read; gate tests 7/7 rerun locally; two assertions changed, both extended to include `dbVersionMismatches` (none weakened).
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 NO_FINDINGS.
+- Coordinator overhead about 30 min including the Production diagnosis (estimate). Token usage in the agy report.
+
+### Attempt 44 — #1511 web analytics inspection (Codex)
 
 - Antigravity read supplied excerpts only and made no edits. One pass in 18.606 s, measured externally. A shell separator typo caused a harmless missing-file warning while preparing excerpts. No retry.
 - Codex confirmed the second unfiltered Google tag configuration and missing withdrawal handling in the original code. The resulting fix covers both copies of the consent service. Estimated coordinator inspection and verification time was one minute, in parallel with other work. No observed delay. Worker-reported timing, both token counts and net savings unknown.
