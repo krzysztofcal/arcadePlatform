@@ -339,7 +339,9 @@ function createHarness(options = {}) {
       try { meta.callback(); }
       catch (err) { if (consoleRef && typeof consoleRef.error === 'function') { consoleRef.error(err); } }
       if (intervals.has(id)) {
-        meta.next = now + delay;
+        while (meta.next <= now) {
+          meta.next += delay;
+        }
         intervals.set(id, meta);
       }
     }
