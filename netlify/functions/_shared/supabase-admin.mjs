@@ -449,7 +449,7 @@ const verifySupabaseJwt = async (token, { allowDeleting = false, fetchImpl = glo
     if (baseUrl && kid) {
       let keys = await loadJwksKeys(baseUrl, { forceRefresh: false, fetchImpl, now });
       let keyEntry = keys?.get(kid) || null;
-      if (!keyEntry) {
+      if (keys && !keyEntry) {
         keys = await loadJwksKeys(baseUrl, { forceRefresh: true, fetchImpl, now });
         keyEntry = keys?.get(kid) || null;
       }

@@ -168,6 +168,27 @@ const run = async () => {
     assert.equal(resAfterTtl.valid, true);
     assert.equal(calls.length, callsBeforeExpiry + 1);
     assert.equal(calls.at(-1), "https://jwksstage.supabase.co/auth/v1/.well-known/jwks.json");
+
+    // 6. Failed JWKS fetch (keys === null) goes straight to remote fallback without a second JWKS fetch.
+    mod.clearJwksCache();
+    const failCalls = [];
+    const failFetchImpl = async (url) => {
+      failCalls.push(url);
+      if (url === "https://jwksstage.supabase.co/auth/v1/.well-known/jwks.json") {
+        return { ok: false, status: 503, headers: new Headers() };
+      }
+      if (url === "https://jwksstage.supabase.co/auth/v1/user") {
+        return { ok: true, json: async () => ({ id: "remote-after-jwks-fail" }) };
+      }
+      throw new Error("unexpected url: " + url);
+    };
+    const failRes = await mod.verifySupabaseJwt(signEs256(baseClaims()), { fetchImpl: failFetchImpl, now });
+    assert.equal(failRes.valid, true);
+    assert.equal(failRes.userId, "remote-after-jwks-fail");
+    assert.deepEqual(failCalls, [
+      "https://jwksstage.supabase.co/auth/v1/.well-known/jwks.json",
+      "https://jwksstage.supabase.co/auth/v1/user",
+    ]);
   });
 };
 

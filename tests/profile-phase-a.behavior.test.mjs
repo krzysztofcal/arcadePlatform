@@ -767,3 +767,46 @@ test('onboarding client closes dialog immediately on pending terms, calls welcom
  assert.equal(acceptBtn.disabled,false);
  assert.equal(backBtn.disabled,false);
 });
+
+test('onboarding persists welcome-auto attempted only on terminal outcome and retries on next load after transient failure or unload',async()=>{
+ const h1=await termsClientFixture();
+ let releaseAuto;
+ h1.holdWelcomeAuto(()=>new Promise(resolve=>{releaseAuto=resolve;}));
+ h1.setPostWelcome({outcome:'pending'});
+ h1.setWelcomeAutoResult({outcome:'pending_recovery'});
+ const click1=h1.dialog().querySelector('[data-terms-accept]').onclick();
+ await click1;await h1.flush();
+ assert.equal(h1.welcomePosts.length,1);
+ assert.equal(h1.storageMap.has('arcade:welcome-auto-attempted:'+id),false,'must not persist attempted before response');
+ await h1.window.ArcadeTerms.refresh(false);await h1.flush();
+ assert.equal(h1.welcomePosts.length,1,'must not start a second concurrent welcome-auto call');
+
+ // Transient pending_recovery on Page 1 leaves sessionStorage clear so Page 2 can retry once.
+ releaseAuto();await h1.flush();
+ assert.equal(h1.storageMap.has('arcade:welcome-auto-attempted:'+id),false,'pending_recovery must not persist attempted');
+ await h1.window.ArcadeTerms.refresh(false);await h1.flush();
+ assert.equal(h1.welcomePosts.length,1,'same page does not spam retries after pending_recovery');
+
+ const h2=await termsClientFixture({autoInit:false,storage:Array.from(h1.storageMap.entries())});
+ h2.setGetCurrent(true);
+ h2.setGetWelcome({outcome:'pending',requestId:h1.posts[0].body.requestId});
+ h2.failNextWelcomeAuto();
+ h2.start();await h2.flush();
+ assert.equal(h2.welcomePosts.length,1,'next load retries welcome-auto after pending_recovery');
+ assert.equal(h2.storageMap.has('arcade:welcome-auto-attempted:'+id),false,'network error must not persist attempted');
+
+ // Page 3 receives terminal granted outcome -> now sessionStorage persists and blocks Page 4.
+ const h3=await termsClientFixture({autoInit:false,storage:Array.from(h2.storageMap.entries())});
+ h3.setGetCurrent(true);
+ h3.setGetWelcome({outcome:'pending',requestId:h1.posts[0].body.requestId});
+ h3.setWelcomeAutoResult({outcome:'granted',code:'welcome-2026',amount:500,balance:500});
+ h3.start();await h3.flush();
+ assert.equal(h3.welcomePosts.length,1);
+ assert.equal(h3.storageMap.get('arcade:welcome-auto-attempted:'+id),'1');
+
+ const h4=await termsClientFixture({autoInit:false,storage:Array.from(h3.storageMap.entries())});
+ h4.setGetCurrent(true);
+ h4.setGetWelcome({outcome:'pending',requestId:h1.posts[0].body.requestId});
+ h4.start();await h4.flush();
+ assert.equal(h4.welcomePosts.length,0,'terminal outcome blocks further welcome-auto calls in tab session');
+});

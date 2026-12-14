@@ -1,6 +1,6 @@
 (function(){
  'use strict';
- var ready=false,status=null,identity=null,generation=0,pending=null,requestId=null,dialog=null,prompt=null,displayed=null,welcomePendingId=null,welcomeAutoInFlightUser=null,welcomeAutoAttempted=Object.create(null),submitting=false,submitGeneration=0;
+ var ready=false,status=null,identity=null,generation=0,pending=null,requestId=null,dialog=null,prompt=null,displayed=null,welcomePendingId=null,welcomeAutoInFlight=Object.create(null),welcomeAutoAttempted=Object.create(null),submitting=false,submitGeneration=0;
  var pl=function(){return (window.I18N?window.I18N.getLang():document.documentElement.lang)==='pl';};
  function label(en,polish){return pl()?polish:en;}
  function isGuest(){return new URLSearchParams(location.search).get('guest')==='1';}
@@ -36,11 +36,13 @@
   }catch(_err){}
   return false;
  }
- function markWelcomeAutoAttempted(id){
+ function markWelcomeAutoAttempted(id,persist){
   if(!id)return;
   welcomeAutoAttempted[id]=true;
+  if(!persist)return;
   try{if(typeof sessionStorage!=='undefined'&&typeof sessionStorage.setItem==='function')sessionStorage.setItem(autoAttemptKey(id),'1');}catch(_err){}
  }
+ function isTerminalWelcomeOutcome(outcome){return outcome==='granted'||outcome==='already_claimed'||outcome==='not_eligible';}
  function sanitizeWelcome(raw){
   var allowed=['granted','already_claimed','not_eligible','pending_recovery','unknown'];
   if(!raw||typeof raw!=='object'||allowed.indexOf(raw.outcome)===-1)return {outcome:'not_eligible'};
@@ -51,8 +53,8 @@
   return out;
  }
  async function runWelcomeAuto(expectedId,termsReqId,version){
-  if(!expectedId||!termsReqId||isGuest())return null;
-  welcomeAutoInFlightUser=expectedId;
+  if(!expectedId||!termsReqId||isGuest()||welcomeAutoInFlight[expectedId])return null;
+  welcomeAutoInFlight[expectedId]=true;
   var outcome={outcome:'pending_recovery'};
   try{
    var principal=await credentials();
@@ -68,12 +70,13 @@
    var current=await credentials();
    if(!current||current.id!==expectedId||identity!==expectedId)return null;
    outcome=sanitizeWelcome(data);
+   if(isTerminalWelcomeOutcome(outcome.outcome))markWelcomeAutoAttempted(expectedId,true);
   }catch(_err){
    log('welcome_auto_failed');
    if(identity!==expectedId)return null;
    outcome={outcome:'pending_recovery'};
   }finally{
-   if(welcomeAutoInFlightUser===expectedId)welcomeAutoInFlightUser=null;
+   delete welcomeAutoInFlight[expectedId];
   }
   if(identity!==expectedId)return null;
   setWelcomePending(expectedId,false);
@@ -146,8 +149,8 @@
      setStatus(result);requestId=null;displayed=null;error.textContent='';
      if(prompt)prompt.hidden=true;if(dialog.open)dialog.close();
      if(pending){pending(true);pending=null;}
-     if(isPendingWelcome&&activeUserId){
-      markWelcomeAutoAttempted(activeUserId);
+     if(isPendingWelcome&&activeUserId&&!hasAttemptedWelcomeAuto(activeUserId)){
+      markWelcomeAutoAttempted(activeUserId,false);
       runWelcomeAuto(activeUserId,sentRequestId,acceptedVersion);
      }else{
       if(activeUserId)setWelcomePending(activeUserId,false);
@@ -161,7 +164,7 @@
        settledByRead=true;requestId=null;error.textContent='';
        if(prompt)prompt.hidden=true;if(pending){pending(true);pending=null;}close();
        if(status.welcome&&status.welcome.outcome==='pending'&&typeof status.welcome.requestId==='string'&&!hasAttemptedWelcomeAuto(activeUserId)){
-        markWelcomeAutoAttempted(activeUserId);
+        markWelcomeAutoAttempted(activeUserId,false);
         setWelcomePending(activeUserId,true);
         runWelcomeAuto(activeUserId,status.welcome.requestId,status.version);
        }else{
@@ -204,9 +207,9 @@
     if(options&&options.skipReconcile)return true;
     if(prompt)prompt.hidden=true;close();
     if(!isGuest()){
-     if(welcomeAutoInFlightUser===principal.id)return true;
+     if(welcomeAutoInFlight[principal.id])return true;
      if(result.welcome&&result.welcome.outcome==='pending'&&typeof result.welcome.requestId==='string'&&!hasAttemptedWelcomeAuto(principal.id)){
-      markWelcomeAutoAttempted(principal.id);
+      markWelcomeAutoAttempted(principal.id,false);
       setWelcomePending(principal.id,true);
       runWelcomeAuto(principal.id,result.welcome.requestId,result.version);
      }else if(welcomePendingId===principal.id||readPendingStorage(principal.id)){
