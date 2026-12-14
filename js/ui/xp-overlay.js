@@ -384,17 +384,36 @@
     state.attachRetryId = null;
   }
 
-  function deactivateBoost() {
-    state.boost = null;
-    stopTicker();
-    state.lastTick = 0;
-    state.pendingCombo = null;
+  function ensureBoostInterval() {
+    if (typeof window === "undefined" || typeof window.setInterval !== "function" || window.__xpBoostInterval) {
+      return;
+    }
+    try {
+      window.__xpBoostInterval = window.setInterval(() => {
+        try { updateBoostDisplay(Date.now()); }
+        catch (_) {}
+      }, 1000);
+    } catch (_) {
+      try { delete window.__xpBoostInterval; }
+      catch (_) { window.__xpBoostInterval = null; }
+    }
+  }
+
+  function clearBoostInterval() {
     if (typeof window !== "undefined" && window.__xpBoostInterval) {
       try { clearInterval(window.__xpBoostInterval); }
       catch (_) {}
       try { delete window.__xpBoostInterval; }
       catch (_) { window.__xpBoostInterval = null; }
     }
+  }
+
+  function deactivateBoost() {
+    state.boost = null;
+    stopTicker();
+    state.lastTick = 0;
+    state.pendingCombo = null;
+    clearBoostInterval();
     if (state.badge && state.badge.classList && typeof state.badge.classList.remove === "function") {
       try { state.badge.classList.remove("xp-boost--active"); }
       catch (_) {}
@@ -590,6 +609,7 @@
     };
 
     updateBoostDisplay(now);
+    ensureBoostInterval();
     scheduleNextTick();
   }
 
@@ -606,17 +626,7 @@
     if (!badge) return false;
     state.badge = badge;
     ensureChip(badge);
-    if (typeof window !== "undefined" && typeof window.setInterval === "function" && !window.__xpBoostInterval) {
-      try {
-        window.__xpBoostInterval = window.setInterval(() => {
-          try { updateBoostDisplay(Date.now()); }
-          catch (_) {}
-        }, 1000);
-      } catch (_) {
-        try { delete window.__xpBoostInterval; }
-        catch (_) { window.__xpBoostInterval = null; }
-      }
-    }
+    ensureBoostInterval();
     if (typeof window.addEventListener === "function") {
       state.boostListener = handleBoost;
       try { window.addEventListener("xp:boost", state.boostListener); }
@@ -635,10 +645,13 @@
       let hydrated = null;
       try { hydrated = xp.getBoost(); }
       catch (_) { hydrated = null; }
-      const expiresAt = hydrated && Number(hydrated.expiresAt);
+      const rawExpires = hydrated && Object.prototype.hasOwnProperty.call(hydrated, "expiresAt")
+        ? hydrated.expiresAt
+        : hydrated && hydrated.endsAt;
+      const expiresAt = normalizeExpiresAt(rawExpires);
       const ttl = expiresAt ? (expiresAt - Date.now()) : 0;
       if (hydrated && Number(hydrated.multiplier) > 1 && ttl > 0) {
-        applyBoost({ multiplier: hydrated.multiplier, ttlMs: ttl });
+        applyBoost({ multiplier: hydrated.multiplier, expiresAt, ttlMs: ttl });
       }
     }
     if (state.boost && state.boost.expiresAt > Date.now()) {
@@ -660,12 +673,7 @@
     attachAttempts = 0;
     state.attached = false;
     stopTicker();
-    if (typeof window !== "undefined" && window.__xpBoostInterval) {
-      try { clearInterval(window.__xpBoostInterval); }
-      catch (_) {}
-      try { delete window.__xpBoostInterval; }
-      catch (_) { window.__xpBoostInterval = null; }
-    }
+    clearBoostInterval();
     if (typeof window.removeEventListener === "function" && state.boostListener) {
       try { window.removeEventListener("xp:boost", state.boostListener); }
       catch (_) {}
