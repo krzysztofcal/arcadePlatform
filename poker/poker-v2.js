@@ -6159,16 +6159,20 @@
       els.rebuyBtn.textContent = guestReplayPending
         ? (pl ? 'Przygotowujemy Twój stół…' : 'Setting up your table…')
         : (pl ? 'Zagraj znów za darmo' : 'Play again for free');
-      els.rebuyLobbyBtn.disabled = els.rebuyWatchBtn.disabled = !!inactivityExit || guestReplayPending;
+      els.guestInvite.hidden = false;
+      els.rebuyLobbyBtn.disabled = els.guestSignIn.disabled = !!inactivityExit || guestReplayPending;
       els.rebuyLobbyBtn.textContent = pl ? 'Wróć do lobby' : 'Return to lobby';
-      els.rebuyWatchBtn.textContent = pl ? 'Zaloguj się' : 'Sign in';
+      var auth = getAuthApi();
+      var google = auth && auth.isGoogleEnabled && auth.isGoogleEnabled();
+      els.guestInviteCopy.textContent = google
+        ? (pl ? 'Zaloguj się przez Google lub załóż darmowe konto, żeby grać online i zdobywać nagrody.' : 'Sign in with Google or create a free account to play online and earn rewards.')
+        : (pl ? 'Zaloguj się lub załóż darmowe konto, żeby grać online i zdobywać nagrody.' : 'Sign in or create a free account to play online and earn rewards.');
       return;
     }
     if (els.rebuyPanel.dataset.guest){
       delete els.rebuyPanel.dataset.guest;
       els.rebuyBalance.hidden = false;
-      els.rebuyWatchBtn.disabled = false;
-      els.rebuyWatchBtn.textContent = 'Keep watching';
+      els.guestInvite.hidden = true;
       els.rebuyLobbyBtn.textContent = 'Return to lobby';
     }
     var show = ((outOfChips && playerState.canRebuy === true) || (waiting && !!rebuyOperation)) && !rebuyPanelDismissed;
@@ -7557,8 +7561,8 @@
     });
     if (els.rebuyBtn) els.rebuyBtn.addEventListener('click', requestManualRebuy);
     if (els.rebuyLobbyBtn) els.rebuyLobbyBtn.addEventListener('click', leaveAndReturnToLobby);
+    if (els.guestSignIn) els.guestSignIn.addEventListener('click', openSignIn);
     if (els.rebuyWatchBtn) els.rebuyWatchBtn.addEventListener('click', function(){
-      if (isGuestMode) return openSignIn();
       rebuyPanelDismissed = true;
       renderRebuyPanel();
     });
@@ -7747,6 +7751,9 @@
     els.rebuyBalance = document.getElementById('pokerV2RebuyBalance');
     els.rebuyBtn = document.getElementById('pokerV2RebuyBtn');
     els.rebuyLobbyBtn = document.getElementById('pokerV2RebuyLobbyBtn');
+    els.guestInvite = document.getElementById('pokerGuestInvite');
+    els.guestInviteCopy = document.getElementById('pokerGuestInviteCopy');
+    els.guestSignIn = document.getElementById('pokerGuestSignIn');
     els.rebuyWatchBtn = document.getElementById('pokerV2RebuyWatchBtn');
     els.rebuyAccountLink = document.getElementById('pokerV2RebuyAccountLink');
     els.closedTableModal = document.getElementById('pokerV2ClosedTableModal');
