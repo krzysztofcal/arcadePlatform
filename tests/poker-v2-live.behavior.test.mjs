@@ -272,6 +272,7 @@ function createHarness(options = {}){
   const sandbox = {
     Image: ThemeImage,
     window: {
+      PokerEvents: options.track,
       crypto: { randomUUID: () => 'replay-nonce' },
       innerWidth: Number.isFinite(options.innerWidth) ? options.innerWidth : 320,
       innerHeight: Number.isFinite(options.innerHeight) ? options.innerHeight : 640,
@@ -2843,7 +2844,9 @@ test('guest replay waits for accepted leave once, regardless of funded capabilit
   for (const outcome of ['accepted', 'disabled-capability', 'lost-ack', 'sign-in']) {
     const canRebuy = outcome !== 'disabled-capability';
     let finish;
+    const events = [];
     const harness = createHarness({
+      track(name){ events.push(name); return true; },
       token: null, search: '?tableId=table-1&guest=1',
       guestSession: { token: 'guest-token', tableId: 'table-1', expiresAt: Date.now() + 60_000 },
       enableQueuedLeave: true,
@@ -2868,6 +2871,7 @@ test('guest replay waits for accepted leave once, regardless of funded capabilit
     harness.elements.pokerV2RebuyBtn.click();
     assert.equal(harness.rebuyPayloads.length, 0);
     assert.equal(harness.leavePayloads.length, 1);
+    assert.deepEqual(events, ['poker_bust','poker_replay_tap']);
     assert.equal(harness.getSessionStorage('poker:guestReplay'), null);
     finish();
     await harness.flush();
@@ -3585,7 +3589,8 @@ test('poker v2 enables only legal actions without removing or moving the other b
 });
 
 test('poker v2 sends authoritative maxRaiseTo for all-in even when the active opponent stack is smaller', async () => {
-  const harness = createHarness();
+  const events = [];
+  const harness = createHarness({ track: name => events.push(name) });
   harness.fireDomContentLoaded();
   await harness.flush();
 
@@ -3626,6 +3631,8 @@ test('poker v2 sends authoritative maxRaiseTo for all-in even when the active op
 
   harness.elements.pokerV2AllInBtn.click();
   await harness.flush();
+  ws.onStatus('command_result', {status:'rejected', reason:'sensitive'});
+  assert.deepEqual(events, ['poker_all_in','poker_rejected']);
 
   assert.equal(JSON.stringify(harness.actPayloads[0]), JSON.stringify({ handId: 'hand-all-in', action: 'RAISE', amount: 100 }));
 });

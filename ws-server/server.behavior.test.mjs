@@ -30,7 +30,7 @@ import {
   resolvePokerLogPolicy,
   serializePokerLogPayload
 } from "./poker/observability/poker-log-policy.mjs";
-import { createPokerLogRuntimeControl } from "./poker/observability/poker-log-runtime-control.mjs";
+import { createPokerActivityCounters, createPokerLogRuntimeControl } from "./poker/observability/poker-log-runtime-control.mjs";
 import { buildBootstrappedPokerState } from "./poker/engine/poker-engine.mjs";
 import { loadBotClaimsRecoveryExecutorIfInactive } from "./poker/persistence/bot-claims-recovery-adapter.mjs";
 import {
@@ -776,6 +776,35 @@ test("poker log policy classifies every production WS poker event", async () => 
     [...catalogWithoutConditionalEvents].filter((eventName) => !sourceWithoutConditionalEvents.has(eventName)),
     []
   );
+});
+
+test("poker activity drains anonymous counters, excludes idle seats and honors the log level", () => {
+  let ms = 1000;
+  const counters = createPokerActivityCounters(() => ms);
+  const event = "ws_poker_activity_summary";
+  assert.equal(createPokerLogRuntimeControl({ env: {} }).shouldEmit(event), false);
+  assert.equal(createPokerLogRuntimeControl({ env: { WS_POKER_LOG_LEVEL: "INFO" } }).shouldEmit(event), true);
+  const seats = [
+    { userId: "fresh", status: "OUT_OF_CHIPS" },
+    { userId: "idle", status: "OUT_OF_CHIPS" },
+    { userId: "bot", status: "OUT_OF_CHIPS", isBot: true },
+    { userId: "active", status: "ACTIVE" }
+  ];
+  const stacks = { fresh: 100, idle: 0, bot: 100, active: 100 };
+  counters.firstSettlement(seats, stacks, new Date(ms - 1).toISOString());
+  ms += 300000;
+  assert.equal(counters.drain(), null);
+  counters.guestJoined();
+  counters.accountJoined();
+  counters.firstSettlement(seats, stacks, new Date(ms).toISOString());
+  counters.rejected();
+  counters.rejected();
+  ms += 300000;
+  assert.deepEqual(buildPokerLogPayload(event, counters.drain()), {
+    fromMs: 301000, toMs: 601000, guestJoins: 1, accountJoins: 1, busts: 1,
+    rejectedResults: 2, severity: "INFO", category: "gameplay"
+  });
+  assert.equal(counters.drain(), null);
 });
 
 test("poker log policy owns envelope metadata and preserves compatibility for unknown events", () => {

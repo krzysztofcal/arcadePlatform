@@ -1,6 +1,7 @@
 (function(window){
   'use strict';
   if (window.location.origin !== 'https://localhost') return;
+  window.PokerAnalyticsAllowed = false;
   var busy = false;
   var PROMPT_SESSION_KEY = 'mobilePokerDiagnosticsPrompted';
   var CONSENT_SCREEN_KEY = 'arcade.consentScreen.v1';
@@ -13,6 +14,11 @@
     diagnosticsPromptBody: {
       en: 'Help improve Arcade Poker by sending crash and error reports. Reports include device model, Android version, app version, stack trace and a random installation ID. They do not include your email, account ID or message content. You can change this anytime in Account.',
       pl: 'Pomóż ulepszać Arcade Poker, wysyłając raporty o awariach i błędach. Raporty zawierają model urządzenia, wersję Androida, wersję aplikacji, ślad stosu oraz losowy identyfikator instalacji. Nie zawierają adresu e-mail, identyfikatora konta ani treści wiadomości. Możesz to zmienić w dowolnym momencie w Koncie.'
+    },
+    pokerAnalyticsTitle: { en: 'App analytics', pl: 'Analityka aplikacji' },
+    pokerAnalyticsBody: {
+      en: 'Help us improve Arcade Poker. Google Analytics for Firebase receives app and device information, a random app instance ID and actions such as joining a table, folding or playing again. We do not send your cards, bets or account ID.',
+      pl: 'Pomóż nam ulepszać Arcade Poker. Google Analytics dla Firebase otrzymuje informacje o aplikacji i urządzeniu, losowy identyfikator instancji aplikacji i działania takie jak dołączenie do stołu, spasowanie czy ponowna gra. Nie wysyłamy Twoich kart, stawek ani ID konta.'
     },
     diagnosticsPrivacyLink: { en: 'Privacy Policy', pl: 'Polityka prywatności' },
     diagnosticsConsentAgree: { en: 'I agree', pl: 'Zgadzam się' },
@@ -333,11 +339,77 @@
     }
   }
 
+  function consentSwitch(host, id, titleKey, bodyKey, granted){
+    var row = doc.createElement('div');
+    row.id = id + 'Row';
+    row.className = 'consent-screen__row';
+    var head = doc.createElement('div');
+    head.className = 'consent-screen__row-head';
+    var label = doc.createElement('label');
+    label.id = id + 'Title';
+    label.className = 'consent-screen__row-title';
+    label.setAttribute('for', id);
+    var toggle = doc.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.id = id;
+    toggle.className = 'consent-screen__switch';
+    toggle.checked = granted;
+    var description = doc.createElement('p');
+    description.id = id + 'Body';
+    description.className = 'sub';
+    toggle.setAttribute('aria-describedby', description.id);
+    head.appendChild(label);
+    head.appendChild(toggle);
+    row.appendChild(head);
+    row.appendChild(description);
+    host.appendChild(row);
+    function updateTexts(){
+      label.textContent = tr(titleKey);
+      description.textContent = tr(bodyKey);
+    }
+    langRefreshers.push(updateTexts);
+    updateTexts();
+    return toggle;
+  }
+
+  function saveAnalytics(analytics, granted){
+    window.PokerAnalyticsAllowed = false;
+    return Promise.resolve().then(function(){
+      return analytics.bridge.setConsent({ granted: granted });
+    }).then(function(result){
+      if (!result || result.granted !== granted || result.state !== (granted ? 'granted' : 'denied')) throw new Error('analytics_save_failed');
+      analytics.granted = granted;
+      window.PokerAnalyticsAllowed = granted;
+    });
+  }
+
+  function mountAnalyticsSetting(analytics){
+    // The web analytics row is rebuilt by account-page.js. Keep native controls together.
+    var host = doc.getElementById('privacyRowCrash') || doc.getElementById('accountMore');
+    if (!host) return;
+    var toggle = consentSwitch(host, 'consentAnalytics', 'pokerAnalyticsTitle', 'pokerAnalyticsBody', analytics.granted);
+    host.hidden = false;
+    var note = doc.createElement('p');
+    note.className = 'account-note sub diagnostics-account-setting__note';
+    note.setAttribute('role', 'alert');
+    note.hidden = true;
+    host.appendChild(note);
+    toggle.addEventListener('change', function(){
+      toggle.disabled = true;
+      note.hidden = true;
+      saveAnalytics(analytics, toggle.checked).catch(function(){
+        toggle.checked = analytics.granted;
+        note.textContent = tr('diagnosticsChoiceSaveFailed');
+        note.hidden = false;
+      }).then(function(){ toggle.disabled = false; });
+    });
+  }
+
   function showConsentScreen(bridge, rows){
     // Mark the prompt as handled only on an explicit choice or dismissal. Opening the Privacy
     // link leaves the page; the prompt must return on the next lobby load while unfinished.
     if (doc.getElementById('diagnosticsConsentDialog') || wasPrompted()) return;
-    if (!rows || (!rows.crash && !rows.photo)) return;
+    if (!rows || (!rows.crash && !rows.photo && !rows.analytics)) return;
 
     var dialog = doc.createElement('dialog');
     dialog.id = 'diagnosticsConsentDialog';
@@ -370,37 +442,8 @@
     var rowsHost = doc.createElement('div');
     rowsHost.className = 'consent-screen__rows';
 
-    var crashTitle = null;
-    var crashSwitch = null;
-    var crashBody = null;
-    if (rows.crash) {
-      var crashRow = doc.createElement('div');
-      crashRow.id = 'consentCrashRow';
-      crashRow.className = 'consent-screen__row';
-      var crashHead = doc.createElement('div');
-      crashHead.className = 'consent-screen__row-head';
-      crashTitle = doc.createElement('label');
-      crashTitle.id = 'consentCrashTitle';
-      crashTitle.className = 'consent-screen__row-title';
-      crashTitle.setAttribute('for', 'consentCrash');
-      crashTitle.dataset.i18n = 'diagnosticsPromptTitle';
-      crashSwitch = doc.createElement('input');
-      crashSwitch.type = 'checkbox';
-      crashSwitch.id = 'consentCrash';
-      crashSwitch.className = 'consent-screen__switch';
-      crashSwitch.checked = rows.crash.state === 'granted';
-      crashSwitch.setAttribute('aria-labelledby', 'consentCrashTitle');
-      crashSwitch.setAttribute('aria-describedby', 'consentCrashBody');
-      crashHead.appendChild(crashTitle);
-      crashHead.appendChild(crashSwitch);
-      crashBody = doc.createElement('p');
-      crashBody.id = 'consentCrashBody';
-      crashBody.className = 'sub';
-      crashBody.dataset.i18n = 'diagnosticsPromptBody';
-      crashRow.appendChild(crashHead);
-      crashRow.appendChild(crashBody);
-      rowsHost.appendChild(crashRow);
-    }
+    var crashSwitch = rows.crash && consentSwitch(rowsHost, 'consentCrash', 'diagnosticsPromptTitle', 'diagnosticsPromptBody', rows.crash.state === 'granted');
+    var analyticsSwitch = rows.analytics && consentSwitch(rowsHost, 'consentAnalytics', 'pokerAnalyticsTitle', 'pokerAnalyticsBody', rows.analytics.granted);
 
     var photoTitle = null;
     var photoSwitch = null;
@@ -493,8 +536,6 @@
       title.textContent = tr('consentScreenTitle');
       closeBtn.setAttribute('aria-label', tr('diagnosticsPromptClose'));
       intro.textContent = tr('consentScreenIntro');
-      if (crashTitle) crashTitle.textContent = tr('diagnosticsPromptTitle');
-      if (crashBody) crashBody.textContent = tr('diagnosticsPromptBody');
       if (photoTitle) photoTitle.textContent = tr('consentPhotoRowTitle');
       if (photoBody) photoBody.textContent = tr(photoConsentKey);
       if (photoNote) photoNote.textContent = tr('consentPhotoAtSignIn');
@@ -516,6 +557,7 @@
       acceptAllBtn.disabled = nextBusy;
       closeBtn.disabled = nextBusy;
       if (crashSwitch) crashSwitch.disabled = nextBusy;
+      if (analyticsSwitch) analyticsSwitch.disabled = nextBusy;
       if (photoSwitch) photoSwitch.disabled = nextBusy;
     }
 
@@ -534,26 +576,27 @@
     function applyChoices(mode){
       if (submitting) return;
       var wantCrash = mode === 'accept' ? true : (mode === 'reject' ? false : !!(crashSwitch && crashSwitch.checked));
+      var wantAnalytics = mode === 'accept' || (mode === 'save' && !!(analyticsSwitch && analyticsSwitch.checked));
       var wantPhoto = mode === 'accept' ? true : (mode === 'reject' ? false : !!(photoSwitch && photoSwitch.checked));
       setBusy(true);
       errorEl.hidden = true;
-      var crashStep;
-      if (rows.crash) {
-        var crashMatches = (rows.crash.state === 'granted' && wantCrash) || (rows.crash.state === 'denied' && !wantCrash);
-        if (crashMatches) {
-          crashStep = Promise.resolve();
-        } else {
-          crashStep = Promise.resolve(bridge.setConsent({ granted: wantCrash })).then(function(result){
-            var expected = wantCrash ? 'granted' : 'denied';
-            if (!result || result.state !== expected) {
-              throw new Error('consent_save_failed');
-            }
-          });
-        }
-      } else {
-        crashStep = Promise.resolve();
+      function saveCrash(){
+        var expected = wantCrash ? 'granted' : 'denied';
+        if (!rows.crash || rows.crash.state === expected) return;
+        return Promise.resolve(bridge.setConsent({ granted: wantCrash })).then(function(result){
+          if (!result || result.state !== expected) throw new Error('consent_save_failed');
+          rows.crash.state = expected;
+        });
       }
-      crashStep.then(function(){
+      function saveAnalyticsChoice(){
+        if (rows.analytics) return saveAnalytics(rows.analytics, wantAnalytics);
+      }
+      // Cut off analytics immediately on refusal. Withdrawing crash reports can restart the app.
+      var analyticsFirst = !wantAnalytics || (rows.crash && rows.crash.state === 'granted' && !wantCrash);
+      var save = analyticsFirst
+        ? Promise.resolve(saveAnalyticsChoice()).then(saveCrash)
+        : Promise.resolve().then(saveCrash).then(saveAnalyticsChoice);
+      save.then(function(){
         var navTarget = null;
         if (rows.photo) {
           if (rows.photo.signedIn) {
@@ -862,14 +905,27 @@
     var isLobby = pathname === '/poker/' || pathname === '/poker/index.html';
     var isOffline = pathname === '/poker/offline/play.html';
     var isAccount = pathname === '/account.html';
-    if (!isLobby && !isOffline && !isAccount) return;
+    var isTable = pathname === '/poker/table-v2.html';
+    if (!isLobby && !isOffline && !isAccount && !isTable) return;
     consentUiStarted = true;
 
+    var analyticsBridge = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.PokerAnalytics;
+    var analyticsPromise = Promise.resolve().then(function(){
+      if (!analyticsBridge || typeof analyticsBridge.setConsent !== 'function') return null;
+      return analyticsBridge.getConsent();
+    }).then(function(result){
+      if (!result || typeof result.granted !== 'boolean') return null;
+      window.PokerAnalyticsAllowed = result.granted === true && result.state === 'granted';
+      return { bridge: analyticsBridge, granted: window.PokerAnalyticsAllowed, state: result.state };
+    }).catch(function(){ return null; });
+
+    if (isTable) return;
     var consentPromise = (bridge && typeof bridge.getConsent === 'function')
       ? Promise.resolve(bridge.getConsent()).catch(function(){ return null; })
       : Promise.resolve(null);
 
     if (isAccount) {
+      analyticsPromise.then(function(analytics){ if (analytics) mountAnalyticsSetting(analytics); });
       consentPromise.then(function(state){
         if (!state || state.eligible !== true || !bridge) return;
         mountAccountSetting(bridge, state);
@@ -877,9 +933,16 @@
       return;
     }
 
-    if (readLocalStorage(CONSENT_SCREEN_KEY) === 'done' || wasPrompted()) return;
+    if (wasPrompted()) return;
+    // Existing installations never inherit an analytics grant from earlier privacy choices.
+    if (readLocalStorage(CONSENT_SCREEN_KEY) === 'done') {
+      analyticsPromise.then(function(analytics){
+        if (analytics && analytics.state === 'unset') showConsentScreen(bridge, { analytics: analytics });
+      });
+      return;
+    }
 
-    Promise.all([consentPromise, loadPhotoNotice()]).then(function(results){
+    Promise.all([consentPromise, loadPhotoNotice(), analyticsPromise]).then(function(results){
       var state = results[0];
       var notice = results[1];
       var crashRow = (state && state.eligible === true && bridge && typeof bridge.setConsent === 'function')
@@ -895,8 +958,7 @@
           scope: notice.scope
         };
       }
-      if (!crashRow && !photoRow) return;
-      showConsentScreen(bridge, { crash: crashRow, photo: photoRow });
+      showConsentScreen(bridge, { crash: crashRow, photo: photoRow, analytics: results[2] });
     });
   }
 

@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  ANALYTICS_DISABLED_DEFAULTS,
   callbackIntentFilter,
   assertFirebaseConfig,
   buildResources,
@@ -523,7 +524,7 @@ try {
 // Minimal writable copy of the generated Android tree; never touches mobile/poker itself.
 function androidFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'configure-android-'));
-  for (const name of ['configure-android.mjs', 'capacitor.config.json', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
+  for (const name of ['configure-android.mjs', 'capacitor.config.json', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'PokerAnalyticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
     copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
   }
   const files = {
@@ -566,7 +567,7 @@ function runConfigure(dir, channel) {
 
 function androidProductionFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'configure-android-prod-'));
-  for (const name of ['configure-android.mjs', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
+  for (const name of ['configure-android.mjs', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'PokerAnalyticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
     copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
   }
   copyFileSync(path.join(rootDir, 'mobile/poker/capacitor.production.json'), path.join(dir, 'capacitor.config.json'));
@@ -727,10 +728,15 @@ const validMerged = (channel) => {
     const eligible = 'true';
     return `<manifest package="${appId}">
       <uses-permission android:name="android.permission.INTERNET" />
+      <uses-permission android:name="android.permission.WAKE_LOCK" />
       <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
       <uses-permission android:name="${appId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
       <application android:name="${appId}.PokerApplication" android:dataExtractionRules="@0x7f110001" android:fullBackupContent="@0x7f110002">
         <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
+        ${ANALYTICS_DISABLED_DEFAULTS.map(name => `<meta-data android:name="${name}" android:value="false" />`).join('')}
+        <receiver android:name="com.google.android.gms.measurement.AppMeasurementReceiver" android:enabled="false" android:exported="false" />
+        <service android:name="com.google.android.gms.measurement.AppMeasurementService" android:enabled="false" android:exported="false" />
+        <service android:name="com.google.android.gms.measurement.AppMeasurementJobService" android:enabled="false" android:exported="false" />
         <meta-data android:name="poker_diagnostics_enabled" android:value="${eligible}" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${appId}.fileprovider" />
         <provider android:name="androidx.startup.InitializationProvider" android:authorities="${appId}.androidx-startup">
@@ -1034,12 +1040,15 @@ test('disableFirebaseAutoInit removes FirebaseInitProvider, disables DataTranspo
       const fullBackupXml = readFileSync(path.join(dir, 'android/app/src/main/res/xml/poker_diagnostics_full_backup_content.xml'), 'utf8');
       for (const xmlText of [dataExtractionXml, fullBackupXml]) {
         assert.equal(xmlText.includes('*'), false, 'backup rules must not contain wildcards');
-        for (const exact of ['poker_diagnostics_consent.xml', 'com.google.firebase.crashlytics.xml', '.crashlytics.v3', 'datastore', 'generatefid.lock', 'com.google.android.datatransport.events']) {
+        for (const exact of ['poker_analytics_consent.xml', 'com.google.android.gms.measurement.prefs.xml', 'google_app_measurement_local.db', 'poker_diagnostics_consent.xml', 'com.google.firebase.crashlytics.xml', '.crashlytics.v3', 'datastore', 'generatefid.lock', 'com.google.android.datatransport.events']) {
           assert.ok(xmlText.includes(exact), exact);
         }
       }
       assert.ok(dataExtractionXml.includes('<cloud-backup>') && dataExtractionXml.includes('<device-transfer>'));
 
+      assert.match(manifest, /AnalyticsConnectorRegistrar" tools:node="remove"/);
+      assert.match(manifest, /com.google.android.gms.permission.AD_ID" tools:node="remove"/);
+      assert.match(manifest, /firebase_analytics_collection_enabled" android:value="false"/);
       const pluginJava = readFileSync(path.join(dir, `android/app/src/main/java/${pkgDir}/PokerDiagnosticsPlugin.java`), 'utf8');
       if (effectiveChannel === 'production') {
         assert.equal(/setQaFault|poker_qa_faults|setRunMarker|poker_qa_run_marker|qa_run|STAGE_QA/.test(pluginJava), false, 'Production Java strips Stage QA hooks');
@@ -1090,6 +1099,27 @@ test('verifyMergedDiagnosticsManifest enforces provider, component enabled=false
     () => verifyMergedDiagnosticsManifest(validMerged('production').replace('poker_diagnostics_enabled" android:value="true"', 'poker_diagnostics_enabled" android:value="false"'), 'production'),
     /explicit true value for poker_diagnostics_enabled/
   );
+});
+
+test('Analytics manifest guard rejects implicit collection, ads, exposed components and Crashlytics coupling', () => {
+  const valid = validMerged('stage');
+  for (const name of ['firebase_analytics_collection_enabled', 'google_analytics_default_allow_ad_storage', 'google_analytics_adid_collection_enabled']) {
+    assert.throws(() => verifyMergedDiagnosticsManifest(valid.replace(name + '" android:value="false"', name + '" android:value="true"'), 'stage'), /explicit false/);
+  }
+  assert.throws(() => verifyMergedDiagnosticsManifest(valid.replace('android.permission.WAKE_LOCK', 'com.google.android.gms.permission.AD_ID'), 'stage'), /permission/);
+  assert.throws(() => verifyMergedDiagnosticsManifest(valid.replace('AppMeasurementService" android:enabled="false"', 'AppMeasurementService" android:enabled="true"'), 'stage'), /Analytics component/);
+  assert.throws(() => verifyMergedDiagnosticsManifest(valid.replace('</application>', '<meta-data android:name="AnalyticsConnectorRegistrar"/></application>'), 'stage'), /connector/);
+});
+
+test('Native Analytics accepts exactly the shared poker event vocabulary and forwards no caller payload', () => {
+  const plugin = readFileSync(new URL('../mobile/poker/PokerAnalyticsPlugin.java', import.meta.url), 'utf8');
+  const shared = readFileSync(new URL('../js/poker-events.js', import.meta.url), 'utf8');
+  const vocabulary = source => [...source.matchAll(/['"](poker_[a-z_]+)['"]/g)].map(m => m[1]).sort();
+  const native = vocabulary(plugin.match(/EVENTS = [^;]+;/)[0]);
+  assert.ok(native.includes('poker_guest_start'));
+  assert.deepEqual(native, vocabulary(shared.match(/allowed = [^;]+;/)[0]));
+  assert.match(plugin, /if \(active != null && EVENTS\.contains\(name\)\) \{\s*try \{ active\.logEvent\(name, null\)/);
+  assert.doesNotMatch(plugin, /FirebaseApp\.|FirebaseCrashlytics|setUserId|setUserProperty/);
 });
 
 test('PokerDiagnosticsPlugin enforces native eligibility, consent state machine, no-init cleanup, and withdrawal cutoff order', () => {

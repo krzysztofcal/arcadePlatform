@@ -21,20 +21,31 @@
     document.head.appendChild(script);
   }
 
-  function ensureAnalytics(){
-    if (loaded.googleAnalytics) return;
-    loaded.googleAnalytics = true;
-    window.dataLayer = window.dataLayer || [];
-    window.gtag = window.gtag || function(){ window.dataLayer.push(arguments); };
-    loadScript('ga4-runtime', 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(GA_ID), null, function(){
-      window.gtag('js', new Date());
-      window.gtag('config', GA_ID);
-    });
+  var analyticsEnabled = false;
+  function analyticsAllowed(){
+    return analyticsEnabled && window['ga-disable-' + GA_ID] !== true;
   }
 
   function handleConsent(name, consent){
-    if (!consent) return;
-    if (name === 'googleAnalytics') ensureAnalytics();
+    if (name !== 'googleAnalytics') return;
+    analyticsEnabled = consent === true;
+    window['ga-disable-' + GA_ID] = !analyticsEnabled;
+    if (!analyticsEnabled || loaded.googleAnalytics) return;
+    loaded.googleAnalytics = true;
+    window.dataLayer = window.dataLayer || [];
+    window.gtag = window.gtag || function(){ window.dataLayer.push(arguments); };
+    // Configure before the first event, even while the tag is still loading.
+    // Table, OAuth and replay links can contain private query/fragment values.
+    var route = window.location.pathname || '/';
+    var config = { page_referrer: window.location.origin + '/' };
+    if (window.PokerEvents){
+      config.page_location = window.location.origin + route;
+      config.allow_google_signals = false;
+      config.allow_ad_personalization_signals = false;
+    }
+    window.gtag('js', new Date());
+    window.gtag('config', GA_ID, config);
+    loadScript('ga4-runtime', 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(GA_ID));
   }
 
   function syncFromKlaro(){
@@ -57,7 +68,10 @@
     }
     manager.watch({
       update: function(_obj, name, data){
-        if (name !== 'consents' || !data) return;
+        // Klaro emits 'consents' for unsaved checkbox changes too.
+        if (name === 'saveConsents' && data) data = data.consents;
+        else if (name !== 'consents' || (data && data.googleAnalytics)) return;
+        if (!data) return;
         handleConsent('googleAnalytics', data.googleAnalytics);
         window.dispatchEvent(new CustomEvent('arcadeConsentChanged', { detail: data }));
       },
@@ -66,6 +80,7 @@
   }
 
   window.ArcadeConsent = {
+    analyticsAllowed: analyticsAllowed,
     handleConsent: handleConsent,
     syncFromKlaro: syncFromKlaro,
     showManager: function(){

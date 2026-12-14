@@ -98,24 +98,49 @@ for (const file of execFileSync('git', ['ls-files', '*.html'], {encoding:'utf8'}
   const scripts=[], events={}, stored={googleAnalytics:false,googleAds:true};
   let watcher=null, shown=0;
   const manager={getConsent:function(name){return stored[name];},watch:function(value){watcher=value;}};
-  const window={location:{hostname:'play.kcswh.pl'},dispatchEvent:function(){},
+  const window={location:{hostname:'play.kcswh.pl',origin:'https://play.kcswh.pl',pathname:'/poker/table-v2.html',search:'?tableId=secret',hash:'#access_token=secret'},dispatchEvent:function(){},
     klaro:{getManager:function(){return manager;},show:function(){shown++;}}};
   const document={addEventListener:function(name,fn){events[name]=fn;},getElementById:function(id){return scripts.find(function(s){return s.id===id;});},
     createElement:function(){return {};},head:{appendChild:function(script){scripts.push(script);if(script.onload)script.onload();}}};
   const context={window,document,CustomEvent:function(name,data){this.type=name;this.detail=data;}};
   vm.createContext(context);vm.runInContext(klaroConfigJs,context);
   assert.deepEqual(Array.from(window.klaroConfig.services,function(s){return s.name;}),['googleAnalytics']);
+  const pokerEvents = await readFile(path.join(root,'js/poker-events.js'),'utf8');
+  vm.runInContext(pokerEvents,context);
   vm.runInContext(consentServicesJs,context);events.DOMContentLoaded();
+  assert.equal(window.PokerEvents('poker_join'),false);
   window.ArcadeConsent.handleConsent('googleAds',true);
   watcher.update(null,'consents',stored);
   assert.equal(scripts.length,0,'old ad consent and denied Analytics must load nothing');
   watcher.update(null,'consents',{googleAnalytics:true,googleAds:true});
+  assert.equal(scripts.length,0,'toggling the unsaved checkbox must not enable collection');
+  watcher.update(null,'saveConsents',{consents:{googleAnalytics:true}});
   assert.equal(scripts.length,1,'Analytics should load once after explicit consent');
   assert.match(scripts[0].src,/^https:\/\/www\.googletagmanager\.com\/gtag\/js\?id=G-/);
   assert.equal(window.dataLayer.length,2,'Analytics should receive js and config commands');
   window.ArcadeConsent.syncFromKlaro();
   watcher.update(null,'consents',{googleAnalytics:true,googleAds:true});
   assert.equal(scripts.length,1,'repeated consent must not duplicate Analytics');
+  watcher.update(null,'saveConsents',{consents:{googleAnalytics:true}});
+  assert.equal(window.PokerEvents('poker_join',{token:'secret'}),true);
+  assert.equal(window.PokerEvents('poker_join_secret'),false);
+  assert.deepEqual(Array.from(window.dataLayer[2]),['event','poker_join']);
+  assert.doesNotMatch(JSON.stringify(window.dataLayer),/secret|tableId|access_token/);
+  watcher.update(null,'saveConsents',{consents:{googleAnalytics:false}});
+  assert.equal(window.PokerEvents('poker_fold'),false);
+  assert.equal(window.dataLayer.length,3);
+  const sent=[];
+  window.MOBILE_POKER_CONFIG={};
+  window.Capacitor={Plugins:{PokerAnalytics:{async logEvent(event){sent.push(event);}}}};
+  assert.equal(window.PokerEvents('poker_join'),false);
+  window.PokerAnalyticsAllowed=true;
+  events['profile:terms-accepted']();
+  window.PokerEvents('poker_fold',{amount:500});
+  window.PokerEvents('unknown');
+  window.PokerAnalyticsAllowed=false;
+  window.PokerEvents('poker_fold');
+  assert.equal(JSON.stringify(sent),'[{"name":"poker_terms_accepted"},{"name":"poker_fold"}]');
+  assert.equal(window.dataLayer.length,3,'Android never falls back to gtag');
   assert.equal(window.ArcadeConsent.showManager(),true);assert.equal(shown,1);
 }
 assert.match(landingIndexHtml, /data-landing-game/, 'landing page should render the mini game surface');
