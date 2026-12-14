@@ -52,3 +52,5 @@ Check Play Console for unrelated pending edits before approval. Avoid simultaneo
    `APPROVED_NOT_PUBLISHED` needs manual publication. Confirm tester access before recruiting.
    For an ambiguous result, failed commit or unconfirmed readback, inspect Alpha and Publishing overview
    before taking further action. Never automatically repeat a commit or upload.
+   Right after the commit Play may still return the previous track, so the job re-reads Alpha up to
+   six times, 5 s apart, before reporting `mutation_readback_mismatch`. Only reads repeat.

@@ -31,6 +31,8 @@ const staged = {track:'alpha',releases:[{versionCodes:['11'],status:'completed'}
 function fixture(reads, overrides = {}) {
   const calls = [];
   const transport = {
+    waits:0,
+    async wait() { transport.waits++; },
     async api(method,path,body) {
       calls.push(method + ' ' + path);
       if (method === 'GET') return reads.shift();
@@ -47,7 +49,7 @@ function fixture(reads, overrides = {}) {
       return {versionCode:11,sha256:overrides.hash ?? request.aabSha256};
     }
   };
-  return {calls, run:(r = request) => publishAlpha(r,transport,Buffer.alloc(0))};
+  return {calls, transport, run:(r = request) => publishAlpha(r,transport,Buffer.alloc(0))};
 }
 
 test('empty Alpha sends only the approved release and distinguishes review from serving', async () => {
@@ -96,4 +98,18 @@ test('first upload requires one explicitly identified empty Alpha in the edit', 
     await assert.rejects(run(),/alpha_inventory_invalid|alpha_not_empty/);
     assert.deepEqual(calls,['POST /edits','GET /edits/12/tracks']);
   }
+});
+
+test('stale readback right after commit is re-read without a second commit', async () => {
+  const old = release(9);
+  const r = {...request,previousVersionCode:9};
+  const {calls,transport,run} = fixture([state(old),state(old),state(old),state(old),state(old,release(11,'IN_REVIEW'))]);
+  assert.equal(await run(r),'RELEASE_LIFECYCLE_STATE_IN_REVIEW');
+  assert.equal(calls.filter(c => c.endsWith(':commit')).length,1);
+  assert.equal(transport.waits,2);
+
+  const stale = fixture(Array(8).fill(state(old)));
+  await assert.rejects(stale.run(r),/mutation_readback_mismatch/);
+  assert.equal(stale.calls.filter(c => c.endsWith(':commit')).length,1);
+  assert.equal(stale.calls.filter(c => c === 'GET /tracks/alpha/releases').length,2 + 6);
 });
