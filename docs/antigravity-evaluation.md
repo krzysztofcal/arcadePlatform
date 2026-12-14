@@ -399,3 +399,10 @@ than retrying indefinitely.
 
 - Antigravity read supplied excerpts only and made no edits. One pass in 18.606 s, measured externally. A shell separator typo caused a harmless missing-file warning while preparing excerpts. No retry.
 - Codex confirmed the second unfiltered Google tag configuration and missing withdrawal handling in the original code. The resulting fix covers both copies of the consent service. Estimated coordinator inspection and verification time was one minute, in parallel with other work. No observed delay. Worker-reported timing, both token counts and net savings unknown.
+
+### Attempt 44 — #1517 B5a fewer round trips in the automatic Welcome Bonus grant (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/welcome-b5a-1517`, two runs. Run 1 (`f92833a8`) also rewrote the shared ledger `postTransaction` (idempotency replay storage, account creation CTE, unlocked actor check) against the task's "only if provably equivalent" rule; the coordinator rejected it and run 2 (`0adf343c`) reverted `chips-ledger.mjs` to `main`.
+- Result: statements per `tryFirstWelcome` 26 → 12 (deletion off) and 33 → 19 (deletion on), measured on a disposable PostgreSQL 17 cluster.
+- Verified by the coordinator: diff read, related tests 105/105 locally, no assertion removed, lock key and order checked against `shared/account-deletion.mjs`.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 one P2 and one P3, both rejected with code evidence (default `requireAccountActive=true`; injected seam only). Loop stopped (all rejected).
+- Lesson: state "shared money path is off limits" explicitly in performance tasks.
