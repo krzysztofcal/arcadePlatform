@@ -64,7 +64,7 @@
     }
     if (window.addEventListener && manager.store){
       window.addEventListener('focus', refreshConsent);
-      window.addEventListener('pageshow', refreshConsent);
+      document.addEventListener('visibilitychange', refreshConsent);
     }
     if (window.klaroConfig.noNotice && !manager.confirmed) {
       function fallback(){

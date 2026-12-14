@@ -2840,6 +2840,34 @@ test('poker v2 confirms the authoritative buy-in before enabling auto-rebuy and 
   assert.equal(findChildByClass(disabledHeroSeat, 'poker-auto-rebuy-indicator'), undefined);
 });
 
+test('a guest replay requires both an accepted join and a playable hand, in either order', async () => {
+  for (const ackFirst of [true, false]) {
+    const events = [];
+    let accept;
+    const token = 'aaa.' + Buffer.from(JSON.stringify({ sub: 'user-1' })).toString('base64url') + '.zzz';
+    const harness = createHarness({
+      token: null, search: '?tableId=table-1&guest=1&autoJoin=1',
+      guestSession: { token, tableId: 'table-1', expiresAt: Date.now() + 60_000, createPending: true, replay: true },
+      sendJoin: () => new Promise(resolve => { accept = resolve; }),
+      track: name => events.push(name)
+    });
+    harness.fireDomContentLoaded();
+    await harness.flush();
+    const ws = harness.getCreateOptions();
+    const snapshot = autoRebuySnapshot({ status: 'ACTIVE', stack: 100, canRebuy: false });
+    snapshot.payload.public.hand.status = 'PREFLOP';
+    const ack = () => accept({ok:true});
+    const hand = () => ws.onSnapshot(snapshot);
+    (ackFirst ? ack : hand)();
+    await harness.flush();
+    assert.ok(!events.includes('poker_replay_ready'));
+    (ackFirst ? hand : ack)();
+    await harness.flush();
+    hand();
+    assert.deepEqual(events, ['poker_join','poker_replay_ready']);
+  }
+});
+
 test('guest replay waits for accepted leave once, regardless of funded capability', async () => {
   for (const outcome of ['accepted', 'disabled-capability', 'lost-ack', 'sign-in']) {
     const canRebuy = outcome !== 'disabled-capability';
