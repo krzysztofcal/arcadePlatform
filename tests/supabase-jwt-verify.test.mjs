@@ -84,6 +84,91 @@ const run = async () => {
       assert.equal(response.statusCode,status);assert.equal(response.headers['cache-control'],'no-store');assert.equal(reads-before,status===200?1:0);
     }
   });
+
+  // B2: JWKS local verification with module-level key cache, TTL expiry, security checks, and unknown-kid remote fallback.
+  await withEnv({ SUPABASE_URL: "https://jwksstage.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "service-role", ACCOUNT_DELETION_ENABLED: "0" }, async () => {
+    const crypto = await import("node:crypto");
+    const mod = await import(`${moduleUrl}?jwks=${Date.now()}`);
+    mod.clearJwksCache();
+    const ec = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const jwk = { ...ec.publicKey.export({ format: "jwk" }), kid: "kid-ec-1", use: "sig", alg: "ES256" };
+    const signEs256 = (payload, header = { alg: "ES256", typ: "JWT", kid: "kid-ec-1" }) => {
+      const h = Buffer.from(JSON.stringify(header)).toString("base64url");
+      const p = Buffer.from(JSON.stringify(payload)).toString("base64url");
+      const sig = crypto.sign("sha256", Buffer.from(`${h}.${p}`), { key: ec.privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url");
+      return `${h}.${p}.${sig}`;
+    };
+    let clockMs = 1_700_000_000_000;
+    const now = () => clockMs;
+    const calls = [];
+    const fetchImpl = async (url) => {
+      calls.push(url);
+      if (url === "https://jwksstage.supabase.co/auth/v1/.well-known/jwks.json") {
+        return { ok: true, headers: new Headers(), text: async () => JSON.stringify({ keys: [jwk] }) };
+      }
+      if (url === "https://jwksstage.supabase.co/auth/v1/user") {
+        return { ok: true, json: async () => ({ id: "remote-fallback-user" }) };
+      }
+      throw new Error("unexpected url: " + url);
+    };
+    const baseClaims = () => ({
+      sub: "jwks-user-1",
+      iss: "https://jwksstage.supabase.co/auth/v1",
+      aud: "authenticated",
+      exp: Math.floor(clockMs / 1000) + 300,
+    });
+
+    // 1. Cold miss fetches JWKS once.
+    const res1 = await mod.verifySupabaseJwt(signEs256(baseClaims()), { fetchImpl, now });
+    assert.equal(res1.valid, true);
+    assert.equal(res1.userId, "jwks-user-1");
+    assert.deepEqual(calls, ["https://jwksstage.supabase.co/auth/v1/.well-known/jwks.json"]);
+
+    // 2. Warm hit reuses cached key with zero network calls.
+    clockMs += 5 * 60 * 1000;
+    const res2 = await mod.verifySupabaseJwt(signEs256(baseClaims()), { fetchImpl, now });
+    assert.equal(res2.valid, true);
+    assert.equal(calls.length, 1);
+
+    // 3. Security checks: issuer, audience, expiry, algorithm pinning, bad signature (never calls remote).
+    const badIss = await mod.verifySupabaseJwt(signEs256({ ...baseClaims(), iss: "https://evil.test/auth/v1" }), { fetchImpl, now });
+    assert.equal(badIss.valid, false);
+    assert.equal(badIss.reason, "invalid_issuer");
+
+    const badAud = await mod.verifySupabaseJwt(signEs256({ ...baseClaims(), aud: "anon" }), { fetchImpl, now });
+    assert.equal(badAud.valid, false);
+    assert.equal(badAud.reason, "invalid_audience");
+
+    const expired = await mod.verifySupabaseJwt(signEs256({ ...baseClaims(), exp: Math.floor(clockMs / 1000) - 10 }), { fetchImpl, now });
+    assert.equal(expired.valid, false);
+    assert.equal(expired.reason, "expired");
+
+    const wrongAlg = await mod.verifySupabaseJwt(signEs256(baseClaims(), { alg: "RS256", typ: "JWT", kid: "kid-ec-1" }), { fetchImpl, now });
+    assert.equal(wrongAlg.valid, false);
+    assert.equal(wrongAlg.reason, "unsupported_alg");
+
+    const validTok = signEs256(baseClaims());
+    const badSigTok = validTok.slice(0, -4) + "AAAA";
+    const badSig = await mod.verifySupabaseJwt(badSigTok, { fetchImpl, now });
+    assert.equal(badSig.valid, false);
+    assert.equal(badSig.reason, "invalid_signature");
+    assert.equal(calls.length, 1, "security rejections and bad sig must not hit network");
+
+    // 4. Unknown kid falls back to remote /auth/v1/user (respecting refresh cooldown).
+    const unknownKidTok = signEs256(baseClaims(), { alg: "ES256", typ: "JWT", kid: "kid-unknown" });
+    const unknownRes = await mod.verifySupabaseJwt(unknownKidTok, { fetchImpl, now });
+    assert.equal(unknownRes.valid, true);
+    assert.equal(unknownRes.userId, "remote-fallback-user");
+    assert.equal(calls.at(-1), "https://jwksstage.supabase.co/auth/v1/user");
+
+    // 5. After TTL expiry, next call refreshes JWKS once.
+    const callsBeforeExpiry = calls.length;
+    clockMs += 11 * 60 * 1000;
+    const resAfterTtl = await mod.verifySupabaseJwt(signEs256(baseClaims()), { fetchImpl, now });
+    assert.equal(resAfterTtl.valid, true);
+    assert.equal(calls.length, callsBeforeExpiry + 1);
+    assert.equal(calls.at(-1), "https://jwksstage.supabase.co/auth/v1/.well-known/jwks.json");
+  });
 };
 
 run().catch((error) => {
