@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { claimWelcomeBonus } from '../netlify/functions/_shared/welcome-bonus.mjs';
-import { claimBonusCampaign } from '../netlify/functions/_shared/bonus-campaigns.mjs';
+import { claimBonusCampaign, tryFirstWelcome } from '../netlify/functions/_shared/bonus-campaigns.mjs';
 const env = { ACCOUNT_DELETION_ENABLED:'1', WELCOME_BONUS_START_AT:'2020-01-01' };
 let db;
 after(async()=>{await db?.close();});
@@ -116,4 +116,42 @@ test('forward cleanup refuses unexpected recognition data instead of silently de
  await assert.rejects(fixture(async isolated=>{
   await isolated.exec('insert into private.account_reward_config values(true)');
  }),/Unused reward identity schema is not empty/);
+});
+
+test('auto welcome and legacy/manual Welcome Claim never produce two grants in any order',async()=>{
+ await db.close();db=null;
+ const {deps,user,campaign,executeSql}=await fixture();
+ await db.exec(`create schema if not exists private;
+  create table if not exists private.profile_terms_policy(singleton boolean primary key,version text,active boolean);
+  insert into private.profile_terms_policy values(true,'2026-10-26-a1',true) on conflict(singleton) do update set active=true;
+  create table if not exists private.profile_terms_receipts(subject_kind text,subject_id text,account_user_id uuid,terms_version text,request_id text,expires_at timestamptz);
+  create table if not exists public.account_deletion_requests(old_user_id uuid);`);
+ const code=await campaign('welcome','once');
+ const cutoff='2025-01-01T00:00:00Z';
+
+ // Order 1: auto welcome first, then legacy claimWelcomeBonus and manual claimBonusCampaign.
+ const u1=await user();
+ await executeSql("insert into private.profile_terms_receipts values('account',$1,$2::uuid,'2026-10-26-a1','req-auto-1',null)",[u1,u1]);
+ const auto1=await tryFirstWelcome({
+  userId:u1,requestId:'req-auto-1',termsVersion:'2026-10-26-a1',
+  env:{CHIPS_ENABLED:'1',WELCOME_AUTO_GRANT_CUTOFF_UTC:cutoff,WELCOME_AUTO_GRANT_CAMPAIGN_CODE:code,WELCOME_BONUS_START_AT:'2020-01-01'},
+  executeSql:deps.executeSql,beginSql:deps.beginSql,postTransaction:deps.postTransaction,
+ });
+ assert.equal(auto1.outcome,'granted');
+ assert.equal((await claimWelcomeBonus(u1,deps)).alreadyClaimed,true);
+ assert.equal((await claimBonusCampaign(u1,code,deps)).alreadyClaimed,true);
+
+ // Order 2: legacy claimWelcomeBonus first, then auto welcome and manual claimBonusCampaign.
+ const u2=await user();
+ await executeSql("insert into private.profile_terms_receipts values('account',$1,$2::uuid,'2026-10-26-a1','req-auto-2',null)",[u2,u2]);
+ assert.equal((await claimWelcomeBonus(u2,deps)).claimed,true);
+ const auto2=await tryFirstWelcome({
+  userId:u2,requestId:'req-auto-2',termsVersion:'2026-10-26-a1',
+  env:{CHIPS_ENABLED:'1',WELCOME_AUTO_GRANT_CUTOFF_UTC:cutoff,WELCOME_AUTO_GRANT_CAMPAIGN_CODE:code,WELCOME_BONUS_START_AT:'2020-01-01'},
+  executeSql:deps.executeSql,beginSql:deps.beginSql,postTransaction:deps.postTransaction,
+ });
+ assert.equal(auto2.outcome,'already_claimed');
+ assert.equal((await claimBonusCampaign(u2,code,deps)).alreadyClaimed,true);
+ assert.equal((await executeSql("select count(*)::int n from chips_transactions where user_id in ($1,$2)",[u1,u2]))[0].n,2);
+ assert.equal((await executeSql('select sum(amount)::int n from chips_entries'))[0].n,0);
 });

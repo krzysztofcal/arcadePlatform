@@ -146,6 +146,10 @@
     signInOrCreateAccount: { en: 'Create account or sign in', pl: 'Utwórz konto lub zaloguj się' },
     welcomeBonusReady: { en: 'Your Welcome Bonus is ready.', pl: 'Twój bonus powitalny czeka.' },
     welcomeBonusSub: { en: 'Claim it to use persistent chips across Arcade Hub.', pl: 'Odbierz go, aby grać na trwałych żetonach w całym Arcade Hub.' },
+    welcomeBonusPending: { en: 'Checking your Welcome Bonus…', pl: 'Sprawdzanie bonusu powitalnego…' },
+    welcomeBonusAutoGranted: { en: 'Welcome Bonus: +{amount} CH added to your account.', pl: 'Bonus powitalny: +{amount} CH dodano do Twojego konta.' },
+    welcomeBonusRecovery: { en: 'Automatic Welcome Bonus did not complete. You can claim it manually below.', pl: 'Automatyczny bonus powitalny nie został ukończony. Możesz odebrać go ręcznie poniżej.' },
+    welcomeBonusTermsPending: { en: 'Recording acceptance and checking your Welcome Bonus…', pl: 'Zapisywanie akceptacji i sprawdzanie bonusu powitalnego…' },
     search: { en: 'Search', pl: 'Szukaj' },
     licensesTitle: { en: 'Game Licenses & Credits', pl: 'Licencje i podziękowania' },
     licensesIntro1: {

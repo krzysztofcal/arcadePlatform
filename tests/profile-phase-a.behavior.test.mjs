@@ -171,26 +171,34 @@ test('WS reaction reuses its lifecycle transaction rather than requesting a seco
  await new AsyncFunction(...Object.keys(globals),body)(...Object.values(globals));
  assert.equal(results[1].reason,'terms_required');assert.equal(begins,2);
 });
-async function termsClientFixture({autoInit=true,required=true}={}){
+async function termsClientFixture({autoInit=true,required=true,storage=null}={}){
  const vm=await import('node:vm');
- let user=id,serverVersion='2026-10-26-a1',tokenHook=null,rejectOldVersion=false,variantsEnabled=false,getHook=null,failGet=false,deniedGet=0;const posts=[],events={},nodes=[],emitted=[];
+ let user=id,serverVersion='2026-10-26-a1',tokenHook=null,rejectOldVersion=false,variantsEnabled=false,getHook=null,failGet=false,deniedGet=0,failPost=false,postHook=null,postWelcome={outcome:'not_eligible'},getCurrentOverride=null;const posts=[],events={},nodes=[],emitted=[],emittedEvents=[];
+ const storageMap=new Map(storage||[]);
  const node=()=>({textContent:'',hidden:false,disabled:false,open:false,fields:{},setAttribute(){},addEventListener(type,fn){this[type]=fn;},querySelector(key){return this.fields[key]||(this.fields[key]=node());},showModal(){this.open=true;},close(){this.open=false;}});
- const doc={readyState:'loading',documentElement:{lang:'en'},head:{appendChild(){}},body:{appendChild(n){nodes.push(n);}},createElement:node,querySelector:()=>({sheet:{}}),addEventListener(type,fn){events[type]=fn;},dispatchEvent(event){emitted.push(event.type);}};
+ const doc={readyState:'loading',documentElement:{lang:'en'},head:{appendChild(){}},body:{appendChild(n){nodes.push(n);}},createElement:node,querySelector:()=>({sheet:{}}),addEventListener(type,fn){events[type]=fn;},dispatchEvent(event){emitted.push(event.type);emittedEvents.push(event);}};
  let authChanged;
  const token=value=>'eyJhbGciOiJub25lIn0.'+Buffer.from(JSON.stringify({sub:value})).toString('base64url')+'.fixture';
  const window={SupabaseAuth:{getCurrentUser:async()=>({id:user}),onAuthChange:fn=>{authChanged=fn;}},SupabaseAuthBridge:{getAccessToken:async()=>{if(tokenHook){const hook=tokenHook;tokenHook=null;return hook();}return token(user);}},crypto:globalThis.crypto};
  const fetch=async(_url,options)=>{
-  if(options.method==='POST'){posts.push({body:JSON.parse(options.body),token:options.headers.Authorization});if(rejectOldVersion){rejectOldVersion=false;serverVersion='next-version';return {ok:false,json:async()=>({error:'terms_version_changed'})};}}
-  const result={required:required,version:serverVersion,current:options.method==='POST',variantsEnabled:variantsEnabled,avatarVariants:PUBLIC_AVATAR_VARIANTS.slice(0,variantsEnabled?16:6)};
+  if(options.method==='POST'){
+   posts.push({body:JSON.parse(options.body),token:options.headers.Authorization});
+   if(postHook){const hook=postHook;postHook=null;await hook();}
+   if(failPost){failPost=false;throw Error('network_lost');}
+   if(rejectOldVersion){rejectOldVersion=false;serverVersion='next-version';return {ok:false,json:async()=>({error:'terms_version_changed'})};}
+  }
+  const current=options.method==='POST'?true:(getCurrentOverride!==null?getCurrentOverride:false);
+  const result={required:required,version:serverVersion,current:current,variantsEnabled:variantsEnabled,avatarVariants:PUBLIC_AVATAR_VARIANTS.slice(0,variantsEnabled?16:6),...(options.method==='POST'?{welcome:postWelcome}:{})};
   if(options.method==='GET'&&getHook){const hook=getHook;getHook=null;await hook();}
   if(options.method==='GET'&&deniedGet){const status=deniedGet;deniedGet=0;return {ok:false,status,json:async()=>({error:'unauthorized'})};}
   if(options.method==='GET'&&failGet){failGet=false;throw Error('offline');}
   return {ok:true,json:async()=>result};
  };
- vm.runInNewContext(await readFile(new URL('../js/profile-onboarding.js',import.meta.url),'utf8'),{window,document:doc,fetch,location:{pathname:'/account.html',search:''},URLSearchParams,sessionStorage:{getItem:()=>null},crypto:globalThis.crypto,atob:globalThis.atob,CustomEvent:class{constructor(type){this.type=type;}},setTimeout,clearTimeout});
+ const sessionStorage={getItem:k=>storageMap.has(String(k))?storageMap.get(String(k)):null,setItem:(k,v)=>storageMap.set(String(k),String(v)),removeItem:k=>storageMap.delete(String(k))};
+ vm.runInNewContext(await readFile(new URL('../js/profile-onboarding.js',import.meta.url),'utf8'),{window,document:doc,fetch,location:{pathname:'/account.html',search:''},URLSearchParams,sessionStorage,crypto:globalThis.crypto,atob:globalThis.atob,CustomEvent:class{constructor(type,opts){this.type=type;this.detail=opts&&opts.detail;}},setTimeout,clearTimeout});
  const flush=async()=>{await new Promise(r=>setTimeout(r,0));await new Promise(r=>setTimeout(r,0));};
  if(autoInit){events.DOMContentLoaded();await flush();}
- return {window,posts,emitted,start:()=>events.DOMContentLoaded(),setVariants:value=>{variantsEnabled=value;},holdGet:fn=>{getHook=fn;},denyNextGet:value=>{deniedGet=value;},failNextGet:()=>{failGet=true;},dialog:()=>nodes.find(n=>n.open),flush,token,emitSameUser:()=>authChanged('TOKEN_REFRESHED',{id:user}),setUser:value=>{user=value;authChanged('SIGNED_IN',value?{id:value}:null);},holdToken:fn=>{tokenHook=fn;},rejectNextVersion:()=>{rejectOldVersion=true;}};
+ return {window,posts,emitted,emittedEvents,storageMap,start:()=>events.DOMContentLoaded(),setVariants:value=>{variantsEnabled=value;},holdGet:fn=>{getHook=fn;},holdPost:fn=>{postHook=fn;},failNextPost:()=>{failPost=true;},setPostWelcome:value=>{postWelcome=value;},setGetCurrent:value=>{getCurrentOverride=value;},denyNextGet:value=>{deniedGet=value;},failNextGet:()=>{failGet=true;},dialog:()=>nodes.find(n=>n.open),flush,token,emitSameUser:()=>authChanged('TOKEN_REFRESHED',{id:user}),setUser:value=>{user=value;authChanged('SIGNED_IN',value?{id:value}:null);},holdToken:fn=>{tokenHook=fn;},rejectNextVersion:()=>{rejectOldVersion=true;}};
 }
 test('Terms acceptance never posts under a replacement identity while credentials are pending',async()=>{
  const h=await termsClientFixture();const dialog=h.dialog();assert.ok(dialog);
@@ -328,4 +336,192 @@ test('same-owner Terms revalidation retains display variants but blocks writes u
 test('confirmed Terms access denial clears the retained gallery presentation',async()=>{
  const h=await termsClientFixture({required:false});h.setVariants(true);await h.window.ArcadeTerms.refresh(false);assert.equal(h.window.ArcadeTerms.getAvatarVariants(id,true).length,16);
  h.denyNextGet(403);await h.window.ArcadeTerms.refresh(false);assert.equal(h.window.ArcadeTerms.getAvatarVariants(id,true).length,0);assert.equal(h.window.ArcadeTerms.isReady(id),false);
+});
+
+test('automatic Welcome Bonus onboarding grants once on eligible first Terms receipt and rejects all ineligible/duplicate cases',async()=>{
+ const {randomUUID}=await import('node:crypto');
+ const {createOnboardingHandler}=await import('../netlify/functions/profile-onboarding.mjs');
+ const {claimBonusCampaign}=await import('../netlify/functions/_shared/bonus-campaigns.mjs');
+ const db=new PGlite();
+ try{
+  await db.exec(`create role anon;create role authenticated;create role service_role;create schema auth;create schema private;
+   create table auth.users(id uuid primary key,created_at timestamptz not null default now(),is_anonymous boolean not null default false);
+   create table public.user_profiles(user_id uuid primary key references auth.users,avatar_variant text);
+   create table public.account_deletion_requests(old_user_id uuid);
+   create table public.chips_accounts(id uuid primary key default gen_random_uuid(),user_id uuid,system_key text unique,account_type text not null,status text not null default 'active',balance bigint not null default 0,next_entry_seq bigint not null default 1);
+   create table public.chips_transactions(id uuid primary key default gen_random_uuid(),user_id uuid,tx_type text not null,idempotency_key text unique not null,metadata jsonb not null default '{}'::jsonb,created_at timestamptz not null default now());
+   create table public.chips_entries(id bigserial primary key,transaction_id uuid not null references public.chips_transactions(id),account_id uuid,amount bigint not null);
+   create table public.bonus_campaigns(id uuid primary key default gen_random_uuid(),code text unique not null,title text not null,description text,campaign_type text not null,amount bigint not null,status text not null,starts_at timestamptz not null,ends_at timestamptz,eligibility_type text not null,eligibility_config jsonb not null default '{}'::jsonb,claim_policy text not null default 'once',max_total_claims bigint);
+   create table public.bonus_claims(id uuid primary key default gen_random_uuid(),campaign_id uuid not null,user_id uuid not null references auth.users(id) on delete cascade,transaction_id uuid not null,idempotency_key text not null,claim_period_key text not null default 'once',metadata jsonb not null default '{}'::jsonb,claimed_at timestamptz not null default now(),unique(campaign_id,user_id,claim_period_key));
+   create table private.bonus_campaign_paid_totals(campaign_id uuid primary key,paid_count bigint not null default 0);
+   create table public.bonus_campaign_eligible_users(campaign_id uuid,user_id uuid);
+   insert into public.chips_accounts(system_key,account_type,status,balance) values('GENESIS','SYSTEM','active',0);`);
+  await db.exec(await readFile(new URL('../supabase/migrations/20261026120000_profile_phase_a.sql',import.meta.url),'utf8'));
+  await db.exec("update private.profile_terms_policy set active=true where singleton=true");
+  await db.exec(`insert into public.bonus_campaigns(code,title,description,campaign_type,amount,status,starts_at,eligibility_type,eligibility_config,claim_policy)
+   values('welcome-2026','500 CH Welcome Bonus','Starter chips','welcome',500,'active','2025-06-01T00:00:00Z','created_after','{"created_at_gte":"2025-06-01T00:00:00Z"}'::jsonb,'once');`);
+
+  const executeSql=async(q,p=[])=>(await db.query(q,p)).rows;
+  const beginSql=fn=>db.transaction(tx=>fn({unsafe:async(q,p=[])=>(await tx.query(q,p)).rows}));
+  const postTransaction=async payload=>{
+   const run=async tx=>{
+    const [existing]=await tx.unsafe('select * from public.chips_transactions where idempotency_key=$1',[payload.idempotencyKey]);
+    if(existing)return {transaction:existing,entries:[],account:{balance:500}};
+    assert.equal(payload.entries.reduce((sum,e)=>sum+e.amount,0),0);
+    const [txRow]=await tx.unsafe('insert into public.chips_transactions(user_id,tx_type,idempotency_key,metadata) values($1,$2,$3,$4) returning *',[payload.userId,payload.txType,payload.idempotencyKey,JSON.stringify(payload.metadata||{})]);
+    for(const entry of payload.entries){
+     let acctId;
+     if(entry.accountType==='USER'){
+      const [uAcct]=await tx.unsafe(`insert into public.chips_accounts(user_id,account_type,status,balance) values($1,'USER','active',0)
+       on conflict do nothing returning id`,[entry.userId]);
+      const found=uAcct||(await tx.unsafe("select id from public.chips_accounts where user_id=$1 and account_type='USER'",[entry.userId]))[0];
+      acctId=found.id;
+     }else{
+      acctId=(await tx.unsafe("select id from public.chips_accounts where system_key=$1",[entry.systemKey]))[0].id;
+     }
+     await tx.unsafe('update public.chips_accounts set balance=balance+$2 where id=$1',[acctId,entry.amount]);
+     await tx.unsafe('insert into public.chips_entries(transaction_id,account_id,amount) values($1,$2,$3)',[txRow.id,acctId,entry.amount]);
+    }
+    const [acct]=await tx.unsafe("select id,balance from public.chips_accounts where user_id=$1 and account_type='USER'",[payload.userId]);
+    return {transaction:txRow,entries:payload.entries,account:acct};
+   };
+   return payload.tx?run(payload.tx):beginSql(run);
+  };
+
+  const cutoff='2026-12-14T00:00:00Z';
+  const mkHandler=(envOverrides={},extraDeps={})=>createOnboardingHandler({
+   env:{CHIPS_ENABLED:'1',WELCOME_AUTO_GRANT_CUTOFF_UTC:cutoff,...envOverrides},
+   verifyGuest:extraDeps.verifyGuest||(()=>({ok:false})),
+   verifySupabaseJwt:extraDeps.verifySupabaseJwt||(() => ({valid:false})),
+   executeSql,
+   beginSql,
+   postTransaction,
+   ...extraDeps,
+  });
+  const req=(uid,method='POST',body={action:'acceptTerms',version:'2026-10-26-a1',requestId:'req-'+uid.slice(0,8)})=>({
+   httpMethod:method,
+   headers:{origin:'https://arcade.test',authorization:'Bearer '+uid},
+   body:method==='GET'?null:JSON.stringify(body),
+  });
+
+  // 1. Eligible first account -> granted once, balanced ledger, GET and same-requestId retry and new-requestId repeat do not double grant.
+  const uEligible=randomUUID();
+  await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T00:00:00Z',false)",[uEligible]);
+  const hEligible=mkHandler({},{verifySupabaseJwt:async()=>({valid:true,userId:uEligible})});
+  const getBefore=await hEligible(req(uEligible,'GET'));
+  assert.equal(getBefore.statusCode,200);
+  assert.equal(JSON.parse(getBefore.body).welcome,undefined);
+  const post1=await hEligible(req(uEligible,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'first-eligible-req-1'}));
+  assert.equal(post1.statusCode,200);
+  assert.deepEqual(JSON.parse(post1.body).welcome,{outcome:'granted',code:'welcome-2026',amount:500});
+  assert.equal((await db.query("select balance::int b from public.chips_accounts where user_id=$1",[uEligible])).rows[0].b,500);
+  assert.equal((await db.query('select sum(amount)::int s from public.chips_entries')).rows[0].s,0);
+
+  // Lost-response retry with same requestId -> already_claimed, no second credit.
+  const retrySame=await hEligible(req(uEligible,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'first-eligible-req-1'}));
+  assert.deepEqual(JSON.parse(retrySame.body).welcome,{outcome:'already_claimed'});
+  // Repeat sign-in / different requestId -> not_eligible, no second credit.
+  const repeatDiff=await hEligible(req(uEligible,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'first-eligible-req-2'}));
+  assert.deepEqual(JSON.parse(repeatDiff.body).welcome,{outcome:'not_eligible'});
+  // Re-acceptance on a new Terms version -> not_eligible, no second credit.
+  await db.exec("update private.profile_terms_policy set version='2026-12-15-a2'");
+  const reaccept=await hEligible(req(uEligible,'POST',{action:'acceptTerms',version:'2026-12-15-a2',requestId:'reaccept-req-3'}));
+  assert.deepEqual(JSON.parse(reaccept.body).welcome,{outcome:'not_eligible'});
+  await db.exec("update private.profile_terms_policy set version='2026-10-26-a1'");
+  assert.equal((await db.query("select count(*)::int n from public.chips_transactions where user_id=$1",[uEligible])).rows[0].n,1);
+
+  // 2. Guest -> never triggers auto grant.
+  const guestRes=await mkHandler({},{verifyGuest:()=>({ok:true,identityMode:'guest',userId:'guest_abc'})})({
+   httpMethod:'POST',
+   headers:{origin:'https://arcade.test',authorization:'Bearer h.'+Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+600})).toString('base64url')+'.s'},
+   body:JSON.stringify({action:'acceptTerms',version:'2026-10-26-a1',requestId:'guest-req-1'}),
+  });
+  assert.equal(guestRes.statusCode,200);
+  assert.deepEqual(JSON.parse(guestRes.body).welcome,{outcome:'not_eligible'});
+
+  // 3. Missing / invalid cutoff (disabled rollback switch).
+  for(const badCutoff of [undefined,'','not-a-date','2026-12-14']){
+   const uDisabled=randomUUID();
+   await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T01:00:00Z',false)",[uDisabled]);
+   const res=await mkHandler({WELCOME_AUTO_GRANT_CUTOFF_UTC:badCutoff},{verifySupabaseJwt:async()=>({valid:true,userId:uDisabled})})(req(uDisabled));
+   assert.equal(res.statusCode,200);
+   assert.deepEqual(JSON.parse(res.body).welcome,{outcome:'not_eligible'});
+  }
+
+  // 4. Account created before cutoff -> not_eligible, manual Claim still works.
+  const uLegacy=randomUUID();
+  await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-13T23:59:59Z',false)",[uLegacy]);
+  const legacyRes=await mkHandler({},{verifySupabaseJwt:async()=>({valid:true,userId:uLegacy})})(req(uLegacy));
+  assert.deepEqual(JSON.parse(legacyRes.body).welcome,{outcome:'not_eligible'});
+  assert.equal((await claimBonusCampaign(uLegacy,'welcome-2026',{executeSql,beginSql,postTransaction})).claimed,true);
+
+  // 5. Ineligible/expired campaign -> not_eligible, terms still committed.
+  await db.exec("update public.bonus_campaigns set status='paused' where code='welcome-2026'");
+  const uExpired=randomUUID();
+  await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T02:00:00Z',false)",[uExpired]);
+  const expiredRes=await mkHandler({},{verifySupabaseJwt:async()=>({valid:true,userId:uExpired})})(req(uExpired));
+  assert.equal(expiredRes.statusCode,200);
+  assert.equal(JSON.parse(expiredRes.body).current,true);
+  assert.deepEqual(JSON.parse(expiredRes.body).welcome,{outcome:'not_eligible'});
+  await db.exec("update public.bonus_campaigns set status='active' where code='welcome-2026'");
+
+  // 6. Already claimed before onboarding -> already_claimed, no duplicate grant.
+  const uPreClaimed=randomUUID();
+  await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T03:00:00Z',false)",[uPreClaimed]);
+  assert.equal((await claimBonusCampaign(uPreClaimed,'welcome-2026',{executeSql,beginSql,postTransaction})).claimed,true);
+  const preClaimedRes=await mkHandler({},{verifySupabaseJwt:async()=>({valid:true,userId:uPreClaimed})})(req(uPreClaimed));
+  assert.deepEqual(JSON.parse(preClaimedRes.body).welcome,{outcome:'already_claimed'});
+  assert.equal((await db.query("select count(*)::int n from public.chips_transactions where user_id=$1",[uPreClaimed])).rows[0].n,1);
+
+  // 7. Bonus failure keeps onboarding success (terms committed) and yields pending_recovery; manual Claim recovers.
+  const uFail=randomUUID();
+  await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T04:00:00Z',false)",[uFail]);
+  const failRes=await mkHandler({},{
+   verifySupabaseJwt:async()=>({valid:true,userId:uFail}),
+   postTransaction:async()=>{throw Object.assign(new Error('db_timeout'),{code:'bonus_timeout'});},
+  })(req(uFail));
+  assert.equal(failRes.statusCode,200);
+  const failBody=JSON.parse(failRes.body);
+  assert.equal(failBody.current,true);
+  assert.deepEqual(failBody.welcome,{outcome:'pending_recovery'});
+  assert.equal((await db.query("select count(*)::int n from public.chips_transactions where user_id=$1",[uFail])).rows[0].n,0);
+  assert.equal((await claimBonusCampaign(uFail,'welcome-2026',{executeSql,beginSql,postTransaction})).claimed,true);
+  assert.equal((await db.query('select sum(amount)::int s from public.chips_entries')).rows[0].s,0);
+ }finally{await db.close();}
+});
+
+test('onboarding client emits pending during POST, bounded welcome outcome, and reconciles lost response or restart via GET',async()=>{
+ const h=await termsClientFixture();
+ let releasePost;
+ h.holdPost(()=>new Promise(resolve=>{releasePost=resolve;}));
+ h.setPostWelcome({outcome:'granted',code:'welcome-2026',amount:500});
+ const clicking=h.dialog().querySelector('[data-terms-accept]').onclick();
+ await h.flush();
+ assert.equal(h.window.ArcadeTerms.isWelcomePending(id),true);
+ assert.ok(h.emittedEvents.some(e=>e.type==='profile:welcome-pending'&&e.detail?.pending===true&&e.detail?.userId===id));
+ releasePost();await clicking;await h.flush();
+ assert.equal(h.window.ArcadeTerms.isWelcomePending(id),false);
+ const accepted=h.emittedEvents.find(e=>e.type==='profile:terms-accepted');
+ assert.deepEqual(JSON.parse(JSON.stringify(accepted.detail.welcome)),{outcome:'granted',code:'welcome-2026',amount:500});
+
+ // Lost response -> GET shows current=true -> reconciles with welcome.outcome='unknown' without second POST.
+ const lost=await termsClientFixture();
+ lost.failNextPost();
+ lost.setGetCurrent(true);
+ const postCountBefore=lost.posts.length;
+ await lost.dialog().querySelector('[data-terms-accept]').onclick();
+ await lost.flush();
+ assert.equal(lost.posts.length,postCountBefore+1);
+ assert.equal(lost.window.ArcadeTerms.isWelcomePending(id),false);
+ const lostAccepted=lost.emittedEvents.find(e=>e.type==='profile:terms-accepted');
+ assert.deepEqual(JSON.parse(JSON.stringify(lostAccepted.detail.welcome)),{outcome:'unknown'});
+
+ // Restart during pending -> GET sees current=true and stored pending marker -> emits unknown without POST.
+ const restarted=await termsClientFixture({autoInit:false,storage:[['arcade:welcome-pending:'+id,JSON.stringify({at:Date.now()})]]});
+ restarted.setGetCurrent(true);
+ restarted.start();
+ await restarted.flush();
+ assert.equal(restarted.posts.length,0);
+ assert.equal(restarted.window.ArcadeTerms.isWelcomePending(id),false);
+ assert.deepEqual(JSON.parse(JSON.stringify(restarted.emittedEvents.find(e=>e.type==='profile:terms-accepted')?.detail.welcome)),{outcome:'unknown'});
 });

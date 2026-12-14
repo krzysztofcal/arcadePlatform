@@ -1,4 +1,4 @@
-import { executeSql, klog } from "./supabase-admin.mjs";
+import { beginSql, executeSql, klog } from "./supabase-admin.mjs";
 import { postTransaction } from "./chips-ledger.mjs";
 
 const DEFAULT_BONUS_AMOUNT = 500;
@@ -63,8 +63,10 @@ async function fetchClaimTransaction(userId, idempotencyKey, runSql = executeSql
 select id, created_at
 from public.chips_transactions
 where user_id = $1
-  and tx_type = 'WELCOME_BONUS'
-  and idempotency_key = $2
+  and (
+    (tx_type = 'WELCOME_BONUS' and idempotency_key = $2)
+    or (tx_type = 'PROMO_BONUS' and (metadata->>'campaign_type' = 'welcome' or idempotency_key like 'bonus:welcome%'))
+  )
 limit 1;
 `,
     [userId, idempotencyKey],
@@ -144,9 +146,7 @@ function buildWelcomeBonusEntries(userId, amount) {
   ];
 }
 
-async function claimWelcomeBonus(userId, deps = {}) {
-  const writeTransaction = deps.postTransaction || postTransaction;
-  const status = await getWelcomeBonusStatus(userId, deps);
+async function executeWelcomeClaim(userId, status, writeTransaction, tx = null) {
   const baseLog = {
     userId,
     eligible: status.eligible,
@@ -178,6 +178,7 @@ async function claimWelcomeBonus(userId, deps = {}) {
       metadata,
       entries: buildWelcomeBonusEntries(userId, status.amount),
       createdBy: userId,
+      ...(tx ? { tx } : {}),
     });
     const transactionId = result?.transaction?.id || null;
     klog("welcome_bonus_claimed", {
@@ -202,6 +203,21 @@ async function claimWelcomeBonus(userId, deps = {}) {
     });
     throw error;
   }
+}
+
+async function claimWelcomeBonus(userId, deps = {}) {
+  const writeTransaction = deps.postTransaction || postTransaction;
+  const runTx = deps.beginSql || (!deps.executeSql && !deps.postTransaction ? beginSql : null);
+  if (runTx) {
+    return await runTx(async (sqlTx) => {
+      const txSql = (query, params = []) => sqlTx.unsafe(query, params);
+      await txSql("select pg_advisory_xact_lock(hashtextextended($1, 0));", [`welcome-bonus:${userId}`]);
+      const status = await getWelcomeBonusStatus(userId, { ...deps, executeSql: txSql });
+      return executeWelcomeClaim(userId, status, writeTransaction, sqlTx);
+    });
+  }
+  const status = await getWelcomeBonusStatus(userId, deps);
+  return executeWelcomeClaim(userId, status, writeTransaction, null);
 }
 
 export {

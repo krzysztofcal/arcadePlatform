@@ -2,6 +2,7 @@ import {baseHeaders,corsHeaders,extractBearerToken,verifySupabaseJwt,beginSql,kl
 import {verifyToken} from '../../ws-server/poker/auth/verify-token.mjs';
 import {readTermsStatus,acceptTerms} from '../../shared/profile-terms.mjs';
 import {PUBLIC_AVATAR_VARIANTS} from '../../shared/profile-avatar-projection.mjs';
+import {tryFirstWelcome} from './_shared/bonus-campaigns.mjs';
 import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 export function createOnboardingHandler(deps={}){
  const env=deps.env||process.env;
@@ -31,7 +32,22 @@ export function createOnboardingHandler(deps={}){
     if(!body||Array.isArray(body)||typeof body!=='object'||body.action!=='acceptTerms'||Object.keys(body).some(k=>!['action','version','requestId'].includes(k)))return reply(400,{error:'invalid_request'});
    }
    const state=await (deps.beginSql||beginSql)(tx=>event.httpMethod==='GET'?readTermsStatus(tx,principal):acceptTerms(tx,principal,body));
-   return reply(200,{...state,avatarVariants:PUBLIC_AVATAR_VARIANTS.slice(0,state.variantsEnabled?16:6),termsUrl:'/legal/terms.'+state.version+'.en.html',privacyUrl:'/legal/privacy.'+state.version+'.en.html'});
+   let welcome;
+   if(event.httpMethod==='POST'){
+    welcome=principal.kind==='account'
+     ? await (deps.tryFirstWelcome||tryFirstWelcome)({
+        userId:principal.id,
+        requestId:body.requestId,
+        termsVersion:state.version,
+        env,
+        ...(deps.executeSql?{executeSql:deps.executeSql}:{}),
+        ...(deps.beginSql?{beginSql:deps.beginSql}:{}),
+        ...(deps.postTransaction?{postTransaction:deps.postTransaction}:{}),
+        ...(deps.now!==undefined?{now:deps.now}:{}),
+       })
+     : {outcome:'not_eligible'};
+   }
+   return reply(200,{...state,avatarVariants:PUBLIC_AVATAR_VARIANTS.slice(0,state.variantsEnabled?16:6),termsUrl:'/legal/terms.'+state.version+'.en.html',privacyUrl:'/legal/privacy.'+state.version+'.en.html',...(welcome?{welcome}:{})});
   }catch(error){
    klog('profile_terms_failed',{code:error?.code||'unavailable'});
    const codes=new Set(['terms_required','terms_not_active','terms_version_changed','request_conflict','invalid_request_id','account_not_active','unauthorized']);
