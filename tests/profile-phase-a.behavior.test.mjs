@@ -623,6 +623,31 @@ test('automatic Welcome Bonus onboarding grants once on eligible first Terms rec
   assert.equal((await db.query("select count(*)::int n from public.chips_transactions where user_id=$1",[uExhausted])).rows[0].n,0);
   assert.equal((await claimBonusCampaign(uExhausted,'welcome-2026',{executeSql,beginSql,postTransaction})).claimed,true);
   assert.equal((await db.query('select sum(amount)::int s from public.chips_entries')).rows[0].s,0);
+
+  // 10. Pending check runs outside the terms transaction; a failing check keeps the committed receipt and returns current=true.
+  const uCheckFail=randomUUID();
+  await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T07:00:00Z',false)",[uCheckFail]);
+  const checkFailRes=await mkHandler({},{
+   verifySupabaseJwt:async()=>({valid:true,userId:uCheckFail}),
+   beginSql:fn=>beginSql(tx=>fn(new Proxy(tx,{
+    get(obj,key){
+     if(key==='unsafe')return async(q,p)=>{
+      if(String(q).includes('bonus_campaigns'))throw new Error('pending_check_must_not_run_in_terms_tx');
+      return obj.unsafe(q,p);
+     };
+     return Reflect.get(obj,key);
+    },
+   }))),
+   executeSql:async(q,p)=>{
+    if(String(q).includes('bonus_campaigns'))throw Object.assign(new Error('check_query_failed'),{code:'42P01'});
+    return executeSql(q,p);
+   },
+  })(req(uCheckFail,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'check-fail-req-1',welcomeMode:'deferred'}));
+  assert.equal(checkFailRes.statusCode,200);
+  const checkFailBody=JSON.parse(checkFailRes.body);
+  assert.equal(checkFailBody.current,true);
+  assert.deepEqual(checkFailBody.welcome,{outcome:'pending'});
+  assert.equal((await db.query("select count(*)::int n from private.profile_terms_receipts where subject_kind='account' and subject_id=$1",[uCheckFail])).rows[0].n,1);
  }finally{await db.close();}
 });
 
