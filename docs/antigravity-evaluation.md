@@ -381,3 +381,10 @@ than retrying indefinitely.
 - Finding: the ~1.1 s cold "JWT" time in Production was the first Postgres connection (account-active check), not verification; B2 only helps asymmetric tokens.
 - Independent review: agy-review `gemini-4-hydrogen-high`, round 1 one P2 + one P3, round 2 one P2 + one P3 (all accepted and fixed), round 3 NO_FINDINGS.
 - Token usage: see agy reports (runs 2–4 unknown where the wrapper could not parse). Coordinator overhead about 1 h 30 min (estimate).
+
+### Attempt 42 — #1517 B4 first-login request pile-up (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/first-login-b4-1517`, two runs (`7436710a`, review fixes `a903d4db`). DONE, no blockers. One go-gate denial (agy tried a local `psql` cluster; PGlite SQL tests ran instead).
+- Verified by the coordinator: production diff (~160 lines) read in full; related XP/UGC/UI tests 189/190 locally, the one failure (`tests/xp-overlay.test.mjs`) also fails on clean `main`; no assertion removed.
+- Root cause came from coordinator measurements on Stage (four parallel `calculate-xp` status calls of 10–16 s each with writes); agy implemented the plan without scope creep.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 two P3 (auth fast path user/TTL check, cache generation vs awards), fixed; round 2 NO_FINDINGS.
+- Token usage run 1: total 1,726,740 (input 1,613,756, output 112,984, thinking 83,330). Run 2 unknown. Coordinator overhead about 45 min (estimate).
