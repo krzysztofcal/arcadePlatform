@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { accountActiveSql, isAccountUuid, lockAccountLifecycle, assertAccountActive, deletionPokerSeatPendingSql } from "../../../shared/account-deletion.mjs";
+import { accountActiveSql, assertAccountActive, assertAccountActiveUnlocked, deletionPokerSeatPendingSql, isAccountUuid, lockAccountLifecycle } from "../../../shared/account-deletion.mjs";
 
 const deletionEnabled = () => process.env.ACCOUNT_DELETION_ENABLED === "1";
 const INTERNAL_DELETION = Symbol("trusted deletion ledger effect");
@@ -363,6 +363,62 @@ select row_to_json(account) as account from account;
   const runner = tx ? (q, params) => tx.unsafe(q, params) : executeSql;
   const result = await runner(query, [userId]);
   const account = result?.[0]?.account;
+  if (!account) {
+    throw new Error("Failed to prepare chips account");
+  }
+  if (account.status !== "active") throw Object.assign(new Error("account_not_active"), { code: "account_not_active" });
+  return account;
+}
+
+// Caller must already hold lockAccountLifecycle for userId in `tx`.
+async function getOrCreateActiveUserAccountInLockedTx(userId, tx, internalAuthorization = null) {
+  const skipActiveCheck = internalAuthorization?.capability === INTERNAL_DELETION && internalAuthorization.userId === userId;
+  const result = await tx.unsafe(
+    `
+with active_check as (
+  select
+    exists(select 1 from auth.users where id = $1) as present,
+    exists(select 1 from public.account_deletion_requests where old_user_id = $1) as deleting
+),
+retired as (
+  select id from public.chips_accounts where retired_user_id = $1 and account_type = 'USER' limit 1
+),
+existing as (
+  select * from public.chips_accounts
+  where user_id = $1 and account_type = 'USER'
+    and ($2::boolean or ((select present from active_check) and not (select deleting from active_check)))
+  for update
+),
+inserted as (
+  insert into public.chips_accounts (user_id, account_type, status)
+  select $1, 'USER', 'active'
+  where not exists (select 1 from existing)
+    and not exists (select 1 from retired)
+    and ($2::boolean or ((select present from active_check) and not (select deleting from active_check)))
+  returning *
+),
+account as (
+  select i.* from inserted i
+  union all
+  select * from existing
+  limit 1
+)
+select
+  (select present from active_check) as present,
+  (select deleting from active_check) as deleting,
+  exists(select 1 from retired) as is_retired,
+  (select row_to_json(account) from account) as account;
+`,
+    [userId, skipActiveCheck],
+  );
+  const row = result?.[0];
+  if (!skipActiveCheck && (row?.present !== true || row?.deleting !== false)) {
+    throw Object.assign(new Error("account_not_active"), { code: "account_not_active" });
+  }
+  if (row?.is_retired === true) {
+    throw Object.assign(new Error("account_retired"), { code: "account_retired" });
+  }
+  const account = row?.account;
   if (!account) {
     throw new Error("Failed to prepare chips account");
   }
@@ -1050,14 +1106,25 @@ async function postTransaction({
       // IMPORTANT: inside this block use ONLY `activeTx` for all SQL to keep it atomic.
       const userEntryIds = [...new Set(normalizedEntries.filter((entry) => entry.kind === "USER").map((entry) => entry.userId).filter(Boolean))];
       userEntryIds.sort();
-      if (deletionEnabled()) {
-        const actor = createdBy && userEntryIds.length && internalAuthorization?.capability !== INTERNAL_DELETION ? createdBy : null;
-        await lockAccountLifecycle(activeTx,[...userEntryIds,...(actor ? [actor] : [])]);
-        if (actor) await assertAccountActive(activeTx,actor);
+      const deletionActive = deletionEnabled();
+      const actor = deletionActive && createdBy && userEntryIds.length && internalAuthorization?.capability !== INTERNAL_DELETION ? createdBy : null;
+      if (deletionActive) {
+        const lifecycleIds = [...new Set([...userEntryIds, ...(actor ? [actor] : [])])].sort();
+        if (lifecycleIds.length) {
+          await lockAccountLifecycle(activeTx, lifecycleIds);
+        }
+        if (actor && !userEntryIds.includes(actor)) {
+          await assertAccountActiveUnlocked(activeTx, actor);
+        }
       }
       const userAccountById = new Map();
       for (const userEntryId of userEntryIds) {
-        userAccountById.set(userEntryId, await getOrCreateUserAccount(userEntryId, activeTx, internalAuthorization));
+        userAccountById.set(
+          userEntryId,
+          deletionActive
+            ? await getOrCreateActiveUserAccountInLockedTx(userEntryId, activeTx, internalAuthorization)
+            : await getOrCreateUserAccount(userEntryId, activeTx, internalAuthorization),
+        );
       }
 
       userAccount = payloadUserId ? (userAccountById.get(payloadUserId) || null) : null;
@@ -1228,11 +1295,18 @@ from inserted i;
         entries: insertedEntries,
         account: accountRows?.[0] || null,
       };
-      const registryRecord = await findIdempotencyRecord(idempotencyKey, activeTx);
-      if (!registryRecord) {
-        throw idempotencyError("chips_idempotency_registry_missing", "Transaction idempotency registry row is missing");
+      if (requiresFullReplay({ tx_type: txType, idempotency_key: idempotencyKey })) {
+        await storeIdempotencyReplay(
+          { idempotency_key: idempotencyKey, transaction_id: transactionRow.id, tx_type: txType },
+          freshResult,
+          activeTx,
+        );
+      } else {
+        const registryRecord = await findIdempotencyRecord(idempotencyKey, activeTx);
+        if (!registryRecord) {
+          throw idempotencyError("chips_idempotency_registry_missing", "Transaction idempotency registry row is missing");
+        }
       }
-      await storeIdempotencyReplay(registryRecord, freshResult, activeTx);
       return freshResult;
     };
 

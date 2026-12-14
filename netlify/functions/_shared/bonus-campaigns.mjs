@@ -489,10 +489,19 @@ function boundedAutoGrantCode(error) {
   return "auto_grant_failed";
 }
 
-async function fetchOnboardingWelcomeProof(userId, runSql = executeSql) {
+async function fetchAuthoritativeWelcomeGrantState(userId, campaignCode, runSql) {
   const rows = await runSql(
     `
+with locked_campaign as materialized (
+  select id, code, title, description, campaign_type, amount, status, starts_at, ends_at,
+         eligibility_type, eligibility_config, claim_policy, max_total_claims
+  from public.bonus_campaigns
+  where code = $2
+  for update
+)
 select
+  clock_timestamp() as decision_at,
+  (select row_to_json(c) from locked_campaign c) as campaign,
   u.created_at as account_created_at,
   u.is_anonymous as is_anonymous,
   not exists (
@@ -509,7 +518,22 @@ select
   r.terms_version as receipt_version,
   r.request_id as receipt_request_id,
   r.account_user_id as receipt_account_user_id,
-  r.expires_at as receipt_expires_at
+  r.expires_at as receipt_expires_at,
+  exists (
+    select 1 from public.bonus_claims bc
+    where bc.campaign_id = (select id from locked_campaign)
+      and bc.user_id = u.id
+      and bc.claim_period_key = 'once'
+  ) as has_campaign_claim,
+  exists (
+    select 1 from public.chips_transactions t
+    where t.user_id = u.id
+      and (
+        t.tx_type = 'WELCOME_BONUS'
+        or t.idempotency_key = ('welcome-bonus:' || u.id::text)
+        or (t.tx_type = 'PROMO_BONUS' and (t.idempotency_key = ('bonus:' || $2 || ':' || u.id::text) or t.metadata->>'campaign_type' = 'welcome'))
+      )
+  ) as has_welcome_tx
 from auth.users u
 cross join private.profile_terms_policy p
 left join private.profile_terms_receipts r
@@ -520,7 +544,7 @@ where u.id = $1::uuid
   and p.singleton = true
 limit 1;
 `,
-    [userId],
+    [userId, campaignCode],
   );
   return rows?.[0] || null;
 }
@@ -667,7 +691,7 @@ async function tryFirstWelcome({
   requestId,
   termsVersion = undefined,
   env = process.env,
-  executeSql: runSql = executeSql,
+  executeSql: _runSql = executeSql,
   beginSql: begin = beginSql,
   postTransaction: writeTransaction = postTransaction,
   assertAccountActive: assertActive = undefined,
@@ -687,44 +711,136 @@ async function tryFirstWelcome({
     return { outcome: "not_eligible" };
   }
 
-  try {
-    const proof = await fetchOnboardingWelcomeProof(userId, runSql);
-    const targetVersion = hasExplicitVersion ? termsVersion : proof?.policy_version;
-    const createdAtIso = toIso(proof?.account_created_at);
-    const eligibleOnboarding = Boolean(
-      proof
-      && typeof targetVersion === "string"
-      && targetVersion.length > 0
-      && targetVersion.length <= 64
-      && proof.is_anonymous === false
-      && proof.account_active === true
-      && createdAtIso
-      && Date.parse(createdAtIso) >= Date.parse(cutoffIso)
-      && proof.policy_active === true
-      && proof.policy_version === targetVersion
-      && Number(proof.receipt_count) === 1
-      && proof.receipt_version === targetVersion
-      && proof.receipt_request_id === requestId
-      && String(proof.receipt_account_user_id || "").toLowerCase() === userId.toLowerCase()
-      && proof.receipt_expires_at == null,
-    );
-    if (!eligibleOnboarding) return { outcome: "not_eligible" };
+  const normalizedUserId = userId.toLowerCase();
+  const attemptGrant = async () => {
+    try {
+      return await begin(async (sqlTx) => {
+        const txSql = (query, params = []) => sqlTx.unsafe(query, params);
+        // Lifecycle lock precedes welcome-bonus advisory lock and campaign row lock.
+        if (typeof assertActive === "function") {
+          await assertActive(sqlTx, userId);
+          await txSql("select pg_advisory_xact_lock(hashtextextended($1, 0));", [`welcome-bonus:${normalizedUserId}`]);
+        } else if (requireAccountActive === true || !writeTransaction) {
+          await txSql(
+            "select pg_advisory_xact_lock(hashtextextended($1, 0)), pg_advisory_xact_lock(hashtextextended($2, 0));",
+            [`account-lifecycle:${normalizedUserId}`, `welcome-bonus:${normalizedUserId}`],
+          );
+        } else {
+          await txSql("select pg_advisory_xact_lock(hashtextextended($1, 0));", [`welcome-bonus:${normalizedUserId}`]);
+        }
 
-    let result;
+        const state = await fetchAuthoritativeWelcomeGrantState(normalizedUserId, campaignCode, txSql);
+        const targetVersion = hasExplicitVersion ? termsVersion : state?.policy_version;
+        const createdAtIso = toIso(state?.account_created_at);
+        const eligibleOnboarding = Boolean(
+          state
+          && typeof targetVersion === "string"
+          && targetVersion.length > 0
+          && targetVersion.length <= 64
+          && state.is_anonymous === false
+          && state.account_active === true
+          && createdAtIso
+          && Date.parse(createdAtIso) >= Date.parse(cutoffIso)
+          && state.policy_active === true
+          && state.policy_version === targetVersion
+          && Number(state.receipt_count) === 1
+          && state.receipt_version === targetVersion
+          && state.receipt_request_id === requestId
+          && String(state.receipt_account_user_id || "").toLowerCase() === normalizedUserId
+          && state.receipt_expires_at == null,
+        );
+        if (!eligibleOnboarding) return { outcome: "not_eligible" };
+
+        const campaign = normalizeCampaign(state.campaign);
+        if (!campaign || campaign.campaignType !== "welcome" || campaign.claimPolicy !== "once") {
+          return { outcome: "not_eligible" };
+        }
+        const decisionNow = now !== undefined ? new Date(now) : new Date(state.decision_at);
+        if (Number.isNaN(decisionNow.getTime())) throw new Error("invalid_claim_clock");
+        const nowMs = decisionNow.getTime();
+        if (
+          campaign.status !== "active"
+          || !campaign.startsAt
+          || Date.parse(campaign.startsAt) > nowMs
+          || (campaign.endsAt && Date.parse(campaign.endsAt) <= nowMs)
+        ) {
+          return { outcome: "not_eligible" };
+        }
+        const eligibility = await evaluateEligibility(campaign, normalizedUserId, createdAtIso, txSql);
+        if (!eligibility.eligible) return { outcome: "not_eligible" };
+        if (state.has_campaign_claim === true || state.has_welcome_tx === true) {
+          return { outcome: "already_claimed" };
+        }
+        if (
+          Number.isInteger(campaign.maxTotalClaims)
+          && campaign.maxTotalClaims > 0
+          && await fetchCampaignClaimCount(campaign.id, txSql) >= campaign.maxTotalClaims
+        ) {
+          return { outcome: "not_eligible" };
+        }
+
+        const amount = Number(campaign.amount);
+        if (!Number.isSafeInteger(amount) || amount <= 0) {
+          klog("welcome_auto_grant_failed", { userId, code: "invalid_award_amount" });
+          return { outcome: "pending_recovery" };
+        }
+
+        const claimPeriodKey = "once";
+        const idempotencyKey = buildCampaignIdempotencyKey(campaign.code, userId, claimPeriodKey);
+        const entries = buildBonusCampaignEntries(userId, campaign, claimPeriodKey);
+        const metadata = { ...entries[0].metadata, amount };
+        delete metadata.entry_role;
+        const result = await writeTransaction({
+          userId,
+          txType: PROMO_BONUS_TX_TYPE,
+          idempotencyKey,
+          reference: idempotencyKey,
+          description: campaign.title,
+          metadata,
+          entries,
+          createdBy: userId,
+          tx: sqlTx,
+        });
+        const transactionId = result?.transaction?.id;
+        if (!transactionId) throw new Error("bonus_claim_write_failed");
+        const claim = await insertBonusClaim(
+          {
+            campaign,
+            userId,
+            transactionId,
+            idempotencyKey,
+            claimPeriodKey,
+            decisionAt: decisionNow.toISOString(),
+          },
+          txSql,
+        );
+        if (!claim?.id || claim.transaction_id !== transactionId) throw new Error("bonus_claim_write_failed");
+        klog("bonus_campaign_claimed", { userId, campaignCode, transactionId, amount });
+
+        const rawBalance = result.account?.balance;
+        const parsedBalance = typeof rawBalance === "number"
+          ? rawBalance
+          : typeof rawBalance === "string" && rawBalance.trim()
+            ? Number(rawBalance)
+            : Number.NaN;
+        const balance = Number.isSafeInteger(parsedBalance) && parsedBalance >= 0 ? parsedBalance : null;
+        return {
+          outcome: "granted",
+          code: campaign.code || campaignCode,
+          amount,
+          ...(balance !== null ? { balance } : {}),
+        };
+      });
+    } catch (error) {
+      klog("bonus_campaign_failed", { userId, campaignCode, reason: error?.code || error?.message || "server_error" });
+      throw error;
+    }
+  };
+
+  try {
     for (let attempt = 1; attempt <= WELCOME_AUTO_GRANT_MAX_ATTEMPTS; attempt++) {
       try {
-        result = await claimBonusCampaign(userId, campaignCode, {
-          env,
-          executeSql: runSql,
-          beginSql: begin,
-          postTransaction: writeTransaction,
-          requireAccountActive,
-          ...(typeof assertActive === "function" ? { assertAccountActive: assertActive } : {}),
-          ...(now !== undefined ? { now } : {}),
-          expectedCampaignType: "welcome",
-          expectedClaimPolicy: "once",
-        });
-        break;
+        return await attemptGrant();
       } catch (claimError) {
         if (claimError?.code !== "40001" || attempt >= WELCOME_AUTO_GRANT_MAX_ATTEMPTS) {
           throw claimError;
@@ -733,31 +849,7 @@ async function tryFirstWelcome({
         if (delayMs > 0) await sleep(delayMs);
       }
     }
-
-    if (result?.claimed === true) {
-      const amount = Number(result.campaign?.amount);
-      if (!Number.isSafeInteger(amount) || amount <= 0) {
-        klog("welcome_auto_grant_failed", { userId, code: "invalid_award_amount" });
-        return { outcome: "pending_recovery" };
-      }
-      const rawBalance = result.account?.balance;
-      const parsedBalance = typeof rawBalance === "number"
-        ? rawBalance
-        : typeof rawBalance === "string" && rawBalance.trim()
-          ? Number(rawBalance)
-          : Number.NaN;
-      const balance = Number.isSafeInteger(parsedBalance) && parsedBalance >= 0 ? parsedBalance : null;
-      return {
-        outcome: "granted",
-        code: result.campaign?.code || campaignCode,
-        amount,
-        ...(balance !== null ? { balance } : {}),
-      };
-    }
-    if (result?.alreadyClaimed === true || result?.reason === "already_claimed") {
-      return { outcome: "already_claimed" };
-    }
-    return { outcome: "not_eligible" };
+    return { outcome: "pending_recovery" };
   } catch (error) {
     klog("welcome_auto_grant_failed", { userId, code: boundedAutoGrantCode(error) });
     return { outcome: "pending_recovery" };
