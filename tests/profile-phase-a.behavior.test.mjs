@@ -413,7 +413,7 @@ test('automatic Welcome Bonus onboarding grants once on eligible first Terms rec
   assert.equal(JSON.parse(getBefore.body).welcome,undefined);
   const post1=await hEligible(req(uEligible,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'first-eligible-req-1'}));
   assert.equal(post1.statusCode,200);
-  assert.deepEqual(JSON.parse(post1.body).welcome,{outcome:'granted',code:'welcome-2026',amount:500});
+  assert.deepEqual(JSON.parse(post1.body).welcome,{outcome:'granted',code:'welcome-2026',amount:500,balance:500});
   assert.equal((await db.query("select balance::int b from public.chips_accounts where user_id=$1",[uEligible])).rows[0].b,500);
   assert.equal((await db.query('select sum(amount)::int s from public.chips_entries')).rows[0].s,0);
 
@@ -512,7 +512,7 @@ test('automatic Welcome Bonus onboarding grants once on eligible first Terms rec
   assert.equal(retryRes.statusCode,200);
   const retryBody=JSON.parse(retryRes.body);
   assert.equal(retryBody.current,true);
-  assert.deepEqual(retryBody.welcome,{outcome:'granted',code:'welcome-2026',amount:500});
+  assert.deepEqual(retryBody.welcome,{outcome:'granted',code:'welcome-2026',amount:500,balance:500});
   assert.equal(triggerAttempts,2);
   assert.deepEqual(callOrder,['assertAccountActive:'+uRetry,'postTransaction','assertAccountActive:'+uRetry,'postTransaction']);
   assert.equal((await db.query("select count(*)::int n from public.chips_transactions where user_id=$1",[uRetry])).rows[0].n,1);
@@ -554,7 +554,7 @@ test('onboarding client emits pending during POST, bounded welcome outcome, and 
  const h=await termsClientFixture();
  let releasePost;
  h.holdPost(()=>new Promise(resolve=>{releasePost=resolve;}));
- h.setPostWelcome({outcome:'granted',code:'welcome-2026',amount:500});
+ h.setPostWelcome({outcome:'granted',code:'welcome-2026',amount:500,balance:500});
  const clicking=h.dialog().querySelector('[data-terms-accept]').onclick();
  await h.flush();
  assert.equal(h.window.ArcadeTerms.isWelcomePending(id),true);
@@ -562,7 +562,7 @@ test('onboarding client emits pending during POST, bounded welcome outcome, and 
  releasePost();await clicking;await h.flush();
  assert.equal(h.window.ArcadeTerms.isWelcomePending(id),false);
  const accepted=h.emittedEvents.find(e=>e.type==='profile:terms-accepted');
- assert.deepEqual(JSON.parse(JSON.stringify(accepted.detail.welcome)),{outcome:'granted',code:'welcome-2026',amount:500});
+ assert.deepEqual(JSON.parse(JSON.stringify(accepted.detail.welcome)),{outcome:'granted',code:'welcome-2026',amount:500,balance:500});
 
  // Lost response -> GET shows current=true -> reconciles exactly once with welcome.outcome='unknown' and clears dialog error.
  const lost=await termsClientFixture();

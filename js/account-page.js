@@ -1366,7 +1366,7 @@
     if (!nodes.chipLedgerPagination && shouldLoadMore()) loadLedgerPage();
   }
 
-  async function loadChips(fresh){
+  async function loadChips(fresh, options){
     if (
       !currentUser ||
       !window ||
@@ -1381,9 +1381,11 @@
 
     if (chipsInFlight){ return chipsInFlight; }
 
+    var preserveBalance = options && Number.isSafeInteger(options.balance) && options.balance >= 0 ? options.balance : null;
     setBlockVisibility(nodes.chipPanel, true);
     setChipStatus(t('syncingChips', 'Syncing chips...'), 'info');
-    if (nodes.chipBalanceValue){ nodes.chipBalanceValue.textContent = '—'; }
+    if (preserveBalance !== null){ renderChipBalance({ balance: preserveBalance }); }
+    else if (nodes.chipBalanceValue){ nodes.chipBalanceValue.textContent = '—'; }
     if (nodes.chipLedgerList){ nodes.chipLedgerList.innerHTML = ''; }
     if (nodes.chipLedgerSpacer){ nodes.chipLedgerSpacer.style.height = '0px'; }
     if (nodes.chipLedgerEmpty){ nodes.chipLedgerEmpty.hidden = true; }
@@ -2346,10 +2348,12 @@
       welcomeOnboardingPending = false;
       if (welcome.outcome === 'granted' && Number.isSafeInteger(welcome.amount) && welcome.amount > 0){
         welcomeRecoveryPending = false;
+        setWelcomeBonusVisibility(false);
+        setWelcomeBonusStatus('', '');
         if (claimWelcomeConfirmedOnce(userKey)){
           setStatus(tf('welcomeBonusAutoGranted', { amount: formatBonusAmount(welcome.amount) }, 'Welcome Bonus: +{amount} CH added to your account.'), 'success');
         }
-        loadChips(true);
+        loadChips(true, Number.isSafeInteger(welcome.balance) && welcome.balance >= 0 ? { balance: welcome.balance } : undefined);
         await refreshWelcomeBonus(user);
         return;
       }

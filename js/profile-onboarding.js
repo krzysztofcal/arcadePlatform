@@ -30,6 +30,7 @@
   if(!raw||typeof raw!=='object'||allowed.indexOf(raw.outcome)===-1)return {outcome:'not_eligible'};
   var out={outcome:raw.outcome};
   if(raw.outcome==='granted'&&Number.isSafeInteger(raw.amount)&&raw.amount>0)out.amount=raw.amount;
+  if(raw.outcome==='granted'&&Number.isSafeInteger(raw.balance)&&raw.balance>=0)out.balance=raw.balance;
   if(typeof raw.code==='string'&&raw.code)out.code=raw.code;
   return out;
  }

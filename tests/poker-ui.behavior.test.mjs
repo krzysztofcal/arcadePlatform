@@ -990,12 +990,13 @@ test('poker lobby welcome bonus handles pending, one-time granted confirmation w
   await settle();
   assert.match(h.elements.pokerWelcomeBonusStatus.textContent, /Checking your Welcome Bonus/i);
 
-  // 3. Matching identity granted outcome shows one-time confirmation and refreshes balance + progression.
+  // 3. Matching identity granted outcome updates bankroll immediately from welcome.balance and refreshes balance + progression in background.
   const progBefore = progressionCalls;
   const balBefore = balanceCalls;
-  h.fireDocumentEvent('profile:terms-accepted', { userId, welcome: { outcome: 'granted', code: 'welcome-2026', amount: 500 } });
-  await settle();
+  h.fireDocumentEvent('profile:terms-accepted', { userId, welcome: { outcome: 'granted', code: 'welcome-2026', amount: 500, balance: 500 } });
   assert.equal(h.elements.pokerWelcomeBonusBanner.hidden, true);
+  assert.match(h.elements.pokerProgressBankroll.textContent, /500 CH/);
+  await settle();
   assert.equal(h.elements.pokerWelcomeBonusStatus.textContent, 'Welcome Bonus: +500 CH added to your account.');
   assert.ok(progressionCalls > progBefore);
   assert.ok(balanceCalls > balBefore);

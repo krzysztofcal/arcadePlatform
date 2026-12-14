@@ -608,10 +608,18 @@ async function tryFirstWelcome({
         klog("welcome_auto_grant_failed", { userId, code: "invalid_award_amount" });
         return { outcome: "pending_recovery" };
       }
+      const rawBalance = result.account?.balance;
+      const parsedBalance = typeof rawBalance === "number"
+        ? rawBalance
+        : typeof rawBalance === "string" && rawBalance.trim()
+          ? Number(rawBalance)
+          : Number.NaN;
+      const balance = Number.isSafeInteger(parsedBalance) && parsedBalance >= 0 ? parsedBalance : null;
       return {
         outcome: "granted",
         code: result.campaign?.code || campaignCode,
         amount,
+        ...(balance !== null ? { balance } : {}),
       };
     }
     if (result?.alreadyClaimed === true || result?.reason === "already_claimed") {

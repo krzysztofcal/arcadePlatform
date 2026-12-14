@@ -1694,20 +1694,32 @@ test("account welcome bonus handles pending, one-time granted confirmation, stal
   await flush();
   assert.equal(document.getElementById("accountStatus").textContent, "Signed in.");
 
-  // 3. Matching identity granted outcome (with preceding pending:false) triggers exactly ONE campaign refresh, shows one-time confirmation, and refreshes balance.
+  // 3. Matching identity granted outcome updates balance immediately from welcome.balance and hides panel while background reconcile runs.
+  let releaseBalance;
+  const heldBalance = new Promise((resolve) => { releaseBalance = resolve; });
+  const origFetchBalance = chipsClient.fetchBalance;
+  chipsClient.fetchBalance = () => {
+    balanceCalls += 1;
+    return heldBalance;
+  };
   currentBalance = 500;
   const beforeReads = campaignReads;
   const beforeBalanceCalls = balanceCalls;
   document.dispatchEvent({ type: "profile:welcome-pending", detail: { userId, pending: false } });
   document.dispatchEvent({
     type: "profile:terms-accepted",
-    detail: { userId, welcome: { outcome: "granted", code: "welcome-2026", amount: 500 } },
+    detail: { userId, welcome: { outcome: "granted", code: "welcome-2026", amount: 500, balance: 500 } },
   });
   await flush();
-  await flush();
-  await flush();
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "500");
+  assert.equal(document.getElementById("welcomeBonusPanel").hidden, true);
   assert.equal(document.getElementById("accountStatus").textContent, "Welcome Bonus: +500 CH added to your account.");
   assert.equal(document.getElementById("accountStatus").dataset.tone, "success");
+  releaseBalance({ balance: currentBalance });
+  chipsClient.fetchBalance = origFetchBalance;
+  await flush();
+  await flush();
+  await flush();
   assert.equal(document.getElementById("chipBalanceValue").textContent, "500");
   assert.equal(campaignReads, beforeReads + 1, "welcome-pending(false) + terms-accepted must trigger only one fetchBonusCampaigns");
   assert.ok(balanceCalls > beforeBalanceCalls);
