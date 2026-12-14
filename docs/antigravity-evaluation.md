@@ -388,3 +388,8 @@ than retrying indefinitely.
 - Root cause came from coordinator measurements on Stage (four parallel `calculate-xp` status calls of 10–16 s each with writes); agy implemented the plan without scope creep.
 - Independent review: agy-review `gemini-4-hydrogen-high`, round 1 two P3 (auth fast path user/TTL check, cache generation vs awards), fixed; round 2 NO_FINDINGS.
 - Token usage run 1: total 1,726,740 (input 1,613,756, output 112,984, thinking 83,330). Run 2 unknown. Coordinator overhead about 45 min (estimate).
+
+### Attempt 43 — #1511 web analytics inspection (Codex)
+
+- Antigravity read supplied excerpts only and made no edits. One pass in 18.606 s, measured externally. A shell separator typo caused a harmless missing-file warning while preparing excerpts. No retry.
+- Codex confirmed the second unfiltered Google tag configuration and missing withdrawal handling in the original code. The resulting fix covers both copies of the consent service. Estimated coordinator inspection and verification time was one minute, in parallel with other work. No observed delay. Worker-reported timing, both token counts and net savings unknown.
