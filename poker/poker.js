@@ -1466,7 +1466,35 @@
   }
 
   // ========== LOBBY PAGE ==========
+  function takeGuestReplay(){
+    try {
+      var raw = window.sessionStorage.getItem('poker:guestReplay');
+      if (!raw) return null;
+      window.sessionStorage.removeItem('poker:guestReplay');
+      var intent = JSON.parse(raw);
+      var navigation = window.performance.getEntriesByType('navigation')[0];
+      if (!navigation || navigation.type !== 'navigate' || !intent.nonce ||
+          intent.nonce !== new URLSearchParams(window.location.search).get('guestReplay')) return null;
+      return intent;
+    } catch (_err){ return null; }
+  }
+
+  function matchesGuestReplay(intent){
+    try {
+      var session = JSON.parse(window.sessionStorage.getItem('poker:guestSession'));
+      return intent.until > Date.now() && session && session.expiresAt > Date.now() &&
+        session.token && session.tableId === intent.tableId;
+    } catch (_err){ return false; }
+  }
+
   function initLobby(){
+    var guestReplay = takeGuestReplay();
+    var guestStarting = false;
+    window.addEventListener('pagehide', function(){ // xp-lifecycle-allow:poker-lobby-guest(2027-01-01)
+      guestReplay = null;
+      guestStarting = false;
+      if (guestPlayBtn) setLoading(guestPlayBtn, false);
+    });
     if (window.SupporterShop){
       var shopButton = document.getElementById('pokerSupporterShop');
       var heading = document.querySelector('#pokerModesView h1');
@@ -2573,6 +2601,7 @@
 
     function setLobbyIdentity(identity){
       if (lobbyIdentity === identity) return;
+      guestReplay = null;
       lobbyIdentity = identity;
       lobbyIdentityGeneration += 1;
       invalidateBonusCampaigns();
@@ -2606,7 +2635,12 @@
 
     async function checkAuth(){
       var checkGeneration = ++authCheckGeneration;
-      var token = await getAccessToken();
+      var bridge = getAuthBridge();
+      var token = null;
+      try {
+        if (bridge) token = await bridge.getAccessToken();
+        else guestReplay = null;
+      } catch (_err){ guestReplay = null; }
       if (checkGeneration !== authCheckGeneration) return false;
       if (!token){
         lobbyAuthenticated = false;
@@ -2632,8 +2666,12 @@
         } else {
           applyLobbyHash();
         }
+        var intent = guestReplay;
+        guestReplay = null;
+        if (intent && matchesGuestReplay(intent)) playAsGuest(intent);
         return false;
       }
+      guestReplay = null;
       // JWT subject is UI identity only; all authorization remains server-side.
       lobbyAuthenticated = true;
       setLobbyIdentity(getUserIdFromToken(token) || token);
@@ -2921,7 +2959,12 @@
       }
     }
 
-    async function playAsGuest(){
+    async function playAsGuest(intent){
+      if (guestStarting || lobbyAuthenticated) return;
+      var request = {};
+      guestStarting = request;
+      var generation = lobbyIdentityGeneration;
+      var navigating = false;
       setError(errorEl, null);
       if (guestPlayBtn) setLoading(guestPlayBtn, true);
       try {
@@ -2931,13 +2974,20 @@
         if (!res.ok || !data || data.ok !== true || !data.token || !data.tableId){
           throw new Error(data && data.error ? data.error : "guest_session_failed");
         }
-        storeGuestSession(data);
+        if (guestStarting !== request || lobbyAuthenticated || generation !== lobbyIdentityGeneration) return;
+        if (intent && !matchesGuestReplay(intent)) throw new Error('guest_replay_expired');
+        if (!storeGuestSession(data)) throw new Error('guest_storage_failed');
         navigateToPokerTable(data.tableId, { autoJoin: true, guest: true });
+        navigating = true;
       } catch (err){
+        if (guestStarting !== request || lobbyAuthenticated || generation !== lobbyIdentityGeneration) return;
         klog("poker_guest_session_error", { error: err && (err.message || err.code) ? (err.message || err.code) : "unknown" });
-        setError(errorEl, "Guest mode is temporarily unavailable");
+        setError(errorEl, t('pokerGuestRetry', 'Could not start a table. Try Play as guest again.'));
       } finally {
-        if (guestPlayBtn) setLoading(guestPlayBtn, false);
+        if (!navigating && guestStarting === request){
+          guestStarting = false;
+          if (guestPlayBtn) setLoading(guestPlayBtn, false);
+        }
       }
     }
 
@@ -3201,7 +3251,7 @@
       });
     }
     if (guestPlayBtn){
-      guestPlayBtn.addEventListener('click', playAsGuest);
+      guestPlayBtn.addEventListener('click', function(){ playAsGuest(); });
     }
     if (quickSeatBtn){
       quickSeatBtn.addEventListener('click', quickSeat);

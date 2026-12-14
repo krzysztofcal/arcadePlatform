@@ -226,6 +226,8 @@
   var PROGRESSION_URL = '/.netlify/functions/poker-progression';
   var wsClient = null;
   var currentAccessToken = null;
+  var guestReplayPending = false;
+  var guestReplayFailed = false;
   var currentGuestSession = null;
   var isGuestMode = false;
   var authWatchTimer = null;
@@ -2977,6 +2979,7 @@
   }
 
   function reconcileRebuyOperationFromSnapshot(authoritativeSnapshot){
+    if (isGuestMode) return;
     if (!authoritativeSnapshot || !state.currentUserId || !state.tableId || !Number.isInteger(state.youSeat) || !state.playerState) return false;
     if (!rebuyOperation) rebuyOperation = loadPendingRebuy();
     if (!rebuyOperation) return false;
@@ -6119,6 +6122,7 @@
   }
 
   function refreshRebuyBalance(){
+    if (isGuestMode) return;
     if (rebuyBalanceLoading || !els.rebuyBalance || !window.ChipsClient || typeof window.ChipsClient.fetchBalance !== 'function') return;
     rebuyBalanceLoading = true;
     var buyInLabel = currentTableBuyIn() == null ? 'table buy-in unavailable' : 'Buy-in: ' + formatNumber(currentTableBuyIn()) + ' CH';
@@ -6138,6 +6142,35 @@
     var playerState = state.playerState || null;
     var outOfChips = !!playerState && playerState.status === 'OUT_OF_CHIPS';
     var waiting = !!playerState && playerState.status === 'WAITING_NEXT_HAND';
+    if (isGuestMode){
+      els.rebuyPanel.hidden = !outOfChips;
+      if (!outOfChips) return;
+      var pl = document.documentElement.lang === 'pl';
+      els.rebuyPanel.dataset.guest = 'true';
+      els.rebuyBalance.hidden = true;
+      els.rebuyAccountLink.hidden = true;
+      els.rebuyTitle.textContent = pl ? 'Skończyły Ci się żetony' : "You're out of chips";
+      var unavailable = guestReplayFailed || !isWsReady() || state.reconnectGate;
+      els.rebuyCopy.textContent = unavailable
+        ? (pl ? 'Wróć do lobby i wybierz grę jako gość.' : 'Return to the lobby and choose Play as guest.')
+        : (pl ? 'Zagraj z botami przy nowym stole ze 100 tymczasowymi żetonami.' : 'Start a new table with 100 temporary chips against bots.');
+      els.rebuyBtn.hidden = false;
+      els.rebuyBtn.disabled = !!inactivityExit || guestReplayPending || unavailable;
+      els.rebuyBtn.textContent = guestReplayPending
+        ? (pl ? 'Przygotowujemy Twój stół…' : 'Setting up your table…')
+        : (pl ? 'Zagraj znów za darmo' : 'Play again for free');
+      els.rebuyLobbyBtn.disabled = els.rebuyWatchBtn.disabled = !!inactivityExit || guestReplayPending;
+      els.rebuyLobbyBtn.textContent = pl ? 'Wróć do lobby' : 'Return to lobby';
+      els.rebuyWatchBtn.textContent = pl ? 'Zaloguj się' : 'Sign in';
+      return;
+    }
+    if (els.rebuyPanel.dataset.guest){
+      delete els.rebuyPanel.dataset.guest;
+      els.rebuyBalance.hidden = false;
+      els.rebuyWatchBtn.disabled = false;
+      els.rebuyWatchBtn.textContent = 'Keep watching';
+      els.rebuyLobbyBtn.textContent = 'Return to lobby';
+    }
     var show = ((outOfChips && playerState.canRebuy === true) || (waiting && !!rebuyOperation)) && !rebuyPanelDismissed;
     if (els.rebuyBtn) els.rebuyBtn.hidden = waiting;
     if (inactivityExit) {
@@ -7262,6 +7295,11 @@
   }
 
   function leaveAndReturnToLobby(destination){
+    if (guestReplayPending) return Promise.resolve(null);
+    if (isGuestMode && (guestReplayFailed || !isWsReady()) && !inactivityExit){
+      navigateToLobby();
+      return Promise.resolve(null);
+    }
     if (inactivityExit) return Promise.resolve(null);
     if (spectatorJoinIntroActive) cancelSpectatorJoinIntro(false);
     clearHeroGiftDemo();
@@ -7297,8 +7335,43 @@
     });
   }
 
+  function replayGuest(){
+    if (guestReplayPending || guestReplayFailed || pendingLeaveNavigation || !currentGuestSession ||
+        !isWsReady() || state.reconnectGate || currentPlayerStatus() !== 'OUT_OF_CHIPS') return;
+    var generation = liveModeGeneration;
+    var session = currentGuestSession;
+    guestReplayPending = true;
+    renderRebuyPanel();
+    // A queued leave or a snapshot cannot confirm that the old seat was released.
+    return sendCommand('sendLeave', { tableId: state.tableId }).then(function(){
+      if (generation !== liveModeGeneration || session !== currentGuestSession || inactivityExit) return;
+      var destination = normalizeLeaveDestination();
+      try {
+        var stored = JSON.parse(window.sessionStorage.getItem('poker:guestSession'));
+        if (stored && stored.token === session.token && stored.tableId === session.tableId &&
+            stored.expiresAt > Date.now() && isWsReady() && !state.reconnectGate){
+          var nonce = window.crypto.randomUUID();
+          window.sessionStorage.setItem('poker:guestReplay', JSON.stringify({
+            tableId: session.tableId, nonce: nonce, until: Date.now() + 30000
+          }));
+          destination += '?guestReplay=' + nonce;
+        }
+      } catch (_err){} // Storage unavailable. The lobby still offers manual guest play.
+      window.location.replace(destination);
+    }).catch(function(){
+      if (generation !== liveModeGeneration || session !== currentGuestSession) return;
+      guestReplayPending = false;
+      guestReplayFailed = true;
+      renderRebuyPanel();
+    });
+  }
+
   function requestManualRebuy(source){
     if (inactivityExit) return false;
+    if (isGuestMode){
+      if (source !== 'auto') return replayGuest();
+      return;
+    }
     var requestedSource = normalizeRebuySource(source);
     if (!state.playerState || state.playerState.canRebuy !== true) return Promise.resolve();
     if (requestedSource === 'auto' && currentTableBuyIn() == null) return Promise.resolve();
@@ -7332,6 +7405,7 @@
   }
 
   function maybeTriggerAutoRebuy(){
+    if (isGuestMode) return;
     var playerState = state.playerState || null;
     if (!rebuyOperation) rebuyOperation = loadPendingRebuy();
     if (!isAutoRebuyEnabled()) return;
@@ -7484,6 +7558,7 @@
     if (els.rebuyBtn) els.rebuyBtn.addEventListener('click', requestManualRebuy);
     if (els.rebuyLobbyBtn) els.rebuyLobbyBtn.addEventListener('click', leaveAndReturnToLobby);
     if (els.rebuyWatchBtn) els.rebuyWatchBtn.addEventListener('click', function(){
+      if (isGuestMode) return openSignIn();
       rebuyPanelDismissed = true;
       renderRebuyPanel();
     });
@@ -7760,6 +7835,7 @@
     clearCelebration();
     resetWinStreakSession();
     liveModeGeneration += 1;
+    guestReplayPending = guestReplayFailed = false;
     authenticatedPreflightGeneration += 1;
     stopSnapshotRecoveryTimer();
     stopTurnClock();
