@@ -297,13 +297,21 @@ test("restart gate runbook commands parse and keep the first-deployment safety r
 test("release runs own their hold: prepare refuses foreign holds and fails fast, resume/abort only release their own", async () => {
   const { prepare, prepareStep, resume, abort, readOperation } = await import("../infra/vps/ws-restart-gate.mjs");
   const gate = (line) => (line === "RESTART_SAFE" ? { safe: true, line } : { safe: false, line: `RESTART_BLOCKED ${line}` });
-  // Wait only for running hands (one pot per hand) and transient work; any integrity reason stops at once.
-  assert.equal(prepareStep("hold", gate("drain_inactive,loadedHandsInProgress=2,dbHandsInProgress=2,invalidAmounts=2,restart_not_safe")), "wait");
+  // Wait only for running hands (at most one pot and one version mismatch per hand) and transient work; any integrity reason stops at once.
+  for (const line of [
+    "drain_inactive,loadedHandsInProgress=2,dbHandsInProgress=2,invalidAmounts=2,restart_not_safe",
+    "drain_inactive,loadedHandsInProgress=1,dbVersionMismatches=1",
+    "drain_inactive,loadedHandsInProgress=2,tableCommandsInFlight=2,dbHandsInProgress=2,dbVersionMismatches=2",
+    "drain_inactive,loadedHandsInProgress=1,dbHandsInProgress=2,dbVersionMismatches=2",
+    "drain_inactive,loadedHandsInProgress=2,dbHandsInProgress=2,invalidAmounts=2,dbVersionMismatches=2,restart_not_safe"
+  ]) assert.equal(prepareStep("hold", gate(line)), "wait", line);
   assert.equal(prepareStep("hold", gate("drain_inactive,tableCommandsInFlight=1,restart_not_safe")), "drain");
   for (const line of [
     "drain_inactive,loadedHandsInProgress=1,dbHandsInProgress=1,invalidAmounts=2", "drain_inactive,invalidAmounts=1",
+    "drain_inactive,loadedHandsInProgress=1,dbHandsInProgress=1,dbVersionMismatches=2", "drain_inactive,dbVersionMismatches=1",
+    "drain_inactive,loadedHandsInProgress=1,dbVersionMismatches=unknown",
     "drain_inactive,loadedHandsInProgress=1,balanceMismatches=1", "drain_inactive,loadedHandsInProgress=1,unresolvedRequests=1",
-    "drain_inactive,loadedHandsInProgress=1,dbVersionMismatches=1", "drain_inactive,loadedHandsInProgress=1,missingEscrow=1",
+    "drain_inactive,loadedHandsInProgress=1,missingEscrow=1",
     "drain_inactive,loadedHandsInProgress=1,humanSeatsOpen=1", "closedWithEscrow=1", "dbHandsInProgress=unknown,financial_unverified",
     "http_503", "presence_unverified", "gate_error"
   ]) assert.equal(prepareStep("hold", gate(line)), "stop", line);
@@ -340,7 +348,7 @@ test("release runs own their hold: prepare refuses foreign holds and fails fast,
 
   // Own hold: hold → drain → PREPARED, marker bound to the run and the prepared process.
   reset();
-  assert.equal((await prepare("7", host(["drain_inactive,loadedHandsInProgress=1,dbHandsInProgress=1,invalidAmounts=1", "drain_inactive", "stateWritesInFlight=1", "RESTART_SAFE"]))).line, "PREPARED");
+  assert.equal((await prepare("7", host(["drain_inactive,loadedHandsInProgress=1,dbHandsInProgress=1,invalidAmounts=1,dbVersionMismatches=1", "drain_inactive", "stateWritesInFlight=1", "RESTART_SAFE"]))).line, "PREPARED");
   assert.deepEqual([read(holdFile), readOperation(holdFile)], ["drain\n", { op: "7", pid: "100", stage: "prepared" }]);
   // A rerun of the same run continues while the prepared process still runs; another run or a changed process is refused untouched.
   assert.equal((await prepare("7", host(["RESTART_SAFE"]))).line, "PREPARED");
@@ -378,6 +386,7 @@ test("release runs own their hold: prepare refuses foreign holds and fails fast,
   // Integrity reasons fail fast; timeouts and gate errors also remove only this run's own hold.
   for (const [lines, line] of [
     [["drain_inactive,loadedHandsInProgress=1,balanceMismatches=1"], "RESTART_BLOCKED prepare_hold_stopped,drain_inactive,loadedHandsInProgress=1,balanceMismatches=1"],
+    [["drain_inactive,loadedHandsInProgress=1,dbVersionMismatches=2"], "RESTART_BLOCKED prepare_hold_stopped,drain_inactive,loadedHandsInProgress=1,dbVersionMismatches=2"],
     [["drain_inactive,loadedHandsInProgress=1"], "RESTART_BLOCKED prepare_hold_timeout,drain_inactive,loadedHandsInProgress=1"],
     [["drain_inactive", "tableCommandsInFlight=1"], "RESTART_BLOCKED prepare_drain_timeout,tableCommandsInFlight=1"],
     [[new Error("unreachable")], "RESTART_BLOCKED prepare_hold_stopped,gate_error"]
