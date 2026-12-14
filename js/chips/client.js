@@ -450,6 +450,7 @@
       body: JSON.stringify({ code: code }),
     }, expectedUserId);
     if (payload && payload.data && payload.data.claimed){
+      window.PokerEvents?.('poker_bonus_claim');
       emit('chips:tx-complete', payload.data);
     }
     return payload.data;

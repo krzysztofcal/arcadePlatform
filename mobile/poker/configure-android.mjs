@@ -199,7 +199,11 @@ export const GOOGLE_SIGNIN_DEPENDENCIES = [
 
 // Credential Manager pulls androidx.biometric, whose manifest requests biometric permissions that Google ID-token
 // sign-in never uses. Drop them in the merged manifest so the release permission allowlist stays unchanged.
-export const REMOVED_LIBRARY_PERMISSIONS = ['android.permission.USE_BIOMETRIC', 'android.permission.USE_FINGERPRINT'];
+export const REMOVED_LIBRARY_PERMISSIONS = [
+  'android.permission.USE_BIOMETRIC', 'android.permission.USE_FINGERPRINT',
+  'com.google.android.gms.permission.AD_ID', 'android.permission.ACCESS_ADSERVICES_AD_ID',
+  'android.permission.ACCESS_ADSERVICES_ATTRIBUTION', 'com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE'
+];
 export function removeUnusedLibraryPermissions(xml) {
   if (!/<manifest\b/.test(xml) || !xml.includes('<application')) throw new Error('Android template manifest missing');
   if (xml.includes('tools:node="remove"')) throw new Error('Library permissions already configured');
@@ -215,13 +219,24 @@ export function googleSignInResource(clientId) {
 
 // Pin to the OWNER-provisioned dedicated Spark project once its configuration is supplied.
 const FIREBASE_PROJECT_ID = 'arcade-poker-diagnostics';
-const FIREBASE_CRASHLYTICS_DEPENDENCIES = ['com.google.firebase:firebase-crashlytics:21.1.0'];
+const FIREBASE_DEPENDENCIES = ['com.google.firebase:firebase-crashlytics:21.1.0', 'com.google.firebase:firebase-analytics:24.0.0'];
 const CRASHLYTICS_GRADLE_CLASSPATH = 'com.google.firebase:firebase-crashlytics-gradle:3.0.8';
 // #1306 Gate F (OWNER GO 2026-12-02): both channels are eligible. Eligibility only allows the consent prompt;
 // Firebase/Crashlytics still starts only after the player's explicit consent (T014).
 export const DIAGNOSTICS_COLLECTION = Object.freeze({ stage: true, production: true });
 
+export const ANALYTICS_DISABLED_DEFAULTS = Object.freeze([
+  'firebase_analytics_collection_enabled', 'google_analytics_automatic_screen_reporting_enabled',
+  'google_analytics_adid_collection_enabled', 'google_analytics_default_allow_analytics_storage',
+  'google_analytics_default_allow_ad_storage', 'google_analytics_default_allow_ad_user_data',
+  'google_analytics_default_allow_ad_personalization_signals'
+]);
+
 const BACKUP_EXCLUDED_ITEMS = [
+  { domain: 'sharedpref', path: 'poker_analytics_consent.xml' },
+  { domain: 'sharedpref', path: 'com.google.android.gms.measurement.prefs.xml' },
+  { domain: 'database', path: 'google_app_measurement.db' },
+  { domain: 'database', path: 'google_app_measurement_local.db' },
   { domain: 'sharedpref', path: 'poker_diagnostics_consent.xml' },
   { domain: 'sharedpref', path: 'com.google.firebase.crashlytics.xml' },
   { domain: 'file', path: '.crashlytics.v3' },
@@ -278,6 +293,7 @@ public class PokerApplication extends Application {
             return;
         }
         PokerDiagnosticsPlugin.onApplicationCreate(this);
+        PokerAnalyticsPlugin.onApplicationCreate(this);
     }
 
     private static boolean isMainProcess(Context context) {
@@ -441,6 +457,7 @@ export function configureDiagnosticsManifest(xml, channel) {
     '<application android:name=".PokerApplication" android:dataExtractionRules="@xml/poker_diagnostics_data_extraction_rules" android:fullBackupContent="@xml/poker_diagnostics_full_backup_content"'
   );
   return out.replace('</application>', `<meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
+    ${ANALYTICS_DISABLED_DEFAULTS.map(name => `<meta-data android:name="${name}" android:value="false" />`).join('\n    ')}
     <meta-data android:name="poker_diagnostics_enabled" android:value="${DIAGNOSTICS_COLLECTION[channel]}" />
     <receiver android:name=".PokerDiagnosticsGateReceiver" android:enabled="false" android:exported="false" />
     <activity android:name=".PokerRestartActivity" android:exported="false" android:process=":restart" android:theme="@style/AppTheme.NoActionBar" android:excludeFromRecents="true" />
@@ -466,7 +483,13 @@ export function disableFirebaseAutoInit(xml) {
     <service android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService" android:enabled="false" tools:node="merge" />
     <receiver android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver" android:enabled="false" tools:node="merge" />
     <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" android:enabled="false" tools:node="merge" />
-    <service android:name="com.google.firebase.components.ComponentDiscoveryService" android:enabled="false" tools:node="merge" />
+    <service android:name="com.google.firebase.components.ComponentDiscoveryService" android:enabled="false" tools:node="merge">
+        <!-- Keep automatic analytics and Crashlytics breadcrumbs out of the diagnostics consent path. -->
+        <meta-data android:name="com.google.firebase.components:com.google.firebase.analytics.connector.internal.AnalyticsConnectorRegistrar" tools:node="remove" />
+    </service>
+    <receiver android:name="com.google.android.gms.measurement.AppMeasurementReceiver" android:enabled="false" tools:replace="android:enabled" />
+    <service android:name="com.google.android.gms.measurement.AppMeasurementService" android:enabled="false" tools:replace="android:enabled" />
+    <service android:name="com.google.android.gms.measurement.AppMeasurementJobService" android:enabled="false" tools:replace="android:enabled" />
     <service android:name="com.google.firebase.sessions.SessionLifecycleService" android:enabled="false" tools:node="merge" tools:replace="android:enabled" />
 </application>`
   );
@@ -564,7 +587,7 @@ if (isDirectRun()) {
   gradle = gradle.replace('versionCode 1', `versionCode ${version.code}`);
   const capacitorDependency = "    implementation project(':capacitor-android')\n";
   if (!gradle.includes(capacitorDependency)) throw new Error('Unexpected Android template dependencies');
-  gradle = gradle.replace(capacitorDependency, capacitorDependency + [...GOOGLE_SIGNIN_DEPENDENCIES, ...FIREBASE_CRASHLYTICS_DEPENDENCIES].map(dep => `    implementation "${dep}"\n`).join(''));
+  gradle = gradle.replace(capacitorDependency, capacitorDependency + [...GOOGLE_SIGNIN_DEPENDENCIES, ...FIREBASE_DEPENDENCIES].map(dep => `    implementation "${dep}"\n`).join(''));
   if (billing) gradle = gradle.replace(capacitorDependency, capacitorDependency + '    implementation "com.android.billingclient:billing:9.1.0"\n');
   const servicesBlock = /\ntry \{\n    def servicesJSON = file\('google-services\.json'\)[\s\S]*?\n\} catch\(Exception e\) \{[^}]*\}\s*$/;
   if (!servicesBlock.test(gradle)) throw new Error('Unexpected Android template Google Services block');
@@ -606,6 +629,7 @@ import com.getcapacitor.WebViewListener;`);
     protected void onCreate(Bundle savedInstanceState) {
         SplashScreen.installSplashScreen(this);
         registerPlugin(PokerAudioPlugin.class);
+        registerPlugin(PokerAnalyticsPlugin.class);
         registerPlugin(PokerGoogleSignInPlugin.class);
         registerPlugin(PokerDiagnosticsPlugin.class);
         super.onCreate(savedInstanceState);
@@ -669,7 +693,7 @@ import com.getcapacitor.WebViewListener;`);
   if (billing) activity = activity.replace('        registerPlugin(PokerDiagnosticsPlugin.class);',
     '        registerPlugin(PokerDiagnosticsPlugin.class);\n        registerPlugin(PokerSupportBillingPlugin.class);');
   await writeFile(activityFile, activity);
-  const plugins = ['PokerAudioPlugin', 'PokerGoogleSignInPlugin', 'PokerDiagnosticsPlugin'];
+  const plugins = ['PokerAudioPlugin', 'PokerAnalyticsPlugin', 'PokerGoogleSignInPlugin', 'PokerDiagnosticsPlugin'];
   if (billing) {
     plugins.push('PokerSupportBillingPlugin', 'PlayCheckoutFence');
     if (channel === 'stage') plugins.push('PlayBillingPreviewTarget');

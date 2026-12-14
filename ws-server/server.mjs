@@ -79,6 +79,7 @@ import { resolveSettledRevealDueAt } from "./poker/runtime/settled-reveal-timing
 import { loadBotClaimsRecoveryExecutorIfInactive } from "./poker/persistence/bot-claims-recovery-adapter.mjs";
 import { serializePokerLogPayload } from "./poker/observability/poker-log-policy.mjs";
 import {
+  createPokerActivityCounters,
   pokerLogRuntimeControl,
   setPokerLogRuntimeAuditLogger
 } from "./poker/observability/poker-log-runtime-control.mjs";
@@ -1208,6 +1209,12 @@ const botAutoplaySummaryTimer = setInterval(() => {
 }, botAutoplayLogSummaryMs);
 botAutoplaySummaryTimer.unref();
 
+const pokerActivity = createPokerActivityCounters();
+setInterval(() => {
+  const summary = pokerActivity.drain();
+  if (summary) klogSafe("ws_poker_activity_summary", summary);
+}, 5 * 60_000).unref();
+
 function flushSuppressedTerminalJanitorSummary() {
   if (suppressedTerminalJanitorCountsByReason.size === 0) return;
   const countsByReason = Object.fromEntries(
@@ -2081,6 +2088,8 @@ function sendResumeAck(ws, connState, { requestId = null, tableId }) {
 }
 
 function sendCommandResult(ws, connState, { requestId = null, tableId = null, status, reason = null, ...result }) {
+  // Count rejection responses, including retries, without retaining request IDs.
+  if (status === "rejected") pokerActivity.rejected();
   const frame = {
     version: "1.0",
     type: "commandResult",
@@ -3095,6 +3104,12 @@ function preparePublishedSettlementReveal(tableId, tableSnapshot, nowMs = Date.n
   }
   const dueAt = nowMs + settledRevealMs;
   settlementRevealDeadlineByTableId.set(tableId, { handId, dueAt });
+  // This path runs once per published settlement, before recipient fan-out.
+  pokerActivity.firstSettlement(
+    tableSnapshot.seats,
+    tableManager.persistedPokerState(tableId)?.handStartStacksByUserId,
+    tableSnapshot.handSettlement.settledAt
+  );
   return { handId, dueAt };
 }
 
@@ -5507,6 +5522,8 @@ wss.on("connection", (ws) => {
               });
               return joined;
             }
+            // Replay creates a fresh guest table too. Only the client knows the intent.
+            if (!runtimeExists) pokerActivity.guestJoined();
             const bootstrapped = tableManager.bootstrapHand(tableId, { nowMs: Date.now() });
             sendCommandResult(ws, connState, {
               requestId: frame.requestId ?? null,
@@ -5599,6 +5616,7 @@ wss.on("connection", (ws) => {
         })
       });
       if (joinResult?.accepted) void refreshTableGiftState(frame.__resolvedTableId).catch(() => {});
+      if (joinResult?.newHumanJoined === true) pokerActivity.accountJoined();
       if (joinResult?.newHumanJoined === true && Number.isInteger(joinResult.seatNo)) {
         runReactionObserverSafely("human_join", () => scheduleBotReactionCandidate(
           frame.__resolvedTableId,

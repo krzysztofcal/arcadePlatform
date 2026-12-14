@@ -72,8 +72,11 @@
     callbackError = null;
   } catch (_err){}
 
-  function cleanAuthCallback(){
+  function cleanAuthCallback(user){
     if (!callbackPending) return;
+    if (!window.MobilePoker && !recoveryPending){
+      window.PokerEvents?.(user && !authCallbackError ? 'poker_sign_in_ok' : 'poker_sign_in_failed');
+    }
     try {
       window.history.replaceState(null, '', window.location.pathname || '/account.html');
       callbackPending = false;
@@ -134,7 +137,7 @@
         hasSession: !!user,
         hasEmail: !!(user && user.email)
       });
-      cleanAuthCallback();
+      cleanAuthCallback(user);
       return user;
     }).catch(function(err){
       cleanAuthCallback();

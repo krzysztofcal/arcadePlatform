@@ -113,6 +113,8 @@ register("INFO", "persistence", [
   "ws_hole_cards_persist_written"
 ]);
 
+register("INFO", "gameplay", ["ws_poker_activity_summary"]);
+
 register("INFO", "session", [
   "ws_invalidated_prior_socket",
   "ws_session_rebound"
