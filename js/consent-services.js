@@ -38,6 +38,14 @@
     // Table, OAuth and replay links can contain private query/fragment values.
     var route = window.location.pathname || '/';
     var config = { allow_google_signals: false, allow_ad_personalization_signals: false };
+    // A landing page can be reached from a private table or OAuth callback.
+    if (document.referrer) {
+      config.page_referrer = window.location.origin + '/';
+      try {
+        var referrer = new URL(document.referrer);
+        if (/^https?:$/.test(referrer.protocol)) config.page_referrer = referrer.origin + '/';
+      } catch (_err) { /* Keep the safe fallback. */ }
+    }
     if (/^\/(?:account(?:\.html)?|poker(?:\/.*)?)$/.test(route)){
       config.page_referrer = window.location.origin + '/';
       var page = route.indexOf('/account') === 0 ? '/account.html'
