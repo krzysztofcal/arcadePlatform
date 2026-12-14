@@ -110,15 +110,18 @@ test('Automatic Welcome Bonus PostgreSQL transaction, onboarding survival, and a
   assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname), 'requires local disposable PostgreSQL');
   assert.match(target.pathname, /_test$/);
   const sql = postgres(dbUrl, { max: 4 });
-  t.after(() => sql.end({ timeout: 1 }));
   const deps = { executeSql: (q, p = []) => sql.unsafe(q, p), beginSql: (fn) => sql.begin(fn) };
   const [policyBefore] = await sql`select version, active from private.profile_terms_policy where singleton = true`;
-  await sql`update private.profile_terms_policy set active = true where singleton = true`;
   t.after(async () => {
-    if (policyBefore) {
-      await sql`update private.profile_terms_policy set version = ${policyBefore.version}, active = ${policyBefore.active} where singleton = true`;
+    try {
+      if (policyBefore) {
+        await sql`update private.profile_terms_policy set version = ${policyBefore.version}, active = ${policyBefore.active} where singleton = true`;
+      }
+    } finally {
+      await sql.end({ timeout: 1 });
     }
   });
+  await sql`update private.profile_terms_policy set active = true where singleton = true`;
 
   const cutoff = '2026-12-14T00:00:00.000Z';
   const createWelcome = async () => {
@@ -212,4 +215,45 @@ test('Automatic Welcome Bonus PostgreSQL transaction, onboarding survival, and a
   assert.deepEqual(failOutcome, { outcome: 'pending_recovery' });
   assert.equal((await sql`select count(*)::int as n from private.profile_terms_receipts where subject_kind='account' and subject_id=${failUser}`)[0].n, 1);
   assert.equal((await sql`select count(*)::int as n from public.bonus_claims where user_id=${failUser}`)[0].n, 0);
+
+  // 4. Concurrent account-lifecycle lock waits via assertAccountActive instead of failing 40001 in bonus_claims trigger.
+  const busyUser = randomUUID();
+  await sql`insert into auth.users (id, created_at, is_anonymous) values (${busyUser}, '2026-12-14T04:00:00.000Z', false)`;
+  await sql.begin((tx) => acceptTerms(tx, { kind: 'account', id: busyUser }, { version: policyBefore.version, requestId: 'busy-welcome-req-1' }));
+  const blockerHeld = gate();
+  const releaseBlocker = gate();
+  t.after(() => releaseBlocker.resolve());
+  const blockerTx = sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${'account-lifecycle:' + busyUser}, 0))`;
+    blockerHeld.resolve();
+    await releaseBlocker.promise;
+  });
+  await blockerHeld.promise;
+  const grantReady = gate();
+  const grantPromise = tryFirstWelcome({
+    userId: busyUser,
+    requestId: 'busy-welcome-req-1',
+    termsVersion: policyBefore.version,
+    env: { CHIPS_ENABLED: '1', WELCOME_AUTO_GRANT_CUTOFF_UTC: cutoff, WELCOME_AUTO_GRANT_CAMPAIGN_CODE: raceCampaign.code },
+    ...deps,
+    beginSql: async (fn) => sql.begin(async (tx) => {
+      const [{ pid }] = await tx`select pg_backend_pid() as pid`;
+      grantReady.resolve(pid);
+      return fn(tx);
+    }),
+  });
+  const grantPid = await grantReady.promise;
+  const waitDeadline = Date.now() + 10000;
+  while (true) {
+    const [{ blocked }] = await sql`select cardinality(pg_blocking_pids(${grantPid})) > 0 as blocked`;
+    if (blocked) break;
+    assert.ok(Date.now() < waitDeadline, 'auto grant must wait on account-lifecycle lock');
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  releaseBlocker.resolve();
+  await blockerTx;
+  const busyOutcome = await grantPromise;
+  assert.deepEqual(busyOutcome, { outcome: 'granted', code: raceCampaign.code, amount: 500 });
+  assert.equal((await sql`select balance::bigint as bal from public.chips_accounts where user_id=${busyUser}`)[0].bal, '500');
+  assert.equal((await sql`select count(*)::int as n from public.bonus_claims where user_id=${busyUser}`)[0].n, 1);
 });
