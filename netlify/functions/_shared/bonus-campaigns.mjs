@@ -525,13 +525,147 @@ limit 1;
   return rows?.[0] || null;
 }
 
+function resolveWelcomeAutoConfig(env = process.env) {
+  if (env?.CHIPS_ENABLED !== "1") return null;
+  const cutoffIso = parseAutoGrantCutoff(env?.WELCOME_AUTO_GRANT_CUTOFF_UTC);
+  if (!cutoffIso) return null;
+  const configuredCode = typeof env?.WELCOME_AUTO_GRANT_CAMPAIGN_CODE === "string"
+    ? env.WELCOME_AUTO_GRANT_CAMPAIGN_CODE.trim()
+    : "";
+  const campaignCode = configuredCode || DEFAULT_WELCOME_CAMPAIGN_CODE;
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(campaignCode)) return null;
+  return { cutoffIso, campaignCode };
+}
+
+/**
+ * Cheap read-only check used by onboarding GET/POST before triggering welcome-auto.
+ */
+async function checkFirstWelcomePending({
+  userId,
+  requestId = undefined,
+  termsVersion,
+  env = process.env,
+  executeSql: runSql = executeSql,
+  includeRequestId = false,
+  now = undefined,
+} = {}) {
+  const config = resolveWelcomeAutoConfig(env);
+  if (!config) return { outcome: "not_eligible" };
+  if (
+    typeof userId !== "string" || !WELCOME_UUID_RE.test(userId)
+    || typeof termsVersion !== "string" || !termsVersion || termsVersion.length > 64
+    || (requestId !== undefined && (typeof requestId !== "string" || !WELCOME_REQUEST_ID_RE.test(requestId)))
+  ) {
+    return { outcome: "not_eligible" };
+  }
+  const rows = await runSql(
+    `
+select
+  u.created_at as account_created_at,
+  u.is_anonymous as is_anonymous,
+  not exists (
+    select 1 from public.account_deletion_requests d where d.old_user_id = u.id
+  ) as account_active,
+  p.active as policy_active,
+  p.version as policy_version,
+  (
+    select count(*)::int
+    from private.profile_terms_receipts r_all
+    where r_all.subject_kind = 'account'
+      and r_all.subject_id = u.id::text
+  ) as receipt_count,
+  r.terms_version as receipt_version,
+  r.request_id as receipt_request_id,
+  r.account_user_id as receipt_account_user_id,
+  r.expires_at as receipt_expires_at,
+  exists (
+    select 1 from public.chips_transactions t
+    where t.user_id = u.id
+      and (
+        t.tx_type = 'WELCOME_BONUS'
+        or t.idempotency_key = ('welcome-bonus:' || u.id::text)
+        or (t.tx_type = 'PROMO_BONUS' and (t.metadata->>'campaign_type' = 'welcome' or t.idempotency_key like 'bonus:welcome%'))
+      )
+  ) as has_welcome_tx,
+  exists (
+    select 1 from public.bonus_claims bc
+    join public.bonus_campaigns c on c.id = bc.campaign_id
+    where bc.user_id = u.id and c.campaign_type = 'welcome'
+  ) as has_welcome_claim,
+  c.status as campaign_status,
+  c.starts_at as campaign_starts_at,
+  c.ends_at as campaign_ends_at,
+  c.eligibility_type as campaign_eligibility_type,
+  c.eligibility_config as campaign_eligibility_config
+from auth.users u
+cross join private.profile_terms_policy p
+left join private.profile_terms_receipts r
+  on r.subject_kind = 'account'
+ and r.subject_id = u.id::text
+ and r.terms_version = p.version
+left join public.bonus_campaigns c
+  on c.code = $2
+ and c.campaign_type = 'welcome'
+where u.id = $1::uuid
+  and p.singleton = true
+limit 1;
+`,
+    [userId, config.campaignCode],
+  );
+  const row = rows?.[0];
+  const createdAtIso = toIso(row?.account_created_at);
+  const receiptMatches = Boolean(
+    row
+    && row.is_anonymous === false
+    && row.account_active === true
+    && createdAtIso
+    && Date.parse(createdAtIso) >= Date.parse(config.cutoffIso)
+    && row.policy_active === true
+    && row.policy_version === termsVersion
+    && Number(row.receipt_count) === 1
+    && row.receipt_version === termsVersion
+    && typeof row.receipt_request_id === "string"
+    && WELCOME_REQUEST_ID_RE.test(row.receipt_request_id)
+    && (requestId === undefined || row.receipt_request_id === requestId)
+    && String(row.receipt_account_user_id || "").toLowerCase() === userId.toLowerCase()
+    && row.receipt_expires_at == null,
+  );
+  if (!receiptMatches) return { outcome: "not_eligible" };
+  if (row.has_welcome_tx === true || row.has_welcome_claim === true) {
+    return { outcome: "already_claimed" };
+  }
+  const currentMs = (now ? new Date(now) : new Date()).getTime();
+  const startsAtIso = toIso(row.campaign_starts_at);
+  const endsAtIso = toIso(row.campaign_ends_at);
+  if (
+    row.campaign_status !== "active"
+    || !startsAtIso
+    || Date.parse(startsAtIso) > currentMs
+    || (endsAtIso && Date.parse(endsAtIso) <= currentMs)
+  ) {
+    return { outcome: "not_eligible" };
+  }
+  const eligConfig = parseJsonObject(row.campaign_eligibility_config);
+  if (row.campaign_eligibility_type === "created_after") {
+    const threshold = toIso(eligConfig.created_at_gte || eligConfig.createdAfter || startsAtIso);
+    if (!threshold || Date.parse(createdAtIso) < Date.parse(threshold)) return { outcome: "not_eligible" };
+  } else if (row.campaign_eligibility_type === "created_before") {
+    const threshold = toIso(eligConfig.created_at_lte || eligConfig.createdBefore || startsAtIso);
+    if (!threshold || Date.parse(createdAtIso) > Date.parse(threshold)) return { outcome: "not_eligible" };
+  }
+  return {
+    outcome: "pending",
+    ...(includeRequestId ? { requestId: row.receipt_request_id } : {}),
+  };
+}
+
 /**
  * Attempts a one-time automatic Welcome Bonus grant outside the committed terms transaction.
  */
 async function tryFirstWelcome({
   userId,
   requestId,
-  termsVersion,
+  termsVersion = undefined,
   env = process.env,
   executeSql: runSql = executeSql,
   beginSql: begin = beginSql,
@@ -541,37 +675,35 @@ async function tryFirstWelcome({
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   now = undefined,
 } = {}) {
-  if (env?.CHIPS_ENABLED !== "1") return { outcome: "not_eligible" };
-  const cutoffIso = parseAutoGrantCutoff(env?.WELCOME_AUTO_GRANT_CUTOFF_UTC);
-  if (!cutoffIso) return { outcome: "not_eligible" };
+  const config = resolveWelcomeAutoConfig(env);
+  if (!config) return { outcome: "not_eligible" };
+  const { cutoffIso, campaignCode } = config;
+  const hasExplicitVersion = termsVersion !== undefined && termsVersion !== null;
   if (
     typeof userId !== "string" || !WELCOME_UUID_RE.test(userId)
     || typeof requestId !== "string" || !WELCOME_REQUEST_ID_RE.test(requestId)
-    || typeof termsVersion !== "string" || !termsVersion || termsVersion.length > 64
+    || (hasExplicitVersion && (typeof termsVersion !== "string" || !termsVersion || termsVersion.length > 64))
   ) {
-    return { outcome: "not_eligible" };
-  }
-  const configuredCode = typeof env?.WELCOME_AUTO_GRANT_CAMPAIGN_CODE === "string"
-    ? env.WELCOME_AUTO_GRANT_CAMPAIGN_CODE.trim()
-    : "";
-  const campaignCode = configuredCode || DEFAULT_WELCOME_CAMPAIGN_CODE;
-  if (!/^[a-z0-9][a-z0-9_-]*$/.test(campaignCode)) {
     return { outcome: "not_eligible" };
   }
 
   try {
     const proof = await fetchOnboardingWelcomeProof(userId, runSql);
+    const targetVersion = hasExplicitVersion ? termsVersion : proof?.policy_version;
     const createdAtIso = toIso(proof?.account_created_at);
     const eligibleOnboarding = Boolean(
       proof
+      && typeof targetVersion === "string"
+      && targetVersion.length > 0
+      && targetVersion.length <= 64
       && proof.is_anonymous === false
       && proof.account_active === true
       && createdAtIso
       && Date.parse(createdAtIso) >= Date.parse(cutoffIso)
       && proof.policy_active === true
-      && proof.policy_version === termsVersion
+      && proof.policy_version === targetVersion
       && Number(proof.receipt_count) === 1
-      && proof.receipt_version === termsVersion
+      && proof.receipt_version === targetVersion
       && proof.receipt_request_id === requestId
       && String(proof.receipt_account_user_id || "").toLowerCase() === userId.toLowerCase()
       && proof.receipt_expires_at == null,
@@ -639,6 +771,7 @@ export {
   buildBonusCampaignEntries,
   buildCampaignIdempotencyKey,
   buildClaimPeriodKey,
+  checkFirstWelcomePending,
   claimBonusCampaign,
   getBonusCampaignStatus,
   listBonusCampaignStatuses,
