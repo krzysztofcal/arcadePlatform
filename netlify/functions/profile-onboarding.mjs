@@ -1,8 +1,8 @@
-import {baseHeaders,corsHeaders,extractBearerToken,verifySupabaseJwt,beginSql,klog} from './_shared/supabase-admin.mjs';
+import {baseHeaders,corsHeaders,extractBearerToken,verifySupabaseJwt,beginSql,executeSql,klog} from './_shared/supabase-admin.mjs';
 import {verifyToken} from '../../ws-server/poker/auth/verify-token.mjs';
 import {readTermsStatus,acceptTerms} from '../../shared/profile-terms.mjs';
 import {PUBLIC_AVATAR_VARIANTS} from '../../shared/profile-avatar-projection.mjs';
-import {tryFirstWelcome} from './_shared/bonus-campaigns.mjs';
+import {checkFirstWelcomePending,tryFirstWelcome} from './_shared/bonus-campaigns.mjs';
 import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 export function createOnboardingHandler(deps={}){
  const env=deps.env||process.env;
@@ -29,11 +29,33 @@ export function createOnboardingHandler(deps={}){
    if(event.httpMethod==='POST'){
     if(typeof event.body==='string'&&event.body.length>1024)return reply(413,{error:'invalid_request'});
     try{body=JSON.parse(event.body||'{}');}catch{return reply(400,{error:'invalid_json'});}
-    if(!body||Array.isArray(body)||typeof body!=='object'||body.action!=='acceptTerms'||Object.keys(body).some(k=>!['action','version','requestId'].includes(k)))return reply(400,{error:'invalid_request'});
+    if(!body||Array.isArray(body)||typeof body!=='object'||body.action!=='acceptTerms'||Object.keys(body).some(k=>!['action','version','requestId','welcomeMode'].includes(k)))return reply(400,{error:'invalid_request'});
+    if(body.welcomeMode!==undefined&&body.welcomeMode!=='deferred')return reply(400,{error:'invalid_request'});
    }
+   const deferredWelcome=event.httpMethod==='POST'&&body.welcomeMode==='deferred';
+   const checkPending=deps.checkFirstWelcomePending||checkFirstWelcomePending;
+   const runSql=deps.executeSql||executeSql;
    const state=await (deps.beginSql||beginSql)(tx=>event.httpMethod==='GET'?readTermsStatus(tx,principal):acceptTerms(tx,principal,body));
    let welcome;
-   if(event.httpMethod==='POST'){
+   if(event.httpMethod==='GET'&&principal.kind==='account'&&state.current===true){
+    try{
+     const checked=await checkPending({userId:principal.id,termsVersion:state.version,env,executeSql:runSql,includeRequestId:true,...(deps.now!==undefined?{now:deps.now}:{})});
+     if(checked?.outcome==='pending'&&checked.requestId)welcome=checked;
+    }catch(checkError){
+     klog('welcome_auto_check_failed',{code:checkError?.code||'unavailable'});
+    }
+   }else if(event.httpMethod==='POST'&&deferredWelcome){
+    if(principal.kind==='account'){
+     try{
+      welcome=await checkPending({userId:principal.id,requestId:body.requestId,termsVersion:state.version,env,executeSql:runSql,...(deps.now!==undefined?{now:deps.now}:{})});
+     }catch(checkError){
+      klog('welcome_auto_check_failed',{code:checkError?.code||'unavailable'});
+      welcome={outcome:'pending'};
+     }
+    }else{
+     welcome={outcome:'not_eligible'};
+    }
+   }else if(event.httpMethod==='POST'){
     welcome=principal.kind==='account'
      ? await (deps.tryFirstWelcome||tryFirstWelcome)({
         userId:principal.id,

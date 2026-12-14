@@ -90,7 +90,54 @@ async function createHandler(ns = 'test:cors') {
   const options = await handler({ httpMethod: 'OPTIONS', headers: { origin: 'https://allowed.test' } });
   assert.equal(options.statusCode, 204);
   assert.equal(options.headers['access-control-allow-origin'], 'https://allowed.test');
+  assert.equal(options.headers['access-control-max-age'], '7200');
   assert.equal(options.headers.Vary, 'Origin');
+
+  // Test 1b: Pinned https://localhost origin + OPTIONS skips DB init until SQL is actually executed
+  assert.equal(
+    buildCorsHeaders({ origin: 'https://localhost', policy: prodFunctionsPolicy })['access-control-max-age'],
+    '7200'
+  );
+  const previousDbUrl = process.env.SUPABASE_DB_URL;
+  const previousChips = process.env.CHIPS_ENABLED;
+  const previousCors = process.env.XP_CORS_ALLOW;
+  const previousLog = console.log;
+  const klogs = [];
+  process.env.SUPABASE_DB_URL = 'postgresql://postgres:test@127.0.0.1:59999/test';
+  process.env.CHIPS_ENABLED = '1';
+  process.env.XP_CORS_ALLOW = 'https://allowed.test';
+  console.log = (...args) => klogs.push(args.join(' '));
+  let adminMod;
+  try {
+    const cacheTag = '?b1=' + Date.now();
+    adminMod = await import('../netlify/functions/_shared/supabase-admin.mjs' + cacheTag);
+    const onboarding = await import('../netlify/functions/profile-onboarding.mjs' + cacheTag);
+    const campaigns = await import('../netlify/functions/bonus-campaigns.mjs' + cacheTag);
+    const profileMe = await import('../netlify/functions/profile-me.mjs' + cacheTag);
+    for (const fn of [onboarding.legacyHandler, campaigns.legacyHandler, profileMe.legacyHandler]) {
+      const res = await fn({ httpMethod: 'OPTIONS', headers: { origin: 'https://allowed.test' } });
+      assert.equal(res.statusCode, 204);
+      assert.equal(res.headers['access-control-allow-origin'], 'https://allowed.test');
+      assert.equal(res.headers['access-control-max-age'], '7200');
+    }
+    assert.equal(
+      klogs.some((line) => line.includes('chips_db_client_init') || line.includes('chips_db_url_missing') || line.includes('auth_jwt_secret_missing')),
+      false,
+      'OPTIONS preflight must not initialize DB client or emit auth secret missing logs'
+    );
+    await assert.rejects(adminMod.executeSql('select 1'), /ECONNREFUSED|connect/i);
+    assert.equal(
+      klogs.some((line) => line.includes('chips_db_client_init')),
+      true,
+      'lazy DB client initializes on first non-OPTIONS SQL call'
+    );
+  } finally {
+    console.log = previousLog;
+    if (adminMod?.closeSql) await adminMod.closeSql();
+    if (previousDbUrl === undefined) delete process.env.SUPABASE_DB_URL; else process.env.SUPABASE_DB_URL = previousDbUrl;
+    if (previousChips === undefined) delete process.env.CHIPS_ENABLED; else process.env.CHIPS_ENABLED = previousChips;
+    if (previousCors === undefined) delete process.env.XP_CORS_ALLOW; else process.env.XP_CORS_ALLOW = previousCors;
+  }
 
   // Test 2: Blocked origin should be rejected with 403
   const blocked = await handler({

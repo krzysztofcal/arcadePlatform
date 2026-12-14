@@ -1694,20 +1694,32 @@ test("account welcome bonus handles pending, one-time granted confirmation, stal
   await flush();
   assert.equal(document.getElementById("accountStatus").textContent, "Signed in.");
 
-  // 3. Matching identity granted outcome (with preceding pending:false) triggers exactly ONE campaign refresh, shows one-time confirmation, and refreshes balance.
+  // 3. Matching identity granted outcome updates balance immediately from welcome.balance and hides panel while background reconcile runs.
+  let releaseBalance;
+  const heldBalance = new Promise((resolve) => { releaseBalance = resolve; });
+  const origFetchBalance = chipsClient.fetchBalance;
+  chipsClient.fetchBalance = () => {
+    balanceCalls += 1;
+    return heldBalance;
+  };
   currentBalance = 500;
   const beforeReads = campaignReads;
   const beforeBalanceCalls = balanceCalls;
   document.dispatchEvent({ type: "profile:welcome-pending", detail: { userId, pending: false } });
   document.dispatchEvent({
     type: "profile:terms-accepted",
-    detail: { userId, welcome: { outcome: "granted", code: "welcome-2026", amount: 500 } },
+    detail: { userId, welcome: { outcome: "granted", code: "welcome-2026", amount: 500, balance: 500 } },
   });
   await flush();
-  await flush();
-  await flush();
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "500");
+  assert.equal(document.getElementById("welcomeBonusPanel").hidden, true);
   assert.equal(document.getElementById("accountStatus").textContent, "Welcome Bonus: +500 CH added to your account.");
   assert.equal(document.getElementById("accountStatus").dataset.tone, "success");
+  releaseBalance({ balance: currentBalance });
+  chipsClient.fetchBalance = origFetchBalance;
+  await flush();
+  await flush();
+  await flush();
   assert.equal(document.getElementById("chipBalanceValue").textContent, "500");
   assert.equal(campaignReads, beforeReads + 1, "welcome-pending(false) + terms-accepted must trigger only one fetchBonusCampaigns");
   assert.ok(balanceCalls > beforeBalanceCalls);
@@ -1756,4 +1768,54 @@ test("account welcome bonus handles pending, one-time granted confirmation, stal
   assert.equal(document.getElementById("welcomeBonusPanel").hidden, true);
   assert.equal(document.getElementById("accountStatus").textContent, "Steady");
   assert.ok(balanceCalls > balBeforeUnknown);
+});
+
+test("account loadChips renders welcome.balance immediately even while initial fetchBalance is in flight and queues a fresh reconcile", async () => {
+  const userId = "00000000-0000-4000-8000-000000000111";
+  let releaseFirst;
+  let balanceCalls = 0;
+  const chipsClient = {
+    fetchBalance() {
+      balanceCalls += 1;
+      if (balanceCalls === 1) {
+        return new Promise((resolve) => { releaseFirst = resolve; });
+      }
+      return Promise.resolve({ balance: 500 });
+    },
+    fetchLedger() {
+      return Promise.resolve({ items: [], nextCursor: null });
+    },
+    fetchBonusCampaigns() {
+      return Promise.resolve({ items: [] });
+    },
+  };
+  const { windowObj, document } = buildAccountReadContext(chipsClient);
+  const context = vm.createContext({
+    window: windowObj,
+    document,
+    requestAnimationFrame: windowObj.requestAnimationFrame,
+    CustomEvent: function (type, opts) {
+      this.type = type;
+      this.detail = opts && opts.detail;
+    },
+  });
+  vm.runInContext(source, context);
+  await flush();
+  await flush();
+  assert.equal(balanceCalls, 1, "initial loadChips should be in flight");
+
+  // Granted welcome arrives while initial pre-grant fetchBalance is still in flight.
+  document.dispatchEvent({
+    type: "profile:terms-accepted",
+    detail: { userId, welcome: { outcome: "granted", code: "welcome-2026", amount: 500, balance: 500 } },
+  });
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "500", "immediate balance renders before chipsInFlight returns");
+
+  // Stale pre-grant response (0) resolves: must not overwrite 500, and must trigger queued fresh fetch (500).
+  releaseFirst({ balance: 0 });
+  await flush();
+  await flush();
+  await flush();
+  assert.equal(balanceCalls, 2, "queued fresh reconcile runs after in-flight request completes");
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "500");
 });

@@ -6,6 +6,9 @@
   var nodes = {};
   var currentUser = null;
   var chipsInFlight = null;
+  var chipsRefreshQueued = false;
+  var chipsQueuedBalance = null;
+  var chipsRefreshGeneration = 0;
   var welcomeBonusInFlight = null;
   var publicProfileInFlight = null;
   var pokerProjectionInFlight = null;
@@ -906,6 +909,9 @@
   }
 
   function clearChips(){
+    chipsRefreshGeneration += 1;
+    chipsRefreshQueued = false;
+    chipsQueuedBalance = null;
     if (nodes.chipBalanceValue){ nodes.chipBalanceValue.textContent = '—'; }
     if (nodes.chipLedgerList){ nodes.chipLedgerList.innerHTML = ''; }
     if (nodes.chipLedgerSpacer){ nodes.chipLedgerSpacer.style.height = '0px'; }
@@ -1366,7 +1372,7 @@
     if (!nodes.chipLedgerPagination && shouldLoadMore()) loadLedgerPage();
   }
 
-  async function loadChips(fresh){
+  async function loadChips(fresh, options){
     if (
       !currentUser ||
       !window ||
@@ -1379,11 +1385,24 @@
       return;
     }
 
-    if (chipsInFlight){ return chipsInFlight; }
+    var preserveBalance = options && Number.isSafeInteger(options.balance) && options.balance >= 0 ? options.balance : null;
+    if (preserveBalance !== null){
+      setBlockVisibility(nodes.chipPanel, true);
+      renderChipBalance({ balance: preserveBalance });
+    }
+    if (chipsInFlight){
+      if (fresh === true){
+        chipsRefreshGeneration += 1;
+        chipsRefreshQueued = true;
+        if (preserveBalance !== null){ chipsQueuedBalance = preserveBalance; }
+      }
+      return chipsInFlight;
+    }
 
+    var refreshGen = ++chipsRefreshGeneration;
     setBlockVisibility(nodes.chipPanel, true);
     setChipStatus(t('syncingChips', 'Syncing chips...'), 'info');
-    if (nodes.chipBalanceValue){ nodes.chipBalanceValue.textContent = '—'; }
+    if (preserveBalance === null && nodes.chipBalanceValue){ nodes.chipBalanceValue.textContent = '—'; }
     if (nodes.chipLedgerList){ nodes.chipLedgerList.innerHTML = ''; }
     if (nodes.chipLedgerSpacer){ nodes.chipLedgerSpacer.style.height = '0px'; }
     if (nodes.chipLedgerEmpty){ nodes.chipLedgerEmpty.hidden = true; }
@@ -1403,10 +1422,13 @@
         if (!balance){
           balance = await window.ChipsClient.fetchBalance();
         }
+        if (refreshGen !== chipsRefreshGeneration) return;
         renderChipBalance(balance);
         await loadLedgerPage();
+        if (refreshGen !== chipsRefreshGeneration) return;
         setChipStatus('', '');
       } catch (err){
+        if (refreshGen !== chipsRefreshGeneration) return;
         if (err && (err.status === 404 || err.code === 'not_found')){
           clearChips();
           setChipStatus(t('chipsUnavailable', 'Chips are not available right now.'), 'info');
@@ -1421,6 +1443,12 @@
         setChipStatus(t('chipsLoadError', 'Could not load chips right now.'), 'error');
       } finally {
         chipsInFlight = null;
+        if (chipsRefreshQueued){
+          var queuedBalance = chipsQueuedBalance;
+          chipsRefreshQueued = false;
+          chipsQueuedBalance = null;
+          loadChips(true, queuedBalance !== null ? { balance: queuedBalance } : undefined);
+        }
       }
     })();
 
@@ -2346,10 +2374,12 @@
       welcomeOnboardingPending = false;
       if (welcome.outcome === 'granted' && Number.isSafeInteger(welcome.amount) && welcome.amount > 0){
         welcomeRecoveryPending = false;
+        setWelcomeBonusVisibility(false);
+        setWelcomeBonusStatus('', '');
         if (claimWelcomeConfirmedOnce(userKey)){
           setStatus(tf('welcomeBonusAutoGranted', { amount: formatBonusAmount(welcome.amount) }, 'Welcome Bonus: +{amount} CH added to your account.'), 'success');
         }
-        loadChips(true);
+        loadChips(true, Number.isSafeInteger(welcome.balance) && welcome.balance >= 0 ? { balance: welcome.balance } : undefined);
         await refreshWelcomeBonus(user);
         return;
       }
