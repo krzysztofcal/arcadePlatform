@@ -358,3 +358,8 @@ than retrying indefinitely.
   - The fix commits then got an OWNER-requested Codex review (`gpt-6.3-astra`), three rounds: a P1 and a P2 in non-ASCII path matching, and a P2 in the guard test. The coordinator fixed them so that non-ASCII paths are never T0 and never treated as owned.
   - #1500 and #1501: one Claude Code round each, P0–P2 0.
 - Coordinator overhead: about 4 h, including the post-merge diagnosis and a squash-merge restack (estimate). Coordinator tokens unknown. The auto-mode classifier blocked the coordinator from editing the merge rules in `AGENTS.md`/`CLAUDE.md`, so that text stays with the OWNER.
+
+### Attempt 40 — #1511 operator interpretation check (Codex)
+
+- Text only, no checkout access. Verified all four read tools and limits of an empty Crashlytics report against Firebase documentation and the actual tool list. Accepted first pass with no rework. No plan or code authorship.
+- CLI wall time 14.324 s measured, worker time unknown. Off critical path with no observed delay during parallel source checks. Coordinator preparation and verification estimated at about one minute from checking tool definitions and output. Coordinator and worker tokens unknown, savings unknown.
