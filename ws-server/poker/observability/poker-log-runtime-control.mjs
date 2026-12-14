@@ -239,6 +239,36 @@ export function createPokerLogRuntimeControl({
   };
 }
 
+// One process-local window. No user, hand, request or table keys survive a call.
+export function createPokerActivityCounters(now = Date.now) {
+  const startedAt = now();
+  let fromMs = startedAt;
+  let guestJoins = 0, accountJoins = 0, busts = 0, rejectedResults = 0;
+  return {
+    guestJoined() { guestJoins++; },
+    accountJoined() { accountJoins++; },
+    rejected() { rejectedResults++; },
+    firstSettlement(seats, startingStacks, settledAt) {
+      // Ignore restored hands from before startup and players already sitting out.
+      if (!(Date.parse(settledAt) >= startedAt) || !Array.isArray(seats)) return;
+      for (const seat of seats) {
+        if (seat?.status !== "OUT_OF_CHIPS" || seat.isBot === true) continue;
+        const start = startingStacks?.[seat.userId];
+        if (Number.isSafeInteger(start) && start > 0) busts++;
+      }
+    },
+    drain() {
+      const toMs = now();
+      const summary = guestJoins || accountJoins || busts || rejectedResults
+        ? { fromMs, toMs, guestJoins, accountJoins, busts, rejectedResults }
+        : null;
+      fromMs = toMs;
+      guestJoins = accountJoins = busts = rejectedResults = 0;
+      return summary;
+    }
+  };
+}
+
 let auditLogger = () => {};
 export const pokerLogRuntimeControl = createPokerLogRuntimeControl({
   audit: (...args) => auditLogger(...args)

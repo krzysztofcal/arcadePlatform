@@ -1604,10 +1604,13 @@
     nodes.googleSignIn.setAttribute('aria-busy', 'true');
     setStatus(t('googleSigningIn', 'Connecting to Google…'), 'info');
     Promise.resolve().then(function(){ return auth.signInWithGoogle(); }).then(function(){
+      // WWW success is measured on return from the provider, never on redirect.
+      if (window.MobilePoker && window.MobilePoker.nativeGoogle) window.PokerEvents?.('poker_sign_in_ok');
       // Reset before navigation so browser Back restores a usable form.
       resetGoogleButton();
       setStatus('', '');
     }).catch(function(error){
+      window.PokerEvents?.('poker_sign_in_failed');
       setStatus(googleErrorMessage(error && error.message), 'error');
       resetGoogleButton();
     });
@@ -1635,6 +1638,7 @@
 
     setStatus(t('signingIn', 'Signing in...'), 'info');
     auth.signIn(email, password).then(function(res){
+      window.PokerEvents?.(res && res.data && res.data.session && !res.error ? 'poker_sign_in_ok' : 'poker_sign_in_failed');
       var user = res && res.data && res.data.user ? res.data.user : null;
       if (user){
         setStatus(t('signedInSuccessfully', 'Signed in successfully.'), 'success', 'auth');
@@ -1643,6 +1647,7 @@
         setStatus(t('signedInRedirecting', 'Signed in. Redirecting...'), 'success', 'auth');
       }
     }).catch(function(err){
+      window.PokerEvents?.('poker_sign_in_failed');
       var msg = err && err.message ? String(err.message) : t('signInError', 'Could not sign in. Please try again.');
       setStatus(msg, 'error');
     });
