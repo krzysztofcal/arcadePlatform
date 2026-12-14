@@ -28,6 +28,7 @@ This is a real-time gaming platform (poker + arcade), not a typical CRUD app.
 - **DB Stage Migrations**: `.github/workflows/db-stage-apply-pr.yml` (wymaga jawnego `workflow_dispatch` z `main`, operacja `apply` uruchamiana przez OWNERA dla dokładnego zatwierdzonego `sourceSha` i zestawu migracji w środowisku `stage-automation`).
 - **Release Record**: `.github/workflows/release-record.yml` (rejestr wersji; `publish=true` requires direct OWNER dispatch or the verified OWNER WWW publication chain; never deploys).
 - **Android / Google Play**: Separate publishing track with independent review and signing.
+  - **Excluded markets (mandatory reminder):** Google Play classifies Arcade Poker as simulated gambling (Play notice of 14 Dec 2026). Whenever you prepare or ask the OWNER for any Play change touching distribution (new track or release, country/region targeting, production rollout, store listing, pricing, appeals), remind the OWNER to keep **Algeria, Iran, South Korea, Libya, Qatar, Syria and Yemen** excluded on every track and not to appeal without a Korean GRAC rating. Details: [docs/google-play-production-internal.md](docs/google-play-production-internal.md#excluded-markets).
 
 ### OWNER device for manual steps
 - The OWNER performs OWNER-only manual steps (Netlify discard/publish scripts, `gh`, Supabase CLI) from an **Android phone in Termux**, not a desktop. `netlify`, `supabase`, `gh` and `git` are already logged in there; Node may need `pkg install nodejs`. Mobile GitHub UI covers workflow dispatch and Environment approval.
