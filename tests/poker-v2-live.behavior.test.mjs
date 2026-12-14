@@ -119,6 +119,7 @@ function createHarness(options = {}){
     'pokerV2AutoRebuyConfirmModal', 'pokerV2AutoRebuyConfirmTitle', 'pokerV2AutoRebuyConfirmCopy', 'pokerV2AutoRebuyConfirmYes', 'pokerV2AutoRebuyConfirmCancel',
     'pokerV2ReactionControl', 'pokerV2ReactionBtn', 'pokerV2ReactionMenu',
     'pokerReactionHistory', 'pokerReactionHistoryToggle', 'pokerReactionHistoryCount', 'pokerReactionHistoryPanel', 'pokerReactionHistoryList',
+    'pokerGuestInvite', 'pokerGuestInviteCopy', 'pokerGuestSignIn',
     'pokerV2RebuyPanel', 'pokerV2RebuyTitle', 'pokerV2RebuyCopy', 'pokerV2RebuyBalance', 'pokerV2RebuyBtn', 'pokerV2RebuyLobbyBtn', 'pokerV2RebuyWatchBtn', 'pokerV2RebuyAccountLink',
     'pokerV2ClosedTableModal', 'pokerV2ClosedTableTitle', 'pokerV2ClosedTableCountdown',
     'pokerV2DemoPill', 'pokerV2FoldBtn', 'pokerV2PrimaryBtn', 'pokerV2AmountBtn',
@@ -271,11 +272,13 @@ function createHarness(options = {}){
   const sandbox = {
     Image: ThemeImage,
     window: {
+      crypto: { randomUUID: () => 'replay-nonce' },
       innerWidth: Number.isFinite(options.innerWidth) ? options.innerWidth : 320,
       innerHeight: Number.isFinite(options.innerHeight) ? options.innerHeight : 640,
       addEventListener(type, fn){ windowEvents[type] = windowEvents[type] || []; windowEvents[type].push(fn); },
       removeEventListener(type, fn){ windowEvents[type] = (windowEvents[type] || []).filter((handler) => handler !== fn); },
       location: {
+        replace(url){ this.href = url; },
         search: typeof options.search === 'string' ? options.search : '?tableId=table-1',
         href: ''
       },
@@ -2834,6 +2837,49 @@ test('poker v2 confirms the authoritative buy-in before enabling auto-rebuy and 
   assert.equal(JSON.parse(harness.getLocalStorage(preferenceKey)).enabled, false);
   const disabledHeroSeat = harness.elements.pokerSeatLayer.children.find((node) => /poker-seat--hero/.test(node.className));
   assert.equal(findChildByClass(disabledHeroSeat, 'poker-auto-rebuy-indicator'), undefined);
+});
+
+test('guest replay waits for accepted leave once, regardless of funded capability', async () => {
+  for (const outcome of ['accepted', 'disabled-capability', 'lost-ack', 'sign-in']) {
+    const canRebuy = outcome !== 'disabled-capability';
+    let finish;
+    const harness = createHarness({
+      token: null, search: '?tableId=table-1&guest=1',
+      guestSession: { token: 'guest-token', tableId: 'table-1', expiresAt: Date.now() + 60_000 },
+      enableQueuedLeave: true,
+      sendLeave: () => new Promise((resolve, reject) => { finish = outcome === 'lost-ack' ? reject : resolve; })
+    });
+    harness.fireDomContentLoaded();
+    await harness.flush();
+    const ws = harness.getCreateOptions();
+    ws.onStatus('auth_ok', { roomId: 'table-1' });
+    await harness.flush();
+    ws.onSnapshot(autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy }));
+    await harness.flush();
+    assert.equal(harness.elements.pokerV2RebuyPanel.hidden, false);
+    if (outcome === 'sign-in') {
+      harness.elements.pokerGuestSignIn.click();
+      assert.equal(harness.windowLocation.href, '/account.html');
+      assert.equal(harness.rebuyPayloads.length, 0);
+      assert.equal(harness.getSessionStorage('poker:guestReplay'), null);
+      continue;
+    }
+    harness.elements.pokerV2RebuyBtn.click();
+    harness.elements.pokerV2RebuyBtn.click();
+    assert.equal(harness.rebuyPayloads.length, 0);
+    assert.equal(harness.leavePayloads.length, 1);
+    assert.equal(harness.getSessionStorage('poker:guestReplay'), null);
+    finish();
+    await harness.flush();
+    if (outcome === 'lost-ack') {
+      harness.elements.pokerV2RebuyLobbyBtn.click();
+      assert.equal(harness.windowLocation.href, '/poker/');
+      assert.equal(harness.getSessionStorage('poker:guestReplay'), null);
+      continue;
+    }
+    assert.equal(harness.windowLocation.href, '/poker/?guestReplay=replay-nonce');
+    assert.equal(JSON.parse(harness.getSessionStorage('poker:guestReplay')).tableId, 'table-1');
+  }
 });
 
 test('poker v2 never renders the auto-rebuy indicator for a guest hero', async () => {

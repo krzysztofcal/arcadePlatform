@@ -339,6 +339,11 @@ than retrying indefinitely.
 - Quality: the lobby classifies tables as join, view or unavailable from the loaded progression data. The table screen gets a view-only mode (no Join, intro, auto-join or rejoin) with a notice, and there are EN/PL strings and 182/182 targeted tests. agy replaced the old locked-tier "Open"/Join assertions on purpose, because the contract changed. It did not check the Android render. The coordinator's screenshot from packaged assets showed that `mobile.css` loads before `poker.css`, so the view-only grid and the secondary button were overridden. The coordinator fixed this in `843a24a8` by moving four rules.
 - Independent review was agy-review (gemini-4-hydrogen-high), with one round and NO_FINDINGS. The reviewer and the author were both Antigravity, so this review was less independent than a Codex backup. Coordinator time was about 60 min, including screenshots and two Internal releases (estimate). Coordinator tokens unknown.
 
+### Guest replay rollout check · #1510 (Codex)
+
+- Antigravity checked compatibility from supplied context, with no edits. Accepted on the first attempt. Codex checked the baseline panel visibility condition and confirmed that disabling canRebuy would hide the lobby exit in that panel on old clients. Server switch deferred.
+- External elapsed time 18.278 s in parallel, no observed delay. Coordinator overhead estimated at one minute for inspection and verification. Worker-reported timing, both token counts and net savings unknown. No retries or rework.
+
 ### Attempt 39 — PR risk tiers and T0 gate, PRs #1499, #1500, #1501 (Claude Code)
 
 - Roles: implementation by Antigravity; coordination, review routing, integration and four small fixes by Claude Code (the `?` glob, two non-ASCII matching fixes, one guard test). Token figures are Antigravity CLI-reported totals.

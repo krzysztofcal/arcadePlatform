@@ -280,7 +280,7 @@ function loadLobbyHarness(options = {}){
   const timeoutTimers = [];
   const intervalTimers = new Map();
   const mobileNavEvents = [];
-  const sessionStorageEntries = new Map();
+  const sessionStorageEntries = new Map(options.storage);
   let nextTimeoutId = 1;
   let nextIntervalId = 1;
   let nowMs = 0;
@@ -308,7 +308,8 @@ function loadLobbyHarness(options = {}){
   const sandbox = {
     Buffer,
     window: {
-      location: { pathname: '/poker/', search: '', href: '' },
+      location: { pathname: '/poker/', search: options.search || '', href: '' },
+      performance: { getEntriesByType: () => [{ type: options.navigation || 'navigate' }] },
       addEventListener: (type, fn) => { registerEvent(windowEvents, type, fn); },
       removeEventListener: () => {},
       __RUNNING_POKER_UI_TESTS__: false,
@@ -434,6 +435,7 @@ await new Promise((resolve) => setTimeout(resolve, 0));
 assert.equal(lobbyHarness.wsCreates.length > 0, true, 'lobby should bootstrap websocket client when authenticated');
 
 const guestLobbyHarness = loadLobbyHarness({
+  getAccessToken: async () => null,
   fetchResponse: async (url) => {
     if (url.includes('/.netlify/functions/poker-guest-session')) {
       return {
@@ -456,6 +458,25 @@ await new Promise((resolve) => setTimeout(resolve, 0));
 const createdGuestSession = JSON.parse(guestLobbyHarness.getSessionStorage('poker:guestSession'));
 assert.equal(createdGuestSession.createPending, true, 'lobby must mark a newly minted guest table as pending initial creation');
 assert.match(guestLobbyHarness.getLocationHref(), /tableId=guest_table_new/);
+
+for (const scenario of ['fresh', 'reload', 'back_forward', 'expired', 'account', 'mismatch', 'failure']){
+  const replay = loadLobbyHarness({
+    search: '?guestReplay=one',
+    navigation: ['reload', 'back_forward'].includes(scenario) ? scenario : 'navigate',
+    storage: [
+      ['poker:guestReplay', JSON.stringify({ tableId: 'old', nonce: 'one', until: scenario === 'expired' ? 1 : Date.now() + 30000 })],
+      ['poker:guestSession', JSON.stringify({ tableId: scenario === 'mismatch' ? 'other' : 'old', token: 'old', expiresAt: Date.now() + 60000 })]
+    ],
+    getAccessToken: async () => scenario === 'account' ? 'token' : null,
+    fetchResponse: async () => ({ ok: scenario !== 'failure', json: async () => ({ ok: true, token: 'fresh', tableId: 'new' }) })
+  });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(replay.getSessionStorage('poker:guestReplay'), null, scenario);
+  assert.equal(replay.fetchCalls.filter(url => url.includes('poker-guest-session')).length, ['fresh', 'failure'].includes(scenario) ? 1 : 0, scenario);
+  assert.equal(replay.getLocationHref().includes('tableId=new'), scenario === 'fresh', scenario);
+  if (scenario === 'failure') assert.equal(replay.elements.pokerGuestPlay.disabled, false);
+}
+
 
 const lobbyOptions = lobbyHarness.getLobbyOptions();
 assert.ok(lobbyOptions, 'lobby should provide websocket callbacks');
