@@ -73,28 +73,36 @@ const SUPABASE_DB_URL = process.env.SUPABASE_DB_URL || "";
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.SUPABASE_URL_V2 || "";
 const SUPABASE_AUTH_API_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY_V2 || "";
 
-if (!SUPABASE_DB_URL) {
-  klog("chips_db_url_missing", { hasDbUrl: false });
-}
-if (!SUPABASE_JWT_SECRET) {
-  klog("auth_jwt_secret_missing", {});
-}
-
 const DB_MAX_RAW = Number(process.env.SUPABASE_DB_MAX || process.env.POKER_DB_MAX || 5);
 const DB_MAX = Number.isFinite(DB_MAX_RAW) ? Math.min(10, Math.max(2, Math.floor(DB_MAX_RAW))) : 5;
 
 const POSTGRES_OPTIONS = { max: DB_MAX, idle_timeout: 30, connect_timeout: 10, prepare: false };
 
-const sql = SUPABASE_DB_URL ? postgres(SUPABASE_DB_URL, POSTGRES_OPTIONS) : null;
+let sqlClient = null;
+let sqlInitLogged = false;
+let jwtSecretMissingLogged = false;
 
-if (SUPABASE_DB_URL) {
-  let dbHost = "unknown";
-  try {
-    dbHost = new URL(SUPABASE_DB_URL).host || "unknown";
-  } catch {
-    dbHost = "invalid";
+function getSql() {
+  if (sqlClient) return sqlClient;
+  if (!SUPABASE_DB_URL) {
+    if (!sqlInitLogged) {
+      sqlInitLogged = true;
+      klog("chips_db_url_missing", { hasDbUrl: false });
+    }
+    return null;
   }
-  klog("chips_db_client_init", { dbHost, preparedStatementsDisabled: POSTGRES_OPTIONS.prepare === false });
+  sqlClient = postgres(SUPABASE_DB_URL, POSTGRES_OPTIONS);
+  if (!sqlInitLogged) {
+    sqlInitLogged = true;
+    let dbHost = "unknown";
+    try {
+      dbHost = new URL(SUPABASE_DB_URL).host || "unknown";
+    } catch {
+      dbHost = "invalid";
+    }
+    klog("chips_db_client_init", { dbHost, preparedStatementsDisabled: POSTGRES_OPTIONS.prepare === false });
+  }
+  return sqlClient;
 }
 
 const API_CORS_POLICY = buildApiCorsPolicy();
@@ -248,6 +256,10 @@ const verifySupabaseJwt = async (token, { allowDeleting = false } = {}) => {
     return finish(buildJwtAuthResult({ provided: false, valid: false, reason: "missing_token" }));
   }
   if (!SUPABASE_JWT_SECRET) {
+    if (!jwtSecretMissingLogged) {
+      jwtSecretMissingLogged = true;
+      klog("auth_jwt_secret_missing", {});
+    }
     return hasRemoteJwtVerifier()
       ? finishRemote()
       : finish(buildJwtAuthResult({ provided: true, valid: false, reason: "missing_jwt_secret" }));
@@ -298,13 +310,14 @@ const verifySupabaseJwt = async (token, { allowDeleting = false } = {}) => {
 };
 
 async function executeSql(query, params = []) {
-  if (!sql) {
+  const db = getSql();
+  if (!db) {
     klog("chips_sql_config_missing", { hasDbUrl: !!SUPABASE_DB_URL });
     throw new Error("Supabase DB connection not configured (SUPABASE_DB_URL missing)");
   }
 
   try {
-    const rows = await sql.unsafe(query, params);
+    const rows = await db.unsafe(query, params);
 
     if (Array.isArray(rows)) {
       return rows.map(normalizeRow);
@@ -326,19 +339,23 @@ async function executeSql(query, params = []) {
 }
 
 async function beginSql(fn) {
-  if (!sql) {
+  const db = getSql();
+  if (!db) {
     throw new Error("Supabase DB connection not configured (SUPABASE_DB_URL missing)");
   }
-  return await sql.begin(fn);
+  return await db.begin(fn);
 }
 
 async function closeSql() {
-  if (sql && typeof sql.end === "function") {
+  if (sqlClient && typeof sqlClient.end === "function") {
+    const current = sqlClient;
+    sqlClient = null;
+    sqlInitLogged = false;
     try {
-      await sql.end({ timeout: 5 });
+      await current.end({ timeout: 5 });
     } catch {
       // Fallback for postgres client versions that don't support options
-      await sql.end();
+      await current.end();
     }
   }
 }
