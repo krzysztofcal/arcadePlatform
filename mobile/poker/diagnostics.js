@@ -936,7 +936,11 @@
     if (wasPrompted()) return;
     // Existing installations never inherit an analytics grant from earlier privacy choices.
     if (readLocalStorage(CONSENT_SCREEN_KEY) === 'done') {
-      analyticsPromise.then(function(analytics){
+      // After a refusal or unknown previous choice, allow opt-in only from Account.
+      Promise.all([consentPromise, analyticsPromise]).then(function(results){
+        var previous = results[0];
+        var analytics = results[1];
+        if (!previous || previous.state !== 'granted') return;
         if (analytics && analytics.state === 'unset') showConsentScreen(bridge, { analytics: analytics });
       });
       return;

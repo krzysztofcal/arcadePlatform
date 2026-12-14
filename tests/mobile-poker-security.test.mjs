@@ -1019,6 +1019,26 @@ test('JS diagnostics consent UI: consent screen, Account toggle in #privacyRowCr
     },
   };
   const existing = new Map([['arcade.consentScreen.v1', 'done']]);
+  // Upgrading after a refusal must not re-prompt or create an analytics choice.
+  const refused = { analytics, localMap: existing, consentState: { eligible: true, state: 'denied' } };
+  const quietUpgrade = createHarness({ ...refused, pathname: '/poker/index.html' });
+  await flush();
+  assert.equal(quietUpgrade.window.PokerAnalyticsAllowed, false);
+  assert.equal(quietUpgrade.document.getElementById('diagnosticsConsentDialog'), null);
+  assert.deepEqual(analyticsCalls, []);
+  const accountAfterRefusal = createHarness({ ...refused, pathname: '/account.html' });
+  await flush();
+  const manual = accountAfterRefusal.document.getElementById('consentAnalytics');
+  assert.equal(manual.checked, false);
+  manual.checked = true;
+  manual.dispatchEvent({ type: 'change' });
+  await flush();
+  assert.equal(accountAfterRefusal.window.PokerAnalyticsAllowed, true);
+  assert.deepEqual(accountAfterRefusal.calls, []);
+  assert.deepEqual(analyticsCalls, [true]);
+
+  analyticsState = 'unset';
+  analyticsCalls.length = 0;
   const upgrade = createHarness({ pathname: '/poker/index.html', analytics, localMap: existing, consentState: { eligible: true, state: 'granted' } });
   await flush();
   assert.equal(upgrade.window.PokerAnalyticsAllowed, false);
