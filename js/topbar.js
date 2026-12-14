@@ -672,6 +672,16 @@
       invalidateWelcomeBonusBadge();
       refreshWelcomeBonusBadge({ force: true });
     });
+    doc.addEventListener('profile:terms-accepted', function(event){
+      if (!isAuthed()) return;
+      var detail = event && event.detail;
+      var outcome = detail && detail.welcome && detail.welcome.outcome;
+      if (outcome === 'granted' || outcome === 'already_claimed' || outcome === 'unknown'){
+        refreshChipBadge();
+        invalidateWelcomeBonusBadge();
+        refreshWelcomeBonusBadge({ force: true });
+      }
+    });
     if (window.UserUiState && typeof window.UserUiState.onChange === 'function'){
       window.UserUiState.onChange(function(detail){
         if (detail && detail.slice === 'chips' && detail.value) renderChipBadgeBalance(detail.value.balance, 'ready');

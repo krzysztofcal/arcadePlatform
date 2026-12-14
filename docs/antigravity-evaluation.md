@@ -363,3 +363,13 @@ than retrying indefinitely.
   - The fix commits then got an OWNER-requested Codex review (`gpt-6.3-astra`), three rounds: a P1 and a P2 in non-ASCII path matching, and a P2 in the guard test. The coordinator fixed them so that non-ASCII paths are never T0 and never treated as owned.
   - #1500 and #1501: one Claude Code round each, P0–P2 0.
 - Coordinator overhead: about 4 h, including the post-merge diagnosis and a squash-merge restack (estimate). Coordinator tokens unknown. The auto-mode classifier blocked the coordinator from editing the merge rules in `AGENTS.md`/`CLAUDE.md`, so that text stays with the OWNER.
+
+### Attempt 40 — #1512 automatic Welcome Bonus on first eligible onboarding (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/auto-welcome-1512`, two runs (implementation `387ead2c`, review follow-up `b427d5bb`). Both DONE without blockers.
+- Verified by the coordinator: server diff read in full (eligibility proof, `claimBonusCampaign` reuse with campaign type/policy pins, per-user advisory lock shared with legacy `claimWelcomeBonus`); related tests rerun locally, 142 pass, 2 skipped (need `CHIPS_MIGRATIONS_TEST_DB_URL`). No pre-existing assertion removed; the two changed assertions were agy's own from run 1 and were tightened. No fixture literals in production code. One go-gate denial (local `psql` probe).
+- Quality issues: run 1 left a double settle/emit after a failed POST and a duplicate campaign refresh on the account page (both P3, found by independent review round 1).
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 two P3 (accepted, fixed by agy), round 2 NO_FINDINGS.
+- Token usage (agy report): run 1 total 1,115,625 (input 999,605, output 116,020, thinking 67,123); run 2 total 1,205,089. Coordinator tokens unknown.
+- Run 3 (`adfaf12e`), after the OWNER's Stage test found 40001 "Account lifecycle busy" and an unresponsive-looking terms button: lifecycle lock via `assertAccountActive` in both claim paths, bounded 40001 retry, busy dialog buttons. Related tests 202 pass, 2 skipped. Review round 3 NO_FINDINGS (one agy-review parse error, retried once). Run 3 token usage unknown (the wrapper could not parse the report).
+- Lesson: local tests did not reproduce the trigger try-lock on a brand-new account; only the real Stage onboarding did.
+- Coordinator overhead about 1 h 15 min (estimate).

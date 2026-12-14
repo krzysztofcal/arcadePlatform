@@ -7,6 +7,7 @@ import {
   claimBonusCampaign,
   getBonusCampaignStatus,
   listBonusCampaignStatuses,
+  tryFirstWelcome,
 } from "../netlify/functions/_shared/bonus-campaigns.mjs";
 
 const START_AT = "2025-06-01T00:00:00.000Z";
@@ -90,6 +91,7 @@ function createDeps() {
   const deps = {
     async executeSql(query, params = []) {
       const text = String(query).toLowerCase().replace(/\s+/g, " ");
+      if (text.includes("pg_advisory_xact_lock")) return [];
       if (text.includes("from public.bonus_campaigns")) {
         if (text.includes("for update")) {
           return campaigns.filter((campaign) => campaign.id === params[0]);
@@ -462,4 +464,66 @@ test("combined campaign list retains Welcome and authoritative Daily status with
   assert.equal(paused.items.some(item => item.campaignType === 'poker_daily'), false);
   assert.equal(paused.dailyBonus.status, 'paused');
   assert.equal(paused.dailyBonus.eligible, false);
+});
+
+test("welcome campaign sees legacy WELCOME_BONUS grant as already_claimed and tryFirstWelcome rejects non-welcome campaign", async () => {
+  const deps = createDeps();
+  const baseSql = deps.executeSql;
+  const legacyTx = {
+    id: "legacy-welcome-tx",
+    user_id: AFTER_USER,
+    tx_type: "WELCOME_BONUS",
+    idempotency_key: `welcome-bonus:${AFTER_USER}`,
+  };
+  deps.txByKey.set(legacyTx.idempotency_key, legacyTx);
+  deps.executeSql = async (query, params = []) => {
+    const text = String(query).toLowerCase().replace(/\s+/g, " ");
+    if (text.includes("from auth.users u") && text.includes("profile_terms_receipts")) {
+      return [{
+        account_created_at: "2025-06-02T12:00:00.000Z",
+        is_anonymous: false,
+        account_active: true,
+        policy_active: true,
+        policy_version: "2026-10-26-a1",
+        receipt_count: 1,
+        receipt_version: "2026-10-26-a1",
+        receipt_request_id: "req-welcome-1",
+        receipt_account_user_id: AFTER_USER,
+        receipt_expires_at: null,
+      }];
+    }
+    return baseSql(query, params);
+  };
+
+  const status = await getBonusCampaignStatus(AFTER_USER, "welcome-2026", deps);
+  assert.equal(status.eligible, false);
+  assert.equal(status.alreadyClaimed, true);
+  assert.equal(status.reason, "already_claimed");
+
+  const already = await tryFirstWelcome({
+    userId: AFTER_USER,
+    requestId: "req-welcome-1",
+    termsVersion: "2026-10-26-a1",
+    env: { CHIPS_ENABLED: "1", WELCOME_AUTO_GRANT_CUTOFF_UTC: "2025-06-01T00:00:00Z" },
+    executeSql: deps.executeSql,
+    beginSql: deps.beginSql,
+    postTransaction: deps.postTransaction,
+  });
+  assert.deepEqual(already, { outcome: "already_claimed" });
+
+  const dailyAttempt = await tryFirstWelcome({
+    userId: AFTER_USER,
+    requestId: "req-welcome-1",
+    termsVersion: "2026-10-26-a1",
+    env: {
+      CHIPS_ENABLED: "1",
+      WELCOME_AUTO_GRANT_CUTOFF_UTC: "2025-06-01T00:00:00Z",
+      WELCOME_AUTO_GRANT_CAMPAIGN_CODE: "daily-login",
+    },
+    executeSql: deps.executeSql,
+    beginSql: deps.beginSql,
+    postTransaction: deps.postTransaction,
+  });
+  assert.deepEqual(dailyAttempt, { outcome: "not_eligible" });
+  assert.equal(deps.posts.length, 0);
 });

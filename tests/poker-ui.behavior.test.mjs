@@ -250,10 +250,15 @@ function loadLobbyHarness(options = {}){
     pokerSignIn: makeElement('pokerSignIn'),
     pokerGuestPlay: makeElement('pokerGuestPlay'),
   };
-  if (options.fetchWelcomeBonusStatus){
+  if (options.fetchWelcomeBonusStatus || options.chips){
     elements.pokerWelcomeBonusBanner = makeElement('pokerWelcomeBonusBanner');
     const welcomeHeading = makeElement('welcomeHeading');
     elements.pokerWelcomeBonusBanner.querySelector = (selector) => selector === 'strong' ? welcomeHeading : null;
+    elements.pokerWelcomeBonusStatus = makeElement('pokerWelcomeBonusStatus');
+    elements.pokerWelcomeBonusClaim = makeElement('pokerWelcomeBonusClaim');
+    elements.welcomeFlyin = makeElement('welcomeFlyin');
+    const flyinStrong = makeElement('welcomeFlyinStrong');
+    elements.welcomeFlyin.querySelector = (selector) => selector === 'strong' ? flyinStrong : null;
   }
   if (options.mobileNav || options.dailyPanel) {
     for (const id of ['pokerModesView','pokerTablesView','pokerProgressionView','pokerBonusView','pokerTabModes','pokerTabBonus','dailyClaim','dailyProgress','dailyReset','dailySuccess','dailySignIn','dailyDisclaimer']) elements[id] = makeElement(id);
@@ -392,7 +397,7 @@ function loadLobbyHarness(options = {}){
   sandbox.window.atob = sandbox.atob;
   sandbox.window.btoa = sandbox.btoa;
 
-  if (options.mobileNav || options.dailyPanel) {
+  if (options.mobileNav || options.dailyPanel || options.chips) {
     if (options.mobileNav) sandbox.window.MOBILE_POKER_CONFIG = {};
     sandbox.window.location.hash = options.hash || '#modes';
     sandbox.document.dispatchEvent = event => {
@@ -400,7 +405,16 @@ function loadLobbyHarness(options = {}){
       (documentEvents[event.type] || []).forEach(fn => fn(event));
     };
     sandbox.CustomEvent = function(type, init){ this.type = type; this.detail = init && init.detail; };
-    sandbox.window.ChipsClient = options.chips || null;
+    if (options.chips) sandbox.window.ChipsClient = options.chips;
+  }
+  if (options.storage) {
+    const localMap = new Map(options.localStorage || []);
+    sandbox.localStorage = {
+      getItem: (k) => localMap.has(String(k)) ? localMap.get(String(k)) : null,
+      setItem: (k, v) => localMap.set(String(k), String(v)),
+      removeItem: (k) => localMap.delete(String(k)),
+    };
+    sandbox.window.localStorage = sandbox.localStorage;
   }
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: 'poker/poker.js' });
@@ -426,6 +440,9 @@ function loadLobbyHarness(options = {}){
     fireVisibilityChange(state){
       sandbox.document.visibilityState = state;
       (documentEvents.visibilitychange || []).forEach((fn) => fn({ target: sandbox.document }));
+    },
+    fireDocumentEvent(type, detail){
+      (documentEvents[type] || []).forEach((fn) => fn({ type, detail }));
     }
   };
 }
@@ -929,4 +946,82 @@ test('guest auth polling preserves Bonus and never republishes unchanged navigat
   const deniedEvents=h.mobileNavEventCount();h.fireInterval(3000);await settle();
   assert.equal(h.mobileNavEventCount(),deniedEvents);
   assert.equal(h.elements.pokerTablesContent.hidden,true,'auth poll keeps the list locked');
+});
+
+test('poker lobby welcome bonus handles pending, one-time granted confirmation with balance/progression refresh, stale identity, and recovery via GET', async () => {
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const userId = '00000000-0000-4000-8000-000000000777';
+  const token = 'h.' + Buffer.from(JSON.stringify({ sub: userId })).toString('base64url') + '.s';
+  let campaignItems = [];
+  let balanceCalls = 0;
+  let claimCalls = 0;
+  let progressionCalls = 0;
+
+  const h = loadLobbyHarness({
+    storage: [],
+    getAccessToken: async () => token,
+    fetchResponse: async (url) => {
+      if (String(url).includes('poker-progression')) {
+        progressionCalls += 1;
+        return { ok: true, json: async () => ({ balance: 500, availableBuyIns: [100], tiers: [{ buyIn: 100, available: true, unlocked: true, stakes: { sb: 1, bb: 2 } }] }) };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    },
+    chips: {
+      fetchBonusCampaigns: async () => ({ items: campaignItems, dailyBonus: null }),
+      fetchWelcomeBonusStatus: async (payload) => {
+        const items = payload && Array.isArray(payload.items) ? payload.items : [];
+        return items.find((i) => i && i.eligible && !i.alreadyClaimed) || { eligible: false, alreadyClaimed: false, code: null };
+      },
+      fetchBalance: async () => { balanceCalls += 1; return { balance: 500 }; },
+      claimBonusCampaign: async () => { claimCalls += 1; return { claimed: true, amount: 500 }; },
+    },
+  });
+  await settle();
+
+  // 1. Pending state while onboarding POST is in flight.
+  h.fireDocumentEvent('profile:welcome-pending', { userId, pending: true });
+  assert.equal(h.elements.pokerWelcomeBonusBanner.hidden, true);
+  assert.equal(h.elements.pokerWelcomeBonusStatus.hidden, false);
+  assert.match(h.elements.pokerWelcomeBonusStatus.textContent, /Checking your Welcome Bonus/i);
+
+  // 2. Stale identity event is ignored.
+  h.fireDocumentEvent('profile:terms-accepted', { userId: 'other-user', welcome: { outcome: 'granted', code: 'welcome-2026', amount: 500 } });
+  await settle();
+  assert.match(h.elements.pokerWelcomeBonusStatus.textContent, /Checking your Welcome Bonus/i);
+
+  // 3. Matching identity granted outcome shows one-time confirmation and refreshes balance + progression.
+  const progBefore = progressionCalls;
+  const balBefore = balanceCalls;
+  h.fireDocumentEvent('profile:terms-accepted', { userId, welcome: { outcome: 'granted', code: 'welcome-2026', amount: 500 } });
+  await settle();
+  assert.equal(h.elements.pokerWelcomeBonusBanner.hidden, true);
+  assert.equal(h.elements.pokerWelcomeBonusStatus.textContent, 'Welcome Bonus: +500 CH added to your account.');
+  assert.ok(progressionCalls > progBefore);
+  assert.ok(balanceCalls > balBefore);
+  assert.equal(claimCalls, 0);
+
+  // Repeated granted event does not repeat celebration/status override.
+  h.elements.pokerWelcomeBonusStatus.textContent = 'Steady';
+  h.fireDocumentEvent('profile:terms-accepted', { userId, welcome: { outcome: 'granted', code: 'welcome-2026', amount: 500 } });
+  await settle();
+  assert.equal(h.elements.pokerWelcomeBonusStatus.textContent, 'Steady');
+
+  // 4. pending_recovery checks GET /bonus-campaigns and exposes existing manual Claim recovery without auto-claiming.
+  campaignItems = [{ code: 'welcome-2026', campaignType: 'welcome', eligible: true, alreadyClaimed: false, amount: 500 }];
+  h.fireDocumentEvent('profile:terms-accepted', { userId, welcome: { outcome: 'pending_recovery' } });
+  await settle();
+  assert.equal(h.elements.pokerWelcomeBonusBanner.hidden, false);
+  assert.match(h.elements.pokerWelcomeBonusStatus.textContent, /claim it manually/i);
+  assert.equal(claimCalls, 0);
+
+  // 5. unknown outcome when already claimed hides banner and reconciles balance without false win.
+  campaignItems = [];
+  const balBeforeUnknown = balanceCalls;
+  h.fireDocumentEvent('profile:terms-accepted', { userId, welcome: { outcome: 'unknown' } });
+  await settle();
+  assert.equal(h.elements.pokerWelcomeBonusBanner.hidden, true);
+  assert.equal(h.elements.pokerWelcomeBonusStatus.textContent, '');
+  assert.ok(balanceCalls > balBeforeUnknown);
+  assert.equal(claimCalls, 0);
 });

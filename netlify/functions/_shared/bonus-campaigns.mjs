@@ -1,3 +1,4 @@
+import { assertAccountActive } from "../../../shared/account-deletion.mjs";
 import { beginSql, executeSql, klog } from "./supabase-admin.mjs";
 import { postTransaction } from "./chips-ledger.mjs";
 
@@ -102,6 +103,24 @@ order by starts_at asc, code asc;
 `,
     [code],
   );
+}
+
+async function fetchWelcomeGrantConflict(userId, runSql = executeSql) {
+  const rows = await runSql(
+    `
+select id
+from public.chips_transactions
+where user_id = $1
+  and (
+    tx_type = 'WELCOME_BONUS'
+    or idempotency_key = $2
+    or (tx_type = 'PROMO_BONUS' and metadata->>'campaign_type' = 'welcome')
+  )
+limit 1;
+`,
+    [userId, `welcome-bonus:${userId}`],
+  );
+  return rows?.[0] || null;
 }
 
 async function fetchClaim(campaignId, userId, claimPeriodKey, runSql = executeSql) {
@@ -267,19 +286,22 @@ async function campaignStatus(userId, campaign, now, runSql) {
   }
   const user = await fetchUserCreatedAt(userId, runSql);
   base.createdAt = user?.createdAt || null;
-  if (daily && user?.anonymous) return { ...base, reason: "guest_not_eligible" };
+  if ((daily || campaign.campaignType === "welcome") && user?.anonymous) return { ...base, reason: "guest_not_eligible" };
   const eligibility = await evaluateEligibility(campaign, userId, base.createdAt, runSql);
   if (!eligibility.eligible) return { ...base, reason: eligibility.reason };
   const claim = await fetchClaim(campaign.id, userId, claimPeriodKey, runSql);
   const transaction = claim ? null : await fetchPromoTransaction(userId, idempotencyKey, runSql);
-  if (claim || transaction) {
+  const welcomeConflict = (!claim && !transaction && campaign.campaignType === "welcome")
+    ? await fetchWelcomeGrantConflict(userId, runSql)
+    : null;
+  if (claim || transaction || welcomeConflict) {
     if (daily) {
       const paid = await validDailyEvidence(claim, campaign, userId, runSql);
       if (!paid) return { ...base, reason: "invalid_daily_claim" };
       Object.assign(base, paid);
       base.campaign = { ...campaign, amount: paid.amount };
     }
-    return { ...base, alreadyClaimed: true, reason: "already_claimed", transactionId: claim?.transaction_id || transaction?.id };
+    return { ...base, alreadyClaimed: true, reason: "already_claimed", transactionId: claim?.transaction_id || transaction?.id || welcomeConflict?.id };
   }
   if (daily) {
     const yesterday = buildClaimPeriodKey("daily", new Date(now.getTime() - 86400000));
@@ -384,10 +406,30 @@ async function claimBonusCampaign(userId, campaignCode, deps = {}) {
   const preflight = await getBonusCampaignStatus(userId, campaignCode, deps);
   const empty = { claimed: false, transaction: null, entries: [], account: null };
   if (!preflight.eligible || !preflight.campaign) return { ...preflight, ...empty };
+  if (deps.expectedCampaignType && preflight.campaign.campaignType !== deps.expectedCampaignType) {
+    return { ...preflight, ...empty, eligible: false, reason: "invalid_campaign_type" };
+  }
+  if (deps.expectedClaimPolicy && preflight.campaign.claimPolicy !== deps.expectedClaimPolicy) {
+    return { ...preflight, ...empty, eligible: false, reason: "invalid_claim_policy" };
+  }
   try {
     return await begin(async (sqlTx) => {
       const txSql = (query, params = []) => sqlTx.unsafe(query, params);
+      if (typeof deps.assertAccountActive === "function") {
+        await deps.assertAccountActive(sqlTx, userId);
+      } else if (deps.requireAccountActive === true || !deps.postTransaction) {
+        await assertAccountActive(sqlTx, userId);
+      }
+      if (preflight.campaign.campaignType === "welcome") {
+        await txSql("select pg_advisory_xact_lock(hashtextextended($1, 0));", [`welcome-bonus:${userId}`]);
+      }
       const campaign = normalizeCampaign(await lockCampaign(preflight.campaign.id, txSql));
+      if (deps.expectedCampaignType && campaign?.campaignType !== deps.expectedCampaignType) {
+        return { ...preflight, ...empty, campaign, eligible: false, reason: "invalid_campaign_type" };
+      }
+      if (deps.expectedClaimPolicy && campaign?.claimPolicy !== deps.expectedClaimPolicy) {
+        return { ...preflight, ...empty, campaign, eligible: false, reason: "invalid_claim_policy" };
+      }
       const now = await transactionClock(deps, txSql);
       const status = await campaignStatus(userId, campaign, now, txSql);
       if (!status.eligible) return { ...status, ...empty };
@@ -425,7 +467,165 @@ async function claimBonusCampaign(userId, campaignCode, deps = {}) {
   }
 }
 
+const DEFAULT_WELCOME_CAMPAIGN_CODE = "welcome-2026";
+const WELCOME_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const WELCOME_REQUEST_ID_RE = /^[a-zA-Z0-9_-]{8,96}$/;
+const WELCOME_CUTOFF_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+const BOUNDED_ERROR_CODE_RE = /^[a-z0-9_:-]{1,64}$/i;
+const WELCOME_AUTO_GRANT_MAX_ATTEMPTS = 3;
+const WELCOME_AUTO_GRANT_RETRY_DELAYS_MS = [50, 150];
+
+function parseAutoGrantCutoff(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw || !WELCOME_CUTOFF_RE.test(raw)) return null;
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
+}
+
+function boundedAutoGrantCode(error) {
+  const code = typeof error?.code === "string" ? error.code.trim() : "";
+  if (code && BOUNDED_ERROR_CODE_RE.test(code)) return code;
+  return "auto_grant_failed";
+}
+
+async function fetchOnboardingWelcomeProof(userId, runSql = executeSql) {
+  const rows = await runSql(
+    `
+select
+  u.created_at as account_created_at,
+  u.is_anonymous as is_anonymous,
+  not exists (
+    select 1 from public.account_deletion_requests d where d.old_user_id = u.id
+  ) as account_active,
+  p.active as policy_active,
+  p.version as policy_version,
+  (
+    select count(*)::int
+    from private.profile_terms_receipts r_all
+    where r_all.subject_kind = 'account'
+      and r_all.subject_id = u.id::text
+  ) as receipt_count,
+  r.terms_version as receipt_version,
+  r.request_id as receipt_request_id,
+  r.account_user_id as receipt_account_user_id,
+  r.expires_at as receipt_expires_at
+from auth.users u
+cross join private.profile_terms_policy p
+left join private.profile_terms_receipts r
+  on r.subject_kind = 'account'
+ and r.subject_id = u.id::text
+ and r.terms_version = p.version
+where u.id = $1::uuid
+  and p.singleton = true
+limit 1;
+`,
+    [userId],
+  );
+  return rows?.[0] || null;
+}
+
+/**
+ * Attempts a one-time automatic Welcome Bonus grant outside the committed terms transaction.
+ */
+async function tryFirstWelcome({
+  userId,
+  requestId,
+  termsVersion,
+  env = process.env,
+  executeSql: runSql = executeSql,
+  beginSql: begin = beginSql,
+  postTransaction: writeTransaction = postTransaction,
+  assertAccountActive: assertActive = undefined,
+  requireAccountActive = true,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now = undefined,
+} = {}) {
+  if (env?.CHIPS_ENABLED !== "1") return { outcome: "not_eligible" };
+  const cutoffIso = parseAutoGrantCutoff(env?.WELCOME_AUTO_GRANT_CUTOFF_UTC);
+  if (!cutoffIso) return { outcome: "not_eligible" };
+  if (
+    typeof userId !== "string" || !WELCOME_UUID_RE.test(userId)
+    || typeof requestId !== "string" || !WELCOME_REQUEST_ID_RE.test(requestId)
+    || typeof termsVersion !== "string" || !termsVersion || termsVersion.length > 64
+  ) {
+    return { outcome: "not_eligible" };
+  }
+  const configuredCode = typeof env?.WELCOME_AUTO_GRANT_CAMPAIGN_CODE === "string"
+    ? env.WELCOME_AUTO_GRANT_CAMPAIGN_CODE.trim()
+    : "";
+  const campaignCode = configuredCode || DEFAULT_WELCOME_CAMPAIGN_CODE;
+  if (!/^[a-z0-9][a-z0-9_-]*$/.test(campaignCode)) {
+    return { outcome: "not_eligible" };
+  }
+
+  try {
+    const proof = await fetchOnboardingWelcomeProof(userId, runSql);
+    const createdAtIso = toIso(proof?.account_created_at);
+    const eligibleOnboarding = Boolean(
+      proof
+      && proof.is_anonymous === false
+      && proof.account_active === true
+      && createdAtIso
+      && Date.parse(createdAtIso) >= Date.parse(cutoffIso)
+      && proof.policy_active === true
+      && proof.policy_version === termsVersion
+      && Number(proof.receipt_count) === 1
+      && proof.receipt_version === termsVersion
+      && proof.receipt_request_id === requestId
+      && String(proof.receipt_account_user_id || "").toLowerCase() === userId.toLowerCase()
+      && proof.receipt_expires_at == null,
+    );
+    if (!eligibleOnboarding) return { outcome: "not_eligible" };
+
+    let result;
+    for (let attempt = 1; attempt <= WELCOME_AUTO_GRANT_MAX_ATTEMPTS; attempt++) {
+      try {
+        result = await claimBonusCampaign(userId, campaignCode, {
+          env,
+          executeSql: runSql,
+          beginSql: begin,
+          postTransaction: writeTransaction,
+          requireAccountActive,
+          ...(typeof assertActive === "function" ? { assertAccountActive: assertActive } : {}),
+          ...(now !== undefined ? { now } : {}),
+          expectedCampaignType: "welcome",
+          expectedClaimPolicy: "once",
+        });
+        break;
+      } catch (claimError) {
+        if (claimError?.code !== "40001" || attempt >= WELCOME_AUTO_GRANT_MAX_ATTEMPTS) {
+          throw claimError;
+        }
+        const delayMs = WELCOME_AUTO_GRANT_RETRY_DELAYS_MS[attempt - 1] ?? 150;
+        if (delayMs > 0) await sleep(delayMs);
+      }
+    }
+
+    if (result?.claimed === true) {
+      const amount = Number(result.campaign?.amount);
+      if (!Number.isSafeInteger(amount) || amount <= 0) {
+        klog("welcome_auto_grant_failed", { userId, code: "invalid_award_amount" });
+        return { outcome: "pending_recovery" };
+      }
+      return {
+        outcome: "granted",
+        code: result.campaign?.code || campaignCode,
+        amount,
+      };
+    }
+    if (result?.alreadyClaimed === true || result?.reason === "already_claimed") {
+      return { outcome: "already_claimed" };
+    }
+    return { outcome: "not_eligible" };
+  } catch (error) {
+    klog("welcome_auto_grant_failed", { userId, code: boundedAutoGrantCode(error) });
+    return { outcome: "pending_recovery" };
+  }
+}
+
 export {
+  DEFAULT_WELCOME_CAMPAIGN_CODE,
   GENESIS_SYSTEM_KEY,
   PROMO_BONUS_TX_TYPE,
   buildBonusCampaignEntries,
@@ -434,6 +634,8 @@ export {
   claimBonusCampaign,
   getBonusCampaignStatus,
   listBonusCampaignStatuses,
+  parseAutoGrantCutoff,
   publicStatus,
+  tryFirstWelcome,
   validatePokerDaily,
 };

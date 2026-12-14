@@ -1634,3 +1634,126 @@ test("dispatching chips:tx-complete calls fetchBalance", async () => {
   assert.equal(fetchBalanceCalls, 1, "dispatching chips:tx-complete must call fetchBalance");
   assert.equal(document.getElementById("chipBalanceValue").textContent, "100");
 });
+
+test("account welcome bonus handles pending, one-time granted confirmation, stale identity, and pending_recovery via GET", async () => {
+  const userId = "00000000-0000-4000-8000-000000000111";
+  let currentBalance = 0;
+  let campaignItems = [];
+  let balanceCalls = 0;
+  let campaignReads = 0;
+  let claims = 0;
+
+  const chipsClient = {
+    fetchBalance() {
+      balanceCalls += 1;
+      return Promise.resolve({ balance: currentBalance });
+    },
+    fetchLedger() {
+      return Promise.resolve({ items: [], nextCursor: null });
+    },
+    fetchBonusCampaigns() {
+      campaignReads += 1;
+      return Promise.resolve({ items: campaignItems });
+    },
+    claimBonusCampaign() {
+      claims += 1;
+      return Promise.resolve({ claimed: true, code: "welcome-2026", amount: 500 });
+    },
+  };
+
+  const { windowObj, document } = buildAccountReadContext(chipsClient);
+  const storage = new Map();
+  const context = vm.createContext({
+    window: windowObj,
+    document,
+    requestAnimationFrame: windowObj.requestAnimationFrame,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    CustomEvent: function (type, opts) {
+      this.type = type;
+      this.detail = opts && opts.detail;
+    },
+  });
+  vm.runInContext(source, context);
+  await flush();
+  await flush();
+  await flush();
+
+  // 1. Pending state while onboarding POST is in flight.
+  document.dispatchEvent({ type: "profile:welcome-pending", detail: { userId, pending: true } });
+  assert.equal(document.getElementById("welcomeBonusPanel").hidden, false);
+  assert.match(document.getElementById("welcomeBonusStatus").textContent, /Checking your Welcome Bonus/i);
+
+  // 2. Stale identity event is ignored.
+  document.dispatchEvent({
+    type: "profile:terms-accepted",
+    detail: { userId: "other-user", welcome: { outcome: "granted", code: "welcome-2026", amount: 500 } },
+  });
+  await flush();
+  assert.equal(document.getElementById("accountStatus").textContent, "Signed in.");
+
+  // 3. Matching identity granted outcome (with preceding pending:false) triggers exactly ONE campaign refresh, shows one-time confirmation, and refreshes balance.
+  currentBalance = 500;
+  const beforeReads = campaignReads;
+  const beforeBalanceCalls = balanceCalls;
+  document.dispatchEvent({ type: "profile:welcome-pending", detail: { userId, pending: false } });
+  document.dispatchEvent({
+    type: "profile:terms-accepted",
+    detail: { userId, welcome: { outcome: "granted", code: "welcome-2026", amount: 500 } },
+  });
+  await flush();
+  await flush();
+  await flush();
+  assert.equal(document.getElementById("accountStatus").textContent, "Welcome Bonus: +500 CH added to your account.");
+  assert.equal(document.getElementById("accountStatus").dataset.tone, "success");
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "500");
+  assert.equal(campaignReads, beforeReads + 1, "welcome-pending(false) + terms-accepted must trigger only one fetchBonusCampaigns");
+  assert.ok(balanceCalls > beforeBalanceCalls);
+  assert.equal(claims, 0, "auto-granted flow must not POST manual claim");
+
+  // 3b. welcome-pending(false) without a following terms-accepted (e.g. failed POST) clears pending and refreshes once.
+  document.dispatchEvent({ type: "profile:welcome-pending", detail: { userId, pending: true } });
+  const beforeStandaloneReads = campaignReads;
+  document.dispatchEvent({ type: "profile:welcome-pending", detail: { userId, pending: false } });
+  assert.equal(document.getElementById("welcomeBonusPanel").hidden, true);
+  await flush();
+  assert.equal(campaignReads, beforeStandaloneReads + 1, "standalone welcome-pending(false) should refresh once via microtask");
+
+  // Repeated granted event does not repeat the one-time confirmation banner.
+  document.getElementById("accountStatus").textContent = "Reset";
+  document.dispatchEvent({
+    type: "profile:terms-accepted",
+    detail: { userId, welcome: { outcome: "granted", code: "welcome-2026", amount: 500 } },
+  });
+  await flush();
+  assert.equal(document.getElementById("accountStatus").textContent, "Reset");
+
+  // 4. pending_recovery reads GET /bonus-campaigns and surfaces manual Claim recovery when unclaimed.
+  campaignItems = [{ code: "welcome-2026", title: "500 CH Welcome Bonus", campaignType: "welcome", eligible: true, alreadyClaimed: false, amount: 500 }];
+  document.dispatchEvent({
+    type: "profile:terms-accepted",
+    detail: { userId, welcome: { outcome: "pending_recovery" } },
+  });
+  await flush();
+  await flush();
+  assert.equal(document.getElementById("welcomeBonusPanel").hidden, false);
+  assert.match(document.getElementById("welcomeBonusStatus").textContent, /claim it manually/i);
+  assert.equal(claims, 0, "recovery GET must never auto-claim");
+
+  // 5. unknown outcome when already claimed reconciles balance without showing recovery or fresh win.
+  campaignItems = [];
+  currentBalance = 500;
+  document.getElementById("accountStatus").textContent = "Steady";
+  const balBeforeUnknown = balanceCalls;
+  document.dispatchEvent({
+    type: "profile:terms-accepted",
+    detail: { userId, welcome: { outcome: "unknown" } },
+  });
+  await flush();
+  await flush();
+  assert.equal(document.getElementById("welcomeBonusPanel").hidden, true);
+  assert.equal(document.getElementById("accountStatus").textContent, "Steady");
+  assert.ok(balanceCalls > balBeforeUnknown);
+});
