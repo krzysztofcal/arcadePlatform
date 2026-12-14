@@ -220,3 +220,71 @@ test('existing deploy-context generator bakes validated pins and refuses incompl
     assert.match(preservedPin,/BUILD_XP_REDIS_VERSION = "3"/);
   }finally{await rm(cwd,{recursive:true,force:true});}
 });
+
+test('onlyIfPending skips SQL transaction and lifecycle lock when there is no anonymous XP to convert', async () => {
+  const store = await fixture();
+  const { migrateAnonXpToUser } = await import('../netlify/functions/_shared/xp-identity.mjs');
+  let sqlCalls = 0;
+  let evalCalls = 0;
+  const origEval = store.eval.bind(store);
+  store.eval = async (...args) => { evalCalls += 1; return origEval(...args); };
+  const countedSql = async (fn) => {
+    sqlCalls += 1;
+    return fn({
+      unsafe: async (sql, params) => sql.includes('as present')
+        ? [{ present: params[0] !== GUEST, deleting: false, retired: false }]
+        : [],
+    });
+  };
+
+  // 1. No anonymous XP: zero SQL transactions, zero lifecycle locks, zero Redis evals
+  const empty = await migrateAnonXpToUser({
+    store,
+    namespace,
+    anonId: GUEST,
+    userId: OWNER,
+    conversionCap: 100,
+    beginSql: countedSql,
+    onlyIfPending: true,
+  });
+  assert.deepEqual(empty, { converted: 0, userTotal: null, anonTotal: 0, alreadyConverted: false });
+  assert.equal(sqlCalls, 0);
+  assert.equal(evalCalls, 0);
+
+  // 2. Seed anonymous XP: runs short SQL transaction + atomic Lua conversion once
+  const anonSql = async (fn) => fn({
+    unsafe: async (sql, params) => sql.includes('as present')
+      ? [{ present: params[0] !== GUEST, deleting: false, retired: false }]
+      : [],
+  });
+  await put(store, GUEST, anon.total(GUEST), '12', { anonymous: true, beginSql: anonSql });
+  evalCalls = 0;
+  const converted = await migrateAnonXpToUser({
+    store,
+    namespace,
+    anonId: GUEST,
+    userId: OWNER,
+    conversionCap: 100,
+    beginSql: countedSql,
+    onlyIfPending: true,
+  });
+  assert.equal(converted.converted, 12);
+  assert.equal(sqlCalls, 1);
+  const afterConvertEvals = evalCalls;
+  assert.ok(afterConvertEvals > 0);
+
+  // 3. Repeat check hits migration marker: zero SQL transactions, zero Redis evals
+  const repeat = await migrateAnonXpToUser({
+    store,
+    namespace,
+    anonId: GUEST,
+    userId: OWNER,
+    conversionCap: 100,
+    beginSql: countedSql,
+    onlyIfPending: true,
+  });
+  assert.equal(repeat.converted, 0);
+  assert.equal(repeat.alreadyConverted, true);
+  assert.equal(sqlCalls, 1);
+  assert.equal(evalCalls, afterConvertEvals);
+});

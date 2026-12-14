@@ -3386,6 +3386,20 @@
       invalidateBonusCampaigns();
       if (welcome.outcome === 'granted' && Number.isSafeInteger(welcome.amount) && welcome.amount > 0){
         setWelcomeBonusBannerVisible(false);
+        if (Number.isSafeInteger(welcome.balance) && welcome.balance >= 0){
+          if (progressionState && typeof progressionState === 'object') progressionState.balance = welcome.balance;
+          if (progressToggle){
+            renderMobileProgress(Object.assign({}, progressionState || {}, { balance: welcome.balance }));
+          } else if (progressionBankroll){
+            progressionBankroll.textContent = 'Current bankroll: ' + formatChips(welcome.balance) + ' CH';
+          }
+          if (window.UserUiState && typeof window.UserUiState.publish === 'function'){
+            var uiContext = typeof window.UserUiState.getActiveContext === 'function' ? window.UserUiState.getActiveContext() : null;
+            if (uiContext && uiContext.userId === detail.userId){
+              window.UserUiState.publish(uiContext.userId, 'chips', { balance: welcome.balance }, Date.now());
+            }
+          }
+        }
         if (claimWelcomeConfirmedOnce(detail.userId)){
           welcomeStatusMode = 'granted';
           showWelcomeStatus(tf('welcomeBonusAutoGranted', { amount: formatChips(welcome.amount) }, 'Welcome Bonus: +{amount} CH added to your account.'));

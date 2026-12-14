@@ -8,6 +8,7 @@
   const SERVER_SESSION_EXPIRES_KEY = "kcswh:serverSessionExpires";
   const DEFAULT_DELTA_CAP = 300;
   const AUTH_CACHE_MS = 60000;
+  const STATUS_CACHE_MS = 60000;
   const LEGACY_XP_CACHE_KEY = "kcswh:xp:last";
   const LEGACY_XP_RUNTIME_KEY = "kcswh:xp:regen";
   const XP_MIGRATION_NOTICE_PREFIX = "kcswh:xp:server-migration-notice:v1:";
@@ -26,6 +27,8 @@
     statusBootstrapped: false,
     statusPromise: null,
     statusShared: null,
+    lastStatus: null,
+    statusCacheGen: 0,
     backoffUntil: 0,
     serverSessionPromise: null,
     serverSessionRenewalPromise: null,
@@ -34,6 +37,7 @@
     authToken: null,
     authCheckedAt: 0,
     authPromise: null,
+    authUserId: undefined,
     authChangeBound: false,
     initialStatusPending: false,
     migrationNotice: null,
@@ -536,18 +540,62 @@
     if (timer) timer(callback, delay);
   }
 
-  function handleAuthChange(event) {
+  function invalidateStatusCache() {
+    state.statusCacheGen += 1;
+    state.lastStatus = null;
+  }
+
+  function scheduleStatusSync(migrationLegacy) {
+    schedule(() => {
+      hydrateCachedXp().catch(() => {});
+      return migrationLegacy ? refreshInitialStatus(migrationLegacy) : refreshBadgeFromServer();
+    }, 0);
+  }
+
+  function handleAuthChange(event, user, session) {
     const eventName = typeof event === "string" ? event : "unknown";
     const isGameHost = window.XP_IS_GAME_HOST === true
       || (typeof document !== "undefined" && !!(document && document.body && document.body.hasAttribute("data-game-host")));
+    const nextUserId = user && user.id != null
+      ? (String(user.id).trim() || null)
+      : (session && session.user && session.user.id != null ? (String(session.user.id).trim() || null) : null);
+    const nextToken = session && typeof session.access_token === "string" && session.access_token
+      ? session.access_token
+      : null;
+
+    const isInitialSession = eventName === "INITIAL_SESSION" && state.authUserId === undefined;
+    const isSameUserSignIn = eventName === "SIGNED_IN" && state.authUserId === nextUserId && nextUserId !== null;
+    if (isInitialSession || isSameUserSignIn) {
+      state.authUserId = nextUserId;
+      if (nextToken) {
+        state.authToken = nextToken;
+        state.authCheckedAt = Date.now();
+        state.authPromise = null;
+      }
+      const hasFreshStatus = Boolean(
+        state.lastStatus
+        && state.lastStatus.userId === nextUserId
+        && (Date.now() - state.lastStatus.ts) < STATUS_CACHE_MS
+      );
+      if (!hasFreshStatus) invalidateStatusCache();
+      klog("xp_auth_changed", { event: eventName });
+      const hasMatchingInFlight = Boolean(state.statusShared && state.statusShared.userId === nextUserId);
+      if (!state.initialStatusPending && !hasMatchingInFlight && !hasFreshStatus) {
+        scheduleStatusSync(!isGameHost ? readLegacyXp() : null);
+      }
+      return;
+    }
+
     const migrationLegacy = !isGameHost && (eventName === "SIGNED_IN" || eventName === "INITIAL_SESSION")
       ? readLegacyXp()
       : null;
-    state.authToken = null;
-    state.authCheckedAt = 0;
+    state.authUserId = nextUserId;
+    state.authToken = nextToken;
+    state.authCheckedAt = nextToken ? Date.now() : 0;
     state.authPromise = null;
     state.statusBootstrapped = false;
     state.statusPromise = null;
+    invalidateStatusCache();
     state.awardSessionId = randomId();
     state.xpCacheHydrated = false;
     clearServerSession();
@@ -556,10 +604,7 @@
       preserveBadge: !!migrationLegacy,
     });
     klog("xp_auth_changed", { event: eventName });
-    schedule(() => {
-      hydrateCachedXp().catch(() => {});
-      return migrationLegacy ? refreshInitialStatus(migrationLegacy) : refreshBadgeFromServer();
-    }, 0);
+    scheduleStatusSync(migrationLegacy);
   }
 
   function bindAuthChanges(attempt) {
@@ -772,7 +817,7 @@
     if (force) state.statusPromise = null;
     state.statusBootstrapped = true;
     if (!state.statusPromise) {
-      state.statusPromise = fetchStatus().then(payload => {
+      state.statusPromise = fetchStatus({ reuseCached: !force }).then(payload => {
         if (payload && typeof payload === "object") {
           if (Number.isFinite(payload.capDelta)) setClientCap(Number(payload.capDelta));
           else if (Number.isFinite(payload.cap)) setClientCap(Number(payload.cap));
@@ -871,6 +916,7 @@
   // An anonymous award (the only request that can add anonymous XP) invalidates every marker in every tab
   // and blocks new markers for 15 s, because its settle step may never run if the page unloads.
   function noteAnonAward() {
+    invalidateStatusCache();
     bumpActivity();
     try {
       window.localStorage.removeItem(CONVERTED_KEY);
@@ -927,24 +973,32 @@
     } catch (_) {}
   }
 
-  async function fetchStatus() {
-    const { userId, sessionId } = ensureIds();
+  async function fetchStatus(options) {
+    const requestGen = state.statusCacheGen;
     const authToken = await ensureAuthTokenWithRetry();
     if (!authToken && await isUserLoggedIn()) {
       throw new Error("XP status requires an authenticated token");
     }
     const headers = await buildAuthHeaders({ "content-type": "application/json" });
+    const authKey = headers.Authorization || "";
+    const { userId, sessionId } = ensureIds();
+    if (options && options.reuseCached === true && state.lastStatus
+      && state.lastStatus.authKey === authKey
+      && state.lastStatus.sessionId === sessionId
+      && (Date.now() - state.lastStatus.ts) < STATUS_CACHE_MS) {
+      return JSON.parse(state.lastStatus.text);
+    }
     const sent = anonIdFor(headers, userId);
     const body = {
       ...(sent.id !== undefined ? { anonId: sent.id } : {}),
       sessionId,
       operation: "status",
     };
-    const key = (headers.Authorization || "") + "\n" + JSON.stringify(body);
+    const key = authKey + "\n" + JSON.stringify(body);
     if (state.statusShared && state.statusShared.key === key) {
       return state.statusShared.promise.then((t) => JSON.parse(t));
     }
-    const entry = { key, promise: null };
+    const entry = { key, userId: sent.sub, promise: null };
     entry.promise = (async () => {
       const res = await fetch(window.ArcadeApi ? window.ArcadeApi.url(CALC_URL) : CALC_URL, {
         method: "POST",
@@ -959,7 +1013,12 @@
       }
       const text = await res.text();
       const payload = JSON.parse(text);
-      if (res.status === 200) noteConversion(sent, payload);
+      if (res.status === 200) {
+        noteConversion(sent, payload);
+        if (state.statusCacheGen === requestGen) {
+          state.lastStatus = { authKey, sessionId, userId: sent.sub, text, ts: Date.now() };
+        }
+      }
       updateCapFromPayload(payload);
       return text;
     })();
@@ -973,7 +1032,7 @@
 
   async function refreshBadgeFromServer(options) {
     try {
-      const payload = await fetchStatus();
+      const payload = await fetchStatus({ reuseCached: options?.force !== true });
       const allowServerRegression = options?.allowServerRegression === true
         || state.initialStatusPending === true;
       if (typeof window !== "undefined" && window.XP && typeof window.XP.refreshFromServerStatus === "function") {
@@ -1022,6 +1081,15 @@
   }
 
   async function postWindowServerCalcOnce(payload, options, sent, headers) {
+    invalidateStatusCache();
+    try {
+      return await postWindowServerCalcRun(payload, options, sent, headers);
+    } finally {
+      invalidateStatusCache();
+    }
+  }
+
+  async function postWindowServerCalcRun(payload, options, sent, headers) {
     const opts = options || {};
     const source = (payload && typeof payload === "object") ? payload : {};
 

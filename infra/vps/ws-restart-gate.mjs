@@ -256,16 +256,18 @@ async function runGate(values = readEnvValues()) {
 const TRANSIENT = /^(tableCommandsInFlight|stateWritesInFlight)=[0-9]+$|^(supervisor_sweep|restart_not_safe)$/;
 const HAND = /^(loadedHandsInProgress|dbHandsInProgress)=([0-9]+)$/;
 const POTS = /^invalidAmounts=([0-9]+)$/;
+const VERSION_MISMATCHES = /^dbVersionMismatches=([0-9]+)$/;
 
 export function prepareStep(phase, gate) {
   if (gate.safe) return phase === "drain" ? "ready" : "drain";
   const reasons = gate.line.replace(/^RESTART_BLOCKED /, "").split(",");
   if (phase === "drain") return reasons.every((reason) => TRANSIENT.test(reason)) ? "wait" : "stop";
-  if (!reasons.every((reason) => reason === "drain_inactive" || TRANSIENT.test(reason) || HAND.test(reason) || POTS.test(reason))) return "stop";
-  // A running hand has a pot, which the money check reports as invalidAmounts: at most one per running hand.
+  if (!reasons.every((reason) => reason === "drain_inactive" || TRANSIENT.test(reason) || HAND.test(reason) || POTS.test(reason) || VERSION_MISMATCHES.test(reason))) return "stop";
+  // A running hand has a pot (reported as invalidAmounts) and can race with the DB snapshot for a version mismatch: at most one each per running hand.
   const hands = Math.max(0, ...reasons.map((reason) => Number(reason.match(HAND)?.[2] ?? 0)));
   const pots = Number(reasons.map((reason) => reason.match(POTS)?.[1]).find(Boolean) ?? 0);
-  if (pots > hands) return "stop";
+  const versionMismatches = Number(reasons.map((reason) => reason.match(VERSION_MISMATCHES)?.[1]).find(Boolean) ?? 0);
+  if (pots > hands || versionMismatches > hands) return "stop";
   return hands > 0 ? "wait" : "drain";
 }
 

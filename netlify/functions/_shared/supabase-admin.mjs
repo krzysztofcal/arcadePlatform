@@ -71,13 +71,20 @@ function normalizeRow(row) {
 const SUPABASE_JWT_SECRET = process.env.SUPABASE_JWT_SECRET || process.env.SUPABASE_JWT_SECRET_V2 || "";
 const SUPABASE_DB_URL = process.env.SUPABASE_DB_URL || "";
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.SUPABASE_URL_V2 || "";
+const SUPABASE_JWT_ISSUER = process.env.SUPABASE_JWT_ISSUER || "";
 const SUPABASE_AUTH_API_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY_V2 || "";
 
-if (!SUPABASE_DB_URL) {
-  klog("chips_db_url_missing", { hasDbUrl: false });
-}
-if (!SUPABASE_JWT_SECRET) {
-  klog("auth_jwt_secret_missing", {});
+const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
+const JWKS_REFRESH_MIN_INTERVAL_MS = 30 * 1000;
+const JWKS_MAX_BYTES = 64 * 1024;
+const JWKS_MAX_KEYS = 32;
+const JWKS_TIMEOUT_MS = 5000;
+const JWKS_ALGS = new Set(["ES256", "RS256"]);
+const VALID_KID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const jwksCacheByUrl = new Map();
+
+function clearJwksCache() {
+  jwksCacheByUrl.clear();
 }
 
 const DB_MAX_RAW = Number(process.env.SUPABASE_DB_MAX || process.env.POKER_DB_MAX || 5);
@@ -85,16 +92,31 @@ const DB_MAX = Number.isFinite(DB_MAX_RAW) ? Math.min(10, Math.max(2, Math.floor
 
 const POSTGRES_OPTIONS = { max: DB_MAX, idle_timeout: 30, connect_timeout: 10, prepare: false };
 
-const sql = SUPABASE_DB_URL ? postgres(SUPABASE_DB_URL, POSTGRES_OPTIONS) : null;
+let sqlClient = null;
+let sqlInitLogged = false;
+let jwtSecretMissingLogged = false;
 
-if (SUPABASE_DB_URL) {
-  let dbHost = "unknown";
-  try {
-    dbHost = new URL(SUPABASE_DB_URL).host || "unknown";
-  } catch {
-    dbHost = "invalid";
+function getSql() {
+  if (sqlClient) return sqlClient;
+  if (!SUPABASE_DB_URL) {
+    if (!sqlInitLogged) {
+      sqlInitLogged = true;
+      klog("chips_db_url_missing", { hasDbUrl: false });
+    }
+    return null;
   }
-  klog("chips_db_client_init", { dbHost, preparedStatementsDisabled: POSTGRES_OPTIONS.prepare === false });
+  sqlClient = postgres(SUPABASE_DB_URL, POSTGRES_OPTIONS);
+  if (!sqlInitLogged) {
+    sqlInitLogged = true;
+    let dbHost = "unknown";
+    try {
+      dbHost = new URL(SUPABASE_DB_URL).host || "unknown";
+    } catch {
+      dbHost = "invalid";
+    }
+    klog("chips_db_client_init", { dbHost, preparedStatementsDisabled: POSTGRES_OPTIONS.prepare === false });
+  }
+  return sqlClient;
 }
 
 const API_CORS_POLICY = buildApiCorsPolicy();
@@ -186,10 +208,11 @@ async function verifySupabaseJwtRemote(token, requestOptions) {
   if (!baseUrl || !SUPABASE_AUTH_API_KEY) {
     return buildJwtAuthResult({ provided: true, valid: false, reason: "remote_verify_unconfigured" });
   }
+  const { fetchImpl = globalThis.fetch, ...fetchOptions } = requestOptions || {};
   let response;
   try {
-    response = await fetch(baseUrl + "/auth/v1/user", {
-      ...requestOptions,
+    response = await fetchImpl(baseUrl + "/auth/v1/user", {
+      ...fetchOptions,
       method: "GET",
       headers: {
         apikey: SUPABASE_AUTH_API_KEY,
@@ -221,6 +244,120 @@ async function verifySupabaseJwtRemote(token, requestOptions) {
   };
 }
 
+function parseJwksKeys(jwks) {
+  const keys = new Map();
+  if (!Array.isArray(jwks) || jwks.length > JWKS_MAX_KEYS) return null;
+  for (const jwk of jwks) {
+    if (!jwk || typeof jwk !== "object" || typeof jwk.kid !== "string" || !VALID_KID_RE.test(jwk.kid)) continue;
+    if (jwk.use && jwk.use !== "sig") continue;
+    let alg = null;
+    if (jwk.kty === "EC" && jwk.crv === "P-256" && (!jwk.alg || jwk.alg === "ES256")) {
+      alg = "ES256";
+    } else if (jwk.kty === "RSA" && (!jwk.alg || jwk.alg === "RS256")) {
+      alg = "RS256";
+    }
+    if (!alg) continue;
+    try {
+      const key = crypto.createPublicKey({ key: jwk, format: "jwk" });
+      keys.set(jwk.kid, { key, alg });
+    } catch {
+      // Ignore malformed individual keys while preserving valid ones.
+    }
+  }
+  return keys;
+}
+
+async function fetchJwksKeys(baseUrl, fetchImpl) {
+  let response;
+  try {
+    response = await fetchImpl(`${baseUrl}/auth/v1/.well-known/jwks.json`, {
+      method: "GET",
+      headers: { accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(JWKS_TIMEOUT_MS),
+    });
+  } catch {
+    return null;
+  }
+  if (!response || !response.ok) return null;
+  const contentLength = Number(response.headers?.get?.("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > JWKS_MAX_BYTES) return null;
+  let text;
+  try {
+    text = typeof response.text === "function" ? await response.text() : JSON.stringify(await response.json());
+  } catch {
+    return null;
+  }
+  if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > JWKS_MAX_BYTES) return null;
+  try {
+    const parsed = JSON.parse(text);
+    return parseJwksKeys(parsed?.keys);
+  } catch {
+    return null;
+  }
+}
+
+async function loadJwksKeys(baseUrl, { forceRefresh = false, fetchImpl = globalThis.fetch, now = Date.now } = {}) {
+  if (!baseUrl || typeof fetchImpl !== "function") return null;
+  const currentMs = now();
+  let entry = jwksCacheByUrl.get(baseUrl);
+  if (!forceRefresh && entry?.keys && currentMs < entry.expiresAt) {
+    return entry.keys;
+  }
+  if (forceRefresh && entry?.keys && currentMs < entry.expiresAt && (currentMs - entry.fetchedAt) < JWKS_REFRESH_MIN_INTERVAL_MS) {
+    return entry.keys;
+  }
+  if (entry?.inFlight) {
+    return await entry.inFlight;
+  }
+  const promise = (async () => {
+    const keys = await fetchJwksKeys(baseUrl, fetchImpl);
+    const finishedMs = now();
+    if (keys) {
+      jwksCacheByUrl.set(baseUrl, {
+        keys,
+        expiresAt: finishedMs + JWKS_CACHE_TTL_MS,
+        fetchedAt: finishedMs,
+        inFlight: null,
+      });
+      return keys;
+    }
+    const existing = jwksCacheByUrl.get(baseUrl);
+    if (existing && existing.inFlight === promise) {
+      existing.inFlight = null;
+    }
+    return null;
+  })();
+  jwksCacheByUrl.set(baseUrl, {
+    keys: entry?.keys || null,
+    expiresAt: entry?.expiresAt || 0,
+    fetchedAt: entry?.fetchedAt || 0,
+    inFlight: promise,
+  });
+  return await promise;
+}
+
+function verifyJwksSignature({ alg, keyEntry, signingInput, signatureSegment }) {
+  let signature;
+  try {
+    signature = Buffer.from(signatureSegment, "base64url");
+  } catch {
+    return false;
+  }
+  if (!signature.length) return false;
+  try {
+    if (alg === "ES256") {
+      return crypto.verify("sha256", Buffer.from(signingInput, "utf8"), { key: keyEntry.key, dsaEncoding: "ieee-p1363" }, signature);
+    }
+    if (alg === "RS256") {
+      return crypto.verify("sha256", Buffer.from(signingInput, "utf8"), keyEntry.key, signature);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 const AUTH_VERIFY_SLOW_MS = 25;
 let authVerifyModeLogged = false;
 const logAuthTiming = (start, mode = "local") => {
@@ -233,7 +370,7 @@ const logAuthTiming = (start, mode = "local") => {
     klog("auth_verify_ms", { mode, ms, thresholdMs: AUTH_VERIFY_SLOW_MS });
   }
 };
-const verifySupabaseJwt = async (token, { allowDeleting = false } = {}) => {
+const verifySupabaseJwt = async (token, { allowDeleting = false, fetchImpl = globalThis.fetch, now = Date.now } = {}) => {
   const start = Date.now();
   const finish = async (result, mode = "local") => {
     logAuthTiming(start, mode);
@@ -243,17 +380,16 @@ const verifySupabaseJwt = async (token, { allowDeleting = false } = {}) => {
     }
     return result;
   };
-  const finishRemote = async () => finish(await verifySupabaseJwtRemote(token), "remote");
+  const finishRemote = async () => finish(await verifySupabaseJwtRemote(token, fetchImpl === globalThis.fetch ? undefined : { fetchImpl }), "remote");
   if (!token) {
     return finish(buildJwtAuthResult({ provided: false, valid: false, reason: "missing_token" }));
   }
-  if (!SUPABASE_JWT_SECRET) {
-    return hasRemoteJwtVerifier()
-      ? finishRemote()
-      : finish(buildJwtAuthResult({ provided: true, valid: false, reason: "missing_jwt_secret" }));
-  }
 
-  const [headerSegment, payloadSegment, signatureSegment] = token.split(".");
+  const parts = token.split(".");
+  if (parts.length !== 3) {
+    return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "malformed_token" }));
+  }
+  const [headerSegment, payloadSegment, signatureSegment] = parts;
   if (!headerSegment || !payloadSegment || !signatureSegment) {
     return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "malformed_token" }));
   }
@@ -265,46 +401,95 @@ const verifySupabaseJwt = async (token, { allowDeleting = false } = {}) => {
   }
 
   const alg = header.alg;
-  if (alg !== "HS256" && alg !== "HS512") {
+  if (typeof alg !== "string" || !alg || alg === "none") {
+    return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "unsupported_alg" }));
+  }
+
+  const nowSec = Math.floor(now() / 1000);
+  const validateTimesAndSub = () => {
+    if (!Number.isFinite(payload.exp)) {
+      return buildJwtAuthResult({ provided: true, valid: false, reason: "missing_exp" });
+    }
+    if (Number(payload.exp) <= nowSec) {
+      return buildJwtAuthResult({ provided: true, valid: false, reason: "expired" });
+    }
+    if (Number.isFinite(payload.nbf) && Number(payload.nbf) > nowSec) {
+      return buildJwtAuthResult({ provided: true, valid: false, reason: "not_yet_valid" });
+    }
+    const userId = typeof payload.sub === "string" ? payload.sub.trim() : null;
+    if (!userId) {
+      return buildJwtAuthResult({ provided: true, valid: false, reason: "missing_sub" });
+    }
+    return buildJwtAuthResult({ provided: true, valid: true, userId, reason: "ok", payload });
+  };
+
+  if (alg === "HS256" || alg === "HS512") {
+    if (!SUPABASE_JWT_SECRET) {
+      if (!jwtSecretMissingLogged) {
+        jwtSecretMissingLogged = true;
+        klog("auth_jwt_secret_missing", {});
+      }
+      return hasRemoteJwtVerifier()
+        ? finishRemote()
+        : finish(buildJwtAuthResult({ provided: true, valid: false, reason: "missing_jwt_secret" }));
+    }
+    const hmacAlg = alg === "HS512" ? "sha512" : "sha256";
+    const expectedSig = crypto.createHmac(hmacAlg, SUPABASE_JWT_SECRET)
+      .update(`${headerSegment}.${payloadSegment}`)
+      .digest("base64url");
+    if (!safeCompareBase64Url(signatureSegment, expectedSig)) {
+      return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "invalid_signature" }));
+    }
+    return finish(validateTimesAndSub());
+  }
+
+  if (JWKS_ALGS.has(alg)) {
+    const baseUrl = normalizeSupabaseUrl(SUPABASE_URL);
+    const kid = typeof header.kid === "string" && VALID_KID_RE.test(header.kid) ? header.kid : null;
+    if (baseUrl && kid) {
+      let keys = await loadJwksKeys(baseUrl, { forceRefresh: false, fetchImpl, now });
+      let keyEntry = keys?.get(kid) || null;
+      if (keys && !keyEntry) {
+        keys = await loadJwksKeys(baseUrl, { forceRefresh: true, fetchImpl, now });
+        keyEntry = keys?.get(kid) || null;
+      }
+      if (keyEntry) {
+        if (keyEntry.alg !== alg) {
+          return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "unsupported_alg" }));
+        }
+        if (!verifyJwksSignature({ alg, keyEntry, signingInput: `${headerSegment}.${payloadSegment}`, signatureSegment })) {
+          return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "invalid_signature" }));
+        }
+        const expectedIssuer = SUPABASE_JWT_ISSUER || `${baseUrl}/auth/v1`;
+        if (payload.iss !== expectedIssuer) {
+          return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "invalid_issuer" }));
+        }
+        const audOk = payload.aud === "authenticated" || (Array.isArray(payload.aud) && payload.aud.includes("authenticated"));
+        if (!audOk) {
+          return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "invalid_audience" }));
+        }
+        return finish(validateTimesAndSub());
+      }
+    }
     return hasRemoteJwtVerifier()
       ? finishRemote()
-      : finish(buildJwtAuthResult({ provided: true, valid: false, reason: "unsupported_alg" }));
-  }
-  const hmacAlg = alg === "HS512" ? "sha512" : "sha256";
-  const expectedSig = crypto.createHmac(hmacAlg, SUPABASE_JWT_SECRET)
-    .update(`${headerSegment}.${payloadSegment}`)
-    .digest("base64url");
-  if (!safeCompareBase64Url(signatureSegment, expectedSig)) {
-    return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "invalid_signature" }));
+      : finish(buildJwtAuthResult({ provided: true, valid: false, reason: kid ? "unknown_kid" : "unsupported_alg" }));
   }
 
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (!Number.isFinite(payload.exp)) {
-    return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "missing_exp" }));
-  }
-  if (Number(payload.exp) <= nowSec) {
-    return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "expired" }));
-  }
-  if (Number.isFinite(payload.nbf) && Number(payload.nbf) > nowSec) {
-    return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "not_yet_valid" }));
-  }
-
-  const userId = typeof payload.sub === "string" ? payload.sub.trim() : null;
-  if (!userId) {
-    return finish(buildJwtAuthResult({ provided: true, valid: false, reason: "missing_sub" }));
-  }
-
-  return finish(buildJwtAuthResult({ provided: true, valid: true, userId, reason: "ok", payload }));
+  return hasRemoteJwtVerifier()
+    ? finishRemote()
+    : finish(buildJwtAuthResult({ provided: true, valid: false, reason: "unsupported_alg" }));
 };
 
 async function executeSql(query, params = []) {
-  if (!sql) {
+  const db = getSql();
+  if (!db) {
     klog("chips_sql_config_missing", { hasDbUrl: !!SUPABASE_DB_URL });
     throw new Error("Supabase DB connection not configured (SUPABASE_DB_URL missing)");
   }
 
   try {
-    const rows = await sql.unsafe(query, params);
+    const rows = await db.unsafe(query, params);
 
     if (Array.isArray(rows)) {
       return rows.map(normalizeRow);
@@ -326,25 +511,30 @@ async function executeSql(query, params = []) {
 }
 
 async function beginSql(fn) {
-  if (!sql) {
+  const db = getSql();
+  if (!db) {
     throw new Error("Supabase DB connection not configured (SUPABASE_DB_URL missing)");
   }
-  return await sql.begin(fn);
+  return await db.begin(fn);
 }
 
 async function closeSql() {
-  if (sql && typeof sql.end === "function") {
+  if (sqlClient && typeof sqlClient.end === "function") {
+    const current = sqlClient;
+    sqlClient = null;
+    sqlInitLogged = false;
     try {
-      await sql.end({ timeout: 5 });
+      await current.end({ timeout: 5 });
     } catch {
       // Fallback for postgres client versions that don't support options
-      await sql.end();
+      await current.end();
     }
   }
 }
 
 export {
   baseHeaders,
+  clearJwksCache,
   corsHeaders,
   executeSql,
   closeSql,

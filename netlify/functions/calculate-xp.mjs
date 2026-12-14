@@ -21,7 +21,7 @@ import { validateServerSession, touchSession } from "./start-session.mjs";
 import { nextWarsawResetMs, warsawDayKey } from "./_shared/time-utils.mjs";
 import { getXpPolicy, isValidXpAnonId, migrateAnonXpToUser, resolveXpIdentity } from "./_shared/xp-identity.mjs";
 import { normalizeXpAwardInput, XP_AWARD_MAX_BODY_BYTES } from "./_shared/xp-award-input.mjs";
-import { createXpLedgerKeys, executeAtomicXpAward, readXpTotals } from "./_shared/xp-ledger.mjs";
+import { createXpLedgerKeys, executeAtomicXpAward, isXpV3, readXpTotals } from "./_shared/xp-ledger.mjs";
 import { createXpLeaderboardKeys, getXpLeaderboardPeriods } from "./_shared/xp-leaderboard.mjs";
 import { persistXpProfileSnapshot, readCanonicalXpStatus } from "./_shared/xp-status.mjs";
 import { buildApiCorsPolicy, buildCorsHeaders } from "./_shared/api-cors.mjs";
@@ -746,7 +746,7 @@ async function handleCalculateXp(event, timing) {
 
   const userId = identityId;
 
-  const convertAnonymousXp = async () => {
+  const convertAnonymousXp = async ({ onlyIfPending = false } = {}) => {
     if (!supabaseUserId || !resolvedAnonId) return null;
     try {
       const result = await migrateAnonXpToUser({
@@ -757,6 +757,7 @@ async function handleCalculateXp(event, timing) {
         conversionCap: XP_POLICY.anonConversionCap,
         leaderboardAllTimeKey: XP_LEADERBOARD_KEYS.allTime(),
         leaderboardHiddenKey: XP_LEADERBOARD_KEYS.hidden(supabaseUserId),
+        onlyIfPending,
       });
       if (result.converted > 0) {
         await persistUserProfile({ userId: supabaseUserId, totalXp: result.userTotal, now });
@@ -770,11 +771,24 @@ async function handleCalculateXp(event, timing) {
   };
 
   if (operation === "status") {
-    const conversion = await timing.measure("conversion", () => convertAnonymousXp());
+    const conversion = await timing.measure("conversion", () => convertAnonymousXp({ onlyIfPending: true }));
     const dayKey = getDailyKey(now);
+    const readProfile = async () => {
+      if (!supabaseUserId) return undefined;
+      try {
+        const raw = await store.get(XP_LEDGER_KEYS.profile(supabaseUserId));
+        if (raw == null) return null;
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        return parsed && typeof parsed === "object" ? parsed : undefined;
+      } catch (err) {
+        if (isXpV3(KEY_NS)) throw err;
+        return undefined;
+      }
+    };
     try {
       const result = await readCanonicalXpStatus({
         readTotals: () => timing.measure("totals", () => getTotals({ userId, sessionId, now, anonymous: !supabaseUserId })),
+        readProfile,
         dailyCap: DAILY_CAP,
         deltaCap: DELTA_CAP,
         sessionId,

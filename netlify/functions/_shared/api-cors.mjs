@@ -66,6 +66,7 @@ export function buildCorsHeaders({
   methods = "POST,OPTIONS",
   allowedHeaders = "content-type,authorization,x-api-key",
   credentials = false,
+  maxAge = 7200,
   baseHeaders = {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
@@ -77,6 +78,7 @@ export function buildCorsHeaders({
   headers["access-control-allow-origin"] = normalizeCorsOrigin(origin);
   headers["access-control-allow-headers"] = allowedHeaders;
   headers["access-control-allow-methods"] = methods;
+  if (Number.isInteger(maxAge) && maxAge >= 0) headers["access-control-max-age"] = String(maxAge);
   if (credentials) headers["access-control-allow-credentials"] = "true";
   appendVaryOrigin(headers);
   return headers;

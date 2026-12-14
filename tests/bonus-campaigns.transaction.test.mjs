@@ -253,7 +253,7 @@ test('Automatic Welcome Bonus PostgreSQL transaction, onboarding survival, and a
   releaseBlocker.resolve();
   await blockerTx;
   const busyOutcome = await grantPromise;
-  assert.deepEqual(busyOutcome, { outcome: 'granted', code: raceCampaign.code, amount: 500 });
+  assert.deepEqual(busyOutcome, { outcome: 'granted', code: raceCampaign.code, amount: 500, balance: 500 });
   assert.equal((await sql`select balance::bigint as bal from public.chips_accounts where user_id=${busyUser}`)[0].bal, '500');
   assert.equal((await sql`select count(*)::int as n from public.bonus_claims where user_id=${busyUser}`)[0].n, 1);
 });
