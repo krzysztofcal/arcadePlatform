@@ -373,3 +373,11 @@ than retrying indefinitely.
 - Run 3 (`adfaf12e`), after the OWNER's Stage test found 40001 "Account lifecycle busy" and an unresponsive-looking terms button: lifecycle lock via `assertAccountActive` in both claim paths, bounded 40001 retry, busy dialog buttons. Related tests 202 pass, 2 skipped. Review round 3 NO_FINDINGS (one agy-review parse error, retried once). Run 3 token usage unknown (the wrapper could not parse the report).
 - Lesson: local tests did not reproduce the trigger try-lock on a brand-new account; only the real Stage onboarding did.
 - Coordinator overhead about 1 h 15 min (estimate).
+
+### Attempt 41 — #1517 onboarding speed-up package 1 (A2, B1, B2, B3) (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/onboarding-perf-1517`, four runs: implementation (`606257a0`, `891cd281`, `7f28ab0a`, `b6d023d5`), backward-compat fix (`ca80c14d`), review round 1 fixes (`45e75e45`), review round 2 fixes (`417c2369`). All DONE without blockers.
+- Verified by the coordinator: diff read, related tests rerun locally (213 pass), no pre-existing assertion weakened (changed assertions moved to the new `welcome-auto` endpoint and got stricter).
+- Quality issues caught by the coordinator: B3 first broke installed Android 1.0.11/1.0.12, which never call `welcome-auto`; fixed by an opt-in `welcomeMode:"deferred"`. Caught by independent review: P2 pending check inside the terms transaction could silently roll back the receipt; P2 recovery flag stored before the response; two P3.
+- Finding: the ~1.1 s cold "JWT" time in Production was the first Postgres connection (account-active check), not verification; B2 only helps asymmetric tokens.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 one P2 + one P3, round 2 one P2 + one P3 (all accepted and fixed), round 3 NO_FINDINGS.
+- Token usage: see agy reports (runs 2–4 unknown where the wrapper could not parse). Coordinator overhead about 1 h 30 min (estimate).
