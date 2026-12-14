@@ -175,7 +175,7 @@ async function termsClientFixture({autoInit=true,required=true,storage=null}={})
  const vm=await import('node:vm');
  let user=id,serverVersion='2026-10-26-a1',tokenHook=null,rejectOldVersion=false,variantsEnabled=false,getHook=null,failGet=false,deniedGet=0,failPost=false,postHook=null,postWelcome={outcome:'not_eligible'},getCurrentOverride=null;const posts=[],events={},nodes=[],emitted=[],emittedEvents=[];
  const storageMap=new Map(storage||[]);
- const node=()=>({textContent:'',hidden:false,disabled:false,open:false,fields:{},setAttribute(){},addEventListener(type,fn){this[type]=fn;},querySelector(key){return this.fields[key]||(this.fields[key]=node());},showModal(){this.open=true;},close(){this.open=false;}});
+ const node=()=>({textContent:'',hidden:false,disabled:false,open:false,attrs:{},fields:{},setAttribute(k,v){this.attrs[k]=String(v);},getAttribute(k){return Object.hasOwn(this.attrs,k)?this.attrs[k]:null;},addEventListener(type,fn){this[type]=fn;},querySelector(key){return this.fields[key]||(this.fields[key]=node());},showModal(){this.open=true;},close(){this.open=false;}});
  const doc={readyState:'loading',documentElement:{lang:'en'},head:{appendChild(){}},body:{appendChild(n){nodes.push(n);}},createElement:node,querySelector:()=>({sheet:{}}),addEventListener(type,fn){events[type]=fn;},dispatchEvent(event){emitted.push(event.type);emittedEvents.push(event);}};
  let authChanged;
  const token=value=>'eyJhbGciOiJub25lIn0.'+Buffer.from(JSON.stringify({sub:value})).toString('base64url')+'.fixture';
@@ -487,6 +487,66 @@ test('automatic Welcome Bonus onboarding grants once on eligible first Terms rec
   assert.equal((await db.query("select count(*)::int n from public.chips_transactions where user_id=$1",[uFail])).rows[0].n,0);
   assert.equal((await claimBonusCampaign(uFail,'welcome-2026',{executeSql,beginSql,postTransaction})).claimed,true);
   assert.equal((await db.query('select sum(amount)::int s from public.chips_entries')).rows[0].s,0);
+
+  // 8. Transient SQLSTATE 40001 on first attempt takes assertAccountActive before ledger write and still grants once.
+  const uRetry=randomUUID();
+  await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T05:00:00Z',false)",[uRetry]);
+  const callOrder=[];
+  let triggerAttempts=0;
+  const retryRes=await mkHandler({},{
+   verifySupabaseJwt:async()=>({valid:true,userId:uRetry}),
+   assertAccountActive:async(_tx,uid)=>{callOrder.push('assertAccountActive:'+uid);},
+   postTransaction:async payload=>{callOrder.push('postTransaction');return postTransaction(payload);},
+   beginSql:fn=>beginSql(tx=>fn(new Proxy(tx,{
+    get(obj,key){
+     if(key==='unsafe')return async(q,p)=>{
+      if(String(q).includes('insert into public.bonus_claims')&&++triggerAttempts===1){
+       throw Object.assign(new Error('Account lifecycle busy'),{code:'40001'});
+      }
+      return obj.unsafe(q,p);
+     };
+     return Reflect.get(obj,key);
+    },
+   }))),
+  })(req(uRetry));
+  assert.equal(retryRes.statusCode,200);
+  const retryBody=JSON.parse(retryRes.body);
+  assert.equal(retryBody.current,true);
+  assert.deepEqual(retryBody.welcome,{outcome:'granted',code:'welcome-2026',amount:500});
+  assert.equal(triggerAttempts,2);
+  assert.deepEqual(callOrder,['assertAccountActive:'+uRetry,'postTransaction','assertAccountActive:'+uRetry,'postTransaction']);
+  assert.equal((await db.query("select count(*)::int n from public.chips_transactions where user_id=$1",[uRetry])).rows[0].n,1);
+  assert.equal((await db.query("select balance::int b from public.chips_accounts where user_id=$1",[uRetry])).rows[0].b,500);
+  assert.equal((await db.query('select sum(amount)::int s from public.chips_entries')).rows[0].s,0);
+
+  // 9. Exhausting all 3 40001 attempts returns pending_recovery while keeping committed Terms receipt.
+  const uExhausted=randomUUID();
+  await db.query("insert into auth.users(id,created_at,is_anonymous) values($1,'2026-12-14T06:00:00Z',false)",[uExhausted]);
+  let exhaustedClaims=0;
+  const exhaustedRes=await mkHandler({},{
+   verifySupabaseJwt:async()=>({valid:true,userId:uExhausted}),
+   beginSql:fn=>beginSql(tx=>fn(new Proxy(tx,{
+    get(obj,key){
+     if(key==='unsafe')return async(q,p)=>{
+      if(String(q).includes('insert into public.bonus_claims')){
+       exhaustedClaims++;
+       throw Object.assign(new Error('Account lifecycle busy'),{code:'40001'});
+      }
+      return obj.unsafe(q,p);
+     };
+     return Reflect.get(obj,key);
+    },
+   }))),
+  })(req(uExhausted,'POST',{action:'acceptTerms',version:'2026-10-26-a1',requestId:'exhausted-req-1'}));
+  assert.equal(exhaustedRes.statusCode,200);
+  const exhaustedBody=JSON.parse(exhaustedRes.body);
+  assert.equal(exhaustedBody.current,true);
+  assert.deepEqual(exhaustedBody.welcome,{outcome:'pending_recovery'});
+  assert.equal(exhaustedClaims,3);
+  assert.equal((await db.query("select count(*)::int n from private.profile_terms_receipts where subject_kind='account' and subject_id=$1",[uExhausted])).rows[0].n,1);
+  assert.equal((await db.query("select count(*)::int n from public.chips_transactions where user_id=$1",[uExhausted])).rows[0].n,0);
+  assert.equal((await claimBonusCampaign(uExhausted,'welcome-2026',{executeSql,beginSql,postTransaction})).claimed,true);
+  assert.equal((await db.query('select sum(amount)::int s from public.chips_entries')).rows[0].s,0);
  }finally{await db.close();}
 });
 
@@ -543,4 +603,41 @@ test('onboarding client emits pending during POST, bounded welcome outcome, and 
  assert.equal(restarted.posts.length,0);
  assert.equal(restarted.window.ArcadeTerms.isWelcomePending(id),false);
  assert.deepEqual(JSON.parse(JSON.stringify(restarted.emittedEvents.find(e=>e.type==='profile:terms-accepted')?.detail.welcome)),{outcome:'unknown'});
+
+ // In-flight POST disables both dialog buttons (disabled + aria-busy), ignores repeated taps, re-enables on failure, and reuses requestId.
+ const busy=await termsClientFixture();
+ const busyDialog=busy.dialog();
+ const acceptBtn=busyDialog.querySelector('[data-terms-accept]');
+ const backBtn=busyDialog.querySelector('[data-terms-back]');
+ let releaseBusyPost;
+ busy.holdPost(()=>new Promise(resolve=>{releaseBusyPost=resolve;}));
+ busy.failNextPost();
+ busy.setGetCurrent(false);
+ const firstAttempt=acceptBtn.onclick();
+ await busy.flush();
+ assert.equal(acceptBtn.disabled,true);
+ assert.equal(acceptBtn.getAttribute('aria-busy'),'true');
+ assert.equal(backBtn.disabled,true);
+ assert.equal(backBtn.getAttribute('aria-busy'),'true');
+ // Repeated accept tap and Back tap must both be no-ops while POST is in flight.
+ await acceptBtn.onclick();
+ backBtn.onclick();
+ assert.equal(busy.posts.length,1);
+ assert.equal(busyDialog.open,true);
+ releaseBusyPost();
+ await firstAttempt;
+ await busy.flush();
+ assert.equal(acceptBtn.disabled,false);
+ assert.equal(acceptBtn.getAttribute('aria-busy'),'false');
+ assert.equal(backBtn.disabled,false);
+ assert.equal(backBtn.getAttribute('aria-busy'),'false');
+ assert.equal(busyDialog.open,true);
+ // Manual retry reuses exact same requestId and settles cleanly.
+ await acceptBtn.onclick();
+ await busy.flush();
+ assert.equal(busy.posts.length,2);
+ assert.equal(busy.posts[1].body.requestId,busy.posts[0].body.requestId);
+ assert.equal(busyDialog.open,false);
+ assert.equal(acceptBtn.disabled,false);
+ assert.equal(backBtn.disabled,false);
 });

@@ -1,3 +1,4 @@
+import { assertAccountActive } from "../../../shared/account-deletion.mjs";
 import { beginSql, executeSql, klog } from "./supabase-admin.mjs";
 import { postTransaction } from "./chips-ledger.mjs";
 
@@ -211,6 +212,11 @@ async function claimWelcomeBonus(userId, deps = {}) {
   if (runTx) {
     return await runTx(async (sqlTx) => {
       const txSql = (query, params = []) => sqlTx.unsafe(query, params);
+      if (typeof deps.assertAccountActive === "function") {
+        await deps.assertAccountActive(sqlTx, userId);
+      } else if (deps.requireAccountActive === true || !deps.postTransaction) {
+        await assertAccountActive(sqlTx, userId);
+      }
       await txSql("select pg_advisory_xact_lock(hashtextextended($1, 0));", [`welcome-bonus:${userId}`]);
       const status = await getWelcomeBonusStatus(userId, { ...deps, executeSql: txSql });
       return executeWelcomeClaim(userId, status, writeTransaction, sqlTx);

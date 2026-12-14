@@ -43,6 +43,7 @@ export function createOnboardingHandler(deps={}){
         ...(deps.executeSql?{executeSql:deps.executeSql}:{}),
         ...(deps.beginSql?{beginSql:deps.beginSql}:{}),
         ...(deps.postTransaction?{postTransaction:deps.postTransaction}:{}),
+        ...(deps.assertAccountActive?{assertAccountActive:deps.assertAccountActive}:{}),
         ...(deps.now!==undefined?{now:deps.now}:{}),
        })
      : {outcome:'not_eligible'};

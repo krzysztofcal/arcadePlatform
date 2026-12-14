@@ -5,6 +5,8 @@
 .arcade-terms-dialog{max-width:480px;width:calc(100% - 40px);border:1px solid #526080;border-radius:18px;background:#10162a;color:#edf3ff;padding:24px;font-family:inherit;}
 .arcade-terms-dialog::backdrop{background:#020713cc;}
 .arcade-terms-dialog button{margin:12px 8px 0 0;padding:10px 16px;border-radius:10px;border:1px solid #5da9b6;background:#163945;color:#fff;cursor:pointer;}
+.arcade-terms-dialog button:disabled{opacity:.55;cursor:wait;border-color:#526080;background:#1d263b;color:#9fb0cc;}
+.arcade-terms-dialog button[aria-busy="true"]{cursor:wait;}
 .arcade-terms-dialog a{color:#82dce9;}
 .arcade-terms-prompt{position:fixed;bottom:18px;right:18px;z-index:110;background:#102338;color:#fff;border:1px solid #5da9b6;border-radius:12px;padding:12px;}
 
