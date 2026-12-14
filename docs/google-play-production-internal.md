@@ -54,3 +54,15 @@ Check Play Console for unrelated pending edits before approval. Avoid simultaneo
    before taking further action. Never automatically repeat a commit or upload.
    Right after the commit Play may still return the previous track, so the job re-reads Alpha up to
    six times, 5 s apart, before reporting `mutation_readback_mismatch`. Only reads repeat.
+
+## Excluded markets
+
+On 14 Dec 2026 Google Play classified Arcade Poker (`pl.kcswh.arcadepoker`) as an app that simulates gambling and removed it from
+**Algeria, Iran, South Korea, Libya, Qatar, Syria and Yemen**. The app stays approved everywhere else.
+
+- Keep these seven countries excluded in country/region targeting on every track (Internal, Alpha, Beta, Production), then send the
+  change for review from Publishing overview. The release workflow above does not change countries; the OWNER does it in Play Console.
+- Do not appeal unless the OWNER has a rating from the Korean GRAC.
+- Testers in these countries cannot install the app; Play shows "not found". Tell them so instead of debugging their account.
+- Agents must remind the OWNER of this list whenever they prepare a Play change that touches distribution (see `AGENTS.md`).
+
