@@ -23,11 +23,16 @@ function buildXpStatusSnapshot({ totals, dailyCap, deltaCap, sessionId, dayKey, 
   return snapshot;
 }
 
-async function readCanonicalXpStatus({ readTotals, dailyCap, deltaCap, sessionId, dayKey, nextReset, supabaseUserId, persistProfile }) {
+async function readCanonicalXpStatus({ readTotals, readProfile, dailyCap, deltaCap, sessionId, dayKey, nextReset, supabaseUserId, persistProfile }) {
   if (typeof readTotals !== "function") throw new TypeError("invalid_xp_status_reader");
-  const totals = await readTotals();
-  if (supabaseUserId && typeof persistProfile === "function") {
-    await persistProfile({ userId: supabaseUserId, totalXp: totals.lifetime });
+  const [totals, profile] = await Promise.all([
+    readTotals(),
+    supabaseUserId && typeof readProfile === "function" ? readProfile() : Promise.resolve(undefined),
+  ]);
+  const computedTotal = sanitizeXpCounter(totals?.lifetime);
+  const storedTotal = profile === undefined ? undefined : sanitizeXpCounter(profile?.totalXp);
+  if (supabaseUserId && typeof persistProfile === "function" && (storedTotal === undefined || storedTotal !== computedTotal)) {
+    await persistProfile({ userId: supabaseUserId, totalXp: computedTotal });
   }
   return {
     totals,

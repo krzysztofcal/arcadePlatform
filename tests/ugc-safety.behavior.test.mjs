@@ -217,3 +217,22 @@ test("blocks endpoint: list, block and unblock only for the caller", async () =>
   assert.equal((await limited(event("GET"))).statusCode, 200, "reading the own list is not rate limited");
   assert.equal((await limited(event("POST", { targetUserId: "00000000-0000-4000-8000-000000000002" }))).statusCode, 429);
 });
+
+test("listBlocks reads without taking the exclusive account-lifecycle advisory lock", async () => {
+  const me = await user();
+  const queries = [];
+  const trackedDeps = {
+    ...deps,
+    beginSql: (work) =>
+      db.transaction((tx) =>
+        work({
+          unsafe: async (query, params = []) => {
+            queries.push(query);
+            return (await tx.query(query, params)).rows;
+          },
+        }),
+      ),
+  };
+  assert.deepEqual(await listBlocks(me.id, trackedDeps), []);
+  assert.equal(queries.some((q) => /pg_advisory_xact_lock/i.test(q)), false, "GET user-blocks must not acquire lifecycle advisory lock");
+});
