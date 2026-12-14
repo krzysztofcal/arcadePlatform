@@ -17,7 +17,7 @@
     default: false,
     mustConsent: false,
     // Guest portal pages can offer two independent choices before sign-in.
-    noNotice: !!(window.I18N && window.SupabaseAuth && window.SupabaseAuth.isGoogleEnabled &&
+    noNotice: !!document.getElementById('pokerTableScreen') || !!(window.I18N && window.SupabaseAuth && window.SupabaseAuth.isGoogleEnabled &&
       window.SupabaseAuth.isGoogleEnabled() && window.HTMLDialogElement &&
       !/^\/(legal|admin)([/.]|$)/.test(window.location.pathname)),
     acceptAll: true,

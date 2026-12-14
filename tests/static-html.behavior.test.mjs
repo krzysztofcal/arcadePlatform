@@ -100,11 +100,12 @@ for (const file of execFileSync('git', ['ls-files', '*.html'], {encoding:'utf8'}
   const manager={getConsent:function(name){return stored[name];},watch:function(value){watcher=value;}};
   const window={location:{hostname:'play.kcswh.pl',origin:'https://play.kcswh.pl',pathname:'/poker/table-v2.html',search:'?tableId=secret',hash:'#access_token=secret'},dispatchEvent:function(){},
     klaro:{getManager:function(){return manager;},show:function(){shown++;}}};
-  const document={addEventListener:function(name,fn){events[name]=fn;},getElementById:function(id){return scripts.find(function(s){return s.id===id;});},
+  const document={addEventListener:function(name,fn){events[name]=fn;},getElementById:function(id){if(id==="pokerTableScreen")return {};return scripts.find(function(s){return s.id===id;});},
     createElement:function(){return {};},head:{appendChild:function(script){scripts.push(script);if(script.onload)script.onload();}}};
   const context={window,document,CustomEvent:function(name,data){this.type=name;this.detail=data;}};
   vm.createContext(context);vm.runInContext(klaroConfigJs,context);
   assert.deepEqual(Array.from(window.klaroConfig.services,function(s){return s.name;}),['googleAnalytics']);
+  assert.equal(window.klaroConfig.noNotice,true,'no cookie banner during live play');
   const pokerEvents = await readFile(path.join(root,'js/poker-events.js'),'utf8');
   vm.runInContext(pokerEvents,context);
   vm.runInContext(consentServicesJs,context);events.DOMContentLoaded();
@@ -122,6 +123,8 @@ for (const file of execFileSync('git', ['ls-files', '*.html'], {encoding:'utf8'}
   watcher.update(null,'consents',{googleAnalytics:true,googleAds:true});
   assert.equal(scripts.length,1,'repeated consent must not duplicate Analytics');
   watcher.update(null,'saveConsents',{consents:{googleAnalytics:true}});
+  watcher.update(null,'consents',{googleAnalytics:false});
+  assert.equal(window.ArcadeConsent.analyticsAllowed(),true,'unsaved changes do not replace the stored choice');
   assert.equal(window.PokerEvents('poker_join',{token:'secret'}),true);
   assert.equal(window.PokerEvents('poker_join_secret'),false);
   assert.deepEqual(Array.from(window.dataLayer[2]),['event','poker_join']);

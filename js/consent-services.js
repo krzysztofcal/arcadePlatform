@@ -37,14 +37,12 @@
     // Configure before the first event, even while the tag is still loading.
     // Table, OAuth and replay links can contain private query/fragment values.
     var route = window.location.pathname || '/';
-    var config = {};
+    var config = { allow_google_signals: false, allow_ad_personalization_signals: false };
     if (/^\/(?:account(?:\.html)?|poker(?:\/.*)?)$/.test(route)){
       config.page_referrer = window.location.origin + '/';
       var page = route.indexOf('/account') === 0 ? '/account.html'
         : (route.indexOf('/poker/table-v2') === 0 ? '/poker/table-v2.html' : '/poker/');
       config.page_location = window.location.origin + page;
-      config.allow_google_signals = false;
-      config.allow_ad_personalization_signals = false;
     }
     window.gtag('js', new Date());
     window.gtag('config', GA_ID, config);
@@ -66,7 +64,7 @@
       window.addEventListener('focus', refreshConsent);
       document.addEventListener('visibilitychange', refreshConsent);
     }
-    if (window.klaroConfig.noNotice && !manager.confirmed) {
+    if (window.klaroConfig.noNotice && !manager.confirmed && !document.getElementById('pokerTableScreen')) {
       function fallback(){
         window.klaroConfig.noNotice = false;
         if (!manager.confirmed) window.klaro.show(window.klaroConfig, false);
@@ -83,8 +81,8 @@
     manager.watch({
       update: function(_obj, name, data){
         // Klaro emits 'consents' for unsaved checkbox changes too.
-        if (name === 'saveConsents' && data) data = data.consents;
-        else if (name !== 'consents' || (data && data.googleAnalytics)) return;
+        if (name !== 'saveConsents' || !data) return;
+        data = data.consents;
         if (!data) return;
         handleConsent('googleAnalytics', data.googleAnalytics);
         window.dispatchEvent(new CustomEvent('arcadeConsentChanged', { detail: data }));
