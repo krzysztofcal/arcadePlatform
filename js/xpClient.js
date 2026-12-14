@@ -8,6 +8,7 @@
   const SERVER_SESSION_EXPIRES_KEY = "kcswh:serverSessionExpires";
   const DEFAULT_DELTA_CAP = 300;
   const AUTH_CACHE_MS = 60000;
+  const STATUS_CACHE_MS = 60000;
   const LEGACY_XP_CACHE_KEY = "kcswh:xp:last";
   const LEGACY_XP_RUNTIME_KEY = "kcswh:xp:regen";
   const XP_MIGRATION_NOTICE_PREFIX = "kcswh:xp:server-migration-notice:v1:";
@@ -27,6 +28,7 @@
     statusPromise: null,
     statusShared: null,
     lastStatus: null,
+    statusCacheGen: 0,
     backoffUntil: 0,
     serverSessionPromise: null,
     serverSessionRenewalPromise: null,
@@ -538,6 +540,11 @@
     if (timer) timer(callback, delay);
   }
 
+  function invalidateStatusCache() {
+    state.statusCacheGen += 1;
+    state.lastStatus = null;
+  }
+
   function scheduleStatusSync(migrationLegacy) {
     schedule(() => {
       hydrateCachedXp().catch(() => {});
@@ -565,11 +572,15 @@
         state.authCheckedAt = Date.now();
         state.authPromise = null;
       }
+      const hasFreshStatus = Boolean(
+        state.lastStatus
+        && state.lastStatus.userId === nextUserId
+        && (Date.now() - state.lastStatus.ts) < STATUS_CACHE_MS
+      );
+      if (!hasFreshStatus) invalidateStatusCache();
       klog("xp_auth_changed", { event: eventName });
-      const hasFreshStatus = isSameUserSignIn
-        ? (state.lastStatus && state.lastStatus.userId === nextUserId)
-        : Boolean(state.lastStatus);
-      if (!state.initialStatusPending && !state.statusShared && !hasFreshStatus) {
+      const hasMatchingInFlight = Boolean(state.statusShared && state.statusShared.userId === nextUserId);
+      if (!state.initialStatusPending && !hasMatchingInFlight && !hasFreshStatus) {
         scheduleStatusSync(!isGameHost ? readLegacyXp() : null);
       }
       return;
@@ -584,7 +595,7 @@
     state.authPromise = null;
     state.statusBootstrapped = false;
     state.statusPromise = null;
-    state.lastStatus = null;
+    invalidateStatusCache();
     state.awardSessionId = randomId();
     state.xpCacheHydrated = false;
     clearServerSession();
@@ -905,7 +916,7 @@
   // An anonymous award (the only request that can add anonymous XP) invalidates every marker in every tab
   // and blocks new markers for 15 s, because its settle step may never run if the page unloads.
   function noteAnonAward() {
-    state.lastStatus = null;
+    invalidateStatusCache();
     bumpActivity();
     try {
       window.localStorage.removeItem(CONVERTED_KEY);
@@ -963,6 +974,7 @@
   }
 
   async function fetchStatus(options) {
+    const requestGen = state.statusCacheGen;
     const authToken = await ensureAuthTokenWithRetry();
     if (!authToken && await isUserLoggedIn()) {
       throw new Error("XP status requires an authenticated token");
@@ -973,7 +985,7 @@
     if (options && options.reuseCached === true && state.lastStatus
       && state.lastStatus.authKey === authKey
       && state.lastStatus.sessionId === sessionId
-      && (Date.now() - state.lastStatus.ts) < 60000) {
+      && (Date.now() - state.lastStatus.ts) < STATUS_CACHE_MS) {
       return JSON.parse(state.lastStatus.text);
     }
     const sent = anonIdFor(headers, userId);
@@ -986,7 +998,7 @@
     if (state.statusShared && state.statusShared.key === key) {
       return state.statusShared.promise.then((t) => JSON.parse(t));
     }
-    const entry = { key, promise: null };
+    const entry = { key, userId: sent.sub, promise: null };
     entry.promise = (async () => {
       const res = await fetch(window.ArcadeApi ? window.ArcadeApi.url(CALC_URL) : CALC_URL, {
         method: "POST",
@@ -1003,7 +1015,9 @@
       const payload = JSON.parse(text);
       if (res.status === 200) {
         noteConversion(sent, payload);
-        state.lastStatus = { authKey, sessionId, userId: sent.sub, text, ts: Date.now() };
+        if (state.statusCacheGen === requestGen) {
+          state.lastStatus = { authKey, sessionId, userId: sent.sub, text, ts: Date.now() };
+        }
       }
       updateCapFromPayload(payload);
       return text;
@@ -1067,6 +1081,15 @@
   }
 
   async function postWindowServerCalcOnce(payload, options, sent, headers) {
+    invalidateStatusCache();
+    try {
+      return await postWindowServerCalcRun(payload, options, sent, headers);
+    } finally {
+      invalidateStatusCache();
+    }
+  }
+
+  async function postWindowServerCalcRun(payload, options, sent, headers) {
     const opts = options || {};
     const source = (payload && typeof payload === "object") ? payload : {};
 
@@ -1155,7 +1178,6 @@
         }
 
         const responseBody = await res.json();
-        state.lastStatus = null;
         if (responseBody && typeof responseBody === "object" && opts.keepalive === true) {
           responseBody._transport = "keepalive";
         }
