@@ -43,7 +43,7 @@
         },
         googleAnalytics: {
           title: 'Google Analytics',
-          description: 'Helps us understand aggregate site usage and improve games and navigation.',
+          description: 'Measures site usage, including poker actions, sign-in results, bonus claims and errors. No cards or chip amounts are sent in these events.',
         },
       },
       pl: {
@@ -61,7 +61,7 @@
         },
         googleAnalytics: {
           title: 'Google Analytics',
-          description: 'Pomaga nam mierzyc zbiorcze uzycie serwisu i ulepszac gry oraz nawigacje.',
+          description: 'Mierzy korzystanie ze strony, w tym akcje w pokerze, wyniki logowania, odbieranie bonusów i błędy. Te zdarzenia nie zawierają kart ani kwot w żetonach.',
         },
       },
     },

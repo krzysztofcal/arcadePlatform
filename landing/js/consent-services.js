@@ -21,26 +21,51 @@
     document.head.appendChild(script);
   }
 
-  function ensureAnalytics(){
-    if (loaded.googleAnalytics) return;
-    loaded.googleAnalytics = true;
-    window.dataLayer = window.dataLayer || [];
-    window.gtag = window.gtag || function(){ window.dataLayer.push(arguments); };
-    loadScript('ga4-runtime', 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(GA_ID), null, function(){
-      window.gtag('js', new Date());
-      window.gtag('config', GA_ID);
-    });
+  var analyticsEnabled = false;
+  function analyticsAllowed(){
+    return analyticsEnabled && window['ga-disable-' + GA_ID] !== true;
   }
 
   function handleConsent(name, consent){
-    if (!consent) return;
-    if (name === 'googleAnalytics') ensureAnalytics();
+    if (name !== 'googleAnalytics') return;
+    analyticsEnabled = consent === true;
+    window['ga-disable-' + GA_ID] = !analyticsEnabled;
+    if (!analyticsEnabled || loaded.googleAnalytics) return;
+    loaded.googleAnalytics = true;
+    window.dataLayer = window.dataLayer || [];
+    window.gtag = window.gtag || function(){ window.dataLayer.push(arguments); };
+    // Configure before the first event, even while the tag is still loading.
+    // Table, OAuth and replay links can contain private query/fragment values.
+    var route = window.location.pathname || '/';
+    var config = {};
+    if (/^\/(?:account(?:\.html)?|poker(?:\/.*)?)$/.test(route)){
+      config.page_referrer = window.location.origin + '/';
+      var page = route.indexOf('/account') === 0 ? '/account.html'
+        : (route.indexOf('/poker/table-v2') === 0 ? '/poker/table-v2.html' : '/poker/');
+      config.page_location = window.location.origin + page;
+      config.allow_google_signals = false;
+      config.allow_ad_personalization_signals = false;
+    }
+    window.gtag('js', new Date());
+    window.gtag('config', GA_ID, config);
+    loadScript('ga4-runtime', 'https://www.googletagmanager.com/gtag/js?id=' + encodeURIComponent(GA_ID));
   }
 
   function syncFromKlaro(){
     if (!window.klaro || !window.klaroConfig || typeof window.klaro.getManager !== 'function') return false;
     var manager = window.klaro.getManager(window.klaroConfig);
-    handleConsent('googleAnalytics', manager.getConsent('googleAnalytics'));
+    handleConsent('googleAnalytics', manager.confirmed === true && manager.getConsent('googleAnalytics'));
+    // Re-check the shared preference when returning to an older tab or a cached page.
+    function refreshConsent(){
+      try {
+        var saved = manager.store.get();
+        handleConsent('googleAnalytics', !!saved && JSON.parse(decodeURIComponent(saved)).googleAnalytics === true);
+      } catch (_err){ handleConsent('googleAnalytics', false); }
+    }
+    if (window.addEventListener && manager.store){
+      window.addEventListener('focus', refreshConsent);
+      window.addEventListener('pageshow', refreshConsent);
+    }
     if (window.klaroConfig.noNotice && !manager.confirmed) {
       function fallback(){
         window.klaroConfig.noNotice = false;
@@ -57,7 +82,10 @@
     }
     manager.watch({
       update: function(_obj, name, data){
-        if (name !== 'consents' || !data) return;
+        // Klaro emits 'consents' for unsaved checkbox changes too.
+        if (name === 'saveConsents' && data) data = data.consents;
+        else if (name !== 'consents' || (data && data.googleAnalytics)) return;
+        if (!data) return;
         handleConsent('googleAnalytics', data.googleAnalytics);
         window.dispatchEvent(new CustomEvent('arcadeConsentChanged', { detail: data }));
       },
@@ -66,6 +94,7 @@
   }
 
   window.ArcadeConsent = {
+    analyticsAllowed: analyticsAllowed,
     handleConsent: handleConsent,
     syncFromKlaro: syncFromKlaro,
     showManager: function(){

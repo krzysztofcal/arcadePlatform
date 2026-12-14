@@ -24,5 +24,4 @@
   }
 
   window.PokerEvents = record;
-  document.addEventListener('profile:terms-accepted', function(){ record('poker_terms_accepted'); });
 })();

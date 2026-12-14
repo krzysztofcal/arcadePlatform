@@ -37,9 +37,12 @@
     // Configure before the first event, even while the tag is still loading.
     // Table, OAuth and replay links can contain private query/fragment values.
     var route = window.location.pathname || '/';
-    var config = { page_referrer: window.location.origin + '/' };
-    if (window.PokerEvents){
-      config.page_location = window.location.origin + route;
+    var config = {};
+    if (/^\/(?:account(?:\.html)?|poker(?:\/.*)?)$/.test(route)){
+      config.page_referrer = window.location.origin + '/';
+      var page = route.indexOf('/account') === 0 ? '/account.html'
+        : (route.indexOf('/poker/table-v2') === 0 ? '/poker/table-v2.html' : '/poker/');
+      config.page_location = window.location.origin + page;
       config.allow_google_signals = false;
       config.allow_ad_personalization_signals = false;
     }
@@ -51,7 +54,18 @@
   function syncFromKlaro(){
     if (!window.klaro || !window.klaroConfig || typeof window.klaro.getManager !== 'function') return false;
     var manager = window.klaro.getManager(window.klaroConfig);
-    handleConsent('googleAnalytics', manager.getConsent('googleAnalytics'));
+    handleConsent('googleAnalytics', manager.confirmed === true && manager.getConsent('googleAnalytics'));
+    // Re-check the shared preference when returning to an older tab or a cached page.
+    function refreshConsent(){
+      try {
+        var saved = manager.store.get();
+        handleConsent('googleAnalytics', !!saved && JSON.parse(decodeURIComponent(saved)).googleAnalytics === true);
+      } catch (_err){ handleConsent('googleAnalytics', false); }
+    }
+    if (window.addEventListener && manager.store){
+      window.addEventListener('focus', refreshConsent);
+      window.addEventListener('pageshow', refreshConsent);
+    }
     if (window.klaroConfig.noNotice && !manager.confirmed) {
       function fallback(){
         window.klaroConfig.noNotice = false;

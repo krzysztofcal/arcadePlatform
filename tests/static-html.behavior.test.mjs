@@ -134,7 +134,7 @@ for (const file of execFileSync('git', ['ls-files', '*.html'], {encoding:'utf8'}
   window.Capacitor={Plugins:{PokerAnalytics:{async logEvent(event){sent.push(event);}}}};
   assert.equal(window.PokerEvents('poker_join'),false);
   window.PokerAnalyticsAllowed=true;
-  events['profile:terms-accepted']();
+  window.PokerEvents('poker_terms_accepted');
   window.PokerEvents('poker_fold',{amount:500});
   window.PokerEvents('unknown');
   window.PokerAnalyticsAllowed=false;

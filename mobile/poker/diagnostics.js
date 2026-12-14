@@ -17,8 +17,8 @@
     },
     pokerAnalyticsTitle: { en: 'App analytics', pl: 'Analityka aplikacji' },
     pokerAnalyticsBody: {
-      en: 'Help us improve Arcade Poker. Google Analytics for Firebase receives app and device information, a random app instance ID and actions such as joining a table, folding or playing again. We do not send your cards, bets or account ID.',
-      pl: 'Pomóż nam ulepszać Arcade Poker. Google Analytics dla Firebase otrzymuje informacje o aplikacji i urządzeniu, losowy identyfikator instancji aplikacji i działania takie jak dołączenie do stołu, spasowanie czy ponowna gra. Nie wysyłamy Twoich kart, stawek ani ID konta.'
+      en: 'Google Analytics for Firebase measures app use, including table joins, folds and replays. It receives a random app ID, device data and approximate location, and may record Google Play purchases. Our events exclude cards, chip amounts and account IDs.',
+      pl: 'Google Analytics dla Firebase mierzy m.in. wejścia do gry, pasowanie i powtórki. Otrzymuje losowy identyfikator aplikacji, dane urządzenia i przybliżoną lokalizację. Może rejestrować zakupy w Google Play. Nasze zdarzenia nie zawierają kart, kwot w żetonach ani ID konta.'
     },
     diagnosticsPrivacyLink: { en: 'Privacy Policy', pl: 'Polityka prywatności' },
     diagnosticsConsentAgree: { en: 'I agree', pl: 'Zgadzam się' },
