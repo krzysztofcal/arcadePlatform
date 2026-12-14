@@ -4,6 +4,11 @@ const releases = '/tracks/alpha/releases';
 const prefix = 'RELEASE_LIFECYCLE_STATE_';
 const published = prefix + 'PUBLISHED';
 const accepted = new Set([published, prefix + 'IN_REVIEW', prefix + 'APPROVED_NOT_PUBLISHED']);
+// Play can serve the pre-commit track for a moment after a successful commit (VC12, run 49279012382).
+// Re-read only; the commit itself is never repeated.
+const readbackAttempts = 6;
+const readbackDelayMs = 5000;
+const pause = ms => new Promise(resolve => setTimeout(resolve,ms));
 
 function check(ok, code) {
   if (!ok) throw new Error(code);
@@ -45,7 +50,7 @@ async function emptyAlpha(api,path) {
   return row;
 }
 
-export async function publishAlpha(r, {api,upload}, binary, mark = () => {}) {
+export async function publishAlpha(r, {api,upload,wait = pause}, binary, mark = () => {}) {
   check(r.track === 'alpha','alpha_track_required');
   mark('checking_baseline');
   const read = () => api('GET',releases);
@@ -87,9 +92,15 @@ export async function publishAlpha(r, {api,upload}, binary, mark = () => {}) {
     check(digest(await read()) === digest(before),'alpha_snapshot_changed');
   }
   mark('committing');
-  const result = await writeThenRead(() => api('POST',path + ':commit'),() => {
-    mark('reading_back');
-    return read();
+  const result = await writeThenRead(() => api('POST',path + ':commit'),async () => {
+    let state;
+    for (let attempt = 0; attempt < readbackAttempts; attempt++) {
+      if (attempt > 0) await wait(readbackDelayMs);
+      mark('reading_back');
+      state = await read();
+      if (confirm(state,r)) break;
+    }
+    return state;
   },state => confirm(state,r));
   return result.releases.find(row => exact(row,r.versionCode)).releaseLifecycleState;
 }
