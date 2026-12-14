@@ -23,6 +23,7 @@
   var WELCOME_BONUS_SUCCESS = 'Bonus added to your account.';
   var welcomeOnboardingPending = false;
   var welcomeRecoveryPending = false;
+  var welcomeAcceptedSeq = 0;
   var welcomeConfirmedUsers = Object.create(null);
   var ledgerState = {
     entries: [],
@@ -2324,12 +2325,20 @@
         if (nodes.bonusCampaignList) nodes.bonusCampaignList.innerHTML = '';
         setWelcomeBonusStatus(t('welcomeBonusPending', 'Checking your Welcome Bonus…'), 'info');
       } else if (!welcomeRecoveryPending){
-        refreshWelcomeBonus(currentUser);
+        var seq = welcomeAcceptedSeq;
+        var expectedUserKey = getUserKey(currentUser);
+        setWelcomeBonusVisibility(false);
+        Promise.resolve().then(function(){
+          if (seq === welcomeAcceptedSeq && !welcomeOnboardingPending && !welcomeRecoveryPending && currentUser && getUserKey(currentUser) === expectedUserKey){
+            refreshWelcomeBonus(currentUser);
+          }
+        });
       }
     });
     doc.addEventListener('profile:terms-accepted', async function(event){
       var detail = event && event.detail;
       if (!currentUser || !detail || !detail.userId || getUserKey(currentUser) !== detail.userId) return;
+      welcomeAcceptedSeq += 1;
       var user = currentUser;
       var userKey = getUserKey(user);
       var generation = publicProfileGeneration;

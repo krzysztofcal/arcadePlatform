@@ -198,7 +198,7 @@ async function termsClientFixture({autoInit=true,required=true,storage=null}={})
  vm.runInNewContext(await readFile(new URL('../js/profile-onboarding.js',import.meta.url),'utf8'),{window,document:doc,fetch,location:{pathname:'/account.html',search:''},URLSearchParams,sessionStorage,crypto:globalThis.crypto,atob:globalThis.atob,CustomEvent:class{constructor(type,opts){this.type=type;this.detail=opts&&opts.detail;}},setTimeout,clearTimeout});
  const flush=async()=>{await new Promise(r=>setTimeout(r,0));await new Promise(r=>setTimeout(r,0));};
  if(autoInit){events.DOMContentLoaded();await flush();}
- return {window,posts,emitted,emittedEvents,storageMap,start:()=>events.DOMContentLoaded(),setVariants:value=>{variantsEnabled=value;},holdGet:fn=>{getHook=fn;},holdPost:fn=>{postHook=fn;},failNextPost:()=>{failPost=true;},setPostWelcome:value=>{postWelcome=value;},setGetCurrent:value=>{getCurrentOverride=value;},denyNextGet:value=>{deniedGet=value;},failNextGet:()=>{failGet=true;},dialog:()=>nodes.find(n=>n.open),flush,token,emitSameUser:()=>authChanged('TOKEN_REFRESHED',{id:user}),setUser:value=>{user=value;authChanged('SIGNED_IN',value?{id:value}:null);},holdToken:fn=>{tokenHook=fn;},rejectNextVersion:()=>{rejectOldVersion=true;}};
+ return {window,posts,emitted,emittedEvents,storageMap,start:()=>events.DOMContentLoaded(),setVariants:value=>{variantsEnabled=value;},holdGet:fn=>{getHook=fn;},holdPost:fn=>{postHook=fn;},failNextPost:()=>{failPost=true;},setPostWelcome:value=>{postWelcome=value;},setGetCurrent:value=>{getCurrentOverride=value;},denyNextGet:value=>{deniedGet=value;},failNextGet:()=>{failGet=true;},dialog:()=>nodes.find(n=>n.open),allNodes:()=>nodes,flush,token,emitSameUser:()=>authChanged('TOKEN_REFRESHED',{id:user}),setUser:value=>{user=value;authChanged('SIGNED_IN',value?{id:value}:null);},holdToken:fn=>{tokenHook=fn;},rejectNextVersion:()=>{rejectOldVersion=true;}};
 }
 test('Terms acceptance never posts under a replacement identity while credentials are pending',async()=>{
  const h=await termsClientFixture();const dialog=h.dialog();assert.ok(dialog);
@@ -504,17 +504,36 @@ test('onboarding client emits pending during POST, bounded welcome outcome, and 
  const accepted=h.emittedEvents.find(e=>e.type==='profile:terms-accepted');
  assert.deepEqual(JSON.parse(JSON.stringify(accepted.detail.welcome)),{outcome:'granted',code:'welcome-2026',amount:500});
 
- // Lost response -> GET shows current=true -> reconciles with welcome.outcome='unknown' without second POST.
+ // Lost response -> GET shows current=true -> reconciles exactly once with welcome.outcome='unknown' and clears dialog error.
  const lost=await termsClientFixture();
+ const lostDialog=lost.dialog();
+ const lostPendingFalseBefore=lost.emittedEvents.filter(e=>e.type==='profile:welcome-pending'&&e.detail?.pending===false).length;
  lost.failNextPost();
  lost.setGetCurrent(true);
  const postCountBefore=lost.posts.length;
- await lost.dialog().querySelector('[data-terms-accept]').onclick();
+ await lostDialog.querySelector('[data-terms-accept]').onclick();
  await lost.flush();
  assert.equal(lost.posts.length,postCountBefore+1);
  assert.equal(lost.window.ArcadeTerms.isWelcomePending(id),false);
- const lostAccepted=lost.emittedEvents.find(e=>e.type==='profile:terms-accepted');
- assert.deepEqual(JSON.parse(JSON.stringify(lostAccepted.detail.welcome)),{outcome:'unknown'});
+ assert.equal(lostDialog.open,false);
+ assert.equal(lostDialog.querySelector('[data-terms-error]').textContent,'');
+ const lostAcceptedEvents=lost.emittedEvents.filter(e=>e.type==='profile:terms-accepted');
+ assert.equal(lostAcceptedEvents.length,1);
+ assert.equal(lost.emittedEvents.filter(e=>e.type==='profile:welcome-pending'&&e.detail?.pending===false).length,lostPendingFalseBefore+1);
+ assert.deepEqual(JSON.parse(JSON.stringify(lostAcceptedEvents[0].detail.welcome)),{outcome:'unknown'});
+
+ // Failed POST where GET still returns current=false -> clears pending, keeps retry error, emits no terms-accepted.
+ const unconfirmed=await termsClientFixture();
+ const unconfirmedDialog=unconfirmed.dialog();
+ const unconfirmedPendingFalseBefore=unconfirmed.emittedEvents.filter(e=>e.type==='profile:welcome-pending'&&e.detail?.pending===false).length;
+ unconfirmed.failNextPost();
+ unconfirmed.setGetCurrent(false);
+ await unconfirmedDialog.querySelector('[data-terms-accept]').onclick();
+ await unconfirmed.flush();
+ assert.equal(unconfirmed.window.ArcadeTerms.isWelcomePending(id),false);
+ assert.equal(unconfirmed.emittedEvents.filter(e=>e.type==='profile:terms-accepted').length,0);
+ assert.equal(unconfirmed.emittedEvents.filter(e=>e.type==='profile:welcome-pending'&&e.detail?.pending===false).length,unconfirmedPendingFalseBefore+1);
+ assert.match(unconfirmedDialog.querySelector('[data-terms-error]').textContent,/Could not record acceptance/);
 
  // Restart during pending -> GET sees current=true and stored pending marker -> emits unknown without POST.
  const restarted=await termsClientFixture({autoInit:false,storage:[['arcade:welcome-pending:'+id,JSON.stringify({at:Date.now()})]]});

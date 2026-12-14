@@ -87,11 +87,10 @@
     }catch(err){
      var settledByRead=false;
      if(activeUserId&&(!err.code||err.code==='terms_unavailable'||err.status>=500)&&intent&&intent.id===identity&&intent.generation===generation){
-      var checkVersion=generation;
-      await refresh(false);
-      if(checkVersion===generation&&identity===activeUserId&&status&&(!status.required||status.current)){
-       settledByRead=true;requestId=null;setWelcomePending(activeUserId,false);
-       if(pending){pending(true);pending=null;}
+      var settled=await refresh(false,{skipReconcile:true});
+      if(settled===true&&identity===activeUserId&&status&&(!status.required||status.current)){
+       settledByRead=true;requestId=null;error.textContent='';setWelcomePending(activeUserId,false);
+       if(prompt)prompt.hidden=true;if(pending){pending(true);pending=null;}close();
        document.dispatchEvent(new CustomEvent('profile:terms-accepted',{detail:{userId:activeUserId,version:status.version,welcome:{outcome:'unknown'}}}));
       }
      }
@@ -117,7 +116,7 @@
   displayed={id:identity,version:status.version,generation:generation};
   if(!dialog.open)dialog.showModal();
  }
- async function refresh(open){
+ async function refresh(open,options){
   var version=++generation;ready=false;setStatus(status);
   try{
    var principal=await credentials();if(version!==generation)return;
@@ -125,14 +124,15 @@
    if(identity!==principal.id){identity=principal.id;setStatus(null);requestId=null;close();}
    var result=await api('GET');if(version!==generation)return;ready=true;setStatus(result);
    if(!result.required||result.current){
+    if(options&&options.skipReconcile)return true;
     if(prompt)prompt.hidden=true;close();
     if(!isGuest()&&(welcomePendingId===principal.id||readPendingStorage(principal.id))){
      setWelcomePending(principal.id,false);
      document.dispatchEvent(new CustomEvent('profile:terms-accepted',{detail:{userId:principal.id,version:result.version,welcome:{outcome:'unknown'}}}));
     }
-    return;
+    return true;
    }
-   if(!isGuest())setWelcomePending(principal.id,false);
+   if(!(options&&options.skipReconcile)&&!isGuest())setWelcomePending(principal.id,false);
    if(!prompt){prompt=document.createElement('button');prompt.type='button';prompt.className='arcade-terms-prompt';prompt.onclick=show;document.body.appendChild(prompt);}
    prompt.textContent=label('Review Terms','Akceptuj regulamin');prompt.hidden=false;
    if(open&&location.pathname.indexOf('table-v2.html')===-1)show();
