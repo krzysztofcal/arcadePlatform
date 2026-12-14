@@ -2996,7 +2996,7 @@
 
 
 
-    function storeGuestSession(data){
+    function storeGuestSession(data, replay){
       if (!data || !data.token || !data.tableId) return false;
       try {
         window.sessionStorage.setItem("poker:guestSession", JSON.stringify({
@@ -3005,6 +3005,7 @@
           guestId: data.guestId || data.userId || null,
           nickname: data.nickname || null,
           expiresAt: Date.now() + Math.max(1, Number(data.expiresInSec || 1800)) * 1000,
+          replay: replay,
           createPending: true
         }));
         return true;
@@ -3030,11 +3031,13 @@
         }
         if (guestStarting !== request || lobbyAuthenticated || generation !== lobbyIdentityGeneration) return;
         if (intent && !matchesGuestReplay(intent)) throw new Error('guest_replay_expired');
-        if (!storeGuestSession(data)) throw new Error('guest_storage_failed');
+        if (!storeGuestSession(data, !!intent && intent.measured === true)) throw new Error('guest_storage_failed');
+        if (!intent) window.PokerEvents?.('poker_guest_start');
         navigateToPokerTable(data.tableId, { autoJoin: true, guest: true });
         navigating = true;
       } catch (err){
         if (guestStarting !== request || lobbyAuthenticated || generation !== lobbyIdentityGeneration) return;
+        window.PokerEvents?.('poker_error');
         klog("poker_guest_session_error", { error: err && (err.message || err.code) ? (err.message || err.code) : "unknown" });
         setError(errorEl, t('pokerGuestRetry', 'Could not start a table. Try Play as guest again.'));
       } finally {

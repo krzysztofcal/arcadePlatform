@@ -753,36 +753,103 @@ test('T007 OWNER selection accepts verified App candidates explicitly and automa
   const both = selectionFixture([bot, { run: ownerRun({ id: 43 }), p: selectionProvenance({ runId: '43', deployId: 'e'.repeat(24) }) }]);
   await assert.rejects(actions.resolveCandidate('', sha, both.options), /ambiguous_candidates/);
 });
-test('T007 queue checks only release workflow endpoints for every active status', () => {
+test('T007 queue checks only release workflow endpoints for every active status', async () => {
   const seen = [];
-  actions.checkCandidateQueue('42', endpoint => {
+  const sleeps = [];
+  await actions.checkCandidateQueue('42', endpoint => {
     seen.push(endpoint);
     const match = /^actions\/workflows\/(www-candidate|www-publish)\.yml\/runs\?status=(queued|in_progress|waiting|pending|requested)&per_page=100$/.exec(endpoint);
     assert.ok(match, endpoint);
     const runs = match[1] === 'www-candidate' && match[2] === 'in_progress'
       ? [{ id: 42, path: '.github/workflows/www-candidate.yml', status: 'in_progress' }] : [];
     return { total_count: runs.length, workflow_runs: runs };
-  });
+  }, { sleep: async ms => { sleeps.push(ms); } });
   assert.equal(new Set(seen).size, 10);
+  assert.deepEqual(sleeps, []);
   for (const workflow of ['www-candidate', 'www-publish']) {
     for (const status of ['queued', 'in_progress', 'waiting', 'pending', 'requested']) {
-      assert.throws(() => actions.checkCandidateQueue('42', endpoint => {
+      const conflictSleeps = [];
+      await assert.rejects(actions.checkCandidateQueue('42', endpoint => {
         const runs = endpoint.includes(`/${workflow}.yml/`) && endpoint.includes(`status=${status}&`)
           ? [{ id: 43, path: `.github/workflows/${workflow}.yml`, status }] : [];
         return { total_count: runs.length, workflow_runs: runs };
-      }), /release_queue_conflict/);
+      }, { sleep: async ms => { conflictSleeps.push(ms); } }), /release_queue_conflict/);
+      assert.deepEqual(conflictSleeps, []);
     }
   }
 });
-test('T007 queue fails closed on incomplete, inconsistent or unknown responses', () => {
+test('T007 queue fails closed on incomplete, inconsistent or unknown responses after bounded retries', async () => {
   const self = { id: 42, path: '.github/workflows/www-candidate.yml', status: 'queued' };
   for (const response of [null, {}, { total_count: 101, workflow_runs: [] },
     { total_count: 0, workflow_runs: [self] }, { total_count: '1', workflow_runs: [self] },
     ...[null, { ...self, id: null }, { ...self, status: 'completed' }, { ...self, path: '.github/workflows/other.yml' }]
       .map(run => ({ total_count: 1, workflow_runs: [run] })),
     { total_count: 2, workflow_runs: [self, self] }]) {
-    assert.throws(() => actions.checkCandidateQueue('42', () => response), /release_queue_unknown/);
+    let reads = 0;
+    const sleeps = [];
+    await assert.rejects(actions.checkCandidateQueue('42', () => { reads += 1; return response; }, { sleep: async ms => { sleeps.push(ms); } }), /release_queue_unknown/);
+    assert.equal(reads, 5);
+    assert.deepEqual(sleeps, [4000, 4000, 4000, 4000]);
   }
+});
+test('T007 queue re-reads the whole queue boundedly on transient mismatch and preserves conflict/error STOP', async () => {
+  // Transient total_count mismatch mid-queue on attempts 1 and 2, then consistent with own run on attempt 3.
+  let pass = 0;
+  const seenPasses = [];
+  const sleeps = [];
+  await actions.checkCandidateQueue('42', endpoint => {
+    if (endpoint === 'actions/workflows/www-candidate.yml/runs?status=queued&per_page=100') {
+      pass += 1;
+      seenPasses.push([]);
+    }
+    seenPasses[pass - 1].push(endpoint);
+    if (pass <= 2 && endpoint === 'actions/workflows/www-candidate.yml/runs?status=in_progress&per_page=100') {
+      return { total_count: 1, workflow_runs: [] };
+    }
+    const runs = endpoint === 'actions/workflows/www-candidate.yml/runs?status=in_progress&per_page=100'
+      ? [{ id: 42, path: '.github/workflows/www-candidate.yml', status: 'in_progress' }] : [];
+    return { total_count: runs.length, workflow_runs: runs };
+  }, { sleep: async ms => { sleeps.push(ms); } });
+  assert.equal(pass, 3);
+  assert.equal(seenPasses[0].length, 2);
+  assert.equal(seenPasses[1].length, 2);
+  assert.equal(seenPasses[2].length, 10, 'each retry re-reads the whole queue from the first endpoint');
+  assert.deepEqual(sleeps, [4000, 4000]);
+
+  // Transient mismatch followed by a real concurrent run still fails immediately with release_queue_conflict.
+  let conflictPass = 0;
+  const conflictSleeps = [];
+  await assert.rejects(actions.checkCandidateQueue('42', endpoint => {
+    if (endpoint === 'actions/workflows/www-candidate.yml/runs?status=queued&per_page=100') conflictPass += 1;
+    if (conflictPass === 1 && endpoint === 'actions/workflows/www-candidate.yml/runs?status=queued&per_page=100') {
+      return { total_count: 1, workflow_runs: [] };
+    }
+    const runs = endpoint === 'actions/workflows/www-publish.yml/runs?status=waiting&per_page=100'
+      ? [{ id: 99, path: '.github/workflows/www-publish.yml', status: 'waiting' }] : [];
+    return { total_count: runs.length, workflow_runs: runs };
+  }, { sleep: async ms => { conflictSleeps.push(ms); } }), /release_queue_conflict/);
+  assert.equal(conflictPass, 2);
+  assert.deepEqual(conflictSleeps, [4000]);
+
+  // Persistent mismatch stops after the configured bounded number of attempts.
+  let persistentReads = 0;
+  const persistentSleeps = [];
+  await assert.rejects(actions.checkCandidateQueue('42', () => {
+    persistentReads += 1;
+    return { total_count: 1, workflow_runs: [] };
+  }, { attempts: 3, delayMs: 3000, sleep: async ms => { persistentSleeps.push(ms); } }), /release_queue_unknown/);
+  assert.equal(persistentReads, 3);
+  assert.deepEqual(persistentSleeps, [3000, 3000]);
+
+  // Non-queue-unknown read errors fail immediately without sleeping/retrying.
+  let failedReads = 0;
+  const failedSleeps = [];
+  await assert.rejects(actions.checkCandidateQueue('42', () => {
+    failedReads += 1;
+    throw new Error('gh_failed');
+  }, { sleep: async ms => { failedSleeps.push(ms); } }), /gh_failed/);
+  assert.equal(failedReads, 1);
+  assert.deepEqual(failedSleeps, []);
 });
 
 test('T007 refuses duplicate builds before hook and never turns uncertainty or ambiguity into permission to build', async () => {

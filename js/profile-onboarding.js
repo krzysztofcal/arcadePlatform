@@ -144,6 +144,7 @@
      if(!guestMode)postBody.welcomeMode='deferred';
      var result=await api('POST',postBody,intent);
      if(intent.id!==identity||intent.generation!==generation)throw Error('stale_identity');
+     window.PokerEvents?.('poker_terms_accepted');
      var acceptedVersion=result.version||intent.version;
      var isPendingWelcome=!guestMode&&result.welcome&&result.welcome.outcome==='pending';
      setStatus(result);requestId=null;displayed=null;error.textContent='';
