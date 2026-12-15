@@ -467,7 +467,9 @@ test("checkGate waits boundedly only for transient blockers while in drain", asy
     const holdFile = `${boundary}/ws-hold/new-hands`;
     const setHold = (content, mode = 0o644) => {
       fs.rmSync(holdFile, { force: true });
-      if (content !== null) fs.writeFileSync(holdFile, content, { mode });
+      if (content === null) return;
+      fs.writeFileSync(holdFile, content, { mode });
+      fs.chmodSync(holdFile, mode); // writeFileSync mode is masked by the umask; the group/other-writable case must really be 0666
     };
     const runCheck = (lines, extra = {}) => {
       let now = 0;
