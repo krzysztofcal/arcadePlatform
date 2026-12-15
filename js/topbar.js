@@ -298,7 +298,7 @@
     if (!badge || !amount) return;
     if (!isAuthed()) return;
     const loading = !!(options && options.loading);
-    const lockedByAnimation = !loading && amount.dataset && amount.dataset.xmasCountLock === '1';
+    const lockedByAnimation = !loading && amount.dataset && (amount.dataset.rewardCountLock === '1' || amount.dataset.xmasCountLock === '1');
     if (!lockedByAnimation) amount.textContent = text || '';
     if (loading){
       badge.classList.add('chip-pill--loading');
@@ -678,6 +678,28 @@
     resolveInitialAuth();
   }
 
+  const welcomeFxShownUsers = Object.create(null);
+
+  function claimWelcomeFxOnce(userId){
+    if (!userId) return false;
+    var key = String(userId);
+    if (welcomeFxShownUsers[key]) return false;
+    var storageKey = 'arcade:welcome-fx:' + key;
+    try {
+      if (win.localStorage && typeof win.localStorage.getItem === 'function' && win.localStorage.getItem(storageKey) === '1'){
+        welcomeFxShownUsers[key] = true;
+        return false;
+      }
+      welcomeFxShownUsers[key] = true;
+      if (win.localStorage && typeof win.localStorage.setItem === 'function'){
+        win.localStorage.setItem(storageKey, '1');
+      }
+    } catch (_err){
+      welcomeFxShownUsers[key] = true;
+    }
+    return true;
+  }
+
   function wireChipEvents(){
     if (!doc || typeof doc.addEventListener !== 'function') return;
     doc.addEventListener('ui:visible', refreshChipBadge);
@@ -707,15 +729,31 @@
       var outcome = welcome && welcome.outcome;
       if (outcome === 'granted'){
         invalidateWelcomeBonusBadge();
-        if (Number.isSafeInteger(welcome.balance) && welcome.balance >= 0){
+        var welcomeAmount = Number.isSafeInteger(Number(welcome.amount)) && Number(welcome.amount) > 0 ? Number(welcome.amount) : null;
+        var welcomeBalance = Number.isSafeInteger(Number(welcome.balance)) && Number(welcome.balance) >= 0 ? Number(welcome.balance) : null;
+        var fxUserId = (detail && detail.userId) ? String(detail.userId) : chipIdentityUserId;
+        var fx = null;
+        if (welcomeAmount && fxUserId && win.ArcadeRewardFx && typeof win.ArcadeRewardFx.start === 'function' && claimWelcomeFxOnce(fxUserId)){
+          fx = win.ArcadeRewardFx.start(null);
+        }
+        if (welcomeBalance !== null){
           chipPublishSeq += 1;
           chipLastPublishedAt = Math.max(chipLastPublishedAt, Date.now());
-          renderChipBadgeBalance(welcome.balance);
+          renderChipBadgeBalance(welcomeBalance);
           if (window.UserUiState && typeof window.UserUiState.publish === 'function'){
             var uiContext = typeof window.UserUiState.getActiveContext === 'function' ? window.UserUiState.getActiveContext() : null;
             if (uiContext && uiContext.userId && (!detail.userId || uiContext.userId === detail.userId)){
-              window.UserUiState.publish(uiContext.userId, 'chips', { balance: welcome.balance }, Date.now());
+              window.UserUiState.publish(uiContext.userId, 'chips', { balance: welcomeBalance }, Date.now());
             }
+          }
+        }
+        if (fx){
+          fx.confirm({ amount: welcomeAmount, balance: welcomeBalance });
+          if (typeof win.ArcadeRewardFx.showToast === 'function'){
+            var amountText = Math.trunc(welcomeAmount).toLocaleString();
+            var welcomeMsg = (win.I18N && typeof win.I18N.format === 'function' && win.I18N.format('welcomeBonusAutoGranted', { amount: amountText }))
+              || ('Welcome Bonus: +' + amountText + ' CH added to your account.');
+            win.ArcadeRewardFx.showToast(welcomeMsg);
           }
         }
         refreshChipBadge();

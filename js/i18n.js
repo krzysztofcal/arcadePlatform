@@ -690,7 +690,9 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     xmasSleighAlreadyVisited: { en: 'Santa already visited you', pl: 'Mikołaj już Cię odwiedził 🎅' },
     xmasSleighSignInPrompt: { en: 'Sign in to get your gift', pl: 'Zaloguj się, aby odebrać prezent' },
     xmasSleighDialogOk: { en: 'Awesome!', pl: 'Super!' },
-    xmasSleighDialogClose: { en: 'Close', pl: 'Zamknij' }
+    xmasSleighDialogClose: { en: 'Close', pl: 'Zamknij' },
+    bonusAmountAdded: { en: '+{amount} CH added to your account.', pl: '+{amount} CH dodano do Twojego konta.' },
+    rewardToastClose: { en: 'Close', pl: 'Zamknij' }
   };
 
   if (window.MOBILE_POKER_CONFIG) Object.assign(dict, {

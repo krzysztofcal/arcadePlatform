@@ -21,7 +21,7 @@
       var name = document.createElement('div'); name.className = 'home-bonuses__name'; name.textContent = item.title || item.code;
       copy.appendChild(name);
       if (item.description){ var description = document.createElement('p'); description.className = 'home-bonuses__description'; description.textContent = item.description; copy.appendChild(description); }
-      var button = document.createElement('button'); button.type = 'button'; button.className = 'home-bonuses__claim'; button.dataset.code = item.code; button.textContent = tf('claimBonusAmount', { amount: amount(item.amount) }, 'Claim +{amount} CH');
+      var button = document.createElement('button'); button.type = 'button'; button.className = 'home-bonuses__claim'; button.dataset.code = item.code; button.dataset.amount = String(Number.isFinite(Number(item.amount)) && Number(item.amount) > 0 ? Math.trunc(Number(item.amount)) : 0); button.textContent = tf('claimBonusAmount', { amount: amount(item.amount) }, 'Claim +{amount} CH');
       row.appendChild(copy); row.appendChild(button); list.appendChild(row);
     });
   }
@@ -39,7 +39,29 @@
     var button = event.target && event.target.closest ? event.target.closest('button[data-code]') : null;
     if (!button || button.disabled) return;
     button.disabled = true; setStatus(t('homeBonusClaiming', 'Claiming bonus...'), '');
-    window.ChipsClient.claimBonusCampaign(button.dataset.code).then(function(){ setStatus(t('homeBonusClaimed', 'Bonus added to your account.'), ''); return load(); }).catch(function(){ button.disabled = false; setStatus(t('homeBonusLoadError', 'Could not load available bonuses.'), 'error'); });
+    var fx = window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function' ? window.ArcadeRewardFx.start(button) : null;
+    var expectedAmount = Number(button.dataset && button.dataset.amount);
+    window.ChipsClient.claimBonusCampaign(button.dataset.code).then(function(result){
+      if (result && result.claimed === true){
+        var rewardAmount = Number.isSafeInteger(Number(result.amount)) && Number(result.amount) > 0 ? Number(result.amount) : (Number.isSafeInteger(expectedAmount) && expectedAmount > 0 ? expectedAmount : null);
+        var finalBalance = result.account && Number.isSafeInteger(Number(result.account.balance)) && Number(result.account.balance) >= 0 ? Number(result.account.balance) : null;
+        if (fx) fx.confirm({ amount: rewardAmount, balance: finalBalance });
+        if (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.showToast === 'function'){
+          var toastMsg = rewardAmount ? tf('bonusAmountAdded', { amount: amount(rewardAmount) }, '+{amount} CH added to your account.') : t('homeBonusClaimed', 'Bonus added to your account.');
+          window.ArcadeRewardFx.showToast(toastMsg);
+        }
+        setStatus(t('homeBonusClaimed', 'Bonus added to your account.'), '');
+        return load();
+      }
+      if (fx) fx.cancel(result && result.reason ? result.reason : 'not_claimed');
+      if (result && result.alreadyClaimed === true && window.ArcadeRewardFx && typeof window.ArcadeRewardFx.showToast === 'function'){
+        window.ArcadeRewardFx.showToast(t('dailyAlready', 'Already claimed.'));
+      }
+      return load();
+    }).catch(function(err){
+      if (fx) fx.cancel(err && err.code ? err.code : 'request_failed');
+      button.disabled = false; setStatus(t('homeBonusLoadError', 'Could not load available bonuses.'), 'error');
+    });
   });
   document.addEventListener('chips:tx-complete', load);
   document.addEventListener('langchange', load);

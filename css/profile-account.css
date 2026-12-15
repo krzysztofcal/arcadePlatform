@@ -159,6 +159,3 @@ dialog.account-delete-dialog::backdrop{background:rgba(0,0,0,.75);backdrop-filte
 #supporterShopDialog .supporter-badges__tiers{grid-template-rows:auto minmax(2.8em,auto) auto auto minmax(38px,auto);}
 .supporter-badges__tier,#supporterShopDialog .supporter-badges__tier{grid-row:1 / -1;grid-template-rows:subgrid;}
 }
-.xmas-egg-dialog{border-color:rgba(158,232,255,.45);background:radial-gradient(circle at 50% 0%,rgba(56,189,248,.16),transparent 58%),var(--sf,#10162a);}
-.xmas-egg-dialog .h2{color:#dff6ff;}
-.xmas-egg-dialog[hidden]{display:none!important;}

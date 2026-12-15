@@ -12,5 +12,7 @@ test("home page exposes claimable campaigns through the shared chips client", as
   assert.match(source, /fetchBonusCampaigns/);
   assert.match(source, /claimBonusCampaign/);
   assert.match(source, /item && item\.code && item\.eligible && !item\.alreadyClaimed/);
+  assert.match(source, /ArcadeRewardFx/);
+  assert.ok(source.indexOf('ArcadeRewardFx.start') < source.indexOf('claimBonusCampaign('));
   assert.match(css, /\.home-bonuses\[hidden\]\{ display:none; \}/);
 });
