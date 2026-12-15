@@ -22,7 +22,7 @@ the hold file set to `drain` and a quiet database.
 
 Both restart paths also require `humanSeatsOpen=0` (ACTIVE non-bot seats on OPEN tables) and `closedWithEscrow=0`, read in a read-only transaction. An unreadable count blocks with `presence_unverified`.
 
-- `check` / `restart`: unchanged decision lines, with the two extra blockers.
+- `check` / `restart`: unchanged decision lines, with the two extra blockers. When the hold file is in `drain` and every blocking reason is transient (`supervisor_sweep`, `restart_not_safe`, `tableCommandsInFlight=N`, `stateWritesInFlight=N`), they wait up to 30 s (polling every 3 s) for the transient work to clear; any other reason blocks at once.
 - `prepare <runId>`: makes the running process restart-ready for one release run.
   - It refuses any hold it does not own: an operator hold (`hold_owned_by_operator`), or another run's hold. It writes a marker `/etc/arcadeplatform/ws-hold/release-op` (`op=<runId> pid=<MainPID> stage=prepared`), then the hold.
   - It waits up to 10 min for running hands (at most one pot and one `dbVersionMismatches` per running hand) and transient work, writes `drain`, and waits up to 2 min for `RESTART_SAFE`. Then it prints `PREPARED`.
