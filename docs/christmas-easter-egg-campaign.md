@@ -9,7 +9,7 @@ The campaign row is **not** created by application code or database migrations; 
 | --- | --- |
 | `code` | `xmas-2026-egg` |
 | `title` | `Christmas Easter Egg` |
-| `description` | `Hidden Christmas snowflake reward (+500 CH, once per account).` |
+| `description` | `Catch the flying Christmas Santa sleigh reward (+500 CH, once per account).` |
 | `campaignType` (`campaign_type`) | `easter_egg` |
 | `amount` | `500` |
 | `claimPolicy` (`claim_policy`) | `once` |
@@ -23,7 +23,7 @@ Behavior summary:
 - `GET /.netlify/functions/bonus-campaigns` excludes `campaign_type = 'easter_egg'`, so the campaign never appears in public bonus lists.
 - `POST /.netlify/functions/bonus-campaigns` with `{ "code": "xmas-2026-egg" }` grants `+500 CH` (`PROMO_BONUS`) once per non-anonymous account (`bonus:xmas-2026-egg:<userId>` idempotency key).
 - Anonymous/guest accounts receive `guest_not_eligible`.
-- The hidden snowflake on `/account.html` (WWW and packaged Android) is visible to signed-in non-anonymous users until `2027-01-07T00:00:00+01:00` (or when `?xmas=1` is present in the URL for QA) and triggers after 3 clicks within 3 seconds.
+- The flying Santa sleigh appears across non-game topbar pages and the Poker lobby (excluding game pages, `/poker/table-v2.html`, and `/poker/offline/play.html`) until `2027-01-06T23:59:59+01:00` (or with `?xmas=1`; add `?sleigh=now` to launch a flight after 2 seconds for QA) and claims on a single tap/click.
 
 ---
 
@@ -35,7 +35,7 @@ Behavior summary:
 2. Fill the campaign form with:
    - **Code**: `xmas-2026-egg`
    - **Title**: `Christmas Easter Egg`
-   - **Description**: `Hidden Christmas snowflake reward (+500 CH, once per account).`
+   - **Description**: `Catch the flying Christmas Santa sleigh reward (+500 CH, once per account).`
    - **Campaign type**: `easter_egg`
    - **Amount**: `500`
    - **Starts at**: current local date/time (now)
@@ -57,7 +57,7 @@ Behavior summary:
   "campaign": {
     "code": "xmas-2026-egg",
     "title": "Christmas Easter Egg",
-    "description": "Hidden Christmas snowflake reward (+500 CH, once per account).",
+    "description": "Catch the flying Christmas Santa sleigh reward (+500 CH, once per account).",
     "campaignType": "easter_egg",
     "amount": 500,
     "startsAt": "2026-12-15T16:00:00Z",
@@ -83,13 +83,12 @@ Behavior summary:
 ### Stage Verification Checklist
 
 1. Confirm `GET /.netlify/functions/bonus-campaigns` (as a signed-in test user) does **not** include `xmas-2026-egg` in `items`, and the Account/Home bonus cards do not list it.
-2. Open `/account.html` (and `/account.html?xmas=1` to verify the QA override) as a signed-in non-anonymous Stage user; confirm the subtle snowflake icon appears in `#accountPanel`.
-3. Click the snowflake 3 times within 3 seconds:
-   - Confirm exactly one `POST /.netlify/functions/bonus-campaigns` (`{"code":"xmas-2026-egg"}`) fires.
-   - Confirm the festive dialog displays `+500 CH` and the Account CH balance refreshes.
-4. Triple-tap again on the same account and confirm the friendly `"already found"` dialog appears without granting extra chips.
-5. Verify a guest/anonymous session does not see the trigger and receives `guest_not_eligible` if calling the endpoint directly.
-6. Verify signed-out visitors on `/account.html` do not see the snowflake.
+2. Open `/index.html?xmas=1&sleigh=now` (and verify `/poker/index.html?xmas=1&sleigh=now` and `/account.html?xmas=1&sleigh=now`) as a signed-in non-anonymous Stage user; confirm the flying Santa sleigh button appears after ~2 seconds (or a corner static sleigh with `prefers-reduced-motion: reduce`), and does not appear on game pages or `/poker/table-v2.html`.
+3. Click the sleigh once while flying:
+   - Confirm exactly one `POST /.netlify/functions/bonus-campaigns` (`{"code":"xmas-2026-egg"}`) fires even on rapid double-tap.
+   - Confirm the burst, flying chips into the topbar balance, `+500` count-up/refresh, and festive dialog (`"You caught Santa! +500 CH"` / `"Złapałeś Mikołaja! +500 CH"`).
+4. After clearing local storage on a later flight for the same account, click the sleigh again and confirm `"Santa already visited you"` / `"Mikołaj już Cię odwiedził 🎅"` toast appears without granting extra chips (while preserving local memory skips the network call).
+5. Verify a guest/anonymous or signed-out session receives the sign-in toast linking to `/account.html`, and direct anonymous calls to the endpoint receive `guest_not_eligible`.
 
 ---
 
@@ -101,7 +100,7 @@ Only after Stage verification passes and WWW Production (`play.kcswh.pl`) includ
 2. Create the `draft` campaign with the exact same specification:
    - `code`: `"xmas-2026-egg"`
    - `title`: `"Christmas Easter Egg"`
-   - `description`: `"Hidden Christmas snowflake reward (+500 CH, once per account)."`
+   - `description`: `"Catch the flying Christmas Santa sleigh reward (+500 CH, once per account)."`
    - `campaignType`: `"easter_egg"`
    - `amount`: `500`
    - `startsAt`: current timestamp (`now`)
