@@ -43,5 +43,5 @@ html.xmas-edition .avatar-menu .xmas-snow-setting{display:flex;align-items:cente
 .xmas-egg-dialog .close{width:36px;height:36px;border:1px solid rgba(255,255,255,.16);border-radius:10px;background:var(--sf2,#162038);color:var(--tx,#edf3ff);font-size:20px;line-height:1;display:grid;place-items:center;cursor:pointer;}
 .xmas-egg-dialog .account-delete-dialog__actions{display:flex;gap:10px;margin-top:6px;}
 .xmas-egg-dialog .xmas-egg-dialog__ok{flex:1;min-height:44px;padding:10px 16px;border-radius:12px;border:1px solid rgba(253,224,71,.5);background:linear-gradient(135deg,#fde047,#f59e0b);color:#1e1b08;font:800 14px/1.2 Poppins,system-ui,sans-serif;cursor:pointer;}
-@media (max-width:640px){.xmas-sleigh{width:min(42vw,260px);height:calc(min(42vw,260px) * 0.382);min-width:48px;min-height:48px;padding:4px;}.xmas-sleigh--reduced{top:72px;}}
+@media (max-width:640px){.xmas-sleigh{width:min(64vw,300px);height:calc(min(64vw,300px) * 0.382);min-width:48px;min-height:48px;padding:4px;}.xmas-sleigh--reduced{top:72px;}}
 @media (prefers-reduced-motion:reduce){.xmas-sleigh{left:auto;right:14px;top:76px;transform:none;animation:none!important;opacity:1;}.xmas-sleigh__stage{transform:none!important;}.xmas-sleigh__art,.xmas-sleigh__spark,.xmas-burst-star,.xmas-fly-chip{animation:none!important;}}

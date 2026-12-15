@@ -928,7 +928,7 @@ test('seasonal CSS keeps one selector per line and sleigh button meets size, mir
     }
   }
   assert.match(css, /\.xmas-sleigh\{[^}]*width:320px;[^}]*min-width:48px;min-height:48px/);
-  assert.match(css, /@media \(max-width:640px\)\{\.xmas-sleigh\{[^}]*width:min\(42vw,260px\)/);
+  assert.match(css, /@media \(max-width:640px\)\{\.xmas-sleigh\{[^}]*width:min\(64vw,300px\)/);
   assert.match(css, /\.xmas-sleigh--rtl \.xmas-sleigh__stage\{transform:scaleX\(-1\);?\}/);
   assert.match(css, /@keyframes xmas-sleigh-alive/);
   assert.match(css, /drop-shadow/);
