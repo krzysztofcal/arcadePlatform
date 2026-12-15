@@ -165,6 +165,12 @@ function findForbiddenFrontendToken(patch) {
       if (m) return m[0];
     }
   }
+  // Also check the joined added text so calls split across lines (e.g. setTimeout(\n "x")) are caught.
+  const joined = parsed.added.join('\n');
+  for (const re of FRONTEND_FORBIDDEN_PATTERNS) {
+    const m = re.exec(joined);
+    if (m) return m[0];
+  }
   return null;
 }
 

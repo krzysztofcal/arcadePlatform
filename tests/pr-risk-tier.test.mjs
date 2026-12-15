@@ -444,6 +444,8 @@ test('T0 frontend lane enforces path exclusions, patch content checks, svg exclu
     '@@ -1,1 +1,2 @@\n+setTimeout?.("run()", 0);',
     '@@ -1,1 +1,2 @@\n+/* c */ import x from "./x.js";',
     '@@ -1,1 +1,2 @@\n+const a = 1; export { a };',
+    '@@ -1,1 +1,4 @@\n+setTimeout(\n+  "doSomething()",\n+  0);',
+    "@@ -1,1 +1,3 @@\n+setInterval(\n+  'tick()', 100);",
     '@@ -1,1 +1,2 @@\n+el.href = "javascript:void(0)";',
     '@@ -1,1 +1,2 @@\n+el.href = "VBScript:x";',
     '@@ -1,1 +1,2 @@\n+el.src = "data:text/html,<b>x</b>";',
