@@ -1,5 +1,7 @@
 # P04 — Login, account and data readiness (#1140)
 
+> Historical snapshot. For the current Alpha declaration and automated submission, follow the [Production policy procedure](../google-play-production-policy.md). The manual CSV import steps below are obsolete.
+
 **Status:** working audit, 2026-12-04. It is not a Google or legal approval, and it does not authorize any Play Console or Production change.
 **Scope:** `pl.kcswh.arcadepoker` (Production). The Stage app is mentioned only where it differs.
 **Method:** read-only checks of LIVE WWW, Production endpoints, `main`, the Play Internal state, and OWNER device evidence from 2026-12-03/04.

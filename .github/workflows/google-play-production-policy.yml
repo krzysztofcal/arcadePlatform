@@ -11,6 +11,8 @@ on:
     paths:
       - '.github/workflows/google-play-production-policy.yml'
       - 'scripts/ops/play-production-policy.mjs'
+      - 'scripts/ops/play-data-safety.py'
+      - 'docs/play-store-listing/data-safety-*.csv'
       - 'tests/play-production-policy.test.mjs'
       - 'scripts/www-release-actions.mjs'
 
@@ -31,6 +33,7 @@ jobs:
         with:
           persist-credentials: false
       - run: node --test tests/play-production-policy.test.mjs
+      - run: python3 scripts/ops/play-data-safety.py
   preflight:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && github.repository == 'krzysztofcal/arcadePlatform'
