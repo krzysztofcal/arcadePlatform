@@ -27,15 +27,16 @@ The form covers the package across tracks. Submit before rolling out analytics t
 
 The stable [English](https://play.kcswh.pl/legal/privacy.en.html) and [Polish](https://play.kcswh.pl/legal/privacy.pl.html) pages serve a12 for this release. The Android package includes both. If the Console still points at a dated copy, set the stable English URL once. Do not edit historical policies.
 
-The OWNER identified `data-safety-2026-12-11-billing-final.csv` as the last filed baseline. The generated `data-safety-2026-12-15-analytics.csv` changes eleven answers.
+The OWNER identified `data-safety-2026-12-11-billing-final.csv` as the last filed baseline. The generated `data-safety-2026-12-15-analytics.csv` changes twelve answers.
 
 - Collect app interactions and approximate location for analytics after opt-in. Both are optional and retained beyond the request. [Play includes IP-derived location](https://support.google.com/googleplay/android-developer/answer/10787469?hl=en).
+- Add analytics to Other actions. Play includes gameplay here. For example, the client reports running out of chips and starting a replay hand. This category remains required for core game operations. Analytics itself remains optional.
 - Add analytics to purchase history collection for [automatic Play purchases](https://support.google.com/analytics/answer/9234069?hl=en). Preserve the billing disclosures.
-- Device IDs and diagnostics already cover optional analytics. Keep encryption in transit. No added sharing purpose for Google acting as processor under a12. Reassess if data sharing, ad features or processing roles change.
+- Device IDs and diagnostics already cover optional analytics. Keep encryption in transit. No added sharing purpose for Google acting as processor under a12. On 2026-12-15 the Analytics Admin API returned Google signals disabled and technical support as the only enabled account data sharing option. Reassess if data sharing, ad features or processing roles change.
 
 ## Agent procedure
 
-1. Reuse the last confirmed submission unless someone changed answers in the Console or the form changed. For the next change, update the baseline path and hash, new dated destination and reviewed answer changes in `scripts/ops/play-data-safety.py`. Preserve historical files. Run `python3 scripts/ops/play-data-safety.py --generate` once for a new target. CI regenerates in memory and checks every byte.
+1. Reuse the last confirmed submission unless someone changed answers in the Console or the form changed. If uncertain, compare a fresh export with `python3 scripts/ops/play-data-safety.py --compare-base /path/to/export.csv` before dispatch. Stop on differences, including blank versus false. For the next change, update the baseline path and hash, new dated destination and reviewed answer changes in `scripts/ops/play-data-safety.py`. Preserve historical files. Run `python3 scripts/ops/play-data-safety.py --generate` once for a new target. PR CI checks the configured target byte for byte against the generator. The writer also supports other reviewed dated files.
 2. After merge use a clean checkout of current main. The agent generates the request and dispatches once through the approved App launcher.
 
 ```sh
@@ -43,5 +44,5 @@ request=$(python3 scripts/ops/play-data-safety.py --request) &&
   ghx workflow run google-play-production-policy.yml --ref main -f request="$request"
 ```
 
-3. The OWNER reviews the selected answers and digest and approves `google-play-production-policy`. The agent records the run URL, file hash and `PRODUCTION_DATA_SAFETY_SUBMITTED` result. Never infer publication or Google review status from the receipt. GitHub reruns cannot write.
+3. The agent includes the changes printed by `python3 scripts/ops/play-data-safety.py` in the PR, including false answers. The OWNER reviews these changes, the selected answers and digest and approves `google-play-production-policy`. The agent records the run URL, file hash and `PRODUCTION_DATA_SAFETY_SUBMITTED` result. Never infer publication or Google review status from the receipt. GitHub reruns cannot write.
 4. For this Alpha handoff compare the Console export as requested. The OWNER can attach the original file directly. The agent runs `python3 scripts/ops/play-data-safety.py --compare /path/to/export.csv`. This checks all machine IDs and responses including blank and false, ignoring row order and translated labels. No manual copying or re-import. For later submissions request an export if there is drift, an ambiguous result or a need for independent verification. Resolve discrepancies before another write.
