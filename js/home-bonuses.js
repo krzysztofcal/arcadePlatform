@@ -9,7 +9,7 @@
   function tf(key, values, fallback){ try { return window.I18N && window.I18N.format ? (window.I18N.format(key, values) || fallback.replace('{amount}', values.amount)) : fallback.replace('{amount}', values.amount); } catch (_err){ return fallback.replace('{amount}', values.amount); } }
   function setStatus(message, tone){ if (!status) return; status.textContent = message || ''; status.dataset.tone = tone || ''; }
   function amount(value){ var parsed = Number(value); return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed).toLocaleString() : '0'; }
-  function claimable(items){ return Array.isArray(items) ? items.filter(function(item){ return item && item.code && item.eligible && !item.alreadyClaimed; }) : []; }
+  function claimable(items){ return Array.isArray(items) ? items.filter(function(item){ return item && item.code && item.eligible && !item.alreadyClaimed && item.campaignType !== 'easter_egg'; }) : []; }
 
   function render(items){
     var campaigns = claimable(items);
