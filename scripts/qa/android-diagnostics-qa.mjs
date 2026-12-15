@@ -6418,6 +6418,31 @@ async function probeStageAnalytics() {
   adb(['shell', 'setprop', 'debug.firebase.analytics.app', PACKAGE_ID]);
   for (const tag of ['FA', 'FA-SVC']) adb(['shell', 'setprop', 'log.tag.' + tag, 'VERBOSE']);
   const logs = () => adb(['logcat', '-d', '-v', 'brief', 'FA:V', 'FA-SVC:V', '*:S']);
+  // Collect only fixed markers, including startup errors that can rotate out of logcat.
+  const markers = ['App measurement initialized', 'App measurement disabled',
+    'Faster debug mode event logging enabled', 'App measurement enabled',
+    'Debug-level message logging enabled', 'Missing google_app_id', 'Invalid google_app_id',
+    'Event not sent', 'Failed to send', 'Failed to bind', 'Upload scheduled',
+    'Uploading is not possible', 'Logging event', 'Setting app measurement enabled',
+    'Setting storage consent', 'Service not registered', 'not registered/enabled',
+    'Using local app measurement service', 'Service disconnected', 'Failed to load',
+    'Network upload failed', 'Failed to connect', 'Database error', 'FirebaseApp is not initialized',
+    'poker_guest_start', 'poker_join', 'poker_error', 'poker_bust', 'poker_leave', 'poker_all_in'];
+  function inspect(phase) {
+    const trace = logs();
+    logInfo(phase + ': ' + JSON.stringify({
+      fa: trace.length > 0,
+      markers: markers.filter(key => trace.includes(key)),
+      warnings: trace.split('\n').filter(line => /[WE]\/FA/.test(line)).length,
+    }));
+    for (const db of ['google_app_measurement', 'google_app_measurement_local']) {
+      const file = 'databases/' + db + '.db';
+      const found = adbAllowFail(['shell', 'run-as', PACKAGE_ID, 'test', '-f', file]).ok;
+      if (!found) continue;
+      const data = adb(['exec-out', 'run-as', PACKAGE_ID, 'cat', file], {encoding:'latin1'});
+      logInfo(phase + ' ' + db + ' event names: ' + JSON.stringify(markers.filter(k => k.startsWith('poker_') && data.includes(k))));
+    }
+  }
   adb(['logcat', '-c']);
   coldStartApp();
   await sleep(4000);
@@ -6439,16 +6464,26 @@ async function probeStageAnalytics() {
     check(await evaluate('window.PokerEvents("poker_fold") === false'), 'blocked by default');
     await evaluate(toggle + '.click()');
     check(await wait('window.PokerAnalyticsAllowed === true'), 'account opt-in');
+    await sleep(2500);
+    inspect('after grant');
     await ensureOnPath('/poker/');
     check(await wait('window.PokerAnalyticsAllowed === true'), 'lobby consent restored');
     check(await evaluate('window.PokerEvents("poker_guest_start")'), 'guest start submitted');
     await sleep(1500);
+    inspect('after guest');
     await ensureOnPath('/poker/table-v2.html');
     check(await wait('window.PokerAnalyticsAllowed === true'), 'table consent restored');
     check(await evaluate('window.PokerEvents("poker_join")'), 'join submitted');
     await sleep(1500);
     await ensureOnPath('/account.html');
     check(await wait(toggle + '?.checked === true'), 'account consent restored');
+    inspect('after join');
+    check(await evaluate(native + '.logEvent({name:"poker_bust"}).then(() => true)'), 'native call resolved');
+    await sleep(2000);
+    inspect('after direct call');
+    adb(['shell', 'input', 'keyevent', 'KEYCODE_HOME']);
+    await sleep(3500);
+    coldStartApp();
     let accepted = false;
     for (let i = 0; i < 45; i++) {
       const trace = logs();
@@ -6458,10 +6493,11 @@ async function probeStageAnalytics() {
       await sleep(1000);
     }
     const trace = logs();
+    inspect('after wait');
     logInfo('SDK upload attempted: ' + /uploading data|uploading events/i.test(trace));
     logInfo('SDK upload success: ' + accepted);
     await evaluate(toggle + '.click()');
-    check(await wait(native + '.getConsent().then(s => s.state === "denied")'), 'native withdrawal');
+    check(await wait('!window.PokerAnalyticsAllowed && ' + native + '.getConsent().then(s => s.state === "denied")'), 'native withdrawal');
     check(await evaluate('window.PokerEvents("poker_call") === false'), 'blocked after withdrawal');
     await evaluate(native + '.logEvent({name:"poker_check"})');
     await sleep(2000);
