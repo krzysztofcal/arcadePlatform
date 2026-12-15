@@ -93,7 +93,10 @@ public class PokerAnalyticsPlugin extends Plugin {
 
     static synchronized void onApplicationCreate(Context context) {
         try {
+            // The SDK reads the static enabled flags, even after a PackageManager
+            // override. Keep the private components off until a durable opt-in.
             if (canResume(context)) start(context);
+            else setComponents(context, false);
         } catch (RuntimeException | LinkageError ignored) {
             // Optional diagnostics must never prevent startup.
             try { stop(context); } catch (RuntimeException | LinkageError unavailable) { }

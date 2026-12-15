@@ -94,9 +94,12 @@ export function verifyMergedDiagnosticsManifest(manifest, channel, env = process
     const name = attrs.match(/\bandroid:name="([^"]+)"/)?.[1] || '';
 
     if (name.startsWith('com.google.android.gms.measurement.')) {
-      if (!measurement.delete(name.split('.').pop()) || !/\bandroid:enabled="false"/.test(attrs)
+      const component = name.slice('com.google.android.gms.measurement.'.length);
+      const enabled = component !== 'AppMeasurementService';
+      if (!measurement.delete(component) || tag !== (component === 'AppMeasurementReceiver' ? 'receiver' : 'service')
+          || !attrs.includes('android:enabled="' + enabled + '"')
           || !/\bandroid:exported="false"/.test(attrs)) {
-        throw new Error('Unexpected or enabled Analytics component');
+        throw new Error('Unexpected Analytics component configuration');
       }
       continue;
     }
