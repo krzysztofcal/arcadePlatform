@@ -159,3 +159,11 @@ dialog.account-delete-dialog::backdrop{background:rgba(0,0,0,.75);backdrop-filte
 #supporterShopDialog .supporter-badges__tiers{grid-template-rows:auto minmax(2.8em,auto) auto auto minmax(38px,auto);}
 .supporter-badges__tier,#supporterShopDialog .supporter-badges__tier{grid-row:1 / -1;grid-template-rows:subgrid;}
 }
+#accountPanel{position:relative;}
+.xmas-egg-trigger{position:absolute;top:8px;right:8px;z-index:2;display:grid;place-items:center;width:30px;height:30px;padding:0;border:0;border-radius:50%;background:transparent;color:#9ee8ff;opacity:.45;cursor:pointer;touch-action:manipulation;transition:opacity .2s ease,transform .2s ease;}
+.xmas-egg-trigger[hidden]{display:none!important;}
+.xmas-egg-trigger:hover,.xmas-egg-trigger:focus-visible{opacity:.95;transform:scale(1.12);outline:2px solid #9ee8ff;outline-offset:2px;}
+.xmas-egg-trigger svg{width:17px;height:17px;display:block;pointer-events:none;}
+.xmas-egg-dialog{border-color:rgba(158,232,255,.45);background:radial-gradient(circle at 50% 0%,rgba(56,189,248,.16),transparent 58%),var(--sf,#10162a);}
+.xmas-egg-dialog .h2{color:#dff6ff;}
+.xmas-egg-dialog[hidden]{display:none!important;}

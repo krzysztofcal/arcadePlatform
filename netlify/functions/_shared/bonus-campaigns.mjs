@@ -99,6 +99,7 @@ where status = 'active'
   and starts_at <= timezone('utc', now())
   and (ends_at is null or ends_at > timezone('utc', now()))
   and ($1::text is null or code = $1)
+  and ($1::text is not null or campaign_type <> 'easter_egg')
 order by starts_at asc, code asc;
 `,
     [code],
@@ -286,7 +287,7 @@ async function campaignStatus(userId, campaign, now, runSql) {
   }
   const user = await fetchUserCreatedAt(userId, runSql);
   base.createdAt = user?.createdAt || null;
-  if ((daily || campaign.campaignType === "welcome") && user?.anonymous) return { ...base, reason: "guest_not_eligible" };
+  if ((daily || campaign.campaignType === "welcome" || campaign.campaignType === "easter_egg") && user?.anonymous) return { ...base, reason: "guest_not_eligible" };
   const eligibility = await evaluateEligibility(campaign, userId, base.createdAt, runSql);
   if (!eligibility.eligible) return { ...base, reason: eligibility.reason };
   const claim = await fetchClaim(campaign.id, userId, claimPeriodKey, runSql);
@@ -330,6 +331,7 @@ async function listBonusCampaignStatuses(userId, deps = {}) {
   const rows = await fetchActiveCampaignRows(runSql, null);
   const items = [];
   for (const row of rows) {
+    if (row?.campaign_type === "easter_egg") continue;
     const status = await campaignStatus(userId, normalizeCampaign(row), deps.now ? new Date(deps.now) : new Date(), runSql);
     if (status.campaign) items.push(publicStatus(status));
   }

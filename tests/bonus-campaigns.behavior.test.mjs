@@ -545,3 +545,49 @@ test("welcome campaign sees legacy WELCOME_BONUS grant as already_claimed and tr
   assert.deepEqual(dailyAttempt, { outcome: "not_eligible" });
   assert.equal(deps.posts.length, 0);
 });
+
+test("easter_egg campaign is excluded from public listing, blocks guests, and honors once idempotency", async () => {
+  const deps = createDeps();
+  deps.campaigns.push({
+    id: "10000000-0000-4000-8000-000000000099",
+    code: "xmas-2026-egg",
+    title: "Christmas Easter Egg",
+    description: "Hidden holiday gift.",
+    campaign_type: "easter_egg",
+    amount: 500,
+    status: "active",
+    starts_at: "2026-12-15T00:00:00.000Z",
+    ends_at: "2027-01-07T00:00:00+01:00",
+    eligibility_type: "all_accounts",
+    eligibility_config: {},
+    claim_policy: "once",
+    max_total_claims: null,
+  });
+
+  const listed = await listBonusCampaignStatuses(AFTER_USER, { ...deps, now: "2026-12-20T12:00:00.000Z" });
+  assert.equal(listed.items.some((item) => item.code === "xmas-2026-egg" || item.campaignType === "easter_egg"), false);
+
+  const baseSql = deps.executeSql;
+  const guestDeps = {
+    ...deps,
+    now: "2026-12-20T12:00:00.000Z",
+    executeSql: async (q, p) => (String(q).includes("from auth.users") ? [{ created_at: START_AT, is_anonymous: true }] : baseSql(q, p)),
+  };
+  const guestResult = await claimBonusCampaign(AFTER_USER, "xmas-2026-egg", guestDeps);
+  assert.equal(guestResult.claimed, false);
+  assert.equal(guestResult.reason, "guest_not_eligible");
+  assert.equal(deps.posts.length, 0);
+
+  const first = await claimBonusCampaign(AFTER_USER, "xmas-2026-egg", { ...deps, now: "2026-12-20T12:00:00.000Z" });
+  assert.equal(first.claimed, true);
+  assert.equal(first.campaign.amount, 500);
+  assert.equal(first.idempotencyKey, `bonus:xmas-2026-egg:${AFTER_USER}`);
+  assert.equal(deps.posts.length, 1);
+
+  const second = await claimBonusCampaign(AFTER_USER, "xmas-2026-egg", { ...deps, now: "2026-12-20T12:05:00.000Z" });
+  assert.equal(second.claimed, false);
+  assert.equal(second.alreadyClaimed, true);
+  assert.equal(second.reason, "already_claimed");
+  assert.equal(deps.posts.length, 1);
+  assert.equal(deps.claimsByCampaignUser.size, 1);
+});
