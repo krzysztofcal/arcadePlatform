@@ -106,6 +106,15 @@ jobs:
               process.exit(1);
             }
           '
+      - name: Cache Gradle dependencies and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: android-release-gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/poker/package-lock.json', 'mobile/poker/android/**/*.gradle*', 'mobile/poker/android/**/gradle-wrapper.properties', 'mobile/poker/android/**/*.versions.toml') }}
+          restore-keys: |
+            android-release-gradle-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Build release bundle
         working-directory: mobile/poker/android
         run: |
