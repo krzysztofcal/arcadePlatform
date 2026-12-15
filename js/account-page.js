@@ -1610,18 +1610,21 @@
   function hasXmasOverride(){
     try {
       var search = window.location && typeof window.location.search === 'string' ? window.location.search : '';
-      if (!search) return false;
+      if (!search) return null;
       if (typeof URLSearchParams === 'function') {
-        return new URLSearchParams(search).get('xmas') === '1';
+        var value = new URLSearchParams(search).get('xmas');
+        return value === '1' ? true : (value === '0' ? false : null);
       }
-      return /(?:^|[?&])xmas=1(?:&|$)/.test(search);
+      if (/(?:^|[?&])xmas=1(?:&|$)/.test(search)) return true;
+      return /(?:^|[?&])xmas=0(?:&|$)/.test(search) ? false : null;
     } catch (_err){
-      return false;
+      return null;
     }
   }
 
   function isXmasWindowActive(){
-    if (hasXmasOverride()) return true;
+    var override = hasXmasOverride();
+    if (override !== null) return override;
     return Date.now() < XMAS_WINDOW_END_MS;
   }
 
