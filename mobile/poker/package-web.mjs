@@ -104,7 +104,9 @@ for (const version of ['2026-11-12-a3', '2026-11-20-a4', '2026-11-21-a5', '2026-
 }
 const pages = ['poker/index.html', 'poker/table-v2.html', 'poker/offline/play.html', 'account.html', ...legalPages];
 await copy('css/profile-account.css');
+await copy('css/seasonal/christmas.css');
 await copy('js/profile-onboarding.js');
+await copy('js/seasonal/christmas.js');
 for(const variant of (await import('../../shared/profile-avatar-projection.mjs')).PUBLIC_AVATAR_VARIANTS)await copy('assets/avatars/arcade/'+variant+'.webp');
 for (const tier of ['bronze', 'silver', 'gold']) await copy('img/supporter/supporter-' + tier + '-small.svg');
 for (const name of pages) {
@@ -139,7 +141,7 @@ for (const name of pages) {
   }
   if (legalPages.includes(name)) {
     var main = html.match(/<main\b[^>]*>[\s\S]*?<\/main>/)[0];
-    html = '<!doctype html><html lang="'+(name.includes('.pl.html')?'pl':'en')+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Arcade Poker</title><link rel="stylesheet" href="/css/legal-document.css"></head><body>'+main+'</body></html>';
+    html = '<!doctype html><html lang="'+(name.includes('.pl.html')?'pl':'en')+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Arcade Poker</title><link rel="stylesheet" href="/css/legal-document.css"><script src="/js/seasonal/christmas.js" defer></script></head><body>'+main+'</body></html>';
   }
   if (name === 'poker/index.html') {
     html = html.replace('<head>', '<head>' + launchStyle + launch.match(/<script src="\/mobile\/poker\/launch\.js"[^>]*><\/script>/)[0]);
