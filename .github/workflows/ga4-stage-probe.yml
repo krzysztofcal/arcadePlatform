@@ -1,0 +1,43 @@
+name: Stage GA4 probe
+on:
+  pull_request:
+    types: [opened, synchronize]
+    paths:
+      - '.github/workflows/ga4-stage-probe.yml'
+      - 'scripts/qa/android-diagnostics-qa.mjs'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    if: github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/1511-android-ga-proof'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49375270261
+          name: arcade-poker-stage-pr-1527-a5c73b9f3187d20d09d8cbc7807fd9bfecd5725d
+          path: apk
+      - name: Check exact Stage APK and enable KVM
+        run: |
+          echo 'ae1e7a5495d7f866af218d5f1fdf3b610ecf04621d04406a458dc4bad0499fdb  apk/arcade-poker-stage-a5c73b9f3187d20d09d8cbc7807fd9bfecd5725d.apk' | sha256sum -c -
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swangle_indirect -no-metrics -no-snapshot -noaudio -no-boot-anim
+          script: node scripts/qa/android-diagnostics-qa.mjs ga4-stage

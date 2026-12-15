@@ -6407,9 +6407,75 @@ function cmdSummarizeRun() {
   process.stdout.write(`${md}\n`);
 }
 
+// One-off Stage probe. Only emit booleans, never raw SDK logs or WebView data.
+async function probeStageAnalytics() {
+  const check = (ok, label) => {
+    logInfo(label + ': ' + Boolean(ok));
+    if (!ok) throw new Error(label);
+  };
+  check(adb(['shell', 'getprop', 'ro.kernel.qemu']).trim() === '1', 'emulator');
+  adb(['install', 'apk/arcade-poker-stage-a5c73b9f3187d20d09d8cbc7807fd9bfecd5725d.apk']);
+  adb(['shell', 'setprop', 'debug.firebase.analytics.app', PACKAGE_ID]);
+  for (const tag of ['FA', 'FA-SVC']) adb(['shell', 'setprop', 'log.tag.' + tag, 'VERBOSE']);
+  const logs = () => adb(['logcat', '-d', '-v', 'brief', 'FA:V', 'FA-SVC:V', '*:S']);
+  adb(['logcat', '-c']);
+  coldStartApp();
+  await sleep(4000);
+  const socket = await waitForWebViewDevToolsSocket();
+  check(socket, 'Stage WebView');
+  await withWebViewCdpSession(socket, async ({getSession, ensureOnPath}) => {
+    const evaluate = expr => getSession().evaluate(expr);
+    const wait = async expr => {
+      for (let i = 0; i < 20; i++) {
+        if (await evaluate(expr)) return true;
+        await sleep(500);
+      }
+      return false;
+    };
+    const native = 'window.Capacitor.Plugins.PokerAnalytics';
+    await ensureOnPath('/account.html');
+    const toggle = 'document.getElementById("consentAnalytics")';
+    check(await wait('!!' + toggle), 'analytics control available');
+    check(await evaluate('window.PokerEvents("poker_fold") === false'), 'blocked by default');
+    await evaluate(toggle + '.click()');
+    check(await wait('window.PokerAnalyticsAllowed === true'), 'account opt-in');
+    await ensureOnPath('/poker/');
+    check(await wait('window.PokerAnalyticsAllowed === true'), 'lobby consent restored');
+    check(await evaluate('window.PokerEvents("poker_guest_start")'), 'guest start submitted');
+    await sleep(1500);
+    await ensureOnPath('/poker/table-v2.html');
+    check(await wait('window.PokerAnalyticsAllowed === true'), 'table consent restored');
+    check(await evaluate('window.PokerEvents("poker_join")'), 'join submitted');
+    await sleep(1500);
+    await ensureOnPath('/account.html');
+    check(await wait(toggle + '?.checked === true'), 'account consent restored');
+    let accepted = false;
+    for (let i = 0; i < 45; i++) {
+      const trace = logs();
+      const last = Math.max(trace.indexOf('poker_guest_start'), trace.indexOf('poker_join'));
+      accepted = last >= 0 && /successful upload.*20[04]/i.test(trace.slice(last));
+      if (accepted && trace.includes('poker_join')) break;
+      await sleep(1000);
+    }
+    const trace = logs();
+    logInfo('SDK upload attempted: ' + /uploading data|uploading events/i.test(trace));
+    logInfo('SDK upload success: ' + accepted);
+    await evaluate(toggle + '.click()');
+    check(await wait(native + '.getConsent().then(s => s.state === "denied")'), 'native withdrawal');
+    check(await evaluate('window.PokerEvents("poker_call") === false'), 'blocked after withdrawal');
+    await evaluate(native + '.logEvent({name:"poker_check"})');
+    await sleep(2000);
+    check(!/poker_(fold|call|check)\b/.test(logs()), 'no denied actions logged');
+    check(trace.includes('poker_guest_start'), 'SDK received guest start');
+    check(trace.includes('poker_join'), 'SDK received join');
+    check(accepted, 'SDK successful upload after event');
+  });
+}
+
 async function main() {
   const mode = process.argv[2];
   const handlers = {
+    'ga4-stage': probeStageAnalytics,
     'resolve-scenarios': cmdResolveScenarios,
     'summarize-run': cmdSummarizeRun,
     'test-a': cmdTestA,
