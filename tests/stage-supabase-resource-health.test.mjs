@@ -302,3 +302,25 @@ test('monitor-only tolerates unknown while enforce fails closed', () => {
     assert.equal(exitCodeFor(state, true), enforceExitCode);
   }
 });
+
+test('monitor retries short Management API 5xx outages and still reports persistent ones', async () => {
+  const diskUtilizationResponse = {
+    metrics: { fs_size_bytes: 10 * GiB, fs_avail_bytes: 9 * GiB, fs_used_bytes: GiB },
+  };
+  for (const [failuresBeforeOk, expectedErrors] of [[2, []], [3, ['disk_config_unavailable']]]) {
+    let diskConfigCalls = 0;
+    const waits = [];
+    const report = await monitor({ SUPABASE_STAGE_MANAGEMENT_TOKEN: 'token' }, async (url) => {
+      if (url.endsWith('/metrics')) return { ok: false, status: 404, text: async () => '' };
+      if (url.endsWith('/config/disk')) {
+        diskConfigCalls += 1;
+        if (diskConfigCalls <= failuresBeforeOk) return { ok: false, status: 503 };
+        return { ok: true, json: async () => ({ attributes: diskConfiguration }) };
+      }
+      return { ok: true, json: async () => diskUtilizationResponse };
+    }, async (ms) => { waits.push(ms); }, () => 0, async () => ({ capacity, relations: [] }));
+    assert.deepEqual(report.errors.filter((e) => e !== 'metrics_http_404'), expectedErrors);
+    assert.equal(diskConfigCalls, Math.min(failuresBeforeOk + 1, 3));
+    assert.deepEqual(waits.filter((ms) => ms !== 60000), failuresBeforeOk >= 2 ? [5000, 15000] : [5000]);
+  }
+});

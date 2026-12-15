@@ -278,9 +278,11 @@ export async function readCapacity(env, diskUtilization, createSql = postgres) {
   } finally { await sql.end({ timeout: 1 }); }
 }
 
+const API_RETRY_DELAYS_MS = Object.freeze([5000, 15000]);
+
 export async function monitor(env = process.env, fetchImpl = fetch, wait = sleep, now = () => performance.now(), read = readCapacity) {
   const errors = [];
-  async function get(path, json = false) {
+  async function getOnce(path, json) {
     if (!env.SUPABASE_STAGE_MANAGEMENT_TOKEN) throw new Error('missing_token');
     const response = await fetchImpl(`https://api.supabase.com/v1/projects/${STAGE_REF}/${path}`, {
       method: 'GET', redirect: 'error', signal: AbortSignal.timeout(15000),
@@ -288,6 +290,17 @@ export async function monitor(env = process.env, fetchImpl = fetch, wait = sleep
     });
     if (!response.ok) throw Object.assign(new Error('api_failed'), { httpStatus: response.status });
     return json ? response.json() : response.text();
+  }
+  // Short Management API outages (5xx/429) are retried; timeouts and persistent errors still end as unknown.
+  async function get(path, json = false) {
+    for (let attempt = 0; ; attempt++) {
+      try { return await getOnce(path, json); } catch (error) {
+        const status = Number(error?.httpStatus);
+        const transient = status === 429 || (status >= 500 && status <= 599);
+        if (!transient || attempt >= API_RETRY_DELAYS_MS.length) throw error;
+        await wait(API_RETRY_DELAYS_MS[attempt]);
+      }
+    }
   }
   async function scrapeMetrics() {
     const source = await get('analytics/endpoints/metrics');
