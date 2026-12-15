@@ -45,7 +45,7 @@ This is a real-time gaming platform (poker + arcade), not a typical CRUD app.
 
 ### PR risk tiers and T0 auto-merge
 
-**PR_T0_AUTOMERGE_ENABLED: true** (OWNER decision 2026-12-15: lanes A + B; effective only while `PR_RISK_GATE_MODE` is `enforce`)
+**PR_T0_AUTOMERGE_ENABLED: true** (OWNER decision 2026-12-15: docs, tests and frontend lanes; effective only while `PR_RISK_GATE_MODE` is `enforce`)
 
 - Every PR to `main` gets a `PR Risk Gate` comment with its tier ([runbook](docs/pr-risk-gate.md)). T1 and T2 keep the OWNER code-owner review.
 - T0 lanes ([runbook](docs/pr-risk-gate.md)): **docs** (agent log, `docs/*-plan.md`/`*-audit.md`, non-operational and non-legal `specs/**/*.md`), **tests** (newly added `tests/**` files and pure `run(...)` additions to `scripts/test-all.mjs`) and **frontend** (`css/`, non-sensitive `js/`, raster images in `assets/`/`img/`, at most 10 files / 300 lines, content-checked). Everything else, including AGENTS.md, CLAUDE.md, skills.md, runbooks, workflows, server code, money, auth, consent and legal paths, stays T1/T2.
