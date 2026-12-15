@@ -778,12 +778,12 @@ test("poker log policy classifies every production WS poker event", async () => 
   );
 });
 
-test("poker activity drains anonymous counters, excludes idle seats and honors the log level", () => {
+test("poker activity drains anonymous counters, excludes idle seats and emits only numeric windows at ERROR", () => {
   let ms = 1000;
   const counters = createPokerActivityCounters(() => ms);
   const event = "ws_poker_activity_summary";
-  assert.equal(createPokerLogRuntimeControl({ env: {} }).shouldEmit(event), false);
-  assert.equal(createPokerLogRuntimeControl({ env: { WS_POKER_LOG_LEVEL: "INFO" } }).shouldEmit(event), true);
+  const control = createPokerLogRuntimeControl({ env: {} });
+  assert.equal(control.shouldEmit("ws_listening"), false);
   const seats = [
     { userId: "fresh", status: "OUT_OF_CHIPS" },
     { userId: "idle", status: "OUT_OF_CHIPS" },
@@ -791,20 +791,28 @@ test("poker activity drains anonymous counters, excludes idle seats and honors t
     { userId: "active", status: "ACTIVE" }
   ];
   const stacks = { fresh: 100, idle: 0, bot: 100, active: 100 };
-  counters.firstSettlement(seats, stacks, new Date(ms - 1).toISOString());
+  counters.firstSettlement(seats, stacks, new Date(ms - 1).toISOString(), seats);
+  counters.firstSettlement(seats, stacks, new Date(ms).toISOString(), seats.slice(1, 3));
   ms += 300000;
-  assert.equal(counters.drain(), null);
+  const idle = counters.drain();
+  assert.equal(idle.humanHands, 0);
+  assert.equal(idle.busts, 0);
+  assert.equal(control.shouldEmit(event, idle), true);
+  assert.equal(control.shouldEmit(event, { ...idle, tableId: "private" }), false);
+  assert.equal(control.shouldEmit(event, { ...idle, busts: "private" }), false);
   counters.guestJoined();
   counters.accountJoined();
-  counters.firstSettlement(seats, stacks, new Date(ms).toISOString());
+  counters.accepted(true);
+  counters.accepted(false);
+  counters.firstSettlement(seats, stacks, new Date(ms).toISOString(), seats);
   counters.rejected();
   counters.rejected();
   ms += 300000;
   assert.deepEqual(buildPokerLogPayload(event, counters.drain()), {
     fromMs: 301000, toMs: 601000, guestJoins: 1, accountJoins: 1, busts: 1,
-    rejectedResults: 2, severity: "INFO", category: "gameplay"
+    guestActions: 1, accountActions: 1, humanHands: 1, rejectedResults: 2, severity: "INFO", category: "gameplay"
   });
-  assert.equal(counters.drain(), null);
+  assert.deepEqual(counters.drain(), { ...idle, fromMs: ms, toMs: ms });
 });
 
 test("poker log policy owns envelope metadata and preserves compatibility for unknown events", () => {

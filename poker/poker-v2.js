@@ -7393,7 +7393,7 @@
     }).catch(function(){
       if (generation !== liveModeGeneration || session !== currentGuestSession) return;
       guestReplayPending = false;
-      window.PokerEvents?.('poker_error');
+      window.PokerEvents?.('poker_replay_error');
       guestReplayFailed = true;
       renderRebuyPanel();
     });
@@ -8010,6 +8010,7 @@
     startTurnClock();
     // 2. THEN capture the new generation (old = N, stop => N+1 stale, this => N+2 active).
     var gen = ++liveModeGeneration;
+    var reconnecting = false;
     if (preservingState){
       // Reconnect: keep the last applied authoritative state and raise a recovery gate.
       state.wsReady = false;
@@ -8126,7 +8127,18 @@
       },
       onStatus: function(status, info){
         if (gen !== liveModeGeneration) return;
-        if (status === 'failed' || status === 'error') window.PokerEvents?.('poker_error');
+        if (status === 'reconnecting'){
+          reconnecting = true;
+          window.PokerEvents?.('poker_reconnect_attempt');
+        } else if (status === 'auth_ok' && reconnecting){
+          reconnecting = false;
+          window.PokerEvents?.('poker_reconnect_auth_ok');
+        } else if (status === 'failed'){
+          if (info && info.stage === 'auth') window.PokerEvents?.('poker_ws_auth_error');
+          else window.PokerEvents?.(reconnecting ? 'poker_reconnect_error' : 'poker_socket_error');
+        } else if (status === 'error' || status === 'command_error'){
+          window.PokerEvents?.('poker_protocol_error');
+        }
         if (['hello_ack', 'minting_token', 'authenticating', 'reconnecting', 'resync', 'failed', 'error', 'closed'].indexOf(status) !== -1){
           clearCelebration();
           clearHeroGiftDemo();

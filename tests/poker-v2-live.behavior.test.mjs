@@ -3616,6 +3616,28 @@ test('poker v2 enables only legal actions without removing or moving the other b
   assert.equal(harness.actPayloads[0].action, 'CHECK', 'uses existing immediate action path');
 });
 
+test('socket, authentication, protocol and retry events only expose fixed names', async () => {
+  const events = [];
+  const harness = createHarness({ track: (...args) => events.push(args) });
+  harness.fireDomContentLoaded();
+  await harness.flush();
+  const ws = harness.getCreateOptions();
+  const info = { stage: 'socket', code: 'sensitive', requestId: 'private' };
+  ws.onStatus('failed', info);
+  ws.onStatus('error', info);
+  ws.onStatus('command_error', info);
+  ws.onStatus('reconnecting', info);
+  ws.onStatus('failed', info);
+  ws.onStatus('failed', { ...info, stage: 'auth' });
+  ws.onStatus('auth_ok');
+  ws.onStatus('auth_ok');
+  assert.deepEqual(events, [
+    ['poker_socket_error'], ['poker_protocol_error'], ['poker_protocol_error'],
+    ['poker_reconnect_attempt'], ['poker_reconnect_error'], ['poker_ws_auth_error'],
+    ['poker_reconnect_auth_ok']
+  ]);
+});
+
 test('poker v2 sends authoritative maxRaiseTo for all-in even when the active opponent stack is smaller', async () => {
   const events = [];
   const harness = createHarness({ track: name => events.push(name) });
