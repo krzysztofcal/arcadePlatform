@@ -281,6 +281,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     env:
       PREVIEW_REMOTE_TMP_DIR: /tmp/arcadeplatform-ws-preview-${{ github.run_id }}-${{ github.run_attempt }}
       PREVIEW_BASE_DIR: /opt/arcade-ws-preview
@@ -303,9 +304,12 @@ jobs:
 
       - name: Verify OWNER approved this ws-preview run
         if: ${{ needs.validate.outputs.lane == 'owner' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          curl -q -fsS --max-time 15 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" | jq -e '
+          test -n "$GH_TOKEN"
+          timeout 15s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" | jq -e '
             type == "array" and any(.[]; .state == "approved" and .user.login == "krzysztofcal"
               and any(.environments[]; .name == "ws-preview"))
           ' >/dev/null

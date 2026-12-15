@@ -361,6 +361,8 @@ test("only Preview deploy uses the Environment and SSH credentials after lane an
     /^    environment: \$\{\{ needs\.validate\.outputs\.lane == 'agent-main' && 'ws-preview-agent' \|\| 'ws-preview' \}\}$/m
   );
   const laneGate = deploy.indexOf("- name: Verify preview deploy lane");
+  assert.match(deploy, /^    permissions:\n      contents: read\n      actions: read$/m);
+  assert.ok(stepBlock(deploy, "Verify OWNER approved this ws-preview run").includes('GH_TOKEN: ${{ github.token }}'));
   const approval = deploy.indexOf("- name: Verify OWNER approved this ws-preview run");
   const agentGate = deploy.indexOf("- name: Verify agent-main eligibility and main ancestry");
   assert.ok(laneGate >= 0 && deploy.indexOf("secrets.") > laneGate);
@@ -404,23 +406,32 @@ test("Preview approval checks fail closed on policy drift or missing OWNER appro
   const branches = { total_count: 1, branch_policies: [{ type: "branch", name: "main" }] };
   const approved = { state: "approved", user: { login: "krzysztofcal" }, environments: [{ name: "ws-preview" }] };
 
-  function run(script, env = environment, refs = branches, reviews = [approved], apiError = "") {
+  function run(script, env = environment, refs = branches, reviews = [approved], apiError = "", token = "fixture-token") {
     assert.ok(script);
-    const mock = `curl() {
+    const mock = `timeout() {
+      [ "$1" = "15s" ] || return 1
+      shift
+      "$@"
+    }
+    gh() {
+      [ -z "$API_ERROR" ] || return 1
+      [ "$*" = "api repos/owner/repo/actions/runs/42/approvals" ] || return 1
+      printf '%s' "$APPROVAL_FIXTURE"
+    }
+    curl() {
       [ -z "$API_ERROR" ] || return 22
       local arg
       for arg; do :; done
       case "$arg" in
         */environments/ws-preview) printf '%s' "$ENV_FIXTURE";;
         */deployment-branch-policies) printf '%s' "$BRANCH_FIXTURE";;
-        */actions/runs/42/approvals) printf '%s' "$APPROVAL_FIXTURE";;
         *) return 22;;
       esac
     }\n`;
     const result = spawnSync("bash", ["-c", mock + script], {
       encoding: "utf8",
       env: { ...process.env, GITHUB_API_URL: "https://api.github.test", GITHUB_REPOSITORY: "owner/repo",
-        GITHUB_RUN_ID: "42", ENV_FIXTURE: JSON.stringify(env), BRANCH_FIXTURE: JSON.stringify(refs),
+        GH_TOKEN: token, GITHUB_RUN_ID: "42", ENV_FIXTURE: JSON.stringify(env), BRANCH_FIXTURE: JSON.stringify(refs),
         APPROVAL_FIXTURE: JSON.stringify(reviews), API_ERROR: apiError }
     });
     assert.ifError(result.error);
@@ -436,6 +447,7 @@ test("Preview approval checks fail closed on policy drift or missing OWNER appro
   ]) assert.notEqual(run(policy, changed), 0);
   assert.notEqual(run(policy, environment, { ...branches, branch_policies: [{ type: "tag", name: "main" }] }), 0);
   assert.equal(run(approval), 0);
+  assert.notEqual(run(approval, environment, branches, [approved], "", ""), 0);
   for (const reviews of [
     [],
     [{ ...approved, state: "rejected" }],
