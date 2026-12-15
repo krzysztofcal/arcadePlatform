@@ -1038,3 +1038,80 @@ test('topbar updates chip badge and hides welcome badge immediately from welcome
   assert.ok(balanceCalls > callsBefore, 'background reconcile still runs');
   if (releaseBalance) releaseBalance({ balance: 500 });
 });
+
+test('topbar chips:tx-complete renders detail balance immediately and blocks stale snapshot overwrite', async () => {
+  const elements = {};
+  const listeners = {};
+  const doc = createMockTopbarDoc(elements);
+  doc.addEventListener = (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); };
+  let snapshotResolver;
+  let snapshotCalls = 0;
+  let appliedAt = 100;
+  const win = {
+    document: doc,
+    ProfileClient: { getMe: async () => ({ balance: 1000, poker: null }) },
+    ChipsClient: {
+      fetchTopbarSnapshot: () => {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) return Promise.resolve({ balance: 1000, poker: null });
+        return new Promise((resolve) => { snapshotResolver = resolve; });
+      },
+      fetchBalance: async () => ({ balance: 1000 }),
+      fetchWelcomeBonusStatus: async () => ({ eligible: false }),
+    },
+    SupabaseAuth: {
+      getCurrentUser: async () => ({ id: 'user-tx-1' }),
+      onAuthChange: () => {},
+    },
+    UserUiState: {
+      getActiveContext: () => ({ userId: 'user-tx-1', generation: 1 }),
+      isCurrent: () => true,
+      getAppliedAt: () => appliedAt,
+      readActiveSlice: () => null,
+      markActiveSliceApplied: () => {},
+    },
+    ArcadeFormat: { formatCompactNumber: (val) => String(val) },
+  };
+  win.window = win;
+  const vm = await import('node:vm');
+  vm.runInNewContext(topbarSource, {
+    window: win,
+    document: doc,
+    CustomEvent: class { constructor(t, opts) { this.type = t; this.detail = opts?.detail; } },
+    setTimeout,
+    clearTimeout,
+    Promise,
+    Number,
+    String,
+    Math,
+    Array,
+    Date,
+  });
+  for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(elements.chipBadgeAmount.textContent, '1000');
+
+  // Start an in-flight snapshot that will resolve stale (1000).
+  (listeners['ui:visible'] || []).forEach((fn) => fn());
+  await Promise.resolve();
+  assert.equal(snapshotCalls, 2);
+
+  // chips:tx-complete with detail.account.balance = 1500 updates topbar immediately.
+  appliedAt = Date.now() + 50;
+  (listeners['chips:tx-complete'] || []).forEach((fn) => fn({
+    type: 'chips:tx-complete',
+    detail: { claimed: true, amount: 500, account: { balance: 1500 } },
+  }));
+  assert.equal(elements.chipBadgeAmount.textContent, '1500', 'detail.account.balance must render immediately');
+
+  // Stale in-flight snapshot resolves with 1000 -> must NOT overwrite 1500.
+  snapshotResolver({ balance: 1000, poker: null });
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(elements.chipBadgeAmount.textContent, '1500', 'stale snapshot must not overwrite newer tx balance');
+
+  // Direct detail.balance path also renders immediately.
+  (listeners['chips:tx-complete'] || []).forEach((fn) => fn({
+    type: 'chips:tx-complete',
+    detail: { balance: 2000 },
+  }));
+  assert.equal(elements.chipBadgeAmount.textContent, '2000', 'detail.balance fallback must render immediately');
+});

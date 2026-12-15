@@ -27,6 +27,16 @@
   var SLEIGH_QA_DELAY_MS = 2000;
   var SLEIGH_HEIGHT_MIN_VH = 15;
   var SLEIGH_HEIGHT_MAX_VH = 45;
+  var SLEIGH_FLY_CHIP_COUNT = 16;
+  var SLEIGH_CHIP_STAGGER_MS = 36;
+  var SLEIGH_CHIP_SPRITES = [
+    '/poker/assets/chips/chip-red-1.png',
+    '/poker/assets/chips/chip-green-1.png',
+    '/poker/assets/chips/chip-blue-1.png',
+    '/poker/assets/chips/chip-black-1.png',
+    '/poker/assets/chips/chip-yellow-1.png',
+    '/poker/assets/chips/chip-purple-1.png'
+  ];
   var SLEIGH_SPARKS = [
     [-8, 56, '0s'],
     [-18, 66, '0.16s'],
@@ -76,6 +86,9 @@
   var sleighUserStateChecking = false;
   var sleighToastTimer = null;
   var sleighDialogDelayTimer = null;
+  var sleighChipLandTimer = null;
+  var sleighChipCleanupTimer = null;
+  var sleighChipsRafId = null;
   var sleighCountRafId = null;
   var closeSleighDialog = null;
   var caughtUsers = Object.create(null);
@@ -538,10 +551,44 @@
 
   function parseDisplayedBalance(text){
     if (typeof text !== 'string') return null;
-    var cleaned = text.replace(/[^0-9.\-]/g, '');
+    var trimmed = text.trim();
+    if (!trimmed) return null;
+    var compactMatch = /^([0-9]+(?:[.,][0-9]+)?)\s*([kmb])$/i.exec(trimmed);
+    if (compactMatch){
+      var baseNum = Number(compactMatch[1].replace(',', '.'));
+      var multMap = { k: 1000, m: 1000000, b: 1000000000 };
+      var mult = multMap[compactMatch[2].toLowerCase()] || 1;
+      return Number.isFinite(baseNum) && baseNum >= 0 ? Math.round(baseNum * mult) : null;
+    }
+    var cleaned = trimmed.replace(/[^0-9.\-]/g, '');
     if (!cleaned) return null;
     var parsed = Number(cleaned);
     return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : null;
+  }
+
+  function unlockTopbarCount(){
+    var amountEl = typeof document !== 'undefined' ? document.getElementById('chipBadgeAmount') : null;
+    if (amountEl && amountEl.dataset && amountEl.dataset.xmasCountLock){
+      delete amountEl.dataset.xmasCountLock;
+    }
+  }
+
+  function readPreviousBalance(){
+    try {
+      if (window.UserUiState && typeof window.UserUiState.readActiveSlice === 'function'){
+        var cached = window.UserUiState.readActiveSlice('chips');
+        if (cached && Number.isSafeInteger(cached.balance) && cached.balance >= 0) return cached.balance;
+      }
+    } catch (_err){}
+    var amountEl = typeof document !== 'undefined' ? document.getElementById('chipBadgeAmount') : null;
+    return amountEl ? parseDisplayedBalance(amountEl.textContent) : null;
+  }
+
+  function setBalanceDisplays(value){
+    var amountEl = document.getElementById('chipBadgeAmount');
+    var accountEl = document.getElementById('chipBalanceValue');
+    if (amountEl) amountEl.textContent = formatTopbarBalance(value);
+    if (accountEl) accountEl.textContent = Math.trunc(value).toLocaleString();
   }
 
   function ensureFxLayer(){
@@ -598,79 +645,251 @@
     return { x: Math.max(40, width - 130), y: 28 };
   }
 
-  function spawnFlyingChips(originX, originY, count){
-    var layer = ensureFxLayer();
-    if (!layer || prefersReducedMotion()) return;
-    var target = resolveChipTargetCoords();
-    var total = count || 20;
-    var created = [];
-    for (var i = 0; i < total; i++){
-      var chip = document.createElement('span');
-      chip.className = 'xmas-fly-chip';
-      var sx = Math.round((Math.random() - 0.5) * 56);
-      var sy = Math.round((Math.random() - 0.5) * 40);
-      var dx = Math.round(target.x - originX + (Math.random() - 0.5) * 14);
-      var dy = Math.round(target.y - originY + (Math.random() - 0.5) * 10);
-      if (chip.style){
-        chip.style.left = Math.round(originX) + 'px';
-        chip.style.top = Math.round(originY) + 'px';
-        if (typeof chip.style.setProperty === 'function'){
-          chip.style.setProperty('--sx', sx + 'px');
-          chip.style.setProperty('--sy', sy + 'px');
-          chip.style.setProperty('--dx', dx + 'px');
-          chip.style.setProperty('--dy', dy + 'px');
-          chip.style.setProperty('--delay', (i * 28) + 'ms');
-          chip.style.setProperty('--dur', (640 + (i % 4) * 55) + 'ms');
-        }
-      }
-      layer.appendChild(chip);
-      created.push(chip);
+  function spawnChipSpark(layer, x, y){
+    if (!layer || typeof document.createElement !== 'function') return;
+    var spark = document.createElement('span');
+    spark.className = 'xmas-chip-spark';
+    if (spark.style){
+      spark.style.transform = 'translate3d(' + Math.round(x) + 'px,' + Math.round(y) + 'px,0)';
     }
+    layer.appendChild(spark);
+    setTimer(function(){
+      if (spark.parentNode) spark.parentNode.removeChild(spark);
+    }, 360);
+  }
+
+  function spawnBadgeFloatLabel(layer, target, awardAmount){
+    if (!layer || typeof document.createElement !== 'function') return;
+    var oldFloat = document.getElementById('xmasChipFloat');
+    if (oldFloat && oldFloat.parentNode) oldFloat.parentNode.removeChild(oldFloat);
+    var label = document.createElement('span');
+    label.id = 'xmasChipFloat';
+    label.className = 'xmas-chip-float';
+    label.textContent = '+' + formatSleighAmount(awardAmount) + ' CH';
+    var viewW = window.innerWidth || 1280;
+    var fxX = Math.max(46, Math.min(viewW - 46, Math.round(target.x)));
+    var fxY = Math.max(36, Math.round(target.y + 18));
+    if (label.style){
+      label.style.left = fxX + 'px';
+      label.style.top = fxY + 'px';
+    }
+    layer.appendChild(label);
+    setTimer(function(){
+      if (label.parentNode) label.parentNode.removeChild(label);
+    }, 1150);
+  }
+
+  function triggerBadgeLandEffects(layer, target, awardAmount, finalBalance, prevBalance){
     var badge = document.getElementById('chipBadge');
     if (badge && badge.classList){
       badge.classList.remove('xmas-chip-badge-pulse');
-      badge.classList.add('xmas-chip-badge-pulse');
-    }
-    setTimer(function(){
-      if (badge && badge.classList) badge.classList.remove('xmas-chip-badge-pulse');
-      for (var j = 0; j < created.length; j++){
-        if (created[j].parentNode) created[j].parentNode.removeChild(created[j]);
+      badge.classList.remove('xmas-chip-badge-glow');
+      if (prefersReducedMotion()){
+        badge.classList.add('xmas-chip-badge-glow');
+      } else {
+        badge.classList.add('xmas-chip-badge-pulse');
       }
-    }, 1500);
+    }
+    spawnBadgeFloatLabel(layer, target, awardAmount);
+    animateTopbarBalanceCountUp(awardAmount, finalBalance, prevBalance);
+    setTimer(function(){
+      if (badge && badge.classList){
+        badge.classList.remove('xmas-chip-badge-pulse');
+        badge.classList.remove('xmas-chip-badge-glow');
+      }
+    }, 1250);
   }
 
-  function animateTopbarBalanceCountUp(awardAmount, finalBalance){
+  function spawnFlyingChips(originX, originY, reward){
+    var opts = (reward && typeof reward === 'object') ? reward : { count: reward };
+    var awardAmount = Number.isSafeInteger(Number(opts.amount)) && Number(opts.amount) > 0 ? Number(opts.amount) : 500;
+    var finalBalance = Number.isSafeInteger(Number(opts.finalBalance)) && Number(opts.finalBalance) >= 0 ? Number(opts.finalBalance) : null;
+    var prevBalance = Number.isSafeInteger(Number(opts.prevBalance)) && Number(opts.prevBalance) >= 0 ? Number(opts.prevBalance) : null;
+    var layer = ensureFxLayer();
+    var target = resolveChipTargetCoords();
+    if (!layer || prefersReducedMotion()){
+      unlockTopbarCount();
+      if (finalBalance !== null) setBalanceDisplays(finalBalance);
+      triggerBadgeLandEffects(layer, target, awardAmount, finalBalance, prevBalance);
+      return;
+    }
+
+    var total = opts.count || SLEIGH_FLY_CHIP_COUNT;
+    var specs = [];
+    var minLandMs = Infinity;
+    var maxEndMs = 0;
+
+    for (var i = 0; i < total; i++){
+      var chip = document.createElement('span');
+      chip.className = 'xmas-fly-chip';
+      var sprite = document.createElement('img');
+      sprite.className = 'xmas-fly-chip__img';
+      sprite.src = SLEIGH_CHIP_SPRITES[i % SLEIGH_CHIP_SPRITES.length];
+      sprite.alt = '';
+      sprite.width = 28;
+      sprite.height = 28;
+      sprite.setAttribute('width', '28');
+      sprite.setAttribute('height', '28');
+      sprite.decoding = 'async';
+      var sparkGlow = document.createElement('span');
+      sparkGlow.className = 'xmas-fly-chip__spark';
+      chip.appendChild(sprite);
+      chip.appendChild(sparkGlow);
+
+      var p0x = originX + (Math.random() - 0.5) * 52;
+      var p0y = originY + (Math.random() - 0.5) * 34;
+      var p2x = target.x + (Math.random() - 0.5) * 10;
+      var p2y = target.y + (Math.random() - 0.5) * 8;
+      var sideSign = i % 2 === 0 ? 1 : -1;
+      var cpx = (p0x + p2x) * 0.5 + sideSign * (55 + Math.random() * 75);
+      var cpy = Math.max(18, p0y * 0.36 + p2y * 0.64 - 22 + (Math.random() - 0.5) * 28);
+      var delayMs = i * SLEIGH_CHIP_STAGGER_MS;
+      var durMs = 740 + (i % 4) * 40;
+      var startRot = (Math.random() - 0.5) * 40;
+      var spinDeg = sideSign * (200 + Math.random() * 140);
+
+      if (chip.style){
+        chip.style.opacity = '0';
+        chip.style.transform = 'translate3d(' + Math.round(p0x) + 'px,' + Math.round(p0y) + 'px,0) scale(1) rotate(' + Math.round(startRot) + 'deg)';
+      }
+      layer.appendChild(chip);
+      specs.push({
+        el: chip,
+        p0x: p0x,
+        p0y: p0y,
+        cpx: cpx,
+        cpy: cpy,
+        p2x: p2x,
+        p2y: p2y,
+        delayMs: delayMs,
+        durMs: durMs,
+        startRot: startRot,
+        spinDeg: spinDeg,
+        lastSparkAt: -200
+      });
+      if (delayMs + durMs < minLandMs) minLandMs = delayMs + durMs;
+      if (delayMs + durMs > maxEndMs) maxEndMs = delayMs + durMs;
+    }
+
+    var landed = false;
+    function markFirstLanded(){
+      if (landed) return;
+      landed = true;
+      triggerBadgeLandEffects(layer, target, awardAmount, finalBalance, prevBalance);
+    }
+
+    function cleanupChips(){
+      if (sleighChipsRafId !== null && typeof window.cancelAnimationFrame === 'function'){
+        window.cancelAnimationFrame(sleighChipsRafId);
+        sleighChipsRafId = null;
+      }
+      for (var k = 0; k < specs.length; k++){
+        if (specs[k].el && specs[k].el.parentNode) specs[k].el.parentNode.removeChild(specs[k].el);
+      }
+    }
+
+    if (sleighChipsRafId !== null && typeof window.cancelAnimationFrame === 'function'){
+      window.cancelAnimationFrame(sleighChipsRafId);
+      sleighChipsRafId = null;
+    }
+    if (sleighChipLandTimer !== null){ clearTimer(sleighChipLandTimer); sleighChipLandTimer = null; }
+    if (sleighChipCleanupTimer !== null){ clearTimer(sleighChipCleanupTimer); sleighChipCleanupTimer = null; }
+
+    if (typeof window.requestAnimationFrame !== 'function'){
+      sleighChipLandTimer = setTimer(function(){
+        sleighChipLandTimer = null;
+        markFirstLanded();
+      }, minLandMs);
+      sleighChipCleanupTimer = setTimer(function(){
+        sleighChipCleanupTimer = null;
+        cleanupChips();
+      }, maxEndMs + 80);
+      return;
+    }
+
+    var startAt = null;
+    function step(ts){
+      if (startAt === null) startAt = ts;
+      var elapsed = Math.max(0, ts - startAt);
+      var anyActive = false;
+      for (var j = 0; j < specs.length; j++){
+        var s = specs[j];
+        var local = elapsed - s.delayMs;
+        if (local < 0){
+          anyActive = true;
+          continue;
+        }
+        var u = Math.min(1, local / s.durMs);
+        var e = 1 - Math.pow(1 - u, 2.2);
+        var inv = 1 - e;
+        var x = inv * inv * s.p0x + 2 * inv * e * s.cpx + e * e * s.p2x;
+        var y = inv * inv * s.p0y + 2 * inv * e * s.cpy + e * e * s.p2y;
+        var scale = 1 - 0.45 * e;
+        var rot = s.startRot + s.spinDeg * e;
+        var opacity = u < 0.12 ? (u / 0.12) : (u > 0.9 ? Math.max(0, (1 - u) / 0.1) : 1);
+        if (s.el && s.el.style){
+          s.el.style.opacity = opacity.toFixed(2);
+          s.el.style.transform = 'translate3d(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px,0) scale(' + scale.toFixed(3) + ') rotate(' + rot.toFixed(1) + 'deg)';
+        }
+        if (u > 0.08 && u < 0.88 && elapsed - s.lastSparkAt >= 120){
+          s.lastSparkAt = elapsed;
+          spawnChipSpark(layer, x, y);
+        }
+        if (u >= 1){
+          markFirstLanded();
+          if (s.el && s.el.parentNode) s.el.parentNode.removeChild(s.el);
+        } else {
+          anyActive = true;
+        }
+      }
+      if (anyActive){
+        sleighChipsRafId = window.requestAnimationFrame(step);
+      } else {
+        sleighChipsRafId = null;
+        markFirstLanded();
+        cleanupChips();
+      }
+    }
+    sleighChipsRafId = window.requestAnimationFrame(step);
+  }
+
+  function animateTopbarBalanceCountUp(awardAmount, finalBalance, prevBalance){
     var amountEl = document.getElementById('chipBadgeAmount');
-    var accountEl = document.getElementById('chipBalanceValue');
     var target = Number.isSafeInteger(Number(finalBalance)) && Number(finalBalance) >= 0 ? Number(finalBalance) : null;
+    if (target === null && prevBalance !== null) target = prevBalance + awardAmount;
     if (target === null && amountEl){
       var currentParsed = parseDisplayedBalance(amountEl.textContent);
       if (currentParsed !== null) target = currentParsed + awardAmount;
     }
-    if (target === null) return;
-    var start = Math.max(0, target - awardAmount);
+    if (target === null){
+      unlockTopbarCount();
+      return;
+    }
+    var start = (prevBalance !== null && prevBalance < target) ? prevBalance : Math.max(0, target - awardAmount);
     if (sleighCountRafId !== null && typeof window.cancelAnimationFrame === 'function'){
       window.cancelAnimationFrame(sleighCountRafId);
       sleighCountRafId = null;
     }
     if (prefersReducedMotion() || typeof window.requestAnimationFrame !== 'function'){
-      if (amountEl) amountEl.textContent = formatTopbarBalance(target);
-      if (accountEl) accountEl.textContent = Math.trunc(target).toLocaleString();
+      unlockTopbarCount();
+      setBalanceDisplays(target);
       return;
     }
-    var durationMs = 880;
+    setBalanceDisplays(start);
+    var durationMs = 520;
     var startAt = null;
     function step(ts){
       if (startAt === null) startAt = ts;
       var progress = Math.min(1, Math.max(0, (ts - startAt) / durationMs));
       var eased = 1 - Math.pow(1 - progress, 3);
       var value = Math.round(start + (target - start) * eased);
-      if (amountEl) amountEl.textContent = formatTopbarBalance(value);
-      if (accountEl) accountEl.textContent = Math.trunc(value).toLocaleString();
+      setBalanceDisplays(value);
       if (progress < 1){
         sleighCountRafId = window.requestAnimationFrame(step);
       } else {
         sleighCountRafId = null;
+        unlockTopbarCount();
+        setBalanceDisplays(target);
       }
     }
     sleighCountRafId = window.requestAnimationFrame(step);
@@ -851,6 +1070,23 @@
       clearTimer(sleighDialogDelayTimer);
       sleighDialogDelayTimer = null;
     }
+    if (sleighChipLandTimer !== null){
+      clearTimer(sleighChipLandTimer);
+      sleighChipLandTimer = null;
+    }
+    if (sleighChipCleanupTimer !== null){
+      clearTimer(sleighChipCleanupTimer);
+      sleighChipCleanupTimer = null;
+    }
+    if (sleighChipsRafId !== null && typeof window.cancelAnimationFrame === 'function'){
+      window.cancelAnimationFrame(sleighChipsRafId);
+      sleighChipsRafId = null;
+    }
+    if (sleighCountRafId !== null && typeof window.cancelAnimationFrame === 'function'){
+      window.cancelAnimationFrame(sleighCountRafId);
+      sleighCountRafId = null;
+    }
+    unlockTopbarCount();
     clearActiveSleigh();
   }
 
@@ -998,6 +1234,12 @@
         return;
       }
 
+      var prevBalance = readPreviousBalance();
+      var amountElLock = document.getElementById('chipBadgeAmount');
+      if (!prefersReducedMotion() && amountElLock && amountElLock.dataset){
+        amountElLock.dataset.xmasCountLock = '1';
+      }
+
       sleighClaimInFlight = true;
       var result = await window.ChipsClient.claimBonusCampaign(SLEIGH_CAMPAIGN_CODE);
       if (result && result.claimed === true){
@@ -1008,8 +1250,7 @@
           ? Number(result.account.balance)
           : null;
         spawnBurst(originX, originY, 22);
-        spawnFlyingChips(originX, originY, 20);
-        animateTopbarBalanceCountUp(amount, finalBalance);
+        spawnFlyingChips(originX, originY, { amount: amount, finalBalance: finalBalance, prevBalance: prevBalance });
         if (typeof window.ChipsClient.fetchBalance === 'function' && finalBalance === null){
           try { window.ChipsClient.fetchBalance(); } catch (_balErr){}
         }
@@ -1024,11 +1265,12 @@
           sleighDialogDelayTimer = setTimer(function(){
             sleighDialogDelayTimer = null;
             showSleighDialog(dialogTitle, dialogBody);
-          }, 520);
+          }, 1450);
         }
         klog('xmas_sleigh_claimed', { amount: amount });
         return;
       }
+      unlockTopbarCount();
       if (result && (result.alreadyClaimed === true || result.reason === 'already_claimed')){
         markCaughtUser(user.id);
         spawnBurst(originX, originY, 12);
@@ -1037,6 +1279,7 @@
       }
       spawnBurst(originX, originY, 12);
     } catch (err){
+      unlockTopbarCount();
       spawnBurst(originX, originY, 12);
       klog('xmas_sleigh_claim_failed', { code: err && err.code ? err.code : 'request_failed' });
     } finally {
