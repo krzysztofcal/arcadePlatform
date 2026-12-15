@@ -51,9 +51,9 @@ export const T0_CODEOWNERS_REOWNED = Object.freeze([
   ...[...OPERATIONAL_WORDS, 'chips', 'escrow'].map((w) => `/docs/*${w}*`),
   '/specs/1159-*/',
   '/specs/1229-*/',
-  ...SPECS_REOWNED_KEYWORDS.map((w) => `/specs/**/*${w}*`),
+  ...SPECS_REOWNED_KEYWORDS.flatMap((w) => [`/specs/**/*${w}*`, `/specs/**/*${w}*/`]),
   ...JS_EXCLUDED_DIRS.map((d) => `/${d}`),
-  ...JS_REOWNED_KEYWORDS.map((w) => `/js/**/*${w}*`),
+  ...JS_REOWNED_KEYWORDS.flatMap((w) => [`/js/**/*${w}*`, `/js/**/*${w}*/`]),
   '*.svg',
 ]);
 
@@ -63,7 +63,15 @@ const FRONTEND_FORBIDDEN_LITERALS = Object.freeze([
   'outerHTML', 'document.cookie', 'srcdoc', 'console.log', 'import(',
 ]);
 const FRONTEND_FORBIDDEN_PATTERNS = Object.freeze([
-  /<script/i, /srcdoc/i, /\beval\s*\(/, /\bnew\s+Function\b/, /\bimport\s*\(/, /["'`(]\s*\/\/[A-Za-z0-9]/,
+  /<script/i,
+  /srcdoc/i,
+  /\beval\b/,
+  /\bFunction\s*\(/,
+  /\bnew\s+Function\b/,
+  /^\s*(?:import|export)\b/,
+  /\bimport\s*\(/,
+  /\bset(?:Timeout|Interval)\s*\(\s*["'`]/,
+  /["'`(]\s*\/\/[^\s\/]/,
 ]);
 const TIER_RANK = Object.freeze({ T0: 0, T1: 1, T2: 2 });
 const maxTier = (a, b) => (TIER_RANK[a] >= TIER_RANK[b] ? a : b);
@@ -178,6 +186,18 @@ export function classifyPr(files, { truncated = false } = {}) {
     const prevDetail = prev ? classifyPathDetail(prev) : { tier: 'T0', lane: null };
     let fileTier = maxTier(curDetail.tier, prevDetail.tier);
     let fileLane = fileTier === 'T0' ? curDetail.lane : null;
+
+    if (fileTier === 'T0' && prev) {
+      if (prevDetail.lane === 'tests') {
+        fileTier = 'T1';
+        fileLane = null;
+        itemReasons.add('renaming or copying from tests lane requires OWNER review');
+      } else if (prevDetail.lane !== curDetail.lane) {
+        fileTier = 'T1';
+        fileLane = null;
+        itemReasons.add('cross-lane rename or copy requires OWNER review');
+      }
+    }
 
     const adds = Number.isFinite(item?.additions) ? Math.max(0, item.additions) : 0;
     const dels = Number.isFinite(item?.deletions) ? Math.max(0, item.deletions) : 0;

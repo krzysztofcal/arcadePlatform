@@ -368,15 +368,19 @@ test('T0 tests lane accepts added tests/** and valid scripts/test-all.mjs additi
   assert.equal(modifiedTest.t0AutoMergeEligible, false);
   assert.equal(modifiedTest.conclusion, 'failure');
 
-  // Reject: renamed / previous_filename on tests/**
-  const renamedTest = evaluateGate({
-    mode: 'enforce',
-    pr: makePr(),
-    files: [makeFile('tests/moved.test.mjs', { status: 'added', previous_filename: 'tests/old.test.mjs' })],
-    codeownersContent: REAL_CODEOWNERS,
-  });
-  assert.equal(renamedTest.tier, 'T1');
-  assert.equal(renamedTest.conclusion, 'failure');
+  // Reject: renamed / previous_filename on tests/** or cross-lane renames
+  for (const renamedFile of [
+    makeFile('tests/b.test.mjs', { status: 'renamed', previous_filename: 'tests/a.test.mjs' }),
+    makeFile('tests/b.test.mjs', { status: 'added', previous_filename: 'tests/a.test.mjs' }),
+    makeFile('docs/x-plan.md', { status: 'renamed', previous_filename: 'tests/existing.test.mjs' }),
+    makeFile('specs/001-a/x.md', { status: 'renamed', previous_filename: 'scripts/test-all.mjs' }),
+    makeFile('docs/x-plan.md', { status: 'renamed', previous_filename: 'css/a.css' }),
+  ]) {
+    const res = evaluateGate({ mode: 'enforce', pr: makePr(), files: [renamedFile], codeownersContent: REAL_CODEOWNERS });
+    assert.equal(res.tier, 'T1', `${renamedFile.previous_filename} -> ${renamedFile.filename}`);
+    assert.equal(res.t0AutoMergeEligible, false, `${renamedFile.previous_filename} -> ${renamedFile.filename}`);
+    assert.equal(res.conclusion, 'failure', `${renamedFile.previous_filename} -> ${renamedFile.filename}`);
+  }
 
   // Reject: removed line in scripts/test-all.mjs -> T1, fail closed
   const removedLinePatch = [
@@ -405,14 +409,14 @@ test('T0 tests lane accepts added tests/** and valid scripts/test-all.mjs additi
   }
 });
 
-test('T0 frontend lane enforces path exclusions, patch content checks, svg exclusion, and lane size limits', () => {
+test('T0 frontend lane enforces path exclusions, patch content checks, svg exclusion, and lane size limits', async () => {
   const cleanCss = makeFile('css/portal.css', {
     status: 'modified', additions: 2, deletions: 1, changes: 3,
     patch: '@@ -1,1 +1,2 @@\n-body{color:#000}\n+body{color:#111}\n+.card{padding:8px}',
   });
   const cleanJs = makeFile('js/portal.js', {
-    status: 'modified', additions: 2, deletions: 0, changes: 2,
-    patch: '@@ -1,1 +1,3 @@\n+// safe comment\n+klog("portal ready");',
+    status: 'modified', additions: 4, deletions: 0, changes: 4,
+    patch: '@@ -1,1 +1,5 @@\n+// safe comment\n+const fn = () => {};\n+setTimeout(fn, 10);\n+klog("// ready");',
   });
   const cleanWebp = makeFile('assets/avatars/arcade/new.webp', { status: 'added', additions: 0, deletions: 0, changes: 0 });
   const cleanPng = makeFile('img/games/badge.png', { status: 'added', additions: 0, deletions: 0, changes: 0 });
@@ -434,8 +438,16 @@ test('T0 frontend lane enforces path exclusions, patch content checks, svg exclu
     '@@ -1,1 +1,2 @@\n+const u = "//evil.example/x.js";',
     "@@ -1,1 +1,2 @@\n+const u = '//evil.example/x.js';",
     '@@ -1,1 +1,2 @@\n+const u = `//evil.example/x.js`;',
+    '@@ -1,1 +1,2 @@\n+const u = "//[::1]/x.js";',
     '@@ -1,1 +1,2 @@\n+eval("1+1");',
+    '@@ -1,1 +1,2 @@\n+(0, eval)("1+1");',
+    '@@ -1,1 +1,2 @@\n+Function("return 1")();',
     '@@ -1,1 +1,2 @@\n+new Function("return 1");',
+    '@@ -1,1 +1,2 @@\n+import x from "./x.js";',
+    '@@ -1,1 +1,2 @@\n+export const x = 1;',
+    '@@ -1,1 +1,2 @@\n+setTimeout("x()", 0);',
+    "@@ -1,1 +1,2 @@\n+setInterval('x()', 10);",
+    '@@ -1,1 +1,2 @@\n+setTimeout(`x()`, 10);',
     '@@ -1,1 +1,2 @@\n+document.write("x");',
     '@@ -1,1 +1,2 @@\n+const c = document.cookie;',
     '@@ -1,1 +1,2 @@\n+el.innerHTML = "x";',
@@ -466,12 +478,15 @@ test('T0 frontend lane enforces path exclusions, patch content checks, svg exclu
   assert.equal(badCssUrl.tier, 'T1');
   assert.equal(badCssUrl.conclusion, 'failure');
 
-  // Reject: excluded js directories, keyword js filenames, and svg images (owned by CODEOWNERS)
+  // Reject: excluded js directories, keyword dirs/filenames, and svg images (surely owned by CODEOWNERS)
+  const rules = parseCodeowners(REAL_CODEOWNERS);
   for (const excludedPath of [
     'js/auth/helper.js', 'js/vendor/lib.js', 'js/xp/score.js', 'js/core/app.js',
-    'js/consent-banner.js', 'js/admin-helper.js', 'js/ui/xp-overlay.js', 'img/games/icon.svg',
+    'js/consent-banner.js', 'js/admin-helper.js', 'js/admin/helper.js', 'js/ui/xp-overlay.js',
+    'specs/001-prod/spec.md', 'img/games/icon.svg',
   ]) {
     assert.equal(classifyPath(excludedPath), 'T1', excludedPath);
+    assert.equal(isSurelyOwnedPath(rules, excludedPath), true, excludedPath);
     const res = evaluateGate({
       mode: 'enforce',
       pr: makePr(),
@@ -482,6 +497,37 @@ test('T0 frontend lane enforces path exclusions, patch content checks, svg exclu
     assert.equal(res.t0AutoMergeEligible, false, excludedPath);
   }
   assert.equal(classifyPath('js/chips/client.js'), 'T2');
+
+  // Gate run with only js/admin/helper.js or specs/001-prod/spec.md never reports t0AutoMergeEligible
+  const ownedDirDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-risk-gate-owned-dir-'));
+  try {
+    const eventPath = path.join(ownedDirDir, 'event.json');
+    fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 42, head: { sha: SHA_A } } }));
+    const env = {
+      GITHUB_REPOSITORY: 'krzysztofcal/arcadePlatform', GITHUB_TOKEN: 'tok',
+      GITHUB_EVENT_PATH: eventPath, PR_RISK_GATE_MODE: 'enforce', PR_RISK_GATE_BASE_SHA: SHA_BASE,
+    };
+    for (const ownedFile of ['js/admin/helper.js', 'specs/001-prod/spec.md']) {
+      const gateRun = await runGate({
+        env,
+        fetchImpl: async (url, init = {}) => {
+          const method = init.method || 'GET';
+          if (url.endsWith('/pulls/42')) return Response.json(makePr());
+          if (url.includes('/pulls/42/files')) return Response.json([makeFile(ownedFile, { patch: '@@ -1,1 +1,2 @@\n+ok' })]);
+          if (url.includes('/contents/.github/CODEOWNERS')) {
+            return Response.json({ encoding: 'base64', content: Buffer.from(REAL_CODEOWNERS, 'utf8').toString('base64') });
+          }
+          if (url.includes('/issues/42/comments') && method === 'GET') return Response.json([]);
+          return Response.json({ id: 999 }, { status: 201 });
+        },
+      });
+      assert.equal(gateRun.result.tier, 'T1', ownedFile);
+      assert.equal(gateRun.result.ownerReviewRequired, true, ownedFile);
+      assert.equal(gateRun.result.t0AutoMergeEligible, false, ownedFile);
+    }
+  } finally {
+    fs.rmSync(ownedDirDir, { recursive: true, force: true });
+  }
 
   // Reject: oversized frontend change (>10 files or >300 lines), while 10 files / 300 lines passes
   const tenFilesAt300 = Array.from({ length: 10 }, (_, i) =>
