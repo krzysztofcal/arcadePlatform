@@ -66,11 +66,13 @@ const FRONTEND_FORBIDDEN_PATTERNS = Object.freeze([
   /<script/i,
   /srcdoc/i,
   /\beval\b/,
-  /\bFunction\s*\(/,
+  /\bFunction\b/,
   /\bnew\s+Function\b/,
-  /^\s*(?:import|export)\b/,
+  /(?:^|[;{}]|\*\/)\s*(?:import|export)\b/,
   /\bimport\s*\(/,
-  /\bset(?:Timeout|Interval)\s*\(\s*["'`]/,
+  /\bset(?:Timeout|Interval)(?:\s*\?\.)?\s*\(\s*["'`]/,
+  /\b(?:javascript|vbscript)\s*:/i,
+  /\bdata:\s*(?:text\/|image\/svg\+xml|application\/)/i,
   /["'`(]\s*\/\/[^\s\/]/,
 ]);
 const TIER_RANK = Object.freeze({ T0: 0, T1: 1, T2: 2 });
