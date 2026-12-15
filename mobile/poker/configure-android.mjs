@@ -487,9 +487,11 @@ export function disableFirebaseAutoInit(xml) {
         <!-- Keep automatic analytics and Crashlytics breadcrumbs out of the diagnostics consent path. -->
         <meta-data android:name="com.google.firebase.components:com.google.firebase.analytics.connector.internal.AnalyticsConnectorRegistrar" tools:node="remove" />
     </service>
-    <receiver android:name="com.google.android.gms.measurement.AppMeasurementReceiver" android:enabled="false" tools:replace="android:enabled" />
+    <!-- Firebase checks the manifest flags for these private upload components.
+         PokerApplication disables them at runtime unless the user opted in. -->
+    <receiver android:name="com.google.android.gms.measurement.AppMeasurementReceiver" android:enabled="true" tools:replace="android:enabled" />
     <service android:name="com.google.android.gms.measurement.AppMeasurementService" android:enabled="false" tools:replace="android:enabled" />
-    <service android:name="com.google.android.gms.measurement.AppMeasurementJobService" android:enabled="false" tools:replace="android:enabled" />
+    <service android:name="com.google.android.gms.measurement.AppMeasurementJobService" android:enabled="true" tools:replace="android:enabled" />
     <service android:name="com.google.firebase.sessions.SessionLifecycleService" android:enabled="false" tools:node="merge" tools:replace="android:enabled" />
 </application>`
   );

@@ -734,9 +734,9 @@ const validMerged = (channel) => {
       <application android:name="${appId}.PokerApplication" android:dataExtractionRules="@0x7f110001" android:fullBackupContent="@0x7f110002">
         <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
         ${ANALYTICS_DISABLED_DEFAULTS.map(name => `<meta-data android:name="${name}" android:value="false" />`).join('')}
-        <receiver android:name="com.google.android.gms.measurement.AppMeasurementReceiver" android:enabled="false" android:exported="false" />
+        <receiver android:name="com.google.android.gms.measurement.AppMeasurementReceiver" android:enabled="true" android:exported="false" />
         <service android:name="com.google.android.gms.measurement.AppMeasurementService" android:enabled="false" android:exported="false" />
-        <service android:name="com.google.android.gms.measurement.AppMeasurementJobService" android:enabled="false" android:exported="false" />
+        <service android:name="com.google.android.gms.measurement.AppMeasurementJobService" android:enabled="true" android:exported="false" />
         <meta-data android:name="poker_diagnostics_enabled" android:value="${eligible}" />
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${appId}.fileprovider" />
         <provider android:name="androidx.startup.InitializationProvider" android:authorities="${appId}.androidx-startup">
@@ -1103,10 +1103,16 @@ test('verifyMergedDiagnosticsManifest enforces provider, component enabled=false
 
 test('Analytics manifest guard rejects implicit collection, ads, exposed components and Crashlytics coupling', () => {
   const valid = validMerged('stage');
+  assert.doesNotThrow(() => verifyMergedDiagnosticsManifest(valid, 'stage'));
   for (const name of ['firebase_analytics_collection_enabled', 'google_analytics_default_allow_ad_storage', 'google_analytics_adid_collection_enabled']) {
     assert.throws(() => verifyMergedDiagnosticsManifest(valid.replace(name + '" android:value="false"', name + '" android:value="true"'), 'stage'), /explicit false/);
   }
   assert.throws(() => verifyMergedDiagnosticsManifest(valid.replace('android.permission.WAKE_LOCK', 'com.google.android.gms.permission.AD_ID'), 'stage'), /permission/);
+  for (const component of ['AppMeasurementReceiver', 'AppMeasurementJobService']) {
+    const prefix = component + '" android:enabled="true"';
+    assert.throws(() => verifyMergedDiagnosticsManifest(valid.replace(prefix, component + '" android:enabled="false"'), 'stage'), /Analytics component/);
+    assert.throws(() => verifyMergedDiagnosticsManifest(valid.replace(prefix + ' android:exported="false"', prefix + ' android:exported="true"'), 'stage'), /Analytics component/);
+  }
   assert.throws(() => verifyMergedDiagnosticsManifest(valid.replace('AppMeasurementService" android:enabled="false"', 'AppMeasurementService" android:enabled="true"'), 'stage'), /Analytics component/);
   assert.throws(() => verifyMergedDiagnosticsManifest(valid.replace('</application>', '<meta-data android:name="AnalyticsConnectorRegistrar"/></application>'), 'stage'), /connector/);
 });
