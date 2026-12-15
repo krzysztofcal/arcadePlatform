@@ -258,10 +258,19 @@ const HAND = /^(loadedHandsInProgress|dbHandsInProgress)=([0-9]+)$/;
 const POTS = /^invalidAmounts=([0-9]+)$/;
 const VERSION_MISMATCHES = /^dbVersionMismatches=([0-9]+)$/;
 
+function blockedReasons(gate) {
+  return gate.line.replace(/^RESTART_BLOCKED /, "").split(",");
+}
+
+function isTransientBlocked(gate) {
+  return !gate.safe && typeof gate.line === "string" && gate.line.startsWith("RESTART_BLOCKED ")
+    && blockedReasons(gate).every((reason) => TRANSIENT.test(reason));
+}
+
 export function prepareStep(phase, gate) {
   if (gate.safe) return phase === "drain" ? "ready" : "drain";
-  const reasons = gate.line.replace(/^RESTART_BLOCKED /, "").split(",");
-  if (phase === "drain") return reasons.every((reason) => TRANSIENT.test(reason)) ? "wait" : "stop";
+  if (phase === "drain") return isTransientBlocked(gate) ? "wait" : "stop";
+  const reasons = blockedReasons(gate);
   if (!reasons.every((reason) => reason === "drain_inactive" || TRANSIENT.test(reason) || HAND.test(reason) || POTS.test(reason) || VERSION_MISMATCHES.test(reason))) return "stop";
   // A running hand has a pot (reported as invalidAmounts) and can race with the DB snapshot for a version mismatch: at most one each per running hand.
   const hands = Math.max(0, ...reasons.map((reason) => Number(reason.match(HAND)?.[2] ?? 0)));
@@ -346,9 +355,24 @@ const HOST = {
   holdMs: 600000,
   drainMs: 120000,
   pollMs: 5000,
+  checkWaitMs: 30000,
+  checkPollMs: 3000,
   nowMs: Date.now,
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 };
+
+// Re-check briefly only while the hold is in drain and every blocker is transient; anything else blocks at once.
+export async function checkGate(overrides = {}) {
+  const host = { ...HOST, ...overrides };
+  const deadline = host.nowMs() + host.checkWaitMs;
+  for (;;) {
+    const result = await host.gate().catch(() => blocked("gate_error"));
+    if (result.safe || !isTransientBlocked(result) || !readHoldDrain(host.holdFile, host.holdPath)) return result;
+    const remaining = deadline - host.nowMs();
+    if (remaining <= 0) return result;
+    await host.sleep(Math.min(host.checkPollMs, remaining));
+  }
+}
 
 function pathIssue(host) {
   return holdPathIssue(host.holdFile, host.holdPath) || holdPathIssue(markerFile(host.holdFile), host.holdPath);
@@ -479,7 +503,7 @@ async function main(mode, args) {
   if (mode === "switching" && args.length === 1) return markSwitching(args[0]);
   if (mode === "resume" && args.length === 2) return resume(args[0], args[1]);
   if ((mode !== "check" && mode !== "restart") || args.length !== 0) return blocked("unexpected_arguments");
-  const gate = await runGate();
+  const gate = await checkGate();
   if (mode === "check" || !gate.safe) return gate;
   // The evidence is single-use: it is removed before the restart is attempted.
   if (gate.usesSafeStop) fs.unlinkSync(gate.safeStopFile);
