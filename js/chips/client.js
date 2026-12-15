@@ -475,12 +475,12 @@
       var balance = payload.data.account && payload.data.account.balance != null
         ? toNumber(payload.data.account.balance)
         : null;
+      chipsMutationSeq += 1;
+      if (window.ProfileClient && typeof window.ProfileClient.invalidate === 'function'){
+        window.ProfileClient.invalidate();
+      }
       if (balance != null && Number.isSafeInteger(balance) && balance >= 0){
         payload.data.account.balance = balance;
-        chipsMutationSeq += 1;
-        if (window.ProfileClient && typeof window.ProfileClient.invalidate === 'function'){
-          window.ProfileClient.invalidate();
-        }
         publishChipsSlice(balance);
         emit('chips:balance', { balance: balance });
       }

@@ -686,7 +686,8 @@
       const raw = detail && detail.account && detail.account.balance != null
         ? detail.account.balance
         : (detail && detail.balance != null ? detail.balance : null);
-      const balance = raw != null ? Number(raw) : null;
+      const usable = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '');
+      const balance = usable ? Number(raw) : null;
       if (Number.isSafeInteger(balance) && balance >= 0){
         chipPublishSeq += 1;
         chipLastPublishedAt = Math.max(chipLastPublishedAt, Date.now());
