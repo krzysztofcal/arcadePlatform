@@ -27,12 +27,16 @@ jobs:
       && ((github.actor == github.repository_owner && github.triggering_actor == github.repository_owner)
       || (vars.WS_PREVIEW_AGENT_DEPLOY_ENABLED == 'true' && vars.WS_RELEASE_AGENT == 'arcade-code-agent[bot]'
       && github.actor == vars.WS_RELEASE_AGENT && github.triggering_actor == vars.WS_RELEASE_AGENT)) }}
+    outputs:
+      lane: ${{ steps.lane.outputs.lane }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - name: Checkout workflow ref
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -49,7 +53,39 @@ jobs:
           [[ "$PREVIEW_DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$XP_REDIS_VERSION" = 3
 
+      - name: Determine preview deploy lane
+        id: lane
+        env:
+          PREVIEW_DEPLOY_SHA: ${{ inputs.ref }}
+          GITHUB_ACTOR_LOGIN: ${{ github.actor }}
+          GITHUB_TRIGGERING_ACTOR_LOGIN: ${{ github.triggering_actor }}
+          GITHUB_REPO_OWNER: ${{ github.repository_owner }}
+          WS_RELEASE_AGENT_VAR: ${{ vars.WS_RELEASE_AGENT }}
+          WS_PREVIEW_AGENT_DEPLOY_ENABLED_VAR: ${{ vars.WS_PREVIEW_AGENT_DEPLOY_ENABLED }}
+          WS_PREVIEW_AGENT_AUTO_MAIN_ENABLED_VAR: ${{ vars.WS_PREVIEW_AGENT_AUTO_MAIN_ENABLED }}
+        run: |
+          set -euo pipefail
+
+          lane="owner"
+          if [ "$GITHUB_ACTOR_LOGIN" != "$GITHUB_REPO_OWNER" ] \
+            && [ "$WS_PREVIEW_AGENT_DEPLOY_ENABLED_VAR" = "true" ] \
+            && [ "$WS_PREVIEW_AGENT_AUTO_MAIN_ENABLED_VAR" = "true" ] \
+            && [ "$WS_RELEASE_AGENT_VAR" = "arcade-code-agent[bot]" ] \
+            && [ "$GITHUB_ACTOR_LOGIN" = "$WS_RELEASE_AGENT_VAR" ] \
+            && [ "$GITHUB_TRIGGERING_ACTOR_LOGIN" = "$WS_RELEASE_AGENT_VAR" ]; then
+            if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+              git fetch --unshallow --no-tags origin
+            fi
+            git fetch --no-tags --force origin +refs/heads/main:refs/remotes/origin/main
+            if [ "$(git cat-file -t "$PREVIEW_DEPLOY_SHA" 2>/dev/null || true)" = "commit" ] \
+              && git merge-base --is-ancestor "$PREVIEW_DEPLOY_SHA" refs/remotes/origin/main; then
+              lane="agent-main"
+            fi
+          fi
+          echo "lane=$lane" >> "$GITHUB_OUTPUT"
+
       - name: Require OWNER protection on ws-preview
+        if: ${{ steps.lane.outputs.lane == 'owner' }}
         run: |
           set -euo pipefail
           endpoint="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/ws-preview"
@@ -60,6 +96,23 @@ jobs:
             and ([.protection_rules[] | select(.type == "required_reviewers")]
               | length == 1 and .[0].prevent_self_review == false
                 and (.[0].reviewers | map([.type, .reviewer.login])) == [["User", "krzysztofcal"]])
+          ' >/dev/null
+          curl -q -fsS --max-time 15 "$endpoint/deployment-branch-policies" | jq -e '
+            .total_count == 1 and (.branch_policies | map([.type, .name])) == [["branch", "main"]]
+          ' >/dev/null
+
+      - name: Require main-only protection on ws-preview-agent
+        if: ${{ steps.lane.outputs.lane == 'agent-main' }}
+        run: |
+          set -euo pipefail
+          endpoint="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/ws-preview-agent"
+          curl -q -fsS --max-time 15 "$endpoint" | jq -e '
+            .can_admins_bypass == false
+            and .deployment_branch_policy.custom_branch_policies == true
+            and .deployment_branch_policy.protected_branches == false
+            and (.protection_rules | type == "array")
+            and ([.protection_rules[] | select(.type == "required_reviewers")] | length == 0)
+            and all(.protection_rules[]; .type == "branch_policy")
           ' >/dev/null
           curl -q -fsS --max-time 15 "$endpoint/deployment-branch-policies" | jq -e '
             .total_count == 1 and (.branch_policies | map([.type, .name])) == [["branch", "main"]]
@@ -223,8 +276,8 @@ jobs:
       && ((github.actor == github.repository_owner && github.triggering_actor == github.repository_owner)
       || (vars.WS_PREVIEW_AGENT_DEPLOY_ENABLED == 'true' && vars.WS_RELEASE_AGENT == 'arcade-code-agent[bot]'
       && github.actor == vars.WS_RELEASE_AGENT && github.triggering_actor == vars.WS_RELEASE_AGENT)) }}
-    needs: build
-    environment: ws-preview
+    needs: [validate, build]
+    environment: ${{ needs.validate.outputs.lane == 'agent-main' && 'ws-preview-agent' || 'ws-preview' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -239,7 +292,18 @@ jobs:
       PREVIEW_SERVICE_NAME: ws-server-preview.service
       PREVIEW_PORT: '3001'
     steps:
+      - name: Verify preview deploy lane
+        env:
+          PREVIEW_DEPLOY_LANE: ${{ needs.validate.outputs.lane }}
+        run: |
+          set -euo pipefail
+          case "$PREVIEW_DEPLOY_LANE" in
+            owner|agent-main) ;;
+            *) echo "invalid preview deploy lane: $PREVIEW_DEPLOY_LANE"; exit 1 ;;
+          esac
+
       - name: Verify OWNER approved this ws-preview run
+        if: ${{ needs.validate.outputs.lane == 'owner' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -248,6 +312,29 @@ jobs:
           timeout 15s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" | jq -e '
             type == "array" and any(.[]; .state == "approved" and .user.login == "krzysztofcal"
               and any(.environments[]; .name == "ws-preview"))
+          ' >/dev/null
+
+      - name: Verify agent-main eligibility and main ancestry
+        if: ${{ needs.validate.outputs.lane == 'agent-main' }}
+        env:
+          PREVIEW_DEPLOY_SHA: ${{ inputs.ref }}
+          GITHUB_ACTOR_LOGIN: ${{ github.actor }}
+          GITHUB_TRIGGERING_ACTOR_LOGIN: ${{ github.triggering_actor }}
+          GITHUB_REPO_OWNER: ${{ github.repository_owner }}
+          WS_RELEASE_AGENT_VAR: ${{ vars.WS_RELEASE_AGENT }}
+          WS_PREVIEW_AGENT_DEPLOY_ENABLED_VAR: ${{ vars.WS_PREVIEW_AGENT_DEPLOY_ENABLED }}
+          WS_PREVIEW_AGENT_AUTO_MAIN_ENABLED_VAR: ${{ vars.WS_PREVIEW_AGENT_AUTO_MAIN_ENABLED }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTOR_LOGIN" != "$GITHUB_REPO_OWNER"
+          test "$WS_PREVIEW_AGENT_DEPLOY_ENABLED_VAR" = "true"
+          test "$WS_PREVIEW_AGENT_AUTO_MAIN_ENABLED_VAR" = "true"
+          test "$WS_RELEASE_AGENT_VAR" = "arcade-code-agent[bot]"
+          test "$GITHUB_ACTOR_LOGIN" = "$WS_RELEASE_AGENT_VAR"
+          test "$GITHUB_TRIGGERING_ACTOR_LOGIN" = "$WS_RELEASE_AGENT_VAR"
+          [[ "$PREVIEW_DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
+          curl -q -fsS --max-time 15 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/compare/$PREVIEW_DEPLOY_SHA...main" | jq -e '
+            .status == "ahead" or .status == "identical"
           ' >/dev/null
 
       - name: Validate preview deployment secrets
