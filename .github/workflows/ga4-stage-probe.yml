@@ -23,12 +23,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 49375270261
-          name: arcade-poker-stage-pr-1527-a5c73b9f3187d20d09d8cbc7807fd9bfecd5725d
+          run-id: 49434055565
+          name: arcade-poker-stage-pr-1536-8379f741339711c1170bb2b93059680a2eb2d56c
           path: apk
       - name: Check exact Stage APK and enable KVM
         run: |
-          echo 'ae1e7a5495d7f866af218d5f1fdf3b610ecf04621d04406a458dc4bad0499fdb  apk/arcade-poker-stage-a5c73b9f3187d20d09d8cbc7807fd9bfecd5725d.apk' | sha256sum -c -
+          echo 'f2e0a72e9f9697b4a8d9ae6b6671a90617f52f5f9a62bf4f3217678350c08e91  apk/arcade-poker-stage-8379f741339711c1170bb2b93059680a2eb2d56c.apk' | sha256sum -c -
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2

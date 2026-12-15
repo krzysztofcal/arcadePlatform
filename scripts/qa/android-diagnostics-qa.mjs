@@ -6414,7 +6414,7 @@ async function probeStageAnalytics() {
     if (!ok) throw new Error(label);
   };
   check(adb(['shell', 'getprop', 'ro.kernel.qemu']).trim() === '1', 'emulator');
-  adb(['install', 'apk/arcade-poker-stage-a5c73b9f3187d20d09d8cbc7807fd9bfecd5725d.apk']);
+  adb(['install', 'apk/arcade-poker-stage-8379f741339711c1170bb2b93059680a2eb2d56c.apk']);
   adb(['shell', 'setprop', 'debug.firebase.analytics.app', PACKAGE_ID]);
   for (const tag of ['FA', 'FA-SVC']) adb(['shell', 'setprop', 'log.tag.' + tag, 'VERBOSE']);
   const logs = () => adb(['logcat', '-d', '-v', 'brief', 'FA:V', 'FA-SVC:V', '*:S']);
@@ -6462,6 +6462,7 @@ async function probeStageAnalytics() {
     const toggle = 'document.getElementById("consentAnalytics")';
     check(await wait('!!' + toggle), 'analytics control available');
     check(await evaluate('window.PokerEvents("poker_fold") === false'), 'blocked by default');
+    check(!logs().includes('App measurement initialized'), 'SDK not initialized before consent');
     await evaluate(toggle + '.click()');
     check(await wait('window.PokerAnalyticsAllowed === true'), 'account opt-in');
     await sleep(2500);
@@ -6517,7 +6518,7 @@ async function probeStageAnalytics() {
     await ensureOnPath('/account.html');
     const toggle = 'document.getElementById("consentAnalytics")';
     const trace = logs();
-    const accepted = /successful upload.*20[04]/i.test(trace);
+    const accepted = /successful upload.*20[04]/i.test(trace.slice(trace.indexOf('poker_join')));
     logInfo('SDK upload success: ' + accepted);
     await evaluate(toggle + '.click()');
     await sleep(1500);
@@ -6528,6 +6529,7 @@ async function probeStageAnalytics() {
     check(!/poker_(fold|call|check)\b/.test(logs()), 'no denied actions logged');
     check(trace.includes('poker_guest_start'), 'SDK received guest start');
     check(trace.includes('poker_join'), 'SDK received join');
+    check(trace.includes('poker_leave'), 'cold event received');
     check(accepted, 'SDK successful upload after event');
   });
 }
