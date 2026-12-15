@@ -115,3 +115,38 @@ test("Poker Daily POST exposes actual paid amount and uncapped streak", async ()
   assert.equal(body.nextEligibleAt, "2026-10-12T00:00:00.000Z");
   assert.equal(body.serverNow, "2026-10-11T12:00:00.000Z");
 });
+
+test("bonus-campaigns GET excludes easter_egg campaigns while POST can claim them", async () => {
+  const handler = createBonusCampaignsHandler({
+    env: { CHIPS_ENABLED: "1" },
+    verifySupabaseJwt: async () => ({ valid: true, userId: USER_ID }),
+    listBonusCampaignStatuses: async () => ({
+      items: [
+        { code: "xmas-2026-egg", title: "Christmas Easter Egg", campaignType: "easter_egg", amount: 500, eligible: true, alreadyClaimed: false, claimPolicy: "once", reason: "eligible" },
+        { code: "daily-active-2026", title: "Daily bonus", campaignType: "daily", amount: 20, eligible: true, alreadyClaimed: false, claimPolicy: "daily", reason: "eligible" },
+      ],
+    }),
+    claimBonusCampaign: async (_userId, code) => ({
+      claimed: true,
+      eligible: false,
+      alreadyClaimed: true,
+      reason: "claimed",
+      transactionId: "tx-egg-1",
+      campaign: { code, title: "Christmas Easter Egg", campaignType: "easter_egg", amount: 500 },
+      transaction: { id: "tx-egg-1" },
+      account: { balance: 500 },
+    }),
+  });
+
+  const getRes = await handler(createEvent("GET"));
+  const getBody = JSON.parse(getRes.body);
+  assert.equal(getRes.statusCode, 200);
+  assert.deepEqual(getBody.items.map((item) => item.code), ["daily-active-2026"]);
+
+  const postRes = await handler(createEvent("POST", { code: "xmas-2026-egg" }));
+  const postBody = JSON.parse(postRes.body);
+  assert.equal(postRes.statusCode, 200);
+  assert.equal(postBody.claimed, true);
+  assert.equal(postBody.code, "xmas-2026-egg");
+  assert.equal(postBody.amount, 500);
+});

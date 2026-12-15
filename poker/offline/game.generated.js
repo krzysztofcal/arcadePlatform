@@ -2383,6 +2383,16 @@
   var SUPABASE_ORIGIN_RE = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i;
   var UPLOADED_AVATAR_PATH_RE = /^\/storage\/v1\/object\/public\/profile-avatars\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.webp$/i;
   var PUBLIC_AVATAR_VARIANT_SET2 = /* @__PURE__ */ new Set([...PUBLIC_AVATAR_VARIANTS, "default"]);
+  var SUPPORTER_BADGE_BY_SKU = Object.freeze({
+    supporter_bronze: "bronze",
+    supporter_silver: "silver",
+    supporter_gold: "gold"
+  });
+  var SUPPORTER_BADGE_SET = new Set(Object.values(SUPPORTER_BADGE_BY_SKU));
+  function normalizeSupporterBadge(value) {
+    const badge = typeof value === "string" ? value.trim() : "";
+    return SUPPORTER_BADGE_SET.has(badge) ? badge : null;
+  }
   function normalizeHandle(value) {
     const handle = typeof value === "string" ? value.trim().toLowerCase() : "";
     return HANDLE_RE.test(handle) ? handle : "";
@@ -2436,7 +2446,12 @@
     if (!handle || !displayName || !avatar) {
       return null;
     }
-    return { handle, displayName, avatar };
+    const identity = { handle, displayName, avatar };
+    const supporterBadge = normalizeSupporterBadge(value.supporterBadge);
+    if (supporterBadge) {
+      identity.supporterBadge = supporterBadge;
+    }
+    return identity;
   }
 
   // ws-server/poker/read-model/room-core-snapshot.mjs

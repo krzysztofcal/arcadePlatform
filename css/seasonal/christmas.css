@@ -1,0 +1,11 @@
+/* #1549 Christmas Edition site-wide styles (gated by html.xmas-edition) */
+.xmas-snow-canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none!important;z-index:80;}
+.xmas-snow-canvas[hidden]{display:none!important;}
+@media (prefers-reduced-motion:reduce){.xmas-snow-canvas{display:none!important;}}
+html.xmas-edition .topbar{background:linear-gradient(90deg,rgba(15,52,37,0.96),var(--sf,#0f172a) 28%,var(--sf,#0f172a) 72%,rgba(68,20,27,0.94));}
+html.xmas-edition .topbar::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:4px;pointer-events:none;z-index:1;background:repeating-linear-gradient(90deg,rgba(255,224,130,0.88) 0 4px,transparent 4px 18px,rgba(248,113,113,0.88) 18px 22px,transparent 22px 36px,rgba(52,211,153,0.88) 36px 40px,transparent 40px 54px);opacity:0.78;}
+html.xmas-edition .avatar-circle{position:relative;}
+html.xmas-edition .avatar-menu__initials{position:relative;}
+html.xmas-edition .avatar-circle::after{content:"";position:absolute;left:50%;top:-11px;width:28px;height:20px;transform:translateX(-46%);background:url(/poker/assets/seasonal/santa-hat.webp) center/contain no-repeat;pointer-events:none;z-index:2;}
+html.xmas-edition .avatar-menu__initials::after{content:"";position:absolute;left:50%;top:-11px;width:28px;height:20px;transform:translateX(-46%);background:url(/poker/assets/seasonal/santa-hat.webp) center/contain no-repeat;pointer-events:none;z-index:2;}
+html.xmas-edition .avatar-menu .xmas-snow-setting{display:flex;align-items:center;gap:10px;min-height:44px;margin-top:8px;padding:0 4px;color:var(--tx,#edf3ff);font:700 13px/1 Poppins,system-ui,sans-serif;cursor:pointer;accent-color:var(--ac,#2fe0a0);box-sizing:border-box;}

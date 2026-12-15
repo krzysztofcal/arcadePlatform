@@ -96,7 +96,7 @@ function createBonusCampaignsHandler(deps = {}) {
         const includeDailyStatus = flag === "1";
         const statusList = await listStatuses(auth.userId, { env, includeDailyStatus });
         const items = (Array.isArray(statusList?.items) ? statusList.items : [])
-          .filter((item) => item && item.eligible && !item.alreadyClaimed)
+          .filter((item) => item && item.eligible && !item.alreadyClaimed && item.campaignType !== "easter_egg")
           .map(publicClaimableItem);
         return json(200, cors, { items, ...(includeDailyStatus ? { dailyBonus: statusList.dailyBonus || null } : {}) });
       }
