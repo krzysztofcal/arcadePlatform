@@ -3037,7 +3037,7 @@
         navigating = true;
       } catch (err){
         if (guestStarting !== request || lobbyAuthenticated || generation !== lobbyIdentityGeneration) return;
-        window.PokerEvents?.('poker_error');
+        window.PokerEvents?.(intent ? 'poker_replay_error' : 'poker_guest_error');
         klog("poker_guest_session_error", { error: err && (err.message || err.code) ? (err.message || err.code) : "unknown" });
         setError(errorEl, t('pokerGuestRetry', 'Could not start a table. Try Play as guest again.'));
       } finally {

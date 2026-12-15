@@ -1212,7 +1212,7 @@ botAutoplaySummaryTimer.unref();
 const pokerActivity = createPokerActivityCounters();
 setInterval(() => {
   const summary = pokerActivity.drain();
-  if (summary) klogSafe("ws_poker_activity_summary", summary);
+  klogSafe("ws_poker_activity_summary", summary);
 }, 5 * 60_000).unref();
 
 function flushSuppressedTerminalJanitorSummary() {
@@ -3105,11 +3105,9 @@ function preparePublishedSettlementReveal(tableId, tableSnapshot, nowMs = Date.n
   const dueAt = nowMs + settledRevealMs;
   settlementRevealDeadlineByTableId.set(tableId, { handId, dueAt });
   // This path runs once per published settlement, before recipient fan-out.
-  pokerActivity.firstSettlement(
-    tableSnapshot.seats,
-    tableManager.persistedPokerState(tableId)?.handStartStacksByUserId,
-    tableSnapshot.handSettlement.settledAt
-  );
+  const settledState = tableManager.persistedPokerState(tableId);
+  pokerActivity.firstSettlement(tableSnapshot.seats, settledState?.handStartStacksByUserId,
+    tableSnapshot.handSettlement.settledAt, settledState?.handSeats);
   return { handId, dueAt };
 }
 
@@ -6100,6 +6098,7 @@ wss.on("connection", (ws) => {
           restoreTableFromPersisted,
           broadcastResyncRequired,
           broadcastStateSnapshots,
+          onFreshAction: () => pokerActivity.accepted(isGuestSession(connState)),
           durableActionRequired: hasSupabaseDbUrl && !isGuestTableId(frame.__resolvedTableId),
           durableActionStore,
           scheduleSettledRollover: maybeScheduleSettledRollover,

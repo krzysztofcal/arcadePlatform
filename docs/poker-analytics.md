@@ -26,7 +26,11 @@ All names below have the `poker_` prefix.
 | sign_in_ok, sign_in_failed, terms_accepted | Observed login result or successful Terms submission |
 | join | Successful join response outside explicit reconnect and resume paths |
 | fold, check, call, bet, raise, all_in | Submitted action including executed preselection. All-in follows the chosen control regardless of wire action |
-| rejected, error | Rejected command result or selected connection, guest or replay failure. No reason text |
+| rejected, protocol_error | Rejected result or protocol/command error. No reason text |
+| guest_error, replay_error | Guest start or free replay failed |
+| ws_auth_error, socket_error | WS authentication failure or other initial connection failure |
+| reconnect_attempt, reconnect_auth_ok, reconnect_error | Retry scheduled, subsequent authentication or non-auth recovery failure. Auth success does not prove a playable table |
+| error | Legacy clients combine several failures |
 | bust | Client entered the out-of-chips state. A reload can observe it again |
 | replay_tap, replay_ready | Explicit free replay and subsequent guest join with an active hand, in either ACK/snapshot order |
 | bonus_claim, leave | Successful manual campaign claim or lobby leave intent. Automatic welcome grants are separate |
@@ -35,4 +39,12 @@ The client drops events when permission is unavailable. A missing event cannot p
 
 ## WS operational counts
 
-At INFO or DEBUG, `ws_poker_activity_summary` records nonempty five-minute windows per process. ERROR and WARN suppress these reports. Use the existing authorized journal reader and filter on this event only. Avoid changing global log levels to troubleshoot an individual player. The counts cover fresh guest tables, new human account joins, human busts at published settlements and rejected command results including retries. No player keys or persistent history. A restart loses the partial window. A replay creates another independent guest table, so only the client can distinguish it. WS and opt-in GA totals have different populations.
+The fixed numeric `ws_poker_activity_summary` is emitted every five minutes even at ERROR, including idle windows. No other log category is enabled. Counters cover new guest tables (including replays), new account joins, accepted human commands excluding deduplicated retries, published settlements with a seated human who started with chips, human busts and rejected results including retries. A human seat does not prove a manual action. No player or table keys are retained. A restart loses the partial window.
+
+## Daily Production report
+
+Run `python3 -I scripts/ops/poker-daily.py [--date YYYY-MM-DD]` with Python 3.11+, PyYAML, MCP Python SDK and read-only access to the WS journal. Use a private `~/.local/state/arcade-1511/clients.json` (0600) with two stdio server configurations, `analytics` and `crash`, each with an absolute executable `command`, optional `args` and minimal `env` pointing to existing read-only credentials. Use only trusted installed [Analytics MCP](https://github.com/googleanalytics/google-analytics-mcp) and Firebase CLI servers. Never commit the config or reports.
+
+Schedule under the operator account at 09:00 Europe/Warsaw for yesterday with private output. A failed source prints a warning and returns a nonzero exit code. Recheck delayed [GA reports](https://developers.google.com/analytics/devguides/reporting/data/v1/rest/v1beta/properties/runReport) after processing. Exclude Stage by stream ID. [New and returning users](https://developers.google.com/analytics/devguides/reporting/data/v1/api-schema) can overlap. Crashlytics covers the Production Android app across versions with independent consent. Neither source identifies the closed test cohort.
+
+Read [journal](https://www.freedesktop.org/software/systemd/man/latest/journalctl.html) windows by end timestamp, with up to one window of day-boundary skew. Missing windows are unknown. WS covers online play across clients regardless of analytics consent. Compare aggregate trends only. Joins are not unique people. Only the client distinguishes replay. Guest-to-account conversion cannot be attributed from these counts.

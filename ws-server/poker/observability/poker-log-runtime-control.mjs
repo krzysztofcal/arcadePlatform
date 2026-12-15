@@ -125,6 +125,11 @@ export function createPokerLogRuntimeControl({
 
   function shouldEmit(eventName, data = null) {
     try {
+      // Fixed numeric health signal even at ERROR. Never lift the gameplay category.
+      if (eventName === "ws_poker_activity_summary") {
+        return data != null && Object.keys(data).length === activityFields.length &&
+          activityFields.every(key => Object.hasOwn(data, key) && Number.isSafeInteger(data[key]) && data[key] >= 0);
+      }
       const policy = resolvePokerLogPolicy(eventName, data);
       if (!policy.classified) return true;
       if (policy.severity === "ERROR") return true;
@@ -136,7 +141,7 @@ export function createPokerLogRuntimeControl({
       }
       return LEVELS[policy.severity] >= LEVELS[defaultLevel];
     } catch {
-      return true;
+      return eventName !== "ws_poker_activity_summary";
     }
   }
 
@@ -239,29 +244,39 @@ export function createPokerLogRuntimeControl({
   };
 }
 
+const activityFields = ["fromMs", "toMs", "guestJoins", "accountJoins", "guestActions",
+  "accountActions", "humanHands", "busts", "rejectedResults"];
+
 // One process-local window. No user, hand, request or table keys survive a call.
 export function createPokerActivityCounters(now = Date.now) {
   const startedAt = now();
   let fromMs = startedAt;
+  let guestActions = 0, accountActions = 0, humanHands = 0;
   let guestJoins = 0, accountJoins = 0, busts = 0, rejectedResults = 0;
   return {
     guestJoined() { guestJoins++; },
     accountJoined() { accountJoins++; },
     rejected() { rejectedResults++; },
-    firstSettlement(seats, startingStacks, settledAt) {
+    accepted(guest) { if (guest) guestActions++; else accountActions++; },
+    firstSettlement(seats, startingStacks, settledAt, handSeats) {
       // Ignore restored hands from before startup and players already sitting out.
-      if (!(Date.parse(settledAt) >= startedAt) || !Array.isArray(seats)) return;
+      if (!(Date.parse(settledAt) >= startedAt) || !Array.isArray(seats) || !Array.isArray(handSeats)) return;
+      let human = false;
       for (const seat of seats) {
-        if (seat?.status !== "OUT_OF_CHIPS" || seat.isBot === true) continue;
+        if (!seat?.userId || seat.isBot === true || !handSeats.some(s => s?.userId === seat.userId)) continue;
         const start = startingStacks?.[seat.userId];
-        if (Number.isSafeInteger(start) && start > 0) busts++;
+        if (!Number.isSafeInteger(start) || start <= 0) continue;
+        human = true;
+        if (seat.status === "OUT_OF_CHIPS") busts++;
       }
+      if (human) humanHands++;
     },
     drain() {
       const toMs = now();
-      const summary = guestJoins || accountJoins || busts || rejectedResults
-        ? { fromMs, toMs, guestJoins, accountJoins, busts, rejectedResults }
-        : null;
+      // Include empty windows so an operator can distinguish idle time from missing data.
+      const summary = { fromMs, toMs, guestJoins, accountJoins, guestActions,
+        accountActions, humanHands, busts, rejectedResults };
+      guestActions = accountActions = humanHands = 0;
       fromMs = toMs;
       guestJoins = accountJoins = busts = rejectedResults = 0;
       return summary;
