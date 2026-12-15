@@ -1044,6 +1044,13 @@ function installGoogleCloudCli(host, runId) {
   }
 }
 
+function runPreviewIsolation(host, action, runId, timeout = 480000) {
+  const result = host.run(["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-vps-admin/ws-preview-isolation.py", action, String(runId)], timeout);
+  if (result.status === 0 && /^PREVIEW_OK [a-z0-9_= ]+$/.test(result.stdout)) return { ok: true, details: result.stdout };
+  if (/^PREVIEW_BLOCKED [a-z0-9_]+$/.test(result.stdout)) return { ok: false, blocked: result.stdout.slice(16) };
+  return { ok: false, failed: "preview_isolation_inspect_protected_manifest" };
+}
+
 export const OPERATIONS = Object.freeze({
   "ledger-dispatchers-status": (host) => ({
     ok: true,
@@ -1107,12 +1114,7 @@ export const OPERATIONS = Object.freeze({
     return quarantineSnapshots({ ...host, quarantine: { ...host.quarantine, files: [".arcade-code-agent/app.pem"] } }, runId);
   },
   ...Object.fromEntries(["provision", "rollback"].map((action) => [
-    `ws-preview-isolation-${action}`, (host, runId) => {
-      const result = host.run(["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-vps-admin/ws-preview-isolation.py", action, String(runId)], 480000);
-      if (result.status === 0 && /^PREVIEW_OK [a-z0-9_]+$/.test(result.stdout)) return { ok: true, details: result.stdout };
-      if (/^PREVIEW_BLOCKED [a-z0-9_]+$/.test(result.stdout)) return { ok: false, blocked: result.stdout.slice(16) };
-      return { ok: false, failed: "preview_isolation_inspect_protected_manifest" };
-    },
+    `ws-preview-isolation-${action}`, (host, runId) => runPreviewIsolation(host, action, runId, 480000),
   ])),
   "stage-deletion-window-activate": (host, runId) => stageDeletionWindow(host, runId, "activate"),
   "stage-deletion-window-restore": (host, runId) => stageDeletionWindow(host, runId, "restore"),
@@ -1126,6 +1128,8 @@ export const OPERATIONS = Object.freeze({
     },
   ])),
   "ws-preview-play-support-projection-env": setPreviewProjectionEnv,
+  "ws-preview-agent-key-install": (host, runId) => runPreviewIsolation(host, "agent-key-install", runId, 120000),
+  "ws-preview-agent-key-revoke": (host, runId) => runPreviewIsolation(host, "agent-key-revoke", runId, 120000),
 });
 
 function audit(host, fields) {
