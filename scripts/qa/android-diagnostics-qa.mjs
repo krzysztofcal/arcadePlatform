@@ -6485,19 +6485,43 @@ async function probeStageAnalytics() {
     await sleep(3500);
     coldStartApp();
     let accepted = false;
-    for (let i = 0; i < 45; i++) {
+    for (let i = 0; i < 20; i++) {
       const trace = logs();
       const last = Math.max(trace.indexOf('poker_guest_start'), trace.indexOf('poker_join'));
       accepted = last >= 0 && /successful upload.*20[04]/i.test(trace.slice(last));
       if (accepted && trace.includes('poker_join')) break;
       await sleep(1000);
     }
+    // Hash only the fixed message labels, omitting all values after the separator.
+    // Resolve against public SDK literals locally. Never print device log lines.
+    const {createHash} = await import('node:crypto');
+    function labels(phase) {
+      const tags = logs().split('\n').map(line => line.replace(/^.*?\): /, '').split(':')[0])
+        .filter(label => /^[A-Za-z][A-Za-z .(),_-]{5,100}$/.test(label))
+        .map(label => createHash('sha256').update(label).digest('hex').slice(0, 12));
+      logInfo(phase + ' SDK labels ' + [...new Set(tags)].slice(0,100).join(' '));
+    }
+    labels('warm');
+    inspect('warm');
+  });
+  adb(['shell','am','force-stop',PACKAGE_ID]);
+  coldStartApp();
+  await sleep(4500);
+  await withWebViewCdpSession(await waitForWebViewDevToolsSocket(), async ({getSession, ensureOnPath}) => {
+    const evaluate = expr => getSession().evaluate(expr);
+    const native = 'window.Capacitor.Plugins.PokerAnalytics';
+    check(await evaluate('window.PokerAnalyticsAllowed === true'), 'cold consent restored');
+    check(await evaluate('window.PokerEvents("poker_leave")'), 'cold event');
+    await sleep(4000);
+    inspect('cold');
+    await ensureOnPath('/account.html');
+    const toggle = 'document.getElementById("consentAnalytics")';
     const trace = logs();
-    inspect('after wait');
-    logInfo('SDK upload attempted: ' + /uploading data|uploading events/i.test(trace));
+    const accepted = /successful upload.*20[04]/i.test(trace);
     logInfo('SDK upload success: ' + accepted);
     await evaluate(toggle + '.click()');
-    check(await wait('!window.PokerAnalyticsAllowed && ' + native + '.getConsent().then(s => s.state === "denied")'), 'native withdrawal');
+    await sleep(1500);
+    check(await evaluate('!window.PokerAnalyticsAllowed && ' + native + '.getConsent().then(s => s.state === "denied")'), 'native withdrawal');
     check(await evaluate('window.PokerEvents("poker_call") === false'), 'blocked after withdrawal');
     await evaluate(native + '.logEvent({name:"poker_check"})');
     await sleep(2000);
