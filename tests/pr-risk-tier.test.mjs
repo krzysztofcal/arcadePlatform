@@ -27,7 +27,7 @@ const makeFile = (filename, extra = {}) => ({ filename, status: 'modified', addi
 test('classifyPath and classifyPr handle T0/T1/T2, renames, deletions, and case tricks', () => {
   const cases = [
     ['docs/antigravity-evaluation.md', 'T0'], ['docs/new-feature-plan.md', 'T0'], ['docs/x-audit.md', 'T0'],
-    ['specs/foo/plan.md', 'T1'], ['docs/development.md', 'T1'], ['docs/sub/feature-plan.md', 'T1'],
+    ['specs/foo/plan.md', 'T0'], ['docs/development.md', 'T1'], ['docs/sub/feature-plan.md', 'T1'],
     ['js/xp.js', 'T1'], ['', 'T1'], [null, 'T1'], ['/docs/a-plan.md', 'T1'], ['./docs/a-plan.md', 'T1'],
     ['docs//a-plan.md', 'T1'], ['docs/../docs/a-plan.md', 'T1'], ['DOCS/a-plan.md', 'T1'],
     ['docs/a-PLAN.md', 'T1'], ['docs/Antigravity-Evaluation.md', 'T1'],
@@ -53,15 +53,35 @@ test('classifyPath and classifyPr handle T0/T1/T2, renames, deletions, and case 
 test('CODEOWNERS single source of truth matches classifyPath across git ls-files and synthetic samples', () => {
   const rules = parseCodeowners(REAL_CODEOWNERS);
   assert.deepEqual(rules.filter((r) => r.owners.length === 0).map((r) => r.pattern), [...T0_CODEOWNERS_UNOWNED]);
-  assert.deepEqual(rules.filter((r) => r.pattern.startsWith('/docs/*') && r.owners.includes('@krzysztofcal')).map((r) => r.pattern), [...T0_CODEOWNERS_REOWNED]);
+  assert.deepEqual(rules.filter((r) => r.pattern !== '*' && r.owners.includes('@krzysztofcal')).map((r) => r.pattern), [...T0_CODEOWNERS_REOWNED]);
 
   const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean);
   const synthetic = [
     'docs/antigravity-evaluation.md', 'docs/sample-plan.md', 'docs/sample-audit.md', 'docs/ops/x-plan.md',
     'docs/sub/x-plan.md', 'docs/prod-plan.md', 'docs/chips-plan.md', 'docs/escrow-audit.md',
     'DOCS/sample-plan.md', 'docs/sample-PLAN.md', 'specs/foo/plan.md', 'specs/1159-t/p.md',
-    'ws-server/a.mjs', 'js/app.js', '.github/CODEOWNERS', 'docs/\u017c\u00f3\u0142w-plan.md',
+    'specs/1229-t/p.md', 'specs/001-x/operation-note.md', 'specs/001-x/activation.md', 'specs/001-x/incident.md',
+    'tests/new.test.mjs', 'scripts/test-all.mjs', 'css/portal.css', 'js/app.js', 'js/auth/a.js',
+    'js/chips/a.js', 'js/vendor/a.js', 'js/xp/a.js', 'js/core/a.js', 'js/admin-page.js',
+    'js/ui/xp-overlay.js', 'assets/a.webp', 'img/a.png', 'img/a.svg',
+    'ws-server/a.mjs', '.github/CODEOWNERS', 'docs/\u017c\u00f3\u0142w-plan.md',
   ];
+  const isUnownedDirNonT0Exception = (p) => {
+    const t = classifyPath(p);
+    if (t === 'T0') return false;
+    // Unowned lane directories also hold non-T0 files not covered by CODEOWNERS re-owns
+    // (e.g. js/games.json, non-.md files in specs/ without keywords, T2-keyword files in tests/);
+    // evaluateGate catches them via unownedNonT0Count and fails closed unless OWNER approved HEAD.
+    const lower = p.toLowerCase();
+    const jsReowned = ['js/auth/', 'js/chips/', 'js/vendor/', 'js/xp/', 'js/core/'].some((d) => lower.startsWith(d));
+    const specsReowned = lower.startsWith('specs/1159-') || lower.startsWith('specs/1229-') ||
+      ['prod', 'release', 'deploy', 'restart', 'recovery', 'disaster', 'runbook', 'vps',
+        'ledger', 'migration', 'secret', 'billing', 'security', 'csp', 'guard',
+        'operation', 'activation', 'incident', 'chips', 'escrow'].some((w) => lower.includes(w));
+    return (p.startsWith('js/') && !p.endsWith('.js') && !jsReowned) ||
+      (p.startsWith('specs/') && !p.endsWith('.md') && !p.endsWith('.svg') && !specsReowned) ||
+      (p.startsWith('tests/') && t === 'T2');
+  };
   for (const p of [...tracked, ...synthetic]) {
     if (/[^\x20-\x7e]/.test(p)) {
       // Non-ASCII paths fail closed: never T0 and never surely owned.
@@ -69,7 +89,14 @@ test('CODEOWNERS single source of truth matches classifyPath across git ls-files
       assert.equal(isSurelyOwnedPath(rules, p), false, p);
       continue;
     }
-    assert.equal(classifyPath(p) === 'T0', ownersFor(rules, p, { caseInsensitive: false }).length === 0, p);
+    const unowned = ownersFor(rules, p, { caseInsensitive: false }).length === 0;
+    if (classifyPath(p) === 'T0') {
+      assert.equal(unowned, true, p);
+    } else if (isUnownedDirNonT0Exception(p)) {
+      assert.equal(unowned, true, p);
+    } else {
+      assert.equal(unowned, false, p);
+    }
   }
 });
 
@@ -179,11 +206,11 @@ test('renderDecisionPacket sanitizes HTML/backticks, caps listed files at 10, an
   assert.ok(p0.includes('Coordinator may enable auto-merge (squash) as arcade-code-agent[bot]'));
   assert.ok(!p0.slice(GATE_MARKER.length).includes('<') && !p0.slice(GATE_MARKER.length).includes('>') && p0.includes('rev!--x--!script'));
 
-  const many = Array.from({ length: 12 }, (_, i) => makeFile(`js/\`x\`<!--${i}--!>.js`));
+  const many = Array.from({ length: 12 }, (_, i) => makeFile(`js/xp/\`x\`<!--${i}--!>.js`));
   const t1 = evaluateGate({ mode: 'enforce', pr, files: many, codeownersContent: REAL_CODEOWNERS });
   const p1 = renderDecisionPacket(t1, pr, 'enforce');
   assert.ok(p1.includes('OWNER review required by CODEOWNERS: yes'));
-  assert.ok(p1.includes('`js/x!--0--!.js`') && p1.includes('... and 2 more'));
+  assert.ok(p1.includes('`js/xp/x!--0--!.js`') && p1.includes('... and 2 more'));
 });
 
 test('runGate reads base CODEOWNERS via API, checks base/head SHAs, tolerates 403 comment, and fails closed', async () => {
@@ -254,6 +281,297 @@ test('runGate reads base CODEOWNERS via API, checks base/head SHAs, tolerates 40
     fs.writeFileSync(staleEvent, JSON.stringify({ pull_request: { number: 42, head: { sha: SHA_B } } }));
     await assert.rejects(() => runGate({ env: { ...env, GITHUB_EVENT_PATH: staleEvent }, fetchImpl: mockFetch() }), /differs from event head SHA/);
     await assert.rejects(() => runGate({ env, fetchImpl: async () => new Response('err', { status: 500 }) }), /GitHub API GET/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('T0 docs lane admits safe specs/**/*.md and rejects operational/1159/1229 specs', () => {
+  assert.equal(classifyPath('specs/001-feature/spec.md'), 'T0');
+  assert.equal(classifyPath('specs/001-feature/operation-guide.md'), 'T1');
+  assert.equal(classifyPath('specs/001-feature/activation.md'), 'T1');
+  assert.equal(classifyPath('specs/001-feature/incident.md'), 'T1');
+  assert.equal(classifyPath('specs/001-feature/prod-notes.md'), 'T1');
+  assert.equal(classifyPath('specs/1159-ci/spec.md'), 'T2');
+  assert.equal(classifyPath('specs/1229-id/spec.md'), 'T2');
+
+  const pr = makePr();
+  const ok = evaluateGate({
+    mode: 'enforce',
+    pr,
+    files: [makeFile('specs/001-feature/spec.md', { status: 'added', additions: 20, deletions: 0, changes: 20 })],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(ok.tier, 'T0');
+  assert.deepEqual(ok.classification.lanes, ['docs']);
+  assert.equal(ok.t0AutoMergeEligible, true);
+  assert.equal(ok.conclusion, 'success');
+  assert.match(renderDecisionPacket(ok, pr, 'enforce'), /\*\*T0 lanes:\*\* docs/);
+
+  const ownedOperational = evaluateGate({
+    mode: 'enforce',
+    pr,
+    files: [makeFile('specs/001-feature/activation.md')],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(ownedOperational.tier, 'T1');
+  assert.equal(ownedOperational.ownerReviewRequired, true);
+  assert.equal(ownedOperational.t0AutoMergeEligible, false);
+});
+
+test('T0 tests lane accepts added tests/** and valid scripts/test-all.mjs additions, rejecting modifications/removals', () => {
+  const validTestAllPatch = [
+    '@@ -31,3 +31,5 @@ run("node", ["--test", "tests/a.test.mjs"], "a");',
+    ' run("node", ["--test", "tests/b.test.mjs"], "b");',
+    '+run("node", ["tests/new-unit.test.mjs"], "new-unit");',
+    '+run("node", ["--test", "tests/sub/feature-1.test.mjs"], "feature-1");',
+  ].join('\n');
+
+  const okPr = evaluateGate({
+    mode: 'enforce',
+    pr: makePr(),
+    files: [
+      makeFile('tests/new-unit.test.mjs', { status: 'added', additions: 30, deletions: 0, changes: 30 }),
+      makeFile('scripts/test-all.mjs', { status: 'modified', additions: 2, deletions: 0, changes: 2, patch: validTestAllPatch }),
+    ],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(okPr.tier, 'T0');
+  assert.deepEqual(okPr.classification.lanes, ['tests']);
+  assert.equal(okPr.t0AutoMergeEligible, true);
+  assert.equal(okPr.conclusion, 'success');
+
+  // Reject: modified test file -> T1 and fail closed in enforce (unowned non-T0)
+  const modifiedTest = evaluateGate({
+    mode: 'enforce',
+    pr: makePr(),
+    files: [makeFile('tests/existing.test.mjs', { status: 'modified' })],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(modifiedTest.tier, 'T1');
+  assert.equal(modifiedTest.t0AutoMergeEligible, false);
+  assert.equal(modifiedTest.conclusion, 'failure');
+
+  // Reject: renamed / previous_filename on tests/**
+  const renamedTest = evaluateGate({
+    mode: 'enforce',
+    pr: makePr(),
+    files: [makeFile('tests/moved.test.mjs', { status: 'added', previous_filename: 'tests/old.test.mjs' })],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(renamedTest.tier, 'T1');
+  assert.equal(renamedTest.conclusion, 'failure');
+
+  // Reject: removed line in scripts/test-all.mjs -> T1, fail closed
+  const removedLinePatch = [
+    '@@ -31,2 +31,2 @@',
+    '-run("node", ["--test", "tests/a.test.mjs"], "a");',
+    '+run("node", ["--test", "tests/b.test.mjs"], "b");',
+  ].join('\n');
+  const removedInTestAll = evaluateGate({
+    mode: 'enforce',
+    pr: makePr(),
+    files: [makeFile('scripts/test-all.mjs', { patch: removedLinePatch })],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(removedInTestAll.tier, 'T1');
+  assert.equal(removedInTestAll.conclusion, 'failure');
+
+  // Reject: missing patch or disallowed line in scripts/test-all.mjs
+  for (const badFile of [
+    makeFile('scripts/test-all.mjs'),
+    makeFile('scripts/test-all.mjs', { patch: '@@ -1,1 +1,2 @@\n+console.log("x");' }),
+    makeFile('scripts/test-all.mjs', { patch: '@@ -1,1 +1,2 @@\n+run("node", ["tests/../evil.test.mjs"], "evil");' }),
+  ]) {
+    const res = evaluateGate({ mode: 'enforce', pr: makePr(), files: [badFile], codeownersContent: REAL_CODEOWNERS });
+    assert.equal(res.tier, 'T1');
+    assert.equal(res.conclusion, 'failure');
+  }
+});
+
+test('T0 frontend lane enforces path exclusions, patch content checks, svg exclusion, and lane size limits', () => {
+  const cleanCss = makeFile('css/portal.css', {
+    status: 'modified', additions: 2, deletions: 1, changes: 3,
+    patch: '@@ -1,1 +1,2 @@\n-body{color:#000}\n+body{color:#111}\n+.card{padding:8px}',
+  });
+  const cleanJs = makeFile('js/portal.js', {
+    status: 'modified', additions: 1, deletions: 0, changes: 1,
+    patch: '@@ -1,1 +1,2 @@\n+klog("portal ready");',
+  });
+  const cleanWebp = makeFile('assets/avatars/arcade/new.webp', { status: 'added', additions: 0, deletions: 0, changes: 0 });
+  const cleanPng = makeFile('img/games/badge.png', { status: 'added', additions: 0, deletions: 0, changes: 0 });
+
+  const okPr = evaluateGate({
+    mode: 'enforce',
+    pr: makePr(),
+    files: [cleanCss, cleanJs, cleanWebp, cleanPng],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(okPr.tier, 'T0');
+  assert.deepEqual(okPr.classification.lanes, ['frontend']);
+  assert.equal(okPr.t0AutoMergeEligible, true);
+  assert.equal(okPr.conclusion, 'success');
+
+  // Reject: URL and other forbidden tokens in js/css added lines, or missing patch
+  for (const badPatch of [
+    '@@ -1,1 +1,2 @@\n+const u = "https://evil.example/x.js";',
+    '@@ -1,1 +1,2 @@\n+eval("1+1");',
+    '@@ -1,1 +1,2 @@\n+new Function("return 1");',
+    '@@ -1,1 +1,2 @@\n+document.write("x");',
+    '@@ -1,1 +1,2 @@\n+el.innerHTML = "x";',
+    '@@ -1,1 +1,2 @@\n+console.log("debug");',
+    '@@ -1,1 +1,2 @@\n+import("./x.js");',
+    '@@ -1,1 +1,2 @@\n+const s = "<SCRIPT>";',
+    undefined,
+  ]) {
+    const badRes = evaluateGate({
+      mode: 'enforce',
+      pr: makePr(),
+      files: [makeFile('js/portal.js', { patch: badPatch })],
+      codeownersContent: REAL_CODEOWNERS,
+    });
+    assert.equal(badRes.tier, 'T1', String(badPatch));
+    assert.equal(badRes.conclusion, 'failure', String(badPatch));
+  }
+
+  // Reject: excluded js directories, keyword js filenames, and svg images (owned by CODEOWNERS)
+  for (const excludedPath of [
+    'js/auth/helper.js', 'js/vendor/lib.js', 'js/xp/score.js', 'js/core/app.js',
+    'js/consent-banner.js', 'js/admin-helper.js', 'js/ui/xp-overlay.js', 'img/games/icon.svg',
+  ]) {
+    assert.equal(classifyPath(excludedPath), 'T1', excludedPath);
+    const res = evaluateGate({
+      mode: 'enforce',
+      pr: makePr(),
+      files: [makeFile(excludedPath, { patch: '@@ -1,1 +1,2 @@\n+klog("ok");' })],
+      codeownersContent: REAL_CODEOWNERS,
+    });
+    assert.equal(res.ownerReviewRequired, true, excludedPath);
+    assert.equal(res.t0AutoMergeEligible, false, excludedPath);
+  }
+  assert.equal(classifyPath('js/chips/client.js'), 'T2');
+
+  // Reject: oversized frontend change (>10 files or >300 lines), while 10 files / 300 lines passes
+  const tenFilesAt300 = Array.from({ length: 10 }, (_, i) =>
+    makeFile(`css/f-${i}.css`, { additions: 30, deletions: 0, changes: 30, patch: '@@ -1,1 +1,2 @@\n+.a{color:#000}' })
+  );
+  const boundaryOk = evaluateGate({ mode: 'enforce', pr: makePr(), files: tenFilesAt300, codeownersContent: REAL_CODEOWNERS });
+  assert.equal(boundaryOk.tier, 'T0');
+  assert.equal(boundaryOk.t0AutoMergeEligible, true);
+
+  const elevenFiles = [...tenFilesAt300, makeFile('css/f-10.css', { additions: 1, deletions: 0, changes: 1, patch: '@@ -1,1 +1,2 @@\n+.b{color:#000}' })];
+  const tooManyFiles = evaluateGate({ mode: 'enforce', pr: makePr(), files: elevenFiles, codeownersContent: REAL_CODEOWNERS });
+  assert.equal(tooManyFiles.tier, 'T1');
+  assert.equal(tooManyFiles.conclusion, 'failure');
+
+  const over300Lines = [
+    makeFile('css/big-a.css', { additions: 200, deletions: 0, changes: 200, patch: '@@ -1,1 +1,2 @@\n+.a{color:#000}' }),
+    makeFile('css/big-b.css', { additions: 101, deletions: 0, changes: 101, patch: '@@ -1,1 +1,2 @@\n+.b{color:#000}' }),
+  ];
+  const tooManyLines = evaluateGate({ mode: 'enforce', pr: makePr(), files: over300Lines, codeownersContent: REAL_CODEOWNERS });
+  assert.equal(tooManyLines.tier, 'T1');
+  assert.equal(tooManyLines.conclusion, 'failure');
+});
+
+test('evaluateGate and runGate support OWNER approval on current HEAD for unowned non-T0 PRs', async () => {
+  const unownedNonT0 = [makeFile('tests/existing.test.mjs', { status: 'modified' })];
+  const pr = makePr({ body: 'no review record needed when OWNER approved' });
+
+  // Old head approval fails in enforce
+  const staleApproval = evaluateGate({
+    mode: 'enforce',
+    pr,
+    files: unownedNonT0,
+    codeownersContent: REAL_CODEOWNERS,
+    reviews: [{ user: { login: 'krzysztofcal' }, state: 'APPROVED', commit_id: SHA_B }],
+  });
+  assert.equal(staleApproval.ownerApproved, false);
+  assert.equal(staleApproval.ownerApprovalUsed, false);
+  assert.equal(staleApproval.conclusion, 'failure');
+
+  // Non-OWNER approval fails in enforce
+  const nonOwner = evaluateGate({
+    mode: 'enforce',
+    pr,
+    files: unownedNonT0,
+    codeownersContent: REAL_CODEOWNERS,
+    reviews: [{ user: { login: 'someone-else' }, state: 'APPROVED', commit_id: SHA_A }],
+  });
+  assert.equal(nonOwner.ownerApproved, false);
+  assert.equal(nonOwner.conclusion, 'failure');
+
+  // Approval superseded by CHANGES_REQUESTED fails
+  const changesRequested = evaluateGate({
+    mode: 'enforce',
+    pr,
+    files: unownedNonT0,
+    codeownersContent: REAL_CODEOWNERS,
+    reviews: [
+      { user: { login: 'krzysztofcal' }, state: 'APPROVED', commit_id: SHA_A },
+      { user: { login: 'krzysztofcal' }, state: 'CHANGES_REQUESTED', commit_id: SHA_A },
+    ],
+  });
+  assert.equal(changesRequested.ownerApproved, false);
+  assert.equal(changesRequested.conclusion, 'failure');
+
+  // Current head approval by krzysztofcal succeeds in enforce (even with subsequent COMMENTED review)
+  const headApproval = evaluateGate({
+    mode: 'enforce',
+    pr,
+    files: unownedNonT0,
+    codeownersContent: REAL_CODEOWNERS,
+    reviews: [
+      { user: { login: 'krzysztofcal' }, state: 'APPROVED', commit_id: SHA_A },
+      { user: { login: 'krzysztofcal' }, state: 'COMMENTED', commit_id: SHA_A },
+    ],
+  });
+  assert.equal(headApproval.t0AutoMergeEligible, false);
+  assert.equal(headApproval.ownerReviewRequired, false);
+  assert.equal(headApproval.ownerApproved, true);
+  assert.equal(headApproval.ownerApprovalUsed, true);
+  assert.equal(headApproval.conclusion, 'success');
+  const comment = renderDecisionPacket(headApproval, pr, 'enforce');
+  assert.match(comment, /\*\*OWNER approval:\*\* yes \(krzysztofcal approved HEAD\)/);
+
+  // Shadow mode remains success regardless, reporting enforce verdict
+  const shadowNoApproval = evaluateGate({
+    mode: 'shadow',
+    pr,
+    files: unownedNonT0,
+    codeownersContent: REAL_CODEOWNERS,
+    reviews: [{ user: { login: 'krzysztofcal' }, state: 'APPROVED', commit_id: SHA_B }],
+  });
+  assert.equal(shadowNoApproval.conclusion, 'success');
+  assert.match(shadowNoApproval.summary[0], /enforce would decide: failure/);
+
+  // runGate fetches /pulls/42/reviews when unowned and not T0-eligible
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-risk-gate-rev-'));
+  try {
+    const eventPath = path.join(dir, 'event.json');
+    fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 42, head: { sha: SHA_A } } }));
+    const env = {
+      GITHUB_REPOSITORY: 'krzysztofcal/arcadePlatform', GITHUB_TOKEN: 'tok',
+      GITHUB_EVENT_PATH: eventPath, PR_RISK_GATE_MODE: 'enforce', PR_RISK_GATE_BASE_SHA: SHA_BASE,
+    };
+    const mockFetch = (reviews) => async (url, init = {}) => {
+      const method = init.method || 'GET';
+      if (url.endsWith('/pulls/42')) return Response.json(pr);
+      if (url.includes('/pulls/42/files')) return Response.json(unownedNonT0);
+      if (url.includes('/pulls/42/reviews')) return Response.json(reviews);
+      if (url.includes('/contents/.github/CODEOWNERS')) {
+        return Response.json({ encoding: 'base64', content: Buffer.from(REAL_CODEOWNERS, 'utf8').toString('base64') });
+      }
+      if (url.includes('/issues/42/comments') && method === 'GET') return Response.json([]);
+      return Response.json({ id: 888 }, { status: 201 });
+    };
+
+    const passRun = await runGate({ env, fetchImpl: mockFetch([{ user: { login: 'krzysztofcal' }, state: 'APPROVED', commit_id: SHA_A }]) });
+    assert.equal(passRun.result.conclusion, 'success');
+    assert.equal(passRun.result.ownerApprovalUsed, true);
+
+    const failRun = await runGate({ env, fetchImpl: mockFetch([{ user: { login: 'krzysztofcal' }, state: 'APPROVED', commit_id: SHA_B }]) });
+    assert.equal(failRun.result.conclusion, 'failure');
+    assert.equal(failRun.result.ownerApprovalUsed, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
