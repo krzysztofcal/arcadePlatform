@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 84" fill="none">
+  <defs>
+    <linearGradient id="sleighBody" x1="12" y1="30" x2="78" y2="68" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ef4444"/>
+      <stop offset="55%" stop-color="#dc2626"/>
+      <stop offset="100%" stop-color="#991b1b"/>
+    </linearGradient>
+    <linearGradient id="goldTrim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="50%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+    <linearGradient id="deerCoat" x1="120" y1="24" x2="188" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#b4713c"/>
+      <stop offset="100%" stop-color="#7c4720"/>
+    </linearGradient>
+    <radialGradient id="noseGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff4d4d" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#ef4444" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Subtle magic stars around sleigh -->
+  <circle cx="8" cy="54" r="2.2" fill="#fef08a" opacity="0.85"/>
+  <circle cx="18" cy="64" r="1.5" fill="#bae6fd" opacity="0.85"/>
+  <path d="M22 22l1.6 3.4 3.4 1.6-3.4 1.6L22 32l-1.6-3.4L17 27l3.4-1.6Z" fill="#fde047" opacity="0.9"/>
+
+  <!-- Gift sack and presents inside sleigh back -->
+  <ellipse cx="29" cy="40" rx="13" ry="11" fill="#7c2d12"/>
+  <rect x="20" y="25" width="11" height="11" rx="2" fill="#10b981" transform="rotate(-12 25 30)"/>
+  <path d="M24 25l2 10M20 31l10-2" stroke="#fef08a" stroke-width="1.8"/>
+  <rect x="31" y="27" width="10" height="10" rx="2" fill="#3b82f6" transform="rotate(10 36 32)"/>
+  <path d="M36 27l-1.5 10M31 32l10 1.5" stroke="#fde047" stroke-width="1.8"/>
+
+  <!-- Santa Claus -->
+  <path d="M44 46c0-9 6-15 13-15s12 6 12 15z" fill="#dc2626"/>
+  <rect x="44" y="42" width="24" height="3.5" rx="1.5" fill="#1e293b"/>
+  <rect x="54" y="41.5" width="4.5" height="4.5" rx="1" fill="#fbbf24"/>
+  <!-- Santa head & beard -->
+  <circle cx="57" cy="27" r="6.5" fill="#fed7aa"/>
+  <path d="M51 28c0 5 3.2 9.5 6.8 9.5s6.5-4.5 6.5-9.5c-2.5 2-10.8 2-13.3 0z" fill="#ffffff"/>
+  <circle cx="59.5" cy="26.5" r="1" fill="#1e293b"/>
+  <!-- Santa hat -->
+  <path d="M50 24c1-6 6.5-9.5 12-7 2.5 1.1 4 3.4 4.4 5.5l-4.4 1.5z" fill="#dc2626"/>
+  <rect x="49.5" y="22.5" width="14.5" height="3.2" rx="1.6" fill="#ffffff"/>
+  <circle cx="67" cy="22.5" r="2.6" fill="#ffffff"/>
+  <!-- Santa arm holding reins -->
+  <path d="M62 35l11 3" stroke="#dc2626" stroke-width="4.5" stroke-linecap="round"/>
+  <circle cx="74" cy="38" r="2.2" fill="#ffffff"/>
+
+  <!-- Sleigh body -->
+  <path d="M18 40c2 0 18 4 24 6 8 2.5 17 2 24-2 4-2.4 7-6 11-5.5 3 .4 4.5 3.6 3.5 7.5-1.5 5.5-8 14-18 15.5H27c-6.5 0-11-5.5-11-12 0-4.5.8-9.5 2-9.5z" fill="url(#sleighBody)" stroke="#fde047" stroke-width="1.6"/>
+  <path d="M22 46c15 5 35 6 52-1" stroke="url(#goldTrim)" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Sleigh runners -->
+  <path d="M12 69h58c6 0 11-3.2 12-7.8.4-2-1.2-3.5-3-3.2-1.5.2-2.4 1.5-2 2.8" stroke="url(#goldTrim)" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M28 61v8M56 61v8" stroke="url(#goldTrim)" stroke-width="2.6" stroke-linecap="round"/>
+
+  <!-- Golden magic reins -->
+  <path d="M74 38c20 5 38 6 62-2 15-5 31-4 44-3" stroke="#fde047" stroke-width="1.4" stroke-dasharray="3 2" opacity="0.9"/>
+  <path d="M74 38c20 10 35 10 55 4" stroke="#f59e0b" stroke-width="1.2" opacity="0.8"/>
+
+  <!-- Back reindeer (depth silhouette) -->
+  <g opacity="0.85">
+    <ellipse cx="140" cy="49" rx="12" ry="6.2" fill="#6b3b18"/>
+    <path d="M148 45l5-10 6 1.5-4.5 10.5z" fill="#6b3b18"/>
+    <ellipse cx="156" cy="35" rx="4.8" ry="3.2" fill="#6b3b18"/>
+    <path d="M153 32l-3-7m1 4l-3-2m6-1l1-6m0 3l3-2" stroke="#d97706" stroke-width="1.4" stroke-linecap="round"/>
+    <path d="M131 53l-7 10m11-9l-3 11m14-11l4 10m-1-10l8 8" stroke="#6b3b18" stroke-width="2.2" stroke-linecap="round"/>
+  </g>
+
+  <!-- Lead reindeer (Rudolph) -->
+  <g>
+    <ellipse cx="168" cy="45" rx="13.5" ry="6.8" fill="url(#deerCoat)"/>
+    <!-- Tail -->
+    <path d="M155 43l-4-3 3.5 5z" fill="#9a5b2c"/>
+    <!-- Neck and head -->
+    <path d="M177 41l6-11.5 6.5 1.8-5.5 12z" fill="url(#deerCoat)"/>
+    <ellipse cx="187.5" cy="30.5" rx="5.5" ry="3.5" fill="url(#deerCoat)"/>
+    <!-- Ears -->
+    <ellipse cx="182.5" cy="27.5" rx="2.2" ry="1.1" transform="rotate(-35 182.5 27.5)" fill="#9a5b2c"/>
+    <!-- Antlers -->
+    <path d="M184 27l-3.5-8.5m1.5 4.5l-3.5-2.5m2.5 0l1.5-3.5M187 27l2-8.5m-0.8 4.5l3.5-2.2m-2.5-0.3l-1-3.5" stroke="#fcd34d" stroke-width="1.6" stroke-linecap="round"/>
+    <!-- Harness collar & gold bell -->
+    <path d="M175 39l6.5 4.5" stroke="#dc2626" stroke-width="2.6" stroke-linecap="round"/>
+    <circle cx="181.5" cy="43.5" r="2" fill="#fbbf24"/>
+    <!-- Eye -->
+    <circle cx="188.5" cy="29.8" r="0.9" fill="#0f172a"/>
+    <!-- Glowing red nose -->
+    <circle cx="193.5" cy="31" r="5" fill="url(#noseGlow)"/>
+    <circle cx="193.2" cy="31" r="2" fill="#ef4444"/>
+    <!-- Prancing legs -->
+    <path d="M159 50l-8 11m11-10l-3 12m17-12l8 9m-4-10l11 6" stroke="#8b4f24" stroke-width="2.5" stroke-linecap="round"/>
+  </g>
+</svg>

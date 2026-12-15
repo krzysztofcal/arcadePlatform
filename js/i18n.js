@@ -683,7 +683,14 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     consentPhotoAtSignIn: { en: 'Your Google photo will be imported at your next Google sign-in.', pl: 'Twoje zdjęcie Google zostanie zaimportowane przy następnym logowaniu przez Google.' },
     xmasEditionBadge: { en: 'Christmas Edition', pl: 'Edycja Świąteczna' },
     xmasGreeting: { en: 'Merry Christmas!', pl: 'Wesołych Świąt!' },
-    xmasSnowEffects: { en: 'Effects: snow', pl: 'Efekty: śnieg' }
+    xmasSnowEffects: { en: 'Effects: snow', pl: 'Efekty: śnieg' },
+    xmasCatchSanta: { en: 'Catch Santa!', pl: 'Złap Mikołaja!' },
+    xmasSleighClaimedTitle: { en: 'You caught Santa! +{amount} CH', pl: 'Złapałeś Mikołaja! +{amount} CH' },
+    xmasSleighClaimedBody: { en: 'Ho ho ho! +{amount} CH has been added to your chip balance.', pl: 'Ho ho ho! +{amount} CH zostało dodane do Twojego salda żetonów.' },
+    xmasSleighAlreadyVisited: { en: 'Santa already visited you', pl: 'Mikołaj już Cię odwiedził 🎅' },
+    xmasSleighSignInPrompt: { en: 'Sign in to get your gift', pl: 'Zaloguj się, aby odebrać prezent' },
+    xmasSleighDialogOk: { en: 'Awesome!', pl: 'Super!' },
+    xmasSleighDialogClose: { en: 'Close', pl: 'Zamknij' }
   };
 
   if (window.MOBILE_POKER_CONFIG) Object.assign(dict, {

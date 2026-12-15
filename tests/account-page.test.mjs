@@ -1821,11 +1821,6 @@ test("account loadChips renders welcome.balance immediately even while initial f
 });
 
 function seedXmasNodes(document) {
-  const trigger = createElement("button", "xmasEggTrigger");
-  trigger.hidden = true;
-  trigger.focus = () => { document.activeElement = trigger; };
-  document.__nodes.set("xmasEggTrigger", trigger);
-
   const dialog = createElement("dialog", "xmasEggDialog");
   dialog.open = false;
   dialog.showModal = () => { dialog.open = true; };
@@ -1842,8 +1837,10 @@ function seedXmasNodes(document) {
   });
 }
 
-test("Christmas easter egg triple-tap triggers exactly one claim, refreshes balance, and excludes easter_egg from bonus list", async () => {
-  let nowMs = Date.parse("2026-12-20T12:00:00.000Z");
+test("account page removes snowflake trigger, retains claim/dialog helper, and excludes easter_egg from bonus list", async () => {
+  assert.doesNotMatch(accountHtml, /id="xmasEggTrigger"/, "snowflake trigger must be removed from account.html");
+  assert.match(accountHtml, /id="xmasEggDialog"/, "easter egg dialog must remain in account.html");
+
   let balanceCalls = 0;
   let balanceValue = 1000;
   const claimedCodes = [];
@@ -1872,13 +1869,11 @@ test("Christmas easter egg triple-tap triggers exactly one claim, refreshes bala
     },
   };
 
-  const { windowObj, document } = buildContext(chipsClient);
+  const { windowObj, document } = buildAccountReadContext(chipsClient);
   seedXmasNodes(document);
   const context = vm.createContext({
     window: windowObj,
     document,
-    Date: { now: () => nowMs, parse: Date.parse },
-    URLSearchParams,
     requestAnimationFrame: windowObj.requestAnimationFrame,
     CustomEvent: function () {},
   });
@@ -1890,26 +1885,12 @@ test("Christmas easter egg triple-tap triggers exactly one claim, refreshes bala
   assert.equal(document.getElementById("welcomeBonusPanel").hidden, true, "easter_egg must not render in bonus panel");
   assert.equal(document.getElementById("bonusCampaignList").children.length, 0);
 
-  const trigger = document.getElementById("xmasEggTrigger");
   const dialog = document.getElementById("xmasEggDialog");
-  assert.equal(trigger.hidden, false, "snowflake visible for signed-in user during Christmas window");
-  assert.equal(balanceCalls, 1);
+  const initialBalanceCalls = balanceCalls;
 
-  // Two clicks then wait > 3 s should reset window and not claim.
-  trigger.dispatchEvent({ type: "click" });
-  nowMs += 1000;
-  trigger.dispatchEvent({ type: "click" });
-  nowMs += 3100;
-  trigger.dispatchEvent({ type: "click" });
-  assert.equal(claimedCodes.length, 0, "expired tap window must not trigger claim");
-
-  // Two more clicks within 3 s completes triple-tap; extra clicks while in flight must not send a second POST.
-  nowMs += 500;
-  trigger.dispatchEvent({ type: "click" });
-  nowMs += 500;
-  trigger.dispatchEvent({ type: "click" });
-  trigger.dispatchEvent({ type: "click" });
-  trigger.dispatchEvent({ type: "click" });
+  // Double dispatch while in flight must send only one POST.
+  document.dispatchEvent({ type: "xmas:claim-egg" });
+  document.dispatchEvent({ type: "xmas:claim-egg" });
   assert.deepEqual(claimedCodes, ["xmas-2026-egg"]);
 
   balanceValue = 1500;
@@ -1921,110 +1902,58 @@ test("Christmas easter egg triple-tap triggers exactly one claim, refreshes bala
   assert.equal(dialog.open, true);
   assert.match(document.getElementById("xmasEggDialogMessage").textContent, /\+500 CH/);
   assert.equal(document.getElementById("chipBalanceValue").textContent, (1500).toLocaleString());
-  assert.equal(balanceCalls, 2, "balance must refresh after claim");
+  assert.equal(balanceCalls, initialBalanceCalls + 1, "balance must refresh after claim");
 
   document.getElementById("xmasEggDialogOk").dispatchEvent({ type: "click" });
   assert.equal(dialog.open, false);
 
-  // Subsequent triple-tap in same session shows friendly already-found dialog without a second POST.
-  trigger.dispatchEvent({ type: "click" });
-  trigger.dispatchEvent({ type: "click" });
-  trigger.dispatchEvent({ type: "click" });
+  // Subsequent trigger in same session shows friendly already-found dialog without a second POST.
+  document.dispatchEvent({ type: "xmas:claim-egg" });
   assert.equal(claimedCodes.length, 1);
   assert.equal(dialog.open, true);
   assert.match(document.getElementById("xmasEggDialogMessage").textContent, /already found/i);
 });
 
-test("Christmas easter egg respects window/QA override, hides silently when missing, and stays hidden for guests", async () => {
-  let nowMs = Date.parse("2027-01-07T00:00:00+01:00");
-  const baseChips = {
+test("account easter egg helper skips guests and shows friendly message on backend already_claimed", async () => {
+  let guestClaims = 0;
+  const guestCtx = buildAccountReadContext({
     fetchBalance() { return Promise.resolve({ balance: 100 }); },
     fetchLedger() { return Promise.resolve({ items: [], nextCursor: null }); },
-    claimBonusCampaign() { return Promise.resolve({ claimed: false, alreadyClaimed: false, reason: "campaign_not_found" }); },
-  };
-
-  // 1. After 2027-01-06 Europe/Warsaw without ?xmas=1 -> hidden.
-  const expiredCtx = buildContext(baseChips);
-  seedXmasNodes(expiredCtx.document);
-  vm.runInContext(source, vm.createContext({
-    window: expiredCtx.windowObj,
-    document: expiredCtx.document,
-    Date: { now: () => nowMs, parse: Date.parse },
-    URLSearchParams,
-    requestAnimationFrame: expiredCtx.windowObj.requestAnimationFrame,
-    CustomEvent: function () {},
-  }));
-  await flush();
-  await flush();
-  assert.equal(expiredCtx.document.getElementById("xmasEggTrigger").hidden, true);
-
-  // 2. Guest/anonymous account even with ?xmas=1 -> hidden.
-  const guestCtx = buildContext(baseChips, {
+    claimBonusCampaign() { guestClaims += 1; return Promise.resolve({ claimed: false }); },
+  }, {
     auth: {
       getCurrentUser: () => Promise.resolve({ id: "00000000-0000-4000-8000-000000000222", is_anonymous: true }),
       onAuthChange() {},
     },
   });
-  guestCtx.windowObj.location.search = "?xmas=1";
   seedXmasNodes(guestCtx.document);
   vm.runInContext(source, vm.createContext({
     window: guestCtx.windowObj,
     document: guestCtx.document,
-    Date: { now: () => nowMs, parse: Date.parse },
-    URLSearchParams,
     requestAnimationFrame: guestCtx.windowObj.requestAnimationFrame,
     CustomEvent: function () {},
   }));
   await flush();
   await flush();
-  assert.equal(guestCtx.document.getElementById("xmasEggTrigger").hidden, true);
+  guestCtx.document.dispatchEvent({ type: "xmas:claim-egg" });
+  await flush();
+  assert.equal(guestClaims, 0, "guest user must never trigger bonus claim");
 
-  // 3. ?xmas=1 QA override shows trigger; missing/ended campaign hides silently without dialog.
-  const qaCtx = buildContext(baseChips);
-  qaCtx.windowObj.location.search = "?xmas=1";
-  seedXmasNodes(qaCtx.document);
-  vm.runInContext(source, vm.createContext({
-    window: qaCtx.windowObj,
-    document: qaCtx.document,
-    Date: { now: () => nowMs, parse: Date.parse },
-    URLSearchParams,
-    requestAnimationFrame: qaCtx.windowObj.requestAnimationFrame,
-    CustomEvent: function () {},
-  }));
-  await flush();
-  await flush();
-  const trigger = qaCtx.document.getElementById("xmasEggTrigger");
-  assert.equal(trigger.hidden, false, "?xmas=1 QA override must reveal trigger");
-  trigger.dispatchEvent({ type: "click" });
-  trigger.dispatchEvent({ type: "click" });
-  trigger.dispatchEvent({ type: "click" });
-  await flush();
-  await flush();
-  assert.equal(trigger.hidden, true, "missing/ended campaign must hide trigger silently");
-  assert.equal(qaCtx.document.getElementById("xmasEggDialog").open, false);
-  assert.equal(qaCtx.document.getElementById("accountStatus").dataset.tone, "success");
-
-  // 4. Backend already_claimed shows friendly already-found message.
-  const alreadyCtx = buildContext({
-    ...baseChips,
+  const alreadyCtx = buildAccountReadContext({
+    fetchBalance() { return Promise.resolve({ balance: 100 }); },
+    fetchLedger() { return Promise.resolve({ items: [], nextCursor: null }); },
     claimBonusCampaign() { return Promise.resolve({ claimed: false, alreadyClaimed: true, reason: "already_claimed" }); },
   });
-  alreadyCtx.windowObj.location.search = "?xmas=1";
   seedXmasNodes(alreadyCtx.document);
   vm.runInContext(source, vm.createContext({
     window: alreadyCtx.windowObj,
     document: alreadyCtx.document,
-    Date: { now: () => nowMs, parse: Date.parse },
-    URLSearchParams,
     requestAnimationFrame: alreadyCtx.windowObj.requestAnimationFrame,
     CustomEvent: function () {},
   }));
   await flush();
   await flush();
-  const alreadyTrigger = alreadyCtx.document.getElementById("xmasEggTrigger");
-  alreadyTrigger.dispatchEvent({ type: "click" });
-  alreadyTrigger.dispatchEvent({ type: "click" });
-  alreadyTrigger.dispatchEvent({ type: "click" });
+  alreadyCtx.document.dispatchEvent({ type: "xmas:claim-egg" });
   await flush();
   await flush();
   assert.equal(alreadyCtx.document.getElementById("xmasEggDialog").open, true);
