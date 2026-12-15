@@ -974,3 +974,67 @@ test('topbar (e) not_authenticated + getCurrentUser returns null -> SIGNED_OUT',
   assert.ok(userCalls >= 2, 'getCurrentUser confirmation must have been called');
   assert.equal(doc.documentElement.dataset.auth, 'out', 'auth state must be transitioned to SIGNED_OUT');
 });
+
+test('topbar updates chip badge and hides welcome badge immediately from welcome.balance before refetch', async () => {
+  const elements = {};
+  const listeners = {};
+  const doc = createMockTopbarDoc(elements);
+  doc.addEventListener = (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); };
+  let releaseBalance;
+  let balanceCalls = 0;
+  const published = [];
+  const win = {
+    document: doc,
+    ProfileClient: null,
+    ChipsClient: {
+      fetchBalance: () => {
+        balanceCalls += 1;
+        if (balanceCalls === 1) return Promise.resolve({ balance: 0 });
+        return new Promise((r) => { releaseBalance = r; });
+      },
+      fetchWelcomeBonusStatus: async () => ({ eligible: true, alreadyClaimed: false, amount: 500 }),
+    },
+    SupabaseAuth: {
+      getCurrentUser: async () => ({ id: 'user-a2' }),
+      onAuthChange: () => {},
+    },
+    UserUiState: {
+      getActiveContext: () => ({ userId: 'user-a2', generation: 1 }),
+      isCurrent: () => true,
+      readActiveSlice: () => null,
+      publish: (userId, slice, val) => { published.push({ userId, slice, val }); },
+      markActiveSliceApplied: () => {},
+    },
+    ArcadeFormat: { formatCompactNumber: (val) => String(val) },
+  };
+  win.window = win;
+  const vm = await import('node:vm');
+  vm.runInNewContext(topbarSource, {
+    window: win,
+    document: doc,
+    CustomEvent: class { constructor(t, opts) { this.type = t; this.detail = opts?.detail; } },
+    setTimeout,
+    clearTimeout,
+    Promise,
+    Number,
+    String,
+    Math,
+    Array,
+    Date,
+  });
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(elements.welcomeBonusTopbarBadge.hidden, false);
+
+  // Non-granted outcome must NOT apply welcome.balance.
+  (listeners['profile:terms-accepted'] || []).forEach((fn) => fn({ type: 'profile:terms-accepted', detail: { userId: 'user-a2', welcome: { outcome: 'not_eligible', balance: 999 } } }));
+  assert.notEqual(elements.chipBadgeAmount.textContent, '999');
+
+  // Granted outcome applies welcome.balance immediately while fetchBalance is still pending.
+  const callsBefore = balanceCalls;
+  (listeners['profile:terms-accepted'] || []).forEach((fn) => fn({ type: 'profile:terms-accepted', detail: { userId: 'user-a2', welcome: { outcome: 'granted', amount: 500, balance: 500 } } }));
+  assert.equal(elements.chipBadgeAmount.textContent, '500');
+  assert.equal(elements.welcomeBonusTopbarBadge.hidden, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(published.at(-1))), { userId: 'user-a2', slice: 'chips', val: { balance: 500 } });
+  assert.ok(balanceCalls > callsBefore, 'background reconcile still runs');
+  if (releaseBalance) releaseBalance({ balance: 500 });
+});

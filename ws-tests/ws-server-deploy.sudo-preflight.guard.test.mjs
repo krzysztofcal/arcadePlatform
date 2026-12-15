@@ -297,13 +297,21 @@ test("restart gate runbook commands parse and keep the first-deployment safety r
 test("release runs own their hold: prepare refuses foreign holds and fails fast, resume/abort only release their own", async () => {
   const { prepare, prepareStep, resume, abort, readOperation } = await import("../infra/vps/ws-restart-gate.mjs");
   const gate = (line) => (line === "RESTART_SAFE" ? { safe: true, line } : { safe: false, line: `RESTART_BLOCKED ${line}` });
-  // Wait only for running hands (one pot per hand) and transient work; any integrity reason stops at once.
-  assert.equal(prepareStep("hold", gate("drain_inactive,loadedHandsInProgress=2,dbHandsInProgress=2,invalidAmounts=2,restart_not_safe")), "wait");
+  // Wait only for running hands (at most one pot and one version mismatch per hand) and transient work; any integrity reason stops at once.
+  for (const line of [
+    "drain_inactive,loadedHandsInProgress=2,dbHandsInProgress=2,invalidAmounts=2,restart_not_safe",
+    "drain_inactive,loadedHandsInProgress=1,dbVersionMismatches=1",
+    "drain_inactive,loadedHandsInProgress=2,tableCommandsInFlight=2,dbHandsInProgress=2,dbVersionMismatches=2",
+    "drain_inactive,loadedHandsInProgress=1,dbHandsInProgress=2,dbVersionMismatches=2",
+    "drain_inactive,loadedHandsInProgress=2,dbHandsInProgress=2,invalidAmounts=2,dbVersionMismatches=2,restart_not_safe"
+  ]) assert.equal(prepareStep("hold", gate(line)), "wait", line);
   assert.equal(prepareStep("hold", gate("drain_inactive,tableCommandsInFlight=1,restart_not_safe")), "drain");
   for (const line of [
     "drain_inactive,loadedHandsInProgress=1,dbHandsInProgress=1,invalidAmounts=2", "drain_inactive,invalidAmounts=1",
+    "drain_inactive,loadedHandsInProgress=1,dbHandsInProgress=1,dbVersionMismatches=2", "drain_inactive,dbVersionMismatches=1",
+    "drain_inactive,loadedHandsInProgress=1,dbVersionMismatches=unknown",
     "drain_inactive,loadedHandsInProgress=1,balanceMismatches=1", "drain_inactive,loadedHandsInProgress=1,unresolvedRequests=1",
-    "drain_inactive,loadedHandsInProgress=1,dbVersionMismatches=1", "drain_inactive,loadedHandsInProgress=1,missingEscrow=1",
+    "drain_inactive,loadedHandsInProgress=1,missingEscrow=1",
     "drain_inactive,loadedHandsInProgress=1,humanSeatsOpen=1", "closedWithEscrow=1", "dbHandsInProgress=unknown,financial_unverified",
     "http_503", "presence_unverified", "gate_error"
   ]) assert.equal(prepareStep("hold", gate(line)), "stop", line);
@@ -340,7 +348,7 @@ test("release runs own their hold: prepare refuses foreign holds and fails fast,
 
   // Own hold: hold → drain → PREPARED, marker bound to the run and the prepared process.
   reset();
-  assert.equal((await prepare("7", host(["drain_inactive,loadedHandsInProgress=1,dbHandsInProgress=1,invalidAmounts=1", "drain_inactive", "stateWritesInFlight=1", "RESTART_SAFE"]))).line, "PREPARED");
+  assert.equal((await prepare("7", host(["drain_inactive,loadedHandsInProgress=1,dbHandsInProgress=1,invalidAmounts=1,dbVersionMismatches=1", "drain_inactive", "stateWritesInFlight=1", "RESTART_SAFE"]))).line, "PREPARED");
   assert.deepEqual([read(holdFile), readOperation(holdFile)], ["drain\n", { op: "7", pid: "100", stage: "prepared" }]);
   // A rerun of the same run continues while the prepared process still runs; another run or a changed process is refused untouched.
   assert.equal((await prepare("7", host(["RESTART_SAFE"]))).line, "PREPARED");
@@ -378,6 +386,7 @@ test("release runs own their hold: prepare refuses foreign holds and fails fast,
   // Integrity reasons fail fast; timeouts and gate errors also remove only this run's own hold.
   for (const [lines, line] of [
     [["drain_inactive,loadedHandsInProgress=1,balanceMismatches=1"], "RESTART_BLOCKED prepare_hold_stopped,drain_inactive,loadedHandsInProgress=1,balanceMismatches=1"],
+    [["drain_inactive,loadedHandsInProgress=1,dbVersionMismatches=2"], "RESTART_BLOCKED prepare_hold_stopped,drain_inactive,loadedHandsInProgress=1,dbVersionMismatches=2"],
     [["drain_inactive,loadedHandsInProgress=1"], "RESTART_BLOCKED prepare_hold_timeout,drain_inactive,loadedHandsInProgress=1"],
     [["drain_inactive", "tableCommandsInFlight=1"], "RESTART_BLOCKED prepare_drain_timeout,tableCommandsInFlight=1"],
     [[new Error("unreachable")], "RESTART_BLOCKED prepare_hold_stopped,gate_error"]
@@ -445,4 +454,110 @@ test("release runs own their hold: prepare refuses foreign holds and fails fast,
   fs.chmodSync(`${boundary}/ws-hold`, 0o777);
   assert.equal((await prepare("7", host(["RESTART_SAFE"]))).line, "RESTART_BLOCKED hold_path_unprotected");
   fs.chmodSync(`${boundary}/ws-hold`, 0o755);
+});
+
+test("checkGate waits boundedly only for transient blockers while in drain", async () => {
+  const { checkGate } = await import("../infra/vps/ws-restart-gate.mjs");
+  const gate = (line) => (line === "RESTART_SAFE" ? { safe: true, line } : { safe: false, line: `RESTART_BLOCKED ${line}` });
+  const boundary = fs.mkdtempSync(`${os.tmpdir()}/ws-check-gate-`);
+  try {
+    fs.chmodSync(boundary, 0o755);
+    fs.mkdirSync(`${boundary}/ws-hold`, { mode: 0o755 });
+    fs.chmodSync(`${boundary}/ws-hold`, 0o755);
+    const holdFile = `${boundary}/ws-hold/new-hands`;
+    const setHold = (content, mode = 0o644) => {
+      fs.rmSync(holdFile, { force: true });
+      if (content === null) return;
+      fs.writeFileSync(holdFile, content, { mode });
+      fs.chmodSync(holdFile, mode); // writeFileSync mode is masked by the umask; the group/other-writable case must really be 0666
+    };
+    const runCheck = (lines, extra = {}) => {
+      let now = 0;
+      let calls = 0;
+      const sleeps = [];
+      const queue = [...lines];
+      return checkGate({
+        holdFile,
+        holdPath: { expectedUid: process.getuid(), boundary },
+        checkWaitMs: 30000,
+        checkPollMs: 3000,
+        nowMs: () => now,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          now += ms;
+        },
+        gate: async () => {
+          calls += 1;
+          const next = queue.length > 1 ? queue.shift() : queue[0];
+          if (next instanceof Error) throw next;
+          return gate(next);
+        },
+        ...extra
+      }).then((result) => ({ result, calls, now, sleeps }));
+    };
+
+    // Immediate safe result needs no wait.
+    setHold("drain\n");
+    const immediateSafe = await runCheck(["RESTART_SAFE"]);
+    assert.deepEqual(immediateSafe.result, { safe: true, line: "RESTART_SAFE" });
+    assert.equal(immediateSafe.calls, 1);
+    assert.equal(immediateSafe.now, 0);
+
+    // Transient reasons in drain clear within the limit => proceeds.
+    const cleared = await runCheck([
+      "supervisor_sweep,restart_not_safe",
+      "tableCommandsInFlight=1,stateWritesInFlight=2,restart_not_safe",
+      "RESTART_SAFE"
+    ]);
+    assert.deepEqual(cleared.result, { safe: true, line: "RESTART_SAFE" });
+    assert.equal(cleared.calls, 3);
+    assert.deepEqual(cleared.sleeps, [3000, 3000]);
+    assert.equal(cleared.now, 6000);
+
+    // Transient reasons beyond the limit => blocked at the deadline.
+    const timedOut = await runCheck(["supervisor_sweep,restart_not_safe"]);
+    assert.deepEqual(timedOut.result, { safe: false, line: "RESTART_BLOCKED supervisor_sweep,restart_not_safe" });
+    assert.equal(timedOut.calls, 11);
+    assert.equal(timedOut.now, 30000);
+
+    // Final sleep is clamped to the remaining budget.
+    const clamped = await runCheck(["supervisor_sweep,restart_not_safe"], { checkWaitMs: 7000, checkPollMs: 3000 });
+    assert.equal(clamped.result.safe, false);
+    assert.deepEqual(clamped.sleeps, [3000, 3000, 1000]);
+    assert.equal(clamped.now, 7000);
+
+    // Any non-transient reason blocks immediately, even alongside transient reasons.
+    for (const bad of [
+      "supervisor_sweep,humanSeatsOpen=1,restart_not_safe",
+      "drain_inactive",
+      "loadedHandsInProgress=1,restart_not_safe",
+      "dbVersionMismatches=1",
+      "balanceMismatches=1",
+      "presence_unverified",
+      "http_503",
+      new Error("unreachable")
+    ]) {
+      const blocked = await runCheck([bad, "RESTART_SAFE"]);
+      assert.equal(blocked.result.safe, false, String(bad));
+      assert.equal(blocked.calls, 1, String(bad));
+      assert.equal(blocked.now, 0, String(bad));
+    }
+
+    // Switching from transient to non-transient stops immediately on that poll.
+    const becameBad = await runCheck(["supervisor_sweep,restart_not_safe", "supervisor_sweep,humanSeatsOpen=1,restart_not_safe"]);
+    assert.equal(becameBad.result.line, "RESTART_BLOCKED supervisor_sweep,humanSeatsOpen=1,restart_not_safe");
+    assert.equal(becameBad.calls, 2);
+    assert.equal(becameBad.now, 3000);
+
+    // Without a protected drain hold file, transient reasons block immediately.
+    for (const [content, mode] of [[null], ["", 0o644], ["drain\n", 0o666]]) {
+      setHold(content, mode);
+      const noDrain = await runCheck(["supervisor_sweep,restart_not_safe", "RESTART_SAFE"]);
+      assert.equal(noDrain.result.line, "RESTART_BLOCKED supervisor_sweep,restart_not_safe");
+      assert.equal(noDrain.calls, 1);
+      assert.equal(noDrain.now, 0);
+    }
+  } finally {
+    fs.rmSync(boundary, { recursive: true, force: true });
+  }
 });

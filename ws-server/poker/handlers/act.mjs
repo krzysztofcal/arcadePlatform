@@ -23,7 +23,7 @@ async function restoreDurableRuntimeOrReject({ tableId, requestId, ws, connState
   return false;
 }
 
-export async function handleActCommand({ frame, ws, connState, tableManager, ensureTableLoadedErrorMapper, sendError, sendCommandResult, persistMutatedState, restoreTableFromPersisted, broadcastResyncRequired, broadcastStateSnapshots, durableActionRequired = false, durableActionStore = null, scheduleSettledRollover = () => {}, scheduleBotStep = () => {}, klog = () => {} }) {
+export async function handleActCommand({ frame, ws, connState, tableManager, ensureTableLoadedErrorMapper, sendError, sendCommandResult, persistMutatedState, restoreTableFromPersisted, broadcastResyncRequired, broadcastStateSnapshots, durableActionRequired = false, durableActionStore = null, onFreshAction = () => {}, scheduleSettledRollover = () => {}, scheduleBotStep = () => {}, klog = () => {} }) {
   const tableId = frame.__resolvedTableId;
   const handId = typeof frame.payload?.handId === "string" ? frame.payload.handId.trim() : "";
   const action = typeof frame.payload?.action === "string" ? frame.payload.action.trim().toUpperCase() : "";
@@ -161,6 +161,8 @@ export async function handleActCommand({ frame, ws, connState, tableManager, ens
       sendCommandResult(ws, connState, { requestId: frame.requestId ?? null, tableId, status: "rejected", reason: "durable_action_outcome_invalid" });
       return;
     }
+    // Only committed player commands (or accepted in-memory guest actions).
+    if (result.acceptedActionAudit?.isBot === false) onFreshAction();
   }
 
   sendCommandResult(ws, connState, {

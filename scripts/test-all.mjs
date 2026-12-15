@@ -40,6 +40,8 @@ run("node", ["tests/xp-server-migration-notice.test.mjs"], "xp-server-migration-
 run("node", ["tests/xp-core-authoritative-reset.test.mjs"], "xp-core-authoritative-reset");
 run("node", ["tests/xp-game-hook.test.mjs"], "xp-game-hook");
 run("node", ["tests/xp-badge.test.mjs"], "xp-badge");
+run("node", ["--test", "tests/xp-overlay.test.mjs"], "xp-overlay");
+run("node", ["--test", "tests/supabase-auth-email-templates.test.mjs"], "supabase-auth-email-templates");
 run("node", ["tests/check-xpbadge.guard.test.mjs"], "check-xpbadge-guard");
 run("node", ["tests/xp-multigame.test.mjs"], "xp-multigame");
 run("node", ["tests/store-upstash.force-memory-test-mode.behavior.test.mjs"], "store-upstash-force-memory-test-mode");
@@ -163,6 +165,7 @@ run("node", ["tests/profile-avatar.behavior.test.mjs"], "profile-avatar-behavior
 run("node", ["tests/public-profile-xp.e2e.test.mjs"], "public-profile-xp-e2e");
 run("node", ["tests/public-profile-ui.contract.test.mjs"], "public-profile-ui-contract");
 run("node", ["tests/mobile-legal-packaging.test.mjs"], "mobile-legal-packaging");
+run("node", ["tests/legal-shared-script-pin.guard.test.mjs"], "legal-shared-script-pin-guard");
 run("node", ["tests/user-ui-state.behavior.test.mjs"], "user-ui-state-behavior");
 run("node", ["tests/chips-client-cache.behavior.test.mjs"], "chips-client-cache-behavior");
 run("node", ["tests/home-bonuses.contract.test.mjs"], "home-bonuses-contract");

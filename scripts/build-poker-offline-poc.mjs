@@ -65,6 +65,7 @@ const replacements = {
     if (els.rebuyWatchBtn) els.rebuyWatchBtn.hidden = true;
     if (els.rebuyAccountLink) els.rebuyAccountLink.hidden = true;
   `,
+  replayGuest: 'return;',
   refreshRebuyBalance: 'return;',
   persistSocialPreferences: 'return;',
   klog: 'return;'

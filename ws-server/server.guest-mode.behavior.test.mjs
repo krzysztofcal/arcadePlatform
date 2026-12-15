@@ -91,6 +91,7 @@ function createServer({ env = {} } = {}) {
       env: {
         ...process.env,
         PORT: String(port),
+        WS_POKER_LOG_LEVEL: "DEBUG", // This fixture asserts cleanup and bot diagnostics.
         WS_BOT_REACTION_MIN_MS: "0",
         WS_BOT_REACTION_MAX_MS: "0",
         WS_ACCEPTED_BOT_AUTOPLAY_ADAPTER_MODULE_PATH: FIXED_RANDOM_BOT_AUTOPLAY_ADAPTER_URL,
@@ -382,6 +383,14 @@ test("guest live subscription before create join bootstraps the first hand witho
     const bots = state.seats.filter((seat) => seat.isBot);
     assert.deepEqual(bots.map((seat) => seat.seatNo), [2, 3, 4]);
     assert.ok(bots.every((seat) => seat.userId.endsWith(tableId)));
+    assert.equal(state.stacks[guestUserId], 100);
+    assert.equal(state.bigBlind, 2);
+    const denied = nextCommandResultForRequest(ws, "guest-rebuy");
+    sendFrame(ws, {
+      version: "1.0", type: "table_rebuy", requestId: "guest-rebuy",
+      ts: "2026-02-28T00:00:03Z", payload: { tableId, amount: 100 },
+    });
+    assert.equal((await denied).payload.reason, "rebuy_not_allowed");
     assert.deepEqual(await readPersistedFile(filePath), {});
     assert.doesNotMatch(output, /ws_state_persist_start|poker_ledger/);
     ws.close();

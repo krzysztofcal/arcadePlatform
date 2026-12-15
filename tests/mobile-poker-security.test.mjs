@@ -910,7 +910,7 @@ test('JS diagnostics consent UI: consent screen, Account toggle in #privacyRowCr
     return el;
   }
 
-  function createHarness({ pathname, lang = 'en', consentState, setConsentImpl, storage, localMap, fetchImpl, supabaseClient, arcadeApi = true, includePrivacyRow = true }) {
+  function createHarness({ pathname, lang = 'en', consentState, setConsentImpl, analytics, storage, localMap, fetchImpl, supabaseClient, arcadeApi = true, includePrivacyRow = true }) {
     const store = storage || new Map();
     const localStore = localMap || new Map([['lang', lang]]);
     const navTargets = [];
@@ -974,6 +974,7 @@ test('JS diagnostics consent UI: consent screen, Account toggle in #privacyRowCr
       fetch: fetchImpl,
       Capacitor: {
         Plugins: {
+          PokerAnalytics: analytics,
           PokerDiagnostics: {
             async getConsent() { return { ...consentState }; },
             async setConsent(payload) {
@@ -1005,6 +1006,90 @@ test('JS diagnostics consent UI: consent screen, Account toggle in #privacyRowCr
   const flush = async () => {
     for (let i = 0; i < 6; i += 1) await new Promise(setImmediate);
   };
+
+  // The analytics grant is native and independent of existing crash and photo consent.
+  const analyticsCalls = [];
+  let analyticsState = 'unset';
+  const analytics = {
+    async getConsent() { return { granted: analyticsState === 'granted', state: analyticsState }; },
+    async setConsent({ granted }) {
+      analyticsCalls.push(granted);
+      analyticsState = granted ? 'granted' : 'denied';
+      return this.getConsent();
+    },
+  };
+  const existing = new Map([['arcade.consentScreen.v1', 'done']]);
+  // Upgrading after a refusal must not re-prompt or create an analytics choice.
+  const refused = { analytics, localMap: existing, consentState: { eligible: true, state: 'denied' } };
+  const quietUpgrade = createHarness({ ...refused, pathname: '/poker/index.html' });
+  await flush();
+  assert.equal(quietUpgrade.window.PokerAnalyticsAllowed, false);
+  assert.equal(quietUpgrade.document.getElementById('diagnosticsConsentDialog'), null);
+  assert.deepEqual(analyticsCalls, []);
+  const accountAfterRefusal = createHarness({ ...refused, pathname: '/account.html' });
+  await flush();
+  const manual = accountAfterRefusal.document.getElementById('consentAnalytics');
+  assert.equal(manual.checked, false);
+  manual.checked = true;
+  manual.dispatchEvent({ type: 'change' });
+  await flush();
+  assert.equal(accountAfterRefusal.window.PokerAnalyticsAllowed, true);
+  assert.deepEqual(accountAfterRefusal.calls, []);
+  assert.deepEqual(analyticsCalls, [true]);
+
+  analyticsState = 'unset';
+  analyticsCalls.length = 0;
+  const upgrade = createHarness({ pathname: '/poker/index.html', analytics, localMap: existing, consentState: { eligible: true, state: 'granted' } });
+  await flush();
+  assert.equal(upgrade.window.PokerAnalyticsAllowed, false);
+  assert.equal(upgrade.document.getElementById('consentAnalytics').checked, false);
+  upgrade.document.getElementById('consentAcceptAll').click();
+  await flush();
+  assert.equal(upgrade.window.PokerAnalyticsAllowed, true);
+  assert.deepEqual(upgrade.calls, [], 'upgrade never rewrites crash consent');
+  assert.equal(existing.has('arcade.photoConsent.v1'), false);
+
+  const table = createHarness({ pathname: '/poker/table-v2.html', analytics });
+  assert.equal(table.window.PokerAnalyticsAllowed, false, 'no event before native confirmation');
+  await flush();
+  assert.equal(table.window.PokerAnalyticsAllowed, true);
+  const settings = createHarness({ pathname: '/account.html', analytics, consentState: { eligible: false } });
+  await flush();
+  const analyticsToggle = settings.document.getElementById('consentAnalytics');
+  analyticsToggle.checked = false;
+  analyticsToggle.dispatchEvent({ type: 'change' });
+  assert.equal(settings.window.PokerAnalyticsAllowed, false, 'withdrawal cuts off events immediately');
+  await flush();
+  assert.deepEqual(analyticsCalls, [true, false]);
+  assert.deepEqual(settings.calls, []);
+  const afterRevoke = createHarness({ pathname: '/poker/index.html', analytics, localMap: existing });
+  await flush();
+  assert.equal(afterRevoke.window.PokerAnalyticsAllowed, false);
+  assert.equal(afterRevoke.document.getElementById('diagnosticsConsentDialog'), null);
+
+  const optIn = createHarness({ pathname: '/poker/index.html', analytics, consentState: { eligible: true, state: 'unset' } });
+  await flush();
+  optIn.document.getElementById('consentAnalytics').checked = true;
+  optIn.document.getElementById('consentSave').click();
+  await flush();
+  assert.deepEqual(optIn.calls, [{ granted: false }]);
+  assert.equal(optIn.window.PokerAnalyticsAllowed, true);
+  const reject = createHarness({ pathname: '/poker/index.html', analytics, consentState: { eligible: true, state: 'granted' },
+    setConsentImpl: async () => { throw new Error('crash_save_failed'); } });
+  await flush();
+  reject.document.getElementById('consentRejectAll').click();
+  assert.equal(reject.window.PokerAnalyticsAllowed, false);
+  await flush();
+  assert.equal(analyticsState, 'denied', 'crash consent failure cannot prevent analytics withdrawal');
+  const failed = createHarness({ pathname: '/poker/index.html', analytics: {
+    async getConsent() { return { granted: false, state: 'unset' }; },
+    async setConsent() { throw new Error('failed'); },
+  } });
+  await flush();
+  failed.document.getElementById('consentAcceptAll').click();
+  await flush();
+  assert.equal(failed.window.PokerAnalyticsAllowed, false);
+  assert.equal(failed.localStore.has('arcade.consentScreen.v1'), false);
 
   // 1. Consent screen shown on /poker/index.html when unfinished, once per cold start; Back/Privacy/Escape leave choices unset.
   const sharedStorage = new Map();

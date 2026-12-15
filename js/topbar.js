@@ -672,6 +672,31 @@
       invalidateWelcomeBonusBadge();
       refreshWelcomeBonusBadge({ force: true });
     });
+    doc.addEventListener('profile:terms-accepted', function(event){
+      if (!isAuthed()) return;
+      var detail = event && event.detail;
+      if (detail && detail.userId && chipIdentityUserId && detail.userId !== chipIdentityUserId) return;
+      var welcome = detail && detail.welcome && typeof detail.welcome === 'object' ? detail.welcome : null;
+      var outcome = welcome && welcome.outcome;
+      if (outcome === 'granted'){
+        invalidateWelcomeBonusBadge();
+        if (Number.isSafeInteger(welcome.balance) && welcome.balance >= 0){
+          renderChipBadgeBalance(welcome.balance);
+          if (window.UserUiState && typeof window.UserUiState.publish === 'function'){
+            var uiContext = typeof window.UserUiState.getActiveContext === 'function' ? window.UserUiState.getActiveContext() : null;
+            if (uiContext && uiContext.userId && (!detail.userId || uiContext.userId === detail.userId)){
+              window.UserUiState.publish(uiContext.userId, 'chips', { balance: welcome.balance }, Date.now());
+            }
+          }
+        }
+        refreshChipBadge();
+        refreshWelcomeBonusBadge({ force: true });
+      } else if (outcome === 'already_claimed' || outcome === 'unknown'){
+        refreshChipBadge();
+        invalidateWelcomeBonusBadge();
+        refreshWelcomeBonusBadge({ force: true });
+      }
+    });
     if (window.UserUiState && typeof window.UserUiState.onChange === 'function'){
       window.UserUiState.onChange(function(detail){
         if (detail && detail.slice === 'chips' && detail.value) renderChipBadgeBalance(detail.value.balance, 'ready');

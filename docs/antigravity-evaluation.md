@@ -339,6 +339,11 @@ than retrying indefinitely.
 - Quality: the lobby classifies tables as join, view or unavailable from the loaded progression data. The table screen gets a view-only mode (no Join, intro, auto-join or rejoin) with a notice, and there are EN/PL strings and 182/182 targeted tests. agy replaced the old locked-tier "Open"/Join assertions on purpose, because the contract changed. It did not check the Android render. The coordinator's screenshot from packaged assets showed that `mobile.css` loads before `poker.css`, so the view-only grid and the secondary button were overridden. The coordinator fixed this in `843a24a8` by moving four rules.
 - Independent review was agy-review (gemini-4-hydrogen-high), with one round and NO_FINDINGS. The reviewer and the author were both Antigravity, so this review was less independent than a Codex backup. Coordinator time was about 60 min, including screenshots and two Internal releases (estimate). Coordinator tokens unknown.
 
+### Guest replay rollout check · #1510 (Codex)
+
+- Antigravity checked compatibility from supplied context, with no edits. Accepted on the first attempt. Codex checked the baseline panel visibility condition and confirmed that disabling canRebuy would hide the lobby exit in that panel on old clients. Server switch deferred.
+- External elapsed time 18.278 s in parallel, no observed delay. Coordinator overhead estimated at one minute for inspection and verification. Worker-reported timing, both token counts and net savings unknown. No retries or rework.
+
 ### Attempt 39 — PR risk tiers and T0 gate, PRs #1499, #1500, #1501 (Claude Code)
 
 - Roles: implementation by Antigravity; coordination, review routing, integration and four small fixes by Claude Code (the `?` glob, two non-ASCII matching fixes, one guard test). Token figures are Antigravity CLI-reported totals.
@@ -358,3 +363,59 @@ than retrying indefinitely.
   - The fix commits then got an OWNER-requested Codex review (`gpt-6.3-astra`), three rounds: a P1 and a P2 in non-ASCII path matching, and a P2 in the guard test. The coordinator fixed them so that non-ASCII paths are never T0 and never treated as owned.
   - #1500 and #1501: one Claude Code round each, P0–P2 0.
 - Coordinator overhead: about 4 h, including the post-merge diagnosis and a squash-merge restack (estimate). Coordinator tokens unknown. The auto-mode classifier blocked the coordinator from editing the merge rules in `AGENTS.md`/`CLAUDE.md`, so that text stays with the OWNER.
+
+### Attempt 40 — #1512 automatic Welcome Bonus on first eligible onboarding (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/auto-welcome-1512`, two runs (implementation `387ead2c`, review follow-up `b427d5bb`). Both DONE without blockers.
+- Verified by the coordinator: server diff read in full (eligibility proof, `claimBonusCampaign` reuse with campaign type/policy pins, per-user advisory lock shared with legacy `claimWelcomeBonus`); related tests rerun locally, 142 pass, 2 skipped (need `CHIPS_MIGRATIONS_TEST_DB_URL`). No pre-existing assertion removed; the two changed assertions were agy's own from run 1 and were tightened. No fixture literals in production code. One go-gate denial (local `psql` probe).
+- Quality issues: run 1 left a double settle/emit after a failed POST and a duplicate campaign refresh on the account page (both P3, found by independent review round 1).
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 two P3 (accepted, fixed by agy), round 2 NO_FINDINGS.
+- Token usage (agy report): run 1 total 1,115,625 (input 999,605, output 116,020, thinking 67,123); run 2 total 1,205,089. Coordinator tokens unknown.
+- Run 3 (`adfaf12e`), after the OWNER's Stage test found 40001 "Account lifecycle busy" and an unresponsive-looking terms button: lifecycle lock via `assertAccountActive` in both claim paths, bounded 40001 retry, busy dialog buttons. Related tests 202 pass, 2 skipped. Review round 3 NO_FINDINGS (one agy-review parse error, retried once). Run 3 token usage unknown (the wrapper could not parse the report).
+- Lesson: local tests did not reproduce the trigger try-lock on a brand-new account; only the real Stage onboarding did.
+- Coordinator overhead about 1 h 15 min (estimate).
+
+### Attempt 41 — #1517 onboarding speed-up package 1 (A2, B1, B2, B3) (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/onboarding-perf-1517`, four runs: implementation (`606257a0`, `891cd281`, `7f28ab0a`, `b6d023d5`), backward-compat fix (`ca80c14d`), review round 1 fixes (`45e75e45`), review round 2 fixes (`417c2369`). All DONE without blockers.
+- Verified by the coordinator: diff read, related tests rerun locally (213 pass), no pre-existing assertion weakened (changed assertions moved to the new `welcome-auto` endpoint and got stricter).
+- Quality issues caught by the coordinator: B3 first broke installed Android 1.0.11/1.0.12, which never call `welcome-auto`; fixed by an opt-in `welcomeMode:"deferred"`. Caught by independent review: P2 pending check inside the terms transaction could silently roll back the receipt; P2 recovery flag stored before the response; two P3.
+- Finding: the ~1.1 s cold "JWT" time in Production was the first Postgres connection (account-active check), not verification; B2 only helps asymmetric tokens.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 one P2 + one P3, round 2 one P2 + one P3 (all accepted and fixed), round 3 NO_FINDINGS.
+- Token usage: see agy reports (runs 2–4 unknown where the wrapper could not parse). Coordinator overhead about 1 h 30 min (estimate).
+
+### Attempt 42 — #1517 B4 first-login request pile-up (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/first-login-b4-1517`, two runs (`7436710a`, review fixes `a903d4db`). DONE, no blockers. One go-gate denial (agy tried a local `psql` cluster; PGlite SQL tests ran instead).
+- Verified by the coordinator: production diff (~160 lines) read in full; related XP/UGC/UI tests 189/190 locally, the one failure (`tests/xp-overlay.test.mjs`) also fails on clean `main`; no assertion removed.
+- Root cause came from coordinator measurements on Stage (four parallel `calculate-xp` status calls of 10–16 s each with writes); agy implemented the plan without scope creep.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 two P3 (auth fast path user/TTL check, cache generation vs awards), fixed; round 2 NO_FINDINGS.
+- Token usage run 1: total 1,726,740 (input 1,613,756, output 112,984, thinking 83,330). Run 2 unknown. Coordinator overhead about 45 min (estimate).
+
+### Attempt 43 — #1525 WS restart gate waits on dbVersionMismatches while hands run (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/ws-gate-1525`, one run (`cca09c02`), DONE. Investigation first: the mismatch is a snapshot race in `buildNewHandsHoldStatus` (in-memory persisted version vs the DB read across three awaited queries) that converges once hands settle under hold; then an 8-line gate change, tests and runbook update.
+- Verified by the coordinator: diff read; gate tests 7/7 rerun locally; two assertions changed, both extended to include `dbVersionMismatches` (none weakened).
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 NO_FINDINGS.
+- Coordinator overhead about 30 min including the Production diagnosis (estimate). Token usage in the agy report.
+
+### Attempt 44 — #1511 web analytics inspection (Codex)
+
+- Antigravity read supplied excerpts only and made no edits. One pass in 18.606 s, measured externally. A shell separator typo caused a harmless missing-file warning while preparing excerpts. No retry.
+- Codex confirmed the second unfiltered Google tag configuration and missing withdrawal handling in the original code. The resulting fix covers both copies of the consent service. Estimated coordinator inspection and verification time was one minute, in parallel with other work. No observed delay. Worker-reported timing, both token counts and net savings unknown.
+
+### Attempt 44 — #1517 B5a fewer round trips in the automatic Welcome Bonus grant (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/welcome-b5a-1517`, two runs. Run 1 (`f92833a8`) also rewrote the shared ledger `postTransaction` (idempotency replay storage, account creation CTE, unlocked actor check) against the task's "only if provably equivalent" rule; the coordinator rejected it and run 2 (`0adf343c`) reverted `chips-ledger.mjs` to `main`.
+- Result: statements per `tryFirstWelcome` 26 → 12 (deletion off) and 33 → 19 (deletion on), measured on a disposable PostgreSQL 17 cluster.
+- Verified by the coordinator: diff read, related tests 105/105 locally, no assertion removed, lock key and order checked against `shared/account-deletion.mjs`.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 one P2 and one P3, both rejected with code evidence (default `requireAccountActive=true`; injected seam only). Loop stopped (all rejected).
+- Lesson: state "shared money path is off limits" explicitly in performance tasks.
+
+### Attempt 45 — #1314 stop pinning SRI of `profile-client.js` on active legal pages (Claude Code)
+- Delegation: agy CLI, `gemini-4-hydrogen-high`, branch `agy/legal-sri-1314`, one run (`1b71f70a`), DONE, zero go-gate denials.
+- Change: integrity attribute removed from the `/js/profile-client.js` tag in the four active legal aliases only (versioned files untouched); new guard test `tests/legal-shared-script-pin.guard.test.mjs` (in `test-all`) blocks pins in the aliases and in any version after Terms a5 / Privacy a12.
+- Verified by the coordinator: diff read in full; guard 3/3, `mobile-legal-packaging` 6/6, `public-profile-ui.contract` 15/15 and syntax check rerun locally; no assertion removed or weakened; no fixture values in production files.
+- Token usage: total 277,633 (input 259,301, output 18,332, thinking 11,986). Coordinator overhead about 15 min (estimate).
+
+### Attempt 46 — PR Risk Gate T0 lanes: docs, tests, frontend (Claude Code)
+- Delegation: agy CLI, `gemini-4-hydrogen-high`, branch `agy/pr-gate-t0-lanes`, three runs (`84a7a5c3` implementation, `332053c3` coordinator fixes: review trigger, extra DOM sinks, legal specs; `ae872815` review fixes: rename out of tests lane, CODEOWNERS directory variants, frontend patterns). DONE each run, zero go-gate denials.
+- Coordinator review caught that OWNER approval could never re-run the gate (missing `pull_request_review` trigger). The coordinator fixed review rounds 2–3 directly (frontend regexes, joined-line check).
+- Verified by the coordinator: diffs read in full; changed assertions were intentional reclassifications (`specs/foo/plan.md` T1→T0, consistency test widened, moved rename test) and none were weakened; `pr-risk-tier` 12/12, `release-train-report` 4/4, syntax check pass.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 three P1 + one P3, round 2 two P1, round 3 one P1; all accepted and fixed. Loop ended at 3 rounds. Residual risk accepted: obfuscated frontend code that a denylist cannot catch.
+- Token usage run 1: total 558,871 (input 455,417, output 103,454, thinking 75,052); runs 2–3 in the agy reports. Coordinator overhead about 1 h 15 min (estimate).

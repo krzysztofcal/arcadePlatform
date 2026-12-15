@@ -21,6 +21,7 @@
   <script src="/js/auth/supabase-config.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js" defer></script>
   <script src="/js/profile-avatar-catalog.js" defer></script>
+  <script src="/js/poker-events.js" defer></script>
   <script src="/js/auth/supabaseClient.js" defer></script>
   <script src="/js/profile-onboarding.js" defer></script>
   <script src="/js/build-info.js" defer></script>
@@ -29,6 +30,10 @@
   <link rel="stylesheet" href="/poker/poker-v2.css">
   <link rel="stylesheet" href="/css/ugc.css">
   <script src="/js/ugc-client.js" defer></script>
+  <link rel="stylesheet" href="/js/vendor/klaro/klaro.css">
+  <script src="/js/klaro-config.js" defer></script>
+  <script src="/js/vendor/klaro/klaro.js" defer></script>
+  <script src="/js/consent-services.js" defer></script>
   <script src="/poker/poker-v2.js" defer></script>
 </head>
 <body>
@@ -400,6 +405,12 @@
         <div class="poker-rebuy-panel__balance" id="pokerV2RebuyBalance">Buy-in: Loading…</div>
         <div class="poker-rebuy-panel__actions">
           <button type="button" class="poker-live-btn poker-live-btn--accent" id="pokerV2RebuyBtn">Buy in</button>
+          <div class="poker-guest-invite" id="pokerGuestInvite" hidden>
+            <div class="poker-guest-invite__divider" data-i18n="pokerGuestOr">or</div>
+            <strong data-i18n="pokerGuestOnline">Ready to play against real players?</strong>
+            <p class="poker-rebuy-panel__copy" id="pokerGuestInviteCopy"></p>
+            <button type="button" class="poker-live-btn" id="pokerGuestSignIn" data-i18n="signInOrCreateAccount">Create account or sign in</button>
+          </div>
           <button type="button" class="poker-live-btn" id="pokerV2RebuyLobbyBtn">Return to lobby</button>
           <button type="button" class="poker-live-btn poker-rebuy-panel__watch" id="pokerV2RebuyWatchBtn">Keep watching</button>
         </div>

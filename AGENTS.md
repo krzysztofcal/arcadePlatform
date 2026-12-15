@@ -28,6 +28,7 @@ This is a real-time gaming platform (poker + arcade), not a typical CRUD app.
 - **DB Stage Migrations**: `.github/workflows/db-stage-apply-pr.yml` (wymaga jawnego `workflow_dispatch` z `main`, operacja `apply` uruchamiana przez OWNERA dla dokładnego zatwierdzonego `sourceSha` i zestawu migracji w środowisku `stage-automation`).
 - **Release Record**: `.github/workflows/release-record.yml` (rejestr wersji; `publish=true` requires direct OWNER dispatch or the verified OWNER WWW publication chain; never deploys).
 - **Android / Google Play**: Separate publishing track with independent review and signing.
+  - **Excluded markets (mandatory reminder):** Google Play classifies Arcade Poker as simulated gambling (Play notice of 14 Dec 2026). Whenever you prepare or ask the OWNER for any Play change touching distribution (new track or release, country/region targeting, production rollout, store listing, pricing, appeals), remind the OWNER to keep **Algeria, Iran, South Korea, Libya, Qatar, Syria and Yemen** excluded on every track and not to appeal without a Korean GRAC rating. Details: [docs/google-play-production-internal.md](docs/google-play-production-internal.md#excluded-markets).
 
 ### OWNER device for manual steps
 - The OWNER performs OWNER-only manual steps (Netlify discard/publish scripts, `gh`, Supabase CLI) from an **Android phone in Termux**, not a desktop. `netlify`, `supabase`, `gh` and `git` are already logged in there; Node may need `pkg install nodejs`. Mobile GitHub UI covers workflow dispatch and Environment approval.
@@ -44,9 +45,11 @@ This is a real-time gaming platform (poker + arcade), not a typical CRUD app.
 
 ### PR risk tiers and T0 auto-merge
 
-**PR_T0_AUTOMERGE_ENABLED: false**
+**PR_T0_AUTOMERGE_ENABLED: true** (OWNER decision 2026-12-15: docs, tests and frontend lanes; effective only while `PR_RISK_GATE_MODE` is `enforce`)
 
 - Every PR to `main` gets a `PR Risk Gate` comment with its tier ([runbook](docs/pr-risk-gate.md)). T1 and T2 keep the OWNER code-owner review.
+- T0 lanes ([runbook](docs/pr-risk-gate.md)): **docs** (agent log, `docs/*-plan.md`/`*-audit.md`, non-operational and non-legal `specs/**/*.md`), **tests** (newly added `tests/**` files and pure `run(...)` additions to `scripts/test-all.mjs`) and **frontend** (`css/`, non-sensitive `js/`, raster images in `assets/`/`img/`, at most 10 files / 300 lines, content-checked). Everything else, including AGENTS.md, CLAUDE.md, skills.md, runbooks, workflows, server code, money, auth, consent and legal paths, stays T1/T2.
+- Before every WWW Candidate handoff, the agent runs `scripts/ops/release-train-report.mjs` for the release range and reports its "Merged through the T0 lanes" section to the OWNER, so lane merges are reviewed before Publish.
 - While the switch above is `true` and the repository variable `PR_RISK_GATE_MODE` is `enforce`, the coordinating agent may enable auto-merge (`ghx pr merge <n> --auto --squash`) as `arcade-code-agent[bot]` only when the current gate comment for the exact head SHA says T0 and auto-merge eligible. The PR body must hold a `pr-risk-review` record for that head with zero P0/P1/P2 from the independent review this file requires; any later push needs a new record.
 - Never for T1/T2, never with admin bypass, a direct merge call or OWNER credentials, and never in a PR that also changes the gate, CODEOWNERS or rulesets. A red or missing gate is a STOP. Only the OWNER changes the switch.
 

@@ -4,9 +4,28 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { classifyCiImpact } from '../ci-impact.mjs';
-import { classifyPath, classifyPr } from './pr-risk-tier.mjs';
+import { classifyPath, classifyPathDetail, classifyPr } from './pr-risk-tier.mjs';
 
 const CI_DOMAINS = ['core', 'web', 'chips_db', 'ws_poker', 'games', 'infra'];
+const LANE_ORDER = ['docs', 'tests', 'frontend'];
+
+function commitT0Lanes(fileItems) {
+  if (!Array.isArray(fileItems) || fileItems.length === 0) return [];
+  const lanes = new Set();
+  for (const item of fileItems) {
+    const cur = classifyPathDetail(item.filename);
+    if (cur.tier !== 'T0' || !cur.lane) return [];
+    if (item.previous_filename) {
+      const prev = classifyPathDetail(item.previous_filename);
+      if (prev.tier !== 'T0' || prev.lane === 'tests' || prev.lane !== cur.lane) return [];
+    }
+    if (cur.lane === 'tests' && item.filename !== 'scripts/test-all.mjs' && (item.status !== 'added' || item.previous_filename)) {
+      return [];
+    }
+    lanes.add(cur.lane);
+  }
+  return LANE_ORDER.filter((l) => lanes.has(l));
+}
 
 function runGit(args, cwd) {
   const res = spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -129,6 +148,7 @@ export function generateReleaseTrainReport({ from, to = 'origin/main', cwd = pro
     const t2Files = fileItems
       .filter((item) => classifyPath(item.filename) === 'T2' || (item.previous_filename && classifyPath(item.previous_filename) === 'T2'))
       .map((item) => item.previous_filename ? `${item.previous_filename} -> ${item.filename}` : item.filename);
+    const t0Lanes = commitT0Lanes(fileItems);
 
     commits.push({
       sha,
@@ -139,11 +159,13 @@ export function generateReleaseTrainReport({ from, to = 'origin/main', cwd = pro
       impact,
       areas: formatAreas(impact),
       t2Files,
+      t0Lanes,
     });
   }
 
   const wsDeployCommits = commits.filter((c) => c.impact.deploy_ws);
   const t2Commits = commits.filter((c) => c.tier === 'T2');
+  const t0LaneCommits = commits.filter((c) => c.t0Lanes.length > 0);
   const wwwChanges = commits.some((c) => c.impact.web);
   const migrations = [...allMigrations].sort();
 
@@ -196,6 +218,15 @@ export function generateReleaseTrainReport({ from, to = 'origin/main', cwd = pro
     }
   }
 
+  lines.push('', '## Merged through the T0 lanes (no OWNER code review)', '');
+  if (t0LaneCommits.length === 0) {
+    lines.push('None.');
+  } else {
+    for (const c of t0LaneCommits) {
+      lines.push(`- ${c.pr} (\`${c.shortSha}\`, lanes: ${c.t0Lanes.join(', ')}): ${escapeCell(c.title)}`);
+    }
+  }
+
   lines.push('', '## WWW changes', '');
   lines.push(wwwChanges ? 'yes' : 'no');
 
@@ -207,6 +238,7 @@ export function generateReleaseTrainReport({ from, to = 'origin/main', cwd = pro
     tierCounts,
     wsDeployNeeded: wsDeployCommits.length > 0,
     migrations,
+    t0LaneCommits,
     wwwChanges,
   };
 }

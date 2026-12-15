@@ -124,9 +124,35 @@ const ANON_CONVERSION_SCRIPT = `
   return {converted, currentUserTotal, anonTotal, 0}
 `;
 
-export async function migrateAnonXpToUser({ store, namespace, anonId, userId, conversionCap, leaderboardAllTimeKey = null, leaderboardHiddenKey = null, beginSql }) {
+async function readAnonConversionCheck({ store, namespace, anonId, userId }) {
+  const anonTotalKey = createXpLedgerKeys({ namespace, anonymous: true }).total(anonId);
+  const userKeys = createXpLedgerKeys({ namespace });
+  const markerKey = userKeys.migration(anonId, userId);
+  const userMarkerKey = userKeys.userMigration(userId);
+  const values = typeof store.mget === "function"
+    ? await store.mget([anonTotalKey, userMarkerKey, markerKey])
+    : await Promise.all([store.get(anonTotalKey), store.get(userMarkerKey), store.get(markerKey)]);
+  return {
+    anonTotal: Math.max(0, Math.floor(Number(values?.[0]) || 0)),
+    alreadyConverted: values?.[1] != null || values?.[2] != null,
+  };
+}
+
+export async function migrateAnonXpToUser({ store, namespace, anonId, userId, conversionCap, leaderboardAllTimeKey = null, leaderboardHiddenKey = null, beginSql, onlyIfPending = false }) {
   if (!anonId || !userId || anonId === userId) {
     return { converted: 0, userTotal: null, anonTotal: 0, alreadyConverted: false };
+  }
+  const normalizedCap = Math.max(0, Number(conversionCap) || 0);
+  if (onlyIfPending) {
+    const check = await readAnonConversionCheck({ store, namespace, anonId, userId });
+    if (check.alreadyConverted || check.anonTotal <= 0 || normalizedCap <= 0) {
+      return {
+        converted: 0,
+        userTotal: null,
+        anonTotal: check.alreadyConverted ? 0 : check.anonTotal,
+        alreadyConverted: check.alreadyConverted,
+      };
+    }
   }
   const { guardedRedisEval } = await import("./store-upstash.mjs");
   const result = await guardedRedisEval({ store, userIds: [anonId, userId], anonymousIds: [anonId], beginSql, script: ANON_CONVERSION_SCRIPT, keys: [
@@ -136,7 +162,7 @@ export async function migrateAnonXpToUser({ store, namespace, anonId, userId, co
       createXpLedgerKeys({namespace}).userMigration(userId),
       ...(leaderboardAllTimeKey ? [leaderboardAllTimeKey] : []),
       ...(leaderboardAllTimeKey && leaderboardHiddenKey ? [leaderboardHiddenKey] : []),
-    ], args: [String(Math.max(0, Number(conversionCap) || 0)), leaderboardAllTimeKey ? userId : "", isXpV3(namespace) ? "604800" : "0"] });
+    ], args: [String(normalizedCap), leaderboardAllTimeKey ? userId : "", isXpV3(namespace) ? "604800" : "0"] });
   return {
     converted: Math.max(0, Math.floor(Number(result?.[0]) || 0)),
     userTotal: Math.max(0, Math.floor(Number(result?.[1]) || 0)),

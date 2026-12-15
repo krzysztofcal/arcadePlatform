@@ -1,3 +1,4 @@
+import { publishAlpha } from './play-alpha.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { appendFile, readFile } from 'node:fs/promises';
@@ -28,9 +29,12 @@ function requireThat(ok, code) {
 }
 
 export function parseRequest(r) {
+  const alpha = r?.track === 'alpha';
   requireThat(r && Object.keys(r).sort().join(',') ===
-    'aabSha256,artifactDigest,artifactId,previousVersionCode,runId,sourceSha,versionCode,versionName' &&
-    [r.runId,r.artifactId,r.previousVersionCode,r.versionCode].every(positive) &&
+    'aabSha256,artifactDigest,artifactId,previousVersionCode,runId,sourceSha,' +
+    (alpha ? 'track,' : '') + 'versionCode,versionName' &&
+    [r.runId,r.artifactId,r.versionCode].every(positive) &&
+    (positive(r.previousVersionCode) || (alpha && r.previousVersionCode === 0)) &&
     r.previousVersionCode < r.versionCode && r.versionCode <= 2100000000 &&
     matches(r.versionName,versionName) && matches(r.sourceSha,/^[a-f0-9]{40}$/) &&
     [r.artifactDigest,r.aabSha256].every(value => matches(value,sha256)), 'request_invalid');
@@ -147,10 +151,12 @@ async function main(mode) {
   ]);
   requireThat(environmentFailures(settings,branches,owner).length === 0,'environment_protection_invalid');
   const r = parseRequest(JSON.parse(process.env.PLAY_REQUEST));
+  const alpha = r.track === 'alpha';
+  requireThat(process.env.PLAY_TRACK === (alpha ? 'alpha' : 'internal'),'track_input_mismatch');
   await requireSource(r);
   if (mode === 'preflight') {
     await appendFile(process.env.GITHUB_OUTPUT,'digest=' + digest(r) + '\n');
-    await appendFile(process.env.GITHUB_STEP_SUMMARY,'## OWNER approval for Arcade Poker Internal only\n\n' +
+    await appendFile(process.env.GITHUB_STEP_SUMMARY,'## OWNER approval for Arcade Poker ' + (alpha ? 'ALPHA (closed testing)' : 'Internal') + ' only\n\n' +
       'Request SHA-256 `' + digest(r) + '`\n\n```json\n' + JSON.stringify(r,null,2) + '\n```\n');
     return;
   }
@@ -161,14 +167,22 @@ async function main(mode) {
   const name = bundleName(r);
   const binary = await readFile(join(dir,name));
   requireThat(checksum(binary) === r.aabSha256,'prepared_aab_mismatch');
+  if (alpha) console.log('alpha_authenticating');
   const transport = await publisherTransport(JSON.parse(process.env.PLAY_PRODUCTION_INTERNAL_JSON),credential,packageName);
+  if (alpha) {
+    // Only fixed stage markers, never provider messages, edit IDs or credentials.
+    const state = await publishAlpha(r,transport,binary,stage => console.log('alpha_' + stage));
+    await appendFile(process.env.GITHUB_STEP_SUMMARY,'ALPHA ' + state + ' ' + digest(r) + '\n');
+    return;
+  }
   await publishInternal(r,transport,binary);
   await appendFile(process.env.GITHUB_STEP_SUMMARY,'PRODUCTION_INTERNAL_PUBLISHED ' + digest(r) + '\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv[2]).catch(error => {
-    console.error(matches(error?.message,/^[a-z][a-z0-9_]{2,80}$/) ? error.message : 'production_internal_unconfirmed');
+    console.error(matches(error?.message,/^[a-z][a-z0-9_]{2,80}$/) ? error.message :
+      (process.env.PLAY_TRACK === 'alpha' ? 'alpha_unconfirmed' : 'production_internal_unconfirmed'));
     process.exitCode = 1;
   });
 }

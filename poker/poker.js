@@ -970,6 +970,16 @@
     return fallback || key;
   }
 
+  function tf(key, values, fallback){
+    if (window.I18N && typeof window.I18N.format === 'function'){
+      var formatted = window.I18N.format(key, values);
+      if (formatted) return formatted;
+    }
+    return (fallback || key).replace(/\{([a-zA-Z0-9_]+)\}/g, function(match, name){
+      return values && values[name] != null ? String(values[name]) : match;
+    });
+  }
+
   function decodeBase64Url(str){
     var base64 = str.replace(/-/g, '+').replace(/_/g, '/');
     var pad = base64.length % 4;
@@ -1466,7 +1476,35 @@
   }
 
   // ========== LOBBY PAGE ==========
+  function takeGuestReplay(){
+    try {
+      var raw = window.sessionStorage.getItem('poker:guestReplay');
+      if (!raw) return null;
+      window.sessionStorage.removeItem('poker:guestReplay');
+      var intent = JSON.parse(raw);
+      var navigation = window.performance.getEntriesByType('navigation')[0];
+      if (!navigation || navigation.type !== 'navigate' || !intent.nonce ||
+          intent.nonce !== new URLSearchParams(window.location.search).get('guestReplay')) return null;
+      return intent;
+    } catch (_err){ return null; }
+  }
+
+  function matchesGuestReplay(intent){
+    try {
+      var session = JSON.parse(window.sessionStorage.getItem('poker:guestSession'));
+      return intent.until > Date.now() && session && session.expiresAt > Date.now() &&
+        session.token && session.tableId === intent.tableId;
+    } catch (_err){ return false; }
+  }
+
   function initLobby(){
+    var guestReplay = takeGuestReplay();
+    var guestStarting = false;
+    window.addEventListener('pagehide', function(){ // xp-lifecycle-allow:poker-lobby-guest(2027-01-01)
+      guestReplay = null;
+      guestStarting = false;
+      if (guestPlayBtn) setLoading(guestPlayBtn, false);
+    });
     if (window.SupporterShop){
       var shopButton = document.getElementById('pokerSupporterShop');
       var heading = document.querySelector('#pokerModesView h1');
@@ -1707,6 +1745,9 @@
     var welcomeFlyin = document.getElementById('welcomeFlyin');
     var welcomeFlyinTimer = null;
     var welcomePending = false;
+    var welcomeOnboardingPending = false;
+    var welcomeStatusMode = '';
+    var welcomeConfirmedUsers = Object.create(null);
     var progressionRoadmap = document.getElementById('pokerProgressRoadmap');
     var progressionBankroll = document.getElementById('pokerProgressBankroll');
     var progressionCelebration = document.getElementById('pokerProgressCelebration');
@@ -2060,7 +2101,7 @@
 
     function showWelcomeFlyin(amount){
       clearWelcomeFlyin();
-      if (!welcomeFlyin || document.hidden || reducedMotion.matches) return;
+      if (!welcomeFlyin || document.hidden || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
       welcomeFlyin.querySelector('strong').textContent = '+' + formatChips(amount) + ' CH';
       welcomeFlyin.hidden = false;
       if (typeof welcomeFlyin.showPopover === 'function') welcomeFlyin.showPopover();
@@ -2071,6 +2112,29 @@
       if (!welcomeBonusStatus) return;
       welcomeBonusStatus.hidden = !message;
       welcomeBonusStatus.textContent = message || '';
+    }
+
+    function claimWelcomeConfirmedOnce(userId){
+      if (!userId) return false;
+      if (welcomeConfirmedUsers[userId]) return false;
+      var storageKey = 'arcade:welcome-confirmed:' + userId;
+      try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function' && localStorage.getItem(storageKey) === '1'){
+          welcomeConfirmedUsers[userId] = true;
+          return false;
+        }
+        welcomeConfirmedUsers[userId] = true;
+        if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function'){
+          localStorage.setItem(storageKey, '1');
+        }
+      } catch (_err){
+        welcomeConfirmedUsers[userId] = true;
+      }
+      return true;
+    }
+
+    function isWelcomeOnboardingPending(){
+      return welcomeOnboardingPending || !!(lobbyIdentity && window.ArcadeTerms && typeof window.ArcadeTerms.isWelcomePending === 'function' && window.ArcadeTerms.isWelcomePending(lobbyIdentity));
     }
 
     async function claimWelcomeBonus(){
@@ -2097,6 +2161,8 @@
         // Only an explicit POST receipt can confirm a reward; GET disappearance cannot.
         if (result && result.claimed === true && Number.isSafeInteger(result.amount) && result.amount > 0){
           setWelcomeBonusBannerVisible(false);
+          claimWelcomeConfirmedOnce(lobbyIdentity);
+          welcomeStatusMode = 'granted';
           showWelcomeStatus('WELCOME BONUS · +' + formatChips(result.amount) + ' CH · REWARD CLAIMED');
           if (document.activeElement === welcomeBonusClaimBtn && welcomeBonusStatus) welcomeBonusStatus.focus({ preventScroll: true });
           showWelcomeFlyin(result.amount);
@@ -2131,6 +2197,13 @@
 
     async function refreshWelcomeBonusBanner(force, allowPending){
       if (!lobbyAuthenticated) return null;
+      if (isWelcomeOnboardingPending() && allowPending !== true){
+        welcomeStatusMode = 'pending';
+        setWelcomeBonusBannerVisible(false);
+        showWelcomeStatus(t('welcomeBonusPending', 'Checking your Welcome Bonus…'));
+        updateBonusDot();
+        return null;
+      }
       if (!window.ChipsClient || typeof window.ChipsClient.fetchBonusCampaigns !== 'function'){
         setWelcomeBonusBannerVisible(false);
         dailyLoadError = true;
@@ -2154,7 +2227,14 @@
           if (welcomeBonusBanner && status && status.eligible){
             welcomeBonusBanner.querySelector('strong').textContent = 'Your ' + formatChips(status.amount) + ' CH Welcome Bonus is ready.';
           }
-          setWelcomeBonusBannerVisible(!!(status && status.eligible && !status.alreadyClaimed));
+          var canClaimWelcome = !!(status && status.eligible && !status.alreadyClaimed);
+          setWelcomeBonusBannerVisible(canClaimWelcome);
+          if (canClaimWelcome && welcomeStatusMode === 'recovery'){
+            showWelcomeStatus(t('welcomeBonusRecovery', 'Automatic Welcome Bonus did not complete. You can claim it manually below.'));
+          } else if (!canClaimWelcome && (welcomeStatusMode === 'pending' || welcomeStatusMode === 'recovery')){
+            welcomeStatusMode = '';
+            showWelcomeStatus('');
+          }
           renderDailyBonus();
           scheduleDailyReset();
           return payload;
@@ -2573,11 +2653,14 @@
 
     function setLobbyIdentity(identity){
       if (lobbyIdentity === identity) return;
+      guestReplay = null;
       lobbyIdentity = identity;
       lobbyIdentityGeneration += 1;
       invalidateBonusCampaigns();
       bonusCampaignsState = null;
       clearWelcomeFlyin();
+      welcomeOnboardingPending = false;
+      welcomeStatusMode = '';
       showWelcomeStatus('');
       welcomePending = false;
       if (welcomeBonusClaimBtn) welcomeBonusClaimBtn.textContent = 'Claim bonus';
@@ -2606,7 +2689,12 @@
 
     async function checkAuth(){
       var checkGeneration = ++authCheckGeneration;
-      var token = await getAccessToken();
+      var bridge = getAuthBridge();
+      var token = null;
+      try {
+        if (bridge) token = await bridge.getAccessToken();
+        else guestReplay = null;
+      } catch (_err){ guestReplay = null; }
       if (checkGeneration !== authCheckGeneration) return false;
       if (!token){
         lobbyAuthenticated = false;
@@ -2632,8 +2720,12 @@
         } else {
           applyLobbyHash();
         }
+        var intent = guestReplay;
+        guestReplay = null;
+        if (intent && matchesGuestReplay(intent)) playAsGuest(intent);
         return false;
       }
+      guestReplay = null;
       // JWT subject is UI identity only; all authorization remains server-side.
       lobbyAuthenticated = true;
       setLobbyIdentity(getUserIdFromToken(token) || token);
@@ -2904,7 +2996,7 @@
 
 
 
-    function storeGuestSession(data){
+    function storeGuestSession(data, replay){
       if (!data || !data.token || !data.tableId) return false;
       try {
         window.sessionStorage.setItem("poker:guestSession", JSON.stringify({
@@ -2913,6 +3005,7 @@
           guestId: data.guestId || data.userId || null,
           nickname: data.nickname || null,
           expiresAt: Date.now() + Math.max(1, Number(data.expiresInSec || 1800)) * 1000,
+          replay: replay,
           createPending: true
         }));
         return true;
@@ -2921,7 +3014,12 @@
       }
     }
 
-    async function playAsGuest(){
+    async function playAsGuest(intent){
+      if (guestStarting || lobbyAuthenticated) return;
+      var request = {};
+      guestStarting = request;
+      var generation = lobbyIdentityGeneration;
+      var navigating = false;
       setError(errorEl, null);
       if (guestPlayBtn) setLoading(guestPlayBtn, true);
       try {
@@ -2931,13 +3029,22 @@
         if (!res.ok || !data || data.ok !== true || !data.token || !data.tableId){
           throw new Error(data && data.error ? data.error : "guest_session_failed");
         }
-        storeGuestSession(data);
+        if (guestStarting !== request || lobbyAuthenticated || generation !== lobbyIdentityGeneration) return;
+        if (intent && !matchesGuestReplay(intent)) throw new Error('guest_replay_expired');
+        if (!storeGuestSession(data, !!intent && intent.measured === true)) throw new Error('guest_storage_failed');
+        if (!intent) window.PokerEvents?.('poker_guest_start');
         navigateToPokerTable(data.tableId, { autoJoin: true, guest: true });
+        navigating = true;
       } catch (err){
+        if (guestStarting !== request || lobbyAuthenticated || generation !== lobbyIdentityGeneration) return;
+        window.PokerEvents?.(intent ? 'poker_replay_error' : 'poker_guest_error');
         klog("poker_guest_session_error", { error: err && (err.message || err.code) ? (err.message || err.code) : "unknown" });
-        setError(errorEl, "Guest mode is temporarily unavailable");
+        setError(errorEl, t('pokerGuestRetry', 'Could not start a table. Try Play as guest again.'));
       } finally {
-        if (guestPlayBtn) setLoading(guestPlayBtn, false);
+        if (!navigating && guestStarting === request){
+          guestStarting = false;
+          if (guestPlayBtn) setLoading(guestPlayBtn, false);
+        }
       }
     }
 
@@ -3201,7 +3308,7 @@
       });
     }
     if (guestPlayBtn){
-      guestPlayBtn.addEventListener('click', playAsGuest);
+      guestPlayBtn.addEventListener('click', function(){ playAsGuest(); });
     }
     if (quickSeatBtn){
       quickSeatBtn.addEventListener('click', quickSeat);
@@ -3256,6 +3363,87 @@
         refreshWelcomeBonusBanner();
       }
       refreshProgression();
+    });
+
+    document.addEventListener('profile:welcome-pending', function(event){
+      var detail = event && event.detail;
+      if (!lobbyAuthenticated || !detail || !detail.userId || detail.userId !== lobbyIdentity) return;
+      welcomeOnboardingPending = !!detail.pending;
+      if (welcomeOnboardingPending){
+        welcomeStatusMode = 'pending';
+        setWelcomeBonusBannerVisible(false);
+        showWelcomeStatus(t('welcomeBonusPending', 'Checking your Welcome Bonus…'));
+        updateBonusDot();
+      } else if (welcomeStatusMode === 'pending'){
+        welcomeStatusMode = '';
+        showWelcomeStatus('');
+      }
+    });
+
+    document.addEventListener('profile:terms-accepted', async function(event){
+      var detail = event && event.detail;
+      if (!lobbyAuthenticated || !detail || !detail.userId || detail.userId !== lobbyIdentity) return;
+      var identity = lobbyIdentityGeneration;
+      var welcome = detail.welcome && typeof detail.welcome === 'object' ? detail.welcome : { outcome: 'not_eligible' };
+      welcomeOnboardingPending = false;
+      invalidateBonusCampaigns();
+      if (welcome.outcome === 'granted' && Number.isSafeInteger(welcome.amount) && welcome.amount > 0){
+        setWelcomeBonusBannerVisible(false);
+        if (Number.isSafeInteger(welcome.balance) && welcome.balance >= 0){
+          if (progressionState && typeof progressionState === 'object') progressionState.balance = welcome.balance;
+          if (progressToggle){
+            renderMobileProgress(Object.assign({}, progressionState || {}, { balance: welcome.balance }));
+          } else if (progressionBankroll){
+            progressionBankroll.textContent = 'Current bankroll: ' + formatChips(welcome.balance) + ' CH';
+          }
+          if (window.UserUiState && typeof window.UserUiState.publish === 'function'){
+            var uiContext = typeof window.UserUiState.getActiveContext === 'function' ? window.UserUiState.getActiveContext() : null;
+            if (uiContext && uiContext.userId === detail.userId){
+              window.UserUiState.publish(uiContext.userId, 'chips', { balance: welcome.balance }, Date.now());
+            }
+          }
+        }
+        if (claimWelcomeConfirmedOnce(detail.userId)){
+          welcomeStatusMode = 'granted';
+          showWelcomeStatus(tf('welcomeBonusAutoGranted', { amount: formatChips(welcome.amount) }, 'Welcome Bonus: +{amount} CH added to your account.'));
+          showWelcomeFlyin(welcome.amount);
+        }
+        refreshProgression();
+        if (window.ChipsClient && typeof window.ChipsClient.fetchBalance === 'function'){
+          window.ChipsClient.fetchBalance().catch(function(){});
+        }
+        await refreshWelcomeBonusBanner(true, true);
+        return;
+      }
+      if (welcome.outcome === 'pending_recovery' || welcome.outcome === 'unknown'){
+        welcomeStatusMode = 'recovery';
+        var payload = await refreshWelcomeBonusBanner(true, true);
+        if (identity !== lobbyIdentityGeneration || !lobbyAuthenticated) return;
+        var status = payload && window.ChipsClient && typeof window.ChipsClient.fetchWelcomeBonusStatus === 'function'
+          ? await window.ChipsClient.fetchWelcomeBonusStatus(payload)
+          : null;
+        if (identity !== lobbyIdentityGeneration || !lobbyAuthenticated) return;
+        if (!status || !status.eligible || status.alreadyClaimed){
+          welcomeStatusMode = '';
+          showWelcomeStatus('');
+          refreshProgression();
+          if (window.ChipsClient && typeof window.ChipsClient.fetchBalance === 'function'){
+            window.ChipsClient.fetchBalance().catch(function(){});
+          }
+        }
+        return;
+      }
+      if (welcomeStatusMode === 'pending' || welcomeStatusMode === 'recovery'){
+        welcomeStatusMode = '';
+        showWelcomeStatus('');
+      }
+      await refreshWelcomeBonusBanner(true, true);
+      if (identity === lobbyIdentityGeneration && lobbyAuthenticated && welcome.outcome === 'already_claimed'){
+        refreshProgression();
+        if (window.ChipsClient && typeof window.ChipsClient.fetchBalance === 'function'){
+          window.ChipsClient.fetchBalance().catch(function(){});
+        }
+      }
     });
 
     checkAuth().then(function(authed){

@@ -60,6 +60,10 @@ const requiredKeys = [
   'tableViewOnlyTooHigh',
   'tableViewOnlyLocked',
   'tableViewOnlyLockedGeneric',
+  'welcomeBonusPending',
+  'welcomeBonusAutoGranted',
+  'welcomeBonusRecovery',
+  'welcomeBonusTermsPending',
 ];
 for (const key of requiredKeys){
   const value = sandbox.window.I18N.t(key);

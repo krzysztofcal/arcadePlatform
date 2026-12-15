@@ -195,6 +195,28 @@ describe("calculate-xp endpoint", () => {
       expect(payload.status).toBe("statusOnly");
       expect(payload).not.toHaveProperty("sessionId");
     });
+
+    it("performs no writes or conversion eval on signed-in status when profile matches and anon XP is empty", async () => {
+      const { createSupabaseJwt } = await import("./helpers/xp-test-helpers.mjs");
+      const { saveUserProfile: saveProfileMock } = await import("../netlify/functions/_shared/store-upstash.mjs");
+      const secret = process.env.SUPABASE_JWT_SECRET || "test_supabase_jwt_secret_12345678901234567890";
+      process.env.SUPABASE_JWT_SECRET = secret;
+      const token = createSupabaseJwt({ sub: "00000000-0000-4000-8000-000000000099", secret });
+
+      const response = await handler({
+        httpMethod: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ anonId: "anon-empty", operation: "status" }),
+      });
+      const payload = JSON.parse(response.body);
+
+      expect(response.statusCode).toBe(200);
+      expect(payload.status).toBe("statusOnly");
+      expect(payload.totalLifetime).toBe(0);
+      expect(payload.anonConversionChecked).toBe(true);
+      expect(store.eval).not.toHaveBeenCalled();
+      expect(saveProfileMock).not.toHaveBeenCalled();
+    });
   });
 
   describe("CORS validation", () => {

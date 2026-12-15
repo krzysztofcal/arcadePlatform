@@ -119,6 +119,7 @@ function createHarness(options = {}){
     'pokerV2AutoRebuyConfirmModal', 'pokerV2AutoRebuyConfirmTitle', 'pokerV2AutoRebuyConfirmCopy', 'pokerV2AutoRebuyConfirmYes', 'pokerV2AutoRebuyConfirmCancel',
     'pokerV2ReactionControl', 'pokerV2ReactionBtn', 'pokerV2ReactionMenu',
     'pokerReactionHistory', 'pokerReactionHistoryToggle', 'pokerReactionHistoryCount', 'pokerReactionHistoryPanel', 'pokerReactionHistoryList',
+    'pokerGuestInvite', 'pokerGuestInviteCopy', 'pokerGuestSignIn',
     'pokerV2RebuyPanel', 'pokerV2RebuyTitle', 'pokerV2RebuyCopy', 'pokerV2RebuyBalance', 'pokerV2RebuyBtn', 'pokerV2RebuyLobbyBtn', 'pokerV2RebuyWatchBtn', 'pokerV2RebuyAccountLink',
     'pokerV2ClosedTableModal', 'pokerV2ClosedTableTitle', 'pokerV2ClosedTableCountdown',
     'pokerV2DemoPill', 'pokerV2FoldBtn', 'pokerV2PrimaryBtn', 'pokerV2AmountBtn',
@@ -271,11 +272,14 @@ function createHarness(options = {}){
   const sandbox = {
     Image: ThemeImage,
     window: {
+      PokerEvents: options.track,
+      crypto: { randomUUID: () => 'replay-nonce' },
       innerWidth: Number.isFinite(options.innerWidth) ? options.innerWidth : 320,
       innerHeight: Number.isFinite(options.innerHeight) ? options.innerHeight : 640,
       addEventListener(type, fn){ windowEvents[type] = windowEvents[type] || []; windowEvents[type].push(fn); },
       removeEventListener(type, fn){ windowEvents[type] = (windowEvents[type] || []).filter((handler) => handler !== fn); },
       location: {
+        replace(url){ this.href = url; },
         search: typeof options.search === 'string' ? options.search : '?tableId=table-1',
         href: ''
       },
@@ -2836,6 +2840,80 @@ test('poker v2 confirms the authoritative buy-in before enabling auto-rebuy and 
   assert.equal(findChildByClass(disabledHeroSeat, 'poker-auto-rebuy-indicator'), undefined);
 });
 
+test('a guest replay requires both an accepted join and a playable hand, in either order', async () => {
+  for (const ackFirst of [true, false]) {
+    const events = [];
+    let accept;
+    const token = 'aaa.' + Buffer.from(JSON.stringify({ sub: 'user-1' })).toString('base64url') + '.zzz';
+    const harness = createHarness({
+      token: null, search: '?tableId=table-1&guest=1&autoJoin=1',
+      guestSession: { token, tableId: 'table-1', expiresAt: Date.now() + 60_000, createPending: true, replay: true },
+      sendJoin: () => new Promise(resolve => { accept = resolve; }),
+      track: name => events.push(name)
+    });
+    harness.fireDomContentLoaded();
+    await harness.flush();
+    const ws = harness.getCreateOptions();
+    const snapshot = autoRebuySnapshot({ status: 'ACTIVE', stack: 100, canRebuy: false });
+    snapshot.payload.public.hand.status = 'PREFLOP';
+    const ack = () => accept({ok:true});
+    const hand = () => ws.onSnapshot(snapshot);
+    (ackFirst ? ack : hand)();
+    await harness.flush();
+    assert.ok(!events.includes('poker_replay_ready'));
+    (ackFirst ? hand : ack)();
+    await harness.flush();
+    hand();
+    assert.deepEqual(events, ['poker_join','poker_replay_ready']);
+  }
+});
+
+test('guest replay waits for accepted leave once, regardless of funded capability', async () => {
+  for (const outcome of ['accepted', 'disabled-capability', 'lost-ack', 'sign-in']) {
+    const canRebuy = outcome !== 'disabled-capability';
+    let finish;
+    const events = [];
+    const harness = createHarness({
+      track(name){ events.push(name); return true; },
+      token: null, search: '?tableId=table-1&guest=1',
+      guestSession: { token: 'guest-token', tableId: 'table-1', expiresAt: Date.now() + 60_000 },
+      enableQueuedLeave: true,
+      sendLeave: () => new Promise((resolve, reject) => { finish = outcome === 'lost-ack' ? reject : resolve; })
+    });
+    harness.fireDomContentLoaded();
+    await harness.flush();
+    const ws = harness.getCreateOptions();
+    ws.onStatus('auth_ok', { roomId: 'table-1' });
+    await harness.flush();
+    ws.onSnapshot(autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy }));
+    await harness.flush();
+    assert.equal(harness.elements.pokerV2RebuyPanel.hidden, false);
+    if (outcome === 'sign-in') {
+      harness.elements.pokerGuestSignIn.click();
+      assert.equal(harness.windowLocation.href, '/account.html');
+      assert.equal(harness.rebuyPayloads.length, 0);
+      assert.equal(harness.getSessionStorage('poker:guestReplay'), null);
+      continue;
+    }
+    harness.elements.pokerV2RebuyBtn.click();
+    harness.elements.pokerV2RebuyBtn.click();
+    assert.equal(harness.rebuyPayloads.length, 0);
+    assert.equal(harness.leavePayloads.length, 1);
+    assert.deepEqual(events, ['poker_bust','poker_replay_tap']);
+    assert.equal(harness.getSessionStorage('poker:guestReplay'), null);
+    finish();
+    await harness.flush();
+    if (outcome === 'lost-ack') {
+      harness.elements.pokerV2RebuyLobbyBtn.click();
+      assert.equal(harness.windowLocation.href, '/poker/');
+      assert.equal(harness.getSessionStorage('poker:guestReplay'), null);
+      continue;
+    }
+    assert.equal(harness.windowLocation.href, '/poker/?guestReplay=replay-nonce');
+    assert.equal(JSON.parse(harness.getSessionStorage('poker:guestReplay')).tableId, 'table-1');
+  }
+});
+
 test('poker v2 never renders the auto-rebuy indicator for a guest hero', async () => {
   const guestPayload = Buffer.from(JSON.stringify({ sub: 'guest_user_1' })).toString('base64url');
   const harness = createHarness({
@@ -3538,8 +3616,31 @@ test('poker v2 enables only legal actions without removing or moving the other b
   assert.equal(harness.actPayloads[0].action, 'CHECK', 'uses existing immediate action path');
 });
 
+test('socket, authentication, protocol and retry events only expose fixed names', async () => {
+  const events = [];
+  const harness = createHarness({ track: (...args) => events.push(args) });
+  harness.fireDomContentLoaded();
+  await harness.flush();
+  const ws = harness.getCreateOptions();
+  const info = { stage: 'socket', code: 'sensitive', requestId: 'private' };
+  ws.onStatus('failed', info);
+  ws.onStatus('error', info);
+  ws.onStatus('command_error', info);
+  ws.onStatus('reconnecting', info);
+  ws.onStatus('failed', info);
+  ws.onStatus('failed', { ...info, stage: 'auth' });
+  ws.onStatus('auth_ok');
+  ws.onStatus('auth_ok');
+  assert.deepEqual(events, [
+    ['poker_socket_error'], ['poker_protocol_error'], ['poker_protocol_error'],
+    ['poker_reconnect_attempt'], ['poker_reconnect_error'], ['poker_ws_auth_error'],
+    ['poker_reconnect_auth_ok']
+  ]);
+});
+
 test('poker v2 sends authoritative maxRaiseTo for all-in even when the active opponent stack is smaller', async () => {
-  const harness = createHarness();
+  const events = [];
+  const harness = createHarness({ track: name => events.push(name) });
   harness.fireDomContentLoaded();
   await harness.flush();
 
@@ -3580,6 +3681,8 @@ test('poker v2 sends authoritative maxRaiseTo for all-in even when the active op
 
   harness.elements.pokerV2AllInBtn.click();
   await harness.flush();
+  ws.onStatus('command_result', {status:'rejected', reason:'sensitive'});
+  assert.deepEqual(events, ['poker_all_in','poker_rejected']);
 
   assert.equal(JSON.stringify(harness.actPayloads[0]), JSON.stringify({ handId: 'hand-all-in', action: 'RAISE', amount: 100 }));
 });

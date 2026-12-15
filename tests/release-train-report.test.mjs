@@ -162,3 +162,72 @@ test('release-train-report rejects option-like refs, handles -z paths with space
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('release-train-report lists T0-lane commits with lane names in Merged through the T0 lanes section', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-train-lanes-'));
+  const git = makeGit(dir);
+
+  try {
+    git(['init', '-q', '-b', 'main']);
+    git(['config', 'user.name', 'Release Test']);
+    git(['config', 'user.email', 'release@example.test']);
+
+    fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'tests', 'existing.test.mjs'), 'import assert from "node:assert/strict";\n');
+    fs.writeFileSync(path.join(dir, 'scripts', 'test-all.mjs'), '// runner\n');
+    git(['add', '.']);
+    git(['commit', '-qm', 'Baseline (#300)']);
+    git(['tag', 'release-lanes-base']);
+
+    // 1. T0 specs (docs lane)
+    fs.mkdirSync(path.join(dir, 'specs', '010-demo'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'specs', '010-demo', 'spec.md'), '# demo\n');
+    git(['add', '.']);
+    git(['commit', '-qm', 'Add demo spec (#301)']);
+
+    // 2. T0 added test + test-all (tests lane)
+    fs.writeFileSync(path.join(dir, 'tests', 'new-lane.test.mjs'), '// test\n');
+    fs.writeFileSync(path.join(dir, 'scripts', 'test-all.mjs'), '// runner\nrun("node", ["tests/new-lane.test.mjs"], "new-lane");\n');
+    git(['add', '.']);
+    git(['commit', '-qm', 'Add new lane test (#302)']);
+
+    // 3. T0 frontend (css + safe js + webp)
+    fs.mkdirSync(path.join(dir, 'css'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'js'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'css', 'portal.css'), '.a{color:#000}\n');
+    fs.writeFileSync(path.join(dir, 'js', 'portal.js'), 'klog("hi");\n');
+    fs.writeFileSync(path.join(dir, 'assets', 'icon.webp'), 'img');
+    git(['add', '.']);
+    git(['commit', '-qm', 'Polish portal UI (#303)']);
+
+    // 4. Modified test file (NOT T0-lane)
+    fs.writeFileSync(path.join(dir, 'tests', 'existing.test.mjs'), '// modified\n');
+    git(['add', '.']);
+    git(['commit', '-qm', 'Modify existing test (#304)']);
+
+    // 5. Rename from tests lane to docs lane (NOT T0-lane)
+    fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+    git(['mv', 'tests/existing.test.mjs', 'docs/moved-from-tests-plan.md']);
+    git(['commit', '-qm', 'Move test into docs (#305)']);
+
+    const report = generateReleaseTrainReport({ from: 'release-lanes-base', to: 'HEAD', cwd: dir });
+    assert.deepEqual(
+      report.t0LaneCommits.map((c) => ({ pr: c.pr, lanes: c.t0Lanes })),
+      [
+        { pr: '#301', lanes: ['docs'] },
+        { pr: '#302', lanes: ['tests'] },
+        { pr: '#303', lanes: ['frontend'] },
+      ]
+    );
+    assert.match(
+      report.markdown,
+      /## Merged through the T0 lanes \(no OWNER code review\)\n\n- #301 \(`[0-9a-f]{7}`, lanes: docs\): Add demo spec \(#301\)\n- #302 \(`[0-9a-f]{7}`, lanes: tests\): Add new lane test \(#302\)\n- #303 \(`[0-9a-f]{7}`, lanes: frontend\): Polish portal UI \(#303\)/
+    );
+    assert.doesNotMatch(report.markdown, /## Merged through the T0 lanes[\s\S]*#304/);
+    assert.doesNotMatch(report.markdown, /## Merged through the T0 lanes[\s\S]*#305/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
