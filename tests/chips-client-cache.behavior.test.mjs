@@ -22,12 +22,25 @@ function createClient(fetchImpl, options){
   const events = [];
   let context = { userId: 'chips-user', generation: 1 };
   let token = fakeJwt('chips-user');
+  let appliedAt = 0;
+  let storedChips = null;
   const window = {
     SupabaseAuthBridge: { getAccessToken: async () => token },
     UserUiState: {
       getActiveContext(){ return context; },
       isCurrent(userId, generation){ return context.userId === userId && context.generation === generation; },
-      publish(userId, slice, value){ published.push({ userId, slice, value }); return value; },
+      getAppliedAt(slice){ return slice === 'chips' ? appliedAt : 0; },
+      readActiveSlice(slice){ return slice === 'chips' ? storedChips : null; },
+      publish(userId, slice, value, confirmedAt){
+        const ts = Number.isSafeInteger(Number(confirmedAt)) ? Number(confirmedAt) : Date.now();
+        if (slice === 'chips'){
+          if (confirmedAt != null && appliedAt > ts) return null;
+          appliedAt = Math.max(appliedAt, ts);
+          storedChips = value;
+        }
+        published.push({ userId, slice, value });
+        return value;
+      },
     },
     KLog: { log(){} },
   };
@@ -311,6 +324,46 @@ function createClient(fetchImpl, options){
   assert.equal(fetchCallsC, 1, 'request must be sent when there is no UI context');
   assert.deepEqual(authHeadersC, ['Bearer raw-arbitrary-token']);
   assert.equal(resultC.balance, 555);
+}
+
+{
+  // claimBonusCampaign invalidates ProfileClient, publishes chips slice, emits chips:balance before chips:tx-complete,
+  // and stale in-flight fetchTopbarSnapshot cannot overwrite the newer published balance.
+  let invalidateCount = 0;
+  let releaseStaleProfile;
+  const mockProfileClient = {
+    invalidate(){ invalidateCount += 1; },
+    getMe(){
+      return new Promise((resolve) => {
+        releaseStaleProfile = () => resolve({ balance: 1000, poker: null });
+      });
+    },
+  };
+  const state = createClient(async (_url, options) => {
+    assert.equal(options.method, 'POST');
+    return jsonResponse({ claimed: true, code: 'xmas-2026-egg', amount: 500, account: { balance: 1500 } });
+  }, { profileClient: mockProfileClient });
+
+  const staleSnapshotPromise = state.client.fetchTopbarSnapshot();
+  await Promise.resolve();
+  const claimResult = await state.client.claimBonusCampaign('xmas-2026-egg', 'chips-user');
+  assert.equal(claimResult.claimed, true);
+  assert.equal(invalidateCount, 1, 'claimBonusCampaign must call ProfileClient.invalidate()');
+  assert.equal(
+    JSON.stringify(state.published),
+    JSON.stringify([{ userId: 'chips-user', slice: 'chips', value: { balance: 1500 } }])
+  );
+  const balIdx = state.events.findIndex((e) => e.type === 'chips:balance');
+  const txIdx = state.events.findIndex((e) => e.type === 'chips:tx-complete');
+  assert.ok(balIdx !== -1 && txIdx !== -1 && balIdx < txIdx, 'chips:balance must emit before chips:tx-complete');
+  assert.equal(state.events[balIdx].detail.balance, 1500);
+  assert.equal(state.events[txIdx].detail.account.balance, 1500);
+
+  releaseStaleProfile();
+  const staleSnapshot = await staleSnapshotPromise;
+  assert.equal(staleSnapshot.balance, 1500, 'stale cached snapshot must return newer published balance');
+  assert.equal(state.published.length, 1, 'stale snapshot must not publish older balance');
+  assert.equal(state.events.filter((e) => e.type === 'chips:balance').length, 1, 'stale snapshot must not emit older balance');
 }
 
 console.log('chips client cache behavior tests passed');

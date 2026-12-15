@@ -771,13 +771,13 @@ test('prefers-reduced-motion shows static corner sleigh for 12s without flight s
   assert.equal(h.document.getElementById('xmasSleighBtn'), null);
 });
 
-test('signed-in catch triggers single claim on double tap, switches to 4-6 min decorative cadence, and skips later network calls', async () => {
+test('signed-in catch triggers single claim on double tap, real Bezier chip transfer, badge pulse + float, count-up from compact balance, and skips later network calls', async () => {
   let resolveClaim;
   const h = createSleighHarness({
     pathname: '/index.html',
     search: '?xmas=1&sleigh=now',
     hasChipBadge: true,
-    initialBalanceText: '1,000',
+    initialBalanceText: '1k',
     chipsClient: {
       claimBonusCampaign(code) {
         h.claimCalls.push(code);
@@ -796,6 +796,7 @@ test('signed-in catch triggers single claim on double tap, switches to 4-6 min d
   assert.equal(h.document.getElementById('xmasSleighBtn'), null, 'caught sleigh disappears immediately');
   await new Promise(setImmediate);
   assert.deepEqual(h.claimCalls, ['xmas-2026-egg']);
+  assert.equal(h.document.getElementById('chipBadgeAmount').dataset.xmasCountLock, '1', 'topbar amount locks against stale overwrites during count-up');
 
   resolveClaim({ claimed: true, amount: 500, code: 'xmas-2026-egg', account: { balance: 1500 } });
   await new Promise(setImmediate);
@@ -803,21 +804,60 @@ test('signed-in catch triggers single claim on double tap, switches to 4-6 min d
 
   const fx = h.document.getElementById('xmasFxLayer');
   assert.ok(fx, 'FX layer must exist');
-  assert.equal(fx.children.filter((c) => c.className.includes('xmas-fly-chip')).length, 20, 'must spawn 20 flying chips');
-  assert.equal(fx.children.filter((c) => c.className.includes('xmas-burst-star')).length, 22, 'must spawn star/snow burst');
+  const flyingChips = fx.children.filter((c) => c.className.includes('xmas-fly-chip'));
+  assert.ok(flyingChips.length >= 14 && flyingChips.length <= 18, `expected 14-18 flying chips, got ${flyingChips.length}`);
+  assert.ok(flyingChips.every((chip) => chip.children.some((ch) => ch.tagName === 'IMG' && /^\/poker\/assets\/chips\/chip-.*\.png$/.test(ch.src))), 'each flying chip must use real poker/assets/chips PNG sprite');
+  assert.ok(fx.children.filter((c) => c.className.includes('xmas-burst-star')).length >= 20, 'must spawn star/snow burst');
 
   const decorativeTimer = [...h.timers.values()].find((t) => t.ms >= 240000);
   assert.ok(decorativeTimer, 'caught user must switch to decorative cadence');
   assert.equal(decorativeTimer.ms, 300000, 'caught repeat interval must be in 4-6 min range (0.5 -> 300s)');
 
+  // Mid-flight rAF updates transforms (curved trajectory + scale) and emits golden sparkles trail.
   h.flushRaf(0);
-  h.flushRaf(900);
-  assert.equal(h.document.getElementById('chipBadgeAmount').textContent, '1500');
+  h.flushRaf(380);
+  assert.ok(flyingChips[0].style.transform.includes('scale(') && flyingChips[0].style.transform.includes('rotate('));
+  assert.ok(fx.children.some((c) => c.className === 'xmas-chip-spark'), 'must spawn golden sparkle trail along curve');
 
-  h.runTimersUpTo(600);
+  // First chip lands (~740ms): CH badge pulses, "+500 CH" rises, and count-up starts smoothly from 1000 -> 1500.
+  h.flushRaf(800);
+  assert.equal(h.document.getElementById('chipBadge').classList.contains('xmas-chip-badge-pulse'), true, 'CH badge must pulse when first chips land');
+  const floatLabel = h.document.getElementById('xmasChipFloat');
+  assert.ok(floatLabel && floatLabel.textContent === '+500 CH', 'floating +500 CH label must appear');
+
+  h.flushRaf(800);
+  assert.equal(h.document.getElementById('chipBadgeAmount').textContent, '1000', 'count-up must start from previous displayed compact balance (1k -> 1000)');
+  h.flushRaf(1400);
+  assert.equal(h.document.getElementById('chipBadgeAmount').textContent, '1500', 'final topbar balance must equal account.balance');
+  assert.equal(h.document.getElementById('chipBadgeAmount').dataset.xmasCountLock, undefined, 'count lock released after completion');
+
+  // All chip nodes are removed after landing (no leaks).
+  h.flushRaf(1600);
+  assert.equal(fx.children.filter((c) => c.className.includes('xmas-fly-chip')).length, 0, 'all chip nodes must be removed after transfer');
+
+  h.runTimersUpTo(1500);
   const dialog = h.document.getElementById('xmasSleighDialog');
   assert.ok(dialog && dialog.open, 'festive dialog must open');
   assert.match(h.document.getElementById('xmasSleighDialogTitle').textContent, /You caught Santa! \+500 CH/);
+
+  // Reduced motion: no chip flight, just golden badge glow + final balance.
+  const reducedH = createSleighHarness({
+    pathname: '/index.html',
+    search: '?xmas=1&sleigh=now',
+    reducedMotion: true,
+    hasChipBadge: true,
+    initialBalanceText: '1,000',
+    claimResponse: { claimed: true, amount: 500, code: 'xmas-2026-egg', account: { balance: 1500 } }
+  });
+  reducedH.runTimersUpTo(2000);
+  const reducedSleigh = reducedH.document.getElementById('xmasSleighBtn');
+  reducedSleigh.dispatchEvent({ type: 'click', currentTarget: reducedSleigh, preventDefault() {} });
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  const reducedFx = reducedH.document.getElementById('xmasFxLayer');
+  assert.equal(reducedFx.children.filter((c) => c.className.includes('xmas-fly-chip')).length, 0, 'reduced motion must not launch chip flight');
+  assert.equal(reducedH.document.getElementById('chipBadge').classList.contains('xmas-chip-badge-glow'), true);
+  assert.equal(reducedH.document.getElementById('chipBadgeAmount').textContent, '1500');
 
   // Next decorative flight 5 min later skips network POST and shows already-visited toast.
   h.runTimersUpTo(300000);
@@ -928,7 +968,7 @@ test('seasonal CSS keeps one selector per line and sleigh button meets size, mir
     }
   }
   assert.match(css, /\.xmas-sleigh\{[^}]*width:320px;[^}]*min-width:48px;min-height:48px/);
-  assert.match(css, /@media \(max-width:640px\)\{\.xmas-sleigh\{[^}]*width:min\(42vw,260px\)/);
+  assert.match(css, /@media \(max-width:640px\)\{\.xmas-sleigh\{[^}]*width:min\(64vw,300px\)/);
   assert.match(css, /\.xmas-sleigh--rtl \.xmas-sleigh__stage\{transform:scaleX\(-1\);?\}/);
   assert.match(css, /@keyframes xmas-sleigh-alive/);
   assert.match(css, /drop-shadow/);

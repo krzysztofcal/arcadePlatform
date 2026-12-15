@@ -9,6 +9,7 @@
 
   var state = { token: null, checkedAt: 0, tokenPromise: null, authGeneration: 0 };
   var rawPokerInFlight = {};
+  var chipsMutationSeq = 0;
 
   function clearAuthCache(){
     state.authGeneration += 1;
@@ -274,7 +275,7 @@
     return promise;
   }
 
-  function publishChipsSlice(balance, uiContext){
+  function publishChipsSlice(balance, uiContext, confirmedAt){
     var ui = window.UserUiState;
     var context = uiContext !== undefined ? uiContext : (ui && typeof ui.getActiveContext === 'function' ? ui.getActiveContext() : null);
     var contextIsCurrent = !context
@@ -285,7 +286,8 @@
 
     if (Number.isSafeInteger(balance) && balance >= 0){
       if (context && ui && typeof ui.publish === 'function'){
-        ui.publish(context.userId, 'chips', { balance: balance }, Date.now());
+        var published = ui.publish(context.userId, 'chips', { balance: balance }, confirmedAt != null ? confirmedAt : Date.now());
+        if (published === null && confirmedAt != null) return false;
       }
       return true;
     }
@@ -295,6 +297,8 @@
   async function fetchBalance(){
     var ui = window.UserUiState;
     var uiContext = ui && typeof ui.getActiveContext === 'function' ? ui.getActiveContext() : null;
+    var readStartedAt = Date.now();
+    var readSeq = chipsMutationSeq;
     var payload = await authedFetchWithRetry(BALANCE_URL, { method: 'GET' });
     if (payload && payload.data){
       var parsed = toNumber(payload.data.balance);
@@ -306,8 +310,12 @@
       || ui.isCurrent(uiContext.userId, uiContext.generation);
     if (!contextIsCurrent) return null;
     var balance = payload && payload.data ? payload.data.balance : null;
-    publishChipsSlice(balance, uiContext);
-    emit('chips:balance', payload.data);
+    var uiAppliedAt = ui && typeof ui.getAppliedAt === 'function' ? Number(ui.getAppliedAt('chips')) : 0;
+    if (chipsMutationSeq === readSeq && !(Number.isFinite(uiAppliedAt) && uiAppliedAt > readStartedAt)){
+      if (publishChipsSlice(balance, uiContext, readStartedAt) || !Number.isSafeInteger(balance) || balance < 0){
+        emit('chips:balance', payload.data);
+      }
+    }
     return payload.data;
   }
 
@@ -316,6 +324,8 @@
     if (!window.ProfileClient || typeof window.ProfileClient.getMe !== 'function') return null;
     var ui = window.UserUiState;
     var uiContext = ui && typeof ui.getActiveContext === 'function' ? ui.getActiveContext() : null;
+    var readStartedAt = Date.now();
+    var readSeq = chipsMutationSeq;
     var profile = await window.ProfileClient.getMe(false, { includePoker: true });
     var contextIsCurrent = !uiContext
       || !ui
@@ -325,13 +335,24 @@
 
     var raw = profile && profile.balance != null ? toNumber(profile.balance) : null;
     var validBalance = raw != null && Number.isSafeInteger(raw) && raw >= 0 ? raw : null;
+    var poker = profile && profile.poker !== undefined ? profile.poker : null;
+    var uiAppliedAt = ui && typeof ui.getAppliedAt === 'function' ? Number(ui.getAppliedAt('chips')) : 0;
+    if (chipsMutationSeq !== readSeq || (Number.isFinite(uiAppliedAt) && uiAppliedAt > readStartedAt)){
+      var cached = ui && typeof ui.readActiveSlice === 'function' ? ui.readActiveSlice('chips') : null;
+      var latestBalance = cached && Number.isSafeInteger(cached.balance) && cached.balance >= 0 ? cached.balance : validBalance;
+      return {
+        balance: latestBalance,
+        poker: poker
+      };
+    }
     if (validBalance != null){
-      publishChipsSlice(validBalance, uiContext);
-      emit('chips:balance', { balance: validBalance });
+      if (publishChipsSlice(validBalance, uiContext, readStartedAt)){
+        emit('chips:balance', { balance: validBalance });
+      }
     }
     return {
       balance: validBalance,
-      poker: profile && profile.poker !== undefined ? profile.poker : null
+      poker: poker
     };
   }
 
@@ -451,6 +472,18 @@
     }, expectedUserId);
     if (payload && payload.data && payload.data.claimed){
       window.PokerEvents?.('poker_bonus_claim');
+      var balance = payload.data.account && payload.data.account.balance != null
+        ? toNumber(payload.data.account.balance)
+        : null;
+      if (balance != null && Number.isSafeInteger(balance) && balance >= 0){
+        payload.data.account.balance = balance;
+        chipsMutationSeq += 1;
+        if (window.ProfileClient && typeof window.ProfileClient.invalidate === 'function'){
+          window.ProfileClient.invalidate();
+        }
+        publishChipsSlice(balance);
+        emit('chips:balance', { balance: balance });
+      }
       emit('chips:tx-complete', payload.data);
     }
     return payload.data;

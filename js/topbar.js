@@ -10,6 +10,8 @@
   let chipHasHydratedValue = false;
   let chipRequestGeneration = 0;
   let chipIdentityUserId = null;
+  let chipPublishSeq = 0;
+  let chipLastPublishedAt = 0;
   let welcomeBonusInFlight = null;
   let welcomeBonusRequestGeneration = 0;
   let welcomeBonusRefreshQueued = false;
@@ -296,7 +298,8 @@
     if (!badge || !amount) return;
     if (!isAuthed()) return;
     const loading = !!(options && options.loading);
-    amount.textContent = text || '';
+    const lockedByAnimation = !loading && amount.dataset && amount.dataset.xmasCountLock === '1';
+    if (!lockedByAnimation) amount.textContent = text || '';
     if (loading){
       badge.classList.add('chip-pill--loading');
       badge.setAttribute('aria-busy', 'true');
@@ -390,6 +393,8 @@
     chipHasHydratedValue = false;
     invalidateWelcomeBonusBadge();
     chipIdentityUserId = userId;
+    chipPublishSeq += 1;
+    chipLastPublishedAt = 0;
     const contextMatches = !expectedUserId || (context && context.userId === expectedUserId);
     if (!contextMatches || !hydrateChipBadge()) setChipBadge('', { loading: true });
   }
@@ -410,6 +415,8 @@
       chipRequestGeneration += 1;
       chipInFlight = null;
       chipIdentityUserId = null;
+      chipPublishSeq += 1;
+      chipLastPublishedAt = 0;
       chipHasHydratedValue = false;
       hideChipBadge();
       invalidateWelcomeBonusBadge();
@@ -549,8 +556,15 @@
     if (chipInFlight){ return chipInFlight; }
     if (!chipHasHydratedValue) setChipBadge('', { loading: true });
     const requestGeneration = chipRequestGeneration;
+    const startSeq = chipPublishSeq;
+    const startAt = Date.now();
     const ui = window.UserUiState;
     const uiContext = ui && typeof ui.getActiveContext === 'function' ? ui.getActiveContext() : null;
+    function isSnapshotFresher(){
+      if (chipPublishSeq !== startSeq || chipLastPublishedAt > startAt) return false;
+      const uiAppliedAt = ui && typeof ui.getAppliedAt === 'function' ? Number(ui.getAppliedAt('chips')) : 0;
+      return !(Number.isFinite(uiAppliedAt) && uiAppliedAt > startAt);
+    }
     chipInFlight = (async function(){
       let timeoutId = null;
       try {
@@ -580,11 +594,11 @@
             if (uiContext && ui && typeof ui.isCurrent === 'function' && !ui.isCurrent(uiContext.userId, uiContext.generation)) return;
             const raw = balance && balance.balance != null ? Number(balance.balance) : null;
             const value = Number.isFinite(raw) ? raw : null;
-            renderChipBadgeBalance(value);
+            if (isSnapshotFresher()) renderChipBadgeBalance(value);
           } else {
             if (requestGeneration !== chipRequestGeneration) return;
             if (uiContext && ui && typeof ui.isCurrent === 'function' && !ui.isCurrent(uiContext.userId, uiContext.generation)) return;
-            renderChipBadgeBalance(snapshot ? snapshot.balance : null);
+            if (isSnapshotFresher()) renderChipBadgeBalance(snapshot ? snapshot.balance : null);
             renderPokerBadge(snapshot ? snapshot.poker : null);
           }
         } else {
@@ -593,7 +607,7 @@
           if (uiContext && ui && typeof ui.isCurrent === 'function' && !ui.isCurrent(uiContext.userId, uiContext.generation)) return;
           const raw = balance && balance.balance != null ? Number(balance.balance) : null;
           const value = Number.isFinite(raw) ? raw : null;
-          renderChipBadgeBalance(value);
+          if (isSnapshotFresher()) renderChipBadgeBalance(value);
         }
       } catch (err){
         if (timeoutId){ clearTimeout(timeoutId); timeoutId = null; }
@@ -667,7 +681,19 @@
   function wireChipEvents(){
     if (!doc || typeof doc.addEventListener !== 'function') return;
     doc.addEventListener('ui:visible', refreshChipBadge);
-    doc.addEventListener('chips:tx-complete', function(){
+    doc.addEventListener('chips:tx-complete', function(event){
+      const detail = event && event.detail;
+      const raw = detail && detail.account && detail.account.balance != null
+        ? detail.account.balance
+        : (detail && detail.balance != null ? detail.balance : null);
+      const balance = raw != null ? Number(raw) : null;
+      if (Number.isSafeInteger(balance) && balance >= 0){
+        chipPublishSeq += 1;
+        chipLastPublishedAt = Math.max(chipLastPublishedAt, Date.now());
+        renderChipBadgeBalance(balance, 'ready');
+        chipRequestGeneration += 1;
+        chipInFlight = null;
+      }
       refreshChipBadge();
       invalidateWelcomeBonusBadge();
       refreshWelcomeBonusBadge({ force: true });
@@ -681,6 +707,8 @@
       if (outcome === 'granted'){
         invalidateWelcomeBonusBadge();
         if (Number.isSafeInteger(welcome.balance) && welcome.balance >= 0){
+          chipPublishSeq += 1;
+          chipLastPublishedAt = Math.max(chipLastPublishedAt, Date.now());
           renderChipBadgeBalance(welcome.balance);
           if (window.UserUiState && typeof window.UserUiState.publish === 'function'){
             var uiContext = typeof window.UserUiState.getActiveContext === 'function' ? window.UserUiState.getActiveContext() : null;
@@ -699,7 +727,12 @@
     });
     if (window.UserUiState && typeof window.UserUiState.onChange === 'function'){
       window.UserUiState.onChange(function(detail){
-        if (detail && detail.slice === 'chips' && detail.value) renderChipBadgeBalance(detail.value.balance, 'ready');
+        if (detail && detail.slice === 'chips' && detail.value){
+          chipPublishSeq += 1;
+          const ts = Number(detail.confirmedAt);
+          chipLastPublishedAt = Number.isSafeInteger(ts) && ts > chipLastPublishedAt ? ts : Math.max(chipLastPublishedAt, Date.now());
+          renderChipBadgeBalance(detail.value.balance, 'ready');
+        }
       });
     }
   }
