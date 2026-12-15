@@ -406,3 +406,10 @@ than retrying indefinitely.
 - Verified by the coordinator: diff read, related tests 105/105 locally, no assertion removed, lock key and order checked against `shared/account-deletion.mjs`.
 - Independent review: agy-review `gemini-4-hydrogen-high`, round 1 one P2 and one P3, both rejected with code evidence (default `requireAccountActive=true`; injected seam only). Loop stopped (all rejected).
 - Lesson: state "shared money path is off limits" explicitly in performance tasks.
+
+### Attempt 46 — PR Risk Gate T0 lanes: docs, tests, frontend (Claude Code)
+- Delegation: agy CLI, `gemini-4-hydrogen-high`, branch `agy/pr-gate-t0-lanes`, three runs (`84a7a5c3` implementation, `332053c3` coordinator fixes: review trigger, extra DOM sinks, legal specs; `ae872815` review fixes: rename out of tests lane, CODEOWNERS directory variants, frontend patterns). DONE each run, zero go-gate denials.
+- Coordinator review caught that OWNER approval could never re-run the gate (missing `pull_request_review` trigger). The coordinator fixed review rounds 2–3 directly (frontend regexes, joined-line check).
+- Verified by the coordinator: diffs read in full; changed assertions were intentional reclassifications (`specs/foo/plan.md` T1→T0, consistency test widened, moved rename test) and none were weakened; `pr-risk-tier` 12/12, `release-train-report` 4/4, syntax check pass.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 three P1 + one P3, round 2 two P1, round 3 one P1; all accepted and fixed. Loop ended at 3 rounds. Residual risk accepted: obfuscated frontend code that a denylist cannot catch.
+- Token usage run 1: total 558,871 (input 455,417, output 103,454, thinking 75,052); runs 2–3 in the agy reports. Coordinator overhead about 1 h 15 min (estimate).
