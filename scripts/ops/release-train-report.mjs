@@ -15,7 +15,10 @@ function commitT0Lanes(fileItems) {
   for (const item of fileItems) {
     const cur = classifyPathDetail(item.filename);
     if (cur.tier !== 'T0' || !cur.lane) return [];
-    if (item.previous_filename && classifyPathDetail(item.previous_filename).tier !== 'T0') return [];
+    if (item.previous_filename) {
+      const prev = classifyPathDetail(item.previous_filename);
+      if (prev.tier !== 'T0' || prev.lane === 'tests' || prev.lane !== cur.lane) return [];
+    }
     if (cur.lane === 'tests' && item.filename !== 'scripts/test-all.mjs' && (item.status !== 'added' || item.previous_filename)) {
       return [];
     }

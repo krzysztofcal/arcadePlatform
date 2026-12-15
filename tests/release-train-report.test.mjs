@@ -207,6 +207,11 @@ test('release-train-report lists T0-lane commits with lane names in Merged throu
     git(['add', '.']);
     git(['commit', '-qm', 'Modify existing test (#304)']);
 
+    // 5. Rename from tests lane to docs lane (NOT T0-lane)
+    fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+    git(['mv', 'tests/existing.test.mjs', 'docs/moved-from-tests-plan.md']);
+    git(['commit', '-qm', 'Move test into docs (#305)']);
+
     const report = generateReleaseTrainReport({ from: 'release-lanes-base', to: 'HEAD', cwd: dir });
     assert.deepEqual(
       report.t0LaneCommits.map((c) => ({ pr: c.pr, lanes: c.t0Lanes })),
@@ -221,6 +226,7 @@ test('release-train-report lists T0-lane commits with lane names in Merged throu
       /## Merged through the T0 lanes \(no OWNER code review\)\n\n- #301 \(`[0-9a-f]{7}`, lanes: docs\): Add demo spec \(#301\)\n- #302 \(`[0-9a-f]{7}`, lanes: tests\): Add new lane test \(#302\)\n- #303 \(`[0-9a-f]{7}`, lanes: frontend\): Polish portal UI \(#303\)/
     );
     assert.doesNotMatch(report.markdown, /## Merged through the T0 lanes[\s\S]*#304/);
+    assert.doesNotMatch(report.markdown, /## Merged through the T0 lanes[\s\S]*#305/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
