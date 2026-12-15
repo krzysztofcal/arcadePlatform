@@ -206,10 +206,27 @@ export const APPROVAL = Object.freeze({
     sideEffects: "Writes /etc/arcadeplatform/ws-preview-play-support.dsn and restarts ws-server-preview.service; writes standard arcade-vps-admin journal entries without printing the secret.",
     rollback: "Approve this operation again with a rotated DSN, or remove/update /etc/arcadeplatform/ws-preview-play-support.dsn through a separately reviewed Preview maintenance procedure.",
   },
+  "ws-preview-agent-key-install": {
+    title: "Install the agent-lane SSH public key for arcade-preview-deploy",
+    readOnly: false,
+    changes: "Completes read-only preflight (verifies isolation manifest, targets, deployer sudo policy, sshd policy, and that authorized_keys currently contains only the expected OWNER key line), validates infra/vps/ws-preview-agent.pub as a distinct Ed25519 key, backs up authorized_keys and records digests in /var/lib/arcade-admin/ws-preview-isolation/agent-key-manifest.json, then atomically writes authorized_keys with two lines: the unchanged OWNER key line plus the agent key line using the identical restrict,command prefix. Idempotent when both exact lines are already present.",
+    risk: "Enables the ws-preview-agent SSH key to deploy WS Preview as arcade-preview-deploy under the same restricted forced command as the OWNER key. Does not stop, start or restart any service and touches no other file. Missing or invalid ws-preview-agent.pub, missing isolation, or any drift in authorized_keys or SSH/sudo policy blocks before mutation.",
+    sideEffects: "Updates only /var/lib/arcade-preview-deploy/.ssh/authorized_keys, backup/manifest under /var/lib/arcade-admin/ws-preview-isolation, and standard arcade-vps-admin journal entries.",
+    rollback: "Separate ws-preview-agent-key-revoke request with OWNER approval to restore authorized_keys to the OWNER key line only, or ws-preview-isolation-rollback while Preview is stopped.",
+  },
+  "ws-preview-agent-key-revoke": {
+    title: "Revoke the agent-lane SSH public key for arcade-preview-deploy",
+    readOnly: false,
+    changes: "Verifies isolation manifest, OWNER key baseline and protected agent-key manifest, atomically restores /var/lib/arcade-preview-deploy/.ssh/authorized_keys to contain only the exact OWNER key line, verifies the read-back bytes and records a revocation receipt in /var/lib/arcade-admin/ws-preview-isolation/agent-key-manifest.json. Idempotent when already owner-only.",
+    risk: "Disables SSH access for the ws-preview-agent key while keeping the OWNER ws-preview key intact. Does not stop, start or restart any service and touches no other file. Unexpected lines or missing OWNER baseline block before mutation.",
+    sideEffects: "Updates only /var/lib/arcade-preview-deploy/.ssh/authorized_keys, the protected agent-key manifest and standard arcade-vps-admin journal entries.",
+    rollback: "Separate ws-preview-agent-key-install request with OWNER approval using a reviewed public key in infra/vps/ws-preview-agent.pub.",
+  },
 });
 
 const REPOSITORY = "https://github.com/krzysztofcal/arcadePlatform";
 const PREVIEW_IMPLEMENTATION = ["infra/vps/ws-preview-isolation.py", "infra/vps/prepare-ws-preview-v3.py", "infra/vps/ws-server-preview.service.d/99-preview-isolation.conf"];
+const PREVIEW_AGENT_KEY_IMPLEMENTATION = ["infra/vps/ws-preview-isolation.py", "infra/vps/prepare-ws-preview-v3.py", "infra/vps/ws-preview-owner.pub", "infra/vps/ws-preview-agent.pub"];
 const IMPLEMENTATION_FILES = {
   ...Object.fromEntries(["check", "install", "rollback"].map((action) => [
     `codex-bwrap-apparmor-${action}`, ["infra/vps/codex-bwrap-apparmor.py", "infra/vps/bwrap-userns-restrict", "infra/vps/stage-vps-admin.sh"],
@@ -224,6 +241,8 @@ const IMPLEMENTATION_FILES = {
   "github-app-key-quarantine": ["infra/vps/github-app-token.py"],
   "ws-preview-isolation-provision": PREVIEW_IMPLEMENTATION,
   "ws-preview-isolation-rollback": PREVIEW_IMPLEMENTATION,
+  "ws-preview-agent-key-install": PREVIEW_AGENT_KEY_IMPLEMENTATION,
+  "ws-preview-agent-key-revoke": PREVIEW_AGENT_KEY_IMPLEMENTATION,
   "stage-deletion-window-activate": ["infra/vps/stage-deletion-window.py", "infra/vps/stage-vps-admin.sh"],
   "stage-deletion-window-restore": ["infra/vps/stage-deletion-window.py", "infra/vps/stage-vps-admin.sh"],
 };

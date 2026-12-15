@@ -1188,6 +1188,8 @@ test("VPS admin approval summary describes every catalog operation from reviewed
     ["github-app-key-quarantine", "infra/vps/github-app-token.py"],
     ["ws-preview-isolation-provision", "infra/vps/ws-preview-isolation.py"],
     ["ws-preview-isolation-rollback", "infra/vps/ws-preview-isolation.py"],
+    ["ws-preview-agent-key-install", "infra/vps/ws-preview-agent.pub"],
+    ["ws-preview-agent-key-revoke", "infra/vps/ws-preview-isolation.py"],
   ]) assert.ok(approvalSummary({ ...request, operation }).includes(`/blob/${request.sha}/${file}`));
   for (const [field, value] of [["operation", "rm-rf"], ["reason", "ok\n## Approved"], ["reason", "see `x` now ok"], ["sha", "abc"], ["actor", "a b"], ["runId", "0"]]) {
     assert.throws(() => approvalSummary({ ...request, [field]: value }), Error, field);
@@ -1326,7 +1328,12 @@ test("VPS admin workflow shows the request before approval and reaches arcade-ad
 
 test("Preview isolation catalog uses fixed actions and unprivileged fundamental fixtures", async () => {
   const { runOperation } = await import("../infra/vps/vps-admin.mjs");
-  for (const action of ["provision", "rollback"]) {
+  for (const [operation, action] of [
+    ["ws-preview-isolation-provision", "provision"],
+    ["ws-preview-isolation-rollback", "rollback"],
+    ["ws-preview-agent-key-install", "agent-key-install"],
+    ["ws-preview-agent-key-revoke", "agent-key-revoke"],
+  ]) {
     const fx = fakeAdminHost();
     const originalRun = fx.host.run;
     fx.host.run = (argv, ...args) => {
@@ -1336,8 +1343,24 @@ test("Preview isolation catalog uses fixed actions and unprivileged fundamental 
       }
       return originalRun(argv, ...args);
     };
-    assert.match(runOperation(`ws-preview-isolation-${action}`, "123", fx.host).line, /ADMIN_BLOCKED .* owner_public_key_missing_or_invalid$/);
+    assert.match(runOperation(operation, "123", fx.host).line, /ADMIN_BLOCKED .* owner_public_key_missing_or_invalid$/);
   }
+  for (const [operation, detail] of [
+    ["ws-preview-agent-key-install", "agent_key_installed auth_sha256=" + "a".repeat(64)],
+    ["ws-preview-agent-key-revoke", "agent_key_revoked auth_sha256=" + "b".repeat(64)],
+  ]) {
+    const fx = fakeAdminHost();
+    const originalRun = fx.host.run;
+    fx.host.run = (argv, ...args) => argv[0] === "/usr/bin/python3"
+      ? { status: 0, stdout: `PREVIEW_OK ${detail}` } : originalRun(argv, ...args);
+    assert.equal(runOperation(operation, "123", fx.host).line, `ADMIN_OK ${operation} PREVIEW_OK ${detail}`);
+  }
+  assert.match(fileText("infra/vps/ws-preview-agent.pub"), /^ssh-ed25519 [A-Za-z0-9+/]{68} ws-preview-agent\n$/, "ws-preview-agent.pub holds exactly one OWNER-generated Ed25519 public key");
+  assert.notEqual(fileText("infra/vps/ws-preview-agent.pub").split(" ")[1], fileText("infra/vps/ws-preview-owner.pub").split(" ")[1], "agent key must differ from the OWNER key");
+  for (const script of ["stage-vps-admin.sh", "bootstrap.sh"]) {
+    assert.match(fileText(`infra/vps/${script}`), /ws-preview-owner\.pub ws-preview-agent\.pub[ ;]/);
+  }
+  assert.match(fileText("infra/vps/stage-vps-admin.sh"), /'ws-preview-owner\.pub', 'ws-preview-agent\.pub',/);
   const result = spawnSync("python3", ["tests/ws-preview-config.test.py", "PreviewIsolation"], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
 });

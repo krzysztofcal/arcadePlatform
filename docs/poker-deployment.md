@@ -305,9 +305,12 @@ while the branch rule applies to the workflow definition.
      with exactly one branch rule, `main`, and no tag rules.
 2. Add the same three secret names to `ws-preview-agent`: `WS_PREVIEW_HOST`,
    `WS_PREVIEW_USER` (`arcade-preview-deploy`), and `WS_PREVIEW_SSH_KEY`.
-   Recommended: use a separate SSH key for the same restricted
-   `arcade-preview-deploy` user installed via the approved VPS Admin Operation,
-   so it can be revoked independently of `ws-preview`.
+   Recommended: use a separate Ed25519 SSH key for the same restricted
+   `arcade-preview-deploy` user—commit its public key to
+   `infra/vps/ws-preview-agent.pub`, stage via `infra/vps/stage-vps-admin.sh`,
+   and install it through the approved `ws-preview-agent-key-install`
+   VPS Admin Operation—so it can be revoked independently via
+   `ws-preview-agent-key-revoke` without affecting `ws-preview`.
 3. After verifying `ws-preview-agent` protection settings, enable the automatic
    `main`-only lane:
 
@@ -447,7 +450,7 @@ Configure these GitHub Actions secrets for preview access only (in `ws-preview`,
 - `WS_PREVIEW_USER`
 - `WS_PREVIEW_SSH_KEY`
 
-These secrets are intentionally separate from the production WS deploy credentials so preview runs cannot mutate production WS resources. For `ws-preview-agent`, using a separate SSH key for the same restricted `arcade-preview-deploy` user (installed via the approved VPS Admin Operation) allows independent revocation.
+These secrets are intentionally separate from the production WS deploy credentials so preview runs cannot mutate production WS resources. For `ws-preview-agent`, using a separate SSH key for the same restricted `arcade-preview-deploy` user (installed via `ws-preview-agent-key-install` and revocable via `ws-preview-agent-key-revoke` in `VPS Admin Operation`) allows independent revocation.
 
 
 ## Post-deploy migration note
