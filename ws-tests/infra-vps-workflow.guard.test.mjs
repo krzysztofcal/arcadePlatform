@@ -1355,7 +1355,8 @@ test("Preview isolation catalog uses fixed actions and unprivileged fundamental 
       ? { status: 0, stdout: `PREVIEW_OK ${detail}` } : originalRun(argv, ...args);
     assert.equal(runOperation(operation, "123", fx.host).line, `ADMIN_OK ${operation} PREVIEW_OK ${detail}`);
   }
-  assert.equal(fileText("infra/vps/ws-preview-agent.pub"), "", "ws-preview-agent.pub starts as an empty placeholder");
+  assert.match(fileText("infra/vps/ws-preview-agent.pub"), /^ssh-ed25519 [A-Za-z0-9+/]{68} ws-preview-agent\n$/, "ws-preview-agent.pub holds exactly one OWNER-generated Ed25519 public key");
+  assert.notEqual(fileText("infra/vps/ws-preview-agent.pub").split(" ")[1], fileText("infra/vps/ws-preview-owner.pub").split(" ")[1], "agent key must differ from the OWNER key");
   for (const script of ["stage-vps-admin.sh", "bootstrap.sh"]) {
     assert.match(fileText(`infra/vps/${script}`), /ws-preview-owner\.pub ws-preview-agent\.pub[ ;]/);
   }
