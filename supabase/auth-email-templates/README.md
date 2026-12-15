@@ -1,6 +1,6 @@
 # Supabase Auth email templates (#1518)
 
-Bilingual PL/EN templates for sign-up confirmation, password reset, email change and magic link.
+English templates (OWNER decision 2026-12-15) for sign-up confirmation, password reset, email change and magic link.
 `templates.mjs` is the source of truth for Stage and Production.
 
 - Dry run: `node scripts/ops/supabase-auth-email-templates.mjs --project stage|production`
