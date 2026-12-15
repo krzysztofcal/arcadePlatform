@@ -2,7 +2,7 @@
 
 Agents use the `arcade-code-agent[bot]` identity to dispatch **Google Play Production Policy Write** from `main`. Every run requires the repository OWNER's approval in the protected environment. The run summary shows the exact file, its SHA-256 and the selected answers before approval. The target is `pl.kcswh.arcadepoker` (Production).
 
-The only operation is **Data safety**. It submits one committed CSV, in Play Console export format, through [`applications.dataSafety`](https://developers.google.com/android-publisher/api-ref/rest/v3/applications/dataSafety). Google provides no read method, so verify the result in Play Console (App content → Data safety → export). The privacy policy URL and other App content declarations have no API and stay manual in Play Console. The read-only Production MCP (#1420) is unchanged.
+The only operation is **Data safety**. It submits one committed CSV, in Play Console export format, through [`applications.dataSafety`](https://developers.google.com/android-publisher/api-ref/rest/v3/applications/dataSafety). The [API reference](https://developers.google.com/android-publisher/api-ref/rest) exposes only POST for this declaration. A successful response confirms submission. Only the Console can confirm the saved answers. The privacy policy URL and other App content declarations have no API and stay manual in Play Console. The read-only Production MCP (#1420) is unchanged.
 
 ## One-time OWNER setup
 
@@ -21,12 +21,27 @@ The only operation is **Data safety**. It submits one committed CSV, in Play Con
 
 The workflow rejects any drift from this environment configuration and any service-account identity other than the one above.
 
-## Dispatch
+## Alpha with optional Firebase Analytics (#1511)
 
-1. Commit the CSV under `docs/play-store-listing/data-safety-YYYY-MM-DD[-suffix].csv` on `main`. Start from the latest Play Console export and change only the reviewed rows.
-2. Dispatch from `main` through the approved App launcher, with the request
-   `{"operation":"data-safety","csvPath":"<path>","csvSha256":"<sha256 of the file>"}`.
-3. The OWNER reviews the summary (file, hash, selected answers) and approves `google-play-production-policy`.
-4. After `PRODUCTION_DATA_SAFETY_SUBMITTED`, the OWNER exports the Data safety CSV from Play Console and compares it. Google may review the change before it shows on the store listing.
+The form covers the package across tracks. Submit before rolling out analytics to Alpha. Stage has a separate package. Leave DZ, IR, KR, LY, QA, SY and YE excluded across tracks. Do not appeal without a Korean GRAC rating.
 
-GitHub reruns cannot write. If the result is ambiguous, check Play Console before preparing a new request.
+The stable [English](https://play.kcswh.pl/legal/privacy.en.html) and [Polish](https://play.kcswh.pl/legal/privacy.pl.html) pages serve a12 for this release. The Android package includes both. If the Console still points at a dated copy, set the stable English URL once. Do not edit historical policies.
+
+The OWNER identified `data-safety-2026-12-11-billing-final.csv` as the last filed baseline. The generated `data-safety-2026-12-15-analytics.csv` changes eleven answers.
+
+- Collect app interactions and approximate location for analytics after opt-in. Both are optional and retained beyond the request. [Play includes IP-derived location](https://support.google.com/googleplay/android-developer/answer/10787469?hl=en).
+- Add analytics to purchase history collection for [automatic Play purchases](https://support.google.com/analytics/answer/9234069?hl=en). Preserve the billing disclosures.
+- Device IDs and diagnostics already cover optional analytics. Keep encryption in transit. No added sharing purpose for Google acting as processor under a12. Reassess if data sharing, ad features or processing roles change.
+
+## Agent procedure
+
+1. Reuse the last confirmed submission unless someone changed answers in the Console or the form changed. For the next change, update the baseline path and hash, new dated destination and reviewed answer changes in `scripts/ops/play-data-safety.py`. Preserve historical files. Run `python3 scripts/ops/play-data-safety.py --generate` once for a new target. CI regenerates in memory and checks every byte.
+2. After merge use a clean checkout of current main. The agent generates the request and dispatches once through the approved App launcher.
+
+```sh
+request=$(python3 scripts/ops/play-data-safety.py --request) &&
+  ghx workflow run google-play-production-policy.yml --ref main -f request="$request"
+```
+
+3. The OWNER reviews the selected answers and digest and approves `google-play-production-policy`. The agent records the run URL, file hash and `PRODUCTION_DATA_SAFETY_SUBMITTED` result. Never infer publication or Google review status from the receipt. GitHub reruns cannot write.
+4. For this Alpha handoff compare the Console export as requested. The OWNER can attach the original file directly. The agent runs `python3 scripts/ops/play-data-safety.py --compare /path/to/export.csv`. This checks all machine IDs and responses including blank and false, ignoring row order and translated labels. No manual copying or re-import. For later submissions request an export if there is drift, an ambiguous result or a need for independent verification. Resolve discrepancies before another write.
