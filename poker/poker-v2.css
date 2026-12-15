@@ -813,3 +813,22 @@ html,body{height:100%;min-height:0;overflow:hidden;}
 .poker-boot-splash__card::after{content:"";position:absolute;left:24px;right:24px;bottom:10px;height:3px;border-radius:3px;background:linear-gradient(90deg,transparent,#2fe0a0,transparent);animation:pokerBootPulse 1.2s ease-in-out infinite alternate}
 @keyframes pokerBootPulse{from{opacity:.35}to{opacity:1}}
 @media (prefers-reduced-motion: reduce){.poker-boot-splash__card::after{animation:none}}
+
+/* #1549 Christmas Edition (UI only, time-limited via html.xmas-edition) */
+.xmas-snow-canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:14;}
+.xmas-snow-canvas[hidden]{display:none!important;}
+html.xmas-edition #pokerTableScreen:not([data-table-theme]) .poker-table-felt{background:radial-gradient(ellipse at 50% 35%,#156b4e,#0a4534 58%,#04231a);}
+html.xmas-edition #pokerTableScreen .poker-table-felt::before{background-image:url('/poker/assets/scene/felt-house-mark.svg'),radial-gradient(ellipse at 50% 34%,rgba(30,152,106,0.26),rgba(9,54,40,0.16) 64%,transparent 86%);}
+html.xmas-edition #pokerTableScreen .poker-table-inner-ring{border-color:rgba(243,208,120,0.42);box-shadow:inset 0 0 32px rgba(186,230,253,0.12),0 0 12px rgba(243,208,120,0.10);}
+html.xmas-edition #pokerTableScreen .poker-scene[data-orientation="landscape"] .poker-table-shell::after{content:"";position:absolute;inset:0;border-radius:inherit;background:url('/poker/assets/seasonal/table-lights-landscape.svg') center/100% 100% no-repeat;pointer-events:none;z-index:1;animation:xmas-lights-twinkle 3.2s ease-in-out infinite alternate;}
+html.xmas-edition #pokerTableScreen .poker-scene[data-orientation="portrait"] .poker-table-shell::after{content:"";position:absolute;inset:0;border-radius:inherit;background:url('/poker/assets/seasonal/table-lights-portrait.svg') center/100% 100% no-repeat;pointer-events:none;z-index:1;animation:xmas-lights-twinkle 3.2s ease-in-out infinite alternate;}
+@keyframes xmas-lights-twinkle{0%{opacity:.78;filter:brightness(.94);}100%{opacity:1;filter:brightness(1.12);}}
+html.xmas-edition #pokerTableScreen .poker-card--back{background:url('/poker/assets/seasonal/xmas-card-back.svg') center/100% 100% no-repeat;border-color:#f3d078;}
+html.xmas-edition #pokerTableScreen .poker-card--back::before{border-color:rgba(255,232,175,0.42);box-shadow:none;}
+html.xmas-edition #pokerTableScreen .poker-seat-card-indicator{border-color:#f3d078;background:linear-gradient(145deg,#7f1d1d,#3b0a0e);box-shadow:inset 0 0 0 1px rgba(243,208,120,0.4),0 1px 2px #0008;}
+html.xmas-edition #pokerTableScreen .poker-room-dealer::before{content:"";position:absolute;left:50%;top:-13%;width:48%;height:31%;transform:translateX(-46%);background:url('/poker/assets/seasonal/santa-hat.webp') center/contain no-repeat;pointer-events:none;z-index:2;}
+html.xmas-edition .xmas-seat-hat{position:absolute;z-index:4;pointer-events:none;background:url('/poker/assets/seasonal/santa-hat.webp') center/contain no-repeat;}
+@media (prefers-reduced-motion:reduce){
+.xmas-snow-canvas{display:none!important;}
+html.xmas-edition #pokerTableScreen .poker-scene .poker-table-shell::after{animation:none;}
+}

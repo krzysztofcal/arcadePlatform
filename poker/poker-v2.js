@@ -5714,6 +5714,13 @@
         if (initialsNode) initialsNode.textContent = initials(getDisplayName(seat));
       }
       updateSeatTurnClock(avatar, active ? getTurnClockState() : null);
+      if (seat && window.ArcadeSeasonal && typeof window.ArcadeSeasonal.isChristmas === 'function' && window.ArcadeSeasonal.isChristmas()){
+        var seatHat = document.createElement('span');
+        seatHat.className = 'xmas-seat-hat';
+        seatHat.setAttribute('aria-hidden', 'true');
+        placeSeatNode(seatHat, hud, [hud.config.avatar[0] + Math.round(hud.avatarSize * 0.04), hud.config.avatar[1] - Math.round(hud.avatarSize * 0.48)], Math.round(hud.avatarSize * 0.72), Math.round(hud.avatarSize * 0.54));
+        hud.portrait.appendChild(seatHat);
+      }
       var badgeTier = seatSupporterBadge(seat);
       if (badgeTier){
         var badgeLabel = supporterBadgeLabel(badgeTier);

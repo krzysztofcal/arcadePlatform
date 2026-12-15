@@ -112,6 +112,7 @@ for (const name of pages) {
   if (name === 'poker/offline/play.html') {
     // Preserve isolated CSP/SRI: local audio adapter only; no auth, online bootstrap, config or network.
     await copy('poker/offline/avatar-catalog.generated.js');
+    await copy('poker/offline/christmas.generated.js');
     await copy('poker/offline/game.generated.js');
     await copy('poker/offline/renderer.generated.js');
     await copy('poker/offline/offline.css');

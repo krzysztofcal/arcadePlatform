@@ -673,7 +673,10 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     consentRejectAll: { en: 'Reject all', pl: 'Odrzuć wszystko' },
     consentSave: { en: 'Save choices', pl: 'Zapisz wybory' },
     consentPhotoRowTitle: { en: 'Google profile photo', pl: 'Zdjęcie profilowe Google' },
-    consentPhotoAtSignIn: { en: 'Your Google photo will be imported at your next Google sign-in.', pl: 'Twoje zdjęcie Google zostanie zaimportowane przy następnym logowaniu przez Google.' }
+    consentPhotoAtSignIn: { en: 'Your Google photo will be imported at your next Google sign-in.', pl: 'Twoje zdjęcie Google zostanie zaimportowane przy następnym logowaniu przez Google.' },
+    xmasEditionBadge: { en: 'Christmas Edition', pl: 'Edycja Świąteczna' },
+    xmasGreeting: { en: 'Merry Christmas!', pl: 'Wesołych Świąt!' },
+    xmasSnowEffects: { en: 'Effects: snow', pl: 'Efekty: śnieg' }
   };
 
   if (window.MOBILE_POKER_CONFIG) Object.assign(dict, {
