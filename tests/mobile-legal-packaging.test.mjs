@@ -111,7 +111,7 @@ test('approved legal content, historical policies and the active legal aliases s
     }
     assert.ok(!receipt.sourcePages.some(page => page.startsWith('legal/terms.') && page.includes(a4.candidateVersion)), 'a4 adds no Terms page');
     for (const lang of ['pl', 'en']) {
-      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a3', '2026-12-10-a4']) {
+      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a3', '2026-12-10-a4', '2026-12-15-a5']) {
         assert.ok(receipt.sourcePages.includes(`legal/terms.${version}.${lang}.html`));
       }
       for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a6', a7.privacyVersion, a8.privacyVersion, '2026-12-10-a9', '2026-12-11-a10', '2026-12-13-a11', '2026-12-14-a12']) {
@@ -143,8 +143,8 @@ test('approved legal content, historical policies and the active legal aliases s
       assert.equal(createHash('sha256').update(legacy).digest('hex'), PRIVACY_A1_SHA256[lang], 'Privacy a1 must stay immutable');
       // Both the alias and the versioned link used by the acceptance dialog must be packaged.
       const terms = await readFile(path.join(root, `legal/terms.${lang}.html`), 'utf8');
-      const activeTerms = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.2026-12-10-a4.${lang}.html`), 'utf8');
-      assert.equal(inner(terms), inner(activeTerms), 'active Terms alias must equal Terms a4');
+      const activeTerms = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.2026-12-15-a5.${lang}.html`), 'utf8');
+      assert.equal(inner(terms), inner(activeTerms), 'active Terms alias must equal Terms a5');
       const packagedTerms = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.${lang}.html`), 'utf8');
       assert.equal(main(packagedTerms), main(terms), 'packaging changed the active Terms alias');
       const termsA1 = await readFile(path.join(root, `legal/terms.2026-10-26-a1.${lang}.html`), 'utf8');
