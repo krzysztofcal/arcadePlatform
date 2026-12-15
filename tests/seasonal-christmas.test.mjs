@@ -442,6 +442,9 @@ function createSleighHarness(options = {}) {
       href: '',
       src: '',
       alt: '',
+      width: 0,
+      height: 0,
+      decoding: '',
       open: false,
       dataset: {},
       style: { setProperty(k, v) { this[k] = v; } },
@@ -618,6 +621,7 @@ function createSleighHarness(options = {}) {
     Promise,
     JSON
   };
+  if (options.imageClass) window.Image = options.imageClass;
   vm.createContext(sandbox);
   vm.runInContext(christmasSource, sandbox, { filename: 'js/seasonal/christmas.js' });
 
@@ -656,27 +660,53 @@ function createSleighHarness(options = {}) {
   };
 }
 
-test('sleigh schedules within Christmas window, launches on ?sleigh=now, repeats 2-4 min, and pauses when hidden', () => {
-  const normal = createSleighHarness({ pathname: '/index.html', randomValue: 0.5 });
-  const initialTimers = [...normal.timers.values()];
+test('sleigh schedules 3-8s initial / 2-3s pause / 12s flight with varied routes, ?sleigh=now, and pauses when hidden', () => {
+  const randomSeq = [0.5, 0.2, 0.1, 0.8, 0.85, 0.9, 0.5];
+  let rIdx = 0;
+  const h = createSleighHarness({ pathname: '/index.html', randomValue: 0.5 });
+  // Ensure deterministic first-flight delay in 3-8s range (0.5 -> 5.5s).
+  const initialTimers = [...h.timers.values()];
   assert.equal(initialTimers.length, 1);
-  assert.equal(initialTimers[0].ms, 40000, 'first flight delay must be in 20-60s range (0.5 -> 40s)');
-  assert.equal(normal.document.getElementById('xmasSleighBtn'), null);
+  assert.equal(initialTimers[0].ms, 5500, 'first flight delay must be in 3-8s range (0.5 -> 5.5s)');
+  assert.equal(h.document.getElementById('xmasSleighBtn'), null);
 
-  normal.runTimersUpTo(40000);
-  const sleigh = normal.document.getElementById('xmasSleighBtn');
+  h.runTimersUpTo(5500);
+  const sleigh = h.document.getElementById('xmasSleighBtn');
   assert.ok(sleigh, 'sleigh button must appear after initial delay');
   assert.equal(sleigh.tagName, 'BUTTON');
   assert.equal(sleigh.attributes['aria-label'], 'Catch Santa!');
   assert.equal(sleigh.dataset.motion, 'fly');
-  assert.equal(sleigh.children.filter((c) => c.className === 'xmas-sleigh__spark').length, 5);
+  const firstDir = sleigh.dataset.dir;
+  const firstHeight = Number(sleigh.dataset.heightVh);
+  assert.ok(firstDir === 'ltr' || firstDir === 'rtl');
+  assert.ok(firstHeight >= 15 && firstHeight <= 45, `height ${firstHeight}vh must be within 15-45vh`);
+  assert.equal(sleigh.style['--sleigh-top'], `${firstHeight}vh`);
+  const stage = sleigh.children.find((c) => c.className === 'xmas-sleigh__stage');
+  assert.ok(stage, 'sleigh must wrap sprite and sparks inside stage');
+  const img = stage.children.find((c) => c.tagName === 'IMG');
+  assert.ok(img);
+  assert.equal(img.src, '/poker/assets/seasonal/santa-sleigh.svg');
+  assert.equal(img.width, 320);
+  assert.equal(img.height, 122);
+  assert.equal(img.decoding, 'async');
+  assert.equal(stage.children.filter((c) => c.className === 'xmas-sleigh__spark').length, 7);
 
-  // Flight lasts 8s, then schedules repeat in 2-4 min (0.5 -> 180s).
-  normal.runTimersUpTo(8000);
-  assert.equal(normal.document.getElementById('xmasSleighBtn'), null, 'sleigh removed after 8s flight');
-  const repeatTimers = [...normal.timers.values()];
-  assert.equal(repeatTimers.length, 1);
-  assert.equal(repeatTimers[0].ms, 180000, 'repeat interval must be in 2-4 min range (0.5 -> 180s)');
+  // Flight lasts 12s, then schedules active pause in 2-3s range (0.5 -> 2.5s).
+  h.runTimersUpTo(12000);
+  assert.equal(h.document.getElementById('xmasSleighBtn'), null, 'sleigh removed after 12s flight');
+  const pauseTimers = [...h.timers.values()];
+  assert.equal(pauseTimers.length, 1);
+  assert.equal(pauseTimers[0].ms, 2500, 'uncaught pause must be in 2-3s range (0.5 -> 2.5s)');
+
+  // Second flight reverses direction and varies height within 15-45vh.
+  h.runTimersUpTo(2500);
+  const secondSleigh = h.document.getElementById('xmasSleighBtn');
+  assert.ok(secondSleigh);
+  const secondDir = secondSleigh.dataset.dir;
+  const secondHeight = Number(secondSleigh.dataset.heightVh);
+  assert.notEqual(secondDir, firstDir, 'consecutive flights must vary direction (ltr vs rtl)');
+  assert.ok(secondHeight >= 15 && secondHeight <= 45, `second height ${secondHeight}vh must be within 15-45vh`);
+  assert.notEqual(secondHeight, firstHeight, 'consecutive flights must vary height');
 
   // ?sleigh=now launches after 2s.
   const qa = createSleighHarness({ pathname: '/leaderboard.html', search: '?xmas=1&sleigh=now' });
@@ -696,6 +726,7 @@ test('sleigh schedules within Christmas window, launches on ?sleigh=now, repeats
   assert.equal(expired.timers.size, 0);
   const off = createSleighHarness({ search: '?xmas=0&sleigh=now' });
   assert.equal(off.timers.size, 0);
+  assert.ok(randomSeq[rIdx % randomSeq.length] > 0);
 });
 
 test('sleigh appears on topbar/lobby pages and NEVER on game or poker table pages', () => {
@@ -727,19 +758,20 @@ test('sleigh appears on topbar/lobby pages and NEVER on game or poker table page
   }
 });
 
-test('prefers-reduced-motion shows static corner sleigh for 8s without flight sparks', () => {
+test('prefers-reduced-motion shows static corner sleigh for 12s without flight sparks', () => {
   const h = createSleighHarness({ pathname: '/index.html', search: '?xmas=1&sleigh=now', reducedMotion: true });
   h.runTimersUpTo(2000);
   const sleigh = h.document.getElementById('xmasSleighBtn');
   assert.ok(sleigh);
   assert.equal(sleigh.dataset.motion, 'reduced');
   assert.ok(sleigh.className.includes('xmas-sleigh--reduced'));
-  assert.equal(sleigh.children.filter((c) => c.className === 'xmas-sleigh__spark').length, 0);
-  h.runTimersUpTo(8000);
+  const stage = sleigh.children.find((c) => c.className === 'xmas-sleigh__stage');
+  assert.equal(stage.children.filter((c) => c.className === 'xmas-sleigh__spark').length, 0);
+  h.runTimersUpTo(12000);
   assert.equal(h.document.getElementById('xmasSleighBtn'), null);
 });
 
-test('signed-in catch triggers single claim on double tap, burst + 20 chips + count-up + dialog, and skips later network calls', async () => {
+test('signed-in catch triggers single claim on double tap, switches to 4-6 min decorative cadence, and skips later network calls', async () => {
   let resolveClaim;
   const h = createSleighHarness({
     pathname: '/index.html',
@@ -774,6 +806,10 @@ test('signed-in catch triggers single claim on double tap, burst + 20 chips + co
   assert.equal(fx.children.filter((c) => c.className.includes('xmas-fly-chip')).length, 20, 'must spawn 20 flying chips');
   assert.equal(fx.children.filter((c) => c.className.includes('xmas-burst-star')).length, 22, 'must spawn star/snow burst');
 
+  const decorativeTimer = [...h.timers.values()].find((t) => t.ms >= 240000);
+  assert.ok(decorativeTimer, 'caught user must switch to decorative cadence');
+  assert.equal(decorativeTimer.ms, 300000, 'caught repeat interval must be in 4-6 min range (0.5 -> 300s)');
+
   h.flushRaf(0);
   h.flushRaf(900);
   assert.equal(h.document.getElementById('chipBadgeAmount').textContent, '1500');
@@ -783,8 +819,8 @@ test('signed-in catch triggers single claim on double tap, burst + 20 chips + co
   assert.ok(dialog && dialog.open, 'festive dialog must open');
   assert.match(h.document.getElementById('xmasSleighDialogTitle').textContent, /You caught Santa! \+500 CH/);
 
-  // Next flight for the same user skips network POST and shows already-visited toast.
-  h.runTimersUpTo(180000);
+  // Next decorative flight 5 min later skips network POST and shows already-visited toast.
+  h.runTimersUpTo(300000);
   const secondSleigh = h.document.getElementById('xmasSleighBtn');
   assert.ok(secondSleigh);
   secondSleigh.dispatchEvent({ type: 'click', currentTarget: secondSleigh, preventDefault() {} });
@@ -793,6 +829,20 @@ test('signed-in catch triggers single claim on double tap, burst + 20 chips + co
   const toast = h.document.getElementById('xmasSleighToast');
   assert.ok(toast);
   assert.match(toast.children[0].textContent, /Santa already visited you/);
+
+  // already_claimed server response also switches to 4-6 min decorative cadence.
+  const alreadyH = createSleighHarness({
+    pathname: '/index.html',
+    search: '?xmas=1&sleigh=now',
+    claimResponse: { claimed: false, alreadyClaimed: true, reason: 'already_claimed' }
+  });
+  alreadyH.runTimersUpTo(2000);
+  const s = alreadyH.document.getElementById('xmasSleighBtn');
+  s.dispatchEvent({ type: 'click', currentTarget: s, preventDefault() {} });
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  const alreadyRepeat = [...alreadyH.timers.values()].find((t) => t.ms >= 240000);
+  assert.equal(alreadyRepeat && alreadyRepeat.ms, 300000);
 });
 
 test('guest/signed-out catch shows burst + sign-in toast linking to account without claiming, and error/missing shows burst only', async () => {
@@ -831,7 +881,42 @@ test('guest/signed-out catch shows burst + sign-in toast linking to account with
   assert.ok(errH.document.getElementById('xmasFxLayer').children.length > 0);
 });
 
-test('seasonal CSS keeps one selector per line and sleigh button meets 48px tap target', () => {
+test('sleigh HQ webp slot prefers santa-sleigh.webp when present, falls back to SVG, and Android packaging covers poker/assets', () => {
+  class AvailableWebpImage {
+    set src(value) {
+      this._src = value;
+      this.naturalWidth = 640;
+      this.naturalHeight = 244;
+      if (value.endsWith('santa-sleigh.webp') && typeof this.onload === 'function') this.onload();
+    }
+    get src() { return this._src; }
+  }
+  const withWebp = createSleighHarness({ pathname: '/index.html', search: '?xmas=1&sleigh=now', imageClass: AvailableWebpImage });
+  withWebp.runTimersUpTo(2000);
+  const webpImg = withWebp.document.getElementById('xmasSleighBtn').children[0].children[0];
+  assert.equal(webpImg.src, '/poker/assets/seasonal/santa-sleigh.webp');
+  assert.equal(webpImg.width, 320);
+  assert.equal(webpImg.height, 122);
+  assert.equal(webpImg.decoding, 'async');
+
+  class MissingWebpImage {
+    set src(value) {
+      this._src = value;
+      if (value.endsWith('santa-sleigh.webp') && typeof this.onerror === 'function') this.onerror();
+    }
+    get src() { return this._src; }
+  }
+  const withoutWebp = createSleighHarness({ pathname: '/index.html', search: '?xmas=1&sleigh=now', imageClass: MissingWebpImage });
+  withoutWebp.runTimersUpTo(2000);
+  const svgImg = withoutWebp.document.getElementById('xmasSleighBtn').children[0].children[0];
+  assert.equal(svgImg.src, '/poker/assets/seasonal/santa-sleigh.svg');
+
+  const packager = fs.readFileSync(path.join(root, 'mobile/poker/package-web.mjs'), 'utf8');
+  assert.match(packager, /cp\(path\.join\(root,\s*'poker\/assets'\),\s*path\.join\(out,\s*'poker\/assets'\),\s*\{\s*recursive:\s*true\s*\}\)/);
+  assert.match(packager, /img-src 'self'/);
+});
+
+test('seasonal CSS keeps one selector per line and sleigh button meets size, mirror, alive and 48px rules', () => {
   const css = fs.readFileSync(path.join(root, 'css/seasonal/christmas.css'), 'utf8');
   for (const line of css.split(/\r?\n/)) {
     if (!line.trim() || line.trim().startsWith('/*')) continue;
@@ -842,5 +927,9 @@ test('seasonal CSS keeps one selector per line and sleigh button meets 48px tap 
       assert.equal(openBraces, closeBraces, `expected one-line rule: ${line}`);
     }
   }
-  assert.match(css, /\.xmas-sleigh\{[^}]*min-width:48px;min-height:48px/);
+  assert.match(css, /\.xmas-sleigh\{[^}]*width:320px;[^}]*min-width:48px;min-height:48px/);
+  assert.match(css, /@media \(max-width:640px\)\{\.xmas-sleigh\{[^}]*width:min\(42vw,260px\)/);
+  assert.match(css, /\.xmas-sleigh--rtl \.xmas-sleigh__stage\{transform:scaleX\(-1\);?\}/);
+  assert.match(css, /@keyframes xmas-sleigh-alive/);
+  assert.match(css, /drop-shadow/);
 });
