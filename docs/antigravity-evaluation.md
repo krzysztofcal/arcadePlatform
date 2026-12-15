@@ -419,3 +419,9 @@ than retrying indefinitely.
 - Verified by the coordinator: diffs read in full; changed assertions were intentional reclassifications (`specs/foo/plan.md` T1→T0, consistency test widened, moved rename test) and none were weakened; `pr-risk-tier` 12/12, `release-train-report` 4/4, syntax check pass.
 - Independent review: agy-review `gemini-4-hydrogen-high`, round 1 three P1 + one P3, round 2 two P1, round 3 one P1; all accepted and fixed. Loop ended at 3 rounds. Residual risk accepted: obfuscated frontend code that a denylist cannot catch.
 - Token usage run 1: total 558,871 (input 455,417, output 103,454, thinking 75,052); runs 2–3 in the agy reports. Coordinator overhead about 1 h 15 min (estimate).
+
+### Attempt 47 — WS Preview automatic lane for SHAs already on main (Claude Code)
+- Delegation: agy CLI, `gemini-4-hydrogen-high`, branch `agy/ws-preview-main-auto`, one run (`8fd39978`), DONE. One go-gate denial: a harmless `rg` over VPS Admin docs was blocked by the "ssh/key" pattern; the work was not affected.
+- Change: validate decides the lane (`owner` or `agent-main`). `agent-main` requires agent actors, both repository variables and a SHA that `git merge-base --is-ancestor` confirms is on a fresh `origin/main`; the deploy job re-checks via the compare API. Environment `ws-preview-agent` must be main-only, with no reviewers and no admin bypass. The OWNER path is unchanged.
+- Verified by the coordinator: diff read; workflow guard 17/17 locally. The remote-shape guard has 1 environment-dependent failure (needs `sudo`), and that file was not changed. The two replaced assertions (`needs`, `environment`) were re-pinned to the new expressions; nothing was weakened.
+- Token usage: total 362,935 (input 318,244, output 44,691, thinking 30,671). Coordinator overhead about 25 min (estimate).
