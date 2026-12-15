@@ -61,6 +61,7 @@ test('CODEOWNERS single source of truth matches classifyPath across git ls-files
     'docs/sub/x-plan.md', 'docs/prod-plan.md', 'docs/chips-plan.md', 'docs/escrow-audit.md',
     'DOCS/sample-plan.md', 'docs/sample-PLAN.md', 'specs/foo/plan.md', 'specs/1159-t/p.md',
     'specs/1229-t/p.md', 'specs/001-x/operation-note.md', 'specs/001-x/activation.md', 'specs/001-x/incident.md',
+    'specs/001-x/legal.md', 'specs/001-x/privacy.md', 'specs/001-x/terms.md', 'specs/001-x/consent.md',
     'tests/new.test.mjs', 'scripts/test-all.mjs', 'css/portal.css', 'js/app.js', 'js/auth/a.js',
     'js/chips/a.js', 'js/vendor/a.js', 'js/xp/a.js', 'js/core/a.js', 'js/admin-page.js',
     'js/ui/xp-overlay.js', 'assets/a.webp', 'img/a.png', 'img/a.svg',
@@ -77,7 +78,8 @@ test('CODEOWNERS single source of truth matches classifyPath across git ls-files
     const specsReowned = lower.startsWith('specs/1159-') || lower.startsWith('specs/1229-') ||
       ['prod', 'release', 'deploy', 'restart', 'recovery', 'disaster', 'runbook', 'vps',
         'ledger', 'migration', 'secret', 'billing', 'security', 'csp', 'guard',
-        'operation', 'activation', 'incident', 'chips', 'escrow'].some((w) => lower.includes(w));
+        'operation', 'activation', 'incident', 'legal', 'privacy', 'terms', 'consent',
+        'chips', 'escrow'].some((w) => lower.includes(w));
     return (p.startsWith('js/') && !p.endsWith('.js') && !jsReowned) ||
       (p.startsWith('specs/') && !p.endsWith('.md') && !p.endsWith('.svg') && !specsReowned) ||
       (p.startsWith('tests/') && t === 'T2');
@@ -291,6 +293,10 @@ test('T0 docs lane admits safe specs/**/*.md and rejects operational/1159/1229 s
   assert.equal(classifyPath('specs/001-feature/operation-guide.md'), 'T1');
   assert.equal(classifyPath('specs/001-feature/activation.md'), 'T1');
   assert.equal(classifyPath('specs/001-feature/incident.md'), 'T1');
+  assert.equal(classifyPath('specs/001-feature/legal.md'), 'T1');
+  assert.equal(classifyPath('specs/001-feature/privacy.md'), 'T1');
+  assert.equal(classifyPath('specs/001-feature/terms.md'), 'T1');
+  assert.equal(classifyPath('specs/001-feature/consent.md'), 'T1');
   assert.equal(classifyPath('specs/001-feature/prod-notes.md'), 'T1');
   assert.equal(classifyPath('specs/1159-ci/spec.md'), 'T2');
   assert.equal(classifyPath('specs/1229-id/spec.md'), 'T2');
@@ -317,6 +323,16 @@ test('T0 docs lane admits safe specs/**/*.md and rejects operational/1159/1229 s
   assert.equal(ownedOperational.tier, 'T1');
   assert.equal(ownedOperational.ownerReviewRequired, true);
   assert.equal(ownedOperational.t0AutoMergeEligible, false);
+
+  for (const legalSpec of [
+    'specs/001-feature/legal.md', 'specs/001-feature/privacy.md',
+    'specs/001-feature/terms.md', 'specs/001-feature/consent.md',
+  ]) {
+    const res = evaluateGate({ mode: 'enforce', pr, files: [makeFile(legalSpec)], codeownersContent: REAL_CODEOWNERS });
+    assert.equal(res.tier, 'T1', legalSpec);
+    assert.equal(res.ownerReviewRequired, true, legalSpec);
+    assert.equal(res.t0AutoMergeEligible, false, legalSpec);
+  }
 });
 
 test('T0 tests lane accepts added tests/** and valid scripts/test-all.mjs additions, rejecting modifications/removals', () => {
@@ -395,8 +411,8 @@ test('T0 frontend lane enforces path exclusions, patch content checks, svg exclu
     patch: '@@ -1,1 +1,2 @@\n-body{color:#000}\n+body{color:#111}\n+.card{padding:8px}',
   });
   const cleanJs = makeFile('js/portal.js', {
-    status: 'modified', additions: 1, deletions: 0, changes: 1,
-    patch: '@@ -1,1 +1,2 @@\n+klog("portal ready");',
+    status: 'modified', additions: 2, deletions: 0, changes: 2,
+    patch: '@@ -1,1 +1,3 @@\n+// safe comment\n+klog("portal ready");',
   });
   const cleanWebp = makeFile('assets/avatars/arcade/new.webp', { status: 'added', additions: 0, deletions: 0, changes: 0 });
   const cleanPng = makeFile('img/games/badge.png', { status: 'added', additions: 0, deletions: 0, changes: 0 });
@@ -412,13 +428,20 @@ test('T0 frontend lane enforces path exclusions, patch content checks, svg exclu
   assert.equal(okPr.t0AutoMergeEligible, true);
   assert.equal(okPr.conclusion, 'success');
 
-  // Reject: URL and other forbidden tokens in js/css added lines, or missing patch
+  // Reject: URL, protocol-relative URL, and other forbidden tokens in js/css added lines, or missing patch
   for (const badPatch of [
     '@@ -1,1 +1,2 @@\n+const u = "https://evil.example/x.js";',
+    '@@ -1,1 +1,2 @@\n+const u = "//evil.example/x.js";',
+    "@@ -1,1 +1,2 @@\n+const u = '//evil.example/x.js';",
+    '@@ -1,1 +1,2 @@\n+const u = `//evil.example/x.js`;',
     '@@ -1,1 +1,2 @@\n+eval("1+1");',
     '@@ -1,1 +1,2 @@\n+new Function("return 1");',
     '@@ -1,1 +1,2 @@\n+document.write("x");',
+    '@@ -1,1 +1,2 @@\n+const c = document.cookie;',
     '@@ -1,1 +1,2 @@\n+el.innerHTML = "x";',
+    '@@ -1,1 +1,2 @@\n+el.insertAdjacentHTML("beforeend", "x");',
+    '@@ -1,1 +1,2 @@\n+el.outerHTML = "x";',
+    '@@ -1,1 +1,2 @@\n+iframe.srcdoc = "<p>x</p>";',
     '@@ -1,1 +1,2 @@\n+console.log("debug");',
     '@@ -1,1 +1,2 @@\n+import("./x.js");',
     '@@ -1,1 +1,2 @@\n+const s = "<SCRIPT>";',
@@ -433,6 +456,15 @@ test('T0 frontend lane enforces path exclusions, patch content checks, svg exclu
     assert.equal(badRes.tier, 'T1', String(badPatch));
     assert.equal(badRes.conclusion, 'failure', String(badPatch));
   }
+
+  const badCssUrl = evaluateGate({
+    mode: 'enforce',
+    pr: makePr(),
+    files: [makeFile('css/portal.css', { patch: '@@ -1,1 +1,2 @@\n+.bg{background:url(//evil.example/bg.png)}' })],
+    codeownersContent: REAL_CODEOWNERS,
+  });
+  assert.equal(badCssUrl.tier, 'T1');
+  assert.equal(badCssUrl.conclusion, 'failure');
 
   // Reject: excluded js directories, keyword js filenames, and svg images (owned by CODEOWNERS)
   for (const excludedPath of [

@@ -55,6 +55,10 @@
 /specs/**/*operation* @krzysztofcal
 /specs/**/*activation* @krzysztofcal
 /specs/**/*incident* @krzysztofcal
+/specs/**/*legal* @krzysztofcal
+/specs/**/*privacy* @krzysztofcal
+/specs/**/*terms* @krzysztofcal
+/specs/**/*consent* @krzysztofcal
 /specs/**/*chips* @krzysztofcal
 /specs/**/*escrow* @krzysztofcal
 

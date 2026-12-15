@@ -18,7 +18,7 @@ const OPERATIONAL_WORDS = Object.freeze([
   'vps', 'ledger', 'migration', 'secret', 'billing', 'security', 'csp', 'guard',
 ]);
 const SPECS_EXCLUDED_WORDS = Object.freeze([
-  ...OPERATIONAL_WORDS, 'operation', 'activation', 'incident',
+  ...OPERATIONAL_WORDS, 'operation', 'activation', 'incident', 'legal', 'privacy', 'terms', 'consent',
 ]);
 const JS_EXCLUDED_DIRS = Object.freeze([
   'js/auth/', 'js/chips/', 'js/vendor/', 'js/xp/', 'js/core/',
@@ -59,10 +59,11 @@ export const T0_CODEOWNERS_REOWNED = Object.freeze([
 
 const TEST_ALL_LINE_RE = /^run\("node", \[(?:"--test", )?"tests\/([A-Za-z0-9._/-]+)\.test\.mjs"\], "([a-z0-9-]+)"\);$/;
 const FRONTEND_FORBIDDEN_LITERALS = Object.freeze([
-  '://', 'eval(', 'new Function', 'document.write', 'innerHTML', 'console.log', 'import(',
+  '://', 'eval(', 'new Function', 'document.write', 'innerHTML', 'insertAdjacentHTML',
+  'outerHTML', 'document.cookie', 'srcdoc', 'console.log', 'import(',
 ]);
 const FRONTEND_FORBIDDEN_PATTERNS = Object.freeze([
-  /<script/i, /\beval\s*\(/, /\bnew\s+Function\b/, /\bimport\s*\(/,
+  /<script/i, /srcdoc/i, /\beval\s*\(/, /\bnew\s+Function\b/, /\bimport\s*\(/, /["'`(]\s*\/\/[A-Za-z0-9]/,
 ]);
 const TIER_RANK = Object.freeze({ T0: 0, T1: 1, T2: 2 });
 const maxTier = (a, b) => (TIER_RANK[a] >= TIER_RANK[b] ? a : b);
