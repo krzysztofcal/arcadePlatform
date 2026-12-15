@@ -1,12 +1,19 @@
 * @krzysztofcal
 
-# T0 low-risk documentation paths (unowned by CODEOWNERS so PR Risk Gate can
+# T0 low-risk lane paths (unowned by CODEOWNERS so PR Risk Gate can
 # verify independent review + metadata without requiring OWNER approval).
 # Keep in sync with scripts/ops/pr-risk-tier.mjs and docs/pr-risk-gate.md.
 # GitHub evaluates CODEOWNERS top-to-bottom: last matching line wins.
 /docs/antigravity-evaluation.md
 /docs/*-plan.md
 /docs/*-audit.md
+/specs/
+/tests/
+/scripts/test-all.mjs
+/css/
+/js/
+/assets/
+/img/
 
 # Re-own top-level docs matching operational / financial / security keywords:
 /docs/*prod* @krzysztofcal
@@ -26,3 +33,107 @@
 /docs/*guard* @krzysztofcal
 /docs/*chips* @krzysztofcal
 /docs/*escrow* @krzysztofcal
+
+# Re-own sensitive specs paths:
+/specs/1159-*/ @krzysztofcal
+/specs/1229-*/ @krzysztofcal
+/specs/**/*prod* @krzysztofcal
+/specs/**/*prod*/ @krzysztofcal
+/specs/**/*release* @krzysztofcal
+/specs/**/*release*/ @krzysztofcal
+/specs/**/*deploy* @krzysztofcal
+/specs/**/*deploy*/ @krzysztofcal
+/specs/**/*restart* @krzysztofcal
+/specs/**/*restart*/ @krzysztofcal
+/specs/**/*recovery* @krzysztofcal
+/specs/**/*recovery*/ @krzysztofcal
+/specs/**/*disaster* @krzysztofcal
+/specs/**/*disaster*/ @krzysztofcal
+/specs/**/*runbook* @krzysztofcal
+/specs/**/*runbook*/ @krzysztofcal
+/specs/**/*vps* @krzysztofcal
+/specs/**/*vps*/ @krzysztofcal
+/specs/**/*ledger* @krzysztofcal
+/specs/**/*ledger*/ @krzysztofcal
+/specs/**/*migration* @krzysztofcal
+/specs/**/*migration*/ @krzysztofcal
+/specs/**/*secret* @krzysztofcal
+/specs/**/*secret*/ @krzysztofcal
+/specs/**/*billing* @krzysztofcal
+/specs/**/*billing*/ @krzysztofcal
+/specs/**/*security* @krzysztofcal
+/specs/**/*security*/ @krzysztofcal
+/specs/**/*csp* @krzysztofcal
+/specs/**/*csp*/ @krzysztofcal
+/specs/**/*guard* @krzysztofcal
+/specs/**/*guard*/ @krzysztofcal
+/specs/**/*operation* @krzysztofcal
+/specs/**/*operation*/ @krzysztofcal
+/specs/**/*activation* @krzysztofcal
+/specs/**/*activation*/ @krzysztofcal
+/specs/**/*incident* @krzysztofcal
+/specs/**/*incident*/ @krzysztofcal
+/specs/**/*legal* @krzysztofcal
+/specs/**/*legal*/ @krzysztofcal
+/specs/**/*privacy* @krzysztofcal
+/specs/**/*privacy*/ @krzysztofcal
+/specs/**/*terms* @krzysztofcal
+/specs/**/*terms*/ @krzysztofcal
+/specs/**/*consent* @krzysztofcal
+/specs/**/*consent*/ @krzysztofcal
+/specs/**/*chips* @krzysztofcal
+/specs/**/*chips*/ @krzysztofcal
+/specs/**/*escrow* @krzysztofcal
+/specs/**/*escrow*/ @krzysztofcal
+
+# Re-own sensitive js directories, keyword files, and all SVG assets:
+/js/auth/ @krzysztofcal
+/js/chips/ @krzysztofcal
+/js/vendor/ @krzysztofcal
+/js/xp/ @krzysztofcal
+/js/core/ @krzysztofcal
+/js/**/*consent* @krzysztofcal
+/js/**/*consent*/ @krzysztofcal
+/js/**/*klaro* @krzysztofcal
+/js/**/*klaro*/ @krzysztofcal
+/js/**/*analytics* @krzysztofcal
+/js/**/*analytics*/ @krzysztofcal
+/js/**/*auth* @krzysztofcal
+/js/**/*auth*/ @krzysztofcal
+/js/**/*supabase* @krzysztofcal
+/js/**/*supabase*/ @krzysztofcal
+/js/**/*xp* @krzysztofcal
+/js/**/*xp*/ @krzysztofcal
+/js/**/*profile* @krzysztofcal
+/js/**/*profile*/ @krzysztofcal
+/js/**/*privacy* @krzysztofcal
+/js/**/*privacy*/ @krzysztofcal
+/js/**/*ugc* @krzysztofcal
+/js/**/*ugc*/ @krzysztofcal
+/js/**/*billing* @krzysztofcal
+/js/**/*billing*/ @krzysztofcal
+/js/**/*chips* @krzysztofcal
+/js/**/*chips*/ @krzysztofcal
+/js/**/*ledger* @krzysztofcal
+/js/**/*ledger*/ @krzysztofcal
+/js/**/*admin* @krzysztofcal
+/js/**/*admin*/ @krzysztofcal
+/js/**/*recorder* @krzysztofcal
+/js/**/*recorder*/ @krzysztofcal
+/js/**/*secure* @krzysztofcal
+/js/**/*secure*/ @krzysztofcal
+/js/**/*gate* @krzysztofcal
+/js/**/*gate*/ @krzysztofcal
+/js/**/*policy* @krzysztofcal
+/js/**/*policy*/ @krzysztofcal
+/js/**/*security* @krzysztofcal
+/js/**/*security*/ @krzysztofcal
+/js/**/*csp* @krzysztofcal
+/js/**/*csp*/ @krzysztofcal
+/js/**/*escrow* @krzysztofcal
+/js/**/*escrow*/ @krzysztofcal
+/js/**/*migration* @krzysztofcal
+/js/**/*migration*/ @krzysztofcal
+/js/**/*secret* @krzysztofcal
+/js/**/*secret*/ @krzysztofcal
+*.svg @krzysztofcal

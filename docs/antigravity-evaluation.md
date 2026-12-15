@@ -412,3 +412,10 @@ than retrying indefinitely.
 - Change: integrity attribute removed from the `/js/profile-client.js` tag in the four active legal aliases only (versioned files untouched); new guard test `tests/legal-shared-script-pin.guard.test.mjs` (in `test-all`) blocks pins in the aliases and in any version after Terms a5 / Privacy a12.
 - Verified by the coordinator: diff read in full; guard 3/3, `mobile-legal-packaging` 6/6, `public-profile-ui.contract` 15/15 and syntax check rerun locally; no assertion removed or weakened; no fixture values in production files.
 - Token usage: total 277,633 (input 259,301, output 18,332, thinking 11,986). Coordinator overhead about 15 min (estimate).
+
+### Attempt 46 — PR Risk Gate T0 lanes: docs, tests, frontend (Claude Code)
+- Delegation: agy CLI, `gemini-4-hydrogen-high`, branch `agy/pr-gate-t0-lanes`, three runs (`84a7a5c3` implementation, `332053c3` coordinator fixes: review trigger, extra DOM sinks, legal specs; `ae872815` review fixes: rename out of tests lane, CODEOWNERS directory variants, frontend patterns). DONE each run, zero go-gate denials.
+- Coordinator review caught that OWNER approval could never re-run the gate (missing `pull_request_review` trigger). The coordinator fixed review rounds 2–3 directly (frontend regexes, joined-line check).
+- Verified by the coordinator: diffs read in full; changed assertions were intentional reclassifications (`specs/foo/plan.md` T1→T0, consistency test widened, moved rename test) and none were weakened; `pr-risk-tier` 12/12, `release-train-report` 4/4, syntax check pass.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 three P1 + one P3, round 2 two P1, round 3 one P1; all accepted and fixed. Loop ended at 3 rounds. Residual risk accepted: obfuscated frontend code that a denylist cannot catch.
+- Token usage run 1: total 558,871 (input 455,417, output 103,454, thinking 75,052); runs 2–3 in the agy reports. Coordinator overhead about 1 h 15 min (estimate).
