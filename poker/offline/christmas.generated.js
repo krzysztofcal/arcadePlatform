@@ -1,10 +1,18 @@
 (function(){
   'use strict';
 
+  if (typeof window === 'undefined') return;
+  if (window.__arcadeSeasonalBooted){
+    if (window.ArcadeSeasonal && typeof window.ArcadeSeasonal.sync === 'function') window.ArcadeSeasonal.sync();
+    return;
+  }
+  window.__arcadeSeasonalBooted = true;
+
   var CHRISTMAS_END = '2027-01-06T23:59:59+01:00';
   var CHRISTMAS_END_MS = Date.parse(CHRISTMAS_END);
   var SNOW_PREF_KEY = 'arcade.xmas.snow.v1';
   var MAX_FLAKES = 42;
+  var GAME_MAX_FLAKES = 18;
   var COPY = {
     xmasEditionBadge: { en: 'Christmas Edition', pl: 'Edycja Świąteczna' },
     xmasGreeting: { en: 'Merry Christmas!', pl: 'Wesołych Świąt!' },
@@ -14,6 +22,7 @@
   var rafId = null;
   var lastFrameMs = 0;
   var flakes = null;
+  var flakeCap = MAX_FLAKES;
   var snowWidth = 0;
   var snowHeight = 0;
   var snowDpr = 1;
@@ -28,7 +37,7 @@
 
   function getQueryOverride(){
     try {
-      var search = typeof window !== 'undefined' && window.location && window.location.search ? window.location.search : '';
+      var search = window.location && window.location.search ? window.location.search : '';
       if (!search) return null;
       var params = new URLSearchParams(search);
       var value = params.get('xmas');
@@ -118,10 +127,41 @@
     return active;
   }
 
-  function isPokerSurface(){
+  function isEligibleSurface(){
     if (typeof document === 'undefined') return false;
-    if (document.getElementById('pokerTableScreen')) return true;
-    return !!(document.body && document.body.classList && document.body.classList.contains('poker-lobby'));
+    try {
+      var pathname = window.location && typeof window.location.pathname === 'string' ? window.location.pathname : '';
+      if (pathname.indexOf('/app/auth/callback') === 0) return false;
+    } catch (_err){}
+    return true;
+  }
+
+  function isGameSurface(){
+    if (typeof document === 'undefined') return false;
+    try {
+      if (document.body && document.body.hasAttribute && document.body.hasAttribute('data-game-host')) return true;
+      var pathname = window.location && typeof window.location.pathname === 'string' ? window.location.pathname : '';
+      if (pathname.indexOf('/games-open/') !== -1) return true;
+      if (document.querySelector && document.querySelector('iframe#gameFrame, .game-frame, #gameCanvas')) return true;
+    } catch (_err){}
+    return false;
+  }
+
+  function ensureSeasonalCss(){
+    if (typeof document === 'undefined') return;
+    if (document.getElementById('xmasSeasonalCss')) return;
+    try {
+      var pathname = window.location && typeof window.location.pathname === 'string' ? window.location.pathname : '';
+      if (pathname.indexOf('/poker/offline/') === 0) return;
+      if (document.querySelector && document.querySelector('link[href*="css/seasonal/christmas.css"]')) return;
+    } catch (_err){}
+    var head = document.head || document.documentElement;
+    if (!head || typeof head.appendChild !== 'function' || typeof document.createElement !== 'function') return;
+    var link = document.createElement('link');
+    link.id = 'xmasSeasonalCss';
+    link.rel = 'stylesheet';
+    link.href = '/css/seasonal/christmas.css';
+    head.appendChild(link);
   }
 
   function mountLobbyHeader(){
@@ -222,9 +262,10 @@
     if (greeting) greeting.textContent = t('xmasGreeting');
   }
 
-  function initFlakes(width, height){
+  function initFlakes(width, height, count){
     flakes = [];
-    for (var i = 0; i < MAX_FLAKES; i++){
+    flakeCap = count;
+    for (var i = 0; i < count; i++){
       flakes.push({
         x: Math.random() * width,
         y: Math.random() * height,
@@ -241,13 +282,14 @@
     var width = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 360);
     var height = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 640);
     var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    if (width === snowWidth && height === snowHeight && dpr === snowDpr) return;
+    var targetCount = isGameSurface() ? GAME_MAX_FLAKES : MAX_FLAKES;
+    if (width === snowWidth && height === snowHeight && dpr === snowDpr && flakes && flakeCap === targetCount) return;
     snowWidth = width;
     snowHeight = height;
     snowDpr = dpr;
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
-    if (!flakes) initFlakes(width, height);
+    if (!flakes || flakeCap !== targetCount) initFlakes(width, height, targetCount);
   }
 
   function stopSnowLoop(){
@@ -272,7 +314,7 @@
 
   function drawSnowFrame(nowMs){
     rafId = null;
-    if (!isSnowEnabled() || document.hidden || !isPokerSurface()){
+    if (!isSnowEnabled() || document.hidden || !isEligibleSurface()){
       stopSnowLoop();
       return;
     }
@@ -310,7 +352,7 @@
   }
 
   function syncSnow(){
-    var active = isSnowEnabled() && isPokerSurface();
+    var active = isSnowEnabled() && isEligibleSurface();
     var canvas = document.getElementById('xmasSnowCanvas');
     if (!active){
       stopSnowLoop();
@@ -340,7 +382,7 @@
   function bindGlobalListeners(){
     if (listenersBound || typeof document === 'undefined') return;
     listenersBound = true;
-    document.addEventListener('visibilitychange', syncSnow);
+    document.addEventListener('visibilitychange', syncSnow); // xp-lifecycle-allow:xmas-snow-visibility(2027-02-01)
     document.addEventListener('langchange', syncTextAndToggle);
     if (typeof window.addEventListener === 'function'){
       window.addEventListener('resize', function(){
@@ -371,9 +413,12 @@
       if (oldSetting && oldSetting.parentNode) oldSetting.parentNode.removeChild(oldSetting);
       var oldCanvas = document.getElementById('xmasSnowCanvas');
       if (oldCanvas && oldCanvas.parentNode) oldCanvas.parentNode.removeChild(oldCanvas);
+      var oldCss = document.getElementById('xmasSeasonalCss');
+      if (oldCss && oldCss.parentNode) oldCss.parentNode.removeChild(oldCss);
       return false;
     }
-    if (isPokerSurface()){
+    if (isEligibleSurface()){
+      ensureSeasonalCss();
       mountLobbyHeader();
       mountSnowToggle();
       syncTextAndToggle();
@@ -384,6 +429,7 @@
   }
 
   applyDocumentClass();
+  if (isChristmas() && isEligibleSurface()) ensureSeasonalCss();
 
   if (typeof document !== 'undefined'){
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', sync, { once: true });
@@ -392,7 +438,10 @@
 
   window.ArcadeSeasonal = {
     CHRISTMAS_END: CHRISTMAS_END,
+    MAX_FLAKES: MAX_FLAKES,
+    GAME_MAX_FLAKES: GAME_MAX_FLAKES,
     isChristmas: isChristmas,
+    isGameSurface: isGameSurface,
     isSnowEnabled: isSnowEnabled,
     setSnowEnabled: function(enabled){
       writeSnowPref(!!enabled);

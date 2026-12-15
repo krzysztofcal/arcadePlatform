@@ -713,7 +713,42 @@
     setTimeout(tryWireAuthBridge, 250);
   }
 
+  function isChristmasWindowActive(){
+    try {
+      if (win.ArcadeSeasonal && typeof win.ArcadeSeasonal.isChristmas === 'function'){
+        return !!win.ArcadeSeasonal.isChristmas();
+      }
+      var search = win.location && typeof win.location.search === 'string' ? win.location.search : '';
+      var match = /[?&]xmas=([^&#]*)/.exec(search);
+      if (match){
+        var raw = decodeURIComponent(match[1]);
+        if (raw === '1') return true;
+        if (raw === '0') return false;
+      }
+      return Date.now() <= Date.parse('2027-01-06T23:59:59+01:00');
+    } catch (_err){
+      return false;
+    }
+  }
+
+  function ensureSeasonalChristmas(){
+    try {
+      if (!isChristmasWindowActive()) return;
+      if (win.ArcadeSeasonal || win.__xmasScriptInjected) return;
+      if (doc.querySelector && doc.querySelector('script[src*="js/seasonal/christmas.js"]')) return;
+      var container = doc.head || doc.documentElement || doc.body;
+      if (!container || typeof doc.createElement !== 'function') return;
+      win.__xmasScriptInjected = true;
+      var script = doc.createElement('script');
+      script.src = '/js/seasonal/christmas.js';
+      script.defer = true;
+      script.setAttribute('data-xmas-loader', 'topbar');
+      container.appendChild(script);
+    } catch (_err){}
+  }
+
   tryWireAuthBridge();
+  ensureSeasonalChristmas();
 
   if (doc.readyState === 'loading'){
     doc.addEventListener('DOMContentLoaded', function(){

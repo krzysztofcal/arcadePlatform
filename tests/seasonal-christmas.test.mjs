@@ -6,6 +6,7 @@ import vm from 'node:vm';
 
 const root = process.cwd();
 const christmasSource = fs.readFileSync(path.join(root, 'js/seasonal/christmas.js'), 'utf8');
+const topbarSource = fs.readFileSync(path.join(root, 'js/topbar.js'), 'utf8');
 
 function createSeasonalHarness(options = {}) {
   const storage = new Map(Object.entries(options.storage || {}));
@@ -110,6 +111,7 @@ function createSeasonalHarness(options = {}) {
     readyState: 'complete',
     hidden: options.hidden === true,
     documentElement: htmlEl,
+    head: makeEl('head'),
     body,
     getElementById(id) {
       if (elements.has(id)) return elements.get(id);
@@ -250,4 +252,169 @@ test('seasonal asset payload stays under 150 KB, static SVGs have no scripts, an
   }
   const offlineHtml = fs.readFileSync(path.join(root, 'poker/offline/play.html'), 'utf8');
   assert.match(offlineHtml, /src="\/poker\/offline\/christmas\.generated\.js"/, 'offline play.html must load christmas.generated.js');
+});
+
+function runTopbarLoader({ search = '', existingScript = false, existingApi = false, nowMs = Date.parse('2026-12-25T12:00:00+01:00') } = {}) {
+  const headChildren = [];
+  const doc = {
+    readyState: 'loading',
+    documentElement: { dataset: {}, classList: { toggle() {}, contains: () => false } },
+    head: {
+      appendChild(node) { headChildren.push(node); return node; }
+    },
+    body: { appendChild() {} },
+    getElementById: () => null,
+    querySelector: (sel) => {
+      if (sel === 'script[src*="js/seasonal/christmas.js"]' && existingScript) return { src: '/js/seasonal/christmas.js' };
+      return null;
+    },
+    querySelectorAll: () => [],
+    createElement: (tag) => ({
+      tagName: tag.toUpperCase(),
+      attributes: {},
+      classList: { add() {}, remove() {}, contains: () => false },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k] ?? null; },
+      appendChild() {},
+      children: []
+    }),
+    createTextNode: (t) => ({ text: t }),
+    addEventListener() {}
+  };
+  const win = {
+    location: { search, href: 'https://example.com/' + search, pathname: '/index.html' },
+    document: doc,
+    addEventListener() {},
+    ArcadeSeasonal: existingApi ? { isChristmas: () => search !== '?xmas=0' } : undefined
+  };
+  win.window = win;
+  const FakeDate = class extends Date {
+    static now() { return nowMs; }
+  };
+  vm.runInContext(topbarSource, vm.createContext({
+    window: win,
+    document: doc,
+    CustomEvent: class { constructor(t, opts) { this.type = t; this.detail = opts?.detail; } },
+    setTimeout,
+    clearTimeout,
+    Promise,
+    Number,
+    String,
+    Math,
+    Array,
+    Date: FakeDate,
+    decodeURIComponent
+  }), { filename: 'js/topbar.js' });
+  return { headChildren, win, doc };
+}
+
+test('topbar loads christmas.js once when active, skips duplicates, and injects nothing when window is off', () => {
+  const active = runTopbarLoader({ search: '' });
+  const injected = active.headChildren.filter((el) => el.tagName === 'SCRIPT' && el.src === '/js/seasonal/christmas.js');
+  assert.equal(injected.length, 1, 'topbar must inject /js/seasonal/christmas.js once');
+  assert.equal(injected[0].defer, true, 'injected seasonal script must be deferred');
+
+  const alreadyScript = runTopbarLoader({ search: '?xmas=1', existingScript: true });
+  assert.equal(alreadyScript.headChildren.filter((el) => el.tagName === 'SCRIPT').length, 0, 'topbar must not duplicate existing script tag');
+
+  const alreadyBooted = runTopbarLoader({ search: '?xmas=1', existingApi: true });
+  assert.equal(alreadyBooted.headChildren.filter((el) => el.tagName === 'SCRIPT').length, 0, 'topbar must not inject script when ArcadeSeasonal is already present');
+
+  const paramOff = runTopbarLoader({ search: '?xmas=0' });
+  assert.equal(paramOff.headChildren.length, 0, 'topbar must inject nothing when ?xmas=0');
+
+  const expired = runTopbarLoader({ nowMs: Date.parse('2027-01-07T00:00:00+01:00') });
+  assert.equal(expired.headChildren.length, 0, 'topbar must inject nothing after 2027-01-06 Europe/Warsaw');
+});
+
+test('re-running christmas.js produces no double snow layer or duplicate toggle, and game surfaces use lower flake cap', () => {
+  const storage = new Map();
+  const bodyChildren = [];
+  const headChildren = [];
+  const avatarMenuChildren = [];
+  const classes = new Set();
+  const makeNode = (tag, id = '') => ({
+    tagName: tag.toUpperCase(),
+    id,
+    className: '',
+    hidden: false,
+    disabled: false,
+    checked: false,
+    textContent: '',
+    dataset: {},
+    children: [],
+    parentNode: null,
+    appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+    insertBefore(c) { c.parentNode = this; this.children.push(c); return c; },
+    removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; },
+    setAttribute() {},
+    addEventListener() {},
+    hasAttribute: (attr) => attr === 'data-game-host',
+    getContext: () => ({ setTransform() {}, clearRect() {}, beginPath() {}, arc() {}, fill() {} })
+  });
+  const body = makeNode('body');
+  body.appendChild = (c) => { c.parentNode = body; bodyChildren.push(c); return c; };
+  const avatarMenu = makeNode('div', 'avatarMenu');
+  avatarMenu.appendChild = (c) => { c.parentNode = avatarMenu; avatarMenuChildren.push(c); return c; };
+  const document = {
+    readyState: 'complete',
+    hidden: false,
+    documentElement: {
+      lang: 'en',
+      classList: {
+        toggle(n, f) { if (f) classes.add(n); else classes.delete(n); return !!f; },
+        contains: (n) => classes.has(n)
+      }
+    },
+    head: { appendChild: (c) => { headChildren.push(c); return c; } },
+    body,
+    getElementById(id) {
+      if (id === 'avatarMenu') return avatarMenu;
+      return [...bodyChildren, ...headChildren, ...avatarMenuChildren].find((n) => n.id === id) || null;
+    },
+    querySelector: () => null,
+    createElement: (tag) => makeNode(tag),
+    addEventListener() {}
+  };
+  let draws = 0;
+  let lastArcCount = 0;
+  let arcCount = 0;
+  const origMake = document.createElement;
+  document.createElement = (tag) => {
+    const node = origMake(tag);
+    if (tag === 'canvas') {
+      node.getContext = () => ({
+        setTransform() {},
+        clearRect() { arcCount = 0; },
+        beginPath() {},
+        arc() { arcCount += 1; },
+        fill() { lastArcCount = arcCount; }
+      });
+    }
+    return node;
+  };
+  let nextFrame = null;
+  const window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    devicePixelRatio: 1,
+    location: { search: '?xmas=1', pathname: '/games-open/2048/index.html' },
+    localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    requestAnimationFrame(fn) { nextFrame = fn; draws += 1; return draws; },
+    cancelAnimationFrame() { nextFrame = null; },
+    addEventListener() {}
+  };
+  window.window = window;
+  const sandbox = vm.createContext({ window, document, URLSearchParams, navigator: { language: 'en-US' }, Date, Math, Number });
+  vm.runInContext(christmasSource, sandbox, { filename: 'js/seasonal/christmas.js' });
+  if (typeof nextFrame === 'function') nextFrame(16);
+  // Run module a second time in the same context (simulating duplicate script tag)
+  vm.runInContext(christmasSource, sandbox, { filename: 'js/seasonal/christmas.js' });
+
+  assert.equal(bodyChildren.filter((n) => n.id === 'xmasSnowCanvas').length, 1, 'must create only one snow canvas');
+  assert.equal(avatarMenuChildren.filter((n) => n.id === 'xmasSnowSetting').length, 1, 'must mount only one snow toggle');
+  assert.equal(headChildren.filter((n) => n.id === 'xmasSeasonalCss').length, 1, 'must inject seasonal CSS once');
+  assert.equal(sandbox.window.ArcadeSeasonal.isGameSurface(), true);
+  assert.ok(lastArcCount > 0 && lastArcCount <= sandbox.window.ArcadeSeasonal.GAME_MAX_FLAKES, `game page flake count (${lastArcCount}) must use lower cap`);
 });
