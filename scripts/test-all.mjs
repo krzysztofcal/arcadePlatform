@@ -41,6 +41,7 @@ run("node", ["tests/xp-core-authoritative-reset.test.mjs"], "xp-core-authoritati
 run("node", ["tests/xp-game-hook.test.mjs"], "xp-game-hook");
 run("node", ["tests/xp-badge.test.mjs"], "xp-badge");
 run("node", ["--test", "tests/xp-overlay.test.mjs"], "xp-overlay");
+run("node", ["--test", "tests/supabase-auth-email-templates.test.mjs"], "supabase-auth-email-templates");
 run("node", ["tests/check-xpbadge.guard.test.mjs"], "check-xpbadge-guard");
 run("node", ["tests/xp-multigame.test.mjs"], "xp-multigame");
 run("node", ["tests/store-upstash.force-memory-test-mode.behavior.test.mjs"], "store-upstash-force-memory-test-mode");
