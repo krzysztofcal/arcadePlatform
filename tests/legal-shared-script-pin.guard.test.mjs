@@ -39,7 +39,12 @@ function isNewerThanBaseline(parsed) {
 }
 
 function findPinnedSameOriginJsScripts(html, filename) {
-  const withoutComments = html.replace(/<!--[\s\S]*?-->/g, "");
+  // Strip comments until stable so nested or overlapping markers cannot leave a partial "<!--".
+  let withoutComments = html;
+  for (let previous = ""; previous !== withoutComments;) {
+    previous = withoutComments;
+    withoutComments = withoutComments.replace(/<!--[\s\S]*?-->/g, "");
+  }
   const pinned = [];
   for (const match of withoutComments.matchAll(/<script\b([^>]*)>/gi)) {
     const attrs = match[1];
