@@ -2,6 +2,12 @@
 
 The workflow uploads an already signed Production Billing AAB for `pl.kcswh.arcadepoker` to Internal testing by default or explicitly to closed testing (Alpha). The GitHub App dispatches from `main`; the OWNER approves the exact artifact and version transition in `google-play-production-internal`. The package is fixed and only these two testing tracks are allowed. Public release, catalog, listing and sales actions have separate procedures.
 
+## One workflow: Android Release (#1560)
+
+The usual path is a single dispatch of `.github/workflows/android-release-aab.yml` with `track` = `internal` or `alpha` and `previousVersionCode` (the sole live code on that track; `0` only for a first Alpha). The run builds, signs, and builds the exact request from its own signed artifact in `play-preflight`. The preflight summary shows that request. `play-publish` then waits for the OWNER approval of `google-play-production-internal` and runs the same `prepare`/`operate` checks as below. `track: none` stops after signing.
+
+Signing no longer needs its own approval. `android-signing` must stay main-only without admin bypass; a required reviewer is optional, and the OWNER may remove it. The workflow below remains for uploading a bundle that an earlier run signed.
+
 ## One-time OWNER setup
 
 1. Use the existing OWNER-only VPS root SSH and gcloud route from Termux. In `arcade-hub-stage-1100`, create `play-console-prod-internal` with no project IAM roles. In Play Console, grant only **View app information (read-only)** and **Release apps to testing tracks** for Arcade Poker (`pl.kcswh.arcadepoker`). Leave account-wide grants empty.
