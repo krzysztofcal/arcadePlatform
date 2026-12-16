@@ -4,6 +4,7 @@
   var BALANCE_URL = '/.netlify/functions/chips-balance';
   var LEDGER_URL = '/.netlify/functions/chips-ledger';
   var TX_URL = '/.netlify/functions/chips-tx';
+  var MISSIONS_URL = '/.netlify/functions/poker-missions';
   var BONUS_CAMPAIGNS_URL = '/.netlify/functions/bonus-campaigns';
   var AUTH_CACHE_MS = 60000;
 
@@ -470,8 +471,27 @@
       method: 'POST',
       body: JSON.stringify({ code: code }),
     }, expectedUserId);
-    if (payload && payload.data && payload.data.claimed){
-      window.PokerEvents?.('poker_bonus_claim');
+    if (payload.data.claimed) window.PokerEvents?.('poker_bonus_claim');
+    return publishReward(payload);
+  }
+
+  async function fetchPokerMissions(userId){
+    return (await authedFetchWithRetry(MISSIONS_URL, { method: 'GET' }, userId)).data;
+  }
+
+  async function claimPokerMission(slot, userId){
+    if (!userId) throw new Error('not_authenticated');
+    var generation = state.authGeneration;
+    var payload = await authedFetchWithRetry(MISSIONS_URL, {
+      method: 'POST', body: JSON.stringify({ slot: slot })
+    }, userId);
+    var active = getActiveContextUserId();
+    if (generation !== state.authGeneration || (active && active !== userId)) throw new Error('account_changed');
+    return publishReward(payload);
+  }
+
+  function publishReward(payload){
+    if (payload.data.claimed){
       var balance = payload.data.account && payload.data.account.balance != null
         ? toNumber(payload.data.account.balance)
         : null;
@@ -506,6 +526,8 @@
     postTransaction: postTransaction,
     fetchWelcomeBonusStatus: fetchWelcomeBonusStatus,
     claimWelcomeBonus: claimWelcomeBonus,
+    fetchPokerMissions: fetchPokerMissions,
+    claimPokerMission: claimPokerMission,
     fetchBonusCampaigns: fetchBonusCampaigns,
     claimBonusCampaign: claimBonusCampaign,
     fetchState: fetchState,

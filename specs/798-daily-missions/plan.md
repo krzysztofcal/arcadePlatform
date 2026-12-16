@@ -81,7 +81,7 @@ After `maybeWriteSettlementAudit` inserts the row, and only if the settings say 
 - The Bonus tab dot also lights for claimable missions.
 - Guests see a sign-in prompt.
 - Texts in `js/i18n.js` (shared dictionary). Allowlist `poker_mission_complete` and `poker_mission_claim` (no params).
-- Android: the same files, packaged; no native change.
+- Android packages the shared UI and allows the same two event names in `PokerAnalyticsPlugin.java`.
 
 ### Rollout
 
@@ -102,7 +102,7 @@ netlify/functions/poker-missions.mjs                      (new)
 netlify/functions/_shared/chips-ledger.mjs               (mission reward type and full replay)
 poker/index.html, poker/poker.js, poker/poker.css, js/i18n.js, js/poker-events.js
 tests/poker-missions.behavior.test.mjs (PGlite), ws-server/poker/persistence/mission-progress.behavior.test.mjs,
-tests/app-api-contract.test.mjs (new fields), tests/poker-ui.behavior.test.mjs (card render/claim)
+tests/app-api-contract.test.mjs (new fields), tests/poker-ui.behavior.test.mjs (claim sequencing and account isolation)
 ```
 
 ## Complexity Tracking

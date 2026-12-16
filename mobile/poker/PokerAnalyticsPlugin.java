@@ -23,7 +23,7 @@ public class PokerAnalyticsPlugin extends Plugin {
         "poker_guest_start", "poker_sign_in_ok", "poker_sign_in_failed", "poker_terms_accepted",
         "poker_join", "poker_fold", "poker_check", "poker_call", "poker_bet", "poker_raise",
         "poker_all_in", "poker_rejected", "poker_bust", "poker_replay_tap", "poker_replay_ready",
-        "poker_bonus_claim", "poker_leave", "poker_guest_error", "poker_replay_error", "poker_ws_auth_error",
+        "poker_bonus_claim", "poker_mission_complete", "poker_mission_claim", "poker_leave", "poker_guest_error", "poker_replay_error", "poker_ws_auth_error",
         "poker_socket_error", "poker_protocol_error", "poker_reconnect_attempt",
         "poker_reconnect_error", "poker_reconnect_auth_ok"
     ));
