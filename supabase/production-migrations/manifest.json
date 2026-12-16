@@ -1612,6 +1612,13 @@
       "sha256": "ce5f1868e5ec57aaefa033dcc6c39ac6e998b883a46017e6631497c729dbd6dd",
       "category": "needs-production-equivalent",
       "purpose": "#803 poker achievements: settings (disabled), catalog (15), player stats, achievements, hand guard and record-hand function. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261216210000_poker_settled_hand_progress.sql",
+      "version": "20261216210000",
+      "sha256": "b1688e03ac056c3c3b639e7954cdaa02de8744dfe4ad5adbf576e08655b08ec5",
+      "category": "needs-production-equivalent",
+      "purpose": "#798/#803 one database round trip per settled hand: private.poker_record_settled_hand wrapping the existing mission and achievement record functions in subtransactions. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }

@@ -239,12 +239,11 @@ register("ERROR", "ledger", [
 
 register("ERROR", "persistence", [
   "ws_accepted_action_audit_failed",
-  "ws_achievement_progress_failed",
   "ws_durable_action_read_error",
   "ws_hand_settlement_audit_failed",
   "ws_hole_cards_persist_failed",
-  "ws_mission_progress_failed",
   "ws_persisted_state_write_error",
+  "ws_settled_hand_progress_failed",
   "ws_state_persist_failed",
   "ws_state_update_invalid",
   "ws_touch_persisted_seat_failed"

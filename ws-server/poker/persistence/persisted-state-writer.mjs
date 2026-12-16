@@ -1,5 +1,4 @@
-import { recordAchievementProgress } from "./achievement-progress.mjs";
-import { recordMissionProgress } from "./mission-progress.mjs";
+import { recordSettledHandProgress } from "./settled-hand-progress.mjs";
 import { assertAccountActive, lockAccountLifecycle } from "../../../shared/account-deletion.mjs";
 import { attemptDemandRefill } from "../../../shared/poker-domain/demand-refill.mjs";
 import { createHash } from "node:crypto";
@@ -540,10 +539,8 @@ export async function maybeWriteSettlementAudit({ tx, tableId, stateVersion, sta
     stateVersion,
     actionType: HAND_SETTLED_ACTION_TYPE
   });
-  // #798: count daily missions exactly once per settled hand (savepoint; never fails the settlement).
-  await recordMissionProgress({ tx, tableId, auditMeta, klog });
-  // #803: achievements in their own savepoint (never fails the settlement; independent of missions).
-  await recordAchievementProgress({ tx, tableId, auditMeta, state, klog });
+  // #798/#803: daily missions and achievements in one savepoint-protected SQL call; never fails the settlement.
+  await recordSettledHandProgress({ tx, tableId, auditMeta, state, klog });
   return { ok: true };
 }
 
