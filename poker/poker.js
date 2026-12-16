@@ -1761,7 +1761,7 @@
 
     var pokerTablesLocked = document.getElementById('pokerTablesLocked');
     var pokerTablesContent = document.getElementById('pokerTablesContent');
-    if (window.MOBILE_POKER_CONFIG && pokerTablesContent){
+    if (pokerTablesContent){
       var accessHelp = pokerTablesContent.querySelector('[data-i18n="pokerUnavailableNotice"]');
       if (accessHelp){
         accessHelp.dataset.i18n = 'tableAccessHelp';
@@ -2453,8 +2453,8 @@
       }
     }
 
-    // Android presentation only. The server owns the order, unlocks and current availability.
-    var progressToggle = window.MOBILE_POKER_CONFIG && document.getElementById('progressToggle');
+    // Shared web/Android presentation. The server owns the order, unlocks and current availability.
+    var progressToggle = document.getElementById('progressToggle');
     var progressError = false;
     if (progressToggle){
       pokerProgressionContent.classList.add('mobile-progress');
@@ -2549,8 +2549,6 @@
       if (progressToggle){
         progressError = false;
         renderMobileProgress(data);
-      } else if (progressionBankroll){
-        progressionBankroll.textContent = 'Current bankroll: ' + formatChips(data && data.balance) + ' CH';
       }
       if (buyInInput && data && Array.isArray(data.tiers)){
         var previousBuyIn = Number(buyInInput.value);
@@ -2570,32 +2568,6 @@
       }
       renderQuickTiers();
       renderSingleTiers();
-      if (!progressToggle && progressionRoadmap){
-        progressionRoadmap.innerHTML = '';
-        var tiers = data && Array.isArray(data.tiers) ? data.tiers : [];
-        tiers.forEach(function(tier, index){
-          var row = document.createElement('div');
-          var available = tier.available === true;
-          var unlocked = tier.unlocked === true;
-          row.className = 'poker-progression-row'
-            + (available ? ' poker-progression-row--available' : '')
-            + (!unlocked ? ' poker-progression-row--locked' : '')
-            + (unlocked && !available ? ' poker-progression-row--unavailable' : '');
-          var label = document.createElement('span');
-          label.className = 'poker-progression-row__tier';
-          label.textContent = (available ? '✅ ' : (unlocked ? '🔓 ' : '🔒 ')) + formatChips(tier.buyIn) + ' CH' + (Number(tier.buyIn) === Number(data.availableBuyIns && data.availableBuyIns[0]) ? ' (Current)' : '');
-          row.appendChild(label);
-          var detail = document.createElement('span');
-          detail.className = 'poker-progression-row__detail';
-          detail.textContent = available
-            ? 'Available'
-            : unlocked
-              ? 'Unlocked · not currently available'
-              : 'Requires ' + formatChips(tier.unlockBankroll) + ' CH · ' + formatChips(tier.progressPercent) + '%';
-          row.appendChild(detail);
-          progressionRoadmap.appendChild(row);
-        });
-      }
       updateProgressionHighWaterMark(data);
       if (tableList && progressionState) renderTables(lobbyTables);
     }
@@ -2673,7 +2645,7 @@
         progressError = false;
         progressToggle.setAttribute('aria-expanded', 'false');
         renderMobileProgress(null);
-      } else if (progressionBankroll) progressionBankroll.textContent = 'Loading bankroll…';
+      }
       if (progressionRoadmap) progressionRoadmap.innerHTML = '';
       if (progressionCelebration) progressionCelebration.hidden = true;
       if (tableList) tableList.innerHTML = '';
@@ -2917,10 +2889,6 @@
         seatsEl.textContent = seatCount + '/' + maxPlayers;
         var statusEl = document.createElement('span');
         statusEl.className = 'status';
-        statusEl.textContent = tbl.status || 'OPEN';
-        if (tbl.slowOnly === true){
-          statusEl.textContent += ' · SLOW';
-        }
         var classification = classifyLobbyTableAccess(tbl);
         var access = classification.access;
         row.dataset.access = access;
@@ -2942,40 +2910,34 @@
           noteEl.textContent = lobbyViewOnlyNoteText(classification.tier);
         } else {
           row.className += ' poker-table-row--locked';
-          openBtn.textContent = 'Unavailable';
-          openBtn.title = 'This table tier is not available for your current bankroll.';
+          openBtn.textContent = t('tableUnavailable', 'Unavailable');
+          openBtn.title = t('tableAccessHelp', 'Table access is restricted.');
           openBtn.disabled = true;
         }
-        if (window.MOBILE_POKER_CONFIG){
-          var buyLabel = document.createElement('small');
-          buyLabel.textContent = t('buyIn', 'Buy-in');
-          buyInEl.prepend(buyLabel);
-          var blindsLabel = document.createElement('small');
-          blindsLabel.textContent = t('tableBlinds', 'Blinds');
-          stakesEl.prepend(blindsLabel);
-          var count = seatsEl.textContent;
-          seatsEl.setAttribute('role', 'img');
-          seatsEl.setAttribute('aria-label', t('tableOccupied', 'Occupied seats') + ' ' + count);
-          // Counts only. The lobby snapshot does not assign physical seat positions.
-          if (Number.isInteger(maxPlayers) && maxPlayers >= 2 && maxPlayers <= 6){
-            for (var i = 0; i < maxPlayers; i++){
-              var dot = document.createElement('i');
-              dot.className = i < seatCount ? 'occupied' : '';
-              dot.setAttribute('aria-hidden', 'true');
-              dot.style.left = (50 + 50 * Math.cos(2 * Math.PI * i / maxPlayers)) + '%';
-              dot.style.top = (50 + 50 * Math.sin(2 * Math.PI * i / maxPlayers)) + '%';
-              seatsEl.appendChild(dot);
-            }
-          }
-          var phase = tbl.status || 'OPEN';
-          if (phase === 'OPEN') phase = t('tableOpenStatus', 'Open');
-          if (phase === 'POSTING_BLINDS') phase = t('tablePosting', 'Posting blinds');
-          statusEl.textContent = phase + (tbl.slowOnly === true ? ' · ' + t('tableSlow', 'Slow') : '');
-          if (access === 'unavailable'){
-            openBtn.textContent = t('tableUnavailable', 'Unavailable');
-            openBtn.title = t('tableAccessHelp', 'Table access is restricted.');
+        var buyLabel = document.createElement('small');
+        buyLabel.textContent = t('buyIn', 'Buy-in');
+        buyInEl.prepend(buyLabel);
+        var blindsLabel = document.createElement('small');
+        blindsLabel.textContent = t('tableBlinds', 'Blinds');
+        stakesEl.prepend(blindsLabel);
+        var count = seatsEl.textContent;
+        seatsEl.setAttribute('role', 'img');
+        seatsEl.setAttribute('aria-label', t('tableOccupied', 'Occupied seats') + ' ' + count);
+        // Counts only. The lobby snapshot does not assign physical seat positions.
+        if (Number.isInteger(maxPlayers) && maxPlayers >= 2 && maxPlayers <= 6){
+          for (var i = 0; i < maxPlayers; i++){
+            var dot = document.createElement('i');
+            dot.className = i < seatCount ? 'occupied' : '';
+            dot.setAttribute('aria-hidden', 'true');
+            dot.style.left = (50 + 50 * Math.cos(2 * Math.PI * i / maxPlayers)) + '%';
+            dot.style.top = (50 + 50 * Math.sin(2 * Math.PI * i / maxPlayers)) + '%';
+            seatsEl.appendChild(dot);
           }
         }
+        var phase = tbl.status || 'OPEN';
+        if (phase === 'OPEN') phase = t('tableOpenStatus', 'Open');
+        if (phase === 'POSTING_BLINDS') phase = t('tablePosting', 'Posting blinds');
+        statusEl.textContent = phase + (tbl.slowOnly === true ? ' · ' + t('tableSlow', 'Slow') : '');
         row.appendChild(tid);
         row.appendChild(stakesEl);
         row.appendChild(buyInEl);
@@ -3384,11 +3346,7 @@
         setWelcomeBonusBannerVisible(false);
         if (Number.isSafeInteger(welcome.balance) && welcome.balance >= 0){
           if (progressionState && typeof progressionState === 'object') progressionState.balance = welcome.balance;
-          if (progressToggle){
-            renderMobileProgress(Object.assign({}, progressionState || {}, { balance: welcome.balance }));
-          } else if (progressionBankroll){
-            progressionBankroll.textContent = 'Current bankroll: ' + formatChips(welcome.balance) + ' CH';
-          }
+          if (progressToggle) renderMobileProgress(Object.assign({}, progressionState || {}, { balance: welcome.balance }));
           if (window.UserUiState && typeof window.UserUiState.publish === 'function'){
             var uiContext = typeof window.UserUiState.getActiveContext === 'function' ? window.UserUiState.getActiveContext() : null;
             if (uiContext && uiContext.userId === detail.userId){
