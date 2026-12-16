@@ -65,7 +65,7 @@ function connectClient(port) {
   });
 }
 
-function nextMessage(ws, timeoutMs = 5000, label = "") {
+function nextMessage(ws, timeoutMs = 5000, label = "", matches = () => true) {
   return new Promise((resolve, reject) => {
     const cleanup = () => {
       clearTimeout(timer);
@@ -75,8 +75,10 @@ function nextMessage(ws, timeoutMs = 5000, label = "") {
     };
 
     const onMessage = (data) => {
+      const frame = JSON.parse(String(data));
+      if (!matches(frame)) return;
       cleanup();
-      resolve(JSON.parse(String(data)));
+      resolve(frame);
     };
 
     const onError = (error) => {
@@ -573,6 +575,8 @@ test("table_leave without room/table id resolves to joined table", async () => {
     assert.equal(observerInitial.type, "table_state");
     assert.deepEqual(observerInitial.payload.members, []);
 
+    const joinAck = nextMessage(leaver, 5000, "leaverJoinAck");
+    const joinState = nextMessage(leaver, 5000, "leaverJoinState", (frame) => frame.type === "table_state");
     sendFrame(leaver, {
       version: "1.0",
       type: "table_join",
@@ -582,11 +586,10 @@ test("table_leave without room/table id resolves to joined table", async () => {
       payload: {}
     });
 
-    const leaverJoinAck = await nextMessage(leaver, 5000, "leaverJoinAck");
+    const [leaverJoinAck, leaverJoinState] = await Promise.all([joinAck, joinState]);
     assert.equal(leaverJoinAck.type, "commandResult");
     assert.equal(leaverJoinAck.payload.status, "accepted");
 
-    const leaverJoinState = await nextMessage(leaver, 5000, "leaverJoinState");
     assert.equal(leaverJoinState.type, "table_state");
     assert.deepEqual(leaverJoinState.payload.members.map((entry) => entry.userId), ["user_leaver"]);
 
@@ -599,10 +602,15 @@ test("table_leave without room/table id resolves to joined table", async () => {
       payload: {}
     });
 
-    const observerAfterJoin = await nextMessage(observer, 5000, "observerAfterJoin");
+    const observerAfterJoin = await nextMessage(observer, 5000, "observerAfterJoin",
+      (frame) => frame.requestId === "req-sub-observer-leave-after-join");
     assert.equal(observerAfterJoin.type, "table_state");
     assert.deepEqual(observerAfterJoin.payload.members.map((entry) => entry.userId), ["user_leaver"]);
 
+    // The observer can receive the broadcast before the other socket delivers its ACK.
+    const leaveAck = nextMessage(leaver, 5000, "leaverLeaveAck");
+    const leaveState = nextMessage(observer, 5000, "observerAfterLeave",
+      (frame) => frame.type === "table_state" && frame.roomId === "table_leave_implicit" && !frame.requestId);
     sendFrame(leaver, {
       version: "1.0",
       type: "table_leave",
@@ -611,14 +619,10 @@ test("table_leave without room/table id resolves to joined table", async () => {
       payload: {}
     });
 
-    const leaverLeaveAck = await nextMessage(leaver, 5000, "leaverLeaveAck");
+    const [leaverLeaveAck, observerAfterLeave] = await Promise.all([leaveAck, leaveState]);
     assert.equal(leaverLeaveAck.type, "commandResult");
     assert.equal(leaverLeaveAck.payload.status, "accepted");
 
-    const observerAfterLeaveFirst = await nextMessage(observer, 5000, "observerAfterLeaveFirst");
-    const observerAfterLeave = observerAfterLeaveFirst.type === "table_state"
-      ? observerAfterLeaveFirst
-      : await nextMessage(observer, 5000, "observerAfterLeave");
     assert.equal(observerAfterLeave.type, "table_state");
     assert.deepEqual(observerAfterLeave.payload.members, []);
 
