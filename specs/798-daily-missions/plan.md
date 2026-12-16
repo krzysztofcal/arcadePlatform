@@ -26,12 +26,7 @@ The server counts mission progress inside the existing, idempotent hand settleme
   - Supabase egress rules: reads are bounded to one user and one day, with no history scans;
   - fundamental tests only.
 - **Implementation**: Claude Code does all implementation and review (agy and Codex are unavailable, OWNER 2026-12-16).
-- **Unknowns to settle in T001 (research)**:
-  1. How to tell a voluntary action from a timeout auto-fold. Candidates: the accepted-action audit `request_id` prefix or `meta`, or a timeout marker in the reducer.
-  2. How bots are identified at settlement: `poker_seats.is_bot` or bot user IDs in state.
-  3. Where the table's big blind lives at settlement time.
-  4. How guests are identified at settlement (no chips account; must not count).
-  5. The WS DB role name for grants.
+- **Research**: done during planning; see [research.md](research.md) (R1–R11). Voluntary actions use `poker_actions.meta.source = 'human'`, which also excludes timeouts and bots. Big blind comes from `poker_tables.stakes`. Guests never reach the counter, with a defensive chips-account check. Showdown means `reason = 'computed'`. The hook point and savepoint pattern are already in the codebase. No new DB roles are needed.
 
 ## Constitution Check
 
@@ -50,7 +45,7 @@ The server counts mission progress inside the existing, idempotent hand settleme
 - `private.poker_mission_settings(singleton bool pk, enabled bool default false, all_bonus int default 100, daily_cap int default 400)`.
 - `public.poker_mission_days(user_id uuid, day date, slot smallint 1..3, code text, kind text, target int, reward int, progress int default 0, completed_at timestamptz, primary key(user_id, day, slot))`. It holds the assignment and progress; the reward is fixed at issue time. Retention: rows older than 30 days are deleted by the same sweep (claims stay in `bonus_claims`/ledger).
 - `public.poker_mission_hands(user_id uuid, table_id uuid, hand_id text, day date, primary key(user_id, table_id, hand_id))`. It is an idempotency guard; retention ≤ 2 days, swept with existing cleanup or a cheap `delete … where day < current_date - 1`.
-- RLS on; no `anon`/`authenticated` grants; access through service role (Netlify) and the WS DB role. The migration grants the WS role exactly what the hook needs: insert on `poker_mission_hands`, select/insert/update on `poker_mission_days`, execute on the assign function, and select on settings/catalog (T001 confirms the WS role name).
+- RLS on; `revoke all` from `public, anon, authenticated`; grants to `service_role` only, following the `private.profile_terms_policy` pattern. WS and Netlify use the same `SUPABASE_DB_URL` connection (research R8).
 - Account deletion: delete rows by `user_id`, following the existing deletion pattern; paid ledger rows stay.
 
 ### Assignment (deterministic, lazy)
@@ -61,7 +56,7 @@ The server counts mission progress inside the existing, idempotent hand settleme
 
 After `maybeWriteSettlementAudit` inserts the row, and only if the settings say enabled:
 
-- for each registered (non-guest, non-bot) participant who made ≥ 1 voluntary action this hand (T001):
+- for each participant with ≥ 1 accepted action with `meta.source = 'human'` in this hand (one indexed query, research R1) who owns a user chips account (R4):
   - insert `poker_mission_hands` (on conflict do nothing);
   - if it was inserted, assign today's missions and increment matching rows with one `update … set progress = least(target, progress + delta), completed_at = coalesce(completed_at, case when progress + delta >= target then now() end)`.
 - Kinds:

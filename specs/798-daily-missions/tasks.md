@@ -8,14 +8,9 @@ Format: `[ID] [P?] [Story] Description` — `[P]` = can run in parallel (differe
 
 **Implementation**: Claude Code implements and self-reviews everything (agy and Codex unavailable, OWNER 2026-12-16), one PR per phase group (A server, B client). Every Stage/Production step needs its OWNER GO.
 
-## Phase 1: Research (blocking)
+## Phase 1: Research
 
-- [ ] T001 Confirm in code and write the findings into plan.md "Unknowns":
-  - (a) how a timeout auto-fold differs from a voluntary action in accepted-action audits and reducer state;
-  - (b) how bots are identified at settlement;
-  - (c) where the big blind sits in `persistedState` at settlement;
-  - (d) how guests are identified there;
-  - (e) the WS DB role name for grants.
+- [x] T001 Done during planning: [research.md](research.md) R1–R11 (voluntary actions via `meta.source`, bots, guests, big blind, showdown, hook point, grants, day boundary, refresh, hot-path cost).
 
 ## Phase 2: Foundational (server, PR A)
 
@@ -23,7 +18,7 @@ Format: `[ID] [P?] [Story] Description` — `[P]` = can run in parallel (differe
   - catalog, settings (enabled=false), `poker_mission_days`, `poker_mission_hands`;
   - RLS and grants; `private.poker_mission_assign(user_id, day)`;
   - catalog seed of about 10 entries across 4 kinds and 3 difficulties (easy 50, medium 100, hard 150);
-  - grants for the WS role (plan.md); retention sweep for rows older than 30 days;
+  - RLS and `service_role` grants as in research R8; retention sweep for rows older than 30 days;
   - `poker-mission` campaign row (type `poker_mission`, status active);
   - account-deletion cleanup hook.
 - [ ] T003 [P] Register the migration in `supabase/production-migrations/manifest.json` (`forward_only`, `needs-production-equivalent`); run `node scripts/check-db-migrations.mjs`.
@@ -64,6 +59,6 @@ Format: `[ID] [P?] [Story] Description` — `[P]` = can run in parallel (differe
 
 ## Dependencies
 
-- T001 → T002/T004/T005; T002 → T005, T006, T008, T009; T007 → T008.
+- T002 → T005, T006, T008, T009; T007 → T008.
 - PR A (T002–T011) before PR B can be tested end-to-end. PR B can be built in parallel against a fixture (T012–T017).
 - Production (Phase 5) only after Stage QA of A+B.
