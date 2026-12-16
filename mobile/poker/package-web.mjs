@@ -103,6 +103,9 @@ for (const version of ['2026-11-12-a3', '2026-11-20-a4', '2026-11-21-a5', '2026-
   for (const lang of ['en', 'pl']) legalPages.push(`legal/privacy.${version}.${lang}.html`);
 }
 const pages = ['poker/index.html', 'poker/table-v2.html', 'poker/offline/play.html', 'account.html', ...legalPages];
+// #1554: Terms versions bundled in this APK. The acceptance dialog opens any other version from apiOrigin instead.
+const localTermsVersions = legalPages.map(page => /^legal\/terms\.([0-9a-z-]+)\.en\.html$/.exec(page)).filter(Boolean).map(match => match[1]);
+await put('mobile/legal.js', 'window.MOBILE_POKER_LEGAL = Object.freeze(' + JSON.stringify({ terms: localTermsVersions }) + ');\n');
 await copy('css/profile-account.css');
 await copy('css/seasonal/christmas.css');
 await copy('js/profile-onboarding.js');
@@ -183,7 +186,7 @@ for (const name of pages) {
   }
   const hashes = [...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(m => "'sha256-" + createHash('sha256').update(m[1]).digest('base64') + "'");
   const csp = `default-src 'self'; script-src 'self' ${hashes.join(' ')} ${name === 'poker/index.html' ? "'" + launch.match(/integrity="([^"]+)"/)[1] + "'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${config.supabaseUrl}; connect-src 'self' ${config.apiOrigin} ${config.supabaseUrl} ${config.wsUrl}; font-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'`;
-  html = html.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<script src="/mobile/diagnostics.js"></script>\n<script src="/mobile/config.js"></script>\n<script src="/mobile/security.js"></script>\n<script src="/mobile/audio.js" defer></script>\n<script src="/mobile/runtime.js" defer></script>\n<link rel="stylesheet" href="/mobile/mobile.css">');
+  html = html.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<script src="/mobile/diagnostics.js"></script>\n<script src="/mobile/config.js"></script>\n<script src="/mobile/legal.js"></script>\n<script src="/mobile/security.js"></script>\n<script src="/mobile/audio.js" defer></script>\n<script src="/mobile/runtime.js" defer></script>\n<link rel="stylesheet" href="/mobile/mobile.css">');
   if (billing && (name === 'account.html' || name === 'poker/index.html')) {
     // The deferred page controller binds the shop during its initialization.
     const controller = name === 'account.html' ? 'js/account-page.js' : '/poker/poker.js';

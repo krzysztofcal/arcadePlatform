@@ -3,6 +3,14 @@
  var ready=false,status=null,identity=null,generation=0,pending=null,requestId=null,dialog=null,prompt=null,displayed=null,welcomePendingId=null,welcomeAutoInFlight=Object.create(null),welcomeAutoAttempted=Object.create(null),submitting=false,submitGeneration=0;
  var pl=function(){return (window.I18N?window.I18N.getLang():document.documentElement.lang)==='pl';};
  function label(en,polish){return pl()?polish:en;}
+ // #1554: an installed app without this Terms version locally opens exactly that version online; no update needed.
+ function termsHref(version,lang){
+  var path='/legal/terms.'+version+'.'+lang+'.html';
+  var config=window.MOBILE_POKER_CONFIG,legal=window.MOBILE_POKER_LEGAL;
+  if(!config||!legal||!Array.isArray(legal.terms)||legal.terms.indexOf(version)!==-1)return path;
+  if(typeof version!=='string'||!/^[0-9a-z-]{1,64}$/.test(version)||!/^https:\/\/[^/]+$/.test(String(config.apiOrigin||'')))return path;
+  return config.apiOrigin+path;
+ }
  function isGuest(){return new URLSearchParams(location.search).get('guest')==='1';}
  function pendingKey(id){return 'arcade:welcome-pending:'+id;}
  function readPendingStorage(id){
@@ -188,7 +196,7 @@
   dialog.querySelector('[data-terms-copy]').textContent=label('Accept the current Terms before starting new use of your account. This does not consent to publishing a Google photo.','Zaakceptuj aktualny regulamin przed nowym korzystaniem z konta. Nie oznacza to zgody na publikację zdjęcia Google.')+' ('+status.version+')';
   dialog.querySelector('[data-terms-link]').textContent=label('Terms','Regulamin');
   dialog.querySelector('[data-privacy-link]').textContent=label('Privacy','Prywatność');
-  dialog.querySelector('[data-terms-link]').href='/legal/terms.'+status.version+'.'+(pl()?'pl':'en')+'.html';
+  dialog.querySelector('[data-terms-link]').href=termsHref(status.version,pl()?'pl':'en');
   dialog.querySelector('[data-privacy-link]').href='/legal/privacy.'+(pl()?'pl':'en')+'.html';
   dialog.querySelector('[data-terms-accept]').textContent=label('I accept the Terms','Akceptuję regulamin');
   dialog.querySelector('[data-terms-back]').textContent=label('Not now','Nie teraz');

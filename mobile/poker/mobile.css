@@ -136,3 +136,9 @@ body.mobile-poker-navigation:has(#accountPanel:not([hidden])) .xp-header{margin:
 #bonusCampaignList .profile-daily{grid-template-columns:36px minmax(0,1fr) auto;column-gap:8px;padding:12px 10px}
 #welcomeBonusPanel .account-bonus__btn{padding:0 10px}
 }
+/* #1554: dormant emergency update screen (shown only when the OWNER sets a minimum version). */
+.mobile-update-required{position:fixed;inset:0;z-index:2147483000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:calc(24px + var(--mobile-safe-top,0px)) 24px calc(24px + var(--mobile-safe-bottom,0px));background:#0a0f14;color:#e7edf8;text-align:center;box-sizing:border-box}
+.mobile-update-required h1{margin:0;font:800 24px/1.2 Poppins,system-ui,sans-serif}
+.mobile-update-required p{max-width:420px;margin:0;font:500 15px/1.5 Poppins,system-ui,sans-serif;color:#c9d4e8}
+.mobile-update-required__primary{display:inline-flex;align-items:center;justify-content:center;min-width:220px;min-height:48px;padding:0 20px;border-radius:12px;background:#ffd24a;color:#1a1300;font:800 15px/1 Poppins,system-ui,sans-serif;text-decoration:none}
+.mobile-update-required__secondary{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 16px;color:#9fb0d0;font:600 14px/1 Poppins,system-ui,sans-serif;text-decoration:underline}

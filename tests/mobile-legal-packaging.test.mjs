@@ -199,7 +199,13 @@ test('approved legal content, historical policies and the active legal aliases s
       assert.ok(audioIdx !== -1, `${pageName} must contain /mobile/audio.js tag`);
       assert.ok(runtimeIdx !== -1, `${pageName} must contain /mobile/runtime.js tag`);
       assert.ok(audioIdx < runtimeIdx, `${pageName} must contain audio.js tag before runtime.js tag`);
+      assert.ok(pageHtml.includes('<script src="/mobile/legal.js"></script>'), `${pageName} must load the local Terms manifest`);
     }
+    // #1554: the manifest lists exactly the Terms versions bundled in this APK.
+    const legalScript = await readFile(path.join(fixture, 'mobile/poker/www/mobile/legal.js'), 'utf8');
+    const localTerms = JSON.parse(legalScript.match(/^window\.MOBILE_POKER_LEGAL = Object\.freeze\((\{.*\})\);\n$/)[1]).terms;
+    assert.ok(localTerms.includes('2026-12-15-a5'), 'manifest lists the bundled a5 Terms');
+    for (const version of localTerms) for (const lang of ['en', 'pl']) await readFile(path.join(fixture, 'mobile/poker/www/legal', `terms.${version}.${lang}.html`));
 
     const offlinePlay = await readFile(path.join(fixture, 'mobile/poker/www/poker/offline/play.html'), 'utf8');
     const expectedAudioHash = 'sha256-' + createHash('sha256').update(await readFile(path.join(fixture, 'mobile/poker/www/mobile/audio.js'))).digest('base64');
