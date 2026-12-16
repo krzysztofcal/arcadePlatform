@@ -7166,7 +7166,9 @@
   function buildHandHistoryEntry(reveal, reason){
     var presentation = reveal && reveal.settlementPresentation;
     if (!presentation || presentation.valid !== true || !presentation.handId) return null;
-    var allFolded = String(reason || '').toLowerCase() === 'all_folded';
+    // Only the hand this reveal belongs to (no mixing of a previous settlement with the next hand's board).
+    if (reveal.handId && presentation.handId !== reveal.handId) return null;
+    var allFolded = String(reason || '').trim().toLowerCase() === 'all_folded';
     var board = Array.isArray(reveal.communityCards) ? reveal.communityCards.slice(0, 5) : [];
     var winners = Object.keys(presentation.byUserId || {}).map(function(userId){
       var amount = (presentation.byUserId[userId] || []).reduce(function(sum, award){ return sum + (award.kind === 'return' ? 0 : award.amount); }, 0);
@@ -7181,7 +7183,8 @@
     return {
       handId: presentation.handId,
       settledAt: presentation.settledAt,
-      total: presentation.totalAmount,
+      // Contested pot only: returned uncalled bets are not part of the pot.
+      total: (presentation.pots || []).reduce(function(sum, pot){ return sum + (pot.kind === 'return' ? 0 : pot.amount); }, 0),
       allFolded: allFolded,
       board: board,
       winners: winners
