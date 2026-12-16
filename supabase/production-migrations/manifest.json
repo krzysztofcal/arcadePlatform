@@ -1277,6 +1277,19 @@
         "20261207093000",
         "20261207163000"
       ]
+    },
+    {
+      "file": "20261216170000_poker_missions_production.sql",
+      "purpose": "#798 daily poker missions and dedicated reward type, disabled. Separate exact-file OWNER GO required.",
+      "sha256": "aafcd96210d4e2d79553806ea09403186d24c77bfc6975c0c3745c9216b99f4f",
+      "prerequisites": [
+        "20261210120000_play_support_production.sql",
+        "20261216085029_app_compat_policy"
+      ],
+      "source_versions": [
+        "20261216150000",
+        "20261216160000"
+      ]
     }
   ],
   "provenance_rules": [
