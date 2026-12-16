@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import './_setup/xp-test-env.mjs';
-import { achievementHandFacts, recordAchievementProgress, resetAchievementCacheForTests } from '../ws-server/poker/persistence/achievement-progress.mjs';
+import { achievementHandFacts } from '../ws-server/poker/persistence/achievement-progress.mjs';
+import { recordSettledHandProgress, resetSettledHandProgressForTests } from '../ws-server/poker/persistence/settled-hand-progress.mjs';
 import { readAchievements, markSeen, readPublicAchievements } from '../netlify/functions/_shared/poker-achievements.mjs';
 import { createPokerAchievementsHandler } from '../netlify/functions/poker-achievements.mjs';
 import { computeShowdown } from '../ws-server/poker/shared/settlement/poker-showdown.mjs';
@@ -23,7 +24,9 @@ async function setup({ enabled = true, balance = 1000 } = {}) {
     insert into auth.users values ('${USER}'), ('${BOT}');
     insert into public.poker_tables values ('${TABLE}', '{"sb":5,"bb":10}');
     insert into public.chips_accounts values ('${USER}', 'USER', 'active', ${balance});`);
-  await db.exec(await readFile(new URL('../supabase/migrations/20261216200000_poker_achievements.sql', import.meta.url), 'utf8'));
+  for (const file of ['20261216150000_poker_daily_missions.sql', '20261216200000_poker_achievements.sql', '20261216210000_poker_settled_hand_progress.sql']) {
+    await db.exec(await readFile(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8'));
+  }
   if (enabled) await db.exec('update private.poker_achievement_settings set enabled = true');
   let sp = 0;
   const tx = {
@@ -36,7 +39,7 @@ async function setup({ enabled = true, balance = 1000 } = {}) {
     }
   };
   await db.exec('begin');
-  resetAchievementCacheForTests();
+  resetSettledHandProgressForTests();
   return { db, tx };
 }
 
@@ -93,8 +96,8 @@ test('counting: once per hand, unlock time = settledAt, royal also unlocks strai
   try {
     const h1 = hand('h1', { category: 7 });
     await act(tx, 'h1');
-    await recordAchievementProgress({ tx, tableId: TABLE, ...h1 });
-    await recordAchievementProgress({ tx, tableId: TABLE, ...h1 });
+    await recordSettledHandProgress({ tx, tableId: TABLE, ...h1 });
+    await recordSettledHandProgress({ tx, tableId: TABLE, ...h1 });
     assert.deepEqual(await unlockedCodes(tx), ['first_showdown_win', 'first_win', 'full_house']);
     const [stats] = await tx.unsafe('select hands_played, wins, showdown_wins from public.poker_player_stats where user_id = $1', [USER]);
     assert.deepEqual([stats.hands_played, stats.wins, stats.showdown_wins], [1, 1, 1], 'replay of the same settlement does not count twice');
@@ -102,44 +105,68 @@ test('counting: once per hand, unlock time = settledAt, royal also unlocks strai
     assert.equal(new Date(first.unlocked_at).toISOString(), settled, 'unlock time is the hand settlement time, not the write time');
 
     await act(tx, 'h2', 'timeout');
-    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h2') });
+    await recordSettledHandProgress({ tx, tableId: TABLE, ...hand('h2') });
     await act(tx, 'h2b', 'bot_autoplay');
-    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h2b') });
+    await recordSettledHandProgress({ tx, tableId: TABLE, ...hand('h2b') });
     assert.equal((await tx.unsafe('select hands_played from public.poker_player_stats where user_id = $1', [USER]))[0].hands_played, 1,
       'an otherwise eligible player is not counted for timeout-only or bot_autoplay-only hands');
 
     await act(tx, 'h3', 'human', USER, 'FOLD');
-    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h3', { won: false, folded: true }) });
+    await recordSettledHandProgress({ tx, tableId: TABLE, ...hand('h3', { won: false, folded: true }) });
     assert.equal((await tx.unsafe('select hands_played, wins from public.poker_player_stats where user_id = $1', [USER]))[0].hands_played, 2, 'a manual fold is a played hand');
 
     await act(tx, 'h4');
-    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h4', { category: 9, ranks: [14], pot: 600 }) });
+    await recordSettledHandProgress({ tx, tableId: TABLE, ...hand('h4', { category: 9, ranks: [14], pot: 600 }) });
     const codes = await unlockedCodes(tx);
     for (const code of ['royal_flush', 'straight_flush', 'big_pot']) assert.ok(codes.includes(code), code);
+  } finally { await db.close(); }
+});
+
+test('steady state is exactly one database statement per settled hand (missions + achievements)', async () => {
+  const { db, tx } = await setup();
+  try {
+    await db.exec('update private.poker_mission_settings set enabled = true');
+    let statements = 0;
+    const counting = { unsafe: (q, p) => { statements++; return tx.unsafe(q, p); } };
+    counting.savepoint = (name, fn) => { statements += 2; return tx.savepoint(name, () => fn(counting)); };
+    await act(tx, 'warm');
+    await recordSettledHandProgress({ tx: counting, tableId: TABLE, ...hand('warm'), nowMs: 1000 });
+    statements = 0;
+    for (const id of ['s1', 's2', 's3']) {
+      await act(tx, id);
+      const r = await recordSettledHandProgress({ tx: counting, tableId: TABLE, ...hand(id), nowMs: 2000 });
+      assert.equal(r.ok, true);
+    }
+    assert.equal(statements, 3, 'one round trip per hand once settings are cached and the function is known');
+    assert.ok((await tx.unsafe('select count(*)::int as n from public.poker_mission_days where user_id = $1', [USER]))[0].n > 0, 'missions counted in the same call');
   } finally { await db.close(); }
 });
 
 test('an achievement error never breaks the settlement transaction and does not pause later hands; disabled is a no-op', async () => {
   const { db, tx } = await setup();
   try {
-    // A real PostgreSQL error inside the savepoint (division by zero) must not poison the outer settlement transaction.
-    const failing = { unsafe: async (q, p) => q.includes('poker_achievement_record_hand') ? tx.unsafe('select 1/0') : tx.unsafe(q, p) };
-    failing.savepoint = async (name, fn) => tx.savepoint(name, () => fn(failing));
+    // A real PostgreSQL error inside the achievements function (division by zero) is caught in the database:
+    // missions and the outer settlement transaction are unaffected, the error is reported, nothing is raised.
+    const original = (await tx.unsafe("select pg_get_functiondef('private.poker_achievement_record_hand(uuid,uuid,text,timestamptz,boolean,boolean,integer,boolean,bigint,integer)'::regprocedure) as def"))[0].def;
+    await tx.unsafe(original.replace(/begin\s/i, 'begin perform 1/0; '));
     await tx.unsafe("insert into public.poker_tables values ('44444444-4444-4444-8444-444444444444', '{}')");
     await act(tx, 'h1');
     const logs = [];
-    assert.equal((await recordAchievementProgress({ tx: failing, tableId: TABLE, ...hand('h1'), klog: (k) => logs.push(k) })).ok, false);
-    assert.deepEqual(logs, ['ws_achievement_progress_failed']);
+    const failed = await recordSettledHandProgress({ tx, tableId: TABLE, ...hand('h1'), klog: (k) => logs.push(k) });
+    assert.equal(failed.ok, true);
+    assert.ok(failed.errors.some((e) => e.startsWith('achievement:22012')), JSON.stringify(failed.errors));
+    assert.deepEqual(logs, ['ws_settled_hand_progress_failed']);
     assert.equal((await tx.unsafe("select count(*)::int as n from public.poker_tables where id = '44444444-4444-4444-8444-444444444444'"))[0].n, 1, 'earlier work of the outer transaction survives');
     await db.exec('commit'); await db.exec('begin');
+    await tx.unsafe(original);
     await act(tx, 'h2');
-    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h2') });
+    await recordSettledHandProgress({ tx, tableId: TABLE, ...hand('h2') });
     assert.ok((await unlockedCodes(tx)).includes('first_win'), 'the next hand is counted (no back-off after a one-off error)');
   } finally { await db.close(); }
   const off = await setup({ enabled: false });
   try {
     await act(off.tx, 'h1');
-    await recordAchievementProgress({ tx: off.tx, tableId: TABLE, ...hand('h1') });
+    await recordSettledHandProgress({ tx: off.tx, tableId: TABLE, ...hand('h1') });
     assert.equal((await off.tx.unsafe('select count(*)::int as n from public.poker_player_achievements'))[0].n, 0);
     assert.equal((await readAchievements(off.tx, USER)).enabled, false);
   } finally { await off.db.close(); }
@@ -149,7 +176,7 @@ test('read API: hidden locked items are anonymous, bankroll milestones are priva
   const { db, tx } = await setup({ balance: 6000 });
   try {
     await act(tx, 'h1');
-    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h1') });
+    await recordSettledHandProgress({ tx, tableId: TABLE, ...hand('h1') });
     const view = await readAchievements(tx, USER, 'pl');
     assert.equal(view.total, 15);
     const hidden = view.items.filter((item) => item.hidden && !item.unlocked);

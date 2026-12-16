@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import './_setup/xp-test-env.mjs';
-import { missionHandFacts, recordMissionProgress, resetMissionCacheForTests } from '../ws-server/poker/persistence/mission-progress.mjs';
+import { missionHandFacts } from '../ws-server/poker/persistence/mission-progress.mjs';
+import { recordSettledHandProgress, resetSettledHandProgressForTests } from '../ws-server/poker/persistence/settled-hand-progress.mjs';
 import { readMissions, claimMission, createPokerMissionsHandler } from '../netlify/functions/poker-missions.mjs';
 
 const USER = '11111111-1111-4111-8111-111111111111';
@@ -21,7 +22,9 @@ async function setup({ enabled = true } = {}) {
     insert into auth.users values ('${USER}'), ('${BOT}');
     insert into public.poker_tables values ('${TABLE}', '{"sb":5,"bb":10}');
     insert into public.chips_accounts values ('${USER}', 'USER', 'active');`);
-  await db.exec(await readFile(new URL('../supabase/migrations/20261216150000_poker_daily_missions.sql', import.meta.url), 'utf8'));
+  for (const file of ['20261216150000_poker_daily_missions.sql', '20261216200000_poker_achievements.sql', '20261216210000_poker_settled_hand_progress.sql']) {
+    await db.exec(await readFile(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8'));
+  }
   if (enabled) await db.exec('update private.poker_mission_settings set enabled = true');
   // postgres.js-like transaction adapter (savepoint support) over PGlite.
   let sp = 0;
@@ -69,10 +72,10 @@ test('assignment: one easy, one medium, one hard of distinct kinds, stable per u
 test('counting: once per settled hand, humans only, never timeouts or bots; errors never fail the settlement', async () => {
   const { db, tx } = await setup();
   try {
-    resetMissionCacheForTests();
+    resetSettledHandProgressForTests();
     await act(tx, 'h1');
-    await recordMissionProgress({ tx, tableId: TABLE, auditMeta: hand('h1', 30, 10) });
-    await recordMissionProgress({ tx, tableId: TABLE, auditMeta: hand('h1', 30, 10) });
+    await recordSettledHandProgress({ tx, tableId: TABLE, auditMeta: hand('h1', 30, 10) });
+    await recordSettledHandProgress({ tx, tableId: TABLE, auditMeta: hand('h1', 30, 10) });
     let progress = await tx.unsafe("select kind, progress from public.poker_mission_days where user_id = $1", [USER]);
     // A won showdown hand (net 2 BB) advances hands_played, hands_won and showdowns by exactly 1, big_pot not at all.
     const expected = progress.filter((r) => r.kind !== 'big_pot').length;
@@ -83,31 +86,31 @@ test('counting: once per settled hand, humans only, never timeouts or bots; erro
     await act(tx, 'h2', 'timeout');
     await act(tx, 'h2', 'bot_autoplay', BOT);
     const before = somePlayed;
-    await recordMissionProgress({ tx, tableId: TABLE, auditMeta: hand('h2', 30, 10) });
+    await recordSettledHandProgress({ tx, tableId: TABLE, auditMeta: hand('h2', 30, 10) });
     progress = await tx.unsafe("select progress from public.poker_mission_days where user_id = $1", [USER]);
     assert.equal(progress.reduce((sum, r) => sum + r.progress, 0), before, 'timeouts and bots do not count');
 
-    const failing = { ...tx, savepoint: tx.savepoint, unsafe: async (q, p) => { if (q.includes('poker_mission_record_hand')) throw Object.assign(new Error('boom'), { code: 'XX000' }); return tx.unsafe(q, p); } };
+    const failing = { ...tx, savepoint: tx.savepoint, unsafe: async (q, p) => { if (q.includes('poker_record_settled_hand')) throw Object.assign(new Error('boom'), { code: 'XX000' }); return tx.unsafe(q, p); } };
     failing.savepoint = async (name, fn) => tx.savepoint(name, () => fn(failing));
     await act(tx, 'h3');
     const logs = [];
-    const result = await recordMissionProgress({ tx: failing, tableId: TABLE, auditMeta: hand('h3', 30, 10), klog: (k) => logs.push(k) });
+    const result = await recordSettledHandProgress({ tx: failing, tableId: TABLE, auditMeta: hand('h3', 30, 10), klog: (k) => logs.push(k) });
     assert.equal(result.ok, false);
-    assert.deepEqual(logs, ['ws_mission_progress_failed']);
+    assert.deepEqual(logs, ['ws_settled_hand_progress_failed']);
     assert.equal((await tx.unsafe('select 1 as ok'))[0].ok, 1, 'the surrounding settlement transaction is still usable');
 
     const otherTable = '44444444-4444-4444-8444-444444444444';
     await tx.unsafe('insert into public.poker_tables(id, stakes) select $1, stakes from public.poker_tables where id = $2', [otherTable, TABLE]);
     await act(tx, 'h4', 'human', USER, otherTable);
     const next = { tx, tableId: otherTable, auditMeta: hand('h4', 30, 10) };
-    assert.equal((await recordMissionProgress(next)).advanced, expected, 'another table counts immediately after a failure');
-    assert.equal((await recordMissionProgress(next)).advanced, 0, 'replay still ignored');
+    assert.equal((await recordSettledHandProgress(next)).missions, expected, 'another table counts immediately after a failure');
+    assert.equal((await recordSettledHandProgress(next)).missions, 0, 'replay still ignored');
   } finally { await db.close(); }
 });
 
 test('settings backoff covers missing migrations but a transient read failure is retried on the next hand', async () => {
   for (const code of ['42P01', '3F000', '57014']) {
-    resetMissionCacheForTests();
+    resetSettledHandProgressForTests();
     let reads = 0;
     const tx = {
       savepoint: (_name, fn) => fn(tx),
@@ -116,7 +119,7 @@ test('settings backoff covers missing migrations but a transient read failure is
         return [{ enabled: false }];
       }
     };
-    const count = (nowMs) => recordMissionProgress({ tx, tableId: TABLE, auditMeta: hand(String(nowMs), 30, 10), nowMs });
+    const count = (nowMs) => recordSettledHandProgress({ tx, tableId: TABLE, auditMeta: hand(String(nowMs), 30, 10), nowMs });
     assert.equal((await count(0)).ok, false);
     await count(1000);
     await count(59000);
@@ -124,15 +127,15 @@ test('settings backoff covers missing migrations but a transient read failure is
     await count(60000);
     assert.equal(reads, 2);
   }
-  resetMissionCacheForTests();
+  resetSettledHandProgressForTests();
 });
 
 test('disabled missions count nothing and the API reports them off', async () => {
   const { db, tx } = await setup({ enabled: false });
   try {
-    resetMissionCacheForTests();
+    resetSettledHandProgressForTests();
     await act(tx, 'h1');
-    await recordMissionProgress({ tx, tableId: TABLE, auditMeta: hand('h1', 30, 10) });
+    await recordSettledHandProgress({ tx, tableId: TABLE, auditMeta: hand('h1', 30, 10) });
     assert.equal((await tx.unsafe('select count(*)::int as n from public.poker_mission_days'))[0].n, 0);
     assert.equal((await readMissions(tx, USER)).enabled, false);
     await assert.rejects(claimMission(tx, USER, 1, { assertAccountActive: async () => {} }), /missions_disabled/);
