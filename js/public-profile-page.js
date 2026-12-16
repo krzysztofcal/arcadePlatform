@@ -13,6 +13,7 @@
   var appliedAvatar = null;
   var generation = 0;
   var signIn = document.getElementById('publicProfileSignIn');
+  var achievements = document.getElementById('publicProfileAchievements');
 
   function t(key, fallback){
     try { return window.I18N && window.I18N.t ? (window.I18N.t(key) || fallback) : fallback; } catch (_err){ return fallback; }
@@ -71,6 +72,7 @@
     if (level) level.textContent = String(Math.max(1, Number(profile.level) || 1));
     if (xp) { xp.classList.remove('public-profile__stat-loading'); xp.removeAttribute('aria-label'); }
     if (level) { level.classList.remove('public-profile__stat-loading'); level.removeAttribute('aria-label'); }
+    if (window.ArcadeAchievements) window.ArcadeAchievements.renderPublic(achievements, profile);
     if (identity) identity.hidden = false;
     card.hidden = false;
     card.setAttribute('aria-busy', 'false');
@@ -92,6 +94,7 @@
     if (level) level.textContent = '';
     if (window.ProfileClient) window.ProfileClient.applyAvatar(avatar, null);
     avatar.setAttribute('aria-label', t('publicProfileAvatar', 'Avatar'));
+    if (achievements){ achievements.hidden = true; achievements.innerHTML = ''; }
     if (signIn) signIn.hidden = true;
     if (window.ArcadeUgc) window.ArcadeUgc.profileRendered(null);
   }
@@ -132,7 +135,7 @@
     if (window.SupabaseAuth && window.SupabaseAuth.onAuthChange){
       window.SupabaseAuth.onAuthChange(function(){ reset(); setTimeout(load, 0); });
     }
-    document.addEventListener('visibilitychange', function(){
+    document.addEventListener('visibilitychange', function(){ // xp-lifecycle-allow:public-profile-visibility(2027-03-01)
       if (document.hidden) reset(); else load();
     });
     load();
@@ -142,6 +145,7 @@
     if (!card.hidden && currentProfile) {
       applyProfileAvatar();
       if (xp) xp.textContent = formatXp(currentProfile.xp);
+      if (window.ArcadeAchievements) window.ArcadeAchievements.renderPublic(achievements, currentProfile);
       document.title = t('publicProfilePageTitle', 'Public profile') + ' • Arcade Hub';
     } else if (signIn && !signIn.hidden) showSignIn();
   });

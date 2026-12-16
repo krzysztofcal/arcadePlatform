@@ -412,6 +412,9 @@
       setWelcomeBonusVisibility(false);
     }
 
+    // #803: achievements follow the signed-in account (a repeated auth event for the same account keeps them).
+    if (window.ArcadeAchievements && (previousUserKey !== nextUserKey || !hasUser)) window.ArcadeAchievements.loadAccount(hasUser ? nextUserKey : '');
+
     if (!hasUser){
       publicProfile = null;
       clearPokerProjection();
