@@ -1098,3 +1098,27 @@ test('Mission claims suppress duplicate writes, cancel refusals and discard late
   await settle();
   assert.equal(effects.at(-1), 'cleanup', 'late response must neither confirm nor restore the old balance');
 });
+
+test('progress never offers a disabled tier as the next goal (tier policy "coming soon")', async () => {
+  const userId = '11111111-1111-4111-8111-111111111111';
+  const token = 'header.' + Buffer.from(JSON.stringify({ sub: userId })).toString('base64url') + '.signature';
+  const run = async (tiers) => {
+    const h = loadLobbyHarness({
+      storage: [],
+      getAccessToken: async () => token,
+      fetchResponse: async (url) => String(url).includes('poker-progression')
+        ? { ok: true, json: async () => ({ balance: 2000, availableBuyIns: [1000, 500], tiers }) }
+        : { ok: true, json: async () => ({ ok: true }) },
+      chips: { fetchBonusCampaigns: async () => ({ items: [], dailyBonus: null }), fetchBalance: async () => ({ balance: 2000 }) },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return h;
+  };
+  const tier = (buyIn, unlocked, available, enabled) => ({ buyIn, unlocked, available, enabled, unlockBankroll: buyIn + buyIn / 10, progressPercent: unlocked ? 100 : 36, remaining: unlocked ? 0 : 3500, stakes: { sb: 1, bb: 2 } });
+  const disabled = await run([tier(100, true, false, true), tier(500, true, true, true), tier(1000, true, true, true), tier(5000, false, false, false)]);
+  assert.equal(disabled.elements.progressGoal.hidden, true, 'a disabled 5,000 CH tier is not presented as reachable');
+  const enabled = await run([tier(100, true, false, true), tier(500, true, true, true), tier(1000, true, true, true), tier(5000, false, false, true)]);
+  assert.equal(enabled.elements.progressGoal.hidden, false, 'an enabled locked tier stays the next goal');
+  assert.equal(enabled.elements.progressNextAmount.textContent, '5,000 CH');
+});

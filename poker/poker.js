@@ -2662,7 +2662,9 @@
     function renderMobileProgress(data){
       var tiers = data && Array.isArray(data.tiers) ? data.tiers : [];
       var hasBalance = data && Number.isSafeInteger(data.balance);
-      var next = tiers.find(function(tier){ return !tier.unlocked; });
+      // Disabled tiers (OWNER tier policy) are shown as "coming soon", never as a reachable goal. Older payloads without `enabled` keep the old behaviour.
+      var isSoon = function(tier){ return tier.enabled === false; };
+      var next = tiers.find(function(tier){ return !tier.unlocked && !isSoon(tier); });
       var goal = document.getElementById('progressGoal');
       var sub = document.getElementById('pokerProgressBankrollSub');
       var options = document.getElementById('progressAvailable');
@@ -2686,7 +2688,7 @@
         target.textContent = i18n.format('progressGoal', {amount:progressNumber(next.unlockBankroll) + ' CH'});
         sub.appendChild(target);
       } else {
-        sub.textContent = i18n.t(tiers.length ? 'progressMax' : progressError ? 'progressFailed' : hasBalance ? 'progressEmpty' : 'progressLoading');
+        sub.textContent = i18n.t(tiers.length ? (tiers.some(function(tier){ return !tier.unlocked && isSoon(tier); }) ? 'progressMoreSoon' : 'progressMax') : progressError ? 'progressFailed' : hasBalance ? 'progressEmpty' : 'progressLoading');
       }
 
       options.textContent = '';
@@ -2711,7 +2713,8 @@
           row.className = tier.unlocked ? 'progress-pair unlocked' : 'progress-pair';
           if (!tier.unlocked) locked++;
           row.hidden = compact && (tier.unlocked ? tier !== lastUnavailable : locked > 2);
-          label.textContent = tier.unlocked ? i18n.t('progressUnavailable')
+          label.textContent = isSoon(tier) ? i18n.t('progressSoon')
+            : tier.unlocked ? i18n.t('progressUnavailable')
             : i18n.format('progressRequires', {amount:progressNumber(tier.unlockBankroll) + ' CH'}) + (!compact ? ' · ' + tier.progressPercent + '%' : '');
           progressionRoadmap.appendChild(row);
         }
