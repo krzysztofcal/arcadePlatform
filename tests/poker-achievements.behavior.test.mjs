@@ -164,6 +164,13 @@ test('read API: hidden locked items are anonymous, bankroll milestones are priva
     assert.equal(after.items.find((item) => item.code === 'first_win').isNew, false);
     assert.equal(after.items.find((item) => item.code === 'bankroll_5k').isNew, true, 'unlisted codes stay new');
 
+    const statsBefore = view.stats;
+    await tx.unsafe('update private.poker_achievement_catalog set enabled = false');
+    const empty = await readAchievements(tx, USER, 'en');
+    assert.deepEqual([empty.total, empty.items.length], [0, 0]);
+    assert.deepEqual(empty.stats, statsBefore, 'stats stay real even when no catalog entry is enabled');
+    assert.ok(statsBefore.handsPlayed >= 1);
+    await tx.unsafe('update private.poker_achievement_catalog set enabled = true');
     const exec = async (q, p) => (await db.query(q, p)).rows;
     const pub = await readPublicAchievements(USER, { executeSql: exec });
     assert.ok(pub.some((item) => item.code === 'first_win'));

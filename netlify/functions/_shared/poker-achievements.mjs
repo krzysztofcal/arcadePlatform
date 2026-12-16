@@ -24,17 +24,19 @@ export async function readAchievements(tx, userId, lang = "en") {
        and c.threshold <= coalesce((select balance from public.chips_accounts
                                     where user_id = $1 and account_type = 'USER' and status = 'active' limit 1), 0)
      on conflict (user_id, code) do nothing`, [userId]);
+  // One statement = one snapshot: a single stats row for the player, joined with the enabled catalog and unlocks.
+  // The stats row is always present (also with an empty catalog); catalog-less rows are dropped from the items.
   const rows = await run(
-    `select c.code, c.kind, c.threshold, c.hidden, c.icon, c.name_en, c.name_pl, c.desc_en, c.desc_pl,
-            a.unlocked_at, a.seen_at,
-            (select hands_played from public.poker_player_stats where user_id = $1) as hands_played,
-            (select wins from public.poker_player_stats where user_id = $1) as wins
-       from private.poker_achievement_catalog c
-       left join public.poker_player_achievements a on a.code = c.code and a.user_id = $1
-      where c.enabled order by c.sort`, [userId]);
-  // Stats come from the same statement as the unlocks, so both share one snapshot.
+    `select s.hands_played, s.wins,
+            c.code, c.kind, c.threshold, c.hidden, c.icon, c.name_en, c.name_pl, c.desc_en, c.desc_pl,
+            a.unlocked_at, a.seen_at
+       from (select $1::uuid as user_id) u
+       left join public.poker_player_stats s on s.user_id = u.user_id
+       left join private.poker_achievement_catalog c on c.enabled
+       left join public.poker_player_achievements a on a.code = c.code and a.user_id = u.user_id
+      order by c.sort`, [userId]);
   const stats = rows[0] || {};
-  const items = rows.map((row) => {
+  const items = rows.filter((row) => row.code != null).map((row) => {
     const unlocked = row.unlocked_at != null;
     // Hidden achievements stay anonymous until earned: no code, name, condition or icon.
     if (row.hidden && !unlocked) return { hidden: true, unlocked: false };
