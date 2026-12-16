@@ -1616,7 +1616,7 @@
     {
       "file": "20261216210000_poker_settled_hand_progress.sql",
       "version": "20261216210000",
-      "sha256": "bc824864fadb1b43f4b57871db530b7b24b2cdd60d502734b733210718a52622",
+      "sha256": "a873e8361c60484650b23f74d5f1e265b3730579bdcc6cae879b37ec6e2bdc8b",
       "category": "needs-production-equivalent",
       "purpose": "#798/#803 one database round trip per settled hand: private.poker_record_settled_hand wrapping the existing mission and achievement record functions in subtransactions. Separate Stage apply and Production equivalent require OWNER approval."
     }

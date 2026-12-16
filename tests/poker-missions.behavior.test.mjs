@@ -12,7 +12,7 @@ const USER = '11111111-1111-4111-8111-111111111111';
 const BOT = '22222222-2222-4222-8222-222222222222';
 const TABLE = '33333333-3333-4333-8333-333333333333';
 
-async function setup({ enabled = true } = {}) {
+async function setup({ enabled = true, achievements = true } = {}) {
   const db = new PGlite();
   await db.exec(`create role anon; create role authenticated; create role service_role; create schema auth;
     create table auth.users(id uuid primary key);
@@ -22,7 +22,7 @@ async function setup({ enabled = true } = {}) {
     insert into auth.users values ('${USER}'), ('${BOT}');
     insert into public.poker_tables values ('${TABLE}', '{"sb":5,"bb":10}');
     insert into public.chips_accounts values ('${USER}', 'USER', 'active');`);
-  for (const file of ['20261216150000_poker_daily_missions.sql', '20261216200000_poker_achievements.sql', '20261216210000_poker_settled_hand_progress.sql']) {
+  for (const file of ['20261216150000_poker_daily_missions.sql', ...(achievements ? ['20261216200000_poker_achievements.sql'] : []), '20261216210000_poker_settled_hand_progress.sql']) {
     await db.exec(await readFile(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8'));
   }
   if (enabled) await db.exec('update private.poker_mission_settings set enabled = true');
@@ -128,6 +128,18 @@ test('settings backoff covers missing migrations but a transient read failure is
     assert.equal(reads, 2);
   }
   resetSettledHandProgressForTests();
+});
+
+test('missions keep counting when the achievements migration is not applied yet (independent settings and errors)', async () => {
+  const { db, tx } = await setup({ achievements: false });
+  try {
+    resetSettledHandProgressForTests();
+    await act(tx, 'p1');
+    const r = await recordSettledHandProgress({ tx, tableId: TABLE, auditMeta: hand('p1', 30, 10) });
+    assert.equal(r.ok, true);
+    assert.ok(r.missions > 0, 'missions counted');
+    assert.ok(r.errors.some((e) => e.startsWith('achievement:42883')), 'missing achievements are reported, not fatal');
+  } finally { await db.close(); }
 });
 
 test('disabled missions count nothing and the API reports them off', async () => {

@@ -142,6 +142,32 @@ test('steady state is exactly one database statement per settled hand (missions 
   } finally { await db.close(); }
 });
 
+test('direct calls cannot abort the settlement: bad input is caught inside the function; big blind parsing matches the old helper', async () => {
+  const { db, tx } = await setup();
+  try {
+    await act(tx, 'warm');
+    await recordSettledHandProgress({ tx, tableId: TABLE, ...hand('warm'), nowMs: 1000 });
+    await tx.unsafe("insert into public.poker_tables values ('44444444-4444-4444-8444-444444444444', '{}')");
+    await act(tx, 'bad');
+    const bad = hand('bad');
+    bad.state.handSettlement.settledAt = 'not-a-date';
+    const r = await recordSettledHandProgress({ tx, tableId: TABLE, ...bad, nowMs: 2000 });
+    assert.equal(r.ok, true);
+    assert.ok(r.errors.some((e) => e.startsWith('outer:22007')), JSON.stringify(r.errors));
+    assert.equal((await tx.unsafe("select count(*)::int as n from public.poker_tables where id = '44444444-4444-4444-8444-444444444444'"))[0].n, 1, 'the settlement transaction stays usable');
+    await db.exec('commit'); await db.exec('begin');
+    const bb = async (value) => {
+      await tx.unsafe('update public.poker_tables set stakes = $2::jsonb where id = $1', [TABLE, JSON.stringify({ sb: 5, bb: value })]);
+      const handId = 'bb-' + JSON.stringify(value);
+      await act(tx, handId);
+      const facts = [{ userId: USER, mission: { won: true, showdown: true, net: 600 }, achievement: { won: true, showdownWin: true, category: 2, royal: false, potShare: 600 } }];
+      await tx.unsafe('select private.poker_record_settled_hand($1::jsonb)', [JSON.stringify({ tableId: TABLE, handId, settledAt: settled, facts })]);
+    };
+    await bb('10.0');
+    assert.ok((await unlockedCodes(tx)).includes('big_pot'), '"10.0" is a 10 big blind (600 >= 50 x 10)');
+  } finally { await db.close(); }
+});
+
 test('an achievement error never breaks the settlement transaction and does not pause later hands; disabled is a no-op', async () => {
   const { db, tx } = await setup();
   try {

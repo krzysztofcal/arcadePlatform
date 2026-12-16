@@ -9,11 +9,13 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SETTINGS_CACHE_MS = 60_000;
 const SCHEMA_MISSING = new Set(["42P01", "42883", "3F000"]);
 
-// any: at least one feature enabled; direct: the function exists, so it can be called without a savepoint.
-let cache = { any: false, at: -Infinity, direct: false };
+// any: at least one feature enabled; callable: the recording function exists and is executable, verified by the
+// settings refresh at most 60 s ago, so it can be called without a savepoint (its input is one jsonb value and
+// every cast happens inside the function's protected block).
+let cache = { any: false, callable: false, at: -Infinity };
 
 export function resetSettledHandProgressForTests() {
-  cache = { any: false, at: -Infinity, direct: false };
+  cache = { any: false, callable: false, at: -Infinity };
 }
 
 export function settledHandFacts({ auditMeta, state }) {
@@ -32,14 +34,14 @@ export function settledHandFacts({ auditMeta, state }) {
     });
 }
 
-async function anyEnabled(tx, nowMs) {
-  if (nowMs - cache.at < SETTINGS_CACHE_MS) return cache.any;
-  // A savepoint here (once a minute) keeps a missing table from aborting the settlement.
+async function refreshSettings(tx, nowMs) {
+  if (nowMs - cache.at < SETTINGS_CACHE_MS) return cache;
+  // Once a minute, in a savepoint: tolerant of a feature or this migration not being applied yet.
   const rows = await tx.savepoint("poker_progress_settings", (sp) => sp.unsafe(
-    `select coalesce((select enabled from private.poker_mission_settings where singleton), false)
-         or coalesce((select enabled from private.poker_achievement_settings where singleton), false) as any_enabled`));
-  cache = { ...cache, any: rows?.[0]?.any_enabled === true, at: nowMs };
-  return cache.any;
+    "select private.poker_settled_hand_progress_settings() as settings"));
+  const settings = rows?.[0]?.settings || {};
+  cache = { any: settings.missions === true || settings.achievements === true, callable: settings.callable === true, at: nowMs };
+  return cache;
 }
 
 export async function recordSettledHandProgress({ tx, tableId, auditMeta, state, klog = () => {}, nowMs = Date.now() }) {
@@ -47,23 +49,25 @@ export async function recordSettledHandProgress({ tx, tableId, auditMeta, state,
     return { ok: true, skipped: true };
   }
   try {
-    if (!(await anyEnabled(tx, nowMs))) return { ok: true, skipped: true };
+    const settings = await refreshSettings(tx, nowMs);
+    if (!settings.any) return { ok: true, skipped: true };
     const facts = settledHandFacts({ auditMeta, state });
     if (!facts.length) return { ok: true, counted: 0 };
-    const settledAt = typeof state?.handSettlement?.settledAt === "string" ? state.handSettlement.settledAt : null;
-    const call = (sql) => sql.unsafe(
-      "select private.poker_record_settled_hand($1::uuid, $2, $3::timestamptz, $4::jsonb) as result",
-      [tableId, auditMeta.handId, settledAt, JSON.stringify(facts)]);
-    // Steady state: one round trip. Until the function is known to exist, use a savepoint once.
-    const rows = cache.direct ? await call(tx) : await tx.savepoint("poker_progress_record", call);
-    cache.direct = true;
+    const input = JSON.stringify({
+      tableId, handId: auditMeta.handId,
+      settledAt: typeof state?.handSettlement?.settledAt === "string" ? state.handSettlement.settledAt : null,
+      facts
+    });
+    const call = (sql) => sql.unsafe("select private.poker_record_settled_hand($1::jsonb) as result", [input]);
+    // Steady state: one round trip. Without a recent "callable" confirmation, protect the call with a savepoint.
+    const rows = settings.callable ? await call(tx) : await tx.savepoint("poker_progress_record", call);
     const result = rows?.[0]?.result || {};
     if (Array.isArray(result.errors) && result.errors.length) {
       klog("ws_settled_hand_progress_failed", { tableId, handId: auditMeta.handId, errors: result.errors.slice(0, 4) });
     }
     return { ok: true, ...result };
   } catch (error) {
-    if (SCHEMA_MISSING.has(error?.code)) cache = { any: false, at: nowMs, direct: false };
+    if (SCHEMA_MISSING.has(error?.code)) cache = { any: false, callable: false, at: nowMs };
     klog("ws_settled_hand_progress_failed", { tableId, handId: auditMeta.handId, code: error?.code || "error" });
     return { ok: false };
   }
