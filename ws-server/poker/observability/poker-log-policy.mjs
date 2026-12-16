@@ -239,6 +239,7 @@ register("ERROR", "ledger", [
 
 register("ERROR", "persistence", [
   "ws_accepted_action_audit_failed",
+  "ws_achievement_progress_failed",
   "ws_durable_action_read_error",
   "ws_hand_settlement_audit_failed",
   "ws_hole_cards_persist_failed",

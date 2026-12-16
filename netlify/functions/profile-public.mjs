@@ -4,6 +4,7 @@ import { baseHeaders, corsHeaders, extractBearerToken, verifySupabaseJwt, klog }
 import { findPublicProfile, publicProfile } from "./_shared/user-profile.mjs";
 import { attachPublishedPhotos } from "./_shared/profile-photo-publication.mjs";
 import { computeXpLevel } from "./_shared/xp-level.mjs";
+import { readPublicAchievements } from "./_shared/poker-achievements.mjs";
 import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const RATE_LIMIT_PER_MIN = Math.max(0, Number(process.env.PROFILE_PUBLIC_RATE_LIMIT_IP_PER_MIN || 60));
@@ -50,6 +51,7 @@ function createProfilePublicHandler(deps = {}) {
   const allowRead = deps.allowPublicRead || allowPublicRead;
   const getPublicXp = deps.getUserXpTotal || getUserXpTotalStrict;
   const attachPhotos = deps.attachPublishedPhotos || attachPublishedPhotos;
+  const readAchievements = deps.readPublicAchievements || readPublicAchievements;
   return async function handler(event) {
     const origin = event.headers?.origin || event.headers?.Origin;
     const cors = profileCors(origin);
@@ -70,10 +72,17 @@ function createProfilePublicHandler(deps = {}) {
       const xpResult = await getPublicXp(profile.userId);
       const xpValue = typeof xpResult === "object" ? xpResult?.totalXp : xpResult;
       const xp = Math.max(0, Math.floor(Number(xpValue) || 0));
-      return json(200, { ...cors, "cache-control": "no-store", Vary: "Origin" }, publicProfile(profile, {
+      const body = publicProfile(profile, {
         xp,
         level: computeXpLevel(xp),
-      }));
+      });
+      // #803 (additive): unlocked public achievements; null when off or unavailable, so the field is simply absent.
+      const achievements = await readAchievements(profile.userId);
+      if (Array.isArray(achievements)) {
+        body.achievements = achievements;
+        body.achievementsCount = achievements.length;
+      }
+      return json(200, { ...cors, "cache-control": "no-store", Vary: "Origin" }, body);
     } catch (error) {
       klog("profile_public_failed", { code: error?.code || "profile_unavailable" });
       return json(500, { ...cors, "cache-control": "no-store" }, { error: "server_error" });
