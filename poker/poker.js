@@ -1555,6 +1555,183 @@
     var bonusCampaignsFetchedAt = 0;
     var bonusCampaignsExpiresAt = 0;
 
+    var missionCard = document.getElementById('missionCard');
+    var missionRows = document.getElementById('missionRows');
+    var missionHint = document.getElementById('missionHint');
+    var missionStatus = document.getElementById('missionStatus');
+    var missionReset = document.getElementById('missionReset');
+    var missionUserId = null;
+    var missionState = null;
+    var missionRequest = null;
+    var missionPending = false;
+    var missionTimer = null;
+    var missionMessage = '';
+
+    function missionReady(item){
+      return item && !item.claimed && (item.completed === true || item.claimable === true);
+    }
+
+    function missionLabel(item){
+      if (item.kind === 'hands_played') return t('missionHands', 'Hands played');
+      if (item.kind === 'hands_won') return t('missionWins', 'Hands won');
+      if (item.kind === 'showdowns') return t('missionShowdowns', 'Showdowns');
+      if (item.kind === 'big_pot') return tf('missionPot', { bb: item.param }, 'Win at least {bb} BB net in one hand');
+      return t('missionAll', 'Claim all three rewards');
+    }
+
+    function missionNode(parent, tag, className, text){
+      var node = document.createElement(tag);
+      node.className = className;
+      if (text != null) node.textContent = text;
+      parent.appendChild(node);
+      return node;
+    }
+
+    function renderMissionRow(item){
+      var label = missionLabel(item);
+      var row = missionNode(missionRows, 'div', 'mission-row' + (item.slot === 'all' ? ' mission-total' : ''));
+      var details = missionNode(row, 'div', 'mission-details');
+      var line = missionNode(details, 'div', 'mission-line');
+      missionNode(line, 'strong', '', label);
+      missionNode(line, 'span', 'mission-count', item.progress + '/' + item.target);
+      var bar = missionNode(details, 'progress', 'mission-bar');
+      bar.max = item.target;
+      bar.value = item.progress;
+      bar.setAttribute('aria-label', label);
+      var reward = item.reward + ' CH';
+      var action = missionNode(row, 'div', 'mission-reward');
+      missionNode(action, 'strong', '', '+' + reward);
+      if (item.claimed){
+        missionNode(action, 'span', 'mission-paid', '✓ ' + t('missionClaimed', 'Claimed'));
+      } else if (missionReady(item)){
+        var button = missionNode(action, 'button', 'btn sm gold', t('missionClaim', 'Claim'));
+        button.type = 'button';
+        button.disabled = missionPending || dailyPending || welcomePending;
+        button.setAttribute('aria-label', button.textContent + ' ' + reward + ' · ' + label);
+        button.addEventListener('click', function(){ claimMission(item, button); });
+      }
+    }
+
+    function updateMissionClock(){
+      clearTimeout(missionTimer);
+      if (!missionState || !isLobbyPageVisible()) return;
+      var remaining = Date.parse(missionState.resetsAt) - Date.now();
+      if (remaining <= 0){
+        missionState = null;
+        renderMissions();
+        refreshMissions();
+        return;
+      }
+      var minutes = Math.ceil(remaining / 60000);
+      var time = Math.floor(minutes / 60) + ' h ' + (minutes % 60) + ' min';
+      missionReset.textContent = tf('missionReset', { time: time }, 'Reset in {time}');
+      missionTimer = setTimeout(updateMissionClock, isBonusViewOpen() ? Math.min(60000, remaining) : remaining);
+    }
+
+    function renderMissions(){
+      if (!missionCard) return;
+      missionCard.hidden = !missionState && !missionMessage;
+      missionHint.hidden = !missionState;
+      missionRows.innerHTML = '';
+      missionStatus.hidden = !missionMessage;
+      missionStatus.textContent = missionMessage ? t(missionMessage) : '';
+      missionReset.textContent = '';
+      if (missionState){
+        var completed = missionState.missions.filter(function(item){ return item.completed; }).length;
+        missionHint.textContent = tf('missionHint', { count: completed }, 'Missions {count}/3') + ' ›';
+        missionState.missions.forEach(renderMissionRow);
+        if (missionState.allBonus){
+          var claimed = missionState.missions.filter(function(item){ return item.claimed; }).length;
+          renderMissionRow(Object.assign({ slot: 'all', progress: claimed, target: 3 }, missionState.allBonus));
+        }
+      }
+      updateBonusDot();
+      updateMissionClock();
+    }
+
+    function trackMissionCompletions(data){
+      if (!window.PokerEvents) return;
+      try {
+        var key = 'poker:missions:' + missionUserId;
+        var seen = JSON.parse(window.sessionStorage.getItem(key) || '{}');
+        if (seen.day !== data.day) seen = { day: data.day };
+        data.missions.forEach(function(item){
+          if (item.completed && !item.claimed && !seen[item.slot] && window.PokerEvents('poker_mission_complete')){
+            seen[item.slot] = true;
+            window.sessionStorage.setItem(key, JSON.stringify(seen));
+          }
+        });
+      } catch (_err){ /* Storage may be unavailable. */ }
+    }
+
+    async function refreshMissions(){
+      if (!missionCard || !lobbyAuthenticated || !missionUserId || !window.ChipsClient ||
+          !window.ChipsClient.fetchPokerMissions || missionPending || missionRequest || !isLobbyPageVisible()) return;
+      var request = {};
+      missionRequest = request;
+      try {
+        var data = await window.ChipsClient.fetchPokerMissions(missionUserId);
+        if (request !== missionRequest) return;
+        missionState = data.enabled && Array.isArray(data.missions) && data.missions.length === 3 &&
+          Date.parse(data.resetsAt) > Date.now() ? data : null;
+        missionMessage = '';
+        if (missionState) trackMissionCompletions(missionState);
+      } catch (error){
+        if (request !== missionRequest) return;
+        missionState = null;
+        missionMessage = error.status === 404 || isAuthError(error) ? '' : 'missionLoad';
+      } finally {
+        if (request === missionRequest){
+          missionRequest = null;
+          renderMissions();
+        }
+      }
+    }
+
+    async function claimMission(item, button){
+      if (missionPending || dailyPending || welcomePending || !lobbyAuthenticated || !missionState ||
+          !missionReady(item) || !isBonusViewOpen()) return;
+      if (Date.parse(missionState.resetsAt) <= Date.now()){ updateMissionClock(); return; }
+      var identity = lobbyIdentityGeneration;
+      var fx = isLobbyRewardEligible() && window.ArcadeRewardFx && window.ArcadeRewardFx.start
+        ? window.ArcadeRewardFx.start(button, { amount: item.reward, sound: 'bonus_coins' }) : null;
+      missionPending = true;
+      missionRequest = null;
+      renderDailyBonus();
+      var confirmed = false;
+      try {
+        var result = await window.ChipsClient.claimPokerMission(item.slot, missionUserId);
+        if (identity !== lobbyIdentityGeneration) return;
+        if (result.claimed !== true) throw new Error('mission_not_confirmed');
+        confirmed = true;
+        if (fx) fx.confirm({ amount: result.amount, balance: result.account && result.account.balance });
+        if (window.PokerEvents) window.PokerEvents('poker_mission_claim');
+      } catch (error){
+        klog('poker_mission_claim_failed', { code: error.code || 'unknown' });
+      } finally {
+        if (fx && !confirmed && identity === lobbyIdentityGeneration) fx.cancel('cancelled');
+        if (identity === lobbyIdentityGeneration){
+          missionPending = false;
+          // Keep the card visible while the next GET reconciles progress and bonus eligibility.
+          if (confirmed && missionState){
+            var reward = item.slot === 'all' ? missionState.allBonus : item;
+            reward.claimed = true;
+            missionMessage = '';
+          }
+          renderMissions();
+          renderDailyBonus();
+          await refreshMissions();
+          if (!confirmed && identity === lobbyIdentityGeneration && missionState){
+            missionMessage = 'missionError';
+            renderMissions();
+          }
+        }
+      }
+    }
+
+    if (missionHint) missionHint.addEventListener('click', function(){ showLobbyView('bonus'); });
+    if (missionCard) document.addEventListener('langchange', renderMissions);
+
     function isBonusViewOpen(){
       var pokerBonusView = document.getElementById('pokerBonusView');
       return !!(pokerBonusView && !pokerBonusView.hidden);
@@ -1569,10 +1746,8 @@
       var completedDays = status && status.streakDay ? Math.min(status.streakDay - (status.alreadyClaimed ? 0 : 1), 4) : 0;
       bonusContainer.querySelectorAll('[data-daily-day]').forEach(function(cell){
         var day = Number(cell.dataset.dailyDay);
-        if (window.MOBILE_POKER_CONFIG){
-          var label = cell.querySelector('strong');
-          if (label) label.textContent = t('dailyDay', 'Day') + ' ' + day + (day === 4 ? '+' : '');
-        }
+        var label = cell.querySelector('strong');
+        if (label) label.textContent = t('dailyDay', 'Day') + ' ' + day + (day === 4 ? '+' : '');
         var current = status && status.rewardDay === day;
         var completed = day <= completedDays;
         cell.className = 'bonus-day bonus-day--' + (completed ? 'completed' : current ? 'current' : 'upcoming')
@@ -1596,10 +1771,11 @@
       }
       if (dailyClaimButton){
         dailyClaimButton.hidden = !!(status && status.alreadyClaimed);
-        dailyClaimButton.disabled = dailyPending || welcomePending || !canClaim;
+        dailyClaimButton.disabled = dailyPending || welcomePending || missionPending || !canClaim;
         dailyClaimButton.textContent = dailyPending ? t('dailyWait', 'PLEASE WAIT…') : status && status.alreadyClaimed ? t('dailyTaken', 'CLAIMED') : canClaim ? t('dailyGet', 'CLAIM') + ' ' + status.amount + ' CH' : t('dailyGet', 'CLAIM');
       }
-      if (welcomeBonusClaimBtn) welcomeBonusClaimBtn.disabled = welcomePending || dailyPending;
+      if (welcomeBonusClaimBtn) welcomeBonusClaimBtn.disabled = welcomePending || dailyPending || missionPending;
+      if (missionRows) missionRows.querySelectorAll('button').forEach(function(btn){ btn.disabled = dailyPending || welcomePending || missionPending; });
       if (dailySignInButton) dailySignInButton.hidden = lobbyAuthenticated && !(status && status.reason === 'guest_not_eligible');
       var text = dailyReceipt ? t('dailyGot', 'Daily reward claimed. Your streak keeps growing!')
         : !lobbyAuthenticated ? t('dailyLogin', 'Sign in or create an Arcade account to claim daily rewards.')
@@ -1672,7 +1848,7 @@
     function playBonusCue(){ if (window.MobilePokerAudio) window.MobilePokerAudio.play('bonus_coins'); }
 
     async function claimDailyBonus(){
-      if (dailyPending || welcomePending) return;
+      if (dailyPending || welcomePending || missionPending) return;
       dailyReceipt = null;
       if (!lobbyAuthenticated){ renderDailyBonus(); return; }
       var identity = lobbyIdentityGeneration;
@@ -1721,7 +1897,7 @@
         }
       }
     }
-    if (window.MOBILE_POKER_CONFIG) document.addEventListener('langchange', function(){ renderDailyBonus(); });
+    document.addEventListener('langchange', function(){ renderDailyBonus(); });
     if (dailySignInButton) dailySignInButton.addEventListener('click', openSignIn);
     if (dailyClaimButton) dailyClaimButton.addEventListener('click', claimDailyBonus);
 
@@ -1862,7 +2038,8 @@
       if (!dot) return;
       var hasDaily = !!(lobbyAuthenticated && dailyState && dailyState.eligible && !dailyState.alreadyClaimed);
       var hasWelcome = !!(lobbyAuthenticated && welcomeBonusBanner && !welcomeBonusBanner.hidden);
-      dot.hidden = !(hasDaily || hasWelcome);
+      var hasMission = missionState && (missionState.missions.some(missionReady) || missionReady(missionState.allBonus));
+      dot.hidden = !(hasDaily || hasWelcome || hasMission);
     }
 
     function showLobbyView(view, focusTarget){
@@ -1889,7 +2066,9 @@
       if (view !== 'bonus'){
         clearTimeout(dailyResetTimer);
       }
+      updateMissionClock();
       if (view === 'bonus'){
+        refreshMissions();
         if (lobbyAuthenticated){
           refreshDailyBonus().catch(function(){ dailyLoadError = true; renderDailyBonus(); });
         } else {
@@ -1907,6 +2086,7 @@
         } catch (_err){}
       }
       var target = document.getElementById(view === 'modes' ? 'pokerQuickSeat' : view === 'tables' ? 'pokerTablesTitle' : view === 'progression' ? 'pokerProgressTitle' : 'dailyTitle');
+      if (view === 'bonus' && missionState) target = document.getElementById('missionTitle');
       if (view === 'modes' && !lobbyAuthenticated) target = guestPlayBtn;
       if (window.MOBILE_POKER_CONFIG && !lobbyAuthenticated){
         if (view === 'tables') target = tablesSignIn;
@@ -2124,7 +2304,7 @@
     }
 
     async function claimWelcomeBonus(){
-      if (welcomePending || dailyPending || !lobbyAuthenticated || !window.ChipsClient) return;
+      if (welcomePending || dailyPending || missionPending || !lobbyAuthenticated || !window.ChipsClient) return;
       var identity = lobbyIdentityGeneration;
       var fx = (isLobbyRewardEligible() && window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function')
         ? window.ArcadeRewardFx.start(welcomeBonusClaimBtn)
@@ -2621,9 +2801,19 @@
 
     function setLobbyIdentity(identity){
       if (lobbyIdentity === identity) return;
+      // Stop pending flights and confirmed count-ups before the next account owns the badge.
+      if (lobbyIdentity && window.ArcadeRewardFx && window.ArcadeRewardFx.cleanup){
+        window.ArcadeRewardFx.cleanup();
+      }
       guestReplay = null;
       lobbyIdentity = identity;
       lobbyIdentityGeneration += 1;
+      missionUserId = null;
+      missionRequest = null;
+      missionState = null;
+      missionMessage = '';
+      missionPending = false;
+      renderMissions();
       invalidateBonusCampaigns();
       bonusCampaignsState = null;
       welcomeOnboardingPending = false;
@@ -2695,6 +2885,8 @@
       // JWT subject is UI identity only; all authorization remains server-side.
       lobbyAuthenticated = true;
       setLobbyIdentity(getUserIdFromToken(token) || token);
+      var claims = decodeJwtPayload(token);
+      missionUserId = claims && !claims.is_anonymous ? claims.sub : null;
       renderQuickTiers();
       renderSingleTiers();
       if (authMsg) authMsg.hidden = true;
@@ -2708,6 +2900,7 @@
       }
       refreshWelcomeBonusBanner();
       refreshProgression();
+      refreshMissions();
       if (isBonusViewOpen()) refreshDailyBonus();
       mobileAuthReady = true;
       if (window.MOBILE_POKER_CONFIG){
@@ -2804,6 +2997,7 @@
 
     function handleLobbyVisibilityChange(){
       if (!isLobbyPageVisible()){
+        clearTimeout(missionTimer);
         invalidateBonusCampaigns();
         clearLobbyReconnectTimer();
         return;
@@ -3308,10 +3502,11 @@
     window.addEventListener('beforeunload', stopLobbyWs); // xp-lifecycle-allow:poker-lobby-ws(2026-01-01)
     document.addEventListener('visibilitychange', handleLobbyVisibilityChange); // xp-lifecycle-allow:poker-lobby-visibility(2027-01-01)
     window.addEventListener('focus', function(){
-      if (dailyPending || welcomePending) return;
+      if (dailyPending || welcomePending || missionPending) return;
+      refreshMissions();
       refreshWelcomeBonusBanner(true);
     }); // xp-lifecycle-allow:poker-lobby-daily(2027-01-01)
-    window.addEventListener('beforeunload', function(){ clearTimeout(dailyResetTimer); if (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.cleanup === 'function') window.ArcadeRewardFx.cleanup(); }); // xp-lifecycle-allow:poker-lobby-daily(2027-01-01)
+    window.addEventListener('beforeunload', function(){ clearTimeout(missionTimer); clearTimeout(dailyResetTimer); if (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.cleanup === 'function') window.ArcadeRewardFx.cleanup(); }); // xp-lifecycle-allow:poker-lobby-daily(2027-01-01)
     document.addEventListener('chips:tx-complete', function(){
       if (!dailyPending && !welcomePending){
         invalidateBonusCampaigns();

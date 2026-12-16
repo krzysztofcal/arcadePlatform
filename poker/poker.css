@@ -426,7 +426,9 @@ body.poker-lobby .poker-tabs{display:flex;width:100%;max-width:480px;margin-bott
 body.poker-lobby .poker-tab{flex:1 1 0;min-width:0;text-align:center;padding:8px 2px;border-radius:9px;font-size:13px;font-weight:700;color:var(--mu);background:transparent;border:0;cursor:pointer;white-space:nowrap;position:relative;}
 body.poker-lobby .poker-tab span{flex:none;padding:0;margin:0;font:inherit;color:inherit;background:transparent;border:0;box-shadow:none;display:inline;}
 body.poker-lobby .poker-tab.on{background:var(--sf2);color:var(--tx);box-shadow:inset 0 0 0 1px var(--bd);}
-body.poker-lobby .poker-tab-dot{position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;background:var(--gold);}
+body.poker-lobby .poker-tab .poker-tab-dot{position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;background:var(--gold);}
+body.mobile-poker-navigation [data-nav-id="bonus"] .mobile-bottom-nav__icon{position:relative;}
+body.mobile-poker-navigation:has(#pokerBonusDot:not([hidden])) [data-nav-id="bonus"] .mobile-bottom-nav__icon::after{content:"";position:absolute;top:-2px;right:-6px;width:7px;height:7px;border-radius:50%;background:var(--gold);}
 @media(max-width:400px){
 body.poker-lobby .poker-tabs{gap:2px;padding:3px;}
 body.poker-lobby .poker-tab{font-size:12px;padding:8px 1px;}
@@ -627,3 +629,32 @@ html.xmas-edition body.poker-lobby .xmas-lobby-banner{position:relative;display:
 html.xmas-edition body.poker-lobby .xmas-lobby-garland{display:inline-flex;width:28px;height:14px;flex:0 0 auto;border-radius:999px;background:radial-gradient(circle at 22% 50%,#ffe082 0 3px,transparent 3.5px),radial-gradient(circle at 50% 50%,#ff6b6b 0 3px,transparent 3.5px),radial-gradient(circle at 78% 50%,#6ee7b7 0 3px,transparent 3.5px);background-color:rgba(12,42,30,0.75);border:1px solid rgba(243,208,120,0.35);}
 html.xmas-edition body.poker-lobby .xmas-lobby-badge{display:inline-flex;align-items:center;padding:3px 9px;border-radius:999px;background:rgba(153,27,27,0.88);border:1px solid rgba(243,208,120,0.55);color:#fff6dc;font:800 11px/1.2 Poppins,sans-serif;letter-spacing:.04em;text-transform:uppercase;}
 html.xmas-edition body.poker-lobby .xmas-lobby-greeting{color:#f8efd6;font:700 14px/1.3 Poppins,sans-serif;}
+
+/* Daily missions share the lobby palette on WWW and Android. */
+body.poker-lobby #missionCard[hidden],body.poker-lobby .mission-hint[hidden]{display:none;}
+body.poker-lobby #missionCard{gap:8px;}
+body.poker-lobby .mission-heading,body.poker-lobby .mission-line{display:flex;align-items:center;justify-content:space-between;gap:10px;}
+body.poker-lobby .mission-heading .h1{display:flex;align-items:center;gap:10px;font-weight:800;font-size:clamp(18px,3vw,22px);margin:0;}
+body.poker-lobby .mission-heading .h1::before{content:"";width:26px;height:26px;border-radius:50%;background:radial-gradient(circle,var(--ac) 0 16%,transparent 18% 33%,var(--ac) 35% 45%,transparent 47% 60%,var(--ac) 62% 70%,transparent 72%);}
+body.poker-lobby #missionReset,body.poker-lobby .mission-count{font-size:12px;color:var(--mu);white-space:nowrap;font-variant-numeric:tabular-nums;}
+body.poker-lobby .mission-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(94px,auto);align-items:center;gap:18px;min-height:68px;padding:10px 0;border-bottom:1px solid var(--bd);}
+body.poker-lobby .mission-row:last-child:not(.mission-total){border-bottom:0;}
+body.poker-lobby .mission-line{font-size:14px;line-height:1.35;}
+body.poker-lobby .mission-bar{appearance:none;display:block;width:100%;height:7px;margin-top:8px;background:var(--bg2);border:0;border-radius:8px;overflow:hidden;accent-color:var(--ac);}
+body.poker-lobby .mission-bar::-webkit-progress-bar{background:var(--bg2);}
+body.poker-lobby .mission-bar::-webkit-progress-value{background:var(--ac);border-radius:8px;}
+body.poker-lobby .mission-bar::-moz-progress-bar{background:var(--ac);border-radius:8px;}
+body.poker-lobby .mission-reward{display:grid;justify-items:end;gap:4px;font-size:15px;color:var(--gold);}
+body.poker-lobby .mission-paid{font-size:12px;font-weight:700;color:var(--ac);}
+body.poker-lobby .mission-reward .btn{min-height:44px;min-width:94px;}
+body.poker-lobby .mission-total{border:1px solid var(--bd);border-radius:14px;background:rgba(242,195,91,.07);padding:12px;margin-top:8px;}
+body.poker-lobby .mission-total .mission-bar::-webkit-progress-value{background:var(--gold);}
+body.poker-lobby .mission-total .mission-bar::-moz-progress-bar{background:var(--gold);}
+body.poker-lobby #missionStatus{margin:0;}
+body.poker-lobby .mission-hint{display:block;color:var(--ac);font-size:14px;font-family:inherit;font-weight:700;background:var(--sf);border:1px solid var(--bd);padding:9px 16px;min-height:44px;border-radius:22px;cursor:pointer;margin:0 0 14px;}
+@media(max-width:480px){
+body.poker-lobby #missionCard{padding:14px;}
+body.poker-lobby .mission-row{gap:10px;}
+body.poker-lobby .mission-line{font-size:13px;gap:6px;flex-wrap:wrap;}
+body.poker-lobby .mission-heading{flex-wrap:wrap;gap:4px 10px;}
+}
