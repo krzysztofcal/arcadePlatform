@@ -68,7 +68,7 @@ function normalizeProfileRow(row) {
   };
 }
 
-async function readLeaderboardProfiles(userIds, runSql = executeSql) {
+async function readLeaderboardProfiles(userIds, runSql = executeSql, viewerId = null) {
   const validIds = [...new Set(userIds.filter((userId) => UUID_RE.test(userId)))];
   if (!validIds.length) return new Map();
   const rows = await runSql(
@@ -77,7 +77,7 @@ async function readLeaderboardProfiles(userIds, runSql = executeSql) {
      where user_id = any($1::uuid[]) and leaderboard_visible = true and public_profile_blocked = false;`,
     [validIds],
   );
-  const profiles=await attachPublishedPhotos((rows||[]).map(normalizeProfileRow),{executeSql:runSql});
+  const profiles=await attachPublishedPhotos((rows||[]).map(normalizeProfileRow),{executeSql:runSql,viewerId});
   return new Map(profiles.map(profile=>[profile.userId,profile]));
 }
 
@@ -141,7 +141,7 @@ async function readLeaderboardPage(options, deps = {}) {
   const validCandidates = candidates.filter((candidate) => UUID_RE.test(candidate.member) && candidate.score > 0);
   let redisMs = Date.now() - redisStartedAt;
   const profilesStartedAt = Date.now();
-  const profiles = await readProfiles(validPrefix.map((row) => row.member), deps.executeSql);
+  const profiles = await readProfiles(validPrefix.map((row) => row.member), deps.executeSql, deps.viewerId || null);
   const profileMs = Date.now() - profilesStartedAt;
   const ranks = visibleCompetitionRanks(validPrefix, profiles);
   const visibleCandidates = validCandidates.filter((candidate) => profiles.has(candidate.member));
@@ -198,7 +198,7 @@ async function readLeaderboardMe(options, userId, deps = {}) {
     const greaterCandidates = rawGreater
       .map((row) => ({ member: String(row.member), score: normalizeScore(row.score) }))
       .filter((candidate) => UUID_RE.test(candidate.member) && candidate.score > score);
-    const profiles = await readProfiles([...greaterCandidates.map((candidate) => candidate.member), userId], deps.executeSql);
+    const profiles = await readProfiles([...greaterCandidates.map((candidate) => candidate.member), userId], deps.executeSql, userId);
     const profile = profiles.get(userId);
     missingProfiles = greaterCandidates.filter((candidate) => !profiles.has(candidate.member)).length;
     if (profile) {
