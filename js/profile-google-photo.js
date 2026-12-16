@@ -92,12 +92,15 @@
     var headers = { Authorization: 'Bearer ' + session.access_token };
     if (payload) headers['Content-Type'] = 'application/json';
     // A photo action can change the profile avatar: profile reads must not reuse one started before it (#1309).
-    var client = window.ProfileClient, done = method !== 'GET' && client && typeof client.beginWrite === 'function' ? client.beginWrite() : null;
+    var client = window.ProfileClient, invalidate = method !== 'GET' && client && typeof client.invalidate === 'function';
     var response;
+    if (invalidate) client.invalidate();
     try { response = await fetch(window.ArcadeApi ? window.ArcadeApi.url(ENDPOINT) : ENDPOINT, { method: method, headers: headers, body: payload ? JSON.stringify(payload) : undefined, credentials: 'omit', signal: signal }); }
-    finally { if (done) done(); }
+    finally { if (invalidate) client.invalidate(); }
     var data = {};
     try { data = await response.json(); } catch (_err){}
+    // #1312: record the profile revision this action produced, so an older profile read is never announced.
+    if (invalidate && response.ok && data && data.profileRevision) client.invalidate(expectedUser, data.profileRevision);
     if (!response.ok){
       var error = new Error(data && data.error ? String(data.error) : 'request_failed');
       error.code = data && data.error ? String(data.error) : 'request_failed';
@@ -191,11 +194,19 @@
     else setState(t('googlePhotoOffer', 'Optional: use your Google profile photo instead of an Arcade avatar.'));
   }
 
+  // #1312: ProfileClient announces the profile only if no newer revision was seen meanwhile.
+  function publishProfile(profile){
+    var client = window.ProfileClient;
+    if (client && typeof client.publish === 'function') return client.publish(profile);
+    document.dispatchEvent(new CustomEvent('profile:updated', {detail: profile}));
+    return Promise.resolve(true);
+  }
+
   async function refreshAvatar(expectedUser, expectedGeneration, expectedRevision){
     if (!window.ProfileClient || typeof window.ProfileClient.getMe !== 'function') return;
     var profile = await window.ProfileClient.getMe(true);
     if (owner !== expectedUser || generation !== expectedGeneration || typeof expectedRevision==='number'&&profile.avatarRevision!==expectedRevision) throw staleError();
-    document.dispatchEvent(new CustomEvent('profile:updated', {detail: profile}));
+    await publishProfile(profile);
     if (typeof window.ProfileClient.applyAvatar === 'function') window.ProfileClient.applyAvatar(node('publicProfileAvatar'), profile);
   }
 
@@ -277,7 +288,7 @@
       if(generation!==expectedGeneration||owner!==expectedUser||!guard.isCurrent())throw staleError();
       if(result.avatarRevision!==undefined&&result.avatarRevision!==profile.avatarRevision)throw staleError();
       statusResolved=true;var selected=Object.assign({},status,result);photoState=stateFor(selected);render(selected);
-      document.dispatchEvent(new CustomEvent('profile:updated',{detail:profile}));
+      await publishProfile(profile);
       return profile;
     }catch(error){
       if(owner===expectedUser&&generation===expectedGeneration){
