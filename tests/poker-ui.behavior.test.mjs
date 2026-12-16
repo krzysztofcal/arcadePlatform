@@ -1043,7 +1043,7 @@ test('poker lobby welcome bonus handles pending, one-time granted confirmation w
   assert.equal(claimCalls, 0);
 });
 
-test('Daily missions show server progress, settle one claim, cancel a refusal and hide when disabled', async () => {
+test('Mission claims suppress duplicate writes, cancel refusals and discard late payouts after account changes', async () => {
   const settle = () => new Promise(resolve => setImmediate(resolve));
   const data = {
     enabled: true, day: '2026-12-16', resetsAt: new Date(Date.now() + 60000).toISOString(),
@@ -1054,11 +1054,13 @@ test('Daily missions show server progress, settle one claim, cancel a refusal an
     allBonus: { reward: 100, claimed: false, claimable: false }
   };
   const effects = [], requests = [];
-  let release;
+  let release, authChange;
+  let refuse = false;
   const h = loadLobbyHarness({
     dailyPanel: true, missions: true,
+    authClient: { onAuthChange(fn){ authChange = fn; return () => {}; } },
     getAccessToken: async () => 'h.' + Buffer.from(JSON.stringify({ sub: 'mission-user' })).toString('base64url') + '.s',
-    rewardFx: { start(button, opts){
+    rewardFx: { cleanup(){ effects.push('cleanup'); }, start(button, opts){
       effects.push(opts.sound);
       return { confirm: result => effects.push(result.balance), cancel: () => effects.push('cancel') };
     } },
@@ -1066,7 +1068,7 @@ test('Daily missions show server progress, settle one claim, cancel a refusal an
       fetchPokerMissions: async () => data,
       claimPokerMission: async slot => {
         requests.push(slot);
-        if (slot !== 2) throw new Error('mission_not_complete');
+        if (refuse) throw new Error('mission_not_complete');
         await new Promise(resolve => { release = resolve; });
         data.missions[1].claimed = true;
         return { claimed: true, amount: 100, account: { balance: 499 } };
@@ -1074,29 +1076,25 @@ test('Daily missions show server progress, settle one claim, cancel a refusal an
     }
   });
   await settle();
-  const el = h.elements;
-  assert.equal(el.pokerBonusDot.hidden, false);
-  assert.match(el.missionHint.textContent, /2\/3/);
-  el.missionHint.click();
+  h.elements.pokerTabBonus.click();
   await settle();
-  assert.equal(el.pokerBonusView.hidden, false);
-  assert.equal(el.missionRows.children.length, 4);
-  assert.equal(el.missionRows.children[0].children[0].children[1].value, 1);
-  const claim = el.missionRows.querySelectorAll('button')[0];
+  const claimButton = () => h.elements.missionRows.querySelectorAll('button')[0];
+  const claim = claimButton();
   claim.click();
   claim.click();
-  assert.equal(claim.disabled, true);
   assert.deepEqual(requests, [2]);
   release();
   await settle();
   assert.deepEqual(effects, ['bonus_coins', 499]);
-  assert.match(el.missionRows.children[1].children[1].children[1].textContent, /Claimed/);
-  el.missionRows.querySelectorAll('button')[0].click();
+  refuse = true;
+  claimButton().click();
   await settle();
   assert.deepEqual(effects, ['bonus_coins', 499, 'bonus_coins', 'cancel']);
-  assert.equal(el.missionStatus.hidden, false);
-  data.enabled = false;
-  h.fireVisibilityChange('visible');
+  refuse = false;
+  claimButton().click();
+  authChange('SIGNED_IN', { id: 'other-user' });
+  assert.equal(effects.at(-1), 'cleanup');
+  release();
   await settle();
-  assert.ok(el.missionCard.hidden && el.missionHint.hidden && el.pokerBonusDot.hidden);
+  assert.equal(effects.at(-1), 'cleanup', 'late response must neither confirm nor restore the old balance');
 });

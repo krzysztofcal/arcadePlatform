@@ -1710,7 +1710,7 @@
       } catch (error){
         klog('poker_mission_claim_failed', { code: error.code || 'unknown' });
       } finally {
-        if (fx && !confirmed) fx.cancel('cancelled');
+        if (fx && !confirmed && identity === lobbyIdentityGeneration) fx.cancel('cancelled');
         if (identity === lobbyIdentityGeneration){
           missionPending = false;
           missionState = null;
@@ -1742,10 +1742,8 @@
       var completedDays = status && status.streakDay ? Math.min(status.streakDay - (status.alreadyClaimed ? 0 : 1), 4) : 0;
       bonusContainer.querySelectorAll('[data-daily-day]').forEach(function(cell){
         var day = Number(cell.dataset.dailyDay);
-        if (window.MOBILE_POKER_CONFIG){
-          var label = cell.querySelector('strong');
-          if (label) label.textContent = t('dailyDay', 'Day') + ' ' + day + (day === 4 ? '+' : '');
-        }
+        var label = cell.querySelector('strong');
+        if (label) label.textContent = t('dailyDay', 'Day') + ' ' + day + (day === 4 ? '+' : '');
         var current = status && status.rewardDay === day;
         var completed = day <= completedDays;
         cell.className = 'bonus-day bonus-day--' + (completed ? 'completed' : current ? 'current' : 'upcoming')
@@ -1895,7 +1893,7 @@
         }
       }
     }
-    if (window.MOBILE_POKER_CONFIG) document.addEventListener('langchange', function(){ renderDailyBonus(); });
+    document.addEventListener('langchange', function(){ renderDailyBonus(); });
     if (dailySignInButton) dailySignInButton.addEventListener('click', openSignIn);
     if (dailyClaimButton) dailyClaimButton.addEventListener('click', claimDailyBonus);
 
@@ -2798,6 +2796,10 @@
 
     function setLobbyIdentity(identity){
       if (lobbyIdentity === identity) return;
+      // Stop pending flights and confirmed count-ups before the next account owns the badge.
+      if (lobbyIdentity && window.ArcadeRewardFx && window.ArcadeRewardFx.cleanup){
+        window.ArcadeRewardFx.cleanup();
+      }
       guestReplay = null;
       lobbyIdentity = identity;
       lobbyIdentityGeneration += 1;

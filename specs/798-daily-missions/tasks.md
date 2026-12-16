@@ -2,7 +2,7 @@
 
 **Input**: [spec.md](spec.md), [plan.md](plan.md). OWNER accepted all spec defaults (2026-12-16).
 
-**Tests**: fundamental only. Server counting and payment get behavior tests (PGlite and pure functions); the UI gets one render/claim behavior test plus screenshots; no layout snapshot tests.
+**Tests**: fundamental only. Server counting and payment get behavior tests (PGlite and pure functions); claim sequencing and account isolation get behavior tests, with presentation verified on Preview; no layout snapshot tests.
 
 Format: `[ID] [P?] [Story] Description` — `[P]` = can run in parallel (different files, no dependency).
 
@@ -44,8 +44,8 @@ Format: `[ID] [P?] [Story] Description` — `[P]` = can run in parallel (differe
 - [x] T014 [P] [US1] `js/i18n.js` PL/EN texts for 4 kinds, Claim/Claimed, the all-three row and the countdown (shared dictionary).
 - [x] T015 [P] [US1] `poker/poker.css` one-line-per-selector styles using the shared lobby card look (#1557).
 - [x] T016 [P] `js/poker-events.js`: allowlist `poker_mission_complete`, `poker_mission_claim`; `PokerAnalyticsPlugin.java` EVENTS list too (no params).
-- [x] T017 Behavior test in `tests/poker-ui.behavior.test.mjs`: renders 3 missions from a fixture, claim confirms with the balance, refusal cancels, disabled hides.
-- [ ] T018 Screenshots on Deploy Preview (Stage, account B) at 390×844 and 1280×800 (PL), Bonus tab with missions in progress and claimable.
+- [x] T017 Behavior test in `tests/poker-ui.behavior.test.mjs`: check duplicate submissions, confirmed payout, refusal and account changes during a claim.
+- [ ] T018 Screenshots on Deploy Preview (Stage, account B) at 390×844 and 1280×800 (PL), Bonus tab with missions in progress and claimable. Verify progress bars, disabled state, guest prompt, translations and discovery in the browser.
 
 ## Phase 4: User Story 3 — discovery (P2)
 

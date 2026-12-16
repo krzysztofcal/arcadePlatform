@@ -102,7 +102,7 @@ netlify/functions/poker-missions.mjs                      (new)
 netlify/functions/_shared/chips-ledger.mjs               (mission reward type and full replay)
 poker/index.html, poker/poker.js, poker/poker.css, js/i18n.js, js/poker-events.js
 tests/poker-missions.behavior.test.mjs (PGlite), ws-server/poker/persistence/mission-progress.behavior.test.mjs,
-tests/app-api-contract.test.mjs (new fields), tests/poker-ui.behavior.test.mjs (card render/claim)
+tests/app-api-contract.test.mjs (new fields), tests/poker-ui.behavior.test.mjs (claim sequencing and account isolation)
 ```
 
 ## Complexity Tracking
