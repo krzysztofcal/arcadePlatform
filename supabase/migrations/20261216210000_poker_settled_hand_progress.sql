@@ -77,6 +77,8 @@ begin
   v_has_mission := to_regprocedure('private.poker_mission_record_hand(uuid,uuid,text,boolean,boolean,bigint,integer)') is not null;
   v_has_achievement := to_regprocedure('private.poker_achievement_record_hand(uuid,uuid,text,timestamptz,boolean,boolean,integer,boolean,bigint,integer)') is not null;
   for v_fact in select value from jsonb_array_elements(p_input->'facts') loop
+   -- Each participant in its own block: an error while checking one player never undoes another player's writes.
+   begin
    if coalesce(v_fact->>'userId', '') !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then continue; end if;
    v_user := (v_fact->>'userId')::uuid;
    if not exists (
@@ -116,8 +118,13 @@ begin
    exception when others or query_canceled then
     v_errors := v_errors || ('achievement:' || sqlstate);
    end; end if;
+   exception when others or query_canceled then
+    v_errors := v_errors || ('participant:' || sqlstate);
+   end;
   end loop;
  exception when others or query_canceled then
+  -- The whole block was rolled back: nothing it recorded survives, so report zero.
+  v_counted := 0; v_mission := 0; v_achievement := 0;
   v_errors := v_errors || ('outer:' || sqlstate);
  end;
  return jsonb_build_object('counted', v_counted, 'missions', v_mission, 'achievements', v_achievement, 'errors', v_errors);

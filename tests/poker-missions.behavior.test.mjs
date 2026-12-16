@@ -175,6 +175,29 @@ test('big_pot mission counts with the production stakes shape (JSON string insid
   } finally { await db.close(); }
 });
 
+test('an error while checking a second player never undoes the first player\'s writes', async () => {
+  const { db, tx } = await setup();
+  try {
+    const USER2 = '55555555-5555-4555-8555-555555555555';
+    await tx.unsafe('insert into auth.users values ($1)', [USER2]);
+    // Make the eligibility check fail for USER2 only (division by zero inside the account lookup).
+    await db.exec(`alter table public.chips_accounts rename to chips_accounts_base;
+      create view public.chips_accounts as select user_id, account_type,
+        case when user_id = '${USER2}' then (1 / (length(status) - length(status)))::text else status end as status from public.chips_accounts_base;`);
+    await tx.unsafe('insert into public.chips_accounts_base values ($1, $2, $3)', [USER2, 'USER', 'active']);
+    await act(tx, 'two');
+    await act(tx, 'two', 'human', USER2);
+    const auditMeta = { handId: 'two', reason: 'computed', winners: [USER],
+      participants: [{ userId: USER, folded: false, payout: 30, contribution: 10 }, { userId: USER2, folded: false, payout: 0, contribution: 10 }] };
+    const r = await recordSettledHandProgress({ tx, tableId: TABLE, auditMeta, nowMs: 7000 });
+    assert.equal(r.ok, true);
+    assert.ok(r.errors.some((e) => e.startsWith('participant:22012')), JSON.stringify(r.errors));
+    assert.ok(r.missions > 0, 'reported missions match what was kept');
+    const kept = await tx.unsafe('select coalesce(sum(progress), 0)::int as n from public.poker_mission_days where user_id = $1', [USER]);
+    assert.equal(kept[0].n, r.missions, "the first player's progress survives the second player's error");
+  } finally { await db.close(); }
+});
+
 test('disabled missions count nothing and the API reports them off', async () => {
   const { db, tx } = await setup({ enabled: false });
   try {
