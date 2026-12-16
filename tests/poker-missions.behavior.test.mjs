@@ -161,6 +161,20 @@ test('a transient settings read error is not cached as off', async () => {
   resetSettledHandProgressForTests();
 });
 
+test('big_pot mission counts with the production stakes shape (JSON string inside jsonb)', async () => {
+  const { db, tx } = await setup();
+  try {
+    await tx.unsafe('update public.poker_tables set stakes = to_jsonb($2::text) where id = $1', [TABLE, JSON.stringify({ sb: 5, bb: 10 })]);
+    await tx.unsafe("delete from public.poker_mission_days where user_id = $1", [USER]);
+    await tx.unsafe("insert into public.poker_mission_days(user_id, day, slot, code, kind, difficulty, target, param, reward) values ($1, (now() at time zone 'utc')::date, 1, 'big_pot_20', 'big_pot', 'medium', 1, 20, 100)", [USER]);
+    await act(tx, 'bp1');
+    const r = await recordSettledHandProgress({ tx, tableId: TABLE, auditMeta: hand('bp1', 400, 100), nowMs: 5000 });
+    assert.equal(r.ok, true);
+    const [row] = await tx.unsafe("select progress from public.poker_mission_days where user_id = $1 and kind = 'big_pot'", [USER]);
+    assert.equal(row.progress, 1, 'net 300 >= 20 x bb 10 with stakes stored as a JSON string');
+  } finally { await db.close(); }
+});
+
 test('disabled missions count nothing and the API reports them off', async () => {
   const { db, tx } = await setup({ enabled: false });
   try {

@@ -1,4 +1,4 @@
-// #798: pure per-participant facts for daily missions. Recording happens in one round trip in
+// #798: pure per-participant facts for daily missions. Recording happens in one SQL call in
 // settled-hand-progress.mjs (private.poker_record_settled_hand).
 // Pure: what a settled hand means for one participant (research R5/R6).
 export function missionHandFacts({ participant, auditMeta }) {

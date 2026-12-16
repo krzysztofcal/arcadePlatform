@@ -1,4 +1,4 @@
-// #803: pure per-participant facts for achievements. Recording happens in one round trip in
+// #803: pure per-participant facts for achievements. Recording happens in one SQL call in
 // settled-hand-progress.mjs (private.poker_record_settled_hand).
 const STRAIGHT_FLUSH = 9;
 

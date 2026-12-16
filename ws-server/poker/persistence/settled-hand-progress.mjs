@@ -1,4 +1,5 @@
-// Daily missions (#798) and achievements (#803) for one settled hand in ONE database round trip.
+// Daily missions (#798) and achievements (#803) for one settled hand in one SQL call (two round trips with the
+// postgres.js savepoint, instead of ~12).
 // Called right after a fresh HAND_SETTLED audit insert. Facts are computed here (pure); the database function
 // private.poker_record_settled_hand decides who counts and records each feature in its own subtransaction,
 // returning errors instead of raising them, so the settlement is never affected.

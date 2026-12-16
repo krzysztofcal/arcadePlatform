@@ -1,5 +1,5 @@
--- One database round trip per settled hand for daily missions (#798) and achievements (#803).
--- Before: ~6 statements per feature per hand (~16 ms network each, Nuremberg <-> Paris). After: one call.
+-- One SQL call per settled hand for daily missions (#798) and achievements (#803): with the postgres.js savepoint
+-- that is two network round trips in steady state (Nuremberg <-> Paris ~16 ms each), instead of ~12 before.
 -- Additive: the existing per-feature functions are reused unchanged; nothing is enabled here.
 
 -- Settings for the WS cache, tolerant of a feature whose migration is not applied yet or not readable.
@@ -15,13 +15,13 @@ begin
   if to_regclass('private.poker_mission_settings') is not null then
    execute 'select coalesce((select enabled from private.poker_mission_settings where singleton), false)' into v_mission;
   end if;
- exception when others then v_mission := false; v_errors := v_errors || ('mission:' || sqlstate);
+ exception when others or query_canceled then v_mission := false; v_errors := v_errors || ('mission:' || sqlstate);
  end;
  begin
   if to_regclass('private.poker_achievement_settings') is not null then
    execute 'select coalesce((select enabled from private.poker_achievement_settings where singleton), false)' into v_achievement;
   end if;
- exception when others then v_achievement := false; v_errors := v_errors || ('achievement:' || sqlstate);
+ exception when others or query_canceled then v_achievement := false; v_errors := v_errors || ('achievement:' || sqlstate);
  end;
  return jsonb_build_object('missions', v_mission, 'achievements', v_achievement, 'errors', v_errors);
 end;
@@ -61,9 +61,11 @@ begin
      or jsonb_typeof(p_input->'facts') is distinct from 'array' then
    return jsonb_build_object('counted', 0, 'errors', array['invalid_input']);
   end if;
-  -- Same as the former WS helper (JavaScript Number): a positive whole number written as 10, "10", "10.0",
-  -- "010", "+10" or "1e1"; anything else means "no valid big blind".
-  select t.stakes->>'bb' into v_bb_text from public.poker_tables t where t.id = v_table;
+  -- A positive whole number written as 10, "10", "10.0", "010", "+10" or "1e1" (stakes are written by
+  -- calculateCanonicalPokerStakes as integers); anything else means "no valid big blind".
+  -- Production stores stakes as a JSON string inside jsonb ("{\"sb\":1,\"bb\":2}"); accept both shapes.
+  select case when jsonb_typeof(t.stakes) = 'string' then (t.stakes #>> '{}')::jsonb else t.stakes end ->> 'bb'
+    into v_bb_text from public.poker_tables t where t.id = v_table;
   if v_bb_text ~ '^\s*\+?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?0*[0-9]{1,3})?\s*$' then
    begin
     v_bb_num := btrim(v_bb_text)::numeric;

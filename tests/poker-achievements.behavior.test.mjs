@@ -174,6 +174,13 @@ test('calls cannot abort the settlement: a database error before the function (i
       await bb(value);
       assert.ok((await unlockedCodes(tx)).includes('big_pot'), JSON.stringify(value) + ' is a 10 big blind (600 >= 50 x 10)');
     }
+    // Production shape: stakes stored as a JSON string inside jsonb.
+    await tx.unsafe("delete from public.poker_player_achievements where code = 'big_pot'");
+    await tx.unsafe('update public.poker_tables set stakes = to_jsonb($2::text) where id = $1', [TABLE, JSON.stringify({ sb: 5, bb: 10 })]);
+    const handId = 'bb-string-shape';
+    await act(tx, handId);
+    await tx.unsafe('select private.poker_record_settled_hand($1)', [JSON.stringify({ tableId: TABLE, handId, settledAt: settled, facts: [{ userId: USER, mission: { won: true, showdown: true, net: 600 }, achievement: { won: true, showdownWin: true, category: 2, royal: false, potShare: 600 } }] })]);
+    assert.ok((await unlockedCodes(tx)).includes('big_pot'), 'the production stakes shape (JSON string in jsonb) yields bb = 10');
     await tx.unsafe("delete from public.poker_player_achievements where code = 'big_pot'");
     await bb('abc');
     assert.ok(!(await unlockedCodes(tx)).includes('big_pot'), 'no valid big blind, no big pot');

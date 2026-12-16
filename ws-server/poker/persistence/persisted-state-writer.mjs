@@ -539,7 +539,7 @@ export async function maybeWriteSettlementAudit({ tx, tableId, stateVersion, sta
     stateVersion,
     actionType: HAND_SETTLED_ACTION_TYPE
   });
-  // #798/#803: daily missions and achievements in one database round trip; never fails the settlement.
+  // #798/#803: daily missions and achievements in one savepoint-protected SQL call; never fails the settlement.
   await recordSettledHandProgress({ tx, tableId, auditMeta, state, klog });
   return { ok: true };
 }
