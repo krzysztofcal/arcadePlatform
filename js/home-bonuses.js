@@ -39,8 +39,8 @@
     var button = event.target && event.target.closest ? event.target.closest('button[data-code]') : null;
     if (!button || button.disabled) return;
     button.disabled = true; setStatus(t('homeBonusClaiming', 'Claiming bonus...'), '');
-    var fx = window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function' ? window.ArcadeRewardFx.start(button) : null;
     var expectedAmount = Number(button.dataset && button.dataset.amount);
+    var fx = window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function' ? window.ArcadeRewardFx.start(button, { amount: expectedAmount }) : null;
     window.ChipsClient.claimBonusCampaign(button.dataset.code).then(function(result){
       if (result && result.claimed === true){
         var rewardAmount = Number.isSafeInteger(Number(result.amount)) && Number(result.amount) > 0 ? Number(result.amount) : (Number.isSafeInteger(expectedAmount) && expectedAmount > 0 ? expectedAmount : null);

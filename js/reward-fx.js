@@ -293,7 +293,7 @@
     return calledSync ? null : id;
   }
 
-  function animateBalanceCountUp(flightId, awardAmount, finalBalance, prevBalance){
+  function animateBalanceCountUp(flightId, awardAmount, finalBalance, prevBalance, keepLock){
     var amountEl = getAmountEl();
     var target = Number.isSafeInteger(Number(finalBalance)) && Number(finalBalance) >= 0 ? Number(finalBalance) : null;
     if (target === null && prevBalance !== null && awardAmount !== null) target = prevBalance + awardAmount;
@@ -302,7 +302,7 @@
       if (currentParsed !== null) target = currentParsed + awardAmount;
     }
     if (target === null){
-      releaseLock(flightId);
+      if (!keepLock) releaseLock(flightId);
       return;
     }
     var delta = awardAmount && awardAmount > 0 ? awardAmount : 0;
@@ -316,7 +316,7 @@
       countSyncTimer = null;
     }
     if (prefersReducedMotion() || typeof window.requestAnimationFrame !== 'function'){
-      releaseLock(flightId);
+      if (!keepLock) releaseLock(flightId);
       setBalanceDisplays(target);
       return;
     }
@@ -325,7 +325,7 @@
     function step(ts, wasSync){
       if (wasSync && (ts === undefined || ts === null)){
         countRafId = null;
-        releaseLock(flightId);
+        if (!keepLock) releaseLock(flightId);
         setBalanceDisplays(target);
         return;
       }
@@ -339,7 +339,7 @@
         countRafId = runRaf(step);
       } else {
         countRafId = null;
-        releaseLock(flightId);
+        if (!keepLock) releaseLock(flightId);
         setBalanceDisplays(target);
       }
     }
@@ -370,7 +370,30 @@
       }
     }, 1250);
     spawnBadgeFloatLabel(layer, target, flight.amount);
-    animateBalanceCountUp(flight.id, flight.amount, flight.finalBalance, flight.prevBalance);
+    if (flight.sound){
+      try { if (window.MobilePokerAudio && typeof window.MobilePokerAudio.play === 'function') window.MobilePokerAudio.play(flight.sound); } catch (_audioErr){}
+    }
+    animateBalanceCountUp(flight.id, flight.amount, flight.finalBalance, flight.prevBalance, flight.state === 'pending');
+  }
+
+  // #1522 follow-up: chips landed before the server answered. Show the known award right away and keep the
+  // badge lock; confirm() settles the exact server balance and cancel() restores the previous one.
+  function onFlightLanded(flight){
+    flight.hasLanded = true;
+    if (flight.state === 'confirmed'){
+      triggerBadgeLandEffects(flight);
+      return;
+    }
+    if (flight.state !== 'pending' || flight.expectedAmount === null || flight.prevBalance === null || flight.landEffectsFired) return;
+    flight.provisional = true;
+    flight.amount = flight.expectedAmount;
+    flight.finalBalance = flight.prevBalance + flight.expectedAmount;
+    triggerBadgeLandEffects(flight);
+  }
+
+  function stopCountUp(){
+    if (countRafId !== null){ cancelRaf(countRafId); countRafId = null; }
+    if (countSyncTimer !== null){ clearTimer(countSyncTimer); countSyncTimer = null; }
   }
 
   function removeFlightChips(flight){
@@ -492,6 +515,9 @@
       origin: originCoords,
       target: targetCoords,
       prevBalance: prevBalance,
+      expectedAmount: Number.isSafeInteger(Number(opts.amount)) && Number(opts.amount) > 0 ? Number(opts.amount) : null,
+      provisional: false,
+      sound: typeof opts.sound === 'string' && opts.sound ? opts.sound : null,
       amount: null,
       finalBalance: null,
       hasLanded: false,
@@ -573,8 +599,7 @@
       if (typeof window.requestAnimationFrame !== 'function'){
         flight.landTimer = setTimer(function(){
           flight.landTimer = null;
-          flight.hasLanded = true;
-          if (flight.state === 'confirmed') triggerBadgeLandEffects(flight);
+          onFlightLanded(flight);
         }, minLandMs);
         flight.cleanupTimer = setTimer(function(){
           flight.cleanupTimer = null;
@@ -632,8 +657,7 @@
               spawnChipSpark(layer, x, y);
             }
             if (u >= 1){
-              flight.hasLanded = true;
-              if (flight.state === 'confirmed') triggerBadgeLandEffects(flight);
+              onFlightLanded(flight);
               if (s.el && s.el.parentNode) s.el.parentNode.removeChild(s.el);
             } else {
               anyActive = true;
@@ -654,13 +678,24 @@
         flight.rafId = runRaf(step);
       }
     } else {
-      flight.hasLanded = true;
+      onFlightLanded(flight);
     }
 
     return {
       active: true,
       confirm: function(payload){
         if (flight.state !== 'pending') return;
+        if (flight.provisional){
+          var shown = flight.finalBalance;
+          resolveConfirmedValues(flight, payload);
+          flight.state = 'confirmed';
+          // The server balance is authoritative; finish any running count-up on it.
+          stopCountUp();
+          setBalanceDisplays(flight.finalBalance !== null ? flight.finalBalance : shown);
+          releaseLock(flight.id);
+          if (flight.rafId === null && flight.landTimer === null) flight.state = 'done';
+          return;
+        }
         resolveConfirmedValues(flight, payload);
         flight.state = 'confirmed';
         if (reduced || flight.hasLanded || !flight.specs.length){
@@ -672,6 +707,7 @@
         if (flight.state !== 'pending') return;
         flight.state = 'cancelled';
         cancelFlightTimers(flight);
+        if (flight.provisional){ stopCountUp(); setBalanceDisplays(flight.prevBalance); }
         releaseLock(flight.id);
         fadeOutRemainingChips(flight);
       }

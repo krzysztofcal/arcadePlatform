@@ -734,7 +734,7 @@
         var fxUserId = (detail && detail.userId) ? String(detail.userId) : chipIdentityUserId;
         var fx = null;
         if (welcomeAmount && fxUserId && win.ArcadeRewardFx && typeof win.ArcadeRewardFx.start === 'function' && claimWelcomeFxOnce(fxUserId)){
-          fx = win.ArcadeRewardFx.start(null);
+          fx = win.ArcadeRewardFx.start(null, { sound: 'bonus_coins' });
         }
         if (welcomeBalance !== null){
           chipPublishSeq += 1;

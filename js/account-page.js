@@ -1571,9 +1571,9 @@
     if (daily) nodes.dailyPending = true;
     if (target) target.disabled = true;
     setWelcomeBonusStatus(t('claimingBonus', 'Claiming bonus...'), 'info');
-    var fx = (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function') ? window.ArcadeRewardFx.start(target) : null;
-    var fxSettled = false;
     var expectedAmount = target && target.dataset ? Number(target.dataset.bonusAmount) : 0;
+    var fx = (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function') ? window.ArcadeRewardFx.start(target, { amount: expectedAmount, sound: 'bonus_coins' }) : null;
+    var fxSettled = false;
     try {
       var result = await window.ChipsClient.claimBonusCampaign(code);
       if (nodes.mobileProfile && generation !== publicProfileGeneration){
