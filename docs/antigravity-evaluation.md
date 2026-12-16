@@ -493,3 +493,7 @@ than retrying indefinitely.
 - Codex: 3 rounds, 9 findings, all accepted. They covered the odd-chip pot share, the rate limit, a real-SQL-error isolation test, the royal predicate against the real evaluator, the strict profile-public contract, the wins texts, the bankroll timestamp, and a one-snapshot read.
 - Verified: achievements 6/6 (PGlite, real migration and real evaluator); 2 mutation checks fail as expected; WS persistence and missions 145/145; contract 6/6; `check-db-migrations`.
 - Token usage: unknown. Coordinator time about 3 h (estimate).
+
+### 2026-12-16 · #1576 WS review · Codex coordinator
+- Round 1, agy 1.5.32 gemini-4-hydrogen-high, text only. HTTP 429 after 8 s measured, no findings available. First pass unusable, independent Codex fallback. No worker edits.
+- Coordinator preparation/check estimated 1 min. Overlapped test runs, added delay and worker-reported time unknown. Token use and savings unknown.

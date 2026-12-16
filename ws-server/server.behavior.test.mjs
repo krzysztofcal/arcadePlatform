@@ -8228,9 +8228,12 @@ test("optimistic conflict restore to settled state still schedules delayed rollo
     const ws = await connectClient(port);
     await hello(ws);
     await auth(ws, makeHs256Jwt({ secret, sub: "seat_actor" }), "auth-conflict-settled");
-    sendFrame(ws, { version: "1.0", type: "table_join", requestId: "join-conflict-settled", ts: "2026-02-28T02:10:00Z", payload: { tableId } });
-    await nextMessageOfType(ws, "commandResult");
-    await nextMessageOfType(ws, "table_state");
+    const joinId = "join-conflict-settled";
+    const joinAck = nextCommandResultForRequest(ws, joinId);
+    const joinState = nextJoinTableState(ws, { requestId: joinId, tableId });
+    sendFrame(ws, { version: "1.0", type: "table_join", requestId: joinId, ts: "2026-02-28T02:10:00Z", payload: { tableId } });
+    const [joined] = await Promise.all([joinAck, joinState]);
+    assert.equal(joined.payload.status, "accepted");
     sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId: "snap-conflict-settled", ts: "2026-02-28T02:10:01Z", payload: { tableId, view: "snapshot" } });
     const baseline = await nextMessageOfType(ws, "stateSnapshot");
     const handId = baseline.payload.public.hand.handId;
