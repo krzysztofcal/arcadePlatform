@@ -15,8 +15,8 @@
 - [ ] T008 Codex review + self-review; PR A; OWNER GO → DB Stage Apply → WS Preview → enable on Stage → wait 60 s → non-financial API/UI QA → **STOP** for a separate OWNER GO before any gameplay smoke (JOIN/buy-in) → measure p95 settlement disabled vs enabled (SC-002), waiting 60 s after each switch change before sampling; stop on exceed.
 
 ## Phase 3: Client (PR B)
-- [ ] T009 `js/achievements.js` shared renderer + icon map; PL/EN texts.
-- [ ] T010 Account card (count, grid, New marks, seen POST); public-profile strip.
+- [x] T009 `js/achievements.js` shared renderer; PL/EN texts. Icons, names and descriptions come from the API in the request language (hidden ones only after unlock), so the client needs no catalog map.
+- [x] T010 Account card (count, grid, New marks, seen POST); public-profile strip.
 - [ ] T011 Manual verification and screenshots 390×844 and 1280×800 on Stage preview (no new UI rendering tests, REVIEW.md §5; server/contract tests cover behaviour).
 - [ ] T012 Codex review; PR B.
 
