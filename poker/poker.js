@@ -1712,7 +1712,12 @@
         if (fx && !confirmed && identity === lobbyIdentityGeneration) fx.cancel('cancelled');
         if (identity === lobbyIdentityGeneration){
           missionPending = false;
-          missionState = null;
+          // Keep the card visible while the next GET reconciles progress and bonus eligibility.
+          if (confirmed && missionState){
+            var reward = item.slot === 'all' ? missionState.allBonus : item;
+            reward.claimed = true;
+            missionMessage = '';
+          }
           renderMissions();
           renderDailyBonus();
           await refreshMissions();
