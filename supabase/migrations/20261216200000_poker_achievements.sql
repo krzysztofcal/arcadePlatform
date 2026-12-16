@@ -35,8 +35,8 @@ insert into private.poker_achievement_catalog(code,kind,threshold,hidden,public,
  ('royal_flush','royal_flush',1,true,true,110,'👑','Royal flush','Poker królewski','Win at showdown with a royal flush.','Wygraj w showdownie pokerem królewskim.'),
  ('high_card_win','high_card_win',1,true,true,120,'🎭','Nothing but nerve','Same nerwy','Win at showdown with just a high card.','Wygraj w showdownie samą wysoką kartą.'),
  ('big_pot','big_pot',50,false,true,130,'💰','Big pot','Duża pula','Take at least 50 big blinds from a single pot.','Zgarnij co najmniej 50 big blindów z jednej puli.'),
- ('bankroll_5k','bankroll',5000,false,false,140,'💎','5,000 CH bankroll','Bankroll 5000 CH','Reach a bankroll of 5,000 CH.','Osiągnij bankroll 5000 CH.'),
- ('bankroll_10k','bankroll',10000,false,false,150,'💠','10,000 CH bankroll','Bankroll 10 000 CH','Reach a bankroll of 10,000 CH.','Osiągnij bankroll 10 000 CH.');
+ ('bankroll_5k','bankroll',5000,false,false,140,'💎','5,000 CH bankroll','Bankroll 5000 CH','Open achievements with at least 5,000 CH in your account.','Otwórz osiągnięcia, mając co najmniej 5000 CH na koncie.'),
+ ('bankroll_10k','bankroll',10000,false,false,150,'💠','10,000 CH bankroll','Bankroll 10 000 CH','Open achievements with at least 10,000 CH in your account.','Otwórz osiągnięcia, mając co najmniej 10 000 CH na koncie.');
 
 create table public.poker_player_stats (
  user_id uuid primary key references auth.users(id) on delete cascade,
