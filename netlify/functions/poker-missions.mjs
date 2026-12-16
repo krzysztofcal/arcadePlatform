@@ -5,7 +5,7 @@ import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 // #798: today's daily missions (read) and claims. Progress is written only by the WS server at hand settlement.
 const GENESIS_SYSTEM_KEY = "GENESIS";
-const TX_TYPE = "PROMO_BONUS";
+const TX_TYPE = "POKER_MISSION_REWARD";
 const SLOTS = new Set([1, 2, 3]);
 
 function problem(code, status = 409) {
@@ -111,7 +111,6 @@ export async function claimMission(tx, userId, target, deps = {}) {
       "update public.poker_mission_days set claimed_at = clock_timestamp(), transaction_id = $4 where user_id = $1 and day = $2::date and slot = $3",
       [userId, day, target, transactionId]);
   }
-  klog("poker_mission_claimed", { userId, day, slot: String(target), amount, transactionId });
   return { claimed: true, amount, transactionId, account: result.account || null };
 }
 
@@ -143,7 +142,11 @@ export function createPokerMissionsHandler(deps = {}) {
       if (!body || Object.keys(body).some((key) => key !== "slot") || (target !== "all" && !SLOTS.has(target))) {
         return reply(400, { error: "invalid_request" });
       }
-      return reply(200, await begin((tx) => claimMission(tx, auth.userId, target, deps)));
+      const result = await begin((tx) => claimMission(tx, auth.userId, target, deps));
+      klog("poker_mission_claimed", {
+        userId: auth.userId, slot: String(target), amount: result.amount, transactionId: result.transactionId
+      });
+      return reply(200, result);
     } catch (error) {
       const code = SAFE_ERRORS.has(error?.code) ? error.code : null;
       klog("poker_missions_failed", { userId: auth.userId, code: error?.code || "error" });

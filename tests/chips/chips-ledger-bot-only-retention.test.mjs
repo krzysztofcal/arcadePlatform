@@ -533,6 +533,7 @@ function effectiveArchiveGuardRegressionContract() {
     "CASH_OUT",
     "WELCOME_BONUS",
     "PROMO_BONUS",
+    "POKER_MISSION_REWARD",
     "ADMIN_ADJUST",
   ]);
   assert.match(missingTableRetirementOperator, /when registry\.tx_type::text in \('TABLE_BUY_IN', 'TABLE_CASH_OUT'\)[\s\S]*and registry\.user_id is not null then 'human-table'/);

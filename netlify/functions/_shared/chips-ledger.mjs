@@ -19,6 +19,7 @@ const VALID_TX_TYPES = new Set([
   "PRIZE_PAYOUT",
   "WELCOME_BONUS",
   "PROMO_BONUS",
+  "POKER_MISSION_REWARD",
 ]);
 
 // Loose integer parsing for non-sequence fields only (balances, etc.).
@@ -129,6 +130,7 @@ const FULL_REPLAY_TX_TYPES = new Set([
   "CASH_OUT",
   "WELCOME_BONUS",
   "PROMO_BONUS",
+  "POKER_MISSION_REWARD",
   "ADMIN_ADJUST",
 ]);
 
