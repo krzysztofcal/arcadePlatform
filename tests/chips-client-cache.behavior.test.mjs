@@ -367,3 +367,19 @@ function createClient(fetchImpl, options){
 }
 
 console.log('chips client cache behavior tests passed');
+
+{
+  let resolveClaim;
+  const state = createClient(async (url, opts) => {
+    assert.equal(url, '/.netlify/functions/poker-missions');
+    assert.deepEqual(JSON.parse(opts.body), { slot: 'all' });
+    return new Promise(resolve => { resolveClaim = resolve; });
+  });
+  const pending = state.client.claimPokerMission('all', 'chips-user');
+  await new Promise(resolve => setImmediate(resolve));
+  state.setContext({ userId: 'other', generation: 2 });
+  resolveClaim(jsonResponse({ claimed: true, amount: 100, account: { balance: 499 } }));
+  await assert.rejects(pending, /account_changed/);
+  assert.equal(state.published.length, 0);
+  assert.equal(state.events.length, 0);
+}

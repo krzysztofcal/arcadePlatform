@@ -110,3 +110,41 @@ test('app gate: unset, errors and offline never block; a minimum above this buil
   assert.equal(play.href, 'https://play.google.com/store/apps/details?id=pl.kcswh.arcadepoker');
   assert.equal(offline.href, '/poker/offline/play.html', 'Offline Poker stays reachable');
 });
+
+test('Poker missions expose the Android progress, reset and payout fields', async () => {
+  const { createPokerMissionsHandler } = await import('../netlify/functions/poker-missions.mjs');
+  const row = { slot: 2, kind: 'showdowns', difficulty: 'medium', progress: 4, target: 4,
+    param: 0, reward: 100, completed_at: new Date(), claimed_at: null };
+  const handler = createPokerMissionsHandler({
+    env: { CHIPS_ENABLED: '1' },
+    verifySupabaseJwt: async () => ({ valid: true, userId: '11111111-1111-4111-8111-111111111111' }),
+    assertAccountActive: async () => {},
+    beginSql: fn => fn({ unsafe: async q => {
+      if (q.includes('poker_mission_settings')) return [{ enabled: true, all_bonus: 100, daily_cap: 400 }];
+      if (q.includes('clock_timestamp() as now')) return [{ now: '2026-12-16T13:00:00Z' }];
+      if (q.includes('as total')) return [{ total: 0 }];
+      if (q.includes('from public.poker_mission_days')) return [row];
+      return [];
+    } }),
+    postTransaction: async () => ({ transaction: { id: 'receipt' }, account: { balance: 499 } })
+  });
+  const call = async httpMethod => {
+    const response = await handler({ httpMethod, headers: { origin: ORIGIN, authorization: 'Bearer test' }, body: '{"slot":2}' });
+    assert.equal(response.statusCode, 200);
+    return JSON.parse(response.body);
+  };
+  const status = await call('GET');
+  assert.equal(status.enabled, true);
+  assert.equal(status.day, '2026-12-16');
+  assert.equal(status.resetsAt, '2026-12-17T00:00:00.000Z');
+  const mission = status.missions[0];
+  for (const field of ['slot', 'kind', 'progress', 'target', 'reward', 'param']) assert.equal(mission[field], row[field]);
+  assert.ok(mission.completed && mission.claimed === false);
+  assert.equal(status.allBonus.reward, 100);
+  assert.equal(status.allBonus.claimable, false);
+  assert.equal(status.allBonus.claimed, false);
+  const payment = await call('POST');
+  assert.equal(payment.claimed, true);
+  assert.equal(payment.amount, 100);
+  assert.equal(payment.account.balance, 499);
+});

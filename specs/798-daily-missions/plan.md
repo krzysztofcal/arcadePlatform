@@ -81,7 +81,7 @@ After `maybeWriteSettlementAudit` inserts the row, and only if the settings say 
 - The Bonus tab dot also lights for claimable missions.
 - Guests see a sign-in prompt.
 - Texts in `js/i18n.js` (shared dictionary). Allowlist `poker_mission_complete` and `poker_mission_claim` (no params).
-- Android: the same files, packaged; no native change.
+- Android packages the shared UI and allows the same two event names in `PokerAnalyticsPlugin.java`.
 
 ### Rollout
 

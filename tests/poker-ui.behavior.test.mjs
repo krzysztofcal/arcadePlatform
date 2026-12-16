@@ -269,6 +269,10 @@ function loadLobbyHarness(options = {}){
     const flyinStrong = makeElement('welcomeFlyinStrong');
     elements.welcomeFlyin.querySelector = (selector) => selector === 'strong' ? flyinStrong : null;
   }
+  if (options.missions) {
+    for (const id of ['missionCard','missionRows','missionReset','missionStatus','missionHint','pokerBonusDot']) elements[id] = makeElement(id);
+    elements.missionRows.querySelectorAll = () => elements.missionRows.children.flatMap(row => row.children[1].children.filter(el => el.id === 'button'));
+  }
   if (options.mobileNav || options.dailyPanel) {
     for (const id of ['pokerModesView','pokerTablesView','pokerProgressionView','pokerBonusView','pokerTabModes','pokerTabBonus','dailyClaim','dailyProgress','dailyReset','dailySuccess','dailySignIn','dailyDisclaimer']) elements[id] = makeElement(id);
     for (const id of ['pokerTablesLocked','pokerTablesContent','pokerProgressionLocked','pokerProgressionContent']) elements[id] = makeElement(id);
@@ -336,6 +340,7 @@ function loadLobbyHarness(options = {}){
         removeItem(key){ sessionStorageEntries.delete(String(key)); }
       },
       SupabaseAuth: options.authClient,
+      ArcadeRewardFx: options.rewardFx,
       ChipsClient: options.fetchWelcomeBonusStatus
         ? { fetchBonusCampaigns: () => options.fetchWelcomeBonusStatus().then(status => ({ items: [{ ...status, campaignType: 'welcome' }], dailyBonus: null })), fetchWelcomeBonusStatus: async payload => payload.items[0] }
         : options.balanceError
@@ -1036,4 +1041,62 @@ test('poker lobby welcome bonus handles pending, one-time granted confirmation w
   assert.equal(h.elements.pokerWelcomeBonusStatus.textContent, '');
   assert.ok(balanceCalls > balBeforeUnknown);
   assert.equal(claimCalls, 0);
+});
+
+test('Daily missions show server progress, settle one claim, cancel a refusal and hide when disabled', async () => {
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const data = {
+    enabled: true, day: '2026-12-16', resetsAt: new Date(Date.now() + 60000).toISOString(),
+    missions: ['hands_won','showdowns','big_pot'].map((kind, i) => ({
+      slot: i + 1, kind, param: 20, target: 2, progress: i ? 2 : 1,
+      completed: i > 0, claimed: false, reward: (i + 1) * 50
+    })),
+    allBonus: { reward: 100, claimed: false, claimable: false }
+  };
+  const effects = [], requests = [];
+  let release;
+  const h = loadLobbyHarness({
+    dailyPanel: true, missions: true,
+    getAccessToken: async () => 'h.' + Buffer.from(JSON.stringify({ sub: 'mission-user' })).toString('base64url') + '.s',
+    rewardFx: { start(button, opts){
+      effects.push(opts.sound);
+      return { confirm: result => effects.push(result.balance), cancel: () => effects.push('cancel') };
+    } },
+    chips: {
+      fetchPokerMissions: async () => data,
+      claimPokerMission: async slot => {
+        requests.push(slot);
+        if (slot !== 2) throw new Error('mission_not_complete');
+        await new Promise(resolve => { release = resolve; });
+        data.missions[1].claimed = true;
+        return { claimed: true, amount: 100, account: { balance: 499 } };
+      }
+    }
+  });
+  await settle();
+  const el = h.elements;
+  assert.equal(el.pokerBonusDot.hidden, false);
+  assert.match(el.missionHint.textContent, /2\/3/);
+  el.missionHint.click();
+  await settle();
+  assert.equal(el.pokerBonusView.hidden, false);
+  assert.equal(el.missionRows.children.length, 4);
+  assert.equal(el.missionRows.children[0].children[0].children[1].value, 1);
+  const claim = el.missionRows.querySelectorAll('button')[0];
+  claim.click();
+  claim.click();
+  assert.equal(claim.disabled, true);
+  assert.deepEqual(requests, [2]);
+  release();
+  await settle();
+  assert.deepEqual(effects, ['bonus_coins', 499]);
+  assert.match(el.missionRows.children[1].children[1].children[1].textContent, /Claimed/);
+  el.missionRows.querySelectorAll('button')[0].click();
+  await settle();
+  assert.deepEqual(effects, ['bonus_coins', 499, 'bonus_coins', 'cancel']);
+  assert.equal(el.missionStatus.hidden, false);
+  data.enabled = false;
+  h.fireVisibilityChange('visible');
+  await settle();
+  assert.ok(el.missionCard.hidden && el.missionHint.hidden && el.pokerBonusDot.hidden);
 });
