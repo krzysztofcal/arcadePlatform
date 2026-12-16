@@ -31,7 +31,9 @@ async function setup({ enabled = true, balance = 1000 } = {}) {
   let sp = 0;
   const tx = {
     unsafe: async (q, p = []) => (await db.query(q, p)).rows,
-    savepoint: async (_name, fn) => {
+    // postgres.js style: savepoint(fn) or savepoint(name, fn).
+    savepoint: async (a, b) => {
+      const fn = typeof a === 'function' ? a : b;
       const name = 'sp' + (++sp);
       await db.exec('savepoint ' + name);
       try { const out = await fn(tx); await db.exec('release savepoint ' + name); return out; }
@@ -122,25 +124,21 @@ test('counting: once per hand, unlock time = settledAt, royal also unlocks strai
   } finally { await db.close(); }
 });
 
-test('steady state: one pipelined, savepoint-protected round trip per settled hand (missions + achievements)', async () => {
+test('steady state: one savepoint-protected call per settled hand for missions and achievements together', async () => {
   const { db, tx } = await setup();
   try {
     await db.exec('update private.poker_mission_settings set enabled = true');
-    let statements = 0, inFlight = 0, maxInFlight = 0;
-    const counting = { savepoint: tx.savepoint, unsafe: (q, p) => {
-      statements++; inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
-      return tx.unsafe(q, p).finally(() => { inFlight--; });
-    } };
+    let savepoints = 0, statements = 0;
+    const counting = { unsafe: (q, p) => { statements++; return tx.unsafe(q, p); } };
+    counting.savepoint = (fn) => { savepoints++; return tx.savepoint('x', () => fn(counting)); };
     await act(tx, 'warm');
     await recordSettledHandProgress({ tx: counting, tableId: TABLE, ...hand('warm'), nowMs: 1000 });
-    statements = 0; maxInFlight = 0;
+    savepoints = 0; statements = 0;
     for (const id of ['s1', 's2', 's3']) {
       await act(tx, id);
-      const r = await recordSettledHandProgress({ tx: counting, tableId: TABLE, ...hand(id), nowMs: 2000 });
-      assert.equal(r.ok, true);
+      assert.equal((await recordSettledHandProgress({ tx: counting, tableId: TABLE, ...hand(id), nowMs: 2000 })).ok, true);
     }
-    assert.equal(statements, 9, 'savepoint + call + release per hand, nothing else once settings are cached');
-    assert.equal(maxInFlight, 3, 'the three statements are sent together (pipelined), i.e. one network round trip');
+    assert.deepEqual([savepoints, statements], [3, 3], 'per hand: one postgres.js savepoint scope with one statement (SAVEPOINT + call = 2 round trips)');
     assert.ok((await tx.unsafe('select count(*)::int as n from public.poker_mission_days where user_id = $1', [USER]))[0].n > 0, 'missions counted in the same call');
   } finally { await db.close(); }
 });
@@ -156,11 +154,12 @@ test('calls cannot abort the settlement: a database error before the function (i
     bad.state.handSettlement.settledAt = 'not-a-date';
     const r = await recordSettledHandProgress({ tx, tableId: TABLE, ...bad, nowMs: 2000 });
     assert.equal(r.ok, true);
-    assert.ok(r.errors.some((e) => e.startsWith('achievement:22007')), JSON.stringify(r.errors));
-    assert.ok(r.missions >= 0 && r.counted === 1, 'missions still processed for the counted player');
+    assert.deepEqual([r.counted, r.errors], [1, []], 'a malformed settledAt is dropped by the WS (write time used); missions and achievements still count');
     // A real error before entering the function (U+0000 is rejected by jsonb) must not poison the transaction.
     const { protectedQuery } = await import('../ws-server/poker/persistence/settled-hand-progress.mjs');
-    await assert.rejects(protectedQuery(tx, 'select private.poker_record_settled_hand($1::jsonb)', ['{"x":"\\u0000"}']));
+    await assert.rejects(protectedQuery(tx, 'select ($1)::jsonb', ['{"x":"\\u0000"}']));
+    const viaText = (await tx.unsafe('select private.poker_record_settled_hand($1) as r', ['{"x":"\\u0000"}']))[0].r;
+    assert.ok(viaText.errors.length > 0, 'a payload jsonb rejects is reported by the function, not raised');
     assert.equal((await tx.unsafe("select count(*)::int as n from public.poker_tables where id = '44444444-4444-4444-8444-444444444444'"))[0].n, 1, 'the settlement transaction stays usable');
     await db.exec('commit'); await db.exec('begin');
     const bb = async (value) => {
@@ -168,9 +167,9 @@ test('calls cannot abort the settlement: a database error before the function (i
       const handId = 'bb-' + JSON.stringify(value);
       await act(tx, handId);
       const facts = [{ userId: USER, mission: { won: true, showdown: true, net: 600 }, achievement: { won: true, showdownWin: true, category: 2, royal: false, potShare: 600 } }];
-      await tx.unsafe('select private.poker_record_settled_hand($1::jsonb)', [JSON.stringify({ tableId: TABLE, handId, settledAt: settled, facts })]);
+      await tx.unsafe('select private.poker_record_settled_hand($1)', [JSON.stringify({ tableId: TABLE, handId, settledAt: settled, facts })]);
     };
-    for (const value of ['10.0', '+10', '1e1', 10]) {
+    for (const value of ['10.0', '+10', '1e1', '1e0001', 10]) {
       await tx.unsafe("delete from public.poker_player_achievements where code = 'big_pot'");
       await bb(value);
       assert.ok((await unlockedCodes(tx)).includes('big_pot'), JSON.stringify(value) + ' is a 10 big blind (600 >= 50 x 10)');

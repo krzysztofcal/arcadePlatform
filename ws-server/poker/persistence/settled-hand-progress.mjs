@@ -11,29 +11,18 @@ const SCHEMA_MISSING = new Set(["42P01", "42883", "3F000"]);
 
 // any: at least one feature enabled (refreshed at most once a minute).
 let cache = { any: false, at: -Infinity };
-let savepointSeq = 0;
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 
 export function resetSettledHandProgressForTests() {
   cache = { any: false, at: -Infinity };
 }
 
-// Always protected, still ~one network round trip: SAVEPOINT, the call and RELEASE are sent together without
-// awaiting each other (postgres.js pipelines them on the transaction connection). Only when something failed is
-// a ROLLBACK TO SAVEPOINT sent, which keeps the settlement transaction usable whatever the error was.
-export async function protectedQuery(tx, query, params = []) {
-  const name = "poker_progress_" + (++savepointSeq);
-  const [begin, call, release] = await Promise.allSettled([
-    tx.unsafe("savepoint " + name),
-    tx.unsafe(query, params),
-    tx.unsafe("release savepoint " + name)
-  ]);
-  if (begin.status === "fulfilled" && call.status === "fulfilled" && release.status === "fulfilled") return call.value;
-  // A failed statement leaves the transaction aborted, so RELEASE fails too: roll back to the savepoint.
-  if (begin.status === "fulfilled" && release.status === "rejected") {
-    await tx.unsafe("rollback to savepoint " + name);
-    await tx.unsafe("release savepoint " + name);
-  }
-  throw (call.status === "rejected" ? call.reason : release.status === "rejected" ? release.reason : begin.reason);
+// Always through postgres.js tx.savepoint(): only that keeps a failed statement out of the settlement
+// transaction's own error tracking (postgres.js records every rejected query of a scope and rolls the whole
+// transaction back at its end, even if the error was caught and a manual savepoint was rolled back).
+// Cost: SAVEPOINT + the call = two round trips per settled hand for missions and achievements together.
+export function protectedQuery(tx, query, params = []) {
+  return tx.savepoint((sp) => sp.unsafe(query, params));
 }
 
 export function settledHandFacts({ auditMeta, state }) {
@@ -52,29 +41,36 @@ export function settledHandFacts({ auditMeta, state }) {
     });
 }
 
-async function refreshSettings(tx, nowMs) {
+async function refreshSettings(tx, nowMs, klog) {
   if (nowMs - cache.at < SETTINGS_CACHE_MS) return cache;
   const rows = await protectedQuery(tx, "select private.poker_settled_hand_progress_settings() as settings");
   const settings = rows?.[0]?.settings || {};
-  cache = { any: settings.missions === true || settings.achievements === true, at: nowMs };
+  const any = settings.missions === true || settings.achievements === true;
+  if (Array.isArray(settings.errors) && settings.errors.length) {
+    // A transient read error (e.g. lock timeout) is not cached as "off": use this answer once, retry next hand.
+    klog("ws_settled_hand_progress_failed", { stage: "settings", errors: settings.errors.slice(0, 4) });
+    return { any, at: -Infinity };
+  }
+  cache = { any, at: nowMs };
   return cache;
 }
 
 export async function recordSettledHandProgress({ tx, tableId, auditMeta, state, klog = () => {}, nowMs = Date.now() }) {
-  if (!tx || typeof tx.savepoint !== "function" || typeof tx.unsafe !== "function" || !UUID_RE.test(String(tableId || "")) || !auditMeta?.handId) {
+  if (!tx || typeof tx.savepoint !== "function" || !UUID_RE.test(String(tableId || "")) || !auditMeta?.handId) {
     return { ok: true, skipped: true };
   }
   try {
-    const settings = await refreshSettings(tx, nowMs);
+    const settings = await refreshSettings(tx, nowMs, klog);
     if (!settings.any) return { ok: true, skipped: true };
     const facts = settledHandFacts({ auditMeta, state });
     if (!facts.length) return { ok: true, counted: 0 };
     const input = JSON.stringify({
       tableId, handId: auditMeta.handId,
-      settledAt: typeof state?.handSettlement?.settledAt === "string" ? state.handSettlement.settledAt : null,
+      // Only a well-formed ISO time is passed; anything else becomes null (achievements then use the write time).
+      settledAt: typeof state?.handSettlement?.settledAt === "string" && ISO_RE.test(state.handSettlement.settledAt) ? state.handSettlement.settledAt : null,
       facts
     });
-    const rows = await protectedQuery(tx, "select private.poker_record_settled_hand($1::jsonb) as result", [input]);
+    const rows = await protectedQuery(tx, "select private.poker_record_settled_hand($1) as result", [input]);
     const result = rows?.[0]?.result || {};
     if (Array.isArray(result.errors) && result.errors.length) {
       klog("ws_settled_hand_progress_failed", { tableId, handId: auditMeta.handId, errors: result.errors.slice(0, 4) });

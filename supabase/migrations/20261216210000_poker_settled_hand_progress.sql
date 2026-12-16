@@ -29,13 +29,14 @@ $$;
 
 -- p_input: { "tableId", "handId", "settledAt", "facts": [{ "userId",
 --   "mission": {"won","showdown","net"}, "achievement": {"won","showdownWin","category","royal","potShare"} }] }
--- computed by the WS server from the settled state (pure, no I/O). The WS always wraps the call in a savepoint
--- (pipelined, one network round trip), so even a failure before entering the function cannot abort the settlement. The function decides who counts (a manual 'human' accepted action
+-- computed by the WS server from the settled state (pure, no I/O), passed as text. The WS always calls it through
+-- postgres.js tx.savepoint(), so even a failure before entering the function cannot abort the settlement. The function decides who counts (a manual 'human' accepted action
 -- in this hand and an active USER chips account), reads the big blind once, and records each feature in its own
 -- subtransaction; errors are returned, never raised.
-create or replace function private.poker_record_settled_hand(p_input jsonb)
+create or replace function private.poker_record_settled_hand(p_input_text text)
 returns jsonb language plpgsql set search_path = '' as $$
 declare
+ p_input jsonb;
  v_table uuid;
  v_hand text;
  v_settled_at timestamptz;
@@ -52,6 +53,8 @@ declare
  v_errors text[] := array[]::text[];
 begin
  begin
+  -- Text in, parsed here inside the protected block: a malformed payload is reported, never raised.
+  p_input := p_input_text::jsonb;
   v_table := (p_input->>'tableId')::uuid;
   v_hand := p_input->>'handId';
   if v_table is null or v_hand is null or length(v_hand) not between 1 and 200
@@ -61,7 +64,7 @@ begin
   -- Same as the former WS helper (JavaScript Number): a positive whole number written as 10, "10", "10.0",
   -- "010", "+10" or "1e1"; anything else means "no valid big blind".
   select t.stakes->>'bb' into v_bb_text from public.poker_tables t where t.id = v_table;
-  if v_bb_text ~ '^\s*\+?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]{1,3})?\s*$' then
+  if v_bb_text ~ '^\s*\+?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?0*[0-9]{1,3})?\s*$' then
    begin
     v_bb_num := btrim(v_bb_text)::numeric;
     if v_bb_num > 0 and v_bb_num = trunc(v_bb_num) and v_bb_num <= 2147483647 then v_bb := v_bb_num::integer; end if;
@@ -120,6 +123,6 @@ end;
 $$;
 
 revoke all on function private.poker_settled_hand_progress_settings() from public, anon, authenticated;
-revoke all on function private.poker_record_settled_hand(jsonb) from public, anon, authenticated;
+revoke all on function private.poker_record_settled_hand(text) from public, anon, authenticated;
 grant execute on function private.poker_settled_hand_progress_settings() to service_role;
-grant execute on function private.poker_record_settled_hand(jsonb) to service_role;
+grant execute on function private.poker_record_settled_hand(text) to service_role;

@@ -30,7 +30,9 @@ async function setup({ enabled = true, achievements = true } = {}) {
   let sp = 0;
   const tx = {
     unsafe: async (q, p = []) => (await db.query(q, p)).rows,
-    savepoint: async (_name, fn) => {
+    // postgres.js style: savepoint(fn) or savepoint(name, fn).
+    savepoint: async (a, b) => {
+      const fn = typeof a === 'function' ? a : b;
       const name = 'sp' + (++sp);
       await db.exec('savepoint ' + name);
       try { const out = await fn(tx); await db.exec('release savepoint ' + name); return out; }
@@ -91,7 +93,7 @@ test('counting: once per settled hand, humans only, never timeouts or bots; erro
     assert.equal(progress.reduce((sum, r) => sum + r.progress, 0), before, 'timeouts and bots do not count');
 
     const failing = { ...tx, savepoint: tx.savepoint, unsafe: async (q, p) => { if (q.includes('poker_record_settled_hand')) throw Object.assign(new Error('boom'), { code: 'XX000' }); return tx.unsafe(q, p); } };
-    failing.savepoint = async (name, fn) => tx.savepoint(name, () => fn(failing));
+    failing.savepoint = async (a, b) => { const fn = typeof a === 'function' ? a : b; return tx.savepoint('f', () => fn(failing)); };
     await act(tx, 'h3');
     const logs = [];
     const result = await recordSettledHandProgress({ tx: failing, tableId: TABLE, auditMeta: hand('h3', 30, 10), klog: (k) => logs.push(k) });
@@ -113,7 +115,7 @@ test('settings backoff covers missing migrations but a transient read failure is
     resetSettledHandProgressForTests();
     let reads = 0;
     const tx = {
-      savepoint: (_name, fn) => fn(tx),
+      savepoint: (fn) => fn(tx),
       unsafe: async (q) => {
         if (!q.includes('progress_settings')) return [];
         if (++reads === 1) throw Object.assign(new Error('settings unavailable'), { code });
@@ -141,6 +143,22 @@ test('missions keep counting when the achievements migration is not applied yet 
     assert.ok(r.missions > 0, 'missions counted');
     assert.deepEqual(r.errors, [], 'a feature whose migration is missing is skipped up front, without per-player exceptions');
   } finally { await db.close(); }
+});
+
+test('a transient settings read error is not cached as off', async () => {
+  resetSettledHandProgressForTests();
+  let reads = 0;
+  const tx = { savepoint: (fn) => fn(tx), unsafe: async (q) => {
+    if (!q.includes('progress_settings')) return [{ result: { counted: 0, errors: [] } }];
+    reads++;
+    return [{ settings: reads === 1 ? { missions: false, achievements: false, errors: ['mission:55P03'] } : { missions: true, achievements: false, errors: [] } }];
+  } };
+  const logs = [];
+  await recordSettledHandProgress({ tx, tableId: TABLE, auditMeta: hand('t1', 30, 10), nowMs: 1000, klog: (k) => logs.push(k) });
+  await recordSettledHandProgress({ tx, tableId: TABLE, auditMeta: hand('t2', 30, 10), nowMs: 2000 });
+  assert.equal(reads, 2, 'the next hand re-reads the settings instead of trusting the failed read for 60 s');
+  assert.deepEqual(logs, ['ws_settled_hand_progress_failed']);
+  resetSettledHandProgressForTests();
 });
 
 test('disabled missions count nothing and the API reports them off', async () => {
