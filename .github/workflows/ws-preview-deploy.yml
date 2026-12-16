@@ -324,6 +324,8 @@ jobs:
           WS_RELEASE_AGENT_VAR: ${{ vars.WS_RELEASE_AGENT }}
           WS_PREVIEW_AGENT_DEPLOY_ENABLED_VAR: ${{ vars.WS_PREVIEW_AGENT_DEPLOY_ENABLED }}
           WS_PREVIEW_AGENT_AUTO_MAIN_ENABLED_VAR: ${{ vars.WS_PREVIEW_AGENT_AUTO_MAIN_ENABLED }}
+          # Authenticated read: unauthenticated API calls from shared hosted runners hit the 60/h IP limit (403).
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test "$GITHUB_ACTOR_LOGIN" != "$GITHUB_REPO_OWNER"
@@ -333,7 +335,7 @@ jobs:
           test "$GITHUB_ACTOR_LOGIN" = "$WS_RELEASE_AGENT_VAR"
           test "$GITHUB_TRIGGERING_ACTOR_LOGIN" = "$WS_RELEASE_AGENT_VAR"
           [[ "$PREVIEW_DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]
-          curl -q -fsS --max-time 15 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/compare/$PREVIEW_DEPLOY_SHA...main" | jq -e '
+          curl -q -fsS --max-time 15 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/compare/$PREVIEW_DEPLOY_SHA...main" | jq -e '
             .status == "ahead" or .status == "identical"
           ' >/dev/null
 
