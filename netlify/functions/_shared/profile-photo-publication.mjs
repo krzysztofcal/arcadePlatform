@@ -11,11 +11,14 @@ export function googlePhotoEnabled(env = process.env) {
 
 // Avatar keys whose Google photo may be shown: consent granted, the imported key is still the profile's avatar and
 // the user did not choose a catalog avatar since. Read failures show the Arcade avatar instead of failing the page.
+// #1305: with deps.viewerId, a Google photo is never shown across a block in either direction (same rule as the
+// Poker table photo endpoint); catalog avatars, names and rankings stay visible.
 export async function publishedPhotoKeys(userIds, deps = {}) {
   const keys = new Map();
   if (!googlePhotoEnabled(deps.env || process.env)) return keys;
   const ids = [...new Set((userIds || []).filter((id) => typeof id === "string" && UUID_RE.test(id)))];
   if (!ids.length) return keys;
+  const viewerId = typeof deps.viewerId === "string" && UUID_RE.test(deps.viewerId) ? deps.viewerId : null;
   try {
     const rows = await (deps.executeSql || executeSql)(
       `select p.user_id::text as user_id, p.avatar_key from public.user_profiles p
@@ -24,8 +27,11 @@ export async function publishedPhotoKeys(userIds, deps = {}) {
          and p.google_photo_suppressed = false and p.public_profile_blocked = false
          and exists(select 1 from storage.buckets where id='profile-avatar-uploads' and public=false)
          and not exists(select 1 from private.ugc_avatar_holds h where h.user_id=p.user_id)
-         and not exists(select 1 from public.account_deletion_requests d where d.old_user_id=p.user_id);`,
-      [ids],
+         and not exists(select 1 from public.account_deletion_requests d where d.old_user_id=p.user_id)${viewerId ? `
+         and not exists(select 1 from private.user_blocks b
+           where (b.blocker_user_id=p.user_id and b.blocked_user_id=$2::uuid)
+              or (b.blocker_user_id=$2::uuid and b.blocked_user_id=p.user_id))` : ""};`,
+      viewerId ? [ids, viewerId] : [ids],
     );
     for (const row of rows || []) if (KEY_RE.test(String(row.avatar_key || ""))) keys.set(row.user_id, row.avatar_key);
   } catch (error) {

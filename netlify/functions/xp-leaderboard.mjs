@@ -41,7 +41,7 @@ function createXpLeaderboardHandler(deps = {}) {
         return json(429, { ...cors, "cache-control": "no-store", "retry-after": "60" }, { error: "rate_limit_exceeded" });
       }
       options = parseLeaderboardQuery(event.queryStringParameters || {});
-      const result = await readPage(options);
+      const result = await readPage(options, { viewerId: auth.userId });
       klog("xp_leaderboard_read", {
         period: options.period,
         status: 200,

@@ -65,7 +65,7 @@ function createProfilePublicHandler(deps = {}) {
       const unavailable = xpStoreUnavailableResponse(cors);
       if (unavailable) return unavailable;
       if (!await allowRead(event)) return json(429, cors, { error: "rate_limit_exceeded" });
-      const [profile] = await attachPhotos([await findProfile(event.queryStringParameters?.handle)]);
+      const [profile] = await attachPhotos([await findProfile(event.queryStringParameters?.handle)], { viewerId: auth.userId });
       if (!profile || profile.publicProfileBlocked === true) return json(404, { ...cors, "cache-control": "no-store" }, { error: "not_found" });
       const xpResult = await getPublicXp(profile.userId);
       const xpValue = typeof xpResult === "object" ? xpResult?.totalXp : xpResult;

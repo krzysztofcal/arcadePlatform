@@ -139,6 +139,14 @@ test("an explicit import proves the Google account, stores a normalized copy tra
 
   const keys = await publishedPhotoKeys([id], net.deps);
   assert.equal(keys.get(id), profile.avatar_key);
+  // #1305: across a block (either direction) the Google photo is not published to that viewer; others still see it.
+  await env.executeSql("create table if not exists private.user_blocks(blocker_user_id uuid not null, blocked_user_id uuid not null, primary key(blocker_user_id, blocked_user_id))");
+  const blocked = randomUUID(), blocker = randomUUID(), stranger = randomUUID();
+  await env.executeSql("insert into private.user_blocks values ($1, $2), ($3, $1)", [id, blocked, blocker]);
+  assert.equal((await publishedPhotoKeys([id], { ...net.deps, viewerId: blocked })).size, 0, 'the person I blocked does not get my photo');
+  assert.equal((await publishedPhotoKeys([id], { ...net.deps, viewerId: blocker })).size, 0, 'someone who blocked me does not get my photo');
+  assert.equal((await publishedPhotoKeys([id], { ...net.deps, viewerId: stranger })).get(id), profile.avatar_key, 'unblocked viewers still see it');
+  assert.equal((await publishedPhotoKeys([id], { ...net.deps, viewerId: 'not-a-uuid' })).get(id), profile.avatar_key, 'an invalid viewer id is ignored, not trusted');
   assert.equal((await publishedPhotoKeys([id], { ...net.deps, env: {} })).size, 0, "nothing is published while the flag is off");
   process.env.SUPABASE_URL = "https://test.supabase.co";
   const base = { userId: id, handle: "player-1", displayName: "Player 1", avatarKey: profile.avatar_key, avatarVariant: "fox-blue" };
