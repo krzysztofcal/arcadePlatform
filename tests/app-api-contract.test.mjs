@@ -156,10 +156,19 @@ test('profile-public keeps its fields for installed apps; achievements are addit
     findPublicProfile: async () => ({ userId: id, handle: 'player-1', displayName: 'Player 1', avatarVariant: 'fox-blue', publicProfileBlocked: false }),
     attachPublishedPhotos: async (list) => list, getUserXpTotal: async () => 120 };
   const event = { httpMethod: 'GET', headers: { origin: ORIGIN, authorization: 'Bearer t' }, queryStringParameters: { handle: 'player-1' } };
-  const off = JSON.parse((await createProfilePublicHandler({ ...base, readPublicAchievements: async () => null })(event)).body);
-  const on = JSON.parse((await createProfilePublicHandler({ ...base, readPublicAchievements: async () => [{ code: 'first_win', icon: '🏆', name: { en: 'First win', pl: 'Pierwsza wygrana' }, unlockedAt: '2026-12-16T12:00:00.000Z' }] })(event)).body);
-  for (const key of Object.keys(off)) assert.deepEqual(on[key], off[key], key + ' unchanged');
-  assert.equal('achievements' in off, false);
-  assert.equal(on.achievementsCount, on.achievements.length);
-  assert.deepEqual(Object.keys(on.achievements[0]).sort(), ['code', 'icon', 'name', 'unlockedAt']);
+  const offRes = await createProfilePublicHandler({ ...base, readPublicAchievements: async () => null })(event);
+  const onRes = await createProfilePublicHandler({ ...base, readPublicAchievements: async () => [{ code: 'first_win', icon: '🏆', name: { en: 'First win', pl: 'Pierwsza wygrana' }, unlockedAt: '2026-12-16T12:00:00.000Z' }] })(event);
+  assert.equal(offRes.statusCode, 200);
+  assert.equal(onRes.statusCode, 200);
+  const off = JSON.parse(offRes.body);
+  const on = JSON.parse(onRes.body);
+  // The installed-app contract (as on main before #803): exactly these fields for this sample.
+  const expected = { handle: 'player-1', displayName: 'Player 1', avatar: { type: 'default', variant: 'fox-blue' }, xp: 120, level: off.level };
+  assert.deepEqual(off, expected);
+  assert.ok(Number.isInteger(off.level) && off.level >= 1);
+  const { achievements, achievementsCount, ...onBase } = on;
+  assert.deepEqual(onBase, expected, 'enabling achievements adds fields only');
+  assert.equal('achievements' in off || 'achievementsCount' in off, false);
+  assert.equal(achievementsCount, achievements.length);
+  assert.deepEqual(Object.keys(achievements[0]).sort(), ['code', 'icon', 'name', 'unlockedAt']);
 });

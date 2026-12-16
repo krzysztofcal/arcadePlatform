@@ -1609,7 +1609,7 @@
     {
       "file": "20261216200000_poker_achievements.sql",
       "version": "20261216200000",
-      "sha256": "b35627a5a0d51531eeabbea4989f72c34a10d9efd17c327a0d4005efe0be8df0",
+      "sha256": "362861bf076664a519be1a1b90a8e5c7b82eebc7f30ae9debb25636398dbb4d1",
       "category": "needs-production-equivalent",
       "purpose": "#803 poker achievements: settings (disabled), catalog (15), player stats, achievements, hand guard and record-hand function. Separate Stage apply and Production equivalent require OWNER approval."
     }

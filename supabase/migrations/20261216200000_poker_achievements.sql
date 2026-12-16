@@ -23,8 +23,8 @@ create table private.poker_achievement_catalog (
 -- big blinds for big_pot; CH for bankroll. Bankroll achievements are private (public = false).
 insert into private.poker_achievement_catalog(code,kind,threshold,hidden,public,sort,icon,name_en,name_pl,desc_en,desc_pl) values
  ('first_win','wins',1,false,true,10,'🏆','First win','Pierwsza wygrana','Win your first pot.','Wygraj pierwszą pulę.'),
- ('wins_10','wins',10,false,true,20,'🥉','Winner','Zwycięzca','Win 10 pots.','Wygraj 10 pul.'),
- ('wins_100','wins',100,false,true,30,'🥇','Pot collector','Kolekcjoner pul','Win 100 pots.','Wygraj 100 pul.'),
+ ('wins_10','wins',10,false,true,20,'🥉','Winner','Zwycięzca','Win at least one pot in 10 hands.','Wygraj co najmniej jedną pulę w 10 rozdaniach.'),
+ ('wins_100','wins',100,false,true,30,'🥇','Pot collector','Kolekcjoner pul','Win at least one pot in 100 hands.','Wygraj co najmniej jedną pulę w 100 rozdaniach.'),
  ('first_showdown_win','showdown_wins',1,false,true,40,'🃏','Show them','Karty na stół','Win a pot at showdown.','Wygraj pulę w showdownie.'),
  ('hands_10','hands_played',10,false,true,50,'🎲','Getting started','Na rozgrzewkę','Play 10 hands.','Rozegraj 10 rozdań.'),
  ('hands_100','hands_played',100,false,true,60,'♠️','Regular','Stały bywalec','Play 100 hands.','Rozegraj 100 rozdań.'),
