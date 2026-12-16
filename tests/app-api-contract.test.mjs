@@ -15,7 +15,8 @@ test('app-compat: dormant by default, blocks only below an OWNER-set minimum, ne
   try {
     await db.exec('create role anon;create role authenticated;create role service_role;');
     await db.exec(await read('supabase/migrations/20261216120000_app_compat_policy.sql'));
-    const handler = createAppCompatHandler({ executeSql: async q => (await db.query(q)).rows });
+    let clock = 0, reads = 0;
+    const handler = createAppCompatHandler({ now: () => clock, executeSql: async q => { reads++; return (await db.query(q)).rows; } });
     const get = versionCode => handler({ httpMethod: 'GET', headers: { origin: ORIGIN }, queryStringParameters: { versionCode } });
     const body = response => JSON.parse(response.body);
 
@@ -25,6 +26,9 @@ test('app-compat: dormant by default, blocks only below an OWNER-set minimum, ne
     assert.equal(unset.headers['cache-control'], 'no-store');
 
     await db.exec('update private.app_compat_policy set min_supported_version_code=20 where singleton');
+    assert.equal(body(await get('17')).supported, true, 'a warm instance reuses the value for up to 60 s');
+    assert.equal(reads, 1);
+    clock += 60_000;
     assert.deepEqual(body(await get('17')), { minSupportedVersionCode: 20, supported: false });
     assert.deepEqual(body(await get('20')), { minSupportedVersionCode: 20, supported: true });
     assert.equal(body(await get('nonsense')).supported, true, 'an unreadable versionCode is never blocked by the server answer');
