@@ -1,0 +1,147 @@
+// #798: daily missions — counting once per settled hand (WS) and paying once per mission (Netlify), on the real migration.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from '@electric-sql/pglite';
+import './_setup/xp-test-env.mjs';
+import { missionHandFacts, recordMissionProgress, resetMissionCacheForTests } from '../ws-server/poker/persistence/mission-progress.mjs';
+import { readMissions, claimMission, createPokerMissionsHandler } from '../netlify/functions/poker-missions.mjs';
+
+const USER = '11111111-1111-4111-8111-111111111111';
+const BOT = '22222222-2222-4222-8222-222222222222';
+const TABLE = '33333333-3333-4333-8333-333333333333';
+
+async function setup({ enabled = true } = {}) {
+  const db = new PGlite();
+  await db.exec(`create role anon; create role authenticated; create role service_role; create schema auth;
+    create table auth.users(id uuid primary key);
+    create table public.poker_tables(id uuid primary key, stakes jsonb not null default '{}'::jsonb);
+    create table public.poker_actions(id bigserial primary key, table_id uuid, user_id uuid, action_type text, hand_id text, meta jsonb);
+    create table public.chips_accounts(user_id uuid, account_type text, status text);
+    insert into auth.users values ('${USER}'), ('${BOT}');
+    insert into public.poker_tables values ('${TABLE}', '{"sb":5,"bb":10}');
+    insert into public.chips_accounts values ('${USER}', 'USER', 'active');`);
+  await db.exec(await readFile(new URL('../supabase/migrations/20261216150000_poker_daily_missions.sql', import.meta.url), 'utf8'));
+  if (enabled) await db.exec('update private.poker_mission_settings set enabled = true');
+  // postgres.js-like transaction adapter (savepoint support) over PGlite.
+  let sp = 0;
+  const tx = {
+    unsafe: async (q, p = []) => (await db.query(q, p)).rows,
+    savepoint: async (_name, fn) => {
+      const name = 'sp' + (++sp);
+      await db.exec('savepoint ' + name);
+      try { const out = await fn(tx); await db.exec('release savepoint ' + name); return out; }
+      catch (error) { await db.exec('rollback to savepoint ' + name); throw error; }
+    }
+  };
+  await db.exec('begin');
+  return { db, tx };
+}
+
+const hand = (handId, payout, contribution, { folded = false, reason = 'computed', winners = [USER] } = {}) => ({
+  handId, reason, winners,
+  participants: [{ userId: USER, folded, payout, contribution }, { userId: BOT, folded: true, payout: 0, contribution: 10 }]
+});
+async function act(tx, handId, source = 'human', userId = USER) {
+  await tx.unsafe("insert into public.poker_actions(table_id, user_id, action_type, hand_id, meta) values ($1, $2, 'CALL', $3, $4::jsonb)",
+    [TABLE, userId, handId, JSON.stringify({ source })]);
+}
+
+test('hand facts: win, showdown and net follow the settlement audit', () => {
+  assert.deepEqual(missionHandFacts({ participant: { userId: USER, payout: 300, contribution: 100 }, auditMeta: { reason: 'computed', winners: [USER] } }), { won: true, showdown: true, net: 200 });
+  assert.deepEqual(missionHandFacts({ participant: { userId: USER, folded: true, payout: 0, contribution: 20 }, auditMeta: { reason: 'computed', winners: [BOT] } }), { won: false, showdown: false, net: -20 });
+  assert.equal(missionHandFacts({ participant: { userId: USER, payout: 40, contribution: 10 }, auditMeta: { reason: 'all_folded', winners: [] } }).won, true, 'last player standing wins');
+  assert.equal(missionHandFacts({ participant: { userId: USER, payout: 10, contribution: 10 }, auditMeta: { reason: 'all_folded', winners: [] } }).won, false, 'a returned bet is not a win');
+});
+
+test('assignment: one easy, one medium, one hard of distinct kinds, stable per user and day', async () => {
+  const { db, tx } = await setup();
+  try {
+    await tx.unsafe("select private.poker_mission_assign($1::uuid, '2026-12-20'::date)", [USER]);
+    await tx.unsafe("select private.poker_mission_assign($1::uuid, '2026-12-20'::date)", [USER]);
+    const rows = await tx.unsafe("select slot, kind, difficulty, reward from public.poker_mission_days where user_id = $1 order by slot", [USER]);
+    assert.deepEqual(rows.map((r) => r.difficulty), ['easy', 'medium', 'hard']);
+    assert.deepEqual(rows.map((r) => r.reward), [50, 100, 150]);
+    assert.equal(new Set(rows.map((r) => r.kind)).size, 3);
+  } finally { await db.close(); }
+});
+
+test('counting: once per settled hand, humans only, never timeouts or bots; errors never fail the settlement', async () => {
+  const { db, tx } = await setup();
+  try {
+    resetMissionCacheForTests();
+    await act(tx, 'h1');
+    await recordMissionProgress({ tx, tableId: TABLE, auditMeta: hand('h1', 30, 10) });
+    await recordMissionProgress({ tx, tableId: TABLE, auditMeta: hand('h1', 30, 10) });
+    let progress = await tx.unsafe("select kind, progress from public.poker_mission_days where user_id = $1", [USER]);
+    // A won showdown hand (net 2 BB) advances hands_played, hands_won and showdowns by exactly 1, big_pot not at all.
+    const expected = progress.filter((r) => r.kind !== 'big_pot').length;
+    const somePlayed = progress.reduce((sum, r) => sum + r.progress, 0);
+    assert.equal(somePlayed, expected, 'each matching mission advanced exactly once (replay ignored)');
+    assert.ok(progress.every((r) => r.kind === 'big_pot' ? r.progress === 0 : r.progress === 1));
+
+    await act(tx, 'h2', 'timeout');
+    await act(tx, 'h2', 'bot_autoplay', BOT);
+    const before = somePlayed;
+    await recordMissionProgress({ tx, tableId: TABLE, auditMeta: hand('h2', 30, 10) });
+    progress = await tx.unsafe("select progress from public.poker_mission_days where user_id = $1", [USER]);
+    assert.equal(progress.reduce((sum, r) => sum + r.progress, 0), before, 'timeouts and bots do not count');
+
+    const failing = { ...tx, savepoint: tx.savepoint, unsafe: async (q, p) => { if (q.includes('poker_mission_record_hand')) throw Object.assign(new Error('boom'), { code: 'XX000' }); return tx.unsafe(q, p); } };
+    failing.savepoint = async (name, fn) => tx.savepoint(name, () => fn(failing));
+    await act(tx, 'h3');
+    const logs = [];
+    const result = await recordMissionProgress({ tx: failing, tableId: TABLE, auditMeta: hand('h3', 30, 10), klog: (k) => logs.push(k) });
+    assert.equal(result.ok, false);
+    assert.deepEqual(logs, ['ws_mission_progress_failed']);
+    assert.equal((await tx.unsafe('select 1 as ok'))[0].ok, 1, 'the surrounding settlement transaction is still usable');
+  } finally { await db.close(); }
+});
+
+test('disabled missions count nothing and the API reports them off', async () => {
+  const { db, tx } = await setup({ enabled: false });
+  try {
+    resetMissionCacheForTests();
+    await act(tx, 'h1');
+    await recordMissionProgress({ tx, tableId: TABLE, auditMeta: hand('h1', 30, 10) });
+    assert.equal((await tx.unsafe('select count(*)::int as n from public.poker_mission_days'))[0].n, 0);
+    assert.equal((await readMissions(tx, USER)).enabled, false);
+    await assert.rejects(claimMission(tx, USER, 1, { assertAccountActive: async () => {} }), /missions_disabled/);
+  } finally { await db.close(); }
+});
+
+test('claims: pay once per completed mission, then the all-three bonus; never more than 400 CH a day', async () => {
+  const { db, tx } = await setup();
+  try {
+    const payments = [];
+    const deps = { assertAccountActive: async () => {}, postTransaction: async (t) => { payments.push(t); return { transaction: { id: '44444444-4444-4444-8444-44444444444' + payments.length }, account: { balance: 1000 } }; } };
+    const view = await readMissions(tx, USER);
+    assert.equal(view.missions.length, 3);
+    await assert.rejects(claimMission(tx, USER, 1, deps), /mission_not_complete/);
+    await tx.unsafe("update public.poker_mission_days set progress = target, completed_at = now() where user_id = $1", [USER]);
+    await assert.rejects(claimMission(tx, USER, 'all', deps), /mission_not_complete/);
+    for (const slot of [1, 2, 3]) assert.equal((await claimMission(tx, USER, slot, deps)).claimed, true);
+    await assert.rejects(claimMission(tx, USER, 2, deps), /already_claimed/);
+    assert.equal((await readMissions(tx, USER)).allBonus.claimable, true);
+    assert.equal((await claimMission(tx, USER, 'all', deps)).amount, 100);
+    await assert.rejects(claimMission(tx, USER, 'all', deps), /already_claimed/);
+    assert.deepEqual(payments.map((p) => p.entries[0].amount), [50, 100, 150, 100]);
+    assert.equal(payments.reduce((sum, p) => sum + p.entries[0].amount, 0), 400);
+    assert.ok(payments.every((p) => p.txType === 'PROMO_BONUS' && p.entries[0].amount + p.entries[1].amount === 0));
+    assert.equal(new Set(payments.map((p) => p.idempotencyKey)).size, 4);
+    await tx.unsafe('update private.poker_mission_settings set daily_cap = 50');
+    await tx.unsafe("update public.poker_mission_days set claimed_at = null where user_id = $1 and slot = 3", [USER]);
+    await assert.rejects(claimMission(tx, USER, 3, deps), /daily_cap_reached/);
+  } finally { await db.close(); }
+});
+
+test('endpoint: auth, origin, strict body', async () => {
+  const handler = createPokerMissionsHandler({ env: { CHIPS_ENABLED: '1' }, verifySupabaseJwt: async () => ({ valid: true, userId: USER }), beginSql: async () => { throw new Error('should not reach db'); } });
+  const event = (method, body) => ({ httpMethod: method, headers: { origin: 'https://arcade.test', authorization: 'Bearer t' }, body });
+  assert.equal((await handler(event('POST', JSON.stringify({ slot: 4 })))).statusCode, 400);
+  assert.equal((await handler(event('POST', JSON.stringify({ slot: 1, userId: BOT })))).statusCode, 400);
+  assert.equal((await handler(event('POST', '{'))).statusCode, 400);
+  assert.equal((await handler({ ...event('GET'), headers: { origin: 'https://evil.invalid' } })).statusCode, 403);
+  const anon = createPokerMissionsHandler({ env: { CHIPS_ENABLED: '1' }, verifySupabaseJwt: async () => ({ valid: false }) });
+  assert.equal((await anon(event('GET'))).statusCode, 401);
+});
