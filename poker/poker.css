@@ -246,13 +246,9 @@
 
 .poker-progression-roadmap{display:flex; flex-direction:column; gap:6px;}
 
-.poker-progression-row{display:flex; justify-content:space-between; gap:12px; padding:7px 10px; border-radius:8px; background:var(--card-2); color:#e8eeff; font:600 12px Poppins, sans-serif;}
 
-.poker-progression-row--locked{opacity:.55;}
 
-.poker-progression-row--unavailable{border:1px solid rgba(247,201,72,.2);}
 
-.poker-progression-row__detail{color:var(--muted); text-align:right;}
 body.mobile-poker-navigation:has(#pokerProgressionView:not([hidden])) .shell{padding-top:0;row-gap:0;}
 body.mobile-poker-navigation .poker-page:has(#pokerProgressionView:not([hidden])){padding:0 2px 80px;}
 .mobile-progress{--mint:#54e5bb;font-variant-numeric:tabular-nums;font-family:system-ui,sans-serif;}
@@ -471,30 +467,30 @@ body.poker-lobby .poker-table-row .d{color:var(--mu);font-size:13px;margin-top:2
 body.poker-lobby .poker-table-row .poker-btn--primary{background:var(--ac);border-color:var(--ac);color:var(--ink);font-weight:700;}
 body.poker-lobby .poker-table-row .poker-btn--secondary{background:transparent;border-color:var(--bd);color:var(--tx);}
 body.poker-lobby .poker-table-row .poker-btn--secondary:hover:not(:disabled){background:var(--glow);border-color:var(--ac);}
-/* Android table cards. Preserve the list order and the actual button target. */
-body.mobile-poker-navigation #pokerTablesContent > .card{padding:0!important;background:none;border:0;box-shadow:none;}
-body.mobile-poker-navigation #pokerTableList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,264px),1fr));gap:10px;}
-body.mobile-poker-navigation #pokerTableList .poker-table-row{display:grid;grid-template-columns:90px minmax(0,1.3fr) minmax(0,1fr);grid-template-areas:"felt buy blinds" "state state id" "action action action";gap:8px;padding:12px;background:linear-gradient(125deg,#142c2c,var(--sf) 60%);border:1px solid var(--bd);border-radius:16px;opacity:1;}
-body.mobile-poker-navigation #pokerTableList .poker-table-row span{width:auto;min-width:0;overflow-wrap:anywhere;color:var(--tx);}
-body.mobile-poker-navigation #pokerTableList .poker-table-row .buy-in{grid-area:buy;font-size:18px;font-weight:800;}
-body.mobile-poker-navigation #pokerTableList .poker-table-row .stakes{grid-area:blinds;font-size:17px;font-weight:700;}
-body.mobile-poker-navigation #pokerTableList small{display:block;color:var(--mu);font:500 13px/1.4 Poppins,sans-serif;}
-body.mobile-poker-navigation #pokerTableList .poker-table-row .seats{grid-area:felt;display:grid;place-items:center;position:relative;margin:6px;width:74px;height:42px;border-radius:50%;border:2px solid #4d9881;background:radial-gradient(#155847,#103329);box-shadow:0 0 0 3px #283e43;font-size:14px;}
-body.mobile-poker-navigation #pokerTableList .seats i{position:absolute;width:11px;height:11px;transform:translate(-50%,-50%);border:2px solid #8195a5;border-radius:50%;background:var(--sf);}
-body.mobile-poker-navigation #pokerTableList .seats i.occupied{background:var(--ac);border-color:#0a322a;}
-body.mobile-poker-navigation #pokerTableList .poker-table-row .status{grid-area:state;color:var(--mu);}
-body.mobile-poker-navigation #pokerTableList .poker-table-row .tid{grid-area:id;justify-self:end;color:var(--mu);font-size:12px;}
-body.mobile-poker-navigation #pokerTableList .poker-btn{grid-area:action;width:100%;margin:0;align-self:end;background:var(--ac);color:var(--ink);font:700 14px/1.25 Poppins,sans-serif;border:1px solid transparent;border-radius:12px;}
-body.mobile-poker-navigation #pokerTableList .poker-btn:disabled{background:var(--sf2);color:var(--mu);border-color:var(--bd);opacity:1;}
-body.mobile-poker-navigation #pokerTableList .poker-table-row.poker-table-row--view-only{grid-template-areas:"felt buy blinds" "state state id" "note note note" "action action action";}
-body.mobile-poker-navigation #pokerTableList .poker-table-row__note{grid-area:note;margin:0;font:500 12px/1.35 Poppins,sans-serif;color:var(--mu);}
-body.mobile-poker-navigation #pokerTableList .poker-btn.poker-btn--secondary{background:transparent;color:var(--tx);border:1px solid var(--bd);}
-body.mobile-poker-navigation #pokerTableList .poker-btn.poker-btn--secondary:hover:not(:disabled){background:var(--glow);border-color:var(--ac);}
+/* Lobby table cards (web and Android). Preserve the list order and the actual button target. */
+body.poker-lobby #pokerTablesContent > .card{padding:0!important;background:none;border:0;box-shadow:none;}
+body.poker-lobby #pokerTableList{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,264px),1fr));gap:10px;}
+body.poker-lobby #pokerTableList .poker-table-row{display:grid;grid-template-columns:90px minmax(0,1.3fr) minmax(0,1fr);grid-template-areas:"felt buy blinds" "state state id" "action action action";gap:8px;padding:12px;background:linear-gradient(125deg,#142c2c,var(--sf) 60%);border:1px solid var(--bd);border-radius:16px;opacity:1;}
+body.poker-lobby #pokerTableList .poker-table-row span{width:auto;min-width:0;overflow-wrap:anywhere;color:var(--tx);}
+body.poker-lobby #pokerTableList .poker-table-row .buy-in{grid-area:buy;font-size:18px;font-weight:800;}
+body.poker-lobby #pokerTableList .poker-table-row .stakes{grid-area:blinds;font-size:17px;font-weight:700;}
+body.poker-lobby #pokerTableList small{display:block;color:var(--mu);font:500 13px/1.4 Poppins,sans-serif;}
+body.poker-lobby #pokerTableList .poker-table-row .seats{grid-area:felt;display:grid;place-items:center;position:relative;margin:6px;width:74px;height:42px;border-radius:50%;border:2px solid #4d9881;background:radial-gradient(#155847,#103329);box-shadow:0 0 0 3px #283e43;font-size:14px;}
+body.poker-lobby #pokerTableList .seats i{position:absolute;width:11px;height:11px;transform:translate(-50%,-50%);border:2px solid #8195a5;border-radius:50%;background:var(--sf);}
+body.poker-lobby #pokerTableList .seats i.occupied{background:var(--ac);border-color:#0a322a;}
+body.poker-lobby #pokerTableList .poker-table-row .status{grid-area:state;color:var(--mu);}
+body.poker-lobby #pokerTableList .poker-table-row .tid{grid-area:id;justify-self:end;color:var(--mu);font-size:12px;}
+body.poker-lobby #pokerTableList .poker-btn{grid-area:action;width:100%;margin:0;align-self:end;background:var(--ac);color:var(--ink);font:700 14px/1.25 Poppins,sans-serif;border:1px solid transparent;border-radius:12px;}
+body.poker-lobby #pokerTableList .poker-btn:disabled{background:var(--sf2);color:var(--mu);border-color:var(--bd);opacity:1;}
+body.poker-lobby #pokerTableList .poker-table-row.poker-table-row--view-only{grid-template-areas:"felt buy blinds" "state state id" "note note note" "action action action";}
+body.poker-lobby #pokerTableList .poker-table-row__note{grid-area:note;margin:0;font:500 12px/1.35 Poppins,sans-serif;color:var(--mu);}
+body.poker-lobby #pokerTableList .poker-btn.poker-btn--secondary{background:transparent;color:var(--tx);border:1px solid var(--bd);}
+body.poker-lobby #pokerTableList .poker-btn.poker-btn--secondary:hover:not(:disabled){background:var(--glow);border-color:var(--ac);}
 @media(max-height:400px) and (orientation:landscape){
 body.mobile-poker-navigation:has(#pokerTablesView:not([hidden])) .shell{padding-top:0;row-gap:0;}
 body.mobile-poker-navigation .poker-page:has(#pokerTablesView:not([hidden])){padding-top:0;}
 body.mobile-poker-navigation #pokerTablesContent .sh{margin-bottom:4px!important;}
-body.mobile-poker-navigation #pokerTableList .poker-table-row{padding-block:5px;row-gap:3px;}
+body.poker-lobby #pokerTableList .poker-table-row{padding-block:5px;row-gap:3px;}
 }
 body.poker-lobby .card.state{display:flex;flex-direction:column;align-items:center;text-align:center;gap:12px;padding:32px 20px;}
 body.poker-lobby .card.state .big{font-size:32px;margin-bottom:4px;}
