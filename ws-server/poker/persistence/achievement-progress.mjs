@@ -27,7 +27,9 @@ export function achievementHandFacts({ userId, participant, showdown, bigBlind }
     if (!winners.includes(userId) || folded) continue;
     won = true;
     const amount = Number.isSafeInteger(pot.amount) ? pot.amount : 0;
-    potShare = Math.max(potShare, Math.floor(amount / Math.max(1, winners.length)));
+    // Same split as the payout: winners are in seat order and the first (amount % n) of them get +1 CH.
+    const share = Math.floor(amount / winners.length) + (winners.indexOf(userId) < amount % winners.length ? 1 : 0);
+    potShare = Math.max(potShare, share);
   }
   const showdownWin = won && reason === "computed";
   const hand = showdown?.handsByUserId?.[userId];

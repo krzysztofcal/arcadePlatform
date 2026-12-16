@@ -2,8 +2,24 @@ import { baseHeaders, beginSql, corsHeaders, extractBearerToken, klog, verifySup
 import { CODE_RE, markSeen, readAchievements } from "./_shared/poker-achievements.mjs";
 import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
+const RATE_LIMIT_PER_MIN = 30;
+
+// Per-user limit before any transaction (fails open on a limiter error, like profile-public). Lazy import keeps the
+// XP store out of module load.
+async function allowUserRequest(userId) {
+  try {
+    const { atomicRateLimitIncr } = await import("./_shared/store-upstash.mjs");
+    const { count } = await atomicRateLimitIncr(`kcswh:poker:achievements:${userId}:${Math.floor(Date.now() / 60000)}`, 60);
+    return count <= RATE_LIMIT_PER_MIN;
+  } catch (error) {
+    klog("poker_achievements_rate_limit_failed", { code: error?.code || "error" });
+    return true;
+  }
+}
+
 export function createPokerAchievementsHandler(deps = {}) {
   const env = deps.env || process.env;
+  const allow = deps.allowUserRequest || allowUserRequest;
   const begin = deps.beginSql || beginSql;
   const verifyJwt = deps.verifySupabaseJwt || verifySupabaseJwt;
   return async (event) => {
@@ -19,6 +35,7 @@ export function createPokerAchievementsHandler(deps = {}) {
     if (event.httpMethod !== "GET" && event.httpMethod !== "POST") return reply(405, { error: "method_not_allowed" });
     const auth = await verifyJwt(extractBearerToken(event.headers));
     if (!auth?.valid || !auth.userId) return reply(401, { error: "unauthorized" });
+    if (!(await allow(auth.userId))) return reply(429, { error: "rate_limit_exceeded" });
     try {
       if (event.httpMethod === "GET") {
         const lang = event.queryStringParameters?.lang === "pl" ? "pl" : "en";
