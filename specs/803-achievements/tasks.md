@@ -13,6 +13,7 @@
 - [x] T006 `poker-achievements` GET/POST + bankroll milestones on read (incl. threshold crossed then lost before read); `profile-public` additive fields (list and count both exclude `kind = 'bankroll'`; test a profile with both private and public unlocks; unlocked hidden items carry `icon`); endpoint tests (auth, strict body, hidden locked items are anonymous, seen only for listed codes, no table/hand refs public).
 - [x] T007 [P] Extend `tests/app-api-contract.test.mjs`.
 - [ ] T008 Codex review + self-review; PR A; OWNER GO → DB Stage Apply → WS Preview → enable on Stage → wait 60 s → non-financial API/UI QA → **STOP** for a separate OWNER GO before any gameplay smoke (JOIN/buy-in) → measure p95 settlement disabled vs enabled (SC-002), waiting 60 s after each switch change before sampling; stop on exceed.
+  - Status 2026-12-16: PR A merged (#1574). OWNER GO for the Stage migration given; this PR carries the merged migration for the open-PR Stage apply path.
 
 ## Phase 3: Client (PR B)
 - [ ] T009 `js/achievements.js` shared renderer + icon map; PL/EN texts.
