@@ -89,4 +89,9 @@ Done during planning (Spec Kit Phase 0) on 2026-12-16, against `main` at `d842d8
   4. **Rewards move the bankroll**, so +400 CH/day at most can unlock a higher tier. That makes the lowest multiplayer tier "view only" when a new top tier unlocks, exactly as with the daily bonus or any win. Missions add no new rule; the amounts stay small against the tier steps (100 → 500 → 1,000 → 5,000).
   5. **Fixed rewards are worth more at low tiers** (50 CH = half a 100 CH buy-in, 5% of a 1,000 CH buy-in). This is accepted for v1 because it helps new and low-bankroll players most. Tier-scaled rewards would be a later decision based on data.
   6. **Restricted or slow access classes** do not change counting: if the player can play a hand, it counts; if not, nothing is counted.
+- **Live tier policy (read 2026-12-16, `public.poker_bot_tier_policy`, Production and Stage identical)**: only **100, 500 and 1,000 CH** are enabled; 5,000 through 10,000,000 are disabled. So 1,000 CH is the highest playable buy-in for everyone:
+  - a multiplayer player with ≥ 1,100 CH sees 500 and 1,000, and 100 becomes view only;
+  - single-player offers 100/500/1,000.
+
+  Mission rewards can therefore only move a player between these three tiers. Higher "unlocks" show progress (for example "5,000 CH · requires 5,500") but are not playable until the OWNER enables them.
 - **Decision**: no change to the design. The spec gains edge cases 3 and 4.
