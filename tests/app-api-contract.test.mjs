@@ -1,0 +1,108 @@
+// #1554: installed apps update whenever they want. Server changes stay additive: these are the fields
+// an already-installed Android app reads. Renaming or removing one breaks old APKs; add a new field instead.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import './_setup/xp-test-env.mjs';
+
+const ORIGIN = 'https://arcade.test';
+const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
+
+test('app-compat: dormant by default, blocks only below an OWNER-set minimum, never leaks errors', async () => {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { createAppCompatHandler } = await import('../netlify/functions/app-compat.mjs');
+  const db = new PGlite();
+  try {
+    await db.exec('create role anon;create role authenticated;create role service_role;');
+    await db.exec(await read('supabase/migrations/20261216120000_app_compat_policy.sql'));
+    const handler = createAppCompatHandler({ executeSql: async q => (await db.query(q)).rows });
+    const get = versionCode => handler({ httpMethod: 'GET', headers: { origin: ORIGIN }, queryStringParameters: { versionCode } });
+    const body = response => JSON.parse(response.body);
+
+    const unset = await get('17');
+    assert.equal(unset.statusCode, 200);
+    assert.deepEqual(body(unset), { minSupportedVersionCode: null, supported: true }, 'migration leaves the gate off');
+    assert.equal(unset.headers['cache-control'], 'no-store');
+
+    await db.exec('update private.app_compat_policy set min_supported_version_code=20 where singleton');
+    assert.deepEqual(body(await get('17')), { minSupportedVersionCode: 20, supported: false });
+    assert.deepEqual(body(await get('20')), { minSupportedVersionCode: 20, supported: true });
+    assert.equal(body(await get('nonsense')).supported, true, 'an unreadable versionCode is never blocked by the server answer');
+
+    const failing = createAppCompatHandler({ executeSql: async () => { throw Object.assign(new Error('relation missing'), { code: '42P01' }); } });
+    const down = await failing({ httpMethod: 'GET', headers: { origin: ORIGIN }, queryStringParameters: { versionCode: '17' } });
+    assert.equal(down.statusCode, 503);
+    assert.deepEqual(JSON.parse(down.body), { error: 'unavailable' });
+    assert.equal((await handler({ httpMethod: 'GET', headers: { origin: 'https://evil.invalid' } })).statusCode, 403);
+    assert.equal((await handler({ httpMethod: 'POST', headers: { origin: ORIGIN } })).statusCode, 405);
+  } finally {
+    await db.close();
+  }
+});
+
+test('profile-onboarding GET keeps the Terms fields installed apps read', async () => {
+  const { createOnboardingHandler } = await import('../netlify/functions/profile-onboarding.mjs');
+  const id = '11111111-1111-4111-8111-111111111111';
+  const handler = createOnboardingHandler({
+    verifyGuest: () => ({ ok: false }),
+    verifySupabaseJwt: async () => ({ valid: true, userId: id }),
+    checkFirstWelcomePending: async () => null,
+    beginSql: async fn => fn({ unsafe: async q => q.includes('profile_terms_policy') ? [{ version: '2026-12-15-a5', active: true, variants_enabled: true }] : [] }),
+  });
+  const response = await handler({ httpMethod: 'GET', headers: { origin: ORIGIN, authorization: 'Bearer test' } });
+  assert.equal(response.statusCode, 200);
+  const status = JSON.parse(response.body);
+  assert.equal(status.version, '2026-12-15-a5');
+  assert.equal(status.required, true);
+  assert.equal(status.current, false);
+  assert.ok(Array.isArray(status.avatarVariants));
+  for (const key of ['termsUrl', 'privacyUrl']) assert.equal(typeof status[key], 'string', key);
+});
+
+test('Terms link: local file when bundled, the same version online when the APK lacks it, web unchanged', async () => {
+  const source = await read('js/profile-onboarding.js');
+  const fn = source.slice(source.indexOf(' function termsHref('), source.indexOf('\n }\n', source.indexOf(' function termsHref(')) + 3);
+  const make = win => new Function('window', fn + '\nreturn termsHref;')(win);
+  const app = { MOBILE_POKER_CONFIG: { apiOrigin: 'https://play.kcswh.pl' }, MOBILE_POKER_LEGAL: { terms: ['2026-12-10-a4'] } };
+  assert.equal(make(app)('2026-12-10-a4', 'pl'), '/legal/terms.2026-12-10-a4.pl.html');
+  assert.equal(make(app)('2026-12-15-a5', 'en'), 'https://play.kcswh.pl/legal/terms.2026-12-15-a5.en.html');
+  assert.equal(make(app)('../x?', 'en'), '/legal/terms.../x?.en.html', 'unsafe versions never leave the app');
+  assert.equal(make({})('2026-12-15-a5', 'pl'), '/legal/terms.2026-12-15-a5.pl.html', 'web keeps the relative link');
+});
+
+async function runGate({ answer, online = true, stored = null, versionCode = 17 }) {
+  const source = await read('mobile/poker/runtime.js');
+  const body = source.slice(source.indexOf('  var PLAY_IDS'), source.indexOf("  document.addEventListener('DOMContentLoaded'"));
+  const appended = [], logs = [], requests = [], storage = new Map(stored ? [['mobilePokerCompatOk', stored]] : []);
+  const node = () => ({ attrs: {}, children: [], setAttribute(k, v) { this.attrs[k] = v; }, appendChild(c) { this.children.push(c); }, focus() {} });
+  const document = { documentElement: { lang: 'pl' }, getElementById: id => appended.find(n => n.id === id) || null, createElement: node, body: { appendChild: n => appended.push(n) } };
+  const window = {
+    MOBILE_POKER_BUILD: { versionCode },
+    fetch: async (url, options) => { requests.push({ url, options }); if (answer instanceof Error) throw answer; return { ok: answer.status === 200, json: async () => answer.body }; },
+  };
+  const sessionStorage = { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) };
+  const run = new Function('window', 'document', 'navigator', 'sessionStorage', 'bound', 'config', 'klog', body + '\nreturn checkAppCompat;');
+  run(window, document, { onLine: online }, sessionStorage, { channel: 'production' }, { apiOrigin: 'https://play.kcswh.pl' }, k => logs.push(k))();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  return { screen: appended.find(n => n.id === 'mobileUpdateRequired'), requests, storage, logs };
+}
+
+test('app gate: unset, errors and offline never block; a minimum above this build shows the PL/EN update screen', async () => {
+  const off = await runGate({ answer: { status: 200, body: { minSupportedVersionCode: null, supported: true } } });
+  assert.equal(off.screen, undefined);
+  assert.equal(off.requests[0].url, 'https://play.kcswh.pl/.netlify/functions/app-compat?versionCode=17');
+  assert.equal(off.storage.get('mobilePokerCompatOk'), '17', 'one check per app session');
+  assert.equal((await runGate({ answer: { status: 200, body: {} }, stored: '17' })).requests.length, 0);
+  assert.equal((await runGate({ answer: { status: 503, body: { error: 'unavailable' } } })).screen, undefined);
+  assert.equal((await runGate({ answer: new Error('network') })).screen, undefined);
+  assert.equal((await runGate({ answer: { status: 200, body: { minSupportedVersionCode: 99 } }, online: false })).requests.length, 0);
+  assert.equal((await runGate({ answer: { status: 200, body: { minSupportedVersionCode: 17 } } })).screen, undefined);
+
+  const blocked = await runGate({ answer: { status: 200, body: { minSupportedVersionCode: 18, supported: false } } });
+  assert.ok(blocked.screen, 'update screen shown');
+  assert.equal(blocked.storage.has('mobilePokerCompatOk'), false, 'a blocked build asks again on every page');
+  const [title, , play, offline] = blocked.screen.children;
+  assert.equal(title.textContent, 'Zaktualizuj aplikację');
+  assert.equal(play.href, 'https://play.google.com/store/apps/details?id=pl.kcswh.arcadepoker');
+  assert.equal(offline.href, '/poker/offline/play.html', 'Offline Poker stays reachable');
+});

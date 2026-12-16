@@ -216,10 +216,67 @@
     if (siteFooter && siteFooter.parentNode) siteFooter.parentNode.insertBefore(footer, siteFooter.nextSibling);
     else main.appendChild(footer);
   }
+  // #1554: dormant emergency version gate. Off unless the OWNER sets a minimum on the server.
+  // Fail-open: offline, timeouts, errors or an unset minimum never block anyone. Offline Poker does not load this file.
+  var PLAY_IDS = { production: 'pl.kcswh.arcadepoker', stage: 'pl.kcswh.arcadepoker.stage' };
+  function compatPl(){
+    return (window.I18N && window.I18N.getLang ? window.I18N.getLang() : document.documentElement.lang) === 'pl';
+  }
+  function showUpdateRequired(){
+    if (document.getElementById('mobileUpdateRequired')) return;
+    var pl = compatPl();
+    var screen = document.createElement('div');
+    screen.id = 'mobileUpdateRequired';
+    screen.className = 'mobile-update-required';
+    screen.setAttribute('role', 'alertdialog');
+    screen.setAttribute('aria-modal', 'true');
+    screen.setAttribute('aria-labelledby', 'mobileUpdateRequiredTitle');
+    var title = document.createElement('h1');
+    title.id = 'mobileUpdateRequiredTitle';
+    title.textContent = pl ? 'Zaktualizuj aplikację' : 'Update the app';
+    var text = document.createElement('p');
+    text.textContent = pl
+      ? 'Ta wersja Arcade Poker nie działa już z serwerem. Zaktualizuj aplikację w Google Play. Poker Offline nadal działa.'
+      : 'This version of Arcade Poker no longer works with the server. Update the app in Google Play. Offline Poker still works.';
+    var update = document.createElement('a');
+    update.className = 'mobile-update-required__primary';
+    update.href = 'https://play.google.com/store/apps/details?id=' + (PLAY_IDS[bound.channel] || PLAY_IDS.production);
+    update.textContent = pl ? 'Otwórz Google Play' : 'Open Google Play';
+    var offline = document.createElement('a');
+    offline.className = 'mobile-update-required__secondary';
+    offline.href = '/poker/offline/play.html';
+    offline.textContent = pl ? 'Graj offline' : 'Play offline';
+    screen.appendChild(title);
+    screen.appendChild(text);
+    screen.appendChild(update);
+    screen.appendChild(offline);
+    document.body.appendChild(screen);
+    klog('mobile:update_required');
+    try { update.focus(); } catch (_err){}
+  }
+  function checkAppCompat(){
+    var build = window.MOBILE_POKER_BUILD;
+    if (!build || !Number.isInteger(build.versionCode) || typeof window.fetch !== 'function') return;
+    if (navigator.onLine === false) return;
+    try { if (sessionStorage.getItem('mobilePokerCompatOk') === String(build.versionCode)) return; } catch (_err){}
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = controller ? setTimeout(function(){ controller.abort(); }, 5000) : null;
+    window.fetch(config.apiOrigin + '/.netlify/functions/app-compat?versionCode=' + build.versionCode, { cache: 'no-store', credentials: 'omit', signal: controller ? controller.signal : undefined })
+      .then(function(response){ return response.ok ? response.json() : null; })
+      .then(function(body){
+        var min = body && body.minSupportedVersionCode;
+        if (Number.isInteger(min) && build.versionCode < min) { showUpdateRequired(); return; }
+        // Remember only a positive answer; a blocked build asks again on every page.
+        if (body) { try { sessionStorage.setItem('mobilePokerCompatOk', String(build.versionCode)); } catch (_err){} }
+      })
+      .catch(function(){ klog('mobile:compat_check_skipped'); })
+      .then(function(){ if (timer) clearTimeout(timer); });
+  }
   document.addEventListener('DOMContentLoaded', function(){
     if (window.location.pathname === '/account.html') {
       try { renderBuildFooter(); } catch (_err){ klog('mobile:build_footer_failed'); }
     }
+    try { checkAppCompat(); } catch (_err){ klog('mobile:compat_check_skipped'); }
     try {
       browser = plugin('Browser');
       app = plugin('App');

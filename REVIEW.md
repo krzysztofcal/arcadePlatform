@@ -55,6 +55,7 @@ Do not reopen approved decisions, the fundamental-tests-only policy or the scope
 - **Docs and legal texts:** they match real code behaviour, promise nothing the code does not do, and are versioned correctly. Immutable published legal versions are never edited.
 - **Frontend (WWW and Android WebView):** CSP and SRI pins, `klog` only, ES5 IIFE globals, no regressions on other pages, application dialogs instead of native `alert`/`confirm`/`prompt`.
 - **Netlify functions:** authorization, rate limits, fail-closed errors, idempotency, Supabase egress.
+- **Server contracts used by the Android app (Netlify functions, WS messages):** changes are additive only (`AGENTS.md` → Installed app compatibility). Removing, renaming or changing the meaning of a field, message or error code that an installed app reads is P1, unless a new field or endpoint keeps the old one working.
 - **WS and poker:** WS is authoritative; check reconnect, event ordering and settlement. Races follow §3.
 - **Migrations and SQL:** forward-only, Stage before Production, no accidental migrations, no player data in review material.
 - **Ops and runbooks:** GO gates, rollback steps, no secrets, approved procedures only.

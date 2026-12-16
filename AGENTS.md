@@ -174,6 +174,16 @@ All application-owned confirmations, alerts, prompts and popups MUST use custom,
 
 This applies to new and modified code. It does not require a wholesale rewrite of historical dialogs.
 
+## Installed app compatibility (mandatory, #1554)
+
+Testers and players update the Android app whenever they want, or never. Google Play does not force updates, and the OWNER does not want forced updates. Every Netlify function, WS message and database read that an installed app uses therefore stays backward compatible:
+
+- Server changes are additive. Existing fields, messages, error codes and their meaning stay as they are.
+- A breaking fix adds a new field or endpoint next to the old one. The old path is removed only when logs or GA4 show that its usage is negligible.
+- `tests/app-api-contract.test.mjs` pins the fields installed apps read. Never weaken it to make a change pass; extend it when the app starts reading a new field.
+- Legal documents stay bundled per APK. An app without the active Terms version opens exactly that version from `apiOrigin` (`js/profile-onboarding.js`).
+- The emergency version gate (`private.app_compat_policy.min_supported_version_code`, `netlify/functions/app-compat.mjs`) stays `NULL`. Only the OWNER sets it, after a GO, in an emergency such as a security bug that forces removal of an old path. It is never a routine update mechanism. The app fails open when offline or on any error.
+
 ---
 
 ## 🏗️ Architecture Overview
