@@ -31,7 +31,7 @@ Done during planning (Spec Kit Phase 0) on 2026-12-16, against `main` at `d842d8
 
 - **Decision**: guests can never reach the counter. A defensive check is still added: count only users with an active personal chips account (`public.chips_accounts` where `user_id = $1 and account_type = 'USER'`, one indexed lookup per counted participant).
 - **Evidence**: guest tables use IDs `guest_table_*` with `economyMode = 'none'` (`table-manager.mjs:1398-1401`, `server.mjs:1683`). `public.poker_actions.table_id` is a `uuid` referencing `poker_tables`, so guest tables never write `HAND_SETTLED` audits.
-- **Follow-up in implementation**: confirm the exact `account_type` value used for user accounts in the ledger tests.
+- **Verified**: user accounts use `account_type = 'USER'` with `user_id` set (`supabase/migrations/20251219000000_chips_schema.sql:86,103`).
 
 ## R5. Showdown
 
