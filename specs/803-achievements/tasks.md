@@ -17,7 +17,7 @@
 ## Phase 3: Client (PR B)
 - [x] T009 `js/achievements.js` shared renderer; PL/EN texts. Icons, names and descriptions come from the API in the request language (hidden ones only after unlock), so the client needs no catalog map.
 - [x] T010 Account card (count, grid, New marks, seen POST); public-profile strip.
-- [ ] T011 Manual verification and screenshots 390×844 and 1280×800 on Stage preview (no new UI rendering tests, REVIEW.md §5; server/contract tests cover behaviour).
+- [x] T011 Manual verification and screenshots 390×844 and 1280×800 on Stage preview (no new UI rendering tests, REVIEW.md §5; server/contract tests cover behaviour). Done 2026-12-16 on Deploy Preview 1586 (Stage, switch already on), account B: Account 3/15, 15 tiles, one seen POST on first view and none on the next; public profile shows 2 (bankroll stays private).
 - [x] T012 Codex review (2 rounds, 0 P1/P2); PR B.
 
 ## Phase 4: Production rollout (each with OWNER GO)
