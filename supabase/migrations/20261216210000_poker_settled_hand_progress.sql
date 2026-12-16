@@ -2,32 +2,35 @@
 -- Before: ~6 statements per feature per hand (~16 ms network each, Nuremberg <-> Paris). After: one call.
 -- Additive: the existing per-feature functions are reused unchanged; nothing is enabled here.
 
--- Settings for the WS cache, tolerant of a feature whose migration is not applied yet (no 42P01), plus whether the
--- recording function can be called directly (exists and is executable by the caller).
+-- Settings for the WS cache, tolerant of a feature whose migration is not applied yet or not readable.
 create or replace function private.poker_settled_hand_progress_settings()
 returns jsonb language plpgsql set search_path = '' as $$
 declare
  v_mission boolean := false;
  v_achievement boolean := false;
+ v_errors text[] := array[]::text[];
 begin
- if to_regclass('private.poker_mission_settings') is not null then
-  execute 'select coalesce((select enabled from private.poker_mission_settings where singleton), false)' into v_mission;
- end if;
- if to_regclass('private.poker_achievement_settings') is not null then
-  execute 'select coalesce((select enabled from private.poker_achievement_settings where singleton), false)' into v_achievement;
- end if;
- return jsonb_build_object(
-  'missions', v_mission,
-  'achievements', v_achievement,
-  'callable', to_regprocedure('private.poker_record_settled_hand(jsonb)') is not null
-    and has_function_privilege('private.poker_record_settled_hand(jsonb)', 'execute'));
+ -- Each feature is read in its own protected block: one unavailable feature never hides the other.
+ begin
+  if to_regclass('private.poker_mission_settings') is not null then
+   execute 'select coalesce((select enabled from private.poker_mission_settings where singleton), false)' into v_mission;
+  end if;
+ exception when others then v_mission := false; v_errors := v_errors || ('mission:' || sqlstate);
+ end;
+ begin
+  if to_regclass('private.poker_achievement_settings') is not null then
+   execute 'select coalesce((select enabled from private.poker_achievement_settings where singleton), false)' into v_achievement;
+  end if;
+ exception when others then v_achievement := false; v_errors := v_errors || ('achievement:' || sqlstate);
+ end;
+ return jsonb_build_object('missions', v_mission, 'achievements', v_achievement, 'errors', v_errors);
 end;
 $$;
 
 -- p_input: { "tableId", "handId", "settledAt", "facts": [{ "userId",
 --   "mission": {"won","showdown","net"}, "achievement": {"won","showdownWin","category","royal","potShare"} }] }
--- computed by the WS server from the settled state (pure, no I/O). Every cast happens inside the protected block,
--- so the call itself cannot fail on its input. The function decides who counts (a manual 'human' accepted action
+-- computed by the WS server from the settled state (pure, no I/O). The WS always wraps the call in a savepoint
+-- (pipelined, one network round trip), so even a failure before entering the function cannot abort the settlement. The function decides who counts (a manual 'human' accepted action
 -- in this hand and an active USER chips account), reads the big blind once, and records each feature in its own
 -- subtransaction; errors are returned, never raised.
 create or replace function private.poker_record_settled_hand(p_input jsonb)
@@ -36,6 +39,8 @@ declare
  v_table uuid;
  v_hand text;
  v_settled_at timestamptz;
+ v_has_mission boolean;
+ v_has_achievement boolean;
  v_bb_text text;
  v_bb_num numeric;
  v_bb integer := 0;
@@ -49,17 +54,23 @@ begin
  begin
   v_table := (p_input->>'tableId')::uuid;
   v_hand := p_input->>'handId';
-  v_settled_at := coalesce((p_input->>'settledAt')::timestamptz, now());
   if v_table is null or v_hand is null or length(v_hand) not between 1 and 200
      or jsonb_typeof(p_input->'facts') is distinct from 'array' then
    return jsonb_build_object('counted', 0, 'errors', array['invalid_input']);
   end if;
-  -- Same interpretation as the former WS helper: a positive whole number (e.g. 10, "10", "10.0", "010").
+  -- Same as the former WS helper (JavaScript Number): a positive whole number written as 10, "10", "10.0",
+  -- "010", "+10" or "1e1"; anything else means "no valid big blind".
   select t.stakes->>'bb' into v_bb_text from public.poker_tables t where t.id = v_table;
-  if v_bb_text ~ '^\s*[0-9]+(\.[0-9]+)?\s*$' then
-   v_bb_num := v_bb_text::numeric;
-   if v_bb_num > 0 and v_bb_num = trunc(v_bb_num) and v_bb_num <= 2147483647 then v_bb := v_bb_num::integer; end if;
+  if v_bb_text ~ '^\s*\+?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]{1,3})?\s*$' then
+   begin
+    v_bb_num := btrim(v_bb_text)::numeric;
+    if v_bb_num > 0 and v_bb_num = trunc(v_bb_num) and v_bb_num <= 2147483647 then v_bb := v_bb_num::integer; end if;
+   exception when others then v_bb := 0;
+   end;
   end if;
+  -- A feature whose migration is not applied yet is skipped up front (no per-player exceptions).
+  v_has_mission := to_regprocedure('private.poker_mission_record_hand(uuid,uuid,text,boolean,boolean,bigint,integer)') is not null;
+  v_has_achievement := to_regprocedure('private.poker_achievement_record_hand(uuid,uuid,text,timestamptz,boolean,boolean,integer,boolean,bigint,integer)') is not null;
   for v_fact in select value from jsonb_array_elements(p_input->'facts') loop
    if coalesce(v_fact->>'userId', '') !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' then continue; end if;
    v_user := (v_fact->>'userId')::uuid;
@@ -76,7 +87,7 @@ begin
     continue;
    end if;
    v_counted := v_counted + 1;
-   begin
+   if v_has_mission then begin
     v_mission := v_mission + coalesce(private.poker_mission_record_hand(
       v_user, v_table, v_hand,
       coalesce((v_fact->'mission'->>'won')::boolean, false),
@@ -85,8 +96,10 @@ begin
       v_bb), 0);
    exception when others or query_canceled then
     v_errors := v_errors || ('mission:' || sqlstate);
-   end;
-   begin
+   end; end if;
+   if v_has_achievement then begin
+    -- The settlement time only matters for achievements; a bad value never affects missions.
+    v_settled_at := coalesce((p_input->>'settledAt')::timestamptz, now());
     v_achievement := v_achievement + coalesce(private.poker_achievement_record_hand(
       v_user, v_table, v_hand, v_settled_at,
       coalesce((v_fact->'achievement'->>'won')::boolean, false),
@@ -97,7 +110,7 @@ begin
       v_bb), 0);
    exception when others or query_canceled then
     v_errors := v_errors || ('achievement:' || sqlstate);
-   end;
+   end; end if;
   end loop;
  exception when others or query_canceled then
   v_errors := v_errors || ('outer:' || sqlstate);

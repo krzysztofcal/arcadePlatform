@@ -9,13 +9,31 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SETTINGS_CACHE_MS = 60_000;
 const SCHEMA_MISSING = new Set(["42P01", "42883", "3F000"]);
 
-// any: at least one feature enabled; callable: the recording function exists and is executable, verified by the
-// settings refresh at most 60 s ago, so it can be called without a savepoint (its input is one jsonb value and
-// every cast happens inside the function's protected block).
-let cache = { any: false, callable: false, at: -Infinity };
+// any: at least one feature enabled (refreshed at most once a minute).
+let cache = { any: false, at: -Infinity };
+let savepointSeq = 0;
 
 export function resetSettledHandProgressForTests() {
-  cache = { any: false, callable: false, at: -Infinity };
+  cache = { any: false, at: -Infinity };
+}
+
+// Always protected, still ~one network round trip: SAVEPOINT, the call and RELEASE are sent together without
+// awaiting each other (postgres.js pipelines them on the transaction connection). Only when something failed is
+// a ROLLBACK TO SAVEPOINT sent, which keeps the settlement transaction usable whatever the error was.
+export async function protectedQuery(tx, query, params = []) {
+  const name = "poker_progress_" + (++savepointSeq);
+  const [begin, call, release] = await Promise.allSettled([
+    tx.unsafe("savepoint " + name),
+    tx.unsafe(query, params),
+    tx.unsafe("release savepoint " + name)
+  ]);
+  if (begin.status === "fulfilled" && call.status === "fulfilled" && release.status === "fulfilled") return call.value;
+  // A failed statement leaves the transaction aborted, so RELEASE fails too: roll back to the savepoint.
+  if (begin.status === "fulfilled" && release.status === "rejected") {
+    await tx.unsafe("rollback to savepoint " + name);
+    await tx.unsafe("release savepoint " + name);
+  }
+  throw (call.status === "rejected" ? call.reason : release.status === "rejected" ? release.reason : begin.reason);
 }
 
 export function settledHandFacts({ auditMeta, state }) {
@@ -36,16 +54,14 @@ export function settledHandFacts({ auditMeta, state }) {
 
 async function refreshSettings(tx, nowMs) {
   if (nowMs - cache.at < SETTINGS_CACHE_MS) return cache;
-  // Once a minute, in a savepoint: tolerant of a feature or this migration not being applied yet.
-  const rows = await tx.savepoint("poker_progress_settings", (sp) => sp.unsafe(
-    "select private.poker_settled_hand_progress_settings() as settings"));
+  const rows = await protectedQuery(tx, "select private.poker_settled_hand_progress_settings() as settings");
   const settings = rows?.[0]?.settings || {};
-  cache = { any: settings.missions === true || settings.achievements === true, callable: settings.callable === true, at: nowMs };
+  cache = { any: settings.missions === true || settings.achievements === true, at: nowMs };
   return cache;
 }
 
 export async function recordSettledHandProgress({ tx, tableId, auditMeta, state, klog = () => {}, nowMs = Date.now() }) {
-  if (!tx || typeof tx.savepoint !== "function" || !UUID_RE.test(String(tableId || "")) || !auditMeta?.handId) {
+  if (!tx || typeof tx.savepoint !== "function" || typeof tx.unsafe !== "function" || !UUID_RE.test(String(tableId || "")) || !auditMeta?.handId) {
     return { ok: true, skipped: true };
   }
   try {
@@ -58,16 +74,14 @@ export async function recordSettledHandProgress({ tx, tableId, auditMeta, state,
       settledAt: typeof state?.handSettlement?.settledAt === "string" ? state.handSettlement.settledAt : null,
       facts
     });
-    const call = (sql) => sql.unsafe("select private.poker_record_settled_hand($1::jsonb) as result", [input]);
-    // Steady state: one round trip. Without a recent "callable" confirmation, protect the call with a savepoint.
-    const rows = settings.callable ? await call(tx) : await tx.savepoint("poker_progress_record", call);
+    const rows = await protectedQuery(tx, "select private.poker_record_settled_hand($1::jsonb) as result", [input]);
     const result = rows?.[0]?.result || {};
     if (Array.isArray(result.errors) && result.errors.length) {
       klog("ws_settled_hand_progress_failed", { tableId, handId: auditMeta.handId, errors: result.errors.slice(0, 4) });
     }
     return { ok: true, ...result };
   } catch (error) {
-    if (SCHEMA_MISSING.has(error?.code)) cache = { any: false, callable: false, at: nowMs };
+    if (SCHEMA_MISSING.has(error?.code)) cache = { any: false, at: nowMs };
     klog("ws_settled_hand_progress_failed", { tableId, handId: auditMeta.handId, code: error?.code || "error" });
     return { ok: false };
   }

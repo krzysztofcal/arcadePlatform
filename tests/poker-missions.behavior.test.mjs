@@ -114,9 +114,10 @@ test('settings backoff covers missing migrations but a transient read failure is
     let reads = 0;
     const tx = {
       savepoint: (_name, fn) => fn(tx),
-      unsafe: async () => {
+      unsafe: async (q) => {
+        if (!q.includes('progress_settings')) return [];
         if (++reads === 1) throw Object.assign(new Error('settings unavailable'), { code });
-        return [{ enabled: false }];
+        return [{ settings: { missions: false, achievements: false } }];
       }
     };
     const count = (nowMs) => recordSettledHandProgress({ tx, tableId: TABLE, auditMeta: hand(String(nowMs), 30, 10), nowMs });
@@ -138,7 +139,7 @@ test('missions keep counting when the achievements migration is not applied yet 
     const r = await recordSettledHandProgress({ tx, tableId: TABLE, auditMeta: hand('p1', 30, 10) });
     assert.equal(r.ok, true);
     assert.ok(r.missions > 0, 'missions counted');
-    assert.ok(r.errors.some((e) => e.startsWith('achievement:42883')), 'missing achievements are reported, not fatal');
+    assert.deepEqual(r.errors, [], 'a feature whose migration is missing is skipped up front, without per-player exceptions');
   } finally { await db.close(); }
 });
 

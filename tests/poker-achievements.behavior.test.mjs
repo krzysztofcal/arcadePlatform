@@ -122,27 +122,30 @@ test('counting: once per hand, unlock time = settledAt, royal also unlocks strai
   } finally { await db.close(); }
 });
 
-test('steady state is exactly one database statement per settled hand (missions + achievements)', async () => {
+test('steady state: one pipelined, savepoint-protected round trip per settled hand (missions + achievements)', async () => {
   const { db, tx } = await setup();
   try {
     await db.exec('update private.poker_mission_settings set enabled = true');
-    let statements = 0;
-    const counting = { unsafe: (q, p) => { statements++; return tx.unsafe(q, p); } };
-    counting.savepoint = (name, fn) => { statements += 2; return tx.savepoint(name, () => fn(counting)); };
+    let statements = 0, inFlight = 0, maxInFlight = 0;
+    const counting = { savepoint: tx.savepoint, unsafe: (q, p) => {
+      statements++; inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+      return tx.unsafe(q, p).finally(() => { inFlight--; });
+    } };
     await act(tx, 'warm');
     await recordSettledHandProgress({ tx: counting, tableId: TABLE, ...hand('warm'), nowMs: 1000 });
-    statements = 0;
+    statements = 0; maxInFlight = 0;
     for (const id of ['s1', 's2', 's3']) {
       await act(tx, id);
       const r = await recordSettledHandProgress({ tx: counting, tableId: TABLE, ...hand(id), nowMs: 2000 });
       assert.equal(r.ok, true);
     }
-    assert.equal(statements, 3, 'one round trip per hand once settings are cached and the function is known');
+    assert.equal(statements, 9, 'savepoint + call + release per hand, nothing else once settings are cached');
+    assert.equal(maxInFlight, 3, 'the three statements are sent together (pipelined), i.e. one network round trip');
     assert.ok((await tx.unsafe('select count(*)::int as n from public.poker_mission_days where user_id = $1', [USER]))[0].n > 0, 'missions counted in the same call');
   } finally { await db.close(); }
 });
 
-test('direct calls cannot abort the settlement: bad input is caught inside the function; big blind parsing matches the old helper', async () => {
+test('calls cannot abort the settlement: a database error before the function (invalid jsonb) is rolled back to the savepoint; bad settledAt only skips achievements; big blind parsing matches Number()', async () => {
   const { db, tx } = await setup();
   try {
     await act(tx, 'warm');
@@ -153,7 +156,11 @@ test('direct calls cannot abort the settlement: bad input is caught inside the f
     bad.state.handSettlement.settledAt = 'not-a-date';
     const r = await recordSettledHandProgress({ tx, tableId: TABLE, ...bad, nowMs: 2000 });
     assert.equal(r.ok, true);
-    assert.ok(r.errors.some((e) => e.startsWith('outer:22007')), JSON.stringify(r.errors));
+    assert.ok(r.errors.some((e) => e.startsWith('achievement:22007')), JSON.stringify(r.errors));
+    assert.ok(r.missions >= 0 && r.counted === 1, 'missions still processed for the counted player');
+    // A real error before entering the function (U+0000 is rejected by jsonb) must not poison the transaction.
+    const { protectedQuery } = await import('../ws-server/poker/persistence/settled-hand-progress.mjs');
+    await assert.rejects(protectedQuery(tx, 'select private.poker_record_settled_hand($1::jsonb)', ['{"x":"\\u0000"}']));
     assert.equal((await tx.unsafe("select count(*)::int as n from public.poker_tables where id = '44444444-4444-4444-8444-444444444444'"))[0].n, 1, 'the settlement transaction stays usable');
     await db.exec('commit'); await db.exec('begin');
     const bb = async (value) => {
@@ -163,8 +170,14 @@ test('direct calls cannot abort the settlement: bad input is caught inside the f
       const facts = [{ userId: USER, mission: { won: true, showdown: true, net: 600 }, achievement: { won: true, showdownWin: true, category: 2, royal: false, potShare: 600 } }];
       await tx.unsafe('select private.poker_record_settled_hand($1::jsonb)', [JSON.stringify({ tableId: TABLE, handId, settledAt: settled, facts })]);
     };
-    await bb('10.0');
-    assert.ok((await unlockedCodes(tx)).includes('big_pot'), '"10.0" is a 10 big blind (600 >= 50 x 10)');
+    for (const value of ['10.0', '+10', '1e1', 10]) {
+      await tx.unsafe("delete from public.poker_player_achievements where code = 'big_pot'");
+      await bb(value);
+      assert.ok((await unlockedCodes(tx)).includes('big_pot'), JSON.stringify(value) + ' is a 10 big blind (600 >= 50 x 10)');
+    }
+    await tx.unsafe("delete from public.poker_player_achievements where code = 'big_pot'");
+    await bb('abc');
+    assert.ok(!(await unlockedCodes(tx)).includes('big_pot'), 'no valid big blind, no big pot');
   } finally { await db.close(); }
 });
 
