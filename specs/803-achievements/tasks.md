@@ -30,3 +30,6 @@
 
 ## Dependencies
 T002 → T004/T005/T006; T003 → T004; PR A before PR B end-to-end; Phase 4 after Stage QA of A+B. Coordinate with Codex if #798 rollout touches `persisted-state-writer.mjs` at the same time.
+
+## Rollout log
+- 2026-12-16: #1580 (one SQL call per settled hand for missions + achievements; big blind read from the production stakes format) merged. OWNER GO for Stage migration, WS Preview, Stage gameplay test, Production migration and WS Production deploy. This PR carries the merged migration for the open-PR Stage apply path.
