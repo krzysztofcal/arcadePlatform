@@ -557,7 +557,9 @@ test("ws-preview-agent environment and deploy compare checks fail closed on drif
   const text = workflowText();
   const agentEnvScript = stepBlock(text, "Require main-only protection on ws-preview-agent").split("run: |\n")[1];
   const laneGateScript = stepBlock(text, "Verify preview deploy lane").split("run: |\n")[1];
-  const agentDeployScript = stepBlock(text, "Verify agent-main eligibility and main ancestry").split("run: |\n")[1];
+  const agentDeployStep = stepBlock(text, "Verify agent-main eligibility and main ancestry");
+  assert.ok(agentDeployStep.includes('GH_TOKEN: ${{ github.token }}'));
+  const agentDeployScript = agentDeployStep.split("run: |\n")[1];
   assert.ok(agentEnvScript && laneGateScript && agentDeployScript);
 
   const validEnv = {
@@ -570,12 +572,16 @@ test("ws-preview-agent environment and deploy compare checks fail closed on drif
   function runCurlScript(script, { env = validEnv, branches = validBranches, compare = { status: "identical" }, apiError = "", vars = {} } = {}) {
     const mock = `curl() {
       [ -z "$API_ERROR" ] || return 22
-      local arg
-      for arg; do :; done
+      local arg authenticated=false
+      for arg; do
+        if [ "$arg" = "Authorization: Bearer mock-compare-token" ]; then authenticated=true; fi
+      done
       case "$arg" in
         */environments/ws-preview-agent) printf '%s' "$ENV_FIXTURE";;
         */deployment-branch-policies) printf '%s' "$BRANCH_FIXTURE";;
-        */compare/*...main) printf '%s' "$COMPARE_FIXTURE";;
+        */compare/*...main)
+          [ "$authenticated" = true ] || return 22
+          printf '%s' "$COMPARE_FIXTURE";;
         *) return 22;;
       esac
     }\n`;
@@ -587,6 +593,7 @@ test("ws-preview-agent environment and deploy compare checks fail closed on drif
         GITHUB_REPOSITORY: "owner/repo",
         ENV_FIXTURE: JSON.stringify(env),
         BRANCH_FIXTURE: JSON.stringify(branches),
+        GH_TOKEN: "mock-compare-token",
         COMPARE_FIXTURE: JSON.stringify(compare),
         API_ERROR: apiError,
         PREVIEW_DEPLOY_SHA: "a".repeat(40),
