@@ -25,10 +25,13 @@ The server counts mission progress inside the existing, idempotent hand settleme
   - additive API and WS changes (`AGENTS.md` → Installed app compatibility);
   - Supabase egress rules: reads are bounded to one user and one day, with no history scans;
   - fundamental tests only.
+- **Implementation**: Claude Code does all implementation and review (agy and Codex are unavailable, OWNER 2026-12-16).
 - **Unknowns to settle in T001 (research)**:
   1. How to tell a voluntary action from a timeout auto-fold. Candidates: the accepted-action audit `request_id` prefix or `meta`, or a timeout marker in the reducer.
   2. How bots are identified at settlement: `poker_seats.is_bot` or bot user IDs in state.
-  3. Where the table's big blind and highest-available-tier data live at settlement time.
+  3. Where the table's big blind lives at settlement time.
+  4. How guests are identified at settlement (no chips account; must not count).
+  5. The WS DB role name for grants.
 
 ## Constitution Check
 
@@ -43,32 +46,32 @@ The server counts mission progress inside the existing, idempotent hand settleme
 
 ### Data model (migration `supabase/migrations/<ts>_poker_daily_missions.sql`)
 
-- `private.poker_mission_catalog(code text pk, kind text check in ('hands_played','hands_won','showdowns','big_pot','top_tier_hands'), target int, reward int check 1..1000, weight int, enabled bool)`, seeded with about 10 entries across the 5 kinds.
+- `private.poker_mission_catalog(code text pk, kind text check in ('hands_played','hands_won','showdowns','big_pot'), difficulty text check in ('easy','medium','hard'), target int, reward int check 1..1000, enabled bool)`, seeded with about 10 entries (each kind at 2–3 difficulties; rewards easy 50, medium 100, hard 150).
 - `private.poker_mission_settings(singleton bool pk, enabled bool default false, all_bonus int default 100, daily_cap int default 400)`.
-- `public.poker_mission_days(user_id uuid, day date, slot smallint 1..3, code text, kind text, target int, reward int, progress int default 0, completed_at timestamptz, primary key(user_id, day, slot))`. It holds the assignment and progress; the reward is fixed at issue time.
+- `public.poker_mission_days(user_id uuid, day date, slot smallint 1..3, code text, kind text, target int, reward int, progress int default 0, completed_at timestamptz, primary key(user_id, day, slot))`. It holds the assignment and progress; the reward is fixed at issue time. Retention: rows older than 30 days are deleted by the same sweep (claims stay in `bonus_claims`/ledger).
 - `public.poker_mission_hands(user_id uuid, table_id uuid, hand_id text, day date, primary key(user_id, table_id, hand_id))`. It is an idempotency guard; retention ≤ 2 days, swept with existing cleanup or a cheap `delete … where day < current_date - 1`.
-- RLS on; no `anon`/`authenticated` grants; access through service role (Netlify) and the WS DB role.
+- RLS on; no `anon`/`authenticated` grants; access through service role (Netlify) and the WS DB role. The migration grants the WS role exactly what the hook needs: insert on `poker_mission_hands`, select/insert/update on `poker_mission_days`, execute on the assign function, and select on settings/catalog (T001 confirms the WS role name).
 - Account deletion: delete rows by `user_id`, following the existing deletion pattern; paid ledger rows stay.
 
 ### Assignment (deterministic, lazy)
 
-`private.poker_mission_assign(user_id, day)` (SQL, `security definer`, `search_path=''`) inserts the 3 rows for (user, day) if they are missing. It picks from enabled catalog entries using a stable hash of `user_id || day`, with 3 distinct kinds. It runs both from the read API and on the first counted hand, so progress never waits for a lobby visit.
+`private.poker_mission_assign(user_id, day)` (SQL, `security definer`, `search_path=''`) inserts the 3 rows for (user, day) if they are missing (`on conflict do nothing`, so concurrent callers are safe). It picks one easy, one medium and one hard entry with 3 distinct kinds, using a stable hash of `user_id || day`. It runs both from the read API and on the first counted hand, so progress never waits for a lobby visit.
 
 ### Counting (WS)
 
 After `maybeWriteSettlementAudit` inserts the row, and only if the settings say enabled:
 
-- for each human participant who made ≥ 1 voluntary action this hand (T001):
+- for each registered (non-guest, non-bot) participant who made ≥ 1 voluntary action this hand (T001):
   - insert `poker_mission_hands` (on conflict do nothing);
   - if it was inserted, assign today's missions and increment matching rows with one `update … set progress = least(target, progress + delta), completed_at = coalesce(completed_at, case when progress + delta >= target then now() end)`.
 - Kinds:
   - `hands_played` +1;
   - `hands_won` +1 if `payout > 0` and the player is in `winners`;
   - `showdowns` +1 if the hand reached showdown and the player did not fold;
-  - `big_pot` +1 if `payout - contribution >= K × big blind`;
-  - `top_tier_hands` +1 if the table buy-in equals the player's highest available tier at settlement.
+  - `big_pot` +1 if `payout - contribution >= K × big blind`.
+- Cost on the hot path: one settings read per settled hand (cached in WS memory for 60 s), then 2–3 small single-user statements per counted participant. No progression or history reads.
 - Failure isolation: the mission update runs in a savepoint. On any error it rolls back to the savepoint, logs `ws_mission_progress_failed` with `klog`, and lets the settlement commit. Missions are best-effort; settlement is not.
-- Optional push: after commit, send the affected user a `missions_updated` WS frame (additive). The client otherwise refreshes on lobby focus.
+- No new WS frame in v1. The client refreshes missions when the Bonus tab opens, the lobby regains focus, or the player returns from a table. This avoids any compatibility risk for installed APKs.
 
 ### API (Netlify `netlify/functions/poker-missions.mjs`)
 

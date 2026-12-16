@@ -25,7 +25,7 @@ A signed-in player opens the Poker lobby (web or Android) and sees "Today's miss
 **Acceptance Scenarios**:
 
 1. **Given** a signed-in player with no progress today, **When** they open the lobby Bonus tab, **Then** they see 3 missions with 0/N progress, rewards and the reset countdown.
-2. **Given** a player who completes a hand that counts, **When** the hand settles, **Then** the matching missions advance by 1 within a few seconds (WS push or the next lobby read).
+2. **Given** a player who completes a hand that counts, **When** the hand settles, **Then** the matching missions show the new progress the next time the lobby Bonus tab is opened or the lobby regains focus (no new WS frame in v1).
 3. **Given** the daily reset passes (00:00 UTC, the same reset as the daily bonus), **When** the player opens the lobby, **Then** they see a new set of missions with 0 progress; yesterday's unclaimed rewards are gone.
 4. **Given** a guest, **When** they open the Bonus tab, **Then** they see a sign-in prompt instead of missions (guests have no chips account).
 
@@ -84,18 +84,18 @@ The OWNER can turn missions on or off and adjust rewards without a code release.
 
 ### Functional Requirements
 
-- **FR-001**: The system MUST assign each registered player 3 missions per day from a server-side catalog. The choice is deterministic per (user, day), so every device shows the same missions, and draws from different mission types.
+- **FR-001**: The system MUST assign each registered player 3 missions per day from a server-side catalog: one easy, one medium and one hard, each of a different type. The choice is deterministic per (user, day), so every device shows the same missions.
 - **FR-002**: Missions MUST reset daily at 00:00 UTC, the same boundary as the existing daily bonus claim period.
 - **FR-003**: Progress MUST be counted only by the server (WS, which is authoritative) when a hand settles. It MUST be idempotent per (user, table, hand), and clients MUST NOT be able to report progress.
 - **FR-004**: The v1 catalog MUST contain only mission types that reward normal play:
   - play N hands (dealt in, with at least one voluntary action);
   - win N hands (any share of a pot at settlement);
   - reach showdown N times;
-  - win one pot of at least K× the big blind;
-  - play N hands at the player's highest available buy-in tier.
+  - win one pot of at least K× the big blind.
+  ("Play at your highest tier" was dropped in review: it needs a progression read per player on the hot settlement path and nudges toward higher stakes.)
 - **FR-005**: The catalog MUST NOT contain missions that reward losing, folding, going all-in, busting or any specific betting action, nor any mission that needs another player's cooperation (anti-collusion).
 - **FR-006**: Claims MUST go through the existing chips ledger and bonus claim mechanics: a dedicated transaction type or campaign, an idempotency key per (user, day, mission), and the server-side completion check before payment.
-- **FR-007**: Rewards MUST be small and capped: one per mission per day, plus an optional "all three" bonus. A total daily cap is set in configuration.
+- **FR-007**: Rewards MUST be small and capped: easy 50, medium 100 and hard 150 CH, plus 100 CH for all three, so the maximum is exactly 400 CH per day. Amounts are configuration; the claim checks the daily cap.
 - **FR-008**: The feature MUST be off by default behind a server switch, on Stage first, then Production with OWNER GO.
 - **FR-009**: The lobby UI (web and Android) MUST use the shared presentation (#1557), the shared reward animation and sound (#1522) and no popups. It MUST meet the JSP/ES5, CSS one-line-per-selector and `klog` rules and support PL/EN.
 - **FR-010**: Analytics MAY add the parameter-free events `poker_mission_complete` and `poker_mission_claim` to the existing allowlist (`js/poker-events.js`). No parameters are added.
@@ -127,7 +127,7 @@ The OWNER can turn missions on or off and adjust rewards without a code release.
 3. **Client**: lobby Bonus tab card, claim with `ArcadeRewardFx`, PL/EN, web and Android.
 4. **Rollout**: Stage QA, then Production migration (GO), WS deploy (GO), WWW Candidate/Publish (GO), switch on (GO), and APK in the next release.
 
-Estimate: about 2–3 agent days (server 1.5, client 1, tests and rollout 0.5). Implementation by agy after its quota returns (~2026-12-20); Claude coordinates and reviews.
+Estimate: about 2–3 days of agent work (server 1.5, client 1, tests and rollout 0.5). Claude Code implements and self-reviews (agy and Codex unavailable, OWNER 2026-12-16).
 
 ## Open questions (OWNER)
 
