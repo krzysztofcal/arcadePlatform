@@ -19,18 +19,21 @@ export async function readAchievements(tx, userId, lang = "en") {
   // Bankroll milestones: detected from the active USER balance at read time (unlock time = detection time).
   await run(
     `insert into public.poker_player_achievements(user_id, code, unlocked_at)
-     select $1, c.code, now() from private.poker_achievement_catalog c
+     select $1, c.code, statement_timestamp() from private.poker_achievement_catalog c
      where c.enabled and c.kind = 'bankroll'
        and c.threshold <= coalesce((select balance from public.chips_accounts
                                     where user_id = $1 and account_type = 'USER' and status = 'active' limit 1), 0)
      on conflict (user_id, code) do nothing`, [userId]);
   const rows = await run(
     `select c.code, c.kind, c.threshold, c.hidden, c.icon, c.name_en, c.name_pl, c.desc_en, c.desc_pl,
-            a.unlocked_at, a.seen_at
+            a.unlocked_at, a.seen_at,
+            (select hands_played from public.poker_player_stats where user_id = $1) as hands_played,
+            (select wins from public.poker_player_stats where user_id = $1) as wins
        from private.poker_achievement_catalog c
        left join public.poker_player_achievements a on a.code = c.code and a.user_id = $1
       where c.enabled order by c.sort`, [userId]);
-  const [stats] = await run("select hands_played, wins from public.poker_player_stats where user_id = $1", [userId]);
+  // Stats come from the same statement as the unlocks, so both share one snapshot.
+  const stats = rows[0] || {};
   const items = rows.map((row) => {
     const unlocked = row.unlocked_at != null;
     // Hidden achievements stay anonymous until earned: no code, name, condition or icon.
