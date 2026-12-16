@@ -29,7 +29,14 @@ export function bigBlindFromStakes(stakes) {
 
 async function missionsEnabled(sql, nowMs) {
   if (nowMs - enabledCache.at < ENABLED_CACHE_MS) return enabledCache.value;
-  const rows = await sql.unsafe("select enabled from private.poker_mission_settings where singleton = true");
+  let rows;
+  try {
+    rows = await sql.unsafe("select enabled from private.poker_mission_settings where singleton = true");
+  } catch (error) {
+    // Back off before the migration exists. A transient failure must not disable unrelated tables.
+    if (error?.code === "42P01" || error?.code === "3F000") enabledCache = { value: false, at: nowMs };
+    throw error;
+  }
   enabledCache = { value: rows?.[0]?.enabled === true, at: nowMs };
   return enabledCache.value;
 }
@@ -76,8 +83,6 @@ export async function recordMissionProgress({ tx, tableId, auditMeta, klog = () 
     });
     return { ok: true, advanced };
   } catch (error) {
-    // Back off for the cache window (e.g. before the migration exists), so a failure is not logged on every hand.
-    enabledCache = { value: false, at: nowMs };
     klog("ws_mission_progress_failed", { tableId, handId: auditMeta.handId, code: error?.code || "error" });
     return { ok: false };
   }
