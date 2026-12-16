@@ -49,8 +49,8 @@
     totalPages: 0,
   };
 
-  // Compose the packaged Account page from the same controls and form owners as WWW.
-  function setupMobileProfile(){
+  // Compose the same account controls on the web and in the packaged app.
+  function setupProfileLayout(){
     function label(node, key){
       node.dataset.i18n = key;
       node.textContent = t(key);
@@ -76,7 +76,8 @@
 
     var editor = nodes.publicProfileEditor;
     var form = nodes.publicProfileForm;
-    var hero = editor.querySelector('.sh');
+    var hero = editor && editor.querySelector?.('.sh');
+    if (!hero || !form) return null;
     var title = doc.getElementById('publicProfileTitle');
     var notice = editor.querySelector('[data-i18n="publicProfileNotice"]');
     var identity = nodes.publicDisplayName.parentNode;
@@ -266,7 +267,7 @@
     if (!nodes.status) return;
     // A repeated Auth success must not replace a pending or failed profile read.
     if (source === 'auth' && currentUser && !deletionReceivedOwnerId && tone === 'success' && (profileLoadState === 'loading' || profileLoadState === 'error')) return;
-    if (nodes.mobileProfile && tone === 'success' && (source === 'auth' || source === 'profile') && message === t('signedIn', 'Signed in.')) message = '';
+    if (nodes.profileLayout && tone === 'success' && (source === 'auth' || source === 'profile') && message === t('signedIn', 'Signed in.')) message = '';
     if (deletionReceivedOwnerId){ message = deletionReceivedMessage(); tone = 'success'; }
     nodes.status.textContent = message || '';
     nodes.status.dataset.tone = tone || '';
@@ -402,7 +403,7 @@
     // Toggle panels
     setBlockVisibility(nodes.forms, !hasUser && !signupConfirmationPending);
     setBlockVisibility(nodes.account, hasUser);
-    if (nodes.mobileProfile && previousUserKey !== nextUserKey) nodes.mobileProfile(hasUser);
+    if (nodes.profileLayout && previousUserKey !== nextUserKey) nodes.profileLayout(hasUser);
     setBlockVisibility(nodes.deletionInfo, !hasUser && !window.MOBILE_POKER_CONFIG);
     if (!hasUser) deletionLinkFocused = false;
     focusDeletionLink();
@@ -454,7 +455,7 @@
     var saving = state === 'saving';
     if (nodes.supporterBadges) nodes.supporterBadges.disabled = saving;
     if (nodes.publicProfileSave){
-      if (nodes.mobileProfile && state === 'saved') nodes.publicProfileForm.classList.remove('profile-edited');
+      if (nodes.profileLayout && state === 'saved') nodes.publicProfileForm.classList.remove('profile-edited');
       nodes.publicProfileSave.dataset.state = state;
       nodes.publicProfileSave.disabled = saving;
       nodes.publicProfileSave.setAttribute('aria-busy', String(saving));
@@ -526,7 +527,7 @@
     if (nodes.hideFromLeaderboard) nodes.hideFromLeaderboard.checked = profile.leaderboardVisible === false;
     if (nodes.publicProfileUrl){
       nodes.publicProfileUrl.href = window.MobilePoker ? window.MobilePoker.publicProfileUrl(profile.handle) : '/u/' + encodeURIComponent(profile.handle || '');
-      if (!nodes.mobileProfile) nodes.publicProfileUrl.textContent = '/u/' + (profile.handle || '');
+      if (!nodes.profileLayout) nodes.publicProfileUrl.textContent = '/u/' + (profile.handle || '');
     }
     setPublicProfileErrors(null);
   }
@@ -975,7 +976,7 @@
       wrapper.className = 'account-bonus__item';
       var heading = doc.createElement('div');
       heading.className = 'account-bonus__title';
-      var daily = nodes.mobileProfile && item.campaignType === 'poker_daily';
+      var daily = nodes.profileLayout && item.campaignType === 'poker_daily';
       heading.textContent = daily ? t('dailyBonus') : title + ' · +' + amount + ' CH';
       wrapper.appendChild(heading);
       if (daily){
@@ -1519,7 +1520,7 @@
     welcomeBonusInFlight = (async function(){
       try {
         var payload = await window.ChipsClient.fetchBonusCampaigns();
-        if (nodes.mobileProfile && generation !== publicProfileGeneration) return null;
+        if (nodes.profileLayout && generation !== publicProfileGeneration) return null;
         var items = payload && Array.isArray(payload.items) ? payload.items : [];
         renderBonusCampaigns(items);
         if (items.length > 0){
@@ -1534,10 +1535,10 @@
         }
         return payload || null;
       } catch (_err){
-        if (!nodes.mobileProfile || generation === publicProfileGeneration) setWelcomeBonusVisibility(false);
+        if (!nodes.profileLayout || generation === publicProfileGeneration) setWelcomeBonusVisibility(false);
         return null;
       } finally {
-        if (!nodes.mobileProfile || generation === publicProfileGeneration) welcomeBonusInFlight = null;
+        if (!nodes.profileLayout || generation === publicProfileGeneration) welcomeBonusInFlight = null;
       }
     })();
 
@@ -1568,7 +1569,7 @@
       ? target.dataset.bonusCode
       : target && typeof target.getAttribute === 'function' ? target.getAttribute('data-bonus-code') : '';
     if (!currentUser || !code || !window || !window.ChipsClient || typeof window.ChipsClient.claimBonusCampaign !== 'function') return;
-    var daily = nodes.mobileProfile && target.closest('.profile-daily');
+    var daily = nodes.profileLayout && target.closest('.profile-daily');
     var generation = publicProfileGeneration;
     if (daily && nodes.dailyPending) return;
     if (daily) nodes.dailyPending = true;
@@ -1579,7 +1580,7 @@
     var fxSettled = false;
     try {
       var result = await window.ChipsClient.claimBonusCampaign(code);
-      if (nodes.mobileProfile && generation !== publicProfileGeneration){
+      if (nodes.profileLayout && generation !== publicProfileGeneration){
         if (fx && !fxSettled){ fxSettled = true; fx.cancel('stale_identity'); }
         return null;
       }
@@ -1613,7 +1614,7 @@
       return result || null;
     } catch (_err){
       if (fx && !fxSettled){ fxSettled = true; fx.cancel('request_failed'); }
-      if (nodes.mobileProfile && generation !== publicProfileGeneration) return null;
+      if (nodes.profileLayout && generation !== publicProfileGeneration) return null;
       setWelcomeBonusStatus(t('bonusClaimError', 'Could not claim your bonus right now.'), 'error');
       if (target) target.disabled = false;
       return null;
@@ -2453,7 +2454,7 @@
     auth = (typeof window !== 'undefined' && window.SupabaseAuth) ? window.SupabaseAuth : null;
     selectNodes();
     pendingPhotoIntent = readPrivacyPhotoIntent();
-    if (window.MOBILE_POKER_CONFIG && window.MobilePoker && nodes.publicProfileEditor) nodes.mobileProfile = setupMobileProfile();
+    nodes.profileLayout = setupProfileLayout();
     if (window.SupporterShop) window.SupporterShop.bind(doc.getElementById('getSupporterBadges'), supporterInviteContext);
     try { window.sessionStorage.removeItem('arcade:account-deletion-status'); } catch (_err){}
     setWelcomeBonusVisibility(false);

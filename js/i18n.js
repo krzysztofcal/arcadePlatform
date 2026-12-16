@@ -775,8 +775,7 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     progressionHelp: { en: 'Single Player · buy-in up to 1,000 CH', pl: 'Gra solo · wpisowe do 1 000 CH' }
   });
 
-  if (window.MOBILE_POKER_CONFIG) Object.assign(dict, {
-    profileSound: { en: 'Sound', pl: 'Dźwięk' },
+  Object.assign(dict, {
     profileStreak: { en: 'Streak day {day}', pl: '{day}. dzień serii' },
     profileClaim: { en: 'Claim', pl: 'Odbierz' },
     profileOpenLink: { en: 'Open public profile ↗', pl: 'Otwórz profil publiczny ↗' },
@@ -788,7 +787,11 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     profilePrivate: { en: 'Account details', pl: 'Dane konta' },
     profileEmail: { en: 'Private email address', pl: 'Prywatny adres e-mail' },
     profileHistory: { en: 'Chips and history', pl: 'Żetony i historia' },
-    profileLanguage: { en: 'English', pl: 'Polski' },
+    profileLanguage: { en: 'English', pl: 'Polski' }
+  });
+
+  if (window.MOBILE_POKER_CONFIG) Object.assign(dict, {
+    profileSound: { en: 'Sound', pl: 'Dźwięk' },
     currentBankroll: { en: 'Your balance', pl: 'Twoje saldo' },
     botTag: { en: 'VS BOTS', pl: 'Z BOTAMI' },
     botMode: { en: 'Single Player', pl: 'Gra solo' },
