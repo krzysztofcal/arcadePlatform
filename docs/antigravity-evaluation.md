@@ -466,3 +466,17 @@ than retrying indefinitely.
 - Change: `android-release-aab.yml` gains `track`/`previousVersionCode` inputs plus `play-preflight` and `play-publish` jobs. The request is built from the run's own signed artifact (`play-production-internal.mjs request`), and `verifySource` accepts the still-running run. Signing accepts `android-signing` with or without an OWNER reviewer; the Play upload keeps its OWNER approval. Concurrency no longer cancels a run waiting for approval.
 - Verified: release tests 57/57 (play-production-internal including the new buildRequest/same-run cases, the mobile-poker-channel workflow guard, play-alpha, play-stage-write).
 - Token usage: unknown. Coordinator time about 1.5 h (estimate).
+
+### Attempt 57 — #798 daily missions, server part (PR A) (Claude Code)
+- Delegation: none. The OWNER said on 2026-12-16 that agy is unavailable and Claude does all the work. No independent AI review was available.
+- Change:
+  - migration with settings (off), catalog, per-user day/hand/all-claim tables, and the `poker_mission_assign`/`poker_mission_record_hand` functions;
+  - WS hook after a fresh `HAND_SETTLED` audit insert, in a savepoint;
+  - `poker-missions` Netlify function that reads missions and claims through `postTransaction`.
+- Verified:
+  - `tests/poker-missions.behavior.test.mjs` 6/6 on the real migration (PGlite);
+  - mutation check: removing the `source = 'human'` filter fails the test;
+  - ws persistence behaviour tests 139/139;
+  - db-stage guard and API contract 13/13;
+  - `check-db-migrations`.
+- Token usage: unknown. Coordinator time about 2 h (estimate).

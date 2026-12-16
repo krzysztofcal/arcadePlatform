@@ -1578,6 +1578,13 @@
       "sha256": "acbb5c5862b01c06156133560d9f26f15c45b4d0d6aca76c618ef5a208c4c545",
       "category": "needs-production-equivalent",
       "purpose": "#1554 dormant emergency version gate: private.app_compat_policy singleton with min_supported_version_code NULL (gate off). Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261216150000_poker_daily_missions.sql",
+      "version": "20261216150000",
+      "sha256": "613dd6937738eb5b51dfca8864087ba35e1f2d60872fb6eb5cd2b1011e94dfb9",
+      "category": "needs-production-equivalent",
+      "purpose": "#798 daily missions: settings (disabled), catalog, per-user day/hand/all-claim tables, assign and record-hand functions. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }
