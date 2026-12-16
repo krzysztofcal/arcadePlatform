@@ -436,3 +436,36 @@ test('fails closed for malformed identities, amounts, totals, payouts, and retur
   assert.equal(mismatch.valid, false);
   assert.equal(mismatch.failureReason, 'hand_id_mismatch');
 });
+
+test('hand history entry: winnings exclude returned bets, hand rank only from shown cards, all-folded never shows a rank (#1115)', () => {
+  const hooks = loadHooks();
+  const showdown = { handId: 'h1', reason: 'computed', winners: ['a'], potAwardedTotal: 300,
+    potsAwarded: [{ amount: 200, winners: ['a'], eligibleUserIds: ['a', 'b'] }, { amount: 100, winners: ['a'], eligibleUserIds: ['a'] }] };
+  const reveal = {
+    settlementPresentation: project(hooks, showdown, { a: 300 }),
+    communityCards: [{ r: 'A', s: 'S' }, { r: 'A', s: 'H' }, { r: '7', s: 'D' }, { r: '2', s: 'C' }, { r: '9', s: 'S' }],
+    revealedShowdownCardsByUserId: { a: [{ r: 'A', s: 'D' }, { r: 'K', s: 'C' }] }
+  };
+  const entry = plain(hooks.buildHandHistoryEntry(reveal, 'computed'));
+  assert.equal(entry.handId, 'h1');
+  assert.equal(entry.total, 200, 'the pot excludes the returned uncalled bet');
+  assert.equal(entry.allFolded, false);
+  assert.equal(entry.board.length, 5);
+  assert.equal(entry.winners.length, 1);
+  assert.equal(entry.winners[0].amount, 200, 'the returned uncalled 100 is not counted as winnings');
+  assert.equal(typeof entry.winners[0].hand, 'string', 'shown cards give a rank');
+
+  const hidden = plain(hooks.buildHandHistoryEntry({ ...reveal, revealedShowdownCardsByUserId: {} }, 'computed'));
+  assert.equal(hidden.winners[0].hand, null, 'no rank without shown cards');
+
+  const folded = { handId: 'h2', reason: 'all_folded', winners: ['b'], potAwardedTotal: 30, potsAwarded: [{ amount: 30, winners: ['b'], eligibleUserIds: ['b'] }] };
+  const foldEntry = plain(hooks.buildHandHistoryEntry({ settlementPresentation: project(hooks, folded, { b: 30 }), communityCards: [], revealedShowdownCardsByUserId: { b: [{ r: 'A', s: 'S' }, { r: 'A', s: 'C' }] } }, 'all_folded'));
+  assert.equal(foldEntry.allFolded, true);
+  assert.deepEqual(foldEntry.winners.map((w) => [w.amount, w.hand]), [[30, null]], 'the folded-to winner is listed without a hand rank');
+
+  assert.equal(hooks.buildHandHistoryEntry({ settlementPresentation: { valid: false } }, 'computed'), null, 'invalid settlement is not recorded');
+  assert.equal(hooks.buildHandHistoryEntry({ ...reveal, handId: 'h-next' }, 'computed'), null, 'a settlement of another hand is not recorded');
+  const padded = plain(hooks.buildHandHistoryEntry({ settlementPresentation: project(hooks, { ...folded, reason: ' all_folded ' }, { b: 30 }), communityCards: reveal.communityCards, revealedShowdownCardsByUserId: { b: [{ r: 'A', s: 'S' }, { r: 'A', s: 'C' }] } }, ' all_folded '));
+  assert.equal(padded.allFolded, true, 'reason is normalized like the settlement validator');
+  assert.equal(padded.winners[0].hand, null);
+});
