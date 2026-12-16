@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-16
 
-**Status**: Draft (awaiting OWNER decisions in "Open questions")
+**Status**: Approved defaults (OWNER 2026-12-16); plan and tasks ready
 
 **Input**: Issue #798 — "Add daily missions that give players a reason to come back regularly. Missions come from a controlled catalog, reset daily and offer small rewards. They must not encourage deliberately bad play or result manipulation."
 
