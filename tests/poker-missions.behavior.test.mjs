@@ -127,7 +127,7 @@ test('claims: pay once per completed mission, then the all-three bonus; never mo
     await assert.rejects(claimMission(tx, USER, 'all', deps), /already_claimed/);
     assert.deepEqual(payments.map((p) => p.entries[0].amount), [50, 100, 150, 100]);
     assert.equal(payments.reduce((sum, p) => sum + p.entries[0].amount, 0), 400);
-    assert.ok(payments.every((p) => p.txType === 'PROMO_BONUS' && p.entries[0].amount + p.entries[1].amount === 0));
+    assert.ok(payments.every((p) => p.txType === 'POKER_MISSION_REWARD' && p.entries[0].amount + p.entries[1].amount === 0));
     assert.equal(new Set(payments.map((p) => p.idempotencyKey)).size, 4);
     await tx.unsafe('update private.poker_mission_settings set daily_cap = 50');
     await tx.unsafe("update public.poker_mission_days set claimed_at = null where user_id = $1 and slot = 3", [USER]);

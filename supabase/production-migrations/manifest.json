@@ -1585,6 +1585,13 @@
       "sha256": "613dd6937738eb5b51dfca8864087ba35e1f2d60872fb6eb5cd2b1011e94dfb9",
       "category": "needs-production-equivalent",
       "purpose": "#798 daily missions: settings (disabled), catalog, per-user day/hand/all-claim tables, assign and record-hand functions. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261216160000_poker_mission_reward.sql",
+      "version": "20261216160000",
+      "sha256": "f56ebbb9147729a420a27191601b344123a53f23397f4885849175a23dc43008",
+      "category": "needs-production-equivalent",
+      "purpose": "#798 dedicated POKER_MISSION_REWARD ledger type. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }

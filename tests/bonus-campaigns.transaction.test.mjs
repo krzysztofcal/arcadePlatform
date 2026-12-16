@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
+import { postTransaction } from '../netlify/functions/_shared/chips-ledger.mjs';
+import { claimMission, readMissions } from '../netlify/functions/poker-missions.mjs';
 import { claimBonusCampaign, tryFirstWelcome } from '../netlify/functions/_shared/bonus-campaigns.mjs';
 import { claimWelcomeBonus } from '../netlify/functions/_shared/welcome-bonus.mjs';
 import { acceptTerms } from '../shared/profile-terms.mjs';
@@ -316,5 +318,50 @@ test('Automatic Welcome Bonus PostgreSQL transaction, onboarding survival, and a
   } finally {
     if (prevDeletionFlag === undefined) delete process.env.ACCOUNT_DELETION_ENABLED;
     else process.env.ACCOUNT_DELETION_ENABLED = prevDeletionFlag;
+  }
+});
+
+test('Poker missions commit once with the deferred campaign guard installed', { skip: !dbUrl }, async (t) => {
+  const target = new URL(dbUrl);
+  assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname), 'requires local disposable PostgreSQL');
+  assert.match(target.pathname, /_test$/);
+  const sql = postgres(dbUrl, { max: 2 });
+  t.after(() => sql.end({ timeout: 1 }));
+  const userId = randomUUID();
+  await sql`insert into auth.users (id, is_anonymous) values (${userId}, false)`;
+  const [settings] = await sql`select enabled from private.poker_mission_settings where singleton`;
+  try {
+    await sql`update private.poker_mission_settings set enabled = true where singleton`;
+    const { day, missions, allBonus } = await sql.begin(tx => readMissions(tx, userId));
+    await sql`update public.poker_mission_days set progress = target, completed_at = now()
+      where user_id = ${userId} and day = ${day}`;
+    // Reproduce the original failure at COMMIT. The rolled-back receipt must not block a real claim.
+    await assert.rejects(sql.begin(tx => claimMission(tx, userId, 1, {
+      postTransaction: payload => postTransaction({ ...payload, txType: 'PROMO_BONUS' })
+    })), { code: '42501', message: 'Atomic bonus claim required' });
+
+    const claim = slot => sql.begin(tx => claimMission(tx, userId, slot));
+    const results = await Promise.allSettled([claim(1), claim(1)]);
+    const paid = results.find(r => r.status === 'fulfilled');
+    if (!paid) throw results[0].reason;
+    assert.equal(results.find(r => r.status === 'rejected')?.reason.code, 'already_claimed');
+    for (const slot of [2, 3, 'all']) await claim(slot);
+    await assert.rejects(claim('all'), { code: 'already_claimed' });
+
+    const receipts = await sql`
+      select r.tx_type, r.replay_completed_at, jsonb_array_length(r.replay_entries) as entries,
+             a.balance, (r.replay_transaction->>'id')::uuid = r.transaction_id as matched
+      from public.chips_transaction_idempotency r
+      join public.chips_accounts a on a.user_id = r.user_id and a.account_type = 'USER'
+      where r.user_id = ${userId} and r.idempotency_key like ${'poker-mission:' + userId + ':' + day + ':%'}`;
+    assert.equal(receipts.length, 4);
+    for (const row of receipts) {
+      assert.equal(row.tx_type, 'POKER_MISSION_REWARD');
+      assert.ok(row.replay_completed_at && row.matched);
+      assert.equal(row.entries, 2);
+      assert.equal(Number(row.balance), missions.reduce((sum, m) => sum + m.reward, allBonus.reward));
+    }
+  } finally {
+    await sql`update private.poker_mission_settings set enabled = ${settings.enabled} where singleton`;
   }
 });

@@ -3085,7 +3085,7 @@ async function assertIdempotencyRegistryParity(sql) {
       (select count(*)
        from public.chips_transaction_idempotency r
        join public.chips_transactions t on t.id = r.transaction_id
-       where t.tx_type::text in ('BUY_IN', 'CASH_OUT', 'WELCOME_BONUS', 'PROMO_BONUS', 'ADMIN_ADJUST')
+       where t.tx_type::text in ('BUY_IN', 'CASH_OUT', 'WELCOME_BONUS', 'PROMO_BONUS', 'POKER_MISSION_REWARD', 'ADMIN_ADJUST')
          and (r.replay_transaction is null or r.replay_entries is null or r.replay_completed_at is null)) as incomplete_full_replay_count;
   `;
   const row = rows?.[0] || {};

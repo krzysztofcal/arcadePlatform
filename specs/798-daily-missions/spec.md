@@ -120,11 +120,11 @@ The OWNER can turn missions on or off and adjust rewards without a code release.
 
 1. **Spec and plan**: this document, then `plan.md`/`tasks.md` after the OWNER decisions.
 2. **Server**:
-   - migration: catalog, assignment, progress, claim, plus the ledger transaction type;
+   - migrations for mission data and the dedicated ledger transaction type,
    - WS counter at hand settlement;
    - Netlify `poker-missions` read and claim function;
    - contract tests.
-   - Stage first through DB Stage Apply PR and WS Preview.
+   - Stage already has `20261216150000_poker_daily_missions.sql`. Before payout verification, the OWNER must separately dispatch DB Stage Apply PR from `main` for `20261216160000_poker_mission_reward.sql` at the approved PR SHA and hash.
 3. **Client**: lobby Bonus tab card, claim with `ArcadeRewardFx`, PL/EN, web and Android.
 4. **Rollout**: Stage QA, then Production migration (GO), WS deploy (GO), WWW Candidate/Publish (GO), switch on (GO), and APK in the next release.
 
