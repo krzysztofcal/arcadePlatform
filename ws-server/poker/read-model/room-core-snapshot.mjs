@@ -476,6 +476,17 @@ export function projectRoomCoreSnapshot({ tableId, roomId, coreState, members, u
 
   const handSettlement = normalizeHandSettlement(statePublic.handSettlement);
   if (handSettlement) {
+    // Installed clients require exactly one all_folded pot and matching payouts.
+    // Keep both credits in durable state, expose the return separately on the wire.
+    const refund = statePublic.showdown?.potsAwarded?.[1];
+    if (showdown?.reason === "all_folded" && showdown.potsAwarded.length === 2 && refund?.returnUserId) {
+      const [main] = showdown.potsAwarded;
+      showdown.potsAwarded = [main];
+      showdown.potAwardedTotal = main.amount;
+      handSettlement.payouts = { ...handSettlement.payouts };
+      delete handSettlement.payouts[refund.returnUserId];
+      handSettlement.uncalledReturn = { userId: refund.returnUserId, amount: refund.amount };
+    }
     snapshot.handSettlement = handSettlement;
   }
 

@@ -1981,6 +1981,7 @@
     return {
       handId: typeof source.handId === 'string' ? source.handId : null,
       settledAt: typeof source.settledAt === 'string' ? source.settledAt : null,
+      uncalledReturn: source.uncalledReturn,
       payouts: isObject(source.payouts) ? Object.assign({}, source.payouts) : source.payouts
     };
   }
@@ -2044,8 +2045,8 @@
 
   function classifySettlementPot(reason, potIndex, eligibleUserIds, winners, sidePotNumber){
     if (reason === 'all_folded'){
-      if (potIndex !== 0 || eligibleUserIds.length !== 1 || winners.length !== 1 || eligibleUserIds[0] !== winners[0]) return null;
-      return { kind: 'main', sidePotNumber: null };
+      if (eligibleUserIds.length !== 1 || winners.length !== 1 || eligibleUserIds[0] !== winners[0]) return null;
+      return { kind: potIndex === 0 ? 'main' : 'return', sidePotNumber: null };
     }
     if (reason !== 'computed') return null;
     if (potIndex === 0){
@@ -2072,6 +2073,15 @@
     if (totalAmount == null || !payouts || !Array.isArray(sourcePots) || !sourcePots.length) return invalidSettlementPresentation('malformed_totals', handId, settledAt);
     if (reason === 'all_folded' && sourcePots.length !== 1) return invalidSettlementPresentation('malformed_all_folded', handId, settledAt);
 
+    if (reason === 'all_folded' && settlement.uncalledReturn){
+      var owner = normalizeSettlementUserId(settlement.uncalledReturn.userId);
+      var refund = normalizeSettlementChipAmount(settlement.uncalledReturn.amount);
+      if (!owner || !refund || hasOwn(payouts, owner)) return invalidSettlementPresentation('malformed_all_folded', handId, settledAt);
+      sourcePots = sourcePots.concat([{ amount: refund, winners: [owner], eligibleUserIds: [owner] }]);
+      payouts[owner] = refund;
+      totalAmount += refund;
+    }
+
     var pots = [];
     var byUserId = Object.create(null);
     var calculatedPayouts = Object.create(null);
@@ -2089,6 +2099,9 @@
       }
       var nextSidePotNumber = sidePotNumber + 1;
       var classification = classifySettlementPot(reason, potIndex, eligibleUserIds, winners, nextSidePotNumber);
+      if (reason === 'all_folded' && potIndex === 1 && (!amount || winners[0] === pots[0].eligibleUserIds[0])) {
+        return invalidSettlementPresentation('malformed_all_folded', handId, settledAt);
+      }
       if (!classification) return invalidSettlementPresentation('invalid_pot_classification', handId, settledAt);
       if (classification.kind === 'side') sidePotNumber = nextSidePotNumber;
       var recipients = allocatePotRecipients(amount, winners);

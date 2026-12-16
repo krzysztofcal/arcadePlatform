@@ -213,13 +213,15 @@ const applyTerminalSettlementLeave = (state, userId) => ({
 
 // applyLeaveTable ends a live hand won by fold as HAND_DONE without awarding the pot.
 // WS hands end as SETTLED with handSettlement, so award the pot to the reducer's fold winner.
-const settleHandEndedByLeave = (beforeState, leaveApplied) => {
+const settleHandEndedByLeave = (beforeState, leaveApplied, userId, stateStack) => {
   const state = leaveApplied?.state;
   if (!hasLiveHandSignal(beforeState) || state?.phase !== "HAND_DONE") return state;
   const winnerUserId = (leaveApplied.events || []).find((event) => event?.type === "HAND_DONE")?.winnerUserId;
   if (typeof winnerUserId !== "string" || !winnerUserId) throw makeError(409, "state_invalid");
   const { nextState } = materializeShowdownAndPayout({
-    state: { ...state, pot: Number(state.potTotal ?? state.pot ?? 0) },
+    // The reducer removed the seat and stack. Keep the locked stack through
+    // settlement so the cashout and audit both include any uncalled chips.
+    state: { ...state, stacks: { ...state.stacks, [userId]: stateStack }, pot: Number(state.potTotal ?? state.pot ?? 0) },
     seatUserIdsInOrder: [winnerUserId],
   });
   if (nextState?.phase !== "SETTLED") throw makeError(409, "state_invalid");
@@ -718,7 +720,7 @@ export async function executePokerLeave({
           throw makeError(409, "state_invalid");
         }
 
-        const leaveState = normalizeState(settleHandEndedByLeave(currentState, leaveApplied));
+        const leaveState = normalizeState(settleHandEndedByLeave(currentState, leaveApplied, userId, stateStack));
         const handSettledByLeave = leaveState.phase === "SETTLED" && hasLiveHandSignal(currentState);
         if (handSettledByLeave && typeof writeSettlementAudit !== "function") {
           throw makeError(409, "settlement_audit_unavailable");
@@ -737,7 +739,7 @@ export async function executePokerLeave({
           if (normalizeNonNegativeInt(restoredStack) != null && normalizeNonNegativeInt(updatedStacks[userId]) == null) {
             updatedStacks[userId] = restoredStack;
           }
-        } else {
+        } else if (!handSettledByLeave) {
           // Keep the locked authoritative amount until cashout; detach below in
           // the same transaction after the scoped ledger operation validates it.
           updatedStacks[userId] = stateStack;

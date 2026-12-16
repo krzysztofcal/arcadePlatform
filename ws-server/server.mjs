@@ -3154,7 +3154,7 @@ function collectTargetableWinnerUserIds(showdown) {
   const reason = typeof showdown.reason === "string" ? showdown.reason.trim().toLowerCase() : "";
   const pots = showdown.potsAwarded;
   if ((reason !== "all_folded" && reason !== "computed") || !Array.isArray(pots) || pots.length === 0) return null;
-  if (reason === "all_folded" && pots.length !== 1) return null;
+  if (reason === "all_folded" && pots.length > 2) return null;
 
   const targetableWinnerUserIds = new Set();
   for (let potIndex = 0; potIndex < pots.length; potIndex += 1) {
@@ -3172,6 +3172,9 @@ function collectTargetableWinnerUserIds(showdown) {
         && winners.length === 1
         && eligibleUserIds[0] === winners[0]) {
         kind = "main";
+      } else if (potIndex === 1 && winners.length === 1 && eligibleUserIds.length === 1
+        && pot.returnUserId === winners[0] && !targetableWinnerUserIds.has(winners[0])) {
+        kind = "return";
       }
     } else if (potIndex === 0) {
       if (eligibleUserIds.length >= 2) kind = "main";

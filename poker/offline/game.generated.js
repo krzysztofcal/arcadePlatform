@@ -836,6 +836,107 @@
     return computeLegalActionsForSeatedPlayer(state, userId);
   }
 
+  // shared/poker-domain/fold-awards.mjs
+  function foldAwards({ state, winnerUserId, potAmount, stacks, buildSidePots: buildSidePots2 }) {
+    const contributionsByUserId = state.contributionsByUserId ?? {};
+    const participantUserIds = state.handSeats?.length ? state.handSeats.map((seat) => seat.userId) : Object.keys(contributionsByUserId);
+    const pots = buildSidePots2({ contributionsByUserId, participantUserIds, eligibleUserIds: [winnerUserId] });
+    const refund = pots.find((pot) => pot.returnUserId && pot.returnUserId !== winnerUserId);
+    const amount = potAmount - (refund?.amount ?? 0);
+    const potsAwarded = [{ amount, winners: [winnerUserId], eligibleUserIds: [winnerUserId] }];
+    const payouts = { [winnerUserId]: amount };
+    if (refund) {
+      const owner = refund.returnUserId;
+      if (!Object.hasOwn(stacks, owner) || pots.reduce((sum, pot) => sum + pot.amount, 0) !== potAmount) {
+        throw new Error("showdown_invalid_uncalled_return");
+      }
+      potsAwarded.push({ amount: refund.amount, winners: [owner], eligibleUserIds: [owner], returnUserId: owner });
+      payouts[owner] = refund.amount;
+    }
+    return { potsAwarded, payouts };
+  }
+
+  // ws-server/poker/shared/settlement/poker-side-pots.mjs
+  var normalizeContribution = (value) => {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return 0;
+    if (num <= 0) return 0;
+    return Math.floor(num);
+  };
+  var normalizeContributions = ({ contributionsByUserId, participantUserIds, eligibleUserIds }) => {
+    const userIds = Array.isArray(participantUserIds) ? participantUserIds : eligibleUserIds;
+    if (!Array.isArray(userIds) || userIds.length === 0) return [];
+    const source = contributionsByUserId && typeof contributionsByUserId === "object" ? contributionsByUserId : {};
+    return userIds.map((userId) => ({
+      userId,
+      contribution: normalizeContribution(source[userId])
+    }));
+  };
+  var resolveUncalledReturn = (normalized) => {
+    if (!Array.isArray(normalized) || normalized.length < 2) return null;
+    const ranked = normalized.slice().sort((a, b) => b.contribution - a.contribution);
+    const highest = ranked[0];
+    const secondHighestContribution = ranked[1].contribution;
+    if (highest.contribution <= secondHighestContribution) return null;
+    return {
+      userId: highest.userId,
+      amount: highest.contribution - secondHighestContribution,
+      minContribution: secondHighestContribution,
+      maxContribution: highest.contribution
+    };
+  };
+  var buildSidePots = ({ contributionsByUserId, participantUserIds, eligibleUserIds }) => {
+    if (!Array.isArray(eligibleUserIds) || eligibleUserIds.length === 0) return [];
+    const normalized = normalizeContributions({ contributionsByUserId, participantUserIds, eligibleUserIds });
+    const eligibleUserIdSet = new Set(eligibleUserIds);
+    const uncalledReturn = resolveUncalledReturn(normalized);
+    const contestable = normalized.map(({ userId, contribution }) => ({
+      userId,
+      contribution: uncalledReturn?.userId === userId ? uncalledReturn.minContribution : contribution
+    }));
+    const levels = [...new Set(contestable.map(({ contribution }) => contribution).filter((value) => value > 0))].sort((a, b) => a - b);
+    const pots = [];
+    let prev = 0;
+    levels.forEach((level) => {
+      const participants = contestable.filter(({ contribution }) => contribution >= level).map(({ userId }) => userId);
+      const delta = level - prev;
+      const amount = delta * participants.length;
+      if (amount > 0) {
+        const eligibleForBand = participants.filter((userId) => eligibleUserIdSet.has(userId));
+        if (eligibleForBand.length > 0) {
+          pots.push({
+            amount,
+            eligibleUserIds: eligibleForBand,
+            minContribution: prev,
+            maxContribution: level
+          });
+        } else if (pots.length > 0) {
+          const target = pots[pots.length - 1];
+          target.amount += amount;
+          target.maxContribution = level;
+        } else {
+          pots.push({
+            amount,
+            eligibleUserIds: eligibleUserIds.slice(),
+            minContribution: prev,
+            maxContribution: level
+          });
+        }
+      }
+      prev = level;
+    });
+    if (uncalledReturn) {
+      pots.push({
+        amount: uncalledReturn.amount,
+        eligibleUserIds: [uncalledReturn.userId],
+        minContribution: uncalledReturn.minContribution,
+        maxContribution: uncalledReturn.maxContribution,
+        returnUserId: uncalledReturn.userId
+      });
+    }
+    return pots;
+  };
+
   // ws-server/poker/shared/settlement/poker-materialize-showdown.mjs
   var getHandId = (state) => typeof state?.handId === "string" && state.handId.trim() ? state.handId.trim() : "";
   var normalizeChipAmount = (name, value) => {
@@ -1035,7 +1136,8 @@
       const winnerUserId = eligibleUserIds[0];
       const potAmount = normalizeChipAmount("pot", state.pot);
       const nextStacks2 = { ...copyStacks(state.stacks) };
-      nextStacks2[winnerUserId] = normalizeChipAmount("stack", nextStacks2[winnerUserId] ?? 0) + potAmount;
+      const { potsAwarded, payouts: payouts2 } = foldAwards({ state, winnerUserId, potAmount, stacks: nextStacks2, buildSidePots });
+      for (const [userId, amount] of Object.entries(payouts2)) nextStacks2[userId] += amount;
       const awardedAt = typeof nowIso === "string" ? nowIso : (/* @__PURE__ */ new Date()).toISOString();
       const withShowdown = {
         ...state,
@@ -1043,7 +1145,7 @@
         pot: 0,
         showdown: {
           winners: [winnerUserId],
-          potsAwarded: [{ amount: potAmount, winners: [winnerUserId], eligibleUserIds: [winnerUserId] }],
+          potsAwarded,
           potAwardedTotal: potAmount,
           potAwarded: potAmount,
           reason: "all_folded",
@@ -1055,7 +1157,7 @@
         nextState: finalizeSettlement({
           state: withShowdown,
           handId,
-          payouts: { [winnerUserId]: potAmount },
+          payouts: payouts2,
           nowIso,
           klog
         })
@@ -1095,87 +1197,6 @@
         klog
       })
     };
-  };
-
-  // ws-server/poker/shared/settlement/poker-side-pots.mjs
-  var normalizeContribution = (value) => {
-    const num = Number(value);
-    if (!Number.isFinite(num)) return 0;
-    if (num <= 0) return 0;
-    return Math.floor(num);
-  };
-  var normalizeContributions = ({ contributionsByUserId, participantUserIds, eligibleUserIds }) => {
-    const userIds = Array.isArray(participantUserIds) ? participantUserIds : eligibleUserIds;
-    if (!Array.isArray(userIds) || userIds.length === 0) return [];
-    const source = contributionsByUserId && typeof contributionsByUserId === "object" ? contributionsByUserId : {};
-    return userIds.map((userId) => ({
-      userId,
-      contribution: normalizeContribution(source[userId])
-    }));
-  };
-  var resolveUncalledReturn = (normalized) => {
-    if (!Array.isArray(normalized) || normalized.length < 2) return null;
-    const ranked = normalized.slice().sort((a, b) => b.contribution - a.contribution);
-    const highest = ranked[0];
-    const secondHighestContribution = ranked[1].contribution;
-    if (highest.contribution <= secondHighestContribution) return null;
-    return {
-      userId: highest.userId,
-      amount: highest.contribution - secondHighestContribution,
-      minContribution: secondHighestContribution,
-      maxContribution: highest.contribution
-    };
-  };
-  var buildSidePots = ({ contributionsByUserId, participantUserIds, eligibleUserIds }) => {
-    if (!Array.isArray(eligibleUserIds) || eligibleUserIds.length === 0) return [];
-    const normalized = normalizeContributions({ contributionsByUserId, participantUserIds, eligibleUserIds });
-    const eligibleUserIdSet = new Set(eligibleUserIds);
-    const uncalledReturn = resolveUncalledReturn(normalized);
-    const contestable = normalized.map(({ userId, contribution }) => ({
-      userId,
-      contribution: uncalledReturn?.userId === userId ? uncalledReturn.minContribution : contribution
-    }));
-    const levels = [...new Set(contestable.map(({ contribution }) => contribution).filter((value) => value > 0))].sort((a, b) => a - b);
-    const pots = [];
-    let prev = 0;
-    levels.forEach((level) => {
-      const participants = contestable.filter(({ contribution }) => contribution >= level).map(({ userId }) => userId);
-      const delta = level - prev;
-      const amount = delta * participants.length;
-      if (amount > 0) {
-        const eligibleForBand = participants.filter((userId) => eligibleUserIdSet.has(userId));
-        if (eligibleForBand.length > 0) {
-          pots.push({
-            amount,
-            eligibleUserIds: eligibleForBand,
-            minContribution: prev,
-            maxContribution: level
-          });
-        } else if (pots.length > 0) {
-          const target = pots[pots.length - 1];
-          target.amount += amount;
-          target.maxContribution = level;
-        } else {
-          pots.push({
-            amount,
-            eligibleUserIds: eligibleUserIds.slice(),
-            minContribution: prev,
-            maxContribution: level
-          });
-        }
-      }
-      prev = level;
-    });
-    if (uncalledReturn) {
-      pots.push({
-        amount: uncalledReturn.amount,
-        eligibleUserIds: [uncalledReturn.userId],
-        minContribution: uncalledReturn.minContribution,
-        maxContribution: uncalledReturn.maxContribution,
-        returnUserId: uncalledReturn.userId
-      });
-    }
-    return pots;
   };
 
   // ws-server/poker/shared/settlement/poker-state-utils.mjs
@@ -2859,6 +2880,15 @@
     }
     const handSettlement = normalizeHandSettlement(statePublic.handSettlement);
     if (handSettlement) {
+      const refund = statePublic.showdown?.potsAwarded?.[1];
+      if (showdown?.reason === "all_folded" && showdown.potsAwarded.length === 2 && refund?.returnUserId) {
+        const [main] = showdown.potsAwarded;
+        showdown.potsAwarded = [main];
+        showdown.potAwardedTotal = main.amount;
+        handSettlement.payouts = { ...handSettlement.payouts };
+        delete handSettlement.payouts[refund.returnUserId];
+        handSettlement.uncalledReturn = { userId: refund.returnUserId, amount: refund.amount };
+      }
       snapshot.handSettlement = handSettlement;
     }
     return snapshot;

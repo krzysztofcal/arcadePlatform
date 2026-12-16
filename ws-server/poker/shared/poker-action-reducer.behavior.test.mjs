@@ -793,3 +793,13 @@ test("cumulative short all-ins reopen betting once toCall reaches a full raise",
   assert.equal(legalB.toCall, 10);
   assert.equal(legalB.minRaiseTo, 30);
 });
+
+test("fold before the opponent calls returns only the unmatched raise", () => {
+  const raised = applyAction({ pokerState: stateFixture(), userId: "u1", action: "RAISE", amount: 20 });
+  assert.equal(raised.state.turnUserId, "u2");
+  const folded = applyAction({ pokerState: raised.state, userId: "u1", action: "FOLD", amount: 0 });
+  assert.equal(folded.state.phase, "SETTLED");
+  assert.deepEqual(folded.state.stacks, { u1: 98, u2: 102 });
+  assert.deepEqual(folded.state.handSettlement.payouts, { u1: 18, u2: 4 });
+  assert.deepEqual(folded.state.showdown.winners, ["u2"]);
+});
