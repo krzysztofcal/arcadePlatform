@@ -8228,9 +8228,12 @@ test("optimistic conflict restore to settled state still schedules delayed rollo
     const ws = await connectClient(port);
     await hello(ws);
     await auth(ws, makeHs256Jwt({ secret, sub: "seat_actor" }), "auth-conflict-settled");
-    sendFrame(ws, { version: "1.0", type: "table_join", requestId: "join-conflict-settled", ts: "2026-02-28T02:10:00Z", payload: { tableId } });
-    await nextMessageOfType(ws, "commandResult");
-    await nextMessageOfType(ws, "table_state");
+    const joinId = "join-conflict-settled";
+    const joinAck = nextCommandResultForRequest(ws, joinId);
+    const joinState = nextJoinTableState(ws, { requestId: joinId, tableId });
+    sendFrame(ws, { version: "1.0", type: "table_join", requestId: joinId, ts: "2026-02-28T02:10:00Z", payload: { tableId } });
+    const [joined] = await Promise.all([joinAck, joinState]);
+    assert.equal(joined.payload.status, "accepted");
     sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId: "snap-conflict-settled", ts: "2026-02-28T02:10:01Z", payload: { tableId, view: "snapshot" } });
     const baseline = await nextMessageOfType(ws, "stateSnapshot");
     const handId = baseline.payload.public.hand.handId;
@@ -8263,9 +8266,21 @@ test("optimistic conflict restore to settled state still schedules delayed rollo
     assert.equal(rejected.payload.status, "rejected");
     assert.equal(rejected.payload.reason, "conflict");
 
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId: "snap-conflict-settled-after", ts: "2026-02-28T02:10:03Z", payload: { tableId, view: "snapshot" } });
-    const rolledSnapshot = await nextMessageOfType(ws, "stateSnapshot");
+    // Observe the delayed rollover without requesting snapshots that could drive recovery.
+    const deadline = Date.now() + 3000;
+    for (;;) {
+      const row = (await readPersistedFile(filePath)).tables[tableId].stateRow;
+      if (row.version > nextVersion) break;
+      if (Date.now() >= deadline) {
+        assert.fail(`Rollover stalled at phase=${row.state.phase}, version=${row.version}, hand=${row.state.handId}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const requestId = "snap-conflict-settled-after";
+    sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId, ts: "2026-02-28T02:10:03Z", payload: { tableId, view: "snapshot" } });
+    const rolledSnapshot = await nextMessageForRequest(ws, { type: "stateSnapshot", requestId });
+    assert.ok(rolledSnapshot.payload.public.hand.handId);
+    assert.notEqual(rolledSnapshot.payload.public.hand.handId, handId);
     assert.equal(rolledSnapshot.payload.public.hand.status, "PREFLOP");
     assert.equal(rolledSnapshot.payload.stateVersion > nextVersion, true);
     ws.close();

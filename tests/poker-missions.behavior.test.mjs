@@ -42,9 +42,9 @@ const hand = (handId, payout, contribution, { folded = false, reason = 'computed
   handId, reason, winners,
   participants: [{ userId: USER, folded, payout, contribution }, { userId: BOT, folded: true, payout: 0, contribution: 10 }]
 });
-async function act(tx, handId, source = 'human', userId = USER) {
+async function act(tx, handId, source = 'human', userId = USER, tableId = TABLE) {
   await tx.unsafe("insert into public.poker_actions(table_id, user_id, action_type, hand_id, meta) values ($1, $2, 'CALL', $3, $4::jsonb)",
-    [TABLE, userId, handId, JSON.stringify({ source })]);
+    [tableId, userId, handId, JSON.stringify({ source })]);
 }
 
 test('hand facts: win, showdown and net follow the settlement audit', () => {
@@ -95,7 +95,36 @@ test('counting: once per settled hand, humans only, never timeouts or bots; erro
     assert.equal(result.ok, false);
     assert.deepEqual(logs, ['ws_mission_progress_failed']);
     assert.equal((await tx.unsafe('select 1 as ok'))[0].ok, 1, 'the surrounding settlement transaction is still usable');
+
+    const otherTable = '44444444-4444-4444-8444-444444444444';
+    await tx.unsafe('insert into public.poker_tables(id, stakes) select $1, stakes from public.poker_tables where id = $2', [otherTable, TABLE]);
+    await act(tx, 'h4', 'human', USER, otherTable);
+    const next = { tx, tableId: otherTable, auditMeta: hand('h4', 30, 10) };
+    assert.equal((await recordMissionProgress(next)).advanced, expected, 'another table counts immediately after a failure');
+    assert.equal((await recordMissionProgress(next)).advanced, 0, 'replay still ignored');
   } finally { await db.close(); }
+});
+
+test('settings backoff covers missing migrations but a transient read failure is retried on the next hand', async () => {
+  for (const code of ['42P01', '3F000', '57014']) {
+    resetMissionCacheForTests();
+    let reads = 0;
+    const tx = {
+      savepoint: (_name, fn) => fn(tx),
+      unsafe: async () => {
+        if (++reads === 1) throw Object.assign(new Error('settings unavailable'), { code });
+        return [{ enabled: false }];
+      }
+    };
+    const count = (nowMs) => recordMissionProgress({ tx, tableId: TABLE, auditMeta: hand(String(nowMs), 30, 10), nowMs });
+    assert.equal((await count(0)).ok, false);
+    await count(1000);
+    await count(59000);
+    assert.equal(reads, code === '57014' ? 2 : 1);
+    await count(60000);
+    assert.equal(reads, 2);
+  }
+  resetMissionCacheForTests();
 });
 
 test('disabled missions count nothing and the API reports them off', async () => {
