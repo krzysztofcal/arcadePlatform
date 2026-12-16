@@ -64,6 +64,9 @@ create table public.poker_achievement_hands (
  primary key (user_id, table_id, hand_id)
 );
 
+-- The per-hand trim deletes this user's rows older than yesterday; index it so the cost does not grow with play.
+create index poker_achievement_hands_user_day_idx on public.poker_achievement_hands (user_id, day);
+
 alter table private.poker_achievement_settings enable row level security;
 alter table private.poker_achievement_catalog enable row level security;
 alter table public.poker_player_stats enable row level security;

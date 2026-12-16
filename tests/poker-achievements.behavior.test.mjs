@@ -102,9 +102,11 @@ test('counting: once per hand, unlock time = settledAt, royal also unlocks strai
     assert.equal(new Date(first.unlocked_at).toISOString(), settled, 'unlock time is the hand settlement time, not the write time');
 
     await act(tx, 'h2', 'timeout');
-    await act(tx, 'h2', 'bot_autoplay', BOT);
     await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h2') });
-    assert.equal((await tx.unsafe('select hands_played from public.poker_player_stats where user_id = $1', [USER]))[0].hands_played, 1, 'timeout/bot-only hands do not count');
+    await act(tx, 'h2b', 'bot_autoplay');
+    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h2b') });
+    assert.equal((await tx.unsafe('select hands_played from public.poker_player_stats where user_id = $1', [USER]))[0].hands_played, 1,
+      'an otherwise eligible player is not counted for timeout-only or bot_autoplay-only hands');
 
     await act(tx, 'h3', 'human', USER, 'FOLD');
     await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h3', { won: false, folded: true }) });
