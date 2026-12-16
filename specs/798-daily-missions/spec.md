@@ -78,6 +78,7 @@ The OWNER can turn missions on or off and adjust rewards without a code release.
 - Account deletion: mission progress and claims are removed with the account. Paid rewards stay in the ledger like other bonuses (existing deletion rules).
 - Sitting out, away or a hand folded by timeout (no voluntary action): it does not count, which prevents AFK farming.
 - Bot-only opponents (single-player mode): hands count. The player's own chips are at risk and rewards are small, so farming is not worth it. This is revisited if data shows abuse.
+- Table progression (research R12): missions never depend on a tier or table type and are always completable on single-player tables. A player below 100 CH cannot play until the daily bonus refills them. Rewards (≤ 400 CH/day) can unlock a higher tier like any other bonus, which makes the lowest multiplayer tier view-only.
 - Old APKs (≤ 1.0.17) do not show missions. Progress still counts server-side and can be claimed on the web or a newer APK (additive API, `AGENTS.md` → Installed app compatibility).
 
 ## Requirements *(mandatory)*

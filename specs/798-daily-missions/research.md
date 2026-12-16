@@ -73,3 +73,20 @@ Done during planning (Spec Kit Phase 0) on 2026-12-16, against `main` at `d842d8
   - per counted human: 1 chips-account check (R4), 1 guard insert, the assignment (no-op after the first time) and 1 update.
 
   Humans per hand are typically 1–2, so the extra work is about 6–8 small indexed statements inside an already open transaction.
+
+## R12. Table progression limits (OWNER question 2026-12-16)
+
+- **Rules today** (`shared/poker-domain/poker-progression.mjs`):
+  - a tier unlocks at buy-in + 10% bankroll (100 CH unlocks at 100);
+  - multiplayer offers only the **two highest** unlocked and enabled tiers;
+  - single-player offers **every** unlocked tier up to 1,000 CH;
+  - the OWNER can disable tiers through the tier policy;
+  - the separate access class (`NORMAL`/`SLOW`/`RESTRICTED`, bot-access policy) can limit some players to slow or restricted play.
+- **Impact on the plan**:
+  1. **Missions must not depend on tier or table type.** The v1 kinds already meet this: hands played/won/showdowns, and the big pot relative to the table's big blind. "Play at your highest tier" was dropped earlier.
+  2. **Every mission stays completable** for any player with ≥ 100 CH through single-player tables (persisted like other tables: `poker_tables.is_single_player`, uuid IDs, `HAND_SETTLED` audits). Single-player hands count (OWNER default 6).
+  3. **A player below 100 CH cannot play**, so their missions cannot progress. This is accepted: the daily bonus refills them, and no mission is designed around losing.
+  4. **Rewards move the bankroll**, so +400 CH/day at most can unlock a higher tier. That makes the lowest multiplayer tier "view only" when a new top tier unlocks, exactly as with the daily bonus or any win. Missions add no new rule; the amounts stay small against the tier steps (100 → 500 → 1,000 → 5,000).
+  5. **Fixed rewards are worth more at low tiers** (50 CH = half a 100 CH buy-in, 5% of a 1,000 CH buy-in). This is accepted for v1 because it helps new and low-bankroll players most. Tier-scaled rewards would be a later decision based on data.
+  6. **Restricted or slow access classes** do not change counting: if the player can play a hand, it counts; if not, nothing is counted.
+- **Decision**: no change to the design. The spec gains edge cases 3 and 4.
