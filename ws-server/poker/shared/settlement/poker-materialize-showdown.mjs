@@ -1,3 +1,6 @@
+import { foldAwards } from "../../../../shared/poker-domain/fold-awards.mjs";
+import { buildSidePots } from "./poker-side-pots.mjs";
+
 const getHandId = (state) =>
   typeof state?.handId === "string" && state.handId.trim()
     ? state.handId.trim()
@@ -222,7 +225,8 @@ const materializeShowdownAndPayout = ({
     const winnerUserId = eligibleUserIds[0];
     const potAmount = normalizeChipAmount("pot", state.pot);
     const nextStacks = { ...copyStacks(state.stacks) };
-    nextStacks[winnerUserId] = normalizeChipAmount("stack", nextStacks[winnerUserId] ?? 0) + potAmount;
+    const { potsAwarded, payouts } = foldAwards({ state, winnerUserId, potAmount, stacks: nextStacks, buildSidePots });
+    for (const [userId, amount] of Object.entries(payouts)) nextStacks[userId] += amount;
     const awardedAt = typeof nowIso === "string" ? nowIso : new Date().toISOString();
     const withShowdown = {
       ...state,
@@ -230,7 +234,7 @@ const materializeShowdownAndPayout = ({
       pot: 0,
       showdown: {
         winners: [winnerUserId],
-        potsAwarded: [{ amount: potAmount, winners: [winnerUserId], eligibleUserIds: [winnerUserId] }],
+        potsAwarded,
         potAwardedTotal: potAmount,
         potAwarded: potAmount,
         reason: "all_folded",
@@ -242,7 +246,7 @@ const materializeShowdownAndPayout = ({
       nextState: finalizeSettlement({
         state: withShowdown,
         handId,
-        payouts: { [winnerUserId]: potAmount },
+        payouts,
         nowIso,
         klog,
       }),

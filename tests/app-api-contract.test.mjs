@@ -172,3 +172,24 @@ test('profile-public keeps its fields for installed apps; achievements are addit
   assert.equal(achievementsCount, achievements.length);
   assert.deepEqual(Object.keys(achievements[0]).sort(), ['code', 'icon', 'name', 'unlockedAt']);
 });
+
+test('fold settlement keeps a single winning pot for installed clients and exposes the refund separately', async () => {
+  const { projectRoomCoreSnapshot } = await import('../ws-server/poker/read-model/room-core-snapshot.mjs');
+  const { buildStateSnapshotPayload } = await import('../ws-server/poker/read-model/state-snapshot.mjs');
+  const { materializeShowdownAndPayout } = await import('../ws-server/poker/snapshot-runtime/poker-materialize-showdown.mjs');
+  const seats = [{ userId: 'a', seatNo: 1 }, { userId: 'b', seatNo: 2 }];
+  const { nextState } = materializeShowdownAndPayout({
+    state: { phase: 'PREFLOP', handId: 'h', seats, pot: 22, foldedByUserId: { a: true },
+      contributionsByUserId: { a: 20, b: 2 }, stacks: { a: 80, b: 98 } }
+  });
+  const tableSnapshot = projectRoomCoreSnapshot({ coreState: { pokerState: nextState }, members: [], userId: 'a', youSeat: 1 });
+  const payload = buildStateSnapshotPayload({ tableSnapshot, userId: 'a' });
+  for (const snapshot of [tableSnapshot, payload.public]) {
+    assert.equal(snapshot.showdown.potAwardedTotal, 4);
+    assert.deepEqual(snapshot.showdown.potsAwarded, [{ amount: 4, winners: ['b'], eligibleUserIds: ['b'] }]);
+    assert.deepEqual(snapshot.handSettlement.payouts, { b: 4 });
+    assert.deepEqual(snapshot.handSettlement.uncalledReturn, { userId: 'a', amount: 18 });
+    assert.deepEqual(snapshot.stacks, { a: 98, b: 102 });
+  }
+  assert.deepEqual(nextState.handSettlement.payouts, { a: 18, b: 4 });
+});

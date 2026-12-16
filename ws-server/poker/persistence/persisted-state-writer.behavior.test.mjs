@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { createPersistedStateWriter } from "./persisted-state-writer.mjs";
+import { createPersistedStateWriter, maybeWriteSettlementAudit } from "./persisted-state-writer.mjs";
 import { createTableManager } from "../table/table-manager.mjs";
 import { adaptPersistedBootstrap } from "../bootstrap/persisted-bootstrap-adapter.mjs";
 
@@ -1555,4 +1555,23 @@ test('new hand commit denies a suspended actor after table lock; ongoing interna
  const out=await writer.writeMutation({tableId,expectedVersion:1,
   nextState:{tableId,phase:'PREFLOP',handId:'new-hand'},meta:{mutationKind:'start_hand',actorUserId:actor}});
  assert.equal(out.ok,false);assert.equal(out.reason,'account_not_active');assert.equal(h.durable.casCount,0);
+});
+
+test("settlement audit detects misdirected uncalled chips even when every stack balances", async () => {
+  let meta;
+  await maybeWriteSettlementAudit({
+    tx: { unsafe: async (_, params) => { meta = params[9]; return []; } },
+    tableId: "t1", stateVersion: 4,
+    state: {
+      phase: "SETTLED", handId: "wrong-recipient",
+      handSeats: [{ userId: "a", seatNo: 1 }, { userId: "b", seatNo: 2 }],
+      foldedByUserId: { a: true }, contributionsByUserId: { a: 20, b: 2 },
+      handStartStacksByUserId: { a: 100, b: 100 }, stacks: { a: 80, b: 120 },
+      handSettlement: { payouts: { b: 22 } },
+      showdown: { reason: "all_folded", winners: ["b"],
+        potsAwarded: [{ amount: 22, winners: ["b"], eligibleUserIds: ["b"] }] }
+    }
+  });
+  assert.equal(meta.integrity.status, "MISMATCH");
+  assert.deepEqual(meta.integrity.flags, ["FOLD_PAYOUT_MISMATCH"]);
 });

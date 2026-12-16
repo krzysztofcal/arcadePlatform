@@ -278,6 +278,10 @@ export function buildStateSnapshotPayload({ tableSnapshot, userId, publicProfile
 
   const handSettlement = normalizeHandSettlement(tableSnapshot?.handSettlement);
   if (handSettlement) {
+    const refund = tableSnapshot.handSettlement.uncalledReturn;
+    if (showdown?.reason === "all_folded" && typeof refund?.userId === "string" && Number.isSafeInteger(refund.amount) && refund.amount > 0) {
+      handSettlement.uncalledReturn = { userId: refund.userId, amount: refund.amount };
+    }
     payload.public.handSettlement = handSettlement;
   }
 

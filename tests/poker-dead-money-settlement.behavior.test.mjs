@@ -166,3 +166,23 @@ for (const [label, awardPotsAtShowdown] of implementations) {
     }), /showdown_pot_without_eligible_player/);
   });
 }
+
+for (const path of ["netlify/functions/_shared", "ws-server/poker/shared/settlement", "ws-server/poker/snapshot-runtime"]) {
+  test(`${path} fold settlement caps the return at the next folded contribution and replays once`, async () => {
+    const { materializeShowdownAndPayout } = await import(`../${path}/poker-materialize-showdown.mjs`);
+    const state = {
+      handId: "multiway", phase: "TURN", pot: 32,
+      handSeats: ["a", "b", "c"].map((userId, index) => ({ userId, seatNo: index + 1 })),
+      stacks: { a: 80, b: 90, c: 98 }, foldedByUserId: { a: true, b: true },
+      contributionsByUserId: { a: 20, b: 10, c: 2, lateJoiner: 100 }
+    };
+    const { nextState } = materializeShowdownAndPayout({ state, seatUserIdsInOrder: ["c"] });
+    assert.deepEqual(nextState.stacks, { a: 90, b: 90, c: 120 });
+    assert.deepEqual(nextState.showdown.winners, ["c"]);
+    assert.deepEqual(nextState.handSettlement.payouts, { a: 10, c: 22 });
+    assert.equal(materializeShowdownAndPayout({ state: nextState }).nextState, nextState);
+    const backfilled = materializeShowdownAndPayout({ state: { ...nextState, handSettlement: null } }).nextState;
+    assert.deepEqual(backfilled.stacks, nextState.stacks);
+    assert.deepEqual(backfilled.handSettlement.payouts, nextState.handSettlement.payouts);
+  });
+}
