@@ -380,6 +380,21 @@ test('ProfileClient announces only answers not older than the newest profileRevi
   body = 'lost'; const lost = f.client.getMe(true); await f.until(8); f.requests[7].release(); await assert.rejects(lost, error => error.code === 'invalid_response');
 });
 
+test('ProfileClient.publish refuses a profile read for another account and B starts its own revision history (#1312)', async () => {
+  let user = 'user-a', rev = 9; const announced = [];
+  const window = { SupabaseAuth: { getCurrentUser: async () => ({ id: user }) }, SupabaseAuthBridge: { getAccessToken: async () => 'token' } };
+  vm.runInNewContext(await read('js/profile-client.js'), { window, WeakMap, document: { dispatchEvent(event){ announced.push(event.type); } }, Promise, URL, Date, CustomEvent: class { constructor(type){ this.type = type; } },
+    fetch: async () => { const r = rev; return { ok: true, json: async () => ({ displayName: user, profileRevision: r }) }; } });
+  const client = window.ProfileClient;
+  const profileA = await client.getMe(true);
+  user = 'user-b'; // the session switched before the module announced A's read
+  assert.equal(await client.publish(profileA), false); assert.equal(await client.publish(profileA, 'user-a'), false);
+  assert.deepEqual(announced, []);
+  client.clear(); rev = 3; const profileB = await client.getMe(true);
+  assert.equal(profileB.profileRevision, 3, 'a lower revision of B is not treated as stale');
+  assert.equal(await client.publish(profileB), true); assert.deepEqual(announced, ['profile:updated']);
+});
+
 test('A forced Account refresh after an invalidation renders only its own newer read', async () => {
   const reads = [];
   const f = await accountReadFixture(() => new Promise(resolve => reads.push(resolve)));

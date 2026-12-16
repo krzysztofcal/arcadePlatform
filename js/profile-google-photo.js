@@ -99,8 +99,6 @@
     finally { if (invalidate) client.invalidate(); }
     var data = {};
     try { data = await response.json(); } catch (_err){}
-    // #1312: record the profile revision this action produced, so an older profile read is never announced.
-    if (invalidate && response.ok && data && data.profileRevision) client.invalidate(expectedUser, data.profileRevision);
     if (!response.ok){
       var error = new Error(data && data.error ? String(data.error) : 'request_failed');
       error.code = data && data.error ? String(data.error) : 'request_failed';
@@ -109,6 +107,9 @@
     }
     var latest = await currentSession();
     if (!latest || !latest.user || latest.user.id !== expectedUser) throw staleError();
+    // #1312: record the profile revision this action produced (still the same account), so an older profile read
+    // is never announced.
+    if (invalidate && data && data.profileRevision) client.invalidate(expectedUser, data.profileRevision);
     return data || {};
   }
 
@@ -195,9 +196,9 @@
   }
 
   // #1312: ProfileClient announces the profile only if no newer revision was seen meanwhile.
-  function publishProfile(profile){
+  function publishProfile(profile, expectedUser){
     var client = window.ProfileClient;
-    if (client && typeof client.publish === 'function') return client.publish(profile);
+    if (client && typeof client.publish === 'function') return client.publish(profile, expectedUser);
     document.dispatchEvent(new CustomEvent('profile:updated', {detail: profile}));
     return Promise.resolve(true);
   }
@@ -206,7 +207,9 @@
     if (!window.ProfileClient || typeof window.ProfileClient.getMe !== 'function') return;
     var profile = await window.ProfileClient.getMe(true);
     if (owner !== expectedUser || generation !== expectedGeneration || typeof expectedRevision==='number'&&profile.avatarRevision!==expectedRevision) throw staleError();
-    await publishProfile(profile);
+    // An answer overtaken by a newer revision is neither announced nor drawn.
+    if (!(await publishProfile(profile, expectedUser))) return;
+    if (owner !== expectedUser || generation !== expectedGeneration) throw staleError();
     if (typeof window.ProfileClient.applyAvatar === 'function') window.ProfileClient.applyAvatar(node('publicProfileAvatar'), profile);
   }
 
@@ -288,7 +291,7 @@
       if(generation!==expectedGeneration||owner!==expectedUser||!guard.isCurrent())throw staleError();
       if(result.avatarRevision!==undefined&&result.avatarRevision!==profile.avatarRevision)throw staleError();
       statusResolved=true;var selected=Object.assign({},status,result);photoState=stateFor(selected);render(selected);
-      await publishProfile(profile);
+      await publishProfile(profile, expectedUser);
       return profile;
     }catch(error){
       if(owner===expectedUser&&generation===expectedGeneration){

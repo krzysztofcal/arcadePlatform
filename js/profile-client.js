@@ -10,6 +10,9 @@
   var inFlight = { base: null, poker: null };
   var writeSeq = 0;
   var newest = { userId: null, revision: 0 };
+  // The account each returned profile was read for, so publish() can refuse it after an account switch.
+  var owners = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function own(profile, userId){ if (owners && profile && typeof profile === 'object') owners.set(profile, userId); return profile; }
   var publicGeneration = 0;
   var photoLoads = {};
   var storageUsable = true;
@@ -293,12 +296,12 @@
   }
 
   // Records a revision seen for userId and reports whether the answer is current (not older than the newest seen).
-  // An answer without a revision (a server before #1312) is treated as current.
   function observe(userId, value){
     var revision = revisionOf(value);
     if (!userId) return false;
     if (newest.userId !== userId) newest = { userId: userId, revision: 0 };
-    if (!revision) return true;
+    // Without a revision (a server before #1312) it is current only while no revision was seen for this account.
+    if (!revision) return newest.revision === 0;
     if (revision < newest.revision) return false;
     newest.revision = revision;
     return true;
@@ -309,10 +312,15 @@
   }
 
   // The only way to announce a profile: other modules hand their fresh read here instead of dispatching
-  // profile:updated themselves, so listeners never receive an older revision after a newer one.
-  async function publish(profile){
+  // profile:updated themselves, so listeners never receive an older revision after a newer one. The caller names
+  // the account it read for; nothing is recorded or announced if the session changed meanwhile.
+  async function publish(profile, expectedUserId){
+    var generation = publicGeneration;
     var userId = await currentUserId();
-    if (!profile || !userId || !observe(userId, profile)) return false;
+    if (!profile || !userId || generation !== publicGeneration) return false;
+    var expected = expectedUserId ? String(expectedUserId) : (owners && profile && typeof profile === 'object' ? owners.get(profile) : null);
+    if (expected && expected !== userId) return false;
+    if (!observe(userId, profile)) return false;
     notify(profile);
     return true;
   }
@@ -335,10 +343,10 @@
     };
     // An answer older than one already seen (a read that was overtaken by a write) is read again once.
     var request = read().then(function(profile){
-      if (observe(userId, profile)) return profile;
+      if (observe(userId, profile)) return own(profile, userId);
       return read().then(function(again){
         if (!observe(userId, again)) throw Object.assign(new Error('stale_profile'), { code: 'stale_profile' });
-        return again;
+        return own(again, userId);
       });
     });
     var entry = { userId: userId, seq: seq, generation: generation, promise: request };
@@ -361,7 +369,7 @@
     // The server revision orders overlapping writes: an answer overtaken by a newer one is returned to its caller
     // but not announced, so listeners keep the newer profile.
     if (observe(userId, profile)) notify(profile);
-    return profile;
+    return own(profile, userId);
   }
 
   async function getPublic(handle){
@@ -404,7 +412,9 @@
 
   // A profile change made by another endpoint (for example a Google photo action): later reads start fresh.
   // Its answer may carry the new profileRevision, which is recorded so older reads are not announced.
-  function invalidate(userId, value){ writeSeq += 1; if (userId && value) observe(String(userId), value); }
+  // Only for the account whose revisions are being tracked: a late answer for another account changes nothing.
+  // (Before any tracked answer the account is adopted; the next answer for a different account resets it anyway.)
+  function invalidate(userId, value){ writeSeq += 1; if (userId && value && (newest.userId === null || newest.userId === String(userId))) observe(String(userId), value); }
 
   window.ProfileClient = { getMe: getMe, updateMe: updateMe, getPublic: getPublic, publish: publish, clear: clear, invalidate: invalidate, applyAvatar: applyAvatar, initials: initials, photoPath: photoPath,
     supporterCollection: supporterCollection, supporterPatch: supporterPatch, publicSupporterBadge: publicSupporterBadge };
