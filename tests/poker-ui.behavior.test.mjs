@@ -21,9 +21,13 @@ function makeElement(id){
     children: [],
     parentNode: null,
     appendChild(child){ this.children.push(child); child.parentNode = this; return child; },
+    append(...nodes){ nodes.forEach((child) => this.appendChild(child)); },
+    prepend(...nodes){ nodes.reverse().forEach((child) => { this.children.unshift(child); child.parentNode = this; }); },
     removeChild(child){ this.children = this.children.filter((it) => it !== child); },
-    setAttribute(){},
-    removeAttribute(){},
+    attributes: {},
+    setAttribute(name, value){ this.attributes[name] = String(value); },
+    getAttribute(name){ return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null; },
+    removeAttribute(name){ delete this.attributes[name]; },
     focus(){},
     blur(){},
     _listeners: {},
@@ -34,6 +38,7 @@ function makeElement(id){
       handlers.forEach((fn) => fn({ preventDefault(){}, stopPropagation(){}, target: this }));
     }
   };
+  Object.defineProperty(element, 'childElementCount', { get(){ return this.children.length; } });
   let innerHtmlValue = '';
   Object.defineProperty(element, 'innerHTML', {
     get(){ return innerHtmlValue; },
@@ -250,6 +255,10 @@ function loadLobbyHarness(options = {}){
     pokerSignIn: makeElement('pokerSignIn'),
     pokerGuestPlay: makeElement('pokerGuestPlay'),
   };
+  // Shared web/Android progress markup from poker/index.html (#1557).
+  ['progressToggle', 'progressGoal', 'pokerProgressBankrollSub', 'progressAvailable', 'progressOptions', 'progressNextAmount', 'pokerProgressBar', 'pokerProgressBarFill', 'pokerProgressTitle', 'progressOthers', 'pokerProgressionContent'].forEach((id) => { elements[id] = makeElement(id); });
+  elements.pokerProgressRoadmap.parentNode = makeElement('roadmapCard');
+  elements.pokerProgressBankroll.parentNode = makeElement('bankrollCard');
   if (options.fetchWelcomeBonusStatus || options.chips){
     elements.pokerWelcomeBonusBanner = makeElement('pokerWelcomeBonusBanner');
     const welcomeHeading = makeElement('welcomeHeading');
@@ -314,6 +323,7 @@ function loadLobbyHarness(options = {}){
     Buffer,
     window: {
       location: { pathname: '/poker/', search: options.search || '', href: '' },
+      I18N: { t: () => '', format: () => '', getLang: () => 'en' },
       performance: { getEntriesByType: () => [{ type: options.navigation || 'navigate' }] },
       addEventListener: (type, fn) => { registerEvent(windowEvents, type, fn); },
       removeEventListener: () => {},
@@ -995,7 +1005,8 @@ test('poker lobby welcome bonus handles pending, one-time granted confirmation w
   const balBefore = balanceCalls;
   h.fireDocumentEvent('profile:terms-accepted', { userId, welcome: { outcome: 'granted', code: 'welcome-2026', amount: 500, balance: 500 } });
   assert.equal(h.elements.pokerWelcomeBonusBanner.hidden, true);
-  assert.match(h.elements.pokerProgressBankroll.textContent, /500 CH/);
+  assert.equal(h.elements.pokerProgressBankroll.textContent, '500');
+  assert.equal(h.elements.pokerProgressBankroll.children.at(-1).textContent, ' CH');
   await settle();
   assert.equal(h.elements.pokerWelcomeBonusStatus.textContent, 'Welcome Bonus: +500 CH added to your account.');
   assert.ok(progressionCalls > progBefore);

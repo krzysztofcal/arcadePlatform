@@ -695,22 +695,9 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     rewardToastClose: { en: 'Close', pl: 'Zamknij' }
   };
 
-  if (window.MOBILE_POKER_CONFIG) Object.assign(dict, {
-    profileSound: { en: 'Sound', pl: 'Dźwięk' },
-    profileStreak: { en: 'Streak day {day}', pl: '{day}. dzień serii' },
-    profileClaim: { en: 'Claim', pl: 'Odbierz' },
-    profileOpenLink: { en: 'Open public profile ↗', pl: 'Otwórz profil publiczny ↗' },
-    profileBrowserSessionHint: { en: 'You may need to sign in separately in your browser.', pl: 'W przeglądarce może być potrzebne osobne logowanie.' },
-    profileSettings: { en: 'My profile', pl: 'Mój profil' },
-    profileAppearance: { en: 'Avatar and photo', pl: 'Awatar i zdjęcie' },
-    profileBadges: { en: 'Supporter badges', pl: 'Odznaki wspierającego' },
-    profileRanking: { en: 'Leaderboard visibility', pl: 'Widoczność w rankingu' },
-    profilePrivate: { en: 'Account details', pl: 'Dane konta' },
-    profileEmail: { en: 'Private email address', pl: 'Prywatny adres e-mail' },
-    profileHistory: { en: 'Chips and history', pl: 'Żetony i historia' },
-    profileLanguage: { en: 'English', pl: 'Polski' },
+  // Lobby progress view, shared by the web and the Android app (#1557).
+  Object.assign(dict, {
     progressRoadmap: { en: 'Progress', pl: 'Postęp' },
-    currentBankroll: { en: 'Your balance', pl: 'Twoje saldo' },
     progressNext: { en: 'Next buy-in', pl: 'Następne wpisowe' },
     progressGoal: { en: 'Goal {amount}', pl: 'Cel {amount}' },
     progressRemaining: { en: '{amount} to go', pl: 'Brakuje {amount}' },
@@ -728,7 +715,24 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     progressLoading: { en: 'Loading progress…', pl: 'Wczytywanie postępu…' },
     progressFailed: { en: 'Could not load progress.', pl: 'Nie udało się wczytać postępu.' },
     progressUnlocked: { en: 'Tables unlocked · {amount}', pl: 'Odblokowano stoły · {amount}' },
-    progressionHelp: { en: 'Single Player · buy-in up to 1,000 CH', pl: 'Gra solo · wpisowe do 1 000 CH' },
+    progressionHelp: { en: 'Single Player · buy-in up to 1,000 CH', pl: 'Gra solo · wpisowe do 1 000 CH' }
+  });
+
+  if (window.MOBILE_POKER_CONFIG) Object.assign(dict, {
+    profileSound: { en: 'Sound', pl: 'Dźwięk' },
+    profileStreak: { en: 'Streak day {day}', pl: '{day}. dzień serii' },
+    profileClaim: { en: 'Claim', pl: 'Odbierz' },
+    profileOpenLink: { en: 'Open public profile ↗', pl: 'Otwórz profil publiczny ↗' },
+    profileBrowserSessionHint: { en: 'You may need to sign in separately in your browser.', pl: 'W przeglądarce może być potrzebne osobne logowanie.' },
+    profileSettings: { en: 'My profile', pl: 'Mój profil' },
+    profileAppearance: { en: 'Avatar and photo', pl: 'Awatar i zdjęcie' },
+    profileBadges: { en: 'Supporter badges', pl: 'Odznaki wspierającego' },
+    profileRanking: { en: 'Leaderboard visibility', pl: 'Widoczność w rankingu' },
+    profilePrivate: { en: 'Account details', pl: 'Dane konta' },
+    profileEmail: { en: 'Private email address', pl: 'Prywatny adres e-mail' },
+    profileHistory: { en: 'Chips and history', pl: 'Żetony i historia' },
+    profileLanguage: { en: 'English', pl: 'Polski' },
+    currentBankroll: { en: 'Your balance', pl: 'Twoje saldo' },
     dailyTaken: { en: 'CLAIMED', pl: 'ODEBRANO' },
     dailyNow: { en: 'CURRENT', pl: 'DZIŚ' },
     dailyNext: { en: 'UPCOMING', pl: 'WKRÓTCE' },
