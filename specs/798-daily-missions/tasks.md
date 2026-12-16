@@ -33,6 +33,7 @@ Format: `[ID] [P?] [Story] Description` — `[P]` = can run in parallel (differe
 - [x] T009 Behavior test (PGlite): claim pays exactly once under 2 concurrent requests; incomplete, expired, disabled and guest are refused; `all` only after 3 claims; the daily total never exceeds 400 CH.
 - [ ] T010 [P] Extend `tests/app-api-contract.test.mjs` with the `poker-missions` response fields (no new WS frame in v1).
 - [ ] T011 Gate PR A: tests, Claude self-review against REVIEW.md (state in the PR that no independent AI reviewer was available), egress note in the PR. Then OWNER GO: DB Stage Apply, WS Preview deploy, enable the switch on Stage only, and Stage QA with smoke account B (non-financial: play hands at a free/low tier, claim the mission reward; mission CH is a bonus, not a purchase).
+  - Status 2026-12-16: PR A merged (#1563). OWNER GO for DB Stage Apply and WS Preview given; this PR carries the merged migration for the open-PR Stage apply path.
 
 ## Phase 3: User Story 1+2 — see and claim (client, PR B) 🎯 MVP
 
