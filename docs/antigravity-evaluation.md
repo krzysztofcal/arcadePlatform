@@ -480,3 +480,9 @@ than retrying indefinitely.
   - db-stage guard and API contract 13/13;
   - `check-db-migrations`.
 - Token usage: unknown. Coordinator time about 2 h (estimate).
+
+### Attempt 58 — #1115 hand history at the table, in-memory variant A (Claude Code)
+- Delegation: none (OWNER: Claude does all work; agy/Codex unavailable for this task). No independent AI review.
+- Change: a 📜 button next to Poker Hands and a panel with the last 20 finished hands of this table, kept in page memory only. Data comes from the same validated settlement presentation the winner banner uses. Hand ranks are shown only from cards revealed at showdown, never for all-folded hands, and returned uncalled bets are excluded from winnings. PL/EN texts; offline bundle rebuilt (SRI).
+- Verified: poker-settlement-presentation 18/18 (new hand-history test), poker-v2-live 180/180, poker-offline 31/31, packaging 6/6; screenshots at 390×844 and 1280×800 with the real CSS.
+- Token usage: unknown. Coordinator time about 1.5 h (estimate).

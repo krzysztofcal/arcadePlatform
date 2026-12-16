@@ -312,6 +312,10 @@
   };
   var pendingPostRevealSnapshots = [];
   var lastPresentedSettlementHandId = null;
+  // #1115: finished hands of this table, newest first, kept only in this page's memory (no backend).
+  var HAND_HISTORY_MAX = 20;
+  var handHistoryEntries = [];
+  var handHistorySequence = 0;
   var lastAnimatedSettlementHandId = null;
   var lastSettlementFailureKey = null;
   var settlementAnimationGeneration = 0;
@@ -2438,12 +2442,15 @@
         communityCards: Array.isArray(state.communityCards) ? state.communityCards.slice(0, 5) : []
       };
       lastPresentedSettlementHandId = handId;
+      recordHandHistory(stickyWinnerReveal, state.showdown && state.showdown.reason);
     } else if (stickyWinnerReveal.handId === handId){
       stickyWinnerReveal.authoritativeRevealDueAtMs = normalizeSettlementRevealDueAt(state.settlementRevealDueAtMs);
       stickyWinnerReveal.settlementPresentation = cloneSettlementPresentation(settlementPresentation);
       stickyWinnerReveal.showdownWinnerUserIds = state.showdown && Array.isArray(state.showdown.winners) ? state.showdown.winners.filter(function(userId){ return typeof userId === 'string' && !!userId; }) : [];
       stickyWinnerReveal.revealedShowdownCardsByUserId = cloneRevealedShowdownCards(state.revealedShowdownCardsByUserId);
       stickyWinnerReveal.communityCards = Array.isArray(state.communityCards) ? state.communityCards.slice(0, 5) : [];
+      // The settlement pair can become complete in a later update (e.g. after reconnect); history dedupes by hand.
+      recordHandHistory(stickyWinnerReveal, state.showdown && state.showdown.reason);
     }
   }
 
@@ -7155,6 +7162,113 @@
     if (restoreFocus && wasOpen && opener && typeof opener.focus === 'function') opener.focus();
   }
 
+  // Built only from the validated settlement presentation the winner banner uses; cards only if shown at showdown.
+  function buildHandHistoryEntry(reveal, reason){
+    var presentation = reveal && reveal.settlementPresentation;
+    if (!presentation || presentation.valid !== true || !presentation.handId) return null;
+    var allFolded = String(reason || '').toLowerCase() === 'all_folded';
+    var board = Array.isArray(reveal.communityCards) ? reveal.communityCards.slice(0, 5) : [];
+    var winners = Object.keys(presentation.byUserId || {}).map(function(userId){
+      var amount = (presentation.byUserId[userId] || []).reduce(function(sum, award){ return sum + (award.kind === 'return' ? 0 : award.amount); }, 0);
+      var hole = reveal.revealedShowdownCardsByUserId && reveal.revealedShowdownCardsByUserId[userId];
+      var label = null;
+      if (!allFolded && Array.isArray(hole) && hole.length === 2 && board.length >= 3){
+        var best = evaluateViewerBestHand(hole.concat(board));
+        if (best && Array.isArray(best.cards) && best.cards.length === 5) label = formatViewerHandCategory(best.category);
+      }
+      return { name: resolveSettlementRecipientName(userId), amount: amount, hand: label };
+    }).filter(function(winner){ return winner.amount > 0; });
+    return {
+      handId: presentation.handId,
+      settledAt: presentation.settledAt,
+      total: presentation.totalAmount,
+      allFolded: allFolded,
+      board: board,
+      winners: winners
+    };
+  }
+
+  function recordHandHistory(reveal, reason){
+    var entry = buildHandHistoryEntry(reveal, reason);
+    if (!entry || handHistoryEntries.some(function(item){ return item.handId === entry.handId; })) return;
+    handHistorySequence += 1;
+    entry.sequence = handHistorySequence;
+    handHistoryEntries.unshift(entry);
+    if (handHistoryEntries.length > HAND_HISTORY_MAX) handHistoryEntries.length = HAND_HISTORY_MAX;
+    if (els.handHistoryPanel && !els.handHistoryPanel.hidden) renderHandHistory();
+  }
+
+  function appendHandHistoryBoard(container, cards){
+    cards.forEach(function(cardData, index){
+      var card = normalizeCard(cardData);
+      if (!card) return;
+      var span = document.createElement('span');
+      span.textContent = (index ? ' ' : '') + card.r + SUIT_SYMBOLS[card.s];
+      if (card.s === 'H' || card.s === 'D') span.className = 'poker-hand-history__red';
+      container.appendChild(span);
+    });
+  }
+
+  function renderHandHistory(){
+    if (!els.handHistoryList) return;
+    els.handHistoryList.textContent = '';
+    if (els.handHistoryEmpty) els.handHistoryEmpty.hidden = handHistoryEntries.length > 0;
+    handHistoryEntries.forEach(function(entry){
+      var item = document.createElement('li');
+      item.className = 'poker-hand-history__item';
+      var meta = document.createElement('div');
+      meta.className = 'poker-hand-history__meta';
+      var number = document.createElement('span');
+      var time = entry.settledAt ? new Date(entry.settledAt) : null;
+      number.textContent = '#' + entry.sequence + (time && !isNaN(time.getTime()) ? ' · ' + time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
+      var pot = document.createElement('span');
+      pot.textContent = tf('pokerHandHistoryPot', { amount: formatNumber(entry.total) }, 'Pot {amount} CH');
+      meta.appendChild(number);
+      meta.appendChild(pot);
+      item.appendChild(meta);
+      var board = document.createElement('div');
+      board.className = 'poker-hand-history__board';
+      if (entry.allFolded) board.textContent = t('pokerHandHistoryAllFolded', 'Everyone else folded');
+      else if (entry.board.length) appendHandHistoryBoard(board, entry.board);
+      item.appendChild(board);
+      entry.winners.forEach(function(winner){
+        var row = document.createElement('div');
+        row.className = 'poker-hand-history__winner';
+        var who = document.createElement('span');
+        who.textContent = winner.name;
+        if (winner.hand){
+          var hand = document.createElement('span');
+          hand.className = 'poker-hand-history__hand';
+          hand.textContent = ' · ' + winner.hand;
+          who.appendChild(hand);
+        }
+        var amount = document.createElement('span');
+        amount.textContent = '+' + formatNumber(winner.amount) + ' CH';
+        row.appendChild(who);
+        row.appendChild(amount);
+        item.appendChild(row);
+      });
+      els.handHistoryList.appendChild(item);
+    });
+  }
+
+  function closeHandHistoryPanel(restoreFocus){
+    if (!els.handHistoryPanel || els.handHistoryPanel.hidden) return;
+    els.handHistoryPanel.hidden = true;
+    if (els.handHistoryToggle) els.handHistoryToggle.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && els.handHistoryToggle && typeof els.handHistoryToggle.focus === 'function') els.handHistoryToggle.focus();
+  }
+
+  function toggleHandHistoryPanel(){
+    if (!els.handHistoryPanel) return;
+    if (!els.handHistoryPanel.hidden){ closeHandHistoryPanel(true); return; }
+    closeHandInfoPanel(false);
+    renderHandHistory();
+    els.handHistoryPanel.hidden = false;
+    if (els.handHistoryToggle) els.handHistoryToggle.setAttribute('aria-expanded', 'true');
+    if (els.handHistoryClose && typeof els.handHistoryClose.focus === 'function') els.handHistoryClose.focus();
+  }
+
   function closeHandInfoPanel(restoreFocus){
     var wasOpen = !!(els.handInfoPanel && !els.handInfoPanel.hidden);
     if (els.handInfoPanel){
@@ -7648,7 +7762,10 @@
         els.reactionHistoryList.scrollTop = els.reactionHistoryList.scrollHeight;
       }
     });
-    if (els.handInfoToggle) els.handInfoToggle.addEventListener('click', toggleHandInfoPanel);
+    if (els.handInfoToggle) els.handInfoToggle.addEventListener('click', function(){ closeHandHistoryPanel(false); toggleHandInfoPanel(); });
+    if (els.handHistoryToggle) els.handHistoryToggle.addEventListener('click', toggleHandHistoryPanel);
+    if (els.handHistoryClose) els.handHistoryClose.addEventListener('click', function(){ closeHandHistoryPanel(true); });
+    if (els.handHistoryPanel) els.handHistoryPanel.addEventListener('keydown', function(event){ if (event.key === 'Escape') closeHandHistoryPanel(true); });
     if (els.handInfoClose) els.handInfoClose.addEventListener('click', function(){ closeHandInfoPanel(true); });
     if (els.reactionBubblesPreference) els.reactionBubblesPreference.addEventListener('change', function(){ updateSocialPreference('reactionBubblesEnabled', els.reactionBubblesPreference.checked); });
     if (els.reactionHistoryPreference) els.reactionHistoryPreference.addEventListener('change', function(){ updateSocialPreference('reactionHistoryEnabled', els.reactionHistoryPreference.checked); });
@@ -7772,6 +7889,11 @@
     els.reactionHistoryPanel = document.getElementById('pokerReactionHistoryPanel');
     els.reactionHistoryList = document.getElementById('pokerReactionHistoryList');
     els.handInfoToggle = document.getElementById('pokerHandInfoToggle');
+    els.handHistoryToggle = document.getElementById('pokerHandHistoryToggle');
+    els.handHistoryPanel = document.getElementById('pokerHandHistoryPanel');
+    els.handHistoryClose = document.getElementById('pokerHandHistoryClose');
+    els.handHistoryList = document.getElementById('pokerHandHistoryList');
+    els.handHistoryEmpty = document.getElementById('pokerHandHistoryEmpty');
     els.handInfoPanel = document.getElementById('pokerHandInfoPanel');
     els.handInfoClose = document.getElementById('pokerHandInfoClose');
     els.leaveConfirmModal = document.getElementById('pokerV2LeaveConfirmModal');
@@ -8424,6 +8546,9 @@
       allocatePotRecipients: allocatePotRecipients,
       classifySettlementPot: classifySettlementPot,
       buildSettlementPresentation: buildSettlementPresentation,
+      buildHandHistoryEntry: buildHandHistoryEntry,
+      recordHandHistory: recordHandHistory,
+      toggleHandHistoryPanel: toggleHandHistoryPanel,
       selectCelebrationForSettlement: selectCelebrationForSettlement,
       resolveCelebrationRoyalCards: resolveCelebrationRoyalCards,
       resolveCelebrationHand: resolveCelebrationHand,

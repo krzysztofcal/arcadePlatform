@@ -267,6 +267,16 @@
         </div>
       </div>
     </section>
+    <section class="poker-hand-info poker-hand-history" id="pokerHandHistoryPanel" aria-labelledby="pokerHandHistoryTitle" role="region" hidden>
+      <div class="poker-hand-info__header">
+        <div class="poker-hand-info__title-wrap">
+          <h2 class="poker-hand-info__title" id="pokerHandHistoryTitle" data-i18n="pokerHandHistory">Hand history</h2>
+        </div>
+        <button type="button" class="poker-hand-info__close" id="pokerHandHistoryClose" aria-label="Close hand history">×</button>
+      </div>
+      <ol class="poker-hand-history__list" id="pokerHandHistoryList"></ol>
+      <p class="poker-hand-history__empty" id="pokerHandHistoryEmpty" data-i18n="pokerHandHistoryEmpty">No finished hands yet at this table.</p>
+    </section>
 
     <section class="poker-live-panel">
       <div class="poker-live-topbar">
@@ -294,6 +304,7 @@
                 <div class="poker-reaction-history__list" id="pokerReactionHistoryList"></div>
               </section>
             </div>
+            <button type="button" class="poker-live-btn poker-hand-info-toggle" id="pokerHandHistoryToggle" aria-label="Hand history" aria-controls="pokerHandHistoryPanel" aria-expanded="false" title="Hand history"><span aria-hidden="true">📜</span></button>
             <button type="button" class="poker-live-btn poker-hand-info-toggle" id="pokerHandInfoToggle" aria-label="Poker Hands" aria-controls="pokerHandInfoPanel" aria-expanded="false" title="Poker Hands"><span aria-hidden="true">🃏</span></button>
           </div>
         </div>

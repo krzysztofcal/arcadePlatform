@@ -743,6 +743,17 @@ html,body{height:100%;min-height:0;overflow:hidden;}
 .poker-top-right-reactions .poker-hand-info-toggle:focus-visible{outline:2px solid #dfbc6e;outline-offset:2px;}
 .poker-hand-info{position:fixed;top:calc(max(8px,env(safe-area-inset-top,0px)) + 36px + 6px);right:max(8px,env(safe-area-inset-right,0px));z-index:34;width:min(340px,calc(100vw - max(8px,env(safe-area-inset-left,0px)) - max(8px,env(safe-area-inset-right,0px)) - 16px));max-height:calc(100dvh - max(8px,env(safe-area-inset-top,0px)) - max(8px,env(safe-area-inset-bottom,0px)) - 54px);display:flex;flex-direction:column;border:1px solid rgba(223,188,110,0.35);border-radius:14px;background:linear-gradient(180deg,rgba(13,20,31,0.98),rgba(6,10,16,0.99));box-shadow:0 18px 38px rgba(0,0,0,0.65),inset 0 1px 1px rgba(255,235,195,0.15);color:#e7efff;overflow:hidden;overscroll-behavior:contain;}
 .poker-hand-info[hidden]{display:none;}
+/* #1115: hand history (finished hands of this table, kept in memory) */
+.poker-hand-history__list{margin:0;padding:6px 10px 10px;list-style:none;overflow-y:auto;overscroll-behavior:contain;}
+.poker-hand-history__item{padding:8px 4px;border-bottom:1px solid rgba(223,188,110,0.16);font-size:0.78rem;line-height:1.35;}
+.poker-hand-history__item:last-child{border-bottom:0;}
+.poker-hand-history__meta{display:flex;justify-content:space-between;gap:8px;color:#b9c6dc;font-size:0.7rem;}
+.poker-hand-history__board{margin:3px 0;color:#f8efd6;font-weight:700;letter-spacing:0.02em;}
+.poker-hand-history__red{color:#ff8a8a;}
+.poker-hand-history__winner{display:flex;justify-content:space-between;gap:8px;color:#eef4ff;}
+.poker-hand-history__hand{color:#9fe3c4;font-size:0.7rem;}
+.poker-hand-history__empty{margin:0;padding:14px;color:#b9c6dc;font-size:0.8rem;text-align:center;}
+.poker-hand-history__empty[hidden]{display:none;}
 .poker-hand-info__header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:linear-gradient(180deg,rgba(19,29,46,0.98),rgba(11,17,28,0.98));border-bottom:1px solid rgba(223,188,110,0.22);flex-shrink:0;}
 .poker-hand-info__title-wrap{display:grid;gap:1px;}
 .poker-hand-info__eyebrow{font-size:0.64rem;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#dfbc6e;line-height:1.2;}
