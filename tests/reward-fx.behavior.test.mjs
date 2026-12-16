@@ -427,6 +427,37 @@ test('reward-fx cancel fades remaining chips out without balance change and igno
   assert.equal(layer.children.filter((c) => c.className.includes('reward-fly-chip')).length, 0);
 });
 
+test('reward-fx with a known amount counts up on landing before the server answers; server balance wins; cancel restores', () => {
+  const env = createDomEnv({ hasChipBadge: true, hasAccountBalance: true, initialBalanceText: '1,200' });
+  const sounds = [];
+  env.windowObj.MobilePokerAudio = { play: (cue) => sounds.push(cue) };
+  const fxApi = attachRewardFx(env);
+
+  const handle = fxApi.start({ x: 300, y: 400 }, { amount: 500, sound: 'bonus_coins' });
+  env.flushRaf(0);
+  env.flushRaf(800);
+  assert.equal(env.chipBadge.classList.contains('reward-chip-badge-pulse'), true, 'lands without waiting for the server');
+  assert.equal(env.document.getElementById('rewardChipFloat').textContent, '+500 CH');
+  assert.deepEqual(sounds, ['bonus_coins'], 'cash register sound on landing');
+  for (const ts of [1700, 2400, 3100]) env.flushRaf(ts);
+  assert.equal(env.chipBadgeAmount.textContent, '1700', 'provisional balance shown');
+  assert.equal(env.chipBadgeAmount.dataset.rewardCountLock, '1', 'lock held until the server answers');
+
+  handle.confirm({ amount: 500, balance: 1750 });
+  assert.equal(env.document.getElementById('chipBalanceValue').textContent, (1750).toLocaleString(), 'server balance is authoritative');
+  assert.equal(env.chipBadgeAmount.dataset.rewardCountLock, undefined);
+  assert.deepEqual(sounds, ['bonus_coins'], 'no second sound on confirm');
+
+  const env2 = createDomEnv({ hasChipBadge: true, hasAccountBalance: true, initialBalanceText: '1,200' });
+  const fx2 = attachRewardFx(env2);
+  const refused = fx2.start({ x: 300, y: 400 }, { amount: 500 });
+  for (const ts of [0, 800, 1700, 2400, 3100]) env2.flushRaf(ts);
+  assert.equal(env2.chipBadgeAmount.textContent, '1700');
+  refused.cancel('already_claimed');
+  assert.equal(env2.document.getElementById('chipBalanceValue').textContent, (1200).toLocaleString(), 'refusal restores the previous balance');
+  assert.equal(env2.chipBadgeAmount.dataset.rewardCountLock, undefined);
+});
+
 test('reward-fx ref-counts concurrent locks, respects reduced motion, no-ops cleanly without badge, and cleans up', () => {
   const env = createDomEnv({ hasChipBadge: true, initialBalanceText: '500' });
   const fxApi = attachRewardFx(env);

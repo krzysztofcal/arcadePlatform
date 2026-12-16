@@ -1678,7 +1678,7 @@
       var identity = lobbyIdentityGeneration;
       var message = null;
       var fx = (isLobbyRewardEligible() && window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function')
-        ? window.ArcadeRewardFx.start(dailyClaimButton)
+        ? window.ArcadeRewardFx.start(dailyClaimButton, { amount: dailyState && dailyState.amount })
         : null;
       var fxConfirmed = false;
       dailyPending = true;

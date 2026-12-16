@@ -686,7 +686,7 @@
       return;
     }
 
-    var fx = startRewardFx(origin, { burst: true, burstCount: 22 });
+    var fx = startRewardFx(origin, { burst: true, burstCount: 22, amount: 500 });
     sleighClaimInFlight = true;
     try {
       var user = await resolveCurrentUser();
