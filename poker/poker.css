@@ -427,6 +427,8 @@ body.poker-lobby .poker-tab{flex:1 1 0;min-width:0;text-align:center;padding:8px
 body.poker-lobby .poker-tab span{flex:none;padding:0;margin:0;font:inherit;color:inherit;background:transparent;border:0;box-shadow:none;display:inline;}
 body.poker-lobby .poker-tab.on{background:var(--sf2);color:var(--tx);box-shadow:inset 0 0 0 1px var(--bd);}
 body.poker-lobby .poker-tab .poker-tab-dot{position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;background:var(--gold);}
+body.mobile-poker-navigation [data-nav-id="bonus"] .mobile-bottom-nav__icon{position:relative;}
+body.mobile-poker-navigation:has(#pokerBonusDot:not([hidden])) [data-nav-id="bonus"] .mobile-bottom-nav__icon::after{content:"";position:absolute;top:-2px;right:-6px;width:7px;height:7px;border-radius:50%;background:var(--gold);}
 @media(max-width:400px){
 body.poker-lobby .poker-tabs{gap:2px;padding:3px;}
 body.poker-lobby .poker-tab{font-size:12px;padding:8px 1px;}

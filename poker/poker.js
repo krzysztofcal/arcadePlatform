@@ -1656,12 +1656,11 @@
         var seen = JSON.parse(window.sessionStorage.getItem(key) || '{}');
         if (seen.day !== data.day) seen = { day: data.day };
         data.missions.forEach(function(item){
-          if (item.completed && !item.claimed && !seen[item.slot]){
+          if (item.completed && !item.claimed && !seen[item.slot] && window.PokerEvents('poker_mission_complete')){
             seen[item.slot] = true;
-            window.PokerEvents('poker_mission_complete');
+            window.sessionStorage.setItem(key, JSON.stringify(seen));
           }
         });
-        window.sessionStorage.setItem(key, JSON.stringify(seen));
       } catch (_err){ /* Storage may be unavailable. */ }
     }
 
@@ -2082,6 +2081,7 @@
         } catch (_err){}
       }
       var target = document.getElementById(view === 'modes' ? 'pokerQuickSeat' : view === 'tables' ? 'pokerTablesTitle' : view === 'progression' ? 'pokerProgressTitle' : 'dailyTitle');
+      if (view === 'bonus' && missionState) target = document.getElementById('missionTitle');
       if (view === 'modes' && !lobbyAuthenticated) target = guestPlayBtn;
       if (window.MOBILE_POKER_CONFIG && !lobbyAuthenticated){
         if (view === 'tables') target = tablesSignIn;
