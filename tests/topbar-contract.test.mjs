@@ -136,6 +136,7 @@ test('root pages use relative topbar and format scripts', () => {
 
 test('topbar scripts load once per page', () => {
   const scripts = [
+    /src="js\/reward-fx\.js"/g,
     /src="js\/topbar\.js"/g,
     /src="js\/core\/number-format\.js"/g,
     /src="js\/chips\/client\.js"/g,
@@ -154,14 +155,16 @@ test('topbar scripts load once per page', () => {
     xpHtml,
     playHtml || '',
   ];
-  rootPages.forEach((content) => {
+    rootPages.forEach((content) => {
     if (!content) return;
     scripts.forEach((pattern) => {
       const matches = content.match(pattern) || [];
       assert.equal(matches.length, 1);
     });
+    assert.ok(content.indexOf('js/reward-fx.js') < content.indexOf('js/topbar.js'));
   });
   const pokerScripts = [
+    /src="\/js\/reward-fx\.js"/g,
     /src="\/js\/topbar\.js"/g,
     /src="\/js\/core\/number-format\.js"/g,
     /src="\/js\/chips\/client\.js"/g,
@@ -171,6 +174,7 @@ test('topbar scripts load once per page', () => {
       const matches = content.match(pattern) || [];
       assert.equal(matches.length, 1);
     });
+    assert.ok(content.indexOf('/js/reward-fx.js') < content.indexOf('/js/topbar.js'));
   });
 });
 
@@ -184,26 +188,31 @@ test('nested legal pages use absolute chips/topbar dependencies', () => {
   ];
   const absoluteChips = /src="\/js\/chips\/client\.js"/g;
   const absoluteFormat = /src="\/js\/core\/number-format\.js"/g;
+  const absoluteRewardFx = /src="\/js\/reward-fx\.js"/g;
   const absoluteTopbar = /src="\/js\/topbar\.js"/g;
   const absoluteSupabaseClient = /src="\/js\/auth\/supabaseClient\.js"/g;
-  const nestedRelativeDependency = /src="(?:\.\.\/)?js\/(chips\/client|core\/number-format|topbar|auth\/supabaseClient)\.js"/;
+  const nestedRelativeDependency = /src="(?:\.\.\/)?js\/(chips\/client|core\/number-format|reward-fx|topbar|auth\/supabaseClient)\.js"/;
   nestedPages.forEach((content) => {
     assert.equal((content.match(absoluteChips) || []).length, 1);
     assert.equal((content.match(absoluteFormat) || []).length, 1);
+    assert.equal((content.match(absoluteRewardFx) || []).length, 1);
     assert.equal((content.match(absoluteTopbar) || []).length, 1);
     assert.equal((content.match(absoluteSupabaseClient) || []).length, 1);
     assert.ok(!nestedRelativeDependency.test(content));
     const supabaseIndex = content.indexOf('/js/auth/supabaseClient.js');
     const chipsIndex = content.indexOf('/js/chips/client.js');
     const formatIndex = content.indexOf('/js/core/number-format.js');
+    const rewardFxIndex = content.indexOf('/js/reward-fx.js');
     const topbarIndex = content.indexOf('/js/topbar.js');
     assert.ok(supabaseIndex > -1);
     assert.ok(chipsIndex > -1);
     assert.ok(formatIndex > -1);
+    assert.ok(rewardFxIndex > -1);
     assert.ok(topbarIndex > -1);
     assert.ok(supabaseIndex < topbarIndex);
     assert.ok(chipsIndex < topbarIndex);
     assert.ok(formatIndex < topbarIndex);
+    assert.ok(rewardFxIndex < topbarIndex);
   });
 });
 

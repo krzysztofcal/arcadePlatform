@@ -1820,26 +1820,29 @@ test("account loadChips renders welcome.balance immediately even while initial f
   assert.equal(document.getElementById("chipBalanceValue").textContent, "500");
 });
 
-function seedXmasNodes(document) {
-  const dialog = createElement("dialog", "xmasEggDialog");
-  dialog.open = false;
-  dialog.showModal = () => { dialog.open = true; };
-  dialog.close = () => { dialog.open = false; };
-  dialog.removeAttribute = (name) => {
-    if (dialog.attributes) delete dialog.attributes[name];
+function attachRewardFxSpy(windowObj) {
+  const spy = { starts: [], confirms: [], cancels: [], toasts: [] };
+  windowObj.ArcadeRewardFx = {
+    start(origin, options) {
+      const handle = {
+        active: true,
+        confirm(payload) { spy.confirms.push(payload); },
+        cancel(reason) { spy.cancels.push(reason || 'cancelled'); },
+      };
+      spy.starts.push({ origin, options: options || {}, handle });
+      return handle;
+    },
+    showToast(message, options) {
+      spy.toasts.push({ message, options: options || {} });
+      return { id: 'rewardToast', textContent: message };
+    },
   };
-  document.__nodes.set("xmasEggDialog", dialog);
-
-  ["xmasEggDialogTitle", "xmasEggDialogMessage", "xmasEggDialogOk", "xmasEggDialogClose"].forEach((id) => {
-    const el = createElement("div", id);
-    el.focus = () => { document.activeElement = el; };
-    document.__nodes.set(id, el);
-  });
+  return spy;
 }
 
-test("account page removes snowflake trigger, retains claim/dialog helper, and excludes easter_egg from bonus list", async () => {
+test("account page removes snowflake trigger and egg dialog, uses shared reward fx/toast, and excludes easter_egg from bonus list", async () => {
   assert.doesNotMatch(accountHtml, /id="xmasEggTrigger"/, "snowflake trigger must be removed from account.html");
-  assert.match(accountHtml, /id="xmasEggDialog"/, "easter egg dialog must remain in account.html");
+  assert.doesNotMatch(accountHtml, /id="xmasEggDialog"/, "easter egg modal dialog must be removed from account.html");
 
   let balanceCalls = 0;
   let balanceValue = 1000;
@@ -1870,7 +1873,7 @@ test("account page removes snowflake trigger, retains claim/dialog helper, and e
   };
 
   const { windowObj, document } = buildAccountReadContext(chipsClient);
-  seedXmasNodes(document);
+  const fxSpy = attachRewardFxSpy(windowObj);
   const context = vm.createContext({
     window: windowObj,
     document,
@@ -1885,12 +1888,12 @@ test("account page removes snowflake trigger, retains claim/dialog helper, and e
   assert.equal(document.getElementById("welcomeBonusPanel").hidden, true, "easter_egg must not render in bonus panel");
   assert.equal(document.getElementById("bonusCampaignList").children.length, 0);
 
-  const dialog = document.getElementById("xmasEggDialog");
   const initialBalanceCalls = balanceCalls;
 
-  // Double dispatch while in flight must send only one POST.
+  // Double dispatch while in flight must send only one POST and start shared FX optimistically before resolve.
   document.dispatchEvent({ type: "xmas:claim-egg" });
   document.dispatchEvent({ type: "xmas:claim-egg" });
+  assert.equal(fxSpy.starts.length, 1, "ArcadeRewardFx.start must run immediately before claim resolves");
   assert.deepEqual(claimedCodes, ["xmas-2026-egg"]);
 
   balanceValue = 1500;
@@ -1899,22 +1902,23 @@ test("account page removes snowflake trigger, retains claim/dialog helper, and e
   await flush();
   await flush();
 
-  assert.equal(dialog.open, true);
-  assert.match(document.getElementById("xmasEggDialogMessage").textContent, /\+500 CH/);
+  assert.equal(fxSpy.confirms.length, 1);
+  assert.equal(fxSpy.confirms[0].amount, 500);
+  assert.equal(fxSpy.confirms[0].balance, 1500);
+  assert.equal(fxSpy.toasts.length, 1);
+  assert.match(fxSpy.toasts[0].message, /\+500 CH/);
   assert.equal(document.getElementById("chipBalanceValue").textContent, (1500).toLocaleString());
   assert.equal(balanceCalls, initialBalanceCalls + 1, "balance must refresh after claim");
 
-  document.getElementById("xmasEggDialogOk").dispatchEvent({ type: "click" });
-  assert.equal(dialog.open, false);
-
-  // Subsequent trigger in same session shows friendly already-found dialog without a second POST.
+  // Subsequent trigger in same session shows friendly already-found toast without a second POST.
   document.dispatchEvent({ type: "xmas:claim-egg" });
   assert.equal(claimedCodes.length, 1);
-  assert.equal(dialog.open, true);
-  assert.match(document.getElementById("xmasEggDialogMessage").textContent, /already found/i);
+  assert.equal(fxSpy.starts.length, 1);
+  assert.equal(fxSpy.toasts.length, 2);
+  assert.match(fxSpy.toasts[1].message, /already found/i);
 });
 
-test("account easter egg helper skips guests and shows friendly message on backend already_claimed", async () => {
+test("account easter egg helper skips guests and cancels + shows friendly toast on backend already_claimed", async () => {
   let guestClaims = 0;
   const guestCtx = buildAccountReadContext({
     fetchBalance() { return Promise.resolve({ balance: 100 }); },
@@ -1926,7 +1930,7 @@ test("account easter egg helper skips guests and shows friendly message on backe
       onAuthChange() {},
     },
   });
-  seedXmasNodes(guestCtx.document);
+  const guestFx = attachRewardFxSpy(guestCtx.windowObj);
   vm.runInContext(source, vm.createContext({
     window: guestCtx.windowObj,
     document: guestCtx.document,
@@ -1938,13 +1942,14 @@ test("account easter egg helper skips guests and shows friendly message on backe
   guestCtx.document.dispatchEvent({ type: "xmas:claim-egg" });
   await flush();
   assert.equal(guestClaims, 0, "guest user must never trigger bonus claim");
+  assert.equal(guestFx.starts.length, 0);
 
   const alreadyCtx = buildAccountReadContext({
     fetchBalance() { return Promise.resolve({ balance: 100 }); },
     fetchLedger() { return Promise.resolve({ items: [], nextCursor: null }); },
     claimBonusCampaign() { return Promise.resolve({ claimed: false, alreadyClaimed: true, reason: "already_claimed" }); },
   });
-  seedXmasNodes(alreadyCtx.document);
+  const alreadyFx = attachRewardFxSpy(alreadyCtx.windowObj);
   vm.runInContext(source, vm.createContext({
     window: alreadyCtx.windowObj,
     document: alreadyCtx.document,
@@ -1956,6 +1961,9 @@ test("account easter egg helper skips guests and shows friendly message on backe
   alreadyCtx.document.dispatchEvent({ type: "xmas:claim-egg" });
   await flush();
   await flush();
-  assert.equal(alreadyCtx.document.getElementById("xmasEggDialog").open, true);
-  assert.match(alreadyCtx.document.getElementById("xmasEggDialogMessage").textContent, /already found/i);
+  assert.equal(alreadyFx.starts.length, 1);
+  assert.deepEqual(alreadyFx.cancels, ["already_claimed"]);
+  assert.equal(alreadyFx.confirms.length, 0);
+  assert.equal(alreadyFx.toasts.length, 1);
+  assert.match(alreadyFx.toasts[0].message, /already found/i);
 });

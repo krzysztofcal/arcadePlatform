@@ -439,11 +439,11 @@ test('bonus hook guard on poker/poker.js source text', async () => {
 
   // Once in claimDailyBonus inside result.claimed === true block
   const dailySection = content.slice(content.indexOf('async function claimDailyBonus()'), content.indexOf('async function claimWelcomeBonus()'));
-  assert.match(dailySection, /if \(result\.claimed\) showDailyFlyin\(result\);\s*if \(result\.claimed === true\) playBonusCue\(\);/, 'playBonusCue called in claimDailyBonus only on a confirmed new claim');
+  assert.match(dailySection, /if \(result\.claimed === true\)\{[\s\S]*?playBonusCue\(\);\s*\}/, 'playBonusCue called in claimDailyBonus only on a confirmed new claim');
 
-  // Once in claimWelcomeBonus right after showWelcomeFlyin(result.amount)
-  const welcomeSection = content.slice(content.indexOf('async function claimWelcomeBonus()'), content.indexOf('async function claimWelcomeBonus()') + 2000);
-  assert.match(welcomeSection, /if\s*\(\s*result\s*&&\s*result\.claimed\s*===\s*true\s*&&\s*Number\.isSafeInteger\(result\.amount\)[\s\S]*?showWelcomeFlyin\(result\.amount\);\s*playBonusCue\(\);/, 'playBonusCue called in claimWelcomeBonus after showWelcomeFlyin');
+  // Once in claimWelcomeBonus inside result.claimed === true block right after ArcadeRewardFx
+  const welcomeSection = content.slice(content.indexOf('async function claimWelcomeBonus()'), content.indexOf('async function refreshWelcomeBonusBanner('));
+  assert.match(welcomeSection, /if\s*\(\s*result\s*&&\s*result\.claimed\s*===\s*true\s*&&\s*Number\.isSafeInteger\(result\.amount\)[\s\S]*?ArcadeRewardFx\.showToast[\s\S]*?playBonusCue\(\);/, 'playBonusCue called in claimWelcomeBonus after reward fx/toast');
 
   // No other MobilePokerAudio references in poker/poker.js outside playBonusCue definition
   assert.doesNotMatch(bodyWithoutDef, /MobilePokerAudio/, 'no MobilePokerAudio reference anywhere else in poker/poker.js');

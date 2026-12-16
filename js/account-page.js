@@ -32,7 +32,6 @@
   var xmasClaimInFlight = false;
   var xmasEggFound = false;
   var xmasEggGeneration = 0;
-  var closeXmasEggDialog = null;
   var ledgerState = {
     entries: [],
     nextCursor: null,
@@ -221,11 +220,6 @@
     nodes.publicAvatarStatus = doc.getElementById('publicAvatarStatus');
     nodes.privacyRowPhoto = doc.getElementById('privacyRowPhoto');
     nodes.privacyRowAnalytics = doc.getElementById('privacyRowAnalytics');
-    nodes.xmasEggDialog = doc.getElementById('xmasEggDialog');
-    nodes.xmasEggDialogTitle = doc.getElementById('xmasEggDialogTitle');
-    nodes.xmasEggDialogMessage = doc.getElementById('xmasEggDialogMessage');
-    nodes.xmasEggDialogOk = doc.getElementById('xmasEggDialogOk');
-    nodes.xmasEggDialogClose = doc.getElementById('xmasEggDialogClose');
   }
 
   function t(key, fallback){
@@ -1001,6 +995,7 @@
       button.type = 'button';
       button.className = 'account-bonus__btn';
       button.dataset.bonusCode = item.code;
+      button.dataset.bonusAmount = String(Number.isFinite(Number(item.amount)) && Number(item.amount) > 0 ? Math.trunc(Number(item.amount)) : 0);
       button.textContent = daily ? t('profileClaim') : tf('claimBonusAmount', { amount: amount }, 'Claim +{amount} CH');
       if (daily){
         button.setAttribute('aria-label', tf('claimBonusAmount', {amount:amount}));
@@ -1015,6 +1010,8 @@
 
   function renderChipBalance(balance){
     if (!nodes.chipBalanceValue) return;
+    var badgeAmount = doc.getElementById('chipBadgeAmount');
+    if (badgeAmount && badgeAmount.dataset && (badgeAmount.dataset.rewardCountLock === '1' || badgeAmount.dataset.xmasCountLock === '1')) return;
     var raw = balance && balance.balance != null ? Number(balance.balance) : null;
     var amount = Number.isFinite(raw) ? raw : null;
     nodes.chipBalanceValue.textContent = amount == null ? '—' : amount.toLocaleString();
@@ -1544,6 +1541,21 @@
     return welcomeBonusInFlight;
   }
 
+  function markWelcomeFxShown(userId){
+    if (!userId) return;
+    try {
+      if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function'){
+        localStorage.setItem('arcade:welcome-fx:' + userId, '1');
+      }
+    } catch (_err){}
+  }
+
+  function showBonusToast(message){
+    if (window && window.ArcadeRewardFx && typeof window.ArcadeRewardFx.showToast === 'function'){
+      window.ArcadeRewardFx.showToast(message);
+    }
+  }
+
   async function handleWelcomeBonusClaim(e){
     if (e && typeof e.preventDefault === 'function') e.preventDefault();
     var target = e && e.target && typeof e.target.closest === 'function'
@@ -1559,12 +1571,29 @@
     if (daily) nodes.dailyPending = true;
     if (target) target.disabled = true;
     setWelcomeBonusStatus(t('claimingBonus', 'Claiming bonus...'), 'info');
+    var fx = (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function') ? window.ArcadeRewardFx.start(target) : null;
+    var fxSettled = false;
+    var expectedAmount = target && target.dataset ? Number(target.dataset.bonusAmount) : 0;
     try {
       var result = await window.ChipsClient.claimBonusCampaign(code);
-      if (nodes.mobileProfile && generation !== publicProfileGeneration) return null;
+      if (nodes.mobileProfile && generation !== publicProfileGeneration){
+        if (fx && !fxSettled){ fxSettled = true; fx.cancel('stale_identity'); }
+        return null;
+      }
       if (result && result.claimed){
         welcomeRecoveryPending = false;
-        if (!daily) claimWelcomeConfirmedOnce(getUserKey(currentUser));
+        if (!daily){
+          claimWelcomeConfirmedOnce(getUserKey(currentUser));
+          markWelcomeFxShown(getUserKey(currentUser));
+        }
+        var rewardAmount = Number.isSafeInteger(Number(result.amount)) && Number(result.amount) > 0
+          ? Number(result.amount)
+          : (Number.isSafeInteger(expectedAmount) && expectedAmount > 0 ? expectedAmount : null);
+        var finalBalance = result.account && Number.isSafeInteger(Number(result.account.balance)) && Number(result.account.balance) >= 0
+          ? Number(result.account.balance)
+          : null;
+        if (fx && !fxSettled){ fxSettled = true; fx.confirm({ amount: rewardAmount, balance: finalBalance }); }
+        showBonusToast(rewardAmount ? tf('bonusAmountAdded', { amount: formatBonusAmount(rewardAmount) }, '+{amount} CH added to your account.') : t('bonusAdded', WELCOME_BONUS_SUCCESS));
         if (daily){
           setStatus(t('bonusAdded', WELCOME_BONUS_SUCCESS), 'success', 'daily');
           setTimeout(function(){
@@ -1576,14 +1605,17 @@
         await refreshWelcomeBonus(currentUser);
         return result;
       }
+      if (fx && !fxSettled){ fxSettled = true; fx.cancel(result && result.reason ? result.reason : 'not_claimed'); }
       setWelcomeBonusVisibility(false);
       return result || null;
     } catch (_err){
+      if (fx && !fxSettled){ fxSettled = true; fx.cancel('request_failed'); }
       if (nodes.mobileProfile && generation !== publicProfileGeneration) return null;
       setWelcomeBonusStatus(t('bonusClaimError', 'Could not claim your bonus right now.'), 'error');
       if (target) target.disabled = false;
       return null;
     } finally {
+      if (fx && !fxSettled){ fxSettled = true; fx.cancel('aborted'); }
       if (daily && generation === publicProfileGeneration){
         nodes.dailyPending = false;
         nodes.bonusCampaignList.querySelectorAll('.profile-daily button').forEach(function(button){ button.disabled = false; });
@@ -1595,69 +1627,12 @@
     xmasClaimInFlight = false;
     xmasEggFound = false;
     xmasEggGeneration += 1;
-    if (closeXmasEggDialog) closeXmasEggDialog();
   }
 
-  function openXmasEggDialog(titleText, messageText){
-    var dialog = nodes.xmasEggDialog;
-    if (!dialog){
-      setStatus(messageText, 'success', 'xmas');
-      return;
-    }
-    if (nodes.xmasEggDialogTitle) nodes.xmasEggDialogTitle.textContent = titleText || '';
-    if (nodes.xmasEggDialogMessage) nodes.xmasEggDialogMessage.textContent = messageText || '';
-    if (closeXmasEggDialog) closeXmasEggDialog();
-    var previousFocus = doc.activeElement || null;
-    function finish(){
-      dialog.removeEventListener('cancel', onClose);
-      dialog.removeEventListener('close', onClose);
-      dialog.removeEventListener('click', onBackdrop);
-      dialog.removeEventListener('keydown', onKeydown);
-      if (nodes.xmasEggDialogClose) nodes.xmasEggDialogClose.removeEventListener('click', onClose);
-      if (nodes.xmasEggDialogOk) nodes.xmasEggDialogOk.removeEventListener('click', onClose);
-      closeXmasEggDialog = null;
-      if (dialog.open && typeof dialog.close === 'function') dialog.close();
-      else {
-        dialog.open = false;
-        if (typeof dialog.removeAttribute === 'function') dialog.removeAttribute('open');
-      }
-      if (previousFocus && typeof previousFocus.focus === 'function'){
-        try { previousFocus.focus(); } catch (_err){}
-      }
-    }
-    function onClose(event){
-      if (event && typeof event.preventDefault === 'function') event.preventDefault();
-      finish();
-    }
-    function onBackdrop(event){
-      if (event && event.target === dialog) finish();
-    }
-    function onKeydown(event){
-      if (!event) return;
-      if (event.key === 'Escape'){ onClose(event); return; }
-      if (event.key !== 'Tab') return;
-      var first = nodes.xmasEggDialogClose || nodes.xmasEggDialogOk;
-      var last = nodes.xmasEggDialogOk || nodes.xmasEggDialogClose;
-      if (!first || !last) return;
-      if (event.shiftKey && doc.activeElement === first){ event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && doc.activeElement === last){ event.preventDefault(); first.focus(); }
-    }
-    closeXmasEggDialog = finish;
-    dialog.addEventListener('cancel', onClose);
-    dialog.addEventListener('close', onClose);
-    dialog.addEventListener('click', onBackdrop);
-    dialog.addEventListener('keydown', onKeydown);
-    if (nodes.xmasEggDialogClose) nodes.xmasEggDialogClose.addEventListener('click', onClose);
-    if (nodes.xmasEggDialogOk) nodes.xmasEggDialogOk.addEventListener('click', onClose);
-    try {
-      if (typeof dialog.showModal === 'function') dialog.showModal();
-      else {
-        dialog.open = true;
-        if (typeof dialog.setAttribute === 'function') dialog.setAttribute('open', '');
-      }
-      if (nodes.xmasEggDialogOk && typeof nodes.xmasEggDialogOk.focus === 'function') nodes.xmasEggDialogOk.focus();
-    } catch (_err){
-      finish();
+  function notifyXmasEggToast(messageText){
+    if (window && window.ArcadeRewardFx && typeof window.ArcadeRewardFx.showToast === 'function'){
+      window.ArcadeRewardFx.showToast(messageText);
+    } else {
       setStatus(messageText, 'success', 'xmas');
     }
   }
@@ -1665,10 +1640,7 @@
   async function triggerXmasEggClaim(){
     if (!currentUser || currentUser.is_anonymous === true || xmasClaimInFlight) return null;
     if (xmasEggFound){
-      openXmasEggDialog(
-        t('xmasEggAlreadyFoundTitle', 'Holiday Gift'),
-        t('xmasEggAlreadyFound', 'You already found this holiday gift!')
-      );
+      notifyXmasEggToast(t('xmasEggAlreadyFound', 'You already found this holiday gift!'));
       return { claimed: false, alreadyClaimed: true, reason: 'already_claimed' };
     }
     if (!window || !window.ChipsClient || typeof window.ChipsClient.claimBonusCampaign !== 'function') return null;
@@ -1676,40 +1648,45 @@
     var generation = xmasEggGeneration;
     xmasClaimInFlight = true;
     function isCurrent(){ return xmasEggGeneration === generation && getUserKey(currentUser) === ownerKey; }
+    var fx = (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function')
+      ? window.ArcadeRewardFx.start(null, { burst: true, burstCount: 22 })
+      : null;
+    var fxSettled = false;
     try {
       var result = await window.ChipsClient.claimBonusCampaign(XMAS_EGG_CODE);
-      if (!isCurrent()) return null;
+      if (!isCurrent()){
+        if (fx && !fxSettled){ fxSettled = true; fx.cancel('stale_identity'); }
+        return null;
+      }
       if (result && result.claimed){
         xmasEggFound = true;
         var amount = Number.isSafeInteger(Number(result.amount)) && Number(result.amount) > 0 ? Number(result.amount) : 500;
         var balance = result.account && Number.isSafeInteger(Number(result.account.balance)) && Number(result.account.balance) >= 0
           ? Number(result.account.balance)
           : null;
+        if (fx && !fxSettled){ fxSettled = true; fx.confirm({ amount: amount, balance: balance }); }
         if (balance !== null) renderChipBalance({ balance: balance });
         if (!chipsInFlight){
           loadChips(true, balance !== null ? { balance: balance } : undefined);
         }
         try { if (window.MobilePokerAudio && typeof window.MobilePokerAudio.play === 'function') window.MobilePokerAudio.play('bonus_coins'); } catch (_audioErr){}
-        openXmasEggDialog(
-          t('xmasSleighClaimedTitle', 'You caught Santa! +{amount} CH').replace('{amount}', formatBonusAmount(amount)),
-          tf('xmasEggClaimed', { amount: formatBonusAmount(amount) }, 'You found the hidden Christmas gift: +{amount} CH added to your balance!')
-        );
+        notifyXmasEggToast(tf('xmasEggClaimed', { amount: formatBonusAmount(amount) }, 'You found the hidden Christmas gift: +{amount} CH added to your balance!'));
         return result;
       }
+      if (fx && !fxSettled){ fxSettled = true; fx.cancel(result && result.reason ? result.reason : 'not_claimed'); }
       if (result && (result.alreadyClaimed || result.reason === 'already_claimed')){
         xmasEggFound = true;
-        openXmasEggDialog(
-          t('xmasEggAlreadyFoundTitle', 'Holiday Gift'),
-          t('xmasEggAlreadyFound', 'You already found this holiday gift!')
-        );
+        notifyXmasEggToast(t('xmasEggAlreadyFound', 'You already found this holiday gift!'));
         return result;
       }
       return result || null;
     } catch (err){
+      if (fx && !fxSettled){ fxSettled = true; fx.cancel(err && err.code ? err.code : 'request_failed'); }
       if (!isCurrent()) return null;
       klog('xmas_egg_claim_failed', { code: err && err.code ? err.code : 'request_failed' });
       return null;
     } finally {
+      if (fx && !fxSettled){ fxSettled = true; fx.cancel('aborted'); }
       if (isCurrent()) xmasClaimInFlight = false;
     }
   }

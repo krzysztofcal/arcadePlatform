@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 const root = process.cwd();
+const rewardFxSource = fs.readFileSync(path.join(root, 'js/reward-fx.js'), 'utf8');
 const christmasSource = fs.readFileSync(path.join(root, 'js/seasonal/christmas.js'), 'utf8');
 const topbarSource = fs.readFileSync(path.join(root, 'js/topbar.js'), 'utf8');
 
@@ -150,6 +151,7 @@ function createSeasonalHarness(options = {}) {
     KLog: { log(kind, data) { logs.push({ kind, data }); } }
   };
   window.window = window;
+  window.document = document;
 
   const sandbox = { window, document, URLSearchParams, navigator: { language: 'en-US' }, Date, Math, Number };
   vm.createContext(sandbox);
@@ -406,6 +408,7 @@ test('re-running christmas.js produces no double snow layer or duplicate toggle,
     addEventListener() {}
   };
   window.window = window;
+  window.document = document;
   const sandbox = vm.createContext({ window, document, URLSearchParams, navigator: { language: 'en-US' }, Date, Math, Number });
   vm.runInContext(christmasSource, sandbox, { filename: 'js/seasonal/christmas.js' });
   if (typeof nextFrame === 'function') nextFrame(16);
@@ -480,6 +483,9 @@ function createSleighHarness(options = {}) {
       removeChild(c) {
         this.children = this.children.filter((x) => x !== c);
         c.parentNode = null;
+      },
+      remove() {
+        if (this.parentNode) this.parentNode.removeChild(this);
       },
       addEventListener(type, fn) {
         this._listeners[type] = this._listeners[type] || [];
@@ -605,6 +611,7 @@ function createSleighHarness(options = {}) {
     KLog: { log(kind, data) { logs.push({ kind, data }); } }
   };
   window.window = window;
+  window.document = document;
 
   const FakeDate = class extends Date {
     static now() { return nowMs; }
@@ -623,6 +630,7 @@ function createSleighHarness(options = {}) {
   };
   if (options.imageClass) window.Image = options.imageClass;
   vm.createContext(sandbox);
+  vm.runInContext(rewardFxSource, sandbox, { filename: 'js/reward-fx.js' });
   vm.runInContext(christmasSource, sandbox, { filename: 'js/seasonal/christmas.js' });
 
   return {
@@ -790,24 +798,25 @@ test('signed-in catch triggers single claim on double tap, real Bezier chip tran
   const sleigh = h.document.getElementById('xmasSleighBtn');
   assert.ok(sleigh);
 
-  // Rapid double-tap on the sleigh must trigger at most one claim request.
+  // Rapid double-tap on the sleigh must trigger at most one claim request and start flight immediately on tap.
   sleigh.dispatchEvent({ type: 'click', currentTarget: sleigh, preventDefault() {} });
   sleigh.dispatchEvent({ type: 'click', currentTarget: sleigh, preventDefault() {} });
   assert.equal(h.document.getElementById('xmasSleighBtn'), null, 'caught sleigh disappears immediately');
+  assert.equal(h.document.getElementById('chipBadgeAmount').dataset.rewardCountLock, '1', 'topbar amount locks optimistically on tap before claim resolves');
+
+  const fx = h.document.getElementById('rewardFxLayer');
+  assert.ok(fx, 'FX layer must exist immediately on tap');
+  const flyingChips = fx.children.filter((c) => c.className.includes('reward-fly-chip'));
+  assert.ok(flyingChips.length >= 14 && flyingChips.length <= 18, `expected 14-18 flying chips immediately on tap, got ${flyingChips.length}`);
+  assert.ok(flyingChips.every((chip) => chip.children.some((ch) => ch.tagName === 'IMG' && /^\/poker\/assets\/chips\/chip-.*\.png$/.test(ch.src))), 'each flying chip must use real poker/assets/chips PNG sprite');
+  assert.ok(fx.children.filter((c) => c.className.includes('reward-burst-star')).length >= 20, 'must spawn star/snow burst');
+
   await new Promise(setImmediate);
   assert.deepEqual(h.claimCalls, ['xmas-2026-egg']);
-  assert.equal(h.document.getElementById('chipBadgeAmount').dataset.xmasCountLock, '1', 'topbar amount locks against stale overwrites during count-up');
 
   resolveClaim({ claimed: true, amount: 500, code: 'xmas-2026-egg', account: { balance: 1500 } });
   await new Promise(setImmediate);
   await new Promise(setImmediate);
-
-  const fx = h.document.getElementById('xmasFxLayer');
-  assert.ok(fx, 'FX layer must exist');
-  const flyingChips = fx.children.filter((c) => c.className.includes('xmas-fly-chip'));
-  assert.ok(flyingChips.length >= 14 && flyingChips.length <= 18, `expected 14-18 flying chips, got ${flyingChips.length}`);
-  assert.ok(flyingChips.every((chip) => chip.children.some((ch) => ch.tagName === 'IMG' && /^\/poker\/assets\/chips\/chip-.*\.png$/.test(ch.src))), 'each flying chip must use real poker/assets/chips PNG sprite');
-  assert.ok(fx.children.filter((c) => c.className.includes('xmas-burst-star')).length >= 20, 'must spawn star/snow burst');
 
   const decorativeTimer = [...h.timers.values()].find((t) => t.ms >= 240000);
   assert.ok(decorativeTimer, 'caught user must switch to decorative cadence');
@@ -817,30 +826,35 @@ test('signed-in catch triggers single claim on double tap, real Bezier chip tran
   h.flushRaf(0);
   h.flushRaf(380);
   assert.ok(flyingChips[0].style.transform.includes('scale(') && flyingChips[0].style.transform.includes('rotate('));
-  assert.ok(fx.children.some((c) => c.className === 'xmas-chip-spark'), 'must spawn golden sparkle trail along curve');
+  assert.ok(fx.children.some((c) => c.className === 'reward-chip-spark'), 'must spawn golden sparkle trail along curve');
 
   // First chip lands (~740ms): CH badge pulses, "+500 CH" rises, and count-up starts smoothly from 1000 -> 1500.
   h.flushRaf(800);
-  assert.equal(h.document.getElementById('chipBadge').classList.contains('xmas-chip-badge-pulse'), true, 'CH badge must pulse when first chips land');
-  const floatLabel = h.document.getElementById('xmasChipFloat');
+  assert.equal(h.document.getElementById('chipBadge').classList.contains('reward-chip-badge-pulse'), true, 'CH badge must pulse when first chips land');
+  const floatLabel = h.document.getElementById('rewardChipFloat');
   assert.ok(floatLabel && floatLabel.textContent === '+500 CH', 'floating +500 CH label must appear');
 
   h.flushRaf(800);
   assert.equal(h.document.getElementById('chipBadgeAmount').textContent, '1000', 'count-up must start from previous displayed compact balance (1k -> 1000)');
   h.flushRaf(1400);
   assert.equal(h.document.getElementById('chipBadgeAmount').textContent, '1500', 'final topbar balance must equal account.balance');
-  assert.equal(h.document.getElementById('chipBadgeAmount').dataset.xmasCountLock, undefined, 'count lock released after completion');
+  assert.equal(h.document.getElementById('chipBadgeAmount').dataset.rewardCountLock, undefined, 'count lock released after completion');
 
   // All chip nodes are removed after landing (no leaks).
   h.flushRaf(1600);
-  assert.equal(fx.children.filter((c) => c.className.includes('xmas-fly-chip')).length, 0, 'all chip nodes must be removed after transfer');
+  assert.equal(fx.children.filter((c) => c.className.includes('reward-fly-chip')).length, 0, 'all chip nodes must be removed after transfer');
 
-  h.runTimersUpTo(1500);
-  const dialog = h.document.getElementById('xmasSleighDialog');
-  assert.ok(dialog && dialog.open, 'festive dialog must open');
-  assert.match(h.document.getElementById('xmasSleighDialogTitle').textContent, /You caught Santa! \+500 CH/);
+  // No modal dialog opens for sleigh reward; accessible ~2.5s toast displays and auto-closes.
+  assert.equal(h.document.getElementById('xmasSleighDialog'), null, 'no sleigh modal popup should open');
+  const claimedToast = h.document.getElementById('rewardToast');
+  assert.ok(claimedToast, 'accessible reward toast must appear');
+  assert.equal(claimedToast.getAttribute('role'), 'status');
+  assert.equal(claimedToast.getAttribute('aria-live'), 'polite');
+  assert.match(claimedToast.children[0].textContent, /You caught Santa! \+500 CH/);
+  h.runTimersUpTo(2600);
+  assert.equal(h.document.getElementById('rewardToast'), null, 'reward toast auto-closes after ~2.5s');
 
-  // Reduced motion: no chip flight, just golden badge glow + final balance.
+  // Reduced motion: no chip flight, just golden badge glow + final balance + toast.
   const reducedH = createSleighHarness({
     pathname: '/index.html',
     search: '?xmas=1&sleigh=now',
@@ -854,10 +868,11 @@ test('signed-in catch triggers single claim on double tap, real Bezier chip tran
   reducedSleigh.dispatchEvent({ type: 'click', currentTarget: reducedSleigh, preventDefault() {} });
   await new Promise(setImmediate);
   await new Promise(setImmediate);
-  const reducedFx = reducedH.document.getElementById('xmasFxLayer');
-  assert.equal(reducedFx.children.filter((c) => c.className.includes('xmas-fly-chip')).length, 0, 'reduced motion must not launch chip flight');
-  assert.equal(reducedH.document.getElementById('chipBadge').classList.contains('xmas-chip-badge-glow'), true);
+  const reducedFx = reducedH.document.getElementById('rewardFxLayer');
+  assert.equal(reducedFx.children.filter((c) => c.className.includes('reward-fly-chip')).length, 0, 'reduced motion must not launch chip flight');
+  assert.equal(reducedH.document.getElementById('chipBadge').classList.contains('reward-chip-badge-glow'), true);
   assert.equal(reducedH.document.getElementById('chipBadgeAmount').textContent, '1500');
+  assert.ok(reducedH.document.getElementById('rewardToast'), 'reduced motion also shows toast without popup');
 
   // Next decorative flight 5 min later skips network POST and shows already-visited toast.
   h.runTimersUpTo(300000);
@@ -866,14 +881,16 @@ test('signed-in catch triggers single claim on double tap, real Bezier chip tran
   secondSleigh.dispatchEvent({ type: 'click', currentTarget: secondSleigh, preventDefault() {} });
   await new Promise(setImmediate);
   assert.equal(h.claimCalls.length, 1, 'remembered per user id must skip network call');
-  const toast = h.document.getElementById('xmasSleighToast');
+  const toast = h.document.getElementById('rewardToast');
   assert.ok(toast);
   assert.match(toast.children[0].textContent, /Santa already visited you/);
 
-  // already_claimed server response also switches to 4-6 min decorative cadence.
+  // already_claimed server response cancels optimistic flight cleanly and switches to 4-6 min decorative cadence.
   const alreadyH = createSleighHarness({
     pathname: '/index.html',
     search: '?xmas=1&sleigh=now',
+    hasChipBadge: true,
+    initialBalanceText: '1,000',
     claimResponse: { claimed: false, alreadyClaimed: true, reason: 'already_claimed' }
   });
   alreadyH.runTimersUpTo(2000);
@@ -881,6 +898,9 @@ test('signed-in catch triggers single claim on double tap, real Bezier chip tran
   s.dispatchEvent({ type: 'click', currentTarget: s, preventDefault() {} });
   await new Promise(setImmediate);
   await new Promise(setImmediate);
+  alreadyH.runTimersUpTo(350);
+  assert.equal(alreadyH.document.getElementById('chipBadgeAmount').textContent, '1,000', 'cancel must not change balance');
+  assert.equal(alreadyH.document.getElementById('chipBadgeAmount').dataset.rewardCountLock, undefined, 'cancel releases lock');
   const alreadyRepeat = [...alreadyH.timers.values()].find((t) => t.ms >= 240000);
   assert.equal(alreadyRepeat && alreadyRepeat.ms, 300000);
 });
@@ -898,7 +918,7 @@ test('guest/signed-out catch shows burst + sign-in toast linking to account with
     await new Promise(setImmediate);
     await new Promise(setImmediate);
     assert.equal(h.claimCalls.length, 0);
-    const toast = h.document.getElementById('xmasSleighToast');
+    const toast = h.document.getElementById('rewardToast');
     assert.ok(toast);
     assert.equal(toast.children[0].tagName, 'A');
     assert.equal(toast.children[0].href, '/account.html');
@@ -916,9 +936,9 @@ test('guest/signed-out catch shows burst + sign-in toast linking to account with
   errSleigh.dispatchEvent({ type: 'click', currentTarget: errSleigh, preventDefault() {} });
   await new Promise(setImmediate);
   await new Promise(setImmediate);
-  assert.equal(errH.document.getElementById('xmasSleighToast'), null);
+  assert.equal(errH.document.getElementById('rewardToast'), null);
   assert.equal(errH.document.getElementById('xmasSleighDialog'), null);
-  assert.ok(errH.document.getElementById('xmasFxLayer').children.length > 0);
+  assert.ok(errH.document.getElementById('rewardFxLayer').children.length > 0);
 });
 
 test('sleigh HQ webp slot prefers santa-sleigh.webp when present, falls back to SVG, and Android packaging covers poker/assets', () => {

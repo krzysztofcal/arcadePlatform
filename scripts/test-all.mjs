@@ -191,6 +191,7 @@ run("node", ["tests/poker-workflows.no-http-sweep.guard.test.mjs"], "poker-workf
 run("node", ["tests/db-stage-workflows.guard.test.mjs"], "db-stage-workflows-guard");
 run("node", ["tests/chips-economy-reset-cli.contract.test.mjs"], "chips-economy-reset-cli-contract");
 run("node", ["tests/ch-economy-network-maintenance.behavior.test.mjs"], "ch-economy-network-maintenance-behavior");
+run("node", ["tests/reward-fx.behavior.test.mjs"], "reward-fx-behavior");
 
 
 if (has("CLI")) {

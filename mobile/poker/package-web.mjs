@@ -106,6 +106,7 @@ const pages = ['poker/index.html', 'poker/table-v2.html', 'poker/offline/play.ht
 await copy('css/profile-account.css');
 await copy('css/seasonal/christmas.css');
 await copy('js/profile-onboarding.js');
+await copy('js/reward-fx.js');
 await copy('js/seasonal/christmas.js');
 for(const variant of (await import('../../shared/profile-avatar-projection.mjs')).PUBLIC_AVATAR_VARIANTS)await copy('assets/avatars/arcade/'+variant+'.webp');
 for (const tier of ['bronze', 'silver', 'gold']) await copy('img/supporter/supporter-' + tier + '-small.svg');

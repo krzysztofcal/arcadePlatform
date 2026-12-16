@@ -1546,8 +1546,6 @@
     var dailyStatusMessage = document.getElementById('dailyDisclaimer');
     var dailySuccess = document.getElementById('dailySuccess');
     var dailyReceipt = null;
-    var dailyFlyin = document.getElementById('dailyFlyin');
-    var dailyFlyinTimer = null;
     var dailyLoadError = false;
     var dailyState = null;
     var dailyPending = false;
@@ -1560,21 +1558,6 @@
     function isBonusViewOpen(){
       var pokerBonusView = document.getElementById('pokerBonusView');
       return !!(pokerBonusView && !pokerBonusView.hidden);
-    }
-
-    function clearDailyFlyin(){
-      clearTimeout(dailyFlyinTimer);
-      dailyFlyinTimer = null;
-      if (dailyFlyin) dailyFlyin.hidden = true;
-    }
-
-    function showDailyFlyin(result){
-      clearDailyFlyin();
-      if (!dailyFlyin || !isBonusViewOpen() || document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-      dailyFlyin.querySelector('strong').textContent = '+' + result.amount + ' CH';
-      dailyFlyin.querySelector('span').textContent = 'STREAK DAY ' + result.streakDay;
-      dailyFlyin.hidden = false;
-      dailyFlyinTimer = setTimeout(clearDailyFlyin, 1800);
     }
 
     function renderDailyBonus(message){
@@ -1690,12 +1673,14 @@
 
     async function claimDailyBonus(){
       if (dailyPending || welcomePending) return;
-      clearWelcomeFlyin();
-      clearDailyFlyin();
       dailyReceipt = null;
       if (!lobbyAuthenticated){ renderDailyBonus(); return; }
       var identity = lobbyIdentityGeneration;
       var message = null;
+      var fx = (isLobbyRewardEligible() && window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function')
+        ? window.ArcadeRewardFx.start(dailyClaimButton)
+        : null;
+      var fxConfirmed = false;
       dailyPending = true;
       renderDailyBonus();
       try {
@@ -1709,8 +1694,14 @@
           if (bonusCampaignsState) bonusCampaignsState.dailyBonus = dailyState;
           if (result.claimed) dailyReceipt = result;
           renderDailyBonus();
-          if (result.claimed) showDailyFlyin(result);
-          if (result.claimed === true) playBonusCue();
+          if (result.claimed === true){
+            fxConfirmed = true;
+            if (fx) fx.confirm({ amount: result.amount, balance: result.balance });
+            if (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.showToast === 'function' && isLobbyRewardEligible()){
+              window.ArcadeRewardFx.showToast(tf('bonusAmountAdded', { amount: formatChips(result.amount) }, '+' + formatChips(result.amount) + ' CH added to your account.'));
+            }
+            playBonusCue();
+          }
         } else {
           await refreshDailyBonus(true, true);
           message = t('dailyFailed', 'Daily Bonus could not be claimed. Please check its status again.');
@@ -1722,6 +1713,7 @@
           klog('poker_daily_claim_failed', { reason: error.code || error.message || 'unknown' });
         }
       } finally {
+        if (fx && !fxConfirmed && typeof fx.cancel === 'function') fx.cancel('cancelled');
         if (identity === lobbyIdentityGeneration){
           dailyPending = false;
           scheduleDailyReset();
@@ -1742,8 +1734,6 @@
     var welcomeBonusBanner = document.getElementById('pokerWelcomeBonusBanner');
     var welcomeBonusClaimBtn = document.getElementById('pokerWelcomeBonusClaim');
     var welcomeBonusStatus = document.getElementById('pokerWelcomeBonusStatus');
-    var welcomeFlyin = document.getElementById('welcomeFlyin');
-    var welcomeFlyinTimer = null;
     var welcomePending = false;
     var welcomeOnboardingPending = false;
     var welcomeStatusMode = '';
@@ -1898,7 +1888,6 @@
       }
       if (view !== 'bonus'){
         clearTimeout(dailyResetTimer);
-        clearDailyFlyin();
       }
       if (view === 'bonus'){
         if (lobbyAuthenticated){
@@ -2091,21 +2080,18 @@
       welcomeBonusBanner.hidden = !isVisible;
     }
 
-    function clearWelcomeFlyin(){
-      clearTimeout(welcomeFlyinTimer);
-      welcomeFlyinTimer = null;
-      if (!welcomeFlyin) return;
-      if (typeof welcomeFlyin.hidePopover === 'function') welcomeFlyin.hidePopover();
-      welcomeFlyin.hidden = true;
+    function isLobbyRewardEligible(){
+      if (typeof document !== 'undefined' && document.getElementById('pokerTableScreen')) return false;
+      return isLobbyPageActive();
     }
 
-    function showWelcomeFlyin(amount){
-      clearWelcomeFlyin();
-      if (!welcomeFlyin || document.hidden || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
-      welcomeFlyin.querySelector('strong').textContent = '+' + formatChips(amount) + ' CH';
-      welcomeFlyin.hidden = false;
-      if (typeof welcomeFlyin.showPopover === 'function') welcomeFlyin.showPopover();
-      welcomeFlyinTimer = setTimeout(clearWelcomeFlyin, 1800);
+    function markLobbyWelcomeFxShown(userId){
+      if (!userId) return;
+      try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function'){
+          localStorage.setItem('arcade:welcome-fx:' + userId, '1');
+        }
+      } catch (_err){}
     }
 
     function showWelcomeStatus(message){
@@ -2140,11 +2126,15 @@
     async function claimWelcomeBonus(){
       if (welcomePending || dailyPending || !lobbyAuthenticated || !window.ChipsClient) return;
       var identity = lobbyIdentityGeneration;
+      var fx = (isLobbyRewardEligible() && window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function')
+        ? window.ArcadeRewardFx.start(welcomeBonusClaimBtn)
+        : null;
+      var fxConfirmed = false;
+      var result = null;
       welcomePending = true;
       welcomeBonusClaimBtn.disabled = true;
       welcomeBonusClaimBtn.textContent = 'PLEASE WAIT…';
       showWelcomeStatus('');
-      clearWelcomeFlyin();
       renderDailyBonus();
       try {
         var payload = await refreshWelcomeBonusBanner(false, true);
@@ -2156,16 +2146,21 @@
           showWelcomeStatus('Welcome Bonus is not available.');
           return;
         }
-        var result = await window.ChipsClient.claimBonusCampaign(status.code);
+        result = await window.ChipsClient.claimBonusCampaign(status.code);
         if (identity !== lobbyIdentityGeneration || !lobbyAuthenticated) return;
         // Only an explicit POST receipt can confirm a reward; GET disappearance cannot.
         if (result && result.claimed === true && Number.isSafeInteger(result.amount) && result.amount > 0){
           setWelcomeBonusBannerVisible(false);
           claimWelcomeConfirmedOnce(lobbyIdentity);
+          markLobbyWelcomeFxShown(lobbyIdentity);
           welcomeStatusMode = 'granted';
           showWelcomeStatus('WELCOME BONUS · +' + formatChips(result.amount) + ' CH · REWARD CLAIMED');
           if (document.activeElement === welcomeBonusClaimBtn && welcomeBonusStatus) welcomeBonusStatus.focus({ preventScroll: true });
-          showWelcomeFlyin(result.amount);
+          fxConfirmed = true;
+          if (fx) fx.confirm({ amount: result.amount, balance: result.balance });
+          if (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.showToast === 'function' && isLobbyRewardEligible()){
+            window.ArcadeRewardFx.showToast(tf('bonusAmountAdded', { amount: formatChips(result.amount) }, '+' + formatChips(result.amount) + ' CH added to your account.'));
+          }
           playBonusCue();
         } else {
           showWelcomeStatus(result && result.alreadyClaimed === true
@@ -2178,6 +2173,7 @@
           klog('poker_welcome_claim_failed', { reason: error.code || error.message || 'unknown' });
         }
       } finally {
+        if (fx && !fxConfirmed && typeof fx.cancel === 'function') fx.cancel('cancelled');
         if (identity === lobbyIdentityGeneration){
           // Reconcile with reads only, including an uncertain transport outcome. Never re-POST.
           invalidateBonusCampaigns();
@@ -2658,13 +2654,11 @@
       lobbyIdentityGeneration += 1;
       invalidateBonusCampaigns();
       bonusCampaignsState = null;
-      clearWelcomeFlyin();
       welcomeOnboardingPending = false;
       welcomeStatusMode = '';
       showWelcomeStatus('');
       welcomePending = false;
       if (welcomeBonusClaimBtn) welcomeBonusClaimBtn.textContent = 'Claim bonus';
-      clearDailyFlyin();
       dailyReceipt = null;
       dailyLoadError = false;
       dailyState = null;
@@ -2838,7 +2832,6 @@
 
     function handleLobbyVisibilityChange(){
       if (!isLobbyPageVisible()){
-        clearWelcomeFlyin();
         invalidateBonusCampaigns();
         clearLobbyReconnectTimer();
         return;
@@ -3356,7 +3349,7 @@
       if (dailyPending || welcomePending) return;
       refreshWelcomeBonusBanner(true);
     }); // xp-lifecycle-allow:poker-lobby-daily(2027-01-01)
-    window.addEventListener('beforeunload', function(){ clearTimeout(dailyResetTimer); clearDailyFlyin(); clearWelcomeFlyin(); }); // xp-lifecycle-allow:poker-lobby-daily(2027-01-01)
+    window.addEventListener('beforeunload', function(){ clearTimeout(dailyResetTimer); if (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.cleanup === 'function') window.ArcadeRewardFx.cleanup(); }); // xp-lifecycle-allow:poker-lobby-daily(2027-01-01)
     document.addEventListener('chips:tx-complete', function(){
       if (!dailyPending && !welcomePending){
         invalidateBonusCampaigns();
@@ -3406,7 +3399,6 @@
         if (claimWelcomeConfirmedOnce(detail.userId)){
           welcomeStatusMode = 'granted';
           showWelcomeStatus(tf('welcomeBonusAutoGranted', { amount: formatChips(welcome.amount) }, 'Welcome Bonus: +{amount} CH added to your account.'));
-          showWelcomeFlyin(welcome.amount);
         }
         refreshProgression();
         if (window.ChipsClient && typeof window.ChipsClient.fetchBalance === 'function'){
