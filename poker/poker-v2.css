@@ -745,6 +745,7 @@ html,body{height:100%;min-height:0;overflow:hidden;}
 .poker-hand-info[hidden]{display:none;}
 /* #1115: hand history (finished hands of this table, kept in memory) */
 .poker-hand-history__list{margin:0;padding:6px 10px 10px;list-style:none;overflow-y:auto;overscroll-behavior:contain;}
+.poker-hand-history__list:focus-visible{outline:2px solid rgba(223,188,110,0.8);outline-offset:-2px;}
 .poker-hand-history__item{padding:8px 4px;border-bottom:1px solid rgba(223,188,110,0.16);font-size:0.78rem;line-height:1.35;}
 .poker-hand-history__item:last-child{border-bottom:0;}
 .poker-hand-history__meta{display:flex;justify-content:space-between;gap:8px;color:#b9c6dc;font-size:0.7rem;}
