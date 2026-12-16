@@ -14,12 +14,12 @@ Format: `[ID] [P?] [Story] Description` — `[P]` = can run in parallel (differe
 
 ## Phase 2: Foundational (server, PR A)
 
-- [x] T002 Migration `supabase/migrations/<ts>_poker_daily_missions.sql`:
+- [x] T002 Migration `supabase/migrations/20261216150000_poker_daily_missions.sql`:
   - catalog, settings (enabled=false), `poker_mission_days`, `poker_mission_hands`;
   - RLS and grants; `private.poker_mission_assign(user_id, day)`;
   - catalog seed of about 10 entries across 4 kinds and 3 difficulties (easy 50, medium 100, hard 150);
   - RLS and `service_role` grants as in research R8; retention sweep for rows older than 30 days;
-  - `poker-mission` campaign row (type `poker_mission`, status active);
+  - `poker_mission_all_claims` for the completion bonus;
   - account-deletion cleanup hook.
 - [x] T003 [P] Register the migration in `supabase/production-migrations/manifest.json` (`forward_only`, `needs-production-equivalent`); run `node scripts/check-db-migrations.mjs`.
 - [x] T004 [P] Pure module `ws-server/poker/persistence/mission-progress.mjs`: `missionDeltas({participant, auditMeta, bigBlind, voluntary})`, which returns per-kind deltas and is unit-tested for each kind, plus folded, bot, guest, timeout, split-pot and zero-payout cases.
@@ -32,7 +32,10 @@ Format: `[ID] [P?] [Story] Description` — `[P]` = can run in parallel (differe
 - [x] T008 `netlify/functions/poker-missions.mjs`: GET (assign and read) and POST claim (locks the day row, checks complete, unclaimed and today, pays, returns the balance); CORS, rate limit, no-store; errors as in plan.md.
 - [x] T009 Behavior test (PGlite): claim pays exactly once under 2 concurrent requests; incomplete, expired, disabled and guest are refused; `all` only after 3 claims; the daily total never exceeds 400 CH.
 - [ ] T010 [P] Extend `tests/app-api-contract.test.mjs` with the `poker-missions` response fields (no new WS frame in v1).
-- [ ] T011 Gate PR A: tests, Claude self-review against REVIEW.md (state in the PR that no independent AI reviewer was available), egress note in the PR. Then OWNER GO: DB Stage Apply, WS Preview deploy, enable the switch on Stage only, and Stage QA with smoke account B (non-financial: play hands at a free/low tier, claim the mission reward; mission CH is a bonus, not a purchase).
+- [x] T011a Stage applied `20261216150000_poker_daily_missions.sql`. WS Preview deployed and counting verified. The first claim rolled back at the campaign quota guard.
+- [x] T011b Add `POKER_MISSION_REWARD` and test concurrent claims, rollback and replay snapshots against disposable PostgreSQL.
+- [ ] T011c Separate OWNER step before payout verification. Inspect the open PR and confirm the only pending migration is `20261216160000_poker_mission_reward.sql`. The OWNER dispatches DB Stage Apply PR from `main` for the approved SHA and hash. Verify the receipt.
+- [ ] T011d With separate OWNER GO, claim a completed mission on the matching Stage Deploy Preview. Verify a single balance increase and ledger receipt.
 
 ## Phase 3: User Story 1+2 — see and claim (client, PR B) 🎯 MVP
 
@@ -50,7 +53,7 @@ Format: `[ID] [P?] [Story] Description` — `[P]` = can run in parallel (differe
 
 ## Phase 5: Production rollout
 
-- [ ] T020 Production migration equivalent (OWNER GO), then verify the switch is still off.
+- [ ] T020 Production equivalents for both migrations (OWNER GO), then verify the switch is still off.
 - [ ] T021 WS Production deploy of the merged main (OWNER GO).
 - [ ] T022 WWW Candidate and Publish (OWNER GO).
 - [ ] T023 Enable missions in Production (OWNER GO) and smoke with an OWNER test account.
@@ -60,5 +63,5 @@ Format: `[ID] [P?] [Story] Description` — `[P]` = can run in parallel (differe
 ## Dependencies
 
 - T002 → T005, T006, T008, T009; T007 → T008.
-- PR A (T002–T011) before PR B can be tested end-to-end. PR B can be built in parallel against a fixture (T012–T017).
+- PR A (T002–T011d) before PR B can be tested end-to-end. PR B can be built in parallel against a fixture (T012–T017).
 - Production (Phase 5) only after Stage QA of A+B.

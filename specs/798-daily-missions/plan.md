@@ -85,7 +85,7 @@ After `maybeWriteSettlementAudit` inserts the row, and only if the settings say 
 
 ### Rollout
 
-1. PR A (server): migration, WS hook, function and tests. DB Stage Apply, WS Preview, then Stage QA with the switch on (Stage only).
+1. PR A (server) shipped to WS Preview after Stage applied `20261216150000_poker_daily_missions.sql`. For the payout fix the OWNER must separately dispatch DB Stage Apply PR from `main` for the approved open PR SHA and hash of `20261216160000_poker_mission_reward.sql`. Verify the apply receipt before testing the updated claim on the matching Deploy Preview.
 2. PR B (client): lobby card, i18n, analytics. Deploy Preview against Stage, screenshots at 390×844 and 1280×800.
 3. Production: migration equivalent (GO), WS deploy (GO), WWW Candidate/Publish (GO), switch on (GO), then the next APK.
 
