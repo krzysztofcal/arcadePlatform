@@ -1623,15 +1623,15 @@
   }
 
   function formatViewerHandCategory(category){
-    if (category === HAND_CATEGORY.STRAIGHT_FLUSH) return 'Straight Flush';
-    if (category === HAND_CATEGORY.QUADS) return 'Four of a Kind';
-    if (category === HAND_CATEGORY.FULL_HOUSE) return 'Full House';
-    if (category === HAND_CATEGORY.FLUSH) return 'Flush';
-    if (category === HAND_CATEGORY.STRAIGHT) return 'Straight';
-    if (category === HAND_CATEGORY.TRIPS) return 'Three of a Kind';
-    if (category === HAND_CATEGORY.TWO_PAIR) return 'Two Pair';
-    if (category === HAND_CATEGORY.PAIR) return 'Pair';
-    return 'High Card';
+    if (category === HAND_CATEGORY.STRAIGHT_FLUSH) return t('pokerHandStraightFlush', 'Straight Flush');
+    if (category === HAND_CATEGORY.QUADS) return t('pokerHandQuads', 'Four of a Kind');
+    if (category === HAND_CATEGORY.FULL_HOUSE) return t('pokerHandFullHouse', 'Full House');
+    if (category === HAND_CATEGORY.FLUSH) return t('pokerHandFlush', 'Flush');
+    if (category === HAND_CATEGORY.STRAIGHT) return t('pokerHandStraight', 'Straight');
+    if (category === HAND_CATEGORY.TRIPS) return t('pokerHandTrips', 'Three of a Kind');
+    if (category === HAND_CATEGORY.TWO_PAIR) return t('pokerHandTwoPair', 'Two Pair');
+    if (category === HAND_CATEGORY.PAIR) return t('pokerHandPair', 'Pair');
+    return t('pokerHandHighCard', 'High Card');
   }
 
   function normalizeSeatNumber(rawSeatNo){
