@@ -18,7 +18,7 @@
 - [x] T009 `js/achievements.js` shared renderer; PL/EN texts. Icons, names and descriptions come from the API in the request language (hidden ones only after unlock), so the client needs no catalog map.
 - [x] T010 Account card (count, grid, New marks, seen POST); public-profile strip.
 - [ ] T011 Manual verification and screenshots 390×844 and 1280×800 on Stage preview (no new UI rendering tests, REVIEW.md §5; server/contract tests cover behaviour).
-- [ ] T012 Codex review; PR B.
+- [x] T012 Codex review (2 rounds, 0 P1/P2); PR B.
 
 ## Phase 4: Production rollout (each with OWNER GO)
 - [ ] T013 Production migration equivalent; verify off.

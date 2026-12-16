@@ -97,6 +97,18 @@
 
   function markSeen(token, codes, generation){
     if (!codes.length) return;
+    // Rendering in a background tab is not "viewed": wait until the page is visible for the same load.
+    if (document.hidden){
+      var owner = account.userKey;
+      var onVisible = function(){
+        if (document.hidden) return;
+        document.removeEventListener('visibilitychange', onVisible);
+        // Same owner is enough: a language re-read keeps these codes in shownNew and will not post them again.
+        if (owner === account.userKey) markSeen(token, codes, account.generation);
+      };
+      document.addEventListener('visibilitychange', onVisible); // xp-lifecycle-allow:achievements-seen-visible(2027-03-01)
+      return;
+    }
     window.fetch(apiUrl(PATH), {
       method: 'POST', cache: 'no-store', credentials: 'omit',
       headers: { Authorization: 'Bearer ' + token, 'content-type': 'application/json' },
@@ -129,9 +141,11 @@
       account.shownNew = {};
       renderAccount();
     }
+    var requestLang = lang();
     return getToken().then(function(token){
-      if (!token || generation !== account.generation) return null;
-      return window.fetch(apiUrl(PATH + '?lang=' + lang()), {
+      if (generation !== account.generation) return null;
+      if (!token) throw new Error('achievements_no_token');
+      return window.fetch(apiUrl(PATH + '?lang=' + requestLang), {
         method: 'GET', cache: 'no-store', credentials: 'omit',
         headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' }
       }).then(function(response){
@@ -143,6 +157,8 @@
         return response.json();
       }).then(function(data){
         if (generation !== account.generation) return null;
+        // The language changed while this read was in flight: read the localized texts again first.
+        if (requestLang !== lang()) return loadAccount(userKey);
         account.data = data && typeof data === 'object' ? data : null;
         var fresh = [];
         if (account.data && Array.isArray(account.data.items)){
@@ -160,7 +176,8 @@
     }).catch(function(error){
       if (generation !== account.generation) return null;
       klog('achievements:load_failed', { status: error && error.status ? error.status : 0 });
-      // Keep what is shown; a first-load failure leaves the section hidden.
+      // Off, signed out or unavailable: hide the section rather than show stale data.
+      account.data = null;
       renderAccount();
       return null;
     });
@@ -184,10 +201,13 @@
     list.forEach(function(item){
       if (!item) return;
       var name = item.name && typeof item.name === 'object' ? (item.name[code] || item.name.en || '') : '';
-      var entry = el('li', 'public-achievements__item', item.icon || '🏅');
-      entry.setAttribute('role', 'img');
-      entry.setAttribute('aria-label', name);
-      entry.title = name + (item.unlockedAt ? ' · ' + formatDate(item.unlockedAt) : '');
+      var label = name + (item.unlockedAt ? ' · ' + formatDate(item.unlockedAt) : '');
+      var entry = el('li', 'public-achievements__item');
+      var icon = el('span', '', item.icon || '🏅');
+      icon.setAttribute('aria-hidden', 'true');
+      entry.appendChild(icon);
+      entry.appendChild(el('span', 'public-achievements__label', label));
+      entry.title = label;
       icons.appendChild(entry);
     });
     container.appendChild(icons);
