@@ -1605,6 +1605,13 @@
       "sha256": "f56ebbb9147729a420a27191601b344123a53f23397f4885849175a23dc43008",
       "category": "needs-production-equivalent",
       "purpose": "#798 dedicated POKER_MISSION_REWARD ledger type. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261216200000_poker_achievements.sql",
+      "version": "20261216200000",
+      "sha256": "ce5f1868e5ec57aaefa033dcc6c39ac6e998b883a46017e6631497c729dbd6dd",
+      "category": "needs-production-equivalent",
+      "purpose": "#803 poker achievements: settings (disabled), catalog (15), player stats, achievements, hand guard and record-hand function. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }

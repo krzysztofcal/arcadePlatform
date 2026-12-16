@@ -486,3 +486,10 @@ than retrying indefinitely.
 - Change: a 📜 button next to Poker Hands and a panel with the last 20 finished hands of this table, kept in page memory only. Data comes from the same validated settlement presentation the winner banner uses. Hand ranks are shown only from cards revealed at showdown, never for all-folded hands, and returned uncalled bets are excluded from winnings. PL/EN texts; offline bundle rebuilt (SRI).
 - Verified: poker-settlement-presentation 18/18 (new hand-history test), poker-v2-live 180/180, poker-offline 31/31, packaging 6/6; screenshots at 390×844 and 1280×800 with the real CSS.
 - Token usage: unknown. Coordinator time about 1.5 h (estimate).
+
+### Attempt 59 — #803 achievements, server part (PR A) (Claude Code, Codex review)
+- Delegation: none (agy unavailable; OWNER: Claude implements, Codex reviews).
+- Change: migration (off; catalog of 15; stats, achievements and hand-guard tables; `poker_achievement_record_hand`); WS `achievement-progress.mjs` in its own savepoint after missions; `poker-achievements` API (read, seen, per-user rate limit, bankroll milestones on read, private); additive `profile-public` achievements.
+- Codex: 3 rounds, 9 findings, all accepted. They covered the odd-chip pot share, the rate limit, a real-SQL-error isolation test, the royal predicate against the real evaluator, the strict profile-public contract, the wins texts, the bankroll timestamp, and a one-snapshot read.
+- Verified: achievements 6/6 (PGlite, real migration and real evaluator); 2 mutation checks fail as expected; WS persistence and missions 145/145; contract 6/6; `check-db-migrations`.
+- Token usage: unknown. Coordinator time about 3 h (estimate).

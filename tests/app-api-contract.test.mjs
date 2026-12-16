@@ -148,3 +148,27 @@ test('Poker missions expose the Android progress, reset and payout fields', asyn
   assert.equal(payment.amount, 100);
   assert.equal(payment.account.balance, 499);
 });
+
+test('profile-public keeps its fields for installed apps; achievements are additive and absent when off or unavailable (#803)', async () => {
+  const { createProfilePublicHandler } = await import('../netlify/functions/profile-public.mjs');
+  const id = '11111111-1111-4111-8111-111111111111';
+  const base = { env: { PUBLIC_PROFILES_ENABLED: '1' }, verifySupabaseJwt: async () => ({ valid: true, userId: id }), allowPublicRead: async () => true,
+    findPublicProfile: async () => ({ userId: id, handle: 'player-1', displayName: 'Player 1', avatarVariant: 'fox-blue', publicProfileBlocked: false }),
+    attachPublishedPhotos: async (list) => list, getUserXpTotal: async () => 120 };
+  const event = { httpMethod: 'GET', headers: { origin: ORIGIN, authorization: 'Bearer t' }, queryStringParameters: { handle: 'player-1' } };
+  const offRes = await createProfilePublicHandler({ ...base, readPublicAchievements: async () => null })(event);
+  const onRes = await createProfilePublicHandler({ ...base, readPublicAchievements: async () => [{ code: 'first_win', icon: '🏆', name: { en: 'First win', pl: 'Pierwsza wygrana' }, unlockedAt: '2026-12-16T12:00:00.000Z' }] })(event);
+  assert.equal(offRes.statusCode, 200);
+  assert.equal(onRes.statusCode, 200);
+  const off = JSON.parse(offRes.body);
+  const on = JSON.parse(onRes.body);
+  // The installed-app contract (as on main before #803): exactly these fields for this sample.
+  const expected = { handle: 'player-1', displayName: 'Player 1', avatar: { type: 'default', variant: 'fox-blue' }, xp: 120, level: off.level };
+  assert.deepEqual(off, expected);
+  assert.ok(Number.isInteger(off.level) && off.level >= 1);
+  const { achievements, achievementsCount, ...onBase } = on;
+  assert.deepEqual(onBase, expected, 'enabling achievements adds fields only');
+  assert.equal('achievements' in off || 'achievementsCount' in off, false);
+  assert.equal(achievementsCount, achievements.length);
+  assert.deepEqual(Object.keys(achievements[0]).sort(), ['code', 'icon', 'name', 'unlockedAt']);
+});

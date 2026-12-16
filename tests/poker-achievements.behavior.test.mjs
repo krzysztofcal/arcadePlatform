@@ -1,0 +1,197 @@
+// #803: achievements — counted once per settled hand (WS), read/seen API and public projection, on the real migration.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from '@electric-sql/pglite';
+import './_setup/xp-test-env.mjs';
+import { achievementHandFacts, recordAchievementProgress, resetAchievementCacheForTests } from '../ws-server/poker/persistence/achievement-progress.mjs';
+import { readAchievements, markSeen, readPublicAchievements } from '../netlify/functions/_shared/poker-achievements.mjs';
+import { createPokerAchievementsHandler } from '../netlify/functions/poker-achievements.mjs';
+import { computeShowdown } from '../ws-server/poker/shared/settlement/poker-showdown.mjs';
+
+const USER = '11111111-1111-4111-8111-111111111111';
+const BOT = '22222222-2222-4222-8222-222222222222';
+const TABLE = '33333333-3333-4333-8333-333333333333';
+
+async function setup({ enabled = true, balance = 1000 } = {}) {
+  const db = new PGlite();
+  await db.exec(`create role anon; create role authenticated; create role service_role; create schema auth;
+    create table auth.users(id uuid primary key);
+    create table public.poker_tables(id uuid primary key, stakes jsonb not null default '{}'::jsonb);
+    create table public.poker_actions(id bigserial primary key, table_id uuid, user_id uuid, action_type text, hand_id text, meta jsonb);
+    create table public.chips_accounts(user_id uuid, account_type text, status text, balance bigint);
+    insert into auth.users values ('${USER}'), ('${BOT}');
+    insert into public.poker_tables values ('${TABLE}', '{"sb":5,"bb":10}');
+    insert into public.chips_accounts values ('${USER}', 'USER', 'active', ${balance});`);
+  await db.exec(await readFile(new URL('../supabase/migrations/20261216200000_poker_achievements.sql', import.meta.url), 'utf8'));
+  if (enabled) await db.exec('update private.poker_achievement_settings set enabled = true');
+  let sp = 0;
+  const tx = {
+    unsafe: async (q, p = []) => (await db.query(q, p)).rows,
+    savepoint: async (_name, fn) => {
+      const name = 'sp' + (++sp);
+      await db.exec('savepoint ' + name);
+      try { const out = await fn(tx); await db.exec('release savepoint ' + name); return out; }
+      catch (error) { await db.exec('rollback to savepoint ' + name); throw error; }
+    }
+  };
+  await db.exec('begin');
+  resetAchievementCacheForTests();
+  return { db, tx };
+}
+
+async function act(tx, handId, source = 'human', userId = USER, action = 'CALL') {
+  await tx.unsafe("insert into public.poker_actions(table_id, user_id, action_type, hand_id, meta) values ($1, $2, $3, $4, $5::jsonb)",
+    [TABLE, userId, action, handId, JSON.stringify({ source })]);
+}
+const settled = '2026-12-16T23:59:30.000Z';
+function hand(handId, { won = true, folded = false, reason = 'computed', category = 7, ranks = [10], pot = 200 } = {}) {
+  const state = {
+    handSettlement: { handId, settledAt: settled },
+    showdown: { handId, reason, winners: won ? [USER] : [BOT],
+      potsAwarded: [{ amount: pot, winners: won ? [USER] : [BOT], eligibleUserIds: [USER, BOT] }],
+      handsByUserId: { [USER]: { category, ranks } } }
+  };
+  const auditMeta = { handId, reason, participants: [{ userId: USER, folded, payout: won ? pot : 0, contribution: 100 }] };
+  return { state, auditMeta };
+}
+const unlockedCodes = async (tx) => (await tx.unsafe('select code from public.poker_player_achievements where user_id = $1 order by code', [USER])).map((r) => r.code);
+
+test('facts: royal vs wheel, won pot share (split, side pot with net loss), returns excluded, folded and invalid big blind', () => {
+  const show = (extra) => ({ reason: 'computed', ...extra });
+  const royal = achievementHandFacts({ userId: USER, participant: {}, bigBlind: 10, showdown: show({ potsAwarded: [{ amount: 100, winners: [USER] }], handsByUserId: { [USER]: { category: 9, ranks: [14] } } }) });
+  assert.deepEqual([royal.won, royal.showdownWin, royal.category, royal.royal], [true, true, 9, true]);
+  const wheel = achievementHandFacts({ userId: USER, participant: {}, bigBlind: 10, showdown: show({ potsAwarded: [{ amount: 100, winners: [USER] }], handsByUserId: { [USER]: { category: 9, ranks: [5] } } }) });
+  assert.equal(wheel.royal, false, 'A-2-3-4-5 suited is a straight flush, not royal');
+  const split = achievementHandFacts({ userId: USER, participant: {}, bigBlind: 10, showdown: show({ potsAwarded: [{ amount: 999, winners: [USER, BOT] }] }) });
+  assert.deepEqual([split.won, split.potShare], [true, 500], 'the first winner in seat order gets the odd chip, as in the payout');
+  assert.equal(achievementHandFacts({ userId: BOT, participant: {}, bigBlind: 10, showdown: show({ potsAwarded: [{ amount: 999, winners: [USER, BOT] }] }) }).potShare, 499);
+  const side = achievementHandFacts({ userId: USER, participant: { payout: 50, contribution: 300 }, bigBlind: 10, showdown: show({ potsAwarded: [{ amount: 600, winners: [BOT] }, { amount: 50, winners: [USER] }] }) });
+  assert.equal(side.won, true, 'a side-pot win with a negative net is still a won pot');
+  const ret = achievementHandFacts({ userId: USER, participant: {}, bigBlind: 10, showdown: show({ potsAwarded: [{ amount: 40, winners: [USER], returnUserId: USER }] }) });
+  assert.equal(ret.won, false, 'a returned uncalled bet is not a win');
+  assert.equal(achievementHandFacts({ userId: USER, participant: { folded: true }, bigBlind: 10, showdown: show({ potsAwarded: [{ amount: 40, winners: [USER] }] }) }).won, false);
+  assert.equal(achievementHandFacts({ userId: USER, participant: {}, bigBlind: 0, showdown: show({ potsAwarded: [{ amount: 900, winners: [USER] }] }) }).potShare, 0, 'no big pot without a valid big blind');
+  const folded = achievementHandFacts({ userId: USER, participant: {}, bigBlind: 10, showdown: { reason: 'all_folded', potsAwarded: [{ amount: 30, winners: [USER] }], handsByUserId: { [USER]: { category: 1 } } } });
+  assert.deepEqual([folded.won, folded.showdownWin, folded.category], [true, false, 0], 'all-folded wins never count as showdown or rank wins');
+});
+
+test('royal predicate matches the real evaluator: 10-A royal, A-5 wheel and K-high straight flush', () => {
+  const c = (r, s) => ({ r, s });
+  const community = [c('T', 'S'), c('J', 'S'), c('Q', 'S'), c('2', 'D'), c('3', 'C')];
+  const hands = (hole) => computeShowdown({ community, players: [{ userId: USER, holeCards: hole }, { userId: BOT, holeCards: [c('4', 'D'), c('5', 'D')] }] }).handsByUserId[USER];
+  const facts = (h) => achievementHandFacts({ userId: USER, participant: {}, bigBlind: 10, showdown: { reason: 'computed', potsAwarded: [{ amount: 10, winners: [USER] }], handsByUserId: { [USER]: h } } });
+  assert.equal(facts(hands([c('K', 'S'), c('A', 'S')])).royal, true, 'T-J-Q-K-A suited');
+  assert.equal(facts(hands([c('K', 'S'), c('9', 'S')])).royal, false, 'K-high straight flush');
+  const wheel = computeShowdown({ community: [c('A', 'H'), c('2', 'H'), c('3', 'H'), c('9', 'D'), c('J', 'C')], players: [{ userId: USER, holeCards: [c('4', 'H'), c('5', 'H')] }, { userId: BOT, holeCards: [c('7', 'D'), c('8', 'C')] }] }).handsByUserId[USER];
+  const wf = facts(wheel);
+  assert.deepEqual([wf.category, wf.royal], [9, false], 'A-2-3-4-5 suited is a straight flush, not royal');
+});
+
+test('counting: once per hand, unlock time = settledAt, royal also unlocks straight flush, bots/timeouts ignored, manual fold counts', async () => {
+  const { db, tx } = await setup();
+  try {
+    const h1 = hand('h1', { category: 7 });
+    await act(tx, 'h1');
+    await recordAchievementProgress({ tx, tableId: TABLE, ...h1 });
+    await recordAchievementProgress({ tx, tableId: TABLE, ...h1 });
+    assert.deepEqual(await unlockedCodes(tx), ['first_showdown_win', 'first_win', 'full_house']);
+    const [stats] = await tx.unsafe('select hands_played, wins, showdown_wins from public.poker_player_stats where user_id = $1', [USER]);
+    assert.deepEqual([stats.hands_played, stats.wins, stats.showdown_wins], [1, 1, 1], 'replay of the same settlement does not count twice');
+    const [first] = await tx.unsafe("select unlocked_at from public.poker_player_achievements where user_id = $1 and code = 'first_win'", [USER]);
+    assert.equal(new Date(first.unlocked_at).toISOString(), settled, 'unlock time is the hand settlement time, not the write time');
+
+    await act(tx, 'h2', 'timeout');
+    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h2') });
+    await act(tx, 'h2b', 'bot_autoplay');
+    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h2b') });
+    assert.equal((await tx.unsafe('select hands_played from public.poker_player_stats where user_id = $1', [USER]))[0].hands_played, 1,
+      'an otherwise eligible player is not counted for timeout-only or bot_autoplay-only hands');
+
+    await act(tx, 'h3', 'human', USER, 'FOLD');
+    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h3', { won: false, folded: true }) });
+    assert.equal((await tx.unsafe('select hands_played, wins from public.poker_player_stats where user_id = $1', [USER]))[0].hands_played, 2, 'a manual fold is a played hand');
+
+    await act(tx, 'h4');
+    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h4', { category: 9, ranks: [14], pot: 600 }) });
+    const codes = await unlockedCodes(tx);
+    for (const code of ['royal_flush', 'straight_flush', 'big_pot']) assert.ok(codes.includes(code), code);
+  } finally { await db.close(); }
+});
+
+test('an achievement error never breaks the settlement transaction and does not pause later hands; disabled is a no-op', async () => {
+  const { db, tx } = await setup();
+  try {
+    // A real PostgreSQL error inside the savepoint (division by zero) must not poison the outer settlement transaction.
+    const failing = { unsafe: async (q, p) => q.includes('poker_achievement_record_hand') ? tx.unsafe('select 1/0') : tx.unsafe(q, p) };
+    failing.savepoint = async (name, fn) => tx.savepoint(name, () => fn(failing));
+    await tx.unsafe("insert into public.poker_tables values ('44444444-4444-4444-8444-444444444444', '{}')");
+    await act(tx, 'h1');
+    const logs = [];
+    assert.equal((await recordAchievementProgress({ tx: failing, tableId: TABLE, ...hand('h1'), klog: (k) => logs.push(k) })).ok, false);
+    assert.deepEqual(logs, ['ws_achievement_progress_failed']);
+    assert.equal((await tx.unsafe("select count(*)::int as n from public.poker_tables where id = '44444444-4444-4444-8444-444444444444'"))[0].n, 1, 'earlier work of the outer transaction survives');
+    await db.exec('commit'); await db.exec('begin');
+    await act(tx, 'h2');
+    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h2') });
+    assert.ok((await unlockedCodes(tx)).includes('first_win'), 'the next hand is counted (no back-off after a one-off error)');
+  } finally { await db.close(); }
+  const off = await setup({ enabled: false });
+  try {
+    await act(off.tx, 'h1');
+    await recordAchievementProgress({ tx: off.tx, tableId: TABLE, ...hand('h1') });
+    assert.equal((await off.tx.unsafe('select count(*)::int as n from public.poker_player_achievements'))[0].n, 0);
+    assert.equal((await readAchievements(off.tx, USER)).enabled, false);
+  } finally { await off.db.close(); }
+});
+
+test('read API: hidden locked items are anonymous, bankroll milestones are private, seen marks only listed codes', async () => {
+  const { db, tx } = await setup({ balance: 6000 });
+  try {
+    await act(tx, 'h1');
+    await recordAchievementProgress({ tx, tableId: TABLE, ...hand('h1') });
+    const view = await readAchievements(tx, USER, 'pl');
+    assert.equal(view.total, 15);
+    const hidden = view.items.filter((item) => item.hidden && !item.unlocked);
+    assert.equal(hidden.length, 2);
+    assert.ok(hidden.every((item) => Object.keys(item).sort().join() === 'hidden,unlocked'), 'no code, name, condition or icon for hidden locked items');
+    const bank = view.items.find((item) => item.code === 'bankroll_5k');
+    assert.equal(bank.unlocked, true, 'a 6,000 CH balance unlocks the 5k milestone on read');
+    assert.equal(view.items.find((item) => item.code === 'bankroll_10k').unlocked, false);
+    assert.equal(view.items.find((item) => item.code === 'first_win').name, 'Pierwsza wygrana');
+    assert.ok(view.items.find((item) => item.code === 'first_win').isNew);
+
+    await markSeen(tx, USER, ['first_win']);
+    const after = await readAchievements(tx, USER, 'en');
+    assert.equal(after.items.find((item) => item.code === 'first_win').isNew, false);
+    assert.equal(after.items.find((item) => item.code === 'bankroll_5k').isNew, true, 'unlisted codes stay new');
+
+    const statsBefore = view.stats;
+    await tx.unsafe('update private.poker_achievement_catalog set enabled = false');
+    const empty = await readAchievements(tx, USER, 'en');
+    assert.deepEqual([empty.total, empty.items.length], [0, 0]);
+    assert.deepEqual(empty.stats, statsBefore, 'stats stay real even when no catalog entry is enabled');
+    assert.ok(statsBefore.handsPlayed >= 1);
+    await tx.unsafe('update private.poker_achievement_catalog set enabled = true');
+    const exec = async (q, p) => (await db.query(q, p)).rows;
+    const pub = await readPublicAchievements(USER, { executeSql: exec });
+    assert.ok(pub.some((item) => item.code === 'first_win'));
+    assert.ok(!pub.some((item) => item.code.startsWith('bankroll')), 'bankroll achievements never appear publicly');
+    assert.ok(pub.every((item) => !('tableId' in item) && !('handId' in item)));
+  } finally { await db.close(); }
+});
+
+test('endpoint: auth, origin and strict seen body', async () => {
+  const handler = createPokerAchievementsHandler({ env: { CHIPS_ENABLED: '1' }, verifySupabaseJwt: async () => ({ valid: true, userId: USER }), allowUserRequest: async () => true, beginSql: async () => { throw new Error('should not reach db'); } });
+  const event = (method, body) => ({ httpMethod: method, headers: { origin: 'https://arcade.test', authorization: 'Bearer t' }, body });
+  for (const body of [JSON.stringify({ seen: [] }), JSON.stringify({ seen: ['BAD CODE'] }), JSON.stringify({ seen: ['first_win'], userId: BOT }), '{']) {
+    assert.equal((await handler(event('POST', body))).statusCode, 400, body);
+  }
+  assert.equal((await handler({ ...event('GET'), headers: { origin: 'https://evil.invalid' } })).statusCode, 403);
+  let began = 0;
+  const limited = createPokerAchievementsHandler({ env: { CHIPS_ENABLED: '1' }, verifySupabaseJwt: async () => ({ valid: true, userId: USER }), allowUserRequest: async () => false, beginSql: async () => { began++; } });
+  assert.equal((await limited(event('GET'))).statusCode, 429);
+  assert.equal(began, 0, 'a limited request never opens a transaction');
+  const anon = createPokerAchievementsHandler({ env: { CHIPS_ENABLED: '1' }, verifySupabaseJwt: async () => ({ valid: false }) });
+  assert.equal((await anon(event('GET'))).statusCode, 401);
+});
