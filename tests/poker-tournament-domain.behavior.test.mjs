@@ -95,6 +95,7 @@ test("standings input is validated", () => {
     { participantId: "c", seatNo: 3, place: 1, sharedPlaces: 2 },
   ]), { code: "invalid_standings_input" });
   assert.throws(() => placesByChips([{ participantId: "a", seatNo: 10, stack: 100 }]), { code: "invalid_standings_input" });
+  assert.throws(() => allocatePrizes(rules, [1, 2, 3].map((n) => ({ participantId: "x" + n, seatNo: n, place: Number.MAX_SAFE_INTEGER, sharedPlaces: 3 }))), { code: "invalid_standings_input" });
   // Repeated seat numbers.
   assert.throws(() => allocatePrizes(rules, [
     { participantId: "a", seatNo: 1, place: 1, sharedPlaces: 2 },

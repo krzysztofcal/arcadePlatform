@@ -239,6 +239,13 @@ test("a cancelled slot time is not reported as a new slot after switching off an
   assert.equal(await f.run((tx) => ensureNextSlot(tx)), null);
 });
 
+test("cancelling requires the tournament escrow to exist", async () => {
+  const f = await fixture();
+  const t = await f.setOpenSlot();
+  await f.db.query("delete from public.chips_accounts where system_key = $1", [escrowKey(t.id)]);
+  await assert.rejects(f.run((tx) => cancelSlot(tx, { slotAt: t.slot_at, reason: "empty" }, f.deps)), { code: "tournament_escrow_not_empty" });
+});
+
 test("a new slot uses the settings read after the lock", async () => {
   const f = await fixture();
   await f.db.exec(`update private.tournament_settings set rules_template = jsonb_set(rules_template, '{entryCh}', '200')`);

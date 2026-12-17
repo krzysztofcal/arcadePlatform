@@ -147,7 +147,8 @@ export function allocatePrizes(rules, standings) {
   const list = validEntrants(standings);
   const groups = new Map();
   for (const s of list) {
-    if (!positiveInt(s.place) || !positiveInt(s.sharedPlaces)) throw fail("invalid_standings_input");
+    // A table has at most 9 seats, so a place range never goes past 9.
+    if (!positiveInt(s.place) || !positiveInt(s.sharedPlaces) || s.place + s.sharedPlaces - 1 > 9) throw fail("invalid_standings_input");
     const key = `${s.place}:${s.sharedPlaces}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(s);

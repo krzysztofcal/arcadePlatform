@@ -290,7 +290,7 @@ export async function cancelSlot(tx, { slotAt, reason }, deps = {}) {
       refunded += 1;
     }
     const [escrow] = await tx.unsafe("select balance from public.chips_accounts where system_key = $1", [escrowKey(t.id)]);
-    if (Number(escrow?.balance || 0) !== 0) throw tournamentError("tournament_escrow_not_empty", 500);
+    if (!escrow || escrow.balance === null || Number(escrow.balance) !== 0) throw tournamentError("tournament_escrow_not_empty", 500);
     await tx.unsafe(
       "update public.poker_tournaments set state = 'CANCELLED', cancel_reason = $2, finished_at = clock_timestamp() where id = $1",
       [t.id, String(reason || "cancelled").slice(0, 64)]);
@@ -361,7 +361,7 @@ export async function payoutTournament(tx, { tournamentId }, deps = {}) {
     await tx.unsafe("update public.poker_tournament_entries set prize_tx_key = $2 where id = $1", [e.id, prizeKey]);
   }
   const [escrow] = await tx.unsafe("select balance from public.chips_accounts where system_key = $1", [escrowKey(tournamentId)]);
-  if (Number(escrow?.balance || 0) !== 0) throw tournamentError("tournament_escrow_not_empty", 500);
+  if (!escrow || escrow.balance === null || Number(escrow.balance) !== 0) throw tournamentError("tournament_escrow_not_empty", 500);
   await tx.unsafe(
     "update public.poker_tournaments set state = 'FINISHED', finished_at = clock_timestamp() where id = $1 and state = 'FINISHING'",
     [tournamentId]);
