@@ -1,4 +1,6 @@
 import { recordSettledHandProgress } from "./settled-hand-progress.mjs";
+import { recordTournamentSettledHand } from "../../../netlify/functions/_shared/poker-tournaments.mjs";
+import { isTournamentTable } from "../runtime/tournament-registry.mjs";
 import { assertAccountActive, lockAccountLifecycle } from "../../../shared/account-deletion.mjs";
 import { attemptDemandRefill } from "../../../shared/poker-domain/demand-refill.mjs";
 import { createHash } from "node:crypto";
@@ -558,8 +560,12 @@ export async function maybeWriteSettlementAudit({ tx, tableId, stateVersion, sta
     stateVersion,
     actionType: HAND_SETTLED_ACTION_TYPE
   });
+  // #797: on a tournament table, eliminations (and a decided result) are written in this same transaction, once per
+  // hand. An error here fails the write on purpose: places must never be lost or guessed later.
+  const tournament = isTournamentTable(tableId) ? await recordTournamentSettledHand(tx, { tableId, auditMeta }) : null;
+  if (tournament) klog("ws_tournament_hand_recorded", { tableId, tournamentId: tournament.tournamentId, stillIn: tournament.stillIn, finished: tournament.finished });
   // #798/#803: daily missions and achievements in one savepoint-protected SQL call; never fails the settlement.
-  await recordSettledHandProgress({ tx, tableId, auditMeta, state, klog });
+  await recordSettledHandProgress({ tx, tableId, auditMeta, state, klog, tournament: !!tournament });
   return { ok: true };
 }
 

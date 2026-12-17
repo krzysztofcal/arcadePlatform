@@ -26,7 +26,9 @@ export function protectedQuery(tx, query, params = []) {
   return tx.savepoint((sp) => sp.unsafe(query, params));
 }
 
-export function settledHandFacts({ auditMeta, state }) {
+// #797: in a tournament hand chips are tournament chips, so facts based on CH amounts (net result, pot share) are
+// zero there; hands played and wins still count.
+export function settledHandFacts({ auditMeta, state, tournament = false }) {
   const showdown = state?.showdown;
   return (Array.isArray(auditMeta?.participants) ? auditMeta.participants : [])
     .filter((participant) => typeof participant?.userId === "string" && UUID_RE.test(participant.userId))
@@ -36,8 +38,8 @@ export function settledHandFacts({ auditMeta, state }) {
       const achievement = achievementHandFacts({ userId: participant.userId, participant, showdown, bigBlind: 1 });
       return {
         userId: participant.userId,
-        mission: { won: mission.won, showdown: mission.showdown, net: mission.net },
-        achievement: { won: achievement.won, showdownWin: achievement.showdownWin, category: achievement.category, royal: achievement.royal, potShare: achievement.potShare }
+        mission: { won: mission.won, showdown: mission.showdown, net: tournament ? 0 : mission.net },
+        achievement: { won: achievement.won, showdownWin: achievement.showdownWin, category: achievement.category, royal: achievement.royal, potShare: tournament ? 0 : achievement.potShare }
       };
     });
 }
@@ -56,14 +58,14 @@ async function refreshSettings(tx, nowMs, klog) {
   return cache;
 }
 
-export async function recordSettledHandProgress({ tx, tableId, auditMeta, state, klog = () => {}, nowMs = Date.now() }) {
+export async function recordSettledHandProgress({ tx, tableId, auditMeta, state, klog = () => {}, nowMs = Date.now(), tournament = false }) {
   if (!tx || typeof tx.savepoint !== "function" || !UUID_RE.test(String(tableId || "")) || !auditMeta?.handId) {
     return { ok: true, skipped: true };
   }
   try {
     const settings = await refreshSettings(tx, nowMs, klog);
     if (!settings.any) return { ok: true, skipped: true };
-    const facts = settledHandFacts({ auditMeta, state });
+    const facts = settledHandFacts({ auditMeta, state, tournament });
     if (!facts.length) return { ok: true, counted: 0 };
     const input = JSON.stringify({
       tableId, handId: auditMeta.handId,

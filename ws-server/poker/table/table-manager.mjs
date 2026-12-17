@@ -1,3 +1,5 @@
+import { tournamentTableInfo } from "../runtime/tournament-registry.mjs";
+import { levelAt, timeLimitReached } from "../../../shared/poker-domain/tournament.mjs";
 import { applyCoreEvent, CORE_EVENT_TYPES, createInitialCoreState } from "../core/index.mjs";
 import { projectRoomCoreSnapshot } from "../read-model/room-core-snapshot.mjs";
 import { normalizePublicPokerIdentity } from "../read-model/public-poker-identity.mjs";
@@ -162,6 +164,16 @@ function normalizeHandEligibleMembers({ table, coreState = table?.coreState, now
     }
     return a.userId.localeCompare(b.userId);
   });
+}
+
+// #797: a live tournament table (registered by the tournament runtime). Its blinds follow the tournament level, every
+// seated player with chips is dealt in whether connected or not, no bot is funded, replaced or topped up, and it keeps
+// playing during a release hold until it finishes (the release waits for it).
+function tournamentTableState(tableId, nowMs) {
+  const info = tournamentTableInfo(tableId);
+  if (!info || !info.rules || !Number.isFinite(info.startedAtMs)) return null;
+  const level = levelAt(info.rules, info.startedAtMs, nowMs);
+  return { stakes: { sb: level.blinds.sb, bb: level.blinds.bb }, timeLimitReached: timeLimitReached(info.rules, info.startedAtMs, nowMs) };
 }
 
 function hasHandEligibleHumanMember({ table, coreState = table?.coreState, nowMs = Date.now() } = {}) {
@@ -1074,10 +1086,14 @@ export function createTableManager({
     const resolvedNowMs = resolveNowMs({ nowMs });
     const existingLiveState = asLiveHandState(table.coreState?.pokerState);
     const settlementPending = table.coreState?.pokerState?.phase === "SETTLED";
-    const managedBotsOnlyAllowed = allowManagedBotsOnly === true
+    const tournament = tournamentTableState(tableId, resolvedNowMs);
+    if (tournament?.timeLimitReached && !existingLiveState && !settlementPending) {
+      return { ok: true, changed: false, bootstrap: "tournament_time_limit", stateVersion: table.coreState.version, handId: null };
+    }
+    const managedBotsOnlyAllowed = !!tournament || (allowManagedBotsOnly === true
       && table.tableMeta?.lifecycleKind === "CONTINUOUS_BOT"
-      && table.tableMeta?.managedProfileKey === "CONTINUOUS_BOT_DEFAULT";
-    if (!existingLiveState && !settlementPending && isNewHandsHoldActive()) {
+      && table.tableMeta?.managedProfileKey === "CONTINUOUS_BOT_DEFAULT");
+    if (!existingLiveState && !settlementPending && !tournament && isNewHandsHoldActive()) {
       return { ok: true, changed: false, bootstrap: "new_hands_on_hold", stateVersion: table.coreState.version, handId: null };
     }
     if (!existingLiveState && !settlementPending && !managedBotsOnlyAllowed && !hasHandEligibleHumanMember({ table, nowMs: resolvedNowMs })) {
@@ -1089,14 +1105,14 @@ export function createTableManager({
         handId: null
       };
     }
-    const handEligibleCoreState = existingLiveState || settlementPending
+    const handEligibleCoreState = existingLiveState || settlementPending || tournament
       ? table.coreState
       : buildHandEligibleCoreState({ table, nowMs: resolvedNowMs });
     const result = bootstrapCoreStateHand({
       tableId,
       coreState: handEligibleCoreState,
       nowMs: resolvedNowMs,
-      stakes: table.tableMeta?.stakes
+      stakes: tournament ? tournament.stakes : table.tableMeta?.stakes
     });
     table.coreState = result.changed && !existingLiveState
       ? {
@@ -1420,6 +1436,10 @@ export function createTableManager({
     if (settledState.phase !== "SETTLED") {
       return { ok: true, changed: false, reason: "hand_not_settled", stateVersion: table.coreState.version };
     }
+    const tournament = tournamentTableState(tableId, resolveNowMs({ nowMs }));
+    if (tournament) {
+      return prepareTournamentRollover({ table, tableId, settledState, tournament, nowMs });
+    }
     if (isNewHandsHoldActive()) {
       return { ok: true, changed: false, reason: "new_hands_on_hold", stateVersion: table.coreState.version };
     }
@@ -1523,6 +1543,58 @@ export function createTableManager({
       settledAccessTransitions: accessClassification.transitions,
       tableMarkerTransition,
       allowBotFunding: allowBotFunding !== false
+    };
+  }
+
+  // #797: next hand at a tournament table. Busted players (0 chips) are not dealt in; everyone else is, whether
+  // connected or not (no sit-out); blinds come from the tournament level; no bot money moves.
+  function prepareTournamentRollover({ table, tableId, settledState, tournament, nowMs }) {
+    if (tournament.timeLimitReached) {
+      return { ok: true, changed: false, reason: "tournament_time_limit", stateVersion: table.coreState.version };
+    }
+    const nextVersion = Number(table.coreState.version || 0) + 1;
+    const cleanSettled = { ...settledState, sitOutByUserId: {}, pendingAutoSitOutByUserId: {}, inactivityEjectionByUserId: {} };
+    const nextHandState = buildNextHandStateFromSettled({
+      tableId,
+      coreState: table.coreState,
+      settledState: cleanSettled,
+      nextVersion,
+      stakes: tournament.stakes
+    });
+    if (!nextHandState) {
+      return { ok: true, changed: false, reason: "not_enough_players", stateVersion: table.coreState.version };
+    }
+    const humanStackUpdates = normalizedHumanStackUpdates({
+      coreState: table.coreState,
+      settledState: cleanSettled,
+      fromStateVersion: Number(table.coreState.version),
+      toStateVersion: nextVersion
+    });
+    if (!humanStackUpdates) {
+      return { ok: false, changed: false, reason: "human_stack_ambiguous", stateVersion: table.coreState.version };
+    }
+    const projectedPublicStacks = { ...(table.coreState.publicStacks || {}) };
+    for (const update of humanStackUpdates) projectedPublicStacks[update.userId] = update.stack;
+    const nextCoreState = {
+      ...table.coreState,
+      version: nextVersion,
+      publicStacks: projectedPublicStacks,
+      pokerState: stampTurnDeadline(nextHandState, resolveNowMs({ nowMs }))
+    };
+    return {
+      ok: true,
+      changed: true,
+      reason: null,
+      expectedVersion: Number(table.coreState.version),
+      stateVersion: nextVersion,
+      nextCoreState,
+      handId: nextCoreState?.pokerState?.handId ?? null,
+      replacementFundings: [],
+      managedBotTopUps: [],
+      humanStackUpdates,
+      settledAccessTransitions: [],
+      tableMarkerTransition: false,
+      allowBotFunding: false
     };
   }
 

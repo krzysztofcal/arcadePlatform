@@ -525,6 +525,7 @@ export {
   loadSeatRows,
   makeBotSystemKey,
   makeBotUserId,
+  normalizeBotProfile,
   parseStakes,
   seedBotsForJoin
 };
