@@ -42,3 +42,87 @@ test("runtime table view: level, next level, bubble, average stack and personal 
   assert.equal(view.myPlace, 4); assert.equal(view.myPrizeCh, null);
   assert.equal(rt.tableView("t1", null).myPlace, null);
 });
+
+// Sweep with database doubles: a WS restart mid-tournament, a failed first hand, payout recovery and the release hold.
+function sweepRuntime({ work, hold = false, restoreOk = true }) {
+  const calls = [];
+  const sent = [];
+  const rules = DEFAULT_TOURNAMENT_RULES;
+  const startedAt = "2026-12-17T10:00:00.000Z";
+  const entries = [{ user_id: "u1", is_bot: false, seat_no: 1, place: null, shared_places: null, prize_ch: null }];
+  let restoreResult = restoreOk;
+  const db = {
+    setTournamentRegistrationPaused: async (_tx, a) => { calls.push(["paused", a.paused]); },
+    cancelSlot: async () => { calls.push(["cancelSlot"]); },
+    ensureNextSlot: async () => {},
+    listTournamentWork: async () => work,
+    readTournamentTableInfo: async (_tx, { tableId }) => ({ tournamentId: "T", tableId, rules, startedAt, state: "RUNNING", entries }),
+    startTournament: async (_tx, a) => { calls.push(["start", a.holdActive()]); return { started: true, tableId: "t-new", people: ["u1"] }; },
+    payoutTournament: async (_tx, a) => { calls.push(["payout", a.tournamentId]); return { paid: true }; },
+    markTournamentTableClosed: async (_tx, a) => { calls.push(["closed", a.tournamentId]); },
+    cancelTournament: async () => {}, countUnsettledTournaments: async () => 0, finishTournamentByChips: async () => {}, readTournamentSummary: async () => null,
+  };
+  const loaded = new Set();
+  const rt = createTournamentRuntime({
+    db,
+    beginSql: async (fn) => fn({ unsafe: async () => [] }),
+    tableManager: {
+      listTableIds: () => [...loaded], persistedPokerState: () => ({ phase: "PREFLOP", stakes: { sb: 10, bb: 20 } }), persistedStateVersion: () => 1,
+      bootstrapHand: () => ({ ok: true, changed: false }), evictTable: (id) => { loaded.delete(id); calls.push(["evict", id]); },
+    },
+    enqueueTableCommand: async ({ run }) => run(),
+    restoreTableFromPersisted: async (tableId) => { calls.push(["restore", tableId]); if (restoreResult) loaded.add(tableId); return { ok: restoreResult }; },
+    persistMutatedState: async () => ({ ok: true }),
+    broadcastStateSnapshots: () => {}, broadcastToTable: () => {}, scheduleBotStep: () => {},
+    sendToUser: (userId, frame) => sent.push([userId, frame.type]),
+    isNewHandsHoldActive: () => hold,
+    now: () => Date.parse("2026-12-17T10:05:00.000Z"),
+  });
+  return { rt, calls, sent, setRestore: (ok) => { restoreResult = ok; } };
+}
+
+test("after a WS restart a running table is restored from the database without a new start notice", async () => {
+  resetTournamentRegistryForTests();
+  const { rt, calls, sent } = sweepRuntime({ work: [{ id: "T", state: "RUNNING", table_id: "t1" }] });
+  await rt.sweep();
+  assert.deepEqual(calls.filter((c) => c[0] === "restore"), [["restore", "t1"]]);
+  assert.equal(rt.isTournamentTableId("t1"), true);
+  assert.deepEqual(sent, []);
+  await rt.sweep();
+  assert.equal(calls.filter((c) => c[0] === "restore").length, 1, "a materialized, loaded table is not restored again");
+});
+
+test("a start whose first hand fails is retried by the sweep and players are told once it runs", async () => {
+  resetTournamentRegistryForTests();
+  const work = [{ id: "T", state: "REGISTERING", start_due: true, overdue: false }];
+  const { rt, calls, sent, setRestore } = sweepRuntime({ work, restoreOk: false });
+  await rt.sweep();
+  assert.deepEqual(calls.filter((c) => c[0] === "start"), [["start", false]]);
+  assert.deepEqual(sent, [], "no notice before the table runs");
+  work.splice(0, 1, { id: "T", state: "RUNNING", table_id: "t-new" });
+  setRestore(true);
+  await rt.sweep();
+  assert.deepEqual(sent, [["u1", "tournament_started"]]);
+  await rt.sweep();
+  assert.equal(sent.length, 1);
+});
+
+test("payout is recovered for a FINISHING tournament and a finished table is closed and evicted", async () => {
+  resetTournamentRegistryForTests();
+  const { rt, calls } = sweepRuntime({ work: [
+    { id: "T1", state: "FINISHING", table_id: "t1" },
+    { id: "T2", state: "FINISHED", table_id: "t2", table_closed_at: null },
+    { id: "T3", state: "FINISHED", table_id: "t3", table_closed_at: "2026-12-17T10:04:00.000Z" },
+  ] });
+  await rt.sweep();
+  assert.deepEqual(calls.filter((c) => c[0] === "payout"), [["payout", "T1"]]);
+  assert.deepEqual(calls.filter((c) => c[0] === "closed"), [["closed", "T2"]]);
+});
+
+test("no tournament starts while the release hold is on; pending slots are cancelled", async () => {
+  resetTournamentRegistryForTests();
+  const { rt, calls } = sweepRuntime({ work: [{ id: "T", state: "REGISTERING", start_due: true, overdue: false }], hold: true });
+  await rt.sweep();
+  assert.deepEqual(calls.filter((c) => c[0] === "paused"), [["paused", true]]);
+  assert.equal(calls.some((c) => c[0] === "start"), false);
+});

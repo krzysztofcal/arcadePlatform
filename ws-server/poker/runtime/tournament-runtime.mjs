@@ -1,11 +1,7 @@
 // #797 Scheduled Sit & Go: WS runtime. Owns the scheduler sweep (slots, starts, overdue cancellations, payout and
 // table close recovery), the settled-hand flow of tournament tables, the release-hold sync and the client views.
 // Database work lives in netlify/functions/_shared/poker-tournaments.mjs; table play stays in the table manager.
-import {
-  cancelSlot, cancelTournament, countUnsettledTournaments, ensureNextSlot, finishTournamentByChips, listTournamentWork,
-  markTournamentTableClosed, payoutTournament, readTournamentSummary, readTournamentTableInfo, setTournamentRegistrationPaused,
-  startTournament,
-} from "../../../netlify/functions/_shared/poker-tournaments.mjs";
+import * as tournamentDb from "../../../netlify/functions/_shared/poker-tournaments.mjs";
 import { randomUUID } from "node:crypto";
 import { allocatePrizes, levelAt, prizesByPlace, timeLimitReached } from "../../../shared/poker-domain/tournament.mjs";
 import { applySeatsAndStacksToState, makeBotUserId, normalizeBotProfile } from "../../../shared/poker-domain/bots.mjs";
@@ -28,7 +24,22 @@ export function createTournamentRuntime({
   isNewHandsHoldActive = () => false,
   klog = () => {},
   now = () => Date.now(),
+  db = tournamentDb, // database operations; tests pass doubles
 } = {}) {
+  const {
+    cancelSlot,
+    cancelTournament,
+    countUnsettledTournaments,
+    ensureNextSlot,
+    finishTournamentByChips,
+    listTournamentWork,
+    markTournamentTableClosed,
+    payoutTournament,
+    readTournamentSummary,
+    readTournamentTableInfo,
+    setTournamentRegistrationPaused,
+    startTournament,
+  } = db;
   let sweepRunning = false;
   let pausedKnown = null;
   let summaryCache = { at: -Infinity, value: null };

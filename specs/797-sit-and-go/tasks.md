@@ -14,7 +14,7 @@
 - [x] T009 Release hold: running tournament tables are exempt from the new-hands hold; while the hold is on, registration is paused in `tournament_runtime` and pending slots are cancelled with refunds. **The release gate script is unchanged**: an open tournament table already blocks a release (human seats, and its empty cash escrow vs. chips in play), so a release waits for running tournaments without re-installing the root-owned gate.
 - [x] T010 Missions/achievements flag for tournament hands.
 - [x] T010a Call `handleTournamentAccountDeletion` (A1: refund while not started, even after the start time; mark `account_deleted` while running/finishing) from the deletion worker before the account row is released; tests for races with start and payout.
-- [ ] T011 Tests incl. WS restart mid-tournament and payout recovery; Codex review; PR A2.
+- [x] T011 Tests incl. WS restart mid-tournament and payout recovery; Codex review; PR A2.
 
 ## PR B — client (Codex, parallel, contract in plan.md)
 - [ ] T012 Per the contract: lobby card (countdown, register/unregister with request keys, errors), Arcade Hub strip (HTTP, refresh every 15 s while visible), cash-table leave dialog at start, table tournament bar, banners and dealer lines per `tournament_event`, result screen from `finished` or `me.lastResult`, notifications category, PL/EN.
