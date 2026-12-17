@@ -1,0 +1,215 @@
+import contexts from '../../../shared/netlify-stage-context.cjs';
+import { BUILD_DEPLOY_CONTEXT, BUILD_DEPLOY_ORIGIN, BUILD_ARTIFACT_IDENTITY } from '../_generated/deploy-context.mjs';
+
+import { createHash, randomBytes } from 'node:crypto';
+import { lockAccountLifecycle } from '../../../shared/account-deletion.mjs';
+import { postTransaction } from './chips-ledger.mjs';
+
+const secret = bytes => randomBytes(bytes).toString('base64url');
+const digest = value => createHash('sha256').update(value).digest('hex');
+const refuse = () => { throw Object.assign(new Error('invitation_unavailable'), { code:'invitation_unavailable' }); };
+const month = "date_trunc('month',now() at time zone 'UTC')::date";
+
+export async function referralSettings(tx) {
+  const [settings] = await tx.unsafe('select admissions, grants from private.referral_settings where singleton for share');
+  return settings || {};
+}
+
+// Bind may precede profile creation. Issuing invitations and paying always require a current profile.
+async function eligibility(tx, id) {
+  const [row] = await tx.unsafe(`
+    select exists(select 1 from public.user_profiles p where p.user_id=u.id and p.public_profile_blocked is false for share)
+      and exists(select 1 from private.profile_terms_policy t join private.profile_terms_receipts r
+        on r.terms_version=t.version and r.subject_kind='account' and r.subject_id=u.id::text
+        and (r.expires_at is null or r.expires_at>now()) where t.singleton and t.active for share) as ready,
+      exists(select 1 from public.user_profiles p where p.user_id=u.id and p.public_profile_blocked)
+      or exists(select 1 from public.chips_accounts c where c.user_id=u.id and c.account_type='USER' and c.status<>'active') as restricted
+    from auth.users u where u.id=$1 and u.is_anonymous is false and u.deleted_at is null
+      and u.email_confirmed_at is not null and (u.banned_until is null or u.banned_until <= now())
+      and not exists(select 1 from public.account_deletion_requests where old_user_id=u.id)
+    for share of u`, [id]);
+  return row && !row.restricted ? row : null;
+}
+
+async function quotaUsed(tx, id) {
+  const [row] = await tx.unsafe(`select count(*)::int used from private.referral_pairs
+    where inviter=$1 and state='paid' and month_utc=${month}`,[id]);
+  return row.used;
+}
+
+export async function referralSummary(tx, id, origin) {
+  await lockAccountLifecycle(tx,[id]);
+  if (!(await eligibility(tx,id))?.ready) return { enabled:false };
+  const [existing] = await tx.unsafe('select code, revoked from private.referral_codes where inviter=$1',[id]);
+  if (existing?.revoked) return { enabled:false };
+  const code = existing?.code || secret(16);
+  if (!existing) await tx.unsafe('insert into private.referral_codes(inviter,code) values($1,$2)',[id,code]);
+  const [stats] = await tx.unsafe(`select count(*)::int as invited, count(*) filter(where state='paid')::int as rewarded,
+    ((${month} + interval '1 month') at time zone 'UTC') as reset
+    from private.referral_pairs where inviter=$1`,[id]);
+  const notices = await tx.unsafe(`select case when inviter=$1 then inviter_tx else invitee_tx end as id,
+    case when inviter=$1 then 1000 else 500 end as amount from private.referral_pairs
+    where (inviter=$1 or invitee=$1) and state='paid' order by paid_at desc limit 6`,[id]);
+  const monthUsed = await quotaUsed(tx,id);
+  return { enabled:true, inviteUrl:monthUsed<5 ? origin+'/invite#ref='+code : null,
+    invited:stats.invited, rewarded:stats.rewarded, earnedCh:stats.rewarded*1000,
+    monthUsed, monthLimit:5, monthResetAt:stats.reset, notices:Array.from(notices) };
+}
+
+export async function issueIntent(tx, code) {
+  const [owner] = await tx.unsafe('select inviter from private.referral_codes where code=$1 and not revoked',[code]);
+  if (!owner || !(await eligibility(tx,owner.inviter))?.ready || await quotaUsed(tx,owner.inviter)>=5) refuse();
+  const ticket = secret(32);
+  const [row] = await tx.unsafe('insert into private.referral_intents(digest,code) values($1,$2) returning expires_at',[digest(ticket),code]);
+  return {ticket,expiresAt:row.expires_at};
+}
+
+export async function bindInvitation(tx, id, ticket) {
+  const hash = digest(ticket);
+  const [source] = await tx.unsafe(`select c.inviter from private.referral_intents i
+    join private.referral_codes c using(code) where i.digest=$1 and not c.revoked`,[hash]);
+  if (source?.inviter===id) refuse();
+  await lockAccountLifecycle(tx, source ? [id, source.inviter] : [id]);
+  const [bound] = await tx.unsafe('select ticket_hash=$2 as same from private.referral_pairs where invitee=$1',[id,hash]);
+  if (bound?.same) return {ok:true};
+  if (bound || !source || !await eligibility(tx,id) || !(await eligibility(tx,source.inviter))?.ready) refuse();
+  const [created] = await tx.unsafe(`
+    insert into private.referral_pairs(inviter, invitee, ticket_hash, account_created, verified_at, deadline)
+    select c.inviter,u.id,i.digest,u.created_at,u.email_confirmed_at,u.created_at+interval '336 hours'
+    from private.referral_intents i join private.referral_codes c using(code) cross join auth.users u
+    where i.digest=$2 and c.inviter=$3 and not c.revoked and u.id=$1
+      and u.created_at>i.issued_at and u.created_at<=clock_timestamp() and i.expires_at>clock_timestamp()
+      and u.email_confirmed_at<=clock_timestamp()
+      and (select count(*) from private.referral_pairs where inviter=c.inviter and state='paid' and month_utc=${month})<5
+      and (select count(*) from private.referral_pairs where inviter=c.inviter and state in ('tracking','qualified','held'))<20
+    on conflict do nothing returning id`,[id,hash,source.inviter]);
+  if (!created) refuse();
+  await tx.unsafe('delete from private.referral_intents where digest=$1',[hash]);
+  return {ok:true};
+}
+
+export function referralOrigin(env=process.env, context=BUILD_DEPLOY_CONTEXT, origin=BUILD_DEPLOY_ORIGIN, identity=BUILD_ARTIFACT_IDENTITY) {
+  const production=contexts.isProductionNetlifyContext(context,identity);
+  if (!production && !contexts.isStageNetlifyContext(context,origin,identity)) return null;
+  const ref = production ? 'otbqfijerkieoxwpxjnm' : contexts.STAGE_PROJECT_REF;
+  if ((env.SUPABASE_URL || env.SUPABASE_URL_V2)!=='https://'+ref+'.supabase.co') return null;
+  try {
+    const db = new URL(env.SUPABASE_DB_URL);
+    if (!['postgresql:','postgres:'].includes(db.protocol) || db.pathname!=='/postgres' || !db.password || !['','5432','6543'].includes(db.port) || db.hash || [...db.searchParams.keys()].some(k=>!['sslmode','pgbouncer'].includes(k)) ||
+        !(db.hostname==='db.'+ref+'.supabase.co' ||
+          (db.hostname.endsWith('.pooler.supabase.com') && db.username.endsWith('.'+ref)))) return null;
+  } catch { return null; }
+  return production ? 'https://play.kcswh.pl' : origin;
+}
+
+// Process the whole bounded inviter cohort before selecting winners. A transaction-scoped
+// lifecycle lock replaces durable leases. A worker crash releases it and rolls back both legs.
+async function recordEvidence(tx, inviter) {
+  await tx.unsafe(`
+    insert into private.referral_hands(pair_id,table_id,hand_id,settled_at)
+    select p.id,h.table_id,h.hand_id,h.settled_at from private.referral_pairs p
+    cross join lateral (
+      select distinct a.table_id,a.hand_id,s.created_at as settled_at
+      from public.poker_actions a join public.poker_actions s
+        on s.table_id=a.table_id and s.hand_id=a.hand_id and s.action_type='HAND_SETTLED'
+        and s.hand_id is not null and btrim(s.hand_id)<>''
+      where a.user_id=p.invitee and a.created_at>=p.account_created and a.created_at<p.deadline
+        and a.action_type in ('FOLD','CHECK','CALL','BET','RAISE','ALL_IN') and a.meta->>'source'='human'
+        and s.created_at>=p.account_created and s.created_at<p.deadline
+        and s.meta->'participants' @> jsonb_build_array(jsonb_build_object('userId',p.invitee::text))
+        and not exists(select 1 from private.referral_hands e
+          where e.pair_id=p.id and e.table_id=a.table_id and e.hand_id=a.hand_id)
+      order by settled_at,a.table_id,a.hand_id
+      limit (10-(select count(*) from private.referral_hands where pair_id=p.id))
+    ) h where p.inviter=$1 and p.state='tracking'
+    on conflict do nothing`,[inviter]);
+  await tx.unsafe(`
+    with complete as (
+      select p.id,greatest(p.verified_at,max(h.settled_at)) as qualified
+      from private.referral_pairs p join private.referral_hands h on h.pair_id=p.id
+      where p.inviter=$1 and p.state='tracking' group by p.id having count(*)=10
+    ) update private.referral_pairs p set state='qualified', qualified_at=c.qualified,
+        month_utc=date_trunc('month',c.qualified at time zone 'UTC')::date
+      from complete c where p.id=c.id`,[inviter]);
+  // One extra sweep after deadline for settlements still committing. Never count late hands.
+  await tx.unsafe(`update private.referral_pairs set
+    state=case when state='tracking' and deadline<now()-interval '20 minutes' then 'expired' else state end,
+    check_at=now()+interval '10 minutes'
+    where inviter=$1 and state in ('tracking','qualified')`,[inviter]);
+}
+
+async function grant(tx, write, pair, userId, role, amount) {
+  const key = 'referral:v1:'+pair.id+':'+role;
+  const result = await write({tx,userId,createdBy:userId,txType:'PROMO_BONUS',reference:key,
+    idempotencyKey:key,description:'Arcade Poker referral',
+    metadata:{campaign_type:'referral',role,amount},
+    entries:[
+      {accountType:'USER',userId,amount,metadata:{entry_role:'bonus_recipient'}},
+      {accountType:'SYSTEM',systemKey:'GENESIS',amount:-amount,metadata:{entry_role:'genesis_offset'}}
+    ]});
+  if (!result?.transaction?.id) throw new Error('missing_receipt');
+  return result.transaction.id;
+}
+
+async function settlePair(tx, pair, write) {
+  const [reservation] = await tx.unsafe(`select min(n)::int as slot from generate_series(1,5) n
+    where not exists(select 1 from private.referral_pairs p join private.referral_pairs q
+      on p.inviter=q.inviter and p.month_utc=q.month_utc where q.id=$1 and p.slot=n)`,[pair.id]);
+  if (!reservation.slot) {
+    await tx.unsafe("update private.referral_pairs set state='capped' where id=$1",[pair.id]);
+    return false;
+  }
+  const inviterTx = await grant(tx,write,pair,pair.inviter,'inviter',1000);
+  const inviteeTx = await grant(tx,write,pair,pair.invitee,'invitee',500);
+  const paid = await tx.unsafe(`update private.referral_pairs set state='paid',paid_at=clock_timestamp(),
+    slot=$2,inviter_tx=$3,invitee_tx=$4 where id=$1 and state='qualified' returning id`,
+    [pair.id,reservation.slot,inviterTx,inviteeTx]);
+  if (paid.length!==1) throw new Error('referral_conflict');
+  return true;
+}
+
+export async function evaluatePending(tx, inviter, write=postTransaction) {
+  await tx.unsafe("set local lock_timeout='1s'");
+  await tx.unsafe("set local statement_timeout='3s'");
+  const settings = await referralSettings(tx);
+  const active = `select id,invitee from private.referral_pairs where inviter=$1
+    and state in ('tracking','qualified','held') order by id limit 21`;
+  const cohort = await tx.unsafe(active,[inviter]);
+  if (!cohort.length) return 0;
+  if (cohort.length>20) throw new Error('cohort_too_large');
+  await lockAccountLifecycle(tx,[inviter,...cohort.map(p=>p.invitee)]);
+  const locked = await tx.unsafe(active+' for update',[inviter]);
+  if (locked.length!==cohort.length || locked.some((row,i)=>row.id!==cohort[i].id)) return 0;
+  await recordEvidence(tx,inviter);
+  const [code] = await tx.unsafe('select revoked from private.referral_codes where inviter=$1 for share',[inviter]);
+  const owner = await eligibility(tx,inviter);
+  let paid=0;
+  const candidates = await tx.unsafe(`select id,inviter,invitee,state,deadline<=now() as overdue from private.referral_pairs
+    where inviter=$1 and state in ('qualified','held') order by qualified_at nulls first,id limit 20`,[inviter]);
+  for (const pair of candidates) {
+    if (pair.state==='held') break;
+    const player = await eligibility(tx,pair.invitee);
+    if (!player || !owner || !code || code.revoked) {
+      await tx.unsafe("update private.referral_pairs set state='disqualified' where id=$1",[pair.id]);
+      continue;
+    }
+    if (!player.ready || !owner.ready) {
+      if (pair.overdue) await tx.unsafe("update private.referral_pairs set state='disqualified' where id=$1",[pair.id]);
+      continue;
+    }
+    if (!settings.grants) break;
+    // A previous successful commit always has both receipts and paid state.
+    // Orphaned keys are inconsistent, never use a replay to repair balances.
+    const prefix = 'referral:v1:'+pair.id+':';
+    const conflict = await tx.unsafe('select 1 from public.chips_transaction_idempotency where idempotency_key in ($1,$2)',
+      [prefix+'inviter',prefix+'invitee']);
+    if (conflict.length) {
+      await tx.unsafe("update private.referral_pairs set state='held' where id=$1",[pair.id]);
+      break;
+    }
+    if (await settlePair(tx,pair,write)) paid++;
+  }
+  await tx.unsafe(`delete from private.referral_hands h using private.referral_pairs p
+    where p.inviter=$1 and p.id=h.pair_id and p.state not in ('tracking','qualified','held')`,[inviter]);
+  return paid;
+}

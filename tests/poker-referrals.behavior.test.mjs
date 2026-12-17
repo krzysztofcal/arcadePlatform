@@ -1,0 +1,180 @@
+import './_setup/xp-test-env.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { PGlite } from '@electric-sql/pglite';
+import postgres from 'postgres';
+import { postTransaction } from '../netlify/functions/_shared/chips-ledger.mjs';
+import { evaluatePending, referralOrigin } from '../netlify/functions/_shared/poker-referrals.mjs';
+import { createReferralHandler } from '../netlify/functions/poker-referrals.mjs';
+import { runReferralSweep } from '../netlify/functions/poker-referrals-scheduled.mjs';
+
+const schema = `
+create schema auth;
+create schema private;
+create role anon;
+create role authenticated;
+create role service_role;
+create table auth.users(id uuid primary key, created_at timestamptz default clock_timestamp(), email_confirmed_at timestamptz default clock_timestamp(),
+is_anonymous boolean default false, deleted_at timestamptz, banned_until timestamptz);
+create table public.account_deletion_requests(old_user_id uuid);
+create table public.user_profiles(user_id uuid primary key, public_profile_blocked boolean default false);
+create table private.profile_terms_policy(singleton boolean, active boolean, version text);
+insert into private.profile_terms_policy values(true,true,'a5');
+create table private.profile_terms_receipts(subject_kind text,subject_id text,terms_version text,expires_at timestamptz);
+create table public.poker_actions(user_id uuid,table_id uuid,hand_id text,action_type text,meta jsonb,created_at timestamptz default clock_timestamp());
+create table public.chips_accounts(id uuid primary key default gen_random_uuid(),user_id uuid,retired_user_id uuid,account_type text,
+  status text default 'active',system_key text, balance bigint default 0,next_entry_seq bigint default 1);
+insert into public.chips_accounts(account_type,system_key) values('SYSTEM','GENESIS');
+create table public.chips_transactions(id uuid primary key default gen_random_uuid(),reference text,description text,metadata jsonb,
+ idempotency_key text unique,payload_hash text,tx_type text,user_id uuid,created_by uuid,created_at timestamptz default now(),sequence bigserial);
+create table public.chips_entries(id bigserial,entry_seq bigserial,transaction_id uuid,account_id uuid,amount bigint,metadata jsonb, created_at timestamptz default now());
+create table public.chips_transaction_idempotency(idempotency_key text primary key, transaction_id uuid, payload_hash text, tx_type text, user_id uuid,
+ transaction_created_at timestamptz, replay_transaction jsonb,replay_entries jsonb,replay_completed_at timestamptz,created_at timestamptz default now());
+create function public.save_idempotency() returns trigger language plpgsql as $$
+begin
+ insert into public.chips_transaction_idempotency(idempotency_key,transaction_id,payload_hash,tx_type,user_id,transaction_created_at)
+ values(new.idempotency_key,new.id,new.payload_hash,new.tx_type,new.user_id,new.created_at);
+ return new;
+end; $$;
+create trigger save_idem after insert on public.chips_transactions for each row execute function public.save_idempotency();
+create function public.raise_insufficient_funds() returns boolean language plpgsql as $$begin raise exception 'insufficient funds'; end;$$;
+`;
+
+const socket=process.env.REFERRAL_TEST_SOCKET;
+async function setup() {
+  const migration=await readFile(new URL('../supabase/migrations/20261217170000_poker_referrals.sql',import.meta.url),'utf8');
+  if (socket) {
+    assert.match(socket,/^\/[\w./-]+\/pg\.[\w]+$/);
+    const db=postgres({host:socket,database:'postgres',username:process.env.USER,max:4,prepare:false});
+    try {
+      assert.equal((await db.unsafe('select inet_server_addr() is null as local'))[0].local,true);
+      await db.unsafe(schema+migration);
+      return {begin:fn=>db.begin(fn), q:(s,p)=>db.unsafe(s,p),close:()=>db.end()};
+    } catch (e) { await db.end(); throw e; }
+  }
+  const db=new PGlite();
+  await db.exec(schema+migration);
+  const q=async(s,p=[])=>(await db.query(s,p)).rows;
+  const tx=(parts,...params)=>q(parts.reduce((s,p,i)=>s+(i?'$'+i:'')+p,''),params);
+  tx.unsafe=q;
+  return {q,close:()=>db.close(),begin:async fn=>{
+    await q('begin');
+    try {const result=await fn(tx);await q('commit');return result;}
+    catch (e){await q('rollback');throw e;}
+  }};
+}
+
+test('referrals only use the matching application and database',()=>{
+  const ref='otbqfijerkieoxwpxjnm';
+  const env={SUPABASE_URL:'https://'+ref+'.supabase.co',SUPABASE_DB_URL:'postgres://unit:fixture@db.'+ref+'.supabase.co/postgres'};
+  assert.equal(referralOrigin(env,'production',null,'netlify-functions'),'https://play.kcswh.pl');
+  assert.equal(referralOrigin(env,'deploy-preview','https://deploy-preview-100--playkcswh.netlify.app','netlify-functions'),null);
+  assert.equal(referralOrigin({...env,SUPABASE_DB_URL:'invalid'},'production',null,'netlify-functions'),null);
+});
+
+test('one verified pair per new account, distinct human hands, atomic grants, cap and deletion',async t=>{
+  const {q,begin,close}=await setup();
+  t.after(close);
+  const account=async()=>{
+    const id=randomUUID();
+    await q('insert into auth.users(id) values($1)',[id]);
+    await q('insert into public.user_profiles(user_id) values($1)',[id]);
+    await q("insert into private.profile_terms_receipts values('account',$1,'a5',null)",[id]);
+    await q("insert into public.chips_accounts(user_id,account_type) values($1,'USER')",[id]);
+    return id;
+  };
+  const host=await account(), old=await account();
+  const handler=createReferralHandler({origin:'https://arcade.test',beginSql:begin,
+    verify:async id=>({valid:true,userId:id}),allow:async()=>true});
+  async function call(id,body,expected=200){
+    const res=await handler({httpMethod:body?'POST':'GET',headers:id?{authorization:'Bearer '+id}:{},body:JSON.stringify(body)});
+    assert.equal(res.statusCode,expected,res.body);
+    return JSON.parse(res.body);
+  }
+  assert.deepEqual(await call(host),{enabled:false});
+  assert.equal((await q("select has_table_privilege('anon','private.referral_pairs','select') as exposed"))[0].exposed,false);
+  await q('update private.referral_settings set admissions=true,grants=true');
+  const code=(await call(host)).inviteUrl.split('=')[1];
+  async function add(){
+    const {ticket}=await call(null,{action:'intent',code});
+    const bind={action:'bind',ticket};
+    await call(host,bind,409);
+    await call(old,bind,409);
+    const id=await account();
+    await call(id,bind);
+    await call(id,bind);
+    await call(old,bind,409);
+    return id;
+  }
+  async function play(id,count,start=1){
+    const table=randomUUID();
+    await q(`insert into public.poker_actions(user_id,table_id,hand_id,action_type,meta)
+      select $1::uuid,$2::uuid,n::text,act,'{"source":"human"}'::jsonb from generate_series($3::int,$4::int)n cross join unnest(array['CALL','FOLD']) act
+      union all select null,$2::uuid,n::text,'HAND_SETTLED',jsonb_build_object('participants',jsonb_build_array(jsonb_build_object('userId',$1::uuid)))
+      from generate_series($3::int,$4::int)n`,[id,table,start,start+count-1]);
+  }
+  const stale=await call(null,{action:'intent',code});
+  await q("update private.referral_intents set expires_at=now()-interval '1 hour'");
+  await call(await account(),{action:'bind',ticket:stale.ticket},409);
+  const one=await add();
+  const replacement=await call(null,{action:'intent',code});
+  await call(one,{action:'bind',ticket:replacement.ticket},409);
+  const run=write=>begin(tx=>evaluatePending(tx,host,write));
+  // The tenth hand, even if processed later, uses its own UTC month.
+  const prior=await add();
+  await play(prior,10);
+  await q(`update private.referral_pairs set account_created=(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')-interval '2 days',
+    verified_at=(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')-interval '2 days',
+    deadline=(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')+interval '12 days' where invitee=$1`,[prior]);
+  await q("update public.poker_actions set created_at=(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')-interval '1 second'");
+  await q('update private.referral_settings set grants=false');
+  assert.equal(await run(),0);
+  assert.equal((await q(`select month_utc=(date_trunc('month',now() at time zone 'UTC')-interval '1 month')::date as valid
+    from private.referral_pairs where invitee=$1`,[prior]))[0].valid,true);
+  await q('delete from auth.users where id=$1',[prior]);
+  await q('update private.referral_settings set grants=true');
+  const late=await add();
+  await play(late,10);
+  await q("update public.poker_actions a set created_at=p.deadline from private.referral_pairs p where p.invitee=$1 and a.action_type='HAND_SETTLED'",[late]);
+  const bot=await add();
+  await play(bot,10);
+  await q("update public.poker_actions set meta='{}' where user_id=$1",[bot]);
+  await play(one,9);
+  assert.equal(await run(),0);
+  await q('delete from auth.users where id in ($1,$2)',[late,bot]);
+  await play(one,1,10);
+  let legs=0;
+  await assert.rejects(run(async options=>{
+    if (++legs===2) throw new Error('injected');
+    return postTransaction(options);
+  }),/injected/);
+  assert.equal((await q('select count(*)::int as n from public.chips_transactions'))[0].n,0);
+  await q('update private.referral_settings set grants=false');
+  assert.equal(await run(),0);
+  await q('update private.referral_settings set grants=true');
+  assert.equal(await run(),1);
+  assert.equal(await run(),0);
+  assert.equal((await call(one)).notices[0].amount,500);
+  const blocked=await add();
+  await play(blocked,10);
+  await q('update public.user_profiles set public_profile_blocked=true where user_id=$1',[blocked]);
+  assert.equal(await run(),0);
+  for(let i=0;i<5;i++) await play(await add(),10);
+  if(socket) assert.equal((await Promise.all([run(),run()])).reduce((a,b)=>a+b),4);
+  else assert.deepEqual(await runReferralSweep(begin),{paid:4,failed:0});
+  const summary=await call(host);
+  assert.equal(summary.rewarded,5);
+  assert.equal(summary.monthUsed,5);
+  assert.equal(summary.earnedCh,5000);
+  assert.equal(summary.inviteUrl,null);
+  assert.ok(!JSON.stringify(summary).includes(one));
+  assert.equal(Number((await q('select balance from public.chips_accounts where user_id=$1',[host]))[0].balance),5000);
+  const [total]=await q('select count(*)::int n,sum(amount)::int balance from public.chips_entries');
+  assert.equal(total.n,20);
+  assert.equal(total.balance,0);
+  await q('delete from auth.users where id=$1',[one]);
+  assert.equal((await call(host)).monthUsed,5);
+  await call(null,{action:'intent',code},409);
+});

@@ -1633,6 +1633,13 @@
       "sha256": "a12390515508b677beb659152123faaeba8c9dea066044bebb5550dbcaa238a5",
       "category": "needs-production-equivalent",
       "purpose": "#1312 profile_revision on user_profiles, bumped by a trigger on every owner-visible change and explicitly for supporter badge changes. Additive. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261217170000_poker_referrals.sql",
+      "version": "20261217170000",
+      "sha256": "facf2579231f320538c112af11bc88bdbc757eed285f48b0efe34e7664f041f5",
+      "category": "needs-production-equivalent",
+      "purpose": "#1595 Private referral intents, eligibility, monthly slots and receipts. Both switches off. Separate Stage apply and Production approval required."
     }
   ]
 }

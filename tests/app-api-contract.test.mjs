@@ -193,3 +193,27 @@ test('fold settlement keeps a single winning pot for installed clients and expos
   }
   assert.deepEqual(nextState.handSettlement.payouts, { a: 18, b: 4 });
 });
+
+test('referrals: public discovery, strict methods, input, auth and rate limits', async () => {
+  const {createReferralHandler} = await import('../netlify/functions/poker-referrals.mjs');
+  let admissions = false;
+  const handler = createReferralHandler({
+    origin:ORIGIN, verify:async()=>({valid:false}), allow:async()=>false,
+    beginSql:fn=>fn({unsafe:async()=>[{admissions}]})
+  });
+  const call = (httpMethod, body, headers={origin:ORIGIN}) => handler({httpMethod,body:JSON.stringify(body),headers});
+  const get = await call('GET');
+  assert.equal(get.headers['cache-control'],'no-store');
+  assert.deepEqual(JSON.parse(get.body),{enabled:false});
+  admissions=true;
+  assert.deepEqual(JSON.parse((await call('GET')).body),{enabled:true});
+  assert.equal((await call('GET',null,{origin:'https://invalid.invalid'})).statusCode,403);
+  assert.equal((await call('OPTIONS')).statusCode,204);
+  assert.equal((await call('DELETE')).statusCode,405);
+  const intent={action:'intent',code:'x'.repeat(22)};
+  assert.equal((await call('POST',{...intent,userId:'other'})).statusCode,400);
+  assert.equal((await call('POST',{...intent,code:'bad'})).statusCode,400);
+  assert.equal((await call('POST',intent)).statusCode,429);
+  assert.equal((await call('POST',{action:'bind',ticket:'a'.repeat(43)})).statusCode,401);
+  assert.equal((await call('GET',null,{authorization:'Bearer invalid'})).statusCode,401);
+});
