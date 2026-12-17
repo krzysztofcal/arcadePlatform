@@ -18,15 +18,13 @@ export async function referralSettings(tx) {
 // Bind may precede profile creation. Issuing invitations and paying always require a current profile.
 async function eligibility(tx, id) {
   const [row] = await tx.unsafe(`
-    select (select r.accepted_at from private.profile_terms_receipts r join private.profile_terms_policy t
-        on t.version=r.terms_version where t.singleton and t.active and r.subject_kind='account'
-        and r.subject_id=u.id::text) as accepted_at,
-      exists(select 1 from public.user_profiles p where p.user_id=u.id and p.public_profile_blocked is false for share)
+    select exists(select 1 from public.user_profiles p where p.user_id=u.id and p.public_profile_blocked is false for share)
       and exists(select 1 from private.profile_terms_policy t join private.profile_terms_receipts r
         on r.terms_version=t.version and r.subject_kind='account' and r.subject_id=u.id::text
         and (r.expires_at is null or r.expires_at>now()) where t.singleton and t.active for share) as ready,
       exists(select 1 from public.user_profiles p where p.user_id=u.id and p.public_profile_blocked)
-      or exists(select 1 from public.chips_accounts c where c.user_id=u.id and c.account_type='USER' and c.status<>'active') as restricted
+      or coalesce((select c.status<>'active' or c.poker_access_override='FORCE_RESTRICTED'
+        from public.chips_accounts c where c.user_id=u.id and c.account_type='USER' for share),false) as restricted
     from auth.users u where u.id=$1 and u.is_anonymous is false and u.deleted_at is null
       and u.email_confirmed_at is not null and (u.banned_until is null or u.banned_until <= now())
       and not exists(select 1 from public.account_deletion_requests where old_user_id=u.id)
@@ -40,6 +38,25 @@ async function quotaUsed(tx, id) {
   return row.used;
 }
 
+// A live ticket reserves one slot until binding or expiration.
+// Serialize with binding on the inviter's account lifecycle lock.
+async function atCapacity(tx,id,code) {
+  const [row]=await tx.unsafe(`select (select count(*) from private.referral_pairs
+    where inviter=$1 and state in ('tracking','qualified','held'))+
+    (select count(*) from private.referral_intents where code=$2 and expires_at>clock_timestamp())>=20 as full`,[id,code]);
+  return row.full;
+}
+
+export async function acknowledgeReferrals(tx,id,ids) {
+  await lockAccountLifecycle(tx,[id]);
+  await tx.unsafe(`update private.referral_pairs set
+    inviter_read=case when inviter=$1 then true else inviter_read end,
+    invitee_read=case when invitee=$1 then true else invitee_read end
+    where state='paid' and ((inviter=$1 and inviter_tx=any($2::uuid[]))
+    or (invitee=$1 and invitee_tx=any($2::uuid[])))`,[id,ids]);
+  return {ok:true};
+}
+
 export async function referralSummary(tx, id, origin, paused=false) {
   await lockAccountLifecycle(tx,[id]);
   if (!(await eligibility(tx,id))?.ready) return { enabled:false };
@@ -51,12 +68,13 @@ export async function referralSummary(tx, id, origin, paused=false) {
   }
   const code = existing?.code || secret(16);
   if (!existing && !paused) await tx.unsafe('insert into private.referral_codes(inviter,code) values($1,$2)',[id,code]);
+  if (!paused && await atCapacity(tx,id,code)) paused=true;
   const [stats] = await tx.unsafe(`select count(*)::int as invited, count(*) filter(where state='paid')::int as rewarded,
     ((${month} + interval '1 month') at time zone 'UTC') as reset
     from private.referral_pairs where inviter=$1`,[id]);
   const notices = await tx.unsafe(`select case when inviter=$1 then inviter_tx else invitee_tx end as id,
     case when inviter=$1 then 1000 else 500 end as amount from private.referral_pairs
-    where (inviter=$1 or invitee=$1) and state='paid' order by paid_at desc limit 6`,[id]);
+    where ((inviter=$1 and not inviter_read) or (invitee=$1 and not invitee_read)) and state='paid' order by paid_at desc,id limit 20`,[id]);
   const monthUsed = await quotaUsed(tx,id);
   return { enabled:true, paused, inviteUrl:!paused && monthUsed<5 ? origin+'/invite#ref='+code : null,
     invited:stats.invited, rewarded:stats.rewarded, earnedCh:stats.rewarded*1000,
@@ -65,7 +83,9 @@ export async function referralSummary(tx, id, origin, paused=false) {
 
 export async function issueIntent(tx, code) {
   const [owner] = await tx.unsafe('select inviter from private.referral_codes where code=$1 and not revoked',[code]);
-  if (!owner || !(await eligibility(tx,owner.inviter))?.ready || await quotaUsed(tx,owner.inviter)>=5) refuse();
+  if (!owner) refuse();
+  await lockAccountLifecycle(tx,[owner.inviter]);
+  if (await atCapacity(tx,owner.inviter,code) || !(await eligibility(tx,owner.inviter))?.ready || await quotaUsed(tx,owner.inviter)>=5) refuse();
   // Hard global storage ceiling even under distributed traffic. Expired tickets
   // count until pruned, so a stopped scheduler cannot grow this table forever.
   await tx.unsafe("select pg_advisory_xact_lock(hashtextextended('referral:intent:v1',0))");
@@ -169,14 +189,14 @@ async function recordEvidence(tx, inviter) {
     on conflict do nothing`,[inviter,boundary.cutoff]);
   await tx.unsafe(`
     with complete as (
-      select p.id,greatest(p.bound_at,p.verified_at,r.accepted_at,max(h.settled_at)) as qualified
+      select p.id,r.terms_version,greatest(p.bound_at,p.verified_at,r.accepted_at,max(h.settled_at)) as qualified
       from private.referral_pairs p join private.referral_hands h on h.pair_id=p.id
       join private.profile_terms_policy t on t.singleton and t.active
       join private.profile_terms_receipts r on r.subject_kind='account' and r.subject_id=p.invitee::text and r.terms_version=t.version
       where p.inviter=$1 and p.state='tracking' and r.accepted_at<p.deadline and r.accepted_at<$2::text::timestamptz
         and p.bound_at<$2::text::timestamptz
-      group by p.id,r.accepted_at having count(*)=10
-    ) update private.referral_pairs p set state='qualified', qualified_at=c.qualified,
+      group by p.id,r.accepted_at,r.terms_version having count(*)=10
+    ) update private.referral_pairs p set state='qualified', qualifying_terms=c.terms_version, qualified_at=c.qualified,
         month_utc=date_trunc('month',c.qualified at time zone 'UTC')::date
       from complete c where p.id=c.id`,[inviter,boundary.cutoff]);
   // One extra sweep after deadline for settlements still committing. Never count late hands.
@@ -232,20 +252,25 @@ export async function evaluatePending(tx, inviter, write=postTransaction) {
   const [code] = await tx.unsafe('select revoked from private.referral_codes where inviter=$1 for share',[inviter]);
   const owner = await eligibility(tx,inviter);
   let paid=0;
-  const candidates = await tx.unsafe(`select id,inviter,invitee,state,deadline,deadline<=now() as overdue from private.referral_pairs
+  const candidates = await tx.unsafe(`select id,inviter,invitee,state,month_utc::text as period from private.referral_pairs
     where inviter=$1 and state in ('qualified','held') order by qualified_at nulls first,id limit 20`,[inviter]);
+  const waiting=new Set();
   for (const pair of candidates) {
-    if (pair.state==='held') break;
+    if (pair.state==='held' && !pair.period) break;
+    if (pair.state==='held') waiting.add(pair.period);
+    if (waiting.has(pair.period)) continue;
     const player = await eligibility(tx,pair.invitee);
     if (!player || !owner || !code || code.revoked) {
       await tx.unsafe("update private.referral_pairs set state='disqualified' where id=$1",[pair.id]);
       continue;
     }
-    if (!player.ready || !owner.ready || !player.accepted_at || new Date(player.accepted_at)>=new Date(pair.deadline)) {
-      if (pair.overdue) await tx.unsafe("update private.referral_pairs set state='disqualified' where id=$1",[pair.id]);
+    // The original receipt and qualification are frozen. Require current
+    // compliance at payout without applying a new policy retroactively.
+    if (!owner.ready || !settings.grants || process.env.CHIPS_ENABLED!=='1') break;
+    if (!player.ready) {
+      waiting.add(pair.period);
       continue;
     }
-    if (!settings.grants) break;
     // A previous successful commit always has both receipts and paid state.
     // Orphaned keys are inconsistent, never use a replay to repair balances.
     const prefix = 'referral:v1:'+pair.id+':';
@@ -253,7 +278,8 @@ export async function evaluatePending(tx, inviter, write=postTransaction) {
       [prefix+'inviter',prefix+'invitee']);
     if (conflict.length) {
       await tx.unsafe("update private.referral_pairs set state='held' where id=$1",[pair.id]);
-      break;
+      waiting.add(pair.period);
+      continue;
     }
     if (await settlePair(tx,pair,write)) paid++;
   }

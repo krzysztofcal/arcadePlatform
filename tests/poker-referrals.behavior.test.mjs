@@ -25,7 +25,7 @@ insert into private.profile_terms_policy values(true,true,'a5');
 create table private.profile_terms_receipts(subject_kind text,subject_id text,terms_version text,expires_at timestamptz,accepted_at timestamptz default clock_timestamp());
 create table public.poker_actions(user_id uuid,table_id uuid,hand_id text,action_type text,meta jsonb,created_at timestamptz default clock_timestamp());
 create table public.chips_accounts(id uuid primary key default gen_random_uuid(),user_id uuid,retired_user_id uuid,account_type text,
-  status text default 'active',system_key text, balance bigint default 0,next_entry_seq bigint default 1);
+  status text default 'active',poker_access_override text default 'AUTO',system_key text, balance bigint default 0,next_entry_seq bigint default 1);
 insert into public.chips_accounts(account_type,system_key) values('SYSTEM','GENESIS');
 create table public.chips_transactions(id uuid primary key default gen_random_uuid(),reference text,description text,metadata jsonb,
  idempotency_key text unique,payload_hash text,tx_type text,user_id uuid,created_by uuid,created_at timestamptz default now(),sequence bigserial);
@@ -78,6 +78,9 @@ test('referrals only use the matching application and database',()=>{
 });
 
 test('one verified pair per new account, distinct human hands, atomic grants, cap and deletion',async t=>{
+  const previous=process.env.CHIPS_ENABLED;
+  t.after(()=>{if(previous===undefined) delete process.env.CHIPS_ENABLED; else process.env.CHIPS_ENABLED=previous;});
+  process.env.CHIPS_ENABLED='1';
   const {q,begin,close}=await setup();
   t.after(close);
   const account=async(email=randomUUID()+"@example.test")=>{
@@ -174,13 +177,32 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   await q('update private.referral_settings set grants=false');
   assert.equal(await run(),0);
   await q('update private.referral_settings set grants=true');
+  process.env.CHIPS_ENABLED='0';
+  assert.equal(await run(),0);
+  process.env.CHIPS_ENABLED='1';
+  await q("update private.profile_terms_policy set version='a6'");
+  assert.equal(await run(),0);
+  await q(`insert into private.profile_terms_receipts select subject_kind,subject_id,'a6',null,clock_timestamp()
+      from private.profile_terms_receipts where terms_version='a5'`);
   assert.equal(await run(),1);
+  assert.equal((await q("select qualifying_terms from private.referral_pairs where invitee=$1",[one]))[0].qualifying_terms,'a5');
+  await q("update private.profile_terms_policy set version='a5'");
   assert.equal(await run(),0);
   assert.equal((await call(one)).notices[0].amount,500);
   await q('update private.referral_settings set admissions=false');
   assert.equal((await call(one)).notices[0].amount,500);
   assert.equal((await call(host)).inviteUrl,null);
+  const ack={action:'ack',ids:[(await call(one)).notices[0].id]};
+  await call(null,ack,401);
+  await call(host,ack);
+  assert.equal((await call(one)).notices.length,1);
+  await call(one,ack);
+  assert.equal((await call(one)).notices.length,0);
   await q('update private.referral_settings set admissions=true');
+  const restricted=await add();
+  await play(restricted,10);
+  await q("update public.chips_accounts set poker_access_override='FORCE_RESTRICTED' where user_id=$1",[restricted]);
+  assert.equal(await run(),0);
   const blocked=await add();
   await play(blocked,10);
   await q('update public.user_profiles set public_profile_blocked=true where user_id=$1',[blocked]);
@@ -218,6 +240,10 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   assert.equal((await call(host)).monthUsed,5);
   await call(null,{action:'intent',code},409);
   const newCode=(await call(old)).inviteUrl.split('=')[1];
-  await q("insert into private.referral_intents(digest,code) select lpad(n::text,64,'0'),$1 from generate_series(1,5000) n",[newCode]);
+  await q("insert into private.referral_intents(digest,code) select lpad(n::text,64,'0'),$1 from generate_series(1,20) n",[newCode]);
+  assert.equal((await call(old)).inviteUrl,null);
+  await call(null,{action:'intent',code:newCode},409);
+  await q("delete from private.referral_intents where code=$1",[newCode]);
+  await q("insert into private.referral_intents(digest,code) select lpad(n::text,64,'0'),$1 from generate_series(1,5000) n",[code]);
   await call(null,{action:'intent',code:newCode},409);
 });
