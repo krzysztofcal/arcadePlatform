@@ -2137,7 +2137,7 @@
       }
       if (noticePrefs.daily !== false && dailyState && dailyState.eligible && !dailyState.alreadyClaimed &&
           bonusCampaignsExpiresAt > Date.now()){
-        add('daily', dailyState.claimPeriodKey, t('dailyBonus','Daily Bonus') + ' · +' + dailyState.amount + ' CH', 'dailyTitle');
+        add('daily', dailyState.nextEligibleAt, t('dailyBonus','Daily Bonus') + ' · +' + dailyState.amount + ' CH', 'dailyTitle');
       }
       if (noticePrefs.stakes !== false && unlockedStake){
         add('stakes', String(unlockedStake), tf('progressUnlocked',{amount:formatChips(unlockedStake) + ' CH'},'Tables unlocked · {amount}'), 'pokerProgressTitle');
