@@ -527,10 +527,13 @@
     var kind = payload.kind;
     if (kind === 'blinds_up' && payload.blinds){
       showBanner(tf('sitgoBlindsUp', { blinds: num(payload.blinds.sb) + '/' + num(payload.blinds.bb) }, 'Blinds up: {blinds}'), t('sitgoDealerBlinds', 'Blinds are going up'));
+      return 'dealerBlindsUp';
     } else if (kind === 'bubble'){
       showBanner(t('sitgoBubble', 'One more out and you’re in the money'), t('sitgoDealerBubble', 'We are on the bubble'));
+      return 'dealerBubble';
     } else if (kind === 'heads_up'){
       showBanner(t('sitgoHeadsUp', 'Heads-up!'), t('sitgoDealerHeadsUp', 'Final two'));
+      return 'dealerHeadsUp';
     } else if (kind === 'eliminated'){
       var me = (payload.participants || []).filter(function(p){ return p.userId && p.userId === table.ctx.userId; })[0];
       if (me) return; // the result dialog follows from the snapshot
@@ -538,6 +541,7 @@
       showBanner(tf('sitgoEliminated', { players: seats }, 'Out: {players}'));
     } else if (kind === 'finished'){
       showBanner(t('sitgoFinished', 'The tournament is over'), t('sitgoDealerWinner', 'We have a winner'));
+      return 'dealerWinner';
     }
   }
 

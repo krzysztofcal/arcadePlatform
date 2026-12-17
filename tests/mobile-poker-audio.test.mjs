@@ -481,7 +481,7 @@ test('table cues: every cue named in poker-v2.js is a bundled WAV under the nati
   const source = await readFile(new URL('../poker/poker-v2.js', import.meta.url), 'utf8');
   const block = source.slice(source.indexOf('var TABLE_CUES = {'), source.indexOf('var tableCueAt'));
   const cues = [...new Set([...block.matchAll(/'([a-z0-9_]+)'/g)].map(m => m[1]))];
-  assert.equal(cues.length, 19, 'thirteen Kenney table cues and six dealer lines');
+  assert.equal(cues.length, 23, 'thirteen Kenney table cues and ten dealer lines');
   const manifest = JSON.parse(await readFile(new URL('../mobile/poker/audio/manifest.json', import.meta.url), 'utf8'));
   for (const cue of cues) {
     const entries = manifest.assets.filter(a => a.cue === cue);
