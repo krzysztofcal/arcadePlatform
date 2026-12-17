@@ -81,9 +81,11 @@ export function createPokerTablePhotoHandler({
       const batch = parseBatch(event.queryStringParameters || {});
       if ((event.rawQuery || "").length > 2048 || !batch) return reply(400, { error: "invalid_batch" });
       if (!await allow(auth.userId)) return reply(429, { error: "rate_limit_exceeded" });
-      if (!await photosEnabled()) return reply(404, { error: "table_photos_disabled" });
-      const eligible = await eligiblePhotos(sql, auth.userId, batch.ids);
       const photos = Object.fromEntries(batch.ids.map(id => [id, null]));
+      // A build-level 404 permanently disables reads in installed clients.
+      // Nulls clear existing photos and permit the next normal revalidation.
+      if (!await photosEnabled()) return reply(200, { photos });
+      const eligible = await eligiblePhotos(sql, auth.userId, batch.ids);
       const changed = [];
       for (const id of batch.ids) {
         const photo = eligible.get(id);

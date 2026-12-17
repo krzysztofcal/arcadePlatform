@@ -271,7 +271,7 @@ test("the runtime ceiling denies signing and coalesces reads without serving exp
   assert.equal(count, 1);
   time++;
   const {read,calls} = fixture({photosEnabled: gate});
-  assert.equal((await read({ids: target})).status,404);
+  assert.deepEqual(await read({ids: target}), {status:200, body:{photos:{[target]:null}}});
   assert.deepEqual(calls,{sql:[],sign:[]});
   assert.equal(await gate(),false);
   assert.equal(count,2);
