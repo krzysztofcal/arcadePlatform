@@ -40,6 +40,13 @@ function postgresErrorDetails(error) {
   };
 }
 
+const ORPHAN_CARD_TABLES = `with card_tables as materialized (
+  -- A table without a card older than either enabled cutoff cannot qualify.
+  -- This is only a prefilter. Recheck the entire hand, including newer cards.
+  select distinct table_id from public.poker_hole_cards
+   where created_at < greatest($1::timestamptz, $2::timestamptz)
+),`;
+
 // Historical recovery path for hands whose action history (including
 // HAND_SETTLED) was deleted before hole-card retention existed. Only the
 // authoritative poker_state row is locked; poker_tables is read through MVCC
@@ -48,9 +55,10 @@ async function sweepOrphanHoleCards({ tx, botActionCutoff, humanActionCutoff, ba
   await tx.unsafe("select set_config('lock_timeout', $1, true);", [`${ORPHAN_CLEANUP_LOCK_TIMEOUT_MS}ms`]);
   await tx.unsafe("select set_config('statement_timeout', $1, true);", [`${ORPHAN_CLEANUP_STATEMENT_TIMEOUT_MS}ms`]);
   const result = await tx.unsafe(
-    `with locked_states as materialized (
+    `${ORPHAN_CARD_TABLES} locked_states as materialized (
   select ps.table_id, ps.state, t.has_human_participant
-    from public.poker_state ps
+    from card_tables ct
+    join public.poker_state ps on ps.table_id = ct.table_id
     join public.poker_tables t on t.id = ps.table_id
    where t.status = 'CLOSED'
      and jsonb_typeof(ps.state) = 'object'
@@ -434,9 +442,10 @@ export function createActionHistoryCleanup({
       const value = await beginSql(async (tx) => {
         await tx.unsafe("select set_config('statement_timeout', '2000ms', true);");
         const orphanRows = await tx.unsafe(
-          `with eligible_states as materialized (
+          `${ORPHAN_CARD_TABLES} eligible_states as materialized (
   select ps.table_id, ps.state, t.has_human_participant
-    from public.poker_state ps
+    from card_tables ct
+    join public.poker_state ps on ps.table_id = ct.table_id
     join public.poker_tables t on t.id = ps.table_id
    where t.status = 'CLOSED'
      and jsonb_typeof(ps.state) = 'object'

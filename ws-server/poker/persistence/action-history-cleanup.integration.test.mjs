@@ -419,6 +419,31 @@ test("mixed-age tables cannot starve a later eligible orphan", { skip: !HAS_DB }
       [tableIds[2], orphanHandId]
     );
     assert.equal(Number(remaining[0].rows), 0);
+
+    // The enabled bot window must not override human retention. Then invert
+    // the enabled window to exercise a null first argument to greatest().
+    await db.unsafe("update public.poker_tables set has_human_participant=true where id=$1", [tableIds[2]]);
+    await db.unsafe(
+      "insert into public.poker_hole_cards(table_id,hand_id,user_id,cards,created_at) values ($1,$2,$3,'[]',$4)",
+      [tableIds[2], orphanHandId, randomUUID(), oldCreatedAt]
+    );
+    const botOnly = await cleanup.sweep();
+    assert.equal(botOnly.ok, true);
+    assert.equal(botOnly.orphanHoleCardsDeleted, 0);
+    const humanOnly = createActionHistoryCleanup({
+      maxSweepRounds: 1,
+      env: {
+        WS_POKER_BOT_ACTION_RETENTION_MS: "0",
+        WS_POKER_BOT_SETTLED_RETENTION_MS: "0",
+        WS_POKER_HUMAN_ACTION_RETENTION_MS: "3600000",
+        WS_POKER_HUMAN_SETTLED_RETENTION_MS: "0",
+        WS_POKER_ACTION_HISTORY_BATCH_SIZE: "1"
+      },
+      beginSql: beginSql(db)
+    });
+    const recovered = await humanOnly.sweep();
+    assert.equal(recovered.ok, true);
+    assert.equal(recovered.orphanHoleCardsDeleted, 1);
   } finally {
     await db.unsafe("delete from public.poker_hole_cards where table_id = any($1::uuid[])", [tableIds]);
     await db.unsafe("delete from public.poker_actions where table_id = any($1::uuid[])", [tableIds]);

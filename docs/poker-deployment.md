@@ -605,7 +605,8 @@ BEGIN;
 SET LOCAL lock_timeout = '250ms';
 SET LOCAL statement_timeout = '10000ms';
 EXPLAIN (ANALYZE, BUFFERS)
-WITH locked_states AS MATERIALIZED (...),
+WITH card_tables AS MATERIALIZED (...),
+     locked_states AS MATERIALIZED (...),
      orphan_candidates AS MATERIALIZED (...)
 DELETE FROM public.poker_hole_cards hc
 USING orphan_candidates oc
