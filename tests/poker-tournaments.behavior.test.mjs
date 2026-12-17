@@ -172,6 +172,52 @@ test("payout refuses a result that does not match the entries (swapped seats, mi
   assert.equal(await f.bal(escrowKey(t.id)), 200, "nothing moved");
 });
 
+test("payout refuses entries without a seat and results that contradict places persisted at elimination", async () => {
+  const f = await fixture();
+  const t = await f.setOpenSlot();
+  for (let i = 1; i <= 3; i += 1) await f.run((tx) => registerForTournament(tx, { userId: U(i), requestKey: `z-${i}-xxxxxx` }, f.deps));
+  const e = (await f.db.query("select participant_id::text p, user_id from public.poker_tournament_entries where tournament_id = $1 order by created_at", [t.id])).rows;
+  const ok = [
+    { participantId: e[0].p, seatNo: 1, place: 1, sharedPlaces: 1 },
+    { participantId: e[1].p, seatNo: 2, place: 2, sharedPlaces: 1 },
+    { participantId: e[2].p, seatNo: 3, place: 3, sharedPlaces: 1 },
+  ];
+  await f.db.query("update public.poker_tournaments set state = 'FINISHING', result = $2::jsonb where id = $1", [t.id, JSON.stringify({ standings: ok })]);
+  // Seat missing in the database (result says 0).
+  await f.db.query("update public.poker_tournament_entries set seat_no = case user_id when $2 then 1 when $3 then 2 else null end where tournament_id = $1", [t.id, U(1), U(2)]);
+  const zero = ok.map((x, i) => (i === 2 ? { ...x, seatNo: 0 } : x));
+  await f.db.query("update public.poker_tournaments set result = $2::jsonb where id = $1", [t.id, JSON.stringify({ standings: zero })]);
+  await assert.rejects(f.run((tx) => payoutTournament(tx, { tournamentId: t.id }, f.deps)), { code: "tournament_result_mismatch" });
+  // Seats fine, but player 2 was persisted 3rd at elimination and the result swaps 2nd and 3rd.
+  await f.db.query("update public.poker_tournament_entries set seat_no = case user_id when $2 then 1 when $3 then 2 else 3 end where tournament_id = $1", [t.id, U(1), U(2)]);
+  await f.db.query("update public.poker_tournament_entries set place = 3, shared_places = 1 where user_id = $1", [U(2)]);
+  await f.db.query("update public.poker_tournament_entries set place = 2, shared_places = 1 where user_id = $1", [U(3)]);
+  await f.db.query("update public.poker_tournaments set result = $2::jsonb where id = $1", [t.id, JSON.stringify({ standings: ok })]);
+  await assert.rejects(f.run((tx) => payoutTournament(tx, { tournamentId: t.id }, f.deps)), { code: "tournament_result_mismatch" });
+  assert.equal(await f.bal(escrowKey(t.id)), 300, "nothing moved");
+});
+
+test("one pending slot at a time and one pending registration per person, even after a cycle change", async () => {
+  const f = await fixture();
+  const t = await f.setOpenSlot(240);
+  await f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "y-1-xxxxxx" }, f.deps));
+  await f.db.exec("update private.tournament_settings set cycle_minutes = 1");
+  assert.equal(await f.run((tx) => ensureNextSlot(tx)), null, "the pending slot blocks a competing one");
+  // Simulate an older competing slot that already exists: registering again is refused.
+  await f.db.query(`insert into public.poker_tournaments(slot_at, table_index, registration_opens_at, state, rules)
+    select date_trunc('second', now()) + interval '60 seconds', 0, now() - interval '1 minute', 'REGISTERING', rules_template from private.tournament_settings`);
+  await f.db.query("insert into public.chips_accounts(account_type, system_key) select 'ESCROW', 'POKER_TOURNAMENT:' || id from public.poker_tournaments where id <> $1", [t.id]);
+  await assert.rejects(f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "y-2-xxxxxx" }, f.deps)), { code: "already_registered" });
+});
+
+test("a new slot uses the settings read after the lock", async () => {
+  const f = await fixture();
+  await f.db.exec(`update private.tournament_settings set rules_template = jsonb_set(rules_template, '{entryCh}', '200')`);
+  await f.run((tx) => ensureNextSlot(tx));
+  const [row] = (await f.db.query("select rules->>'entryCh' e from public.poker_tournaments")).rows;
+  assert.equal(row.e, "200");
+});
+
 test("cancelling refuses an active entry whose account row is gone, so the escrow is never stranded", async () => {
   const f = await fixture();
   const t = await f.setOpenSlot();

@@ -23,12 +23,14 @@ export const escrowKey = (tournamentId) => `${TOURNAMENT_ESCROW_PREFIX}${tournam
 
 const iso = (value) => (value ? new Date(value).toISOString() : null);
 
-export async function readTournamentSettings(tx) {
+// With `lock`, the runtime row is read FOR SHARE: the WS release hold updates that row, so a decision taken here
+// and a hold that starts at the same moment are serialized.
+export async function readTournamentSettings(tx, { lock = false } = {}) {
   const [row] = await tx.unsafe(
     `select s.enabled, s.cycle_minutes, s.registration_minutes, s.start_grace_seconds, s.rules_template,
             r.registration_paused
        from private.tournament_settings s cross join private.tournament_runtime r
-      where s.singleton and r.singleton`);
+      where s.singleton and r.singleton${lock ? " for share of r" : ""}`);
   if (!row) return { enabled: false };
   return {
     enabled: row.enabled === true,
@@ -75,14 +77,19 @@ async function insertTournament(tx, { slotAt, tableIndex, registrationOpensAt, s
 export async function ensureNextSlot(tx) {
   const settings = await readTournamentSettings(tx);
   if (!settings.enabled || settings.registrationPaused) return null;
-  const rules = normalizeTournamentRules(settings.rulesTemplate);
   const slotAtMs = nextSlotAtMs(await dbNow(tx), settings.cycleMinutes);
   await lockSlot(tx, slotAtMs);
   // Re-check after waiting for the lock: a release hold may have started, or the slot may have moved on.
-  const fresh = await readTournamentSettings(tx);
+  const fresh = await readTournamentSettings(tx, { lock: true });
   const now = await dbNow(tx);
   if (!fresh.enabled || fresh.registrationPaused || nextSlotAtMs(now, fresh.cycleMinutes) !== slotAtMs) return null;
-  const opensAtMs = slotAtMs - settings.registrationMinutes * 60_000;
+  // Never two pending slots at once (e.g. after a cycle change): the existing one runs or is cancelled first.
+  const [pending] = await tx.unsafe(
+    `select 1 from public.poker_tournaments where kind = $1 and state in ('SCHEDULED', 'REGISTERING') and slot_at <> $2 limit 1`,
+    [TOURNAMENT_KIND_SIT_AND_GO, new Date(slotAtMs).toISOString()]);
+  if (pending) return null;
+  const rules = normalizeTournamentRules(fresh.rulesTemplate);
+  const opensAtMs = slotAtMs - fresh.registrationMinutes * 60_000;
   await insertTournament(tx, {
     slotAt: slotAtMs, tableIndex: 0, registrationOpensAt: opensAtMs,
     state: now >= opensAtMs ? "REGISTERING" : "SCHEDULED", rules,
@@ -141,7 +148,7 @@ export async function registerForTournament(tx, { userId, requestKey }, deps = {
   await lockSlot(tx, slotAt);
   if (accountDeletionEnabled()) await assertAccountActive(tx, userId);
   // Re-read after the lock: pause, time window and state.
-  const fresh = await readTournamentSettings(tx);
+  const fresh = await readTournamentSettings(tx, { lock: true });
   if (!fresh.enabled) throw tournamentError("not_enabled", 404);
   if (fresh.registrationPaused) throw tournamentError("tournament_on_hold");
   // Same slot as `open`, compared in the database (no JS timestamp round trip).
@@ -161,7 +168,8 @@ export async function registerForTournament(tx, { userId, requestKey }, deps = {
   if (access?.effectiveClass === "RESTRICTED") throw tournamentError("access_restricted", 403);
   const [mine] = await tx.unsafe(
     `select
-       (select count(*) from public.poker_tournament_entries where kind = $1 and slot_at = $2::timestamptz and user_id = $3 and state = 'ACTIVE')::int as active_here,
+       (select count(*) from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
+         where e.user_id = $3 and e.state = 'ACTIVE' and t.state in ('SCHEDULED', 'REGISTERING'))::int as active_here,
        (select count(*) from public.poker_tournament_entries where kind = $1 and slot_at = $2::timestamptz and user_id = $3)::int as attempts,
        (select count(*) from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
          where e.user_id = $3 and e.state = 'ACTIVE' and e.place is null and t.state in ('RUNNING', 'FINISHING'))::int as playing`,
@@ -284,14 +292,22 @@ export async function payoutTournament(tx, { tournamentId }, deps = {}) {
   if (locked.state !== "FINISHING" || !Array.isArray(locked.result?.standings)) throw tournamentError("tournament_not_finishing");
   const rules = normalizeTournamentRules(locked.rules);
   const entries = await tx.unsafe(
-    `select id, participant_id::text as participant_id, user_id, is_bot, seat_no, account_deleted
+    `select id, participant_id::text as participant_id, user_id, is_bot, seat_no, account_deleted, place, shared_places
        from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' for update`, [tournamentId]);
+  // Every entry must have a real seat (1–9); places already persisted at elimination are binding.
+  if (entries.some((e) => !Number.isSafeInteger(Number(e.seat_no)) || e.seat_no === null || Number(e.seat_no) < 1 || Number(e.seat_no) > 9)) {
+    throw tournamentError("tournament_result_mismatch", 500);
+  }
   const byParticipant = new Map(entries.map((e) => [e.participant_id, e]));
   const standings = locked.result.standings;
   // The result must cover exactly the active entries, use their real seats, and form contiguous place ranges.
   if (standings.length !== entries.length || standings.some((x) => !byParticipant.has(x?.participantId))
     || new Set(standings.map((x) => x.participantId)).size !== standings.length
-    || standings.some((x) => Number(byParticipant.get(x.participantId).seat_no) !== x.seatNo)) {
+    || standings.some((x) => Number(byParticipant.get(x.participantId).seat_no) !== x.seatNo)
+    || standings.some((x) => {
+      const stored = byParticipant.get(x.participantId);
+      return stored.place !== null && (Number(stored.place) !== x.place || Number(stored.shared_places) !== x.sharedPlaces);
+    })) {
     throw tournamentError("tournament_result_mismatch", 500);
   }
   const ranges = [...new Map(standings.map((x) => [`${x.place}:${x.sharedPlaces}`, x])).values()].sort((a, b) => a.place - b.place);
