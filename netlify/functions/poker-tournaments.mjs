@@ -63,8 +63,9 @@ export function createPokerTournamentsHandler(deps = {}) {
       return reply(400, { error: "invalid_request" });
     } catch (error) {
       const code = error?.code;
-      // A database without the tournament migration: tournaments are simply off (no error, no log per request).
-      if (code === "42P01" || code === "3F000") {
+      // A database without the tournament migration: the first read (tournament settings) finds no table, so
+      // tournaments are simply off (no error, no log per request). Any other missing relation stays a 503 + log.
+      if (code === "42P01" && /tournament_(settings|runtime)/.test(String(error?.message || ""))) {
         if (event.httpMethod === "GET") {
           return reply(200, { enabled: false, serverTime: new Date().toISOString(), next: null }, hasAuth ? "private, no-store" : "public, max-age=60");
         }

@@ -45,4 +45,10 @@ test("endpoint: without the tournament migration GET says off and POST is not_en
   assert.equal(pub.statusCode, 200); assert.equal(pub.headers["cache-control"], "public, max-age=60");
   assert.equal(JSON.parse(pub.body).enabled, false);
   assert.equal((await handler(ev("GET", { auth: "good" }))).headers["cache-control"], "private, no-store");
+  const other = createPokerTournamentsHandler({
+    env: { CHIPS_ENABLED: "1", XP_CORS_ALLOW: ORIGIN },
+    readTournamentSummary: async () => { throw Object.assign(new Error('relation "public.something_else" does not exist'), { code: "42P01" }); },
+    beginSql: async (fn) => fn({ unsafe: async () => [] }),
+  });
+  assert.equal((await other(ev("GET"))).statusCode, 503, "another missing relation is a real failure");
 });
