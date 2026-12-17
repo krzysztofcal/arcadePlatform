@@ -277,6 +277,12 @@ def region_config(code, pair):
             "price": {"currencyCode": price[:3], "units": units, "nanos": int(nanos)}}
 
 
+def matching_territories(reference, regions):
+    return reference.keys() == regions.keys() and all(
+        price is not None and price[:3] == regions[code][1][:3]
+        for code, (_, price) in reference.items())
+
+
 def owner_plan(offer, products):
     """Derive both the sanitized receipt and the private wire body from fresh product reads."""
     validate_offer(offer)
@@ -292,10 +298,9 @@ def owner_plan(offer, products):
         require(source is None, "already_exists")
         # Never construct a territory list from the historical count or a currency conversion.
         require(all(pair[0] == "AVAILABLE" for pair in regions.values()), "invalid_initial_availability")
-        require(any(product and product.get("regionsVersion") == version
-                    and {code: pair[1][:3] for code, pair in before["products"][key]["regions"].items() if pair[1]}
-                    == {code: pair[1][:3] for code, pair in regions.items()}
-                    for key, product in products.items()), "no_matching_territory_reference")
+        require(any(item and item.get("regionsVersion") == offer["regionsVersion"]
+                    and matching_territories(item["regions"], regions)
+                    for item in before["products"].values()), "no_matching_territory_reference")
         option = {"purchaseOptionId": "buy", "buyOption": {}, "state": "DRAFT",
                   "regionalPricingAndAvailabilityConfigs": [region_config(k, v) for k, v in regions.items()]}
         target = {**identity, "listings": listings, "purchaseOptions": [option], "regionsVersion": version}

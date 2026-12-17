@@ -234,6 +234,18 @@ class Owner(unittest.TestCase):
             self.assertIn("updateMask=purchaseOptions", path)
             self.assertIn("regionsVersion.version=2026%2F01", path)
 
+    def test_create_requires_complete_reference_including_unpriced_territories(self):
+        self.offer["phase"] = "create"
+        self.products[sku] = self.products["supporter_silver"] = None
+        configs = self.products["supporter_gold"]["purchaseOptions"][0]["regionalPricingAndAvailabilityConfigs"]
+        configs.append({"regionCode": "FR", "availability": "NO_LONGER_AVAILABLE"})
+        self.assertRaisesRegex(ValueError, "no_matching_territory_reference", self.plan)
+        configs.pop()
+        configs[1]["price"]["currencyCode"] = "USD"
+        self.assertRaisesRegex(ValueError, "no_matching_territory_reference", self.plan)
+        configs[1] = {"regionCode": "DE", "availability": "NO_LONGER_AVAILABLE"}
+        self.assertRaisesRegex(ValueError, "no_matching_territory_reference", self.plan)
+
     def test_owner_draft_creation_then_separate_activation(self):
         self.offer["phase"] = "create"
         self.products[sku] = None
