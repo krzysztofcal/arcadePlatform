@@ -57,7 +57,7 @@ async function assertCashTableNotTournament(txType, entries, tx) {
   if (!tableIds.length) return;
   const runner = tx ? (q, params) => tx.unsafe(q, params) : executeSql;
   const rows = await runner(
-    "select 1 from public.poker_tables where id = any($1::uuid[]) and lifecycle_kind = 'TOURNAMENT' limit 1", [tableIds]);
+    "select 1 from public.poker_tables t where t.id = any($1::uuid[]) and to_jsonb(t)->>'lifecycle_kind' = 'TOURNAMENT' limit 1", [tableIds]);
   if (rows?.length) throw badRequest("invalid_tournament_entries", "Cash buy-in and cash-out are not available at tournament tables");
 }
 

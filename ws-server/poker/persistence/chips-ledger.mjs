@@ -282,7 +282,7 @@ async function runTableBuyIn(sqlTx, {
     .map((entry) => String(entry.systemKey).slice("POKER_TABLE:".length));
   if (escrowTableIds.length) {
     const rows = await sqlTx.unsafe(
-      "select 1 from public.poker_tables where id = any($1::uuid[]) and lifecycle_kind = 'TOURNAMENT' limit 1", [escrowTableIds]);
+      "select 1 from public.poker_tables t where t.id = any($1::uuid[]) and to_jsonb(t)->>'lifecycle_kind' = 'TOURNAMENT' limit 1", [escrowTableIds]);
     if (rows?.length) throw badRequest("invalid_tournament_entries", "Cash buy-in is not available at tournament tables");
   }
   const uniqueSystemKeys = [...new Set(normalizedEntries.filter((entry) => entry.kind !== "USER").map((entry) => entry.systemKey))];
