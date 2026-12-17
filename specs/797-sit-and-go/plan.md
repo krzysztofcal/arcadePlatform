@@ -53,7 +53,7 @@ Cycle: `cycle_minutes=10`, `registration_minutes=5`, `start_grace_seconds=120`. 
 - `next = null` means no upcoming start (switched off, paused before a slot exists, or between cycles); `me` can still contain a running tournament.
 - `registeredTotal >= seatsPerTable` never means "full": the server opens a parallel table. The client never disables Register for that reason.
 - Balance for "not enough CH" comes from the existing chips balance in the topbar (`ChipsClient`); the server error `insufficient_funds` is the final word.
-- WS: the field is absent when the server has no tournaments support; `null` when switched off.
+- WS: the field is absent only when the server has no tournaments support. When switched off it is `{enabled:false, next:null, me}` so a player in a running tournament still gets `me.activeTournament`.
 
 ### HTTP `/.netlify/functions/poker-tournaments`
 - `GET` without `Authorization` → summary without `me`; `cache-control: public, max-age=15`; no cookies; `vary: Authorization`.
