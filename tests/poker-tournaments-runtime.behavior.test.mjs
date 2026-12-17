@@ -39,6 +39,17 @@ test("runtime table view: level, next level, bubble, average stack and personal 
   assert.equal(view.level, 2); assert.deepEqual(view.blinds, { sb: 15, bb: 30 }); assert.deepEqual(view.nextBlinds, { sb: 20, bb: 40 });
   assert.equal(view.levelEndsAt, "2026-12-17T10:06:00.000Z"); assert.equal(view.timeLimitAt, "2026-12-17T10:40:00.000Z");
   assert.equal(view.playersLeft, 3); assert.equal(view.bubble, true); assert.equal(view.averageStack, 3000, "all 9,000 chips stay in play");
+  assert.equal(view.standings, undefined);
+  const entries = Array.from({ length: 6 }, (_, index) => ({
+    seat_no: index + 1, user_id: "private", place: index < 2 ? 1 : index + 1,
+    shared_places: index < 2 ? 2 : 1, prize_ch: index < 2 ? "300" : "0",
+  }));
+  for (const state of ["FINISHING", "FINISHED"]) {
+    registerTournamentTable("settlement", { rules: DEFAULT_TOURNAMENT_RULES, state, entries, startedAtMs: Date.now() });
+    const result = rt.tableView("settlement");
+    if (state === "FINISHING") assert.equal(result.standings, undefined);
+    else assert.deepEqual(result.standings[1], { seatNo: 2, place: 1, sharedPlaces: 2, prizeCh: 300 });
+  }
   assert.equal(view.myPlace, 4); assert.equal(view.myPrizeCh, null);
   assert.equal(rt.tableView("t1", null).myPlace, null);
 });

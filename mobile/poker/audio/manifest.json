@@ -1,6 +1,18 @@
 {
   "assets": [
     {
+      "file": "tournament_fanfare.wav",
+      "cue": "tournament_fanfare",
+      "channel": "sfx",
+      "trigger": "confirmed tournament awards",
+      "title": "Sit & Go fanfare",
+      "creationMethod": "Original oscillator synthesis in build-tournament-fanfare.mjs",
+      "format": "wav",
+      "durationSeconds": 1.5,
+      "bytes": 132344,
+      "sha256": "0f67e0a2850d662d2e0ebb7d28aae2a45c9974ca796e169df548a5f0aa930bd9"
+    },
+    {
       "file": "lobby.mp3",
       "encryptedFile": "lobby.mp3.enc",
       "cue": "lobby",

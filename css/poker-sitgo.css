@@ -73,3 +73,27 @@ body.poker-lobby .tile--sitgo .tile-action{align-self:flex-start;min-width:260px
 .sitgo-final-clock a{pointer-events:auto;color:#ffdd85;padding:12px}
 @keyframes sitgo-beat{50%{scale:1.13;opacity:.76}}
 @media(prefers-reduced-motion:reduce){.sitgo-final-clock strong{animation:none}}
+
+.sitgo-ended :is(.poker-action-bar,.poker-room-status,.poker-room-event){display:none!important}
+.sitgo-awards{position:fixed;inset:0;pointer-events:none;z-index:17;overflow:hidden;background:#02071257}
+.sitgo-medal{position:absolute;aspect-ratio:1;border-radius:50%;transform:translate(-50%,-50%);color:#e5edf6;box-shadow:0 0 0 4px currentColor,0 0 30px currentColor}
+.sitgo-medal.is-gold{color:#ffcf56}
+.sitgo-medal.is-gold::before{content:'👑';position:absolute;top:-35px;left:50%;transform:translateX(-50%) rotate(-10deg);font-size:32px}
+.sitgo-medal b{position:absolute;bottom:-14px;left:50%;transform:translateX(-50%);border-radius:20px;white-space:nowrap;font:bold 14px Poppins,sans-serif;background:#041917;padding:4px 8px;border:1px solid}
+.sitgo-coin{position:absolute;left:50%;top:50%;margin:-13px;border-radius:50%;padding:2px;background:linear-gradient(135deg,#fff1ad,#f7ad21);border:2px solid #ffdc72;color:#734311;font:bold 11px/19px Poppins,sans-serif;text-align:center;width:19px;box-sizing:content-box;box-shadow:0 1px 5px #7c4000;opacity:0}
+.sitgo-awards i{position:absolute;top:0;width:6px;height:12px;background:#ffda69;opacity:0}
+.sitgo-awards i:nth-child(even){background:#56e6c1}
+.sitgo-awards i:nth-child(3n){background:#fff}
+dialog#pokerSitGoResult{max-height:88dvh;overflow:auto;background:linear-gradient(155deg,#153731,#0c131c 65%);border-color:#b79652;color:#fff}
+#pokerSitGoResult .sitgo-dialog__title{color:#ffe0a2}
+#pokerSitGoResult .sitgo-dialog__copy{color:#d8e6e5;font-size:14px}
+.sitgo-podium{margin:12px 0;display:grid;gap:4px}
+.sitgo-podium div{display:flex;justify-content:space-between;gap:8px;overflow-wrap:anywhere;padding:8px 10px;border-radius:9px;background:#ffffff0d;font-size:14px}
+.sitgo-podium strong{white-space:nowrap}
+.sitgo-podium div:first-child{color:#ffde93;background:#ffd36e21}
+.sitgo-table .poker-live-panel{pointer-events:none}
+.sitgo-table .poker-top-right-rail{pointer-events:auto}
+.sitgo-table .reward-fx-layer{position:fixed;inset:0;pointer-events:none;z-index:18;overflow:hidden}
+.sitgo-table .reward-burst-star{position:fixed;width:8px;height:8px;border-radius:50%;background:#ffe895;box-shadow:0 0 10px gold;animation:sitgo-spark .65s ease-out both}
+.sitgo-table .reward-burst-star--alt{background:#fff}
+@keyframes sitgo-spark{to{opacity:0;transform:translate(var(--bx),var(--by))}}

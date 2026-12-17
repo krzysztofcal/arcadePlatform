@@ -500,7 +500,7 @@ export async function readTournamentSummary(tx, { userId = null, waiting = false
         where e.user_id = $1 and e.state = 'ACTIVE' and e.place is null and t.state in ('RUNNING', 'FINISHING') limit 1`, [userId]);
     // The caller's most recent result (last 24 h), so a result screen can be rebuilt after a reconnect.
     const [last] = await tx.unsafe(
-      `select t.id, t.state, t.finished_at, e.place, e.shared_places, e.prize_ch
+      `select t.id, t.state, t.finished_at, t.rules, e.place, e.shared_places, e.prize_ch
          from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
         where e.user_id = $1 and e.state = 'ACTIVE' and e.place is not null
           and coalesce(t.finished_at, t.started_at, t.created_at) > clock_timestamp() - interval '24 hours'
@@ -511,7 +511,7 @@ export async function readTournamentSummary(tx, { userId = null, waiting = false
       activeTournament: active ? { id: active.id, tableId: active.table_id, state: active.state } : null,
       lastResult: last ? {
         tournamentId: last.id, place: Number(last.place), sharedPlaces: Number(last.shared_places || 1),
-        prizeCh: last.prize_ch === null ? null : Number(last.prize_ch), settled: last.state === "FINISHED", finishedAt: iso(last.finished_at),
+        entryCh: storedRules(last.rules).entryCh, prizeCh: last.prize_ch === null ? null : Number(last.prize_ch), settled: last.state === "FINISHED", finishedAt: iso(last.finished_at),
       } : null,
     };
     // The private waiting-room GET derives the table from the caller's entry.

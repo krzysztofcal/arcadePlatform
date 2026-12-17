@@ -759,6 +759,10 @@
   }
 
   function tickClosedTableRedirect(){
+    if (document.getElementById('pokerSitGoResult') || document.getElementById('sitgoAwards')){
+      closedTableRedirectTimer = window.setTimeout(tickClosedTableRedirect, 1000);
+      return;
+    }
     clearClosedTableRedirectTimer();
     if (closedTableRedirectRemaining <= 1) {
       closedTableRedirectRemaining = 0;
@@ -4912,6 +4916,7 @@
     bet: { cues: ['chips_bet_1', 'chips_bet_2'], gapMs: 50 },
     allin: { cues: ['chips_allin'], gapMs: 50 },
     pot: { cues: ['chips_pot_1', 'chips_pot_2'], gapMs: 250 },
+    tournamentAward: { cues: ['tournament_fanfare'], gapMs: 2000 },
     payout: { cues: ['chips_payout'], gapMs: 140, settlement: true },
     win: { cues: ['chips_win'], gapMs: 2000, settlement: true },
     // #1146 PR4: English dealer voice. One line at a time natively; a newer line replaces an older one.
@@ -8310,7 +8315,7 @@
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'tournament')){
         if (state.tournament && state.tournament.tournamentId !== payload.tournament?.tournamentId) clearTournamentVoices();
         state.tournament = payload.tournament || null;
-        if (window.PokerSitGo) window.PokerSitGo.applyTableView(state.tournament, { userId: state.currentUserId, tableId: state.tableId, announce: queueTournamentVoice }, snapshot && snapshot.ts);
+        if (window.PokerSitGo) window.PokerSitGo.applyTableView(state.tournament, { userId: state.currentUserId, tableId: state.tableId, announce: queueTournamentVoice, effects: socialPreferences.celebrationsEnabled, cue: playTableCue }, snapshot && snapshot.ts);
       }
       if (window.PokerSitGo && snapshot && snapshot.ts) window.PokerSitGo.noteServerTime(snapshot.ts, 0, true);
       // #797: after a full snapshot at a cash table (first one and after reconnects) look for a running tournament.

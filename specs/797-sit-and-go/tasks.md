@@ -41,5 +41,5 @@
 - [x] T016 [C1] Compact panel, schedule and responsive tool placement in js/poker-sitgo.js and css/poker-sitgo.css.
 - [x] T017 [C2] Reserve seats in netlify/functions/_shared/poker-tournaments.mjs and present both actions and waiting mode in poker/poker-v2.js and js/poker-sitgo.js.
 - [x] T018 [C3] Synchronize final countdown and cues in js/poker-sitgo.js.
-- [ ] T019 [C4] Publish settled placements in ws-server/poker/runtime/tournament-runtime.mjs and render ceremony and podium in js/poker-sitgo.js.
+- [x] T019 [C4] Publish settled placements in ws-server/poker/runtime/tournament-runtime.mjs and render ceremony and podium in js/poker-sitgo.js.
 - [ ] T020 Verify responsive views and reconnection on authorized Preview, including device audio and funded cases under separate GO.
