@@ -1059,10 +1059,11 @@ const invitationOrigin = 'https://arcade.test';
 const inviteCode = 'Ab3_-yz'.repeat(3) + 'x';
 const invitePath = '/invite#ref=' + inviteCode;
 const inviteTicket = 't'.repeat(43);
+const preparedTicket = 'p'.repeat(43);
 const nextTask = () => new Promise(resolve => setImmediate(resolve));
 
-async function invitation({ path = invitePath, storage = new Map(), tab = new Map(), session = null, status = 200, mobile = false } = {}) {
-  const calls = [], replaced = [];
+async function invitation({ path = invitePath, storage = new Map(), tab = new Map(), session = null, status = 200, mobile = false, rejectPreparation = false } = {}) {
+  const calls = [], replaced = [], googleEmail = {};
   let listener;
   const store = map => ({
     getItem: key => map.get(key) || null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key),
@@ -1072,6 +1073,7 @@ async function invitation({ path = invitePath, storage = new Map(), tab = new Ma
     MobilePokerSecurity: { bind: config => ({ config }) },
     ArcadeApi: { url: path => path },
     SupabaseAuth: {
+      isGoogleEnabled: () => true,
       onAuthChange(fn) { listener = fn; },
       getClient: () => ({ auth: { getSession: async () => ({ data: { session } }) } }),
     },
@@ -1080,20 +1082,21 @@ async function invitation({ path = invitePath, storage = new Map(), tab = new Ma
   const fetch = async (url, options) => {
     const body = options.body && JSON.parse(options.body);
     calls.push({ url, body, auth: options.headers.Authorization });
-    const data = body?.action === 'intent'
-      ? { ticket: inviteTicket, expiresAt: new Date(Date.now() + 60000).toISOString() }
+    if (body?.action === 'prepare' && rejectPreparation) throw new Error('timeout');
+    const data = ['intent','prepare'].includes(body?.action)
+      ? { ticket: body.action === 'intent' ? inviteTicket : preparedTicket, expiresAt: new Date(Date.now() + 60000).toISOString() }
       : { enabled: false, ok: true };
     return { status, ok: status === 200, json: async () => data };
   };
   vm.runInNewContext(await read('js/referrals.js'), {
     window, fetch, location: new URL(path, invitationOrigin), history: { replaceState: (...args) => replaced.push(args[2]) },
-    document: { getElementById: () => ({}), addEventListener() {} }, localStorage: store(storage), sessionStorage: store(tab),
+    document: { getElementById: id => id === 'inviteGoogleEmail' ? googleEmail : {}, addEventListener() {} }, localStorage: store(storage), sessionStorage: store(tab),
     setTimeout: () => 1, clearTimeout() {}, AbortController,
   });
   const api = window.PokerReferrals;
   api.mount();
   await nextTask();
-  return { calls, storage, tab, api, replaced, signIn: value => listener('SIGNED_IN', value.user, value) };
+  return { calls, storage, tab, api, replaced, googleEmail, signIn: value => listener('SIGNED_IN', value.user, value) };
 }
 
 test('invitation entry consumes only a single exact fragment and keeps credentials out of requests and storage', async () => {
@@ -1113,9 +1116,13 @@ test('invitation entry consumes only a single exact fragment and keeps credentia
 
 test('email invite follows the returned account through verification and rejects account switches, late replacement and expiry', async () => {
   for (const first of ['matching', 'different', 'expired']) {
-    const { api, storage } = await invitation();
+    const { api, storage, calls } = await invitation();
     const user = { id: 'matching', email: 'private@example.invalid' };
-    await api.signup('email', async () => ({ data: { user } }));
+    await api.signup('email', async () => {
+      assert.deepEqual(calls.at(-1), { url: '/.netlify/functions/poker-referrals', body: { action: 'prepare', ticket: inviteTicket, email: user.email }, auth: undefined });
+      assert.equal(JSON.parse([...storage.values()][0]).ticket, preparedTicket);
+      return { data: { user } };
+    }, user.email);
     assert.doesNotMatch([...storage.values()].join(), /private|example|access_token/);
     const later = await invitation({ storage, path: invitePath.replace(inviteCode, 'b'.repeat(22)) });
     assert.equal(later.calls.length, 0);
@@ -1127,7 +1134,7 @@ test('email invite follows the returned account through verification and rejects
     await nextTask();
     const binds = later.calls.filter(c => c.body);
     assert.deepEqual(binds, first === 'matching' ? [{
-      url: '/.netlify/functions/poker-referrals', body: { action: 'bind', ticket: inviteTicket }, auth: 'Bearer synthetic',
+      url: '/.netlify/functions/poker-referrals', body: { action: 'bind', ticket: preparedTicket }, auth: 'Bearer synthetic',
     }] : []);
     assert.equal(storage.size, 0);
   }
@@ -1136,17 +1143,36 @@ test('email invite follows the returned account through verification and rejects
 test('Google invitation binds only on initiating return, including native sign-in, and unavailable referrals do not block signup', async () => {
   const session = { user: { id: 'first', app_metadata: { provider: 'google' } }, access_token: 'synthetic' };
   const start = await invitation();
+  start.googleEmail.value = 'private@example.invalid';
   await start.api.signup('google', async () => {});
+  assert.equal(start.googleEmail.value, '');
+  assert.equal(start.calls.at(-1).body.email, 'private@example.invalid');
+  assert.doesNotMatch([...start.tab.values(), ...start.storage.values()].join(), /private|example|access_token/);
   const other = await invitation({ path: '/account.html', storage: start.storage, session });
   assert.equal(other.calls.some(c => c.body), false);
   const back = await invitation({ path: '/account.html', storage: start.storage, tab: start.tab, session });
   assert.equal(back.calls.filter(c => c.body?.action === 'bind').length, 1);
   assert.equal(start.storage.size + start.tab.size, 0);
   const native = await invitation();
+  native.googleEmail.value = 'private@example.invalid';
   await native.api.signup('google', async () => native.signIn(session));
   await nextTask();
   assert.equal(native.calls.filter(c => c.body?.action === 'bind').length, 1);
   const disabled = await invitation({ status: 403 });
   assert.equal(await disabled.api.signup('email', async () => 'signup'), 'signup');
   assert.equal(disabled.storage.size, 0);
+});
+
+test('skipping the Google email or failing invitation preparation preserves login without attribution', async () => {
+  for (const [flow, email] of [['google',''], ['google','private@example.invalid'], ['email','private@example.invalid']]) {
+    const client = await invitation({ rejectPreparation: true });
+    client.googleEmail.value = email;
+    const session = { user: { id: 'first', app_metadata: { provider: flow } }, access_token: 'synthetic' };
+    const result = await client.api.signup(flow, async () => { client.signIn(session); return 'ok'; }, email);
+    assert.equal(result, 'ok');
+    assert.equal(client.calls.filter(c => c.body?.action === 'prepare').length, email ? 1 : 0);
+    assert.equal(client.calls.some(c => c.body?.action === 'bind'), false);
+    assert.equal(client.storage.size, 0);
+    assert.doesNotMatch([...client.tab.values()].join(), /private|example|access_token/);
+  }
 });

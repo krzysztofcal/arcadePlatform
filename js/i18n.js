@@ -134,9 +134,17 @@
       pl: 'Tylko dla pełnoletnich. Nowy gracz otrzyma 500 CH, jeśli w ciągu 14 dni od rejestracji zweryfikuje konto i wykona ruch w 10 zakończonych rozdaniach online. Osoba zapraszająca dostanie 1000 CH. Obie premie dotyczą tylko 5 pierwszych osób, które spełnią warunki u danego zapraszającego w miesiącu kalendarzowym (UTC). Zakup nie jest wymagany. Żetony nie mają wartości pieniężnej.'
     },
     inviteReturn: {
-      en: 'Create a new account here with Google or email. Verify and sign in here within 24 hours of opening the invitation. After confirming your email, return to this browser or app on this device. The inviter sees totals only.',
-      pl: 'Załóż tutaj nowe konto przez Google lub e-mail. Zweryfikuj konto i zaloguj się tutaj w ciągu 24 godzin od otwarcia zaproszenia. Po potwierdzeniu adresu wróć do tej przeglądarki lub aplikacji na tym urządzeniu. Zapraszający widzi tylko łączne wyniki.'
+      en: 'Create a new account here with Google or email. Verify and sign in here within 24 hours of opening the invitation. After confirming your email, return to this browser or app on this device. We use your email to match the invitation to your verified account. The inviter sees totals only.',
+      pl: 'Załóż tutaj nowe konto przez Google lub e-mail. Zweryfikuj konto i zaloguj się tutaj w ciągu 24 godzin od otwarcia zaproszenia. Po potwierdzeniu adresu wróć do tej przeglądarki lub aplikacji na tym urządzeniu. Za pomocą adresu e-mail dopasujemy zaproszenie do zweryfikowanego konta. Zapraszający widzi tylko łączne wyniki.'
     },
+    inviteGoogleEmail: { en: 'Google account email (optional)', pl: 'Adres e-mail konta Google (opcjonalnie)' },
+    inviteGoogleHelp: {
+      en: 'To use this invitation, enter the email of the Google account you will choose. We match it to your verified account. Leave it blank to continue without the invitation.',
+      pl: 'Aby skorzystać z zaproszenia, wpisz adres e-mail konta Google, które wybierzesz. Porównamy go z adresem zweryfikowanego konta. Zostaw puste pole, aby kontynuować bez zaproszenia.'
+    },
+    inviteSkipped: { en: 'Continuing without the invitation.', pl: 'Kontynuujesz bez zaproszenia.' },
+    inviteHistory: { en: 'Invitation history', pl: 'Historia zaproszeń' },
+    invitePaused: { en: 'New invitations are paused.', pl: 'Nowe zaproszenia są wstrzymane.' },
     inviteReset: { en: 'Limit resets', pl: 'Odnowienie limitu' },
     inviteStats: { en: 'Invited {invited} · Rewarded {rewarded} · Earned {earnedCh} CH · This month {monthUsed}/{monthLimit}', pl: 'Zaproszono {invited} · Nagrodzono {rewarded} · Zdobyto {earnedCh} CH · W tym miesiącu {monthUsed}/{monthLimit}' },
     inviteCap: { en: 'Monthly limit reached. You can invite again next month (UTC).', pl: 'Osiągnięto limit. Kolejne zaproszenia będą dostępne w przyszłym miesiącu (UTC).' },

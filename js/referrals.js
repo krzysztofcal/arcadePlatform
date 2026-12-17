@@ -5,6 +5,7 @@
   var prefix = origin + '/invite#ref=';
   var storageKey = 'poker:invite:v1:' + origin;
   var incoming = '';
+  var skippedKey = storageKey + ':skipped';
   var owner, generation = 0, exchanging, emailSignup, summary, onSummary, expiry, manualEnabled;
   var nextRefresh = 0, requestId = 0;
   var get = function(id){ return document.getElementById(id); };
@@ -67,6 +68,8 @@
     var active = !owner && !!item;
     node.hidden = !active && !message;
     get('inviteDetails').hidden = !active;
+    get('inviteGoogle').hidden = !active || !!item.user || !window.SupabaseAuth?.isGoogleEnabled?.();
+    if (get('inviteGoogle').hidden) get('inviteGoogleEmail').value = '';
     get('inviteMessage').textContent = message ? window.I18N.t(message) : '';
     get('inviteManual').hidden = !!owner || active || !!exchanging || !manualEnabled;
     clearTimeout(expiry);
@@ -123,16 +126,36 @@
 
   // Preserve the initiating flow across a browser redirect or an email verification on a later visit.
   // Never add a referral to an OAuth destination, user metadata or a confirmation email.
-  async function signup(flow, start){
+  async function signup(flow, start, email){
     if (exchanging) await exchanging.catch(function(){});
     var item = pending();
     if (!item || owner || item.user) return start();
-    if (flow === 'google'){
-      try { sessionStorage.setItem(storageKey, item.ticket); }
-      catch (_err){ return start(); }
+    var revision = generation;
+    var original = item.ticket;
+    var googleEmail = get('inviteGoogleEmail');
+    if (flow === 'google') email = googleEmail?.value?.trim();
+    var valid = email && (flow !== 'google' || googleEmail.validity?.valid !== false);
+    if (googleEmail) googleEmail.value = '';
+    try {
+      if (!valid) throw new Error('skipped');
+      var prepared = await request({action:'prepare',ticket:item.ticket,email:email});
+      if (revision !== generation || pending()?.ticket !== item.ticket) return start();
+      if (typeof prepared.ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(prepared.ticket) ||
+          prepared.ticket === item.ticket || !(Date.parse(prepared.expiresAt) > Date.now())) throw new Error('unavailable');
+      item = {ticket:prepared.ticket, expiresAt:prepared.expiresAt, flow:flow};
+      if (!store(item)) throw new Error('unavailable');
+      if (flow === 'google') sessionStorage.setItem(storageKey, item.ticket);
+      sessionStorage.removeItem(skippedKey);
+    } catch (_err){
+      var currentTicket = pending()?.ticket;
+      if (revision === generation && (currentTicket === original || currentTicket === item.ticket)){
+        store(null);
+        // Keep only a short-lived notice across a Google redirect. Never persist the input address.
+        try { sessionStorage.setItem(skippedKey, String(Date.now() + 300000)); } catch (_ignored){}
+        renderIntent('inviteSkipped');
+      }
+      return start();
     }
-    item.flow = flow;
-    store(item);
     if (flow === 'email') emailSignup = item;
     try {
       var result = await start();
@@ -171,8 +194,13 @@
     var reset = new Date(summary.monthResetAt);
     get('inviteStats').textContent = window.I18N.format('inviteStats', summary) + (isFinite(reset.getTime()) ?
       ' · ' + window.I18N.t('inviteReset') + ' ' + reset.toISOString().slice(0,10) + ' UTC' : '');
-    get('inviteCap').hidden = !capped;
-    if (capped || !codeFrom(url)) return;
+    var paused = summary.paused === true;
+    get('inviteTitle').dataset.i18n = paused ? 'inviteHistory' : 'inviteTitle';
+    get('inviteTitle').textContent = window.I18N.t(get('inviteTitle').dataset.i18n);
+    get('invitePaused').hidden = !paused;
+    get('inviteOffer').hidden = paused;
+    get('inviteCap').hidden = paused || !capped;
+    if (paused || capped || !codeFrom(url)) return;
     get('inviteActions').hidden = false;
     get('inviteUrl').value = url;
     get('inviteShare').hidden = !mobile && !navigator.share;
@@ -225,7 +253,12 @@
     summary = null;
     renderSummary();
     if (onSummary) onSummary(null, owner);
-    renderIntent();
+    var skipped = false;
+    try {
+      skipped = !pending() && Number(sessionStorage.getItem(skippedKey)) > Date.now();
+      if (owner || event === 'SIGNED_OUT' || !skipped) sessionStorage.removeItem(skippedKey);
+    } catch (_err){}
+    renderIntent(skipped ? 'inviteSkipped' : '');
     var code = incoming;
     incoming = '';
     if (owner){
@@ -237,7 +270,7 @@
       var revision = generation;
       request().then(function(data){
         if (revision !== generation) return;
-        manualEnabled = data.enabled === true;
+        manualEnabled = data.enabled === true && !data.paused;
         if (!pending() && !exchanging) get('inviteManual').hidden = !manualEnabled;
       }).catch(function(){});
     }

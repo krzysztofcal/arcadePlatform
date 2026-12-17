@@ -318,7 +318,7 @@
     var emailRedirectTo = getAuthRedirectTo();
     if (emailRedirectTo) payload.options = { emailRedirectTo: emailRedirectTo };
     function start(){ return client.auth.signUp(payload); }
-    return window.PokerReferrals ? window.PokerReferrals.signup('email', start) : start();
+    return window.PokerReferrals ? window.PokerReferrals.signup('email', start, email) : start();
   }
 
   function requestPasswordReset(email){
