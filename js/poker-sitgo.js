@@ -104,7 +104,12 @@
       summary = merged;
     }
     if (summary.me) state.expectMe = true;
+    var previousMe = state.summary && state.summary.me;
     state.summary = summary;
+    if (previousMe && previousMe.entryId && summary.me && summary.me.activeTournament &&
+        Math.abs(msUntil(previousMe.registeredSlotAt)) < 30000 && !state.waiting){
+      announceStart(summary.me.activeTournament.tableId);
+    }
     maybeShowLobbyResult(summary);
     if (source === 'ws') state.lastWsAt = Date.now();
     notify();
@@ -124,7 +129,7 @@
     var open = document.getElementById('pokerSitGoStart');
     if (open && open.parentNode) open.parentNode.removeChild(open);
     var result = document.getElementById('pokerSitGoResult');
-    if (result && result.unsubscribe) result.unsubscribe();
+    if (result && result.dispose) result.dispose();
     if (result && result.parentNode) result.parentNode.removeChild(result);
     startPromptShown = {};
     state.summary = null;
@@ -510,9 +515,31 @@
     return seconds >= 0 && seconds <= 10 ? seconds : null;
   }
 
+  function announceStart(tableId){
+    if (!tableId || document.hidden || wasSeen(tableId, 'play')) return;
+    markSeen(tableId, 'play');
+    if (countdownNode) countdownNode.hidden = true;
+    var start = el('strong', 'sitgo-play', t('sitgoPlay', 'LET’S PLAY!'));
+    document.body.appendChild(start);
+    setTimeout(function(){ start.remove(); }, 2600);
+    var audio = window.MobilePokerAudio;
+    if (audio && audio.voice) audio.voice('dealer_play');
+  }
+
+  function enableCashCountdown(){
+    state.cash = true;
+    enableCountdown();
+    startTicker();
+    // Refresh a pending registration in case it is withdrawn on a second device.
+    if (!state.cashTimer) state.cashTimer = setInterval(function(){
+      var me = state.summary && state.summary.me;
+      if (!document.hidden && !table.view && me && me.entryId) fetchSummary().catch(function(){});
+    }, 10000);
+  }
+
   function tickCountdown(summary){
     var seconds = finalSeconds(summary);
-    if (seconds === null || document.hidden){
+    if (seconds === null || document.hidden || (state.cash && (table.view || document.getElementById('pokerSitGoStart')))){
       if (countdownNode) countdownNode.hidden = true;
       return;
     }
@@ -521,7 +548,8 @@
       countdownNode = el('aside', 'sitgo-final-clock');
       countdownNode.appendChild(el('span', '', t('sitgoStarting', 'Tournament starts')));
       countdownNode.appendChild(el('strong'));
-      if (!state.waiting){
+      if (state.cash) countdownNode.classList.add('sitgo-cash-clock');
+      if (!state.waiting && !state.cash){
         var join = el('a', '', t('sitgoJoinSeat', 'Join table'));
         join.href = waitingUrl();
         countdownNode.appendChild(join);
@@ -703,15 +731,16 @@
   function settleView(v, previous){
     var id = v.tournamentId;
     if (!id || wasSeen(id, 'awards')) return;
-    var personal = v.myPlace && v.myPrizeCh != null && (v.myPrizeCh > 0 || !wasSeen(id, 'bust'));
+    var personal = v.myPlace && v.myPrizeCh != null;
     var podium = (v.standings || []).filter(function(row){ return row.place <= 3 || row.prizeCh > 0; });
     if (!personal && !podium.length) return;
     markSeen(id, 'awards');
     function present(){
-      if (personal) showResult(id, 'final', { place: v.myPlace, sharedPlaces: v.mySharedPlaces,
+      showResult(id, 'final', { spectator: !personal, place: v.myPlace, sharedPlaces: v.mySharedPlaces,
         prizeCh: v.myPrizeCh, entryCh: v.entryCh, podium: podium });
     }
-    if (!previous || previous.tournamentId !== id || previous.state === 'FINISHED' ||
+    if ((personal && !v.myPrizeCh && wasSeen(id, 'bust')) ||
+        !previous || previous.tournamentId !== id || previous.state === 'FINISHED' ||
         document.hidden || !podium.length || table.ctx.effects === false ||
         (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)){
       present();
@@ -804,7 +833,7 @@
 
   function modal(id, titleText, bodyLines, buttons){
     var old = document.getElementById(id);
-    if (old && old.unsubscribe) old.unsubscribe();
+    if (old && old.dispose) old.dispose();
     if (old && old.parentNode) old.parentNode.removeChild(old);
     var dialog = document.createElement('dialog');
     dialog.className = 'sitgo-dialog';
@@ -847,6 +876,7 @@
       actions.appendChild(button);
     });
     dialog.appendChild(actions);
+    dialog.dispose = finish;
     dialog.addEventListener('close', finish);
     document.body.appendChild(dialog);
     if (native) {
@@ -886,7 +916,7 @@
     if (r.prizeCh > 0) lines.push(tf('sitgoWon', { amount: num(r.prizeCh) }, 'You won {amount} CH'));
     else if (r.prizeCh === 0) lines.push(t('sitgoNoPrize', 'No prize this time. Next tournament soon.'));
     var final = stage === 'final';
-    if (final && Number.isFinite(r.entryCh)){
+    if (final && !r.spectator && Number.isFinite(r.entryCh)){
       var net = r.prizeCh - r.entryCh;
       lines.push(tf('sitgoNet', { prize: num(r.prizeCh), entry: num(r.entryCh),
         net: (net > 0 ? '+' : net < 0 ? '−' : '') + num(Math.abs(net)) }, 'Prize {prize} − entry {entry} = {net} CH net'));
@@ -896,7 +926,9 @@
     var buttons = final ? [
       { label: t('sitgoAgain', 'Play again'), accent: true, run: function(){ window.location.href = lobbyUrl(); } }, back
     ] : [back, { label: t('sitgoKeepWatching', 'Keep watching') }];
-    var dialog = modal('pokerSitGoResult', tf('sitgoYouFinished', { place: placeText(r.place, r.sharedPlaces) }, 'You finished {place}'), lines, buttons);
+    var title = r.spectator ? t('sitgoFinished', 'The tournament is over') :
+      tf('sitgoYouFinished', { place: placeText(r.place, r.sharedPlaces) }, 'You finished {place}');
+    var dialog = modal('pokerSitGoResult', title, lines, r.spectator ? [back] : buttons);
     var actions = dialog.lastChild;
     if (r.podium && r.podium.length){
       var list = el('div', 'sitgo-podium');
@@ -927,7 +959,7 @@
     if (!state.lobbyResults || !state.ownerId) return;
     var r = recentResult(summary && summary.me);
     if (!r || !r.settled || r.prizeCh === null || r.prizeCh === undefined) return;
-    if (r.prizeCh > 0 || !wasSeen(r.tournamentId, 'bust')) showResult(r.tournamentId, 'final', r);
+    showResult(r.tournamentId, 'final', r);
   }
 
   // `tournament_started` (or me.activeTournament) while the player sits at a cash table: ask to leave it.
@@ -936,6 +968,7 @@
     if (!payload || !payload.tableId || startPromptShown[payload.tournamentId]) return;
     if (ctx && ctx.currentTableId === payload.tableId) return;
     startPromptShown[payload.tournamentId] = true;
+    if (!ctx || !ctx.recovery) announceStart(payload.tableId);
     var url = tableUrl(payload.tableId);
     var session = state.session;
     // Whether the player sits at this cash table is checked again on the click: a seated player always Leaves.
@@ -946,7 +979,9 @@
       else window.location.href = url;
     };
     var atTable = !!(ctx && typeof ctx.leaveThen === 'function');
-    modal('pokerSitGoStart', t('sitgoStartedTitle', 'Your Sit & Go has started'),
+    var title = t('sitgoStartedTitle', 'Your Sit & Go has started');
+    if (!ctx || !ctx.recovery) title = t('sitgoPlay', 'LET’S PLAY!') + ' · ' + title;
+    modal('pokerSitGoStart', title,
       atTable ? [t('sitgoStartedLeave', 'Leave this table and go to the tournament? Until you come, your tournament hands are folded.')] : [], [
       { label: atTable ? t('sitgoLeaveAndGo', 'Leave and go') : t('sitgoGoToTable', 'Go to the table'), accent: true, run: go },
       { label: atTable ? t('sitgoStay', 'Stay here') : t('sitgoLater', 'Later') }
@@ -965,6 +1000,7 @@
     noteServerTime: noteServerTime,
     countdown: countdown,
     finalSeconds: finalSeconds,
+    enableCashCountdown: enableCashCountdown,
     msUntil: msUntil,
     headline: headline,
     placeText: placeText,

@@ -7516,9 +7516,10 @@
 
   // #797 Q12: the player's tournament started while they sit here.
   var sitgoCheckedGen = 0;
-  function handleTournamentStarted(payload){
+  function handleTournamentStarted(payload, recovery){
     if (!window.PokerSitGo || !payload || !payload.tableId || payload.tableId === state.tableId) return;
     window.PokerSitGo.promptTournamentStart(payload, {
+      recovery: !!recovery,
       currentTableId: state.tableId,
       isSeatedAtCashTable: function(){ return !!deriveCurrentSeat() && !state.tournament; },
       leaveThen: function(url){ leaveAndReturnToLobby(url); }
@@ -7528,9 +7529,10 @@
   // No replay of tournament_started after a reconnect: the summary's me.activeTournament is the source.
   function checkActiveTournament(){
     if (!window.PokerSitGo) return;
+    window.PokerSitGo.enableCashCountdown?.();
     window.PokerSitGo.fetchSummary().then(function(summary){
       var active = summary && summary.me && summary.me.activeTournament;
-      if (active && active.tableId) handleTournamentStarted({ tournamentId: active.id, tableId: active.tableId });
+      if (active && active.tableId) handleTournamentStarted({ tournamentId: active.id, tableId: active.tableId }, true);
     }).catch(function(){});
   }
 

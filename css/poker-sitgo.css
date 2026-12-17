@@ -97,3 +97,8 @@ dialog#pokerSitGoResult{max-height:88dvh;overflow:auto;background:linear-gradien
 .sitgo-table .reward-burst-star{position:fixed;width:8px;height:8px;border-radius:50%;background:#ffe895;box-shadow:0 0 10px gold;animation:sitgo-spark .65s ease-out both}
 .sitgo-table .reward-burst-star--alt{background:#fff}
 @keyframes sitgo-spark{to{opacity:0;transform:translate(var(--bx),var(--by))}}
+.sitgo-final-clock.sitgo-cash-clock:not([hidden]),.sitgo-play{position:fixed;top:max(54px,calc(env(safe-area-inset-top) + 48px));left:50%;transform:translateX(-50%);z-index:90;pointer-events:none;display:flex;align-items:center;gap:8px;padding:5px 12px;border-radius:20px;background:#0a111bee;font:700 12px Poppins,sans-serif;color:#ffdd85}
+.sitgo-cash-clock strong{font-size:22px}
+.sitgo-play{font-size:20px}
+body:has(#pokerSitGoStart) .sitgo-play{display:none}
+#pokerSitGoStartTitle{color:#ffdc84}

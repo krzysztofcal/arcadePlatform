@@ -539,6 +539,9 @@ test("waiting room is private to the assigned table and survives a withdrawal be
   assert.deepEqual(before.players[1], { mine: true, seatNo: 2, avatar: { type: 'default', variant: 'fox-blue' } });
   for (let n = 3; n <= 7; ++n) await register(n);
   assert.equal((await room(7)).players.length, 1);
+  // Simulate the old release where reservations were assigned at deal time.
+  await f.db.query("update public.poker_tournament_entries set seat_no = null where tournament_id=$1", [t.id]);
+  assert.equal((await room(2)).players.find(p => p.mine).seatNo, 2);
   await f.run(tx => unregisterFromTournament(tx, { userId: U(1), requestKey: 'cancel-01', entryId: first.entryId }, f.deps));
   assert.equal(await room(1), undefined);
   assert.equal((await room(2)).players.find(p => p.mine).seatNo, 2);

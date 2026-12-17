@@ -224,13 +224,7 @@ export async function registerForTournament(tx, { userId, requestKey, slotAt: ex
   }
   // The slot lock serializes reservations and refunds. The partial unique index
   // releases a seat on refund without changing anyone else's position.
-  const occupants = await tx.unsafe(
-    "select id, seat_no from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' order by created_at, id for update",
-    [target.id]);
-  const assigned = assignSeats([...occupants, {}], rules.seats);
-  for (const [index, row] of occupants.entries()) {
-    if (row.seat_no == null) await tx.unsafe("update public.poker_tournament_entries set seat_no = $2 where id = $1", [row.id, assigned[index].seat_no]);
-  }
+  const assigned = await reserveSeats(tx, target.id, rules.seats, true);
   const [entry] = await tx.unsafe(
     `insert into public.poker_tournament_entries (tournament_id, kind, slot_at, user_id, attempt, seat_no, entry_tx_key)
      select $1, kind, slot_at, $2, $3, $4, 'pending:' || gen_random_uuid() from public.poker_tournaments where id = $1 returning id`,
@@ -293,6 +287,7 @@ export async function unregisterFromTournament(tx, { userId, requestKey, entryId
   if (!row || row.entry_state !== "ACTIVE") throw tournamentError("entry_not_found", 404);
   if (row.state !== "REGISTERING" || now >= new Date(row.slot_at).getTime()) throw tournamentError("tournament_closed");
   const rules = storedRules(row.rules);
+  await reserveSeats(tx, row.tournament_id, rules.seats);
   await refundEntry(tx, { entryId, userId, tournamentId: row.tournament_id, entryCh: rules.entryCh }, deps);
   const result = { ok: true, refunded: true, entryId };
   await storeRequest(tx, userId, requestKey, "unregister", entryId, result);
@@ -371,7 +366,9 @@ export async function handleTournamentAccountDeletion(tx, { userId }, deps = {})
         where e.user_id = $1 and e.slot_at = $2 and e.state = 'ACTIVE' for update of e, t`, [userId, slot.slot_at]);
     for (const r of rows) {
       if (r.state === "SCHEDULED" || r.state === "REGISTERING") {
-        await refundEntry(tx, { entryId: r.id, userId, tournamentId: r.tournament_id, entryCh: storedRules(r.rules).entryCh }, deps);
+        const rules = storedRules(r.rules);
+        await reserveSeats(tx, r.tournament_id, rules.seats);
+        await refundEntry(tx, { entryId: r.id, userId, tournamentId: r.tournament_id, entryCh: rules.entryCh }, deps);
         refunded += 1;
       } else if (r.state === "RUNNING" || r.state === "FINISHING") {
         await tx.unsafe("update public.poker_tournament_entries set account_deleted = true where id = $1", [r.id]);
@@ -568,6 +565,19 @@ export async function listTournamentWork(tx) {
 
 // Older registrations may not yet have a seat. Assign those in registration
 // order after honoring all reservations, both for the preview and the deal.
+// The caller holds the slot lock. Persist legacy seats before the roster changes,
+// including removals, so waiting players keep the same seats through the deal.
+async function reserveSeats(tx, tournamentId, capacity, adding = false) {
+  const occupants = await tx.unsafe(
+    "select id, seat_no from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' order by created_at, id for update",
+    [tournamentId]);
+  const assigned = assignSeats(adding ? [...occupants, {}] : occupants, capacity);
+  for (const [index, row] of occupants.entries()) {
+    if (row.seat_no == null) await tx.unsafe("update public.poker_tournament_entries set seat_no = $2 where id = $1", [row.id, assigned[index].seat_no]);
+  }
+  return assigned;
+}
+
 function assignSeats(rows, capacity) {
   const available = new Set(Array.from({ length: capacity }, (_, i) => i + 1));
   for (const row of rows) {
