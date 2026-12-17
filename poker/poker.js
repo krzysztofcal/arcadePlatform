@@ -2033,13 +2033,143 @@
       }
     });
 
+    // Reconcile current server facts rather than appending on each refresh.
+    // Only category preferences and bounded read markers live on this device.
+    var notices = document.getElementById('lobbyNotices');
+    var noticeOwner = null;
+    var noticePrefs;
+    var unlockedStake = 0;
+    var currentNotices = [];
+
+    function saveNotices(){
+      try {
+        window.localStorage.setItem('poker:notices:v1:' + noticeOwner, JSON.stringify(noticePrefs));
+      } catch (_err){ document.getElementById('noticeStorage').hidden = false; }
+    }
+
+    function syncNoticeOwner(){
+      var owner = lobbyAuthenticated && missionUserId || null;
+      if (owner === noticeOwner) return;
+      noticeOwner = owner;
+      if (progressionCelebration) progressionCelebration.hidden = true;
+      unlockedStake = 0;
+      notices.open = false;
+      noticePrefs = { read: {} };
+      var warning = document.getElementById('noticeStorage');
+      warning.hidden = true;
+      if (!owner) return;
+      try {
+        var stored = JSON.parse(window.localStorage.getItem('poker:notices:v1:' + owner) || '{}');
+        ['missions','daily','stakes'].forEach(function(category){
+          noticePrefs[category] = stored[category] !== false;
+        });
+        ['daily','day','slot1','slot2','slot3','all'].forEach(function(key){
+          var value = stored.read && stored.read[key];
+          if (typeof value === 'string') noticePrefs.read[key] = value.slice(0,80);
+        });
+      } catch (_err){ warning.hidden = false; }
+      notices.querySelectorAll('input').forEach(function(input){ input.checked = noticePrefs[input.value] !== false; });
+    }
+
+    function markRead(items){
+      items.forEach(function(item){
+        if (item.key === 'stakes') unlockedStake = 0;
+        else noticePrefs.read[item.key] = item.period;
+      });
+      saveNotices();
+      renderNotices();
+    }
+
+    function renderNotices(){
+      if (!notices) return;
+      syncNoticeOwner();
+      var list = document.getElementById('noticeList');
+      var count = document.getElementById('noticeCount');
+      var focused = list.contains(document.activeElement) ? document.activeElement.dataset.notice : null;
+      list.textContent = '';
+      currentNotices = [];
+      notices.hidden = !noticeOwner;
+      count.textContent = '';
+      if (!noticeOwner) return;
+      var owner = noticeOwner;
+      function add(key, period, text, target){
+        if (!period || noticePrefs.read[key] === period) return;
+        var item = {key:key,period:period};
+        currentNotices.push(item);
+        var button = missionNode(list, 'button', '', text);
+        button.dataset.notice = key;
+        button.type = 'button';
+        button.addEventListener('click', function(){
+          if (noticeOwner !== owner || currentNotices.indexOf(item) < 0) return;
+          markRead([item]);
+          notices.open = false;
+          showLobbyView(target === 'pokerProgressTitle' ? 'progression' : 'bonus');
+          var heading = document.getElementById(target);
+          if (heading){
+            heading.tabIndex = -1;
+            heading.focus({preventScroll:true});
+            heading.scrollIntoView({block:'center'});
+          }
+        });
+      }
+      if (noticePrefs.missions !== false && missionState && Date.parse(missionState.resetsAt) > Date.now()){
+        var day = missionState.day;
+        var ready = missionState.missions.filter(missionReady);
+        if (!ready.length && missionState.missions.every(function(item){ return !item.claimed && !item.progress; })){
+          add('day', day, t('noticeNewDay','Today’s missions are ready'), 'missionTitle');
+        }
+        ready.forEach(function(item){
+          add('slot' + item.slot, day, missionLabel(item) + ' · +' + item.reward + ' CH', 'missionTitle');
+        });
+        if (missionReady(missionState.allBonus)){
+          add('all', day, t('noticeAll','All missions complete') + ' · +' + missionState.allBonus.reward + ' CH', 'missionTitle');
+        }
+      }
+      if (noticePrefs.daily !== false && dailyState && dailyState.eligible && !dailyState.alreadyClaimed &&
+          bonusCampaignsExpiresAt > Date.now()){
+        add('daily', dailyState.claimPeriodKey, t('dailyBonus','Daily Bonus') + ' · +' + dailyState.amount + ' CH', 'dailyTitle');
+      }
+      if (noticePrefs.stakes !== false && unlockedStake){
+        add('stakes', String(unlockedStake), tf('progressUnlocked',{amount:formatChips(unlockedStake) + ' CH'},'Tables unlocked · {amount}'), 'pokerProgressTitle');
+      }
+      if (focused){
+        var next = Array.from(list.children).find(function(node){ return node.dataset.notice === focused; });
+        (next || notices.querySelector('summary')).focus({preventScroll:true});
+      }
+      count.hidden = !currentNotices.length;
+      count.textContent = String(currentNotices.length);
+      document.getElementById('noticeEmpty').hidden = !!currentNotices.length;
+      document.getElementById('noticeClear').hidden = !currentNotices.length;
+    }
+
+    if (notices){
+      notices.addEventListener('toggle', function(){ if (notices.open) renderNotices(); });
+      notices.addEventListener('change', function(event){
+        if (!noticeOwner || event.target.tagName !== 'INPUT') return;
+        noticePrefs[event.target.value] = event.target.checked;
+        if (noticePrefs.stakes === false){
+          unlockedStake = 0;
+          if (progressionCelebration) progressionCelebration.hidden = true;
+        }
+        saveNotices();
+        updateBonusDot();
+      });
+      document.getElementById('noticeClear').addEventListener('click', function(){
+        if (!noticeOwner) return;
+        markRead(currentNotices);
+        notices.querySelector('summary').focus();
+      });
+    }
+
     function updateBonusDot(){
+      renderNotices();
       var dot = document.getElementById('pokerBonusDot');
       if (!dot) return;
       var hasDaily = !!(lobbyAuthenticated && dailyState && dailyState.eligible && !dailyState.alreadyClaimed);
       var hasWelcome = !!(lobbyAuthenticated && welcomeBonusBanner && !welcomeBonusBanner.hidden);
       var hasMission = missionState && (missionState.missions.some(missionReady) || missionReady(missionState.allBonus));
-      dot.hidden = !(hasDaily || hasWelcome || hasMission);
+      var prefs = noticeOwner ? noticePrefs : {};
+      dot.hidden = !(hasWelcome || (hasDaily && prefs.daily !== false) || (hasMission && prefs.missions !== false));
     }
 
     function showLobbyView(view, focusTarget){
@@ -2470,7 +2600,11 @@
         }
         if (current > stored){
           window.localStorage.setItem(key, String(current));
-          showProgressionCelebration(data);
+          if (noticeOwner && noticeOwner === data.userId && noticePrefs.stakes !== false){
+            unlockedStake = current;
+            renderNotices();
+          }
+          if (!noticeOwner || noticePrefs.stakes !== false) showProgressionCelebration(data);
         }
       } catch (_err){}
     }
@@ -2890,6 +3024,7 @@
       setLobbyIdentity(getUserIdFromToken(token) || token);
       var claims = decodeJwtPayload(token);
       missionUserId = claims && !claims.is_anonymous ? claims.sub : null;
+      updateBonusDot();
       renderQuickTiers();
       renderSingleTiers();
       if (authMsg) authMsg.hidden = true;
