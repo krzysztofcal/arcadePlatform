@@ -269,6 +269,7 @@ async function readConfiguration(netlify, branch, selectedRule, agentOperation) 
     requireCondition(values.filter(value => ['all', 'deploy-preview', 'branch-deploy'].includes(value.context))
       .every(value => value.value === rule.baseline ||
         (!rule.agent && value.value === '') ||
+        (rule === rules.tablePhoto && ['deploy-preview', 'branch-deploy'].includes(value.context) && value.value === '') ||
         (rule === rules.tracking && value.context === 'deploy-preview' && value.value === '1') ||
         (rule.agent && value.value === rule.on)), 'inherited_configuration_unconfirmed');
     const override = singleValue(values, 'branch', branch)?.value ?? null;
