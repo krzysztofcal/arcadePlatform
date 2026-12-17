@@ -10,16 +10,22 @@ export async function runReferralSweep(begin=beginSql,log=klog) {
       const [row] = await tx.unsafe("select 1 from private.referral_pairs where state='tracking' limit 1");
       if (!row) return [];
     }
-    return tx.unsafe(`select inviter from private.referral_pairs
+    return tx.unsafe(`select inviter,
+      floor(extract(epoch from (now()-check_at))/60)::int as delay_minutes
+      from private.referral_pairs
       where state in ('tracking','qualified') and check_at<=now() and inviter is not null
       order by check_at,id limit 1`);
   });
-  const result={paid:0,failed:0,held:0};
+  // Calculate age in PostgreSQL so deployment clock skew cannot mask backlog.
+  const oldestDueMinutes=owners[0]?.delay_minutes ?? 0;
+  const result={paid:0,failed:0,held:0,qualified:0,oldestDueMinutes};
+  if (oldestDueMinutes>=1440) log('referral_backlog_warning',{oldestDueMinutes});
   for (const id of new Set(owners.map(row=>row.inviter))) {
     try {
       const committed=await begin(tx=>evaluatePending(tx,id));
       result.paid+=committed.paid;
       result.held+=committed.held;
+      result.qualified+=committed.qualified;
     }
     catch {
       result.failed++;
@@ -29,14 +35,15 @@ export async function runReferralSweep(begin=beginSql,log=klog) {
     }
   }
   if (result.held) log('referral_reconciliation_required',{held:result.held});
+  if (result.qualified>=5) log('referral_qualification_spike',{qualified:result.qualified});
+  if (owners.length) log('referral_sweep',result);
   return result;
 }
 
 export default async () => {
   if (referralOrigin()!=='https://play.kcswh.pl') return;
   try {
-    const result = await runReferralSweep();
-    if (result.failed || result.paid) klog('referral_sweep',result);
+    await runReferralSweep();
   } catch (error) {
     if (error.code!=='42P01') klog('referral_sweep_failed',{});
   }

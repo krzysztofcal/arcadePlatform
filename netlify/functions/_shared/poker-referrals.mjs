@@ -208,7 +208,7 @@ async function recordEvidence(tx, inviter) {
     insert into private.referral_hands(pair_id,table_id,hand_id,settled_at)
     select id,table_id,hand_id,settled_at from evidence where confirmed
     on conflict do nothing`,[inviter,boundary.cutoff]);
-  await tx.unsafe(`
+  const transitions=await tx.unsafe(`
     with policy as (
       select version,active,effective_at,observed_at,lead(effective_at,1,'infinity'::timestamptz)
         over(order by effective_at,revision) as until_at from private.referral_terms_history
@@ -236,7 +236,7 @@ async function recordEvidence(tx, inviter) {
         qualifying_terms=case when not c.uncertain then c.terms_version end,
         qualified_at=case when not c.uncertain then c.qualified end,
         month_utc=case when not c.uncertain then date_trunc('month',c.qualified at time zone 'UTC')::date end
-      from complete c where p.id=c.id`,[inviter,boundary.cutoff]);
+      from complete c where p.id=c.id returning p.state`,[inviter,boundary.cutoff]);
   // One extra sweep after deadline for settlements still committing. Never count late hands.
   await tx.unsafe(`update private.referral_pairs set
     evidence_through=least(deadline,greatest(account_created,evidence_through,$2::text::timestamptz)),
@@ -245,6 +245,7 @@ async function recordEvidence(tx, inviter) {
         then 'held' else 'expired' end else state end,
     check_at=now()+interval '10 minutes'
     where inviter=$1 and state in ('tracking','qualified')`,[inviter,boundary.cutoff]);
+  return transitions.filter(row=>row.state==='qualified').length;
 }
 
 async function grant(tx, write, pair, userId, role, amount) {
@@ -284,12 +285,12 @@ export async function evaluatePending(tx, inviter, write=postTransaction) {
   const active = `select id,invitee,state from private.referral_pairs where inviter=$1
     and state in ('tracking','qualified','held') order by id limit 21`;
   const cohort = await tx.unsafe(active,[inviter]);
-  if (!cohort.length) return {paid:0,held:0};
+  if (!cohort.length) return {paid:0,held:0,qualified:0};
   if (cohort.length>20) throw new Error('cohort_too_large');
   await lockAccountLifecycle(tx,[inviter,...cohort.map(p=>p.invitee)]);
   const locked = await tx.unsafe(active+' for update',[inviter]);
-  if (locked.length!==cohort.length || locked.some((row,i)=>row.id!==cohort[i].id)) return {paid:0,held:0};
-  await recordEvidence(tx,inviter);
+  if (locked.length!==cohort.length || locked.some((row,i)=>row.id!==cohort[i].id)) return {paid:0,held:0,qualified:0};
+  const qualified=await recordEvidence(tx,inviter);
   const [code] = await tx.unsafe('select revoked from private.referral_codes where inviter=$1 for share',[inviter]);
   const owner = await eligibility(tx,inviter);
   let paid=0;
@@ -328,5 +329,5 @@ export async function evaluatePending(tx, inviter, write=postTransaction) {
     where p.inviter=$1 and p.id=h.pair_id and p.state not in ('tracking','qualified','held')`,[inviter]);
   const [after]=await tx.unsafe(`select count(*)::int as held from private.referral_pairs
     where inviter=$1 and state='held'`,[inviter]);
-  return {paid,held:after.held-locked.filter(row=>row.state==='held').length};
+  return {paid,qualified,held:after.held-locked.filter(row=>row.state==='held').length};
 }

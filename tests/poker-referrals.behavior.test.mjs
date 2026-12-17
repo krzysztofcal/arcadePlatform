@@ -269,9 +269,14 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
     evidence_through=now()-interval '7 days' where invitee=$1`,[staleEvidence]);
   const early=await add(), last=await add();
   for(let i=0;i<3;i++) await play(await add(),10);
+  await q("update private.referral_pairs set check_at=now()-interval '2 days' where invitee=$1",[staleEvidence]);
   const events=[];
-  assert.deepEqual(await runReferralSweep(begin,(...args)=>events.push(args)),{paid:0,failed:0,held:1});
-  assert.deepEqual(events,[['referral_reconciliation_required',{held:1}]]);
+  const metrics=await runReferralSweep(begin,(...args)=>events.push(args));
+  assert.ok(metrics.oldestDueMinutes>=2880);
+  assert.deepEqual(metrics,{paid:0,failed:0,held:1,qualified:3,oldestDueMinutes:metrics.oldestDueMinutes});
+  assert.deepEqual(events,[['referral_backlog_warning',{oldestDueMinutes:metrics.oldestDueMinutes}],
+    ['referral_reconciliation_required',{held:1}],['referral_sweep',metrics]]);
+  assert.ok(!JSON.stringify(events).includes(host));
   assert.equal((await q('select state from private.referral_pairs where invitee=$1',[staleEvidence]))[0].state,'held');
   assert.equal((await call(host)).rewarded,1);
   await q('delete from auth.users where id=$1',[staleEvidence]);
@@ -296,7 +301,7 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   await q("update private.referral_settings set grants=true");
   await q("update private.referral_pairs set check_at=now()");
   if(realPostgres) assert.equal((await Promise.all([run(),run()])).reduce((a,b)=>a+b),1);
-  else assert.deepEqual(await runReferralSweep(begin),{paid:4,failed:0,held:0});
+  else assert.deepEqual(await runReferralSweep(begin),{paid:4,failed:0,held:0,qualified:0,oldestDueMinutes:0});
   assert.equal((await q('select state from private.referral_pairs where invitee=$1',[early]))[0].state,'paid');
   assert.equal((await q('select state from private.referral_pairs where invitee=$1',[last]))[0].state,'capped');
   const summary=await call(host);
