@@ -2153,6 +2153,17 @@
     }
 
     if (notices){
+      function closeOutsideNotices(event){
+        if (notices.open && !notices.contains(event.target)) notices.open = false;
+      }
+      document.addEventListener('click', closeOutsideNotices, true);
+      document.addEventListener('focusin', closeOutsideNotices);
+      notices.addEventListener('keydown', function(event){
+        if (event.key === 'Escape' && notices.open){
+          notices.open = false;
+          notices.querySelector('summary').focus();
+        }
+      });
       window.addEventListener('storage', function(event){
         if (!noticeOwner || (event.key && !event.key.startsWith(noticeKey('')))) return;
         loadNotices();
