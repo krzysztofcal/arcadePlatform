@@ -145,7 +145,7 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   const run=write=>begin(tx=>evaluatePending(tx,host,write));
   // The tenth hand, even if processed later, uses its own UTC month.
   // The fixture backdates the original policy along with the prior month's hands.
-  await q("update private.referral_terms_history set effective_at=now()-interval '65 days'");
+  await q("update private.referral_terms_history set effective_at=now()-interval '65 days',observed_at=now()-interval '64 days'");
   const prior=await add();
   await play(prior,10);
   await q(`update private.referral_pairs set account_created=(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')-interval '2 days',
@@ -163,6 +163,20 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
     from private.referral_pairs where invitee=$1`,[prior]))[0].valid,true);
   await q('delete from auth.users where id=$1',[prior]);
   await q('update private.referral_settings set grants=true');
+  const overlap=await add();
+  if (socket) {
+    await begin(async tx=>{
+      await tx.unsafe("update private.profile_terms_policy set version='uncommitted'");
+      await play(overlap,10);
+    });
+  } else {
+    await q("update private.profile_terms_policy set version='uncommitted'");
+    await play(overlap,10);
+  }
+  assert.equal(await begin(tx=>evaluatePending(tx,host)),0);
+  assert.equal((await q('select state from private.referral_pairs where invitee=$1',[overlap]))[0].state,'held');
+  await q('delete from auth.users where id=$1',[overlap]);
+  await q("update private.profile_terms_policy set version='a5'");
   const late=await add();
   await play(late,10);
   await q("update public.poker_actions a set created_at=p.deadline from private.referral_pairs p where p.invitee=$1 and a.action_type='HAND_SETTLED'",[late]);
@@ -172,6 +186,9 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   await play(one,9);
   assert.equal(await run(),0);
   await q('delete from auth.users where id in ($1,$2)',[late,bot]);
+  // The client's next binding observes the new policy before the last hand.
+  const observer=await add();
+  await q('delete from auth.users where id=$1',[observer]);
   await play(one,1,10);
   let legs=0;
   await assert.rejects(run(async options=>{

@@ -198,10 +198,15 @@ test('referrals: public discovery, strict methods, input, auth and rate limits',
   const {createReferralHandler} = await import('../netlify/functions/poker-referrals.mjs');
   let admissions = false;
   const handler = createReferralHandler({
-    origin:ORIGIN, verify:async()=>({valid:false}), allow:async()=>false,
+    origin:ORIGIN, verify:async()=>({valid:false}), allow:async event=>event.httpMethod==='GET',
     beginSql:fn=>fn({unsafe:async()=>[{admissions}]})
   });
   const call = (httpMethod, body, headers={origin:ORIGIN}) => handler({httpMethod,body:JSON.stringify(body),headers});
+  for (const withToken of [false,true]) {
+    const throttled=createReferralHandler({origin:ORIGIN,verify:async()=>({valid:true,userId:'test'}),
+      allow:async(event,id)=>withToken && !id,beginSql:()=>{throw new Error('unexpected database use');}});
+    assert.equal((await throttled({httpMethod:'GET',headers:withToken?{authorization:'Bearer test'}:{}})).statusCode,429);
+  }
   const get = await call('GET');
   assert.equal(get.headers['cache-control'],'no-store');
   assert.deepEqual(JSON.parse(get.body),{enabled:false});

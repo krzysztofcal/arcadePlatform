@@ -110,6 +110,13 @@ export async function prepareInvitation(tx, ticket, email) {
   return {ticket:next,expiresAt:row.expires_at};
 }
 
+// The policy trigger runs before COMMIT. First observation in a different
+// transaction provides an upper bound on the time the change became visible.
+async function observePolicy(tx) {
+  await tx.unsafe('select version from private.profile_terms_policy where singleton for share');
+  await tx.unsafe('update private.referral_terms_history set observed_at=clock_timestamp() where observed_at is null');
+}
+
 export async function bindInvitation(tx, id, ticket) {
   const hash = digest(ticket);
   const [source] = await tx.unsafe(`select c.inviter from private.referral_intents i
@@ -122,6 +129,7 @@ export async function bindInvitation(tx, id, ticket) {
   const [identity]=await tx.unsafe(`select u.email,i.email_commitment from auth.users u
     cross join private.referral_intents i where u.id=$1 and i.digest=$2 for update of i`,[id,hash]);
   if (!identity?.email || commitment(ticket,identity.email)!==identity.email_commitment) refuse();
+  await observePolicy(tx);
   const [created] = await tx.unsafe(`
     insert into private.referral_pairs(inviter, invitee, ticket_hash, account_created, verified_at, deadline)
     select c.inviter,u.id,i.digest,u.created_at,u.email_confirmed_at,u.created_at+interval '336 hours'
@@ -154,6 +162,7 @@ export function referralOrigin(env=process.env, context=BUILD_DEPLOY_CONTEXT, or
 // Process the whole bounded inviter cohort before selecting winners. A transaction-scoped
 // lifecycle lock replaces durable leases. A worker crash releases it and rolls back both legs.
 async function recordEvidence(tx, inviter) {
+  await observePolicy(tx);
   // A HAND_SETTLED timestamp is transaction start time. Read only the
   // prefix older than every outstanding transaction. Never block WS writes.
   const [boundary]=await tx.unsafe(`select least(now(),min(xact_start),
@@ -190,23 +199,32 @@ async function recordEvidence(tx, inviter) {
     on conflict do nothing`,[inviter,boundary.cutoff]);
   await tx.unsafe(`
     with policy as (
-      select version,active,effective_at,lead(effective_at,1,'infinity'::timestamptz)
+      select version,active,effective_at,observed_at,lead(effective_at,1,'infinity'::timestamptz)
         over(order by effective_at,revision) as until_at from private.referral_terms_history
     ), played as (
       select p.id,p.invitee,p.deadline,greatest(p.bound_at,p.verified_at,max(h.settled_at)) as completed
       from private.referral_pairs p join private.referral_hands h on h.pair_id=p.id
       where p.inviter=$1 and p.state='tracking' group by p.id having count(*)=10
+    ), ambiguous as (
+      select p.id from played p join private.referral_terms_history h
+        on h.effective_at<=p.completed and (h.observed_at is null or p.completed<h.observed_at)
+    ), held as (
+      update private.referral_pairs set state='held' where id in (select id from ambiguous)
     ), complete as (
       select distinct on (p.id) p.id,r.terms_version,
-        greatest(p.completed,r.accepted_at,t.effective_at) as qualified
+        greatest(p.completed,r.accepted_at,t.effective_at) as qualified,
+        (t.observed_at is null or greatest(p.completed,r.accepted_at,t.effective_at)<t.observed_at) as uncertain
       from played p join policy t on t.active and t.until_at>p.completed
       join private.profile_terms_receipts r on r.subject_kind='account'
         and r.subject_id=p.invitee::text and r.terms_version=t.version
-      where greatest(p.completed,r.accepted_at,t.effective_at) <
+      where not exists(select 1 from ambiguous a where a.id=p.id)
+        and greatest(p.completed,r.accepted_at,t.effective_at) <
         least(p.deadline,t.until_at,$2::text::timestamptz,coalesce(r.expires_at,'infinity'::timestamptz))
       order by p.id,qualified,t.effective_at
-    ) update private.referral_pairs p set state='qualified', qualifying_terms=c.terms_version, qualified_at=c.qualified,
-        month_utc=date_trunc('month',c.qualified at time zone 'UTC')::date
+    ) update private.referral_pairs p set state=case when c.uncertain then 'held' else 'qualified' end,
+        qualifying_terms=case when not c.uncertain then c.terms_version end,
+        qualified_at=case when not c.uncertain then c.qualified end,
+        month_utc=case when not c.uncertain then date_trunc('month',c.qualified at time zone 'UTC')::date end
       from complete c where p.id=c.id`,[inviter,boundary.cutoff]);
   // One extra sweep after deadline for settlements still committing. Never count late hands.
   await tx.unsafe(`update private.referral_pairs set

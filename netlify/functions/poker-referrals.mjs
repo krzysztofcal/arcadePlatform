@@ -7,8 +7,9 @@ import { acknowledgeReferrals, prepareInvitation, bindInvitation, issueIntent, r
 async function withinLimit(event, id) {
   const subject = id || event.headers?.['x-nf-client-connection-ip'] || 'unknown';
   const bucket = createHash('sha256').update(subject).digest('hex');
-  const { count } = await atomicRateLimitIncr('poker:invite:'+bucket+':'+Math.floor(Date.now()/60000),60);
-  return count > 0 && count <= 12;
+  const read=event.httpMethod==='GET';
+  const { count } = await atomicRateLimitIncr('poker:invite:'+(read?'read:':'write:')+bucket+':'+Math.floor(Date.now()/60000),60);
+  return count > 0 && count <= (read?30:12);
 }
 
 export function createReferralHandler(deps={}) {
@@ -39,11 +40,13 @@ export function createReferralHandler(deps={}) {
       }
     }
     try {
+      const allow=deps.allow || withinLimit;
+      if (get && !await allow(event,null)) return reply(429,{error:'rate_limit'});
       const token = extractBearerToken(event.headers);
       const auth = token && await (deps.verify || verifySupabaseJwt)(token);
       if ((token || input?.action==='bind' || input?.action==='ack') && (!auth?.valid || !auth.userId)) return reply(401,{error:'unauthorized'});
       const id = auth?.userId;
-      if (!get && !await (deps.allow || withinLimit)(event,['ack','bind'].includes(input.action)?id:null)) return reply(429,{error:'rate_limit'});
+      if ((!get || id) && !await allow(event,get || ['ack','bind'].includes(input.action)?id:null)) return reply(429,{error:'rate_limit'});
       return await (deps.beginSql || beginSql)(async tx => {
         const {admissions}=await referralSettings(tx);
         if (input?.action==='ack') return reply(200,await acknowledgeReferrals(tx,id,input.ids));

@@ -11,12 +11,13 @@ insert into private.referral_settings default values;
 create table private.referral_terms_history (
   revision bigint generated always as identity primary key,
   effective_at timestamptz not null default clock_timestamp(),
+  observed_at timestamptz,
   version text,
   active boolean not null
 );
 alter table private.referral_terms_history enable row level security;
 revoke all on private.referral_terms_history from public, anon, authenticated, service_role;
-grant select on private.referral_terms_history to service_role;
+grant select, update(observed_at) on private.referral_terms_history to service_role;
 create function private.referral_terms_changed() returns trigger language plpgsql
 security definer set search_path = '' as $$
 begin
