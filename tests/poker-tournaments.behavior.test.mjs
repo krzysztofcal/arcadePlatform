@@ -274,6 +274,17 @@ test("an empty parallel table is cancelled alone; its full sibling keeps its pla
   assert.equal((await f.db.query("select state from public.poker_tournaments where id = $1", [t.id])).rows[0].state, "REGISTERING");
 });
 
+test("after table 0 is cancelled alone, registration continues on the next open table", async () => {
+  const f = await fixture({ users: 8 });
+  const t = await f.setOpenSlot();
+  const regs = [];
+  for (let i = 1; i <= 7; i += 1) regs.push(await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(i), requestKey: `c0-${i}-xxxxx` }, f.deps)));
+  for (let i = 0; i < 6; i += 1) await f.run((tx) => unregisterFromTournament(tx, { userId: U(i + 1), requestKey: `c0-un-${i}-xx`, entryId: regs[i].entryId }, f.deps));
+  await f.run((tx) => cancelTournament(tx, { tournamentId: t.id, reason: "empty" }, f.deps));
+  const again = await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(8), requestKey: "c0-8-xxxxx" }, f.deps));
+  assert.equal(again.tournamentId, regs[6].tournamentId);
+});
+
 test("account deletion refunds a not-started entry even after the start time, and marks a running one", async () => {
   const f = await fixture();
   const t = await f.setOpenSlot();
@@ -284,6 +295,19 @@ test("account deletion refunds a not-started entry even after the start time, an
   assert.equal(await f.bal(U(1)), 1000);
   await f.db.query("update public.poker_tournaments set state = 'RUNNING' where id = $1", [t.id]);
   assert.deepEqual(await f.run((tx) => handleTournamentAccountDeletion(tx, { userId: U(2) }, f.deps)), { refunded: 0, marked: 1 });
+  // Deterministic "after the start time, start still pending": a REGISTERING tournament whose slot_at is in the past.
+  const [late] = (await f.db.query(`insert into public.poker_tournaments(slot_at, table_index, registration_opens_at, state, rules)
+    select date_trunc('second', now()) - interval '30 seconds', 0, now() - interval '5 minutes', 'REGISTERING', rules_template
+      from private.tournament_settings returning id`)).rows;
+  await f.db.query("insert into public.chips_accounts(account_type, system_key) values ('ESCROW', $1)", [escrowKey(late.id)]);
+  const [entry] = (await f.db.query(`insert into public.poker_tournament_entries(tournament_id, kind, slot_at, user_id, entry_tx_key)
+    select id, kind, slot_at, $2, 'tournament-entry:late' from public.poker_tournaments where id = $1 returning id`, [late.id, U(3)])).rows;
+  await f.db.query("update public.chips_accounts set balance = balance - 100 where user_id = $1", [U(3)]);
+  await f.db.query("update public.chips_accounts set balance = balance + 100 where system_key = $1", [escrowKey(late.id)]);
+  assert.equal((await f.db.query("select slot_at <= clock_timestamp() as past from public.poker_tournaments where id = $1", [late.id])).rows[0].past, true);
+  assert.deepEqual(await f.run((tx) => handleTournamentAccountDeletion(tx, { userId: U(3) }, f.deps)), { refunded: 1, marked: 0 });
+  assert.equal((await f.db.query("select state from public.poker_tournament_entries where id = $1", [entry.id])).rows[0].state, "REFUNDED");
+  assert.equal(await f.bal(U(3)), 1000); assert.equal(await f.bal(escrowKey(late.id)), 0);
   assert.equal((await f.db.query("select account_deleted from public.poker_tournament_entries where user_id = $1", [U(2)])).rows[0].account_deleted, true);
 });
 

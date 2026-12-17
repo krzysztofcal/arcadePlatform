@@ -185,7 +185,8 @@ export async function registerForTournament(tx, { userId, requestKey, slotAt: ex
       order by t.table_index for update of t`,
     [TOURNAMENT_KIND_SIT_AND_GO, open.id]);
   const now = await dbNow(tx); // read after every lock is held
-  const base = siblings[0];
+  // The first table still open for registration (an earlier empty table may have been cancelled on its own).
+  const base = siblings.find((t) => t.state === "REGISTERING");
   if (!base || base.state !== "REGISTERING" || now < new Date(base.registration_opens_at).getTime() || now >= slotAt) {
     throw tournamentError("tournament_closed");
   }
