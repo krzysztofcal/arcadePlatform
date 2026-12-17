@@ -274,7 +274,7 @@
 
     function normalizeSnapshot(frame, initial){
       if (!frame || typeof frame !== 'object') return null;
-      if (isSnapshotFrameType(frame.type)) return { kind: frame.type, payload: frame.payload || {}, rawType: frame.type, initial: initial === true };
+      if (isSnapshotFrameType(frame.type)) return { kind: frame.type, payload: frame.payload || {}, rawType: frame.type, initial: initial === true, ts: frame.ts || null };
       return null;
     }
 

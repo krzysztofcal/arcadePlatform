@@ -7467,14 +7467,23 @@
   }
 
   // #797 Q12: the player's tournament started while they sit here.
+  var sitgoCheckedGen = 0;
   function handleTournamentStarted(payload){
-    if (!payload || !payload.tableId || payload.tableId === state.tableId) return;
-    var seatedHere = !!deriveCurrentSeat() && !state.tournament;
+    if (!window.PokerSitGo || !payload || !payload.tableId || payload.tableId === state.tableId) return;
     window.PokerSitGo.promptTournamentStart(payload, {
       currentTableId: state.tableId,
-      seatedAtCashTable: seatedHere,
+      isSeatedAtCashTable: function(){ return !!deriveCurrentSeat() && !state.tournament; },
       leaveThen: function(url){ leaveAndReturnToLobby(url); }
     });
+  }
+
+  // No replay of tournament_started after a reconnect: the summary's me.activeTournament is the source.
+  function checkActiveTournament(){
+    if (!window.PokerSitGo) return;
+    window.PokerSitGo.fetchSummary().then(function(summary){
+      var active = summary && summary.me && summary.me.activeTournament;
+      if (active && active.tableId) handleTournamentStarted({ tournamentId: active.id, tableId: active.tableId });
+    }).catch(function(){});
   }
 
   function leaveAndReturnToLobby(destination){
@@ -8230,7 +8239,13 @@
       mergeSnapshot(payload, frame);
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'tournament')){
         state.tournament = payload.tournament || null;
-        if (window.PokerSitGo) window.PokerSitGo.applyTableView(state.tournament, { userId: state.currentUserId });
+        if (window.PokerSitGo) window.PokerSitGo.applyTableView(state.tournament, { userId: state.currentUserId }, snapshot && snapshot.ts);
+      }
+      if (window.PokerSitGo && snapshot && snapshot.ts) window.PokerSitGo.noteServerTime(snapshot.ts, 0, true);
+      // #797: after a full snapshot at a cash table (first one and after reconnects) look for a running tournament.
+      if (authoritativeSnapshot && !state.tournament && !isGuestMode && sitgoCheckedGen !== gen) {
+        sitgoCheckedGen = gen;
+        checkActiveTournament();
       }
       if (!wasOut && currentPlayerStatus() === 'OUT_OF_CHIPS') window.PokerEvents?.('poker_bust');
       if (authoritativeSnapshot) suppressSettlementAnimationUntilAuthoritativeSnapshot = false;
@@ -8284,7 +8299,8 @@
       onTournament: function(frame){
         if (gen !== liveModeGeneration || !window.PokerSitGo || !frame) return;
         if (frame.type === 'tournament_event'){
-          if (state.tournament && frame.payload && frame.payload.tournamentId === state.tournament.tournamentId) window.PokerSitGo.applyTableEvent(frame.payload);
+          if (frame.ts) window.PokerSitGo.noteServerTime(frame.ts, 0, true);
+          if (state.tournament && frame.payload && frame.payload.tournamentId === state.tournament.tournamentId) window.PokerSitGo.applyTableEvent(frame.payload, frame.ts);
           return;
         }
         if (frame.type === 'tournament_started') handleTournamentStarted(frame.payload);

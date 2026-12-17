@@ -2148,14 +2148,15 @@
       if (sitgo){
         var sgNext = sitgo.next;
         var sgMe = sitgo.me || null;
-        var sgSoon = sgNext && !sgNext.paused && Date.parse(sgNext.slotAt) - (Date.now()) <= 60000;
+        var sgLeft = sgNext ? window.PokerSitGo.msUntil(sgNext.slotAt) : NaN;
+        var sgSoon = sgNext && !sgNext.paused && sgLeft > 0 && sgLeft <= 60000;
         if (sgMe && sgMe.activeTournament && sgMe.activeTournament.tableId){
           var sgTableId = sgMe.activeTournament.tableId;
           add('sitgo-run', sgMe.activeTournament.id, t('sitgoNoticeRunning', 'Your tournament is running · Go to the table'), function(){ window.location.href = window.PokerSitGo.tableUrl(sgTableId); });
         } else if (sgSoon && sgMe && sgMe.registeredSlotAt === sgNext.slotAt){
-          add('sitgo', sgNext.slotAt, tf('sitgoNoticeMine', {time: window.PokerSitGo.countdown(sgNext.slotAt)}, 'Your tournament starts in {time}'), 'pokerSitGoTitle');
+          add('sitgo', sgNext.slotAt, t('sitgoNoticeMine', 'Your tournament starts within a minute'), 'pokerSitGoTitle');
         } else if (sgSoon && sgNext.registrationOpen){
-          add('sitgo', sgNext.slotAt, tf('sitgoNoticeSoon', {time: window.PokerSitGo.countdown(sgNext.slotAt)}, 'Sit & Go starts in {time} · Register'), 'pokerSitGoTitle');
+          add('sitgo', sgNext.slotAt, t('sitgoNoticeSoon', 'Sit & Go starts within a minute · Register'), 'pokerSitGoTitle');
         }
         var sgResult = window.PokerSitGo.recentResult(sgMe);
         if (sgResult && sgResult.settled){
@@ -3684,7 +3685,8 @@
       window.PokerSitGo.subscribe(function(summary){
         var next = summary && summary.next;
         var me = summary && summary.me;
-        var key = [next && next.slotAt, next && Date.parse(next.slotAt) - Date.now() <= 60000, me && me.registeredSlotAt,
+        var left = next ? window.PokerSitGo.msUntil(next.slotAt) : NaN;
+        var key = [next && next.slotAt, left > 0 && left <= 60000, next && next.paused, next && next.registrationOpen, me && me.registeredSlotAt,
           me && me.activeTournament && me.activeTournament.tableId, me && me.lastResult && me.lastResult.settled].join('|');
         if (key === sitgoNoticeKey) return;
         sitgoNoticeKey = key;
