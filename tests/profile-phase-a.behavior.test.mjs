@@ -120,6 +120,9 @@ test('chooser uses a revision guard, idempotent retry, persistent variant and su
   await db.exec('alter table public.user_profiles add column leaderboard_visible boolean default true;');
   await db.exec(await readFile(new URL('../supabase/migrations/20261026120000_profile_phase_a.sql',import.meta.url),'utf8'));
   await db.exec(await readFile(new URL('../specs/1114-arcade-profiles-avatars/operations/enable-catalog.sql',import.meta.url),'utf8'));
+  // #1312: the profile revision (its trigger also watches the later public-profile block column).
+  await db.exec('alter table public.user_profiles add column if not exists public_profile_blocked boolean not null default false;');
+  await db.exec(await readFile(new URL('../supabase/migrations/20261216230000_profile_revision.sql',import.meta.url),'utf8'));
   await db.query('insert into auth.users values($1)',[id]);
   const deps={env:{ACCOUNT_DELETION_ENABLED:'1'},executeSql:async(q,p=[])=>(await db.query(q,p)).rows,beginSql:fn=>db.transaction(tx=>fn({unsafe:async(q,p=[])=>(await tx.query(q,p)).rows}))};
   const {ensureUserProfile}=await import('../netlify/functions/_shared/user-profile.mjs');
@@ -130,7 +133,7 @@ test('chooser uses a revision guard, idempotent retry, persistent variant and su
   await assert.rejects(updateUserProfile(id,{avatarVariant:'zen-lime',expectedRevision:1},deps),{code:'terms_required'});
   await deps.beginSql(tx=>acceptTerms(tx,{kind:'account',id},{version:'2026-10-26-a1',requestId:'accept-before-chooser'}));
   const selected=await updateUserProfile(id,{avatarVariant:'zen-lime',expectedRevision:1},deps);
-  assert.equal(selected.avatarVariant,'zen-lime');assert.equal(selected.avatarRevision,2);assert.equal(selected.googlePhotoSuppressed,true);assert.equal(selected.avatarKey,null);
+  assert.equal(selected.avatarVariant,'zen-lime');assert.equal(selected.avatarRevision,2);assert.ok(selected.profileRevision>original.profileRevision,'#1312 revision moves forward');assert.equal(selected.googlePhotoSuppressed,true);assert.equal(selected.avatarKey,null);
   assert.equal((await db.query('select output_path from private.account_avatar_objects where user_id=$1',[id])).rows[0].output_path,oldKey);
   assert.equal(selected.handle,original.handle);assert.equal(selected.displayName,original.displayName);
   assert.equal((await updateUserProfile(id,{avatarVariant:'zen-lime',expectedRevision:1},deps)).avatarRevision,2);
