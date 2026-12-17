@@ -160,6 +160,10 @@ function validateEntries(entries, payloadUserId) {
   const userEntries = normalized.filter((entry) => entry.kind === "USER");
   const systemEntries = normalized.filter((entry) => entry.kind === "SYSTEM");
   const escrowEntries = normalized.filter((entry) => entry.kind === "ESCROW");
+  // #797: a cash-table buy-in can never credit a tournament escrow.
+  if (escrowEntries.some((entry) => String(entry.systemKey || "").startsWith("POKER_TOURNAMENT:"))) {
+    throw badRequest("invalid_tournament_entries", "Tournament escrow is reachable only through tournament transactions");
+  }
 
   if (escrowEntries.length !== 1 || escrowEntries[0].amount <= 0) {
     throw badRequest("invalid_entries", "TABLE_BUY_IN requires one ESCROW credit");

@@ -1633,6 +1633,13 @@
       "sha256": "a12390515508b677beb659152123faaeba8c9dea066044bebb5550dbcaa238a5",
       "category": "needs-production-equivalent",
       "purpose": "#1312 profile_revision on user_profiles, bumped by a trigger on every owner-visible change and explicitly for supporter badge changes. Additive. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261217020000_poker_sit_and_go.sql",
+      "version": "20261217020000",
+      "sha256": "4acadcf2346ce69d8a17953a745df133b44443c6402ab9cb25796c82284b1db5",
+      "category": "needs-production-equivalent",
+      "purpose": "#797 scheduled Sit & Go: tournaments, entries, request keys, settings (disabled), TOURNAMENT tx types and table lifecycle kind. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }
