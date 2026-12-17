@@ -94,14 +94,17 @@ function ownerProfile(profile) {
 }
 
 // #1312: badge and celebration state is stored outside user_profiles, so its writers bump the revision here.
-// The column comes with migration 20261216230000, which must be applied before this code is deployed.
+// Reads tolerate a database without the column (they read it through to_jsonb), so the deploy order does not matter.
 async function bumpProfileRevision(tx, userId) {
+  const [column] = await tx.unsafe(
+    "select 1 as present from pg_attribute where attrelid = 'public.user_profiles'::regclass and attname = 'profile_revision' and not attisdropped;");
+  if (!column) return;
   await tx.unsafe("update public.user_profiles set profile_revision = profile_revision + 1 where user_id = $1;", [userId]);
 }
 
 async function readProfile(userId, runSql = executeSql, { activeOnly = false, includeBadges = false } = {}) {
   const rows = await runSql(
-    `select user_id::text, handle, display_name, avatar_key, avatar_variant, avatar_revision, profile_revision, google_photo_suppressed, leaderboard_visible${includeBadges ? OWNER_BADGES_SQL : ""}
+    `select user_id::text, handle, display_name, avatar_key, avatar_variant, avatar_revision, (to_jsonb(user_profiles)->>'profile_revision')::bigint as profile_revision, google_photo_suppressed, leaderboard_visible${includeBadges ? OWNER_BADGES_SQL : ""}
      from public.user_profiles where user_id = $1${activeOnly ? ` and ${accountActiveSql('$1')}` : ""} limit 1;`,
     [userId],
   );
@@ -138,8 +141,8 @@ async function ensureProfileRow(userId, deps = {}) {
   const runSql = deps.executeSql || executeSql;
   const rows = await runSql(
     `select user_id::text, handle, display_name, avatar_key, avatar_variant,
-            avatar_revision, profile_revision, google_photo_suppressed, leaderboard_visible${deps.includeBadges ? OWNER_BADGES_SQL : ""}
-     from public.ensure_user_profile($1::uuid);`,
+            avatar_revision, (to_jsonb(p)->>'profile_revision')::bigint as profile_revision, google_photo_suppressed, leaderboard_visible${deps.includeBadges ? OWNER_BADGES_SQL : ""}
+     from public.ensure_user_profile($1::uuid) p;`,
     [userId],
   );
   const profile = normalizeProfileRow(rows?.[0]);
@@ -151,7 +154,7 @@ async function findPublicProfile(handle, runSql = executeSql) {
   const normalized = typeof handle === "string" ? handle.trim().toLowerCase() : "";
   if (!HANDLE_RE.test(normalized) || RESERVED_HANDLES.has(normalized)) return null;
   const query = (badgeColumn = "") =>
-    `select user_id::text, handle, display_name, avatar_key, avatar_variant, avatar_revision, profile_revision, google_photo_suppressed, leaderboard_visible, public_profile_blocked${badgeColumn}
+    `select user_id::text, handle, display_name, avatar_key, avatar_variant, avatar_revision, (to_jsonb(user_profiles)->>'profile_revision')::bigint as profile_revision, google_photo_suppressed, leaderboard_visible, public_profile_blocked${badgeColumn}
      from public.user_profiles where lower(handle) = $1 and public_profile_blocked = false limit 1;`;
   try {
     const rows = await runSql(query(", private.play_support_public_badge(user_id) as supporter_badge"), [normalized]);
@@ -229,7 +232,7 @@ async function updateUserProfile(userId, payload = {}, deps = {}) {
     }
     const policy=choose ? await requireCurrentTerms(tx,{kind:'account',id:userId}) : null;
     if(choose && !policy.variantsEnabled && PUBLIC_AVATAR_VARIANTS.indexOf(payload.avatarVariant)>=6)throw profileError('avatar_variants_not_active',409);
-    const [row]=await tx.unsafe(`select user_id::text,handle,display_name,avatar_key,avatar_variant,avatar_revision,profile_revision,google_photo_suppressed,leaderboard_visible from public.user_profiles where user_id=$1 for update;`,[userId]);
+    const [row]=await tx.unsafe(`select user_id::text,handle,display_name,avatar_key,avatar_variant,avatar_revision,(to_jsonb(user_profiles)->>'profile_revision')::bigint as profile_revision,google_photo_suppressed,leaderboard_visible from public.user_profiles where user_id=$1 for update;`,[userId]);
     const current=normalizeProfileRow(row);
     if(!current)throw profileError('profile_not_found',404);
     const same=choose&&current.avatarVariant===payload.avatarVariant&&!current.avatarKey&&current.googlePhotoSuppressed;
@@ -241,7 +244,7 @@ async function updateUserProfile(userId, payload = {}, deps = {}) {
       google_photo_suppressed=case when $3 then true else google_photo_suppressed end,
       avatar_revision=avatar_revision+case when $3 and not $4 then 1 else 0 end,
       leaderboard_visible=$5 where user_id=$1
-      returning user_id::text,handle,display_name,avatar_key,avatar_variant,avatar_revision,profile_revision,google_photo_suppressed,leaderboard_visible${writeBadge ? OWNER_BADGES_SQL : ""};`,
+      returning user_id::text,handle,display_name,avatar_key,avatar_variant,avatar_revision,(to_jsonb(user_profiles)->>'profile_revision')::bigint as profile_revision,google_photo_suppressed,leaderboard_visible${writeBadge ? OWNER_BADGES_SQL : ""};`,
       [userId,choose?payload.avatarVariant:current.avatarVariant,choose,same,visible?payload.leaderboardVisible:current.leaderboardVisible]);
     return normalizeProfileRow(updated);
   });
@@ -258,7 +261,7 @@ async function updateUserAvatarKey(userId, avatarKey, deps = {}) {
   return runTransaction(async (tx) => {
     if (tracking) await assertAccountActive(tx, userId);
     const currentRows = await tx.unsafe(
-      `select user_id::text, handle, display_name, avatar_key, avatar_variant, avatar_revision, profile_revision, google_photo_suppressed, leaderboard_visible
+      `select user_id::text, handle, display_name, avatar_key, avatar_variant, avatar_revision, (to_jsonb(user_profiles)->>'profile_revision')::bigint as profile_revision, google_photo_suppressed, leaderboard_visible
        from public.user_profiles where user_id = $1 for update;`,
       [userId],
     );
@@ -272,7 +275,7 @@ on conflict (user_id,output_path) do nothing;`, [userId,key]);
     }
     const updatedRows = await tx.unsafe(
       `update public.user_profiles set avatar_key = $1 where user_id = $2
-       returning user_id::text, handle, display_name, avatar_key, avatar_variant, avatar_revision, profile_revision, google_photo_suppressed, leaderboard_visible;`,
+       returning user_id::text, handle, display_name, avatar_key, avatar_variant, avatar_revision, (to_jsonb(user_profiles)->>'profile_revision')::bigint as profile_revision, google_photo_suppressed, leaderboard_visible;`,
       [avatarKey, userId],
     );
     return { profile: normalizeProfileRow(updatedRows?.[0]), previousAvatarKey: current.avatarKey };
