@@ -4920,7 +4920,11 @@
     dealerFlop: { cues: ['dealer_flop'], gapMs: 1000, voice: true },
     dealerTurn: { cues: ['dealer_turn'], gapMs: 1000, voice: true },
     dealerRiver: { cues: ['dealer_river'], gapMs: 1000, voice: true },
-    dealerAllIn: { cues: ['dealer_all_in'], gapMs: 4000, voice: true }
+    dealerAllIn: { cues: ['dealer_all_in'], gapMs: 4000, voice: true },
+    dealerBlindsUp: { cues: ['dealer_blinds_up'], gapMs: 1000, voice: true },
+    dealerBubble: { cues: ['dealer_bubble'], gapMs: 1000, voice: true },
+    dealerHeadsUp: { cues: ['dealer_heads_up'], gapMs: 1000, voice: true },
+    dealerWinner: { cues: ['dealer_winner'], gapMs: 1000, voice: true }
   };
   var DEALER_STREET = { 0: 'dealerFlop', 3: 'dealerTurn', 4: 'dealerRiver' };
   var tableCueAt = {};
@@ -8299,7 +8303,10 @@
       onTournament: function(frame){
         if (gen !== liveModeGeneration || !window.PokerSitGo || !frame) return;
         if (frame.type === 'tournament_event'){
-          if (state.tournament && frame.payload && frame.payload.tournamentId === state.tournament.tournamentId) window.PokerSitGo.applyTableEvent(frame.payload, frame.ts);
+          if (state.tournament && frame.payload && frame.payload.tournamentId === state.tournament.tournamentId) {
+            var dealerCue = window.PokerSitGo.applyTableEvent(frame.payload, frame.ts);
+            if (dealerCue) playTableCue(dealerCue);
+          }
           return;
         }
         if (frame.type === 'tournament_started') handleTournamentStarted(frame.payload);

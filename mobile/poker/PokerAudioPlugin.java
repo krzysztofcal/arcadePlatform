@@ -42,7 +42,7 @@ public class PokerAudioPlugin extends Plugin {
     private static final float GAIN = 0.35f;
     private static final float DUCK = 0.3f;
     private static final float VOICE_DUCK = 0.5f; // about -6 dB for music and other cues while the dealer speaks
-    private static final long VOICE_MS = 1100; // longer than the longest dealer line
+    private static final long VOICE_MS = 1200; // longer than the longest dealer line
     private static final long FADE_MS = 600;
     private static final long STEP_MS = 50;
     private static final long STALE_MS = 400;
