@@ -3,8 +3,7 @@
 **Pakiet wydawniczy Google Play dla Arcade Poker**  
 **Dokumentacja powiązana z:** [#1140](https://github.com/krzysztofcal/arcadePlatform/issues/1140) / P05  
 **Nadrzędna roadmapa:** [#1138](https://github.com/krzysztofcal/arcadePlatform/issues/1138) (Milestone M1)  
-**Data przygotowania:** 2026-10-23 · **Aktualizacja:** 2026-11-14 (Poker Offline, usuwanie konta, otwarte bramki)  
-**Status dokumentu:** Status roboczy — wersja do weryfikacji właściciela (Draft), nieopublikowana  
+**17 grudnia 2026** · Propozycja tekstu do sklepu. Wersję w Console trzeba sprawdzić osobno. Poniżej zaktualizowane uwagi do audytu.
 
 ---
 
@@ -98,19 +97,8 @@ WAŻNA INFORMACJA DLA GRACZY (INFORMACJA PRAWNA):
 - **Kategoria podstawowa:** Gry karciane (Card) / Kasyno społecznościowe (Casino)
 - **Tagi:** Poker, Texas Hold'em, Karciane, Gra wieloosobowa, Symulator kasyna, Boty pokerowe, Gra offline
 - **Uwaga dotycząca tagów:** Tag offline dotyczy wyłącznie trybu Poker Offline; Poker Online i Single Player (boty na serwerze) wymagają połączenia sieciowego.
-- **Grupa docelowa:** dorośli (18+) – to deklarowana grupa odbiorców, a nie klasyfikacja.
-- **Klasyfikacja wiekowa IARC:** OTWARTE – kwestionariusz IARC (w tym symulowany hazard) nie został jeszcze wypełniony; oficjalny wynik jest nieznany.
+- Regulamin a5 wymaga ukończenia 18 lat. Osobno sprawdź grupę odbiorców w Play i wynik IARC, w tym symulowany hazard i zakupy w grze.
 
----
+## 3. Wewnętrzne uwagi do audytu
 
-## 3. Bezpieczeństwo danych (Google Play Data Safety — Status: Do audytu)
-
-> [!NOTE]
-> Deklaracja Google Play Data Safety oraz zasady udostępniania danych podmiotom trzecim mają status **Do audytu (Pending Audit)** przed procesem submission w Play Console. Nie deklaruje się ostatecznych przepływów danych ani braku udostępniania (zero third-party sharing) przed sformalizowanym audytem prywatności i bezpieczeństwa.
-
-- **Szyfrowanie w transporcie:** Tak (HTTPS / Secure WebSockets TLS).
-- **Konto użytkownika:** Opcjonalne (możliwa gra w trybie gościa z tymczasowymi żetonami bez rejestracji).
-- **Status formularza Data Safety i udostępniania:** Do audytu (ostateczne deklaracje podlegają formalnemu przeglądowi prawnemu).
-- **Zewnętrzny adres usuwania konta (Production):** `https://play.kcswh.pl/account.html#account-deletion` – sprawdzono 2026-11-14: strona odpowiada, sekcja `account-deletion` wyjaśnia usunięcie w przeglądarce (logowanie → Usuń konto) i podaje kontakt. Zgłoszenie adresu w Play Console: OTWARTE (konto wydawcy niezarejestrowane).
-- **Retencja po usunięciu konta:** zgodnie z Polityką prywatności 2026-11-12-a3 (wyjątki: rozliczenia jako zapis finansowy bez profilu, identyfikator usuniętego konta, kopie zapasowe do rotacji). Odpowiedzi Data Safety muszą być z nią zgodne – OTWARTE.
-- **Poker Offline:** dane gry offline pozostają lokalnie na urządzeniu i nie są wysyłane na serwer.
+Zobacz [P01](p01-policy-legal.md) i [listę kontroli w Console](closed-testing.md). W deklaracji Data safety z 15 grudnia zaznaczono zbieranie i udostępnianie historii zakupów. Porównaj bieżący eksport z Polityką prywatności a12, w tym zakres zapisów zachowywanych po usunięciu konta. Sprawdź w Console [adres usuwania konta](https://play.kcswh.pl/account.html#account-deletion). Rozróżnij lokalny stan gry offline i opcjonalną analitykę oraz raporty awarii.

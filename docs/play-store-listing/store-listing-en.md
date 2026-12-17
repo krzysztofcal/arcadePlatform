@@ -3,8 +3,7 @@
 **Google Play Store Listing Package for Arcade Poker**  
 **Linked Issue:** [#1140](https://github.com/krzysztofcal/arcadePlatform/issues/1140) / P05  
 **Strategic Roadmap:** [#1138](https://github.com/krzysztofcal/arcadePlatform/issues/1138) (Milestone M1)  
-**Creation Date:** 2026-10-23 · **Updated:** 2026-11-14 (Poker Offline, account deletion, open gates)  
-**Document Status:** Working Draft — Pending Owner & Legal Review (Draft), not published  
+**17 December 2026** · Proposed listing copy. Verify the Console text separately. Policy notes updated below.
 
 ---
 
@@ -103,18 +102,8 @@ IMPORTANT DISCLAIMER (SIMULATED GAMBLING / SOCIAL CASINO):
 - **Primary Category:** Card / Casino (Kasyno społecznościowe)
 - **Store Tags:** Poker, Texas Hold'em, Card, Multiplayer, Casino Simulator, Poker Bots, Offline
 - **Tag Notice:** The offline tag refers only to Poker Offline; Poker Online and Single Player (server-hosted bots) need a network connection.
-- **Target audience:** adults (18+) — the intended audience, not a rating.
-- **IARC Content Rating:** OPEN — the IARC questionnaire (including simulated gambling) has not been submitted; the official rating is unknown.
+- Adults only under Terms a5 (18+). Verify the Play audience and IARC result separately, including simulated gambling and in-game purchases.
 
----
+## 3. Internal policy notes
 
-## 3. Data Safety & Privacy Disclosures (Status: Pending Audit)
-
-> [!NOTE]
-> Formal Google Play Data Safety declarations and data sharing disclosures are **Pending Audit** prior to Play Console submission. Do not declare final data flows, collection categories, or third-party sharing status until the privacy and security audit is formally completed.
-
-- **Data Encryption in transit:** TLS/HTTPS and authenticated WSS in transit.
-- **Data Safety Form & Sharing Status:** Pending Audit (final disclosures subject to formal compliance review).
-- **Production account deletion URL:** `https://play.kcswh.pl/account.html#account-deletion` — checked 2026-11-14: the page responds and its `account-deletion` section explains browser deletion (sign in → Delete account) and gives a contact address. Entry in Play Console: OPEN (developer account not registered).
-- **Retention after deletion:** as in Privacy Policy 2026-11-12-a3 (exceptions: settlement records as a financial record without the profile, the deleted account's identifier, backups until rotation). Data Safety answers must match it — OPEN.
-- **Poker Offline:** offline game data stays on the device and is not sent to the server.
+See [P01](p01-policy-legal.md) and the [Console checklist](closed-testing.md). The December 15 Data safety filing includes Purchase history collected and shared. Compare the live export with Privacy a12, including limited records retained after deletion. Verify the [web deletion URL](https://play.kcswh.pl/account.html#account-deletion) in Console. Separate local offline game state from optional analytics and crash reporting.
