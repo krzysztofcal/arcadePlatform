@@ -508,3 +508,16 @@ test("time-limit ranking refuses incomplete stacks; a start past the grace perio
   assert.equal(await g.bal(U(1)), 1000);
   assert.equal((await g.db.query("select state from public.poker_tournaments where id = $1", [late.id])).rows[0].state, "CANCELLED");
 });
+
+test("the first WS release's string-encoded rules remain readable and an empty slot can expire", async () => {
+  const f = await fixture();
+  const [slot] = (await f.db.query(`insert into public.poker_tournaments(slot_at, registration_opens_at, state, rules)
+    select date_trunc('second', now()) - interval '1 second', now() - interval '5 minutes', 'REGISTERING',
+           to_jsonb(rules_template::text) from private.tournament_settings returning id`)).rows;
+  await f.db.query("insert into public.chips_accounts(account_type, system_key) values ('ESCROW', $1)", [escrowKey(slot.id)]);
+  const summary = await f.run((tx) => readTournamentSummary(tx));
+  assert.equal(summary.next.prizePoolPerTableCh, 600);
+  const result = await f.run((tx) => startTournament(tx, { tournamentId: slot.id, ...startDeps }, f.deps));
+  assert.deepEqual(result, { started: false, reason: "no_players" });
+  assert.equal(await f.bal(escrowKey(slot.id)), 0);
+});
