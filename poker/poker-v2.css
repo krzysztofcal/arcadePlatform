@@ -162,7 +162,16 @@ body{margin:0; min-height:100vh; font-family:Poppins, sans-serif; background:#06
 .poker-confirm-modal{position:fixed; inset:0; display:flex; align-items:center; justify-content:center; padding:20px; background:rgba(3, 7, 18, .72); z-index:60;}
 .poker-confirm-modal[hidden]{display:none;}
 .poker-rebuy-panel{position:fixed;left:50%;bottom:max(18px, env(safe-area-inset-bottom));z-index:64;width:min(92vw, 420px);transform:translateX(-50%);}
-.poker-rebuy-panel[hidden]{display:none;}
+.poker-rebuy-panel[hidden],.poker-rebuy-panel [hidden],.poker-rebuy-panel[data-guest] .poker-rebuy-panel__eyebrow{display:none;}
+.poker-rebuy-panel[data-guest]{max-height:calc(100dvh - 30px - env(safe-area-inset-bottom));overflow:auto;}
+.poker-rebuy-panel[data-guest] .poker-rebuy-panel__actions{grid-template-columns:1fr;}
+.poker-rebuy-panel[data-guest] .poker-rebuy-panel__watch{display:none;}
+.poker-rebuy-panel[data-guest] #pokerV2RebuyLobbyBtn{background:none;border-color:transparent;box-shadow:none;color:#c7d0df;}
+.poker-guest-invite__divider{display:flex;align-items:center;gap:12px;margin:2px 0 10px;color:#c7d0df;font-size:.75rem;text-transform:uppercase;letter-spacing:.1em;}
+.poker-guest-invite__divider::before,.poker-guest-invite__divider::after{content:"";flex:1;height:1px;background:rgba(255,223,180,.22);}
+.poker-guest-invite strong{display:block;color:#fff4dc;text-wrap:balance;}
+.poker-guest-invite .poker-live-btn{width:100%;padding:6px 10px;border-color:#659de7;background:linear-gradient(#255997,#173665);}
+body:has(.arcade-terms-prompt:not([hidden])) .poker-rebuy-panel{bottom:calc(76px + env(safe-area-inset-bottom));max-height:calc(100dvh - 88px - env(safe-area-inset-bottom));overflow:auto;}
 .poker-rebuy-panel__card{padding:20px;border:1px solid rgba(255,219,154,.3);border-radius:22px;background:linear-gradient(180deg,rgba(20,25,37,.98),rgba(7,10,17,.98));box-shadow:0 18px 50px rgba(0,0,0,.58);text-align:center;}
 .poker-rebuy-panel__eyebrow{color:#efc36f;font-size:.75rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase;}
 .poker-rebuy-panel__title{margin-top:4px;color:#fff4dc;font-size:1.5rem;font-weight:800;}
@@ -734,6 +743,18 @@ html,body{height:100%;min-height:0;overflow:hidden;}
 .poker-top-right-reactions .poker-hand-info-toggle:focus-visible{outline:2px solid #dfbc6e;outline-offset:2px;}
 .poker-hand-info{position:fixed;top:calc(max(8px,env(safe-area-inset-top,0px)) + 36px + 6px);right:max(8px,env(safe-area-inset-right,0px));z-index:34;width:min(340px,calc(100vw - max(8px,env(safe-area-inset-left,0px)) - max(8px,env(safe-area-inset-right,0px)) - 16px));max-height:calc(100dvh - max(8px,env(safe-area-inset-top,0px)) - max(8px,env(safe-area-inset-bottom,0px)) - 54px);display:flex;flex-direction:column;border:1px solid rgba(223,188,110,0.35);border-radius:14px;background:linear-gradient(180deg,rgba(13,20,31,0.98),rgba(6,10,16,0.99));box-shadow:0 18px 38px rgba(0,0,0,0.65),inset 0 1px 1px rgba(255,235,195,0.15);color:#e7efff;overflow:hidden;overscroll-behavior:contain;}
 .poker-hand-info[hidden]{display:none;}
+/* #1115: hand history (finished hands of this table, kept in memory) */
+.poker-hand-history__list{margin:0;padding:6px 10px 10px;list-style:none;overflow-y:auto;overscroll-behavior:contain;}
+.poker-hand-history__list:focus-visible{outline:2px solid rgba(223,188,110,0.8);outline-offset:-2px;}
+.poker-hand-history__item{padding:8px 4px;border-bottom:1px solid rgba(223,188,110,0.16);font-size:0.78rem;line-height:1.35;}
+.poker-hand-history__item:last-child{border-bottom:0;}
+.poker-hand-history__meta{display:flex;justify-content:space-between;gap:8px;color:#b9c6dc;font-size:0.7rem;}
+.poker-hand-history__board{margin:3px 0;color:#f8efd6;font-weight:700;letter-spacing:0.02em;}
+.poker-hand-history__red{color:#ff8a8a;}
+.poker-hand-history__winner{display:flex;justify-content:space-between;gap:8px;color:#eef4ff;}
+.poker-hand-history__hand{color:#9fe3c4;font-size:0.7rem;}
+.poker-hand-history__empty{margin:0;padding:14px;color:#b9c6dc;font-size:0.8rem;text-align:center;}
+.poker-hand-history__empty[hidden]{display:none;}
 .poker-hand-info__header{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:linear-gradient(180deg,rgba(19,29,46,0.98),rgba(11,17,28,0.98));border-bottom:1px solid rgba(223,188,110,0.22);flex-shrink:0;}
 .poker-hand-info__title-wrap{display:grid;gap:1px;}
 .poker-hand-info__eyebrow{font-size:0.64rem;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#dfbc6e;line-height:1.2;}
@@ -804,3 +825,23 @@ html,body{height:100%;min-height:0;overflow:hidden;}
 .poker-boot-splash__card::after{content:"";position:absolute;left:24px;right:24px;bottom:10px;height:3px;border-radius:3px;background:linear-gradient(90deg,transparent,#2fe0a0,transparent);animation:pokerBootPulse 1.2s ease-in-out infinite alternate}
 @keyframes pokerBootPulse{from{opacity:.35}to{opacity:1}}
 @media (prefers-reduced-motion: reduce){.poker-boot-splash__card::after{animation:none}}
+
+/* #1549 Christmas Edition (UI only, time-limited via html.xmas-edition) */
+.xmas-snow-canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:14;}
+.xmas-snow-canvas[hidden]{display:none!important;}
+html.xmas-edition #pokerTableScreen:not([data-table-theme]) .poker-table-felt{background:radial-gradient(ellipse at 50% 35%,#156b4e,#0a4534 58%,#04231a);}
+html.xmas-edition #pokerTableScreen .poker-table-felt::before{background-image:url('/poker/assets/scene/felt-house-mark.svg'),radial-gradient(ellipse at 50% 34%,rgba(30,152,106,0.26),rgba(9,54,40,0.16) 64%,transparent 86%);}
+html.xmas-edition #pokerTableScreen .poker-table-inner-ring{border-color:rgba(243,208,120,0.42);box-shadow:inset 0 0 32px rgba(186,230,253,0.12),0 0 12px rgba(243,208,120,0.10);}
+html.xmas-edition #pokerTableScreen .poker-scene[data-orientation="landscape"] .poker-table-shell::after{content:"";position:absolute;inset:0;border-radius:inherit;background:url('/poker/assets/seasonal/table-lights-landscape.svg') center/100% 100% no-repeat;pointer-events:none;z-index:1;animation:xmas-lights-twinkle 3.2s ease-in-out infinite alternate;}
+html.xmas-edition #pokerTableScreen .poker-scene[data-orientation="portrait"] .poker-table-shell::after{content:"";position:absolute;inset:0;border-radius:inherit;background:url('/poker/assets/seasonal/table-lights-portrait.svg') center/100% 100% no-repeat;pointer-events:none;z-index:1;animation:xmas-lights-twinkle 3.2s ease-in-out infinite alternate;}
+@keyframes xmas-lights-twinkle{0%{opacity:.78;filter:brightness(.94);}100%{opacity:1;filter:brightness(1.12);}}
+html.xmas-edition #pokerTableScreen .poker-card--back{background:url('/poker/assets/seasonal/xmas-card-back.svg') center/100% 100% no-repeat;border-color:#f3d078;}
+html.xmas-edition #pokerTableScreen .poker-card--back::before{border-color:rgba(255,232,175,0.42);box-shadow:none;}
+html.xmas-edition #pokerTableScreen .poker-seat-card-indicator{border-color:#f3d078;background:linear-gradient(145deg,#7f1d1d,#3b0a0e);box-shadow:inset 0 0 0 1px rgba(243,208,120,0.4),0 1px 2px #0008;}
+html.xmas-edition #pokerTableScreen .poker-room-dealer::before{content:"";position:absolute;left:50%;top:-13%;width:48%;height:31%;transform:translateX(-46%);background:url('/poker/assets/seasonal/santa-hat.webp') center/contain no-repeat;pointer-events:none;z-index:2;}
+html.xmas-edition #pokerTableScreen .poker-scene[data-orientation="landscape"] .poker-room-dealer::before{top:-6%;}
+html.xmas-edition .xmas-seat-hat{position:absolute;z-index:4;pointer-events:none;background:url('/poker/assets/seasonal/santa-hat.webp') center/contain no-repeat;}
+@media (prefers-reduced-motion:reduce){
+.xmas-snow-canvas{display:none!important;}
+html.xmas-edition #pokerTableScreen .poker-scene .poker-table-shell::after{animation:none;}
+}

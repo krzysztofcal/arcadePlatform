@@ -2279,10 +2279,11 @@ function bootXpCore(window, document) {
       });
   }
 
-  function refreshStatus() {
+  function refreshStatus(options) {
     if (!window.XPClient || typeof window.XPClient.fetchStatus !== "function") return Promise.resolve(null);
     setBadgeLoading(true);
-    return window.XPClient.fetchStatus()
+    const fetchOpts = options && options.reuseCached === true ? { reuseCached: true } : undefined;
+    return window.XPClient.fetchStatus(fetchOpts)
       .then((data) => {
         const migrationPending = typeof window.XPClient.isInitialStatusPending === "function"
           && window.XPClient.isInitialStatusPending();
@@ -2316,7 +2317,7 @@ function bootXpCore(window, document) {
       }
       attachBadge();
       setBadgeLoading(true);
-      refreshStatus().catch(() => { setBadgeLoading(true); });
+      refreshStatus({ reuseCached: true }).catch(() => { setBadgeLoading(true); });
       return;
     }
 

@@ -800,6 +800,174 @@ class PreviewIsolation(unittest.TestCase):
             self.task.preflight()
         self.assertFalse(self.task.backup.exists())
 
+    def _agent_pub_bytes(self, byte_fill=1, comment=b''):
+        wire = b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20' + bytes([byte_fill]) * 32
+        return b'ssh-ed25519 ' + base64.b64encode(wire) + comment + b'\n'
+
+    def test_agent_key_install_refuses_empty_invalid_matching_or_unprovisioned(self):
+        self.task.agent_key = Path(self.tmp.name) / 'agent.pub'
+        self.task.agent_key.write_bytes(self._agent_pub_bytes(7))
+        self.task.agent_key.chmod(0o644)
+        with self.assertRaisesRegex(isolation.secure.Refused, 'isolation_not_provisioned'):
+            self.task.agent_key_install('200')
+        self.assertFalse(self.task.auth.exists())
+
+        # Provisioning still succeeds when agent.pub is populated in place.
+        self.assertEqual(self.task.provision('201'), 'provisioned_runtime_not_started')
+        owner_only = self.task.auth.read_bytes()
+        self.calls.clear()
+
+        for bad in [
+            b'',
+            b'   \n',
+            b'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC0\n',
+            b'no-pty ' + self._agent_pub_bytes(7),
+            self._agent_pub_bytes(7) + self._agent_pub_bytes(8),
+            b'ssh-ed25519 not-valid-base64\n',
+            b'ssh-ed25519 ' + base64.b64encode(b'short') + b'\n',
+            b'-----BEGIN OPENSSH PRIVATE KEY-----\n',
+            self.task.key.read_bytes(),
+        ]:
+            self.task.agent_key.write_bytes(bad)
+            self.task.mutation_started = False
+            with self.assertRaises(isolation.secure.Refused):
+                self.task.agent_key_install('202')
+            self.assertFalse(self.task.mutation_started)
+            self.assertEqual(self.task.auth.read_bytes(), owner_only)
+            self.assertFalse((self.task.backup / 'agent-key-manifest.json').exists())
+            self.assertFalse(any(c[0].endswith('systemctl') for c in self.calls))
+
+        # Unsafe sshd policy blocks before mutation.
+        self.task.agent_key.write_bytes(self._agent_pub_bytes(7))
+        orig_run = self.task.run
+        self.task.run = lambda argv, **kwargs: 'authorizedkeysfile /tmp/other\n' if '-T' in argv else orig_run(argv, **kwargs)
+        with self.assertRaisesRegex(isolation.secure.Refused, 'effective_ssh_policy_mismatch'):
+            self.task.agent_key_install('203')
+        self.assertEqual(self.task.auth.read_bytes(), owner_only)
+
+    def test_agent_key_install_idempotent_and_isolation_rollback_removes_both(self):
+        self.task.agent_key = Path(self.tmp.name) / 'agent.pub'
+        self.task.agent_key.write_bytes(self._agent_pub_bytes(9, b' agent-phone-comment'))
+        self.task.agent_key.chmod(0o644)
+        self.assertEqual(self.task.provision('210'), 'provisioned_runtime_not_started')
+        owner_only = self.task.auth.read_bytes()
+        self.active = 'active'  # Install must work without stopping/starting/restarting Preview.
+        self.calls.clear()
+
+        result = self.task.agent_key_install('211')
+        self.assertTrue(result.startswith('agent_key_installed auth_sha256='))
+        self.assertFalse(any(c[0].endswith('systemctl') for c in self.calls))
+        lines = self.task.auth.read_bytes().splitlines(keepends=True)
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0], owner_only)
+        expected_prefix = owner_only.split(b' ssh-ed25519 ', 1)[0] + b' ssh-ed25519 '
+        self.assertTrue(lines[1].startswith(expected_prefix))
+        self.assertNotIn(b'agent-phone-comment', lines[1])
+        self.assertEqual((self.task.backup / 'authorized_keys.before-agent').read_bytes(), owner_only)
+        manifest = json.loads((self.task.backup / 'agent-key-manifest.json').read_text())
+        self.assertEqual(manifest['phase'], 'installed')
+        self.assertEqual(manifest['before_sha256'], isolation.secure.digest(owner_only))
+        self.assertEqual(manifest['desired_sha256'], isolation.secure.digest(self.task.auth.read_bytes()))
+
+        # Idempotent re-run succeeds without changing authorized_keys or calling systemctl.
+        before_ino = self.task.auth.stat().st_ino
+        manifest_bytes = (self.task.backup / 'agent-key-manifest.json').read_bytes()
+        self.task.mutation_started = False
+        self.calls.clear()
+        again = self.task.agent_key_install('212')
+        self.assertTrue(again.startswith('agent_key_already_installed auth_sha256='))
+        self.assertFalse(self.task.mutation_started)
+        self.assertEqual(self.task.auth.stat().st_ino, before_ino)
+        self.assertEqual((self.task.backup / 'agent-key-manifest.json').read_bytes(), manifest_bytes)
+        self.assertFalse(any(c[0].endswith('systemctl') for c in self.calls))
+
+        # Isolation rollback still succeeds when the agent line is present and removes authorized_keys.
+        self.active = 'inactive'
+        self.assertEqual(self.task.rollback(), 'rolled_back_not_started')
+        self.assertFalse(self.task.auth.exists())
+
+    def test_agent_key_revoke_restores_owner_only_and_is_idempotent(self):
+        self.task.agent_key = Path(self.tmp.name) / 'agent.pub'
+        self.task.agent_key.write_bytes(b'')
+        self.task.agent_key.chmod(0o644)
+        self.task.provision('220')
+        owner_only = self.task.auth.read_bytes()
+
+        # Idempotent revoke before any install keeps owner-only intact.
+        self.task.mutation_started = False
+        self.assertTrue(self.task.agent_key_revoke('221').startswith('agent_key_already_revoked auth_sha256='))
+        self.assertFalse(self.task.mutation_started)
+        self.assertEqual(self.task.auth.read_bytes(), owner_only)
+
+        # Install agent key, then empty agent.pub and revoke (must not require agent.pub).
+        self.task.agent_key.write_bytes(self._agent_pub_bytes(11))
+        self.assertTrue(self.task.agent_key_install('222').startswith('agent_key_installed auth_sha256='))
+        self.task.agent_key.write_bytes(b'')
+        self.active = 'active'
+        self.calls.clear()
+        revoked = self.task.agent_key_revoke('223')
+        self.assertTrue(revoked.startswith('agent_key_revoked auth_sha256='))
+        self.assertEqual(self.task.auth.read_bytes(), owner_only)
+        self.assertFalse(any(c[0].endswith('systemctl') for c in self.calls))
+        manifest = json.loads((self.task.backup / 'agent-key-manifest.json').read_text())
+        self.assertEqual(manifest['phase'], 'revoked')
+        self.assertEqual(manifest['revoke_run'], '223')
+        self.assertEqual(manifest['after_sha256'], isolation.secure.digest(owner_only))
+
+        # Idempotent repeat of revoke.
+        self.task.mutation_started = False
+        self.assertTrue(self.task.agent_key_revoke('224').startswith('agent_key_already_revoked auth_sha256='))
+        self.assertFalse(self.task.mutation_started)
+        self.assertEqual(self.task.auth.read_bytes(), owner_only)
+
+        # Re-installing a new key after revoke works cleanly.
+        self.task.agent_key.write_bytes(self._agent_pub_bytes(12))
+        self.assertTrue(self.task.agent_key_install('225').startswith('agent_key_installed auth_sha256='))
+        self.assertEqual(len(self.task.auth.read_bytes().splitlines()), 2)
+
+    def test_unexpected_extra_line_fails_closed_across_install_revoke_and_rollback(self):
+        self.task.agent_key = Path(self.tmp.name) / 'agent.pub'
+        self.task.agent_key.write_bytes(self._agent_pub_bytes(13))
+        self.task.agent_key.chmod(0o644)
+        self.task.provision('230')
+        owner_only = self.task.auth.read_bytes()
+
+        # Unexpected 2nd line before any agent install.
+        rogue = owner_only + b'ssh-ed25519 AAAArogue\n'
+        self.task.auth.write_bytes(rogue)
+        for fn in [lambda: self.task.agent_key_install('231'), lambda: self.task.agent_key_revoke('232'), self.task.rollback]:
+            with self.assertRaises(isolation.secure.Refused):
+                fn()
+            self.assertEqual(self.task.auth.read_bytes(), rogue)
+
+        # Unexpected 3rd line after a valid agent install.
+        self.task.auth.write_bytes(owner_only)
+        self.task.agent_key_install('233')
+        installed = self.task.auth.read_bytes()
+        rogue_third = installed + b'ssh-ed25519 AAAArogue\n'
+        self.task.auth.write_bytes(rogue_third)
+        for fn in [lambda: self.task.agent_key_install('234'), lambda: self.task.agent_key_revoke('235'), self.task.rollback]:
+            with self.assertRaises(isolation.secure.Refused):
+                fn()
+            self.assertEqual(self.task.auth.read_bytes(), rogue_third)
+
+    def test_cli_routes_agent_key_actions_and_rejects_extra_args(self):
+        from types import SimpleNamespace
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        for action, attr in [('agent-key-install', 'agent_key_install'), ('agent-key-revoke', 'agent_key_revoke')]:
+            task = SimpleNamespace(mutation_started=False, **{attr: lambda run_id, a=attr: a + '_ok'})
+            output = io.StringIO()
+            with patch.object(isolation.os, 'geteuid', return_value=0), patch.object(isolation.sys, 'argv', ['fixture', action, '123']), patch.object(isolation, 'Isolation', return_value=task), redirect_stdout(output):
+                isolation.main()
+            self.assertEqual(output.getvalue(), f'PREVIEW_OK {attr}_ok\n')
+        for bad in [['agent-key-install', '123', 'extra'], ['agent-key-revoke', 'bad']]:
+            with patch.object(isolation.os, 'geteuid', return_value=0), patch.object(isolation.sys, 'argv', ['fixture', *bad]), patch.object(isolation, 'Isolation') as factory:
+                with self.assertRaisesRegex(isolation.secure.Refused, 'unexpected_arguments'):
+                    isolation.main()
+                factory.assert_not_called()
+
 
 class GitHubAppToken(unittest.TestCase):
     @classmethod

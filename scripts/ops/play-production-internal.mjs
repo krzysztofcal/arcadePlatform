@@ -1,3 +1,4 @@
+import { publishAlpha } from './play-alpha.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { appendFile, readFile } from 'node:fs/promises';
@@ -28,9 +29,12 @@ function requireThat(ok, code) {
 }
 
 export function parseRequest(r) {
+  const alpha = r?.track === 'alpha';
   requireThat(r && Object.keys(r).sort().join(',') ===
-    'aabSha256,artifactDigest,artifactId,previousVersionCode,runId,sourceSha,versionCode,versionName' &&
-    [r.runId,r.artifactId,r.previousVersionCode,r.versionCode].every(positive) &&
+    'aabSha256,artifactDigest,artifactId,previousVersionCode,runId,sourceSha,' +
+    (alpha ? 'track,' : '') + 'versionCode,versionName' &&
+    [r.runId,r.artifactId,r.versionCode].every(positive) &&
+    (positive(r.previousVersionCode) || (alpha && r.previousVersionCode === 0)) &&
     r.previousVersionCode < r.versionCode && r.versionCode <= 2100000000 &&
     matches(r.versionName,versionName) && matches(r.sourceSha,/^[a-f0-9]{40}$/) &&
     [r.artifactDigest,r.aabSha256].every(value => matches(value,sha256)), 'request_invalid');
@@ -42,14 +46,16 @@ export function verifyApproval(request, expectedDigest, approvals) {
     'owner_approval_missing');
 }
 
-export function verifySource(r, run, jobs, artifact, definition, approvals) {
+// sameRun: the one-workflow Android Release (#1560) publishes from the still-running build+sign run.
+// The OWNER approval that gates Google Play is the publish environment approval (verifyApproval).
+export function verifySource(r, run, jobs, artifact, definition, sameRun = false) {
   requireThat(run.id === r.runId && run.workflow_id === definition.id &&
     definition.path === '.github/workflows/' + workflow && run.event === 'workflow_dispatch' &&
     run.head_branch === 'main' && run.head_repository?.full_name === repo && run.head_sha === r.sourceSha &&
-    run.run_attempt === 1 && run.conclusion === 'success' &&
+    run.run_attempt === 1 && (sameRun ? run.status === 'in_progress' : run.conclusion === 'success') &&
     ['release-aab','sign-aab'].every(name =>
-      jobs.jobs?.filter(job => job.name === name && job.conclusion === 'success').length === 1) &&
-    ownerApproved(approvals,'android-signing',owner), 'signing_run_unconfirmed');
+      jobs.jobs?.filter(job => job.name === name && job.conclusion === 'success').length === 1),
+    'signing_run_unconfirmed');
   requireThat(artifact.id === r.artifactId && artifact.expired === false &&
     artifact.workflow_run?.id === r.runId && artifact.digest === 'sha256:' + r.artifactDigest &&
     artifact.name === 'arcade-poker-production-aab-signed-' + r.versionCode + '-' + r.sourceSha,
@@ -111,10 +117,40 @@ export async function publishInternal(r, transport, binary) {
 
 async function requireSource(r) {
   const run = 'actions/runs/' + r.runId;
-  verifySource(r,...await Promise.all([
+  const [info,jobs,artifact,definition] = await Promise.all([
     github(run),github(run + '/attempts/1/jobs'),github('actions/artifacts/' + r.artifactId),
-    github('actions/workflows/' + workflow),github(run + '/approvals')
-  ]));
+    github('actions/workflows/' + workflow)
+  ]);
+  verifySource(r,info,jobs,artifact,definition,String(r.runId) === process.env.GITHUB_RUN_ID);
+}
+
+// #1560: build the exact request from this run's own signed artifact, so nobody types IDs or hashes.
+export function buildRequest(env, artifacts, aabSha256) {
+  const track = env.PLAY_TRACK;
+  requireThat(track === 'internal' || track === 'alpha','track_input_mismatch');
+  const name = 'arcade-poker-production-aab-signed-' + env.MOBILE_VERSION_CODE + '-' + env.SOURCE_SHA;
+  const found = (artifacts?.artifacts || []).filter(item => item.name === name && item.expired === false);
+  requireThat(found.length === 1 && matches(found[0].digest,/^sha256:[a-f0-9]{64}$/),'signed_artifact_unconfirmed');
+  const previous = env.PLAY_PREVIOUS_VERSION_CODE;
+  requireThat(matches(previous,/^(0|[1-9][0-9]{0,9})$/),'request_invalid');
+  const r = {
+    runId: Number(env.GITHUB_RUN_ID), artifactId: found[0].id, artifactDigest: found[0].digest.slice(7), aabSha256,
+    sourceSha: env.SOURCE_SHA, previousVersionCode: Number(previous), versionName: env.MOBILE_VERSION_NAME,
+    versionCode: Number(env.MOBILE_VERSION_CODE)
+  };
+  if (track === 'alpha') r.track = 'alpha';
+  return parseRequest(r);
+}
+
+async function writeRequest() {
+  verifyDispatch(process.env);
+  const artifacts = await github('actions/runs/' + process.env.GITHUB_RUN_ID + '/artifacts?per_page=100');
+  const draft = buildRequest(process.env,artifacts,'0'.repeat(64));
+  const dir = join(process.env.RUNNER_TEMP,'play-request');
+  const name = bundleName(draft);
+  await downloadSignedArchive(draft,dir,name);
+  const r = buildRequest(process.env,artifacts,checksum(await readFile(join(dir,name))));
+  await appendFile(process.env.GITHUB_OUTPUT,'request=' + JSON.stringify(r) + '\n');
 }
 
 function bundleName(r) {
@@ -141,16 +177,19 @@ async function prepareArtifact(r, dir) {
 }
 
 async function main(mode) {
+  if (mode === 'request') return writeRequest();
   verifyDispatch(process.env);
   const [settings, branches] = await Promise.all([
     github('environments/' + environment),github('environments/' + environment + '/deployment-branch-policies')
   ]);
   requireThat(environmentFailures(settings,branches,owner).length === 0,'environment_protection_invalid');
   const r = parseRequest(JSON.parse(process.env.PLAY_REQUEST));
+  const alpha = r.track === 'alpha';
+  requireThat(process.env.PLAY_TRACK === (alpha ? 'alpha' : 'internal'),'track_input_mismatch');
   await requireSource(r);
   if (mode === 'preflight') {
     await appendFile(process.env.GITHUB_OUTPUT,'digest=' + digest(r) + '\n');
-    await appendFile(process.env.GITHUB_STEP_SUMMARY,'## OWNER approval for Arcade Poker Internal only\n\n' +
+    await appendFile(process.env.GITHUB_STEP_SUMMARY,'## OWNER approval for Arcade Poker ' + (alpha ? 'ALPHA (closed testing)' : 'Internal') + ' only\n\n' +
       'Request SHA-256 `' + digest(r) + '`\n\n```json\n' + JSON.stringify(r,null,2) + '\n```\n');
     return;
   }
@@ -161,14 +200,22 @@ async function main(mode) {
   const name = bundleName(r);
   const binary = await readFile(join(dir,name));
   requireThat(checksum(binary) === r.aabSha256,'prepared_aab_mismatch');
+  if (alpha) console.log('alpha_authenticating');
   const transport = await publisherTransport(JSON.parse(process.env.PLAY_PRODUCTION_INTERNAL_JSON),credential,packageName);
+  if (alpha) {
+    // Only fixed stage markers, never provider messages, edit IDs or credentials.
+    const state = await publishAlpha(r,transport,binary,stage => console.log('alpha_' + stage));
+    await appendFile(process.env.GITHUB_STEP_SUMMARY,'ALPHA ' + state + ' ' + digest(r) + '\n');
+    return;
+  }
   await publishInternal(r,transport,binary);
   await appendFile(process.env.GITHUB_STEP_SUMMARY,'PRODUCTION_INTERNAL_PUBLISHED ' + digest(r) + '\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv[2]).catch(error => {
-    console.error(matches(error?.message,/^[a-z][a-z0-9_]{2,80}$/) ? error.message : 'production_internal_unconfirmed');
+    console.error(matches(error?.message,/^[a-z][a-z0-9_]{2,80}$/) ? error.message :
+      (process.env.PLAY_TRACK === 'alpha' ? 'alpha_unconfirmed' : 'production_internal_unconfirmed'));
     process.exitCode = 1;
   });
 }

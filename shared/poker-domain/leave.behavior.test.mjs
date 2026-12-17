@@ -353,7 +353,7 @@ for (const settledPhase of ["SETTLED", "HAND_DONE"]) {
   assert.equal(ctx.calls.deleteSeat, 0);
 }
 
-{
+for (const excess of [0, 18]) {
   // WS hand (potTotal only) ended by a human Leave after earlier folds: the remaining bot
   // wins the pot, escrow is conserved and the shared HAND_SETTLED audit row is written.
   const ctx = makeMocks();
@@ -366,7 +366,7 @@ for (const settledPhase of ["SETTLED", "HAND_DONE"]) {
     { userId: botSeat3, seatNo: 3, isBot: true },
     { userId, seatNo: 4 },
   ];
-  const stacks = { [humanSeat1]: 112, [botSeat2]: 96, [botSeat3]: 94, [userId]: 94 };
+  const stacks = { [humanSeat1]: 112, [botSeat2]: 96, [botSeat3]: 94, [userId]: 94 - excess };
   ctx.state.value = {
     tableId,
     phase: "PREFLOP",
@@ -376,22 +376,28 @@ for (const settledPhase of ["SETTLED", "HAND_DONE"]) {
     handSeats: seats.map(({ userId: seatUserId, seatNo }) => ({ userId: seatUserId, seatNo })),
     stacks,
     handStartStacksByUserId: { [humanSeat1]: 112, [botSeat2]: 96, [botSeat3]: 96, [userId]: 96 },
-    potTotal: 4,
+    potTotal: 4 + excess,
     sidePots: [],
     leftTableByUserId: {},
     foldedByUserId: { [humanSeat1]: true, [botSeat2]: true, [botSeat3]: false, [userId]: false },
     actedThisRoundByUserId: { [humanSeat1]: true, [botSeat2]: true, [botSeat3]: false, [userId]: true },
-    betThisRoundByUserId: { [humanSeat1]: 0, [botSeat2]: 0, [botSeat3]: 2, [userId]: 2 },
-    toCallByUserId: { [humanSeat1]: 0, [botSeat2]: 0, [botSeat3]: 0, [userId]: 0 },
-    contributionsByUserId: { [humanSeat1]: 0, [botSeat2]: 0, [botSeat3]: 2, [userId]: 2 },
-    currentBet: 2,
+    betThisRoundByUserId: { [humanSeat1]: 0, [botSeat2]: 0, [botSeat3]: 2, [userId]: 2 + excess },
+    toCallByUserId: { [humanSeat1]: 0, [botSeat2]: 0, [botSeat3]: excess, [userId]: 0 },
+    contributionsByUserId: { [humanSeat1]: 0, [botSeat2]: 0, [botSeat3]: 2, [userId]: 2 + excess },
+    currentBet: 2 + excess,
     communityDealt: 0,
     community: [],
     turnUserId: botSeat3,
   };
-  const escrowBefore = Object.values(stacks).reduce((sum, amount) => sum + amount, 0) + 4;
+  const escrowBefore = Object.values(stacks).reduce((sum, amount) => sum + amount, 0) + 4 + excess;
   ctx.mocks.isStateStorageValid = realIsStateStorageValid;
   ctx.mocks.applyLeaveTable = realApplyLeaveTable;
+  const payouts = { [botSeat3]: 4, ...(excess ? { [userId]: excess } : {}) };
+  const cashouts = [];
+  ctx.mocks.postTransaction = async ({ entries }) => {
+    cashouts.push(entries.map(entry => entry.amount));
+    return { transaction: { id: "tx-1" } };
+  };
   const auditInserts = [];
   const beginSql = (fn) => ctx.beginSql((tx) => fn({ unsafe: async (query, params) => {
     if (String(query).includes("HAND_SETTLED")) auditInserts.push(params);
@@ -404,19 +410,21 @@ for (const settledPhase of ["SETTLED", "HAND_DONE"]) {
   });
   assert.equal(result.ok, true);
   assert.equal(result.cashedOut, 94);
+  assert.deepEqual(cashouts, [[-94, 94]]);
   const persisted = ctx.state.value;
   assert.equal(persisted.phase, "SETTLED");
   assert.equal(persisted.pot, 0);
   assert.equal(persisted.potTotal, 0);
   assert.deepEqual(persisted.stacks, { [humanSeat1]: 112, [botSeat2]: 96, [botSeat3]: 98 });
-  assert.deepEqual(persisted.handSettlement.payouts, { [botSeat3]: 4 });
+  assert.deepEqual(persisted.handSettlement.payouts, payouts);
   assert.equal(Object.values(persisted.stacks).reduce((sum, amount) => sum + amount, 0) + result.cashedOut, escrowBefore);
   assert.equal(auditInserts.length, 1);
   const [, , , auditActionType, , auditHandId, , , auditPhaseTo, auditMeta] = auditInserts[0];
   assert.equal(auditActionType, "HAND_SETTLED");
   assert.equal(auditHandId, "hand-leave-bot-wins");
   assert.equal(auditPhaseTo, "SETTLED");
-  assert.deepEqual(auditMeta.payoutByUserId, { [botSeat3]: 4 });
+  assert.deepEqual(auditMeta.payoutByUserId, payouts);
+  assert.equal(auditMeta.integrity.returnedTotal, excess);
   assert.equal(auditMeta.integrity.status, "OK");
   assert.equal(ctx.calls.terminalCloses, 0);
 }

@@ -315,3 +315,36 @@ test("Admin kill switch remains available even for malformed Poker Daily configu
   const end = await handler(createEvent("POST", { action: "set_status", campaignId: ACTIVE_ID, status: "ended" }));
   assert.equal(end.statusCode, 200);
 });
+
+test("admin-bonus-campaigns accepts easter_egg campaign creation and activation", async () => {
+  const { handler } = createHandler();
+  const created = await handler(createEvent("POST", {
+    action: "create",
+    campaign: {
+      code: "xmas-2026-egg",
+      title: "Christmas Easter Egg",
+      description: "Hidden holiday gift.",
+      campaignType: "easter_egg",
+      amount: 500,
+      startsAt: "2026-12-15T16:00:00.000Z",
+      endsAt: "2027-01-07T00:00:00+01:00",
+      eligibilityType: "all_accounts",
+      eligibilityConfig: {},
+      claimPolicy: "once",
+      maxTotalClaims: null,
+    },
+  }));
+  assert.equal(created.statusCode, 200);
+  const createdBody = JSON.parse(created.body);
+  assert.equal(createdBody.campaign.campaignType, "easter_egg");
+  assert.equal(createdBody.campaign.amount, 500);
+  assert.equal(createdBody.campaign.claimPolicy, "once");
+
+  const activated = await handler(createEvent("POST", {
+    action: "set_status",
+    campaignId: createdBody.campaign.id,
+    status: "active",
+  }));
+  assert.equal(activated.statusCode, 200);
+  assert.equal(JSON.parse(activated.body).campaign.status, "active");
+});

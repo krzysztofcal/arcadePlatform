@@ -226,6 +226,8 @@
   var PROGRESSION_URL = '/.netlify/functions/poker-progression';
   var wsClient = null;
   var currentAccessToken = null;
+  var guestReplayPending = false;
+  var guestReplayFailed = false;
   var currentGuestSession = null;
   var isGuestMode = false;
   var authWatchTimer = null;
@@ -310,6 +312,10 @@
   };
   var pendingPostRevealSnapshots = [];
   var lastPresentedSettlementHandId = null;
+  // #1115: finished hands of this table, newest first, kept only in this page's memory (no backend).
+  var HAND_HISTORY_MAX = 20;
+  var handHistoryEntries = [];
+  var handHistorySequence = 0;
   var lastAnimatedSettlementHandId = null;
   var lastSettlementFailureKey = null;
   var settlementAnimationGeneration = 0;
@@ -1628,15 +1634,15 @@
   }
 
   function formatViewerHandCategory(category){
-    if (category === HAND_CATEGORY.STRAIGHT_FLUSH) return 'Straight Flush';
-    if (category === HAND_CATEGORY.QUADS) return 'Four of a Kind';
-    if (category === HAND_CATEGORY.FULL_HOUSE) return 'Full House';
-    if (category === HAND_CATEGORY.FLUSH) return 'Flush';
-    if (category === HAND_CATEGORY.STRAIGHT) return 'Straight';
-    if (category === HAND_CATEGORY.TRIPS) return 'Three of a Kind';
-    if (category === HAND_CATEGORY.TWO_PAIR) return 'Two Pair';
-    if (category === HAND_CATEGORY.PAIR) return 'Pair';
-    return 'High Card';
+    if (category === HAND_CATEGORY.STRAIGHT_FLUSH) return t('pokerHandStraightFlush', 'Straight Flush');
+    if (category === HAND_CATEGORY.QUADS) return t('pokerHandQuads', 'Four of a Kind');
+    if (category === HAND_CATEGORY.FULL_HOUSE) return t('pokerHandFullHouse', 'Full House');
+    if (category === HAND_CATEGORY.FLUSH) return t('pokerHandFlush', 'Flush');
+    if (category === HAND_CATEGORY.STRAIGHT) return t('pokerHandStraight', 'Straight');
+    if (category === HAND_CATEGORY.TRIPS) return t('pokerHandTrips', 'Three of a Kind');
+    if (category === HAND_CATEGORY.TWO_PAIR) return t('pokerHandTwoPair', 'Two Pair');
+    if (category === HAND_CATEGORY.PAIR) return t('pokerHandPair', 'Pair');
+    return t('pokerHandHighCard', 'High Card');
   }
 
   function normalizeSeatNumber(rawSeatNo){
@@ -1975,6 +1981,7 @@
     return {
       handId: typeof source.handId === 'string' ? source.handId : null,
       settledAt: typeof source.settledAt === 'string' ? source.settledAt : null,
+      uncalledReturn: source.uncalledReturn,
       payouts: isObject(source.payouts) ? Object.assign({}, source.payouts) : source.payouts
     };
   }
@@ -2038,8 +2045,8 @@
 
   function classifySettlementPot(reason, potIndex, eligibleUserIds, winners, sidePotNumber){
     if (reason === 'all_folded'){
-      if (potIndex !== 0 || eligibleUserIds.length !== 1 || winners.length !== 1 || eligibleUserIds[0] !== winners[0]) return null;
-      return { kind: 'main', sidePotNumber: null };
+      if (eligibleUserIds.length !== 1 || winners.length !== 1 || eligibleUserIds[0] !== winners[0]) return null;
+      return { kind: potIndex === 0 ? 'main' : 'return', sidePotNumber: null };
     }
     if (reason !== 'computed') return null;
     if (potIndex === 0){
@@ -2066,6 +2073,15 @@
     if (totalAmount == null || !payouts || !Array.isArray(sourcePots) || !sourcePots.length) return invalidSettlementPresentation('malformed_totals', handId, settledAt);
     if (reason === 'all_folded' && sourcePots.length !== 1) return invalidSettlementPresentation('malformed_all_folded', handId, settledAt);
 
+    if (reason === 'all_folded' && settlement.uncalledReturn){
+      var owner = normalizeSettlementUserId(settlement.uncalledReturn.userId);
+      var refund = normalizeSettlementChipAmount(settlement.uncalledReturn.amount);
+      if (!owner || !refund || hasOwn(payouts, owner)) return invalidSettlementPresentation('malformed_all_folded', handId, settledAt);
+      sourcePots = sourcePots.concat([{ amount: refund, winners: [owner], eligibleUserIds: [owner] }]);
+      payouts[owner] = refund;
+      totalAmount += refund;
+    }
+
     var pots = [];
     var byUserId = Object.create(null);
     var calculatedPayouts = Object.create(null);
@@ -2083,6 +2099,9 @@
       }
       var nextSidePotNumber = sidePotNumber + 1;
       var classification = classifySettlementPot(reason, potIndex, eligibleUserIds, winners, nextSidePotNumber);
+      if (reason === 'all_folded' && potIndex === 1 && (!amount || winners[0] === pots[0].eligibleUserIds[0])) {
+        return invalidSettlementPresentation('malformed_all_folded', handId, settledAt);
+      }
       if (!classification) return invalidSettlementPresentation('invalid_pot_classification', handId, settledAt);
       if (classification.kind === 'side') sidePotNumber = nextSidePotNumber;
       var recipients = allocatePotRecipients(amount, winners);
@@ -2436,12 +2455,15 @@
         communityCards: Array.isArray(state.communityCards) ? state.communityCards.slice(0, 5) : []
       };
       lastPresentedSettlementHandId = handId;
+      recordHandHistory(stickyWinnerReveal, state.showdown && state.showdown.reason);
     } else if (stickyWinnerReveal.handId === handId){
       stickyWinnerReveal.authoritativeRevealDueAtMs = normalizeSettlementRevealDueAt(state.settlementRevealDueAtMs);
       stickyWinnerReveal.settlementPresentation = cloneSettlementPresentation(settlementPresentation);
       stickyWinnerReveal.showdownWinnerUserIds = state.showdown && Array.isArray(state.showdown.winners) ? state.showdown.winners.filter(function(userId){ return typeof userId === 'string' && !!userId; }) : [];
       stickyWinnerReveal.revealedShowdownCardsByUserId = cloneRevealedShowdownCards(state.revealedShowdownCardsByUserId);
       stickyWinnerReveal.communityCards = Array.isArray(state.communityCards) ? state.communityCards.slice(0, 5) : [];
+      // The settlement pair can become complete in a later update (e.g. after reconnect); history dedupes by hand.
+      recordHandHistory(stickyWinnerReveal, state.showdown && state.showdown.reason);
     }
   }
 
@@ -2977,6 +2999,7 @@
   }
 
   function reconcileRebuyOperationFromSnapshot(authoritativeSnapshot){
+    if (isGuestMode) return;
     if (!authoritativeSnapshot || !state.currentUserId || !state.tableId || !Number.isInteger(state.youSeat) || !state.playerState) return false;
     if (!rebuyOperation) rebuyOperation = loadPendingRebuy();
     if (!rebuyOperation) return false;
@@ -5711,6 +5734,13 @@
         if (initialsNode) initialsNode.textContent = initials(getDisplayName(seat));
       }
       updateSeatTurnClock(avatar, active ? getTurnClockState() : null);
+      if (seat && window.ArcadeSeasonal && typeof window.ArcadeSeasonal.isChristmas === 'function' && window.ArcadeSeasonal.isChristmas()){
+        var seatHat = document.createElement('span');
+        seatHat.className = 'xmas-seat-hat';
+        seatHat.setAttribute('aria-hidden', 'true');
+        placeSeatNode(seatHat, hud, [hud.config.avatar[0] + Math.round(hud.avatarSize * 0.04), hud.config.avatar[1] - Math.round(hud.avatarSize * 0.48)], Math.round(hud.avatarSize * 0.72), Math.round(hud.avatarSize * 0.54));
+        hud.portrait.appendChild(seatHat);
+      }
       var badgeTier = seatSupporterBadge(seat);
       if (badgeTier){
         var badgeLabel = supporterBadgeLabel(badgeTier);
@@ -6119,6 +6149,7 @@
   }
 
   function refreshRebuyBalance(){
+    if (isGuestMode) return;
     if (rebuyBalanceLoading || !els.rebuyBalance || !window.ChipsClient || typeof window.ChipsClient.fetchBalance !== 'function') return;
     rebuyBalanceLoading = true;
     var buyInLabel = currentTableBuyIn() == null ? 'table buy-in unavailable' : 'Buy-in: ' + formatNumber(currentTableBuyIn()) + ' CH';
@@ -6138,6 +6169,39 @@
     var playerState = state.playerState || null;
     var outOfChips = !!playerState && playerState.status === 'OUT_OF_CHIPS';
     var waiting = !!playerState && playerState.status === 'WAITING_NEXT_HAND';
+    if (isGuestMode){
+      els.rebuyPanel.hidden = !outOfChips;
+      if (!outOfChips) return;
+      var pl = document.documentElement.lang === 'pl';
+      els.rebuyPanel.dataset.guest = 'true';
+      els.rebuyBalance.hidden = true;
+      els.rebuyAccountLink.hidden = true;
+      els.rebuyTitle.textContent = pl ? 'Skończyły Ci się żetony' : "You're out of chips";
+      var unavailable = guestReplayFailed || !isWsReady() || state.reconnectGate;
+      els.rebuyCopy.textContent = unavailable
+        ? (pl ? 'Wróć do lobby i wybierz grę jako gość.' : 'Return to the lobby and choose Play as guest.')
+        : (pl ? 'Zagraj z botami przy nowym stole ze 100 tymczasowymi żetonami.' : 'Start a new table with 100 temporary chips against bots.');
+      els.rebuyBtn.hidden = false;
+      els.rebuyBtn.disabled = !!inactivityExit || guestReplayPending || unavailable;
+      els.rebuyBtn.textContent = guestReplayPending
+        ? (pl ? 'Przygotowujemy Twój stół…' : 'Setting up your table…')
+        : (pl ? 'Zagraj znów za darmo' : 'Play again for free');
+      els.guestInvite.hidden = false;
+      els.rebuyLobbyBtn.disabled = els.guestSignIn.disabled = !!inactivityExit || guestReplayPending;
+      els.rebuyLobbyBtn.textContent = pl ? 'Wróć do lobby' : 'Return to lobby';
+      var auth = getAuthApi();
+      var google = auth && auth.isGoogleEnabled && auth.isGoogleEnabled();
+      els.guestInviteCopy.textContent = google
+        ? (pl ? 'Zaloguj się przez Google lub załóż darmowe konto, żeby grać online i zdobywać nagrody.' : 'Sign in with Google or create a free account to play online and earn rewards.')
+        : (pl ? 'Zaloguj się lub załóż darmowe konto, żeby grać online i zdobywać nagrody.' : 'Sign in or create a free account to play online and earn rewards.');
+      return;
+    }
+    if (els.rebuyPanel.dataset.guest){
+      delete els.rebuyPanel.dataset.guest;
+      els.rebuyBalance.hidden = false;
+      els.guestInvite.hidden = true;
+      els.rebuyLobbyBtn.textContent = 'Return to lobby';
+    }
     var show = ((outOfChips && playerState.canRebuy === true) || (waiting && !!rebuyOperation)) && !rebuyPanelDismissed;
     if (els.rebuyBtn) els.rebuyBtn.hidden = waiting;
     if (inactivityExit) {
@@ -6794,6 +6858,17 @@
     return wsClient[methodName](payload || {}, requestId || null);
   }
 
+  // The guest ACK and playable hand can arrive in either order. Never infer a
+  // restart from a tap, reconnect, or the token returned by the lobby.
+  var replayAwaitingHand = false;
+  function observeReplayHand(){
+    if (replayAwaitingHand && isGuestMode && hasActiveHand() && deriveCurrentSeat()
+        && currentPlayerStatus() === 'ACTIVE' && !state.reconnectGate){
+      replayAwaitingHand = false;
+      window.PokerEvents?.('poker_replay_ready');
+    }
+  }
+
   function beginJoinOperation(payload, options){
     if (inactivityExit) return Promise.reject(new Error('removed_for_inactivity'));
     if (isViewOnlyMode()) return Promise.reject(new Error(viewOnlyAccess.reason || 'buy_in_tier_locked'));
@@ -6810,7 +6885,16 @@
     persistPendingJoin();
     setError('');
     setJoinOperationPhase(joinOperation.phase);
+    var generation = liveModeGeneration;
     var promise = sendCommand('sendJoin', payload, requestId).then(function(result){
+      if (generation !== liveModeGeneration) return result;
+      if (!opts.resume && opts.source !== 'reconnect' && payload.guestJoinIntent !== 'resume'){
+        window.PokerEvents?.('poker_join');
+        if (isGuestMode && currentGuestSession && currentGuestSession.replay && payload.guestJoinIntent === 'create'){
+          replayAwaitingHand = true;
+          observeReplayHand();
+        }
+      }
       if (joinOperation.requestId !== requestId) return result;
       clearPendingJoin();
       joinOperation.requestId = null;
@@ -6885,12 +6969,17 @@
     els.leaveConfirmModal.hidden = false;
   }
 
-  function handleAction(actionType, amount){
+  function handleAction(actionType, amount, allIn){
     if (!actionType) return Promise.resolve();
     if (state.reconnectGate) return Promise.resolve();
     var payload = { handId: state.handId || null, action: actionType };
     if (Number.isFinite(amount)) payload.amount = Math.trunc(amount);
     setError('');
+    // All-in may be encoded on the wire as a call, bet or raise.
+    var actionEvent = allIn ? 'poker_all_in' : {
+      FOLD: 'poker_fold', CALL: 'poker_call', CHECK: 'poker_check', BET: 'poker_bet', RAISE: 'poker_raise'
+    }[actionType];
+    if (actionEvent) window.PokerEvents?.(actionEvent);
     return sendCommand('sendAct', payload).then(function(){
       state.statusText = 'Action sent';
       renderInfoPanel();
@@ -6910,6 +6999,7 @@
       allInPlan: resolveAllInPlan(allowed),
       amountBounds: resolveAmountBounds(resolveAmountAction(allowed), resolveStack(state.currentUserId))
     };
+    var allIn = queuedPreaction.slot === 'allIn';
     var nextAction = resolveQueuedPreactionExecution(liveState);
     if (!nextAction && queuedPreaction && queuedPreaction.slot === 'amount' && queuedPreaction.action === liveState.amountAction && liveState.amountBounds){
       var queuedAmountValue = queuedPreaction.amount;
@@ -6920,7 +7010,7 @@
     clearQueuedPreaction();
     if (!nextAction || !nextAction.action) return;
     queuedPreactionInFlight = true;
-    handleAction(nextAction.action, nextAction.amount == null ? undefined : nextAction.amount).then(function(){
+    handleAction(nextAction.action, nextAction.amount == null ? undefined : nextAction.amount, allIn).then(function(){
       queuedPreactionInFlight = false;
       renderControls();
     });
@@ -7083,6 +7173,116 @@
     var opener = socialSettingsOpener;
     socialSettingsOpener = null;
     if (restoreFocus && wasOpen && opener && typeof opener.focus === 'function') opener.focus();
+  }
+
+  // Built only from the validated settlement presentation the winner banner uses; cards only if shown at showdown.
+  function buildHandHistoryEntry(reveal, reason){
+    var presentation = reveal && reveal.settlementPresentation;
+    if (!presentation || presentation.valid !== true || !presentation.handId) return null;
+    // Only the hand this reveal belongs to (no mixing of a previous settlement with the next hand's board).
+    if (reveal.handId && presentation.handId !== reveal.handId) return null;
+    var allFolded = String(reason || '').trim().toLowerCase() === 'all_folded';
+    var board = Array.isArray(reveal.communityCards) ? reveal.communityCards.slice(0, 5) : [];
+    var winners = Object.keys(presentation.byUserId || {}).map(function(userId){
+      var amount = (presentation.byUserId[userId] || []).reduce(function(sum, award){ return sum + (award.kind === 'return' ? 0 : award.amount); }, 0);
+      var hole = reveal.revealedShowdownCardsByUserId && reveal.revealedShowdownCardsByUserId[userId];
+      var label = null;
+      if (!allFolded && Array.isArray(hole) && hole.length === 2 && board.length >= 3){
+        var best = evaluateViewerBestHand(hole.concat(board));
+        if (best && Array.isArray(best.cards) && best.cards.length === 5) label = formatViewerHandCategory(best.category);
+      }
+      return { name: resolveSettlementRecipientName(userId), amount: amount, hand: label };
+    }).filter(function(winner){ return winner.amount > 0; });
+    return {
+      handId: presentation.handId,
+      settledAt: presentation.settledAt,
+      // Contested pot only: returned uncalled bets are not part of the pot.
+      total: (presentation.pots || []).reduce(function(sum, pot){ return sum + (pot.kind === 'return' ? 0 : pot.amount); }, 0),
+      allFolded: allFolded,
+      board: board,
+      winners: winners
+    };
+  }
+
+  function recordHandHistory(reveal, reason){
+    var entry = buildHandHistoryEntry(reveal, reason);
+    if (!entry || handHistoryEntries.some(function(item){ return item.handId === entry.handId; })) return;
+    handHistorySequence += 1;
+    entry.sequence = handHistorySequence;
+    handHistoryEntries.unshift(entry);
+    if (handHistoryEntries.length > HAND_HISTORY_MAX) handHistoryEntries.length = HAND_HISTORY_MAX;
+    if (els.handHistoryPanel && !els.handHistoryPanel.hidden) renderHandHistory();
+  }
+
+  function appendHandHistoryBoard(container, cards){
+    cards.forEach(function(cardData, index){
+      var card = normalizeCard(cardData);
+      if (!card) return;
+      var span = document.createElement('span');
+      span.textContent = (index ? ' ' : '') + card.r + SUIT_SYMBOLS[card.s];
+      if (card.s === 'H' || card.s === 'D') span.className = 'poker-hand-history__red';
+      container.appendChild(span);
+    });
+  }
+
+  function renderHandHistory(){
+    if (!els.handHistoryList) return;
+    els.handHistoryList.textContent = '';
+    if (els.handHistoryEmpty) els.handHistoryEmpty.hidden = handHistoryEntries.length > 0;
+    handHistoryEntries.forEach(function(entry){
+      var item = document.createElement('li');
+      item.className = 'poker-hand-history__item';
+      var meta = document.createElement('div');
+      meta.className = 'poker-hand-history__meta';
+      var number = document.createElement('span');
+      var time = entry.settledAt ? new Date(entry.settledAt) : null;
+      number.textContent = '#' + entry.sequence + (time && !isNaN(time.getTime()) ? ' · ' + time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
+      var pot = document.createElement('span');
+      pot.textContent = tf('pokerHandHistoryPot', { amount: formatNumber(entry.total) }, 'Pot {amount} CH');
+      meta.appendChild(number);
+      meta.appendChild(pot);
+      item.appendChild(meta);
+      var board = document.createElement('div');
+      board.className = 'poker-hand-history__board';
+      if (entry.allFolded) board.textContent = t('pokerHandHistoryAllFolded', 'Everyone else folded');
+      else if (entry.board.length) appendHandHistoryBoard(board, entry.board);
+      item.appendChild(board);
+      entry.winners.forEach(function(winner){
+        var row = document.createElement('div');
+        row.className = 'poker-hand-history__winner';
+        var who = document.createElement('span');
+        who.textContent = winner.name;
+        if (winner.hand){
+          var hand = document.createElement('span');
+          hand.className = 'poker-hand-history__hand';
+          hand.textContent = ' · ' + winner.hand;
+          who.appendChild(hand);
+        }
+        var amount = document.createElement('span');
+        amount.textContent = '+' + formatNumber(winner.amount) + ' CH';
+        row.appendChild(who);
+        row.appendChild(amount);
+        item.appendChild(row);
+      });
+      els.handHistoryList.appendChild(item);
+    });
+  }
+
+  function closeHandHistoryPanel(restoreFocus){
+    if (!els.handHistoryPanel || els.handHistoryPanel.hidden) return;
+    els.handHistoryPanel.hidden = true;
+    if (els.handHistoryToggle) els.handHistoryToggle.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && els.handHistoryToggle && typeof els.handHistoryToggle.focus === 'function') els.handHistoryToggle.focus();
+  }
+
+  function toggleHandHistoryPanel(){
+    if (!els.handHistoryPanel) return;
+    if (!els.handHistoryPanel.hidden){ closeHandHistoryPanel(true); return; }
+    closeHandInfoPanel(false);
+    renderHandHistory();
+    els.handHistoryPanel.hidden = false;
+    if (els.handHistoryToggle) els.handHistoryToggle.setAttribute('aria-expanded', 'true');
+    if (els.handHistoryClose && typeof els.handHistoryClose.focus === 'function') els.handHistoryClose.focus();
   }
 
   function closeHandInfoPanel(restoreFocus){
@@ -7262,12 +7462,18 @@
   }
 
   function leaveAndReturnToLobby(destination){
+    if (guestReplayPending) return Promise.resolve(null);
+    if (isGuestMode && (guestReplayFailed || !isWsReady()) && !inactivityExit){
+      navigateToLobby();
+      return Promise.resolve(null);
+    }
     if (inactivityExit) return Promise.resolve(null);
     if (spectatorJoinIntroActive) cancelSpectatorJoinIntro(false);
     clearHeroGiftDemo();
     var leaveDestination = destination == null
       ? (pendingLeaveNavigation ? pendingLeaveDestination : '/poker/')
       : normalizeLeaveDestination(destination);
+    if (!pendingLeaveNavigation) window.PokerEvents?.('poker_leave');
     pendingLeaveDestination = leaveDestination;
     clearRebuyOperation();
     pendingLeaveNavigation = true;
@@ -7297,8 +7503,45 @@
     });
   }
 
+  function replayGuest(){
+    if (guestReplayPending || guestReplayFailed || pendingLeaveNavigation || !currentGuestSession ||
+        !isWsReady() || state.reconnectGate || currentPlayerStatus() !== 'OUT_OF_CHIPS') return;
+    var generation = liveModeGeneration;
+    var session = currentGuestSession;
+    var measured = window.PokerEvents?.('poker_replay_tap') === true;
+    guestReplayPending = true;
+    renderRebuyPanel();
+    // A queued leave or a snapshot cannot confirm that the old seat was released.
+    return sendCommand('sendLeave', { tableId: state.tableId }).then(function(){
+      if (generation !== liveModeGeneration || session !== currentGuestSession || inactivityExit) return;
+      var destination = normalizeLeaveDestination();
+      try {
+        var stored = JSON.parse(window.sessionStorage.getItem('poker:guestSession'));
+        if (stored && stored.token === session.token && stored.tableId === session.tableId &&
+            stored.expiresAt > Date.now() && isWsReady() && !state.reconnectGate){
+          var nonce = window.crypto.randomUUID();
+          window.sessionStorage.setItem('poker:guestReplay', JSON.stringify({
+            measured: measured, tableId: session.tableId, nonce: nonce, until: Date.now() + 30000
+          }));
+          destination += '?guestReplay=' + nonce;
+        }
+      } catch (_err){} // Storage unavailable. The lobby still offers manual guest play.
+      window.location.replace(destination);
+    }).catch(function(){
+      if (generation !== liveModeGeneration || session !== currentGuestSession) return;
+      guestReplayPending = false;
+      window.PokerEvents?.('poker_replay_error');
+      guestReplayFailed = true;
+      renderRebuyPanel();
+    });
+  }
+
   function requestManualRebuy(source){
     if (inactivityExit) return false;
+    if (isGuestMode){
+      if (source !== 'auto') return replayGuest();
+      return;
+    }
     var requestedSource = normalizeRebuySource(source);
     if (!state.playerState || state.playerState.canRebuy !== true) return Promise.resolve();
     if (requestedSource === 'auto' && currentTableBuyIn() == null) return Promise.resolve();
@@ -7332,6 +7575,7 @@
   }
 
   function maybeTriggerAutoRebuy(){
+    if (isGuestMode) return;
     var playerState = state.playerState || null;
     if (!rebuyOperation) rebuyOperation = loadPendingRebuy();
     if (!isAutoRebuyEnabled()) return;
@@ -7483,6 +7727,7 @@
     });
     if (els.rebuyBtn) els.rebuyBtn.addEventListener('click', requestManualRebuy);
     if (els.rebuyLobbyBtn) els.rebuyLobbyBtn.addEventListener('click', leaveAndReturnToLobby);
+    if (els.guestSignIn) els.guestSignIn.addEventListener('click', openSignIn);
     if (els.rebuyWatchBtn) els.rebuyWatchBtn.addEventListener('click', function(){
       rebuyPanelDismissed = true;
       renderRebuyPanel();
@@ -7517,7 +7762,7 @@
     if (els.allInBtn) els.allInBtn.addEventListener('click', function(){
       var plan = resolveAllInPlan(getAllowedActions());
       if (!plan) return;
-      handleAction(plan.type, plan.amount == null ? undefined : plan.amount);
+      handleAction(plan.type, plan.amount == null ? undefined : plan.amount, true);
     });
     buildReactionMenu();
     if (els.reactionBtn) els.reactionBtn.addEventListener('click', function(){
@@ -7533,7 +7778,10 @@
         els.reactionHistoryList.scrollTop = els.reactionHistoryList.scrollHeight;
       }
     });
-    if (els.handInfoToggle) els.handInfoToggle.addEventListener('click', toggleHandInfoPanel);
+    if (els.handInfoToggle) els.handInfoToggle.addEventListener('click', function(){ closeHandHistoryPanel(false); toggleHandInfoPanel(); });
+    if (els.handHistoryToggle) els.handHistoryToggle.addEventListener('click', toggleHandHistoryPanel);
+    if (els.handHistoryClose) els.handHistoryClose.addEventListener('click', function(){ closeHandHistoryPanel(true); });
+    if (els.handHistoryPanel) els.handHistoryPanel.addEventListener('keydown', function(event){ if (event.key === 'Escape') closeHandHistoryPanel(true); });
     if (els.handInfoClose) els.handInfoClose.addEventListener('click', function(){ closeHandInfoPanel(true); });
     if (els.reactionBubblesPreference) els.reactionBubblesPreference.addEventListener('change', function(){ updateSocialPreference('reactionBubblesEnabled', els.reactionBubblesPreference.checked); });
     if (els.reactionHistoryPreference) els.reactionHistoryPreference.addEventListener('change', function(){ updateSocialPreference('reactionHistoryEnabled', els.reactionHistoryPreference.checked); });
@@ -7657,6 +7905,11 @@
     els.reactionHistoryPanel = document.getElementById('pokerReactionHistoryPanel');
     els.reactionHistoryList = document.getElementById('pokerReactionHistoryList');
     els.handInfoToggle = document.getElementById('pokerHandInfoToggle');
+    els.handHistoryToggle = document.getElementById('pokerHandHistoryToggle');
+    els.handHistoryPanel = document.getElementById('pokerHandHistoryPanel');
+    els.handHistoryClose = document.getElementById('pokerHandHistoryClose');
+    els.handHistoryList = document.getElementById('pokerHandHistoryList');
+    els.handHistoryEmpty = document.getElementById('pokerHandHistoryEmpty');
     els.handInfoPanel = document.getElementById('pokerHandInfoPanel');
     els.handInfoClose = document.getElementById('pokerHandInfoClose');
     els.leaveConfirmModal = document.getElementById('pokerV2LeaveConfirmModal');
@@ -7672,6 +7925,9 @@
     els.rebuyBalance = document.getElementById('pokerV2RebuyBalance');
     els.rebuyBtn = document.getElementById('pokerV2RebuyBtn');
     els.rebuyLobbyBtn = document.getElementById('pokerV2RebuyLobbyBtn');
+    els.guestInvite = document.getElementById('pokerGuestInvite');
+    els.guestInviteCopy = document.getElementById('pokerGuestInviteCopy');
+    els.guestSignIn = document.getElementById('pokerGuestSignIn');
     els.rebuyWatchBtn = document.getElementById('pokerV2RebuyWatchBtn');
     els.rebuyAccountLink = document.getElementById('pokerV2RebuyAccountLink');
     els.closedTableModal = document.getElementById('pokerV2ClosedTableModal');
@@ -7760,6 +8016,8 @@
     clearCelebration();
     resetWinStreakSession();
     liveModeGeneration += 1;
+    replayAwaitingHand = false;
+    guestReplayPending = guestReplayFailed = false;
     authenticatedPreflightGeneration += 1;
     stopSnapshotRecoveryTimer();
     stopTurnClock();
@@ -7897,6 +8155,7 @@
     startTurnClock();
     // 2. THEN capture the new generation (old = N, stop => N+1 stale, this => N+2 active).
     var gen = ++liveModeGeneration;
+    var reconnecting = false;
     if (preservingState){
       // Reconnect: keep the last applied authoritative state and raise a recovery gate.
       state.wsReady = false;
@@ -7951,7 +8210,9 @@
       var previousVisual = captureVisualSnapshot();
       var previousAccountSeat = deriveCurrentSeat();
       var previousAccountStack = previousAccountSeat ? resolveStack(state.currentUserId) : null;
+      var wasOut = currentPlayerStatus() === 'OUT_OF_CHIPS';
       mergeSnapshot(payload, frame);
+      if (!wasOut && currentPlayerStatus() === 'OUT_OF_CHIPS') window.PokerEvents?.('poker_bust');
       if (authoritativeSnapshot) suppressSettlementAnimationUntilAuthoritativeSnapshot = false;
       reconcileRebuyOperationFromSnapshot(authoritativeSnapshot);
       if (authoritativeSnapshot) state.hasAppliedAuthoritativeSnapshot = true;
@@ -7981,6 +8242,7 @@
       }
       // reconcileJoinOperationFromSnapshot() resets joinOperation.requestId; do not
       // run it right after the recovery gate already started a deferred join/rejoin.
+      observeReplayHand();
       if (!openedRecoveryGate) reconcileJoinOperationFromSnapshot(authoritativeSnapshot);
       maybeExecuteQueuedPreaction();
       render();
@@ -8010,6 +8272,18 @@
       },
       onStatus: function(status, info){
         if (gen !== liveModeGeneration) return;
+        if (status === 'reconnecting'){
+          reconnecting = true;
+          window.PokerEvents?.('poker_reconnect_attempt');
+        } else if (status === 'auth_ok' && reconnecting){
+          reconnecting = false;
+          window.PokerEvents?.('poker_reconnect_auth_ok');
+        } else if (status === 'failed'){
+          if (info && info.stage === 'auth') window.PokerEvents?.('poker_ws_auth_error');
+          else window.PokerEvents?.(reconnecting ? 'poker_reconnect_error' : 'poker_socket_error');
+        } else if (status === 'error' || status === 'command_error'){
+          window.PokerEvents?.('poker_protocol_error');
+        }
         if (['hello_ack', 'minting_token', 'authenticating', 'reconnecting', 'resync', 'failed', 'error', 'closed'].indexOf(status) !== -1){
           clearCelebration();
           clearHeroGiftDemo();
@@ -8064,6 +8338,7 @@
           renderInfoPanel();
           renderControls();
         } else if (status === 'command_result') {
+          if (info && info.status === 'rejected') window.PokerEvents?.('poker_rejected');
           if(info && info.reason==='terms_required')document.dispatchEvent(new CustomEvent('profile:terms-required'));
           syncClosedTableRedirectFromSignal(info && info.reason ? info.reason : null);
         } else if (status === 'resync'){
@@ -8287,6 +8562,9 @@
       allocatePotRecipients: allocatePotRecipients,
       classifySettlementPot: classifySettlementPot,
       buildSettlementPresentation: buildSettlementPresentation,
+      buildHandHistoryEntry: buildHandHistoryEntry,
+      recordHandHistory: recordHandHistory,
+      toggleHandHistoryPanel: toggleHandHistoryPanel,
       selectCelebrationForSettlement: selectCelebrationForSettlement,
       resolveCelebrationRoyalCards: resolveCelebrationRoyalCards,
       resolveCelebrationHand: resolveCelebrationHand,

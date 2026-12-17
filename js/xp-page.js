@@ -63,7 +63,7 @@
       applySnapshot();
       return;
     }
-    window.XP.refreshStatus()
+    window.XP.refreshStatus({ reuseCached: true })
       .then(() => applySnapshot())
       .catch(() => applySnapshot());
   }

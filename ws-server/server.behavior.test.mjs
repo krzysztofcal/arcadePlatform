@@ -30,7 +30,7 @@ import {
   resolvePokerLogPolicy,
   serializePokerLogPayload
 } from "./poker/observability/poker-log-policy.mjs";
-import { createPokerLogRuntimeControl } from "./poker/observability/poker-log-runtime-control.mjs";
+import { createPokerActivityCounters, createPokerLogRuntimeControl } from "./poker/observability/poker-log-runtime-control.mjs";
 import { buildBootstrappedPokerState } from "./poker/engine/poker-engine.mjs";
 import { loadBotClaimsRecoveryExecutorIfInactive } from "./poker/persistence/bot-claims-recovery-adapter.mjs";
 import {
@@ -776,6 +776,43 @@ test("poker log policy classifies every production WS poker event", async () => 
     [...catalogWithoutConditionalEvents].filter((eventName) => !sourceWithoutConditionalEvents.has(eventName)),
     []
   );
+});
+
+test("poker activity drains anonymous counters, excludes idle seats and emits only numeric windows at ERROR", () => {
+  let ms = 1000;
+  const counters = createPokerActivityCounters(() => ms);
+  const event = "ws_poker_activity_summary";
+  const control = createPokerLogRuntimeControl({ env: {} });
+  assert.equal(control.shouldEmit("ws_listening"), false);
+  const seats = [
+    { userId: "fresh", status: "OUT_OF_CHIPS" },
+    { userId: "idle", status: "OUT_OF_CHIPS" },
+    { userId: "bot", status: "OUT_OF_CHIPS", isBot: true },
+    { userId: "active", status: "ACTIVE" }
+  ];
+  const stacks = { fresh: 100, idle: 0, bot: 100, active: 100 };
+  counters.firstSettlement(seats, stacks, new Date(ms - 1).toISOString(), seats);
+  counters.firstSettlement(seats, stacks, new Date(ms).toISOString(), seats.slice(1, 3));
+  ms += 300000;
+  const idle = counters.drain();
+  assert.equal(idle.humanHands, 0);
+  assert.equal(idle.busts, 0);
+  assert.equal(control.shouldEmit(event, idle), true);
+  assert.equal(control.shouldEmit(event, { ...idle, tableId: "private" }), false);
+  assert.equal(control.shouldEmit(event, { ...idle, busts: "private" }), false);
+  counters.guestJoined();
+  counters.accountJoined();
+  counters.accepted(true);
+  counters.accepted(false);
+  counters.firstSettlement(seats, stacks, new Date(ms).toISOString(), seats);
+  counters.rejected();
+  counters.rejected();
+  ms += 300000;
+  assert.deepEqual(buildPokerLogPayload(event, counters.drain()), {
+    fromMs: 301000, toMs: 601000, guestJoins: 1, accountJoins: 1, busts: 1,
+    guestActions: 1, accountActions: 1, humanHands: 1, rejectedResults: 2, severity: "INFO", category: "gameplay"
+  });
+  assert.deepEqual(counters.drain(), { ...idle, fromMs: ms, toMs: ms });
 });
 
 test("poker log policy owns envelope metadata and preserves compatibility for unknown events", () => {
@@ -8191,9 +8228,12 @@ test("optimistic conflict restore to settled state still schedules delayed rollo
     const ws = await connectClient(port);
     await hello(ws);
     await auth(ws, makeHs256Jwt({ secret, sub: "seat_actor" }), "auth-conflict-settled");
-    sendFrame(ws, { version: "1.0", type: "table_join", requestId: "join-conflict-settled", ts: "2026-02-28T02:10:00Z", payload: { tableId } });
-    await nextMessageOfType(ws, "commandResult");
-    await nextMessageOfType(ws, "table_state");
+    const joinId = "join-conflict-settled";
+    const joinAck = nextCommandResultForRequest(ws, joinId);
+    const joinState = nextJoinTableState(ws, { requestId: joinId, tableId });
+    sendFrame(ws, { version: "1.0", type: "table_join", requestId: joinId, ts: "2026-02-28T02:10:00Z", payload: { tableId } });
+    const [joined] = await Promise.all([joinAck, joinState]);
+    assert.equal(joined.payload.status, "accepted");
     sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId: "snap-conflict-settled", ts: "2026-02-28T02:10:01Z", payload: { tableId, view: "snapshot" } });
     const baseline = await nextMessageOfType(ws, "stateSnapshot");
     const handId = baseline.payload.public.hand.handId;
@@ -8226,9 +8266,21 @@ test("optimistic conflict restore to settled state still schedules delayed rollo
     assert.equal(rejected.payload.status, "rejected");
     assert.equal(rejected.payload.reason, "conflict");
 
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId: "snap-conflict-settled-after", ts: "2026-02-28T02:10:03Z", payload: { tableId, view: "snapshot" } });
-    const rolledSnapshot = await nextMessageOfType(ws, "stateSnapshot");
+    // Observe the delayed rollover without requesting snapshots that could drive recovery.
+    const deadline = Date.now() + 3000;
+    for (;;) {
+      const row = (await readPersistedFile(filePath)).tables[tableId].stateRow;
+      if (row.version > nextVersion) break;
+      if (Date.now() >= deadline) {
+        assert.fail(`Rollover stalled at phase=${row.state.phase}, version=${row.version}, hand=${row.state.handId}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const requestId = "snap-conflict-settled-after";
+    sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId, ts: "2026-02-28T02:10:03Z", payload: { tableId, view: "snapshot" } });
+    const rolledSnapshot = await nextMessageForRequest(ws, { type: "stateSnapshot", requestId });
+    assert.ok(rolledSnapshot.payload.public.hand.handId);
+    assert.notEqual(rolledSnapshot.payload.public.hand.handId, handId);
     assert.equal(rolledSnapshot.payload.public.hand.status, "PREFLOP");
     assert.equal(rolledSnapshot.payload.stateVersion > nextVersion, true);
     ws.close();

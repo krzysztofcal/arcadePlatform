@@ -141,3 +141,28 @@ test("welcome bonus API exposes status and claim results for authenticated users
   assert.equal(JSON.parse(postRes.body).claimed, true);
   assert.deepEqual(calls, [["GET", AFTER_USER], ["POST", AFTER_USER]]);
 });
+
+test("legacy claimWelcomeBonus uses advisory lock inside beginSql and sees PROMO_BONUS welcome claims", async () => {
+  const queries = [];
+  const deps = createDeps();
+  const baseSql = deps.executeSql;
+  deps.beginSql = async (fn) => fn({
+    unsafe: async (query, params = []) => {
+      const text = String(query).toLowerCase().replace(/\s+/g, " ");
+      queries.push({ text, params });
+      if (text.includes("pg_advisory_xact_lock")) return [];
+      if (text.includes("from public.chips_transactions")) {
+        return [{ id: "promo-welcome-tx", created_at: "2026-12-14T00:00:00.000Z" }];
+      }
+      return baseSql(query, params);
+    },
+  });
+
+  const result = await claimWelcomeBonus(AFTER_USER, deps);
+  assert.equal(result.claimed, false);
+  assert.equal(result.alreadyClaimed, true);
+  assert.equal(result.reason, "already_claimed");
+  assert.equal(deps.posts.length, 0);
+  assert.ok(queries.some((q) => q.text.includes("pg_advisory_xact_lock") && q.params[0] === `welcome-bonus:${AFTER_USER}`));
+  assert.ok(queries.some((q) => q.text.includes("promo_bonus") && q.text.includes("campaign_type")));
+});

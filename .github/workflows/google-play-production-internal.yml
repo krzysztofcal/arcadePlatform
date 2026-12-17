@@ -1,19 +1,29 @@
-name: Google Play Production Internal
+name: Google Play Production Internal or Alpha
 
 on:
   workflow_dispatch:
     inputs:
+      track:
+        description: Testing track (must match the signed bundle request)
+        type: choice
+        options: [internal, alpha]
+        default: internal
       request:
-        description: Exact signed Production AAB and expected Internal version (JSON)
+        description: Exact signed Production AAB and expected track version (JSON)
         type: string
         required: true
   pull_request:
     paths:
       - '.github/workflows/google-play-production-internal.yml'
       - 'scripts/ops/play-stage-write.mjs'
+      - 'scripts/ops/play-alpha.mjs'
+      - 'tests/play-alpha.test.mjs'
       - 'scripts/ops/play-production-internal.mjs'
       - 'tests/play-production-internal.test.mjs'
       - 'scripts/www-release-actions.mjs'
+
+env:
+  PLAY_TRACK: ${{ inputs.track || 'internal' }}
 
 permissions:
   actions: read
@@ -31,7 +41,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: node --test tests/play-stage-write.test.mjs tests/play-production-internal.test.mjs
+      - run: node --test tests/play-alpha.test.mjs tests/play-stage-write.test.mjs tests/play-production-internal.test.mjs
   preflight:
     if: >-
       ${{ github.event_name == 'workflow_dispatch' && github.repository == 'krzysztofcal/arcadePlatform'

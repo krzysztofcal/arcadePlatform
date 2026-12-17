@@ -1,4 +1,4 @@
-name: Android Production AAB (unsigned)
+name: Android Release (build, sign, optional Google Play testing upload)
 
 on:
   workflow_dispatch:
@@ -19,14 +19,24 @@ on:
         description: Include Google Play supporter billing in the Production AAB (checkout stays disabled until backend activation)
         type: boolean
         default: false
+      track:
+        description: Google Play testing track to upload to after signing (none = build and sign only)
+        type: choice
+        options: [none, internal, alpha]
+        default: none
+      previousVersionCode:
+        description: versionCode currently live on that track (required unless track is none; 0 only for a first Alpha)
+        type: string
+        default: ''
 
 # Manual dispatch from main only: no pull_request trigger, so PR code never receives MOBILE_LOBBY_MUSIC_KEY here.
 permissions:
   contents: read
 
+# Never cancel a run that may be waiting for the OWNER's Google Play approval.
 concurrency:
   group: android-release-aab-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   release-aab:
@@ -106,6 +116,15 @@ jobs:
               process.exit(1);
             }
           '
+      - name: Cache Gradle dependencies and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: android-release-gradle-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/poker/package-lock.json', 'mobile/poker/android/**/*.gradle*', 'mobile/poker/android/**/gradle-wrapper.properties', 'mobile/poker/android/**/*.versions.toml') }}
+          restore-keys: |
+            android-release-gradle-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Build release bundle
         working-directory: mobile/poker/android
         run: |
@@ -329,17 +348,18 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
           test "$SOURCE_SHA" = "$EXPECTED_SHA"
           node --input-type=module -e '
-            import { environmentFailures, ownerApproved } from "./scripts/www-release-actions.mjs";
+            import { environmentFailures } from "./scripts/www-release-actions.mjs";
             const api = async path => {
               const r = await fetch("https://api.github.com/repos/krzysztofcal/arcadePlatform/" + path, { headers: { authorization: "Bearer " + process.env.GH_TOKEN, accept: "application/vnd.github+json" } });
               if (!r.ok) throw new Error("environment_api_" + r.status);
               return r.json();
             };
             if (process.env.GITHUB_REPOSITORY !== "krzysztofcal/arcadePlatform") throw new Error("repository_mismatch");
-            const failures = environmentFailures(await api("environments/android-signing"), await api("environments/android-signing/deployment-branch-policies"), "krzysztofcal");
-            if (failures.length) throw new Error(failures.join(","));
-            if (!ownerApproved(await api("actions/runs/" + process.env.GITHUB_RUN_ID + "/approvals"), "android-signing", "krzysztofcal")) throw new Error("owner_environment_approval_missing");
-            process.stdout.write("android-signing protected and approved by OWNER\n");
+            // #1560: main-only, no admin bypass; an OWNER reviewer is optional. The Google Play upload keeps its own OWNER approval.
+            const settings = await api("environments/android-signing"), branches = await api("environments/android-signing/deployment-branch-policies");
+            const withOwner = environmentFailures(settings, branches, "krzysztofcal"), withoutReviewer = environmentFailures(settings, branches, "krzysztofcal", true);
+            if (withOwner.length && withoutReviewer.length) throw new Error(withOwner.join(","));
+            process.stdout.write("android-signing protected (main only, no admin bypass)\n");
           '
       - uses: actions/download-artifact@v4
         with:
@@ -395,3 +415,74 @@ jobs:
           path: signed/
           if-no-files-found: error
           retention-days: 7
+
+  # #1560: optional upload of this run's signed bundle to an internal/alpha testing track. One OWNER approval (publish).
+  play-preflight:
+    needs: sign-aab
+    if: github.run_attempt == 1 && inputs.track != 'none'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      request: ${{ steps.request.outputs.request }}
+      digest: ${{ steps.preflight.outputs.digest }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PLAY_TRACK: ${{ inputs.track }}
+      PLAY_PREVIOUS_VERSION_CODE: ${{ inputs.previousVersionCode }}
+      SOURCE_SHA: ${{ inputs.sourceSha }}
+      MOBILE_VERSION_NAME: ${{ inputs.versionName }}
+      MOBILE_VERSION_CODE: ${{ inputs.versionCode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+      - id: request
+        name: Build the exact request from this run's signed artifact
+        run: node scripts/ops/play-production-internal.mjs request
+      - id: preflight
+        name: Verify the request and show it for OWNER approval
+        env:
+          PLAY_REQUEST: ${{ steps.request.outputs.request }}
+        run: node scripts/ops/play-production-internal.mjs preflight
+
+  play-publish:
+    needs: play-preflight
+    if: github.run_attempt == 1 && inputs.track != 'none'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: google-play-production-internal
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PLAY_TRACK: ${{ inputs.track }}
+      PLAY_REQUEST: ${{ needs.play-preflight.outputs.request }}
+      PREFLIGHT_DIGEST: ${{ needs.play-preflight.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.1'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21.0.10+7.0.LTS'
+      - name: Download the pinned manifest verifier
+        run: curl --fail --silent --show-error --location 'https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar' --output "$RUNNER_TEMP/bundletool-all-1.18.3.jar"
+      - name: Verify OWNER approval and the signed Production bundle
+        run: node scripts/ops/play-production-internal.mjs prepare
+      - name: Recheck approval and live state, then perform the exact operation
+        env:
+          PLAY_PRODUCTION_INTERNAL_JSON: ${{ secrets.PLAY_PRODUCTION_INTERNAL_JSON }}
+        run: node scripts/ops/play-production-internal.mjs operate

@@ -4,7 +4,7 @@
 [build]
   # Generate build info before deploying
   # Command works for both root builds and landing/ subdirectory builds
-  command = "if [ -f scripts/generate-build-info.js ]; then node scripts/generate-build-info.js; else node ../scripts/generate-build-info.js; fi"
+  command = "if [ -f scripts/generate-build-info.js ]; then node scripts/generate-build-info.js && node scripts/build-poker-lobby-images.mjs; else node ../scripts/generate-build-info.js; fi"
   publish = "."
   functions = "netlify/functions"
   # #1159 PR5: Git builds of main (Production) are skipped; PR Previews and branch deploys still build.

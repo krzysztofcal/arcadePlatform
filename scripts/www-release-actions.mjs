@@ -10,6 +10,9 @@ const RUN = /^[1-9][0-9]{0,19}$/;
 const REPO = 'krzysztofcal/arcadePlatform';
 const AGENT = 'arcade-code-agent[bot]';
 const CANDIDATE_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+const QUEUE_READ_ATTEMPTS = 5;
+const QUEUE_READ_DELAY_MS = 4000;
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const fail = reason => { throw new Error(reason); };
 const command = (cmd, args) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 180000 });
@@ -116,10 +119,10 @@ function checkEnvironment(name, env, approval) {
   if (failures.length) fail(failures.join(','));
   if (approval && !agent && !ownerApproved(gh(`actions/runs/${env.GITHUB_RUN_ID}/approvals`), name, 'krzysztofcal')) fail('owner_environment_approval_missing');
 }
-export function checkCandidateQueue(runId, read = gh) {
+async function readCandidateQueueOnce(runId, read) {
   for (const workflow of ['www-candidate.yml', 'www-publish.yml']) {
     for (const status of ['queued', 'in_progress', 'waiting', 'pending', 'requested']) {
-      const result = read(`actions/workflows/${workflow}/runs?status=${status}&per_page=100`);
+      const result = await read(`actions/workflows/${workflow}/runs?status=${status}&per_page=100`);
       if (!Array.isArray(result?.workflow_runs) || !Number.isInteger(result.total_count)
         || result.total_count !== result.workflow_runs.length || result.total_count > 100) fail('release_queue_unknown');
       const ids = new Set();
@@ -129,6 +132,22 @@ export function checkCandidateQueue(runId, read = gh) {
         ids.add(run.id);
       }
       if (result.workflow_runs.some(run => String(run.id) !== runId)) fail('release_queue_conflict');
+    }
+  }
+}
+
+// GitHub's workflow run list can briefly lag behind a fresh dispatch and mismatch total_count; re-read the whole queue boundedly before STOP.
+export async function checkCandidateQueue(runId, read = gh, { attempts = QUEUE_READ_ATTEMPTS, delayMs = QUEUE_READ_DELAY_MS, sleep = pause } = {}) {
+  if (!Number.isInteger(attempts) || attempts < 1 || !Number.isFinite(delayMs) || delayMs < 0 || typeof sleep !== 'function') {
+    fail('release_queue_unknown');
+  }
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      await readCandidateQueueOnce(runId, read);
+      return;
+    } catch (error) {
+      if (error?.message !== 'release_queue_unknown' || attempt === attempts) throw error;
+      await sleep(delayMs);
     }
   }
 }
@@ -203,7 +222,7 @@ async function candidate(env) {
   const sha = env.REQUESTED_SHA || env.GITHUB_SHA;
   if (sha !== env.GITHUB_SHA || !SHA.test(sha)) fail('only_current_main_supported');
   if (env.GITHUB_ACTOR === AGENT) {
-    checkCandidateQueue(env.GITHUB_RUN_ID);
+    await checkCandidateQueue(env.GITHUB_RUN_ID);
     // Never silently build another unpublished candidate for this SHA; OWNER/agent must reconcile or fully verify reuse.
     await ensureNoExistingCandidate(sha, { verify: p => verifyCandidateSafety(p, env) });
   }
@@ -459,7 +478,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const workflow = operation === 'check-candidate' ? 'www-candidate' : 'www-publish';
       checkContext(workflow, env);
       checkEnvironment(operation === 'check-candidate' ? candidateEnvironment(env.GITHUB_ACTOR) : 'www-production', env, false);
-      if (operation === 'check-candidate' && env.GITHUB_ACTOR === AGENT) checkCandidateQueue(env.GITHUB_RUN_ID);
+      if (operation === 'check-candidate' && env.GITHUB_ACTOR === AGENT) return checkCandidateQueue(env.GITHUB_RUN_ID);
     } else if (operation === 'record-chain') return recordChain(env.CHAIN_RUN_ID, env.CHAIN_DESTINATION, env);
     else if (operation === 'candidate-cleanup') return candidateCleanup(env);
     else if (operation === 'candidate') return candidate(env);

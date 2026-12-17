@@ -10,6 +10,8 @@
   let chipHasHydratedValue = false;
   let chipRequestGeneration = 0;
   let chipIdentityUserId = null;
+  let chipPublishSeq = 0;
+  let chipLastPublishedAt = 0;
   let welcomeBonusInFlight = null;
   let welcomeBonusRequestGeneration = 0;
   let welcomeBonusRefreshQueued = false;
@@ -296,7 +298,8 @@
     if (!badge || !amount) return;
     if (!isAuthed()) return;
     const loading = !!(options && options.loading);
-    amount.textContent = text || '';
+    const lockedByAnimation = !loading && amount.dataset && (amount.dataset.rewardCountLock === '1' || amount.dataset.xmasCountLock === '1');
+    if (!lockedByAnimation) amount.textContent = text || '';
     if (loading){
       badge.classList.add('chip-pill--loading');
       badge.setAttribute('aria-busy', 'true');
@@ -390,6 +393,8 @@
     chipHasHydratedValue = false;
     invalidateWelcomeBonusBadge();
     chipIdentityUserId = userId;
+    chipPublishSeq += 1;
+    chipLastPublishedAt = 0;
     const contextMatches = !expectedUserId || (context && context.userId === expectedUserId);
     if (!contextMatches || !hydrateChipBadge()) setChipBadge('', { loading: true });
   }
@@ -410,6 +415,8 @@
       chipRequestGeneration += 1;
       chipInFlight = null;
       chipIdentityUserId = null;
+      chipPublishSeq += 1;
+      chipLastPublishedAt = 0;
       chipHasHydratedValue = false;
       hideChipBadge();
       invalidateWelcomeBonusBadge();
@@ -549,8 +556,15 @@
     if (chipInFlight){ return chipInFlight; }
     if (!chipHasHydratedValue) setChipBadge('', { loading: true });
     const requestGeneration = chipRequestGeneration;
+    const startSeq = chipPublishSeq;
+    const startAt = Date.now();
     const ui = window.UserUiState;
     const uiContext = ui && typeof ui.getActiveContext === 'function' ? ui.getActiveContext() : null;
+    function isSnapshotFresher(){
+      if (chipPublishSeq !== startSeq || chipLastPublishedAt > startAt) return false;
+      const uiAppliedAt = ui && typeof ui.getAppliedAt === 'function' ? Number(ui.getAppliedAt('chips')) : 0;
+      return !(Number.isFinite(uiAppliedAt) && uiAppliedAt > startAt);
+    }
     chipInFlight = (async function(){
       let timeoutId = null;
       try {
@@ -580,11 +594,11 @@
             if (uiContext && ui && typeof ui.isCurrent === 'function' && !ui.isCurrent(uiContext.userId, uiContext.generation)) return;
             const raw = balance && balance.balance != null ? Number(balance.balance) : null;
             const value = Number.isFinite(raw) ? raw : null;
-            renderChipBadgeBalance(value);
+            if (isSnapshotFresher()) renderChipBadgeBalance(value);
           } else {
             if (requestGeneration !== chipRequestGeneration) return;
             if (uiContext && ui && typeof ui.isCurrent === 'function' && !ui.isCurrent(uiContext.userId, uiContext.generation)) return;
-            renderChipBadgeBalance(snapshot ? snapshot.balance : null);
+            if (isSnapshotFresher()) renderChipBadgeBalance(snapshot ? snapshot.balance : null);
             renderPokerBadge(snapshot ? snapshot.poker : null);
           }
         } else {
@@ -593,7 +607,7 @@
           if (uiContext && ui && typeof ui.isCurrent === 'function' && !ui.isCurrent(uiContext.userId, uiContext.generation)) return;
           const raw = balance && balance.balance != null ? Number(balance.balance) : null;
           const value = Number.isFinite(raw) ? raw : null;
-          renderChipBadgeBalance(value);
+          if (isSnapshotFresher()) renderChipBadgeBalance(value);
         }
       } catch (err){
         if (timeoutId){ clearTimeout(timeoutId); timeoutId = null; }
@@ -664,17 +678,100 @@
     resolveInitialAuth();
   }
 
+  const welcomeFxShownUsers = Object.create(null);
+
+  function claimWelcomeFxOnce(userId){
+    if (!userId) return false;
+    var key = String(userId);
+    if (welcomeFxShownUsers[key]) return false;
+    var storageKey = 'arcade:welcome-fx:' + key;
+    try {
+      if (win.localStorage && typeof win.localStorage.getItem === 'function' && win.localStorage.getItem(storageKey) === '1'){
+        welcomeFxShownUsers[key] = true;
+        return false;
+      }
+      welcomeFxShownUsers[key] = true;
+      if (win.localStorage && typeof win.localStorage.setItem === 'function'){
+        win.localStorage.setItem(storageKey, '1');
+      }
+    } catch (_err){
+      welcomeFxShownUsers[key] = true;
+    }
+    return true;
+  }
+
   function wireChipEvents(){
     if (!doc || typeof doc.addEventListener !== 'function') return;
     doc.addEventListener('ui:visible', refreshChipBadge);
-    doc.addEventListener('chips:tx-complete', function(){
+    doc.addEventListener('chips:tx-complete', function(event){
+      const detail = event && event.detail;
+      const raw = detail && detail.account && detail.account.balance != null
+        ? detail.account.balance
+        : (detail && detail.balance != null ? detail.balance : null);
+      const usable = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '');
+      const balance = usable ? Number(raw) : null;
+      if (Number.isSafeInteger(balance) && balance >= 0){
+        chipPublishSeq += 1;
+        chipLastPublishedAt = Math.max(chipLastPublishedAt, Date.now());
+        renderChipBadgeBalance(balance, 'ready');
+        chipRequestGeneration += 1;
+        chipInFlight = null;
+      }
       refreshChipBadge();
       invalidateWelcomeBonusBadge();
       refreshWelcomeBonusBadge({ force: true });
     });
+    doc.addEventListener('profile:terms-accepted', function(event){
+      if (!isAuthed()) return;
+      var detail = event && event.detail;
+      if (detail && detail.userId && chipIdentityUserId && detail.userId !== chipIdentityUserId) return;
+      var welcome = detail && detail.welcome && typeof detail.welcome === 'object' ? detail.welcome : null;
+      var outcome = welcome && welcome.outcome;
+      if (outcome === 'granted'){
+        invalidateWelcomeBonusBadge();
+        var welcomeAmount = Number.isSafeInteger(Number(welcome.amount)) && Number(welcome.amount) > 0 ? Number(welcome.amount) : null;
+        var welcomeBalance = Number.isSafeInteger(Number(welcome.balance)) && Number(welcome.balance) >= 0 ? Number(welcome.balance) : null;
+        var fxUserId = (detail && detail.userId) ? String(detail.userId) : chipIdentityUserId;
+        var fx = null;
+        if (welcomeAmount && fxUserId && win.ArcadeRewardFx && typeof win.ArcadeRewardFx.start === 'function' && claimWelcomeFxOnce(fxUserId)){
+          fx = win.ArcadeRewardFx.start(null, { sound: 'bonus_coins' });
+        }
+        if (welcomeBalance !== null){
+          chipPublishSeq += 1;
+          chipLastPublishedAt = Math.max(chipLastPublishedAt, Date.now());
+          renderChipBadgeBalance(welcomeBalance);
+          if (window.UserUiState && typeof window.UserUiState.publish === 'function'){
+            var uiContext = typeof window.UserUiState.getActiveContext === 'function' ? window.UserUiState.getActiveContext() : null;
+            if (uiContext && uiContext.userId && (!detail.userId || uiContext.userId === detail.userId)){
+              window.UserUiState.publish(uiContext.userId, 'chips', { balance: welcomeBalance }, Date.now());
+            }
+          }
+        }
+        if (fx){
+          fx.confirm({ amount: welcomeAmount, balance: welcomeBalance });
+          if (typeof win.ArcadeRewardFx.showToast === 'function'){
+            var amountText = Math.trunc(welcomeAmount).toLocaleString();
+            var welcomeMsg = (win.I18N && typeof win.I18N.format === 'function' && win.I18N.format('welcomeBonusAutoGranted', { amount: amountText }))
+              || ('Welcome Bonus: +' + amountText + ' CH added to your account.');
+            win.ArcadeRewardFx.showToast(welcomeMsg);
+          }
+        }
+        refreshChipBadge();
+        refreshWelcomeBonusBadge({ force: true });
+      } else if (outcome === 'already_claimed' || outcome === 'unknown'){
+        refreshChipBadge();
+        invalidateWelcomeBonusBadge();
+        refreshWelcomeBonusBadge({ force: true });
+      }
+    });
     if (window.UserUiState && typeof window.UserUiState.onChange === 'function'){
       window.UserUiState.onChange(function(detail){
-        if (detail && detail.slice === 'chips' && detail.value) renderChipBadgeBalance(detail.value.balance, 'ready');
+        if (detail && detail.slice === 'chips' && detail.value){
+          chipPublishSeq += 1;
+          const ts = Number(detail.confirmedAt);
+          chipLastPublishedAt = Number.isSafeInteger(ts) && ts > chipLastPublishedAt ? ts : Math.max(chipLastPublishedAt, Date.now());
+          renderChipBadgeBalance(detail.value.balance, 'ready');
+        }
       });
     }
   }
@@ -688,7 +785,42 @@
     setTimeout(tryWireAuthBridge, 250);
   }
 
+  function isChristmasWindowActive(){
+    try {
+      if (win.ArcadeSeasonal && typeof win.ArcadeSeasonal.isChristmas === 'function'){
+        return !!win.ArcadeSeasonal.isChristmas();
+      }
+      var search = win.location && typeof win.location.search === 'string' ? win.location.search : '';
+      var match = /[?&]xmas=([^&#]*)/.exec(search);
+      if (match){
+        var raw = decodeURIComponent(match[1]);
+        if (raw === '1') return true;
+        if (raw === '0') return false;
+      }
+      return Date.now() <= Date.parse('2027-01-06T23:59:59+01:00');
+    } catch (_err){
+      return false;
+    }
+  }
+
+  function ensureSeasonalChristmas(){
+    try {
+      if (!isChristmasWindowActive()) return;
+      if (win.ArcadeSeasonal || win.__xmasScriptInjected) return;
+      if (doc.querySelector && doc.querySelector('script[src*="js/seasonal/christmas.js"]')) return;
+      var container = doc.head || doc.documentElement || doc.body;
+      if (!container || typeof doc.createElement !== 'function') return;
+      win.__xmasScriptInjected = true;
+      var script = doc.createElement('script');
+      script.src = '/js/seasonal/christmas.js';
+      script.defer = true;
+      script.setAttribute('data-xmas-loader', 'topbar');
+      container.appendChild(script);
+    } catch (_err){}
+  }
+
   tryWireAuthBridge();
+  ensureSeasonalChristmas();
 
   if (doc.readyState === 'loading'){
     doc.addEventListener('DOMContentLoaded', function(){

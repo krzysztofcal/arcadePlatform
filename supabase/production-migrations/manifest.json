@@ -1277,6 +1277,19 @@
         "20261207093000",
         "20261207163000"
       ]
+    },
+    {
+      "file": "20261216170000_poker_missions_production.sql",
+      "purpose": "#798 daily poker missions and dedicated reward type, disabled. Separate exact-file OWNER GO required.",
+      "sha256": "aafcd96210d4e2d79553806ea09403186d24c77bfc6975c0c3745c9216b99f4f",
+      "prerequisites": [
+        "20261210120000_play_support_production.sql",
+        "20261216085029_app_compat_policy"
+      ],
+      "source_versions": [
+        "20261216150000",
+        "20261216160000"
+      ]
     }
   ],
   "provenance_rules": [
@@ -1285,6 +1298,13 @@
     "Manifest entries classify every current main migration; new unclassified files fail the repository guard."
   ],
   "forward_only": [
+    {
+      "file": "20261217010000_runtime_switches.sql",
+      "version": "20261217010000",
+      "sha256": "364cb0cb0e4402c5c18d807e285ed77e22b698ca785bebf7103b87d0ca989595",
+      "category": "needs-production-equivalent",
+      "purpose": "#1324 Private runtime photo switch. Use identical SQL after separate Stage and Production approval."
+    },
     {
       "file": "20261018184941_account_self_deletion_v2.sql",
       "version": "20261018184941",
@@ -1571,6 +1591,48 @@
       "sha256": "90852f2844b3745061010d386bb4a18966833fde085174db91908027dba6d0bd",
       "category": "needs-production-equivalent",
       "purpose": "#1285 monotonic token key version upgrade on inbox enqueue. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261216120000_app_compat_policy.sql",
+      "version": "20261216120000",
+      "sha256": "acbb5c5862b01c06156133560d9f26f15c45b4d0d6aca76c618ef5a208c4c545",
+      "category": "needs-production-equivalent",
+      "purpose": "#1554 dormant emergency version gate: private.app_compat_policy singleton with min_supported_version_code NULL (gate off). Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261216150000_poker_daily_missions.sql",
+      "version": "20261216150000",
+      "sha256": "613dd6937738eb5b51dfca8864087ba35e1f2d60872fb6eb5cd2b1011e94dfb9",
+      "category": "needs-production-equivalent",
+      "purpose": "#798 daily missions: settings (disabled), catalog, per-user day/hand/all-claim tables, assign and record-hand functions. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261216160000_poker_mission_reward.sql",
+      "version": "20261216160000",
+      "sha256": "f56ebbb9147729a420a27191601b344123a53f23397f4885849175a23dc43008",
+      "category": "needs-production-equivalent",
+      "purpose": "#798 dedicated POKER_MISSION_REWARD ledger type. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261216200000_poker_achievements.sql",
+      "version": "20261216200000",
+      "sha256": "ce5f1868e5ec57aaefa033dcc6c39ac6e998b883a46017e6631497c729dbd6dd",
+      "category": "needs-production-equivalent",
+      "purpose": "#803 poker achievements: settings (disabled), catalog (15), player stats, achievements, hand guard and record-hand function. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261216210000_poker_settled_hand_progress.sql",
+      "version": "20261216210000",
+      "sha256": "b1688e03ac056c3c3b639e7954cdaa02de8744dfe4ad5adbf576e08655b08ec5",
+      "category": "needs-production-equivalent",
+      "purpose": "#798/#803 one database round trip per settled hand: private.poker_record_settled_hand wrapping the existing mission and achievement record functions in subtransactions. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261216230000_profile_revision.sql",
+      "version": "20261216230000",
+      "sha256": "a12390515508b677beb659152123faaeba8c9dea066044bebb5550dbcaa238a5",
+      "category": "needs-production-equivalent",
+      "purpose": "#1312 profile_revision on user_profiles, bumped by a trigger on every owner-visible change and explicitly for supporter badge changes. Additive. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }

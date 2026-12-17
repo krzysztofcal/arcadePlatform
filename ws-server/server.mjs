@@ -79,6 +79,7 @@ import { resolveSettledRevealDueAt } from "./poker/runtime/settled-reveal-timing
 import { loadBotClaimsRecoveryExecutorIfInactive } from "./poker/persistence/bot-claims-recovery-adapter.mjs";
 import { serializePokerLogPayload } from "./poker/observability/poker-log-policy.mjs";
 import {
+  createPokerActivityCounters,
   pokerLogRuntimeControl,
   setPokerLogRuntimeAuditLogger
 } from "./poker/observability/poker-log-runtime-control.mjs";
@@ -1208,6 +1209,12 @@ const botAutoplaySummaryTimer = setInterval(() => {
 }, botAutoplayLogSummaryMs);
 botAutoplaySummaryTimer.unref();
 
+const pokerActivity = createPokerActivityCounters();
+setInterval(() => {
+  const summary = pokerActivity.drain();
+  klogSafe("ws_poker_activity_summary", summary);
+}, 5 * 60_000).unref();
+
 function flushSuppressedTerminalJanitorSummary() {
   if (suppressedTerminalJanitorCountsByReason.size === 0) return;
   const countsByReason = Object.fromEntries(
@@ -2081,6 +2088,8 @@ function sendResumeAck(ws, connState, { requestId = null, tableId }) {
 }
 
 function sendCommandResult(ws, connState, { requestId = null, tableId = null, status, reason = null, ...result }) {
+  // Count rejection responses, including retries, without retaining request IDs.
+  if (status === "rejected") pokerActivity.rejected();
   const frame = {
     version: "1.0",
     type: "commandResult",
@@ -3095,6 +3104,10 @@ function preparePublishedSettlementReveal(tableId, tableSnapshot, nowMs = Date.n
   }
   const dueAt = nowMs + settledRevealMs;
   settlementRevealDeadlineByTableId.set(tableId, { handId, dueAt });
+  // This path runs once per published settlement, before recipient fan-out.
+  const settledState = tableManager.persistedPokerState(tableId);
+  pokerActivity.firstSettlement(tableSnapshot.seats, settledState?.handStartStacksByUserId,
+    tableSnapshot.handSettlement.settledAt, settledState?.handSeats);
   return { handId, dueAt };
 }
 
@@ -3141,7 +3154,7 @@ function collectTargetableWinnerUserIds(showdown) {
   const reason = typeof showdown.reason === "string" ? showdown.reason.trim().toLowerCase() : "";
   const pots = showdown.potsAwarded;
   if ((reason !== "all_folded" && reason !== "computed") || !Array.isArray(pots) || pots.length === 0) return null;
-  if (reason === "all_folded" && pots.length !== 1) return null;
+  if (reason === "all_folded" && pots.length > 2) return null;
 
   const targetableWinnerUserIds = new Set();
   for (let potIndex = 0; potIndex < pots.length; potIndex += 1) {
@@ -3159,6 +3172,9 @@ function collectTargetableWinnerUserIds(showdown) {
         && winners.length === 1
         && eligibleUserIds[0] === winners[0]) {
         kind = "main";
+      } else if (potIndex === 1 && winners.length === 1 && eligibleUserIds.length === 1
+        && pot.returnUserId === winners[0] && !targetableWinnerUserIds.has(winners[0])) {
+        kind = "return";
       }
     } else if (potIndex === 0) {
       if (eligibleUserIds.length >= 2) kind = "main";
@@ -5507,6 +5523,8 @@ wss.on("connection", (ws) => {
               });
               return joined;
             }
+            // Replay creates a fresh guest table too. Only the client knows the intent.
+            if (!runtimeExists) pokerActivity.guestJoined();
             const bootstrapped = tableManager.bootstrapHand(tableId, { nowMs: Date.now() });
             sendCommandResult(ws, connState, {
               requestId: frame.requestId ?? null,
@@ -5599,6 +5617,7 @@ wss.on("connection", (ws) => {
         })
       });
       if (joinResult?.accepted) void refreshTableGiftState(frame.__resolvedTableId).catch(() => {});
+      if (joinResult?.newHumanJoined === true) pokerActivity.accountJoined();
       if (joinResult?.newHumanJoined === true && Number.isInteger(joinResult.seatNo)) {
         runReactionObserverSafely("human_join", () => scheduleBotReactionCandidate(
           frame.__resolvedTableId,
@@ -6082,6 +6101,7 @@ wss.on("connection", (ws) => {
           restoreTableFromPersisted,
           broadcastResyncRequired,
           broadcastStateSnapshots,
+          onFreshAction: () => pokerActivity.accepted(isGuestSession(connState)),
           durableActionRequired: hasSupabaseDbUrl && !isGuestTableId(frame.__resolvedTableId),
           durableActionStore,
           scheduleSettledRollover: maybeScheduleSettledRollover,

@@ -197,8 +197,10 @@
     if (!validUserId(userId) || activeUserId !== userId || !Object.prototype.hasOwnProperty.call(MAX_AGE, slice)) return null;
     var normalized = normalize(slice, value);
     if (!normalized) return null;
-    var timestamp = Number(confirmedAt);
-    if (!Number.isSafeInteger(timestamp) || timestamp < 1) timestamp = Date.now();
+    var explicitTs = confirmedAt !== undefined && confirmedAt !== null ? Number(confirmedAt) : NaN;
+    var hasExplicitTs = Number.isSafeInteger(explicitTs) && explicitTs >= 1;
+    var timestamp = hasExplicitTs ? explicitTs : Date.now();
+    if (hasExplicitTs && appliedAt[slice] > timestamp) return null;
     var record = { version: VERSION, userId: userId, slice: slice, confirmedAt: timestamp, value: normalized };
     writeRecord(record);
     if (slice === 'profile') syncOfflineAvatar(userId, normalized);
@@ -355,6 +357,10 @@
     if (parsed && parsed.userId === userId) acceptExternal(parsed);
   });
 
-  window.UserUiState = { hydrate: hydrate, publish: publish, readActiveSlice: readActiveSlice, getActiveContext: getActiveContext, clearUser: clearUser, setAnonymous: setAnonymous, isCurrent: isCurrent, markSliceApplied: markSliceApplied, markActiveSliceApplied: markActiveSliceApplied, markRefreshFailed: markRefreshFailed, onChange: onChange, readPhoto: readPhoto, writePhoto: writePhoto, clearPhoto: clearPhoto };
+  function getAppliedAt(slice){
+    return Object.prototype.hasOwnProperty.call(appliedAt, slice) ? appliedAt[slice] : 0;
+  }
+
+  window.UserUiState = { hydrate: hydrate, publish: publish, readActiveSlice: readActiveSlice, getAppliedAt: getAppliedAt, getActiveContext: getActiveContext, clearUser: clearUser, setAnonymous: setAnonymous, isCurrent: isCurrent, markSliceApplied: markSliceApplied, markActiveSliceApplied: markActiveSliceApplied, markRefreshFailed: markRefreshFailed, onChange: onChange, readPhoto: readPhoto, writePhoto: writePhoto, clearPhoto: clearPhoto };
   klog('user_ui_state_ready', { version: VERSION });
 })();

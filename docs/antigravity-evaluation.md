@@ -339,6 +339,11 @@ than retrying indefinitely.
 - Quality: the lobby classifies tables as join, view or unavailable from the loaded progression data. The table screen gets a view-only mode (no Join, intro, auto-join or rejoin) with a notice, and there are EN/PL strings and 182/182 targeted tests. agy replaced the old locked-tier "Open"/Join assertions on purpose, because the contract changed. It did not check the Android render. The coordinator's screenshot from packaged assets showed that `mobile.css` loads before `poker.css`, so the view-only grid and the secondary button were overridden. The coordinator fixed this in `843a24a8` by moving four rules.
 - Independent review was agy-review (gemini-4-hydrogen-high), with one round and NO_FINDINGS. The reviewer and the author were both Antigravity, so this review was less independent than a Codex backup. Coordinator time was about 60 min, including screenshots and two Internal releases (estimate). Coordinator tokens unknown.
 
+### Guest replay rollout check · #1510 (Codex)
+
+- Antigravity checked compatibility from supplied context, with no edits. Accepted on the first attempt. Codex checked the baseline panel visibility condition and confirmed that disabling canRebuy would hide the lobby exit in that panel on old clients. Server switch deferred.
+- External elapsed time 18.278 s in parallel, no observed delay. Coordinator overhead estimated at one minute for inspection and verification. Worker-reported timing, both token counts and net savings unknown. No retries or rework.
+
 ### Attempt 39 — PR risk tiers and T0 gate, PRs #1499, #1500, #1501 (Claude Code)
 
 - Roles: implementation by Antigravity; coordination, review routing, integration and four small fixes by Claude Code (the `?` glob, two non-ASCII matching fixes, one guard test). Token figures are Antigravity CLI-reported totals.
@@ -358,3 +363,137 @@ than retrying indefinitely.
   - The fix commits then got an OWNER-requested Codex review (`gpt-6.3-astra`), three rounds: a P1 and a P2 in non-ASCII path matching, and a P2 in the guard test. The coordinator fixed them so that non-ASCII paths are never T0 and never treated as owned.
   - #1500 and #1501: one Claude Code round each, P0–P2 0.
 - Coordinator overhead: about 4 h, including the post-merge diagnosis and a squash-merge restack (estimate). Coordinator tokens unknown. The auto-mode classifier blocked the coordinator from editing the merge rules in `AGENTS.md`/`CLAUDE.md`, so that text stays with the OWNER.
+
+### Attempt 40 — #1512 automatic Welcome Bonus on first eligible onboarding (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/auto-welcome-1512`, two runs (implementation `387ead2c`, review follow-up `b427d5bb`). Both DONE without blockers.
+- Verified by the coordinator: server diff read in full (eligibility proof, `claimBonusCampaign` reuse with campaign type/policy pins, per-user advisory lock shared with legacy `claimWelcomeBonus`); related tests rerun locally, 142 pass, 2 skipped (need `CHIPS_MIGRATIONS_TEST_DB_URL`). No pre-existing assertion removed; the two changed assertions were agy's own from run 1 and were tightened. No fixture literals in production code. One go-gate denial (local `psql` probe).
+- Quality issues: run 1 left a double settle/emit after a failed POST and a duplicate campaign refresh on the account page (both P3, found by independent review round 1).
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 two P3 (accepted, fixed by agy), round 2 NO_FINDINGS.
+- Token usage (agy report): run 1 total 1,115,625 (input 999,605, output 116,020, thinking 67,123); run 2 total 1,205,089. Coordinator tokens unknown.
+- Run 3 (`adfaf12e`), after the OWNER's Stage test found 40001 "Account lifecycle busy" and an unresponsive-looking terms button: lifecycle lock via `assertAccountActive` in both claim paths, bounded 40001 retry, busy dialog buttons. Related tests 202 pass, 2 skipped. Review round 3 NO_FINDINGS (one agy-review parse error, retried once). Run 3 token usage unknown (the wrapper could not parse the report).
+- Lesson: local tests did not reproduce the trigger try-lock on a brand-new account; only the real Stage onboarding did.
+- Coordinator overhead about 1 h 15 min (estimate).
+
+### Attempt 41 — #1517 onboarding speed-up package 1 (A2, B1, B2, B3) (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/onboarding-perf-1517`, four runs: implementation (`606257a0`, `891cd281`, `7f28ab0a`, `b6d023d5`), backward-compat fix (`ca80c14d`), review round 1 fixes (`45e75e45`), review round 2 fixes (`417c2369`). All DONE without blockers.
+- Verified by the coordinator: diff read, related tests rerun locally (213 pass), no pre-existing assertion weakened (changed assertions moved to the new `welcome-auto` endpoint and got stricter).
+- Quality issues caught by the coordinator: B3 first broke installed Android 1.0.11/1.0.12, which never call `welcome-auto`; fixed by an opt-in `welcomeMode:"deferred"`. Caught by independent review: P2 pending check inside the terms transaction could silently roll back the receipt; P2 recovery flag stored before the response; two P3.
+- Finding: the ~1.1 s cold "JWT" time in Production was the first Postgres connection (account-active check), not verification; B2 only helps asymmetric tokens.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 one P2 + one P3, round 2 one P2 + one P3 (all accepted and fixed), round 3 NO_FINDINGS.
+- Token usage: see agy reports (runs 2–4 unknown where the wrapper could not parse). Coordinator overhead about 1 h 30 min (estimate).
+
+### Attempt 42 — #1517 B4 first-login request pile-up (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/first-login-b4-1517`, two runs (`7436710a`, review fixes `a903d4db`). DONE, no blockers. One go-gate denial (agy tried a local `psql` cluster; PGlite SQL tests ran instead).
+- Verified by the coordinator: production diff (~160 lines) read in full; related XP/UGC/UI tests 189/190 locally, the one failure (`tests/xp-overlay.test.mjs`) also fails on clean `main`; no assertion removed.
+- Root cause came from coordinator measurements on Stage (four parallel `calculate-xp` status calls of 10–16 s each with writes); agy implemented the plan without scope creep.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 two P3 (auth fast path user/TTL check, cache generation vs awards), fixed; round 2 NO_FINDINGS.
+- Token usage run 1: total 1,726,740 (input 1,613,756, output 112,984, thinking 83,330). Run 2 unknown. Coordinator overhead about 45 min (estimate).
+
+### Attempt 43 — #1525 WS restart gate waits on dbVersionMismatches while hands run (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/ws-gate-1525`, one run (`cca09c02`), DONE. Investigation first: the mismatch is a snapshot race in `buildNewHandsHoldStatus` (in-memory persisted version vs the DB read across three awaited queries) that converges once hands settle under hold; then an 8-line gate change, tests and runbook update.
+- Verified by the coordinator: diff read; gate tests 7/7 rerun locally; two assertions changed, both extended to include `dbVersionMismatches` (none weakened).
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 NO_FINDINGS.
+- Coordinator overhead about 30 min including the Production diagnosis (estimate). Token usage in the agy report.
+
+### Attempt 44 — #1511 web analytics inspection (Codex)
+
+- Antigravity read supplied excerpts only and made no edits. One pass in 18.606 s, measured externally. A shell separator typo caused a harmless missing-file warning while preparing excerpts. No retry.
+- Codex confirmed the second unfiltered Google tag configuration and missing withdrawal handling in the original code. The resulting fix covers both copies of the consent service. Estimated coordinator inspection and verification time was one minute, in parallel with other work. No observed delay. Worker-reported timing, both token counts and net savings unknown.
+
+### Attempt 44 — #1517 B5a fewer round trips in the automatic Welcome Bonus grant (Claude Code)
+- Delegation: agy CLI 1.5.30, `gemini-4-hydrogen-high`, branch `agy/welcome-b5a-1517`, two runs. Run 1 (`f92833a8`) also rewrote the shared ledger `postTransaction` (idempotency replay storage, account creation CTE, unlocked actor check) against the task's "only if provably equivalent" rule; the coordinator rejected it and run 2 (`0adf343c`) reverted `chips-ledger.mjs` to `main`.
+- Result: statements per `tryFirstWelcome` 26 → 12 (deletion off) and 33 → 19 (deletion on), measured on a disposable PostgreSQL 17 cluster.
+- Verified by the coordinator: diff read, related tests 105/105 locally, no assertion removed, lock key and order checked against `shared/account-deletion.mjs`.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 one P2 and one P3, both rejected with code evidence (default `requireAccountActive=true`; injected seam only). Loop stopped (all rejected).
+- Lesson: state "shared money path is off limits" explicitly in performance tasks.
+
+### Attempt 45 — #1314 stop pinning SRI of `profile-client.js` on active legal pages (Claude Code)
+- Delegation: agy CLI, `gemini-4-hydrogen-high`, branch `agy/legal-sri-1314`, one run (`1b71f70a`), DONE, zero go-gate denials.
+- Change: integrity attribute removed from the `/js/profile-client.js` tag in the four active legal aliases only (versioned files untouched); new guard test `tests/legal-shared-script-pin.guard.test.mjs` (in `test-all`) blocks pins in the aliases and in any version after Terms a5 / Privacy a12.
+- Verified by the coordinator: diff read in full; guard 3/3, `mobile-legal-packaging` 6/6, `public-profile-ui.contract` 15/15 and syntax check rerun locally; no assertion removed or weakened; no fixture values in production files.
+- Token usage: total 277,633 (input 259,301, output 18,332, thinking 11,986). Coordinator overhead about 15 min (estimate).
+
+### Attempt 46 — PR Risk Gate T0 lanes: docs, tests, frontend (Claude Code)
+- Delegation: agy CLI, `gemini-4-hydrogen-high`, branch `agy/pr-gate-t0-lanes`, three runs (`84a7a5c3` implementation, `332053c3` coordinator fixes: review trigger, extra DOM sinks, legal specs; `ae872815` review fixes: rename out of tests lane, CODEOWNERS directory variants, frontend patterns). DONE each run, zero go-gate denials.
+- Coordinator review caught that OWNER approval could never re-run the gate (missing `pull_request_review` trigger). The coordinator fixed review rounds 2–3 directly (frontend regexes, joined-line check).
+- Verified by the coordinator: diffs read in full; changed assertions were intentional reclassifications (`specs/foo/plan.md` T1→T0, consistency test widened, moved rename test) and none were weakened; `pr-risk-tier` 12/12, `release-train-report` 4/4, syntax check pass.
+- Independent review: agy-review `gemini-4-hydrogen-high`, round 1 three P1 + one P3, round 2 two P1, round 3 one P1; all accepted and fixed. Loop ended at 3 rounds. Residual risk accepted: obfuscated frontend code that a denylist cannot catch.
+- Token usage run 1: total 558,871 (input 455,417, output 103,454, thinking 75,052); runs 2–3 in the agy reports. Coordinator overhead about 1 h 15 min (estimate).
+
+### Attempt 47 — WS Preview automatic lane for SHAs already on main (Claude Code)
+- Delegation: agy CLI, `gemini-4-hydrogen-high`, branch `agy/ws-preview-main-auto`, one run (`8fd39978`), DONE. One go-gate denial: a harmless `rg` over VPS Admin docs was blocked by the "ssh/key" pattern; the work was not affected.
+- Change: validate decides the lane (`owner` or `agent-main`). `agent-main` requires agent actors, both repository variables and a SHA that `git merge-base --is-ancestor` confirms is on a fresh `origin/main`; the deploy job re-checks via the compare API. Environment `ws-preview-agent` must be main-only, with no reviewers and no admin bypass. The OWNER path is unchanged.
+- Verified by the coordinator: diff read; workflow guard 17/17 locally. The remote-shape guard has 1 environment-dependent failure (needs `sudo`), and that file was not changed. The two replaced assertions (`needs`, `environment`) were re-pinned to the new expressions; nothing was weakened.
+- Token usage: total 362,935 (input 318,244, output 44,691, thinking 30,671). Coordinator overhead about 25 min (estimate).
+
+### Attempt 48 — VPS Admin operations to install/revoke the ws-preview-agent SSH key (Claude Code)
+- Delegation: agy CLI, `gemini-4-hydrogen-high`, branch `agy/ws-preview-agent-key`, one run (`07be1abe`), DONE, zero go-gate denials.
+- Change: `ws-preview-agent-key-install` / `-revoke` in `infra/vps/ws-preview-isolation.py`. Both require the existing provisioned isolation, unchanged targets, the OWNER key baseline and sshd/sudo policy. The agent key line uses the identical forced command, and the write is atomic with backup and manifest; services are not touched. Isolation rollback also removes the agent line.
+- Coordinator: reviewed the root-level diff; committed the OWNER-generated public key (fingerprint `SHA256:qWYIRUdooNFwQaeldAVFm8spIFVukOsdmQwxLSRwCLc`) and replaced the placeholder assertion "file is empty" with a stricter format/distinctness check; `infra-vps-workflow.guard` 50/50, `tests/ws-preview-config.test.py` 62/62.
+- Token usage in the agy report. Coordinator overhead about 30 min (estimate).
+
+### Attempts 49–50 — #1549 Christmas Edition UI and profile easter egg (Claude Code)
+- Delegation: two parallel agy runs, `gemini-4-hydrogen-high`. A `agy/xmas-ui-1549` (`6f96257e`): snow with toggle, Santa hats for players, bots and dealer, winter table skin, lobby badge, window until 2027-01-06. B `agy/xmas-egg-1549` (`4e87a793`): hidden `easter_egg` campaign type reusing the bonus claim path, plus a profile snowflake (triple tap). DONE, zero go-gate denials.
+- Coordinator: diffs read. No ledger, escrow, migration, server-gameplay or `console.log` changes; no fixture values in production files; no assertion removed. Combined tests: seasonal 4/4, account-page 51/51, bonus-campaigns 19/19 + endpoint 6/6 + admin 10/10, home-bonuses 1/1, mobile-legal-packaging 6/6, poker-offline 31/31. The coordinator took the lobby/table screenshots at 390×844 and 1280×800 because agy reported none; the UI was correct apart from the dealer hat sitting slightly high on desktop.
+- Note: the offline bundle rebuild also refreshed a stale `game.generated.js` (supporter badge from main).
+- Token usage in the agy reports. Coordinator overhead about 50 min (estimate).
+- Follow-up run (`e13d0456`, OWNER request "every view"): `js/topbar.js` now loads the seasonal module on all ≈68 topbar pages (no versioned legal HTML edited); dealer hat lowered on desktop. Coordinator screenshots of home, account, terms, a game and the table at 390×844 and 1280×800 confirmed it, with no page errors; agy again reported no screenshots. Tests seasonal 6/6, topbar contract, packaging, offline and legal pin guards pass.
+
+### Attempt 51 — #1549 flying Santa sleigh easter egg (Claude Code)
+- Delegation: agy, `gemini-4-hydrogen-high`, branch `agy/xmas-egg-1549`, two runs on the same conversation. `a0c04029` replaced the profile snowflake with a site-wide catchable sleigh (excluded on game and table pages, reduced-motion peek, guest sign-in prompt, single claim on double tap). `c1396a16` added the OWNER schedule (~80% airborne until caught, then decorative every 4–6 min), a larger sprite, mirrored routes and the WebP slot. DONE, zero go-gate denials.
+- Coordinator: the agy SVG placeholder was not "HQ arcade", so the OWNER supplied ChatGPT art. The coordinator removed the red alpha halo (~150k low-alpha pixels), normalised alpha, trimmed and exported a 720px WebP (75 KB), and enlarged the phone size. Removed assertions were snowflake- and old-timing-specific and are replaced by sleigh equivalents (claim once, guest, reduced motion, 48px hit area). Tests: seasonal 13/13, account-page 51/51, poker-offline 31/31, packaging 6/6, topbar 32/32. The coordinator took the screenshots, because agy again reported none.
+- Follow-up run (`dffe20ff`, OWNER Production report: CH appeared only after ~20 s and reloads). Root cause found by the coordinator: `chips:tx-complete` made the topbar re-read the cached `ProfileClient` snapshot and overwrite the new balance. The fix publishes `account.balance` from the claim response immediately, invalidates the profile cache, adds freshness guards so stale reads cannot override newer balances (`UserUiState.getAppliedAt`), and replaces the chip flight with real chip sprites on curved paths plus a badge pulse and "+500 CH". Assertions were replaced with stricter ones. Tests: seasonal 13/13, topbar 33/33, chips cache, user-ui-state, account-page 51/51, packaging, offline, home-bonuses. Coordinator screenshots with a stubbed signed-in session show the topbar going 1k → 1.5k without reload.
+
+### Attempt 52 — #1522 shared optimistic reward animation, no bonus popups (Claude Code)
+- Delegation: agy, `gemini-4-hydrogen-high`, branch `agy/reward-fx-1522`, one run (`ab4ea9a4`), DONE, zero go-gate denials. Token usage: total 891,122 (input 731,576, output 159,546, thinking 65,978).
+- Change: new `js/reward-fx.js` (`ArcadeRewardFx.start/confirm/cancel` and an auto-closing toast), loaded on topbar pages and packaged for Android. It is used by the sleigh, home bonus campaigns, account bonuses and daily bonus, the lobby welcome and daily bonus, and the automatic Welcome Bonus. Bonus dialogs are replaced by the toast; no server or ledger change; no versioned legal file touched.
+- Verified by the coordinator: removed assertions were dialog-specific (intended) or moved to `tests/reward-fx.behavior.test.mjs` with stricter equivalents (exactly 16 real chip sprites, pulse, count lock, cleanup, reduced motion, cancel). The audio cue is still asserted. Eleven related test files plus poker-ui pass. A coordinator browser trace with a 1.5 s delayed claim shows chips in flight 350 ms after the tap while the server is pending, and the badge holding the old value until confirmation, then 1k → 1.5k with a pulse.
+
+### Attempt 53 — #1554 installed-app compatibility, Terms fallback, dormant version gate (Claude Code)
+- Delegation: not attempted. agy quota is exhausted until about 2026-12-20 (429 on the previous run), and Codex is also out of quota. The coordinator implemented the change and reviewed it itself; no independent AI review was available.
+- Change: additive-only rule in `AGENTS.md`/`REVIEW.md`/`skills.md`; `tests/app-api-contract.test.mjs`; Terms link falls back to `apiOrigin` when the APK lacks that version (`mobile/legal.js` manifest from the packager); `app-compat` function plus `private.app_compat_policy` (NULL by default) and a fail-open client check with a PL/EN update screen.
+- Verified: new contract test 4/4, plus a mutation check (`<` → `<=` fails the gate test). mobile-legal-packaging 6/6, mobile-poker-channel 35/35, preview 6/6, security 13/13, audio 10/10, csp-inline-hashes, db-stage-workflows guard 9/9. profile-phase-a has the same 2 environment-dependent failures with and without this change.
+- Token usage: unknown. Coordinator time about 1.5 h (estimate).
+
+### Attempts 54–55 — #1557 shared web lobby presentation; bonus top-bar lag and cash register sound (Claude Code)
+- Delegation: not attempted. agy (quota until ~2026-12-20) and Codex are out of quota. The coordinator implemented and self-reviewed both changes; no independent AI review was available.
+- #1557 (PR #1558): the web lobby uses the Android table cards and progress view on all screen sizes; the old English-only web roadmap was removed; the progress texts moved to the shared dictionary. Verified with poker-ui 4/4, reward-fx, i18n and the pin guard. Screenshots of Progress were taken on the Stage Deploy Preview (account B), and the table cards were rendered with the real CSS at 390×844 and 1280×800.
+- Bonus follow-up (OWNER test of 1.0.16): `ArcadeRewardFx.start` takes the known `amount` and an optional `sound`. When the chips land, the top bar counts up right away while the lock is held; the server balance settles it, and a refusal restores the previous balance. The cash register sound now plays for Account bonuses (daily, welcome, anniversary) and for the automatic Welcome Bonus. Verified with reward-fx 10/10 (new provisional test), account-page 51/51, topbar 33/33, seasonal 13/13, home-bonuses, poker-offline 31/31, mobile audio 10/10, packaging 6/6.
+- Token usage: unknown. Coordinator time about 2.5 h (estimate).
+
+### Attempt 56 — #1560 one Android Release workflow (Claude Code)
+- Delegation: not attempted. agy (quota until ~2026-12-20) and Codex are out of quota. The coordinator implemented and self-reviewed the change; no independent AI review was available.
+- Change: `android-release-aab.yml` gains `track`/`previousVersionCode` inputs plus `play-preflight` and `play-publish` jobs. The request is built from the run's own signed artifact (`play-production-internal.mjs request`), and `verifySource` accepts the still-running run. Signing accepts `android-signing` with or without an OWNER reviewer; the Play upload keeps its OWNER approval. Concurrency no longer cancels a run waiting for approval.
+- Verified: release tests 57/57 (play-production-internal including the new buildRequest/same-run cases, the mobile-poker-channel workflow guard, play-alpha, play-stage-write).
+- Token usage: unknown. Coordinator time about 1.5 h (estimate).
+
+### Attempt 57 — #798 daily missions, server part (PR A) (Claude Code)
+- Delegation: none. The OWNER said on 2026-12-16 that agy is unavailable and Claude does all the work. No independent AI review was available.
+- Change:
+  - migration with settings (off), catalog, per-user day/hand/all-claim tables, and the `poker_mission_assign`/`poker_mission_record_hand` functions;
+  - WS hook after a fresh `HAND_SETTLED` audit insert, in a savepoint;
+  - `poker-missions` Netlify function that reads missions and claims through `postTransaction`.
+- Verified:
+  - `tests/poker-missions.behavior.test.mjs` 6/6 on the real migration (PGlite);
+  - mutation check: removing the `source = 'human'` filter fails the test;
+  - ws persistence behaviour tests 139/139;
+  - db-stage guard and API contract 13/13;
+  - `check-db-migrations`.
+- Token usage: unknown. Coordinator time about 2 h (estimate).
+
+### Attempt 58 — #1115 hand history at the table, in-memory variant A (Claude Code)
+- Delegation: none (OWNER: Claude does all work; agy/Codex unavailable for this task). No independent AI review.
+- Change: a 📜 button next to Poker Hands and a panel with the last 20 finished hands of this table, kept in page memory only. Data comes from the same validated settlement presentation the winner banner uses. Hand ranks are shown only from cards revealed at showdown, never for all-folded hands, and returned uncalled bets are excluded from winnings. PL/EN texts; offline bundle rebuilt (SRI).
+- Verified: poker-settlement-presentation 18/18 (new hand-history test), poker-v2-live 180/180, poker-offline 31/31, packaging 6/6; screenshots at 390×844 and 1280×800 with the real CSS.
+- Token usage: unknown. Coordinator time about 1.5 h (estimate).
+
+### Attempt 59 — #803 achievements, server part (PR A) (Claude Code, Codex review)
+- Delegation: none (agy unavailable; OWNER: Claude implements, Codex reviews).
+- Change: migration (off; catalog of 15; stats, achievements and hand-guard tables; `poker_achievement_record_hand`); WS `achievement-progress.mjs` in its own savepoint after missions; `poker-achievements` API (read, seen, per-user rate limit, bankroll milestones on read, private); additive `profile-public` achievements.
+- Codex: 3 rounds, 9 findings, all accepted. They covered the odd-chip pot share, the rate limit, a real-SQL-error isolation test, the royal predicate against the real evaluator, the strict profile-public contract, the wins texts, the bankroll timestamp, and a one-snapshot read.
+- Verified: achievements 6/6 (PGlite, real migration and real evaluator); 2 mutation checks fail as expected; WS persistence and missions 145/145; contract 6/6; `check-db-migrations`.
+- Token usage: unknown. Coordinator time about 3 h (estimate).
+
+### 2026-12-16 · #1576 WS review · Codex coordinator
+- Round 1, agy 1.5.32 gemini-4-hydrogen-high, text only. HTTP 429 after 8 s measured, no findings available. First pass unusable, independent Codex fallback. No worker edits.
+- Coordinator preparation/check estimated 1 min. Overlapped test runs, added delay and worker-reported time unknown. Token use and savings unknown.

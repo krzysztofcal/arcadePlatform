@@ -1634,3 +1634,336 @@ test("dispatching chips:tx-complete calls fetchBalance", async () => {
   assert.equal(fetchBalanceCalls, 1, "dispatching chips:tx-complete must call fetchBalance");
   assert.equal(document.getElementById("chipBalanceValue").textContent, "100");
 });
+
+test("account welcome bonus handles pending, one-time granted confirmation, stale identity, and pending_recovery via GET", async () => {
+  const userId = "00000000-0000-4000-8000-000000000111";
+  let currentBalance = 0;
+  let campaignItems = [];
+  let balanceCalls = 0;
+  let campaignReads = 0;
+  let claims = 0;
+
+  const chipsClient = {
+    fetchBalance() {
+      balanceCalls += 1;
+      return Promise.resolve({ balance: currentBalance });
+    },
+    fetchLedger() {
+      return Promise.resolve({ items: [], nextCursor: null });
+    },
+    fetchBonusCampaigns() {
+      campaignReads += 1;
+      return Promise.resolve({ items: campaignItems });
+    },
+    claimBonusCampaign() {
+      claims += 1;
+      return Promise.resolve({ claimed: true, code: "welcome-2026", amount: 500 });
+    },
+  };
+
+  const { windowObj, document } = buildAccountReadContext(chipsClient);
+  const storage = new Map();
+  const context = vm.createContext({
+    window: windowObj,
+    document,
+    requestAnimationFrame: windowObj.requestAnimationFrame,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    CustomEvent: function (type, opts) {
+      this.type = type;
+      this.detail = opts && opts.detail;
+    },
+  });
+  vm.runInContext(source, context);
+  await flush();
+  await flush();
+  await flush();
+
+  // 1. Pending state while onboarding POST is in flight.
+  document.dispatchEvent({ type: "profile:welcome-pending", detail: { userId, pending: true } });
+  assert.equal(document.getElementById("welcomeBonusPanel").hidden, false);
+  assert.match(document.getElementById("welcomeBonusStatus").textContent, /Checking your Welcome Bonus/i);
+
+  // 2. Stale identity event is ignored.
+  document.dispatchEvent({
+    type: "profile:terms-accepted",
+    detail: { userId: "other-user", welcome: { outcome: "granted", code: "welcome-2026", amount: 500 } },
+  });
+  await flush();
+  assert.equal(document.getElementById("accountStatus").textContent, "Signed in.");
+
+  // 3. Matching identity granted outcome updates balance immediately from welcome.balance and hides panel while background reconcile runs.
+  let releaseBalance;
+  const heldBalance = new Promise((resolve) => { releaseBalance = resolve; });
+  const origFetchBalance = chipsClient.fetchBalance;
+  chipsClient.fetchBalance = () => {
+    balanceCalls += 1;
+    return heldBalance;
+  };
+  currentBalance = 500;
+  const beforeReads = campaignReads;
+  const beforeBalanceCalls = balanceCalls;
+  document.dispatchEvent({ type: "profile:welcome-pending", detail: { userId, pending: false } });
+  document.dispatchEvent({
+    type: "profile:terms-accepted",
+    detail: { userId, welcome: { outcome: "granted", code: "welcome-2026", amount: 500, balance: 500 } },
+  });
+  await flush();
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "500");
+  assert.equal(document.getElementById("welcomeBonusPanel").hidden, true);
+  assert.equal(document.getElementById("accountStatus").textContent, "Welcome Bonus: +500 CH added to your account.");
+  assert.equal(document.getElementById("accountStatus").dataset.tone, "success");
+  releaseBalance({ balance: currentBalance });
+  chipsClient.fetchBalance = origFetchBalance;
+  await flush();
+  await flush();
+  await flush();
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "500");
+  assert.equal(campaignReads, beforeReads + 1, "welcome-pending(false) + terms-accepted must trigger only one fetchBonusCampaigns");
+  assert.ok(balanceCalls > beforeBalanceCalls);
+  assert.equal(claims, 0, "auto-granted flow must not POST manual claim");
+
+  // 3b. welcome-pending(false) without a following terms-accepted (e.g. failed POST) clears pending and refreshes once.
+  document.dispatchEvent({ type: "profile:welcome-pending", detail: { userId, pending: true } });
+  const beforeStandaloneReads = campaignReads;
+  document.dispatchEvent({ type: "profile:welcome-pending", detail: { userId, pending: false } });
+  assert.equal(document.getElementById("welcomeBonusPanel").hidden, true);
+  await flush();
+  assert.equal(campaignReads, beforeStandaloneReads + 1, "standalone welcome-pending(false) should refresh once via microtask");
+
+  // Repeated granted event does not repeat the one-time confirmation banner.
+  document.getElementById("accountStatus").textContent = "Reset";
+  document.dispatchEvent({
+    type: "profile:terms-accepted",
+    detail: { userId, welcome: { outcome: "granted", code: "welcome-2026", amount: 500 } },
+  });
+  await flush();
+  assert.equal(document.getElementById("accountStatus").textContent, "Reset");
+
+  // 4. pending_recovery reads GET /bonus-campaigns and surfaces manual Claim recovery when unclaimed.
+  campaignItems = [{ code: "welcome-2026", title: "500 CH Welcome Bonus", campaignType: "welcome", eligible: true, alreadyClaimed: false, amount: 500 }];
+  document.dispatchEvent({
+    type: "profile:terms-accepted",
+    detail: { userId, welcome: { outcome: "pending_recovery" } },
+  });
+  await flush();
+  await flush();
+  assert.equal(document.getElementById("welcomeBonusPanel").hidden, false);
+  assert.match(document.getElementById("welcomeBonusStatus").textContent, /claim it manually/i);
+  assert.equal(claims, 0, "recovery GET must never auto-claim");
+
+  // 5. unknown outcome when already claimed reconciles balance without showing recovery or fresh win.
+  campaignItems = [];
+  currentBalance = 500;
+  document.getElementById("accountStatus").textContent = "Steady";
+  const balBeforeUnknown = balanceCalls;
+  document.dispatchEvent({
+    type: "profile:terms-accepted",
+    detail: { userId, welcome: { outcome: "unknown" } },
+  });
+  await flush();
+  await flush();
+  assert.equal(document.getElementById("welcomeBonusPanel").hidden, true);
+  assert.equal(document.getElementById("accountStatus").textContent, "Steady");
+  assert.ok(balanceCalls > balBeforeUnknown);
+});
+
+test("account loadChips renders welcome.balance immediately even while initial fetchBalance is in flight and queues a fresh reconcile", async () => {
+  const userId = "00000000-0000-4000-8000-000000000111";
+  let releaseFirst;
+  let balanceCalls = 0;
+  const chipsClient = {
+    fetchBalance() {
+      balanceCalls += 1;
+      if (balanceCalls === 1) {
+        return new Promise((resolve) => { releaseFirst = resolve; });
+      }
+      return Promise.resolve({ balance: 500 });
+    },
+    fetchLedger() {
+      return Promise.resolve({ items: [], nextCursor: null });
+    },
+    fetchBonusCampaigns() {
+      return Promise.resolve({ items: [] });
+    },
+  };
+  const { windowObj, document } = buildAccountReadContext(chipsClient);
+  const context = vm.createContext({
+    window: windowObj,
+    document,
+    requestAnimationFrame: windowObj.requestAnimationFrame,
+    CustomEvent: function (type, opts) {
+      this.type = type;
+      this.detail = opts && opts.detail;
+    },
+  });
+  vm.runInContext(source, context);
+  await flush();
+  await flush();
+  assert.equal(balanceCalls, 1, "initial loadChips should be in flight");
+
+  // Granted welcome arrives while initial pre-grant fetchBalance is still in flight.
+  document.dispatchEvent({
+    type: "profile:terms-accepted",
+    detail: { userId, welcome: { outcome: "granted", code: "welcome-2026", amount: 500, balance: 500 } },
+  });
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "500", "immediate balance renders before chipsInFlight returns");
+
+  // Stale pre-grant response (0) resolves: must not overwrite 500, and must trigger queued fresh fetch (500).
+  releaseFirst({ balance: 0 });
+  await flush();
+  await flush();
+  await flush();
+  assert.equal(balanceCalls, 2, "queued fresh reconcile runs after in-flight request completes");
+  assert.equal(document.getElementById("chipBalanceValue").textContent, "500");
+});
+
+function attachRewardFxSpy(windowObj) {
+  const spy = { starts: [], confirms: [], cancels: [], toasts: [] };
+  windowObj.ArcadeRewardFx = {
+    start(origin, options) {
+      const handle = {
+        active: true,
+        confirm(payload) { spy.confirms.push(payload); },
+        cancel(reason) { spy.cancels.push(reason || 'cancelled'); },
+      };
+      spy.starts.push({ origin, options: options || {}, handle });
+      return handle;
+    },
+    showToast(message, options) {
+      spy.toasts.push({ message, options: options || {} });
+      return { id: 'rewardToast', textContent: message };
+    },
+  };
+  return spy;
+}
+
+test("account page removes snowflake trigger and egg dialog, uses shared reward fx/toast, and excludes easter_egg from bonus list", async () => {
+  assert.doesNotMatch(accountHtml, /id="xmasEggTrigger"/, "snowflake trigger must be removed from account.html");
+  assert.doesNotMatch(accountHtml, /id="xmasEggDialog"/, "easter egg modal dialog must be removed from account.html");
+
+  let balanceCalls = 0;
+  let balanceValue = 1000;
+  const claimedCodes = [];
+  let releaseClaim;
+
+  const chipsClient = {
+    fetchBalance() {
+      balanceCalls += 1;
+      return Promise.resolve({ balance: balanceValue });
+    },
+    fetchLedger() {
+      return Promise.resolve({ items: [], nextCursor: null });
+    },
+    fetchBonusCampaigns() {
+      return Promise.resolve({
+        items: [
+          { code: "xmas-2026-egg", title: "Christmas Egg", campaignType: "easter_egg", amount: 500, eligible: true, alreadyClaimed: false },
+        ],
+      });
+    },
+    claimBonusCampaign(code) {
+      claimedCodes.push(code);
+      return new Promise((resolve) => {
+        releaseClaim = resolve;
+      });
+    },
+  };
+
+  const { windowObj, document } = buildAccountReadContext(chipsClient);
+  const fxSpy = attachRewardFxSpy(windowObj);
+  const context = vm.createContext({
+    window: windowObj,
+    document,
+    requestAnimationFrame: windowObj.requestAnimationFrame,
+    CustomEvent: function () {},
+  });
+  vm.runInContext(source, context);
+  await flush();
+  await flush();
+  await flush();
+
+  assert.equal(document.getElementById("welcomeBonusPanel").hidden, true, "easter_egg must not render in bonus panel");
+  assert.equal(document.getElementById("bonusCampaignList").children.length, 0);
+
+  const initialBalanceCalls = balanceCalls;
+
+  // Double dispatch while in flight must send only one POST and start shared FX optimistically before resolve.
+  document.dispatchEvent({ type: "xmas:claim-egg" });
+  document.dispatchEvent({ type: "xmas:claim-egg" });
+  assert.equal(fxSpy.starts.length, 1, "ArcadeRewardFx.start must run immediately before claim resolves");
+  assert.deepEqual(claimedCodes, ["xmas-2026-egg"]);
+
+  balanceValue = 1500;
+  releaseClaim({ claimed: true, amount: 500, code: "xmas-2026-egg", account: { balance: 1500 } });
+  await flush();
+  await flush();
+  await flush();
+
+  assert.equal(fxSpy.confirms.length, 1);
+  assert.equal(fxSpy.confirms[0].amount, 500);
+  assert.equal(fxSpy.confirms[0].balance, 1500);
+  assert.equal(fxSpy.toasts.length, 1);
+  assert.match(fxSpy.toasts[0].message, /\+500 CH/);
+  assert.equal(document.getElementById("chipBalanceValue").textContent, (1500).toLocaleString());
+  assert.equal(balanceCalls, initialBalanceCalls + 1, "balance must refresh after claim");
+
+  // Subsequent trigger in same session shows friendly already-found toast without a second POST.
+  document.dispatchEvent({ type: "xmas:claim-egg" });
+  assert.equal(claimedCodes.length, 1);
+  assert.equal(fxSpy.starts.length, 1);
+  assert.equal(fxSpy.toasts.length, 2);
+  assert.match(fxSpy.toasts[1].message, /already found/i);
+});
+
+test("account easter egg helper skips guests and cancels + shows friendly toast on backend already_claimed", async () => {
+  let guestClaims = 0;
+  const guestCtx = buildAccountReadContext({
+    fetchBalance() { return Promise.resolve({ balance: 100 }); },
+    fetchLedger() { return Promise.resolve({ items: [], nextCursor: null }); },
+    claimBonusCampaign() { guestClaims += 1; return Promise.resolve({ claimed: false }); },
+  }, {
+    auth: {
+      getCurrentUser: () => Promise.resolve({ id: "00000000-0000-4000-8000-000000000222", is_anonymous: true }),
+      onAuthChange() {},
+    },
+  });
+  const guestFx = attachRewardFxSpy(guestCtx.windowObj);
+  vm.runInContext(source, vm.createContext({
+    window: guestCtx.windowObj,
+    document: guestCtx.document,
+    requestAnimationFrame: guestCtx.windowObj.requestAnimationFrame,
+    CustomEvent: function () {},
+  }));
+  await flush();
+  await flush();
+  guestCtx.document.dispatchEvent({ type: "xmas:claim-egg" });
+  await flush();
+  assert.equal(guestClaims, 0, "guest user must never trigger bonus claim");
+  assert.equal(guestFx.starts.length, 0);
+
+  const alreadyCtx = buildAccountReadContext({
+    fetchBalance() { return Promise.resolve({ balance: 100 }); },
+    fetchLedger() { return Promise.resolve({ items: [], nextCursor: null }); },
+    claimBonusCampaign() { return Promise.resolve({ claimed: false, alreadyClaimed: true, reason: "already_claimed" }); },
+  });
+  const alreadyFx = attachRewardFxSpy(alreadyCtx.windowObj);
+  vm.runInContext(source, vm.createContext({
+    window: alreadyCtx.windowObj,
+    document: alreadyCtx.document,
+    requestAnimationFrame: alreadyCtx.windowObj.requestAnimationFrame,
+    CustomEvent: function () {},
+  }));
+  await flush();
+  await flush();
+  alreadyCtx.document.dispatchEvent({ type: "xmas:claim-egg" });
+  await flush();
+  await flush();
+  assert.equal(alreadyFx.starts.length, 1);
+  assert.deepEqual(alreadyFx.cancels, ["already_claimed"]);
+  assert.equal(alreadyFx.confirms.length, 0);
+  assert.equal(alreadyFx.toasts.length, 1);
+  assert.match(alreadyFx.toasts[0].message, /already found/i);
+});

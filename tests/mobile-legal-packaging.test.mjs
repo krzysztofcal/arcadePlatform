@@ -111,10 +111,10 @@ test('approved legal content, historical policies and the active legal aliases s
     }
     assert.ok(!receipt.sourcePages.some(page => page.startsWith('legal/terms.') && page.includes(a4.candidateVersion)), 'a4 adds no Terms page');
     for (const lang of ['pl', 'en']) {
-      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a3', '2026-12-10-a4']) {
+      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a3', '2026-12-10-a4', '2026-12-15-a5']) {
         assert.ok(receipt.sourcePages.includes(`legal/terms.${version}.${lang}.html`));
       }
-      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a6', a7.privacyVersion, a8.privacyVersion, '2026-12-10-a9', '2026-12-11-a10', '2026-12-13-a11']) {
+      for (const version of ['2026-10-26-a1', manifest.candidateVersion, '2026-11-26-a6', a7.privacyVersion, a8.privacyVersion, '2026-12-10-a9', '2026-12-11-a10', '2026-12-13-a11', '2026-12-14-a12']) {
         assert.ok(receipt.sourcePages.includes(`legal/privacy.${version}.${lang}.html`));
       }
       const packagedTermsA3 = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.2026-11-26-a3.${lang}.html`), 'utf8');
@@ -134,17 +134,17 @@ test('approved legal content, historical policies and the active legal aliases s
       assert.match(alias, /id="account-deletion"/);
       assert.match(alias, /href="mailto:contact@kcswh\.pl"/);
       // The active Privacy alias and its versioned page must agree in the packaged app.
-      const active = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.2026-12-13-a11.${lang}.html`), 'utf8');
+      const active = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.2026-12-14-a12.${lang}.html`), 'utf8');
       const inner = html => html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/)[1];
-      assert.equal(inner(alias), inner(active), 'active Privacy alias must equal Privacy a11');
+      assert.equal(inner(alias), inner(active), 'active Privacy alias must equal Privacy a12');
       const packagedAlias = await readFile(path.join(fixture, `mobile/poker/www/legal/privacy.${lang}.html`), 'utf8');
       assert.equal(main(packagedAlias), main(alias), 'packaging changed the active Privacy alias');
       const legacy = await readFile(path.join(root, `legal/privacy.2026-10-26-a1.${lang}.html`), 'utf8');
       assert.equal(createHash('sha256').update(legacy).digest('hex'), PRIVACY_A1_SHA256[lang], 'Privacy a1 must stay immutable');
       // Both the alias and the versioned link used by the acceptance dialog must be packaged.
       const terms = await readFile(path.join(root, `legal/terms.${lang}.html`), 'utf8');
-      const activeTerms = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.2026-12-10-a4.${lang}.html`), 'utf8');
-      assert.equal(inner(terms), inner(activeTerms), 'active Terms alias must equal Terms a4');
+      const activeTerms = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.2026-12-15-a5.${lang}.html`), 'utf8');
+      assert.equal(inner(terms), inner(activeTerms), 'active Terms alias must equal Terms a5');
       const packagedTerms = await readFile(path.join(fixture, `mobile/poker/www/legal/terms.${lang}.html`), 'utf8');
       assert.equal(main(packagedTerms), main(terms), 'packaging changed the active Terms alias');
       const termsA1 = await readFile(path.join(root, `legal/terms.2026-10-26-a1.${lang}.html`), 'utf8');
@@ -199,7 +199,13 @@ test('approved legal content, historical policies and the active legal aliases s
       assert.ok(audioIdx !== -1, `${pageName} must contain /mobile/audio.js tag`);
       assert.ok(runtimeIdx !== -1, `${pageName} must contain /mobile/runtime.js tag`);
       assert.ok(audioIdx < runtimeIdx, `${pageName} must contain audio.js tag before runtime.js tag`);
+      assert.ok(pageHtml.includes('<script src="/mobile/legal.js"></script>'), `${pageName} must load the local Terms manifest`);
     }
+    // #1554: the manifest lists exactly the Terms versions bundled in this APK.
+    const legalScript = await readFile(path.join(fixture, 'mobile/poker/www/mobile/legal.js'), 'utf8');
+    const localTerms = JSON.parse(legalScript.match(/^window\.MOBILE_POKER_LEGAL = Object\.freeze\((\{.*\})\);\n$/)[1]).terms;
+    assert.ok(localTerms.includes('2026-12-15-a5'), 'manifest lists the bundled a5 Terms');
+    for (const version of localTerms) for (const lang of ['en', 'pl']) await readFile(path.join(fixture, 'mobile/poker/www/legal', `terms.${version}.${lang}.html`));
 
     const offlinePlay = await readFile(path.join(fixture, 'mobile/poker/www/poker/offline/play.html'), 'utf8');
     const expectedAudioHash = 'sha256-' + createHash('sha256').update(await readFile(path.join(fixture, 'mobile/poker/www/mobile/audio.js'))).digest('base64');

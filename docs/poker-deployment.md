@@ -251,15 +251,33 @@ GH_CONFIG_DIR=/home/copilot/.arcade-code-agent/gh /home/copilot/.arcade-code-age
 Set `APP_SHA` to the approved 40-character application commit. The workflow
 definition comes from `main`; only first-attempt manual dispatches are eligible.
 Verify the run against its workflow, dispatch time, title (application SHA and
-actor), `actor`, `triggering_actor`, and attempt. Wait for `validate` and `build`
-to succeed and for `deploy` to wait for
-`ws-preview` approval. Report the run ID, URL and application SHA to OWNER.
-OWNER checks the SHA and actors, then selects **Review deployments** →
-**ws-preview** → **Approve and deploy** in GitHub. This applies to OWNER's
-direct dispatches as well. The agent never approves. After approval, verify
-deploy success, which requires matching release metadata and both health checks.
-Report the outcome. An ambiguous or failed run means STOP. A fresh dispatch
-requires fresh OWNER GO.
+actor), `actor`, `triggering_actor`, and attempt.
+
+`validate` selects one of two deploy lanes (`lane=owner` or `lane=agent-main`):
+
+- **`owner` lane (`ws-preview`, OWNER approval required):** used for every
+  OWNER dispatch, whenever `WS_PREVIEW_AGENT_AUTO_MAIN_ENABLED` is not `'true'`,
+  or whenever the requested `APP_SHA` is **not** an ancestor of (or equal to)
+  `origin/main` (such as a PR/feature branch SHA). Wait for `validate` and
+  `build` to succeed and for `deploy` to wait for `ws-preview` approval. Report
+  the run ID, URL and application SHA to OWNER. OWNER checks the SHA and actors,
+  then selects **Review deployments** → **ws-preview** → **Approve and deploy**
+  in GitHub. This applies to OWNER's direct dispatches as well. The agent never
+  approves.
+- **`agent-main` lane (`ws-preview-agent`, automatic deploy without OWNER environment approval):**
+  applies only when **all** of these hold: `github.actor` and
+  `github.triggering_actor` are `vars.WS_RELEASE_AGENT` (`arcade-code-agent[bot]`),
+  `WS_PREVIEW_AGENT_DEPLOY_ENABLED == 'true'`,
+  `WS_PREVIEW_AGENT_AUTO_MAIN_ENABLED == 'true'`, and `APP_SHA` is an ancestor
+  of or equal to current `origin/main`. `validate` verifies ancestry with a
+  fresh full fetch (`git merge-base --is-ancestor`), and `deploy` re-verifies it
+  before touching SSH secrets via `GET /repos/{repo}/compare/{sha}...main`
+  (`ahead` or `identical`). Any mismatch or unset flag fails closed (to `owner`
+  in `validate`, or blocks `deploy`).
+
+After the run finishes (either lane), verify deploy success, which requires
+matching release metadata and both health checks. Report the outcome. An
+ambiguous or failed run means STOP. A fresh dispatch requires fresh OWNER GO.
 
 #### Configure the approval gate before activation
 
@@ -277,6 +295,35 @@ be verified. The workflow checks those settings in `validate` and checks this
 run's OWNER approval record in `deploy` before using SSH secrets. API errors
 or missing evidence block the run. The application SHA is an explicit input,
 while the branch rule applies to the workflow definition.
+
+#### One-time setup and rollback for `ws-preview-agent` (automatic `main` SHAs)
+
+1. In repository **Settings → Environments**, create `ws-preview-agent`:
+   - Leave **Required reviewers** empty (no required reviewers).
+   - Disable **Allow administrators to bypass configured protection rules** (`can_admins_bypass == false`).
+   - Under **Deployment branches and tags**, use **Selected branches and tags**
+     with exactly one branch rule, `main`, and no tag rules.
+2. Add the same three secret names to `ws-preview-agent`: `WS_PREVIEW_HOST`,
+   `WS_PREVIEW_USER` (`arcade-preview-deploy`), and `WS_PREVIEW_SSH_KEY`.
+   Recommended: use a separate Ed25519 SSH key for the same restricted
+   `arcade-preview-deploy` user—commit its public key to
+   `infra/vps/ws-preview-agent.pub`, stage via `infra/vps/stage-vps-admin.sh`,
+   and install it through the approved `ws-preview-agent-key-install`
+   VPS Admin Operation—so it can be revoked independently via
+   `ws-preview-agent-key-revoke` without affecting `ws-preview`.
+3. After verifying `ws-preview-agent` protection settings, enable the automatic
+   `main`-only lane:
+
+```sh
+gh variable set WS_PREVIEW_AGENT_AUTO_MAIN_ENABLED --body true
+```
+
+To roll back and immediately restore OWNER environment approval for all agent
+WS Preview dispatches (including `main` SHAs), unset the variable:
+
+```sh
+gh variable delete WS_PREVIEW_AGENT_AUTO_MAIN_ENABLED
+```
 
 Only `deploy` uses the Environment and SSH secrets. The build runs on a separate
 runner. Application code executes in a container with a copy of the tracked files and
@@ -397,13 +444,13 @@ sudo -u copilot sudo -n /usr/local/sbin/arcade-ws-production-env-preflight >/dev
 
 ### Preview secrets
 
-Configure these GitHub Actions secrets for preview access only:
+Configure these GitHub Actions secrets for preview access only (in `ws-preview`, and in `ws-preview-agent` if the automatic `main`-only lane is enabled):
 
 - `WS_PREVIEW_HOST`
 - `WS_PREVIEW_USER`
 - `WS_PREVIEW_SSH_KEY`
 
-These secrets are intentionally separate from the production WS deploy credentials so preview runs cannot mutate production WS resources.
+These secrets are intentionally separate from the production WS deploy credentials so preview runs cannot mutate production WS resources. For `ws-preview-agent`, using a separate SSH key for the same restricted `arcade-preview-deploy` user (installed via `ws-preview-agent-key-install` and revocable via `ws-preview-agent-key-revoke` in `VPS Admin Operation`) allows independent revocation.
 
 
 ## Post-deploy migration note
@@ -558,7 +605,8 @@ BEGIN;
 SET LOCAL lock_timeout = '250ms';
 SET LOCAL statement_timeout = '10000ms';
 EXPLAIN (ANALYZE, BUFFERS)
-WITH locked_states AS MATERIALIZED (...),
+WITH card_tables AS MATERIALIZED (...),
+     locked_states AS MATERIALIZED (...),
      orphan_candidates AS MATERIALIZED (...)
 DELETE FROM public.poker_hole_cards hc
 USING orphan_candidates oc

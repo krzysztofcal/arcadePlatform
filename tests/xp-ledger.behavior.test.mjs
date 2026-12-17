@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createXpLedgerKeys, executeAtomicXpAward, readXpTotals } from "../netlify/functions/_shared/xp-ledger.mjs";
-import { buildXpStatusSnapshot, persistXpProfileSnapshot, readCanonicalXpStatus } from "../netlify/functions/_shared/xp-status.mjs";
+if (!process.env.SUPABASE_JWT_SECRET) {
+  process.env.SUPABASE_JWT_SECRET = "test_supabase_jwt_secret_12345678901234567890";
+}
+const { createXpLedgerKeys, executeAtomicXpAward, readXpTotals } = await import("../netlify/functions/_shared/xp-ledger.mjs");
+const { buildXpStatusSnapshot, persistXpProfileSnapshot, readCanonicalXpStatus } = await import("../netlify/functions/_shared/xp-status.mjs");
 
 const keys = createXpLedgerKeys({ namespace: "test:xp", lockPrefix: "test:lock:" });
 
@@ -119,5 +122,132 @@ test("enabled lifecycle protection propagates snapshot failure instead of return
   } finally {
     if (previous === undefined) delete process.env.ACCOUNT_DELETION_ENABLED;
     else process.env.ACCOUNT_DELETION_ENABLED = previous;
+  }
+});
+
+test("status op with matching or missing-zero profile performs no guarded write", async () => {
+  let persistCalls = 0;
+  const zeroMissing = await readCanonicalXpStatus({
+    readTotals: async () => ({ current: 0, lifetime: 0, sessionTotal: 0, lastSync: 0 }),
+    readProfile: async () => null,
+    dailyCap: 3000,
+    deltaCap: 300,
+    dayKey: "2026-07-12",
+    nextReset: 1783900800000,
+    supabaseUserId: "user-zero",
+    persistProfile: async () => { persistCalls += 1; },
+  });
+  assert.equal(zeroMissing.payload.totalLifetime, 0);
+  assert.equal(persistCalls, 0);
+
+  const matchingProfile = await readCanonicalXpStatus({
+    readTotals: async () => ({ current: 10, lifetime: 250, sessionTotal: 0, lastSync: 0 }),
+    readProfile: async () => ({ userId: "user-match", totalXp: 250 }),
+    dailyCap: 3000,
+    deltaCap: 300,
+    dayKey: "2026-07-12",
+    nextReset: 1783900800000,
+    supabaseUserId: "user-match",
+    persistProfile: async () => { persistCalls += 1; },
+  });
+  assert.equal(matchingProfile.payload.totalLifetime, 250);
+  assert.equal(persistCalls, 0);
+
+  const staleProfile = await readCanonicalXpStatus({
+    readTotals: async () => ({ current: 10, lifetime: 250, sessionTotal: 0, lastSync: 0 }),
+    readProfile: async () => ({ userId: "user-stale", totalXp: 200 }),
+    dailyCap: 3000,
+    deltaCap: 300,
+    dayKey: "2026-07-12",
+    nextReset: 1783900800000,
+    supabaseUserId: "user-stale",
+    persistProfile: async () => { persistCalls += 1; },
+  });
+  assert.equal(staleProfile.payload.totalLifetime, 250);
+  assert.equal(persistCalls, 1);
+
+  const { saveUserProfile, getUserProfile } = await import("../netlify/functions/_shared/store-upstash.mjs");
+  const zeroUserId = "66666666-6666-4666-8666-666666666666";
+  const skipped = await saveUserProfile({ userId: zeroUserId, totalXp: 0, now: 1_000_000 });
+  assert.equal(skipped, null);
+  assert.equal(await getUserProfile(zeroUserId), null);
+});
+
+test("calculate-xp status op is read-only when unchanged and converts anonymous XP only when present", async () => {
+  const { createHmac } = await import("node:crypto");
+  const prevDaily = process.env.XP_DAILY_SECRET;
+  const prevDel = process.env.ACCOUNT_DELETION_ENABLED;
+  const secret = process.env.SUPABASE_JWT_SECRET;
+  process.env.XP_DAILY_SECRET = "test-secret-for-daily-32chars-long";
+  process.env.ACCOUNT_DELETION_ENABLED = "0";
+  try {
+    const { store, getUserProfile } = await import("../netlify/functions/_shared/store-upstash.mjs");
+    const { legacyHandler } = await import("../netlify/functions/calculate-xp.mjs");
+    const userId = "77777777-7777-4777-8777-777777777777";
+    const anonId = "anon-status-test-1";
+    const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+    const signingInput = `${b64({ alg: "HS256", typ: "JWT" })}.${b64({ sub: userId, exp: Math.floor(Date.now() / 1000) + 3600 })}`;
+    const sig = createHmac("sha256", secret).update(signingInput).digest("base64url");
+    const token = `${signingInput}.${sig}`;
+
+    let writes = 0;
+    let evals = 0;
+    const origSet = store.set.bind(store);
+    const origSetex = store.setex.bind(store);
+    const origEval = store.eval.bind(store);
+    store.set = async (...args) => { writes += 1; return origSet(...args); };
+    store.setex = async (...args) => { writes += 1; return origSetex(...args); };
+    store.eval = async (...args) => { evals += 1; return origEval(...args); };
+    try {
+      // 1. No anon XP and no stored profile (0 === 0): zero writes, zero evals
+      const res1 = await legacyHandler({
+        httpMethod: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ anonId, operation: "status" }),
+      });
+      assert.equal(res1.statusCode, 200);
+      const body1 = JSON.parse(res1.body);
+      assert.equal(body1.totalLifetime, 0);
+      assert.equal(body1.anonConversionChecked, true);
+      assert.equal(writes, 0);
+      assert.equal(evals, 0);
+      assert.equal(await getUserProfile(userId), null);
+
+      // 2. Seed anonymous XP: converts once, updates profile once
+      const anonKeys = createXpLedgerKeys({ namespace: "kcswh:xp:v2", anonymous: true });
+      await origSet(anonKeys.total(anonId), "25");
+      const res2 = await legacyHandler({
+        httpMethod: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ anonId, operation: "status" }),
+      });
+      assert.equal(res2.statusCode, 200);
+      const body2 = JSON.parse(res2.body);
+      assert.equal(body2.totalLifetime, 25);
+      assert.deepEqual(body2.conversion, { converted: 25 });
+      assert.equal(evals, 1);
+      assert.equal(writes, 1);
+      assert.equal((await getUserProfile(userId))?.totalXp, 25);
+
+      // 3. Subsequent status op with matching profile and migration marker: zero writes, zero evals
+      const res3 = await legacyHandler({
+        httpMethod: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ anonId, operation: "status" }),
+      });
+      assert.equal(res3.statusCode, 200);
+      assert.equal(JSON.parse(res3.body).totalLifetime, 25);
+      assert.equal(evals, 1);
+      assert.equal(writes, 1);
+    } finally {
+      store.set = origSet;
+      store.setex = origSetex;
+      store.eval = origEval;
+    }
+  } finally {
+    if (prevDaily === undefined) delete process.env.XP_DAILY_SECRET;
+    else process.env.XP_DAILY_SECRET = prevDaily;
+    if (prevDel === undefined) delete process.env.ACCOUNT_DELETION_ENABLED;
+    else process.env.ACCOUNT_DELETION_ENABLED = prevDel;
   }
 });

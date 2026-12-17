@@ -1,3 +1,4 @@
+import "./_setup/xp-test-env.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { __createMemoryStoreForTests } from "../netlify/functions/_shared/store-upstash.mjs";

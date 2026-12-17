@@ -5,6 +5,8 @@
 .arcade-terms-dialog{max-width:480px;width:calc(100% - 40px);border:1px solid #526080;border-radius:18px;background:#10162a;color:#edf3ff;padding:24px;font-family:inherit;}
 .arcade-terms-dialog::backdrop{background:#020713cc;}
 .arcade-terms-dialog button{margin:12px 8px 0 0;padding:10px 16px;border-radius:10px;border:1px solid #5da9b6;background:#163945;color:#fff;cursor:pointer;}
+.arcade-terms-dialog button:disabled{opacity:.55;cursor:wait;border-color:#526080;background:#1d263b;color:#9fb0cc;}
+.arcade-terms-dialog button[aria-busy="true"]{cursor:wait;}
 .arcade-terms-dialog a{color:#82dce9;}
 .arcade-terms-prompt{position:fixed;bottom:18px;right:18px;z-index:110;background:#102338;color:#fff;border:1px solid #5da9b6;border-radius:12px;padding:12px;}
 
@@ -22,11 +24,8 @@
 .arcade-avatar-save{margin-top:2px;}
 .arcade-avatar-save:disabled{opacity:.6;cursor:default;}
 .arcade-avatar-save[aria-busy="true"]{cursor:wait;}
-.account-desktop-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;align-items:start;margin-bottom:24px;}
-@media(min-width:880px){
-.account-desktop-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
-}
-.account-col-left,.account-col-right{display:flex;flex-direction:column;gap:18px;min-width:0;}
+.account-desktop-grid{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;}
+.account-col-left,.account-col-right{display:flex;flex-direction:column;min-width:0;}
 #accountName,#accountEmail,#publicHandle,#publicDisplayName,.public-profile-editor__url{overflow-wrap:anywhere;}
 .account-auth-tabs{display:flex;max-width:440px;margin:0 0 20px;}
 .account-auth-tab{flex:1;text-align:center;padding:10px 4px;border-radius:9px;font-size:14px;font-weight:700;color:var(--mu);background:transparent;border:0;cursor:pointer;white-space:nowrap;}
@@ -112,7 +111,8 @@ dialog.account-delete-dialog::backdrop{background:rgba(0,0,0,.75);backdrop-filte
 .account-note a{color:var(--ac);font-weight:700;text-decoration:none;}
 .account-note a:hover{text-decoration:underline;}
 
-.google-photo{display:grid;gap:8px;margin:12px 0;padding:12px;border:1px solid rgba(255,255,255,.12);border-radius:12px;}
+.google-photo .btn{white-space:normal;height:auto;min-height:44px;}
+.google-photo{display:grid;min-width:0;grid-template-columns:minmax(0,1fr);gap:8px;margin:12px 0;padding:12px;border:1px solid rgba(255,255,255,.12);border-radius:12px;}
 .google-photo[hidden]{display:none!important;}
 .google-photo [hidden]{display:none!important;}
 .google-photo legend{padding:0 6px;font-weight:700;}
@@ -156,4 +156,91 @@ dialog.account-delete-dialog::backdrop{background:rgba(0,0,0,.75);backdrop-filte
 .supporter-badges__tiers{grid-template-rows:auto minmax(2.8em,auto) minmax(1.4em,auto) auto;}
 #supporterShopDialog .supporter-badges__tiers{grid-template-rows:auto minmax(2.8em,auto) auto auto minmax(38px,auto);}
 .supporter-badges__tier,#supporterShopDialog .supporter-badges__tier{grid-row:1 / -1;grid-template-rows:subgrid;}
+}
+.achievements-panel{padding:16px;gap:12px;cursor:default;}
+.achievements-panel[hidden]{display:none;}
+.achievements-panel__head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;}
+.achievements-panel__count{font-weight:800;color:#6ee7e7;font-variant-numeric:tabular-nums;}
+.achievements-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin:0;padding:0;list-style:none;}
+.achievement{display:flex;align-items:flex-start;gap:10px;min-width:0;padding:10px;border:1px solid #28334d;border-radius:12px;background:#0b1020;}
+.achievement--unlocked{border-color:rgba(110,231,231,.45);}
+.achievement--locked{opacity:.6;}
+.achievement--locked .achievement__icon{filter:grayscale(1);}
+.achievement__icon{flex:none;width:32px;font-size:24px;line-height:32px;text-align:center;}
+.achievement__body{display:flex;flex-direction:column;gap:2px;min-width:0;}
+.achievement__name{font-size:14px;overflow-wrap:anywhere;}
+.achievement__new{display:inline-block;padding:1px 6px;border-radius:999px;background:#f2c35b;color:#1a1300;font-size:10px;font-weight:800;vertical-align:middle;}
+.achievement__desc{font-size:12px;color:var(--mu);overflow-wrap:anywhere;}
+.achievement__meta{font-size:11px;color:#6ee7e7;font-variant-numeric:tabular-nums;}
+
+/* Shared Account layout. Keep the public card inside the editor visibility boundary. */
+body.mobile-poker-navigation:has(#accountPanel:not([hidden])) .shell{padding-top:0;gap:0}
+body.page-account:has(#accountPanel:not([hidden])) .xp-page{padding:0 2px;gap:0}
+body.page-account:has(#accountPanel:not([hidden])) #accountStatus{margin-bottom:12px}
+body.page-account:has(#accountPanel:not([hidden])) .xp-subtitle{display:none}
+body.page-account:has(#accountPanel:not([hidden])) .xp-header{margin:0 0 10px!important}
+#accountPanel #publicProfileForm{gap:0}
+#accountPanel #publicProfileEditor{padding:0;border:0;background:none;box-shadow:none}
+#accountPanel #publicProfileEditor[hidden],#accountPanel #chipPanel[hidden],.profile-row:has(>#supporterBadges[hidden]){display:none}
+.profile-hero{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:12px;padding:14px 16px 0;background:linear-gradient(120deg,#103932,#13232f 85%);border:1px solid #34796a;border-radius:20px}
+.profile-hero #publicProfileAvatar{width:62px;height:62px;border:2px solid #54e5bb;background-position:center;background-size:cover}
+.profile-hero p{margin:0;font-size:15px;color:#bed0db;line-height:1.35}
+.profile-hero strong{display:block;color:var(--tx);font-size:21px;font-weight:800}
+.profile-hero #publicProfileUrl{grid-column:1/-1;display:flex;align-items:center;min-height:48px;border-top:1px solid #766947;font-size:15px;font-weight:650;color:#54e5bb}
+#publicProfileBrowserHint{margin:7px 2px 0;font-size:13px;line-height:1.4;color:#becbd5}
+#accountPanel #publicProfileTitle,#accountPanel .account-col-right>h2{font-size:18px;font-weight:750;margin:15px 0 9px!important}
+.profile-row{min-width:0;background:var(--sf);border:1px solid var(--bd);border-top-width:0;padding:0 14px;scroll-margin-top:78px;overflow-wrap:anywhere}
+.profile-row:has(>#accountSummary),.profile-row:has(>#arcadeAvatarGallery),#accountPanel[hidden]~.profile-row:has(>#privacyCenter){border-radius:16px 16px 0 0;border-top-width:1px}
+.profile-row:has(>.public-profile-editor__privacy),.profile-row:has(#accountLanguageLabel){border-radius:0 0 16px 16px}
+.profile-row>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:12px;min-height:48px;padding:9px 0;font-size:15px;font-weight:700;line-height:1.35}
+.profile-row>summary::-webkit-details-marker{display:none}
+.profile-row>summary svg{width:21px;flex:none;fill:none;stroke:#54e5bb;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.profile-row>summary small{display:block;font-size:13px;font-weight:400;color:#bccbd7}
+.profile-row>summary>small{margin-left:auto}
+.profile-row>summary:after{content:"";flex:none;width:8px;height:8px;border:solid #adbecb;border-width:0 2px 2px 0;margin:0 3px 4px auto;transform:rotate(45deg)}
+.profile-row>summary:has(>small):after{margin-left:0}
+.profile-row[open]>summary:after{transform:rotate(225deg);margin-bottom:-4px}
+.profile-row[open]{padding-bottom:14px}
+.profile-row :is(#accountSummary,#chipPanel,#privacyCenter,#supporterBadges){background:none;border:0;box-shadow:none;padding:0;margin:0}
+.profile-row :is(#accountSummaryAvatar,#privacyCenterTitle,#accountLanguageLabel),.profile-row #chipPanel>.sh,.profile-row #supporterBadges legend{display:none}
+.profile-row fieldset{min-width:0}
+.profile-row #chipPanel,.profile-row #privacyCenter{scroll-margin-top:128px}
+.profile-row #chipPanel:has(#chipLedgerEmpty:not([hidden])) #chipLedgerScroll,.profile-row #chipLedgerPagination[hidden]{display:none}
+.profile-row .supporter-badges__option,.profile-row .public-profile-editor__privacy label{min-height:44px}
+.profile-row #hideFromLeaderboard{width:20px;height:20px;flex:none;accent-color:var(--ac)}
+.profile-row .account-note{line-height:1.45;font-size:14px}
+.profile-row #publicAvatarSave,.profile-row #getSupporterBadges{min-height:48px;white-space:normal;height:auto}
+#accountPanel #publicProfileForm:not(.profile-edited):not(:has(details[open])) #publicProfileSave[data-state=idle]{display:none!important}
+#accountPanel #publicProfileSave{margin-top:10px;min-height:48px}
+#accountPanel details:not([open])+#publicAvatarStatus[data-i18n=arcadeAvatarChecking],#accountPanel #publicAvatarStatus:empty,#accountPanel #publicProfileSaveStatus:empty{display:none}
+#accountPanel #publicAvatarStatus,#accountPanel #publicProfileSaveStatus{margin:6px 0;font-size:14px}
+#accountPanel:not([hidden])~#accountMore,#accountPanel:not([hidden])~.account-bottom-actions{margin-top:16px}
+#accountPanel .account-col-left>[data-ugc-section],#accountPanel #welcomeBonusPanel{margin:12px 0}
+.profile-row #privacyCenter .account-privacy__head{flex-wrap:wrap}
+.profile-row .account-privacy__copy{min-width:min(160px,100%)}
+.profile-row .lang-btn{min-height:44px}
+@media(min-width:640px) and (orientation:landscape){
+.profile-hero{grid-template-columns:auto minmax(0,1fr) minmax(0,40%);padding:10px 16px}
+.profile-hero #publicProfileUrl{grid-column:3;border:0;border-left:1px solid #766947;padding-left:16px;justify-content:center}
+.profile-hero #publicProfileAvatar{width:50px;height:50px}
+}
+
+/* Daily bonus */
+#welcomeBonusClaimButton[hidden]{display:none!important}
+#welcomeBonusPanel:has(.profile-daily){background:transparent;padding:0;border:0;box-shadow:none}
+#welcomeBonusPanel:has(.profile-daily) #welcomeBonusTitle{display:none}
+#bonusCampaignList .profile-daily{display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:3px 12px;border:1px solid #987a42;border-radius:18px;padding:13px 14px;background:radial-gradient(circle at 12% 50%,#473620,transparent 34%),linear-gradient(110deg,#1d2328,#121f29);overflow-wrap:anywhere}
+.profile-daily:before{content:"";grid-row:1/4;width:100%;height:100%;background:url(/poker/assets/chips/chip-yellow-3.png) center/contain no-repeat}
+.profile-daily .account-bonus__title{font-size:15px;font-weight:800}
+.profile-daily strong{grid-column:2;font-weight:800;font-size:22px;line-height:1.15;color:#ffda83}
+.profile-daily small{grid-column:2;color:#bdcbd5;font-size:13px}
+.profile-daily .account-bonus__btn{grid-column:3;grid-row:1/4}
+#welcomeBonusPanel .account-bonus__btn{min-height:48px;padding:0 15px;border:0;border-radius:13px;font:800 15px system-ui,sans-serif;color:var(--ink);background:var(--ac);cursor:pointer}
+#welcomeBonusPanel .account-bonus__btn:disabled{opacity:.6;cursor:wait}
+#welcomeBonusPanel:has(.profile-daily) .account-bonus__item:not(.profile-daily){margin:10px 0;padding:14px;background:var(--sf);border:1px solid var(--bd);border-radius:16px}
+#accountPanel #welcomeBonusPanel:has(.profile-daily){margin-bottom:0}
+#welcomeBonusStatus[data-tone=error]{color:var(--red)}
+@media(max-width:359px){
+#bonusCampaignList .profile-daily{grid-template-columns:36px minmax(0,1fr) auto;column-gap:8px;padding:12px 10px}
+#welcomeBonusPanel .account-bonus__btn{padding:0 10px}
 }

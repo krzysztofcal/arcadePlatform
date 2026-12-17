@@ -136,6 +136,7 @@ test('root pages use relative topbar and format scripts', () => {
 
 test('topbar scripts load once per page', () => {
   const scripts = [
+    /src="js\/reward-fx\.js"/g,
     /src="js\/topbar\.js"/g,
     /src="js\/core\/number-format\.js"/g,
     /src="js\/chips\/client\.js"/g,
@@ -154,14 +155,16 @@ test('topbar scripts load once per page', () => {
     xpHtml,
     playHtml || '',
   ];
-  rootPages.forEach((content) => {
+    rootPages.forEach((content) => {
     if (!content) return;
     scripts.forEach((pattern) => {
       const matches = content.match(pattern) || [];
       assert.equal(matches.length, 1);
     });
+    assert.ok(content.indexOf('js/reward-fx.js') < content.indexOf('js/topbar.js'));
   });
   const pokerScripts = [
+    /src="\/js\/reward-fx\.js"/g,
     /src="\/js\/topbar\.js"/g,
     /src="\/js\/core\/number-format\.js"/g,
     /src="\/js\/chips\/client\.js"/g,
@@ -171,6 +174,7 @@ test('topbar scripts load once per page', () => {
       const matches = content.match(pattern) || [];
       assert.equal(matches.length, 1);
     });
+    assert.ok(content.indexOf('/js/reward-fx.js') < content.indexOf('/js/topbar.js'));
   });
 });
 
@@ -184,26 +188,31 @@ test('nested legal pages use absolute chips/topbar dependencies', () => {
   ];
   const absoluteChips = /src="\/js\/chips\/client\.js"/g;
   const absoluteFormat = /src="\/js\/core\/number-format\.js"/g;
+  const absoluteRewardFx = /src="\/js\/reward-fx\.js"/g;
   const absoluteTopbar = /src="\/js\/topbar\.js"/g;
   const absoluteSupabaseClient = /src="\/js\/auth\/supabaseClient\.js"/g;
-  const nestedRelativeDependency = /src="(?:\.\.\/)?js\/(chips\/client|core\/number-format|topbar|auth\/supabaseClient)\.js"/;
+  const nestedRelativeDependency = /src="(?:\.\.\/)?js\/(chips\/client|core\/number-format|reward-fx|topbar|auth\/supabaseClient)\.js"/;
   nestedPages.forEach((content) => {
     assert.equal((content.match(absoluteChips) || []).length, 1);
     assert.equal((content.match(absoluteFormat) || []).length, 1);
+    assert.equal((content.match(absoluteRewardFx) || []).length, 1);
     assert.equal((content.match(absoluteTopbar) || []).length, 1);
     assert.equal((content.match(absoluteSupabaseClient) || []).length, 1);
     assert.ok(!nestedRelativeDependency.test(content));
     const supabaseIndex = content.indexOf('/js/auth/supabaseClient.js');
     const chipsIndex = content.indexOf('/js/chips/client.js');
     const formatIndex = content.indexOf('/js/core/number-format.js');
+    const rewardFxIndex = content.indexOf('/js/reward-fx.js');
     const topbarIndex = content.indexOf('/js/topbar.js');
     assert.ok(supabaseIndex > -1);
     assert.ok(chipsIndex > -1);
     assert.ok(formatIndex > -1);
+    assert.ok(rewardFxIndex > -1);
     assert.ok(topbarIndex > -1);
     assert.ok(supabaseIndex < topbarIndex);
     assert.ok(chipsIndex < topbarIndex);
     assert.ok(formatIndex < topbarIndex);
+    assert.ok(rewardFxIndex < topbarIndex);
   });
 });
 
@@ -973,4 +982,145 @@ test('topbar (e) not_authenticated + getCurrentUser returns null -> SIGNED_OUT',
 
   assert.ok(userCalls >= 2, 'getCurrentUser confirmation must have been called');
   assert.equal(doc.documentElement.dataset.auth, 'out', 'auth state must be transitioned to SIGNED_OUT');
+});
+
+test('topbar updates chip badge and hides welcome badge immediately from welcome.balance before refetch', async () => {
+  const elements = {};
+  const listeners = {};
+  const doc = createMockTopbarDoc(elements);
+  doc.addEventListener = (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); };
+  let releaseBalance;
+  let balanceCalls = 0;
+  const published = [];
+  const win = {
+    document: doc,
+    ProfileClient: null,
+    ChipsClient: {
+      fetchBalance: () => {
+        balanceCalls += 1;
+        if (balanceCalls === 1) return Promise.resolve({ balance: 0 });
+        return new Promise((r) => { releaseBalance = r; });
+      },
+      fetchWelcomeBonusStatus: async () => ({ eligible: true, alreadyClaimed: false, amount: 500 }),
+    },
+    SupabaseAuth: {
+      getCurrentUser: async () => ({ id: 'user-a2' }),
+      onAuthChange: () => {},
+    },
+    UserUiState: {
+      getActiveContext: () => ({ userId: 'user-a2', generation: 1 }),
+      isCurrent: () => true,
+      readActiveSlice: () => null,
+      publish: (userId, slice, val) => { published.push({ userId, slice, val }); },
+      markActiveSliceApplied: () => {},
+    },
+    ArcadeFormat: { formatCompactNumber: (val) => String(val) },
+  };
+  win.window = win;
+  const vm = await import('node:vm');
+  vm.runInNewContext(topbarSource, {
+    window: win,
+    document: doc,
+    CustomEvent: class { constructor(t, opts) { this.type = t; this.detail = opts?.detail; } },
+    setTimeout,
+    clearTimeout,
+    Promise,
+    Number,
+    String,
+    Math,
+    Array,
+    Date,
+  });
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(elements.welcomeBonusTopbarBadge.hidden, false);
+
+  // Non-granted outcome must NOT apply welcome.balance.
+  (listeners['profile:terms-accepted'] || []).forEach((fn) => fn({ type: 'profile:terms-accepted', detail: { userId: 'user-a2', welcome: { outcome: 'not_eligible', balance: 999 } } }));
+  assert.notEqual(elements.chipBadgeAmount.textContent, '999');
+
+  // Granted outcome applies welcome.balance immediately while fetchBalance is still pending.
+  const callsBefore = balanceCalls;
+  (listeners['profile:terms-accepted'] || []).forEach((fn) => fn({ type: 'profile:terms-accepted', detail: { userId: 'user-a2', welcome: { outcome: 'granted', amount: 500, balance: 500 } } }));
+  assert.equal(elements.chipBadgeAmount.textContent, '500');
+  assert.equal(elements.welcomeBonusTopbarBadge.hidden, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(published.at(-1))), { userId: 'user-a2', slice: 'chips', val: { balance: 500 } });
+  assert.ok(balanceCalls > callsBefore, 'background reconcile still runs');
+  if (releaseBalance) releaseBalance({ balance: 500 });
+});
+
+test('topbar chips:tx-complete renders detail balance immediately and blocks stale snapshot overwrite', async () => {
+  const elements = {};
+  const listeners = {};
+  const doc = createMockTopbarDoc(elements);
+  doc.addEventListener = (type, fn) => { (listeners[type] = listeners[type] || []).push(fn); };
+  let snapshotResolver;
+  let snapshotCalls = 0;
+  let appliedAt = 100;
+  const win = {
+    document: doc,
+    ProfileClient: { getMe: async () => ({ balance: 1000, poker: null }) },
+    ChipsClient: {
+      fetchTopbarSnapshot: () => {
+        snapshotCalls += 1;
+        if (snapshotCalls === 1) return Promise.resolve({ balance: 1000, poker: null });
+        return new Promise((resolve) => { snapshotResolver = resolve; });
+      },
+      fetchBalance: async () => ({ balance: 1000 }),
+      fetchWelcomeBonusStatus: async () => ({ eligible: false }),
+    },
+    SupabaseAuth: {
+      getCurrentUser: async () => ({ id: 'user-tx-1' }),
+      onAuthChange: () => {},
+    },
+    UserUiState: {
+      getActiveContext: () => ({ userId: 'user-tx-1', generation: 1 }),
+      isCurrent: () => true,
+      getAppliedAt: () => appliedAt,
+      readActiveSlice: () => null,
+      markActiveSliceApplied: () => {},
+    },
+    ArcadeFormat: { formatCompactNumber: (val) => String(val) },
+  };
+  win.window = win;
+  const vm = await import('node:vm');
+  vm.runInNewContext(topbarSource, {
+    window: win,
+    document: doc,
+    CustomEvent: class { constructor(t, opts) { this.type = t; this.detail = opts?.detail; } },
+    setTimeout,
+    clearTimeout,
+    Promise,
+    Number,
+    String,
+    Math,
+    Array,
+    Date,
+  });
+  for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(elements.chipBadgeAmount.textContent, '1000');
+
+  // Start an in-flight snapshot that will resolve stale (1000).
+  (listeners['ui:visible'] || []).forEach((fn) => fn());
+  await Promise.resolve();
+  assert.equal(snapshotCalls, 2);
+
+  // chips:tx-complete with detail.account.balance = 1500 updates topbar immediately.
+  appliedAt = Date.now() + 50;
+  (listeners['chips:tx-complete'] || []).forEach((fn) => fn({
+    type: 'chips:tx-complete',
+    detail: { claimed: true, amount: 500, account: { balance: 1500 } },
+  }));
+  assert.equal(elements.chipBadgeAmount.textContent, '1500', 'detail.account.balance must render immediately');
+
+  // Stale in-flight snapshot resolves with 1000 -> must NOT overwrite 1500.
+  snapshotResolver({ balance: 1000, poker: null });
+  for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(elements.chipBadgeAmount.textContent, '1500', 'stale snapshot must not overwrite newer tx balance');
+
+  // Direct detail.balance path also renders immediately.
+  (listeners['chips:tx-complete'] || []).forEach((fn) => fn({
+    type: 'chips:tx-complete',
+    detail: { balance: 2000 },
+  }));
+  assert.equal(elements.chipBadgeAmount.textContent, '2000', 'detail.balance fallback must render immediately');
 });

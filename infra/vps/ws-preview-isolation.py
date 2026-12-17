@@ -29,20 +29,20 @@ arcade-preview-deploy ALL=(root) NOPASSWD: /usr/local/sbin/arcade-ws-preview-env
 '''
 
 
-def public_key(data):
+def public_key(data, reason='owner_public_key_missing_or_invalid'):
     # Empty until OWNER supplies a dedicated PUBLIC key in a separately reviewed commit.
     try:
         lines = data.decode('ascii').strip().splitlines()
-        require(len(lines) == 1, 'owner_public_key_missing_or_invalid')
+        require(len(lines) == 1, reason)
         parts = lines[0].split()
     except UnicodeDecodeError:
-        raise secure.Refused('owner_public_key_missing_or_invalid') from None
-    require(len(parts) >= 2 and parts[0] == 'ssh-ed25519', 'owner_public_key_missing_or_invalid')
+        raise secure.Refused(reason) from None
+    require(len(parts) >= 2 and parts[0] == 'ssh-ed25519', reason)
     parts = parts[:2]  # ignore the optional public comment; never copy it into authorization
     try:
         wire = base64.b64decode(parts[1], validate=True)
     except ValueError:
-        raise secure.Refused('owner_public_key_missing_or_invalid') from None
+        raise secure.Refused(reason) from None
     require(len(wire) == 51 and wire[:19] == b'\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20', 'invalid_ed25519_key')
     # The pinned scp-action uploads its outer archive to a relative remote path. Keep the home and
     # authorization root-owned, but start every unprivileged SSH command in its private work directory.
@@ -143,6 +143,7 @@ class Isolation:
         self.base = Path('/opt/arcade-ws-preview')
         self.backup = Path('/var/lib/arcade-admin/ws-preview-isolation')
         self.key = Path(__file__).with_name('ws-preview-owner.pub')
+        self.agent_key = Path(__file__).with_name('ws-preview-agent.pub')
         self.targets = {
             Path('/etc/systemd/system/ws-server-preview.service.d/99-preview-isolation.conf'): DROPIN,
             Path('/etc/sudoers.d/arcade-preview-deploy'): SUDO,
@@ -383,9 +384,22 @@ class Isolation:
         self.unit_dropins(True)
         self.stopped()
         self.ssh_policy()
-        for name in (DEPLOY, RUNTIME):
-            account = pwd.getpwnam(name)
-            require(self.run(['/usr/bin/id', '-G', name]) == str(account.pw_gid), 'unexpected_account_groups')
+        self.deploy_identity_and_sudo()
+        runtime_account = pwd.getpwnam(RUNTIME)
+        require(self.run(['/usr/bin/id', '-G', RUNTIME]) == str(runtime_account.pw_gid), 'unexpected_account_groups')
+        runtime_sudo = self.run(['/usr/bin/sudo', '-n', '-l', '-U', RUNTIME], expected=(0, 1))
+        require('not allowed to run sudo' in runtime_sudo or 'may not run sudo' in runtime_sudo,
+                'unexpected_runtime_sudo_policy')
+        self.files.atomic(self.auth, key, 0o644)  # enabled only after the unit uses the isolated runtime
+        self.stopped()
+        state['phase'] = 'provisioned_runtime_not_started'
+        self.save(state)
+        return state['phase']
+
+    def deploy_identity_and_sudo(self):
+        account = pwd.getpwnam(DEPLOY)
+        require(account.pw_uid > 0 and account.pw_gid > 0 and account.pw_dir == str(self.home), 'unexpected_deploy_identity')
+        require(self.run(['/usr/bin/id', '-G', DEPLOY]) == str(account.pw_gid), 'unexpected_account_groups')
         sudo = self.run(['/usr/bin/sudo', '-n', '-l', '-U', DEPLOY])
         marker = 'User ' + DEPLOY + ' may run the following commands on '
         require(sudo.count(marker) == 1, 'unexpected_sudo_policy')
@@ -396,14 +410,108 @@ class Isolation:
         entries = ' '.join(line.strip() for line in entries.splitlines() if line.strip())
         require(entries == '(root) NOPASSWD: /usr/local/sbin/arcade-ws-preview-env-preflight \"\", /usr/bin/systemctl restart ws-server-preview.service',
                 'unexpected_sudo_policy')
-        runtime_sudo = self.run(['/usr/bin/sudo', '-n', '-l', '-U', RUNTIME], expected=(0, 1))
-        require('not allowed to run sudo' in runtime_sudo or 'may not run sudo' in runtime_sudo,
-                'unexpected_runtime_sudo_policy')
-        self.files.atomic(self.auth, key, 0o644)  # enabled only after the unit uses the isolated runtime
-        self.stopped()
-        state['phase'] = 'provisioned_runtime_not_started'
-        self.save(state)
-        return state['phase']
+
+    def _read_or_refuse(self, path, mode, reason):
+        try:
+            return self.files.read(path, mode)
+        except FileNotFoundError:
+            raise secure.Refused(reason) from None
+
+    def _provisioned_state(self):
+        state = json.loads(self._read_or_refuse(self.backup / 'manifest.json', 0o600, 'isolation_not_provisioned'))
+        require(state.get('version') == 1 and state.get('phase') == 'provisioned_runtime_not_started', 'isolation_not_provisioned')
+        for target in self.targets:
+            mode = 0o440 if target.parent.name == 'sudoers.d' else 0o644
+            data = self._read_or_refuse(target, mode, 'isolation_not_provisioned')
+            require(secure.digest(data) == state['desired'].get(str(target)), 'target_changed')
+        owner_key = public_key(self._read_or_refuse(self.key, 0o644, 'owner_public_key_missing_or_invalid'))
+        require(state['desired'].get(str(self.auth)) == secure.digest(owner_key), 'owner_key_mismatch')
+        auth2 = self.auth.with_name('authorized_keys2')
+        require(not auth2.exists() and not auth2.is_symlink(), 'unexpected_alternate_authorization')
+        return state, owner_key
+
+    def _read_agent_manifest(self, owner_key, allowed_phases):
+        manifest_path = self.backup / 'agent-key-manifest.json'
+        if not manifest_path.exists() and not manifest_path.is_symlink():
+            return None
+        agent_state = json.loads(self._read_or_refuse(manifest_path, 0o600, 'agent_manifest_missing'))
+        require(agent_state.get('version') == 1 and agent_state.get('phase') in allowed_phases, 'partial_state_inspect_no_retry')
+        require(agent_state.get('before_sha256') == secure.digest(owner_key), 'authorization_drift')
+        backup_data = self._read_or_refuse(self.backup / 'authorized_keys.before-agent', 0o600, 'agent_backup_missing')
+        require(backup_data == owner_key, 'authorization_drift')
+        return agent_state
+
+    def agent_key_install(self, run_id):
+        _, owner_key = self._provisioned_state()
+        try:
+            self.deploy_identity_and_sudo()
+        except KeyError:
+            raise secure.Refused('isolation_not_provisioned') from None
+        self.run(['/usr/sbin/sshd', '-t'])
+        self.run(['/usr/sbin/visudo', '-c'])
+        self.ssh_policy()
+        current_auth = self._read_or_refuse(self.auth, 0o644, 'authorization_missing')
+        agent_key = public_key(self._read_or_refuse(self.agent_key, 0o644, 'agent_public_key_missing_or_invalid'),
+                               'agent_public_key_missing_or_invalid')
+        require(agent_key != owner_key, 'agent_key_matches_owner_key')
+        desired = owner_key + agent_key
+        manifest_path = self.backup / 'agent-key-manifest.json'
+        backup_path = self.backup / 'authorized_keys.before-agent'
+        agent_state = self._read_agent_manifest(owner_key, ('installed', 'revoked'))
+        if current_auth == desired:
+            require(agent_state is not None and agent_state.get('phase') == 'installed'
+                    and agent_state.get('desired_sha256') == secure.digest(desired), 'authorization_drift')
+            return 'agent_key_already_installed auth_sha256=' + agent_state['desired_sha256']
+        require(current_auth == owner_key, 'authorization_drift')
+        if agent_state is not None:
+            require(agent_state.get('phase') == 'revoked', 'authorization_drift')
+        self.mutation_started = True
+        self.files.once(backup_path, current_auth)
+        agent_state = {
+            'version': 1,
+            'phase': 'installing',
+            'run': run_id,
+            'owner_sha256': secure.digest(owner_key),
+            'agent_sha256': secure.digest(agent_key),
+            'before_sha256': secure.digest(current_auth),
+            'desired_sha256': secure.digest(desired),
+        }
+        self.files.atomic(manifest_path, json.dumps(agent_state, sort_keys=True).encode(), 0o600)
+        self.files.atomic(self.auth, desired, 0o644, allowed={agent_state['before_sha256']})
+        require(self.files.read(self.auth, 0o644) == desired, 'write_verification_failed')
+        agent_state['phase'] = 'installed'
+        self.files.atomic(manifest_path, json.dumps(agent_state, sort_keys=True).encode(), 0o600)
+        return 'agent_key_installed auth_sha256=' + agent_state['desired_sha256']
+
+    def agent_key_revoke(self, run_id):
+        _, owner_key = self._provisioned_state()
+        current_auth = self._read_or_refuse(self.auth, 0o644, 'authorization_missing')
+        manifest_path = self.backup / 'agent-key-manifest.json'
+        agent_state = self._read_agent_manifest(owner_key, ('installing', 'installed', 'revoking', 'revoked'))
+        if agent_state is not None:
+            known = {agent_state['before_sha256'], agent_state['desired_sha256']}
+            require(secure.digest(current_auth) in known, 'authorization_drift')
+        else:
+            require(current_auth == owner_key, 'authorization_drift')
+        if current_auth == owner_key:
+            if agent_state is not None and agent_state.get('phase') != 'revoked':
+                self.mutation_started = True
+                agent_state['phase'] = 'revoked'
+                agent_state['revoke_run'] = run_id
+                agent_state['after_sha256'] = secure.digest(owner_key)
+                self.files.atomic(manifest_path, json.dumps(agent_state, sort_keys=True).encode(), 0o600)
+                return 'agent_key_revoked auth_sha256=' + agent_state['after_sha256']
+            return 'agent_key_already_revoked auth_sha256=' + secure.digest(owner_key)
+        self.mutation_started = True
+        agent_state['phase'] = 'revoking'
+        agent_state['revoke_run'] = run_id
+        self.files.atomic(manifest_path, json.dumps(agent_state, sort_keys=True).encode(), 0o600)
+        self.files.atomic(self.auth, owner_key, 0o644, allowed={agent_state['desired_sha256']})
+        require(self.files.read(self.auth, 0o644) == owner_key, 'revocation_not_verified')
+        agent_state['phase'] = 'revoked'
+        agent_state['after_sha256'] = secure.digest(owner_key)
+        self.files.atomic(manifest_path, json.dumps(agent_state, sort_keys=True).encode(), 0o600)
+        return 'agent_key_revoked auth_sha256=' + agent_state['after_sha256']
 
     def rollback(self):
         self.stopped()
@@ -413,11 +521,21 @@ class Isolation:
             raise secure.Refused('backup_manifest_missing_requires_recovery') from None
         require(state.get('version') == 1 and state.get('phase') in
                 ('preparing', 'switching', 'provisioned_runtime_not_started'), 'unknown_backup_phase')
+        allowed_auth = {state['desired'][str(self.auth)]}
+        agent_manifest_path = self.backup / 'agent-key-manifest.json'
+        agent_state = None
+        if agent_manifest_path.exists() or agent_manifest_path.is_symlink():
+            agent_state = json.loads(self.files.read(agent_manifest_path, 0o600))
+            require(agent_state.get('version') == 1 and agent_state.get('phase') in
+                    ('installing', 'installed', 'revoking', 'revoked'), 'unknown_backup_phase')
+            require(agent_state.get('before_sha256') == state['desired'][str(self.auth)], 'target_changed')
+            allowed_auth.add(agent_state['desired_sha256'])
         # Revoke the new key before restoring a unit that runs as the shared identity.
         for target in [self.auth, *self.targets]:
             if target.exists() or target.is_symlink():
                 mode = 0o440 if target.parent.name == 'sudoers.d' else 0o644
-                require(secure.digest(self.files.read(target, mode)) == state['desired'][str(target)], 'target_changed')
+                expected = allowed_auth if target == self.auth else {state['desired'][str(target)]}
+                require(secure.digest(self.files.read(target, mode)) in expected, 'target_changed')
         self.mutation_started = True
         if self.auth.exists():
             self.auth.unlink()
@@ -448,6 +566,9 @@ class Isolation:
         self.run(['/usr/sbin/visudo', '-c'])
         self.run(['/usr/sbin/sshd', '-t'])
         self.run(['/usr/bin/systemctl', 'daemon-reload'])
+        if agent_state is not None:
+            agent_state['phase'] = 'rolled_back'
+            self.files.atomic(agent_manifest_path, json.dumps(agent_state, sort_keys=True).encode(), 0o600)
         state['phase'] = 'rolled_back_not_started'
         self.save(state)
         return state['phase']
@@ -456,11 +577,17 @@ class Isolation:
 def main():
     # No path/key/identity input, environment override or new privileged entry point.
     require(os.geteuid() == 0 and len(sys.argv) == 3 and
-            sys.argv[1] in ('provision', 'rollback') and
+            sys.argv[1] in ('provision', 'rollback', 'agent-key-install', 'agent-key-revoke') and
             re.fullmatch(r'[1-9][0-9]{0,19}', sys.argv[2]), 'unexpected_arguments')
     task = Isolation()
     try:
-        result = task.provision(sys.argv[2]) if sys.argv[1] == 'provision' else task.rollback()
+        actions = {
+            'provision': lambda: task.provision(sys.argv[2]),
+            'rollback': lambda: task.rollback(),
+            'agent-key-install': lambda: task.agent_key_install(sys.argv[2]),
+            'agent-key-revoke': lambda: task.agent_key_revoke(sys.argv[2]),
+        }
+        result = actions[sys.argv[1]]()
     except secure.Refused as error:
         print(('PREVIEW_FAILED ' if task.mutation_started else 'PREVIEW_BLOCKED ') + str(error))
         sys.exit(1)

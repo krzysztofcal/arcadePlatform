@@ -27,18 +27,19 @@
   <link rel="stylesheet" href="/css/xp.css">
   <link rel="stylesheet" href="/css/profile-account.css">
 
-<script src="js/analytics.js" defer></script>
   <script src="js/i18n.js" defer></script>
   <script src="/js/auth/supabase-config.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js" defer></script>
   <script src="/js/user-ui-state.js" defer></script>
   <script src="/js/profile-avatar-catalog.js" defer></script>
+  <script src="/js/poker-events.js" defer></script>
   <script src="/js/auth/supabaseClient.js" defer></script>
   <script src="/js/profile-onboarding.js" defer></script>
   <script src="/js/profile-client.js" defer></script>
   <script src="/js/ugc-client.js" defer></script>
   <script src="js/chips/client.js" defer></script>
   <script src="js/core/number-format.js" defer></script>
+  <script src="js/reward-fx.js" defer></script>
   <script src="js/topbar.js" defer></script>
   <script src="js/xpClient.js" defer></script>
   <script src="/js/ui/xp-overlay.js" defer></script>
@@ -49,8 +50,9 @@
   <script src="js/xp.js" defer></script>
   <script src="js/core/sidebar-model.js" defer></script>
   <script src="js/sidebar.js" defer></script>
+  <script src="js/achievements.js" defer></script>
   <script src="js/account-page.js" defer></script>
-  <script src="js/profile-google-photo.js" integrity="sha256-qJF3dwQc1aa04JgGIVTHfiVPxqgswsH672AD09tSymI=" crossorigin="anonymous" defer></script>
+  <script src="js/profile-google-photo.js" integrity="sha256-LNhBg1mN/PTZwcf05Np93O6rswL7jtXbtWfMX/f2wZ4=" crossorigin="anonymous" defer></script>
   <script src="js/supporter-celebration.js" integrity="sha256-n0u4ihx3Zoe5w3nZ0epVKPyxeGYMfLncDXqptMRRnOg=" crossorigin="anonymous" defer></script>
   <link rel="stylesheet" href="js/vendor/klaro/klaro.css">
   <script src="js/klaro-config.js" defer></script>
@@ -287,6 +289,11 @@
                   <button type="submit" class="public-profile-save btn sm gh" id="publicProfileSave" data-state="idle"><span id="publicProfileSaveLabel" data-i18n="profileSaveVisibility">Save visibility</span></button>
                   <span id="publicProfileSaveStatus" role="status"></span>
                 </form>
+              </section>
+
+              <section class="card achievements-panel" id="achievementsPanel" hidden aria-labelledby="achievementsTitle">
+                <div class="achievements-panel__head"><h2 class="h2" id="achievementsTitle" data-i18n="achievementsTitle" style="margin:0;">Achievements</h2><span class="achievements-panel__count" id="achievementsCount"></span></div>
+                <ul class="achievements-grid" id="achievementsList"></ul>
               </section>
 
               <section class="card ugc-blocked" data-ugc-section hidden aria-labelledby="ugcBlockedTitle">

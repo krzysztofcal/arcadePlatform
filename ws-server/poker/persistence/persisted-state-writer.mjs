@@ -1,3 +1,4 @@
+import { recordSettledHandProgress } from "./settled-hand-progress.mjs";
 import { assertAccountActive, lockAccountLifecycle } from "../../../shared/account-deletion.mjs";
 import { attemptDemandRefill } from "../../../shared/poker-domain/demand-refill.mjs";
 import { createHash } from "node:crypto";
@@ -399,7 +400,8 @@ function buildSettlementAuditDetails({ state, potsAwarded, payoutByUserId }) {
     const returnUserId = normalizeAuditString(pot.returnUserId);
     if (returnUserId) {
       returnedTotal += amount;
-      if (pot.eligibleUserIds.length !== 1 || pot.eligibleUserIds[0] !== returnUserId) {
+      if (pot.eligibleUserIds.length !== 1 || pot.eligibleUserIds[0] !== returnUserId
+        || pot.winners.length !== 1 || pot.winners[0] !== returnUserId) {
         flags.add("RETURN_POT_INVALID");
       }
     } else {
@@ -440,9 +442,27 @@ function buildSettlementAuditDetails({ state, potsAwarded, payoutByUserId }) {
     }
   }
 
+  // A transfer to the wrong stack can still balance every conservation delta.
+  if (state.showdown?.reason === "all_folded" && contributionTotal !== null && participants.length >= 2) {
+    const [top, second] = [...participants].sort((a, b) => b.contribution - a.contribution);
+    const winner = state.showdown.winners?.[0];
+    const excess = top.userId === winner ? 0 : top.contribution - second.contribution;
+    const returns = potsAwarded.filter(pot => pot.returnUserId);
+    const expected = new Map([[winner, contributionTotal - excess]]);
+    if (excess) expected.set(top.userId, excess);
+    const validReturn = excess === 0
+      ? returns.length === 0
+      : returns.length === 1 && returns[0].returnUserId === top.userId && returnedTotal === excess;
+    if (!validReturn || !participants.some(player => player.userId === winner && !player.folded)
+      || participants.some(player => player.payout !== (expected.get(player.userId) ?? 0))) {
+      flags.add("FOLD_PAYOUT_MISMATCH");
+    }
+  }
+
   const deltas = [stackConservationDelta, potConservationDelta, payoutConservationDelta];
   const hasMismatch = deltas.some((delta) => delta !== null && delta !== 0)
     || flags.has("PLAYER_STACK_CONSERVATION_MISMATCH")
+    || flags.has("FOLD_PAYOUT_MISMATCH")
     || flags.has("RETURN_POT_INVALID")
     || flags.has("POT_AMOUNT_INVALID");
   const hasIncompleteData = deltas.some((delta) => delta === null)
@@ -538,6 +558,8 @@ export async function maybeWriteSettlementAudit({ tx, tableId, stateVersion, sta
     stateVersion,
     actionType: HAND_SETTLED_ACTION_TYPE
   });
+  // #798/#803: daily missions and achievements in one savepoint-protected SQL call; never fails the settlement.
+  await recordSettledHandProgress({ tx, tableId, auditMeta, state, klog });
   return { ok: true };
 }
 

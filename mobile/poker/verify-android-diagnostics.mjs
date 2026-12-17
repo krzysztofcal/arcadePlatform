@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { DIAGNOSTICS_COLLECTION, assertChannelIdentity, billingEnabled } from './configure-android.mjs';
+import { ANALYTICS_DISABLED_DEFAULTS, DIAGNOSTICS_COLLECTION, assertChannelIdentity, billingEnabled } from './configure-android.mjs';
 
 const ALLOWED_PROVIDERS = new Set([
   'androidx.core.content.FileProvider',
@@ -34,6 +34,7 @@ export function verifyMergedDiagnosticsManifest(manifest, channel, env = process
   const permissions = [...manifest.matchAll(/<uses-permission(?:-sdk-\d+)?\b[^>]*\bandroid:name="([^"]+)"/g)].map(match => match[1]);
   const allowedPermissions = new Set([
     'android.permission.INTERNET',
+    'android.permission.WAKE_LOCK',
     'android.permission.ACCESS_NETWORK_STATE',
     appId + '.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION',
   ]);
@@ -48,6 +49,7 @@ export function verifyMergedDiagnosticsManifest(manifest, channel, env = process
   const expectedEligibility = String(DIAGNOSTICS_COLLECTION[channel] === true);
   for (const [name, expectedValue] of [
     ['firebase_crashlytics_collection_enabled', 'false'],
+    ...ANALYTICS_DISABLED_DEFAULTS.map(name => [name, 'false']),
     ['poker_diagnostics_enabled', expectedEligibility],
   ]) {
     const entries = metadata.filter(tag => tag.includes(`android:name="${name}"`));
@@ -81,11 +83,26 @@ export function verifyMergedDiagnosticsManifest(manifest, channel, env = process
     throw new Error('Unexpected Firebase or DataTransport initializer in androidx.startup.InitializationProvider');
   }
 
+  if (manifest.includes('AnalyticsConnectorRegistrar')) {
+    throw new Error('Crashlytics must not activate the Analytics connector');
+  }
+  const measurement = new Set(['AppMeasurementReceiver', 'AppMeasurementService', 'AppMeasurementJobService']);
   let sawGateReceiver = false;
   let sawRestartActivity = false;
   for (const match of manifest.matchAll(/<(provider|service|receiver|activity|activity-alias)\b([^>]*)>/g)) {
     const [, tag, attrs] = match;
     const name = attrs.match(/\bandroid:name="([^"]+)"/)?.[1] || '';
+
+    if (name.startsWith('com.google.android.gms.measurement.')) {
+      const component = name.slice('com.google.android.gms.measurement.'.length);
+      const enabled = component !== 'AppMeasurementService';
+      if (!measurement.delete(component) || tag !== (component === 'AppMeasurementReceiver' ? 'receiver' : 'service')
+          || !attrs.includes('android:enabled="' + enabled + '"')
+          || !/\bandroid:exported="false"/.test(attrs)) {
+        throw new Error('Unexpected Analytics component configuration');
+      }
+      continue;
+    }
 
     if (tag === 'provider') {
       if (isDiagnosticsComponent(name) || !ALLOWED_PROVIDERS.has(name)) {
@@ -131,6 +148,7 @@ export function verifyMergedDiagnosticsManifest(manifest, channel, env = process
     }
   }
 
+  if (measurement.size) throw new Error('Missing Analytics components');
   if (!sawGateReceiver) {
     throw new Error('Missing PokerDiagnosticsGateReceiver in the final Android manifest');
   }

@@ -1076,6 +1076,228 @@ async function loadClientWithFetch(fetchImpl, options = {}) {
     assertBodyHasAnonId(rec.calls[rec.calls.length - 1], false, 'subsequent request omits anonId');
   }
 
+  // B4: First-login startup callers (topbar, core init, auth INITIAL_SESSION + duplicate SIGNED_IN, bootstrap)
+  // issue exactly one status POST and refresh again after a real XP award.
+  {
+    const statusCalls = [];
+    let authHandler = null;
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+    const jwt = makeJwt('user-b4-new');
+    const storage = createSharedStorage();
+    const rec = createRecorder(async (entry) => {
+      if (entry.body.operation === 'status') {
+        statusCalls.push(entry);
+        if (statusCalls.length === 1) await firstGate;
+        return response(200, {
+          ok: true,
+          status: 'statusOnly',
+          totalLifetime: statusCalls.length === 1 ? 0 : 15,
+          cap: 3000,
+          capDelta: 300,
+          anonConversionChecked: true,
+        });
+      }
+      return response(200, {
+        ok: true,
+        awarded: 15,
+        totalToday: 15,
+        totalLifetime: 15,
+        sessionTotal: 15,
+        cap: 3000,
+        capDelta: 300,
+      });
+    });
+
+    const XPClient = await loadClientWithFetch(rec.fn, {
+      store: storage.store,
+      window: {
+        localStorage: storage,
+        document: {
+          body: { hasAttribute: () => false },
+          getElementById: (id) => (id === 'xpBadge' ? { id: 'xpBadge' } : null),
+          addEventListener() {},
+        },
+        SupabaseAuth: {
+          onAuthChange(fn) { authHandler = fn; },
+        },
+        SupabaseAuthBridge: {
+          getAccessToken: async () => jwt,
+          getCurrentUserId: async () => 'user-b4-new',
+        },
+        XP: {
+          refreshFromServerStatus() {},
+          resetIdentityCache() {},
+          getSnapshot: () => ({ totalXp: 0, level: 1 }),
+        },
+      },
+    });
+
+    // Simulate topbar + core init + INITIAL_SESSION + duplicate SIGNED_IN + bootstrap timer
+    const pTopbar = XPClient.refreshBadgeFromServer();
+    const pCoreInit = XPClient.fetchStatus({ reuseCached: true });
+    authHandler('INITIAL_SESSION', { id: 'user-b4-new' }, { access_token: jwt, user: { id: 'user-b4-new' } });
+    authHandler('SIGNED_IN', { id: 'user-b4-new' }, { access_token: jwt, user: { id: 'user-b4-new' } });
+    const pTopbar2 = XPClient.refreshBadgeFromServer();
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(statusCalls.length, 1, 'startup callers and auth events must share exactly 1 in-flight status POST');
+
+    releaseFirst();
+    const [r1, r2, r3] = await Promise.all([pTopbar, pCoreInit, pTopbar2]);
+    assert.equal(r1.totalLifetime, 0);
+    assert.equal(r2.totalLifetime, 0);
+    assert.equal(r3.totalLifetime, 0);
+
+    // Late UI refresh caller after settlement reuses the cached initial status without another POST
+    await XPClient.refreshBadgeFromServer();
+    assert.equal(statusCalls.length, 1, 'settled initial status is reused by UI refresh callers');
+
+    // A real XP award invalidates the cached status so the next badge refresh hits the server
+    await XPClient.postWindowServerCalc(semanticWindow(15));
+    const afterAward = await XPClient.refreshBadgeFromServer();
+    assert.equal(statusCalls.length, 2, 'status refresh after real XP award must fetch fresh server status');
+    assert.equal(afterAward.totalLifetime, 15);
+  }
+
+  // F1: handleAuthChange INITIAL_SESSION / same-user SIGNED_IN checks user match and 60s TTL
+  {
+    const statusCalls = [];
+    let authHandler = null;
+    let currentToken = null;
+    let currentUserId = null;
+    const jwt = makeJwt('user-f1');
+    const fakeDate = createFakeDate(1_000_000);
+    const storage = createSharedStorage([
+      ['kcswh:xp:last', JSON.stringify({ totalLifetime: 300, serverTotalXp: 300, badgeShownXp: 300 })],
+    ]);
+    const rec = createRecorder(async (entry) => {
+      if (entry.body.operation === 'status') {
+        statusCalls.push(entry);
+        return response(200, {
+          ok: true,
+          status: 'statusOnly',
+          totalLifetime: entry.headers?.Authorization ? 50 : 0,
+          cap: 3000,
+          capDelta: 300,
+          anonConversionChecked: true,
+        });
+      }
+      return response(200, { ok: true, awarded: 0 });
+    });
+
+    const XPClient = await loadClientWithFetch(rec.fn, {
+      store: storage.store,
+      Date: fakeDate,
+      window: {
+        localStorage: storage,
+        document: {
+          body: { hasAttribute: () => false },
+          getElementById: (id) => (id === 'xpBadge' ? { id: 'xpBadge' } : null),
+          addEventListener() {},
+        },
+        SupabaseAuth: {
+          onAuthChange(fn) { authHandler = fn; },
+        },
+        SupabaseAuthBridge: {
+          getAccessToken: async () => currentToken,
+          getCurrentUserId: async () => currentUserId,
+        },
+        XP: {
+          refreshFromServerStatus() {},
+          resetIdentityCache() {},
+          getSnapshot: () => ({ totalXp: 50, level: 1 }),
+        },
+      },
+    });
+
+    // 1. Anonymous status runs before INITIAL_SESSION, populating lastStatus with userId=null
+    await XPClient.refreshBadgeFromServer();
+    assert.equal(statusCalls.length, 1);
+    assert.equal(statusCalls[0].headers.Authorization, undefined);
+
+    // 2. INITIAL_SESSION arrives for signed-in user-f1: mismatch must clear lastStatus and run signed-in sync + migration
+    currentToken = jwt;
+    currentUserId = 'user-f1';
+    authHandler('INITIAL_SESSION', { id: 'user-f1' }, { access_token: jwt, user: { id: 'user-f1' } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(statusCalls.length, 2, 'INITIAL_SESSION must not treat anonymous lastStatus as fresh for signed-in user');
+    assert.equal(statusCalls[1].headers.Authorization, `Bearer ${jwt}`);
+    assert.equal(storage.store.has('kcswh:xp:last'), false, 'signed-in migration sync must clear legacy local cache');
+
+    // 3. Duplicate SIGNED_IN within 60s TTL reuses matching signed-in status
+    authHandler('SIGNED_IN', { id: 'user-f1' }, { access_token: jwt, user: { id: 'user-f1' } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(statusCalls.length, 2, 'same-user SIGNED_IN within 60s TTL must not trigger duplicate POST');
+
+    // 4. Same-user SIGNED_IN after 60s TTL expires must clear lastStatus and fetch fresh status
+    fakeDate.advance(65_000);
+    authHandler('SIGNED_IN', { id: 'user-f1' }, { access_token: jwt, user: { id: 'user-f1' } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(statusCalls.length, 3, 'same-user SIGNED_IN after 60s TTL must refresh status');
+  }
+
+  // F2: Pre-award status finishing after an award must not repopulate lastStatus with stale XP
+  {
+    const statusCalls = [];
+    let releaseFirstStatus;
+    const firstStatusHold = new Promise((resolve) => { releaseFirstStatus = resolve; });
+    const jwt = makeJwt('user-f2');
+    const rec = createRecorder(async (entry) => {
+      if (entry.body.operation === 'status') {
+        statusCalls.push(entry);
+        if (statusCalls.length === 1) {
+          await firstStatusHold;
+          return response(200, { ok: true, status: 'statusOnly', totalLifetime: 10, cap: 3000, capDelta: 300 });
+        }
+        return response(200, { ok: true, status: 'statusOnly', totalLifetime: 35, cap: 3000, capDelta: 300 });
+      }
+      return response(200, {
+        ok: true,
+        awarded: 25,
+        totalToday: 25,
+        totalLifetime: 35,
+        sessionTotal: 25,
+        cap: 3000,
+        capDelta: 300,
+      });
+    });
+
+    const XPClient = await loadClientWithFetch(rec.fn, {
+      window: {
+        SupabaseAuthBridge: {
+          getAccessToken: async () => jwt,
+          getCurrentUserId: async () => 'user-f2',
+        },
+        XP: {
+          refreshFromServerStatus() {},
+          resetIdentityCache() {},
+          getSnapshot: () => ({ totalXp: 35, level: 1 }),
+        },
+      },
+    });
+
+    // 1. Start status request before award and hold it in flight
+    const pPreAwardStatus = XPClient.fetchStatus({ reuseCached: true });
+    for (let i = 0; i < 20 && statusCalls.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    assert.equal(statusCalls.length, 1);
+
+    // 2. Execute an XP award while the pre-award status is still in flight
+    const awardRes = await XPClient.postWindowServerCalc(semanticWindow(25));
+    assert.equal(awardRes.totalLifetime, 35);
+
+    // 3. Pre-award status now resolves with stale XP (10); it must not populate lastStatus
+    const preAwardResult = await (releaseFirstStatus(), pPreAwardStatus);
+    assert.equal(preAwardResult.totalLifetime, 10);
+
+    // 4. Next badge refresh must fetch fresh status (35) instead of returning cached 10
+    const afterAward = await XPClient.refreshBadgeFromServer();
+    assert.equal(statusCalls.length, 2, 'stale pre-award status must not be served from lastStatus');
+    assert.equal(afterAward.totalLifetime, 35);
+  }
+
   console.log('xp-client contract tests passed');
   console.log('xp-client SC-001 contract tests passed');
 })();

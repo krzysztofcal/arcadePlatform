@@ -95,16 +95,22 @@ for (const version of ['2026-10-26-a1', '2026-10-28-a2']) {
   }
 }
 // Keep versioned Terms alongside the current aliases for acceptance by policy version.
-for (const version of ['2026-11-26-a3', '2026-12-10-a4']) {
+for (const version of ['2026-11-26-a3', '2026-12-10-a4', '2026-12-15-a5']) {
   for (const lang of ['en', 'pl']) legalPages.push(`legal/terms.${version}.${lang}.html`);
 }
 // Keep versioned Privacy documents alongside the current aliases.
-for (const version of ['2026-11-12-a3', '2026-11-20-a4', '2026-11-21-a5', '2026-11-26-a6', '2026-12-02-a7', '2026-12-03-a8', '2026-12-10-a9', '2026-12-11-a10', '2026-12-13-a11']) {
+for (const version of ['2026-11-12-a3', '2026-11-20-a4', '2026-11-21-a5', '2026-11-26-a6', '2026-12-02-a7', '2026-12-03-a8', '2026-12-10-a9', '2026-12-11-a10', '2026-12-13-a11', '2026-12-14-a12']) {
   for (const lang of ['en', 'pl']) legalPages.push(`legal/privacy.${version}.${lang}.html`);
 }
 const pages = ['poker/index.html', 'poker/table-v2.html', 'poker/offline/play.html', 'account.html', ...legalPages];
+// #1554: Terms versions bundled in this APK. The acceptance dialog opens any other version from apiOrigin instead.
+const localTermsVersions = legalPages.map(page => /^legal\/terms\.([0-9a-z-]+)\.en\.html$/.exec(page)).filter(Boolean).map(match => match[1]);
+await put('mobile/legal.js', 'window.MOBILE_POKER_LEGAL = Object.freeze(' + JSON.stringify({ terms: localTermsVersions }) + ');\n');
 await copy('css/profile-account.css');
+await copy('css/seasonal/christmas.css');
 await copy('js/profile-onboarding.js');
+await copy('js/reward-fx.js');
+await copy('js/seasonal/christmas.js');
 for(const variant of (await import('../../shared/profile-avatar-projection.mjs')).PUBLIC_AVATAR_VARIANTS)await copy('assets/avatars/arcade/'+variant+'.webp');
 for (const tier of ['bronze', 'silver', 'gold']) await copy('img/supporter/supporter-' + tier + '-small.svg');
 for (const name of pages) {
@@ -112,6 +118,7 @@ for (const name of pages) {
   if (name === 'poker/offline/play.html') {
     // Preserve isolated CSP/SRI: local audio adapter only; no auth, online bootstrap, config or network.
     await copy('poker/offline/avatar-catalog.generated.js');
+    await copy('poker/offline/christmas.generated.js');
     await copy('poker/offline/game.generated.js');
     await copy('poker/offline/renderer.generated.js');
     await copy('poker/offline/offline.css');
@@ -138,7 +145,7 @@ for (const name of pages) {
   }
   if (legalPages.includes(name)) {
     var main = html.match(/<main\b[^>]*>[\s\S]*?<\/main>/)[0];
-    html = '<!doctype html><html lang="'+(name.includes('.pl.html')?'pl':'en')+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Arcade Poker</title><link rel="stylesheet" href="/css/legal-document.css"></head><body>'+main+'</body></html>';
+    html = '<!doctype html><html lang="'+(name.includes('.pl.html')?'pl':'en')+'"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Arcade Poker</title><link rel="stylesheet" href="/css/legal-document.css"><script src="/js/seasonal/christmas.js" defer></script></head><body>'+main+'</body></html>';
   }
   if (name === 'poker/index.html') {
     html = html.replace('<head>', '<head>' + launchStyle + launch.match(/<script src="\/mobile\/poker\/launch\.js"[^>]*><\/script>/)[0]);
@@ -179,7 +186,7 @@ for (const name of pages) {
   }
   const hashes = [...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(m => "'sha256-" + createHash('sha256').update(m[1]).digest('base64') + "'");
   const csp = `default-src 'self'; script-src 'self' ${hashes.join(' ')} ${name === 'poker/index.html' ? "'" + launch.match(/integrity="([^"]+)"/)[1] + "'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${config.supabaseUrl}; connect-src 'self' ${config.apiOrigin} ${config.supabaseUrl} ${config.wsUrl}; font-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'`;
-  html = html.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<script src="/mobile/diagnostics.js"></script>\n<script src="/mobile/config.js"></script>\n<script src="/mobile/security.js"></script>\n<script src="/mobile/audio.js" defer></script>\n<script src="/mobile/runtime.js" defer></script>\n<link rel="stylesheet" href="/mobile/mobile.css">');
+  html = html.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<script src="/mobile/diagnostics.js"></script>\n<script src="/mobile/config.js"></script>\n<script src="/mobile/legal.js"></script>\n<script src="/mobile/security.js"></script>\n<script src="/mobile/audio.js" defer></script>\n<script src="/mobile/runtime.js" defer></script>\n<link rel="stylesheet" href="/mobile/mobile.css">');
   if (billing && (name === 'account.html' || name === 'poker/index.html')) {
     // The deferred page controller binds the shop during its initialization.
     const controller = name === 'account.html' ? 'js/account-page.js' : '/poker/poker.js';
