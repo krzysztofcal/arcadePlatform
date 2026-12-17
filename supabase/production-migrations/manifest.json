@@ -1626,6 +1626,13 @@
       "sha256": "b1688e03ac056c3c3b639e7954cdaa02de8744dfe4ad5adbf576e08655b08ec5",
       "category": "needs-production-equivalent",
       "purpose": "#798/#803 one database round trip per settled hand: private.poker_record_settled_hand wrapping the existing mission and achievement record functions in subtransactions. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261216230000_profile_revision.sql",
+      "version": "20261216230000",
+      "sha256": "a12390515508b677beb659152123faaeba8c9dea066044bebb5550dbcaa238a5",
+      "category": "needs-production-equivalent",
+      "purpose": "#1312 profile_revision on user_profiles, bumped by a trigger on every owner-visible change and explicitly for supporter badge changes. Additive. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }

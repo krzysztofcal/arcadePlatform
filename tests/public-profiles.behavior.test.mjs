@@ -805,3 +805,27 @@ test("profile-me celebration claim succeeds once, rejects replay, and handles ab
   const replayRes = await handler(event("PATCH", { claimSupporterCelebration: "ev-1" }));
   assert.deepEqual([replayRes.statusCode, JSON.parse(replayRes.body)], [409, { error: "celebration_not_claimable" }]);
 });
+
+test("profile_revision (#1312): owner-visible changes and explicit badge bumps raise it once; other updates keep it", async () => {
+ const { PGlite } = await import("@electric-sql/pglite");
+ const { readFile } = await import("node:fs/promises");
+ const db = new PGlite();
+ try {
+  await db.exec(`create schema private; create role anon; create role authenticated;
+   create table public.user_profiles(user_id uuid primary key, handle text, display_name text, avatar_key text, avatar_variant text,
+    avatar_revision int not null default 1, google_photo_suppressed boolean not null default false, leaderboard_visible boolean not null default true,
+    public_profile_blocked boolean not null default false, updated_at timestamptz);
+   insert into public.user_profiles(user_id, handle, display_name, avatar_variant) values ('${USER_ID}', 'fox-123', 'Fox', 'fox-blue');`);
+  await db.exec(await readFile(new URL("../supabase/migrations/20261216230000_profile_revision.sql", import.meta.url), "utf8"));
+  const rev = async () => (await db.query("select profile_revision::int as r from public.user_profiles")).rows[0].r;
+  assert.equal(await rev(), 1);
+  await db.exec("update public.user_profiles set leaderboard_visible = false"); assert.equal(await rev(), 2);
+  await db.exec("update public.user_profiles set avatar_variant = 'owl-green', avatar_revision = avatar_revision + 1"); assert.equal(await rev(), 3);
+  await db.exec("update public.user_profiles set updated_at = now()"); assert.equal(await rev(), 3, "a non-visible column keeps the revision");
+  await db.exec("update public.user_profiles set leaderboard_visible = false"); assert.equal(await rev(), 3, "an unchanged value keeps the revision");
+  // The supporter badge writer bumps explicitly (user-profile.mjs bumpProfileRevision): exactly one step.
+  await db.exec("update public.user_profiles set profile_revision = profile_revision + 1"); assert.equal(await rev(), 4);
+  // A writer can never move it backwards or keep it while changing a visible field.
+  await db.exec("update public.user_profiles set profile_revision = 1, display_name = 'Fox 2'"); assert.equal(await rev(), 5);
+ } finally { await db.close(); }
+});
