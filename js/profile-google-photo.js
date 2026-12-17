@@ -489,7 +489,11 @@
       if (typeof setTimeout === 'function') {
         setTimeout(function(){
           var grantEl = node('privacyPhotoGrant');
-          if (grantEl && typeof grantEl.focus === 'function') grantEl.focus();
+          if (grantEl && typeof grantEl.focus === 'function') {
+            var section = grantEl.closest?.('details');
+            if (section) section.open = true;
+            grantEl.focus();
+          }
         }, 0);
       }
       return;
