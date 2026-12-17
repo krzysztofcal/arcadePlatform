@@ -51,4 +51,10 @@ test("endpoint: without the tournament migration GET says off and POST is not_en
     beginSql: async (fn) => fn({ unsafe: async () => [] }),
   });
   assert.equal((await other(ev("GET"))).statusCode, 503, "another missing relation is a real failure");
+  const similar = createPokerTournamentsHandler({
+    env: { CHIPS_ENABLED: "1", XP_CORS_ALLOW: ORIGIN },
+    readTournamentSummary: async () => { throw Object.assign(new Error('relation "private.tournament_settings_backup" does not exist'), { code: "42P01" }); },
+    beginSql: async (fn) => fn({ unsafe: async () => [] }),
+  });
+  assert.equal((await similar(ev("GET"))).statusCode, 503, "a similar name is not the settings table");
 });
