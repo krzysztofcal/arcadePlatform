@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { beginSql, baseHeaders, corsHeaders, extractBearerToken, verifySupabaseJwt, klog } from './_shared/supabase-admin.mjs';
 import { atomicRateLimitIncr } from './_shared/store-upstash.mjs';
 import { withLegacyHandler } from './_shared/with-legacy-handler.mjs';
-import { bindInvitation, issueIntent, referralSummary, referralSettings, referralOrigin } from './_shared/poker-referrals.mjs';
+import { prepareInvitation, bindInvitation, issueIntent, referralSummary, referralSettings, referralOrigin } from './_shared/poker-referrals.mjs';
 
 async function withinLimit(event, id) {
   const subject = id || event.headers?.['x-nf-client-connection-ip'] || 'unknown';
@@ -27,8 +27,10 @@ export function createReferralHandler(deps={}) {
     if (!get) {
       if (typeof event.body!=='string' || event.body.length>512) return reply(400,{error:'invalid_request'});
       try { input=JSON.parse(event.body); } catch { return reply(400,{error:'invalid_json'}); }
-      const value = input?.action==='intent' ? input.code : input?.action==='bind' ? input.ticket : null;
-      if (typeof value!=='string' || Object.keys(input).length!==2 ||
+      const value = input?.action==='intent' ? input.code : ['bind','prepare'].includes(input?.action) ? input.ticket : null;
+      const prepare = input?.action==='prepare';
+      if (prepare && (typeof input.email!=='string' || input.email.length>254 || !/^[^@\s]+@[^@\s]+$/.test(input.email))) return reply(400,{error:'invalid_request'});
+      if (typeof value!=='string' || Object.keys(input).length!==(prepare?3:2) ||
         !(/^[A-Za-z0-9_-]+$/.test(value) && value.length===(input.action==='intent'?22:43))) return reply(400,{error:'invalid_request'});
     }
     try {
@@ -38,7 +40,9 @@ export function createReferralHandler(deps={}) {
       const id = auth?.userId;
       if (!get && !await (deps.allow || withinLimit)(event,input.action==='bind'?id:null)) return reply(429,{error:'rate_limit'});
       return await (deps.beginSql || beginSql)(async tx => {
-        if (!(await referralSettings(tx)).admissions) return disabled();
+        const {admissions}=await referralSettings(tx);
+        if (!admissions) return get && id ? reply(200,await referralSummary(tx,id,origin,true)) : disabled();
+        if (input?.action==='prepare') return reply(200,await prepareInvitation(tx,input.ticket,input.email));
         if (get) return reply(200,id ? await referralSummary(tx,id,origin) : {enabled:true});
         return reply(200,input.action==='intent' ? await issueIntent(tx,input.code) : await bindInvitation(tx,id,input.ticket));
       });

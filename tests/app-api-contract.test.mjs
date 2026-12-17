@@ -214,6 +214,9 @@ test('referrals: public discovery, strict methods, input, auth and rate limits',
   assert.equal((await call('POST',{...intent,userId:'other'})).statusCode,400);
   assert.equal((await call('POST',{...intent,code:'bad'})).statusCode,400);
   assert.equal((await call('POST',intent)).statusCode,429);
+  const preparation={action:'prepare',ticket:'a'.repeat(43),email:'test@example.test'};
+  assert.equal((await call('POST',preparation)).statusCode,429);
+  assert.equal((await call('POST',{...preparation,email:'bad'})).statusCode,400);
   assert.equal((await call('POST',{action:'bind',ticket:'a'.repeat(43)})).statusCode,401);
   assert.equal((await call('GET',null,{authorization:'Bearer invalid'})).statusCode,401);
 });

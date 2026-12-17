@@ -16,13 +16,13 @@ create schema private;
 create role anon;
 create role authenticated;
 create role service_role;
-create table auth.users(id uuid primary key, created_at timestamptz default clock_timestamp(), email_confirmed_at timestamptz default clock_timestamp(),
+create table auth.users(id uuid primary key,email text, created_at timestamptz default clock_timestamp(), email_confirmed_at timestamptz default clock_timestamp(),
 is_anonymous boolean default false, deleted_at timestamptz, banned_until timestamptz);
 create table public.account_deletion_requests(old_user_id uuid);
 create table public.user_profiles(user_id uuid primary key, public_profile_blocked boolean default false);
 create table private.profile_terms_policy(singleton boolean, active boolean, version text);
 insert into private.profile_terms_policy values(true,true,'a5');
-create table private.profile_terms_receipts(subject_kind text,subject_id text,terms_version text,expires_at timestamptz);
+create table private.profile_terms_receipts(subject_kind text,subject_id text,terms_version text,expires_at timestamptz,accepted_at timestamptz default clock_timestamp());
 create table public.poker_actions(user_id uuid,table_id uuid,hand_id text,action_type text,meta jsonb,created_at timestamptz default clock_timestamp());
 create table public.chips_accounts(id uuid primary key default gen_random_uuid(),user_id uuid,retired_user_id uuid,account_type text,
   status text default 'active',system_key text, balance bigint default 0,next_entry_seq bigint default 1);
@@ -77,9 +77,9 @@ test('referrals only use the matching application and database',()=>{
 test('one verified pair per new account, distinct human hands, atomic grants, cap and deletion',async t=>{
   const {q,begin,close}=await setup();
   t.after(close);
-  const account=async()=>{
+  const account=async(email=randomUUID()+"@example.test")=>{
     const id=randomUUID();
-    await q('insert into auth.users(id) values($1)',[id]);
+    await q('insert into auth.users(id,email) values($1,$2)',[id,email]);
     await q('insert into public.user_profiles(user_id) values($1)',[id]);
     await q("insert into private.profile_terms_receipts values('account',$1,'a5',null)",[id]);
     await q("insert into public.chips_accounts(user_id,account_type) values($1,'USER')",[id]);
@@ -98,26 +98,41 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   await q('update private.referral_settings set admissions=true,grants=true');
   const code=(await call(host)).inviteUrl.split('=')[1];
   async function add(){
-    const {ticket}=await call(null,{action:'intent',code});
+    const email=randomUUID()+'@example.test';
+    const raw=await call(null,{action:'intent',code});
+    const {ticket}=await call(null,{action:'prepare',ticket:raw.ticket,email});
+    await call(null,{action:'prepare',ticket,email:'wrong@example.test'},409);
     const bind={action:'bind',ticket};
     await call(host,bind,409);
     await call(old,bind,409);
-    const id=await account();
+    const id=await account(email);
+    await call(await account(),bind,409);
     await call(id,bind);
     await call(id,bind);
     await call(old,bind,409);
     return id;
   }
-  async function play(id,count,start=1){
+  async function play(id,count,start=1,insert=q){
     const table=randomUUID();
-    await q(`insert into public.poker_actions(user_id,table_id,hand_id,action_type,meta)
+    await insert(`insert into public.poker_actions(user_id,table_id,hand_id,action_type,meta)
       select $1::uuid,$2::uuid,n::text,act,'{"source":"human"}'::jsonb from generate_series($3::int,$4::int)n cross join unnest(array['CALL','FOLD']) act
-      union all select null,$2::uuid,n::text,'HAND_SETTLED',jsonb_build_object('participants',jsonb_build_array(jsonb_build_object('userId',$1::uuid)))
+      union all select null,$2::uuid,n::text,'HAND_SETTLED',jsonb_build_object('integrity',jsonb_build_object('status','OK'),'participants',jsonb_build_array(jsonb_build_object('userId',$1::uuid)))
       from generate_series($3::int,$4::int)n`,[id,table,start,start+count-1]);
   }
   const stale=await call(null,{action:'intent',code});
   await q("update private.referral_intents set expires_at=now()-interval '1 hour'");
   await call(await account(),{action:'bind',ticket:stale.ticket},409);
+  const uncertain=await add();
+  await play(uncertain,10);
+  await q(`update public.poker_actions set meta=jsonb_set(meta,'{integrity,status}','"MISMATCH"') where action_type='HAND_SETTLED'`);
+  assert.equal(await begin(tx=>evaluatePending(tx,host)),0);
+  assert.equal((await q('select state from private.referral_pairs where invitee=$1',[uncertain]))[0].state,'held');
+  await q('delete from auth.users where id=$1',[uncertain]);
+  const delayedTerms=await add();
+  await play(delayedTerms,10);
+  await q('update private.profile_terms_receipts r set accepted_at=p.deadline from private.referral_pairs p where r.subject_id=p.invitee::text and p.invitee=$1',[delayedTerms]);
+  assert.equal(await begin(tx=>evaluatePending(tx,host)),0);
+  await q('delete from auth.users where id=$1',[delayedTerms]);
   const one=await add();
   const replacement=await call(null,{action:'intent',code});
   await call(one,{action:'bind',ticket:replacement.ticket},409);
@@ -128,6 +143,8 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   await q(`update private.referral_pairs set account_created=(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')-interval '2 days',
     verified_at=(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')-interval '2 days',
     deadline=(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')+interval '12 days' where invitee=$1`,[prior]);
+  await q('update private.referral_pairs set bound_at=verified_at where invitee=$1',[prior]);
+  await q('update private.profile_terms_receipts set accepted_at=(select verified_at from private.referral_pairs where invitee=$1::uuid) where subject_id=$1::text',[prior]);
   await q("update public.poker_actions set created_at=(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')-interval '1 second'");
   await q('update private.referral_settings set grants=false');
   assert.equal(await run(),0);
@@ -157,13 +174,33 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   assert.equal(await run(),1);
   assert.equal(await run(),0);
   assert.equal((await call(one)).notices[0].amount,500);
+  await q('update private.referral_settings set admissions=false');
+  assert.equal((await call(one)).notices[0].amount,500);
+  assert.equal((await call(host)).inviteUrl,null);
+  await q('update private.referral_settings set admissions=true');
   const blocked=await add();
   await play(blocked,10);
   await q('update public.user_profiles set public_profile_blocked=true where user_id=$1',[blocked]);
   assert.equal(await run(),0);
-  for(let i=0;i<5;i++) await play(await add(),10);
-  if(socket) assert.equal((await Promise.all([run(),run()])).reduce((a,b)=>a+b),4);
+  const early=await add(), last=await add();
+  for(let i=0;i<3;i++) await play(await add(),10);
+  if (socket) {
+    assert.equal(await run(),3);
+    // Older uncommitted settlement outranks the later visible one.
+    await begin(async tx=>{
+      await play(early,10,1,(sql,args)=>tx.unsafe(sql,args));
+      await play(last,10);
+      assert.equal(await run(),0);
+      assert.equal((await call(host)).monthUsed,4);
+    });
+  } else {
+    await play(early,10);
+    await play(last,10);
+  }
+  if(socket) assert.equal((await Promise.all([run(),run()])).reduce((a,b)=>a+b),1);
   else assert.deepEqual(await runReferralSweep(begin),{paid:4,failed:0});
+  assert.equal((await q('select state from private.referral_pairs where invitee=$1',[early]))[0].state,'paid');
+  assert.equal((await q('select state from private.referral_pairs where invitee=$1',[last]))[0].state,'capped');
   const summary=await call(host);
   assert.equal(summary.rewarded,5);
   assert.equal(summary.monthUsed,5);
@@ -177,4 +214,7 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   await q('delete from auth.users where id=$1',[one]);
   assert.equal((await call(host)).monthUsed,5);
   await call(null,{action:'intent',code},409);
+  const newCode=(await call(old)).inviteUrl.split('=')[1];
+  await q("insert into private.referral_intents(digest,code) select lpad(n::text,64,'0'),$1 from generate_series(1,5000) n",[newCode]);
+  await call(null,{action:'intent',code:newCode},409);
 });

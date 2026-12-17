@@ -1637,7 +1637,7 @@
     {
       "file": "20261217170000_poker_referrals.sql",
       "version": "20261217170000",
-      "sha256": "facf2579231f320538c112af11bc88bdbc757eed285f48b0efe34e7664f041f5",
+      "sha256": "eee6ffae6b2214a4db7576f7d5cebccc73cc34834aa0641572f3f60a534db165",
       "category": "needs-production-equivalent",
       "purpose": "#1595 Private referral intents, eligibility, monthly slots and receipts. Both switches off. Separate Stage apply and Production approval required."
     }

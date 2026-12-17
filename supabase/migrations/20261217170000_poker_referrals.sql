@@ -15,6 +15,7 @@ create table private.referral_codes (
 create table private.referral_intents (
   digest text primary key check (digest ~ '^[a-f0-9]{64}$'),
   code text not null references private.referral_codes(code) on delete cascade,
+  email_commitment text,
   issued_at timestamptz not null default clock_timestamp(),
   expires_at timestamptz not null default (clock_timestamp() + interval '24 hours')
 );
@@ -29,6 +30,7 @@ create table private.referral_pairs (
   ticket_hash text unique,
   account_created timestamptz not null,
   verified_at timestamptz not null,
+  bound_at timestamptz not null default clock_timestamp(),
   deadline timestamptz not null,
   check_at timestamptz not null default now(),
   state text not null default 'tracking' check (state in ('tracking','qualified','paid','capped','expired','disqualified','held')),
