@@ -1,7 +1,8 @@
 import './_setup/xp-test-env.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { readFile, mkdtemp, rm, appendFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import postgres from 'postgres';
@@ -42,17 +43,34 @@ create trigger save_idem after insert on public.chips_transactions for each row 
 create function public.raise_insufficient_funds() returns boolean language plpgsql as $$begin raise exception 'insufficient funds'; end;$$;
 `;
 
-const socket=process.env.REFERRAL_TEST_SOCKET;
+const realPostgres=process.env.REFERRAL_TEST_POSTGRES==='1';
 async function setup() {
   const migration=await readFile(new URL('../supabase/migrations/20261217170000_poker_referrals.sql',import.meta.url),'utf8');
-  if (socket) {
-    assert.match(socket,/^\/[\w./-]+\/pg\.[\w]+$/);
-    const db=postgres({host:socket,database:'postgres',username:process.env.USER,max:4,prepare:false});
+  if (realPostgres) {
+    // No externally supplied connection. Each test owns a fresh local cluster.
+    const socket=await mkdtemp(process.cwd()+'/.pg-ref-');
+    const data=socket+'/db';
+    let db,started=false;
+    const close=async()=>{
+      try { await db?.end({timeout:2}); }
+      finally {
+        if (started) execFileSync('pg_ctl',['-D',data,'-m','immediate','-w','stop']);
+        await rm(socket,{recursive:true,force:true});
+      }
+    };
     try {
-      assert.equal((await db.unsafe('select inet_server_addr() is null as local'))[0].local,true);
+      assert.match(socket,/^\/[a-zA-Z0-9_./-]+$/);
+      assert.ok(socket.length<88);
+      execFileSync('initdb',['-D',data,'-U','referral_owner','--no-locale','--encoding=UTF8','--auth-local=trust','--auth-host=reject']);
+      await appendFile(data+'/postgresql.conf',"\nlisten_addresses=''\nunix_socket_directories='"+socket+"'\nport=5432\n");
+      execFileSync('pg_ctl',['-D',data,'-l',socket+'/server.log','-w','start']);
+      started=true;
+      db=postgres({host:socket,port:5432,database:'postgres',username:'referral_owner',max:4,prepare:false});
+      const [instance]=await db.unsafe("select inet_server_addr() is null as local,current_setting('data_directory') as dir");
+      assert.ok(instance.local && instance.dir===data);
       await db.unsafe(schema+migration);
-      return {begin:fn=>db.begin(fn), q:(s,p)=>db.unsafe(s,p),close:()=>db.end()};
-    } catch (e) { await db.end(); throw e; }
+      return {begin:fn=>db.begin(fn), q:(s,p)=>db.unsafe(s,p),close};
+    } catch (e) { await close(); throw e; }
   }
   const db=new PGlite();
   await db.exec(schema+migration);
@@ -131,18 +149,18 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   const uncertain=await add();
   await play(uncertain,10);
   await q(`update public.poker_actions set meta=jsonb_set(meta,'{integrity,status}','"MISMATCH"') where action_type='HAND_SETTLED'`);
-  assert.equal(await begin(tx=>evaluatePending(tx,host)),0);
+  assert.equal((await begin(tx=>evaluatePending(tx,host))).paid,0);
   assert.equal((await q('select state from private.referral_pairs where invitee=$1',[uncertain]))[0].state,'held');
   await q('delete from auth.users where id=$1',[uncertain]);
   const delayedTerms=await add();
   await play(delayedTerms,10);
   await q('update private.profile_terms_receipts r set accepted_at=p.deadline from private.referral_pairs p where r.subject_id=p.invitee::text and p.invitee=$1',[delayedTerms]);
-  assert.equal(await begin(tx=>evaluatePending(tx,host)),0);
+  assert.equal((await begin(tx=>evaluatePending(tx,host))).paid,0);
   await q('delete from auth.users where id=$1',[delayedTerms]);
   const one=await add();
   const replacement=await call(null,{action:'intent',code});
   await call(one,{action:'bind',ticket:replacement.ticket},409);
-  const run=write=>begin(tx=>evaluatePending(tx,host,write));
+  const run=async write=>(await begin(tx=>evaluatePending(tx,host,write))).paid;
   // The tenth hand, even if processed later, uses its own UTC month.
   // The fixture backdates the original policy along with the prior month's hands.
   await q("update private.referral_terms_history set effective_at=now()-interval '65 days',observed_at=now()-interval '64 days'");
@@ -168,7 +186,7 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   await q('delete from auth.users where id=$1',[prior]);
   await q('update private.referral_settings set grants=true');
   const overlap=await add();
-  if (socket) {
+  if (realPostgres) {
     await begin(async tx=>{
       await tx.unsafe("update private.profile_terms_policy set version='uncommitted'");
       await play(overlap,10);
@@ -177,7 +195,7 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
     await q("update private.profile_terms_policy set version='uncommitted'");
     await play(overlap,10);
   }
-  assert.equal(await begin(tx=>evaluatePending(tx,host)),0);
+  assert.equal((await begin(tx=>evaluatePending(tx,host))).paid,0);
   assert.equal((await q('select state from private.referral_pairs where invitee=$1',[overlap]))[0].state,'held');
   await q('delete from auth.users where id=$1',[overlap]);
   await q("update private.profile_terms_policy set version='a5'");
@@ -187,7 +205,7 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   const bot=await add();
   await play(bot,10);
   await q("update public.poker_actions set meta='{}' where user_id=$1",[bot]);
-  if (socket) {
+  if (realPostgres) {
     await assert.rejects(begin(async tx=>{
       await tx.unsafe("set local track_activities=off");
       return evaluatePending(tx,host);
@@ -251,11 +269,13 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
     evidence_through=now()-interval '7 days' where invitee=$1`,[staleEvidence]);
   const early=await add(), last=await add();
   for(let i=0;i<3;i++) await play(await add(),10);
-  assert.equal(await run(),0);
+  const events=[];
+  assert.deepEqual(await runReferralSweep(begin,(...args)=>events.push(args)),{paid:0,failed:0,held:1});
+  assert.deepEqual(events,[['referral_reconciliation_required',{held:1}]]);
   assert.equal((await q('select state from private.referral_pairs where invitee=$1',[staleEvidence]))[0].state,'held');
   assert.equal((await call(host)).rewarded,1);
   await q('delete from auth.users where id=$1',[staleEvidence]);
-  if (socket) {
+  if (realPostgres) {
     assert.equal(await run(),3);
     // Older uncommitted settlement outranks the later visible one.
     await begin(async tx=>{
@@ -275,8 +295,8 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   await call(null,{action:'intent',code},409);
   await q("update private.referral_settings set grants=true");
   await q("update private.referral_pairs set check_at=now()");
-  if(socket) assert.equal((await Promise.all([run(),run()])).reduce((a,b)=>a+b),1);
-  else assert.deepEqual(await runReferralSweep(begin),{paid:4,failed:0});
+  if(realPostgres) assert.equal((await Promise.all([run(),run()])).reduce((a,b)=>a+b),1);
+  else assert.deepEqual(await runReferralSweep(begin),{paid:4,failed:0,held:0});
   assert.equal((await q('select state from private.referral_pairs where invitee=$1',[early]))[0].state,'paid');
   assert.equal((await q('select state from private.referral_pairs where invitee=$1',[last]))[0].state,'capped');
   const summary=await call(host);

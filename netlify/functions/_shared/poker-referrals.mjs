@@ -281,14 +281,14 @@ export async function evaluatePending(tx, inviter, write=postTransaction) {
   await tx.unsafe("set local lock_timeout='1s'");
   await tx.unsafe("set local statement_timeout='3s'");
   const settings = await referralSettings(tx);
-  const active = `select id,invitee from private.referral_pairs where inviter=$1
+  const active = `select id,invitee,state from private.referral_pairs where inviter=$1
     and state in ('tracking','qualified','held') order by id limit 21`;
   const cohort = await tx.unsafe(active,[inviter]);
-  if (!cohort.length) return 0;
+  if (!cohort.length) return {paid:0,held:0};
   if (cohort.length>20) throw new Error('cohort_too_large');
   await lockAccountLifecycle(tx,[inviter,...cohort.map(p=>p.invitee)]);
   const locked = await tx.unsafe(active+' for update',[inviter]);
-  if (locked.length!==cohort.length || locked.some((row,i)=>row.id!==cohort[i].id)) return 0;
+  if (locked.length!==cohort.length || locked.some((row,i)=>row.id!==cohort[i].id)) return {paid:0,held:0};
   await recordEvidence(tx,inviter);
   const [code] = await tx.unsafe('select revoked from private.referral_codes where inviter=$1 for share',[inviter]);
   const owner = await eligibility(tx,inviter);
@@ -326,5 +326,7 @@ export async function evaluatePending(tx, inviter, write=postTransaction) {
   }
   await tx.unsafe(`delete from private.referral_hands h using private.referral_pairs p
     where p.inviter=$1 and p.id=h.pair_id and p.state not in ('tracking','qualified','held')`,[inviter]);
-  return paid;
+  const [after]=await tx.unsafe(`select count(*)::int as held from private.referral_pairs
+    where inviter=$1 and state='held'`,[inviter]);
+  return {paid,held:after.held-locked.filter(row=>row.state==='held').length};
 }

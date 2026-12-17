@@ -1,7 +1,7 @@
 import { beginSql, klog } from './_shared/supabase-admin.mjs';
 import { evaluatePending, referralOrigin, referralSettings } from './_shared/poker-referrals.mjs';
 
-export async function runReferralSweep(begin=beginSql) {
+export async function runReferralSweep(begin=beginSql,log=klog) {
   const owners = await begin(async tx => {
     const settings = await referralSettings(tx);
     await tx.unsafe(`delete from private.referral_intents where digest in
@@ -14,9 +14,13 @@ export async function runReferralSweep(begin=beginSql) {
       where state in ('tracking','qualified') and check_at<=now() and inviter is not null
       order by check_at,id limit 1`);
   });
-  const result={paid:0,failed:0};
+  const result={paid:0,failed:0,held:0};
   for (const id of new Set(owners.map(row=>row.inviter))) {
-    try { result.paid+=await begin(tx=>evaluatePending(tx,id)); }
+    try {
+      const committed=await begin(tx=>evaluatePending(tx,id));
+      result.paid+=committed.paid;
+      result.held+=committed.held;
+    }
     catch {
       result.failed++;
       // A failing owner must not starve the entire queue. This never changes eligibility.
@@ -24,6 +28,7 @@ export async function runReferralSweep(begin=beginSql) {
         where inviter=$1 and state in ('tracking','qualified') and check_at<=now()`,[id]));
     }
   }
+  if (result.held) log('referral_reconciliation_required',{held:result.held});
   return result;
 }
 
