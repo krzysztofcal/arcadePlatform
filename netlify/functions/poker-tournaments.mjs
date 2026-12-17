@@ -27,6 +27,7 @@ export function createPokerTournamentsHandler(deps = {}) {
   const allow = deps.allowUserRequest || allowUserRequest;
   const begin = deps.beginSql || beginSql;
   const verifyJwt = deps.verifySupabaseJwt || verifySupabaseJwt;
+  const readSummary = deps.readTournamentSummary || readTournamentSummary;
   return async (event) => {
     const cors = corsHeaders(event.headers?.origin || event.headers?.Origin);
     const hasAuth = !!(event.headers?.authorization || event.headers?.Authorization);
@@ -41,12 +42,12 @@ export function createPokerTournamentsHandler(deps = {}) {
     if (event.httpMethod !== "GET" && event.httpMethod !== "POST") return reply(405, { error: "method_not_allowed" });
     try {
       if (event.httpMethod === "GET" && !hasAuth) {
-        return reply(200, await begin((tx) => readTournamentSummary(tx)), "public, max-age=15");
+        return reply(200, await begin((tx) => readSummary(tx)), "public, max-age=15");
       }
       const auth = await verifyJwt(extractBearerToken(event.headers));
       if (!auth?.valid || !auth.userId) return reply(401, { error: "unauthorized" });
       if (event.httpMethod === "GET") {
-        return reply(200, await begin((tx) => readTournamentSummary(tx, { userId: auth.userId })));
+        return reply(200, await begin((tx) => readSummary(tx, { userId: auth.userId })));
       }
       if (typeof event.body === "string" && event.body.length > MAX_BODY) return reply(400, { error: "invalid_request" });
       let body;

@@ -15,6 +15,7 @@ test("endpoint: public GET is cacheable without me; authenticated GET is private
     allowUserRequest: async () => true,
     verifySupabaseJwt: async (token) => (token === "good" ? { valid: true, userId: "11111111-1111-4111-8111-111111111111" } : { valid: false }),
     beginSql: async (fn) => fn({ unsafe: async (q) => { calls.push(q); return []; } }),
+    readTournamentSummary: async (_tx, opts = {}) => ({ enabled: true, serverTime: "2030-01-01T00:00:00.000Z", next: null, ...(opts.userId ? { me: { registeredSlotAt: null } } : {}) }),
   });
   const pub = await handler(ev("GET"));
   assert.equal(pub.statusCode, 200); assert.equal(pub.headers["cache-control"], "public, max-age=15");
