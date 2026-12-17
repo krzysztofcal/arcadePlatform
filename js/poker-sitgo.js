@@ -1,0 +1,694 @@
+// #797 Scheduled Sit & Go: client state, API calls and UI (lobby card, Arcade Hub strip, table bar, banners,
+// result and start dialogs). Contract: specs/797-sit-and-go/plan.md. Plain browser script (no modules).
+(function(){
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (window.PokerSitGo) return;
+
+  var ENDPOINT = '/.netlify/functions/poker-tournaments';
+  var KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
+  var RESULT_SEEN_PREFIX = 'poker:sitgo:result-seen:';
+  // session: bumped when the signed-in identity changes; replies of an older session are dropped.
+  var state = { summary: null, offsetMs: 0, listeners: [], busy: false, error: '', lastWsAt: 0, lastWsClockAt: 0, session: 0, expectMe: false };
+
+  function klog(kind, data){
+    try { if (window.KLog && typeof window.KLog.log === 'function') window.KLog.log(kind, data || {}); } catch (_err){}
+  }
+  function t(key, fallback){
+    try {
+      var value = window.I18N && typeof window.I18N.t === 'function' ? window.I18N.t(key) : null;
+      return value && value !== key ? value : fallback;
+    } catch (_err){ return fallback; }
+  }
+  function tf(key, values, fallback){
+    var text = t(key, fallback);
+    return String(text).replace(/\{([a-zA-Z0-9_]+)\}/g, function(match, name){
+      return values && values[name] != null ? String(values[name]) : match;
+    });
+  }
+  function lang(){
+    try { return window.I18N && typeof window.I18N.getLang === 'function' && window.I18N.getLang() === 'pl' ? 'pl' : 'en'; } catch (_err){ return 'en'; }
+  }
+  function num(value){
+    var n = Number(value);
+    if (!isFinite(n)) return '—';
+    var text = Math.trunc(n).toLocaleString('en-US');
+    return lang() === 'pl' ? text.replace(/,/g, ' ') : text;
+  }
+  function placeText(place, shared){
+    var p = Number(place);
+    if (!p) return '';
+    var range = shared && Number(shared) > 1 ? p + '–' + (p + Number(shared) - 1) : String(p);
+    if (lang() === 'pl') return range + '.';
+    if (shared && Number(shared) > 1) return range;
+    var mod100 = p % 100;
+    var suffix = mod100 >= 11 && mod100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[p % 10] || 'th');
+    return p + suffix;
+  }
+  function el(tag, className, text){
+    var node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
+  }
+
+  // ---- clock and freshness ---------------------------------------------------------------------------------
+
+  function nowMs(){ return Date.now() + state.offsetMs; }
+  // WS frame times win; an HTTP time is used only while no WS frame arrived recently.
+  function noteServerTime(iso, ageSeconds, fromWs){
+    var ms = Date.parse(iso || '');
+    if (!isFinite(ms)) return;
+    if (fromWs) {
+      // An older frame never moves the clock back past a newer one.
+      if (state.lastWsServerMs && ms < state.lastWsServerMs) return;
+      state.lastWsServerMs = ms;
+      state.lastWsClockAt = Date.now();
+    } else if (Date.now() - state.lastWsClockAt < 30000) return;
+    state.offsetMs = ms + (Number(ageSeconds) > 0 ? Number(ageSeconds) * 1000 : 0) - Date.now();
+  }
+  function msUntil(iso){ return Date.parse(iso || '') - nowMs(); }
+  function countdown(iso){
+    var ms = Date.parse(iso || '') - nowMs();
+    if (!isFinite(ms)) return '--:--';
+    var total = Math.max(0, Math.ceil(ms / 1000));
+    var h = Math.floor(total / 3600);
+    var m = Math.floor((total % 3600) / 60);
+    var s = total % 60;
+    var mm = (m < 10 ? '0' : '') + m;
+    var ss = (s < 10 ? '0' : '') + s;
+    return h ? h + ':' + mm + ':' + ss : mm + ':' + ss;
+  }
+
+  function notify(){
+    for (var i = 0; i < state.listeners.length; i += 1){
+      try { state.listeners[i](state.summary); } catch (_err){}
+    }
+  }
+  function subscribe(fn){
+    if (typeof fn !== 'function') return function(){};
+    state.listeners.push(fn);
+    return function(){ var i = state.listeners.indexOf(fn); if (i >= 0) state.listeners.splice(i, 1); };
+  }
+
+  // Keeps the newest summary by its own serverTime (contract: not by the frame time).
+  function applySummary(summary, source){
+    if (!summary || typeof summary !== 'object' || typeof summary.serverTime !== 'string') return false;
+    var incoming = Date.parse(summary.serverTime);
+    var current = state.summary ? Date.parse(state.summary.serverTime) : -Infinity;
+    if (!isFinite(incoming) || incoming < current) return false;
+    // A signed-in view keeps its last good `me` when a newer summary arrives without one (contract).
+    if (!Object.prototype.hasOwnProperty.call(summary, 'me') && state.expectMe && state.summary && state.summary.me){
+      var merged = {};
+      for (var k in summary) if (Object.prototype.hasOwnProperty.call(summary, k)) merged[k] = summary[k];
+      merged.me = state.summary.me;
+      summary = merged;
+    }
+    if (summary.me) state.expectMe = true;
+    state.summary = summary;
+    maybeShowLobbyResult(summary);
+    if (source === 'ws') state.lastWsAt = Date.now();
+    notify();
+    return true;
+  }
+  // WS lobby frame: `tournaments` absent means "no change".
+  function applyLobbyFrame(payload, ts){
+    if (ts) noteServerTime(ts, 0, true);
+    if (payload && payload.tournaments) applySummary(payload.tournaments, 'ws');
+  }
+  // Identity change (sign-in, sign-out, other account): forget everything of the previous session.
+  function clearSummary(ownerId){
+    state.session += 1;
+    state.ownerId = ownerId || null;
+    // A start prompt of the previous account is closed without running its action.
+    var open = document.getElementById('pokerSitGoStart');
+    if (open && open.parentNode) open.parentNode.removeChild(open);
+    startPromptShown = {};
+    state.summary = null;
+    state.busy = false;
+    state.error = '';
+    state.expectMe = false;
+    notify();
+  }
+
+  // ---- API -------------------------------------------------------------------------------------------------
+
+  function apiUrl(){ return window.ArcadeApi && typeof window.ArcadeApi.url === 'function' ? window.ArcadeApi.url(ENDPOINT) : ENDPOINT; }
+  function accessToken(){
+    try {
+      var bridge = window.SupabaseAuthBridge;
+      if (!bridge || typeof bridge.getAccessToken !== 'function') return Promise.resolve(null);
+      return Promise.resolve(bridge.getAccessToken()).then(function(token){ return token || null; }, function(){ return null; });
+    } catch (_err){ return Promise.resolve(null); }
+  }
+  function newRequestKey(){
+    var bytes = new Uint8Array(16);
+    if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') return '';
+    window.crypto.getRandomValues(bytes);
+    var out = '';
+    for (var j = 0; j < bytes.length; j += 1) out += (bytes[j] < 16 ? '0' : '') + bytes[j].toString(16);
+    return out;
+  }
+  function failure(code, status){
+    var error = new Error(code);
+    error.code = code;
+    error.status = status || 0;
+    return error;
+  }
+  function call(method, token, body){
+    var headers = {};
+    if (token) headers.Authorization = 'Bearer ' + token;
+    if (body) headers['Content-Type'] = 'application/json';
+    return fetch(apiUrl(), { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined, credentials: 'omit' })
+      .then(function(res){
+        return res.json().then(null, function(){
+          // A body that cannot be read is a transport failure (retried like one), never a success.
+          throw failure(res.ok || res.status >= 500 ? 'network_error' : 'unavailable', res.ok ? 0 : res.status);
+        }).then(function(data){
+          if (!res.ok) throw failure(data && typeof data.error === 'string' ? data.error : 'unavailable', res.status);
+          return { data: data, age: Number(res.headers && res.headers.get ? res.headers.get('age') : 0) || 0 };
+        });
+      }, function(){ throw failure('network_error', 0); });
+  }
+  function fetchSummary(){
+    var session = state.session;
+    return accessToken().then(function(token){
+      if (session !== state.session) return state.summary;
+      if (token) state.expectMe = true;
+      return call('GET', token).then(function(result){
+        if (session !== state.session) return state.summary;
+        if (result.data && result.data.serverTime) noteServerTime(result.data.serverTime, token ? 0 : result.age, false);
+        applySummary(result.data, 'http');
+        return state.summary;
+      });
+    });
+  }
+  // One user decision = one request key; the same key is used once more for a network error or 503.
+  // `session` is the identity the user decided under; any change stops the operation before a request.
+  function post(body, session){
+    function same(){ if (session !== state.session) throw failure('session_changed', 0); }
+    return accessToken().then(function(token){
+      same();
+      if (!token) throw failure('unauthorized', 401);
+      if (!KEY_RE.test(body.requestKey)) throw failure('invalid_request', 400);
+      return call('POST', token, body).catch(function(error){
+        same();
+        if (error.code === 'network_error' || error.status === 503) return call('POST', token, body);
+        throw error;
+      }).then(function(result){
+        same();
+        if (!result.data || result.data.ok !== true) throw failure('unavailable', 0);
+        return result.data;
+      });
+    });
+  }
+  function act(action){
+    var summary = state.summary;
+    if (state.busy || !summary) return Promise.resolve(null);
+    var body = null;
+    if (action === 'register' && summary.next) body = { action: 'register', slotAt: summary.next.slotAt, requestKey: newRequestKey() };
+    if (action === 'unregister' && summary.me && summary.me.entryId) body = { action: 'unregister', entryId: summary.me.entryId, requestKey: newRequestKey() };
+    if (!body) return Promise.resolve(null);
+    state.busy = true;
+    state.error = '';
+    notify();
+    var session = state.session;
+    return post(body, session).then(function(result){
+      if (session !== state.session) return null;
+      klog('poker_sitgo_' + action, { ok: true });
+      // Refreshes the topbar balance (it listens for chips:balance).
+      if (window.ChipsClient && typeof window.ChipsClient.fetchBalance === 'function'){
+        try { window.ChipsClient.fetchBalance().catch(function(){}); } catch (_err){}
+      }
+      return result;
+    }, function(error){
+      if (session !== state.session) return null;
+      state.error = error && error.code ? error.code : 'error';
+      klog('poker_sitgo_' + action + '_failed', { code: state.error, status: error && error.status || 0 });
+      return null;
+    }).then(function(result){
+      if (session !== state.session) return null;
+      state.busy = false;
+      return fetchSummary().catch(function(){ return null; }).then(function(){ notify(); return result; });
+    });
+  }
+
+  function errorText(code){
+    var map = {
+      unauthorized: ['sitgoErrUnauthorized', 'Sign in again to continue.'],
+      access_restricted: ['sitgoErrRestricted', 'Your account cannot join tournaments right now.'],
+      tournament_closed: ['sitgoErrClosed', 'Registration for this start is closed.'],
+      tournament_on_hold: ['sitgoErrOnHold', 'Tournaments are paused for maintenance. Back soon.'],
+      already_registered: ['sitgoErrAlreadyRegistered', 'You are already registered.'],
+      already_playing: ['sitgoErrAlreadyPlaying', 'Finish your current tournament first.'],
+      insufficient_funds: ['sitgoErrFunds', 'Not enough CH for the entry.'],
+      rate_limited: ['sitgoErrRateLimited', 'Too many tries. Wait a moment.'],
+      tournament_busy: ['sitgoErrTryAgain', 'Could not complete it. Try again.'],
+      unavailable: ['sitgoErrTryAgain', 'Could not complete it. Try again.'],
+      network_error: ['sitgoErrTryAgain', 'Could not complete it. Try again.']
+    };
+    var entry = map[code] || ['sitgoErrGeneric', 'Something went wrong. Try again.'];
+    return t(entry[0], entry[1]);
+  }
+
+  // ---- shared view model -------------------------------------------------------------------------------------
+
+  function tableUrl(tableId){ return '/poker/table-v2.html?tableId=' + encodeURIComponent(tableId); }
+  function recentResult(me){
+    var r = me && me.lastResult;
+    if (!r || !r.tournamentId) return null;
+    var finished = Date.parse(r.finishedAt || '');
+    return isFinite(finished) && nowMs() - finished > 6 * 3600 * 1000 ? null : r;
+  }
+  function resultText(r){
+    var prize = r.prizeCh > 0 ? ' · +' + num(r.prizeCh) + ' CH' : '';
+    return tf('sitgoPlace', { place: placeText(r.place, r.sharedPlaces) }, '{place} place') + prize;
+  }
+  function headline(summary){
+    var next = summary && summary.next;
+    var me = summary && summary.me;
+    if (me && me.activeTournament) return { text: t('sitgoRunning', 'Your tournament is running'), live: true };
+    if (!summary || !summary.enabled || !next) return { text: t('sitgoNone', 'No tournament scheduled right now') };
+    if (next.paused) return { text: t('sitgoPaused', 'Back soon: short maintenance') };
+    if (me && me.registeredSlotAt === next.slotAt) return { text: tf('sitgoRegisteredStarts', { time: countdown(next.slotAt) }, 'Registered · starts in {time}'), registered: true };
+    if (!next.registrationOpen && Date.parse(next.registrationOpensAt) > nowMs()) {
+      return { text: tf('sitgoOpensIn', { time: countdown(next.registrationOpensAt) }, 'Registration opens in {time}') };
+    }
+    return { text: tf('sitgoStartsIn', { time: countdown(next.slotAt) }, 'Starts in {time}') };
+  }
+  function prizeLine(next){
+    if (!next) return '';
+    var prizes = (next.prizes || []).map(function(p){ return placeText(p.place) + ' ' + num(p.ch); }).join(' · ');
+    return tf('sitgoEntryPool', { entry: num(next.entryCh), pool: num(next.prizePoolPerTableCh) }, 'Entry {entry} CH · Prize pool {pool} CH') + (prizes ? ' (' + prizes + ')' : '');
+  }
+
+  // ---- lobby card --------------------------------------------------------------------------------------------
+
+  function mountLobbyCard(root, options){
+    if (!root) return null;
+    var opts = options || {};
+    root.textContent = '';
+    var media = el('div', 'im sitgo-card__media');
+    media.style.backgroundImage = 'url(/poker/assets/lobby/sitgo-v2.webp)';
+    media.appendChild(el('span', 'tag', 'SIT & GO'));
+    var body = el('div', 'bd');
+    var title = el('h3', '', t('sitgoTitle', 'Sit & Go'));
+    title.id = 'pokerSitGoTitle';
+    var head = el('p', 'sitgo-card__head');
+    head.setAttribute('aria-live', 'polite');
+    var meta = el('p', 'sub sitgo-card__meta');
+    var count = el('p', 'sub sitgo-card__count');
+    var last = el('p', 'sitgo-card__last');
+    var action = el('button', 'tile-action btn');
+    action.type = 'button';
+    var secondary = el('button', 'btn sm gh sitgo-card__secondary');
+    secondary.type = 'button';
+    var status = el('p', 'sitgo-card__status');
+    status.setAttribute('role', 'status');
+    body.appendChild(title); body.appendChild(head); body.appendChild(meta); body.appendChild(count); body.appendChild(last);
+    body.appendChild(action); body.appendChild(secondary); body.appendChild(status);
+    root.appendChild(media); root.appendChild(body);
+    var mode = '';
+
+    function render(){
+      var summary = state.summary;
+      var signedIn = typeof opts.isSignedIn === 'function' ? !!opts.isSignedIn() : false;
+      var next = summary && summary.next;
+      var me = summary && summary.me;
+      root.hidden = !summary || (!summary.enabled && !(me && me.activeTournament) && !recentResult(me));
+      if (root.hidden) return;
+      var h = headline(summary);
+      head.textContent = h.text;
+      root.classList.toggle('sitgo-card--live', !!h.live || !!h.registered);
+      meta.textContent = prizeLine(next);
+      meta.hidden = !next;
+      count.textContent = next ? tf('sitgoRegisteredCount', { count: num(next.registeredTotal) }, 'Registered players: {count}') : '';
+      count.hidden = !next;
+      var r = recentResult(me);
+      last.textContent = r ? tf('sitgoLastResult', { result: resultText(r) }, 'Last result: {result}') : '';
+      last.hidden = !r;
+      secondary.hidden = true;
+      if (me && me.activeTournament && me.activeTournament.tableId){
+        mode = 'table';
+        action.textContent = t('sitgoGoToTable', 'Go to the table');
+        action.disabled = false;
+      } else if (!signedIn){
+        mode = 'signin';
+        action.textContent = t('signInOrCreateAccount', 'Create account or sign in');
+        action.disabled = false;
+      } else if (h.registered){
+        mode = 'unregister';
+        action.textContent = t('sitgoUnregister', 'Unregister (refund)');
+        action.disabled = state.busy;
+      } else {
+        mode = 'register';
+        action.textContent = next ? tf('sitgoRegister', { entry: num(next.entryCh) }, 'Register · {entry} CH') : t('sitgoRegisterPlain', 'Register');
+        action.disabled = state.busy || !next || !next.registrationOpen || !!(me && me.activeTournament);
+      }
+      status.textContent = state.error ? errorText(state.error) : '';
+      status.hidden = !state.error;
+    }
+
+    action.addEventListener('click', function(){
+      if (mode === 'table' && state.summary && state.summary.me && state.summary.me.activeTournament){
+        window.location.href = tableUrl(state.summary.me.activeTournament.tableId);
+        return;
+      }
+      if (mode === 'signin'){ if (typeof opts.onSignIn === 'function') opts.onSignIn(); return; }
+      if (mode === 'register' || mode === 'unregister') act(mode);
+    });
+    var unsubscribe = subscribe(render);
+    startTicker();
+    render();
+    return { render: render, destroy: unsubscribe };
+  }
+
+  // ---- Arcade Hub strip --------------------------------------------------------------------------------------
+
+  function mountHubStrip(root){
+    if (!root) return null;
+    var link = el('a', 'sitgo-strip__link');
+    link.href = '/poker/#sitgo';
+    var label = el('strong', 'sitgo-strip__title', t('sitgoTitle', 'Sit & Go'));
+    var head = el('span', 'sitgo-strip__head');
+    var meta = el('span', 'sitgo-strip__meta');
+    var cta = el('span', 'sitgo-strip__cta', t('sitgoOpenLobby', 'Open the lobby ›'));
+    link.appendChild(label); link.appendChild(head); link.appendChild(meta); link.appendChild(cta);
+    root.textContent = '';
+    root.appendChild(link);
+    function render(){
+      var summary = state.summary;
+      var active = summary && summary.me && summary.me.activeTournament;
+      root.hidden = !summary || (!summary.enabled && !active);
+      if (root.hidden) return;
+      head.textContent = headline(summary).text;
+      meta.textContent = prizeLine(summary.next);
+      meta.hidden = !summary.next;
+      link.href = active && active.tableId ? tableUrl(active.tableId) : '/poker/#sitgo';
+    }
+    subscribe(render);
+    startTicker();
+    startPolling(15000);
+    render();
+    return { render: render };
+  }
+
+  // ---- timers ------------------------------------------------------------------------------------------------
+
+  var ticker = null;
+  function startTicker(){
+    if (ticker) return;
+    ticker = setInterval(function(){ if (!document.hidden) notify(); }, 1000);
+  }
+  var poller = null;
+  // HTTP refresh while visible; skipped while the lobby WS delivers summaries.
+  function startPolling(intervalMs){
+    if (poller) return;
+    function tick(){
+      if (document.hidden || Date.now() - state.lastWsAt < intervalMs * 2) return;
+      fetchSummary().catch(function(){});
+    }
+    poller = setInterval(tick, intervalMs);
+    document.addEventListener('visibilitychange', function(){ if (!document.hidden) tick(); }); // xp-lifecycle-allow:poker-sitgo-visibility(2027-01-01)
+    fetchSummary().catch(function(){});
+  }
+
+  // ---- table -------------------------------------------------------------------------------------------------
+
+  var table = { view: null, root: null, seenEvents: {}, prizesOpen: false, bannerTimer: null, appliedAt: 0, ctx: {} };
+
+  function ensureTableUi(){
+    if (table.root) return table.root;
+    var host = document.getElementById('pokerSitGoTableUi');
+    if (!host) return null;
+    var bar = el('div', 'sitgo-bar');
+    bar.id = 'pokerSitGoBar';
+    bar.hidden = true;
+    var line = el('button', 'sitgo-bar__line');
+    line.type = 'button';
+    line.setAttribute('aria-expanded', 'false');
+    var prizes = el('ol', 'sitgo-bar__prizes');
+    prizes.hidden = true;
+    bar.appendChild(line); bar.appendChild(prizes);
+    var banner = el('div', 'sitgo-banner');
+    banner.setAttribute('role', 'status');
+    banner.setAttribute('aria-live', 'polite');
+    banner.hidden = true;
+    host.appendChild(bar); host.appendChild(banner);
+    line.addEventListener('click', function(){
+      table.prizesOpen = !table.prizesOpen;
+      line.setAttribute('aria-expanded', table.prizesOpen ? 'true' : 'false');
+      renderTable();
+    });
+    table.root = { host: host, bar: bar, line: line, prizes: prizes, banner: banner };
+    subscribe(function(){ if (table.view) renderTable(); });
+    startTicker();
+    return table.root;
+  }
+
+  function renderTable(){
+    var ui = ensureTableUi();
+    var v = table.view;
+    if (!ui) return;
+    ui.bar.hidden = !v;
+    if (!v) return;
+    var parts = [
+      tf('sitgoLevel', { level: v.level }, 'Level {level}'),
+      num(v.blinds && v.blinds.sb) + '/' + num(v.blinds && v.blinds.bb)
+    ];
+    if (v.state === 'RUNNING'){
+      if (v.nextBlinds && v.levelEndsAt){
+        var left = Date.parse(v.levelEndsAt) - nowMs();
+        parts.push(left > 0
+          ? tf('sitgoNextLevel', { blinds: num(v.nextBlinds.sb) + '/' + num(v.nextBlinds.bb), time: countdown(v.levelEndsAt) }, 'Next {blinds} in {time}')
+          : tf('sitgoNextHand', { blinds: num(v.nextBlinds.sb) + '/' + num(v.nextBlinds.bb) }, 'Next hand {blinds}'));
+      } else {
+        parts.push(tf('sitgoEndsIn', { time: countdown(v.timeLimitAt) }, 'Ends in {time}'));
+      }
+    }
+    if (v.state === 'RUNNING'){
+      parts.push(tf('sitgoPlayersLeft', { count: v.playersLeft }, 'Players {count}'));
+      parts.push(tf('sitgoAverage', { amount: num(v.averageStack) }, 'Avg {amount}'));
+    } else {
+      parts.push(t('sitgoFinished', 'The tournament is over'));
+    }
+    if (v.bubble) parts.push(t('sitgoBubbleShort', 'Bubble'));
+    ui.line.textContent = parts.join(' · ');
+    ui.bar.classList.toggle('sitgo-bar--bubble', !!v.bubble);
+    ui.prizes.hidden = !table.prizesOpen || !(v.prizes || []).length;
+    ui.prizes.textContent = '';
+    (v.prizes || []).forEach(function(p){
+      ui.prizes.appendChild(el('li', '', tf('sitgoPrizeRow', { place: placeText(p.place), amount: num(p.ch) }, '{place}: {amount} CH')));
+    });
+  }
+
+  function showBanner(text, dealer){
+    var ui = ensureTableUi();
+    if (!ui || !text) return;
+    ui.banner.textContent = '';
+    ui.banner.appendChild(el('strong', 'sitgo-banner__text', text));
+    if (dealer) ui.banner.appendChild(el('span', 'sitgo-banner__dealer', tf('sitgoDealerSays', { line: dealer }, 'Dealer: “{line}”')));
+    ui.banner.hidden = false;
+    if (table.bannerTimer) clearTimeout(table.bannerTimer);
+    table.bannerTimer = setTimeout(function(){ ui.banner.hidden = true; }, 5000);
+  }
+
+  // Table snapshot field `tournament` (present only on tournament tables).
+  // `ts` is the server time of the frame; events older than the applied snapshot are ignored.
+  function applyTableView(view, ctx, ts){
+    table.ctx = ctx || table.ctx || {};
+    table.view = view && typeof view === 'object' ? view : null;
+    var frameMs = Date.parse(ts || '');
+    if (isFinite(frameMs)) table.snapshotMs = Math.max(table.snapshotMs || 0, frameMs);
+    renderTable();
+    if (!table.view) return;
+    var v = table.view;
+    if (!v.myPlace) return;
+    // A bust while others play: the place, without claiming a prize (amounts are known only at the end).
+    if (v.state === 'RUNNING' && v.myPlace > v.playersLeft) {
+      showResult(v.tournamentId, 'bust', { place: v.myPlace, sharedPlaces: v.mySharedPlaces, prizeCh: null });
+      return;
+    }
+    // The end: once the amount is known (0 included). After a bust dialog it is shown again only for a prize.
+    if (v.state !== 'RUNNING' && v.myPrizeCh !== null && v.myPrizeCh !== undefined) {
+      if (v.myPrizeCh > 0 || !wasSeen(v.tournamentId, 'bust')) showResult(v.tournamentId, 'final', { place: v.myPlace, sharedPlaces: v.mySharedPlaces, prizeCh: v.myPrizeCh });
+    }
+  }
+  function isTournamentTable(){ return !!table.view; }
+
+  // Events are sent just before the snapshot of the same hand, so only clearly older ones (5 s) are dropped.
+  function applyTableEvent(payload, ts){
+    if (!payload || !payload.eventId) return;
+    var seenKey = payload.tournamentId + ':' + payload.eventId;
+    if (table.seenEvents[seenKey]) return;
+    table.seenEvents[seenKey] = true;
+    var eventMs = Date.parse(ts || '');
+    if (isFinite(eventMs) && table.snapshotMs && eventMs < table.snapshotMs - 5000) return;
+    if (ts) noteServerTime(ts, 0, true);
+    var kind = payload.kind;
+    if (kind === 'blinds_up' && payload.blinds){
+      showBanner(tf('sitgoBlindsUp', { blinds: num(payload.blinds.sb) + '/' + num(payload.blinds.bb) }, 'Blinds up: {blinds}'), t('sitgoDealerBlinds', 'Blinds are going up'));
+    } else if (kind === 'bubble'){
+      showBanner(t('sitgoBubble', 'One more out and you’re in the money'), t('sitgoDealerBubble', 'We are on the bubble'));
+    } else if (kind === 'heads_up'){
+      showBanner(t('sitgoHeadsUp', 'Heads-up!'), t('sitgoDealerHeadsUp', 'Final two'));
+    } else if (kind === 'eliminated'){
+      var me = (payload.participants || []).filter(function(p){ return p.userId && p.userId === table.ctx.userId; })[0];
+      if (me) return; // the result dialog follows from the snapshot
+      var seats = (payload.participants || []).map(function(p){ return '#' + p.seatNo + ' ' + placeText(p.place, p.sharedPlaces); }).join(', ');
+      showBanner(tf('sitgoEliminated', { players: seats }, 'Out: {players}'));
+    } else if (kind === 'finished'){
+      showBanner(t('sitgoFinished', 'The tournament is over'), t('sitgoDealerWinner', 'We have a winner'));
+    }
+  }
+
+  // ---- dialogs (native <dialog>, like the account deletion dialog: focus trap, Escape and Android Back) -------
+
+  function modal(id, titleText, bodyLines, buttons){
+    var old = document.getElementById(id);
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    var dialog = document.createElement('dialog');
+    dialog.className = 'sitgo-dialog';
+    dialog.id = id;
+    dialog.setAttribute('aria-labelledby', id + 'Title');
+    var title = el('h2', 'sitgo-dialog__title', titleText);
+    title.id = id + 'Title';
+    dialog.appendChild(title);
+    (bodyLines || []).forEach(function(line){ if (line) dialog.appendChild(el('p', 'sitgo-dialog__copy', line)); });
+    var actions = el('div', 'sitgo-dialog__actions');
+    var chosen = null;
+    var native = typeof dialog.showModal === 'function' && typeof dialog.close === 'function';
+    var opener = document.activeElement;
+    var done = false;
+    function finish(){
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', onKey, true);
+      if (dialog.parentNode) dialog.parentNode.removeChild(dialog);
+      try { if (opener && typeof opener.focus === 'function') opener.focus(); } catch (_err){}
+      if (chosen && typeof chosen.run === 'function') chosen.run();
+    }
+    function closeIt(){ if (native) { try { dialog.close(); return; } catch (_err){} } finish(); }
+    // Without native dialogs: Escape closes, Tab stays inside.
+    function onKey(event){
+      if (native) return;
+      if (event.key === 'Escape'){ event.preventDefault(); closeIt(); return; }
+      if (event.key !== 'Tab') return;
+      var nodes = actions.querySelectorAll('button');
+      var first = nodes[0];
+      var last = nodes[nodes.length - 1];
+      if (event.shiftKey && document.activeElement === first){ event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last){ event.preventDefault(); first.focus(); }
+    }
+    buttons.forEach(function(b){
+      var button = el('button', 'btn' + (b.accent ? '' : ' gh'), b.label);
+      button.type = 'button';
+      button.addEventListener('click', function(){ chosen = b; closeIt(); });
+      actions.appendChild(button);
+    });
+    dialog.appendChild(actions);
+    dialog.addEventListener('close', finish);
+    document.body.appendChild(dialog);
+    if (native) {
+      try { dialog.showModal(); } catch (_err){ native = false; }
+    }
+    if (!native) {
+      dialog.setAttribute('open', '');
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+      document.addEventListener('keydown', onKey, true);
+      var firstButton = actions.querySelector('button');
+      if (firstButton) firstButton.focus();
+    }
+    return dialog;
+  }
+
+  var seenMemory = {};
+  // Per player: several accounts can use the same tab.
+  function seenKey(tournamentId, stage){
+    return RESULT_SEEN_PREFIX + (table.ctx && table.ctx.userId || state.ownerId || 'anon') + ':' + tournamentId + ':' + stage;
+  }
+  function wasSeen(tournamentId, stage){
+    var key = seenKey(tournamentId, stage);
+    try { if (window.sessionStorage.getItem(key)) return true; } catch (_err){}
+    return !!seenMemory[key];
+  }
+  function markSeen(tournamentId, stage){
+    var key = seenKey(tournamentId, stage);
+    seenMemory[key] = true;
+    try { window.sessionStorage.setItem(key, '1'); } catch (_err){}
+  }
+
+  function showResult(tournamentId, stage, r){
+    if (!tournamentId || wasSeen(tournamentId, stage)) return;
+    markSeen(tournamentId, stage);
+    var lines = [];
+    if (r.prizeCh > 0) lines.push(tf('sitgoWon', { amount: num(r.prizeCh) }, 'You won {amount} CH'));
+    else if (r.prizeCh === 0) lines.push(t('sitgoNoPrize', 'No prize this time. Next tournament soon.'));
+    var nextLine = state.summary && state.summary.next ? tf('sitgoNextIn', { time: countdown(state.summary.next.slotAt) }, 'Next tournament in {time}') : '';
+    if (nextLine) lines.push(nextLine);
+    modal('pokerSitGoResult', tf('sitgoYouFinished', { place: placeText(r.place, r.sharedPlaces) }, 'You finished {place}'), lines, [
+      { label: t('sitgoBackToLobby', 'Back to lobby'), accent: true, run: function(){ window.location.href = window.MOBILE_POKER_CONFIG ? '/poker/index.html#sitgo' : '/poker/#sitgo'; } },
+      { label: t('sitgoKeepWatching', 'Keep watching') }
+    ]);
+    fetchSummary().catch(function(){});
+  }
+
+  // Back in the lobby after the end: the settled me.lastResult shows the result screen once (same rules as the table).
+  function maybeShowLobbyResult(summary){
+    if (!state.lobbyResults || !state.ownerId) return;
+    var r = recentResult(summary && summary.me);
+    if (!r || !r.settled || r.prizeCh === null || r.prizeCh === undefined) return;
+    if (r.prizeCh > 0 || !wasSeen(r.tournamentId, 'bust')) showResult(r.tournamentId, 'final', { place: r.place, sharedPlaces: r.sharedPlaces, prizeCh: r.prizeCh });
+  }
+
+  // `tournament_started` (or me.activeTournament) while the player sits at a cash table: ask to leave it.
+  var startPromptShown = {};
+  function promptTournamentStart(payload, ctx){
+    if (!payload || !payload.tableId || startPromptShown[payload.tournamentId]) return;
+    if (ctx && ctx.currentTableId === payload.tableId) return;
+    startPromptShown[payload.tournamentId] = true;
+    var url = tableUrl(payload.tableId);
+    var session = state.session;
+    // Whether the player sits at this cash table is checked again on the click: a seated player always Leaves.
+    var seated = function(){ return !!(ctx && typeof ctx.isSeatedAtCashTable === 'function' && ctx.isSeatedAtCashTable()); };
+    var go = function(){
+      if (session !== state.session) return;
+      if (seated() && typeof ctx.leaveThen === 'function') ctx.leaveThen(url);
+      else window.location.href = url;
+    };
+    var atTable = !!(ctx && typeof ctx.leaveThen === 'function');
+    modal('pokerSitGoStart', t('sitgoStartedTitle', 'Your Sit & Go has started'),
+      atTable ? [t('sitgoStartedLeave', 'Leave this table and go to the tournament? Until you come, your tournament hands are folded.')] : [], [
+      { label: atTable ? t('sitgoLeaveAndGo', 'Leave and go') : t('sitgoGoToTable', 'Go to the table'), accent: true, run: go },
+      { label: atTable ? t('sitgoStay', 'Stay here') : t('sitgoLater', 'Later') }
+    ]);
+  }
+
+  window.PokerSitGo = {
+    applySummary: applySummary,
+    applyLobbyFrame: applyLobbyFrame,
+    clearSummary: clearSummary,
+    fetchSummary: fetchSummary,
+    register: function(){ return act('register'); },
+    unregister: function(){ return act('unregister'); },
+    subscribe: subscribe,
+    summary: function(){ return state.summary; },
+    noteServerTime: noteServerTime,
+    countdown: countdown,
+    msUntil: msUntil,
+    headline: headline,
+    placeText: placeText,
+    errorText: errorText,
+    mountLobbyCard: mountLobbyCard,
+    enableLobbyResults: function(){ state.lobbyResults = true; if (state.summary) maybeShowLobbyResult(state.summary); },
+    mountHubStrip: mountHubStrip,
+    startPolling: startPolling,
+    tableUrl: tableUrl,
+    applyTableView: applyTableView,
+    applyTableEvent: applyTableEvent,
+    isTournamentTable: isTournamentTable,
+    promptTournamentStart: promptTournamentStart,
+    recentResult: recentResult,
+    resultText: resultText
+  };
+})();

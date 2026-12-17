@@ -1,0 +1,36 @@
+/* #797 Sit & Go: lobby card, Arcade Hub strip, table bar, banner and dialogs. */
+.tile--sitgo .sitgo-card__media{background-position:center 40%;}
+.tile--sitgo.sitgo-card--live{border-color:var(--ac,#2fe0a0);box-shadow:0 0 0 1px var(--ac,#2fe0a0) inset;}
+.sitgo-card__head{margin:0;font-size:17px;font-weight:800;color:var(--ac,#2fe0a0);font-variant-numeric:tabular-nums;}
+.sitgo-card__meta{margin:0;font-size:13px;}
+.sitgo-card__count{margin:0;font-size:13px;}
+.sitgo-card__last{margin:0;font-size:13px;color:var(--gold,#f2c35b);font-weight:700;}
+.sitgo-card__status{margin:0;font-size:13px;color:var(--red,#ff7b7b);}
+.sitgo-card__status:empty{display:none;}
+.sitgo-strip{margin:0 0 12px;}
+.sitgo-strip__link{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:12px 16px;border:1px solid var(--ac,#2fe0a0);border-radius:16px;background:var(--sf,#131c25);color:var(--tx,#f2f6f9);text-decoration:none;}
+.sitgo-strip__title{font-size:15px;font-weight:800;}
+.sitgo-strip__head{font-weight:800;color:var(--ac,#2fe0a0);font-variant-numeric:tabular-nums;}
+.sitgo-strip__meta{font-size:13px;color:var(--mu,#b3c0cd);}
+.sitgo-strip__cta{margin-left:auto;font-weight:700;}
+#pokerSitGoTableUi{position:fixed;top:calc(env(safe-area-inset-top, 0px) + 6px);left:50%;transform:translateX(-50%);z-index:40;display:flex;flex-direction:column;align-items:center;gap:6px;width:min(560px, calc(100% - 120px));pointer-events:none;}
+.sitgo-bar{pointer-events:auto;width:100%;background:rgba(6,9,12,.82);border:1px solid rgba(242,195,91,.55);border-radius:14px;color:#f2f6f9;}
+.sitgo-bar--bubble{border-color:#ff7b7b;}
+.sitgo-bar__line{display:block;width:100%;padding:6px 10px;background:transparent;border:0;color:inherit;font:600 12px/1.35 Poppins,sans-serif;text-align:center;font-variant-numeric:tabular-nums;cursor:pointer;}
+.sitgo-bar__prizes{margin:0;padding:0 12px 8px 28px;font-size:12px;}
+.sitgo-banner{pointer-events:none;display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 14px;border-radius:14px;background:rgba(242,195,91,.94);color:#1a1206;text-align:center;}
+.sitgo-banner__text{font-size:15px;font-weight:800;}
+.sitgo-banner__dealer{font-size:12px;font-style:italic;}
+dialog.sitgo-dialog{box-sizing:border-box;margin:auto;border:1px solid var(--bd,#2a3a4b);border-radius:22px;background:var(--sf,#131c25);color:var(--tx,#f2f6f9);padding:24px;box-shadow:0 20px 60px rgba(0,0,0,.7);max-width:420px;width:calc(100% - 32px);font-family:Poppins,sans-serif;}
+dialog.sitgo-dialog::backdrop{background:rgba(0,0,0,.75);}
+.sitgo-dialog__title{margin:0 0 10px;font-size:20px;font-weight:800;}
+.sitgo-dialog__copy{margin:0 0 10px;color:var(--mu,#b3c0cd);}
+.sitgo-dialog__actions{display:flex;flex-direction:column;gap:10px;margin-top:14px;}
+.sitgo-dialog .btn{min-height:44px;padding:10px 16px;border-radius:12px;border:1px solid var(--ac,#2fe0a0);background:var(--ac,#2fe0a0);color:var(--ink,#04130d);font-weight:800;cursor:pointer;}
+.sitgo-dialog .btn.gh{background:transparent;color:var(--tx,#f2f6f9);border-color:var(--bd,#2a3a4b);}
+@media (min-width:840px){
+body.poker-lobby .poker-modes-grid .tile--sitgo{grid-column:1 / -1;flex-direction:row;}
+body.poker-lobby .tile--sitgo .im{flex:0 0 42%;height:auto;min-height:220px;}
+body.poker-lobby .tile--sitgo .bd{flex:1;justify-content:center;}
+body.poker-lobby .tile--sitgo .tile-action{align-self:flex-start;min-width:260px;}
+}
