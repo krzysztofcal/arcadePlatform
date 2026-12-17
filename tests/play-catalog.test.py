@@ -59,7 +59,30 @@ class Catalog(unittest.TestCase):
         self.before["products"][sku] = None
         self.assertRaises(ValueError, review, "stage", self.before, self.after)
         self.after["products"][sku]["state"] = "DRAFT"
+        self.assertRaises(ValueError, review, "stage", self.before, self.after)
+        del self.after["products"][sku]["listings"]["en-US"]
+        self.after["products"][sku]["listings"]["pl-PL"] = api["digest"](["Other", "Copy"])
         self.assertEqual(review("stage", self.before, self.after)["phase"], "create")
+        draft = copy.deepcopy(self.after)
+        self.after["products"][sku]["state"] = "ACTIVE"
+        self.assertEqual(review("stage", draft, self.after)["phase"], "activate")
+
+    def test_stage_writer_only_supports_one_existing_price_in_the_same_currency(self):
+        self.old["state"] = "ACTIVE"
+        regions = self.after["products"][sku]["regions"]
+        regions["DE"] = ["AVAILABLE", "EUR 3.000000000"]
+        check = lambda: api["review"]("stage", self.before, self.after)
+        self.assertRaises(ValueError, check)
+        self.old["regions"]["DE"] = ["AVAILABLE", "EUR 2.000000000"]
+        self.assertEqual(check()["phase"], "pricing")
+        self.old["regions"]["PL"][1] = "PLN 6.090000000"
+        self.assertRaises(ValueError, check)
+        self.old["regions"]["PL"][1] = "PLN 9.990000000"
+        for config in (["NO_LONGER_AVAILABLE", None], ["AVAILABLE", "USD 1.000000000"]):
+            regions["DE"] = config
+            self.assertRaises(ValueError, check)
+        del regions["DE"]
+        self.assertRaises(ValueError, check)
 
     def test_production_cannot_reuse_stage_or_infer_territories(self):
         self.assertRaises(ValueError, api["review"], "production", self.before, self.after)
