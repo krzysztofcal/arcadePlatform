@@ -1,0 +1,2 @@
+# Placement decision
+The live home and landing/index.html share the demo and highlights. Keep the mini-game primary. Use external navigation for the age-restricted YouTube video so visitors keep control of playback. No iframe, self-hosted full video or YouTube thumbnail request. The source and QC record are in [#1290](https://github.com/krzysztofcal/arcadePlatform/issues/1290). Check the landing-kcswh build state before expecting a hosted preview. A stopped site stays stopped.
