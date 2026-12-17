@@ -49,7 +49,7 @@ async function fixture({ users = 8, balance = 1000 } = {}) {
     // A slot that is open now: opens 3 min ago, starts in `slotOffsetSec`.
     await db.exec(`delete from public.poker_tournament_requests; delete from public.poker_tournament_entries; delete from public.poker_tournaments;`);
     await db.query(`insert into public.poker_tournaments(slot_at, table_index, registration_opens_at, state, rules)
-      select now() + make_interval(secs => $1), 0, now() - interval '3 minutes', 'REGISTERING', rules_template from private.tournament_settings`, [slotOffsetSec]);
+      select date_trunc('second', now()) + make_interval(secs => $1), 0, now() - interval '3 minutes', 'REGISTERING', rules_template from private.tournament_settings`, [slotOffsetSec]);
     const [t] = (await db.query("select id, slot_at from public.poker_tournaments")).rows;
     await db.query("insert into public.chips_accounts(account_type, system_key) values ('ESCROW', $1) on conflict do nothing", [escrowKey(t.id)]);
     return t;
@@ -101,6 +101,12 @@ test("registration is refused while paused for a release or when the switch is o
   await assert.rejects(f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "req-off-01" }, f.deps)), { code: "not_enabled" });
 });
 
+test("slot times must be whole seconds", async () => {
+  const f = await fixture();
+  await assert.rejects(f.db.query(`insert into public.poker_tournaments(slot_at, registration_opens_at, rules)
+    select date_trunc('second', now()) + interval '10 minutes 0.5 seconds', now(), rules_template from private.tournament_settings`));
+});
+
 test("cancelling a slot refunds every person once and is idempotent", async () => {
   const f = await fixture();
   const t = await f.setOpenSlot();
@@ -149,6 +155,32 @@ test("payout pays the immutable result once, shares tied places, sends bot and d
   assert.equal((await f.db.query("select state from public.poker_tournaments where id = $1", [t.id])).rows[0].state, "FINISHED");
 });
 
+test("payout refuses a result that does not match the entries (swapped seats, missing participant)", async () => {
+  const f = await fixture();
+  const t = await f.setOpenSlot();
+  for (let i = 1; i <= 2; i += 1) await f.run((tx) => registerForTournament(tx, { userId: U(i), requestKey: `m-${i}-xxxxxx` }, f.deps));
+  await f.db.query("update public.poker_tournament_entries set seat_no = case when user_id = $2 then 1 else 2 end where tournament_id = $1", [t.id, U(1)]);
+  const e = (await f.db.query("select participant_id::text p, seat_no from public.poker_tournament_entries where tournament_id = $1 order by seat_no", [t.id])).rows;
+  for (const standings of [
+    [{ participantId: e[0].p, seatNo: 2, place: 1, sharedPlaces: 1 }, { participantId: e[1].p, seatNo: 1, place: 2, sharedPlaces: 1 }],
+    [{ participantId: e[0].p, seatNo: 1, place: 1, sharedPlaces: 1 }],
+    [{ participantId: e[0].p, seatNo: 1, place: 1, sharedPlaces: 1 }, { participantId: e[1].p, seatNo: 2, place: 3, sharedPlaces: 1 }],
+  ]) {
+    await f.db.query("update public.poker_tournaments set state = 'FINISHING', result = $2::jsonb where id = $1", [t.id, JSON.stringify({ standings })]);
+    await assert.rejects(f.run((tx) => payoutTournament(tx, { tournamentId: t.id }, f.deps)), { code: "tournament_result_mismatch" });
+  }
+  assert.equal(await f.bal(escrowKey(t.id)), 200, "nothing moved");
+});
+
+test("cancelling refuses an active entry whose account row is gone, so the escrow is never stranded", async () => {
+  const f = await fixture();
+  const t = await f.setOpenSlot();
+  await f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "o-1-xxxxxx" }, f.deps));
+  await f.db.query("update public.poker_tournament_entries set user_id = null where tournament_id = $1", [t.id]);
+  await assert.rejects(f.run((tx) => cancelSlot(tx, { slotAt: t.slot_at, reason: "empty" }, f.deps)), { code: "tournament_entry_owner_missing" });
+  assert.equal((await f.db.query("select state from public.poker_tournaments where id = $1", [t.id])).rows[0].state, "REGISTERING");
+});
+
 test("summary shows the next slot publicly and the caller's own registration", async () => {
   const f = await fixture();
   const t = await f.setOpenSlot();
@@ -158,6 +190,11 @@ test("summary shows the next slot publicly and the caller's own registration", a
   assert.equal("me" in pub, false);
   const mine = await f.run((tx) => readTournamentSummary(tx, { userId: U(1) }));
   assert.equal(mine.me.entryId, reg.entryId); assert.equal(new Date(mine.me.registeredSlotAt).getTime(), new Date(t.slot_at).getTime());
+  // Switched off while my tournament runs: no next slot, but my running table is still reported.
+  await f.db.query("update public.poker_tournaments set state = 'RUNNING' where id = $1", [t.id]);
+  await f.db.exec("update private.tournament_settings set enabled = false");
+  const off = await f.run((tx) => readTournamentSummary(tx, { userId: U(1) }));
+  assert.equal(off.enabled, false); assert.equal(off.next, null); assert.equal(off.me.activeTournament.id, t.id);
 });
 
 test("ensureNextSlot creates one slot per cycle and does nothing while paused or off", async () => {
@@ -168,6 +205,17 @@ test("ensureNextSlot creates one slot per cycle and does nothing while paused or
   assert.equal(Number((await f.db.query("select count(*) n from public.poker_tournaments")).rows[0].n), 1);
   await f.db.exec("update private.tournament_runtime set registration_paused = true");
   assert.equal(await f.run((tx) => ensureNextSlot(tx)), null);
+});
+
+test("the real ledger refuses a cash buy-in or cash-out on a tournament table's POKER_TABLE escrow", async () => {
+  const f = await fixture();
+  const [table] = (await f.db.query("insert into public.poker_tables(lifecycle_kind) values ('TOURNAMENT') returning id")).rows;
+  for (const txType of ["TABLE_BUY_IN", "TABLE_CASH_OUT"]) {
+    const sign = txType === "TABLE_BUY_IN" ? 1 : -1;
+    await assert.rejects(f.run((tx) => realPostTransaction({ txType, userId: U(1), idempotencyKey: "cash-" + txType, tx,
+      entries: [{ accountType: "USER", userId: U(1), amount: -100 * sign }, { accountType: "ESCROW", systemKey: `POKER_TABLE:${table.id}`, amount: 100 * sign }] })),
+    (e) => e.code === "invalid_tournament_entries", txType);
+  }
 });
 
 test("the real ledger accepts only strict tournament shapes and keeps cash types away from tournament escrows", async () => {

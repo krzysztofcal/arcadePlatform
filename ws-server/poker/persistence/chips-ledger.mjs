@@ -276,6 +276,15 @@ async function runTableBuyIn(sqlTx, {
     return resolveIdempotentReplay(sqlTx, existingIdempotency, { userId: payloadUserId, txType, payloadHash });
   }
 
+  // #797: no cash buy-in at a tournament table (checked in this transaction).
+  const escrowTableIds = normalizedEntries
+    .filter((entry) => entry.kind === "ESCROW" && /^POKER_TABLE:[0-9a-f-]{36}$/i.test(String(entry.systemKey || "")))
+    .map((entry) => String(entry.systemKey).slice("POKER_TABLE:".length));
+  if (escrowTableIds.length) {
+    const rows = await sqlTx.unsafe(
+      "select 1 from public.poker_tables where id = any($1::uuid[]) and lifecycle_kind = 'TOURNAMENT' limit 1", [escrowTableIds]);
+    if (rows?.length) throw badRequest("invalid_tournament_entries", "Cash buy-in is not available at tournament tables");
+  }
   const uniqueSystemKeys = [...new Set(normalizedEntries.filter((entry) => entry.kind !== "USER").map((entry) => entry.systemKey))];
   const systemAccounts = await fetchSystemAccounts(sqlTx, uniqueSystemKeys);
   const systemMap = new Map(systemAccounts.map((account) => [account.system_key, account]));

@@ -1637,7 +1637,7 @@
     {
       "file": "20261217020000_poker_sit_and_go.sql",
       "version": "20261217020000",
-      "sha256": "4acadcf2346ce69d8a17953a745df133b44443c6402ab9cb25796c82284b1db5",
+      "sha256": "791636ed110f0292e681bfab0d834f2bf9cf14ce38f924248b77a176f23b6232",
       "category": "needs-production-equivalent",
       "purpose": "#797 scheduled Sit & Go: tournaments, entries, request keys, settings (disabled), TOURNAMENT tx types and table lifecycle kind. Separate Stage apply and Production equivalent require OWNER approval."
     }

@@ -63,6 +63,8 @@ create table public.poker_tournaments (
   cancel_reason text,
   created_at timestamptz not null default now(),
   check (registration_opens_at < slot_at),
+  -- Whole seconds, so the value survives a JavaScript Date round trip unchanged.
+  check (slot_at = date_trunc('second', slot_at)),
   unique (kind, slot_at, table_index),
   unique (id, kind, slot_at)
 );
