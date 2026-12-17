@@ -16,8 +16,10 @@
 - [x] T010a Call `handleTournamentAccountDeletion` (A1: refund while not started, even after the start time; mark `account_deleted` while running/finishing) from the deletion worker before the account row is released; tests for races with start and payout.
 - [x] T011 Tests incl. WS restart mid-tournament and payout recovery; Codex review; PR A2.
 
-## PR B — client (Codex, parallel, contract in plan.md)
-- [ ] T012 Per the contract: lobby card (countdown, register/unregister with request keys, errors), Arcade Hub strip (HTTP, refresh every 15 s while visible), cash-table leave dialog at start, table tournament bar, banners and dealer lines per `tournament_event`, result screen from `finished` or `me.lastResult`, notifications category, PL/EN.
+## PR B — client (Claude, contract in plan.md)
+- [x] T012 Per the contract: lobby card (countdown, register/unregister with request keys, errors), Arcade Hub strip (HTTP, refresh every 15 s while visible), cash-table leave dialog at start, table tournament bar, banners and dealer lines per `tournament_event`, result screen from `finished` or `me.lastResult`, notifications category, PL/EN.
+
+- [ ] T012a Dealer voice lines (Kokoro): "Blinds are going up", "We are on the bubble", "Final two", "We have a winner" with `mobile/poker/audio/build-dealer-voice.mjs` and the table cue map. PR B shows them as text in the banner.
 
 ## Rollout (each with OWNER GO)
 - [ ] T013 Stage DB apply; WS Preview; non-financial Stage checks.
@@ -29,3 +31,8 @@
 - Closing a tournament table clears its chips from the table state and seats (`HAND_DONE`, no hand, `stacks:{}`, seats INACTIVE 0); the result lives in the tournament rows.
 - Account deletion: the poker step calls `handleTournamentAccountDeletion`, never calls Leave on a tournament table, and waits up to 60 minutes for it to close.
 - The janitor and stale-seat sweeps leave tournament tables to the tournament runtime.
+
+## Notes from PR B
+- One shared script `js/poker-sitgo.js` (lobby card, Arcade Hub strip via `js/home-sitgo.js`, table bar, banners, result and start dialogs as native `<dialog>`), styles in `css/poker-sitgo.css`.
+- The start dialog on a cash table follows the live `tournament_started` frame; after a reconnect the player finds the tournament through the lobby card or the notice (`me.activeTournament`).
+- Tournament tables: no auto-join for spectators, no Leave, no rebuy panel; Leave from a cash table can continue to the tournament table.

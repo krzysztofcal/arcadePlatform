@@ -2053,10 +2053,10 @@
 
     function loadNotices(){
       try {
-        ['missions','daily','stakes'].forEach(function(category){
+        ['missions','daily','stakes','tournaments'].forEach(function(category){
           noticePrefs[category] = window.localStorage.getItem(noticeKey(category)) !== 'false';
         });
-        ['daily','day','slot1','slot2','slot3','all'].forEach(function(key){
+        ['daily','day','slot1','slot2','slot3','all','sitgo','sitgo-run','sitgo-result'].forEach(function(key){
           noticePrefs.read[key] = (window.localStorage.getItem(noticeKey('read:' + key)) || '').slice(0,80);
         });
       } catch (_err){ document.getElementById('noticeStorage').hidden = false; }
@@ -2113,7 +2113,8 @@
           if (noticeOwner !== owner || currentNotices.indexOf(item) < 0) return;
           markRead([item]);
           notices.open = false;
-          showLobbyView(target === 'pokerProgressTitle' ? 'progression' : 'bonus');
+          if (typeof target === 'function'){ target(); return; }
+          showLobbyView(target === 'pokerProgressTitle' ? 'progression' : target === 'pokerSitGoTitle' ? 'modes' : 'bonus');
           var heading = document.getElementById(target);
           if (heading){
             heading.tabIndex = -1;
@@ -2141,6 +2142,25 @@
       }
       if (noticePrefs.stakes !== false && unlockedStake){
         add('stakes', String(unlockedStake), tf('progressUnlocked',{amount:formatChips(unlockedStake) + ' CH'},'Tables unlocked · {amount}'), 'pokerProgressTitle');
+      }
+      // #797 Tournaments category: a minute before the start, a running tournament and a new result.
+      var sitgo = noticePrefs.tournaments !== false && window.PokerSitGo ? window.PokerSitGo.summary() : null;
+      if (sitgo){
+        var sgNext = sitgo.next;
+        var sgMe = sitgo.me || null;
+        var sgSoon = sgNext && !sgNext.paused && Date.parse(sgNext.slotAt) - (Date.now()) <= 60000;
+        if (sgMe && sgMe.activeTournament && sgMe.activeTournament.tableId){
+          var sgTableId = sgMe.activeTournament.tableId;
+          add('sitgo-run', sgMe.activeTournament.id, t('sitgoNoticeRunning', 'Your tournament is running · Go to the table'), function(){ window.location.href = window.PokerSitGo.tableUrl(sgTableId); });
+        } else if (sgSoon && sgMe && sgMe.registeredSlotAt === sgNext.slotAt){
+          add('sitgo', sgNext.slotAt, tf('sitgoNoticeMine', {time: window.PokerSitGo.countdown(sgNext.slotAt)}, 'Your tournament starts in {time}'), 'pokerSitGoTitle');
+        } else if (sgSoon && sgNext.registrationOpen){
+          add('sitgo', sgNext.slotAt, tf('sitgoNoticeSoon', {time: window.PokerSitGo.countdown(sgNext.slotAt)}, 'Sit & Go starts in {time} · Register'), 'pokerSitGoTitle');
+        }
+        var sgResult = window.PokerSitGo.recentResult(sgMe);
+        if (sgResult && sgResult.settled){
+          add('sitgo-result', sgResult.tournamentId, tf('sitgoNoticeResult', {result: window.PokerSitGo.resultText(sgResult)}, 'Sit & Go: {result}'), 'pokerSitGoTitle');
+        }
       }
       if (focused){
         var next = Array.from(list.children).find(function(node){ return node.dataset.notice === focused; });
@@ -3099,6 +3119,12 @@
           lobbyReconnectAttempt = 0;
           setError(errorEl, null);
           renderTables(snapshot && snapshot.payload ? snapshot.payload.tables : []);
+          if (window.PokerSitGo) window.PokerSitGo.applyLobbyFrame(snapshot && snapshot.payload, snapshot && snapshot.ts);
+        },
+        onTournament: function(frame){
+          if (generation !== lobbyWsGeneration || !window.PokerSitGo || !frame || frame.type !== 'tournament_started') return;
+          window.PokerSitGo.promptTournamentStart(frame.payload, {});
+          window.PokerSitGo.fetchSummary().catch(function(){});
         },
         onAccess: function(access){
           if (generation !== lobbyWsGeneration || !access || !access.payload) return;
@@ -3647,12 +3673,36 @@
     if (welcomeBonusClaimBtn){
       welcomeBonusClaimBtn.addEventListener('click', claimWelcomeBonus);
     }
+    // #797 Sit & Go card; the summary comes from the lobby WS, or HTTP while no WS summary arrives.
+    if (window.PokerSitGo){
+      window.PokerSitGo.mountLobbyCard(document.getElementById('pokerSitGoCard'), {
+        isSignedIn: function(){ return lobbyAuthenticated; },
+        onSignIn: openSignIn
+      });
+      window.PokerSitGo.startPolling(15000);
+      var sitgoNoticeKey = '';
+      window.PokerSitGo.subscribe(function(summary){
+        var next = summary && summary.next;
+        var me = summary && summary.me;
+        var key = [next && next.slotAt, next && Date.parse(next.slotAt) - Date.now() <= 60000, me && me.registeredSlotAt,
+          me && me.activeTournament && me.activeTournament.tableId, me && me.lastResult && me.lastResult.settled].join('|');
+        if (key === sitgoNoticeKey) return;
+        sitgoNoticeKey = key;
+        renderNotices();
+      });
+      if (window.location.hash === '#sitgo'){
+        showLobbyView('modes');
+        var sitgoCard = document.getElementById('pokerSitGoCard');
+        if (sitgoCard) setTimeout(function(){ sitgoCard.scrollIntoView({ block: 'center' }); }, 300);
+      }
+    }
 
     if (window.SupabaseAuth && typeof window.SupabaseAuth.onAuthChange === 'function'){
       var unsubscribeLobbyAuth = window.SupabaseAuth.onAuthChange(function(_event, user){
         authCheckGeneration += 1;
         lobbyAuthenticated = !!user;
         setLobbyIdentity(user && user.id ? user.id : null);
+        if (window.PokerSitGo){ window.PokerSitGo.clearSummary(); window.PokerSitGo.fetchSummary().catch(function(){}); }
         renderQuickTiers();
         if (authMsg) authMsg.hidden = !!user;
         if (lobbyContent) lobbyContent.hidden = !user;

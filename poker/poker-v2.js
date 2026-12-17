@@ -6202,7 +6202,8 @@
       els.guestInvite.hidden = true;
       els.rebuyLobbyBtn.textContent = 'Return to lobby';
     }
-    var show = ((outOfChips && playerState.canRebuy === true) || (waiting && !!rebuyOperation)) && !rebuyPanelDismissed;
+    // #797: no rebuy at a tournament table (the result dialog covers a bust).
+    var show = ((outOfChips && playerState.canRebuy === true) || (waiting && !!rebuyOperation)) && !rebuyPanelDismissed && !state.tournament;
     if (els.rebuyBtn) els.rebuyBtn.hidden = waiting;
     if (inactivityExit) {
       if (els.rebuyBtn) els.rebuyBtn.disabled = true;
@@ -6600,7 +6601,7 @@
     if (els.startBtn) els.startBtn.hidden = !!inactivityExit || !signedIn || !seated;
     if (els.startBtn) els.startBtn.disabled = !!inactivityExit || !liveReady;
     if (els.menuLeave) {
-      els.menuLeave.hidden = !!inactivityExit || !signedIn || !seated;
+      els.menuLeave.hidden = !!inactivityExit || !signedIn || !seated || !!state.tournament;
       els.menuLeave.disabled = !!inactivityExit || !liveReady;
     }
     if ((inactivityExit || !signedIn || !seated) && leaveConfirmOpen) closeLeaveConfirm();
@@ -7093,6 +7094,8 @@
     if (!isGuestMode && !state.hasAppliedAuthoritativeSnapshot) return;
     if (!isGuestMode && state.reconnectGate) return;
     if (!shouldAutoJoin) return;
+    // #797: seats at a tournament table come from the start; a spectator never auto-joins.
+    if (state.tournament) return;
     if (isGuestMode ? joinOperation.phase === 'active' : deriveCurrentSeat()){
       autoJoinAttempted = false;
       resetAutoJoinRetryState();
@@ -7428,7 +7431,9 @@
     renderReactionHistory();
   }
 
+  // #797: Leave may continue to the player's tournament table; any other destination is the lobby.
   function normalizeLeaveDestination(destination){
+    if (typeof destination === 'string' && /^\/poker\/table-v2\.html\?tableId=[0-9a-fA-F-]{36}$/.test(destination)) return destination;
     return window.MOBILE_POKER_CONFIG ? '/poker/index.html' : '/poker/';
   }
 
@@ -7459,6 +7464,17 @@
   function isRetryableLeaveError(error){
     var code = error && (error.code || error.message) ? String(error.code || error.message) : '';
     return code === 'STALE_SESSION' || code === 'session_rebound' || code === 'ws_closed' || code === 'timeout' || code === 'ws_unavailable';
+  }
+
+  // #797 Q12: the player's tournament started while they sit here.
+  function handleTournamentStarted(payload){
+    if (!payload || !payload.tableId || payload.tableId === state.tableId) return;
+    var seatedHere = !!deriveCurrentSeat() && !state.tournament;
+    window.PokerSitGo.promptTournamentStart(payload, {
+      currentTableId: state.tableId,
+      seatedAtCashTable: seatedHere,
+      leaveThen: function(url){ leaveAndReturnToLobby(url); }
+    });
   }
 
   function leaveAndReturnToLobby(destination){
@@ -8212,6 +8228,10 @@
       var previousAccountStack = previousAccountSeat ? resolveStack(state.currentUserId) : null;
       var wasOut = currentPlayerStatus() === 'OUT_OF_CHIPS';
       mergeSnapshot(payload, frame);
+      if (payload && Object.prototype.hasOwnProperty.call(payload, 'tournament')){
+        state.tournament = payload.tournament || null;
+        if (window.PokerSitGo) window.PokerSitGo.applyTableView(state.tournament, { userId: state.currentUserId });
+      }
       if (!wasOut && currentPlayerStatus() === 'OUT_OF_CHIPS') window.PokerEvents?.('poker_bust');
       if (authoritativeSnapshot) suppressSettlementAnimationUntilAuthoritativeSnapshot = false;
       reconcileRebuyOperationFromSnapshot(authoritativeSnapshot);
@@ -8261,6 +8281,14 @@
       getAccessToken: function(){ return Promise.resolve(currentAccessToken); },
       klog: klog,
       onGift: function(event){ if (gen === liveModeGeneration) handleTableGift(event); },
+      onTournament: function(frame){
+        if (gen !== liveModeGeneration || !window.PokerSitGo || !frame) return;
+        if (frame.type === 'tournament_event'){
+          if (state.tournament && frame.payload && frame.payload.tournamentId === state.tournament.tournamentId) window.PokerSitGo.applyTableEvent(frame.payload);
+          return;
+        }
+        if (frame.type === 'tournament_started') handleTournamentStarted(frame.payload);
+      },
       onGiftState: function(payload){ if (gen === liveModeGeneration) applyTableGiftState(payload); },
       onReaction: function(event){
         if (gen !== liveModeGeneration) return;

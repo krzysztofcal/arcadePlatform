@@ -368,7 +368,8 @@
             kind: 'lobby_snapshot',
             payload: frame.payload || {},
             rawType: frame.type,
-            initial: initialLobby
+            initial: initialLobby,
+            ts: frame.ts || null
           });
         } catch (_err){}
         return;
@@ -388,6 +389,10 @@
       if (frame.type === 'table_gift' || frame.type === 'table_gift_state') {
         var giftCallback = frame.type === 'table_gift' ? options.onGift : options.onGiftState;
         try { if (typeof giftCallback === 'function') giftCallback(frame.payload || {}); } catch (_err){}
+        return;
+      }
+      if (frame.type === 'tournament_started' || frame.type === 'tournament_event') {
+        try { if (typeof options.onTournament === 'function') options.onTournament({ type: frame.type, ts: frame.ts || null, payload: frame.payload || {} }); } catch (_err){}
         return;
       }
       if (frame.type === 'table_reaction') {

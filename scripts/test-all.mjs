@@ -171,6 +171,7 @@ run("node", ["tests/poker-achievements.behavior.test.mjs"], "poker-achievements-
 run("node", ["tests/poker-tournament-domain.behavior.test.mjs"], "poker-tournament-domain-behavior");
 run("node", ["tests/poker-tournaments.behavior.test.mjs"], "poker-tournaments-behavior");
 run("node", ["tests/poker-tournaments-runtime.behavior.test.mjs"], "poker-tournaments-runtime-behavior");
+run("node", ["tests/poker-sitgo-client.behavior.test.mjs"], "poker-sitgo-client");
 run("node", ["tests/poker-tournaments-endpoint.behavior.test.mjs"], "poker-tournaments-endpoint-behavior");
 run("node", ["tests/legal-shared-script-pin.guard.test.mjs"], "legal-shared-script-pin-guard");
 run("node", ["tests/user-ui-state.behavior.test.mjs"], "user-ui-state-behavior");
