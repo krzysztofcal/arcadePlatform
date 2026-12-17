@@ -3,12 +3,16 @@
 
   var ME_URL = '/.netlify/functions/profile-me';
   var PUBLIC_URL = '/.netlify/functions/profile-public?handle=';
-  // #1309: no finished answer is kept, so a lost, overlapping or later-applied write can never leave a stale
-  // profile behind. Identical reads share one in-flight request per kind (base / includePoker), also when
-  // forced, but only if no profile write or invalidation happened since that request started.
+  // #1309: no finished answer is kept. Identical reads share one in-flight request per kind (base / includePoker),
+  // also when forced, but only if no profile write or invalidation happened since that request started.
+  // #1312: the server returns a monotonic profileRevision; ProfileClient remembers the newest one it has seen for
+  // the signed-in user and never returns or announces an older profile, whatever order answers arrive in.
   var inFlight = { base: null, poker: null };
   var writeSeq = 0;
-  var writesInFlight = 0;
+  var newest = { userId: null, revision: 0 };
+  // The account each returned profile was read for, so publish() can refuse it after an account switch.
+  var owners = typeof WeakMap === 'function' ? new WeakMap() : null;
+  function own(profile, userId){ if (owners && profile && typeof profile === 'object') owners.set(profile, userId); return profile; }
   var publicGeneration = 0;
   var photoLoads = {};
   var storageUsable = true;
@@ -286,8 +290,39 @@
     return fetch(window.ArcadeApi ? window.ArcadeApi.url(url) : url, Object.assign({}, opts, { headers: headers }));
   }
 
+  function revisionOf(value){
+    var revision = value && typeof value === 'object' ? value.profileRevision : value;
+    return typeof revision === 'number' && revision >= 1 && Math.floor(revision) === revision ? revision : 0;
+  }
+
+  // Records a revision seen for userId and reports whether the answer is current (not older than the newest seen).
+  function observe(userId, value){
+    var revision = revisionOf(value);
+    if (!userId) return false;
+    if (newest.userId !== userId) newest = { userId: userId, revision: 0 };
+    // Without a revision (a server before #1312) it is current only while no revision was seen for this account.
+    if (!revision) return newest.revision === 0;
+    if (revision < newest.revision) return false;
+    newest.revision = revision;
+    return true;
+  }
+
   function notify(profile){
     try { document.dispatchEvent(new CustomEvent('profile:updated', { detail: profile || null })); } catch (_err){}
+  }
+
+  // The only way to announce a profile: other modules hand their fresh read here instead of dispatching
+  // profile:updated themselves, so listeners never receive an older revision after a newer one. The caller names
+  // the account it read for; nothing is recorded or announced if the session changed meanwhile.
+  async function publish(profile, expectedUserId){
+    var generation = publicGeneration;
+    var userId = await currentUserId();
+    if (!profile || !userId || generation !== publicGeneration) return false;
+    var expected = expectedUserId ? String(expectedUserId) : (owners && profile && typeof profile === 'object' ? owners.get(profile) : null);
+    if (expected && expected !== userId) return false;
+    if (!observe(userId, profile)) return false;
+    notify(profile);
+    return true;
   }
 
   async function getMe(force, options){
@@ -300,9 +335,19 @@
     if (current && current.userId === userId && current.seq === writeSeq && current.generation === generation) return current.promise;
     var seq = writeSeq;
     var url = includePoker ? ME_URL + '?includePoker=1' : ME_URL;
-    var request = authedFetch(url, { method: 'GET' }).then(parse).then(async function(profile){
-      if (await currentUserId() !== userId || generation !== publicGeneration) throw staleIdentityError();
-      return profile;
+    var read = function(){
+      return authedFetch(url, { method: 'GET' }).then(parse).then(async function(profile){
+        if (await currentUserId() !== userId || generation !== publicGeneration) throw staleIdentityError();
+        return profile;
+      });
+    };
+    // An answer older than one already seen (a read that was overtaken by a write) is read again once.
+    var request = read().then(function(profile){
+      if (observe(userId, profile)) return own(profile, userId);
+      return read().then(function(again){
+        if (!observe(userId, again)) throw Object.assign(new Error('stale_profile'), { code: 'stale_profile' });
+        return own(again, userId);
+      });
     });
     var entry = { userId: userId, seq: seq, generation: generation, promise: request };
     inFlight[kind] = entry;
@@ -314,18 +359,17 @@
     var userId = guard?guard.userId:await currentUserId();
     if (!userId) throw staleIdentityError();
     var generation = publicGeneration;
-    var seq = writeSeq += 1;
     var response;
-    writesInFlight += 1;
+    writeSeq += 1;
     try { response = await authedFetch(ME_URL, { method: 'PATCH', body: JSON.stringify(payload || {}) }, guard); }
-    finally { writeSeq += 1; seq += 1; writesInFlight -= 1; }
+    finally { writeSeq += 1; }
     var profile = await parse(response);
     if (await currentUserId() !== userId || generation !== publicGeneration) throw staleIdentityError();
     if(guard&&!guard.isCurrent())throw Object.assign(new Error('stale_profile'),{code:'stale_profile'});
-    // Announce only an answer no other write or invalidation can have overtaken; the server order of
-    // overlapping writes is unknown. Listeners that miss it read the profile again on their next event.
-    if (writesInFlight === 0 && seq === writeSeq) notify(profile);
-    return profile;
+    // The server revision orders overlapping writes: an answer overtaken by a newer one is returned to its caller
+    // but not announced, so listeners keep the newer profile.
+    if (observe(userId, profile)) notify(profile);
+    return own(profile, userId);
   }
 
   async function getPublic(handle){
@@ -364,18 +408,15 @@
     return !masked && supporterTiers.indexOf(tier) !== -1 ? tier : null;
   }
 
-  function clear(){ publicGeneration += 1; writeSeq += 1; inFlight = { base: null, poker: null }; }
+  function clear(){ publicGeneration += 1; writeSeq += 1; inFlight = { base: null, poker: null }; newest = { userId: null, revision: 0 }; }
 
   // A profile change made by another endpoint (for example a Google photo action): later reads start fresh.
-  function invalidate(){ writeSeq += 1; }
+  // Its answer may carry the new profileRevision, which is recorded so older reads are not announced.
+  // Only for the account whose revisions are being tracked: a late answer for another account changes nothing.
+  // (Before any tracked answer the account is adopted; the next answer for a different account resets it anyway.)
+  function invalidate(userId, value){ writeSeq += 1; if (userId && value && (newest.userId === null || newest.userId === String(userId))) observe(String(userId), value); }
 
-  // Such a change in progress also counts as a write, so no overlapping profile answer is announced.
-  function beginWrite(){
-    var open = true; writeSeq += 1; writesInFlight += 1;
-    return function done(){ if (!open) return; open = false; writeSeq += 1; writesInFlight -= 1; };
-  }
-
-  window.ProfileClient = { getMe: getMe, updateMe: updateMe, getPublic: getPublic, clear: clear, invalidate: invalidate, beginWrite: beginWrite, applyAvatar: applyAvatar, initials: initials, photoPath: photoPath,
+  window.ProfileClient = { getMe: getMe, updateMe: updateMe, getPublic: getPublic, publish: publish, clear: clear, invalidate: invalidate, applyAvatar: applyAvatar, initials: initials, photoPath: photoPath,
     supporterCollection: supporterCollection, supporterPatch: supporterPatch, publicSupporterBadge: publicSupporterBadge };
   klog('profile:client_ready', {});
 })();

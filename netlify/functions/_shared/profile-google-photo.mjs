@@ -323,7 +323,7 @@ export async function googlePhotoStatus(userId, deps = {}) {
   const runSql = deps.executeSql || executeSql;
   const [row] = await runSql(
     `select c.decision, c.notice_version, c.granted_at, c.withdrawn_at, c.imported_avatar_key, c.consent_revision,
-            p.avatar_key, p.avatar_revision, p.google_photo_suppressed,
+            p.avatar_key, p.avatar_revision, (to_jsonb(p)->>'profile_revision')::bigint as profile_revision, p.google_photo_suppressed,
             exists(select 1 from private.profile_photo_pending_deletions d where d.user_id = $1) as pending_copy,
             exists(select 1 from auth.identities i where i.user_id = $1 and i.provider = 'google') as google_linked
      from (select $1::uuid as user_id) u
@@ -334,6 +334,8 @@ export async function googlePhotoStatus(userId, deps = {}) {
   const iso = (value) => (value ? new Date(value).toISOString() : null);
   return {
     avatarRevision: row?.avatar_revision ? Number(row.avatar_revision) : null,
+    // #1312: the owner profile revision after this read or write, for client-side ordering.
+    profileRevision: row?.profile_revision ? Number(row.profile_revision) : null,
     noticeVersion: currentNotice(deps.env || process.env),
     consentRevision: row?.consent_revision ?? null,
     googleLinked: row?.google_linked === true,
