@@ -112,7 +112,16 @@ export function createTournamentRuntime({
       paidPlaces,
       averageStack: alive.length ? Math.floor(totalChips / alive.length) : 0,
       prizes: prizesByPlace(info.rules),
+      levels: info.rules.levels,
+      seats: info.rules.seats,
+      entryCh: info.rules.entryCh,
       bubble: alive.length === paidPlaces + 1,
+      ...(info.state === "FINISHED" && entries.length === info.rules.seats &&
+        entries.every((e) => e.place && e.prize_ch != null) ? {
+          standings: entries.map((e) => ({
+            seatNo: e.seat_no, place: e.place, sharedPlaces: e.shared_places, prizeCh: Number(e.prize_ch),
+          })).sort((a, b) => a.place - b.place || a.seatNo - b.seatNo),
+        } : {}),
       myPlace: mine?.place ?? null,
       mySharedPlaces: mine?.shared_places ?? null,
       myPrizeCh: mine?.prize_ch === undefined || mine?.prize_ch === null ? null : Number(mine.prize_ch),

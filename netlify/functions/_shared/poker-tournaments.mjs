@@ -6,6 +6,7 @@ import { readPokerAccessSnapshot } from "../../../shared/poker-domain/bot-access
 import {
   TOURNAMENT_ESCROW_PREFIX, TOURNAMENT_KIND_SIT_AND_GO, allocatePrizes, nextSlotAtMs, normalizeTournamentRules, placesByChips, placesForBusts, prizesByPlace,
 } from "../../../shared/poker-domain/tournament.mjs";
+import { projectPublicAvatar } from "../../../shared/profile-avatar-projection.mjs";
 import { postTransaction } from "./chips-ledger.mjs";
 
 const BOT_BANKROLL_KEY = "POKER_BOT_BANKROLL";
@@ -59,10 +60,19 @@ async function ensureEscrow(tx, tournamentId) {
     [escrowKey(tournamentId)]);
 }
 
+// postgres.js serializes jsonb parameters itself. Bind pre-serialized JSON as text
+// before casting to jsonb. The first WS release stored immutable rules as JSON strings.
+function storedRules(value) {
+  if (typeof value === "string") {
+    try { value = JSON.parse(value); } catch { value = null; }
+  }
+  return normalizeTournamentRules(value);
+}
+
 async function insertTournament(tx, { slotAt, tableIndex, registrationOpensAt, state, rules }) {
   const rows = await tx.unsafe(
     `insert into public.poker_tournaments (kind, slot_at, table_index, registration_opens_at, state, rules)
-     values ($1, $2, $3, $4, $5, $6::jsonb)
+     values ($1, $2, $3, $4, $5, $6::text::jsonb)
      on conflict (kind, slot_at, table_index) do nothing
      returning id`,
     [TOURNAMENT_KIND_SIT_AND_GO, slotAt instanceof Date || typeof slotAt === "string" ? slotAt : new Date(slotAt).toISOString(), tableIndex,
@@ -135,7 +145,7 @@ async function storedRequest(tx, userId, requestKey, operation) {
 
 async function storeRequest(tx, userId, requestKey, operation, entryId, result) {
   await tx.unsafe(
-    "insert into public.poker_tournament_requests (user_id, request_key, operation, entry_id, result) values ($1, $2, $3, $4, $5::jsonb)",
+    "insert into public.poker_tournament_requests (user_id, request_key, operation, entry_id, result) values ($1, $2, $3, $4, $5::text::jsonb)",
     [userId, requestKey, operation, entryId, JSON.stringify(result)]);
 }
 
@@ -202,7 +212,7 @@ export async function registerForTournament(tx, { userId, requestKey, slotAt: ex
     [TOURNAMENT_KIND_SIT_AND_GO, base.slot_at, userId]);
   if (mine.active_here > 0) throw tournamentError("already_registered");
   if (mine.playing > 0) throw tournamentError("already_playing");
-  const rules = normalizeTournamentRules(base.rules);
+  const rules = storedRules(base.rules);
   let target = siblings.find((t) => t.state === "REGISTERING" && t.taken < rules.seats);
   if (!target) {
     const tableIndex = Math.max(...siblings.map((t) => t.table_index)) + 1;
@@ -212,10 +222,13 @@ export async function registerForTournament(tx, { userId, requestKey, slotAt: ex
     if (!id) throw tournamentError("tournament_busy", 503);
     target = { id };
   }
+  // The slot lock serializes reservations and refunds. The partial unique index
+  // releases a seat on refund without changing anyone else's position.
+  const assigned = await reserveSeats(tx, target.id, rules.seats, true);
   const [entry] = await tx.unsafe(
-    `insert into public.poker_tournament_entries (tournament_id, kind, slot_at, user_id, attempt, entry_tx_key)
-     select $1, kind, slot_at, $2, $3, 'pending:' || gen_random_uuid() from public.poker_tournaments where id = $1 returning id`,
-    [target.id, userId, mine.attempts + 1]);
+    `insert into public.poker_tournament_entries (tournament_id, kind, slot_at, user_id, attempt, seat_no, entry_tx_key)
+     select $1, kind, slot_at, $2, $3, $4, 'pending:' || gen_random_uuid() from public.poker_tournaments where id = $1 returning id`,
+    [target.id, userId, mine.attempts + 1, assigned.at(-1).seat_no]);
   const entryKey = `tournament-entry:${entry.id}`;
   try {
     await (deps.postTransaction || postTransaction)({
@@ -273,7 +286,8 @@ export async function unregisterFromTournament(tx, { userId, requestKey, entryId
   const now = await dbNow(tx);
   if (!row || row.entry_state !== "ACTIVE") throw tournamentError("entry_not_found", 404);
   if (row.state !== "REGISTERING" || now >= new Date(row.slot_at).getTime()) throw tournamentError("tournament_closed");
-  const rules = normalizeTournamentRules(row.rules);
+  const rules = storedRules(row.rules);
+  await reserveSeats(tx, row.tournament_id, rules.seats);
   await refundEntry(tx, { entryId, userId, tournamentId: row.tournament_id, entryCh: rules.entryCh }, deps);
   const result = { ok: true, refunded: true, entryId };
   await storeRequest(tx, userId, requestKey, "unregister", entryId, result);
@@ -290,7 +304,7 @@ export async function cancelSlot(tx, { slotAt, reason }, deps = {}) {
     [TOURNAMENT_KIND_SIT_AND_GO, slotAt instanceof Date || typeof slotAt === "string" ? slotAt : new Date(slotAt).toISOString()]);
   let refunded = 0;
   for (const t of tournaments) {
-    const rules = normalizeTournamentRules(t.rules);
+    const rules = storedRules(t.rules);
     const entries = await tx.unsafe(
       "select id, user_id from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' and not is_bot for update",
       [t.id]);
@@ -317,7 +331,7 @@ export async function cancelTournament(tx, { tournamentId, reason }, deps = {}) 
   const [row] = await tx.unsafe(
     "select id, state, rules from public.poker_tournaments where id = $1 for update", [tournamentId]);
   if (row.state !== "SCHEDULED" && row.state !== "REGISTERING") return { cancelled: 0, refunded: 0 };
-  const rules = normalizeTournamentRules(row.rules);
+  const rules = storedRules(row.rules);
   const entries = await tx.unsafe(
     "select id, user_id from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' and not is_bot for update",
     [tournamentId]);
@@ -352,7 +366,9 @@ export async function handleTournamentAccountDeletion(tx, { userId }, deps = {})
         where e.user_id = $1 and e.slot_at = $2 and e.state = 'ACTIVE' for update of e, t`, [userId, slot.slot_at]);
     for (const r of rows) {
       if (r.state === "SCHEDULED" || r.state === "REGISTERING") {
-        await refundEntry(tx, { entryId: r.id, userId, tournamentId: r.tournament_id, entryCh: normalizeTournamentRules(r.rules).entryCh }, deps);
+        const rules = storedRules(r.rules);
+        await reserveSeats(tx, r.tournament_id, rules.seats);
+        await refundEntry(tx, { entryId: r.id, userId, tournamentId: r.tournament_id, entryCh: rules.entryCh }, deps);
         refunded += 1;
       } else if (r.state === "RUNNING" || r.state === "FINISHING") {
         await tx.unsafe("update public.poker_tournament_entries set account_deleted = true where id = $1", [r.id]);
@@ -373,7 +389,7 @@ export async function payoutTournament(tx, { tournamentId }, deps = {}) {
     "select state, rules, result from public.poker_tournaments where id = $1 for update", [tournamentId]);
   if (locked.state === "FINISHED") return { ok: true, alreadyPaid: true };
   if (locked.state !== "FINISHING" || !Array.isArray(locked.result?.standings)) throw tournamentError("tournament_not_finishing");
-  const rules = normalizeTournamentRules(locked.rules);
+  const rules = storedRules(locked.rules);
   const entries = await tx.unsafe(
     `select id, participant_id::text as participant_id, user_id, is_bot, seat_no, account_deleted, place, shared_places
        from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' for update`, [tournamentId]);
@@ -435,7 +451,7 @@ export async function payoutTournament(tx, { tournamentId }, deps = {}) {
 
 // Summary for the lobby card and the Arcade Hub (contract in specs/797-sit-and-go/plan.md).
 // Public part: no personal data. `me` only for a verified caller.
-export async function readTournamentSummary(tx, { userId = null } = {}) {
+export async function readTournamentSummary(tx, { userId = null, waiting = false } = {}) {
   const settings = await readTournamentSettings(tx);
   const [nowRow] = await tx.unsafe("select clock_timestamp() as now");
   const nowMs = new Date(nowRow.now).getTime();
@@ -452,7 +468,7 @@ export async function readTournamentSummary(tx, { userId = null } = {}) {
         where kind = $1 and state in ('SCHEDULED', 'REGISTERING') group by slot_at order by slot_at asc limit 1`,
       [TOURNAMENT_KIND_SIT_AND_GO]);
     if (slot) {
-      const rules = normalizeTournamentRules(slot.rules);
+      const rules = storedRules(slot.rules);
       const slotMs = new Date(slot.slot_at).getTime();
       const opensMs = new Date(slot.opens).getTime();
       next = {
@@ -474,14 +490,14 @@ export async function readTournamentSummary(tx, { userId = null } = {}) {
   const out = { enabled: settings.enabled, serverTime: iso(nowRow.now), next };
   if (userId && UUID_RE.test(userId)) {
     const [reg] = await tx.unsafe(
-      `select e.id, e.slot_at from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
+      `select e.id, e.slot_at, e.tournament_id, t.rules from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
         where e.user_id = $1 and e.state = 'ACTIVE' and t.state in ('SCHEDULED', 'REGISTERING') order by e.slot_at limit 1`, [userId]);
     const [active] = await tx.unsafe(
       `select t.id, t.table_id, t.state from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
         where e.user_id = $1 and e.state = 'ACTIVE' and e.place is null and t.state in ('RUNNING', 'FINISHING') limit 1`, [userId]);
     // The caller's most recent result (last 24 h), so a result screen can be rebuilt after a reconnect.
     const [last] = await tx.unsafe(
-      `select t.id, t.state, t.finished_at, e.place, e.shared_places, e.prize_ch
+      `select t.id, t.state, t.finished_at, t.rules, e.place, e.shared_places, e.prize_ch
          from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
         where e.user_id = $1 and e.state = 'ACTIVE' and e.place is not null
           and coalesce(t.finished_at, t.started_at, t.created_at) > clock_timestamp() - interval '24 hours'
@@ -492,9 +508,26 @@ export async function readTournamentSummary(tx, { userId = null } = {}) {
       activeTournament: active ? { id: active.id, tableId: active.table_id, state: active.state } : null,
       lastResult: last ? {
         tournamentId: last.id, place: Number(last.place), sharedPlaces: Number(last.shared_places || 1),
-        prizeCh: last.prize_ch === null ? null : Number(last.prize_ch), settled: last.state === "FINISHED", finishedAt: iso(last.finished_at),
+        entryCh: storedRules(last.rules).entryCh, prizeCh: last.prize_ch === null ? null : Number(last.prize_ch), settled: last.state === "FINISHED", finishedAt: iso(last.finished_at),
       } : null,
     };
+    // The private waiting-room GET derives the table from the caller's entry.
+    // Expose catalog artwork only, never account IDs, handles or photo keys.
+    if (waiting && reg && !active) {
+      const rules = storedRules(reg.rules);
+      const rows = await tx.unsafe(
+        `select e.seat_no, e.id = $2 as mine, p.avatar_variant
+         from public.poker_tournament_entries e
+         left join public.user_profiles p on p.user_id = e.user_id and p.public_profile_blocked = false
+         where e.tournament_id = $1 and e.state = 'ACTIVE' and not e.is_bot
+         order by e.created_at, e.id`, [reg.tournament_id, reg.id]);
+      if (rows.some(row => row.mine)) {
+        const players = assignSeats(rows, rules.seats).map(row => ({
+          seatNo: row.seat_no, mine: row.mine, avatar: projectPublicAvatar({ avatarVariant: row.avatar_variant }),
+        }));
+        out.me.waiting = { tournamentId: reg.tournament_id, seats: rules.seats, startingStack: rules.startingStack, players };
+      }
+    }
   }
   return out;
 }
@@ -530,6 +563,35 @@ export async function listTournamentWork(tx) {
     [TOURNAMENT_KIND_SIT_AND_GO]);
 }
 
+// Older registrations may not yet have a seat. Assign those in registration
+// order after honoring all reservations, both for the preview and the deal.
+// The caller holds the slot lock. Persist legacy seats before the roster changes,
+// including removals, so waiting players keep the same seats through the deal.
+async function reserveSeats(tx, tournamentId, capacity, adding = false) {
+  const occupants = await tx.unsafe(
+    "select id, seat_no from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' order by created_at, id for update",
+    [tournamentId]);
+  const assigned = assignSeats(adding ? [...occupants, {}] : occupants, capacity);
+  for (const [index, row] of occupants.entries()) {
+    if (row.seat_no == null) await tx.unsafe("update public.poker_tournament_entries set seat_no = $2 where id = $1", [row.id, assigned[index].seat_no]);
+  }
+  return assigned;
+}
+
+function assignSeats(rows, capacity) {
+  const available = new Set(Array.from({ length: capacity }, (_, i) => i + 1));
+  for (const row of rows) {
+    if (row.seat_no != null && !available.delete(row.seat_no)) throw tournamentError("tournament_invalid_seat", 500);
+  }
+  return rows.map(row => {
+    if (row.seat_no != null) return row;
+    const seat = available.values().next().value;
+    if (!seat) throw tournamentError("tournament_overbooked", 500);
+    available.delete(seat);
+    return { ...row, seat_no: seat };
+  });
+}
+
 // Starts one tournament as a single transaction: bot entries funded from the bot bankroll, seats and start stacks
 // written, the TOURNAMENT table (no POKER_TABLE escrow) and its state created, state RUNNING. Without any active
 // person it is cancelled instead. Returns { started, tableId, ... }. Any error rolls the whole start back.
@@ -549,10 +611,10 @@ export async function startTournament(tx, { tournamentId, makeBotUserId, botProf
     await cancelTournament(tx, { tournamentId, reason: "missed_start" }, deps);
     return { started: false, reason: "missed_start" };
   }
-  const rules = normalizeTournamentRules(row.rules);
-  const people = await tx.unsafe(
-    `select id, user_id from public.poker_tournament_entries
-      where tournament_id = $1 and state = 'ACTIVE' and not is_bot order by created_at, id for update`, [tournamentId]);
+  const rules = storedRules(row.rules);
+  const people = assignSeats(await tx.unsafe(
+    `select id, user_id, seat_no from public.poker_tournament_entries
+      where tournament_id = $1 and state = 'ACTIVE' and not is_bot order by created_at, id for update`, [tournamentId]), rules.seats);
   if (!people.length) {
     await cancelTournament(tx, { tournamentId, reason: "no_players" }, deps);
     return { started: false, reason: "no_players" };
@@ -562,7 +624,7 @@ export async function startTournament(tx, { tournamentId, makeBotUserId, botProf
   const level = rules.levels[0];
   const [table] = await tx.unsafe(
     `insert into public.poker_tables (stakes, buy_in, max_players, status, created_by, updated_at, last_activity_at, lifecycle_kind, is_single_player)
-     values ($1::jsonb, $2, $3, 'OPEN', null, now(), now(), 'TOURNAMENT', false) returning id`,
+     values ($1::text::jsonb, $2, $3, 'OPEN', null, now(), now(), 'TOURNAMENT', false) returning id`,
     [JSON.stringify({ sb: level.sb, bb: level.bb }), rules.startingStack, rules.seats]);
   const tableId = table.id;
   // An empty cash escrow keeps the table compatible with the account-deletion and restart checks (they expect one).
@@ -571,9 +633,9 @@ export async function startTournament(tx, { tournamentId, makeBotUserId, botProf
     "insert into public.chips_accounts (account_type, system_key, status) values ('ESCROW', $1, 'active') on conflict (system_key) do nothing",
     [`POKER_TABLE:${tableId}`]);
   const seatEntries = [];
-  // People take seats 1..n in registration order; bots fill the rest.
+  const reserved = new Set(people.map(person => person.seat_no));
   for (let i = 0; i < people.length; i += 1) {
-    const seatNo = i + 1;
+    const seatNo = people[i].seat_no;
     await tx.unsafe(
       `insert into public.poker_seats (table_id, user_id, seat_no, status, is_bot, bot_profile, leave_after_hand, stack, last_seen_at, joined_at)
        values ($1, $2, $3, 'ACTIVE', false, null, false, $4, now(), now())`, [tableId, people[i].user_id, seatNo, rules.startingStack]);
@@ -581,7 +643,8 @@ export async function startTournament(tx, { tournamentId, makeBotUserId, botProf
       [people[i].id, seatNo, rules.startingStack]);
     seatEntries.push({ userId: people[i].user_id, seatNo, status: "ACTIVE", isBot: false, botProfile: null, leaveAfterHand: false, stack: rules.startingStack });
   }
-  for (let seatNo = people.length + 1; seatNo <= rules.seats; seatNo += 1) {
+  for (let seatNo = 1; seatNo <= rules.seats; seatNo += 1) {
+    if (reserved.has(seatNo)) continue;
     const botUserId = makeBotUserId(tableId, seatNo);
     const profile = botProfile(seatNo);
     await tx.unsafe(
@@ -603,6 +666,7 @@ export async function startTournament(tx, { tournamentId, makeBotUserId, botProf
     });
     seatEntries.push({ userId: botUserId, seatNo, status: "ACTIVE", isBot: true, botProfile: profile, leaveAfterHand: false, stack: rules.startingStack });
   }
+  seatEntries.sort((a, b) => a.seatNo - b.seatNo);
   const state = applySeatsAndStacksToState(initialTableState(tableId), {
     tableId, seatEntries, stackEntries: seatEntries.map((s) => [s.userId, s.stack]),
   });
@@ -617,7 +681,7 @@ export async function startTournament(tx, { tournamentId, makeBotUserId, botProf
 
 async function writeResult(tx, tournamentId, standings) {
   await tx.unsafe(
-    "update public.poker_tournaments set state = 'FINISHING', result = $2::jsonb where id = $1 and state = 'RUNNING'",
+    "update public.poker_tournaments set state = 'FINISHING', result = $2::text::jsonb where id = $1 and state = 'RUNNING'",
     [tournamentId, JSON.stringify({ standings })]);
 }
 
@@ -694,7 +758,7 @@ export async function finishTournamentByChips(tx, { tournamentId, stacksByPlayer
     `select participant_id::text as participant_id, user_id, bot_id, is_bot, seat_no from public.poker_tournament_entries
       where tournament_id = $1 and state = 'ACTIVE' and place is null for update`, [tournamentId]);
   const [rulesRow] = await tx.unsafe("select rules from public.poker_tournaments where id = $1", [tournamentId]);
-  const rules = normalizeTournamentRules(rulesRow.rules);
+  const rules = storedRules(rulesRow.rules);
   const stackOf = (e) => (stacksByPlayerId && typeof stacksByPlayerId === "object" ? stacksByPlayerId[e.is_bot ? e.bot_id : e.user_id] : undefined);
   // Every remaining player needs a known stack and the stacks must add up to all tournament chips; otherwise stop.
   if (alive.some((e) => !Number.isSafeInteger(stackOf(e)) || stackOf(e) < 0)
@@ -750,5 +814,5 @@ export async function readTournamentTableInfo(tx, { tableId }) {
   const entries = await tx.unsafe(
     `select user_id, bot_id, is_bot, seat_no, place, shared_places, prize_ch, eliminated_hand_id from public.poker_tournament_entries
       where tournament_id = $1 and state = 'ACTIVE'`, [t.id]);
-  return { tournamentId: t.id, state: t.state, rules: normalizeTournamentRules(t.rules), startedAt: t.started_at ? iso(t.started_at) : null, entries };
+  return { tournamentId: t.id, state: t.state, rules: storedRules(t.rules), startedAt: t.started_at ? iso(t.started_at) : null, entries };
 }

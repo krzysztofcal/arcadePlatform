@@ -11,7 +11,7 @@ function load({ lang = "en", fetchImpl } = {}) {
     crypto: { getRandomValues: (a) => { for (let i = 0; i < a.length; i += 1) a[i] = i * 7; return a; } },
     SupabaseAuthBridge: { getAccessToken: async () => "jwt" },
   };
-  const context = { window, document: { hidden: false, addEventListener() {} }, fetch: async (url, init) => { sent.push(JSON.parse(init.body || "null")); return fetchImpl(init); }, setInterval: () => 0, clearInterval() {}, setTimeout, Date, Math, JSON, Promise, Uint8Array };
+  const context = { window, document: { hidden: false, getElementById: () => null, addEventListener() {} }, fetch: async (url, init) => { sent.push(JSON.parse(init.body || "null")); return fetchImpl(init); }, setInterval: () => 0, clearInterval() {}, setTimeout, Date, Math, JSON, Promise, Uint8Array };
   vm.runInNewContext(fs.readFileSync(new URL("../js/poker-sitgo.js", import.meta.url), "utf8"), context);
   return { api: window.PokerSitGo, sent };
 }
@@ -64,4 +64,30 @@ test("register sends the chosen start with a fresh key and retries a 503 once wi
   await api.register();
   const later = sent.filter(Boolean);
   assert.equal(later.length, 2, "no next start after refresh: nothing is sent");
+});
+
+test("only fresh tournament announcements request a dealer cue once", () => {
+  const { api } = load();
+  for (const [kind, cue] of Object.entries({
+    blinds_up: "dealerBlindsUp", bubble: "dealerBubble", heads_up: "dealerHeadsUp", finished: "dealerWinner"
+  })) {
+    const event = { tournamentId: "t1", eventId: kind, kind, blinds: { sb: 10, bb: 20 } };
+    assert.equal(api.applyTableEvent(event), cue);
+    assert.equal(api.applyTableEvent(event), undefined);
+  }
+});
+
+test("the final countdown belongs only to a confirmed registration for the current unpaused slot", () => {
+  const { api } = load();
+  const slotAt = iso(Date.now() + 9700);
+  const next = { slotAt };
+  const me = { entryId: "e", registeredSlotAt: slotAt };
+  const s = { enabled: true, me, next };
+  assert.equal(api.finalSeconds(s), 10);
+  assert.equal(api.finalSeconds({ ...s, me: null }), null);
+  assert.equal(api.finalSeconds({ ...s, next: { ...next, paused: true } }), null);
+  assert.equal(api.finalSeconds({ ...s, me: { ...me, registeredSlotAt: iso(Date.now() - 600000) } }), null);
+  assert.equal(api.finalSeconds({ ...s, me: { ...me, activeTournament: {} } }), null);
+  api.noteServerTime(iso(Date.parse(slotAt) + 2000), 0, true);
+  assert.equal(api.finalSeconds(s), null);
 });
