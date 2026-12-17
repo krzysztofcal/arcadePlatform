@@ -1053,3 +1053,100 @@ test('Successful avatar save through real handler renders profile and clears Pro
   assert.equal(f.events.baseReads, 1, 'same-user render after successful avatar save must not re-read');
   assert.equal(f.events.pokerReads, 1, 'same-user render after successful avatar save must not reload poker');
 });
+
+// #1595 exercises only the URL, temporary ticket and auth boundaries with synthetic sessions.
+const invitationOrigin = 'https://arcade.test';
+const inviteCode = 'Ab3_-yz'.repeat(3) + 'x';
+const invitePath = '/invite#ref=' + inviteCode;
+const inviteTicket = 't'.repeat(43);
+const nextTask = () => new Promise(resolve => setImmediate(resolve));
+
+async function invitation({ path = invitePath, storage = new Map(), tab = new Map(), session = null, status = 200, mobile = false } = {}) {
+  const calls = [], replaced = [];
+  let listener;
+  const store = map => ({
+    getItem: key => map.get(key) || null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key),
+  });
+  const window = {
+    MOBILE_POKER_CONFIG: mobile ? { apiOrigin: invitationOrigin } : null,
+    MobilePokerSecurity: { bind: config => ({ config }) },
+    ArcadeApi: { url: path => path },
+    SupabaseAuth: {
+      onAuthChange(fn) { listener = fn; },
+      getClient: () => ({ auth: { getSession: async () => ({ data: { session } }) } }),
+    },
+    I18N: { t: key => key },
+  };
+  const fetch = async (url, options) => {
+    const body = options.body && JSON.parse(options.body);
+    calls.push({ url, body, auth: options.headers.Authorization });
+    const data = body?.action === 'intent'
+      ? { ticket: inviteTicket, expiresAt: new Date(Date.now() + 60000).toISOString() }
+      : { enabled: false, ok: true };
+    return { status, ok: status === 200, json: async () => data };
+  };
+  vm.runInNewContext(await read('js/referrals.js'), {
+    window, fetch, location: new URL(path, invitationOrigin), history: { replaceState: (...args) => replaced.push(args[2]) },
+    document: { getElementById: () => ({}), addEventListener() {} }, localStorage: store(storage), sessionStorage: store(tab),
+    setTimeout: () => 1, clearTimeout() {}, AbortController,
+  });
+  const api = window.PokerReferrals;
+  api.mount();
+  await nextTask();
+  return { calls, storage, tab, api, replaced, signIn: value => listener('SIGNED_IN', value.user, value) };
+}
+
+test('invitation entry consumes only a single exact fragment and keeps credentials out of requests and storage', async () => {
+  for (const path of [invitePath + '&ref=2', invitePath + '#access_token=test', invitePath.replace('#', '?u=1#'), '/invite#ref=%2F', '/invite#access_token=bad']) {
+    const invalid = await invitation({ path });
+    assert.deepEqual(invalid.replaced, ['/account.html']);
+    assert.equal(invalid.calls.length, 0);
+  }
+  const route = await invitation({ mobile: true, path: '/account.html' });
+  assert.equal(route.api.open('https://other.invalid' + invitePath), false);
+  assert.equal(route.api.open(invitationOrigin + invitePath + '&code=test'), false);
+  assert.equal(route.api.open(invitationOrigin + invitePath), true);
+  await nextTask();
+  assert.deepEqual(route.calls.at(-1), { url: '/.netlify/functions/poker-referrals', body: { action: 'intent', code: inviteCode }, auth: undefined });
+  assert.doesNotMatch([...route.storage.values()].join(), new RegExp(inviteCode));
+});
+
+test('email invite follows the returned account through verification and rejects account switches, late replacement and expiry', async () => {
+  for (const first of ['matching', 'different', 'expired']) {
+    const { api, storage } = await invitation();
+    const user = { id: 'matching', email: 'private@example.invalid' };
+    await api.signup('email', async () => ({ data: { user } }));
+    assert.doesNotMatch([...storage.values()].join(), /private|example|access_token/);
+    const later = await invitation({ storage, path: invitePath.replace(inviteCode, 'b'.repeat(22)) });
+    assert.equal(later.calls.length, 0);
+    if (first === 'expired') {
+      const [key, value] = [...storage][0];
+      storage.set(key, JSON.stringify({ ...JSON.parse(value), expiresAt: new Date(0).toISOString() }));
+    }
+    later.signIn({ user: { id: first === 'expired' ? user.id : first }, access_token: 'synthetic' });
+    await nextTask();
+    const binds = later.calls.filter(c => c.body);
+    assert.deepEqual(binds, first === 'matching' ? [{
+      url: '/.netlify/functions/poker-referrals', body: { action: 'bind', ticket: inviteTicket }, auth: 'Bearer synthetic',
+    }] : []);
+    assert.equal(storage.size, 0);
+  }
+});
+
+test('Google invitation binds only on initiating return, including native sign-in, and unavailable referrals do not block signup', async () => {
+  const session = { user: { id: 'first', app_metadata: { provider: 'google' } }, access_token: 'synthetic' };
+  const start = await invitation();
+  await start.api.signup('google', async () => {});
+  const other = await invitation({ path: '/account.html', storage: start.storage, session });
+  assert.equal(other.calls.some(c => c.body), false);
+  const back = await invitation({ path: '/account.html', storage: start.storage, tab: start.tab, session });
+  assert.equal(back.calls.filter(c => c.body?.action === 'bind').length, 1);
+  assert.equal(start.storage.size + start.tab.size, 0);
+  const native = await invitation();
+  await native.api.signup('google', async () => native.signIn(session));
+  await nextTask();
+  assert.equal(native.calls.filter(c => c.body?.action === 'bind').length, 1);
+  const disabled = await invitation({ status: 403 });
+  assert.equal(await disabled.api.signup('email', async () => 'signup'), 'signup');
+  assert.equal(disabled.storage.size, 0);
+});

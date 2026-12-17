@@ -323,6 +323,7 @@ test('configureManifest: stage byte-identical, production App Link, idempotent g
   // Production output contains the App Link filter and no Stage scheme
   const prodOutput = configureManifest(minimalTemplate, 'production');
   assert.equal(prodOutput.includes(prodFilterLiteral), true);
+  assert.match(prodOutput, /<intent-filter android:autoVerify="true">[^]*?<data android:scheme="https" android:host="play\.kcswh\.pl" android:path="\/invite" \/>/);
   assert.equal(prodOutput.includes('android:autoVerify="true"'), true);
   assert.equal(prodOutput.includes('arcadepoker-stage'), false);
 
@@ -524,7 +525,7 @@ try {
 // Minimal writable copy of the generated Android tree; never touches mobile/poker itself.
 function androidFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'configure-android-'));
-  for (const name of ['configure-android.mjs', 'capacitor.config.json', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'PokerAnalyticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
+  for (const name of ['configure-android.mjs', 'capacitor.config.json', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerInvitePlugin.java', 'PokerDiagnosticsPlugin.java', 'PokerAnalyticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
     copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
   }
   const files = {
@@ -567,7 +568,7 @@ function runConfigure(dir, channel) {
 
 function androidProductionFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'configure-android-prod-'));
-  for (const name of ['configure-android.mjs', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'PokerAnalyticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
+  for (const name of ['configure-android.mjs', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerInvitePlugin.java', 'PokerDiagnosticsPlugin.java', 'PokerAnalyticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
     copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
   }
   copyFileSync(path.join(rootDir, 'mobile/poker/capacitor.production.json'), path.join(dir, 'capacitor.config.json'));

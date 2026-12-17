@@ -210,6 +210,11 @@
   status = 200
 
 [[redirects]]
+  from = "/invite"
+  to = "/account.html"
+  status = 200
+
+[[redirects]]
   from = "/app/auth/callback"
   to = "/app/auth/callback.html"
   status = 200

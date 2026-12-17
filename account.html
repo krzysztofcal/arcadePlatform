@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <script src="/js/referrals.js"></script>
   <script src="/js/api-url.js" defer></script>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -153,7 +154,21 @@
 
         <div class="account-status" id="accountStatus" aria-live="polite" hidden></div>
 
+        <section class="card invite-card" id="inviteIntent" aria-live="polite" hidden>
+          <div id="inviteDetails" hidden>
+            <h2 class="h2" data-i18n="inviteReceived">You’re invited</h2>
+            <p data-i18n="inviteRules"></p>
+            <p class="sub" data-i18n="inviteReturn"></p>
+            <button type="button" class="btn sm gh" id="inviteCancel" data-i18n="inviteCancel">Decline invitation</button>
+          </div>
+          <span id="inviteMessage"></span>
+        </section>
         <section id="authForms" data-i18n-aria="authentication" aria-label="Authentication">
+          <form id="inviteManual" class="invite-card" hidden>
+            <label for="inviteInput" data-i18n="inviteInput">Invitation code or link</label>
+            <input id="inviteInput" type="text" maxlength="160" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+            <button class="btn sm gh" type="submit" data-i18n="inviteApply">Apply before signup</button>
+          </form>
           <div class="account-auth-tabs seg" role="tablist" aria-label="Sign in or create account">
             <button type="button" class="account-auth-tab on" id="authTabSignIn" role="tab" aria-selected="true" aria-controls="authSignInPanel" data-i18n="signIn">Sign in</button>
             <button type="button" class="account-auth-tab" id="authTabSignUp" role="tab" aria-selected="false" aria-controls="authSignUpPanel" data-i18n="createAccount">Create account</button>
@@ -337,6 +352,18 @@
                 </nav>
               </section>
 
+              <section id="invitePanel" class="card invite-card" aria-labelledby="inviteTitle" hidden>
+                <h2 class="h2" id="inviteTitle" data-i18n="inviteTitle">Invite a player</h2>
+                <p id="inviteStats"></p>
+                <p class="sub" data-i18n="inviteRules"></p>
+                <p id="inviteCap" data-i18n="inviteCap" hidden></p>
+                <div id="inviteActions" hidden>
+                  <input id="inviteUrl" type="text" readonly data-i18n-aria="inviteLink" aria-label="Invitation link">
+                  <button type="button" class="btn sm gold" id="inviteShare" data-i18n="inviteShare">Share</button>
+                  <button type="button" class="btn sm gh" id="inviteCopy" data-i18n="inviteCopy">Copy link</button>
+                  <span id="inviteResult" role="status"></span>
+                </div>
+              </section>
               <div class="card gd account-bonus" id="welcomeBonusPanel" hidden>
                 <div class="h2" id="welcomeBonusTitle" style="font-size:16px;">Available chip bonuses</div>
                 <div id="bonusCampaignList"></div>

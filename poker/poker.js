@@ -2040,6 +2040,17 @@
     var noticePrefs;
     var unlockedStake = 0;
     var currentNotices = [];
+    var referralSummary;
+
+    window.PokerReferrals?.mount(function(data, owner){
+      var previous = referralSummary && referralSummary.owner === owner ? referralSummary.notices : [];
+      referralSummary = data && {owner:owner, notices:data.notices};
+      document.getElementById('inviteNoticeSetting').hidden = !data;
+      renderNotices();
+      if (data?.notices.some(function(item){ return !previous.some(function(old){ return old.id === item.id; }); })){
+        window.ChipsClient?.fetchBalance().catch(function(){});
+      }
+    });
 
     function noticeKey(field){
       return 'poker:notices:v1:' + noticeOwner + ':' + field;
@@ -2053,7 +2064,7 @@
 
     function loadNotices(){
       try {
-        ['missions','daily','stakes'].forEach(function(category){
+        ['missions','daily','stakes','referrals'].forEach(function(category){
           noticePrefs[category] = window.localStorage.getItem(noticeKey(category)) !== 'false';
         });
         ['daily','day','slot1','slot2','slot3','all'].forEach(function(key){
@@ -2139,6 +2150,15 @@
           bonusCampaignsExpiresAt > Date.now()){
         add('daily', dailyState.nextEligibleAt, t('dailyBonus','Daily Bonus') + ' · +' + dailyState.amount + ' CH', 'dailyTitle');
       }
+      if (referralSummary?.owner === owner && noticePrefs.referrals !== false){
+        referralSummary.notices.forEach(function(receipt){
+          var key = 'invite-' + receipt.id;
+          try {
+            if (localStorage.getItem(noticeKey('read:' + key)) === receipt.id) return;
+          } catch (_err){}
+          add(key, receipt.id, t('inviteReward','Invitation bonus') + ' · +' + receipt.amount + ' CH', 'inviteTitle');
+        });
+      }
       if (noticePrefs.stakes !== false && unlockedStake){
         add('stakes', String(unlockedStake), tf('progressUnlocked',{amount:formatChips(unlockedStake) + ' CH'},'Tables unlocked · {amount}'), 'pokerProgressTitle');
       }
@@ -2169,7 +2189,11 @@
         loadNotices();
         updateBonusDot();
       }); // xp-lifecycle-allow:poker-lobby-notices(2027-01-01)
-      notices.addEventListener('toggle', function(){ if (notices.open) renderNotices(); });
+      notices.addEventListener('toggle', function(){
+        if (!notices.open) return;
+        renderNotices();
+        window.PokerReferrals?.refresh();
+      });
       notices.addEventListener('change', function(event){
         if (!noticeOwner || event.target.tagName !== 'INPUT') return;
         noticePrefs[event.target.value] = event.target.checked;
@@ -2224,6 +2248,7 @@
       }
       updateMissionClock();
       if (view === 'bonus'){
+        if (focusTarget !== false) window.PokerReferrals?.refresh();
         refreshMissions();
         if (lobbyAuthenticated){
           refreshDailyBonus().catch(function(){ dailyLoadError = true; renderDailyBonus(); });

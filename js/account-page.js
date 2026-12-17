@@ -2462,6 +2462,7 @@
     window.addEventListener('hashchange', function(){ deletionLinkFocused = false; focusDeletionLink(); });
     window.addEventListener('arcadeConsentChanged', renderPrivacyAnalyticsRow);
     hydrateUser();
+    window.PokerReferrals?.mount();
 
     doc.addEventListener('chips:tx-complete', function(){ loadChips(true); });
     doc.addEventListener('xmas:claim-egg', function(){ triggerXmasEggClaim(); });

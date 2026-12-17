@@ -170,6 +170,16 @@
     }
   }
   var exchanging = false;
+  function handleUrl(value, launch){
+    if (typeof value === 'string' && value.startsWith(config.apiOrigin + '/invite')){
+      // getLaunchUrl repeats on each document load. Never replay a declined invitation.
+      if (launch && sessionStorage.getItem('mobilePokerInviteSeen')) return;
+      sessionStorage.setItem('mobilePokerInviteSeen', '1');
+      if (!exchanging && !googleSigningIn) window.PokerReferrals?.open(value);
+      return;
+    }
+    callback(value);
+  }
   async function callback(value){
     if (exchanging) return;
     try {
@@ -288,9 +298,9 @@
       // A code handed over from another page wins: it holds the existing guard until its exchange starts.
       if (pendingCode) exchanging = true;
       var urlOpened = false;
-      app.addListener('appUrlOpen', function(event){ urlOpened = true; setTimeout(function(){ callback(event.url); }, 0); });
+      app.addListener('appUrlOpen', function(event){ urlOpened = true; setTimeout(function(){ handleUrl(event.url, false); }, 0); });
       if (pendingCode) setTimeout(function(){ exchanging = false; callback(bound.redirectTo + '?code=' + encodeURIComponent(pendingCode)); }, 0);
-      else app.getLaunchUrl().then(function(result){ if (result && result.url) setTimeout(function(){ if (!urlOpened) callback(result.url); }, 0); }).catch(function(){ klog('mobile:launch_url_failed'); });
+      else app.getLaunchUrl().then(function(result){ if (result && result.url) setTimeout(function(){ if (!urlOpened) handleUrl(result.url, true); }, 0); }).catch(function(){ klog('mobile:launch_url_failed'); });
       app.addListener('backButton', function(){
         if (window.PokerOffline && window.PokerOffline.cancelDialog && window.PokerOffline.cancelDialog()) return;
         var dialog = document.querySelector('dialog[open]');
