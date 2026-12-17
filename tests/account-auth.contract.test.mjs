@@ -1063,8 +1063,18 @@ const inviteTicket = 't'.repeat(43);
 const preparedTicket = 'p'.repeat(43);
 const nextTask = () => new Promise(resolve => setImmediate(resolve));
 
-async function invitation({ path = invitePath, storage = new Map(), tab = new Map(), session = null, status = 200, mobile = false, rejectPreparation = false, notices = [] } = {}) {
-  const calls = [], replaced = [], googleEmail = {};
+async function invitation({ path = invitePath, storage = new Map(), tab = new Map(), session = null, status = 200, mobile = false, rejectPreparation = false, notices = [], bindResponses = [], hidden = false } = {}) {
+  const calls = [], replaced = [], googleEmail = {}, retry = {}, timers = new Map();
+  let time = Date.now();
+  class Clock extends Date { static now() { return time; } }
+  function schedule(fn, delay) { timers.set(fn, time + delay); return fn; }
+  async function advance(ms) {
+    time += ms;
+    for (const [fn, when] of [...timers]) {
+      if (time >= when && timers.delete(fn)) fn();
+    }
+    await nextTask();
+  }
   let listener;
   const store = map => ({
     getItem: key => map.get(key) || null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key),
@@ -1084,22 +1094,28 @@ async function invitation({ path = invitePath, storage = new Map(), tab = new Ma
     const body = options.body && JSON.parse(options.body);
     calls.push({ url, body, auth: options.headers.Authorization });
     if (body?.action === 'prepare' && rejectPreparation) throw new Error('timeout');
+    if (body?.action === 'bind' && bindResponses.length) {
+      const code = bindResponses.shift();
+      if (code === 'timeout') throw new Error('timeout');
+      return { status: code, ok: code === 200, json: async () => ({ ok: code === 200 }) };
+    }
     if (!body && notices.length) return { ok:true, json: async () => ({enabled:true,paused:true,notices}) };
     const data = ['intent','prepare'].includes(body?.action)
-      ? { ticket: body.action === 'intent' ? inviteTicket : preparedTicket, expiresAt: new Date(Date.now() + 60000).toISOString() }
+      ? { ticket: body.action === 'intent' ? inviteTicket : preparedTicket, expiresAt: new Date(time + 120000).toISOString() }
       : { enabled: false, ok: true };
     return { status, ok: status === 200, json: async () => data };
   };
   vm.runInNewContext(await read('js/referrals.js'), {
     window, fetch, location: new URL(path, invitationOrigin), history: { replaceState: (...args) => replaced.push(args[2]) },
-    document: { getElementById: id => id === 'inviteGoogleEmail' ? googleEmail : {dataset:{}}, addEventListener() {} }, localStorage: store(storage), sessionStorage: store(tab),
+    document: { hidden, getElementById: id => id === 'inviteGoogleEmail' ? googleEmail : id === 'inviteRetry' ? retry : {dataset:{}}, addEventListener() {} }, localStorage: store(storage), sessionStorage: store(tab),
     TextEncoder, crypto: { subtle: { digest: async (name, bytes) => createHash(name).update(bytes).digest() } },
-    setTimeout: () => 1, clearTimeout() {}, AbortController,
+    Date: Clock, setTimeout: schedule, clearTimeout: fn => timers.delete(fn), AbortController,
   });
   const api = window.PokerReferrals;
   api.mount();
   await nextTask();
-  return { calls, storage, tab, api, replaced, googleEmail, signIn: value => listener('SIGNED_IN', value.user, value) };
+  return { calls, storage, tab, api, replaced, googleEmail, advance, retry: () => retry.onclick(),
+    signIn(value) { session = value; listener('SIGNED_IN', value.user, value); } };
 }
 
 test('invitation entry consumes only a single exact fragment and keeps credentials out of requests and storage', async () => {
@@ -1203,4 +1219,44 @@ test('referral acknowledgement uses the active owner and advances a full authent
   await single.api.acknowledge('first', ids);
   assert.deepEqual(single.calls[1].body, {action:'ack', ids:[ids[0]]});
   assert.equal(single.calls.length, 2);
+});
+
+test('transient invitation binding retries once in foreground, then waits for a deliberate retry with a fresh session', async () => {
+  const session = { user:{ id:'verified' }, access_token:'initial' };
+  const client = await invitation({ bindResponses:['timeout', 429, 200] });
+  await client.api.signup('email', async () => ({data:{ user:session.user }}), 'verified@example.invalid');
+  client.signIn(session);
+  await nextTask();
+  const binds = () => client.calls.filter(c => c.body?.action === 'bind');
+  await client.advance(14999);
+  assert.equal(binds().length, 1);
+  client.signIn({ ...session, access_token:'refreshed' });
+  await client.advance(1);
+  assert.equal(binds().length, 2);
+  assert.equal(binds().at(-1).auth, 'Bearer refreshed');
+  await client.retry();
+  await client.advance(60000);
+  assert.equal(binds().length, 2, 'no rapid retries or polling');
+  assert.equal(client.storage.size, 1);
+  await Promise.all([client.retry(),client.retry()]);
+  assert.equal(binds().length, 3);
+  assert.equal(client.storage.size, 0);
+});
+
+test('retry cannot cross account changes, run in the background or outlive the ticket', async () => {
+  for (const outcome of ['switch', 'expired', 'terminal']) {
+    const client = await invitation({ bindResponses:[outcome === 'terminal' ? 409 : 503], hidden:outcome === 'expired' });
+    const first = { user:{ id:'first', app_metadata:{ provider:'google' } }, access_token:'initial' };
+    client.googleEmail.value = 'first@example.invalid';
+    await client.api.signup('google', async () => client.signIn(first));
+    await nextTask();
+    if (outcome === 'switch') client.signIn({ ...first, user:{...first.user, id:'other'} });
+    await client.advance(15000);
+    if (outcome === 'expired') assert.equal(client.storage.size, 1);
+    else assert.equal(client.storage.size, 0);
+    await client.advance(105000);
+    await client.retry();
+    assert.equal(client.storage.size, 0);
+    assert.equal(client.calls.filter(c => c.body?.action === 'bind').length, 1);
+  }
 });

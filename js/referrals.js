@@ -8,6 +8,7 @@
   var skippedKey = storageKey + ':skipped';
   var owner, generation = 0, exchanging, emailSignup, summary, onSummary, expiry, manualEnabled;
   var nextRefresh = 0, requestId = 0;
+  var retry, retryTimer;
   var get = function(id){ return document.getElementById(id); };
 
   function codeFrom(url){
@@ -87,18 +88,66 @@
   }
 
   function renderIntent(message){
-    var node = get('inviteIntent');
-    if (!node) return;
     var item = pending();
-    var active = !owner && !!item;
-    node.hidden = !active && !message;
-    get('inviteDetails').hidden = !active;
-    get('inviteGoogle').hidden = !active || !!item.digest || !window.SupabaseAuth?.isGoogleEnabled?.();
-    if (get('inviteGoogle').hidden) get('inviteGoogleEmail').value = '';
+    var node = get('inviteIntent');
+    if (node){
+      var active = !owner && !!item;
+      node.hidden = !active && !message;
+      get('inviteDetails').hidden = !active;
+      get('inviteGoogle').hidden = !active || !!item.digest || !window.SupabaseAuth?.isGoogleEnabled?.();
+      if (get('inviteGoogle').hidden) get('inviteGoogleEmail').value = '';
+      get('inviteManual').hidden = !!owner || active || !!exchanging || !manualEnabled;
+    } else {
+      get('inviteBindStatus').hidden = !owner || !message;
+    }
+    get('inviteMessage').dataset.i18n = message || '';
     get('inviteMessage').textContent = message ? window.I18N.t(message) : '';
-    get('inviteManual').hidden = !!owner || active || !!exchanging || !manualEnabled;
+    get('inviteRetry').hidden = !retry;
+    get('inviteRetry').disabled = !!retry && Date.now() < retry.after;
     clearTimeout(expiry);
-    if (item) expiry = setTimeout(function(){ renderIntent(); }, Math.min(86400000, Math.max(1, Date.parse(item.expiresAt) - Date.now())));
+    if (item) expiry = setTimeout(function(){
+      var current = pending();
+      if (current?.ticket === item.ticket) return renderIntent(message);
+      clearRetry();
+      renderIntent(!current && Date.now() >= Date.parse(item.expiresAt) ? 'inviteExpired' : '');
+    }, Math.min(86400000, Math.max(1, Date.parse(item.expiresAt) - Date.now())));
+  }
+
+  function clearRetry(){
+    clearTimeout(retryTimer);
+    retry = null;
+  }
+
+  function offerRetry(item, revision, delay, automatic){
+    if (revision !== generation || pending()?.ticket !== item.ticket) return;
+    retry = {ticket:item.ticket, after:Date.now() + delay};
+    renderIntent('invitePending');
+    retryTimer = setTimeout(function(){
+      get('inviteRetry').disabled = false;
+      // Only the first failure schedules a single retry, and only in the foreground.
+      if (automatic && !document.hidden) retryBind();
+    }, delay);
+  }
+
+  async function retryBind(){
+    if (!retry || Date.now() < retry.after || !owner) return;
+    var revision = generation;
+    var ticket = retry.ticket;
+    clearRetry();
+    var item = pending();
+    if (item?.ticket !== ticket) return renderIntent(item ? '' : 'inviteExpired');
+    renderIntent('inviteChecking');
+    try {
+      var result = await window.SupabaseAuth.getClient().auth.getSession();
+      if (revision !== generation || pending()?.ticket !== ticket) return;
+      var session = result.data.session;
+      if (!session?.access_token) throw new Error('unavailable');
+      if (session.user.id !== owner){
+        store(null);
+        return renderIntent();
+      }
+      await bind(item, session, revision, true);
+    } catch (_err){ offerRetry(item, revision, 15000, false); }
   }
 
   function receive(code){
@@ -123,24 +172,26 @@
     return exchanging;
   }
 
-  async function bind(item, session, revision){
+  async function bind(item, session, revision, retried){
     // Account identity is only a local continuity guard. The server verifies the bearer and signup times.
     // A redirect belongs to its initiating tab, even though Supabase broadcasts auth to other tabs.
-    if (item.flow === 'google' && !googleInitiated(item)) return;
+    if (item.flow === 'google' && !googleInitiated(item)) return renderIntent();
     var matches = item.flow === 'google' ? session.user.app_metadata?.provider === 'google' :
       item.flow === 'email' && item.digest && item.digest === await continuity(item.ticket, owner);
     if (revision !== generation || pending()?.ticket !== item.ticket) return;
     if (!matches){
       store(null);
-      return;
+      return renderIntent();
     }
     var message;
     try {
       var result = await request({action:'bind',ticket:item.ticket}, session.access_token);
-      if (result.ok !== true) return;
+      if (result.ok !== true) throw new Error('unavailable');
       message = 'inviteAccepted';
     } catch (error){
-      if (![400,403,404,409,410,422].includes(error.status)) return;
+      if (![400,403,404,409,410,422].includes(error.status)){
+        return offerRetry(item, revision, error.status === 429 ? 60000 : 15000, !retried);
+      }
       message = 'inviteUnavailable';
     }
     if (revision !== generation || pending()?.ticket !== item.ticket) return;
@@ -295,7 +346,8 @@
   function update(session, event){
     var next = session?.access_token && !session.user?.is_anonymous ? session.user?.id : null;
     if (event === 'SIGNED_OUT' || event === 'PASSWORD_RECOVERY' || (owner && owner !== next)) store(null);
-    if (owner === next && event !== 'SIGNED_OUT') return;
+    if (owner === next && event !== 'SIGNED_OUT' && event !== 'PASSWORD_RECOVERY') return;
+    clearRetry();
     owner = next;
     generation++;
     summary = null;
@@ -327,6 +379,7 @@
   function mount(listener){
     if (!get('invitePanel')) return;
     onSummary = listener;
+    get('inviteRetry').onclick = retryBind;
     get('inviteCopy').onclick = function(){ share(true); };
     get('inviteShare').onclick = function(){ share(false); };
     if (get('inviteIntent')){

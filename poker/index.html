@@ -286,6 +286,10 @@
     </section>
 
     <section id="pokerBonusView" class="lobby-subview" aria-labelledby="dailyTitle" hidden>
+      <section class="card invite-card" id="inviteBindStatus" aria-live="polite" hidden>
+        <span id="inviteMessage"></span>
+        <button type="button" class="btn sm gh" id="inviteRetry" data-i18n="inviteRetry" hidden>Retry invitation</button>
+      </section>
       <section id="invitePanel" class="card invite-card" aria-labelledby="inviteTitle" hidden>
         <h2 class="h2" id="inviteTitle" data-i18n="inviteTitle">Invite a player</h2>
         <p id="inviteStats"></p>
