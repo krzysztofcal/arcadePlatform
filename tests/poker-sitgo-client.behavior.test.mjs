@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import fs from "node:fs";
+import vm from "node:vm";
+
+// #797 client logic without a DOM: freshness by serverTime, headline states, places and request keys.
+function load({ lang = "en", fetchImpl } = {}) {
+  const sent = [];
+  const window = {
+    I18N: { t: (k) => "§" + k, getLang: () => lang },
+    crypto: { getRandomValues: (a) => { for (let i = 0; i < a.length; i += 1) a[i] = i * 7; return a; } },
+    SupabaseAuthBridge: { getAccessToken: async () => "jwt" },
+  };
+  const context = { window, document: { hidden: false, addEventListener() {} }, fetch: async (url, init) => { sent.push(JSON.parse(init.body || "null")); return fetchImpl(init); }, setInterval: () => 0, clearInterval() {}, setTimeout, Date, Math, JSON, Promise, Uint8Array };
+  vm.runInNewContext(fs.readFileSync(new URL("../js/poker-sitgo.js", import.meta.url), "utf8"), context);
+  return { api: window.PokerSitGo, sent };
+}
+const iso = (ms) => new Date(ms).toISOString();
+const reply = (status, body) => ({ ok: status < 300, status, json: async () => body, headers: { get: () => null } });
+
+test("an older summary never replaces a newer one, whatever the source", () => {
+  const { api } = load();
+  const now = Date.now();
+  assert.equal(api.applySummary({ enabled: true, serverTime: iso(now), next: null }, "http"), true);
+  assert.equal(api.applySummary({ enabled: false, serverTime: iso(now - 5000), next: null }, "ws"), false);
+  assert.equal(api.summary().enabled, true);
+  api.applyLobbyFrame({ tables: [] }, iso(now)); // no `tournaments` = no change
+  assert.equal(api.summary().enabled, true);
+});
+
+test("headline: registration not open, open, registered, paused, running", () => {
+  const { api } = load();
+  const now = Date.now();
+  const next = { slotAt: iso(now + 300000), registrationOpensAt: iso(now + 60000), registrationOpen: false, paused: false, entryCh: 100, prizes: [] };
+  assert.equal(api.headline({ enabled: true, serverTime: iso(now), next }).text, "§sitgoOpensIn");
+  assert.equal(api.headline({ enabled: true, next: { ...next, registrationOpen: true } }).text, "§sitgoStartsIn");
+  assert.equal(api.headline({ enabled: true, next, me: { registeredSlotAt: next.slotAt } }).registered, true);
+  assert.equal(api.headline({ enabled: true, next: { ...next, paused: true } }).text, "§sitgoPaused");
+  assert.equal(api.headline({ enabled: false, next: null, me: { activeTournament: { id: "t", tableId: "x" } } }).live, true);
+});
+
+test("places read naturally in English and Polish; countdown is mm:ss", () => {
+  assert.deepEqual(["1", "2", "3", "4", "11", "22"].map((p) => load().api.placeText(Number(p))), ["1st", "2nd", "3rd", "4th", "11th", "22nd"]);
+  assert.equal(load().api.placeText(2, 2), "2–3");
+  assert.equal(load({ lang: "pl" }).api.placeText(2), "2.");
+  assert.match(load().api.countdown(iso(Date.now() + 61000)), /^01:0[01]$/);
+});
+
+test("register sends the chosen start with a fresh key and retries a 503 once with the same key", async () => {
+  let calls = 0;
+  const now = Date.now();
+  const { api, sent } = load({ fetchImpl: async (init) => {
+    if (init.method === "GET") return reply(200, { enabled: true, serverTime: iso(Date.now()), next: null });
+    calls += 1;
+    return calls === 1 ? reply(503, { error: "tournament_busy" }) : reply(200, { ok: true });
+  } });
+  api.applySummary({ enabled: true, serverTime: iso(now), next: { slotAt: iso(now + 120000), registrationOpen: true } }, "http");
+  await api.register();
+  const posts = sent.filter(Boolean);
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0].slotAt, iso(now + 120000));
+  assert.match(posts[0].requestKey, /^[A-Za-z0-9_-]{8,128}$/);
+  assert.equal(posts[1].requestKey, posts[0].requestKey);
+  await api.register();
+  const later = sent.filter(Boolean);
+  assert.equal(later.length, 2, "no next start after refresh: nothing is sent");
+});
