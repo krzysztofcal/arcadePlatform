@@ -43,19 +43,44 @@
     catch (_err){ return false; }
   }
 
+  // Persist only the validated handoff fields. Neither an SDK response nor an account identifier is stored.
+  function handoff(value){
+    if (!value || typeof value.ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value.ticket) ||
+        typeof value.expiresAt !== 'string' || !(Date.parse(value.expiresAt) > Date.now())) return null;
+    var item = {ticket:value.ticket, expiresAt:new Date(value.expiresAt).toISOString()};
+    if (value.flow === 'email' || value.flow === 'google') item.flow = value.flow;
+    if (item.flow === 'email' && typeof value.digest === 'string' && /^[a-f0-9]{64}$/.test(value.digest)) item.digest = value.digest;
+    return item;
+  }
+
+  async function continuity(ticket, id){
+    try {
+      var bytes = new TextEncoder().encode(ticket + '|' + id);
+      var hash = await crypto.subtle.digest('SHA-256', bytes);
+      return Array.from(new Uint8Array(hash), function(n){ return n.toString(16).padStart(2,'0'); }).join('');
+    } catch (_err){ return null; }
+  }
+
   function store(value){
     try {
-      if (value) localStorage.setItem(storageKey, JSON.stringify(value));
-      else { localStorage.removeItem(storageKey); sessionStorage.removeItem(storageKey); }
+      if (value){
+        var item = handoff(value);
+        if (!item) return false;
+        localStorage.setItem(storageKey, JSON.stringify(item));
+      } else {
+        localStorage.removeItem(storageKey);
+        sessionStorage.removeItem(storageKey);
+      }
       return true;
     } catch (_err){ return false; }
   }
 
   function pending(){
     try {
-      var item = JSON.parse(localStorage.getItem(storageKey));
-      if (!item) return null;
-      if (typeof item.ticket === 'string' && /^[A-Za-z0-9_-]{43}$/.test(item.ticket) && Date.parse(item.expiresAt) > Date.now()) return item;
+      var raw = localStorage.getItem(storageKey);
+      if (!raw) return null;
+      var item = handoff(JSON.parse(raw));
+      if (item) return item;
     } catch (_err){}
     store(null);
     return null;
@@ -68,7 +93,7 @@
     var active = !owner && !!item;
     node.hidden = !active && !message;
     get('inviteDetails').hidden = !active;
-    get('inviteGoogle').hidden = !active || !!item.user || !window.SupabaseAuth?.isGoogleEnabled?.();
+    get('inviteGoogle').hidden = !active || !!item.digest || !window.SupabaseAuth?.isGoogleEnabled?.();
     if (get('inviteGoogle').hidden) get('inviteGoogleEmail').value = '';
     get('inviteMessage').textContent = message ? window.I18N.t(message) : '';
     get('inviteManual').hidden = !!owner || active || !!exchanging || !manualEnabled;
@@ -101,15 +126,14 @@
   async function bind(item, session, revision){
     // Account identity is only a local continuity guard. The server verifies the bearer and signup times.
     // A redirect belongs to its initiating tab, even though Supabase broadcasts auth to other tabs.
-    if (item.flow === 'google' && !item.user && !googleInitiated(item)) return;
-    if (!['email','google'].includes(item.flow) || (item.user && item.user !== owner) ||
-        (item.flow === 'email' && !item.user) ||
-        (item.flow === 'google' && session.user.app_metadata?.provider !== 'google')){
+    if (item.flow === 'google' && !googleInitiated(item)) return;
+    var matches = item.flow === 'google' ? session.user.app_metadata?.provider === 'google' :
+      item.flow === 'email' && item.digest && item.digest === await continuity(item.ticket, owner);
+    if (revision !== generation || pending()?.ticket !== item.ticket) return;
+    if (!matches){
       store(null);
       return;
     }
-    item.user = owner;
-    if (!store(item)) return;
     var message;
     try {
       var result = await request({action:'bind',ticket:item.ticket}, session.access_token);
@@ -129,7 +153,7 @@
   async function signup(flow, start, email){
     if (exchanging) await exchanging.catch(function(){});
     var item = pending();
-    if (!item || owner || item.user) return start();
+    if (!item || owner || item.digest) return start();
     var revision = generation;
     var original = item.ticket;
     var googleEmail = get('inviteGoogleEmail');
@@ -162,7 +186,13 @@
       if (flow === 'email' && pending()?.ticket === item.ticket){
         var user = result?.data?.user;
         if (!result?.error && user?.id){
-          item.user = user.id;
+          var digest = await continuity(item.ticket, user.id);
+          if (pending()?.ticket !== item.ticket) return result;
+          if (!digest || (owner && owner !== user.id)){
+            store(null);
+            return result;
+          }
+          item.digest = digest;
           store(item);
           if (result.data.session && owner === user.id) bind(item, result.data.session, generation);
         } else {
@@ -173,7 +203,7 @@
       return result;
     } catch (error){
       var current = pending();
-      if (current?.ticket === item.ticket && !current.user){
+      if (current?.ticket === item.ticket && !current.digest){
         delete item.flow;
         store(item);
       }
@@ -225,7 +255,7 @@
     if (revision === generation) get('inviteResult').textContent = message ? window.I18N.t(message) : '';
   }
 
-  async function load(session, revision){
+  async function load(session, revision, afterAck){
     var id = ++requestId;
     nextRefresh = Date.now() + 60000;
     var data;
@@ -233,7 +263,25 @@
     if (revision !== generation || id !== requestId) return;
     summary = data?.enabled === true && Array.isArray(data.notices) ? data : null;
     renderSummary();
-    if (onSummary) onSummary(summary, owner);
+    if (onSummary) onSummary(summary, owner, afterAck);
+  }
+
+  // Keep the existing device read markers on failure. Confirm only receipts from this owner's current batch.
+  async function acknowledge(expectedOwner, ids){
+    if (!expectedOwner || expectedOwner !== owner || !summary || !ids.length) return;
+    var revision = generation;
+    var batch = summary.notices;
+    var receipts = batch.slice(0,20).map(function(item){ return item.id; }).filter(function(id){
+      return ids.includes(id) && typeof id === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id);
+    });
+    if (!receipts.length) return;
+    try {
+      var result = await window.SupabaseAuth.getClient().auth.getSession();
+      var session = result.data.session;
+      if (revision !== generation || !session?.access_token || session.user.id !== owner) return;
+      var ack = await request({action:'ack',ids:receipts}, session.access_token);
+      if (revision === generation && ack.ok === true && batch.length >= 20) await load(session, revision, true);
+    } catch (_err){}
   }
 
   function refresh(force){
@@ -306,7 +354,7 @@
   }
 
   window.PokerReferrals = {
-    mount:mount, signup:signup, refresh:refresh,
+    mount:mount, signup:signup, refresh:refresh, acknowledge:acknowledge,
     open:function(url){
       var code = mobile && codeFrom(url);
       if (!code) return false;

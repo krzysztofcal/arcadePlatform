@@ -2042,18 +2042,27 @@
     var currentNotices = [];
     var referralSummary;
 
-    window.PokerReferrals?.mount(function(data, owner){
+    window.PokerReferrals?.mount(function(data, owner, afterAck){
       var previous = referralSummary && referralSummary.owner === owner ? referralSummary.notices : [];
       referralSummary = data && {owner:owner, notices:data.notices};
       document.getElementById('inviteNoticeSetting').hidden = !data;
       renderNotices();
+      // A failed acknowledgement must not strand older rewards behind a full batch on this device.
+      // Retry stored read markers once per normal summary, never recursively after an acknowledgement.
+      if (data && !afterAck){
+        var localReads = data.notices.filter(function(receipt){
+          try { return window.localStorage.getItem(noticeKey('read:invite-' + receipt.id, owner)) === receipt.id; }
+          catch (_err){ return false; }
+        });
+        if (localReads.length) window.PokerReferrals.acknowledge(owner, localReads.map(function(item){ return item.id; }));
+      }
       if (data?.notices.some(function(item){ return !previous.some(function(old){ return old.id === item.id; }); })){
         window.ChipsClient?.fetchBalance().catch(function(){});
       }
     });
 
-    function noticeKey(field){
-      return 'poker:notices:v1:' + noticeOwner + ':' + field;
+    function noticeKey(field, owner){
+      return 'poker:notices:v1:' + (owner || noticeOwner) + ':' + field;
     }
 
     // Never write a second tab's stale copy of another setting or read marker.
@@ -2091,13 +2100,16 @@
     }
 
     function markRead(items){
+      var receipts = [];
       items.forEach(function(item){
+        if (item.key === 'invite-' + item.period) receipts.push(item.period);
         if (item.key === 'stakes') unlockedStake = 0;
         else {
           noticePrefs.read[item.key] = item.period;
           saveNotice('read:' + item.key, item.period);
         }
       });
+      if (receipts.length) window.PokerReferrals?.acknowledge(noticeOwner, receipts);
       renderNotices();
     }
 
