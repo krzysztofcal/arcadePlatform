@@ -1,0 +1,36 @@
+{
+  "stage": {
+    "package": "pl.kcswh.arcadepoker.stage",
+    "evidence": "https://github.com/krzysztofcal/arcadePlatform/issues/1285#issuecomment-7485449008",
+    "merchandising": "manual_check_required"
+  },
+  "production": {
+    "package": "pl.kcswh.arcadepoker",
+    "evidence": "https://github.com/krzysztofcal/arcadePlatform/issues/1285#issuecomment-7626241763",
+    "regionalCount": 174,
+    "merchandising": "unchecked_at_activation",
+    "merchandisingEvidence": "https://github.com/krzysztofcal/arcadePlatform/issues/1285#issuecomment-7636602748"
+  },
+  "option": "buy",
+  "state": "ACTIVE",
+  "region": "PL",
+  "availability": "AVAILABLE",
+  "listingSource": "Proposed copy for comparison only. Existing provider text must be reviewed before adoption.",
+  "products": {
+    "supporter_bronze": {
+      "grossPLN": "9.99",
+      "en-US": ["Bronze Supporter Badge", "Show your support with a bronze profile badge. Cosmetic only."],
+      "pl-PL": ["Brązowa odznaka wspierającego", "Okaż wsparcie brązową odznaką na profilu. Odznaka jest wyłącznie ozdobą."]
+    },
+    "supporter_silver": {
+      "grossPLN": "19.99",
+      "en-US": ["Silver Supporter Badge", "Show your support with a silver profile badge. Cosmetic only."],
+      "pl-PL": ["Srebrna odznaka wspierającego", "Okaż wsparcie srebrną odznaką na profilu. Odznaka jest wyłącznie ozdobą."]
+    },
+    "supporter_gold": {
+      "grossPLN": "29.99",
+      "en-US": ["Gold Supporter Badge", "Show your support with a gold profile badge. Cosmetic only."],
+      "pl-PL": ["Złota odznaka wspierającego", "Okaż wsparcie złotą odznaką na profilu. Odznaka jest wyłącznie ozdobą."]
+    }
+  }
+}
