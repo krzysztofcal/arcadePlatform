@@ -68,6 +68,23 @@ create table public.poker_tournaments (
   unique (kind, slot_at, table_index),
   unique (id, kind, slot_at)
 );
+-- The rules snapshot never changes; a stored result can only be written once (an identical rewrite is a no-op).
+create or replace function private.poker_tournaments_guard()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  if new.rules is distinct from old.rules then
+    raise exception 'tournament_rules_immutable' using errcode = '23514';
+  end if;
+  if old.result is not null and new.result is distinct from old.result then
+    raise exception 'tournament_result_immutable' using errcode = '23514';
+  end if;
+  return new;
+end;
+$$;
+revoke all on function private.poker_tournaments_guard() from public, anon, authenticated;
+create trigger poker_tournaments_guard_trg before update on public.poker_tournaments
+  for each row execute function private.poker_tournaments_guard();
+
 create index poker_tournaments_open_idx on public.poker_tournaments (state, slot_at)
   where state in ('SCHEDULED', 'REGISTERING', 'RUNNING', 'FINISHING');
 

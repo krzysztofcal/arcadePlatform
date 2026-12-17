@@ -111,11 +111,14 @@ function rankGroups(entrants, valueOf, firstPlace) {
 function validEntrants(list) {
   if (!Array.isArray(list)) throw fail("invalid_standings_input");
   const seen = new Set();
+  const seats = new Set();
   for (const e of list) {
-    if (!e || typeof e.participantId !== "string" || !e.participantId || seen.has(e.participantId) || !Number.isSafeInteger(e.seatNo)) {
+    if (!e || typeof e.participantId !== "string" || !e.participantId || seen.has(e.participantId)
+      || !Number.isSafeInteger(e.seatNo) || e.seatNo < 1 || seats.has(e.seatNo)) {
       throw fail("invalid_standings_input");
     }
     seen.add(e.participantId);
+    seats.add(e.seatNo);
   }
   return list;
 }
@@ -149,6 +152,9 @@ export function allocatePrizes(rules, standings) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(s);
   }
+  // Place ranges must not overlap (a partial standing may leave gaps, e.g. only the paid places).
+  const ranges = [...groups.values()].map((m) => [m[0].place, m[0].place + m[0].sharedPlaces - 1]).sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < ranges.length; i += 1) if (ranges[i][0] <= ranges[i - 1][1]) throw fail("invalid_standings_input");
   const result = [];
   for (const members of groups.values()) {
     const { place, sharedPlaces } = members[0];

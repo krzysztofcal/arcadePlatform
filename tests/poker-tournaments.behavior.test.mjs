@@ -159,6 +159,8 @@ test("payout pays the immutable result once, shares tied places, sends bot and d
 
 test("payout refuses a result that does not match the entries (swapped seats, missing participant)", async () => {
   const f = await fixture();
+  // This test feeds several bad results to one tournament; the immutability trigger (tested separately) is off here.
+  await f.db.exec("alter table public.poker_tournaments disable trigger poker_tournaments_guard_trg");
   const t = await f.setOpenSlot();
   for (let i = 1; i <= 2; i += 1) await f.run((tx) => registerForTournament(tx, { userId: U(i), requestKey: `m-${i}-xxxxxx` }, f.deps));
   await f.db.query("update public.poker_tournament_entries set seat_no = case when user_id = $2 then 1 else 2 end where tournament_id = $1", [t.id, U(1)]);
@@ -176,6 +178,8 @@ test("payout refuses a result that does not match the entries (swapped seats, mi
 
 test("payout refuses entries without a seat and results that contradict places persisted at elimination", async () => {
   const f = await fixture();
+  // This test feeds several bad results to one tournament; the immutability trigger (tested separately) is off here.
+  await f.db.exec("alter table public.poker_tournaments disable trigger poker_tournaments_guard_trg");
   const t = await f.setOpenSlot();
   for (let i = 1; i <= 3; i += 1) await f.run((tx) => registerForTournament(tx, { userId: U(i), requestKey: `z-${i}-xxxxxx` }, f.deps));
   const e = (await f.db.query("select participant_id::text p, user_id from public.poker_tournament_entries where tournament_id = $1 order by created_at", [t.id])).rows;
@@ -216,6 +220,23 @@ test("one pending slot at a time and one pending registration per person, even a
     select date_trunc('second', now()) + interval '60 seconds', 0, now() - interval '1 minute', 'REGISTERING', rules_template from private.tournament_settings`);
   await f.db.query("insert into public.chips_accounts(account_type, system_key) select 'ESCROW', 'POKER_TOURNAMENT:' || id from public.poker_tournaments where id <> $1", [t.id]);
   await assert.rejects(f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "y-2-xxxxxx" }, f.deps)), { code: "already_registered" });
+});
+
+test("the stored result and the rules snapshot cannot be changed", async () => {
+  const f = await fixture();
+  const t = await f.setOpenSlot();
+  await f.db.query("update public.poker_tournaments set state = 'FINISHING', result = '{\"standings\":[]}'::jsonb where id = $1", [t.id]);
+  await f.db.query("update public.poker_tournaments set result = '{\"standings\":[]}'::jsonb where id = $1", [t.id]); // identical: allowed
+  await assert.rejects(f.db.query("update public.poker_tournaments set result = '{\"standings\":[1]}'::jsonb where id = $1", [t.id]), /tournament_result_immutable/);
+  await assert.rejects(f.db.query("update public.poker_tournaments set result = null where id = $1", [t.id]), /tournament_result_immutable/);
+  await assert.rejects(f.db.query("update public.poker_tournaments set rules = rules || '{\"entryCh\":1}' where id = $1", [t.id]), /tournament_rules_immutable/);
+});
+
+test("a cancelled slot time is not reported as a new slot after switching off and on", async () => {
+  const f = await fixture();
+  const slot = await f.run((tx) => ensureNextSlot(tx));
+  await f.run((tx) => cancelSlot(tx, { slotAt: slot, reason: "switch_off" }, f.deps));
+  assert.equal(await f.run((tx) => ensureNextSlot(tx)), null);
 });
 
 test("a new slot uses the settings read after the lock", async () => {

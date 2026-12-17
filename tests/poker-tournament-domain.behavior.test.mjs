@@ -88,6 +88,17 @@ test("prize allocation: normal finish, bubble tie, time-limit tie with remainder
 });
 
 test("standings input is validated", () => {
+  // Overlapping ranges: a single winner at place 1 plus two sharing places 1–2.
+  assert.throws(() => allocatePrizes(rules, [
+    { participantId: "a", seatNo: 1, place: 1, sharedPlaces: 1 },
+    { participantId: "b", seatNo: 2, place: 1, sharedPlaces: 2 },
+    { participantId: "c", seatNo: 3, place: 1, sharedPlaces: 2 },
+  ]), { code: "invalid_standings_input" });
+  // Repeated seat numbers.
+  assert.throws(() => allocatePrizes(rules, [
+    { participantId: "a", seatNo: 1, place: 1, sharedPlaces: 2 },
+    { participantId: "b", seatNo: 1, place: 1, sharedPlaces: 2 },
+  ]), { code: "invalid_standings_input" });
   assert.throws(() => allocatePrizes(rules, [{ participantId: "a", seatNo: 1, place: 1, sharedPlaces: 2 }]), { code: "invalid_standings_input" });
   assert.throws(() => placesByChips([{ participantId: "a", seatNo: 1, stack: 1 }, { participantId: "a", seatNo: 2, stack: 1 }]), { code: "invalid_standings_input" });
 });

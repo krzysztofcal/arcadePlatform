@@ -102,10 +102,12 @@ export async function ensureNextSlot(tx) {
   if (!fresh.enabled || fresh.registrationPaused || nextSlotAtMs(now, fresh.cycleMinutes) !== slotAtMs) return null;
   const rules = normalizeTournamentRules(fresh.rulesTemplate);
   const opensAtMs = slotAtMs - fresh.registrationMinutes * 60_000;
-  await insertTournament(tx, {
+  const created = await insertTournament(tx, {
     slotAt: slotAtMs, tableIndex: 0, registrationOpensAt: opensAtMs,
     state: now >= opensAtMs ? "REGISTERING" : "SCHEDULED", rules,
   });
+  // The slot time may already be taken by a cancelled tournament (switched off and on within one cycle): no slot.
+  if (!created) return null;
   await tx.unsafe(
     `update public.poker_tournaments set state = 'REGISTERING'
       where kind = $1 and slot_at = $2 and state = 'SCHEDULED' and registration_opens_at <= clock_timestamp()`,
