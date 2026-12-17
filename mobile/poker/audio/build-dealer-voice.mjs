@@ -21,7 +21,10 @@ export const DEALER_LINES = {
   dealer_blinds_up: 'Blinds are going up.',
   dealer_bubble: 'We are on the bubble.',
   dealer_heads_up: 'Final two.',
-  dealer_winner: 'We have a winner!'
+  dealer_winner: 'We have a winner!',
+  dealer_welcome: 'Welcome!',
+  dealer_ten: 'Ten seconds!',
+  dealer_play: "Let's play!"
 };
 const PEAK_DBFS = -3;
 const SILENCE = 0.01;

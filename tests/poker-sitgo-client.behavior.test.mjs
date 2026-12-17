@@ -76,3 +76,18 @@ test("only fresh tournament announcements request a dealer cue once", () => {
     assert.equal(api.applyTableEvent(event), undefined);
   }
 });
+
+test("the final countdown belongs only to a confirmed registration for the current unpaused slot", () => {
+  const { api } = load();
+  const slotAt = iso(Date.now() + 9700);
+  const next = { slotAt };
+  const me = { entryId: "e", registeredSlotAt: slotAt };
+  const s = { enabled: true, me, next };
+  assert.equal(api.finalSeconds(s), 10);
+  assert.equal(api.finalSeconds({ ...s, me: null }), null);
+  assert.equal(api.finalSeconds({ ...s, next: { ...next, paused: true } }), null);
+  assert.equal(api.finalSeconds({ ...s, me: { ...me, registeredSlotAt: iso(Date.now() - 600000) } }), null);
+  assert.equal(api.finalSeconds({ ...s, me: { ...me, activeTournament: {} } }), null);
+  api.noteServerTime(iso(Date.parse(slotAt) + 2000), 0, true);
+  assert.equal(api.finalSeconds(s), null);
+});

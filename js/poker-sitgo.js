@@ -118,6 +118,7 @@
   // Identity change (sign-in, sign-out, other account): forget everything of the previous session.
   function clearSummary(ownerId){
     state.session += 1;
+    if (countdownNode) countdownNode.hidden = true;
     state.ownerId = ownerId || null;
     // A start prompt of the previous account is closed without running its action.
     var open = document.getElementById('pokerSitGoStart');
@@ -287,6 +288,7 @@
 
   function mountLobbyCard(root, options){
     if (!root) return null;
+    enableCountdown();
     var opts = options || {};
     root.textContent = '';
     var media = el('div', 'im sitgo-card__media');
@@ -384,6 +386,7 @@
   // This page never connects to a cash table or posts an entry.
   function mountWaitingRoom(draw){
     state.waiting = true;
+    enableCountdown();
     document.body.classList.add('sitgo-waiting');
     var scene = document.querySelector('.poker-scene');
     var center = el('section', 'sitgo-wait-clock');
@@ -406,6 +409,9 @@
       var me = summary && summary.me;
       if (!me || leaving || document.hidden) return;
       if (me.activeTournament && me.activeTournament.tableId){
+        if (lastRoom){
+          try { window.sessionStorage.setItem('sitgo:start:' + me.activeTournament.tableId, String(Date.now())); } catch (_err){}
+        }
         leave(tableUrl(me.activeTournament.tableId));
         return;
       }
@@ -417,11 +423,16 @@
       }
       var key = JSON.stringify(room);
       if (lastRoom !== key) {
+        if (!lastRoom && msUntil(me.registeredSlotAt) > 12500 && !wasSeen(me.entryId, 'welcome')){
+          markSeen(me.entryId, 'welcome');
+          if (window.MobilePokerAudio && window.MobilePokerAudio.voice) window.MobilePokerAudio.voice('dealer_welcome');
+        }
         draw(room);
         lastRoom = key;
       }
       count.textContent = tf('sitgoPlayersLeft', { count: room.players.length }, 'Players {count}') + '/' + room.seats;
       clock.textContent = countdown(me.registeredSlotAt);
+      center.hidden = finalSeconds(summary) !== null;
     }
     function refresh(){
       if (polling || leaving || document.hidden) return;
@@ -446,6 +457,7 @@
 
   function mountHubStrip(root){
     if (!root) return null;
+    enableCountdown();
     var link = el('a', 'sitgo-strip__link');
     link.href = '/poker/#sitgo';
     var label = el('strong', 'sitgo-strip__title', t('sitgoTitle', 'Sit & Go'));
@@ -470,6 +482,54 @@
     startPolling(15000);
     render();
     return { render: render };
+  }
+
+  // The slot clock never starts a hand. After zero we wait for the server's
+  // activeTournament before navigating or playing the start announcement.
+  var countdownNode = null;
+  var lastSecondKey = '';
+  function finalSeconds(summary){
+    var me = summary && summary.me;
+    var next = summary && summary.next;
+    if (!me || !next || !me.entryId || me.activeTournament || next.paused ||
+        !summary.enabled || me.registeredSlotAt !== next.slotAt) return null;
+    var seconds = Math.ceil(msUntil(next.slotAt) / 1000);
+    return seconds >= 0 && seconds <= 10 ? seconds : null;
+  }
+
+  function tickCountdown(summary){
+    var seconds = finalSeconds(summary);
+    if (seconds === null || document.hidden){
+      if (countdownNode) countdownNode.hidden = true;
+      return;
+    }
+    var key = summary.me.entryId + ':' + seconds;
+    if (!countdownNode){
+      countdownNode = el('aside', 'sitgo-final-clock');
+      countdownNode.appendChild(el('span', '', t('sitgoStarting', 'Tournament starts')));
+      countdownNode.appendChild(el('strong'));
+      if (!state.waiting){
+        var join = el('a', '', t('sitgoJoinSeat', 'Join table'));
+        join.href = waitingUrl();
+        countdownNode.appendChild(join);
+      }
+      document.body.appendChild(countdownNode);
+    }
+    countdownNode.hidden = false;
+    countdownNode.classList.toggle('is-last', seconds <= 3);
+    countdownNode.querySelector('strong').textContent = String(seconds);
+    if (lastSecondKey === key) return;
+    lastSecondKey = key;
+    var audio = window.MobilePokerAudio;
+    if (audio && seconds > 0) audio.play(seconds <= 3 ? 'chips_bet_1' : 'card_board_1');
+    if (state.waiting && seconds === 10 && audio && audio.voice) audio.voice('dealer_ten');
+  }
+
+  function enableCountdown(){
+    if (state.countdownEnabled) return;
+    state.countdownEnabled = true;
+    subscribe(tickCountdown);
+    if (window.MobilePokerAudio && window.MobilePokerAudio.preload) window.MobilePokerAudio.preload(['card_board_1', 'chips_bet_1']);
   }
 
   // ---- timers ------------------------------------------------------------------------------------------------
@@ -600,6 +660,18 @@
     renderTable();
     if (!table.view) return;
     var v = table.view;
+    if (v.state === 'RUNNING' && ctx && ctx.tableId && table.startChecked !== ctx.tableId){
+      table.startChecked = ctx.tableId;
+      try {
+        var key = 'sitgo:start:' + ctx.tableId;
+        var started = Number(window.sessionStorage.getItem(key));
+        window.sessionStorage.removeItem(key);
+        if (Date.now() - started < 15000 && !document.hidden){
+          showBanner(t('sitgoPlay', 'LET’S PLAY!'));
+          if (ctx.announce) ctx.announce('dealerPlay');
+        }
+      } catch (_err){}
+    }
     if (!v.myPlace) return;
     // A bust while others play: the place, without claiming a prize (amounts are known only at the end).
     if (v.state === 'RUNNING' && v.myPlace > v.playersLeft) {
@@ -777,6 +849,7 @@
     summary: function(){ return state.summary; },
     noteServerTime: noteServerTime,
     countdown: countdown,
+    finalSeconds: finalSeconds,
     msUntil: msUntil,
     headline: headline,
     placeText: placeText,

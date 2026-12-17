@@ -141,6 +141,8 @@
     sitgoConnecting: { en: 'Connecting…', pl: 'Łączenie…' },
     sitgoPlayer: { en: 'Player', pl: 'Gracz' },
     sitgoYou: { en: 'You', pl: 'Ty' },
+    sitgoStarting: { en: 'Tournament starts', pl: 'Start turnieju' },
+    sitgoPlay: { en: 'LET’S PLAY!', pl: 'GRAMY!' },
     sitgoEnd: { en: 'End', pl: 'Koniec' },
     sitgoAfterHand: { en: 'After hand', pl: 'Po rozdaniu' },
     sitgoAverage: { en: 'Avg {amount}', pl: 'Śr. {amount}' },

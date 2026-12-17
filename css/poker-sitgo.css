@@ -64,3 +64,12 @@ body.poker-lobby .tile--sitgo .tile-action{align-self:flex-start;min-width:260px
 @keyframes sitgo-arrive{from{opacity:0;scale:.65}}
 @media(prefers-reduced-motion:reduce){.sitgo-waiting .poker-seat-avatar{animation:none!important}}
 .sitgo-waiting .poker-scene-viewport{grid-row:2}
+
+.sitgo-final-clock:not([hidden]){position:fixed;z-index:90;top:50%;left:50%;transform:translate(-50%,-50%);display:grid;justify-items:center;gap:6px;pointer-events:none;color:#fff4db;text-align:center;background:#10121bf0;border:1px solid #ffc96e88;box-shadow:0 12px 64px #0009;border-radius:22px;padding:14px 26px;font:700 14px/1.3 Poppins,sans-serif;white-space:nowrap}
+.sitgo-waiting .sitgo-final-clock:not([hidden]){top:56%;background:none;border:none;box-shadow:none;text-shadow:0 2px 6px black}
+.sitgo-waiting:has(.sitgo-final-clock:not([hidden])) .poker-scene{filter:brightness(.52)}
+.sitgo-final-clock strong{font:900 clamp(58px,11vmin,92px)/1 Poppins,sans-serif;font-variant-numeric:tabular-nums;color:#ff534d;text-shadow:0 0 24px #ff282899;animation:sitgo-beat 1s ease-in-out infinite}
+.sitgo-final-clock.is-last strong{color:#ff3939;animation-duration:.5s}
+.sitgo-final-clock a{pointer-events:auto;color:#ffdd85;padding:12px}
+@keyframes sitgo-beat{50%{scale:1.13;opacity:.76}}
+@media(prefers-reduced-motion:reduce){.sitgo-final-clock strong{animation:none}}

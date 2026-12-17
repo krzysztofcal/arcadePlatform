@@ -4924,6 +4924,9 @@
     dealerBlindsUp: { cues: ['dealer_blinds_up'], gapMs: 1000, voice: true },
     dealerBubble: { cues: ['dealer_bubble'], gapMs: 1000, voice: true },
     dealerHeadsUp: { cues: ['dealer_heads_up'], gapMs: 1000, voice: true },
+    dealerWelcome: { cues: ['dealer_welcome'], gapMs: 2000, voice: true },
+    dealerTen: { cues: ['dealer_ten'], gapMs: 2000, voice: true },
+    dealerPlay: { cues: ['dealer_play'], gapMs: 2000, voice: true },
     dealerWinner: { cues: ['dealer_winner'], gapMs: 1000, voice: true }
   };
   var DEALER_STREET = { 0: 'dealerFlop', 3: 'dealerTurn', 4: 'dealerRiver' };
@@ -8307,7 +8310,7 @@
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'tournament')){
         if (state.tournament && state.tournament.tournamentId !== payload.tournament?.tournamentId) clearTournamentVoices();
         state.tournament = payload.tournament || null;
-        if (window.PokerSitGo) window.PokerSitGo.applyTableView(state.tournament, { userId: state.currentUserId }, snapshot && snapshot.ts);
+        if (window.PokerSitGo) window.PokerSitGo.applyTableView(state.tournament, { userId: state.currentUserId, tableId: state.tableId, announce: queueTournamentVoice }, snapshot && snapshot.ts);
       }
       if (window.PokerSitGo && snapshot && snapshot.ts) window.PokerSitGo.noteServerTime(snapshot.ts, 0, true);
       // #797: after a full snapshot at a cash table (first one and after reconnects) look for a running tournament.
