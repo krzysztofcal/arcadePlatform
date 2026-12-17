@@ -111,3 +111,9 @@ Cycle: `cycle_minutes=10`, `registration_minutes=5`, `start_grace_seconds=120`. 
 - **PR B — client** (Codex in parallel against this contract): lobby card, Arcade Hub strip, table tournament bar and banners, result screen, notifications category, dealer lines (Kokoro), PL/EN.
 - **Stage QA**: non-financial checks first; funded runs only after a separate OWNER GO.
 - **Production**: migration equivalent, WS release, WWW release, enable — each with OWNER GO.
+
+## C1–C4 contract and Constitution Check
+
+- WS tournament-runtime.mjs supplies blind levels and confirmed seat awards in the table view. poker-v2.js owns layout and audio. js/poker-sitgo.js renders views using css/poker-sitgo.css and js/i18n.js.
+- Reserve the lowest free seat_no in netlify/functions/_shared/poker-tournaments.mjs under the existing slot lock. Keep the active-seat unique index. At start reserve existing seats first, fill gaps with older entries then bots. Only registered viewers receive their own table roster in me. Use existing table-v2.html in waiting mode without connecting to a cash table. Only server confirmation opens live play.
+- The server clock, slot, result and CH ledger remain authoritative. UI never creates a transaction on navigation or animation. No migration. Check fundamental behavior with node --test on tournament, live and audio suites and inspect responsive views manually. WS Preview, funded smoke and Production remain separate gates.

@@ -94,3 +94,9 @@ About a minute before the start, players in the Poker lobby or the Arcade Hub se
 - 65/35 for 6-max is common (some rooms 70/30).
 - 75 big blinds at the start is a classic turbo; hyper-turbos use ~25 BB and 2-minute levels.
 - Random prize multipliers (Spin & Go style) are deliberately excluded: Google Play already classifies the app as simulated gambling.
+
+## C1–C4 — OWNER scope after Stage review
+
+These decisions supersede older presentation notes. Keep the menu, all table tools and betting controls reachable. The compact header expands to show prizes and the blind schedule. Warn in the last 15 seconds of a level. Preserve the cash layout.
+Registration has two explicitly priced actions. Only register-and-join opens the table waiting room immediately. Entering again is free. Returning to the lobby retains the seat until explicit withdrawal or start. Display reserved players and spinning empty seats around the real dealer scene. No cards, cash commands or bot seats before start.
+Show registered players the last ten seconds with a pulse, ticks and a start cue. Keep cash actions accessible. Celebrate confirmed awards with coins, a podium and a breakdown of prize, entry and net. Handle ties, spectators, early busts, reduced motion and muted audio. Replay opens the next offer without charging. Additional cycles and themes belong to #1610 and #1609.

@@ -36,3 +36,10 @@
 - One shared script `js/poker-sitgo.js` (lobby card, Arcade Hub strip via `js/home-sitgo.js`, table bar, banners, result and start dialogs as native `<dialog>`), styles in `css/poker-sitgo.css`.
 - The start dialog on a cash table follows the live `tournament_started` frame; after a reconnect the player finds the tournament through the lobby card or the notice (`me.activeTournament`).
 - Tournament tables: no auto-join for spectators, no Leave, no rebuy panel; Leave from a cash table can continue to the tournament table.
+
+## Table experience
+- [x] T016 [C1] Compact panel, schedule and responsive tool placement in js/poker-sitgo.js and css/poker-sitgo.css.
+- [ ] T017 [C2] Reserve seats in netlify/functions/_shared/poker-tournaments.mjs and present both actions and waiting mode in poker/poker-v2.js and js/poker-sitgo.js.
+- [ ] T018 [C3] Synchronize final countdown and cues in js/poker-sitgo.js.
+- [ ] T019 [C4] Publish settled placements in ws-server/poker/runtime/tournament-runtime.mjs and render ceremony and podium in js/poker-sitgo.js.
+- [ ] T020 Verify responsive views and reconnection on authorized Preview, including device audio and funded cases under separate GO.

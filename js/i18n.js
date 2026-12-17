@@ -134,6 +134,8 @@
     sitgoNoticeRunning: { en: 'Your tournament is running · Go to the table', pl: 'Twój turniej trwa · Przejdź do stołu' },
     sitgoNoticeResult: { en: 'Sit & Go: {result}', pl: 'Sit & Go: {result}' },
     sitgoTitle: { en: 'Sit & Go', pl: 'Sit & Go' },
+    sitgoEnd: { en: 'End', pl: 'Koniec' },
+    sitgoAfterHand: { en: 'After hand', pl: 'Po rozdaniu' },
     sitgoAverage: { en: 'Avg {amount}', pl: 'Śr. {amount}' },
     sitgoBackToLobby: { en: 'Back to lobby', pl: 'Wróć do lobby' },
     sitgoBlindsUp: { en: 'Blinds up: {blinds}', pl: 'Blindy w górę: {blinds}' },

@@ -6844,6 +6844,7 @@
     positionCelebration();
     refreshCelebrationPreview();
     fitTableScene();
+    if (state.tournament && window.PokerSitGo) window.PokerSitGo.positionTools?.();
     if (els.handInfoPanel && !els.handInfoPanel.hidden) updateHandInfoPanelBounds();
   }
 

@@ -426,7 +426,7 @@
     var line = el('button', 'sitgo-bar__line');
     line.type = 'button';
     line.setAttribute('aria-expanded', 'false');
-    var prizes = el('ol', 'sitgo-bar__prizes');
+    var prizes = el('div', 'sitgo-bar__prizes');
     prizes.hidden = true;
     bar.appendChild(line); bar.appendChild(prizes);
     var banner = el('div', 'sitgo-banner');
@@ -449,36 +449,54 @@
     var ui = ensureTableUi();
     var v = table.view;
     if (!ui) return;
+    document.body.classList.toggle('sitgo-table', !!v);
     ui.bar.hidden = !v;
-    if (!v) return;
-    var parts = [
-      tf('sitgoLevel', { level: v.level }, 'Level {level}'),
-      num(v.blinds && v.blinds.sb) + '/' + num(v.blinds && v.blinds.bb)
-    ];
-    if (v.state === 'RUNNING'){
-      if (v.nextBlinds && v.levelEndsAt){
-        var left = Date.parse(v.levelEndsAt) - nowMs();
-        parts.push(left > 0
-          ? tf('sitgoNextLevel', { blinds: num(v.nextBlinds.sb) + '/' + num(v.nextBlinds.bb), time: countdown(v.levelEndsAt) }, 'Next {blinds} in {time}')
-          : tf('sitgoNextHand', { blinds: num(v.nextBlinds.sb) + '/' + num(v.nextBlinds.bb) }, 'Next hand {blinds}'));
-      } else {
-        parts.push(tf('sitgoEndsIn', { time: countdown(v.timeLimitAt) }, 'Ends in {time}'));
-      }
-    }
-    if (v.state === 'RUNNING'){
-      parts.push(tf('sitgoPlayersLeft', { count: v.playersLeft }, 'Players {count}'));
-      parts.push(tf('sitgoAverage', { amount: num(v.averageStack) }, 'Avg {amount}'));
-    } else {
-      parts.push(t('sitgoFinished', 'The tournament is over'));
-    }
-    if (v.bubble) parts.push(t('sitgoBubbleShort', 'Bubble'));
-    ui.line.textContent = parts.join(' · ');
+    if (!v) { ui.banner.hidden = true; return; }
+    var running = v.state === 'RUNNING';
+    var end = v.levelEndsAt || v.timeLimitAt;
+    var left = msUntil(end);
+    var pool = (v.prizes || []).reduce(function(sum, p){ return sum + p.ch; }, 0);
+    var level = tf('sitgoLevel', { level: v.level }, 'Level {level}');
+    var stats = tf('sitgoPlayersLeft', { count: v.playersLeft }, 'Players {count}') + '/' + v.seats +
+      ' · ' + tf('sitgoAverage', { amount: num(v.averageStack) }, 'Avg {amount}');
+    var next = v.nextBlinds ? '↗ ' + v.nextBlinds.sb + '/' + v.nextBlinds.bb : t('sitgoEnd', 'End');
+    ui.line.textContent = '';
+    ui.line.appendChild(el('strong', '', '🏆 ' + num(pool) + ' CH · ' + level + ' · ' + v.blinds.sb + '/' + v.blinds.bb));
+    if (running) {
+      ui.line.appendChild(el('span', '', stats + (v.bubble ? ' · ' + t('sitgoBubbleShort', 'Bubble') : '')));
+      ui.line.appendChild(el('span', left > 0 && left <= 15000 ? 'sitgo-urgent' : '', next + ' · ' +
+        (left <= 0 ? t('sitgoAfterHand', 'After hand') : countdown(end))));
+    } else ui.line.appendChild(el('span', '', t('sitgoFinished', 'The tournament is over')));
     ui.bar.classList.toggle('sitgo-bar--bubble', !!v.bubble);
-    ui.prizes.hidden = !table.prizesOpen || !(v.prizes || []).length;
-    ui.prizes.textContent = '';
-    (v.prizes || []).forEach(function(p){
-      ui.prizes.appendChild(el('li', '', tf('sitgoPrizeRow', { place: placeText(p.place), amount: num(p.ch) }, '{place}: {amount} CH')));
+    ui.prizes.hidden = !table.prizesOpen;
+    if (table.prizesOpen && table.detailsFor !== v){
+      table.detailsFor = v;
+      ui.prizes.textContent = '';
+      (v.prizes || []).forEach(function(p){
+        ui.prizes.appendChild(el('strong', '', placeText(p.place) + ' · ' + num(p.ch) + ' CH'));
+      });
+      (v.levels || []).forEach(function(blind, index){
+        ui.prizes.appendChild(el('span', index + 1 === v.level ? 'is-current' : '',
+          tf('sitgoLevel', { level: index + 1 }, 'Level {level}') + ' · ' + blind.sb + '/' + blind.bb));
+      });
+    }
+  }
+
+  // The actual action bar height varies with preactions, viewport and safe areas.
+  function positionTools(){
+    if (!table.view) return;
+    var rail = document.querySelector('.poker-top-right-rail');
+    var actions = document.getElementById('pokerActionBar');
+    if (!rail || !actions) return;
+    var box = actions.getBoundingClientRect();
+    var tools = rail.getBoundingClientRect();
+    var top = box.top - tools.height - 6;
+    var blocked = !box.height || top < 110 || Array.from(document.querySelectorAll('.poker-seat-avatar,.poker-seat-name,.poker-hero-cards')).some(function(node){
+      var rect = node.getBoundingClientRect();
+      return rect.width && rect.right > tools.left - 4 && rect.bottom > top - 4 && rect.top < box.top;
     });
+    rail.classList.toggle('sitgo-tools-high', blocked);
+    rail.style.setProperty('--sitgo-tools-top', Math.round(top) + 'px');
   }
 
   function showBanner(text, dealer){
@@ -688,6 +706,7 @@
     mountHubStrip: mountHubStrip,
     startPolling: startPolling,
     tableUrl: tableUrl,
+    positionTools: positionTools,
     applyTableView: applyTableView,
     applyTableEvent: applyTableEvent,
     isTournamentTable: isTournamentTable,
