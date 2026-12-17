@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { digest, catalog, parseRequest, verifyRelease } from '../scripts/ops/play-stage-write.mjs';
+import { digest, catalog, parseInput, parseRequest, verifyRelease } from '../scripts/ops/play-stage-write.mjs';
 
 const packageName = 'pl.kcswh.arcadepoker.stage';
 const money = (units, nanos) => ({ currencyCode: 'PLN', units, nanos });
@@ -12,7 +12,7 @@ const product = { listings:[{languageCode:'pl-PL',title:'Bronze',description:'Ba
   ]
 }] };
 const price = { operation:'price', sku:product.productId, region:'PL', from:money('6',90000000),
-  to:money('4',990000000), snapshot:digest(product) };
+  to:money('9',990000000), snapshot:digest(product) };
 
 test('price changes exactly one region and refuses drift before writing', async () => {
   const calls = [];
@@ -41,6 +41,7 @@ test('price changes exactly one region and refuses drift before writing', async 
 });
 
 test('rejects injection, invalid money and release drift', () => {
+  assert.throws(()=>parseInput('{"operation":"price","operation":"diagnose"}'), /duplicate_key/);
   assert.throws(()=>parseRequest({...price, sku:'../other'}));
   assert.throws(()=>parseRequest({...price, packageName:'pl.kcswh.arcadepoker'}));
   assert.throws(()=>parseRequest({...price, to:money('4', 1000000000)}));
@@ -54,12 +55,14 @@ test('draft creation and activation are distinct and never retry an ambiguous wr
   const api = async (method,path,body) => {
     if (path.endsWith('pricing:convertRegionPrices')) return {regionVersion:{version:'2022/02'}};
     if (method === 'GET') {
+      if (path.endsWith('supporter_silver')) return {...product,productId:'supporter_silver'};
       if (!state) throw Object.assign(new Error('missing'),{status:404,providerStatus:'NOT_FOUND'});
       return state;
     }
     writes++;
     if (path.endsWith('oneTimeProducts:batchUpdate')) {
-      state = body.requests[0].oneTimeProduct;
+      state = structuredClone(body.requests[0].oneTimeProduct);
+      state.regionsVersion = body.requests[0].regionsVersion;
       state.purchaseOptions[0].state = 'DRAFT';
     } else if (rejection) {
       throw Object.assign(new Error('private upstream body'),{status:403,google:{status:'PERMISSION_DENIED'}});
@@ -107,11 +110,13 @@ test('normalizes omitted zero money fields and rejects nulls or equivalent price
     if (path.endsWith('pricing:convertRegionPrices')) return {regionVersion:{version:'2022/02'}};
     state.purchaseOptions = structuredClone(body.requests[0].oneTimeProduct.purchaseOptions);
     state.purchaseOptions[0].state='ACTIVE';
-    delete state.purchaseOptions[0].regionalPricingAndAvailabilityConfigs[0].price.nanos;
+    delete state.purchaseOptions[0].regionalPricingAndAvailabilityConfigs[1].price.nanos;
     return {};
   };
-  await catalog({...price,to:money('5',0)},api);
-  assert.deepEqual(state.purchaseOptions[0].regionalPricingAndAvailabilityConfigs[0].price,{currencyCode:'PLN',units:'5'});
+  state.purchaseOptions[0].regionalPricingAndAvailabilityConfigs[0].price = price.to;
+  await catalog({...price,snapshot:digest(state),region:'DE',from:{currencyCode:'EUR',units:'2'},
+    to:{currencyCode:'EUR',units:'5',nanos:0}},api);
+  assert.deepEqual(state.purchaseOptions[0].regionalPricingAndAvailabilityConfigs[1].price,{currencyCode:'EUR',units:'5'});
 });
 
 test('rejects actor, approval, credential and artifact provenance drift', async () => {
@@ -173,4 +178,61 @@ test('retains Google structured codes and field paths without response text or m
     ]
   }),{status:'INVALID_ARGUMENT',reason:'INVALID_FIELD',legacyReason:'invalid',
     fields:['requests[0].oneTimeProduct.listings','updateMask']});
+});
+
+test('catalog rejects unsupported Stage requests and changed final reads before any mutation', async () => {
+  for (const fields of [{sku:'supporter_other'}, {region:'KR'}, {to:money('4',990000000)}]) {
+    assert.throws(()=>parseRequest({...price,...fields}));
+  }
+  for (const change of [
+    p=>p.purchaseOptions.push(p.purchaseOptions[0]),
+    p=>p.purchaseOptions[0].newRegionsConfig = {availability:'AVAILABLE'},
+    p=>p.purchaseOptions[0].regionalPricingAndAvailabilityConfigs.push({regionCode:'PL'}),
+    p=>p.packageName='pl.kcswh.arcadepoker'
+  ]) {
+    const source = structuredClone(product);
+    change(source);
+    await assert.rejects(catalog({...price,snapshot:digest(source)},async method=>{
+      assert.equal(method,'GET');
+      return source;
+    }),/identity|option|region/);
+  }
+  let reads = 0;
+  await assert.rejects(catalog(price,async method=>{
+    assert.equal(method,'GET');
+    return ++reads === 1 ? product : {...product,regionsVersion:{version:'2026/02'}};
+  }),/snapshot_changed/);
+  assert.equal(reads,2);
+});
+
+test('Stage reconciles a lost response once and refuses an unexpected readback', async () => {
+  for (const drift of [false,true]) {
+    let writes = 0;
+    const result = structuredClone(product);
+    const attempt = catalog(price,async method=>{
+      if (method === 'GET') return result;
+      writes++;
+      result.purchaseOptions[0].regionalPricingAndAvailabilityConfigs[0].price = price.to;
+      if (drift) result.listings[0].title = 'changed';
+      throw new Error('private response');
+    });
+    if (drift) await assert.rejects(attempt, {message:'mutation_unconfirmed'});
+    else await attempt;
+    assert.equal(writes,1);
+  }
+});
+
+test('Stage creation requires explicit absence on both reads', async () => {
+  const request = {operation:'create',sku:product.productId,title:'Bronze',description:'Badge',region:'PL',price:price.to};
+  for (const invalidRead of [1,2]) {
+    let reads = 0;
+    await assert.rejects(catalog(request,async (method,path)=>{
+      if (path.endsWith('pricing:convertRegionPrices')) return {regionVersion:product.regionsVersion};
+      assert.equal(method,'GET');
+      if (path.endsWith('supporter_silver')) return {...product,productId:'supporter_silver'};
+      if (++reads === invalidRead) return null;
+      throw Object.assign(new Error('missing'),{status:404,providerStatus:'NOT_FOUND'});
+    }),/product_read_unconfirmed/);
+    assert.equal(reads,invalidRead);
+  }
 });
