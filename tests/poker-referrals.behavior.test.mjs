@@ -144,6 +144,8 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   await call(one,{action:'bind',ticket:replacement.ticket},409);
   const run=write=>begin(tx=>evaluatePending(tx,host,write));
   // The tenth hand, even if processed later, uses its own UTC month.
+  // The fixture backdates the original policy along with the prior month's hands.
+  await q("update private.referral_terms_history set effective_at=now()-interval '65 days'");
   const prior=await add();
   await play(prior,10);
   await q(`update private.referral_pairs set account_created=(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')-interval '2 days',
@@ -153,7 +155,10 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   await q('update private.profile_terms_receipts set accepted_at=(select verified_at from private.referral_pairs where invitee=$1::uuid) where subject_id=$1::text',[prior]);
   await q("update public.poker_actions set created_at=(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')-interval '1 second'");
   await q('update private.referral_settings set grants=false');
+  await q("update private.profile_terms_policy set version='after-tenth'");
   assert.equal(await run(),0);
+  assert.equal((await q('select qualifying_terms from private.referral_pairs where invitee=$1',[prior]))[0].qualifying_terms,'a5');
+  await q("update private.profile_terms_policy set version='a5'");
   assert.equal((await q(`select month_utc=(date_trunc('month',now() at time zone 'UTC')-interval '1 month')::date as valid
     from private.referral_pairs where invitee=$1`,[prior]))[0].valid,true);
   await q('delete from auth.users where id=$1',[prior]);
@@ -176,6 +181,8 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   assert.equal((await q('select count(*)::int as n from public.chips_transactions'))[0].n,0);
   await q('update private.referral_settings set grants=false');
   assert.equal(await run(),0);
+  assert.equal((await call(host)).monthUsed,1);
+  assert.equal((await call(host)).rewarded,0);
   await q('update private.referral_settings set grants=true');
   process.env.CHIPS_ENABLED='0';
   assert.equal(await run(),0);
@@ -222,6 +229,13 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
     await play(early,10);
     await play(last,10);
   }
+  await q('update private.referral_settings set grants=false');
+  assert.equal(await run(),0);
+  assert.equal((await call(host)).monthUsed,5);
+  assert.equal((await call(host)).inviteUrl,null);
+  await call(null,{action:'intent',code},409);
+  await q("update private.referral_settings set grants=true");
+  await q("update private.referral_pairs set check_at=now()");
   if(socket) assert.equal((await Promise.all([run(),run()])).reduce((a,b)=>a+b),1);
   else assert.deepEqual(await runReferralSweep(begin),{paid:4,failed:0});
   assert.equal((await q('select state from private.referral_pairs where invitee=$1',[early]))[0].state,'paid');

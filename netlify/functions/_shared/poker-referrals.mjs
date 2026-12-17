@@ -33,8 +33,8 @@ async function eligibility(tx, id) {
 }
 
 async function quotaUsed(tx, id) {
-  const [row] = await tx.unsafe(`select count(*)::int used from private.referral_pairs
-    where inviter=$1 and state='paid' and month_utc=${month}`,[id]);
+  const [row] = await tx.unsafe(`select least(5,count(*))::int used from private.referral_pairs
+    where inviter=$1 and state in ('paid','qualified','held') and month_utc=${month}`,[id]);
   return row.used;
 }
 
@@ -129,7 +129,7 @@ export async function bindInvitation(tx, id, ticket) {
     where i.digest=$2 and c.inviter=$3 and not c.revoked and u.id=$1
       and u.created_at>i.issued_at and u.created_at<=clock_timestamp() and i.expires_at>clock_timestamp()
       and u.email_confirmed_at<=clock_timestamp()
-      and (select count(*) from private.referral_pairs where inviter=c.inviter and state='paid' and month_utc=${month})<5
+      and (select count(*) from private.referral_pairs where inviter=c.inviter and state in ('paid','qualified','held') and month_utc=${month})<5
       and (select count(*) from private.referral_pairs where inviter=c.inviter and state in ('tracking','qualified','held'))<20
     on conflict do nothing returning id`,[id,hash,source.inviter]);
   if (!created) refuse();
@@ -158,9 +158,10 @@ async function recordEvidence(tx, inviter) {
   // prefix older than every outstanding transaction. Never block WS writes.
   const [boundary]=await tx.unsafe(`select least(now(),min(xact_start),
     (select min(prepared) from pg_prepared_xacts where database=current_database()))::text as cutoff,
-    count(*) filter(where state is null)=0 and not exists(
+    pg_has_role(current_user,'pg_read_all_stats','USAGE')
+    and count(*) filter(where state is null or backend_type is null)=0 and not exists(
       select 1 from pg_prepared_xacts where database=current_database()) as visible
-    from pg_stat_activity where datname=current_database() and backend_type='client backend'
+    from pg_stat_activity where datname=current_database() and (backend_type='client backend' or backend_type is null)
       and pid<>pg_backend_pid()`);
   if (!boundary.visible) throw new Error('incomplete_snapshot');
   await tx.unsafe(`
@@ -188,20 +189,30 @@ async function recordEvidence(tx, inviter) {
     select id,table_id,hand_id,settled_at from evidence where confirmed
     on conflict do nothing`,[inviter,boundary.cutoff]);
   await tx.unsafe(`
-    with complete as (
-      select p.id,r.terms_version,greatest(p.bound_at,p.verified_at,r.accepted_at,max(h.settled_at)) as qualified
+    with policy as (
+      select version,active,effective_at,lead(effective_at,1,'infinity'::timestamptz)
+        over(order by effective_at,revision) as until_at from private.referral_terms_history
+    ), played as (
+      select p.id,p.invitee,p.deadline,greatest(p.bound_at,p.verified_at,max(h.settled_at)) as completed
       from private.referral_pairs p join private.referral_hands h on h.pair_id=p.id
-      join private.profile_terms_policy t on t.singleton and t.active
-      join private.profile_terms_receipts r on r.subject_kind='account' and r.subject_id=p.invitee::text and r.terms_version=t.version
-      where p.inviter=$1 and p.state='tracking' and r.accepted_at<p.deadline and r.accepted_at<$2::text::timestamptz
-        and p.bound_at<$2::text::timestamptz
-      group by p.id,r.accepted_at,r.terms_version having count(*)=10
+      where p.inviter=$1 and p.state='tracking' group by p.id having count(*)=10
+    ), complete as (
+      select distinct on (p.id) p.id,r.terms_version,
+        greatest(p.completed,r.accepted_at,t.effective_at) as qualified
+      from played p join policy t on t.active and t.until_at>p.completed
+      join private.profile_terms_receipts r on r.subject_kind='account'
+        and r.subject_id=p.invitee::text and r.terms_version=t.version
+      where greatest(p.completed,r.accepted_at,t.effective_at) <
+        least(p.deadline,t.until_at,$2::text::timestamptz,coalesce(r.expires_at,'infinity'::timestamptz))
+      order by p.id,qualified,t.effective_at
     ) update private.referral_pairs p set state='qualified', qualifying_terms=c.terms_version, qualified_at=c.qualified,
         month_utc=date_trunc('month',c.qualified at time zone 'UTC')::date
       from complete c where p.id=c.id`,[inviter,boundary.cutoff]);
   // One extra sweep after deadline for settlements still committing. Never count late hands.
   await tx.unsafe(`update private.referral_pairs set
-    state=case when state='tracking' and deadline<$2::text::timestamptz-interval '20 minutes' then 'expired' else state end,
+    state=case when state='tracking' and deadline<$2::text::timestamptz-interval '20 minutes' then
+      case when (select count(*) from private.referral_hands h where h.pair_id=referral_pairs.id)=10
+        then 'held' else 'expired' end else state end,
     check_at=now()+interval '10 minutes'
     where inviter=$1 and state in ('tracking','qualified')`,[inviter,boundary.cutoff]);
 }

@@ -6,6 +6,34 @@ create table private.referral_settings (
 );
 insert into private.referral_settings default values;
 
+-- Track the policy independently of the sweep and payment clocks. No writes
+-- to Terms or their receipts. Snapshot only the policy in force at installation.
+create table private.referral_terms_history (
+  revision bigint generated always as identity primary key,
+  effective_at timestamptz not null default clock_timestamp(),
+  version text,
+  active boolean not null
+);
+alter table private.referral_terms_history enable row level security;
+revoke all on private.referral_terms_history from public, anon, authenticated, service_role;
+grant select on private.referral_terms_history to service_role;
+create function private.referral_terms_changed() returns trigger language plpgsql
+security definer set search_path = '' as $$
+begin
+  if tg_op = 'DELETE' then
+    insert into private.referral_terms_history(active) values(false);
+  elsif tg_op = 'INSERT' or new.version is distinct from old.version or new.active is distinct from old.active then
+    insert into private.referral_terms_history(version,active) values(new.version,new.active);
+  end if;
+  return null;
+end;
+$$;
+revoke all on function private.referral_terms_changed() from public, anon, authenticated;
+create trigger referral_terms_changed after insert or update or delete on private.profile_terms_policy
+for each row execute function private.referral_terms_changed();
+insert into private.referral_terms_history(version,active)
+  select version,active from private.profile_terms_policy where singleton;
+
 create table private.referral_codes (
   inviter uuid primary key references auth.users(id) on delete cascade,
   code text not null unique check (code ~ '^[A-Za-z0-9_-]{22}$'),
