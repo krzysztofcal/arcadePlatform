@@ -5,7 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import "./_setup/xp-test-env.mjs";
 import { postTransaction as realPostTransaction } from "../netlify/functions/_shared/chips-ledger.mjs";
 import {
-  cancelSlot, ensureNextSlot, escrowKey, payoutTournament, readTournamentSummary, registerForTournament, unregisterFromTournament,
+  cancelSlot, cancelTournament, ensureNextSlot, handleTournamentAccountDeletion, escrowKey, payoutTournament, readTournamentSummary, registerForTournament, unregisterFromTournament,
 } from "../netlify/functions/_shared/poker-tournaments.mjs";
 
 const U = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -261,6 +261,38 @@ test("cancelling requires the tournament escrow to exist", async () => {
   const t = await f.setOpenSlot();
   await f.db.query("delete from public.chips_accounts where system_key = $1", [escrowKey(t.id)]);
   await assert.rejects(f.run((tx) => cancelSlot(tx, { slotAt: t.slot_at, reason: "empty" }, f.deps)), { code: "tournament_escrow_not_empty" });
+});
+
+test("an empty parallel table is cancelled alone; its full sibling keeps its players", async () => {
+  const f = await fixture({ users: 8 });
+  const t = await f.setOpenSlot();
+  const regs = [];
+  for (let i = 1; i <= 7; i += 1) regs.push(await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(i), requestKey: `pt-${i}-xxxxx` }, f.deps)));
+  await f.run((tx) => unregisterFromTournament(tx, { userId: U(7), requestKey: "pt-un-xxxxx", entryId: regs[6].entryId }, f.deps));
+  assert.deepEqual(await f.run((tx) => cancelTournament(tx, { tournamentId: regs[6].tournamentId, reason: "empty" }, f.deps)), { cancelled: 1, refunded: 0 });
+  assert.equal(Number((await f.db.query("select count(*) n from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE'", [t.id])).rows[0].n), 6);
+  assert.equal((await f.db.query("select state from public.poker_tournaments where id = $1", [t.id])).rows[0].state, "REGISTERING");
+});
+
+test("account deletion refunds a not-started entry even after the start time, and marks a running one", async () => {
+  const f = await fixture();
+  const t = await f.setOpenSlot();
+  await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "del-1-xxxxx" }, f.deps));
+  await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(2), requestKey: "del-2-xxxxx" }, f.deps));
+  // Not started (REGISTERING): refunded whatever the clock says, because the start may still be pending.
+  assert.deepEqual(await f.run((tx) => handleTournamentAccountDeletion(tx, { userId: U(1) }, f.deps)), { refunded: 1, marked: 0 });
+  assert.equal(await f.bal(U(1)), 1000);
+  await f.db.query("update public.poker_tournaments set state = 'RUNNING' where id = $1", [t.id]);
+  assert.deepEqual(await f.run((tx) => handleTournamentAccountDeletion(tx, { userId: U(2) }, f.deps)), { refunded: 0, marked: 1 });
+  assert.equal((await f.db.query("select account_deleted from public.poker_tournament_entries where user_id = $1", [U(2)])).rows[0].account_deleted, true);
+});
+
+test("a stored register result is not returned for a different start time", async () => {
+  const f = await fixture();
+  await f.setOpenSlot();
+  const a = await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "rk-1-xxxxxx" }, f.deps));
+  await assert.rejects(f.run((tx) => registerForTournament(tx, { slotAt: "2030-01-01T00:00:00.000Z", userId: U(1), requestKey: "rk-1-xxxxxx" }, f.deps)), { code: "request_key_reused" });
+  assert.ok(a.entryId);
 });
 
 test("a new slot uses the settings read after the lock", async () => {
