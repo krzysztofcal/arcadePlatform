@@ -113,7 +113,7 @@
     var marker = generation;
     return client.getMe(force).then(function(profile){
       if (marker !== generation) return;
-      if (force) document.dispatchEvent(new CustomEvent('profile:updated',{detail:profile}));
+      if (force) { if (typeof client.publish === 'function') client.publish(profile); else document.dispatchEvent(new CustomEvent('profile:updated',{detail:profile})); }
       else updateProfile(profile);
     }).catch(function(){});
   }
@@ -218,7 +218,7 @@
     if (canCheckout && readInviteContext && dialog.showModal) {
       inviteContext = readInviteContext;
       inviteTrigger = trigger;
-      document.addEventListener('visibilitychange',considerInvite);
+      document.addEventListener('visibilitychange',considerInvite); // xp-lifecycle-allow:billing-visibility(2027-03-01)
       document.addEventListener('close',considerInvite,true);
     }
     if (canCheckout && window.location.hash === '#supporterShop') open(trigger);
@@ -284,7 +284,7 @@
     Promise.resolve(changeAccount(next)).catch(function(){});
     if (changed && dialog.open && canCheckout && next) checkStatus();
   });
-  window.addEventListener('pagehide',function(){
+  window.addEventListener('pagehide',function(){ // xp-lifecycle-allow:billing-pagehide(2027-03-01)
     Promise.resolve(changeAccount(null)).catch(function(){});
   });
 

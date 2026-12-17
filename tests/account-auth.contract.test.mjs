@@ -360,21 +360,39 @@ test('ProfileClient keeps no finished answer, so lost, overlapping or later-appl
   f.client.invalidate(); server = 'photo-old'; await read(8, 'photo-old'); server = 'photo-new'; await read(9, 'photo-new');
 });
 
-test('ProfileClient announces only a write nothing can have overtaken, and never a lost or unreadable body', async () => {
-  let body = 'ok';
-  const f = await profileClientFixture(() => ({ ok: true, status: 200, json: async () => { if (body === 'lost') throw new TypeError('body stream lost'); if (body === 'array') return []; return { displayName: 'saved' }; } }));
+test('ProfileClient announces only answers not older than the newest profileRevision, never a lost or unreadable body (#1312)', async () => {
+  let body = 'ok', revision = 1;
+  // The revision is the server's at the moment each answer is released.
+  const f = await profileClientFixture(() => { const rev = revision; return { ok: true, status: 200, json: async () => { if (body === 'lost') throw new TypeError('body stream lost'); if (body === 'array') return []; return { displayName: 'saved', profileRevision: rev }; } }; });
   const once = async (count, payload) => { const p = f.client.updateMe(payload); await f.until(count); f.requests[count - 1].release(); return p; };
   assert.equal((await once(1, { leaderboardVisible: true })).displayName, 'saved'); assert.deepEqual(f.announced, ['profile:updated']);
   f.announced.length = 0;
   for (const kind of ['lost', 'array']) { body = kind; await assert.rejects(once(f.requests.length + 1, { leaderboardVisible: true }), error => error.code === 'invalid_response'); }
-  body = 'ok'; const pending = f.client.updateMe({ leaderboardVisible: true }); await f.until(4); f.client.invalidate(); f.requests[3].release(); await pending;
-  const a = f.client.updateMe({ leaderboardVisible: true }); await f.until(5); const b = f.client.updateMe({ leaderboardVisible: false }); await f.until(6);
-  f.requests[5].release(); await b; f.requests[4].release(); await a;
-  // A Google photo action started first and still running: a PATCH that finishes meanwhile is not announced.
-  const photoDone = f.client.beginWrite(); const during = f.client.updateMe({ leaderboardVisible: true }); await f.until(7); f.requests[6].release(); await during; photoDone(); photoDone();
   assert.deepEqual(f.announced, []);
-  const after = f.client.updateMe({ leaderboardVisible: true }); await f.until(8); f.requests[7].release(); await after; assert.deepEqual(f.announced, ['profile:updated']); f.announced.length = 0;
-  body = 'lost'; const read = f.client.getMe(false); await f.until(9); f.requests[8].release(); await assert.rejects(read, error => error.code === 'invalid_response');
+  // Overlap: A is answered by the server first (revision 5), B later (revision 6); B's answer arrives first.
+  body = 'ok'; const a = f.client.updateMe({ leaderboardVisible: true }); await f.until(4);
+  const b = f.client.updateMe({ leaderboardVisible: false }); await f.until(5);
+  revision = 6; f.requests[4].release(); await b; revision = 5; f.requests[3].release(); assert.equal((await a).profileRevision, 5);
+  assert.deepEqual(f.announced, ['profile:updated'], 'only the newer answer is announced');
+  // A read overtaken by that write is read again once and returns the newer profile.
+  const read = f.client.getMe(false); await f.until(6); revision = 4; f.requests[5].release(); await f.until(7); revision = 6; f.requests[6].release();
+  assert.equal((await read).profileRevision, 6);
+  body = 'lost'; const lost = f.client.getMe(true); await f.until(8); f.requests[7].release(); await assert.rejects(lost, error => error.code === 'invalid_response');
+});
+
+test('ProfileClient.publish refuses a profile read for another account and B starts its own revision history (#1312)', async () => {
+  let user = 'user-a', rev = 9; const announced = [];
+  const window = { SupabaseAuth: { getCurrentUser: async () => ({ id: user }) }, SupabaseAuthBridge: { getAccessToken: async () => 'token' } };
+  vm.runInNewContext(await read('js/profile-client.js'), { window, WeakMap, document: { dispatchEvent(event){ announced.push(event.type); } }, Promise, URL, Date, CustomEvent: class { constructor(type){ this.type = type; } },
+    fetch: async () => { const r = rev; return { ok: true, json: async () => ({ displayName: user, profileRevision: r }) }; } });
+  const client = window.ProfileClient;
+  const profileA = await client.getMe(true);
+  user = 'user-b'; // the session switched before the module announced A's read
+  assert.equal(await client.publish(profileA), false); assert.equal(await client.publish(profileA, 'user-a'), false);
+  assert.deepEqual(announced, []);
+  client.clear(); rev = 3; const profileB = await client.getMe(true);
+  assert.equal(profileB.profileRevision, 3, 'a lower revision of B is not treated as stale');
+  assert.equal(await client.publish(profileB), true); assert.deepEqual(announced, ['profile:updated']);
 });
 
 test('A forced Account refresh after an invalidation renders only its own newer read', async () => {
@@ -424,27 +442,20 @@ async function googlePanelFixture(clock) {
   return {api:window.ProfileGooglePhoto,node,state,session,server,window};
 }
 
-test('A running Google photo action blocks the announcement of an overlapping PATCH, also when its request fails', async()=>{
+test('A Google photo action records its profileRevision, so an older overlapping PATCH answer is not announced (#1312)', async()=>{
   const announced = [], patches = [];
   const clientWindow = { SupabaseAuth: { getCurrentUser: async () => ({ id: 'user-a' }) }, SupabaseAuthBridge: { getAccessToken: async () => 'token' } };
   vm.runInNewContext(await read('js/profile-client.js'), { window: clientWindow, document: { dispatchEvent(event){ announced.push(event.type); } }, Promise, URL, Date, CustomEvent: class { constructor(type){ this.type = type; } },
-    fetch: async () => { const entry = {}; patches.push(entry); await new Promise(resolve => { entry.release = resolve; }); return { ok: true, json: async () => ({ displayName: 'saved', avatarRevision: 1 }) }; } });
+    fetch: async () => { const entry = {}; patches.push(entry); const rev = await new Promise(resolve => { entry.release = resolve; }); return { ok: true, json: async () => ({ displayName: 'saved', avatarRevision: 1, profileRevision: rev }) }; } });
   const real = clientWindow.ProfileClient;
-  const patch = async () => { const before = patches.length; const p = real.updateMe({ leaderboardVisible: true }); while (patches.length === before) await new Promise(r => setImmediate(r)); patches.at(-1).release(); return p; };
-  for (const outcome of ['answered', 'failed']) {
-    announced.length = 0;
-    const f = await googlePanelFixture();
-    f.window.ProfileClient = { beginWrite: real.beginWrite, updateMe: real.updateMe, invalidate: real.invalidate, clear(){}, applyAvatar(){}, getMe: async () => ({ avatarRevision: 1, avatar: { type: 'default', variant: 'wizard-indigo' } }) };
-    Object.assign(f.state, { copyStored: true, photoInUse: true, consent: { decision: 'granted' } }); await f.api.load();
-    let release;
-    if (outcome === 'failed') f.server.postResponse = new Promise((_resolve, reject) => { release = () => reject(new TypeError('synthetic connection reset')); });
-    else f.server.holdPost = new Promise(resolve => { release = resolve; });
-    const action = f.api.runForTest('withdraw');
-    while (f.server.posts === 0) await new Promise(r => setImmediate(r));
-    await patch(); assert.deepEqual(announced, [], outcome + ': PATCH during the photo action is not announced');
-    release(); await action;
-    await patch(); assert.deepEqual(announced, ['profile:updated'], outcome + ': the photo action closed its write');
-  }
+  const patch = async (rev) => { const before = patches.length; const p = real.updateMe({ leaderboardVisible: true }); while (patches.length === before) await new Promise(r => setImmediate(r)); patches.at(-1).release(rev); return p; };
+  const f = await googlePanelFixture();
+  f.window.ProfileClient = { updateMe: real.updateMe, invalidate: real.invalidate, publish: real.publish, clear(){}, applyAvatar(){}, getMe: async () => ({ avatarRevision: 1, avatar: { type: 'default', variant: 'wizard-indigo' } }) };
+  Object.assign(f.state, { copyStored: true, photoInUse: true, consent: { decision: 'granted' }, profileRevision: 10 }); await f.api.load();
+  await f.api.runForTest('withdraw');
+  announced.length = 0; // the photo panel's own profile refresh
+  await patch(9); assert.deepEqual(announced, [], 'a PATCH answer older than the photo action is not announced');
+  await patch(11); assert.deepEqual(announced, ['profile:updated'], 'a newer PATCH answer is announced');
 });
 
 test('Google photo offers, active photos and pending deletion have exclusive actions', async()=>{
