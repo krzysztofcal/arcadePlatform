@@ -5,7 +5,7 @@ import * as tournamentDb from "../../../netlify/functions/_shared/poker-tourname
 import { randomUUID } from "node:crypto";
 import { allocatePrizes, levelAt, prizesByPlace, timeLimitReached } from "../../../shared/poker-domain/tournament.mjs";
 import { applySeatsAndStacksToState, makeBotUserId, normalizeBotProfile } from "../../../shared/poker-domain/bots.mjs";
-import { registerTournamentTable, tournamentTableIds, tournamentTableInfo, unregisterTournamentTable } from "./tournament-registry.mjs";
+import { registerTournamentTable, setTournamentHandRecorder, tournamentTableIds, tournamentTableInfo, unregisterTournamentTable } from "./tournament-registry.mjs";
 
 const SUMMARY_CACHE_MS = 5_000;
 const ME_CACHE_MS = 5_000;
@@ -40,6 +40,7 @@ export function createTournamentRuntime({
     setTournamentRegistrationPaused,
     startTournament,
   } = db;
+  if (typeof db.recordTournamentSettledHand === "function") setTournamentHandRecorder(db.recordTournamentSettledHand);
   let sweepRunning = false;
   let pausedKnown = null;
   let summaryCache = { at: -Infinity, value: null };
