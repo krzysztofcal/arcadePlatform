@@ -3,6 +3,7 @@ import { open, lstat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { accountDeletionEnabled, advanceDeletion, scanDeletionRequests, lockAccountLifecycle, deleteAuthUser, deletionPokerSeatPendingSql } from '../../../shared/account-deletion.mjs';
 import { retireUserForDeletion } from '../../../netlify/functions/_shared/chips-ledger.mjs';
+import { handleTournamentAccountDeletion } from '../../../netlify/functions/_shared/poker-tournaments.mjs';
 import { blockRedisIdentity, cleanupRedisIdentity, isMemoryStore } from '../../../netlify/functions/_shared/store-upstash.mjs';
 import { cleanupDeletionAvatars } from '../../../shared/account-deletion-storage.mjs';
 
@@ -255,12 +256,26 @@ export function createAccountDeletionRuntime({ beginSql, leaveFromTable, disconn
           or s.state->'stacks' ? $1::text
           or (s.state->>'phase' in ('PREFLOP','FLOP','TURN','RIVER','SHOWDOWN') and
             exists(select 1 from jsonb_array_elements(coalesce(s.state->'handSeats',s.state->'seats','[]'::jsonb)) h where h->>'userId'=$1::text));`,[context.userId]));
-      const deadline = context.progress?.poker?.waitDeadline || new Date(Date.now()+30*60*1000).toISOString();
+      // #797: tournaments. Registrations that have not started are refunded now; a running tournament keeps the seat
+      // (prize to the house) and cannot be left, so its table is only waited for until the tournament closes.
+      const tournamentTableIds = new Set();
+      const [hasTournaments] = await transactionFor(context,(tx) => tx.unsafe("select to_regclass('public.poker_tournament_entries') is not null as present;"));
+      if (hasTournaments?.present) {
+        await transactionFor(context,(tx) => handleTournamentAccountDeletion(tx,{userId:context.userId}));
+        if (rows.length) {
+          const kinds = await transactionFor(context,(tx) => tx.unsafe(
+            "select id from public.poker_tables where id = any($1::uuid[]) and to_jsonb(poker_tables)->>'lifecycle_kind' = 'TOURNAMENT';",
+            [rows.map((row) => row.table_id)]));
+          for (const row of kinds) tournamentTableIds.add(row.id);
+        }
+      }
+      const waitMinutes = tournamentTableIds.size ? 60 : 30;
+      const deadline = context.progress?.poker?.waitDeadline || new Date(Date.now()+waitMinutes*60*1000).toISOString();
       if (rows.length && !context.progress?.poker?.waitDeadline) await transactionFor(context,(tx) => tx.unsafe(
         `update public.account_deletion_requests set progress=jsonb_set(progress,'{poker}', ($2::text)::jsonb) where request_id=$1;`,
         [context.requestId,JSON.stringify({waitDeadline:deadline})]));
       if (rows.length && Date.parse(deadline) <= Date.now()) throw new Error('poker_progress_overdue');
-      for (const row of rows.slice(0,5)) {
+      for (const row of rows.filter((r) => !tournamentTableIds.has(r.table_id)).slice(0,5)) {
         await transactionFor(context,async () => {});
         await leaveFromTable({tableId:row.table_id,userId:context.userId,requestId:context.requestId});
       }

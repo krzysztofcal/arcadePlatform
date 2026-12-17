@@ -396,6 +396,13 @@ export function evaluateTableHealth({
     });
   }
 
+  // #797: tournament tables are owned by the tournament runtime (play to the end, then a dedicated close).
+  if (normalizeStatus(persistedTable?.lifecycle_kind, "") === "TOURNAMENT") {
+    return buildClassification({
+      tableId, healthy: true, classification: "healthy", action: "noop", reasonCode: "tournament_runtime_owned", concerns,
+      details: { phase: typeof state?.phase === "string" ? state.phase : null }
+    });
+  }
   const managedContinuousTable = normalizeStatus(persistedTable?.lifecycle_kind, "") === "CONTINUOUS_BOT"
     && normalizeRequiredString(persistedTable?.managed_profile_key).toUpperCase() === "CONTINUOUS_BOT_DEFAULT";
   const rotationDueAtMs = parseTimestampMs(persistedTable?.rotation_due_at);

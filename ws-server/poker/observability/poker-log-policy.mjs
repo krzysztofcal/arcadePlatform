@@ -56,6 +56,19 @@ register("DEBUG", "janitor", [
 ]);
 
 register("WARN", "accounting", ["ws_gift_purchase_rejected"]);
+
+// #797 Sit & Go runtime.
+register("INFO", "table_lifecycle", [
+  "ws_tournament_closed",
+  "ws_tournament_hand_recorded",
+  "ws_tournament_started",
+  "ws_tournament_table_materialized"
+]);
+register("ERROR", "table_lifecycle", [
+  "ws_tournament_failed",
+  "ws_tournament_settled_failed",
+  "ws_tournament_sweep_failed"
+]);
 register("WARN", "recovery", ["ws_gift_state_unavailable", "ws_inactivity_ejection_pending"]);
 
 register("DEBUG", "persistence", [

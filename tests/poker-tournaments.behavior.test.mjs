@@ -4,8 +4,10 @@ import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import "./_setup/xp-test-env.mjs";
 import { postTransaction as realPostTransaction } from "../netlify/functions/_shared/chips-ledger.mjs";
+import { applySeatsAndStacksToState, makeBotUserId } from "../shared/poker-domain/bots.mjs";
 import {
-  cancelSlot, cancelTournament, ensureNextSlot, handleTournamentAccountDeletion, escrowKey, payoutTournament, readTournamentSummary, registerForTournament, unregisterFromTournament,
+  cancelSlot, cancelTournament, ensureNextSlot, finishTournamentByChips, handleTournamentAccountDeletion, listTournamentWork,
+  markTournamentTableClosed, recordTournamentSettledHand, startTournament, escrowKey, payoutTournament, readTournamentSummary, registerForTournament, unregisterFromTournament,
 } from "../netlify/functions/_shared/poker-tournaments.mjs";
 
 const U = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -23,11 +25,15 @@ async function fixture({ users = 8, balance = 1000 } = {}) {
     create table auth.users(id uuid primary key);
     create type public.chips_tx_type as enum ('MINT');
     create table public.poker_tables(id uuid primary key default gen_random_uuid(), lifecycle_kind text not null default 'STANDARD', managed_profile_key text,
+      stakes jsonb, buy_in integer, max_players integer, status text default 'OPEN', created_by uuid, updated_at timestamptz, last_activity_at timestamptz, is_single_player boolean default false,
       constraint poker_tables_lifecycle_kind_chk check (lifecycle_kind in ('STANDARD','CONTINUOUS_BOT')),
       constraint poker_tables_managed_profile_chk check ((lifecycle_kind='STANDARD' and managed_profile_key is null) or (lifecycle_kind='CONTINUOUS_BOT' and managed_profile_key is not null)));
     create table public.chips_accounts(id uuid primary key default gen_random_uuid(), user_id uuid unique, account_type text not null,
       system_key text unique, status text not null default 'active', balance bigint not null default 0);
     create table public.ledger_log(key text primary key, tx_type text, entries jsonb);
+    create table public.poker_seats(table_id uuid, user_id uuid, seat_no int, status text, is_bot boolean, bot_profile text, leave_after_hand boolean, stack int,
+      last_seen_at timestamptz, joined_at timestamptz, primary key(table_id, seat_no));
+    create table public.poker_state(table_id uuid primary key, version int, state jsonb, updated_at timestamptz);
     insert into public.chips_accounts(account_type, system_key, balance) values ('SYSTEM', 'POKER_BOT_BANKROLL', 100000);`);
   for (let i = 1; i <= users; i += 1) {
     await db.exec(`insert into auth.users values ('${U(i)}'); insert into public.chips_accounts(user_id, account_type, balance) values ('${U(i)}', 'USER', ${balance});`);
@@ -391,4 +397,114 @@ test("the real ledger accepts only strict tournament shapes and keeps cash types
   await assert.rejects(realPostTransaction({ txType: "TOURNAMENT_PRIZE", userId: null, idempotencyKey: "k-ok", tx: noDb,
     entries: [{ accountType: "ESCROW", systemKey: tour, amount: -390 }, { accountType: "SYSTEM", systemKey: "POKER_BOT_BANKROLL", amount: 390 }] }),
   (e) => e.message === "db_should_not_be_reached");
+});
+
+const startDeps = { makeBotUserId, applySeatsAndStacksToState, botProfile: () => "NORMAL" };
+async function startedTournament(f, people = 2) {
+  const t = await f.setOpenSlot(60);
+  for (let i = 1; i <= people; i += 1) await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(i), requestKey: `st-${i}-xxxxx` }, f.deps));
+  // Make the start due: the slot time passes (entries keep their slot_at; only the comparison clock moves).
+  await f.db.exec("alter table public.poker_tournament_entries drop constraint poker_tournament_entries_tournament_id_kind_slot_at_fkey");
+  await f.db.query("update public.poker_tournaments set slot_at = date_trunc('second', now()) - interval '1 second' where id = $1", [t.id]);
+  const res = await f.run((tx) => startTournament(tx, { tournamentId: t.id, ...startDeps }, f.deps));
+  return { t, res };
+}
+
+test("start funds bots from the bankroll, seats everyone with the starting stack and runs; without people it cancels", async () => {
+  const f = await fixture();
+  const bankroll = await f.bal("POKER_BOT_BANKROLL");
+  const { t, res } = await startedTournament(f, 2);
+  assert.equal(res.started, true);
+  assert.equal(await f.bal(escrowKey(t.id)), 600);
+  assert.equal(await f.bal("POKER_BOT_BANKROLL"), bankroll - 400);
+  const seats = (await f.db.query("select seat_no, is_bot, stack from public.poker_seats where table_id = $1 order by seat_no", [res.tableId])).rows;
+  assert.equal(seats.length, 6); assert.deepEqual(seats.map((x) => x.is_bot), [false, false, true, true, true, true]);
+  assert.ok(seats.every((x) => x.stack === 1500));
+  const [tbl] = (await f.db.query("select lifecycle_kind, stakes from public.poker_tables where id = $1", [res.tableId])).rows;
+  assert.equal(tbl.lifecycle_kind, "TOURNAMENT"); assert.deepEqual(tbl.stakes, { sb: 10, bb: 20 });
+  const [st] = (await f.db.query("select state from public.poker_state where table_id = $1", [res.tableId])).rows;
+  assert.equal(Object.keys(st.state.stacks).length, 6);
+  assert.equal((await f.db.query("select state from public.poker_tournaments where id = $1", [t.id])).rows[0].state, "RUNNING");
+  assert.equal(await f.bal(`POKER_TABLE:${res.tableId}`), 0, "an empty cash escrow (cash moves are refused by the ledgers)");
+  // A second start attempt does nothing.
+  assert.equal((await f.run((tx) => startTournament(tx, { tournamentId: t.id, ...startDeps }, f.deps))).started, false);
+
+  const g = await fixture();
+  const empty = await g.setOpenSlot(60);
+  await g.db.query("update public.poker_tournaments set slot_at = date_trunc('second', now()) - interval '1 second' where id = $1", [empty.id]);
+  assert.deepEqual(await g.run((tx) => startTournament(tx, { tournamentId: empty.id, ...startDeps }, g.deps)), { started: false, reason: "no_players" });
+  assert.equal((await g.db.query("select state from public.poker_tournaments where id = $1", [empty.id])).rows[0].state, "CANCELLED");
+});
+
+test("settled hands write eliminations once; the last two decide the result, which pays out", async () => {
+  const f = await fixture();
+  const { t, res } = await startedTournament(f, 2);
+  const seats = (await f.db.query("select seat_no, user_id::text u from public.poker_seats where table_id = $1 order by seat_no", [res.tableId])).rows;
+  const id = (n) => seats[n - 1].u;
+  const hand = (handId, rows) => ({ handId, participants: rows.map(([n, start, end]) => ({ userId: id(n), startingStack: start, endingStack: end })) });
+  // Hand 1: seats 5 and 6 bust together, seat 6 had the bigger pre-hand stack.
+  let r = await f.run((tx) => recordTournamentSettledHand(tx, { tableId: res.tableId, auditMeta: hand("h1", [[1, 1500, 2500], [2, 1500, 1500], [3, 1500, 1500], [4, 1500, 1500], [5, 400, 0], [6, 900, 0]]) }));
+  assert.equal(r.stillIn, 4); assert.equal(r.finished, false);
+  assert.deepEqual(r.events[0].participants.map((p) => [p.seatNo, p.place]), [[6, 5], [5, 6]]);
+  // Replaying the same hand changes nothing (places are only written where null).
+  await f.run((tx) => recordTournamentSettledHand(tx, { tableId: res.tableId, auditMeta: hand("h1", [[5, 400, 0]]) }));
+  // Hand 2: seats 3 and 4 (bots) bust with equal stacks → share places 3–4.
+  r = await f.run((tx) => recordTournamentSettledHand(tx, { tableId: res.tableId, auditMeta: hand("h2", [[1, 2500, 4000], [2, 1500, 3000], [3, 750, 0], [4, 750, 0]]) }));
+  assert.equal(r.stillIn, 2);
+  // Hand 3: seat 2 busts → seat 1 wins.
+  r = await f.run((tx) => recordTournamentSettledHand(tx, { tableId: res.tableId, auditMeta: hand("h3", [[1, 4000, 7000], [2, 3000, 0]]) }));
+  assert.equal(r.finished, true);
+  const [tour] = (await f.db.query("select state, result from public.poker_tournaments where id = $1", [t.id])).rows;
+  assert.equal(tour.state, "FINISHING"); assert.equal(tour.result.standings.length, 6);
+  await f.run((tx) => payoutTournament(tx, { tournamentId: t.id }, f.deps));
+  assert.equal(await f.bal(U(1)), 900 + 390); assert.equal(await f.bal(U(2)), 900 + 210);
+  assert.equal(await f.bal(escrowKey(t.id)), 0);
+  await f.run((tx) => markTournamentTableClosed(tx, { tournamentId: t.id }));
+  assert.equal(Number((await f.run((tx) => listTournamentWork(tx))).length), 0);
+  const [closedState] = (await f.db.query("select state from public.poker_state where table_id = $1", [res.tableId])).rows;
+  assert.equal(closedState.state.phase, "HAND_DONE"); assert.deepEqual(closedState.state.stacks, {});
+  assert.deepEqual((await f.db.query("select distinct status, stack from public.poker_seats where table_id = $1", [res.tableId])).rows, [{ status: "INACTIVE", stack: 0 }]);
+});
+
+test("when no person is left with chips the bots are ordered by chips; the time limit finishes by chips", async () => {
+  const f = await fixture();
+  const { t, res } = await startedTournament(f, 1);
+  const seats = (await f.db.query("select seat_no, user_id::text u from public.poker_seats where table_id = $1 order by seat_no", [res.tableId])).rows;
+  const r = await f.run((tx) => recordTournamentSettledHand(tx, { tableId: res.tableId, auditMeta: { handId: "h1", participants: [
+    { userId: seats[0].u, startingStack: 1500, endingStack: 0 }, { userId: seats[1].u, startingStack: 1500, endingStack: 4000 },
+    { userId: seats[2].u, startingStack: 1500, endingStack: 1000 }, { userId: seats[3].u, startingStack: 1500, endingStack: 1000 },
+    { userId: seats[4].u, startingStack: 1500, endingStack: 1500 }, { userId: seats[5].u, startingStack: 1500, endingStack: 1500 },
+  ] } }));
+  assert.equal(r.finished, true); assert.equal(r.humansLeft, 0);
+  const places = (await f.db.query("select seat_no, place, shared_places from public.poker_tournament_entries where tournament_id = $1 order by seat_no", [t.id])).rows;
+  assert.deepEqual(places.map((p) => [p.seat_no, p.place, p.shared_places]), [[1, 6, 1], [2, 1, 1], [3, 4, 2], [4, 4, 2], [5, 2, 2], [6, 2, 2]]);
+
+  const g = await fixture();
+  const s2 = await startedTournament(g, 2);
+  const stacks = {};
+  const seats2 = (await g.db.query("select user_id::text u, seat_no from public.poker_seats where table_id = $1", [s2.res.tableId])).rows;
+  for (const x of seats2) stacks[x.u] = x.seat_no === 1 ? 4000 : 1000;
+  await g.run((tx) => finishTournamentByChips(tx, { tournamentId: s2.t.id, stacksByPlayerId: stacks }));
+  const res2 = (await g.db.query("select result from public.poker_tournaments where id = $1", [s2.t.id])).rows[0].result;
+  assert.equal(res2.standings.find((x) => x.seatNo === 1).place, 1);
+  assert.equal(res2.standings.filter((x) => x.place === 2).length, 5);
+});
+
+test("time-limit ranking refuses incomplete stacks; a start past the grace period cancels with refunds", async () => {
+  const f = await fixture();
+  const { t, res } = await startedTournament(f, 2);
+  const seats = (await f.db.query("select user_id::text u from public.poker_seats where table_id = $1 order by seat_no", [res.tableId])).rows;
+  const partial = Object.fromEntries(seats.slice(0, 5).map((x) => [x.u, 1800])); // one player missing
+  await assert.rejects(f.run((tx) => finishTournamentByChips(tx, { tournamentId: t.id, stacksByPlayerId: partial })), { code: "tournament_stacks_incomplete" });
+  const wrongTotal = Object.fromEntries(seats.map((x) => [x.u, 1000]));
+  await assert.rejects(f.run((tx) => finishTournamentByChips(tx, { tournamentId: t.id, stacksByPlayerId: wrongTotal })), { code: "tournament_stacks_incomplete" });
+
+  const g = await fixture();
+  const late = await g.setOpenSlot(60);
+  await g.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "late-1-xxxx" }, g.deps));
+  await g.db.exec("alter table public.poker_tournament_entries drop constraint poker_tournament_entries_tournament_id_kind_slot_at_fkey");
+  await g.db.query("update public.poker_tournaments set registration_opens_at = now() - interval '20 minutes', slot_at = date_trunc('second', now()) - interval '10 minutes' where id = $1", [late.id]);
+  assert.deepEqual(await g.run((tx) => startTournament(tx, { tournamentId: late.id, ...startDeps }, g.deps)), { started: false, reason: "missed_start" });
+  assert.equal(await g.bal(U(1)), 1000);
+  assert.equal((await g.db.query("select state from public.poker_tournaments where id = $1", [late.id])).rows[0].state, "CANCELLED");
 });
