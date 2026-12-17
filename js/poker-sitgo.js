@@ -58,8 +58,12 @@
   function noteServerTime(iso, ageSeconds, fromWs){
     var ms = Date.parse(iso || '');
     if (!isFinite(ms)) return;
-    if (fromWs) state.lastWsClockAt = Date.now();
-    else if (Date.now() - state.lastWsClockAt < 30000) return;
+    if (fromWs) {
+      // An older frame never moves the clock back past a newer one.
+      if (state.lastWsServerMs && ms < state.lastWsServerMs) return;
+      state.lastWsServerMs = ms;
+      state.lastWsClockAt = Date.now();
+    } else if (Date.now() - state.lastWsClockAt < 30000) return;
     state.offsetMs = ms + (Number(ageSeconds) > 0 ? Number(ageSeconds) * 1000 : 0) - Date.now();
   }
   function msUntil(iso){ return Date.parse(iso || '') - nowMs(); }
@@ -99,6 +103,7 @@
       merged.me = state.summary.me;
       summary = merged;
     }
+    if (summary.me) state.expectMe = true;
     state.summary = summary;
     if (source === 'ws') state.lastWsAt = Date.now();
     notify();
@@ -151,7 +156,7 @@
       .then(function(res){
         return res.json().then(null, function(){
           // A body that cannot be read is a transport failure (retried like one), never a success.
-          throw failure(res.ok ? 'network_error' : 'unavailable', res.ok ? 0 : res.status);
+          throw failure(res.ok || res.status >= 500 ? 'network_error' : 'unavailable', res.ok ? 0 : res.status);
         }).then(function(data){
           if (!res.ok) throw failure(data && typeof data.error === 'string' ? data.error : 'unavailable', res.status);
           return { data: data, age: Number(res.headers && res.headers.get ? res.headers.get('age') : 0) || 0 };
@@ -172,14 +177,19 @@
     });
   }
   // One user decision = one request key; the same key is used once more for a network error or 503.
-  function post(body){
+  // `session` is the identity the user decided under; any change stops the operation before a request.
+  function post(body, session){
+    function same(){ if (session !== state.session) throw failure('session_changed', 0); }
     return accessToken().then(function(token){
+      same();
       if (!token) throw failure('unauthorized', 401);
       if (!KEY_RE.test(body.requestKey)) throw failure('invalid_request', 400);
       return call('POST', token, body).catch(function(error){
+        same();
         if (error.code === 'network_error' || error.status === 503) return call('POST', token, body);
         throw error;
       }).then(function(result){
+        same();
         if (!result.data || result.data.ok !== true) throw failure('unavailable', 0);
         return result.data;
       });
@@ -196,7 +206,8 @@
     state.error = '';
     notify();
     var session = state.session;
-    return post(body).then(function(result){
+    return post(body, session).then(function(result){
+      if (session !== state.session) return null;
       klog('poker_sitgo_' + action, { ok: true });
       // Refreshes the topbar balance (it listens for chips:balance).
       if (window.ChipsClient && typeof window.ChipsClient.fetchBalance === 'function'){
@@ -506,6 +517,7 @@
     table.seenEvents[seenKey] = true;
     var eventMs = Date.parse(ts || '');
     if (isFinite(eventMs) && table.snapshotMs && eventMs < table.snapshotMs - 5000) return;
+    if (ts) noteServerTime(ts, 0, true);
     var kind = payload.kind;
     if (kind === 'blinds_up' && payload.blinds){
       showBanner(tf('sitgoBlindsUp', { blinds: num(payload.blinds.sb) + '/' + num(payload.blinds.bb) }, 'Blinds up: {blinds}'), t('sitgoDealerBlinds', 'Blinds are going up'));

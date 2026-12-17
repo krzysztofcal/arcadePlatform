@@ -8299,7 +8299,6 @@
       onTournament: function(frame){
         if (gen !== liveModeGeneration || !window.PokerSitGo || !frame) return;
         if (frame.type === 'tournament_event'){
-          if (frame.ts) window.PokerSitGo.noteServerTime(frame.ts, 0, true);
           if (state.tournament && frame.payload && frame.payload.tournamentId === state.tournament.tournamentId) window.PokerSitGo.applyTableEvent(frame.payload, frame.ts);
           return;
         }
