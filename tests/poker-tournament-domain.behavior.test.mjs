@@ -16,6 +16,7 @@ test("default rules are valid; invalid rules are refused", () => {
     { ...rules, levels: [{ sb: 20, bb: 40 }, { sb: 10, bb: 20 }] }, // blinds go down
     { ...rules, levels: [{ sb: 20, bb: 20 }] },           // bb must exceed sb
     { ...rules, seats: 1 }, null,
+    { ...rules, seats: 4, entryCh: 2251799813685247 },   // pool × 10000 would lose precision
   ]) assert.throws(() => normalizeTournamentRules(bad), { code: "invalid_tournament_rules" });
 });
 

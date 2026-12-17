@@ -42,7 +42,8 @@ export function normalizeTournamentRules(rules) {
     && levels && levels.length >= 1
     && levels.every((level, i) => level && positiveInt(level.sb) && positiveInt(level.bb) && level.bb > level.sb
       && (i === 0 || (level.bb >= levels[i - 1].bb && level.sb >= levels[i - 1].sb)))
-    && Number.isSafeInteger(r.entryCh * r.seats);
+    // pool × 10000 basis points must stay an exact integer in JavaScript.
+    && Number.isSafeInteger(r.entryCh * r.seats * 10000);
   if (!ok) throw fail("invalid_tournament_rules");
   return Object.freeze({
     entryCh: r.entryCh,

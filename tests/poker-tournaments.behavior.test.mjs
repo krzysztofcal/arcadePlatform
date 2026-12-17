@@ -147,6 +147,8 @@ test("payout pays the immutable result once, shares tied places, sends bot and d
   const paid = await f.run((tx) => payoutTournament(tx, { tournamentId: t.id }, f.deps));
   assert.equal(paid.paid, 3);
   assert.equal(await f.bal(U(2)), 900 + 105); assert.equal(await f.bal(U(3)), 900 + 105);
+  const tied = (await f.db.query("select place, shared_places from public.poker_tournament_entries where user_id = any($1::uuid[])", [[U(2), U(3)]])).rows;
+  assert.deepEqual(tied, [{ place: 2, shared_places: 2 }, { place: 2, shared_places: 2 }]);
   assert.equal(await f.bal("POKER_BOT_BANKROLL"), houseBefore + 390);
   assert.equal(await f.bal(escrowKey(t.id)), 0);
   assert.deepEqual(await f.run((tx) => payoutTournament(tx, { tournamentId: t.id }, f.deps)), { ok: true, alreadyPaid: true });
@@ -202,7 +204,13 @@ test("one pending slot at a time and one pending registration per person, even a
   const t = await f.setOpenSlot(240);
   await f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "y-1-xxxxxx" }, f.deps));
   await f.db.exec("update private.tournament_settings set cycle_minutes = 1");
-  assert.equal(await f.run((tx) => ensureNextSlot(tx)), null, "the pending slot blocks a competing one");
+  const kept = await f.run((tx) => ensureNextSlot(tx));
+  assert.equal(new Date(kept).getTime(), new Date(t.slot_at).getTime(), "the existing pending slot is kept, no competing one");
+  assert.equal(Number((await f.db.query("select count(*) n from public.poker_tournaments")).rows[0].n), 1);
+  // A pending SCHEDULED slot is opened on time by the sweep.
+  await f.db.query("update public.poker_tournaments set state = 'SCHEDULED' where id = $1", [t.id]);
+  await f.run((tx) => ensureNextSlot(tx));
+  assert.equal((await f.db.query("select state from public.poker_tournaments where id = $1", [t.id])).rows[0].state, "REGISTERING");
   // Simulate an older competing slot that already exists: registering again is refused.
   await f.db.query(`insert into public.poker_tournaments(slot_at, table_index, registration_opens_at, state, rules)
     select date_trunc('second', now()) + interval '60 seconds', 0, now() - interval '1 minute', 'REGISTERING', rules_template from private.tournament_settings`);

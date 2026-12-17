@@ -77,17 +77,29 @@ async function insertTournament(tx, { slotAt, tableIndex, registrationOpensAt, s
 export async function ensureNextSlot(tx) {
   const settings = await readTournamentSettings(tx);
   if (!settings.enabled || settings.registrationPaused) return null;
+  // One sweep at a time decides about pending slots for the whole kind.
+  await tx.unsafe("select pg_advisory_xact_lock(hashtextextended('tournament-kind:' || $1, 0))", [TOURNAMENT_KIND_SIT_AND_GO]);
+  // An existing pending slot (e.g. created before a cycle change) is opened on time and blocks a competing one.
+  const [existing] = await tx.unsafe(
+    `select slot_at from public.poker_tournaments where kind = $1 and state in ('SCHEDULED', 'REGISTERING')
+      order by slot_at asc limit 1`, [TOURNAMENT_KIND_SIT_AND_GO]);
+  if (existing) {
+    await lockSlot(tx, existing.slot_at);
+    const held = await readTournamentSettings(tx, { lock: true });
+    if (!held.enabled || held.registrationPaused) return null;
+    await tx.unsafe(
+      `update public.poker_tournaments set state = 'REGISTERING'
+        where kind = $1 and slot_at = $2 and state = 'SCHEDULED' and registration_opens_at <= clock_timestamp()
+          and slot_at > clock_timestamp()`,
+      [TOURNAMENT_KIND_SIT_AND_GO, existing.slot_at]);
+    return new Date(existing.slot_at).toISOString();
+  }
   const slotAtMs = nextSlotAtMs(await dbNow(tx), settings.cycleMinutes);
   await lockSlot(tx, slotAtMs);
   // Re-check after waiting for the lock: a release hold may have started, or the slot may have moved on.
   const fresh = await readTournamentSettings(tx, { lock: true });
   const now = await dbNow(tx);
   if (!fresh.enabled || fresh.registrationPaused || nextSlotAtMs(now, fresh.cycleMinutes) !== slotAtMs) return null;
-  // Never two pending slots at once (e.g. after a cycle change): the existing one runs or is cancelled first.
-  const [pending] = await tx.unsafe(
-    `select 1 from public.poker_tournaments where kind = $1 and state in ('SCHEDULED', 'REGISTERING') and slot_at <> $2 limit 1`,
-    [TOURNAMENT_KIND_SIT_AND_GO, new Date(slotAtMs).toISOString()]);
-  if (pending) return null;
   const rules = normalizeTournamentRules(fresh.rulesTemplate);
   const opensAtMs = slotAtMs - fresh.registrationMinutes * 60_000;
   await insertTournament(tx, {
@@ -323,7 +335,9 @@ export async function payoutTournament(tx, { tournamentId }, deps = {}) {
   for (const a of allocation) {
     const e = byParticipant.get(a.participantId);
     if (!e) throw tournamentError("tournament_result_mismatch", 500);
-    await tx.unsafe("update public.poker_tournament_entries set place = $2, prize_ch = $3 where id = $1", [e.id, a.place, a.prizeCh]);
+    const shared = standings.find((x) => x.participantId === a.participantId).sharedPlaces;
+    await tx.unsafe("update public.poker_tournament_entries set place = $2, shared_places = $3, prize_ch = $4 where id = $1",
+      [e.id, a.place, shared, a.prizeCh]);
     if (a.prizeCh <= 0) continue;
     const prizeKey = `tournament-prize:${tournamentId}:${a.participantId}`;
     const toHouse = e.is_bot || e.account_deleted || !e.user_id;
