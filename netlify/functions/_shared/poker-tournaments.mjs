@@ -92,7 +92,11 @@ export async function ensureNextSlot(tx) {
         where kind = $1 and slot_at = $2 and state = 'SCHEDULED' and registration_opens_at <= clock_timestamp()
           and slot_at > clock_timestamp()`,
       [TOURNAMENT_KIND_SIT_AND_GO, existing.slot_at]);
-    return new Date(existing.slot_at).toISOString();
+    // Re-check under the slot lock: it may have been cancelled while this sweep waited.
+    const [still] = await tx.unsafe(
+      "select 1 from public.poker_tournaments where kind = $1 and slot_at = $2 and state in ('SCHEDULED', 'REGISTERING') limit 1",
+      [TOURNAMENT_KIND_SIT_AND_GO, existing.slot_at]);
+    return still ? new Date(existing.slot_at).toISOString() : null;
   }
   const slotAtMs = nextSlotAtMs(await dbNow(tx), settings.cycleMinutes);
   await lockSlot(tx, slotAtMs);

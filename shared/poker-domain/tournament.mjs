@@ -114,7 +114,7 @@ function validEntrants(list) {
   const seats = new Set();
   for (const e of list) {
     if (!e || typeof e.participantId !== "string" || !e.participantId || seen.has(e.participantId)
-      || !Number.isSafeInteger(e.seatNo) || e.seatNo < 1 || seats.has(e.seatNo)) {
+      || !Number.isSafeInteger(e.seatNo) || e.seatNo < 1 || e.seatNo > 9 || seats.has(e.seatNo)) {
       throw fail("invalid_standings_input");
     }
     seen.add(e.participantId);
