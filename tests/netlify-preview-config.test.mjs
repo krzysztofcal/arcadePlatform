@@ -263,3 +263,31 @@ test('does not retry a failed Netlify write even on a transient status', async (
   assert.equal(mutations.length, 1);
   assert.deepEqual(waits, []);
 });
+
+test('empty table photo Preview defaults allow a branch-only set, rebuild and restore', async () => {
+  const inherited = { POKER_TABLE_PHOTO_ENABLED: [
+    { context: 'deploy-preview', value: '' }, { context: 'branch-deploy', value: '' }
+  ] };
+  const { run, mutations } = fixture({ inherited });
+  const request = { ...base, rule: 'tablePhoto' };
+  await run({ ...request, operation: 'set', expected: null }, app);
+  assert.deepEqual(mutations[0][2], { context: 'branch', context_parameter: branch, value: '1' });
+  assert.equal((await run({ ...rebuild, rule: 'tablePhoto' }, app)).status, 'PREVIEW_REBUILT');
+  await run({ ...request, operation: 'restore', value: null }, app);
+  assert.equal((await run(request, app)).override, 'absent');
+  assert.deepEqual(mutations.map(item => item[0]), ['PATCH', 'POST', 'DELETE']);
+});
+
+test('reject other empty settings and malformed table photo defaults before writing', async () => {
+  for (const [rule, name, context, value] of [
+    ['ugc', 'UGC_SAFETY_ENABLED', 'deploy-preview', ''],
+    ['googlePhoto', 'GOOGLE_PHOTO_IMPORT_ENABLED', 'branch-deploy', ''],
+    ['tablePhoto', 'POKER_TABLE_PHOTO_ENABLED', 'all', ''],
+    ...[' ', 'true', null].map(v => ['tablePhoto', 'POKER_TABLE_PHOTO_ENABLED', 'deploy-preview', v])
+  ]) {
+    const { run, mutations } = fixture({ inherited: { [name]: [{ context, value }] } });
+    await assert.rejects(run({ ...base, rule, operation: 'set', expected: null }, app),
+      /inherited_configuration_unconfirmed/);
+    assert.deepEqual(mutations, []);
+  }
+});
