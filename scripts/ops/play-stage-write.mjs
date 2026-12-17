@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createHash, sign } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -7,9 +8,13 @@ import { environmentFailures, ownerApproved } from '../www-release-actions.mjs';
 
 const repo = 'krzysztofcal/arcadePlatform';
 const stage = 'pl.kcswh.arcadepoker.stage';
+const policy = JSON.parse(readFileSync(new URL('./play-catalog.json',import.meta.url),'utf8'));
+const skus = ['supporter_bronze','supporter_silver','supporter_gold'];
+const excluded = new Set(['DZ','IR','KR','LY','QA','SY','YE']);
 const environment = 'google-play-stage-write';
 const owner = 'krzysztofcal';
 const root = 'https://androidpublisher.googleapis.com';
+const versionPattern = /^[0-9]{4}\/(0[1-9]|1[0-2])$/;
 const releasePath = '/tracks/internal/releases';
 const sha256 = /^[a-f0-9]{64}$/;
 function requireThat(ok, code) { if (!ok) throw new Error(code); }
@@ -24,7 +29,9 @@ export function digest(value) {
   return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
 }
 function shape(value, fields) {
-  return value && Object.keys(value).sort().join(',') === fields.split(' ').sort().join(',');
+  const expected = fields.split(' ');
+  return value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === expected.length && expected.every(key=>Object.hasOwn(value,key));
 }
 function matches(value, regex) { return typeof value === 'string' && regex.test(value); }
 function positive(n) { return Number.isSafeInteger(n) && n > 0; }
@@ -41,31 +48,48 @@ function normalizedCatalog(product) {
   const copy = structuredClone(product);
   for (const option of copy.purchaseOptions ?? []) {
     for (const config of option.regionalPricingAndAvailabilityConfigs ?? []) {
-      if (config.price) config.price = normalizedPrice(config.price);
+      requireThat(money(config.price), 'readback_money_invalid');
+      config.price = normalizedPrice(config.price);
     }
   }
   return copy;
 }
+function referencePrice(sku, price) {
+  const {currencyCode,units,nanos} = normalizedPrice(price);
+  return currencyCode === 'PLN' && units + '.' + String(nanos).padStart(9,'0') === policy.products[sku].grossPLN + '0000000';
+}
+
+export function parseInput(text) {
+  // JSON.parse silently accepts repeated keys. Each syntactic key must survive parsing.
+  const value = JSON.parse(text);
+  const keys = input => Array.from(input.matchAll(/"(?:[^"\\]|\\.)*"\s*:?/g)).filter(m=>m[0].endsWith(':')).length;
+  requireThat(keys(text) === keys(JSON.stringify(value)), 'duplicate_key');
+  return parseRequest(value);
+}
 export function parseRequest(r) {
   const format = {
     diagnose: 'operation',
-    create: 'operation sku title description region price',
+    create: 'operation sku title description region price regionsVersion',
     price: 'operation sku region from to snapshot',
     activate: 'operation sku snapshot',
     publish: 'operation runId artifactId artifactDigest aabSha256 versionCode snapshot'
   };
-  requireThat(r && Object.hasOwn(format,r.operation) && shape(r,format[r.operation]), 'request_invalid');
+  requireThat(r && typeof r.operation === 'string' && Object.hasOwn(format,r.operation) && shape(r,format[r.operation]), 'request_invalid');
   if (r.operation === 'diagnose') return r;
   if (r.operation === 'publish') {
     requireThat(positive(r.runId) && positive(r.artifactId) && positive(r.versionCode) &&
       r.versionCode <= 2100000000 && [r.artifactDigest,r.aabSha256,r.snapshot].every(x=>matches(x,sha256)), 'publish_request_invalid');
   } else {
-    requireThat(matches(r.sku, /^supporter_[a-z0-9_]{1,48}$/), 'sku_invalid');
+    requireThat(policy.stage.package === stage && skus.includes(r.sku), 'sku_invalid');
     if (r.operation === 'create') {
-      requireThat(matches(r.title,/^[^\p{C}]{1,55}$/u) && matches(r.description,/^[^\p{C}]{1,200}$/u) && matches(r.region,/^[A-Z]{2}$/) && money(r.price), 'draft_invalid');
+      requireThat(matches(r.title,/^[^\p{C}]{1,55}$/u) && matches(r.description,/^[^\p{C}]{1,200}$/u) &&
+        r.title.trim() && r.description.trim() && r.region === 'PL' && money(r.price) &&
+        referencePrice(r.sku,r.price) && matches(r.regionsVersion,versionPattern), 'draft_invalid');
     } else {
       requireThat(matches(r.snapshot,sha256), 'snapshot_invalid');
-      if (r.operation === 'price') requireThat(matches(r.region,/^[A-Z]{2}$/) && money(r.from) && money(r.to) && r.from.currencyCode === r.to.currencyCode && digest(normalizedPrice(r.from)) !== digest(normalizedPrice(r.to)), 'price_invalid');
+      if (r.operation === 'price') requireThat(matches(r.region,/^[A-Z]{2}$/) && !excluded.has(r.region) &&
+        money(r.from) && money(r.to) && (r.region !== 'PL' || referencePrice(r.sku,r.to)) &&
+        r.from.currencyCode === r.to.currencyCode && digest(normalizedPrice(r.from)) !== digest(normalizedPrice(r.to)), 'price_invalid');
     }
   }
   return r;
@@ -74,9 +98,21 @@ export function parseRequest(r) {
 function checkProduct(product, sku) {
   requireThat(product.packageName === stage && product.productId === sku && Array.isArray(product.purchaseOptions), 'product_identity_changed');
 }
+async function confirmSibling(api, sku) {
+  for (const peer of skus) {
+    if (peer === sku) continue;
+    try {
+      checkProduct(await api('GET','/oneTimeProducts/'+peer),peer);
+      return;
+    } catch (error) {
+      if (error.status !== 404 || error.providerStatus !== 'NOT_FOUND') throw error;
+    }
+  }
+  throw new Error('all_products_missing');
+}
 async function regionVersion(api, price) {
   const result = await api('POST','/pricing:convertRegionPrices',{price});
-  requireThat(matches(result.regionVersion?.version,/^[0-9]{4}\/[0-9]{2}$/), 'regions_version_unconfirmed');
+  requireThat(shape(result.regionVersion,'version') && matches(result.regionVersion.version,versionPattern), 'regions_version_unconfirmed');
   return result.regionVersion;
 }
 export async function diagnosePrice(api) {
@@ -87,7 +123,8 @@ export async function diagnosePrice(api) {
   const results = {};
   for (const [phase,run] of calls) {
     try {
-      await run();
+      const result = await run();
+      if (phase === 'convert_region_prices') results.regionsVersion = result.version;
       results[phase] = 'ok';
     } catch (error) {
       results[phase] = Number.isInteger(error?.status) ? 'http_' + error.status : 'unconfirmed';
@@ -112,8 +149,14 @@ export async function writeThenRead(write, read, accepted) {
   return result;
 }
 export async function catalog(r,api) {
+  parseRequest(r);
+  requireThat(['create','price','activate'].includes(r.operation),'unsupported_catalog_operation');
   const path = '/oneTimeProducts/' + r.sku;
-  const read = () => api('GET',path);
+  const read = async () => {
+    const product = await api('GET',path);
+    requireThat(product && typeof product === 'object','product_read_unconfirmed');
+    return product;
+  };
   const initial = await read().catch(error => {
     if (r.operation === 'create' && error.status === 404 && error.providerStatus === 'NOT_FOUND') return null;
     throw error;
@@ -124,18 +167,37 @@ export async function catalog(r,api) {
   let version;
   if (r.operation === 'create') {
     requireThat(initial === null,'product_already_exists');
+    // A package-level 404 alone cannot prove that a single SKU is missing.
+    await confirmSibling(api,r.sku);
     const config = {regionCode:r.region,availability:'AVAILABLE',price:r.price};
     expected = {packageName:stage,productId:r.sku,listings:[{languageCode:'pl-PL',title:r.title,description:r.description}],
       purchaseOptions:[{purchaseOptionId:'buy',buyOption:{},regionalPricingAndAvailabilityConfigs:[config]}]};
     version = await regionVersion(api,r.price);
-    request = {...expected};
+    requireThat(version.version === r.regionsVersion,'regions_version_changed');
+    request = structuredClone(expected);
+    expected.regionsVersion = version;
+    expected.purchaseOptions[0].state = 'DRAFT';
   } else {
     checkProduct(initial,r.sku);
     requireThat(digest(initial) === r.snapshot,'snapshot_changed');
     expected = structuredClone(initial);
-    const options = expected.purchaseOptions.filter(option => option.purchaseOptionId === 'buy' && option.buyOption);
-    requireThat(options.length === 1,'buy_option_unconfirmed');
-    const [option] = options;
+    const [option] = expected.purchaseOptions;
+    requireThat(expected.purchaseOptions.length === 1 &&
+      shape(option,'purchaseOptionId buyOption state regionalPricingAndAvailabilityConfigs') &&
+      option.purchaseOptionId === 'buy' && ['ACTIVE','DRAFT','INACTIVE'].includes(option.state) &&
+      option.buyOption && typeof option.buyOption === 'object' && !Array.isArray(option.buyOption) &&
+      Object.entries(option.buyOption).every(([key,v])=>['legacyCompatible','multiQuantityEnabled'].includes(key) && typeof v === 'boolean'),
+    'buy_option_unconfirmed');
+    const configs = option.regionalPricingAndAvailabilityConfigs;
+    requireThat(Array.isArray(configs) && new Set(configs.map(x=>x.regionCode)).size === configs.length &&
+      configs.every(x=>shape(x,'regionCode availability price') && matches(x.regionCode,/^[A-Z]{2}$/) && money(x.price) &&
+        ['AVAILABLE','NO_LONGER_AVAILABLE'].includes(x.availability) &&
+        (!activation || !excluded.has(x.regionCode) || x.availability === 'NO_LONGER_AVAILABLE')), 'region_unconfirmed');
+    requireThat(shape(initial.regionsVersion,'version') && matches(initial.regionsVersion.version,versionPattern), 'regions_version_unconfirmed');
+    requireThat(Array.isArray(initial.listings) && initial.listings.some(x=>x.languageCode === 'pl-PL') &&
+      new Set(initial.listings.map(x=>x.languageCode)).size === initial.listings.length &&
+      initial.listings.every(x=>shape(x,'languageCode title description') && x.title?.trim() && x.description?.trim()),
+    'product_listings_unconfirmed');
     if (activation) {
       requireThat(option.state === 'DRAFT','buy_option_not_draft');
       option.state = 'ACTIVE';
@@ -144,19 +206,19 @@ export async function catalog(r,api) {
       requireThat(regions.length === 1 && money(regions[0].price) && digest(normalizedPrice(regions[0].price)) === digest(normalizedPrice(r.from)),'previous_price_changed');
       regions[0].price = r.to;
       version = initial.regionsVersion;
-      requireThat(matches(version?.version,/^[0-9]{4}\/[0-9]{2}$/), 'regions_version_unconfirmed');
-      requireThat(Array.isArray(initial.listings) && initial.listings.length > 0,'product_listings_unconfirmed');
       request = {packageName:stage,productId:r.sku,listings:initial.listings,
         purchaseOptions:expected.purchaseOptions.map(({ state, ...writable }) => writable)};
     }
   }
+  const polish = expected.purchaseOptions[0].regionalPricingAndAvailabilityConfigs.find(x=>x.regionCode === 'PL');
+  requireThat(polish?.availability === 'AVAILABLE' && referencePrice(r.sku,polish.price),'polish_reference_required');
   // Recheck the approved state directly before the mutation.
   let current;
   try { current = await read(); } catch (error) {
     if (r.operation !== 'create' || error.status !== 404 || error.providerStatus !== 'NOT_FOUND') throw error;
     current = null;
   }
-  requireThat(digest(current) === digest(initial),'snapshot_changed');
+  requireThat(r.operation === 'create' ? current === null : digest(current) === r.snapshot,'snapshot_changed');
   await writeThenRead(
     () => activation ? api('POST',path + '/purchaseOptions:batchUpdateStates',{
       requests:[{activatePurchaseOptionRequest:{packageName:stage,productId:r.sku,purchaseOptionId:'buy'}}]
@@ -164,15 +226,7 @@ export async function catalog(r,api) {
       updateMask:r.operation === 'create' ? 'listings,purchaseOptions' : 'purchaseOptions',
       regionsVersion:version,allowMissing:r.operation === 'create'}]}),
     read,
-    result => {
-      if (r.operation !== 'create') return digest(normalizedCatalog(result)) === digest(normalizedCatalog(expected));
-      const option = result.purchaseOptions?.[0];
-      return result.packageName === stage && result.productId === r.sku &&
-        digest(result.listings) === digest(expected.listings) && result.purchaseOptions.length === 1 &&
-        option.purchaseOptionId === 'buy' && option.state === 'DRAFT' && option.buyOption &&
-        digest(normalizedCatalog(result).purchaseOptions[0].regionalPricingAndAvailabilityConfigs) ===
-        digest(normalizedCatalog(expected).purchaseOptions[0].regionalPricingAndAvailabilityConfigs);
-    }
+    result => digest(normalizedCatalog(result)) === digest(normalizedCatalog(expected))
   );
 }
 export function verifyRelease(state,r) {
@@ -366,12 +420,14 @@ async function main(mode) {
     return;
   }
   await gate();
-  const request = parseRequest(JSON.parse(process.env.PLAY_REQUEST));
+  const request = parseInput(process.env.PLAY_REQUEST);
   const hash = digest(request);
   if (mode === 'preflight') {
     if (request.operation === 'publish') await signedArtifact(request,false);
     await appendFile(process.env.GITHUB_OUTPUT,'digest='+hash+'\n');
     await appendFile(process.env.GITHUB_STEP_SUMMARY,'## OWNER approval for Arcade Poker Stage\n\n' +
+      'Keep Algeria, Iran, South Korea, Libya, Qatar, Syria and Yemen excluded on every track. ' +
+      'Do not appeal without a Korean GRAC rating.\n\n' +
       'SHA-256 `'+hash+'`\n\n```json\n'+JSON.stringify(request,null,2)+'\n```\n');
     return;
   }
