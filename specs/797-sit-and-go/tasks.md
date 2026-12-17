@@ -19,7 +19,7 @@
 ## PR B — client (Claude, contract in plan.md)
 - [x] T012 Per the contract: lobby card (countdown, register/unregister with request keys, errors), Arcade Hub strip (HTTP, refresh every 15 s while visible), cash-table leave dialog at start, table tournament bar, banners and dealer lines per `tournament_event`, result screen from `finished` or `me.lastResult`, notifications category, PL/EN.
 
-- [ ] T012a Dealer voice lines (Kokoro): "Blinds are going up", "We are on the bubble", "Final two", "We have a winner" with `mobile/poker/audio/build-dealer-voice.mjs` and the table cue map. PR B shows them as text in the banner.
+- [x] T012a Dealer voice lines (Kokoro): "Blinds are going up", "We are on the bubble", "Final two", "We have a winner" with `mobile/poker/audio/build-dealer-voice.mjs` and the table cue map. Android plays accepted events once. WWW keeps the banner text.
 
 ## Rollout (each with OWNER GO)
 - [ ] T013 Stage DB apply; WS Preview; non-financial Stage checks.

@@ -298,6 +298,7 @@ function createHarness(options = {}){
       },
       matchMedia(){ return motionQuery; },
       MobilePokerAudio: options.audio,
+      PokerSitGo: options.sitgo,
       getComputedStyle(node){ return node.style; },
       setInterval(fn){
         intervalTimers.push(fn);
@@ -7481,3 +7482,55 @@ test('supporter badge reconciles per occupant across snapshots, patches, avatar 
   assert.equal(seatBadges(spectator).length, 0, 'connection reset clears supporter badges');
 });
 
+async function tournamentVoiceHarness(){
+  const { audio, ws, harness } = await heroTableHarness({ sitgo: {
+    applyTableEvent: event => event.cue, applyTableView(){}, noteServerTime(){},
+    fetchSummary: async () => null
+  } });
+  const tournament = { tournamentId: 't1' };
+  const frame = heroActionFrame('hero-hand', 2);
+  frame.payload.tournament = tournament;
+  ws.onSnapshot(frame);
+  const announce = cue => ws.onTournament({ type: 'tournament_event', payload: { ...tournament, cue } });
+  return { audio, ws, harness, announce };
+}
+
+test('dealer voice: tournament milestones and blinds play in order across hands without muting card effects', async () => {
+  const { audio, ws, harness, announce } = await tournamentVoiceHarness();
+  announce('dealerBubble');
+  announce('dealerBlindsUp');
+  ws.onSnapshot(heroActionFrame('next', 3));
+  assert.deepEqual(audio.voices, ['dealer_bubble']);
+  assert.ok(audio.plays.includes('card_shuffle'));
+  harness.advanceTime(1600);
+  ws.onSnapshot(heroActionFrame('again', 4));
+  assert.deepEqual(audio.voices, ['dealer_bubble', 'dealer_blinds_up']);
+  harness.advanceTime(2200);
+  ws.onSnapshot(heroActionFrame('later', 5));
+  assert.equal(audio.voices.at(-1), 'dealer_dealing_cards');
+  announce('dealerHeadsUp');
+  announce('dealerWinner');
+  harness.advanceTime(1600);
+  assert.deepEqual(audio.voices.slice(-2), ['dealer_heads_up', 'dealer_winner']);
+});
+
+test('dealer voice: pending announcements expire on hide, disconnect or tournament change', async () => {
+  for (const reason of ['hide', 'disconnect', 'change']){
+    const { audio, ws, harness, announce } = await tournamentVoiceHarness();
+    announce('dealerHeadsUp');
+    announce('dealerBlindsUp');
+    if (reason === 'hide'){
+      harness.setDocumentHidden(true);
+      harness.fireDocumentEvent('visibilitychange');
+      harness.setDocumentHidden(false);
+    } else if (reason === 'disconnect'){
+      ws.onStatus('closed', { code: 1006 });
+    } else {
+      const frame = heroActionFrame('hero-hand', 3);
+      frame.payload.tournament = { tournamentId: 't2' };
+      ws.onSnapshot(frame);
+    }
+    harness.advanceTime(2000);
+    assert.deepEqual(audio.voices, ['dealer_heads_up'], reason);
+  }
+});

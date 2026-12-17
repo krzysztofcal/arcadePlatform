@@ -11,7 +11,7 @@ function load({ lang = "en", fetchImpl } = {}) {
     crypto: { getRandomValues: (a) => { for (let i = 0; i < a.length; i += 1) a[i] = i * 7; return a; } },
     SupabaseAuthBridge: { getAccessToken: async () => "jwt" },
   };
-  const context = { window, document: { hidden: false, addEventListener() {} }, fetch: async (url, init) => { sent.push(JSON.parse(init.body || "null")); return fetchImpl(init); }, setInterval: () => 0, clearInterval() {}, setTimeout, Date, Math, JSON, Promise, Uint8Array };
+  const context = { window, document: { hidden: false, getElementById: () => null, addEventListener() {} }, fetch: async (url, init) => { sent.push(JSON.parse(init.body || "null")); return fetchImpl(init); }, setInterval: () => 0, clearInterval() {}, setTimeout, Date, Math, JSON, Promise, Uint8Array };
   vm.runInNewContext(fs.readFileSync(new URL("../js/poker-sitgo.js", import.meta.url), "utf8"), context);
   return { api: window.PokerSitGo, sent };
 }
@@ -64,4 +64,15 @@ test("register sends the chosen start with a fresh key and retries a 503 once wi
   await api.register();
   const later = sent.filter(Boolean);
   assert.equal(later.length, 2, "no next start after refresh: nothing is sent");
+});
+
+test("only fresh tournament announcements request a dealer cue once", () => {
+  const { api } = load();
+  for (const [kind, cue] of Object.entries({
+    blinds_up: "dealerBlindsUp", bubble: "dealerBubble", heads_up: "dealerHeadsUp", finished: "dealerWinner"
+  })) {
+    const event = { tournamentId: "t1", eventId: kind, kind, blinds: { sb: 10, bb: 20 } };
+    assert.equal(api.applyTableEvent(event), cue);
+    assert.equal(api.applyTableEvent(event), undefined);
+  }
 });

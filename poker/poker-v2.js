@@ -4920,12 +4920,16 @@
     dealerFlop: { cues: ['dealer_flop'], gapMs: 1000, voice: true },
     dealerTurn: { cues: ['dealer_turn'], gapMs: 1000, voice: true },
     dealerRiver: { cues: ['dealer_river'], gapMs: 1000, voice: true },
-    dealerAllIn: { cues: ['dealer_all_in'], gapMs: 4000, voice: true }
+    dealerAllIn: { cues: ['dealer_all_in'], gapMs: 4000, voice: true },
+    dealerBlindsUp: { cues: ['dealer_blinds_up'], gapMs: 1000, voice: true },
+    dealerBubble: { cues: ['dealer_bubble'], gapMs: 1000, voice: true },
+    dealerHeadsUp: { cues: ['dealer_heads_up'], gapMs: 1000, voice: true },
+    dealerWinner: { cues: ['dealer_winner'], gapMs: 1000, voice: true }
   };
   var DEALER_STREET = { 0: 'dealerFlop', 3: 'dealerTurn', 4: 'dealerRiver' };
   var tableCueAt = {};
   var tableCueTurn = {};
-  // Pending cues die with their visuals: clearCardFx() (status change, hide, new hand) cancels all of
+  // Pending hand cues die with their visuals. A new hand, status change or hide cancels all of
   // them; settlement cues also follow the settlement animation's own generation.
   var tableCueGeneration = 0;
 
@@ -4940,12 +4944,42 @@
     if (audio && typeof audio.preload === 'function') audio.preload(Object.keys(TABLE_CUES).reduce(function(all, kind){ return all.concat(TABLE_CUES[kind].cues); }, []));
   }
 
+  // Tournament announcements belong to the table and survive a new hand. Android replaces
+  // the current voice on every voice call. Allow 1200 ms for speech plus 400 ms for decoding.
+  var tournamentVoices = [];
+  var tournamentVoiceTimer = null;
+
+  function clearTournamentVoices(){
+    window.clearTimeout(tournamentVoiceTimer);
+    tournamentVoiceTimer = null;
+    tournamentVoices.length = 0;
+  }
+
+  function playNextTournamentVoice(){
+    tournamentVoiceTimer = null;
+    var audio = tableAudio();
+    if (!tournamentVoices.length) return;
+    if (!audio || typeof audio.voice !== 'function' || document.hidden || state.reconnectGate || !state.wsReady){
+      clearTournamentVoices();
+      return;
+    }
+    audio.voice(tournamentVoices.shift());
+    tournamentVoiceTimer = window.setTimeout(playNextTournamentVoice, 1600);
+  }
+
+  function queueTournamentVoice(kind){
+    if (!tableAudio() || document.hidden || state.reconnectGate || !state.wsReady) return;
+    // applyTableEvent already rejects stale events and duplicate event IDs.
+    tournamentVoices.push(TABLE_CUES[kind].cues[0]);
+    if (tournamentVoiceTimer === null) playNextTournamentVoice();
+  }
+
   // Schedules one cue in step with its visual. Repeats of a kind closer than its gap are dropped and
   // variants alternate; a cue whose hand or table is gone by then stays silent.
   function playTableCue(kind, delayMs){
     var audio = tableAudio();
     var spec = TABLE_CUES[kind];
-    if (!audio || !spec) return;
+    if (!audio || !spec || (spec.voice && !delayMs && tournamentVoiceTimer !== null)) return;
     var delay = Math.max(0, delayMs || 0);
     var at = Date.now() + delay;
     if (tableCueAt[kind] != null && Math.abs(at - tableCueAt[kind]) < spec.gapMs) return;
@@ -4960,7 +4994,7 @@
       if (generation !== tableCueGeneration || (spec.settlement && settlementGeneration !== settlementAnimationGeneration)) return;
       if (state.handId !== handId || state.tableId !== cueTableId || state.reconnectGate || document.hidden) return;
       if (!spec.voice) audio.play(cue);
-      else if (typeof audio.voice === 'function') audio.voice(cue);
+      else if (tournamentVoiceTimer === null && typeof audio.voice === 'function') audio.voice(cue);
     };
     if (delay) window.setTimeout(fire, delay);
     else fire();
@@ -5079,6 +5113,11 @@
 
   // keepCues: only the visuals go (reduced motion switched on); scheduled sounds stay eligible.
   function clearCardFx(resetClaims, keepCues){
+    if (!keepCues) clearTournamentVoices();
+    clearHandFx(resetClaims, keepCues);
+  }
+
+  function clearHandFx(resetClaims, keepCues){
     if (!keepCues) tableCueGeneration += 1;
     cardFxTimers.forEach(function(timer){ window.clearTimeout(timer); });
     cardFxTimers = [];
@@ -5090,7 +5129,7 @@
   function claimCardTransitions(previous, next, eligible){
     var key = JSON.stringify([next.tableId, next.viewerId, next.viewerSeat, next.handId]);
     if (key !== cardFxClaims.key){
-      clearCardFx(true);
+      clearHandFx(true);
       cardFxClaims.key = key;
     }
     var transitions = [];
@@ -8238,6 +8277,7 @@
       var wasOut = currentPlayerStatus() === 'OUT_OF_CHIPS';
       mergeSnapshot(payload, frame);
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'tournament')){
+        if (state.tournament && state.tournament.tournamentId !== payload.tournament?.tournamentId) clearTournamentVoices();
         state.tournament = payload.tournament || null;
         if (window.PokerSitGo) window.PokerSitGo.applyTableView(state.tournament, { userId: state.currentUserId }, snapshot && snapshot.ts);
       }
@@ -8299,7 +8339,10 @@
       onTournament: function(frame){
         if (gen !== liveModeGeneration || !window.PokerSitGo || !frame) return;
         if (frame.type === 'tournament_event'){
-          if (state.tournament && frame.payload && frame.payload.tournamentId === state.tournament.tournamentId) window.PokerSitGo.applyTableEvent(frame.payload, frame.ts);
+          if (state.tournament && frame.payload && frame.payload.tournamentId === state.tournament.tournamentId) {
+            var dealerCue = window.PokerSitGo.applyTableEvent(frame.payload, frame.ts);
+            if (dealerCue) queueTournamentVoice(dealerCue);
+          }
           return;
         }
         if (frame.type === 'tournament_started') handleTournamentStarted(frame.payload);

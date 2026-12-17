@@ -17,7 +17,11 @@ export const DEALER_LINES = {
   dealer_flop: 'The flop.',
   dealer_turn: 'The turn.',
   dealer_river: 'The river.',
-  dealer_all_in: 'All in!'
+  dealer_all_in: 'All in!',
+  dealer_blinds_up: 'Blinds are going up.',
+  dealer_bubble: 'We are on the bubble.',
+  dealer_heads_up: 'Final two.',
+  dealer_winner: 'We have a winner!'
 };
 const PEAK_DBFS = -3;
 const SILENCE = 0.01;
