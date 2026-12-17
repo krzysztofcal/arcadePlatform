@@ -1,0 +1,25 @@
+# Tasks: Scheduled Sit & Go (#797)
+
+## PR A1 — data and money (Claude)
+- [ ] T001 Pure domain module `shared/poker-domain/tournament.mjs`: rules validation, level at elapsed time, places from pre-hand stacks (ties share), prize allocation (integer split, remainder to lowest seat), next slot time. Fundamental tests.
+- [ ] T002 Migration: `poker_tournaments`, `poker_tournament_entries`, `poker_tournament_requests`, `private.tournament_settings` (off, seeded rules), tx types `TOURNAMENT_ENTRY|REFUND|PRIZE`, `lifecycle_kind 'TOURNAMENT'`, RLS/service_role, production manifest entry, `check-db-migrations`.
+- [ ] T003 SQL/JS helpers under the slot lock: ensure slot, register, unregister (request keys), cancel with refunds, start (bot funding, seats, table row), finish result, payout, close marker. Tests on PGlite including double requests and concurrent register/unregister/start.
+- [ ] T004 Ledger guard: refuse `TABLE_BUY_IN`/`TABLE_CASH_OUT` for `TOURNAMENT` tables in the shared ledger write. Test.
+- [ ] T005 Codex review; PR A1.
+
+## PR A2 — runtime (Claude)
+- [ ] T006 Start transaction: under the slot lock, fund bot entries from `POKER_BOT_BANKROLL`, write seats and start stacks, create the `TOURNAMENT` table (no `POKER_TABLE` escrow) and state, set `RUNNING`; any failure rolls the whole start back; after `start_grace_seconds` without a successful start the slot is cancelled with refunds (each parallel table is started or cancelled on its own with `cancelTournament`; `cancelSlot` only for maintenance and switch-off). WS scheduler sweep (ensure/open/start/cancel overdue, hold/drain aware) and materialization after commit.
+- [ ] T007 Tournament table mode: level changes between hands, no sit-out/ejection, timeout auto-actions, eliminations written with the settled hand, time limit, finish/payout/close recovery; `tournament` in table snapshots; `tournament_event` frames.
+- [ ] T008 Netlify `poker-tournaments` exactly per the contract (caching, auth, errors); lobby_snapshot `tournaments`; `tournament_started`; entrant seat recognition on join/resume, refusal of cash join/rebuy with `tournament_table`.
+- [ ] T009 Release gate key `tournamentsUnsettled`; hold exemption for running tournaments; drain cancels registrations.
+- [ ] T010 Missions/achievements flag for tournament hands.
+- [ ] T010a Call `handleTournamentAccountDeletion` (A1: refund while not started, even after the start time; mark `account_deleted` while running/finishing) from the deletion worker before the account row is released; tests for races with start and payout.
+- [ ] T011 Tests incl. WS restart mid-tournament and payout recovery; Codex review; PR A2.
+
+## PR B — client (Codex, parallel, contract in plan.md)
+- [ ] T012 Per the contract: lobby card (countdown, register/unregister with request keys, errors), Arcade Hub strip (HTTP, refresh every 15 s while visible), cash-table leave dialog at start, table tournament bar, banners and dealer lines per `tournament_event`, result screen from `finished` or `me.lastResult`, notifications category, PL/EN.
+
+## Rollout (each with OWNER GO)
+- [ ] T013 Stage DB apply; WS Preview; non-financial Stage checks.
+- [ ] T014 Funded Stage QA (separate OWNER GO).
+- [ ] T015 Production migration equivalent; WS release; WWW release; enable.
