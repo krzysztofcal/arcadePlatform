@@ -1,6 +1,6 @@
 # Feature Specification: Scheduled Sit & Go tournaments
 
-**Feature Branch**: `797-sit-and-go` | **Created**: 2026-12-17 | **Status**: Draft (OWNER product decisions at the end)
+**Feature Branch**: `797-sit-and-go` | **Created**: 2026-12-17 | **Status**: Approved by the OWNER 2026-12-17 (all product questions: recommended answers)
 **Input**: Issue #797 and the OWNER decisions of 2026-10-24 (6-max Sit & Go, bots fill missing seats after about a minute, real people first) and 2026-12-17 (tournaments start on a fixed cycle every few minutes and are announced in the lobby and Arcade Hub so they catch attention).
 
 ## Why
@@ -36,6 +36,9 @@ When the tournament ends, the top places receive CH from the prize pool, once, a
 1. Prizes are paid exactly once per tournament even after a server restart or reconnect; the total paid never exceeds the pool.
 2. My CH history shows the entry fee and the prize as separate lines.
 
+### User Story 3b — Clear tournament information at the table (Priority: P1)
+The table shows a tournament bar: level, current blinds, time to the next level and the next blinds; players left, average stack and the prize table on tap. When a new level starts (always between hands) a banner shows "Blinds up: 60/120" and the dealer says "Blinds are going up". With 3 players left (one away from the prizes) a banner shows "One more out and you're in the money"; at heads-up the dealer says "Final two"; at the end "We have a winner". A busted player sees "You finished 4th" with "Next tournament in 06:20 · Register".
+
 ### User Story 4 — Attention: announcements (Priority: P2)
 About a minute before the start, players in the Poker lobby or the Arcade Hub see an in-app notice ("Sit & Go starts in 1:00 · Register"), and registered players see "Your tournament starts in 1:00". These live in the in-app notifications (#802) as a **Tournaments** category that can be muted. No push or e-mail in V1.
 
@@ -51,9 +54,10 @@ About a minute before the start, players in the Poker lobby or the Arcade Hub se
 - **FR-002**: Only signed-in, active accounts with enough CH and a non-restricted access class can register. Registration and unregistration are idempotent; the entry fee moves from the player's CH into the tournament's prize pool through the CH ledger, never as a direct balance change.
 - **FR-003**: A tournament table has 6 seats. At the start, seats are filled by registered people first and bots for the rest; a tournament with no people does not run. Bots are full participants until they bust; they are never replaced by people.
 - **FR-004**: Tournament chips are separate from CH: hands move only tournament chips; nobody can cash out in the middle. CH moves only on registration, refund and final prizes.
-- **FR-005**: Blinds rise on a fixed schedule (Q4). The duration is bounded: after the time limit no new hand starts, the hand in progress is finished, and the final order is by chip count (equal stacks share).
+- **FR-005**: Blinds rise on a fixed schedule with gentle steps (about 25–50% per level, never doubling) (Q4, plan.md). No ante in V1 (the engine has none; see plan.md). The duration is bounded: after the time limit no new hand starts, the hand in progress is finished, and the final order is by chip count (equal stacks share).
 - **FR-006**: Final standing is by order of elimination (several players busting in one hand are ordered by their chip count at the start of that hand, larger first; equal stacks share the places and split their prizes evenly). Prizes per Q3, paid once.
 - **FR-007**: Absent players keep their seat, are dealt in and pay blinds, and act by the normal turn timeout (check or fold); they are never sat out or removed during a tournament.
+- **FR-008a**: The table shows the tournament bar, level-change banner, money-bubble banner, result screen and dealer lines from User Story 3b; dealer lines are generated with the existing Kokoro voice pipeline (`mobile/poker/audio/build-dealer-voice.mjs`).
 - **FR-008**: The lobby card, the Arcade Hub strip and the table show the live state; announcements go through the #802 notifications as a mutable **Tournaments** category.
 - **FR-009**: Tournament hands count for missions and achievements per Q7.
 - **FR-010**: PL/EN; JSP-compatible ES5, one CSS line per selector, `klog`, app dialogs; additive API and WS frames; reuse the existing Sit & Go artwork (`poker/assets/lobby/sitgo-v2.webp`).
@@ -70,11 +74,11 @@ About a minute before the start, players in the Poker lobby or the Arcade Hub se
 - **SC-002**: A tournament with at least one person always ends within the time limit plus one hand, with a winner (or shared first place at the limit).
 - **SC-003**: 14 days after Production enable: (a) daily share of players who played at least one tournament hand among all players who played any hand; (b) among players whose first tournament was in the first 7 days of the period, the share who played another one within 7 days. Aggregates only.
 
-## OWNER product questions — recommended answers
+## OWNER product questions — recommended answers (all approved 2026-12-17)
 1. **How often**: every 10 minutes, all day. Alternative: every 15 or 30 minutes, or only in evening hours.
 2. **Registration**: opens 5 minutes before the start, closes at the start; unregistering before the start returns the entry in full.
 3. **Entry and prizes**: entry **100 CH** (the lowest tier, so almost everyone can play); pool = 6 × entry = 600 CH; **1st 65% (390 CH), 2nd 35% (210 CH)**. A bot's entry comes from the existing bot bankroll and a bot's prize goes back to it. Alternative: a free tournament (freeroll) funded by the house with a smaller prize, or a guaranteed pool.
-4. **Speed**: starting stack 1,500 tournament chips, blinds start at 10/20 and rise every 3 minutes; a typical tournament takes about 15–25 minutes, with a hard limit of 40 minutes.
+4. **Speed**: starting stack 1,500 tournament chips, blinds start at 10/20 and rise every 3 minutes with gentle steps (no ante in V1); a typical tournament takes about 20–30 minutes (measured hand time on Production ≈ 41 s), with a hard limit of 40 minutes.
 5. **Leaving during the tournament**: the seat stays and the player is auto-folded until they come back or bust; leaving never returns the entry.
 6. **Bots**: play like the bots at cash tables; they are not labelled differently in tournaments. Alternative: a stronger "tournament" bot style later.
 7. **Missions and achievements**: tournament hands count like normal hands for missions (hands played, wins) and for achievements, except those based on CH amounts (big pot, net win), which use only cash tables.
@@ -84,3 +88,9 @@ About a minute before the start, players in the Poker lobby or the Arcade Hub se
 11. **Changing your mind**: a player who unregisters before the start may register again for the same tournament (paying the entry again).
 12. **Playing several things at once**: one tournament at a time — you can register for the next tournament only after your current one ended for you (you busted or it finished). Being at a cash table is allowed; at the start of your tournament the app asks you to leave the cash table (normal Leave) or you are auto-folded at the tournament until you come over.
 13. **Prize of a deleted account**: if a player deletes their account during a tournament, their prize is not paid and goes to the house (bot bankroll); other players' places and prizes do not change.
+
+## Competitive check (2026-12-17)
+- 3-minute levels match the current turbo standard (PokerStars, 2026: turbo 3 min, regular 6 min, smaller increases per level).
+- 65/35 for 6-max is common (some rooms 70/30).
+- 75 big blinds at the start is a classic turbo; hyper-turbos use ~25 BB and 2-minute levels.
+- Random prize multipliers (Spin & Go style) are deliberately excluded: Google Play already classifies the app as simulated gambling.
