@@ -167,6 +167,7 @@ run("node", ["tests/public-profile-xp.e2e.test.mjs"], "public-profile-xp-e2e");
 run("node", ["tests/public-profile-ui.contract.test.mjs"], "public-profile-ui-contract");
 run("node", ["tests/mobile-legal-packaging.test.mjs"], "mobile-legal-packaging");
 run("node", ["tests/app-api-contract.test.mjs"], "app-api-contract");
+run("node", ["tests/poker-referrals.behavior.test.mjs"], "poker-referrals-behavior");
 run("node", ["tests/poker-missions.behavior.test.mjs"], "poker-missions-behavior");
 run("node", ["tests/poker-achievements.behavior.test.mjs"], "poker-achievements-behavior");
 run("node", ["tests/poker-tournament-domain.behavior.test.mjs"], "poker-tournament-domain-behavior");

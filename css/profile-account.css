@@ -244,3 +244,10 @@ body.page-account:has(#accountPanel:not([hidden])) .xp-header{margin:0 0 10px!im
 #bonusCampaignList .profile-daily{grid-template-columns:36px minmax(0,1fr) auto;column-gap:8px;padding:12px 10px}
 #welcomeBonusPanel .account-bonus__btn{padding:0 10px}
 }
+
+.invite-card{display:grid;gap:12px;padding:18px;margin-block:12px;min-width:0;}
+.invite-card[hidden],.invite-card [hidden],#inviteNoticeSetting[hidden]{display:none!important;}
+.invite-card p,.invite-card h2{margin:0;line-height:1.55;}
+.invite-card input{box-sizing:border-box;width:100%;min-width:0;padding:10px;border:1px solid var(--bd);background:var(--bg2);color:var(--tx);border-radius:8px;}
+#inviteActions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;}
+#inviteManual{padding:0;}

@@ -198,7 +198,37 @@ test('production native PKCE callback uses HTTPS App Link, rejects Stage scheme,
     setTimeout
   });
 
+  const invite = 'https://play.kcswh.pl/invite#ref=' + 'v'.repeat(22);
+  const invitations = [];
+  window.PokerReferrals = { open(url) { invitations.push(url); } };
+  window.Capacitor.Plugins.App.getLaunchUrl = async () => ({ url: invite });
   ready();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  listeners.appUrlOpen({ url: invite });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(invitations, [invite, invite], 'cold and warm app links stay separate from auth');
+  assert.equal(exchangeCount, 0);
+  assert.equal(JSON.stringify([klogEntries, ...storage.values()]).includes('v'.repeat(22)), false);
+
+  // A warm link on a table must not navigate or trigger auth. Consume once when Account boots.
+  const referrals = window.PokerReferrals;
+  delete window.PokerReferrals;
+  window.location.pathname = '/poker/table-v2.html';
+  listeners.appUrlOpen({ url: invite + '&code=invalid' });
+  listeners.appUrlOpen({ url: invite });
+  listeners.appUrlOpen({ url: invite.replace('v'.repeat(22), 'z'.repeat(22)) });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(navigated, false);
+  assert.equal(exchangeCount, 0);
+  assert.equal([...storage.values()].join().includes('https:'), false);
+  window.PokerReferrals = referrals;
+  window.location.pathname = '/account.html';
+  ready();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  ready();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(invitations, [invite, invite, invite]);
+  assert.equal(JSON.stringify([klogEntries, ...storage.values()]).includes('v'.repeat(22)), false);
 
   // Verify redirectTo is the Production HTTPS callback
   assert.equal(window.MobilePoker.redirectTo, 'https://play.kcswh.pl/app/auth/callback');

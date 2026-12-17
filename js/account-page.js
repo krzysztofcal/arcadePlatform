@@ -1768,8 +1768,10 @@
     });
   }
 
+  var signupInProgress = false;
   function handleSignUp(e){
     e.preventDefault();
+    if (signupInProgress) return;
     if (deletionReceivedOwnerId) resetDeletionAttempt();
     var email = nodes.signUpEmail && nodes.signUpEmail.value ? nodes.signUpEmail.value.trim() : '';
     var password = nodes.signUpPass && nodes.signUpPass.value ? nodes.signUpPass.value : '';
@@ -1800,6 +1802,7 @@
     }
 
     setStatus(t('creatingAccount', 'Creating your account...'), 'info');
+    signupInProgress = true;
     auth.signUp(email, password).then(function(res){
       var user = res && res.data && res.data.user ? res.data.user : null;
       var session = res && res.data && res.data.session ? res.data.session : null;
@@ -1815,7 +1818,7 @@
     }).catch(function(err){
       var msg = err && err.message ? String(err.message) : t('signUpError', 'Could not sign up. Please try again.');
       setStatus(msg, 'error');
-    });
+    }).finally(function(){ signupInProgress = false; });
   }
 
   function showPasswordReset(show){
@@ -2462,6 +2465,7 @@
     window.addEventListener('hashchange', function(){ deletionLinkFocused = false; focusDeletionLink(); });
     window.addEventListener('arcadeConsentChanged', renderPrivacyAnalyticsRow);
     hydrateUser();
+    window.PokerReferrals?.mount();
 
     doc.addEventListener('chips:tx-complete', function(){ loadChips(true); });
     doc.addEventListener('xmas:claim-egg', function(){ triggerXmasEggClaim(); });

@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <script src="/js/referrals.js"></script>
   <script src="/js/api-url.js" defer></script>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -96,6 +97,7 @@
             <legend data-i18n="noticePreferences">Notify me on this device</legend>
             <label><input type="checkbox" value="missions"><span data-i18n="noticeMissions">Missions and rewards</span></label>
             <label><input type="checkbox" value="daily"><span data-i18n="dailyBonus">Daily Bonus</span></label>
+            <label id="inviteNoticeSetting" hidden><input type="checkbox" value="referrals"><span data-i18n="inviteReward">Invitation bonus</span></label>
             <label><input type="checkbox" value="stakes"><span data-i18n="noticeStakes">New stakes</span></label>
           </fieldset>
           <p class="sub" id="noticeStorage" hidden data-i18n="noticeStorage">Settings apply only until you leave this page.</p>
@@ -284,6 +286,23 @@
     </section>
 
     <section id="pokerBonusView" class="lobby-subview" aria-labelledby="dailyTitle" hidden>
+      <section class="card invite-card" id="inviteBindStatus" aria-live="polite" hidden>
+        <span id="inviteMessage"></span>
+        <button type="button" class="btn sm gh" id="inviteRetry" data-i18n="inviteRetry" hidden>Retry invitation</button>
+      </section>
+      <section id="invitePanel" class="card invite-card" aria-labelledby="inviteTitle" hidden>
+        <h2 class="h2" id="inviteTitle" data-i18n="inviteTitle">Invite a player</h2>
+        <p id="inviteStats"></p>
+        <p class="sub" id="inviteOffer" data-i18n="inviteRules"></p>
+        <p class="sub" id="invitePaused" data-i18n="invitePaused" hidden></p>
+        <p id="inviteCap" data-i18n="inviteCap" hidden></p>
+        <div id="inviteActions" hidden>
+          <input id="inviteUrl" type="text" readonly data-i18n-aria="inviteLink" aria-label="Invitation link">
+          <button type="button" class="btn sm gold" id="inviteShare" data-i18n="inviteShare">Share</button>
+          <button type="button" class="btn sm gh" id="inviteCopy" data-i18n="inviteCopy">Copy link</button>
+          <span id="inviteResult" role="status"></span>
+        </div>
+      </section>
       <section id="missionCard" class="card poker-daily-bonus-card" aria-labelledby="missionTitle" hidden>
         <div class="mission-heading">
           <h2 class="h1" id="missionTitle" data-i18n="missionTitle">Daily missions</h2>

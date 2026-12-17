@@ -260,6 +260,10 @@
   }
 
   function signInWithGoogle(){
+    return window.PokerReferrals ? window.PokerReferrals.signup('google', startGoogleSignIn) : startGoogleSignIn();
+  }
+
+  function startGoogleSignIn(){
     authCallbackError = null;
     var client = getClient();
     // #1300: the Production APK uses native Credential Manager + signInWithIdToken (no browser callback).
@@ -313,7 +317,8 @@
     var payload = { email: email, password: password };
     var emailRedirectTo = getAuthRedirectTo();
     if (emailRedirectTo) payload.options = { emailRedirectTo: emailRedirectTo };
-    return client.auth.signUp(payload);
+    function start(){ return client.auth.signUp(payload); }
+    return window.PokerReferrals ? window.PokerReferrals.signup('email', start, email) : start();
   }
 
   function requestPasswordReset(email){

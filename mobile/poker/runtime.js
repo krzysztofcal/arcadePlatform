@@ -170,6 +170,41 @@
     }
   }
   var exchanging = false;
+  var invitePrefix = config.apiOrigin + '/invite#ref=';
+  var deferredInvite = 'mobilePokerInvite:' + config.apiOrigin;
+  var inviteLifetime = 15 * 60 * 1000;
+
+  function deferredCode(consume){
+    try {
+      var raw = sessionStorage.getItem(deferredInvite);
+      if (consume) sessionStorage.removeItem(deferredInvite);
+      var saved = JSON.parse(raw);
+      var age = Date.now() - saved?.time;
+      if (age >= 0 && age < inviteLifetime && typeof saved.code === 'string' && /^[A-Za-z0-9_-]{22}$/.test(saved.code)){
+        return invitePrefix + saved.code;
+      }
+    } catch (_err){}
+    return null;
+  }
+
+  function handleUrl(value, launch){
+    if (typeof value === 'string' && value.startsWith(config.apiOrigin + '/invite')){
+      if (!value.startsWith(invitePrefix) || !/^[A-Za-z0-9_-]{22}$/.test(value.slice(invitePrefix.length))) return;
+      // getLaunchUrl repeats on each document load. Never replay a declined invitation.
+      try {
+        if (launch && sessionStorage.getItem('mobilePokerInviteSeen')) return;
+        sessionStorage.setItem('mobilePokerInviteSeen', '1');
+        if (exchanging || googleSigningIn) return;
+        if (window.PokerReferrals) window.PokerReferrals.open(value);
+        else {
+          // A table or legal document stays in place. Keep only the first valid code until Account or lobby.
+          if (!deferredCode(false)) sessionStorage.setItem(deferredInvite, JSON.stringify({code:value.slice(invitePrefix.length), time:Date.now()}));
+        }
+      } catch (_err){}
+      return;
+    }
+    callback(value);
+  }
   async function callback(value){
     if (exchanging) return;
     try {
@@ -288,9 +323,11 @@
       // A code handed over from another page wins: it holds the existing guard until its exchange starts.
       if (pendingCode) exchanging = true;
       var urlOpened = false;
-      app.addListener('appUrlOpen', function(event){ urlOpened = true; setTimeout(function(){ callback(event.url); }, 0); });
+      var deferred = window.PokerReferrals && deferredCode(true);
+      if (deferred && !pendingCode) setTimeout(function(){ if (!urlOpened) handleUrl(deferred, false); }, 0);
+      app.addListener('appUrlOpen', function(event){ urlOpened = true; setTimeout(function(){ handleUrl(event.url, false); }, 0); });
       if (pendingCode) setTimeout(function(){ exchanging = false; callback(bound.redirectTo + '?code=' + encodeURIComponent(pendingCode)); }, 0);
-      else app.getLaunchUrl().then(function(result){ if (result && result.url) setTimeout(function(){ if (!urlOpened) callback(result.url); }, 0); }).catch(function(){ klog('mobile:launch_url_failed'); });
+      else app.getLaunchUrl().then(function(result){ if (result && result.url) setTimeout(function(){ if (!urlOpened) handleUrl(result.url, true); }, 0); }).catch(function(){ klog('mobile:launch_url_failed'); });
       app.addListener('backButton', function(){
         if (window.PokerOffline && window.PokerOffline.cancelDialog && window.PokerOffline.cancelDialog()) return;
         var dialog = document.querySelector('dialog[open]');

@@ -193,3 +193,46 @@ test('fold settlement keeps a single winning pot for installed clients and expos
   }
   assert.deepEqual(nextState.handSettlement.payouts, { a: 18, b: 4 });
 });
+
+test('referrals: public discovery, strict methods, input, auth and rate limits', async () => {
+  const {createReferralHandler} = await import('../netlify/functions/poker-referrals.mjs');
+  let admissions = false;
+  const handler = createReferralHandler({
+    origin:ORIGIN, verify:async()=>({valid:false}), allow:async event=>event.httpMethod==='GET',
+    beginSql:fn=>fn({unsafe:async()=>[{admissions}]})
+  });
+  const call = (httpMethod, body, headers={origin:ORIGIN}) => handler({httpMethod,body:JSON.stringify(body),headers});
+  for (const withToken of [false,true]) {
+    const throttled=createReferralHandler({origin:ORIGIN,verify:async()=>({valid:true,userId:'test'}),
+      allow:async(event,id)=>withToken && !id,beginSql:()=>{throw new Error('unexpected database use');}});
+    assert.equal((await throttled({httpMethod:'GET',headers:withToken?{authorization:'Bearer test'}:{}})).statusCode,429);
+  }
+  const get = await call('GET');
+  assert.equal(get.headers['cache-control'],'no-store');
+  assert.deepEqual(JSON.parse(get.body),{enabled:false});
+  admissions=true;
+  assert.deepEqual(JSON.parse((await call('GET')).body),{enabled:true});
+  assert.equal((await call('GET',null,{origin:'https://invalid.invalid'})).statusCode,403);
+  assert.equal((await call('OPTIONS')).statusCode,204);
+  assert.equal((await call('DELETE')).statusCode,405);
+  const intent={action:'intent',code:'x'.repeat(22)};
+  assert.equal((await call('POST',{...intent,userId:'other'})).statusCode,400);
+  assert.equal((await call('POST',{...intent,code:'bad'})).statusCode,400);
+  assert.equal((await call('POST',intent)).statusCode,429);
+  const preparation={action:'prepare',ticket:'a'.repeat(43),email:'test@example.test'};
+  assert.equal((await call('POST',preparation)).statusCode,429);
+  assert.equal((await call('POST',{...preparation,email:'bad'})).statusCode,400);
+  const bind={httpMethod:'POST',headers:{origin:ORIGIN},body:JSON.stringify({action:'bind',ticket:'a'.repeat(43)})};
+  assert.equal((await createReferralHandler({origin:ORIGIN,allow:async()=>true})(bind)).statusCode,401);
+  for (const allowIp of [false,true]) {
+    const order=[];
+    const limited=createReferralHandler({origin:ORIGIN,
+      allow:async(event,id)=>{order.push(id?'account':'ip');return !id && allowIp;},
+      verify:async()=>{order.push('verify');return {valid:true,userId:'test'};},
+      beginSql:()=>{throw new Error('unexpected database use');}});
+    const response=await limited({...bind,headers:{authorization:'Bearer test'}});
+    assert.equal(response.statusCode,429);
+    assert.deepEqual(order,allowIp?['ip','verify','account']:['ip']);
+  }
+  assert.equal((await call('GET',null,{authorization:'Bearer invalid'})).statusCode,401);
+});

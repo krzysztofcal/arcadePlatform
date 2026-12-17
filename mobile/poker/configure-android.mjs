@@ -30,7 +30,14 @@ export function configureManifest(xml, channel) {
   if (xml.includes('arcadepoker-stage') || xml.includes('android:host="play.kcswh.pl"')) {
     throw new Error('Callback already configured');
   }
-  const filter = callbackIntentFilter(channel);
+  // Only the Production app has a verified HTTPS host. Stage uses manual entry for its pinned Preview.
+  const invite = channel === 'production' ? `<intent-filter android:autoVerify="true">
+  <action android:name="android.intent.action.VIEW" />
+  <category android:name="android.intent.category.DEFAULT" />
+  <category android:name="android.intent.category.BROWSABLE" />
+  <data android:scheme="https" android:host="play.kcswh.pl" android:path="/invite" />
+</intent-filter>\n` : '';
+  const filter = invite + callbackIntentFilter(channel);
   if (!xml.includes('</activity>')) {
     throw new Error('Android template activity missing');
   }
@@ -633,6 +640,7 @@ import com.getcapacitor.WebViewListener;`);
         registerPlugin(PokerAudioPlugin.class);
         registerPlugin(PokerAnalyticsPlugin.class);
         registerPlugin(PokerGoogleSignInPlugin.class);
+        registerPlugin(PokerInvitePlugin.class);
         registerPlugin(PokerDiagnosticsPlugin.class);
         super.onCreate(savedInstanceState);
         getWindow().getDecorView().setBackgroundColor(android.graphics.Color.rgb(10, 15, 20));
@@ -695,7 +703,7 @@ import com.getcapacitor.WebViewListener;`);
   if (billing) activity = activity.replace('        registerPlugin(PokerDiagnosticsPlugin.class);',
     '        registerPlugin(PokerDiagnosticsPlugin.class);\n        registerPlugin(PokerSupportBillingPlugin.class);');
   await writeFile(activityFile, activity);
-  const plugins = ['PokerAudioPlugin', 'PokerAnalyticsPlugin', 'PokerGoogleSignInPlugin', 'PokerDiagnosticsPlugin'];
+  const plugins = ['PokerAudioPlugin', 'PokerAnalyticsPlugin', 'PokerGoogleSignInPlugin', 'PokerInvitePlugin', 'PokerDiagnosticsPlugin'];
   if (billing) {
     plugins.push('PokerSupportBillingPlugin', 'PlayCheckoutFence');
     if (channel === 'stage') plugins.push('PlayBillingPreviewTarget');
