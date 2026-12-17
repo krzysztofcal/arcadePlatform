@@ -53,9 +53,9 @@ test('draft creation and activation are distinct and never retry an ambiguous wr
   let writes = 0;
   let rejection = false;
   const api = async (method,path,body) => {
-    if (path.endsWith('pricing:convertRegionPrices')) return {regionVersion:{version:'2022/02'}};
+    if (path.endsWith('pricing:convertRegionPrices')) return {regionVersion:{version:'2026/01'}};
     if (method === 'GET') {
-      if (path.endsWith('supporter_silver')) return {...product,productId:'supporter_silver'};
+      if (path.endsWith('supporter_gold')) return {...product,productId:'supporter_gold'};
       if (!state) throw Object.assign(new Error('missing'),{status:404,providerStatus:'NOT_FOUND'});
       return state;
     }
@@ -71,7 +71,7 @@ test('draft creation and activation are distinct and never retry an ambiguous wr
     }
     return {};
   };
-  await catalog({operation:'create',sku:product.productId,title:'Bronze',description:'Badge',region:'PL',price:price.to},api);
+  await catalog({operation:'create',sku:product.productId,title:'Bronze',description:'Badge',region:'PL',price:price.to,regionsVersion:'2026/01'},api);
   assert.equal(state.purchaseOptions[0].state,'DRAFT');
   const activate = {operation:'activate',sku:product.productId,snapshot:digest(state)};
   rejection = true;
@@ -107,7 +107,7 @@ test('normalizes omitted zero money fields and rejects nulls or equivalent price
   let state = structuredClone(product);
   const api = async (method,path,body) => {
     if (method === 'GET') return state;
-    if (path.endsWith('pricing:convertRegionPrices')) return {regionVersion:{version:'2022/02'}};
+    if (path.endsWith('pricing:convertRegionPrices')) return {regionVersion:{version:'2026/01'}};
     state.purchaseOptions = structuredClone(body.requests[0].oneTimeProduct.purchaseOptions);
     state.purchaseOptions[0].state='ACTIVE';
     delete state.purchaseOptions[0].regionalPricingAndAvailabilityConfigs[1].price.nanos;
@@ -154,6 +154,8 @@ test('writer diagnostic reports the blocked phase and cannot send a catalog muta
     ['GET','/oneTimeProducts/supporter_bronze'],['POST','/pricing:convertRegionPrices']
   ]);
   assert.throws(()=>parseRequest({operation:'diagnose',sku:'another_sku'}));
+  const ok = await diagnosePrice(async method=>method === 'GET' ? product : {regionVersion:product.regionsVersion});
+  assert.equal(ok.regionsVersion,'2026/01');
 });
 
 test('price refuses a missing product regionsVersion before posting', async () => {
@@ -223,7 +225,7 @@ test('Stage reconciles a lost response once and refuses an unexpected readback',
 });
 
 test('Stage creation requires explicit absence on both reads', async () => {
-  const request = {operation:'create',sku:product.productId,title:'Bronze',description:'Badge',region:'PL',price:price.to};
+  const request = {operation:'create',sku:product.productId,title:'Bronze',description:'Badge',region:'PL',price:price.to,regionsVersion:'2026/01'};
   for (const invalidRead of [1,2]) {
     let reads = 0;
     await assert.rejects(catalog(request,async (method,path)=>{
@@ -234,5 +236,30 @@ test('Stage creation requires explicit absence on both reads', async () => {
       throw Object.assign(new Error('missing'),{status:404,providerStatus:'NOT_FOUND'});
     }),/product_read_unconfirmed/);
     assert.equal(reads,invalidRead);
+  }
+});
+
+test('creation requires an identified sibling and the approved regions version before mutation', async () => {
+  const request = {operation:'create',sku:product.productId,title:'Bronze',description:'Badge',
+    region:'PL',price:price.to,regionsVersion:'2026/01'};
+  const {regionsVersion, ...missing} = request;
+  assert.throws(()=>parseRequest(missing),/request_invalid/);
+  assert.throws(()=>parseRequest({...request,regionsVersion:'2026/13'}),/draft_invalid/);
+  for (const [scenario,reason] of [['absent',/all_products_missing/],['denied',/forbidden/],
+    ['wrong',/product_identity_changed/],['version',/regions_version_changed/]]) {
+    const calls = [];
+    await assert.rejects(catalog(request,async (method,path)=>{
+      calls.push(path);
+      if (path === '/pricing:convertRegionPrices') return {regionVersion:{version:'2026/02'}};
+      assert.equal(method,'GET');
+      if (path.endsWith('supporter_silver')) {
+        if (scenario === 'denied') throw Object.assign(new Error('forbidden'),{status:403});
+        if (scenario === 'wrong') return product;
+        if (scenario === 'version') return {...product,productId:'supporter_silver'};
+      }
+      throw Object.assign(new Error('missing'),{status:404,providerStatus:'NOT_FOUND'});
+    }),reason);
+    assert.equal(calls.includes('/oneTimeProducts/supporter_gold'),scenario === 'absent');
+    assert.equal(calls.includes('/pricing:convertRegionPrices'),scenario === 'version');
   }
 });

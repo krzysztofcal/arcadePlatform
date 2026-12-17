@@ -10,14 +10,18 @@ Configure `google-play-stage-write` with sole required reviewer `krzysztofcal`, 
 
 ## Dispatch
 
+Keep Algeria, Iran, South Korea, Libya, Qatar, Syria and Yemen excluded on every track. Do not appeal without a Korean GRAC rating.
+
 Build a request using the fields below and dispatch from `main` through the approved App launcher. Put no secrets in the request or run summary.
 
 | Operation | Exact fields besides `operation` |
 | --- | --- |
-| `create` | `sku`, `title`, `description`, `region`, `price` (one Polish listing and one regional Buy option in Draft) |
+| `create` | `sku`, `title`, `description`, `region`, `price`, `regionsVersion` (one Polish listing and one regional Buy option in Draft) |
 | `price` | `sku`, `region`, `from`, `to`, `snapshot` (one region, same currency) |
 | `activate` | `sku`, `snapshot` (one Draft Buy option) |
 | `publish` | `runId`, `artifactId`, `artifactDigest`, `aabSha256`, `versionCode`, `snapshot` |
+
+Before creation, use the separately OWNER-approved `{"operation":"diagnose"}` request below. Copy the validated `regionsVersion` string from the successful conversion result (YYYY/MM) into the create request. Confirm it in the approval summary. Creation requires an explicit missing product response and one identified sibling. Only a sibling's explicit 404 NOT_FOUND permits checking the other sibling. A changed conversion version stops the operation before mutation and requires fresh review.
 
 For price and activation, compute the snapshot of the complete current product using `node scripts/ops/play-stage-write.mjs snapshot /oneTimeProducts/supporter_bronze` on the VPS. For release use `snapshot /tracks/internal/releases`. The local command uses the existing read-only Stage principal and does not print credentials. Google Money represents amounts as `currencyCode`, string `units`, and integer `nanos`. The historical Bronze test price is superseded. Only `supporter_bronze`, `supporter_silver` and `supporter_gold` are eligible. Their resulting Polish prices must be PLN 9.99, 19.99 and 29.99 respectively. Creation requires PL only and a confirmed sibling product. Price edits retain currency and coverage. Use the exact single-product raw snapshot for price or activation, never the phone digest. See [catalog limits](play-catalog.md) for exclusions and verification. After propagation verify the formatted price from the app installed through Play with a Polish Play profile.
 

@@ -338,6 +338,8 @@ def owner_plan(offer, products):
 
 
 def display_review(offer, plan):
+    print("Keep Algeria, Iran, South Korea, Libya, Qatar, Syria and Yemen excluded on every track.")
+    print("Do not appeal without a Korean GRAC rating.")
     print("PRIVATE OWNER review. Check exact listings, gross prices, markets and merchandising in Console.")
     print(json.dumps({k: v for k, v in offer.items() if k != "regions"}, ensure_ascii=False, indent=2))
     for code, (availability, price) in sorted(offer["regions"].items()):

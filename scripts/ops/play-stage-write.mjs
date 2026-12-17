@@ -14,6 +14,7 @@ const excluded = new Set(['DZ','IR','KR','LY','QA','SY','YE']);
 const environment = 'google-play-stage-write';
 const owner = 'krzysztofcal';
 const root = 'https://androidpublisher.googleapis.com';
+const versionPattern = /^[0-9]{4}\/(0[1-9]|1[0-2])$/;
 const releasePath = '/tracks/internal/releases';
 const sha256 = /^[a-f0-9]{64}$/;
 function requireThat(ok, code) { if (!ok) throw new Error(code); }
@@ -68,7 +69,7 @@ export function parseInput(text) {
 export function parseRequest(r) {
   const format = {
     diagnose: 'operation',
-    create: 'operation sku title description region price',
+    create: 'operation sku title description region price regionsVersion',
     price: 'operation sku region from to snapshot',
     activate: 'operation sku snapshot',
     publish: 'operation runId artifactId artifactDigest aabSha256 versionCode snapshot'
@@ -83,7 +84,7 @@ export function parseRequest(r) {
     if (r.operation === 'create') {
       requireThat(matches(r.title,/^[^\p{C}]{1,55}$/u) && matches(r.description,/^[^\p{C}]{1,200}$/u) &&
         r.title.trim() && r.description.trim() && r.region === 'PL' && money(r.price) &&
-        referencePrice(r.sku,r.price), 'draft_invalid');
+        referencePrice(r.sku,r.price) && matches(r.regionsVersion,versionPattern), 'draft_invalid');
     } else {
       requireThat(matches(r.snapshot,sha256), 'snapshot_invalid');
       if (r.operation === 'price') requireThat(matches(r.region,/^[A-Z]{2}$/) && !excluded.has(r.region) &&
@@ -97,9 +98,21 @@ export function parseRequest(r) {
 function checkProduct(product, sku) {
   requireThat(product.packageName === stage && product.productId === sku && Array.isArray(product.purchaseOptions), 'product_identity_changed');
 }
+async function confirmSibling(api, sku) {
+  for (const peer of skus) {
+    if (peer === sku) continue;
+    try {
+      checkProduct(await api('GET','/oneTimeProducts/'+peer),peer);
+      return;
+    } catch (error) {
+      if (error.status !== 404 || error.providerStatus !== 'NOT_FOUND') throw error;
+    }
+  }
+  throw new Error('all_products_missing');
+}
 async function regionVersion(api, price) {
   const result = await api('POST','/pricing:convertRegionPrices',{price});
-  requireThat(shape(result.regionVersion,'version') && matches(result.regionVersion.version,/^[0-9]{4}\/(0[1-9]|1[0-2])$/), 'regions_version_unconfirmed');
+  requireThat(shape(result.regionVersion,'version') && matches(result.regionVersion.version,versionPattern), 'regions_version_unconfirmed');
   return result.regionVersion;
 }
 export async function diagnosePrice(api) {
@@ -110,7 +123,8 @@ export async function diagnosePrice(api) {
   const results = {};
   for (const [phase,run] of calls) {
     try {
-      await run();
+      const result = await run();
+      if (phase === 'convert_region_prices') results.regionsVersion = result.version;
       results[phase] = 'ok';
     } catch (error) {
       results[phase] = Number.isInteger(error?.status) ? 'http_' + error.status : 'unconfirmed';
@@ -154,12 +168,12 @@ export async function catalog(r,api) {
   if (r.operation === 'create') {
     requireThat(initial === null,'product_already_exists');
     // A package-level 404 alone cannot prove that a single SKU is missing.
-    const peer = skus.find(key=>key !== r.sku);
-    checkProduct(await api('GET','/oneTimeProducts/'+peer),peer);
+    await confirmSibling(api,r.sku);
     const config = {regionCode:r.region,availability:'AVAILABLE',price:r.price};
     expected = {packageName:stage,productId:r.sku,listings:[{languageCode:'pl-PL',title:r.title,description:r.description}],
       purchaseOptions:[{purchaseOptionId:'buy',buyOption:{},regionalPricingAndAvailabilityConfigs:[config]}]};
     version = await regionVersion(api,r.price);
+    requireThat(version.version === r.regionsVersion,'regions_version_changed');
     request = structuredClone(expected);
     expected.regionsVersion = version;
     expected.purchaseOptions[0].state = 'DRAFT';
@@ -179,7 +193,7 @@ export async function catalog(r,api) {
       configs.every(x=>shape(x,'regionCode availability price') && matches(x.regionCode,/^[A-Z]{2}$/) && money(x.price) &&
         ['AVAILABLE','NO_LONGER_AVAILABLE'].includes(x.availability) &&
         (!activation || !excluded.has(x.regionCode) || x.availability === 'NO_LONGER_AVAILABLE')), 'region_unconfirmed');
-    requireThat(shape(initial.regionsVersion,'version') && matches(initial.regionsVersion.version,/^[0-9]{4}\/(0[1-9]|1[0-2])$/), 'regions_version_unconfirmed');
+    requireThat(shape(initial.regionsVersion,'version') && matches(initial.regionsVersion.version,versionPattern), 'regions_version_unconfirmed');
     requireThat(Array.isArray(initial.listings) && initial.listings.some(x=>x.languageCode === 'pl-PL') &&
       new Set(initial.listings.map(x=>x.languageCode)).size === initial.listings.length &&
       initial.listings.every(x=>shape(x,'languageCode title description') && x.title?.trim() && x.description?.trim()),
@@ -412,6 +426,8 @@ async function main(mode) {
     if (request.operation === 'publish') await signedArtifact(request,false);
     await appendFile(process.env.GITHUB_OUTPUT,'digest='+hash+'\n');
     await appendFile(process.env.GITHUB_STEP_SUMMARY,'## OWNER approval for Arcade Poker Stage\n\n' +
+      'Keep Algeria, Iran, South Korea, Libya, Qatar, Syria and Yemen excluded on every track. ' +
+      'Do not appeal without a Korean GRAC rating.\n\n' +
       'SHA-256 `'+hash+'`\n\n```json\n'+JSON.stringify(request,null,2)+'\n```\n');
     return;
   }
