@@ -31,3 +31,18 @@ test("endpoint: public GET is cacheable without me; authenticated GET is private
   assert.equal((await off(ev("GET"))).statusCode, 404);
 });
 
+
+test("endpoint: without the tournament migration GET says off and POST is not_enabled", async () => {
+  const missing = async () => { throw Object.assign(new Error('relation "private.tournament_settings" does not exist'), { code: "42P01" }); };
+  const handler = createPokerTournamentsHandler({
+    env: { CHIPS_ENABLED: "1", XP_CORS_ALLOW: ORIGIN },
+    allowUserRequest: async () => true,
+    verifySupabaseJwt: async () => ({ valid: true, userId: "11111111-1111-4111-8111-111111111111" }),
+    beginSql: async (fn) => fn({ unsafe: async () => [] }),
+    readTournamentSummary: missing,
+  });
+  const pub = await handler(ev("GET"));
+  assert.equal(pub.statusCode, 200); assert.equal(pub.headers["cache-control"], "public, max-age=60");
+  assert.equal(JSON.parse(pub.body).enabled, false);
+  assert.equal((await handler(ev("GET", { auth: "good" }))).headers["cache-control"], "private, no-store");
+});

@@ -63,6 +63,13 @@ export function createPokerTournamentsHandler(deps = {}) {
       return reply(400, { error: "invalid_request" });
     } catch (error) {
       const code = error?.code;
+      // A database without the tournament migration: tournaments are simply off (no error, no log per request).
+      if (code === "42P01" || code === "3F000") {
+        if (event.httpMethod === "GET") {
+          return reply(200, { enabled: false, serverTime: new Date().toISOString(), next: null }, hasAuth ? "private, no-store" : "public, max-age=60");
+        }
+        return reply(404, { error: "not_enabled" });
+      }
       if (code === "unauthorized") return reply(401, { error: "unauthorized" });
       if (PUBLIC_CODES.has(code) && Number.isInteger(error?.status)) return reply(error.status, { error: code });
       klog("poker_tournaments_failed", { code: code || "error" });
