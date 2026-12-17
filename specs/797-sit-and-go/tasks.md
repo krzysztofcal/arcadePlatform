@@ -8,15 +8,16 @@
 - [ ] T005 Codex review; PR A1.
 
 ## PR A2 — runtime (Claude)
-- [ ] T006 WS scheduler sweep (ensure/open/start/cancel overdue, hold/drain aware) and materialization after start.
+- [ ] T006 Start transaction: under the slot lock, fund bot entries from `POKER_BOT_BANKROLL`, write seats and start stacks, create the `TOURNAMENT` table (no `POKER_TABLE` escrow) and state, set `RUNNING`; any failure rolls the whole start back; after `start_grace_seconds` without a successful start the slot is cancelled with refunds (all parallel tables of the slot are decided independently). WS scheduler sweep (ensure/open/start/cancel overdue, hold/drain aware) and materialization after commit.
 - [ ] T007 Tournament table mode: level changes between hands, no sit-out/ejection, timeout auto-actions, eliminations written with the settled hand, time limit, finish/payout/close recovery; `tournament` in table snapshots; `tournament_event` frames.
-- [ ] T008 Netlify `poker-tournaments` (GET public/me, POST register/unregister); lobby_snapshot `tournaments`; `tournament_started`.
+- [ ] T008 Netlify `poker-tournaments` exactly per the contract (caching, auth, errors); lobby_snapshot `tournaments`; `tournament_started`; entrant seat recognition on join/resume, refusal of cash join/rebuy with `tournament_table`.
 - [ ] T009 Release gate key `tournamentsUnsettled`; hold exemption for running tournaments; drain cancels registrations.
 - [ ] T010 Missions/achievements flag for tournament hands.
+- [ ] T010a Account-deletion hook under the slot lock: refund before start; mark `account_deleted` while running or finishing; tests for races with start and payout.
 - [ ] T011 Tests incl. WS restart mid-tournament and payout recovery; Codex review; PR A2.
 
 ## PR B — client (Codex, parallel, contract in plan.md)
-- [ ] T012 Lobby card with countdown/register/unregister; Arcade Hub strip; table tournament bar, banners, result screen; notifications category; dealer lines; PL/EN.
+- [ ] T012 Per the contract: lobby card (countdown, register/unregister with request keys, errors), Arcade Hub strip (HTTP, refresh every 15 s while visible), cash-table leave dialog at start, table tournament bar, banners and dealer lines per `tournament_event`, result screen from `finished` or `me.lastResult`, notifications category, PL/EN.
 
 ## Rollout (each with OWNER GO)
 - [ ] T013 Stage DB apply; WS Preview; non-financial Stage checks.
