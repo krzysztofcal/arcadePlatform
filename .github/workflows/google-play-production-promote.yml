@@ -1,0 +1,59 @@
+name: Google Play Production update
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Exact OWNER-authorized public update (compact JSON)
+        type: string
+        required: true
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+concurrency:
+  group: google-play-production-promote
+  cancel-in-progress: false
+env:
+  PLAY_REQUEST: ${{ inputs.request }}
+jobs:
+  review:
+    if: >-
+      github.repository == 'krzysztofcal/arcadePlatform' && github.ref == 'refs/heads/main'
+      && github.actor == 'arcade-code-agent[bot]' && github.actor == github.triggering_actor
+      && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      digest: ${{ steps.request.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: node --test tests/play-production-promote.test.mjs
+      - id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ops/play-production-promote.mjs review
+  submit:
+    needs: review
+    if: github.run_attempt == 1
+    environment: google-play-production-promote
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PREFLIGHT_DIGEST: ${{ needs.review.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify protected owner approval before authentication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ops/play-production-promote.mjs approved
+      - name: Submit the approved update once and reconcile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAY_PROMOTE_JSON: ${{ secrets.PLAY_PROMOTE_JSON }}
+        run: node scripts/ops/play-production-promote.mjs submit
