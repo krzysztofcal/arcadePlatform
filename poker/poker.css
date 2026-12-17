@@ -658,3 +658,33 @@ body.poker-lobby .mission-row{gap:10px;}
 body.poker-lobby .mission-line{font-size:13px;gap:6px;flex-wrap:wrap;}
 body.poker-lobby .mission-heading{flex-wrap:wrap;gap:4px 10px;}
 }
+
+/* In-app inbox shared by the browser and the bundled lobby. */
+.lobby-notices{flex:none;white-space:normal;font-size:14px}
+.lobby-notices[hidden],.lobby-notices [hidden]{display:none!important}
+.lobby-notices summary{position:relative;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;cursor:pointer;color:var(--tx);list-style:none}
+.lobby-notices summary:hover,.lobby-notices[open] summary{color:var(--ac);background:var(--glow)}
+.lobby-notices summary::-webkit-details-marker{display:none}
+.lobby-notices summary span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#noticeCount{position:absolute;top:0;right:0;min-width:18px;padding:0 4px;border-radius:12px;background:var(--ac);color:var(--ink);font:800 12px/18px Poppins,sans-serif;text-align:center;box-shadow:0 0 0 2px var(--sf)}
+.notice-panel{position:fixed;right:12px;top:calc(var(--topbar-offset) + 6px);width:min(360px,100vw - 24px);max-height:calc(100vh - var(--topbar-offset) - 92px);max-height:calc(100dvh - var(--topbar-offset) - 92px);overflow-y:auto;overscroll-behavior:contain;padding:16px;border:1px solid var(--bd);border-radius:16px;background:var(--sf);box-shadow:0 14px 36px #0008;box-sizing:border-box}
+.notice-panel h2{margin:0 0 10px;font-size:18px}
+#noticeClear{max-width:100%;height:auto;min-height:44px;white-space:normal}
+@media(max-width:600px){
+  .poker-lobby .topbar:has(#lobbyNotices:not([hidden])){padding-inline:8px;gap:6px}
+  .poker-lobby .topbar-right:has(#lobbyNotices:not([hidden])){gap:5px;max-width:calc(100% - 40px)}
+  .poker-lobby .topbar-right:has(#lobbyNotices:not([hidden])) :is(#chipBadge,#xpBadge){min-width:0;padding-inline:6px;font-size:12px}
+  .poker-lobby .topbar-right:has(#lobbyNotices:not([hidden])) #xpBadge{flex-shrink:4}
+  .poker-lobby .topbar-right:has(#lobbyNotices:not([hidden])) .xp-badge__label{display:block;overflow:hidden;text-overflow:ellipsis}
+  .poker-lobby .topbar-right:has(#lobbyNotices:not([hidden])) #chipBadge{flex:none;flex-direction:column;justify-content:center;gap:2px;height:auto;min-height:34px;max-width:45vw;font-size:11px}
+  .poker-lobby .topbar-right:has(#lobbyNotices:not([hidden])) .chip-badge__label{gap:3px}
+  .poker-lobby .topbar-right:has(#lobbyNotices:not([hidden])) :is(#chipBadgeAmount,#chipBadgePoker){min-width:0;white-space:normal;overflow-wrap:anywhere;text-align:center}
+  .poker-lobby .topbar-right:has(#lobbyNotices:not([hidden])) .avatar-menu{right:-49px;max-width:calc(100vw - 24px);white-space:normal;overflow-wrap:anywhere}
+  .poker-lobby .topbar-right:has(#lobbyNotices:not([hidden])) .avatar-shell{flex:none}
+}
+#noticeList button{width:100%;display:flex;align-items:center;gap:8px;padding:12px 0;min-height:48px;background:none;border:0;border-top:1px solid var(--bd);color:var(--tx);font:inherit;text-align:left;cursor:pointer;overflow-wrap:anywhere}
+#noticeList button::after{content:"›";margin-left:auto;font-size:20px;color:var(--ac)}
+.lobby-notices fieldset{margin:15px 0 8px;padding:0;min-width:0;border:0}
+.lobby-notices legend{padding:0;font-weight:700;color:var(--ac)}
+.lobby-notices label{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
+.lobby-notices input[type=checkbox]{width:20px;height:20px;accent-color:var(--ac);margin:0}
