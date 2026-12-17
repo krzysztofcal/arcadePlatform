@@ -27,7 +27,10 @@ test("slots are aligned to the cycle and strictly in the future", () => {
 
 test("blind levels rise every level period, expose the next level, and the last level repeats", () => {
   const start = at("2026-12-17T10:00:00Z");
-  assert.deepEqual(levelAt(rules, start, start), { level: 1, blinds: { sb: 10, bb: 20 }, nextBlinds: { sb: 15, bb: 30 }, levelEndsAtMs: start + 180_000 });
+  assert.deepEqual(levelAt(rules, start, start), { level: 1, blinds: { sb: 10, bb: 20 }, nextBlinds: { sb: 15, bb: 30 }, levelEndsAtMs: start + 180_000, timeLimitAtMs: start + 2_400_000 });
+  // Level 14 starts at 39:00; level 15 would start at 42:00, after the 40-minute limit, so it is not announced.
+  const l14 = levelAt(rules, start, start + 39 * 60_000);
+  assert.equal(l14.level, 14); assert.equal(l14.nextBlinds, null); assert.equal(l14.levelEndsAtMs, null);
   assert.equal(levelAt(rules, start, start + 179_999).level, 1);
   assert.equal(levelAt(rules, start, start + 180_000).level, 2);
   const last = levelAt(rules, start, start + 999 * 180_000);

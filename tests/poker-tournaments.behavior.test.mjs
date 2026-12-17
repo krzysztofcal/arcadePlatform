@@ -9,6 +9,11 @@ import {
 } from "../netlify/functions/_shared/poker-tournaments.mjs";
 
 const U = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+// The client sends the start time it registers for (contract): the earliest REGISTERING slot here.
+const openSlotAt = async (tx) => {
+  const [row] = await tx.unsafe("select slot_at from public.poker_tournaments where state = 'REGISTERING' order by slot_at limit 1");
+  return row ? new Date(row.slot_at).toISOString() : new Date(0).toISOString();
+};
 
 // PGlite with the tournament migration and a minimal CH ledger: balances per account, idempotent by key,
 // no negative USER balance. The real ledger's shape rules are tested separately below.
@@ -60,17 +65,17 @@ async function fixture({ users = 8, balance = 1000 } = {}) {
 test("register charges the entry once per request key, refuses a second registration and refunds on unregister", async () => {
   const f = await fixture();
   const t = await f.setOpenSlot();
-  const reg = await f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "req-aaaa-1" }, f.deps));
+  const reg = await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "req-aaaa-1" }, f.deps));
   assert.equal(reg.tournamentId, t.id);
-  const replay = await f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "req-aaaa-1" }, f.deps));
+  const replay = await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "req-aaaa-1" }, f.deps));
   assert.deepEqual(replay, reg, "same request key returns the stored result");
   assert.equal(await f.bal(U(1)), 900); assert.equal(await f.bal(escrowKey(t.id)), 100);
-  await assert.rejects(f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "req-aaaa-2" }, f.deps)), { code: "already_registered" });
+  await assert.rejects(f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "req-aaaa-2" }, f.deps)), { code: "already_registered" });
   const un = await f.run((tx) => unregisterFromTournament(tx, { userId: U(1), requestKey: "req-un-01", entryId: reg.entryId }, f.deps));
   assert.equal(un.refunded, true);
   assert.equal(await f.bal(U(1)), 1000); assert.equal(await f.bal(escrowKey(t.id)), 0);
   // An old unregister replays its result and cannot touch a newer registration (Q11 re-register pays again).
-  const again = await f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "req-aaaa-3" }, f.deps));
+  const again = await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "req-aaaa-3" }, f.deps));
   await f.run((tx) => unregisterFromTournament(tx, { userId: U(1), requestKey: "req-un-01", entryId: reg.entryId }, f.deps));
   assert.equal(await f.bal(U(1)), 900);
   const [row] = (await f.db.query("select attempt, state from public.poker_tournament_entries where id = $1", [again.entryId])).rows;
@@ -82,23 +87,35 @@ test("a 7th person opens a parallel table with its own escrow; insufficient fund
   const t = await f.setOpenSlot();
   await f.db.query("update public.chips_accounts set balance = 50 where user_id = $1", [U(8)]);
   const regs = [];
-  for (let i = 1; i <= 7; i += 1) regs.push(await f.run((tx) => registerForTournament(tx, { userId: U(i), requestKey: `r-${i}-xxxxxx` }, f.deps)));
+  for (let i = 1; i <= 7; i += 1) regs.push(await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(i), requestKey: `r-${i}-xxxxxx` }, f.deps)));
   assert.equal(new Set(regs.slice(0, 6).map((r) => r.tournamentId)).size, 1);
   assert.notEqual(regs[6].tournamentId, t.id);
   assert.equal(await f.bal(escrowKey(t.id)), 600); assert.equal(await f.bal(escrowKey(regs[6].tournamentId)), 100);
-  await assert.rejects(f.run((tx) => registerForTournament(tx, { userId: U(8), requestKey: "r-8-xxxxxx" }, f.deps)), { code: "insufficient_funds" });
+  await assert.rejects(f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(8), requestKey: "r-8-xxxxxx" }, f.deps)), { code: "insufficient_funds" });
   // Registration closes at the slot time (DB clock), even while the state still says REGISTERING.
   await f.setOpenSlot(-1);
-  await assert.rejects(f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "r-late-xxxx" }, f.deps)), { code: "tournament_closed" });
+  await assert.rejects(f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "r-late-xxxx" }, f.deps)), { code: "tournament_closed" });
+});
+
+test("register charges only for the start time the player chose; an old unregister key cannot cancel another entry", async () => {
+  const f = await fixture();
+  const t = await f.setOpenSlot();
+  await assert.rejects(f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "w-1-xxxxxx", slotAt: "2020-01-01T00:00:00.000Z" }, f.deps)), { code: "tournament_closed" });
+  assert.equal(await f.bal(U(1)), 1000);
+  const a = await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "w-2-xxxxxx" }, f.deps));
+  await f.run((tx) => unregisterFromTournament(tx, { userId: U(1), requestKey: "w-un-xxxxx", entryId: a.entryId }, f.deps));
+  const b = await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "w-3-xxxxxx" }, f.deps));
+  await assert.rejects(f.run((tx) => unregisterFromTournament(tx, { userId: U(1), requestKey: "w-un-xxxxx", entryId: b.entryId }, f.deps)), { code: "request_key_reused" });
+  assert.equal(await f.bal(U(1)), 900);
 });
 
 test("registration is refused while paused for a release or when the switch is off", async () => {
   const f = await fixture();
   await f.setOpenSlot();
   await f.db.exec("update private.tournament_runtime set registration_paused = true");
-  await assert.rejects(f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "req-pause-1" }, f.deps)), { code: "tournament_on_hold" });
+  await assert.rejects(f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "req-pause-1" }, f.deps)), { code: "tournament_on_hold" });
   await f.db.exec("update private.tournament_runtime set registration_paused = false; update private.tournament_settings set enabled = false");
-  await assert.rejects(f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "req-off-01" }, f.deps)), { code: "not_enabled" });
+  await assert.rejects(f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "req-off-01" }, f.deps)), { code: "not_enabled" });
 });
 
 test("slot times must be whole seconds", async () => {
@@ -110,7 +127,7 @@ test("slot times must be whole seconds", async () => {
 test("cancelling a slot refunds every person once and is idempotent", async () => {
   const f = await fixture();
   const t = await f.setOpenSlot();
-  for (let i = 1; i <= 3; i += 1) await f.run((tx) => registerForTournament(tx, { userId: U(i), requestKey: `c-${i}-xxxxxx` }, f.deps));
+  for (let i = 1; i <= 3; i += 1) await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(i), requestKey: `c-${i}-xxxxxx` }, f.deps));
   const first = await f.run((tx) => cancelSlot(tx, { slotAt: t.slot_at, reason: "maintenance" }, f.deps));
   const second = await f.run((tx) => cancelSlot(tx, { slotAt: t.slot_at, reason: "maintenance" }, f.deps));
   assert.deepEqual(first, { cancelled: 1, refunded: 3 }); assert.deepEqual(second, { cancelled: 0, refunded: 0 });
@@ -121,7 +138,7 @@ test("cancelling a slot refunds every person once and is idempotent", async () =
 test("payout pays the immutable result once, shares tied places, sends bot and deleted-account prizes to the house, and empties the escrow", async () => {
   const f = await fixture();
   const t = await f.setOpenSlot();
-  for (let i = 1; i <= 4; i += 1) await f.run((tx) => registerForTournament(tx, { userId: U(i), requestKey: `p-${i}-xxxxxx` }, f.deps));
+  for (let i = 1; i <= 4; i += 1) await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(i), requestKey: `p-${i}-xxxxxx` }, f.deps));
   // Two bots fund their entries from the bankroll (as the start transaction will do).
   for (const seat of [5, 6]) {
     await f.db.query(`insert into public.poker_tournament_entries(tournament_id, kind, slot_at, bot_id, is_bot, entry_tx_key)
@@ -162,7 +179,7 @@ test("payout refuses a result that does not match the entries (swapped seats, mi
   // This test feeds several bad results to one tournament; the immutability trigger (tested separately) is off here.
   await f.db.exec("alter table public.poker_tournaments disable trigger poker_tournaments_guard_trg");
   const t = await f.setOpenSlot();
-  for (let i = 1; i <= 2; i += 1) await f.run((tx) => registerForTournament(tx, { userId: U(i), requestKey: `m-${i}-xxxxxx` }, f.deps));
+  for (let i = 1; i <= 2; i += 1) await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(i), requestKey: `m-${i}-xxxxxx` }, f.deps));
   await f.db.query("update public.poker_tournament_entries set seat_no = case when user_id = $2 then 1 else 2 end where tournament_id = $1", [t.id, U(1)]);
   const e = (await f.db.query("select participant_id::text p, seat_no from public.poker_tournament_entries where tournament_id = $1 order by seat_no", [t.id])).rows;
   for (const standings of [
@@ -181,7 +198,7 @@ test("payout refuses entries without a seat and results that contradict places p
   // This test feeds several bad results to one tournament; the immutability trigger (tested separately) is off here.
   await f.db.exec("alter table public.poker_tournaments disable trigger poker_tournaments_guard_trg");
   const t = await f.setOpenSlot();
-  for (let i = 1; i <= 3; i += 1) await f.run((tx) => registerForTournament(tx, { userId: U(i), requestKey: `z-${i}-xxxxxx` }, f.deps));
+  for (let i = 1; i <= 3; i += 1) await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(i), requestKey: `z-${i}-xxxxxx` }, f.deps));
   const e = (await f.db.query("select participant_id::text p, user_id from public.poker_tournament_entries where tournament_id = $1 order by created_at", [t.id])).rows;
   const ok = [
     { participantId: e[0].p, seatNo: 1, place: 1, sharedPlaces: 1 },
@@ -206,7 +223,7 @@ test("payout refuses entries without a seat and results that contradict places p
 test("one pending slot at a time and one pending registration per person, even after a cycle change", async () => {
   const f = await fixture();
   const t = await f.setOpenSlot(240);
-  await f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "y-1-xxxxxx" }, f.deps));
+  await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "y-1-xxxxxx" }, f.deps));
   await f.db.exec("update private.tournament_settings set cycle_minutes = 1");
   const kept = await f.run((tx) => ensureNextSlot(tx));
   assert.equal(new Date(kept).getTime(), new Date(t.slot_at).getTime(), "the existing pending slot is kept, no competing one");
@@ -219,7 +236,7 @@ test("one pending slot at a time and one pending registration per person, even a
   await f.db.query(`insert into public.poker_tournaments(slot_at, table_index, registration_opens_at, state, rules)
     select date_trunc('second', now()) + interval '60 seconds', 0, now() - interval '1 minute', 'REGISTERING', rules_template from private.tournament_settings`);
   await f.db.query("insert into public.chips_accounts(account_type, system_key) select 'ESCROW', 'POKER_TOURNAMENT:' || id from public.poker_tournaments where id <> $1", [t.id]);
-  await assert.rejects(f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "y-2-xxxxxx" }, f.deps)), { code: "already_registered" });
+  await assert.rejects(f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "y-2-xxxxxx" }, f.deps)), { code: "already_registered" });
 });
 
 test("the stored result and the rules snapshot cannot be changed", async () => {
@@ -257,7 +274,7 @@ test("a new slot uses the settings read after the lock", async () => {
 test("cancelling refuses an active entry whose account row is gone, so the escrow is never stranded", async () => {
   const f = await fixture();
   const t = await f.setOpenSlot();
-  await f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "o-1-xxxxxx" }, f.deps));
+  await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "o-1-xxxxxx" }, f.deps));
   await f.db.query("update public.poker_tournament_entries set user_id = null where tournament_id = $1", [t.id]);
   await assert.rejects(f.run((tx) => cancelSlot(tx, { slotAt: t.slot_at, reason: "empty" }, f.deps)), { code: "tournament_entry_owner_missing" });
   assert.equal((await f.db.query("select state from public.poker_tournaments where id = $1", [t.id])).rows[0].state, "REGISTERING");
@@ -266,9 +283,9 @@ test("cancelling refuses an active entry whose account row is gone, so the escro
 test("summary shows the next slot publicly and the caller's own registration", async () => {
   const f = await fixture();
   const t = await f.setOpenSlot();
-  const reg = await f.run((tx) => registerForTournament(tx, { userId: U(1), requestKey: "s-1-xxxxxx" }, f.deps));
+  const reg = await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "s-1-xxxxxx" }, f.deps));
   const pub = await f.run((tx) => readTournamentSummary(tx));
-  assert.equal(pub.next.registered, 1); assert.equal(pub.next.prizePoolCh, 600); assert.deepEqual(pub.next.prizes.map((p) => p.ch), [390, 210]);
+  assert.equal(pub.next.registeredTotal, 1); assert.equal(pub.next.prizePoolPerTableCh, 600); assert.equal(pub.next.registrationOpen, true); assert.deepEqual(pub.next.prizes.map((p) => p.ch), [390, 210]);
   assert.equal("me" in pub, false);
   const mine = await f.run((tx) => readTournamentSummary(tx, { userId: U(1) }));
   assert.equal(mine.me.entryId, reg.entryId); assert.equal(new Date(mine.me.registeredSlotAt).getTime(), new Date(t.slot_at).getTime());

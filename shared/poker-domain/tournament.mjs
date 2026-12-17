@@ -63,18 +63,22 @@ export function nextSlotAtMs(nowMs, cycleMinutes) {
   return (Math.floor(nowMs / cycleMs) + 1) * cycleMs;
 }
 
-// Blind level in effect for a hand that starts at `nowMs`. The last level repeats.
+// Blind level in effect for a hand that starts at `nowMs`. The last level repeats. A next level that would start
+// at or after the time limit is never announced (no new hand starts after the limit).
 export function levelAt(rules, startedAtMs, nowMs) {
   const r = normalizeTournamentRules(rules);
   const elapsed = Math.max(0, nowMs - startedAtMs);
   const levelMs = r.levelSeconds * 1000;
   const index = Math.min(Math.floor(elapsed / levelMs), r.levels.length - 1);
-  const next = index + 1 < r.levels.length ? r.levels[index + 1] : null;
+  const timeLimitAtMs = startedAtMs + r.timeLimitSeconds * 1000;
+  const nextStartMs = startedAtMs + (index + 1) * levelMs;
+  const next = index + 1 < r.levels.length && nextStartMs < timeLimitAtMs ? r.levels[index + 1] : null;
   return {
     level: index + 1,
     blinds: r.levels[index],
     nextBlinds: next,
-    levelEndsAtMs: next ? startedAtMs + (index + 1) * levelMs : null,
+    levelEndsAtMs: next ? nextStartMs : null,
+    timeLimitAtMs,
   };
 }
 
