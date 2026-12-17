@@ -52,10 +52,20 @@ export function createTournamentRuntime({
   const ME_CACHE_MAX = 2000;
 
   const run = (fn) => beginSql((tx) => fn(tx));
+  // A database without the tournament migration (undefined table or schema): no tournament work for a while,
+  // one log line per pause instead of errors every sweep.
+  const SCHEMA_RETRY_MS = 5 * 60_000;
+  let schemaMissingUntil = 0;
+  const schemaMissing = () => now() < schemaMissingUntil;
   const safe = async (name, fn) => {
     try {
       return await fn();
     } catch (error) {
+      if (error?.code === "42P01" || error?.code === "3F000") {
+        if (!schemaMissing()) klog("ws_tournament_schema_missing", { step: name, retryInMs: SCHEMA_RETRY_MS });
+        schemaMissingUntil = now() + SCHEMA_RETRY_MS;
+        return null;
+      }
       klog("ws_tournament_failed", { step: name, code: error?.code || "error", message: String(error?.message || "").slice(0, 120) });
       return null;
     }
@@ -136,6 +146,7 @@ export function createTournamentRuntime({
   // `serverTime` of the result is the time of the OLDEST read it contains, so a client can keep a newer HTTP answer
   // (contract: freshness is compared by serverTime, not by the frame's ts).
   async function lobbyTournaments(userId = null) {
+    if (schemaMissing()) return undefined;
     const generation = viewsGeneration;
     const nowMs = now();
     let value = nowMs - summaryCache.at <= SUMMARY_CACHE_MS ? summaryCache.value : await readPublicSummary();
@@ -419,10 +430,11 @@ export function createTournamentRuntime({
   }
 
   async function sweep() {
-    if (sweepRunning) return;
+    if (sweepRunning || schemaMissing()) return;
     sweepRunning = true;
     try {
       await safe("hold", syncHold);
+      if (schemaMissing()) return;
       await safe("ensure_slot", () => run((tx) => ensureNextSlot(tx)));
       const work = (await safe("list", () => run((tx) => listTournamentWork(tx)))) || [];
       for (const row of work) {

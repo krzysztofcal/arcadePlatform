@@ -126,3 +126,27 @@ test("no tournament starts while the release hold is on; pending slots are cance
   assert.deepEqual(calls.filter((c) => c[0] === "paused"), [["paused", true]]);
   assert.equal(calls.some((c) => c[0] === "start"), false);
 });
+
+test("without the tournament migration the sweep logs once and pauses instead of failing every 5 s", async () => {
+  resetTournamentRegistryForTests();
+  const logs = [];
+  let calls = 0;
+  let clock = Date.parse("2026-12-17T10:00:00.000Z");
+  const missing = async () => { calls += 1; throw Object.assign(new Error('relation "private.tournament_settings" does not exist'), { code: "42P01" }); };
+  const rt = createTournamentRuntime({
+    db: { setTournamentRegistrationPaused: missing, ensureNextSlot: missing, listTournamentWork: missing, readTournamentSummary: missing },
+    beginSql: async (fn) => fn({ unsafe: async () => [] }),
+    tableManager: { listTableIds: () => [] },
+    klog: (kind) => logs.push(kind),
+    now: () => clock,
+  });
+  await rt.sweep();
+  const first = calls;
+  for (let i = 0; i < 10; i += 1) { clock += 5000; await rt.sweep(); }
+  assert.equal(calls, first, "no database work while paused");
+  assert.equal(await rt.lobbyTournaments("u1"), undefined);
+  assert.deepEqual(logs, ["ws_tournament_schema_missing"]);
+  clock += 5 * 60_000;
+  await rt.sweep();
+  assert.ok(calls > first, "retried after the pause");
+});
