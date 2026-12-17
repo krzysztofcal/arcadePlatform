@@ -1,11 +1,11 @@
 # Tasks: Scheduled Sit & Go (#797)
 
 ## PR A1 — data and money (Claude)
-- [ ] T001 Pure domain module `shared/poker-domain/tournament.mjs`: rules validation, level at elapsed time, places from pre-hand stacks (ties share), prize allocation (integer split, remainder to lowest seat), next slot time. Fundamental tests.
-- [ ] T002 Migration: `poker_tournaments`, `poker_tournament_entries`, `poker_tournament_requests`, `private.tournament_settings` (off, seeded rules), tx types `TOURNAMENT_ENTRY|REFUND|PRIZE`, `lifecycle_kind 'TOURNAMENT'`, RLS/service_role, production manifest entry, `check-db-migrations`.
-- [ ] T003 SQL/JS helpers under the slot lock: ensure slot, register, unregister (request keys), cancel with refunds, start (bot funding, seats, table row), finish result, payout, close marker. Tests on PGlite including double requests and concurrent register/unregister/start.
-- [ ] T004 Ledger guard: refuse `TABLE_BUY_IN`/`TABLE_CASH_OUT` for `TOURNAMENT` tables in the shared ledger write. Test.
-- [ ] T005 Codex review; PR A1.
+- [x] T001 Pure domain module `shared/poker-domain/tournament.mjs`: rules validation, level at elapsed time, places from pre-hand stacks (ties share), prize allocation (integer split, remainder to lowest seat), next slot time. Fundamental tests.
+- [x] T002 Migration: `poker_tournaments`, `poker_tournament_entries`, `poker_tournament_requests`, `private.tournament_settings` (off, seeded rules), tx types `TOURNAMENT_ENTRY|REFUND|PRIZE`, `lifecycle_kind 'TOURNAMENT'`, RLS/service_role, production manifest entry, `check-db-migrations`.
+- [x] T003 Helpers under the slot lock in `netlify/functions/_shared/poker-tournaments.mjs`: ensure slot, register, unregister (request keys), cancel with refunds, payout from the immutable result, summary. PGlite tests with a balance-checking ledger double; strict shapes tested on the real ledger validator. **Start (bot funding, seats, table row) and finish moved to PR A2**, where they are written together with the WS table materialization.
+- [x] T004 Ledger guard: tournament tx types only with strict two-entry shapes against a `POKER_TOURNAMENT:` escrow; cash types refused on tournament escrows (Netlify and WS ledgers); tournament tables get no `POKER_TABLE:` escrow. Tests.
+- [x] T005 Codex review; PR A1 (#1597, then brought to main).
 
 ## PR A2 — runtime (Claude)
 - [ ] T006 Start transaction: under the slot lock, fund bot entries from `POKER_BOT_BANKROLL`, write seats and start stacks, create the `TOURNAMENT` table (no `POKER_TABLE` escrow) and state, set `RUNNING`; any failure rolls the whole start back; after `start_grace_seconds` without a successful start the slot is cancelled with refunds (each parallel table is started or cancelled on its own with `cancelTournament`; `cancelSlot` only for maintenance and switch-off). WS scheduler sweep (ensure/open/start/cancel overdue, hold/drain aware) and materialization after commit.
