@@ -222,6 +222,17 @@ test('referrals: public discovery, strict methods, input, auth and rate limits',
   const preparation={action:'prepare',ticket:'a'.repeat(43),email:'test@example.test'};
   assert.equal((await call('POST',preparation)).statusCode,429);
   assert.equal((await call('POST',{...preparation,email:'bad'})).statusCode,400);
-  assert.equal((await call('POST',{action:'bind',ticket:'a'.repeat(43)})).statusCode,401);
+  const bind={httpMethod:'POST',headers:{origin:ORIGIN},body:JSON.stringify({action:'bind',ticket:'a'.repeat(43)})};
+  assert.equal((await createReferralHandler({origin:ORIGIN,allow:async()=>true})(bind)).statusCode,401);
+  for (const allowIp of [false,true]) {
+    const order=[];
+    const limited=createReferralHandler({origin:ORIGIN,
+      allow:async(event,id)=>{order.push(id?'account':'ip');return !id && allowIp;},
+      verify:async()=>{order.push('verify');return {valid:true,userId:'test'};},
+      beginSql:()=>{throw new Error('unexpected database use');}});
+    const response=await limited({...bind,headers:{authorization:'Bearer test'}});
+    assert.equal(response.statusCode,429);
+    assert.deepEqual(order,allowIp?['ip','verify','account']:['ip']);
+  }
   assert.equal((await call('GET',null,{authorization:'Bearer invalid'})).statusCode,401);
 });

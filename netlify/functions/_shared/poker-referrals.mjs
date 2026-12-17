@@ -168,7 +168,10 @@ async function recordEvidence(tx, inviter) {
   const [boundary]=await tx.unsafe(`select least(now(),min(xact_start),
     (select min(prepared) from pg_prepared_xacts where database=current_database()))::text as cutoff,
     pg_has_role(current_user,'pg_read_all_stats','USAGE')
-    and count(*) filter(where state is null or backend_type is null)=0 and not exists(
+    and current_setting('track_activities')='on'
+    and count(*) filter(where backend_type is null or state is null
+      or state not in ('active','idle','idle in transaction','idle in transaction (aborted)','fastpath function call')
+      or (state<>'idle' and xact_start is null))=0 and not exists(
       select 1 from pg_prepared_xacts where database=current_database()) as visible
     from pg_stat_activity where datname=current_database() and (backend_type='client backend' or backend_type is null)
       and pid<>pg_backend_pid()`);

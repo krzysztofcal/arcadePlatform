@@ -183,6 +183,17 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   const bot=await add();
   await play(bot,10);
   await q("update public.poker_actions set meta='{}' where user_id=$1",[bot]);
+  if (socket) {
+    await assert.rejects(begin(async tx=>{
+      await tx.unsafe("set local track_activities=off");
+      return evaluatePending(tx,host);
+    }),/incomplete_snapshot/);
+    await begin(async tx=>{
+      await tx.unsafe("set local track_activities=off");
+      await tx.unsafe('select 1');
+      await assert.rejects(run(),/incomplete_snapshot/);
+    });
+  }
   await play(one,9);
   assert.equal(await run(),0);
   await q('delete from auth.users where id in ($1,$2)',[late,bot]);
