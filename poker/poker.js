@@ -2041,10 +2041,30 @@
     var unlockedStake = 0;
     var currentNotices = [];
 
-    function saveNotices(){
+    function noticeKey(field){
+      return 'poker:notices:v1:' + noticeOwner + ':' + field;
+    }
+
+    // Never write a second tab's stale copy of another setting or read marker.
+    function saveNotice(field, value){
+      try { window.localStorage.setItem(noticeKey(field), String(value)); }
+      catch (_err){ document.getElementById('noticeStorage').hidden = false; }
+    }
+
+    function loadNotices(){
       try {
-        window.localStorage.setItem('poker:notices:v1:' + noticeOwner, JSON.stringify(noticePrefs));
+        ['missions','daily','stakes'].forEach(function(category){
+          noticePrefs[category] = window.localStorage.getItem(noticeKey(category)) !== 'false';
+        });
+        ['daily','day','slot1','slot2','slot3','all'].forEach(function(key){
+          noticePrefs.read[key] = (window.localStorage.getItem(noticeKey('read:' + key)) || '').slice(0,80);
+        });
       } catch (_err){ document.getElementById('noticeStorage').hidden = false; }
+      notices.querySelectorAll('input').forEach(function(input){ input.checked = noticePrefs[input.value] !== false; });
+      if (noticePrefs.stakes === false){
+        unlockedStake = 0;
+        if (progressionCelebration) progressionCelebration.hidden = true;
+      }
     }
 
     function syncNoticeOwner(){
@@ -2055,28 +2075,18 @@
       unlockedStake = 0;
       notices.open = false;
       noticePrefs = { read: {} };
-      var warning = document.getElementById('noticeStorage');
-      warning.hidden = true;
-      if (!owner) return;
-      try {
-        var stored = JSON.parse(window.localStorage.getItem('poker:notices:v1:' + owner) || '{}');
-        ['missions','daily','stakes'].forEach(function(category){
-          noticePrefs[category] = stored[category] !== false;
-        });
-        ['daily','day','slot1','slot2','slot3','all'].forEach(function(key){
-          var value = stored.read && stored.read[key];
-          if (typeof value === 'string') noticePrefs.read[key] = value.slice(0,80);
-        });
-      } catch (_err){ warning.hidden = false; }
-      notices.querySelectorAll('input').forEach(function(input){ input.checked = noticePrefs[input.value] !== false; });
+      document.getElementById('noticeStorage').hidden = true;
+      if (owner) loadNotices();
     }
 
     function markRead(items){
       items.forEach(function(item){
         if (item.key === 'stakes') unlockedStake = 0;
-        else noticePrefs.read[item.key] = item.period;
+        else {
+          noticePrefs.read[item.key] = item.period;
+          saveNotice('read:' + item.key, item.period);
+        }
       });
-      saveNotices();
       renderNotices();
     }
 
@@ -2143,6 +2153,11 @@
     }
 
     if (notices){
+      window.addEventListener('storage', function(event){
+        if (!noticeOwner || (event.key && !event.key.startsWith(noticeKey('')))) return;
+        loadNotices();
+        updateBonusDot();
+      }); // xp-lifecycle-allow:poker-lobby-notices(2027-01-01)
       notices.addEventListener('toggle', function(){ if (notices.open) renderNotices(); });
       notices.addEventListener('change', function(event){
         if (!noticeOwner || event.target.tagName !== 'INPUT') return;
@@ -2151,7 +2166,7 @@
           unlockedStake = 0;
           if (progressionCelebration) progressionCelebration.hidden = true;
         }
-        saveNotices();
+        saveNotice(event.target.value, event.target.checked);
         updateBonusDot();
       });
       document.getElementById('noticeClear').addEventListener('click', function(){
