@@ -4973,7 +4973,8 @@
   function playCardCues(transitions){
     transitions.forEach(function(transition){
       if (transition.kind === 'deal'){
-        playTableCue('dealerDeal', 0);
+        // WS announces the new blinds immediately before dealing. Native voices replace one another.
+        if (tableCueAt.dealerBlindsUp == null || Date.now() - tableCueAt.dealerBlindsUp >= 1200) playTableCue('dealerDeal', 0);
         playTableCue('shuffle', 0);
         playTableCue('deal', 250);
         playTableCue('deal', 400);
