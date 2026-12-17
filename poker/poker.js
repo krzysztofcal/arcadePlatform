@@ -3681,6 +3681,7 @@
         onSignIn: openSignIn
       });
       window.PokerSitGo.startPolling(15000);
+      window.PokerSitGo.enableLobbyResults();
       var sitgoNoticeKey = '';
       window.PokerSitGo.subscribe(function(summary){
         var next = summary && summary.next;
@@ -3704,7 +3705,7 @@
         authCheckGeneration += 1;
         lobbyAuthenticated = !!user;
         setLobbyIdentity(user && user.id ? user.id : null);
-        if (window.PokerSitGo){ window.PokerSitGo.clearSummary(); window.PokerSitGo.fetchSummary().catch(function(){}); }
+        if (window.PokerSitGo){ window.PokerSitGo.clearSummary(user && user.id ? user.id : null); window.PokerSitGo.fetchSummary().catch(function(){}); }
         renderQuickTiers();
         if (authMsg) authMsg.hidden = !!user;
         if (lobbyContent) lobbyContent.hidden = !user;

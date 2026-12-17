@@ -105,6 +105,7 @@
     }
     if (summary.me) state.expectMe = true;
     state.summary = summary;
+    maybeShowLobbyResult(summary);
     if (source === 'ws') state.lastWsAt = Date.now();
     notify();
     return true;
@@ -115,8 +116,13 @@
     if (payload && payload.tournaments) applySummary(payload.tournaments, 'ws');
   }
   // Identity change (sign-in, sign-out, other account): forget everything of the previous session.
-  function clearSummary(){
+  function clearSummary(ownerId){
     state.session += 1;
+    state.ownerId = ownerId || null;
+    // A start prompt of the previous account is closed without running its action.
+    var open = document.getElementById('pokerSitGoStart');
+    if (open && open.parentNode) open.parentNode.removeChild(open);
+    startPromptShown = {};
     state.summary = null;
     state.busy = false;
     state.error = '';
@@ -597,13 +603,17 @@
   }
 
   var seenMemory = {};
+  // Per player: several accounts can use the same tab.
+  function seenKey(tournamentId, stage){
+    return RESULT_SEEN_PREFIX + (table.ctx && table.ctx.userId || state.ownerId || 'anon') + ':' + tournamentId + ':' + stage;
+  }
   function wasSeen(tournamentId, stage){
-    var key = RESULT_SEEN_PREFIX + tournamentId + ':' + stage;
+    var key = seenKey(tournamentId, stage);
     try { if (window.sessionStorage.getItem(key)) return true; } catch (_err){}
     return !!seenMemory[key];
   }
   function markSeen(tournamentId, stage){
-    var key = RESULT_SEEN_PREFIX + tournamentId + ':' + stage;
+    var key = seenKey(tournamentId, stage);
     seenMemory[key] = true;
     try { window.sessionStorage.setItem(key, '1'); } catch (_err){}
   }
@@ -623,6 +633,14 @@
     fetchSummary().catch(function(){});
   }
 
+  // Back in the lobby after the end: the settled me.lastResult shows the result screen once (same rules as the table).
+  function maybeShowLobbyResult(summary){
+    if (!state.lobbyResults || !state.ownerId) return;
+    var r = recentResult(summary && summary.me);
+    if (!r || !r.settled || r.prizeCh === null || r.prizeCh === undefined) return;
+    if (r.prizeCh > 0 || !wasSeen(r.tournamentId, 'bust')) showResult(r.tournamentId, 'final', { place: r.place, sharedPlaces: r.sharedPlaces, prizeCh: r.prizeCh });
+  }
+
   // `tournament_started` (or me.activeTournament) while the player sits at a cash table: ask to leave it.
   var startPromptShown = {};
   function promptTournamentStart(payload, ctx){
@@ -630,9 +648,11 @@
     if (ctx && ctx.currentTableId === payload.tableId) return;
     startPromptShown[payload.tournamentId] = true;
     var url = tableUrl(payload.tableId);
+    var session = state.session;
     // Whether the player sits at this cash table is checked again on the click: a seated player always Leaves.
     var seated = function(){ return !!(ctx && typeof ctx.isSeatedAtCashTable === 'function' && ctx.isSeatedAtCashTable()); };
     var go = function(){
+      if (session !== state.session) return;
       if (seated() && typeof ctx.leaveThen === 'function') ctx.leaveThen(url);
       else window.location.href = url;
     };
@@ -660,6 +680,7 @@
     placeText: placeText,
     errorText: errorText,
     mountLobbyCard: mountLobbyCard,
+    enableLobbyResults: function(){ state.lobbyResults = true; if (state.summary) maybeShowLobbyResult(state.summary); },
     mountHubStrip: mountHubStrip,
     startPolling: startPolling,
     tableUrl: tableUrl,
