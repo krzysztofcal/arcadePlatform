@@ -47,7 +47,7 @@ export function createPokerTournamentsHandler(deps = {}) {
       const auth = await verifyJwt(extractBearerToken(event.headers));
       if (!auth?.valid || !auth.userId) return reply(401, { error: "unauthorized" });
       if (event.httpMethod === "GET") {
-        return reply(200, await begin((tx) => readSummary(tx, { userId: auth.userId })));
+        return reply(200, await begin((tx) => readSummary(tx, { userId: auth.userId, waiting: event.queryStringParameters?.waiting === "1" })));
       }
       if (typeof event.body === "string" && event.body.length > MAX_BODY) return reply(400, { error: "invalid_request" });
       let body;

@@ -49,3 +49,18 @@ body.poker-lobby .tile--sitgo .tile-action{align-self:flex-start;min-width:260px
 .sitgo-table .poker-top-right-rail:not(.sitgo-tools-high) :is(.poker-reaction-menu,.poker-reaction-history__panel,.poker-gift-shop){position:fixed;top:auto;bottom:calc(100dvh - var(--sitgo-tools-top) + 4px);right:max(8px,env(safe-area-inset-right));max-height:calc(var(--sitgo-tools-top) - 16px);overflow-y:auto}
 .sitgo-table .sitgo-tools-high :is(.poker-reaction-menu,.poker-reaction-history__panel,.poker-gift-shop){position:fixed;top:calc(max(6px,env(safe-area-inset-top)) + 110px);right:max(8px,env(safe-area-inset-right));max-height:calc(100dvh - 128px);overflow-y:auto}
 @media(max-width:420px){.sitgo-bar__line{gap:0 7px}.sitgo-bar__line strong{font-size:11px}.sitgo-banner__text{font-size:12px}}
+
+.tile--sitgo .sitgo-card__secondary:not([hidden]){display:block;min-height:44px;width:100%;border:1px solid #d6b264;color:#ffe1a2;border-radius:12px;background:#302818;font-weight:700}
+.sitgo-waiting :is(.poker-live-panel,.poker-menu-toggle,.poker-action-bar,.poker-room-status,.poker-center-layer,.poker-dealer-chip,.poker-hero-cards,.poker-seat-hud-quick-action,.poker-seat-hud-cards,.poker-seat-hud-gifts,.poker-seat-avatar__photo-spinner){display:none!important}
+.sitgo-waiting .poker-seat-avatar--open{font-size:0;border:4px solid #ffffff36;border-top-color:#ffe195;border-right-color:#e4b450;animation:sitgo-spin 2s linear infinite}
+.sitgo-waiting .poker-seat--empty{opacity:1}
+.sitgo-waiting .poker-seat-avatar:not(.poker-seat-avatar--open){animation:sitgo-arrive .36s ease-out}
+.sitgo-waiting .poker-seat-avatar{pointer-events:none}
+.sitgo-wait-clock{position:absolute;z-index:6;left:50%;top:52%;transform:translate(-50%,-50%);text-align:center;pointer-events:none;text-shadow:0 3px 12px #000;color:#fff4d8;font:600 16px/1.3 Poppins,sans-serif}
+.sitgo-wait-clock strong{letter-spacing:2px;color:#ffdc84}
+.sitgo-wait-clock div{font:bold 46px/1.2 Poppins,sans-serif;font-variant-numeric:tabular-nums}
+.sitgo-wait-back{position:fixed;top:max(env(safe-area-inset-top),10px);left:max(env(safe-area-inset-left),10px);z-index:40;color:#ffe6a9;background:#071713eb;border:1px solid #dfa94d;border-radius:24px;padding:12px 16px;text-decoration:none;font-weight:700}
+@keyframes sitgo-spin{to{transform:rotate(360deg)}}
+@keyframes sitgo-arrive{from{opacity:0;scale:.65}}
+@media(prefers-reduced-motion:reduce){.sitgo-waiting .poker-seat-avatar{animation:none!important}}
+.sitgo-waiting .poker-scene-viewport{grid-row:2}

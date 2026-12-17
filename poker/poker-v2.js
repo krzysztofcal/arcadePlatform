@@ -3857,7 +3857,7 @@
 
   function getDisplayName(seat){
     if (!seat) return 'Open seat';
-    if (isCurrentUserSeat(seat)) return 'You';
+    if (isCurrentUserSeat(seat)) return state.currentUserId === 'waiting-self' ? t('sitgoYou', 'You') : 'You';
     return seat.displayName || (seat.isBot ? 'Bot' : shortId(seat.userId)) || 'Player';
   }
 
@@ -5840,7 +5840,7 @@
 
       var name = document.createElement('div');
       name.className = 'poker-seat-name';
-      name.textContent = seat ? getDisplayName(seat) : 'Seat ' + String(i + offset);
+      name.textContent = seat ? getDisplayName(seat) : (state.currentUserId === 'waiting-self' ? t('sitgoOpenSeat', 'Open') : 'Seat ' + String(i + offset));
 
       placeSeatNode(avatar,hud,hud.config.avatar,hud.avatarSize,hud.avatarSize);
       hud.portrait.appendChild(avatar);
@@ -8020,6 +8020,33 @@
     els.amountInputWrap = document.getElementById('pokerV2AmountInputWrap');
   }
 
+  // Reuse live geometry, avatar projection and hero rotation, with local seat
+  // labels only. No WS commands, cards or actions are bound in the waiting room.
+  function startWaitingRoom(){
+    function draw(room){
+      state = createEmptyLiveState(null, 'waiting-self');
+      state.maxSeats = room.seats;
+      state.seats = room.players.map(function(player){
+        var id = player.mine ? 'waiting-self' : 'waiting-' + player.seatNo;
+        if (player.mine) state.youSeat = player.seatNo;
+        state.stacks[id] = room.startingStack;
+        return { userId: id, seatNo: player.seatNo, status: 'ACTIVE', stack: room.startingStack,
+          profile: { avatar: player.avatar }, displayName: t('sitgoPlayer', 'Player') + ' ' + player.seatNo };
+      });
+      paint();
+    }
+    function paint(){
+      fitTableScene();
+      renderSeats();
+      renderSeatChips();
+    }
+    state = createEmptyLiveState(null, null);
+    window.PokerSitGo.mountWaitingRoom(draw);
+    window.addEventListener('resize', paint);
+    paint();
+    markBootReady();
+  }
+
   function startDemoMode(){
     viewOnlyAccess = null;
     startTurnClock();
@@ -8594,6 +8621,10 @@
     selectElements();
     preloadTableCues();
     applyTableTheme(resolveTableThemeId(tableId));
+    if (!tableId && searchParams && searchParams.get('waiting') === '1' && window.PokerSitGo) {
+      startWaitingRoom();
+      return;
+    }
     if (els.sceneViewport && typeof window.ResizeObserver === 'function'){
       new window.ResizeObserver(scheduleLayoutPresentationRefresh).observe(els.sceneViewport);
     }

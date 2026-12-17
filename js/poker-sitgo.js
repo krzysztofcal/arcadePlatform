@@ -158,7 +158,7 @@
     var headers = {};
     if (token) headers.Authorization = 'Bearer ' + token;
     if (body) headers['Content-Type'] = 'application/json';
-    return fetch(apiUrl(), { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined, credentials: 'omit' })
+    return fetch(apiUrl() + (state.waiting && method === 'GET' ? '?waiting=1' : ''), { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined, credentials: 'omit' })
       .then(function(res){
         return res.json().then(null, function(){
           // A body that cannot be read is a transport failure (retried like one), never a success.
@@ -228,7 +228,7 @@
     }).then(function(result){
       if (session !== state.session) return null;
       state.busy = false;
-      return fetchSummary().catch(function(){ return null; }).then(function(){ notify(); return result; });
+      return fetchSummary().catch(function(){ return null; }).then(function(){ notify(); return session === state.session ? result : null; });
     });
   }
 
@@ -252,6 +252,8 @@
 
   // ---- shared view model -------------------------------------------------------------------------------------
 
+  function lobbyUrl(){ return window.MOBILE_POKER_CONFIG ? '/poker/index.html#sitgo' : '/poker/#sitgo'; }
+  function waitingUrl(){ return '/poker/table-v2.html?waiting=1'; }
   function tableUrl(tableId){ return '/poker/table-v2.html?tableId=' + encodeURIComponent(tableId); }
   function recentResult(me){
     var r = me && me.lastResult;
@@ -327,6 +329,7 @@
       last.textContent = r ? tf('sitgoLastResult', { result: resultText(r) }, 'Last result: {result}') : '';
       last.hidden = !r;
       secondary.hidden = true;
+      secondary.disabled = state.busy;
       if (me && me.activeTournament && me.activeTournament.tableId){
         mode = 'table';
         action.textContent = t('sitgoGoToTable', 'Go to the table');
@@ -336,13 +339,19 @@
         action.textContent = t('signInOrCreateAccount', 'Create account or sign in');
         action.disabled = false;
       } else if (h.registered){
-        mode = 'unregister';
-        action.textContent = t('sitgoUnregister', 'Unregister (refund)');
+        mode = 'waiting';
+        action.textContent = t('sitgoJoinSeat', 'Join table');
         action.disabled = state.busy;
+        secondary.hidden = false;
+        secondary.textContent = tf('sitgoRefund', { entry: num(next.entryCh) }, 'Unregister · +{entry} CH');
+        secondary.disabled = state.busy || msUntil(next.slotAt) <= 0;
       } else {
         mode = 'register';
         action.textContent = next ? tf('sitgoRegister', { entry: num(next.entryCh) }, 'Register · {entry} CH') : t('sitgoRegisterPlain', 'Register');
-        action.disabled = state.busy || !next || !next.registrationOpen || !!(me && me.activeTournament);
+        action.disabled = state.busy || !next || !next.registrationOpen || msUntil(next.slotAt) <= 0 || !!(me && me.activeTournament);
+        secondary.hidden = !next;
+        secondary.disabled = action.disabled;
+        secondary.textContent = next ? tf('sitgoRegisterJoin', { entry: num(next.entryCh) }, 'Register and join · {entry} CH') : '';
       }
       status.textContent = state.error ? errorText(state.error) : '';
       status.hidden = !state.error;
@@ -354,12 +363,83 @@
         return;
       }
       if (mode === 'signin'){ if (typeof opts.onSignIn === 'function') opts.onSignIn(); return; }
-      if (mode === 'register' || mode === 'unregister') act(mode);
+      if (mode === 'waiting') window.location.href = waitingUrl();
+      if (mode === 'register') act('register');
+    });
+    secondary.addEventListener('click', function(){
+      if (mode === 'waiting') { act('unregister'); return; }
+      if (mode !== 'register' || state.busy) return;
+      var session = state.session;
+      act('register').then(function(result){
+        if (result && result.ok && state.session === session) window.location.href = waitingUrl();
+      });
     });
     var unsubscribe = subscribe(render);
     startTicker();
     render();
     return { render: render, destroy: unsubscribe };
+  }
+
+  // Only the authenticated server response selects a room or a running table.
+  // This page never connects to a cash table or posts an entry.
+  function mountWaitingRoom(draw){
+    state.waiting = true;
+    document.body.classList.add('sitgo-waiting');
+    var scene = document.querySelector('.poker-scene');
+    var center = el('section', 'sitgo-wait-clock');
+    var title = el('strong', '', '🏆 SIT & GO');
+    var clock = el('div', '', '–:––');
+    var count = el('span', '', '');
+    var back = el('a', 'sitgo-wait-back', '‹ ' + t('sitgoBackToLobby', 'Back to lobby'));
+    back.href = lobbyUrl();
+    center.append(title, clock, count);
+    scene.appendChild(center);
+    document.getElementById('pokerTableScreen').appendChild(back);
+    var lastRoom = '';
+    var polling = false;
+    var leaving = false;
+    function leave(url){
+      leaving = true;
+      window.location.replace(url);
+    }
+    function render(summary){
+      var me = summary && summary.me;
+      if (!me || leaving || document.hidden) return;
+      if (me.activeTournament && me.activeTournament.tableId){
+        leave(tableUrl(me.activeTournament.tableId));
+        return;
+      }
+      var room = me.waiting;
+      if (!room) {
+        if (!me.entryId) leave(lobbyUrl());
+        else count.textContent = t('sitgoConnecting', 'Connecting…');
+        return;
+      }
+      var key = JSON.stringify(room);
+      if (lastRoom !== key) {
+        draw(room);
+        lastRoom = key;
+      }
+      count.textContent = tf('sitgoPlayersLeft', { count: room.players.length }, 'Players {count}') + '/' + room.seats;
+      clock.textContent = countdown(me.registeredSlotAt);
+    }
+    function refresh(){
+      if (polling || leaving || document.hidden) return;
+      polling = true;
+      fetchSummary().then(function(summary){
+        if (summary && !summary.me) leave(lobbyUrl());
+      }).catch(function(err){
+        if (err.status === 401) leave(lobbyUrl());
+        else count.textContent = t('sitgoConnecting', 'Connecting…');
+      }).finally(function(){ polling = false; });
+    }
+    subscribe(render);
+    startTicker();
+    refresh();
+    setInterval(refresh, 3000);
+    if (window.SupabaseAuth) window.SupabaseAuth.onAuthChange(function(event){
+      if (event === 'SIGNED_OUT' || event === 'PASSWORD_RECOVERY') leave(lobbyUrl());
+    });
   }
 
   // ---- Arcade Hub strip --------------------------------------------------------------------------------------
@@ -702,6 +782,7 @@
     placeText: placeText,
     errorText: errorText,
     mountLobbyCard: mountLobbyCard,
+    mountWaitingRoom: mountWaitingRoom,
     enableLobbyResults: function(){ state.lobbyResults = true; if (state.summary) maybeShowLobbyResult(state.summary); },
     mountHubStrip: mountHubStrip,
     startPolling: startPolling,

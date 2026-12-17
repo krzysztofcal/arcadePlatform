@@ -23,6 +23,7 @@ async function fixture({ users = 8, balance = 1000 } = {}) {
   const db = new PGlite();
   await db.exec(`create role anon; create role authenticated; create role service_role; create schema auth;
     create table auth.users(id uuid primary key);
+    create table public.user_profiles(user_id uuid primary key, public_profile_blocked boolean, avatar_variant text);
     create type public.chips_tx_type as enum ('MINT');
     create table public.poker_tables(id uuid primary key default gen_random_uuid(), lifecycle_kind text not null default 'STANDARD', managed_profile_key text,
       stakes jsonb, buy_in integer, max_players integer, status text default 'OPEN', created_by uuid, updated_at timestamptz, last_activity_at timestamptz, is_single_player boolean default false,
@@ -520,4 +521,33 @@ test("the first WS release's string-encoded rules remain readable and an empty s
   const result = await f.run((tx) => startTournament(tx, { tournamentId: slot.id, ...startDeps }, f.deps));
   assert.deepEqual(result, { started: false, reason: "no_players" });
   assert.equal(await f.bal(escrowKey(slot.id)), 0);
+});
+
+test("waiting room is private to the assigned table and survives a withdrawal before the deal", async () => {
+  const f = await fixture();
+  const t = await f.setOpenSlot();
+  const register = n => f.run(async tx => registerForTournament(tx, {
+    slotAt: await openSlotAt(tx), userId: U(n), requestKey: 'reserve-' + n
+  }, f.deps));
+  const room = n => f.run(tx => readTournamentSummary(tx, { userId: U(n), waiting: true })).then(s => s.me.waiting);
+  const first = await register(1);
+  await register(2);
+  assert.equal(await room(3), undefined);
+  await f.db.query("insert into public.user_profiles values ($1,false,'fox-blue'), ($2,true,'tiger-gold')", [U(2), U(1)]);
+  const before = await room(2);
+  assert.equal(before.players[0].avatar.variant, "default");
+  assert.deepEqual(before.players[1], { mine: true, seatNo: 2, avatar: { type: 'default', variant: 'fox-blue' } });
+  for (let n = 3; n <= 7; ++n) await register(n);
+  assert.equal((await room(7)).players.length, 1);
+  await f.run(tx => unregisterFromTournament(tx, { userId: U(1), requestKey: 'cancel-01', entryId: first.entryId }, f.deps));
+  assert.equal(await room(1), undefined);
+  assert.equal((await room(2)).players.find(p => p.mine).seatNo, 2);
+  await f.db.exec("alter table public.poker_tournament_entries drop constraint poker_tournament_entries_tournament_id_kind_slot_at_fkey");
+  await f.db.query("update public.poker_tournaments set slot_at = date_trunc('second', now()) - interval '1 second' where id = $1", [t.id]);
+  const game = await f.run(tx => startTournament(tx, { tournamentId: t.id, ...startDeps }, f.deps));
+  const { rows } = await f.db.query("select seat_no, user_id, is_bot from public.poker_seats where table_id=$1 order by seat_no", [game.tableId]);
+  assert.equal(rows[0].is_bot, true);
+  assert.equal(rows[1].user_id, U(2));
+  assert.equal(await room(2), undefined);
+  await f.db.close();
 });
