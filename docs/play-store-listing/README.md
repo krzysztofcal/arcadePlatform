@@ -3,7 +3,7 @@
 **Dokumentacja pakietu publikacyjnego dla Google Play Store**  
 **Powiązane zgłoszenie:** [#1140](https://github.com/krzysztofcal/arcadePlatform/issues/1140) / P05  
 **Nadrzędna roadmapa strategiczna:** [#1138](https://github.com/krzysztofcal/arcadePlatform/issues/1138) (Milestone M1)  
-**Status prac:** Status roboczy (Working Draft) — zaktualizowano 2026-11-14 po audycie z 2026-11-11; nic nie zostało opublikowane w Google Play  
+**17 grudnia 2026** · Trwają testy zamknięte. [Audyt P01](p01-policy-legal.md) i [lista kontroli w Play Console](closed-testing.md) zastępują wcześniejsze oceny gotowości. Opisy sklepu są propozycjami. Sprawdź ich aktualne wersje w Console.
 
 ---
 
@@ -23,7 +23,7 @@ docs/play-store-listing/
 
 ---
 
-## 🔄 Podsumowanie poprawek po review
+## Historia prac do 14 listopada 2026
 
 1. **Rzeczywisty format 24-bit RGB PNG:**  
    Oba pliki graficzne (`feature-graphic-proposal-1.png` i `proposal-2.png`) zostały przekonwertowane z formatu 8-bit indexed na prawdziwy **24-bit Truecolor RGB PNG** (`bitDepth: 8`, `colorType: 2`, 3 kanały, brak kanału alfa i brak palety PLTE).
@@ -55,9 +55,8 @@ docs/play-store-listing/
 - [x] Akceptacja grafiki promocyjnej (Feature Graphic): Propozycja 2 „Emerald Palace” zaakceptowana przez właściciela.
 - [ ] Autentyczne screenshoty z builda Android na fizycznym telefonie, w tym tryb Poker Offline.
 - [ ] Ikona Google Play (512 × 512 px, 32-bit PNG z przezroczystością).
-- [ ] Oficjalna klasyfikacja IARC (kwestionariusz z symulowanym hazardem); wynik nieznany, „18+” to tylko deklarowana grupa docelowa.
-- [ ] Zgłoszenie adresu `https://play.kcswh.pl/account.html#account-deletion` w Google Play Console.
-- [ ] Deklaracja Data Safety zgodna z Polityką prywatności 2026-11-12-a3 (w tym retencja po usunięciu konta i lokalne dane Poker Offline).
-- [ ] Decyzje dotyczące wieku, terytoriów i oceny prawnej (PL/UE).
-- [ ] Konto testowe i instrukcje dla recenzentów Google.
-- [ ] Rejestracja konta wydawcy i publikacja w Google Play (osobne GO właściciela).
+- [ ] Porównać odpowiedzi IARC i klasyfikacje regionalne z P01, w tym symulowany hazard, płatne odznaki, interakcje i nagrody dzienne.
+- [ ] Potwierdzić grupę 18+, ochronę nieletnich oraz wykluczenia rynków opisane w P01.
+- [ ] Porównać eksport Data safety z deklaracją z 15 grudnia, sprawdzić linki do prywatności i usuwania konta oraz dostęp recenzentów.
+- [ ] Zweryfikować ryzyko prawne i warunki rozszerzenia testów przed rekrutacją.
+- [ ] Potwierdzić dostęp do publicznego wydania i uzyskać osobną zgodę właściciela na publikację.
