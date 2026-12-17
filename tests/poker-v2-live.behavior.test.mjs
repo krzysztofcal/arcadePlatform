@@ -298,6 +298,7 @@ function createHarness(options = {}){
       },
       matchMedia(){ return motionQuery; },
       MobilePokerAudio: options.audio,
+      PokerSitGo: options.sitgo,
       getComputedStyle(node){ return node.style; },
       setInterval(fn){
         intervalTimers.push(fn);
@@ -7481,3 +7482,20 @@ test('supporter badge reconciles per occupant across snapshots, patches, avatar 
   assert.equal(seatBadges(spectator).length, 0, 'connection reset clears supporter badges');
 });
 
+
+test('dealer voice: a new hand cannot interrupt the blinds announcement', async () => {
+  const { audio, ws, harness } = await heroTableHarness({ sitgo: {
+    applyTableEvent: () => 'dealerBlindsUp', applyTableView(){}, noteServerTime(){},
+    fetchSummary: async () => null
+  } });
+  const tournament = { tournamentId: 't1' };
+  const frame = heroActionFrame('hero-hand', 2);
+  frame.payload.tournament = tournament;
+  ws.onSnapshot(frame);
+  ws.onTournament({ type: 'tournament_event', payload: tournament });
+  ws.onSnapshot(heroActionFrame('next', 3));
+  assert.deepEqual(audio.voices, ['dealer_blinds_up']);
+  harness.advanceTime(2200); await harness.flush();
+  ws.onSnapshot(heroActionFrame('later', 4));
+  assert.deepEqual(audio.voices, ['dealer_blinds_up', 'dealer_dealing_cards']);
+});
