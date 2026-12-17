@@ -56,7 +56,10 @@ async function setup() {
   }
   const db=new PGlite();
   await db.exec(schema+migration);
-  const q=async(s,p=[])=>(await db.query(s,p)).rows;
+  // WebAssembly clock has millisecond resolution. Keep intentionally sequential
+  // signup, settlement and snapshot timestamps on distinct ticks in this fixture.
+  const tick=()=>new Promise(resolve=>setTimeout(resolve,2));
+  const q=async(s,p=[])=>{await tick();return (await db.query(s,p)).rows;};
   const tx=(parts,...params)=>q(parts.reduce((s,p,i)=>s+(i?'$'+i:'')+p,''),params);
   tx.unsafe=q;
   return {q,close:()=>db.close(),begin:async fn=>{
