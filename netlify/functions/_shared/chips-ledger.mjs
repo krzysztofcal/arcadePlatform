@@ -20,7 +20,46 @@ const VALID_TX_TYPES = new Set([
   "WELCOME_BONUS",
   "PROMO_BONUS",
   "POKER_MISSION_REWARD",
+  "TOURNAMENT_ENTRY",
+  "TOURNAMENT_REFUND",
+  "TOURNAMENT_PRIZE",
 ]);
+
+// #797 Sit & Go money moves have strict two-entry shapes between one participant (a player or the bot bankroll)
+// and the tournament's own escrow. Cash-table types can never touch a tournament escrow and vice versa.
+const TOURNAMENT_ESCROW_PREFIX = "POKER_TOURNAMENT:";
+const TOURNAMENT_BOT_SYSTEM_KEY = "POKER_BOT_BANKROLL";
+const TOURNAMENT_TX_TYPES = new Set(["TOURNAMENT_ENTRY", "TOURNAMENT_REFUND", "TOURNAMENT_PRIZE"]);
+function assertTournamentShape(txType, sanitized) {
+  const tournamentEscrow = sanitized.some((e) => e.kind === "ESCROW" && String(e.systemKey).startsWith(TOURNAMENT_ESCROW_PREFIX));
+  if (!TOURNAMENT_TX_TYPES.has(txType)) {
+    if (tournamentEscrow) throw badRequest("invalid_tournament_entries", "Tournament escrow is reachable only through tournament transactions");
+    return;
+  }
+  const escrow = sanitized.filter((e) => e.kind === "ESCROW");
+  const others = sanitized.filter((e) => e.kind !== "ESCROW");
+  const other = others[0];
+  const ok = sanitized.length === 2 && escrow.length === 1 && others.length === 1
+    && String(escrow[0].systemKey).startsWith(TOURNAMENT_ESCROW_PREFIX)
+    && escrow[0].amount + other.amount === 0
+    && (other.kind === "USER" || (other.kind === "SYSTEM" && other.systemKey === TOURNAMENT_BOT_SYSTEM_KEY && txType !== "TOURNAMENT_REFUND"))
+    && (txType === "TOURNAMENT_ENTRY" ? escrow[0].amount > 0 : escrow[0].amount < 0);
+  if (!ok) throw badRequest("invalid_tournament_entries", "Tournament transactions move CH between one participant and the tournament escrow");
+}
+
+// #797: a cash buy-in or cash-out on a POKER_TABLE escrow is refused when that table is a tournament table
+// (checked in the same transaction as the write).
+async function assertCashTableNotTournament(txType, entries, tx) {
+  if (txType !== "TABLE_BUY_IN" && txType !== "TABLE_CASH_OUT") return;
+  const tableIds = entries
+    .filter((e) => e.kind === "ESCROW" && /^POKER_TABLE:[0-9a-f-]{36}$/i.test(String(e.systemKey || "")))
+    .map((e) => String(e.systemKey).slice("POKER_TABLE:".length));
+  if (!tableIds.length) return;
+  const runner = tx ? (q, params) => tx.unsafe(q, params) : executeSql;
+  const rows = await runner(
+    "select 1 from public.poker_tables t where t.id = any($1::uuid[]) and to_jsonb(t)->>'lifecycle_kind' = 'TOURNAMENT' limit 1", [tableIds]);
+  if (rows?.length) throw badRequest("invalid_tournament_entries", "Cash buy-in and cash-out are not available at tournament tables");
+}
 
 // Loose integer parsing for non-sequence fields only (balances, etc.).
 const asLooseInt = (value, fallback = 0) => {
@@ -132,6 +171,9 @@ const FULL_REPLAY_TX_TYPES = new Set([
   "PROMO_BONUS",
   "POKER_MISSION_REWARD",
   "ADMIN_ADJUST",
+  "TOURNAMENT_ENTRY",
+  "TOURNAMENT_REFUND",
+  "TOURNAMENT_PRIZE",
 ]);
 
 const requiresFullReplay = (record) => FULL_REPLAY_TX_TYPES.has(String(record?.tx_type || ""))
@@ -933,10 +975,13 @@ function validateEntries(entries, payloadUserId, { txType = null, createdBy = nu
   if (!hasUserEntry && txType === "TABLE_CASH_OUT" && !allowEscrowOnlyTableCashOut) {
     throw badRequest("invalid_escrow_only_entries", "Escrow-only TABLE_CASH_OUT requires ESCROW(-) and SYSTEM(+) strict shape");
   }
+  assertTournamentShape(txType, sanitized);
+  const allowBotTournamentMove = !hasUserEntry && (txType === "TOURNAMENT_ENTRY" || txType === "TOURNAMENT_PRIZE")
+    && payloadUserIdNormalized === "";
   if (!hasUserEntry && txType === "MINT") {
     throw badRequest("missing_user_entry", "System-only MINT is not authorized through the application ledger");
   }
-  if (!hasUserEntry && txType !== "TABLE_BUY_IN" && txType !== "TABLE_CASH_OUT" && txType !== "MINT") {
+  if (!hasUserEntry && txType !== "TABLE_BUY_IN" && txType !== "TABLE_CASH_OUT" && txType !== "MINT" && !allowBotTournamentMove) {
     throw badRequest("missing_user_entry", "Transactions must include the user account");
   }
   return sanitized;
@@ -1010,6 +1055,8 @@ async function postTransaction({
   } catch (error) {
     throw badRequest("invalid_entry_metadata", "Entry metadata must be JSON-serializable");
   }
+
+  await assertCashTableNotTournament(txType, normalizedEntries, tx);
 
   const existingIdempotency = await findIdempotencyRecord(idempotencyKey, tx);
   if (existingIdempotency) {

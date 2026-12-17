@@ -48,7 +48,7 @@ export function verifyApproval(request, expectedDigest, approvals) {
 
 // sameRun: the one-workflow Android Release (#1560) publishes from the still-running build+sign run.
 // The OWNER approval that gates Google Play is the publish environment approval (verifyApproval).
-export function verifySource(r, run, jobs, artifact, definition, sameRun = false) {
+export function verifySigningRun(r, run, jobs, definition, sameRun = false) {
   requireThat(run.id === r.runId && run.workflow_id === definition.id &&
     definition.path === '.github/workflows/' + workflow && run.event === 'workflow_dispatch' &&
     run.head_branch === 'main' && run.head_repository?.full_name === repo && run.head_sha === r.sourceSha &&
@@ -56,6 +56,10 @@ export function verifySource(r, run, jobs, artifact, definition, sameRun = false
     ['release-aab','sign-aab'].every(name =>
       jobs.jobs?.filter(job => job.name === name && job.conclusion === 'success').length === 1),
     'signing_run_unconfirmed');
+}
+
+export function verifySource(r, run, jobs, artifact, definition, sameRun = false) {
+  verifySigningRun(r, run, jobs, definition, sameRun);
   requireThat(artifact.id === r.artifactId && artifact.expired === false &&
     artifact.workflow_run?.id === r.runId && artifact.digest === 'sha256:' + r.artifactDigest &&
     artifact.name === 'arcade-poker-production-aab-signed-' + r.versionCode + '-' + r.sourceSha,

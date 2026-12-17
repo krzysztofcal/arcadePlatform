@@ -691,7 +691,10 @@ async function settledRolloverRuntimeFixture(options = {}) {
     restoreTableFromPersisted: async () => ({ ok: true }),
     broadcastStateSnapshots: () => {},
     scheduleBotStep: () => {},
-    broadcastPokerAccessTransition: () => {}
+    broadcastPokerAccessTransition: () => {},
+    // #797: cash tables never take the tournament branch.
+    tournamentRuntime: null,
+    isTournamentTable: () => false
   };
 
   const code = source.slice(

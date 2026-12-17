@@ -30,7 +30,7 @@ Cycle: `cycle_minutes=10`, `registration_minutes=5`, `start_grace_seconds=120`. 
 ### General
 - **Times**: every time is an ISO 8601 UTC string with milliseconds (`2026-12-17T10:10:00.000Z`). Internal `...Ms` values never leave the server.
 - **Clock**: the client keeps `offset = serverTime − local receive time` from the latest HTTP response with `serverTime`, or from the `ts` of the latest WS frame (every frame carries `ts`, server ISO time). Countdowns use local time + offset. HTTP responses from the public cache can be up to 15 s old, so the WS `ts` wins whenever a WS connection is open.
-- **Authority**: while the lobby WS is connected, `lobby_snapshot.payload.tournaments` is authoritative; HTTP is used for the Arcade Hub, the first paint before WS and after POST. A response or frame older than the newest applied one (by `serverTime` / `ts`) is ignored.
+- **Authority and freshness**: tournament data is fresher when its own `serverTime` is newer (the time it was read, not the frame's `ts`). The client keeps the newest by `serverTime` from either the lobby WS (`lobby_snapshot.payload.tournaments`) or HTTP (Arcade Hub, first paint, the GET after a POST), and ignores an older one. A lobby frame without `tournaments` (or a signed-in one that could not read `me`) means "no change": the client keeps its last good view.
 - **Text**: the server sends codes and numbers only; all PL/EN text and the Kokoro dealer lines are owned by the client (PR B).
 
 ### Summary object (HTTP `GET` and WS `tournaments`)

@@ -1,0 +1,33 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import "./_setup/xp-test-env.mjs";
+import { createPokerTournamentsHandler } from "../netlify/functions/poker-tournaments.mjs";
+
+const ORIGIN = "https://play.kcswh.pl";
+const ev = (method, { auth = null, body = null } = {}) => ({
+  httpMethod: method, headers: { origin: ORIGIN, ...(auth ? { authorization: `Bearer ${auth}` } : {}) }, body: body ? JSON.stringify(body) : null,
+});
+
+test("endpoint: public GET is cacheable without me; authenticated GET is private; invalid JWT is 401; errors keep their status", async () => {
+  const calls = [];
+  const handler = createPokerTournamentsHandler({
+    env: { CHIPS_ENABLED: "1", XP_CORS_ALLOW: ORIGIN },
+    allowUserRequest: async () => true,
+    verifySupabaseJwt: async (token) => (token === "good" ? { valid: true, userId: "11111111-1111-4111-8111-111111111111" } : { valid: false }),
+    beginSql: async (fn) => fn({ unsafe: async (q) => { calls.push(q); return []; } }),
+    readTournamentSummary: async (_tx, opts = {}) => ({ enabled: true, serverTime: "2030-01-01T00:00:00.000Z", next: null, ...(opts.userId ? { me: { registeredSlotAt: null } } : {}) }),
+  });
+  const pub = await handler(ev("GET"));
+  assert.equal(pub.statusCode, 200); assert.equal(pub.headers["cache-control"], "public, max-age=15");
+  assert.equal("me" in JSON.parse(pub.body), false);
+  const priv = await handler(ev("GET", { auth: "good" }));
+  assert.equal(priv.statusCode, 200); assert.equal(priv.headers["cache-control"], "private, no-store");
+  assert.equal((await handler(ev("GET", { auth: "bad" }))).statusCode, 401);
+  const badKey = await handler(ev("POST", { auth: "good", body: { action: "register", slotAt: "2030-01-01T00:00:00.000Z", requestKey: "x" } }));
+  assert.equal(badKey.statusCode, 400); assert.deepEqual(JSON.parse(badKey.body), { error: "invalid_request" });
+  const extra = await handler(ev("POST", { auth: "good", body: { action: "register", slotAt: "x", requestKey: "abcdefgh", userId: "x" } }));
+  assert.equal(extra.statusCode, 400);
+  const off = createPokerTournamentsHandler({ env: { CHIPS_ENABLED: "0" } });
+  assert.equal((await off(ev("GET"))).statusCode, 404);
+});
+

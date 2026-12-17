@@ -103,6 +103,10 @@ import {
 import { lockUserTableSlots } from "../shared/poker-domain/table-participation.mjs";
 import { createContinuousBotTableRepository } from "./poker/persistence/continuous-bot-table-repository.mjs";
 import { createContinuousBotTableSupervisor } from "./poker/runtime/continuous-bot-table-supervisor.mjs";
+import { createTournamentRuntime } from "./poker/runtime/tournament-runtime.mjs";
+import { isTournamentTable } from "./poker/runtime/tournament-registry.mjs";
+// Assigned once the server is wired (see "Scheduled Sit & Go runtime"); null without a database.
+let tournamentRuntime = null;
 import { handleContinuousBotRotationAtSettled } from "./poker/runtime/continuous-bot-table-rotation.mjs";
 import { buildPokerAccessRefreshCandidates, persistAuthoritativeSlowOnlyForUser } from "./poker/runtime/poker-access-propagation.mjs";
 import { createActionHistoryCleanup } from "./poker/persistence/action-history-cleanup.mjs";
@@ -1793,6 +1797,8 @@ function isLobbyTableJoinable({ seats, maxPlayers, lastActivityAtMs }) {
 
 function buildLobbyTableEntry(tableId) {
   if (isGuestTableId(tableId)) return null;
+  // #797: tournament tables are reached through the Sit & Go card, never listed with cash tables.
+  if (isTournamentTable(tableId) || tableManager.tableMeta(tableId)?.lifecycleKind === "TOURNAMENT") return null;
   if (tableManager.isTableClosed(tableId) === true) {
     return null;
   }
@@ -1878,17 +1884,29 @@ function buildLobbySnapshotPayload() {
 }
 
 function sendLobbySnapshot(ws, connState, { requestId = null } = {}) {
-  const frame = {
-    version: "1.0",
-    type: "lobby_snapshot",
-    ts: nowTs(),
-    sessionId: connState.sessionId,
-    payload: buildLobbySnapshotPayload()
+  const payload = buildLobbySnapshotPayload();
+  const send = () => {
+    const frame = {
+      version: "1.0",
+      type: "lobby_snapshot",
+      ts: nowTs(),
+      sessionId: connState.sessionId,
+      payload
+    };
+    if (requestId) {
+      frame.requestId = requestId;
+    }
+    if (ws.readyState === WebSocket.OPEN) sendFrame(ws, frame);
   };
-  if (requestId) {
-    frame.requestId = requestId;
-  }
-  sendFrame(ws, frame);
+  // #797: the Sit & Go summary (cached; `me` for the socket's user) rides on the lobby snapshot. Snapshots of one
+  // connection keep their order: an older one whose tournament read finishes late is dropped.
+  if (!tournamentRuntime) return send();
+  const seq = (connState.__lobbySnapshotSeq = (connState.__lobbySnapshotSeq || 0) + 1);
+  const userId = connState.session?.identityMode === "user" ? connState.session.userId : null;
+  tournamentRuntime.lobbyTournaments(userId)
+    .then((tournaments) => { if (tournaments !== undefined) payload.tournaments = tournaments; })
+    .catch(() => {})
+    .finally(() => { if (connState.__lobbySnapshotSeq === seq) send(); });
 }
 
 function maybeBroadcastLobbySnapshot({ force = false } = {}) {
@@ -1990,6 +2008,9 @@ function sendStateSnapshot(ws, connState, { requestId = null, tableSnapshot, rea
     publicProfileStorageBaseUrl,
     settlementRevealDueAt
   });
+  if (tournamentRuntime && isTournamentTable(tableSnapshot.tableId)) {
+    payload.tournament = tournamentRuntime.tableView(tableSnapshot.tableId, connState.session.userId);
+  }
 
   const frame = {
     version: "1.0",
@@ -2024,6 +2045,9 @@ function sendStateDelta(ws, connState, { tableSnapshot }) {
     publicProfileStorageBaseUrl,
     settlementRevealDueAt
   });
+  if (tournamentRuntime && isTournamentTable(tableSnapshot.tableId)) {
+    payload.tournament = tournamentRuntime.tableView(tableSnapshot.tableId, connState.session.userId);
+  }
   const cacheKey = snapshotCacheKey(connState.sessionId, tableSnapshot.tableId);
   const previousPayload = lastSnapshotBySessionAndTable.get(cacheKey) ?? null;
   const patch = buildStatePatch({ beforePayload: previousPayload, nextPayload: payload });
@@ -2713,6 +2737,19 @@ async function runSettledRolloverCommand({ tableId, generationKey, attempt = 0 }
   let pokerState = tableManager.persistedPokerState(tableId);
   if (settledRolloverGenerationKey(tableId, pokerState) !== generationKey) {
     return finishSettledRollover({ ok: true, changed: false, reason: "settled_generation_changed" });
+  }
+  // #797: tournament tables have their own settled flow (eliminations, levels, finish); they keep playing during a
+  // release hold or drain until they finish (the release gate waits for them).
+  if (tournamentRuntime && isTournamentTable(tableId)) {
+    try {
+      const result = await tournamentRuntime.handleSettled({ tableId });
+      if (result?.ok === false) scheduleSettledRolloverRetry({ tableId, generationKey, attempt: attempt + 1 });
+      return finishSettledRollover(result || { ok: false, changed: false, reason: "tournament_settled_failed" });
+    } catch (error) {
+      klogSafe("ws_tournament_settled_failed", { tableId, message: String(error?.message || "").slice(0, 120) });
+      scheduleSettledRolloverRetry({ tableId, generationKey, attempt: attempt + 1 });
+      return finishSettledRollover({ ok: false, changed: false, reason: "tournament_settled_failed" });
+    }
   }
   if (isWsDrainActive()) {
     scheduleSettledRolloverRetry({ tableId, generationKey, attempt: attempt + 1 });
@@ -5554,6 +5591,39 @@ wss.on("connection", (ws) => {
         return;
       }
 
+      // #797: an entrant returns to the seat created at the start (no buy-in); nobody else can sit there.
+      if (tournamentRuntime && isTournamentTable(frame.__resolvedTableId)) {
+        const tableId = frame.__resolvedTableId;
+        await enqueueTableCommand({
+          tableId,
+          commandName: "tournament_join",
+          run: async () => {
+            const member = (tableManager.tableSnapshot(tableId, connState.session.userId)?.members || [])
+              .find((m) => m?.userId === connState.session.userId);
+            if (!member) {
+              sendCommandResult(ws, connState, { requestId: frame.requestId ?? null, tableId, status: "rejected", reason: "tournament_table" });
+              return { ok: false, changed: false, code: "tournament_table" };
+            }
+            sessionStore.trackConnection({ ws, userId: connState.session.userId, sessionId: connState.session.sessionId });
+            const joined = tableManager.join({
+              ws, userId: connState.session.userId, tableId, requestId: frame.requestId, nowTs: Date.now(),
+              authoritativeSeatNo: member.seat, buyIn: null
+            });
+            sendCommandResult(ws, connState, {
+              requestId: frame.requestId ?? null, tableId,
+              status: joined.ok ? "accepted" : "rejected", reason: joined.ok ? "already_joined" : (joined.code || "join_failed")
+            });
+            if (joined.ok) {
+              const tableSnapshot = tableManager.tableSnapshot(tableId, connState.session.userId);
+              sendTableState(ws, connState, { requestId: frame.requestId ?? null, tableState: joined.tableState, tableSnapshot });
+              broadcastStateSnapshots(tableId);
+            }
+            return { ok: joined.ok === true, changed: false };
+          }
+        });
+        return;
+      }
+
       if (isGuestTableId(frame.__resolvedTableId)) {
         sendCommandResult(ws, connState, {
           requestId: frame.requestId ?? null,
@@ -5826,6 +5896,10 @@ wss.on("connection", (ws) => {
         return;
       }
       const tableId = resolvedRoomId.roomId;
+      if (isTournamentTable(tableId)) {
+        sendCommandResult(ws, connState, { requestId: frame.requestId ?? null, tableId, status: "rejected", reason: "tournament_table" });
+        return;
+      }
       if (isGuestSession(connState) || isGuestTableId(tableId)) {
         sendCommandResult(ws, connState, {
           requestId: frame.requestId ?? null,
@@ -5871,6 +5945,11 @@ wss.on("connection", (ws) => {
         ws,
         userId: connState.session.userId
       });
+      // #797: a tournament seat is kept until the player busts; leaving the page just stops watching.
+      if (tableId && isTournamentTable(tableId)) {
+        sendCommandResult(ws, connState, { requestId: frame.requestId ?? null, tableId, status: "rejected", reason: "tournament_table" });
+        return;
+      }
       if (!tableId) {
         sendError(ws, connState, {
           code: "INVALID_ROOM_ID",
@@ -6415,6 +6494,43 @@ const continuousBotTableSupervisor = continuousBotTableRepository
       klog: klogSafe
     })
   : null;
+
+// #797 Scheduled Sit & Go runtime (needs the database; a server without it simply has no tournaments).
+function broadcastFrameToTable(tableId, { type, payload }) {
+  for (const socket of tableManager.orderedConnectionsForTable(tableId, (s) => s.__connState?.sessionId ?? "")) {
+    const conn = socket.__connState;
+    if (!conn || socket.readyState !== WebSocket.OPEN) continue;
+    sendFrame(socket, { version: "1.0", type, ts: nowTs(), roomId: tableId, sessionId: conn.sessionId, payload });
+  }
+}
+function sendFrameToUser(userId, { type, payload }) {
+  for (const socket of sessionStore.connectionsForUser(userId) || []) {
+    const conn = socket.__connState;
+    if (!conn || socket.readyState !== WebSocket.OPEN) continue;
+    sendFrame(socket, { version: "1.0", type, ts: nowTs(), sessionId: conn.sessionId, payload });
+  }
+}
+tournamentRuntime = hasSupabaseDbUrl
+  ? createTournamentRuntime({
+      beginSql: async (fn) => (await loadBeginSqlWs())(fn),
+      tableManager,
+      enqueueTableCommand,
+      restoreTableFromPersisted,
+      persistMutatedState,
+      broadcastStateSnapshots,
+      broadcastToTable: broadcastFrameToTable,
+      sendToUser: sendFrameToUser,
+      scheduleBotStep,
+      onLobbyChanged: () => maybeBroadcastLobbySnapshot({ force: true }),
+      isNewHandsHoldActive: () => newHandsHoldStatus()?.active === true,
+      klog: klogSafe
+    })
+  : null;
+const TOURNAMENT_SWEEP_MS = 5_000;
+const tournamentSweepTimer = tournamentRuntime
+  ? setInterval(() => { tournamentRuntime.sweep().catch((error) => klogSafe("ws_tournament_sweep_failed", { message: String(error?.message || "").slice(0, 120) })); }, TOURNAMENT_SWEEP_MS)
+  : null;
+tournamentSweepTimer?.unref?.();
 
 const transportWatchdogTimer = setInterval(() => {
   sweepTransportWatchdog();

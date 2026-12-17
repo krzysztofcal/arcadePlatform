@@ -1,0 +1,754 @@
+// #797 Scheduled Sit & Go: database operations shared by the Netlify API (register/unregister/summary) and the WS
+// runtime (slots, cancellation, payout). Every function runs inside the caller's transaction (`tx.unsafe`).
+// All operations on one slot take the slot advisory lock first; decisions use clock_timestamp() read after the lock.
+import { accountDeletionEnabled, assertAccountActive } from "../../../shared/account-deletion.mjs";
+import { readPokerAccessSnapshot } from "../../../shared/poker-domain/bot-access.mjs";
+import {
+  TOURNAMENT_ESCROW_PREFIX, TOURNAMENT_KIND_SIT_AND_GO, allocatePrizes, nextSlotAtMs, normalizeTournamentRules, placesByChips, placesForBusts, prizesByPlace,
+} from "../../../shared/poker-domain/tournament.mjs";
+import { postTransaction } from "./chips-ledger.mjs";
+
+const BOT_BANKROLL_KEY = "POKER_BOT_BANKROLL";
+const REQUEST_KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function tournamentError(code, status = 409) {
+  const error = new Error(code);
+  error.code = code;
+  error.status = status;
+  return error;
+}
+
+export const escrowKey = (tournamentId) => `${TOURNAMENT_ESCROW_PREFIX}${tournamentId}`;
+
+const iso = (value) => (value ? new Date(value).toISOString() : null);
+
+// With `lock`, the runtime row is read FOR SHARE: the WS release hold updates that row, so a decision taken here
+// and a hold that starts at the same moment are serialized.
+export async function readTournamentSettings(tx, { lock = false } = {}) {
+  const [row] = await tx.unsafe(
+    `select s.enabled, s.cycle_minutes, s.registration_minutes, s.start_grace_seconds, s.rules_template,
+            r.registration_paused
+       from private.tournament_settings s cross join private.tournament_runtime r
+      where s.singleton and r.singleton${lock ? " for share of r" : ""}`);
+  if (!row) return { enabled: false };
+  return {
+    enabled: row.enabled === true,
+    cycleMinutes: Number(row.cycle_minutes),
+    registrationMinutes: Number(row.registration_minutes),
+    startGraceSeconds: Number(row.start_grace_seconds),
+    rulesTemplate: row.rules_template,
+    registrationPaused: row.registration_paused === true,
+  };
+}
+
+export async function lockSlot(tx, slotAt) {
+  await tx.unsafe(
+    "select pg_advisory_xact_lock(hashtextextended('tournament-slot:' || $1 || ':' || $2::bigint, 0))",
+    [TOURNAMENT_KIND_SIT_AND_GO, Math.floor(new Date(slotAt).getTime() / 1000)]);
+}
+
+async function dbNow(tx) {
+  const [row] = await tx.unsafe("select clock_timestamp() as now");
+  return new Date(row.now).getTime();
+}
+
+async function ensureEscrow(tx, tournamentId) {
+  await tx.unsafe(
+    "insert into public.chips_accounts (account_type, system_key, status) values ('ESCROW', $1, 'active') on conflict (system_key) do nothing",
+    [escrowKey(tournamentId)]);
+}
+
+async function insertTournament(tx, { slotAt, tableIndex, registrationOpensAt, state, rules }) {
+  const rows = await tx.unsafe(
+    `insert into public.poker_tournaments (kind, slot_at, table_index, registration_opens_at, state, rules)
+     values ($1, $2, $3, $4, $5, $6::jsonb)
+     on conflict (kind, slot_at, table_index) do nothing
+     returning id`,
+    [TOURNAMENT_KIND_SIT_AND_GO, slotAt instanceof Date || typeof slotAt === "string" ? slotAt : new Date(slotAt).toISOString(), tableIndex,
+      registrationOpensAt instanceof Date || typeof registrationOpensAt === "string" ? registrationOpensAt : new Date(registrationOpensAt).toISOString(), state, JSON.stringify(rules)]);
+  const id = rows?.[0]?.id || null;
+  if (id) await ensureEscrow(tx, id);
+  return id;
+}
+
+// Ensures the next slot (table 0) exists and flips due slots to REGISTERING. Called by the WS sweep.
+// Does nothing while the switch is off or registration is paused for a release.
+export async function ensureNextSlot(tx) {
+  const settings = await readTournamentSettings(tx);
+  if (!settings.enabled || settings.registrationPaused) return null;
+  // One sweep at a time decides about pending slots for the whole kind.
+  await tx.unsafe("select pg_advisory_xact_lock(hashtextextended('tournament-kind:' || $1, 0))", [TOURNAMENT_KIND_SIT_AND_GO]);
+  // An existing pending slot (e.g. created before a cycle change) is opened on time and blocks a competing one.
+  const [existing] = await tx.unsafe(
+    `select slot_at from public.poker_tournaments where kind = $1 and state in ('SCHEDULED', 'REGISTERING')
+      order by slot_at asc limit 1`, [TOURNAMENT_KIND_SIT_AND_GO]);
+  if (existing) {
+    await lockSlot(tx, existing.slot_at);
+    const held = await readTournamentSettings(tx, { lock: true });
+    if (!held.enabled || held.registrationPaused) return null;
+    await tx.unsafe(
+      `update public.poker_tournaments set state = 'REGISTERING'
+        where kind = $1 and slot_at = $2 and state = 'SCHEDULED' and registration_opens_at <= clock_timestamp()
+          and slot_at > clock_timestamp()`,
+      [TOURNAMENT_KIND_SIT_AND_GO, existing.slot_at]);
+    // Re-check under the slot lock: it may have been cancelled while this sweep waited.
+    const [still] = await tx.unsafe(
+      "select 1 from public.poker_tournaments where kind = $1 and slot_at = $2 and state in ('SCHEDULED', 'REGISTERING') limit 1",
+      [TOURNAMENT_KIND_SIT_AND_GO, existing.slot_at]);
+    return still ? new Date(existing.slot_at).toISOString() : null;
+  }
+  const slotAtMs = nextSlotAtMs(await dbNow(tx), settings.cycleMinutes);
+  await lockSlot(tx, slotAtMs);
+  // Re-check after waiting for the lock: a release hold may have started, or the slot may have moved on.
+  const fresh = await readTournamentSettings(tx, { lock: true });
+  const now = await dbNow(tx);
+  if (!fresh.enabled || fresh.registrationPaused || nextSlotAtMs(now, fresh.cycleMinutes) !== slotAtMs) return null;
+  const rules = normalizeTournamentRules(fresh.rulesTemplate);
+  const opensAtMs = slotAtMs - fresh.registrationMinutes * 60_000;
+  const created = await insertTournament(tx, {
+    slotAt: slotAtMs, tableIndex: 0, registrationOpensAt: opensAtMs,
+    state: now >= opensAtMs ? "REGISTERING" : "SCHEDULED", rules,
+  });
+  // The slot time may already be taken by a cancelled tournament (switched off and on within one cycle): no slot.
+  if (!created) return null;
+  await tx.unsafe(
+    `update public.poker_tournaments set state = 'REGISTERING'
+      where kind = $1 and slot_at = $2 and state = 'SCHEDULED' and registration_opens_at <= clock_timestamp()`,
+    [TOURNAMENT_KIND_SIT_AND_GO, new Date(slotAtMs).toISOString()]);
+  return new Date(slotAtMs).toISOString();
+}
+
+// Serializes retries of one request key (also across slots) before the stored result is read.
+async function lockRequestKey(tx, userId, requestKey) {
+  await tx.unsafe("select pg_advisory_xact_lock(hashtextextended('tournament-req:' || $1 || ':' || $2, 0))", [userId, requestKey]);
+}
+
+async function storedRequest(tx, userId, requestKey, operation) {
+  const [row] = await tx.unsafe(
+    "select operation, result from public.poker_tournament_requests where user_id = $1 and request_key = $2",
+    [userId, requestKey]);
+  if (!row) return null;
+  if (row.operation !== operation) throw tournamentError("request_key_reused", 400);
+  return row.result;
+}
+
+async function storeRequest(tx, userId, requestKey, operation, entryId, result) {
+  await tx.unsafe(
+    "insert into public.poker_tournament_requests (user_id, request_key, operation, entry_id, result) values ($1, $2, $3, $4, $5::jsonb)",
+    [userId, requestKey, operation, entryId, JSON.stringify(result)]);
+}
+
+function validRequest(userId, requestKey) {
+  if (typeof userId !== "string" || !UUID_RE.test(userId)) throw tournamentError("unauthorized", 401);
+  if (typeof requestKey !== "string" || !REQUEST_KEY_RE.test(requestKey)) throw tournamentError("invalid_request", 400);
+}
+
+function mapLedgerError(error) {
+  const text = `${error?.code || ""} ${error?.message || ""}`;
+  if (/insufficient/i.test(text)) return tournamentError("insufficient_funds");
+  return error;
+}
+
+// Register the caller for the currently open slot. Idempotent per request key.
+export async function registerForTournament(tx, { userId, requestKey, slotAt: expectedSlotAt }, deps = {}) {
+  validRequest(userId, requestKey);
+  const expectedMs = typeof expectedSlotAt === "string" ? Date.parse(expectedSlotAt) : NaN;
+  if (!Number.isFinite(expectedMs)) throw tournamentError("invalid_request", 400);
+  await lockRequestKey(tx, userId, requestKey);
+  const replay = await storedRequest(tx, userId, requestKey, "register");
+  if (replay) {
+    if (Date.parse(replay.slotAt) !== expectedMs) throw tournamentError("request_key_reused", 400);
+    return replay;
+  }
+  const settings = await readTournamentSettings(tx);
+  if (!settings.enabled) throw tournamentError("not_enabled", 404);
+  const [open] = await tx.unsafe(
+    `select id, slot_at from public.poker_tournaments
+      where kind = $1 and state = 'REGISTERING' order by slot_at asc, table_index asc limit 1`, [TOURNAMENT_KIND_SIT_AND_GO]);
+  if (!open) throw tournamentError("tournament_closed");
+  const slotAt = new Date(open.slot_at).getTime();
+  // The player chose a specific start time; never charge for a different one (e.g. a retry after a long outage).
+  if (slotAt !== expectedMs) throw tournamentError("tournament_closed");
+  await lockSlot(tx, slotAt);
+  if (accountDeletionEnabled()) await assertAccountActive(tx, userId);
+  // Re-read after the lock: pause, time window and state.
+  const fresh = await readTournamentSettings(tx, { lock: true });
+  if (!fresh.enabled) throw tournamentError("not_enabled", 404);
+  if (fresh.registrationPaused) throw tournamentError("tournament_on_hold");
+  // Same slot as `open`, compared in the database (no JS timestamp round trip).
+  const siblings = await tx.unsafe(
+    `select t.id, t.table_index, t.state, t.registration_opens_at, t.slot_at, t.rules,
+            (select count(*) from public.poker_tournament_entries e where e.tournament_id = t.id and e.state = 'ACTIVE')::int as taken
+       from public.poker_tournaments t
+      where t.kind = $1 and t.slot_at = (select slot_at from public.poker_tournaments where id = $2)
+      order by t.table_index for update of t`,
+    [TOURNAMENT_KIND_SIT_AND_GO, open.id]);
+  const now = await dbNow(tx); // read after every lock is held
+  // The first table still open for registration (an earlier empty table may have been cancelled on its own).
+  const base = siblings.find((t) => t.state === "REGISTERING");
+  if (!base || base.state !== "REGISTERING" || now < new Date(base.registration_opens_at).getTime() || now >= slotAt) {
+    throw tournamentError("tournament_closed");
+  }
+  const access = await readPokerAccessSnapshot(tx, { userId });
+  if (access?.effectiveClass === "RESTRICTED") throw tournamentError("access_restricted", 403);
+  const [mine] = await tx.unsafe(
+    `select
+       (select count(*) from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
+         where e.user_id = $3 and e.state = 'ACTIVE' and t.state in ('SCHEDULED', 'REGISTERING'))::int as active_here,
+       (select count(*) from public.poker_tournament_entries where kind = $1 and slot_at = $2::timestamptz and user_id = $3)::int as attempts,
+       (select count(*) from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
+         where e.user_id = $3 and e.state = 'ACTIVE' and e.place is null and t.state in ('RUNNING', 'FINISHING'))::int as playing`,
+    [TOURNAMENT_KIND_SIT_AND_GO, base.slot_at, userId]);
+  if (mine.active_here > 0) throw tournamentError("already_registered");
+  if (mine.playing > 0) throw tournamentError("already_playing");
+  const rules = normalizeTournamentRules(base.rules);
+  let target = siblings.find((t) => t.state === "REGISTERING" && t.taken < rules.seats);
+  if (!target) {
+    const tableIndex = Math.max(...siblings.map((t) => t.table_index)) + 1;
+    const id = await insertTournament(tx, {
+      slotAt: base.slot_at, tableIndex, registrationOpensAt: base.registration_opens_at, state: "REGISTERING", rules,
+    });
+    if (!id) throw tournamentError("tournament_busy", 503);
+    target = { id };
+  }
+  const [entry] = await tx.unsafe(
+    `insert into public.poker_tournament_entries (tournament_id, kind, slot_at, user_id, attempt, entry_tx_key)
+     select $1, kind, slot_at, $2, $3, 'pending:' || gen_random_uuid() from public.poker_tournaments where id = $1 returning id`,
+    [target.id, userId, mine.attempts + 1]);
+  const entryKey = `tournament-entry:${entry.id}`;
+  try {
+    await (deps.postTransaction || postTransaction)({
+      userId, txType: "TOURNAMENT_ENTRY", idempotencyKey: entryKey, reference: entryKey, description: "Sit & Go entry",
+      metadata: { tournamentId: target.id, entryId: entry.id },
+      entries: [
+        { accountType: "USER", userId, amount: -rules.entryCh, metadata: { entry_role: "tournament_entry" } },
+        { accountType: "ESCROW", systemKey: escrowKey(target.id), amount: rules.entryCh, metadata: { entry_role: "tournament_pool" } },
+      ],
+      createdBy: userId, tx,
+    });
+  } catch (error) {
+    throw mapLedgerError(error);
+  }
+  await tx.unsafe("update public.poker_tournament_entries set entry_tx_key = $2 where id = $1", [entry.id, entryKey]);
+  const result = { ok: true, entryId: entry.id, tournamentId: target.id, slotAt: iso(slotAt) };
+  await storeRequest(tx, userId, requestKey, "register", entry.id, result);
+  return result;
+}
+
+async function refundEntry(tx, { entryId, userId, tournamentId, entryCh }, deps = {}) {
+  const refundKey = `tournament-refund:${entryId}`;
+  await (deps.postTransaction || postTransaction)({
+    userId, txType: "TOURNAMENT_REFUND", idempotencyKey: refundKey, reference: refundKey, description: "Sit & Go refund",
+    metadata: { tournamentId, entryId },
+    entries: [
+      { accountType: "ESCROW", systemKey: escrowKey(tournamentId), amount: -entryCh, metadata: { entry_role: "tournament_pool" } },
+      { accountType: "USER", userId, amount: entryCh, metadata: { entry_role: "tournament_refund" } },
+    ],
+    createdBy: userId, tx,
+  });
+  await tx.unsafe(
+    "update public.poker_tournament_entries set state = 'REFUNDED', refund_tx_key = $2 where id = $1 and state = 'ACTIVE'",
+    [entryId, refundKey]);
+}
+
+// Unregister a specific entry of the caller before the start. Idempotent per request key.
+export async function unregisterFromTournament(tx, { userId, requestKey, entryId }, deps = {}) {
+  validRequest(userId, requestKey);
+  if (typeof entryId !== "string" || !UUID_RE.test(entryId)) throw tournamentError("invalid_request", 400);
+  await lockRequestKey(tx, userId, requestKey);
+  const replay = await storedRequest(tx, userId, requestKey, "unregister");
+  if (replay) {
+    if (replay.entryId !== entryId) throw tournamentError("request_key_reused", 400);
+    return replay;
+  }
+  const [found] = await tx.unsafe(
+    "select slot_at from public.poker_tournament_entries where id = $1 and user_id = $2 and not is_bot", [entryId, userId]);
+  if (!found) throw tournamentError("entry_not_found", 404);
+  await lockSlot(tx, found.slot_at);
+  const [row] = await tx.unsafe(
+    `select e.state as entry_state, t.id as tournament_id, t.state, t.slot_at, t.rules
+       from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
+      where e.id = $1 for update of t, e`, [entryId]);
+  const now = await dbNow(tx);
+  if (!row || row.entry_state !== "ACTIVE") throw tournamentError("entry_not_found", 404);
+  if (row.state !== "REGISTERING" || now >= new Date(row.slot_at).getTime()) throw tournamentError("tournament_closed");
+  const rules = normalizeTournamentRules(row.rules);
+  await refundEntry(tx, { entryId, userId, tournamentId: row.tournament_id, entryCh: rules.entryCh }, deps);
+  const result = { ok: true, refunded: true, entryId };
+  await storeRequest(tx, userId, requestKey, "unregister", entryId, result);
+  return result;
+}
+
+// Cancel every tournament of a slot that has not started (people refunded). Used for empty or overdue slots,
+// maintenance and switch-off. Idempotent.
+export async function cancelSlot(tx, { slotAt, reason }, deps = {}) {
+  await lockSlot(tx, slotAt);
+  const tournaments = await tx.unsafe(
+    `select id, rules from public.poker_tournaments
+      where kind = $1 and slot_at = $2::timestamptz and state in ('SCHEDULED', 'REGISTERING') for update`,
+    [TOURNAMENT_KIND_SIT_AND_GO, slotAt instanceof Date || typeof slotAt === "string" ? slotAt : new Date(slotAt).toISOString()]);
+  let refunded = 0;
+  for (const t of tournaments) {
+    const rules = normalizeTournamentRules(t.rules);
+    const entries = await tx.unsafe(
+      "select id, user_id from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' and not is_bot for update",
+      [t.id]);
+    for (const e of entries) {
+      // The deletion hook refunds before the account row goes away; an active entry without an owner is a bug: stop.
+      if (!e.user_id) throw tournamentError("tournament_entry_owner_missing", 500);
+      await refundEntry(tx, { entryId: e.id, userId: e.user_id, tournamentId: t.id, entryCh: rules.entryCh }, deps);
+      refunded += 1;
+    }
+    const [escrow] = await tx.unsafe("select balance from public.chips_accounts where system_key = $1", [escrowKey(t.id)]);
+    if (!escrow || escrow.balance === null || Number(escrow.balance) !== 0) throw tournamentError("tournament_escrow_not_empty", 500);
+    await tx.unsafe(
+      "update public.poker_tournaments set state = 'CANCELLED', cancel_reason = $2, finished_at = clock_timestamp() where id = $1",
+      [t.id, String(reason || "cancelled").slice(0, 64)]);
+  }
+  return { cancelled: tournaments.length, refunded };
+}
+
+// Cancel one tournament that has not started (e.g. an empty parallel table), leaving its siblings untouched.
+export async function cancelTournament(tx, { tournamentId, reason }, deps = {}) {
+  const [t] = await tx.unsafe("select slot_at from public.poker_tournaments where id = $1", [tournamentId]);
+  if (!t) throw tournamentError("tournament_not_found", 404);
+  await lockSlot(tx, t.slot_at);
+  const [row] = await tx.unsafe(
+    "select id, state, rules from public.poker_tournaments where id = $1 for update", [tournamentId]);
+  if (row.state !== "SCHEDULED" && row.state !== "REGISTERING") return { cancelled: 0, refunded: 0 };
+  const rules = normalizeTournamentRules(row.rules);
+  const entries = await tx.unsafe(
+    "select id, user_id from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' and not is_bot for update",
+    [tournamentId]);
+  for (const e of entries) {
+    if (!e.user_id) throw tournamentError("tournament_entry_owner_missing", 500);
+    await refundEntry(tx, { entryId: e.id, userId: e.user_id, tournamentId, entryCh: rules.entryCh }, deps);
+  }
+  const [escrow] = await tx.unsafe("select balance from public.chips_accounts where system_key = $1", [escrowKey(tournamentId)]);
+  if (!escrow || escrow.balance === null || Number(escrow.balance) !== 0) throw tournamentError("tournament_escrow_not_empty", 500);
+  await tx.unsafe(
+    "update public.poker_tournaments set state = 'CANCELLED', cancel_reason = $2, finished_at = clock_timestamp() where id = $1",
+    [tournamentId, String(reason || "cancelled").slice(0, 64)]);
+  return { cancelled: 1, refunded: entries.length };
+}
+
+// Account deletion hook (called by the deletion worker before the account row goes away), decided under each slot
+// lock: not started → refund, even after the scheduled time (start may still be pending); running or finishing →
+// keep the participant and mark the entry so its prize goes to the house (Q13).
+export async function handleTournamentAccountDeletion(tx, { userId }, deps = {}) {
+  if (typeof userId !== "string" || !UUID_RE.test(userId)) throw tournamentError("invalid_request", 400);
+  const slots = await tx.unsafe(
+    `select distinct e.slot_at from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
+      where e.user_id = $1 and e.state = 'ACTIVE' and t.state in ('SCHEDULED', 'REGISTERING', 'RUNNING', 'FINISHING')
+      order by e.slot_at`, [userId]);
+  let refunded = 0;
+  let marked = 0;
+  for (const slot of slots) {
+    await lockSlot(tx, slot.slot_at);
+    const rows = await tx.unsafe(
+      `select e.id, e.tournament_id, t.state, t.rules from public.poker_tournament_entries e
+         join public.poker_tournaments t on t.id = e.tournament_id
+        where e.user_id = $1 and e.slot_at = $2 and e.state = 'ACTIVE' for update of e, t`, [userId, slot.slot_at]);
+    for (const r of rows) {
+      if (r.state === "SCHEDULED" || r.state === "REGISTERING") {
+        await refundEntry(tx, { entryId: r.id, userId, tournamentId: r.tournament_id, entryCh: normalizeTournamentRules(r.rules).entryCh }, deps);
+        refunded += 1;
+      } else if (r.state === "RUNNING" || r.state === "FINISHING") {
+        await tx.unsafe("update public.poker_tournament_entries set account_deleted = true where id = $1", [r.id]);
+        marked += 1;
+      }
+    }
+  }
+  return { refunded, marked };
+}
+
+// Pays a FINISHING tournament from its immutable result and marks it FINISHED. Idempotent; the escrow must end at 0.
+export async function payoutTournament(tx, { tournamentId }, deps = {}) {
+  const [t] = await tx.unsafe(
+    "select id, slot_at, state, rules, result from public.poker_tournaments where id = $1", [tournamentId]);
+  if (!t) throw tournamentError("tournament_not_found", 404);
+  await lockSlot(tx, t.slot_at);
+  const [locked] = await tx.unsafe(
+    "select state, rules, result from public.poker_tournaments where id = $1 for update", [tournamentId]);
+  if (locked.state === "FINISHED") return { ok: true, alreadyPaid: true };
+  if (locked.state !== "FINISHING" || !Array.isArray(locked.result?.standings)) throw tournamentError("tournament_not_finishing");
+  const rules = normalizeTournamentRules(locked.rules);
+  const entries = await tx.unsafe(
+    `select id, participant_id::text as participant_id, user_id, is_bot, seat_no, account_deleted, place, shared_places
+       from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' for update`, [tournamentId]);
+  // Every entry must have a real seat (1–9); places already persisted at elimination are binding.
+  if (entries.some((e) => !Number.isSafeInteger(Number(e.seat_no)) || e.seat_no === null || Number(e.seat_no) < 1 || Number(e.seat_no) > 9)) {
+    throw tournamentError("tournament_result_mismatch", 500);
+  }
+  const byParticipant = new Map(entries.map((e) => [e.participant_id, e]));
+  const standings = locked.result.standings;
+  // The result must cover exactly the active entries, use their real seats, and form contiguous place ranges.
+  if (standings.length !== entries.length || standings.some((x) => !byParticipant.has(x?.participantId))
+    || new Set(standings.map((x) => x.participantId)).size !== standings.length
+    || standings.some((x) => Number(byParticipant.get(x.participantId).seat_no) !== x.seatNo)
+    || standings.some((x) => {
+      const stored = byParticipant.get(x.participantId);
+      return stored.place !== null && (Number(stored.place) !== x.place || Number(stored.shared_places) !== x.sharedPlaces);
+    })) {
+    throw tournamentError("tournament_result_mismatch", 500);
+  }
+  const ranges = [...new Map(standings.map((x) => [`${x.place}:${x.sharedPlaces}`, x])).values()].sort((a, b) => a.place - b.place);
+  let expectedPlace = 1;
+  for (const r of ranges) {
+    if (r.place !== expectedPlace || standings.filter((x) => x.place === r.place).length !== r.sharedPlaces) {
+      throw tournamentError("tournament_result_mismatch", 500);
+    }
+    expectedPlace += r.sharedPlaces;
+  }
+  if (expectedPlace !== entries.length + 1) throw tournamentError("tournament_result_mismatch", 500);
+  const allocation = allocatePrizes(rules, standings);
+  for (const a of allocation) {
+    const e = byParticipant.get(a.participantId);
+    if (!e) throw tournamentError("tournament_result_mismatch", 500);
+    const shared = standings.find((x) => x.participantId === a.participantId).sharedPlaces;
+    await tx.unsafe("update public.poker_tournament_entries set place = $2, shared_places = $3, prize_ch = $4 where id = $1",
+      [e.id, a.place, shared, a.prizeCh]);
+    if (a.prizeCh <= 0) continue;
+    const prizeKey = `tournament-prize:${tournamentId}:${a.participantId}`;
+    const toHouse = e.is_bot || e.account_deleted || !e.user_id;
+    await (deps.postTransaction || postTransaction)({
+      userId: toHouse ? null : e.user_id, txType: "TOURNAMENT_PRIZE", idempotencyKey: prizeKey, reference: prizeKey,
+      description: "Sit & Go prize", metadata: { tournamentId, entryId: e.id, place: a.place },
+      entries: [
+        { accountType: "ESCROW", systemKey: escrowKey(tournamentId), amount: -a.prizeCh, metadata: { entry_role: "tournament_pool" } },
+        toHouse
+          ? { accountType: "SYSTEM", systemKey: BOT_BANKROLL_KEY, amount: a.prizeCh, metadata: { entry_role: "tournament_prize_house" } }
+          : { accountType: "USER", userId: e.user_id, amount: a.prizeCh, metadata: { entry_role: "tournament_prize" } },
+      ],
+      createdBy: null, tx,
+    });
+    await tx.unsafe("update public.poker_tournament_entries set prize_tx_key = $2 where id = $1", [e.id, prizeKey]);
+  }
+  const [escrow] = await tx.unsafe("select balance from public.chips_accounts where system_key = $1", [escrowKey(tournamentId)]);
+  if (!escrow || escrow.balance === null || Number(escrow.balance) !== 0) throw tournamentError("tournament_escrow_not_empty", 500);
+  await tx.unsafe(
+    "update public.poker_tournaments set state = 'FINISHED', finished_at = clock_timestamp() where id = $1 and state = 'FINISHING'",
+    [tournamentId]);
+  return { ok: true, paid: allocation.filter((a) => a.prizeCh > 0).length };
+}
+
+// Summary for the lobby card and the Arcade Hub (contract in specs/797-sit-and-go/plan.md).
+// Public part: no personal data. `me` only for a verified caller.
+export async function readTournamentSummary(tx, { userId = null } = {}) {
+  const settings = await readTournamentSettings(tx);
+  const [nowRow] = await tx.unsafe("select clock_timestamp() as now");
+  const nowMs = new Date(nowRow.now).getTime();
+  let next = null;
+  if (settings.enabled) {
+    const [slot] = await tx.unsafe(
+      `select slot_at, min(registration_opens_at) as opens,
+              bool_or(state = 'REGISTERING') as registering,
+              (array_agg(rules order by table_index))[1] as rules,
+              count(*)::int as tables,
+              (select count(*) from public.poker_tournament_entries e
+                where e.kind = $1 and e.slot_at = t.slot_at and e.state = 'ACTIVE' and not e.is_bot)::int as registered_total
+         from public.poker_tournaments t
+        where kind = $1 and state in ('SCHEDULED', 'REGISTERING') group by slot_at order by slot_at asc limit 1`,
+      [TOURNAMENT_KIND_SIT_AND_GO]);
+    if (slot) {
+      const rules = normalizeTournamentRules(slot.rules);
+      const slotMs = new Date(slot.slot_at).getTime();
+      const opensMs = new Date(slot.opens).getTime();
+      next = {
+        slotAt: iso(slot.slot_at),
+        registrationOpensAt: iso(slot.opens),
+        registrationOpen: slot.registering === true && !settings.registrationPaused && nowMs >= opensMs && nowMs < slotMs,
+        paused: settings.registrationPaused,
+        entryCh: rules.entryCh,
+        seatsPerTable: rules.seats,
+        prizePoolPerTableCh: rules.entryCh * rules.seats,
+        prizes: prizesByPlace(rules),
+        registeredTotal: slot.registered_total,
+        tables: slot.tables,
+        levelSeconds: rules.levelSeconds,
+        startingStack: rules.startingStack,
+      };
+    }
+  }
+  const out = { enabled: settings.enabled, serverTime: iso(nowRow.now), next };
+  if (userId && UUID_RE.test(userId)) {
+    const [reg] = await tx.unsafe(
+      `select e.id, e.slot_at from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
+        where e.user_id = $1 and e.state = 'ACTIVE' and t.state in ('SCHEDULED', 'REGISTERING') order by e.slot_at limit 1`, [userId]);
+    const [active] = await tx.unsafe(
+      `select t.id, t.table_id, t.state from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
+        where e.user_id = $1 and e.state = 'ACTIVE' and e.place is null and t.state in ('RUNNING', 'FINISHING') limit 1`, [userId]);
+    // The caller's most recent result (last 24 h), so a result screen can be rebuilt after a reconnect.
+    const [last] = await tx.unsafe(
+      `select t.id, t.state, t.finished_at, e.place, e.shared_places, e.prize_ch
+         from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
+        where e.user_id = $1 and e.state = 'ACTIVE' and e.place is not null
+          and coalesce(t.finished_at, t.started_at, t.created_at) > clock_timestamp() - interval '24 hours'
+        order by t.slot_at desc, t.table_index desc limit 1`, [userId]);
+    out.me = {
+      registeredSlotAt: reg ? iso(reg.slot_at) : null,
+      entryId: reg?.id || null,
+      activeTournament: active ? { id: active.id, tableId: active.table_id, state: active.state } : null,
+      lastResult: last ? {
+        tournamentId: last.id, place: Number(last.place), sharedPlaces: Number(last.shared_places || 1),
+        prizeCh: last.prize_ch === null ? null : Number(last.prize_ch), settled: last.state === "FINISHED", finishedAt: iso(last.finished_at),
+      } : null,
+    };
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// #797 PR A2: runtime operations used by the WS server. Each runs in the caller's transaction.
+// ---------------------------------------------------------------------------------------------------------------
+
+const BOT_PROFILES_FALLBACK = "NORMAL";
+
+function initialTableState(tableId) {
+  return {
+    tableId, phase: "INIT", seats: [], stacks: {}, pot: 0, community: [], communityDealt: 0, dealerSeatNo: 0,
+    turnUserId: null, handId: "", handSeed: "", toCallByUserId: {}, betThisRoundByUserId: {}, actedThisRoundByUserId: {},
+    foldedByUserId: {}, contributionsByUserId: {}, lastAggressorUserId: null, lastActionRequestIdByUserId: {},
+    showdown: null, sidePots: null, turnNo: 0,
+  };
+}
+
+// Tournaments of this kind that need a decision now: due starts, overdue slots, unfinished payouts and tables to close.
+export async function listTournamentWork(tx) {
+  return tx.unsafe(
+    `select id, slot_at, state, table_id, table_closed_at,
+            (state = 'REGISTERING' and slot_at <= clock_timestamp()) as start_due,
+            (state in ('SCHEDULED', 'REGISTERING')
+              and slot_at + make_interval(secs => (select start_grace_seconds from private.tournament_settings where singleton)) < clock_timestamp()) as overdue
+       from public.poker_tournaments
+      where kind = $1 and (
+        (state in ('SCHEDULED', 'REGISTERING') and slot_at <= clock_timestamp())
+        or state in ('RUNNING', 'FINISHING')
+        or (state in ('FINISHED', 'CANCELLED') and table_id is not null and table_closed_at is null))
+      order by slot_at, table_index`,
+    [TOURNAMENT_KIND_SIT_AND_GO]);
+}
+
+// Starts one tournament as a single transaction: bot entries funded from the bot bankroll, seats and start stacks
+// written, the TOURNAMENT table (no POKER_TABLE escrow) and its state created, state RUNNING. Without any active
+// person it is cancelled instead. Returns { started, tableId, ... }. Any error rolls the whole start back.
+export async function startTournament(tx, { tournamentId, makeBotUserId, botProfile = () => BOT_PROFILES_FALLBACK, applySeatsAndStacksToState, holdActive = () => false }, deps = {}) {
+  const [t] = await tx.unsafe("select slot_at from public.poker_tournaments where id = $1", [tournamentId]);
+  if (!t) throw tournamentError("tournament_not_found", 404);
+  await lockSlot(tx, t.slot_at);
+  const runtime = await readTournamentSettings(tx, { lock: true });
+  const [row] = await tx.unsafe(
+    "select id, state, slot_at, rules, kind from public.poker_tournaments where id = $1 for update", [tournamentId]);
+  const now = await dbNow(tx);
+  if (row.state !== "REGISTERING" || now < new Date(row.slot_at).getTime()) return { started: false, reason: "not_due" };
+  // The caller's release hold is checked again after the locks (it may have turned on while this waited).
+  if (runtime.registrationPaused || holdActive() === true) return { started: false, reason: "on_hold" };
+  // Too late (start grace passed while waiting): cancel with refunds instead of starting.
+  if (now > new Date(row.slot_at).getTime() + runtime.startGraceSeconds * 1000) {
+    await cancelTournament(tx, { tournamentId, reason: "missed_start" }, deps);
+    return { started: false, reason: "missed_start" };
+  }
+  const rules = normalizeTournamentRules(row.rules);
+  const people = await tx.unsafe(
+    `select id, user_id from public.poker_tournament_entries
+      where tournament_id = $1 and state = 'ACTIVE' and not is_bot order by created_at, id for update`, [tournamentId]);
+  if (!people.length) {
+    await cancelTournament(tx, { tournamentId, reason: "no_players" }, deps);
+    return { started: false, reason: "no_players" };
+  }
+  if (people.some((p) => !p.user_id)) throw tournamentError("tournament_entry_owner_missing", 500);
+  if (people.length > rules.seats) throw tournamentError("tournament_overbooked", 500);
+  const level = rules.levels[0];
+  const [table] = await tx.unsafe(
+    `insert into public.poker_tables (stakes, buy_in, max_players, status, created_by, updated_at, last_activity_at, lifecycle_kind, is_single_player)
+     values ($1::jsonb, $2, $3, 'OPEN', null, now(), now(), 'TOURNAMENT', false) returning id`,
+    [JSON.stringify({ sb: level.sb, bb: level.bb }), rules.startingStack, rules.seats]);
+  const tableId = table.id;
+  // An empty cash escrow keeps the table compatible with the account-deletion and restart checks (they expect one).
+  // It stays at 0: cash buy-in/cash-out are refused for TOURNAMENT tables in both ledgers.
+  await tx.unsafe(
+    "insert into public.chips_accounts (account_type, system_key, status) values ('ESCROW', $1, 'active') on conflict (system_key) do nothing",
+    [`POKER_TABLE:${tableId}`]);
+  const seatEntries = [];
+  // People take seats 1..n in registration order; bots fill the rest.
+  for (let i = 0; i < people.length; i += 1) {
+    const seatNo = i + 1;
+    await tx.unsafe(
+      `insert into public.poker_seats (table_id, user_id, seat_no, status, is_bot, bot_profile, leave_after_hand, stack, last_seen_at, joined_at)
+       values ($1, $2, $3, 'ACTIVE', false, null, false, $4, now(), now())`, [tableId, people[i].user_id, seatNo, rules.startingStack]);
+    await tx.unsafe("update public.poker_tournament_entries set seat_no = $2, start_stack = $3 where id = $1",
+      [people[i].id, seatNo, rules.startingStack]);
+    seatEntries.push({ userId: people[i].user_id, seatNo, status: "ACTIVE", isBot: false, botProfile: null, leaveAfterHand: false, stack: rules.startingStack });
+  }
+  for (let seatNo = people.length + 1; seatNo <= rules.seats; seatNo += 1) {
+    const botUserId = makeBotUserId(tableId, seatNo);
+    const profile = botProfile(seatNo);
+    await tx.unsafe(
+      `insert into public.poker_seats (table_id, user_id, seat_no, status, is_bot, bot_profile, leave_after_hand, stack, last_seen_at, joined_at)
+       values ($1, $2, $3, 'ACTIVE', true, $4, false, $5, now(), now())`, [tableId, botUserId, seatNo, profile, rules.startingStack]);
+    const [entry] = await tx.unsafe(
+      `insert into public.poker_tournament_entries (tournament_id, kind, slot_at, bot_id, is_bot, entry_tx_key, seat_no, start_stack)
+       select id, kind, slot_at, $2, true, $3, $4, $5 from public.poker_tournaments where id = $1 returning id`,
+      [tournamentId, botUserId, `tournament-entry:${tournamentId}:bot:${seatNo}`, seatNo, rules.startingStack]);
+    const key = `tournament-entry:${tournamentId}:bot:${seatNo}`;
+    await (deps.postTransaction || postTransaction)({
+      userId: null, txType: "TOURNAMENT_ENTRY", idempotencyKey: key, reference: key, description: "Sit & Go bot entry",
+      metadata: { tournamentId, entryId: entry.id, botUserId, seatNo },
+      entries: [
+        { accountType: "SYSTEM", systemKey: BOT_BANKROLL_KEY, amount: -rules.entryCh, metadata: { entry_role: "tournament_bot_entry" } },
+        { accountType: "ESCROW", systemKey: escrowKey(tournamentId), amount: rules.entryCh, metadata: { entry_role: "tournament_pool" } },
+      ],
+      createdBy: null, tx,
+    });
+    seatEntries.push({ userId: botUserId, seatNo, status: "ACTIVE", isBot: true, botProfile: profile, leaveAfterHand: false, stack: rules.startingStack });
+  }
+  const state = applySeatsAndStacksToState(initialTableState(tableId), {
+    tableId, seatEntries, stackEntries: seatEntries.map((s) => [s.userId, s.stack]),
+  });
+  await tx.unsafe("insert into public.poker_state (table_id, version, state) values ($1, 0, $2::jsonb)", [tableId, state]);
+  const [escrow] = await tx.unsafe("select balance from public.chips_accounts where system_key = $1", [escrowKey(tournamentId)]);
+  if (!escrow || Number(escrow.balance) !== rules.entryCh * rules.seats) throw tournamentError("tournament_pool_mismatch", 500);
+  await tx.unsafe(
+    "update public.poker_tournaments set state = 'RUNNING', table_id = $2, started_at = clock_timestamp() where id = $1 and state = 'REGISTERING'",
+    [tournamentId, tableId]);
+  return { started: true, tableId, people: people.map((p) => p.user_id), seats: rules.seats };
+}
+
+async function writeResult(tx, tournamentId, standings) {
+  await tx.unsafe(
+    "update public.poker_tournaments set state = 'FINISHING', result = $2::jsonb where id = $1 and state = 'RUNNING'",
+    [tournamentId, JSON.stringify({ standings })]);
+}
+
+// Called inside the transaction that persists a settled hand (once per hand). Writes eliminations from the hand's
+// participants (pre-hand stack > 0, end stack 0) and, when the tournament is decided (one player left or no person
+// left with chips), the immutable result. Returns null for other tables.
+export async function recordTournamentSettledHand(tx, { tableId, auditMeta }) {
+  const [t] = await tx.unsafe(
+    "select id, slot_at from public.poker_tournaments where table_id = $1 and state = 'RUNNING'", [tableId]);
+  if (!t) return null;
+  await lockSlot(tx, t.slot_at);
+  const entries = await tx.unsafe(
+    `select participant_id::text as participant_id, user_id, bot_id, is_bot, seat_no, place
+       from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' for update`, [t.id]);
+  const byPlayer = new Map(entries.map((e) => [e.is_bot ? e.bot_id : e.user_id, e]));
+  const participants = Array.isArray(auditMeta?.participants) ? auditMeta.participants : [];
+  const alive = entries.filter((e) => e.place === null);
+  const endStack = new Map(participants.map((p) => [p.userId, Number(p.endingStack)]));
+  const busted = participants
+    .filter((p) => Number(p.startingStack) > 0 && Number(p.endingStack) === 0 && byPlayer.get(p.userId)?.place === null)
+    .map((p) => ({ entry: byPlayer.get(p.userId), preHandStack: Number(p.startingStack) }));
+  const stillIn = alive.filter((e) => !busted.some((b) => b.entry === e));
+  const events = [];
+  if (busted.length) {
+    const places = placesForBusts({
+      stillInCount: stillIn.length,
+      busted: busted.map((b) => ({ participantId: b.entry.participant_id, seatNo: Number(b.entry.seat_no), preHandStack: b.preHandStack })),
+    });
+    for (const p of places) {
+      await tx.unsafe(
+        "update public.poker_tournament_entries set place = $2, shared_places = $3, eliminated_hand_id = $4 where participant_id = $1 and tournament_id = $5 and place is null",
+        [p.participantId, p.place, p.sharedPlaces, auditMeta.handId, t.id]);
+    }
+    events.push({ kind: "eliminated", participants: places.map((p) => {
+      const e = entries.find((x) => x.participant_id === p.participantId);
+      return { userId: e.is_bot ? null : e.user_id, seatNo: Number(e.seat_no), place: p.place, sharedPlaces: p.sharedPlaces };
+    }) });
+  }
+  const humansLeft = stillIn.filter((e) => !e.is_bot).length;
+  let finished = false;
+  if (stillIn.length <= 1 || humansLeft === 0) {
+    // Remaining players are ordered by chips (one player: 1st place).
+    const remaining = placesByChips(stillIn.map((e) => ({
+      participantId: e.participant_id, seatNo: Number(e.seat_no), stack: endStack.has(e.is_bot ? e.bot_id : e.user_id) ? endStack.get(e.is_bot ? e.bot_id : e.user_id) : 0,
+    })));
+    await finishWithRemaining(tx, t.id, remaining);
+    finished = true;
+  }
+  return { tournamentId: t.id, events, stillIn: stillIn.length, humansLeft, finished };
+}
+
+async function finishWithRemaining(tx, tournamentId, remaining) {
+  for (const p of remaining) {
+    await tx.unsafe(
+      "update public.poker_tournament_entries set place = $2, shared_places = $3 where participant_id = $1 and tournament_id = $4 and place is null",
+      [p.participantId, p.place, p.sharedPlaces, tournamentId]);
+  }
+  const all = await tx.unsafe(
+    `select participant_id::text as participant_id, seat_no, place, shared_places from public.poker_tournament_entries
+      where tournament_id = $1 and state = 'ACTIVE'`, [tournamentId]);
+  await writeResult(tx, tournamentId, all.map((e) => ({
+    participantId: e.participant_id, seatNo: Number(e.seat_no), place: Number(e.place), sharedPlaces: Number(e.shared_places),
+  })));
+}
+
+// Ends a running tournament between hands (time limit), ordering the remaining players by their current chips.
+export async function finishTournamentByChips(tx, { tournamentId, stacksByPlayerId }) {
+  const [t] = await tx.unsafe("select slot_at from public.poker_tournaments where id = $1", [tournamentId]);
+  if (!t) throw tournamentError("tournament_not_found", 404);
+  await lockSlot(tx, t.slot_at);
+  const [row] = await tx.unsafe("select state from public.poker_tournaments where id = $1 for update", [tournamentId]);
+  if (row.state !== "RUNNING") return { finished: false, reason: row.state };
+  const alive = await tx.unsafe(
+    `select participant_id::text as participant_id, user_id, bot_id, is_bot, seat_no from public.poker_tournament_entries
+      where tournament_id = $1 and state = 'ACTIVE' and place is null for update`, [tournamentId]);
+  const [rulesRow] = await tx.unsafe("select rules from public.poker_tournaments where id = $1", [tournamentId]);
+  const rules = normalizeTournamentRules(rulesRow.rules);
+  const stackOf = (e) => (stacksByPlayerId && typeof stacksByPlayerId === "object" ? stacksByPlayerId[e.is_bot ? e.bot_id : e.user_id] : undefined);
+  // Every remaining player needs a known stack and the stacks must add up to all tournament chips; otherwise stop.
+  if (alive.some((e) => !Number.isSafeInteger(stackOf(e)) || stackOf(e) < 0)
+    || alive.reduce((sum, e) => sum + stackOf(e), 0) !== rules.seats * rules.startingStack) {
+    throw tournamentError("tournament_stacks_incomplete", 500);
+  }
+  const remaining = placesByChips(alive.map((e) => ({ participantId: e.participant_id, seatNo: Number(e.seat_no), stack: stackOf(e) })));
+  await finishWithRemaining(tx, tournamentId, remaining);
+  return { finished: true };
+}
+
+// Closes the table of a finished or cancelled tournament: tournament chips are cleared from the table state and seats
+// (the result lives in the tournament rows), so the closed table matches what account deletion and audits expect of a
+// closed table (HAND_DONE, no hand id, no chips, inactive seats, empty escrow).
+export async function markTournamentTableClosed(tx, { tournamentId }) {
+  const [t] = await tx.unsafe("select table_id from public.poker_tournaments where id = $1", [tournamentId]);
+  if (t?.table_id) {
+    const [row] = await tx.unsafe("select state from public.poker_state where table_id = $1 for update", [t.table_id]);
+    if (row?.state) {
+      const closed = { ...row.state, phase: "HAND_DONE", handId: "", stacks: {}, pot: 0, contributionsByUserId: {}, turnUserId: null };
+      await tx.unsafe("update public.poker_state set state = $2::jsonb, version = version + 1, updated_at = now() where table_id = $1",
+        [t.table_id, closed]);
+    }
+    await tx.unsafe("update public.poker_seats set status = 'INACTIVE', stack = 0 where table_id = $1", [t.table_id]);
+  }
+  await tx.unsafe(
+    "update public.poker_tables set status = 'CLOSED', updated_at = now() where id = (select table_id from public.poker_tournaments where id = $1) and status <> 'CLOSED'",
+    [tournamentId]);
+  await tx.unsafe(
+    "update public.poker_tournaments set table_closed_at = clock_timestamp() where id = $1 and table_closed_at is null and state in ('FINISHED', 'CANCELLED')",
+    [tournamentId]);
+}
+
+export async function setTournamentRegistrationPaused(tx, { paused, reason = null }) {
+  await tx.unsafe(
+    "update private.tournament_runtime set registration_paused = $1, paused_reason = $2, updated_at = clock_timestamp() where singleton",
+    [paused === true, paused ? String(reason || "release").slice(0, 64) : null]);
+}
+
+export async function countUnsettledTournaments(tx) {
+  const [row] = await tx.unsafe(
+    `select count(*)::int as n from public.poker_tournaments
+      where kind = $1 and (state in ('RUNNING', 'FINISHING') or (state in ('FINISHED', 'CANCELLED') and table_id is not null and table_closed_at is null))`,
+    [TOURNAMENT_KIND_SIT_AND_GO]);
+  return row.n;
+}
+
+// Tournament info for the table snapshot (per table, server-side; personal fields are added per recipient).
+export async function readTournamentTableInfo(tx, { tableId }) {
+  const [t] = await tx.unsafe(
+    "select id, state, rules, started_at from public.poker_tournaments where table_id = $1", [tableId]);
+  if (!t) return null;
+  const entries = await tx.unsafe(
+    `select user_id, bot_id, is_bot, seat_no, place, shared_places, prize_ch, eliminated_hand_id from public.poker_tournament_entries
+      where tournament_id = $1 and state = 'ACTIVE'`, [t.id]);
+  return { tournamentId: t.id, state: t.state, rules: normalizeTournamentRules(t.rules), startedAt: t.started_at ? iso(t.started_at) : null, entries };
+}

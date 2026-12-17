@@ -1,3 +1,4 @@
+import { isTournamentTable } from "../runtime/tournament-registry.mjs";
 const AUTO_SITOUT_MISSED_TURNS = 2;
 const MISSED_TURN_THRESHOLD = AUTO_SITOUT_MISSED_TURNS;
 
@@ -34,6 +35,8 @@ const ensurePendingAutoSitOut = (state, userId) => {
 const applyInactivityPolicy = (state, events = [], { isSinglePlayer = false } = {}) => {
   const threshold = isSinglePlayer === true ? 3 : AUTO_SITOUT_MISSED_TURNS;
   if (!state || typeof state !== "object" || Array.isArray(state)) return { state, events };
+  // #797: at a tournament table an absent player is never sat out or removed; timeouts just check or fold.
+  if (isTournamentTable(state.tableId)) return { state, events };
   const missedTurnsByUserId = isPlainObject(state.missedTurnsByUserId) ? state.missedTurnsByUserId : {};
   const leftTableByUserId = isPlainObject(state.leftTableByUserId) ? state.leftTableByUserId : {};
   const sitOutByUserId = isPlainObject(state.sitOutByUserId) ? state.sitOutByUserId : {};
