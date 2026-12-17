@@ -10,7 +10,7 @@ function fakeRuntime({ info }) {
   const frames = [];
   const reads = [info];
   const rt = createTournamentRuntime({
-    beginSql: async (fn) => fn({ unsafe: async () => [] }),
+    beginSql: async (fn) => fn({ unsafe: async (q) => (/to_regclass/.test(q) ? [{ ok: true }] : []) }),
     tableManager: { persistedPokerState: () => ({ stacks: { a: 3000, b: 1500, c: 1500 } }), listTableIds: () => [] },
     enqueueTableCommand: async ({ run }) => run(),
     broadcastToTable: (tableId, frame) => frames.push(frame),
@@ -65,7 +65,7 @@ function sweepRuntime({ work, hold = false, restoreOk = true }) {
   const loaded = new Set();
   const rt = createTournamentRuntime({
     db,
-    beginSql: async (fn) => fn({ unsafe: async () => [] }),
+    beginSql: async (fn) => fn({ unsafe: async (q) => (/to_regclass/.test(q) ? [{ ok: true }] : []) }),
     tableManager: {
       listTableIds: () => [...loaded], persistedPokerState: () => ({ phase: "PREFLOP", stakes: { sb: 10, bb: 20 } }), persistedStateVersion: () => 1,
       bootstrapHand: () => ({ ok: true, changed: false }), evictTable: (id) => { loaded.delete(id); calls.push(["evict", id]); },
@@ -125,4 +125,33 @@ test("no tournament starts while the release hold is on; pending slots are cance
   await rt.sweep();
   assert.deepEqual(calls.filter((c) => c[0] === "paused"), [["paused", true]]);
   assert.equal(calls.some((c) => c[0] === "start"), false);
+});
+
+test("without the tournament migration the sweep checks once per 5 minutes and does no tournament work", async () => {
+  resetTournamentRegistryForTests();
+  const logs = [];
+  let calls = 0;
+  let probes = 0;
+  let migrated = false;
+  let clock = Date.parse("2026-12-17T10:00:00.000Z");
+  const work = async () => { calls += 1; return []; };
+  const rt = createTournamentRuntime({
+    db: { setTournamentRegistrationPaused: work, ensureNextSlot: work, listTournamentWork: work, readTournamentSummary: async () => ({ enabled: false, serverTime: new Date(clock).toISOString(), next: null }) },
+    beginSql: async (fn) => fn({ unsafe: async (q) => (/to_regclass/.test(q) ? (probes += 1, [{ ok: migrated }]) : []) }),
+    tableManager: { listTableIds: () => [] },
+    klog: (kind) => logs.push(kind),
+    now: () => clock,
+  });
+  for (let i = 0; i < 10; i += 1) { await rt.sweep(); clock += 5000; }
+  assert.equal(calls, 0, "no tournament work without the migration");
+  assert.equal(probes, 1);
+  assert.equal(await rt.lobbyTournaments("u1"), undefined);
+  assert.deepEqual(logs, ["ws_tournament_schema_missing"]);
+  migrated = true;
+  clock += 5 * 60_000;
+  await rt.sweep();
+  assert.ok(calls > 0, "works once the migration exists");
+  await rt.sweep();
+  assert.equal(probes, 2, "no more checks after the objects were found");
+  assert.notEqual(await rt.lobbyTournaments(null), undefined);
 });

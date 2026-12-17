@@ -52,6 +52,28 @@ export function createTournamentRuntime({
   const ME_CACHE_MAX = 2000;
 
   const run = (fn) => beginSql((tx) => fn(tx));
+  // A database without the tournament migration: the serialized sweep checks for the tournament objects (no
+  // error when they are missing) and, until they exist, does no tournament work and re-checks every 5 minutes with
+  // one log line. Once found, the check is not repeated; every other error takes the normal path below.
+  const SCHEMA_RETRY_MS = 5 * 60_000;
+  let schemaReady = false;
+  let schemaCheckAfter = 0;
+  async function ensureSchema() {
+    if (schemaReady) return true;
+    if (now() < schemaCheckAfter) return false;
+    const [row] = await run((tx) => tx.unsafe(
+      `select to_regclass('private.tournament_settings') is not null
+          and to_regclass('private.tournament_runtime') is not null
+          and to_regclass('public.poker_tournaments') is not null
+          and to_regclass('public.poker_tournament_entries') is not null as ok`));
+    if (row?.ok === true) {
+      schemaReady = true;
+      return true;
+    }
+    schemaCheckAfter = now() + SCHEMA_RETRY_MS;
+    klog("ws_tournament_schema_missing", { retryInMs: SCHEMA_RETRY_MS });
+    return false;
+  }
   const safe = async (name, fn) => {
     try {
       return await fn();
@@ -136,6 +158,7 @@ export function createTournamentRuntime({
   // `serverTime` of the result is the time of the OLDEST read it contains, so a client can keep a newer HTTP answer
   // (contract: freshness is compared by serverTime, not by the frame's ts).
   async function lobbyTournaments(userId = null) {
+    if (!schemaReady) return undefined; // known only after the first sweep found the tournament objects
     const generation = viewsGeneration;
     const nowMs = now();
     let value = nowMs - summaryCache.at <= SUMMARY_CACHE_MS ? summaryCache.value : await readPublicSummary();
@@ -422,6 +445,7 @@ export function createTournamentRuntime({
     if (sweepRunning) return;
     sweepRunning = true;
     try {
+      if ((await safe("schema", ensureSchema)) !== true) return;
       await safe("hold", syncHold);
       await safe("ensure_slot", () => run((tx) => ensureNextSlot(tx)));
       const work = (await safe("list", () => run((tx) => listTournamentWork(tx)))) || [];
