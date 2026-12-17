@@ -154,6 +154,10 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   await q('update private.referral_pairs set bound_at=verified_at where invitee=$1',[prior]);
   await q('update private.profile_terms_receipts set accepted_at=(select verified_at from private.referral_pairs where invitee=$1::uuid) where subject_id=$1::text',[prior]);
   await q("update public.poker_actions set created_at=(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')-interval '1 second'");
+  // Earlier evidence was captured before normal action history retention.
+  await q(`insert into private.referral_hands(pair_id,table_id,hand_id,settled_at)
+    select p.id,a.table_id,a.hand_id,a.created_at from public.poker_actions a
+    join private.referral_pairs p on p.invitee=a.user_id where a.user_id=$1 and a.action_type='CALL'`,[prior]);
   await q('update private.referral_settings set grants=false');
   await q("update private.profile_terms_policy set version='after-tenth'");
   assert.equal(await run(),0);
@@ -242,8 +246,15 @@ test('one verified pair per new account, distinct human hands, atomic grants, ca
   await play(blocked,10);
   await q('update public.user_profiles set public_profile_blocked=true where user_id=$1',[blocked]);
   assert.equal(await run(),0);
+  const staleEvidence=await add();
+  await q(`update private.referral_pairs set account_created=now()-interval '8 days',
+    evidence_through=now()-interval '7 days' where invitee=$1`,[staleEvidence]);
   const early=await add(), last=await add();
   for(let i=0;i<3;i++) await play(await add(),10);
+  assert.equal(await run(),0);
+  assert.equal((await q('select state from private.referral_pairs where invitee=$1',[staleEvidence]))[0].state,'held');
+  assert.equal((await call(host)).rewarded,1);
+  await q('delete from auth.users where id=$1',[staleEvidence]);
   if (socket) {
     assert.equal(await run(),3);
     // Older uncommitted settlement outranks the later visible one.

@@ -176,6 +176,14 @@ async function recordEvidence(tx, inviter) {
     from pg_stat_activity where datname=current_database() and (backend_type='client backend' or backend_type is null)
       and pid<>pg_backend_pid()`);
   if (!boundary.visible) throw new Error('incomplete_snapshot');
+  // Require >=7 days of human action and settlement retention before activation.
+  // Leave one day of margin. After an uncovered gap, a later visible qualifier
+  // cannot take a slot until the missing interval is reconciled.
+  await tx.unsafe(`update private.referral_pairs p set state='held'
+    where inviter=$1 and state='tracking'
+      and coalesce(evidence_through,account_created)<deadline
+      and coalesce(evidence_through,account_created)<=clock_timestamp()-interval '144 hours'
+      and (select count(*) from private.referral_hands h where h.pair_id=p.id)<10`,[inviter]);
   await tx.unsafe(`
     with evidence as (
     select p.id,h.* from private.referral_pairs p
@@ -231,6 +239,7 @@ async function recordEvidence(tx, inviter) {
       from complete c where p.id=c.id`,[inviter,boundary.cutoff]);
   // One extra sweep after deadline for settlements still committing. Never count late hands.
   await tx.unsafe(`update private.referral_pairs set
+    evidence_through=least(deadline,greatest(account_created,evidence_through,$2::text::timestamptz)),
     state=case when state='tracking' and deadline<$2::text::timestamptz-interval '20 minutes' then
       case when (select count(*) from private.referral_hands h where h.pair_id=referral_pairs.id)=10
         then 'held' else 'expired' end else state end,

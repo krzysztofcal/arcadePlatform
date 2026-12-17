@@ -61,6 +61,7 @@ create table private.referral_pairs (
   verified_at timestamptz not null,
   bound_at timestamptz not null default clock_timestamp(),
   deadline timestamptz not null,
+  evidence_through timestamptz,
   check_at timestamptz not null default now(),
   state text not null default 'tracking' check (state in ('tracking','qualified','paid','capped','expired','disqualified','held')),
   qualified_at timestamptz,

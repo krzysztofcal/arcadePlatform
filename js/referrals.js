@@ -201,7 +201,31 @@
 
   // Preserve the initiating flow across a browser redirect or an email verification on a later visit.
   // Never add a referral to an OAuth destination, user metadata or a confirmation email.
-  async function signup(flow, start, email){
+  var signingUp;
+  function signup(flow, start, email){
+    if (signingUp) return signingUp;
+    // Serialize the entire flow, including ticket rotation AND account creation.
+    // The optional browser lock also protects a shared invitation across tabs.
+    async function run(){
+      var locks = window.navigator?.locks;
+      if (flow === 'email' && locks?.request && (exchanging || pending())){
+        var entered = false;
+        try {
+          return await locks.request(storageKey, function(){
+            entered = true;
+            return signupOnce(flow, start, email);
+          });
+        } catch (error){
+          if (entered) throw error;
+        }
+      }
+      return signupOnce(flow, start, email);
+    }
+    signingUp = run().finally(function(){ signingUp = null; });
+    return signingUp;
+  }
+
+  async function signupOnce(flow, start, email){
     if (exchanging) await exchanging.catch(function(){});
     var item = pending();
     if (!item || owner || item.digest) return start();

@@ -1260,3 +1260,18 @@ test('retry cannot cross account changes, run in the background or outlive the t
     assert.equal(client.calls.filter(c => c.body?.action === 'bind').length, 1);
   }
 });
+
+test('double submit rotates an invitation once and starts one signup until completion', async () => {
+  const { api, calls, storage } = await invitation();
+  let starts=0, finish;
+  const start = () => { starts++; return new Promise(resolve=>{finish=resolve;}); };
+  const submit = () => api.signup('email',start,'user@example.test');
+  const first=submit(), second=submit();
+  await nextTask();
+  const during=submit();
+  assert.equal(starts,1);
+  assert.equal(calls.filter(c=>c.body?.action==='prepare').length,1);
+  finish({data:{user:{id:'matching'}}});
+  await Promise.all([first,second,during]);
+  assert.ok(JSON.parse([...storage.values()][0]).digest);
+});
