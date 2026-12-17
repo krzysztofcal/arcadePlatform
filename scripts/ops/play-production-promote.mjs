@@ -9,6 +9,7 @@ const repo = 'krzysztofcal/arcadePlatform';
 const environment = 'google-play-production-promote';
 const workflow = repo + '/.github/workflows/' + environment + '.yml@refs/heads/main';
 const writer = 'play-console-prod-promote@arcade-hub-stage-1100.iam.gserviceaccount.com';
+const restricted = ['DZ','IR','KR','LY','QA','SY','YE'];
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const matches = (s,re) => typeof s === 'string' && re.test(s);
 const hash = /^[a-f0-9]{64}$/;
@@ -23,7 +24,7 @@ function timestamp(value) {
 }
 
 export function preparePromotion(r,e,run,now=Date.now()) {
-  check(fields(r,'operation workflowSha evidenceSha evidencePr evidenceDigest versionCode publicCode countries notes checkedAt expiresAt access launch1140 cleanOverview exclusive')
+  check(fields(r,'operation workflowSha evidenceSha evidencePr evidenceDigest versionCode publicCode countries excludedOnEveryTrack notes checkedAt expiresAt access launch1140 cleanOverview exclusive')
     && r.operation === 'promote_full_update' && matches(run,/^[1-9]\d+$/)
     && matches(r.workflowSha,sha) && matches(r.evidenceSha,sha) && positive(r.evidencePr)
     && positive(r.versionCode) && r.versionCode <= 2100000000,'request_invalid');
@@ -35,6 +36,9 @@ export function preparePromotion(r,e,run,now=Date.now()) {
   check(Array.isArray(r.countries) && r.countries.length > 0 &&
     r.countries.every((item,i) => matches(item,/^[A-Z]{2}$/) && (!i || item > r.countries[i-1])),
     'countries_invalid');
+  check(Array.isArray(r.excludedOnEveryTrack) && digest(r.excludedOnEveryTrack) === digest(restricted),
+    'market_exclusions_unconfirmed');
+  check(!r.countries.some(code=>restricted.includes(code)),'restricted_market');
   check(fields(r.notes,'pl-PL en-US') && Object.values(r.notes).every(s =>
     typeof s === 'string' && s.trim() && s.length <= 500 && !/[\p{C}`<>]/u.test(s)),'notes_invalid');
   check(fields(e,'build track acceptedBy deviceAcceptedAt receipt') && digest(e) === r.evidenceDigest &&
@@ -54,6 +58,8 @@ export function preparePromotion(r,e,run,now=Date.now()) {
     'Evidence PR #' + r.evidencePr + ' at `' + r.evidenceSha + '`', 'Source `' + build.sourceSha + '`',
     'Signed AAB `' + build.aabSha256 + '`', 'Main `' + r.workflowSha + '`',
     'PL · `' + r.notes['pl-PL'] + '`', 'EN · `' + r.notes['en-US'] + '`',
+    'Confirm Algeria, Iran, South Korea, Libya, Qatar, Syria and Yemen remain excluded on every track. ' +
+      'Do not appeal without a Korean GRAC rating.',
     'Confirm #1140, access, clean Publishing overview and exclusive window through verification.',
     'Checked ' + r.checkedAt + ' · expires ' + r.expiresAt, 'Exact approval comment', '`' + approval + '`'
   ].join('\n\n');
@@ -185,7 +191,9 @@ function verifyTrack(data,track,code,notes) {
 }
 
 function verifyMarkets(data,r) {
-  check(Array.isArray(data?.countries) && data.countries.every(item =>
+  check(Array.isArray(data?.countries) && !data.countries.some(item=>restricted.includes(item?.countryCode)),
+    'restricted_market_or_coverage_unknown');
+  check(data.countries.every(item =>
     fields(item,'countryCode') && matches(item.countryCode,/^[A-Z]{2}$/)) &&
     digest(data.countries.map(item=>item.countryCode).sort()) === digest(r.countries) &&
     Object.keys(data).every(key => key === 'countries' ||

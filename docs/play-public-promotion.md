@@ -36,10 +36,12 @@ Use `node --test tests/play-production-promote.test.mjs tests/play-production-in
 
 ## Subsequent updates from a phone
 
+**Keep Algeria, Iran, South Korea, Libya, Qatar, Syria and Yemen excluded on every track. Do not appeal without a Korean GRAC rating.** Check [the exclusions](google-play-production-internal.md#excluded-markets) in Play Console before GO and again before approval. Confirm the exact ordered codes in `excludedOnEveryTrack` only after checking every track. The workflow checks Production country availability before staging and again before commit. Stop on any discrepancy.
+
 The coordinator prepares one compact JSON request using the exact keys below. For UTC times use whole seconds with Z. Replace every synthetic value. The country list must be sorted, unique and complete from the current Console distribution. Custom targeting, rest of world and ambiguous coverage stop this path. Use single-line plain text notes up to 500 characters per language.
 
 ```json
-{"operation":"promote_full_update","workflowSha":"<current main SHA>","evidenceSha":"<merged evidence SHA>","evidencePr":80,"evidenceDigest":"<canonical SHA-256>","versionCode":25,"publicCode":23,"countries":["GB","PL"],"notes":{"pl-PL":"Poprawki","en-US":"Fixes"},"checkedAt":"2026-12-17T09:55:00Z","expiresAt":"2026-12-17T10:20:00Z","access":true,"launch1140":true,"cleanOverview":true,"exclusive":true}
+{"operation":"promote_full_update","workflowSha":"<current main SHA>","evidenceSha":"<merged evidence SHA>","evidencePr":80,"evidenceDigest":"<canonical SHA-256>","versionCode":25,"publicCode":23,"countries":["GB","PL"],"excludedOnEveryTrack":["DZ","IR","KR","LY","QA","SY","YE"],"notes":{"pl-PL":"Poprawki","en-US":"Fixes"},"checkedAt":"2026-12-17T09:55:00Z","expiresAt":"2026-12-17T10:20:00Z","access":true,"launch1140":true,"cleanOverview":true,"exclusive":true}
 ```
 
 After GO, only arcade-code-agent[bot] may dispatch Google Play Production update on main once. In GitHub Actions open the run summary. Check the owner confirmations, public and Internal versions, countries, full distribution, both notes, hashes and deadline within 30 minutes of the Console check. Approve the pending deployment with the exact displayed comment `PROMOTE <run ID> <digest>`. Reject changed details, missed deadlines or an interrupted freeze. Never approve a rerun.

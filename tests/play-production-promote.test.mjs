@@ -19,6 +19,7 @@ const evidence = {
 };
 const request = { operation:'promote_full_update', workflowSha:main, evidenceSha:'f'.repeat(40), evidencePr:80,
   evidenceDigest:digest(evidence), versionCode:25, publicCode:23, countries:['GB','PL'],
+  excludedOnEveryTrack:['DZ','IR','KR','LY','QA','SY','YE'],
   notes:{'pl-PL':'Poprawki','en-US':'Fixes'}, checkedAt:'2026-12-17T09:55:00Z',
   expiresAt:'2026-12-17T10:20:00Z', access:true, launch1140:true, cleanOverview:true, exclusive:true };
 const run = '12345';
@@ -181,5 +182,18 @@ test('the validated edit is reread and must still match the approved notes and c
     });
     await assert.rejects(f.submit(),/release_notes_changed|countries_changed/);
     assert.ok(!f.calls.some(c=>c.includes(':commit')));
+  }
+});
+
+test('owner confirms all seven exclusions and Play cannot include a restricted market',async () => {
+  assert.throws(()=>prepare({...request,excludedOnEveryTrack:undefined}));
+  for (const country of ['DZ','IR','KR','LY','QA','SY','YE']) {
+    assert.throws(()=>prepare({...request,excludedOnEveryTrack:request.excludedOnEveryTrack.filter(c=>c!==country)}));
+    assert.throws(()=>prepare({...request,countries:[country]}),/restricted_market/);
+    const f = fake((path,value)=>{
+      if(path.includes('countryAvailability')) value.countries.push({countryCode:country});
+    });
+    await assert.rejects(f.submit(),/restricted_market/);
+    assert.ok(!f.calls.some(c=>c.startsWith('PUT') || c.includes(':commit')));
   }
 });
