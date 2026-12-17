@@ -15,7 +15,7 @@ test("public Online lobby excludes UUID tables until trusted mode is known", asy
   const dependencies = {
     tableManager: manager, isGuestTableId: () => false,
     normalizeLobbyHandStatus: () => 'WAITING', isLiveHandPhase: () => false,
-    isLobbyTableJoinable: () => true, hasVisibleHumanLobbySeat: () => false
+    isLobbyTableJoinable: () => true, hasVisibleHumanLobbySeat: () => false, isTournamentTable: () => false
   };
   const buildEntry = new Function(...Object.keys(dependencies), source.slice(start, end) + '\nreturn buildLobbyTableEntry;')(...Object.values(dependencies));
   assert.equal(buildEntry(tableId), null, 'missing mode cannot advertise a persisted table as Online');
