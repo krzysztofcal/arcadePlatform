@@ -95,7 +95,9 @@ export async function assertProfileBioContract(sql,dbUrl){
  await sql`update public.user_profiles set public_profile_blocked=false where user_id=${owner}`;
  assert.equal((await findPublicProfile(current.handle,deps.executeSql)).userId,owner);
  const afterBlock=(await sql`select to_jsonb(p) value from public.user_profiles p where user_id=${owner}`)[0].value;
- for(const key of Object.keys(blockBefore).filter(k=>!['avatar_variant','avatar_revision','updated_at'].includes(k)))assert.deepEqual(afterBlock[key],blockBefore[key],key);
+ for(const key of Object.keys(blockBefore).filter(k=>!['avatar_variant','avatar_revision','profile_revision','updated_at'].includes(k)))assert.deepEqual(afterBlock[key],blockBefore[key],key);
+ // #1312: every owner-visible change (including block and unblock) moves the profile revision forward, never back.
+ if('profile_revision' in blockBefore)assert.ok(Number(afterBlock.profile_revision)>Number(blockBefore.profile_revision),'profile_revision');
  assert.deepEqual(await invariant(),protectedBefore,'block and unblock preserve Auth, finance, Poker, deletion and Storage');
  const newId=randomUUID();await sql`insert into auth.users(id) values(${newId})`;
  assert.equal((await sql`select public_profile_blocked from public.ensure_user_profile(${newId}::uuid)`)[0].public_profile_blocked,false,'signup trigger and composite default public ON');
