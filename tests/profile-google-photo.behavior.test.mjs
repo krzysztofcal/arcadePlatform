@@ -660,6 +660,7 @@ test("g2 keeps WWW visibility and can confirm g4 for the same copy without reimp
   await env.executeSql("create table private.user_blocks(blocker_user_id uuid, blocked_user_id uuid)");
   const spectator = await env.user();
   const table = createPokerTablePhotoHandler({
+    photosEnabled: async () => true,
     env: upgraded.env, verify: async () => ({ valid: true, userId: spectator }),
     sql: env.executeSql, allow: async () => true,
     sign: async keys => new Map(keys.map(key => [key, "https://test.supabase.co/photo"]))

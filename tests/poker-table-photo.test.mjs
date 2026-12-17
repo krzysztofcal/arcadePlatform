@@ -18,6 +18,7 @@ const row = { user_id: target, avatar_key: key, consent_revision: "1", avatar_re
 function fixture(overrides = {}) {
   const calls = { sql: [], sign: [] };
   const handler = createPokerTablePhotoHandler({
+    photosEnabled: async () => true,
     env: enabled, verify: async token => ({ valid: token === "synthetic", userId: viewer }), allow: async () => true,
     sql: async (_query, args) => { calls.sql.push(args); return [row]; },
     sign: async keys => { calls.sign.push(keys); return new Map([[key, signedUrl]]); },
@@ -253,4 +254,48 @@ test("photo lifecycle settles the spinner without flashing fallback or attaching
   reconcile(true);
   assert.equal(requests, before);
   assert.equal(timeouts.size, 0);
+});
+
+test("the runtime ceiling denies signing and coalesces reads without serving expired success", async () => {
+  const { createPhotoSwitch } = await import("../netlify/functions/_shared/feature-switches.mjs");
+  let time = 10, count = 0;
+  const gate = createPhotoSwitch(async () => {
+    count++;
+    if (count === 2) throw new Error("offline");
+    if (count === 3) return [];
+    return [{ enabled: true }];
+  }, () => time);
+  assert.deepEqual(await Promise.all([gate(),gate()]), [true,true]);
+  time += 29999;
+  assert.equal(await gate(), true);
+  assert.equal(count, 1);
+  time++;
+  const {read,calls} = fixture({photosEnabled: gate});
+  assert.equal((await read({ids: target})).status,404);
+  assert.deepEqual(calls,{sql:[],sign:[]});
+  assert.equal(await gate(),false);
+  assert.equal(count,2);
+  time += 30000;
+  assert.equal(await gate(),false);
+  time += 30000;
+  assert.equal(await gate(),true);
+});
+
+test("photo switch owner changes are atomic, revision checked and unavailable to runtime roles", async () => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const db = new PGlite();
+  try {
+    await db.exec("create schema private; create role anon; create role authenticated; create role service_role; grant usage on schema private to service_role;");
+    await db.exec(await readFile(new URL("../supabase/migrations/20261217010000_runtime_switches.sql",import.meta.url),"utf8"));
+    const flip = "select private.set_feature_switch('poker_table_photos',1,false,'incident')";
+    await db.exec("set role service_role");
+    assert.equal((await db.query("select enabled from private.feature_switches where name='poker_table_photos'")).rows[0].enabled,true);
+    await assert.rejects(db.exec(flip),/permission denied/);
+    await assert.rejects(db.exec("update private.feature_switches set enabled=false"),/permission denied/);
+    await db.exec("reset role");
+    await assert.rejects(db.exec(flip.replace("incident"," ")),/check constraint/);
+    await db.exec(flip);
+    await assert.rejects(db.exec(flip.replace("false","true")),/stale revision/);
+    assert.deepEqual((await db.query("select enabled from private.feature_switch_history order by revision")).rows, [{enabled:true},{enabled:false}]);
+  } finally { await db.close(); }
 });
