@@ -99,3 +99,21 @@ test("the final countdown belongs only to a confirmed registration for the curre
   api.noteServerTime(iso(Date.parse(slotAt) + 2000), 0, true);
   assert.equal(api.finalSeconds(s), null);
 });
+
+test("register requires an open, unexpired server offer even when the opening clock elapsed", async () => {
+  const { api, sent } = load();
+  const now = Date.now();
+  const offer = { registrationOpen: true, slotAt: iso(now + 60000), registrationOpensAt: iso(now - 1000) };
+  for (const change of [{ registrationOpen: false }, { paused: true }, { remaining: 0 }, { slotAt: iso(now - 1) }]) {
+    api.applySummary({ enabled: true, serverTime: iso(now), next: { ...offer, ...change } }, "http");
+    await api.register();
+  }
+  assert.equal(sent.length, 0);
+});
+
+test("lobby result history keeps the last settled result for the server's 24-hour window", () => {
+  const { api } = load();
+  const lastResult = { tournamentId: "past", settled: true, prizeCh: 210, finishedAt: iso(Date.now() - 12 * 3600000) };
+  assert.equal(api.recentResult({ lastResult }), lastResult);
+  assert.equal(api.recentResult({ lastResult: { ...lastResult, finishedAt: iso(Date.now() - 25 * 3600000) } }), null);
+});

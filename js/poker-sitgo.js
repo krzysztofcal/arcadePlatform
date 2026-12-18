@@ -210,16 +210,20 @@
       });
     });
   }
-  function act(action, offer){
+  function openForRegistration(offer){
+    return !!offer && offer.registrationOpen === true && !offer.paused && offer.remaining !== 0 &&
+      msUntil(offer.slotAt) > 0;
+  }
+  function act(action, offer, join){
     var summary = state.summary;
     if (state.busy || !summary) return Promise.resolve(null);
     var body = null;
     var selected = offer || summary.next;
-    if (action === 'register' && selected) body = { action: 'register', slotAt: selected.slotAt,
+    if (action === 'register' && summary.enabled && openForRegistration(selected)) body = { action: 'register', slotAt: selected.slotAt,
       kind: selected.kind, entryCh: selected.entryCh, requestKey: newRequestKey() };
     if (action === 'unregister' && summary.me && summary.me.entryId) body = { action: 'unregister', entryId: summary.me.entryId, requestKey: newRequestKey() };
     if (!body) return Promise.resolve(null);
-    state.busy = true;
+    state.busy = { kind: selected && selected.kind, slotAt: selected && selected.slotAt, action: action, join: !!join };
     state.errorKind = selected && selected.kind;
     state.error = '';
     notify();
@@ -239,8 +243,18 @@
       return null;
     }).then(function(result){
       if (session !== state.session) return null;
-      state.busy = false;
-      return fetchSummary().catch(function(){ return null; }).then(function(){ notify(); return session === state.session ? result : null; });
+      // A confirmed register-and-join can navigate now. The waiting room reads its own roster.
+      if (result && join){
+        state.busy = false;
+        window.location.href = waitingUrl();
+        return result;
+      }
+      return fetchSummary().catch(function(){ return null; }).then(function(){
+        if (session !== state.session) return null;
+        state.busy = false;
+        notify();
+        return result;
+      });
     });
   }
 
@@ -272,7 +286,7 @@
     var r = me && me.lastResult;
     if (!r || !r.tournamentId) return null;
     var finished = Date.parse(r.finishedAt || '');
-    return isFinite(finished) && nowMs() - finished > 6 * 3600 * 1000 ? null : r;
+    return isFinite(finished) && nowMs() - finished >= 24 * 3600 * 1000 ? null : r;
   }
   function resultText(r){
     var prize = r.prizeCh > 0 ? ' · +' + num(r.prizeCh) + ' CH' : '';
@@ -391,7 +405,9 @@
     root.before(container);
     container.appendChild(root);
     var live = el('a', 'sitgo-current btn');
-    var result = el('p', 'sitgo-recent');
+    var result = el('button', 'sitgo-recent');
+    result.type = 'button';
+    result.addEventListener('click', function(){ openLastResult(result.dataset.tournamentId); });
     container.append(live, result);
     var cards = [];
     function render(){
@@ -402,6 +418,8 @@
       var last = recentResult(me);
       drawActiveGame(live, active);
       result.hidden = !last;
+      result.disabled = !last || !last.settled || !!state.busy;
+      result.dataset.tournamentId = last ? last.tournamentId : '';
       if (last) result.textContent = offerLabel(last) + ' · ' + tf('sitgoLastResult', { result: resultText(last) }, 'Last result: {result}');
       var size = Math.max(1, events.length);
       while (cards.length < size){
@@ -468,9 +486,11 @@
     action.type = 'button';
     var secondary = el('button', 'btn sm gh sitgo-card__secondary');
     secondary.type = 'button';
+    var lock = el('p', 'sitgo-card__lock');
+    lock.setAttribute('role', 'timer');
     var status = el('p', 'sitgo-card__status');
     status.setAttribute('role', 'status');
-    body.append(heading, calendar, meta);
+    body.append(heading, calendar, meta, lock);
     body.appendChild(action); body.appendChild(secondary); body.appendChild(status);
     root.appendChild(media); root.appendChild(body);
     var mode = '';
@@ -513,13 +533,24 @@
       root.dataset.series = offer && offer.series ? offer.series.theme : '';
       title.textContent = offerLabel(offer);
       var h = headline(me && me.activeTournament ? Object.assign({}, summary, { me: null }) : summary);
+      var closed = !h.registered && !openForRegistration(next);
+      var pending = state.busy && state.busy.action === 'register' && next &&
+        state.busy.kind === next.kind && state.busy.slotAt === next.slotAt;
+      var locked = closed && next && !next.paused && !pending;
+      lock.hidden = !locked;
+      if (locked){
+        var opens = msUntil(next.registrationOpensAt) > 0 && msUntil(next.slotAt) > 0;
+        lock.textContent = '🔒 ' + (next.remaining === 0 ? t('sitgoFull', 'All tables are full.') :
+          opens ? t('sitgoOpensShort', 'Sign-up in') + ' ' + countdown(next.registrationOpensAt) :
+          t('sitgoClosed', 'Registration closed'));
+      }
       head.textContent = h.text;
       head.title = h.text;
       head.setAttribute('aria-label', h.text);
       if (next && !next.paused){
-        var opens = !h.registered && !next.registrationOpen && Date.parse(next.registrationOpensAt) > nowMs();
-        head.textContent = opens ? t('sitgoOpensShort', 'Sign-up in') + ' ' + countdown(next.registrationOpensAt)
-          : (h.registered ? '✓ ' : '') + '⏱ ' + countdown(next.slotAt);
+        head.textContent = (h.registered ? '✓ ' : '') + '⏱ ' + countdown(next.slotAt);
+        if (locked) head.title = tf('sitgoStartsIn', { time: countdown(next.slotAt) }, 'Starts in {time}');
+        head.setAttribute('aria-label', head.title);
       }
       root.classList.toggle('sitgo-card--live', !!h.live || !!h.registered);
       meta.hidden = !next;
@@ -528,8 +559,8 @@
         var entry = num(next.entryCh) + ' CH';
         var total = num(next.prizePoolPerTableCh) + ' CH';
         var prizes = next.prizes || [];
-        // Both registration buttons already show the charge. Guests and active players don't see them.
-        fee(!signedIn || (me && me.activeTournament) ? entry : '', t('sitgoEntryShort', 'Entry') + ' ' + entry);
+        // Keep the entry visible when the priced controls are absent.
+        fee(closed || !signedIn || (me && me.activeTournament) ? entry : '', t('sitgoEntryShort', 'Entry') + ' ' + entry);
         pool(total, t('sitgoPoolShort', 'Prize pool') + ' ' + total);
         [gold, silver].forEach(function(draw, i){
           var prize = prizes[i];
@@ -538,33 +569,37 @@
         players(num(next.registeredTotal), tf('sitgoRegisteredCount', { count: num(next.registeredTotal) }, 'Registered players: {count}'));
         if (next.series) calendar.textContent = '📅 ' + eventDetails(next);
       }
-      action.hidden = !!(me && me.activeTournament);
+      action.hidden = false;
       secondary.hidden = true;
-      secondary.disabled = state.busy;
-      if (me && me.activeTournament && me.activeTournament.tableId){
-        mode = 'active';
-        action.textContent = t('sitgoGoToTable', 'Go to the table');
-        action.disabled = false;
+      action.disabled = secondary.disabled = !!state.busy;
+      action.classList.toggle('sitgo-submitting', !!pending && !state.busy.join);
+      secondary.classList.toggle('sitgo-submitting', !!pending && state.busy.join);
+      if (pending){
+        mode = 'submitting';
+        var submitting = state.busy.join ? secondary : action;
+        action.hidden = state.busy.join;
+        secondary.hidden = !state.busy.join;
+        submitting.textContent = t('sitgoRegistering', 'Registering…');
+      } else if (closed || (me && me.activeTournament)){
+        mode = 'closed';
+        action.hidden = true;
+        action.disabled = secondary.disabled = true;
       } else if (!signedIn){
         mode = 'signin';
         action.textContent = t('signInOrCreateAccount', 'Create account or sign in');
-        action.disabled = false;
       } else if (h.registered){
         mode = 'waiting';
         action.textContent = t('sitgoJoinSeat', 'Join table');
-        action.disabled = state.busy;
         secondary.hidden = false;
         secondary.textContent = tf('sitgoRefund', { entry: num(next.entryCh) }, 'Unregister · +{entry} CH');
-        secondary.disabled = state.busy || msUntil(next.slotAt) <= 0;
+        secondary.disabled = !!state.busy || msUntil(next.slotAt) <= 0;
       } else {
         mode = 'register';
-        action.textContent = next ? tf('sitgoRegister', { entry: num(next.entryCh) }, 'Register · {entry} CH') : t('sitgoRegisterPlain', 'Register');
-        action.disabled = state.busy || !next || !next.registrationOpen || msUntil(next.slotAt) <= 0 || !!(me && me.activeTournament);
-        secondary.hidden = !next;
-        secondary.disabled = action.disabled;
-        secondary.textContent = next ? tf('sitgoRegisterJoin', { entry: num(next.entryCh) }, 'Register and join · {entry} CH') : '';
+        action.textContent = tf('sitgoRegister', { entry: num(next.entryCh) }, 'Register · {entry} CH');
+        secondary.hidden = false;
+        secondary.textContent = tf('sitgoRegisterJoin', { entry: num(next.entryCh) }, 'Register and join · {entry} CH');
       }
-      var reason = restriction(me, offer);
+      var reason = pending || (locked && next.remaining === 0) ? '' : restriction(me, offer);
       if (mode === 'register' && reason) action.disabled = secondary.disabled = true;
       status.textContent = state.error && state.errorKind === (offer && offer.kind) ? errorText(state.error) : reason;
       status.hidden = !status.textContent;
@@ -586,10 +621,7 @@
     guardPress(secondary, function(){
       if (mode === 'waiting') { act('unregister', selected); return; }
       if (mode !== 'register' || state.busy) return;
-      var session = state.session;
-      act('register', selected).then(function(result){
-        if (result && result.ok && state.session === session) window.location.href = waitingUrl();
-      });
+      act('register', selected, true);
     });
     return render;
   }
@@ -1103,21 +1135,35 @@
   function seenKey(tournamentId, stage){
     return RESULT_SEEN_PREFIX + (table.ctx && table.ctx.userId || state.ownerId || 'anon') + ':' + tournamentId + ':' + stage;
   }
+  // Persist one identifier per player, never the prize, balance or standings.
+  function lastSeenKey(){
+    var owner = table.ctx && table.ctx.userId || state.ownerId;
+    return owner && RESULT_SEEN_PREFIX + owner + ':last-final';
+  }
   function wasSeen(tournamentId, stage){
     var key = seenKey(tournamentId, stage);
+    if (stage === 'final' && lastSeenKey()){
+      try { if (window.localStorage.getItem(lastSeenKey()) === tournamentId) return true; } catch (_err){}
+    }
     try { if (window.sessionStorage.getItem(key)) return true; } catch (_err){}
     return !!seenMemory[key];
   }
   function markSeen(tournamentId, stage){
     var key = seenKey(tournamentId, stage);
     seenMemory[key] = true;
+    if (stage === 'final' && lastSeenKey()){
+      try { window.localStorage.setItem(lastSeenKey(), tournamentId); } catch (_err){}
+    }
     try { window.sessionStorage.setItem(key, '1'); } catch (_err){}
   }
 
-  function showResult(tournamentId, stage, r){
-    if (!tournamentId || wasSeen(tournamentId, stage)) return;
-    markSeen(tournamentId, stage);
+  function showResult(tournamentId, stage, r, history){
+    if (!tournamentId || (!history && wasSeen(tournamentId, stage))) return;
     var lines = [];
+    if (history){
+      var when = Date.parse(r.finishedAt);
+      lines.push(offerLabel(r) + (isFinite(when) ? ' · ' + new Date(when).toLocaleString(lang() === 'pl' ? 'pl-PL' : 'en-GB') : ''));
+    }
     if (r.prizeCh > 0) lines.push(tf('sitgoWon', { amount: num(r.prizeCh) }, 'You won {amount} CH'));
     else if (r.prizeCh === 0) lines.push(t('sitgoNoPrize', 'No prize this time. Next tournament soon.'));
     var final = stage === 'final';
@@ -1133,7 +1179,9 @@
     ] : [back, { label: t('sitgoKeepWatching', 'Keep watching') }];
     var title = r.spectator ? t('sitgoFinished', 'The tournament is over') :
       tf('sitgoYouFinished', { place: placeText(r.place, r.sharedPlaces) }, 'You finished {place}');
+    if (history) buttons = [{ label: t('sitgoClose', 'Close'), accent: true }];
     var dialog = modal('pokerSitGoResult', title, lines, r.spectator ? [back] : buttons);
+    markSeen(tournamentId, stage);
     if (r.series){
       dialog.dataset.series = r.series.theme;
       dialog.insertBefore(el('div', 'sitgo-cup-title', seriesTitle(r.series)), dialog.firstChild);
@@ -1150,6 +1198,7 @@
       });
       dialog.insertBefore(list, actions);
     }
+    if (history) return;
     var next = el('p', 'sitgo-dialog__copy');
     dialog.insertBefore(next, actions);
     function refresh(summary){
@@ -1163,11 +1212,21 @@
     fetchSummary().catch(function(){});
   }
 
-  // Back in the lobby after the end: the settled me.lastResult shows the result screen once (same rules as the table).
+  function openLastResult(tournamentId){
+    var r = recentResult(state.summary && state.summary.me);
+    if (!state.ownerId || !r || r.tournamentId !== tournamentId || !r.settled || r.prizeCh == null) return;
+    showResult(tournamentId, 'final', r, true);
+  }
+
+  // Only a freshly settled game may interrupt the lobby, including a short reconnect.
   function maybeShowLobbyResult(summary){
-    if (!state.lobbyResults || !state.ownerId) return;
-    var r = recentResult(summary && summary.me);
-    if (!r || !r.settled || r.prizeCh === null || r.prizeCh === undefined) return;
+    var me = summary && summary.me;
+    if (!state.lobbyResults || !state.ownerId || !me || me.activeTournament || me.entryId ||
+        document.hidden || state.busy || state.error) return;
+    var r = recentResult(me);
+    if (!r || !r.settled || r.prizeCh == null) return;
+    var age = nowMs() - Date.parse(r.finishedAt);
+    if (!isFinite(age) || age < 0 || age > 90000) return;
     showResult(r.tournamentId, 'final', r);
   }
 
@@ -1226,6 +1285,7 @@
     applyTableEvent: applyTableEvent,
     isTournamentTable: isTournamentTable,
     promptTournamentStart: promptTournamentStart,
+    openLastResult: openLastResult,
     recentResult: recentResult,
     resultText: resultText
   };
