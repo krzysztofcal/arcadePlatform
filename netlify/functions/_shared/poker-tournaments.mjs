@@ -30,7 +30,7 @@ const iso = (value) => (value ? new Date(value).toISOString() : null);
 // and a hold that starts at the same moment are serialized.
 export async function readTournamentSettings(tx, { lock = false } = {}) {
   const [row] = await tx.unsafe(
-    `select s.enabled, s.cycle_minutes, s.registration_minutes, s.start_grace_seconds, s.rules_template,
+    `select s.enabled, s.cycle_minutes, s.start_grace_seconds, s.rules_template,
             to_jsonb(s) - 'rules_template' as cycles, r.registration_paused
        from private.tournament_settings s cross join private.tournament_runtime r
       where s.singleton and r.singleton${lock ? " for share of r, s" : ""}`);
@@ -39,7 +39,6 @@ export async function readTournamentSettings(tx, { lock = false } = {}) {
     enabled: row.enabled === true,
     cycles: row.cycles || {},
     cycleMinutes: Number(row.cycle_minutes),
-    registrationMinutes: Number(row.registration_minutes),
     startGraceSeconds: Number(row.start_grace_seconds),
     rulesTemplate: row.rules_template,
     registrationPaused: row.registration_paused === true,
@@ -171,12 +170,6 @@ async function cycleSlot(tx, now, settings, kind) {
   return nextSlotAtMs(now - offset, settings.cycles.special_cycle_minutes) + offset;
 }
 
-function registrationMinutes(settings, kind) {
-  const series = seriesFor(settings, kind);
-  if (series) return series.registrationMinutes;
-  return kind === "SPECIAL" ? settings.cycles.special_registration_minutes : settings.registrationMinutes;
-}
-
 export function specialPrice(draw) {
   if (!Number.isInteger(draw) || draw < 0 || draw >= 100) throw tournamentError("invalid_draw");
   return draw < 50 ? 500 : draw < 80 ? 1000 : draw < 95 ? 2500 : 5000;
@@ -209,11 +202,15 @@ async function ensureCycle(tx, settings, kind) {
     await lockSlot(tx, existing.slot_at);
     const held = await readTournamentSettings(tx, { lock: true });
     if (!cycleEnabled(held, kind) || held.registrationPaused) return null;
+    // Older schedulers published Classic and Special before opening registration.
+    // Keep the original edition and price. Only calendar events retain a delayed opening.
     await tx.unsafe(
-      `update public.poker_tournaments set state = 'REGISTERING'
-        where kind = $1 and slot_at = $2 and state = 'SCHEDULED' and registration_opens_at <= clock_timestamp()
-          and slot_at > clock_timestamp()`,
-      [kind, existing.slot_at]);
+      `update public.poker_tournaments set state = 'REGISTERING',
+              registration_opens_at = least(registration_opens_at, statement_timestamp())
+        where kind = $1 and slot_at = $2 and state = 'SCHEDULED'
+          and ($3::boolean or registration_opens_at <= statement_timestamp())
+          and slot_at > statement_timestamp()`,
+      [kind, existing.slot_at, !seriesFor(held, kind)]);
     // Re-check under the slot lock: it may have been cancelled while this sweep waited.
     const [still] = await tx.unsafe(
       "select 1 from public.poker_tournaments where kind = $1 and slot_at = $2 and state in ('SCHEDULED', 'REGISTERING') limit 1",
@@ -228,7 +225,8 @@ async function ensureCycle(tx, settings, kind) {
   const now = await dbNow(tx);
   if (!cycleEnabled(fresh, kind) || fresh.registrationPaused || await cycleSlot(tx, now, fresh, kind) !== slotAtMs) return null;
   const rules = editionRules(fresh, kind);
-  const opensAtMs = slotAtMs - registrationMinutes(fresh, kind) * 60_000;
+  const series = seriesFor(fresh, kind);
+  const opensAtMs = series ? slotAtMs - series.registrationMinutes * 60_000 : now;
   const created = await insertTournament(tx, {
     kind, slotAt: slotAtMs, tableIndex: 0, registrationOpensAt: opensAtMs,
     state: now >= opensAtMs ? "REGISTERING" : "SCHEDULED", rules,

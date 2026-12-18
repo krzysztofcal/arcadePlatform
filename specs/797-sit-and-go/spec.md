@@ -76,7 +76,7 @@ About a minute before the start, players in the Poker lobby or the Arcade Hub se
 
 ## OWNER product questions — recommended answers (all approved 2026-12-17)
 1. **How often**: every 10 minutes, all day. Alternative: every 15 or 30 minutes, or only in evening hours.
-2. **Registration**: opens 5 minutes before the start, closes at the start; unregistering before the start returns the entry in full.
+2. **Registration**: opens as soon as the next Classic edition is published and closes at its start. Withdrawing before the start refunds the full entry.
 3. **Entry and prizes**: entry **100 CH** (the lowest tier, so almost everyone can play); pool = 6 × entry = 600 CH; **1st 65% (390 CH), 2nd 35% (210 CH)**. A bot's entry comes from the existing bot bankroll and a bot's prize goes back to it. Alternative: a free tournament (freeroll) funded by the house with a smaller prize, or a guaranteed pool.
 4. **Speed**: starting stack 1,500 tournament chips, blinds start at 10/20 and rise every 3 minutes with gentle steps (no ante in V1); a typical tournament takes about 20–30 minutes (measured hand time on Production ≈ 41 s), with a hard limit of 40 minutes.
 5. **Leaving during the tournament**: the seat stays and the player is auto-folded until they come back or bust; leaving never returns the entry.

@@ -362,6 +362,7 @@ test("summary shows the next slot publicly and the caller's own registration", a
 test("ensureNextSlot creates one slot per cycle and does nothing while paused or off", async () => {
   const f = await fixture();
   const a = await f.run((tx) => ensureNextSlot(tx));
+  assert.equal((await f.run(tx => readTournamentSummary(tx))).next.registrationOpen, true);
   const b = await f.run((tx) => ensureNextSlot(tx));
   assert.equal(a, b);
   assert.equal(Number((await f.db.query("select count(*) n from public.poker_tournaments")).rows[0].n), 1);
@@ -555,6 +556,32 @@ test("waiting room is private to the assigned table and survives a withdrawal be
   await f.db.close();
 });
 
+test("the first unpaused sweep opens legacy Classic and Special offers without changing their terms", async () => {
+  const f = await fixture();
+  try {
+    await f.db.exec(await readFile(new URL("../supabase/migrations/20261218000622_poker_special_cycle.sql", import.meta.url), "utf8"));
+    await f.db.exec("update private.tournament_settings set special_enabled=true, special_cycle_minutes=15");
+    const sweep = () => f.run(tx => ensureNextSlot(tx));
+    const offers = async () => (await f.run(tx => readTournamentSummary(tx))).events;
+    await sweep();
+    assert.equal((await offers()).filter(e => e.registrationOpen).length, 2);
+    await f.db.exec(`update public.poker_tournaments set state='SCHEDULED',
+      slot_at=date_trunc('second',now()) + case when kind='SPECIAL' then interval '14 minutes' else interval '9 minutes' end,
+      registration_opens_at=now()+interval '4 minutes';
+      update private.tournament_runtime set registration_paused=true`);
+    const terms = () => f.db.query("select id, kind, slot_at, rules from public.poker_tournaments order by kind").then(r => r.rows);
+    const before = await terms();
+    await sweep();
+    assert.equal((await f.db.query("select id from public.poker_tournaments where state='SCHEDULED'")).rows.length, 2);
+    await f.db.exec("update private.tournament_runtime set registration_paused=false");
+    await sweep();
+    assert.equal((await offers()).filter(e => e.registrationOpen).length, 2);
+    assert.deepEqual(await terms(), before);
+  } finally {
+    await f.db.close();
+  }
+});
+
 test("Special quotes survive a sweep, share across tables and cannot be substituted for Classic", async () => {
   const f = await fixture({ balance: 10000 });
   try {
@@ -568,7 +595,7 @@ test("Special quotes survive a sweep, share across tables and cannot be substitu
     assert.equal(new Date(first.slotAt).getUTCMinutes() % 20, 5);
     await f.run(tx => ensureNextSlot(tx));
     assert.deepEqual((await read()).events.find(e => e.kind === "SPECIAL"), first);
-    await f.db.exec("update public.poker_tournaments set state='REGISTERING', registration_opens_at=now()-interval '1 minute' where kind='SPECIAL'");
+    assert.equal(first.registrationOpen, true);
     const buy = (n, entryCh = first.entryCh) => f.run(tx => registerForTournament(tx, {
       userId: U(n), requestKey: 'special-' + n, kind: first.kind, slotAt: first.slotAt, entryCh
     }, f.deps));
@@ -584,7 +611,7 @@ test("Special quotes survive a sweep, share across tables and cannot be substitu
     assert.equal(special.entryCh, first.entryCh);
     await f.db.exec("update public.chips_accounts set balance=0 where system_key='POKER_BOT_BANKROLL'");
     await f.db.exec("alter table public.poker_tournament_entries drop constraint poker_tournament_entries_tournament_id_kind_slot_at_fkey");
-    const { rows } = await f.db.query("update public.poker_tournaments set slot_at=date_trunc('second',now())-interval '2 seconds' where kind='SPECIAL' and table_index=1 returning id");
+    const { rows } = await f.db.query("update public.poker_tournaments set registration_opens_at=now()-interval '1 minute', slot_at=date_trunc('second',now())-interval '2 seconds' where kind='SPECIAL' and table_index=1 returning id");
     const id = rows[0].id;
     const start = await f.run(tx => startTournament(tx, { tournamentId: id, ...startDeps }, f.deps));
     assert.equal(start.reason, 'insufficient_bankroll');

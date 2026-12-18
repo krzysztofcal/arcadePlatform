@@ -23,7 +23,7 @@ JSP-compatible ES5 in the browser, `klog` only, one CSS line per selector, app d
 }
 ```
 No ante in V1: the engine has no ante today (`normalizeHandStakes` in `ws-server/poker/engine/poker-engine.mjs` reads only `sb`/`bb`), and adding one would change pot logic for cash tables too. The late levels rise a little faster instead.
-Cycle: `cycle_minutes=10`, `registration_minutes=5`, `start_grace_seconds=120`. The last level repeats if ever reached.
+Classic uses `cycle_minutes=10` and `start_grace_seconds=120`. From stage A, the scheduler opens regular editions at creation. Its first unpaused sweep also opens any future scheduled Classic or Special edition in place, preserving its start and rules. The legacy `registration_minutes` and `special_registration_minutes` columns remain for compatibility with older schedulers. Calendar events still use their own windows. The last level repeats if ever reached.
 
 ## Contract (shared by PR A server and PR B client; additive)
 
