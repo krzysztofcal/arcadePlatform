@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import "./_setup/xp-test-env.mjs";
 import { DEFAULT_TOURNAMENT_RULES, levelAt } from "../shared/poker-domain/tournament.mjs";
+import { buildTableStatePayload, buildStateSnapshotPayload } from "../ws-server/poker/read-model/state-snapshot.mjs";
 import { createTournamentRuntime } from "../ws-server/poker/runtime/tournament-runtime.mjs";
 import { registerTournamentTable, resetTournamentRegistryForTests } from "../ws-server/poker/runtime/tournament-registry.mjs";
 
@@ -19,6 +20,26 @@ function fakeRuntime({ info }) {
   });
   return { rt, frames, reads };
 }
+
+test("first table_state after reload carries the same personal tournament view as a full snapshot", () => {
+  resetTournamentRegistryForTests();
+  const { rt } = fakeRuntime({});
+  const tableState = { tableId: "t1", members: [] };
+  const initial = (userId) => buildTableStatePayload({ tableState, tableSnapshot: tableState, userId, tournamentRuntime: rt });
+  assert.equal(Object.hasOwn(initial("player"), "tournament"), false, "cash payload stays unchanged");
+  registerTournamentTable("t1", {
+    tournamentId: "T", rules: DEFAULT_TOURNAMENT_RULES, startedAtMs: Date.parse("2026-12-17T10:00:00Z"),
+    state: "RUNNING", entries: [{ user_id: "player", is_bot: false, seat_no: 1, place: 5 }],
+  });
+  const first = initial("player");
+  assert.equal(first.tournament?.tournamentId, "T");
+  assert.equal(first.tournament.myPlace, 5);
+  assert.deepEqual(first.tournament, buildStateSnapshotPayload({
+    tableSnapshot: tableState, userId: "player", tournamentRuntime: rt,
+  }).tournament);
+  assert.equal(initial("observer").tournament.myPlace, null);
+  resetTournamentRegistryForTests();
+});
 
 test("runtime table view: level, next level, bubble, average stack and personal fields", () => {
   resetTournamentRegistryForTests();

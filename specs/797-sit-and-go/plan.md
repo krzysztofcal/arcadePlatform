@@ -80,7 +80,7 @@ Classic uses `cycle_minutes=10` and `start_grace_seconds=120`. From stage A, the
 - `tournament_started {tournamentId, tableId}`: sent to registered people at start; on reconnect the client uses `me.activeTournament` instead (no replay).
 - **Joining the tournament table**: the client opens the table page with `tableId` like any table; the server recognizes the entrant (seat created at start, no buy-in) and restores the seat. Cash `join`/`rebuy` on a tournament table are refused with `tournament_table`. A spectator who is not an entrant can watch.
 - **Leaving a cash table for the tournament** (Q12): when `tournament_started` arrives (or `me.activeTournament` appears) while the player sits at a cash table, the client shows an app dialog "Your tournament has started — leave this table?" On Yes it runs the normal Leave and then opens the tournament table; on No it stays (the tournament seat is auto-folded until they come).
-- Table snapshot field `tournament` (present only on tournament tables):
+- The first `table_state` after subscription or reload and each full `stateSnapshot` include the same per-viewer `tournament` field on tournament tables only. The client can display blinds and hide cash controls before the next action.
 ```
 { tournamentId, state: "RUNNING"|"FINISHING"|"FINISHED",
   level, blinds:{sb,bb},                     // blinds of the current or next hand

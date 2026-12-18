@@ -35,7 +35,7 @@ import {
   matchesNonRetryableTerminalJanitorSuppression,
   runTableJanitor
 } from "./poker/runtime/table-janitor.mjs";
-import { buildStateSnapshotPayload, normalizePrivateBranch, refreshResumeSnapshot } from "./poker/read-model/state-snapshot.mjs";
+import { buildStateSnapshotPayload, buildTableStatePayload, refreshResumeSnapshot } from "./poker/read-model/state-snapshot.mjs";
 import { buildStatePatch } from "./poker/read-model/state-patch.mjs";
 import { createStreamLog } from "./poker/runtime/stream-log.mjs";
 import { createPersistedStateWriter, maybeWriteSettlementAudit } from "./poker/persistence/persisted-state-writer.mjs";
@@ -1923,54 +1923,6 @@ function maybeBroadcastLobbySnapshot({ force = false } = {}) {
   }
 }
 
-function buildTableStatePayload({ tableState, tableSnapshot, userId }) {
-  const payload = {
-    tableId: tableState.tableId,
-    members: Array.isArray(tableState.members) ? tableState.members : []
-  };
-
-  if (!tableSnapshot || typeof tableSnapshot !== "object") {
-    return payload;
-  }
-
-  if (typeof tableSnapshot.roomId === "string" && tableSnapshot.roomId) payload.roomId = tableSnapshot.roomId;
-  if (typeof tableSnapshot.status === "string" && tableSnapshot.status) payload.status = tableSnapshot.status;
-  if (Number.isInteger(tableSnapshot.stateVersion)) payload.stateVersion = tableSnapshot.stateVersion;
-  if (Number.isInteger(tableSnapshot.memberCount)) payload.memberCount = tableSnapshot.memberCount;
-  if (Number.isInteger(tableSnapshot.maxSeats)) payload.maxSeats = tableSnapshot.maxSeats;
-  if (Number.isSafeInteger(tableSnapshot.buyIn) && tableSnapshot.buyIn > 0) payload.buyIn = tableSnapshot.buyIn;
-  if (Number.isInteger(tableSnapshot.youSeat)) payload.youSeat = tableSnapshot.youSeat;
-  if (Number.isInteger(tableSnapshot.dealerSeatNo)) payload.dealerSeatNo = tableSnapshot.dealerSeatNo;
-  if (Array.isArray(tableSnapshot.seats)) payload.seats = tableSnapshot.seats;
-  if (tableSnapshot.stacks && typeof tableSnapshot.stacks === "object" && !Array.isArray(tableSnapshot.stacks)) payload.stacks = tableSnapshot.stacks;
-  if (Number.isInteger(tableSnapshot.bigBlind) && tableSnapshot.bigBlind > 0) payload.bigBlind = tableSnapshot.bigBlind;
-  if (tableSnapshot.hand && typeof tableSnapshot.hand === "object") {
-    payload.hand = { ...tableSnapshot.hand };
-    if (!Number.isInteger(payload.hand.dealerSeatNo) && Number.isInteger(tableSnapshot.dealerSeatNo)) {
-      payload.hand.dealerSeatNo = tableSnapshot.dealerSeatNo;
-    }
-  }
-  if (tableSnapshot.board && typeof tableSnapshot.board === "object") payload.board = tableSnapshot.board;
-  if (tableSnapshot.pot && typeof tableSnapshot.pot === "object") payload.pot = tableSnapshot.pot;
-  if (tableSnapshot.turn && typeof tableSnapshot.turn === "object") payload.turn = tableSnapshot.turn;
-  if (tableSnapshot.legalActions && typeof tableSnapshot.legalActions === "object") payload.legalActions = tableSnapshot.legalActions;
-  if (tableSnapshot.projectedLegalActions && typeof tableSnapshot.projectedLegalActions === "object") payload.projectedLegalActions = tableSnapshot.projectedLegalActions;
-  if (tableSnapshot.actionConstraints && typeof tableSnapshot.actionConstraints === "object") payload.actionConstraints = tableSnapshot.actionConstraints;
-  if (Array.isArray(tableSnapshot.members)) payload.authoritativeMembers = tableSnapshot.members;
-  if (tableSnapshot.showdown && typeof tableSnapshot.showdown === "object") payload.showdown = tableSnapshot.showdown;
-  if (tableSnapshot.handSettlement && typeof tableSnapshot.handSettlement === "object") payload.handSettlement = tableSnapshot.handSettlement;
-  if (Number.isSafeInteger(tableSnapshot.settlementRevealDueAt) && tableSnapshot.settlementRevealDueAt >= 0) payload.settlementRevealDueAt = tableSnapshot.settlementRevealDueAt;
-
-  // Identyczny bezpieczny kontrakt jak buildStateSnapshotPayload:
-  // prywatny branch tylko dla siedzącego usera, hole cards przeciwników nie wyciekają.
-  const youSeat = Number.isInteger(tableSnapshot.youSeat) ? tableSnapshot.youSeat : null;
-  if (youSeat !== null && typeof userId === "string" && userId) {
-    payload.private = normalizePrivateBranch(tableSnapshot?.private, { userId, youSeat });
-  }
-
-  return payload;
-}
-
 function sendTableState(ws, connState, { requestId = null, tableState, tableSnapshot = null }) {
   if (!tableManager.isTableViewCurrent(tableState) || (tableSnapshot && !tableManager.isTableViewCurrent(tableSnapshot))) return null;
   if (tableManager.isTableMutationBlocked(tableState.tableId)) return null;
@@ -1986,7 +1938,7 @@ function sendTableState(ws, connState, { requestId = null, tableState, tableSnap
     ts: nowTs(),
     roomId: tableState.tableId,
     sessionId: connState.sessionId,
-    payload: buildTableStatePayload({ tableState, tableSnapshot: snapshotWithRevealDeadline, userId: connState.session.userId })
+    payload: buildTableStatePayload({ tableState, tableSnapshot: snapshotWithRevealDeadline, userId: connState.session.userId, tournamentRuntime })
   };
 
   if (requestId) {
@@ -2003,14 +1955,12 @@ function sendStateSnapshot(ws, connState, { requestId = null, tableSnapshot, rea
   const settlementRevealDueAt = preparedReveal?.dueAt ?? null;
   maybeScheduleSettledRollover(tableSnapshot.tableId, preparedReveal?.dueAt ?? null);
   const payload = buildStateSnapshotPayload({
+    tournamentRuntime,
     tableSnapshot,
     userId: connState.session.userId,
     publicProfileStorageBaseUrl,
     settlementRevealDueAt
   });
-  if (tournamentRuntime && isTournamentTable(tableSnapshot.tableId)) {
-    payload.tournament = tournamentRuntime.tableView(tableSnapshot.tableId, connState.session.userId);
-  }
 
   const frame = {
     version: "1.0",
@@ -2040,14 +1990,12 @@ function sendStateDelta(ws, connState, { tableSnapshot }) {
   const settlementRevealDueAt = preparedReveal?.dueAt ?? null;
   maybeScheduleSettledRollover(tableSnapshot.tableId, preparedReveal?.dueAt ?? null);
   const payload = buildStateSnapshotPayload({
+    tournamentRuntime,
     tableSnapshot,
     userId: connState.session.userId,
     publicProfileStorageBaseUrl,
     settlementRevealDueAt
   });
-  if (tournamentRuntime && isTournamentTable(tableSnapshot.tableId)) {
-    payload.tournament = tournamentRuntime.tableView(tableSnapshot.tableId, connState.session.userId);
-  }
   const cacheKey = snapshotCacheKey(connState.sessionId, tableSnapshot.tableId);
   const previousPayload = lastSnapshotBySessionAndTable.get(cacheKey) ?? null;
   const patch = buildStatePatch({ beforePayload: previousPayload, nextPayload: payload });
