@@ -113,6 +113,23 @@ function sweepRuntime({ work, hold = false, restoreOk = true }) {
   return { rt, calls, sent, setRestore: (ok) => { restoreResult = ok; } };
 }
 
+test("cold subscription reads tournament mode before the first sweep without starting another hand", async () => {
+  resetTournamentRegistryForTests();
+  const work = [{ id: "T", state: "RUNNING", table_id: "t1" }];
+  const { rt, calls, sent } = sweepRuntime({ work });
+  assert.equal(rt.tableView("t1", "u1"), null);
+  assert.equal(await rt.ensureTableInfo("t1"), true);
+  assert.equal(await rt.ensureTableInfo("t1"), true);
+  const first = buildTableStatePayload({ tableState: { tableId: "t1" }, userId: "u1", tournamentRuntime: rt });
+  assert.equal(first.tournament.tournamentId, "T");
+  assert.deepEqual(first.tournament.blinds, { sb: 10, bb: 20 }, "persisted hand still uses level 1 after the clock advanced");
+  assert.deepEqual(calls, []);
+  await rt.sweep();
+  assert.deepEqual(calls.filter(([op]) => op === "restore"), [["restore", "t1"]]);
+  assert.deepEqual(sent, []);
+  resetTournamentRegistryForTests();
+});
+
 test("after a WS restart a running table is restored from the database without a new start notice", async () => {
   resetTournamentRegistryForTests();
   const { rt, calls, sent } = sweepRuntime({ work: [{ id: "T", state: "RUNNING", table_id: "t1" }] });

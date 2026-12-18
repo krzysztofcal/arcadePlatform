@@ -93,7 +93,7 @@ export function createTournamentRuntime({
     const info = tournamentTableInfo(tableId);
     if (!info?.rules) return null;
     // The level of the hand being played (set when the hand started), never a level that begins mid-hand.
-    const level = info.handLevel || levelAt(info.rules, info.startedAtMs, info.startedAtMs);
+    const level = info.handLevel || handLevelFor(tableId, info);
     const entries = cachedEntries(tableId);
     const alive = entries.filter((e) => e.place === null);
     // All tournament chips stay in play (pots included), so the average is fixed chips / players left.
@@ -200,11 +200,21 @@ export function createTournamentRuntime({
     broadcastToTable(tableId, { type: "tournament_event", payload: { tournamentId, eventId: randomUUID(), kind, ...fields } });
   }
 
+  // A subscriber may load an open table before the first scheduler sweep.
+  // Cache only the view. The sweep still owns materialization and hand startup.
+  async function ensureTableInfo(tableId) {
+    if (tournamentTableInfo(tableId)?.rules) return true;
+    const info = await safe("subscription", () => refreshTableInfo(tableId, { announce: false, onlyIfMissing: true }));
+    return !!info?.rules;
+  }
+
   // Refreshes the cached tournament info of a table and broadcasts events for states reached since the last refresh.
-  async function refreshTableInfo(tableId, { announce = true } = {}) {
+  async function refreshTableInfo(tableId, { announce = true, onlyIfMissing = false } = {}) {
     const info = await run((tx) => readTournamentTableInfo(tx, { tableId }));
-    if (!info) return null;
     const previous = tournamentTableInfo(tableId);
+    // A concurrent sweep may have installed a newer view while the read was pending.
+    if (onlyIfMissing && previous?.rules) return previous;
+    if (!info) return null;
     const startedAtMs = info.startedAt ? Date.parse(info.startedAt) : now();
     registerTournamentTable(tableId, { tournamentId: info.tournamentId, rules: info.rules, startedAtMs, state: info.state, entries: info.entries });
     if (!announce || !previous?.entries) return info;
@@ -497,6 +507,7 @@ export function createTournamentRuntime({
   return {
     sweep,
     handleSettled,
+    ensureTableInfo,
     tableView,
     lobbyTournaments,
     invalidateViews,

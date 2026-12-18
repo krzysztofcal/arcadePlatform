@@ -291,6 +291,12 @@ function createPersistedBootstrapLoader({ env = process.env } = {}) {
       seatRows: loaded?.seatRows,
       stateRow: loaded?.stateRow
     });
+    // The cash bootstrap adapter normalizes lifecycle metadata. Use the persisted
+    // kind here, before an early subscriber can see a tournament as a cash table.
+    if (adapted?.ok && loaded.tableRow?.lifecycle_kind === "TOURNAMENT" && adapted.table.tableStatus === "OPEN"
+        && !(await tournamentRuntime?.ensureTableInfo(tableId))) {
+      return { ok: false, code: "table_bootstrap_unavailable", message: "tournament_info_missing" };
+    }
     if (adapted?.reason === "live_hand_runtime_unrecoverable") {
       klogSafe("ws_persisted_bootstrap_live_hand_rejected", {
         tableId,
