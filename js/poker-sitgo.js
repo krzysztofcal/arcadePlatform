@@ -441,10 +441,32 @@
     root.appendChild(media); root.appendChild(body);
     var mode = '';
     var selected;
-    var pressed;
-    function remember(){ pressed = selected; }
-    root.addEventListener('pointerdown', remember);
-    root.addEventListener('keydown', remember);
+    // A refresh can turn a free seat link into a purchase while Space is down.
+    function decision(){
+      var me = state.summary && state.summary.me;
+      return JSON.stringify([state.session, mode, me && me.entryId, selected && selected.kind,
+        selected && selected.slotAt, selected && selected.entryCh]);
+    }
+    function guardPress(button, activate){
+      var keyboard, pointer;
+      button.addEventListener('pointerdown', function(){ pointer = decision(); });
+      button.addEventListener('keydown', function(event){
+        if (event.key !== ' ' && event.key !== 'Enter') return;
+        if (event.repeat){
+          if (event.key === 'Enter') event.preventDefault();
+          return;
+        }
+        keyboard = decision();
+      });
+      button.addEventListener('click', function(event){
+        var fromPointer = event.detail > 0 || event.pointerType;
+        var before = fromPointer ? pointer : keyboard;
+        if (fromPointer) pointer = null;
+        else keyboard = null;
+        if (root.hidden || button.hidden || button.disabled || (before && before !== decision())) return;
+        if (!repeatedTap()) activate();
+      });
+    }
     function render(offer){
       selected = offer;
       var summary = state.summary && Object.assign({}, state.summary, { next: offer });
@@ -517,22 +539,17 @@
     // The same pixels change from register to join or refund after a fast response.
     var lastDecision = 0;
     function repeatedTap(){
-      var before = pressed;
-      pressed = null;
-      if (before && (!selected || before.kind !== selected.kind || before.slotAt !== selected.slotAt || before.entryCh !== selected.entryCh)) return true;
       var now = Date.now();
       if (now - lastDecision < 600) return true;
       lastDecision = now;
       return false;
     }
-    action.addEventListener('click', function(){
-      if (repeatedTap()) return;
+    guardPress(action, function(){
       if (mode === 'signin'){ if (typeof opts.onSignIn === 'function') opts.onSignIn(); return; }
       if (mode === 'waiting') window.location.href = waitingUrl();
       if (mode === 'register') act('register', selected);
     });
-    secondary.addEventListener('click', function(){
-      if (repeatedTap()) return;
+    guardPress(secondary, function(){
       if (mode === 'waiting') { act('unregister', selected); return; }
       if (mode !== 'register' || state.busy) return;
       var session = state.session;
