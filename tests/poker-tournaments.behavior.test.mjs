@@ -591,3 +591,53 @@ test("Special quotes survive a sweep, share across tables and cannot be substitu
     assert.equal(Number((await f.db.query("select balance from public.chips_accounts where system_key=$1", [escrowKey(id)])).rows[0].balance), 0);
   } finally { await f.db.close(); }
 });
+
+test("themed calendar uses local wall time, immutable rules, confirmed wins and per-series cancellation", async () => {
+  const { nextCalendarSlot } = await import("../netlify/functions/_shared/poker-tournaments.mjs");
+  const f = await fixture();
+  try {
+    for (const name of ["20261218000622_poker_special_cycle", "20261218002152_poker_event_calendar"]) {
+      await f.db.exec(await readFile(new URL("../supabase/migrations/" + name + ".sql", import.meta.url), "utf8"));
+    }
+    const start = new Date(Date.now() + 10 * 60000).toISOString().slice(0, 16);
+    const cup = { kind: "CUP_FIRST", enabled: true, name: "Champions Cup", theme: "champions", start, zone: "UTC",
+      repeat: "once", registrationMinutes: 30, entryCh: 500, firstPercent: 70, qualifyingDays: 30 };
+    const next = (at, rule) => f.run(tx => nextCalendarSlot(tx, Date.parse(at), { ...cup, zone: "Europe/Warsaw", ...rule }));
+    const daily = { start: "2027-03-26T02:30", repeat: "daily" };
+    assert.equal(await next("2027-03-27T02:00:00Z", daily), Date.parse("2027-03-29T00:30:00Z"));
+    assert.equal(await next("2027-03-27T02:00:00Z", { ...daily, until: "2027-03-28" }), null);
+    assert.equal(await next("2027-03-27T02:00:00Z", { ...daily, repeat: "weekly" }), Date.parse("2027-04-02T00:30:00Z"));
+    assert.equal(await next("2027-10-30T12:00:00Z", daily), Date.parse("2027-10-31T01:30:00Z"));
+    const set = list => f.db.query("update private.tournament_settings set event_calendar = $1::jsonb", [JSON.stringify(list)]);
+    await assert.rejects(set([cup, cup]));
+    await assert.rejects(set([{ ...cup, zone: "Invalid/Zone" }]));
+    await assert.rejects(set([{ ...cup, qualifyingDays: 0 }]));
+    const prev = await f.setOpenSlot();
+    await f.db.query("update public.poker_tournaments set state='FINISHING', finished_at=now()-interval '1 day' where id=$1", [prev.id]);
+    await f.db.query(`insert into public.poker_tournament_entries(tournament_id,kind,slot_at,user_id,attempt,entry_tx_key,place)
+      select id,kind,slot_at,$1,1,'history',1 from public.poker_tournaments where id=$2`, [U(1), prev.id]);
+    await set([cup]);
+    const sweep = () => f.run(tx => ensureNextSlot(tx, f.deps));
+    await sweep();
+    const summary = () => f.run(tx => readTournamentSummary(tx, { userId: U(1) }));
+    const first = (await summary()).events.find(e => e.kind === cup.kind);
+    assert.deepEqual(first.prizes.map(p => p.ch), [2100, 900]);
+    assert.equal(first.series.theme, "champions");
+    assert.equal((await summary()).me.eligibility[cup.kind].eligible, false);
+    const buy = () => f.run(tx => registerForTournament(tx, { kind: cup.kind, slotAt: first.slotAt, entryCh: 500, userId: U(1), requestKey: "champions-1" }, f.deps));
+    await assert.rejects(buy(), /qualification_required/);
+    await f.db.query("update public.poker_tournaments set state='FINISHED' where id=$1", [prev.id]);
+    assert.equal((await summary()).me.eligibility[cup.kind].eligible, true);
+    await set([{ ...cup, entryCh: 2000, name: "Changed" }]);
+    await sweep();
+    assert.deepEqual((await summary()).events.find(e => e.kind === cup.kind), first);
+    const receipt = await buy();
+    assert.equal(await f.bal(U(1)), 500);
+    await set([]);
+    await sweep();
+    await sweep();
+    assert.equal(await f.bal(U(1)), 1000);
+    assert.equal(await f.bal(escrowKey(receipt.tournamentId)), 0);
+    assert.ok((await summary()).next);
+  } finally { await f.db.close(); }
+});

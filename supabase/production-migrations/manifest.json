@@ -1647,6 +1647,13 @@
       "sha256": "3ae655a8e62e5bccbb760a077ce045cab4aad47a47514a53eb8d870c69e7cb87",
       "category": "needs-production-equivalent",
       "purpose": "#1610 Special cycle, disabled by default, plus independent Classic setting. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261218002152_poker_event_calendar.sql",
+      "version": "20261218002152",
+      "sha256": "09ad70c1c913cf8f367c5603d9c6d080ffdd4acd1afb2c69fbc80909a0966a1e",
+      "category": "needs-production-equivalent",
+      "purpose": "#1609 Private event calendar, initially empty. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }

@@ -121,3 +121,19 @@ body:has(#pokerSitGoStart) .sitgo-play{display:none}
 .sitgo-offers :is(.sitgo-current,.sitgo-recent){grid-column:1/-1;margin:0;color:#ffdc84}
 .sitgo-offers .sitgo-current:not([hidden]){background:#102f28;border:1px solid #39cda3;border-radius:12px;padding:12px;text-align:center}
 .sitgo-offers [hidden]{display:none!important}
+
+/* The calendar chooses a fixed palette. No player-provided CSS or assets. */
+[data-series="christmas"]{--cup-color:#ffdaa1;--cup-bg:#6e1427;--cup-mark:"❄  ✧  ❄"}
+[data-series="midnight"]{--cup-color:#a1dbff;--cup-bg:#102b68;--cup-mark:"✧  ☾  ✧"}
+[data-series="royal"]{--cup-color:#ffe596;--cup-bg:#573509;--cup-mark:"♦  ♛  ♦"}
+[data-series="champions"]{--cup-color:#97f8cd;--cup-bg:#054632;--cup-mark:"★  ♠  ★"}
+body.poker-lobby .tile--sitgo[data-series]:not([data-series=""]){background:linear-gradient(145deg,var(--cup-bg),#101923 70%);border-color:var(--cup-color)}
+body.poker-lobby .tile--sitgo[data-series]:not([data-series=""]) h3{color:var(--cup-color);overflow-wrap:anywhere}
+.tile--sitgo[data-series]:not([data-series=""]) .im::after{content:var(--cup-mark);position:absolute;right:10px;bottom:8px;color:var(--cup-color);border-radius:24px;padding:3px 12px;background:var(--cup-bg);letter-spacing:3px}
+.sitgo-table[data-series]:not([data-series=""]) .sitgo-bar{border-color:var(--cup-color);background:linear-gradient(105deg,var(--cup-bg),#061a18f5)}
+.sitgo-wait-clock strong{max-width:52vw;overflow-wrap:anywhere;white-space:normal}
+.sitgo-waiting[data-series] .sitgo-wait-clock strong{color:var(--cup-color);font-size:clamp(12px,2.4vmin,18px);letter-spacing:1px}
+dialog#pokerSitGoResult[data-series]{border-color:var(--cup-color);background:radial-gradient(ellipse at top,var(--cup-bg),#0b151de8 80%),#05111b}
+.sitgo-cup-title{margin-bottom:12px;color:var(--cup-color);font-size:17px;font-weight:800;overflow-wrap:anywhere}
+.sitgo-cup-title::after{content:var(--cup-mark);display:block;text-align:center;font-size:22px;letter-spacing:4px}
+body[data-series] .sitgo-awards i:nth-child(odd){background:var(--cup-color,#ffda69)}
