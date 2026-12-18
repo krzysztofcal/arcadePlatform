@@ -103,6 +103,6 @@ Show registered players the last ten seconds with a pulse, ticks and a start cue
 
 ## T014 — cash seats and tournament notices
 
-- A seated player choosing “Leave and go” waits for the server to accept Leave or report the cash seat gone. Preserve the tournament destination across a reconnect. A rejected Leave keeps the player at the cash table. The current hand may still need settlement before the wallet updates.
+- A seated player choosing “Leave and go” waits for the server to accept Leave or report the cash seat gone. Keep the destination and block cash re-entry across repeated disconnects. After a lost reply, check the full seat snapshot and retry automatically at most once with the same request ID. If still seated after another lost reply, offer a manual retry or let the player stay (including dismissal). A rejected Leave keeps the player at the cash table. The current hand may still need settlement before the wallet updates.
 - Poker Online resume and quick seating exclude tournament tables, including the seats of eliminated players. A separate cash seat remains resumable.
 - Waiting rooms show the countdown and occupancy without chip stacks. During play, keep five-second dealer announcements clear of the tool buttons and hide the banner between announcements.

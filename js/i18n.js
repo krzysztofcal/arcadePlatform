@@ -177,6 +177,7 @@
     sitgoKeepWatching: { en: 'Keep watching', pl: 'Oglądaj dalej' },
     sitgoLastResult: { en: 'Last result: {result}', pl: 'Ostatni wynik: {result}' },
     sitgoLater: { en: 'Later', pl: 'Później' },
+    sitgoRetryLeave: { en: 'Cash table exit unconfirmed. Try again?', pl: 'Brak potwierdzenia wyjścia ze stołu cash. Spróbować ponownie?' },
     sitgoLeaveAndGo: { en: 'Leave and go', pl: 'Wyjdź i przejdź' },
     sitgoLevel: { en: 'Level {level}', pl: 'Poziom {level}' },
     sitgoNextHand: { en: 'Next hand {blinds}', pl: 'Od następnego rozdania {blinds}' },

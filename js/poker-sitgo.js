@@ -1077,7 +1077,7 @@
 
   // ---- dialogs (native <dialog>, like the account deletion dialog: focus trap, Escape and Android Back) -------
 
-  function modal(id, titleText, bodyLines, buttons){
+  function modal(id, titleText, bodyLines, buttons, onDismiss){
     var old = document.getElementById(id);
     if (old && old.dispose) old.dispose();
     if (old && old.parentNode) old.parentNode.removeChild(old);
@@ -1102,6 +1102,7 @@
       if (dialog.parentNode) dialog.parentNode.removeChild(dialog);
       try { if (opener && typeof opener.focus === 'function') opener.focus(); } catch (_err){}
       if (chosen && typeof chosen.run === 'function') chosen.run();
+      else if (!chosen && typeof onDismiss === 'function') onDismiss();
     }
     function closeIt(){ if (native) { try { dialog.close(); return; } catch (_err){} } finish(); }
     // Without native dialogs: Escape closes, Tab stays inside.
@@ -1242,7 +1243,8 @@
   // `tournament_started` (or me.activeTournament) while the player sits at a cash table: ask to leave it.
   var startPromptShown = {};
   function promptTournamentStart(payload, ctx){
-    if (!payload || !payload.tableId || startPromptShown[payload.tournamentId]) return;
+    var retry = ctx && ctx.retry;
+    if (!payload || !payload.tableId || (!retry && startPromptShown[payload.tournamentId])) return;
     if (ctx && ctx.currentTableId === payload.tableId) return;
     startPromptShown[payload.tournamentId] = true;
     if (!ctx || !ctx.recovery) announceStart(payload.tableId);
@@ -1252,17 +1254,17 @@
     var seated = function(){ return !!(ctx && typeof ctx.isSeatedAtCashTable === 'function' && ctx.isSeatedAtCashTable()); };
     var go = function(){
       if (session !== state.session) return;
-      if (seated() && typeof ctx.leaveThen === 'function') ctx.leaveThen(url);
+      if ((retry || seated()) && typeof ctx.leaveThen === 'function') ctx.leaveThen(url);
       else window.location.href = url;
     };
     var atTable = !!(ctx && typeof ctx.leaveThen === 'function');
     var title = t('sitgoStartedTitle', 'Your Sit & Go has started');
     if (!ctx || !ctx.recovery) title = t('sitgoPlay', 'LET’S PLAY!') + ' · ' + title;
-    modal('pokerSitGoStart', title,
+    modal('pokerSitGoStart', retry ? t('sitgoRetryLeave', 'Cash table exit unconfirmed. Try again?') : title,
       atTable ? [t('sitgoStartedLeave', 'Leave this table and go to the tournament? Until you come, your tournament hands are folded.')] : [], [
       { label: atTable ? t('sitgoLeaveAndGo', 'Leave and go') : t('sitgoGoToTable', 'Go to the table'), accent: true, run: go },
-      { label: atTable ? t('sitgoStay', 'Stay here') : t('sitgoLater', 'Later') }
-    ]);
+      { label: atTable ? t('sitgoStay', 'Stay here') : t('sitgoLater', 'Later'), run: ctx && ctx.stay }
+    ], ctx && ctx.stay);
   }
 
   window.PokerSitGo = {

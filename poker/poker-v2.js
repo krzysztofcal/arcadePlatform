@@ -251,16 +251,15 @@
   var closedTableRedirectRemaining = 0;
   var closedTableRedirectReason = null;
   var authUnsubscribe = null;
-  var pendingLeaveRetryAfterReconnect = false;
-  var pendingLeaveNavigation = false;
+  // The intent outlives the socket and the automatic retry budget.
+  var leaveIntent = null;
   var leaveNavigationStarted = false;
 
   // A snapshot can confirm Leave and open the reconnect gate in the same
   // frame. Navigation does not stop that frame or later callbacks synchronously.
   function leavingTable(){
-    return pendingLeaveNavigation || leaveNavigationStarted;
+    return !!leaveIntent || leaveNavigationStarted;
   }
-  var pendingLeaveDestination = '/poker/';
   var leaveConfirmDestination = '/poker/';
   var leaveConfirmOpen = false;
   var autoRebuyConfirmOpen = false;
@@ -862,7 +861,12 @@
 
   function syncClosedTableRedirectFromSignal(reason){
     if (!isClosedTableSignal(reason)) return false;
-    startClosedTableRedirect(normalizeSignalCode(reason));
+    var code = normalizeSignalCode(reason);
+    if (leaveIntent && leaveIntent.tournament && (code === 'table_closed' || code === 'table_not_open')){
+      navigateAfterLeave();
+      return true;
+    }
+    startClosedTableRedirect(code);
     return true;
   }
 
@@ -2644,7 +2648,7 @@
       || Array.isArray(payload.authoritativeMembers) || Array.isArray(publicObj.seats);
     var currentParticipation = handBetsField.present ? handBetsField.value : state.betThisRoundByUserId;
     // Ownership plus same-hand participation outrank an incomplete public projection.
-    if (seatProjectionPresent && !pendingLeaveNavigation && previousCardSeat
+    if (seatProjectionPresent && !leaveIntent && previousCardSeat
       && (handObj.handId == null || handObj.handId === previousHandId)
       && ['PREFLOP', 'FLOP', 'TURN', 'RIVER', 'SHOWDOWN'].indexOf(handObj.status || state.phase) !== -1
       && isObject(currentParticipation) && hasOwn(currentParticipation, state.currentUserId)
@@ -2866,14 +2870,13 @@
       state.statusText = LIVE_STATUS_COPY.live;
       if (!autoJoinErrorActive) state.errorText = '';
     }
-    if (pendingLeaveNavigation && seatProjectionPresent && !hasRenderableCurrentSeat()){
-      pendingLeaveRetryAfterReconnect = false;
-      pendingLeaveNavigation = false;
-      navigateAfterLeave();
-      return;
-    }
-    if (pendingLeaveNavigation && pendingLeaveRetryAfterReconnect && hasRenderableCurrentSeat() && isWsReady()){
-      leaveAndReturnToLobby();
+    if (leaveIntent && authoritativeFull && !inactivityExit){
+      if ((seatProjectionPresent && !hasRenderableCurrentSeat()) || isClosedTableStatus(state.tableStatus)){
+        navigateAfterLeave();
+      } else if (seatProjectionPresent && leaveIntent.phase === 'checking' && isWsReady()){
+        if (leaveIntent.attempts < 2) sendLeaveIntent(leaveIntent);
+        else offerLeaveRetry(leaveIntent);
+      }
     }
   }
 
@@ -3997,7 +4000,7 @@
   }
 
   function reconcileTablePhotos(force){
-    if (seatPhotosDisabled || pendingLeaveNavigation || !state.currentUserId || isGuestMode || state.mode !== 'live'
+    if (seatPhotosDisabled || leaveIntent || !state.currentUserId || isGuestMode || state.mode !== 'live'
       || !state.tableId || isClosedTableStatus(state.tableStatus) || /EJECTION_PENDING|REMOVED/.test(currentPlayerStatus())) {
       clearTablePhotos();
       return;
@@ -7017,8 +7020,6 @@
     if (!wsClient || typeof wsClient.sendLeaveQueued !== 'function' || !isWsReady()) return false;
     clearRebuyOperation();
     wsClient.sendLeaveQueued({ tableId: state.tableId });
-    pendingLeaveRetryAfterReconnect = false;
-    pendingLeaveNavigation = false;
     state.statusText = 'Leaving...';
     renderInfoPanel();
     navigateAfterLeave();
@@ -7520,8 +7521,8 @@
 
   function navigateAfterLeave(){
     leaveNavigationStarted = true;
-    var destination = pendingLeaveDestination || '/poker/';
-    pendingLeaveDestination = '/poker/';
+    var destination = leaveIntent.destination;
+    leaveIntent = null;
     navigateToDestination(destination);
   }
 
@@ -7532,18 +7533,18 @@
 
   function isRetryableLeaveError(error){
     var code = error && (error.code || error.message) ? String(error.code || error.message) : '';
-    return code === 'STALE_SESSION' || code === 'session_rebound' || code === 'ws_closed' || code === 'timeout' || code === 'ws_unavailable';
+    return code === 'STALE_SESSION' || code === 'session_rebound' || code === 'ws_closed' || code === 'timeout' || code === 'ws_unavailable' || code === 'request_pending';
   }
 
   // #797 Q12: the player's tournament started while they sit here.
   var sitgoCheckedGen = 0;
   function handleTournamentStarted(payload, recovery){
-    if (!window.PokerSitGo || !payload || !payload.tableId || payload.tableId === state.tableId) return;
+    if (leavingTable() || !window.PokerSitGo || !payload || !payload.tableId || payload.tableId === state.tableId) return;
     window.PokerSitGo.promptTournamentStart(payload, {
       recovery: !!recovery,
       currentTableId: state.tableId,
       isSeatedAtCashTable: function(){ return !!deriveCurrentSeat() && !state.tournament; },
-      leaveThen: function(url){ leaveAndReturnToLobby(url); }
+      leaveThen: function(url){ leaveAndReturnToLobby(url, payload); }
     });
   }
 
@@ -7557,57 +7558,81 @@
     }).catch(function(){});
   }
 
-  function leaveAndReturnToLobby(destination){
-    if (guestReplayPending) return Promise.resolve(null);
-    if (isGuestMode && (guestReplayFailed || !isWsReady()) && !inactivityExit){
+  function leaveAndReturnToLobby(destination, tournament){
+    if (guestReplayPending || leavingTable() || inactivityExit) return Promise.resolve(null);
+    if (isGuestMode && (guestReplayFailed || !isWsReady())){
       navigateToLobby();
       return Promise.resolve(null);
     }
-    if (inactivityExit) return Promise.resolve(null);
     if (spectatorJoinIntroActive) cancelSpectatorJoinIntro(false);
     clearHeroGiftDemo();
-    var leaveDestination = destination == null
-      ? (pendingLeaveNavigation ? pendingLeaveDestination : '/poker/')
-      : normalizeLeaveDestination(destination);
-    var retrying = pendingLeaveRetryAfterReconnect;
-    if (leavingTable() && !retrying) return Promise.resolve(null);
-    pendingLeaveRetryAfterReconnect = false;
-    if (!pendingLeaveNavigation) window.PokerEvents?.('poker_leave');
-    pendingLeaveDestination = leaveDestination;
+    window.PokerEvents?.('poker_leave');
+    leaveIntent = {
+      destination: normalizeLeaveDestination(destination),
+      tournament: tournament || null,
+      requestId: 'leave_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10),
+      attempts: 0,
+      phase: 'sending'
+    };
     clearRebuyOperation();
-    pendingLeaveNavigation = true;
     clearTablePhotos();
     try {
-      // Switching to another live table can tear down the cash socket before
-      // Leave reaches the server. Wait for acceptance or a seat-removal snapshot.
-      if (leaveDestination === normalizeLeaveDestination() && queueLeaveAndNavigateImmediately()) return Promise.resolve({ ok: true, queued: true });
+      // Only a normal return to the lobby may use fire-and-forget Leave.
+      if (!tournament && queueLeaveAndNavigateImmediately()) return Promise.resolve({ ok: true, queued: true });
     } catch (_err){}
-    return sendCommand('sendLeave', { tableId: state.tableId }).then(function(){
-      if (!pendingLeaveNavigation) return;
-      pendingLeaveRetryAfterReconnect = false;
-      pendingLeaveNavigation = false;
+    return sendLeaveIntent(leaveIntent);
+  }
+
+  function sendLeaveIntent(intent){
+    intent.phase = 'sending';
+    intent.attempts += 1;
+    return sendCommand('sendLeave', { tableId: state.tableId }, intent.requestId).then(function(){
+      if (leaveIntent !== intent) return;
       state.statusText = 'Leave accepted';
       renderInfoPanel();
       navigateAfterLeave();
     }).catch(function(err){
-      if (!pendingLeaveNavigation) return;
-      if (isRetryableLeaveError(err) && currentAccessToken && !retrying){
-        pendingLeaveRetryAfterReconnect = true;
+      if (leaveIntent !== intent) return;
+      if (isRetryableLeaveError(err) && !isGuestMode){
+        // A transport failure says nothing about whether Leave committed.
+        // Reconcile on a fresh full seat projection, even after the last retry.
+        intent.phase = 'checking';
         state.statusText = LIVE_STATUS_COPY.connecting;
         renderInfoPanel();
-        restartLiveMode(currentAccessToken);
+        if (currentAccessToken) restartLiveMode(currentAccessToken);
         return;
       }
-      pendingLeaveRetryAfterReconnect = false;
-      pendingLeaveNavigation = false;
-      pendingLeaveDestination = '/poker/';
+      leaveIntent = null;
       setError(err && err.message ? err.message : 'Failed to leave');
       reconcileTablePhotos();
     });
   }
 
+  function offerLeaveRetry(intent){
+    if (!intent.tournament){
+      leaveIntent = null;
+      setError('Failed to leave');
+      reconcileTablePhotos();
+      return;
+    }
+    // Still seated after two attempts. Wait for a user decision or a later
+    // authoritative removal. Never turn repeated snapshots into more commands.
+    intent.phase = 'manual';
+    window.PokerSitGo.promptTournamentStart(intent.tournament, {
+      recovery: true, retry: true, currentTableId: state.tableId,
+      leaveThen: function(){
+        if (leaveIntent === intent && intent.phase === 'manual') sendLeaveIntent(intent);
+      },
+      stay: function(){
+        if (leaveIntent !== intent || intent.phase !== 'manual') return;
+        leaveIntent = null;
+        reconcileTablePhotos();
+      }
+    });
+  }
+
   function replayGuest(){
-    if (guestReplayPending || guestReplayFailed || pendingLeaveNavigation || !currentGuestSession ||
+    if (guestReplayPending || guestReplayFailed || leaveIntent || !currentGuestSession ||
         !isWsReady() || state.reconnectGate || currentPlayerStatus() !== 'OUT_OF_CHIPS') return;
     var generation = liveModeGeneration;
     var session = currentGuestSession;
@@ -8169,7 +8194,9 @@
     wsClient = null;
   }
 
-  function resetInactivityExitForIdentity(){
+  function resetExitForIdentity(){
+    leaveIntent = null;
+    leaveNavigationStarted = false;
     if (!inactivityExit) return;
     inactivityExit = null;
     // Clear the old identity's sticky countdown before technical teardown.
@@ -8182,7 +8209,7 @@
   function applySignedOutState(){
     viewOnlyAccess = null;
     clearTablePhotos();
-    resetInactivityExitForIdentity();
+    resetExitForIdentity();
     lastKnownCurrentSeatNo = null;
     heroLifecycleTransition = 'signed_out';
     syncSocialPreferencesIdentity(null);
@@ -8200,7 +8227,7 @@
   function applyAuthenticatedPendingState(user, options){
     if (!user || String(user.id || '') !== state.currentUserId) clearTablePhotos();
     else interruptTablePhotoRead();
-    if (!user || String(user.id || '') !== String(state.currentUserId || '')) resetInactivityExitForIdentity();
+    if (!user || String(user.id || '') !== String(state.currentUserId || '')) resetExitForIdentity();
     heroLifecycleTransition = user && String(user.id || '') === state.currentUserId ? 'auth_pending_same_user' : 'auth_pending_identity';
     var preservingState = !!(user && state.mode === 'live' && state.hasAppliedAuthoritativeSnapshot
       && String(user.id || '') === state.currentUserId && state.tableId === tableId);
@@ -8240,7 +8267,7 @@
     var userChanged = !!(nextUserId && previousUserId && nextUserId !== previousUserId);
     if (!nextUserId || userChanged) clearTablePhotos();
     syncSocialPreferencesIdentity(nextUserId);
-    if (userChanged) { resetInactivityExitForIdentity(); clearRebuyOperation(); }
+    if (userChanged) { resetExitForIdentity(); clearRebuyOperation(); }
     isGuestMode = false;
     currentGuestSession = null;
     clearGuestSession();
@@ -8377,10 +8404,6 @@
             state.errorText = '';
           }
         }
-        if (pendingLeaveRetryAfterReconnect){
-          leaveAndReturnToLobby();
-          return;
-        }
         if (!resumePendingJoinOperation() && !rejoinSeatAfterReconnect()) autoJoinSeat();
       }
       // reconcileJoinOperationFromSnapshot() resets joinOperation.requestId; do not
@@ -8458,8 +8481,10 @@
           state.statusText = LIVE_STATUS_COPY.live;
           state.errorText = '';
           render();
-          if (pendingLeaveRetryAfterReconnect){
-            if (!state.reconnectGate) leaveAndReturnToLobby();
+          // Ordinary Leave may have been clicked before the first connection.
+          if (leaveIntent && !leaveIntent.tournament && leaveIntent.phase === 'checking'
+              && !state.reconnectGate && leaveIntent.attempts < 2){
+            sendLeaveIntent(leaveIntent);
             return;
           }
           if (isGuestMode){
@@ -8549,7 +8574,7 @@
           applySignedOutState();
           return;
         }
-        if (info && info.code === 'STALE_SESSION' && currentAccessToken && pendingLeaveRetryAfterReconnect){
+        if (info && info.code === 'STALE_SESSION' && currentAccessToken && leaveIntent && leaveIntent.phase === 'checking'){
           restartLiveMode(currentAccessToken);
           return;
         }

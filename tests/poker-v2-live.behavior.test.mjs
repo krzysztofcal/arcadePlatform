@@ -208,9 +208,9 @@ function createHarness(options = {}){
       if (typeof options.sendRebuy === 'function') return options.sendRebuy(payload, { attempt: rebuyPayloads.length, requestId: requestId || null });
       return Promise.resolve({ ok: true });
     },
-    sendLeave(payload){
+    sendLeave(payload, requestId){
       leavePayloads.push(payload);
-      if (typeof options.sendLeave === 'function') return options.sendLeave(payload, { attempt: leavePayloads.length });
+      if (typeof options.sendLeave === 'function') return options.sendLeave(payload, { attempt: leavePayloads.length, requestId });
       return Promise.resolve({ ok: true });
     },
     sendReaction(reactionKey){
@@ -7531,6 +7531,109 @@ test('cash to tournament waits for an acknowledged Leave, even after reconnect',
     await harness.flush();
     assert.equal(harness.windowLocation.href, outcome === 'rejected' ? before : url);
     assert.equal(harness.joinPayloads.length, joins, 'no cash JOIN after Leave: ' + outcome);
+  }
+});
+
+test('Leave retry keeps the exit intent through a second lost ACK without another cash JOIN', async () => {
+  const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
+  for (const secondFailure of ['ws_closed', 'timeout', 'request_pending']) {
+    const ids = [];
+    let rejectRetry, retryPrompt;
+    const { ws, harness } = await heroTableHarness({
+      search: '?tableId=table-1&autoJoin=1',
+      sitgo: {
+        applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
+        promptTournamentStart(_event, ctx){
+          if (ctx.retry) retryPrompt = ctx;
+          else ctx.leaveThen(url);
+        }
+      },
+      enableQueuedLeave: true,
+      sendLeave(_payload, { requestId }){
+        ids.push(requestId);
+        if (ids.length === 1) return Promise.reject(new Error('ws_closed'));
+        return new Promise((_resolve, reject) => { rejectRetry = reject; });
+      }
+    });
+    const before = harness.windowLocation.href;
+    const joins = harness.joinPayloads.length;
+    ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+    ws.onStatus('closed', { code: 1006 });
+    ws.onStatus('reconnecting', {});
+    await harness.flush();
+    const retry = harness.getCreateOptions();
+    retry.onSnapshot(heroActionFrame('hero-hand', 2, { initial: true }));
+    await harness.flush();
+    assert.equal(ids.length, 2);
+    rejectRetry(new Error(secondFailure));
+    if (secondFailure === 'ws_closed'){
+      retry.onStatus('closed', { code: 1006 });
+      retry.onStatus('reconnecting', {});
+    }
+    await harness.flush();
+    const current = harness.getCreateOptions();
+    current.onStatus('auth_ok', { roomId: 'table-1' });
+    if (secondFailure === 'timeout'){
+      // Repeated snapshots with the seat still present must not start a retry loop.
+      current.onSnapshot(heroActionFrame('hero-hand', 3, { initial: true }));
+      current.onSnapshot(heroActionFrame('hero-hand', 4));
+      await harness.flush();
+      assert.ok(retryPrompt);
+      assert.equal(harness.windowLocation.href, before);
+    }
+    const empty = heroActionFrame('hero-hand', 5, { initial: true });
+    empty.payload.table.members = [];
+    empty.payload.public.seats = [];
+    empty.payload.you = {};
+    current.onSnapshot(empty);
+    await harness.flush();
+    assert.equal(harness.joinPayloads.length, joins, 'cash JOIN after ' + secondFailure);
+    assert.equal(harness.windowLocation.href, url);
+    assert.equal(ids.length, 2);
+    assert.ok(ids[0]);
+    assert.equal(ids[1], ids[0]);
+  }
+});
+
+test('Leave retry waits for an explicit decision after the automatic retry budget', async () => {
+  const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
+  for (const decision of ['retry', 'stay', 'reject']){
+    const ids = [];
+    let prompt;
+    const { ws, harness } = await heroTableHarness({
+      sitgo: {
+        applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
+        promptTournamentStart(_event, ctx){
+          if (ctx.retry) prompt = ctx;
+          else ctx.leaveThen(url);
+        }
+      },
+      sendLeave(_payload, { requestId }){
+        ids.push(requestId);
+        if (ids.length < 3) return Promise.reject(new Error('timeout'));
+        if (decision === 'reject') return Promise.reject(new Error('leave_denied'));
+        return Promise.resolve({ ok: true });
+      }
+    });
+    const before = harness.windowLocation.href;
+    ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+    for (const seq of [2, 3]){
+      await harness.flush();
+      const current = harness.getCreateOptions();
+      current.onStatus('auth_ok', { roomId: 'table-1' });
+      current.onSnapshot(heroActionFrame('hero-hand', seq, { initial: true }));
+    }
+    await harness.flush();
+    assert.equal(ids.length, 2);
+    assert.ok(prompt);
+    if (decision === 'stay') prompt.stay();
+    else prompt.leaveThen(url);
+    await harness.flush();
+    prompt.leaveThen(url); // Late click on the previous dialog has no effect.
+    await harness.flush();
+    assert.equal(ids.length, decision === 'stay' ? 2 : 3);
+    assert.equal(new Set(ids).size, 1);
+    assert.equal(harness.windowLocation.href, decision === 'retry' ? url : before);
   }
 });
 
