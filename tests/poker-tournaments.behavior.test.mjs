@@ -633,6 +633,7 @@ test("themed calendar uses local wall time, immutable rules, confirmed wins and 
     assert.deepEqual((await summary()).events.find(e => e.kind === cup.kind), first);
     const receipt = await buy();
     assert.equal(await f.bal(U(1)), 500);
+    assert.equal((await summary()).events.find(e => e.kind === cup.kind).remaining, 23);
     await set([]);
     await sweep();
     await sweep();

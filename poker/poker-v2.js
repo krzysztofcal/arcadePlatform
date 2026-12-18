@@ -17,7 +17,12 @@
 
   var renderedSeriesTheme = '';
   function applySeriesTheme(series){
-    if (!series || renderedSeriesTheme === series.theme) return;
+    if (!series){
+      if (renderedSeriesTheme) applyTableTheme(resolveTableThemeId(state?.tableId));
+      renderedSeriesTheme = '';
+      return;
+    }
+    if (renderedSeriesTheme === series.theme) return;
     var theme = { christmas: 'crimson-velvet', midnight: 'midnight-sapphire', royal: 'royal-gold', champions: 'emerald-palace' }[series.theme];
     if (!theme) return;
     renderedSeriesTheme = series.theme;

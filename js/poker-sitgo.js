@@ -304,6 +304,7 @@
     return 'Sit & Go · Classic';
   }
   function restriction(me, offer){
+    if (offer && offer.remaining === 0 && (!me || !me.entryId)) return t('sitgoFull', 'All tables are full.');
     if (!me || !offer) return '';
     if (!me.entryId && !me.activeTournament && offer.series && offer.series.qualifyingDays){
       var check = me.eligibility && me.eligibility[offer.kind];
@@ -544,10 +545,8 @@
           markSeen(me.entryId, 'welcome');
           if (window.MobilePokerAudio && window.MobilePokerAudio.voice) window.MobilePokerAudio.voice('dealer_welcome');
         }
-        if (room.series){
-          document.body.dataset.series = room.series.theme;
-          title.textContent = seriesTitle(room.series);
-        }
+        document.body.dataset.series = room.series ? room.series.theme : '';
+        title.textContent = room.series ? seriesTitle(room.series) : '🏆 SIT & GO';
         draw(room);
         lastRoom = key;
       }

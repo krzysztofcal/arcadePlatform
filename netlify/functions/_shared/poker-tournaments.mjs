@@ -10,6 +10,7 @@ import {
 import { projectPublicAvatar } from "../../../shared/profile-avatar-projection.mjs";
 import { postTransaction } from "./chips-ledger.mjs";
 
+const MAX_EVENT_TABLES = 4;
 const BOT_BANKROLL_KEY = "POKER_BOT_BANKROLL";
 const REQUEST_KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -331,7 +332,7 @@ export async function registerForTournament(tx, { userId, requestKey, slotAt: ex
   }
   let target = siblings.find((t) => t.state === "REGISTERING" && t.taken < rules.seats);
   if (!target) {
-    if (kind !== TOURNAMENT_KIND_SIT_AND_GO && siblings.length >= 4) throw tournamentError("tournament_busy", 503);
+    if (kind !== TOURNAMENT_KIND_SIT_AND_GO && siblings.length >= MAX_EVENT_TABLES) throw tournamentError("tournament_busy", 503);
     const tableIndex = Math.max(...siblings.map((t) => t.table_index)) + 1;
     const id = await insertTournament(tx, {
       kind, slotAt: base.slot_at, tableIndex, registrationOpensAt: base.registration_opens_at, state: "REGISTERING", rules,
@@ -579,8 +580,12 @@ export async function readTournamentSummary(tx, { userId = null, waiting = false
               bool_or(state = 'REGISTERING') as registering,
               (array_agg(rules order by table_index))[1] as rules,
               count(*)::int as tables,
+              (select count(*)::int from public.poker_tournaments p
+                where p.kind=t.kind and p.slot_at=t.slot_at) as created_tables,
               (select count(*) from public.poker_tournament_entries e
-                where e.kind = t.kind and e.slot_at = t.slot_at and e.state = 'ACTIVE' and not e.is_bot)::int as registered_total
+                join public.poker_tournaments p on p.id=e.tournament_id
+                where e.kind=t.kind and e.slot_at=t.slot_at and e.state='ACTIVE' and not e.is_bot
+                  and p.state in ('SCHEDULED','REGISTERING'))::int as registered_total
          from public.poker_tournaments t
         where state in ('SCHEDULED', 'REGISTERING') group by t.kind, slot_at order by t.kind, slot_at asc`);
     slots.sort((a, b) => Number(b.kind === TOURNAMENT_KIND_SIT_AND_GO) - Number(a.kind === TOURNAMENT_KIND_SIT_AND_GO));
@@ -588,12 +593,15 @@ export async function readTournamentSummary(tx, { userId = null, waiting = false
       const rules = storedRules(slot.rules);
       const slotMs = new Date(slot.slot_at).getTime();
       const opensMs = new Date(slot.opens).getTime();
+      const remaining = slot.kind === TOURNAMENT_KIND_SIT_AND_GO ? null :
+        Math.max(0, (slot.tables + Math.max(0, MAX_EVENT_TABLES - slot.created_tables)) * rules.seats - slot.registered_total);
       events.push({
+        remaining,
         kind: slot.kind,
         ...(rules.series ? { series: rules.series } : {}),
         slotAt: iso(slot.slot_at),
         registrationOpensAt: iso(slot.opens),
-        registrationOpen: cycleEnabled(settings, slot.kind) && slot.registering === true && !settings.registrationPaused && nowMs >= opensMs && nowMs < slotMs,
+        registrationOpen: remaining !== 0 && cycleEnabled(settings, slot.kind) && slot.registering === true && !settings.registrationPaused && nowMs >= opensMs && nowMs < slotMs,
         paused: settings.registrationPaused || !cycleEnabled(settings, slot.kind),
         entryCh: rules.entryCh,
         seatsPerTable: rules.seats,

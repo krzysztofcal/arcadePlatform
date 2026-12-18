@@ -4,7 +4,7 @@ A database administrator manages `private.tournament_settings.event_calendar` th
 
 ## Sample configuration
 
-These examples are disabled. The administrator chooses the date and timezone before activation. Entry and prize amounts are CH. The first prize uses `firstPercent` of six entries, rounded down, and the runner-up receives the balance. Existing #797 tie rules apply.
+These examples are disabled. The administrator chooses the date and timezone before activation. Entry and prize amounts are CH. Both percentages are rounded down to whole CH. Any remaining CH goes to first place. For a 101 CH entry and a 65% split the prizes are 394 and 212 CH. Existing #797 tie rules apply.
 
 ```json
 [

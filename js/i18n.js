@@ -135,6 +135,7 @@
     sitgoNoticeResult: { en: 'Sit & Go: {result}', pl: 'Sit & Go: {result}' },
     sitgoSwitch: { en: 'Unregister first to switch tournaments.', pl: 'Aby zmienić turniej, najpierw się wypisz.' },
     sitgoMissing: { en: 'You need {amount} more CH.', pl: 'Brakuje Ci {amount} CH.' },
+    sitgoFull: { en: 'All tables are full.', pl: 'Wszystkie miejsca są zajęte.' },
     sitgoVerifying: { en: 'Checking qualification…', pl: 'Sprawdzam kwalifikację…' },
     sitgoNotQualified: { en: 'No qualifying win before registration opened.', pl: 'Brak wymaganego zwycięstwa przed otwarciem zapisów.' },
     sitgoWinRule: { en: 'First place in the 30 days before registration opens', pl: 'Wymagane 1. miejsce w ciągu 30 dni przed otwarciem zapisów' },
