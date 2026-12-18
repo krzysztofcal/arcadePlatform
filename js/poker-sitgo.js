@@ -334,14 +334,16 @@
     }
     return { text: tf('sitgoStartsIn', { time: countdown(next.slotAt) }, 'Starts in {time}') };
   }
+  function eventDetails(next){
+    if (!next.series) return '';
+    var date = new Date(next.slotAt).toLocaleString(lang() === 'pl' ? 'pl-PL' : 'en-GB',
+      { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+    return date + (next.series.qualifyingDays ? ' · ' + t('sitgoWinRule', 'First place in the 30 days before registration opens') : '');
+  }
+
   function prizeLine(next){
     if (!next) return '';
-    var details = '';
-    if (next.series){
-      details = new Date(next.slotAt).toLocaleString(lang() === 'pl' ? 'pl-PL' : 'en-GB',
-        { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }) + ' · ';
-      if (next.series.qualifyingDays) details += t('sitgoWinRule', 'First place in the 30 days before registration opens') + ' · ';
-    }
+    var details = next.series ? eventDetails(next) + ' · ' : '';
     var prizes = (next.prizes || []).map(function(p){ return placeText(p.place) + ' ' + num(p.ch); }).join(' · ');
     return details + tf('sitgoEntryPool', { entry: num(next.entryCh), pool: num(next.prizePoolPerTableCh) }, 'Entry {entry} CH · Prize pool {pool} CH') + (prizes ? ' (' + prizes + ')' : '');
   }
@@ -396,15 +398,33 @@
     root.textContent = '';
     var media = el('div', 'im sitgo-card__media');
     media.style.backgroundImage = 'url(/poker/assets/lobby/sitgo-v2.webp)';
-    media.appendChild(el('span', 'tag', 'SIT & GO'));
     var body = el('div', 'bd');
     var title = el('h3', '', t('sitgoTitle', 'Sit & Go'));
     title.id = 'pokerSitGoTitle' + (index || '');
     root.setAttribute('aria-labelledby', title.id);
     var head = el('p', 'sitgo-card__head');
-    head.setAttribute('aria-live', 'polite');
-    var meta = el('p', 'sub sitgo-card__meta');
-    var count = el('p', 'sub sitgo-card__count');
+    head.setAttribute('role', 'timer');
+    var heading = el('div', 'sitgo-card__heading');
+    heading.append(title, head);
+    var calendar = el('p', 'sitgo-card__calendar');
+    var meta = el('div', 'sitgo-card__meta');
+    meta.setAttribute('role', 'group');
+    function stat(icon){
+      var item = el('span');
+      var mark = el('span', '', icon);
+      mark.setAttribute('aria-hidden', 'true');
+      var value = el('span');
+      item.setAttribute('role', 'img');
+      item.append(mark, value);
+      meta.appendChild(item);
+      return function(text, label){
+        item.hidden = !text;
+        value.textContent = text;
+        item.title = label;
+        item.setAttribute('aria-label', label);
+      };
+    }
+    var fee = stat('🎟️'), pool = stat('🏆'), gold = stat('🥇'), silver = stat('🥈'), players = stat('👥');
 
     var action = el('button', 'tile-action btn');
     action.type = 'button';
@@ -412,7 +432,7 @@
     secondary.type = 'button';
     var status = el('p', 'sitgo-card__status');
     status.setAttribute('role', 'status');
-    body.appendChild(title); body.appendChild(head); body.appendChild(meta); body.appendChild(count);
+    body.append(heading, calendar, meta);
     body.appendChild(action); body.appendChild(secondary); body.appendChild(status);
     root.appendChild(media); root.appendChild(body);
     var mode = '';
@@ -434,11 +454,30 @@
       title.textContent = offerLabel(offer);
       var h = headline(me && me.activeTournament ? Object.assign({}, summary, { me: null }) : summary);
       head.textContent = h.text;
+      head.title = h.text;
+      head.setAttribute('aria-label', h.text);
+      if (next && !next.paused){
+        var opens = !h.registered && !next.registrationOpen && Date.parse(next.registrationOpensAt) > nowMs();
+        head.textContent = opens ? t('sitgoOpensShort', 'Sign-up in') + ' ' + countdown(next.registrationOpensAt)
+          : (h.registered ? '✓ ' : '') + '⏱ ' + countdown(next.slotAt);
+      }
       root.classList.toggle('sitgo-card--live', !!h.live || !!h.registered);
-      meta.textContent = prizeLine(next);
       meta.hidden = !next;
-      count.textContent = next ? tf('sitgoRegisteredCount', { count: num(next.registeredTotal) }, 'Registered players: {count}') : '';
-      count.hidden = !next;
+      calendar.hidden = !next || !next.series;
+      if (next){
+        var entry = num(next.entryCh) + ' CH';
+        var total = num(next.prizePoolPerTableCh) + ' CH';
+        var prizes = next.prizes || [];
+        // Both registration buttons already show the charge. Guests and active players don't see them.
+        fee(!signedIn || (me && me.activeTournament) ? entry : '', t('sitgoEntryShort', 'Entry') + ' ' + entry);
+        pool(total, t('sitgoPoolShort', 'Prize pool') + ' ' + total);
+        [gold, silver].forEach(function(draw, i){
+          var prize = prizes[i];
+          draw(prize ? num(prize.ch) : '', prize ? placeText(prize.place) + ' ' + num(prize.ch) + ' CH' : '');
+        });
+        players(num(next.registeredTotal), tf('sitgoRegisteredCount', { count: num(next.registeredTotal) }, 'Registered players: {count}'));
+        if (next.series) calendar.textContent = '📅 ' + eventDetails(next);
+      }
       action.hidden = !!(me && me.activeTournament);
       secondary.hidden = true;
       secondary.disabled = state.busy;
