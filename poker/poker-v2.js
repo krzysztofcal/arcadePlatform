@@ -253,6 +253,13 @@
   var authUnsubscribe = null;
   var pendingLeaveRetryAfterReconnect = false;
   var pendingLeaveNavigation = false;
+  var leaveNavigationStarted = false;
+
+  // A snapshot can confirm Leave and open the reconnect gate in the same
+  // frame. Navigation does not stop that frame or later callbacks synchronously.
+  function leavingTable(){
+    return pendingLeaveNavigation || leaveNavigationStarted;
+  }
   var pendingLeaveDestination = '/poker/';
   var leaveConfirmDestination = '/poker/';
   var leaveConfirmOpen = false;
@@ -6985,7 +6992,7 @@
   }
 
   function resumePendingJoinOperation(){
-    if (inactivityExit || isViewOnlyMode()) return false;
+    if (leavingTable() || inactivityExit || isViewOnlyMode()) return false;
     if (!isGuestMode && state.reconnectGate) return false;
     if (!isGuestMode && !state.hasAppliedAuthoritativeSnapshot) return false;
     if (isGuestMode && isJoinOperationPending()) return true;
@@ -7151,7 +7158,7 @@
   }
 
   function autoJoinSeat(){
-    if (inactivityExit || isViewOnlyMode()) return;
+    if (leavingTable() || inactivityExit || isViewOnlyMode()) return;
     if (!isGuestMode && !state.hasAppliedAuthoritativeSnapshot) return;
     if (!isGuestMode && state.reconnectGate) return;
     if (!shouldAutoJoin) return;
@@ -7195,7 +7202,7 @@
   }
 
   function rejoinSeatAfterReconnect(){
-    if (inactivityExit || isViewOnlyMode()) return false;
+    if (leavingTable() || inactivityExit || isViewOnlyMode()) return false;
     if (isGuestMode) return false;
     if (state.reconnectGate) return false;
     if (!Number.isInteger(reconnectSeatNo) || reconnectSeatNo < 1) return false;
@@ -7512,6 +7519,7 @@
   }
 
   function navigateAfterLeave(){
+    leaveNavigationStarted = true;
     var destination = pendingLeaveDestination || '/poker/';
     pendingLeaveDestination = '/poker/';
     navigateToDestination(destination);
@@ -7562,7 +7570,7 @@
       ? (pendingLeaveNavigation ? pendingLeaveDestination : '/poker/')
       : normalizeLeaveDestination(destination);
     var retrying = pendingLeaveRetryAfterReconnect;
-    if (pendingLeaveNavigation && !retrying) return Promise.resolve(null);
+    if (leavingTable() && !retrying) return Promise.resolve(null);
     pendingLeaveRetryAfterReconnect = false;
     if (!pendingLeaveNavigation) window.PokerEvents?.('poker_leave');
     pendingLeaveDestination = leaveDestination;
@@ -7790,7 +7798,7 @@
       handleAction('FOLD');
     });
     function handleManualJoinClick(){
-      if (isViewOnlyMode()) return;
+      if (leavingTable() || isViewOnlyMode()) return;
       if (isJoinOperationPending() || joinOperation.phase === 'active') return;
       if (spectatorJoinIntroActive) {
         cancelSpectatorJoinIntro(true);

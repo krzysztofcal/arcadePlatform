@@ -7484,9 +7484,10 @@ test('supporter badge reconciles per occupant across snapshots, patches, avatar 
 
 test('cash to tournament waits for an acknowledged Leave, even after reconnect', async () => {
   const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
-  for (const outcome of ['accepted', 'rejected', 'reconnect', 'snapshot-first']) {
+  for (const outcome of ['accepted', 'rejected', 'reconnect', 'snapshot-first', 'lost-ack']) {
     let finish, queued = 0;
     const { ws, harness } = await heroTableHarness({
+      search: '?tableId=table-1&autoJoin=1',
       sitgo: {
         applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
         promptTournamentStart(_event, ctx){
@@ -7496,14 +7497,16 @@ test('cash to tournament waits for an acknowledged Leave, even after reconnect',
       },
       sendLeaveQueued(){ queued++; },
       sendLeave(_payload, { attempt }){
-        if (outcome === 'reconnect' && attempt === 1) return Promise.reject(new Error('ws_closed'));
+        if ((outcome === 'reconnect' || outcome === 'lost-ack') && attempt === 1) return Promise.reject(new Error('ws_closed'));
         return new Promise((resolve, reject) => {
           finish = () => outcome === 'rejected' ? reject(new Error('state_invalid')) : resolve({ ok: true });
         });
       }
     });
     const before = harness.windowLocation.href;
+    const joins = harness.joinPayloads.length;
     ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+    if (outcome === 'reconnect' || outcome === 'lost-ack') ws.onStatus('reconnecting', {});
     await harness.flush();
     if (outcome === 'reconnect') {
       harness.getCreateOptions().onSnapshot(heroActionFrame('hero-hand', 2, { initial: true }));
@@ -7512,18 +7515,22 @@ test('cash to tournament waits for an acknowledged Leave, even after reconnect',
     assert.equal(queued, 0);
     assert.equal(harness.windowLocation.href, before);
     assert.equal(harness.leavePayloads.length, outcome === 'reconnect' ? 2 : 1);
-    if (outcome === 'snapshot-first') {
-      const frame = heroActionFrame('hero-hand', 2);
+    if (outcome === 'snapshot-first' || outcome === 'lost-ack') {
+      const frame = heroActionFrame('hero-hand', 2, { initial: outcome === 'lost-ack' });
       frame.payload.public.seats = [];
       frame.payload.table.members = [];
       frame.payload.you = {};
-      ws.onSnapshot(frame);
+      const current = harness.getCreateOptions();
+      current.onSnapshot(frame);
       await harness.flush();
       assert.equal(harness.windowLocation.href, url);
+      current.onSnapshot({ ...frame, payload: { ...frame.payload, stateVersion: 3 } });
+      assert.equal(harness.leavePayloads.length, 1);
     }
-    finish();
+    if (outcome !== 'lost-ack') finish();
     await harness.flush();
     assert.equal(harness.windowLocation.href, outcome === 'rejected' ? before : url);
+    assert.equal(harness.joinPayloads.length, joins, 'no cash JOIN after Leave: ' + outcome);
   }
 });
 
