@@ -1,3 +1,5 @@
+import { isTournamentTable } from "../runtime/tournament-registry.mjs";
+
 export async function handleLeaveCommand({
   frame,
   ws,
@@ -126,7 +128,9 @@ export function listPendingInactivityLeaveEntries(state) {
 export async function reconcileInactivityEjectionsCommand({ tableId, tableManager,
   loadAuthoritativeLeaveExecutor, restoreTableFromPersisted, broadcastStateSnapshots,
   broadcastTableState, klog = () => {} }) {
-  if (tableManager.isTableClosed(tableId)) return { ok: true };
+  // Never send a cash leave for a restored tournament with a legacy timeout marker.
+  if (isTournamentTable(tableId) || tableManager.tableMeta?.(tableId)?.lifecycleKind === "TOURNAMENT"
+      || tableManager.isTableClosed(tableId)) return { ok: true };
   let state = tableManager.persistedPokerState(tableId);
   for (const [userId, intent] of listPendingInactivityLeaveEntries(state)) {
     if (state?.leftTableByUserId?.[userId] === true) continue;
