@@ -1,4 +1,4 @@
-import { applyInactivityPolicy } from "../../../netlify/functions/_shared/poker-inactivity-policy.mjs";
+import { applyInactivityPolicy } from "../snapshot-runtime/poker-inactivity-policy.mjs";
 import { clearInactivityPenalty, patchMissedTurnsByUserId } from "../../../shared/poker-domain/poker-missed-turns.mjs";
 import { createHash } from "node:crypto";
 import {
@@ -778,7 +778,7 @@ export function applyCoreStateTurnTimeout({ tableId, coreState, nowMs = Date.now
     const previous = liveState.missedTurnsByUserId?.[actorUserId];
     const count = Number.isInteger(previous) && previous >= 0 ? previous + 1 : 1;
     const counted = patchMissedTurnsByUserId(nextCoreState.pokerState, actorUserId, count).nextState;
-    nextCoreState.pokerState = applyInactivityPolicy(counted, [], { isSinglePlayer }).state;
+    nextCoreState.pokerState = applyInactivityPolicy(counted, [], { isSinglePlayer, tableId }).state;
   }
 
   return {
