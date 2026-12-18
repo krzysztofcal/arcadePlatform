@@ -210,14 +210,17 @@
       });
     });
   }
-  function act(action){
+  function act(action, offer){
     var summary = state.summary;
     if (state.busy || !summary) return Promise.resolve(null);
     var body = null;
-    if (action === 'register' && summary.next) body = { action: 'register', slotAt: summary.next.slotAt, requestKey: newRequestKey() };
+    var selected = offer || summary.next;
+    if (action === 'register' && selected) body = { action: 'register', slotAt: selected.slotAt,
+      kind: selected.kind, entryCh: selected.entryCh, requestKey: newRequestKey() };
     if (action === 'unregister' && summary.me && summary.me.entryId) body = { action: 'unregister', entryId: summary.me.entryId, requestKey: newRequestKey() };
     if (!body) return Promise.resolve(null);
     state.busy = true;
+    state.errorKind = selected && selected.kind;
     state.error = '';
     notify();
     var session = state.session;
@@ -274,13 +277,46 @@
     var prize = r.prizeCh > 0 ? ' · +' + num(r.prizeCh) + ' CH' : '';
     return tf('sitgoPlace', { place: placeText(r.place, r.sharedPlaces) }, '{place} place') + prize;
   }
+  var classic = 'SIT_AND_GO';
+  function offers(summary){
+    if (!summary) return [];
+    return summary.events || (summary.next ? [summary.next] : []);
+  }
+  function registeredOffer(summary){
+    var me = summary && summary.me;
+    return me && offers(summary).find(function(e){
+      return (e.kind || classic) === (me.registeredKind || classic) && me.registeredSlotAt === e.slotAt;
+    });
+  }
+  function nextOffer(summary){
+    return registeredOffer(summary) || offers(summary).slice().sort(function(a,b){
+      return Date.parse(a.slotAt) - Date.parse(b.slotAt);
+    })[0];
+  }
+  function offerLabel(offer){
+    if (offer && offer.kind === 'SPECIAL') return 'Special · ' + ({500:'Silver',1000:'Gold',2500:'Platinum',5000:'High Roller'}[offer.entryCh] || 'Sit & Go');
+    return 'Sit & Go · Classic';
+  }
+  function restriction(me, offer){
+    if (!me || !offer) return '';
+    if (me.entryId && ((me.registeredKind || classic) !== (offer.kind || classic) || me.registeredSlotAt !== offer.slotAt)){
+      return t('sitgoSwitch', 'Unregister first to switch tournaments.');
+    }
+    if (!me.entryId && !me.activeTournament && Number.isFinite(me.balanceCh) && me.balanceCh < offer.entryCh){
+      return tf('sitgoMissing', { amount: num(offer.entryCh - me.balanceCh) }, 'You need {amount} more CH.');
+    }
+    return '';
+  }
+
   function headline(summary){
     var next = summary && summary.next;
     var me = summary && summary.me;
-    if (me && me.activeTournament) return { text: t('sitgoRunning', 'Your tournament is running'), live: true };
+    if (me && me.activeTournament && !next) return { text: t('sitgoRunning', 'Your tournament is running'), live: true };
     if (!summary || !summary.enabled || !next) return { text: t('sitgoNone', 'No tournament scheduled right now') };
+    if (me && me.entryId && me.registeredSlotAt === next.slotAt && (me.registeredKind || classic) === (next.kind || classic) && next.paused)
+      return { text: t('sitgoPaused', 'Back soon: short maintenance'), registered: true };
     if (next.paused) return { text: t('sitgoPaused', 'Back soon: short maintenance') };
-    if (me && me.registeredSlotAt === next.slotAt) return { text: tf('sitgoRegisteredStarts', { time: countdown(next.slotAt) }, 'Registered · starts in {time}'), registered: true };
+    if (me && me.registeredSlotAt === next.slotAt && (me.registeredKind || classic) === (next.kind || classic)) return { text: tf('sitgoRegisteredStarts', { time: countdown(next.slotAt) }, 'Registered · starts in {time}'), registered: true };
     if (!next.registrationOpen && Date.parse(next.registrationOpensAt) > nowMs()) {
       return { text: tf('sitgoOpensIn', { time: countdown(next.registrationOpensAt) }, 'Registration opens in {time}') };
     }
@@ -294,9 +330,54 @@
 
   // ---- lobby card --------------------------------------------------------------------------------------------
 
+  // The live table has its own destination. Offers of the same kind are future editions.
+  function drawActiveGame(link, active){
+    link.hidden = !active || !active.tableId;
+    if (link.hidden) return;
+    link.href = tableUrl(active.tableId);
+    link.textContent = offerLabel(active) + ' · ' + t('sitgoGoToTable', 'Go to the table');
+  }
+
   function mountLobbyCard(root, options){
     if (!root) return null;
     enableCountdown();
+    var container = el('div', 'sitgo-offers');
+    root.before(container);
+    container.appendChild(root);
+    var live = el('a', 'sitgo-current btn');
+    var result = el('p', 'sitgo-recent');
+    container.append(live, result);
+    var cards = [];
+    function render(){
+      var events = offers(state.summary);
+      var me = state.summary && state.summary.me;
+      var active = me && me.activeTournament;
+      var last = recentResult(me);
+      drawActiveGame(live, active);
+      result.hidden = !last;
+      if (last) result.textContent = offerLabel(last) + ' · ' + tf('sitgoLastResult', { result: resultText(last) }, 'Last result: {result}');
+      var size = Math.max(1, events.length);
+      while (cards.length < size){
+        var node = cards.length ? el('article', 'card mc tile--sitgo') : root;
+        if (cards.length) cards[cards.length - 1].node.after(node);
+        cards.push({ node: node, draw: createCard(node, options, cards.length) });
+      }
+      while (cards.length > size) cards.pop().node.remove();
+      cards.forEach(function(card, index){ card.draw(events[index]); });
+      container.hidden = root.hidden && !active && !last;
+      if (!events.length && (active || last)) root.hidden = true;
+    }
+    var unsubscribe = subscribe(render);
+    startTicker();
+    render();
+    return { render: render, destroy: function(){
+      unsubscribe();
+      while (cards.length > 1) cards.pop().node.remove();
+      container.replaceWith(root);
+    } };
+  }
+
+  function createCard(root, options, index){
     var opts = options || {};
     root.textContent = '';
     var media = el('div', 'im sitgo-card__media');
@@ -304,44 +385,50 @@
     media.appendChild(el('span', 'tag', 'SIT & GO'));
     var body = el('div', 'bd');
     var title = el('h3', '', t('sitgoTitle', 'Sit & Go'));
-    title.id = 'pokerSitGoTitle';
+    title.id = 'pokerSitGoTitle' + (index || '');
+    root.setAttribute('aria-labelledby', title.id);
     var head = el('p', 'sitgo-card__head');
     head.setAttribute('aria-live', 'polite');
     var meta = el('p', 'sub sitgo-card__meta');
     var count = el('p', 'sub sitgo-card__count');
-    var last = el('p', 'sitgo-card__last');
+
     var action = el('button', 'tile-action btn');
     action.type = 'button';
     var secondary = el('button', 'btn sm gh sitgo-card__secondary');
     secondary.type = 'button';
     var status = el('p', 'sitgo-card__status');
     status.setAttribute('role', 'status');
-    body.appendChild(title); body.appendChild(head); body.appendChild(meta); body.appendChild(count); body.appendChild(last);
+    body.appendChild(title); body.appendChild(head); body.appendChild(meta); body.appendChild(count);
     body.appendChild(action); body.appendChild(secondary); body.appendChild(status);
     root.appendChild(media); root.appendChild(body);
     var mode = '';
-
-    function render(){
-      var summary = state.summary;
+    var selected;
+    var pressed;
+    function remember(){ pressed = selected; }
+    root.addEventListener('pointerdown', remember);
+    root.addEventListener('keydown', remember);
+    function render(offer){
+      selected = offer;
+      var summary = state.summary && Object.assign({}, state.summary, { next: offer });
       var signedIn = typeof opts.isSignedIn === 'function' ? !!opts.isSignedIn() : false;
       var next = summary && summary.next;
       var me = summary && summary.me;
       root.hidden = !summary || (!summary.enabled && !(me && me.activeTournament) && !recentResult(me));
       if (root.hidden) return;
-      var h = headline(summary);
+      root.dataset.kind = offer && offer.kind || classic;
+      title.textContent = offerLabel(offer);
+      var h = headline(me && me.activeTournament ? Object.assign({}, summary, { me: null }) : summary);
       head.textContent = h.text;
       root.classList.toggle('sitgo-card--live', !!h.live || !!h.registered);
       meta.textContent = prizeLine(next);
       meta.hidden = !next;
       count.textContent = next ? tf('sitgoRegisteredCount', { count: num(next.registeredTotal) }, 'Registered players: {count}') : '';
       count.hidden = !next;
-      var r = recentResult(me);
-      last.textContent = r ? tf('sitgoLastResult', { result: resultText(r) }, 'Last result: {result}') : '';
-      last.hidden = !r;
+      action.hidden = !!(me && me.activeTournament);
       secondary.hidden = true;
       secondary.disabled = state.busy;
       if (me && me.activeTournament && me.activeTournament.tableId){
-        mode = 'table';
+        mode = 'active';
         action.textContent = t('sitgoGoToTable', 'Go to the table');
         action.disabled = false;
       } else if (!signedIn){
@@ -363,13 +450,18 @@
         secondary.disabled = action.disabled;
         secondary.textContent = next ? tf('sitgoRegisterJoin', { entry: num(next.entryCh) }, 'Register and join · {entry} CH') : '';
       }
-      status.textContent = state.error ? errorText(state.error) : '';
-      status.hidden = !state.error;
+      var reason = restriction(me, offer);
+      if (mode === 'register' && reason) action.disabled = secondary.disabled = true;
+      status.textContent = state.error && state.errorKind === (offer && offer.kind) ? errorText(state.error) : reason;
+      status.hidden = !status.textContent;
     }
 
     // The same pixels change from register to join or refund after a fast response.
     var lastDecision = 0;
     function repeatedTap(){
+      var before = pressed;
+      pressed = null;
+      if (before && (!selected || before.kind !== selected.kind || before.slotAt !== selected.slotAt || before.entryCh !== selected.entryCh)) return true;
       var now = Date.now();
       if (now - lastDecision < 600) return true;
       lastDecision = now;
@@ -377,27 +469,20 @@
     }
     action.addEventListener('click', function(){
       if (repeatedTap()) return;
-      if (mode === 'table' && state.summary && state.summary.me && state.summary.me.activeTournament){
-        window.location.href = tableUrl(state.summary.me.activeTournament.tableId);
-        return;
-      }
       if (mode === 'signin'){ if (typeof opts.onSignIn === 'function') opts.onSignIn(); return; }
       if (mode === 'waiting') window.location.href = waitingUrl();
-      if (mode === 'register') act('register');
+      if (mode === 'register') act('register', selected);
     });
     secondary.addEventListener('click', function(){
       if (repeatedTap()) return;
-      if (mode === 'waiting') { act('unregister'); return; }
+      if (mode === 'waiting') { act('unregister', selected); return; }
       if (mode !== 'register' || state.busy) return;
       var session = state.session;
-      act('register').then(function(result){
+      act('register', selected).then(function(result){
         if (result && result.ok && state.session === session) window.location.href = waitingUrl();
       });
     });
-    var unsubscribe = subscribe(render);
-    startTicker();
-    render();
-    return { render: render, destroy: unsubscribe };
+    return render;
   }
 
   // Only the authenticated server response selects a room or a running table.
@@ -476,6 +561,7 @@
   function mountHubStrip(root){
     if (!root) return null;
     enableCountdown();
+    var live = el('a', 'sitgo-current');
     var link = el('a', 'sitgo-strip__link');
     link.href = '/poker/#sitgo';
     var label = el('strong', 'sitgo-strip__title', t('sitgoTitle', 'Sit & Go'));
@@ -484,16 +570,23 @@
     var cta = el('span', 'sitgo-strip__cta', t('sitgoOpenLobby', 'Open the lobby ›'));
     link.appendChild(label); link.appendChild(head); link.appendChild(meta); link.appendChild(cta);
     root.textContent = '';
-    root.appendChild(link);
+    root.append(live, link);
     function render(){
       var summary = state.summary;
       var active = summary && summary.me && summary.me.activeTournament;
       root.hidden = !summary || (!summary.enabled && !active);
       if (root.hidden) return;
-      head.textContent = headline(summary).text;
-      meta.textContent = prizeLine(summary.next);
-      meta.hidden = !summary.next;
-      link.href = active && active.tableId ? tableUrl(active.tableId) : '/poker/#sitgo';
+      var events = offers(summary);
+      drawActiveGame(live, active);
+      link.hidden = !!active && !events.length;
+      label.textContent = offerLabel(events[0]);
+      head.textContent = headline(Object.assign({}, summary, { next: events[0] })).text;
+      meta.textContent = events.map(function(offer, index){
+        var name = index ? offerLabel(offer) + ' · ' + headline(Object.assign({}, summary, { next: offer })).text + ' · ' : '';
+        return name + prizeLine(offer) + ' · ' + tf('sitgoRegisteredCount', { count: offer.registeredTotal }, 'Registered players: {count}') +
+          ' ' + restriction(summary.me, offer);
+      }).join('\n');
+      meta.hidden = !events.length;
     }
     subscribe(render);
     startTicker();
@@ -508,7 +601,7 @@
   var lastSecondKey = '';
   function finalSeconds(summary){
     var me = summary && summary.me;
-    var next = summary && summary.next;
+    var next = registeredOffer(summary);
     if (!me || !next || !me.entryId || me.activeTournament || next.paused ||
         !summary.enabled || me.registeredSlotAt !== next.slotAt) return null;
     var seconds = Math.ceil(msUntil(next.slotAt) / 1000);
@@ -944,7 +1037,7 @@
     var next = el('p', 'sitgo-dialog__copy');
     dialog.insertBefore(next, actions);
     function refresh(summary){
-      var slot = summary && summary.next;
+      var slot = nextOffer(summary);
       next.textContent = slot && !slot.paused && msUntil(slot.slotAt) > 0 ?
         tf('sitgoNextIn', { time: countdown(slot.slotAt) }, 'Next tournament in {time}') : '';
     }
@@ -1000,6 +1093,7 @@
     noteServerTime: noteServerTime,
     countdown: countdown,
     finalSeconds: finalSeconds,
+    nextOffer: nextOffer,
     enableCashCountdown: enableCashCountdown,
     msUntil: msUntil,
     headline: headline,

@@ -2146,7 +2146,7 @@
       // #797 Tournaments category: a minute before the start, a running tournament and a new result.
       var sitgo = noticePrefs.tournaments !== false && window.PokerSitGo ? window.PokerSitGo.summary() : null;
       if (sitgo){
-        var sgNext = sitgo.next;
+        var sgNext = window.PokerSitGo.nextOffer(sitgo);
         var sgMe = sitgo.me || null;
         var sgLeft = sgNext ? window.PokerSitGo.msUntil(sgNext.slotAt) : NaN;
         var sgSoon = sgNext && !sgNext.paused && sgLeft > 0 && sgLeft <= 60000;
@@ -3684,7 +3684,7 @@
       window.PokerSitGo.enableLobbyResults();
       var sitgoNoticeKey = '';
       window.PokerSitGo.subscribe(function(summary){
-        var next = summary && summary.next;
+        var next = window.PokerSitGo.nextOffer(summary);
         var me = summary && summary.me;
         var left = next ? window.PokerSitGo.msUntil(next.slotAt) : NaN;
         var key = [next && next.slotAt, left > 0 && left <= 60000, next && next.paused, next && next.registrationOpen, me && me.registeredSlotAt,

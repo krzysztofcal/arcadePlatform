@@ -39,6 +39,14 @@ test("headline: registration not open, open, registered, paused, running", () =>
   assert.equal(api.headline({ enabled: false, next: null, me: { activeTournament: { id: "t", tableId: "x" } } }).live, true);
 });
 
+test("active Silver does not replace the next Gold countdown", () => {
+  const { api } = load();
+  const me = { activeTournament: { kind: "SPECIAL", entryCh: 500, tableId: "silver" } };
+  const next = { kind: "SPECIAL", entryCh: 1000, slotAt: iso(Date.now() + 120000), registrationOpen: true };
+  assert.equal(api.headline({ enabled: true, me, next }).text, "§sitgoStartsIn");
+  assert.equal(api.headline({ enabled: true, me, next: null }).live, true);
+});
+
 test("places read naturally in English and Polish; countdown is mm:ss", () => {
   assert.deepEqual(["1", "2", "3", "4", "11", "22"].map((p) => load().api.placeText(Number(p))), ["1st", "2nd", "3rd", "4th", "11th", "22nd"]);
   assert.equal(load().api.placeText(2, 2), "2–3");

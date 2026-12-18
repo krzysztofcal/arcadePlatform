@@ -1640,6 +1640,13 @@
       "sha256": "34003a75b9392b8141017ffe2505220b8147faa0508d460f19886a2ac04a4865",
       "category": "needs-production-equivalent",
       "purpose": "#797 scheduled Sit & Go: tournaments, entries, request keys, settings (disabled), TOURNAMENT tx types and table lifecycle kind. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261218000622_poker_special_cycle.sql",
+      "version": "20261218000622",
+      "sha256": "3ae655a8e62e5bccbb760a077ce045cab4aad47a47514a53eb8d870c69e7cb87",
+      "category": "needs-production-equivalent",
+      "purpose": "#1610 Special cycle, disabled by default, plus independent Classic setting. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }

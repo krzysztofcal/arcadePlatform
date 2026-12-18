@@ -554,3 +554,40 @@ test("waiting room is private to the assigned table and survives a withdrawal be
   assert.equal(await room(2), undefined);
   await f.db.close();
 });
+
+test("Special quotes survive a sweep, share across tables and cannot be substituted for Classic", async () => {
+  const f = await fixture({ balance: 10000 });
+  try {
+    await f.db.exec(await readFile(new URL("../supabase/migrations/20261218000622_poker_special_cycle.sql", import.meta.url), "utf8"));
+    const classic = await f.setOpenSlot();
+    await f.db.exec("update private.tournament_settings set special_enabled=true");
+    await f.run(tx => ensureNextSlot(tx));
+    const read = () => f.run(tx => readTournamentSummary(tx));
+    const first = (await read()).events.find(e => e.kind === "SPECIAL");
+    assert.ok([500, 1000, 2500, 5000].includes(first.entryCh));
+    assert.equal(new Date(first.slotAt).getUTCMinutes() % 20, 5);
+    await f.run(tx => ensureNextSlot(tx));
+    assert.deepEqual((await read()).events.find(e => e.kind === "SPECIAL"), first);
+    await f.db.exec("update public.poker_tournaments set state='REGISTERING', registration_opens_at=now()-interval '1 minute' where kind='SPECIAL'");
+    const buy = (n, entryCh = first.entryCh) => f.run(tx => registerForTournament(tx, {
+      userId: U(n), requestKey: 'special-' + n, kind: first.kind, slotAt: first.slotAt, entryCh
+    }, f.deps));
+    await assert.rejects(buy(1, 100), /tournament_closed/);
+    const one = await buy(1);
+    assert.deepEqual(await buy(1), one);
+    await assert.rejects(f.run(tx => registerForTournament(tx, { userId: U(1), requestKey: 'classic-1',
+      slotAt: new Date(classic.slot_at).toISOString() }, f.deps)), /already_registered/);
+    for (let n = 2; n <= 7; ++n) await buy(n);
+    const special = (await read()).events.find(e => e.kind === 'SPECIAL');
+    assert.equal(special.tables, 2);
+    assert.equal(special.registeredTotal, 7);
+    assert.equal(special.entryCh, first.entryCh);
+    await f.db.exec("update public.chips_accounts set balance=0 where system_key='POKER_BOT_BANKROLL'");
+    await f.db.exec("alter table public.poker_tournament_entries drop constraint poker_tournament_entries_tournament_id_kind_slot_at_fkey");
+    const { rows } = await f.db.query("update public.poker_tournaments set slot_at=date_trunc('second',now())-interval '2 seconds' where kind='SPECIAL' and table_index=1 returning id");
+    const id = rows[0].id;
+    const start = await f.run(tx => startTournament(tx, { tournamentId: id, ...startDeps }, f.deps));
+    assert.equal(start.reason, 'insufficient_bankroll');
+    assert.equal(Number((await f.db.query("select balance from public.chips_accounts where system_key=$1", [escrowKey(id)])).rows[0].balance), 0);
+  } finally { await f.db.close(); }
+});
