@@ -136,8 +136,12 @@ export async function nextCalendarSlot(tx, now, series) {
     )
     select min(wall_time at time zone zone) as next_at from schedule
      where (wall_time at time zone zone) > current_at
-       and ((wall_time at time zone zone) at time zone zone) = wall_time`,
-    [series.start, series.zone, iso(now), series.repeat, series.until || null]);
+       and ((wall_time at time zone zone) at time zone zone) = wall_time
+       and not exists (
+         select 1 from public.poker_tournaments t
+          where t.kind = $6 and t.slot_at = (wall_time at time zone zone)
+       )`,
+    [series.start, series.zone, iso(now), series.repeat, series.until || null, series.kind]);
   return row.next_at ? new Date(row.next_at).getTime() : null;
 }
 
@@ -412,14 +416,16 @@ export async function unregisterFromTournament(tx, { userId, requestKey, entryId
   return result;
 }
 
-// Cancel every tournament of a slot that has not started (people refunded). Used for empty or overdue slots,
-// maintenance and switch-off. Idempotent.
+// Refund pending tables. A release hold must preserve unopened calendar editions,
+// even if a different event at the same instant is already accepting players.
 export async function cancelSlot(tx, { slotAt, reason }, deps = {}) {
   await lockSlot(tx, slotAt);
   const tournaments = await tx.unsafe(
     `select id, rules from public.poker_tournaments
-      where slot_at = $1::timestamptz and state in ('SCHEDULED', 'REGISTERING') for update`,
-    [slotAt instanceof Date || typeof slotAt === "string" ? slotAt : new Date(slotAt).toISOString()]);
+      where slot_at = $1::timestamptz and state in ('SCHEDULED', 'REGISTERING')
+        and not ($2::boolean and state = 'SCHEDULED' and kind like 'CUP%')
+      for update`,
+    [slotAt instanceof Date || typeof slotAt === "string" ? slotAt : new Date(slotAt).toISOString(), reason === "maintenance"]);
   let refunded = 0;
   for (const t of tournaments) {
     const rules = storedRules(t.rules);

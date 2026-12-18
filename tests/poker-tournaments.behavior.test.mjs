@@ -640,5 +640,23 @@ test("themed calendar uses local wall time, immutable rules, confirmed wins and 
     assert.equal(await f.bal(U(1)), 1000);
     assert.equal(await f.bal(escrowKey(receipt.tournamentId)), 0);
     assert.ok((await summary()).next);
+
+    // A hold refunds open registrations without destroying a future event at the same instant.
+    const scheduled = { ...cup, kind: "CUP_LATER", registrationMinutes: 1 };
+    const open = { ...cup, kind: "CUP_OPEN", repeat: "daily" };
+    await set([scheduled, open]);
+    await sweep();
+    const edition = async kind => (await summary()).events.find(e => e.kind === kind);
+    const before = await edition(scheduled.kind);
+    assert.equal(before.registrationOpen, false);
+    assert.equal((await edition(open.kind)).slotAt, before.slotAt);
+    await f.run(tx => registerForTournament(tx, { kind: open.kind, slotAt: before.slotAt, entryCh: 500,
+      userId: U(1), requestKey: "before-hold" }, f.deps));
+    const hold = await f.run(tx => cancelSlot(tx, { slotAt: before.slotAt, reason: "maintenance" }, f.deps));
+    assert.equal(hold.refunded, 1);
+    assert.equal(await f.bal(U(1)), 1000);
+    await sweep();
+    assert.deepEqual(await edition(scheduled.kind), before);
+    assert.equal(Date.parse((await edition(open.kind)).slotAt), Date.parse(before.slotAt) + 86400000);
   } finally { await f.db.close(); }
 });
