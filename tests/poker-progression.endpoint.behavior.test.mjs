@@ -391,7 +391,7 @@ test('deferred Single Player Leave denies table access despite ACTIVE seat; Onli
   } finally { if (previous === undefined) delete process.env.CHIPS_ENABLED; else process.env.CHIPS_ENABLED = previous; }
 });
 
-test('Single Player Resume list excludes deferred Leave and foreign tables using real state SQL', async () => {
+test('Resume lists separate cash and single player and exclude tournaments, deferred single-player Leave and foreign tables', async () => {
   const { PGlite } = await import('@electric-sql/pglite');
   const db = new PGlite(); const previous = process.env.CHIPS_ENABLED; process.env.CHIPS_ENABLED = '1';
   try {
@@ -400,14 +400,19 @@ test('Single Player Resume list excludes deferred Leave and foreign tables using
       create table poker_state(table_id uuid, state jsonb);
       insert into poker_tables(id,buy_in,stakes,status,is_single_player,created_by) values ('00000000-0000-4000-8000-000000000001',100,'{}','OPEN',true,'00000000-0000-4000-8000-000000000004'),('00000000-0000-4000-8000-000000000002',100,'{}','OPEN',true,'00000000-0000-4000-8000-000000000004'),('00000000-0000-4000-8000-000000000003',100,'{}','OPEN',true,'00000000-0000-4000-8000-000000000005');
       insert into poker_seats(table_id,user_id,status) values ('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000004','ACTIVE'),('00000000-0000-4000-8000-000000000002','00000000-0000-4000-8000-000000000004','ACTIVE'),('00000000-0000-4000-8000-000000000003','00000000-0000-4000-8000-000000000005','ACTIVE');
+      insert into poker_tables(id,status,is_single_player,lifecycle_kind) values
+        ('00000000-0000-4000-8000-000000000006','OPEN',false,'STANDARD'),
+        ('00000000-0000-4000-8000-000000000007','OPEN',false,'TOURNAMENT');
+      insert into poker_seats(table_id,user_id,status) select id,'00000000-0000-4000-8000-000000000004','ACTIVE' from poker_tables where not is_single_player;
       insert into poker_state values ('00000000-0000-4000-8000-000000000001','{}'),('00000000-0000-4000-8000-000000000002','{"leftTableByUserId":{"00000000-0000-4000-8000-000000000004":true}}'),('00000000-0000-4000-8000-000000000003','{}');`);
     const handler = makeHandler({ authResult: { valid: true, userId: '00000000-0000-4000-8000-000000000004' }, progression: evaluatePokerProgression({ balance: 550, tiers: [100,500], enabledBuyIns: [100,500] }), calls: { tokens: [], progression: [] }, unsafe: async (sql, params) => {
-      if (sql.includes('select t.id, t.buy_in, t.stakes') || sql.includes('select id, status, buy_in, stakes') || sql.includes('select 1 from public.poker_seats')) return (await db.query(sql, params)).rows;
+      if (sql.includes('select distinct t.id') || sql.includes('select t.id, t.buy_in, t.stakes') || sql.includes('select id, status, buy_in, stakes') || sql.includes('select 1 from public.poker_seats')) return (await db.query(sql, params)).rows;
       if (sql.includes('select poker_auto_class')) return [{ poker_auto_class: 'NORMAL', poker_access_override: 'AUTO', poker_access_revision: 1 }];
       return [];
     } });
     const response = await handler({ httpMethod: 'GET', headers: { origin, authorization: 'Bearer token' } });
     assert.equal(response.statusCode, 200);
+    assert.deepEqual(JSON.parse(response.body).rejoinableTableIds, ['00000000-0000-4000-8000-000000000006']);
     assert.deepEqual(JSON.parse(response.body).singlePlayerRejoinableTableIds, ['00000000-0000-4000-8000-000000000001']);
     for (const [tableId, allowed] of [['00000000-0000-4000-8000-000000000001', true], ['00000000-0000-4000-8000-000000000002', false]]) {
       const accessResponse = await handler({ httpMethod: 'GET', queryStringParameters: { tableId }, headers: { origin, authorization: 'Bearer token' } });

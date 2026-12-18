@@ -7482,6 +7482,51 @@ test('supporter badge reconciles per occupant across snapshots, patches, avatar 
   assert.equal(seatBadges(spectator).length, 0, 'connection reset clears supporter badges');
 });
 
+test('cash to tournament waits for an acknowledged Leave, even after reconnect', async () => {
+  const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
+  for (const outcome of ['accepted', 'rejected', 'reconnect', 'snapshot-first']) {
+    let finish, queued = 0;
+    const { ws, harness } = await heroTableHarness({
+      sitgo: {
+        applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
+        promptTournamentStart(_event, ctx){
+          assert.ok(ctx.isSeatedAtCashTable());
+          ctx.leaveThen(url);
+        }
+      },
+      sendLeaveQueued(){ queued++; },
+      sendLeave(_payload, { attempt }){
+        if (outcome === 'reconnect' && attempt === 1) return Promise.reject(new Error('ws_closed'));
+        return new Promise((resolve, reject) => {
+          finish = () => outcome === 'rejected' ? reject(new Error('state_invalid')) : resolve({ ok: true });
+        });
+      }
+    });
+    const before = harness.windowLocation.href;
+    ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+    await harness.flush();
+    if (outcome === 'reconnect') {
+      harness.getCreateOptions().onSnapshot(heroActionFrame('hero-hand', 2, { initial: true }));
+      await harness.flush();
+    }
+    assert.equal(queued, 0);
+    assert.equal(harness.windowLocation.href, before);
+    assert.equal(harness.leavePayloads.length, outcome === 'reconnect' ? 2 : 1);
+    if (outcome === 'snapshot-first') {
+      const frame = heroActionFrame('hero-hand', 2);
+      frame.payload.public.seats = [];
+      frame.payload.table.members = [];
+      frame.payload.you = {};
+      ws.onSnapshot(frame);
+      await harness.flush();
+      assert.equal(harness.windowLocation.href, url);
+    }
+    finish();
+    await harness.flush();
+    assert.equal(harness.windowLocation.href, outcome === 'rejected' ? before : url);
+  }
+});
+
 async function tournamentVoiceHarness(){
   const { audio, ws, harness } = await heroTableHarness({ sitgo: {
     applyTableEvent: event => event.cue, applyTableView(){}, noteServerTime(){},

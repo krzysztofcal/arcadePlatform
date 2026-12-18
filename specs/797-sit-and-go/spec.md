@@ -100,3 +100,9 @@ About a minute before the start, players in the Poker lobby or the Arcade Hub se
 These decisions supersede older presentation notes. Keep the menu, all table tools and betting controls reachable. The compact header expands to show prizes and the blind schedule. Warn in the last 15 seconds of a level. Preserve the cash layout.
 Registration has two explicitly priced actions. Only register-and-join opens the table waiting room immediately. Entering again is free. Returning to the lobby retains the seat until explicit withdrawal or start. Display reserved players and spinning empty seats around the real dealer scene. No cards, cash commands or bot seats before start.
 Show registered players the last ten seconds with a pulse, ticks and a start cue. Keep cash actions accessible. Celebrate confirmed awards with coins, a podium and a breakdown of prize, entry and net. Handle ties, spectators, early busts, reduced motion and muted audio. Replay opens the next offer without charging. Additional cycles and themes belong to #1610 and #1609.
+
+## T014 — cash seats and tournament notices
+
+- A seated player choosing “Leave and go” waits for the server to accept Leave or report the cash seat gone. Preserve the tournament destination across a reconnect. A rejected Leave keeps the player at the cash table. The current hand may still need settlement before the wallet updates.
+- Poker Online resume and quick seating exclude tournament tables, including the seats of eliminated players. A separate cash seat remains resumable.
+- Waiting rooms show the countdown and occupancy without chip stacks. During play, keep five-second dealer announcements clear of the tool buttons and hide the banner between announcements.

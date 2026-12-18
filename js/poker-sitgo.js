@@ -916,6 +916,14 @@
     });
     rail.classList.toggle('sitgo-tools-high', blocked);
     rail.style.setProperty('--sitgo-tools-top', Math.round(top) + 'px');
+    // The upper rail shares the row below the header with announcements.
+    var ui = table.root;
+    if (ui && !ui.banner.hidden){
+      var header = ui.host.getBoundingClientRect();
+      var beside = blocked && tools.left < header.right + 6;
+      ui.banner.classList.toggle('sitgo-banner--beside', beside);
+      if (beside) ui.banner.style.setProperty('--sitgo-banner-room', Math.floor(tools.left - header.left - 6) + 'px');
+    }
   }
 
   function showBanner(text, dealer){
@@ -925,6 +933,7 @@
     ui.banner.appendChild(el('strong', 'sitgo-banner__text', text));
     if (dealer) ui.banner.appendChild(el('span', 'sitgo-banner__dealer', tf('sitgoDealerSays', { line: dealer }, 'Dealer: “{line}”')));
     ui.banner.hidden = false;
+    positionTools();
     if (table.bannerTimer) clearTimeout(table.bannerTimer);
     table.bannerTimer = setTimeout(function(){ ui.banner.hidden = true; }, 5000);
   }

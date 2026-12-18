@@ -2859,14 +2859,13 @@
       state.statusText = LIVE_STATUS_COPY.live;
       if (!autoJoinErrorActive) state.errorText = '';
     }
-    if (pendingLeaveNavigation && !hasRenderableCurrentSeat()){
+    if (pendingLeaveNavigation && seatProjectionPresent && !hasRenderableCurrentSeat()){
       pendingLeaveRetryAfterReconnect = false;
       pendingLeaveNavigation = false;
       navigateAfterLeave();
       return;
     }
     if (pendingLeaveNavigation && pendingLeaveRetryAfterReconnect && hasRenderableCurrentSeat() && isWsReady()){
-      pendingLeaveRetryAfterReconnect = false;
       leaveAndReturnToLobby();
     }
   }
@@ -7562,22 +7561,29 @@
     var leaveDestination = destination == null
       ? (pendingLeaveNavigation ? pendingLeaveDestination : '/poker/')
       : normalizeLeaveDestination(destination);
+    var retrying = pendingLeaveRetryAfterReconnect;
+    if (pendingLeaveNavigation && !retrying) return Promise.resolve(null);
+    pendingLeaveRetryAfterReconnect = false;
     if (!pendingLeaveNavigation) window.PokerEvents?.('poker_leave');
     pendingLeaveDestination = leaveDestination;
     clearRebuyOperation();
     pendingLeaveNavigation = true;
     clearTablePhotos();
     try {
-      if (queueLeaveAndNavigateImmediately()) return Promise.resolve({ ok: true, queued: true });
+      // Switching to another live table can tear down the cash socket before
+      // Leave reaches the server. Wait for acceptance or a seat-removal snapshot.
+      if (leaveDestination === normalizeLeaveDestination() && queueLeaveAndNavigateImmediately()) return Promise.resolve({ ok: true, queued: true });
     } catch (_err){}
     return sendCommand('sendLeave', { tableId: state.tableId }).then(function(){
+      if (!pendingLeaveNavigation) return;
       pendingLeaveRetryAfterReconnect = false;
       pendingLeaveNavigation = false;
       state.statusText = 'Leave accepted';
       renderInfoPanel();
       navigateAfterLeave();
     }).catch(function(err){
-      if (isRetryableLeaveError(err) && currentAccessToken && !pendingLeaveRetryAfterReconnect){
+      if (!pendingLeaveNavigation) return;
+      if (isRetryableLeaveError(err) && currentAccessToken && !retrying){
         pendingLeaveRetryAfterReconnect = true;
         state.statusText = LIVE_STATUS_COPY.connecting;
         renderInfoPanel();

@@ -29,6 +29,7 @@ join public.poker_seats s on s.table_id = t.id
 where t.status = 'OPEN'
   and s.user_id = $1
   and s.status = 'ACTIVE'
+  and t.lifecycle_kind <> 'TOURNAMENT'
   and coalesce(t.is_single_player, false) = false
   and not exists(select 1 from public.poker_state ps where ps.table_id = t.id and ps.state -> 'inactivityEjectionByUserId' ? $1::uuid::text);
     `,
