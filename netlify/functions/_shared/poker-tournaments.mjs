@@ -538,11 +538,11 @@ export async function readTournamentSummary(tx, { userId = null, waiting = false
       `select e.id, e.kind, e.slot_at, e.tournament_id, t.rules from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
         where e.user_id = $1 and e.state = 'ACTIVE' and t.state in ('SCHEDULED', 'REGISTERING') order by e.slot_at limit 1`, [userId]);
     const [active] = await tx.unsafe(
-      `select t.id, t.table_id, t.state from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
+      `select t.id, t.kind, t.rules, t.table_id, t.state from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
         where e.user_id = $1 and e.state = 'ACTIVE' and e.place is null and t.state in ('RUNNING', 'FINISHING') limit 1`, [userId]);
     // The caller's most recent result (last 24 h), so a result screen can be rebuilt after a reconnect.
     const [last] = await tx.unsafe(
-      `select t.id, t.state, t.finished_at, t.rules, e.place, e.shared_places, e.prize_ch
+      `select t.id, t.kind, t.state, t.finished_at, t.rules, e.place, e.shared_places, e.prize_ch
          from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
         where e.user_id = $1 and e.state = 'ACTIVE' and e.place is not null
           and coalesce(t.finished_at, t.started_at, t.created_at) > clock_timestamp() - interval '24 hours'
@@ -553,9 +553,9 @@ export async function readTournamentSummary(tx, { userId = null, waiting = false
       registeredKind: reg?.kind || null,
       registeredSlotAt: reg ? iso(reg.slot_at) : null,
       entryId: reg?.id || null,
-      activeTournament: active ? { id: active.id, tableId: active.table_id, state: active.state } : null,
+      activeTournament: active ? { kind: active.kind, entryCh: storedRules(active.rules).entryCh, id: active.id, tableId: active.table_id, state: active.state } : null,
       lastResult: last ? {
-        tournamentId: last.id, place: Number(last.place), sharedPlaces: Number(last.shared_places || 1),
+        tournamentId: last.id, kind: last.kind, place: Number(last.place), sharedPlaces: Number(last.shared_places || 1),
         entryCh: storedRules(last.rules).entryCh, prizeCh: last.prize_ch === null ? null : Number(last.prize_ch), settled: last.state === "FINISHED", finishedAt: iso(last.finished_at),
       } : null,
     };

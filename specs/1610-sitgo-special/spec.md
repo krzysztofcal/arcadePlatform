@@ -8,3 +8,5 @@ One server draw for each Special edition, persisted before publication. Silver 5
 
 ## Acceptance
 Verify the published edition through reload, time zones, parallel tables, failed funding, ties and schedule changes. Clients without a selector can only buy Classic. Release switches are independent under the global stop switch.
+
+Stage migration `supabase/migrations/20261218000622_poker_special_cycle.sql` requires separate OWNER GO and OWNER dispatch of DB Stage Apply PR against the approved SHA and file hash. Keep Special off until separately approved.

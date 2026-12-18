@@ -311,7 +311,7 @@
   function headline(summary){
     var next = summary && summary.next;
     var me = summary && summary.me;
-    if (me && me.activeTournament) return { text: t('sitgoRunning', 'Your tournament is running'), live: true };
+    if (me && me.activeTournament && (!next || (me.activeTournament.kind || classic) === (next.kind || classic))) return { text: t('sitgoRunning', 'Your tournament is running'), live: true };
     if (!summary || !summary.enabled || !next) return { text: t('sitgoNone', 'No tournament scheduled right now') };
     if (me && me.entryId && me.registeredSlotAt === next.slotAt && (me.registeredKind || classic) === (next.kind || classic) && next.paused)
       return { text: t('sitgoPaused', 'Back soon: short maintenance'), registered: true };
@@ -336,9 +336,22 @@
     var container = el('div', 'sitgo-offers');
     root.before(container);
     container.appendChild(root);
+    var live = el('a', 'sitgo-current btn');
+    var result = el('p', 'sitgo-recent');
+    container.append(live, result);
     var cards = [];
     function render(){
       var events = offers(state.summary);
+      var me = state.summary && state.summary.me;
+      var active = me && me.activeTournament;
+      var last = recentResult(me);
+      live.hidden = !active;
+      if (active){
+        live.href = tableUrl(active.tableId);
+        live.textContent = offerLabel(active) + ' · ' + t('sitgoGoToTable', 'Go to the table');
+      }
+      result.hidden = !last;
+      if (last) result.textContent = offerLabel(last) + ' · ' + tf('sitgoLastResult', { result: resultText(last) }, 'Last result: {result}');
       var size = Math.max(1, events.length);
       while (cards.length < size){
         var node = cards.length ? el('article', 'card mc tile--sitgo') : root;
@@ -347,7 +360,8 @@
       }
       while (cards.length > size) cards.pop().node.remove();
       cards.forEach(function(card, index){ card.draw(events[index]); });
-      container.hidden = root.hidden;
+      container.hidden = root.hidden && !active && !last;
+      if (!events.length && (active || last)) root.hidden = true;
     }
     var unsubscribe = subscribe(render);
     startTicker();
@@ -373,14 +387,14 @@
     head.setAttribute('aria-live', 'polite');
     var meta = el('p', 'sub sitgo-card__meta');
     var count = el('p', 'sub sitgo-card__count');
-    var last = el('p', 'sitgo-card__last');
+
     var action = el('button', 'tile-action btn');
     action.type = 'button';
     var secondary = el('button', 'btn sm gh sitgo-card__secondary');
     secondary.type = 'button';
     var status = el('p', 'sitgo-card__status');
     status.setAttribute('role', 'status');
-    body.appendChild(title); body.appendChild(head); body.appendChild(meta); body.appendChild(count); body.appendChild(last);
+    body.appendChild(title); body.appendChild(head); body.appendChild(meta); body.appendChild(count);
     body.appendChild(action); body.appendChild(secondary); body.appendChild(status);
     root.appendChild(media); root.appendChild(body);
     var mode = '';
@@ -399,20 +413,18 @@
       if (root.hidden) return;
       root.dataset.kind = offer && offer.kind || classic;
       title.textContent = offerLabel(offer);
-      var h = headline(summary);
+      var h = headline(me && me.activeTournament ? Object.assign({}, summary, { me: null }) : summary);
       head.textContent = h.text;
       root.classList.toggle('sitgo-card--live', !!h.live || !!h.registered);
       meta.textContent = prizeLine(next);
       meta.hidden = !next;
       count.textContent = next ? tf('sitgoRegisteredCount', { count: num(next.registeredTotal) }, 'Registered players: {count}') : '';
       count.hidden = !next;
-      var r = index === 0 && recentResult(me);
-      last.textContent = r ? tf('sitgoLastResult', { result: resultText(r) }, 'Last result: {result}') : '';
-      last.hidden = !r;
+      action.hidden = !!(me && me.activeTournament);
       secondary.hidden = true;
       secondary.disabled = state.busy;
       if (me && me.activeTournament && me.activeTournament.tableId){
-        mode = 'table';
+        mode = 'active';
         action.textContent = t('sitgoGoToTable', 'Go to the table');
         action.disabled = false;
       } else if (!signedIn){
@@ -453,10 +465,6 @@
     }
     action.addEventListener('click', function(){
       if (repeatedTap()) return;
-      if (mode === 'table' && state.summary && state.summary.me && state.summary.me.activeTournament){
-        window.location.href = tableUrl(state.summary.me.activeTournament.tableId);
-        return;
-      }
       if (mode === 'signin'){ if (typeof opts.onSignIn === 'function') opts.onSignIn(); return; }
       if (mode === 'waiting') window.location.href = waitingUrl();
       if (mode === 'register') act('register', selected);
@@ -564,10 +572,10 @@
       root.hidden = !summary || (!summary.enabled && !active);
       if (root.hidden) return;
       var events = offers(summary);
-      label.textContent = offerLabel(events[0]);
-      head.textContent = headline(Object.assign({}, summary, { next: events[0] })).text;
+      label.textContent = offerLabel(active || events[0]);
+      head.textContent = headline(Object.assign({}, summary, { next: active ? null : events[0] })).text;
       meta.textContent = events.map(function(offer, index){
-        var name = index ? offerLabel(offer) + ' · ' + headline(Object.assign({}, summary, { next: offer })).text + ' · ' : '';
+        var name = index || active ? offerLabel(offer) + ' · ' + headline(Object.assign({}, summary, { next: offer })).text + ' · ' : '';
         return name + prizeLine(offer) + ' · ' + tf('sitgoRegisteredCount', { count: offer.registeredTotal }, 'Registered players: {count}') +
           ' ' + restriction(summary.me, offer);
       }).join('\n');
