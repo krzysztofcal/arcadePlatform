@@ -55,7 +55,7 @@ export function createPokerTournamentsHandler(deps = {}) {
       if (!body || typeof body !== "object" || Array.isArray(body)) return reply(400, { error: "invalid_request" });
       if (!(await allow(auth.userId))) return reply(429, { error: "rate_limited" });
       if (body.action === "register" && Object.keys(body).every((k) => ["action", "slotAt", "requestKey"].includes(k))) {
-        return reply(200, await begin((tx) => registerForTournament(tx, { userId: auth.userId, requestKey: body.requestKey, slotAt: body.slotAt })));
+        return reply(200, await begin((tx) => registerForTournament(tx, { userId: auth.userId, requestKey: body.requestKey, slotAt: body.slotAt, kind: body.kind, entryCh: body.entryCh })));
       }
       if (body.action === "unregister" && Object.keys(body).every((k) => ["action", "entryId", "requestKey"].includes(k))) {
         return reply(200, await begin((tx) => unregisterFromTournament(tx, { userId: auth.userId, requestKey: body.requestKey, entryId: body.entryId })));

@@ -133,6 +133,8 @@
     sitgoNoticeMine: { en: 'Your tournament starts within a minute', pl: 'Twój turniej startuje w ciągu minuty' },
     sitgoNoticeRunning: { en: 'Your tournament is running · Go to the table', pl: 'Twój turniej trwa · Przejdź do stołu' },
     sitgoNoticeResult: { en: 'Sit & Go: {result}', pl: 'Sit & Go: {result}' },
+    sitgoSwitch: { en: 'Unregister first to switch tournaments.', pl: 'Aby zmienić turniej, najpierw się wypisz.' },
+    sitgoMissing: { en: 'You need {amount} more CH.', pl: 'Brakuje Ci {amount} CH.' },
     sitgoTitle: { en: 'Sit & Go', pl: 'Sit & Go' },
     sitgoRegisterJoin: { en: 'Register and join · {entry} CH', pl: 'Zapisz się i dołącz · {entry} CH' },
     sitgoRefund: { en: 'Unregister · +{entry} CH', pl: 'Wypisz się · +{entry} CH' },
