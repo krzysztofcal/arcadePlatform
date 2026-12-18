@@ -361,6 +361,32 @@
   function mountLobbyCard(root, options){
     if (!root) return null;
     enableCountdown();
+    var loading = document.getElementById('pokerSitGoLoading');
+    var waitStarted = 0;
+    var revealed = false;
+    var available = null;
+    // A display hint only. Offers and actions always come from a fresh summary.
+    try { available = window.localStorage.getItem('poker:sitgo:available'); } catch (_err){}
+    function endReveal(event){
+      if (event.target === root && event.animationName === 'sitgo-gold') root.classList.remove('sitgo-reveal');
+    }
+    root.addEventListener('animationend', endReveal);
+    root.addEventListener('animationcancel', endReveal);
+    function updateLoading(summary){
+      if (!loading) return;
+      if (summary && typeof summary.enabled === 'boolean' && available !== String(summary.enabled)){
+        available = String(summary.enabled);
+        try { window.localStorage.setItem('poker:sitgo:available', available); } catch (_err){}
+      }
+      loading.hidden = !!summary || available === 'false';
+      if (loading.hidden){ waitStarted = 0; return; }
+      if (!waitStarted) waitStarted = Date.now();
+      var slow = Date.now() - waitStarted >= 8000;
+      var message = loading.querySelector('[role="status"]');
+      if (slow && message.hidden) message.textContent = t('sitgoLoadingSlow', 'Still waiting for tournament data…');
+      message.hidden = !slow;
+      loading.setAttribute('aria-busy', String(!slow));
+    }
     var container = el('div', 'sitgo-offers');
     root.before(container);
     container.appendChild(root);
@@ -369,6 +395,7 @@
     container.append(live, result);
     var cards = [];
     function render(){
+      updateLoading(state.summary);
       var events = offers(state.summary);
       var me = state.summary && state.summary.me;
       var active = me && me.activeTournament;
@@ -386,6 +413,10 @@
       cards.forEach(function(card, index){ card.draw(events[index]); });
       container.hidden = root.hidden && !active && !last;
       if (!events.length && (active || last)) root.hidden = true;
+      if (!revealed && !root.hidden && events.length){
+        revealed = true;
+        root.classList.add('sitgo-reveal');
+      }
     }
     var unsubscribe = subscribe(render);
     startTicker();
@@ -393,6 +424,9 @@
     return { render: render, destroy: function(){
       unsubscribe();
       while (cards.length > 1) cards.pop().node.remove();
+      root.removeEventListener('animationend', endReveal);
+      root.removeEventListener('animationcancel', endReveal);
+      if (loading) loading.hidden = true;
       container.replaceWith(root);
     } };
   }

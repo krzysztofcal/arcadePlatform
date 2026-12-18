@@ -139,6 +139,7 @@
     sitgoVerifying: { en: 'Checking qualification…', pl: 'Sprawdzam kwalifikację…' },
     sitgoNotQualified: { en: 'No qualifying win before registration opened.', pl: 'Brak wymaganego zwycięstwa przed otwarciem zapisów.' },
     sitgoWinRule: { en: 'First place in the 30 days before registration opens', pl: 'Wymagane 1. miejsce w ciągu 30 dni przed otwarciem zapisów' },
+    sitgoLoadingSlow: { en: 'Still waiting for tournament data…', pl: 'Nadal czekamy na dane turniejów…' },
     sitgoTitle: { en: 'Sit & Go', pl: 'Sit & Go' },
     sitgoRegisterJoin: { en: 'Register and join · {entry} CH', pl: 'Zapisz się i dołącz · {entry} CH' },
     sitgoRefund: { en: 'Unregister · +{entry} CH', pl: 'Wypisz się · +{entry} CH' },
