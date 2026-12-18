@@ -323,7 +323,7 @@
   function headline(summary){
     var next = summary && summary.next;
     var me = summary && summary.me;
-    if (me && me.activeTournament && (!next || (me.activeTournament.kind || classic) === (next.kind || classic))) return { text: t('sitgoRunning', 'Your tournament is running'), live: true };
+    if (me && me.activeTournament && !next) return { text: t('sitgoRunning', 'Your tournament is running'), live: true };
     if (!summary || !summary.enabled || !next) return { text: t('sitgoNone', 'No tournament scheduled right now') };
     if (me && me.entryId && me.registeredSlotAt === next.slotAt && (me.registeredKind || classic) === (next.kind || classic) && next.paused)
       return { text: t('sitgoPaused', 'Back soon: short maintenance'), registered: true };
@@ -350,6 +350,14 @@
 
   // ---- lobby card --------------------------------------------------------------------------------------------
 
+  // The live table has its own destination. Offers of the same kind are future editions.
+  function drawActiveGame(link, active){
+    link.hidden = !active || !active.tableId;
+    if (link.hidden) return;
+    link.href = tableUrl(active.tableId);
+    link.textContent = offerLabel(active) + ' · ' + t('sitgoGoToTable', 'Go to the table');
+  }
+
   function mountLobbyCard(root, options){
     if (!root) return null;
     enableCountdown();
@@ -365,11 +373,7 @@
       var me = state.summary && state.summary.me;
       var active = me && me.activeTournament;
       var last = recentResult(me);
-      live.hidden = !active;
-      if (active){
-        live.href = tableUrl(active.tableId);
-        live.textContent = offerLabel(active) + ' · ' + t('sitgoGoToTable', 'Go to the table');
-      }
+      drawActiveGame(live, active);
       result.hidden = !last;
       if (last) result.textContent = offerLabel(last) + ' · ' + tf('sitgoLastResult', { result: resultText(last) }, 'Last result: {result}');
       var size = Math.max(1, events.length);
@@ -617,6 +621,7 @@
   function mountHubStrip(root){
     if (!root) return null;
     enableCountdown();
+    var live = el('a', 'sitgo-current');
     var link = el('a', 'sitgo-strip__link');
     link.href = '/poker/#sitgo';
     var label = el('strong', 'sitgo-strip__title', t('sitgoTitle', 'Sit & Go'));
@@ -625,22 +630,23 @@
     var cta = el('span', 'sitgo-strip__cta', t('sitgoOpenLobby', 'Open the lobby ›'));
     link.appendChild(label); link.appendChild(head); link.appendChild(meta); link.appendChild(cta);
     root.textContent = '';
-    root.appendChild(link);
+    root.append(live, link);
     function render(){
       var summary = state.summary;
       var active = summary && summary.me && summary.me.activeTournament;
       root.hidden = !summary || (!summary.enabled && !active);
       if (root.hidden) return;
       var events = offers(summary);
-      label.textContent = offerLabel(active || events[0]);
-      head.textContent = headline(Object.assign({}, summary, { next: active ? null : events[0] })).text;
+      drawActiveGame(live, active);
+      link.hidden = !!active && !events.length;
+      label.textContent = offerLabel(events[0]);
+      head.textContent = headline(Object.assign({}, summary, { next: events[0] })).text;
       meta.textContent = events.map(function(offer, index){
-        var name = index || active ? offerLabel(offer) + ' · ' + headline(Object.assign({}, summary, { next: offer })).text + ' · ' : '';
+        var name = index ? offerLabel(offer) + ' · ' + headline(Object.assign({}, summary, { next: offer })).text + ' · ' : '';
         return name + prizeLine(offer) + ' · ' + tf('sitgoRegisteredCount', { count: offer.registeredTotal }, 'Registered players: {count}') +
           ' ' + restriction(summary.me, offer);
       }).join('\n');
       meta.hidden = !events.length;
-      link.href = active && active.tableId ? tableUrl(active.tableId) : '/poker/#sitgo';
     }
     subscribe(render);
     startTicker();
