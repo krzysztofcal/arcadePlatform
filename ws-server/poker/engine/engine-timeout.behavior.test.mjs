@@ -333,3 +333,28 @@ test('accepted manual action wins deadline race and resets penalty; committed ti
   assert.equal(late.accepted, false);
   assert.ok(timeout.coreState.pokerState.inactivityEjectionByUserId[userId]);
 });
+
+test("Sit & Go keeps a player with chips in the next deal after repeated timeouts", async () => {
+  const { registerTournamentTable, unregisterTournamentTable } = await import("../runtime/tournament-registry.mjs");
+  const { reconcileInactivityEjectionsCommand } = await import("../handlers/leave.mjs");
+  const tableId = "table_engine_timeout";
+  registerTournamentTable(tableId, {});
+  try {
+    let core = bootstrapCoreStateHand({ tableId, coreState: initialCore(), nowMs: 1000 }).coreState;
+    for (let turn = 0; turn < 6; turn++){
+      const actor = core.pokerState.turnUserId;
+      const result = applyCoreStateTurnTimeout({ tableId, coreState: core, nowMs: core.pokerState.turnDeadlineAt + 1 });
+      assert.equal(result.changed, true);
+      core = result.coreState;
+      assert.equal(core.pokerState.phase, "SETTLED");
+      assert.ok(!core.pokerState.inactivityEjectionByUserId?.[actor]);
+      assert.ok(!core.pokerState.pendingAutoSitOutByUserId?.[actor]);
+      const next = buildNextHandStateFromSettled({ tableId, coreState: core, settledState: core.pokerState, nextVersion: core.version + 1 });
+      assert.equal(next.handSeats.length, 2);
+      core = { ...core, version: core.version + 1, pokerState: stampTurnDeadline(next, 3000) };
+    }
+    await reconcileInactivityEjectionsCommand({
+      tableId, tableManager: { isTableClosed: () => false, persistedPokerState: () => assert.fail("cash ejection on tournament") },
+    });
+  } finally { unregisterTournamentTable(tableId); }
+});
