@@ -7533,7 +7533,8 @@
 
   function isRetryableLeaveError(error){
     var code = error && (error.code || error.message) ? String(error.code || error.message) : '';
-    return code === 'STALE_SESSION' || code === 'session_rebound' || code === 'ws_closed' || code === 'timeout' || code === 'ws_unavailable' || code === 'request_pending';
+    return code === 'STALE_SESSION' || code === 'session_rebound' || code === 'ws_closed' || code === 'timeout' || code === 'ws_unavailable' || code === 'request_pending'
+      || code === 'restore_error' || code === 'authoritative_state_invalid';
   }
 
   // #797 Q12: the player's tournament started while they sit here.

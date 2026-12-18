@@ -14,6 +14,7 @@ export async function handleLeaveCommand({
   scheduleBotStep = () => {},
   klog = () => {}
 }) {
+  let leaveCommitted = false;
   try {
     const executeAuthoritativeLeave = await loadAuthoritativeLeaveExecutor();
     const left = await executeAuthoritativeLeave({
@@ -42,6 +43,7 @@ export async function handleLeaveCommand({
       return;
     }
 
+    leaveCommitted = true;
     // Leave returns a public projection. Reload full committed state rather than
     // replacing private audit metadata (or replaying an old idempotent response).
     const restored = await restoreTableFromPersisted(tableId);
@@ -55,6 +57,7 @@ export async function handleLeaveCommand({
         requestId: frame.requestId ?? null,
         tableId,
         status: "rejected",
+        leaveCommitted,
         reason: restored?.code || restored?.reason || "authoritative_state_invalid"
       });
       return;
@@ -73,6 +76,7 @@ export async function handleLeaveCommand({
         requestId: frame.requestId ?? null,
         tableId,
         status: "rejected",
+        leaveCommitted,
         reason: detached?.code || "state_invalid"
       });
       return;
@@ -109,6 +113,7 @@ export async function handleLeaveCommand({
       requestId: frame.requestId ?? null,
       tableId,
       status: "rejected",
+      ...(leaveCommitted ? { leaveCommitted } : {}),
       reason
     });
   }

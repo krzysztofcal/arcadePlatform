@@ -7536,7 +7536,7 @@ test('cash to tournament waits for an acknowledged Leave, even after reconnect',
 
 test('Leave retry keeps the exit intent through a second lost ACK without another cash JOIN', async () => {
   const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
-  for (const secondFailure of ['ws_closed', 'timeout', 'request_pending']) {
+  for (const secondFailure of ['ws_closed', 'timeout', 'request_pending', 'restore_error']) {
     const ids = [];
     let rejectRetry, retryPrompt;
     const { ws, harness } = await heroTableHarness({
