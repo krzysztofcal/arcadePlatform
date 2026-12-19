@@ -3045,7 +3045,7 @@
       if (recoveredSource === 'auto') showAutoRebuyFeedback(currentTableBuyIn());
       return true;
     }
-    if (rebuyOperation.phase === 'pending' && rebuyOperation.resumeAttempted !== true
+    if (!leavingTable() && rebuyOperation.phase === 'pending' && rebuyOperation.resumeAttempted !== true
       && status === 'OUT_OF_CHIPS' && stack === 0 && state.playerState.canRebuy === true){
       rebuyOperation.resumeAttempted = true;
       persistPendingRebuy();
@@ -6235,6 +6235,7 @@
 
   function renderRebuyPanel(){
     if (!els.rebuyPanel) return;
+    if (leavingTable()) { els.rebuyPanel.hidden = true; return; }
     renderAutoRebuyCopy();
     var playerState = state.playerState || null;
     var outOfChips = !!playerState && playerState.status === 'OUT_OF_CHIPS';
@@ -7576,6 +7577,7 @@
       phase: 'sending'
     };
     clearRebuyOperation();
+    renderRebuyPanel();
     clearTablePhotos();
     try {
       // Only a normal return to the lobby may use fire-and-forget Leave.
@@ -7604,6 +7606,7 @@
         return;
       }
       leaveIntent = null;
+      renderRebuyPanel();
       setError(err && err.message ? err.message : 'Failed to leave');
       reconcileTablePhotos();
     });
@@ -7612,6 +7615,7 @@
   function offerLeaveRetry(intent){
     if (!intent.tournament){
       leaveIntent = null;
+      renderRebuyPanel();
       setError('Failed to leave');
       reconcileTablePhotos();
       return;
@@ -7627,6 +7631,7 @@
       stay: function(){
         if (leaveIntent !== intent || intent.phase !== 'manual') return;
         leaveIntent = null;
+        renderRebuyPanel();
         reconcileTablePhotos();
       }
     });
@@ -7666,7 +7671,7 @@
   }
 
   function requestManualRebuy(source){
-    if (inactivityExit) return false;
+    if (leavingTable() || inactivityExit) return false;
     if (isGuestMode){
       if (source !== 'auto') return replayGuest();
       return;
@@ -7704,7 +7709,8 @@
   }
 
   function maybeTriggerAutoRebuy(){
-    if (isGuestMode) return;
+    // The first recovery frame can report a bust before it reconciles a lost Leave.
+    if (leavingTable() || isGuestMode) return;
     var playerState = state.playerState || null;
     if (!rebuyOperation) rebuyOperation = loadPendingRebuy();
     if (!isAutoRebuyEnabled()) return;

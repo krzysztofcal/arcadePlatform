@@ -7764,3 +7764,42 @@ test('waiting room verifies the polling token before using a new account and acc
     assert.equal(harness.getCreateCount(), 0);
   }
 });
+
+test('a bust after lost cash Leave cannot buy back in while the tournament exit is unresolved', async () => {
+  const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
+  let retry;
+  const { ws, harness } = await heroTableHarness({
+    localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: true })]]),
+    sitgo: {
+      applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
+      promptTournamentStart(_event, ctx){
+        if (ctx.retry) retry = ctx;
+        else ctx.leaveThen(url);
+      }
+    },
+    sendLeave(){ return Promise.reject(new Error('ws_closed')); }
+  });
+  ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+  ws.onStatus('reconnecting', {});
+  await harness.flush();
+  for (const version of [2, 3]) {
+    const current = harness.getCreateOptions();
+    current.onStatus('auth_ok', { roomId: 'table-1' });
+    const frame = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true });
+    frame.payload.stateVersion = version;
+    current.onSnapshot(frame);
+    await harness.flush();
+    assert.equal(harness.rebuyPayloads.length, 0);
+    assert.equal(harness.leavePayloads.length, 2);
+    assert.equal(harness.elements.pokerV2RebuyPanel.hidden, true);
+  }
+  assert.ok(retry);
+  harness.elements.pokerV2RebuyBtn.click();
+  await harness.flush();
+  assert.equal(harness.rebuyPayloads.length, 0);
+  retry.stay();
+  assert.equal(harness.elements.pokerV2RebuyPanel.hidden, false);
+  harness.elements.pokerV2RebuyBtn.click();
+  await harness.flush();
+  assert.equal(harness.rebuyPayloads.length, 1);
+});
