@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { open, lstat } from 'node:fs/promises';
 import { constants } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { evaluateBestHand } from '../shared/settlement/poker-eval.mjs';
 import { accountDeletionEnabled, advanceDeletion, scanDeletionRequests, lockAccountLifecycle, deleteAuthUser, deletionPokerSeatPendingSql } from '../../../shared/account-deletion.mjs';
 import { retireUserForDeletion } from '../../../netlify/functions/_shared/chips-ledger.mjs';
 import { handleTournamentAccountDeletion } from '../../../netlify/functions/_shared/poker-tournaments.mjs';
@@ -15,6 +17,21 @@ const LIVE_PHASES = ['PREFLOP','FLOP','TURN','RIVER','SHOWDOWN'];
 const privacyError = () => new Error('poker_privacy_unconfirmed');
 const containsOwner = (value,userId) => JSON.stringify(value ?? null).toLowerCase().includes(userId.toLowerCase());
 
+// Removing a map key removes its entire value. Accept only the evaluator's
+// public five-card description, with no extra fields on the hand or cards.
+function isKnownShowdownHand(hand,userId) {
+  const cards=hand?.best5;
+  if (!Array.isArray(cards) || cards.length!==5 || containsOwner(hand,userId)) return false;
+  if (cards.some(card=>!Number.isInteger(card?.r) || !['S','H','D','C'].includes(card.s)
+    || Object.keys(card).length!==2)) return false;
+  try {
+    const {category,name,ranks}=evaluateBestHand(cards);
+    return isDeepStrictEqual(hand,{category,name,ranks,best5:cards});
+  } catch {
+    return false;
+  }
+}
+
 // Only the terminal display copy is redacted. HAND_SETTLED and the original
 // handSettlement receipt remain authoritative, including for split pots.
 function redactTournamentShowdown(showdown,userId) {
@@ -28,7 +45,11 @@ function redactTournamentShowdown(showdown,userId) {
   if (Object.hasOwn(showdown,'handsByUserId')) {
     const hands=showdown.handsByUserId;
     if (!hands || typeof hands!=='object' || Array.isArray(hands)) throw privacyError();
-    for (const id of Object.keys(hands)) if (matches(id)) delete hands[id];
+    for (const id of Object.keys(hands)) {
+      if (!matches(id)) continue;
+      if (!isKnownShowdownHand(hands[id],userId)) throw privacyError();
+      delete hands[id];
+    }
   }
   removeFromList(showdown,'winners');
   if (!Object.hasOwn(showdown,'potsAwarded')) return;

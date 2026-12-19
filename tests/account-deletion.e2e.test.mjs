@@ -515,11 +515,19 @@ test('tournament privacy refuses unconfirmed closure, unknown references and mal
  const f=await privacyFixture();
  const before=await f.finances();
  const showdown={winners:[OTHER],potsAwarded:[{amount:10,winners:[OTHER],eligibleUserIds:[USER,OTHER]}]};
+ const hand={category:2,name:'PAIR',ranks:[14,8,7,5],best5:[
+  {r:14,s:'C'},{r:14,s:'S'},{r:8,s:'C'},{r:7,s:'D'},{r:5,s:'H'}
+ ]};
+ const ownerHand=value=>({showdown:{...showdown,handsByUserId:{[USER]:value}}});
  for(const [status,kind,fields] of [
   ['OPEN','TOURNAMENT',{}], ['CLOSED','STANDARD',{}],
   ['CLOSED','TOURNAMENT',{handId:'ongoing'}],
   ['CLOSED','TOURNAMENT',{showdown:{...showdown,unknown:{id:USER}}}],
   ['CLOSED','TOURNAMENT',{showdown:{...showdown,winners:[{userId:USER}]}}],
+  ['CLOSED','TOURNAMENT',ownerHand({...hand,name:'prefix-'+USER})],
+  ['CLOSED','TOURNAMENT',ownerHand(null)],
+  ['CLOSED','TOURNAMENT',ownerHand({...hand,unrecognized:OTHER})],
+  ['CLOSED','TOURNAMENT',ownerHand({...hand,best5:[{...hand.best5[0],peer:OTHER},...hand.best5.slice(1)]})],
   ['CLOSED','TOURNAMENT',{showdown:{...showdown,winners:['prefix-'+USER]}}]
  ]){
   const state={...f.state,showdown,...fields};
