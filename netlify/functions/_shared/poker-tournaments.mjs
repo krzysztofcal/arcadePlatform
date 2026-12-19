@@ -626,11 +626,16 @@ export async function readTournamentSummary(tx, { userId = null, waiting = false
           and coalesce(t.finished_at, t.started_at, t.created_at) > clock_timestamp() - interval '24 hours'
         order by t.slot_at desc, t.table_index desc limit 1`, [userId]);
     const [wallet] = await tx.unsafe("select balance from public.chips_accounts where user_id = $1 and account_type = 'USER'", [userId]);
+    // A Classic-only client matches next by timestamp alone, then uses entryId
+    // to withdraw. Never pair that offer with another event's reservation.
+    const registration = reg ? { kind: reg.kind, slotAt: iso(reg.slot_at), entryId: reg.id } : null;
+    const classic = registration?.kind === TOURNAMENT_KIND_SIT_AND_GO ? registration : null;
     out.me = {
       balanceCh: wallet ? Number(wallet.balance) : null,
-      registeredKind: reg?.kind || null,
-      registeredSlotAt: reg ? iso(reg.slot_at) : null,
-      entryId: reg?.id || null,
+      registration,
+      registeredKind: classic?.kind || null,
+      registeredSlotAt: classic?.slotAt || null,
+      entryId: classic?.entryId || null,
       activeTournament: active ? { kind: active.kind, series: storedRules(active.rules).series, entryCh: storedRules(active.rules).entryCh, id: active.id, tableId: active.table_id, state: active.state } : null,
       lastResult: last ? {
         tournamentId: last.id, kind: last.kind, series: storedRules(last.rules).series, place: Number(last.place), sharedPlaces: Number(last.shared_places || 1),

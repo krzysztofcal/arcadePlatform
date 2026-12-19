@@ -815,3 +815,45 @@ test("themed calendar uses local wall time, immutable rules, confirmed wins and 
     assert.equal(Date.parse((await edition(open.kind)).slotAt), Date.parse(before.slotAt) + 86400000);
   } finally { await f.db.close(); }
 });
+
+test("Classic-only clients cannot mistake a simultaneous Cup registration for a refundable Classic seat", async () => {
+  const f = await fixture({ balance: 5000 });
+  try {
+    for (const migration of ["20261218000622_poker_special_cycle", "20261218002152_poker_event_calendar"]) {
+      await f.db.exec(await readFile(new URL("../supabase/migrations/" + migration + ".sql", import.meta.url), "utf8"));
+    }
+    const classic = await f.setOpenSlot(600);
+    const start = new Date(classic.slot_at).toISOString().slice(0, 16);
+    await f.db.query("update public.poker_tournaments set slot_at = date_trunc('minute',slot_at)");
+    const cup = { kind: "CUP_GOLD", name: "Gold Cup", enabled: true, theme: "royal", start, zone: "UTC",
+      repeat: "once", registrationMinutes: 30, entryCh: 2500, firstPercent: 70, qualifyingDays: 0 };
+    await f.db.query("update private.tournament_settings set event_calendar = $1::jsonb", [JSON.stringify([cup])]);
+    await f.run(tx => ensureNextSlot(tx));
+    const summary = n => f.run(tx => readTournamentSummary(tx, { userId: U(n) }));
+    const { next, events } = await summary(1);
+    assert.equal(next.entryCh, 100);
+    assert.equal(events.find(e => e.kind === cup.kind).slotAt, next.slotAt);
+    const buy = (n, extra) => f.run(tx => registerForTournament(tx, {
+      userId: U(n), slotAt: next.slotAt, requestKey: "same-start-" + n, ...extra
+    }, f.deps));
+    const entry = await buy(1, { kind: cup.kind, entryCh: 2500 });
+    const mine = (await summary(1)).me;
+    assert.equal(mine.registeredSlotAt, null);
+    assert.equal(mine.entryId, null);
+    assert.deepEqual(mine.registration, { kind: cup.kind, slotAt: next.slotAt, entryId: entry.entryId });
+    const withdraw = (n, entryId) => f.run(tx => unregisterFromTournament(tx, {
+      userId: U(n), requestKey: "legacy-unregister-" + n, entryId
+    }, f.deps));
+    await assert.rejects(withdraw(1, mine.entryId), { code: "invalid_request" });
+    const normal = await buy(2);
+    const legacy = (await summary(2)).me;
+    assert.equal(legacy.registeredSlotAt, next.slotAt);
+    assert.equal(legacy.entryId, normal.entryId);
+    await withdraw(2, legacy.entryId);
+    assert.equal(await f.bal(U(2)), 5000);
+    assert.equal(await f.bal(U(1)), 2500);
+    await withdraw(1, mine.registration.entryId);
+    assert.equal(await f.bal(U(1)), 5000);
+    assert.equal((await summary(1)).me.registration, null);
+  } finally { await f.db.close(); }
+});

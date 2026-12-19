@@ -96,6 +96,13 @@
     var incoming = Date.parse(summary.serverTime);
     var current = state.summary ? Date.parse(state.summary.serverTime) : -Infinity;
     if (!isFinite(incoming) || incoming < current) return false;
+    // HTTP and WS share this boundary. Old servers send only the flat fields.
+    var registration = summary.me && summary.me.registration;
+    if (registration){
+      summary = Object.assign({}, summary, { me: Object.assign({}, summary.me, {
+        registeredKind: registration.kind, registeredSlotAt: registration.slotAt, entryId: registration.entryId
+      }) });
+    }
     // A signed-in view keeps its last good `me` when a newer summary arrives without one (contract).
     if (!Object.prototype.hasOwnProperty.call(summary, 'me') && state.expectMe && state.summary && state.summary.me){
       var merged = {};

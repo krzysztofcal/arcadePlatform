@@ -154,3 +154,21 @@ test("identity reset discards the ceremony and dialog even when the new viewer w
   api.clearSummary(null);
   assert.equal(nodes.has("pokerSitGoResult"), false);
 });
+
+test("HTTP and WS select the simultaneous Cup by kind and withdraw its own entry", async () => {
+  const slotAt = iso(Date.now() + 60000);
+  const next = { kind: "SIT_AND_GO", slotAt, entryCh: 100 };
+  const cup = { kind: "CUP_GOLD", slotAt, entryCh: 2500 };
+  const me = { registeredSlotAt: null, entryId: null, registration: { kind: cup.kind, slotAt, entryId: "cup-seat" } };
+  const summary = { enabled: true, serverTime: iso(Date.now()), next, events: [next, cup], me };
+  for (const source of ["http", "ws"]) {
+    const { api, sent } = load({ fetchImpl: async init => reply(200, init.method === "GET" ? summary : { ok: true }) });
+    if (source === "ws") api.applyLobbyFrame({ tournaments: summary }, summary.serverTime);
+    else await api.fetchSummary();
+    assert.equal(api.nextOffer(api.summary()).kind, cup.kind);
+    assert.equal(api.headline(api.summary()).registered, undefined);
+    await api.unregister();
+    assert.equal(sent.find(Boolean).entryId, "cup-seat");
+    assert.equal(me.entryId, null, "normalization does not change the wire data");
+  }
+});

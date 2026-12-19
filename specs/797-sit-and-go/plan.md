@@ -46,10 +46,12 @@ Classic uses `cycle_minutes=10` and `start_grace_seconds=120`. From stage A, the
     registeredTotal,                       // people registered for this start, across all tables (can exceed seatsPerTable)
     tables, levelSeconds, startingStack },
   me?: {                                   // only for a verified caller (JWT on HTTP; the socket's user on WS)
-    registeredSlotAt: string|null, entryId: string|null,
+    registeredSlotAt: string|null, entryId: string|null, // Classic only, both null for other kinds
+    registration: null | { kind, slotAt, entryId }, // own pending entry for any kind, including Classic
     activeTournament: null | { id, tableId|null, state },   // tableId is null only for a moment during the start
     lastResult: null | { tournamentId, place, sharedPlaces, prizeCh|null, settled: boolean, finishedAt|null } } }
 ```
+- HTTP and WS keep `next` and the flat registration fields Classic-only. Older clients compare timestamps alone before offering a refund. Updated clients use `me.registration` and match both kind and slot, falling back to the flat fields for older servers.
 - `next = null` means no upcoming start (switched off, paused before a slot exists, or between cycles); `me` can still contain a running tournament.
 - `registeredTotal >= seatsPerTable` never means "full": the server opens a parallel table. The client never disables Register for that reason.
 - Balance for "not enough CH" comes from the existing chips balance in the topbar (`ChipsClient`); the server error `insufficient_funds` is the final word.
