@@ -174,6 +174,7 @@
     sitgoFinished: { en: 'The tournament is over', pl: 'Turniej zakończony' },
     sitgoGoToTable: { en: 'Go to the table', pl: 'Przejdź do stołu' },
     sitgoHeadsUp: { en: 'Heads-up!', pl: 'Heads-up!' },
+    sitgoSpectator: { en: 'Watching tournament', pl: 'Oglądasz turniej' },
     sitgoKeepWatching: { en: 'Keep watching', pl: 'Oglądaj dalej' },
     sitgoLastResult: { en: 'Last result: {result}', pl: 'Ostatni wynik: {result}' },
     sitgoLater: { en: 'Later', pl: 'Później' },

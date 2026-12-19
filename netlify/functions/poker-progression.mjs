@@ -114,6 +114,10 @@ async function readTableAccess(tx, { userId, tableId, progression }) {
   if (table.is_single_player === true && table.has_human_participant === true) {
     return { tableId, buyIn: normalizedBuyIn, allowed: false, rejoin: false, reason: 'single_player_participation_ended' };
   }
+  // Tournament buy_in is a starting stack. Only an existing seat can play.
+  if (table.lifecycle_kind === "TOURNAMENT") {
+    return { tableId, buyIn: normalizedBuyIn, allowed: false, viewAllowed: true, rejoin: false, reason: "tournament_spectator" };
+  }
   if (progression.pokerAccess?.effectiveClass !== "NORMAL" && progression.pokerAccess?.effectiveClass !== "SLOW") {
     if (progression.pokerAccess?.effectiveClass !== "RESTRICTED") {
       return { tableId, buyIn: normalizedBuyIn, allowed: false, viewAllowed: true, rejoin: false, reason: "poker_access_unavailable" };

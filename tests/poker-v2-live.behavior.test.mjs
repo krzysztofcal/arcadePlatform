@@ -506,6 +506,7 @@ function sendInitialTableSnapshot(harness, options = {}){
     you: { seat: null }
   };
   if (options.buyIn != null) payload.table.buyIn = options.buyIn;
+  if (options.tournament) payload.tournament = options.tournament;
   harness.getCreateOptions().onSnapshot({ kind: 'stateSnapshot', payload });
 }
 
@@ -869,6 +870,24 @@ test('poker v2 tears down the previous user socket and ignores stale access pref
   await harness.flush();
   assert.equal(harness.getCreateCount(), 1, 'stale successful preflight must be ignored');
   assert.equal(harness.getDestroyCount(), 1, 'stale result must not restore the destroyed socket');
+});
+
+test('a tournament spectator subscribes without a cash join or tier warning', async () => {
+  const harness = createHarness({
+    search: '?tableId=table-1&autoJoin=1',
+    tableAccess: { tableId: 'table-1', buyIn: 1500, allowed: false, viewAllowed: true, rejoin: false, reason: 'tournament_spectator' }
+  });
+  harness.fireDomContentLoaded();
+  await harness.flush();
+  assert.equal(harness.getCreateCount(), 1);
+  sendInitialTableSnapshot(harness, { buyIn: 1500, tournament: { tournamentId: 'cup', state: 'RUNNING' } });
+  harness.advanceTime(2000);
+  await harness.flush();
+  assert.equal(harness.elements.pokerV2ViewOnlyNotice.textContent, 'Watching tournament');
+  assert.equal(harness.elements.pokerV2JoinBtn.hidden, true);
+  assert.equal(harness.elements.pokerV2RebuyPanel.hidden, true);
+  assert.equal(harness.elements.pokerSpectatorJoinIntro.hidden, true);
+  assert.equal(harness.joinPayloads.length, 0);
 });
 
 test('poker v2 lets a view-only viewer observe the table without Join, intro, or auto-join', async () => {

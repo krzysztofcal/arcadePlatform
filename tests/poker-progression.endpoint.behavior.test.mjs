@@ -142,6 +142,29 @@ test("poker progression table access allows available tiers, locks historical lo
     assert.equal(JSON.parse(allowed.body).tableAccess.allowed, true);
     assert.equal(JSON.parse(allowed.body).tableAccess.reason, "available");
 
+    const accessFor = async (overrides = {}, seats = []) => {
+      const table = { id: "cup", status: "OPEN", lifecycle_kind: "TOURNAMENT",
+        buy_in: 1500, stakes: { sb: 10, bb: 20 }, ...overrides };
+      const response = await makeAccessHandler(table.id, table, seats)({
+        httpMethod: "GET", queryStringParameters: { tableId: table.id }, headers: { origin, authorization: "Bearer token" }
+      });
+      return JSON.parse(response.body).tableAccess;
+    };
+    assert.deepEqual(await accessFor(), {
+      tableId: "cup", buyIn: 1500, allowed: false, viewAllowed: true, rejoin: false, reason: "tournament_spectator"
+    });
+    // Even when the starting stack happens to match a cash tier, no cash seat is available.
+    assert.deepEqual(await accessFor({ buy_in: 5000, stakes: { sb: 50, bb: 100 } }), {
+      tableId: "cup", buyIn: 5000, allowed: false, viewAllowed: true, rejoin: false, reason: "tournament_spectator"
+    });
+    assert.deepEqual(await accessFor({}, [{ ok: 1 }]), {
+      tableId: "cup", buyIn: 1500, allowed: true, rejoin: true, reason: "rejoin"
+    });
+    assert.deepEqual(await accessFor({ status: "CLOSED" }), {
+      tableId: "cup", buyIn: 1500, allowed: false, rejoin: false, reason: "table_closed"
+    });
+    assert.equal((await accessFor({ lifecycle_kind: "STANDARD" })).reason, "invalid_buy_in");
+
     const capabilityDenied = await makeHandler({
       authResult: { valid: true, userId: "access-user" },
       progression: {

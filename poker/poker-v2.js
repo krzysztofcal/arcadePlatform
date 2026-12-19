@@ -1284,6 +1284,7 @@
 
   function formatViewOnlyNotice(viewState){
     if (!viewState || viewState.reason === 'removed_for_inactivity') return '';
+    if (viewState.reason === 'tournament_spectator') return t('sitgoSpectator', 'Watching tournament');
     if (!viewState.reason || viewState.reason === 'buy_in_tier_locked'){
       return formatTierLockedMessage(viewState, true);
     }
