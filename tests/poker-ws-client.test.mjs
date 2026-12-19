@@ -185,6 +185,13 @@ test('poker ws client gameplay commands including rebuy resolve and reject by co
   const leaveResult = await leavePromise;
   assert.equal(leaveResult.ok, true);
 
+  const committed = h.client.sendLeave({ tableId: 'table_test_1' }, 'leave_req_2');
+  ws.message({ type: 'commandResult', requestId: 'leave_req_2', payload: { status: 'rejected', reason: 'restore_error', leaveCommitted: true } });
+  assert.equal((await committed).ok, true);
+  const refused = h.client.sendLeave({ tableId: 'table_test_1' }, 'leave_req_3');
+  ws.message({ type: 'commandResult', requestId: 'leave_req_3', payload: { status: 'rejected', reason: 'state_invalid' } });
+  await assert.rejects(refused, /state_invalid/);
+
   const rebuyPromise = h.client.sendRebuy({ tableId: 'table_test_1', amount: 100 }, 'rebuy_req_1');
   assert.equal(h.sentFrames.at(-1).type, 'rebuy');
   assert.equal(h.sentFrames.at(-1).payload.amount, 100);

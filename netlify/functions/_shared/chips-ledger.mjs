@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { accountActiveSql, isAccountUuid, lockAccountLifecycle, assertAccountActive, deletionPokerSeatPendingSql } from "../../../shared/account-deletion.mjs";
+import { assertDeletionLease, accountActiveSql, isAccountUuid, lockAccountLifecycle, assertAccountActive, deletionPokerSeatPendingSql } from "../../../shared/account-deletion.mjs";
 
 const deletionEnabled = () => process.env.ACCOUNT_DELETION_ENABLED === "1";
 const INTERNAL_DELETION = Symbol("trusted deletion ledger effect");
@@ -1333,6 +1333,37 @@ from inserted i;
   return result;
 }
 
+// A deletion refund returns exactly the original fee to its owner before wallet
+// retirement. Neither ordinary cancellation nor a client can opt out of lifecycle checks.
+async function postTournamentRefund({ tx, entryId, userId, tournamentId, entryCh, deletionLease }, post = postTransaction) {
+  const refundKey = `tournament-refund:${entryId}`;
+  const escrow = TOURNAMENT_ESCROW_PREFIX + tournamentId;
+  const input = {
+    userId, txType: "TOURNAMENT_REFUND", idempotencyKey: refundKey, reference: refundKey, description: "Sit & Go refund",
+    metadata: { tournamentId, entryId },
+    entries: [
+      { accountType: "ESCROW", systemKey: escrow, amount: -entryCh, metadata: { entry_role: "tournament_pool" } },
+      { accountType: "USER", userId, amount: entryCh, metadata: { entry_role: "tournament_refund" } },
+    ],
+    createdBy: userId, tx,
+  };
+  if (!deletionLease) return post(input);
+  const request = await assertDeletionLease(tx, { ...deletionLease, phase: "poker" });
+  if (request.old_user_id !== userId || !Number.isSafeInteger(entryCh) || entryCh <= 0) throw financialMismatch();
+  const [paid] = await tx.unsafe(
+    `select 1 from public.poker_tournament_entries e
+       join public.poker_tournaments t on t.id=e.tournament_id
+       join public.chips_transactions c on c.idempotency_key=e.entry_tx_key and c.user_id=e.user_id
+       join public.chips_entries m on m.transaction_id=c.id
+       join public.chips_accounts a on a.id=m.account_id
+      where e.id=$1 and e.user_id=$2 and e.tournament_id=$3 and e.state='ACTIVE' and not e.is_bot
+        and e.refund_tx_key is null and t.state in ('REGISTERING','SCHEDULED')
+        and c.tx_type='TOURNAMENT_ENTRY' and m.amount=$4 and a.account_type='ESCROW' and a.system_key=$5
+      for update of t,e`, [entryId, userId, tournamentId, entryCh, escrow]);
+  if (!paid) throw financialMismatch();
+  return postTransaction({ ...input, internalAuthorization: { capability: INTERNAL_DELETION, userId } });
+}
+
 // Trusted Poker completion only. No caller-controlled boolean can bypass lifecycle.
 async function postPokerLeaveCashout({ tx, tableId, userId, amount, idempotencyKey, createdBy = userId,
   description = null, metadata = { tableId } }) {
@@ -1427,6 +1458,7 @@ export {
   VALID_TX_TYPES,
   retireUserForDeletion,
   postPokerLeaveCashout,
+  postTournamentRefund,
   getUserBalance,
   listUserLedgerAfterSeq,
   listUserLedger,

@@ -33,6 +33,7 @@ function makeElement(id){
     parentNode: null,
     attributes: {},
     _listeners: {},
+    append(...children){ children.forEach(child => this.appendChild(child)); },
     appendChild(child){ if (child.parentNode) child.parentNode.removeChild(child); child.parentNode = this; this.children.push(child); return child; },
     removeChild(child){ this.children = this.children.filter((it) => it !== child); child.parentNode = null; },
     contains(target){
@@ -208,9 +209,9 @@ function createHarness(options = {}){
       if (typeof options.sendRebuy === 'function') return options.sendRebuy(payload, { attempt: rebuyPayloads.length, requestId: requestId || null });
       return Promise.resolve({ ok: true });
     },
-    sendLeave(payload){
+    sendLeave(payload, requestId){
       leavePayloads.push(payload);
-      if (typeof options.sendLeave === 'function') return options.sendLeave(payload, { attempt: leavePayloads.length });
+      if (typeof options.sendLeave === 'function') return options.sendLeave(payload, { attempt: leavePayloads.length, requestId });
       return Promise.resolve({ ok: true });
     },
     sendReaction(reactionKey){
@@ -298,6 +299,7 @@ function createHarness(options = {}){
       },
       matchMedia(){ return motionQuery; },
       MobilePokerAudio: options.audio,
+      PokerSitGo: options.sitgo,
       getComputedStyle(node){ return node.style; },
       setInterval(fn){
         intervalTimers.push(fn);
@@ -377,6 +379,22 @@ function createHarness(options = {}){
   });
 
   vm.createContext(sandbox);
+  if (options.loadSitGo) {
+    sandbox.document.body = makeElement('body');
+    sandbox.document.getElementById = id => elements[id] || sandbox.document.body.children.find(n => n.id === id) || null;
+    sandbox.document.removeEventListener = (name, fn) => {
+      documentEvents[name] = (documentEvents[name] || []).filter(handler => handler !== fn);
+    };
+    sandbox.document.createElement = tag => {
+      const node = makeElement(tag);
+      node.querySelector = selector => node.children.find(child => child.id === selector);
+      return node;
+    };
+    sandbox.setTimeout = sandbox.window.setTimeout;
+    sandbox.setInterval = sandbox.window.setInterval;
+    sandbox.clearInterval = sandbox.window.clearInterval;
+    vm.runInContext(fs.readFileSync('js/poker-sitgo.js', 'utf8'), sandbox);
+  }
   const closureEnd = source.lastIndexOf('})();');
   const privacySource = source.slice(0, closureEnd) + 'window.__reconnectForTest = function(){ return { seat: reconnectSeatNo, youSeat: state.youSeat, autoJoin: shouldAutoJoin, inactivity: inactivityExit && inactivityExit.status, redirectRemaining: closedTableRedirectRemaining }; }; window.__cardClaimsForTest = function(){ return cardFxClaims; }; window.__madeHandForTest = function(){ return heroMadeHandIdentities(); }; window.__heroCardsForTest = function(){ return state.heroCards; }; window.__missingHeroHudForTest = function(){ renderedSeatHud = {}; renderHeroCards(); positionHeroCards(); renderDealerChip(); }; window.__avatarUrlForTest = function(seatNo,url){ var seat = state.seats.find(function(row){ return row.seatNo === seatNo; }); seat.botPresentation = {avatarPath:url}; render(); }; window.__getSeatRevealCardsForTest = getSeatRevealCards; window.__opponentHeldCardsForTest = function(userId){ return getOpponentHeldCardCount(state.seats.find(function(seat){ return seat.userId === userId; }), state.handId, state.betThisRoundByUserId); };\n' + source.slice(closureEnd);
   vm.runInContext(privacySource, sandbox, { filename: 'poker/poker-v2.js' });
@@ -459,6 +477,8 @@ async function flush(){
       if (arguments.length >= 2) return authChangeHandler(event || 'TOKEN_REFRESHED', user, session);
       return authChangeHandler('TOKEN_REFRESHED', user);
     },
+    getDialog(id){ return sandbox.document.getElementById(id); },
+    tickIntervals(){ intervalTimers.slice().forEach(fn => fn()); },
     getIntervalCount(){ return intervalTimers.length; },
     getSessionStorage(key){ return sandbox.sessionStorage.getItem(key); },
     getLocalStorage(key){ return sandbox.localStorage.getItem(key); },
@@ -497,6 +517,7 @@ function sendInitialTableSnapshot(harness, options = {}){
     you: { seat: null }
   };
   if (options.buyIn != null) payload.table.buyIn = options.buyIn;
+  if (options.tournament) payload.tournament = options.tournament;
   harness.getCreateOptions().onSnapshot({ kind: 'stateSnapshot', payload });
 }
 
@@ -860,6 +881,24 @@ test('poker v2 tears down the previous user socket and ignores stale access pref
   await harness.flush();
   assert.equal(harness.getCreateCount(), 1, 'stale successful preflight must be ignored');
   assert.equal(harness.getDestroyCount(), 1, 'stale result must not restore the destroyed socket');
+});
+
+test('a tournament spectator subscribes without a cash join or tier warning', async () => {
+  const harness = createHarness({
+    search: '?tableId=table-1&autoJoin=1',
+    tableAccess: { tableId: 'table-1', buyIn: 1500, allowed: false, viewAllowed: true, rejoin: false, reason: 'tournament_spectator' }
+  });
+  harness.fireDomContentLoaded();
+  await harness.flush();
+  assert.equal(harness.getCreateCount(), 1);
+  sendInitialTableSnapshot(harness, { buyIn: 1500, tournament: { tournamentId: 'cup', state: 'RUNNING' } });
+  harness.advanceTime(2000);
+  await harness.flush();
+  assert.equal(harness.elements.pokerV2ViewOnlyNotice.textContent, 'Watching tournament');
+  assert.equal(harness.elements.pokerV2JoinBtn.hidden, true);
+  assert.equal(harness.elements.pokerV2RebuyPanel.hidden, true);
+  assert.equal(harness.elements.pokerSpectatorJoinIntro.hidden, true);
+  assert.equal(harness.joinPayloads.length, 0);
 });
 
 test('poker v2 lets a view-only viewer observe the table without Join, intro, or auto-join', async () => {
@@ -6169,11 +6208,15 @@ test('poker v2 shows the current slider amount on Bet/Raise buttons', async () =
 });
 
 test('poker v2 retains the active deal through same-user auth pending and reconnect but clears identity changes', async () => {
-  const harness = createHarness({ token: 'aaa.' + Buffer.from(JSON.stringify({ sub: 'user-1' })).toString('base64') + '.initial', authUser: { id: 'user-1' } });
+  const resets = [];
+  const sitgo = { clearSummary: id => resets.push(id), fetchSummary: async () => null,
+    applyTableView() {}, noteServerTime() {} };
+  const harness = createHarness({ sitgo, token: 'aaa.' + Buffer.from(JSON.stringify({ sub: 'user-1' })).toString('base64') + '.initial', authUser: { id: 'user-1' } });
   harness.fireDomContentLoaded();
   await harness.flush();
   await waitFor(() => harness.getCreateOptions() !== null);
   let ws = harness.getCreateOptions();
+  resets.length = 0; // Ignore initial sign-in.
   const dealt = amountSnapshot({ handId: 'hand-auth-deal', phase: 'TURN', board: [], potTotal: 20,
     actions: [], constraints: {}, stateVersion: 50, holeCards: ['3C', '7S'] });
   dealt.payload.public.betThisRoundByUserId = { 'user-1': 0 };
@@ -6199,8 +6242,10 @@ test('poker v2 retains the active deal through same-user auth pending and reconn
   ws = harness.getCreateOptions();
   ws.onSnapshot(dealt);
   await harness.flush();
+  assert.deepEqual(resets, []);
   harness.triggerAuthChange({ id: 'user-2' }, {});
   await harness.flush();
+  assert.deepEqual(resets, ['user-2']);
   assert.deepEqual(harness.getHeroCards(), [], 'different user clears the private deal');
   const transition = harness.logs.filter((log) => log.kind === 'poker_hero_card_presentation_changed').at(-1).data;
   assert.equal(transition.to, 'hidden');
@@ -7481,3 +7526,365 @@ test('supporter badge reconciles per occupant across snapshots, patches, avatar 
   assert.equal(seatBadges(spectator).length, 0, 'connection reset clears supporter badges');
 });
 
+test('cash to tournament waits for an acknowledged Leave, even after reconnect', async () => {
+  const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
+  for (const outcome of ['accepted', 'rejected', 'reconnect', 'snapshot-first', 'lost-ack']) {
+    let finish, queued = 0;
+    const { ws, harness } = await heroTableHarness({
+      search: '?tableId=table-1&autoJoin=1',
+      sitgo: {
+        applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
+        promptTournamentStart(_event, ctx){
+          assert.ok(ctx.isSeatedAtCashTable());
+          ctx.leaveThen(url);
+        }
+      },
+      sendLeaveQueued(){ queued++; },
+      sendLeave(_payload, { attempt }){
+        if ((outcome === 'reconnect' || outcome === 'lost-ack') && attempt === 1) return Promise.reject(new Error('ws_closed'));
+        return new Promise((resolve, reject) => {
+          finish = () => outcome === 'rejected' ? reject(new Error('state_invalid')) : resolve({ ok: true });
+        });
+      }
+    });
+    const before = harness.windowLocation.href;
+    const joins = harness.joinPayloads.length;
+    ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+    if (outcome === 'reconnect' || outcome === 'lost-ack') ws.onStatus('reconnecting', {});
+    await harness.flush();
+    if (outcome === 'reconnect') {
+      harness.getCreateOptions().onSnapshot(heroActionFrame('hero-hand', 2, { initial: true }));
+      await harness.flush();
+    }
+    assert.equal(queued, 0);
+    assert.equal(harness.windowLocation.href, before);
+    assert.equal(harness.leavePayloads.length, outcome === 'reconnect' ? 2 : 1);
+    if (outcome === 'snapshot-first' || outcome === 'lost-ack') {
+      const frame = heroActionFrame('hero-hand', 2, { initial: outcome === 'lost-ack' });
+      frame.payload.public.seats = [];
+      frame.payload.table.members = [];
+      frame.payload.you = {};
+      const current = harness.getCreateOptions();
+      current.onSnapshot(frame);
+      await harness.flush();
+      assert.equal(harness.windowLocation.href, url);
+      current.onSnapshot({ ...frame, payload: { ...frame.payload, stateVersion: 3 } });
+      assert.equal(harness.leavePayloads.length, 1);
+    }
+    if (outcome !== 'lost-ack') finish();
+    await harness.flush();
+    assert.equal(harness.windowLocation.href, outcome === 'rejected' ? before : url);
+    assert.equal(harness.joinPayloads.length, joins, 'no cash JOIN after Leave: ' + outcome);
+  }
+});
+
+test('Leave retry keeps the exit intent through a second lost ACK without another cash JOIN', async () => {
+  const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
+  for (const secondFailure of ['ws_closed', 'timeout', 'request_pending', 'restore_error']) {
+    const ids = [];
+    let rejectRetry, retryPrompt;
+    const { ws, harness } = await heroTableHarness({
+      search: '?tableId=table-1&autoJoin=1',
+      sitgo: {
+        applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
+        promptTournamentStart(_event, ctx){
+          if (ctx.retry) retryPrompt = ctx;
+          else ctx.leaveThen(url);
+        }
+      },
+      enableQueuedLeave: true,
+      sendLeave(_payload, { requestId }){
+        ids.push(requestId);
+        if (ids.length === 1) return Promise.reject(new Error('ws_closed'));
+        return new Promise((_resolve, reject) => { rejectRetry = reject; });
+      }
+    });
+    const before = harness.windowLocation.href;
+    const joins = harness.joinPayloads.length;
+    ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+    ws.onStatus('closed', { code: 1006 });
+    ws.onStatus('reconnecting', {});
+    await harness.flush();
+    const retry = harness.getCreateOptions();
+    retry.onSnapshot(heroActionFrame('hero-hand', 2, { initial: true }));
+    await harness.flush();
+    assert.equal(ids.length, 2);
+    rejectRetry(new Error(secondFailure));
+    if (secondFailure === 'ws_closed'){
+      retry.onStatus('closed', { code: 1006 });
+      retry.onStatus('reconnecting', {});
+    }
+    await harness.flush();
+    const current = harness.getCreateOptions();
+    current.onStatus('auth_ok', { roomId: 'table-1' });
+    if (secondFailure === 'timeout'){
+      // Repeated snapshots with the seat still present must not start a retry loop.
+      current.onSnapshot(heroActionFrame('hero-hand', 3, { initial: true }));
+      current.onSnapshot(heroActionFrame('hero-hand', 4));
+      await harness.flush();
+      assert.ok(retryPrompt);
+      assert.equal(harness.windowLocation.href, before);
+    }
+    const empty = heroActionFrame('hero-hand', 5, { initial: true });
+    empty.payload.table.members = [];
+    empty.payload.public.seats = [];
+    empty.payload.you = {};
+    current.onSnapshot(empty);
+    await harness.flush();
+    assert.equal(harness.joinPayloads.length, joins, 'cash JOIN after ' + secondFailure);
+    assert.equal(harness.windowLocation.href, url);
+    assert.equal(ids.length, 2);
+    assert.ok(ids[0]);
+    assert.equal(ids[1], ids[0]);
+  }
+});
+
+test('Leave retry waits for an explicit decision after the automatic retry budget', async () => {
+  const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
+  for (const decision of ['retry', 'stay', 'reject']){
+    const ids = [];
+    let prompt;
+    const { ws, harness } = await heroTableHarness({
+      sitgo: {
+        applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
+        promptTournamentStart(_event, ctx){
+          if (ctx.retry) prompt = ctx;
+          else ctx.leaveThen(url);
+        }
+      },
+      sendLeave(_payload, { requestId }){
+        ids.push(requestId);
+        if (ids.length < 3) return Promise.reject(new Error('timeout'));
+        if (decision === 'reject') return Promise.reject(new Error('leave_denied'));
+        return Promise.resolve({ ok: true });
+      }
+    });
+    const before = harness.windowLocation.href;
+    ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+    for (const seq of [2, 3]){
+      await harness.flush();
+      const current = harness.getCreateOptions();
+      current.onStatus('auth_ok', { roomId: 'table-1' });
+      current.onSnapshot(heroActionFrame('hero-hand', seq, { initial: true }));
+    }
+    await harness.flush();
+    assert.equal(ids.length, 2);
+    assert.ok(prompt);
+    if (decision === 'stay') prompt.stay();
+    else prompt.leaveThen(url);
+    await harness.flush();
+    prompt.leaveThen(url); // Late click on the previous dialog has no effect.
+    await harness.flush();
+    assert.equal(ids.length, decision === 'stay' ? 2 : 3);
+    assert.equal(new Set(ids).size, 1);
+    assert.equal(harness.windowLocation.href, decision === 'retry' ? url : before);
+  }
+});
+
+async function tournamentVoiceHarness(){
+  const { audio, ws, harness } = await heroTableHarness({ sitgo: {
+    applyTableEvent: event => event.cue, applyTableView(){}, noteServerTime(){},
+    fetchSummary: async () => null
+  } });
+  const tournament = { tournamentId: 't1' };
+  const frame = heroActionFrame('hero-hand', 2);
+  frame.payload.tournament = tournament;
+  ws.onSnapshot(frame);
+  const announce = cue => ws.onTournament({ type: 'tournament_event', payload: { ...tournament, cue } });
+  return { audio, ws, harness, announce };
+}
+
+test('dealer voice: tournament milestones and blinds play in order across hands without muting card effects', async () => {
+  const { audio, ws, harness, announce } = await tournamentVoiceHarness();
+  announce('dealerBubble');
+  announce('dealerBlindsUp');
+  ws.onSnapshot(heroActionFrame('next', 3));
+  assert.deepEqual(audio.voices, ['dealer_bubble']);
+  assert.ok(audio.plays.includes('card_shuffle'));
+  harness.advanceTime(1600);
+  ws.onSnapshot(heroActionFrame('again', 4));
+  assert.deepEqual(audio.voices, ['dealer_bubble', 'dealer_blinds_up']);
+  harness.advanceTime(2200);
+  ws.onSnapshot(heroActionFrame('later', 5));
+  assert.equal(audio.voices.at(-1), 'dealer_dealing_cards');
+  announce('dealerHeadsUp');
+  announce('dealerWinner');
+  harness.advanceTime(1600);
+  assert.deepEqual(audio.voices.slice(-2), ['dealer_heads_up', 'dealer_winner']);
+});
+
+test('dealer voice: pending announcements expire on hide, disconnect or tournament change', async () => {
+  for (const reason of ['hide', 'disconnect', 'change']){
+    const { audio, ws, harness, announce } = await tournamentVoiceHarness();
+    announce('dealerHeadsUp');
+    announce('dealerBlindsUp');
+    if (reason === 'hide'){
+      harness.setDocumentHidden(true);
+      harness.fireDocumentEvent('visibilitychange');
+      harness.setDocumentHidden(false);
+    } else if (reason === 'disconnect'){
+      ws.onStatus('closed', { code: 1006 });
+    } else {
+      const frame = heroActionFrame('hero-hand', 3);
+      frame.payload.tournament = { tournamentId: 't2' };
+      ws.onSnapshot(frame);
+    }
+    harness.advanceTime(2000);
+    assert.deepEqual(audio.voices, ['dealer_heads_up'], reason);
+  }
+});
+
+for (const event of ['SIGNED_IN', 'SIGNED_OUT', 'PASSWORD_RECOVERY']) {
+  test('waiting room clears seats and rejects a late start on ' + event, async () => {
+    const token = id => 'aaa.' + Buffer.from(JSON.stringify({ sub: id })).toString('base64') + '.jwt';
+    const response = me => ({ ok: true, json: async () => ({ enabled: true, serverTime: new Date().toISOString(), me }) });
+    let finish;
+    let polls = 0;
+    const harness = createHarness({
+      search: '?waiting=1', loadSitGo: true, authUser: { id: 'A' }, token: token('A'),
+      fetch: async () => {
+        if (++polls === 1) return response({ entryId: 'entry-A', registeredSlotAt: new Date(Date.now() + 60000).toISOString(),
+          waiting: { seats: 6, startingStack: 1500, players: [{ seatNo: 3, mine: true }, { seatNo: 4 }] } });
+        return new Promise(resolve => { finish = resolve; });
+      }
+    });
+    harness.fireDomContentLoaded();
+    const seat = () => harness.getReconnect().youSeat;
+    await waitFor(() => polls > 0 && seat() === 3);
+    const clock = () => harness.elements.pokerTableScreen.children.find(child => child.className === 'sitgo-wait-clock');
+    assert.ok(clock());
+    harness.triggerAuthChange({ id: 'A' }, { access_token: token('A') }, 'TOKEN_REFRESHED');
+    await harness.flush();
+    assert.equal(seat(), 3);
+    assert.equal(harness.windowLocation.href, '');
+    harness.tickIntervals();
+    await waitFor(() => !!finish);
+    const user = event === 'SIGNED_OUT' ? null : { id: event === 'SIGNED_IN' ? 'B' : 'A' };
+    harness.triggerAuthChange(user, user && { access_token: token(user.id) }, event);
+    assert.equal(seat(), null);
+    assert.equal(clock(), undefined);
+    assert.equal(harness.elements.pokerSeatChipLayer.children.length, 0);
+    assert.equal(harness.windowLocation.href, '/poker/#sitgo');
+    finish(response({ activeTournament: { tableId: 'A-table' } }));
+    await harness.flush();
+    harness.tickIntervals();
+    await harness.flush();
+    assert.equal(harness.windowLocation.href, '/poker/#sitgo');
+    assert.equal(polls, 2);
+    assert.equal(harness.getCreateCount(), 0);
+  });
+}
+
+test('waiting room verifies the polling token before using a new account and accepts a start for its owner', async () => {
+  const token = id => 'aaa.' + Buffer.from(JSON.stringify({ sub: id })).toString('base64') + '.jwt';
+  for (const owner of ['A', 'B']) {
+    let calls = 0;
+    const harness = createHarness({
+      search: '?waiting=1', loadSitGo: true, authUser: { id: 'A' }, token: token(owner),
+      fetch: async () => {
+        calls++;
+        return { ok: true, json: async () => ({ serverTime: new Date().toISOString(),
+          me: { activeTournament: { tableId: 'live-' + owner } } }) };
+      }
+    });
+    harness.fireDomContentLoaded();
+    await waitFor(() => harness.windowLocation.href);
+    assert.equal(harness.windowLocation.href, owner === 'A' ? '/poker/table-v2.html?tableId=live-A' : '/poker/#sitgo');
+    assert.equal(calls, owner === 'A' ? 1 : 0);
+    assert.equal(harness.getCreateCount(), 0);
+  }
+});
+
+test('a bust after lost cash Leave cannot buy back in while the tournament exit is unresolved', async () => {
+  const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
+  let retry;
+  const { ws, harness } = await heroTableHarness({
+    localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: true })]]),
+    sitgo: {
+      applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
+      promptTournamentStart(_event, ctx){
+        if (ctx.retry) retry = ctx;
+        else ctx.leaveThen(url);
+      }
+    },
+    sendLeave(){ return Promise.reject(new Error('ws_closed')); }
+  });
+  ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+  ws.onStatus('reconnecting', {});
+  await harness.flush();
+  for (const version of [2, 3]) {
+    const current = harness.getCreateOptions();
+    current.onStatus('auth_ok', { roomId: 'table-1' });
+    const frame = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true });
+    frame.payload.stateVersion = version;
+    current.onSnapshot(frame);
+    await harness.flush();
+    assert.equal(harness.rebuyPayloads.length, 0);
+    assert.equal(harness.leavePayloads.length, 2);
+    assert.equal(harness.elements.pokerV2RebuyPanel.hidden, true);
+  }
+  assert.ok(retry);
+  harness.elements.pokerV2RebuyBtn.click();
+  await harness.flush();
+  assert.equal(harness.rebuyPayloads.length, 0);
+  retry.stay();
+  assert.equal(harness.elements.pokerV2RebuyPanel.hidden, false);
+  harness.elements.pokerV2RebuyBtn.click();
+  await harness.flush();
+  assert.equal(harness.rebuyPayloads.length, 1);
+});
+
+for (const source of ['poll', 'reconnect']) {
+  test('a missed tournament start prompts once at the cash table via ' + source, async () => {
+    const active = { id: 'cup', tableId: '00000000-0000-4000-8000-000000000003' };
+    let reads = 0;
+    const { ws, harness } = await heroTableHarness({
+      loadSitGo: true,
+      fetch: async url => {
+        if (url.includes('poker-tournaments')) {
+          const me = ++reads === 1 ? { entryId: 'seat', registeredSlotAt: new Date(Date.now() + 60000).toISOString() }
+            : { activeTournament: active };
+          return { ok: true, json: async () => ({ enabled: true, serverTime: new Date().toISOString(), me }) };
+        }
+        return { ok: true, json: async () => ({ tableAccess: { tableId: 'table-1', allowed: true, rejoin: true } }) };
+      }
+    });
+    const dialog = () => harness.getDialog('pokerSitGoStart');
+    await harness.flush();
+    assert.equal(reads, 1);
+    assert.equal(dialog(), null);
+    ws.onStatus('reconnecting', {});
+    if (source === 'poll') {
+      const tokenFor = sub => 'aaa.' + Buffer.from(JSON.stringify({ sub })).toString('base64url') + '.jwt';
+      harness.setAuthToken(tokenFor('other'));
+      harness.tickIntervals();
+      await harness.flush();
+      assert.equal(reads, 1, 'never poll another account while waiting for the auth callback');
+      assert.equal(dialog(), null);
+      harness.setAuthToken(tokenFor('user-1'));
+      harness.tickIntervals();
+    } else {
+      ws.onStatus('auth_ok', { roomId: 'table-1' });
+      ws.onSnapshot(heroActionFrame('hero-hand', 2, { initial: true }));
+    }
+    await waitFor(dialog);
+    assert.ok(dialog(), 'the summary alone must offer Leave and go');
+    assert.equal(harness.leavePayloads.length, 0);
+    assert.equal(harness.getCreateCount(), 1);
+    const buttons = descendants(dialog()).filter(node => node.type === 'button');
+    assert.equal(buttons[0].textContent, 'Leave and go');
+    buttons[1].click();
+    assert.equal(dialog(), null);
+    ws.onTournament({ type: 'tournament_started', payload: { tournamentId: active.id, tableId: active.tableId } });
+    if (source === 'poll') ws.onStatus('auth_ok', { roomId: 'table-1' });
+    ws.onSnapshot(heroActionFrame('hero-hand', 3));
+    await harness.flush();
+    const afterRecovery = reads;
+    ws.onSnapshot(heroActionFrame('hero-hand', 4));
+    await harness.flush();
+    assert.equal(dialog(), null, 'Stay also dismisses a delayed WS event and recovery summary');
+    assert.equal(reads, afterRecovery, 'ordinary snapshots do not cause extra HTTP reads');
+    assert.equal(harness.leavePayloads.length, 0);
+    assert.equal(harness.windowLocation.href, '');
+  });
+}

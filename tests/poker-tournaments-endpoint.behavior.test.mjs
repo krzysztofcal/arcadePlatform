@@ -25,6 +25,12 @@ test("endpoint: public GET is cacheable without me; authenticated GET is private
   assert.equal((await handler(ev("GET", { auth: "bad" }))).statusCode, 401);
   const badKey = await handler(ev("POST", { auth: "good", body: { action: "register", slotAt: "2030-01-01T00:00:00.000Z", requestKey: "x" } }));
   assert.equal(badKey.statusCode, 400); assert.deepEqual(JSON.parse(badKey.body), { error: "invalid_request" });
+  for (const [kind, entryCh] of [["SIT_AND_GO", 100], ["SPECIAL", 500]]) {
+    const quoted = await handler(ev("POST", { auth: "good", body: { action: "register", kind, entryCh,
+      slotAt: "2030-01-01T00:00:00.000Z", requestKey: "valid-key" } }));
+    assert.equal(quoted.statusCode, 404, "quote reaches the disabled database instead of failing request validation");
+    assert.equal(JSON.parse(quoted.body).error, "not_enabled");
+  }
   const extra = await handler(ev("POST", { auth: "good", body: { action: "register", slotAt: "x", requestKey: "abcdefgh", userId: "x" } }));
   assert.equal(extra.statusCode, 400);
   const off = createPokerTournamentsHandler({ env: { CHIPS_ENABLED: "0" } });

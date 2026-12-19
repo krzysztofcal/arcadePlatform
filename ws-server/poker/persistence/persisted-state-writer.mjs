@@ -608,6 +608,30 @@ async function maybeWriteAcceptedActionAudit({ tx, tableId, stateVersion, state,
   return { ok: true };
 }
 
+// Deletion waits for a running tournament to close. Its seat continues under
+// disconnect rules, including before the worker marks the entry account_deleted.
+// The caller holds the table and account lifecycle locks for this transaction.
+async function assertHandParticipant(tx, tableId, userId, internalTournamentRollover) {
+  try {
+    await assertAccountActive(tx, userId);
+  } catch (error) {
+    if (!internalTournamentRollover || error?.code !== "account_not_active") throw error;
+    const [seat] = await tx.unsafe(
+      `select 1 from public.poker_tables p
+         join public.poker_tournaments t on t.table_id=p.id and t.state='RUNNING'
+         join public.poker_tournament_entries e on e.tournament_id=t.id and e.state='ACTIVE'
+         join public.poker_seats s on s.table_id=p.id and s.seat_no=e.seat_no and s.user_id=e.user_id
+         join auth.users u on u.id=e.user_id
+         join public.account_deletion_requests d on d.old_user_id=u.id
+        where p.id=$1 and p.lifecycle_kind='TOURNAMENT' and p.status='OPEN'
+          and e.user_id=$2 and not e.is_bot and e.place is null
+          and s.status='ACTIVE' and not s.is_bot and d.phase in ('preparing','poker')`,
+      [tableId, userId]
+    );
+    if (!seat) throw error;
+  }
+}
+
 async function maybeWriteHoleCards({ tx, tableId, state, acknowledgement = null, klog = () => {} }) {
   const { handId, rows } = buildHoleCardRows(state);
   if (!tableId || !handId || rows.length === 0) {
@@ -1057,7 +1081,9 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
             [tableId,participants]) : [];
           const ids = [...new Set([...humans.map(h=>h.user_id),...(meta.actorUserId ? [meta.actorUserId] : [])])].sort();
           await lockAccountLifecycle(tx,ids);
-          for (const id of ids) await assertAccountActive(tx,id);
+          const internalTournamentRollover = meta.mutationKind === "settled_rollover"
+            && meta.actorUserId == null && !durableActionPlan.supplied && isTournamentTable(tableId);
+          for (const id of ids) await assertHandParticipant(tx, tableId, id, internalTournamentRollover);
         }
         if (durableActionPlan.supplied) {
           // handleActCommand derives this identity from connState.session,

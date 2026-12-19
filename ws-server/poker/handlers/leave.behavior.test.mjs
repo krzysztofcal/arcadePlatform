@@ -75,6 +75,7 @@ test("handleLeaveCommand rejects failed full-state reload without broadcast", as
   assert.equal(calls.command.length, 1);
   assert.equal(calls.command[0].status, "rejected");
   assert.equal(calls.command[0].reason, "authoritative_state_invalid");
+  assert.equal(calls.command[0].leaveCommitted, true);
   assert.equal(calls.snapshots, 0);
   assert.equal(calls.tableState, 0);
   assert.equal(calls.autoplay, 0);
@@ -88,9 +89,18 @@ test("handleLeaveCommand rejects a thrown reload failure without broadcasting", 
   assert.equal(calls.command.length, 1);
   assert.equal(calls.command[0].status, "rejected");
   assert.equal(calls.command[0].reason, "state_conflict");
+  assert.equal(calls.command[0].leaveCommitted, true);
   assert.equal(calls.snapshots, 0);
   assert.equal(calls.tableState, 0);
   assert.equal(calls.autoplay, 0);
+});
+
+test("failed detach still identifies a committed Leave", async () => {
+  const { ctx, calls } = createCtx();
+  ctx.tableManager.leave = () => ({ ok: false, code: "state_invalid" });
+  await handleLeaveCommand(ctx);
+  assert.equal(calls.command[0].leaveCommitted, true);
+  assert.equal(calls.snapshots, 0);
 });
 
 test("handleLeaveCommand maps thrown executor errors to stable rejection", async () => {
@@ -104,6 +114,7 @@ test("handleLeaveCommand maps thrown executor errors to stable rejection", async
 
   assert.equal(calls.command.length, 1);
   assert.equal(calls.command[0].reason, "state_conflict");
+  assert.equal(calls.command[0].leaveCommitted, undefined);
   assert.equal(calls.autoplay, 0);
 });
 

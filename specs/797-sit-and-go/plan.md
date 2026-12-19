@@ -23,7 +23,7 @@ JSP-compatible ES5 in the browser, `klog` only, one CSS line per selector, app d
 }
 ```
 No ante in V1: the engine has no ante today (`normalizeHandStakes` in `ws-server/poker/engine/poker-engine.mjs` reads only `sb`/`bb`), and adding one would change pot logic for cash tables too. The late levels rise a little faster instead.
-Cycle: `cycle_minutes=10`, `registration_minutes=5`, `start_grace_seconds=120`. The last level repeats if ever reached.
+Classic uses `cycle_minutes=10` and `start_grace_seconds=120`. From stage A, the scheduler opens regular editions at creation. Its first unpaused sweep also opens any future scheduled Classic or Special edition in place, preserving its start and rules. The legacy `registration_minutes` and `special_registration_minutes` columns remain for compatibility with older schedulers. Calendar events still use their own windows. The last level repeats if ever reached.
 
 ## Contract (shared by PR A server and PR B client; additive)
 
@@ -46,10 +46,12 @@ Cycle: `cycle_minutes=10`, `registration_minutes=5`, `start_grace_seconds=120`. 
     registeredTotal,                       // people registered for this start, across all tables (can exceed seatsPerTable)
     tables, levelSeconds, startingStack },
   me?: {                                   // only for a verified caller (JWT on HTTP; the socket's user on WS)
-    registeredSlotAt: string|null, entryId: string|null,
+    registeredSlotAt: string|null, entryId: string|null, // Classic only, both null for other kinds
+    registration: null | { kind, slotAt, entryId }, // own pending entry for any kind, including Classic
     activeTournament: null | { id, tableId|null, state },   // tableId is null only for a moment during the start
     lastResult: null | { tournamentId, place, sharedPlaces, prizeCh|null, settled: boolean, finishedAt|null } } }
 ```
+- HTTP and WS keep `next` and the flat registration fields Classic-only. Older clients compare timestamps alone before offering a refund. Updated clients use `me.registration` and match both kind and slot, falling back to the flat fields for older servers.
 - `next = null` means no upcoming start (switched off, paused before a slot exists, or between cycles); `me` can still contain a running tournament.
 - `registeredTotal >= seatsPerTable` never means "full": the server opens a parallel table. The client never disables Register for that reason.
 - Balance for "not enough CH" comes from the existing chips balance in the topbar (`ChipsClient`); the server error `insufficient_funds` is the final word.
@@ -80,7 +82,7 @@ Cycle: `cycle_minutes=10`, `registration_minutes=5`, `start_grace_seconds=120`. 
 - `tournament_started {tournamentId, tableId}`: sent to registered people at start; on reconnect the client uses `me.activeTournament` instead (no replay).
 - **Joining the tournament table**: the client opens the table page with `tableId` like any table; the server recognizes the entrant (seat created at start, no buy-in) and restores the seat. Cash `join`/`rebuy` on a tournament table are refused with `tournament_table`. A spectator who is not an entrant can watch.
 - **Leaving a cash table for the tournament** (Q12): when `tournament_started` arrives (or `me.activeTournament` appears) while the player sits at a cash table, the client shows an app dialog "Your tournament has started — leave this table?" On Yes it runs the normal Leave and then opens the tournament table; on No it stays (the tournament seat is auto-folded until they come).
-- Table snapshot field `tournament` (present only on tournament tables):
+- The first `table_state` after subscription or reload and each full `stateSnapshot` include the same per-viewer `tournament` field on tournament tables only. The client can display blinds and hide cash controls before the next action.
 ```
 { tournamentId, state: "RUNNING"|"FINISHING"|"FINISHED",
   level, blinds:{sb,bb},                     // blinds of the current or next hand
@@ -111,3 +113,9 @@ Cycle: `cycle_minutes=10`, `registration_minutes=5`, `start_grace_seconds=120`. 
 - **PR B — client** (Codex in parallel against this contract): lobby card, Arcade Hub strip, table tournament bar and banners, result screen, notifications category, dealer lines (Kokoro), PL/EN.
 - **Stage QA**: non-financial checks first; funded runs only after a separate OWNER GO.
 - **Production**: migration equivalent, WS release, WWW release, enable — each with OWNER GO.
+
+## C1–C4 contract and Constitution Check
+
+- WS tournament-runtime.mjs supplies blind levels and confirmed seat awards in the table view. poker-v2.js owns layout and audio. js/poker-sitgo.js renders views using css/poker-sitgo.css and js/i18n.js.
+- Reserve the lowest free seat_no in netlify/functions/_shared/poker-tournaments.mjs under the existing slot lock. Keep the active-seat unique index. At start reserve existing seats first, fill gaps with older entries then bots. Only registered viewers receive their own table roster in me. Use existing table-v2.html in waiting mode without connecting to a cash table. Only server confirmation opens live play.
+- The server clock, slot, result and CH ledger remain authoritative. UI never creates a transaction on navigation or animation. No migration. Check fundamental behavior with node --test on tournament, live and audio suites and inspect responsive views manually. WS Preview, funded smoke and Production remain separate gates.

@@ -19,7 +19,7 @@
 ## PR B — client (Claude, contract in plan.md)
 - [x] T012 Per the contract: lobby card (countdown, register/unregister with request keys, errors), Arcade Hub strip (HTTP, refresh every 15 s while visible), cash-table leave dialog at start, table tournament bar, banners and dealer lines per `tournament_event`, result screen from `finished` or `me.lastResult`, notifications category, PL/EN.
 
-- [ ] T012a Dealer voice lines (Kokoro): "Blinds are going up", "We are on the bubble", "Final two", "We have a winner" with `mobile/poker/audio/build-dealer-voice.mjs` and the table cue map. PR B shows them as text in the banner.
+- [x] T012a Dealer voice lines (Kokoro): "Blinds are going up", "We are on the bubble", "Final two", "We have a winner" with `mobile/poker/audio/build-dealer-voice.mjs` and the table cue map. Android plays accepted events once. WWW keeps the banner text.
 
 ## Rollout (each with OWNER GO)
 - [ ] T013 Stage DB apply; WS Preview; non-financial Stage checks.
@@ -36,3 +36,10 @@
 - One shared script `js/poker-sitgo.js` (lobby card, Arcade Hub strip via `js/home-sitgo.js`, table bar, banners, result and start dialogs as native `<dialog>`), styles in `css/poker-sitgo.css`.
 - The start dialog on a cash table follows the live `tournament_started` frame; after a reconnect the player finds the tournament through the lobby card or the notice (`me.activeTournament`).
 - Tournament tables: no auto-join for spectators, no Leave, no rebuy panel; Leave from a cash table can continue to the tournament table.
+
+## Table experience
+- [x] T016 [C1] Compact panel, schedule and responsive tool placement in js/poker-sitgo.js and css/poker-sitgo.css.
+- [x] T017 [C2] Reserve seats in netlify/functions/_shared/poker-tournaments.mjs and present both actions and waiting mode in poker/poker-v2.js and js/poker-sitgo.js.
+- [x] T018 [C3] Synchronize final countdown and cues in js/poker-sitgo.js.
+- [x] T019 [C4] Publish settled placements in ws-server/poker/runtime/tournament-runtime.mjs and render ceremony and podium in js/poker-sitgo.js.
+- [ ] T020 Verify responsive views and reconnection on authorized Preview, including device audio and funded cases under separate GO.
