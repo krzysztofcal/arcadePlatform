@@ -7552,13 +7552,23 @@
   }
 
   // No replay of tournament_started after a reconnect: the summary's me.activeTournament is the source.
-  function checkActiveTournament(){
+  function checkActiveTournament(gen){
     if (!window.PokerSitGo) return;
-    window.PokerSitGo.enableCashCountdown?.();
-    window.PokerSitGo.fetchSummary().then(function(summary){
-      var active = summary && summary.me && summary.me.activeTournament;
-      if (active && active.tableId) handleTournamentStarted({ tournamentId: active.id, tableId: active.tableId }, true);
-    }).catch(function(){});
+    var owner = state.currentUserId;
+    function current(){
+      return gen === liveModeGeneration && owner && state.currentUserId === owner &&
+        !isGuestMode && !state.tournament && !leavingTable();
+    }
+    function refresh(){
+      if (!current()) return;
+      window.PokerSitGo.fetchSummary().then(function(summary){
+        if (!current()) return;
+        var active = summary && summary.me && summary.me.activeTournament;
+        if (active && active.tableId) handleTournamentStarted({ tournamentId: active.id, tableId: active.tableId }, true);
+      }).catch(function(){});
+    }
+    window.PokerSitGo.enableCashCountdown?.(refresh);
+    refresh();
   }
 
   function leaveAndReturnToLobby(destination, tournament){
@@ -8403,9 +8413,9 @@
       }
       if (window.PokerSitGo && snapshot && snapshot.ts) window.PokerSitGo.noteServerTime(snapshot.ts, 0, true);
       // #797: after a full snapshot at a cash table (first one and after reconnects) look for a running tournament.
-      if (authoritativeSnapshot && !state.tournament && !isGuestMode && sitgoCheckedGen !== gen) {
+      if (authoritativeSnapshot && !state.tournament && !isGuestMode && (sitgoCheckedGen !== gen || state.reconnectGate)) {
         sitgoCheckedGen = gen;
-        checkActiveTournament();
+        checkActiveTournament(gen);
       }
       if (!wasOut && currentPlayerStatus() === 'OUT_OF_CHIPS') window.PokerEvents?.('poker_bust');
       if (authoritativeSnapshot) suppressSettlementAnimationUntilAuthoritativeSnapshot = false;

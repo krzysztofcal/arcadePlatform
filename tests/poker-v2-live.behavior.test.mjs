@@ -381,6 +381,16 @@ function createHarness(options = {}){
   vm.createContext(sandbox);
   if (options.loadSitGo) {
     sandbox.document.body = makeElement('body');
+    sandbox.document.getElementById = id => elements[id] || sandbox.document.body.children.find(n => n.id === id) || null;
+    sandbox.document.removeEventListener = (name, fn) => {
+      documentEvents[name] = (documentEvents[name] || []).filter(handler => handler !== fn);
+    };
+    sandbox.document.createElement = tag => {
+      const node = makeElement(tag);
+      node.querySelector = selector => node.children.find(child => child.id === selector);
+      return node;
+    };
+    sandbox.setTimeout = sandbox.window.setTimeout;
     sandbox.setInterval = sandbox.window.setInterval;
     sandbox.clearInterval = sandbox.window.clearInterval;
     vm.runInContext(fs.readFileSync('js/poker-sitgo.js', 'utf8'), sandbox);
@@ -467,6 +477,7 @@ async function flush(){
       if (arguments.length >= 2) return authChangeHandler(event || 'TOKEN_REFRESHED', user, session);
       return authChangeHandler('TOKEN_REFRESHED', user);
     },
+    getDialog(id){ return sandbox.document.getElementById(id); },
     tickIntervals(){ intervalTimers.slice().forEach(fn => fn()); },
     getIntervalCount(){ return intervalTimers.length; },
     getSessionStorage(key){ return sandbox.sessionStorage.getItem(key); },
@@ -7822,3 +7833,58 @@ test('a bust after lost cash Leave cannot buy back in while the tournament exit 
   await harness.flush();
   assert.equal(harness.rebuyPayloads.length, 1);
 });
+
+for (const source of ['poll', 'reconnect']) {
+  test('a missed tournament start prompts once at the cash table via ' + source, async () => {
+    const active = { id: 'cup', tableId: '00000000-0000-4000-8000-000000000003' };
+    let reads = 0;
+    const { ws, harness } = await heroTableHarness({
+      loadSitGo: true,
+      fetch: async url => {
+        if (url.includes('poker-tournaments')) {
+          const me = ++reads === 1 ? { entryId: 'seat', registeredSlotAt: new Date(Date.now() + 60000).toISOString() }
+            : { activeTournament: active };
+          return { ok: true, json: async () => ({ enabled: true, serverTime: new Date().toISOString(), me }) };
+        }
+        return { ok: true, json: async () => ({ tableAccess: { tableId: 'table-1', allowed: true, rejoin: true } }) };
+      }
+    });
+    const dialog = () => harness.getDialog('pokerSitGoStart');
+    await harness.flush();
+    assert.equal(reads, 1);
+    assert.equal(dialog(), null);
+    ws.onStatus('reconnecting', {});
+    if (source === 'poll') {
+      const tokenFor = sub => 'aaa.' + Buffer.from(JSON.stringify({ sub })).toString('base64url') + '.jwt';
+      harness.setAuthToken(tokenFor('other'));
+      harness.tickIntervals();
+      await harness.flush();
+      assert.equal(reads, 1, 'never poll another account while waiting for the auth callback');
+      assert.equal(dialog(), null);
+      harness.setAuthToken(tokenFor('user-1'));
+      harness.tickIntervals();
+    } else {
+      ws.onStatus('auth_ok', { roomId: 'table-1' });
+      ws.onSnapshot(heroActionFrame('hero-hand', 2, { initial: true }));
+    }
+    await waitFor(dialog);
+    assert.ok(dialog(), 'the summary alone must offer Leave and go');
+    assert.equal(harness.leavePayloads.length, 0);
+    assert.equal(harness.getCreateCount(), 1);
+    const buttons = descendants(dialog()).filter(node => node.type === 'button');
+    assert.equal(buttons[0].textContent, 'Leave and go');
+    buttons[1].click();
+    assert.equal(dialog(), null);
+    ws.onTournament({ type: 'tournament_started', payload: { tournamentId: active.id, tableId: active.tableId } });
+    if (source === 'poll') ws.onStatus('auth_ok', { roomId: 'table-1' });
+    ws.onSnapshot(heroActionFrame('hero-hand', 3));
+    await harness.flush();
+    const afterRecovery = reads;
+    ws.onSnapshot(heroActionFrame('hero-hand', 4));
+    await harness.flush();
+    assert.equal(dialog(), null, 'Stay also dismisses a delayed WS event and recovery summary');
+    assert.equal(reads, afterRecovery, 'ordinary snapshots do not cause extra HTTP reads');
+    assert.equal(harness.leavePayloads.length, 0);
+    assert.equal(harness.windowLocation.href, '');
+  });
+}

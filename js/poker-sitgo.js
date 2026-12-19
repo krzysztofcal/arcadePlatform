@@ -131,6 +131,7 @@
   function clearSummary(ownerId){
     state.session += 1;
     if (state.waiting) state.waiting.dispose();
+    state.refreshCash = null;
     if (countdownNode) countdownNode.hidden = true;
     state.ownerId = ownerId || null;
     table.view = null;
@@ -223,6 +224,8 @@
       // Before lobby hydration only request public data. Never adopt another
       // account's private summary under the current identity.
       if (state.lobby && !state.ownerId) token = null;
+      // Cash auth belongs to the table. Ignore a mismatched read until it rebinds.
+      if (state.refreshCash && !tokenBelongsTo(token, state.ownerId)) return null;
       if ((state.waiting || (state.lobby && state.ownerId)) && !tokenBelongsTo(token, state.ownerId)){
         resetMismatchedIdentity();
         return null;
@@ -822,20 +825,20 @@
     if (audio && audio.voice) audio.voice('dealer_play');
   }
 
-  function enableCashCountdown(){
-    state.cash = true;
+  function enableCashCountdown(refresh){
+    state.refreshCash = refresh;
     enableCountdown();
     startTicker();
-    // Refresh a pending registration in case it is withdrawn on a second device.
+    // The pending slot can be withdrawn elsewhere or start during a WS outage.
     if (!state.cashTimer) state.cashTimer = setInterval(function(){
       var me = state.summary && state.summary.me;
-      if (!document.hidden && !table.view && me && me.entryId) fetchSummary().catch(function(){});
+      if (!document.hidden && !table.view && me && me.entryId && state.refreshCash) state.refreshCash();
     }, 10000);
   }
 
   function tickCountdown(summary){
     var seconds = finalSeconds(summary);
-    if (seconds === null || document.hidden || (state.cash && (table.view || document.getElementById('pokerSitGoStart')))){
+    if (seconds === null || document.hidden || (state.refreshCash && (table.view || document.getElementById('pokerSitGoStart')))){
       if (countdownNode) countdownNode.hidden = true;
       return;
     }
@@ -844,8 +847,8 @@
       countdownNode = el('aside', 'sitgo-final-clock');
       countdownNode.appendChild(el('span', '', t('sitgoStarting', 'Tournament starts')));
       countdownNode.appendChild(el('strong'));
-      if (state.cash) countdownNode.classList.add('sitgo-cash-clock');
-      if (!state.waiting && !state.cash){
+      if (state.refreshCash) countdownNode.classList.add('sitgo-cash-clock');
+      if (!state.waiting && !state.refreshCash){
         var join = el('a', '', t('sitgoJoinSeat', 'Join table'));
         join.href = waitingUrl();
         countdownNode.appendChild(join);
