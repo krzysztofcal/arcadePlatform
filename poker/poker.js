@@ -3687,6 +3687,12 @@
     if (window.PokerSitGo){
       window.PokerSitGo.mountLobbyCard(document.getElementById('pokerSitGoCard'), {
         isSignedIn: function(){ return lobbyAuthenticated; },
+        onIdentityMismatch: function(){
+          // Discard the old WS and reload identity without replaying the click.
+          lobbyAuthenticated = false;
+          setLobbyIdentity(null);
+          startAuthWatch();
+        },
         onSignIn: openSignIn
       });
       window.PokerSitGo.startPolling(15000);

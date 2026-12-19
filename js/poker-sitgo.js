@@ -172,6 +172,21 @@
       return Promise.resolve(bridge.getAccessToken()).then(function(token){ return token || null; }, function(){ return null; });
     } catch (_err){ return Promise.resolve(null); }
   }
+  // UI identity only. The server verifies the token and authorizes every action.
+  // The token bridge can switch accounts before the auth listener runs.
+  function tokenBelongsTo(token, owner){
+    if (!owner || typeof token !== 'string') return false;
+    try {
+      var parts = token.split('.');
+      if (parts.length !== 3) return false;
+      var claims = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
+      return typeof claims.sub === 'string' && claims.sub === owner;
+    } catch (_err){ return false; }
+  }
+  function resetMismatchedIdentity(){
+    clearSummary(null);
+    if (state.lobby && state.lobby.onIdentityMismatch) state.lobby.onIdentityMismatch();
+  }
   function newRequestKey(){
     var bytes = new Uint8Array(16);
     if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') return '';
@@ -205,8 +220,11 @@
     var session = state.session;
     return accessToken().then(function(token){
       if (session !== state.session) return state.summary;
-      if (state.waiting && !state.waiting.ownsToken(token)){
-        clearSummary(null);
+      // Before lobby hydration only request public data. Never adopt another
+      // account's private summary under the current identity.
+      if (state.lobby && !state.ownerId) token = null;
+      if ((state.waiting || (state.lobby && state.ownerId)) && !tokenBelongsTo(token, state.ownerId)){
+        resetMismatchedIdentity();
         return null;
       }
       if (token) state.expectMe = true;
@@ -220,21 +238,27 @@
   }
   // One user decision = one request key; the same key is used once more for a network error or 503.
   // `session` is the identity the user decided under; any change stops the operation before a request.
-  function post(body, session){
+  function post(body, session, owner){
     function same(){ if (session !== state.session) throw failure('session_changed', 0); }
-    return accessToken().then(function(token){
-      same();
-      if (!token) throw failure('unauthorized', 401);
-      if (!KEY_RE.test(body.requestKey)) throw failure('invalid_request', 400);
-      return call('POST', token, body).catch(function(error){
+    function send(){
+      return accessToken().then(function(token){
         same();
-        if (error.code === 'network_error' || error.status === 503) return call('POST', token, body);
-        throw error;
-      }).then(function(result){
-        same();
-        if (!result.data || result.data.ok !== true) throw failure('unavailable', 0);
-        return result.data;
+        if (!tokenBelongsTo(token, owner)){
+          resetMismatchedIdentity();
+          throw failure('session_changed', 0);
+        }
+        if (!KEY_RE.test(body.requestKey)) throw failure('invalid_request', 400);
+        return call('POST', token, body);
       });
+    }
+    return send().catch(function(error){
+      same();
+      if (error.code === 'network_error' || error.status === 503) return send();
+      throw error;
+    }).then(function(result){
+      same();
+      if (!result.data || result.data.ok !== true) throw failure('unavailable', 0);
+      return result.data;
     });
   }
   function openForRegistration(offer){
@@ -250,12 +274,13 @@
       kind: selected.kind, entryCh: selected.entryCh, requestKey: newRequestKey() };
     if (action === 'unregister' && summary.me && summary.me.entryId) body = { action: 'unregister', entryId: summary.me.entryId, requestKey: newRequestKey() };
     if (!body) return Promise.resolve(null);
+    var session = state.session;
+    var owner = state.ownerId;
     state.busy = { kind: selected && selected.kind, slotAt: selected && selected.slotAt, action: action, join: !!join };
     state.errorKind = selected && selected.kind;
     state.error = '';
     notify();
-    var session = state.session;
-    return post(body, session).then(function(result){
+    return post(body, session, owner).then(function(result){
       if (session !== state.session) return null;
       klog('poker_sitgo_' + action, { ok: true });
       // Refreshes the topbar balance (it listens for chips:balance).
@@ -401,6 +426,7 @@
 
   function mountLobbyCard(root, options){
     if (!root) return null;
+    state.lobby = options || {};
     enableCountdown();
     var loading = document.getElementById('pokerSitGoLoading');
     var waitStarted = 0;
@@ -655,8 +681,8 @@
 
   // Only the authenticated server response selects a room or a running table.
   // This page never connects to a cash table or posts an entry.
-  function mountWaitingRoom(draw, clearRoom, ownsToken){
-    state.waiting = { dispose: dispose, ownsToken: ownsToken };
+  function mountWaitingRoom(draw, clearRoom){
+    state.waiting = { dispose: dispose };
     enableCountdown();
     document.body.classList.add('sitgo-waiting');
     var scene = document.querySelector('.poker-scene');

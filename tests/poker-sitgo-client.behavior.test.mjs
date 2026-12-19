@@ -3,15 +3,17 @@ import test from "node:test";
 import fs from "node:fs";
 import vm from "node:vm";
 
+const tokenFor = (sub, version = 1) => "test." + Buffer.from(JSON.stringify({ sub, version })).toString("base64url") + ".test";
+
 // #797 client logic without a DOM: freshness by serverTime, headline states, places and request keys.
 function load({ lang = "en", fetchImpl } = {}) {
   const sent = [];
   const window = {
     I18N: { t: (k) => "§" + k, getLang: () => lang },
     crypto: { getRandomValues: (a) => { for (let i = 0; i < a.length; i += 1) a[i] = i * 7; return a; } },
-    SupabaseAuthBridge: { getAccessToken: async () => "jwt" },
+    SupabaseAuthBridge: { getAccessToken: async () => tokenFor("A") },
   };
-  const context = { window, document: { hidden: false, getElementById: () => null, addEventListener() {} }, fetch: async (url, init) => { sent.push(JSON.parse(init.body || "null")); return fetchImpl(init); }, setInterval: () => 0, clearInterval() {}, setTimeout, Date, Math, JSON, Promise, Uint8Array };
+  const context = { window, atob, document: { hidden: false, getElementById: () => null, addEventListener() {} }, fetch: async (url, init) => { sent.push(JSON.parse(init.body || "null")); return fetchImpl(init); }, setInterval: () => 0, clearInterval() {}, setTimeout, Date, Math, JSON, Promise, Uint8Array };
   vm.runInNewContext(fs.readFileSync(new URL("../js/poker-sitgo.js", import.meta.url), "utf8"), context);
   return { api: window.PokerSitGo, sent, context };
 }
@@ -62,6 +64,7 @@ test("register sends the chosen start with a fresh key and retries a 503 once wi
     calls += 1;
     return calls === 1 ? reply(503, { error: "tournament_busy" }) : reply(200, { ok: true });
   } });
+  api.clearSummary("A");
   api.applySummary({ enabled: true, serverTime: iso(now), next: { slotAt: iso(now + 120000), registrationOpen: true } }, "http");
   await api.register();
   const posts = sent.filter(Boolean);
@@ -163,6 +166,7 @@ test("HTTP and WS select the simultaneous Cup by kind and withdraw its own entry
   const summary = { enabled: true, serverTime: iso(Date.now()), next, events: [next, cup], me };
   for (const source of ["http", "ws"]) {
     const { api, sent } = load({ fetchImpl: async init => reply(200, init.method === "GET" ? summary : { ok: true }) });
+    api.clearSummary("A");
     if (source === "ws") api.applyLobbyFrame({ tournaments: summary }, summary.serverTime);
     else await api.fetchSummary();
     assert.equal(api.nextOffer(api.summary()).kind, cup.kind);
@@ -171,4 +175,67 @@ test("HTTP and WS select the simultaneous Cup by kind and withdraw its own entry
     assert.equal(sent.find(Boolean).entryId, "cup-seat");
     assert.equal(me.entryId, null, "normalization does not change the wire data");
   }
+});
+
+function pricedLobby(owner = "A", respond = () => reply(200, { ok: true }), registered = false) {
+  const client = load({ fetchImpl: respond });
+  const slotAt = iso(Date.now() + 60000);
+  const next = { kind: "SPECIAL", slotAt, entryCh: 5000, registrationOpen: true };
+  client.api.clearSummary(owner);
+  client.api.applySummary({ enabled: true, serverTime: iso(Date.now()), next,
+    me: { balanceCh: 6000, ...(registered ? { entryId: "seat-A", registeredSlotAt: slotAt, registeredKind: next.kind } : {}) } }, "ws");
+  return client;
+}
+
+for (const action of ["register", "unregister"]) {
+  test(action + " refuses a different token owner before the lobby receives the auth event", async () => {
+    const { api, sent, context } = pricedLobby("A", undefined, action === "unregister");
+    context.window.SupabaseAuthBridge.getAccessToken = async () => tokenFor("B");
+    await api[action]();
+    assert.equal(sent.filter(Boolean).length, 0);
+    assert.equal(api.summary(), null);
+  });
+}
+
+test("a missing or unreadable identity never authorizes a paid decision", async () => {
+  for (const [owner, token] of [[null, tokenFor("B")], ["A", "not-a-token"], ["A", tokenFor(null)]]) {
+    const { api, sent, context } = pricedLobby(owner);
+    context.window.SupabaseAuthBridge.getAccessToken = async () => token;
+    await api.register();
+    assert.equal(sent.filter(Boolean).length, 0);
+  }
+});
+
+test("a retry can use a refreshed token for the same owner but cannot follow an account switch", async () => {
+  for (const nextOwner of ["A", "B"]) {
+    const posts = [];
+    const { api, context } = pricedLobby("A", init => {
+      if (init.method === "GET") return reply(200, { serverTime: iso(Date.now()) });
+      posts.push(init);
+      return posts.length === 1 ? reply(503, { error: "tournament_busy" }) : reply(200, { ok: true });
+    });
+    let calls = 0;
+    context.window.SupabaseAuthBridge.getAccessToken = async () => ++calls === 1 ? tokenFor("A") : tokenFor(nextOwner, 2);
+    await api.register();
+    assert.equal(posts.length, nextOwner === "A" ? 2 : 1);
+    if (nextOwner === "A") {
+      assert.equal(posts[1].headers.Authorization, "Bearer " + tokenFor("A", 2));
+      assert.equal(posts[1].body, posts[0].body);
+    }
+  }
+});
+
+test("late token resolution after a sign-out and sign-in cannot reuse the previous decision", async () => {
+  const { api, sent, context } = pricedLobby();
+  let resolveToken;
+  context.window.SupabaseAuthBridge.getAccessToken = () => new Promise(resolve => { resolveToken = resolve; });
+  const result = api.register();
+  api.clearSummary(null);
+  api.clearSummary("A");
+  const fresh = { enabled: true, serverTime: iso(Date.now()), next: null };
+  api.applySummary(fresh, "http");
+  resolveToken(tokenFor("A", 2));
+  await result;
+  assert.equal(sent.filter(Boolean).length, 0);
+  assert.equal(api.summary(), fresh);
 });

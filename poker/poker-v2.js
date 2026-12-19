@@ -8092,7 +8092,7 @@
 
   // Reuse live geometry, avatar projection and hero rotation, with local seat
   // labels only. No WS commands, cards or actions are bound in the waiting room.
-  function startWaitingRoom(ownerId){
+  function startWaitingRoom(){
     function clearRoom(){
       window.removeEventListener('resize', paint);
       state = createEmptyLiveState(null, null);
@@ -8118,9 +8118,7 @@
       renderSeatChips();
     }
     state = createEmptyLiveState(null, null);
-    window.PokerSitGo.mountWaitingRoom(draw, clearRoom, function(token){
-      return getUserIdFromToken(token) === ownerId;
-    });
+    window.PokerSitGo.mountWaitingRoom(draw, clearRoom);
     window.addEventListener('resize', paint);
     paint();
     markBootReady();
@@ -8651,7 +8649,7 @@
       if (entered) return;
       entered = true;
       if (!owner) { navigateToLobby(); return; }
-      startWaitingRoom(owner);
+      startWaitingRoom();
     }
     bindAuthLifecycle(waiting ? enterRoom : null);
     var hasAuth = !!getAuthApi();
