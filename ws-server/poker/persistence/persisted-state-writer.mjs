@@ -1188,7 +1188,8 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
           });
         }
         try {
-          await maybeWriteSettlementAudit({ tx, tableId, stateVersion: newVersion, state: persistedState, klog });
+          const audit = await maybeWriteSettlementAudit({ tx, tableId, stateVersion: newVersion, state: persistedState, klog });
+          if (meta?.mutationKind === "blind_runout" && audit.skipped) throw new Error("blind_runout_missing_settlement");
         } catch (error) {
           klog("ws_hand_settlement_audit_failed", {
             tableId,
@@ -1196,6 +1197,8 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
             stateVersion: newVersion,
             reason: error?.message || "unknown"
           });
+          // A forced runout has no subsequent action to retry a lost elimination.
+          if (meta?.mutationKind === "blind_runout") throw error;
         }
         if (durableActionPlan.supplied) {
           await finalizeDurableActionRequest(tx, { tableId, request: durableActionPlan.request });

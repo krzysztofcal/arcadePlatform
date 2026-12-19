@@ -18,6 +18,7 @@ import {
   topUpManagedBotsForNextHand
 } from "../engine/poker-engine.mjs";
 import { deriveDeterministicRuntimeHandState } from "../shared/runtime-hand-state.mjs";
+import { needsBlindRunout, runOutBlinds } from "../shared/poker-action-reducer.mjs";
 import { stampTurnDeadline } from "../shared/poker-turn-timeout.mjs";
 import { isNewHandsHoldActive } from "../runtime/new-hands-hold.mjs";
 import {
@@ -1202,6 +1203,27 @@ export function createTableManager({
     return `timeout:${tableId}:${handId}:${phase}:${actor}:${deadline}`;
   }
 
+  // The queued sweep also runs after restore. A forced board has no actor,
+  // accepted action or inactivity penalty. Publish only after the versioned write.
+  function prepareBlindRunout({ tableId, nowMs }) {
+    const table = tables.get(tableId);
+    const before = table?.coreState;
+    if (!needsBlindRunout(before?.pokerState)) return null;
+    const nextState = runOutBlinds(before.pokerState, new Date(nowMs).toISOString());
+    const stateVersion = before.version + 1;
+    return {
+      nextState, stateVersion,
+      commit(receipt) {
+        if (!receipt.skipped && receipt.newVersion !== stateVersion) return false;
+        if (tables.get(tableId) !== table || table.coreState !== before || mutationBlockedTableIds.has(tableId)) return false;
+        table.coreState = { ...before, pokerState: nextState, version: stateVersion };
+        table.persistedStateVersion = stateVersion;
+        touchTableActivity(table, nowMs);
+        return true;
+      }
+    };
+  }
+
   function maybeApplyTurnTimeout({ tableId, nowMs = Date.now() } = {}) {
     const table = tables.get(tableId);
     if (!table) {
@@ -1778,6 +1800,11 @@ export function createTableManager({
     const due = [];
     for (const [tableId, table] of tables.entries()) {
       if (typeof shouldProcessTable === "function" && shouldProcessTable(tableId) !== true) {
+        continue;
+      }
+      if (needsBlindRunout(table.coreState?.pokerState)) {
+        if (mutationBlockedTableIds.has(tableId)) continue;
+        due.push({ tableId, stateVersion: table.coreState.version, turnUserId: null, isBotTurn: false });
         continue;
       }
       const timeoutDecision = decideCoreStateTurnTimeout({ coreState: table?.coreState, nowMs });
@@ -2634,6 +2661,7 @@ export function createTableManager({
     prepareSettledHandRollover,
     commitSettledHandRollover,
     rolloverSettledHand,
+    prepareBlindRunout,
     maybeApplyTurnTimeout,
     sweepTurnTimeouts,
     listDueTurnTimeouts,

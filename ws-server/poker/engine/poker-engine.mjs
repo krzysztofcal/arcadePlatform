@@ -8,7 +8,7 @@ import {
   toHoleCardCodeMap,
   toCardCodes
 } from "../shared/poker-primitives.mjs";
-import { applyAction as applyPokerAction } from "../shared/poker-action-reducer.mjs";
+import { applyAction as applyPokerAction, needsBlindRunout } from "../shared/poker-action-reducer.mjs";
 import { decideTurnTimeout, stampTurnDeadline } from "../shared/poker-turn-timeout.mjs";
 import { CANONICAL_POKER_BUY_IN_TIERS } from "../../../shared/poker-domain/table-economy.mjs";
 
@@ -187,7 +187,7 @@ export function buildBootstrappedPokerState({
 
   const handSeats = members.map((member) => ({ userId: member.userId, seatNo: member.seat }));
 
-  return {
+  const hand = {
     ...inactivity,
     roomId: coreState.roomId || tableId,
     handId: nextHandId(tableId, versionForHand, members.length),
@@ -217,6 +217,8 @@ export function buildBootstrappedPokerState({
     turnStartedAt: null,
     turnDeadlineAt: null
   };
+  if (needsBlindRunout(hand)) hand.turnUserId = null;
+  return hand;
 }
 
 export function resolveNextDealerSeatNo({ members, settledState, coreState = null }) {
