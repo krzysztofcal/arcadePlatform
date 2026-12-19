@@ -689,6 +689,55 @@ test("Special quotes survive a sweep, share across tables and cannot be substitu
   } finally { await f.db.close(); }
 });
 
+test("stopping one cycle or the master switch refunds future entries once and rechecks the switch under lock", async () => {
+  const f = await fixture({ balance: 10000 });
+  try {
+    for (const migration of ["20261218000622_poker_special_cycle", "20261218002152_poker_event_calendar"]) {
+      await f.db.exec(await readFile(new URL("../supabase/migrations/" + migration + ".sql", import.meta.url), "utf8"));
+    }
+    const cup = { kind: "CUP_EVENING", enabled: true, name: "Evening", theme: "midnight",
+      start: new Date(Date.now() + 11 * 3600000).toISOString().slice(0, 16), zone: "UTC",
+      repeat: "once", registrationMinutes: 720, entryCh: 5000, firstPercent: 65, qualifyingDays: 0 };
+    await f.db.query("update private.tournament_settings set special_enabled=true, event_calendar=$1::jsonb", [JSON.stringify([cup])]);
+    await f.run(ensureNextSlot);
+    // Keep both regular starts in the future even when the test runs across a cycle boundary.
+    await f.db.exec("update public.poker_tournaments set slot_at=date_trunc('second',now())+interval '8 minutes' where kind in ('SIT_AND_GO','SPECIAL')");
+    const { events } = await f.run(tx => readTournamentSummary(tx));
+    const register = (kind, n) => {
+      const { slotAt, entryCh } = events.find(e => e.kind === kind);
+      return f.run(tx => registerForTournament(tx, { userId: U(n), requestKey: "stop-test-" + n, kind, slotAt, entryCh }, f.deps));
+    };
+    const classic = await register("SIT_AND_GO", 1);
+    const special = await register("SPECIAL", 2);
+    const evening = await register(cup.kind, 3);
+    const pending = async () => (await f.run(listTournamentWork)).filter(t => t.withdrawn).map(t => t.id);
+    const cancel = tournamentId => f.run(tx => cancelTournament(tx, { tournamentId, reason: "event_disabled" }, f.deps));
+    await f.db.exec("update private.tournament_settings set special_enabled=false");
+    assert.deepEqual(await pending(), [special.tournamentId]);
+    await f.db.exec("update private.tournament_settings set special_enabled=true");
+    assert.equal((await cancel(special.tournamentId)).refunded, 0);
+    await f.db.exec("update private.tournament_settings set classic_enabled=false");
+    assert.deepEqual(await pending(), [classic.tournamentId]);
+    await f.db.exec("update private.tournament_runtime set registration_paused=true");
+    assert.deepEqual(await pending(), []);
+    assert.equal((await cancel(classic.tournamentId)).refunded, 0);
+    await f.db.exec("update private.tournament_runtime set registration_paused=false");
+    assert.equal((await cancel(classic.tournamentId)).refunded, 1);
+    assert.equal(await f.bal(escrowKey(classic.tournamentId)), 0);
+    assert.equal(await f.bal(U(3)), 5000);
+    await f.db.exec("update private.tournament_settings set enabled=false");
+    assert.deepEqual(await pending(), [special.tournamentId, evening.tournamentId]);
+    for (const id of await pending()) {
+      assert.equal((await cancel(id)).refunded, 1);
+      assert.equal((await cancel(id)).refunded, 0);
+      assert.equal(await f.bal(escrowKey(id)), 0);
+    }
+    assert.deepEqual(await pending(), []);
+    for (const n of [1, 2, 3]) assert.equal(await f.bal(U(n)), 10000);
+    assert.equal((await f.db.query("select count(*)::int as n from public.ledger_log where tx_type='TOURNAMENT_REFUND'")).rows[0].n, 3);
+  } finally { await f.db.close(); }
+});
+
 test("themed calendar uses local wall time, immutable rules, confirmed wins and per-series cancellation", async () => {
   const { nextCalendarSlot } = await import("../netlify/functions/_shared/poker-tournaments.mjs");
   const f = await fixture();

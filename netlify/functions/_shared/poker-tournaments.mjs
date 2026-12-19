@@ -431,7 +431,8 @@ export async function cancelTournament(tx, { tournamentId, reason }, deps = {}) 
   await lockSlot(tx, t.slot_at);
   if (reason === "event_disabled") {
     const current = await readTournamentSettings(tx, { lock: true });
-    if (!current.enabled || current.registrationPaused || !current.cycles.event_calendar || cycleEnabled(current, t.kind)) {
+    // A missing settings row is not a stop request. A release hold uses cancelSlot instead.
+    if (!current.cycles || current.registrationPaused || cycleEnabled(current, t.kind)) {
       return { cancelled: 0, refunded: 0 };
     }
   }
@@ -687,8 +688,12 @@ function initialTableState(tableId) {
   };
 }
 
-// Tournaments of this kind that need a decision now: due starts, overdue slots, unfinished payouts and tables to close.
+// Include future entries in stopped cycles without fetching every open Classic table on every sweep.
 export async function listTournamentWork(tx) {
+  const settings = await readTournamentSettings(tx);
+  const checkStops = !!settings.cycles && !settings.registrationPaused;
+  const enabledKinds = [TOURNAMENT_KIND_SIT_AND_GO, "SPECIAL", ...(settings.cycles?.event_calendar ?? []).map(s => s.kind)]
+    .filter(kind => cycleEnabled(settings, kind));
   const rows = await tx.unsafe(
     `select id, kind, slot_at, state, table_id, table_closed_at,
             (state = 'REGISTERING' and slot_at <= clock_timestamp()) as start_due,
@@ -696,17 +701,15 @@ export async function listTournamentWork(tx) {
               and slot_at + make_interval(secs => (select start_grace_seconds from private.tournament_settings where singleton)) < clock_timestamp()) as overdue
        from public.poker_tournaments
       where (
-        (state in ('SCHEDULED', 'REGISTERING') and (slot_at <= clock_timestamp() or kind like 'CUP%'))
+        (state in ('SCHEDULED', 'REGISTERING') and
+          (slot_at <= clock_timestamp() or ($1::boolean and kind <> all($2::text[]))))
         or state in ('RUNNING', 'FINISHING')
         or (state in ('FINISHED', 'CANCELLED') and table_id is not null and table_closed_at is null))
-      order by slot_at, table_index`);
+      order by slot_at, table_index`, [checkStops, enabledKinds]);
   // A refund failure must roll back only that table, never publication of other cycles.
-  const pendingCup = row => row.kind.startsWith("CUP") && ["REGISTERING", "SCHEDULED"].includes(row.state);
-  if (!rows.some(pendingCup)) return rows;
-  const settings = await readTournamentSettings(tx);
   return rows.flatMap(row => {
-    if (!pendingCup(row)) return [row];
-    if (settings.enabled && !settings.registrationPaused && settings.cycles.event_calendar && !cycleEnabled(settings, row.kind)) {
+    if (!["REGISTERING", "SCHEDULED"].includes(row.state)) return [row];
+    if (checkStops && !cycleEnabled(settings, row.kind)) {
       return [{ ...row, withdrawn: true }];
     }
     return row.start_due || row.overdue ? [row] : [];
