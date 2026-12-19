@@ -15,9 +15,35 @@ const LIVE_PHASES = ['PREFLOP','FLOP','TURN','RIVER','SHOWDOWN'];
 const privacyError = () => new Error('poker_privacy_unconfirmed');
 const containsOwner = (value,userId) => JSON.stringify(value ?? null).toLowerCase().includes(userId.toLowerCase());
 
+// Only the terminal display copy is redacted. HAND_SETTLED and the original
+// handSettlement receipt remain authoritative, including for split pots.
+function redactTournamentShowdown(showdown,userId) {
+  const owner=userId.toLowerCase();
+  const matches=id=>typeof id==='string' && id.toLowerCase()===owner;
+  const removeFromList=(record,key)=>{
+    if (!Object.hasOwn(record,key)) return;
+    if (!Array.isArray(record[key]) || record[key].some(id=>typeof id!=='string')) throw privacyError();
+    record[key]=record[key].filter(id=>!matches(id));
+  };
+  if (Object.hasOwn(showdown,'handsByUserId')) {
+    const hands=showdown.handsByUserId;
+    if (!hands || typeof hands!=='object' || Array.isArray(hands)) throw privacyError();
+    for (const id of Object.keys(hands)) if (matches(id)) delete hands[id];
+  }
+  removeFromList(showdown,'winners');
+  if (!Object.hasOwn(showdown,'potsAwarded')) return;
+  if (!Array.isArray(showdown.potsAwarded)) throw privacyError();
+  for (const pot of showdown.potsAwarded) {
+    if (!pot || typeof pot!=='object' || Array.isArray(pot)) throw privacyError();
+    removeFromList(pot,'eligibleUserIds');
+    removeFromList(pot,'winners');
+    if (matches(pot.returnUserId)) delete pot.returnUserId;
+  }
+}
+
 // No text replacement. The caller preserves the exact terminal settlement proof
 // before removing its owner payout projection; unknown references fail closed.
-export function projectDeletionPokerState(state,userId) {
+export function projectDeletionPokerState(state,userId,table=null) {
   if (!state || typeof state !== 'object' || Array.isArray(state)) throw privacyError();
   const next = structuredClone(state);
   for (const key of ['seats','handSeats']) if (Object.hasOwn(next,key)) {
@@ -27,6 +53,10 @@ export function projectDeletionPokerState(state,userId) {
   for (const key of PRIVACY_MAPS) if (Object.hasOwn(next,key)) {
     if (!next[key] || typeof next[key] !== 'object' || Array.isArray(next[key])) throw privacyError();
     for (const id of Object.keys(next[key])) if (id.toLowerCase() === userId.toLowerCase()) delete next[key][id];
+  }
+  if (table?.status==='CLOSED' && table.lifecycle_kind==='TOURNAMENT'
+    && state.phase==='HAND_DONE' && state.handId==='' && containsOwner(next.showdown,userId)) {
+    redactTournamentShowdown(next.showdown,userId);
   }
   if (next.handSettlement?.payouts && containsOwner(next.handSettlement,userId)) {
     if (state.phase!=='HAND_DONE'||state.handId!=='') throw privacyError();
@@ -69,7 +99,7 @@ export async function cleanupDeletionPoker({context,beginSql,coordinate,resync =
   if (tableIds && candidates.some(row=>!tableIds.includes(row.id))) throw privacyError();
   if (candidates.length && typeof coordinate !== 'function') throw privacyError();
   for (const candidate of candidates.slice(0,5)) await coordinate(context,candidate.id,()=>beginSql(async tx=>{
-    const [table] = await tx.unsafe('select id,status,created_by,is_single_player from public.poker_tables where id=$1 for update;',[candidate.id]);
+    const [table] = await tx.unsafe('select id,status,created_by,is_single_player,lifecycle_kind from public.poker_tables where id=$1 for update;',[candidate.id]);
     const [row] = await tx.unsafe('select version,state from public.poker_state where table_id=$1 for update;',[candidate.id]);
     await lockAccountLifecycle(tx,[context.userId]);
     const request=await authorize(tx);await assertPrivacyWallet(tx,context,request);
@@ -90,7 +120,7 @@ export async function cleanupDeletionPoker({context,beginSql,coordinate,resync =
     const amounts=map=>{if(!map||typeof map!=='object'||Array.isArray(map))throw privacyError();return Object.values(map).reduce((sum,v)=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<0)throw privacyError();return sum+n;},0);};
     const expected=amounts(state.stacks)+(LIVE_PHASES.includes(state.phase)?amounts(state.contributionsByUserId):0);
     if (!Number.isSafeInteger(expected)||expected!==Number(escrow.balance)) throw Object.assign(new Error('financial_mismatch'),{code:'financial_mismatch'});
-    const next=projectDeletionPokerState(state,context.userId);
+    const next=projectDeletionPokerState(state,context.userId,table);
     // Preserve the ORIGINAL settlement proof, unchanged, in the same durable
     // request as its immutable wallet proof before removing an owner projection.
     // This is retained financial evidence, not a fabricated settlement receipt.
