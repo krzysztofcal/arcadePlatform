@@ -15,6 +15,20 @@
   ];
   var tableThemeRequest = 0;
 
+  var renderedSeriesTheme = '';
+  function applySeriesTheme(series){
+    if (!series){
+      if (renderedSeriesTheme) applyTableTheme(resolveTableThemeId(state?.tableId));
+      renderedSeriesTheme = '';
+      return;
+    }
+    if (renderedSeriesTheme === series.theme) return;
+    var theme = { christmas: 'crimson-velvet', midnight: 'midnight-sapphire', royal: 'royal-gold', champions: 'emerald-palace' }[series.theme];
+    if (!theme) return;
+    renderedSeriesTheme = series.theme;
+    applyTableTheme(theme);
+  }
+
   function resolveTableThemeId(tableId){
     if (typeof tableId !== 'string' || !tableId.trim()) return 'classic-casino';
     tableId = tableId.trim(); // Match PokerWsClient's table identity normalization.
@@ -8034,6 +8048,7 @@
   // labels only. No WS commands, cards or actions are bound in the waiting room.
   function startWaitingRoom(){
     function draw(room){
+      applySeriesTheme(room.series);
       state = createEmptyLiveState(null, 'waiting-self');
       state.maxSeats = room.seats;
       state.seats = room.players.map(function(player){
@@ -8317,6 +8332,7 @@
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'tournament')){
         if (state.tournament && state.tournament.tournamentId !== payload.tournament?.tournamentId) clearTournamentVoices();
         state.tournament = payload.tournament || null;
+        applySeriesTheme(state.tournament?.series);
         if (window.PokerSitGo) window.PokerSitGo.applyTableView(state.tournament, { userId: state.currentUserId, tableId: state.tableId, announce: queueTournamentVoice, effects: socialPreferences.celebrationsEnabled, cue: playTableCue }, snapshot && snapshot.ts);
       }
       if (window.PokerSitGo && snapshot && snapshot.ts) window.PokerSitGo.noteServerTime(snapshot.ts, 0, true);

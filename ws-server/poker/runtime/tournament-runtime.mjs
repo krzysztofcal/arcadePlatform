@@ -112,6 +112,7 @@ export function createTournamentRuntime({
       paidPlaces,
       averageStack: alive.length ? Math.floor(totalChips / alive.length) : 0,
       prizes: prizesByPlace(info.rules),
+      series: info.rules.series,
       levels: info.rules.levels,
       seats: info.rules.seats,
       entryCh: info.rules.entryCh,

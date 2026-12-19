@@ -10,6 +10,7 @@ import {
 import { projectPublicAvatar } from "../../../shared/profile-avatar-projection.mjs";
 import { postTransaction } from "./chips-ledger.mjs";
 
+const MAX_EVENT_TABLES = 4;
 const BOT_BANKROLL_KEY = "POKER_BOT_BANKROLL";
 const REQUEST_KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -68,7 +69,8 @@ function storedRules(value) {
   if (typeof value === "string") {
     try { value = JSON.parse(value); } catch { value = null; }
   }
-  return normalizeTournamentRules(value);
+  const rules = normalizeTournamentRules(value);
+  return value.series ? { ...rules, series: value.series } : rules;
 }
 
 async function insertTournament(tx, { kind = TOURNAMENT_KIND_SIT_AND_GO, slotAt, tableIndex, registrationOpensAt, state, rules }) {
@@ -86,27 +88,92 @@ async function insertTournament(tx, { kind = TOURNAMENT_KIND_SIT_AND_GO, slotAt,
 
 // Ensures the next slot (table 0) exists and flips due slots to REGISTERING. Called by the WS sweep.
 // Does nothing while the switch is off or registration is paused for a release.
-export async function ensureNextSlot(tx) {
+export async function ensureNextSlot(tx, deps = {}) {
   const settings = await readTournamentSettings(tx);
   if (!settings.enabled || settings.registrationPaused) return null;
   const classic = await ensureCycle(tx, settings, TOURNAMENT_KIND_SIT_AND_GO);
   if (settings.cycles.special_enabled) await ensureCycle(tx, settings, "SPECIAL");
+  if (settings.cycles.event_calendar) {
+    for (const series of settings.cycles.event_calendar) {
+      if (series.enabled) await ensureCycle(tx, settings, series.kind);
+    }
+    // A withdrawn series may already have registered players. Re-read under
+    // the slot lock and reuse the per-table refund path, leaving siblings alone.
+    const pending = await tx.unsafe(
+      "select id, kind, slot_at from public.poker_tournaments where kind like 'CUP%'" +
+      " and state in ('SCHEDULED','REGISTERING') order by slot_at, table_index");
+    for (const row of pending) {
+      if (cycleEnabled(settings, row.kind)) continue;
+      await lockSlot(tx, row.slot_at);
+      const current = await readTournamentSettings(tx, { lock: true });
+      if (!cycleEnabled(current, row.kind)) {
+        await cancelTournament(tx, { tournamentId: row.id, reason: "event_disabled" }, deps);
+      }
+    }
+  }
   return classic;
+}
+
+function seriesFor(settings, kind) {
+  return settings.cycles.event_calendar?.find(item => item.kind === kind && item.enabled);
+}
+
+// Wall-clock recurrences use the organizer's zone. At most two weeks of local
+// dates are needed even for a weekly event skipped during a DST gap.
+export async function nextCalendarSlot(tx, now, series) {
+  const [row] = await tx.unsafe(`
+    with config as (
+      select $1::timestamp as first_at, $2::text as zone, $3::timestamptz as current_at,
+             $4::text as cadence, $5::date as until_day
+    ), candidates as (
+      select *, greatest(first_at::date, (current_at at time zone zone)::date) + n as local_day
+        from config cross join generate_series(0,14) n
+    ), schedule as (
+      select *, local_day + first_at::time as wall_time from candidates
+       where (until_day is null or local_day <= until_day)
+         and (cadence='daily' or (cadence='weekly' and (local_day-first_at::date)%7 = 0)
+              or local_day=first_at::date)
+    )
+    select min(wall_time at time zone zone) as next_at from schedule
+     where (wall_time at time zone zone) > current_at
+       and ((wall_time at time zone zone) at time zone zone) = wall_time
+       and not exists (
+         select 1 from public.poker_tournaments t
+          where t.kind = $6 and t.slot_at = (wall_time at time zone zone)
+       )`,
+    [series.start, series.zone, iso(now), series.repeat, series.until || null, series.kind]);
+  return row.next_at ? new Date(row.next_at).getTime() : null;
+}
+
+async function qualified(tx, userId, registrationOpensAt, days) {
+  if (!days) return true;
+  const [row] = await tx.unsafe(`
+    select exists (
+      select 1 from public.poker_tournament_entries e join public.poker_tournaments t on e.tournament_id=t.id
+       where e.user_id=$1 and e.state='ACTIVE' and e.place=1 and not e.is_bot and not e.account_deleted
+         and t.state='FINISHED' and t.finished_at < $2::timestamptz
+         and t.finished_at >= $2::timestamptz - ($3::integer * interval '24 hours')
+    ) as eligible`, [userId, registrationOpensAt, days]);
+  return row.eligible;
 }
 
 function cycleEnabled(settings, kind) {
   if (!settings.enabled) return false;
   if (kind === TOURNAMENT_KIND_SIT_AND_GO) return settings.cycles.classic_enabled !== false;
-  return kind === "SPECIAL" && settings.cycles.special_enabled === true;
+  return kind === "SPECIAL" ? settings.cycles.special_enabled === true : !!seriesFor(settings, kind);
 }
 
-function cycleSlot(now, settings, kind) {
+async function cycleSlot(tx, now, settings, kind) {
+  const series = seriesFor(settings, kind);
+  if (series) return nextCalendarSlot(tx, now, series);
   if (kind === TOURNAMENT_KIND_SIT_AND_GO) return nextSlotAtMs(now, settings.cycleMinutes);
   const offset = 5 * 60_000;
   return nextSlotAtMs(now - offset, settings.cycles.special_cycle_minutes) + offset;
 }
 
 function registrationMinutes(settings, kind) {
+  const series = seriesFor(settings, kind);
+  if (series) return series.registrationMinutes;
   return kind === "SPECIAL" ? settings.cycles.special_registration_minutes : settings.registrationMinutes;
 }
 
@@ -116,6 +183,14 @@ export function specialPrice(draw) {
 }
 
 function editionRules(settings, kind) {
+  const series = seriesFor(settings, kind);
+  if (series) {
+    const first = series.firstPercent * 100;
+    return {
+      ...normalizeTournamentRules({ ...settings.rulesTemplate, seats: 6, entryCh: series.entryCh, prizeSplitBps: [first, 10000 - first] }),
+      series: { name: series.name, theme: series.theme, qualifyingDays: series.qualifyingDays },
+    };
+  }
   if (kind === "SPECIAL") return normalizeTournamentRules({
     ...settings.rulesTemplate, seats: 6, prizeSplitBps: [6500, 3500], entryCh: specialPrice(randomInt(100)),
   });
@@ -145,12 +220,13 @@ async function ensureCycle(tx, settings, kind) {
       [kind, existing.slot_at]);
     return still ? new Date(existing.slot_at).toISOString() : null;
   }
-  const slotAtMs = cycleSlot(await dbNow(tx), settings, kind);
+  const slotAtMs = await cycleSlot(tx, await dbNow(tx), settings, kind);
+  if (slotAtMs === null) return null;
   await lockSlot(tx, slotAtMs);
   // Re-check after waiting for the lock: a release hold may have started, or the slot may have moved on.
   const fresh = await readTournamentSettings(tx, { lock: true });
   const now = await dbNow(tx);
-  if (!cycleEnabled(fresh, kind) || fresh.registrationPaused || cycleSlot(now, fresh, kind) !== slotAtMs) return null;
+  if (!cycleEnabled(fresh, kind) || fresh.registrationPaused || await cycleSlot(tx, now, fresh, kind) !== slotAtMs) return null;
   const rules = editionRules(fresh, kind);
   const opensAtMs = slotAtMs - registrationMinutes(fresh, kind) * 60_000;
   const created = await insertTournament(tx, {
@@ -255,9 +331,12 @@ export async function registerForTournament(tx, { userId, requestKey, slotAt: ex
   if ((kind !== TOURNAMENT_KIND_SIT_AND_GO || entryCh !== undefined) && entryCh !== rules.entryCh) {
     throw tournamentError("tournament_closed");
   }
+  if (!await qualified(tx, userId, base.registration_opens_at, rules.series?.qualifyingDays)) {
+    throw tournamentError("qualification_required", 403);
+  }
   let target = siblings.find((t) => t.state === "REGISTERING" && t.taken < rules.seats);
   if (!target) {
-    if (kind !== TOURNAMENT_KIND_SIT_AND_GO && siblings.length >= 4) throw tournamentError("tournament_busy", 503);
+    if (kind !== TOURNAMENT_KIND_SIT_AND_GO && siblings.length >= MAX_EVENT_TABLES) throw tournamentError("tournament_busy", 503);
     const tableIndex = Math.max(...siblings.map((t) => t.table_index)) + 1;
     const id = await insertTournament(tx, {
       kind, slotAt: base.slot_at, tableIndex, registrationOpensAt: base.registration_opens_at, state: "REGISTERING", rules,
@@ -337,14 +416,16 @@ export async function unregisterFromTournament(tx, { userId, requestKey, entryId
   return result;
 }
 
-// Cancel every tournament of a slot that has not started (people refunded). Used for empty or overdue slots,
-// maintenance and switch-off. Idempotent.
+// Refund pending tables. A release hold must preserve unopened calendar editions,
+// even if a different event at the same instant is already accepting players.
 export async function cancelSlot(tx, { slotAt, reason }, deps = {}) {
   await lockSlot(tx, slotAt);
   const tournaments = await tx.unsafe(
     `select id, rules from public.poker_tournaments
-      where slot_at = $1::timestamptz and state in ('SCHEDULED', 'REGISTERING') for update`,
-    [slotAt instanceof Date || typeof slotAt === "string" ? slotAt : new Date(slotAt).toISOString()]);
+      where slot_at = $1::timestamptz and state in ('SCHEDULED', 'REGISTERING')
+        and not ($2::boolean and state = 'SCHEDULED' and kind like 'CUP%')
+      for update`,
+    [slotAt instanceof Date || typeof slotAt === "string" ? slotAt : new Date(slotAt).toISOString(), reason === "maintenance"]);
   let refunded = 0;
   for (const t of tournaments) {
     const rules = storedRules(t.rules);
@@ -505,8 +586,12 @@ export async function readTournamentSummary(tx, { userId = null, waiting = false
               bool_or(state = 'REGISTERING') as registering,
               (array_agg(rules order by table_index))[1] as rules,
               count(*)::int as tables,
+              (select count(*)::int from public.poker_tournaments p
+                where p.kind=t.kind and p.slot_at=t.slot_at) as created_tables,
               (select count(*) from public.poker_tournament_entries e
-                where e.kind = t.kind and e.slot_at = t.slot_at and e.state = 'ACTIVE' and not e.is_bot)::int as registered_total
+                join public.poker_tournaments p on p.id=e.tournament_id
+                where e.kind=t.kind and e.slot_at=t.slot_at and e.state='ACTIVE' and not e.is_bot
+                  and p.state in ('SCHEDULED','REGISTERING'))::int as registered_total
          from public.poker_tournaments t
         where state in ('SCHEDULED', 'REGISTERING') group by t.kind, slot_at order by t.kind, slot_at asc`);
     slots.sort((a, b) => Number(b.kind === TOURNAMENT_KIND_SIT_AND_GO) - Number(a.kind === TOURNAMENT_KIND_SIT_AND_GO));
@@ -514,11 +599,15 @@ export async function readTournamentSummary(tx, { userId = null, waiting = false
       const rules = storedRules(slot.rules);
       const slotMs = new Date(slot.slot_at).getTime();
       const opensMs = new Date(slot.opens).getTime();
+      const remaining = slot.kind === TOURNAMENT_KIND_SIT_AND_GO ? null :
+        Math.max(0, (slot.tables + Math.max(0, MAX_EVENT_TABLES - slot.created_tables)) * rules.seats - slot.registered_total);
       events.push({
+        remaining,
         kind: slot.kind,
+        ...(rules.series ? { series: rules.series } : {}),
         slotAt: iso(slot.slot_at),
         registrationOpensAt: iso(slot.opens),
-        registrationOpen: cycleEnabled(settings, slot.kind) && slot.registering === true && !settings.registrationPaused && nowMs >= opensMs && nowMs < slotMs,
+        registrationOpen: remaining !== 0 && cycleEnabled(settings, slot.kind) && slot.registering === true && !settings.registrationPaused && nowMs >= opensMs && nowMs < slotMs,
         paused: settings.registrationPaused || !cycleEnabled(settings, slot.kind),
         entryCh: rules.entryCh,
         seatsPerTable: rules.seats,
@@ -553,12 +642,21 @@ export async function readTournamentSummary(tx, { userId = null, waiting = false
       registeredKind: reg?.kind || null,
       registeredSlotAt: reg ? iso(reg.slot_at) : null,
       entryId: reg?.id || null,
-      activeTournament: active ? { kind: active.kind, entryCh: storedRules(active.rules).entryCh, id: active.id, tableId: active.table_id, state: active.state } : null,
+      activeTournament: active ? { kind: active.kind, series: storedRules(active.rules).series, entryCh: storedRules(active.rules).entryCh, id: active.id, tableId: active.table_id, state: active.state } : null,
       lastResult: last ? {
-        tournamentId: last.id, kind: last.kind, place: Number(last.place), sharedPlaces: Number(last.shared_places || 1),
+        tournamentId: last.id, kind: last.kind, series: storedRules(last.rules).series, place: Number(last.place), sharedPlaces: Number(last.shared_places || 1),
         entryCh: storedRules(last.rules).entryCh, prizeCh: last.prize_ch === null ? null : Number(last.prize_ch), settled: last.state === "FINISHED", finishedAt: iso(last.finished_at),
       } : null,
     };
+    for (const event of events) {
+      if (event.series?.qualifyingDays) {
+        out.me.eligibility ||= {};
+        out.me.eligibility[event.kind] = {
+          slotAt: event.slotAt,
+          eligible: await qualified(tx, userId, event.registrationOpensAt, event.series.qualifyingDays),
+        };
+      }
+    }
     // The private waiting-room GET derives the table from the caller's entry.
     // Expose catalog artwork only, never account IDs, handles or photo keys.
     if (waiting && reg && !active) {
@@ -573,7 +671,7 @@ export async function readTournamentSummary(tx, { userId = null, waiting = false
         const players = assignSeats(rows, rules.seats).map(row => ({
           seatNo: row.seat_no, mine: row.mine, avatar: projectPublicAvatar({ avatarVariant: row.avatar_variant }),
         }));
-        out.me.waiting = { tournamentId: reg.tournament_id, seats: rules.seats, startingStack: rules.startingStack, players };
+        out.me.waiting = { series: rules.series, tournamentId: reg.tournament_id, seats: rules.seats, startingStack: rules.startingStack, players };
       }
     }
   }

@@ -246,6 +246,7 @@
 
   function errorText(code){
     var map = {
+      qualification_required: ['sitgoNotQualified', 'No qualifying win before registration opened.'],
       unauthorized: ['sitgoErrUnauthorized', 'Sign in again to continue.'],
       access_restricted: ['sitgoErrRestricted', 'Your account cannot join tournaments right now.'],
       tournament_closed: ['sitgoErrClosed', 'Registration for this start is closed.'],
@@ -293,12 +294,23 @@
       return Date.parse(a.slotAt) - Date.parse(b.slotAt);
     })[0];
   }
+  function seriesTitle(series){
+    return ({ christmas: '❄', midnight: '☾', royal: '♛', champions: '🏆' }[series.theme] || '♠') + ' ' + series.name;
+  }
+
   function offerLabel(offer){
+    if (offer && offer.series) return seriesTitle(offer.series);
     if (offer && offer.kind === 'SPECIAL') return 'Special · ' + ({500:'Silver',1000:'Gold',2500:'Platinum',5000:'High Roller'}[offer.entryCh] || 'Sit & Go');
     return 'Sit & Go · Classic';
   }
   function restriction(me, offer){
+    if (offer && offer.remaining === 0 && (!me || !me.entryId)) return t('sitgoFull', 'All tables are full.');
     if (!me || !offer) return '';
+    if (!me.entryId && !me.activeTournament && offer.series && offer.series.qualifyingDays){
+      var check = me.eligibility && me.eligibility[offer.kind];
+      if (!check || check.slotAt !== offer.slotAt) return t('sitgoVerifying', 'Checking qualification…');
+      if (!check.eligible) return t('sitgoNotQualified', 'No qualifying win before registration opened.');
+    }
     if (me.entryId && ((me.registeredKind || classic) !== (offer.kind || classic) || me.registeredSlotAt !== offer.slotAt)){
       return t('sitgoSwitch', 'Unregister first to switch tournaments.');
     }
@@ -324,8 +336,14 @@
   }
   function prizeLine(next){
     if (!next) return '';
+    var details = '';
+    if (next.series){
+      details = new Date(next.slotAt).toLocaleString(lang() === 'pl' ? 'pl-PL' : 'en-GB',
+        { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }) + ' · ';
+      if (next.series.qualifyingDays) details += t('sitgoWinRule', 'First place in the 30 days before registration opens') + ' · ';
+    }
     var prizes = (next.prizes || []).map(function(p){ return placeText(p.place) + ' ' + num(p.ch); }).join(' · ');
-    return tf('sitgoEntryPool', { entry: num(next.entryCh), pool: num(next.prizePoolPerTableCh) }, 'Entry {entry} CH · Prize pool {pool} CH') + (prizes ? ' (' + prizes + ')' : '');
+    return details + tf('sitgoEntryPool', { entry: num(next.entryCh), pool: num(next.prizePoolPerTableCh) }, 'Entry {entry} CH · Prize pool {pool} CH') + (prizes ? ' (' + prizes + ')' : '');
   }
 
   // ---- lobby card --------------------------------------------------------------------------------------------
@@ -416,6 +434,7 @@
       root.hidden = !summary || (!summary.enabled && !(me && me.activeTournament) && !recentResult(me));
       if (root.hidden) return;
       root.dataset.kind = offer && offer.kind || classic;
+      root.dataset.series = offer && offer.series ? offer.series.theme : '';
       title.textContent = offerLabel(offer);
       var h = headline(me && me.activeTournament ? Object.assign({}, summary, { me: null }) : summary);
       head.textContent = h.text;
@@ -530,6 +549,8 @@
           markSeen(me.entryId, 'welcome');
           if (window.MobilePokerAudio && window.MobilePokerAudio.voice) window.MobilePokerAudio.voice('dealer_welcome');
         }
+        document.body.dataset.series = room.series ? room.series.theme : '';
+        title.textContent = room.series ? seriesTitle(room.series) : '🏆 SIT & GO';
         draw(room);
         lastRoom = key;
       }
@@ -724,6 +745,7 @@
     var v = table.view;
     if (!ui) return;
     document.body.classList.toggle('sitgo-table', !!v);
+    document.body.dataset.series = v && v.series ? v.series.theme : '';
     document.body.classList.toggle('sitgo-ended', !!v && v.state !== 'RUNNING');
     ui.bar.hidden = !v;
     if (!v) { ui.banner.hidden = true; return; }
@@ -815,7 +837,7 @@
     if (!v.myPlace) return;
     // A bust while others play: the place, without claiming a prize (amounts are known only at the end).
     if (v.state === 'RUNNING' && v.myPlace > v.playersLeft) {
-      showResult(v.tournamentId, 'bust', { place: v.myPlace, sharedPlaces: v.mySharedPlaces, prizeCh: null });
+      showResult(v.tournamentId, 'bust', { series: v.series, place: v.myPlace, sharedPlaces: v.mySharedPlaces, prizeCh: null });
       return;
     }
   }
@@ -829,7 +851,7 @@
     if (!personal && !podium.length) return;
     markSeen(id, 'awards');
     function present(){
-      showResult(id, 'final', { spectator: !personal, place: v.myPlace, sharedPlaces: v.mySharedPlaces,
+      showResult(id, 'final', { series: v.series, spectator: !personal, place: v.myPlace, sharedPlaces: v.mySharedPlaces,
         prizeCh: v.myPrizeCh, entryCh: v.entryCh, podium: podium });
     }
     if ((personal && !v.myPrizeCh && wasSeen(id, 'bust')) ||
@@ -1022,6 +1044,10 @@
     var title = r.spectator ? t('sitgoFinished', 'The tournament is over') :
       tf('sitgoYouFinished', { place: placeText(r.place, r.sharedPlaces) }, 'You finished {place}');
     var dialog = modal('pokerSitGoResult', title, lines, r.spectator ? [back] : buttons);
+    if (r.series){
+      dialog.dataset.series = r.series.theme;
+      dialog.insertBefore(el('div', 'sitgo-cup-title', seriesTitle(r.series)), dialog.firstChild);
+    }
     var actions = dialog.lastChild;
     if (r.podium && r.podium.length){
       var list = el('div', 'sitgo-podium');

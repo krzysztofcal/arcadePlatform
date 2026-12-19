@@ -7,7 +7,7 @@ const RATE_LIMIT_PER_MIN = 20;
 const MAX_BODY = 1024;
 const PUBLIC_CODES = new Set([
   "invalid_request", "request_key_reused", "access_restricted", "not_enabled", "entry_not_found", "tournament_closed",
-  "tournament_on_hold", "already_registered", "already_playing", "insufficient_funds", "tournament_busy",
+  "qualification_required", "tournament_on_hold", "already_registered", "already_playing", "insufficient_funds", "tournament_busy",
 ]);
 
 // Per-user limit for POST before any transaction (fails open on a limiter error, like other poker endpoints).
