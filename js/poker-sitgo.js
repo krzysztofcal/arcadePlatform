@@ -125,8 +125,23 @@
     state.session += 1;
     if (countdownNode) countdownNode.hidden = true;
     state.ownerId = ownerId || null;
+    table.view = null;
+    table.ctx = {};
+    table.snapshotMs = 0;
+    table.seenEvents = {};
+    table.startChecked = null;
+    table.detailsFor = null;
+    table.prizesOpen = false;
+    if (table.bannerTimer) clearTimeout(table.bannerTimer);
+    if (table.root) {
+      table.root.line.setAttribute('aria-expanded', 'false');
+      renderTable();
+    }
+    var awards = document.getElementById('sitgoAwards');
+    if (awards) awards.remove();
     // A start prompt of the previous account is closed without running its action.
     var open = document.getElementById('pokerSitGoStart');
+    if (open && open.dispose) open.dispose();
     if (open && open.parentNode) open.parentNode.removeChild(open);
     var result = document.getElementById('pokerSitGoResult');
     if (result && result.dispose) result.dispose();
@@ -981,7 +996,10 @@
     var podium = (v.standings || []).filter(function(row){ return row.place <= 3 || row.prizeCh > 0; });
     if (!personal && !podium.length) return;
     markSeen(id, 'awards');
+    var session = state.session;
+    var owner = table.ctx.userId;
     function present(){
+      if (session !== state.session || owner !== table.ctx.userId) return;
       showResult(id, 'final', { series: v.series, spectator: !personal, place: v.myPlace, sharedPlaces: v.mySharedPlaces,
         prizeCh: v.myPrizeCh, entryCh: v.entryCh, podium: podium });
     }
@@ -1123,7 +1141,7 @@
       actions.appendChild(button);
     });
     dialog.appendChild(actions);
-    dialog.dispose = finish;
+    dialog.dispose = function(){ chosen = null; onDismiss = null; finish(); };
     dialog.addEventListener('close', finish);
     document.body.appendChild(dialog);
     if (native) {

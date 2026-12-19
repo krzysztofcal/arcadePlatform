@@ -13,7 +13,7 @@ function load({ lang = "en", fetchImpl } = {}) {
   };
   const context = { window, document: { hidden: false, getElementById: () => null, addEventListener() {} }, fetch: async (url, init) => { sent.push(JSON.parse(init.body || "null")); return fetchImpl(init); }, setInterval: () => 0, clearInterval() {}, setTimeout, Date, Math, JSON, Promise, Uint8Array };
   vm.runInNewContext(fs.readFileSync(new URL("../js/poker-sitgo.js", import.meta.url), "utf8"), context);
-  return { api: window.PokerSitGo, sent };
+  return { api: window.PokerSitGo, sent, context };
 }
 const iso = (ms) => new Date(ms).toISOString();
 const reply = (status, body) => ({ ok: status < 300, status, json: async () => body, headers: { get: () => null } });
@@ -116,4 +116,41 @@ test("lobby result history keeps the last settled result for the server's 24-hou
   const lastResult = { tournamentId: "past", settled: true, prizeCh: 210, finishedAt: iso(Date.now() - 12 * 3600000) };
   assert.equal(api.recentResult({ lastResult }), lastResult);
   assert.equal(api.recentResult({ lastResult: { ...lastResult, finishedAt: iso(Date.now() - 25 * 3600000) } }), null);
+});
+
+test("identity reset discards the ceremony and dialog even when the new viewer watches the same tournament", () => {
+  const { api, context } = load();
+  const nodes = new Map();
+  let present;
+  context.setTimeout = (fn, delay) => { if (delay === 2900) present = fn; };
+  context.window.requestAnimationFrame = () => {};
+  Object.assign(context.document, {
+    getElementById: id => nodes.get(id),
+    querySelector: () => null,
+    removeEventListener() {},
+    createElement: () => ({
+      appendChild() {}, insertBefore() {}, setAttribute() {}, addEventListener() {},
+      showModal() {}, close() {}, remove() { nodes.delete(this.id); }
+    }),
+    body: {
+      appendChild(node) { nodes.set(node.id, node); node.parentNode = this; },
+      removeChild(node) { node.remove(); }
+    }
+  });
+  const running = { tournamentId: "same", state: "RUNNING" };
+  const finished = { ...running, state: "FINISHED", myPlace: 1, myPrizeCh: 390, entryCh: 100,
+    standings: [{ seatNo: 1, place: 1, prizeCh: 390 }] };
+  api.applyTableView(running, { userId: "A" });
+  api.applyTableView(finished, { userId: "A" });
+  assert.ok(nodes.has("sitgoAwards"));
+  api.clearSummary("B");
+  assert.equal(api.isTournamentTable(), false);
+  assert.equal(nodes.has("sitgoAwards"), false);
+  api.applyTableView(running, { userId: "B" });
+  present();
+  assert.equal(nodes.has("pokerSitGoResult"), false);
+  api.applyTableView(finished, { userId: "B", effects: false });
+  assert.ok(nodes.has("pokerSitGoResult"));
+  api.clearSummary(null);
+  assert.equal(nodes.has("pokerSitGoResult"), false);
 });

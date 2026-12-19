@@ -8195,7 +8195,8 @@
     wsClient = null;
   }
 
-  function resetExitForIdentity(){
+  function resetExitForIdentity(ownerId){
+    window.PokerSitGo?.clearSummary?.(ownerId || null);
     leaveIntent = null;
     leaveNavigationStarted = false;
     if (!inactivityExit) return;
@@ -8228,7 +8229,7 @@
   function applyAuthenticatedPendingState(user, options){
     if (!user || String(user.id || '') !== state.currentUserId) clearTablePhotos();
     else interruptTablePhotoRead();
-    if (!user || String(user.id || '') !== String(state.currentUserId || '')) resetExitForIdentity();
+    if (!user || String(user.id || '') !== String(state.currentUserId || '')) resetExitForIdentity(user && user.id);
     heroLifecycleTransition = user && String(user.id || '') === state.currentUserId ? 'auth_pending_same_user' : 'auth_pending_identity';
     var preservingState = !!(user && state.mode === 'live' && state.hasAppliedAuthoritativeSnapshot
       && String(user.id || '') === state.currentUserId && state.tableId === tableId);
@@ -8268,7 +8269,7 @@
     var userChanged = !!(nextUserId && previousUserId && nextUserId !== previousUserId);
     if (!nextUserId || userChanged) clearTablePhotos();
     syncSocialPreferencesIdentity(nextUserId);
-    if (userChanged) { resetExitForIdentity(); clearRebuyOperation(); }
+    if (userChanged) { resetExitForIdentity(nextUserId); clearRebuyOperation(); }
     isGuestMode = false;
     currentGuestSession = null;
     clearGuestSession();

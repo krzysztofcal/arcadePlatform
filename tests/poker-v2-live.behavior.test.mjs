@@ -6170,11 +6170,15 @@ test('poker v2 shows the current slider amount on Bet/Raise buttons', async () =
 });
 
 test('poker v2 retains the active deal through same-user auth pending and reconnect but clears identity changes', async () => {
-  const harness = createHarness({ token: 'aaa.' + Buffer.from(JSON.stringify({ sub: 'user-1' })).toString('base64') + '.initial', authUser: { id: 'user-1' } });
+  const resets = [];
+  const sitgo = { clearSummary: id => resets.push(id), fetchSummary: async () => null,
+    applyTableView() {}, noteServerTime() {} };
+  const harness = createHarness({ sitgo, token: 'aaa.' + Buffer.from(JSON.stringify({ sub: 'user-1' })).toString('base64') + '.initial', authUser: { id: 'user-1' } });
   harness.fireDomContentLoaded();
   await harness.flush();
   await waitFor(() => harness.getCreateOptions() !== null);
   let ws = harness.getCreateOptions();
+  resets.length = 0; // Ignore initial sign-in.
   const dealt = amountSnapshot({ handId: 'hand-auth-deal', phase: 'TURN', board: [], potTotal: 20,
     actions: [], constraints: {}, stateVersion: 50, holeCards: ['3C', '7S'] });
   dealt.payload.public.betThisRoundByUserId = { 'user-1': 0 };
@@ -6200,8 +6204,10 @@ test('poker v2 retains the active deal through same-user auth pending and reconn
   ws = harness.getCreateOptions();
   ws.onSnapshot(dealt);
   await harness.flush();
+  assert.deepEqual(resets, []);
   harness.triggerAuthChange({ id: 'user-2' }, {});
   await harness.flush();
+  assert.deepEqual(resets, ['user-2']);
   assert.deepEqual(harness.getHeroCards(), [], 'different user clears the private deal');
   const transition = harness.logs.filter((log) => log.kind === 'poker_hero_card_presentation_changed').at(-1).data;
   assert.equal(transition.to, 'hidden');
