@@ -76,7 +76,7 @@ About a minute before the start, players in the Poker lobby or the Arcade Hub se
 
 ## OWNER product questions — recommended answers (all approved 2026-12-17)
 1. **How often**: every 10 minutes, all day. Alternative: every 15 or 30 minutes, or only in evening hours.
-2. **Registration**: opens 5 minutes before the start, closes at the start; unregistering before the start returns the entry in full.
+2. **Registration**: opens as soon as the next Classic edition is published and closes at its start. Withdrawing before the start refunds the full entry.
 3. **Entry and prizes**: entry **100 CH** (the lowest tier, so almost everyone can play); pool = 6 × entry = 600 CH; **1st 65% (390 CH), 2nd 35% (210 CH)**. A bot's entry comes from the existing bot bankroll and a bot's prize goes back to it. Alternative: a free tournament (freeroll) funded by the house with a smaller prize, or a guaranteed pool.
 4. **Speed**: starting stack 1,500 tournament chips, blinds start at 10/20 and rise every 3 minutes with gentle steps (no ante in V1); a typical tournament takes about 20–30 minutes (measured hand time on Production ≈ 41 s), with a hard limit of 40 minutes.
 5. **Leaving during the tournament**: the seat stays and the player is auto-folded until they come back or bust; leaving never returns the entry.
@@ -94,3 +94,15 @@ About a minute before the start, players in the Poker lobby or the Arcade Hub se
 - 65/35 for 6-max is common (some rooms 70/30).
 - 75 big blinds at the start is a classic turbo; hyper-turbos use ~25 BB and 2-minute levels.
 - Random prize multipliers (Spin & Go style) are deliberately excluded: Google Play already classifies the app as simulated gambling.
+
+## C1–C4 — OWNER scope after Stage review
+
+These decisions supersede older presentation notes. Keep the menu, all table tools and betting controls reachable. The compact header expands to show prizes and the blind schedule. Warn in the last 15 seconds of a level. Preserve the cash layout.
+Registration has two explicitly priced actions. Only register-and-join opens the table waiting room immediately. Entering again is free. Returning to the lobby retains the seat until explicit withdrawal or start. Display reserved players and spinning empty seats around the real dealer scene. No cards, cash commands or bot seats before start.
+Show registered players the last ten seconds with a pulse, ticks and a start cue. Keep cash actions accessible. Celebrate confirmed awards with coins, a podium and a breakdown of prize, entry and net. Handle ties, spectators, early busts, reduced motion and muted audio. Replay opens the next offer without charging. Additional cycles and themes belong to #1610 and #1609.
+
+## T014 — cash seats and tournament notices
+
+- A seated player choosing “Leave and go” waits for the server to accept Leave or report the cash seat gone. Keep the destination and block cash re-entry across repeated disconnects. After a lost reply, check the full seat snapshot and retry automatically at most once with the same request ID. If still seated after another lost reply, offer a manual retry or let the player stay (including dismissal). A failed runtime reload or detach after a committed Leave includes `leaveCommitted: true` in the command result and permits navigation. A rejected Leave before commit keeps the player at the cash table. The current hand may still need settlement before the wallet updates.
+- Poker Online resume and quick seating exclude tournament tables, including the seats of eliminated players. A separate cash seat remains resumable.
+- Waiting rooms show the countdown and occupancy without chip stacks. During play, keep five-second dealer announcements clear of the tool buttons and hide the banner between announcements.

@@ -752,6 +752,7 @@ const run = async () => {
 
     const candidateQuery = queries.find((q) => q.query.includes("t.buy_in = any($4::int[])"));
     assert.ok(candidateQuery, "must query candidate tables");
+    assert.match(candidateQuery.query, /t\.lifecycle_kind <> 'TOURNAMENT'/);
     assert.match(candidateQuery.query, /coalesce\(t\.is_single_player,\s*false\)\s*=\s*false/i);
   }
   {
@@ -910,12 +911,25 @@ const run = async () => {
     const db = new PGlite();
     const tableId = '00000000-0000-4000-8000-000000000001', ownerId = '00000000-0000-4000-8000-000000000004';
     try {
-      await db.exec(`create table poker_tables(id uuid, max_players int, buy_in int, stakes jsonb, status text, is_single_player boolean, created_by uuid, created_at timestamptz default now(), last_activity_at timestamptz);
+      await db.exec(`create table poker_tables(id uuid, max_players int, buy_in int, stakes jsonb, status text, is_single_player boolean, lifecycle_kind text not null default 'STANDARD', created_by uuid, created_at timestamptz default now(), last_activity_at timestamptz);
         create table poker_seats(table_id uuid, user_id uuid, status text, last_seen_at timestamptz, created_at timestamptz default now());
         create table poker_state(table_id uuid, state jsonb);
         insert into poker_tables(id,max_players,buy_in,stakes,status,is_single_player,created_by) values ('${tableId}',6,100,'{"sb":1,"bb":2}','OPEN',true,'${ownerId}');
         insert into poker_seats(table_id,user_id,status) values ('${tableId}','${ownerId}','ACTIVE');
         insert into poker_state values ('${tableId}','{}');`);
+      // The more recent tournament seat must never take precedence over a cash seat.
+      const cashId = '00000000-0000-4000-8000-000000000002';
+      await db.exec(`insert into poker_tables(id,max_players,buy_in,stakes,status,is_single_player,lifecycle_kind) values
+          ('${cashId}',6,100,'{"sb":1,"bb":2}','OPEN',false,'STANDARD'),
+          ('00000000-0000-4000-8000-000000000003',6,1500,'{"sb":10,"bb":20}','OPEN',false,'TOURNAMENT');
+        insert into poker_seats(table_id,user_id,status,last_seen_at)
+          select id,'${ownerId}','ACTIVE',case when lifecycle_kind='TOURNAMENT' then now() else now()-interval '1 minute' end
+          from poker_tables where not is_single_player;`);
+      const online = makeHandler({ mode: 'already_seated', queries: [], authenticatedUserId: ownerId,
+        activeSeatSql: async (sql, params) => (await db.query(sql, params)).rows });
+      const resume = await callQuickSeat(online, { buyIn: 100 });
+      assert.equal(resume.statusCode, 200);
+      assert.equal(JSON.parse(resume.body).tableId, cashId);
       for (const left of [false, true]) {
         await db.query('update poker_state set state=$1::jsonb', [JSON.stringify({ leftTableByUserId: { [ownerId]: left } })]);
         const queries = [], notifications = [];

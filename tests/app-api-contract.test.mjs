@@ -193,3 +193,97 @@ test('fold settlement keeps a single winning pot for installed clients and expos
   }
   assert.deepEqual(nextState.handSettlement.payouts, { a: 18, b: 4 });
 });
+
+test("Classic-only clients cannot mistake a simultaneous Cup registration for a refundable Classic seat", async () => {
+  const { fixture, U } = await import("./_setup/poker-tournament-fixture.mjs");
+  const { ensureNextSlot, readTournamentSummary, registerForTournament, unregisterFromTournament } =
+    await import("../netlify/functions/_shared/poker-tournaments.mjs");
+  const f = await fixture({ balance: 5000 });
+  try {
+    for (const migration of ["20261218000622_poker_special_cycle", "20261218002152_poker_event_calendar"]) {
+      await f.db.exec(await readFile(new URL("../supabase/migrations/" + migration + ".sql", import.meta.url), "utf8"));
+    }
+    const classic = await f.setOpenSlot(600);
+    const start = new Date(classic.slot_at).toISOString().slice(0, 16);
+    await f.db.query("update public.poker_tournaments set slot_at = date_trunc('minute',slot_at)");
+    const cup = { kind: "CUP_GOLD", name: "Gold Cup", enabled: true, theme: "royal", start, zone: "UTC",
+      repeat: "once", registrationMinutes: 30, entryCh: 2500, firstPercent: 70, qualifyingDays: 0 };
+    await f.db.query("update private.tournament_settings set event_calendar = $1::jsonb", [JSON.stringify([cup])]);
+    await f.run(tx => ensureNextSlot(tx));
+    const summary = n => f.run(tx => readTournamentSummary(tx, { userId: U(n) }));
+    const { next, events } = await summary(1);
+    assert.equal(next.entryCh, 100);
+    assert.equal(events.find(e => e.kind === cup.kind).slotAt, next.slotAt);
+    const buy = (n, extra) => f.run(tx => registerForTournament(tx, {
+      userId: U(n), slotAt: next.slotAt, requestKey: "same-start-" + n, ...extra
+    }, f.deps));
+    const entry = await buy(1, { kind: cup.kind, entryCh: 2500 });
+    const mine = (await summary(1)).me;
+    assert.equal(mine.balanceCh, 2500);
+    const offer = events.find(e => e.kind === cup.kind);
+    assert.equal(offer.series.name, "Gold Cup");
+    assert.equal(offer.entryCh, 2500);
+    assert.equal(offer.remaining, 24);
+    const { me: { waiting } } = await f.run(tx => readTournamentSummary(tx, { userId: U(1), waiting: true }));
+    assert.equal(waiting.tournamentId, entry.tournamentId);
+    assert.equal(waiting.seats, 6);
+    assert.equal(waiting.startingStack, 1500);
+    assert.deepEqual(waiting.players, [{ seatNo: 1, mine: true, avatar: { type: "default", variant: "default" } }]);
+    assert.equal(mine.registeredSlotAt, null);
+    assert.equal(mine.entryId, null);
+    assert.deepEqual(mine.registration, { kind: cup.kind, slotAt: next.slotAt, entryId: entry.entryId });
+    const withdraw = (n, entryId) => f.run(tx => unregisterFromTournament(tx, {
+      userId: U(n), requestKey: "legacy-unregister-" + n, entryId
+    }, f.deps));
+    await assert.rejects(withdraw(1, mine.entryId), { code: "invalid_request" });
+    const normal = await buy(2);
+    const legacy = (await summary(2)).me;
+    assert.equal(legacy.registeredSlotAt, next.slotAt);
+    assert.equal(legacy.entryId, normal.entryId);
+    await withdraw(2, legacy.entryId);
+    assert.equal(await f.bal(U(2)), 5000);
+    assert.equal(await f.bal(U(1)), 2500);
+    await withdraw(1, mine.registration.entryId);
+    assert.equal(await f.bal(U(1)), 5000);
+    assert.equal((await summary(1)).me.registration, null);
+  } finally { await f.db.close(); }
+});
+
+test('WS Leave keeps the rejection and signals a committed exit only after the authoritative write', async () => {
+  const { handleLeaveCommand } = await import('../ws-server/poker/handlers/leave.mjs');
+  for (const committed of [false, true]) {
+    const replies = [];
+    await handleLeaveCommand({
+      frame: { requestId: 'exit' }, connState: { session: { userId: 'player' } }, tableId: 'cash',
+      loadAuthoritativeLeaveExecutor: async () => async () => ({ ok: committed, code: 'state_invalid' }),
+      restoreTableFromPersisted: async () => ({ ok: false, code: 'restore_error' }),
+      sendCommandResult: (_ws, _conn, payload) => replies.push(payload)
+    });
+    assert.deepEqual(replies, [{ requestId: 'exit', tableId: 'cash', status: 'rejected',
+      reason: committed ? 'restore_error' : 'state_invalid', ...(committed ? { leaveCommitted: true } : {}) }]);
+  }
+});
+
+test('settled tournament snapshots include the seat awards and personal prize used by Android', async () => {
+  const { DEFAULT_TOURNAMENT_RULES } = await import('../shared/poker-domain/tournament.mjs');
+  const { createTournamentRuntime } = await import('../ws-server/poker/runtime/tournament-runtime.mjs');
+  const { registerTournamentTable, unregisterTournamentTable } = await import('../ws-server/poker/runtime/tournament-registry.mjs');
+  const { buildStateSnapshotPayload } = await import('../ws-server/poker/read-model/state-snapshot.mjs');
+  const runtime = createTournamentRuntime({ db: {}, tableManager: {} });
+  const series = { theme: 'royal', name: 'Gold Cup' };
+  const entries = [390, 210, 0, 0, 0, 0].map((prize_ch, i) => ({
+    user_id: 'p' + i, seat_no: i + 1, place: i + 1, shared_places: 1, prize_ch
+  }));
+  registerTournamentTable('cup', { tournamentId: 't', state: 'FINISHED', startedAtMs: Date.now(),
+    rules: { ...DEFAULT_TOURNAMENT_RULES, series }, entries });
+  try {
+    const { tournament } = buildStateSnapshotPayload({
+      tableSnapshot: { tableId: 'cup', seats: [] }, userId: 'p1', tournamentRuntime: runtime
+    });
+    assert.equal(tournament.entryCh, 100);
+    assert.deepEqual(tournament.series, series);
+    assert.deepEqual(tournament.levels, DEFAULT_TOURNAMENT_RULES.levels);
+    assert.equal(tournament.myPrizeCh, 210);
+    assert.deepEqual(tournament.standings[1], { seatNo: 2, place: 2, sharedPlaces: 1, prizeCh: 210 });
+  } finally { unregisterTournamentTable('cup'); }
+});

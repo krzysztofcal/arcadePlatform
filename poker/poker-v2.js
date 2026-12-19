@@ -15,6 +15,20 @@
   ];
   var tableThemeRequest = 0;
 
+  var renderedSeriesTheme = '';
+  function applySeriesTheme(series){
+    if (!series){
+      if (renderedSeriesTheme) applyTableTheme(resolveTableThemeId(state?.tableId));
+      renderedSeriesTheme = '';
+      return;
+    }
+    if (renderedSeriesTheme === series.theme) return;
+    var theme = { christmas: 'crimson-velvet', midnight: 'midnight-sapphire', royal: 'royal-gold', champions: 'emerald-palace' }[series.theme];
+    if (!theme) return;
+    renderedSeriesTheme = series.theme;
+    applyTableTheme(theme);
+  }
+
   function resolveTableThemeId(tableId){
     if (typeof tableId !== 'string' || !tableId.trim()) return 'classic-casino';
     tableId = tableId.trim(); // Match PokerWsClient's table identity normalization.
@@ -237,9 +251,15 @@
   var closedTableRedirectRemaining = 0;
   var closedTableRedirectReason = null;
   var authUnsubscribe = null;
-  var pendingLeaveRetryAfterReconnect = false;
-  var pendingLeaveNavigation = false;
-  var pendingLeaveDestination = '/poker/';
+  // The intent outlives the socket and the automatic retry budget.
+  var leaveIntent = null;
+  var leaveNavigationStarted = false;
+
+  // A snapshot can confirm Leave and open the reconnect gate in the same
+  // frame. Navigation does not stop that frame or later callbacks synchronously.
+  function leavingTable(){
+    return !!leaveIntent || leaveNavigationStarted;
+  }
   var leaveConfirmDestination = '/poker/';
   var leaveConfirmOpen = false;
   var autoRebuyConfirmOpen = false;
@@ -759,6 +779,10 @@
   }
 
   function tickClosedTableRedirect(){
+    if (document.getElementById('pokerSitGoResult') || document.getElementById('sitgoAwards')){
+      closedTableRedirectTimer = window.setTimeout(tickClosedTableRedirect, 1000);
+      return;
+    }
     clearClosedTableRedirectTimer();
     if (closedTableRedirectRemaining <= 1) {
       closedTableRedirectRemaining = 0;
@@ -837,7 +861,12 @@
 
   function syncClosedTableRedirectFromSignal(reason){
     if (!isClosedTableSignal(reason)) return false;
-    startClosedTableRedirect(normalizeSignalCode(reason));
+    var code = normalizeSignalCode(reason);
+    if (leaveIntent && leaveIntent.tournament && (code === 'table_closed' || code === 'table_not_open')){
+      navigateAfterLeave();
+      return true;
+    }
+    startClosedTableRedirect(code);
     return true;
   }
 
@@ -1255,6 +1284,7 @@
 
   function formatViewOnlyNotice(viewState){
     if (!viewState || viewState.reason === 'removed_for_inactivity') return '';
+    if (viewState.reason === 'tournament_spectator') return t('sitgoSpectator', 'Watching tournament');
     if (!viewState.reason || viewState.reason === 'buy_in_tier_locked'){
       return formatTierLockedMessage(viewState, true);
     }
@@ -2619,7 +2649,7 @@
       || Array.isArray(payload.authoritativeMembers) || Array.isArray(publicObj.seats);
     var currentParticipation = handBetsField.present ? handBetsField.value : state.betThisRoundByUserId;
     // Ownership plus same-hand participation outrank an incomplete public projection.
-    if (seatProjectionPresent && !pendingLeaveNavigation && previousCardSeat
+    if (seatProjectionPresent && !leaveIntent && previousCardSeat
       && (handObj.handId == null || handObj.handId === previousHandId)
       && ['PREFLOP', 'FLOP', 'TURN', 'RIVER', 'SHOWDOWN'].indexOf(handObj.status || state.phase) !== -1
       && isObject(currentParticipation) && hasOwn(currentParticipation, state.currentUserId)
@@ -2841,15 +2871,13 @@
       state.statusText = LIVE_STATUS_COPY.live;
       if (!autoJoinErrorActive) state.errorText = '';
     }
-    if (pendingLeaveNavigation && !hasRenderableCurrentSeat()){
-      pendingLeaveRetryAfterReconnect = false;
-      pendingLeaveNavigation = false;
-      navigateAfterLeave();
-      return;
-    }
-    if (pendingLeaveNavigation && pendingLeaveRetryAfterReconnect && hasRenderableCurrentSeat() && isWsReady()){
-      pendingLeaveRetryAfterReconnect = false;
-      leaveAndReturnToLobby();
+    if (leaveIntent && authoritativeFull && !inactivityExit){
+      if ((seatProjectionPresent && !hasRenderableCurrentSeat()) || isClosedTableStatus(state.tableStatus)){
+        navigateAfterLeave();
+      } else if (seatProjectionPresent && leaveIntent.phase === 'checking' && isWsReady()){
+        if (leaveIntent.attempts < 2) sendLeaveIntent(leaveIntent);
+        else offerLeaveRetry(leaveIntent);
+      }
     }
   }
 
@@ -3018,7 +3046,7 @@
       if (recoveredSource === 'auto') showAutoRebuyFeedback(currentTableBuyIn());
       return true;
     }
-    if (rebuyOperation.phase === 'pending' && rebuyOperation.resumeAttempted !== true
+    if (!leavingTable() && rebuyOperation.phase === 'pending' && rebuyOperation.resumeAttempted !== true
       && status === 'OUT_OF_CHIPS' && stack === 0 && state.playerState.canRebuy === true){
       rebuyOperation.resumeAttempted = true;
       persistPendingRebuy();
@@ -3857,7 +3885,7 @@
 
   function getDisplayName(seat){
     if (!seat) return 'Open seat';
-    if (isCurrentUserSeat(seat)) return 'You';
+    if (isCurrentUserSeat(seat)) return state.currentUserId === 'waiting-self' ? t('sitgoYou', 'You') : 'You';
     return seat.displayName || (seat.isBot ? 'Bot' : shortId(seat.userId)) || 'Player';
   }
 
@@ -3973,7 +4001,7 @@
   }
 
   function reconcileTablePhotos(force){
-    if (seatPhotosDisabled || pendingLeaveNavigation || !state.currentUserId || isGuestMode || state.mode !== 'live'
+    if (seatPhotosDisabled || leaveIntent || !state.currentUserId || isGuestMode || state.mode !== 'live'
       || !state.tableId || isClosedTableStatus(state.tableStatus) || /EJECTION_PENDING|REMOVED/.test(currentPlayerStatus())) {
       clearTablePhotos();
       return;
@@ -4912,6 +4940,7 @@
     bet: { cues: ['chips_bet_1', 'chips_bet_2'], gapMs: 50 },
     allin: { cues: ['chips_allin'], gapMs: 50 },
     pot: { cues: ['chips_pot_1', 'chips_pot_2'], gapMs: 250 },
+    tournamentAward: { cues: ['tournament_fanfare'], gapMs: 2000 },
     payout: { cues: ['chips_payout'], gapMs: 140, settlement: true },
     win: { cues: ['chips_win'], gapMs: 2000, settlement: true },
     // #1146 PR4: English dealer voice. One line at a time natively; a newer line replaces an older one.
@@ -4920,12 +4949,19 @@
     dealerFlop: { cues: ['dealer_flop'], gapMs: 1000, voice: true },
     dealerTurn: { cues: ['dealer_turn'], gapMs: 1000, voice: true },
     dealerRiver: { cues: ['dealer_river'], gapMs: 1000, voice: true },
-    dealerAllIn: { cues: ['dealer_all_in'], gapMs: 4000, voice: true }
+    dealerAllIn: { cues: ['dealer_all_in'], gapMs: 4000, voice: true },
+    dealerBlindsUp: { cues: ['dealer_blinds_up'], gapMs: 1000, voice: true },
+    dealerBubble: { cues: ['dealer_bubble'], gapMs: 1000, voice: true },
+    dealerHeadsUp: { cues: ['dealer_heads_up'], gapMs: 1000, voice: true },
+    dealerWelcome: { cues: ['dealer_welcome'], gapMs: 2000, voice: true },
+    dealerTen: { cues: ['dealer_ten'], gapMs: 2000, voice: true },
+    dealerPlay: { cues: ['dealer_play'], gapMs: 2000, voice: true },
+    dealerWinner: { cues: ['dealer_winner'], gapMs: 1000, voice: true }
   };
   var DEALER_STREET = { 0: 'dealerFlop', 3: 'dealerTurn', 4: 'dealerRiver' };
   var tableCueAt = {};
   var tableCueTurn = {};
-  // Pending cues die with their visuals: clearCardFx() (status change, hide, new hand) cancels all of
+  // Pending hand cues die with their visuals. A new hand, status change or hide cancels all of
   // them; settlement cues also follow the settlement animation's own generation.
   var tableCueGeneration = 0;
 
@@ -4940,12 +4976,42 @@
     if (audio && typeof audio.preload === 'function') audio.preload(Object.keys(TABLE_CUES).reduce(function(all, kind){ return all.concat(TABLE_CUES[kind].cues); }, []));
   }
 
+  // Tournament announcements belong to the table and survive a new hand. Android replaces
+  // the current voice on every voice call. Allow 1200 ms for speech plus 400 ms for decoding.
+  var tournamentVoices = [];
+  var tournamentVoiceTimer = null;
+
+  function clearTournamentVoices(){
+    window.clearTimeout(tournamentVoiceTimer);
+    tournamentVoiceTimer = null;
+    tournamentVoices.length = 0;
+  }
+
+  function playNextTournamentVoice(){
+    tournamentVoiceTimer = null;
+    var audio = tableAudio();
+    if (!tournamentVoices.length) return;
+    if (!audio || typeof audio.voice !== 'function' || document.hidden || state.reconnectGate || !state.wsReady){
+      clearTournamentVoices();
+      return;
+    }
+    audio.voice(tournamentVoices.shift());
+    tournamentVoiceTimer = window.setTimeout(playNextTournamentVoice, 1600);
+  }
+
+  function queueTournamentVoice(kind){
+    if (!tableAudio() || document.hidden || state.reconnectGate || !state.wsReady) return;
+    // applyTableEvent already rejects stale events and duplicate event IDs.
+    tournamentVoices.push(TABLE_CUES[kind].cues[0]);
+    if (tournamentVoiceTimer === null) playNextTournamentVoice();
+  }
+
   // Schedules one cue in step with its visual. Repeats of a kind closer than its gap are dropped and
   // variants alternate; a cue whose hand or table is gone by then stays silent.
   function playTableCue(kind, delayMs){
     var audio = tableAudio();
     var spec = TABLE_CUES[kind];
-    if (!audio || !spec) return;
+    if (!audio || !spec || (spec.voice && !delayMs && tournamentVoiceTimer !== null)) return;
     var delay = Math.max(0, delayMs || 0);
     var at = Date.now() + delay;
     if (tableCueAt[kind] != null && Math.abs(at - tableCueAt[kind]) < spec.gapMs) return;
@@ -4960,7 +5026,7 @@
       if (generation !== tableCueGeneration || (spec.settlement && settlementGeneration !== settlementAnimationGeneration)) return;
       if (state.handId !== handId || state.tableId !== cueTableId || state.reconnectGate || document.hidden) return;
       if (!spec.voice) audio.play(cue);
-      else if (typeof audio.voice === 'function') audio.voice(cue);
+      else if (tournamentVoiceTimer === null && typeof audio.voice === 'function') audio.voice(cue);
     };
     if (delay) window.setTimeout(fire, delay);
     else fire();
@@ -5079,6 +5145,11 @@
 
   // keepCues: only the visuals go (reduced motion switched on); scheduled sounds stay eligible.
   function clearCardFx(resetClaims, keepCues){
+    if (!keepCues) clearTournamentVoices();
+    clearHandFx(resetClaims, keepCues);
+  }
+
+  function clearHandFx(resetClaims, keepCues){
     if (!keepCues) tableCueGeneration += 1;
     cardFxTimers.forEach(function(timer){ window.clearTimeout(timer); });
     cardFxTimers = [];
@@ -5090,7 +5161,7 @@
   function claimCardTransitions(previous, next, eligible){
     var key = JSON.stringify([next.tableId, next.viewerId, next.viewerSeat, next.handId]);
     if (key !== cardFxClaims.key){
-      clearCardFx(true);
+      clearHandFx(true);
       cardFxClaims.key = key;
     }
     var transitions = [];
@@ -5801,7 +5872,7 @@
 
       var name = document.createElement('div');
       name.className = 'poker-seat-name';
-      name.textContent = seat ? getDisplayName(seat) : 'Seat ' + String(i + offset);
+      name.textContent = seat ? getDisplayName(seat) : (state.currentUserId === 'waiting-self' ? t('sitgoOpenSeat', 'Open') : 'Seat ' + String(i + offset));
 
       placeSeatNode(avatar,hud,hud.config.avatar,hud.avatarSize,hud.avatarSize);
       hud.portrait.appendChild(avatar);
@@ -6165,6 +6236,7 @@
 
   function renderRebuyPanel(){
     if (!els.rebuyPanel) return;
+    if (leavingTable()) { els.rebuyPanel.hidden = true; return; }
     renderAutoRebuyCopy();
     var playerState = state.playerState || null;
     var outOfChips = !!playerState && playerState.status === 'OUT_OF_CHIPS';
@@ -6805,6 +6877,7 @@
     positionCelebration();
     refreshCelebrationPreview();
     fitTableScene();
+    if (state.tournament && window.PokerSitGo) window.PokerSitGo.positionTools?.();
     if (els.handInfoPanel && !els.handInfoPanel.hidden) updateHandInfoPanelBounds();
   }
 
@@ -6924,7 +6997,7 @@
   }
 
   function resumePendingJoinOperation(){
-    if (inactivityExit || isViewOnlyMode()) return false;
+    if (leavingTable() || inactivityExit || isViewOnlyMode()) return false;
     if (!isGuestMode && state.reconnectGate) return false;
     if (!isGuestMode && !state.hasAppliedAuthoritativeSnapshot) return false;
     if (isGuestMode && isJoinOperationPending()) return true;
@@ -6949,8 +7022,6 @@
     if (!wsClient || typeof wsClient.sendLeaveQueued !== 'function' || !isWsReady()) return false;
     clearRebuyOperation();
     wsClient.sendLeaveQueued({ tableId: state.tableId });
-    pendingLeaveRetryAfterReconnect = false;
-    pendingLeaveNavigation = false;
     state.statusText = 'Leaving...';
     renderInfoPanel();
     navigateAfterLeave();
@@ -7090,7 +7161,7 @@
   }
 
   function autoJoinSeat(){
-    if (inactivityExit || isViewOnlyMode()) return;
+    if (leavingTable() || inactivityExit || isViewOnlyMode()) return;
     if (!isGuestMode && !state.hasAppliedAuthoritativeSnapshot) return;
     if (!isGuestMode && state.reconnectGate) return;
     if (!shouldAutoJoin) return;
@@ -7134,7 +7205,7 @@
   }
 
   function rejoinSeatAfterReconnect(){
-    if (inactivityExit || isViewOnlyMode()) return false;
+    if (leavingTable() || inactivityExit || isViewOnlyMode()) return false;
     if (isGuestMode) return false;
     if (state.reconnectGate) return false;
     if (!Number.isInteger(reconnectSeatNo) || reconnectSeatNo < 1) return false;
@@ -7451,8 +7522,9 @@
   }
 
   function navigateAfterLeave(){
-    var destination = pendingLeaveDestination || '/poker/';
-    pendingLeaveDestination = '/poker/';
+    leaveNavigationStarted = true;
+    var destination = leaveIntent.destination;
+    leaveIntent = null;
     navigateToDestination(destination);
   }
 
@@ -7463,73 +7535,121 @@
 
   function isRetryableLeaveError(error){
     var code = error && (error.code || error.message) ? String(error.code || error.message) : '';
-    return code === 'STALE_SESSION' || code === 'session_rebound' || code === 'ws_closed' || code === 'timeout' || code === 'ws_unavailable';
+    return code === 'STALE_SESSION' || code === 'session_rebound' || code === 'ws_closed' || code === 'timeout' || code === 'ws_unavailable' || code === 'request_pending'
+      || code === 'restore_error' || code === 'authoritative_state_invalid';
   }
 
   // #797 Q12: the player's tournament started while they sit here.
   var sitgoCheckedGen = 0;
-  function handleTournamentStarted(payload){
-    if (!window.PokerSitGo || !payload || !payload.tableId || payload.tableId === state.tableId) return;
+  function handleTournamentStarted(payload, recovery){
+    if (leavingTable() || !window.PokerSitGo || !payload || !payload.tableId || payload.tableId === state.tableId) return;
     window.PokerSitGo.promptTournamentStart(payload, {
+      recovery: !!recovery,
       currentTableId: state.tableId,
       isSeatedAtCashTable: function(){ return !!deriveCurrentSeat() && !state.tournament; },
-      leaveThen: function(url){ leaveAndReturnToLobby(url); }
+      leaveThen: function(url){ leaveAndReturnToLobby(url, payload); }
     });
   }
 
   // No replay of tournament_started after a reconnect: the summary's me.activeTournament is the source.
-  function checkActiveTournament(){
+  function checkActiveTournament(gen){
     if (!window.PokerSitGo) return;
-    window.PokerSitGo.fetchSummary().then(function(summary){
-      var active = summary && summary.me && summary.me.activeTournament;
-      if (active && active.tableId) handleTournamentStarted({ tournamentId: active.id, tableId: active.tableId });
-    }).catch(function(){});
+    var owner = state.currentUserId;
+    function current(){
+      return gen === liveModeGeneration && owner && state.currentUserId === owner &&
+        !isGuestMode && !state.tournament && !leavingTable();
+    }
+    function refresh(){
+      if (!current()) return;
+      window.PokerSitGo.fetchSummary().then(function(summary){
+        if (!current()) return;
+        var active = summary && summary.me && summary.me.activeTournament;
+        if (active && active.tableId) handleTournamentStarted({ tournamentId: active.id, tableId: active.tableId }, true);
+      }).catch(function(){});
+    }
+    window.PokerSitGo.enableCashCountdown?.(refresh);
+    refresh();
   }
 
-  function leaveAndReturnToLobby(destination){
-    if (guestReplayPending) return Promise.resolve(null);
-    if (isGuestMode && (guestReplayFailed || !isWsReady()) && !inactivityExit){
+  function leaveAndReturnToLobby(destination, tournament){
+    if (guestReplayPending || leavingTable() || inactivityExit) return Promise.resolve(null);
+    if (isGuestMode && (guestReplayFailed || !isWsReady())){
       navigateToLobby();
       return Promise.resolve(null);
     }
-    if (inactivityExit) return Promise.resolve(null);
     if (spectatorJoinIntroActive) cancelSpectatorJoinIntro(false);
     clearHeroGiftDemo();
-    var leaveDestination = destination == null
-      ? (pendingLeaveNavigation ? pendingLeaveDestination : '/poker/')
-      : normalizeLeaveDestination(destination);
-    if (!pendingLeaveNavigation) window.PokerEvents?.('poker_leave');
-    pendingLeaveDestination = leaveDestination;
+    window.PokerEvents?.('poker_leave');
+    leaveIntent = {
+      destination: normalizeLeaveDestination(destination),
+      tournament: tournament || null,
+      requestId: 'leave_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10),
+      attempts: 0,
+      phase: 'sending'
+    };
     clearRebuyOperation();
-    pendingLeaveNavigation = true;
+    renderRebuyPanel();
     clearTablePhotos();
     try {
-      if (queueLeaveAndNavigateImmediately()) return Promise.resolve({ ok: true, queued: true });
+      // Only a normal return to the lobby may use fire-and-forget Leave.
+      if (!tournament && queueLeaveAndNavigateImmediately()) return Promise.resolve({ ok: true, queued: true });
     } catch (_err){}
-    return sendCommand('sendLeave', { tableId: state.tableId }).then(function(){
-      pendingLeaveRetryAfterReconnect = false;
-      pendingLeaveNavigation = false;
+    return sendLeaveIntent(leaveIntent);
+  }
+
+  function sendLeaveIntent(intent){
+    intent.phase = 'sending';
+    intent.attempts += 1;
+    return sendCommand('sendLeave', { tableId: state.tableId }, intent.requestId).then(function(){
+      if (leaveIntent !== intent) return;
       state.statusText = 'Leave accepted';
       renderInfoPanel();
       navigateAfterLeave();
     }).catch(function(err){
-      if (isRetryableLeaveError(err) && currentAccessToken && !pendingLeaveRetryAfterReconnect){
-        pendingLeaveRetryAfterReconnect = true;
+      if (leaveIntent !== intent) return;
+      if (isRetryableLeaveError(err) && !isGuestMode){
+        // A transport failure says nothing about whether Leave committed.
+        // Reconcile on a fresh full seat projection, even after the last retry.
+        intent.phase = 'checking';
         state.statusText = LIVE_STATUS_COPY.connecting;
         renderInfoPanel();
-        restartLiveMode(currentAccessToken);
+        if (currentAccessToken) restartLiveMode(currentAccessToken);
         return;
       }
-      pendingLeaveRetryAfterReconnect = false;
-      pendingLeaveNavigation = false;
-      pendingLeaveDestination = '/poker/';
+      leaveIntent = null;
+      renderRebuyPanel();
       setError(err && err.message ? err.message : 'Failed to leave');
       reconcileTablePhotos();
     });
   }
 
+  function offerLeaveRetry(intent){
+    if (!intent.tournament){
+      leaveIntent = null;
+      renderRebuyPanel();
+      setError('Failed to leave');
+      reconcileTablePhotos();
+      return;
+    }
+    // Still seated after two attempts. Wait for a user decision or a later
+    // authoritative removal. Never turn repeated snapshots into more commands.
+    intent.phase = 'manual';
+    window.PokerSitGo.promptTournamentStart(intent.tournament, {
+      recovery: true, retry: true, currentTableId: state.tableId,
+      leaveThen: function(){
+        if (leaveIntent === intent && intent.phase === 'manual') sendLeaveIntent(intent);
+      },
+      stay: function(){
+        if (leaveIntent !== intent || intent.phase !== 'manual') return;
+        leaveIntent = null;
+        renderRebuyPanel();
+        reconcileTablePhotos();
+      }
+    });
+  }
+
   function replayGuest(){
-    if (guestReplayPending || guestReplayFailed || pendingLeaveNavigation || !currentGuestSession ||
+    if (guestReplayPending || guestReplayFailed || leaveIntent || !currentGuestSession ||
         !isWsReady() || state.reconnectGate || currentPlayerStatus() !== 'OUT_OF_CHIPS') return;
     var generation = liveModeGeneration;
     var session = currentGuestSession;
@@ -7562,7 +7682,7 @@
   }
 
   function requestManualRebuy(source){
-    if (inactivityExit) return false;
+    if (leavingTable() || inactivityExit) return false;
     if (isGuestMode){
       if (source !== 'auto') return replayGuest();
       return;
@@ -7600,7 +7720,8 @@
   }
 
   function maybeTriggerAutoRebuy(){
-    if (isGuestMode) return;
+    // The first recovery frame can report a bust before it reconciles a lost Leave.
+    if (leavingTable() || isGuestMode) return;
     var playerState = state.playerState || null;
     if (!rebuyOperation) rebuyOperation = loadPendingRebuy();
     if (!isAutoRebuyEnabled()) return;
@@ -7720,7 +7841,7 @@
       handleAction('FOLD');
     });
     function handleManualJoinClick(){
-      if (isViewOnlyMode()) return;
+      if (leavingTable() || isViewOnlyMode()) return;
       if (isJoinOperationPending() || joinOperation.phase === 'active') return;
       if (spectatorJoinIntroActive) {
         cancelSpectatorJoinIntro(true);
@@ -7980,6 +8101,40 @@
     els.amountInputWrap = document.getElementById('pokerV2AmountInputWrap');
   }
 
+  // Reuse live geometry, avatar projection and hero rotation, with local seat
+  // labels only. No WS commands, cards or actions are bound in the waiting room.
+  function startWaitingRoom(){
+    function clearRoom(){
+      window.removeEventListener('resize', paint);
+      state = createEmptyLiveState(null, null);
+      applySeriesTheme(null);
+      paint();
+    }
+    function draw(room){
+      applySeriesTheme(room.series);
+      state = createEmptyLiveState(null, 'waiting-self');
+      state.maxSeats = room.seats;
+      state.seats = room.players.map(function(player){
+        var id = player.mine ? 'waiting-self' : 'waiting-' + player.seatNo;
+        if (player.mine) state.youSeat = player.seatNo;
+        state.stacks[id] = room.startingStack;
+        return { userId: id, seatNo: player.seatNo, status: 'ACTIVE', stack: room.startingStack,
+          profile: { avatar: player.avatar }, displayName: t('sitgoPlayer', 'Player') + ' ' + player.seatNo };
+      });
+      paint();
+    }
+    function paint(){
+      fitTableScene();
+      renderSeats();
+      renderSeatChips();
+    }
+    state = createEmptyLiveState(null, null);
+    window.PokerSitGo.mountWaitingRoom(draw, clearRoom);
+    window.addEventListener('resize', paint);
+    paint();
+    markBootReady();
+  }
+
   function startDemoMode(){
     viewOnlyAccess = null;
     startTurnClock();
@@ -8063,7 +8218,19 @@
     wsClient = null;
   }
 
-  function resetInactivityExitForIdentity(){
+  // Both table modes invalidate private state synchronously, before any token lookup.
+  var sitGoOwner;
+  function syncSitGoIdentity(ownerId){
+    var next = ownerId || null;
+    if (sitGoOwner === next) return;
+    sitGoOwner = next;
+    window.PokerSitGo?.clearSummary?.(next);
+  }
+
+  function resetExitForIdentity(ownerId){
+    syncSitGoIdentity(ownerId);
+    leaveIntent = null;
+    leaveNavigationStarted = false;
     if (!inactivityExit) return;
     inactivityExit = null;
     // Clear the old identity's sticky countdown before technical teardown.
@@ -8076,7 +8243,7 @@
   function applySignedOutState(){
     viewOnlyAccess = null;
     clearTablePhotos();
-    resetInactivityExitForIdentity();
+    resetExitForIdentity();
     lastKnownCurrentSeatNo = null;
     heroLifecycleTransition = 'signed_out';
     syncSocialPreferencesIdentity(null);
@@ -8094,7 +8261,7 @@
   function applyAuthenticatedPendingState(user, options){
     if (!user || String(user.id || '') !== state.currentUserId) clearTablePhotos();
     else interruptTablePhotoRead();
-    if (!user || String(user.id || '') !== String(state.currentUserId || '')) resetInactivityExitForIdentity();
+    if (!user || String(user.id || '') !== String(state.currentUserId || '')) resetExitForIdentity(user && user.id);
     heroLifecycleTransition = user && String(user.id || '') === state.currentUserId ? 'auth_pending_same_user' : 'auth_pending_identity';
     var preservingState = !!(user && state.mode === 'live' && state.hasAppliedAuthoritativeSnapshot
       && String(user.id || '') === state.currentUserId && state.tableId === tableId);
@@ -8130,11 +8297,12 @@
       return;
     }
     var nextUserId = getUserIdFromToken(token);
+    if (nextUserId) syncSitGoIdentity(nextUserId);
     var previousUserId = state && state.currentUserId ? String(state.currentUserId) : getUserIdFromToken(currentAccessToken);
     var userChanged = !!(nextUserId && previousUserId && nextUserId !== previousUserId);
     if (!nextUserId || userChanged) clearTablePhotos();
     syncSocialPreferencesIdentity(nextUserId);
-    if (userChanged) { resetInactivityExitForIdentity(); clearRebuyOperation(); }
+    if (userChanged) { resetExitForIdentity(nextUserId); clearRebuyOperation(); }
     isGuestMode = false;
     currentGuestSession = null;
     clearGuestSession();
@@ -8238,14 +8406,16 @@
       var wasOut = currentPlayerStatus() === 'OUT_OF_CHIPS';
       mergeSnapshot(payload, frame);
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'tournament')){
+        if (state.tournament && state.tournament.tournamentId !== payload.tournament?.tournamentId) clearTournamentVoices();
         state.tournament = payload.tournament || null;
-        if (window.PokerSitGo) window.PokerSitGo.applyTableView(state.tournament, { userId: state.currentUserId }, snapshot && snapshot.ts);
+        applySeriesTheme(state.tournament?.series);
+        if (window.PokerSitGo) window.PokerSitGo.applyTableView(state.tournament, { userId: state.currentUserId, tableId: state.tableId, announce: queueTournamentVoice, effects: socialPreferences.celebrationsEnabled, cue: playTableCue }, snapshot && snapshot.ts);
       }
       if (window.PokerSitGo && snapshot && snapshot.ts) window.PokerSitGo.noteServerTime(snapshot.ts, 0, true);
       // #797: after a full snapshot at a cash table (first one and after reconnects) look for a running tournament.
-      if (authoritativeSnapshot && !state.tournament && !isGuestMode && sitgoCheckedGen !== gen) {
+      if (authoritativeSnapshot && !state.tournament && !isGuestMode && (sitgoCheckedGen !== gen || state.reconnectGate)) {
         sitgoCheckedGen = gen;
-        checkActiveTournament();
+        checkActiveTournament(gen);
       }
       if (!wasOut && currentPlayerStatus() === 'OUT_OF_CHIPS') window.PokerEvents?.('poker_bust');
       if (authoritativeSnapshot) suppressSettlementAnimationUntilAuthoritativeSnapshot = false;
@@ -8268,10 +8438,6 @@
             state.statusText = LIVE_STATUS_COPY.live;
             state.errorText = '';
           }
-        }
-        if (pendingLeaveRetryAfterReconnect){
-          leaveAndReturnToLobby();
-          return;
         }
         if (!resumePendingJoinOperation() && !rejoinSeatAfterReconnect()) autoJoinSeat();
       }
@@ -8299,7 +8465,10 @@
       onTournament: function(frame){
         if (gen !== liveModeGeneration || !window.PokerSitGo || !frame) return;
         if (frame.type === 'tournament_event'){
-          if (state.tournament && frame.payload && frame.payload.tournamentId === state.tournament.tournamentId) window.PokerSitGo.applyTableEvent(frame.payload, frame.ts);
+          if (state.tournament && frame.payload && frame.payload.tournamentId === state.tournament.tournamentId) {
+            var dealerCue = window.PokerSitGo.applyTableEvent(frame.payload, frame.ts);
+            if (dealerCue) queueTournamentVoice(dealerCue);
+          }
           return;
         }
         if (frame.type === 'tournament_started') handleTournamentStarted(frame.payload);
@@ -8347,8 +8516,10 @@
           state.statusText = LIVE_STATUS_COPY.live;
           state.errorText = '';
           render();
-          if (pendingLeaveRetryAfterReconnect){
-            if (!state.reconnectGate) leaveAndReturnToLobby();
+          // Ordinary Leave may have been clicked before the first connection.
+          if (leaveIntent && !leaveIntent.tournament && leaveIntent.phase === 'checking'
+              && !state.reconnectGate && leaveIntent.attempts < 2){
+            sendLeaveIntent(leaveIntent);
             return;
           }
           if (isGuestMode){
@@ -8438,7 +8609,7 @@
           applySignedOutState();
           return;
         }
-        if (info && info.code === 'STALE_SESSION' && currentAccessToken && pendingLeaveRetryAfterReconnect){
+        if (info && info.code === 'STALE_SESSION' && currentAccessToken && leaveIntent && leaveIntent.phase === 'checking'){
           restartLiveMode(currentAccessToken);
           return;
         }
@@ -8479,12 +8650,48 @@
     turnClockTimer = null;
   }
 
-  function bindAuthLifecycle(){
+  // Subscribe before reading the initial session in either mode. A newer
+  // auth event wins over late token/user lookups. A room belongs to one owner
+  // for its entire lifetime and is disposed by clearSummary on a switch.
+  function beginAuthLifecycle(waiting, guestSessionCandidate){
+    var generation = ++authLifecycleGeneration;
+    var entered = false;
+    function enterRoom(owner){
+      if (entered) return;
+      entered = true;
+      if (!owner) { navigateToLobby(); return; }
+      startWaitingRoom();
+    }
+    bindAuthLifecycle(waiting ? enterRoom : null);
+    var hasAuth = !!getAuthApi();
+    var initial = hasAuth ? resolveInitialIdentity() : getAccessToken();
+    initial.then(function(value){
+      if (generation !== authLifecycleGeneration) return;
+      var identity = hasAuth ? value : { token: value || null, user: null };
+      var owner = identity.user && identity.user.id || getUserIdFromToken(identity.token);
+      syncSitGoIdentity(owner);
+      if (waiting) enterRoom(owner);
+      else applyInitialIdentity(identity, guestSessionCandidate);
+    }).catch(function(){
+      if (generation !== authLifecycleGeneration) return;
+      if (waiting) { navigateToLobby(); return; }
+      applySignedOutState();
+      startAuthWatch();
+    });
+  }
+
+  function bindAuthLifecycle(enterRoom){
     var authApi = getAuthApi();
     if (!authApi || typeof authApi.onAuthChange !== 'function') return;
     authUnsubscribe = authApi.onAuthChange(function(_event, user, session){
       heroLifecycleTransition = _event || 'auth_change';
       var lifecycleGeneration = ++authLifecycleGeneration;
+      var owner = _event === 'SIGNED_OUT' || _event === 'PASSWORD_RECOVERY' ? null : user && user.id;
+      syncSitGoIdentity(owner);
+      if (enterRoom){
+        enterRoom(owner);
+        return;
+      }
       var tokenPromise = typeof session === 'undefined'
         ? getAccessToken()
         : Promise.resolve(getAuthSessionToken(session));
@@ -8550,6 +8757,10 @@
     selectElements();
     preloadTableCues();
     applyTableTheme(resolveTableThemeId(tableId));
+    if (!tableId && searchParams && searchParams.get('waiting') === '1' && window.PokerSitGo) {
+      beginAuthLifecycle(true);
+      return;
+    }
     if (els.sceneViewport && typeof window.ResizeObserver === 'function'){
       new window.ResizeObserver(scheduleLayoutPresentationRefresh).observe(els.sceneViewport);
     }
@@ -8582,17 +8793,7 @@
       startDemoMode();
       return;
     }
-    var initialIdentityGeneration = ++authLifecycleGeneration;
-    bindAuthLifecycle();
-    var identityPromise = getAuthApi() ? resolveInitialIdentity() : getAccessToken();
-    identityPromise.then(function(identity){
-      if (initialIdentityGeneration !== authLifecycleGeneration) return;
-      applyInitialIdentity(getAuthApi() ? identity : { token: identity || null, user: null }, guestSessionCandidate);
-    }).catch(function(){
-      if (initialIdentityGeneration !== authLifecycleGeneration) return;
-      applySignedOutState();
-      startAuthWatch();
-    });
+    beginAuthLifecycle(false, guestSessionCandidate);
   }
 
   window.__PokerV2 = {

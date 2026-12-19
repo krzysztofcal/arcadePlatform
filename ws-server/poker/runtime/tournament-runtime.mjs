@@ -93,7 +93,7 @@ export function createTournamentRuntime({
     const info = tournamentTableInfo(tableId);
     if (!info?.rules) return null;
     // The level of the hand being played (set when the hand started), never a level that begins mid-hand.
-    const level = info.handLevel || levelAt(info.rules, info.startedAtMs, info.startedAtMs);
+    const level = info.handLevel || handLevelFor(tableId, info);
     const entries = cachedEntries(tableId);
     const alive = entries.filter((e) => e.place === null);
     // All tournament chips stay in play (pots included), so the average is fixed chips / players left.
@@ -112,7 +112,17 @@ export function createTournamentRuntime({
       paidPlaces,
       averageStack: alive.length ? Math.floor(totalChips / alive.length) : 0,
       prizes: prizesByPlace(info.rules),
+      series: info.rules.series,
+      levels: info.rules.levels,
+      seats: info.rules.seats,
+      entryCh: info.rules.entryCh,
       bubble: alive.length === paidPlaces + 1,
+      ...(info.state === "FINISHED" && entries.length === info.rules.seats &&
+        entries.every((e) => e.place && e.prize_ch != null) ? {
+          standings: entries.map((e) => ({
+            seatNo: e.seat_no, place: e.place, sharedPlaces: e.shared_places, prizeCh: Number(e.prize_ch),
+          })).sort((a, b) => a.place - b.place || a.seatNo - b.seatNo),
+        } : {}),
       myPlace: mine?.place ?? null,
       mySharedPlaces: mine?.shared_places ?? null,
       myPrizeCh: mine?.prize_ch === undefined || mine?.prize_ch === null ? null : Number(mine.prize_ch),
@@ -190,11 +200,21 @@ export function createTournamentRuntime({
     broadcastToTable(tableId, { type: "tournament_event", payload: { tournamentId, eventId: randomUUID(), kind, ...fields } });
   }
 
+  // A subscriber may load an open table before the first scheduler sweep.
+  // Cache only the view. The sweep still owns materialization and hand startup.
+  async function ensureTableInfo(tableId) {
+    if (tournamentTableInfo(tableId)?.rules) return true;
+    const info = await safe("subscription", () => refreshTableInfo(tableId, { announce: false, onlyIfMissing: true }));
+    return !!info?.rules;
+  }
+
   // Refreshes the cached tournament info of a table and broadcasts events for states reached since the last refresh.
-  async function refreshTableInfo(tableId, { announce = true } = {}) {
+  async function refreshTableInfo(tableId, { announce = true, onlyIfMissing = false } = {}) {
     const info = await run((tx) => readTournamentTableInfo(tx, { tableId }));
-    if (!info) return null;
     const previous = tournamentTableInfo(tableId);
+    // A concurrent sweep may have installed a newer view while the read was pending.
+    if (onlyIfMissing && previous?.rules) return previous;
+    if (!info) return null;
     const startedAtMs = info.startedAt ? Date.parse(info.startedAt) : now();
     registerTournamentTable(tableId, { tournamentId: info.tournamentId, rules: info.rules, startedAtMs, state: info.state, entries: info.entries });
     if (!announce || !previous?.entries) return info;
@@ -450,7 +470,9 @@ export function createTournamentRuntime({
       await safe("ensure_slot", () => run((tx) => ensureNextSlot(tx)));
       const work = (await safe("list", () => run((tx) => listTournamentWork(tx)))) || [];
       for (const row of work) {
-        if (row.state === "REGISTERING" && row.start_due && !row.overdue) {
+        if (row.withdrawn) {
+          await safe("cancel_withdrawn", () => run(tx => cancelTournament(tx, { tournamentId: row.id, reason: "event_disabled" })));
+        } else if (row.state === "REGISTERING" && row.start_due && !row.overdue) {
           // No new start while a release hold is on or the pause flag is not confirmed in the database.
           const holdActive = isNewHandsHoldActive() === true;
           if (holdActive || pausedKnown !== false) continue;
@@ -487,6 +509,7 @@ export function createTournamentRuntime({
   return {
     sweep,
     handleSettled,
+    ensureTableInfo,
     tableView,
     lobbyTournaments,
     invalidateViews,

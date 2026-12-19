@@ -151,6 +151,7 @@ join public.poker_seats s on s.table_id = t.id
 where t.status = 'OPEN'
   and s.user_id = $1
   and s.status = 'ACTIVE'
+  and t.lifecycle_kind <> 'TOURNAMENT'
   and coalesce(t.is_single_player, false) = $2
   ${isSinglePlayer ? "and t.created_by = $1" : ""}
   ${tableIdFilter}
@@ -185,6 +186,7 @@ const selectCandidate = async (tx, { maxPlayers, requireHuman, humanSeatFreshCut
 select t.id, t.max_players, t.buy_in, t.stakes
 from public.poker_tables t
 where t.status = 'OPEN'
+  and t.lifecycle_kind <> 'TOURNAMENT'
   and coalesce(t.is_single_player, false) = false
   and t.max_players = $1
   and not (

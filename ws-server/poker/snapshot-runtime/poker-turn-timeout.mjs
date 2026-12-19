@@ -169,7 +169,7 @@ const maybeApplyTurnTimeout = ({ tableId, state, privateState, nowMs, isSinglePl
       [action.userId]: requestId,
     },
   };
-  const policyResult = applyInactivityPolicy(updatedState, events, { isSinglePlayer });
+  const policyResult = applyInactivityPolicy(updatedState, events, { isSinglePlayer, tableId });
   const finalState = policyResult.state;
   return {
     applied: true,

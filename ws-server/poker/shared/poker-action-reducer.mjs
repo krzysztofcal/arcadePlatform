@@ -374,6 +374,34 @@ function advanceClosedStreets(state, nowIso) {
   return { advanced, settled: false, state };
 }
 
+// A heads-up blind can close betting before the first action. Older hands can
+// still name the all-in dealer as the actor, even after their deadline.
+export function needsBlindRunout(state) {
+  if (state?.phase !== "PREFLOP" || !Array.isArray(state.handSeats) || state.handSeats.length !== 2
+    || !state.handId || state.handSettlement || state.communityDealt !== 0) return false;
+  const [a, b] = state.handSeats;
+  if (!a?.userId || !b?.userId || a.userId === b.userId || a.seatNo === b.seatNo) return false;
+  const { stacks, contributionsByUserId: paid } = state;
+  if (stacks?.[a.userId] !== 0 && stacks?.[b.userId] !== 0) return false;
+  for (const { userId, seatNo } of state.handSeats) {
+    if (!Number.isInteger(seatNo)
+      || state.actedThisRoundByUserId?.[userId] !== false || state.foldedByUserId?.[userId]
+      || state.leftTableByUserId?.[userId] || state.sitOutByUserId?.[userId]
+      || !Number.isSafeInteger(stacks[userId]) || stacks[userId] < 0
+      || !Number.isSafeInteger(paid?.[userId]) || paid[userId] <= 0
+      || paid[userId] + stacks[userId] !== state.handStartStacksByUserId?.[userId]
+      || paid[userId] !== state.betThisRoundByUserId?.[userId]
+      || (stacks[userId] > 0 && paid[userId] !== state.currentBet)) return false;
+  }
+  return paid[a.userId] + paid[b.userId] === state.potTotal
+    && Math.max(paid[a.userId], paid[b.userId]) === state.currentBet && isBettingClosed(state);
+}
+
+export function runOutBlinds(state, nowIso) {
+  if (!needsBlindRunout(state)) throw new Error("invalid_blind_runout");
+  return advanceClosedStreets(asStateCopy(state), nowIso).state;
+}
+
 export function applyAction({ pokerState, userId, action, amount, nowIso = "1970-01-01T00:00:00.000Z" }) {
   if (!pokerState || typeof pokerState !== "object" || Array.isArray(pokerState)) {
     return { ok: false, reason: "invalid_state" };
