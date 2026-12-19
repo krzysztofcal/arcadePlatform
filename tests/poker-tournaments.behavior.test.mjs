@@ -5,7 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import "./_setup/xp-test-env.mjs";
 import { createPersistedStateWriter } from "../ws-server/poker/persistence/persisted-state-writer.mjs";
 import { registerTournamentTable, unregisterTournamentTable } from "../ws-server/poker/runtime/tournament-registry.mjs";
-import { postTransaction as realPostTransaction } from "../netlify/functions/_shared/chips-ledger.mjs";
+import { postTransaction as realPostTransaction, postTournamentRefund } from "../netlify/functions/_shared/chips-ledger.mjs";
 import { applySeatsAndStacksToState, makeBotUserId } from "../shared/poker-domain/bots.mjs";
 import {
   cancelSlot, cancelTournament, ensureNextSlot, finishTournamentByChips, handleTournamentAccountDeletion, listTournamentWork,
@@ -414,6 +414,81 @@ async function startedTournament(f, people = 2) {
   return { t, res };
 }
 
+test("a deleting Cup entrant gets one lease-bound refund without blocking Classic", async (ctx) => {
+  const f = await fixture();
+  ctx.after(() => f.db.close());
+  const old = process.env.ACCOUNT_DELETION_ENABLED;
+  ctx.after(() => {
+    if (old === undefined) delete process.env.ACCOUNT_DELETION_ENABLED;
+    else process.env.ACCOUNT_DELETION_ENABLED = old;
+  });
+  process.env.ACCOUNT_DELETION_ENABLED = "1";
+  for (const migration of ["20261218000622_poker_special_cycle", "20261218002152_poker_event_calendar"]) {
+    await f.db.exec(await readFile(new URL("../supabase/migrations/" + migration + ".sql", import.meta.url), "utf8"));
+  }
+  // Exercise the real ledger, including lifecycle checks and transaction replay storage.
+  await f.db.exec(`
+    alter table chips_accounts add column retired_user_id uuid, add column next_entry_seq bigint default 1;
+    create table account_deletion_requests(request_id uuid primary key, old_user_id uuid, phase text,
+      status text, lease_generation bigint, lease_until timestamptz);
+    create table chips_transactions(id uuid primary key default gen_random_uuid(), reference text, description text,
+      metadata jsonb, idempotency_key text unique, payload_hash text, tx_type text, user_id uuid, created_by uuid, created_at timestamptz default now());
+    create table chips_entries(id bigint generated always as identity, transaction_id uuid references chips_transactions(id),
+      account_id uuid references chips_accounts(id), amount bigint, metadata jsonb, entry_seq bigint default 1);
+    create table chips_transaction_idempotency(idempotency_key text primary key, transaction_id uuid, payload_hash text, tx_type text,
+      user_id uuid, transaction_created_at timestamptz, replay_transaction jsonb, replay_entries jsonb, replay_completed_at timestamptz, created_at timestamptz default now());
+    create function test_registry() returns trigger language plpgsql as $$begin
+      insert into chips_transaction_idempotency(idempotency_key,transaction_id,payload_hash,tx_type,user_id,transaction_created_at)
+      values(new.idempotency_key,new.id,new.payload_hash,new.tx_type,new.user_id,new.created_at); return new; end$$;
+    create trigger test_registry after insert on chips_transactions for each row execute function test_registry();
+    create function raise_insufficient_funds() returns boolean language plpgsql as $$begin raise exception 'insufficient'; end$$;`);
+  const run = fn => f.db.transaction(client => {
+    const tx = async (strings, ...values) => (await client.query(strings.reduce((q, part, i) => q + (i ? "$" + i : "") + part, ""), values)).rows;
+    tx.unsafe = async (q, params = []) => (await client.query(q, params)).rows;
+    return fn(tx);
+  });
+  const cup = { kind: "CUP_FIRST", name: "Royal Cup", enabled: true, theme: "royal", qualifyingDays: 0,
+    start: new Date(Date.now() + 600000).toISOString().slice(0, 16), zone: "UTC", repeat: "once",
+    registrationMinutes: 30, entryCh: 500, firstPercent: 70 };
+  await f.db.query("update private.tournament_settings set event_calendar=$1::jsonb", [JSON.stringify([cup])]);
+  await run(tx => ensureNextSlot(tx));
+  const [event] = (await f.db.query("select slot_at from poker_tournaments where kind='CUP_FIRST'")).rows;
+  const buy = i => run(tx => registerForTournament(tx, { userId: U(i), kind: cup.kind, entryCh: 500,
+    requestKey: "withdraw-" + i, slotAt: new Date(event.slot_at).toISOString() }));
+  const entry = await buy(1);
+  await buy(2);
+  await f.db.exec(`insert into account_deletion_requests values ('${U(9)}','${U(1)}','poker','PROCESSING',1,now()+interval '60 seconds');
+    update private.tournament_settings set event_calendar='[]';
+    delete from poker_tournaments where kind='SIT_AND_GO';`);
+  const refund = generation => run(tx => handleTournamentAccountDeletion(tx, { userId: U(1),
+    deletionLease: { requestId: U(9), generation } }));
+  await assert.rejects(run(tx => unregisterFromTournament(tx, {
+    userId: U(1), requestKey: "ordinary-unregister", entryId: entry.entryId })), { code: "account_not_active" });
+  await run(tx => ensureNextSlot(tx));
+  assert.equal((await f.db.query("select count(*)::int n from poker_tournaments where kind='SIT_AND_GO'")).rows[0].n, 1);
+  const withdrawn = (await run(listTournamentWork)).find(row => row.id === entry.tournamentId);
+  assert.equal(withdrawn.withdrawn, true);
+  const cancel = () => run(tx => cancelTournament(tx, { tournamentId: withdrawn.id, reason: "event_disabled" }));
+  await assert.rejects(cancel(), { code: "account_not_active" });
+  await assert.rejects(refund(2), { code: "deletion_lease_lost" });
+  assert.equal(await f.bal(U(1)), 500);
+  await assert.rejects(run(tx => postTournamentRefund({
+    tx, entryId: entry.entryId, tournamentId: entry.tournamentId, userId: U(1), entryCh: 501,
+    deletionLease: { requestId: U(9), generation: 1 }
+  })), { code: "financial_mismatch" });
+  const { createAccountDeletionRuntime } = await import("../ws-server/poker/runtime/account-deletion.mjs");
+  const { assertDeletionLease } = await import("../shared/account-deletion.mjs");
+  const runtime = createAccountDeletionRuntime({ beginSql: run, leaveFromTable: () => assert.fail("unexpected cash Leave") });
+  const lease = { requestId: U(9), generation: 1, phase: "poker" };
+  assert.deepEqual(await runtime.steps.poker({ ...lease, userId: U(1), assertLease: tx => assertDeletionLease(tx, lease) }), { done: true });
+  assert.equal((await refund(1)).refunded, 0);
+  assert.equal((await cancel()).refunded, 1);
+  assert.equal(await f.bal(U(1)), 1000);
+  assert.equal(await f.bal(U(2)), 1000);
+  assert.equal(await f.bal(escrowKey(entry.tournamentId)), 0);
+  assert.equal((await f.db.query("select count(*)::int n from chips_transactions where tx_type='TOURNAMENT_REFUND'")).rows[0].n, 2);
+});
+
 test("a deleting tournament participant cannot act but does not block the next hand", async (testContext) => {
   const f = await fixture();
   testContext.after(() => f.db.close());
@@ -692,7 +767,12 @@ test("themed calendar uses local wall time, immutable rules, confirmed wins and 
     await f.db.query(`insert into public.poker_tournament_entries(tournament_id,kind,slot_at,user_id,attempt,entry_tx_key,place)
       select id,kind,slot_at,$1,1,'history',1 from public.poker_tournaments where id=$2`, [U(1), prev.id]);
     await set([cup]);
-    const sweep = () => f.run(tx => ensureNextSlot(tx, f.deps));
+    const sweep = async () => {
+      await f.run(tx => ensureNextSlot(tx));
+      for (const row of await f.run(listTournamentWork)) {
+        if (row.withdrawn) await f.run(tx => cancelTournament(tx, { tournamentId: row.id, reason: "event_disabled" }, f.deps));
+      }
+    };
     await sweep();
     const summary = () => f.run(tx => readTournamentSummary(tx, { userId: U(1) }));
     const first = (await summary()).events.find(e => e.kind === cup.kind);

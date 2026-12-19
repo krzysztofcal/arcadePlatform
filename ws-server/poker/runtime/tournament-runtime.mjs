@@ -470,7 +470,9 @@ export function createTournamentRuntime({
       await safe("ensure_slot", () => run((tx) => ensureNextSlot(tx)));
       const work = (await safe("list", () => run((tx) => listTournamentWork(tx)))) || [];
       for (const row of work) {
-        if (row.state === "REGISTERING" && row.start_due && !row.overdue) {
+        if (row.withdrawn) {
+          await safe("cancel_withdrawn", () => run(tx => cancelTournament(tx, { tournamentId: row.id, reason: "event_disabled" })));
+        } else if (row.state === "REGISTERING" && row.start_due && !row.overdue) {
           // No new start while a release hold is on or the pause flag is not confirmed in the database.
           const holdActive = isNewHandsHoldActive() === true;
           if (holdActive || pausedKnown !== false) continue;

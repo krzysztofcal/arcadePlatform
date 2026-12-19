@@ -2,13 +2,13 @@
 // runtime (slots, cancellation, payout). Every function runs inside the caller's transaction (`tx.unsafe`).
 // All operations on one slot take the slot advisory lock first; decisions use clock_timestamp() read after the lock.
 import { randomInt } from "node:crypto";
-import { accountDeletionEnabled, assertAccountActive } from "../../../shared/account-deletion.mjs";
+import { accountDeletionEnabled, assertAccountActive, assertDeletionLease, lockAccountLifecycle } from "../../../shared/account-deletion.mjs";
 import { readPokerAccessSnapshot } from "../../../shared/poker-domain/bot-access.mjs";
 import {
   TOURNAMENT_ESCROW_PREFIX, TOURNAMENT_KIND_SIT_AND_GO, allocatePrizes, nextSlotAtMs, normalizeTournamentRules, placesByChips, placesForBusts, prizesByPlace,
 } from "../../../shared/poker-domain/tournament.mjs";
 import { projectPublicAvatar } from "../../../shared/profile-avatar-projection.mjs";
-import { postTransaction } from "./chips-ledger.mjs";
+import { postTransaction, postTournamentRefund } from "./chips-ledger.mjs";
 
 const MAX_EVENT_TABLES = 4;
 const BOT_BANKROLL_KEY = "POKER_BOT_BANKROLL";
@@ -87,7 +87,7 @@ async function insertTournament(tx, { kind = TOURNAMENT_KIND_SIT_AND_GO, slotAt,
 
 // Ensures the next slot (table 0) exists and flips due slots to REGISTERING. Called by the WS sweep.
 // Does nothing while the switch is off or registration is paused for a release.
-export async function ensureNextSlot(tx, deps = {}) {
+export async function ensureNextSlot(tx) {
   const settings = await readTournamentSettings(tx);
   if (!settings.enabled || settings.registrationPaused) return null;
   const classic = await ensureCycle(tx, settings, TOURNAMENT_KIND_SIT_AND_GO);
@@ -95,19 +95,6 @@ export async function ensureNextSlot(tx, deps = {}) {
   if (settings.cycles.event_calendar) {
     for (const series of settings.cycles.event_calendar) {
       if (series.enabled) await ensureCycle(tx, settings, series.kind);
-    }
-    // A withdrawn series may already have registered players. Re-read under
-    // the slot lock and reuse the per-table refund path, leaving siblings alone.
-    const pending = await tx.unsafe(
-      "select id, kind, slot_at from public.poker_tournaments where kind like 'CUP%'" +
-      " and state in ('SCHEDULED','REGISTERING') order by slot_at, table_index");
-    for (const row of pending) {
-      if (cycleEnabled(settings, row.kind)) continue;
-      await lockSlot(tx, row.slot_at);
-      const current = await readTournamentSettings(tx, { lock: true });
-      if (!cycleEnabled(current, row.kind)) {
-        await cancelTournament(tx, { tournamentId: row.id, reason: "event_disabled" }, deps);
-      }
     }
   }
   return classic;
@@ -369,17 +356,9 @@ export async function registerForTournament(tx, { userId, requestKey, slotAt: ex
   return result;
 }
 
-async function refundEntry(tx, { entryId, userId, tournamentId, entryCh }, deps = {}) {
+async function refundEntry(tx, { entryId, userId, tournamentId, entryCh, deletionLease }, deps = {}) {
   const refundKey = `tournament-refund:${entryId}`;
-  await (deps.postTransaction || postTransaction)({
-    userId, txType: "TOURNAMENT_REFUND", idempotencyKey: refundKey, reference: refundKey, description: "Sit & Go refund",
-    metadata: { tournamentId, entryId },
-    entries: [
-      { accountType: "ESCROW", systemKey: escrowKey(tournamentId), amount: -entryCh, metadata: { entry_role: "tournament_pool" } },
-      { accountType: "USER", userId, amount: entryCh, metadata: { entry_role: "tournament_refund" } },
-    ],
-    createdBy: userId, tx,
-  });
+  await postTournamentRefund({ tx, entryId, userId, tournamentId, entryCh, deletionLease }, deps.postTransaction);
   await tx.unsafe(
     "update public.poker_tournament_entries set state = 'REFUNDED', refund_tx_key = $2 where id = $1 and state = 'ACTIVE'",
     [entryId, refundKey]);
@@ -447,9 +426,15 @@ export async function cancelSlot(tx, { slotAt, reason }, deps = {}) {
 
 // Cancel one tournament that has not started (e.g. an empty parallel table), leaving its siblings untouched.
 export async function cancelTournament(tx, { tournamentId, reason }, deps = {}) {
-  const [t] = await tx.unsafe("select slot_at from public.poker_tournaments where id = $1", [tournamentId]);
+  const [t] = await tx.unsafe("select slot_at, kind from public.poker_tournaments where id = $1", [tournamentId]);
   if (!t) throw tournamentError("tournament_not_found", 404);
   await lockSlot(tx, t.slot_at);
+  if (reason === "event_disabled") {
+    const current = await readTournamentSettings(tx, { lock: true });
+    if (!current.enabled || current.registrationPaused || !current.cycles.event_calendar || cycleEnabled(current, t.kind)) {
+      return { cancelled: 0, refunded: 0 };
+    }
+  }
   const [row] = await tx.unsafe(
     "select id, state, rules from public.poker_tournaments where id = $1 for update", [tournamentId]);
   if (row.state !== "SCHEDULED" && row.state !== "REGISTERING") return { cancelled: 0, refunded: 0 };
@@ -472,7 +457,7 @@ export async function cancelTournament(tx, { tournamentId, reason }, deps = {}) 
 // Account deletion hook (called by the deletion worker before the account row goes away), decided under each slot
 // lock: not started → refund, even after the scheduled time (start may still be pending); running or finishing →
 // keep the participant and mark the entry so its prize goes to the house (Q13).
-export async function handleTournamentAccountDeletion(tx, { userId }, deps = {}) {
+export async function handleTournamentAccountDeletion(tx, { userId, deletionLease }, deps = {}) {
   if (typeof userId !== "string" || !UUID_RE.test(userId)) throw tournamentError("invalid_request", 400);
   const slots = await tx.unsafe(
     `select distinct e.slot_at from public.poker_tournament_entries e join public.poker_tournaments t on t.id = e.tournament_id
@@ -480,8 +465,14 @@ export async function handleTournamentAccountDeletion(tx, { userId }, deps = {})
       order by e.slot_at`, [userId]);
   let refunded = 0;
   let marked = 0;
+  // Use the same slot -> account -> request lock order as registration and refunds.
+  for (const slot of slots) await lockSlot(tx, slot.slot_at);
+  if (deletionLease) {
+    await lockAccountLifecycle(tx, [userId]);
+    const request = await assertDeletionLease(tx, { ...deletionLease, phase: "poker" });
+    if (request.old_user_id !== userId) throw tournamentError("deletion_lease_lost");
+  }
   for (const slot of slots) {
-    await lockSlot(tx, slot.slot_at);
     const rows = await tx.unsafe(
       `select e.id, e.tournament_id, t.state, t.rules from public.poker_tournament_entries e
          join public.poker_tournaments t on t.id = e.tournament_id
@@ -490,7 +481,7 @@ export async function handleTournamentAccountDeletion(tx, { userId }, deps = {})
       if (r.state === "SCHEDULED" || r.state === "REGISTERING") {
         const rules = storedRules(r.rules);
         await reserveSeats(tx, r.tournament_id, rules.seats);
-        await refundEntry(tx, { entryId: r.id, userId, tournamentId: r.tournament_id, entryCh: rules.entryCh }, deps);
+        await refundEntry(tx, { entryId: r.id, userId, tournamentId: r.tournament_id, entryCh: rules.entryCh, deletionLease }, deps);
         refunded += 1;
       } else if (r.state === "RUNNING" || r.state === "FINISHING") {
         await tx.unsafe("update public.poker_tournament_entries set account_deleted = true where id = $1", [r.id]);
@@ -693,17 +684,28 @@ function initialTableState(tableId) {
 
 // Tournaments of this kind that need a decision now: due starts, overdue slots, unfinished payouts and tables to close.
 export async function listTournamentWork(tx) {
-  return tx.unsafe(
-    `select id, slot_at, state, table_id, table_closed_at,
+  const rows = await tx.unsafe(
+    `select id, kind, slot_at, state, table_id, table_closed_at,
             (state = 'REGISTERING' and slot_at <= clock_timestamp()) as start_due,
             (state in ('SCHEDULED', 'REGISTERING')
               and slot_at + make_interval(secs => (select start_grace_seconds from private.tournament_settings where singleton)) < clock_timestamp()) as overdue
        from public.poker_tournaments
       where (
-        (state in ('SCHEDULED', 'REGISTERING') and slot_at <= clock_timestamp())
+        (state in ('SCHEDULED', 'REGISTERING') and (slot_at <= clock_timestamp() or kind like 'CUP%'))
         or state in ('RUNNING', 'FINISHING')
         or (state in ('FINISHED', 'CANCELLED') and table_id is not null and table_closed_at is null))
       order by slot_at, table_index`);
+  // A refund failure must roll back only that table, never publication of other cycles.
+  const pendingCup = row => row.kind.startsWith("CUP") && ["REGISTERING", "SCHEDULED"].includes(row.state);
+  if (!rows.some(pendingCup)) return rows;
+  const settings = await readTournamentSettings(tx);
+  return rows.flatMap(row => {
+    if (!pendingCup(row)) return [row];
+    if (settings.enabled && !settings.registrationPaused && settings.cycles.event_calendar && !cycleEnabled(settings, row.kind)) {
+      return [{ ...row, withdrawn: true }];
+    }
+    return row.start_due || row.overdue ? [row] : [];
+  });
 }
 
 // Older registrations may not yet have a seat. Assign those in registration

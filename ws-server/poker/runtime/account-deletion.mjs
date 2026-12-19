@@ -250,24 +250,29 @@ export function createAccountDeletionRuntime({ beginSql, leaveFromTable, disconn
       // A committed cashout may remove the SQL seat before its reload succeeds.
       // Recover the fenced runtime before scanning or allowing the burn phase.
       await resyncPokerPrivacy?.(context);
+      // #797: tournaments. Registrations that have not started are refunded now; a running tournament keeps the seat
+      // (prize to the house) and cannot be left, so its table is only waited for until the tournament closes.
+      const tournamentTableIds = new Set();
+      const [hasTournaments] = await transactionFor(context,(tx) => tx.unsafe("select to_regclass('public.poker_tournament_entries') is not null as present;"));
+      if (hasTournaments?.present) {
+        await beginSql((tx) => handleTournamentAccountDeletion(tx, {
+          userId: context.userId,
+          deletionLease: { requestId: context.requestId, generation: context.generation }
+        }));
+      }
+      // Scan after the slot decision. A start that beat the refund must be
+      // visible here before the worker can advance to wallet retirement.
       const rows = await transactionFor(context,(tx) => tx.unsafe(`select p.table_id from public.poker_seats p where p.user_id=$1 and ${deletionPokerSeatPendingSql}
         union select distinct s.table_id from public.poker_state s
         where exists(select 1 from public.poker_seats p where p.table_id=s.table_id and p.user_id=$1 and ${deletionPokerSeatPendingSql})
           or s.state->'stacks' ? $1::text
           or (s.state->>'phase' in ('PREFLOP','FLOP','TURN','RIVER','SHOWDOWN') and
             exists(select 1 from jsonb_array_elements(coalesce(s.state->'handSeats',s.state->'seats','[]'::jsonb)) h where h->>'userId'=$1::text));`,[context.userId]));
-      // #797: tournaments. Registrations that have not started are refunded now; a running tournament keeps the seat
-      // (prize to the house) and cannot be left, so its table is only waited for until the tournament closes.
-      const tournamentTableIds = new Set();
-      const [hasTournaments] = await transactionFor(context,(tx) => tx.unsafe("select to_regclass('public.poker_tournament_entries') is not null as present;"));
-      if (hasTournaments?.present) {
-        await transactionFor(context,(tx) => handleTournamentAccountDeletion(tx,{userId:context.userId}));
-        if (rows.length) {
-          const kinds = await transactionFor(context,(tx) => tx.unsafe(
-            "select id from public.poker_tables where id = any($1::uuid[]) and to_jsonb(poker_tables)->>'lifecycle_kind' = 'TOURNAMENT';",
-            [rows.map((row) => row.table_id)]));
-          for (const row of kinds) tournamentTableIds.add(row.id);
-        }
+      if (hasTournaments?.present && rows.length) {
+        const kinds = await transactionFor(context,(tx) => tx.unsafe(
+          "select id from public.poker_tables where id = any($1::uuid[]) and to_jsonb(poker_tables)->>'lifecycle_kind' = 'TOURNAMENT';",
+          [rows.map((row) => row.table_id)]));
+        for (const row of kinds) tournamentTableIds.add(row.id);
       }
       const waitMinutes = tournamentTableIds.size ? 60 : 30;
       const deadline = context.progress?.poker?.waitDeadline || new Date(Date.now()+waitMinutes*60*1000).toISOString();
