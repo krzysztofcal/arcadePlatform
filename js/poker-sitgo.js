@@ -123,6 +123,7 @@
   // Identity change (sign-in, sign-out, other account): forget everything of the previous session.
   function clearSummary(ownerId){
     state.session += 1;
+    if (state.waiting) state.waiting.dispose();
     if (countdownNode) countdownNode.hidden = true;
     state.ownerId = ownerId || null;
     table.view = null;
@@ -197,6 +198,10 @@
     var session = state.session;
     return accessToken().then(function(token){
       if (session !== state.session) return state.summary;
+      if (state.waiting && !state.waiting.ownsToken(token)){
+        clearSummary(null);
+        return null;
+      }
       if (token) state.expectMe = true;
       return call('GET', token).then(function(result){
         if (session !== state.session) return state.summary;
@@ -643,8 +648,8 @@
 
   // Only the authenticated server response selects a room or a running table.
   // This page never connects to a cash table or posts an entry.
-  function mountWaitingRoom(draw){
-    state.waiting = true;
+  function mountWaitingRoom(draw, clearRoom, ownsToken){
+    state.waiting = { dispose: dispose, ownsToken: ownsToken };
     enableCountdown();
     document.body.classList.add('sitgo-waiting');
     var scene = document.querySelector('.poker-scene');
@@ -660,6 +665,15 @@
     var lastRoom = '';
     var polling = false;
     var leaving = false;
+    function dispose(){
+      state.waiting = null;
+      clearInterval(poll);
+      unsubscribe();
+      scene.removeChild(center);
+      document.body.dataset.series = '';
+      clearRoom();
+      leave(lobbyUrl());
+    }
     function leave(url){
       leaving = true;
       window.location.replace(url);
@@ -699,19 +713,17 @@
       if (polling || leaving || document.hidden) return;
       polling = true;
       fetchSummary().then(function(summary){
-        if (summary && !summary.me) leave(lobbyUrl());
+        if (!leaving && summary && !summary.me) leave(lobbyUrl());
       }).catch(function(err){
+        if (leaving) return;
         if (err.status === 401) leave(lobbyUrl());
         else count.textContent = t('sitgoConnecting', 'Connecting…');
       }).finally(function(){ polling = false; });
     }
-    subscribe(render);
+    var unsubscribe = subscribe(render);
     startTicker();
+    var poll = setInterval(refresh, 3000);
     refresh();
-    setInterval(refresh, 3000);
-    if (window.SupabaseAuth && window.SupabaseAuth.onAuthChange) window.SupabaseAuth.onAuthChange(function(event){
-      if (event === 'SIGNED_OUT' || event === 'PASSWORD_RECOVERY') leave(lobbyUrl());
-    });
   }
 
   // ---- Arcade Hub strip --------------------------------------------------------------------------------------

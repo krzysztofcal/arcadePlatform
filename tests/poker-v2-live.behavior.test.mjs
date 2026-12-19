@@ -33,6 +33,7 @@ function makeElement(id){
     parentNode: null,
     attributes: {},
     _listeners: {},
+    append(...children){ children.forEach(child => this.appendChild(child)); },
     appendChild(child){ if (child.parentNode) child.parentNode.removeChild(child); child.parentNode = this; this.children.push(child); return child; },
     removeChild(child){ this.children = this.children.filter((it) => it !== child); child.parentNode = null; },
     contains(target){
@@ -378,6 +379,12 @@ function createHarness(options = {}){
   });
 
   vm.createContext(sandbox);
+  if (options.loadSitGo) {
+    sandbox.document.body = makeElement('body');
+    sandbox.setInterval = sandbox.window.setInterval;
+    sandbox.clearInterval = sandbox.window.clearInterval;
+    vm.runInContext(fs.readFileSync('js/poker-sitgo.js', 'utf8'), sandbox);
+  }
   const closureEnd = source.lastIndexOf('})();');
   const privacySource = source.slice(0, closureEnd) + 'window.__reconnectForTest = function(){ return { seat: reconnectSeatNo, youSeat: state.youSeat, autoJoin: shouldAutoJoin, inactivity: inactivityExit && inactivityExit.status, redirectRemaining: closedTableRedirectRemaining }; }; window.__cardClaimsForTest = function(){ return cardFxClaims; }; window.__madeHandForTest = function(){ return heroMadeHandIdentities(); }; window.__heroCardsForTest = function(){ return state.heroCards; }; window.__missingHeroHudForTest = function(){ renderedSeatHud = {}; renderHeroCards(); positionHeroCards(); renderDealerChip(); }; window.__avatarUrlForTest = function(seatNo,url){ var seat = state.seats.find(function(row){ return row.seatNo === seatNo; }); seat.botPresentation = {avatarPath:url}; render(); }; window.__getSeatRevealCardsForTest = getSeatRevealCards; window.__opponentHeldCardsForTest = function(userId){ return getOpponentHeldCardCount(state.seats.find(function(seat){ return seat.userId === userId; }), state.handId, state.betThisRoundByUserId); };\n' + source.slice(closureEnd);
   vm.runInContext(privacySource, sandbox, { filename: 'poker/poker-v2.js' });
@@ -460,6 +467,7 @@ async function flush(){
       if (arguments.length >= 2) return authChangeHandler(event || 'TOKEN_REFRESHED', user, session);
       return authChangeHandler('TOKEN_REFRESHED', user);
     },
+    tickIntervals(){ intervalTimers.slice().forEach(fn => fn()); },
     getIntervalCount(){ return intervalTimers.length; },
     getSessionStorage(key){ return sandbox.sessionStorage.getItem(key); },
     getLocalStorage(key){ return sandbox.localStorage.getItem(key); },
@@ -7693,5 +7701,66 @@ test('dealer voice: pending announcements expire on hide, disconnect or tourname
     }
     harness.advanceTime(2000);
     assert.deepEqual(audio.voices, ['dealer_heads_up'], reason);
+  }
+});
+
+for (const event of ['SIGNED_IN', 'SIGNED_OUT', 'PASSWORD_RECOVERY']) {
+  test('waiting room clears seats and rejects a late start on ' + event, async () => {
+    const token = id => 'aaa.' + Buffer.from(JSON.stringify({ sub: id })).toString('base64') + '.jwt';
+    const response = me => ({ ok: true, json: async () => ({ enabled: true, serverTime: new Date().toISOString(), me }) });
+    let finish;
+    let polls = 0;
+    const harness = createHarness({
+      search: '?waiting=1', loadSitGo: true, authUser: { id: 'A' }, token: token('A'),
+      fetch: async () => {
+        if (++polls === 1) return response({ entryId: 'entry-A', registeredSlotAt: new Date(Date.now() + 60000).toISOString(),
+          waiting: { seats: 6, startingStack: 1500, players: [{ seatNo: 3, mine: true }, { seatNo: 4 }] } });
+        return new Promise(resolve => { finish = resolve; });
+      }
+    });
+    harness.fireDomContentLoaded();
+    const seat = () => harness.getReconnect().youSeat;
+    await waitFor(() => polls > 0 && seat() === 3);
+    const clock = () => harness.elements.pokerTableScreen.children.find(child => child.className === 'sitgo-wait-clock');
+    assert.ok(clock());
+    harness.triggerAuthChange({ id: 'A' }, { access_token: token('A') }, 'TOKEN_REFRESHED');
+    await harness.flush();
+    assert.equal(seat(), 3);
+    assert.equal(harness.windowLocation.href, '');
+    harness.tickIntervals();
+    await waitFor(() => !!finish);
+    const user = event === 'SIGNED_OUT' ? null : { id: event === 'SIGNED_IN' ? 'B' : 'A' };
+    harness.triggerAuthChange(user, user && { access_token: token(user.id) }, event);
+    assert.equal(seat(), null);
+    assert.equal(clock(), undefined);
+    assert.equal(harness.elements.pokerSeatChipLayer.children.length, 0);
+    assert.equal(harness.windowLocation.href, '/poker/#sitgo');
+    finish(response({ activeTournament: { tableId: 'A-table' } }));
+    await harness.flush();
+    harness.tickIntervals();
+    await harness.flush();
+    assert.equal(harness.windowLocation.href, '/poker/#sitgo');
+    assert.equal(polls, 2);
+    assert.equal(harness.getCreateCount(), 0);
+  });
+}
+
+test('waiting room verifies the polling token before using a new account and accepts a start for its owner', async () => {
+  const token = id => 'aaa.' + Buffer.from(JSON.stringify({ sub: id })).toString('base64') + '.jwt';
+  for (const owner of ['A', 'B']) {
+    let calls = 0;
+    const harness = createHarness({
+      search: '?waiting=1', loadSitGo: true, authUser: { id: 'A' }, token: token(owner),
+      fetch: async () => {
+        calls++;
+        return { ok: true, json: async () => ({ serverTime: new Date().toISOString(),
+          me: { activeTournament: { tableId: 'live-' + owner } } }) };
+      }
+    });
+    harness.fireDomContentLoaded();
+    await waitFor(() => harness.windowLocation.href);
+    assert.equal(harness.windowLocation.href, owner === 'A' ? '/poker/table-v2.html?tableId=live-A' : '/poker/#sitgo');
+    assert.equal(calls, owner === 'A' ? 1 : 0);
+    assert.equal(harness.getCreateCount(), 0);
   }
 });

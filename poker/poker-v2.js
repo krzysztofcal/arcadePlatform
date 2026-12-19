@@ -8086,7 +8086,13 @@
 
   // Reuse live geometry, avatar projection and hero rotation, with local seat
   // labels only. No WS commands, cards or actions are bound in the waiting room.
-  function startWaitingRoom(){
+  function startWaitingRoom(ownerId){
+    function clearRoom(){
+      window.removeEventListener('resize', paint);
+      state = createEmptyLiveState(null, null);
+      applySeriesTheme(null);
+      paint();
+    }
     function draw(room){
       applySeriesTheme(room.series);
       state = createEmptyLiveState(null, 'waiting-self');
@@ -8106,7 +8112,9 @@
       renderSeatChips();
     }
     state = createEmptyLiveState(null, null);
-    window.PokerSitGo.mountWaitingRoom(draw);
+    window.PokerSitGo.mountWaitingRoom(draw, clearRoom, function(token){
+      return getUserIdFromToken(token) === ownerId;
+    });
     window.addEventListener('resize', paint);
     paint();
     markBootReady();
@@ -8195,8 +8203,17 @@
     wsClient = null;
   }
 
+  // Both table modes invalidate private state synchronously, before any token lookup.
+  var sitGoOwner;
+  function syncSitGoIdentity(ownerId){
+    var next = ownerId || null;
+    if (sitGoOwner === next) return;
+    sitGoOwner = next;
+    window.PokerSitGo?.clearSummary?.(next);
+  }
+
   function resetExitForIdentity(ownerId){
-    window.PokerSitGo?.clearSummary?.(ownerId || null);
+    syncSitGoIdentity(ownerId);
     leaveIntent = null;
     leaveNavigationStarted = false;
     if (!inactivityExit) return;
@@ -8265,6 +8282,7 @@
       return;
     }
     var nextUserId = getUserIdFromToken(token);
+    if (nextUserId) syncSitGoIdentity(nextUserId);
     var previousUserId = state && state.currentUserId ? String(state.currentUserId) : getUserIdFromToken(currentAccessToken);
     var userChanged = !!(nextUserId && previousUserId && nextUserId !== previousUserId);
     if (!nextUserId || userChanged) clearTablePhotos();
@@ -8617,12 +8635,48 @@
     turnClockTimer = null;
   }
 
-  function bindAuthLifecycle(){
+  // Subscribe before reading the initial session in either mode. A newer
+  // auth event wins over late token/user lookups. A room belongs to one owner
+  // for its entire lifetime and is disposed by clearSummary on a switch.
+  function beginAuthLifecycle(waiting, guestSessionCandidate){
+    var generation = ++authLifecycleGeneration;
+    var entered = false;
+    function enterRoom(owner){
+      if (entered) return;
+      entered = true;
+      if (!owner) { navigateToLobby(); return; }
+      startWaitingRoom(owner);
+    }
+    bindAuthLifecycle(waiting ? enterRoom : null);
+    var hasAuth = !!getAuthApi();
+    var initial = hasAuth ? resolveInitialIdentity() : getAccessToken();
+    initial.then(function(value){
+      if (generation !== authLifecycleGeneration) return;
+      var identity = hasAuth ? value : { token: value || null, user: null };
+      var owner = identity.user && identity.user.id || getUserIdFromToken(identity.token);
+      syncSitGoIdentity(owner);
+      if (waiting) enterRoom(owner);
+      else applyInitialIdentity(identity, guestSessionCandidate);
+    }).catch(function(){
+      if (generation !== authLifecycleGeneration) return;
+      if (waiting) { navigateToLobby(); return; }
+      applySignedOutState();
+      startAuthWatch();
+    });
+  }
+
+  function bindAuthLifecycle(enterRoom){
     var authApi = getAuthApi();
     if (!authApi || typeof authApi.onAuthChange !== 'function') return;
     authUnsubscribe = authApi.onAuthChange(function(_event, user, session){
       heroLifecycleTransition = _event || 'auth_change';
       var lifecycleGeneration = ++authLifecycleGeneration;
+      var owner = _event === 'SIGNED_OUT' || _event === 'PASSWORD_RECOVERY' ? null : user && user.id;
+      syncSitGoIdentity(owner);
+      if (enterRoom){
+        enterRoom(owner);
+        return;
+      }
       var tokenPromise = typeof session === 'undefined'
         ? getAccessToken()
         : Promise.resolve(getAuthSessionToken(session));
@@ -8689,7 +8743,7 @@
     preloadTableCues();
     applyTableTheme(resolveTableThemeId(tableId));
     if (!tableId && searchParams && searchParams.get('waiting') === '1' && window.PokerSitGo) {
-      startWaitingRoom();
+      beginAuthLifecycle(true);
       return;
     }
     if (els.sceneViewport && typeof window.ResizeObserver === 'function'){
@@ -8724,17 +8778,7 @@
       startDemoMode();
       return;
     }
-    var initialIdentityGeneration = ++authLifecycleGeneration;
-    bindAuthLifecycle();
-    var identityPromise = getAuthApi() ? resolveInitialIdentity() : getAccessToken();
-    identityPromise.then(function(identity){
-      if (initialIdentityGeneration !== authLifecycleGeneration) return;
-      applyInitialIdentity(getAuthApi() ? identity : { token: identity || null, user: null }, guestSessionCandidate);
-    }).catch(function(){
-      if (initialIdentityGeneration !== authLifecycleGeneration) return;
-      applySignedOutState();
-      startAuthWatch();
-    });
+    beginAuthLifecycle(false, guestSessionCandidate);
   }
 
   window.__PokerV2 = {
