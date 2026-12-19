@@ -3,6 +3,8 @@ import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import "./_setup/xp-test-env.mjs";
+import { createPersistedStateWriter } from "../ws-server/poker/persistence/persisted-state-writer.mjs";
+import { registerTournamentTable, unregisterTournamentTable } from "../ws-server/poker/runtime/tournament-registry.mjs";
 import { postTransaction as realPostTransaction } from "../netlify/functions/_shared/chips-ledger.mjs";
 import { applySeatsAndStacksToState, makeBotUserId } from "../shared/poker-domain/bots.mjs";
 import {
@@ -411,6 +413,52 @@ async function startedTournament(f, people = 2) {
   const res = await f.run((tx) => startTournament(tx, { tournamentId: t.id, ...startDeps }, f.deps));
   return { t, res };
 }
+
+test("a deleting tournament participant cannot act but does not block the next hand", async (testContext) => {
+  const f = await fixture();
+  testContext.after(() => f.db.close());
+  const { t, res: { tableId } } = await startedTournament(f);
+  registerTournamentTable(tableId, { tournamentId: t.id });
+  testContext.after(() => unregisterTournamentTable(tableId));
+  await f.db.exec(`
+    create table public.account_deletion_requests(old_user_id uuid primary key, phase text);
+    create table public.poker_hole_cards(table_id uuid, hand_id text, user_id uuid, cards jsonb,
+      primary key(table_id, hand_id, user_id));
+    insert into public.account_deletion_requests values ('${U(1)}', 'preparing');
+    update public.poker_state set version=29, state=jsonb_set(state, '{phase}', '"SETTLED"');`);
+  const writer = createPersistedStateWriter({
+    env: { SUPABASE_DB_URL: "postgres://example.invalid/db", ACCOUNT_DELETION_ENABLED: "1" },
+    beginSql: f.run, klog: () => {}
+  });
+  const deal = (version, meta = { mutationKind: "settled_rollover" }) => writer.writeMutation({
+    tableId, expectedVersion: version, meta,
+    nextState: { tableId, phase: "PREFLOP", handId: "hand-" + version,
+      holeCardsByUserId: { [U(1)]: ["AS", "KS"], [U(2)]: ["2C", "3D"] } }
+  });
+  // A deletion can be committed before the worker gets its first poker tick.
+  assert.equal((await deal(29, { mutationKind: "start_hand", actorUserId: U(1) })).reason, "account_not_active");
+  assert.equal((await deal(29)).ok, true);
+  await f.db.exec("update public.account_deletion_requests set phase='poker'");
+  assert.equal((await f.run(tx => handleTournamentAccountDeletion(tx, { userId: U(1) }, f.deps))).marked, 1);
+  await f.db.exec(`update public.poker_state set state=jsonb_set(state, '{phase}', '"SETTLED"')`);
+  assert.equal((await deal(30, { mutationKind: "settled_rollover", actorUserId: U(1) })).reason, "account_not_active");
+  const action = await writer.writeMutation({
+    tableId, expectedVersion: 30, meta: { mutationKind: "act", actorUserId: U(1) },
+    nextState: { tableId, handId: "hand-29", phase: "TURN" },
+    durableActionRequest: { userId: U(1), requestId: "action-1", payloadHash: "a".repeat(64),
+      result: { status: "accepted", reason: null, handId: "hand-29", stateVersion: 31 } }
+  });
+  assert.equal(action.reason, "account_not_active");
+  assert.equal((await deal(30)).ok, true);
+  const [row] = (await f.db.query("select version, state->>'phase' phase from public.poker_state where table_id=$1", [tableId])).rows;
+  assert.deepEqual(row, { version: 31, phase: "PREFLOP" });
+  assert.equal(await f.bal(escrowKey(t.id)), 600);
+  // A stale registry alone cannot exempt a cash table from the deletion guard.
+  await f.db.query("update public.poker_tables set lifecycle_kind='STANDARD' where id=$1", [tableId]);
+  assert.equal((await deal(31)).reason, "account_not_active");
+  unregisterTournamentTable(tableId);
+  assert.equal((await deal(31)).reason, "account_not_active");
+});
 
 test("start funds bots from the bankroll, seats everyone with the starting stack and runs; without people it cancels", async () => {
   const f = await fixture();
