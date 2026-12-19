@@ -129,6 +129,27 @@ test("a failed blind runout write cannot publish an uncommitted showdown", async
   assert.equal(adaptPersistedBootstrap(rows).reason, "live_hand_runtime_unrecoverable");
 });
 
+test("blind retry delay survives reloading the same hand but never blocks a new version", async () => {
+  const { manager, tableId, rows } = headsUpBlinds({ small: 150, big: 8850, legacy: true });
+  const reload = () => manager.restoreTableFromPersisted(tableId, adaptPersistedBootstrap(rows).table);
+  let nowMs = 100;
+  for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
+    assert.equal(manager.listDueTurnTimeouts({ nowMs }).length, 1);
+    const result = await handleTurnTimeoutCommand({
+      tableId, nowMs, tableManager: manager, broadcastStateSnapshots() {},
+      persistMutatedState: async () => ({ ok: false, reason: "db_error" }),
+      restoreTableFromPersisted: reload
+    });
+    assert.equal(result.reason, "db_error");
+    assert.deepEqual(manager.listDueTurnTimeouts({ nowMs: nowMs + delay - 1 }), []);
+    assert.equal(manager.prepareBlindRunout({ tableId, nowMs: nowMs + 250 }), null);
+    nowMs += delay;
+  }
+  rows.stateRow.version++;
+  assert.equal(reload().ok, true);
+  assert.equal(manager.listDueTurnTimeouts({ nowMs: nowMs - 1 }).length, 1);
+});
+
 test("the blind runout and tournament result must commit together", async t => {
   const { manager, tableId } = headsUpBlinds({ small: 150, big: 8850, legacy: true });
   const original = tournamentHandRecorder();
@@ -137,7 +158,7 @@ test("the blind runout and tournament result must commit together", async t => {
   const audits = [];
   setTournamentHandRecorder(async (_tx, { auditMeta }) => {
     audits.push(auditMeta);
-    if (audits.length === 1) throw new Error("recording_failed");
+    if (audits.length <= 2) throw new Error("recording_failed");
     return { finished: false, stillIn: 2 };
   });
   const writer = createPersistedStateWriter({
@@ -148,23 +169,25 @@ test("the blind runout and tournament result must commit together", async t => {
       return [];
     } })
   });
-  const run = () => handleTurnTimeoutCommand({
-    tableId, tableManager: manager, broadcastStateSnapshots() {},
+  const run = nowMs => handleTurnTimeoutCommand({
+    tableId, nowMs, tableManager: manager, broadcastStateSnapshots() {},
     restoreTableFromPersisted: async () => ({ ok: false }),
     persistMutatedState: args => writer.writeMutation({
       tableId, expectedVersion: args.expectedVersion, nextState: args.nextStateOverride,
       meta: { mutationKind: args.mutationKind }
     })
   });
-  assert.equal((await run()).ok, false);
+  assert.equal((await run(0)).ok, false);
+  assert.equal((await run(1000)).ok, false);
   assert.equal(manager.persistedPokerState(tableId).phase, "PREFLOP");
-  assert.equal((await run()).changed, true);
-  assert.equal(audits.length, 2);
-  assert.equal(audits[0].handId, audits[1].handId);
-  assert.deepEqual(audits[0].payoutByUserId, audits[1].payoutByUserId);
-  assert.equal(audits[1].integrity.status, "OK");
-  assert.equal(audits[1].integrity.endingStackTotal, 9000);
-  assert.equal(audits[1].integrity.payoutTotal, 750);
+  assert.equal((await run(1250)).changed, false);
+  assert.equal((await run(3000)).changed, true);
+  assert.equal(audits.length, 3);
+  assert.equal(audits[0].handId, audits[2].handId);
+  assert.deepEqual(audits[0].payoutByUserId, audits[2].payoutByUserId);
+  assert.equal(audits[2].integrity.status, "OK");
+  assert.equal(audits[2].integrity.endingStackTotal, 9000);
+  assert.equal(audits[2].integrity.payoutTotal, 750);
 });
 
 test("a remaining call or two funded players still need a decision after blinds", () => {
