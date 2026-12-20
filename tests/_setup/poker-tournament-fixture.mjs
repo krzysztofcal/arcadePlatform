@@ -1,14 +1,26 @@
 import { readFile } from "node:fs/promises";
+import { afterEach } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { escrowKey } from "../../netlify/functions/_shared/poker-tournaments.mjs";
 
 export const U = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
+// initdb starts a second WASM runtime. Snapshot the empty cluster once, before
+// any test schema, roles, migrations or users. Each fixture gets a private copy.
+let emptyCluster;
+const databases = [];
+afterEach(async () => {
+  // The database is tracked before setup can fail. Some tests also close it early.
+  await Promise.all(databases.splice(0).map(db => db.closed ? undefined : db.close()));
+});
+
 // PGlite with the tournament migration and a minimal CH ledger: balances per account, idempotent by key,
 // no negative USER balance. The real ledger is tested separately.
 export async function fixture({ users = 8, balance = 1000 } = {}) {
-  const db = new PGlite({ extensions: { pgcrypto } });
+  const db = new PGlite({ extensions: { pgcrypto }, loadDataDir: emptyCluster });
+  databases.push(db);
+  emptyCluster ??= await db.dumpDataDir("none");
   await db.exec(`create role anon; create role authenticated; create role service_role; create schema auth;
     create table auth.users(id uuid primary key);
     create table public.user_profiles(user_id uuid primary key, public_profile_blocked boolean, avatar_variant text);
