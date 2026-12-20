@@ -1976,6 +1976,14 @@
       var d = button.closest('dialog');
       if (d && typeof d.close === 'function') d.close();
     }); });
+    // Focus can move from navigation to a game while Enter is still down.
+    // Require a fresh press for any lobby button, including offline play and resume.
+    var lobby = document.querySelector('main.lobby');
+    if (lobby){
+      lobby.addEventListener('keydown', function(event){
+        if (event.key === 'Enter' && event.repeat && event.target.tagName === 'BUTTON') event.preventDefault();
+      }, true);
+    }
     document.querySelectorAll('[data-view]').forEach(function(button){ button.addEventListener('click', function(){
       showLobbyView(button.dataset.view);
     }); });
@@ -3707,8 +3715,7 @@
       }
       button.addEventListener('pointerdown', function(){ held = decision(); });
       button.addEventListener('keydown', function(event){
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        if (event.repeat){ event.preventDefault(); return; }
+        if (event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return;
         held = decision();
       });
       button.addEventListener('click', function(){
