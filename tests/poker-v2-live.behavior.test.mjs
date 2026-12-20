@@ -3726,6 +3726,43 @@ test('poker v2 sends authoritative maxRaiseTo for all-in even when the active op
   assert.equal(JSON.stringify(harness.actPayloads[0]), JSON.stringify({ handId: 'hand-all-in', action: 'RAISE', amount: 100 }));
 });
 
+test('resume-only entry with an expired seat cannot replay a previous or automatic JOIN', async () => {
+  const harness = createHarness({
+    search: '?tableId=table-1&resumeOnly=1&autoJoin=1',
+    sessionStorageEntries: { 'poker:pendingJoin:user-1:table-1': JSON.stringify({
+      requestId: 'old', tableId: 'table-1', payload: { tableId: 'table-1', buyIn: 100, autoSeat: true }
+    }) }
+  });
+  harness.fireDomContentLoaded();
+  await harness.flush();
+  sendInitialTableSnapshot(harness, { buyIn: 100 });
+  await harness.flush();
+  assert.equal(harness.joinPayloads.length, 0);
+  harness.elements.pokerV2JoinBtn.click();
+  await harness.flush();
+  assert.equal(harness.joinPayloads.length, 1);
+  assert.notEqual(harness.joinRequestIds[0], 'old');
+});
+
+test('a resumed seat lost during a socket outage cannot be purchased on reconnect', async () => {
+  const harness = createHarness({ search: '?tableId=table-1&resumeOnly=1' });
+  harness.fireDomContentLoaded();
+  await harness.flush();
+  const ws = harness.getCreateOptions();
+  ws.onSnapshot({ kind: 'stateSnapshot', payload: {
+    tableId: 'table-1', stateVersion: 0,
+    table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, members: [{ userId: 'user-1', seat: 4 }] },
+    public: { stacks: { 'user-1': 100 } }, you: { seat: 4 }
+  } });
+  await harness.flush();
+  assert.equal(harness.elements.pokerV2JoinBtn.hidden, true);
+  ws.onStatus('reconnecting', { attempt: 1 });
+  ws.onStatus('auth_ok', { roomId: 'table-1' });
+  sendInitialTableSnapshot(harness, { buyIn: 100 });
+  await harness.flush();
+  assert.equal(harness.joinPayloads.length, 0);
+});
+
 test('poker v2 auto-joins from query params after live auth', async () => {
   const harness = createHarness({ search: '?tableId=table-1&seatNo=4&autoJoin=1' });
   harness.fireDomContentLoaded();

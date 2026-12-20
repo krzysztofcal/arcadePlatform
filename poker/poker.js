@@ -635,7 +635,9 @@
     if (opts.seatNo != null){
       query.push('seatNo=' + encodeURIComponent(opts.seatNo));
     }
-    if (opts.autoJoin === true){
+    if (opts.resumeOnly === true){
+      query.push('resumeOnly=1');
+    } else if (opts.autoJoin === true){
       query.push('autoJoin=1');
     }
     if (opts.autoStart === true){
@@ -2010,11 +2012,6 @@
     }
 
     var resumeBannerBtn = document.getElementById('pokerResumeBannerBtn');
-    if (resumeBannerBtn){
-      resumeBannerBtn.addEventListener('click', function(){
-        if (quickSeatBtn) quickSeatBtn.click();
-      });
-    }
 
     var mobileLinkPending = true;
     var mobileAuthReady = false;
@@ -2676,8 +2673,16 @@
       } catch (_err){}
     }
 
-    function hasResumeSeat(){
-      return !!(progressionState && Array.isArray(progressionState.rejoinableTableIds) && progressionState.rejoinableTableIds.length);
+    function resumeTableId(){
+      var ids = progressionState && progressionState.rejoinableTableIds;
+      return Array.isArray(ids) && typeof ids[0] === 'string' ? ids[0].trim() : '';
+    }
+
+    // Resume is not matchmaking. Losing a seat must never authorize a new buy-in.
+    function resumeCash(){
+      var id = resumeTableId();
+      if (!id || !lobbyAuthenticated || quickSeatInFlight || (window.PokerLobbyNetwork && window.PokerLobbyNetwork.offline)) return;
+      navigateToPokerTable(id, { resumeOnly: true });
     }
 
     // Refreshes rebuild tiers and can disable Play or hide Resume on a failed read.
@@ -2712,7 +2717,7 @@
         ? progressionState.availableBuyIns.filter(function(value){ return Number.isSafeInteger(value) && value > 0; }) : [];
       var options = (allOptions.length <= 3 || quickTiersExpanded) ? allOptions : allOptions.slice(0, 3);
       if (allOptions.indexOf(selectedQuickBuyIn) === -1) selectedQuickBuyIn = allOptions.length ? allOptions[0] : null;
-      var resume = hasResumeSeat();
+      var resume = !!resumeTableId();
       var resumeBanner = document.getElementById('pokerResumeBanner');
       if (resumeBanner){
         resumeBanner.hidden = !resume;
@@ -2994,12 +2999,14 @@
         return progressionInFlight;
       }
       var requestGeneration = lobbyIdentityGeneration;
+      var network = window.PokerLobbyNetwork;
+      var epoch = network && network.epoch;
       progressionInFlight = apiGet(PROGRESSION_URL).then(function(data){
-        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration) return null;
+        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration || (network && epoch !== network.epoch)) return null;
         renderProgression(data);
         return data;
       }).catch(function(err){
-        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration) return null;
+        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration || (network && epoch !== network.epoch)) return null;
         progressionState = null;
         if (progressToggle){
           progressError = true;
@@ -3469,7 +3476,8 @@
 
     async function quickSeat(){
       if (quickSeatInFlight || !lobbyAuthenticated) return;
-      if (!hasResumeSeat() && selectedQuickBuyIn === null) return;
+      if (resumeTableId()) return resumeCash();
+      if (selectedQuickBuyIn === null) return;
       setError(errorEl, null);
       var maxPlayers = resolveLobbyMaxPlayers();
       var payload = { maxPlayers: maxPlayers };
@@ -3598,13 +3606,17 @@
       }
     }
 
-    async function resumeSinglePlayer(){
-      if (singlePlayInFlight || !lobbyAuthenticated) return;
+    function singleResumeTableId(){
       var resumeTables = getSinglePlayerResumeTables();
-      if (!resumeTables.length) return;
-      var targetTableId = (singleResumeSelect && !singleResumeSelect.hidden && singleResumeSelect.value)
+      if (!resumeTables.length) return '';
+      return (singleResumeSelect && !singleResumeSelect.hidden && singleResumeSelect.value)
         ? singleResumeSelect.value
         : resumeTables[0].id;
+    }
+
+    async function resumeSinglePlayer(){
+      if (singlePlayInFlight || !lobbyAuthenticated) return;
+      var targetTableId = singleResumeTableId();
       if (!targetTableId) return;
       var effectiveClass = progressionState && progressionState.pokerAccess && progressionState.pokerAccess.effectiveClass;
       if (effectiveClass === 'RESTRICTED'){
@@ -3621,11 +3633,8 @@
           tableId: targetTableId
         });
         if (!lobbyAuthenticated || !isCurrent()) return;
-        if (data && data.ok === true && data.tableId){
-          navigateToPokerTable(data.tableId, {
-            seatNo: data.seatNo != null ? data.seatNo : null,
-            autoJoin: true
-          });
+        if (data && data.ok === true && data.tableId === targetTableId){
+          navigateToPokerTable(targetTableId, { resumeOnly: true });
           return;
         }
         setError(errorEl, t('pokerErrNoTableId', 'Table created but no ID returned'));
@@ -3748,10 +3757,9 @@
         if (!before || before === decision()) play();
       });
     }
-    bindPlay(quickSeatBtn, function(){ return [hasResumeSeat(), selectedQuickBuyIn]; }, quickSeat);
-    if (singleResumeBtn){
-      singleResumeBtn.addEventListener('click', resumeSinglePlayer);
-    }
+    bindPlay(quickSeatBtn, function(){ return [resumeTableId(), selectedQuickBuyIn]; }, quickSeat);
+    bindPlay(resumeBannerBtn, resumeTableId, resumeCash);
+    bindPlay(singleResumeBtn, singleResumeTableId, resumeSinglePlayer);
     bindPlay(singlePlayBtn, function(){
       return [singlePlayRequestId, singlePlayRequestId ? singlePlayRequestBuyIn : selectedSingleBuyIn];
     }, playVsBots);

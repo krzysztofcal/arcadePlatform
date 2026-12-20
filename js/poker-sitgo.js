@@ -923,7 +923,7 @@
   }
 
   function tickCountdown(summary){
-    var seconds = finalSeconds(summary);
+    var seconds = window.PokerLobbyNetwork && window.PokerLobbyNetwork.offline ? null : finalSeconds(summary);
     if (seconds === null || document.hidden || (state.refreshCash && (table.view || document.getElementById('pokerSitGoStart')))){
       if (countdownNode) countdownNode.hidden = true;
       return;

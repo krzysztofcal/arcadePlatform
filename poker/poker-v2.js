@@ -237,6 +237,9 @@
   var state = cloneState(demoState);
   var searchParams = null;
   var tableId = readTableId();
+  // A return from the lobby may observe an expired seat. Only a new manual
+  // decision can authorize buying a seat in this view.
+  var resumeOnly = !!(searchParams && searchParams.get('resumeOnly') === '1');
   var PROGRESSION_URL = '/.netlify/functions/poker-progression';
   var wsClient = null;
   var currentAccessToken = null;
@@ -3872,7 +3875,7 @@
   }
 
   function readAutoJoinParam(){
-    return !!(searchParams && typeof searchParams.get === 'function' && searchParams.get('autoJoin') === '1');
+    return !resumeOnly && !!(searchParams && typeof searchParams.get === 'function' && searchParams.get('autoJoin') === '1');
   }
 
   function getSeatNumberingOffset(){
@@ -7005,6 +7008,7 @@
       reconcileJoinOperationFromSnapshot();
       return false;
     }
+    if (resumeOnly) return false;
     var pendingJoin = loadPendingJoin();
     if (!pendingJoin) return false;
     void beginJoinOperation(pendingJoin.payload, {
@@ -7194,7 +7198,7 @@
   }
 
   function rememberSeatForReconnect(){
-    if (inactivityExit) { reconnectSeatNo = null; return; }
+    if (inactivityExit || resumeOnly) { reconnectSeatNo = null; return; }
     var currentSeat = deriveCurrentSeat();
     var seatNo = currentSeat && Number.isInteger(currentSeat.seatNo)
       ? currentSeat.seatNo
@@ -7846,6 +7850,7 @@
       if (spectatorJoinIntroActive) {
         cancelSpectatorJoinIntro(true);
       }
+      resumeOnly = false;
       beginJoinOperation(buildJoinPayloadWithOptions({ autoSeat: true }), { source: 'manual' }).catch(function(err){
         setError(joinErrorMessage(err));
       });

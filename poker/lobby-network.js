@@ -37,7 +37,9 @@
       strip.hidden = offline;
     }
     notice.hidden = !offline;
-    if (offline && focused && focused.closest('#pokerTournamentStrip, #pokerTournamentExtras, #pokerResumeBanner, #missionHint')){
+    var clock = document.querySelector('.sitgo-final-clock');
+    if (offline && clock) clock.hidden = true;
+    if (offline && focused && focused.closest('#pokerTournamentStrip, #pokerTournamentExtras, #pokerResumeBanner, #missionHint, .sitgo-final-clock')){
       localAction().focus({ preventScroll: true });
     }
     Array.from(grid.children).forEach(function(tile){

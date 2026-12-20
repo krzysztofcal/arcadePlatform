@@ -244,6 +244,7 @@ function loadLobbyHarness(options = {}){
     pokerTableList: makeElement('pokerTableList'),
     pokerRefresh: makeElement('pokerRefresh'),
     pokerQuickSeat: makeElement('pokerQuickSeat'),
+    pokerResumeBannerBtn: makeElement('pokerResumeBannerBtn'),
     pokerSinglePlay: makeElement('pokerSinglePlay'),
     pokerSingleResume: makeElement('pokerSingleResume'),
     pokerCreate: makeElement('pokerCreate'),
@@ -544,19 +545,46 @@ lobbyHarness.elements.pokerRefresh.click();
 await new Promise((resolve) => setTimeout(resolve, 0));
 assert.equal(lobbyHarness.getRequestLobbySnapshotCalls(), 1, 'lobby refresh should request a fresh websocket lobby snapshot');
 
-{
-  const quickSeatGuardHarness = loadLobbyHarness({
-    fetchResponse: async (url) => url.includes('poker-quick-seat')
-      ? { ok: false, status: 409, json: async () => ({ error: 'insufficient_chips', requiredBuyIn: 100, balance: 99 }) }
-      : { ok: true, status: 200, json: async () => ({ rejoinableTableIds: ['funded-table'], availableBuyIns: [], tiers: [] }) },
-  });
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  quickSeatGuardHarness.elements.pokerQuickSeat.click();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(quickSeatGuardHarness.fetchCalls.some((url) => url.includes('poker-quick-seat')), true, 'quick-seat should let backend preserve funded-seat reconnect semantics');
-  assert.equal(quickSeatGuardHarness.elements.pokerError.textContent, 'You need at least 100 CH to join a table.');
-  assert.equal(quickSeatGuardHarness.elements.pokerQuickSeat.disabled, false);
-}
+test('resuming a funded seat never authorizes matching or a new buy-in', async () => {
+  for (const id of ['pokerQuickSeat', 'pokerResumeBannerBtn']){
+    for (const availableBuyIns of [[], [100, 500]]){
+      const h = loadLobbyHarness({
+        fetchResponse: async url => ({ ok: true, json: async () => url.includes('poker-progression')
+          ? { rejoinableTableIds: ['funded-table'], availableBuyIns, tiers: [], pokerAccess: { effectiveClass: 'NORMAL' } }
+          : { ok: true, tableId: 'other-table' } })
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(h.elements.pokerQuickSeat.disabled, false);
+      h.elements[id].click();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(h.fetchCalls.some(url => url.includes('poker-quick-seat')), false);
+      assert.equal(h.getLocationHref(), '/poker/table-v2.html?tableId=funded-table&resumeOnly=1');
+    }
+  }
+});
+
+test('a changing seat cannot redirect a held resume press or switch it to paid play', async () => {
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  for (const id of ['pokerQuickSeat', 'pokerResumeBannerBtn']){
+    for (const next of [[], ['other-table']]){
+      let seats = ['original'];
+      const h = loadLobbyHarness({
+        fetchResponse: async () => ({ ok: true, json: async () => ({
+          rejoinableTableIds: seats, availableBuyIns: [100], tiers: [], pokerAccess: { effectiveClass: 'NORMAL' }
+        }) })
+      });
+      await settle();
+      h.elements[id]._listeners.pointerdown[0]();
+      seats = next;
+      h.elements.pokerRefresh.click();
+      await settle();
+      h.elements[id].click();
+      await settle();
+      assert.equal(h.getLocationHref(), '');
+      assert.equal(h.fetchCalls.some(url => url.includes('poker-quick-seat')), false);
+    }
+  }
+});
 
 {
   const progression = {
@@ -925,7 +953,7 @@ test('a late table response cannot authorize navigation or guest storage after r
       } })
     });
     await settle();
-    const reply = { ok: true, tableId: 'target', seatNo: 1, token: 'guest' };
+    const reply = { ok: true, tableId: id === 'pokerSingleResume' ? 'saved' : 'target', seatNo: 1, token: 'guest' };
     h.elements[id].click();
     await settle();
     assert.equal(decisions.length, 1, id);
@@ -940,7 +968,9 @@ test('a late table response cannot authorize navigation or guest storage after r
     assert.equal(decisions.length, 2, id);
     decisions[1](reply);
     await settle();
-    assert.match(h.getLocationHref(), /tableId=target/, id);
+    if (id === 'pokerSingleResume'){
+      assert.equal(h.getLocationHref(), '/poker/table-v2.html?tableId=saved&resumeOnly=1');
+    } else assert.match(h.getLocationHref(), /tableId=target/, id);
   }
 });
 
