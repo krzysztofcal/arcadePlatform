@@ -771,7 +771,7 @@ async function entrantsCanPlayWithBots(tx, userIds) {
 }
 
 // Cash terminal close can hold this bankroll while paying an entrant. Never hold a
-// wallet while the SQL core waits on GENESIS or the pool. Its refill is provisional
+// wallet while reserving GENESIS or the pool. The refill is provisional
 // until we own the wallets and have checked a fresh access snapshot.
 async function checkBotFunding(tx, people, botEntries, entryCh) {
   const requiredDebitCh = botEntries.length * entryCh;
@@ -781,7 +781,7 @@ async function checkBotFunding(tx, people, botEntries, entryCh) {
   let status;
   try {
     const result = await attemptDemandRefill({
-      tx, buyIn: 500, poolClass: "NORMAL", requiredDebitCh,
+      tx, buyIn: 500, poolClass: "NORMAL", requiredDebitCh, nowait: true,
       fundingDemandId: botEntries.map(bot => bot.key).join("|"),
     });
     status = result.status;

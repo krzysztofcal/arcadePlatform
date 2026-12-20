@@ -422,13 +422,20 @@ export function createTournamentRuntime({
     const paused = isNewHandsHoldActive() === true;
     if (pausedKnown === paused) return;
     pausedKnown = null; // until this sync fully succeeds, the next sweep tries again
-    await run(async (tx) => {
-      await setTournamentRegistrationPaused(tx, { paused, reason: paused ? "release_hold" : null });
-    });
     if (paused) {
-      const pending = await run((tx) => tx.unsafe(
-        "select distinct slot_at from public.poker_tournaments where state in ('SCHEDULED', 'REGISTERING')"));
-      for (const slot of pending) await run((tx) => cancelSlot(tx, { slotAt: slot.slot_at, reason: "maintenance" }));
+      await run(tx => setTournamentRegistrationPaused(tx, { paused: true, reason: "release_hold" }));
+    }
+    // The persisted pause also records unfinished refunds. A busy wallet can
+    // outlast the host hold or the WS process. Drain before clearing that marker.
+    const pending = await run(tx => tx.unsafe(
+      `select distinct slot_at from public.poker_tournaments
+        where state in ('SCHEDULED', 'REGISTERING')
+          and exists (select 1 from private.tournament_runtime
+                       where singleton and registration_paused and paused_reason = 'release_hold')`));
+    for (const slot of pending) await run(tx => cancelSlot(tx, { slotAt: slot.slot_at, reason: "maintenance" }));
+    if (!paused) {
+      if (isNewHandsHoldActive() === true) return;
+      await run(tx => setTournamentRegistrationPaused(tx, { paused: false, reason: null }));
     }
     pausedKnown = paused;
     invalidateViews();

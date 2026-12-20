@@ -4,13 +4,15 @@ import { readFile } from "node:fs/promises";
 import "./_setup/xp-test-env.mjs";
 import { fixture, installTournamentRefill, U } from "./_setup/poker-tournament-fixture.mjs";
 import { createPersistedStateWriter } from "../ws-server/poker/persistence/persisted-state-writer.mjs";
+import { createTournamentRuntime } from "../ws-server/poker/runtime/tournament-runtime.mjs";
+import * as tournamentDb from "../netlify/functions/_shared/poker-tournaments.mjs";
 import { registerTournamentTable, unregisterTournamentTable } from "../ws-server/poker/runtime/tournament-registry.mjs";
 import { postTransaction as realPostTransaction, postTournamentRefund } from "../netlify/functions/_shared/chips-ledger.mjs";
 import { applySeatsAndStacksToState, makeBotUserId } from "../shared/poker-domain/bots.mjs";
-import {
+const {
   cancelSlot, cancelTournament, ensureNextSlot, finishTournamentByChips, handleTournamentAccountDeletion, listTournamentWork,
   markTournamentTableClosed, recordTournamentSettledHand, startTournament, escrowKey, payoutTournament, readTournamentSummary, registerForTournament, unregisterFromTournament,
-} from "../netlify/functions/_shared/poker-tournaments.mjs";
+} = tournamentDb;
 
 // The client sends the start time it registers for (contract): the earliest REGISTERING slot here.
 const openSlotAt = async (tx) => {
@@ -466,6 +468,76 @@ test("tournament refill rechecks every entrant after registration before it can 
   }
   assert.equal((await f.db.query("select id from chips_transactions")).rows.length, 0);
   assert.equal((await f.db.query("select id from poker_tables")).rows.length, 0);
+});
+
+test("a busy refill source defers tournament start before the blocking SQL demand", async ctx => {
+  const f = await fixture();
+  ctx.after(() => f.db.close());
+  await installTournamentRefill(f.db);
+  const { id } = await dueTournament(f, 1);
+  const start = tx => startTournament(tx, { tournamentId: id, ...startDeps }, f.deps);
+  for (const busy of ["poker_bot_refill_control", "poker_bot_tier_policy", "chips_accounts"]) {
+    let demands = 0;
+    await assert.rejects(f.run(async tx => {
+      const unsafe = tx.unsafe;
+      tx.unsafe = async (q, args) => {
+        if (q.includes("poker_bot_pool_refill_demand(")) demands++;
+        if (q.includes(busy) && q.includes("nowait")) {
+          if (busy === "chips_accounts") {
+            assert.match(q, /GENESIS/);
+            assert.ok(args.includes("POKER_BOT_BANKROLL"));
+          }
+          throw Object.assign(new Error("funding busy"), { code: "55P03" });
+        }
+        return unsafe(q, args);
+      };
+      return start(tx);
+    }), { code: "55P03" });
+    assert.equal(demands, 0);
+    assert.equal(await f.bal(escrowKey(id)), 100);
+    assert.equal(await f.bal(U(1)), 900);
+  }
+  assert.equal((await f.run(start)).started, true);
+  assert.equal(await f.bal(escrowKey(id)), 600);
+});
+
+test("a short release hold survives a busy refund and WS restart until the refund commits", async ctx => {
+  const f = await fixture();
+  ctx.after(() => f.db.close());
+  const { id } = await dueTournament(f, 1);
+  let hold = true;
+  let busy = true;
+  const runtime = () => createTournamentRuntime({
+    beginSql: fn => f.run(tx => {
+      const unsafe = tx.unsafe;
+      tx.unsafe = async (q, args) => {
+        if (busy && q.includes("chips_accounts") && q.includes("for update nowait") && Array.isArray(args[0])) {
+          throw Object.assign(new Error("wallet busy"), { code: "55P03" });
+        }
+        return unsafe(q, args);
+      };
+      return fn(tx);
+    }),
+    db: { ...tournamentDb, recordTournamentSettledHand: undefined, cancelSlot: (tx, options) => cancelSlot(tx, options, f.deps) },
+    isNewHandsHoldActive: () => hold,
+    tableManager: { listTableIds: () => [] },
+  });
+  const state = async () => (await f.db.query(`select t.state, r.registration_paused as paused
+    from poker_tournaments t cross join private.tournament_runtime r where t.id=$1`, [id])).rows[0];
+  await runtime().sweep();
+  assert.deepEqual(await state(), { state: "REGISTERING", paused: true });
+  hold = false;
+  const restarted = runtime();
+  await restarted.sweep();
+  assert.deepEqual(await state(), { state: "REGISTERING", paused: true });
+  assert.equal(await f.bal(escrowKey(id)), 100);
+  busy = false;
+  await restarted.sweep();
+  await restarted.sweep();
+  assert.deepEqual(await state(), { state: "CANCELLED", paused: false });
+  assert.equal(await f.bal(U(1)), 1000);
+  assert.equal(await f.bal(escrowKey(id)), 0);
+  assert.equal((await f.db.query("select key from ledger_log where tx_type='TOURNAMENT_REFUND'")).rows.length, 1);
 });
 
 test("tournament refill reserves the bankroll before wallets and rolls back a busy start", async ctx => {
