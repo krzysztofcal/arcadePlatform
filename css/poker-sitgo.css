@@ -1,6 +1,6 @@
 /* #797 Sit & Go: lobby card, Arcade Hub strip, table bar, banner and dialogs. */
 body.poker-lobby .tile--sitgo .sitgo-card__media{background-image:url(/poker/assets/lobby/sitgo-v2.webp);background-position:center 40%;}
-body.poker-lobby #pokerSitGoLoading .bd,body.poker-lobby .sitgo-offers:has(article:only-of-type) .tile--sitgo .bd{box-sizing:border-box;min-height:var(--sitgo-reserved,206px);justify-content:center;}
+body.poker-lobby #pokerSitGoLoading .bd,body.poker-lobby .sitgo-offers>.tile--sitgo .bd{box-sizing:border-box;min-height:var(--sitgo-reserved,206px);justify-content:center;}
 @media(max-width:359px){
   body.poker-lobby .poker-modes-grid{--sitgo-reserved:248px;}
 }
@@ -66,13 +66,6 @@ dialog.sitgo-dialog::backdrop{background:rgba(0,0,0,.75);}
 .sitgo-dialog__actions{display:flex;flex-direction:column;gap:10px;margin-top:14px;}
 .sitgo-dialog .btn{min-height:44px;padding:10px 16px;border-radius:12px;border:1px solid var(--ac,#2fe0a0);background:var(--ac,#2fe0a0);color:var(--ink,#04130d);font-weight:800;cursor:pointer;}
 .sitgo-dialog .btn.gh{background:transparent;color:var(--tx,#f2f6f9);border-color:var(--bd,#2a3a4b);}
-@media (min-width:840px){
-body.poker-lobby .poker-modes-grid .tile--sitgo{grid-column:1 / -1;flex-direction:row;}
-body.poker-lobby .tile--sitgo .im{flex:0 0 42%;height:auto;min-height:220px;}
-body.poker-lobby .tile--sitgo .bd{flex:1;justify-content:center;}
-body.poker-lobby .tile--sitgo .tile-action{align-self:flex-start;min-width:260px;}
-}
-
 /* Table controls are scoped to tournament snapshots. Keep the menu above the header. */
 .sitgo-table #pokerAccountHud{display:none}
 .sitgo-table #pokerSitGoTableUi{z-index:18;top:max(6px,env(safe-area-inset-top));width:min(500px,calc(100% - 112px - env(safe-area-inset-left) - env(safe-area-inset-right)))}
@@ -147,17 +140,11 @@ body:has(#pokerSitGoStart) .sitgo-play{display:none}
 .tile--sitgo[data-kind="SPECIAL"] .sitgo-card__media{filter:hue-rotate(235deg) saturate(.8)}
 .tile--sitgo[data-kind="SPECIAL"] h3{color:#edd4ff}
 .sitgo-strip__meta{white-space:pre-line;line-height:1.55}
-@media(max-width:600px){
-  .poker-modes-grid .sitgo-offers:has(.tile--sitgo+.tile--sitgo) .tile--sitgo .sitgo-card__media{height:74px;min-height:0}
-  .poker-modes-grid .sitgo-offers:has(.tile--sitgo+.tile--sitgo) .tile--sitgo .bd{gap:6px;padding:12px}
-}
-.sitgo-offers:not([hidden]){display:grid;grid-column:1/-1;gap:14px;min-width:0}
-@media(min-width:840px){
-  .sitgo-offers:has(article+article){grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))}
-  body.poker-lobby .poker-modes-grid .sitgo-offers:has(article+article) .tile--sitgo{grid-column:auto;flex-direction:column}
-  body.poker-lobby .sitgo-offers:has(article+article) .tile--sitgo .im{flex:none;height:128px;min-height:0}
-  body.poker-lobby .sitgo-offers:has(article+article) .tile-action{min-width:0;margin-top:auto}
-}
+body.poker-lobby .mc .sitgo-card__media{height:clamp(60px,8vw,96px);}
+.sitgo-offers:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr);gap:8px;}
+.sitgo-more summary{padding:12px 14px;min-height:44px;box-sizing:border-box;background:var(--sf);border:1px solid var(--bd);border-radius:14px;color:var(--tx);font-size:14px;font-weight:700;cursor:pointer;}
+.sitgo-more article{margin-top:8px;}
+.sitgo-more .sitgo-card__media{display:none;}
 .sitgo-offers :is(.sitgo-current,.sitgo-recent){grid-column:1/-1;margin:0;color:#ffdc84}
 .sitgo-offers .sitgo-current:not([hidden]){background:#102f28;border:1px solid #39cda3;border-radius:12px;padding:12px;text-align:center}
 .sitgo-offers [hidden]{display:none!important}

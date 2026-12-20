@@ -176,7 +176,10 @@
   }
 
   async function authedFetch(url, options){
+    var network = window.PokerLobbyNetwork;
+    var epoch = network && network.epoch;
     var token = await getAccessToken();
+    if (network && options && options.method === 'POST' && (network.offline || epoch !== network.epoch)) throw new Error('network_error');
     if (!token){
       var err = new Error('not_authenticated');
       err.code = 'not_authenticated';
@@ -1945,6 +1948,8 @@
       }
     }
     document.addEventListener('langchange', function(){
+      renderQuickTiers();
+      renderSingleTiers();
       if (tableList && typeof tableList.querySelector === 'function' && tableList.querySelector('.poker-table-row')) renderTables(lobbyTables);
     });
     var pokerProgressionLocked = document.getElementById('pokerProgressionLocked');
@@ -2711,16 +2716,16 @@
         }
       }
       if (quickSeatBtn){
-        quickSeatBtn.textContent = quickSeatInFlight ? 'CONNECTING…' : resume ? 'RESUME GAME' : 'PLAY NOW';
+        quickSeatBtn.textContent = quickSeatInFlight ? 'CONNECTING…' : resume ? t('pokerResumeGame', 'Resume game') : t('pokerPlayOnline', 'Play Online');
         quickSeatBtn.disabled = quickSeatInFlight || !lobbyAuthenticated || (!resume && (!allOptions.length || !accessReady));
         quickSeatBtn.setAttribute('aria-busy', String(quickSeatInFlight));
       }
       if (quickStatus) quickStatus.textContent = quickSeatInFlight ? 'Finding your table…'
-        : resume ? 'Return to your existing seat. No additional buy-in.'
+        : resume ? t('pokerQuickResume', 'Return to your existing seat. No additional buy-in.')
         : !progressionState ? 'Progression unavailable. Refresh to retry.'
         : !accessReady ? 'Poker access temporarily unavailable.'
         : !allOptions.length ? 'No playable tier for your current bankroll.'
-        : 'Auto-join · the hand starts when the table is ready.';
+        : t('pokerQuickReady', 'Auto-join · the hand starts when the table is ready.');
     }
 
     function getSinglePlayerResumeTables(){
@@ -2800,7 +2805,7 @@
         });
       }
       if (singlePlayBtn){
-        singlePlayBtn.textContent = singlePlayInFlight ? 'STARTING…' : singlePlayRequestId ? 'RETRY START' : 'PLAY VS BOTS';
+        singlePlayBtn.textContent = singlePlayInFlight ? 'STARTING…' : singlePlayRequestId ? 'RETRY START' : t('pokerPlayBots', 'Play vs bots');
         singlePlayBtn.disabled = singlePlayInFlight || !lobbyAuthenticated || (!singlePlayRequestId && !singleOptions.length) || !accessReady || isRestricted;
         singlePlayBtn.setAttribute('aria-busy', String(singlePlayInFlight));
       }
@@ -2812,7 +2817,7 @@
           : singlePlayRequestId ? 'Retry starting your ' + formatChips(singlePlayRequestBuyIn) + ' CH table.'
           : hasResume ? 'Resume active table or start a new game (≤ 1,000 CH).'
           : !singleOptions.length ? 'Requires bankroll for ≤ 1,000 CH tiers.'
-          : 'Dedicated table · 1 human vs bots · max 1,000 CH buy-in.';
+          : t('pokerSingleReady', 'Dedicated table · 1 human vs bots · max 1,000 CH buy-in.');
       }
     }
 
@@ -3127,6 +3132,7 @@
         onLobbySnapshot: function(snapshot){
           if (generation !== lobbyWsGeneration) return;
           lobbyReconnectAttempt = 0;
+          if (window.PokerLobbyNetwork) window.PokerLobbyNetwork.connected();
           setError(errorEl, null);
           renderTables(snapshot && snapshot.payload ? snapshot.payload.tables : []);
           if (window.PokerSitGo) window.PokerSitGo.applyLobbyFrame(snapshot && snapshot.payload, snapshot && snapshot.ts);
@@ -3158,6 +3164,7 @@
           if (status === 'closed'){
             klog('poker_lobby_ws_closed', { code: data && data.code != null ? data.code : null });
             lobbyWsClient = null;
+            if (window.PokerLobbyNetwork) window.PokerLobbyNetwork.suspect();
             scheduleLobbyReconnect(data);
             return;
           }
@@ -3195,7 +3202,14 @@
       });
     }
 
+    if (window.PokerLobbyNetwork) window.PokerLobbyNetwork.onReturn = function(){
+      guestReplay = null;
+      refreshLobby('network');
+      if (window.PokerSitGo) window.PokerSitGo.fetchSummary().catch(function(){});
+    };
+
     function handleLobbyVisibilityChange(){
+      if (window.PokerLobbyNetwork) window.PokerLobbyNetwork.resume();
       if (!isLobbyPageVisible()){
         clearTimeout(missionTimer);
         invalidateBonusCampaigns();
@@ -3364,7 +3378,7 @@
     }
 
     async function playAsGuest(intent){
-      if (guestStarting || lobbyAuthenticated) return;
+      if (guestStarting || lobbyAuthenticated || (window.PokerLobbyNetwork && window.PokerLobbyNetwork.offline)) return;
       var request = {};
       guestStarting = request;
       var generation = lobbyIdentityGeneration;
