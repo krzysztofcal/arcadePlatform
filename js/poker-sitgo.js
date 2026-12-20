@@ -496,19 +496,27 @@
       updateLoading(state.summary);
       var first = nextOffer(state.summary);
       var events = first ? [first].concat(offers(state.summary).filter(function(offer){ return offer !== first; })) : [];
-      feature.hidden = !events.length;
-      more.hidden = events.length < 2;
-      if (!more.hidden){
-        var label = t('sitgoMore', 'More tournaments') + ' (' + (events.length - 1) + ')';
-        if (toggle.title !== label){
-          toggle.title = label;
-          toggle.setAttribute('aria-label', label);
-          toggle.textContent = '+' + (events.length - 1);
-        }
-      }
       var me = state.summary && state.summary.me;
       var active = me && me.activeTournament;
       var last = recentResult(me);
+      // Keep late history out of the collapsed strip. With no offer there is no disclosure.
+      if (events.length && result.parentNode !== more) more.insertBefore(result, toggle.nextSibling);
+      if (!events.length && result.parentNode !== container) container.appendChild(result);
+      feature.hidden = !events.length;
+      more.hidden = !events.length || (events.length === 1 && !last);
+      if (more.hidden) more.open = false;
+      else {
+        var extra = events.length - 1;
+        var labels = [];
+        if (extra) labels.push(t('sitgoMore', 'More tournaments') + ' (' + extra + ')');
+        if (last) labels.push(t('sitgoHistory', 'Last result'));
+        var label = labels.join(' · ');
+        if (toggle.title !== label){
+          toggle.title = label;
+          toggle.setAttribute('aria-label', label);
+          toggle.textContent = extra ? '+' + extra : '🏅';
+        }
+      }
       drawActiveGame(live, active);
       result.hidden = !last;
       result.disabled = !last || !last.settled || !!state.busy;

@@ -29,7 +29,11 @@
     if (!offline && grid.lastElementChild !== local) grid.appendChild(local);
     if (local.contains(focused) && focused !== document.activeElement) focused.focus({ preventScroll: true });
     grid.classList.toggle('is-disconnected', offline);
-    if (strip) strip.hidden = offline;
+    if (strip){
+      strip.style.height = '';
+      strip.style.overflow = '';
+      strip.hidden = offline;
+    }
     notice.hidden = !offline;
     if (offline && focused && focused.closest('#pokerTournamentStrip, #pokerResumeBanner, #missionHint')){
       localAction().focus({ preventScroll: true });
@@ -41,7 +45,14 @@
     });
   }
   [grid, strip].filter(Boolean).forEach(function(area){
-    area.addEventListener('pointerdown', function(event){ pressed.add(event.pointerId); }, true);
+    area.addEventListener('pointerdown', function(event){
+      pressed.add(event.pointerId);
+      // Keep the game under the pointer while live offers, prices and identity still update.
+      if (area === grid && strip && !strip.hidden && !strip.style.height){
+        strip.style.height = strip.getBoundingClientRect().height + 'px';
+        strip.style.overflow = 'clip';
+      }
+    }, true);
     area.addEventListener('click', guardClick, true);
   });
   function release(event){

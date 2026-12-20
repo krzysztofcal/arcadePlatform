@@ -264,6 +264,7 @@
     pokerNoNetwork: { en: 'No internet.', pl: 'Brak internetu.' },
     pokerOfflineMissing: { en: 'Game files are missing. Reconnect and open this lobby to download them.', pl: 'Brakuje plików gry. Połącz się z internetem i otwórz lobby, żeby je pobrać.' },
     sitgoMore: { en: 'More tournaments', pl: 'Więcej turniejów' },
+    sitgoHistory: { en: 'Last result', pl: 'Ostatni wynik' },
     pokerOfflineSub: { en: 'Play with bots, even without internet.', pl: 'Graj z botami, także bez internetu.' },
     pokerPlayOnline: { en: 'Play Online', pl: 'Graj online' },
     pokerQuickResume: { en: 'Return to your seat without another buy-in.', pl: 'Wróć na swoje miejsce bez ponownego wpisowego.' },
