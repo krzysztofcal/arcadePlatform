@@ -453,7 +453,7 @@ body.poker-lobby .mc .bd{padding:10px;display:flex;flex-direction:column;gap:8px
 body.poker-lobby .mc .bd>.sub{margin:0;font-size:14px;}
 body.poker-lobby .mc .btn{white-space:normal;height:auto;min-width:0;padding-block:10px;}
 body.poker-lobby .poker-modes-grid.is-disconnected>:not(.tile--offline){opacity:.65;}
-body.poker-lobby #pokerModesView:has(.is-disconnected) :is(#pokerResumeBanner,#missionHint){display:none;}
+body.poker-lobby #pokerModesView:has(.is-disconnected) :is(#pokerResumeBanner,#missionHint,#pokerTournamentExtras){display:none;}
 body.poker-lobby .mode-controls{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;align-items:center;}
 body.poker-lobby .mode-controls>:not(.quick-tiers,.mode-play,[data-i18n="offlinePlayNow"]){grid-column:1/-1;margin:0;}
 body.poker-lobby .mode-controls :is(.quick-status,#offlineError):empty{display:none;}
@@ -491,11 +491,12 @@ body.poker-lobby #pokerModesView .mission-hint{margin:14px 0;}
 /* Late seasonal content and connection alerts must not displace playable modes. */
 body.poker-lobby #pokerModesView{display:flex;flex-direction:column;}
 body.poker-lobby #pokerModesView :is(#pokerTournamentStrip,.poker-modes-grid){order:-1;}
-body.poker-lobby .poker-page:has(#pokerModesView:not([hidden])) #pokerError{
-  position:fixed;z-index:30;pointer-events:none;left:50%;transform:translateX(-50%);
-  bottom:calc(76px + env(safe-area-inset-bottom));width:max-content;max-width:min(90vw,540px);
-  margin:0;padding:8px 14px;background:#301c22;color:#ffd2d2;text-align:center;
-}
+body.poker-lobby .poker-page:has(#pokerModesView[hidden]) #pokerSitGoFeedback{display:none;}
+body.poker-lobby .poker-page:has(#pokerModesView:not([hidden])) .poker-lobby-messages{position:fixed;z-index:30;pointer-events:none;left:50%;transform:translateX(-50%);bottom:calc(76px + env(safe-area-inset-bottom));display:grid;gap:6px;width:max-content;max-width:min(90vw,540px);}
+body.poker-lobby .poker-page:has(#pokerModesView:not([hidden])) .poker-lobby-messages .poker-error{margin:0;padding:8px 14px;background:#301c22;color:#ffd2d2;text-align:center;overflow-wrap:anywhere;}
+/* Keep short web notices in the gap between the header and the tabs. */
+body.poker-lobby:not(.mobile-poker-navigation) .poker-page:has(#pokerModesView:not([hidden])) .poker-lobby-messages{top:var(--topbar-offset);bottom:auto;max-width:min(96vw,640px);}
+body.poker-lobby:not(.mobile-poker-navigation) .poker-page:has(#pokerModesView:not([hidden])) .poker-lobby-messages .poker-error{display:grid;align-content:center;min-height:26px;padding:0 6px;border-radius:8px;font-size:12px;line-height:15px;}
 body.poker-lobby .lobby-subview{display:flex;flex-direction:column;gap:14px;}
 body.poker-lobby .poker-table-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--bd);}
 body.poker-lobby .poker-table-row:last-child{border-bottom:0;}

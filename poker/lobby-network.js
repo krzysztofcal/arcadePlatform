@@ -9,6 +9,7 @@
   var missing = document.getElementById('offlinePackMissing');
   var pressed = new Set();
   var moving = 0;
+  var cachedCheck = 0;
   var generation = 0;
   var checking = false;
   var cooldown = 0;
@@ -22,7 +23,8 @@
   }
 
   function arrange(){
-    if (pressed.size) return;
+    if (pressed.size || cachedCheck) return;
+    grid.removeAttribute('aria-busy');
     var offline = network.offline;
     var focused = document.activeElement;
     if (offline && grid.firstElementChild !== local) grid.prepend(local);
@@ -35,7 +37,7 @@
       strip.hidden = offline;
     }
     notice.hidden = !offline;
-    if (offline && focused && focused.closest('#pokerTournamentStrip, #pokerResumeBanner, #missionHint')){
+    if (offline && focused && focused.closest('#pokerTournamentStrip, #pokerTournamentExtras, #pokerResumeBanner, #missionHint')){
       localAction().focus({ preventScroll: true });
     }
     Array.from(grid.children).forEach(function(tile){
@@ -44,7 +46,7 @@
       else tile.removeAttribute('aria-disabled');
     });
   }
-  [grid, strip].filter(Boolean).forEach(function(area){
+  [grid, strip, document.getElementById('pokerTournamentExtras')].filter(Boolean).forEach(function(area){
     area.addEventListener('pointerdown', function(event){
       pressed.add(event.pointerId);
       // Keep the game under the pointer while live offers, prices and identity still update.
@@ -67,7 +69,7 @@
   function guardClick(event){
     if (local.contains(event.target)){
       if (!event.target.closest('#offlinePlay[aria-disabled="true"], #offlineResume[aria-disabled="true"]')) return;
-    } else if (!network.offline && !grid.classList.contains('is-disconnected')) return;
+    } else if (!network.offline && !grid.hasAttribute('aria-busy') && !grid.classList.contains('is-disconnected')) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   }
@@ -75,6 +77,11 @@
   function setOffline(value){
     generation++;
     checking = false;
+    if (cachedCheck){
+      clearTimeout(cachedCheck);
+      cachedCheck = 0;
+      if (value) arrange();
+    }
     if (network.offline === value) return;
     network.offline = value;
     network.epoch++;
@@ -166,8 +173,14 @@
       else if (reg.active) reg.active.postMessage('poker-pack-repair');
     }).catch(function(){});
   }
-  if (navigator.onLine === false || document.documentElement.hasAttribute('data-poker-cached')){
-    setOffline(true);
-    if (navigator.onLine !== false) suspect();
+  if (navigator.onLine === false) setOffline(true);
+  else if (document.documentElement.hasAttribute('data-poker-cached')){
+    // A cached navigation can mean just a slow document. Keep writes blocked,
+    // but give the existing live check a moment before moving the game tiles.
+    network.offline = true;
+    grid.setAttribute('aria-busy', 'true');
+    checkPack();
+    cachedCheck = setTimeout(function(){ cachedCheck = 0; arrange(); }, 1200);
+    suspect();
   }
 })();

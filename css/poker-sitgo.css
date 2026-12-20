@@ -6,10 +6,7 @@ body.poker-lobby .tile--sitgo .sitgo-card__media{position:absolute;inset:0;heigh
 body.poker-lobby .tile--sitgo .bd{position:relative;display:grid;grid-template-columns:minmax(0,1fr);align-content:center;gap:4px;padding:8px 10px;}
 .sitgo-feature{position:relative;}
 /* Loading, countdown and all offer states share the same slots. Leave room for enlarged text. */
-#pokerTournamentStrip :is(#pokerSitGoLoading,#pokerSitGoCard) .bd{
-  grid-template-rows:max(21px,1.3125rem) max(17px,1.0625rem) minmax(var(--sitgo-action-height),auto);
-  align-items:center;
-}
+#pokerTournamentStrip :is(#pokerSitGoLoading,#pokerSitGoCard) .bd{grid-template-rows:max(21px,1.3125rem) max(17px,1.0625rem) minmax(var(--sitgo-action-height),auto);align-items:center;}
 #pokerSitGoCard .sitgo-card__heading,#pokerSitGoCard .sitgo-card__meta{flex-wrap:nowrap;}
 #pokerSitGoCard .sitgo-card__heading h3{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 #pokerSitGoCard .sitgo-card__head{white-space:nowrap;}
@@ -167,9 +164,7 @@ body.poker-lobby .tile--sitgo[data-kind="SPECIAL"] .sitgo-card__heading h3{color
   #pokerSitGoCard .sitgo-stat--fee:not([hidden])~.sitgo-stat--prize{display:none;}
 }
 @container sitgo-stats (max-width:17rem){
-  #pokerSitGoCard .sitgo-stat--prize,
-  #pokerSitGoCard .sitgo-stat--fee:not([hidden])~.sitgo-stat--players,
-  #pokerSitGoCard .sitgo-stat--players:has(+.sitgo-card__rule:not([hidden])){display:none;}
+  #pokerSitGoCard .sitgo-stat--prize,#pokerSitGoCard .sitgo-stat--fee:not([hidden])~.sitgo-stat--players,#pokerSitGoCard .sitgo-stat--players:has(+.sitgo-card__rule:not([hidden])){display:none;}
 }
 @container (max-width:17rem){
   #pokerTournamentStrip :is(#pokerSitGoLoading,#pokerSitGoCard) .bd{grid-template-rows:2.7rem 2.7rem minmax(6.1rem,auto);}
@@ -181,9 +176,7 @@ body.poker-lobby .tile--sitgo[data-kind="SPECIAL"] .sitgo-card__heading h3{color
   #pokerSitGoCard .sitgo-actions>*{flex:auto;}
 }
 @container (min-width:700px){
-  #pokerTournamentStrip :is(#pokerSitGoLoading,#pokerSitGoCard) .bd{
-    grid-template-rows:max(22px,1.375rem) max(18px,1.125rem);
-  }
+  #pokerTournamentStrip :is(#pokerSitGoLoading,#pokerSitGoCard) .bd{grid-template-rows:max(22px,1.375rem) max(18px,1.125rem);}
   #pokerSitGoLoading .sitgo-card__calendar,#pokerSitGoCard .sitgo-actions:not(:has(>:not([hidden])))~.sitgo-card__status{grid-column:2;grid-row:1/3;}
   body.poker-lobby .tile--sitgo .bd{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 24px;padding:10px 16px;}
   .sitgo-actions,.sitgo-skeleton-action{grid-column:2;grid-row:1/3;align-self:center;}

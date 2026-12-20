@@ -119,7 +119,10 @@
       <button type="button" class="poker-tab" id="pokerTabBonus" role="tab" data-view="bonus" aria-selected="false" aria-controls="pokerBonusView"><span data-i18n="pokerTabBonus">Bonus</span><span id="pokerBonusDot" class="poker-tab-dot dot" hidden></span></button>
     </div>
 
-    <div id="pokerError" class="poker-error" role="alert" hidden></div>
+    <div class="poker-lobby-messages">
+      <div id="pokerError" class="poker-error" role="alert" hidden></div>
+      <div id="pokerSitGoFeedback" class="poker-error" role="status" hidden></div>
+    </div>
     <div id="pokerModesView">
       <div id="pokerTournamentStrip">
         <article class="card mc tile--sitgo" id="pokerSitGoLoading" aria-labelledby="sitgoLoadingTitle" aria-busy="true">
@@ -217,6 +220,7 @@
           </div>
         </article>
       </div>
+      <div id="pokerTournamentExtras" class="sitgo-offers" hidden></div>
       <div id="pokerResumeBanner" class="card hl fx" hidden style="margin-bottom:14px;align-items:center;">
         <div class="ico" style="background:var(--ac);color:var(--ink);border:0;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:800;" aria-hidden="true">▶</div>
         <div style="flex:1">

@@ -8,7 +8,7 @@
   var KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
   var RESULT_SEEN_PREFIX = 'poker:sitgo:result-seen:';
   // session: bumped when the signed-in identity changes; replies of an older session are dropped.
-  var state = { summary: null, offsetMs: 0, listeners: [], busy: false, error: '', lastWsAt: 0, lastWsClockAt: 0, session: 0, expectMe: false };
+  var state = { summary: null, offsetMs: 0, listeners: [], busy: false, error: null, lastWsAt: 0, lastWsClockAt: 0, session: 0, expectMe: false };
 
   function klog(kind, data){
     try { if (window.KLog && typeof window.KLog.log === 'function') window.KLog.log(kind, data || {}); } catch (_err){}
@@ -113,6 +113,7 @@
     if (summary.me) state.expectMe = true;
     var previousMe = state.summary && state.summary.me;
     state.summary = summary;
+    if (state.error && !failedOffer(summary)) state.error = null;
     if (previousMe && previousMe.entryId && summary.me && summary.me.activeTournament &&
         Math.abs(msUntil(previousMe.registeredSlotAt)) < 30000 && !state.waiting){
       announceStart(summary.me.activeTournament.tableId);
@@ -158,7 +159,7 @@
     startPromptShown = {};
     state.summary = null;
     state.busy = false;
-    state.error = '';
+    state.error = null;
     state.expectMe = false;
     notify();
   }
@@ -293,8 +294,7 @@
     var session = state.session;
     var owner = state.ownerId;
     state.busy = { kind: selected && selected.kind, slotAt: selected && selected.slotAt, action: action, join: !!join };
-    state.errorKind = selected && selected.kind;
-    state.error = '';
+    state.error = null;
     notify();
     return post(body, session, owner).then(function(result){
       if (session !== state.session) return null;
@@ -306,8 +306,10 @@
       return result;
     }, function(error){
       if (session !== state.session) return null;
-      state.error = error && error.code ? error.code : 'error';
-      klog('poker_sitgo_' + action + '_failed', { code: state.error, status: error && error.status || 0 });
+      var code = error && error.code ? error.code : 'error';
+      state.error = { code: code, kind: state.busy.kind, slotAt: state.busy.slotAt, until: Date.now() + 8000 };
+      klog('poker_sitgo_' + action + '_failed', { code: code, status: error && error.status || 0 });
+      notify();
       return null;
     }).then(function(result){
       if (session !== state.session) return null;
@@ -364,6 +366,13 @@
   function offers(summary){
     if (!summary) return [];
     return summary.events || (summary.next ? [summary.next] : []);
+  }
+  function failedOffer(summary){
+    var error = state.error;
+    if (!error || Date.now() >= error.until) return null;
+    return offers(summary).find(function(offer){
+      return offer.kind === error.kind && offer.slotAt === error.slotAt;
+    });
   }
   function registeredOffer(summary){
     var me = summary && summary.me;
@@ -445,6 +454,14 @@
     state.lobby = options || {};
     enableCountdown();
     var loading = document.getElementById('pokerSitGoLoading');
+    var extras = document.getElementById('pokerTournamentExtras') || el('div', 'sitgo-offers');
+    var feedback = document.getElementById('pokerSitGoFeedback') || el('div', 'poker-error');
+    // A cached lobby document can predate the two slots.
+    if (!extras.isConnected) document.querySelector('.poker-modes-grid').after(extras);
+    if (!feedback.isConnected){
+      feedback.setAttribute('role', 'status');
+      extras.after(feedback);
+    }
     var waitStarted = 0;
     var revealed = false;
     var available = null;
@@ -483,7 +500,7 @@
     var details = el('p', 'sitgo-details');
     more.append(toggle, details);
     feature.appendChild(more);
-    container.append(live, feature, result);
+    container.appendChild(feature);
     // A rapid second tap can land on a different card when a registration moves up.
     var lastDecision = 0;
     function repeatedTap(){
@@ -500,10 +517,13 @@
       var me = state.summary && state.summary.me;
       var active = me && me.activeTournament;
       var last = recentResult(me);
-      // Keep late history out of the collapsed strip. With no offer there is no disclosure.
-      if (events.length && result.parentNode !== more) more.insertBefore(result, toggle.nextSibling);
-      if (!events.length && result.parentNode !== container) container.appendChild(result);
-      feature.hidden = !events.length;
+      // Only an offer belongs above the modes. Standalone links live below the grid.
+      if (first && result.parentNode !== more) more.insertBefore(result, toggle.nextSibling);
+      if (!first && result.parentNode !== extras) extras.appendChild(result);
+      var failed = failedOffer(state.summary);
+      var message = failed ? offerLabel(failed) + ' · ' + errorText(state.error.code) : '';
+      if (feedback.textContent !== message) feedback.textContent = message;
+      feedback.hidden = !message;
       // The collapsed offer has three rows. Show variable-length terms and payouts here.
       if (!first) more.open = false;
       else {
@@ -522,7 +542,8 @@
         }
       }
       drawActiveGame(live, active);
-      if (!events.length && live.parentNode !== container) container.prepend(live);
+      if (!first && live.parentNode !== extras) extras.prepend(live);
+      extras.hidden = !!first || (live.hidden && !last);
       result.hidden = !last;
       result.disabled = !last || !last.settled || !!state.busy;
       result.dataset.tournamentId = last ? last.tournamentId : '';
@@ -536,7 +557,7 @@
       while (cards.length > size) cards.pop().node.remove();
       cards.forEach(function(card, index){ card.draw(events[index]); });
       if (!events.length) root.hidden = true;
-      container.hidden = root.hidden && !active && !last;
+      container.hidden = root.hidden;
       if (!revealed && !root.hidden && events.length){
         revealed = true;
         root.classList.add('sitgo-reveal');
@@ -551,6 +572,10 @@
       root.removeEventListener('animationend', endReveal);
       root.removeEventListener('animationcancel', endReveal);
       if (loading) loading.hidden = true;
+      live.remove();
+      result.remove();
+      extras.hidden = feedback.hidden = true;
+      feedback.textContent = '';
       container.replaceWith(root);
     } };
   }
@@ -726,8 +751,7 @@
         action.disabled = secondary.disabled = true;
         action.hidden = secondary.hidden = true;
       }
-      var message = state.error && state.errorKind === (offer && offer.kind) ? errorText(state.error) : reason;
-      if (status.textContent !== message) status.textContent = message;
+      if (status.textContent !== reason) status.textContent = reason;
       status.hidden = !status.textContent;
     }
 
