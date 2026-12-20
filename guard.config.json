@@ -36,7 +36,8 @@
   "lifecycle": {
     "allowedFiles": [
       "js/xp/core.js",
-      "js/ui/xp-overlay.js"
+      "js/ui/xp-overlay.js",
+      "poker/offline/game.generated.js"
     ],
     "waiverToken": "xp-lifecycle-allow"
   }

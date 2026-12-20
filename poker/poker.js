@@ -3046,6 +3046,7 @@
 
     function setLobbyIdentity(identity, tournamentOwner){
       if (lobbyIdentity === identity) return;
+      cancelLobbyJoin();
       // Initial token hydration can precede the auth listener. Only a real identity
       // change should reset an in-flight registration. Never persist a fallback token.
       if (window.PokerSitGo){
@@ -3259,11 +3260,14 @@
       });
     }
 
-    if (window.PokerLobbyNetwork) window.PokerLobbyNetwork.onReturn = function(){
-      guestReplay = null;
-      refreshLobby('network');
-      if (window.PokerSitGo) window.PokerSitGo.fetchSummary().catch(function(){});
-    };
+    if (window.PokerLobbyNetwork){
+      if ('onOffline' in window.PokerLobbyNetwork) window.PokerLobbyNetwork.onOffline = cancelLobbyJoin;
+      window.PokerLobbyNetwork.onReturn = function(){
+        guestReplay = null;
+        refreshLobby('network');
+        if (window.PokerSitGo) window.PokerSitGo.fetchSummary().catch(function(){});
+      };
+    }
 
     function handleLobbyVisibilityChange(){
       if (window.PokerLobbyNetwork) window.PokerLobbyNetwork.resume();
@@ -3447,12 +3451,20 @@
       };
     }
 
+    // The lobby still owns the decision while the table document is in flight.
+    function cancelLobbyJoin(){
+      try { window.sessionStorage.removeItem('poker:joinIntent:v2'); } catch (_err){}
+    }
+
     function openRecommendedTable(data, buyIn, createdAt){
       // Only a one-use reference travels in the URL. Never persist an access token.
-      if (!data.alreadySeated && lobbyOwnerId && Number.isSafeInteger(buyIn) && buyIn > 0){
+      var network = window.PokerLobbyNetwork;
+      cancelLobbyJoin();
+      if (network && network.onOffline === cancelLobbyJoin && !network.offline &&
+          !data.alreadySeated && lobbyOwnerId && Number.isSafeInteger(buyIn) && buyIn > 0){
         var id = generateRequestId();
         try {
-          window.sessionStorage.setItem('poker:joinIntent', JSON.stringify({
+          window.sessionStorage.setItem('poker:joinIntent:v2', JSON.stringify({
             id: id, userId: lobbyOwnerId, tableId: data.tableId, buyIn: buyIn, createdAt: createdAt
           }));
         } catch (_err){ id = null; }

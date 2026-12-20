@@ -241,7 +241,6 @@
   // the wire is evidence of participation, never permission to buy a seat.
   var lobbyJoin = takeLobbyJoin(searchParams && searchParams.get('joinIntent'));
   if (searchParams && searchParams.get('resumeOnly') === '1') lobbyJoin = null;
-  if (lobbyJoin) window.addEventListener('offline', cancelAutomaticEntry);
   var participatingSeat = null;
   var PROGRESSION_URL = '/.netlify/functions/poker-progression';
   var wsClient = null;
@@ -3835,17 +3834,19 @@
 
   function freshEntry(intent){
     var age = Date.now() - intent.createdAt;
+    // Only the first script in the document observes connection changes
+    // while deferred dependencies are loading. Missing evidence means manual Join.
     return Number.isSafeInteger(intent.createdAt) && age >= 0 && age < 30000 &&
-      !(window.navigator && window.navigator.onLine === false);
+      window.pokerEntryOnline === true && window.navigator.onLine === true;
   }
 
   // Storage can survive a failed navigation. Only consume a fresh lobby handoff.
   function takeLobbyJoin(id){
     if (!id) return null;
     try {
-      var intent = JSON.parse(window.sessionStorage.getItem('poker:joinIntent'));
+      var intent = JSON.parse(window.sessionStorage.getItem('poker:joinIntent:v2'));
       if (!intent || intent.id !== id) return null;
-      window.sessionStorage.removeItem('poker:joinIntent');
+      window.sessionStorage.removeItem('poker:joinIntent:v2');
       var navigation = window.performance.getEntriesByType('navigation')[0];
       if (!navigation || navigation.type !== 'navigate' || !freshEntry(intent)) return null;
       if (intent.tableId === tableId && intent.userId && Number.isSafeInteger(intent.buyIn) && intent.buyIn > 0) return intent;
