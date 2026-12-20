@@ -175,12 +175,14 @@
     window.location.href = '/account.html';
   }
 
-  async function authedFetch(url, options){
+  async function authedFetch(url, options, isCurrent){
     var network = window.PokerLobbyNetwork;
     var epoch = network && network.epoch;
     var token = await getAccessToken();
     if (network && options && options.method === 'POST' && (network.offline || epoch !== network.epoch)) throw new Error('network_error');
-    if (!token){
+    // Session lookup may have crossed an auth event, or already see a new
+    // account before its event reaches the lobby. Check both before dispatch.
+    if (!token || !isCurrent(token)){
       var err = new Error('not_authenticated');
       err.code = 'not_authenticated';
       throw err;
@@ -231,13 +233,13 @@
     }
   }
 
-  async function apiGet(url){
-    var res = await authedFetch(url, { method: 'GET' });
+  async function apiGet(url, isCurrent){
+    var res = await authedFetch(url, { method: 'GET' }, isCurrent);
     return await parseResponse(res);
   }
 
-  async function apiPost(url, data){
-    var res = await authedFetch(url, { method: 'POST', body: JSON.stringify(data || {}) });
+  async function apiPost(url, data, isCurrent){
+    var res = await authedFetch(url, { method: 'POST', body: JSON.stringify(data || {}) }, isCurrent);
     return await parseResponse(res);
   }
 
@@ -637,6 +639,8 @@
     }
     if (opts.resumeOnly === true){
       query.push('resumeOnly=1');
+    } else if (opts.joinIntent){
+      query.push('joinIntent=' + encodeURIComponent(opts.joinIntent));
     } else if (opts.autoJoin === true){
       query.push('autoJoin=1');
     }
@@ -1545,6 +1549,7 @@
     var singlePlayRequestBuyIn = null;
     var lobbyAuthenticated = false;
     var lobbyIdentity = null;
+    var lobbyOwnerId = null;
     var lobbyIdentityGeneration = 0;
     var dailyClaimButton = document.getElementById('dailyClaim');
     var dailySignInButton = document.getElementById('dailySignIn');
@@ -2998,15 +3003,13 @@
         progressionRefreshQueued = true;
         return progressionInFlight;
       }
-      var requestGeneration = lobbyIdentityGeneration;
-      var network = window.PokerLobbyNetwork;
-      var epoch = network && network.epoch;
-      progressionInFlight = apiGet(PROGRESSION_URL).then(function(data){
-        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration || (network && epoch !== network.epoch)) return null;
+      var isCurrent = tableRequestGuard({ readOnly: true });
+      progressionInFlight = apiGet(PROGRESSION_URL, isCurrent).then(function(data){
+        if (!lobbyAuthenticated || !isCurrent()) return null;
         renderProgression(data);
         return data;
       }).catch(function(err){
-        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration || (network && epoch !== network.epoch)) return null;
+        if (!lobbyAuthenticated || !isCurrent()) return null;
         progressionState = null;
         if (progressToggle){
           progressError = true;
@@ -3055,6 +3058,7 @@
       }
       guestReplay = null;
       lobbyIdentity = identity;
+      lobbyOwnerId = tournamentOwner || null;
       lobbyIdentityGeneration += 1;
       missionUserId = null;
       missionRequest = null;
@@ -3432,14 +3436,32 @@
 
     // A successful HTTP response can trigger a separate WS JOIN. Keep both
     // steps bound to the identity and connection that authorized the request.
-    function tableRequestGuard(){
+    function tableRequestGuard(options){
       var generation = lobbyIdentityGeneration;
       var network = window.PokerLobbyNetwork;
       var epoch = network && network.epoch;
-      return function(){
+      return function(token){
         return generation === lobbyIdentityGeneration &&
-          (!network || (!network.offline && network.epoch === epoch));
+          (!token || (getUserIdFromToken(token) || token) === lobbyIdentity) &&
+          (!network || (network.epoch === epoch && (!network.offline || !!(options && options.readOnly))));
       };
+    }
+
+    function openRecommendedTable(data, buyIn){
+      // Only a one-use reference travels in the URL. Never persist an access token.
+      if (!data.alreadySeated && lobbyOwnerId && Number.isSafeInteger(buyIn) && buyIn > 0){
+        var id = generateRequestId();
+        try {
+          window.sessionStorage.setItem('poker:joinIntent', JSON.stringify({
+            id: id, userId: lobbyOwnerId, tableId: data.tableId, buyIn: buyIn
+          }));
+        } catch (_err){ id = null; }
+        if (id){
+          navigateToPokerTable(data.tableId, { seatNo: data.seatNo, joinIntent: id });
+          return;
+        }
+      }
+      navigateToPokerTable(data.tableId, { resumeOnly: true });
     }
 
     async function playAsGuest(intent){
@@ -3488,13 +3510,10 @@
       renderQuickTiers();
       var isCurrent = tableRequestGuard();
       try {
-        var data = await apiPost(QUICK_SEAT_URL, payload);
+        var data = await apiPost(QUICK_SEAT_URL, payload, isCurrent);
         if (!lobbyAuthenticated || !isCurrent()) return;
         if (data && data.ok === true && data.tableId){
-          navigateToPokerTable(data.tableId, {
-            seatNo: data.seatNo != null ? data.seatNo : null,
-            autoJoin: true
-          });
+          openRecommendedTable(data, payload.buyIn);
           return;
         }
         setError(errorEl, t('pokerErrNoTableId', 'Table created but no ID returned'));
@@ -3547,14 +3566,11 @@
       renderSingleTiers();
       var isCurrent = tableRequestGuard();
       try {
-        var data = await apiPost(QUICK_SEAT_URL, payload);
+        var data = await apiPost(QUICK_SEAT_URL, payload, isCurrent);
         if (!lobbyAuthenticated || !isCurrent()) return;
         if (data && data.ok === true && data.tableId){
           singlePlayRequestId = null;
-          navigateToPokerTable(data.tableId, {
-            seatNo: data.seatNo != null ? data.seatNo : null,
-            autoJoin: true
-          });
+          openRecommendedTable(data, payload.buyIn);
           return;
         }
         setError(errorEl, t('pokerErrNoTableId', 'Table created but no ID returned'));
@@ -3633,7 +3649,7 @@
         var data = await apiPost(QUICK_SEAT_URL, {
           mode: 'single_player',
           tableId: targetTableId
-        });
+        }, isCurrent);
         if (!lobbyAuthenticated || !isCurrent()) return;
         if (data && data.ok === true && data.tableId === targetTableId){
           navigateToPokerTable(targetTableId, { resumeOnly: true });
@@ -3686,7 +3702,7 @@
       setLoading(createBtn, true);
       var isCurrent = tableRequestGuard();
       try {
-        var data = await apiPost(CREATE_URL, { maxPlayers: maxPlayers, buyIn: buyIn });
+        var data = await apiPost(CREATE_URL, { maxPlayers: maxPlayers, buyIn: buyIn }, isCurrent);
         if (!lobbyAuthenticated || !isCurrent()) return;
         if (data.tableId){
           if (createDialog && createDialog.open && typeof createDialog.close === 'function') createDialog.close();
@@ -3765,9 +3781,7 @@
     bindPlay(singlePlayBtn, function(){
       return [singlePlayRequestId, singlePlayRequestId ? singlePlayRequestBuyIn : selectedSingleBuyIn];
     }, playVsBots);
-    if (createBtn){
-      createBtn.addEventListener('click', createTable);
-    }
+    bindPlay(createBtn, function(){ return [buyInInput && buyInInput.value, resolveLobbyMaxPlayers()]; }, createTable);
     if (tableList){
       tableList.addEventListener('click', handleClick);
     }
@@ -3819,6 +3833,7 @@
         var ownerId = user && user.id ? user.id : null;
         setLobbyIdentity(ownerId, ownerId);
         renderQuickTiers();
+        renderSingleTiers();
         if (authMsg) authMsg.hidden = !!user;
         if (lobbyContent) lobbyContent.hidden = !user;
         // Read the session after the Supabase auth callback releases its lock.

@@ -339,7 +339,7 @@ function loadLobbyHarness(options = {}){
       KLog: { log: () => {} },
       sessionStorage: {
         getItem(key){ return sessionStorageEntries.has(String(key)) ? sessionStorageEntries.get(String(key)) : null; },
-        setItem(key, value){ sessionStorageEntries.set(String(key), String(value)); },
+        setItem(key, value){ if (options.storageBlocked) throw new Error('storage blocked'); sessionStorageEntries.set(String(key), String(value)); },
         removeItem(key){ sessionStorageEntries.delete(String(key)); }
       },
       SupabaseAuth: options.authClient,
@@ -971,6 +971,64 @@ test('a late table response cannot authorize navigation or guest storage after r
     if (id === 'pokerSingleResume'){
       assert.equal(h.getLocationHref(), '/poker/table-v2.html?tableId=saved&resumeOnly=1');
     } else assert.match(h.getLocationHref(), /tableId=target/, id);
+  }
+});
+
+const lobbyToken = owner => 'header.' + Buffer.from(JSON.stringify({ sub: owner })).toString('base64url') + '.signature';
+
+for (const transition of ['switch', 'silent', 'away-and-back']){
+  test('paid lobby requests validate ownership after token lookup: ' + transition, async () => {
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    for (const id of ['pokerQuickSeat', 'pokerSinglePlay', 'pokerSingleResume', 'pokerCreate']){
+      let change, finish, delay = false;
+      const h = loadLobbyHarness({
+        authClient: { onAuthChange(fn){ change = fn; return () => {}; } },
+        getAccessToken: () => delay ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(lobbyToken('A')),
+        fetchResponse: async url => ({ ok: true, json: async () => url.includes('poker-progression')
+          ? { availableBuyIns: [100], singlePlayerAvailableBuyIns: [100], singlePlayerRejoinableTableIds: ['saved'],
+              tiers: [], pokerAccess: { effectiveClass: 'NORMAL' } }
+          : { ok: true, tableId: 'saved' } })
+      });
+      await settle();
+      delay = true;
+      h.elements[id].click();
+      await settle();
+      assert.equal(typeof finish, 'function', id);
+      if (transition !== 'silent') change('SIGNED_IN', { id: 'B' });
+      if (transition === 'away-and-back') change('SIGNED_IN', { id: 'A' });
+      finish(lobbyToken(transition === 'away-and-back' ? 'A' : 'B'));
+      await settle();
+      assert.equal(h.fetchRequests.filter(r => r.options.method === 'POST').length, 0, id);
+      assert.equal(h.getLocationHref(), '', id);
+    }
+  });
+}
+
+test('paid lobby entry binds the selected stake to the owner, with no purchase for a seat found on another device', async () => {
+  for (const mode of ['online','solo','already-seated','no-storage']){
+    const h = loadLobbyHarness({
+      storageBlocked: mode === 'no-storage',
+      getAccessToken: async () => lobbyToken('A'),
+      fetchResponse: async url => ({ ok: true, json: async () => url.includes('poker-progression')
+        ? { availableBuyIns: [100], singlePlayerAvailableBuyIns: [100], tiers: [], pokerAccess: { effectiveClass: 'NORMAL' } }
+        : { ok: true, tableId: 'dest', seatNo: 3, alreadySeated: mode === 'already-seated' } })
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    h.elements[mode === 'solo' ? 'pokerSinglePlay' : 'pokerQuickSeat'].click();
+    await new Promise(resolve => setImmediate(resolve));
+    const query = new URL(h.getLocationHref(), 'https://local/').searchParams;
+    assert.equal(query.get('tableId'), 'dest');
+    const record = h.getSessionStorage('poker:joinIntent');
+    if (mode === 'already-seated' || mode === 'no-storage'){
+      assert.equal(query.get('resumeOnly'), '1');
+      assert.equal(query.has('autoJoin'), false);
+      assert.equal(record, null);
+    } else {
+      assert.equal(query.has('autoJoin'), false, 'a legacy client must not bypass the stake check');
+      assert.ok(query.get('joinIntent'));
+      assert.deepEqual(JSON.parse(record), { id: query.get('joinIntent'), userId: 'A', tableId: 'dest', buyIn: 100 });
+      assert.equal(record.includes(lobbyToken('A')), false);
+    }
   }
 });
 

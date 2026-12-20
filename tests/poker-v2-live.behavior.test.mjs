@@ -2840,6 +2840,79 @@ function autoRebuySnapshot(playerState){
   };
 }
 
+test('a resumed auto-rebuy requires participation by the same account at the same seat', async () => {
+  const tokenFor = id => 'aaa.' + Buffer.from(JSON.stringify({ sub: id })).toString('base64url') + '.zzz';
+  const h = createHarness({
+    search: '?tableId=table-1&resumeOnly=1', authUser: { id: 'user-1' },
+    localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-2', JSON.stringify({ enabled: true })]])
+  });
+  h.fireDomContentLoaded();
+  await h.flush();
+  await waitFor(() => h.getCreateOptions() !== null);
+  h.getCreateOptions().onSnapshot(autoRebuySnapshot({ status: 'ACTIVE', stack: 500, canRebuy: false }));
+  await h.flush();
+  h.setAuthToken(tokenFor('user-2'));
+  h.triggerAuthChange({ id: 'user-2' }, { access_token: tokenFor('user-2') });
+  await h.flush();
+  await waitFor(() => h.getCreateCount() === 2);
+  const next = h.getCreateOptions();
+  next.onStatus('auth_ok', { roomId: 'table-1' });
+  await h.flush();
+  const bust = { status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true };
+  const frame = player => JSON.parse(JSON.stringify(autoRebuySnapshot(player)).replaceAll('user-1', 'user-2'));
+  next.onSnapshot(frame(bust));
+  await h.flush();
+  assert.deepEqual(h.rebuyRequestIds, [], 'an old bust belongs to B, not the funded seat observed under A');
+  next.onSnapshot(frame({ status: 'ACTIVE', stack: 100, canRebuy: false }));
+  next.onSnapshot(frame(bust));
+  await h.flush();
+  assert.equal(h.rebuyRequestIds.length, 1, 'a new bust by B honors B’s preference');
+});
+
+test('a resumed auto-rebuy cannot follow a seat after a price change or a spectator interval', async () => {
+  for (const change of ['stake', 'spectator']){
+    const h = createHarness({
+      search: '?tableId=table-1&resumeOnly=1',
+      localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: true })]])
+    });
+    h.fireDomContentLoaded();
+    await h.flush();
+    const ws = h.getCreateOptions();
+    ws.onStatus('auth_ok', { roomId: 'table-1' });
+    ws.onSnapshot(autoRebuySnapshot({ status: 'ACTIVE', stack: 500, canRebuy: false }));
+    await h.flush();
+    if (change === 'spectator') sendInitialTableSnapshot(h, { buyIn: 500 });
+    const bust = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true });
+    if (change === 'stake') bust.payload.table.buyIn = 1000;
+    ws.onSnapshot(bust);
+    await h.flush();
+    assert.deepEqual(h.rebuyRequestIds, [], change);
+  }
+});
+
+test('a resumed all-in is a live hand even at zero chips and honors auto-rebuy once on a later loss', async () => {
+  const h = createHarness({
+    search: '?tableId=table-1&resumeOnly=1',
+    localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: true })]])
+  });
+  h.fireDomContentLoaded();
+  await h.flush();
+  const ws = h.getCreateOptions();
+  ws.onStatus('auth_ok', { roomId: 'table-1' });
+  await h.flush();
+  const live = autoRebuySnapshot({ status: 'ACTIVE', stack: 0, canRebuy: false });
+  live.payload.public.hand.status = 'RIVER';
+  ws.onSnapshot(live);
+  await h.flush();
+  assert.equal(h.rebuyRequestIds.length, 0);
+  const bust = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true });
+  ws.onSnapshot(bust);
+  ws.onSnapshot(bust);
+  await h.flush();
+  assert.equal(h.rebuyRequestIds.length, 1);
+  assert.equal(h.rebuyPayloads[0].amount, 500);
+});
+
 test('a resume-only return never buys chips for an existing bust and manual retry keeps its request id', async () => {
   const key = 'poker:pendingRebuy:user-1:table-1';
   const stored = JSON.stringify({ phase: 'pending', requestId: 'original', tableId: 'table-1', userId: 'user-1',
@@ -3763,6 +3836,62 @@ test('poker v2 sends authoritative maxRaiseTo for all-in even when the active op
   assert.deepEqual(events, ['poker_all_in','poker_rejected']);
 
   assert.equal(JSON.stringify(harness.actPayloads[0]), JSON.stringify({ handId: 'hand-all-in', action: 'RAISE', amount: 100 }));
+});
+
+test('paid table entry rejects mismatched stake, owner, stale intent and a conflicting stored JOIN', async () => {
+  for (const mode of ['price', 'unknown price', 'account', 'table', 'expired', 'missing', 'pending', 'same pending', 'match']){
+    const record = { id: 'decision', userId: 'user-1', tableId: 'table-1', buyIn: 100 };
+    if (mode === 'account') record.userId = 'user-2';
+    if (mode === 'table') record.tableId = 'table-2';
+    if (mode === 'expired') record.id = 'different';
+    const storage = mode === 'missing' ? {} : { 'poker:joinIntent': JSON.stringify(record) };
+    if (mode.endsWith('pending')) storage['poker:pendingJoin:user-1:table-1'] = JSON.stringify({
+      requestId: 'previous', tableId: 'table-1', payload: { tableId: 'table-1', buyIn: mode === 'pending' ? 500 : 100, autoSeat: true }
+    });
+    const h = createHarness({ search: '?tableId=table-1&joinIntent=decision', sessionStorageEntries: storage });
+    h.fireDomContentLoaded();
+    await h.flush();
+    const ws = h.getCreateOptions();
+    ws.onStatus('auth_ok', { roomId: 'table-1' });
+    await h.flush();
+    sendInitialTableSnapshot(h, { buyIn: mode === 'unknown price' ? null : mode === 'price' ? 500 : 100 });
+    await h.flush();
+    if (mode === 'match' || mode === 'same pending'){
+      if (mode === 'same pending') assert.deepEqual(h.joinRequestIds, ['previous']);
+      assert.deepEqual(h.joinPayloads.map(p => p.buyIn), [100]);
+      assert.equal(h.getSessionStorage('poker:joinIntent'), null);
+    } else {
+      assert.equal(h.joinPayloads.length, 0, mode);
+      ws.onStatus('reconnecting', { attempt: 1 });
+      ws.onStatus('auth_ok', { roomId: 'table-1' });
+      sendInitialTableSnapshot(h, { buyIn: 100 });
+      await h.flush();
+      assert.equal(h.joinPayloads.length, 0, mode + ' stays cancelled');
+    }
+  }
+});
+
+test('a paid table selection is consumed once a seat exists or the join succeeds', async () => {
+  for (const alreadySeated of [true, false]){
+    const h = createHarness({
+      search: '?tableId=table-1&joinIntent=decision',
+      sessionStorageEntries: { 'poker:joinIntent': JSON.stringify({ id: 'decision', userId: 'user-1', tableId: 'table-1', buyIn: 500 }) }
+    });
+    h.fireDomContentLoaded();
+    await h.flush();
+    const ws = h.getCreateOptions();
+    ws.onStatus('auth_ok', { roomId: 'table-1' });
+    if (alreadySeated) ws.onSnapshot(autoRebuySnapshot({ status: 'ACTIVE', stack: 500, canRebuy: false }));
+    else sendInitialTableSnapshot(h, { buyIn: 500 });
+    await h.flush();
+    assert.equal(h.joinPayloads.length, alreadySeated ? 0 : 1);
+    assert.equal(h.getReconnect().autoJoin, false);
+    ws.onStatus('reconnecting', { attempt: 1 });
+    ws.onStatus('auth_ok', { roomId: 'table-1' });
+    sendInitialTableSnapshot(h, { buyIn: 500 });
+    await h.flush();
+    assert.equal(h.joinPayloads.length, alreadySeated ? 0 : 1);
+  }
 });
 
 test('resume-only entry with an expired seat cannot replay a previous or automatic JOIN', async () => {
@@ -7174,7 +7303,7 @@ for (const exitStatus of ['pending', 'removed']) test(`inactivity identity isola
     await harness.flush();
     assert.equal(harness.getReconnect().inactivity, null, transition);
     assert.equal(harness.getReconnect().redirectRemaining, 0, transition);
-    assert.equal(harness.getReconnect().autoJoin, true, 'new identity restores URL join intent');
+    assert.equal(harness.getReconnect().autoJoin, false, 'a new identity cannot inherit a paid join intent');
     // A callback from the retired user-1 socket cannot resurrect its exit.
     ws.onSnapshot(exited); await harness.flush();
     assert.equal(harness.getReconnect().inactivity, null);
