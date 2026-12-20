@@ -100,8 +100,8 @@
     return function(ok){
       clearTimeout(timer);
       if (id !== generation) return;
-      if (ok && !network.offline) connected();
-      else if (network.offline || ok === false) suspect(!!ok);
+      if (ok) connected();
+      else if (network.offline || ok === false) suspect();
     };
   }
   function resume(){
@@ -142,5 +142,8 @@
       else if (reg.active) reg.active.postMessage('poker-pack-repair');
     }).catch(function(){});
   }
-  if (navigator.onLine === false) setOffline(true);
+  if (navigator.onLine === false || document.documentElement.hasAttribute('data-poker-cached')){
+    setOffline(true);
+    if (navigator.onLine !== false) suspect();
+  }
 })();

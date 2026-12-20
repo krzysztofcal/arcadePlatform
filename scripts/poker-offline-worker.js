@@ -30,6 +30,29 @@ self.addEventListener('message', event => {
     .then(results => { if (event.ports[0]) event.ports[0].postMessage(results.every(Boolean)); }));
 });
 
+// A Wi-Fi connection without upstream access can leave fetch pending for minutes.
+// Only fall back to a known public static file. Keep the cached document's CSP.
+async function lobbyResource(request, path, cached) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2000);
+  try {
+    return await fetch(request, { signal: controller.signal });
+  } catch {
+    const response = await cached();
+    if (!response) return Response.error();
+    if (path !== lobby) return response;
+    const headers = new Headers(response.headers);
+    headers.delete('content-encoding');
+    headers.delete('content-length');
+    const html = (await response.text())
+      .replace('<html ', '<html data-poker-cached ')
+      .replace(/<link [^>]*href="https:\/\/fonts\.[^>]*>/g, '');
+    return new Response(html, { headers });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET') return;
@@ -42,9 +65,9 @@ self.addEventListener('fetch', event => {
   // the network. Only lobby navigation and its static files have a fallback.
   const source = request.referrer && new URL(request.referrer).pathname;
   const cached = () => caches.open(files.get(path)).then(cache => cache.match(path));
-  if (path === play || source === play) {
+  if (path === play || (source === play && path !== lobby)) {
     event.respondWith(cached().then(response => response || fetch(request)));
   } else if (path === lobby || source === lobby || source === '/poker/' || request.destination === 'image') {
-    event.respondWith(fetch(request).catch(() => cached().then(response => response || Response.error())));
+    event.respondWith(lobbyResource(request, path, cached));
   }
 });

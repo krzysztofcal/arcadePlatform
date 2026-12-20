@@ -44,6 +44,7 @@ function createClient(fetchImpl, options){
     },
     KLog: { log(){} },
   };
+  if (options && options.network) window.PokerLobbyNetwork = options.network;
   if (options && options.profileClient) window.ProfileClient = options.profileClient;
   window.window = window;
   class CustomEvent {
@@ -382,4 +383,22 @@ console.log('chips client cache behavior tests passed');
   await assert.rejects(pending, /account_changed/);
   assert.equal(state.published.length, 0);
   assert.equal(state.events.length, 0);
+}
+
+for (const mission of [false, true]){
+  const network = { offline: false, epoch: 0 };
+  let posts = 0;
+  const state = createClient(async (_url, init) => {
+    assert.equal(init.method, 'POST');
+    posts++;
+    network.epoch += 2; // Drop and restoration before the auth retry.
+    return { status: 401, ok: false, async json(){ return {}; } };
+  }, { network });
+  const claim = () => mission ? state.client.claimPokerMission(1, 'chips-user') : state.client.claimBonusCampaign('welcome');
+  await assert.rejects(claim(), /network_error/);
+  assert.equal(posts, 1);
+  await assert.rejects(state.client.claimBonusCampaign('daily', undefined, 0), /network_error/);
+  network.offline = true;
+  await assert.rejects(claim(), /network_error/);
+  assert.equal(posts, 1, 'a stale pre-read or offline tap must not issue a POST');
 }

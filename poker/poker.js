@@ -1854,6 +1854,7 @@
       if (dailyPending || welcomePending || missionPending) return;
       dailyReceipt = null;
       if (!lobbyAuthenticated){ renderDailyBonus(); return; }
+      var epoch = window.PokerLobbyNetwork && window.PokerLobbyNetwork.epoch;
       var identity = lobbyIdentityGeneration;
       var message = null;
       var fx = (isLobbyRewardEligible() && window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function')
@@ -1866,7 +1867,7 @@
         var status = await refreshDailyBonus(true);
         if (identity !== lobbyIdentityGeneration || !lobbyAuthenticated || !isBonusViewOpen() || !status || !status.eligible || status.alreadyClaimed) return;
         var claimStartedAt = Date.now();
-        var result = await window.ChipsClient.claimBonusCampaign(status.code);
+        var result = await window.ChipsClient.claimBonusCampaign(status.code, undefined, epoch);
         if (identity !== lobbyIdentityGeneration || !lobbyAuthenticated) return;
         if (result.claimed || result.alreadyClaimed){
           cacheDailyStatus(Object.assign({}, status, result, { eligible: false, alreadyClaimed: true }), claimStartedAt);
@@ -2489,6 +2490,7 @@
 
     async function claimWelcomeBonus(){
       if (welcomePending || dailyPending || missionPending || !lobbyAuthenticated || !window.ChipsClient) return;
+      var epoch = window.PokerLobbyNetwork && window.PokerLobbyNetwork.epoch;
       var identity = lobbyIdentityGeneration;
       var fx = (isLobbyRewardEligible() && window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function')
         ? window.ArcadeRewardFx.start(welcomeBonusClaimBtn)
@@ -2510,7 +2512,7 @@
           showWelcomeStatus('Welcome Bonus is not available.');
           return;
         }
-        result = await window.ChipsClient.claimBonusCampaign(status.code);
+        result = await window.ChipsClient.claimBonusCampaign(status.code, undefined, epoch);
         if (identity !== lobbyIdentityGeneration || !lobbyAuthenticated) return;
         // Only an explicit POST receipt can confirm a reward; GET disappearance cannot.
         if (result && result.claimed === true && Number.isSafeInteger(result.amount) && result.amount > 0){
@@ -2667,8 +2669,28 @@
       return !!(progressionState && Array.isArray(progressionState.rejoinableTableIds) && progressionState.rejoinableTableIds.length);
     }
 
+    // Refreshes replace the tier buttons. Keep keyboard focus on the same buy-in.
+    function restoreTierFocus(group, fallback){
+      var focused = document.activeElement;
+      if (!group || !focused || focused.parentNode !== group) return null;
+      var buyIn = focused.dataset.buyIn;
+      return function(){
+        var target = Array.from(group.querySelectorAll('button')).find(function(button){
+          return button.dataset.buyIn === buyIn && !button.disabled;
+        });
+        if (!target || group.hidden) target = fallback;
+        if (target && !target.disabled && !target.hidden) target.focus({ preventScroll: true });
+        else {
+          var title = group.closest('article').querySelector('h3');
+          title.tabIndex = -1;
+          title.focus({ preventScroll: true });
+        }
+      };
+    }
+
     var quickTiersExpanded = false;
     function renderQuickTiers(){
+      var refocus = restoreTierFocus(quickTiers, quickSeatBtn);
       var allOptions = progressionState && Array.isArray(progressionState.availableBuyIns)
         ? progressionState.availableBuyIns.filter(function(value){ return Number.isSafeInteger(value) && value > 0; }) : [];
       var options = (allOptions.length <= 3 || quickTiersExpanded) ? allOptions : allOptions.slice(0, 3);
@@ -2726,6 +2748,7 @@
         : !accessReady ? 'Poker access temporarily unavailable.'
         : !allOptions.length ? 'No playable tier for your current bankroll.'
         : t('pokerQuickReady', 'Auto-join · the hand starts when the table is ready.');
+      if (refocus) refocus();
     }
 
     function getSinglePlayerResumeTables(){
@@ -2740,6 +2763,7 @@
     }
 
     function renderSingleTiers(){
+      var refocus = restoreTierFocus(singleQuickTiers, singlePlayBtn);
       var singleOptions = progressionState && Array.isArray(progressionState.singlePlayerAvailableBuyIns)
         ? progressionState.singlePlayerAvailableBuyIns.filter(function(value){ return Number.isSafeInteger(value) && value > 0 && value <= 1000; }) : [];
       if (singleOptions.indexOf(selectedSingleBuyIn) === -1){
@@ -2819,6 +2843,7 @@
           : !singleOptions.length ? 'Requires bankroll for ≤ 1,000 CH tiers.'
           : t('pokerSingleReady', 'Dedicated table · 1 human vs bots · max 1,000 CH buy-in.');
       }
+      if (refocus) refocus();
     }
 
     // Shared web/Android presentation. The server owns the order, unlocks and current availability.

@@ -206,7 +206,9 @@
     var headers = {};
     if (token) headers.Authorization = 'Bearer ' + token;
     if (body) headers['Content-Type'] = 'application/json';
-    return fetch(apiUrl() + (state.waiting && method === 'GET' ? '?waiting=1' : ''), { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined, credentials: 'omit' })
+    // A cached public summary is not evidence that the network has recovered.
+    var fresh = method === 'GET' && window.PokerLobbyNetwork && window.PokerLobbyNetwork.offline;
+    return fetch(apiUrl() + (state.waiting && method === 'GET' ? '?waiting=1' : ''), { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined, credentials: 'omit', cache: fresh ? 'no-store' : 'default' })
       .then(function(res){
         return res.json().then(null, function(){
           // A body that cannot be read is a transport failure (retried like one), never a success.
@@ -237,11 +239,11 @@
         if (session !== state.session) return state.summary;
         if (result.data && result.data.serverTime) noteServerTime(result.data.serverTime, token ? 0 : result.age, false);
         applySummary(result.data, 'http');
-        if (check) check(result.age ? null : !!result.data.serverTime);
+        if (check) check(result.age && !network.offline ? null : !!result.data.serverTime);
         return state.summary;
       });
     }).catch(function(error){
-      if (check) check(error.status ? true : false);
+      if (check) check(!!error.status);
       throw error;
     });
   }

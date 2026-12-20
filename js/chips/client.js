@@ -190,7 +190,7 @@
     }
   }
 
-  async function authedFetch(url, options, expectedUserId){
+  async function authedFetch(url, options, expectedUserId, epoch){
     if (expectedUserId === undefined){
       expectedUserId = getActiveContextUserId();
     }
@@ -217,6 +217,8 @@
       headers['Content-Type'] = 'application/json';
     }
 
+    var network = window.PokerLobbyNetwork;
+    if (network && opts.method === 'POST' && (network.offline || network.epoch !== epoch)) throw new Error('network_error');
     return fetch(window.ArcadeApi ? window.ArcadeApi.url(url) : url, Object.assign({}, opts, { headers: headers }));
   }
 
@@ -236,17 +238,19 @@
     throw err;
   }
 
-  async function authedFetchWithRetry(url, options, expectedUserId){
+  async function authedFetchWithRetry(url, options, expectedUserId, epoch){
+    // Retain the original decision across token refresh and the single 401 retry.
+    if (epoch === undefined && window.PokerLobbyNetwork) epoch = window.PokerLobbyNetwork.epoch;
     if (expectedUserId === undefined){
       expectedUserId = getActiveContextUserId();
     }
     try {
-      var res = await authedFetch(url, options, expectedUserId);
+      var res = await authedFetch(url, options, expectedUserId, epoch);
       return await parseResponse(res);
     } catch (err){
       if (err && err.status === 401){
         try { await fetchAuthToken(true); } catch (_err){}
-        var retryRes = await authedFetch(url, options, expectedUserId);
+        var retryRes = await authedFetch(url, options, expectedUserId, epoch);
         return await parseResponse(retryRes);
       }
       throw err;
@@ -455,9 +459,10 @@
       noUserErr.code = 'not_authenticated';
       throw noUserErr;
     }
+    var epoch = window.PokerLobbyNetwork && window.PokerLobbyNetwork.epoch;
     var status = await fetchWelcomeBonusStatus(null, expectedUserId);
     if (!status || !status.code) return status;
-    return claimBonusCampaign(status.code, expectedUserId);
+    return claimBonusCampaign(status.code, expectedUserId, epoch);
   }
 
   async function fetchBonusCampaigns(options, expectedUserId){
@@ -466,11 +471,11 @@
     return payload.data;
   }
 
-  async function claimBonusCampaign(code, expectedUserId){
+  async function claimBonusCampaign(code, expectedUserId, epoch){
     var payload = await authedFetchWithRetry(BONUS_CAMPAIGNS_URL, {
       method: 'POST',
       body: JSON.stringify({ code: code }),
-    }, expectedUserId);
+    }, expectedUserId, epoch);
     if (payload.data.claimed) window.PokerEvents?.('poker_bonus_claim');
     return publishReward(payload);
   }
