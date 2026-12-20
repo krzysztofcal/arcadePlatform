@@ -262,12 +262,15 @@
     }
     if (mobile) { nav.setAttribute('data-poker-navigation', ''); doc.body.classList.add('mobile-poker-navigation'); }
     nav.innerHTML = '';
+    const view = doc.body.dataset.mobileLobbyView;
+    const destination = window.location.pathname === '/account.html' ? 'profile'
+      : view === 'progression' ? 'bonus' : view === 'tables' ? 'modes' : view || 'modes';
     bottomNavItems(items).forEach(function(item){
       const link = doc.createElement('a');
       link.className = 'mobile-bottom-nav__item';
       link.href = item.href || '#';
       link.setAttribute('data-nav-id', item.id);
-      const active = mobile ? (window.location.pathname === '/account.html' ? 'profile' : doc.body.dataset.mobileLobbyView || 'modes') === item.id : item.id !== 'search' && item.id !== 'random' && isActive(item.href);
+      const active = mobile ? destination === item.id : item.id !== 'search' && item.id !== 'random' && isActive(item.href);
       if (active) { link.classList.add('is-active'); link.setAttribute('aria-current', 'page'); }
       if (mobile) {
         link.addEventListener('click', function(event){

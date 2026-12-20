@@ -39,8 +39,9 @@
     notice.hidden = !offline;
     var clock = document.querySelector('.sitgo-final-clock');
     if (offline && clock) clock.hidden = true;
-    if (offline && focused && focused.closest('#pokerTournamentStrip, #pokerTournamentExtras, #pokerResumeBanner, #missionHint, .sitgo-final-clock')){
-      localAction().focus({ preventScroll: true });
+    if (offline && focused && focused.closest('#pokerTabBonus, #pokerTournamentStrip, #pokerTournamentExtras, #pokerResumeBanner, #missionHint, .sitgo-final-clock')){
+      var back = document.getElementById('pokerTabModes');
+      (back && !back.hidden ? back : localAction()).focus({ preventScroll: true });
     }
     Array.from(grid.children).forEach(function(tile){
       if (tile === local) return;

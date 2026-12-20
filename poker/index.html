@@ -112,18 +112,22 @@
     <aside class="sidebar collapsed" id="sidebar" aria-label="Main navigation"></aside>
 
   <main class="poker-page lobby">
-    <div class="poker-tabs seg" role="tablist" aria-label="Poker lobby navigation">
-      <button type="button" class="poker-tab on" id="pokerTabModes" role="tab" data-view="modes" aria-selected="true" aria-controls="pokerModesView"><span data-i18n="pokerTabModes">Modes</span></button>
-      <button type="button" class="poker-tab" id="pokerTabTables" role="tab" data-view="tables" aria-selected="false" aria-controls="pokerTablesView"><span data-i18n="pokerTabTables">Tables</span></button>
-      <button type="button" class="poker-tab" id="pokerTabProgression" role="tab" data-view="progression" aria-selected="false" aria-controls="pokerProgressionView"><span data-i18n="pokerTabProgression">Progression</span></button>
-      <button type="button" class="poker-tab" id="pokerTabBonus" role="tab" data-view="bonus" aria-selected="false" aria-controls="pokerBonusView"><span data-i18n="pokerTabBonus">Bonus</span><span id="pokerBonusDot" class="poker-tab-dot dot" hidden></span></button>
-    </div>
+    <button type="button" class="lobby-back" id="pokerTabModes" data-view="modes" hidden>
+      <span aria-hidden="true">‹</span> <span data-i18n="sitgoBackToLobby">Back to lobby</span>
+    </button>
 
     <div class="poker-lobby-messages">
       <div id="pokerError" class="poker-error" role="alert" hidden></div>
       <div id="pokerSitGoFeedback" class="poker-error" role="status" hidden></div>
     </div>
     <div id="pokerModesView">
+      <button id="pokerTabBonus" class="lobby-link lobby-bonus" type="button" data-view="bonus">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11v10h16V11M2 7h20v4H2zM12 7v14M12 7C1 7 6-4 12 7c6-11 11 0 0 0Z"/></svg>
+        <span data-i18n="dailyBonus">Daily Bonus</span>
+        <span id="pokerBonusDot" hidden></span>
+        <strong id="pokerDailyAmount"></strong>
+      </button>
+
       <div id="pokerTournamentStrip">
         <article class="card mc tile--sitgo" id="pokerSitGoLoading" aria-labelledby="sitgoLoadingTitle" aria-busy="true">
           <div class="im sitgo-card__media"></div>
@@ -147,6 +151,10 @@
           <div class="im" style="background-image:url(/poker/assets/lobby/online-v2.webp);">
             <img src="/poker/assets/lobby/online-v2.webp" alt="" class="poker-mode-img" style="display:none;" />
             <h3><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>Poker Online</h3>
+            <button type="button" class="lobby-link lobby-tables" data-view="tables">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="14" height="16" rx="2"/><path d="M21 7v12M10 9l2 3-2 3-2-3z"/></svg>
+              <span data-i18n="pokerTabTables">Tables</span>
+            </button>
           </div>
           <div class="bd">
             <p class="sr-only" data-i18n="pokerOnlineSub">Choose your table tier. Join or resume your game.</p>
@@ -221,6 +229,16 @@
         </article>
       </div>
       <div id="pokerTournamentExtras" class="sitgo-offers" hidden></div>
+      <div class="lobby-links">
+        <button type="button" class="lobby-link" data-view="tournaments">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18M8 14h1m4 0h1m-6 3h1"/></svg>
+          <span data-i18n="noticeTournaments">Tournaments</span>
+        </button>
+        <button type="button" class="lobby-link" data-view="bonus">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11v10h16V11M2 7h20v4H2zM12 7v14M12 7C1 7 6-4 12 7c6-11 11 0 0 0Z"/></svg>
+          <span data-i18n="mobileNavBonus">Rewards</span>
+        </button>
+      </div>
       <div id="pokerResumeBanner" class="card hl fx" hidden style="margin-bottom:14px;align-items:center;">
         <div class="ico" style="background:var(--ac);color:var(--ink);border:0;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:800;" aria-hidden="true">▶</div>
         <div style="flex:1">
@@ -245,6 +263,11 @@
       <button id="pokerWelcomeBonusClaim" class="btn sm gold" type="button" data-i18n="claimBonus">Claim bonus</button>
     </div>
     <p id="pokerWelcomeBonusStatus" class="bonus-disclaimer" role="status" aria-live="polite" tabindex="-1" hidden></p>
+
+    <section id="pokerTournamentsView" class="lobby-subview" aria-labelledby="pokerTournamentsTitle" hidden>
+      <h2 class="h2" id="pokerTournamentsTitle" data-i18n="noticeTournaments">Tournaments</h2>
+      <p class="sub" id="pokerTournamentsEmpty" role="status" data-i18n="pokerNoOffers">No tournaments available right now.</p>
+    </section>
 
     <section id="pokerTablesView" class="lobby-subview" aria-labelledby="pokerTablesTitle" hidden>
       <div class="card state" id="pokerTablesLocked" hidden>
@@ -309,14 +332,10 @@
     </section>
 
     <section id="pokerBonusView" class="lobby-subview" aria-labelledby="dailyTitle" hidden>
-      <section id="missionCard" class="card poker-daily-bonus-card" aria-labelledby="missionTitle" hidden>
-        <div class="mission-heading">
-          <h2 class="h1" id="missionTitle" data-i18n="missionTitle">Daily missions</h2>
-          <span id="missionReset"></span>
-        </div>
-        <div id="missionRows"></div>
-        <p id="missionStatus" class="sub" role="status" hidden></p>
-      </section>
+      <button type="button" class="lobby-link" data-view="progression">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20v-6m7 6V9m7 11V4"/></svg>
+        <span data-i18n="pokerTabProgression">Progression</span>
+      </button>
       <div class="card poker-daily-bonus-card" style="display:flex;flex-direction:column;gap:14px;">
         <div class="bonus-heading fx" style="gap:14px;align-items:center;">
           <img src="/poker/assets/lobby/bonus-v2.webp" alt="" width="54" height="54">
@@ -364,6 +383,14 @@
           <div class="availability sub" style="font-size:13px;"><span data-i18n="dailyResetLabel">Next UTC reset:</span> <strong id="dailyReset">—</strong></div>
         </div>
       </div>
+      <section id="missionCard" class="card poker-daily-bonus-card" aria-labelledby="missionTitle" hidden>
+        <div class="mission-heading">
+          <h2 class="h1" id="missionTitle" data-i18n="missionTitle">Daily missions</h2>
+          <span id="missionReset"></span>
+        </div>
+        <div id="missionRows"></div>
+        <p id="missionStatus" class="sub" role="status" hidden></p>
+      </section>
     </section>
   </main>
   </div>

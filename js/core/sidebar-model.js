@@ -35,10 +35,9 @@
   ];
 
   const mobileBottomItems = [
-    { id: 'modes', labelKey: 'mobileNavLobby', fallbackLabel: 'Lobby', href: '/poker/index.html#modes', iconSvg: icons.home },
-    { id: 'tables', labelKey: 'mobileNavTables', fallbackLabel: 'Tables', href: '/poker/index.html#tables', iconSvg: icons.poker },
-    { id: 'progression', labelKey: 'mobileNavProgression', fallbackLabel: 'Progression', href: '/poker/index.html#progression', iconSvg: icons.leaderboard },
-    { id: 'bonus', labelKey: 'mobileNavBonus', fallbackLabel: 'Bonus', href: '/poker/index.html#bonus', iconSvg: icons.gift },
+    { id: 'modes', labelKey: 'mobileNavLobby', fallbackLabel: 'Play', href: '/poker/index.html#modes', iconSvg: icons.home },
+    { id: 'tournaments', labelKey: 'noticeTournaments', fallbackLabel: 'Tournaments', href: '/poker/index.html#tournaments', iconSvg: icons.leaderboard },
+    { id: 'bonus', labelKey: 'mobileNavBonus', fallbackLabel: 'Rewards', href: '/poker/index.html#bonus', iconSvg: icons.gift },
     { id: 'profile', labelKey: 'mobileNavProfile', fallbackLabel: 'Profile', href: '/account.html', iconSvg: icons.profile }
   ];
 
