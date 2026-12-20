@@ -443,6 +443,7 @@ export function createTournamentRuntime({
       applySeatsAndStacksToState,
       botProfile: () => normalizeBotProfile("RANDOM"),
     }));
+    if (result?.funding) klog("ws_tournament_bot_funding", { tournamentId: row.id, ...result.funding });
     if (!result?.started) return;
     klog("ws_tournament_started", { tournamentId: row.id, tableId: result.tableId, people: result.people.length });
     pendingStartNotices.set(row.id, { tableId: result.tableId, people: result.people });

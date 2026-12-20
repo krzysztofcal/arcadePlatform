@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
+import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { escrowKey } from "../../netlify/functions/_shared/poker-tournaments.mjs";
 
 export const U = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -7,7 +8,7 @@ export const U = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`
 // PGlite with the tournament migration and a minimal CH ledger: balances per account, idempotent by key,
 // no negative USER balance. The real ledger is tested separately.
 export async function fixture({ users = 8, balance = 1000 } = {}) {
-  const db = new PGlite();
+  const db = new PGlite({ extensions: { pgcrypto } });
   await db.exec(`create role anon; create role authenticated; create role service_role; create schema auth;
     create table auth.users(id uuid primary key);
     create table public.user_profiles(user_id uuid primary key, public_profile_blocked boolean, avatar_variant text);
@@ -54,4 +55,33 @@ export async function fixture({ users = 8, balance = 1000 } = {}) {
     return t;
   };
   return { db, run, deps, bal, setOpenSlot };
+}
+
+// Run the actual cash refill function against the fixture. Only the MINT ledger tables and
+// registry trigger are stand-ins. Tournament entries still go through the fixture ledger.
+export async function installTournamentRefill(db) {
+  await db.exec(`
+    create schema extensions;
+    create extension pgcrypto with schema extensions;
+    create type public.chips_account_type as enum ('SYSTEM', 'ESCROW', 'USER');
+    alter table chips_accounts alter column account_type type chips_account_type using account_type::chips_account_type,
+      add column updated_at timestamptz;
+    insert into chips_accounts(account_type,system_key) values ('SYSTEM','GENESIS');
+    create table chips_transactions(id uuid primary key default gen_random_uuid(), reference text, description text,
+      metadata jsonb, idempotency_key text unique, payload_hash text, tx_type chips_tx_type, user_id uuid, created_by uuid);
+    create table chips_entries(transaction_id uuid, account_id uuid, amount bigint, metadata jsonb);
+    create table chips_transaction_idempotency(idempotency_key text primary key, transaction_id uuid, payload_hash text);
+    create function register_mint() returns trigger language plpgsql as $$
+    begin
+      insert into public.chips_transaction_idempotency values (new.idempotency_key,new.id,new.payload_hash);
+      return new;
+    end $$;
+    create trigger register_mint after insert on chips_transactions for each row execute function register_mint();
+    create table poker_bot_refill_control as select 1 as id, true as enabled,
+      system_identifier::text as expected_system_identifier from pg_control_system();
+    create table poker_bot_tier_policy as select 500 as buy_in, true as enabled, 1 as revision,
+      5000 as normal_refill_threshold_ch, 10000 as normal_refill_amount_ch, null::bigint as normal_hourly_refill_cap_ch,
+      5000 as slow_refill_threshold_ch, 10000 as slow_refill_amount_ch, null::bigint as slow_hourly_refill_cap_ch;
+  `);
+  await db.exec(await readFile(new URL("../../supabase/migrations/20261003183317_poker_demand_refill_core.sql", import.meta.url), "utf8"));
 }

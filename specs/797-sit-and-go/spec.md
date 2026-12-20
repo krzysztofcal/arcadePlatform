@@ -89,6 +89,10 @@ About a minute before the start, players in the Poker lobby or the Arcade Hub se
 12. **Playing several things at once**: one tournament at a time — you can register for the next tournament only after your current one ended for you (you busted or it finished). Being at a cash table is allowed; at the start of your tournament the app asks you to leave the cash table (normal Leave) or you are auto-folded at the tournament until you come over.
 13. **Prize of a deleted account**: if a player deletes their account during a tournament, their prize is not paid and goes to the house (bot bankroll); other players' places and prizes do not change.
 
+## Bot funding at start (Classic, Special and calendar events)
+
+Each table with at least one person and a vacant seat makes one demand against the existing NORMAL 500 bankroll. The demand covers all vacant seats at the published tournament price. The cash policy determines the refill threshold, amount and hourly allowance. Each start can use at most one refill. If the locked active balance still falls short, cancel only that table and refund its players once. A failed start rolls back the refill and all bot entries together. Empty and all-human tables require no bot funding.
+
 ## Competitive check (2026-12-17)
 - 3-minute levels match the current turbo standard (PokerStars, 2026: turbo 3 min, regular 6 min, smaller increases per level).
 - 65/35 for 6-max is common (some rooms 70/30).

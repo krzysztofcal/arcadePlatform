@@ -4,6 +4,8 @@
 import { randomInt } from "node:crypto";
 import { accountDeletionEnabled, assertAccountActive, assertDeletionLease, lockAccountLifecycle } from "../../../shared/account-deletion.mjs";
 import { readPokerAccessSnapshot } from "../../../shared/poker-domain/bot-access.mjs";
+import { attemptDemandRefill } from "../../../shared/poker-domain/demand-refill.mjs";
+import { HIGH_TIER_BOT_BANKROLL_SYSTEM_KEY as BOT_BANKROLL_KEY } from "../../../shared/poker-domain/table-economy.mjs";
 import {
   TOURNAMENT_ESCROW_PREFIX, TOURNAMENT_KIND_SIT_AND_GO, allocatePrizes, nextSlotAtMs, normalizeTournamentRules, placesByChips, placesForBusts, prizesByPlace,
 } from "../../../shared/poker-domain/tournament.mjs";
@@ -11,7 +13,6 @@ import { projectPublicAvatar } from "../../../shared/profile-avatar-projection.m
 import { postTransaction, postTournamentRefund } from "./chips-ledger.mjs";
 
 const MAX_EVENT_TABLES = 4;
-const BOT_BANKROLL_KEY = "POKER_BOT_BANKROLL";
 const REQUEST_KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -745,8 +746,29 @@ function assignSeats(rows, capacity) {
   });
 }
 
+// All tournament prices debit the NORMAL 500 bankroll. Ask once per table, before locking
+// the bankroll ourselves (the shared refill function locks GENESIS first).
+async function checkBotFunding(tx, botEntries, entryCh) {
+  const requiredDebitCh = botEntries.length * entryCh;
+  let status;
+  try {
+    const result = await attemptDemandRefill({
+      tx, buyIn: 500, poolClass: "NORMAL", requiredDebitCh,
+      fundingDemandId: botEntries.map(bot => bot.key).join("|"),
+    });
+    status = result.status;
+  } catch (error) {
+    // The refill savepoint was rolled back. Existing funds can still pay for the seats.
+    status = error?.code || "refill_error";
+  }
+  const [bank] = await tx.unsafe(
+    "select balance from public.chips_accounts where system_key = $1 and account_type = 'SYSTEM' and status = 'active' for update",
+    [BOT_BANKROLL_KEY]);
+  return { status, requiredDebitCh, covered: Number(bank?.balance) >= requiredDebitCh };
+}
+
 // Starts one tournament as a single transaction: bot entries funded from the bot bankroll, seats and start stacks
-// written, the TOURNAMENT table (no POKER_TABLE escrow) and its state created, state RUNNING. Without any active
+// written, the TOURNAMENT table and its state created, state RUNNING. Without any active
 // person it is cancelled instead. Returns { started, tableId, ... }. Any error rolls the whole start back.
 export async function startTournament(tx, { tournamentId, makeBotUserId, botProfile = () => BOT_PROFILES_FALLBACK, applySeatsAndStacksToState, holdActive = () => false }, deps = {}) {
   const [t] = await tx.unsafe("select slot_at from public.poker_tournaments where id = $1", [tournamentId]);
@@ -778,12 +800,15 @@ export async function startTournament(tx, { tournamentId, makeBotUserId, botProf
   }
   if (people.some((p) => !p.user_id)) throw tournamentError("tournament_entry_owner_missing", 500);
   if (people.length > rules.seats) throw tournamentError("tournament_overbooked", 500);
-  if (row.kind !== TOURNAMENT_KIND_SIT_AND_GO && people.length < rules.seats) {
-    const [bank] = await tx.unsafe("select balance from public.chips_accounts where system_key = $1 and status = 'active' for update", [BOT_BANKROLL_KEY]);
-    if (!bank || Number(bank.balance) < (rules.seats - people.length) * rules.entryCh) {
-      await cancelTournament(tx, { tournamentId, reason: "insufficient_bankroll" }, deps);
-      return { started: false, reason: "insufficient_bankroll" };
-    }
+  const reserved = new Set(people.map(person => person.seat_no));
+  const botEntries = [];
+  for (let seatNo = 1; seatNo <= rules.seats; seatNo += 1) {
+    if (!reserved.has(seatNo)) botEntries.push({ seatNo, key: `tournament-entry:${tournamentId}:bot:${seatNo}` });
+  }
+  const funding = botEntries.length ? await checkBotFunding(tx, botEntries, rules.entryCh) : null;
+  if (funding && !funding.covered) {
+    await cancelTournament(tx, { tournamentId, reason: "insufficient_bankroll" }, deps);
+    return { started: false, reason: "insufficient_bankroll", funding };
   }
   const level = rules.levels[0];
   const [table] = await tx.unsafe(
@@ -797,7 +822,6 @@ export async function startTournament(tx, { tournamentId, makeBotUserId, botProf
     "insert into public.chips_accounts (account_type, system_key, status) values ('ESCROW', $1, 'active') on conflict (system_key) do nothing",
     [`POKER_TABLE:${tableId}`]);
   const seatEntries = [];
-  const reserved = new Set(people.map(person => person.seat_no));
   for (let i = 0; i < people.length; i += 1) {
     const seatNo = people[i].seat_no;
     await tx.unsafe(
@@ -807,8 +831,7 @@ export async function startTournament(tx, { tournamentId, makeBotUserId, botProf
       [people[i].id, seatNo, rules.startingStack]);
     seatEntries.push({ userId: people[i].user_id, seatNo, status: "ACTIVE", isBot: false, botProfile: null, leaveAfterHand: false, stack: rules.startingStack });
   }
-  for (let seatNo = 1; seatNo <= rules.seats; seatNo += 1) {
-    if (reserved.has(seatNo)) continue;
+  for (const { seatNo, key } of botEntries) {
     const botUserId = makeBotUserId(tableId, seatNo);
     const profile = botProfile(seatNo);
     await tx.unsafe(
@@ -817,8 +840,7 @@ export async function startTournament(tx, { tournamentId, makeBotUserId, botProf
     const [entry] = await tx.unsafe(
       `insert into public.poker_tournament_entries (tournament_id, kind, slot_at, bot_id, is_bot, entry_tx_key, seat_no, start_stack)
        select id, kind, slot_at, $2, true, $3, $4, $5 from public.poker_tournaments where id = $1 returning id`,
-      [tournamentId, botUserId, `tournament-entry:${tournamentId}:bot:${seatNo}`, seatNo, rules.startingStack]);
-    const key = `tournament-entry:${tournamentId}:bot:${seatNo}`;
+      [tournamentId, botUserId, key, seatNo, rules.startingStack]);
     await (deps.postTransaction || postTransaction)({
       userId: null, txType: "TOURNAMENT_ENTRY", idempotencyKey: key, reference: key, description: "Sit & Go bot entry",
       metadata: { tournamentId, entryId: entry.id, botUserId, seatNo },
@@ -840,7 +862,7 @@ export async function startTournament(tx, { tournamentId, makeBotUserId, botProf
   await tx.unsafe(
     "update public.poker_tournaments set state = 'RUNNING', table_id = $2, started_at = clock_timestamp() where id = $1 and state = 'REGISTERING'",
     [tournamentId, tableId]);
-  return { started: true, tableId, people: people.map((p) => p.user_id), seats: rules.seats };
+  return { started: true, tableId, people: people.map((p) => p.user_id), seats: rules.seats, funding };
 }
 
 async function writeResult(tx, tournamentId, standings) {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import "./_setup/xp-test-env.mjs";
-import { fixture, U } from "./_setup/poker-tournament-fixture.mjs";
+import { fixture, installTournamentRefill, U } from "./_setup/poker-tournament-fixture.mjs";
 import { createPersistedStateWriter } from "../ws-server/poker/persistence/persisted-state-writer.mjs";
 import { registerTournamentTable, unregisterTournamentTable } from "../ws-server/poker/runtime/tournament-registry.mjs";
 import { postTransaction as realPostTransaction, postTournamentRefund } from "../netlify/functions/_shared/chips-ledger.mjs";
@@ -351,15 +351,111 @@ test("the real ledger accepts only strict tournament shapes and keeps cash types
 });
 
 const startDeps = { makeBotUserId, applySeatsAndStacksToState, botProfile: () => "NORMAL" };
-async function startedTournament(f, people = 2) {
+async function dueTournament(f, people, kind = "SIT_AND_GO", entryCh = 100) {
   const t = await f.setOpenSlot(60);
-  for (let i = 1; i <= people; i += 1) await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(i), requestKey: `st-${i}-xxxxx` }, f.deps));
+  if (kind !== "SIT_AND_GO") await f.db.query("update public.poker_tournaments set kind=$1 where id=$2", [kind, t.id]);
+  for (let i = 1; i <= people; i += 1) await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), kind, entryCh, userId: U(i), requestKey: `st-${i}-xxxxx` }, f.deps));
   // Make the start due: the slot time passes (entries keep their slot_at; only the comparison clock moves).
-  await f.db.exec("alter table public.poker_tournament_entries drop constraint poker_tournament_entries_tournament_id_kind_slot_at_fkey");
+  await f.db.exec("alter table public.poker_tournament_entries drop constraint if exists poker_tournament_entries_tournament_id_kind_slot_at_fkey");
   await f.db.query("update public.poker_tournaments set slot_at = date_trunc('second', now()) - interval '1 second' where id = $1", [t.id]);
+  return t;
+}
+
+async function startedTournament(f, people = 2) {
+  const t = await dueTournament(f, people);
   const res = await f.run((tx) => startTournament(tx, { tournamentId: t.id, ...startDeps }, f.deps));
   return { t, res };
 }
+
+test("tournament refill funds the exact High Roller seats once and rolls back with a failed start", async ctx => {
+  const f = await fixture({ balance: 10000 });
+  ctx.after(() => f.db.close());
+  await installTournamentRefill(f.db);
+  await f.db.exec(await readFile(new URL("../supabase/migrations/20261218000622_poker_special_cycle.sql", import.meta.url), "utf8"));
+  await f.db.exec(`update private.tournament_settings set special_enabled=true, rules_template=rules_template || '{"entryCh":5000}';
+    update chips_accounts set balance=20000 where system_key='POKER_BOT_BANKROLL'`);
+  const { id } = await dueTournament(f, 1, "SPECIAL", 5000);
+  const start = (overrides = {}) => f.run(tx => startTournament(tx, { tournamentId: id, ...startDeps, ...overrides }, f.deps));
+  const mints = async () => (await f.db.query("select metadata from chips_transactions where tx_type='MINT'")).rows;
+  await assert.rejects(start({ applySeatsAndStacksToState() { throw Error("failed deal"); } }), /failed deal/);
+  assert.deepEqual(await mints(), []);
+  assert.equal(await f.bal("POKER_BOT_BANKROLL"), 20000);
+  assert.equal(await f.bal(escrowKey(id)), 5000);
+  const result = await start();
+  assert.equal(result.started, true);
+  assert.deepEqual(result.funding, { status: "refilled", requiredDebitCh: 25000, covered: true });
+  assert.equal((await start()).started, false);
+  assert.equal(await f.bal("POKER_BOT_BANKROLL"), 5000);
+  assert.equal(await f.bal(escrowKey(id)), 30000);
+  const rows = await mints();
+  assert.equal(rows.length, 1);
+  const mint = rows[0].metadata;
+  assert.equal(mint.amount, 10000);
+  assert.equal(mint.bankrollSystemKey, "POKER_BOT_BANKROLL");
+  const keys = (await f.db.query("select entry_tx_key from poker_tournament_entries where is_bot order by seat_no")).rows;
+  assert.equal(keys.length, 5);
+  assert.equal(mint.fundingDemandId, keys.map(row => row.entry_tx_key).join("|"));
+  assert.deepEqual((await f.db.query("select amount from chips_entries order by amount")).rows, [{ amount: -10000 }, { amount: 10000 }]);
+});
+
+test("tournament refill respects the cash policy, refunds a short Classic once and skips zero demand", async ctx => {
+  const f = await fixture();
+  ctx.after(() => f.db.close());
+  await installTournamentRefill(f.db);
+  const bank = "POKER_BOT_BANKROLL";
+  await f.db.exec("update chips_accounts set balance=0 where system_key='POKER_BOT_BANKROLL'");
+  assert.equal((await startedTournament(f, 0)).res.reason, "no_players");
+  const full = await startedTournament(f, 6);
+  assert.equal(full.res.started, true);
+  assert.equal(full.res.funding, null);
+  assert.equal(await f.bal(bank), 0);
+  const before = await f.bal(U(1));
+  await f.db.exec("update poker_bot_tier_policy set normal_hourly_refill_cap_ch=499");
+  const { t, res } = await startedTournament(f, 1);
+  assert.equal(res.reason, "insufficient_bankroll");
+  assert.equal((await f.run(tx => startTournament(tx, { tournamentId: t.id, ...startDeps }, f.deps))).started, false);
+  assert.equal(res.funding.status, "insufficient_allowance");
+  assert.equal(await f.bal(U(1)), before);
+  assert.equal(await f.bal(escrowKey(t.id)), 0);
+  assert.equal(await f.bal(bank), 0);
+  assert.equal((await f.db.query("select * from chips_transactions")).rows.length, 0);
+  await f.db.exec("update poker_bot_tier_policy set normal_hourly_refill_cap_ch=500");
+  assert.equal((await startedTournament(f, 1)).res.started, true);
+  assert.equal(await f.bal(bank), 0);
+  assert.equal((await f.db.query("select * from chips_transactions")).rows.length, 1);
+});
+
+test("tournament refill never stacks chunks for a Cup or relies on an unavailable refill", async ctx => {
+  const f = await fixture({ balance: 10000 });
+  ctx.after(() => f.db.close());
+  await installTournamentRefill(f.db);
+  for (const migration of ["20261218000622_poker_special_cycle", "20261218002152_poker_event_calendar"]) {
+    await f.db.exec(await readFile(new URL("../supabase/migrations/" + migration + ".sql", import.meta.url), "utf8"));
+  }
+  const cup = { kind: "CUP_ONE", enabled: true, name: "One", theme: "royal", start: "2030-01-01T10:00",
+    zone: "UTC", repeat: "once", registrationMinutes: 60, entryCh: 5000, firstPercent: 65, qualifyingDays: 0 };
+  await f.db.query(`update private.tournament_settings set event_calendar=$1::jsonb,
+    rules_template=rules_template || '{"entryCh":5000}'`, [JSON.stringify([cup])]);
+  const start = async () => {
+    const { id } = await dueTournament(f, 1, cup.kind, cup.entryCh);
+    return f.run(tx => startTournament(tx, { tournamentId: id, ...startDeps }, f.deps));
+  };
+  await f.db.exec("update chips_accounts set balance=14999 where system_key='POKER_BOT_BANKROLL'");
+  const short = await start();
+  assert.equal(short.reason, "insufficient_bankroll");
+  assert.equal(short.funding.status, "insufficient_allowance");
+  assert.equal(await f.bal(U(1)), 10000);
+  assert.equal(await f.bal("POKER_BOT_BANKROLL"), 14999);
+  await f.db.exec("update poker_bot_refill_control set expected_system_identifier='mismatch'");
+  const refused = await start();
+  assert.equal(refused.reason, "insufficient_bankroll");
+  assert.equal(refused.funding.status, "P1029");
+  assert.equal(await f.bal(U(1)), 10000);
+  await f.db.exec("update chips_accounts set balance=25000 where system_key='POKER_BOT_BANKROLL'");
+  assert.equal((await start()).started, true, "the failed refill savepoint leaves existing funds usable");
+  assert.equal(await f.bal("POKER_BOT_BANKROLL"), 0);
+  assert.equal((await f.db.query("select * from chips_transactions")).rows.length, 0);
+});
 
 test("a deleting Cup entrant gets one lease-bound refund without blocking Classic", async (ctx) => {
   const f = await fixture();
