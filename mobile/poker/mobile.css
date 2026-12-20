@@ -6,7 +6,7 @@ body.poker-lobby.mobile-poker-navigation .lobby-links{display:none}
 /* Native margins own system insets on Lobby/Account; never add them twice. */
 body.mobile-poker-navigation{height:auto;min-height:100dvh;padding-bottom:64px!important}
 body.poker-lobby.mobile-poker-navigation .lobby{min-height:calc(100dvh - 64px - 64px)}
-body.mobile-poker-navigation .mobile-bottom-nav[data-poker-navigation]{height:64px;padding:6px 4px;gap:2px;grid-template-columns:repeat(4,minmax(0,1fr));box-sizing:border-box}
+body.mobile-poker-navigation .mobile-bottom-nav[data-poker-navigation]{display:grid!important;height:64px;padding:6px 4px;gap:2px;grid-template-columns:repeat(4,minmax(0,1fr));box-sizing:border-box}
 body.mobile-poker-navigation .mobile-bottom-nav[data-poker-navigation] .mobile-bottom-nav__item{justify-self:center;width:100%;max-width:96px;min-width:0;min-height:48px;border-radius:12px;font:700 clamp(10px,3.05vw,12px)/1.1 Poppins,system-ui,sans-serif}
 body.mobile-poker-navigation .mobile-bottom-nav[data-poker-navigation] .mobile-bottom-nav__item.is-active{color:var(--ac);background:var(--glow)}
 body.mobile-poker-navigation .mobile-bottom-nav[data-poker-navigation] .mobile-bottom-nav__item:focus-visible{outline:2px solid var(--ac);outline-offset:-2px}

@@ -1734,7 +1734,17 @@
       }
     }
 
-    if (missionHint) missionHint.addEventListener('click', function(){ showLobbyView('bonus'); });
+    function openLobbySection(target){
+      showLobbyView(target === 'pokerProgressTitle' ? 'progression' : target === 'pokerSitGoTitle' ? 'modes' : 'bonus');
+      var heading = document.getElementById(target);
+      if (heading){
+        heading.tabIndex = -1;
+        heading.focus({preventScroll:true});
+        heading.scrollIntoView({block:'center'});
+      }
+    }
+
+    if (missionHint) missionHint.addEventListener('click', function(){ openLobbySection('missionTitle'); });
     if (missionCard) document.addEventListener('langchange', renderMissions);
 
     function isBonusViewOpen(){
@@ -2148,13 +2158,7 @@
           markRead([item]);
           notices.open = false;
           if (typeof target === 'function'){ target(); return; }
-          showLobbyView(target === 'pokerProgressTitle' ? 'progression' : target === 'pokerSitGoTitle' ? 'modes' : 'bonus');
-          var heading = document.getElementById(target);
-          if (heading){
-            heading.tabIndex = -1;
-            heading.focus({preventScroll:true});
-            heading.scrollIntoView({block:'center'});
-          }
+          openLobbySection(target);
         });
       }
       if (noticePrefs.missions !== false && missionState && Date.parse(missionState.resetsAt) > Date.now()){
@@ -3152,8 +3156,9 @@
         selectedSingleBuyIn = null;
         renderQuickTiers();
         renderSingleTiers();
-        var mobileView = window.MOBILE_POKER_CONFIG && document.body.dataset.mobileLobbyView;
-        showLobbyView(mobileView || (isBonusViewOpen() ? 'bonus' : 'modes'), false);
+        // Auth polling must not detach the focused offer by briefly returning to Play.
+        var guestView = window.MOBILE_POKER_CONFIG ? document.body.dataset.mobileLobbyView : (window.location.hash || '').slice(1);
+        showLobbyView(lobbyViews.indexOf(guestView) !== -1 ? guestView : (isBonusViewOpen() ? 'bonus' : 'modes'), false);
         stopLobbyWs();
         setWelcomeBonusBannerVisible(false);
         if (authMsg) authMsg.hidden = false;
@@ -3163,11 +3168,7 @@
         if (tableList) tableList.innerHTML = '';
         startAuthWatch();
         mobileAuthReady = true;
-        if (window.MOBILE_POKER_CONFIG){
-          applyMobileLobbyLink();
-        } else {
-          applyLobbyHash();
-        }
+        if (window.MOBILE_POKER_CONFIG) applyMobileLobbyLink();
         var intent = guestReplay;
         guestReplay = null;
         if (intent && matchesGuestReplay(intent)) playAsGuest(intent);
