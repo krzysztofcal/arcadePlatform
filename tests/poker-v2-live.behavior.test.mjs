@@ -4284,6 +4284,46 @@ test('paid controller requires a new live hand after an interruption before auto
   assert.equal(h.elements.pokerV2RebuyPanel.hidden, false);
 });
 
+for (const transition of ['reconnect', 'resync', 'uninterrupted']){
+  test('deferred participation during winner reveal only permits auto-rebuy on the same connection: ' + transition, async () => {
+    const { h, commands, send, reconnect } = await startPaidTable({
+      tableAccess: { tableId: 'table-1', allowed: true, buyIn: 500 },
+      localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: true })]])
+    });
+    const result = autoRebuySnapshot({ status: 'ACTIVE', stack: 100, canRebuy: false }).payload;
+    result.stateVersion = 10;
+    Object.assign(result.public, {
+      hand: { handId: 'H1', status: 'SETTLED', dealerSeatNo: 2 },
+      turn: { userId: null, seat: null },
+      board: { cards: ['2H', '3H', '4H', '9C', 'KD'] },
+      showdown: { handId: 'H1', winners: ['bot-1'], reason: 'computed',
+        revealedShowdownParticipants: [{ userId: 'bot-1', holeCards: ['AS', 'AD'] }] },
+      handSettlement: { handId: 'H1', settledAt: '2026-04-11T10:00:00.000Z' }
+    });
+    const active = autoRebuySnapshot({ status: 'ACTIVE', stack: 0, canRebuy: false }).payload;
+    active.stateVersion = 11;
+    active.public.hand = { handId: 'H2', status: 'PREFLOP', dealerSeatNo: 1 };
+    const bust = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }).payload;
+    bust.stateVersion = 12;
+    bust.public.hand.handId = 'H2';
+
+    await send('stateSnapshot', result);
+    await send('stateSnapshot', active);
+    if (transition === 'reconnect') await reconnect();
+    if (transition === 'resync') await send('resync', { mode: 'required', reason: 'persistence_conflict' });
+    await send('stateSnapshot', bust);
+    assert.deepEqual(commands(), []);
+    h.advanceTime(3600);
+    await h.flush();
+    if (transition !== 'uninterrupted'){
+      assert.deepEqual(commands(), [], 'the old ACTIVE frame cannot authorize a purchase after recovery');
+      h.elements.pokerV2RebuyBtn.click();
+      await h.flush();
+    }
+    assert.deepEqual(commands().map(f => [f.type, f.payload.amount]), [['rebuy', 500]]);
+  });
+}
+
 test('saved rebuy during all-in cannot block or fund the next bust', async () => {
   const key = 'poker:pendingRebuy:user-1:table-1';
   const { h, commands, send } = await startPaidTable({

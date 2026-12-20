@@ -2507,6 +2507,14 @@
     revealDismissTimer = null;
   }
 
+  // Deferred frames belong to the stream that produced them. Replaying an old
+  // ACTIVE seat after recovery could authorize an automatic rebuy on a new bust.
+  function discardDeferredSnapshots(){
+    clearWinnerRevealTimer();
+    pendingPostRevealSnapshots = [];
+    stickyWinnerReveal.visibleUntilMs = 0;
+  }
+
   function extractSnapshotHandId(payload){
     if (!isObject(payload)) return null;
     if (typeof payload.handId === 'string' && payload.handId) return payload.handId;
@@ -7945,13 +7953,12 @@
     clearReactionControlTimer();
     reactionControlUntilMs = 0;
     clearReactionBubbles();
-    clearWinnerRevealTimer();
+    discardDeferredSnapshots();
     cancelSettlementAnimations();
     clearCardFx(true);
     cancelClosedTableRedirect();
     resetAutoJoinRetryState();
     autoJoinAttempted = false;
-    pendingPostRevealSnapshots = [];
     state.wsReady = false;
     if (wsClient && typeof wsClient.destroy === 'function'){
       try { wsClient.destroy(); } catch (_err){}
@@ -8234,6 +8241,7 @@
           window.PokerEvents?.('poker_protocol_error');
         }
         if (['hello_ack', 'minting_token', 'authenticating', 'reconnecting', 'resync', 'failed', 'error', 'closed'].indexOf(status) !== -1){
+          discardDeferredSnapshots();
           clearCelebration();
           clearHeroGiftDemo();
           resetWinStreakSession();
@@ -8344,6 +8352,7 @@
       onSnapshot: processSnapshotFrame,
       onProtocolError: function(info){
         if (gen !== liveModeGeneration) return;
+        discardDeferredSnapshots();
         clearSupporterBadges();
         clearCardFx();
         clearCelebration();
