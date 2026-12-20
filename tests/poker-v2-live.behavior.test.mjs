@@ -282,6 +282,7 @@ function createHarness(options = {}){
       addEventListener(type, fn){ windowEvents[type] = windowEvents[type] || []; windowEvents[type].push(fn); },
       removeEventListener(type, fn){ windowEvents[type] = (windowEvents[type] || []).filter((handler) => handler !== fn); },
       location: {
+        origin: 'https://local.test',
         replace(url){ this.href = url; },
         search: typeof options.search === 'string' ? options.search : '?tableId=table-1',
         href: ''
@@ -337,6 +338,7 @@ function createHarness(options = {}){
       clear(){ localStorageEntries.clear(); }
     },
     document: {
+      referrer: options.referrer ?? 'https://local.test/poker/',
       readyState: 'loading',
       documentElement: { lang: options.lang || 'en' },
       addEventListener(type, fn){ documentEvents[type] = documentEvents[type] || []; documentEvents[type].push(fn); },
@@ -388,6 +390,8 @@ function createHarness(options = {}){
     if (guard){
       sandbox.navigator = sandbox.window.navigator = { onLine: options.entryGuard !== 'initially offline' };
       vm.runInContext(guard[1], sandbox);
+      if (options.abortBeforeController) return { storage: sandbox.sessionStorage, fireWindowEvent };
+      if (options.entryGuard === 'pagehide') fireWindowEvent('pagehide');
       if (options.entryGuard === 'interrupted') fireWindowEvent('offline');
       sandbox.navigator.onLine = true;
       if (options.entryGuard === 'interrupted' || options.entryGuard === 'online only') fireWindowEvent('online');
@@ -3884,7 +3888,7 @@ function paidEntry(buyIn = 100, createdAt = 1_700_000_000_000){
   return {
     tableAccess: { tableId: 'table-1', allowed: true, buyIn },
     search: '?tableId=table-1&seatNo=4&joinIntent=decision',
-    sessionStorageEntries: { 'poker:joinIntent:v2': JSON.stringify({ id: 'decision', userId: 'user-1', tableId: 'table-1', buyIn, createdAt }) }
+    sessionStorageEntries: { 'poker:joinIntent:v3': JSON.stringify({ id: 'decision', userId: 'user-1', tableId: 'table-1', buyIn, createdAt }) }
   };
 }
 
@@ -3924,7 +3928,44 @@ function changeTableUser(h, id, event = 'SIGNED_IN'){
   h.triggerAuthChange({ id }, { access_token: token }, event);
 }
 
-for (const entryGuard of ['interrupted', 'initially offline', 'online only', 'missing']){
+test('paid controller cannot revive a choice after the first table script download fails', async () => {
+  const options = paidEntry();
+  const key = 'poker:joinIntent:v3';
+  // The first document runs only the inline script. A later navigation uses the same tab.
+  const first = createHarness({ ...options, abortBeforeController: true });
+  const afterBootstrap = first.storage.getItem(key);
+  first.fireWindowEvent('offline');
+  first.fireWindowEvent('online');
+  first.fireWindowEvent('pagehide');
+  const remaining = first.storage.getItem(key);
+  const { h, commands, send } = await startPaidTable({
+    ...options, sessionStorageEntries: remaining ? { [key]: remaining } : {}
+  });
+  await send('stateSnapshot', {
+    tableId: 'table-1', stateVersion: 1, you: { seat: null },
+    table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
+  });
+  assert.deepEqual(commands(), []);
+  assert.equal(afterBootstrap, null);
+  assert.equal(remaining, null);
+  h.elements.pokerV2JoinBtn.click();
+  await h.flush();
+  assert.deepEqual(commands().map(f => f.payload.buyIn), [100]);
+});
+
+test('paid controller rejects a copied URL even with a leftover decision and no prior table script', async () => {
+  for (const referrer of ['', 'https://local.test/other', 'https://other.test/poker/']){
+    const { h, commands, send } = await startPaidTable({ ...paidEntry(), referrer });
+    await send('stateSnapshot', {
+      tableId: 'table-1', stateVersion: 1, you: { seat: null },
+      table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
+    });
+    assert.deepEqual(commands(), []);
+    assert.equal(h.getSessionStorage('poker:joinIntent:v3'), null);
+  }
+});
+
+for (const entryGuard of ['interrupted', 'initially offline', 'online only', 'pagehide', 'missing']){
   test('paid controller requires a clean page load before the table script starts: ' + entryGuard, async () => {
     const { h, commands, send } = await startPaidTable({ ...paidEntry(), entryGuard });
     await send('stateSnapshot', {
@@ -3932,7 +3973,7 @@ for (const entryGuard of ['interrupted', 'initially offline', 'online only', 'mi
       table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
     });
     assert.deepEqual(commands(), []);
-    assert.equal(h.getSessionStorage('poker:joinIntent:v2'), null);
+    assert.equal(h.getSessionStorage('poker:joinIntent:v3'), null);
     h.elements.pokerV2JoinBtn.click();
     await h.flush();
     assert.deepEqual(commands().map(f => f.payload.buyIn), [100]);
@@ -3976,7 +4017,7 @@ for (const interruption of ['failed', 'denied', 'offline', 'superseded', 'pagehi
       table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
     });
     assert.deepEqual(commands(), []);
-    assert.equal(h.getSessionStorage('poker:joinIntent:v2'), null);
+    assert.equal(h.getSessionStorage('poker:joinIntent:v3'), null);
     h.elements.pokerV2JoinBtn.click();
     await h.flush();
     assert.deepEqual(commands().map(f => f.payload.buyIn), [100]);
@@ -4235,7 +4276,7 @@ test('paid table entry rejects mismatched stake, owner, stale intent and a confl
     if (mode === 'account') record.userId = 'user-2';
     if (mode === 'table') record.tableId = 'table-2';
     if (mode === 'expired') record.id = 'different';
-    const storage = mode === 'missing' ? {} : { 'poker:joinIntent:v2': JSON.stringify(record) };
+    const storage = mode === 'missing' ? {} : { 'poker:joinIntent:v3': JSON.stringify(record) };
     if (mode.endsWith('pending')) storage['poker:pendingJoin:user-1:table-1'] = JSON.stringify({
       requestId: 'previous', tableId: 'table-1', payload: { tableId: 'table-1', buyIn: mode === 'pending' ? 500 : 100, autoSeat: true }
     });
@@ -4250,7 +4291,7 @@ test('paid table entry rejects mismatched stake, owner, stale intent and a confl
     if (mode === 'match' || mode === 'same pending'){
       if (mode === 'same pending') assert.deepEqual(h.joinRequestIds, ['previous']);
       assert.deepEqual(h.joinPayloads.map(p => p.buyIn), [100]);
-      assert.equal(h.getSessionStorage('poker:joinIntent:v2'), null);
+      assert.equal(h.getSessionStorage('poker:joinIntent:v3'), null);
     } else {
       assert.equal(h.joinPayloads.length, 0, mode);
       ws.onStatus('reconnecting', { attempt: 1 });

@@ -3840,13 +3840,21 @@
       window.pokerEntryOnline === true && window.navigator.onLine === true;
   }
 
-  // Storage can survive a failed navigation. Only consume a fresh lobby handoff.
+  // The controller can only claim a decision held by this document's first script.
   function takeLobbyJoin(id){
     if (!id) return null;
     try {
-      var intent = JSON.parse(window.sessionStorage.getItem('poker:joinIntent:v2'));
+      if (typeof window.takePokerEntry !== 'function'){
+        // A missing bootstrap must not leave the choice available to another document.
+        window.sessionStorage.removeItem('poker:joinIntent:v3');
+        return null;
+      }
+      var intent = window.takePokerEntry();
       if (!intent || intent.id !== id) return null;
-      window.sessionStorage.removeItem('poker:joinIntent:v2');
+      // A pasted link or a failed navigation can leave a matching URL and tab record.
+      var from = document.referrer.split(/[?#]/)[0];
+      var lobby = window.location.origin + '/poker';
+      if (from !== lobby && from !== lobby + '/' && from !== lobby + '/index.html' && from !== lobby + '/index') return null;
       var navigation = window.performance.getEntriesByType('navigation')[0];
       if (!navigation || navigation.type !== 'navigate' || !freshEntry(intent)) return null;
       if (intent.tableId === tableId && intent.userId && Number.isSafeInteger(intent.buyIn) && intent.buyIn > 0) return intent;

@@ -3453,7 +3453,7 @@
 
     // The lobby still owns the decision while the table document is in flight.
     function cancelLobbyJoin(){
-      try { window.sessionStorage.removeItem('poker:joinIntent:v2'); } catch (_err){}
+      try { window.sessionStorage.removeItem('poker:joinIntent:v3'); } catch (_err){}
     }
 
     function openRecommendedTable(data, buyIn, createdAt){
@@ -3464,7 +3464,7 @@
           !data.alreadySeated && lobbyOwnerId && Number.isSafeInteger(buyIn) && buyIn > 0){
         var id = generateRequestId();
         try {
-          window.sessionStorage.setItem('poker:joinIntent:v2', JSON.stringify({
+          window.sessionStorage.setItem('poker:joinIntent:v3', JSON.stringify({
             id: id, userId: lobbyOwnerId, tableId: data.tableId, buyIn: buyIn, createdAt: createdAt
           }));
         } catch (_err){ id = null; }

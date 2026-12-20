@@ -133,7 +133,9 @@ await build({ entryPoints: ['poker/offline/browser-entry.mjs'], outfile: 'poker/
 let html = await readFile('poker/table-v2.html','utf8');
 html = html.replace('id="pokerLobbyLink" href="/poker/"', 'id="pokerLobbyLink" href="/poker/index.html"');
 // This is a transformation of a checked-in source format, not an HTML sanitizer.
-// Only single-line script elements are supported; reject any source-format drift.
+// The online-only handoff is the one multi-line script in the table shell.
+html = html.replace(/^  <script data-poker-entry>[\s\S]*?<\/script>\n/m, '');
+// All remaining scripts must be single-line elements.
 html = html.split('\n').filter(line => !line.trimStart().startsWith('<script ')).join('\n');
 if (/<script/i.test(html)) throw new Error('Unsupported script markup in V2 source');
 // The local game has no tournament feed or paid entry.

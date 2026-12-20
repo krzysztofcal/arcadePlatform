@@ -3761,7 +3761,7 @@
       window.pokerEntryOnline === true && window.navigator.onLine === true;
   }
 
-  // Storage can survive a failed navigation. Only consume a fresh lobby handoff.
+  // The controller can only claim a decision held by this document's first script.
   function takeLobbyJoin(id){return null;}
 
   function cancelAutomaticEntry(){

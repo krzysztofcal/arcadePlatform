@@ -1023,7 +1023,7 @@ test('paid lobby entry binds the selected stake to the owner, with no purchase f
     await new Promise(resolve => setImmediate(resolve));
     const query = new URL(h.getLocationHref(), 'https://local/').searchParams;
     assert.equal(query.get('tableId'), 'dest');
-    const record = h.getSessionStorage('poker:joinIntent:v2');
+    const record = h.getSessionStorage('poker:joinIntent:v3');
     if (mode === 'already-seated' || mode === 'no-storage' || mode === 'no-guard'){
       assert.equal(query.get('resumeOnly'), '1');
       assert.equal(query.has('autoJoin'), false);
@@ -1037,7 +1037,7 @@ test('paid lobby entry binds the selected stake to the owner, with no purchase f
       assert.equal(record.includes(lobbyToken('A')), false);
       if (mode === 'interrupted') network.onOffline();
       if (mode === 'switch') change('SIGNED_IN', { id: 'B' });
-      if (mode === 'interrupted' || mode === 'switch') assert.equal(h.getSessionStorage('poker:joinIntent:v2'), null);
+      if (mode === 'interrupted' || mode === 'switch') assert.equal(h.getSessionStorage('poker:joinIntent:v3'), null);
     }
   }
 });
