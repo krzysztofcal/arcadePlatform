@@ -263,6 +263,8 @@
     pokerModesHeading: { en: 'Your next hand.', pl: 'Twoje następne rozdanie.' },
     pokerNoNetwork: { en: 'No internet.', pl: 'Brak internetu.' },
     pokerOfflineMissing: { en: 'Game files are missing. Reconnect and open this lobby to download them.', pl: 'Brakuje plików gry. Połącz się z internetem i otwórz lobby, żeby je pobrać.' },
+    sitgoDetails: { en: 'Tournament details', pl: 'Szczegóły turnieju' },
+    sitgoQualifyShort: { en: '🥇 30 days before sign-up', pl: '🥇 30 dni przed zapisami' },
     sitgoMore: { en: 'More tournaments', pl: 'Więcej turniejów' },
     sitgoHistory: { en: 'Last result', pl: 'Ostatni wynik' },
     pokerOfflineSub: { en: 'Play with bots, even without internet.', pl: 'Graj z botami, także bez internetu.' },

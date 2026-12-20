@@ -486,7 +486,16 @@ body.poker-lobby .quick-tier-more{min-height:40px;padding:6px 12px;font-size:13p
 body.poker-lobby .quick-status{font-size:12px;line-height:1.4;color:var(--mu);margin-top:6px;}
 body.poker-lobby .tile-action{min-height:46px;font-weight:800;width:100%;}
 body.poker-lobby .tile-action:disabled{opacity:.6;cursor:wait;}
-body.poker-lobby #pokerResumeBanner{display:flex;gap:12px;align-items:center;margin-bottom:16px;}
+body.poker-lobby #pokerResumeBanner{display:flex;gap:12px;align-items:center;margin:14px 0;}
+body.poker-lobby #pokerModesView .mission-hint{margin:14px 0;}
+/* Late seasonal content and connection alerts must not displace playable modes. */
+body.poker-lobby #pokerModesView{display:flex;flex-direction:column;}
+body.poker-lobby #pokerModesView :is(#pokerTournamentStrip,.poker-modes-grid){order:-1;}
+body.poker-lobby .poker-page:has(#pokerModesView:not([hidden])) #pokerError{
+  position:fixed;z-index:30;pointer-events:none;left:50%;transform:translateX(-50%);
+  bottom:calc(76px + env(safe-area-inset-bottom));width:max-content;max-width:min(90vw,540px);
+  margin:0;padding:8px 14px;background:#301c22;color:#ffd2d2;text-align:center;
+}
 body.poker-lobby .lobby-subview{display:flex;flex-direction:column;gap:14px;}
 body.poker-lobby .poker-table-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--bd);}
 body.poker-lobby .poker-table-row:last-child{border-bottom:0;}
@@ -645,8 +654,8 @@ body.poker-lobby .bonus-success span{display:block;margin-top:4px;color:var(--mu
 /* Android A1. Keep the existing button text free for language changes. */
 body.mobile-poker-navigation .poker-supporter-entry{margin:0;}
 body.mobile-poker-navigation .poker-supporter-entry:has(> [hidden]){display:none;}
-body.mobile-poker-navigation .shell:has(#pokerModesView:not([hidden]) #pokerSupporterShop:not([hidden])){padding-top:0;row-gap:0;}
-body.mobile-poker-navigation .poker-page:has(#pokerModesView:not([hidden]) #pokerSupporterShop:not([hidden])){padding-top:0;}
+body.mobile-poker-navigation .shell:has(#pokerModesView:not([hidden])){padding-top:0;row-gap:0;}
+body.mobile-poker-navigation .poker-page:has(#pokerModesView:not([hidden])){padding-top:0;}
 body.mobile-poker-navigation #pokerSupporterShop:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;max-width:300px;min-height:48px;height:auto;padding:8px 12px;border:1px solid #aa8047;border-radius:13px;background:linear-gradient(112deg,#30271e,#161e27 58%,#202127);color:#fff1d2;font:700 14px/1.3 Poppins,sans-serif;white-space:normal;overflow-wrap:anywhere;box-shadow:inset 0 1px #ffdc8c26;}
 body.mobile-poker-navigation #pokerSupporterShop::before{content:"";flex:0 0 54px;height:28px;background:url(/img/supporter/supporter-gold-small.svg) right center/26px no-repeat,url(/img/supporter/supporter-silver-small.svg) center/24px no-repeat,url(/img/supporter/supporter-bronze-small.svg) left center/24px no-repeat;}
 body.mobile-poker-navigation #pokerSupporterShop::after{content:"";width:7px;height:7px;flex:none;border:solid #eac17d;border-width:2px 2px 0 0;transform:rotate(45deg);}

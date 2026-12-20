@@ -120,15 +120,6 @@
     </div>
 
     <div id="pokerError" class="poker-error" role="alert" hidden></div>
-    <div id="pokerWelcomeBonusBanner" class="poker-bonus-banner card gd fx" hidden>
-      <div class="poker-bonus-banner__copy" style="flex:1">
-        <strong data-i18n="welcomeBonusReady">Your Welcome Bonus is ready.</strong>
-        <div class="sub" data-i18n="welcomeBonusSub">Claim it to use persistent chips across Arcade Hub.</div>
-      </div>
-      <button id="pokerWelcomeBonusClaim" class="btn sm gold" type="button" data-i18n="claimBonus">Claim bonus</button>
-    </div>
-    <p id="pokerWelcomeBonusStatus" class="bonus-disclaimer" role="status" aria-live="polite" tabindex="-1" hidden></p>
-
     <div id="pokerModesView">
       <div id="pokerTournamentStrip">
         <article class="card mc tile--sitgo" id="pokerSitGoLoading" aria-labelledby="sitgoLoadingTitle" aria-busy="true">
@@ -146,18 +137,8 @@
         <article class="card mc tile--sitgo" id="pokerSitGoCard" aria-labelledby="pokerSitGoTitle" hidden></article>
       </div>
 
-      <div id="pokerResumeBanner" class="card hl fx" hidden style="margin-bottom:14px;align-items:center;">
-        <div class="ico" style="background:var(--ac);color:var(--ink);border:0;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:800;" aria-hidden="true">▶</div>
-        <div style="flex:1">
-          <div class="t" style="font-weight:800;font-size:15px" data-i18n="pokerResumeGame">Resume game</div>
-          <div class="sub" id="pokerResumeDetails" data-i18n="pokerResumeDetails">Return to your table in progress.</div>
-        </div>
-        <button type="button" class="btn sm" id="pokerResumeBannerBtn" data-i18n="pokerResumeReturn">Return</button>
-      </div>
-
       <h1 class="sr-only" data-i18n="pokerModesHeading">Your next hand.</h1>
 
-      <button type="button" class="mission-hint" id="missionHint" hidden></button>
       <div class="poker-modes-grid">
         <article class="card mc tile--online" aria-label="Poker Online">
           <div class="im" style="background-image:url(/poker/assets/lobby/online-v2.webp);">
@@ -236,11 +217,30 @@
           </div>
         </article>
       </div>
+      <div id="pokerResumeBanner" class="card hl fx" hidden style="margin-bottom:14px;align-items:center;">
+        <div class="ico" style="background:var(--ac);color:var(--ink);border:0;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:800;" aria-hidden="true">▶</div>
+        <div style="flex:1">
+          <div class="t" style="font-weight:800;font-size:15px" data-i18n="pokerResumeGame">Resume game</div>
+          <div class="sub" id="pokerResumeDetails" data-i18n="pokerResumeDetails">Return to your table in progress.</div>
+        </div>
+        <button type="button" class="btn sm" id="pokerResumeBannerBtn" data-i18n="pokerResumeReturn">Return</button>
+      </div>
+
+      <button type="button" class="mission-hint" id="missionHint" hidden></button>
       <div class="poker-supporter-entry">
         <button id="pokerSupporterShop" hidden class="btn sm gh" type="button" aria-haspopup="dialog" aria-controls="supporterShopDialog" data-i18n="supporterBecome">Become a supporter</button>
       </div>
       <div class="sub" style="text-align:center;font-size:13px;margin:24px 0 16px;" data-i18n="pokerFooter">Arcade Poker · virtual chips · no cash-out</div>
     </div>
+
+    <div id="pokerWelcomeBonusBanner" class="poker-bonus-banner card gd fx" hidden>
+      <div class="poker-bonus-banner__copy" style="flex:1">
+        <strong data-i18n="welcomeBonusReady">Your Welcome Bonus is ready.</strong>
+        <div class="sub" data-i18n="welcomeBonusSub">Claim it to use persistent chips across Arcade Hub.</div>
+      </div>
+      <button id="pokerWelcomeBonusClaim" class="btn sm gold" type="button" data-i18n="claimBonus">Claim bonus</button>
+    </div>
+    <p id="pokerWelcomeBonusStatus" class="bonus-disclaimer" role="status" aria-live="polite" tabindex="-1" hidden></p>
 
     <section id="pokerTablesView" class="lobby-subview" aria-labelledby="pokerTablesTitle" hidden>
       <div class="card state" id="pokerTablesLocked" hidden>

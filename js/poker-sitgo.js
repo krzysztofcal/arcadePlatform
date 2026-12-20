@@ -480,7 +480,8 @@
     result.addEventListener('click', function(){ openLastResult(result.dataset.tournamentId); });
     var more = el('details', 'sitgo-more');
     var toggle = el('summary');
-    more.appendChild(toggle);
+    var details = el('p', 'sitgo-details');
+    more.append(toggle, details);
     feature.appendChild(more);
     container.append(live, feature, result);
     // A rapid second tap can land on a different card when a registration moves up.
@@ -503,21 +504,25 @@
       if (events.length && result.parentNode !== more) more.insertBefore(result, toggle.nextSibling);
       if (!events.length && result.parentNode !== container) container.appendChild(result);
       feature.hidden = !events.length;
-      more.hidden = !events.length || (events.length === 1 && !last);
-      if (more.hidden) more.open = false;
+      // The collapsed offer has three rows. Show variable-length terms and payouts here.
+      if (!first) more.open = false;
       else {
+        var description = offerLabel(first) + ' · ' + prizeLine(first) + ' · ' +
+          tf('sitgoRegisteredCount', { count: num(first.registeredTotal) }, 'Registered players: {count}');
+        if (details.textContent !== description) details.textContent = description;
         var extra = events.length - 1;
-        var labels = [];
+        var labels = [t('sitgoDetails', 'Tournament details')];
         if (extra) labels.push(t('sitgoMore', 'More tournaments') + ' (' + extra + ')');
         if (last) labels.push(t('sitgoHistory', 'Last result'));
         var label = labels.join(' · ');
         if (toggle.title !== label){
           toggle.title = label;
           toggle.setAttribute('aria-label', label);
-          toggle.textContent = extra ? '+' + extra : '🏅';
+          toggle.textContent = extra ? '+' + extra : last ? '🏅' : 'ⓘ';
         }
       }
       drawActiveGame(live, active);
+      if (!events.length && live.parentNode !== container) container.prepend(live);
       result.hidden = !last;
       result.disabled = !last || !last.settled || !!state.busy;
       result.dataset.tournamentId = last ? last.tournamentId : '';
@@ -526,7 +531,7 @@
       while (cards.length < size){
         var node = cards.length ? el('article', 'card mc tile--sitgo') : root;
         if (cards.length) more.appendChild(node);
-        cards.push({ node: node, draw: createCard(node, options, cards.length, repeatedTap) });
+        cards.push({ node: node, draw: createCard(node, options, cards.length, repeatedTap, cards.length ? null : live) });
       }
       while (cards.length > size) cards.pop().node.remove();
       cards.forEach(function(card, index){ card.draw(events[index]); });
@@ -550,7 +555,7 @@
     } };
   }
 
-  function createCard(root, options, index, repeatedTap){
+  function createCard(root, options, index, repeatedTap, live){
     var opts = options || {};
     root.textContent = '';
     var media = el('div', 'im sitgo-card__media');
@@ -565,8 +570,8 @@
     var calendar = el('p', 'sitgo-card__calendar');
     var meta = el('div', 'sitgo-card__meta');
     meta.setAttribute('role', 'group');
-    function stat(icon){
-      var item = el('span');
+    function stat(icon, name){
+      var item = el('span', 'sitgo-stat--' + name);
       var mark = el('span', '', icon);
       mark.setAttribute('aria-hidden', 'true');
       var value = el('span');
@@ -580,8 +585,11 @@
         item.setAttribute('aria-label', label);
       };
     }
-    var fee = stat('🎟️'), pool = stat('🏆'), gold = stat('🥇'), silver = stat('🥈'), players = stat('👥');
-
+    var fee = stat('🎟️', 'fee'), pool = stat('🏆', 'pool');
+    var gold = stat('🥇', 'prize'), silver = stat('🥈', 'prize');
+    var players = stat('👥', 'players');
+    var rule = el('span', 'sitgo-card__rule');
+    meta.appendChild(rule);
     var action = el('button', 'tile-action btn');
     action.type = 'button';
     var secondary = el('button', 'btn sm gh sitgo-card__secondary');
@@ -633,42 +641,55 @@
       root.dataset.kind = offer && offer.kind || classic;
       root.dataset.series = offer && offer.series ? offer.series.theme : '';
       title.textContent = offerLabel(offer);
+      title.title = title.textContent;
       var h = headline(me && me.activeTournament ? Object.assign({}, summary, { me: null }) : summary);
       var closed = !h.registered && !openForRegistration(next);
       var pending = state.busy && state.busy.action === 'register' && next &&
         state.busy.kind === next.kind && state.busy.slotAt === next.slotAt;
-      var locked = closed && next && !next.paused && !pending;
+      var playing = live && next && !live.hidden;
+      if (playing && live.parentNode !== controls) controls.appendChild(live);
+      var locked = closed && next && !pending && !playing;
       lock.hidden = !locked;
       if (locked){
         var opens = msUntil(next.registrationOpensAt) > 0 && msUntil(next.slotAt) > 0;
-        lock.textContent = '🔒 ' + (next.remaining === 0 ? t('sitgoFull', 'All tables are full.') :
+        lock.textContent = '🔒 ' + (next.paused ? h.text : next.remaining === 0 ? t('sitgoFull', 'All tables are full.') :
           opens ? t('sitgoOpensShort', 'Sign-up in') + ' ' + countdown(next.registrationOpensAt) :
           t('sitgoClosed', 'Registration closed'));
       }
       head.textContent = h.text;
       head.title = h.text;
       head.setAttribute('aria-label', h.text);
-      if (next && !next.paused){
-        head.textContent = (h.registered ? '✓ ' : '') + '⏱ ' + countdown(next.slotAt);
-        if (locked) head.title = tf('sitgoStartsIn', { time: countdown(next.slotAt) }, 'Starts in {time}');
+      if (next){
+        head.textContent = (h.registered ? '✓ ' : '') + (next.paused ? '⏸' : '⏱ ' + countdown(next.slotAt));
+        if (locked && !next.paused) head.title = tf('sitgoStartsIn', { time: countdown(next.slotAt) }, 'Starts in {time}');
         head.setAttribute('aria-label', head.title);
       }
       root.classList.toggle('sitgo-card--live', !!h.live || !!h.registered);
       meta.hidden = !next;
-      calendar.hidden = !next || !next.series;
+      calendar.hidden = !index || !next || !next.series;
+      var reason = pending || locked || playing ? '' : restriction(me, offer);
+      var showFee = closed || !signedIn || reason || (me && me.activeTournament);
+      // The full qualification rule stays in Details. Repeat it beside every paid entry.
+      rule.hidden = !!index || showFee || !next || !next.series || !next.series.qualifyingDays;
+      if (!rule.hidden){
+        rule.textContent = t('sitgoQualifyShort', '🥇 30 days before sign-up');
+        rule.title = t('sitgoWinRule', 'First place in the 30 days before registration opens');
+        rule.setAttribute('role', 'img');
+        rule.setAttribute('aria-label', rule.title);
+      }
       if (next){
         var entry = num(next.entryCh) + ' CH';
         var total = num(next.prizePoolPerTableCh) + ' CH';
         var prizes = next.prizes || [];
         // Keep the entry visible when the priced controls are absent.
-        fee(closed || !signedIn || (me && me.activeTournament) ? entry : '', t('sitgoEntryShort', 'Entry') + ' ' + entry);
+        fee(showFee ? entry : '', t('sitgoEntryShort', 'Entry') + ' ' + entry);
         pool(total, t('sitgoPoolShort', 'Prize pool') + ' ' + total);
         [gold, silver].forEach(function(draw, i){
           var prize = prizes[i];
           draw(prize ? num(prize.ch) : '', prize ? placeText(prize.place) + ' ' + num(prize.ch) + ' CH' : '');
         });
         players(num(next.registeredTotal), tf('sitgoRegisteredCount', { count: num(next.registeredTotal) }, 'Registered players: {count}'));
-        if (next.series) calendar.textContent = '📅 ' + eventDetails(next);
+        if (!calendar.hidden) calendar.textContent = '📅 ' + eventDetails(next);
       }
       action.hidden = false;
       secondary.hidden = true;
@@ -700,9 +721,13 @@
         secondary.hidden = false;
         secondary.textContent = tf('sitgoRegisterJoin', { entry: num(next.entryCh) }, 'Register and join\n{entry} CH');
       }
-      var reason = pending || (locked && next.remaining === 0) ? '' : restriction(me, offer);
-      if (mode === 'register' && reason) action.disabled = secondary.disabled = true;
-      status.textContent = state.error && state.errorKind === (offer && offer.kind) ? errorText(state.error) : reason;
+      // A blocked offer uses the same slot as the two priced controls.
+      if (mode === 'register' && reason){
+        action.disabled = secondary.disabled = true;
+        action.hidden = secondary.hidden = true;
+      }
+      var message = state.error && state.errorKind === (offer && offer.kind) ? errorText(state.error) : reason;
+      if (status.textContent !== message) status.textContent = message;
       status.hidden = !status.textContent;
     }
 
