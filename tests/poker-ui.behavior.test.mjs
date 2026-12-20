@@ -245,6 +245,7 @@ function loadLobbyHarness(options = {}){
     pokerRefresh: makeElement('pokerRefresh'),
     pokerQuickSeat: makeElement('pokerQuickSeat'),
     pokerSinglePlay: makeElement('pokerSinglePlay'),
+    pokerSingleResume: makeElement('pokerSingleResume'),
     pokerCreate: makeElement('pokerCreate'),
     pokerProgressRoadmap: makeElement('pokerProgressRoadmap'),
     pokerProgressBankroll: makeElement('pokerProgressBankroll'),
@@ -905,6 +906,43 @@ for (const scenario of ['A-B', 'A-B-A', 'logout', 'A-B-reject']){
   }
 }
 
+
+test('a late table response cannot authorize navigation or guest storage after reconnect', async () => {
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  for (const id of ['pokerQuickSeat', 'pokerSinglePlay', 'pokerSingleResume', 'pokerGuestPlay', 'pokerCreate']){
+    const network = { offline: false, epoch: 0 };
+    const decisions = [];
+    const h = loadLobbyHarness({
+      lobbyNetwork: network,
+      getAccessToken: async () => id === 'pokerGuestPlay' ? null : 'token',
+      fetchResponse: async url => ({ ok: true, json: async () => {
+        if (url.includes('poker-progression')) return {
+          availableBuyIns: [100], singlePlayerAvailableBuyIns: [100], tiers: [],
+          singlePlayerRejoinableTableIds: ['saved'], pokerAccess: { effectiveClass: 'NORMAL' }
+        };
+        if (!/poker-(quick-seat|guest-session|create-table)/.test(url)) return {};
+        return new Promise(resolve => decisions.push(resolve));
+      } })
+    });
+    await settle();
+    const reply = { ok: true, tableId: 'target', seatNo: 1, token: 'guest' };
+    h.elements[id].click();
+    await settle();
+    assert.equal(decisions.length, 1, id);
+    network.epoch += 2; // The connection dropped and returned before the body arrived.
+    decisions[0](reply);
+    await settle();
+    assert.equal(h.getLocationHref(), '', id);
+    assert.equal(h.getSessionStorage('poker:guestSession'), null, id);
+    assert.equal(decisions.length, 1, id);
+    h.elements[id].click();
+    await settle();
+    assert.equal(decisions.length, 2, id);
+    decisions[1](reply);
+    await settle();
+    assert.match(h.getLocationHref(), /tableId=target/, id);
+  }
+});
 
 test('a progression refresh cannot authorize a different quick-seat buy-in during a held press', async () => {
   const settle = () => new Promise(resolve => setImmediate(resolve));

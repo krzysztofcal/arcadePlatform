@@ -3421,11 +3421,23 @@
       }
     }
 
+    // A successful HTTP response can trigger a separate WS JOIN. Keep both
+    // steps bound to the identity and connection that authorized the request.
+    function tableRequestGuard(){
+      var generation = lobbyIdentityGeneration;
+      var network = window.PokerLobbyNetwork;
+      var epoch = network && network.epoch;
+      return function(){
+        return generation === lobbyIdentityGeneration &&
+          (!network || (!network.offline && network.epoch === epoch));
+      };
+    }
+
     async function playAsGuest(intent){
       if (guestStarting || lobbyAuthenticated || (window.PokerLobbyNetwork && window.PokerLobbyNetwork.offline)) return;
       var request = {};
       guestStarting = request;
-      var generation = lobbyIdentityGeneration;
+      var isCurrent = tableRequestGuard();
       var navigating = false;
       setError(errorEl, null);
       if (guestPlayBtn) setLoading(guestPlayBtn, true);
@@ -3436,14 +3448,14 @@
         if (!res.ok || !data || data.ok !== true || !data.token || !data.tableId){
           throw new Error(data && data.error ? data.error : "guest_session_failed");
         }
-        if (guestStarting !== request || lobbyAuthenticated || generation !== lobbyIdentityGeneration) return;
+        if (guestStarting !== request || lobbyAuthenticated || !isCurrent()) return;
         if (intent && !matchesGuestReplay(intent)) throw new Error('guest_replay_expired');
         if (!storeGuestSession(data, !!intent && intent.measured === true)) throw new Error('guest_storage_failed');
         if (!intent) window.PokerEvents?.('poker_guest_start');
         navigateToPokerTable(data.tableId, { autoJoin: true, guest: true });
         navigating = true;
       } catch (err){
-        if (guestStarting !== request || lobbyAuthenticated || generation !== lobbyIdentityGeneration) return;
+        if (guestStarting !== request || lobbyAuthenticated || !isCurrent()) return;
         window.PokerEvents?.(intent ? 'poker_replay_error' : 'poker_guest_error');
         klog("poker_guest_session_error", { error: err && (err.message || err.code) ? (err.message || err.code) : "unknown" });
         setError(errorEl, t('pokerGuestRetry', 'Could not start a table. Try Play as guest again.'));
@@ -3464,10 +3476,10 @@
       if (selectedQuickBuyIn !== null) payload.buyIn = selectedQuickBuyIn;
       quickSeatInFlight = true;
       renderQuickTiers();
-      var requestGeneration = lobbyIdentityGeneration;
+      var isCurrent = tableRequestGuard();
       try {
         var data = await apiPost(QUICK_SEAT_URL, payload);
-        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration) return;
+        if (!lobbyAuthenticated || !isCurrent()) return;
         if (data && data.ok === true && data.tableId){
           navigateToPokerTable(data.tableId, {
             seatNo: data.seatNo != null ? data.seatNo : null,
@@ -3477,7 +3489,7 @@
         }
         setError(errorEl, t('pokerErrNoTableId', 'Table created but no ID returned'));
       } catch (err){
-        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration) return;
+        if (!lobbyAuthenticated || !isCurrent()) return;
         if (handleTierLocked(err) || handleInsufficientChips(err)){
           refreshProgression();
           return;
@@ -3523,10 +3535,10 @@
       };
       singlePlayInFlight = true;
       renderSingleTiers();
-      var requestGeneration = lobbyIdentityGeneration;
+      var isCurrent = tableRequestGuard();
       try {
         var data = await apiPost(QUICK_SEAT_URL, payload);
-        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration) return;
+        if (!lobbyAuthenticated || !isCurrent()) return;
         if (data && data.ok === true && data.tableId){
           singlePlayRequestId = null;
           navigateToPokerTable(data.tableId, {
@@ -3537,7 +3549,7 @@
         }
         setError(errorEl, t('pokerErrNoTableId', 'Table created but no ID returned'));
       } catch (err){
-        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration) return;
+        if (!lobbyAuthenticated || !isCurrent()) return;
         if (handleTierLocked(err) || handleInsufficientChips(err)){
           singlePlayRequestId = null;
           singlePlayRequestBuyIn = null;
@@ -3602,13 +3614,13 @@
       setError(errorEl, null);
       singlePlayInFlight = true;
       renderSingleTiers();
-      var requestGeneration = lobbyIdentityGeneration;
+      var isCurrent = tableRequestGuard();
       try {
         var data = await apiPost(QUICK_SEAT_URL, {
           mode: 'single_player',
           tableId: targetTableId
         });
-        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration) return;
+        if (!lobbyAuthenticated || !isCurrent()) return;
         if (data && data.ok === true && data.tableId){
           navigateToPokerTable(data.tableId, {
             seatNo: data.seatNo != null ? data.seatNo : null,
@@ -3618,7 +3630,7 @@
         }
         setError(errorEl, t('pokerErrNoTableId', 'Table created but no ID returned'));
       } catch (err){
-        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration) return;
+        if (!lobbyAuthenticated || !isCurrent()) return;
         if (isAuthError(err)){
           handleAuthExpired({
             authMsg: authMsg,
@@ -3661,10 +3673,10 @@
       }
       var maxPlayers = resolveLobbyMaxPlayers();
       setLoading(createBtn, true);
-      var requestGeneration = lobbyIdentityGeneration;
+      var isCurrent = tableRequestGuard();
       try {
         var data = await apiPost(CREATE_URL, { maxPlayers: maxPlayers, buyIn: buyIn });
-        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration) return;
+        if (!lobbyAuthenticated || !isCurrent()) return;
         if (data.tableId){
           if (createDialog && createDialog.open && typeof createDialog.close === 'function') createDialog.close();
           navigateToPokerTable(data.tableId);
@@ -3672,7 +3684,7 @@
           setError(errorEl, t('pokerErrNoTableId', 'Table created but no ID returned'));
         }
       } catch (err){
-        if (!lobbyAuthenticated || lobbyIdentityGeneration !== requestGeneration) return;
+        if (!lobbyAuthenticated || !isCurrent()) return;
         if (handleTierLocked(err)) return;
         if (handleInsufficientChips(err)) return;
         if (isAuthError(err)){
