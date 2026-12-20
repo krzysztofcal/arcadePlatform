@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test as nodeTest } from "node:test";
 import { readFile } from "node:fs/promises";
 import "./_setup/xp-test-env.mjs";
 import { fixture, installTournamentRefill, U } from "./_setup/poker-tournament-fixture.mjs";
@@ -13,6 +13,8 @@ const {
   cancelSlot, cancelTournament, ensureNextSlot, finishTournamentByChips, handleTournamentAccountDeletion, listTournamentWork,
   markTournamentTableClosed, recordTournamentSettledHand, startTournament, escrowKey, payoutTournament, readTournamentSummary, registerForTournament, unregisterFromTournament,
 } = tournamentDb;
+
+const test = (name, fn) => nodeTest(name, { timeout: 60_000 }, fn);
 
 // The client sends the start time it registers for (contract): the earliest REGISTERING slot here.
 const openSlotAt = async (tx) => {
@@ -392,9 +394,8 @@ async function startedTournament(f, people = 2) {
   return { t, res };
 }
 
-test("tournament refill funds the exact High Roller seats once and rolls back with a failed start", async ctx => {
+test("tournament refill funds the exact High Roller seats once and rolls back with a failed start", async () => {
   const f = await fixture({ balance: 10000 });
-  ctx.after(() => f.db.close());
   await installTournamentRefill(f.db);
   await f.db.exec(await readFile(new URL("../supabase/migrations/20261218000622_poker_special_cycle.sql", import.meta.url), "utf8"));
   await f.db.exec(`update private.tournament_settings set special_enabled=true, rules_template=rules_template || '{"entryCh":5000}';
@@ -423,9 +424,8 @@ test("tournament refill funds the exact High Roller seats once and rolls back wi
   assert.deepEqual((await f.db.query("select amount from chips_entries order by amount")).rows, [{ amount: -10000 }, { amount: 10000 }]);
 });
 
-test("tournament refill respects the cash policy, refunds a short Classic once and skips zero demand", async ctx => {
+test("tournament refill respects the cash policy, refunds a short Classic once and skips zero demand", async () => {
   const f = await fixture();
-  ctx.after(() => f.db.close());
   await installTournamentRefill(f.db);
   const bank = "POKER_BOT_BANKROLL";
   await f.db.exec("update chips_accounts set balance=0 where system_key='POKER_BOT_BANKROLL'");
@@ -450,9 +450,8 @@ test("tournament refill respects the cash policy, refunds a short Classic once a
   assert.equal((await f.db.query("select * from chips_transactions")).rows.length, 1);
 });
 
-test("tournament refill rechecks every entrant after registration before it can mint or seed bots", async ctx => {
+test("tournament refill rechecks every entrant after registration before it can mint or seed bots", async () => {
   const f = await fixture();
-  ctx.after(() => f.db.close());
   await installTournamentRefill(f.db);
   for (const [override, balance] of [["FORCE_RESTRICTED", 0], ["FORCE_RESTRICTED", 50000], ["unknown", 0]]) {
     await f.db.query("update chips_accounts set balance=$1 where system_key='POKER_BOT_BANKROLL'", [balance]);
@@ -470,9 +469,8 @@ test("tournament refill rechecks every entrant after registration before it can 
   assert.equal((await f.db.query("select id from poker_tables")).rows.length, 0);
 });
 
-test("a busy refill source defers tournament start before the blocking SQL demand", async ctx => {
+test("a busy refill source defers tournament start before the blocking SQL demand", async () => {
   const f = await fixture();
-  ctx.after(() => f.db.close());
   await installTournamentRefill(f.db);
   const { id } = await dueTournament(f, 1);
   const start = tx => startTournament(tx, { tournamentId: id, ...startDeps }, f.deps);
@@ -501,9 +499,8 @@ test("a busy refill source defers tournament start before the blocking SQL deman
   assert.equal(await f.bal(escrowKey(id)), 600);
 });
 
-test("a short release hold survives a busy refund and WS restart until the refund commits", async ctx => {
+test("a short release hold survives a busy refund and WS restart until the refund commits", async () => {
   const f = await fixture();
-  ctx.after(() => f.db.close());
   const { id } = await dueTournament(f, 1);
   let hold = true;
   let busy = true;
@@ -540,9 +537,8 @@ test("a short release hold survives a busy refund and WS restart until the refun
   assert.equal((await f.db.query("select key from ledger_log where tx_type='TOURNAMENT_REFUND'")).rows.length, 1);
 });
 
-test("tournament refill reserves the bankroll before wallets and rolls back a busy start", async ctx => {
+test("tournament refill reserves the bankroll before wallets and rolls back a busy start", async () => {
   const f = await fixture();
-  ctx.after(() => f.db.close());
   await installTournamentRefill(f.db);
   await f.db.exec("update chips_accounts set balance=0 where system_key='POKER_BOT_BANKROLL'");
   const { id } = await dueTournament(f, 1);
@@ -570,9 +566,8 @@ test("tournament refill reserves the bankroll before wallets and rolls back a bu
   assert.equal((await f.db.query("select id from chips_transactions where tx_type='MINT'")).rows.length, 1);
 });
 
-test("a restriction observed after the refill decision rolls it back before refunding", async ctx => {
+test("a restriction observed after the refill decision rolls it back before refunding", async () => {
   const f = await fixture();
-  ctx.after(() => f.db.close());
   await installTournamentRefill(f.db);
   await f.db.exec("update chips_accounts set balance=0 where system_key='POKER_BOT_BANKROLL'");
   const { id } = await dueTournament(f, 2);
@@ -597,9 +592,8 @@ test("a restriction observed after the refill decision rolls it back before refu
   assert.deepEqual((await f.db.query("select id from chips_transactions")).rows, []);
 });
 
-test("tournament refill releases funding locks and reserves the full refund roster before posting", async ctx => {
+test("tournament refill releases funding locks and reserves the full refund roster before posting", async () => {
   const f = await fixture();
-  ctx.after(() => f.db.close());
   await installTournamentRefill(f.db);
   await f.db.exec(`update chips_accounts set balance=0 where system_key='POKER_BOT_BANKROLL';
     update poker_bot_tier_policy set normal_hourly_refill_cap_ch=1`);
@@ -630,9 +624,8 @@ test("tournament refill releases funding locks and reserves the full refund rost
   assert.equal(await f.bal(U(2)), 1000);
 });
 
-test("tournament refill never stacks chunks for a Cup or relies on an unavailable refill", async ctx => {
+test("tournament refill never stacks chunks for a Cup or relies on an unavailable refill", async () => {
   const f = await fixture({ balance: 10000 });
-  ctx.after(() => f.db.close());
   await installTournamentRefill(f.db);
   for (const migration of ["20261218000622_poker_special_cycle", "20261218002152_poker_event_calendar"]) {
     await f.db.exec(await readFile(new URL("../supabase/migrations/" + migration + ".sql", import.meta.url), "utf8"));
@@ -662,15 +655,19 @@ test("tournament refill never stacks chunks for a Cup or relies on an unavailabl
   assert.equal((await f.db.query("select * from chips_transactions")).rows.length, 0);
 });
 
-test("a deleting Cup entrant gets one lease-bound refund without blocking Classic", async (ctx) => {
-  const f = await fixture();
-  ctx.after(() => f.db.close());
+// Keep cleanup closures outside test bodies so they cannot retain a database.
+function enableAccountDeletion(ctx) {
   const old = process.env.ACCOUNT_DELETION_ENABLED;
   ctx.after(() => {
     if (old === undefined) delete process.env.ACCOUNT_DELETION_ENABLED;
     else process.env.ACCOUNT_DELETION_ENABLED = old;
   });
   process.env.ACCOUNT_DELETION_ENABLED = "1";
+}
+
+test("a deleting Cup entrant gets one lease-bound refund without blocking Classic", async (ctx) => {
+  const f = await fixture();
+  enableAccountDeletion(ctx);
   for (const migration of ["20261218000622_poker_special_cycle", "20261218002152_poker_event_calendar"]) {
     await f.db.exec(await readFile(new URL("../supabase/migrations/" + migration + ".sql", import.meta.url), "utf8"));
   }
@@ -747,12 +744,15 @@ test("a deleting Cup entrant gets one lease-bound refund without blocking Classi
   assert.equal((await f.db.query("select count(*)::int n from chips_transactions where tx_type='TOURNAMENT_REFUND'")).rows[0].n, 2);
 });
 
+function trackTournamentTable(ctx, tableId, tournamentId) {
+  registerTournamentTable(tableId, { tournamentId });
+  ctx.after(() => unregisterTournamentTable(tableId));
+}
+
 test("a deleting tournament participant cannot act but does not block the next hand", async (testContext) => {
   const f = await fixture();
-  testContext.after(() => f.db.close());
   const { t, res: { tableId } } = await startedTournament(f);
-  registerTournamentTable(tableId, { tournamentId: t.id });
-  testContext.after(() => unregisterTournamentTable(tableId));
+  trackTournamentTable(testContext, tableId, t.id);
   await f.db.exec(`
     create table public.account_deletion_requests(old_user_id uuid primary key, phase text);
     create table public.poker_hole_cards(table_id uuid, hand_id text, user_id uuid, cards jsonb,
@@ -793,7 +793,7 @@ test("a deleting tournament participant cannot act but does not block the next h
   assert.equal((await deal(31)).reason, "account_not_active");
 });
 
-test("start funds bots from the bankroll, seats everyone with the starting stack and runs; without people it cancels", async () => {
+test("start funds bots from the bankroll and seats everyone with the starting stack", async () => {
   const f = await fixture();
   const bankroll = await f.bal("POKER_BOT_BANKROLL");
   const { t, res } = await startedTournament(f, 2);
@@ -811,7 +811,9 @@ test("start funds bots from the bankroll, seats everyone with the starting stack
   assert.equal(await f.bal(`POKER_TABLE:${res.tableId}`), 0, "an empty cash escrow (cash moves are refused by the ledgers)");
   // A second start attempt does nothing.
   assert.equal((await f.run((tx) => startTournament(tx, { tournamentId: t.id, ...startDeps }, f.deps))).started, false);
+});
 
+test("without people the tournament is cancelled", async () => {
   const g = await fixture();
   const empty = await g.setOpenSlot(60);
   await g.db.query("update public.poker_tournaments set slot_at = date_trunc('second', now()) - interval '1 second' where id = $1", [empty.id]);
@@ -849,7 +851,7 @@ test("settled hands write eliminations once; the last two decide the result, whi
   assert.deepEqual((await f.db.query("select distinct status, stack from public.poker_seats where table_id = $1", [res.tableId])).rows, [{ status: "INACTIVE", stack: 0 }]);
 });
 
-test("when no person is left with chips the bots are ordered by chips; the time limit finishes by chips", async () => {
+test("when no person is left with chips the bots are ordered by chips", async () => {
   const f = await fixture();
   const { t, res } = await startedTournament(f, 1);
   const seats = (await f.db.query("select seat_no, user_id::text u from public.poker_seats where table_id = $1 order by seat_no", [res.tableId])).rows;
@@ -861,7 +863,9 @@ test("when no person is left with chips the bots are ordered by chips; the time 
   assert.equal(r.finished, true); assert.equal(r.humansLeft, 0);
   const places = (await f.db.query("select seat_no, place, shared_places from public.poker_tournament_entries where tournament_id = $1 order by seat_no", [t.id])).rows;
   assert.deepEqual(places.map((p) => [p.seat_no, p.place, p.shared_places]), [[1, 6, 1], [2, 1, 1], [3, 4, 2], [4, 4, 2], [5, 2, 2], [6, 2, 2]]);
+});
 
+test("the time limit ranks all players by chips", async () => {
   const g = await fixture();
   const s2 = await startedTournament(g, 2);
   const stacks = {};
@@ -873,7 +877,7 @@ test("when no person is left with chips the bots are ordered by chips; the time 
   assert.equal(res2.standings.filter((x) => x.place === 2).length, 5);
 });
 
-test("time-limit ranking refuses incomplete stacks; a start past the grace period cancels with refunds", async () => {
+test("time-limit ranking refuses incomplete stacks", async () => {
   const f = await fixture();
   const { t, res } = await startedTournament(f, 2);
   const seats = (await f.db.query("select user_id::text u from public.poker_seats where table_id = $1 order by seat_no", [res.tableId])).rows;
@@ -881,7 +885,9 @@ test("time-limit ranking refuses incomplete stacks; a start past the grace perio
   await assert.rejects(f.run((tx) => finishTournamentByChips(tx, { tournamentId: t.id, stacksByPlayerId: partial })), { code: "tournament_stacks_incomplete" });
   const wrongTotal = Object.fromEntries(seats.map((x) => [x.u, 1000]));
   await assert.rejects(f.run((tx) => finishTournamentByChips(tx, { tournamentId: t.id, stacksByPlayerId: wrongTotal })), { code: "tournament_stacks_incomplete" });
+});
 
+test("a start past the grace period cancels with refunds", async () => {
   const g = await fixture();
   const late = await g.setOpenSlot(60);
   await g.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(1), requestKey: "late-1-xxxx" }, g.deps));

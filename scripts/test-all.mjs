@@ -170,7 +170,7 @@ run("node", ["tests/app-api-contract.test.mjs"], "app-api-contract");
 run("node", ["tests/poker-missions.behavior.test.mjs"], "poker-missions-behavior");
 run("node", ["tests/poker-achievements.behavior.test.mjs"], "poker-achievements-behavior");
 run("node", ["tests/poker-tournament-domain.behavior.test.mjs"], "poker-tournament-domain-behavior");
-run("node", ["tests/poker-tournaments.behavior.test.mjs"], "poker-tournaments-behavior");
+run("node", ["scripts/test-poker-tournaments.mjs"], "poker-tournaments-behavior");
 run("node", ["tests/poker-tournaments-runtime.behavior.test.mjs"], "poker-tournaments-runtime-behavior");
 run("node", ["tests/poker-sitgo-client.behavior.test.mjs"], "poker-sitgo-client");
 run("node", ["tests/poker-tournaments-endpoint.behavior.test.mjs"], "poker-tournaments-endpoint-behavior");
