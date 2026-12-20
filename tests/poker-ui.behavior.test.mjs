@@ -244,6 +244,7 @@ function loadLobbyHarness(options = {}){
     pokerTableList: makeElement('pokerTableList'),
     pokerRefresh: makeElement('pokerRefresh'),
     pokerQuickSeat: makeElement('pokerQuickSeat'),
+    pokerSinglePlay: makeElement('pokerSinglePlay'),
     pokerCreate: makeElement('pokerCreate'),
     pokerProgressRoadmap: makeElement('pokerProgressRoadmap'),
     pokerProgressBankroll: makeElement('pokerProgressBankroll'),
@@ -892,6 +893,32 @@ for (const scenario of ['A-B', 'A-B-A', 'logout', 'A-B-reject']){
   }
 }
 
+
+test('a progression refresh cannot authorize a different quick-seat buy-in during a held press', async () => {
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  for (const id of ['pokerQuickSeat', 'pokerSinglePlay']){
+    let buyIn = 100;
+    const h = loadLobbyHarness({
+      fetchResponse: async url => ({ ok: true, status: 200, json: async () => url.includes('poker-progression')
+        ? { availableBuyIns: [buyIn], singlePlayerAvailableBuyIns: [buyIn], tiers: [], pokerAccess: { effectiveClass: 'NORMAL' } }
+        : { ok: true } })
+    });
+    const requests = () => h.fetchRequests.filter(r => r.url.includes('poker-quick-seat'));
+    await settle();
+    const button = h.elements[id];
+    button._listeners.pointerdown[0]();
+    buyIn = 1000;
+    h.elements.pokerRefresh.click();
+    await settle();
+    button.click();
+    await settle();
+    assert.equal(requests().length, 0, id);
+    button._listeners.pointerdown[0]();
+    button.click();
+    await settle();
+    assert.deepEqual(requests().map(r => JSON.parse(r.options.body).buyIn), [1000], id);
+  }
+});
 
 test('mobile lobby destinations use actual auth-gated view and Bonus opening never claims', async () => {
   assert.doesNotMatch(fs.readFileSync(path.join(root, 'poker/index.html'), 'utf8'), /id="dailyDialog"/, 'no hidden Bonus modal may make the lobby inert');

@@ -1510,10 +1510,6 @@
     });
     if (window.SupporterShop){
       var shopButton = document.getElementById('pokerSupporterShop');
-      var heading = document.querySelector('#pokerModesView h1');
-      if (window.MOBILE_POKER_CONFIG && heading && shopButton){
-        heading.parentNode.insertBefore(shopButton.parentNode, heading);
-      }
       window.SupporterShop.bind(shopButton);
     }
     ensurePokerRecorder();
@@ -2673,7 +2669,7 @@
     }
 
     // Refreshes replace the tier buttons. Keep keyboard focus on the same buy-in.
-    function restoreTierFocus(group, fallback){
+    function restoreTierFocus(group){
       var focused = document.activeElement;
       if (!group || !focused || focused.parentNode !== group) return null;
       var buyIn = focused.dataset.buyIn;
@@ -2681,19 +2677,17 @@
         var target = Array.from(group.querySelectorAll('button')).find(function(button){
           return button.dataset.buyIn === buyIn && !button.disabled;
         });
-        if (!target || group.hidden) target = fallback;
-        if (target && !target.disabled && !target.hidden) target.focus({ preventScroll: true });
-        else {
-          var title = group.closest('article').querySelector('h3');
-          title.tabIndex = -1;
-          title.focus({ preventScroll: true });
-        }
+        if (!group.hidden && target && !target.hidden) return target.focus({ preventScroll: true });
+        // A held Enter on a vanished tier must never transfer to a paid action.
+        var title = group.closest('article').querySelector('h3');
+        title.tabIndex = -1;
+        title.focus({ preventScroll: true });
       };
     }
 
     var quickTiersExpanded = false;
     function renderQuickTiers(){
-      var refocus = restoreTierFocus(quickTiers, quickSeatBtn);
+      var refocus = restoreTierFocus(quickTiers);
       var allOptions = progressionState && Array.isArray(progressionState.availableBuyIns)
         ? progressionState.availableBuyIns.filter(function(value){ return Number.isSafeInteger(value) && value > 0; }) : [];
       var options = (allOptions.length <= 3 || quickTiersExpanded) ? allOptions : allOptions.slice(0, 3);
@@ -2767,7 +2761,7 @@
     }
 
     function renderSingleTiers(){
-      var refocus = restoreTierFocus(singleQuickTiers, singlePlayBtn);
+      var refocus = restoreTierFocus(singleQuickTiers);
       var singleOptions = progressionState && Array.isArray(progressionState.singlePlayerAvailableBuyIns)
         ? progressionState.singlePlayerAvailableBuyIns.filter(function(value){ return Number.isSafeInteger(value) && value > 0 && value <= 1000; }) : [];
       if (singleOptions.indexOf(selectedSingleBuyIn) === -1){
@@ -3703,15 +3697,33 @@
     if (guestPlayBtn){
       guestPlayBtn.addEventListener('click', function(){ playAsGuest(); });
     }
-    if (quickSeatBtn){
-      quickSeatBtn.addEventListener('click', quickSeat);
+    // A progression refresh can change the selected buy-in during a press.
+    function bindPlay(button, selection, play){
+      if (!button) return;
+      var held;
+      function decision(){
+        var network = window.PokerLobbyNetwork;
+        return JSON.stringify([lobbyIdentityGeneration, network && network.epoch, selection()]);
+      }
+      button.addEventListener('pointerdown', function(){ held = decision(); });
+      button.addEventListener('keydown', function(event){
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        if (event.repeat){ event.preventDefault(); return; }
+        held = decision();
+      });
+      button.addEventListener('click', function(){
+        var before = held;
+        held = null;
+        if (!before || before === decision()) play();
+      });
     }
+    bindPlay(quickSeatBtn, function(){ return [hasResumeSeat(), selectedQuickBuyIn]; }, quickSeat);
     if (singleResumeBtn){
       singleResumeBtn.addEventListener('click', resumeSinglePlayer);
     }
-    if (singlePlayBtn){
-      singlePlayBtn.addEventListener('click', playVsBots);
-    }
+    bindPlay(singlePlayBtn, function(){
+      return [singlePlayRequestId, singlePlayRequestId ? singlePlayRequestBuyIn : selectedSingleBuyIn];
+    }, playVsBots);
     if (createBtn){
       createBtn.addEventListener('click', createTable);
     }
