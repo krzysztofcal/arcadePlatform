@@ -472,8 +472,8 @@
     }
     var container = el('div', 'sitgo-offers');
     root.before(container);
-    if (window.PokerLobbyNetwork && window.PokerLobbyNetwork.offline) container.setAttribute('aria-disabled', 'true');
-    container.appendChild(root);
+    var feature = el('div', 'sitgo-feature');
+    feature.appendChild(root);
     var live = el('a', 'sitgo-current btn');
     var result = el('button', 'sitgo-recent');
     result.type = 'button';
@@ -481,8 +481,8 @@
     var more = el('details', 'sitgo-more');
     var toggle = el('summary');
     more.appendChild(toggle);
-    container.prepend(live);
-    container.append(more, result);
+    feature.appendChild(more);
+    container.append(live, feature, result);
     // A rapid second tap can land on a different card when a registration moves up.
     var lastDecision = 0;
     function repeatedTap(){
@@ -496,10 +496,15 @@
       updateLoading(state.summary);
       var first = nextOffer(state.summary);
       var events = first ? [first].concat(offers(state.summary).filter(function(offer){ return offer !== first; })) : [];
+      feature.hidden = !events.length;
       more.hidden = events.length < 2;
       if (!more.hidden){
         var label = t('sitgoMore', 'More tournaments') + ' (' + (events.length - 1) + ')';
-        if (toggle.textContent !== label) toggle.textContent = label;
+        if (toggle.title !== label){
+          toggle.title = label;
+          toggle.setAttribute('aria-label', label);
+          toggle.textContent = '+' + (events.length - 1);
+        }
       }
       var me = state.summary && state.summary.me;
       var active = me && me.activeTournament;
@@ -577,8 +582,9 @@
     lock.setAttribute('role', 'timer');
     var status = el('p', 'sitgo-card__status');
     status.setAttribute('role', 'status');
-    body.append(heading, calendar, meta, lock);
-    body.appendChild(action); body.appendChild(secondary); body.appendChild(status);
+    var controls = el('div', 'sitgo-actions');
+    controls.append(lock, action, secondary);
+    body.append(heading, meta, controls, calendar, status);
     root.appendChild(media); root.appendChild(body);
     var mode = '';
     var selected;
@@ -682,9 +688,9 @@
         secondary.disabled = !!state.busy || msUntil(next.slotAt) <= 0;
       } else {
         mode = 'register';
-        action.textContent = tf('sitgoRegister', { entry: num(next.entryCh) }, 'Register · {entry} CH');
+        action.textContent = tf('sitgoRegister', { entry: num(next.entryCh) }, 'Register\n{entry} CH');
         secondary.hidden = false;
-        secondary.textContent = tf('sitgoRegisterJoin', { entry: num(next.entryCh) }, 'Register and join · {entry} CH');
+        secondary.textContent = tf('sitgoRegisterJoin', { entry: num(next.entryCh) }, 'Register and join\n{entry} CH');
       }
       var reason = pending || (locked && next.remaining === 0) ? '' : restriction(me, offer);
       if (mode === 'register' && reason) action.disabled = secondary.disabled = true;

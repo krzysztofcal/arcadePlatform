@@ -2742,6 +2742,7 @@
       }
       if (quickSeatBtn){
         quickSeatBtn.textContent = quickSeatInFlight ? 'CONNECTING…' : resume ? t('pokerResumeGame', 'Resume game') : t('pokerPlayOnline', 'Play Online');
+        quickSeatBtn.classList.toggle('mode-play', !quickSeatInFlight && !resume);
         quickSeatBtn.disabled = quickSeatInFlight || !lobbyAuthenticated || (!resume && (!allOptions.length || !accessReady));
         quickSeatBtn.setAttribute('aria-busy', String(quickSeatInFlight));
       }
@@ -2750,7 +2751,7 @@
         : !progressionState ? 'Progression unavailable. Refresh to retry.'
         : !accessReady ? 'Poker access temporarily unavailable.'
         : !allOptions.length ? 'No playable tier for your current bankroll.'
-        : t('pokerQuickReady', 'Auto-join · the hand starts when the table is ready.');
+        : '';
       if (refocus) refocus();
     }
 
@@ -2833,6 +2834,7 @@
       }
       if (singlePlayBtn){
         singlePlayBtn.textContent = singlePlayInFlight ? 'STARTING…' : singlePlayRequestId ? 'RETRY START' : t('pokerPlayBots', 'Play vs bots');
+        singlePlayBtn.classList.toggle('mode-play', !singlePlayInFlight && !singlePlayRequestId);
         singlePlayBtn.disabled = singlePlayInFlight || !lobbyAuthenticated || (!singlePlayRequestId && !singleOptions.length) || !accessReady || isRestricted;
         singlePlayBtn.setAttribute('aria-busy', String(singlePlayInFlight));
       }
@@ -2844,7 +2846,7 @@
           : singlePlayRequestId ? 'Retry starting your ' + formatChips(singlePlayRequestBuyIn) + ' CH table.'
           : hasResume ? 'Resume active table or start a new game (≤ 1,000 CH).'
           : !singleOptions.length ? 'Requires bankroll for ≤ 1,000 CH tiers.'
-          : t('pokerSingleReady', 'Dedicated table · 1 human vs bots · max 1,000 CH buy-in.');
+          : '';
       }
       if (refocus) refocus();
     }

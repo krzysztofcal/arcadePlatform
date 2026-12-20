@@ -3,6 +3,7 @@
   'use strict';
   var grid = document.querySelector('.poker-modes-grid');
   if (!grid) return;
+  var strip = document.getElementById('pokerTournamentStrip');
   var local = grid.querySelector('.tile--offline');
   var notice = document.getElementById('pokerOfflineNotice');
   var missing = document.getElementById('offlinePackMissing');
@@ -28,8 +29,9 @@
     if (!offline && grid.lastElementChild !== local) grid.appendChild(local);
     if (local.contains(focused) && focused !== document.activeElement) focused.focus({ preventScroll: true });
     grid.classList.toggle('is-disconnected', offline);
+    if (strip) strip.hidden = offline;
     notice.hidden = !offline;
-    if (offline && focused && focused.closest('#pokerResumeBanner, #missionHint')){
+    if (offline && focused && focused.closest('#pokerTournamentStrip, #pokerResumeBanner, #missionHint')){
       localAction().focus({ preventScroll: true });
     }
     Array.from(grid.children).forEach(function(tile){
@@ -38,7 +40,10 @@
       else tile.removeAttribute('aria-disabled');
     });
   }
-  grid.addEventListener('pointerdown', function(event){ pressed.add(event.pointerId); }, true);
+  [grid, strip].filter(Boolean).forEach(function(area){
+    area.addEventListener('pointerdown', function(event){ pressed.add(event.pointerId); }, true);
+    area.addEventListener('click', guardClick, true);
+  });
   function release(event){
     if (!pressed.delete(event.pointerId)) return;
     // The browser dispatches click after pointerup.
@@ -48,13 +53,13 @@
   window.addEventListener('pointerup', release, true);
   window.addEventListener('pointercancel', release, true);
   window.addEventListener('blur', function(){ pressed.clear(); arrange(); });
-  grid.addEventListener('click', function(event){
+  function guardClick(event){
     if (local.contains(event.target)){
       if (!event.target.closest('#offlinePlay[aria-disabled="true"], #offlineResume[aria-disabled="true"]')) return;
     } else if (!network.offline && !grid.classList.contains('is-disconnected')) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-  }, true);
+  }
 
   function setOffline(value){
     generation++;

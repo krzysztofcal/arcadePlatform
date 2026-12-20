@@ -130,42 +130,7 @@
     <p id="pokerWelcomeBonusStatus" class="bonus-disclaimer" role="status" aria-live="polite" tabindex="-1" hidden></p>
 
     <div id="pokerModesView">
-      <div id="pokerResumeBanner" class="card hl fx" hidden style="margin-bottom:14px;align-items:center;">
-        <div class="ico" style="background:var(--ac);color:var(--ink);border:0;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:800;" aria-hidden="true">▶</div>
-        <div style="flex:1">
-          <div class="t" style="font-weight:800;font-size:15px" data-i18n="pokerResumeGame">Resume game</div>
-          <div class="sub" id="pokerResumeDetails" data-i18n="pokerResumeDetails">Return to your table in progress.</div>
-        </div>
-        <button type="button" class="btn sm" id="pokerResumeBannerBtn" data-i18n="pokerResumeReturn">Return</button>
-      </div>
-
-      <h1 class="h1" style="font-size:clamp(22px,2.5vw,30px);margin:12px 0 16px;font-family:Poppins,sans-serif;font-weight:800;" data-i18n="pokerModesHeading">Your next hand.</h1>
-
-      <button type="button" class="mission-hint" id="missionHint" hidden></button>
-      <div class="poker-modes-grid">
-        <article class="card mc tile--online" aria-label="Poker Online">
-          <div class="im" style="background-image:url(/poker/assets/lobby/online-v2.webp);">
-            <img src="/poker/assets/lobby/online-v2.webp" alt="" class="poker-mode-img" style="display:none;" />
-            <span class="tag">ONLINE</span>
-          </div>
-          <div class="bd">
-            <h3>Poker Online</h3>
-            <p class="sub" data-i18n="pokerOnlineSub">Choose your table tier. Join or resume your game.</p>
-            <div id="pokerLobbyContent" hidden>
-              <div id="pokerQuickTiers" class="quick-tiers seg" role="group" aria-label="Quick Play buy-in"></div>
-              <div id="pokerQuickStatus" class="quick-status sub" role="status">Loading progression…</div>
-              <button id="pokerQuickSeat" class="tile-action btn" type="button" disabled>PLAY NOW</button>
-            </div>
-            <div id="pokerAuthMsg" class="poker-auth-msg" hidden>
-              <div class="poker-auth-text sub" data-i18n="pokerGuestNotice">Guest play uses temporary chips.</div>
-              <div class="poker-auth-actions" style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
-                <button id="pokerGuestPlay" class="tile-action btn" type="button" data-i18n="playAsGuest">PLAY AS GUEST</button>
-                <button id="pokerSignIn" class="poker-btn btn gh" type="button" data-i18n="signInOrCreateAccount">Create account or sign in</button>
-              </div>
-            </div>
-          </div>
-        </article>
-
+      <div id="pokerTournamentStrip">
         <article class="card mc tile--sitgo" id="pokerSitGoLoading" aria-labelledby="sitgoLoadingTitle" aria-busy="true">
           <div class="im sitgo-card__media"></div>
           <div class="bd">
@@ -175,21 +140,55 @@
             </div>
             <div class="sitgo-skeleton" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
             <div class="sitgo-skeleton-action" aria-hidden="true"></div>
-            <div class="sitgo-skeleton-action" aria-hidden="true"></div>
             <p class="sitgo-card__calendar" role="status" hidden></p>
           </div>
         </article>
         <article class="card mc tile--sitgo" id="pokerSitGoCard" aria-labelledby="pokerSitGoTitle" hidden></article>
+      </div>
+
+      <div id="pokerResumeBanner" class="card hl fx" hidden style="margin-bottom:14px;align-items:center;">
+        <div class="ico" style="background:var(--ac);color:var(--ink);border:0;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-size:14px;font-weight:800;" aria-hidden="true">▶</div>
+        <div style="flex:1">
+          <div class="t" style="font-weight:800;font-size:15px" data-i18n="pokerResumeGame">Resume game</div>
+          <div class="sub" id="pokerResumeDetails" data-i18n="pokerResumeDetails">Return to your table in progress.</div>
+        </div>
+        <button type="button" class="btn sm" id="pokerResumeBannerBtn" data-i18n="pokerResumeReturn">Return</button>
+      </div>
+
+      <h1 class="sr-only" data-i18n="pokerModesHeading">Your next hand.</h1>
+
+      <button type="button" class="mission-hint" id="missionHint" hidden></button>
+      <div class="poker-modes-grid">
+        <article class="card mc tile--online" aria-label="Poker Online">
+          <div class="im" style="background-image:url(/poker/assets/lobby/online-v2.webp);">
+            <img src="/poker/assets/lobby/online-v2.webp" alt="" class="poker-mode-img" style="display:none;" />
+            <h3><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>Poker Online</h3>
+          </div>
+          <div class="bd">
+            <p class="sr-only" data-i18n="pokerOnlineSub">Choose your table tier. Join or resume your game.</p>
+            <div class="mode-controls" id="pokerLobbyContent" hidden>
+              <div id="pokerQuickTiers" class="quick-tiers seg" role="group" aria-label="Quick Play buy-in"></div>
+              <div id="pokerQuickStatus" class="quick-status sub" role="status">Loading progression…</div>
+              <button id="pokerQuickSeat" class="tile-action btn" type="button" disabled>PLAY NOW</button>
+            </div>
+            <div id="pokerAuthMsg" class="poker-auth-msg" hidden>
+              <div class="poker-auth-text sub" data-i18n="pokerGuestNotice">Guest play uses temporary chips.</div>
+              <div class="poker-auth-actions">
+                <button id="pokerGuestPlay" class="tile-action btn" type="button" data-i18n="playAsGuest">PLAY AS GUEST</button>
+                <button id="pokerSignIn" class="poker-btn btn gh" type="button" data-i18n="signIn" data-i18n-aria="signInOrCreateAccount">Sign in</button>
+              </div>
+            </div>
+          </div>
+        </article>
 
         <article class="card mc tile--single" aria-label="Single Player">
           <div class="im" style="background-image:url(/poker/assets/lobby/single-v2.webp);">
             <img src="/poker/assets/lobby/single-v2.webp" alt="" class="poker-mode-img" style="display:none;" />
-            <span class="tag" data-i18n="botTag">VS BOTS</span>
+            <h3><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="4"/><path d="M12 3v4M8 12v2m8-2v2"/></svg><span data-i18n="botMode">Single Player</span></h3>
           </div>
           <div class="bd">
-            <h3 data-i18n="botMode">Single Player</h3>
-            <p class="sub" data-i18n="pokerSingleSub">One human. Bot opponents. Always online.</p>
-            <div id="pokerSingleLobbyContent" hidden>
+            <p class="sr-only" data-i18n="pokerSingleSub">One human. Bot opponents. Always online.</p>
+            <div class="mode-controls" id="pokerSingleLobbyContent" hidden>
               <div id="pokerSingleResumeShell" class="quick-resume-shell" hidden>
                 <select id="pokerSingleResumeSelect" class="quick-resume-select inp" aria-label="Select table to resume" hidden></select>
                 <button id="pokerSingleResume" class="tile-action btn" type="button">RESUME GAME</button>
@@ -199,9 +198,9 @@
               <button id="pokerSinglePlay" class="tile-action btn" type="button" disabled>PLAY VS BOTS</button>
             </div>
             <div id="pokerSingleAuthMsg" class="poker-auth-msg" hidden>
-              <div class="poker-auth-text sub" data-i18n="pokerSingleAuthNotice">Sign in to play Single Player vs bots.</div>
-              <div class="poker-auth-actions" style="margin-top:10px;">
-                <button id="pokerSingleSignIn" class="poker-btn btn gh" type="button" data-i18n="signInOrCreateAccount">Create account or sign in</button>
+              <div class="sr-only" data-i18n="pokerSingleAuthNotice">Sign in to play Single Player vs bots.</div>
+              <div class="poker-auth-actions">
+                <button id="pokerSingleSignIn" class="poker-btn btn gh" type="button" data-i18n="signIn" data-i18n-aria="signInOrCreateAccount">Sign in</button>
               </div>
             </div>
           </div>
@@ -210,14 +209,13 @@
         <article class="card mc tile--offline" aria-label="Poker Offline">
           <div class="im" style="background-image:url(/poker/assets/lobby/offline-v1.webp);">
             <img src="/poker/assets/lobby/offline-v1.webp" alt="" class="poker-mode-img" style="display:none;" />
-            <span class="tag">OFFLINE</span>
+            <h3><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m3 3 18 18M9 5a17 17 0 0 1 13 3M2 8l3-2m8 4a12 12 0 0 1 6 2M5 12l4-2m0 6a5 5 0 0 1 6 0M12 20h.01"/></svg>Poker Offline</h3>
           </div>
           <div class="bd">
-            <h3>Poker Offline</h3>
-            <p class="sub" id="pokerOfflineNotice" role="status" hidden data-i18n="pokerNoNetwork">No internet. Online games are unavailable.</p>
-            <p class="sub" data-i18n="pokerOfflineSub">Play with bots, even without internet.</p>
+            <p class="sub" id="pokerOfflineNotice" role="status" hidden data-i18n="pokerNoNetwork">No internet.</p>
+            <p class="sr-only" data-i18n="pokerOfflineSub">Play with bots, even without internet.</p>
             <p id="offlinePackMissing" class="sub" role="status" hidden data-i18n="pokerOfflineMissing">Game files are missing. Reconnect and open this lobby to download them.</p>
-            <div id="offlineLobbyContent">
+            <div class="mode-controls" id="offlineLobbyContent">
               <div id="offlineResumeShell" class="quick-resume-shell" hidden>
                 <button data-i18n="offlineResumeLabel" id="offlineResume" class="tile-action btn" type="button" hidden>RESUME GAME</button>
               </div>
@@ -227,8 +225,10 @@
                 <button class="quick-tier" type="button" data-offline-buy-in="1000" aria-pressed="false">1000</button>
               </div>
               <button class="tile-action btn gh" id="offlinePlay" type="button" data-i18n="offlinePlayNow">PLAY NOW</button>
-              <div class="quick-status sub" style="font-size:13px;margin-top:8px;">
-                <strong data-offline-balance>5,000 Offline Chips</strong> — <span data-i18n="offlineChipsNotice">separate device-local balance not connected to CH.</span>
+              <div class="offline-wallet">
+                <strong data-offline-balance>5,000 Offline Chips</strong>
+                <span aria-hidden="true">📱 ≠ CH</span>
+                <span class="sr-only" data-i18n="offlineChipsNotice">separate device-local balance not connected to CH.</span>
               </div>
               <p id="offlineError" role="alert" class="sub" style="color:var(--red);margin:0;"></p>
               <button id="offlineRecoveryReset" class="poker-btn btn gh" type="button" hidden data-i18n="resetOffline">Reset Offline Progress</button>
