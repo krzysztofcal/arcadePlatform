@@ -44,6 +44,8 @@ function createClient(fetchImpl, options){
     },
     KLog: { log(){} },
   };
+  if (options?.getIdentity) window.SupabaseAuth = { getIdentity: options.getIdentity };
+  if (options?.track) window.PokerEvents = options.track;
   if (options && options.network) window.PokerLobbyNetwork = options.network;
   if (options && options.profileClient) window.ProfileClient = options.profileClient;
   window.window = window;
@@ -381,7 +383,6 @@ function createClient(fetchImpl, options){
   assert.equal(state.events.filter((e) => e.type === 'chips:balance').length, 1, 'stale snapshot must not emit older balance');
 }
 
-console.log('chips client cache behavior tests passed');
 
 {
   let resolveClaim;
@@ -416,3 +417,50 @@ for (const mission of [false, true]){
   await assert.rejects(claim(), /network_error/);
   assert.equal(posts, 1, 'a stale pre-read or offline tap must not issue a POST');
 }
+
+for (const mode of ['switch', 'return', 'logout', 'auth only', '401 return', 'refresh']){
+  let identity = { userId: 'chips-user', generation: 1 };
+  let release, posts = 0, rewards = 0;
+  const state = createClient(async () => {
+    assert.equal(++posts, 1, mode);
+    return new Promise(resolve => { release = resolve; });
+  }, { getIdentity: () => identity, track: () => { rewards++; } });
+  const pending = state.client.claimBonusCampaign('daily');
+  await new Promise(resolve => setImmediate(resolve));
+  if (mode === 'switch') state.setContext({ userId: 'other', generation: 2 });
+  if (mode === 'logout') state.setContext(null);
+  if (mode === 'return' || mode === '401 return') state.setContext({ userId: 'chips-user', generation: 3 });
+  if (mode === 'auth only') identity = { userId: 'chips-user', generation: 3 };
+  if (mode === 'refresh') state.client.clearAuthCache();
+  release(mode === '401 return'
+    ? { status: 401, ok: false, async json(){ return {}; } }
+    : jsonResponse({ claimed: true, account: { balance: 731 } }));
+  if (mode === 'refresh'){
+    assert.equal((await pending).claimed, true);
+    assert.equal(state.published[0].value.balance, 731);
+    assert.equal(rewards, 1);
+  } else {
+    await assert.rejects(pending, /account_changed/, mode);
+    assert.equal(state.published.length, 0, mode);
+    assert.equal(state.events.length, 0, mode);
+    assert.equal(rewards, 0, mode);
+  }
+  assert.equal(posts, 1, mode);
+}
+
+{
+  let resolveStatus;
+  const state = createClient(async (_url, opts) => {
+    assert.equal(opts.method, 'GET', 'an old welcome status must never start a claim');
+    return new Promise(resolve => { resolveStatus = resolve; });
+  });
+  const pending = state.client.claimWelcomeBonus();
+  await new Promise(resolve => setImmediate(resolve));
+  state.setContext({ userId: 'chips-user', generation: 3 });
+  resolveStatus(jsonResponse({ items: [{ code: 'welcome', campaignType: 'welcome', eligible: true }] }));
+  await assert.rejects(pending, /account_changed/);
+  assert.equal(state.published.length, 0);
+  assert.equal(state.events.length, 0);
+}
+
+console.log('chips client cache behavior tests passed');

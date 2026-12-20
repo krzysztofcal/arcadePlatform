@@ -3776,7 +3776,10 @@
   }
 
   function matchesLobbyJoin(payload){
-    return freshEntry(lobbyJoin) && matchesTableDecision(lobbyJoin) &&
+    // The auth bridge can observe a switch before this controller has even loaded.
+    var identity = window.SupabaseAuth?.getIdentity?.();
+    return identity && identity.generation === 1 && identity.userId === lobbyJoin.userId &&
+      freshEntry(lobbyJoin) && matchesTableDecision(lobbyJoin) &&
       payload.tableId === lobbyJoin.tableId && payload.buyIn === lobbyJoin.buyIn;
   }
 

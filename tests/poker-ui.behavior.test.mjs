@@ -451,6 +451,7 @@ function loadLobbyHarness(options = {}){
     mobileView: () => sandbox.document.body.dataset.mobileLobbyView,
     mobileNavEventCount: () => mobileNavEvents.length,
     fireInterval(delay){ [...intervalTimers.values()].filter(timer => timer.delay === delay).forEach(timer => timer.fn()); },
+    beforeUnload(){ (windowEvents.beforeunload || []).forEach(fn => fn()); },
     navigateMobile(view){ sandbox.window.location.hash = '#' + view; (windowEvents.hashchange || []).forEach(fn => fn()); },
     advanceTime(ms){
       nowMs += Math.max(0, Number(ms) || 0);
@@ -1010,7 +1011,7 @@ test('paid lobby entry binds the selected stake to the owner, with no purchase f
     let change;
     const h = loadLobbyHarness({
       lobbyNetwork: mode === 'no-guard' ? undefined : network,
-      authClient: { onAuthChange(fn){ change = fn; return () => {}; } },
+      authClient: { onAuthChange(fn){ change = fn; return () => { change = null; }; } },
       storageBlocked: mode === 'no-storage',
       getAccessToken: async () => lobbyToken('A'),
       fetchResponse: async url => ({ ok: true, json: async () => url.includes('poker-progression')
@@ -1036,7 +1037,11 @@ test('paid lobby entry binds the selected stake to the owner, with no purchase f
       assert.deepEqual(decision, { id: query.get('joinIntent'), userId: 'A', tableId: 'dest', buyIn: 100 });
       assert.equal(record.includes(lobbyToken('A')), false);
       if (mode === 'interrupted') network.onOffline();
-      if (mode === 'switch') change('SIGNED_IN', { id: 'B' });
+      if (mode === 'switch'){
+        h.beforeUnload();
+        change?.('SIGNED_IN', { id: 'B' });
+        change?.('SIGNED_IN', { id: 'A' });
+      }
       if (mode === 'interrupted' || mode === 'switch') assert.equal(h.getSessionStorage('poker:joinIntent:v3'), null);
     }
   }

@@ -1874,7 +1874,7 @@
         var status = await refreshDailyBonus(true);
         if (identity !== lobbyIdentityGeneration || !lobbyAuthenticated || !isBonusViewOpen() || !status || !status.eligible || status.alreadyClaimed) return;
         var claimStartedAt = Date.now();
-        var result = await window.ChipsClient.claimBonusCampaign(status.code, undefined, epoch);
+        var result = await window.ChipsClient.claimBonusCampaign(status.code, lobbyOwnerId || undefined, epoch);
         if (identity !== lobbyIdentityGeneration || !lobbyAuthenticated) return;
         if (result.claimed || result.alreadyClaimed){
           cacheDailyStatus(Object.assign({}, status, result, { eligible: false, alreadyClaimed: true }), claimStartedAt);
@@ -2525,7 +2525,7 @@
           showWelcomeStatus('Welcome Bonus is not available.');
           return;
         }
-        result = await window.ChipsClient.claimBonusCampaign(status.code, undefined, epoch);
+        result = await window.ChipsClient.claimBonusCampaign(status.code, lobbyOwnerId || undefined, epoch);
         if (identity !== lobbyIdentityGeneration || !lobbyAuthenticated) return;
         // Only an explicit POST receipt can confirm a reward; GET disappearance cannot.
         if (result && result.claimed === true && Number.isSafeInteger(result.amount) && result.amount > 0){
@@ -3841,7 +3841,9 @@
     }
 
     if (window.SupabaseAuth && typeof window.SupabaseAuth.onAuthChange === 'function'){
-      var unsubscribeLobbyAuth = window.SupabaseAuth.onAuthChange(function(_event, user){
+      // beforeunload can be cancelled or precede a slow navigation. Keep observing
+      // account changes until the document and its auth bridge are discarded.
+      window.SupabaseAuth.onAuthChange(function(_event, user){
         authCheckGeneration += 1;
         lobbyAuthenticated = !!user;
         var ownerId = user && user.id ? user.id : null;
@@ -3853,7 +3855,6 @@
         // Read the session after the Supabase auth callback releases its lock.
         setTimeout(function(){ refreshLobby('auth_change'); }, 0);
       });
-      window.addEventListener('beforeunload', unsubscribeLobbyAuth); // xp-lifecycle-allow:poker-lobby-auth(2027-01-01)
     }
 
     window.addEventListener('beforeunload', stopAuthWatch); // xp-lifecycle-allow:poker-lobby(2026-01-01)

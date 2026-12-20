@@ -375,6 +375,11 @@ function createHarness(options = {}){
     };
   }
 
+  if (options.search?.includes('joinIntent=') && options.identityReader !== null){
+    sandbox.window.SupabaseAuth ??= {};
+    sandbox.window.SupabaseAuth.getIdentity = options.identityReader || (() => ({ userId: 'user-1', generation: 1 }));
+  }
+
   if (options.guestSession) {
     sandbox.sessionStorage.setItem('poker:guestSession', JSON.stringify(options.guestSession));
   }
@@ -3927,6 +3932,36 @@ function changeTableUser(h, id, event = 'SIGNED_IN'){
   h.setAuthToken(token);
   h.triggerAuthChange({ id }, { access_token: token }, event);
 }
+
+test('paid controller checks early account history even when the owner switched back before subscription', async () => {
+  // Run the real auth bridge before attaching the table. Only its SDK is simulated.
+  for (const mode of ['refresh', 'switch back', 'signed out', 'missing history']){
+    const document = { readyState: 'interactive', getElementById: () => null, querySelector: () => null,
+      addEventListener(){}, documentElement: { dataset: {} } };
+    let notify;
+    const window = { document, location: { origin: 'https://local.test', search: '', hash: '' },
+      supabaseClient: { auth: { getSession: async () => ({ data: { session: null } }), onAuthStateChange(fn){ notify = fn; } } } };
+    vm.runInNewContext(fs.readFileSync('js/auth/supabaseClient.js', 'utf8'), { window, document, console });
+    const a = { user: { id: 'user-1' } };
+    notify('INITIAL_SESSION', a);
+    notify('TOKEN_REFRESHED', a);
+    if (mode === 'switch back') notify('SIGNED_IN', { user: { id: 'user-2' } });
+    if (mode === 'signed out') notify('SIGNED_OUT', null);
+    notify('SIGNED_IN', a);
+    const identityReader = mode === 'missing history' ? null : window.SupabaseAuth.getIdentity;
+    const { h, commands, send } = await startPaidTable({ ...paidEntry(), identityReader });
+    await send('stateSnapshot', {
+      tableId: 'table-1', stateVersion: 1, you: { seat: null },
+      table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
+    });
+    assert.deepEqual(commands().map(f => f.payload.buyIn), mode === 'refresh' ? [100] : [], mode);
+    if (mode !== 'refresh'){
+      h.elements.pokerV2JoinBtn.click();
+      await h.flush();
+      assert.deepEqual(commands().map(f => f.payload.buyIn), [100]);
+    }
+  }
+});
 
 test('paid controller cannot revive a choice after the first table script download fails', async () => {
   const options = paidEntry();

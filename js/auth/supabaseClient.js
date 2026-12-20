@@ -179,8 +179,19 @@
     logDiag('supabase:token_bridge_init', { attached: true, preservedExisting: !!existingBridgeGetAccessToken });
   }
 
+  // A late subscriber needs to distinguish an uninterrupted session from A → B → A.
+  // Keep only the current owner and a document-local generation, never a token.
+  var identity = null;
+  function observeIdentity(user){
+    var userId = user && user.id ? String(user.id) : null;
+    if (!identity || identity.userId !== userId){
+      identity = Object.freeze({ userId: userId, generation: identity ? identity.generation + 1 : 1 });
+    }
+  }
+
   function notifyAuthListeners(event, session){
     var user = session && session.user ? session.user : null;
+    observeIdentity(user);
     for (var i = 0; i < authListeners.length; i++){
       var listener = authListeners[i];
       if (typeof listener === 'function'){
@@ -699,7 +710,9 @@
     renderUser(null, null);
 
     getCurrentUser().then(function(user){
-      if (authRevision === 0) applyResolvedUser(user);
+      if (authRevision !== 0) return;
+      observeIdentity(user);
+      applyResolvedUser(user);
     });
 
     onAuthChange(function(_event, user){
@@ -718,6 +731,7 @@
   window.SupabaseAuth = {
     getClient: getClient,
     getCurrentUser: getCurrentUser,
+    getIdentity: function(){ return identity; },
     onAuthChange: onAuthChange,
     signIn: signIn,
     isGoogleEnabled: isGoogleEnabled,
