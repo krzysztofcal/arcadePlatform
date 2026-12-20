@@ -240,6 +240,7 @@
   // A return from the lobby may observe an expired seat. Only a new manual
   // decision can authorize buying a seat in this view.
   var resumeOnly = !!(searchParams && searchParams.get('resumeOnly') === '1');
+  var awaitingFundedSeat = resumeOnly;
   var PROGRESSION_URL = '/.netlify/functions/poker-progression';
   var wsClient = null;
   var currentAccessToken = null;
@@ -2968,7 +2969,9 @@
         return null;
       }
       return {
-        phase: parsed.phase === 'error' ? 'error' : 'pending',
+        // Returning from the lobby can reconcile an existing payment, never resend it.
+        // Leave the original request id available to the explicit Retry button.
+        phase: resumeOnly || parsed.phase === 'error' ? 'error' : 'pending',
         resumeAttempted: false,
         requestId: parsed.requestId,
         tableId: parsed.tableId,
@@ -7728,7 +7731,10 @@
     if (leavingTable() || isGuestMode) return;
     var playerState = state.playerState || null;
     if (!rebuyOperation) rebuyOperation = loadPendingRebuy();
-    if (!isAutoRebuyEnabled()) return;
+    // A saved preference applies to future busts, not an already empty seat on return.
+    if (awaitingFundedSeat && playerState && Number(playerState.stack) > 0 &&
+        (playerState.status === 'ACTIVE' || playerState.status === 'WAITING_NEXT_HAND')) awaitingFundedSeat = false;
+    if (awaitingFundedSeat || !isAutoRebuyEnabled()) return;
     if (!playerState || playerState.status !== 'OUT_OF_CHIPS' || playerState.canRebuy !== true) return;
     if (currentTableBuyIn() == null) return;
     if (autoRebuyAttemptedForCurrentBust) return;

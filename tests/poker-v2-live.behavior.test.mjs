@@ -2840,6 +2840,45 @@ function autoRebuySnapshot(playerState){
   };
 }
 
+test('a resume-only return never buys chips for an existing bust and manual retry keeps its request id', async () => {
+  const key = 'poker:pendingRebuy:user-1:table-1';
+  const stored = JSON.stringify({ phase: 'pending', requestId: 'original', tableId: 'table-1', userId: 'user-1',
+    payload: { tableId: 'table-1', amount: 500 } });
+  for (const mode of ['pending', 'auto', 'funded']){
+    const h = createHarness({
+      search: '?tableId=table-1&resumeOnly=1',
+      localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: mode === 'auto' })]]),
+      sessionStorageEntries: mode === 'auto' ? {} : { [key]: stored }
+    });
+    h.fireDomContentLoaded();
+    await h.flush();
+    const ws = h.getCreateOptions();
+    ws.onStatus('auth_ok', { roomId: 'table-1' });
+    await h.flush();
+    const bust = { status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true };
+    const funded = { status: 'ACTIVE', stack: 500, canRebuy: false };
+    ws.onSnapshot(autoRebuySnapshot(mode === 'funded' ? funded : bust));
+    await h.flush();
+    ws.onSnapshot(autoRebuySnapshot(mode === 'funded' ? funded : bust));
+    await h.flush();
+    assert.deepEqual(h.rebuyRequestIds, [], mode);
+    if (mode === 'funded'){
+      assert.equal(h.getSessionStorage(key), null);
+    } else if (mode === 'pending'){
+      assert.equal(h.elements.pokerV2RebuyBtn.disabled, false);
+      h.elements.pokerV2RebuyBtn.click();
+      await h.flush();
+      assert.deepEqual(h.rebuyRequestIds, ['original']);
+    } else {
+      ws.onSnapshot(autoRebuySnapshot(funded));
+      await h.flush();
+      ws.onSnapshot(autoRebuySnapshot(bust));
+      await h.flush();
+      assert.equal(h.rebuyRequestIds.length, 1, 'a later bust still honors the confirmed preference');
+    }
+  }
+});
+
 test('poker v2 confirms the authoritative buy-in before enabling auto-rebuy and updates the hero indicator', async () => {
   const storage = new Map();
   const harness = createHarness({ localStorageEntries: storage });

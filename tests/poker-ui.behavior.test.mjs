@@ -974,6 +974,38 @@ test('a late table response cannot authorize navigation or guest storage after r
   }
 });
 
+test('an interrupted Solo retry cannot transfer its key or stake to the next account', async () => {
+  const network = { offline: false, epoch: 0 };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  let account = 'A', change;
+  const h = loadLobbyHarness({
+    lobbyNetwork: network,
+    authClient: { onAuthChange(fn){ change = fn; return () => {}; } },
+    getAccessToken: async () => 'header.' + Buffer.from(JSON.stringify({ sub: account })).toString('base64url') + '.signature',
+    fetchResponse: async url => ({ ok: true, json: async () => {
+      if (url.includes('poker-progression')) return {
+        availableBuyIns: [100], singlePlayerAvailableBuyIns: account === 'A' ? [100] : [1000],
+        tiers: [], pokerAccess: { effectiveClass: 'NORMAL' }
+      };
+      if (url.includes('poker-quick-seat')) network.epoch += 2;
+      return { ok: true, tableId: 'late' };
+    } })
+  });
+  await settle();
+  h.elements.pokerSinglePlay.click();
+  await settle();
+  account = 'B';
+  change('SIGNED_IN', { id: account });
+  h.advanceTime(0);
+  await settle();
+  h.elements.pokerSinglePlay.click();
+  await settle();
+  const starts = h.fetchRequests.filter(r => r.url.includes('poker-quick-seat')).map(r => JSON.parse(r.options.body));
+  assert.deepEqual(starts.map(start => start.buyIn), [100, 1000]);
+  assert.notEqual(starts[0].requestId, starts[1].requestId);
+  assert.equal(h.getLocationHref(), '');
+});
+
 test('a progression refresh cannot authorize a different quick-seat buy-in during a held press', async () => {
   const settle = () => new Promise(resolve => setImmediate(resolve));
   for (const id of ['pokerQuickSeat', 'pokerSinglePlay']){

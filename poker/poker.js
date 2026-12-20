@@ -3078,6 +3078,8 @@
       progressionState = null;
       selectedQuickBuyIn = null;
       selectedSingleBuyIn = null;
+      singlePlayRequestId = null;
+      singlePlayRequestBuyIn = null;
       lobbyTables = [];
       if (progressToggle){
         progressError = false;
