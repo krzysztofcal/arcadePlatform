@@ -425,6 +425,51 @@ test("tournament refill respects the cash policy, refunds a short Classic once a
   assert.equal((await f.db.query("select * from chips_transactions")).rows.length, 1);
 });
 
+test("tournament refill rechecks every entrant after registration before it can mint or seed bots", async ctx => {
+  const f = await fixture();
+  ctx.after(() => f.db.close());
+  await installTournamentRefill(f.db);
+  for (const [override, balance] of [["FORCE_RESTRICTED", 0], ["FORCE_RESTRICTED", 50000], ["unknown", 0]]) {
+    await f.db.query("update chips_accounts set balance=$1 where system_key='POKER_BOT_BANKROLL'", [balance]);
+    await f.db.query("update chips_accounts set poker_access_override='AUTO' where user_id=$1", [U(2)]);
+    const { id } = await dueTournament(f, 2);
+    await f.db.query("update chips_accounts set poker_access_override=$1 where user_id=$2", [override, U(2)]);
+    const result = await f.run(tx => startTournament(tx, { tournamentId: id, ...startDeps }, f.deps));
+    assert.equal(result.reason, "access_restricted");
+    assert.equal(await f.bal(U(1)), 1000);
+    assert.equal(await f.bal(U(2)), 1000);
+    assert.equal(await f.bal(escrowKey(id)), 0);
+    assert.equal(await f.bal("POKER_BOT_BANKROLL"), balance);
+  }
+  assert.equal((await f.db.query("select id from chips_transactions")).rows.length, 0);
+  assert.equal((await f.db.query("select id from poker_tables")).rows.length, 0);
+});
+
+test("tournament refill releases the failed funding scope before a wallet refund", async ctx => {
+  const f = await fixture();
+  ctx.after(() => f.db.close());
+  await installTournamentRefill(f.db);
+  await f.db.exec(`update chips_accounts set balance=0 where system_key='POKER_BOT_BANKROLL';
+    update poker_bot_tier_policy set normal_hourly_refill_cap_ch=1`);
+  const { id } = await dueTournament(f, 1);
+  // SELECT FOR SHARE/UPDATE acquires RowShareLock on chips_accounts. Check
+  // that the funding scope released it before the ledger requests a wallet.
+  let checked = false;
+  const result = await f.run(tx => startTournament(tx, { tournamentId: id, ...startDeps }, {
+    postTransaction: async input => {
+      assert.equal(input.txType, "TOURNAMENT_REFUND");
+      const locks = await tx.unsafe(`select relation::regclass::text as name from pg_locks
+        where pid=pg_backend_pid() and relation='public.chips_accounts'::regclass and mode='RowShareLock'`);
+      assert.deepEqual(locks, []);
+      checked = true;
+      return f.deps.postTransaction(input);
+    },
+  }));
+  assert.equal(result.reason, "insufficient_bankroll");
+  assert.ok(checked);
+  assert.equal(await f.bal(U(1)), 1000);
+});
+
 test("tournament refill never stacks chunks for a Cup or relies on an unavailable refill", async ctx => {
   const f = await fixture({ balance: 10000 });
   ctx.after(() => f.db.close());

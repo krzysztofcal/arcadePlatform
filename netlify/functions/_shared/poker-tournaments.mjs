@@ -3,7 +3,7 @@
 // All operations on one slot take the slot advisory lock first; decisions use clock_timestamp() read after the lock.
 import { randomInt } from "node:crypto";
 import { accountDeletionEnabled, assertAccountActive, assertDeletionLease, lockAccountLifecycle } from "../../../shared/account-deletion.mjs";
-import { readPokerAccessSnapshot } from "../../../shared/poker-domain/bot-access.mjs";
+import { readPokerAccessSnapshot, readPokerAccessSnapshots } from "../../../shared/poker-domain/bot-access.mjs";
 import { attemptDemandRefill } from "../../../shared/poker-domain/demand-refill.mjs";
 import { HIGH_TIER_BOT_BANKROLL_SYSTEM_KEY as BOT_BANKROLL_KEY } from "../../../shared/poker-domain/table-economy.mjs";
 import {
@@ -748,8 +748,16 @@ function assignSeats(rows, capacity) {
 
 // All tournament prices debit the NORMAL 500 bankroll. Ask once per table, before locking
 // the bankroll ourselves (the shared refill function locks GENESIS first).
-async function checkBotFunding(tx, botEntries, entryCh) {
+async function checkBotFunding(tx, people, botEntries, entryCh) {
   const requiredDebitCh = botEntries.length * entryCh;
+  const userIds = people.map(person => person.user_id);
+  const access = await readPokerAccessSnapshots(tx, { userIds, lock: "share_nowait" });
+  for (const id of userIds) {
+    const snapshot = access.get(id);
+    if (!snapshot?.schemaBacked || !["NORMAL", "SLOW"].includes(snapshot.effectiveClass)) {
+      return { status: "access_restricted", requiredDebitCh, covered: false };
+    }
+  }
   let status;
   try {
     const result = await attemptDemandRefill({
@@ -805,10 +813,19 @@ export async function startTournament(tx, { tournamentId, makeBotUserId, botProf
   for (let seatNo = 1; seatNo <= rules.seats; seatNo += 1) {
     if (!reserved.has(seatNo)) botEntries.push({ seatNo, key: `tournament-entry:${tournamentId}:bot:${seatNo}` });
   }
-  const funding = botEntries.length ? await checkBotFunding(tx, botEntries, rules.entryCh) : null;
-  if (funding && !funding.covered) {
-    await cancelTournament(tx, { tournamentId, reason: "insufficient_bankroll" }, deps);
-    return { started: false, reason: "insufficient_bankroll", funding };
+  let funding = null;
+  if (botEntries.length) {
+    // Keep slot/roster locks, but release all access, GENESIS and pool locks before
+    // a refund can ask for a lifecycle lock or wallet held by a concurrent JOIN.
+    await tx.unsafe("savepoint tournament_bot_funding");
+    funding = await checkBotFunding(tx, people, botEntries, rules.entryCh);
+    if (!funding.covered) await tx.unsafe("rollback to savepoint tournament_bot_funding");
+    await tx.unsafe("release savepoint tournament_bot_funding");
+    if (!funding.covered) {
+      const reason = funding.status === "access_restricted" ? "access_restricted" : "insufficient_bankroll";
+      await cancelTournament(tx, { tournamentId, reason }, deps);
+      return { started: false, reason, funding };
+    }
   }
   const level = rules.levels[0];
   const [table] = await tx.unsafe(

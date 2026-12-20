@@ -17,7 +17,10 @@ export async function fixture({ users = 8, balance = 1000 } = {}) {
       stakes jsonb, buy_in integer, max_players integer, status text default 'OPEN', created_by uuid, updated_at timestamptz, last_activity_at timestamptz, is_single_player boolean default false,
       constraint poker_tables_lifecycle_kind_chk check (lifecycle_kind in ('STANDARD','CONTINUOUS_BOT')),
       constraint poker_tables_managed_profile_chk check ((lifecycle_kind='STANDARD' and managed_profile_key is null) or (lifecycle_kind='CONTINUOUS_BOT' and managed_profile_key is not null)));
+    create table public.poker_access_policy(id integer);
     create table public.chips_accounts(id uuid primary key default gen_random_uuid(), user_id uuid unique, account_type text not null,
+      poker_auto_class text default 'NORMAL', poker_access_override text default 'AUTO',
+      poker_access_revision bigint default 1, poker_auto_slow_at timestamptz,
       system_key text unique, status text not null default 'active', balance bigint not null default 0);
     create table public.ledger_log(key text primary key, tx_type text, entries jsonb);
     create table public.poker_seats(table_id uuid, user_id uuid, seat_no int, status text, is_bot boolean, bot_profile text, leave_after_hand boolean, stack int,
