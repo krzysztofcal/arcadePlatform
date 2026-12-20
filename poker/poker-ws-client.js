@@ -360,7 +360,7 @@
         mintAndAuth().catch(function(err){ var code = safeErrorCode(err); log('poker_ws_auth_error', { tableId: tableId, code: code }); emitStatus('failed', { stage: 'auth', code: code }); emitProtocolError(code, 'auth_failed'); destroy(); });
         return;
       }
-      if (frame.type === 'authOk') { authOk = true; reconnectAttempt = 0; emitStatus('auth_ok', { roomId: frame.payload && frame.payload.roomId ? frame.payload.roomId : null }); requestLiveState(); retryPendingResumableCommands(); return; }
+      if (frame.type === 'authOk') { authOk = true; reconnectAttempt = 0; emitStatus('auth_ok', { roomId: frame.payload && frame.payload.roomId ? frame.payload.roomId : null }); requestLiveState(); if (guestToken) retryPendingResumableCommands(); return; }
       if (frame.type === 'lobby_snapshot') {
         var initialLobby = !initialLobbySnapshotDelivered;
         initialLobbySnapshotDelivered = true;
@@ -477,7 +477,9 @@
         connecting = false;
         clearHeartbeat();
         var willReconnect = shouldAutoReconnect(code);
-        rejectAllPending('ws_closed', { preserveResumable: willReconnect });
+        // Only a guest session needs a JOIN to recreate its runtime. Cash
+        // commands belong to the table controller, including an unknown result.
+        rejectAllPending('ws_closed', { preserveResumable: willReconnect && !!guestToken });
         log('poker_ws_close', { tableId: tableId, readyState: safeReadyState(ws), code: code, reason: sanitizeText(evt && evt.reason), wasClean: !!(evt && evt.wasClean) });
         emitStatus('closed', { code: code });
         ws = null;
