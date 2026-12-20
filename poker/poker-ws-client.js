@@ -338,7 +338,8 @@
       }
       pending.delete(rid);
       clearTimeout(entry.timer);
-      if (payload.status === 'accepted') {
+      // A failed runtime reload/detach cannot undo an authoritative Leave.
+      if (payload.status === 'accepted' || (entry.type === 'leave' && payload.leaveCommitted === true)) {
         var resolved = { ok: true, requestId: rid, reason: payload.reason || null };
         Object.keys(payload).forEach(function(key){
           if (key === 'status') return;

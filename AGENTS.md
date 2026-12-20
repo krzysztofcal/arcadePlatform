@@ -276,6 +276,8 @@ change always needs its own GO; health alone does not prove playable status.
 
 ## 🧪 Testing Policy (IMPORTANT)
 
+On the shared VPS, run the PGlite tournament suite with `npm run test:poker-tournaments` (optionally `-- --test-name-pattern="..."`). Keep `tests/poker-tournaments.behavior.test.mjs` out of raw Node test batches so the per-user memory, CPU and time limits apply. The normal `npm test` command uses this runner too.
+
 Only fundamental, deterministic tests for critical logic are required.
 
 ### Optional real-device validation

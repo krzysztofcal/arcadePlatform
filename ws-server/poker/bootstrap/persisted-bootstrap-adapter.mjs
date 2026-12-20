@@ -1,6 +1,7 @@
 import { parseStakes } from "../../shared/poker-domain/bots.mjs";
 import { areCardsUnique, isValidTwoCards } from "../snapshot-runtime/poker-cards-utils.mjs";
 import { deriveDeterministicRuntimeHandState } from "../shared/runtime-hand-state.mjs";
+import { needsBlindRunout } from "../shared/poker-action-reducer.mjs";
 
 const LIVE_HAND_PHASES = new Set(["PREFLOP", "FLOP", "TURN", "RIVER"]);
 
@@ -520,11 +521,12 @@ export function adaptPersistedBootstrap({ tableId, tableRow, seatRows, stateRow 
   const publicStacks = publicStackResult.stacks;
   const normalizedPokerState = { ...reconciledPokerState, seats: stateSeats };
   const derivedRuntimeHandState = deriveDeterministicRuntimeHandState(normalizedPokerState);
+  const blindRunout = needsBlindRunout(normalizedPokerState);
   if (
     LIVE_HAND_PHASES.has(normalizedPokerState.phase)
     && !derivedRuntimeHandState
     && !hasCompleteRuntimePrivateHandState(normalizedPokerState)
-    && isTerminalAllInCallPending(normalizedPokerState)
+    && (blindRunout || isTerminalAllInCallPending(normalizedPokerState))
   ) {
     return {
       ok: false,
@@ -532,6 +534,11 @@ export function adaptPersistedBootstrap({ tableId, tableRow, seatRows, stateRow 
       message: "invalid_persisted_state",
       reason: "live_hand_runtime_unrecoverable"
     };
+  }
+  if (blindRunout) {
+    normalizedPokerState.turnUserId = null;
+    normalizedPokerState.turnStartedAt = null;
+    normalizedPokerState.turnDeadlineAt = null;
   }
   const seatDetailsByUserId = {};
   for (const seat of runtimeSeats) {

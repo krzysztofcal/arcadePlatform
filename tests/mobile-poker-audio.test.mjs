@@ -481,7 +481,7 @@ test('table cues: every cue named in poker-v2.js is a bundled WAV under the nati
   const source = await readFile(new URL('../poker/poker-v2.js', import.meta.url), 'utf8');
   const block = source.slice(source.indexOf('var TABLE_CUES = {'), source.indexOf('var tableCueAt'));
   const cues = [...new Set([...block.matchAll(/'([a-z0-9_]+)'/g)].map(m => m[1]))];
-  assert.equal(cues.length, 19, 'thirteen Kenney table cues and six dealer lines');
+  assert.equal(cues.length, 27, 'thirteen Kenney cues, thirteen dealer lines and a fanfare');
   const manifest = JSON.parse(await readFile(new URL('../mobile/poker/audio/manifest.json', import.meta.url), 'utf8'));
   for (const cue of cues) {
     const entries = manifest.assets.filter(a => a.cue === cue);
@@ -494,6 +494,11 @@ test('table cues: every cue named in poker-v2.js is a bundled WAV under the nati
     assert.equal(file.readUInt16LE(20), 1, cue + ' PCM');
     const seconds = file.readUInt32LE(40) / file.readUInt32LE(28);
     assert.ok(seconds > 0 && seconds < 3, cue + ' below the native cue limit');
+    if (cue === 'tournament_fanfare') {
+      assert.equal(entry.channel, 'sfx');
+      assert.match(entry.creationMethod, /build-tournament-fanfare/);
+      continue;
+    }
     if (cue.startsWith('dealer_')) {
       // #1146 PR4: project-generated voice; the pinned open-weight model is recorded, never bundled.
       assert.equal(entry.channel, 'voice', cue);

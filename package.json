@@ -14,6 +14,7 @@
     "lint:games": "node scripts/validate-games.js",
     "prepare": "husky install",
     "test": "node scripts/test-all.mjs",
+    "test:poker-tournaments": "node scripts/test-poker-tournaments.mjs",
     "test:unit": "npm run lint:games",
     "test:e2e": "node scripts/prepare-playwright.js && node scripts/run-e2e.js",
     "syntax": "node scripts/syntax-check.mjs",

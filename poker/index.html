@@ -142,6 +142,19 @@
 
       <button type="button" class="mission-hint" id="missionHint" hidden></button>
       <div class="poker-modes-grid">
+        <article class="card mc tile--sitgo" id="pokerSitGoLoading" aria-labelledby="sitgoLoadingTitle" aria-busy="true">
+          <div class="im sitgo-card__media"></div>
+          <div class="bd">
+            <div class="sitgo-card__heading">
+              <h3 id="sitgoLoadingTitle">Sit &amp; Go</h3>
+              <span class="sitgo-card__head" aria-hidden="true">⏱ --:--</span>
+            </div>
+            <div class="sitgo-skeleton" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+            <div class="sitgo-skeleton-action" aria-hidden="true"></div>
+            <div class="sitgo-skeleton-action" aria-hidden="true"></div>
+            <p class="sitgo-card__calendar" role="status" hidden></p>
+          </div>
+        </article>
         <article class="card mc tile--sitgo" id="pokerSitGoCard" aria-labelledby="pokerSitGoTitle" hidden></article>
         <article class="card mc tile--online" aria-label="Poker Online">
           <div class="im" style="background-image:url(/poker/assets/lobby/online-v2.webp);">

@@ -53,7 +53,9 @@ async function copy(name){
   if (name.startsWith('../') || path.isAbsolute(name)) throw new Error('Asset outside repository');
   let value = await readFile(path.join(root, name));
   // Reuse table styles (including JS panel styles) with the native single-owner values.
-  if (name === 'poker/poker-v2.css' || name === 'poker/poker-v2.js' || name === 'poker/offline/renderer.generated.js') value = Buffer.from(value.toString().replace(/env\(safe-area-inset-(top|right|bottom|left)(?:,\s*0px)?\)/g, 'var(--mobile-safe-$1,0px)'));
+  if (name === 'poker/poker-v2.css' || name === 'css/poker-sitgo.css' || name === 'poker/poker-v2.js' || name === 'poker/offline/renderer.generated.js') {
+    value = Buffer.from(value.toString().replace(/env\(safe-area-inset-(top|right|bottom|left)(?:,\s*0px)?\)/g, 'var(--mobile-safe-$1,0px)'));
+  }
   await put(name, value);
   if (name.endsWith('.css')) {
     for (const match of value.toString().matchAll(/url\(["']?([^\s)"']+)/g)) {

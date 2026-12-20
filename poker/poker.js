@@ -2146,7 +2146,7 @@
       // #797 Tournaments category: a minute before the start, a running tournament and a new result.
       var sitgo = noticePrefs.tournaments !== false && window.PokerSitGo ? window.PokerSitGo.summary() : null;
       if (sitgo){
-        var sgNext = sitgo.next;
+        var sgNext = window.PokerSitGo.nextOffer(sitgo);
         var sgMe = sitgo.me || null;
         var sgLeft = sgNext ? window.PokerSitGo.msUntil(sgNext.slotAt) : NaN;
         var sgSoon = sgNext && !sgNext.paused && sgLeft > 0 && sgLeft <= 60000;
@@ -2160,7 +2160,9 @@
         }
         var sgResult = window.PokerSitGo.recentResult(sgMe);
         if (sgResult && sgResult.settled){
-          add('sitgo-result', sgResult.tournamentId, tf('sitgoNoticeResult', {result: window.PokerSitGo.resultText(sgResult)}, 'Sit & Go: {result}'), 'pokerSitGoTitle');
+          add('sitgo-result', sgResult.tournamentId, tf('sitgoNoticeResult', {result: window.PokerSitGo.resultText(sgResult)}, 'Sit & Go: {result}'), function(){
+            window.PokerSitGo.openLastResult(sgResult.tournamentId);
+          });
         }
       }
       if (focused){
@@ -2983,8 +2985,14 @@
         || normalized === 'auth_failed';
     }
 
-    function setLobbyIdentity(identity){
+    function setLobbyIdentity(identity, tournamentOwner){
       if (lobbyIdentity === identity) return;
+      // Initial token hydration can precede the auth listener. Only a real identity
+      // change should reset an in-flight registration. Never persist a fallback token.
+      if (window.PokerSitGo){
+        window.PokerSitGo.clearSummary(tournamentOwner || null);
+        window.PokerSitGo.fetchSummary().catch(function(){});
+      }
       // Stop pending flights and confirmed count-ups before the next account owns the badge.
       if (lobbyIdentity && window.ArcadeRewardFx && window.ArcadeRewardFx.cleanup){
         window.ArcadeRewardFx.cleanup();
@@ -3068,7 +3076,8 @@
       guestReplay = null;
       // JWT subject is UI identity only; all authorization remains server-side.
       lobbyAuthenticated = true;
-      setLobbyIdentity(getUserIdFromToken(token) || token);
+      var subject = getUserIdFromToken(token);
+      setLobbyIdentity(subject || token, subject);
       var claims = decodeJwtPayload(token);
       missionUserId = claims && !claims.is_anonymous ? claims.sub : null;
       updateBonusDot();
@@ -3678,17 +3687,23 @@
     if (window.PokerSitGo){
       window.PokerSitGo.mountLobbyCard(document.getElementById('pokerSitGoCard'), {
         isSignedIn: function(){ return lobbyAuthenticated; },
+        onIdentityMismatch: function(){
+          // Discard the old WS and reload identity without replaying the click.
+          lobbyAuthenticated = false;
+          setLobbyIdentity(null);
+          startAuthWatch();
+        },
         onSignIn: openSignIn
       });
       window.PokerSitGo.startPolling(15000);
       window.PokerSitGo.enableLobbyResults();
       var sitgoNoticeKey = '';
       window.PokerSitGo.subscribe(function(summary){
-        var next = summary && summary.next;
+        var next = window.PokerSitGo.nextOffer(summary);
         var me = summary && summary.me;
         var left = next ? window.PokerSitGo.msUntil(next.slotAt) : NaN;
         var key = [next && next.slotAt, left > 0 && left <= 60000, next && next.paused, next && next.registrationOpen, me && me.registeredSlotAt,
-          me && me.activeTournament && me.activeTournament.tableId, me && me.lastResult && me.lastResult.settled].join('|');
+          me && me.activeTournament && me.activeTournament.tableId, me && me.lastResult && me.lastResult.tournamentId, me && me.lastResult && me.lastResult.settled].join('|');
         if (key === sitgoNoticeKey) return;
         sitgoNoticeKey = key;
         renderNotices();
@@ -3704,8 +3719,8 @@
       var unsubscribeLobbyAuth = window.SupabaseAuth.onAuthChange(function(_event, user){
         authCheckGeneration += 1;
         lobbyAuthenticated = !!user;
-        setLobbyIdentity(user && user.id ? user.id : null);
-        if (window.PokerSitGo){ window.PokerSitGo.clearSummary(user && user.id ? user.id : null); window.PokerSitGo.fetchSummary().catch(function(){}); }
+        var ownerId = user && user.id ? user.id : null;
+        setLobbyIdentity(ownerId, ownerId);
         renderQuickTiers();
         if (authMsg) authMsg.hidden = !!user;
         if (lobbyContent) lobbyContent.hidden = !user;

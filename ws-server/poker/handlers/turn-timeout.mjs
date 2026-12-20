@@ -13,8 +13,12 @@ export async function handleTurnTimeoutCommand({
   klog = () => {}
 }) {
   let result;
+  let runout;
   try {
-    result = tableManager.maybeApplyTurnTimeout({ tableId, nowMs });
+    runout = tableManager.prepareBlindRunout?.({ tableId, nowMs });
+    result = runout
+      ? { ok: true, changed: true, stateVersion: runout.stateVersion }
+      : tableManager.maybeApplyTurnTimeout({ tableId, nowMs });
   } catch (error) {
     result = {
       ok: false,
@@ -44,12 +48,17 @@ export async function handleTurnTimeoutCommand({
   const persisted = await persistMutatedState({
     tableId,
     expectedVersion: Number(result.stateVersion) - 1,
-    mutationKind: "timeout",
+    mutationKind: runout ? "blind_runout" : "timeout",
+    ...(runout && {
+      nextStateOverride: runout.nextState,
+      privateStateForHoleCardsOverride: runout.nextState,
+      deferRuntimeVersionUpdate: true
+    }),
     acceptedActionAudit: result.acceptedActionAudit
       ? { ...result.acceptedActionAudit, source: "timeout" }
       : null
   });
-  if (!persisted?.ok) {
+  if (!persisted?.ok || (runout && !runout.commit(persisted))) {
     await recoverFromPersistConflict({
       tableId,
       restoreTableFromPersisted,

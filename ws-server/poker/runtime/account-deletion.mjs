@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { open, lstat } from 'node:fs/promises';
 import { constants } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import { evaluateBestHand } from '../shared/settlement/poker-eval.mjs';
 import { accountDeletionEnabled, advanceDeletion, scanDeletionRequests, lockAccountLifecycle, deleteAuthUser, deletionPokerSeatPendingSql } from '../../../shared/account-deletion.mjs';
 import { retireUserForDeletion } from '../../../netlify/functions/_shared/chips-ledger.mjs';
 import { handleTournamentAccountDeletion } from '../../../netlify/functions/_shared/poker-tournaments.mjs';
@@ -15,9 +17,54 @@ const LIVE_PHASES = ['PREFLOP','FLOP','TURN','RIVER','SHOWDOWN'];
 const privacyError = () => new Error('poker_privacy_unconfirmed');
 const containsOwner = (value,userId) => JSON.stringify(value ?? null).toLowerCase().includes(userId.toLowerCase());
 
+// Removing a map key removes its entire value. Accept only the evaluator's
+// public five-card description, with no extra fields on the hand or cards.
+function isKnownShowdownHand(hand,userId) {
+  const cards=hand?.best5;
+  if (!Array.isArray(cards) || cards.length!==5 || containsOwner(hand,userId)) return false;
+  if (cards.some(card=>!Number.isInteger(card?.r) || !['S','H','D','C'].includes(card.s)
+    || Object.keys(card).length!==2)) return false;
+  try {
+    const {category,name,ranks}=evaluateBestHand(cards);
+    return isDeepStrictEqual(hand,{category,name,ranks,best5:cards});
+  } catch {
+    return false;
+  }
+}
+
+// Only the terminal display copy is redacted. HAND_SETTLED and the original
+// handSettlement receipt remain authoritative, including for split pots.
+function redactTournamentShowdown(showdown,userId) {
+  const owner=userId.toLowerCase();
+  const matches=id=>typeof id==='string' && id.toLowerCase()===owner;
+  const removeFromList=(record,key)=>{
+    if (!Object.hasOwn(record,key)) return;
+    if (!Array.isArray(record[key]) || record[key].some(id=>typeof id!=='string')) throw privacyError();
+    record[key]=record[key].filter(id=>!matches(id));
+  };
+  if (Object.hasOwn(showdown,'handsByUserId')) {
+    const hands=showdown.handsByUserId;
+    if (!hands || typeof hands!=='object' || Array.isArray(hands)) throw privacyError();
+    for (const id of Object.keys(hands)) {
+      if (!matches(id)) continue;
+      if (!isKnownShowdownHand(hands[id],userId)) throw privacyError();
+      delete hands[id];
+    }
+  }
+  removeFromList(showdown,'winners');
+  if (!Object.hasOwn(showdown,'potsAwarded')) return;
+  if (!Array.isArray(showdown.potsAwarded)) throw privacyError();
+  for (const pot of showdown.potsAwarded) {
+    if (!pot || typeof pot!=='object' || Array.isArray(pot)) throw privacyError();
+    removeFromList(pot,'eligibleUserIds');
+    removeFromList(pot,'winners');
+    if (matches(pot.returnUserId)) delete pot.returnUserId;
+  }
+}
+
 // No text replacement. The caller preserves the exact terminal settlement proof
 // before removing its owner payout projection; unknown references fail closed.
-export function projectDeletionPokerState(state,userId) {
+export function projectDeletionPokerState(state,userId,table=null) {
   if (!state || typeof state !== 'object' || Array.isArray(state)) throw privacyError();
   const next = structuredClone(state);
   for (const key of ['seats','handSeats']) if (Object.hasOwn(next,key)) {
@@ -27,6 +74,10 @@ export function projectDeletionPokerState(state,userId) {
   for (const key of PRIVACY_MAPS) if (Object.hasOwn(next,key)) {
     if (!next[key] || typeof next[key] !== 'object' || Array.isArray(next[key])) throw privacyError();
     for (const id of Object.keys(next[key])) if (id.toLowerCase() === userId.toLowerCase()) delete next[key][id];
+  }
+  if (table?.status==='CLOSED' && table.lifecycle_kind==='TOURNAMENT'
+    && state.phase==='HAND_DONE' && state.handId==='' && containsOwner(next.showdown,userId)) {
+    redactTournamentShowdown(next.showdown,userId);
   }
   if (next.handSettlement?.payouts && containsOwner(next.handSettlement,userId)) {
     if (state.phase!=='HAND_DONE'||state.handId!=='') throw privacyError();
@@ -69,7 +120,7 @@ export async function cleanupDeletionPoker({context,beginSql,coordinate,resync =
   if (tableIds && candidates.some(row=>!tableIds.includes(row.id))) throw privacyError();
   if (candidates.length && typeof coordinate !== 'function') throw privacyError();
   for (const candidate of candidates.slice(0,5)) await coordinate(context,candidate.id,()=>beginSql(async tx=>{
-    const [table] = await tx.unsafe('select id,status,created_by,is_single_player from public.poker_tables where id=$1 for update;',[candidate.id]);
+    const [table] = await tx.unsafe('select id,status,created_by,is_single_player,lifecycle_kind from public.poker_tables where id=$1 for update;',[candidate.id]);
     const [row] = await tx.unsafe('select version,state from public.poker_state where table_id=$1 for update;',[candidate.id]);
     await lockAccountLifecycle(tx,[context.userId]);
     const request=await authorize(tx);await assertPrivacyWallet(tx,context,request);
@@ -90,7 +141,7 @@ export async function cleanupDeletionPoker({context,beginSql,coordinate,resync =
     const amounts=map=>{if(!map||typeof map!=='object'||Array.isArray(map))throw privacyError();return Object.values(map).reduce((sum,v)=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<0)throw privacyError();return sum+n;},0);};
     const expected=amounts(state.stacks)+(LIVE_PHASES.includes(state.phase)?amounts(state.contributionsByUserId):0);
     if (!Number.isSafeInteger(expected)||expected!==Number(escrow.balance)) throw Object.assign(new Error('financial_mismatch'),{code:'financial_mismatch'});
-    const next=projectDeletionPokerState(state,context.userId);
+    const next=projectDeletionPokerState(state,context.userId,table);
     // Preserve the ORIGINAL settlement proof, unchanged, in the same durable
     // request as its immutable wallet proof before removing an owner projection.
     // This is retained financial evidence, not a fabricated settlement receipt.
@@ -250,24 +301,29 @@ export function createAccountDeletionRuntime({ beginSql, leaveFromTable, disconn
       // A committed cashout may remove the SQL seat before its reload succeeds.
       // Recover the fenced runtime before scanning or allowing the burn phase.
       await resyncPokerPrivacy?.(context);
+      // #797: tournaments. Registrations that have not started are refunded now; a running tournament keeps the seat
+      // (prize to the house) and cannot be left, so its table is only waited for until the tournament closes.
+      const tournamentTableIds = new Set();
+      const [hasTournaments] = await transactionFor(context,(tx) => tx.unsafe("select to_regclass('public.poker_tournament_entries') is not null as present;"));
+      if (hasTournaments?.present) {
+        await beginSql((tx) => handleTournamentAccountDeletion(tx, {
+          userId: context.userId,
+          deletionLease: { requestId: context.requestId, generation: context.generation }
+        }));
+      }
+      // Scan after the slot decision. A start that beat the refund must be
+      // visible here before the worker can advance to wallet retirement.
       const rows = await transactionFor(context,(tx) => tx.unsafe(`select p.table_id from public.poker_seats p where p.user_id=$1 and ${deletionPokerSeatPendingSql}
         union select distinct s.table_id from public.poker_state s
         where exists(select 1 from public.poker_seats p where p.table_id=s.table_id and p.user_id=$1 and ${deletionPokerSeatPendingSql})
           or s.state->'stacks' ? $1::text
           or (s.state->>'phase' in ('PREFLOP','FLOP','TURN','RIVER','SHOWDOWN') and
             exists(select 1 from jsonb_array_elements(coalesce(s.state->'handSeats',s.state->'seats','[]'::jsonb)) h where h->>'userId'=$1::text));`,[context.userId]));
-      // #797: tournaments. Registrations that have not started are refunded now; a running tournament keeps the seat
-      // (prize to the house) and cannot be left, so its table is only waited for until the tournament closes.
-      const tournamentTableIds = new Set();
-      const [hasTournaments] = await transactionFor(context,(tx) => tx.unsafe("select to_regclass('public.poker_tournament_entries') is not null as present;"));
-      if (hasTournaments?.present) {
-        await transactionFor(context,(tx) => handleTournamentAccountDeletion(tx,{userId:context.userId}));
-        if (rows.length) {
-          const kinds = await transactionFor(context,(tx) => tx.unsafe(
-            "select id from public.poker_tables where id = any($1::uuid[]) and to_jsonb(poker_tables)->>'lifecycle_kind' = 'TOURNAMENT';",
-            [rows.map((row) => row.table_id)]));
-          for (const row of kinds) tournamentTableIds.add(row.id);
-        }
+      if (hasTournaments?.present && rows.length) {
+        const kinds = await transactionFor(context,(tx) => tx.unsafe(
+          "select id from public.poker_tables where id = any($1::uuid[]) and to_jsonb(poker_tables)->>'lifecycle_kind' = 'TOURNAMENT';",
+          [rows.map((row) => row.table_id)]));
+        for (const row of kinds) tournamentTableIds.add(row.id);
       }
       const waitMinutes = tournamentTableIds.size ? 60 : 30;
       const deadline = context.progress?.poker?.waitDeadline || new Date(Date.now()+waitMinutes*60*1000).toISOString();
