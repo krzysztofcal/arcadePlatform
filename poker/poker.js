@@ -1493,6 +1493,10 @@
   }
 
   function matchesGuestReplay(intent){
+    // The cached lobby can recover before init installs onReturn. Only a
+    // continuously online navigation may start or accept a guest replay.
+    var network = window.PokerLobbyNetwork;
+    if (!network || network.offline || network.epoch !== 0) return false;
     try {
       var session = JSON.parse(window.sessionStorage.getItem('poker:guestSession'));
       return intent.until > Date.now() && session && session.expiresAt > Date.now() &&

@@ -341,6 +341,7 @@ function loadLobbyHarness(options = {}){
         removeItem(key){ sessionStorageEntries.delete(String(key)); }
       },
       SupabaseAuth: options.authClient,
+      PokerLobbyNetwork: options.lobbyNetwork,
       ArcadeRewardFx: options.rewardFx,
       ChipsClient: options.fetchWelcomeBonusStatus
         ? { fetchBonusCampaigns: () => options.fetchWelcomeBonusStatus().then(status => ({ items: [{ ...status, campaignType: 'welcome' }], dailyBonus: null })), fetchWelcomeBonusStatus: async payload => payload.items[0] }
@@ -492,8 +493,11 @@ const createdGuestSession = JSON.parse(guestLobbyHarness.getSessionStorage('poke
 assert.equal(createdGuestSession.createPending, true, 'lobby must mark a newly minted guest table as pending initial creation');
 assert.match(guestLobbyHarness.getLocationHref(), /tableId=guest_table_new/);
 
-for (const scenario of ['fresh', 'reload', 'back_forward', 'expired', 'account', 'mismatch', 'failure']){
+for (const scenario of ['fresh', 'reload', 'back_forward', 'expired', 'account', 'mismatch', 'failure',
+  'recovered-before-init', 'recovered-during-request', 'missing-network']){
+  const network = { offline: false, epoch: scenario === 'recovered-before-init' ? 1 : 0 };
   const replay = loadLobbyHarness({
+    lobbyNetwork: scenario === 'missing-network' ? undefined : network,
     search: '?guestReplay=one',
     navigation: ['reload', 'back_forward'].includes(scenario) ? scenario : 'navigate',
     storage: [
@@ -501,12 +505,20 @@ for (const scenario of ['fresh', 'reload', 'back_forward', 'expired', 'account',
       ['poker:guestSession', JSON.stringify({ tableId: scenario === 'mismatch' ? 'other' : 'old', token: 'old', expiresAt: Date.now() + 60000 })]
     ],
     getAccessToken: async () => scenario === 'account' ? 'token' : null,
-    fetchResponse: async () => ({ ok: scenario !== 'failure', json: async () => ({ ok: true, token: 'fresh', tableId: 'new' }) })
+    fetchResponse: async (url) => {
+      if (scenario === 'recovered-during-request' && url.includes('poker-guest-session')) network.epoch += 2;
+      return { ok: scenario !== 'failure', json: async () => ({ ok: true, token: 'fresh', tableId: 'new' }) };
+    }
   });
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(replay.getSessionStorage('poker:guestReplay'), null, scenario);
-  assert.equal(replay.fetchCalls.filter(url => url.includes('poker-guest-session')).length, ['fresh', 'failure'].includes(scenario) ? 1 : 0, scenario);
+  const requested = ['fresh', 'failure', 'recovered-during-request'].includes(scenario);
+  assert.equal(replay.fetchCalls.filter(url => url.includes('poker-guest-session')).length, requested ? 1 : 0, scenario);
   assert.equal(replay.getLocationHref().includes('tableId=new'), scenario === 'fresh', scenario);
+  if (scenario.startsWith('recovered-')){
+    assert.equal(JSON.parse(replay.getSessionStorage('poker:guestSession')).tableId, 'old', scenario);
+    assert.equal(replay.elements.pokerGuestPlay.disabled, false, scenario);
+  }
   if (scenario === 'failure') assert.equal(replay.elements.pokerGuestPlay.disabled, false);
 }
 
