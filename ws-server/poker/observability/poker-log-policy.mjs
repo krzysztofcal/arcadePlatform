@@ -448,5 +448,5 @@ export {
   POKER_LOG_SEVERITIES
 };
 
-register("INFO", "ledger", ["poker_demand_refill_seed", "ws_demand_refill_settled"]);
+register("INFO", "ledger", ["poker_demand_refill_seed", "ws_demand_refill_settled", "ws_tournament_bot_funding"]);
 register("WARN", "ledger", ["poker_demand_refill_seed_error", "ws_demand_refill_settled_error"]);

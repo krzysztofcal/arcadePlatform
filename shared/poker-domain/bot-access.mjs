@@ -232,14 +232,11 @@ export async function readPokerAccessSnapshots(tx, { userIds = [], lock = false,
     .filter((userId) => UUID_RE.test(userId)))];
   if (normalizedUserIds.length === 0) return new Map();
   if (!await hasPokerPoolSchema(tx)) return new Map(normalizedUserIds.map((userId) => [userId, legacyPokerAccessSnapshot(nowMs)]));
-  // A tournament sweep can retry a busy roster without waiting on a cash JOIN
-  // that already holds another player's wallet. Keep the existing JOIN lock mode.
-  const locking = lock === "share_nowait" ? " for share nowait" : lock ? " for update" : "";
   const rows = await tx.unsafe(`
 select user_id, poker_auto_class, poker_access_override, poker_access_revision, poker_auto_slow_at
 from public.chips_accounts
 where user_id = any($1::uuid[])
-  and account_type = 'USER'${locking};
+  and account_type = 'USER'${lock ? "\nfor update" : ""};
 `, [normalizedUserIds]);
   const snapshots = new Map();
   for (const row of Array.isArray(rows) ? rows : []) {

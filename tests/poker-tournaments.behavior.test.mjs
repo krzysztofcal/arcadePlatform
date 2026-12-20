@@ -80,10 +80,30 @@ test("slot times must be whole seconds", async () => {
     select date_trunc('second', now()) + interval '10 minutes 0.5 seconds', now(), rules_template from private.tournament_settings`));
 });
 
+// A single PGlite session cannot race JOIN. Inject PostgreSQL's NOWAIT error
+// on the batch lock and verify that no earlier ledger call was attempted.
+async function assertWalletConflict(f, expectedUsers, operation) {
+  let posts = 0;
+  const deps = { postTransaction: async input => { posts++; return f.deps.postTransaction(input); } };
+  await assert.rejects(f.run(async tx => {
+    const unsafe = tx.unsafe;
+    tx.unsafe = async (q, args) => {
+      if (/chips_accounts/i.test(q) && /for update nowait/i.test(q) && Array.isArray(args[0])) {
+        assert.deepEqual([...args[0]].sort(), expectedUsers);
+        throw Object.assign(new Error("wallet busy"), { code: "55P03" });
+      }
+      return unsafe(q, args);
+    };
+    return operation(tx, deps);
+  }), { code: "55P03" });
+  assert.equal(posts, 0);
+}
+
 test("cancelling a slot refunds every person once and is idempotent", async () => {
   const f = await fixture();
   const t = await f.setOpenSlot();
   for (let i = 1; i <= 3; i += 1) await f.run(async (tx) => registerForTournament(tx, { slotAt: await openSlotAt(tx), userId: U(i), requestKey: `c-${i}-xxxxxx` }, f.deps));
+  await assertWalletConflict(f, [U(1), U(2), U(3)], (tx, deps) => cancelSlot(tx, { slotAt: t.slot_at, reason: "maintenance" }, deps));
   const first = await f.run((tx) => cancelSlot(tx, { slotAt: t.slot_at, reason: "maintenance" }, f.deps));
   const second = await f.run((tx) => cancelSlot(tx, { slotAt: t.slot_at, reason: "maintenance" }, f.deps));
   assert.deepEqual(first, { cancelled: 1, refunded: 3 }); assert.deepEqual(second, { cancelled: 0, refunded: 0 });
@@ -117,6 +137,9 @@ test("payout pays the immutable result once, shares tied places, sends bot and d
   ];
   await f.db.query("update public.poker_tournaments set state = 'FINISHING', result = $2::jsonb where id = $1", [t.id, JSON.stringify({ standings })]);
   const houseBefore = await f.bal("POKER_BOT_BANKROLL");
+  // The house is paid first. Both human runners-up must be reserved before that credit.
+  await assertWalletConflict(f, [U(2), U(3)], (tx, deps) => payoutTournament(tx, { tournamentId: t.id }, deps));
+  assert.equal(await f.bal("POKER_BOT_BANKROLL"), houseBefore);
   const paid = await f.run((tx) => payoutTournament(tx, { tournamentId: t.id }, f.deps));
   assert.equal(paid.paid, 3);
   assert.equal(await f.bal(U(2)), 900 + 105); assert.equal(await f.bal(U(3)), 900 + 105);
@@ -445,29 +468,37 @@ test("tournament refill rechecks every entrant after registration before it can 
   assert.equal((await f.db.query("select id from poker_tables")).rows.length, 0);
 });
 
-test("tournament refill releases the failed funding scope before a wallet refund", async ctx => {
+test("tournament refill releases funding locks and reserves the full refund roster before posting", async ctx => {
   const f = await fixture();
   ctx.after(() => f.db.close());
   await installTournamentRefill(f.db);
   await f.db.exec(`update chips_accounts set balance=0 where system_key='POKER_BOT_BANKROLL';
     update poker_bot_tier_policy set normal_hourly_refill_cap_ch=1`);
-  const { id } = await dueTournament(f, 1);
-  // SELECT FOR SHARE/UPDATE acquires RowShareLock on chips_accounts. Check
-  // that the funding scope released it before the ledger requests a wallet.
-  let checked = false;
-  const result = await f.run(tx => startTournament(tx, { tournamentId: id, ...startDeps }, {
-    postTransaction: async input => {
+  const { id } = await dueTournament(f, 2);
+  const start = (tx, deps) => startTournament(tx, { tournamentId: id, ...startDeps }, deps);
+  await assertWalletConflict(f, [U(1), U(2)], start);
+  const result = await f.run(async tx => {
+    const unsafe = tx.unsafe;
+    const reservations = [];
+    tx.unsafe = async (q, args) => {
+      if (/chips_accounts/i.test(q) && /for update nowait/i.test(q) && Array.isArray(args[0])) {
+        // No account row lock from funding may survive into refund reservation.
+        const locks = await unsafe(`select 1 from pg_locks where pid=pg_backend_pid()
+          and relation='public.chips_accounts'::regclass and mode='RowShareLock'`);
+        assert.deepEqual(locks, []);
+        reservations.push([...args[0]].sort());
+      }
+      return unsafe(q, args);
+    };
+    return start(tx, { postTransaction: async input => {
       assert.equal(input.txType, "TOURNAMENT_REFUND");
-      const locks = await tx.unsafe(`select relation::regclass::text as name from pg_locks
-        where pid=pg_backend_pid() and relation='public.chips_accounts'::regclass and mode='RowShareLock'`);
-      assert.deepEqual(locks, []);
-      checked = true;
+      assert.deepEqual(reservations, [[U(1), U(2)], [U(1), U(2)]]);
       return f.deps.postTransaction(input);
-    },
-  }));
+    } });
+  });
   assert.equal(result.reason, "insufficient_bankroll");
-  assert.ok(checked);
   assert.equal(await f.bal(U(1)), 1000);
+  assert.equal(await f.bal(U(2)), 1000);
 });
 
 test("tournament refill never stacks chunks for a Cup or relies on an unavailable refill", async ctx => {
@@ -557,6 +588,16 @@ test("a deleting Cup entrant gets one lease-bound refund without blocking Classi
   const withdrawn = (await run(listTournamentWork)).find(row => row.id === entry.tournamentId);
   assert.equal(withdrawn.withdrawn, true);
   const cancel = () => run(tx => cancelTournament(tx, { tournamentId: withdrawn.id, reason: "event_disabled" }));
+  // The second lifecycle lock is busy. No wallet or first refund should be reached.
+  await assert.rejects(run(tx => {
+    const unsafe = tx.unsafe;
+    tx.unsafe = (q, args) => {
+      if (q.includes("pg_try_advisory_xact_lock") && args[0] === "account-lifecycle:" + U(2)) return [{ locked: false }];
+      if (/chips_accounts/i.test(q)) assert.fail("wallet reserved before lifecycle locks");
+      return unsafe(q, args);
+    };
+    return cancelTournament(tx, { tournamentId: withdrawn.id, reason: "event_disabled" });
+  }), { code: "55P03" });
   await assert.rejects(cancel(), { code: "account_not_active" });
   await assert.rejects(refund(2), { code: "deletion_lease_lost" });
   assert.equal(await f.bal(U(1)), 500);

@@ -394,6 +394,50 @@ export async function unregisterFromTournament(tx, { userId, requestKey, entryId
   return result;
 }
 
+// Scheduler transactions own the slot before taking account locks. Reserve the entire
+// roster before any ledger write, even if a bot would be paid first. Never wait for a
+// second wallet while a cash JOIN holds it and needs the first. On contention the
+// transaction rolls back and the existing sweep retries the still-pending work.
+async function reserveTournamentAccounts(tx, userIds, { creditHouse = false, funding = false } = {}) {
+  const ids = [...new Set(userIds)].sort();
+  if (!ids.length && !creditHouse) return;
+  // Only human credits enter the ledger's lifecycle gate. Bot funding reads access
+  // under the wallet locks and leaves policy -> GENESIS -> pool ordering to the SQL core.
+  if (!funding && accountDeletionEnabled()) await lockAccountLifecycle(tx, ids, { nowait: true });
+  const rows = await tx.unsafe(
+    `select user_id from public.chips_accounts
+      where (account_type = 'USER' and user_id = any($1::uuid[]))
+         or (account_type = 'SYSTEM' and system_key = $2)
+      order by user_id nulls last for update nowait`,
+    [ids, creditHouse ? BOT_BANKROLL_KEY : null]);
+  if (rows.filter(row => row.user_id).length !== ids.length) throw tournamentError("tournament_wallet_missing", 500);
+}
+
+// A release hold can refund several tables in one transaction. Reserve their
+// wallets together, before the first refund, exactly as for a single cancellation.
+async function refundPendingTables(tx, tournaments, reason, deps) {
+  if (!tournaments.length) return { cancelled: 0, refunded: 0 };
+  const rules = new Map(tournaments.map(t => [t.id, storedRules(t.rules)]));
+  const entries = await tx.unsafe(
+    `select id, tournament_id, user_id from public.poker_tournament_entries
+      where tournament_id = any($1::uuid[]) and state = 'ACTIVE' and not is_bot for update`,
+    [[...rules.keys()]]);
+  if (entries.some(e => !e.user_id)) throw tournamentError("tournament_entry_owner_missing", 500);
+  await reserveTournamentAccounts(tx, entries.map(e => e.user_id));
+  for (const e of entries) {
+    await refundEntry(tx, { entryId: e.id, userId: e.user_id, tournamentId: e.tournament_id,
+      entryCh: rules.get(e.tournament_id).entryCh }, deps);
+  }
+  for (const t of tournaments) {
+    const [escrow] = await tx.unsafe("select balance from public.chips_accounts where system_key = $1", [escrowKey(t.id)]);
+    if (!escrow || escrow.balance === null || Number(escrow.balance) !== 0) throw tournamentError("tournament_escrow_not_empty", 500);
+    await tx.unsafe(
+      "update public.poker_tournaments set state = 'CANCELLED', cancel_reason = $2, finished_at = clock_timestamp() where id = $1",
+      [t.id, String(reason || "cancelled").slice(0, 64)]);
+  }
+  return { cancelled: tournaments.length, refunded: entries.length };
+}
+
 // Refund pending tables. A release hold must preserve unopened calendar editions,
 // even if a different event at the same instant is already accepting players.
 export async function cancelSlot(tx, { slotAt, reason }, deps = {}) {
@@ -404,25 +448,7 @@ export async function cancelSlot(tx, { slotAt, reason }, deps = {}) {
         and not ($2::boolean and state = 'SCHEDULED' and kind like 'CUP%')
       for update`,
     [slotAt instanceof Date || typeof slotAt === "string" ? slotAt : new Date(slotAt).toISOString(), reason === "maintenance"]);
-  let refunded = 0;
-  for (const t of tournaments) {
-    const rules = storedRules(t.rules);
-    const entries = await tx.unsafe(
-      "select id, user_id from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' and not is_bot for update",
-      [t.id]);
-    for (const e of entries) {
-      // The deletion hook refunds before the account row goes away; an active entry without an owner is a bug: stop.
-      if (!e.user_id) throw tournamentError("tournament_entry_owner_missing", 500);
-      await refundEntry(tx, { entryId: e.id, userId: e.user_id, tournamentId: t.id, entryCh: rules.entryCh }, deps);
-      refunded += 1;
-    }
-    const [escrow] = await tx.unsafe("select balance from public.chips_accounts where system_key = $1", [escrowKey(t.id)]);
-    if (!escrow || escrow.balance === null || Number(escrow.balance) !== 0) throw tournamentError("tournament_escrow_not_empty", 500);
-    await tx.unsafe(
-      "update public.poker_tournaments set state = 'CANCELLED', cancel_reason = $2, finished_at = clock_timestamp() where id = $1",
-      [t.id, String(reason || "cancelled").slice(0, 64)]);
-  }
-  return { cancelled: tournaments.length, refunded };
+  return refundPendingTables(tx, tournaments, reason, deps);
 }
 
 // Cancel one tournament that has not started (e.g. an empty parallel table), leaving its siblings untouched.
@@ -440,20 +466,7 @@ export async function cancelTournament(tx, { tournamentId, reason }, deps = {}) 
   const [row] = await tx.unsafe(
     "select id, state, rules from public.poker_tournaments where id = $1 for update", [tournamentId]);
   if (row.state !== "SCHEDULED" && row.state !== "REGISTERING") return { cancelled: 0, refunded: 0 };
-  const rules = storedRules(row.rules);
-  const entries = await tx.unsafe(
-    "select id, user_id from public.poker_tournament_entries where tournament_id = $1 and state = 'ACTIVE' and not is_bot for update",
-    [tournamentId]);
-  for (const e of entries) {
-    if (!e.user_id) throw tournamentError("tournament_entry_owner_missing", 500);
-    await refundEntry(tx, { entryId: e.id, userId: e.user_id, tournamentId, entryCh: rules.entryCh }, deps);
-  }
-  const [escrow] = await tx.unsafe("select balance from public.chips_accounts where system_key = $1", [escrowKey(tournamentId)]);
-  if (!escrow || escrow.balance === null || Number(escrow.balance) !== 0) throw tournamentError("tournament_escrow_not_empty", 500);
-  await tx.unsafe(
-    "update public.poker_tournaments set state = 'CANCELLED', cancel_reason = $2, finished_at = clock_timestamp() where id = $1",
-    [tournamentId, String(reason || "cancelled").slice(0, 64)]);
-  return { cancelled: 1, refunded: entries.length };
+  return refundPendingTables(tx, [row], reason, deps);
 }
 
 // Account deletion hook (called by the deletion worker before the account row goes away), decided under each slot
@@ -534,6 +547,9 @@ export async function payoutTournament(tx, { tournamentId }, deps = {}) {
   }
   if (expectedPlace !== entries.length + 1) throw tournamentError("tournament_result_mismatch", 500);
   const allocation = allocatePrizes(rules, standings);
+  const recipient = e => e.is_bot || e.account_deleted ? null : e.user_id;
+  const winners = allocation.filter(a => a.prizeCh > 0).map(a => recipient(byParticipant.get(a.participantId)));
+  await reserveTournamentAccounts(tx, winners.filter(Boolean), { creditHouse: winners.some(id => !id) });
   for (const a of allocation) {
     const e = byParticipant.get(a.participantId);
     if (!e) throw tournamentError("tournament_result_mismatch", 500);
@@ -542,7 +558,7 @@ export async function payoutTournament(tx, { tournamentId }, deps = {}) {
       [e.id, a.place, shared, a.prizeCh]);
     if (a.prizeCh <= 0) continue;
     const prizeKey = `tournament-prize:${tournamentId}:${a.participantId}`;
-    const toHouse = e.is_bot || e.account_deleted || !e.user_id;
+    const toHouse = !recipient(e);
     await (deps.postTransaction || postTransaction)({
       userId: toHouse ? null : e.user_id, txType: "TOURNAMENT_PRIZE", idempotencyKey: prizeKey, reference: prizeKey,
       description: "Sit & Go prize", metadata: { tournamentId, entryId: e.id, place: a.place },
@@ -751,7 +767,8 @@ function assignSeats(rows, capacity) {
 async function checkBotFunding(tx, people, botEntries, entryCh) {
   const requiredDebitCh = botEntries.length * entryCh;
   const userIds = people.map(person => person.user_id);
-  const access = await readPokerAccessSnapshots(tx, { userIds, lock: "share_nowait" });
+  await reserveTournamentAccounts(tx, userIds, { funding: true });
+  const access = await readPokerAccessSnapshots(tx, { userIds });
   for (const id of userIds) {
     const snapshot = access.get(id);
     if (!snapshot?.schemaBacked || !["NORMAL", "SLOW"].includes(snapshot.effectiveClass)) {
@@ -766,11 +783,12 @@ async function checkBotFunding(tx, people, botEntries, entryCh) {
     });
     status = result.status;
   } catch (error) {
+    if (error?.code === "55P03" || error?.code === "40P01") throw error;
     // The refill savepoint was rolled back. Existing funds can still pay for the seats.
     status = error?.code || "refill_error";
   }
   const [bank] = await tx.unsafe(
-    "select balance from public.chips_accounts where system_key = $1 and account_type = 'SYSTEM' and status = 'active' for update",
+    "select balance from public.chips_accounts where system_key = $1 and account_type = 'SYSTEM' and status = 'active' for update nowait",
     [BOT_BANKROLL_KEY]);
   return { status, requiredDebitCh, covered: Number(bank?.balance) >= requiredDebitCh };
 }

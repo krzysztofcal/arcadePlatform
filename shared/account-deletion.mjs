@@ -43,9 +43,17 @@ function requireUuid(value) {
 
 // All SQL writers must acquire this lock BEFORE their final ACTIVE check/effect.
 // This helper alone does not fence Redis, WS delivery or callers not using it.
-export async function lockAccountLifecycle(tx, userIds) {
+export async function lockAccountLifecycle(tx, userIds, { nowait = false } = {}) {
   const ids = [...new Set(userIds.map(requireUuid))].sort();
-  for (const id of ids) await tx.unsafe('select pg_advisory_xact_lock(hashtextextended($1, 0));', ['account-lifecycle:' + id]);
+  for (const id of ids) {
+    const key = 'account-lifecycle:' + id;
+    if (nowait) {
+      const [row] = await tx.unsafe('select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as locked;', [key]);
+      if (row?.locked !== true) throw Object.assign(new Error('account_lifecycle_busy'), { code: '55P03' });
+    } else {
+      await tx.unsafe('select pg_advisory_xact_lock(hashtextextended($1, 0));', [key]);
+    }
+  }
 }
 
 async function requireActiveRow(tx, userId) {
