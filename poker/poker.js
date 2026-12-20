@@ -2272,7 +2272,10 @@
       }
       var target = document.getElementById(view === 'modes' ? 'pokerQuickSeat' : view === 'tables' ? 'pokerTablesTitle' : view === 'progression' ? 'pokerProgressTitle' : 'dailyTitle');
       if (view === 'bonus' && missionState) target = document.getElementById('missionTitle');
-      if (view === 'modes' && !lobbyAuthenticated) target = guestPlayBtn;
+      if (view === 'modes'){
+        if (window.PokerLobbyNetwork && window.PokerLobbyNetwork.offline) target = window.PokerLobbyNetwork.localAction();
+        else if (!lobbyAuthenticated) target = guestPlayBtn;
+      }
       if (window.MOBILE_POKER_CONFIG && !lobbyAuthenticated){
         if (view === 'tables') target = tablesSignIn;
         if (view === 'progression') target = progSignIn;

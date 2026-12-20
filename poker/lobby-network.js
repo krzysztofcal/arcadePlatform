@@ -12,8 +12,13 @@
   var checking = false;
   var cooldown = 0;
   var network = window.PokerLobbyNetwork = {
-    offline: false, epoch: 0, watchRead: watchRead, connected: connected, suspect: suspect, resume: resume
+    offline: false, epoch: 0, watchRead: watchRead, connected: connected, suspect: suspect, resume: resume, localAction: localAction
   };
+
+  function localAction(){
+    var resumeGame = document.getElementById('offlineResume');
+    return resumeGame.hidden ? document.getElementById('offlinePlay') : resumeGame;
+  }
 
   function arrange(){
     if (pressed.size) return;
@@ -24,6 +29,9 @@
     if (local.contains(focused) && focused !== document.activeElement) focused.focus({ preventScroll: true });
     grid.classList.toggle('is-disconnected', offline);
     notice.hidden = !offline;
+    if (offline && focused && focused.closest('#pokerResumeBanner, #missionHint')){
+      localAction().focus({ preventScroll: true });
+    }
     Array.from(grid.children).forEach(function(tile){
       if (tile === local) return;
       if (offline) tile.setAttribute('aria-disabled', 'true');

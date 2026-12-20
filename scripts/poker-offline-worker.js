@@ -36,7 +36,10 @@ async function lobbyResource(request, path, cached) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2000);
   try {
-    return await fetch(request, { signal: controller.signal });
+    const response = await fetch(request, { signal: controller.signal });
+    // Fetch resolves at headers. Keep the deadline until the boot files are complete.
+    await response.clone().arrayBuffer();
+    return response;
   } catch {
     const response = await cached();
     if (!response) return Response.error();
@@ -61,13 +64,15 @@ self.addEventListener('fetch', event => {
   const path = url.pathname === '/poker/' ? lobby : url.pathname;
   if (!files.has(path) || (path !== lobby && url.search)) return;
 
-  // Keep the isolated table and its assets together. Other pages always use
-  // the network. Only lobby navigation and its static files have a fallback.
-  const source = request.referrer && new URL(request.referrer).pathname;
-  const cached = () => caches.open(files.get(path)).then(cache => cache.match(path));
-  if (path === play || (source === play && path !== lobby)) {
-    event.respondWith(cached().then(response => response || fetch(request)));
-  } else if (path === lobby || source === lobby || source === '/poker/' || request.destination === 'image') {
-    event.respondWith(lobbyResource(request, path, cached));
-  }
+  // Stylesheet images refer to their CSS file. Use the actual document to
+  // distinguish the isolated table from the online table sharing those assets.
+  event.respondWith((async () => {
+    const cached = () => caches.open(files.get(path)).then(cache => cache.match(path));
+    if (path === lobby) return lobbyResource(request, path, cached);
+    const client = event.clientId && await self.clients.get(event.clientId);
+    const source = client ? new URL(client.url).pathname : request.referrer && new URL(request.referrer).pathname;
+    if (path === play || source === play) return await cached() || fetch(request);
+    if (source === lobby || source === '/poker/') return lobbyResource(request, path, cached);
+    return fetch(request);
+  })());
 });
