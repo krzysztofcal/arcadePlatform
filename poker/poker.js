@@ -2680,18 +2680,26 @@
       return !!(progressionState && Array.isArray(progressionState.rejoinableTableIds) && progressionState.rejoinableTableIds.length);
     }
 
-    // Refreshes replace the tier buttons. Keep keyboard focus on the same buy-in.
-    function restoreTierFocus(group){
+    // Refreshes rebuild tiers and can disable Play or hide Resume on a failed read.
+    function restoreModeFocus(group){
       var focused = document.activeElement;
-      if (!group || !focused || focused.parentNode !== group) return null;
-      var buyIn = focused.dataset.buyIn;
+      if (!group || !focused) return null;
+      var tile = group.closest('article');
+      if (!tile.contains(focused) && !(group === quickTiers && focused === resumeBannerBtn)) return null;
+      var wasTier = focused.parentNode === group;
       return function(){
-        var target = Array.from(group.querySelectorAll('button')).find(function(button){
-          return button.dataset.buyIn === buyIn && !button.disabled;
-        });
-        if (!group.hidden && target && !target.hidden) return target.focus({ preventScroll: true });
-        // A held Enter on a vanished tier must never transfer to a paid action.
-        var title = group.closest('article').querySelector('h3');
+        var target = focused;
+        if (wasTier){
+          target = Array.from(group.querySelectorAll('button')).find(function(button){
+            return button.dataset.buyIn === focused.dataset.buyIn;
+          });
+        }
+        if (target && !target.disabled && !target.closest('[hidden]')){
+          if (wasTier) target.focus({ preventScroll: true });
+          return;
+        }
+        // Never transfer focus to a different stake or game action.
+        var title = tile.querySelector('h3');
         title.tabIndex = -1;
         title.focus({ preventScroll: true });
       };
@@ -2699,7 +2707,7 @@
 
     var quickTiersExpanded = false;
     function renderQuickTiers(){
-      var refocus = restoreTierFocus(quickTiers);
+      var refocus = restoreModeFocus(quickTiers);
       var allOptions = progressionState && Array.isArray(progressionState.availableBuyIns)
         ? progressionState.availableBuyIns.filter(function(value){ return Number.isSafeInteger(value) && value > 0; }) : [];
       var options = (allOptions.length <= 3 || quickTiersExpanded) ? allOptions : allOptions.slice(0, 3);
@@ -2773,7 +2781,7 @@
     }
 
     function renderSingleTiers(){
-      var refocus = restoreTierFocus(singleQuickTiers);
+      var refocus = restoreModeFocus(singleQuickTiers);
       var singleOptions = progressionState && Array.isArray(progressionState.singlePlayerAvailableBuyIns)
         ? progressionState.singlePlayerAvailableBuyIns.filter(function(value){ return Number.isSafeInteger(value) && value > 0 && value <= 1000; }) : [];
       if (singleOptions.indexOf(selectedSingleBuyIn) === -1){
