@@ -257,18 +257,19 @@
     }
   }
 
-  async function fetchPokerProjection(){
-    if (window.ProfileClient && typeof window.ProfileClient.getMe === 'function'){
+  async function fetchPokerProjection(expectedUserId){
+    var owner = typeof expectedUserId === 'string' && expectedUserId ? expectedUserId : undefined;
+    if (!owner && window.ProfileClient && typeof window.ProfileClient.getMe === 'function'){
       var profile = await window.ProfileClient.getMe(true, { includePoker: true });
       return profile.poker;
     }
-    var key = String(state.authGeneration);
+    var key = state.authGeneration + ':' + (owner || '');
     if (rawPokerInFlight[key]){
       return rawPokerInFlight[key];
     }
     var promise = (async function(){
       try {
-        var payload = await authedFetchWithRetry('/.netlify/functions/profile-me?includePoker=1', { method: 'GET' });
+        var payload = await authedFetchWithRetry('/.netlify/functions/profile-me?includePoker=1', { method: 'GET' }, owner);
         return payload.data && payload.data.poker;
       } finally {
         if (rawPokerInFlight[key] === promise){
@@ -299,12 +300,19 @@
     return false;
   }
 
-  async function fetchBalance(){
+  async function fetchBalance(expectedUserId){
     var ui = window.UserUiState;
     var uiContext = ui && typeof ui.getActiveContext === 'function' ? ui.getActiveContext() : null;
+    // The live table has its own identity lifecycle, without UserUiState.
+    var owner = typeof expectedUserId === 'string' && expectedUserId ? expectedUserId : undefined;
+    if (owner && uiContext && owner !== uiContext.userId){
+      var mismatch = new Error('not_authenticated');
+      mismatch.code = 'not_authenticated';
+      throw mismatch;
+    }
     var readStartedAt = Date.now();
     var readSeq = chipsMutationSeq;
-    var payload = await authedFetchWithRetry(BALANCE_URL, { method: 'GET' });
+    var payload = await authedFetchWithRetry(BALANCE_URL, { method: 'GET' }, owner);
     if (payload && payload.data){
       var parsed = toNumber(payload.data.balance);
       if (parsed != null){ payload.data.balance = parsed; }

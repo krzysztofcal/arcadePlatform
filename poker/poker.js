@@ -3447,13 +3447,13 @@
       };
     }
 
-    function openRecommendedTable(data, buyIn){
+    function openRecommendedTable(data, buyIn, createdAt){
       // Only a one-use reference travels in the URL. Never persist an access token.
       if (!data.alreadySeated && lobbyOwnerId && Number.isSafeInteger(buyIn) && buyIn > 0){
         var id = generateRequestId();
         try {
           window.sessionStorage.setItem('poker:joinIntent', JSON.stringify({
-            id: id, userId: lobbyOwnerId, tableId: data.tableId, buyIn: buyIn
+            id: id, userId: lobbyOwnerId, tableId: data.tableId, buyIn: buyIn, createdAt: createdAt
           }));
         } catch (_err){ id = null; }
         if (id){
@@ -3507,13 +3507,14 @@
       var payload = { maxPlayers: maxPlayers };
       if (selectedQuickBuyIn !== null) payload.buyIn = selectedQuickBuyIn;
       quickSeatInFlight = true;
+      var createdAt = Date.now();
       renderQuickTiers();
       var isCurrent = tableRequestGuard();
       try {
         var data = await apiPost(QUICK_SEAT_URL, payload, isCurrent);
         if (!lobbyAuthenticated || !isCurrent()) return;
         if (data && data.ok === true && data.tableId){
-          openRecommendedTable(data, payload.buyIn);
+          openRecommendedTable(data, payload.buyIn, createdAt);
           return;
         }
         setError(errorEl, t('pokerErrNoTableId', 'Table created but no ID returned'));
@@ -3563,6 +3564,7 @@
         requestId: singlePlayRequestId
       };
       singlePlayInFlight = true;
+      var createdAt = Date.now();
       renderSingleTiers();
       var isCurrent = tableRequestGuard();
       try {
@@ -3570,7 +3572,7 @@
         if (!lobbyAuthenticated || !isCurrent()) return;
         if (data && data.ok === true && data.tableId){
           singlePlayRequestId = null;
-          openRecommendedTable(data, payload.buyIn);
+          openRecommendedTable(data, payload.buyIn, createdAt);
           return;
         }
         setError(errorEl, t('pokerErrNoTableId', 'Table created but no ID returned'));

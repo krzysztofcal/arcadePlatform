@@ -274,6 +274,8 @@ function createHarness(options = {}){
     Image: ThemeImage,
     window: {
       PokerEvents: options.track,
+      ChipsClient: options.chips,
+      performance: { getEntriesByType: () => [{ type: options.navigation || 'navigate' }] },
       crypto: { randomUUID: () => 'replay-nonce' },
       innerWidth: Number.isFinite(options.innerWidth) ? options.innerWidth : 320,
       innerHeight: Number.isFinite(options.innerHeight) ? options.innerHeight : 640,
@@ -380,6 +382,7 @@ function createHarness(options = {}){
 
   if (options.storageBlocked) Object.defineProperty(sandbox.window, 'sessionStorage', { get(){ throw new Error('disabled'); } });
   vm.createContext(sandbox);
+  if (options.loadChips) vm.runInContext(fs.readFileSync('js/chips/client.js', 'utf8'), sandbox);
   if (options.wire){
     // Exercise both production layers. Only the wire and token endpoint are fake.
     const wire = options.wire;
@@ -3866,17 +3869,19 @@ test('poker v2 sends authoritative maxRaiseTo for all-in even when the active op
   assert.equal(JSON.stringify(harness.actPayloads[0]), JSON.stringify({ handId: 'hand-all-in', action: 'RAISE', amount: 100 }));
 });
 
-function paidEntry(buyIn = 100){
+function paidEntry(buyIn = 100, createdAt = 1_700_000_000_000){
   return {
+    tableAccess: { tableId: 'table-1', allowed: true, buyIn },
     search: '?tableId=table-1&seatNo=4&joinIntent=decision',
-    sessionStorageEntries: { 'poker:joinIntent': JSON.stringify({ id: 'decision', userId: 'user-1', tableId: 'table-1', buyIn }) }
+    sessionStorageEntries: { 'poker:joinIntent': JSON.stringify({ id: 'decision', userId: 'user-1', tableId: 'table-1', buyIn, createdAt }) }
   };
 }
 
-async function startPaidTable(options){
+async function startPaidTable(options, beforeConnect){
   const wire = { frames: [] };
   const h = createHarness({ ...options, wire });
   async function connect(){
+    await waitFor(() => wire.socket && wire.socket.readyState === 0);
     wire.socket.open();
     wire.socket.message({ type: 'helloAck', payload: { version: '1.0' } });
     await h.flush();
@@ -3886,9 +3891,10 @@ async function startPaidTable(options){
   }
   h.fireDomContentLoaded();
   await h.flush();
+  if (beforeConnect) await beforeConnect(h, wire);
   await connect();
   return {
-    h,
+    h, connect,
     commands: () => wire.frames.filter(f => f.type === 'join' || f.type === 'rebuy'),
     async send(type, payload){ wire.socket.message({ type, payload }); await h.flush(); },
     async reconnect(){
@@ -3899,6 +3905,198 @@ async function startPaidTable(options){
       await connect();
     }
   };
+}
+
+function changeTableUser(h, id, event = 'SIGNED_IN'){
+  const token = 'aaa.' + Buffer.from(JSON.stringify({ sub: id })).toString('base64url') + '.zzz';
+  h.setAuthToken(token);
+  h.triggerAuthChange({ id }, { access_token: token }, event);
+}
+
+for (const interruption of ['failed', 'denied', 'offline', 'superseded', 'pagehide', 'expired', 'reload', 'back_forward']){
+  test('paid controller invalidates the first access attempt on ' + interruption, async () => {
+    let attempts = 0, release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const navigation = ['reload', 'back_forward'].includes(interruption) ? interruption : 'navigate';
+    const { h, commands, send } = await startPaidTable({
+      ...paidEntry(), navigation, authUser: { id: 'user-1' },
+      fetch: async url => {
+        assert.match(url, /poker-progression/);
+        const first = ++attempts === 1;
+        if (first && interruption === 'failed') throw new Error('unreachable');
+        if (first && interruption !== 'denied') await gate;
+        const allowed = !(first && interruption === 'denied');
+        return { ok: true, json: async () => ({ tableAccess: { tableId: 'table-1', buyIn: 100, allowed } }) };
+      }
+    }, async (client, wire) => {
+      await client.flush();
+      assert.equal(attempts, 1);
+      assert.equal(wire.socket, undefined);
+      if (['failed', 'denied', 'superseded'].includes(interruption)){
+        changeTableUser(client, 'user-1', 'TOKEN_REFRESHED');
+        await client.flush();
+      }
+      if (interruption === 'offline'){
+        client.fireWindowEvent('offline');
+        client.fireWindowEvent('online');
+      }
+      if (interruption === 'pagehide') client.fireWindowEvent('pagehide');
+      if (interruption === 'expired') client.advanceTime(31000);
+      release();
+      await client.flush();
+    });
+    await send('stateSnapshot', {
+      tableId: 'table-1', stateVersion: 1, you: { seat: null },
+      table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
+    });
+    assert.deepEqual(commands(), []);
+    assert.equal(h.getSessionStorage('poker:joinIntent'), null);
+    h.elements.pokerV2JoinBtn.click();
+    await h.flush();
+    assert.deepEqual(commands().map(f => f.payload.buyIn), [100]);
+  });
+}
+
+function playerFrame(id, busted){
+  const seat = busted ? { status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true } : { status: 'ACTIVE', stack: 500, canRebuy: false };
+  return JSON.parse(JSON.stringify(autoRebuySnapshot(seat).payload).replaceAll('user-1', id));
+}
+
+test('paid controller cancels entry while waiting for a missing token', async () => {
+  const { h, send, commands } = await startPaidTable({
+    ...paidEntry(), authUser: { id: 'user-1' }, token: null
+  }, async (client, wire) => {
+    await client.flush();
+    assert.equal(wire.socket, undefined);
+    changeTableUser(client, 'user-1', 'TOKEN_REFRESHED');
+  });
+  await send('stateSnapshot', {
+    tableId: 'table-1', stateVersion: 1, you: { seat: null },
+    table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
+  });
+  assert.deepEqual(commands(), []);
+  assert.equal(h.elements.pokerV2JoinBtn.disabled, false);
+});
+
+test('paid controller ignores old credentials supplied with a new account', async () => {
+  const h = createHarness({ ...paidEntry(), authUser: { id: 'user-1' } });
+  h.fireDomContentLoaded();
+  await waitFor(() => h.getCreateCount() === 1);
+  assert.equal(h.getCreateCount(), 1);
+  h.triggerAuthChange({ id: 'user-2' });
+  await h.flush();
+  h.tickIntervals();
+  await h.flush();
+  assert.equal(h.getDestroyCount(), 1);
+  assert.equal(h.getCreateCount(), 1, 'a stale token cannot restart the previous session');
+  changeTableUser(h, 'user-2', 'TOKEN_REFRESHED');
+  await waitFor(() => h.getCreateCount() === 2);
+  assert.equal(h.getCreateCount(), 2);
+  sendInitialTableSnapshot(h, { buyIn: 100 });
+  await h.flush();
+  assert.deepEqual(h.joinPayloads, []);
+});
+
+test('paid controller resets cached wallet credentials before reading the next account', async () => {
+  const readers = [];
+  const { h, connect, send, commands } = await startPaidTable({
+    authUser: { id: 'user-1' }, loadChips: true,
+    fetch: async (url, opts) => {
+      const owner = JSON.parse(Buffer.from(opts.headers.Authorization.split('.')[1], 'base64url')).sub;
+      const access = url.includes('poker-progression');
+      if (!access) readers.push(owner);
+      const data = access ? { tableAccess: { tableId: 'table-1', buyIn: 500, allowed: true } }
+        : url.includes('chips-balance') ? { balance: owner === 'user-1' ? 731 : 245 } : { poker: { inPoker: false } };
+      return { ok: true, status: 200, json: async () => data };
+    }
+  });
+  const balance = h.elements.pokerV2RebuyBalance;
+  await send('stateSnapshot', playerFrame('user-1', true));
+  await waitFor(() => /731/.test(balance.textContent));
+  assert.match(balance.textContent, /731/);
+  readers.length = 0;
+  changeTableUser(h, 'user-2');
+  await h.flush();
+  await connect();
+  await send('stateSnapshot', playerFrame('user-2', true));
+  await waitFor(() => /245/.test(balance.textContent));
+  assert.ok(readers.length && readers.every(id => id === 'user-2'));
+  assert.match(balance.textContent, /245/);
+  assert.deepEqual(commands(), []);
+});
+
+test('paid controller cannot use the previous owner’s automatic rebuy confirmation', async () => {
+  const { h, connect, send, commands } = await startPaidTable({ authUser: { id: 'user-1' } });
+  await send('stateSnapshot', playerFrame('user-1', false));
+  h.elements.pokerAutoRebuyPreference.click();
+  assert.equal(h.elements.pokerV2AutoRebuyConfirmModal.hidden, false);
+  changeTableUser(h, 'user-2');
+  assert.equal(h.elements.pokerV2AutoRebuyConfirmModal.hidden, true, 'invalidate before resolving the new token');
+  await h.flush();
+  await connect();
+  await send('stateSnapshot', playerFrame('user-2', true));
+  h.elements.pokerV2AutoRebuyConfirmYes.click();
+  await h.flush();
+  const key = 'kcswh:poker-auto-rebuy:v1:user-2';
+  assert.equal(h.getLocalStorage(key), null);
+  assert.deepEqual(commands(), []);
+  h.elements.pokerAutoRebuyPreference.click();
+  h.elements.pokerV2AutoRebuyConfirmYes.click();
+  await h.flush();
+  assert.equal(JSON.parse(h.getLocalStorage(key)).enabled, true);
+  assert.deepEqual(commands().map(f => f.payload.amount), [500]);
+});
+
+for (const previous of ['visible', 'late', 'late failure']){
+  test('rebuy balance is private after switching accounts with a ' + previous + ' response', async () => {
+    const reads = new Map();
+    let owner = 'user-1';
+    const chips = {
+      fetchBalance(){
+        if (!reads.has(owner)){
+          const entry = {};
+          entry.promise = new Promise((resolve, reject) => {
+            entry.resolve = resolve;
+            entry.reject = reject;
+          });
+          reads.set(owner, entry);
+        }
+        return reads.get(owner).promise;
+      },
+      fetchPokerProjection: async () => ({ inPoker: false })
+    };
+    const { h, connect, send, commands } = await startPaidTable({ authUser: { id: 'user-1' }, chips });
+    const balance = h.elements.pokerV2RebuyBalance;
+    await send('stateSnapshot', playerFrame('user-1', true));
+    const a = reads.get(owner);
+    if (previous === 'visible'){
+      a.resolve({ balance: 731 });
+      await h.flush();
+      assert.match(balance.textContent, /731/);
+    }
+    h.elements.pokerV2RebuyWatchBtn.click();
+    owner = 'user-2';
+    changeTableUser(h, owner);
+    assert.doesNotMatch(balance.textContent, /731/);
+    assert.doesNotMatch(h.elements.pokerAccountHud.textContent, /731/);
+    await h.flush();
+    await connect();
+    await send('stateSnapshot', playerFrame('user-2', true));
+    assert.equal(h.elements.pokerV2RebuyPanel.hidden, false);
+    const b = reads.get(owner);
+    assert.ok(b, 'the previous owner cannot block a new read');
+    if (previous === 'late') a.resolve({ balance: 731 });
+    await h.flush();
+    assert.doesNotMatch(balance.textContent, /731/);
+    await send('table_state', { ...playerFrame('user-2', true), stateVersion: 2 });
+    b.resolve({ balance: 245 });
+    await h.flush();
+    if (previous === 'late failure') a.reject(new Error('late'));
+    await h.flush();
+    assert.match(balance.textContent, /245/);
+    assert.match(h.elements.pokerAccountHud.textContent, /245/);
+    assert.deepEqual(commands(), []);
+  });
 }
 
 for (const outcome of ['unknown-empty', 'unknown-seated', 'accepted', 'table_full']){
@@ -4007,7 +4205,7 @@ test('saved rebuy during all-in cannot block or fund the next bust', async () =>
 
 test('paid table entry rejects mismatched stake, owner, stale intent and a conflicting stored JOIN', async () => {
   for (const mode of ['price', 'unknown price', 'account', 'table', 'expired', 'missing', 'pending', 'same pending', 'match']){
-    const record = { id: 'decision', userId: 'user-1', tableId: 'table-1', buyIn: 100 };
+    const record = { id: 'decision', userId: 'user-1', tableId: 'table-1', buyIn: 100, createdAt: 1_700_000_000_000 };
     if (mode === 'account') record.userId = 'user-2';
     if (mode === 'table') record.tableId = 'table-2';
     if (mode === 'expired') record.id = 'different';
@@ -4040,10 +4238,7 @@ test('paid table entry rejects mismatched stake, owner, stale intent and a confl
 
 test('a paid table selection is consumed once a seat exists or the join succeeds', async () => {
   for (const alreadySeated of [true, false]){
-    const h = createHarness({
-      search: '?tableId=table-1&joinIntent=decision',
-      sessionStorageEntries: { 'poker:joinIntent': JSON.stringify({ id: 'decision', userId: 'user-1', tableId: 'table-1', buyIn: 500 }) }
-    });
+    const h = createHarness(paidEntry(500));
     h.fireDomContentLoaded();
     await h.flush();
     const ws = h.getCreateOptions();

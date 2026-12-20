@@ -1014,6 +1014,7 @@ test('paid lobby entry binds the selected stake to the owner, with no purchase f
         : { ok: true, tableId: 'dest', seatNo: 3, alreadySeated: mode === 'already-seated' } })
     });
     await new Promise(resolve => setImmediate(resolve));
+    const beforeClick = Date.now();
     h.elements[mode === 'solo' ? 'pokerSinglePlay' : 'pokerQuickSeat'].click();
     await new Promise(resolve => setImmediate(resolve));
     const query = new URL(h.getLocationHref(), 'https://local/').searchParams;
@@ -1026,7 +1027,9 @@ test('paid lobby entry binds the selected stake to the owner, with no purchase f
     } else {
       assert.equal(query.has('autoJoin'), false, 'a legacy client must not bypass the stake check');
       assert.ok(query.get('joinIntent'));
-      assert.deepEqual(JSON.parse(record), { id: query.get('joinIntent'), userId: 'A', tableId: 'dest', buyIn: 100 });
+      const { createdAt, ...decision } = JSON.parse(record);
+      assert.ok(createdAt >= beforeClick && createdAt <= Date.now());
+      assert.deepEqual(decision, { id: query.get('joinIntent'), userId: 'A', tableId: 'dest', buyIn: 100 });
       assert.equal(record.includes(lobbyToken('A')), false);
     }
   }

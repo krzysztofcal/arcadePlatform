@@ -325,6 +325,20 @@ function createClient(fetchImpl, options){
   assert.equal(fetchCallsC, 1, 'request must be sent when there is no UI context');
   assert.deepEqual(authHeadersC, ['Bearer raw-arbitrary-token']);
   assert.equal(resultC.balance, 555);
+
+  // The table has no UserUiState. Its own authenticated owner still pins both reads.
+  let attempts = 0;
+  const table = createClient(async () => {
+    attempts++;
+    table.setToken(fakeJwt('other-user'));
+    return { status: 401, ok: false, async json(){ return {}; } };
+  });
+  table.setContext(null);
+  table.setToken(fakeJwt('table-user'));
+  await assert.rejects(table.client.fetchBalance('table-user'), { code: 'not_authenticated' });
+  await assert.rejects(table.client.fetchBalance('table-user'), { code: 'not_authenticated' });
+  await assert.rejects(table.client.fetchPokerProjection('table-user'), { code: 'not_authenticated' });
+  assert.equal(attempts, 1, 'do not fetch a different account after a 401 or on a new read');
 }
 
 {
