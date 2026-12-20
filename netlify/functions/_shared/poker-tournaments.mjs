@@ -762,19 +762,22 @@ function assignSeats(rows, capacity) {
   });
 }
 
-// All tournament prices debit the NORMAL 500 bankroll. Ask once per table, before locking
-// the bankroll ourselves (the shared refill function locks GENESIS first).
+async function entrantsCanPlayWithBots(tx, userIds) {
+  const access = await readPokerAccessSnapshots(tx, { userIds });
+  return userIds.every(id => {
+    const snapshot = access.get(id);
+    return snapshot?.schemaBacked && ["NORMAL", "SLOW"].includes(snapshot.effectiveClass);
+  });
+}
+
+// Cash terminal close can hold this bankroll while paying an entrant. Never hold a
+// wallet while the SQL core waits on GENESIS or the pool. Its refill is provisional
+// until we own the wallets and have checked a fresh access snapshot.
 async function checkBotFunding(tx, people, botEntries, entryCh) {
   const requiredDebitCh = botEntries.length * entryCh;
   const userIds = people.map(person => person.user_id);
-  await reserveTournamentAccounts(tx, userIds, { funding: true });
-  const access = await readPokerAccessSnapshots(tx, { userIds });
-  for (const id of userIds) {
-    const snapshot = access.get(id);
-    if (!snapshot?.schemaBacked || !["NORMAL", "SLOW"].includes(snapshot.effectiveClass)) {
-      return { status: "access_restricted", requiredDebitCh, covered: false };
-    }
-  }
+  const restricted = { status: "access_restricted", requiredDebitCh, covered: false };
+  if (!await entrantsCanPlayWithBots(tx, userIds)) return restricted;
   let status;
   try {
     const result = await attemptDemandRefill({
@@ -790,7 +793,11 @@ async function checkBotFunding(tx, people, botEntries, entryCh) {
   const [bank] = await tx.unsafe(
     "select balance from public.chips_accounts where system_key = $1 and account_type = 'SYSTEM' and status = 'active' for update nowait",
     [BOT_BANKROLL_KEY]);
-  return { status, requiredDebitCh, covered: Number(bank?.balance) >= requiredDebitCh };
+  const covered = Number(bank?.balance) >= requiredDebitCh;
+  if (!covered) return { status, requiredDebitCh, covered };
+  await reserveTournamentAccounts(tx, userIds, { funding: true });
+  if (!await entrantsCanPlayWithBots(tx, userIds)) return restricted;
+  return { status, requiredDebitCh, covered };
 }
 
 // Starts one tournament as a single transaction: bot entries funded from the bot bankroll, seats and start stacks

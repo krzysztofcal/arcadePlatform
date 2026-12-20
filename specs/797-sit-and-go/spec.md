@@ -91,7 +91,7 @@ About a minute before the start, players in the Poker lobby or the Arcade Hub se
 
 ## Bot funding at start (Classic, Special and calendar events)
 
-Before funding bots, recheck every entrant's current access under a wallet lock. If any entrant is restricted or has unknown access, cancel that table and refund its players without funding bots. A busy wallet defers the start to a later sweep within the normal grace period.
+Check every entrant's access before requesting funds, without locking wallets. Reserve the bot funds first so a cash table closing with the same player can finish paying them. While holding the bankroll, try to lock the entire roster without waiting and check access again before seating bots. A busy wallet rolls back the whole start, including any provisional refill, and defers it to a later sweep within the normal grace period. Restricted or unknown access at either check cancels that table and refunds its players without retaining any refill or bot entries.
 
 Each eligible table with at least one person and a vacant seat makes one demand against the existing NORMAL 500 bankroll. The demand covers all vacant seats at the published tournament price. The cash policy determines the refill threshold, amount and hourly allowance. Each start can use at most one refill. If the locked active balance still falls short, release funding locks before cancelling that table and refunding its players once. A failed start rolls back the refill and all bot entries together. Empty and all-human tables require no bot funding.
 

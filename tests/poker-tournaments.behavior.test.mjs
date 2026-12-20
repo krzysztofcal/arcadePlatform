@@ -468,6 +468,63 @@ test("tournament refill rechecks every entrant after registration before it can 
   assert.equal((await f.db.query("select id from poker_tables")).rows.length, 0);
 });
 
+test("tournament refill reserves the bankroll before wallets and rolls back a busy start", async ctx => {
+  const f = await fixture();
+  ctx.after(() => f.db.close());
+  await installTournamentRefill(f.db);
+  await f.db.exec("update chips_accounts set balance=0 where system_key='POKER_BOT_BANKROLL'");
+  const { id } = await dueTournament(f, 1);
+  const start = tx => startTournament(tx, { tournamentId: id, ...startDeps }, f.deps);
+  await assert.rejects(f.run(async tx => {
+    const unsafe = tx.unsafe;
+    tx.unsafe = async (q, args) => {
+      if (/chips_accounts/i.test(q) && /for update nowait/i.test(q) && Array.isArray(args[0])) {
+        // Terminal cash-out can already own this bankroll and need this same wallet.
+        // Neither the SQL refill nor its balance check may still be pending here.
+        const [bank] = await unsafe("select balance from chips_accounts where system_key='POKER_BOT_BANKROLL'");
+        assert.equal(Number(bank.balance), 10000);
+        throw Object.assign(new Error("wallet busy"), { code: "55P03" });
+      }
+      return unsafe(q, args);
+    };
+    return start(tx);
+  }), { code: "55P03" });
+  assert.equal(await f.bal("POKER_BOT_BANKROLL"), 0);
+  assert.equal(await f.bal(escrowKey(id)), 100);
+  assert.deepEqual((await f.db.query("select id from chips_transactions")).rows, []);
+  assert.equal((await f.run(start)).started, true);
+  assert.equal(await f.bal("POKER_BOT_BANKROLL"), 9500);
+  assert.equal(await f.bal(escrowKey(id)), 600);
+  assert.equal((await f.db.query("select id from chips_transactions where tx_type='MINT'")).rows.length, 1);
+});
+
+test("a restriction observed after the refill decision rolls it back before refunding", async ctx => {
+  const f = await fixture();
+  ctx.after(() => f.db.close());
+  await installTournamentRefill(f.db);
+  await f.db.exec("update chips_accounts set balance=0 where system_key='POKER_BOT_BANKROLL'");
+  const { id } = await dueTournament(f, 2);
+  const result = await f.run(async tx => {
+    const unsafe = tx.unsafe;
+    tx.unsafe = async (q, args) => {
+      const rows = await unsafe(q, args);
+      if (q.includes("poker_bot_pool_refill_demand(")) {
+        assert.equal(rows[0].result.status, "refilled");
+        // Emulate the new snapshot a concurrent access override would make visible.
+        await unsafe("update chips_accounts set poker_access_override='FORCE_RESTRICTED' where user_id=$1", [U(2)]);
+      }
+      return rows;
+    };
+    return startTournament(tx, { tournamentId: id, ...startDeps }, f.deps);
+  });
+  assert.equal(result.reason, "access_restricted");
+  assert.equal(await f.bal("POKER_BOT_BANKROLL"), 0);
+  assert.equal(await f.bal(escrowKey(id)), 0);
+  assert.equal(await f.bal(U(1)), 1000);
+  assert.equal(await f.bal(U(2)), 1000);
+  assert.deepEqual((await f.db.query("select id from chips_transactions")).rows, []);
+});
+
 test("tournament refill releases funding locks and reserves the full refund roster before posting", async ctx => {
   const f = await fixture();
   ctx.after(() => f.db.close());
@@ -492,7 +549,7 @@ test("tournament refill releases funding locks and reserves the full refund rost
     };
     return start(tx, { postTransaction: async input => {
       assert.equal(input.txType, "TOURNAMENT_REFUND");
-      assert.deepEqual(reservations, [[U(1), U(2)], [U(1), U(2)]]);
+      assert.deepEqual(reservations, [[U(1), U(2)]]);
       return f.deps.postTransaction(input);
     } });
   });
