@@ -45,6 +45,7 @@
 .account-form__link{background:transparent;border:0;color:var(--ac);font-size:14px;font-weight:700;cursor:pointer;text-align:center;padding:6px;}
 .account-google{height:46px;border-radius:14px;border:1px solid var(--bd);background:var(--sf);color:var(--tx);font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center;gap:10px;cursor:pointer;}
 .account-google[hidden]{display:none!important;}
+.account-google:disabled{opacity:.65;cursor:wait;}
 .account-google svg{width:20px;height:20px;flex:0 0 20px;}
 .account-google-divider{display:flex;align-items:center;gap:12px;margin:8px 0;color:var(--mu);font-size:13px;}
 .account-google-divider[hidden]{display:none!important;}

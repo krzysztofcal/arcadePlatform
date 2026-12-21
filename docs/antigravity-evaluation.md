@@ -514,3 +514,7 @@ than retrying indefinitely.
 - Attempt 1, agy 1.6.1 implementation (T001–T006), on the critical path. CLI wall time 9 min (measured). Accepted, partial: first pass usable; targeted tests (98) and actionlint passed; existing tests only gained injected `switch=true` dependencies, no assertions changed.
 - Coordinator rework (measured in diff): OWNER approval and Environment protection verified through the GitHub API before any SQL (pattern from DB Stage Apply) with tests; runbook rollout order, revision lookup and Session pooler note.
 - Worker tokens (CLI-reported): input 687,737, output 73,030, thinking 39,674 (included in total), total 760,767, cache read 9,884,079. Coordinator tokens unknown; coordinator verification about 30 min (estimate). Net savings unmeasured.
+
+### 2026-12-21 · #1645 sign in with GitHub · Claude Code coordinator
+- Attempt 1, agy 1.6.1 implementation (T002–T004), on the critical path. CLI wall time 3 min (measured). Accepted on first pass: shared browser-OAuth helper keeps the Google path's behaviour (adds a single-provider check), tests extend the existing harness without changing assertions.
+- Coordinator review only, no rework. Worker and coordinator tokens unknown (not reported by this run). Net savings unmeasured.
