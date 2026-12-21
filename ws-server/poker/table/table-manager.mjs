@@ -1232,10 +1232,12 @@ export function createTableManager({
       throw new Error(`blind_runout_failed:${error.message}`, { cause: error });
     }
     const stateVersion = before.version + 1;
+    const requiresWrite = Boolean(tournamentTableInfo(tableId));
     return {
       nextState, stateVersion,
       commit(receipt) {
-        if (!receipt.skipped && receipt.newVersion !== stateVersion) return false;
+        // Guest and in-memory cash tables can play without a writer. A tournament cannot.
+        if (receipt?.ok !== true || (receipt.skipped ? requiresWrite : receipt.newVersion !== stateVersion)) return false;
         if (tables.get(tableId) !== table || table.coreState !== before || mutationBlockedTableIds.has(tableId)) return false;
         table.blindRetry = null;
         table.coreState = { ...before, pokerState: nextState, version: stateVersion };

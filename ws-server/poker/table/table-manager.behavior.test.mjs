@@ -8,6 +8,7 @@ import { __testOnly, createTableManager as createRuntimeTableManager } from "./t
 import { buildStateSnapshotPayload } from "../read-model/state-snapshot.mjs";
 import { handleTurnTimeoutCommand } from "../handlers/turn-timeout.mjs";
 import { adaptPersistedBootstrap } from "../bootstrap/persisted-bootstrap-adapter.mjs";
+import { stampTurnDeadline } from "../shared/poker-turn-timeout.mjs";
 import { createPersistedStateWriter } from "../persistence/persisted-state-writer.mjs";
 import { registerTournamentTable, unregisterTournamentTable, setTournamentHandRecorder, tournamentHandRecorder } from "../runtime/tournament-registry.mjs";
 import { isNewHandsHoldActive, isWsDrainActive, summarizeRestartFinancials } from "../runtime/new-hands-hold.mjs";
@@ -53,19 +54,18 @@ function headsUpBlinds({ small, big, legacy = false, bot = false }) {
     members: [{ userId: "a", seat: 1 }, { userId: "b", seat: 2 }],
     seatDetailsByUserId: { a: { isBot: bot }, b: { isBot: !bot } }
   };
-  const hand = __testOnly.buildNextHandStateFromSettled({
+  const hand = stampTurnDeadline(__testOnly.buildNextHandStateFromSettled({
     tableId, coreState, nextVersion: coreState.version, stakes: { sb: 300, bb: 600 },
     settledState: { phase: "SETTLED", dealerSeatNo: 2, stacks: { a: small, b: big } }
-  });
+  }), 10, 20000);
+  const { deck, holeCardsByUserId, ...persisted } = structuredClone(hand);
   if (legacy) {
     // Older WS persisted a turn for the all-in small blind. Private cards are not in poker_state.
-    delete hand.holeCardsByUserId;
-    delete hand.deck;
-    Object.assign(hand, { turnUserId: "a", turnStartedAt: 10, turnDeadlineAt: 20010 });
+    Object.assign(persisted, { turnUserId: "a", turnStartedAt: 10, turnDeadlineAt: 20010 });
   }
   const rows = {
     tableId, tableRow: { id: tableId, max_players: 6 },
-    stateRow: { version: coreState.version, state: hand },
+    stateRow: { version: coreState.version, state: persisted },
     seatRows: [
       { user_id: "a", seat_no: 1, status: "ACTIVE", stack: small, is_bot: bot },
       { user_id: "b", seat_no: 2, status: "ACTIVE", stack: big, is_bot: !bot }
@@ -77,43 +77,109 @@ function headsUpBlinds({ small, big, legacy = false, bot = false }) {
   return { manager, tableId, hand, rows };
 }
 
+// The adapter adds bot metadata to seats from SQL. Compare all hand data and seat identities.
+function comparableHand(state) {
+  return { ...state, seats: state.seats.map(({ userId, seatNo }) => ({ userId, seatNo })) };
+}
+
+function restartAtBlinds(rows, hand) {
+  const restored = adaptPersistedBootstrap(structuredClone(rows));
+  assert.equal(restored.ok, true, restored.message);
+  const manager = createTableManager();
+  const { tableId } = rows;
+  assert.equal(manager.restoreTableFromPersisted(tableId, restored.table).ok, true);
+  assert.equal(manager.bootstrapHand(tableId, { nowMs: 20000 }).bootstrap, "already_live");
+  assert.equal(manager.persistedStateVersion(tableId), 398);
+  const resumed = manager.persistedPokerState(tableId);
+  assert.deepEqual(comparableHand(resumed), hand);
+  return manager;
+}
+
 for (const options of [
-  { small: 150, big: 8850 }, { small: 300, big: 8700 }, { small: 150, big: 8850, legacy: true },
-  { small: 150, big: 8850, legacy: true, bot: true }, { small: 300, big: 600 }, { small: 8700, big: 300 }
+  { small: 150, big: 8850 }, { small: 300, big: 8700 }, { small: 150, big: 8850, bot: true },
+  { small: 300, big: 600 }, { small: 8700, big: 300 }, { small: 8850, big: 150 }
 ]) {
   test(`all-in blinds run out once without a player action ${JSON.stringify(options)}`, async () => {
-    const { manager, tableId, hand } = headsUpBlinds(options);
-    if (!options.legacy) assert.equal(hand.turnUserId, null);
-    assert.equal(manager.persistedPokerState(tableId).turnUserId, null);
-    const nowMs = 100;
-    const [due] = manager.listDueTurnTimeouts({ nowMs });
-    assert.equal(due?.isBotTurn, false);
-    const writes = [];
-    const run = () => handleTurnTimeoutCommand({
-      tableId, nowMs, tableManager: manager, broadcastStateSnapshots() {},
-      persistMutatedState: async args => {
-        assert.equal(manager.persistedPokerState(tableId).phase, "PREFLOP");
-        assert.equal(args.nextStateOverride.phase, "SETTLED");
-        writes.push(args);
-        return { ok: true, newVersion: 399 };
-      }
-    });
-    assert.equal((await run()).changed, true);
-    const state = manager.persistedPokerState(tableId);
-    assert.equal(state.phase, "SETTLED");
-    assert.equal(state.handSettlement.handId, hand.handId);
-    assert.equal(state.community.length, 5);
-    assert.equal(state.stacks.a + state.stacks.b, options.small + options.big);
-    assert.ok(state.stacks.b >= options.big - Math.min(options.small, 600));
-    assert.equal(state.potTotal, 0);
-    assert.equal(manager.persistedStateVersion(tableId), 399);
-    assert.deepEqual(state.missedTurnsByUserId, hand.missedTurnsByUserId);
-    assert.equal((await run()).changed, false);
-    assert.equal(writes.length, 1);
-    assert.equal(writes[0].expectedVersion, 398);
-    assert.equal(writes[0].acceptedActionAudit, null);
+    const { manager, tableId, hand, rows } = headsUpBlinds(options);
+    assert.equal(hand.turnUserId, null);
+    const continuous = await runout(manager);
+    const restarted = await runout(restartAtBlinds(rows, hand));
+    assert.deepEqual(comparableHand(restarted), continuous);
+    Object.assign(rows.stateRow.state, { turnUserId: "a", turnStartedAt: 10, turnDeadlineAt: 20010 });
+    const legacy = await runout(restartAtBlinds(rows, hand));
+    assert.deepEqual(legacy, restarted);
+
+    async function runout(manager) {
+      const nowMs = 30000;
+      const [due] = manager.listDueTurnTimeouts({ nowMs });
+      assert.equal(due?.isBotTurn, false);
+      const writes = [];
+      const run = () => handleTurnTimeoutCommand({
+        tableId, nowMs, tableManager: manager, broadcastStateSnapshots() {},
+        persistMutatedState: async args => {
+          assert.equal(manager.persistedPokerState(tableId).phase, "PREFLOP");
+          assert.equal(args.nextStateOverride.phase, "SETTLED");
+          writes.push(args);
+          return { ok: true, newVersion: 399 };
+        }
+      });
+      assert.equal((await run()).changed, true);
+      const state = manager.persistedPokerState(tableId);
+      assert.equal(state.phase, "SETTLED");
+      assert.equal(state.handSettlement.handId, hand.handId);
+      assert.equal(state.community.length, 5);
+      assert.equal(state.stacks.a + state.stacks.b, options.small + options.big);
+      assert.ok(state.stacks.b >= options.big - Math.min(options.small, 600));
+      assert.equal(state.potTotal, 0);
+      assert.equal(manager.persistedStateVersion(tableId), 399);
+      assert.deepEqual(state.missedTurnsByUserId, hand.missedTurnsByUserId);
+      assert.equal((await run()).changed, false);
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].expectedVersion, 398);
+      assert.equal(writes[0].acceptedActionAudit, null);
+      assert.equal(writes[0].mutationKind, "blind_runout");
+      const { a, b } = hand.contributionsByUserId;
+      const pots = state.showdown.potsAwarded.map(pot => [pot.amount, pot.returnUserId]);
+      assert.deepEqual(pots, [[2 * Math.min(a, b), undefined],
+        ...(a === b ? [] : [[Math.abs(a - b), a > b ? "a" : "b"]])]);
+      return state;
+    }
   });
 }
+
+test("450/8550 and a short big blind above the small blind retain the decision, deadline and deal", () => {
+  for (const [small, big] of [[450, 8550], [8500, 500]]) {
+    const { manager, tableId, hand, rows } = headsUpBlinds({ small, big });
+    const restarted = restartAtBlinds(rows, hand);
+    const play = table => {
+      assert.deepEqual(table.listDueTurnTimeouts({ nowMs: 20009 }), []);
+      assert.equal(table.listDueTurnTimeouts({ nowMs: 20010 })[0].turnUserId, "a");
+      const call = table.applyAction({ tableId, handId: hand.handId, requestId: "call",
+        userId: "a", action: "CALL", nowMs: 20009, nowIso: new Date(20009).toISOString() });
+      assert.equal(call.accepted, true);
+      assert.equal(call.stateVersion, 399);
+      const state = table.persistedPokerState(tableId);
+      assert.equal(state.phase, "SETTLED");
+      assert.deepEqual(state.contributionsByUserId, { a: Math.min(small, big), b: Math.min(600, big) });
+      return comparableHand(state);
+    };
+    assert.deepEqual(play(restarted), play(manager));
+  }
+});
+
+test("a skipped write cannot confirm a tournament blind runout", async t => {
+  const { manager, tableId } = headsUpBlinds({ small: 300, big: 8700, legacy: true });
+  registerTournamentTable(tableId, { state: "RUNNING", tournamentId: "tour" });
+  t.after(() => unregisterTournamentTable(tableId));
+  const result = await handleTurnTimeoutCommand({
+    tableId, nowMs: 30000, tableManager: manager, broadcastStateSnapshots: assert.fail,
+    persistMutatedState: async () => ({ ok: true, skipped: true }),
+    restoreTableFromPersisted: async () => ({ ok: false })
+  });
+  assert.equal(result.ok, false);
+  assert.equal(manager.persistedStateVersion(tableId), 398);
+  assert.equal(manager.persistedPokerState(tableId).phase, "PREFLOP");
+});
 
 test("a failed blind runout write cannot publish an uncommitted showdown", async () => {
   const { manager, tableId, rows } = headsUpBlinds({ small: 150, big: 8850, legacy: true });
