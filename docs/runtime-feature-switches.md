@@ -59,7 +59,7 @@ existing ruleset (changes to the workflow and script need a reviewed PR).
       echo "$env_name exists: verifying without changes"
     elif grep -q 'HTTP 404' <<<"$out"; then
       gh api -X PUT "$endpoint" --input - >/dev/null <<JSON
-{"can_admins_bypass":false,"reviewers":[{"type":"User","id":$owner_id}],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
+{"can_admins_bypass":false,"prevent_self_review":false,"reviewers":[{"type":"User","id":$owner_id}],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
 JSON
       gh api -X POST "$endpoint/deployment-branch-policies" -f name=main -f type=branch >/dev/null
     else
@@ -69,13 +69,16 @@ JSON
       .can_admins_bypass == false and
       .deployment_branch_policy.custom_branch_policies == true and
       .deployment_branch_policy.protected_branches == false and
-      ([.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login] == ["krzysztofcal"])' >/dev/null
+      ([.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login] == ["krzysztofcal"]) and
+      ([.protection_rules[] | select(.type == "required_reviewers") | .prevent_self_review] == [false])' >/dev/null || {
+      echo "$env_name protection differs (needs: only reviewer krzysztofcal, self-review allowed, no admin bypass); fix it in Settings, then rerun"; exit 1; }
     gh api "$endpoint/deployment-branch-policies" | jq -e '
       .total_count == 1 and ([.branch_policies[] | [.type,.name]] == [["branch","main"]])' >/dev/null
     existing=$(gh api --paginate "$endpoint/secrets?per_page=100" --jq '.secrets[].name')
     if [ -n "$existing" ]; then
-      printf 'Environment %s already has secret(s): %s\n' "$env_name" "$existing"
-      exit 1
+      # Rerunnable: a target finished earlier is verified above and kept as is; its secret is never overwritten.
+      printf 'Environment %s already has secret(s): %s (kept, skipping)\n' "$env_name" "$existing"
+      continue
     fi
     printf 'Paste FEATURE_SWITCH_DB_URL for %s (input hidden):\n' "$env_name"
     IFS= read -rs db_url

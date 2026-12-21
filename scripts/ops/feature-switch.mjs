@@ -92,7 +92,8 @@ export async function verifyOwnerApproval(request, read = github, env = process.
   check(policy?.name === name && policy.can_admins_bypass === false
     && policy.deployment_branch_policy?.custom_branch_policies === true
     && policy.deployment_branch_policy.protected_branches === false
-    && reviewers.length === 1 && Array.isArray(reviewers[0].reviewers) && reviewers[0].reviewers.length === 1
+    && reviewers.length === 1 && reviewers[0].prevent_self_review === false
+    && Array.isArray(reviewers[0].reviewers) && reviewers[0].reviewers.length === 1
     && reviewer?.type === "User" && reviewer.reviewer?.login === OWNER, "environment_protection_required");
   const branches = await read(`${endpoint}/deployment-branch-policies`);
   check(branches?.total_count === 1 && Array.isArray(branches.branch_policies) && branches.branch_policies.length === 1

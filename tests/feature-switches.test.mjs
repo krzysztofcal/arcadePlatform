@@ -553,7 +553,7 @@ test("verifyOwnerApproval requires a protected environment and the OWNER's appro
   const policy = {
     name: "feature-switch-production", can_admins_bypass: false,
     deployment_branch_policy: { custom_branch_policies: true, protected_branches: false },
-    protection_rules: [{ type: "required_reviewers", reviewers: [{ type: "User", reviewer: { login: "krzysztofcal" } }] }],
+    protection_rules: [{ type: "required_reviewers", prevent_self_review: false, reviewers: [{ type: "User", reviewer: { login: "krzysztofcal" } }] }],
   };
   const branches = { total_count: 1, branch_policies: [{ type: "branch", name: "main" }] };
   const approvals = [{ state: "approved", user: { login: "krzysztofcal" }, environments: [{ name: "feature-switch-production" }] }];
@@ -565,6 +565,7 @@ test("verifyOwnerApproval requires a protected environment and the OWNER's appro
   await verifyOwnerApproval(request, reader(), env);
   await assert.rejects(verifyOwnerApproval(request, reader({ policy: { ...policy, can_admins_bypass: true } }), env), /environment_protection_required/);
   await assert.rejects(verifyOwnerApproval(request, reader({ policy: { ...policy, protection_rules: [] } }), env), /environment_protection_required/);
+  await assert.rejects(verifyOwnerApproval(request, reader({ policy: { ...policy, protection_rules: [{ ...policy.protection_rules[0], prevent_self_review: true }] } }), env), /environment_protection_required/);
   await assert.rejects(verifyOwnerApproval(request, reader({ policy: { ...policy, protection_rules: [{ type: "required_reviewers", reviewers: [{ type: "User", reviewer: { login: "someone" } }] }] } }), env), /environment_protection_required/);
   await assert.rejects(verifyOwnerApproval(request, reader({ branches: { total_count: 2, branch_policies: [{ type: "branch", name: "main" }, { type: "branch", name: "dev" }] } }), env), /environment_branch_required/);
   await assert.rejects(verifyOwnerApproval(request, reader({ approvals: [] }), env), /owner_approval_required/);
