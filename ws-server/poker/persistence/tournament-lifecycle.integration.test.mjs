@@ -157,6 +157,10 @@ test("atomic tournament lifecycle on PostgreSQL", { timeout: 60000, skip: !proce
       await ctx.test(kind + " / " + mode, async () => {
         const { input } = await reset(db, kind);
         let calls = 0;
+        const recorded = [];
+        const attempt = writer(db, false, (event, data) => {
+          if (event === "ws_tournament_hand_recorded") recorded.push(data);
+        });
         setTournamentHandRecorder(async (tx, args) => {
           calls++;
           if (mode === "js") throw new Error("forced_js_error");
@@ -164,20 +168,22 @@ test("atomic tournament lifecycle on PostgreSQL", { timeout: 60000, skip: !proce
           if (mode === "null") return null;
           return recordTournamentSettledHand(tx, args);
         });
-        const first = await w.writeMutation(input);
+        const first = await attempt.writeMutation(input);
         assert.equal(calls, 1);
         if (mode !== "ok") {
           assert.equal(first.ok, false);
+          assert.deepEqual(recorded, []);
           assert.deepEqual(await effects(reader), untouched);
           setTournamentHandRecorder(recordTournamentSettledHand);
-          assert.ok((await w.writeMutation(input)).ok);
+          assert.ok((await attempt.writeMutation(input)).ok);
         } else assert.ok(first.ok);
         const after = await effects(reader);
         assert.deepEqual(after, { version: 399, audits: 1, places: kind === "timeout" ? 0 : 2,
           receipts: kind === "act" ? 1 : 0, status: kind === "timeout" ? "RUNNING" : "FINISHING" });
-        const retry = await w.writeMutation(input);
+        const retry = await attempt.writeMutation(input);
         assert.equal(kind === "act" ? retry.outcome : retry.alreadyApplied, kind === "act" ? "durable_replay" : true);
         assert.deepEqual(await effects(reader), after);
+        assert.deepEqual(recorded, [{ stillIn: kind === "timeout" ? 2 : 1, finished: kind !== "timeout" }]);
       });
     }
   }

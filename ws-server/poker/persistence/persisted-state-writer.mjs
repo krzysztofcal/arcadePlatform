@@ -278,6 +278,7 @@ export async function maybeWriteSettlementAudit({ tx, tableId, stateVersion, sta
   if (!insertedRows?.[0]?.id) {
     return { ok: true, skipped: true, alreadyApplied: true };
   }
+  let tournamentSummary;
   if (tournamentWrite) {
     const { t, entries } = tournamentWrite;
     const expected = settledHand({ rules: t.rules, entries, tableId, state, auditMeta });
@@ -288,13 +289,14 @@ export async function maybeWriteSettlementAudit({ tx, tableId, stateVersion, sta
     requireEvidence(result?.tournamentId === t.id && result.stillIn === expected.stillIn &&
       result.humansLeft === expected.humansLeft && result.finished === expected.finished &&
       result.placesWritten === expected.eliminated.length + (expected.finished ? expected.stillIn : 0));
+    tournamentSummary = { stillIn: expected.stillIn, finished: expected.finished };
   } else {
     requireEvidence(!isTournamentTable(tableId), "tournament_context_missing");
     klog("ws_hand_settlement_audit_written", { tableId, handId: auditMeta.handId, stateVersion, actionType: HAND_SETTLED_ACTION_TYPE });
   }
   // #798/#803: daily missions and achievements in one savepoint-protected SQL call; never fails the settlement.
   await recordSettledHandProgress({ tx, tableId, auditMeta, state, klog, tournament: !!tournamentWrite });
-  return { ok: true };
+  return tournamentSummary ? { ok: true, tournamentSummary } : { ok: true };
 }
 
 async function maybeWriteAcceptedActionAudit({ tx, tableId, stateVersion, state, auditAction, klog = () => {} }) {
@@ -786,6 +788,7 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
     demandRefillPoolClass = null,
   }) {
     let successfulHoleCardWrite = null;
+    let recordedHand = null;
     const result = await beginSql(async (tx) => {
       const persistedState = sanitizePersistedState(nextState);
       const holeCardState = normalizeJsonState(privateStateForHoleCards) || {};
@@ -948,7 +951,8 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
           const audit = await maybeWriteSettlementAudit({
             tx, tableId, stateVersion: newVersion, state: persistedState, klog, tournamentWrite
           });
-          requireEvidence(audit.ok && !audit.skipped, "tournament_audit_missing");
+          requireEvidence(audit.ok && !audit.skipped && audit.tournamentSummary, "tournament_audit_missing");
+          recordedHand = audit.tournamentSummary;
         } else if (!tournamentWrite) {
           try {
             const audit = await maybeWriteSettlementAudit({ tx, tableId, stateVersion: newVersion, state: persistedState, klog });
@@ -1081,6 +1085,10 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
       }
       return { ok: false, reason: "conflict", currentVersion: Number.isInteger(currentVersion) ? currentVersion : null };
     }, { env });
+    // Emit only after COMMIT. A logging failure cannot undo an accepted move.
+    if (result?.ok && recordedHand) {
+      try { klog("ws_tournament_hand_recorded", recordedHand); } catch { /* best effort */ }
+    }
     if (successfulHoleCardWrite) {
       holeCardAcknowledgementByTableId.set(tableId, successfulHoleCardWrite);
     }
