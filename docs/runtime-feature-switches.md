@@ -30,6 +30,8 @@ Readers fail closed, so code that reads a switch must never run against a databa
    XP leaderboard and Play sales turn off until the migration lands.
 3. Only then create the Environments below and use the workflow.
 
+**Status 2026-12-21:** `20261221150000_runtime_switches_v2.sql` is applied on Stage (DB Stage Apply) and on Production (identical SQL after OWNER GO, recorded as `runtime_switches_v2`). Both Environments are set up, and the Stage flip test passed (revisions 1→2→3). A later WWW release may ship the reader code.
+
 ## Reading the current state and revision
 
 The workflow needs the current `expected_revision`. Read it with

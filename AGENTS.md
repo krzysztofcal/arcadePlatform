@@ -120,7 +120,7 @@ ANTIGRAVITY_DELEGATION: enabled
    - ALWAYS use `klog(...)`
 
 6. **New user-facing features**
-   - Every new user-facing feature ships behind a runtime switch, default off on Production.
+   - Every new user-facing feature ships behind a runtime switch, default off on Production. See [Runtime feature switches](#runtime-feature-switches-mandatory-1324).
 
 ---
 
@@ -190,6 +190,44 @@ Testers and players update the Android app whenever they want, or never. Google 
 - The emergency version gate (`private.app_compat_policy.min_supported_version_code`, `netlify/functions/app-compat.mjs`) stays `NULL`. Only the OWNER sets it, after a GO, in an emergency such as a security bug that forces removal of an old path. It is never a routine update mechanism. The app fails open when offline or on any error.
 
 ---
+
+## Runtime feature switches (mandatory, #1324)
+
+Applies to Codex, Claude Code and Antigravity. The mechanism, workflow and OWNER commands are in [the runbook](docs/runtime-feature-switches.md). The code is mapped in `skills.md`.
+
+**When to use one.** Every new user-facing feature, and any existing one the OWNER wants to toggle without a release, sits behind a runtime switch. Never use a switch for:
+- financial fences, ledger or escrow logic, CH amounts,
+- authentication, the WS mint, account deletion, moderation or UGC safety,
+- emergency revocation.
+
+These keep their dedicated procedures. Game settings with their own table (Sit & Go, missions, achievements) keep their existing settings rows.
+
+**Adding a switch (one PR).**
+1. Write a new forward migration that extends the `private.feature_switches` name check and inserts the row with history `on conflict do nothing`. Use `enabled = false` for a new feature. Use `true` only to preserve the current behaviour of an existing one. Add a Production manifest entry.
+2. Add the name to `FEATURE_SWITCH_NAMES` in `netlify/functions/_shared/feature-switches.mjs` and to the `switch` choice list in `.github/workflows/feature-switch.yml`.
+3. Gate the feature server-side:
+   - The environment ceiling comes first, then `featureSwitches.isEnabled('<name>')`.
+   - Read the switch after authentication, so anonymous traffic never reaches the database.
+   - When the switch is off, give the same response as when the feature is disabled today.
+   - Fail closed.
+   - Never gate restore, payout, refund or deletion paths.
+4. Clients only read that server answer; they never read the switch directly.
+5. Add one fundamental test (off, on, ceiling wins) and the runbook table row.
+
+**Rollout order** (readers fail closed):
+1. Apply the migration on Stage with DB Stage Apply before merge, because every Deploy Preview uses Stage.
+2. Apply the identical Production equivalent after OWNER GO, before the WWW release that ships the code.
+3. Then enable the feature on Stage, and only later on Production.
+
+**Flipping a switch.**
+- Production flips need an explicit OWNER request or GO in the conversation. Stage flips need the task's Stage GO.
+- Read the current row and revision read-only (Supabase MCP for the target).
+- Dispatch with `ghx workflow run feature-switch.yml --ref main` and the exact inputs and confirmation `SWITCH <target> <switch> <enabled> <revision>`.
+- Give the OWNER the exact run ID, the target and the approval one-liner from the runbook. Never approve a run, rerun it or retry it.
+- After approval, verify the endpoint result within 30 s and the history row.
+- If the result says `outcome_unknown…` or `applied_but_report_failed…`, read the state before any further decision.
+
+**Code revert.** A revert removes the database gate. Before publishing it, apply the runbook's STOP rule to every switch that is `false`.
 
 ## 🏗️ Architecture Overview
 
