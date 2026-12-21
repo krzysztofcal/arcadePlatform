@@ -1082,7 +1082,9 @@ test("themed calendar uses local wall time, immutable rules, confirmed wins and 
     await assert.rejects(set([{ ...cup, zone: "Invalid/Zone" }]));
     await assert.rejects(set([{ ...cup, qualifyingDays: 0 }]));
     const prev = await f.setOpenSlot();
-    await f.db.query("update public.poker_tournaments set state='FINISHING', finished_at=now()-interval '1 day' where id=$1", [prev.id]);
+    // Yesterday's edition: its slot must not stay at now+120 s, which equals the next 10-minute Classic slot
+    // whenever the test starts exactly 2 minutes before a cycle boundary (the new slot would then collide).
+    await f.db.query("update public.poker_tournaments set state='FINISHING', slot_at=slot_at-interval '1 day', registration_opens_at=registration_opens_at-interval '1 day', finished_at=now()-interval '1 day' where id=$1", [prev.id]);
     await f.db.query(`insert into public.poker_tournament_entries(tournament_id,kind,slot_at,user_id,attempt,entry_tx_key,place)
       select id,kind,slot_at,$1,1,'history',1 from public.poker_tournaments where id=$2`, [U(1), prev.id]);
     await set([cup]);

@@ -479,6 +479,7 @@ test("profile-public is disabled by default and uses generic not found responses
 
   const enabled = createProfilePublicHandler({verifySupabaseJwt:async()=>({valid:true,userId:USER_ID}),
     env: { PUBLIC_PROFILES_ENABLED: "1" },
+    publicProfilesSwitch: async () => true,
     findPublicProfile: async () => null,
     allowPublicRead: async () => true,
   });
@@ -491,6 +492,7 @@ test("profile-public is disabled by default and uses generic not found responses
 test("profile-public returns current XP and level without internal fields", async () => {
   const handler = createProfilePublicHandler({verifySupabaseJwt:async()=>({valid:true,userId:USER_ID}),
     env: { PUBLIC_PROFILES_ENABLED: "1" },
+    publicProfilesSwitch: async () => true,
     findPublicProfile: async () => profile(),
     getUserXpTotal: async (userId) => {
       assert.equal(userId, USER_ID);
@@ -517,6 +519,7 @@ test("profile-public returns current XP and level without internal fields", asyn
 test("profile-public fails closed when the XP store read fails", async () => {
   const handler = createProfilePublicHandler({verifySupabaseJwt:async()=>({valid:true,userId:USER_ID}),
     env: { PUBLIC_PROFILES_ENABLED: "1" },
+    publicProfilesSwitch: async () => true,
     findPublicProfile: async () => profile(),
     getUserXpTotal: async () => { throw new Error("upstash_unavailable"); },
     allowPublicRead: async () => true,
@@ -542,7 +545,7 @@ test("profile-public enables deploy previews when the function scope lacks the f
  assert.equal(ownerProfile(blocked).handle,blocked.handle);
  assert.equal(projectPublicPokerIdentity({public_profile_blocked:true,handle:blocked.handle,display_name:blocked.displayName,avatar_variant:"fox-blue"}),null);
  assert.equal(projectPublicPokerIdentity({handle:blocked.handle,display_name:blocked.displayName,avatar_variant:"fox-blue"}),null);
- const handler=createProfilePublicHandler({env:{PUBLIC_PROFILES_ENABLED:"1"},verifySupabaseJwt:async()=>({valid:true,userId:USER_ID}),findPublicProfile:async()=>blocked,allowPublicRead:async()=>true});
+ const handler=createProfilePublicHandler({env:{PUBLIC_PROFILES_ENABLED:"1"},publicProfilesSwitch:async()=>true,verifySupabaseJwt:async()=>({valid:true,userId:USER_ID}),findPublicProfile:async()=>blocked,allowPublicRead:async()=>true});
  const response=await handler(event("GET",null,{handle:blocked.handle}));
  assert.equal(response.statusCode,404);
  assert.equal(response.headers["cache-control"],"no-store");

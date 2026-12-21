@@ -246,6 +246,7 @@ async function assertPlaySupportProcessor(sql) {
   };
   const deps = {
     target, env,
+    playSalesEnabled: async () => true,
     verifyJwt: async actor => ({
       valid: actor === user || actor === other, userId: actor,
       user: { claims: { aud: "authenticated", role: "authenticated" } }

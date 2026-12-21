@@ -1,0 +1,120 @@
+name: Feature Switch
+run-name: "Feature Switch: ${{ inputs.target }} ${{ inputs.switch }}=${{ inputs.enabled }} (by ${{ github.triggering_actor }})"
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Target database environment (stage or production)
+        required: true
+        type: choice
+        options:
+          - stage
+          - production
+      switch:
+        description: Allowlisted runtime feature switch
+        required: true
+        type: choice
+        options:
+          - poker_table_photos
+          - play_sales
+          - xp_leaderboard
+          - public_profiles
+      enabled:
+        description: Desired boolean value ('true' or 'false')
+        required: true
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+      expected_revision:
+        description: Expected current switch revision (positive integer)
+        required: true
+        type: string
+      reason:
+        description: Single-line reason (10-200 chars, shown before approval)
+        required: true
+        type: string
+      confirmation:
+        description: "Exact SWITCH <target> <switch> <enabled> <expected_revision>"
+        required: true
+        type: string
+
+concurrency:
+  group: feature-switch-${{ inputs.target }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: "1. Validate request: ${{ inputs.target }} ${{ inputs.switch }}"
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+      && github.repository == 'krzysztofcal/arcadePlatform'
+      && github.ref == 'refs/heads/main'
+      && github.run_attempt == '1'
+      && github.actor == github.triggering_actor
+      && (github.actor == 'krzysztofcal' || github.actor == 'arcade-code-agent[bot]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout trusted main revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate request inputs and confirmation
+        env:
+          FEATURE_SWITCH_TARGET: ${{ inputs.target }}
+          FEATURE_SWITCH_NAME: ${{ inputs.switch }}
+          FEATURE_SWITCH_ENABLED: ${{ inputs.enabled }}
+          FEATURE_SWITCH_EXPECTED_REVISION: ${{ inputs.expected_revision }}
+          FEATURE_SWITCH_REASON: ${{ inputs.reason }}
+          FEATURE_SWITCH_CONFIRMATION: ${{ inputs.confirmation }}
+        run: node scripts/ops/feature-switch.mjs --validate
+
+  apply:
+    name: "2. Apply switch: ${{ inputs.target }} ${{ inputs.switch }}=${{ inputs.enabled }}"
+    needs: validate
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch'
+      && github.repository == 'krzysztofcal/arcadePlatform'
+      && github.ref == 'refs/heads/main'
+      && github.run_attempt == '1'
+      && github.actor == github.triggering_actor
+      && (github.actor == 'krzysztofcal' || github.actor == 'arcade-code-agent[bot]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: feature-switch-${{ inputs.target }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout trusted main revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install production dependencies
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Apply feature switch in single transaction
+        env:
+          FEATURE_SWITCH_TARGET: ${{ inputs.target }}
+          FEATURE_SWITCH_NAME: ${{ inputs.switch }}
+          FEATURE_SWITCH_ENABLED: ${{ inputs.enabled }}
+          FEATURE_SWITCH_EXPECTED_REVISION: ${{ inputs.expected_revision }}
+          FEATURE_SWITCH_REASON: ${{ inputs.reason }}
+          FEATURE_SWITCH_CONFIRMATION: ${{ inputs.confirmation }}
+          FEATURE_SWITCH_DB_URL: ${{ secrets.FEATURE_SWITCH_DB_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/ops/feature-switch.mjs --apply
