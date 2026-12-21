@@ -23,7 +23,7 @@ import {
 import { ackSessionSeq, touchSession } from "./poker/runtime/session.mjs";
 import { recordProtocolViolation, shouldClose } from "./poker/runtime/conn-guards.mjs";
 import { createTableManager } from "./poker/table/table-manager.mjs";
-import { adaptPersistedBootstrap } from "./poker/bootstrap/persisted-bootstrap-adapter.mjs";
+import { createPersistedBootstrapLoader } from "./poker/bootstrap/persisted-bootstrap-repository.mjs";
 import { createSessionStore } from "./poker/runtime/session-store.mjs";
 import { createDisconnectCleanupRuntime } from "./poker/runtime/disconnect-cleanup.mjs";
 import { isWsDrainActive, newHandsHoldStatus, summarizeRestartFinancials } from "./poker/runtime/new-hands-hold.mjs";
@@ -271,43 +271,6 @@ const authoritativeJoinEnabled = resolveAuthoritativeJoinEnabled(process.env.WS_
   observeOnlyJoinEnabled
 });
 
-function createPersistedBootstrapLoader({ env = process.env } = {}) {
-  let repositoryPromise = null;
-
-  async function loadRepository() {
-    if (!repositoryPromise) {
-      repositoryPromise = import("./poker/bootstrap/persisted-bootstrap-repository.mjs")
-        .then((module) => module.createPersistedBootstrapRepository({ env }));
-    }
-    return repositoryPromise;
-  }
-
-  return async function loadPersistedTableBootstrap({ tableId }) {
-    const repository = await loadRepository();
-    const loaded = await repository.load(tableId);
-    const adapted = adaptPersistedBootstrap({
-      tableId,
-      tableRow: loaded?.tableRow,
-      seatRows: loaded?.seatRows,
-      stateRow: loaded?.stateRow
-    });
-    // The cash bootstrap adapter normalizes lifecycle metadata. Use the persisted
-    // kind here, before an early subscriber can see a tournament as a cash table.
-    if (adapted?.ok && loaded.tableRow?.lifecycle_kind === "TOURNAMENT" && adapted.table.tableStatus === "OPEN"
-        && !(await tournamentRuntime?.ensureTableInfo(tableId))) {
-      return { ok: false, code: "table_bootstrap_unavailable", message: "tournament_info_missing" };
-    }
-    if (adapted?.reason === "live_hand_runtime_unrecoverable") {
-      klogSafe("ws_persisted_bootstrap_live_hand_rejected", {
-        tableId,
-        code: adapted.code,
-        reason: adapted.reason
-      });
-    }
-    return adapted;
-  };
-}
-
 function createPublicProfileLoader({ env = process.env, playSupportDbUrl = resolvePlaySupportWsDbUrl(env) } = {}) {
   let repositoryPromise = null;
   async function loadRepository() {
@@ -323,7 +286,10 @@ function createPublicProfileLoader({ env = process.env, playSupportDbUrl = resol
   };
 }
 
-const loadPersistedTableBootstrap = persistedBootstrapEnabled ? createPersistedBootstrapLoader() : null;
+const loadPersistedTableBootstrap = persistedBootstrapEnabled ? createPersistedBootstrapLoader({
+  ensureTableInfo: tableId => tournamentRuntime?.ensureTableInfo(tableId),
+  klog: klogSafe
+}) : null;
 const loadPublicProfiles = hasSupabaseDbUrl
   ? createPublicProfileLoader({ playSupportDbUrl: playSupportWsDbUrl })
   : null;

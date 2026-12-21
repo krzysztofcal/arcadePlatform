@@ -1,9 +1,143 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { adaptPersistedBootstrap } from "./persisted-bootstrap-adapter.mjs";
+import { buildBootstrappedPokerState } from "../engine/poker-engine.mjs";
 import { dealHoleCards, deriveDeck, toCardCodes } from "../shared/poker-primitives.mjs";
 import { applyAction } from "../shared/poker-action-reducer.mjs";
+import { stampTurnDeadline } from "../shared/poker-turn-timeout.mjs";
 import { createTableManager } from "../table/table-manager.mjs";
+
+// Fixed pre-#797 shape, independent of the current hand builder. The old clock
+// was stamped for the dealer even after the small blind took their last chip.
+function savedBlinds(small = 150) {
+  const tableId = "resume";
+  const sb = Math.min(small, 300);
+  const seats = [{ userId: "a", seatNo: 2 }, { userId: "b", seatNo: 5 }];
+  return {
+    tableId, tableRow: { id: tableId, max_players: 6 },
+    seatRows: seats.map(({ userId, seatNo }) => ({ user_id: userId, seat_no: seatNo, status: "ACTIVE" })),
+    stateRow: { version: 398, state: {
+      roomId: tableId, handId: "ws_hand_resume_398_2", handSeed: "ws_seed_resume_398_2",
+      phase: "PREFLOP", dealerSeatNo: 2, seats, handSeats: structuredClone(seats),
+      turnUserId: "a", turnStartedAt: 10, turnDeadlineAt: 20010,
+      community: [], communityDealt: 0, potTotal: sb + 600, sidePots: [],
+      bigBlind: 600, currentBet: 600, lastRaiseSize: 600,
+      stacks: { a: small - sb, b: 8400 - small }, handStartStacksByUserId: { a: small, b: 9000 - small },
+      betThisRoundByUserId: { a: sb, b: 600 }, contributionsByUserId: { a: sb, b: 600 },
+      toCallByUserId: { a: 600 - sb, b: 0 }, actedThisRoundByUserId: { a: false, b: false },
+      foldedByUserId: { a: false, b: false }, lastBettingRoundActionByUserId: { a: null, b: null }
+    } }
+  };
+}
+
+test("legacy and current saved blinds restore the original deal at non-contiguous seats", () => {
+  const rows = savedBlinds();
+  const legacy = adaptPersistedBootstrap(rows);
+  assert.equal(legacy.ok, true);
+  assert.equal(rows.stateRow.state.turnDeadlineAt, 20010);
+  Object.assign(rows.stateRow.state, { turnUserId: null, turnStartedAt: null, turnDeadlineAt: null });
+  const current = adaptPersistedBootstrap(rows);
+  assert.deepEqual(legacy.table.coreState, current.table.coreState);
+  const state = legacy.table.coreState.pokerState;
+  assert.equal(state.turnDeadlineAt, null);
+  assert.deepEqual(state.contributionsByUserId, { a: 150, b: 600 });
+  const original = dealHoleCards(deriveDeck(rows.stateRow.state.handSeed), ["a", "b"]);
+  assert.deepEqual(state.deck, toCardCodes(original.deck));
+  for (const id of ["a", "b"]) assert.deepEqual(state.holeCardsByUserId[id], toCardCodes(original.holeCardsByUserId[id]));
+});
+
+test("reject corrupt saved blinds before reviving a stale turn or accepting a decision", () => {
+  for (const small of [150, 450]) {
+    for (const corrupt of [
+      state => { delete state.contributionsByUserId.a; },
+      state => { state.contributionsByUserId.other = 100; },
+      state => { state.potTotal++; },
+      state => { state.sidePots = [{ amount: state.potTotal, eligibleUserIds: ["b"] }]; },
+      state => { state.pendingAutoSitOutByUserId = { b: true }; },
+      state => { state.toCallByUserId.a = 0; },
+      state => { state.actedThisRoundByUserId.a = true; },
+      state => { state.stacks.a = null; },
+      state => { state.handStartStacksByUserId.b--; },
+      state => { state.handSeats.pop(); },
+      state => { state.handSeats[1].seatNo = 2; },
+      state => { state.seats[0].userId = "other"; },
+      (state, rows) => { rows.seatRows[0].user_id = "other"; rows.seatRows[0].is_bot = true; },
+      (state, rows) => { rows.stateRow.version = 397; },
+      state => { state.turnUserId = "b"; },
+      state => { delete state.handId; },
+      state => { delete state.handSeed; },
+      state => { state.handSeed = "ws_seed_resume_397_2"; },
+      state => { state.deck = ["AS"]; },
+      state => { state.community = ["AS"]; },
+      state => { state.communityDealt = 3; }
+    ]) {
+      const rows = savedBlinds(small);
+      corrupt(rows.stateRow.state, rows);
+      const result = adaptPersistedBootstrap(rows);
+      assert.equal(result.ok, false, `${small}: ${corrupt}`);
+      assert.equal(result.code, "invalid_persisted_state");
+    }
+  }
+});
+
+test("a real all-in call needs a valid turn and recoverable cards even with a funded opponent", () => {
+  for (const change of [{ turnUserId: null }, { turnDeadlineAt: null }, { turnDeadlineAt: 5 }, { allInByUserId: { a: true } },
+    { handSeed: null, deck: ["AS", "KD", "QC", "JH", "TC"], holeCardsByUserId: { a: ["AS", "2D"], b: ["3C", "4C"] } }]) {
+    const rows = savedBlinds(450);
+    Object.assign(rows.stateRow.state, change);
+    assert.equal(adaptPersistedBootstrap(rows).ok, false);
+  }
+});
+
+test("cash keeps a legacy zero small blind and a subsequent raise as real decisions", () => {
+  const rows = savedBlinds(2300);
+  rows.tableRow.stakes = { sb: 0, bb: 600 };
+  const before = rows.stateRow.state;
+  Object.assign(before, { handId: "legacy", handSeed: "legacy-seed", potTotal: 600 });
+  before.contributionsByUserId.a = before.betThisRoundByUserId.a = 0;
+  before.stacks.a = 2300;
+  before.toCallByUserId.a = 600;
+  const restored = adaptPersistedBootstrap(rows);
+  assert.equal(restored.ok, true);
+  const raise = applyAction({ pokerState: restored.table.coreState.pokerState, userId: "a", action: "RAISE", amount: 1200 });
+  assert.equal(raise.ok, true);
+  const { deck, holeCardsByUserId, ...persisted } = stampTurnDeadline(raise.state, 5000);
+  rows.stateRow = { version: 399, state: persisted };
+  const after = adaptPersistedBootstrap(rows);
+  assert.equal(after.ok, true);
+  assert.equal(after.table.coreState.pokerState.turnUserId, "b");
+  assert.deepEqual(after.table.coreState.pokerState, { ...persisted, deck, holeCardsByUserId });
+});
+
+test("live tournament restart checks the deal and turn on every street", () => {
+  const tableId = "multi";
+  const members = ["a", "b", "c"].map((userId, index) => ({ userId, seat: index + 1 }));
+  let state = stampTurnDeadline(buildBootstrappedPokerState({
+    tableId, coreState: { members, version: 2 }, startingStacks: { a: 100, b: 100, c: 100 }
+  }), 100);
+  let version = 3;
+  const seen = new Set();
+  while (state.phase !== "SETTLED" && version < 20) {
+    const { deck, holeCardsByUserId, ...persisted } = state;
+    const restore = change => adaptPersistedBootstrap({
+      tableId, tableRow: { max_players: 3, lifecycle_kind: "TOURNAMENT" },
+      seatRows: members.map(({ userId, seat }) => ({ user_id: userId, seat_no: seat })),
+      stateRow: { version, state: { ...persisted, ...change } }
+    });
+    const restored = restore();
+    assert.equal(restored.ok, true);
+    assert.deepEqual(restored.table.coreState.pokerState, state);
+    assert.equal(restore({ handSeed: null }).ok, false);
+    assert.equal(restore({ turnDeadlineAt: null }).ok, false);
+    assert.equal(restore({ sidePots: [{ amount: state.potTotal, eligibleUserIds: ["b"] }] }).ok, false);
+    if (state.community.length) assert.equal(restore({ community: [deck[0], ...state.community.slice(1)] }).ok, false);
+    seen.add(state.phase);
+    const userId = state.turnUserId;
+    const action = state.toCallByUserId[userId] ? "CALL" : "CHECK";
+    state = stampTurnDeadline(applyAction({ pokerState: state, userId, action }).state, ++version * 100);
+  }
+  assert.deepEqual([...seen], ["PREFLOP", "FLOP", "TURN", "RIVER"]);
+});
 
 test("adapter maps persisted rows into deterministic ws table/core state", () => {
   const result = adaptPersistedBootstrap({

@@ -126,10 +126,11 @@ export function limitReached(t) {
 // Under the slot lock. Payout/expiry MUST NOT take the state lock in the
 // opposite order. The writer holds the state row and only tries the slot.
 export async function verifyBoundary(tx, { t, entries, snapshot }) {
-  requireEvidence(t.table_id && ["FINISHING", "RUNNING"].includes(t.state));
+  // A subscriber may restore the last hand between payout and table closure.
+  requireEvidence(t.table_id && ["FINISHING", "FINISHED", "RUNNING"].includes(t.state));
   const { state, version } = snapshot;
   const rules = normalizeTournamentRules(t.rules);
-  const final = t.state === "FINISHING";
+  const final = t.state === "FINISHING" || t.state === "FINISHED";
   let decision;
   if (state?.phase === "INIT") {
     requireEvidence(Number(version) === 0 && state.handId === "" && !state.handSettlement &&
