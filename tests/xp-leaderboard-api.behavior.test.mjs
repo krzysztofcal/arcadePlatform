@@ -212,6 +212,7 @@ test("Redis range, lifetime MGET, and profile SQL failures stay non-cacheable 50
   for (const scenario of scenarios) {
     const handler = createXpLeaderboardHandler({verifySupabaseJwt:async()=>({valid:true,userId:USER_A}),
       leaderboardEnabled: () => true,
+      leaderboardSwitch: async () => true,
       allowLeaderboardRead: async () => true,
       readLeaderboardPage: (options) => readLeaderboardPage(options, {
         store: scenario.store,
@@ -250,6 +251,7 @@ test("public handler stays fresh across visibility changes, is gated, rate-limit
   const publicPayload = { period: "all_time", rows: [] };
   const handler = createXpLeaderboardHandler({verifySupabaseJwt:async()=>({valid:true,userId:USER_A}),
     leaderboardEnabled: () => true,
+    leaderboardSwitch: async () => true,
     allowLeaderboardRead: async () => true,
     readLeaderboardPage: async () => ({ response: publicPayload, diagnostics: { publicRows: 0, missingProfiles: 0, redisMs: 1, profileMs: 1 } }),
   });
@@ -262,7 +264,7 @@ test("public handler stays fresh across visibility changes, is gated, rate-limit
   assert.equal(disabled.statusCode, 404);
   assert.equal(disabled.headers["cache-control"], "no-store");
 
-  const limited = await createXpLeaderboardHandler({verifySupabaseJwt:async()=>({valid:true,userId:USER_A}), leaderboardEnabled: () => true, allowLeaderboardRead: async () => false })(event());
+  const limited = await createXpLeaderboardHandler({verifySupabaseJwt:async()=>({valid:true,userId:USER_A}), leaderboardEnabled: () => true, leaderboardSwitch: async () => true, allowLeaderboardRead: async () => false })(event());
   assert.equal(limited.statusCode, 429);
   assert.equal(limited.headers["cache-control"], "no-store");
 
@@ -273,6 +275,7 @@ test("public handler stays fresh across visibility changes, is gated, rate-limit
 
   const failed = await createXpLeaderboardHandler({verifySupabaseJwt:async()=>({valid:true,userId:USER_A}),
     leaderboardEnabled: () => true,
+    leaderboardSwitch: async () => true,
     allowLeaderboardRead: async () => true,
     readLeaderboardPage: async () => { throw new Error("redis down"); },
   })(event());
@@ -285,6 +288,7 @@ test("me handler authenticates before reads and is always private", async () => 
   let reads = 0;
   const create = (auth, allow = true) => createXpLeaderboardMeHandler({
     leaderboardEnabled: () => true,
+    leaderboardSwitch: async () => true,
     verifySupabaseJwt: async () => auth,
     allowLeaderboardRead: async () => allow,
     readLeaderboardMe: async () => {

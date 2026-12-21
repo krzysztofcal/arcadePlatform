@@ -131,7 +131,7 @@ test('Redis read quota/error never bypasses leaderboard rate limits',async()=>{
  const {allowLeaderboardRead}=await import('../netlify/functions/_shared/xp-leaderboard-http.mjs');
  await assert.rejects(allowLeaderboardRead({headers:{}},{increment:async()=>{throw Error('quota');}}),{status:503});
  const {createXpLeaderboardHandler}=await import('../netlify/functions/xp-leaderboard.mjs');
- const handler=createXpLeaderboardHandler({verifySupabaseJwt:async()=>({valid:true,userId:OTHER}),leaderboardEnabled:()=>true,allowLeaderboardRead:async()=>{throw Object.assign(Error('quota'),{status:503});}});
+ const handler=createXpLeaderboardHandler({verifySupabaseJwt:async()=>({valid:true,userId:OTHER}),leaderboardEnabled:()=>true,leaderboardSwitch:async()=>true,allowLeaderboardRead:async()=>{throw Object.assign(Error('quota'),{status:503});}});
  const result=await handler({httpMethod:'GET',headers:{origin:'https://arcade.test',authorization:'Bearer fixture'}});
  assert.equal(result.statusCode,503);
 });
