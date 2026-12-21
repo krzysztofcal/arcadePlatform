@@ -1988,7 +1988,6 @@
     if (!seat || !seat.christmas || !seat.userId || !Number.isInteger(seat.seatNo) || seat.seatNo < 1) return false;
     if (!isChristmasBotWindowActive()) return false;
     if (!socialPreferences.botReactionsEnabled || !socialPreferences.reactionBubblesEnabled) return false;
-    if (ugcBlocked(seat.userId)) return false;
     var xmasEntry = CHRISTMAS_BOT_PRESENTATIONS[seat.christmas];
     if (!xmasEntry) return false;
     var activeTableId = state.tableId || tableId;
