@@ -836,6 +836,58 @@ test("without people the tournament is cancelled", async () => {
   assert.equal((await g.db.query("select state from public.poker_tournaments where id = $1", [empty.id])).rows[0].state, "CANCELLED");
 });
 
+test("tournament closure needs a terminal result and matching table, and a retry is read-only", async ctx => {
+  const f = await fixture();
+  const { t, res: { tableId } } = await startedTournament(f, 2);
+  const close = (expected = tableId) => f.run(tx => markTournamentTableClosed(tx, { tournamentId: t.id, tableId: expected }));
+  const snapshot = async () => (await f.db.query(`
+    select t.state as tournament, t.table_closed_at, p.status, s.version, s.state,
+      (select jsonb_agg(jsonb_build_array(seat_no, status, stack) order by seat_no)
+       from poker_seats where table_id=p.id) as seats
+    from poker_tournaments t join poker_tables p on p.id=t.table_id
+    left join poker_state s on s.table_id=p.id where t.id=$1`, [t.id])).rows[0];
+  const refuse = async expected => {
+    const before = await snapshot();
+    await assert.rejects(close(expected), { code: "tournament_result_mismatch" });
+    assert.deepEqual(await snapshot(), before);
+  };
+  await refuse(); // RUNNING
+  const settle = await handWriter(ctx, f, t, tableId);
+  await settle("last", Array(6).fill(1500), [9000, 0, 0, 0, 0, 0]);
+  await refuse(); // FINISHING
+  await f.run(tx => payoutTournament(tx, { tournamentId: t.id }, f.deps));
+  await refuse(t.id);
+  const [missing] = (await f.db.query("delete from poker_state where table_id=$1 returning version,state", [tableId])).rows;
+  await refuse();
+  await f.db.query("insert into poker_state(table_id,version,state) values ($1,$2,$3)", [tableId, missing.version, missing.state]);
+  const [extra] = (await f.db.query(`insert into poker_tournaments(slot_at, registration_opens_at, table_index, state, rules, table_id)
+    select slot_at,registration_opens_at,1,'RUNNING',rules,table_id from poker_tournaments where id=$1 returning id`, [t.id])).rows;
+  await refuse();
+  await f.db.query("delete from poker_tournaments where id=$1", [extra.id]);
+  await f.db.query("update chips_accounts set balance=1 where system_key=$1", ["POKER_TABLE:" + tableId]);
+  await refuse();
+  await f.db.query("update chips_accounts set balance=0 where system_key=$1", ["POKER_TABLE:" + tableId]);
+  await f.db.query(`update poker_state set state=state || '{"pot":50,"potTotal":50}'::jsonb where table_id=$1`, [tableId]);
+  const before = await snapshot();
+  await close();
+  const closed = await snapshot();
+  assert.ok(closed.table_closed_at);
+  assert.equal(closed.status, "CLOSED");
+  assert.equal(closed.version, before.version + 1);
+  assert.equal(closed.state.pot, 0);
+  assert.equal(closed.state.potTotal, 0);
+  assert.deepEqual(closed.seats, before.seats.map(([seat]) => [seat, "INACTIVE", 0]));
+  await close();
+  assert.deepEqual(await snapshot(), closed);
+  await f.db.query("update poker_state set state=state-'potTotal' where table_id=$1", [tableId]);
+  await refuse(); // inconsistent legacy marker must not cause a repair write
+  await f.db.query("update poker_state set state=$2 where table_id=$1", [tableId, closed.state]);
+  await f.db.query("update poker_seats set stack=1 where table_id=$1", [tableId]);
+  await refuse();
+  await f.db.query("delete from poker_state where table_id=$1", [tableId]);
+  await refuse();
+});
+
 test("settled hands write eliminations once; the last two decide the result, which pays out", async ctx => {
   const f = await fixture();
   const { t, res } = await startedTournament(f, 2);

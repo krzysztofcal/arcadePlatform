@@ -980,23 +980,49 @@ export async function finishTournamentByChips(tx, { tournamentId, stacksByPlayer
 // Closes the table of a finished or cancelled tournament: tournament chips are cleared from the table state and seats
 // (the result lives in the tournament rows), so the closed table matches what account deletion and audits expect of a
 // closed table (HAND_DONE, no hand id, no chips, inactive seats, empty escrow).
-export async function markTournamentTableClosed(tx, { tournamentId }) {
-  const [t] = await tx.unsafe("select table_id from public.poker_tournaments where id = $1", [tournamentId]);
-  if (t?.table_id) {
-    const [row] = await tx.unsafe("select state from public.poker_state where table_id = $1 for update", [t.table_id]);
-    if (row?.state) {
-      const closed = { ...row.state, phase: "HAND_DONE", handId: "", stacks: {}, pot: 0, contributionsByUserId: {}, turnUserId: null };
-      await tx.unsafe("update public.poker_state set state = $2::jsonb, version = version + 1, updated_at = now() where table_id = $1",
-        [t.table_id, closed]);
-    }
-    await tx.unsafe("update public.poker_seats set status = 'INACTIVE', stack = 0 where table_id = $1", [t.table_id]);
+export async function markTournamentTableClosed(tx, { tournamentId, tableId: expectedTableId }) {
+  // Match the state writer's table -> state ordering. The unlocked lookup is
+  // only a hint. Recheck ownership under the tournament lock before any write.
+  const [table] = await tx.unsafe(
+    `select id, status from public.poker_tables where lifecycle_kind = 'TOURNAMENT'
+       and id = (select table_id from public.poker_tournaments where id = $1) for update`, [tournamentId]);
+  requireEvidence(table && (expectedTableId === undefined || table.id === expectedTableId));
+  const tableId = table.id;
+  const [row] = await tx.unsafe("select state from public.poker_state where table_id = $1 for update", [tableId]);
+  // INIT carries tableId. Hands produced by the engine carry roomId.
+  requireEvidence((row?.state?.tableId ?? row?.state?.roomId) === tableId &&
+    (row.state.roomId === undefined || row.state.roomId === tableId));
+  const owners = await tx.unsafe(
+    "select id, state, table_closed_at from public.poker_tournaments where table_id = $1 limit 2 for update", [tableId]);
+  const [t] = owners;
+  requireEvidence(owners.length === 1 && t.id === tournamentId && ["FINISHED", "CANCELLED"].includes(t.state));
+  const [escrow] = await tx.unsafe(
+    "select 1 from public.chips_accounts where system_key = $1 and account_type = 'ESCROW' and balance = 0",
+    [`POKER_TABLE:${tableId}`]);
+  requireEvidence(escrow);
+
+  const terminal = { phase: "HAND_DONE", handId: "", stacks: {}, pot: 0, potTotal: 0, contributionsByUserId: {}, turnUserId: null };
+  if (t.table_closed_at) {
+    requireEvidence(table.status === "CLOSED" && Object.entries(terminal).every(([key, value]) => isDeepStrictEqual(row.state[key], value)));
+  } else {
+    requireEvidence(table.status === "OPEN");
+    const updated = await tx.unsafe(
+      "update public.poker_state set state = $2::jsonb, version = version + 1, updated_at = now() where table_id = $1 returning 1",
+      [tableId, { ...row.state, ...terminal }]);
+    requireEvidence(updated.length === 1);
+    await tx.unsafe("update public.poker_seats set status = 'INACTIVE', stack = 0, leave_after_hand = false where table_id = $1", [tableId]);
+    const closed = await tx.unsafe("update public.poker_tables set status = 'CLOSED', updated_at = now() where id = $1 returning 1", [tableId]);
+    requireEvidence(closed.length === 1);
+    const marked = await tx.unsafe(
+      "update public.poker_tournaments set table_closed_at = clock_timestamp() where id = $1 and table_closed_at is null returning 1",
+      [tournamentId]);
+    requireEvidence(marked.length === 1);
   }
-  await tx.unsafe(
-    "update public.poker_tables set status = 'CLOSED', updated_at = now() where id = (select table_id from public.poker_tournaments where id = $1) and status <> 'CLOSED'",
-    [tournamentId]);
-  await tx.unsafe(
-    "update public.poker_tournaments set table_closed_at = clock_timestamp() where id = $1 and table_closed_at is null and state in ('FINISHED', 'CANCELLED')",
-    [tournamentId]);
+  const [pending] = await tx.unsafe(
+    `select 1 from public.poker_seats where table_id = $1 and
+      (status is distinct from 'INACTIVE' or stack is distinct from 0 or leave_after_hand) limit 1`, [tableId]);
+  requireEvidence(!pending);
+  return { closed: true, tableId };
 }
 
 export async function setTournamentRegistrationPaused(tx, { paused, reason = null }) {

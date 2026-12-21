@@ -92,7 +92,7 @@ function sweepRuntime({ work, hold = false, restoreOk = true, pending = false, o
     readTournamentTableInfo: async (_tx, { tableId }) => ({ tournamentId: "T", tableId, rules, startedAt, state: "RUNNING", entries }),
     startTournament: async (_tx, a) => { calls.push(["start", a.holdActive()]); return { started: true, tableId: "t-new", people: ["u1"] }; },
     payoutTournament: async (_tx, a) => { calls.push(["payout", a.tournamentId]); return { paid: true }; },
-    markTournamentTableClosed: async (_tx, a) => { calls.push(["closed", a.tournamentId]); },
+    markTournamentTableClosed: async (_tx, a) => { calls.push(["closed", a.tournamentId]); return { closed: true, tableId: a.tableId }; },
     cancelTournament: async () => {}, countUnsettledTournaments: async () => 0, finishTournamentByChips: async () => {}, readTournamentSummary: async () => null,
   };
   const loaded = new Set();
@@ -200,6 +200,18 @@ test("payout is recovered for a FINISHING tournament and a finished table is clo
   await rt.sweep();
   assert.deepEqual(calls.filter((c) => c[0] === "payout"), [["payout", "T1"]]);
   assert.deepEqual(calls.filter((c) => c[0] === "closed"), [["closed", "T2"]]);
+  assert.deepEqual(calls.filter((c) => c[0] === "evict"), [["evict", "t2"]]);
+});
+
+test("sweep does not evict or report success without a matching closure receipt", async () => {
+  for (const receipt of [undefined, { closed: false, tableId: "t" }, { closed: true, tableId: "other" }]) {
+    resetTournamentRegistryForTests();
+    const { rt, calls, logs } = sweepRuntime({ work: [{ id: "T", state: "FINISHED", table_id: "t" }],
+      overrides: { markTournamentTableClosed: async () => receipt } });
+    await rt.sweep();
+    assert.equal(calls.some(([kind]) => kind === "evict"), false);
+    assert.equal(logs.some(([kind]) => kind === "ws_tournament_closed"), false);
+  }
 });
 
 test("no tournament starts while the release hold is on; pending slots are cancelled", async () => {

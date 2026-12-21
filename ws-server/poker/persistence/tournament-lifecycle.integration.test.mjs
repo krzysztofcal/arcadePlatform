@@ -11,10 +11,17 @@ import { createTournamentRuntime } from "../runtime/tournament-runtime.mjs";
 import { buildStateSnapshotPayload } from "../read-model/state-snapshot.mjs";
 import { buildBootstrappedPokerState } from "../engine/poker-engine.mjs";
 import { applyAction, runOutBlinds } from "../shared/poker-action-reducer.mjs";
-import { createPersistedStateWriter } from "./persisted-state-writer.mjs";
+import { createPersistedStateWriter, maybeWriteSettlementAudit } from "./persisted-state-writer.mjs";
+import { activeEntries } from "../../../shared/poker-domain/tournament-settlement.mjs";
 import { tournamentTableInfo, registerTournamentTable, resetTournamentRegistryForTests, setTournamentHandRecorder } from "../runtime/tournament-registry.mjs";
 import { DEFAULT_TOURNAMENT_RULES } from "../../../shared/poker-domain/tournament.mjs";
-import { recordTournamentSettledHand, lockSlot, finishTournamentByChips, payoutTournament } from "../../../netlify/functions/_shared/poker-tournaments.mjs";
+import { recordTournamentSettledHand, lockSlot, finishTournamentByChips, payoutTournament,
+  registerForTournament, startTournament, handleTournamentAccountDeletion, markTournamentTableClosed,
+  cancelTournament, escrowKey } from "../../../netlify/functions/_shared/poker-tournaments.mjs";
+import { applySeatsAndStacksToState, makeBotUserId } from "../../shared/poker-domain/bots.mjs";
+import { postTransaction } from "../../../netlify/functions/_shared/chips-ledger.mjs";
+import { advanceDeletion, requestDeletion, deleteAuthUser } from "../../../shared/account-deletion.mjs";
+import { setTimeout as delay } from "node:timers/promises";
 
 const tableId = "00000000-0000-4000-8000-000000000001";
 const alice = "00000000-0000-4000-8000-000000000002";
@@ -375,11 +382,11 @@ test("atomic tournament lifecycle on PostgreSQL", { timeout: 60000, skip: !proce
     values(${tableId},${alice},1,'ACTIVE',false,4500),(${tableId},${bob},2,'ACTIVE',false,4500)`;
   const beginSql = fn => reader.begin(fn);
   const repository = createPersistedBootstrapRepository({ env: { SUPABASE_DB_URL: "fixture" }, beginSql });
-  function restart() {
+  function restart(options = {}) {
     resetTournamentRegistryForTests();
     const load = createPersistedBootstrapLoader({ repository, ensureTableInfo: id => runtime.ensureTableInfo(id) });
     const manager = createTableManager({ tableBootstrapLoader: load });
-    const runtime = createTournamentRuntime({ beginSql, tableManager: manager, now: () => Date.parse(at) });
+    const runtime = createTournamentRuntime({ beginSql, tableManager: manager, now: () => Date.parse(at), ...options });
     const restore = async () => {
       const loaded = await load({ tableId });
       return loaded.ok ? manager.restoreTableFromPersisted(tableId, loaded.table) : loaded;
@@ -514,4 +521,606 @@ test("atomic tournament lifecycle on PostgreSQL", { timeout: 60000, skip: !proce
       }
     });
   }
+  await classicLifecycle(ctx, db, reader, restart);
 });
+
+// B4. Keep the actual ledger triggers, retirement constraints and Auth FKs.
+// Only the unrelated profile/bonus columns and access settings need fixtures.
+async function installClassic(db) {
+  await db.unsafe(`
+    truncate auth.users, poker_tables, poker_tournaments, chips_accounts, chips_transactions cascade;
+    create schema extensions;
+    alter table poker_tables alter column id set default '${tableId}';
+    alter extension pgcrypto set schema extensions;
+    create table bonus_campaigns(id uuid primary key, created_by uuid);
+    create table bonus_campaign_eligible_users(campaign_id uuid, user_id uuid, created_by uuid);
+    create table bonus_claims(campaign_id uuid, user_id uuid);
+    create table favorites(user_id uuid);
+    create table user_profiles(user_id uuid primary key references auth.users, avatar_key text,
+      public_profile_blocked boolean, avatar_variant text);
+    create table profile_avatar_uploads(id uuid primary key, user_id uuid, source_path text);
+    create table poker_access_policy(id integer);
+    alter table poker_tables add column is_slow_only boolean default false;
+    alter table chips_accounts add column poker_auto_class text default 'NORMAL',
+      add column poker_access_override text default 'AUTO', add column poker_access_revision bigint default 1,
+      add column poker_auto_slow_at timestamptz;
+  `);
+  const install = async file => db.unsafe(await readFile(new URL(file, migrations), "utf8"));
+  const files = (await readdir(migrations)).sort();
+  await install("20251218234500_raise_insufficient_funds.sql");
+  for (const file of files) {
+    if (/^(20251219(0005|0010|0020|0030)|2025122[0134])\d+_chips_|^(20260810120000|20260811170000|20261218000622|20261218002152)_/.test(file)) {
+      await install(file);
+    }
+  }
+  for (const part of ["requests", "wallet-retirement", "avatar-tracking"]) {
+    await install("../manual/1117-account-deletion-" + part + "-v2.sql");
+  }
+  for (const file of files) {
+    if (/^202610(19|20|22)\d+_account_avatar_/.test(file)) await install(file);
+  }
+  await db.unsafe(`
+    alter table profile_avatar_uploads enable trigger account_avatar_manifest_guard_v3;
+    insert into private.avatar_tracking_cutover(marker,cutover_at,legacy_inventory_verified,upload_bucket,public_bucket)
+      values('fixture',now()-interval '1 day',true,'profile-avatar-uploads','profile-avatars');
+    update private.tournament_settings set enabled=true;
+  `);
+}
+
+const bank = "POKER_BOT_BANKROLL";
+async function classic(db, people = [alice, bob], balance = 1000) {
+  resetTournamentRegistryForTests();
+  await db.unsafe(`truncate auth.users, poker_tables, poker_tournaments, account_deletion_requests,
+    chips_accounts, chips_transactions, chips_transaction_idempotency cascade;
+    insert into chips_accounts(account_type,system_key) values ('SYSTEM','GENESIS');`);
+  await db.unsafe(await readFile(new URL("20260810100000_poker_bot_bankroll.sql", migrations), "utf8"));
+  for (const userId of people) {
+    await db`insert into auth.users(id) values (${userId})`;
+    await db`insert into chips_accounts(account_type,user_id) values ('USER',${userId})`;
+    await db.begin(tx => postTransaction({ tx, userId, txType: "MINT", idempotencyKey: "fixture:" + userId,
+      entries: [{ accountType: "SYSTEM", systemKey: "GENESIS", amount: -balance },
+        { accountType: "USER", userId, amount: balance }] }));
+  }
+  const [t] = await db`insert into poker_tournaments(slot_at, registration_opens_at, state, rules)
+    select date_trunc('second',clock_timestamp()) + interval '2 seconds', now()-interval '1 minute', 'REGISTERING', rules_template
+    from private.tournament_settings returning id, slot_at`;
+  await db`insert into chips_accounts(account_type,system_key) values ('ESCROW',${escrowKey(t.id)})`;
+  for (const userId of people) {
+    const register = () => db.begin(tx => registerForTournament(tx, {
+      userId, requestKey: "enter-" + userId, slotAt: t.slot_at.toISOString(), entryCh: 100
+    }));
+    const first = await register();
+    assert.deepEqual(await register(), first);
+  }
+  // Wait on the database clock. Never change an entry's slot or drop its composite FK.
+  const due = async () => {
+    const [{ ms }] = await db`select ceil(extract(epoch from (slot_at-clock_timestamp()))*1000)::int ms from poker_tournaments where id=${t.id}`;
+    await delay(Math.max(0, ms) + 2);
+  };
+  const start = tx => startTournament(tx, { tournamentId: t.id, makeBotUserId, applySeatsAndStacksToState, botProfile: () => "NORMAL" });
+  return { id: t.id, due, start };
+}
+
+async function classicLifecycle(ctx, db, reader, restart) {
+  await installClassic(db);
+  const old = process.env.ACCOUNT_DELETION_ENABLED;
+  const xpMode = process.env.XP_TEST_MODE;
+  process.env.XP_TEST_MODE = "1";
+  const { createAccountDeletionRuntime } = await import("../runtime/account-deletion.mjs");
+  ctx.after(() => {
+    if (xpMode === undefined) delete process.env.XP_TEST_MODE;
+    else process.env.XP_TEST_MODE = xpMode;
+    if (old === undefined) delete process.env.ACCOUNT_DELETION_ENABLED;
+    else process.env.ACCOUNT_DELETION_ENABLED = old;
+  });
+  process.env.ACCOUNT_DELETION_ENABLED = "1";
+  const fresh = () => {
+    const commands = [], failures = [];
+    let busy = false;
+    const ws = restart({
+      now: Date.now, broadcastStateSnapshots() {}, broadcastToTable() {}, sendToUser() {}, scheduleBotStep() {},
+      klog(event, data) { if (event === "ws_tournament_failed") failures.push(data); },
+      async enqueueTableCommand({ commandName, run }) {
+        assert.equal(busy, false, "never wait on a nested table command");
+        commands.push(commandName);
+        busy = true;
+        try { return await run(); } finally { busy = false; }
+      }
+    });
+    const sweep = async () => {
+      await ws.runtime.sweep();
+      assert.deepEqual(failures, []);
+    };
+    return { ...ws, commands, sweep };
+  };
+  await ctx.test("Classic: six funded seats, partial blind across restart, lost acknowledgements and deletion", async () => {
+    const game = await classic(db);
+    await game.due();
+    const res = await db.begin(game.start);
+    assert.ok(res.started, res.reason);
+    assert.equal(res.tableId, tableId);
+    assert.equal((await reader.begin(game.start)).started, false);
+    await assert.rejects(reader.begin(tx => postTransaction({
+      tx, userId: null, txType: "TOURNAMENT_ENTRY", idempotencyKey: "tournament-entry:" + game.id + ":bot:3",
+      entries: [{ accountType: "SYSTEM", systemKey: bank, amount: -101 },
+        { accountType: "ESCROW", systemKey: escrowKey(game.id), amount: 101 }]
+    })), { code: "chips_idempotency_conflict" });
+    const ws = fresh();
+    assert.ok(await ws.runtime.ensureTableInfo(tableId));
+    await playToHeadsUp(db);
+    const deletion = await deletingPlayer(createAccountDeletionRuntime, db, bob);
+    assert.equal((await deletion.advance()).waiting, true);
+    assert.equal(deletion.leaves.length, 0);
+    const final = deal(150, 9);
+    await db`update poker_tournaments set started_at=now()-interval '31 minutes' where id=${game.id}`;
+    const dealt = await writer(db, true).writeMutation({
+      tableId, expectedVersion: 8, nextState: final, meta: { mutationKind: "settled_rollover" }
+    });
+    assert.ok(dealt.ok, dealt.reason);
+    await recoverFinal(db, fresh, final);
+    await payAndClose(db, game.id, fresh);
+    await checkMoney(db, game.id, [bank, alice]);
+    await finishDeletion(db, deletion, game.id, 900);
+    await replayClosed(db, fresh, game.id);
+  });
+
+  await ctx.test("deletion wins the slot before start: one refund, no table even after retry", async () => {
+    const game = await classic(db, [alice]);
+    const deletion = await deletingPlayer(createAccountDeletionRuntime, db, alice);
+    await game.due();
+    let results;
+    const step = await deletion.advance({ race: async refund => {
+      results = await inSlotOrder(db, reader, refund, game.start);
+    } });
+    assert.deepEqual(results, [{ refunded: 1, marked: 0 }, { started: false, reason: "no_players" }]);
+    assert.equal(step.state.phase, "burn");
+    assert.equal((await db.begin(game.start)).started, false);
+    assert.deepEqual(await db.begin(tx => cancelTournament(tx, { tournamentId: game.id })), { cancelled: 0, refunded: 0 });
+    assert.equal((await db`select 1 from poker_tables`).length, 0);
+    await checkMoney(db, game.id, null);
+  });
+
+  await ctx.test("cancellation refunds once and sweep closes only a linked table", async () => {
+    const game = await classic(db, [alice]);
+    const cancel = tx => cancelTournament(tx, { tournamentId: game.id, reason: "maintenance" });
+    assert.deepEqual(await db.begin(cancel), { cancelled: 1, refunded: 1 });
+    assert.deepEqual(await reader.begin(cancel), { cancelled: 0, refunded: 0 });
+    const empty = fresh();
+    await empty.sweep();
+    assert.deepEqual(empty.commands, []);
+    await checkMoney(db, game.id, null);
+
+    // Independent recovery case. Normal pre-start cancellation creates no table.
+    await db`insert into poker_tables(id, lifecycle_kind) values (${tableId},'TOURNAMENT')`;
+    await db`insert into chips_accounts(account_type,system_key) values ('ESCROW',${"POKER_TABLE:" + tableId})`;
+    await db`insert into poker_state(table_id,state) values (${tableId},${db.json({ tableId, phase: "INIT", stacks: {}, seats: [] })})`;
+    await db`update poker_tournaments set table_id=${tableId} where id=${game.id}`;
+    const before = await evidence(db);
+    const linked = fresh();
+    await linked.sweep();
+    assert.deepEqual(linked.commands, ["tournament_table_close"]);
+    assert.ok((await db.begin(tx => markTournamentTableClosed(tx, { tournamentId: game.id, tableId }))).closed);
+    assert.equal((await db`select version::int from poker_state where table_id=${tableId}`)[0].version, 1);
+    assert.deepEqual(await evidence(db), before);
+  });
+
+  await ctx.test("saved partial blind: busy wallet rolls back, start beats refund and deletion beats payout", async () => {
+    const game = await classic(db, [alice, bob], 100);
+    await game.due();
+    await busyWallet(db, reader, game.start);
+    const deletion = await deletingPlayer(createAccountDeletionRuntime, db, bob);
+    let first;
+    const waiting = await deletion.advance({ race: async mark => {
+      first = await inSlotOrder(db, reader, game.start, mark);
+    } });
+    assert.ok(first[0].started);
+    assert.deepEqual(first[1], { refunded: 0, marked: 1 });
+    assert.ok(waiting.waiting);
+    assert.deepEqual(deletion.leaves, []);
+    const final = await savedFinal(db, game.id);
+    await recoverFinal(db, fresh, final);
+    const pay = tx => payoutTournament(tx, { tournamentId: game.id });
+    await busyWallet(db, reader, pay);
+    let second;
+    const retry = await deletion.advance({ race: async mark => {
+      second = await inSlotOrder(db, reader, mark, pay);
+    } });
+    assert.deepEqual(second, [{ refunded: 0, marked: 1 }, { ok: true, paid: 2 }]);
+    assert.ok(retry.waiting);
+    await fresh().sweep();
+    await checkMoney(db, game.id, [bank, alice]);
+    await finishDeletion(db, deletion, game.id, 0);
+  });
+
+  await ctx.test("saved settlement: payout wins the slot, an already credited prize stays paid", async () => {
+    const game = await classic(db);
+    await game.due();
+    assert.ok((await db.begin(game.start)).started);
+    await savedSettlement(db, game.id);
+    const pay = tx => payoutTournament(tx, { tournamentId: game.id });
+    const results = await inSlotOrder(db, reader, pay, tx => handleTournamentAccountDeletion(tx, { userId: bob }));
+    assert.deepEqual(results, [{ ok: true, paid: 2 }, { refunded: 0, marked: 0 }]);
+    const deletion = await deletingPlayer(createAccountDeletionRuntime, db, bob);
+    assert.ok((await deletion.advance()).waiting);
+    assert.ok((await reader.begin(pay)).alreadyPaid);
+    await checkMoney(db, game.id, [bob, alice]);
+    // An abort after all four writes must roll them all back.
+    const snapshot = () => db`select t.table_closed_at,p.status,s.state,s.version,
+      (select jsonb_agg(to_jsonb(ps) order by seat_no) from poker_seats ps) seats
+      from poker_tournaments t join poker_tables p on p.id=t.table_id join poker_state s on s.table_id=p.id`;
+    const before = await snapshot();
+    await assert.rejects(reader.begin(async tx => {
+      await markTournamentTableClosed(tx, { tableId, tournamentId: game.id });
+      throw new Error("abort close");
+    }), /abort close/);
+    assert.deepEqual(await snapshot(), before);
+    const ws = fresh();
+    await ws.sweep();
+    assert.deepEqual(ws.commands, ["tournament_table_close"]);
+    await finishDeletion(db, deletion, game.id, 1290);
+  });
+
+  await ctx.test("saved CLOSED: two requests preserve each other's receipts and never restore the table", async () => {
+    const game = await classic(db);
+    await game.due();
+    assert.ok((await db.begin(game.start)).started);
+    await savedSettlement(db, game.id);
+    await db.begin(tx => payoutTournament(tx, { tournamentId: game.id }));
+    // This checkpoint must also cover privacy and retries if the closer breaks.
+    await db.unsafe(`
+      update poker_tables set status='CLOSED';
+      update poker_state set version=11, state=state || '{"phase":"HAND_DONE","handId":"","stacks":{},
+        "pot":0,"potTotal":0,"contributionsByUserId":{},"turnUserId":null}'::jsonb;
+      update poker_seats set status='INACTIVE',stack=0;
+      update poker_tournaments set table_closed_at=now() where state='FINISHED';
+    `);
+    const first = await deletingPlayer(createAccountDeletionRuntime, db, bob);
+    const second = await deletingPlayer(createAccountDeletionRuntime, reader, alice);
+    await finishDeletion(db, first, game.id, 1290);
+    const saved = await first.read();
+    for (const phase of ["burn", "cleanup", "auth", "completed"]) {
+      assert.equal((await second.advance()).state?.phase, phase);
+    }
+    assert.deepEqual(await first.read(), saved);
+    assert.deepEqual(second.calls, ["GET", "DELETE", "GET"]);
+    const done = await evidence(db);
+    checkTransfer(done.ledger, "account-delete:" + second.requestId + ":burn:v1", "BURN", alice, "GENESIS", 1110);
+    await replayClosed(db, fresh, game.id);
+    assert.deepEqual(await evidence(db), done);
+  });
+
+  for (const lastOut of [false, true]) {
+    await ctx.test(lastOut ? "last human bust leaves two bots" : "expiry between hands pays now and only sweep closes", async () => {
+      const game = await classic(db, lastOut ? [alice] : [alice, bob]);
+      await game.due();
+      assert.ok((await db.begin(game.start)).started);
+      assert.ok(await fresh().runtime.ensureTableInfo(tableId));
+      await playToHeadsUp(db, lastOut);
+      if (lastOut) {
+        await payAndClose(db, game.id, fresh);
+        await checkMoney(db, game.id, [bank, bank]);
+      } else {
+        await db`update poker_tournaments set started_at=now()-interval '41 minutes' where id=${game.id}`;
+        const ws = fresh();
+        assert.ok((await ws.manager.ensureTableLoaded(tableId)).ok);
+        const ended = await ws.runtime.handleSettled({ tableId });
+        assert.equal(ended.reason, "tournament_time_limit");
+        assert.deepEqual(ws.commands, []);
+        assert.deepEqual(ws.manager.listTableIds(), [tableId]);
+        await closePaid(db, game.id, fresh);
+        await checkMoney(db, game.id, [bob, alice]);
+      }
+    });
+  }
+}
+
+// The fixed table UUID selects a reproducible engine deal. The opener folds
+// a 1350 raise to a short all-in. Four players bust. Seat 2 wins the pot.
+async function playToHeadsUp(db, lastHumanOut = false) {
+  const members = await db`select user_id as "userId",seat_no as seat from poker_seats order by seat_no`;
+  assert.equal(members.length, 6);
+  const [{ state }] = await db`select state from poker_state`;
+  assert.deepEqual(Object.values(state.stacks), Array(6).fill(1500));
+  const seats = Object.fromEntries(members.map(m => [m.userId, m.seat]));
+  let h = buildBootstrappedPokerState({ tableId, coreState: { members, seats }, handVersion: 1,
+    startingStacks: state.stacks, dealerSeatNo: lastHumanOut ? 6 : 4, stakes: { sb: 10, bb: 20 } });
+  const w = writer(db, true);
+  let version = 0;
+  const save = async mutationKind => {
+    const saved = await w.writeMutation({ tableId, expectedVersion: version, nextState: h, meta: { mutationKind } });
+    assert.ok(saved.ok, saved.reason);
+    assert.equal(saved.newVersion, ++version);
+  };
+  await save("tournament_table_bootstrap");
+  for (const [action, amount] of [["RAISE", 1350], ["RAISE", 1500], ["CALL"], ["CALL"], ["CALL"], ["CALL"], ["FOLD"]]) {
+    const result = applyAction({ pokerState: h, userId: h.turnUserId, action, amount, nowIso: at });
+    assert.ok(result.ok, result.reason);
+    h = result.state;
+    await save("act");
+  }
+  assert.equal(h.phase, "SETTLED");
+  assert.deepEqual([h.stacks[alice], h.stacks[members[1].userId]], [lastHumanOut ? 0 : 150, 8850]);
+  assert.equal((await db`select 1 from poker_tournament_entries where eliminated_hand_id=${h.handId}`).length, 4);
+}
+
+async function recoverFinal(db, fresh, final) {
+  const ws = fresh();
+  const loaded = await ws.manager.ensureTableLoaded(tableId);
+  assert.ok(loaded.ok, loaded.message || loaded.code);
+  const live = ws.manager.persistedPokerState(tableId);
+  assert.deepEqual(live.holeCardsByUserId, final.holeCardsByUserId);
+  assert.deepEqual(live.deck, final.deck);
+  assert.equal(live.contributionsByUserId[alice], 150);
+  let mutation;
+  const run = await handleTurnTimeoutCommand({
+    tableId, tableManager: ws.manager, nowMs: Date.parse(at), restoreTableFromPersisted: ws.restore,
+    broadcastStateSnapshots() {},
+    async persistMutatedState({ expectedVersion, nextStateOverride, mutationKind }) {
+      assert.equal(mutationKind, "blind_runout");
+      mutation = { tableId, expectedVersion, nextState: nextStateOverride, meta: { mutationKind } };
+      const result = await writer(db, true).writeMutation(mutation);
+      assert.ok(result.ok, result.reason);
+      return { ok: false, reason: "db_error" }; // commit succeeded, reply lost
+    }
+  });
+  assert.equal(run.ok, false);
+  assert.equal(ws.manager.persistedPokerState(tableId).phase, "SETTLED");
+  const next = fresh();
+  assert.ok((await next.manager.ensureTableLoaded(tableId)).ok);
+  const settled = next.manager.persistedPokerState(tableId);
+  assert.deepEqual(settled.stacks, { [alice]: 0, [bob]: 9000 });
+  assert.deepEqual(settled.handSettlement, runOutBlinds(final, new Date(at).toISOString()).handSettlement);
+  assert.equal((await writer(db, true).writeMutation(mutation)).alreadyApplied, true);
+  assert.equal((await db`select 1 from poker_actions where hand_id=${final.handId} and action_type='HAND_SETTLED'`).length, 1);
+}
+
+async function payAndClose(db, tournamentId, fresh) {
+  const status = async () => (await db`select state,table_closed_at from poker_tournaments where id=${tournamentId}`)[0];
+  assert.equal((await status()).state, "FINISHING");
+  const payment = fresh();
+  await payment.sweep();
+  assert.deepEqual(payment.commands, []);
+  assert.deepEqual(await status(), { state: "FINISHED", table_closed_at: null });
+  await closePaid(db, tournamentId, fresh);
+}
+
+async function closePaid(db, tournamentId, fresh) {
+  const paid = await evidence(db);
+  const closing = fresh();
+  assert.ok((await closing.manager.ensureTableLoaded(tableId)).ok);
+  await closing.sweep();
+  assert.deepEqual(closing.commands, ["tournament_table_close"]);
+  assert.deepEqual(closing.manager.listTableIds(), []);
+  assert.ok((await db`select table_closed_at from poker_tournaments where id=${tournamentId}`)[0].table_closed_at);
+  assert.deepEqual(await evidence(db), paid);
+  await replayClosed(db, fresh, tournamentId);
+}
+
+async function replayClosed(db, fresh, tournamentId) {
+  const snapshot = () => db`select version,state from poker_state where table_id=${tableId}`;
+  const before = await snapshot();
+  const ws = fresh();
+  await ws.sweep();
+  assert.deepEqual(ws.commands, []);
+  assert.equal((await db.begin(tx => payoutTournament(tx, { tournamentId }))).alreadyPaid, true);
+  assert.deepEqual(await db.begin(tx => markTournamentTableClosed(tx, { tournamentId, tableId })), { closed: true, tableId });
+  assert.deepEqual(await snapshot(), before);
+  assert.deepEqual(ws.manager.listTableIds(), []);
+}
+
+async function deletingPlayer(createRuntime, db, userId) {
+  const beginSql = fn => db.begin(fn);
+  const { request_id: requestId, phase } = await beginSql(tx => requestDeletion(tx, userId));
+  assert.equal(phase, "preparing");
+  const calls = [], leaves = [], logs = [];
+  const env = { ACCOUNT_DELETION_ENABLED: "1", ACCOUNT_DELETION_AVATAR_TRACKING_MARKER: "fixture",
+    SUPABASE_URL: "https://auth.invalid", SUPABASE_SERVICE_ROLE_KEY: "fixture-only" };
+  const fetchImpl = async (url, options) => {
+    assert.equal(url, env.SUPABASE_URL + "/auth/v1/admin/users/" + userId);
+    calls.push(options.method || "GET");
+    if (options.method === "DELETE") {
+      await db`delete from auth.users where id=${userId}`;
+      throw new Error("lost Auth response");
+    }
+    const [person] = await db`select id from auth.users where id=${userId}`;
+    return person ? { ok: true, json: async () => person } : { status: 404 };
+  };
+  const read = async () => (await db`select * from account_deletion_requests where request_id=${requestId}`)[0];
+  const advance = async ({ lose, race, ...overrides } = {}) => {
+    await db`update account_deletion_requests set next_attempt_at=clock_timestamp()
+      where request_id=${requestId} and status in ('PENDING','RETRY')`;
+    const { steps } = createRuntime({ beginSql, env, redisIsMemory: false,
+      async disconnectUser() {}, async blockIdentity() {}, leaveFromTable: async args => leaves.push(args),
+      coordinatePokerPrivacy: (_context, _id, run) => run(),
+      cleanupAvatars: async () => ({ done: true }), cleanupRedis: async () => ({ done: true }),
+      deleteAuth: opts => deleteAuthUser({ ...opts, fetchImpl }), ...overrides });
+    if (race) {
+      const poker = steps.poker;
+      steps.poker = async context => {
+        await race(tx => handleTournamentAccountDeletion(tx, { userId,
+          deletionLease: { requestId, generation: context.generation } }));
+        return poker(context); // the worker retries the committed slot decision
+      };
+    }
+    if (lose) {
+      const effect = steps[lose];
+      steps[lose] = async context => {
+        const result = await effect(context);
+        if (result.done) throw new Error("lost phase reply");
+        return result;
+      };
+    }
+    return advanceDeletion({ beginSql, requestId, steps, klog: (_, fields) => logs.push(fields) });
+  };
+  assert.equal((await advance()).state.phase, "poker");
+  return { requestId, userId, read, advance, calls, leaves, logs };
+}
+
+async function evidence(db) {
+  return {
+    result: await db`select result from poker_tournaments where table_id=${tableId}`,
+    audit: await db`select * from poker_actions where action_type='HAND_SETTLED' order by version`,
+    ledger: await db`select t.id, t.idempotency_key, r.transaction_id, t.tx_type, a.id account, e.amount::int,
+        coalesce(a.system_key, a.user_id::text, a.retired_user_id::text) as owner
+      from chips_transactions t join chips_entries e on e.transaction_id=t.id join chips_accounts a on a.id=e.account_id
+      left join chips_transaction_idempotency r on r.idempotency_key=t.idempotency_key
+      order by t.id, e.amount`
+  };
+}
+
+function checkTransfer(ledger, key, type, from, to, amount) {
+  const rows = ledger.filter(r => r.idempotency_key === key);
+  assert.deepEqual(rows.map(r => [r.tx_type, r.owner, r.amount]), [[type, from, -amount], [type, to, amount]]);
+  assert.ok(rows[0].id);
+  assert.ok(rows.every(r => r.id === rows[0].id && r.transaction_id === r.id));
+  return rows[0].id;
+}
+
+async function checkMoney(db, id, winners) {
+  const entries = await db`select * from poker_tournament_entries where tournament_id=${id} order by seat_no`;
+  const pool = escrowKey(id);
+  const { ledger } = await evidence(db);
+  const sums = new Map();
+  for (const r of ledger) sums.set(r.id, (sums.get(r.id) ?? 0) + r.amount);
+  assert.ok([...sums.values()].every(n => n === 0));
+  const keys = new Set(ledger.filter(r => r.tx_type.startsWith("TOURNAMENT_")).map(r => r.idempotency_key));
+  assert.equal(entries.length, winners ? 6 : 1);
+  for (const e of entries) {
+    const entry = "tournament-entry:" + (e.is_bot ? id + ":bot:" + e.seat_no : e.id);
+    assert.equal(e.entry_tx_key, entry);
+    checkTransfer(ledger, entry, "TOURNAMENT_ENTRY", e.user_id || bank, pool, 100);
+    keys.delete(entry);
+    const refund = "tournament-refund:" + e.id;
+    assert.equal(e.refund_tx_key, winners ? null : refund);
+    if (!winners) {
+      checkTransfer(ledger, refund, "TOURNAMENT_REFUND", pool, e.user_id, 100);
+      keys.delete(refund);
+      continue;
+    }
+    const prize = "tournament-prize:" + id + ":" + e.participant_id;
+    const amount = [390, 210][e.place - 1] ?? 0;
+    assert.equal(Number(e.prize_ch), amount);
+    assert.equal(e.prize_tx_key, amount ? prize : null);
+    if (amount) {
+      checkTransfer(ledger, prize, "TOURNAMENT_PRIZE", pool, winners[e.place - 1], amount);
+      keys.delete(prize);
+    }
+  }
+  assert.equal(keys.size, 0);
+  // The scheduler also opens an empty pool for the next start.
+  const accounts = await db`select system_key,balance::int from chips_accounts where account_type='ESCROW'`;
+  assert.ok(accounts.every(a => a.balance === 0));
+  assert.ok(accounts.some(a => a.system_key === pool));
+  assert.equal(accounts.some(a => a.system_key === "POKER_TABLE:" + tableId), !!winners);
+}
+
+async function finishDeletion(db, deletion, id, amount) {
+  const { advance, read, requestId, userId, calls, logs } = deletion;
+  assert.equal((await advance()).state?.phase, "burn");
+  assert.ok((await advance({ lose: "burn" })).retryable);
+  const before = await evidence(db);
+  const receipt = (await read()).progress.walletRetirement;
+  assert.equal(receipt.noBurn, amount === 0);
+  assert.equal(receipt.amount, amount);
+  const burn = "account-delete:" + requestId + ":burn:v1";
+  if (amount) {
+    assert.equal(checkTransfer(before.ledger, burn, "BURN", userId, "GENESIS", amount), receipt.burnTransactionId);
+  } else {
+    assert.equal(before.ledger.some(row => row.idempotency_key === burn), false);
+  }
+  assert.equal((await advance()).state?.phase, "cleanup");
+  const peers = () => db`select * from poker_seats where user_id<>${userId} order by seat_no`;
+  const state = async () => (await db`select version::int, state from poker_state where table_id=${tableId}`)[0];
+  const seats = await peers(), original = await state();
+  assert.ok((await advance({ cleanupRedis: async () => ({}) })).retryable);
+  assert.deepEqual(await state(), original);
+  await db`update poker_state set state=state || jsonb_build_object('unknown', ${alice}::text) where table_id=${tableId}`;
+  assert.ok((await advance()).retryable);
+  assert.equal(logs.at(-1).code, "unknown_field");
+  assert.equal((await state()).version, original.version);
+  await db`update poker_state set state=state-'unknown' where table_id=${tableId}`;
+  assert.ok((await advance({ lose: "cleanup" })).retryable);
+  const cleaned = await state();
+  assert.equal(JSON.stringify(cleaned.state).includes(userId), false);
+  assert.equal(cleaned.version, original.version + 1);
+  assert.deepEqual((await read()).progress.pokerPrivacyFinancialReceipts[tableId], original.state.handSettlement);
+  assert.deepEqual(cleaned.state.showdown.handsByUserId[alice], original.state.showdown.handsByUserId[alice]);
+  assert.equal((await advance()).state?.phase, "auth");
+  assert.deepEqual(calls, []);
+
+  // Lose the lease after GET. The second authorization must fence DELETE.
+  const stale = await advance({ deleteAuth: opts => deleteAuthUser({ ...opts, fetchImpl: async (_, options) => {
+    calls.push(options.method || "GET");
+    await db`update account_deletion_requests set lease_until=now()-interval '1 second' where request_id=${requestId}`;
+    return { ok: true, json: async () => ({ id: userId }) };
+  } }) });
+  assert.ok(stale.retryable);
+  assert.deepEqual(calls, ["GET"]);
+  assert.equal((await read()).phase, "auth");
+  assert.ok((await advance({ lose: "auth" })).retryable);
+  assert.deepEqual(calls, ["GET", "GET", "DELETE", "GET"]);
+  assert.equal((await read()).phase, "auth");
+  assert.equal((await advance()).state?.status, "COMPLETED");
+  assert.deepEqual(await advance(), { advanced: false });
+  assert.deepEqual(calls, ["GET", "GET", "DELETE", "GET", "GET"]);
+  assert.equal((await db`select id from auth.users where id=${userId}`).length, 0);
+  assert.equal((await db`select 1 from chips_accounts where retired_user_id=${userId} and user_id is null and balance=0`).length, 1);
+  assert.equal((await db`select 1 from poker_tournament_entries where tournament_id=${id} and not is_bot and user_id is null`).length, 1);
+  assert.deepEqual(await evidence(db), before);
+  assert.deepEqual(await state(), cleaned);
+  assert.deepEqual(await peers(), seats);
+}
+
+// Observe a real advisory lock wait, then release the first transaction.
+// No timing guess about which contender acquired the slot first.
+async function inSlotOrder(db, reader, first, second) {
+  const [{ pid }] = await reader`select pg_backend_pid() as pid`;
+  let pending;
+  const winner = await db.begin(async tx => {
+    const result = await first(tx);
+    pending = reader.begin(second);
+    pending.catch(() => {}); // awaited after the blocker commits
+    for (let i = 0; i < 80; i++) {
+      const [blocked] = await tx`select 1 from pg_locks where pid=${pid} and locktype='advisory'
+        and not granted and pg_backend_pid()=any(pg_blocking_pids(pid))`;
+      if (blocked) return result;
+      await delay(10);
+    }
+    assert.fail("second connection did not wait on the slot");
+  });
+  return [winner, await pending];
+}
+
+async function busyWallet(db, reader, operation) {
+  const prior = await evidence(db);
+  await db.begin(async tx => {
+    await tx`select id from chips_accounts where user_id=${alice} for update`;
+    await assert.rejects(reader.begin(operation), { code: "55P03" });
+  });
+  assert.deepEqual(await evidence(db), prior);
+}
+
+// Independent checkpoints. These don't need the first seven actions, a
+// successful restore or a working timeout handler to exercise later stages.
+async function savedFinal(db, id) {
+  const final = deal(150, 9);
+  const { deck, holeCardsByUserId, ...state } = final;
+  await db`update poker_tournament_entries set place=3, shared_places=4, eliminated_hand_id='prior'
+    where tournament_id=${id} and is_bot`;
+  await db`update poker_state set state=${db.json(state)}, version=9 where table_id=${tableId}`;
+  return final;
+}
+
+async function savedSettlement(db, id) {
+  const final = await savedFinal(db, id);
+  const { deck, holeCardsByUserId, ...state } = runOutBlinds(final, at);
+  setTournamentHandRecorder(recordTournamentSettledHand);
+  await db.begin(async tx => {
+    const [t] = await tx`select * from poker_tournaments where id=${id}`;
+    await lockSlot(tx, t.slot_at);
+    const entries = await activeEntries(tx, id);
+    await tx`update poker_state set state=${tx.json(state)},version=10 where table_id=${tableId}`;
+    const audit = await maybeWriteSettlementAudit({ tx, tableId, stateVersion: 10, state, tournamentWrite: { t, entries } });
+    assert.equal(audit.tournamentSummary.finished, true);
+  });
+}

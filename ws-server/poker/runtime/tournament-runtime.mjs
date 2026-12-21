@@ -322,23 +322,23 @@ export function createTournamentRuntime({
   }
 
   async function closeTable(tournamentId, tableId) {
-    if (tableId) {
-      await enqueueTableCommand({
-        tableId,
-        commandName: "tournament_table_close",
-        dedupeKey: "tournament_table_close",
-        run: async () => {
-          await refreshTableInfo(tableId);
-          broadcastStateSnapshots(tableId);
-          await run((tx) => markTournamentTableClosed(tx, { tournamentId }));
-          unregisterTournamentTable(tableId);
-          tableManager.evictTable(tableId);
-          return { ok: true };
-        },
-      });
-    } else {
-      await run((tx) => markTournamentTableClosed(tx, { tournamentId }));
-    }
+    const result = await enqueueTableCommand({
+      tableId,
+      commandName: "tournament_table_close",
+      dedupeKey: "tournament_table_close",
+      run: async () => {
+        await refreshTableInfo(tableId);
+        broadcastStateSnapshots(tableId);
+        const receipt = await run((tx) => markTournamentTableClosed(tx, { tournamentId, tableId }));
+        if (receipt?.closed !== true || receipt.tableId !== tableId) {
+          throw Object.assign(new Error("tournament_result_mismatch"), { code: "tournament_result_mismatch" });
+        }
+        unregisterTournamentTable(tableId);
+        tableManager.evictTable(tableId);
+        return { ok: true };
+      },
+    });
+    if (!result?.ok) return;
     invalidateViews();
     onLobbyChanged();
     klog("ws_tournament_closed", { stage: "close", code: "closed", outcome: "success" });
