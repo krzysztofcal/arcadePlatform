@@ -376,7 +376,10 @@ export function createTableManager({
   const tables = new Map();
   const pendingBootstrapByTableId = new Map();
   const retiringTableIds = new Set();
-  const mutationBlockedTableIds = new Set();
+  // Canonical settlement recovery must never release a privacy hold, or vice versa.
+  const privacyHolds = new Set();
+  const pendingTournamentWrites = new Set();
+  const mutationBlockedTableIds = { has: id => privacyHolds.has(id) || pendingTournamentWrites.has(id) };
   const privacyReadGeneration = new Map();
   const viewGenerations = new WeakMap();
   const connStateBySocket = new Map();
@@ -2373,10 +2376,12 @@ export function createTableManager({
     table.presenceByUserId = nextPresenceByUserId;
     table.actionResultsByRequestId.clear();
     invalidatePublicProfilesForSeatChange(table);
+    pendingTournamentWrites.delete(tableId);
     return { ok: true };
   }
 
   function evictTable(tableId) {
+    pendingTournamentWrites.delete(tableId);
     const existed = tables.delete(tableId);
     if (typeof onTableEvicted === "function") {
       onTableEvicted(tableId);
@@ -2690,8 +2695,14 @@ export function createTableManager({
     listTableIds,
     activeHumanUserIds,
     projectUserTables,
-    blockTableMutations: (id) => { if (pendingBootstrapByTableId.has(id)) throw new Error("table_bootstrap_pending"); mutationBlockedTableIds.add(id); privacyReadGeneration.set(id,(privacyReadGeneration.get(id)||0)+1); },
-    unblockTableMutations: (id) => mutationBlockedTableIds.delete(id),
+    blockTableMutations: (id) => { if (pendingBootstrapByTableId.has(id)) throw new Error("table_bootstrap_pending"); privacyHolds.add(id); privacyReadGeneration.set(id,(privacyReadGeneration.get(id)||0)+1); },
+    unblockTableMutations: (id) => privacyHolds.delete(id),
+    holdTournamentWrite: id => {
+      pendingTournamentWrites.add(id);
+      privacyReadGeneration.set(id, (privacyReadGeneration.get(id) || 0) + 1);
+    },
+    confirmTournamentWrite: id => pendingTournamentWrites.delete(id),
+    needsTournamentRestore: id => pendingTournamentWrites.has(id) && !privacyHolds.has(id),
     isTableViewCurrent,
     isTableMutationBlocked: (id) => mutationBlockedTableIds.has(id),
     beginTableRetirement,

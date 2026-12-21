@@ -152,7 +152,7 @@ test('Poker missions expose the Android progress, reset and payout fields', asyn
 test('profile-public keeps its fields for installed apps; achievements are additive and absent when off or unavailable (#803)', async () => {
   const { createProfilePublicHandler } = await import('../netlify/functions/profile-public.mjs');
   const id = '11111111-1111-4111-8111-111111111111';
-  const base = { env: { PUBLIC_PROFILES_ENABLED: '1' }, verifySupabaseJwt: async () => ({ valid: true, userId: id }), allowPublicRead: async () => true,
+  const base = { env: { PUBLIC_PROFILES_ENABLED: '1' }, publicProfilesSwitch: async () => true, verifySupabaseJwt: async () => ({ valid: true, userId: id }), allowPublicRead: async () => true,
     findPublicProfile: async () => ({ userId: id, handle: 'player-1', displayName: 'Player 1', avatarVariant: 'fox-blue', publicProfileBlocked: false }),
     attachPublishedPhotos: async (list) => list, getUserXpTotal: async () => 120 };
   const event = { httpMethod: 'GET', headers: { origin: ORIGIN, authorization: 'Bearer t' }, queryStringParameters: { handle: 'player-1' } };
