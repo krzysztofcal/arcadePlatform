@@ -1,5 +1,5 @@
 import {requireCurrentTerms,cleanupExpiredGuestReceipts} from '../shared/profile-terms.mjs';
-import { accountDeletionEnabled, assertAccountActive, lockAccountLifecycle, queueAccountPrivateFrame } from '../shared/account-deletion.mjs';
+import { accountDeletionEnabled, assertAccountActive, lockAccountLifecycle, pokerFailure, queueAccountPrivateFrame } from '../shared/account-deletion.mjs';
 import { createGiftAdapter } from './poker/persistence/gift-adapter.mjs';
 import { handleGiftSendCommand } from './poker/handlers/gift.mjs';
 import { resolvePlaySupportWsDbUrl } from "./poker/profile/public-profile-repository.mjs";
@@ -310,12 +310,8 @@ const tableManager = createTableManager({
   observeOnlyJoin: observeOnlyJoinEnabled
 });
 const tableCommandQueue = createTableCommandQueue({
-  onError: (error, meta) => {
-    klogSafe("ws_table_command_queue_unhandled", {
-      tableId: meta?.tableId || null,
-      dedupeKey: meta?.dedupeKey || null,
-      message: error?.message || "unknown"
-    });
+  onError: (error) => {
+    klogSafe("ws_table_command_queue_unhandled", pokerFailure("command_queue", error, "failed"));
   }
 });
 const sessionStore = createSessionStore({
@@ -1261,14 +1257,14 @@ async function runGuestReceiptCleanupTick(){
 }
 const pokerAccessRefreshTimer = setInterval(() => {
   void runGuestReceiptCleanupTick().catch(()=>klogSafe('profile_terms_retention_failed',{code:'dependency_unavailable'}));
-  void runAccountDeletionTick().catch(() => klogSafe('account_deletion_tick_failed',{code:'dependency_unavailable'}));
+  void runAccountDeletionTick().catch(error => klogSafe('account_deletion_tick_failed', pokerFailure('tick', error)));
   void refreshActivePokerAccess().catch((error) => {
     klogSafe("ws_poker_access_refresh_sweep_failed", { code: error?.code || "access_refresh_sweep_failed" });
   });
 }, 25_000);
 pokerAccessRefreshTimer.unref();
 void refreshActivePokerAccess();
-void runAccountDeletionTick().catch(() => klogSafe('account_deletion_tick_failed',{code:'dependency_unavailable'}));
+void runAccountDeletionTick().catch(error => klogSafe('account_deletion_tick_failed', pokerFailure('tick', error)));
 
 function loadReleaseMetadata() {
   const fallback = {
@@ -1513,12 +1509,7 @@ function enqueueTableCommand({ tableId, commandName, dedupeKey = null, run }) {
         }
         return await run();
       } catch (error) {
-        klogSafe("ws_table_command_failed", {
-          tableId,
-          commandName,
-          dedupeKey,
-          message: error?.message || "unknown"
-        });
+        klogSafe("ws_table_command_failed", pokerFailure("table_command", error, "failed"));
         throw error;
       }
     }
@@ -2290,8 +2281,8 @@ async function restoreTableFromPersisted(tableId) {
       ...applied,
       restoredTable: restored.table
     };
-  } catch (error) {
-    klogSafe("ws_state_restore_failed", { tableId, message: error?.message || "unknown" });
+  } catch {
+    klogSafe("ws_state_restore_failed", { stage: "restore", code: "readback_failed", outcome: "retry" });
     klogVerbose("ws_restore_outcome", () => ({
       tableId,
       stage: "exception",
@@ -2677,7 +2668,7 @@ async function runSettledRolloverCommand({ tableId, generationKey, attempt = 0 }
       if (result?.ok === false) scheduleSettledRolloverRetry({ tableId, generationKey, attempt: attempt + 1 });
       return finishSettledRollover(result || { ok: false, changed: false, reason: "tournament_settled_failed" });
     } catch (error) {
-      klogSafe("ws_tournament_settled_failed", { stage: "rollover", code: "settlement_failed" });
+      klogSafe("ws_tournament_settled_failed", pokerFailure("rollover", error));
       scheduleSettledRolloverRetry({ tableId, generationKey, attempt: attempt + 1 });
       return finishSettledRollover({ ok: false, changed: false, reason: "tournament_settled_failed" });
     }
@@ -6459,7 +6450,7 @@ tournamentRuntime = hasSupabaseDbUrl
   : null;
 const TOURNAMENT_SWEEP_MS = 5_000;
 const tournamentSweepTimer = tournamentRuntime
-  ? setInterval(() => { tournamentRuntime.sweep().catch((error) => klogSafe("ws_tournament_sweep_failed", { message: String(error?.message || "").slice(0, 120) })); }, TOURNAMENT_SWEEP_MS)
+  ? setInterval(() => { tournamentRuntime.sweep().catch((error) => klogSafe("ws_tournament_sweep_failed", pokerFailure("sweep", error))); }, TOURNAMENT_SWEEP_MS)
   : null;
 tournamentSweepTimer?.unref?.();
 

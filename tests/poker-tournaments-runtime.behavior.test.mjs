@@ -76,9 +76,10 @@ test("runtime table view: level, next level, bubble, average stack and personal 
 });
 
 // Sweep with database doubles: a WS restart mid-tournament, a failed first hand, payout recovery and the release hold.
-function sweepRuntime({ work, hold = false, restoreOk = true, pending = false }) {
+function sweepRuntime({ work, hold = false, restoreOk = true, pending = false, overrides = {} }) {
   const calls = [];
   const sent = [];
+  const logs = [];
   const rules = DEFAULT_TOURNAMENT_RULES;
   const startedAt = "2026-12-17T10:00:00.000Z";
   const entries = [{ user_id: "u1", is_bot: false, seat_no: 1, place: null, shared_places: null, prize_ch: null }];
@@ -96,7 +97,8 @@ function sweepRuntime({ work, hold = false, restoreOk = true, pending = false })
   };
   const loaded = new Set();
   const rt = createTournamentRuntime({
-    db,
+    db: { ...db, ...overrides },
+    klog: (...args) => logs.push(args),
     beginSql: async (fn) => fn({ unsafe: async (q) => (/to_regclass/.test(q) ? [{ ok: true }] : []) }),
     tableManager: {
       needsTournamentRestore: () => pending,
@@ -111,8 +113,25 @@ function sweepRuntime({ work, hold = false, restoreOk = true, pending = false })
     isNewHandsHoldActive: () => hold,
     now: () => Date.parse("2026-12-17T10:05:00.000Z"),
   });
-  return { rt, calls, sent, setRestore: (ok) => { restoreResult = ok; } };
+  return { rt, calls, sent, logs, setRestore: (ok) => { restoreResult = ok; } };
 }
+
+test("tournament sweep distinguishes a busy wallet, failed read and unconfirmed settlement without logging private data", async () => {
+  resetTournamentRegistryForTests();
+  const privateData = 'select private: {"requestId":"req","handSeed":"seed","cards":["As"],"userId":"player"}';
+  const fail = code => async () => { throw Object.assign(new Error(privateData), { code, detail: privateData }); };
+  const work = [{ id: "private-tournament", state: "FINISHING", table_id: "private-table" }];
+  for (const [overrides, stage, code] of [
+    [{ listTournamentWork: fail(privateData) }, "list", "dependency_unavailable"],
+    [{ payoutTournament: fail("55P03") }, "payout", "resource_busy"],
+    [{ payoutTournament: fail("tournament_result_mismatch") }, "payout", "tournament_result_mismatch"],
+    [{ readTournamentTableInfo: fail(privateData) }, "payout", "readback_failed"],
+  ]) {
+    const { rt, logs } = sweepRuntime({ work, overrides });
+    await rt.sweep();
+    assert.deepEqual(logs, [["ws_tournament_failed", { stage, code, outcome: "retry" }]]);
+  }
+});
 
 test("cold subscription reads tournament mode before the first sweep without starting another hand", async () => {
   resetTournamentRegistryForTests();
@@ -158,10 +177,11 @@ test("a start whose first hand fails is retried by the sweep and players are tol
 });
 
 test("a failed restore is retried before the sweep resumes settlement", async () => {
-  const { rt, calls, setRestore } = sweepRuntime({
+  const { rt, calls, logs, setRestore } = sweepRuntime({
     work: [{ state: "FINISHING", id: "T", table_id: "stale" }], restoreOk: false, pending: true
   });
   await rt.sweep();
+  assert.deepEqual(logs, [["ws_tournament_failed", { stage: "restore", code: "readback_failed", outcome: "retry" }]]);
   setRestore(true);
   await rt.sweep();
   await rt.sweep();

@@ -25,6 +25,24 @@ export const deletionPokerSeatPendingSql = `not coalesce((p.status='INACTIVE' an
         (select coalesce(sum(value::bigint),0) from jsonb_each_text(ps.state->'contributionsByUserId')) else 0 end from public.poker_state ps where ps.table_id=p.table_id))),false)`;
 
 const PHASES = ['preparing', 'poker', 'burn', 'cleanup', 'auth', 'completed'];
+
+// Internal diagnostics only. Callers supply fixed stages (or a validated phase)
+// and outcomes. Never copy a provider's message, SQLSTATE or arbitrary code.
+export function pokerFailure(stage, error, outcome = 'retry') {
+  const cause = error?.code;
+  const detail = cause === 'tournament_result_mismatch' ? error.diagnosticCode : null;
+  let code = 'dependency_unavailable';
+  if (['55P03', '40P01', '40001', 'resource_busy', 'tournament_busy'].includes(cause)) code = 'resource_busy';
+  else if (['poker_privacy_conflict', 'durable_action_state_conflict'].includes(cause)) code = 'version_conflict';
+  else if (cause === 'poker_privacy_unknown_field') code = 'unknown_field';
+  else if (cause === 'poker_privacy_resync_required' || cause === 'readback_failed') code = 'readback_failed';
+  else if (cause === 'tournament_recorder_missing') code = 'elimination_unconfirmed';
+  else if (['elimination_unconfirmed', 'version_conflict', 'tournament_audit_missing'].includes(detail)) code = detail;
+  else if (['account_not_active', 'table_kind_mismatch', 'tournament_result_mismatch', 'tournament_slot_busy',
+    'tournament_audit_missing', 'financial_mismatch', 'progress_overdue'].includes(cause)) code = cause;
+  return { stage, code, outcome };
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function isAccountUuid(value) {
   return typeof value === 'string' && UUID.test(value);
@@ -115,7 +133,7 @@ export async function assertDeletionLease(tx, { requestId, generation, phase }) 
 // One bounded durable phase per invocation. External adapters must be exact-owner,
 // idempotent and reconcile lost responses. Lease CAS fences progress, not an
 // in-flight external side effect; it is NOT a PostgreSQL+Redis transaction.
-export async function advanceDeletion({ beginSql, requestId, steps }) {
+export async function advanceDeletion({ beginSql, requestId, steps, klog = () => {} }) {
   requireUuid(requestId);
   if (!PHASES.slice(0, -1).every((phase) => typeof steps?.[phase] === 'function')) {
     throw Object.assign(new Error('deletion_dependencies_incomplete'), { code: 'deletion_dependencies_incomplete' });
@@ -129,6 +147,7 @@ export async function advanceDeletion({ beginSql, requestId, steps }) {
     return claimed;
   });
   if (!row) return { advanced: false };
+  if (!PHASES.slice(0, -1).includes(row.phase)) throw new Error('invalid_deletion_phase');
   let result;
   try {
     result = await steps[row.phase]({ userId: row.old_user_id, requestId: row.request_id,
@@ -142,6 +161,8 @@ export async function advanceDeletion({ beginSql, requestId, steps }) {
         status='PENDING',lease_until=null,next_attempt_at=$3,actionable_since=$4
         where request_id=$1 and lease_generation=$2 and status='PROCESSING' and lease_until>clock_timestamp();`,
       [requestId,row.lease_generation,until.toISOString(),result.actionableAt || until.toISOString()]));
+      klog('account_deletion_waiting', { stage: row.phase,
+        code: row.phase === 'poker' ? 'waiting_for_game' : 'scheduled_wait', outcome: 'waiting' });
       return { advanced:false, waiting:true };
     }
     // Explicit success only; a missing/uncertain outcome never completes a phase.
@@ -164,6 +185,8 @@ export async function advanceDeletion({ beginSql, requestId, steps }) {
       [requestId, row.lease_generation]));
       incident = retried?.incident === true && row.incident !== true;
     }
+    if (incident) klog('account_deletion_operator_incident', pokerFailure(row.phase, error, 'incident'));
+    else if (row.phase !== 'burn') klog('account_deletion_retry', pokerFailure(row.phase, error));
     return { advanced: false, retryable: !financial, incident, financial };
   }
   return beginSql(async (tx) => {
