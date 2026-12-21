@@ -7,6 +7,14 @@ export const FEATURE_SWITCH_NAMES = Object.freeze([
 
 const ALLOWED_SWITCHES = new Set(FEATURE_SWITCH_NAMES);
 const TTL_MS = 30_000;
+// executeSql bounds only the connection, not the statement: never let a slow read hold a request or the cache.
+export const READ_TIMEOUT_MS = 2_000;
+
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("feature_switch_read_timeout")), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 const SWITCH_QUERY = "select name, enabled from private.feature_switches where name = any($1::text[])";
 
 async function defaultSql(query, params) {
@@ -15,7 +23,7 @@ async function defaultSql(query, params) {
 }
 
 // Fixed allowlist + single 30 s cache for all switches; misses coalesce and errors fail closed.
-export function createFeatureSwitches(sql = defaultSql, now = Date.now) {
+export function createFeatureSwitches(sql = defaultSql, now = Date.now, readTimeoutMs = READ_TIMEOUT_MS) {
   let pending;
   let values = new Map();
   let expires = 0;
@@ -28,7 +36,7 @@ export function createFeatureSwitches(sql = defaultSql, now = Date.now) {
       pending = (async () => {
         const next = new Map();
         try {
-          const rows = await sql(SWITCH_QUERY, [FEATURE_SWITCH_NAMES]);
+          const rows = await withTimeout(Promise.resolve().then(() => sql(SWITCH_QUERY, [FEATURE_SWITCH_NAMES])), readTimeoutMs);
           if (Array.isArray(rows)) {
             for (const row of rows) {
               if (!row || typeof row !== "object" || !ALLOWED_SWITCHES.has(row.name)) continue;

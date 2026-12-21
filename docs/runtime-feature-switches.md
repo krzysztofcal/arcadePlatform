@@ -99,10 +99,16 @@ gh workflow run feature-switch.yml --repo "$R" --ref main \
 Inspect the `validate` job summary and `run-name` first, then approve the exact run ID (`RID`):
 
 ```bash
-R=krzysztofcal/arcadePlatform; RID=<run_id>
-ENV=$(gh api "repos/$R/actions/runs/$RID/pending_deployments" -q '.[0].environment.id') && \
-gh api -X POST "repos/$R/actions/runs/$RID/pending_deployments" \
-  -F "environment_ids[]=$ENV" -f state=approved -f comment="OWNER feature-switch approve $RID"
+(
+  set -euo pipefail
+  R=krzysztofcal/arcadePlatform
+  read -r -p 'Run ID to approve: ' RID
+  [[ "$RID" =~ ^[1-9][0-9]*$ ]] || { echo 'Not a run ID'; exit 1; }
+  ENV=$(gh api "repos/$R/actions/runs/$RID/pending_deployments" -q '.[0].environment.id')
+  [[ "$ENV" =~ ^[1-9][0-9]*$ ]] || { echo 'No pending approval for this run'; exit 1; }
+  gh api -X POST "repos/$R/actions/runs/$RID/pending_deployments" \
+    -F "environment_ids[]=$ENV" -f state=approved -f comment="OWNER feature-switch approve $RID"
+)
 ```
 
 ## Moving an env-disabled Production feature to a runtime switch
@@ -124,6 +130,8 @@ The migration seeds `play_sales`, `xp_leaderboard`, and `public_profiles` as `en
 ## Rollback
 
 - **Runtime rollback (~30 s, no release)**: dispatch `Feature Switch` for the same `target` and `switch` with the opposite `enabled` value, the incremented `expected_revision` printed by the previous run's summary/JSON, and confirmation `SWITCH <target> <switch> <enabled> <expected_revision>`, then approve in GitHub.
-- **Emergency ceiling rollback**: disable the Netlify env ceiling variable via a release (or set the Redis emergency stop key for `play_sales`).
-- **STOP before a code revert**: a revert removes the DB gate. First list every switch that is `false` on the target. For each one, make sure the feature is already off through the mechanism that remains after the revert: its Netlify env ceiling in the same release, or the Redis emergency stop for `play_sales`. Then verify that state in the approved WWW release procedure. Only then publish the revert.
+- **Emergency ceiling rollback**: disable the Netlify env ceiling variable via a release. For Production `play_sales` only, the Redis emergency stop key is an alternative; Stage has none.
+- **STOP before a code revert**: a revert removes the DB gate. First list every switch that is `false` on the target. For each one, make sure the feature is already off through the mechanism that remains after the revert, then verify that state in the approved WWW release procedure. Only then publish the revert. The remaining mechanism is:
+  - on Stage, always the Netlify env ceiling (`PLAY_SUPPORT_STAGE_SALES_ENABLED=0` for `play_sales`), because Stage has no Redis stop;
+  - on Production, the env ceiling in the same release, or for `play_sales` alternatively the Redis emergency stop.
 - **Code rollback**: never edit applied migrations (`20261217010000_runtime_switches.sql` / `20261221150000_runtime_switches_v2.sql`). Merge a reviewed forward code revert and publish via the approved WWW Candidate/Publish workflows.

@@ -586,3 +586,15 @@ test("leaderboard 'me' reads the runtime switch only after a valid JWT", async (
   assert.equal(res.statusCode, 401);
   assert.equal(reads, 0);
 });
+
+test("a hanging switch read times out as off and does not block later requests", async () => {
+  const { createFeatureSwitches } = await import("../netlify/functions/_shared/feature-switches.mjs");
+  let t = 0;
+  let calls = 0;
+  const switches = createFeatureSwitches(async () => { calls += 1; return new Promise(() => {}); }, () => t, 20);
+  assert.equal(await switches.isEnabled("public_profiles"), false);
+  assert.equal(calls, 1);
+  t += 31_000;
+  assert.equal(await switches.isEnabled("public_profiles"), false);
+  assert.equal(calls, 2, "a new read is attempted after the TTL instead of waiting on the hung one");
+});
