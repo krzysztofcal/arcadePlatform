@@ -426,10 +426,9 @@
     return { text: tf('sitgoStartsIn', { time: countdown(next.slotAt) }, 'Starts in {time}') };
   }
   function eventDetails(next){
-    if (!next.series) return '';
     var date = new Date(next.slotAt).toLocaleString(lang() === 'pl' ? 'pl-PL' : 'en-GB',
       { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
-    return date + (next.series.qualifyingDays ? ' · ' + t('sitgoWinRule', 'First place in the 30 days before registration opens') : '');
+    return date + (next.series && next.series.qualifyingDays ? ' · ' + t('sitgoWinRule', 'First place in the 30 days before registration opens') : '');
   }
 
   function prizeLine(next){
@@ -495,6 +494,7 @@
     var result = el('button', 'sitgo-recent');
     result.type = 'button';
     result.addEventListener('click', function(){ openLastResult(result.dataset.tournamentId); });
+    var calendarOpen = false;
     var more = el('details', 'sitgo-more');
     var toggle = el('summary');
     var details = el('p', 'sitgo-details');
@@ -527,7 +527,9 @@
       // The collapsed offer has three rows. Show variable-length terms and payouts here.
       if (!first) more.open = false;
       else {
-        var description = offerLabel(first) + ' · ' + prizeLine(first) + ' · ' +
+        if (calendarOpen) more.open = true;
+        var start = calendarOpen && !first.series ? eventDetails(first) + ' · ' : '';
+        var description = start + offerLabel(first) + ' · ' + prizeLine(first) + ' · ' +
           tf('sitgoRegisteredCount', { count: num(first.registeredTotal) }, 'Registered players: {count}');
         if (details.textContent !== description) details.textContent = description;
         var extra = events.length - 1;
@@ -555,7 +557,7 @@
         cards.push({ node: node, draw: createCard(node, options, cards.length, repeatedTap, cards.length ? null : live) });
       }
       while (cards.length > size) cards.pop().node.remove();
-      cards.forEach(function(card, index){ card.draw(events[index]); });
+      cards.forEach(function(card, index){ card.draw(events[index], calendarOpen); });
       if (!events.length) root.hidden = true;
       container.hidden = root.hidden;
       if (!revealed && !root.hidden && events.length){
@@ -566,7 +568,12 @@
     var unsubscribe = subscribe(render);
     startTicker();
     render();
-    return { render: render, destroy: function(){
+    function showCalendar(open){
+      calendarOpen = open;
+      more.open = open;
+      render();
+    }
+    return { render: render, showCalendar: showCalendar, destroy: function(){
       unsubscribe();
       while (cards.length > 1) cards.pop().node.remove();
       root.removeEventListener('animationend', endReveal);
@@ -655,7 +662,7 @@
         if (!repeatedTap()) activate();
       });
     }
-    function render(offer){
+    function render(offer, calendarOpen){
       selected = offer;
       var summary = state.summary && Object.assign({}, state.summary, { next: offer });
       var signedIn = typeof opts.isSignedIn === 'function' ? !!opts.isSignedIn() : false;
@@ -691,7 +698,7 @@
       }
       root.classList.toggle('sitgo-card--live', !!h.live || !!h.registered);
       meta.hidden = !next;
-      calendar.hidden = !index || !next || !next.series;
+      calendar.hidden = !index || !next || (!next.series && !calendarOpen);
       var reason = pending || locked || playing ? '' : restriction(me, offer);
       var showFee = closed || !signedIn || reason || (me && me.activeTournament);
       // The full qualification rule stays in Details. Repeat it beside every paid entry.

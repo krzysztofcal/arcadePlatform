@@ -304,6 +304,8 @@
           if (lobby) lobby.click();
         } else if (window.location.pathname !== '/poker/' && window.location.pathname !== '/poker/index.html') {
           window.location.assign('/poker/index.html');
+        } else if (document.body.dataset.mobileLobbyView && document.body.dataset.mobileLobbyView !== 'modes'){
+          window.location.hash = '#modes';
         } else app.minimizeApp();
       });
       app.addListener('appStateChange', function(event){
