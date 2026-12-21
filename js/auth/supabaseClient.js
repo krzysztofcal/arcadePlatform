@@ -321,6 +321,11 @@
           target.searchParams.get('provider') !== provider){
         throw new Error(failedCode);
       }
+      // GitHub (#1645) must return exactly to the expected page; Google keeps its existing checks unchanged.
+      if (options.exactRedirect && (target.searchParams.getAll('redirect_to').length !== 1 ||
+          target.searchParams.get('redirect_to') !== redirectTo)){
+        throw new Error(failedCode);
+      }
       if (window.MobilePoker) return window.MobilePoker.openOAuth(target.href);
       window.location.assign(target.href);
     }).catch(function(error){
@@ -380,7 +385,8 @@
       client: client,
       redirectTo: redirectTo,
       env: env,
-      useSettingsCache: true
+      useSettingsCache: true,
+      exactRedirect: true
     });
   }
 

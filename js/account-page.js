@@ -1733,12 +1733,12 @@
     setStatus(isGithub ? t('githubSigningIn', 'Connecting to GitHub…') : t('googleSigningIn', 'Connecting to Google…'), 'info');
     Promise.resolve().then(function(){ return signInFn(); }).then(function(){
       // WWW success is measured on return from the provider, never on redirect.
-      if (!isGithub && window.MobilePoker && window.MobilePoker.nativeGoogle) window.PokerEvents?.('poker_sign_in_ok');
+      if (!isGithub && window.MobilePoker && window.MobilePoker.nativeGoogle && typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_ok');
       // Reset before navigation so browser Back restores a usable form.
       setOAuthButtonBusy(button, false);
       setStatus('', '');
     }).catch(function(error){
-      window.PokerEvents?.('poker_sign_in_failed');
+      if (typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_failed');
       setStatus(oauthErrorMessage(provider, error && error.message), 'error');
       setOAuthButtonBusy(button, false);
     });

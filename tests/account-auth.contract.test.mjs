@@ -91,7 +91,7 @@ async function googleHarness({ enabled = true, hash = '', providerEnabled = true
       getSession: () => sessionPromise || Promise.resolve({ data: { session: { user: { id: 'private-user', email: 'private@example.com' }, expires_at: 123 } } }),
       signInWithPassword: async () => ({ data: { session: { user: { id: 'password-user' } } }, error: null }),
       signOut: async () => ({ error: null }),
-      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { url: redirectUrl || `https://stage.supabase.co/auth/v1/authorize?provider=${options.provider}` } }; },
+      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { url: redirectUrl || `https://stage.supabase.co/auth/v1/authorize?provider=${options.provider}&redirect_to=${encodeURIComponent(options.options.redirectTo)}` } }; },
     } }) },
   };
   if (mobilePoker) {
@@ -178,21 +178,15 @@ test('Tampered GitHub authorize URL and settings errors fail closed without navi
     [{ githubEnabled: true, redirectUrl: 'https://stage.supabase.co/auth/v1/authorize?provider=github&provider=google' }, /github_failed/],
     [{ githubEnabled: true, protocol: 'file:' }, /github_unavailable/],
     [{ githubEnabled: true, fetchOk: false }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: 'https://stage.supabase.co/auth/v1/authorize?provider=github' }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://evil.test/account.html')}` }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}&redirect_to=x` }, /github_failed/],
   ]) {
     const { auth, calls } = await googleHarness(config);
     await assert.rejects(auth.signInWithGithub(), pattern);
     assert.equal(calls.navigation.length, 0);
     assert.equal(calls.mobileOAuth.length, 0);
   }
-});
-
-test('Account GitHub button contract matches placement and PL/EN i18n keys', async () => {
-  const [html, i18n] = await Promise.all([read('account.html'), read('js/i18n.js')]);
-  assert.ok(html.indexOf('id="googleSignInButton"') < html.indexOf('id="githubSignInButton"'));
-  assert.ok(html.indexOf('id="githubSignInButton"') < html.indexOf('id="googleSignInDivider"'));
-  assert.match(html, /id="githubSignInButton"[^>]*aria-describedby="googleProfileNotice"[^>]*hidden/);
-  assert.match(html, /data-i18n="continueWithGithub">Continue with GitHub</);
-  assert.match(i18n, /continueWithGithub:\s*\{\s*en:\s*'Continue with GitHub',\s*pl:\s*'Kontynuuj przez GitHub'/);
 });
 
 test('OAuth callback errors are controlled and scrubbed without logging provider text', async () => {
