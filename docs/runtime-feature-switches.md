@@ -1,0 +1,103 @@
+# Runtime Feature Switches (#1324)
+
+Runtime feature switches allow the OWNER to enable or disable selected user-facing features on Stage or Production within ~30 s without a WWW Candidate or Publish.
+
+## Allowlist and semantics
+
+Allowlisted switches in `private.feature_switches`:
+
+| Switch | Env ceiling | Endpoint / module | Disabled response |
+| --- | --- | --- | --- |
+| `poker_table_photos` | `POKER_TABLE_PHOTO_ENABLED=1` & `googlePhotoEnabled` | `netlify/functions/poker-table-photo.mjs` | `200 { photos: { <id>: null } }` |
+| `play_sales` | `PLAY_SUPPORT_STAGE_SALES_ENABLED=1` / `PLAY_SUPPORT_PRODUCTION_SALES_ENABLED=1` & Redis stop | `netlify/functions/_shared/play-support-stage-client.mjs` | `403 { outcome: "SALES_DISABLED" }` (`403` empty for Stage `begin`) |
+| `xp_leaderboard` | `XP_LEADERBOARD_ENABLED` / preview context | `netlify/functions/xp-leaderboard.mjs`, `xp-leaderboard-me.mjs` | `404 { error: "not_found" }` |
+| `public_profiles` | `PUBLIC_PROFILES_ENABLED` / preview context | `netlify/functions/profile-public.mjs` | `404 { error: "not_found" }` |
+
+Rules:
+- **Env ceiling first, then switch**: effective state is `env_ceiling AND db_switch` (and for Production `play_sales`, `AND redis_sales_stop`). A `true` DB row never enables a feature that an environment ceiling or Redis stop denies.
+- **Fail closed**: missing row, DB timeout/error, malformed value, or non-allowlisted switch name evaluates to `false`.
+- **Cache**: `netlify/functions/_shared/feature-switches.mjs` (`createFeatureSwitches`) reads all allowlisted rows in one bounded query per function instance every 30 s and coalesces concurrent misses.
+- **Restore unchanged**: `play_sales` gates checkout/status only; `action: "restore"` and `play-support-verify` for already purchased items remain active.
+- **No retry**: `.github/workflows/feature-switch.yml` and `scripts/ops/feature-switch.mjs` run one atomic transaction (`select ... for update`, `private.set_feature_switch`, readback of row + `private.feature_switch_history`) and fail closed on stale revision, no-op, or readback mismatch.
+
+## OWNER one-time Environment setup (Termux)
+
+Run once from Termux as `krzysztofcal` (no shell tracing). Use the **IPv4 Supabase Pooler** connection string for the database owner role (`postgres`) as `FEATURE_SWITCH_DB_URL` because `.github/workflows/feature-switch.yml` runs on `ubuntu-latest`.
+
+Before creating the Environments, confirm `main` is protected with code-owner review on `.github/workflows/feature-switch.yml` and `scripts/ops/feature-switch.mjs`.
+
+```bash
+(
+  set -euo pipefail
+  set +x
+  repo=krzysztofcal/arcadePlatform
+  test "$(gh api user --jq .login)" = krzysztofcal
+  owner_id=$(gh api users/krzysztofcal --jq .id)
+  for target in stage production; do
+    env_name="feature-switch-$target"
+    endpoint="repos/$repo/environments/$env_name"
+    if ! gh api "$endpoint" >/dev/null 2>&1; then
+      gh api -X PUT "$endpoint" --input - >/dev/null <<JSON
+{"can_admins_bypass":false,"reviewers":[{"type":"User","id":$owner_id}],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
+JSON
+      gh api -X POST "$endpoint/deployment-branch-policies" -f name=main -f type=branch >/dev/null
+    fi
+    gh api "$endpoint" | jq -e '
+      .can_admins_bypass == false and
+      .deployment_branch_policy.custom_branch_policies == true and
+      .deployment_branch_policy.protected_branches == false and
+      ([.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login] == ["krzysztofcal"])' >/dev/null
+    gh api "$endpoint/deployment-branch-policies" | jq -e '
+      .total_count == 1 and ([.branch_policies[] | [.type,.name]] == [["branch","main"]])' >/dev/null
+    existing=$(gh api --paginate "$endpoint/secrets?per_page=100" --jq '.secrets[].name')
+    if [ -n "$existing" ]; then
+      printf 'Environment %s already has secret(s): %s\n' "$env_name" "$existing"
+      exit 1
+    fi
+    printf 'Paste FEATURE_SWITCH_DB_URL for %s (input hidden):\n' "$env_name"
+    IFS= read -rs db_url
+    printf '%s' "$db_url" | gh secret set FEATURE_SWITCH_DB_URL --env "$env_name" --repo "$repo"
+    unset db_url
+  done
+)
+```
+
+## Termux dispatch and approval
+
+Both `krzysztofcal` and `arcade-code-agent[bot]` may dispatch `feature-switch.yml` from `main`. Only `krzysztofcal` can approve `feature-switch-stage` or `feature-switch-production`.
+
+### Dispatch (Termux)
+
+```bash
+R=krzysztofcal/arcadePlatform
+T=stage S=public_profiles E=false REV=1 WHY="Verify Stage toggle for 1324"
+gh workflow run feature-switch.yml --repo "$R" --ref main \
+  -f target="$T" -f switch="$S" -f enabled="$E" -f expected_revision="$REV" \
+  -f reason="$WHY" -f confirmation="SWITCH $T $S $E $REV"
+```
+
+### Approve pending run (Termux)
+
+Inspect the `validate` job summary and `run-name` first, then approve the exact run ID (`RID`):
+
+```bash
+R=krzysztofcal/arcadePlatform; RID=<run_id>
+ENV=$(gh api "repos/$R/actions/runs/$RID/pending_deployments" -q '.[0].environment.id') && \
+gh api -X POST "repos/$R/actions/runs/$RID/pending_deployments" \
+  -F "environment_ids[]=$ENV" -f state=approved -f comment="OWNER feature-switch approve $RID"
+```
+
+## Moving an env-disabled Production feature to a runtime switch
+
+The migration seeds `play_sales`, `xp_leaderboard`, and `public_profiles` as `enabled = true` so Production env ceilings keep today's behaviour unchanged at deploy time. To turn an env-disabled Production feature into a runtime-controlled feature without exposing it prematurely:
+
+1. Ensure the feature is gated by an allowlisted switch and the v2 migration is applied on Production.
+2. Dispatch `Feature Switch` (`target=production`, `enabled=false`, `expected_revision=1`) and approve it so the DB switch is `false` before the env ceiling changes.
+3. Raise the Production env ceiling (for example `PUBLIC_PROFILES_ENABLED=1`) in a normal WWW Candidate/Publish release. Because the DB switch is already `false`, behaviour stays unchanged on release.
+4. Enable or disable the feature at runtime with `Feature Switch` (`enabled=true` / `enabled=false` using the new `expected_revision`).
+
+## Rollback
+
+- **Runtime rollback (~30 s, no release)**: dispatch `Feature Switch` for the same `target` and `switch` with the opposite `enabled` value, the incremented `expected_revision` printed by the previous run's summary/JSON, and confirmation `SWITCH <target> <switch> <enabled> <expected_revision>`, then approve in GitHub.
+- **Emergency ceiling rollback**: disable the Netlify env ceiling variable via a release (or set the Redis emergency stop key for `play_sales`).
+- **Code rollback**: never edit applied migrations (`20261217010000_runtime_switches.sql` / `20261221150000_runtime_switches_v2.sql`). Merge a reviewed forward code revert and publish via the approved WWW Candidate/Publish workflows.
