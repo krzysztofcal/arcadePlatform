@@ -1,10 +1,11 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import postgres from "postgres";
 import { FEATURE_SWITCH_NAMES } from "../../netlify/functions/_shared/feature-switches.mjs";
 
 const REPO = "krzysztofcal/arcadePlatform";
 const OWNER = "krzysztofcal";
+// Independently pinned Supabase projects: a URL for another project is refused before any connection.
+const PROJECT_REFS = Object.freeze({ stage: "krydukthwdvccggbyjfw", production: "otbqfijerkieoxwpxjnm" });
 const ALLOWED_ACTORS = new Set(["krzysztofcal", "arcade-code-agent[bot]"]);
 const ALLOWED_TARGETS = new Set(["stage", "production"]);
 const ALLOWED_SWITCHES = new Set(FEATURE_SWITCH_NAMES);
@@ -104,7 +105,7 @@ export async function verifyOwnerApproval(request, read = github, env = process.
     && review.environments.some((e) => e?.name === name)), "owner_approval_required");
 }
 
-export function parseFeatureSwitchDbUrl(raw) {
+export function parseFeatureSwitchDbUrl(raw, target) {
   let url;
   try {
     url = new URL(raw || "");
@@ -119,8 +120,18 @@ export function parseFeatureSwitchDbUrl(raw) {
       && url.pathname.length > 1,
     "invalid_db_url"
   );
+  const ref = PROJECT_REFS[target];
+  check(typeof ref === "string", "invalid_target");
+  const user = decodeURIComponent(url.username);
+  const host = url.hostname.toLowerCase();
+  // Direct connection (db.<ref>.supabase.co, user postgres) or Supavisor pooler (user postgres.<ref>).
+  const direct = host === `db.${ref}.supabase.co` && user === "postgres";
+  const pooler = /\.pooler\.supabase\.com$/.test(host) && user === `postgres.${ref}`;
+  check(direct || pooler, "db_url_project_mismatch");
   return url.toString();
 }
+
+const KNOWN_REFUSALS = new Set(["unknown_switch", "stale_revision", "no_change", "revision_mismatch", "readback_mismatch", "invalid_timestamp"]);
 
 export async function applyFeatureSwitch(request, runTx) {
   const expectedNewRevision = request.expectedRevision + 1n;
@@ -181,16 +192,16 @@ export async function applyFeatureSwitch(request, runTx) {
       switch: request.switchName,
       before: {
         enabled: before.enabled,
-        revision: Number(before.revision),
+        revision: String(before.revision),
         changed_at: toIso(before.changed_at),
       },
       after: {
         enabled: after.enabled,
-        revision: Number(after.revision),
+        revision: String(after.revision),
         changed_at: afterChangedAt,
       },
       history: {
-        revision: Number(history.revision),
+        revision: String(history.revision),
         enabled: history.enabled,
         reason: history.reason,
         changed_by: history.changed_by,
@@ -248,7 +259,7 @@ export async function runFeatureSwitchCli(args = process.argv.slice(2), env = pr
       target: request.target,
       switch: request.switchName,
       enabled: request.enabled,
-      expectedRevision: Number(request.expectedRevision),
+      expectedRevision: request.expectedRevisionRaw,
       reason: request.reason,
       actor: request.actor,
       sha: request.sha,
@@ -261,24 +272,38 @@ export async function runFeatureSwitchCli(args = process.argv.slice(2), env = pr
   let runTx = deps.runTx;
   let sql;
   if (!runTx) {
-    const dbUrl = parseFeatureSwitchDbUrl(env.FEATURE_SWITCH_DB_URL);
+    const dbUrl = parseFeatureSwitchDbUrl(env.FEATURE_SWITCH_DB_URL, request.target);
+    const { default: postgres } = await import("postgres");
     sql = postgres(dbUrl, { max: 1, ssl: "require", prepare: false, connect_timeout: 10 });
     runTx = (fn) => sql.begin(fn);
   }
+  let result;
   try {
-    const result = await applyFeatureSwitch(request, runTx);
-    writeSummary(env, formatApplySummary(result), deps.appendFileSync);
-    (deps.writeStdout || ((s) => process.stdout.write(s)))(JSON.stringify(result) + "\n");
-    return result;
+    result = await applyFeatureSwitch(request, runTx);
+  } catch (error) {
+    // Refusals raised by our own checks happen before COMMIT, so nothing changed. Anything else (lost connection,
+    // COMMIT without an answer) leaves the outcome unknown: read the current revision and history before deciding.
+    if (!KNOWN_REFUSALS.has(error?.message)) throw new Error("outcome_unknown_read_state_before_deciding");
+    throw error;
   } finally {
-    if (sql) await sql.end({ timeout: 5 });
+    if (sql) await sql.end({ timeout: 5 }).catch(() => {});
   }
+  try {
+    (deps.writeStdout || ((s) => process.stdout.write(s)))(JSON.stringify(result) + "\n");
+    writeSummary(env, formatApplySummary(result), deps.appendFileSync);
+  } catch {
+    throw new Error("applied_but_report_failed_read_state");
+  }
+  return result;
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   runFeatureSwitchCli().catch((error) => {
     const code = /^[a-z0-9_]{1,64}$/.test(error?.message || "") ? error.message : "operation_failed";
-    process.stderr.write(`Feature switch refused: ${code}; no retry.\n`);
+    const changed = code.startsWith("applied_") ? "The switch WAS changed; only the report failed."
+      : code.startsWith("outcome_unknown") ? "The outcome is UNKNOWN; read the current revision and history first."
+      : "Nothing was changed.";
+    process.stderr.write(`Feature switch ${code}. ${changed} No retry.\n`);
     process.exitCode = 1;
   });
 }

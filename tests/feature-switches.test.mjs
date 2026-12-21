@@ -407,6 +407,16 @@ test("scripts/ops/feature-switch.mjs validates inputs and runs atomic updates wi
     assert.throws(() => validateFeatureSwitchRequest({ ...baseEnv, ...override }), code);
   }
   assert.throws(() => parseFeatureSwitchDbUrl("http://not-postgres.invalid/db"), /invalid_db_url/);
+  // The URL must belong to the pinned project of the approved target (direct or Supavisor pooler form).
+  const stagePooler = "postgresql://postgres.krydukthwdvccggbyjfw:pw@aws-0-eu-central-1.pooler.supabase.com:5432/postgres";
+  const prodPooler = "postgresql://postgres.otbqfijerkieoxwpxjnm:pw@aws-0-eu-central-1.pooler.supabase.com:5432/postgres";
+  assert.ok(parseFeatureSwitchDbUrl(stagePooler, "stage"));
+  assert.ok(parseFeatureSwitchDbUrl(prodPooler, "production"));
+  assert.ok(parseFeatureSwitchDbUrl("postgresql://postgres:pw@db.krydukthwdvccggbyjfw.supabase.co:5432/postgres", "stage"));
+  assert.throws(() => parseFeatureSwitchDbUrl(prodPooler, "stage"), /db_url_project_mismatch/);
+  assert.throws(() => parseFeatureSwitchDbUrl(stagePooler, "production"), /db_url_project_mismatch/);
+  assert.throws(() => parseFeatureSwitchDbUrl("postgresql://postgres:pw@db.otbqfijerkieoxwpxjnm.supabase.co:5432/postgres", "stage"), /db_url_project_mismatch/);
+  assert.throws(() => parseFeatureSwitchDbUrl("postgresql://postgres.krydukthwdvccggbyjfw:pw@evil.example.com:5432/postgres", "stage"), /db_url_project_mismatch/);
 
   const db = new PGlite();
   const tempDir = await mkdtemp(join(tmpdir(), "feature-switch-test-"));
@@ -439,7 +449,7 @@ test("scripts/ops/feature-switch.mjs validates inputs and runs atomic updates wi
       writeStdout: (s) => { stdout += s; },
     });
     assert.equal(validated.status, "VALIDATED");
-    assert.equal(JSON.parse(stdout).expectedRevision, 1);
+    assert.equal(JSON.parse(stdout).expectedRevision, "1");
     assert.match(await readFile(summaryPath, "utf8"), /public_profiles/);
 
     // CLI --apply flips public_profiles false (rev 1 -> 2), writes history and summary.
@@ -459,12 +469,12 @@ test("scripts/ops/feature-switch.mjs validates inputs and runs atomic updates wi
     });
     assert.equal(applied.status, "APPLIED");
     assert.equal(applied.before.enabled, true);
-    assert.equal(applied.before.revision, 1);
+    assert.equal(applied.before.revision, "1");
     assert.equal(applied.after.enabled, false);
-    assert.equal(applied.after.revision, 2);
-    assert.equal(applied.history.revision, 2);
+    assert.equal(applied.after.revision, "2");
+    assert.equal(applied.history.revision, "2");
     assert.equal(applied.history.reason, baseEnv.FEATURE_SWITCH_REASON);
-    assert.equal(JSON.parse(stdout).after.revision, 2);
+    assert.equal(JSON.parse(stdout).after.revision, "2");
 
     // Stale revision fails and does not mutate.
     await assert.rejects(() => applyFeatureSwitch(parsed, runTx), /stale_revision/);
@@ -499,6 +509,14 @@ test("scripts/ops/feature-switch.mjs validates inputs and runs atomic updates wi
     assert.equal(Number(afterRollback.revision), 2);
     const historyCount = (await db.query("select count(*)::int as c from private.feature_switch_history where name = 'public_profiles'")).rows[0].c;
     assert.equal(historyCount, 2);
+    // After COMMIT a failed report says the switch WAS changed; an unexpected DB failure is "outcome unknown".
+    await assert.rejects(() => runFeatureSwitchCli(["--apply"], { ...baseEnv, FEATURE_SWITCH_ENABLED: "true", FEATURE_SWITCH_EXPECTED_REVISION: "2", FEATURE_SWITCH_CONFIRMATION: "SWITCH " + baseEnv.FEATURE_SWITCH_TARGET + " " + baseEnv.FEATURE_SWITCH_NAME + " true 2" }, {
+      verifyOwnerApproval: async () => {}, runTx, writeStdout: () => { throw new Error("stdout closed"); },
+    }), /applied_but_report_failed_read_state/);
+    await assert.rejects(() => runFeatureSwitchCli(["--apply"], baseEnv, {
+      verifyOwnerApproval: async () => {}, runTx: async () => { throw new Error("Connection terminated unexpectedly"); },
+    }), /outcome_unknown_read_state_before_deciding/);
+
   } finally {
     await rm(tempDir, { recursive: true, force: true });
     await db.close();
@@ -553,4 +571,18 @@ test("verifyOwnerApproval requires a protected environment and the OWNER's appro
   await assert.rejects(verifyOwnerApproval(request, reader({ approvals: [{ ...approvals[0], user: { login: "arcade-code-agent[bot]" } }] }), env), /owner_approval_required/);
   await assert.rejects(verifyOwnerApproval(request, reader({ approvals: [{ ...approvals[0], environments: [{ name: "feature-switch-stage" }] }] }), env), /owner_approval_required/);
   await assert.rejects(verifyOwnerApproval({ target: "stage" }, reader(), env), /environment_protection_required/);
+});
+
+test("leaderboard 'me' reads the runtime switch only after a valid JWT", async () => {
+  const { createXpLeaderboardMeHandler } = await import("../netlify/functions/xp-leaderboard-me.mjs");
+  let reads = 0;
+  const handler = createXpLeaderboardMeHandler({
+    env: { XP_LEADERBOARD_ENABLED: "1" },
+    leaderboardEnabled: () => true,
+    leaderboardSwitch: async () => { reads += 1; return true; },
+    verifySupabaseJwt: async () => ({ valid: false }),
+  });
+  const res = await handler({ httpMethod: "GET", headers: { origin: "https://play.kcswh.pl" }, queryStringParameters: {} });
+  assert.equal(res.statusCode, 401);
+  assert.equal(reads, 0);
 });

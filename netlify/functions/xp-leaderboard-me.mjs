@@ -33,11 +33,12 @@ function createXpLeaderboardMeHandler(deps = {}) {
     if (unavailable) return unavailable;
     if (event.httpMethod !== "GET") return json(405, cors, { error: "method_not_allowed" });
     if (!enabled(env, event)) return json(404, cors, { error: "not_found" });
+    const auth = await verifyJwt(extractBearerToken(event.headers));
+    if (!auth.valid || !auth.userId) return json(401, { ...cors, "cache-control": "no-store" }, { error: "unauthorized" });
+    // Read the runtime switch only for verified callers, so anonymous traffic never reaches the database.
     let switchOn = false;
     try { switchOn = await leaderboardSwitch() === true; } catch { switchOn = false; }
     if (!switchOn) return json(404, cors, { error: "not_found" });
-    const auth = await verifyJwt(extractBearerToken(event.headers));
-    if (!auth.valid || !auth.userId) return json(401, { ...cors, "cache-control": "no-store" }, { error: "unauthorized" });
     let options;
     try {
       if (!await allowRead(event)) {
