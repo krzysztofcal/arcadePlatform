@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="elfBg" cx="50%" cy="38%" r="72%">
+      <stop offset="0%" stop-color="#115e59"/>
+      <stop offset="58%" stop-color="#0a2e36"/>
+      <stop offset="100%" stop-color="#04151c"/>
+    </radialGradient>
+    <radialGradient id="elfGlow" cx="50%" cy="48%" r="48%">
+      <stop offset="0%" stop-color="#fde047" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#fde047" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="elfHat" x1="86" y1="18" x2="184" y2="106" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22c55e"/>
+      <stop offset="65%" stop-color="#16a34a"/>
+      <stop offset="100%" stop-color="#15803d"/>
+    </linearGradient>
+    <linearGradient id="elfTunic" x1="128" y1="182" x2="128" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#16a34a"/>
+      <stop offset="100%" stop-color="#166534"/>
+    </linearGradient>
+    <linearGradient id="elfSkin" x1="128" y1="88" x2="128" y2="182" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffedd5"/>
+      <stop offset="100%" stop-color="#fed7aa"/>
+    </linearGradient>
+    <linearGradient id="bellGold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="55%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Warm workshop teal background -->
+  <rect width="256" height="256" fill="url(#elfBg)"/>
+  <circle cx="128" cy="126" r="115" fill="url(#elfGlow)"/>
+
+  <!-- Festive sparks -->
+  <circle cx="44" cy="68" r="2.8" fill="#fef08a" opacity="0.7"/>
+  <circle cx="212" cy="74" r="2.5" fill="#bae6fd" opacity="0.65"/>
+  <circle cx="48" cy="184" r="2.2" fill="#86efac" opacity="0.5"/>
+  <path d="M52 108l2 4.5 4.5 2-4.5 2-2 4.5-2-4.5-4.5-2 4.5-2Z" fill="#fde047" opacity="0.78"/>
+  <path d="M208 156l1.8 4 4 1.8-4 1.8-1.8 4-1.8-4-4-1.8 4-1.8Z" fill="#fde047" opacity="0.7"/>
+
+  <!-- Green elf tunic -->
+  <path d="M36 256c8-44 42-68 92-68s84 24 92 68Z" fill="url(#elfTunic)"/>
+  <!-- Red & gold jagged elf collar -->
+  <path d="M68 202l18 22 20-16 22 20 22-20 20 16 18-22c-16-12-38-18-60-18s-44 6-60 18Z" fill="#dc2626"/>
+  <circle cx="86" cy="224" r="4" fill="url(#bellGold)"/>
+  <circle cx="128" cy="228" r="4.5" fill="url(#bellGold)"/>
+  <circle cx="170" cy="224" r="4" fill="url(#bellGold)"/>
+
+  <!-- Pointy elf ears -->
+  <path d="M79 130c-18-8-34-14-38-8-3 5 9 19 25 26 8 4 14 2 16-4Z" fill="#fdba74"/>
+  <path d="M73 134c-11-4-20-7-23-4-2 2 6 10 15 14" fill="#fb923c" opacity="0.55"/>
+  <path d="M177 130c18-8 34-14 38-8 3 5-9 19-25 26-8 4-14 2-16-4Z" fill="#fdba74"/>
+  <path d="M183 134c11-4 20-7 23-4 2 2-6 10-15 14" fill="#fb923c" opacity="0.55"/>
+
+  <!-- Head -->
+  <ellipse cx="128" cy="136" rx="48" ry="48" fill="url(#elfSkin)"/>
+
+  <!-- Cheeky ginger/chestnut bangs peeking under hat -->
+  <path d="M84 106c10-10 24-12 36-4 6-10 22-10 28 0 10-6 20-4 24 4-12 6-26 6-34 2-8 6-20 6-28 0-8 4-18 4-26-2Z" fill="#9a3412"/>
+
+  <!-- Rosy cheeks & tiny freckles -->
+  <ellipse cx="94" cy="144" rx="10.5" ry="6.5" fill="#fb7185" opacity="0.48"/>
+  <ellipse cx="162" cy="144" rx="10.5" ry="6.5" fill="#fb7185" opacity="0.48"/>
+  <circle cx="91" cy="142" r="1.1" fill="#c2410c" opacity="0.5"/>
+  <circle cx="97" cy="145" r="1.1" fill="#c2410c" opacity="0.5"/>
+  <circle cx="159" cy="145" r="1.1" fill="#c2410c" opacity="0.5"/>
+  <circle cx="165" cy="142" r="1.1" fill="#c2410c" opacity="0.5"/>
+
+  <!-- Cheerful eyes -->
+  <ellipse cx="107" cy="128" rx="6.8" ry="8" fill="#1e293b"/>
+  <ellipse cx="149" cy="128" rx="6.8" ry="8" fill="#1e293b"/>
+  <circle cx="104.8" cy="125" r="2.5" fill="#ffffff"/>
+  <circle cx="146.8" cy="125" r="2.5" fill="#ffffff"/>
+  <circle cx="109" cy="130.5" r="1.2" fill="#ffffff" opacity="0.7"/>
+  <circle cx="151" cy="130.5" r="1.2" fill="#ffffff" opacity="0.7"/>
+  <path d="M97 115c6-4 14-4 19 0" fill="none" stroke="#7c2d12" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M140 115c5-4 13-4 19 0" fill="none" stroke="#7c2d12" stroke-width="2.6" stroke-linecap="round"/>
+
+  <!-- Button nose -->
+  <ellipse cx="128" cy="138" rx="5.5" ry="4.5" fill="#fb923c" opacity="0.55"/>
+
+  <!-- Friendly big smile -->
+  <path d="M108 152c6 12 34 12 40 0Z" fill="#7f1d1d"/>
+  <path d="M111 152c5 4 29 4 34 0Z" fill="#ffffff"/>
+  <path d="M119 160c5 3 13 3 18 0" fill="#f43f5e"/>
+
+  <!-- Pointy green elf hat curving to the side with golden jingle bell -->
+  <path d="M74 102c8-36 30-60 66-66 26-4 46 6 54 24-12-8-26-8-34 2 6 10 14 24 18 40-32-8-72-8-104 0Z" fill="url(#elfHat)"/>
+  <!-- Red & gold hatband -->
+  <path d="M72 95c34-10 78-10 112 0l-2 15c-34-9-74-9-108 0Z" fill="#dc2626"/>
+  <path d="M76 96c32-8 72-8 104 0" fill="none" stroke="#fef08a" stroke-width="2.2" opacity="0.85"/>
+  <!-- Golden bell at hat tip -->
+  <circle cx="195" cy="60" r="10.5" fill="url(#bellGold)"/>
+  <circle cx="192" cy="56.5" r="3.2" fill="#fef9c3" opacity="0.8"/>
+  <path d="M191 65h8" stroke="#78350f" stroke-width="2" stroke-linecap="round"/>
+
+  <!-- Gold ring -->
+  <circle cx="128" cy="128" r="123" fill="none" stroke="url(#bellGold)" stroke-width="4" opacity="0.82"/>
+</svg>
