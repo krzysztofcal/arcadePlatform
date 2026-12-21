@@ -6,7 +6,7 @@ import { PGlite } from '@electric-sql/pglite';
 import './_setup/xp-test-env.mjs';
 import { achievementHandFacts } from '../ws-server/poker/persistence/achievement-progress.mjs';
 import { recordSettledHandProgress, resetSettledHandProgressForTests } from '../ws-server/poker/persistence/settled-hand-progress.mjs';
-import { readAchievements, markSeen, readPublicAchievements } from '../netlify/functions/_shared/poker-achievements.mjs';
+import { readAchievements, markSeen, readPublicAchievements, CHRISTMAS_BOT_END_MS } from '../netlify/functions/_shared/poker-achievements.mjs';
 import { createPokerAchievementsHandler } from '../netlify/functions/poker-achievements.mjs';
 import { computeShowdown } from '../ws-server/poker/shared/settlement/poker-showdown.mjs';
 
@@ -14,7 +14,7 @@ const USER = '11111111-1111-4111-8111-111111111111';
 const BOT = '22222222-2222-4222-8222-222222222222';
 const TABLE = '33333333-3333-4333-8333-333333333333';
 
-async function setup({ enabled = true, balance = 1000 } = {}) {
+async function setup({ enabled = true, balance = 1000, christmas = false } = {}) {
   const db = new PGlite();
   await db.exec(`create role anon; create role authenticated; create role service_role; create schema auth;
     create table auth.users(id uuid primary key);
@@ -24,7 +24,13 @@ async function setup({ enabled = true, balance = 1000 } = {}) {
     insert into auth.users values ('${USER}'), ('${BOT}');
     insert into public.poker_tables values ('${TABLE}', '{"sb":5,"bb":10}');
     insert into public.chips_accounts values ('${USER}', 'USER', 'active', ${balance});`);
-  for (const file of ['20261216150000_poker_daily_missions.sql', '20261216200000_poker_achievements.sql', '20261216210000_poker_settled_hand_progress.sql']) {
+  const migrations = [
+    '20261216150000_poker_daily_missions.sql',
+    '20261216200000_poker_achievements.sql',
+    '20261216210000_poker_settled_hand_progress.sql',
+    ...(christmas ? ['20261221120000_poker_christmas_bot_achievements.sql'] : [])
+  ];
+  for (const file of migrations) {
     await db.exec(await readFile(new URL('../supabase/migrations/' + file, import.meta.url), 'utf8'));
   }
   if (enabled) await db.exec('update private.poker_achievement_settings set enabled = true');
@@ -266,4 +272,108 @@ test('endpoint: auth, origin and strict seen body', async () => {
   assert.equal(began, 0, 'a limited request never opens a transaction');
   const anon = createPokerAchievementsHandler({ env: { CHIPS_ENABLED: '1' }, verifySupabaseJwt: async () => ({ valid: false }) });
   assert.equal((await anon(event('GET'))).statusCode, 401);
+});
+
+test('christmas 2026 achievements (#1635): unlock once inside window, reject outside window or disabled, never bots/guests, subtransaction isolation, API filtering', async () => {
+  const { resolveChristmasBotCharacters } = await import('../ws-server/poker/shared/christmas-bot-characters.mjs');
+  const insideIso = '2026-12-21T12:00:00.000Z';
+  const insideMs = Date.parse(insideIso);
+  const bots = [
+    { userId: BOT, seatNo: 2, isBot: true },
+    { userId: 'bot-3', seatNo: 3, isBot: true },
+    { userId: 'bot-4', seatNo: 4, isBot: true }
+  ];
+  let tableWithSanta = null;
+  for (let i = 1; i <= 500; i += 1) {
+    const id = `33333333-3333-4333-8333-${String(i).padStart(12, '0')}`;
+    const map = resolveChristmasBotCharacters(id, bots, insideMs);
+    if (Object.values(map).includes('santa') && Object.keys(map).length >= 2) {
+      tableWithSanta = { id, chars: [...new Set(Object.values(map))].sort() };
+      break;
+    }
+  }
+  assert.ok(tableWithSanta, 'Expected a UUID table with Santa and another character');
+
+  const { db, tx } = await setup({ christmas: true });
+  try {
+    await tx.unsafe("insert into public.poker_tables values ($1, '{\"sb\":5,\"bb\":10}')", [tableWithSanta.id]);
+    await tx.unsafe("insert into public.chips_accounts values ($1, 'USER', 'active', 500)", [BOT]);
+    const GUEST = '55555555-5555-4555-8555-555555555555';
+    await tx.unsafe('insert into auth.users values ($1)', [GUEST]);
+
+    const xmasHand = (handId, settledAt) => ({
+      state: {
+        seats: [{ userId: USER, seatNo: 1, isBot: false }, { userId: GUEST, seatNo: 5, isBot: false }, ...bots],
+        handSettlement: { handId, settledAt },
+        showdown: { handId, reason: 'computed', winners: [USER], potsAwarded: [{ amount: 200, winners: [USER], eligibleUserIds: [USER, BOT] }] }
+      },
+      auditMeta: {
+        tableId: tableWithSanta.id,
+        handId,
+        reason: 'computed',
+        participants: [
+          { userId: USER, folded: false, payout: 200, contribution: 100 },
+          { userId: BOT, folded: true, payout: 0, contribution: 100 },
+          { userId: GUEST, folded: true, payout: 0, contribution: 0 },
+          { userId: 'bot-3', folded: true, payout: 0, contribution: 0 },
+          { userId: 'bot-4', folded: true, payout: 0, contribution: 0 }
+        ]
+      }
+    });
+
+    await tx.unsafe("insert into public.poker_actions(table_id, user_id, action_type, hand_id, meta) values ($1, $2, 'CALL', 'xh1', '{\"source\":\"human\"}'::jsonb)", [tableWithSanta.id, USER]);
+    await tx.unsafe("insert into public.poker_actions(table_id, user_id, action_type, hand_id, meta) values ($1, $2, 'CALL', 'xh1', '{\"source\":\"bot_autoplay\"}'::jsonb)", [tableWithSanta.id, BOT]);
+    await tx.unsafe("insert into public.poker_actions(table_id, user_id, action_type, hand_id, meta) values ($1, $2, 'CALL', 'xh1', '{\"source\":\"human\"}'::jsonb)", [tableWithSanta.id, GUEST]);
+
+    const r1 = await recordSettledHandProgress({ tx, tableId: tableWithSanta.id, ...xmasHand('xh1', insideIso) });
+    assert.equal(r1.ok, true);
+    const unlocked = await unlockedCodes(tx);
+    for (const c of tableWithSanta.chars) assert.ok(unlocked.includes(`xmas26_${c}`), `Expected xmas26_${c} unlocked`);
+    // Bots and guests (no active USER chips_account) never unlock.
+    assert.equal((await tx.unsafe('select count(*)::int as n from public.poker_player_achievements where user_id = any($1::uuid[])', [[BOT, GUEST]]))[0].n, 0);
+
+    // Replay or another hand with the same characters does not error or duplicate.
+    await tx.unsafe("insert into public.poker_actions(table_id, user_id, action_type, hand_id, meta) values ($1, $2, 'CALL', 'xh2', '{\"source\":\"human\"}'::jsonb)", [tableWithSanta.id, USER]);
+    const r2 = await recordSettledHandProgress({ tx, tableId: tableWithSanta.id, ...xmasHand('xh2', insideIso) });
+    assert.equal(r2.ok, true);
+    assert.deepEqual(r2.errors, []);
+
+    // Direct SQL check: outside window (before start and after end) returns 0 and inserts nothing.
+    const beforeSql = (await tx.unsafe("select private.poker_achievement_unlock_christmas($1, $2, 'pre', '2026-11-30 22:59:59+00'::timestamptz, array['santa','rudolph','elf']) as n", [USER, tableWithSanta.id]))[0].n;
+    const afterSql = (await tx.unsafe("select private.poker_achievement_unlock_christmas($1, $2, 'post', '2027-01-06 23:00:00+00'::timestamptz, array['santa','rudolph','elf']) as n", [USER, tableWithSanta.id]))[0].n;
+    assert.deepEqual([beforeSql, afterSql], [0, 0]);
+
+    // API filtering: inside window shows all 18 (15 + 3), after window omits locked christmas_bot rows while keeping unlocked ones.
+    const viewInside = await readAchievements(tx, USER, 'en', insideMs);
+    assert.equal(viewInside.total, 18);
+    assert.equal(viewInside.items.filter((item) => item.kind === 'christmas_bot').length, 3);
+
+    const viewAfter = await readAchievements(tx, USER, 'pl', CHRISTMAS_BOT_END_MS + 1000);
+    const xmasAfter = viewAfter.items.filter((item) => item.kind === 'christmas_bot');
+    assert.equal(xmasAfter.length, tableWithSanta.chars.length, 'Only unlocked christmas_bot items remain after the end');
+    assert.ok(xmasAfter.every((item) => item.unlocked === true));
+    assert.equal(viewAfter.total, 15 + tableWithSanta.chars.length);
+
+    const exec = async (q, p) => (await db.query(q, p)).rows;
+    const pub = await readPublicAchievements(USER, { executeSql: exec });
+    for (const c of tableWithSanta.chars) assert.ok(pub.some((item) => item.code === `xmas26_${c}`));
+
+    // Subtransaction error isolation: an error in christmas unlock never breaks missions or regular achievements.
+    await db.exec('update private.poker_mission_settings set enabled = true');
+    const origXmasFn = (await tx.unsafe("select pg_get_functiondef('private.poker_achievement_unlock_christmas(uuid,uuid,text,timestamptz,text[])'::regprocedure) as def"))[0].def;
+    await tx.unsafe(origXmasFn.replace(/begin\s/i, 'begin perform 1/0; '));
+    await tx.unsafe("insert into public.poker_actions(table_id, user_id, action_type, hand_id, meta) values ($1, $2, 'CALL', 'xh_err', '{\"source\":\"human\"}'::jsonb)", [tableWithSanta.id, USER]);
+    const rErr = await recordSettledHandProgress({ tx, tableId: tableWithSanta.id, ...xmasHand('xh_err', insideIso) });
+    assert.equal(rErr.ok, true);
+    assert.ok(rErr.errors.some((e) => e.startsWith('christmas:22012')), JSON.stringify(rErr.errors));
+    assert.ok(rErr.missions > 0, 'Missions still counted despite christmas unlock error');
+    await tx.unsafe(origXmasFn);
+  } finally { await db.close(); }
+
+  // Disabled settings: no unlocks.
+  const off = await setup({ enabled: false, christmas: true });
+  try {
+    const n = (await off.tx.unsafe("select private.poker_achievement_unlock_christmas($1, $2, 'off', '2026-12-21 12:00:00+00'::timestamptz, array['santa']) as n", [USER, TABLE]))[0].n;
+    assert.equal(n, 0);
+  } finally { await off.db.close(); }
 });

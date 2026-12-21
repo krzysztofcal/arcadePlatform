@@ -5,6 +5,7 @@
 // returning errors instead of raising them, so the settlement is never affected.
 import { missionHandFacts } from "./mission-progress.mjs";
 import { achievementHandFacts } from "./achievement-progress.mjs";
+import { resolveChristmasBotCharacters } from "../shared/christmas-bot-characters.mjs";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SETTINGS_CACHE_MS = 60_000;
@@ -28,18 +29,49 @@ export function protectedQuery(tx, query, params = []) {
 
 // #797: in a tournament hand chips are tournament chips, so facts based on CH amounts (net result, pot share) are
 // zero there; hands played and wins still count.
-export function settledHandFacts({ auditMeta, state, tournament = false }) {
+export function settledHandFacts({ tableId = null, auditMeta, state, tournament = false, nowMs = Date.now() }) {
   const showdown = state?.showdown;
-  return (Array.isArray(auditMeta?.participants) ? auditMeta.participants : [])
+  const participants = Array.isArray(auditMeta?.participants) ? auditMeta.participants : [];
+  const participantIds = new Set(
+    participants.map((participant) => participant?.userId).filter((userId) => typeof userId === "string" && userId)
+  );
+  const seats = Array.isArray(state?.seats) ? state.seats : [];
+  const botUserIds = new Set();
+  const participatingBotSeats = [];
+  for (const seat of seats) {
+    if (!seat || seat.isBot !== true || typeof seat.userId !== "string" || !seat.userId) continue;
+    botUserIds.add(seat.userId);
+    if (participantIds.has(seat.userId)) {
+      participatingBotSeats.push({ seatNo: seat.seatNo, userId: seat.userId });
+    }
+  }
+  const resolvedTableId = tableId || auditMeta?.tableId || state?.tableId || state?.roomId || "";
+  const settledAtRaw = typeof state?.handSettlement?.settledAt === "string"
+    ? state.handSettlement.settledAt
+    : (typeof auditMeta?.settledAt === "string" ? auditMeta.settledAt : null);
+  const parsedSettledAt = settledAtRaw && ISO_RE.test(settledAtRaw) ? Date.parse(settledAtRaw) : NaN;
+  const effectiveAtMs = Number.isFinite(parsedSettledAt) ? parsedSettledAt : nowMs;
+  const charactersBySeat = resolveChristmasBotCharacters(resolvedTableId, participatingBotSeats, effectiveAtMs);
+  const christmasChars = [...new Set(Object.values(charactersBySeat))].sort();
+
+  return participants
     .filter((participant) => typeof participant?.userId === "string" && UUID_RE.test(participant.userId))
     .map((participant) => {
       const mission = missionHandFacts({ participant, auditMeta });
       // The big blind is read by the database; potShare is only compared there when it is valid (> 0).
       const achievement = achievementHandFacts({ userId: participant.userId, participant, showdown, bigBlind: 1 });
+      const isBotParticipant = participant?.isBot === true || botUserIds.has(participant.userId);
       return {
         userId: participant.userId,
         mission: { won: mission.won, showdown: mission.showdown, net: tournament ? 0 : mission.net },
-        achievement: { won: achievement.won, showdownWin: achievement.showdownWin, category: achievement.category, royal: achievement.royal, potShare: tournament ? 0 : achievement.potShare }
+        achievement: {
+          won: achievement.won,
+          showdownWin: achievement.showdownWin,
+          category: achievement.category,
+          royal: achievement.royal,
+          potShare: tournament ? 0 : achievement.potShare,
+          christmas: isBotParticipant ? [] : christmasChars
+        }
       };
     });
 }
@@ -65,7 +97,7 @@ export async function recordSettledHandProgress({ tx, tableId, auditMeta, state,
   try {
     const settings = await refreshSettings(tx, nowMs, klog);
     if (!settings.any) return { ok: true, skipped: true };
-    const facts = settledHandFacts({ auditMeta, state, tournament });
+    const facts = settledHandFacts({ tableId, auditMeta, state, tournament, nowMs });
     if (!facts.length) return { ok: true, counted: 0 };
     const input = JSON.stringify({
       tableId, handId: auditMeta.handId,

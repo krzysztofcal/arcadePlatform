@@ -1654,6 +1654,13 @@
       "sha256": "09ad70c1c913cf8f367c5603d9c6d080ffdd4acd1afb2c69fbc80909a0966a1e",
       "category": "needs-production-equivalent",
       "purpose": "#1609 Private event calendar, initially empty. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261221120000_poker_christmas_bot_achievements.sql",
+      "version": "20261221120000",
+      "sha256": "9bc944dfb7ad864cda29d65cff403b037e91d1544d57f4d2e65d809b5c0b0ce6",
+      "category": "needs-production-equivalent",
+      "purpose": "#1635 Christmas 2026 bot character achievements: catalog rows, unlock function, settled-hand progress hook. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }
