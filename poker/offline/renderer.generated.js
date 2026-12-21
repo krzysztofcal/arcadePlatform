@@ -110,6 +110,45 @@
     { key: 'zara', displayName: 'Zara', gender: 'female', file: 'bot-female-09-v1.webp' }
   ];
   var BOT_PRESENTATIONS = normalizeBotPresentationCatalog(BOT_PRESENTATION_ENTRIES);
+  var CHRISTMAS_BOT_START_MS = Date.parse('2026-12-01T00:00:00+01:00');
+  var CHRISTMAS_BOT_END_MS = Date.parse('2027-01-06T23:59:59+01:00');
+  var CHRISTMAS_BOT_CHARACTERS = ['santa', 'rudolph', 'elf'];
+  var CHRISTMAS_BOT_THRESHOLD_PERCENT = 65;
+  var CHRISTMAS_BOT_CET_OFFSET_MS = 3600000;
+  var CHRISTMAS_BOT_DAY_MS = 86400000;
+  var CHRISTMAS_BOT_LINE_THROTTLE_MS = 8000;
+  var CHRISTMAS_BOT_PRESENTATION_ENTRIES = [
+    { character: 'santa', key: 'xmas-santa', nameEn: 'Santa Claus', namePl: 'Święty Mikołaj', emoji: '🎅', file: 'xmas-santa-v1.webp' },
+    { character: 'rudolph', key: 'xmas-rudolph', nameEn: 'Rudolph', namePl: 'Rudolf', emoji: '🦌', file: 'xmas-rudolph-v1.webp' },
+    { character: 'elf', key: 'xmas-elf', nameEn: 'Elf Helper', namePl: 'Elf Pomocnik', emoji: '🧝', file: 'xmas-elf-v1.webp' }
+  ];
+  var CHRISTMAS_BOT_PRESENTATIONS = normalizeChristmasBotPresentationCatalog(CHRISTMAS_BOT_PRESENTATION_ENTRIES);
+  var CHRISTMAS_BOT_PHRASES = {
+    santa: [
+      { en: 'Ho ho ho! Merry Christmas at the table!', pl: 'Ho ho ho! Wesołych Świąt przy stole!' },
+      { en: 'Ho ho ho! Good luck everyone!', pl: 'Ho ho ho! Powodzenia wszystkim!' },
+      { en: 'Checking my nice list... nice hand!', pl: 'Sprawdzam listę grzecznych... dobre rozdanie!' },
+      { en: 'Cookies and chips go great together!', pl: 'Pierniczki i żetony świetnie pasują!' },
+      { en: 'The sleigh can wait one more hand!', pl: 'Sanie poczekają jeszcze jedno rozdanie!' },
+      { en: 'Ho ho ho! Wrapping up that pot!', pl: 'Ho ho ho! Pakuję tę pulę w prezent!' }
+    ],
+    rudolph: [
+      { en: 'Merry Christmas! Follow my glowing nose!', pl: 'Wesołych Świąt! Za moim świecącym nosem!' },
+      { en: 'My red nose says... interesting hand!', pl: 'Mój czerwony nos mówi... ciekawe rozdanie!' },
+      { en: 'No poker face can hide this glowing nose!', pl: 'Żadna pokerowa mina nie ukryje tego nosa!' },
+      { en: 'Bright nose, sharp reads!', pl: 'Świecący nos, świetne wyczucie!' },
+      { en: 'Wait, is my nose blinking on a bluff?', pl: 'Chwila, czy mój nos mruga przy blefie?' },
+      { en: 'Full reindeer speed ahead!', pl: 'Pełnym reniferowym galopem po pulę!' }
+    ],
+    elf: [
+      { en: 'Merry Christmas from the North Pole workshop!', pl: 'Wesołych Świąt prosto z warsztatu Mikołaja!' },
+      { en: 'Taking a quick break from toy making!', pl: 'Krótka przerwa od składania zabawek!' },
+      { en: 'Wait till the workshop hears about this hand!', pl: 'Ale będzie opowieść w warsztacie!' },
+      { en: 'Crafted that play with elf precision!', pl: 'Zagrane z elfią precyzją!' },
+      { en: 'Careful, my hat bell jingles when I smile!', pl: 'Uwaga, dzwoneczek na czapce zdradza uśmiech!' },
+      { en: 'Extra gift wrap on these chips, please!', pl: 'Poproszę ładnie zapakować te żetony!' }
+    ]
+  };
   var LIVE_STATUS_COPY = {
     demo: 'Demo mode',
     connecting: 'Connecting…',
@@ -347,6 +386,10 @@
   var cardFxTimers = [];
   var suppressSettlementAnimationUntilAuthoritativeSnapshot = false;
   var reactionBubblesBySeatNo = {};
+  var christmasBotGreetedKeys = {};
+  var christmasBotLineCounters = {};
+  var christmasBotLastLineAtByTableId = {};
+  var lastChristmasWinLineHandId = null;
   var reactionBubbleNodesBySeatNo = {};
   var botAvatarReactionTimersBySeatNo = {};
   var targetedReactionEffectsById = {};
@@ -1805,13 +1848,216 @@
     return null;
   }
 
+  function normalizeChristmasBotPresentation(entry){
+    if (!isObject(entry)) return null;
+    var character = typeof entry.character === 'string' ? entry.character.trim().toLowerCase() : '';
+    var key = typeof entry.key === 'string' ? entry.key.trim().toLowerCase() : '';
+    var nameEn = typeof entry.nameEn === 'string' ? entry.nameEn.trim() : '';
+    var namePl = typeof entry.namePl === 'string' ? entry.namePl.trim() : '';
+    var emoji = typeof entry.emoji === 'string' ? entry.emoji.trim() : '';
+    var file = typeof entry.file === 'string' ? entry.file.trim().toLowerCase() : '';
+    if (CHRISTMAS_BOT_CHARACTERS.indexOf(character) === -1) return null;
+    if (key !== 'xmas-' + character) return null;
+    if (nameEn.length < 2 || nameEn.length > 24 || /[\u0000-\u001f\u007f]/.test(nameEn)) return null;
+    if (namePl.length < 2 || namePl.length > 24 || /[\u0000-\u001f\u007f]/.test(namePl)) return null;
+    if (!emoji) return null;
+    if (!/^xmas-(santa|rudolph|elf)-v\d+\.webp$/.test(file) || file.indexOf('xmas-' + character + '-') !== 0) return null;
+    return {
+      character: character,
+      key: key,
+      nameEn: nameEn,
+      namePl: namePl,
+      emoji: emoji,
+      avatarPath: BOT_AVATAR_BASE_PATH + file
+    };
+  }
+
+  function normalizeChristmasBotPresentationCatalog(entries){
+    var catalog = {};
+    var seenKeys = {};
+    (Array.isArray(entries) ? entries : []).forEach(function(entry){
+      var normalized = normalizeChristmasBotPresentation(entry);
+      if (!normalized || catalog[normalized.character] || seenKeys[normalized.key]) return;
+      catalog[normalized.character] = normalized;
+      seenKeys[normalized.key] = true;
+    });
+    return catalog;
+  }
+
+  function resolveChristmasBotCharacters(tableId, botSeats, nowMs){
+    var effectiveNowMs = nowMs === undefined ? Date.now() : nowMs;
+    if (typeof effectiveNowMs !== 'number' || !Number.isFinite(effectiveNowMs)) return {};
+    if (effectiveNowMs < CHRISTMAS_BOT_START_MS || effectiveNowMs > CHRISTMAS_BOT_END_MS) return {};
+    var normalizedTableId = typeof tableId === 'string' && tableId.trim() ? tableId.trim() : 'poker-table';
+    var day = Math.floor((effectiveNowMs + CHRISTMAS_BOT_CET_OFFSET_MS) / CHRISTMAS_BOT_DAY_MS);
+    var seats = (Array.isArray(botSeats) ? botSeats : []).filter(function(seat){
+      return seat && Number.isInteger(seat.seatNo) && seat.seatNo >= 0 && typeof seat.userId === 'string' && seat.userId;
+    }).slice().sort(function(left, right){
+      return left.seatNo - right.seatNo || (left.userId < right.userId ? -1 : left.userId > right.userId ? 1 : 0);
+    });
+    var assigned = {};
+    var used = {};
+    for (var i = 0; i < seats.length; i++){
+      var seat = seats[i];
+      var h = hashBotPresentationKey(normalizedTableId + '|' + seat.userId + '|xmas26|' + day);
+      if ((h % 100) >= CHRISTMAS_BOT_THRESHOLD_PERCENT) continue;
+      var character = CHRISTMAS_BOT_CHARACTERS[Math.floor(h / 100) % CHRISTMAS_BOT_CHARACTERS.length];
+      if (used[character]) continue;
+      used[character] = true;
+      assigned[seat.seatNo] = character;
+    }
+    return assigned;
+  }
+
+  function currentPokerLang(){
+    try {
+      if (window.I18N && typeof window.I18N.getLang === 'function'){
+        var i18nLang = window.I18N.getLang();
+        if (i18nLang === 'pl' || i18nLang === 'en') return i18nLang;
+      }
+    } catch (_err){}
+    return document.documentElement && document.documentElement.lang === 'pl' ? 'pl' : 'en';
+  }
+
+  function getChristmasBotPhrase(character, index){
+    var list = CHRISTMAS_BOT_PHRASES[character];
+    if (!Array.isArray(list) || !list.length) return '';
+    var safeIndex = Number.isInteger(index) && index >= 0 && index < list.length ? index : 0;
+    var lang = currentPokerLang();
+    var fallback = list[safeIndex][lang] || list[safeIndex].en;
+    return t('xmasBot.' + character + '.' + safeIndex, fallback);
+  }
+
+  function nextChristmasBotPhraseIndex(character, isGreeting){
+    var list = CHRISTMAS_BOT_PHRASES[character];
+    if (!Array.isArray(list) || !list.length) return 0;
+    if (isGreeting){
+      if (!christmasBotLineCounters[character]) christmasBotLineCounters[character] = 1;
+      return 0;
+    }
+    var count = list.length;
+    var current = Number.isInteger(christmasBotLineCounters[character]) ? christmasBotLineCounters[character] : 1;
+    christmasBotLineCounters[character] = (current + 1) % count;
+    return current % count;
+  }
+
+  function christmasBotThrottleTableKey(activeTableId){
+    return typeof activeTableId === 'string' && activeTableId.trim() ? activeTableId.trim() : 'poker-table';
+  }
+
+  function canEmitChristmasBotLine(activeTableId, nowMs){
+    var key = christmasBotThrottleTableKey(activeTableId);
+    var lastAt = christmasBotLastLineAtByTableId[key];
+    return !Number.isFinite(lastAt) || (nowMs - lastAt) >= CHRISTMAS_BOT_LINE_THROTTLE_MS;
+  }
+
+  function markChristmasBotLineEmitted(activeTableId, nowMs){
+    var key = christmasBotThrottleTableKey(activeTableId);
+    christmasBotLastLineAtByTableId[key] = nowMs;
+  }
+
+  function emitChristmasBotBubble(seat, reactionKey, isGreeting){
+    if (!seat || !seat.christmas || !seat.userId || !Number.isInteger(seat.seatNo) || seat.seatNo < 1) return false;
+    if (!socialPreferences.botReactionsEnabled || !socialPreferences.reactionBubblesEnabled) return false;
+    if (ugcBlocked(seat.userId)) return false;
+    var xmasEntry = CHRISTMAS_BOT_PRESENTATIONS[seat.christmas];
+    if (!xmasEntry) return false;
+    var activeTableId = state.tableId || tableId;
+    var nowMs = Date.now();
+    if (!canEmitChristmasBotLine(activeTableId, nowMs)) return false;
+    var phraseIdx = nextChristmasBotPhraseIndex(seat.christmas, isGreeting);
+    markChristmasBotLineEmitted(activeTableId, nowMs);
+    var seatNo = seat.seatNo;
+    if (reactionBubblesBySeatNo[seatNo]) clearReactionBubble(seatNo);
+    var bubble = {
+      reactionKey: reactionKey,
+      ownerUserId: seat.userId,
+      senderUserId: seat.userId,
+      senderIsBot: true,
+      customEmoji: xmasEntry.emoji,
+      christmasCharacter: seat.christmas,
+      christmasPhraseIdx: phraseIdx,
+      animate: true,
+      timer: null
+    };
+    bubble.timer = window.setTimeout(function(){
+      if (reactionBubblesBySeatNo[seatNo] !== bubble) return;
+      clearReactionBubble(seatNo);
+      renderSeats();
+    }, REGULAR_REACTION_TTL_MS);
+    reactionBubblesBySeatNo[seatNo] = bubble;
+    triggerBotAvatarReaction(seatNo, reactionKey, true);
+    return true;
+  }
+
+  function maybeEmitChristmasBotGreeting(){
+    if (!state || !Array.isArray(state.seats) || document.hidden) return;
+    if (!socialPreferences.botReactionsEnabled || !socialPreferences.reactionBubblesEnabled) return;
+    var activeTableId = state.tableId || tableId;
+    if (!activeTableId) return;
+    var nowMs = Date.now();
+    if (!canEmitChristmasBotLine(activeTableId, nowMs)) return;
+    for (var i = 0; i < state.seats.length; i++){
+      var seat = state.seats[i];
+      if (!seat || seat.isBot !== true || !seat.christmas || !seat.userId) continue;
+      if (reactionBubblesBySeatNo[seat.seatNo]) continue;
+      var greetKey = activeTableId + '|' + seat.userId;
+      if (christmasBotGreetedKeys[greetKey]) continue;
+      if (emitChristmasBotBubble(seat, 'hello', true)){
+        christmasBotGreetedKeys[greetKey] = true;
+        break;
+      }
+    }
+  }
+
+  function maybeEmitChristmasBotWinLine(liveSettlementTransition){
+    if (!liveSettlementTransition || !state || !state.handId || lastChristmasWinLineHandId === state.handId) return;
+    if (!state.settlementPresentation || state.settlementPresentation.valid !== true || !Array.isArray(state.settlementPresentation.pots)) return;
+    if (document.hidden || !socialPreferences.botReactionsEnabled || !socialPreferences.reactionBubblesEnabled) return;
+    var winnerUserIds = {};
+    state.settlementPresentation.pots.forEach(function(pot){
+      if (!pot || pot.kind === 'return' || !Array.isArray(pot.recipients)) return;
+      pot.recipients.forEach(function(recipient){
+        if (recipient && recipient.userId) winnerUserIds[recipient.userId] = true;
+      });
+    });
+    for (var i = 0; i < state.seats.length; i++){
+      var seat = state.seats[i];
+      if (!seat || seat.isBot !== true || !seat.christmas || !seat.userId || !winnerUserIds[seat.userId]) continue;
+      if (emitChristmasBotBubble(seat, 'congrats', false)){
+        lastChristmasWinLineHandId = state.handId;
+        var activeTableId = state.tableId || tableId;
+        if (activeTableId) christmasBotGreetedKeys[activeTableId + '|' + seat.userId] = true;
+        break;
+      }
+    }
+  }
+
   function assignBotPresentations(seats, tableId){
     var usedKeys = {};
-    (Array.isArray(seats) ? seats : []).filter(function(seat){
+    var botSeats = (Array.isArray(seats) ? seats : []).filter(function(seat){
       return seat && seat.isBot === true && typeof seat.userId === 'string' && seat.userId;
     }).sort(function(left, right){
       return left.seatNo - right.seatNo || left.userId.localeCompare(right.userId);
-    }).forEach(function(seat){
+    });
+    var xmasBySeat = resolveChristmasBotCharacters(tableId, botSeats, Date.now());
+    var lang = currentPokerLang();
+    botSeats.forEach(function(seat){
+      var charId = xmasBySeat[seat.seatNo];
+      var xmasEntry = charId ? CHRISTMAS_BOT_PRESENTATIONS[charId] : null;
+      if (xmasEntry){
+        var localizedName = lang === 'pl' ? xmasEntry.namePl : xmasEntry.nameEn;
+        seat.christmas = xmasEntry.character;
+        seat.botPresentation = {
+          key: xmasEntry.key,
+          displayName: localizedName,
+          avatarPath: xmasEntry.avatarPath,
+          christmas: xmasEntry.character
+        };
+        seat.displayName = localizedName;
+        return;
+      }
+      delete seat.christmas;
       var presentation = resolveBotPresentation(tableId, seat.seatNo, usedKeys);
       seat.botPresentation = presentation;
       seat.displayName = presentation ? presentation.displayName : 'Bot';
@@ -2865,6 +3111,8 @@
     syncStickyWinnerReveal(liveSettlementTransition ? Date.now() + WINNER_REVEAL_MS : null, settlementPairComplete);
     if (celebration && !celebration.demo && (!state.settlementPresentation || !state.settlementPresentation.valid)) deemphasizeCelebration();
     if (settlementConfirmedForEffects) celebrateSettlement(frame, incomingVersion, true, streakCandidates);
+    maybeEmitChristmasBotWinLine(liveSettlementTransition);
+    maybeEmitChristmasBotGreeting();
     state.actionConstraints = normalizeConstraints(constraintsPrimary, legalSource && legalSource.actionConstraints);
     // While a snapshot recovery timeout is pending, snapshots must not overwrite a
     // newer status/error raised after the timeout; the recovery gate-open handles it.
@@ -3310,7 +3558,11 @@
       separator.setAttribute('aria-hidden', 'true');
       var reaction = document.createElement('span');
       reaction.className = 'poker-reaction-history__reaction';
-      reaction.textContent = entry.emoji + ' ' + reactionLabel(entry);
+      if (item.christmasCharacter && Number.isInteger(item.christmasPhraseIdx)){
+        reaction.textContent = (item.customEmoji || entry.emoji) + ' ' + getChristmasBotPhrase(item.christmasCharacter, item.christmasPhraseIdx);
+      } else {
+        reaction.textContent = entry.emoji + ' ' + reactionLabel(entry);
+      }
       author.appendChild(nickname);
       author.appendChild(seat);
       row.appendChild(author);
@@ -3340,15 +3592,21 @@
     }
   }
 
-  function appendReactionHistory(seatNo, senderDisplayName, reactionKey, senderUserId, senderIsBot){
-    reactionHistoryEntries.push({
+  function appendReactionHistory(seatNo, senderDisplayName, reactionKey, senderUserId, senderIsBot, christmasLine){
+    var entry = {
       senderSeatNo: seatNo,
       senderDisplayName: senderDisplayName,
       reactionKey: reactionKey,
       senderUserId: senderUserId,
       senderIsBot: senderIsBot === true,
       createdAt: Date.now()
-    });
+    };
+    if (christmasLine && christmasLine.character){
+      entry.customEmoji = christmasLine.emoji;
+      entry.christmasCharacter = christmasLine.character;
+      entry.christmasPhraseIdx = christmasLine.phraseIdx;
+    }
+    reactionHistoryEntries.push(entry);
     pruneReactionHistory();
     renderReactionHistory();
     scheduleReactionHistoryExpiry();
@@ -3692,7 +3950,19 @@
     var senderSeat = state.seats.find(function(seat){ return seat && seat.seatNo === seatNo && seat.userId === ownerUserId; });
     var senderIsBot = !!(senderSeat && senderSeat.isBot === true);
     if (senderIsBot && !socialPreferences.botReactionsEnabled) return;
-    appendReactionHistory(seatNo, getPublicDisplayName(senderSeat || { userId: ownerUserId }), reactionKey, ownerUserId, senderIsBot);
+    var christmasLine = null;
+    if (senderIsBot && senderSeat && senderSeat.christmas){
+      var xmasEntry = CHRISTMAS_BOT_PRESENTATIONS[senderSeat.christmas];
+      var activeTableId = state.tableId || tableId;
+      var nowMs = Date.now();
+      if (xmasEntry && canEmitChristmasBotLine(activeTableId, nowMs)){
+        var phraseIdx = nextChristmasBotPhraseIndex(senderSeat.christmas, false);
+        markChristmasBotLineEmitted(activeTableId, nowMs);
+        christmasLine = { emoji: xmasEntry.emoji, character: senderSeat.christmas, phraseIdx: phraseIdx };
+        if (activeTableId) christmasBotGreetedKeys[activeTableId + '|' + ownerUserId] = true;
+      }
+    }
+    appendReactionHistory(seatNo, getPublicDisplayName(senderSeat || { userId: ownerUserId }), reactionKey, ownerUserId, senderIsBot, christmasLine);
     if (!socialPreferences.reactionBubblesEnabled){
       triggerBotAvatarReaction(seatNo, reactionKey, senderIsBot);
       return;
@@ -3723,6 +3993,11 @@
     var previous = reactionBubblesBySeatNo[seatNo];
     if (previous) clearReactionBubble(seatNo);
     var bubble = { reactionKey: reactionKey, ownerUserId: ownerUserId, senderUserId: ownerUserId, senderIsBot: senderIsBot, animate: true, timer: null };
+    if (christmasLine){
+      bubble.customEmoji = christmasLine.emoji;
+      bubble.christmasCharacter = christmasLine.character;
+      bubble.christmasPhraseIdx = christmasLine.phraseIdx;
+    }
     bubble.timer = window.setTimeout(function(){
       if (reactionBubblesBySeatNo[seatNo] !== bubble) return;
       clearReactionBubble(seatNo);
@@ -5936,9 +6211,13 @@
       clearReactionBubble(seatNo);
       return;
     }
+    var bubbleEmoji = reactionBubble.customEmoji || reactionEntry.emoji;
+    var bubbleText = reactionBubble.christmasCharacter && Number.isInteger(reactionBubble.christmasPhraseIdx)
+      ? getChristmasBotPhrase(reactionBubble.christmasCharacter, reactionBubble.christmasPhraseIdx)
+      : reactionLabel(reactionEntry);
     bubbleNode.className = 'poker-seat-reaction-bubble' + (reactionBubble.animate && !reducedMotion ? ' poker-seat-reaction-bubble--enter' : '');
     bubbleNode.setAttribute('role', 'status');
-    bubbleNode.textContent = reactionEntry.emoji + ' ' + reactionLabel(reactionEntry);
+    bubbleNode.textContent = bubbleEmoji + ' ' + bubbleText;
     var floatingEmoji = anchorNode.children && anchorNode.children[1];
     if (reducedMotion){
       if (floatingEmoji && floatingEmoji.parentNode) floatingEmoji.parentNode.removeChild(floatingEmoji);
@@ -5949,7 +6228,7 @@
       }
       floatingEmoji.className = 'poker-seat-reaction-float';
       floatingEmoji.setAttribute('aria-hidden', 'true');
-      floatingEmoji.textContent = reactionEntry.emoji;
+      floatingEmoji.textContent = bubbleEmoji;
     }
     if (topAvatarReaction){
       placeSeatNode(anchorNode,{origin:[0,0]},hud.config.avatar,84);
@@ -8590,7 +8869,9 @@
       newWinStreakCursor: newWinStreakCursor,
       recordWinStreakSettlement: recordWinStreakSettlement,
       resetWinStreakCursor: resetWinStreakCursor,
-      claimCelebrationTransition: claimCelebrationTransition
+      claimCelebrationTransition: claimCelebrationTransition,
+      resolveChristmasBotCharacters: resolveChristmasBotCharacters,
+      assignBotPresentations: assignBotPresentations
     };
   }
 
