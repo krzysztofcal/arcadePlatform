@@ -18,7 +18,7 @@ import { DEFAULT_TOURNAMENT_RULES } from "../../../shared/poker-domain/tournamen
 import { recordTournamentSettledHand, lockSlot, finishTournamentByChips, payoutTournament,
   registerForTournament, startTournament, handleTournamentAccountDeletion, markTournamentTableClosed,
   cancelTournament, escrowKey } from "../../../netlify/functions/_shared/poker-tournaments.mjs";
-import { applySeatsAndStacksToState, makeBotUserId } from "../../../shared/poker-domain/bots.mjs";
+import { applySeatsAndStacksToState, makeBotUserId } from "../../shared/poker-domain/bots.mjs";
 import { postTransaction } from "../../../netlify/functions/_shared/chips-ledger.mjs";
 import { advanceDeletion, requestDeletion, deleteAuthUser } from "../../../shared/account-deletion.mjs";
 import { setTimeout as delay } from "node:timers/promises";
@@ -678,6 +678,30 @@ async function classicLifecycle(ctx, db, reader, restart) {
     assert.deepEqual(await db.begin(tx => cancelTournament(tx, { tournamentId: game.id })), { cancelled: 0, refunded: 0 });
     assert.equal((await db`select 1 from poker_tables`).length, 0);
     await checkMoney(db, game.id, null);
+  });
+
+  await ctx.test("cancellation refunds once and sweep closes only a linked table", async () => {
+    const game = await classic(db, [alice]);
+    const cancel = tx => cancelTournament(tx, { tournamentId: game.id, reason: "maintenance" });
+    assert.deepEqual(await db.begin(cancel), { cancelled: 1, refunded: 1 });
+    assert.deepEqual(await reader.begin(cancel), { cancelled: 0, refunded: 0 });
+    const empty = fresh();
+    await empty.sweep();
+    assert.deepEqual(empty.commands, []);
+    await checkMoney(db, game.id, null);
+
+    // Independent recovery case. Normal pre-start cancellation creates no table.
+    await db`insert into poker_tables(id, lifecycle_kind) values (${tableId},'TOURNAMENT')`;
+    await db`insert into chips_accounts(account_type,system_key) values ('ESCROW',${"POKER_TABLE:" + tableId})`;
+    await db`insert into poker_state(table_id,state) values (${tableId},${db.json({ tableId, phase: "INIT", stacks: {}, seats: [] })})`;
+    await db`update poker_tournaments set table_id=${tableId} where id=${game.id}`;
+    const before = await evidence(db);
+    const linked = fresh();
+    await linked.sweep();
+    assert.deepEqual(linked.commands, ["tournament_table_close"]);
+    assert.ok((await db.begin(tx => markTournamentTableClosed(tx, { tournamentId: game.id, tableId }))).closed);
+    assert.equal((await db`select version::int from poker_state where table_id=${tableId}`)[0].version, 1);
+    assert.deepEqual(await evidence(db), before);
   });
 
   await ctx.test("saved partial blind: busy wallet rolls back, start beats refund and deletion beats payout", async () => {
