@@ -596,5 +596,23 @@ test("a hanging switch read times out as off and does not block later requests",
   assert.equal(calls, 1);
   t += 31_000;
   assert.equal(await switches.isEnabled("public_profiles"), false);
-  assert.equal(calls, 2, "a new read is attempted after the TTL instead of waiting on the hung one");
+  assert.equal(calls, 1, "while the first query still runs in the database, no second query is started");
+});
+
+test("after a slow query finally settles, the next TTL window reads again", async () => {
+  const { createFeatureSwitches } = await import("../netlify/functions/_shared/feature-switches.mjs");
+  let t = 0;
+  let calls = 0;
+  let release;
+  const switches = createFeatureSwitches(async () => {
+    calls += 1;
+    if (calls === 1) return new Promise((resolve) => { release = () => resolve([{ name: "public_profiles", enabled: true }]); });
+    return [{ name: "public_profiles", enabled: true }];
+  }, () => t, 20);
+  assert.equal(await switches.isEnabled("public_profiles"), false);
+  release();
+  await new Promise((resolve) => setImmediate(resolve));
+  t += 31_000;
+  assert.equal(await switches.isEnabled("public_profiles"), true);
+  assert.equal(calls, 2);
 });

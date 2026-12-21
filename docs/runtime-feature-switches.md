@@ -54,11 +54,16 @@ existing ruleset (changes to the workflow and script need a reviewed PR).
   for target in stage production; do
     env_name="feature-switch-$target"
     endpoint="repos/$repo/environments/$env_name"
-    if ! gh api "$endpoint" >/dev/null 2>&1; then
+    # Create only on a confirmed 404; any other read error stops the setup before any write.
+    if out=$(gh api "$endpoint" 2>&1); then
+      echo "$env_name exists: verifying without changes"
+    elif grep -q 'HTTP 404' <<<"$out"; then
       gh api -X PUT "$endpoint" --input - >/dev/null <<JSON
 {"can_admins_bypass":false,"reviewers":[{"type":"User","id":$owner_id}],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
 JSON
       gh api -X POST "$endpoint/deployment-branch-policies" -f name=main -f type=branch >/dev/null
+    else
+      echo "Cannot read $env_name; stopping without changes"; exit 1
     fi
     gh api "$endpoint" | jq -e '
       .can_admins_bypass == false and
@@ -104,6 +109,13 @@ Inspect the `validate` job summary and `run-name` first, then approve the exact 
   R=krzysztofcal/arcadePlatform
   read -r -p 'Run ID to approve: ' RID
   [[ "$RID" =~ ^[1-9][0-9]*$ ]] || { echo 'Not a run ID'; exit 1; }
+  read -r -p 'Target (stage or production): ' T
+  [[ "$T" == stage || "$T" == production ]] || { echo 'Unknown target'; exit 1; }
+  # Only a Feature Switch run from main, waiting on exactly one Environment for this target, is approved.
+  RUN=$(gh api "repos/$R/actions/runs/$RID" -q '[.path, .head_branch, .event, .status] | join(" ")')
+  [[ "$RUN" == ".github/workflows/feature-switch.yml main workflow_dispatch waiting" ]] || { echo "Not a waiting Feature Switch run from main: $RUN"; exit 1; }
+  PENDING=$(gh api "repos/$R/actions/runs/$RID/pending_deployments" -q '[.[] | .environment.name] | join(",")')
+  [[ "$PENDING" == "feature-switch-$T" ]] || { echo "Unexpected pending environments: $PENDING"; exit 1; }
   ENV=$(gh api "repos/$R/actions/runs/$RID/pending_deployments" -q '.[0].environment.id')
   [[ "$ENV" =~ ^[1-9][0-9]*$ ]] || { echo 'No pending approval for this run'; exit 1; }
   gh api -X POST "repos/$R/actions/runs/$RID/pending_deployments" \

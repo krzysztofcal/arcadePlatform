@@ -25,6 +25,8 @@ async function defaultSql(query, params) {
 // Fixed allowlist + single 30 s cache for all switches; misses coalesce and errors fail closed.
 export function createFeatureSwitches(sql = defaultSql, now = Date.now, readTimeoutMs = READ_TIMEOUT_MS) {
   let pending;
+  // The database query itself, which can outlive the 2 s answer: at most one per instance, ever.
+  let inflight;
   let values = new Map();
   let expires = 0;
 
@@ -36,7 +38,12 @@ export function createFeatureSwitches(sql = defaultSql, now = Date.now, readTime
       pending = (async () => {
         const next = new Map();
         try {
-          const rows = await withTimeout(Promise.resolve().then(() => sql(SWITCH_QUERY, [FEATURE_SWITCH_NAMES])), readTimeoutMs);
+          // A query still running from an earlier timeout is not stacked with a new one: answer off (fail closed).
+          if (inflight) throw new Error("feature_switch_read_in_flight");
+          const query = Promise.resolve().then(() => sql(SWITCH_QUERY, [FEATURE_SWITCH_NAMES]));
+          inflight = query;
+          query.then(() => {}, () => {}).finally(() => { if (inflight === query) inflight = undefined; });
+          const rows = await withTimeout(query, readTimeoutMs);
           if (Array.isArray(rows)) {
             for (const row of rows) {
               if (!row || typeof row !== "object" || !ALLOWED_SWITCHES.has(row.name)) continue;
