@@ -190,7 +190,7 @@
     }
   }
 
-  async function authedFetch(url, options, expectedUserId, epoch){
+  async function authedFetch(url, options, expectedUserId, epoch, reward){
     if (expectedUserId === undefined){
       expectedUserId = getActiveContextUserId();
     }
@@ -217,6 +217,7 @@
       headers['Content-Type'] = 'application/json';
     }
 
+    if (reward) checkRewardOwner(reward);
     var network = window.PokerLobbyNetwork;
     if (network && opts.method === 'POST' && (network.offline || network.epoch !== epoch)) throw new Error('network_error');
     return fetch(window.ArcadeApi ? window.ArcadeApi.url(url) : url, Object.assign({}, opts, { headers: headers }));
@@ -238,37 +239,38 @@
     throw err;
   }
 
-  async function authedFetchWithRetry(url, options, expectedUserId, epoch){
+  async function authedFetchWithRetry(url, options, expectedUserId, epoch, reward){
     // Retain the original decision across token refresh and the single 401 retry.
     if (epoch === undefined && window.PokerLobbyNetwork) epoch = window.PokerLobbyNetwork.epoch;
     if (expectedUserId === undefined){
       expectedUserId = getActiveContextUserId();
     }
     try {
-      var res = await authedFetch(url, options, expectedUserId, epoch);
+      var res = await authedFetch(url, options, expectedUserId, epoch, reward);
       return await parseResponse(res);
     } catch (err){
       if (err && err.status === 401){
         try { await fetchAuthToken(true); } catch (_err){}
-        var retryRes = await authedFetch(url, options, expectedUserId, epoch);
+        var retryRes = await authedFetch(url, options, expectedUserId, epoch, reward);
         return await parseResponse(retryRes);
       }
       throw err;
     }
   }
 
-  async function fetchPokerProjection(){
-    if (window.ProfileClient && typeof window.ProfileClient.getMe === 'function'){
+  async function fetchPokerProjection(expectedUserId){
+    var owner = typeof expectedUserId === 'string' && expectedUserId ? expectedUserId : undefined;
+    if (!owner && window.ProfileClient && typeof window.ProfileClient.getMe === 'function'){
       var profile = await window.ProfileClient.getMe(true, { includePoker: true });
       return profile.poker;
     }
-    var key = String(state.authGeneration);
+    var key = state.authGeneration + ':' + (owner || '');
     if (rawPokerInFlight[key]){
       return rawPokerInFlight[key];
     }
     var promise = (async function(){
       try {
-        var payload = await authedFetchWithRetry('/.netlify/functions/profile-me?includePoker=1', { method: 'GET' });
+        var payload = await authedFetchWithRetry('/.netlify/functions/profile-me?includePoker=1', { method: 'GET' }, owner);
         return payload.data && payload.data.poker;
       } finally {
         if (rawPokerInFlight[key] === promise){
@@ -299,12 +301,19 @@
     return false;
   }
 
-  async function fetchBalance(){
+  async function fetchBalance(expectedUserId){
     var ui = window.UserUiState;
     var uiContext = ui && typeof ui.getActiveContext === 'function' ? ui.getActiveContext() : null;
+    // The live table has its own identity lifecycle, without UserUiState.
+    var owner = typeof expectedUserId === 'string' && expectedUserId ? expectedUserId : undefined;
+    if (owner && uiContext && owner !== uiContext.userId){
+      var mismatch = new Error('not_authenticated');
+      mismatch.code = 'not_authenticated';
+      throw mismatch;
+    }
     var readStartedAt = Date.now();
     var readSeq = chipsMutationSeq;
-    var payload = await authedFetchWithRetry(BALANCE_URL, { method: 'GET' });
+    var payload = await authedFetchWithRetry(BALANCE_URL, { method: 'GET' }, owner);
     if (payload && payload.data){
       var parsed = toNumber(payload.data.balance);
       if (parsed != null){ payload.data.balance = parsed; }
@@ -459,8 +468,10 @@
       noUserErr.code = 'not_authenticated';
       throw noUserErr;
     }
+    var owner = rewardOwner(expectedUserId);
     var epoch = window.PokerLobbyNetwork && window.PokerLobbyNetwork.epoch;
     var status = await fetchWelcomeBonusStatus(null, expectedUserId);
+    checkRewardOwner(owner);
     if (!status || !status.code) return status;
     return claimBonusCampaign(status.code, expectedUserId, epoch);
   }
@@ -471,13 +482,37 @@
     return payload.data;
   }
 
-  async function claimBonusCampaign(code, expectedUserId, epoch){
-    var payload = await authedFetchWithRetry(BONUS_CAMPAIGNS_URL, {
-      method: 'POST',
-      body: JSON.stringify({ code: code }),
-    }, expectedUserId, epoch);
-    if (payload.data.claimed) window.PokerEvents?.('poker_bonus_claim');
-    return publishReward(payload);
+  function rewardOwner(expectedUserId){
+    var ui = window.UserUiState?.getActiveContext?.();
+    var identity = window.SupabaseAuth?.getIdentity?.();
+    var userId = expectedUserId || ui?.userId || identity?.userId;
+    if (!userId) throw new Error('not_authenticated');
+    return { userId: userId, ui: ui, identity: identity, generation: state.authGeneration };
+  }
+
+  // Check before every POST (including a 401 retry) and before publishing the receipt.
+  // A token refresh clears the token cache without changing the authenticated owner.
+  function checkRewardOwner(owner){
+    var ui = window.UserUiState?.getActiveContext?.();
+    var identity = window.SupabaseAuth?.getIdentity?.();
+    if (owner.identity !== identity || (identity && identity.userId !== owner.userId) ||
+        (!identity && owner.generation !== state.authGeneration) ||
+        owner.ui?.generation !== ui?.generation || owner.ui?.userId !== ui?.userId ||
+        (ui && ui.userId !== owner.userId)) throw new Error('account_changed');
+  }
+
+  async function claimReward(url, input, userId, epoch){
+    var owner = rewardOwner(userId);
+    var payload = await authedFetchWithRetry(url, {
+      method: 'POST', body: JSON.stringify(input)
+    }, owner.userId, epoch, owner);
+    checkRewardOwner(owner);
+    if (url === BONUS_CAMPAIGNS_URL && payload.data.claimed) window.PokerEvents?.('poker_bonus_claim');
+    return publishReward(payload, owner.ui);
+  }
+
+  function claimBonusCampaign(code, expectedUserId, epoch){
+    return claimReward(BONUS_CAMPAIGNS_URL, { code: code }, expectedUserId, epoch);
   }
 
   async function fetchPokerMissions(userId){
@@ -486,16 +521,10 @@
 
   async function claimPokerMission(slot, userId){
     if (!userId) throw new Error('not_authenticated');
-    var generation = state.authGeneration;
-    var payload = await authedFetchWithRetry(MISSIONS_URL, {
-      method: 'POST', body: JSON.stringify({ slot: slot })
-    }, userId);
-    var active = getActiveContextUserId();
-    if (generation !== state.authGeneration || (active && active !== userId)) throw new Error('account_changed');
-    return publishReward(payload);
+    return claimReward(MISSIONS_URL, { slot: slot }, userId);
   }
 
-  function publishReward(payload){
+  function publishReward(payload, uiContext){
     if (payload.data.claimed){
       var balance = payload.data.account && payload.data.account.balance != null
         ? toNumber(payload.data.account.balance)
@@ -506,7 +535,7 @@
       }
       if (balance != null && Number.isSafeInteger(balance) && balance >= 0){
         payload.data.account.balance = balance;
-        publishChipsSlice(balance);
+        publishChipsSlice(balance, uiContext);
         emit('chips:balance', { balance: balance });
       }
       emit('chips:tx-complete', payload.data);

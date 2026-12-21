@@ -14,7 +14,7 @@
   var checking = false;
   var cooldown = 0;
   var network = window.PokerLobbyNetwork = {
-    offline: false, epoch: 0, watchRead: watchRead, connected: connected, suspect: suspect, resume: resume, localAction: localAction
+    offline: false, epoch: 0, onOffline: null, watchRead: watchRead, connected: connected, suspect: suspect, resume: resume, localAction: localAction
   };
 
   function localAction(){
@@ -88,6 +88,7 @@
     if (network.offline === value) return;
     network.offline = value;
     network.epoch++;
+    if (value && network.onOffline) network.onOffline();
     arrange();
     checkPack();
     if (!value && network.onReturn) network.onReturn();

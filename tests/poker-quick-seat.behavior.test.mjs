@@ -275,6 +275,7 @@ const run = async () => {
     const queries = [];
     const response = await callQuickSeat(makeHandler({ mode: "already_seated", queries, balance: 0, enabledBuyIns: [], candidateBuyIn: 500 }), { buyIn: 100 });
     assert.equal(response.statusCode, 200, "resume existing financed seat before tier revalidation");
+    assert.equal(JSON.parse(response.body).alreadySeated, true, "an existing seat cannot authorize another buy-in");
     assert.equal(JSON.parse(response.body).tableId, "table-human");
     assert.equal(queries.some(({ query }) => /account_type = 'USER'|insert into public.poker_seats|chips_transactions|insert into public.poker_tables/.test(query)), false, "resume has no second funding or reseating");
   }

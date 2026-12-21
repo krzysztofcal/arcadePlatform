@@ -424,7 +424,7 @@ test('poker ws client treats rebuy timeout and request_pending as resumable', as
   }
 });
 
-test('poker ws client retries the same rebuy request id once after reconnect', async () => {
+test('poker ws client returns a lost rebuy to the controller and only resubscribes after reconnect', async () => {
   const h = loadClientHarness({
     clientOptions: { reconnectBaseMs: 5, reconnectMaxMs: 5 }
   });
@@ -435,7 +435,7 @@ test('poker ws client retries the same rebuy request id once after reconnect', a
   await Promise.resolve();
   ws1.message({ type: 'authOk', payload: { roomId: 'table_test_1' } });
 
-  const rebuyPromise = h.client.sendRebuy({ tableId: 'table_test_1', amount: 100 }, 'rebuy_reconnect_1');
+  const result = assert.rejects(h.client.sendRebuy({ tableId: 'table_test_1', amount: 100 }, 'rebuy_reconnect_1'), /ws_closed/);
   ws1.close(1006, 'abnormal_close');
   await new Promise((resolve) => setTimeout(resolve, 12));
   const ws2 = h.FakeWebSocket.instances[1];
@@ -445,10 +445,10 @@ test('poker ws client retries the same rebuy request id once after reconnect', a
   ws2.message({ type: 'authOk', payload: { roomId: 'table_test_1' } });
 
   const rebuyFrames = h.sentFrames.filter((frame) => frame.type === 'rebuy');
-  assert.equal(rebuyFrames.length, 2);
-  assert.deepEqual(rebuyFrames.map((frame) => frame.requestId), ['rebuy_reconnect_1', 'rebuy_reconnect_1']);
-  ws2.message({ type: 'commandResult', requestId: 'rebuy_reconnect_1', payload: { requestId: 'rebuy_reconnect_1', status: 'accepted' } });
-  assert.equal((await rebuyPromise).requestId, 'rebuy_reconnect_1');
+  await result;
+  assert.deepEqual(rebuyFrames.map((frame) => frame.requestId), ['rebuy_reconnect_1']);
+  assert.equal(h.sentFrames.at(-1).type, 'table_state_sub');
+  h.client.destroy();
 });
 
 test('poker ws client rejects an in-memory rebuy when reconnect is not possible', async () => {
