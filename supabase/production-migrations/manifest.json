@@ -1658,7 +1658,7 @@
     {
       "file": "20261221120000_poker_christmas_bot_achievements.sql",
       "version": "20261221120000",
-      "sha256": "c2d749a8c97ef4511d861dab632c629a8a3f95b959b258ecfd821a1b273efe3a",
+      "sha256": "e0e50b2c8d7dc1f3638588b458db3e6ea64eb59b5e5d7e25800b5dcb2262aeef",
       "category": "needs-production-equivalent",
       "purpose": "#1635 Christmas 2026 bot character achievements: catalog rows, unlock function, settled-hand progress hook. Separate Stage apply and Production equivalent require OWNER approval."
     }

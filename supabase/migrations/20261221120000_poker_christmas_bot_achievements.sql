@@ -19,7 +19,7 @@ begin
  if not coalesce((select enabled from private.poker_achievement_settings where singleton), false) then
   return 0;
  end if;
- if v_at < '2026-11-30 23:00:00+00'::timestamptz or v_at > '2027-01-06 22:59:59+00'::timestamptz then
+ if v_at < '2026-11-30 23:00:00+00'::timestamptz or v_at >= '2027-01-06 23:00:00+00'::timestamptz then
   return 0;
  end if;
  if p_chars is null or array_length(p_chars, 1) is null then
@@ -91,7 +91,13 @@ begin
   -- A feature whose migration is not applied yet is skipped up front (no per-player exceptions).
   v_has_mission := to_regprocedure('private.poker_mission_record_hand(uuid,uuid,text,boolean,boolean,bigint,integer)') is not null;
   v_has_achievement := to_regprocedure('private.poker_achievement_record_hand(uuid,uuid,text,timestamptz,boolean,boolean,integer,boolean,bigint,integer)') is not null;
-  v_has_christmas := to_regprocedure('private.poker_achievement_unlock_christmas(uuid,uuid,text,timestamptz,text[])') is not null;
+  begin
+   -- Own block: a failed lookup only switches the Christmas part off, never the missions or achievements (#1635).
+   v_has_christmas := to_regprocedure('private.poker_achievement_unlock_christmas(uuid,uuid,text,timestamptz,text[])') is not null;
+  exception when others or query_canceled then
+   v_has_christmas := false;
+   v_errors := v_errors || ('christmas:' || sqlstate);
+  end;
   for v_fact in select value from jsonb_array_elements(p_input->'facts') loop
    -- Each participant in its own block: an error while checking one player never undoes another player's writes.
    begin

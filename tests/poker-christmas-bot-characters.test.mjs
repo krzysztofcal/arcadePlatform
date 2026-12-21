@@ -75,7 +75,7 @@ test('client and server resolvers agree byte-for-byte across shared test vectors
         { seatNo: 2, userId: 'bot_2' },
         { seatNo: 3, userId: 'bot_3' }
       ],
-      nowMs: Date.parse('2027-01-06T23:59:59+01:00')
+      nowMs: Date.parse('2027-01-06T23:59:59.999+01:00')
     },
     {
       tableId: '   ',
@@ -112,7 +112,7 @@ test('window boundaries: inclusive start and end, empty outside', () => {
     ];
     const tableId = `boundary-${i}`;
     if (Object.keys(resolveChristmasBotCharacters(tableId, seats, CHRISTMAS_BOT_START_MS)).length > 0
-      && Object.keys(resolveChristmasBotCharacters(tableId, seats, CHRISTMAS_BOT_END_MS)).length > 0) {
+      && Object.keys(resolveChristmasBotCharacters(tableId, seats, CHRISTMAS_BOT_END_MS - 1)).length > 0) {
       insideVec = { tableId, seats };
       break;
     }
@@ -123,8 +123,8 @@ test('window boundaries: inclusive start and end, empty outside', () => {
   for (const fn of [resolveChristmasBotCharacters, client.resolveChristmasBotCharacters]) {
     assert.deepEqual(plain(fn(insideVec.tableId, insideVec.seats, CHRISTMAS_BOT_START_MS - 1)), {});
     assert.ok(Object.keys(fn(insideVec.tableId, insideVec.seats, CHRISTMAS_BOT_START_MS)).length > 0);
-    assert.ok(Object.keys(fn(insideVec.tableId, insideVec.seats, CHRISTMAS_BOT_END_MS)).length > 0);
-    assert.deepEqual(plain(fn(insideVec.tableId, insideVec.seats, CHRISTMAS_BOT_END_MS + 1)), {});
+    assert.ok(Object.keys(fn(insideVec.tableId, insideVec.seats, CHRISTMAS_BOT_END_MS - 1)).length > 0);
+    assert.deepEqual(plain(fn(insideVec.tableId, insideVec.seats, CHRISTMAS_BOT_END_MS)), {});
     assert.deepEqual(plain(fn(insideVec.tableId, insideVec.seats, NaN)), {});
   }
 });

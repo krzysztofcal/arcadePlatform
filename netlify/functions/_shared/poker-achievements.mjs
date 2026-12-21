@@ -3,7 +3,8 @@ import { executeSql, klog } from "./supabase-admin.mjs";
 // #803: the caller's achievements (GET) and "seen" marks (POST). Hand-based unlocks are written only by the WS
 // server at settlement; bankroll milestones are detected here from the authoritative balance (owner-only).
 export const CODE_RE = /^[a-z0-9_]{3,40}$/;
-export const CHRISTMAS_BOT_END_MS = Date.parse("2027-01-06T23:59:59+01:00");
+// Exclusive end of the #1635 window (whole of 2027-01-06 Europe/Warsaw).
+export const CHRISTMAS_BOT_END_MS = Date.parse("2027-01-07T00:00:00+01:00");
 
 async function enabled(run) {
   const rows = await run("select enabled from private.poker_achievement_settings where singleton = true");
@@ -41,7 +42,7 @@ export async function readAchievements(tx, userId, lang = "en", nowOrOptions = D
       order by c.sort`, [userId]);
   const stats = rows[0] || {};
   const items = rows
-    .filter((row) => row.code != null && !(row.kind === "christmas_bot" && row.unlocked_at == null && effectiveNowMs > CHRISTMAS_BOT_END_MS))
+    .filter((row) => row.code != null && !(row.kind === "christmas_bot" && row.unlocked_at == null && effectiveNowMs >= CHRISTMAS_BOT_END_MS))
     .map((row) => {
     const unlocked = row.unlocked_at != null;
     // Hidden achievements stay anonymous until earned: no code, name, condition or icon.

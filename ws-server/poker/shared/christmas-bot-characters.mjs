@@ -1,5 +1,6 @@
 export const CHRISTMAS_BOT_START_MS = Date.parse("2026-12-01T00:00:00+01:00");
-export const CHRISTMAS_BOT_END_MS = Date.parse("2027-01-06T23:59:59+01:00");
+// Exclusive end: the event lasts through the whole of 2027-01-06 Europe/Warsaw.
+export const CHRISTMAS_BOT_END_MS = Date.parse("2027-01-07T00:00:00+01:00");
 export const CHRISTMAS_BOT_CHARACTERS = Object.freeze(["santa", "rudolph", "elf"]);
 
 const CHRISTMAS_BOT_THRESHOLD_PERCENT = 65;
@@ -17,7 +18,7 @@ function fnv1a32(value) {
 
 export function resolveChristmasBotCharacters(tableId, botSeats, nowMs = Date.now()) {
   if (typeof nowMs !== "number" || !Number.isFinite(nowMs)) return {};
-  if (nowMs < CHRISTMAS_BOT_START_MS || nowMs > CHRISTMAS_BOT_END_MS) return {};
+  if (nowMs < CHRISTMAS_BOT_START_MS || nowMs >= CHRISTMAS_BOT_END_MS) return {};
 
   const normalizedTableId = typeof tableId === "string" && tableId.trim() ? tableId.trim() : "poker-table";
   const day = Math.floor((nowMs + CET_OFFSET_MS) / DAY_MS);

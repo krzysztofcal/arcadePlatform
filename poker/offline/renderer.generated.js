@@ -111,7 +111,7 @@
   ];
   var BOT_PRESENTATIONS = normalizeBotPresentationCatalog(BOT_PRESENTATION_ENTRIES);
   var CHRISTMAS_BOT_START_MS = Date.parse('2026-12-01T00:00:00+01:00');
-  var CHRISTMAS_BOT_END_MS = Date.parse('2027-01-06T23:59:59+01:00');
+  var CHRISTMAS_BOT_END_MS = Date.parse('2027-01-07T00:00:00+01:00'); // exclusive
   var CHRISTMAS_BOT_CHARACTERS = ['santa', 'rudolph', 'elf'];
   var CHRISTMAS_BOT_THRESHOLD_PERCENT = 65;
   var CHRISTMAS_BOT_CET_OFFSET_MS = 3600000;
@@ -1889,7 +1889,7 @@
   function resolveChristmasBotCharacters(tableId, botSeats, nowMs){
     var effectiveNowMs = nowMs === undefined ? Date.now() : nowMs;
     if (typeof effectiveNowMs !== 'number' || !Number.isFinite(effectiveNowMs)) return {};
-    if (effectiveNowMs < CHRISTMAS_BOT_START_MS || effectiveNowMs > CHRISTMAS_BOT_END_MS) return {};
+    if (effectiveNowMs < CHRISTMAS_BOT_START_MS || effectiveNowMs >= CHRISTMAS_BOT_END_MS) return {};
     var normalizedTableId = typeof tableId === 'string' && tableId.trim() ? tableId.trim() : 'poker-table';
     var day = Math.floor((effectiveNowMs + CHRISTMAS_BOT_CET_OFFSET_MS) / CHRISTMAS_BOT_DAY_MS);
     var seats = (Array.isArray(botSeats) ? botSeats : []).filter(function(seat){
@@ -1922,7 +1922,7 @@
 
   function isChristmasBotWindowActive(){
     var nowMs = christmasNowMs();
-    return nowMs >= CHRISTMAS_BOT_START_MS && nowMs <= CHRISTMAS_BOT_END_MS;
+    return nowMs >= CHRISTMAS_BOT_START_MS && nowMs < CHRISTMAS_BOT_END_MS;
   }
 
   function currentPokerLang(){

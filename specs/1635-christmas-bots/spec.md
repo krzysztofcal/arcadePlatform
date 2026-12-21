@@ -32,7 +32,7 @@ achievements reward a signed-in player for playing a settled hand at the same ta
   server (ESM). It takes the table id, the bot seats (seatNo, userId) and a time, and returns a map from seat to
   character (`santa`, `rudolph`, `elf`) or nothing. The same inputs always produce the same output on every
   client and on the server.
-- FR-002 The window starts 2026-12-01T00:00:00+01:00 and ends 2027-01-06T23:59:59+01:00. Outside it, the
+- FR-002 The window starts 2026-12-01T00:00:00+01:00 and ends before 2027-01-07T00:00:00+01:00 (exclusive), i.e. the whole of 2027-01-06 Europe/Warsaw. Outside it, the
   resolver returns no characters.
 - FR-003 Selection is seeded by table id, bot user id and the Europe/Warsaw calendar day, so different tables get
   characters on different days. Each bot independently wants a character with probability 65%. Seats are
