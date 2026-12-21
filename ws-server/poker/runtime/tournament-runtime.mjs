@@ -3,6 +3,7 @@
 // Database work lives in netlify/functions/_shared/poker-tournaments.mjs; table play stays in the table manager.
 import * as tournamentDb from "../../../netlify/functions/_shared/poker-tournaments.mjs";
 import { randomUUID } from "node:crypto";
+import { pokerFailure } from "../../../shared/account-deletion.mjs";
 import { allocatePrizes, levelAt, prizesByPlace, timeLimitReached } from "../../../shared/poker-domain/tournament.mjs";
 import { applySeatsAndStacksToState, makeBotUserId, normalizeBotProfile } from "../../shared/poker-domain/bots.mjs";
 import { registerTournamentTable, setTournamentHandRecorder, tournamentTableIds, tournamentTableInfo, unregisterTournamentTable } from "./tournament-registry.mjs";
@@ -71,14 +72,14 @@ export function createTournamentRuntime({
       return true;
     }
     schemaCheckAfter = now() + SCHEMA_RETRY_MS;
-    klog("ws_tournament_schema_missing", { retryInMs: SCHEMA_RETRY_MS });
+    klog("ws_tournament_schema_missing", { stage: "schema", code: "schema_missing", outcome: "waiting" });
     return false;
   }
   const safe = async (name, fn) => {
     try {
       return await fn();
     } catch (error) {
-      klog("ws_tournament_failed", { step: name, code: error?.code || "error" });
+      klog("ws_tournament_failed", pokerFailure(name, error));
       return null;
     }
   };
@@ -280,6 +281,17 @@ export function createTournamentRuntime({
 
   // ---- table lifecycle -----------------------------------------------------------------------------------------
 
+  async function restore(tableId) {
+    const restored = await restoreTableFromPersisted(tableId);
+    if (!restored?.ok) klog("ws_tournament_failed", { stage: "restore", code: "readback_failed", outcome: "retry" });
+    return restored;
+  }
+
+  async function refreshAfterWrite(tableId) {
+    const info = await refreshTableInfo(tableId).catch(() => null);
+    if (!info) throw Object.assign(new Error("readback_failed"), { code: "readback_failed" });
+  }
+
   async function materialize(tableId, { reason }) {
     await refreshTableInfo(tableId, { announce: false });
     return enqueueTableCommand({
@@ -287,7 +299,7 @@ export function createTournamentRuntime({
       commandName: "tournament_table_materialize",
       dedupeKey: "tournament_table_materialize",
       run: async () => {
-        const restored = await restoreTableFromPersisted(tableId);
+        const restored = await restore(tableId);
         if (!restored?.ok) return restored;
         const expectedVersion = tableManager.persistedStateVersion(tableId);
         const bootstrapped = tableManager.bootstrapHand(tableId, { nowMs: now() });
@@ -295,7 +307,7 @@ export function createTournamentRuntime({
         if (bootstrapped.changed) {
           const persisted = await persistMutatedState({ tableId, expectedVersion, mutationKind: "tournament_table_bootstrap" });
           if (!persisted?.ok) {
-            await restoreTableFromPersisted(tableId);
+            await restore(tableId);
             return persisted;
           }
         }
@@ -303,7 +315,7 @@ export function createTournamentRuntime({
         registerTournamentTable(tableId, { handLevel: handLevelFor(tableId, info), materialized: true });
         broadcastStateSnapshots(tableId);
         scheduleBotStep({ tableId, trigger: "tournament_table_materialized", requestId: null, frameTs: null });
-        klog("ws_tournament_table_materialized", { tableId, reason, changed: bootstrapped.changed === true });
+        klog("ws_tournament_table_materialized", { stage: "materialize", code: reason, outcome: "success" });
         return { ok: true };
       },
     });
@@ -329,7 +341,7 @@ export function createTournamentRuntime({
     }
     invalidateViews();
     onLobbyChanged();
-    klog("ws_tournament_closed", { tournamentId, tableId });
+    klog("ws_tournament_closed", { stage: "close", code: "closed", outcome: "success" });
   }
 
   // Pays a decided tournament and refreshes what players see. The table is closed by the next sweep, outside any table
@@ -339,7 +351,7 @@ export function createTournamentRuntime({
     const paid = await safe("payout", () => run((tx) => payoutTournament(tx, { tournamentId })));
     if (!paid) return;
     if (tableId) {
-      await refreshTableInfo(tableId);
+      await refreshAfterWrite(tableId);
       broadcastStateSnapshots(tableId);
     }
     invalidateViews((tournamentTableInfo(tableId)?.entries || []).filter((e) => !e.is_bot).map((e) => e.user_id));
@@ -358,7 +370,7 @@ export function createTournamentRuntime({
       tournamentId: info.tournamentId, stacksByPlayerId: stacks, expectedVersion: tableManager.persistedStateVersion(tableId)
     }));
     if (!result.finished) return true;
-    await refreshTableInfo(tableId);
+    await refreshAfterWrite(tableId);
     await payout(info.tournamentId, tableId);
     return true;
   }
@@ -389,7 +401,7 @@ export function createTournamentRuntime({
       deferRuntimeVersionUpdate: true,
     });
     if (!persisted?.ok) {
-      const restored = await restoreTableFromPersisted(tableId);
+      const restored = await restore(tableId);
       if (restored?.ok) broadcastStateSnapshots(tableId);
       return { ok: false, changed: false, reason: persisted?.reason || "persist_failed" };
     }
@@ -408,7 +420,7 @@ export function createTournamentRuntime({
       nowMs: now(),
     });
     if (!rollover?.ok) {
-      const restored = await restoreTableFromPersisted(tableId);
+      const restored = await restore(tableId);
       if (restored?.ok) broadcastStateSnapshots(tableId);
       return rollover;
     }
@@ -453,9 +465,11 @@ export function createTournamentRuntime({
       applySeatsAndStacksToState,
       botProfile: () => normalizeBotProfile("RANDOM"),
     }));
-    if (result?.funding) klog("ws_tournament_bot_funding", { tournamentId: row.id, ...result.funding });
+    if (result?.funding) klog("ws_tournament_bot_funding", {
+      stage: "start", code: result.funding.covered ? "funded" : "not_funded", outcome: result.funding.covered ? "success" : "cancelled"
+    });
     if (!result?.started) return;
-    klog("ws_tournament_started", { tournamentId: row.id, tableId: result.tableId, people: result.people.length });
+    klog("ws_tournament_started", { stage: "start", code: "started", outcome: "success" });
     pendingStartNotices.set(row.id, { tableId: result.tableId, people: result.people });
     const materialized = await materialize(result.tableId, { reason: "started" });
     // Players are told only once the table really runs; a failed first hand is retried by the next sweep, which then
@@ -486,7 +500,7 @@ export function createTournamentRuntime({
             tableId: row.table_id, commandName: "tournament_restore", dedupeKey: "tournament_restore",
             run: async () => {
               if (!tableManager.needsTournamentRestore(row.table_id)) return { ok: true };
-              const restored = await restoreTableFromPersisted(row.table_id);
+              const restored = await restore(row.table_id);
               if (restored?.ok) {
                 broadcastStateSnapshots(row.table_id);
                 scheduleBotStep({ tableId: row.table_id, trigger: "tournament_restored", requestId: null, frameTs: null });

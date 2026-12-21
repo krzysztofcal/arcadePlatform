@@ -2,6 +2,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
+import './_setup/xp-test-env.mjs';
 import { requestDeletion, assertAccountActive, assertAccountActiveUnlocked, getDeletionStatus, advanceDeletion, assertDeletionLease, deleteAuthUser, issueDeletionStatusAccess, readDeletionStatusAccess, queueAccountPrivateFrame } from '../shared/account-deletion.mjs';
 
 const OWNER = '11111111-1111-4111-8111-111111111111';
@@ -215,6 +216,60 @@ test('privileged profile/favorite writes cannot recreate a suspended owner; exac
 });
 
 
+test('deletion tick distinguishes a game wait, retry, overdue incident and financial stop without exposing the request', async t => {
+  const { createAccountDeletionRuntime } = await import('../ws-server/poker/runtime/account-deletion.mjs');
+  const { db, beginSql } = await fixture(t);
+  const request = await beginSql(tx => requestDeletion(tx, OWNER));
+  const privateData = `select ${OWNER} ${request.request_id} {"handSeed":"seed","cards":["As"]}`;
+  const logs = [];
+  const runtime = createAccountDeletionRuntime({
+    beginSql, env: { ACCOUNT_DELETION_ENABLED: '1' }, klog: (...args) => logs.push(args),
+  });
+  await db.exec("update account_deletion_requests set phase='poker', accepted_at=clock_timestamp()");
+  runtime.steps.poker = async () => ({ waitUntil: new Date(Date.now() + 15000).toISOString() });
+  await runtime.tick();
+  assert.deepEqual(logs.splice(0), [['account_deletion_waiting', { stage: 'poker', code: 'waiting_for_game', outcome: 'waiting' }]]);
+  for (const [failure, code, overdue] of [
+    [privateData, 'dependency_unavailable'],
+    ['55P03', 'resource_busy'],
+    ['poker_privacy_conflict', 'version_conflict'],
+    ['poker_privacy_resync_required', 'readback_failed'],
+    ['poker_privacy_unknown_field', 'unknown_field', true],
+    ['poker_privacy_unknown_field', 'unknown_field', true],
+    ['financial_mismatch', 'financial_mismatch'],
+  ]) {
+    await db.exec("update account_deletion_requests set next_attempt_at=clock_timestamp()");
+    if (overdue) await db.exec("update account_deletion_requests set actionable_since=clock_timestamp()-interval '31 minutes'");
+    const [{ incident }] = (await db.query('select incident from account_deletion_requests')).rows;
+    runtime.steps.poker = async () => { throw Object.assign(new Error(privateData), { code: failure, detail: privateData }); };
+    await runtime.tick();
+    const financial = code === 'financial_mismatch';
+    const alert = financial || (overdue && !incident);
+    assert.deepEqual(logs.splice(0), [[alert ? 'account_deletion_operator_incident' : 'account_deletion_retry',
+      { stage: 'poker', code, outcome: alert ? 'incident' : 'retry' }]]);
+    const [row] = (await db.query(`select status, phase, error_code, incident,
+      next_attempt_at > clock_timestamp() as deferred from account_deletion_requests`)).rows;
+    assert.deepEqual(row, { status: financial ? 'ERROR' : 'RETRY', phase: 'poker', deferred: !financial,
+      error_code: financial ? 'financial_mismatch' : 'dependency_unavailable', incident: Boolean(overdue || financial) });
+  }
+  await runtime.tick();
+  assert.deepEqual(logs, []);
+});
+
+test('deletion scan treats only known error codes as busy and never logs provider fields', async () => {
+  const { createAccountDeletionRuntime } = await import('../ws-server/poker/runtime/account-deletion.mjs');
+  const logs = [];
+  const privateData = `select ${OWNER} {"cards":["AS"],"requestId":"${OTHER}"}`;
+  for (const [failure, code] of [['55P03', 'resource_busy'], [privateData, 'dependency_unavailable']]) {
+    const runtime = createAccountDeletionRuntime({
+      beginSql: async () => { throw Object.assign(new Error(privateData), { code: failure }); },
+      env: { ACCOUNT_DELETION_ENABLED: '1' }, klog: (...args) => logs.push(args),
+    });
+    await runtime.tick();
+    assert.deepEqual(logs.splice(0), [['account_deletion_tick_failed', { stage: 'tick', code, outcome: 'retry' }]]);
+  }
+});
+
 test('BURN diagnostic redacts provider details and preserves the original failure',async()=>{
  const {createAccountDeletionRuntime}=await import('../ws-server/poker/runtime/account-deletion.mjs');
  const failure=Object.assign(new Error('private SQL/token must not be logged'),{code:'57014'});
@@ -223,10 +278,9 @@ test('BURN diagnostic redacts provider details and preserves the original failur
   env:{ACCOUNT_DELETION_ENABLED:'1'},klog:(event,data)=>logs.push({event,data}),
   retireWallet:async()=>{throw failure;}});
  await assert.rejects(runtime.steps.burn({userId:OWNER,requestId:OTHER}),error=>error===failure);
- assert.equal(logs.length,1);assert.equal(logs[0].event,'account_deletion_burn_failed');
- assert.equal(logs[0].data.sqlState,'57014');assert.equal(logs[0].data.requestId,OTHER);
- assert.equal(typeof logs[0].data.durationMs,'number');
- assert.doesNotMatch(JSON.stringify(logs),/private SQL|token|message|stack/);
+ assert.deepEqual(logs,[{event:'account_deletion_burn_failed',data:{
+  stage:'burn',code:'dependency_unavailable',outcome:'retry'
+ }}]);
 });
 
 
