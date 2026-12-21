@@ -19,8 +19,8 @@ Each record changes one component and carries the other two from the previous re
    `component`, its inputs and `confirmation` exactly `RECORD <component> RELEASE`. `publish` defaults to false: the
    run only shows the manifest in its summary. The owner or the release agent may run this dry run (`android`:
    owner only).
-2. The owner reviews the manifest and dispatches again with `publish=true`. Only the owner's own dispatch (actor
-   and triggering actor) runs the `publish` job; a `publish=true` request by anyone else fails. The release is tagged
+2. The owner reviews the manifest and dispatches again with `publish=true`. For WS the owner may instead ask the
+   agent to request the record and approve it in GitHub as described below. The release is tagged
    `release-<UTC date>-<run number>` at the changed component's commit (which must be on `main`); an existing tag
    is never reused.
 
@@ -28,16 +28,50 @@ The release has one asset, `release-manifest.json` (schema 1): `tag`, `recordedA
 `previous` and `components.www|ws|android`, each `null` until first recorded, otherwise its commit, evidence
 references and `releasedIn` (the record where it last changed).
 
+## Agent-requested WS record
+
+The OWNER can delegate filling in the form and keep the final decision in GitHub. No new environment,
+credentials or configuration changes are required. The request covers one completed Production WS deployment.
+
+1. The coordinator verifies the WS receipt, current server, latest successful deployment and dry-run manifest.
+   Check for an existing record or pending request first. Keep other releases and merges out of the approval window.
+2. After explicit OWNER GO for that deployment, use the existing App once. Substitute its numeric WS Server Deploy
+   run ID for `WS_RUN_ID`. A dry run or WWW run has a different ID.
+
+   ```sh
+   ghx workflow run release-record.yml --repo krzysztofcal/arcadePlatform --ref main \
+     -f component=ws -f confirmation='RECORD ws RELEASE' -f publish=true -f ws_run_id="$WS_RUN_ID"
+   ```
+
+3. Send the exact Release Record run link, WS deployment ID and SHA to the OWNER. In **Release Record**, check
+   **Approve WS record <ID>** and the summary, then select **Review deployments → ws-production → Approve and deploy**.
+   The job only records the approval. Reject a mismatch. The App must never approve.
+4. The workflow verifies the OWNER's review on this run, checks the main revision and collects fresh WS evidence
+   after approval. The deployed SHA may be an ancestor of the workflow revision. Verify the immutable release,
+   tag target, asset digest, WS run ID, WS archive digest and unchanged WWW/Android entries.
+
+Only `arcade-code-agent[bot]` configured as `WS_RELEASE_AGENT` can request this path on attempt 1.
+The existing `ws-production` policy must allow only branch `main`, require only `krzysztofcal` and prevent
+self-review and admin bypass. GitHub [keeps required reviewers with deployment creation disabled](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/control-deployments#using-environments-without-deployments).
+The isolated job has no checkout, actions, token permissions or secret references. Environment secrets remain
+in scope for this job, so keep its single fixed step. The writer has no environment.
+
+If GitHub omits [review history](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run)
+or a check fails, stop and inspect the run, current release and tag. Never rerun or retry automatically.
+If publication did not occur, the direct OWNER procedure remains available. The first live request after merge
+requires separate GO and verification of GitHub review history for this approval-only job.
+
 ## Provenance of a record
 
 Enable **Immutable Releases** (Settings → General → Releases) before the first publication: GitHub then locks a
 published record's asset and tag. The publish job fails if the new release is not immutable. The release is created
 with `GITHUB_TOKEN`, so GitHub shows `github-actions[bot]` as its author; the owner's publication is proven by the
 run. Before reusing the previous record, `Release Record` checks that it is immutable, created and uploaded by
-`github-actions[bot]` with only `release-manifest.json`, and that the run named in `recordedBy.runId` is a
-`Release Record` dispatch on `main` by the owner (actor and triggering actor) with a successful `publish` job and the
-run number carried by the tag. A release created by anyone else (including the code agent, which can write releases)
-stops the next record until the owner deletes it.
+`github-actions[bot]` with only `release-manifest.json`, and checks the original attempt of `recordedBy.runId`.
+Direct records require matching dispatcher identities on `main`, a successful `publish` job and the run number
+in the tag. For App requests it also checks the WS component, matching deployment ID in the approval job,
+successful approval and record jobs, and actual OWNER review of that run. Direct creation by the App is rejected.
+The approved WWW chain uses the parent run ID as described below.
 
 ## What a WS entry does and does not prove
 
@@ -57,8 +91,7 @@ the AAB SHA-256 (the AAB stays with Google Play).
 
 - `Release Record` runs only from `main` for the owner or the release agent (`vars.WS_RELEASE_AGENT`), with the same
   identity on dispatch and re-run. The `record` job is read-only (`contents: read`, `actions: read`, no persisted git
-  credentials). Only the `publish` job has `contents: write`, and it runs only for the owner's own `publish=true`
-  dispatch. There is no secret, environment, SSH, Netlify or Play access.
+  credentials). Only the `publish` job has `contents: write`. The workflow uses no SSH, Netlify or Play credentials.
 - A tag or release created with `GITHUB_TOKEN` starts no workflow, and no workflow triggers on tags or releases;
   every `push` trigger is limited to `main` (guarded by `tests/www-production-release.test.mjs`).
 
