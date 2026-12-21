@@ -674,6 +674,7 @@ test("persisted state writer appends exactly one HAND_SETTLED audit event with s
     beginSql: async (fn) => fn({
       unsafe: async (query, params = []) => {
         const text = String(query);
+        if (text.includes("lifecycle_kind")) return [{ lifecycle_kind: "STANDARD" }];
         queries.push({ query: text, params });
         if (text.startsWith("update public.poker_state set version = version + 1")) {
           stateVersion = 5;
@@ -785,6 +786,7 @@ test("persisted state writer atomically dedupes concurrent HAND_SETTLED audit re
     beginSql: async (fn) => fn({
       unsafe: async (query, params = []) => {
         const text = String(query);
+        if (text.includes("lifecycle_kind")) return [{ lifecycle_kind: "STANDARD" }];
         queries.push({ query: text, params });
         if (text.startsWith("update public.poker_state set version = version + 1")) {
           if (stateVersion === 4) {
@@ -842,6 +844,7 @@ test("persisted state writer logs settlement audit failures without private hole
     beginSql: async (fn) => fn({
       unsafe: async (query, params = []) => {
         const text = String(query);
+        if (text.includes("lifecycle_kind")) return [{ lifecycle_kind: "STANDARD" }];
         if (text.startsWith("update public.poker_state set version = version + 1")) {
           return [{ version: 5 }];
         }
@@ -1547,7 +1550,7 @@ test('new hand commit denies a suspended actor after table lock; ongoing interna
  const h=createDurableActionDbHarness({tableId});
  const writer=createPersistedStateWriter({env:{SUPABASE_DB_URL:'postgres://example.invalid/db',ACCOUNT_DELETION_ENABLED:'1'},
   beginSql:fn=>h.beginSql(tx=>fn({unsafe:async(q,p)=>{
-   if(q.startsWith('select id from public.poker_tables')) return [{id:tableId}];
+   if(q.startsWith('select id, lifecycle_kind')) return [{id:tableId, lifecycle_kind:'STANDARD'}];
    if(q.startsWith('select user_id from public.poker_seats')) return [{user_id:actor}];
    if(q.includes('as present')) return [{present:true,deleting:true}];
    return tx.unsafe(q,p);
@@ -1574,4 +1577,28 @@ test("settlement audit detects misdirected uncalled chips even when every stack 
   });
   assert.equal(meta.integrity.status, "MISMATCH");
   assert.deepEqual(meta.integrity.flags, ["FOLD_PAYOUT_MISMATCH"]);
+});
+
+test("every settlement path rejects a tournament missing from the WS registry, including equal-state retries", async () => {
+  for (const mutationKind of ["act", "timeout", "blind_runout"]) {
+    for (const replay of [false, true]) {
+      const state = { phase: "SETTLED", handId: "h", handSettlement: { handId: "h" } };
+      let inserts = 0;
+      const writer = createPersistedStateWriter({
+        env: { SUPABASE_DB_URL: "postgres://example.invalid/test" },
+        beginSql: fn => fn({ unsafe: async query => {
+          if (query.includes("poker_tables")) return [{ lifecycle_kind: "TOURNAMENT", status: "OPEN" }];
+          if (query.startsWith("update public.poker_state")) return replay ? [] : [{ version: 399 }];
+          if (query.startsWith("select version, state")) return [{ version: 399, state }];
+          if (query.startsWith("insert into public.poker_actions")) inserts++;
+          return [];
+        } })
+      });
+      const result = await writer.writeMutation({
+        tableId: "missing", expectedVersion: 398, nextState: state, meta: { mutationKind }
+      });
+      assert.equal(result.ok, false, mutationKind);
+      assert.equal(inserts, 0);
+    }
+  }
 });

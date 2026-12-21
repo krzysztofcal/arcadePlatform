@@ -150,20 +150,51 @@ test("blind retry delay survives reloading the same hand but never blocks a new 
   assert.equal(manager.listDueTurnTimeouts({ nowMs: nowMs - 1 }).length, 1);
 });
 
+test("unconfirmed tournament results stay hidden until restore, independent of the privacy hold", () => {
+  const { manager, tableId, rows } = headsUpBlinds({ small: 450, big: 8550 });
+  const saved = manager.tableState(tableId);
+  manager.holdTournamentWrite(tableId);
+  assert.equal(manager.tableState(tableId).unavailable, true);
+  assert.equal(manager.isTableViewCurrent(saved), false);
+  assert.equal(manager.restoreTableFromPersisted(tableId, {}).ok, false);
+  assert.equal(manager.needsTournamentRestore(tableId), true);
+  manager.blockTableMutations(tableId);
+  assert.equal(manager.needsTournamentRestore(tableId), false);
+  manager.unblockTableMutations(tableId);
+  assert.equal(manager.needsTournamentRestore(tableId), true);
+  manager.blockTableMutations(tableId);
+  assert.equal(manager.restoreTableFromPersisted(tableId, adaptPersistedBootstrap(rows).table).ok, true);
+  assert.equal(manager.isTableMutationBlocked(tableId), true);
+  manager.unblockTableMutations(tableId);
+  assert.equal(manager.isTableMutationBlocked(tableId), false);
+  assert.equal(manager.isTableViewCurrent(saved), false);
+});
+
 test("the blind runout and tournament result must commit together", async t => {
   const { manager, tableId } = headsUpBlinds({ small: 150, big: 8850, legacy: true });
   const original = tournamentHandRecorder();
-  registerTournamentTable(tableId, { state: "RUNNING" });
+  registerTournamentTable(tableId, { state: "RUNNING", tournamentId: "tour" });
   t.after(() => { unregisterTournamentTable(tableId); setTournamentHandRecorder(original); });
   const audits = [];
-  setTournamentHandRecorder(async (_tx, { auditMeta }) => {
+  setTournamentHandRecorder(async (_tx, { auditMeta, decision }) => {
     audits.push(auditMeta);
     if (audits.length <= 2) throw new Error("recording_failed");
-    return { finished: false, stillIn: 2 };
+    const placesWritten = decision.eliminated.length + (decision.finished ? decision.stillIn : 0);
+    return { tournamentId: "tour", ...decision, placesWritten };
   });
   const writer = createPersistedStateWriter({
     env: { SUPABASE_DB_URL: "postgres://example.invalid/db" },
     beginSql: async fn => fn({ unsafe: async query => {
+      if (query.includes("from public.poker_tables")) return [{ lifecycle_kind: "TOURNAMENT", status: "OPEN" }];
+      if (query.includes("from public.poker_state")) return [{ version: 398, state: manager.persistedPokerState(tableId) }];
+      if (query.includes("pg_try_advisory")) return [{ locked: true }];
+      if (query.includes("from public.poker_tournaments")) return [{
+        slot_at: new Date(), id: "tour", state: "RUNNING", table_id: tableId, rules: { seats: 2, startingStack: 4500 }
+      }];
+      if (query.includes("from public.poker_tournament_entries")) return [
+        { participant_id: "p1", user_id: "a", seat_no: 1, eliminated_hand_id: null, place: null, shared_places: null },
+        { participant_id: "p2", is_bot: true, bot_id: "b", seat_no: 2, eliminated_hand_id: null, place: null, shared_places: null }
+      ];
       if (query.startsWith("update public.poker_state")) return [{ version: 399 }];
       if (query.includes("insert into public.poker_actions")) return [{ id: 1 }];
       return [];
