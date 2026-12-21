@@ -1661,6 +1661,13 @@
       "sha256": "9692634f16d8415515cd2c977ea176f54a5930a3d1581c51195ca3cf03e0b086",
       "category": "needs-production-equivalent",
       "purpose": "#1635 Christmas 2026 bot character achievements: catalog rows, unlock function, settled-hand progress hook. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261221150000_runtime_switches_v2.sql",
+      "version": "20261221150000",
+      "sha256": "fce537d4b993b918a7f8ae4a901c8f883c797496d5ea961a505aa8b66a16c3bb",
+      "category": "needs-production-equivalent",
+      "purpose": "#1324 Runtime feature switches v2: 4-name allowlist check and initial enabled=true rows for play_sales, xp_leaderboard, public_profiles plus initial history rows. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }
