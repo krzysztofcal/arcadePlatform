@@ -166,6 +166,22 @@ export const APPROVAL = Object.freeze({
     sideEffects: "Protected configuration and audit only. No restart, database or provider operations.",
     rollback: "Preserve the protected window record. Any new activation needs a separate approved request; never retry automatically.",
   },
+  "poker-production-pause": {
+    title: "Wind down the two continuous bot tables on Production",
+    readOnly: false,
+    changes: "Ask Production WS to set continuous poker maintenance from enabled with target 2 to disabled with target 0. No forced leave or service restart.",
+    risk: "Stops new continuous tables. Existing hands settle and human presence can delay retirement. Profile confirmation alone cannot clear a release.",
+    sideEffects: "WS performs normal bot cash-out on closure. Records a one-use run marker and maintenance audit.",
+    rollback: "Verify closure and zero escrow first. Request poker-production-resume-two with a new approval.",
+  },
+  "poker-production-resume-two": {
+    title: "Enable two continuous bot tables on Production",
+    readOnly: false,
+    changes: "Ask Production WS to enable continuous tables with target 2 from disabled with target 0 and no open managed tables.",
+    risk: "Normal WS funding can move real CH from the bot bankroll and trigger policy refill. Profile confirmation alone does not prove that tables are playable.",
+    sideEffects: "WS creates new tables. Records a one-use run marker and maintenance audit.",
+    rollback: "Request poker-production-pause with a new approval and verify natural retirement.",
+  },
   "volume-workdir-prepare": {
     title: "Prepare the fixed copilot work directory on the Hetzner volume",
     readOnly: false,
@@ -243,6 +259,8 @@ const IMPLEMENTATION_FILES = {
   "ws-preview-isolation-rollback": PREVIEW_IMPLEMENTATION,
   "ws-preview-agent-key-install": PREVIEW_AGENT_KEY_IMPLEMENTATION,
   "ws-preview-agent-key-revoke": PREVIEW_AGENT_KEY_IMPLEMENTATION,
+  "poker-production-pause": ["infra/vps/poker-production.py", "infra/vps/stage-vps-admin.sh"],
+  "poker-production-resume-two": ["infra/vps/poker-production.py", "infra/vps/stage-vps-admin.sh"],
   "stage-deletion-window-activate": ["infra/vps/stage-deletion-window.py", "infra/vps/stage-vps-admin.sh"],
   "stage-deletion-window-restore": ["infra/vps/stage-deletion-window.py", "infra/vps/stage-vps-admin.sh"],
 };

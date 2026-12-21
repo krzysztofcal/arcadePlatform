@@ -312,13 +312,13 @@ function verifyStageWindowHelper() {
   }
 }
 
-function stageDeletionWindow(host, runId, action) {
+function checkApprovedDispatch(host, runId, operation, label) {
   const url = `https://api.github.com/repos/${REPO}/actions/runs/${runId}`;
   const read = (endpoint) => {
     const response = curl(host, endpoint);
-    if (response.status !== 0) throw new Unverifiable("stage_window_github");
+    if (response.status !== 0) throw new Unverifiable(`${label}_github`);
     try { return JSON.parse(response.stdout); }
-    catch { throw new Unverifiable("stage_window_github"); }
+    catch { throw new Unverifiable(`${label}_github`); }
   };
   const run = read(url);
   const actor = run?.actor?.login;
@@ -326,17 +326,23 @@ function stageDeletionWindow(host, runId, action) {
       run?.path !== ".github/workflows/vps-admin-operation.yml" || run?.head_branch !== "main" ||
       run?.status !== "in_progress" || !COMMIT.test(run.head_sha ?? "") ||
       !["krzysztofcal", "arcade-code-agent[bot]"].includes(actor) || run.triggering_actor?.login !== actor ||
-      run.display_title !== `VPS Admin: stage-deletion-window-${action} (requested by ${actor})`) {
-    return { ok: false, blocked: "stage_window_run_refused" };
+      run.display_title !== `VPS Admin: ${operation} (requested by ${actor})`) {
+    return { ok: false, blocked: `${label}_run_refused` };
   }
   const reviews = read(url + "/approvals");
   const relevant = Array.isArray(reviews) ? reviews.filter(review =>
     review?.environments?.some(env => env.name === "vps-admin")) : [];
   if (relevant.length !== 1 || relevant[0].state !== "approved" || relevant[0].user?.login !== "krzysztofcal") {
-    return { ok: false, blocked: "stage_window_owner_approval_required" };
+    return { ok: false, blocked: `${label}_owner_approval_required` };
   }
   const main = curl(host, `https://api.github.com/repos/${REPO}/commits/main`, ["-H", "Accept: application/vnd.github.sha"]);
-  if (main.status !== 0 || main.stdout !== run.head_sha) return { ok: false, blocked: "stage_window_main_unconfirmed" };
+  if (main.status !== 0 || main.stdout !== run.head_sha) return { ok: false, blocked: `${label}_main_unconfirmed` };
+  return { ok: true };
+}
+
+function stageDeletionWindow(host, runId, action) {
+  const approval = checkApprovedDispatch(host, runId, `stage-deletion-window-${action}`, "stage_window");
+  if (!approval.ok) return approval;
   if (!host.verifyStageWindowHelper()) return { ok: false, blocked: "stage_window_helper_unverified" };
 
   const result = host.run(["/usr/bin/python3", "-I", "-B", STAGE_WINDOW_HELPER, action], 30000);
@@ -1044,6 +1050,18 @@ function installGoogleCloudCli(host, runId) {
   }
 }
 
+function productionPoker(host, runId, action) {
+  const approval = checkApprovedDispatch(host, runId, `poker-production-${action}`, "poker");
+  if (!approval.ok) return approval;
+  const result = host.run(["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-vps-admin/poker-production.py",
+    action, String(runId)], 90000);
+  const desired = action === "pause" ? 0 : 2;
+  const receipt = `production profile_confirmed desired=${desired} convergence=unverified`;
+  if (result.status === 0 && result.stdout === receipt) return { ok: true, details: receipt };
+  if (result.status === 2 && result.stdout === "preflight_refused") return { ok: false, blocked: "poker_preflight_refused" };
+  return { ok: false, failed: "poker_inspect_profile_and_escrow_no_retry" };
+}
+
 function runPreviewIsolation(host, action, runId, timeout = 480000) {
   const result = host.run(["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-vps-admin/ws-preview-isolation.py", action, String(runId)], timeout);
   if (result.status === 0 && /^PREVIEW_OK [a-z0-9_= ]+$/.test(result.stdout)) return { ok: true, details: result.stdout };
@@ -1118,6 +1136,8 @@ export const OPERATIONS = Object.freeze({
   ])),
   "stage-deletion-window-activate": (host, runId) => stageDeletionWindow(host, runId, "activate"),
   "stage-deletion-window-restore": (host, runId) => stageDeletionWindow(host, runId, "restore"),
+  "poker-production-pause": (host, runId) => productionPoker(host, runId, "pause"),
+  "poker-production-resume-two": (host, runId) => productionPoker(host, runId, "resume-two"),
   "volume-workdir-prepare": prepareVolumeWorkdir,
   ...Object.fromEntries(["check", "install", "rollback"].map((action) => [
     `codex-bwrap-apparmor-${action}`, (host, runId) => {

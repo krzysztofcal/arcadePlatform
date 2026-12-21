@@ -1190,6 +1190,8 @@ test("VPS admin approval summary describes every catalog operation from reviewed
     ["ws-preview-isolation-rollback", "infra/vps/ws-preview-isolation.py"],
     ["ws-preview-agent-key-install", "infra/vps/ws-preview-agent.pub"],
     ["ws-preview-agent-key-revoke", "infra/vps/ws-preview-isolation.py"],
+    ["poker-production-pause", "infra/vps/poker-production.py"],
+    ["poker-production-resume-two", "infra/vps/poker-production.py"],
   ]) assert.ok(approvalSummary({ ...request, operation }).includes(`/blob/${request.sha}/${file}`));
   for (const [field, value] of [["operation", "rm-rf"], ["reason", "ok\n## Approved"], ["reason", "see `x` now ok"], ["sha", "abc"], ["actor", "a b"], ["runId", "0"]]) {
     assert.throws(() => approvalSummary({ ...request, [field]: value }), Error, field);
@@ -1288,7 +1290,7 @@ test("VPS admin workflow shows the request before approval and reaches arcade-ad
   assert.equal(evaluate({ actor: "krzysztofcal", ref: "refs/heads/feature" }), false);
   assert.equal(evaluate({ actor: "krzysztofcal", event: "push" }), false);
 
-  for (const operation of ["stage-deletion-window-activate", "stage-deletion-window-restore"]) {
+  for (const operation of ["stage-deletion-window-activate", "stage-deletion-window-restore", "poker-production-pause", "poker-production-resume-two"]) {
     assert.equal(evaluate({ actor: "krzysztofcal", operation }), true);
     assert.equal(evaluate({ actor: "krzysztofcal", operation, attempt: "2" }), false);
   }
@@ -2153,7 +2155,7 @@ test("WWW read-only SSH catalog keeps fixed command and separate preparation/enr
 });
 
 
-test("Stage deletion window requires the exact first-attempt OWNER-approved run and invokes fixed argv", async () => {
+test("Stage deletion window and Production poker require the exact first-attempt OWNER-approved run and fixed argv", async () => {
   const { OPERATIONS } = await import("../infra/vps/vps-admin.mjs");
   const github = "https://api.github.com/repos/krzysztofcal/arcadePlatform";
   const owner = { login: "krzysztofcal" };
@@ -2161,10 +2163,14 @@ test("Stage deletion window requires the exact first-attempt OWNER-approved run 
   const runId = "41700000099";
   const sha = "8".repeat(40);
   const url = github + "/actions/runs/" + runId;
-  for (const action of ["activate", "restore"]) {
-    const operation = "stage-deletion-window-" + action;
+  for (const action of ["activate", "restore", "pause", "resume-two"]) {
+    const poker = action === "pause" || action === "resume-two";
+    const operation = (poker ? "poker-production-" : "stage-deletion-window-") + action;
     const phase = action === "activate" ? "on" : "off";
-    for (const scenario of ["approved", "rerun", "wrong-operation", "wrong-reviewer", "old-main", "wrong-helper", "partial"]) {
+    const expected = poker
+      ? ["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-vps-admin/poker-production.py", action, runId]
+      : ["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-ws-preview-v3/stage-deletion-window.py", action];
+    for (const scenario of ["approved", "rerun", "wrong-operation", "wrong-reviewer", "old-main", "partial", poker ? "wrong-receipt" : "wrong-helper"]) {
       const calls = [];
       const host = {
         verifyStageWindowHelper: () => scenario !== "wrong-helper",
@@ -2182,15 +2188,21 @@ test("Stage deletion window requires the exact first-attempt OWNER-approved run 
           }]) };
           calls.push(argv);
           return { status: scenario === "partial" ? 1 : 0,
-            stdout: JSON.stringify({ phase, restart: false, providerOperations: false }) };
+            stdout: poker ? "production profile_confirmed desired=" + (scenario === "wrong-receipt" ? 5 : action === "pause" ? 0 : 2)
+              + " convergence=unverified" : JSON.stringify({ phase, restart: false, providerOperations: false }) };
         }
       };
       const result = OPERATIONS[operation](host, runId);
       assert.equal(result.ok, scenario === "approved", JSON.stringify({ operation, scenario, result }));
-      assert.deepEqual(calls, ["approved", "partial"].includes(scenario)
-        ? [["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-ws-preview-v3/stage-deletion-window.py", action]] : []);
+      assert.deepEqual(calls, ["approved", "partial", "wrong-receipt"].includes(scenario) ? [expected] : []);
     }
   }
+});
+
+test("Production poker uses only the verified WS endpoint and never repeats an uncertain POST", () => {
+  const result = spawnSync("python3", ["-I", "-B", "tests/ws-preview-config.test.py", "ProductionPoker"],
+    { encoding: "utf8", timeout: 15000 });
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test("VPS admin ws-preview-play-support-projection-env validates DSN, proves restricted privileges, writes DSN file atomically, and never leaks secrets", async () => {

@@ -18,6 +18,8 @@ This reuses the T004 release pattern (`ws-server-deploy.yml` job `deploy`, `ws-p
 
 | Operation | Effect |
 |---|---|
+| `poker-production-pause` | [Production continuous tables](#production-continuous-tables). Request graceful retirement from enabled/2 to disabled/0. |
+| `poker-production-resume-two` | [Production continuous tables](#production-continuous-tables). Request enabled/2 from disabled/0 with no open managed tables. Normal bot funding applies. |
 | `volume-workdir-prepare` | Verifies the fixed writable EXT4 `/dev/sdb` mount and Hetzner by-id identity, then creates only `/mnt/HC_Volume_107462648/copilot-work` as `copilot:copilot 0750`. Correct existing directory is a no-op; symlinks or conflicting ownership/modes block without repair. No mount/fstab/format/service/data changes. |
 | `ledger-dispatchers-status` | Read-only: user, state, timer state and pending `daemon-reload` of both ledger dispatchers |
 | `npm-cache-1240-check` | Read-only check of three fixed public npm archive blobs: owner, size, age, SHA-512, root device and process references. No move or deletion. |
@@ -117,6 +119,44 @@ The same applies to `WS Server Deploy` (job `Review WS Production release reques
 - Requests are serialized by the workflow concurrency group `vps-admin` and by `flock(1)` on
   `/run/arcade-vps-admin.lock`. The kernel releases the lock when the helper exits or dies, so there is no stale
   lock to clean up; a second request while one runs is `busy`.
+
+## Production continuous tables
+
+Use these two commands only for the normal **two-table** Production profile.
+They reuse the Admin panel's WS `set_desired_state` operation. They do not change
+stakes, bot counts, tournaments, service state or deployment holds. WS owns all
+settlement, retirement and funding. No new account or secret is required.
+
+1. After merge and separate OWNER approval, use the [trusted installation procedure](#activation-owner-each-step-a-separate-go)
+   for the catalog, sudoers and `poker-production.py` from the same reviewed main.
+   Check the installed files against that revision. Use the existing environment and key.
+   Never run bootstrap on the live host. Installation does not issue a poker request.
+2. Before pausing, record the enabled/2 profile and the open managed table IDs privately.
+   Check active seats and escrow. Before resuming, verify the prior pause, closures,
+   zero escrow, enabled tier 100 and funding readiness per [poker deployment](poker-deployment.md).
+   Stop on drift. Avoid concurrent Admin edits and deployments. WS accepts an absolute
+   target, so a simultaneous panel edit could overwrite the requested setting.
+3. Obtain separate OWNER GO per action. [Request](#request) exactly one operation from
+   current main via the App. Confirm the run summary and OWNER approval in `vps-admin`.
+   No reruns. The helper verifies the run, approval, main, deployment lock, Production
+   preflight, local WS process, profile and hold status. Human or unknown participation
+   blocks the initial request. Anyone arriving later is protected by WS retirement rules.
+4. `ADMIN_OK` confirms **profile readback only**. Wait for WS to converge.
+   For pause, verify disabled/0, zero open managed tables, each recorded table closed
+   and its escrow zero before repeating release preflight. For resume, verify enabled/2,
+   two healthy open tables at 100 CH and 1/2, normal funding, hands and balanced escrow.
+   If a hand or player remains, wait. Never force a leave or repair state directly.
+5. On refusal, failure, timeout or lost receipt, stop and inspect the profile, tables,
+   escrow and audit before any new decision. An uncertain POST can have taken effect.
+   The one-use marker in `/var/lib/arcade-admin/poker-production-<runId>` records intent
+   before POST. Never remove it to replay a request. The opposite action requires a
+   fresh approval and verified prerequisites.
+
+WS records `vps-admin-<runId>` and the catalog audit UUID
+`336b4933-0ea6-5b35-ad95-6a30654d56d9` (UUIDv5 URL namespace for this repository's
+workflow URL ending in `/actions/workflows/vps-admin-operation.yml#poker-production`).
+Use the GitHub run and VPS journal to identify the requester and approver.
+No human identity is supplied to WS. The token travels only over the verified loopback connection to WS.
 
 ## Adding an operation
 
