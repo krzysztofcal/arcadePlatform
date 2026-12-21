@@ -217,14 +217,14 @@ These keep their dedicated procedures. Game settings with their own table (Sit &
 **Rollout order** (readers fail closed):
 1. Apply the migration on Stage with DB Stage Apply before merge, because every Deploy Preview uses Stage.
 2. Apply the identical Production equivalent after OWNER GO, before the WWW release that ships the code.
-3. Then enable the feature on Stage, and only later on Production.
+3. For a new feature seeded `false`, enable it on Stage first and only later on Production. An existing feature seeded `true` keeps its current state. To make an env-disabled Production feature runtime-switchable, follow the runbook section "Moving an env-disabled Production feature to a runtime switch".
 
 **Flipping a switch.**
 - Production flips need an explicit OWNER request or GO in the conversation. Stage flips need the task's Stage GO.
 - Read the current row and revision read-only (Supabase MCP for the target).
 - Dispatch with `ghx workflow run feature-switch.yml --ref main` and the exact inputs and confirmation `SWITCH <target> <switch> <enabled> <revision>`.
-- Give the OWNER the exact run ID, the target and the approval one-liner from the runbook. Never approve a run, rerun it or retry it.
-- After approval, verify the endpoint result within 30 s and the history row.
+- Give the OWNER the exact run ID and the target, plus the full "Approve pending run (Termux)" block from the runbook. Remind the OWNER to check the `validate` summary and `run-name` first. Never approve a run, rerun it or retry it.
+- After approval, first confirm the workflow result: the applied row and its history row. The endpoint may serve the old state from cache for up to 30 s after that confirmed write, so verify the endpoint only after that window.
 - If the result says `outcome_unknown…` or `applied_but_report_failed…`, read the state before any further decision.
 
 **Code revert.** A revert removes the database gate. Before publishing it, apply the runbook's STOP rule to every switch that is `false`.
