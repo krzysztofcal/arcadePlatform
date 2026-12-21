@@ -134,18 +134,20 @@ begin
    exception when others or query_canceled then
     v_errors := v_errors || ('achievement:' || sqlstate);
    end; end if;
-   if v_has_christmas
-      and jsonb_typeof(v_fact->'achievement'->'christmas') = 'array'
-      and jsonb_array_length(v_fact->'achievement'->'christmas') > 0 then
-    begin
-     v_settled_at := coalesce((p_input->>'settledAt')::timestamptz, now());
+   if v_has_christmas then begin
+    -- Every Christmas step, including reading the array, in its own block: nothing here can undo this player's
+    -- missions or regular achievements (#1635).
+    if jsonb_typeof(v_fact->'achievement'->'christmas') = 'array' then
      select array(select jsonb_array_elements_text(v_fact->'achievement'->'christmas')) into v_chars;
-     v_achievement := v_achievement + coalesce(private.poker_achievement_unlock_christmas(
-       v_user, v_table, v_hand, v_settled_at, v_chars), 0);
-    exception when others or query_canceled then
-     v_errors := v_errors || ('christmas:' || sqlstate);
-    end;
-   end if;
+     if coalesce(array_length(v_chars, 1), 0) > 0 then
+      v_settled_at := coalesce((p_input->>'settledAt')::timestamptz, now());
+      v_achievement := v_achievement + coalesce(private.poker_achievement_unlock_christmas(
+        v_user, v_table, v_hand, v_settled_at, v_chars), 0);
+     end if;
+    end if;
+   exception when others or query_canceled then
+    v_errors := v_errors || ('christmas:' || sqlstate);
+   end; end if;
    exception when others or query_canceled then
     v_errors := v_errors || ('participant:' || sqlstate);
    end;

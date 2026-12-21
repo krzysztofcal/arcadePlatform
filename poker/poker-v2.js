@@ -389,6 +389,8 @@
   var christmasBotLineCounters = {};
   var christmasBotLastLineAtByTableId = {};
   var lastChristmasWinLineHandId = null;
+  // #1635: offset to the WS server clock (snapshot ts), so every player and the server pick the same characters.
+  var christmasServerClockOffsetMs = 0;
   var reactionBubbleNodesBySeatNo = {};
   var botAvatarReactionTimersBySeatNo = {};
   var targetedReactionEffectsById = {};
@@ -1920,6 +1922,20 @@
     return assigned;
   }
 
+  function noteChristmasServerTime(ts){
+    var serverMs = typeof ts === 'string' ? Date.parse(ts) : (typeof ts === 'number' ? ts : NaN);
+    if (Number.isFinite(serverMs)) christmasServerClockOffsetMs = serverMs - Date.now();
+  }
+
+  function christmasNowMs(){
+    return Date.now() + christmasServerClockOffsetMs;
+  }
+
+  function isChristmasBotWindowActive(){
+    var nowMs = christmasNowMs();
+    return nowMs >= CHRISTMAS_BOT_START_MS && nowMs <= CHRISTMAS_BOT_END_MS;
+  }
+
   function currentPokerLang(){
     try {
       if (window.I18N && typeof window.I18N.getLang === 'function'){
@@ -1946,10 +1962,11 @@
       if (!christmasBotLineCounters[character]) christmasBotLineCounters[character] = 1;
       return 0;
     }
-    var count = list.length;
-    var current = Number.isInteger(christmasBotLineCounters[character]) ? christmasBotLineCounters[character] : 1;
-    christmasBotLineCounters[character] = (current + 1) % count;
-    return current % count;
+    if (list.length < 2) return 0;
+    var span = list.length - 1;
+    var current = Number.isInteger(christmasBotLineCounters[character]) && christmasBotLineCounters[character] >= 1 ? christmasBotLineCounters[character] : 1;
+    christmasBotLineCounters[character] = ((current - 1 + 1) % span) + 1;
+    return ((current - 1) % span) + 1;
   }
 
   function christmasBotThrottleTableKey(activeTableId){
@@ -1969,6 +1986,7 @@
 
   function emitChristmasBotBubble(seat, reactionKey, isGreeting){
     if (!seat || !seat.christmas || !seat.userId || !Number.isInteger(seat.seatNo) || seat.seatNo < 1) return false;
+    if (!isChristmasBotWindowActive()) return false;
     if (!socialPreferences.botReactionsEnabled || !socialPreferences.reactionBubblesEnabled) return false;
     if (ugcBlocked(seat.userId)) return false;
     var xmasEntry = CHRISTMAS_BOT_PRESENTATIONS[seat.christmas];
@@ -2012,7 +2030,7 @@
       var seat = state.seats[i];
       if (!seat || seat.isBot !== true || !seat.christmas || !seat.userId) continue;
       if (reactionBubblesBySeatNo[seat.seatNo]) continue;
-      var greetKey = activeTableId + '|' + seat.userId;
+      var greetKey = activeTableId + '|' + seat.christmas;
       if (christmasBotGreetedKeys[greetKey]) continue;
       if (emitChristmasBotBubble(seat, 'hello', true)){
         christmasBotGreetedKeys[greetKey] = true;
@@ -2037,8 +2055,6 @@
       if (!seat || seat.isBot !== true || !seat.christmas || !seat.userId || !winnerUserIds[seat.userId]) continue;
       if (emitChristmasBotBubble(seat, 'congrats', false)){
         lastChristmasWinLineHandId = state.handId;
-        var activeTableId = state.tableId || tableId;
-        if (activeTableId) christmasBotGreetedKeys[activeTableId + '|' + seat.userId] = true;
         break;
       }
     }
@@ -2051,7 +2067,7 @@
     }).sort(function(left, right){
       return left.seatNo - right.seatNo || left.userId.localeCompare(right.userId);
     });
-    var xmasBySeat = resolveChristmasBotCharacters(tableId, botSeats, Date.now());
+    var xmasBySeat = resolveChristmasBotCharacters(tableId, botSeats, christmasNowMs());
     var lang = currentPokerLang();
     botSeats.forEach(function(seat){
       var charId = xmasBySeat[seat.seatNo];
@@ -3569,7 +3585,7 @@
       separator.setAttribute('aria-hidden', 'true');
       var reaction = document.createElement('span');
       reaction.className = 'poker-reaction-history__reaction';
-      if (item.christmasCharacter && Number.isInteger(item.christmasPhraseIdx)){
+      if (item.christmasCharacter && Number.isInteger(item.christmasPhraseIdx) && isChristmasBotWindowActive()){
         reaction.textContent = (item.customEmoji || entry.emoji) + ' ' + getChristmasBotPhrase(item.christmasCharacter, item.christmasPhraseIdx);
       } else {
         reaction.textContent = entry.emoji + ' ' + reactionLabel(entry);
@@ -4008,7 +4024,7 @@
     var senderIsBot = !!(senderSeat && senderSeat.isBot === true);
     if (senderIsBot && !socialPreferences.botReactionsEnabled) return;
     var christmasLine = null;
-    if (senderIsBot && senderSeat && senderSeat.christmas){
+    if (senderIsBot && senderSeat && senderSeat.christmas && isChristmasBotWindowActive()){
       var xmasEntry = CHRISTMAS_BOT_PRESENTATIONS[senderSeat.christmas];
       var activeTableId = state.tableId || tableId;
       var nowMs = Date.now();
@@ -4016,7 +4032,6 @@
         var phraseIdx = nextChristmasBotPhraseIndex(senderSeat.christmas, false);
         markChristmasBotLineEmitted(activeTableId, nowMs);
         christmasLine = { emoji: xmasEntry.emoji, character: senderSeat.christmas, phraseIdx: phraseIdx };
-        if (activeTableId) christmasBotGreetedKeys[activeTableId + '|' + ownerUserId] = true;
       }
     }
     appendReactionHistory(seatNo, getPublicDisplayName(senderSeat || { userId: ownerUserId }), reactionKey, ownerUserId, senderIsBot, christmasLine);
@@ -6310,8 +6325,9 @@
       clearReactionBubble(seatNo);
       return;
     }
-    var bubbleEmoji = reactionBubble.customEmoji || reactionEntry.emoji;
-    var bubbleText = reactionBubble.christmasCharacter && Number.isInteger(reactionBubble.christmasPhraseIdx)
+    var christmasBubble = !!(reactionBubble.christmasCharacter && Number.isInteger(reactionBubble.christmasPhraseIdx) && isChristmasBotWindowActive());
+    var bubbleEmoji = christmasBubble ? (reactionBubble.customEmoji || reactionEntry.emoji) : reactionEntry.emoji;
+    var bubbleText = christmasBubble
       ? getChristmasBotPhrase(reactionBubble.christmasCharacter, reactionBubble.christmasPhraseIdx)
       : reactionLabel(reactionEntry);
     bubbleNode.className = 'poker-seat-reaction-bubble' + (reactionBubble.animate && !reducedMotion ? ' poker-seat-reaction-bubble--enter' : '');
@@ -8704,6 +8720,7 @@
       var previousAccountSeat = deriveCurrentSeat();
       var previousAccountStack = previousAccountSeat ? resolveStack(state.currentUserId) : null;
       var wasOut = currentPlayerStatus() === 'OUT_OF_CHIPS';
+      noteChristmasServerTime(snapshot && snapshot.ts);
       mergeSnapshot(payload, frame);
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'tournament')){
         if (state.tournament && state.tournament.tournamentId !== payload.tournament?.tournamentId) clearTournamentVoices();
