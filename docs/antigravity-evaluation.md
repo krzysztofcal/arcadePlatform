@@ -504,3 +504,8 @@ than retrying indefinitely.
 - R1 took 181 s measured on the critical path with some parallel PR preparation. Useful first pass. Addressed one P1, three P2 and one P3 on synchronization, privacy, closure and test design. Checked the pre-tournament schema and corrected two overstatements. Preparation estimated at one minute. Verification and rework time unknown.
 - R2 took 59 s measured on the critical path alongside local checks. Accepted on first pass with no findings, no rework. Preparation and verification estimated under a minute.
 - R3 covers the approved direction and Spec Kit conversion. The [PR review record](https://github.com/krzysztofcal/arcadePlatform/pull/1633) carries timing, findings and disposition for the final SHA to avoid modifying the reviewed diff.
+
+### 2026-12-21 · #1635 Christmas bot characters · Claude Code coordinator
+- Attempt 1, agy 1.6.1 implementation (T001–T009), on the critical path. CLI wall time 11 min (measured). Result accepted, partial: first pass usable; all targeted tests and migration checks passed.
+- Coordinator rework (measured in diff): server character resolution aligned with the client (resolve over all seated bots, then keep participants) plus a test; seasonal seat hat suppressed on character seats (found only via coordinator screenshots). No test assertions were removed.
+- Worker tokens (CLI-reported): input 423,558, output 91,190, thinking 41,243 (included in total), total 514,748, cache read 19,471,996. Coordinator tokens unknown; coordinator preparation/verification about 35 min (estimate). Net savings unmeasured.
