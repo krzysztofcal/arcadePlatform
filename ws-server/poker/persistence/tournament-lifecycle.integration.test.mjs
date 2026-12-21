@@ -3,10 +3,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import postgres from "postgres";
+import { createPersistedBootstrapLoader, createPersistedBootstrapRepository } from "../bootstrap/persisted-bootstrap-repository.mjs";
+import { createTableManager } from "../table/table-manager.mjs";
+import { handleTurnTimeoutCommand } from "../handlers/turn-timeout.mjs";
+import { stampTurnDeadline } from "../shared/poker-turn-timeout.mjs";
+import { createTournamentRuntime } from "../runtime/tournament-runtime.mjs";
+import { buildStateSnapshotPayload } from "../read-model/state-snapshot.mjs";
 import { buildBootstrappedPokerState } from "../engine/poker-engine.mjs";
 import { applyAction, runOutBlinds } from "../shared/poker-action-reducer.mjs";
 import { createPersistedStateWriter } from "./persisted-state-writer.mjs";
-import { registerTournamentTable, resetTournamentRegistryForTests, setTournamentHandRecorder } from "../runtime/tournament-registry.mjs";
+import { tournamentTableInfo, registerTournamentTable, resetTournamentRegistryForTests, setTournamentHandRecorder } from "../runtime/tournament-registry.mjs";
 import { DEFAULT_TOURNAMENT_RULES } from "../../../shared/poker-domain/tournament.mjs";
 import { recordTournamentSettledHand, lockSlot, finishTournamentByChips, payoutTournament } from "../../../netlify/functions/_shared/poker-tournaments.mjs";
 
@@ -56,12 +62,16 @@ async function setup(sql) {
   assert.deepEqual(guards, { once: true, kind: true });
 }
 
-function hand(small, handVersion = 398) {
-  const h = buildBootstrappedPokerState({
+function deal(small, handVersion = 398) {
+  return buildBootstrappedPokerState({
     tableId, handVersion, dealerSeatNo: 1, stakes: { sb: 300, bb: 600 },
     startingStacks: { [alice]: small, [bob]: 9000 - small },
     coreState: { seats: { [alice]: 1, [bob]: 2 }, members: [{ userId: alice, seat: 1 }, { userId: bob, seat: 2 }] }
   });
+}
+
+function hand(small, handVersion) {
+  const h = deal(small, handVersion);
   h.deck = ["2H", "3C", "7D", "8S", "9C"];
   h.holeCardsByUserId = { [alice]: ["4H", "5S"], [bob]: ["AC", "AD"] };
   return h;
@@ -355,4 +365,153 @@ test("atomic tournament lifecycle on PostgreSQL", { timeout: 60000, skip: !proce
     assert.ok((await w.writeMutation(first)).ok);
     assert.equal((await w.writeMutation(first)).alreadyApplied, true);
   });
+
+  // Load the same sanitized JSON and seat rows as a new WS process. There is
+  // deliberately no in-memory state, registry entry or private card cache.
+  await db.unsafe(await readFile(new URL("20260808130000_poker_table_buy_in.sql", migrations), "utf8"));
+  await db.unsafe(await readFile(new URL("20261011200000_poker_single_player_table_flag.sql", migrations), "utf8"));
+  await db`update poker_tables set status='OPEN',max_players=2,buy_in=4500`;
+  await db`insert into poker_seats(table_id,user_id,seat_no,status,is_bot,stack)
+    values(${tableId},${alice},1,'ACTIVE',false,4500),(${tableId},${bob},2,'ACTIVE',false,4500)`;
+  const beginSql = fn => reader.begin(fn);
+  const repository = createPersistedBootstrapRepository({ env: { SUPABASE_DB_URL: "fixture" }, beginSql });
+  function restart() {
+    resetTournamentRegistryForTests();
+    const load = createPersistedBootstrapLoader({ repository, ensureTableInfo: id => runtime.ensureTableInfo(id) });
+    const manager = createTableManager({ tableBootstrapLoader: load });
+    const runtime = createTournamentRuntime({ beginSql, tableManager: manager, now: () => Date.parse(at) });
+    const restore = async () => {
+      const loaded = await load({ tableId });
+      return loaded.ok ? manager.restoreTableFromPersisted(tableId, loaded.table) : loaded;
+    };
+    return { manager, restore, runtime };
+  }
+
+  await ctx.test("a confirmed final hand restores once, missing places block first access and conflict recovery", async () => {
+    const { input, t } = await reset(db, "act");
+    assert.ok((await w.writeMutation(input)).ok);
+    const saved = await effects(reader);
+    const { manager, restore } = restart();
+    assert.ok((await manager.ensureTableLoaded(tableId)).ok);
+    assert.equal(tournamentTableInfo(tableId).tournamentId, t.id);
+    assert.deepEqual(manager.persistedPokerState(tableId).stacks, input.nextState.stacks);
+    assert.equal(manager.persistedStateVersion(tableId), 399);
+    assert.equal(manager.prepareBlindRunout({ tableId }), null);
+    assert.deepEqual(await effects(reader), saved);
+
+    await db`update poker_tournament_entries set place=null,shared_places=null where user_id=${alice}`;
+    manager.holdTournamentWrite(tableId);
+    assert.equal((await restore()).ok, false);
+    assert.equal(manager.isTableMutationBlocked(tableId), true);
+    const cold = restart().manager;
+    assert.equal((await cold.ensureTableLoaded(tableId)).ok, false);
+    assert.deepEqual(cold.listTableIds(), []);
+    assert.equal((await repository.load(tableId)).stateRow.state.phase, "SETTLED");
+    await assert.rejects(reader.begin(tx => payoutTournament(tx, { tournamentId: t.id })), { code: "tournament_result_mismatch" });
+  });
+
+  await ctx.test("resubscribing to a live hand keeps the decision and only the player's own cards", async () => {
+    const { t } = await reset(db, "act");
+    const original = stampTurnDeadline(deal(450), Date.parse(at));
+    const { deck, holeCardsByUserId, ...persisted } = original;
+    await db`update poker_state set state=${db.json(persisted)}`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { manager, runtime } = restart();
+      assert.ok((await manager.ensureTableLoaded(tableId)).ok);
+      assert.equal(tournamentTableInfo(tableId).tournamentId, t.id);
+      const live = manager.persistedPokerState(tableId);
+      assert.equal(live.turnUserId, alice);
+      assert.equal(live.turnDeadlineAt, original.turnDeadlineAt);
+      assert.deepEqual(live.deck, deck);
+      assert.deepEqual(live.holeCardsByUserId, holeCardsByUserId);
+      const view = userId => buildStateSnapshotPayload({
+        tableSnapshot: manager.tableSnapshot(tableId, userId), userId, tournamentRuntime: runtime
+      });
+      const spectator = "observer";
+      assert.equal(manager.subscribe({ tableId, userId: spectator, ws: {} }).ok, true);
+      const observed = view(spectator);
+      assert.equal(observed.tournament.tournamentId, t.id);
+      assert.equal(observed.private, undefined);
+      assert.doesNotMatch(JSON.stringify(observed), /holeCards|handSeed|"deck"/);
+      assert.deepEqual(view(alice).private.holeCards, holeCardsByUserId[alice]);
+      assert.deepEqual(await effects(reader), untouched);
+    }
+  });
+
+  await ctx.test("a busy slot, wrong registry or inconsistent blind keeps the table unavailable", async () => {
+    const { t } = await reset(db, "blind_runout");
+    const { manager } = restart();
+    const load = () => manager.ensureTableLoaded(tableId);
+    await db.begin(async tx => {
+      await lockSlot(tx, t.slot_at);
+      assert.equal((await load()).ok, false);
+    });
+    registerTournamentTable(tableId, { tournamentId: alice, rules });
+    assert.equal((await load()).ok, false);
+    registerTournamentTable(tableId, { tournamentId: t.id });
+    await db`update poker_state set state=jsonb_set(state,'{bigBlind}','601')`;
+    assert.equal((await load()).ok, false);
+    assert.deepEqual(manager.listTableIds(), []);
+    await db`update poker_state set state=jsonb_set(state,'{bigBlind}','600')`;
+    assert.ok((await load()).ok);
+    assert.deepEqual(await effects(reader), untouched);
+  });
+
+  await ctx.test("a saved flop requires a pot backed by the original contributions", async () => {
+    await reset(db, "act");
+    const called = applyAction({ pokerState: deal(4500), userId: alice, action: "CALL", nowIso: at }).state;
+    const flop = applyAction({ pokerState: called, userId: bob, action: "CHECK", nowIso: at }).state;
+    assert.equal(flop.phase, "FLOP");
+    const { deck, holeCardsByUserId, ...persisted } = stampTurnDeadline(flop, Date.parse(at));
+    await db`update poker_state set state=${db.json(persisted)}`;
+    assert.ok((await restart().manager.ensureTableLoaded(tableId)).ok);
+    await db`update poker_state set state=${db.json({ ...persisted, potTotal: flop.potTotal + 1 })}`;
+    assert.equal((await restart().manager.ensureTableLoaded(tableId)).ok, false);
+    assert.deepEqual(await effects(reader), untouched);
+  });
+
+  for (const mode of ["lost acknowledgement", "version conflict"]) {
+    await ctx.test("restore after blind all-in " + mode + " never posts blinds or settles twice", async () => {
+      await reset(db, "blind_runout");
+      const original = deal(150);
+      const { deck, holeCardsByUserId, ...legacy } = original;
+      Object.assign(legacy, { turnUserId: alice, turnStartedAt: 10, turnDeadlineAt: 20010 });
+      await db`update poker_state set state=${db.json(legacy)}`;
+      const { manager, restore } = restart();
+      assert.ok((await manager.ensureTableLoaded(tableId)).ok);
+      const expected = runOutBlinds(original, new Date(at).toISOString());
+      const snapshots = [];
+      const run = () => handleTurnTimeoutCommand({
+        tableId, tableManager: manager, nowMs: Date.parse(at), restoreTableFromPersisted: restore,
+        broadcastStateSnapshots: () => snapshots.push(manager.persistedPokerState(tableId).phase),
+        async persistMutatedState({ expectedVersion, nextStateOverride, mutationKind }) {
+          assert.equal(mutationKind, "blind_runout");
+          assert.equal(expectedVersion, 398);
+          assert.deepEqual(nextStateOverride.stacks, expected.stacks);
+          if (mode === "version conflict") {
+            await db`update poker_state set version=400`;
+          }
+          const result = await w.writeMutation({ tableId, expectedVersion, nextState: nextStateOverride, meta: { mutationKind } });
+          assert.equal(result.ok, mode === "lost acknowledgement");
+          return result.ok ? { ok: false, reason: "db_error" } : result;
+        }
+      });
+      assert.equal((await run()).ok, false);
+      const restored = manager.persistedPokerState(tableId);
+      assert.equal(restored.handId, original.handId);
+      if (mode === "version conflict") {
+        assert.deepEqual(snapshots, ["PREFLOP"]);
+        assert.equal(manager.persistedStateVersion(tableId), 400);
+        assert.deepEqual(restored.stacks, original.stacks);
+        assert.deepEqual(await effects(reader), { ...untouched, version: 400 });
+      } else {
+        assert.deepEqual(snapshots, ["SETTLED"]);
+        assert.equal(manager.persistedStateVersion(tableId), 399);
+        assert.deepEqual(restored.handSettlement, expected.handSettlement);
+        assert.deepEqual(restored.stacks, expected.stacks);
+        assert.equal((await run()).changed, false);
+        assert.equal((await effects(reader)).audits, 1);
+      }
+    });
+  }
 });
