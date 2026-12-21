@@ -19,11 +19,11 @@ const makeBase = () => {
   return { seats, stacks };
 };
 
-const applyTimeout = (state, nowMs) =>
+const applyTimeout = (state, nowMs, privateState = state) =>
   maybeApplyTurnTimeout({
     tableId: state.tableId,
     state: { ...state, turnStartedAt: nowMs - 1000, turnDeadlineAt: nowMs - 500 },
-    privateState: state,
+    privateState,
     nowMs,
   });
 
@@ -37,7 +37,10 @@ const run = async () => {
     const firstUserId = first.action.userId;
     assert.equal(first.state.missedTurnsByUserId[firstUserId], 1);
 
-    const second = applyTimeout(first.state, 4000);
+    // Timeout results are public. The second check needs the private deck to deal the flop.
+    const second = applyTimeout(first.state, 4000, {
+      ...first.state, deck: state.deck, holeCardsByUserId: state.holeCardsByUserId,
+    });
 
     assert.equal(second.applied, true);
     const secondUserId = second.action.userId;
@@ -53,7 +56,9 @@ const run = async () => {
     const { state } = initHandState({ tableId: "t-timeout-manual-reset", seats, stacks, rng: makeRng(62) });
     const timeoutResult = applyTimeout(state, 3000);
     const timeoutUserId = timeoutResult.action.userId;
-    const manualState = { ...timeoutResult.state, turnUserId: timeoutUserId };
+    const afterTimeout = { ...timeoutResult.state, deck: state.deck, holeCardsByUserId: state.holeCardsByUserId };
+    const { state: manualState } = applyAction(afterTimeout, { type: "CHECK", userId: afterTimeout.turnUserId });
+    assert.equal(manualState.turnUserId, timeoutUserId);
     const applied = applyAction(manualState, {
       type: "CHECK",
       userId: timeoutUserId,

@@ -53,10 +53,11 @@ const run = async () => {
     assert.notEqual(first.result.state.sitOutByUserId?.[timeoutUserId], true);
   }
 
-  for (const reducer of [
+  const reducers = [
     { initHandState, applyAction, advanceIfNeeded, timeout: maybeApplyTurnTimeout },
     { ...wsReducer, timeout: wsTurnTimeout },
-  ]) {
+  ];
+  for (const reducer of reducers) {
     const seats = [1, 2, 3].map(n => ({ userId: "user-" + n, seatNo: n }));
     const stacks = Object.fromEntries(seats.map(seat => [seat.userId, 100]));
     let { state } = reducer.initHandState({ tableId: "t-sitout-cross-hand", seats, stacks, rng: makeRng(12) });
@@ -155,22 +156,31 @@ const run = async () => {
     assert.equal(applied.state.pendingAutoSitOutByUserId?.[withSitOut.turnUserId], undefined);
   }
 
-  {
+  for (const reducer of reducers) {
     const { seats, stacks } = makeBase();
-    const { state } = initHandState({ tableId: "t-sitout-fold", seats, stacks, rng: makeRng(44) });
-    const withSitOut = {
-      ...state,
-      sitOutByUserId: { [state.turnUserId]: true },
-      pendingAutoSitOutByUserId: { [state.turnUserId]: true },
-    };
-    const applied = applyAction(withSitOut, {
-      type: "FOLD",
-      userId: withSitOut.turnUserId,
-      requestId: "req:manual-fold",
-    });
+    const { state } = reducer.initHandState({ tableId: "t-sitout-fold", seats, stacks, rng: makeRng(44) });
+    const bet = reducer.applyAction(state, { type: "BET", userId: state.turnUserId, amount: 10 });
+    const userId = bet.state.turnUserId;
+    const facingBet = { ...bet.state, handId: "sitout-fold", missedTurnsByUserId: { [userId]: 1 } };
 
-    assert.equal(applied.state.sitOutByUserId[withSitOut.turnUserId], true);
-    assert.equal(applied.state.pendingAutoSitOutByUserId?.[withSitOut.turnUserId], true);
+    // An accepted manual fold clears stale flags before an inactivity ejection is committed.
+    const manual = reducer.applyAction({
+      ...facingBet,
+      sitOutByUserId: { [userId]: true },
+      pendingAutoSitOutByUserId: { [userId]: true },
+    }, { type: "FOLD", userId, requestId: "req:manual-fold" });
+    assert.equal(manual.state.foldedByUserId[userId], true);
+    assert.equal(manual.state.missedTurnsByUserId[userId], 0);
+    assert.equal(manual.state.sitOutByUserId[userId], false);
+    assert.equal(manual.state.pendingAutoSitOutByUserId[userId], undefined);
+
+    const { result } = runTimeout(facingBet, 2000, reducer.timeout);
+    assert.deepEqual(result.action, { type: "FOLD", userId });
+    assert.equal(result.state.missedTurnsByUserId[userId], 2);
+    assert.equal(result.state.pendingAutoSitOutByUserId[userId], true);
+    assert.notEqual(result.state.sitOutByUserId[userId], true);
+    assert.equal(result.state.handSettlement?.handId, facingBet.handId);
+    assert.deepEqual(result.state.stacks, stacks, "the only bet goes back to the remaining player");
   }
 
   {
