@@ -291,3 +291,12 @@ Follow the mandatory application-dialog rule in `AGENTS.md` for new and modified
 - Atomic CLI & workflow: `scripts/ops/feature-switch.mjs`, `.github/workflows/feature-switch.yml`.
 - Migrations: `supabase/migrations/20261217010000_runtime_switches.sql`, `supabase/migrations/20261221150000_runtime_switches_v2.sql`.
 - Runbook & OWNER setup: [docs/runtime-feature-switches.md](docs/runtime-feature-switches.md).
+- Adding a switch touches exactly these places:
+  - a new forward migration (name check + row + history) and its manifest entry,
+  - `FEATURE_SWITCH_NAMES`,
+  - the workflow `switch` options,
+  - the server gate after authentication,
+  - one test,
+  - the runbook table.
+
+  Rules: `AGENTS.md` → Runtime feature switches.
