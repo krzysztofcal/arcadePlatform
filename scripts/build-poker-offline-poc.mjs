@@ -66,7 +66,7 @@ const replacements = {
     if (els.rebuyAccountLink) els.rebuyAccountLink.hidden = true;
   `,
   replayGuest: 'return;',
-  refreshRebuyBalance: 'return;',
+  takeLobbyJoin: 'return null;',
   persistSocialPreferences: 'return;',
   klog: 'return;'
 };
@@ -133,9 +133,13 @@ await build({ entryPoints: ['poker/offline/browser-entry.mjs'], outfile: 'poker/
 let html = await readFile('poker/table-v2.html','utf8');
 html = html.replace('id="pokerLobbyLink" href="/poker/"', 'id="pokerLobbyLink" href="/poker/index.html"');
 // This is a transformation of a checked-in source format, not an HTML sanitizer.
-// Only single-line script elements are supported; reject any source-format drift.
+// The online-only handoff is the one multi-line script in the table shell.
+html = html.replace(/^  <script data-poker-entry>[\s\S]*?<\/script>\n/m, '');
+// All remaining scripts must be single-line elements.
 html = html.split('\n').filter(line => !line.trimStart().startsWith('<script ')).join('\n');
 if (/<script/i.test(html)) throw new Error('Unsupported script markup in V2 source');
+// The local game has no tournament feed or paid entry.
+html = html.split('\n').filter(line => !line.includes('href="/css/poker-sitgo.css"') && !line.includes('id="pokerSitGoTableUi"')).join('\n');
 html = html.split('\n').filter(line => !(line.trimStart().startsWith('<link ') && line.includes('https://'))).join('\n');
 const scriptPaths = ['avatar-catalog.generated.js', 'christmas.generated.js', 'game.generated.js', 'renderer.generated.js'];
 await writeFile('poker/offline/avatar-catalog.generated.js',await readFile('js/profile-avatar-catalog.js'));

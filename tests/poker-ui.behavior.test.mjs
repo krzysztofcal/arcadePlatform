@@ -244,6 +244,9 @@ function loadLobbyHarness(options = {}){
     pokerTableList: makeElement('pokerTableList'),
     pokerRefresh: makeElement('pokerRefresh'),
     pokerQuickSeat: makeElement('pokerQuickSeat'),
+    pokerResumeBannerBtn: makeElement('pokerResumeBannerBtn'),
+    pokerSinglePlay: makeElement('pokerSinglePlay'),
+    pokerSingleResume: makeElement('pokerSingleResume'),
     pokerCreate: makeElement('pokerCreate'),
     pokerProgressRoadmap: makeElement('pokerProgressRoadmap'),
     pokerProgressBankroll: makeElement('pokerProgressBankroll'),
@@ -336,10 +339,11 @@ function loadLobbyHarness(options = {}){
       KLog: { log: () => {} },
       sessionStorage: {
         getItem(key){ return sessionStorageEntries.has(String(key)) ? sessionStorageEntries.get(String(key)) : null; },
-        setItem(key, value){ sessionStorageEntries.set(String(key), String(value)); },
+        setItem(key, value){ if (options.storageBlocked) throw new Error('storage blocked'); sessionStorageEntries.set(String(key), String(value)); },
         removeItem(key){ sessionStorageEntries.delete(String(key)); }
       },
       SupabaseAuth: options.authClient,
+      PokerLobbyNetwork: options.lobbyNetwork,
       ArcadeRewardFx: options.rewardFx,
       ChipsClient: options.fetchWelcomeBonusStatus
         ? { fetchBonusCampaigns: () => options.fetchWelcomeBonusStatus().then(status => ({ items: [{ ...status, campaignType: 'welcome' }], dailyBonus: null })), fetchWelcomeBonusStatus: async payload => payload.items[0] }
@@ -447,6 +451,7 @@ function loadLobbyHarness(options = {}){
     mobileView: () => sandbox.document.body.dataset.mobileLobbyView,
     mobileNavEventCount: () => mobileNavEvents.length,
     fireInterval(delay){ [...intervalTimers.values()].filter(timer => timer.delay === delay).forEach(timer => timer.fn()); },
+    beforeUnload(){ (windowEvents.beforeunload || []).forEach(fn => fn()); },
     navigateMobile(view){ sandbox.window.location.hash = '#' + view; (windowEvents.hashchange || []).forEach(fn => fn()); },
     advanceTime(ms){
       nowMs += Math.max(0, Number(ms) || 0);
@@ -491,8 +496,11 @@ const createdGuestSession = JSON.parse(guestLobbyHarness.getSessionStorage('poke
 assert.equal(createdGuestSession.createPending, true, 'lobby must mark a newly minted guest table as pending initial creation');
 assert.match(guestLobbyHarness.getLocationHref(), /tableId=guest_table_new/);
 
-for (const scenario of ['fresh', 'reload', 'back_forward', 'expired', 'account', 'mismatch', 'failure']){
+for (const scenario of ['fresh', 'reload', 'back_forward', 'expired', 'account', 'mismatch', 'failure',
+  'recovered-before-init', 'recovered-during-request', 'missing-network']){
+  const network = { offline: false, epoch: scenario === 'recovered-before-init' ? 1 : 0 };
   const replay = loadLobbyHarness({
+    lobbyNetwork: scenario === 'missing-network' ? undefined : network,
     search: '?guestReplay=one',
     navigation: ['reload', 'back_forward'].includes(scenario) ? scenario : 'navigate',
     storage: [
@@ -500,12 +508,20 @@ for (const scenario of ['fresh', 'reload', 'back_forward', 'expired', 'account',
       ['poker:guestSession', JSON.stringify({ tableId: scenario === 'mismatch' ? 'other' : 'old', token: 'old', expiresAt: Date.now() + 60000 })]
     ],
     getAccessToken: async () => scenario === 'account' ? 'token' : null,
-    fetchResponse: async () => ({ ok: scenario !== 'failure', json: async () => ({ ok: true, token: 'fresh', tableId: 'new' }) })
+    fetchResponse: async (url) => {
+      if (scenario === 'recovered-during-request' && url.includes('poker-guest-session')) network.epoch += 2;
+      return { ok: scenario !== 'failure', json: async () => ({ ok: true, token: 'fresh', tableId: 'new' }) };
+    }
   });
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(replay.getSessionStorage('poker:guestReplay'), null, scenario);
-  assert.equal(replay.fetchCalls.filter(url => url.includes('poker-guest-session')).length, ['fresh', 'failure'].includes(scenario) ? 1 : 0, scenario);
+  const requested = ['fresh', 'failure', 'recovered-during-request'].includes(scenario);
+  assert.equal(replay.fetchCalls.filter(url => url.includes('poker-guest-session')).length, requested ? 1 : 0, scenario);
   assert.equal(replay.getLocationHref().includes('tableId=new'), scenario === 'fresh', scenario);
+  if (scenario.startsWith('recovered-')){
+    assert.equal(JSON.parse(replay.getSessionStorage('poker:guestSession')).tableId, 'old', scenario);
+    assert.equal(replay.elements.pokerGuestPlay.disabled, false, scenario);
+  }
   if (scenario === 'failure') assert.equal(replay.elements.pokerGuestPlay.disabled, false);
 }
 
@@ -530,19 +546,46 @@ lobbyHarness.elements.pokerRefresh.click();
 await new Promise((resolve) => setTimeout(resolve, 0));
 assert.equal(lobbyHarness.getRequestLobbySnapshotCalls(), 1, 'lobby refresh should request a fresh websocket lobby snapshot');
 
-{
-  const quickSeatGuardHarness = loadLobbyHarness({
-    fetchResponse: async (url) => url.includes('poker-quick-seat')
-      ? { ok: false, status: 409, json: async () => ({ error: 'insufficient_chips', requiredBuyIn: 100, balance: 99 }) }
-      : { ok: true, status: 200, json: async () => ({ rejoinableTableIds: ['funded-table'], availableBuyIns: [], tiers: [] }) },
-  });
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  quickSeatGuardHarness.elements.pokerQuickSeat.click();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(quickSeatGuardHarness.fetchCalls.some((url) => url.includes('poker-quick-seat')), true, 'quick-seat should let backend preserve funded-seat reconnect semantics');
-  assert.equal(quickSeatGuardHarness.elements.pokerError.textContent, 'You need at least 100 CH to join a table.');
-  assert.equal(quickSeatGuardHarness.elements.pokerQuickSeat.disabled, false);
-}
+test('resuming a funded seat never authorizes matching or a new buy-in', async () => {
+  for (const id of ['pokerQuickSeat', 'pokerResumeBannerBtn']){
+    for (const availableBuyIns of [[], [100, 500]]){
+      const h = loadLobbyHarness({
+        fetchResponse: async url => ({ ok: true, json: async () => url.includes('poker-progression')
+          ? { rejoinableTableIds: ['funded-table'], availableBuyIns, tiers: [], pokerAccess: { effectiveClass: 'NORMAL' } }
+          : { ok: true, tableId: 'other-table' } })
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(h.elements.pokerQuickSeat.disabled, false);
+      h.elements[id].click();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(h.fetchCalls.some(url => url.includes('poker-quick-seat')), false);
+      assert.equal(h.getLocationHref(), '/poker/table-v2.html?tableId=funded-table&resumeOnly=1');
+    }
+  }
+});
+
+test('a changing seat cannot redirect a held resume press or switch it to paid play', async () => {
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  for (const id of ['pokerQuickSeat', 'pokerResumeBannerBtn']){
+    for (const next of [[], ['other-table']]){
+      let seats = ['original'];
+      const h = loadLobbyHarness({
+        fetchResponse: async () => ({ ok: true, json: async () => ({
+          rejoinableTableIds: seats, availableBuyIns: [100], tiers: [], pokerAccess: { effectiveClass: 'NORMAL' }
+        }) })
+      });
+      await settle();
+      h.elements[id]._listeners.pointerdown[0]();
+      seats = next;
+      h.elements.pokerRefresh.click();
+      await settle();
+      h.elements[id].click();
+      await settle();
+      assert.equal(h.getLocationHref(), '');
+      assert.equal(h.fetchCalls.some(url => url.includes('poker-quick-seat')), false);
+    }
+  }
+});
 
 {
   const progression = {
@@ -892,6 +935,175 @@ for (const scenario of ['A-B', 'A-B-A', 'logout', 'A-B-reject']){
   }
 }
 
+
+test('a late table response cannot authorize navigation or guest storage after reconnect', async () => {
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  for (const id of ['pokerQuickSeat', 'pokerSinglePlay', 'pokerSingleResume', 'pokerGuestPlay', 'pokerCreate']){
+    const network = { offline: false, epoch: 0 };
+    const decisions = [];
+    const h = loadLobbyHarness({
+      lobbyNetwork: network,
+      getAccessToken: async () => id === 'pokerGuestPlay' ? null : 'token',
+      fetchResponse: async url => ({ ok: true, json: async () => {
+        if (url.includes('poker-progression')) return {
+          availableBuyIns: [100], singlePlayerAvailableBuyIns: [100], tiers: [],
+          singlePlayerRejoinableTableIds: ['saved'], pokerAccess: { effectiveClass: 'NORMAL' }
+        };
+        if (!/poker-(quick-seat|guest-session|create-table)/.test(url)) return {};
+        return new Promise(resolve => decisions.push(resolve));
+      } })
+    });
+    await settle();
+    const reply = { ok: true, tableId: id === 'pokerSingleResume' ? 'saved' : 'target', seatNo: 1, token: 'guest' };
+    h.elements[id].click();
+    await settle();
+    assert.equal(decisions.length, 1, id);
+    network.epoch += 2; // The connection dropped and returned before the body arrived.
+    decisions[0](reply);
+    await settle();
+    assert.equal(h.getLocationHref(), '', id);
+    assert.equal(h.getSessionStorage('poker:guestSession'), null, id);
+    assert.equal(decisions.length, 1, id);
+    h.elements[id].click();
+    await settle();
+    assert.equal(decisions.length, 2, id);
+    decisions[1](reply);
+    await settle();
+    if (id === 'pokerSingleResume'){
+      assert.equal(h.getLocationHref(), '/poker/table-v2.html?tableId=saved&resumeOnly=1');
+    } else assert.match(h.getLocationHref(), /tableId=target/, id);
+  }
+});
+
+const lobbyToken = owner => 'header.' + Buffer.from(JSON.stringify({ sub: owner })).toString('base64url') + '.signature';
+
+for (const transition of ['switch', 'silent', 'away-and-back']){
+  test('paid lobby requests validate ownership after token lookup: ' + transition, async () => {
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    for (const id of ['pokerQuickSeat', 'pokerSinglePlay', 'pokerSingleResume', 'pokerCreate']){
+      let change, finish, delay = false;
+      const h = loadLobbyHarness({
+        authClient: { onAuthChange(fn){ change = fn; return () => {}; } },
+        getAccessToken: () => delay ? new Promise(resolve => { finish = resolve; }) : Promise.resolve(lobbyToken('A')),
+        fetchResponse: async url => ({ ok: true, json: async () => url.includes('poker-progression')
+          ? { availableBuyIns: [100], singlePlayerAvailableBuyIns: [100], singlePlayerRejoinableTableIds: ['saved'],
+              tiers: [], pokerAccess: { effectiveClass: 'NORMAL' } }
+          : { ok: true, tableId: 'saved' } })
+      });
+      await settle();
+      delay = true;
+      h.elements[id].click();
+      await settle();
+      assert.equal(typeof finish, 'function', id);
+      if (transition !== 'silent') change('SIGNED_IN', { id: 'B' });
+      if (transition === 'away-and-back') change('SIGNED_IN', { id: 'A' });
+      finish(lobbyToken(transition === 'away-and-back' ? 'A' : 'B'));
+      await settle();
+      assert.equal(h.fetchRequests.filter(r => r.options.method === 'POST').length, 0, id);
+      assert.equal(h.getLocationHref(), '', id);
+    }
+  });
+}
+
+test('paid lobby entry binds the selected stake to the owner, with no purchase for a seat found on another device', async () => {
+  for (const mode of ['online','solo','already-seated','no-storage','no-guard','interrupted','switch']){
+    const network = { offline: false, epoch: 0, onOffline: null };
+    let change;
+    const h = loadLobbyHarness({
+      lobbyNetwork: mode === 'no-guard' ? undefined : network,
+      authClient: { onAuthChange(fn){ change = fn; return () => { change = null; }; } },
+      storageBlocked: mode === 'no-storage',
+      getAccessToken: async () => lobbyToken('A'),
+      fetchResponse: async url => ({ ok: true, json: async () => url.includes('poker-progression')
+        ? { availableBuyIns: [100], singlePlayerAvailableBuyIns: [100], tiers: [], pokerAccess: { effectiveClass: 'NORMAL' } }
+        : { ok: true, tableId: 'dest', seatNo: 3, alreadySeated: mode === 'already-seated' } })
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    const beforeClick = Date.now();
+    h.elements[mode === 'solo' ? 'pokerSinglePlay' : 'pokerQuickSeat'].click();
+    await new Promise(resolve => setImmediate(resolve));
+    const query = new URL(h.getLocationHref(), 'https://local/').searchParams;
+    assert.equal(query.get('tableId'), 'dest');
+    const record = h.getSessionStorage('poker:joinIntent:v3');
+    if (mode === 'already-seated' || mode === 'no-storage' || mode === 'no-guard'){
+      assert.equal(query.get('resumeOnly'), '1');
+      assert.equal(query.has('autoJoin'), false);
+      assert.equal(record, null);
+    } else {
+      assert.equal(query.has('autoJoin'), false, 'a legacy client must not bypass the stake check');
+      assert.ok(query.get('joinIntent'));
+      const { createdAt, ...decision } = JSON.parse(record);
+      assert.ok(createdAt >= beforeClick && createdAt <= Date.now());
+      assert.deepEqual(decision, { id: query.get('joinIntent'), userId: 'A', tableId: 'dest', buyIn: 100 });
+      assert.equal(record.includes(lobbyToken('A')), false);
+      if (mode === 'interrupted') network.onOffline();
+      if (mode === 'switch'){
+        h.beforeUnload();
+        change?.('SIGNED_IN', { id: 'B' });
+        change?.('SIGNED_IN', { id: 'A' });
+      }
+      if (mode === 'interrupted' || mode === 'switch') assert.equal(h.getSessionStorage('poker:joinIntent:v3'), null);
+    }
+  }
+});
+
+test('an interrupted Solo retry cannot transfer its key or stake to the next account', async () => {
+  const network = { offline: false, epoch: 0 };
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  let account = 'A', change;
+  const h = loadLobbyHarness({
+    lobbyNetwork: network,
+    authClient: { onAuthChange(fn){ change = fn; return () => {}; } },
+    getAccessToken: async () => 'header.' + Buffer.from(JSON.stringify({ sub: account })).toString('base64url') + '.signature',
+    fetchResponse: async url => ({ ok: true, json: async () => {
+      if (url.includes('poker-progression')) return {
+        availableBuyIns: [100], singlePlayerAvailableBuyIns: account === 'A' ? [100] : [1000],
+        tiers: [], pokerAccess: { effectiveClass: 'NORMAL' }
+      };
+      if (url.includes('poker-quick-seat')) network.epoch += 2;
+      return { ok: true, tableId: 'late' };
+    } })
+  });
+  await settle();
+  h.elements.pokerSinglePlay.click();
+  await settle();
+  account = 'B';
+  change('SIGNED_IN', { id: account });
+  h.advanceTime(0);
+  await settle();
+  h.elements.pokerSinglePlay.click();
+  await settle();
+  const starts = h.fetchRequests.filter(r => r.url.includes('poker-quick-seat')).map(r => JSON.parse(r.options.body));
+  assert.deepEqual(starts.map(start => start.buyIn), [100, 1000]);
+  assert.notEqual(starts[0].requestId, starts[1].requestId);
+  assert.equal(h.getLocationHref(), '');
+});
+
+test('a progression refresh cannot authorize a different quick-seat buy-in during a held press', async () => {
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  for (const id of ['pokerQuickSeat', 'pokerSinglePlay']){
+    let buyIn = 100;
+    const h = loadLobbyHarness({
+      fetchResponse: async url => ({ ok: true, status: 200, json: async () => url.includes('poker-progression')
+        ? { availableBuyIns: [buyIn], singlePlayerAvailableBuyIns: [buyIn], tiers: [], pokerAccess: { effectiveClass: 'NORMAL' } }
+        : { ok: true } })
+    });
+    const requests = () => h.fetchRequests.filter(r => r.url.includes('poker-quick-seat'));
+    await settle();
+    const button = h.elements[id];
+    button._listeners.pointerdown[0]();
+    buyIn = 1000;
+    h.elements.pokerRefresh.click();
+    await settle();
+    button.click();
+    await settle();
+    assert.equal(requests().length, 0, id);
+    button._listeners.pointerdown[0]();
+    button.click();
+    await settle();
+    assert.deepEqual(requests().map(r => JSON.parse(r.options.body).buyIn), [1000], id);
+  }
+});
 
 test('mobile lobby destinations use actual auth-gated view and Bonus opening never claims', async () => {
   assert.doesNotMatch(fs.readFileSync(path.join(root, 'poker/index.html'), 'utf8'), /id="dailyDialog"/, 'no hidden Bonus modal may make the lobby inert');

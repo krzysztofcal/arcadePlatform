@@ -239,3 +239,20 @@ test("late token resolution after a sign-out and sign-in cannot reuse the previo
   assert.equal(sent.filter(Boolean).length, 0);
   assert.equal(api.summary(), fresh);
 });
+
+for (const action of ["register", "unregister"]) {
+  test(action + " never submits or replays a paid decision across an outage", async () => {
+    const network = { offline: true, epoch: 1, watchRead: () => () => {} };
+    const { api, context, sent } = pricedLobby("A", init => {
+      if (init.method === "GET") return reply(200, { enabled: true, serverTime: iso(Date.now()) });
+      network.epoch += 2; // The connection dropped and came back before the failed POST resolved.
+      throw new Error("transport lost");
+    }, action === "unregister");
+    context.window.PokerLobbyNetwork = network;
+    await api[action]();
+    assert.equal(sent.length, 0);
+    network.offline = false;
+    await api[action]();
+    assert.equal(sent.filter(Boolean).length, 1, "no retry under the restored connection");
+  });
+}

@@ -237,6 +237,11 @@
   var state = cloneState(demoState);
   var searchParams = null;
   var tableId = readTableId();
+  // The controller consumes a lobby decision only once. A seat observed on
+  // the wire is evidence of participation, never permission to buy a seat.
+  var lobbyJoin = takeLobbyJoin(searchParams && searchParams.get('joinIntent'));
+  if (searchParams && searchParams.get('resumeOnly') === '1') lobbyJoin = null;
+  var participatingSeat = null;
   var PROGRESSION_URL = '/.netlify/functions/poker-progression';
   var wsClient = null;
   var currentAccessToken = null;
@@ -262,8 +267,7 @@
   }
   var leaveConfirmDestination = '/poker/';
   var leaveConfirmOpen = false;
-  var autoRebuyConfirmOpen = false;
-  var pendingAutoRebuyConfirmationBuyIn = null;
+  var autoRebuyConfirmation = null;
   var renderedSeatAnchors = {};
   var renderedSeatAvatars = {};
   var renderedSupporterBadges = [];
@@ -282,8 +286,6 @@
   var autoJoinRetryTimer = null;
   var autoJoinRetryCount = 0;
   var autoJoinErrorActive = false;
-  var reconnectSeatNo = null;
-  var lastKnownCurrentSeatNo = null;
   var spectatorJoinIntroShown = false;
   var spectatorJoinIntroActive = false;
   var spectatorJoinIntroTimer = null;
@@ -315,8 +317,6 @@
   var queuedPreactionInFlight = false;
   var rebuyOperation = null;
   var rebuyPanelDismissed = false;
-  var autoRebuyAttemptedForCurrentBust = false;
-  var rebuyBalanceLoading = false;
   var autoRebuyFeedbackTimer = null;
   var autoRebuyFeedbackState = { visible: false, buyIn: null };
   var stickyWinnerReveal = {
@@ -822,8 +822,6 @@
     if (exit && (exit.status === 'pending' || exit.status === 'removed')) {
       if (!inactivityExit || inactivityExit.status !== 'removed') inactivityExit = exit;
       shouldAutoJoin = false;
-      reconnectSeatNo = null;
-      lastKnownCurrentSeatNo = null;
       clearAutoJoinRetry();
       clearPendingJoin();
       clearQueuedPreaction();
@@ -1073,9 +1071,8 @@
   }
 
   function closeAutoRebuyConfirm(restoreFocus){
-    var wasOpen = autoRebuyConfirmOpen;
-    autoRebuyConfirmOpen = false;
-    pendingAutoRebuyConfirmationBuyIn = null;
+    var wasOpen = !!autoRebuyConfirmation;
+    autoRebuyConfirmation = null;
     if (els.autoRebuyConfirmModal) els.autoRebuyConfirmModal.hidden = true;
     if (els.autoRebuyPreference) els.autoRebuyPreference.checked = false;
     if (restoreFocus && wasOpen && els.autoRebuyPreference && typeof els.autoRebuyPreference.focus === 'function') {
@@ -1083,11 +1080,14 @@
     }
   }
 
+  function ownsRebuyPreference(){
+    return !isGuestMode && ownsTableSession() && socialPreferencesIdentity === tableOwner;
+  }
+
   function openAutoRebuyConfirm(buyIn){
     var authoritativeBuyIn = normalizeAuthoritativeBuyIn(buyIn);
-    if (authoritativeBuyIn == null || !els.autoRebuyConfirmModal) return false;
-    autoRebuyConfirmOpen = true;
-    pendingAutoRebuyConfirmationBuyIn = authoritativeBuyIn;
+    if (authoritativeBuyIn == null || !els.autoRebuyConfirmModal || !ownsRebuyPreference()) return false;
+    autoRebuyConfirmation = { userId: tableOwner, buyIn: authoritativeBuyIn };
     renderAutoRebuyConfirmationCopy(authoritativeBuyIn);
     els.autoRebuyConfirmModal.hidden = false;
     if (els.autoRebuyConfirmYes && typeof els.autoRebuyConfirmYes.focus === 'function') els.autoRebuyConfirmYes.focus();
@@ -1095,15 +1095,15 @@
   }
 
   function confirmAutoRebuy(){
-    if (!autoRebuyConfirmOpen) return;
+    if (!autoRebuyConfirmation) return;
     var authoritativeBuyIn = currentTableBuyIn();
-    if (authoritativeBuyIn == null){
+    if (authoritativeBuyIn == null || !ownsRebuyPreference() || autoRebuyConfirmation.userId !== tableOwner){
       closeAutoRebuyConfirm(true);
       renderSocialPreferences();
       return;
     }
-    if (authoritativeBuyIn !== pendingAutoRebuyConfirmationBuyIn){
-      pendingAutoRebuyConfirmationBuyIn = authoritativeBuyIn;
+    if (authoritativeBuyIn !== autoRebuyConfirmation.buyIn){
+      autoRebuyConfirmation.buyIn = authoritativeBuyIn;
       renderAutoRebuyConfirmationCopy(authoritativeBuyIn);
       return;
     }
@@ -1112,7 +1112,7 @@
     klog('poker_auto_rebuy_pref_changed', { enabled: true });
     renderSocialPreferences();
     render();
-    maybeTriggerAutoRebuy();
+    updatePaidSeat('confirm-auto');
   }
 
   function syncSocialPreferencesIdentity(userId){
@@ -1175,6 +1175,7 @@
   }
 
   function writeAutoRebuyPref(enabled){
+    if (!ownsRebuyPreference()) return;
     var key = autoRebuyStorageKey();
     if (!key) return;
     try {
@@ -1332,12 +1333,19 @@
   }
 
   function preflightAuthenticatedLiveMode(token, preflightGeneration){
+    // A lobby decision belongs to the first access check only. No socket
+    // exists yet to revoke it if that check is interrupted or replaced.
+    if (lobbyJoin){
+      if (lobbyJoin.checking || !freshEntry(lobbyJoin)) cancelAutomaticEntry();
+      else lobbyJoin.checking = true;
+    }
     function isCurrentPreflight(){
       return preflightGeneration === authenticatedPreflightGeneration;
     }
     return fetchTableAccess(token).then(function(result){
       if (!isCurrentPreflight()) return false;
       var access = result && result.access;
+      if (lobbyJoin && (access.allowed !== true || Number(access.buyIn) !== lobbyJoin.buyIn)) cancelAutomaticEntry();
       if (access.inactivity) syncClosedTableRedirectFromSnapshot({ private: { inactivity: access.inactivity } });
       if (access.allowed !== true && access.viewAllowed !== true) {
         viewOnlyAccess = null;
@@ -1364,6 +1372,7 @@
       return true;
     }).catch(function(error){
       if (!isCurrentPreflight()) return false;
+      cancelAutomaticEntry();
       viewOnlyAccess = null;
       klog('poker_table_access_preflight_failed', { code: error && (error.message || error.code) ? (error.message || error.code) : 'unknown' });
       state.statusText = LIVE_STATUS_COPY.error;
@@ -2509,6 +2518,14 @@
     revealDismissTimer = null;
   }
 
+  // Deferred frames belong to the stream that produced them. Replaying an old
+  // ACTIVE seat after recovery could authorize an automatic rebuy on a new bust.
+  function discardDeferredSnapshots(){
+    clearWinnerRevealTimer();
+    pendingPostRevealSnapshots = [];
+    stickyWinnerReveal.visibleUntilMs = 0;
+  }
+
   function extractSnapshotHandId(payload){
     if (!isObject(payload)) return null;
     if (typeof payload.handId === 'string' && payload.handId) return payload.handId;
@@ -2659,10 +2676,6 @@
     }
     if (nextSeats.length || Array.isArray(payload.seats) || Array.isArray(tableObj.members) || Array.isArray(payload.authoritativeMembers) || Array.isArray(publicObj.seats)) {
       state.seats = nextSeats;
-      var currentSeatAfterMerge = deriveCurrentSeat();
-      if (!inactivityExit && currentSeatAfterMerge && Number.isInteger(currentSeatAfterMerge.seatNo)) {
-        lastKnownCurrentSeatNo = currentSeatAfterMerge.seatNo;
-      }
     }
     var nextCommitted = extractSeatCommittedByUserId(payload);
 
@@ -2743,7 +2756,6 @@
           return seat.userId === state.currentUserId && seat.status === 'EJECTION_PENDING';
         });
       state.seats = state.seats.filter(function(seat){ return seat.userId !== state.currentUserId || pendingOwner; });
-      lastKnownCurrentSeatNo = null;
     }
     if (seatFieldPresent && previousSeatNo !== state.youSeat){
       resetWinStreakSession();
@@ -2753,6 +2765,8 @@
     if (playerStateField.present) state.playerState = normalizePlayerState(playerStateField.value);
     else if (authoritativeFull) state.playerState = null;
     var cardSeat = deriveCurrentSeat();
+    // A seat already present consumes the choice. Never buy it again if it disappears.
+    if (lobbyJoin && (cardSeat || (authoritativeFull && Number(snapshotBuyIn) !== lobbyJoin.buyIn))) cancelAutomaticEntry();
     var cardsOutOfHand = !state.handId || !cardSeat || cardSeat.status === 'WAITING_NEXT_HAND' || cardSeat.status === 'OUT_OF_CHIPS'
       || (handBetsField.present && !hasOwn(state.betThisRoundByUserId, cardSeat.userId))
       || (state.playerState && (state.playerState.status === 'WAITING_NEXT_HAND' || state.playerState.status === 'OUT_OF_CHIPS'));
@@ -2769,10 +2783,8 @@
     else if (handIdChanged || cardSeatChanged) state.heroCards = [];
     if (!state.playerState || (state.playerState.status !== 'OUT_OF_CHIPS' && state.playerState.status !== 'WAITING_NEXT_HAND')) {
       rebuyPanelDismissed = false;
-      autoRebuyAttemptedForCurrentBust = false;
     }
     if (state.playerState && (state.playerState.status === 'OUT_OF_CHIPS' || state.playerState.status === 'WAITING_NEXT_HAND')) clearQueuedPreaction();
-    maybeTriggerAutoRebuy();
 
     var legalActions = normalizeLegalActions(legalSource);
     if (legalActions.length || Array.isArray(legalSource) || (isObject(legalSource) && Array.isArray(legalSource.actions))){
@@ -2965,8 +2977,9 @@
         return null;
       }
       return {
-        phase: parsed.phase === 'error' ? 'error' : 'pending',
-        resumeAttempted: false,
+        // Returning from the lobby can reconcile an existing payment, never resend it.
+        // Leave the original request id available to the explicit Retry button.
+        phase: 'error',
         requestId: parsed.requestId,
         tableId: parsed.tableId,
         userId: parsed.userId,
@@ -2990,6 +3003,7 @@
   function sendRebuyOperation(){
     if (!rebuyOperation || rebuyOperation.phase !== 'pending') return Promise.resolve({ ok: true, pending: true });
     var operation = rebuyOperation;
+    if (!ownsTableSession() || operation.userId !== state.currentUserId || operation.tableId !== state.tableId) return Promise.resolve();
     return sendCommand('sendRebuy', operation.payload, operation.requestId).then(function(result){
       if (rebuyOperation !== operation) return result;
       clearRebuyOperation();
@@ -3001,16 +3015,9 @@
     }).catch(function(error){
       if (rebuyOperation !== operation) return null;
       var code = rebuyErrorCode(error);
-      if (code === 'ws_closed' && operation.preserveOnTechnicalRestart === true){
-        operation.preserveOnTechnicalRestart = false;
-        operation.phase = 'pending';
-        persistPendingRebuy();
-        renderRebuyPanel();
-        return null;
-      }
+      rebuyPanelDismissed = false;
       if (isDefinitiveRebuyRejection(code)){
         clearRebuyOperation();
-        rebuyPanelDismissed = false;
       } else {
         operation.phase = 'error';
         persistPendingRebuy();
@@ -3024,35 +3031,6 @@
       render();
       return null;
     });
-  }
-
-  function reconcileRebuyOperationFromSnapshot(authoritativeSnapshot){
-    if (isGuestMode) return;
-    if (!authoritativeSnapshot || !state.currentUserId || !state.tableId || !Number.isInteger(state.youSeat) || !state.playerState) return false;
-    if (!rebuyOperation) rebuyOperation = loadPendingRebuy();
-    if (!rebuyOperation) return false;
-    if (rebuyOperation.tableId !== state.tableId || rebuyOperation.userId !== state.currentUserId){
-      clearRebuyOperation();
-      return false;
-    }
-    var stack = Number(state.playerState.stack);
-    var status = state.playerState.status;
-    var funded = Number.isFinite(stack) && stack > 0 && state.playerState.canRebuy !== true
-      && (status === 'WAITING_NEXT_HAND' || status === 'ACTIVE');
-    if (funded){
-      var recoveredSource = normalizeRebuySource(rebuyOperation.source);
-      clearRebuyOperation();
-      rebuyPanelDismissed = true;
-      if (recoveredSource === 'auto') showAutoRebuyFeedback(currentTableBuyIn());
-      return true;
-    }
-    if (!leavingTable() && rebuyOperation.phase === 'pending' && rebuyOperation.resumeAttempted !== true
-      && status === 'OUT_OF_CHIPS' && stack === 0 && state.playerState.canRebuy === true){
-      rebuyOperation.resumeAttempted = true;
-      persistPendingRebuy();
-      void sendRebuyOperation();
-    }
-    return true;
   }
 
   function persistPendingJoin(){
@@ -3116,14 +3094,10 @@
     if (!seat){
       var completedJoinWithoutSeat = authoritativeSnapshot === true
         && (joinOperation.phase === 'active' || joinOperation.phase === 'waiting_next_hand')
-        && !state.reconnectGate
-        && !Number.isInteger(reconnectSeatNo)
-        && joinOperation.source !== 'reconnect';
+        && !state.reconnectGate;
       if (completedJoinWithoutSeat){
         joinOperation.phase = 'idle';
         joinOperation.source = null;
-        reconnectSeatNo = null;
-        lastKnownCurrentSeatNo = null;
         state.statusText = LIVE_STATUS_COPY.live;
       }
       return false;
@@ -3866,13 +3840,63 @@
     return String(Math.round(num / 1000000)) + 'M';
   }
 
+  function freshEntry(intent){
+    var age = Date.now() - intent.createdAt;
+    // Only the first script in the document observes connection changes
+    // while deferred dependencies are loading. Missing evidence means manual Join.
+    return Number.isSafeInteger(intent.createdAt) && age >= 0 && age < 30000 &&
+      window.pokerEntryOnline === true && window.navigator.onLine === true;
+  }
+
+  // The controller can only claim a decision held by this document's first script.
+  function takeLobbyJoin(id){
+    if (!id) return null;
+    try {
+      if (typeof window.takePokerEntry !== 'function'){
+        // A missing bootstrap must not leave the choice available to another document.
+        window.sessionStorage.removeItem('poker:joinIntent:v3');
+        return null;
+      }
+      var intent = window.takePokerEntry();
+      if (!intent || intent.id !== id) return null;
+      // A pasted link or a failed navigation can leave a matching URL and tab record.
+      var from = document.referrer.split(/[?#]/)[0];
+      var lobby = window.location.origin + '/poker';
+      if (from !== lobby && from !== lobby + '/' && from !== lobby + '/index.html' && from !== lobby + '/index') return null;
+      var navigation = window.performance.getEntriesByType('navigation')[0];
+      if (!navigation || navigation.type !== 'navigate' || !freshEntry(intent)) return null;
+      if (intent.tableId === tableId && intent.userId && Number.isSafeInteger(intent.buyIn) && intent.buyIn > 0) return intent;
+    } catch (_err){}
+    return null;
+  }
+
+  function cancelAutomaticEntry(){
+    lobbyJoin = null;
+    shouldAutoJoin = false;
+    resetAutoJoinRetryState();
+  }
+
+  function matchesTableDecision(decision){
+    return decision.userId === state.currentUserId && decision.tableId === state.tableId &&
+      decision.buyIn === currentTableBuyIn();
+  }
+
+  function matchesLobbyJoin(payload){
+    // The auth bridge can observe a switch before this controller has even loaded.
+    var identity = window.SupabaseAuth?.getIdentity?.();
+    return identity && identity.generation === 1 && identity.userId === lobbyJoin.userId &&
+      freshEntry(lobbyJoin) && matchesTableDecision(lobbyJoin) &&
+      payload.tableId === lobbyJoin.tableId && payload.buyIn === lobbyJoin.buyIn;
+  }
+
   function readSeatParam(){
     var raw = searchParams && typeof searchParams.get === 'function' ? parseInt(searchParams.get('seatNo'), 10) : NaN;
     return Number.isInteger(raw) && raw > 0 ? raw : null;
   }
 
   function readAutoJoinParam(){
-    return !!(searchParams && typeof searchParams.get === 'function' && searchParams.get('autoJoin') === '1');
+    // Old/copyable autoJoin links can still launch a free guest game.
+    return !!lobbyJoin || !!(readGuestMode() && searchParams.get('autoJoin') === '1');
   }
 
   function getSeatNumberingOffset(){
@@ -4785,7 +4809,7 @@
     }
 
     if (canJoin && !isTableFull && !spectatorJoinIntroShown && !shouldAutoJoin
-        && !Number.isInteger(reconnectSeatNo) && !autoJoinAttempted && !joinPending) {
+        && !autoJoinAttempted && !joinPending) {
       spectatorJoinIntroShown = true;
       if (prefersReducedMotion()) {
         els.joinBtn.hidden = false;
@@ -6219,19 +6243,12 @@
     return !!inactivityExit || status === 'OUT_OF_CHIPS' || status === 'EJECTION_PENDING' || status === 'REMOVED';
   }
 
-  function refreshRebuyBalance(){
-    if (isGuestMode) return;
-    if (rebuyBalanceLoading || !els.rebuyBalance || !window.ChipsClient || typeof window.ChipsClient.fetchBalance !== 'function') return;
-    rebuyBalanceLoading = true;
+  // Both views use the same owner- and generation-checked wallet read.
+  function renderRebuyBalance(){
+    if (!els.rebuyBalance || !els.rebuyPanel || els.rebuyPanel.hidden || isGuestMode) return;
     var buyInLabel = currentTableBuyIn() == null ? 'table buy-in unavailable' : 'Buy-in: ' + formatNumber(currentTableBuyIn()) + ' CH';
-    Promise.resolve(window.ChipsClient.fetchBalance()).then(function(balance){
-      var amount = balance && Number.isFinite(Number(balance.balance)) ? Number(balance.balance) : Number(balance);
-      if (Number.isFinite(amount)) els.rebuyBalance.textContent = 'Balance: ' + formatNumber(amount) + ' CH · ' + buyInLabel;
-    }).catch(function(){
-      els.rebuyBalance.textContent = buyInLabel;
-    }).then(function(){
-      rebuyBalanceLoading = false;
-    });
+    var wallet = accountHudIdentity && accountHudIdentity === accountHudContext() ? lastRenderedWallet : null;
+    els.rebuyBalance.textContent = wallet == null ? buyInLabel : 'Balance: ' + formatNumber(wallet) + ' CH · ' + buyInLabel;
   }
 
   function renderRebuyPanel(){
@@ -6275,7 +6292,8 @@
       els.rebuyLobbyBtn.textContent = 'Return to lobby';
     }
     // #797: no rebuy at a tournament table (the result dialog covers a bust).
-    var show = ((outOfChips && playerState.canRebuy === true) || (waiting && !!rebuyOperation)) && !rebuyPanelDismissed && !state.tournament;
+    var show = ownsTableSession() && !rebuyPanelDismissed && !state.tournament &&
+      ((outOfChips && playerState.canRebuy === true) || (waiting && !!rebuyOperation));
     if (els.rebuyBtn) els.rebuyBtn.hidden = waiting;
     if (inactivityExit) {
       if (els.rebuyBtn) els.rebuyBtn.disabled = true;
@@ -6287,14 +6305,14 @@
     if (els.rebuyCopy) els.rebuyCopy.textContent = waiting ? 'Funded · Joining next hand' : 'The table will keep playing. Buy in to join the next hand.';
     if (els.rebuyBtn) {
       var rebuyPending = !!rebuyOperation && rebuyOperation.phase === 'pending';
-      els.rebuyBtn.disabled = !!inactivityExit || rebuyPending || !isWsReady() || playerState.canRebuy !== true;
+      els.rebuyBtn.disabled = !!inactivityExit || state.reconnectGate || rebuyPending || !isWsReady() || playerState.canRebuy !== true;
       var buyIn = currentTableBuyIn();
       els.rebuyBtn.textContent = rebuyPending ? 'Buying in…' : (rebuyOperation && rebuyOperation.phase === 'error'
         ? 'Retry buy-in'
         : (buyIn == null ? 'Buy in' : 'Buy in ' + formatNumber(buyIn) + ' CH'));
     }
     if (els.rebuyLobbyBtn) els.rebuyLobbyBtn.disabled = !!inactivityExit || (!!rebuyOperation && rebuyOperation.phase === 'pending') || !isWsReady();
-    if (outOfChips) refreshRebuyBalance();
+    renderRebuyBalance();
   }
 
   function resolveLiveBannerStatus(){
@@ -6332,7 +6350,7 @@
   }
 
   function accountHudContext(){
-    return !isGuestMode && state.mode === 'live' && isSignedIn() ? state.currentUserId + ':' + state.tableId : null;
+    return !isGuestMode && state.mode === 'live' && ownsTableSession() ? state.currentUserId + ':' + state.tableId : null;
   }
 
   function syncAccountHud(){
@@ -6343,8 +6361,12 @@
       accountHudIdentity = identity;
       accountHudGeneration++;
       lastRenderedWallet = null;
+      if (els.rebuyBalance) els.rebuyBalance.textContent = '';
       els.accountHud.classList.remove('poker-account-hud--wallet-change');
       els.accountHud.textContent = '';
+      els.accountHud.removeAttribute('aria-label');
+      els.accountHud.removeAttribute('title');
+      els.accountHud.removeAttribute('aria-busy');
       if (identity) refreshAccountHud();
     }
   }
@@ -6361,7 +6383,7 @@
     var poker = null;
     try {
       var client = window.ChipsClient;
-      var results = await Promise.allSettled([client.fetchBalance(), client.fetchPokerProjection()]);
+      var results = await Promise.allSettled([client.fetchBalance(tableOwner), client.fetchPokerProjection(tableOwner)]);
       var balance = results[0].status === 'fulfilled' && results[0].value;
       if (balance && Number.isSafeInteger(balance.balance) && balance.balance >= 0) wallet = balance.balance;
       if (results[1].status === 'fulfilled' && results[1].value && results[1].value.inPoker === true) poker = sumPokerTableStacks(results[1].value.tables);
@@ -6371,12 +6393,11 @@
     els.accountHud.title = wallet == null ? 'CH account balance unavailable' : 'CH account balance';
     els.accountHud.setAttribute('aria-label', 'CH account: ' + els.accountHud.textContent);
     els.accountHud.setAttribute('aria-busy', 'false');
-    if (wallet != null){
-      if (lastRenderedWallet != null && wallet !== lastRenderedWallet && !prefersReducedMotion()){
-        els.accountHud.classList.add('poker-account-hud--wallet-change');
-      }
-      lastRenderedWallet = wallet;
+    if (wallet != null && lastRenderedWallet != null && wallet !== lastRenderedWallet && !prefersReducedMotion()){
+      els.accountHud.classList.add('poker-account-hud--wallet-change');
     }
+    lastRenderedWallet = wallet;
+    renderRebuyBalance();
   }
 
   function renderInfoPanel(){
@@ -6677,7 +6698,7 @@
       els.menuLeave.disabled = !!inactivityExit || !liveReady;
     }
     if ((inactivityExit || !signedIn || !seated) && leaveConfirmOpen) closeLeaveConfirm();
-    if ((!signedIn || isGuestMode) && autoRebuyConfirmOpen){
+    if ((!signedIn || isGuestMode) && autoRebuyConfirmation){
       closeAutoRebuyConfirm(false);
       renderSocialPreferences();
     }
@@ -6956,27 +6977,34 @@
       source: opts.source || 'manual',
       promise: null
     };
+    var operation = joinOperation;
     persistPendingJoin();
     setError('');
     setJoinOperationPhase(joinOperation.phase);
     var generation = liveModeGeneration;
     var promise = sendCommand('sendJoin', payload, requestId).then(function(result){
       if (generation !== liveModeGeneration) return result;
-      if (!opts.resume && opts.source !== 'reconnect' && payload.guestJoinIntent !== 'resume'){
+      if (!opts.resume && payload.guestJoinIntent !== 'resume'){
         window.PokerEvents?.('poker_join');
         if (isGuestMode && currentGuestSession && currentGuestSession.replay && payload.guestJoinIntent === 'create'){
           replayAwaitingHand = true;
           observeReplayHand();
         }
       }
-      if (joinOperation.requestId !== requestId) return result;
+      if (joinOperation !== operation || operation.requestId !== requestId) return result;
       clearPendingJoin();
       joinOperation.requestId = null;
       joinOperation.payload = null;
       setJoinOperationPhase(result && result.joinStatus === 'WAITING_NEXT_HAND' ? 'waiting_next_hand' : 'active');
       return result;
     }).catch(function(error){
-      if (joinOperation.requestId !== requestId) return;
+      if (joinOperation !== operation || operation.requestId !== requestId) return;
+      if (!isGuestMode && ['ws_closed', 'timeout', 'request_pending'].indexOf(autoJoinErrorCode(error)) >= 0){
+        // No final result. Keep the key for an explicit retry after a full read.
+        joinOperation.phase = 'retry';
+        renderControls();
+        return;
+      }
       clearPendingJoin();
       joinOperation.requestId = null;
       joinOperation.payload = null;
@@ -6984,7 +7012,6 @@
       if (autoJoinErrorCode(error) === 'single_player_participation_ended') {
         shouldAutoJoin = false;
         clearAutoJoinRetry();
-        reconnectSeatNo = null;
         if (currentAccessToken) preflightAuthenticatedLiveMode(currentAccessToken, ++authenticatedPreflightGeneration);
       }
       if (isWsReady() && !state.reconnectGate) state.statusText = LIVE_STATUS_COPY.live;
@@ -6996,15 +7023,8 @@
     return promise;
   }
 
-  function resumePendingJoinOperation(){
-    if (leavingTable() || inactivityExit || isViewOnlyMode()) return false;
-    if (!isGuestMode && state.reconnectGate) return false;
-    if (!isGuestMode && !state.hasAppliedAuthoritativeSnapshot) return false;
-    if (isGuestMode && isJoinOperationPending()) return true;
-    if (!isGuestMode && deriveCurrentSeat()){
-      reconcileJoinOperationFromSnapshot();
-      return false;
-    }
+  function resumePendingGuestJoin(){
+    if (leavingTable() || inactivityExit || isViewOnlyMode() || isJoinOperationPending()) return true;
     var pendingJoin = loadPendingJoin();
     if (!pendingJoin) return false;
     void beginJoinOperation(pendingJoin.payload, {
@@ -7151,23 +7171,17 @@
     autoJoinRetryTimer = window.setTimeout(function(){
       autoJoinRetryTimer = null;
       autoJoinAttempted = false;
-      if (!isGuestMode && deriveCurrentSeat()){
-        resetAutoJoinRetryState();
-        return;
-      }
-      autoJoinSeat();
+      autoJoinGuest();
     }, delayMs);
     return true;
   }
 
-  function autoJoinSeat(){
+  function autoJoinGuest(){
     if (leavingTable() || inactivityExit || isViewOnlyMode()) return;
-    if (!isGuestMode && !state.hasAppliedAuthoritativeSnapshot) return;
-    if (!isGuestMode && state.reconnectGate) return;
-    if (!shouldAutoJoin) return;
+    if (!isGuestMode || !shouldAutoJoin) return;
     // #797: seats at a tournament table come from the start; a spectator never auto-joins.
     if (state.tournament) return;
-    if (isGuestMode ? joinOperation.phase === 'active' : deriveCurrentSeat()){
+    if (joinOperation.phase === 'active'){
       autoJoinAttempted = false;
       resetAutoJoinRetryState();
       return;
@@ -7191,47 +7205,6 @@
       });
       setError(joinErrorMessage(err));
     });
-  }
-
-  function rememberSeatForReconnect(){
-    if (inactivityExit) { reconnectSeatNo = null; return; }
-    var currentSeat = deriveCurrentSeat();
-    var seatNo = currentSeat && Number.isInteger(currentSeat.seatNo)
-      ? currentSeat.seatNo
-      : lastKnownCurrentSeatNo;
-    reconnectSeatNo = Number.isInteger(seatNo) && seatNo > 0 ? seatNo : null;
-    autoJoinAttempted = false;
-    if (isGuestMode && !isJoinOperationPending()) joinOperation.phase = 'idle';
-  }
-
-  function rejoinSeatAfterReconnect(){
-    if (leavingTable() || inactivityExit || isViewOnlyMode()) return false;
-    if (isGuestMode) return false;
-    if (state.reconnectGate) return false;
-    if (!Number.isInteger(reconnectSeatNo) || reconnectSeatNo < 1) return false;
-    if (autoJoinAttempted) return true;
-    var preferredSeatNo = reconnectSeatNo;
-    autoJoinAttempted = true;
-    setError('');
-    var reconnectPayload = {
-      tableId: state.tableId,
-      buyIn: clientBuyInDeclaration(),
-      autoSeat: true,
-      preferredSeatNo: preferredSeatNo
-    };
-    if (isGuestMode) reconnectPayload.guestJoinIntent = 'resume';
-    beginJoinOperation(reconnectPayload, { source: 'reconnect' }).then(function(result){
-      var resolvedSeatNo = result && Number.isInteger(Number(result.seatNo))
-        ? Number(result.seatNo)
-        : preferredSeatNo;
-      reconnectSeatNo = null;
-      lastKnownCurrentSeatNo = resolvedSeatNo;
-    }).catch(function(err){
-      autoJoinAttempted = false;
-      if (autoJoinErrorCode(err) !== 'single_player_participation_ended') reconnectSeatNo = preferredSeatNo;
-      setError(err && err.message ? err.message : 'Failed to reconnect seat');
-    });
-    return true;
   }
 
   function closeMenu(){
@@ -7681,60 +7654,105 @@
     });
   }
 
-  function requestManualRebuy(source){
-    if (leavingTable() || inactivityExit) return false;
-    if (isGuestMode){
-      if (source !== 'auto') return replayGuest();
+  // A single decision point for paid commands. Only an unconsumed lobby
+  // selection, an explicit action, or a new bust can authorize a write.
+  // Subscription alone reattaches a member on the server.
+  function updatePaidSeat(event, full){
+    if (event === 'disconnect'){
+      cancelAutomaticEntry();
+      participatingSeat = null;
+      if (isJoinOperationPending()) joinOperation.phase = 'retry';
+      if (rebuyOperation){
+        rebuyOperation.phase = 'error';
+        rebuyPanelDismissed = false;
+      }
       return;
     }
-    var requestedSource = normalizeRebuySource(source);
-    if (!state.playerState || state.playerState.canRebuy !== true) return Promise.resolve();
-    if (requestedSource === 'auto' && currentTableBuyIn() == null) return Promise.resolve();
-    if (rebuyOperation && rebuyOperation.phase === 'pending') return Promise.resolve({ ok: true, pending: true });
-    if (rebuyOperation && rebuyOperation.phase === 'error'){
-      rebuyOperation.source = requestedSource;
-      rebuyOperation.phase = 'pending';
-      rebuyOperation.resumeAttempted = true;
-      persistPendingRebuy();
-      setError('');
-      renderRebuyPanel();
-      return sendRebuyOperation();
+    if (isGuestMode || !ownsTableSession()) return;
+    if (event === 'snapshot') reconcileJoinOperationFromSnapshot(full);
+    if (leavingTable() || inactivityExit ||
+        state.tournament || isViewOnlyMode() || state.reconnectGate ||
+        !state.hasAppliedAuthoritativeSnapshot || !isWsReady()) return;
+
+    var seat = deriveCurrentSeat();
+    var player = seat && state.playerState;
+    if (!seat){
+      participatingSeat = null;
+      if (event === 'join' || ((full || event === 'ready') && lobbyJoin && shouldAutoJoin)) requestPaidJoin(event === 'join');
+      return;
     }
-    var requestId = buildRebuyRequestId();
+
+    cancelAutomaticEntry();
+    if (!player || !Number.isInteger(state.youSeat)){
+      participatingSeat = null;
+      return;
+    }
+    if (full && !rebuyOperation) rebuyOperation = loadPendingRebuy();
+    var buyIn = currentTableBuyIn();
+    var playing = !player.canRebuy && (player.status === 'ACTIVE' ||
+      (player.status === 'WAITING_NEXT_HAND' && player.stack > 0));
+    if (playing){
+      // ACTIVE includes all-in at zero. This ends the previous bust. It
+      // does not prove that the saved request paid for the current stack.
+      participatingSeat = { userId: state.currentUserId, tableId: state.tableId, seatNo: state.youSeat, buyIn: buyIn };
+      if (full && rebuyOperation) clearRebuyOperation();
+      rebuyPanelDismissed = false;
+      return;
+    }
+    if (participatingSeat && (participatingSeat.seatNo !== state.youSeat || !matchesTableDecision(participatingSeat))){
+      participatingSeat = null;
+    }
+    if (player.status !== 'OUT_OF_CHIPS' || player.stack !== 0 || !player.canRebuy) return;
+    var newBust = !!participatingSeat;
+    participatingSeat = null;
+    if (event === 'rebuy') return requestRebuy('manual');
+    if ((newBust || event === 'confirm-auto') && buyIn && !rebuyOperation && isAutoRebuyEnabled()){
+      rebuyPanelDismissed = true;
+      requestRebuy('auto');
+    }
+  }
+
+  function requestPaidJoin(manual){
+    if (isJoinOperationPending() || joinOperation.phase === 'active' || joinOperation.phase === 'waiting_next_hand') return;
+    if (suggestedSeatNoParam && !manual && els.joinSeat) els.joinSeat.value = String(suggestedSeatNoParam);
+    var payload = buildJoinPayloadWithOptions({ autoSeat: true });
+    var pending = joinOperation.phase === 'retry' && joinOperation.requestId ? joinOperation : loadPendingJoin();
+    var retry = pending && pending.payload.tableId === state.tableId && pending.payload.buyIn === payload.buyIn;
+    var allowed = manual || (lobbyJoin && matchesLobbyJoin(payload) && (!pending || retry));
+    // Consume before dispatch, including refusals and transient failures.
+    cancelAutomaticEntry();
+    if (!allowed) return;
+    beginJoinOperation(retry ? pending.payload : payload, {
+      source: manual ? 'manual' : 'auto',
+      requestId: retry ? pending.requestId : null
+    }).catch(function(err){ setError(joinErrorMessage(err)); });
+  }
+
+  // Kept as a separate entry point for the offline renderer.
+  function requestManualRebuy(){
+    if (leavingTable() || inactivityExit) return;
+    if (isGuestMode) return replayGuest();
+    return updatePaidSeat('rebuy');
+  }
+
+  function requestRebuy(source){
+    if (rebuyOperation && rebuyOperation.phase === 'pending') return;
+    var amount = clientBuyInDeclaration();
+    var retry = rebuyOperation && rebuyOperation.userId === state.currentUserId &&
+      rebuyOperation.tableId === state.tableId && rebuyOperation.payload.tableId === state.tableId &&
+      rebuyOperation.payload.amount === amount;
     rebuyOperation = {
       phase: 'pending',
-      resumeAttempted: true,
-      requestId: requestId,
+      requestId: retry ? rebuyOperation.requestId : buildRebuyRequestId(),
       tableId: state.tableId,
       userId: state.currentUserId,
-      source: requestedSource,
-      payload: { tableId: state.tableId }
+      source: source,
+      payload: { tableId: state.tableId, amount: amount }
     };
-    rebuyOperation.payload.amount = requestedSource === 'auto'
-      ? currentTableBuyIn()
-      : clientBuyInDeclaration();
     persistPendingRebuy();
     setError('');
     renderRebuyPanel();
     return sendRebuyOperation();
-  }
-
-  function maybeTriggerAutoRebuy(){
-    // The first recovery frame can report a bust before it reconciles a lost Leave.
-    if (leavingTable() || isGuestMode) return;
-    var playerState = state.playerState || null;
-    if (!rebuyOperation) rebuyOperation = loadPendingRebuy();
-    if (!isAutoRebuyEnabled()) return;
-    if (!playerState || playerState.status !== 'OUT_OF_CHIPS' || playerState.canRebuy !== true) return;
-    if (currentTableBuyIn() == null) return;
-    if (autoRebuyAttemptedForCurrentBust) return;
-    if (rebuyOperation && (rebuyOperation.phase === 'pending' || rebuyOperation.phase === 'error')) return;
-    autoRebuyAttemptedForCurrentBust = true;
-    // Suppress the manual rebuy prompt before requestManualRebuy() renders it
-    // synchronously. A definitive failure (e.g. insufficient_chips) later
-    // re-opens the panel for manual recovery.
-    rebuyPanelDismissed = true;
-    requestManualRebuy('auto');
   }
 
   function bindMenu(){
@@ -7801,7 +7819,7 @@
         closeMenu();
         closeSocialSettings(true);
         if (els.handInfoPanel && !els.handInfoPanel.hidden) closeHandInfoPanel(true);
-        if (autoRebuyConfirmOpen){
+        if (autoRebuyConfirmation){
           closeAutoRebuyConfirm(true);
           renderSocialPreferences();
         }
@@ -7846,6 +7864,7 @@
       if (spectatorJoinIntroActive) {
         cancelSpectatorJoinIntro(true);
       }
+      if (!isGuestMode) return updatePaidSeat('join');
       beginJoinOperation(buildJoinPayloadWithOptions({ autoSeat: true }), { source: 'manual' }).catch(function(err){
         setError(joinErrorMessage(err));
       });
@@ -8192,6 +8211,7 @@
   }
 
   function stopLiveMode(){
+    if (wsClient && !isGuestMode) updatePaidSeat('disconnect');
     clearSupporterBadges();
     clearCelebration();
     resetWinStreakSession();
@@ -8204,13 +8224,12 @@
     clearReactionControlTimer();
     reactionControlUntilMs = 0;
     clearReactionBubbles();
-    clearWinnerRevealTimer();
+    discardDeferredSnapshots();
     cancelSettlementAnimations();
     clearCardFx(true);
     cancelClosedTableRedirect();
     resetAutoJoinRetryState();
     autoJoinAttempted = false;
-    pendingPostRevealSnapshots = [];
     state.wsReady = false;
     if (wsClient && typeof wsClient.destroy === 'function'){
       try { wsClient.destroy(); } catch (_err){}
@@ -8219,35 +8238,50 @@
   }
 
   // Both table modes invalidate private state synchronously, before any token lookup.
-  var sitGoOwner;
-  function syncSitGoIdentity(ownerId){
+  var tableOwner;
+  function ownsTableSession(){
+    return !!tableOwner && tableOwner === state.currentUserId && state.tableId === tableId;
+  }
+
+  function syncTableIdentity(ownerId){
     var next = ownerId || null;
-    if (sitGoOwner === next) return;
-    sitGoOwner = next;
+    if (tableOwner === next) return;
+    var previous = tableOwner;
+    if (tableOwner || (lobbyJoin && lobbyJoin.userId !== next)){
+      cancelAutomaticEntry();
+      joinOperation = { phase: 'idle', requestId: null, payload: null, source: null };
+      rebuyOperation = null;
+      participatingSeat = null;
+      rebuyPanelDismissed = false;
+    }
+    tableOwner = next;
+    if (previous){
+      window.ChipsClient?.clearAuthCache?.();
+      closeAutoRebuyConfirm(false);
+      if (els.rebuyPanel) els.rebuyPanel.hidden = true;
+      if (els.rebuyBalance) els.rebuyBalance.textContent = '';
+      if (autoRebuyFeedbackState.visible) hideAutoRebuyFeedback();
+      syncAccountHud();
+    }
     window.PokerSitGo?.clearSummary?.(next);
   }
 
   function resetExitForIdentity(ownerId){
-    syncSitGoIdentity(ownerId);
+    syncTableIdentity(ownerId);
     leaveIntent = null;
     leaveNavigationStarted = false;
     if (!inactivityExit) return;
     inactivityExit = null;
     // Clear the old identity's sticky countdown before technical teardown.
     cancelClosedTableRedirect();
-    shouldAutoJoin = readAutoJoinParam();
-    reconnectSeatNo = null;
-    lastKnownCurrentSeatNo = null;
   }
 
   function applySignedOutState(){
     viewOnlyAccess = null;
     clearTablePhotos();
     resetExitForIdentity();
-    lastKnownCurrentSeatNo = null;
     heroLifecycleTransition = 'signed_out';
     syncSocialPreferencesIdentity(null);
-    clearRebuyOperation();
     hideAutoRebuyFeedback();
     clearReactionHistory();
     stopLiveMode();
@@ -8265,7 +8299,6 @@
     heroLifecycleTransition = user && String(user.id || '') === state.currentUserId ? 'auth_pending_same_user' : 'auth_pending_identity';
     var preservingState = !!(user && state.mode === 'live' && state.hasAppliedAuthoritativeSnapshot
       && String(user.id || '') === state.currentUserId && state.tableId === tableId);
-    if (!user || !state.currentUserId || String(user.id || '') !== String(state.currentUserId)) clearRebuyOperation();
     syncReactionHistoryContext(tableId, user && user.id ? String(user.id) : null);
     syncSocialPreferencesIdentity(user && user.id ? String(user.id) : null);
     stopLiveMode();
@@ -8274,7 +8307,6 @@
     currentGuestSession = null;
     if (!preservingState){
       viewOnlyAccess = null;
-      lastKnownCurrentSeatNo = null;
       state = createEmptyLiveState(tableId, user && user.id ? String(user.id) : null);
     } else state.reconnectGate = true;
     state.statusText = LIVE_STATUS_COPY.connecting;
@@ -8297,23 +8329,15 @@
       return;
     }
     var nextUserId = getUserIdFromToken(token);
-    if (nextUserId) syncSitGoIdentity(nextUserId);
+    if (nextUserId) syncTableIdentity(nextUserId);
     var previousUserId = state && state.currentUserId ? String(state.currentUserId) : getUserIdFromToken(currentAccessToken);
     var userChanged = !!(nextUserId && previousUserId && nextUserId !== previousUserId);
     if (!nextUserId || userChanged) clearTablePhotos();
     syncSocialPreferencesIdentity(nextUserId);
-    if (userChanged) { resetExitForIdentity(nextUserId); clearRebuyOperation(); }
+    if (userChanged) resetExitForIdentity(nextUserId);
     isGuestMode = false;
     currentGuestSession = null;
     clearGuestSession();
-    var preservingState = !userChanged && !!(state && state.mode === 'live'
-      && state.hasAppliedAuthoritativeSnapshot
-      && state.tableId && state.tableId === tableId);
-    if (preservingState && rebuyOperation && rebuyOperation.phase === 'pending'){
-      rebuyOperation.preserveOnTechnicalRestart = true;
-      rebuyOperation.resumeAttempted = false;
-      persistPendingRebuy();
-    }
     currentAccessToken = null;
     stopLiveMode();
     if (userChanged){
@@ -8328,6 +8352,7 @@
 
   function startLiveMode(token){
     if (!window.PokerWsClient || typeof window.PokerWsClient.create !== 'function'){
+      if (!isGuestMode) cancelAutomaticEntry();
       state.statusText = LIVE_STATUS_COPY.error;
       setError('Poker WS client is unavailable');
       render();
@@ -8339,11 +8364,6 @@
     var preservingState = !!(state && state.mode === 'live'
       && state.hasAppliedAuthoritativeSnapshot
       && state.tableId && state.tableId === tableId);
-    if (preservingState && rebuyOperation && rebuyOperation.phase === 'pending'){
-      rebuyOperation.preserveOnTechnicalRestart = true;
-      rebuyOperation.resumeAttempted = false;
-      persistPendingRebuy();
-    }
     stopLiveMode();
     startTurnClock();
     // 2. THEN capture the new generation (old = N, stop => N+1 stale, this => N+2 active).
@@ -8419,14 +8439,11 @@
       }
       if (!wasOut && currentPlayerStatus() === 'OUT_OF_CHIPS') window.PokerEvents?.('poker_bust');
       if (authoritativeSnapshot) suppressSettlementAnimationUntilAuthoritativeSnapshot = false;
-      reconcileRebuyOperationFromSnapshot(authoritativeSnapshot);
       if (authoritativeSnapshot) state.hasAppliedAuthoritativeSnapshot = true;
       // Open the reconnect gate only after a full authoritative snapshot is merged.
-      var openedRecoveryGate = false;
       if (authoritativeSnapshot && state.reconnectGate){
         state.reconnectGate = false;
         stopSnapshotRecoveryTimer();
-        openedRecoveryGate = true;
         if (snapshotRecoveryTimedOut){
           // A late snapshot arrived after the bounded retries exhausted. Clear the
           // recovery status/error ONLY if the current error is still the recovery
@@ -8439,22 +8456,20 @@
             state.errorText = '';
           }
         }
-        if (!resumePendingJoinOperation() && !rejoinSeatAfterReconnect()) autoJoinSeat();
       }
-      // reconcileJoinOperationFromSnapshot() resets joinOperation.requestId; do not
-      // run it right after the recovery gate already started a deferred join/rejoin.
       observeReplayHand();
-      if (!openedRecoveryGate) reconcileJoinOperationFromSnapshot(authoritativeSnapshot);
+      if (isGuestMode) autoJoinGuest();
+      else updatePaidSeat('snapshot', authoritativeSnapshot);
       maybeExecuteQueuedPreaction();
       render();
       var currentAccountSeat = deriveCurrentSeat();
       var currentAccountStack = currentAccountSeat ? resolveStack(state.currentUserId) : null;
       if ((previousAccountSeat && previousAccountSeat.seatNo) !== (currentAccountSeat && currentAccountSeat.seatNo)
+        || (!wasOut && currentPlayerStatus() === 'OUT_OF_CHIPS')
         || previousAccountStack !== currentAccountStack) refreshAccountHud();
       var nextVisual = captureVisualSnapshot();
       animateChipDiff(previousVisual, nextVisual, frame);
       animateCardDiff(previousVisual, nextVisual, frame);
-      autoJoinSeat();
     };
     wsClient = window.PokerWsClient.create({
       tableId: tableId,
@@ -8497,6 +8512,7 @@
           window.PokerEvents?.('poker_protocol_error');
         }
         if (['hello_ack', 'minting_token', 'authenticating', 'reconnecting', 'resync', 'failed', 'error', 'closed'].indexOf(status) !== -1){
+          discardDeferredSnapshots();
           clearCelebration();
           clearHeroGiftDemo();
           resetWinStreakSession();
@@ -8525,7 +8541,7 @@
           if (isGuestMode){
             // Missing guest runtimes have no subscription snapshot. Join must
             // resolve create/resume before the snapshot recovery gate can open.
-            if (!resumePendingJoinOperation()) autoJoinSeat();
+            if (!resumePendingGuestJoin()) autoJoinGuest();
             if (state.reconnectGate) startSnapshotRecovery(gen);
             return;
           }
@@ -8533,7 +8549,8 @@
             startSnapshotRecovery(gen);
             return;
           }
-          if (!resumePendingJoinOperation() && !rejoinSeatAfterReconnect()) autoJoinSeat();
+          // The initial snapshot and auth readiness can arrive in either order.
+          if (lobbyJoin && state.hasAppliedAuthoritativeSnapshot) updatePaidSeat('ready');
         } else if (status === 'join_pending'){
           if (joinOperation.requestId && info && info.requestId === joinOperation.requestId) {
             setJoinOperationPhase('checking');
@@ -8544,7 +8561,10 @@
           clearCardFx();
           suppressSettlementAnimationUntilAuthoritativeSnapshot = true;
           clearReactionBubbles();
-          rememberSeatForReconnect();
+          if (isGuestMode){
+            autoJoinAttempted = false;
+            if (!isJoinOperationPending()) joinOperation.phase = 'idle';
+          } else updatePaidSeat('disconnect');
           state.wsReady = false;
           interruptTablePhotoRead();
           state.statusText = LIVE_STATUS_COPY.connecting;
@@ -8556,6 +8576,7 @@
           if(info && info.reason==='terms_required')document.dispatchEvent(new CustomEvent('profile:terms-required'));
           syncClosedTableRedirectFromSignal(info && info.reason ? info.reason : null);
         } else if (status === 'resync'){
+          if (!isGuestMode) updatePaidSeat('disconnect');
           clearSupporterBadges();
           interruptTablePhotoRead();
           cancelSettlementAnimations();
@@ -8566,6 +8587,7 @@
           renderControls();
           startSnapshotRecovery(gen);
         } else if (status === 'failed'){
+          if (!isGuestMode) updatePaidSeat('disconnect');
           clearSupporterBadges();
           interruptTablePhotoRead();
           stopSnapshotRecoveryTimer();
@@ -8575,6 +8597,7 @@
           state.statusText = LIVE_STATUS_COPY.error;
           setError(info && info.code ? info.code : 'Live connection failed');
         } else if (status === 'error'){
+          if (!isGuestMode) updatePaidSeat('disconnect');
           clearSupporterBadges();
           interruptTablePhotoRead();
           stopSnapshotRecoveryTimer();
@@ -8585,6 +8608,7 @@
           syncClosedTableRedirectFromSignal(info && info.code ? info.code : null);
           setError(info && info.code ? info.code : 'Live table unavailable');
         } else if (status === 'closed'){
+          if (!isGuestMode) updatePaidSeat('disconnect');
           clearSupporterBadges();
           interruptTablePhotoRead();
           stopSnapshotRecoveryTimer();
@@ -8599,6 +8623,7 @@
       onSnapshot: processSnapshotFrame,
       onProtocolError: function(info){
         if (gen !== liveModeGeneration) return;
+        discardDeferredSnapshots();
         clearSupporterBadges();
         clearCardFx();
         clearCelebration();
@@ -8623,8 +8648,10 @@
   function startAuthWatch(){
     if (authWatchTimer || !tableId) return;
     authWatchTimer = window.setInterval(function(){
+      var generation = authLifecycleGeneration;
       getAccessToken().then(function(token){
-        if (!token || token === currentAccessToken) return;
+        if (generation !== authLifecycleGeneration || !token || token === currentAccessToken) return;
+        if (tableOwner && tableOwner !== getUserIdFromToken(token)) return;
         restartAuthenticatedLiveMode(token);
       }).catch(function(){});
     }, 3000);
@@ -8669,7 +8696,7 @@
       if (generation !== authLifecycleGeneration) return;
       var identity = hasAuth ? value : { token: value || null, user: null };
       var owner = identity.user && identity.user.id || getUserIdFromToken(identity.token);
-      syncSitGoIdentity(owner);
+      syncTableIdentity(owner);
       if (waiting) enterRoom(owner);
       else applyInitialIdentity(identity, guestSessionCandidate);
     }).catch(function(){
@@ -8687,23 +8714,25 @@
       heroLifecycleTransition = _event || 'auth_change';
       var lifecycleGeneration = ++authLifecycleGeneration;
       var owner = _event === 'SIGNED_OUT' || _event === 'PASSWORD_RECOVERY' ? null : user && user.id;
-      syncSitGoIdentity(owner);
+      syncTableIdentity(owner);
       if (enterRoom){
         enterRoom(owner);
         return;
       }
+      if (lobbyJoin && lobbyJoin.checking && !wsClient) cancelAutomaticEntry();
       var tokenPromise = typeof session === 'undefined'
         ? getAccessToken()
         : Promise.resolve(getAuthSessionToken(session));
       tokenPromise.then(function(token){
         if (lifecycleGeneration !== authLifecycleGeneration) return;
-        if (user && !token){
+        if (owner && (!token || owner !== getUserIdFromToken(token))){
+          cancelAutomaticEntry();
           currentAccessToken = null;
           applyAuthenticatedPendingState(user);
           startAuthWatch();
           return;
         }
-        if (!user || !token){
+        if (!owner || !token){
           currentAccessToken = null;
           applySignedOutState();
           startAuthWatch();
@@ -8721,6 +8750,7 @@
   }
 
   function applyInitialIdentity(identity, guestSessionCandidate){
+    if (identity.user && identity.user.id !== getUserIdFromToken(identity.token)) identity.token = null;
     if (identity.token){
       stopAuthWatch();
       applyAuthenticatedPendingState(identity.user || { id: getUserIdFromToken(identity.token) }, { keepBootSplash: true });
@@ -8728,6 +8758,7 @@
       return;
     }
     if (identity.user){
+      cancelAutomaticEntry();
       currentAccessToken = null;
       applyAuthenticatedPendingState(identity.user);
       startAuthWatch();
@@ -8772,7 +8803,12 @@
     syncSocialPreferencesIdentity(null);
     if (els.celebrationsPreference) els.celebrationsPreference.addEventListener('change', function(){ updateSocialPreference('celebrationsEnabled', els.celebrationsPreference.checked); });
     if (window.addEventListener) {
-      window.addEventListener('pagehide', function(){ clearCardFx(); clearCelebration(); resetWinStreakSession(); }); // xp-lifecycle-allow:poker-v2-celebration-pagehide(2027-01-01)
+      window.addEventListener('pagehide', function(){ // xp-lifecycle-allow:poker-v2-celebration-pagehide(2027-01-01)
+        if (lobbyJoin) cancelAutomaticEntry();
+        clearCardFx();
+        clearCelebration();
+        resetWinStreakSession();
+      });
       window.addEventListener('scroll', positionCelebration, { passive: true });
     }
     if (els.actionBar) els.actionBar.addEventListener('pointerdown', deemphasizeCelebration);

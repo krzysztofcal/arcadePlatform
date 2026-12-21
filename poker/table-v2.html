@@ -1,8 +1,36 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <script src="/js/api-url.js" defer></script>
   <meta charset="utf-8">
+  <script data-poker-entry>
+    (function(){
+      // Consume the tab record now, even if the deferred table controller never loads.
+      var key = 'poker:joinIntent:v3';
+      var pending = null;
+      window.pokerEntryOnline = navigator.onLine === true;
+      function revoke(){
+        pending = null;
+        window.pokerEntryOnline = false;
+      }
+      ['offline', 'online', 'pagehide'].forEach(function(event){
+        window.addEventListener(event, revoke);
+      });
+      try {
+        var raw = window.sessionStorage.getItem(key);
+        window.sessionStorage.removeItem(key);
+        var intent = JSON.parse(raw);
+        if (window.pokerEntryOnline && intent && intent.id === new URLSearchParams(window.location.search).get('joinIntent')){
+          pending = intent;
+        }
+      } catch (_err){}
+      window.takePokerEntry = function(){
+        var choice = pending;
+        pending = null;
+        return choice;
+      };
+    })();
+  </script>
+  <script src="/js/api-url.js" defer></script>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#06080f">
   <title>Poker Table v2 - Arcade Hub</title>
