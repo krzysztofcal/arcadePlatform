@@ -1538,7 +1538,10 @@ function enqueueTableCommand({ tableId, commandName, dedupeKey = null, run }) {
     dedupeKey,
     run: async () => {
       try {
-        if (tableManager.isTableMutationBlocked(tableId) && commandName!=='account_delete_privacy') throw new Error('table_resync_required');
+        const recovery = commandName === "tournament_restore" && tableManager.needsTournamentRestore(tableId);
+        if (tableManager.isTableMutationBlocked(tableId) && !recovery && commandName !== "account_delete_privacy") {
+          throw new Error("table_resync_required");
+        }
         if (commandName !== "settled_rollover" && isWsDrainActive()) {
           return { ok: false, changed: false, retryable: true, code: "ws_drain_active", reason: "ws_drain_active" };
         }
@@ -2200,6 +2203,13 @@ async function persistMutatedStateNow({
   const persistStartedAtMs = pokerLogRuntimeControl.mayBuildDebugPayload("ws_state_persist_start", { tableId }) ? Date.now() : 0;
   klogVerbose("ws_state_persist_start", () => ({ tableId, expectedVersion, mutationKind }), { tableId });
   if (tableManager.isTableMutationBlocked(tableId)) return {ok:false,reason:"table_resync_required"};
+  // ACT, bot moves and ordinary timeouts have already changed RAM. Keep
+  // tentative results invisible until commit or a successful canonical read.
+  // Prepared runouts and rollovers install their candidate only after commit.
+  const tentative = !nextStateOverride && (nextState.phase === "SETTLED" ||
+    ["start_hand", "tournament_table_bootstrap"].includes(mutationKind)) &&
+    (isTournamentTable(tableId) || tableManager.tableMeta(tableId)?.lifecycleKind === "TOURNAMENT");
+  if (tentative) tableManager.holdTournamentWrite(tableId);
   const persisted = await persistedStateWriter.writeMutation({
     tableId,
     expectedVersion,
@@ -2230,6 +2240,7 @@ async function persistMutatedStateNow({
     newVersion: persisted.newVersion ?? null,
     durationMs: Math.max(0, Date.now() - persistStartedAtMs)
   }), { tableId });
+  if (tentative && persisted.outcome !== "durable_replay") tableManager.confirmTournamentWrite(tableId);
   if (!deferRuntimeVersionUpdate && persisted.outcome !== "durable_replay") {
     tableManager.setPersistedStateVersion(tableId, persisted.newVersion);
   }
@@ -2700,7 +2711,7 @@ async function runSettledRolloverCommand({ tableId, generationKey, attempt = 0 }
       if (result?.ok === false) scheduleSettledRolloverRetry({ tableId, generationKey, attempt: attempt + 1 });
       return finishSettledRollover(result || { ok: false, changed: false, reason: "tournament_settled_failed" });
     } catch (error) {
-      klogSafe("ws_tournament_settled_failed", { tableId, message: String(error?.message || "").slice(0, 120) });
+      klogSafe("ws_tournament_settled_failed", { stage: "rollover", code: "settlement_failed" });
       scheduleSettledRolloverRetry({ tableId, generationKey, attempt: attempt + 1 });
       return finishSettledRollover({ ok: false, changed: false, reason: "tournament_settled_failed" });
     }

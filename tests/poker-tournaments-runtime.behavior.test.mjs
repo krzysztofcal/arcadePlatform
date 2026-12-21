@@ -76,7 +76,7 @@ test("runtime table view: level, next level, bubble, average stack and personal 
 });
 
 // Sweep with database doubles: a WS restart mid-tournament, a failed first hand, payout recovery and the release hold.
-function sweepRuntime({ work, hold = false, restoreOk = true }) {
+function sweepRuntime({ work, hold = false, restoreOk = true, pending = false }) {
   const calls = [];
   const sent = [];
   const rules = DEFAULT_TOURNAMENT_RULES;
@@ -99,11 +99,12 @@ function sweepRuntime({ work, hold = false, restoreOk = true }) {
     db,
     beginSql: async (fn) => fn({ unsafe: async (q) => (/to_regclass/.test(q) ? [{ ok: true }] : []) }),
     tableManager: {
+      needsTournamentRestore: () => pending,
       listTableIds: () => [...loaded], persistedPokerState: () => ({ phase: "PREFLOP", stakes: { sb: 10, bb: 20 } }), persistedStateVersion: () => 1,
       bootstrapHand: () => ({ ok: true, changed: false }), evictTable: (id) => { loaded.delete(id); calls.push(["evict", id]); },
     },
     enqueueTableCommand: async ({ run }) => run(),
-    restoreTableFromPersisted: async (tableId) => { calls.push(["restore", tableId]); if (restoreResult) loaded.add(tableId); return { ok: restoreResult }; },
+    restoreTableFromPersisted: async (tableId) => { calls.push(["restore", tableId]); if (restoreResult) { pending = false; loaded.add(tableId); } return { ok: restoreResult }; },
     persistMutatedState: async () => ({ ok: true }),
     broadcastStateSnapshots: () => {}, broadcastToTable: () => {}, scheduleBotStep: () => {},
     sendToUser: (userId, frame) => sent.push([userId, frame.type]),
@@ -154,6 +155,19 @@ test("a start whose first hand fails is retried by the sweep and players are tol
   assert.deepEqual(sent, [["u1", "tournament_started"]]);
   await rt.sweep();
   assert.equal(sent.length, 1);
+});
+
+test("a failed restore is retried before the sweep resumes settlement", async () => {
+  const { rt, calls, setRestore } = sweepRuntime({
+    work: [{ state: "FINISHING", id: "T", table_id: "stale" }], restoreOk: false, pending: true
+  });
+  await rt.sweep();
+  setRestore(true);
+  await rt.sweep();
+  await rt.sweep();
+  assert.deepEqual(calls.filter(([op]) => ["restore", "payout"].includes(op)), [
+    ["restore", "stale"], ["restore", "stale"], ["payout", "T"]
+  ]);
 });
 
 test("payout is recovered for a FINISHING tournament and a finished table is closed and evicted", async () => {
