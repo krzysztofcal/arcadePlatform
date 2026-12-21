@@ -497,3 +497,8 @@ than retrying indefinitely.
 ### 2026-12-16 · #1576 WS review · Codex coordinator
 - Round 1, agy 1.5.32 gemini-4-hydrogen-high, text only. HTTP 429 after 8 s measured, no findings available. First pass unusable, independent Codex fallback. No worker edits.
 - Coordinator preparation/check estimated 1 min. Overlapped test runs, added delay and worker-reported time unknown. Token use and savings unknown.
+
+### 2026-12-21 · #1635 Christmas bot characters · Claude Code coordinator
+- Attempt 1, agy 1.6.1 implementation (T001–T009), on the critical path. CLI wall time 11 min (measured). Result accepted, partial: first pass usable; all targeted tests and migration checks passed.
+- Coordinator rework (measured in diff): server character resolution aligned with the client (resolve over all seated bots, then keep participants) plus a test; seasonal seat hat suppressed on character seats (found only via coordinator screenshots). No test assertions were removed.
+- Worker tokens (CLI-reported): input 423,558, output 91,190, thinking 41,243 (included in total), total 514,748, cache read 19,471,996. Coordinator tokens unknown; coordinator preparation/verification about 35 min (estimate). Net savings unmeasured.
