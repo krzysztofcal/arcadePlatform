@@ -161,6 +161,7 @@
     nodes.deletionConfirm = doc.getElementById('accountDeletionConfirmButton');
     nodes.deletionClose = doc.getElementById('accountDeletionClose');
     nodes.googleSignIn = doc.getElementById('googleSignInButton');
+    nodes.githubSignIn = doc.getElementById('githubSignInButton');
     nodes.googleProfileNotice = doc.getElementById('googleProfileNotice');
     nodes.googleDivider = doc.getElementById('googleSignInDivider');
     nodes.signInForm = doc.getElementById('signinForm');
@@ -1695,39 +1696,57 @@
     }
   }
 
-  function googleErrorMessage(code){
-    if (code === 'google_unavailable') return t('googleUnavailable', 'Google sign-in is unavailable right now. Use email or try again later.');
+  function oauthErrorMessage(provider, code){
     if (code === 'auth_cancelled') return t('authCallbackCancelled', 'Sign-in was cancelled. You can try again.');
     if (code === 'auth_failed') return t('authCallbackFailed', 'This sign-in or recovery link could not be used. Try again or request a new link.');
+    if (provider === 'github'){
+      if (code === 'github_unavailable') return t('githubUnavailable', 'GitHub sign-in is unavailable right now. Use email or try again later.');
+      return t('githubFailed', 'Could not sign in with GitHub. Please try again.');
+    }
+    if (code === 'google_unavailable') return t('googleUnavailable', 'Google sign-in is unavailable right now. Use email or try again later.');
     return t('googleFailed', 'Could not sign in with Google. Please try again.');
   }
 
-  function resetGoogleButton(){
-    if (!nodes.googleSignIn) return;
-    nodes.googleSignIn.disabled = false;
-    nodes.googleSignIn.removeAttribute('aria-busy');
+  function googleErrorMessage(code){
+    return oauthErrorMessage('google', code);
   }
 
-  function handleGoogleSignIn(){
+  function setOAuthButtonBusy(button, busy){
+    if (!button) return;
+    button.disabled = !!busy;
+    if (busy) button.setAttribute('aria-busy', 'true');
+    else if (typeof button.removeAttribute === 'function') button.removeAttribute('aria-busy');
+  }
+
+  // Both OAuth buttons are locked together so one sign-in runs at a time (#1645).
+  function setOAuthButtonsBusy(busy){
+    setOAuthButtonBusy(nodes.googleSignIn, busy);
+    setOAuthButtonBusy(nodes.githubSignIn, busy);
+  }
+
+  function handleOAuthSignIn(provider){
+    var isGithub = provider === 'github';
+    var button = isGithub ? nodes.githubSignIn : nodes.googleSignIn;
+    var signInFn = auth && (isGithub ? auth.signInWithGithub : auth.signInWithGoogle);
+    var unavailableCode = isGithub ? 'github_unavailable' : 'google_unavailable';
     if (deletionReceivedOwnerId) resetDeletionAttempt();
-    if (!nodes.googleSignIn || nodes.googleSignIn.disabled) return;
-    if (!auth || !auth.signInWithGoogle){
-      setStatus(googleErrorMessage('google_unavailable'), 'error');
+    if (!button || button.disabled) return;
+    if (!signInFn){
+      setStatus(oauthErrorMessage(provider, unavailableCode), 'error');
       return;
     }
-    nodes.googleSignIn.disabled = true;
-    nodes.googleSignIn.setAttribute('aria-busy', 'true');
-    setStatus(t('googleSigningIn', 'Connecting to Google…'), 'info');
-    Promise.resolve().then(function(){ return auth.signInWithGoogle(); }).then(function(){
+    setOAuthButtonsBusy(true);
+    setStatus(isGithub ? t('githubSigningIn', 'Connecting to GitHub…') : t('googleSigningIn', 'Connecting to Google…'), 'info');
+    Promise.resolve().then(function(){ return signInFn(); }).then(function(){
       // WWW success is measured on return from the provider, never on redirect.
-      if (window.MobilePoker && window.MobilePoker.nativeGoogle) window.PokerEvents?.('poker_sign_in_ok');
+      if (!isGithub && window.MobilePoker && window.MobilePoker.nativeGoogle && typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_ok');
       // Reset before navigation so browser Back restores a usable form.
-      resetGoogleButton();
+      setOAuthButtonsBusy(false);
       setStatus('', '');
     }).catch(function(error){
-      window.PokerEvents?.('poker_sign_in_failed');
-      setStatus(googleErrorMessage(error && error.message), 'error');
-      resetGoogleButton();
+      if (typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_failed');
+      setStatus(oauthErrorMessage(provider, error && error.message), 'error');
+      setOAuthButtonsBusy(false);
     });
   }
 
@@ -2062,7 +2081,18 @@
     setBlockVisibility(nodes.googleProfileNotice, googleEnabled);
     setBlockVisibility(nodes.googleSignIn, googleEnabled);
     setBlockVisibility(nodes.googleDivider, googleEnabled);
-    if (nodes.googleSignIn) nodes.googleSignIn.addEventListener('click', handleGoogleSignIn);
+    if (nodes.googleSignIn) nodes.googleSignIn.addEventListener('click', function(){ handleOAuthSignIn('google'); });
+    if (nodes.githubSignIn) nodes.githubSignIn.addEventListener('click', function(){ handleOAuthSignIn('github'); });
+    if (nodes.githubSignIn && auth && typeof auth.isGithubEnabled === 'function'){
+      Promise.resolve().then(function(){ return auth.isGithubEnabled(); }).then(function(githubEnabled){
+        if (githubEnabled !== true) return;
+        setBlockVisibility(nodes.googleProfileNotice, true);
+        setBlockVisibility(nodes.githubSignIn, true);
+        setBlockVisibility(nodes.googleDivider, true);
+      }).catch(function(){
+        klog('auth:github_settings_failed', {});
+      });
+    }
     if (nodes.signInForm){ nodes.signInForm.addEventListener('submit', handleSignIn); }
     if (nodes.signUpForm){ nodes.signUpForm.addEventListener('submit', handleSignUp); }
     if (nodes.signupConfirmationBack){ nodes.signupConfirmationBack.addEventListener('click', closeSignupConfirmation); }

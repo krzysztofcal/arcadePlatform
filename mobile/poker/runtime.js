@@ -37,11 +37,12 @@
     publicProfileUrl: function(handle){ return window.MobilePokerSecurity.publicProfileUrl(config, handle); },
     openOAuth: function(value){
       var url = new URL(value);
+      var provider = url.searchParams.get('provider');
       if (url.searchParams.getAll('redirect_to').length !== 1 ||
           url.searchParams.getAll('provider').length !== 1 ||
           url.origin !== config.supabaseUrl ||
           url.pathname !== '/auth/v1/authorize' ||
-          url.searchParams.get('provider') !== 'google' ||
+          (provider !== 'google' && provider !== 'github') ||
           url.searchParams.get('redirect_to') !== bound.redirectTo) {
         return Promise.reject(new Error('google_failed'));
       }
