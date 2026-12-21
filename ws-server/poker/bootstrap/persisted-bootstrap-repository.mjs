@@ -155,7 +155,7 @@ export function createPersistedBootstrapRepository({ env = process.env, beginSql
   return { load };
 }
 
-export function createPersistedBootstrapLoader({ repository = createPersistedBootstrapRepository(), ensureTableInfo, klog }) {
+export function createPersistedBootstrapLoader({ repository = createPersistedBootstrapRepository(), ensureTableInfo, klog = () => {} }) {
   return async function loadPersistedTableBootstrap({ tableId }) {
     let loaded;
     try {
@@ -163,7 +163,7 @@ export function createPersistedBootstrapLoader({ repository = createPersistedBoo
     } catch (error) {
       const code = error?.code === "tournament_result_mismatch" ? "tournament_result_mismatch"
         : ["tournament_slot_busy", "55P03"].includes(error?.code) ? "resource_busy" : "dependency_unavailable";
-      klog?.("ws_restore_failed", { stage: "load", code, outcome: "retry" });
+      klog("ws_restore_failed", { stage: "load", code, outcome: "retry" });
       return { ok: false, code: "table_bootstrap_unavailable", message: "table_bootstrap_unavailable" };
     }
     const adapted = adaptPersistedBootstrap({
@@ -180,7 +180,7 @@ export function createPersistedBootstrapLoader({ repository = createPersistedBoo
       return { ok: false, code: "table_bootstrap_unavailable", message: "tournament_info_missing" };
     }
     if (adapted?.reason === "live_hand_runtime_unrecoverable") {
-      klog?.("ws_persisted_bootstrap_live_hand_rejected", {
+      klog("ws_persisted_bootstrap_live_hand_rejected", {
         stage: "load", code: "live_hand_runtime_unrecoverable", outcome: "rejected"
       });
     }
