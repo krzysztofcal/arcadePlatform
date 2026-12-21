@@ -65,6 +65,18 @@ function nextHandSeed(tableId, version, seatCount) {
   return `ws_seed_${tableId}_${version}_${seatCount}`;
 }
 
+// A later write can advance the state version without changing the deal.
+// Check the pair issued by this engine without deriving a missing seed from the ID.
+export function matchesHandSeed({ tableId, stateVersion, state }) {
+  const { handId, handSeed, handSeats } = state;
+  if (typeof handId !== "string" || typeof handSeed !== "string") return false;
+  if (!handId.startsWith("ws_hand_") && !handSeed.startsWith("ws_seed_")) return true;
+  const version = Number(handId.split("_").at(-2));
+  return Number.isSafeInteger(version) && version >= 0 && version <= stateVersion
+    && handId === nextHandId(tableId, version, handSeats.length)
+    && handSeed === nextHandSeed(tableId, version, handSeats.length);
+}
+
 export function asLiveHandState(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;
