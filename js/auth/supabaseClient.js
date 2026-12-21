@@ -266,8 +266,67 @@
     }
   }
 
+  var authSettingsPromise = null;
+
+  function fetchAuthSettings(env, useCache){
+    if (useCache && authSettingsPromise) return authSettingsPromise;
+    var request = Promise.resolve().then(function(){
+      return fetch(env.url.replace(/\/$/, '') + '/auth/v1/settings', { headers: { apikey: env.key } });
+    }).then(function(response){
+      if (!response.ok) throw new Error('settings_failed');
+      return response.json();
+    });
+    if (useCache){
+      authSettingsPromise = request;
+      request.catch(function(){
+        if (authSettingsPromise === request) authSettingsPromise = null;
+      });
+    }
+    return request;
+  }
+
   function isGoogleEnabled(){
     return (window.SUPABASE_CONFIG || {}).AUTH_GOOGLE_ENABLED === true;
+  }
+
+  function isGithubEnabled(){
+    var env = pickEnv();
+    if (!env.url || !env.key) return Promise.resolve(false);
+    return fetchAuthSettings(env, true).then(function(settings){
+      return !!(settings && settings.external && settings.external.github === true);
+    }).catch(function(){
+      return false;
+    });
+  }
+
+  function startBrowserOAuth(options){
+    var provider = options.provider;
+    var unavailableCode = options.unavailableCode;
+    var failedCode = options.failedCode;
+    var client = options.client;
+    var redirectTo = options.redirectTo;
+    var env = options.env;
+    // Public Auth settings allow a useful retryable error before leaving Arcade.
+    return fetchAuthSettings(env, !!options.useSettingsCache).then(function(settings){
+      if (!settings || !settings.external || settings.external[provider] !== true) throw new Error(unavailableCode);
+      return client.auth.signInWithOAuth({ provider: provider, options: {
+        redirectTo: redirectTo, scopes: options.scopes, skipBrowserRedirect: true
+      } });
+    }).then(function(result){
+      if (!result || result.error || !result.data || !result.data.url) throw new Error(failedCode);
+      var target = new URL(result.data.url);
+      if (target.origin !== new URL(env.url).origin ||
+          target.pathname !== '/auth/v1/authorize' ||
+          target.searchParams.getAll('provider').length !== 1 ||
+          target.searchParams.get('provider') !== provider){
+        throw new Error(failedCode);
+      }
+      if (window.MobilePoker) return window.MobilePoker.openOAuth(target.href);
+      window.location.assign(target.href);
+    }).catch(function(error){
+      // Never expose raw SDK/provider errors or credential-bearing URLs.
+      throw new Error(error && error.message === unavailableCode ? unavailableCode : failedCode);
+    });
   }
 
   function signInWithGoogle(){
@@ -290,29 +349,38 @@
     if (!isGoogleEnabled() || !redirectTo || !client || !client.auth || !client.auth.signInWithOAuth){
       return Promise.reject(new Error('google_unavailable'));
     }
+    return startBrowserOAuth({
+      provider: 'google',
+      scopes: 'openid email profile',
+      unavailableCode: 'google_unavailable',
+      failedCode: 'google_failed',
+      client: client,
+      redirectTo: redirectTo,
+      env: pickEnv(),
+      useSettingsCache: false
+    });
+  }
+
+  function signInWithGithub(){
+    authCallbackError = null;
+    var client = getClient();
+    var redirectTo = getAuthRedirectTo();
     var env = pickEnv();
-    // Public Auth settings allow a useful retryable error before leaving Arcade.
-    return Promise.resolve().then(function(){
-      return fetch(env.url.replace(/\/$/, '') + '/auth/v1/settings', { headers: { apikey: env.key } });
-    }).then(function(response){
-      if (!response.ok) throw new Error('google_failed');
-      return response.json();
-    }).then(function(settings){
-      if (!settings.external || settings.external.google !== true) throw new Error('google_unavailable');
-      return client.auth.signInWithOAuth({ provider: 'google', options: {
-        redirectTo: redirectTo, scopes: 'openid email profile', skipBrowserRedirect: true
-      } });
-    }).then(function(result){
-      if (!result || result.error || !result.data || !result.data.url) throw new Error('google_failed');
-      var target = new URL(result.data.url);
-      if (target.origin !== new URL(env.url).origin || target.pathname !== '/auth/v1/authorize' || target.searchParams.get('provider') !== 'google'){
-        throw new Error('google_failed');
-      }
-      if (window.MobilePoker) return window.MobilePoker.openOAuth(target.href);
-      window.location.assign(target.href);
-    }).catch(function(error){
-      // Never expose raw SDK/provider errors or credential-bearing URLs.
-      throw new Error(error && error.message === 'google_unavailable' ? 'google_unavailable' : 'google_failed');
+    if (!redirectTo || !client || !client.auth || !client.auth.signInWithOAuth || !env.url || !env.key){
+      return Promise.reject(new Error('github_unavailable'));
+    }
+    if (window.MobilePoker && typeof window.MobilePoker.openOAuth !== 'function'){
+      return Promise.reject(new Error('github_unavailable'));
+    }
+    return startBrowserOAuth({
+      provider: 'github',
+      scopes: 'read:user user:email',
+      unavailableCode: 'github_unavailable',
+      failedCode: 'github_failed',
+      client: client,
+      redirectTo: redirectTo,
+      env: env,
+      useSettingsCache: true
     });
   }
 
@@ -736,6 +804,8 @@
     signIn: signIn,
     isGoogleEnabled: isGoogleEnabled,
     signInWithGoogle: signInWithGoogle,
+    isGithubEnabled: isGithubEnabled,
+    signInWithGithub: signInWithGithub,
     getAuthCallbackError: getAuthCallbackError,
     signUp: signUp,
     requestPasswordReset: requestPasswordReset,
