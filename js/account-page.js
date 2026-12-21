@@ -1718,6 +1718,12 @@
     else if (typeof button.removeAttribute === 'function') button.removeAttribute('aria-busy');
   }
 
+  // Both OAuth buttons are locked together so one sign-in runs at a time (#1645).
+  function setOAuthButtonsBusy(busy){
+    setOAuthButtonBusy(nodes.googleSignIn, busy);
+    setOAuthButtonBusy(nodes.githubSignIn, busy);
+  }
+
   function handleOAuthSignIn(provider){
     var isGithub = provider === 'github';
     var button = isGithub ? nodes.githubSignIn : nodes.googleSignIn;
@@ -1729,18 +1735,18 @@
       setStatus(oauthErrorMessage(provider, unavailableCode), 'error');
       return;
     }
-    setOAuthButtonBusy(button, true);
+    setOAuthButtonsBusy(true);
     setStatus(isGithub ? t('githubSigningIn', 'Connecting to GitHub…') : t('googleSigningIn', 'Connecting to Google…'), 'info');
     Promise.resolve().then(function(){ return signInFn(); }).then(function(){
       // WWW success is measured on return from the provider, never on redirect.
       if (!isGithub && window.MobilePoker && window.MobilePoker.nativeGoogle && typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_ok');
       // Reset before navigation so browser Back restores a usable form.
-      setOAuthButtonBusy(button, false);
+      setOAuthButtonsBusy(false);
       setStatus('', '');
     }).catch(function(error){
       if (typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_failed');
       setStatus(oauthErrorMessage(provider, error && error.message), 'error');
-      setOAuthButtonBusy(button, false);
+      setOAuthButtonsBusy(false);
     });
   }
 

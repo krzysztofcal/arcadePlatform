@@ -172,10 +172,10 @@ test('GitHub redirects only to fixed same-origin account page and uses openOAuth
 
 test('Tampered GitHub authorize URL and settings errors fail closed without navigation', async () => {
   for (const [config, pattern] of [
-    [{ githubEnabled: true, redirectUrl: 'https://evil.test/auth/v1/authorize?provider=github' }, /github_failed/],
-    [{ githubEnabled: true, redirectUrl: 'https://stage.supabase.co/auth/v1/other?provider=github' }, /github_failed/],
-    [{ githubEnabled: true, redirectUrl: 'https://stage.supabase.co/auth/v1/authorize?provider=google' }, /github_failed/],
-    [{ githubEnabled: true, redirectUrl: 'https://stage.supabase.co/auth/v1/authorize?provider=github&provider=google' }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: `https://evil.test/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/other?provider=github&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/authorize?provider=github&provider=google&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /github_failed/],
     [{ githubEnabled: true, protocol: 'file:' }, /github_unavailable/],
     [{ githubEnabled: true, fetchOk: false }, /github_failed/],
     [{ githubEnabled: true, redirectUrl: 'https://stage.supabase.co/auth/v1/authorize?provider=github' }, /github_failed/],
