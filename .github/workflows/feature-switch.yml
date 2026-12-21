@@ -92,6 +92,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: feature-switch-${{ inputs.target }}
+    permissions:
+      actions: read
+      contents: read
     steps:
       - name: Checkout trusted main revision
         uses: actions/checkout@v4
@@ -113,4 +116,5 @@ jobs:
           FEATURE_SWITCH_REASON: ${{ inputs.reason }}
           FEATURE_SWITCH_CONFIRMATION: ${{ inputs.confirmation }}
           FEATURE_SWITCH_DB_URL: ${{ secrets.FEATURE_SWITCH_DB_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ops/feature-switch.mjs --apply

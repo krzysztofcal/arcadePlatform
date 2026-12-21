@@ -21,6 +21,7 @@ const {
   parseFeatureSwitchDbUrl,
   runFeatureSwitchCli,
   validateFeatureSwitchRequest,
+  verifyOwnerApproval,
 } = await import("../scripts/ops/feature-switch.mjs");
 
 const USER_ID = "00000000-0000-4000-8000-000000000001";
@@ -443,7 +444,16 @@ test("scripts/ops/feature-switch.mjs validates inputs and runs atomic updates wi
 
     // CLI --apply flips public_profiles false (rev 1 -> 2), writes history and summary.
     stdout = "";
+    // Without a verified OWNER approval the database is never touched.
+    let touched = false;
+    await assert.rejects(() => runFeatureSwitchCli(["--apply"], baseEnv, {
+      verifyOwnerApproval: async () => { throw new Error("owner_approval_required"); },
+      runTx: async () => { touched = true; },
+    }), /owner_approval_required/);
+    assert.equal(touched, false);
+
     const applied = await runFeatureSwitchCli(["--apply"], { ...baseEnv, GITHUB_STEP_SUMMARY: summaryPath }, {
+      verifyOwnerApproval: async () => {},
       runTx,
       writeStdout: (s) => { stdout += s; },
     });
@@ -517,4 +527,30 @@ test("feature-switch workflow enforces dispatch gates, environment isolation, an
   assert.match(applySection, /environment:\s*feature-switch-\$\{\{\s*inputs\.target\s*\}\}/);
   assert.match(applySection, /secrets\.FEATURE_SWITCH_DB_URL/);
   assert.match(applySection, /feature-switch\.mjs --apply/);
+});
+
+test("verifyOwnerApproval requires a protected environment and the OWNER's approval of this run", async () => {
+  const request = { target: "production" };
+  const env = { GITHUB_RUN_ID: "123" };
+  const policy = {
+    name: "feature-switch-production", can_admins_bypass: false,
+    deployment_branch_policy: { custom_branch_policies: true, protected_branches: false },
+    protection_rules: [{ type: "required_reviewers", reviewers: [{ type: "User", reviewer: { login: "krzysztofcal" } }] }],
+  };
+  const branches = { total_count: 1, branch_policies: [{ type: "branch", name: "main" }] };
+  const approvals = [{ state: "approved", user: { login: "krzysztofcal" }, environments: [{ name: "feature-switch-production" }] }];
+  const reader = (overrides = {}) => async (url) => {
+    if (url.endsWith("/deployment-branch-policies")) return overrides.branches ?? branches;
+    if (url.includes("/approvals")) return overrides.approvals ?? approvals;
+    return overrides.policy ?? policy;
+  };
+  await verifyOwnerApproval(request, reader(), env);
+  await assert.rejects(verifyOwnerApproval(request, reader({ policy: { ...policy, can_admins_bypass: true } }), env), /environment_protection_required/);
+  await assert.rejects(verifyOwnerApproval(request, reader({ policy: { ...policy, protection_rules: [] } }), env), /environment_protection_required/);
+  await assert.rejects(verifyOwnerApproval(request, reader({ policy: { ...policy, protection_rules: [{ type: "required_reviewers", reviewers: [{ type: "User", reviewer: { login: "someone" } }] }] } }), env), /environment_protection_required/);
+  await assert.rejects(verifyOwnerApproval(request, reader({ branches: { total_count: 2, branch_policies: [{ type: "branch", name: "main" }, { type: "branch", name: "dev" }] } }), env), /environment_branch_required/);
+  await assert.rejects(verifyOwnerApproval(request, reader({ approvals: [] }), env), /owner_approval_required/);
+  await assert.rejects(verifyOwnerApproval(request, reader({ approvals: [{ ...approvals[0], user: { login: "arcade-code-agent[bot]" } }] }), env), /owner_approval_required/);
+  await assert.rejects(verifyOwnerApproval(request, reader({ approvals: [{ ...approvals[0], environments: [{ name: "feature-switch-stage" }] }] }), env), /owner_approval_required/);
+  await assert.rejects(verifyOwnerApproval({ target: "stage" }, reader(), env), /environment_protection_required/);
 });

@@ -4,6 +4,7 @@ import postgres from "postgres";
 import { FEATURE_SWITCH_NAMES } from "../../netlify/functions/_shared/feature-switches.mjs";
 
 const REPO = "krzysztofcal/arcadePlatform";
+const OWNER = "krzysztofcal";
 const ALLOWED_ACTORS = new Set(["krzysztofcal", "arcade-code-agent[bot]"]);
 const ALLOWED_TARGETS = new Set(["stage", "production"]);
 const ALLOWED_SWITCHES = new Set(FEATURE_SWITCH_NAMES);
@@ -67,6 +68,40 @@ export function validateFeatureSwitchRequest(env = process.env) {
     actor: env.GITHUB_ACTOR,
     sha: env.GITHUB_SHA || "",
   };
+}
+
+async function github(url) {
+  const r = await fetch(`https://api.github.com/repos/${REPO}${url}`, {
+    headers: { Authorization: `Bearer ${process.env.GITHUB_TOKEN}`, "X-GitHub-Api-Version": "2022-11-28" },
+    signal: AbortSignal.timeout(15_000), redirect: "error",
+  });
+  check(r.ok, "github_read_failed");
+  return r.json();
+}
+
+// Same guarantee as DB Stage Apply: before touching the database, prove the target environment is protected
+// (OWNER as the only reviewer, main only, no admin bypass) and that the OWNER approved this exact run.
+export async function verifyOwnerApproval(request, read = github, env = process.env) {
+  const name = `feature-switch-${request.target}`;
+  const endpoint = `/environments/${name}`;
+  const policy = await read(endpoint);
+  const reviewers = Array.isArray(policy?.protection_rules)
+    ? policy.protection_rules.filter((rule) => rule?.type === "required_reviewers") : [];
+  const reviewer = reviewers[0]?.reviewers?.[0];
+  check(policy?.name === name && policy.can_admins_bypass === false
+    && policy.deployment_branch_policy?.custom_branch_policies === true
+    && policy.deployment_branch_policy.protected_branches === false
+    && reviewers.length === 1 && Array.isArray(reviewers[0].reviewers) && reviewers[0].reviewers.length === 1
+    && reviewer?.type === "User" && reviewer.reviewer?.login === OWNER, "environment_protection_required");
+  const branches = await read(`${endpoint}/deployment-branch-policies`);
+  check(branches?.total_count === 1 && Array.isArray(branches.branch_policies) && branches.branch_policies.length === 1
+    && branches.branch_policies[0]?.type === "branch" && branches.branch_policies[0].name === "main",
+    "environment_branch_required");
+  check(/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? ""), "run_required");
+  const reviews = await read(`/actions/runs/${env.GITHUB_RUN_ID}/approvals`);
+  check(Array.isArray(reviews) && reviews.some((review) => review?.state === "approved"
+    && review.user?.login === OWNER && Array.isArray(review.environments)
+    && review.environments.some((e) => e?.name === name)), "owner_approval_required");
 }
 
 export function parseFeatureSwitchDbUrl(raw) {
@@ -222,6 +257,7 @@ export async function runFeatureSwitchCli(args = process.argv.slice(2), env = pr
     return out;
   }
 
+  await (deps.verifyOwnerApproval || verifyOwnerApproval)(request, undefined, env);
   let runTx = deps.runTx;
   let sql;
   if (!runTx) {

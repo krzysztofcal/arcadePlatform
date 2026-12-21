@@ -20,11 +20,29 @@ Rules:
 - **Restore unchanged**: `play_sales` gates checkout/status only; `action: "restore"` and `play-support-verify` for already purchased items remain active.
 - **No retry**: `.github/workflows/feature-switch.yml` and `scripts/ops/feature-switch.mjs` run one atomic transaction (`select ... for update`, `private.set_feature_switch`, readback of row + `private.feature_switch_history`) and fail closed on stale revision, no-op, or readback mismatch.
 
+## Rollout order (mandatory)
+
+Readers fail closed, so code that reads a switch must never run against a database without its row:
+
+1. Apply `20261221150000_runtime_switches_v2.sql` on **Stage before merging** this code (every Deploy Preview
+   uses Stage). Otherwise Preview leaderboard, public profiles and Stage sales answer as disabled.
+2. Apply the Production equivalent **before** the WWW Candidate/Publish that ships this code. Otherwise Production
+   XP leaderboard and Play sales turn off until the migration lands.
+3. Only then create the Environments below and use the workflow.
+
+## Reading the current state and revision
+
+The workflow needs the current `expected_revision`. Read it with
+`select name, enabled, revision, changed_at from private.feature_switches order by name;` (agents: Supabase
+read-only MCP for the target; OWNER: Supabase SQL editor), or take `after.revision` from the previous run summary.
+A wrong revision is harmless: the run stops with `stale_revision` and changes nothing.
+
 ## OWNER one-time Environment setup (Termux)
 
 Run once from Termux as `krzysztofcal` (no shell tracing). Use the **IPv4 Supabase Pooler** connection string for the database owner role (`postgres`) as `FEATURE_SWITCH_DB_URL` because `.github/workflows/feature-switch.yml` runs on `ubuntu-latest`.
 
-Before creating the Environments, confirm `main` is protected with code-owner review on `.github/workflows/feature-switch.yml` and `scripts/ops/feature-switch.mjs`.
+Use the **Session pooler** string (port 5432) from Supabase → Connect for each project. `main` stays protected by the
+existing ruleset (changes to the workflow and script need a reviewed PR).
 
 ```bash
 (
@@ -64,7 +82,7 @@ JSON
 
 ## Termux dispatch and approval
 
-Both `krzysztofcal` and `arcade-code-agent[bot]` may dispatch `feature-switch.yml` from `main`. Only `krzysztofcal` can approve `feature-switch-stage` or `feature-switch-production`.
+Both `krzysztofcal` and `arcade-code-agent[bot]` may dispatch `feature-switch.yml` from `main`. Only `krzysztofcal` can approve `feature-switch-stage` or `feature-switch-production`. Before any SQL, the apply step re-checks through the GitHub API that the Environment is protected exactly as below (single reviewer `krzysztofcal`, branch `main` only, no admin bypass) and that `krzysztofcal` approved this run; otherwise it stops with `environment_protection_required`, `environment_branch_required` or `owner_approval_required`.
 
 ### Dispatch (Termux)
 
