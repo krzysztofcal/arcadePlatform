@@ -1308,5 +1308,89 @@ class WwwRead(unittest.TestCase):
             with self.assertRaises(self.m.Refused):self.m.serve(self.m.VPS_READ,[],self.root)
 
 
+class ProductionPoker(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('poker', Path(__file__).parents[1] / 'infra/vps/poker-production.py')
+        self.p = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.p)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.p.RECEIPTS = directory.name
+        self.p.LOCK = Path(directory.name) / "lock"
+        self.p.LOCK.touch()
+        self.p.production_token = lambda: "synthetic"
+        self.p.command = lambda cmd, *args: "pid=42," if cmd == "/usr/bin/ss" else "42"
+        self.conn = patch.object(self.p.http.client, "HTTPConnection")
+        self.addCleanup(self.conn.stop)
+        self.factory = self.conn.start()
+        self.client = self.factory.return_value
+        self.client.sock.getsockname.return_value = ("127.0.0.1", 42000)
+        self.response = self.client.getresponse.return_value
+        self.response.status = 200
+
+    @staticmethod
+    def profile(target, tables=None):
+        return {"ok": True, "environment": "production",
+                "newHandsHold": {"configured": True, "active": False, "drain": False},
+                "continuous": {"maintenanceEnabled": target == 2, "desiredTableCount": target,
+                               "effectiveDesiredTableCount": target, "maxDesiredTableCount": 2,
+                               "supervisor": {"started": True, "lastError": None}, "tables": tables or []}}
+
+    def responses(self, *values):
+        self.response.read.side_effect = [json.dumps(v).encode() if isinstance(v, dict) else v for v in values]
+
+    def test_exact_transitions_and_pending_retirement(self):
+        table = {"lifecycleKind": "CONTINUOUS_BOT", "managedProfileKey": "CONTINUOUS_BOT_DEFAULT",
+                 "status": "OPEN", "humanParticipation": "none"}
+        for action, target, run in [("pause", 0, "101"), ("resume-two", 2, "102")]:
+            self.client.reset_mock()
+            tables = [] if target else [table]
+            self.responses(self.profile(2-target, tables),
+                           {"ok": True, "environment": "production", "operation": "set_desired_state",
+                            "effectiveDesiredTableCount": target, "profileChanged": True, "reconciliationResult": "ok"},
+                           self.profile(target, tables))
+            self.assertEqual(self.p.apply(action, run), (0, f"production profile_confirmed desired={target} convergence=unverified"))
+            self.factory.assert_called_with("127.0.0.1", 3000, timeout=5)
+            calls = self.client.request.call_args_list
+            self.assertEqual([c.args[0] for c in calls], ["GET", "POST", "GET"])
+            self.assertTrue(all(c.args[1] == "/internal/admin/poker-maintenance" for c in calls))
+            self.assertEqual(json.loads(calls[1].args[2]), {"operation": "set_desired_state", "actorUserId": self.p.ACTOR,
+                             "enabled": target == 2, "desiredTableCount": target, "requestId": "vps-admin-" + run})
+
+    def test_refuses_foreign_target_hold_human_and_stale_profile(self):
+        for field in ("environment", "hold", "human", "unexpected", "remaining"):
+            profile = self.profile(0 if field == "remaining" else 2)
+            if field == "environment":
+                profile["environment"] = "preview"
+            if field == "hold":
+                profile["newHandsHold"]["active"] = True
+            if field in ("human", "remaining"):
+                profile["continuous"]["tables"] = [{"lifecycleKind": "CONTINUOUS_BOT", "status": "OPEN",
+                    "managedProfileKey": "CONTINUOUS_BOT_DEFAULT", "humanParticipation": "present"}]
+            self.responses(profile)
+            with self.assertRaises(ValueError):
+                self.p.apply("resume-two" if field in ("remaining", "unexpected") else "pause", "103")
+        self.assertEqual([c.args[0] for c in self.client.request.call_args_list], ["GET"] * 5)
+
+    def test_wrong_listener_gets_no_request(self):
+        self.p.command = lambda cmd, *args: "pid=43," if cmd == "/usr/bin/ss" else "42"
+        with self.assertRaises(ValueError):
+            self.p.apply("pause", "104")
+        self.client.request.assert_not_called()
+
+    def test_unknown_post_or_wrong_readback_consumes_run(self):
+        for run, result in [("105", TimeoutError()), ("106", {"ok": True, "environment": "production",
+                "operation": "set_desired_state", "profileChanged": True, "effectiveDesiredTableCount": 0,
+                "reconciliationResult": "ok"})]:
+            self.client.reset_mock()
+            self.responses(self.profile(2), result, self.profile(2))
+            self.assertEqual(self.p.apply("pause", run), (1, "inspect_no_retry"))
+            self.responses(self.profile(2))
+            with self.assertRaises(FileExistsError):
+                self.p.apply("pause", run)
+            self.assertEqual([c.args[0] for c in self.client.request.call_args_list].count("POST"), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
