@@ -283,3 +283,11 @@ Follow the mandatory application-dialog rule in `AGENTS.md` for new and modified
 - Netlify flag inspection, change, restore, rebuild and readback: [Netlify Preview agent runbook](docs/netlify-preview-agent.md).
 - Stage account deletion window preparation and restore: [VPS Admin Runbook](docs/vps-admin-operations.md#stage-account-deletion-window-1385).
 - Authorization and coordinator/worker roles are defined in [AGENTS.md](AGENTS.md).
+
+## Runtime feature switches (#1324)
+
+- Cached allowlisted reader (`createFeatureSwitches`, `featureSwitches`, `createPhotoSwitch`, `tablePhotosEnabled`): `netlify/functions/_shared/feature-switches.mjs`.
+- Gated endpoints: `netlify/functions/poker-table-photo.mjs`, `netlify/functions/profile-public.mjs`, `netlify/functions/xp-leaderboard.mjs`, `netlify/functions/xp-leaderboard-me.mjs`, `netlify/functions/_shared/play-support-stage-client.mjs`.
+- Atomic CLI & workflow: `scripts/ops/feature-switch.mjs`, `.github/workflows/feature-switch.yml`.
+- Migrations: `supabase/migrations/20261217010000_runtime_switches.sql`, `supabase/migrations/20261221150000_runtime_switches_v2.sql`.
+- Runbook & OWNER setup: [docs/runtime-feature-switches.md](docs/runtime-feature-switches.md).

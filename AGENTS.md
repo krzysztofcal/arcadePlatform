@@ -26,6 +26,7 @@ This is a real-time gaming platform (poker + arcade), not a typical CRUD app.
 - **WWW Production Release**: `Create WWW Candidate` by OWNER or, after T007 activation, `arcade-code-agent[bot]` only following explicit OWNER conversation GO; `Publish WWW Production` stays OWNER-only with `www-production` approval. See [WWW release SOP](docs/www-production-release.md). Both reuse `scripts/www-production-release.mjs`; the existing OWNER manual procedure remains until validated cutover.
 - **VPS Admin Operations**: `.github/workflows/vps-admin-operation.yml` (helper catalog, OWNER approval in `vps-admin`).
 - **DB Stage Migrations**: `.github/workflows/db-stage-apply-pr.yml` (wymaga jawnego `workflow_dispatch` z `main`, operacja `apply` uruchamiana przez OWNERA dla dokładnego zatwierdzonego `sourceSha` i zestawu migracji w środowisku `stage-automation`).
+- **Runtime Feature Switches**: `.github/workflows/feature-switch.yml` (`workflow_dispatch` from `main`, allowlisted switches only, OWNER approval in `feature-switch-stage` or `feature-switch-production`). See [runtime feature switches runbook](docs/runtime-feature-switches.md).
 - **Release Record**: [registry procedure](docs/release-records.md). Publication requires direct OWNER dispatch, the verified OWNER WWW chain or an App WS request approved by the OWNER on that specific record run. Recording never deploys.
 - **Android / Google Play**: Separate publishing track with independent review and signing.
   - **Android Release (#1560)**: `.github/workflows/android-release-aab.yml` builds, signs and, with input `track` = `internal` or `alpha` plus `previousVersionCode`, uploads this run's signed bundle after one OWNER approval of `google-play-production-internal`. The request is built from the run itself. The agent dispatches only after OWNER GO and reports the run with the Termux approval one-liner. `track: none` builds and signs only. `.github/workflows/google-play-production-internal.yml` stays available to upload an already signed bundle from an earlier run.
@@ -117,6 +118,9 @@ ANTIGRAVITY_DELEGATION: enabled
 5. **Logging**
    - NEVER use `console.log`
    - ALWAYS use `klog(...)`
+
+6. **New user-facing features**
+   - Every new user-facing feature ships behind a runtime switch, default off on Production.
 
 ---
 

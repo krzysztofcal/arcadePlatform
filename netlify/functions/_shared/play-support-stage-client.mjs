@@ -74,13 +74,23 @@ async function readIntent(request) {
 
 export function createPlaySupportClientEntry(path, route, {
   target = build, env = process.env, connect = postgres, verifyJwt = verifyRemoteJwt,
-  createRuntime, getRedis, allowSubmission, increment, verifyLimit = 10, intentLimit = 20, restoreLimit = 10, now = Date.now
+  createRuntime, getRedis, allowSubmission, increment, verifyLimit = 10, intentLimit = 20, restoreLimit = 10, now = Date.now,
+  playSalesEnabled
 } = {}) {
   let checkout;
   let verification;
   let runtime;
   let canCheckout;
   let recoveryHealthy;
+  const isPlaySalesOn = async () => {
+    try {
+      if (playSalesEnabled) return await playSalesEnabled() === true;
+      const { featureSwitches } = await import('./feature-switches.mjs');
+      return await featureSwitches.isEnabled('play_sales') === true;
+    } catch {
+      return false;
+    }
+  };
   const stageHeartbeat = target.context === 'deploy-preview' ? createStageRecoveryHeartbeat(target, env, { getRedis }) : null;
   const prodHeartbeat = target.context === 'production' ? createProductionRecoveryHeartbeat(target, env, { getRedis, now }) : null;
   const prodSalesAllowed = target.context === 'production' ? createProductionSalesStop(env, { getRedis }) : null;
@@ -131,13 +141,13 @@ export function createPlaySupportClientEntry(path, route, {
             return reply(429);
           }
         } else {
-          if (isStage && (env.PLAY_SUPPORT_STAGE_SALES_ENABLED !== '1' || !testAccounts.has(actor))) {
+          if (isStage && (env.PLAY_SUPPORT_STAGE_SALES_ENABLED !== '1' || !testAccounts.has(actor) || !await isPlaySalesOn())) {
             return input.action === 'status'
               ? Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers })
               : reply(403);
           }
           // The emergency stop is read once, before the limiter, so a stopped sale always answers SALES_DISABLED.
-          if (isProduction && (env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED !== '1' || await prodSalesAllowed() !== true)) {
+          if (isProduction && (env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED !== '1' || await prodSalesAllowed() !== true || !await isPlaySalesOn())) {
             return Response.json({ outcome: 'SALES_DISABLED' }, { status: 403, headers });
           }
           if (isProduction && await intentLimiter(actor) !== true) {
@@ -160,8 +170,8 @@ export function createPlaySupportClientEntry(path, route, {
         };
         recoveryHealthy = isStage ? stageHeartbeat.healthy : prodHeartbeat.healthy;
         canCheckout = isStage
-          ? () => runtime.store.stageCheckoutSafe()
-          : async () => env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1' && await runtime.store.stageCheckoutSafe();
+          ? async () => env.PLAY_SUPPORT_STAGE_SALES_ENABLED === '1' && await isPlaySalesOn() && await runtime.store.stageCheckoutSafe()
+          : async () => env.PLAY_SUPPORT_PRODUCTION_SALES_ENABLED === '1' && await isPlaySalesOn() && await runtime.store.stageCheckoutSafe();
         const verifyGuard = allowSubmission ?? (isStage
           ? async () => true
           : (_req, binding) => playSupportBinding.test(binding ?? '') && verifyLimiter(binding));

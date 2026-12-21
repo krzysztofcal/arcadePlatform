@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { featureSwitches } from "./_shared/feature-switches.mjs";
 import { xpStoreUnavailableResponse, atomicRateLimitIncr, getUserXpTotalStrict } from "./_shared/store-upstash.mjs";
 import { baseHeaders, corsHeaders, extractBearerToken, verifySupabaseJwt, klog } from "./_shared/supabase-admin.mjs";
 import { findPublicProfile, publicProfile } from "./_shared/user-profile.mjs";
@@ -52,6 +53,7 @@ function createProfilePublicHandler(deps = {}) {
   const getPublicXp = deps.getUserXpTotal || getUserXpTotalStrict;
   const attachPhotos = deps.attachPublishedPhotos || attachPublishedPhotos;
   const readAchievements = deps.readPublicAchievements || readPublicAchievements;
+  const publicProfilesSwitch = deps.publicProfilesSwitch || (() => featureSwitches.isEnabled("public_profiles"));
   return async function handler(event) {
     const origin = event.headers?.origin || event.headers?.Origin;
     const cors = profileCors(origin);
@@ -66,6 +68,9 @@ function createProfilePublicHandler(deps = {}) {
       if (!publicProfilesEnabled(env, event)) return json(404, cors, { error: "not_found" });
       const unavailable = xpStoreUnavailableResponse(cors);
       if (unavailable) return unavailable;
+      let switchOn = false;
+      try { switchOn = await publicProfilesSwitch() === true; } catch { switchOn = false; }
+      if (!switchOn) return json(404, cors, { error: "not_found" });
       if (!await allowRead(event)) return json(429, cors, { error: "rate_limit_exceeded" });
       const [profile] = await attachPhotos([await findProfile(event.queryStringParameters?.handle)], { viewerId: auth.userId });
       if (!profile || profile.publicProfileBlocked === true) return json(404, { ...cors, "cache-control": "no-store" }, { error: "not_found" });

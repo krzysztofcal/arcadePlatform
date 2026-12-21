@@ -509,3 +509,8 @@ than retrying indefinitely.
 - Attempt 1, agy 1.6.1 implementation (T001–T009), on the critical path. CLI wall time 11 min (measured). Result accepted, partial: first pass usable; all targeted tests and migration checks passed.
 - Coordinator rework (measured in diff): server character resolution aligned with the client (resolve over all seated bots, then keep participants) plus a test; seasonal seat hat suppressed on character seats (found only via coordinator screenshots). No test assertions were removed.
 - Worker tokens (CLI-reported): input 423,558, output 91,190, thinking 41,243 (included in total), total 514,748, cache read 19,471,996. Coordinator tokens unknown; coordinator preparation/verification about 35 min (estimate). Net savings unmeasured.
+
+### 2026-12-21 · #1324 runtime feature switches v2 · Claude Code coordinator
+- Attempt 1, agy 1.6.1 implementation (T001–T006), on the critical path. CLI wall time 9 min (measured). Accepted, partial: first pass usable; targeted tests (98) and actionlint passed; existing tests only gained injected `switch=true` dependencies, no assertions changed.
+- Coordinator rework (measured in diff): OWNER approval and Environment protection verified through the GitHub API before any SQL (pattern from DB Stage Apply) with tests; runbook rollout order, revision lookup and Session pooler note.
+- Worker tokens (CLI-reported): input 687,737, output 73,030, thinking 39,674 (included in total), total 760,767, cache read 9,884,079. Coordinator tokens unknown; coordinator verification about 30 min (estimate). Net savings unmeasured.
