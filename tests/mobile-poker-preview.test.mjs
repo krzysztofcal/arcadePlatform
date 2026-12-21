@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { waitForPreview, needsApk, findCompatibleApk } from '../mobile/poker/preview-preflight.mjs';
+import { waitForPreview, needsApk, findCompatibleApk, supersededPullRequest } from '../mobile/poker/preview-preflight.mjs';
 const repository='krzysztofcal/arcadePlatform',sourceSha='a'.repeat(40),prNumber=1160,origin='https://deploy-preview-1160--playkcswh.netlify.app';
 function fixture({states=['pending','success'],head=sourceSha,deployPatch={},buildPatch={}}={}) {
   let statusReads=0,time=0,prReads=0;
@@ -60,4 +60,20 @@ test('uncertain or foreign artifact provenance never permits skipping compilatio
   for(const patch of [{pull_requests:[{number:1155}]},{head_branch:'other'},{head_repository:{full_name:'foreign/repo'}}])assert.equal(await findCompatibleApk(artifactFixture({runPatch:patch})),null);
   for(const patch of [{status:'diverged'},{total_commits:251},{files:null},{merge_base_commit:{sha:'c'.repeat(40)}}])assert.equal(await findCompatibleApk(artifactFixture({comparisonPatch:patch})),null);
   assert.equal(await findCompatibleApk({...artifactFixture(),fetch:async()=>{throw new Error('synthetic API failure');}}),null);
+});
+
+test('a superseded pull_request run is skipped; every other failure stays fail-closed', async () => {
+  const sha = 'a'.repeat(40), repo = 'krzysztofcal/arcadePlatform';
+  const pr = (patch) => async () => ({ ok: true, json: async () => ({ state: 'open', draft: true, head: { sha, repo: { full_name: repo } }, ...patch }) });
+  const base = { eventName: 'pull_request', verify: false, error: new Error('source_pr_changed'), repository: repo, prNumber: 1638, sourceSha: sha, token: 't' };
+  assert.equal(await supersededPullRequest({ ...base, fetch: pr({ draft: false }) }), true);
+  assert.equal(await supersededPullRequest({ ...base, fetch: pr({ state: 'closed' }) }), true);
+  assert.equal(await supersededPullRequest({ ...base, fetch: pr({ head: { sha: 'b'.repeat(40), repo: { full_name: repo } } }) }), true);
+  assert.equal(await supersededPullRequest({ ...base, fetch: pr({}) }), false, 'still the same Draft HEAD: a real failure');
+  assert.equal(await supersededPullRequest({ ...base, fetch: pr({ draft: false, head: { sha, repo: { full_name: 'fork/repo' } } }) }), false);
+  assert.equal(await supersededPullRequest({ ...base, eventName: 'workflow_dispatch', fetch: pr({ draft: false }) }), false);
+  assert.equal(await supersededPullRequest({ ...base, verify: true, fetch: pr({ draft: false }) }), false);
+  assert.equal(await supersededPullRequest({ ...base, error: new Error('preview_timeout'), fetch: pr({ draft: false }) }), false);
+  assert.equal(await supersededPullRequest({ ...base, fetch: async () => ({ ok: false }) }), false);
+  assert.equal(await supersededPullRequest({ ...base, fetch: async () => { throw new Error('network'); } }), false);
 });

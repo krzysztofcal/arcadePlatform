@@ -236,9 +236,13 @@ test('hides account A chips during a direct signed-in switch to account B', asyn
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ balance }) });
   });
 
+  // The cached 896 renders before request 1 answers; a refresh asked for while it is still in flight joins it
+  // by design, so wait for its answer before triggering request 2 (otherwise flaky on slower browsers).
+  const firstBalance = page.waitForResponse('**/.netlify/functions/chips-balance');
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   const amount = page.locator('#chipBadgeAmount');
   await expect(amount).toHaveText('896');
+  await firstBalance;
   await page.evaluate(() => {
     window.__chipBalanceEvents = [];
     document.addEventListener('chips:balance', (event) => window.__chipBalanceEvents.push(event.detail && event.detail.balance));

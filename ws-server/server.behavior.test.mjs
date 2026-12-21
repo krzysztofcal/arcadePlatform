@@ -8270,7 +8270,8 @@ test("optimistic conflict restore to settled state still schedules delayed rollo
     const deadline = Date.now() + 3000;
     for (;;) {
       const row = (await readPersistedFile(filePath)).tables[tableId].stateRow;
-      if (row.version > nextVersion) break;
+      // A later version alone can still be the settled hand (e.g. the reveal write); wait for the next hand.
+      if (row.version > nextVersion && row.state?.handId && row.state.handId !== handId) break;
       if (Date.now() >= deadline) {
         assert.fail(`Rollover stalled at phase=${row.state.phase}, version=${row.version}, hand=${row.state.handId}`);
       }

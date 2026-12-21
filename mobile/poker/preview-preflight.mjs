@@ -111,7 +111,29 @@ async function main(){
   }
   process.stdout.write(`[klog] mobile_preview_verified ${JSON.stringify({prNumber,sourceSha,deployId:binding.netlify.deployId,waitMs:binding.waitMs})}\n`);
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(error=>{
+// A pull_request run whose PR is no longer a same-repository Draft at this HEAD (marked ready, closed or a newer
+// push) is superseded: nothing was built, so finish without a failure. The newer run or the Draft workflow covers it.
+// Manual dispatches and the post-build --verify step stay fail-closed.
+export async function supersededPullRequest({eventName,verify,error,repository,prNumber,sourceSha,token,fetch=globalThis.fetch}){
+  if(eventName!=='pull_request'||verify||error?.message!=='source_pr_changed'||!token||repository!==repositoryName)return false;
+  if(!Number.isSafeInteger(prNumber)||prNumber<1||!/^[a-f0-9]{40}$/.test(sourceSha||''))return false;
+  try{
+    const r=await fetch(`https://api.github.com/repos/${repository}/pulls/${prNumber}`,{headers:{Authorization:`Bearer ${token}`,Accept:'application/vnd.github+json'},redirect:'error',signal:AbortSignal.timeout(15000)});
+    if(!r.ok)return false;
+    const pr=await r.json();
+    if(pr.head?.repo?.full_name!==repository)return false;
+    return pr.state!=='open'||!pr.draft||pr.head.sha!==sourceSha;
+  }catch{return false;}
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href)main().catch(async error=>{
   const safe=/^(source_pr_changed|preview_[a-z_]+|preflight_http_[0-9]+)$/.test(error.message)?error.message:'preview_verification_failed';
+  const prNumber=Number(process.env.PR_NUMBER),sourceSha=process.env.SOURCE_SHA;
+  if(await supersededPullRequest({eventName:process.env.GITHUB_EVENT_NAME,verify:process.argv.includes('--verify'),error,repository:process.env.GITHUB_REPOSITORY,prNumber,sourceSha,token:process.env.GITHUB_TOKEN})){
+    await fs.appendFile(process.env.GITHUB_OUTPUT,'build=false\n');
+    await fs.appendFile(process.env.GITHUB_STEP_SUMMARY,`APK NOT BUILT: PR #${prNumber} is no longer a Draft at ${sourceSha} (ready for review, closed or a newer push). Superseded run, no artifact.\n`);
+    process.stdout.write(`[klog] mobile_preview_superseded ${JSON.stringify({prNumber,sourceSha})}\n`);
+    return;
+  }
   process.stderr.write(`[klog] mobile_preview_not_built ${safe}\n`);process.exitCode=1;
 });
