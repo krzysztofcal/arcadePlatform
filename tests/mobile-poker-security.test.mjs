@@ -225,14 +225,29 @@ test('production native PKCE callback uses HTTPS App Link, rejects Stage scheme,
   const dupProviderOAuth2 = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=github&provider=google&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
   await assert.rejects(() => window.MobilePoker.openOAuth(dupProviderOAuth2), /google_failed/);
 
+  // openOAuth rejects unsupported provider and mismatched github redirect/origin
+  const facebookOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=facebook&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
+  await assert.rejects(() => window.MobilePoker.openOAuth(facebookOAuth), /google_failed/);
+
+  const stageGithubOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('arcadepoker-stage://auth/callback')}`;
+  await assert.rejects(() => window.MobilePoker.openOAuth(stageGithubOAuth), /google_failed/);
+
+  const wrongOriginGithubOAuth = `https://krydukthwdvccggbyjfw.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
+  await assert.rejects(() => window.MobilePoker.openOAuth(wrongOriginGithubOAuth), /google_failed/);
+
   // browser.open was never called for any rejected OAuth URL
   assert.equal(openedUrls.length, 0);
 
-  // openOAuth succeeds with single correct URL
+  // openOAuth succeeds with single correct URL (google and github)
   const validOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
   await window.MobilePoker.openOAuth(validOAuth);
   assert.equal(openedUrls.length, 1);
   assert.equal(openedUrls[0], validOAuth);
+
+  const validGithubOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
+  await window.MobilePoker.openOAuth(validGithubOAuth);
+  assert.equal(openedUrls.length, 2);
+  assert.equal(openedUrls[1], validGithubOAuth);
 
   // HTTPS callback exchanges code
   const prodSecretCode = 'prod-auth-code-12345';

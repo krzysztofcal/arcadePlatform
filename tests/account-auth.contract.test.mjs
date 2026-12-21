@@ -77,9 +77,9 @@ test("type=recovery URL without a PASSWORD_RECOVERY event does not lock the acco
   assert.equal((await window.SupabaseAuth.getCurrentUser())?.id, user.id);
 });
 
-async function googleHarness({ enabled = true, hash = '', providerEnabled = true, redirectUrl, protocol = 'https:', clientMode = 'ready', sessionPromise } = {}) {
+async function googleHarness({ enabled = true, hash = '', providerEnabled = true, githubEnabled = false, fetchOk = true, redirectUrl, protocol = 'https:', clientMode = 'ready', sessionPromise, mobilePoker } = {}) {
   const source = await read('js/auth/supabaseClient.js');
-  const calls = { oauth: [], navigation: [], history: [], logs: [] };
+  const calls = { oauth: [], navigation: [], history: [], logs: [], fetchCount: 0, mobileOAuth: [] };
   const document = { readyState: 'loading', addEventListener() {} };
   const window = {
     location: { origin: 'https://arcade.test', protocol, pathname: '/account.html', search: '?next=https://evil.test', hash,
@@ -91,14 +91,23 @@ async function googleHarness({ enabled = true, hash = '', providerEnabled = true
       getSession: () => sessionPromise || Promise.resolve({ data: { session: { user: { id: 'private-user', email: 'private@example.com' }, expires_at: 123 } } }),
       signInWithPassword: async () => ({ data: { session: { user: { id: 'password-user' } } }, error: null }),
       signOut: async () => ({ error: null }),
-      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { url: redirectUrl || 'https://stage.supabase.co/auth/v1/authorize?provider=google' } }; },
+      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { url: redirectUrl || `https://stage.supabase.co/auth/v1/authorize?provider=${options.provider}` } }; },
     } }) },
   };
+  if (mobilePoker) {
+    window.MobilePoker = {
+      openOAuth: async (url) => { calls.mobileOAuth.push(url); },
+      ...mobilePoker,
+    };
+  }
   if (clientMode === 'missing') delete window.supabase;
   if (clientMode === 'throws') window.supabase.createClient = () => { throw new Error('SDK failed'); };
   if (clientMode === 'broken') window.supabase.createClient = () => ({ auth: {} });
   if (clientMode === 'session-throws') window.supabase.createClient = () => ({ auth: { getSession() { throw new Error('private SDK error'); } } });
-  const fetch = async () => ({ ok: true, json: async () => ({ external: { google: providerEnabled } }) });
+  const fetch = async () => {
+    calls.fetchCount += 1;
+    return { ok: fetchOk, json: async () => ({ external: { google: providerEnabled, github: githubEnabled } }) };
+  };
   vm.runInNewContext(source, { window, document, Promise, URL, URLSearchParams, fetch, console });
   document.readyState = 'complete';
   return { auth: window.SupabaseAuth, calls, window, document };
@@ -127,6 +136,63 @@ test('Unconfigured Google and unsafe authorize URL fail closed without navigatio
     await assert.rejects(auth.signInWithGoogle());
     assert.equal(calls.navigation.length, 0);
   }
+});
+
+test('GitHub login caches settings and rejects github_unavailable when disabled', async () => {
+  const { auth, calls } = await googleHarness({ enabled: false, githubEnabled: false });
+  assert.equal(await auth.isGithubEnabled(), false);
+  assert.equal(await auth.isGithubEnabled(), false);
+  assert.equal(calls.fetchCount, 1);
+  await assert.rejects(auth.signInWithGithub(), /github_unavailable/);
+  assert.equal(calls.oauth.length, 0);
+  assert.equal(calls.navigation.length, 0);
+});
+
+test('GitHub redirects only to fixed same-origin account page and uses openOAuth on APK', async () => {
+  const { auth, calls } = await googleHarness({ enabled: false, githubEnabled: true });
+  assert.equal(await auth.isGithubEnabled(), true);
+  await auth.signInWithGithub();
+  assert.equal(calls.fetchCount, 1);
+  assert.equal(calls.oauth[0].provider, 'github');
+  assert.equal(calls.oauth[0].options.redirectTo, 'https://arcade.test/account.html');
+  assert.equal(calls.oauth[0].options.scopes, 'read:user user:email');
+  assert.equal(calls.oauth[0].options.skipBrowserRedirect, true);
+  assert.equal(calls.navigation.length, 1);
+
+  const apk = await googleHarness({
+    enabled: false,
+    githubEnabled: true,
+    mobilePoker: { nativeGoogle: true, redirectTo: 'https://play.kcswh.pl/app/auth/callback' },
+  });
+  await apk.auth.signInWithGithub();
+  assert.equal(apk.calls.oauth[0].options.redirectTo, 'https://play.kcswh.pl/app/auth/callback');
+  assert.equal(apk.calls.mobileOAuth.length, 1);
+  assert.equal(apk.calls.navigation.length, 0);
+});
+
+test('Tampered GitHub authorize URL and settings errors fail closed without navigation', async () => {
+  for (const [config, pattern] of [
+    [{ githubEnabled: true, redirectUrl: 'https://evil.test/auth/v1/authorize?provider=github' }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: 'https://stage.supabase.co/auth/v1/other?provider=github' }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: 'https://stage.supabase.co/auth/v1/authorize?provider=google' }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: 'https://stage.supabase.co/auth/v1/authorize?provider=github&provider=google' }, /github_failed/],
+    [{ githubEnabled: true, protocol: 'file:' }, /github_unavailable/],
+    [{ githubEnabled: true, fetchOk: false }, /github_failed/],
+  ]) {
+    const { auth, calls } = await googleHarness(config);
+    await assert.rejects(auth.signInWithGithub(), pattern);
+    assert.equal(calls.navigation.length, 0);
+    assert.equal(calls.mobileOAuth.length, 0);
+  }
+});
+
+test('Account GitHub button contract matches placement and PL/EN i18n keys', async () => {
+  const [html, i18n] = await Promise.all([read('account.html'), read('js/i18n.js')]);
+  assert.ok(html.indexOf('id="googleSignInButton"') < html.indexOf('id="githubSignInButton"'));
+  assert.ok(html.indexOf('id="githubSignInButton"') < html.indexOf('id="googleSignInDivider"'));
+  assert.match(html, /id="githubSignInButton"[^>]*aria-describedby="googleProfileNotice"[^>]*hidden/);
+  assert.match(html, /data-i18n="continueWithGithub">Continue with GitHub</);
+  assert.match(i18n, /continueWithGithub:\s*\{\s*en:\s*'Continue with GitHub',\s*pl:\s*'Kontynuuj przez GitHub'/);
 });
 
 test('OAuth callback errors are controlled and scrubbed without logging provider text', async () => {
