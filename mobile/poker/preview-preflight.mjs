@@ -121,8 +121,9 @@ export async function supersededPullRequest({eventName,verify,error,repository,p
     const r=await fetch(`https://api.github.com/repos/${repository}/pulls/${prNumber}`,{headers:{Authorization:`Bearer ${token}`,Accept:'application/vnd.github+json'},redirect:'error',signal:AbortSignal.timeout(15000)});
     if(!r.ok)return false;
     const pr=await r.json();
-    if(pr.head?.repo?.full_name!==repository)return false;
-    return pr.state!=='open'||!pr.draft||pr.head.sha!==sourceSha;
+    // Only a complete, well-formed answer may turn a failure into a skip.
+    if(pr?.head?.repo?.full_name!==repository||!['open','closed'].includes(pr.state)||typeof pr.draft!=='boolean'||!/^[a-f0-9]{40}$/.test(pr.head.sha||''))return false;
+    return pr.state==='closed'||pr.draft===false||pr.head.sha!==sourceSha;
   }catch{return false;}
 }
 

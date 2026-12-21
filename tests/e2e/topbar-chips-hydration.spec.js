@@ -236,19 +236,20 @@ test('hides account A chips during a direct signed-in switch to account B', asyn
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ balance }) });
   });
 
-  // The cached 896 renders before request 1 answers; a refresh asked for while it is still in flight joins it
-  // by design, so wait for its answer before triggering request 2 (otherwise flaky on slower browsers).
-  const firstBalance = page.waitForResponse('**/.netlify/functions/chips-balance');
   await page.goto('/', { waitUntil: 'domcontentloaded' });
   const amount = page.locator('#chipBadgeAmount');
   await expect(amount).toHaveText('896');
-  await firstBalance;
   await page.evaluate(() => {
     window.__chipBalanceEvents = [];
     document.addEventListener('chips:balance', (event) => window.__chipBalanceEvents.push(event.detail && event.detail.balance));
   });
-  await page.evaluate(() => document.dispatchEvent(new CustomEvent('chips:tx-complete', { detail: { ok: true } })));
-  await expect.poll(() => requests).toBe(2);
+  // The cached 896 renders before request 1 answers, and a refresh asked for while a request is in flight joins it
+  // by design. Repeat the event until request 2 starts; it then waits on lateAGate, so later events join it and the
+  // count cannot run ahead (otherwise flaky on slower browsers).
+  await expect.poll(async () => {
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('chips:tx-complete', { detail: { ok: true } })));
+    return requests;
+  }).toBe(2);
 
   await page.evaluate(() => window.__switchAuthUser('chips-user-b'));
   await expect.poll(() => requests).toBe(3);
