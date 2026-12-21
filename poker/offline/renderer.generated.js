@@ -6006,7 +6006,8 @@
         if (initialsNode) initialsNode.textContent = initials(getDisplayName(seat));
       }
       updateSeatTurnClock(avatar, active ? getTurnClockState() : null);
-      if (seat && window.ArcadeSeasonal && typeof window.ArcadeSeasonal.isChristmas === 'function' && window.ArcadeSeasonal.isChristmas()){
+      // #1635: Christmas characters already wear their own headgear (Santa hat, antlers, elf hat).
+      if (seat && !seat.christmas && window.ArcadeSeasonal && typeof window.ArcadeSeasonal.isChristmas === 'function' && window.ArcadeSeasonal.isChristmas()){
         var seatHat = document.createElement('span');
         seatHat.className = 'xmas-seat-hat';
         seatHat.setAttribute('aria-hidden', 'true');
