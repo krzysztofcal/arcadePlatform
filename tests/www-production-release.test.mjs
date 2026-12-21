@@ -247,7 +247,7 @@ test('release manifest: evidence must prove exactly the running release', () => 
   }
 });
 
-test('release manifest: the previous record is trusted only as the owner\'s own immutable Release Record publication', () => {
+test('release manifest: direct OWNER records and OWNER-approved WS requests require immutable workflow publication', () => {
   const manifest = { schema: 1, tag: 'release-20261104-7', recordedBy: { actor: 'krzysztofcal', triggeringActor: 'krzysztofcal', runId: '41800000007' }, components: {} };
   const bot = { login: 'github-actions[bot]' };
   const release = (over = {}) => ({ tag_name: 'release-20261104-7', draft: false, prerelease: false, immutable: true, author: bot, assets: [{ name: 'release-manifest.json', uploader: bot }], ...over });
@@ -275,7 +275,24 @@ test('release manifest: the previous record is trusted only as the owner\'s own 
     ['run missing', null, jobs()],
   ]) assert.throws(() => previousRecord(manifest, release(), r, j, 'krzysztofcal'), /previous_record_not_owner_published/, label);
 
-  // The CLI applies the check before building: a previous record published by the agent blocks the next one.
+  const agent = 'arcade-code-agent[bot]';
+  const appRun = run({ run_attempt: 1, actor: { login: agent }, triggering_actor: { login: agent } });
+  const appManifest = buildManifest({ component: 'ws', tag: manifest.tag, recordedAt: 't',
+    evidence: wsEvidence(wsRun(), wsJobs(), wsReceipt(), current),
+    recordedBy: { ...manifest.recordedBy, actor: agent, triggeringActor: agent } });
+  const appJobs = { jobs: [...jobs().jobs, { name: 'Approve WS record 41700000001', conclusion: 'success' }] };
+  const approved = { reviews: [{ user: { login: 'krzysztofcal' }, state: 'approved', environments: [{ name: 'ws-production' }] }] };
+  const verifyApp = (m = appManifest, r = appRun, j = appJobs, a = approved) => previousRecord(m, release(), r, j, 'krzysztofcal', a);
+  assert.equal(verifyApp(), appManifest);
+  assert.throws(() => verifyApp(undefined, undefined, undefined, null), /previous_ws_approval/);
+  assert.throws(() => verifyApp({ ...appManifest, changed: 'www' }), /previous_ws_approval/);
+  assert.throws(() => verifyApp({ ...appManifest, components: { ws: { ...appManifest.components.ws, deployRunId: '23' } } }), /previous_ws_approval/);
+  assert.throws(() => verifyApp(undefined, { ...appRun, run_attempt: 2 }), /previous_ws_approval/);
+  assert.throws(() => verifyApp(undefined, { ...appRun, triggering_actor: run().actor }), /previous_record_not_owner/);
+  for (const job of appJobs.jobs) {
+    assert.throws(() => verifyApp(undefined, undefined, { jobs: appJobs.jobs.filter(other => other !== job) }));
+  }
+  // The CLI rejects releases created directly by the App, even when it may request a WS record.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-record-'));
   const file = (name, value) => { fs.writeFileSync(path.join(dir, name), JSON.stringify(value)); return path.join(dir, name); };
   const env = { PATH: process.env.PATH, GITHUB_RUN_ID: '41800000009', GITHUB_RUN_NUMBER: '9', GITHUB_REPOSITORY_OWNER: 'krzysztofcal', GITHUB_ACTOR: 'krzysztofcal', GITHUB_TRIGGERING_ACTOR: 'krzysztofcal',
@@ -293,9 +310,14 @@ test('release record workflow publishes one manifest asset and cannot reach any 
   assert.doesNotMatch(workflow, /^  (push|pull_request|pull_request_target|schedule|workflow_run|release):/m);
   assert.match(workflow, /^permissions: \{\}$/m);
   assert.match(workflow, /persist-credentials: false/);
-  assert.doesNotMatch(workflow, /secrets\.|environment:|appleboy|ssh|netlify-cli|netlify deploy --|api\.netlify\.com|workflow run|gh workflow|systemctl|arcade-ws-restart-gate|stage-db|play-console|fastlane/i);
+  const approval = workflow.split('\n  ws_approval:\n')[1].split('\n  record:\n')[0];
+  assert.match(approval, /needs: ws_request/);
+  assert.match(approval, /permissions: \{\}\n    environment:\n      name: ws-production\n      deployment: false/);
+  assert.equal(approval.split('    steps:\n')[1].trim(), '- run: echo "WS release record only. No deployment."');
+  assert.doesNotMatch(workflow.replace(approval, ''), /environment:/);
+  assert.doesNotMatch(workflow, /secrets\.|appleboy|ssh|netlify-cli|netlify deploy --|api\.netlify\.com|workflow run|gh workflow|systemctl|arcade-ws-restart-gate|stage-db|play-console|fastlane/i);
   assert.match(workflow, /default: false/);
-  // Dry run (owner or agent) is read-only; only the owner's own publish=true dispatch reaches contents: write.
+  // Dry runs are read-only. App publication needs a successful record job and its WS-specific authorization.
   const record = workflow.slice(workflow.indexOf('\n  record:\n'), workflow.indexOf('\n  publish:\n'));
   const publish = workflow.slice(workflow.indexOf('\n  publish:\n'));
   assert.match(record, /    permissions:\n      contents: read\n      actions: read\n/);
@@ -304,12 +326,24 @@ test('release record workflow publishes one manifest asset and cannot reach any 
   assert.match(publish, /    permissions:\n      contents: write\n    steps:/);
   assert.equal((workflow.replace(/^\s*#.*$/gm, '').match(/contents: write/g) || []).length, 1);
   const publishIf = publish.match(/\n    if: \$\{\{ (.+) \}\}\n/)[1];
-  const publishes = ({ actor, triggeringActor = actor, flag = true }) => Function(`return (${publishIf.replaceAll('inputs.publish', String(flag)).replaceAll('github.event_name', '"workflow_dispatch"').replaceAll('github.ref', '"refs/heads/main"').replaceAll('github.triggering_actor', JSON.stringify(triggeringActor)).replaceAll('github.actor', JSON.stringify(actor)).replaceAll('github.repository_owner', '"krzysztofcal"').replaceAll("'", '"').replaceAll(' == ', ' === ')});`)();
+  const publishes = ({ actor, triggeringActor = actor, flag = true, component = 'ws', approval = '', result = 'success', attempt = 1 }) =>
+    runInNewContext(publishIf, { cancelled: () => false, needs: { record: { result, outputs: { approved_ws: approval } } },
+      inputs: { publish: flag, component }, github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main',
+        actor, triggering_actor: triggeringActor, repository_owner: 'krzysztofcal', run_attempt: attempt } });
   assert.equal(publishes({ actor: 'krzysztofcal' }), true);
   assert.equal(publishes({ actor: 'krzysztofcal', flag: false }), false, 'dry run never publishes');
   assert.equal(publishes({ actor: 'release-agent[bot]' }), false, 'the release agent never publishes');
   assert.equal(publishes({ actor: 'krzysztofcal', triggeringActor: 'release-agent[bot]' }), false, 'an agent re-run of an owner run never publishes');
-  assert.match(record, /\[\[ "\$PUBLISH" != true \|\| "\$OWNER_RUN" == true \]\]/, 'an agent publish request fails instead of silently skipping');
+  const app = { actor: 'arcade-code-agent[bot]', approval: 'true' };
+  assert.equal(publishes(app), true);
+  for (const change of [{ component: 'www' }, { component: 'android' }, { result: 'skipped' }, { result: 'failure' },
+    { attempt: 2 }, { approval: '' }, { flag: false }, { actor: 'different[bot]' }, { triggeringActor: 'krzysztofcal' }]) {
+    assert.equal(publishes({ ...app, ...change }), false);
+  }
+  assert.match(record, /needs: ws_approval/);
+  assert.match(record, /needs.ws_approval.result/);
+  assert.match(record, /steps.request.outputs.approved_ws/);
+  assert.match(record, /actions\/runs\/\$PREVIOUS_RUN_ID\/approvals/);
   assert.match(record, /\[\[ "\$COMPONENT" != android \|\| "\$OWNER_RUN" == true \]\]/, 'Android attestation is the owner\'s own');
   assert.equal((workflow.match(/gh release create/g) || []).length, 1);
   assert.match(publish, /gh release create "\$TAG" release-manifest\.json --repo "\$GITHUB_REPOSITORY" --target "\$TARGET" --title "\$TAG" --notes-file release-notes\.md\n/, 'the manifest is the only asset');
@@ -321,7 +355,7 @@ test('release record workflow publishes one manifest asset and cannot reach any 
   assert.match(record, /actions\/runs\/\$PREVIOUS_RUN_ID\/attempts\/1\/jobs/, 'the run the previous manifest names is checked');
   assert.match(publish, /--jq \.immutable\)"\n.*\[\[ "\$IMMUTABLE" == true \]\]/, 'a published record must be immutable');
   for (const block of workflow.split(/\n      - name: /).slice(1)) {
-    const script = block.split('run: |')[1] || '';
+    const script = block.split('run: |')[1]?.split(/\n {0,8}\S/)[0] || '';
     assert.doesNotMatch(script, /\$\{\{/, 'inputs reach scripts only through env');
   }
   assert.match(workflow, /github\.actor == github\.repository_owner && github\.triggering_actor == github\.repository_owner/);
@@ -562,6 +596,53 @@ test('chained immutable previous record trusts the original successful attempt a
   assert.throws(() => previousRecord(manifest, release, run, jobs, 'krzysztofcal', { reviews: [] }));
   assert.throws(() => previousRecord(manifest, release, run, { jobs: jobs.jobs.slice(1) }, 'krzysztofcal', chain));
   assert.throws(() => previousRecord(manifest, release, { ...run, run_attempt: 2 }, jobs, 'krzysztofcal', chain));
+});
+
+test('App WS record checks the specific dispatch, OWNER environment and approval before collecting evidence', t => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-record-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const workflow = fs.readFileSync(new URL('../.github/workflows/release-record.yml', import.meta.url), 'utf8');
+  const shell = name => workflow.split('      - name: ' + name + '\n')[1].split('        run: |\n')[1].split(/\n {0,8}\S/)[0];
+  const policy = { can_admins_bypass: false, deployment_branch_policy: { custom_branch_policies: true, protected_branches: false },
+    protection_rules: [{ type: 'required_reviewers', prevent_self_review: true, reviewers: [{ type: 'User', reviewer: { login: by.actor } }] }] };
+  const branches = { total_count: 1, branch_policies: [{ name: 'main', type: 'branch' }] };
+  const approval = { state: 'approved', user: { login: by.actor }, environments: [{ name: 'ws-production' }] };
+  const agent = 'arcade-code-agent[bot]';
+  const env = { PATH: process.env.PATH, GITHUB_REPOSITORY: 'krzysztofcal/arcadePlatform', GITHUB_REPOSITORY_OWNER: by.actor,
+    CALLER: 'krzysztofcal/arcadePlatform/' + RECORD_WORKFLOW + '@refs/heads/main', GITHUB_ACTOR: agent, GITHUB_TRIGGERING_ACTOR: agent,
+    GITHUB_RUN_ATTEMPT: '1', GITHUB_RUN_ID: '99', GITHUB_SHA: sha, GITHUB_STEP_SUMMARY: '/dev/null', GITHUB_OUTPUT: path.join(tmp, 'outputs'),
+    COMPONENT: 'ws', CONFIRMATION: 'RECORD ws RELEASE', PUBLISH: 'true', APPROVED_WWW: 'false', WS_RUN_ID: '41700000001',
+    WS_APPROVAL: 'success', POLICY: JSON.stringify(policy), BRANCHES: JSON.stringify(branches), TARGET: JSON.stringify(wsRun()),
+    REVIEWS: JSON.stringify([approval]) };
+  const stub = `gh() {
+    case "$2" in
+      */environments/ws-production) echo "$POLICY";;
+      */deployment-branch-policies) echo "$BRANCHES";;
+      */actions/runs/41700000001) echo "$TARGET";;
+      */git/ref/heads/main) echo "${sha}";;
+      */actions/runs/99/approvals) echo "$REVIEWS";;
+      *) return 1;;
+    esac
+  }\n`;
+  const run = (step, patch = {}) => spawnSync('bash', ['-c', stub + shell(step)], { encoding: 'utf8', env: { ...env, ...patch } });
+  const before = 'Check WS record request and OWNER protection';
+  assert.equal(run(before).status, 0);
+  for (const patch of [{ POLICY: JSON.stringify({ ...policy, can_admins_bypass: true }) }, { BRANCHES: '{}' },
+    { TARGET: JSON.stringify(wsRun({ conclusion: 'failure' })) }, { WS_RUN_ID: '../other' }, { CALLER: 'other' },
+    { GITHUB_RUN_ATTEMPT: '2' }, { COMPONENT: 'www' }, { CONFIRMATION: '' }]) assert.notEqual(run(before, patch).status, 0);
+  const after = 'Check the request';
+  const approved = run(after);
+  assert.equal(approved.status, 0, approved.stderr);
+  assert.equal(fs.readFileSync(env.GITHUB_OUTPUT, 'utf8'), 'approved_ws=true\n');
+  fs.unlinkSync(env.GITHUB_OUTPUT);
+  for (const patch of [{ WS_APPROVAL: 'skipped' }, { WS_APPROVAL: 'failure' }, { GITHUB_SHA: ws }, { REVIEWS: '[]' },
+    { GITHUB_TRIGGERING_ACTOR: by.actor }, { GITHUB_RUN_ATTEMPT: '2' }, { COMPONENT: 'www', CONFIRMATION: 'RECORD www RELEASE' },
+    { COMPONENT: 'android', CONFIRMATION: 'RECORD android RELEASE' }, { APPROVED_WWW: 'true' },
+    ...[{ state: 'rejected' }, { user: { login: agent } }, { environments: [{ name: 'www-production' }] }]
+      .map(change => ({ REVIEWS: JSON.stringify([{ ...approval, ...change }]) }))]) assert.notEqual(run(after, patch).status, 0);
+  const dry = run(after, { PUBLISH: 'false', WS_APPROVAL: 'skipped', REVIEWS: '[]' });
+  assert.equal(dry.status, 0);
+  assert.equal(fs.existsSync(env.GITHUB_OUTPUT), false);
 });
 
 test('direct release publication rejects reruns before any record or chain operation', () => {
