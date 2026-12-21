@@ -78,7 +78,7 @@ export function createTournamentRuntime({
     try {
       return await fn();
     } catch (error) {
-      klog("ws_tournament_failed", { step: name, code: error?.code || "error", message: String(error?.message || "").slice(0, 120) });
+      klog("ws_tournament_failed", { step: name, code: error?.code || "error" });
       return null;
     }
   };
@@ -354,7 +354,10 @@ export function createTournamentRuntime({
     if (!state) return false; // unknown state: restore first (next sweep), never rank from nothing
     if (state.phase !== "SETTLED" && state.phase !== "INIT") return false; // a hand is in progress
     const stacks = state.stacks;
-    await run((tx) => finishTournamentByChips(tx, { tournamentId: info.tournamentId, stacksByPlayerId: stacks }));
+    const result = await run((tx) => finishTournamentByChips(tx, {
+      tournamentId: info.tournamentId, stacksByPlayerId: stacks, expectedVersion: tableManager.persistedStateVersion(tableId)
+    }));
+    if (!result.finished) return true;
     await refreshTableInfo(tableId);
     await payout(info.tournamentId, tableId);
     return true;
@@ -386,8 +389,8 @@ export function createTournamentRuntime({
       deferRuntimeVersionUpdate: true,
     });
     if (!persisted?.ok) {
-      await restoreTableFromPersisted(tableId);
-      broadcastStateSnapshots(tableId);
+      const restored = await restoreTableFromPersisted(tableId);
+      if (restored?.ok) broadcastStateSnapshots(tableId);
       return { ok: false, changed: false, reason: persisted?.reason || "persist_failed" };
     }
     const rollover = tableManager.commitSettledHandRollover({
@@ -405,8 +408,8 @@ export function createTournamentRuntime({
       nowMs: now(),
     });
     if (!rollover?.ok) {
-      await restoreTableFromPersisted(tableId);
-      broadcastStateSnapshots(tableId);
+      const restored = await restoreTableFromPersisted(tableId);
+      if (restored?.ok) broadcastStateSnapshots(tableId);
       return rollover;
     }
     tableManager.setPersistedStateVersion(tableId, persisted.newVersion);
@@ -478,6 +481,21 @@ export function createTournamentRuntime({
       await safe("ensure_slot", () => run((tx) => ensureNextSlot(tx)));
       const work = (await safe("list", () => run((tx) => listTournamentWork(tx)))) || [];
       for (const row of work) {
+        if (row.table_id && tableManager.needsTournamentRestore?.(row.table_id)) {
+          await safe("restore", () => enqueueTableCommand({
+            tableId: row.table_id, commandName: "tournament_restore", dedupeKey: "tournament_restore",
+            run: async () => {
+              if (!tableManager.needsTournamentRestore(row.table_id)) return { ok: true };
+              const restored = await restoreTableFromPersisted(row.table_id);
+              if (restored?.ok) {
+                broadcastStateSnapshots(row.table_id);
+                scheduleBotStep({ tableId: row.table_id, trigger: "tournament_restored", requestId: null, frameTs: null });
+              }
+              return restored;
+            },
+          }));
+          continue;
+        }
         if (row.withdrawn) {
           await safe("cancel_withdrawn", () => run(tx => cancelTournament(tx, { tournamentId: row.id, reason: "event_disabled" })));
         } else if (row.state === "REGISTERING" && row.start_due && !row.overdue) {
