@@ -37,13 +37,13 @@ export function settledHandFacts({ tableId = null, auditMeta, state, tournament 
   );
   const seats = Array.isArray(state?.seats) ? state.seats : [];
   const botUserIds = new Set();
-  const participatingBotSeats = [];
+  // The client assigns characters over every seated bot, so resolve over the same set and only then keep the bots
+  // that took part in this hand (#1635): the achievement names the character the player saw.
+  const botSeats = [];
   for (const seat of seats) {
     if (!seat || seat.isBot !== true || typeof seat.userId !== "string" || !seat.userId) continue;
     botUserIds.add(seat.userId);
-    if (participantIds.has(seat.userId)) {
-      participatingBotSeats.push({ seatNo: seat.seatNo, userId: seat.userId });
-    }
+    botSeats.push({ seatNo: seat.seatNo, userId: seat.userId });
   }
   const resolvedTableId = tableId || auditMeta?.tableId || state?.tableId || state?.roomId || "";
   const settledAtRaw = typeof state?.handSettlement?.settledAt === "string"
@@ -51,8 +51,10 @@ export function settledHandFacts({ tableId = null, auditMeta, state, tournament 
     : (typeof auditMeta?.settledAt === "string" ? auditMeta.settledAt : null);
   const parsedSettledAt = settledAtRaw && ISO_RE.test(settledAtRaw) ? Date.parse(settledAtRaw) : NaN;
   const effectiveAtMs = Number.isFinite(parsedSettledAt) ? parsedSettledAt : nowMs;
-  const charactersBySeat = resolveChristmasBotCharacters(resolvedTableId, participatingBotSeats, effectiveAtMs);
-  const christmasChars = [...new Set(Object.values(charactersBySeat))].sort();
+  const charactersBySeat = resolveChristmasBotCharacters(resolvedTableId, botSeats, effectiveAtMs);
+  const christmasChars = [...new Set(botSeats
+    .filter((seat) => participantIds.has(seat.userId) && charactersBySeat[seat.seatNo])
+    .map((seat) => charactersBySeat[seat.seatNo]))].sort();
 
   return participants
     .filter((participant) => typeof participant?.userId === "string" && UUID_RE.test(participant.userId))

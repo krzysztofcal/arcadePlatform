@@ -314,6 +314,29 @@ test('settledHandFacts attaches sorted unique achievement.christmas for humans, 
   assert.deepEqual(afterFacts.find((f) => f.userId === humanId).achievement.christmas, []);
 });
 
+test('settledHandFacts resolves over every seated bot like the client, then keeps hand participants only', () => {
+  const humanId = '11111111-1111-4111-8111-111111111111';
+  const insideIso = '2026-12-21T12:00:00.000Z';
+  const insideMs = Date.parse(insideIso);
+  // Seat 1 bot sits out this hand; seat 2 bot plays. Find a table where both want the same character, so the
+  // sitting-out bot shows it (client) and the playing bot stays a normal bot.
+  const seats = [{ userId: 'bot-out', seatNo: 1, isBot: true }, { userId: 'bot-in', seatNo: 2, isBot: true }];
+  let tableId = null;
+  for (let i = 0; i < 5000 && !tableId; i += 1) {
+    const candidate = `parity-table-${i}`;
+    const all = resolveChristmasBotCharacters(candidate, seats, insideMs);
+    const alone = resolveChristmasBotCharacters(candidate, seats.slice(1), insideMs);
+    if (all[1] && !all[2] && alone[2] === all[1]) tableId = candidate;
+  }
+  assert.ok(tableId);
+  const facts = settledHandFacts({
+    tableId,
+    auditMeta: { handId: 'h1', participants: [{ userId: humanId }, { userId: 'bot-in' }] },
+    state: { seats: [{ userId: humanId, seatNo: 3, isBot: false }, ...seats], handSettlement: { settledAt: insideIso } }
+  });
+  assert.deepEqual(facts.find((f) => f.userId === humanId).achievement.christmas, []);
+});
+
 test('christmas bot lines: greeting once per (tableId, userId), 8s throttle, reaction replacement, win line, and botReactionsEnabled guard', async () => {
   const insideMs = Date.parse('2026-12-21T12:00:00+01:00');
   let nowMs = insideMs;
