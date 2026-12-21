@@ -122,7 +122,7 @@ export async function supersededPullRequest({eventName,verify,error,repository,p
     if(!r.ok)return false;
     const pr=await r.json();
     // Only a complete, well-formed answer may turn a failure into a skip.
-    if(pr?.head?.repo?.full_name!==repository||!['open','closed'].includes(pr.state)||typeof pr.draft!=='boolean'||!/^[a-f0-9]{40}$/.test(pr.head.sha||''))return false;
+    if(pr?.head?.repo?.full_name!==repository||!['open','closed'].includes(pr.state)||typeof pr.draft!=='boolean'||typeof pr.head.sha!=='string'||!/^[a-f0-9]{40}$/.test(pr.head.sha))return false;
     return pr.state==='closed'||pr.draft===false||pr.head.sha!==sourceSha;
   }catch{return false;}
 }

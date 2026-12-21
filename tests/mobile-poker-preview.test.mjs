@@ -75,7 +75,7 @@ test('a superseded pull_request run is skipped; every other failure stays fail-c
   assert.equal(await supersededPullRequest({ ...base, verify: true, fetch: pr({ draft: false }) }), false);
   assert.equal(await supersededPullRequest({ ...base, error: new Error('preview_timeout'), fetch: pr({ draft: false }) }), false);
   assert.equal(await supersededPullRequest({ ...base, fetch: async () => ({ ok: false }) }), false);
-  for (const incomplete of [{ draft: undefined }, { state: undefined, draft: false }, { state: 'weird', draft: false }, { draft: false, head: { repo: { full_name: repo } } }, { draft: 'false' }]) {
+  for (const incomplete of [{ draft: undefined }, { state: undefined, draft: false }, { state: 'weird', draft: false }, { draft: false, head: { repo: { full_name: repo } } }, { draft: 'false' }, { head: { sha: [sha], repo: { full_name: repo } } }]) {
     assert.equal(await supersededPullRequest({ ...base, fetch: pr(incomplete) }), false, 'incomplete API answers never skip');
   }
   assert.equal(await supersededPullRequest({ ...base, fetch: async () => { throw new Error('network'); } }), false);
