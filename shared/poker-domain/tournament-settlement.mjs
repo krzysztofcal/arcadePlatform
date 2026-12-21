@@ -2,8 +2,9 @@ import { isDeepStrictEqual } from "node:util";
 import { buildSettlementAuditMeta } from "./settlement-audit.mjs";
 import { normalizeTournamentRules, placesByChips, placesForBusts, timeLimitReached, TOURNAMENT_KIND_SIT_AND_GO } from "./tournament.mjs";
 
-export function requireEvidence(valid, code = "tournament_result_mismatch") {
-  if (!valid) throw Object.assign(new Error(code), { code });
+// Keep the public error stable while allowing WS to report the failed check.
+export function requireEvidence(valid, code = "tournament_result_mismatch", diagnosticCode) {
+  if (!valid) throw Object.assign(new Error(code), { code, ...(diagnosticCode && { diagnosticCode }) });
 }
 
 const playerKey = e => e.is_bot ? e.bot_id : e.user_id;
@@ -76,17 +77,19 @@ export function checkPlaces({ entries, handId, decision, result, final, before =
     const survivor = decision.remaining.find(p => p.participantId === e.participant_id);
     if (!bust && !survivor) {
       requireEvidence(e.eliminated_hand_id && e.eliminated_hand_id !== handId &&
-        positive(e.place) && positive(e.shared_places));
+        positive(e.place) && positive(e.shared_places), "tournament_result_mismatch", "elimination_unconfirmed");
       prior.push({ ...rank(e), place: e.place, sharedPlaces: e.shared_places });
       continue;
     }
     if (before) {
-      requireEvidence(e.place === null && e.shared_places === null && e.eliminated_hand_id === null);
+      requireEvidence(e.place === null && e.shared_places === null && e.eliminated_hand_id === null,
+        "tournament_result_mismatch", "elimination_unconfirmed");
       continue;
     }
     const expected = bust || (final ? survivor : null);
     requireEvidence(e.eliminated_hand_id === (bust ? handId : null) &&
-      e.place === (expected?.place ?? null) && e.shared_places === (expected?.sharedPlaces ?? null));
+      e.place === (expected?.place ?? null) && e.shared_places === (expected?.sharedPlaces ?? null),
+      "tournament_result_mismatch", "elimination_unconfirmed");
   }
   // Previous eliminations must form the complete tail of the standings.
   let place = decision.stillIn + decision.eliminated.length + 1;
@@ -148,7 +151,9 @@ export async function verifyBoundary(tx, { t, entries, snapshot }) {
       `select version, meta from public.poker_actions where table_id=$1 and hand_id=$2 and action_type='HAND_SETTLED'`,
       [t.table_id, state.handId]);
     const auditMeta = buildSettlementAuditMeta({ tableId: t.table_id, state });
-    requireEvidence(audit && Number(audit.version) === Number(version) && isDeepStrictEqual(audit.meta, auditMeta));
+    requireEvidence(audit, "tournament_result_mismatch", "tournament_audit_missing");
+    requireEvidence(Number(audit.version) === Number(version), "tournament_result_mismatch", "version_conflict");
+    requireEvidence(isDeepStrictEqual(audit.meta, auditMeta));
     decision = settledHand({ rules, entries, tableId: t.table_id, state, auditMeta });
   }
   checkPlaces({ entries, handId: state.handId, decision, result: t.result, final });
@@ -182,11 +187,11 @@ export async function prepareTournamentWrite(tx, { tableId, tournamentId, next, 
     [tournamentId, tableId, slot.slot_at]);
   requireEvidence(t);
   const replay = Number(snapshot.version) === expectedVersion + 1;
-  requireEvidence((replay || Number(snapshot.version) === expectedVersion) &&
-    (t.state === "RUNNING" || (replay && !start && t.state === "FINISHING")));
+  requireEvidence(replay || Number(snapshot.version) === expectedVersion, "tournament_result_mismatch", "version_conflict");
+  requireEvidence(t.state === "RUNNING" || (replay && !start && t.state === "FINISHING"));
   const entries = await activeEntries(tx, t.id);
   if (replay) {
-    requireEvidence(isDeepStrictEqual(snapshot.state, next));
+    requireEvidence(isDeepStrictEqual(snapshot.state, next), "tournament_result_mismatch", "version_conflict");
     if (!start) await verifyBoundary(tx, { t, entries, snapshot });
     return { replay: true };
   }

@@ -2,7 +2,7 @@ import { checkPlaces, prepareTournamentWrite, requireEvidence, settledHand } fro
 import { buildSettlementAuditMeta, normalizeCardList, normalizeAuditString, normalizeAuditNumber } from "../../../shared/poker-domain/settlement-audit.mjs";
 import { recordSettledHandProgress } from "./settled-hand-progress.mjs";
 import { isTournamentTable, tournamentHandRecorder, tournamentTableInfo } from "../runtime/tournament-registry.mjs";
-import { assertAccountActive, lockAccountLifecycle } from "../../../shared/account-deletion.mjs";
+import { assertAccountActive, lockAccountLifecycle, pokerFailure } from "../../../shared/account-deletion.mjs";
 import { attemptDemandRefill } from "../../../shared/poker-domain/demand-refill.mjs";
 import { createHash } from "node:crypto";
 import { beginSqlWs } from "../bootstrap/persisted-bootstrap-db.mjs";
@@ -164,16 +164,6 @@ function buildHoleCardFingerprint(rows) {
   return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
 }
 
-function safeHoleCardPersistReason(error) {
-  if (typeof error?.code === "string" && error.code.trim()) {
-    return error.code.trim();
-  }
-  if (typeof error?.name === "string" && error.name.trim() && error.name !== "Error") {
-    return error.name.trim();
-  }
-  return "unknown";
-}
-
 function normalizeAuditActionType(value) {
   if (typeof value !== "string") {
     return "";
@@ -288,11 +278,12 @@ export async function maybeWriteSettlementAudit({ tx, tableId, stateVersion, sta
     const result = await record(tx, { tableId, auditMeta, tournamentWrite, decision: expected });
     requireEvidence(result?.tournamentId === t.id && result.stillIn === expected.stillIn &&
       result.humansLeft === expected.humansLeft && result.finished === expected.finished &&
-      result.placesWritten === expected.eliminated.length + (expected.finished ? expected.stillIn : 0));
+      result.placesWritten === expected.eliminated.length + (expected.finished ? expected.stillIn : 0),
+      "tournament_result_mismatch", "elimination_unconfirmed");
     tournamentSummary = { stillIn: expected.stillIn, finished: expected.finished };
   } else {
     requireEvidence(!isTournamentTable(tableId), "tournament_context_missing");
-    klog("ws_hand_settlement_audit_written", { tableId, handId: auditMeta.handId, stateVersion, actionType: HAND_SETTLED_ACTION_TYPE });
+    klog("ws_hand_settlement_audit_written", { stage: "settlement_audit", code: "written", outcome: "success" });
   }
   // #798/#803: daily missions and achievements in one savepoint-protected SQL call; never fails the settlement.
   await recordSettledHandProgress({ tx, tableId, auditMeta, state, klog, tournament: !!tournamentWrite });
@@ -361,13 +352,8 @@ async function maybeWriteHoleCards({ tx, tableId, state, acknowledgement = null,
   const { handId, rows } = buildHoleCardRows(state);
   if (!tableId || !handId || rows.length === 0) {
     if (tableId || handId) {
-      const holeCardsByUserId = state?.holeCardsByUserId;
       klog("ws_hole_cards_persist_skipped", {
-        tableId,
-        handId: handId || null,
-        hasHandId: Boolean(handId),
-        hasHoleCardsByUserId: Boolean(holeCardsByUserId && typeof holeCardsByUserId === "object" && !Array.isArray(holeCardsByUserId)),
-        playerCount: rows.length
+        stage: "hole_cards", code: handId ? "missing_cards" : "missing_hand", outcome: "skipped"
       });
     }
     return { ok: true, skipped: true };
@@ -382,11 +368,7 @@ async function maybeWriteHoleCards({ tx, tableId, state, acknowledgement = null,
     `insert into public.poker_hole_cards (table_id, hand_id, user_id, cards) values ${placeholders} on conflict (table_id, hand_id, user_id) do update set cards = excluded.cards;`,
     params
   );
-  klog("ws_hole_cards_persist_written", {
-    tableId,
-    handId,
-    playerCount: rows.length
-  });
+  klog("ws_hole_cards_persist_written", { stage: "hole_cards", code: "written", outcome: "success" });
   return {
     ok: true,
     playerCount: rows.length,
@@ -891,10 +873,7 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
               });
             }
           } catch (refillError) {
-            klog("ws_demand_refill_settled_error", {
-              tableId,
-              code: refillError?.code || "refill_error",
-            });
+            klog("ws_demand_refill_settled_error", pokerFailure("refill", refillError, "failed"));
           }
         }
         const fundedReplacements = await writeReplacementFundings({
@@ -928,24 +907,12 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
           });
           successfulHoleCardWrite = holeCardResult.acknowledgement || null;
         } catch (error) {
-          const { handId, rows } = buildHoleCardRows(holeCardState);
-          klog("ws_hole_cards_persist_failed", {
-            tableId,
-            handId: handId || persistedState?.handId || null,
-            playerCount: rows.length,
-            reason: safeHoleCardPersistReason(error)
-          });
+          klog("ws_hole_cards_persist_failed", pokerFailure("hole_cards", error, "failed"));
         }
         try {
           await maybeWriteAcceptedActionAudit({ tx, tableId, stateVersion: newVersion, state: persistedState, auditAction: acceptedActionAudit, klog });
         } catch (error) {
-          klog("ws_accepted_action_audit_failed", {
-            tableId,
-            handId: acceptedActionAudit?.handId ?? persistedState?.handId ?? null,
-            requestId: acceptedActionAudit?.requestId ?? null,
-            actionType: acceptedActionAudit?.action ?? acceptedActionAudit?.actionType ?? null,
-            reason: error?.message || "unknown"
-          });
+          klog("ws_accepted_action_audit_failed", pokerFailure("action_audit", error, "failed"));
         }
         if (tournamentWrite && !start) {
           const audit = await maybeWriteSettlementAudit({
@@ -958,12 +925,7 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
             const audit = await maybeWriteSettlementAudit({ tx, tableId, stateVersion: newVersion, state: persistedState, klog });
             if (meta?.mutationKind === "blind_runout" && audit.skipped) throw new Error("blind_runout_missing_settlement");
           } catch (error) {
-            klog("ws_hand_settlement_audit_failed", {
-              tableId,
-              handId: persistedState?.handSettlement?.handId ?? persistedState?.handId ?? null,
-              stateVersion: newVersion,
-              reason: error?.message || "unknown"
-            });
+            klog("ws_hand_settlement_audit_failed", pokerFailure("settlement_audit", error, "failed"));
             // A forced runout has no subsequent action to retry a lost elimination.
             if (meta?.mutationKind === "blind_runout") throw error;
           }
@@ -1043,34 +1005,17 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
           });
           successfulHoleCardWrite = holeCardResult.acknowledgement || null;
         } catch (error) {
-          const { handId, rows } = buildHoleCardRows(holeCardState);
-          klog("ws_hole_cards_persist_failed", {
-            tableId,
-            handId: handId || currentState?.handId || null,
-            playerCount: rows.length,
-            reason: safeHoleCardPersistReason(error)
-          });
+          klog("ws_hole_cards_persist_failed", pokerFailure("hole_cards", error, "failed"));
         }
         try {
           await maybeWriteAcceptedActionAudit({ tx, tableId, stateVersion: Number.isInteger(currentVersion) ? currentVersion : expectedVersion, state: currentState, auditAction: acceptedActionAudit, klog });
         } catch (error) {
-          klog("ws_accepted_action_audit_failed", {
-            tableId,
-            handId: acceptedActionAudit?.handId ?? currentState?.handId ?? null,
-            requestId: acceptedActionAudit?.requestId ?? null,
-            actionType: acceptedActionAudit?.action ?? acceptedActionAudit?.actionType ?? null,
-            reason: error?.message || "unknown"
-          });
+          klog("ws_accepted_action_audit_failed", pokerFailure("action_audit", error, "failed"));
         }
         try {
           await maybeWriteSettlementAudit({ tx, tableId, stateVersion: Number.isInteger(currentVersion) ? currentVersion : expectedVersion, state: currentState, klog });
         } catch (error) {
-          klog("ws_hand_settlement_audit_failed", {
-            tableId,
-            handId: currentState?.handSettlement?.handId ?? currentState?.handId ?? null,
-            stateVersion: Number.isInteger(currentVersion) ? currentVersion : expectedVersion,
-            reason: error?.message || "unknown"
-          });
+          klog("ws_hand_settlement_audit_failed", pokerFailure("settlement_audit", error, "failed"));
         }
         return {
           ok: true,
@@ -1199,18 +1144,10 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
       if (isTournamentTable(tableId) || error?.code === "table_kind_mismatch") {
         const reason = error?.code === "account_not_active" ? "account_not_active"
           : error?.code === "durable_action_state_conflict" ? "conflict" : "db_error";
-        const code = ["table_kind_mismatch", "tournament_result_mismatch", "tournament_slot_busy",
-          "tournament_audit_missing", "tournament_recorder_missing"].includes(error?.code) ? error.code : reason;
-        klog("ws_persisted_state_write_error", { stage: "tournament_write", code });
+        klog("ws_persisted_state_write_error", pokerFailure("tournament_write", error));
         return { ok: false, ...(durableActionPlan.supplied ? { outcome: "failure" } : {}), reason };
       }
-      klog("ws_persisted_state_write_error", {
-        tableId,
-        expectedVersion,
-        reason: "db_error",
-        message: error?.message || "unknown",
-        ...(meta && typeof meta === "object" ? meta : {})
-      });
+      klog("ws_persisted_state_write_error", pokerFailure("state_write", error));
       const stateConflict = error?.code === "durable_action_state_conflict";
       const replacementSeatProjectionConflict = error?.code === "replacement_seat_projection_conflict";
       const settledAccessTransitionConflict = error?.code === "settled_access_transition_conflict";
@@ -1228,7 +1165,7 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
             : settledAccessTransitionConflict ? "settled_access_transition_conflict"
               : tableMarkerTransitionConflict ? "table_marker_transition_conflict"
                 : (stateConflict ? "conflict" : "db_error"),
-        message: error?.message || "unknown"
+        message: "db_error"
       };
     }
   }
@@ -1247,7 +1184,7 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
         return classifyDurableActionRow(row, identity.payloadHash);
       }, { env });
     } catch (error) {
-      klog("ws_durable_action_read_error", { tableId, reason: "db_error", message: error?.message || "unknown" });
+      klog("ws_durable_action_read_error", pokerFailure("action_read", error));
       return { outcome: "failure", reason: "db_error" };
     }
   }

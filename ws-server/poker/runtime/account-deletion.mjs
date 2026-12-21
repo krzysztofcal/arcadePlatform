@@ -3,25 +3,76 @@ import { open, lstat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { evaluateBestHand } from '../shared/settlement/poker-eval.mjs';
-import { accountDeletionEnabled, advanceDeletion, scanDeletionRequests, lockAccountLifecycle, deleteAuthUser, deletionPokerSeatPendingSql } from '../../../shared/account-deletion.mjs';
+import { accountDeletionEnabled, advanceDeletion, scanDeletionRequests, lockAccountLifecycle, deleteAuthUser, deletionPokerSeatPendingSql, isAccountUuid, pokerFailure } from '../../../shared/account-deletion.mjs';
 import { retireUserForDeletion } from '../../../netlify/functions/_shared/chips-ledger.mjs';
 import { handleTournamentAccountDeletion } from '../../../netlify/functions/_shared/poker-tournaments.mjs';
 import { blockRedisIdentity, cleanupRedisIdentity, isMemoryStore } from '../../../netlify/functions/_shared/store-upstash.mjs';
 import { cleanupDeletionAvatars } from '../../../shared/account-deletion-storage.mjs';
 
-const PRIVACY_MAPS = ['foldedByUserId','missedTurnsByUserId','contributionsByUserId','handStartStacksByUserId',
-  'lastBettingRoundActionByUserId','allInByUserId','leftTableByUserId','actedThisRoundByUserId','toCallByUserId',
-  'betThisRoundByUserId','sitOutByUserId','pendingAutoSitOutByUserId','pendingDetachByUserId',
-  'waitingForNextHandByUserId','inactivityEjectionByUserId'];
 const LIVE_PHASES = ['PREFLOP','FLOP','TURN','RIVER','SHOWDOWN'];
-const privacyError = () => new Error('poker_privacy_unconfirmed');
+const privacyError = (code='poker_privacy_unconfirmed',message=code) => Object.assign(new Error(message),{code});
+const unknownField = () => privacyError('poker_privacy_unknown_field','poker_privacy_unconfirmed');
 const containsOwner = (value,userId) => JSON.stringify(value ?? null).toLowerCase().includes(userId.toLowerCase());
+const UUID_IN_TEXT = /[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i;
+const isRecord = value => value !== null && typeof value==='object' && !Array.isArray(value);
+const isAmount = value => Number.isSafeInteger(value) && value>=0;
+const isFlag = value => typeof value==='boolean';
+
+// Each removed entry must be fully understood, including nested values.
+const PRIVACY_MAPS = {
+  foldedByUserId:isFlag, allInByUserId:isFlag, leftTableByUserId:isFlag, actedThisRoundByUserId:isFlag,
+  sitOutByUserId:isFlag, pendingAutoSitOutByUserId:isFlag, pendingDetachByUserId:isFlag,
+  waitingForNextHandByUserId:isFlag, missedTurnsByUserId:isAmount, contributionsByUserId:isAmount,
+  handStartStacksByUserId:isAmount, toCallByUserId:isAmount, betThisRoundByUserId:isAmount,
+  lastBettingRoundActionByUserId:value=>[null,'fold','check','call','raise','all_in'].includes(value),
+  inactivityEjectionByUserId:(value,tableId)=>isRecord(value) && Object.keys(value).length===2
+    && isFlag(value.isSinglePlayer) && typeof value.handId==='string' && value.handId.length>0
+    && (!UUID_IN_TEXT.test(value.handId) || (isAccountUuid(tableId)
+      && /^ws_hand_([a-f0-9-]+)_\d+_\d+$/i.exec(value.handId)?.[1].toLowerCase()===tableId.toLowerCase()))
+};
+
+// Unknown fields may be harmless, but an unclassified UUID anywhere in a
+// key or value (even an unrelated player's) must stop the projection.
+function checkReferences(record,known) {
+  if (!isRecord(record)) throw unknownField();
+  for (const [key,value] of Object.entries(record)) {
+    if (!known.includes(key) && (UUID_IN_TEXT.test(key) || UUID_IN_TEXT.test(JSON.stringify(value)))) throw unknownField();
+  }
+}
+
+function checkPlayerIds(ids) {
+  if (!Array.isArray(ids) || !ids.every(isAccountUuid)
+    || new Set(ids.map(id=>id.toLowerCase())).size!==ids.length) throw unknownField();
+}
+
+function ownerMapKey(map,owner,valid,tableId) {
+  if (!isRecord(map)) throw unknownField();
+  const keys=Object.keys(map);
+  checkPlayerIds(keys);
+  if (keys.some(id=>!valid(map[id],tableId))) throw unknownField();
+  return keys.find(id=>id.toLowerCase()===owner);
+}
+
+function redactSeats(seats,owner) {
+  if (!Array.isArray(seats)) throw unknownField();
+  checkPlayerIds(seats.map(seat=>seat?.userId));
+  return seats.filter(seat=>{
+    checkReferences(seat,['userId']);
+    if (seat.userId.toLowerCase()!==owner) return true;
+    if (!Number.isSafeInteger(seat.seatNo) || seat.seatNo<1
+      || Object.keys(seat).some(key=>!['userId','seatNo','status','isBot','botProfile','leaveAfterHand'].includes(key))
+      || ('status' in seat && !['ACTIVE','INACTIVE','WAITING_NEXT_HAND'].includes(seat.status))
+      || ('isBot' in seat && seat.isBot!==false) || ('botProfile' in seat && seat.botProfile!==null)
+      || ('leaveAfterHand' in seat && seat.leaveAfterHand!==false)) throw unknownField();
+    return false;
+  });
+}
 
 // Removing a map key removes its entire value. Accept only the evaluator's
 // public five-card description, with no extra fields on the hand or cards.
-function isKnownShowdownHand(hand,userId) {
+function isKnownShowdownHand(hand) {
   const cards=hand?.best5;
-  if (!Array.isArray(cards) || cards.length!==5 || containsOwner(hand,userId)) return false;
+  if (!Array.isArray(cards) || cards.length!==5) return false;
   if (cards.some(card=>!Number.isInteger(card?.r) || !['S','H','D','C'].includes(card.s)
     || Object.keys(card).length!==2)) return false;
   try {
@@ -34,56 +85,74 @@ function isKnownShowdownHand(hand,userId) {
 
 // Only the terminal display copy is redacted. HAND_SETTLED and the original
 // handSettlement receipt remain authoritative, including for split pots.
-function redactTournamentShowdown(showdown,userId) {
-  const owner=userId.toLowerCase();
-  const matches=id=>typeof id==='string' && id.toLowerCase()===owner;
+function redactTournamentShowdown(showdown,owner) {
+  checkReferences(showdown,['handId','handsByUserId','winners','potsAwarded']);
+  if (showdown.handId!=null && typeof showdown.handId!=='string') throw unknownField();
   const removeFromList=(record,key)=>{
     if (!Object.hasOwn(record,key)) return;
-    if (!Array.isArray(record[key]) || record[key].some(id=>typeof id!=='string')) throw privacyError();
-    record[key]=record[key].filter(id=>!matches(id));
+    checkPlayerIds(record[key]);
+    record[key]=record[key].filter(id=>id.toLowerCase()!==owner);
   };
   if (Object.hasOwn(showdown,'handsByUserId')) {
     const hands=showdown.handsByUserId;
-    if (!hands || typeof hands!=='object' || Array.isArray(hands)) throw privacyError();
-    for (const id of Object.keys(hands)) {
-      if (!matches(id)) continue;
-      if (!isKnownShowdownHand(hands[id],userId)) throw privacyError();
-      delete hands[id];
-    }
+    const id=ownerMapKey(hands,owner,isKnownShowdownHand);
+    if (id) delete hands[id];
   }
   removeFromList(showdown,'winners');
   if (!Object.hasOwn(showdown,'potsAwarded')) return;
-  if (!Array.isArray(showdown.potsAwarded)) throw privacyError();
+  if (!Array.isArray(showdown.potsAwarded)) throw unknownField();
   for (const pot of showdown.potsAwarded) {
-    if (!pot || typeof pot!=='object' || Array.isArray(pot)) throw privacyError();
+    checkReferences(pot,['eligibleUserIds','winners','returnUserId']);
+    if (!isAmount(pot.amount)) throw unknownField();
     removeFromList(pot,'eligibleUserIds');
     removeFromList(pot,'winners');
-    if (matches(pot.returnUserId)) delete pot.returnUserId;
+    if (Object.hasOwn(pot,'returnUserId')) {
+      if (!isAccountUuid(pot.returnUserId)) throw unknownField();
+      if (pot.returnUserId.toLowerCase()===owner) delete pot.returnUserId;
+    }
   }
 }
 
 // No text replacement. The caller preserves the exact terminal settlement proof
 // before removing its owner payout projection; unknown references fail closed.
 export function projectDeletionPokerState(state,userId,table=null) {
-  if (!state || typeof state !== 'object' || Array.isArray(state)) throw privacyError();
+  if (!isAccountUuid(userId)) throw privacyError();
+  checkReferences(state,['tableId','roomId','handId','handSeed','turnUserId','stacks','seats','handSeats',
+    ...Object.keys(PRIVACY_MAPS),'showdown','handSettlement']);
+  for (const field of ['tableId','roomId','handId','handSeed']) {
+    if (state[field]!=null && typeof state[field]!=='string') throw unknownField();
+  }
+  if (state.turnUserId!=null && !isAccountUuid(state.turnUserId)) throw unknownField();
+  const owner=userId.toLowerCase();
+  const live=LIVE_PHASES.includes(state.phase);
+  const terminal=state.phase==='HAND_DONE' && state.handId==='';
+  if ((state.stacks!=null && ownerMapKey(state.stacks,owner,isAmount)) || state.turnUserId?.toLowerCase()===owner
+    || (live && containsOwner(state.handSeats?.length?state.handSeats:state.seats,owner))) throw privacyError();
   const next = structuredClone(state);
   for (const key of ['seats','handSeats']) if (Object.hasOwn(next,key)) {
-    if (!Array.isArray(next[key])) throw privacyError();
-    next[key] = next[key].filter(seat => String(seat?.userId || '').toLowerCase() !== userId.toLowerCase());
+    next[key]=redactSeats(next[key],owner);
   }
-  for (const key of PRIVACY_MAPS) if (Object.hasOwn(next,key)) {
-    if (!next[key] || typeof next[key] !== 'object' || Array.isArray(next[key])) throw privacyError();
-    for (const id of Object.keys(next[key])) if (id.toLowerCase() === userId.toLowerCase()) delete next[key][id];
+  for (const [key,valid] of Object.entries(PRIVACY_MAPS)) if (Object.hasOwn(next,key)) {
+    const id=ownerMapKey(next[key],owner,valid,table?.id ?? state.tableId ?? state.roomId);
+    if (!id) continue;
+    if ((key==='pendingDetachByUserId' && next[key][id])
+      || (key==='contributionsByUserId' && live && next[key][id]!==0)) throw privacyError();
+    delete next[key][id];
   }
-  if (table?.status==='CLOSED' && table.lifecycle_kind==='TOURNAMENT'
-    && state.phase==='HAND_DONE' && state.handId==='' && containsOwner(next.showdown,userId)) {
-    redactTournamentShowdown(next.showdown,userId);
+  if (next.showdown!=null) {
+    const canRedact=terminal && table?.status==='CLOSED' && table.lifecycle_kind==='TOURNAMENT';
+    if (!canRedact && containsOwner(next.showdown,owner)) throw privacyError();
+    redactTournamentShowdown(next.showdown,owner);
   }
-  if (next.handSettlement?.payouts && containsOwner(next.handSettlement,userId)) {
-    if (state.phase!=='HAND_DONE'||state.handId!=='') throw privacyError();
-    delete next.handSettlement.payouts[userId];
+  if (next.handSettlement!=null) {
+    const settlement=next.handSettlement;
+    checkReferences(settlement,['handId','payouts']);
+    if (settlement.handId!=null && typeof settlement.handId!=='string') throw unknownField();
+    const id=ownerMapKey(settlement.payouts,owner,isAmount);
+    if (id && (!terminal || (table?.lifecycle_kind==='TOURNAMENT' && table.status!=='CLOSED'))) throw privacyError();
+    if (id) delete settlement.payouts[id];
   }
-  if (containsOwner(next,userId)) throw privacyError();
+  if (containsOwner(next,userId)) throw unknownField();
   return next;
 }
 
@@ -130,15 +199,15 @@ export async function cleanupDeletionPoker({context,beginSql,coordinate,resync =
     const state=row?.state;
     if (!table || !state || !escrow || pending.length || !['OPEN','CLOSED'].includes(table.status)
       || !['INIT','HAND_DONE','SETTLED',...LIVE_PHASES].includes(state.phase)
-      || seats.some(s=>s.status!=='INACTIVE'||Number(s.stack)!==0||s.leave_after_hand===true)
-      || Object.hasOwn(state.stacks || {},context.userId) || state.pendingDetachByUserId?.[context.userId]===true
-      || (LIVE_PHASES.includes(state.phase) && (containsOwner(state.handSeats || state.seats,context.userId)
-        || Number(state.contributionsByUserId?.[context.userId] || 0)!==0))) throw privacyError();
+      || seats.some(s=>s.status!=='INACTIVE'||Number(s.stack)!==0||s.leave_after_hand===true)) throw privacyError();
     // A dedicated owner-only table must be canonically closed before losing its owner.
     // Keep the settled CLOSED row/history, rather than exposing it as multiplayer.
     if (table.created_by===context.userId && table.is_single_player===true && table.status!=='CLOSED') throw privacyError();
     if (table.status==='CLOSED' && (state.phase!=='HAND_DONE' || state.handId!=='' || Number(escrow.balance)!==0)) throw privacyError();
-    const amounts=map=>{if(!map||typeof map!=='object'||Array.isArray(map))throw privacyError();return Object.values(map).reduce((sum,v)=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<0)throw privacyError();return sum+n;},0);};
+    const amounts=map=>{
+      if (!isRecord(map) || !Object.values(map).every(isAmount)) throw unknownField();
+      return Object.values(map).reduce((sum,value)=>sum+value,0);
+    };
     const expected=amounts(state.stacks)+(LIVE_PHASES.includes(state.phase)?amounts(state.contributionsByUserId):0);
     if (!Number.isSafeInteger(expected)||expected!==Number(escrow.balance)) throw Object.assign(new Error('financial_mismatch'),{code:'financial_mismatch'});
     const next=projectDeletionPokerState(state,context.userId,table);
@@ -146,16 +215,19 @@ export async function cleanupDeletionPoker({context,beginSql,coordinate,resync =
     // request as its immutable wallet proof before removing an owner projection.
     // This is retained financial evidence, not a fabricated settlement receipt.
     if (containsOwner(state.handSettlement,context.userId)) {
-      const saved=request.progress?.pokerPrivacyFinancialReceipts?.[candidate.id];
-      if(saved && JSON.stringify(saved)!==JSON.stringify(state.handSettlement))throw privacyError();
-      await tx.unsafe(`update public.account_deletion_requests set progress=jsonb_set(progress,'{pokerPrivacyFinancialReceipts}',
-        coalesce(progress->'pokerPrivacyFinancialReceipts','{}'::jsonb)||jsonb_build_object($2::text,($3::text)::jsonb)) where request_id=$1;`,
+      const receipts=request.progress?.pokerPrivacyFinancialReceipts;
+      if (receipts!==undefined && (!isRecord(receipts) || (Object.hasOwn(receipts,candidate.id)
+        && !isDeepStrictEqual(receipts[candidate.id],state.handSettlement)))) throw privacyError();
+      const saved=await tx.unsafe(`update public.account_deletion_requests set progress=jsonb_set(progress,'{pokerPrivacyFinancialReceipts}',
+        coalesce(progress->'pokerPrivacyFinancialReceipts','{}'::jsonb)||jsonb_build_object($2::text,($3::text)::jsonb)) where request_id=$1
+        returning (progress->'pokerPrivacyFinancialReceipts'->$2::text)=($3::text)::jsonb as confirmed;`,
         [context.requestId,candidate.id,JSON.stringify(state.handSettlement)]);
+      if (saved.length!==1 || saved[0].confirmed!==true) throw privacyError('poker_privacy_conflict');
     }
     if (JSON.stringify(next)!==JSON.stringify(state)) {
       const changed=await tx.unsafe('update public.poker_state set state=($4::text)::jsonb,version=version+1,updated_at=clock_timestamp() where table_id=$1 and version=$2 and state=($3::text)::jsonb returning version;',
         [candidate.id,row.version,JSON.stringify(state),JSON.stringify(next)]);
-      if(changed.length!==1)throw new Error('poker_privacy_conflict');
+      if(changed.length!==1 || Number(changed[0].version)!==Number(row.version)+1) throw privacyError('poker_privacy_conflict');
     }
     await tx.unsafe("delete from public.poker_seats where table_id=$1 and user_id=$2 and status='INACTIVE' and stack=0 returning table_id;",[candidate.id,context.userId]);
     await tx.unsafe('update public.poker_tables set created_by=null,is_single_player=false where id=$1 and created_by=$2;',[candidate.id,context.userId]);
@@ -246,12 +318,16 @@ export function createDeletionPokerCoordinator({enqueue,restore,block,unblock}) 
   const pending=new Map();
   const coordinate=(context,tableId,run)=>enqueue(tableId,async()=>{
     const previous=pending.get(tableId);
-    if(previous&&(previous.userId!==context.userId||previous.requestId!==context.requestId))throw privacyError();
+    if(previous&&(previous.userId!==context.userId||previous.requestId!==context.requestId))
+      throw privacyError('resource_busy','poker_privacy_unconfirmed');
     pending.set(tableId,context);block(tableId);
     let result,error;
     try{result=await run();}catch(e){error=e;}
     let restored;try{restored=await restore(tableId);}catch{}
-    if(!restored?.ok)throw new Error('poker_privacy_resync_required');
+    if(restored?.ok!==true){
+      if(error?.code==='financial_mismatch') throw error;
+      throw privacyError('poker_privacy_resync_required');
+    }
     unblock(tableId);pending.delete(tableId);
     if(error)throw error;
     return result;
@@ -272,7 +348,7 @@ export function createDeletionPokerLeave({coordinate,executeLeave}) {
 }
 
 // Existing WS tick owns scheduling. No new worker/service or browser dependency.
-export function createAccountDeletionRuntime({ beginSql, leaveFromTable, disconnectUser, klog, env = process.env,
+export function createAccountDeletionRuntime({ beginSql, leaveFromTable, disconnectUser, klog = () => {}, env = process.env,
   blockIdentity = blockRedisIdentity, retireWallet = retireUserForDeletion,
   cleanupAvatars = cleanupDeletionAvatars, cleanupRedis = cleanupRedisIdentity, deleteAuth = deleteAuthUser, redisIsMemory = isMemoryStore,
   coordinatePokerPrivacy, resyncPokerPrivacy }) {
@@ -330,7 +406,7 @@ export function createAccountDeletionRuntime({ beginSql, leaveFromTable, disconn
       if (rows.length && !context.progress?.poker?.waitDeadline) await transactionFor(context,(tx) => tx.unsafe(
         `update public.account_deletion_requests set progress=jsonb_set(progress,'{poker}', ($2::text)::jsonb) where request_id=$1;`,
         [context.requestId,JSON.stringify({waitDeadline:deadline})]));
-      if (rows.length && Date.parse(deadline) <= Date.now()) throw new Error('poker_progress_overdue');
+      if (rows.length && Date.parse(deadline) <= Date.now()) throw Object.assign(new Error('poker_progress_overdue'), { code: 'progress_overdue' });
       for (const row of rows.filter((r) => !tournamentTableIds.has(r.table_id)).slice(0,5)) {
         await transactionFor(context,async () => {});
         await leaveFromTable({tableId:row.table_id,userId:context.userId,requestId:context.requestId});
@@ -339,15 +415,13 @@ export function createAccountDeletionRuntime({ beginSql, leaveFromTable, disconn
       return {done:true};
     },
     burn: async (context) => {
-      const started = Date.now();
       try {
         return await beginSql((tx) => retireWallet({tx,userId:context.userId,requestId:context.requestId,assertLease:context.assertLease}));
       } catch (error) {
-        // Keep provider messages, SQL and parameters out of logs; preserve the
-        // original error so durable retry/financial-incident rules still apply.
-        klog('account_deletion_burn_failed', { requestId:context.requestId,
-          sqlState:/^[0-9A-Z]{5}$/.test(error?.code || '') ? error.code : null,
-          durationMs:Date.now()-started });
+        // A logging failure must never downgrade a financial incident to a retry.
+        try {
+          klog('account_deletion_burn_failed', pokerFailure('burn', error, error?.code === 'financial_mismatch' ? 'incident' : 'retry'));
+        } catch { /* preserve the original error */ }
         throw error;
       }
     },
@@ -417,11 +491,9 @@ export function createAccountDeletionRuntime({ beginSql, leaveFromTable, disconn
     try {
       const rows = await scanDeletionRequests(beginSql);
       for (const row of rows) {
-        const outcome = await advanceDeletion({beginSql,requestId:row.request_id,steps});
-        if (outcome.incident) klog('account_deletion_operator_incident',{
-          requestId:row.request_id,code:outcome.financial ? 'financial_mismatch' : 'progress_overdue'});
+        await advanceDeletion({beginSql,requestId:row.request_id,steps,klog});
       }
-    } catch { klog('account_deletion_tick_failed',{code:'dependency_unavailable'}); }
+    } catch (error) { klog('account_deletion_tick_failed', pokerFailure('tick', error)); }
     finally { running=false; }
   }, steps };
 }

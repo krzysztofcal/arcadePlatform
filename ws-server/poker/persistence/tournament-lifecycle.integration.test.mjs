@@ -158,8 +158,10 @@ test("atomic tournament lifecycle on PostgreSQL", { timeout: 60000, skip: !proce
         const { input } = await reset(db, kind);
         let calls = 0;
         const recorded = [];
+        const failures = [];
         const attempt = writer(db, false, (event, data) => {
           if (event === "ws_tournament_hand_recorded") recorded.push(data);
+          if (event === "ws_persisted_state_write_error") failures.push(data);
         });
         setTournamentHandRecorder(async (tx, args) => {
           calls++;
@@ -173,6 +175,8 @@ test("atomic tournament lifecycle on PostgreSQL", { timeout: 60000, skip: !proce
         if (mode !== "ok") {
           assert.equal(first.ok, false);
           assert.deepEqual(recorded, []);
+          assert.deepEqual(failures, [{ stage: "tournament_write", outcome: "retry",
+            code: mode === "null" ? "elimination_unconfirmed" : "dependency_unavailable" }]);
           assert.deepEqual(await effects(reader), untouched);
           setTournamentHandRecorder(recordTournamentSettledHand);
           assert.ok((await attempt.writeMutation(input)).ok);
@@ -206,7 +210,7 @@ test("atomic tournament lifecycle on PostgreSQL", { timeout: 60000, skip: !proce
     setTournamentHandRecorder(async () => { throw Error("private diagnostic"); });
     assert.equal((await writer(db, false, (event, data) => logs.push({ event, data })).writeMutation(input)).ok, false);
     const failure = logs.find(l => l.event === "ws_persisted_state_write_error");
-    assert.deepEqual(failure.data, { stage: "tournament_write", code: "db_error" });
+    assert.deepEqual(failure.data, { stage: "tournament_write", code: "dependency_unavailable", outcome: "retry" });
     setTournamentHandRecorder(recordTournamentSettledHand);
     for (const corrupt of [
       s => { s.handSettlement.handId = "wrong"; }, s => { s.handId = ""; },
@@ -231,7 +235,9 @@ test("atomic tournament lifecycle on PostgreSQL", { timeout: 60000, skip: !proce
     const after = { version: 399, audits: 1, places: 2, receipts: 0, status: "FINISHING" };
     assert.deepEqual(await effects(reader), after);
     await db`update poker_tournament_entries set eliminated_hand_id=null, place=null, shared_places=null where user_id=${alice}`;
-    assert.equal((await w.writeMutation(input)).ok, false);
+    const logs = [];
+    assert.equal((await writer(db, false, (...args) => logs.push(args)).writeMutation(input)).ok, false);
+    assert.deepEqual(logs, [["ws_persisted_state_write_error", { stage: "tournament_write", code: "elimination_unconfirmed", outcome: "retry" }]]);
     await assert.rejects(reader.begin(tx => payoutTournament(tx, { tournamentId: t.id })), { code: "tournament_result_mismatch" });
     assert.deepEqual(await effects(reader), { ...after, places: 1 });
   });
@@ -243,7 +249,9 @@ test("atomic tournament lifecycle on PostgreSQL", { timeout: 60000, skip: !proce
     const expire = () => reader.begin(tx => finishTournamentByChips(tx, args));
     const mismatch = { code: "tournament_result_mismatch" };
     await db`update poker_actions set version=398`;
-    assert.equal((await w.writeMutation(input)).ok, false);
+    const logs = [];
+    assert.equal((await writer(db, false, (...args) => logs.push(args)).writeMutation(input)).ok, false);
+    assert.deepEqual(logs, [["ws_persisted_state_write_error", { stage: "tournament_write", code: "version_conflict", outcome: "retry" }]]);
     const start = nextDeal(input);
     assert.equal((await w.writeMutation(start)).ok, false);
     await db`update poker_tournaments set started_at=now()-interval '41 minutes'`;
