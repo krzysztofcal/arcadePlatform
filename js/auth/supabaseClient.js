@@ -299,7 +299,7 @@
     });
   }
 
-  function startBrowserOAuth(options){
+  function createOAuthRequest(options){
     var provider = options.provider;
     var unavailableCode = options.unavailableCode;
     var failedCode = options.failedCode;
@@ -326,11 +326,24 @@
           target.searchParams.get('redirect_to') !== redirectTo)){
         throw new Error(failedCode);
       }
-      if (window.MobilePoker) return window.MobilePoker.openOAuth(target.href);
-      window.location.assign(target.href);
-    }).catch(function(error){
+      return { url: target.href, flowId: result.data.flowId };
+    });
+  }
+
+  function startBrowserOAuth(options){
+    var mobile = window.MobilePoker;
+    var useTab = options.provider !== 'google' && mobile && typeof mobile.openAuthTab === 'function';
+    function createRequest(){ return createOAuthRequest(options); }
+    // Reserve the native attempt before Supabase creates (and stores) a PKCE verifier.
+    var signIn = useTab ? mobile.openAuthTab(createRequest) : createRequest().then(function(request){
+      if (mobile) return mobile.openOAuth(request.url);
+      window.location.assign(request.url);
+    });
+    return signIn.catch(function(error){
       // Never expose raw SDK/provider errors or credential-bearing URLs.
-      throw new Error(error && error.message === unavailableCode ? unavailableCode : failedCode);
+      var code = error && error.message;
+      if (useTab && (code === 'auth_cancelled' || code === 'auth_browser_unavailable')) throw new Error(code);
+      throw new Error(code === options.unavailableCode ? options.unavailableCode : options.failedCode);
     });
   }
 
@@ -436,7 +449,8 @@
     // by this normal sign-out, whose result reaches the caller unchanged.
     try { Promise.resolve(mobile.clearGoogleCredential()).catch(function(){}); } catch (_err){}
     var settled = typeof mobile.googleSettled === 'function' ? Promise.resolve().then(function(){ return mobile.googleSettled(); }).catch(function(){}) : Promise.resolve();
-    return settled.then(function(){ return client.auth.signOut(); });
+    var tab = typeof mobile.cancelAuthTab === 'function' ? mobile.cancelAuthTab() : null;
+    return Promise.all([settled, tab]).then(function(){ return client.auth.signOut(); });
   }
 
   function computeInitials(name){
