@@ -1697,6 +1697,7 @@
   }
 
   function oauthErrorMessage(provider, code){
+    if (code === 'auth_browser_unavailable') return t('authBrowserUnavailable', 'Install or update Chrome to continue, or sign in with email.');
     if (code === 'auth_cancelled') return t('authCallbackCancelled', 'Sign-in was cancelled. You can try again.');
     if (code === 'auth_failed') return t('authCallbackFailed', 'This sign-in or recovery link could not be used. Try again or request a new link.');
     if (provider === 'github'){

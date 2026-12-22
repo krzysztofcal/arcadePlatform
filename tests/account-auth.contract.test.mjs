@@ -91,7 +91,7 @@ async function googleHarness({ enabled = true, hash = '', providerEnabled = true
       getSession: () => sessionPromise || Promise.resolve({ data: { session: { user: { id: 'private-user', email: 'private@example.com' }, expires_at: 123 } } }),
       signInWithPassword: async () => ({ data: { session: { user: { id: 'password-user' } } }, error: null }),
       signOut: async () => ({ error: null }),
-      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { url: redirectUrl || `https://stage.supabase.co/auth/v1/authorize?provider=${options.provider}&redirect_to=${encodeURIComponent(options.options.redirectTo)}` } }; },
+      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { flowId: 'flow-1', url: redirectUrl || `https://stage.supabase.co/auth/v1/authorize?provider=${options.provider}&redirect_to=${encodeURIComponent(options.options.redirectTo)}` } }; },
     } }) },
   };
   if (mobilePoker) {
@@ -168,6 +168,24 @@ test('GitHub redirects only to fixed same-origin account page and uses openOAuth
   assert.equal(apk.calls.oauth[0].options.redirectTo, 'https://play.kcswh.pl/app/auth/callback');
   assert.equal(apk.calls.mobileOAuth.length, 1);
   assert.equal(apk.calls.navigation.length, 0);
+
+  const native = await googleHarness({
+    githubEnabled: true,
+    mobilePoker: {
+      redirectTo: 'https://play.kcswh.pl/app/auth/callback',
+      async openAuthTab(createRequest) {
+        const request = await createRequest();
+        assert.equal(request.flowId, 'flow-1');
+        const url = new URL(request.url);
+        assert.equal(url.searchParams.get('provider'), 'github');
+        throw new Error('auth_cancelled');
+      },
+    },
+  });
+  await assert.rejects(native.auth.signInWithGithub(), /^Error: auth_cancelled$/);
+  assert.equal(native.calls.oauth.length, 1);
+  assert.equal(native.calls.mobileOAuth.length, 0);
+  assert.equal(native.calls.navigation.length, 0);
 });
 
 test('Tampered GitHub authorize URL and settings errors fail closed without navigation', async () => {

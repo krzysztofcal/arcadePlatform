@@ -567,7 +567,7 @@ function runConfigure(dir, channel) {
 
 function androidProductionFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'configure-android-prod-'));
-  for (const name of ['configure-android.mjs', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'PokerAnalyticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
+  for (const name of ['configure-android.mjs', 'PokerAuthTabPlugin.java', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'PokerAnalyticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
     copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
   }
   copyFileSync(path.join(rootDir, 'mobile/poker/capacitor.production.json'), path.join(dir, 'capacitor.config.json'));
@@ -678,6 +678,10 @@ test('configure script: Production in temporary tree with production config and 
     const activitySrc = readFileSync(activityPath, 'utf8');
     assert.ok(activitySrc.includes('registerPlugin(PokerAudioPlugin.class);'));
     assert.ok(activitySrc.includes('registerPlugin(PokerGoogleSignInPlugin.class);'));
+    assert.ok(activitySrc.includes('registerPlugin(PokerAuthTabPlugin.class);'));
+    assert.ok(gradle.includes('implementation "androidx.browser:browser:1.9.0"'));
+    const authTab = readFileSync(path.join(path.dirname(activityPath), 'PokerAuthTabPlugin.java'), 'utf8');
+    assert.ok(authTab.startsWith('package pl.kcswh.arcadepoker;'));
     assert.equal(activitySrc.includes('PokerSupportBillingPlugin'), false, 'Billing off registers no billing plugin');
     assert.equal(existsSync(path.join(dir, 'android/app/src/main/java/pl/kcswh/arcadepoker/PokerSupportBillingPlugin.java')), false);
     assert.equal(existsSync(path.join(dir, 'android/app/src/main/java/pl/kcswh/arcadepoker/PlayCheckoutFence.java')), false);
@@ -715,6 +719,7 @@ test('configure script: unset channel configures Stage, also through a symlinked
       assert.equal(pluginSrc.split(/\r?\n/, 1)[0], 'package pl.kcswh.arcadepoker.stage;');
       // #1300: Stage compiles the native Google plugin but gets no client ID, so it keeps browser OAuth.
       assert.ok(existsSync(path.join(dir, 'android/app/src/main/java/pl/kcswh/arcadepoker/stage/PokerGoogleSignInPlugin.java')));
+      assert.equal(existsSync(path.join(dir, 'android/app/src/main/java/pl/kcswh/arcadepoker/stage/PokerAuthTabPlugin.java')), false);
       assert.equal(existsSync(path.join(dir, 'android/app/src/main/res/values/poker_google_signin.xml')), false);
       assertLauncherIcon(dir, 'stage');
     } finally {
