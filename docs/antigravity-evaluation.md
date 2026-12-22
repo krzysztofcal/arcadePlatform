@@ -518,3 +518,7 @@ than retrying indefinitely.
 ### 2026-12-21 · #1645 sign in with GitHub · Claude Code coordinator
 - Attempt 1, agy 1.6.1 implementation (T002–T004), on the critical path. CLI wall time 3 min (measured). Accepted on first pass: shared browser-OAuth helper keeps the Google path's behaviour (adds a single-provider check), tests extend the existing harness without changing assertions.
 - Coordinator review only, no rework. Worker and coordinator tokens unknown (not reported by this run). Net savings unmeasured.
+
+### 2026-12-22 · #1646 sign in with Facebook, stage 1 · Claude Code coordinator
+- Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time about 2 min (measured). Accepted, partial: the WWW part was usable on first pass.
+- Coordinator rework: dropped the APK change (the coordinator's own task text asked for the plain browser tab, which #1651 showed does not return to the Google Play build), added the APK guard and its test, fixed Polish inflection. Worker and coordinator tokens unknown here. Net savings unmeasured.
