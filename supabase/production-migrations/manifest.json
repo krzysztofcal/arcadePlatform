@@ -1668,6 +1668,13 @@
       "sha256": "fce537d4b993b918a7f8ae4a901c8f883c797496d5ea961a505aa8b66a16c3bb",
       "category": "needs-production-equivalent",
       "purpose": "#1324 Runtime feature switches v2: 4-name allowlist check and initial enabled=true rows for play_sales, xp_leaderboard, public_profiles plus initial history rows. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261222210000_runtime_switches_facebook_photo.sql",
+      "version": "20261222210000",
+      "sha256": "773fa032accf237278079a295ccf40bff38baf1271f9ae649796bbfaf6a0482e",
+      "category": "needs-production-equivalent",
+      "purpose": "#1646 Runtime feature switch facebook_photo: 5-name allowlist check and initial enabled=false row plus initial history row. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }
