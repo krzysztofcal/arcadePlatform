@@ -335,7 +335,7 @@ operating checks and separate GO still apply to every Candidate. Do not repeat c
    Both paths now also recheck main immediately before the hook: a stale OWNER run stops with hook not called.
    No merge/CI/scheduled creation. The App path repeats queue checks (the legacy OWNER queue behavior is unchanged); any competing Candidate/Publish or incomplete
    history means STOP. Before a bot calls the hook, complete existing-candidate discovery/safety validation must show
-   none eligible. A second bounded Netlify production/main inventory (at most three pages of 100 entries; a full final page is STOP)
+   none eligible. A second bounded Netlify production/main inventory (newest first, back past 7 days and the main commit date; at most three pages of 100 entries, a longer window or an unordered/undated list is STOP)
    refuses unpublished matching-SHA or `www-candidate:` marker deploys, including failed/expired/building orphans
    from non-successful runs. Non-marker Git builds in `error` with the exact observed no-content-change ignore
    error are not candidates; `skipped` is null on the observed live records. All marker intents still block,
