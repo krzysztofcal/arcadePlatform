@@ -4,7 +4,11 @@
     "target": {
       "namespace": "android_app",
       "package_name": "pl.kcswh.arcadepoker",
-      "sha256_cert_fingerprints": ["A2:63:D1:F8:C5:93:3F:C6:16:09:2E:43:BB:AE:BE:59:49:EB:52:F9:61:27:21:6A:0E:3A:86:2D:79:34:B9:2A"]
+      "sha256_cert_fingerprints": [
+        "A2:63:D1:F8:C5:93:3F:C6:16:09:2E:43:BB:AE:BE:59:49:EB:52:F9:61:27:21:6A:0E:3A:86:2D:79:34:B9:2A",
+        "55:C3:08:A6:EB:70:52:2A:AA:52:C2:29:0A:96:F5:DF:67:8E:AA:41:01:0A:E7:2E:0D:F7:BA:50:A2:8A:C5:25",
+        "04:BB:4A:81:AF:11:6E:F2:52:0C:B3:FB:C3:A2:0E:4E:05:F9:51:48:04:F1:6A:B2:38:8E:0C:0A:30:12:9E:45"
+      ]
     }
   }
 ]

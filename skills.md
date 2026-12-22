@@ -278,6 +278,10 @@ When solving a problem:
 
 Follow the mandatory application-dialog rule in `AGENTS.md` for new and modified code. Reuse the accessible `accountDeletionDialog` pattern in `account.html`, `confirmAccountDeletion()` in `js/account-page.js`, and the shared `.account-delete-dialog` styles in `css/profile-account.css`. Native Android Back handling for open HTML dialogs lives in `mobile/poker/runtime.js`. Do not rewrite historical dialogs outside the task scope.
 
+## User data requests
+
+- Requests from public authorities for user data (OWNER only): [procedure](docs/authority-data-requests.md).
+
 ## Preview operations (#1385)
 
 - Netlify flag inspection, change, restore, rebuild and readback: [Netlify Preview agent runbook](docs/netlify-preview-agent.md).
