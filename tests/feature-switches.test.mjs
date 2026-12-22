@@ -41,6 +41,7 @@ test("reader caches all allowlisted switches in one query, coalesces misses, and
         { name: "play_sales", enabled: false },
         { name: "xp_leaderboard", enabled: true },
         { name: "public_profiles", enabled: true },
+        { name: "facebook_photo", enabled: true },
       ];
     }
     if (mode === "malformed") {
@@ -48,6 +49,7 @@ test("reader caches all allowlisted switches in one query, coalesces misses, and
         { name: "poker_table_photos", enabled: "true" },
         { name: "play_sales", enabled: 1 },
         { name: "xp_leaderboard", enabled: null },
+        { name: "facebook_photo", enabled: "false" },
       ];
     }
     if (mode === "error") throw new Error("db_down");
@@ -66,8 +68,9 @@ test("reader caches all allowlisted switches in one query, coalesces misses, and
     reader.isEnabled("play_sales"),
     reader.isEnabled("xp_leaderboard"),
     reader.isEnabled("public_profiles"),
+    reader.isEnabled("facebook_photo"),
   ]);
-  assert.deepEqual(results, [true, false, true, true]);
+  assert.deepEqual(results, [true, false, true, true, true]);
   assert.equal(calls, 1);
 
   // Cached for 30 s.
@@ -82,12 +85,14 @@ test("reader caches all allowlisted switches in one query, coalesces misses, and
   assert.equal(await reader.isEnabled("play_sales"), false);
   assert.equal(await reader.isEnabled("xp_leaderboard"), false);
   assert.equal(await reader.isEnabled("public_profiles"), false);
+  assert.equal(await reader.isEnabled("facebook_photo"), false);
   assert.equal(calls, 2);
 
   // SQL error fails closed and caches failure for TTL window.
   time += 30_000;
   mode = "error";
   assert.equal(await reader.isEnabled("public_profiles"), false);
+  assert.equal(await reader.isEnabled("facebook_photo"), false);
   assert.equal(await reader.isEnabled("xp_leaderboard"), false);
   assert.equal(calls, 3);
 });
@@ -424,13 +429,16 @@ test("scripts/ops/feature-switch.mjs validates inputs and runs atomic updates wi
     await db.exec("create schema private; create role anon; create role authenticated; create role service_role; grant usage on schema private to service_role;");
     const m1 = await readFile(new URL("../supabase/migrations/20261217010000_runtime_switches.sql", import.meta.url), "utf8");
     const m2 = await readFile(new URL("../supabase/migrations/20261221150000_runtime_switches_v2.sql", import.meta.url), "utf8");
+    const m3 = await readFile(new URL("../supabase/migrations/20261222210000_runtime_switches_facebook_photo.sql", import.meta.url), "utf8");
     await db.exec(m1);
     await db.exec(m2);
-    // Re-running v2 migration is additive / idempotent.
-    await db.exec(m2);
+    await db.exec(m3);
+    // Re-running latest forward migration is additive / idempotent.
+    await db.exec(m3);
 
     const rows = (await db.query("select name, enabled, revision from private.feature_switches order by name")).rows;
     assert.deepEqual(rows.map((r) => [r.name, r.enabled, Number(r.revision)]), [
+      ["facebook_photo", false, 1],
       ["play_sales", true, 1],
       ["poker_table_photos", true, 1],
       ["public_profiles", true, 1],
@@ -616,4 +624,74 @@ test("after a slow query finally settles, the next TTL window reads again", asyn
   t += 31_000;
   assert.equal(await switches.isEnabled("public_profiles"), true);
   assert.equal(calls, 2);
+});
+
+test("facebook_photo switch gates Facebook photo import after auth, ceiling wins, and withdrawal/select ignore it", async () => {
+  const { createProfileGooglePhotoHandler } = await import("../netlify/functions/profile-google-photo.mjs");
+  let switchReads = 0;
+  let switchOn = true;
+  let imported = 0;
+  let withdrawn = 0;
+  let selected = 0;
+
+  const makeHandler = (env) => createProfileGooglePhotoHandler({
+    env,
+    verifySupabaseJwt: async () => ({ valid: true, userId: USER_ID }),
+    facebookPhotoSwitch: async () => { switchReads += 1; return switchOn; },
+    allowImport: async () => true,
+    xpStoreUnavailableResponse: () => null,
+    googlePhotoStatus: async (_u, deps) => ({
+      googleLinked: false,
+      photoProvider: null,
+      facebook: { linked: true, importEnabled: !!deps.facebookPhotoEnabled, noticeVersion: "2026-12-22-f1" },
+      consent: null,
+      copyStored: false,
+      photoInUse: false,
+    }),
+    importGooglePhoto: async () => { imported += 1; return { photoInUse: true, photoProvider: "facebook" }; },
+    withdrawGooglePhoto: async () => { withdrawn += 1; return { photoInUse: false, copyDeleted: true }; },
+    selectGooglePhoto: async () => { selected += 1; return { photoInUse: true, photoProvider: "facebook" }; },
+  });
+
+  const ev = (method, body) => ({
+    httpMethod: method,
+    headers: { origin: "https://play.kcswh.pl", authorization: "Bearer jwt" },
+    body: body ? JSON.stringify(body) : null,
+  });
+
+  // Anonymous GET must never hit the switch.
+  const anonRes = await makeHandler({ GOOGLE_PHOTO_IMPORT_ENABLED: "1", UGC_SAFETY_ENABLED: "1" })({
+    httpMethod: "GET",
+    headers: { origin: "https://play.kcswh.pl" },
+  });
+  assert.equal(anonRes.statusCode, 200);
+  assert.equal(switchReads, 0);
+
+  // Environment ceiling off wins without reading the switch.
+  const ceilingOff = makeHandler({});
+  assert.equal((await ceilingOff(ev("GET"))).statusCode, 404);
+  assert.equal((await ceilingOff(ev("POST", { action: "import", provider: "facebook" }))).statusCode, 404);
+  assert.equal(switchReads, 0);
+
+  // Switch off: status reports facebook.importEnabled=false, Facebook import returns 404, withdrawal still works.
+  switchOn = false;
+  const ceilingOn = makeHandler({ GOOGLE_PHOTO_IMPORT_ENABLED: "1", UGC_SAFETY_ENABLED: "1" });
+  const offStatus = await ceilingOn(ev("GET"));
+  assert.equal(offStatus.statusCode, 200);
+  assert.equal(JSON.parse(offStatus.body).facebook.importEnabled, false);
+  const offImport = await ceilingOn(ev("POST", { action: "import", provider: "facebook" }));
+  assert.equal(offImport.statusCode, 404);
+  assert.equal(imported, 0);
+  assert.equal((await ceilingOn(ev("POST", { action: "withdraw" }))).statusCode, 200);
+  assert.equal(withdrawn, 1);
+  assert.equal((await ceilingOn(ev("POST", { action: "select", expectedRevision: 2 }))).statusCode, 200);
+  assert.equal(selected, 1);
+
+  // Switch on: status reports facebook.importEnabled=true and Facebook import proceeds.
+  switchOn = true;
+  const onStatus = await ceilingOn(ev("GET"));
+  assert.equal(JSON.parse(onStatus.body).facebook.importEnabled, true);
+  const onImport = await ceilingOn(ev("POST", { action: "import", provider: "facebook" }));
+  assert.equal(onImport.statusCode, 200);
+  assert.equal(imported, 1);
 });
