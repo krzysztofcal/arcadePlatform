@@ -443,6 +443,7 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     continueWithGithub: { en: 'Continue with GitHub', pl: 'Kontynuuj przez GitHub' },
     githubSigningIn: { en: 'Connecting to GitHub…', pl: 'Łączenie z GitHub…' },
     githubUnavailable: { en: 'GitHub sign-in is unavailable right now. Use email or try again later.', pl: 'Logowanie przez GitHub jest teraz niedostępne. Użyj e-maila lub spróbuj później.' },
+    authBrowserUnavailable: { en: 'Install or update Chrome to continue, or sign in with email.', pl: 'Zainstaluj lub zaktualizuj Chrome, aby kontynuować, albo zaloguj się e-mailem.' },
     githubFailed: { en: 'Could not sign in with GitHub. Please try again.', pl: 'Nie udało się zalogować przez GitHub. Spróbuj ponownie.' },
     signInError: { en: 'Could not sign in. Please try again.', pl: 'Nie udało się zalogować. Spróbuj ponownie.' },
     creatingAccount: { en: 'Creating your account...', pl: 'Tworzenie konta...' },

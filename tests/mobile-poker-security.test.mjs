@@ -238,16 +238,15 @@ test('production native PKCE callback uses HTTPS App Link, rejects Stage scheme,
   // browser.open was never called for any rejected OAuth URL
   assert.equal(openedUrls.length, 0);
 
-  // openOAuth succeeds with single correct URL (google and github)
+  // Production GitHub must never fall back to a plain tab (even with a valid URL).
   const validOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
   await window.MobilePoker.openOAuth(validOAuth);
   assert.equal(openedUrls.length, 1);
   assert.equal(openedUrls[0], validOAuth);
 
   const validGithubOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
-  await window.MobilePoker.openOAuth(validGithubOAuth);
-  assert.equal(openedUrls.length, 2);
-  assert.equal(openedUrls[1], validGithubOAuth);
+  await assert.rejects(window.MobilePoker.openOAuth(validGithubOAuth));
+  assert.equal(openedUrls.length, 1);
 
   // HTTPS callback exchanges code
   const prodSecretCode = 'prod-auth-code-12345';
@@ -1385,4 +1384,146 @@ test('#1306 consent prompt is marked handled only on an explicit choice or dismi
   assert.equal(src.slice(start, createAt).includes('markPrompted()'), false, 'prompt must not be marked when it is shown');
   const dismiss = src.slice(src.indexOf('function dismiss(event){', start), src.indexOf('wireModalTrap(dialog, closeBtn', start));
   assert.match(dismiss, /markPrompted\(\);[\s\S]*dialog\.close\('dismiss'\)/, 'dismiss (close button / Back) marks the prompt handled');
+});
+
+async function authTabHarness({ stage = false, mode = 'default', approve = true } = {}) {
+  const { runInNewContext } = await import('node:vm');
+  const redirect = stage ? 'arcadepoker-stage://auth/callback' : 'https://play.kcswh.pl/app/auth/callback';
+  const channel = stage ? config : prodConfig;
+  const url = channel.supabaseUrl + '/auth/v1/authorize?provider=github&redirect_to=' +
+    encodeURIComponent(redirect) + '&code_challenge_method=s256&code_challenge=' + 'A'.repeat(43);
+  const logs = [], opens = [], exchanges = [], prompts = [];
+  const listeners = {}, storage = new Map();
+  const native = {
+    async browser() { return { mode }; },
+    async open(options) { opens.push(options.mode); return { url: redirect + '?code=single' }; },
+  };
+  const auth = {
+    async exchangeCodeForSession(code, options) { assert.equal(options.flowId, 'flow-1'); exchanges.push(code); return { data: { session: {} } }; },
+  };
+  let ready;
+  function element(tag) {
+    const children = [], events = {};
+    return {
+      tag, children, setAttribute() {}, focus() {}, remove() {}, close() {},
+      appendChild(child) { children.push(child); },
+      addEventListener(name, fn) { events[name] = fn; },
+      click() { events.click(); },
+      showModal() {
+        prompts.push(tag);
+        const buttons = children.flatMap(el => [el, ...el.children]).filter(el => el.tag === 'button');
+        buttons[approve ? 1 : 0].click();
+      },
+    };
+  }
+  const document = {
+    body: element('body'), documentElement: { lang: 'pl' }, createElement: element,
+    addEventListener(name, fn) { if (name === 'DOMContentLoaded') ready = fn; }, getElementById() { return {}; },
+  };
+  const window = {
+    MobilePokerSecurity: security, MOBILE_POKER_CONFIG: { ...channel, sha: '12345678' },
+    location: { pathname: '/account.html' }, addEventListener() {}, supabaseClient: { auth },
+    KLog: { log(...data) { logs.push(data); } },
+    Capacitor: { Plugins: {
+      App: { addListener(name, fn) { listeners[name] = fn; }, getLaunchUrl: async () => null },
+      Browser: { open: async () => opens.push('plain'), close: async () => {} },
+      SystemBars: { show: async () => {} }, PokerAuthTab: native,
+    } },
+  };
+  runInNewContext(readFileSync(new URL('../mobile/poker/runtime.js', import.meta.url), 'utf8'), {
+    window, document, navigator: { onLine: true }, URL, setTimeout,
+    sessionStorage: {
+      setItem(k, v) { storage.set(k, v); }, getItem(k) { return storage.get(k); }, removeItem(k) { storage.delete(k); },
+    },
+  });
+  ready();
+  return { mobile: window.MobilePoker, url, request: { url, flowId: 'flow-1' }, native, redirect, prompts, opens, auth, exchanges, logs, listeners };
+}
+
+test('Auth Tab owns a single PKCE attempt from URL creation through callback, Stage keeps its browser', async () => {
+  const { mobile, url, opens, exchanges, listeners, redirect, logs } = await authTabHarness();
+  let requests = 0;
+  const signIn = () => mobile.openAuthTab(() => { requests++; return { url, flowId: 'flow-1' }; });
+  const first = signIn();
+  await assert.rejects(signIn());
+  await first;
+  assert.equal(requests, 1);
+  assert.deepEqual(opens, ['default']);
+  listeners.appUrlOpen({ url: redirect + '?code=single' });
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(exchanges, ['single']);
+  assert.doesNotMatch(JSON.stringify(logs), /single|challenge|supabase/);
+
+  const stage = await authTabHarness({ stage: true });
+  assert.equal(typeof stage.mobile.openAuthTab, 'undefined');
+  await stage.mobile.openOAuth(stage.url);
+  assert.deepEqual(stage.opens, ['plain']);
+});
+
+test('Auth Tab offers Chrome only with consent and never falls back to a plain tab', async () => {
+  for (const approve of [false, true]) {
+    const h = await authTabHarness({ mode: 'chrome', approve });
+    const result = h.mobile.openAuthTab(() => h.request);
+    if (approve) await result;
+    else await assert.rejects(result, /auth_cancelled/);
+    assert.deepEqual(h.prompts, ['dialog']);
+    assert.deepEqual(h.opens, approve ? ['chrome'] : []);
+  }
+  const missing = await authTabHarness({ mode: 'unavailable' });
+  await assert.rejects(missing.mobile.openAuthTab(() => missing.request), /auth_browser_unavailable/);
+  assert.deepEqual(missing.opens, []);
+});
+
+test('Auth Tab rejects foreign providers, invalid returns and stale results, sanitizes errors and permits retry', async () => {
+  const h = await authTabHarness();
+  const open = h.native.open;
+  const signIn = () => h.mobile.openAuthTab(() => h.request);
+  for (const url of [h.url.replace('github', 'facebook'), h.url.replace('github', 'google'),
+    h.url + '&provider=github', h.url.replace('https://', 'https://bad@'), h.url.split('&code_challenge')[0]]) {
+    await assert.rejects(h.mobile.openAuthTab(() => ({ ...h.request, url })));
+  }
+  await assert.rejects(h.mobile.openAuthTab(() => ({ url: h.url })), /auth_failed/);
+  assert.deepEqual(h.opens, []);
+  for (const url of [h.redirect + '?code=a&code=b', h.redirect + '?error=x&code=a',
+    h.redirect + '?code=a#token', 'arcadepoker-stage://auth/callback?code=a', 'https://elsewhere.test/?code=a']) {
+    h.native.open = async () => ({ url });
+    await assert.rejects(signIn());
+  }
+  h.native.open = async () => { throw Object.assign(new Error('private data'), { code: 'auth_cancelled' }); };
+  await assert.rejects(signIn(), /^Error: auth_cancelled$/);
+  h.native.open = async () => { throw new Error('private data'); };
+  await assert.rejects(signIn(), /^Error: auth_failed$/);
+  h.native.open = async () => { await h.mobile.cancelAuthTab(); return { url: h.redirect + '?code=late' }; };
+  await assert.rejects(signIn(), /auth_cancelled/);
+  assert.deepEqual(h.exchanges, []);
+  h.native.open = open;
+  await signIn();
+  assert.deepEqual(h.exchanges, ['single']);
+  assert.doesNotMatch(JSON.stringify(h.logs), /private data|code=|single|late/);
+});
+
+test('Auth Tab sign-out invalidates the pending return and waits for an exchange already sent', async () => {
+  const h = await authTabHarness();
+  let start, finish;
+  const started = new Promise(resolve => { start = resolve; });
+  h.auth.exchangeCodeForSession = () => new Promise(resolve => { finish = resolve; start(); });
+  const signIn = h.mobile.openAuthTab(() => h.request);
+  await started;
+  let settled = false;
+  const wait = h.mobile.cancelAuthTab().then(() => { settled = true; });
+  await Promise.resolve();
+  assert.equal(settled, false);
+  finish({ data: { session: {} } });
+  await assert.rejects(signIn, /auth_cancelled/);
+  await wait;
+  assert.equal(settled, true);
+});
+
+test('Auth Tab never reports an empty or failed exchange as success', async () => {
+  const h = await authTabHarness();
+  for (const result of [{ data: {} }, { error: new Error('private data') }]) {
+    h.auth.exchangeCodeForSession = async () => result;
+    await assert.rejects(h.mobile.openAuthTab(() => h.request), /^Error: auth_failed$/);
+  }
+  assert.doesNotMatch(JSON.stringify(h.logs), /private data/);
 });

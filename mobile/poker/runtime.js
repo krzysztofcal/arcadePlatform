@@ -35,17 +35,9 @@
     authOptions: { auth: { flowType: 'pkce', detectSessionInUrl: false, persistSession: true, autoRefreshToken: true } },
     redirectTo: bound.redirectTo,
     publicProfileUrl: function(handle){ return window.MobilePokerSecurity.publicProfileUrl(config, handle); },
-    openOAuth: function(value){
-      var url = new URL(value);
-      var provider = url.searchParams.get('provider');
-      if (url.searchParams.getAll('redirect_to').length !== 1 ||
-          url.searchParams.getAll('provider').length !== 1 ||
-          url.origin !== config.supabaseUrl ||
-          url.pathname !== '/auth/v1/authorize' ||
-          (provider !== 'google' && provider !== 'github') ||
-          url.searchParams.get('redirect_to') !== bound.redirectTo) {
-        return Promise.reject(new Error('google_failed'));
-      }
+    openOAuth: async function(value){
+      var url = authorizeUrl(value);
+      if (bound.channel === 'production' && url.searchParams.get('provider') !== 'google') throw new Error('google_failed');
       return browser.open({ url: url.href });
     },
     // #1300: Production APK signs in with Google natively (Credential Manager ID token), never via a browser callback.
@@ -170,9 +162,114 @@
       googleSigningIn = false;
     }
   }
+  function authorizeUrl(value){
+    var url = new URL(value);
+    var provider = url.searchParams.get('provider');
+    if (url.username || url.password || url.hash || url.origin !== config.supabaseUrl ||
+        url.pathname !== '/auth/v1/authorize' || url.searchParams.getAll('provider').length !== 1 ||
+        (provider !== 'google' && provider !== 'github') ||
+        url.searchParams.getAll('redirect_to').length !== 1 || url.searchParams.get('redirect_to') !== bound.redirectTo) {
+      throw new Error('google_failed');
+    }
+    return url;
+  }
+
+  function confirmChrome(){
+    return new Promise(function(resolve){
+      var pl = compatPl();
+      var dialog = document.createElement('dialog');
+      dialog.className = 'account-delete-dialog';
+      var title = document.createElement('h2');
+      title.textContent = pl ? 'Otworzyć Chrome?' : 'Open Chrome?';
+      dialog.setAttribute('aria-label', title.textContent);
+      dialog.appendChild(title);
+      var text = document.createElement('p');
+      text.textContent = pl
+        ? 'Twoja przeglądarka nie obsługuje tego logowania. Możesz użyć Chrome tylko tym razem.'
+        : 'Your browser does not support this sign-in. You can use Chrome just this once.';
+      dialog.appendChild(text);
+      var actions = document.createElement('div');
+      actions.className = 'account-delete-dialog__actions';
+      dialog.appendChild(actions);
+      function finish(accepted){
+        if (dialog.open) dialog.close();
+        dialog.remove();
+        resolve(accepted);
+      }
+      function button(label, accepted){
+        var node = document.createElement('button');
+        node.type = 'button';
+        node.className = accepted ? 'btn' : 'btn gh';
+        node.textContent = label;
+        node.addEventListener('click', function(){ finish(accepted); });
+        actions.appendChild(node);
+      }
+      button(pl ? 'Anuluj' : 'Cancel', false);
+      button(pl ? 'Kontynuuj' : 'Continue', true);
+      dialog.addEventListener('close', function(){ finish(false); });
+      document.body.appendChild(dialog);
+      try { dialog.showModal(); } catch (_err){ finish(false); }
+    });
+  }
+
   var exchanging = false;
+  var activeTab = null;
+  if (bound.channel === 'production'){
+    window.MobilePoker.openAuthTab = async function(createRequest){
+      if (activeTab || exchanging || window.location.pathname !== '/account.html') throw new Error('auth_failed');
+      var attempt = { cancelled: false, exchange: null };
+      activeTab = attempt;
+      function checkAttempt(){
+        if (attempt.cancelled) throw new Error('auth_cancelled');
+      }
+      try {
+        var native = plugin('PokerAuthTab');
+        var mode = (await native.browser()).mode;
+        checkAttempt();
+        if (mode !== 'default' && mode !== 'chrome') throw new Error('auth_browser_unavailable');
+        if (mode === 'chrome' && !await confirmChrome()) throw new Error('auth_cancelled');
+        checkAttempt();
+        var request = await createRequest();
+        checkAttempt();
+        if (!request.flowId) throw new Error('auth_failed');
+        var url = authorizeUrl(request.url);
+        var params = url.searchParams;
+        if (params.get('provider') === 'google' || params.getAll('code_challenge').length !== 1 ||
+            !/^[a-zA-Z0-9_-]{43}$/.test(params.get('code_challenge')) ||
+            params.getAll('code_challenge_method').length !== 1 ||
+            params.get('code_challenge_method').toLowerCase() !== 's256') throw new Error('auth_failed');
+        var result = await native.open({ mode: mode, url: url.href });
+        checkAttempt();
+        var code = window.MobilePokerSecurity.callbackCode(result.url, bound.channel);
+        if (sessionStorage.getItem('mobilePokerConsumedAuthCode') === code) throw new Error('auth_failed');
+        // The bundled SDK keeps separate verifier slots. Never borrow another flow's verifier.
+        attempt.exchange = exchangeCode(code, request.flowId);
+        await attempt.exchange;
+        checkAttempt();
+      } catch (err){
+        var reason = err && (err.code || err.message);
+        if (reason === 'auth_cancelled' || reason === 'auth_browser_unavailable' || reason === 'github_unavailable') throw new Error(reason);
+        throw new Error('auth_failed');
+      } finally {
+        activeTab = null;
+      }
+    };
+    window.MobilePoker.cancelAuthTab = function(){
+      if (!activeTab) return;
+      activeTab.cancelled = true;
+      // Sign-out waits only for an exchange already sent, never for a browser window.
+      if (activeTab.exchange) return activeTab.exchange.catch(function(){});
+    };
+  }
+
+  async function exchangeCode(code, flowId){
+    var result = await window.supabaseClient.auth.exchangeCodeForSession(code, flowId ? { flowId: flowId } : undefined);
+    if (!result || result.error || !result.data || !result.data.session) throw new Error('auth_failed');
+    sessionStorage.setItem('mobilePokerConsumedAuthCode', code);
+  }
+
   async function callback(value){
-    if (exchanging) return;
+    if (exchanging || activeTab) return;
     try {
       var code = window.MobilePokerSecurity.callbackCode(value, bound.channel);
       if (sessionStorage.getItem('mobilePokerConsumedAuthCode') === code) return;
@@ -182,12 +279,7 @@
         window.location.replace('/account.html');
         return;
       }
-      // The verifier is stored by the shared Supabase client in app-local storage.
-      var client = window.supabaseClient;
-      if (!client || !client.auth) throw new Error('Auth client unavailable');
-      var result = await client.auth.exchangeCodeForSession(code);
-      if (result.error || !result.data || !result.data.session) throw new Error('Auth callback failed');
-      sessionStorage.setItem('mobilePokerConsumedAuthCode', code);
+      await exchangeCode(code);
       await browser.close().catch(function(){});
       notice('Signed in. Account is ready.');
     } catch (_err){
