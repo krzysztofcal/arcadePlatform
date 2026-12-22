@@ -895,7 +895,10 @@ test('release workflow: sign-aab after release-aab, protected environment, secre
   assert.match(secretSteps[0], /sign-release-aab\.sh/);
   assert.ok(signJob.indexOf('environmentFailures(') < signJob.indexOf('secrets.'), 'protection check runs before the signing step');
   assert.match(signJob, /ANDROID_UPLOAD_CERT_SHA256: '(?:[0-9A-F]{2}:){31}[0-9A-F]{2}'/);
-  assert.doesNotMatch(signJob, /A2:63:D1:F8/, 'never the Play App Signing certificate');
+  const [appLinks] = JSON.parse(readFileSync(path.join(rootDir, '.well-known/assetlinks.json'), 'utf8'));
+  for (const fingerprint of appLinks.target.sha256_cert_fingerprints) {
+    assert.ok(!signJob.includes(fingerprint), 'the upload certificate must be distinct from all Play signing certificates');
+  }
   assert.doesNotMatch(signJob, /google-play|r0adkll|play\.googleapis/i, 'no Play upload inside the signing job');
   // #1560: the optional upload runs after signing, only on a testing track, behind the OWNER-approved publish environment.
   const [preflightJob, publishJob] = playJobs.split('\n  play-publish:\n');
