@@ -2,8 +2,38 @@
 
 ## Constitution Check
 
-Extend the existing auth bridge and Supabase provider setting. No new SDK, data, feature flag or server changes.
+Extend the existing auth bridge and Supabase provider setting. No new data store, feature flag or server changes.
 Only deterministic provider and callback tests belong in the repository. Check presentation on a device.
+
+## Stage native experiment
+
+- In `mobile/poker/configure-android.mjs`, add the `facebook-login:19.1.0` dependency, public Android
+  client configuration, manifest exclusions and `PokerFacebookPlugin.java` registration only in the
+  prototype debug APK. Check the merged manifest via `mobile/poker/verify-android-diagnostics.mjs`.
+- Use [Meta Android login](https://developers.facebook.com/docs/facebook-login/android/),
+  [NATIVE_ONLY](https://github.com/meta/facebook-android-sdk/blob/sdk-version-19.1.0/facebook-common/src/main/java/com/facebook/login/LoginBehavior.kt),
+  [event controls](https://developers.facebook.com/docs/app-events/getting-started-app-events-android/)
+  and [Capacitor results](https://capacitorjs.com/docs/plugins/android). The SDK may fetch a profile
+  and cache credentials before its success callback. Clear SDK login state after use. Never log credentials.
+- Route `signInWithFacebook` in `js/auth/supabaseClient.js` through the Stage bridge in `mobile/poker/runtime.js`.
+  [Supabase](https://supabase.com/docs/reference/javascript/auth-signinwithidtoken) verifies the ID token and
+  owns the session. Show bounded errors in `js/account-page.js`. [Meta #1416](https://github.com/meta/facebook-android-sdk/issues/1416)
+  documents missing repeat credentials. The [access token grant](https://github.com/supabase/auth/pull/2609) is unconfirmed.
+- Run `node --test tests/{account-auth.contract,mobile-poker-security,mobile-poker-channel}.test.mjs`
+  with local resource bounds. Check the APK and Preview binding, then test on Android with the signing
+  key hash from the exact APK, the Stage package, MainActivity and SSO registered with Meta.
+
+### Device check
+
+1. In Meta's Android settings, add the debug APK's key hash (Base64 of the SHA-1 certificate digest)
+   for `pl.kcswh.arcadepoker.stage` and `pl.kcswh.arcadepoker.stage.MainActivity`. Keep existing hashes.
+2. With the Facebook app installed and enabled, choose Facebook in the Stage profile. The native
+   `facebook-stage-setup.xml` dialog accepts only the public Client token from Meta's advanced settings.
+   Never enter an App Secret. The prototype stores the client setting in private Android preferences
+   excluded from backup. No repository variable is required.
+3. Cancel once, then sign in and check the existing Stage profile. Repeat after logout and restart.
+   No browser should open. Report only the error label if blocked. FB01 indicates a missing or disabled
+   app, FB02 an SDK failure, FB03 no ID token, FB04 mismatched claims and FB05 an unsuccessful session.
 
 ## Android after #1651
 
