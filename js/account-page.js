@@ -1746,7 +1746,11 @@
       setStatus('', '');
     }).catch(function(error){
       if (typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_failed');
-      setStatus(oauthErrorMessage(provider, error && error.message), 'error');
+      var code = error && error.message;
+      var tab = isGithub && window.MobilePoker && typeof window.MobilePoker.openAuthTab === 'function';
+      var message = oauthErrorMessage(provider, code);
+      if (tab && code === 'github_failed' && error.authTabCode) message += ' (' + error.authTabCode + ')';
+      setStatus(message, tab && code === 'auth_cancelled' ? 'info' : 'error');
       setOAuthButtonsBusy(false);
     });
   }

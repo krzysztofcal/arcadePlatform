@@ -64,14 +64,14 @@ public class PokerAuthTabPlugin extends Plugin {
     public void open(PluginCall call) {
         bridge.executeOnMainThread(() -> {
             if (pending != null || getActivity().isDestroyed() || getActivity().isFinishing()) {
-                fail(call, "auth_failed");
+                call.reject("auth_failed", "AT11");
                 return;
             }
             try {
                 Uri url = Uri.parse(call.getString("url", ""));
                 String mode = call.getString("mode");
                 if (!validRequest(url) || !("default".equals(mode) || "chrome".equals(mode))) {
-                    fail(call, "auth_failed");
+                    call.reject("auth_failed", "AT12");
                     return;
                 }
                 String pkg = "chrome".equals(mode) ? CHROME : CustomTabsClient.getPackageName(getContext(), null);
@@ -86,7 +86,7 @@ public class PokerAuthTabPlugin extends Plugin {
                 tab.launch(launcher, url, HOST, PATH);
             } catch (RuntimeException unavailable) {
                 pending = null;
-                fail(call, "auth_failed");
+                call.reject("auth_failed", "AT13");
             }
         });
     }
@@ -96,17 +96,31 @@ public class PokerAuthTabPlugin extends Plugin {
         pending = null;
         // An Activity recreation or WebView navigation invalidates the original caller.
         if (call == null || bridge.getSavedCall(call.getCallbackId()) != call) return;
-        Uri uri = result.resultUri;
         if (result.resultCode == AuthTabIntent.RESULT_CANCELED) {
             fail(call, "auth_cancelled");
-        } else if (result.resultCode != AuthTabIntent.RESULT_OK || uri == null
-                || !uri.toString().startsWith(REDIRECT + "?") || uri.getFragment() != null
-                || uri.getQueryParameterNames().size() != 1 || uri.getQueryParameters("code").size() != 1
-                || uri.getQueryParameter("code").isEmpty()) {
-            fail(call, "auth_failed");
-        } else {
-            call.resolve(new JSObject().put("url", uri.toString()));
+            return;
         }
+        String failure = resultFailure(result.resultCode, result.resultUri);
+        if (failure != null) {
+            call.reject("auth_failed", failure);
+        } else {
+            call.resolve(new JSObject().put("url", result.resultUri.toString()));
+        }
+    }
+
+    // Only fixed codes cross the bridge on failure. Never include a URI or provider text.
+    private static String resultFailure(int status, Uri uri) {
+        if (status == AuthTabIntent.RESULT_VERIFICATION_FAILED) return "AT14";
+        if (status == AuthTabIntent.RESULT_VERIFICATION_TIMED_OUT) return "AT15";
+        if (status != AuthTabIntent.RESULT_OK) return "AT16";
+        if (uri == null) return "AT17";
+        if (!uri.toString().startsWith(REDIRECT + "?")) return "AT18";
+        if (uri.getQueryParameterNames().contains("error")) return "AT19";
+        if (uri.getFragment() != null) return uri.getFragment().isEmpty() ? "AT25" : "AT20";
+        if (uri.getQueryParameterNames().size() > 1) return "AT21";
+        if (uri.getQueryParameterNames().size() != 1 || uri.getQueryParameters("code").size() != 1
+                || uri.getQueryParameter("code").isEmpty()) return "AT22";
+        return null;
     }
 
     private static void fail(PluginCall call, String code) {

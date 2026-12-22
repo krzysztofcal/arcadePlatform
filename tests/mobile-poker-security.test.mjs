@@ -1445,7 +1445,7 @@ test('Auth Tab owns a single PKCE attempt from URL creation through callback, St
   let requests = 0;
   const signIn = () => mobile.openAuthTab(() => { requests++; return { url, flowId: 'flow-1' }; });
   const first = signIn();
-  await assert.rejects(signIn());
+  await assert.rejects(signIn(), { message: 'auth_failed', authTabCode: 'AT01' });
   await first;
   assert.equal(requests, 1);
   assert.deepEqual(opens, ['default']);
@@ -1482,7 +1482,7 @@ test('Auth Tab rejects foreign providers, invalid returns and stale results, san
     h.url + '&provider=github', h.url.replace('https://', 'https://bad@'), h.url.split('&code_challenge')[0]]) {
     await assert.rejects(h.mobile.openAuthTab(() => ({ ...h.request, url })));
   }
-  await assert.rejects(h.mobile.openAuthTab(() => ({ url: h.url })), /auth_failed/);
+  await assert.rejects(h.mobile.openAuthTab(() => ({ url: h.url })), { message: 'auth_failed', authTabCode: 'AT04-D' });
   assert.deepEqual(h.opens, []);
   for (const url of [h.redirect + '?code=a&code=b', h.redirect + '?error=x&code=a',
     h.redirect + '?code=a#token', 'arcadepoker-stage://auth/callback?code=a', 'https://elsewhere.test/?code=a']) {
@@ -1526,4 +1526,59 @@ test('Auth Tab never reports an empty or failed exchange as success', async () =
     await assert.rejects(h.mobile.openAuthTab(() => h.request), /^Error: auth_failed$/);
   }
   assert.doesNotMatch(JSON.stringify(h.logs), /private data/);
+});
+
+test('Auth Tab classifies each failure locally without reflecting native, provider or SDK data', async () => {
+  const h = await authTabHarness();
+  const initialLogs = JSON.stringify(h.logs);
+  const launch = h.native.open;
+  const browser = h.native.browser;
+  const signIn = () => h.mobile.openAuthTab(() => h.request);
+  const privateText = 'private-data?code=private-code';
+  async function check(expected) {
+    await assert.rejects(signIn(), error => {
+      assert.equal(error.message, 'auth_failed');
+      assert.equal(error.authTabCode, expected);
+      assert.doesNotMatch(JSON.stringify(error), /private|code=/);
+      return true;
+    });
+  }
+  h.native.browser = async () => { throw new Error(privateText); };
+  await check('AT02');
+  h.native.browser = browser;
+  await assert.rejects(h.mobile.openAuthTab(() => { throw new Error(privateText); }), { message: 'auth_failed', authTabCode: 'AT03-D' });
+  for (const code of ['AT11', 'AT12', 'AT13', 'AT14', 'AT15', 'AT16', 'AT17', 'AT18', 'AT19', 'AT20', 'AT21', 'AT22', 'AT25']) {
+    h.native.open = async () => { throw { code, message: privateText }; };
+    await check(code + '-D');
+  }
+  h.native.open = async () => { throw { code: 'AT14-' + privateText, message: privateText }; };
+  await check('AT10-D');
+  h.native.open = async () => ({ url: 'https://elsewhere.test/' + privateText });
+  await check('AT23-D');
+  h.native.open = async () => { throw { code: 'auth_cancelled', message: privateText }; };
+  await assert.rejects(signIn(), e => e.message === 'auth_cancelled' && e.authTabCode === undefined);
+  assert.deepEqual(h.exchanges, []);
+  h.native.open = launch;
+  for (const [error, code] of [
+    [{ code: 'pkce_code_verifier_not_found' }, 'AT31'],
+    [{ name: 'AuthRetryableFetchError' }, 'AT32'],
+    [{ name: 'AuthApiError' }, 'AT33'],
+    [{ name: 'AuthInvalidTokenResponseError' }, 'AT34'],
+    [{ name: privateText, code: 'AT14' }, 'AT30'],
+  ]) {
+    h.auth.exchangeCodeForSession = async () => ({ error: { ...error, message: privateText } });
+    await check(code + '-D');
+    h.auth.exchangeCodeForSession = async () => { throw { ...error, message: privateText }; };
+    await check(code + '-D');
+  }
+  h.auth.exchangeCodeForSession = async () => ({ data: { session: null } });
+  await check('AT34-D');
+  h.auth.exchangeCodeForSession = async () => ({ data: { session: {} } });
+  await signIn();
+  await check('AT24-D');
+  assert.equal(JSON.stringify(h.logs), initialLogs);
+
+  const chrome = await authTabHarness({ mode: 'chrome', approve: true });
+  chrome.native.open = async () => { throw { code: 'AT14', message: privateText }; };
+  await assert.rejects(chrome.mobile.openAuthTab(() => chrome.request), { message: 'auth_failed', authTabCode: 'AT14-C' });
 });
