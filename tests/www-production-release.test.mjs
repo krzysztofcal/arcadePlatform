@@ -981,7 +981,7 @@ test('T007 inventory refuses orphaned, failed, building or expired unpublished c
   assert.doesNotThrow(() => actions.assertCandidateInventoryClear([], sha));
   for (const state of ['building', 'error', 'ready']) assert.throws(() => actions.assertCandidateInventoryClear([{ ...d, state }], sha), /unreconciled_candidate_deploy_STOP/);
   assert.throws(() => actions.assertCandidateInventoryClear([{ ...d, title: 'unknown marker', commit_ref: sha }], sha), /unreconciled_candidate_deploy_STOP/);
-  await assert.rejects(actions.readCandidateInventory(sha, async () => Array(100).fill({ ...d, published_at: 't' })), /candidate_inventory_unknown/);
+  await assert.rejects(actions.readCandidateInventory(sha, async () => Array(100).fill({ ...d, created_at: '2026-11-14T10:00:00Z', published_at: 't' }), '2026-11-14T09:00:00Z', Date.parse('2026-11-14T12:00:00Z')), /candidate_inventory_unknown/);
   assert.throws(() => actions.assertCandidateInventoryClear([{ ...d, context: 'deploy-preview' }], sha), /candidate_inventory_unknown/);
 });
 test('T007 missing history after discard/artifact expiry remains STOP and requires the supported OWNER path', async () => {
@@ -1003,12 +1003,35 @@ test('T007 real Git-ignore shape is not a Candidate, while marker intents stay b
   for (const patch of [{ title: 'www-candidate:42:1:nonce' }, { state: 'ready' }, { error_message: 'another build error' }]) {
     assert.throws(() => actions.assertCandidateInventoryClear([{ ...skipped, ...patch }], sha), /unreconciled_candidate_deploy_STOP/);
   }
+  const now = Date.parse('2026-12-22T12:00:00Z'), committedAt = '2026-12-22T10:00:00Z';
+  const at = days => new Date(now - days * 24 * 60 * 60 * 1000).toISOString();
+  const recent = { ...skipped, created_at: at(1) };
   const pages = [];
-  const inventory = await actions.readCandidateInventory(sha, async page => { pages.push(page); return page === 1 ? Array(100).fill(skipped) : [skipped]; });
+  const inventory = await actions.readCandidateInventory(sha, async page => { pages.push(page); return page === 1 ? Array(100).fill(recent) : [recent]; }, committedAt, now);
   assert.equal(inventory.length, 101); assert.deepEqual(pages, [1, 2]);
   const bounded = [];
-  await assert.rejects(actions.readCandidateInventory(sha, async page => { bounded.push(page); return Array(100).fill(skipped); }), /candidate_inventory_unknown/);
+  await assert.rejects(actions.readCandidateInventory(sha, async page => { bounded.push(page); return Array(100).fill(recent); }, committedAt, now), /candidate_inventory_unknown/);
   assert.deepEqual(bounded, [1, 2, 3]);
+});
+
+test('#1655 inventory ignores unlimited old history but still blocks every candidate inside the window', async () => {
+  const day = 24 * 60 * 60 * 1000, now = Date.parse('2026-12-22T12:00:00Z');
+  const at = days => new Date(now - days * day).toISOString();
+  const old = { id, site_id: SITE.id, context: 'production', branch: 'main', state: 'error', commit_ref: ws, published_at: null, title: 'merged main commit' };
+  // Endless history, 20 deploys a day, newest first; `extra` replaces one entry.
+  const read = async (committedAt, extra = {}) => {
+    const pages = [];
+    const list = page => Array.from({ length: 100 }, (_, i) => { const n = (page - 1) * 100 + i; return { ...old, created_at: at(n / 20), ...extra[n] }; });
+    await actions.readCandidateInventory(sha, async page => { pages.push(page); return list(page); }, committedAt, now);
+    return pages;
+  };
+  assert.deepEqual(await read(at(0.1)), [1, 2]);
+  assert.deepEqual(await read(at(12)), [1, 2, 3], 'an older main commit widens the window');
+  await assert.rejects(read(at(20)), /candidate_inventory_unknown/);
+  await assert.rejects(read(at(0.1), { 130: { title: 'www-candidate:40:1:nonce' } }), /unreconciled_candidate_deploy_STOP/);
+  await assert.rejects(read(at(12), { 230: { commit_ref: sha } }), /unreconciled_candidate_deploy_STOP/);
+  for (const created_at of [undefined, 'unknown', at(0)]) await assert.rejects(read(at(0.1), { 50: { created_at } }), /candidate_inventory_unknown/);
+  for (const committedAt of [undefined, '', 'unknown']) await assert.rejects(read(committedAt), /candidate_inventory_unknown/);
 });
 
 test('automatic candidate discovery tolerates GitHub actor filter overlap and enforces safeguards', async () => {
