@@ -51,7 +51,7 @@ public class PokerAuthTabPlugin extends Plugin {
     private static boolean validRequest(Uri url) {
         return url.toString().startsWith(AUTHORIZE + "?") && url.getFragment() == null
             && url.getQueryParameters("provider").size() == 1
-            && "github".equals(url.getQueryParameter("provider"))
+            && ("github".equals(url.getQueryParameter("provider")) || "facebook".equals(url.getQueryParameter("provider")))
             && url.getQueryParameters("redirect_to").size() == 1
             && REDIRECT.equals(url.getQueryParameter("redirect_to"))
             && url.getQueryParameters("code_challenge_method").size() == 1
