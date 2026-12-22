@@ -36,8 +36,7 @@
     redirectTo: bound.redirectTo,
     publicProfileUrl: function(handle){ return window.MobilePokerSecurity.publicProfileUrl(config, handle); },
     openOAuth: async function(value){
-      var url = authorizeUrl(value);
-      if (bound.channel === 'production' && url.searchParams.get('provider') !== 'google') throw new Error('google_failed');
+      var url = authorizeUrl(value, false);
       return browser.open({ url: url.href });
     },
     // #1300: Production APK signs in with Google natively (Credential Manager ID token), never via a browser callback.
@@ -162,12 +161,15 @@
       googleSigningIn = false;
     }
   }
-  function authorizeUrl(value){
+  function authorizeUrl(value, authTab){
     var url = new URL(value);
     var provider = url.searchParams.get('provider');
+    var allowed = authTab
+      ? provider === 'github' || provider === 'facebook'
+      : provider === 'google' || (bound.channel === 'stage' && provider === 'github');
     if (url.username || url.password || url.hash || url.origin !== config.supabaseUrl ||
         url.pathname !== '/auth/v1/authorize' || url.searchParams.getAll('provider').length !== 1 ||
-        (provider !== 'google' && provider !== 'github') ||
+        !allowed ||
         url.searchParams.getAll('redirect_to').length !== 1 || url.searchParams.get('redirect_to') !== bound.redirectTo) {
       throw new Error('google_failed');
     }
@@ -249,9 +251,9 @@
         checkAttempt();
         attempt.stage = 'AT04';
         if (!request.flowId) throw new Error('auth_failed');
-        var url = authorizeUrl(request.url);
+        var url = authorizeUrl(request.url, true);
         var params = url.searchParams;
-        if (params.get('provider') === 'google' || params.getAll('code_challenge').length !== 1 ||
+        if (params.getAll('code_challenge').length !== 1 ||
             !/^[a-zA-Z0-9_-]{43}$/.test(params.get('code_challenge')) ||
             params.getAll('code_challenge_method').length !== 1 ||
             params.get('code_challenge_method').toLowerCase() !== 's256') throw new Error('auth_failed');
@@ -272,7 +274,8 @@
         checkAttempt();
       } catch (err){
         var reason = err && (err.code || err.message);
-        if (reason === 'auth_cancelled' || reason === 'auth_browser_unavailable' || reason === 'github_unavailable') throw new Error(reason);
+        if (reason === 'auth_cancelled' || reason === 'auth_browser_unavailable' ||
+            reason === 'github_unavailable' || reason === 'facebook_unavailable') throw new Error(reason);
         // Never forward native messages, callback data or SDK details.
         if (attempt.stage === 'AT10' && typeof reason === 'string' && /^AT(?:1[1-9]|2[0125])$/.test(reason)) attempt.stage = reason;
         throw authTabFailure(attempt.stage, attempt.stage === 'AT02' ? null : mode);

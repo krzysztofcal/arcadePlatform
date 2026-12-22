@@ -236,7 +236,7 @@ test('Facebook login caches settings and rejects facebook_unavailable when disab
   assert.equal(calls.navigation.length, 0);
 });
 
-test('Facebook on WWW redirects only to the fixed account page and stays off in the APK until the #1651 Auth Tab supports it', async () => {
+test('Facebook uses the fixed account page on WWW and stays off in APKs without Auth Tab', async () => {
   const { auth, calls } = await googleHarness({ enabled: false, facebookEnabled: true });
   assert.equal(await auth.isFacebookEnabled(), true);
   await auth.signInWithFacebook();
@@ -255,6 +255,29 @@ test('Facebook on WWW redirects only to the fixed account page and stays off in 
   assert.equal(await apk.auth.isFacebookEnabled(), false);
   await assert.rejects(apk.auth.signInWithFacebook(), /facebook_unavailable/);
   assert.deepEqual([apk.calls.fetchCount, apk.calls.oauth.length, apk.calls.mobileOAuth.length, apk.calls.navigation.length], [0, 0, 0, 0]);
+});
+
+test('Facebook on Play uses Auth Tab with the original PKCE flow and never opens a plain browser', async () => {
+  const redirectTo = 'https://play.kcswh.pl/app/auth/callback';
+  const mobilePoker = {
+    redirectTo,
+    async openAuthTab(createRequest) {
+      const { url, flowId } = await createRequest();
+      assert.equal(flowId, 'flow-1');
+      assert.equal(new URL(url).searchParams.get('provider'), 'facebook');
+      throw new Error('auth_cancelled');
+    },
+  };
+  const { auth, calls } = await googleHarness({ facebookEnabled: true, mobilePoker });
+  assert.equal(await auth.isFacebookEnabled(), true);
+  await assert.rejects(auth.signInWithFacebook(), /^Error: auth_cancelled$/);
+  assert.deepEqual({ ...calls.oauth[0].options }, { redirectTo, scopes: 'public_profile email', skipBrowserRedirect: true });
+  assert.deepEqual([calls.fetchCount, calls.oauth.length, calls.mobileOAuth.length, calls.navigation.length], [1, 1, 0, 0]);
+
+  const disabled = await googleHarness({ facebookEnabled: false, githubEnabled: true, mobilePoker });
+  assert.equal(await disabled.auth.isFacebookEnabled(), false);
+  await assert.rejects(disabled.auth.signInWithFacebook(), /facebook_unavailable/);
+  assert.equal(disabled.calls.oauth.length, 0);
 });
 
 test('Tampered Facebook authorize URL and settings errors fail closed without navigation', async () => {
@@ -297,8 +320,11 @@ test('A failed OAuth sign-in shows its message and unlocks every provider button
     assert.deepEqual(await run(provider, new Error(`${provider}_failed`)), [`${provider}Failed`, 'error']);
   }
   const tab = { openAuthTab() {} };
-  assert.deepEqual(await run('github', new Error('auth_cancelled'), tab), ['authCallbackCancelled', 'info']);
-  assert.deepEqual(await run('github', Object.assign(new Error('github_failed'), { authTabCode: 'AT01' }), tab), ['githubFailed (AT01)', 'error']);
+  for (const provider of ['github', 'facebook']) {
+    assert.deepEqual(await run(provider, new Error('auth_cancelled'), tab), ['authCallbackCancelled', 'info']);
+    const error = Object.assign(new Error(`${provider}_failed`), { authTabCode: 'AT01' });
+    assert.deepEqual(await run(provider, error, tab), [`${provider}Failed (AT01)`, 'error']);
+  }
 });
 
 test('OAuth callback errors are controlled and scrubbed without logging provider text', async () => {

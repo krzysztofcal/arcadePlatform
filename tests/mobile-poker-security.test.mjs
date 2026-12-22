@@ -1460,6 +1460,21 @@ test('Auth Tab owns a single PKCE attempt from URL creation through callback, St
   assert.deepEqual(stage.opens, ['plain']);
 });
 
+test('Facebook is Auth Tab only and shares the single active attempt with GitHub', async () => {
+  const h = await authTabHarness();
+  const facebook = { ...h.request, url: h.url.replace('provider=github', 'provider=facebook') };
+  await assert.rejects(h.mobile.openOAuth(facebook.url));
+  const stage = await authTabHarness({ stage: true });
+  await assert.rejects(stage.mobile.openOAuth(stage.url.replace('provider=github', 'provider=facebook')));
+  assert.deepEqual(stage.opens, []);
+  await assert.rejects(h.mobile.openAuthTab(() => { throw new Error('facebook_unavailable'); }), /facebook_unavailable/);
+  const signIn = h.mobile.openAuthTab(() => facebook);
+  await assert.rejects(h.mobile.openAuthTab(() => h.request), { message: 'auth_failed', authTabCode: 'AT01' });
+  await signIn;
+  assert.deepEqual(h.opens, ['default']);
+  assert.deepEqual(h.exchanges, ['single']);
+});
+
 test('Auth Tab offers Chrome only with consent and never falls back to a plain tab', async () => {
   for (const approve of [false, true]) {
     const h = await authTabHarness({ mode: 'chrome', approve });
@@ -1478,7 +1493,7 @@ test('Auth Tab rejects foreign providers, invalid returns and stale results, san
   const h = await authTabHarness();
   const open = h.native.open;
   const signIn = () => h.mobile.openAuthTab(() => h.request);
-  for (const url of [h.url.replace('github', 'facebook'), h.url.replace('github', 'google'),
+  for (const url of [h.url.replace('github', 'other'), h.url.replace('github', 'google'), h.url + '&provider=facebook',
     h.url + '&provider=github', h.url.replace('https://', 'https://bad@'), h.url.split('&code_challenge')[0]]) {
     await assert.rejects(h.mobile.openAuthTab(() => ({ ...h.request, url })));
   }
