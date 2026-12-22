@@ -91,7 +91,7 @@ async function googleHarness({ enabled = true, hash = '', providerEnabled = true
       getSession: () => sessionPromise || Promise.resolve({ data: { session: { user: { id: 'private-user', email: 'private@example.com' }, expires_at: 123 } } }),
       signInWithPassword: async () => ({ data: { session: { user: { id: 'password-user' } } }, error: null }),
       signOut: async () => ({ error: null }),
-      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { url: redirectUrl || `https://stage.supabase.co/auth/v1/authorize?provider=${options.provider}&redirect_to=${encodeURIComponent(options.options.redirectTo)}` } }; },
+      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { flowId: 'flow-1', url: redirectUrl || `https://stage.supabase.co/auth/v1/authorize?provider=${options.provider}&redirect_to=${encodeURIComponent(options.options.redirectTo)}` } }; },
     } }) },
   };
   if (mobilePoker) {
@@ -168,6 +168,43 @@ test('GitHub redirects only to fixed same-origin account page and uses openOAuth
   assert.equal(apk.calls.oauth[0].options.redirectTo, 'https://play.kcswh.pl/app/auth/callback');
   assert.equal(apk.calls.mobileOAuth.length, 1);
   assert.equal(apk.calls.navigation.length, 0);
+
+  const native = await googleHarness({
+    githubEnabled: true,
+    mobilePoker: {
+      redirectTo: 'https://play.kcswh.pl/app/auth/callback',
+      async openAuthTab(createRequest) {
+        const request = await createRequest();
+        assert.equal(request.flowId, 'flow-1');
+        const url = new URL(request.url);
+        assert.equal(url.searchParams.get('provider'), 'github');
+        throw new Error('auth_cancelled');
+      },
+    },
+  });
+  await assert.rejects(native.auth.signInWithGithub(), /^Error: auth_cancelled$/);
+  assert.equal(native.calls.oauth.length, 1);
+  assert.equal(native.calls.mobileOAuth.length, 0);
+  assert.equal(native.calls.navigation.length, 0);
+});
+
+test('GitHub preserves only a fixed Auth Tab diagnostic through the shared client', async () => {
+  for (const value of ['AT14-C', 'AT31-D', 'AT19-C?code=private', 'AT99-D', 'AT14-C\n', ['AT14-C']]) {
+    const { auth, calls } = await googleHarness({
+      githubEnabled: true,
+      mobilePoker: {
+        redirectTo: 'https://play.kcswh.pl/app/auth/callback',
+        async openAuthTab() { throw Object.assign(new Error('auth_failed'), { authTabCode: value, details: 'private' }); },
+      },
+    });
+    await assert.rejects(auth.signInWithGithub(), error => {
+      assert.equal(error.message, 'github_failed');
+      assert.equal(error.authTabCode, ['AT14-C', 'AT31-D'].includes(value) ? value : undefined);
+      assert.doesNotMatch(JSON.stringify(error), /private/);
+      return true;
+    });
+    assert.doesNotMatch(JSON.stringify(calls.logs), /private|AT14|AT31/);
+  }
 });
 
 test('Tampered GitHub authorize URL and settings errors fail closed without navigation', async () => {
@@ -237,6 +274,31 @@ test('Tampered Facebook authorize URL and settings errors fail closed without na
     assert.equal(calls.navigation.length, 0);
     assert.equal(calls.mobileOAuth.length, 0);
   }
+});
+
+test('A failed OAuth sign-in shows its message and unlocks every provider button', async () => {
+  const source = await read('js/account-page.js');
+  const block = source.slice(source.indexOf('  var OAUTH_PROVIDERS = {'), source.indexOf('  function handleSignIn(e){'));
+  const run = async (provider, failure, mobile) => {
+    const button = () => ({ disabled: false, setAttribute() {}, removeAttribute() {} });
+    const nodes = { googleSignIn: button(), githubSignIn: button(), facebookSignIn: button() };
+    const fail = () => Promise.reject(failure);
+    const statuses = [];
+    const context = { nodes, auth: { signInWithGoogle: fail, signInWithGithub: fail, signInWithFacebook: fail }, window: { MobilePoker: mobile },
+      deletionReceivedOwnerId: null, t: (key) => key, setStatus: (message, tone) => statuses.push([message, tone]) };
+    vm.runInNewContext(`${block}\nthis.start = handleOAuthSignIn;`, context);
+    context.start(provider);
+    assert.ok(Object.values(nodes).every((node) => node.disabled));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(Object.values(nodes).every((node) => !node.disabled), `${provider} buttons stay locked`);
+    return statuses.at(-1);
+  };
+  for (const provider of ['google', 'github', 'facebook']) {
+    assert.deepEqual(await run(provider, new Error(`${provider}_failed`)), [`${provider}Failed`, 'error']);
+  }
+  const tab = { openAuthTab() {} };
+  assert.deepEqual(await run('github', new Error('auth_cancelled'), tab), ['authCallbackCancelled', 'info']);
+  assert.deepEqual(await run('github', Object.assign(new Error('github_failed'), { authTabCode: 'AT01' }), tab), ['githubFailed (AT01)', 'error']);
 });
 
 test('OAuth callback errors are controlled and scrubbed without logging provider text', async () => {

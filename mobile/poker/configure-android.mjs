@@ -590,6 +590,7 @@ if (isDirectRun()) {
   const capacitorDependency = "    implementation project(':capacitor-android')\n";
   if (!gradle.includes(capacitorDependency)) throw new Error('Unexpected Android template dependencies');
   gradle = gradle.replace(capacitorDependency, capacitorDependency + [...GOOGLE_SIGNIN_DEPENDENCIES, ...FIREBASE_DEPENDENCIES].map(dep => `    implementation "${dep}"\n`).join(''));
+  if (channel === 'production') gradle = gradle.replace(capacitorDependency, capacitorDependency + '    implementation "androidx.browser:browser:1.9.0"\n');
   if (billing) gradle = gradle.replace(capacitorDependency, capacitorDependency + '    implementation "com.android.billingclient:billing:9.1.0"\n');
   const servicesBlock = /\ntry \{\n    def servicesJSON = file\('google-services\.json'\)[\s\S]*?\n\} catch\(Exception e\) \{[^}]*\}\s*$/;
   if (!servicesBlock.test(gradle)) throw new Error('Unexpected Android template Google Services block');
@@ -692,10 +693,13 @@ import com.getcapacitor.WebViewListener;`);
         ViewCompat.requestApplyInsets(bridge.getWebView());
     }
 }`);
+  if (channel === 'production') activity = activity.replace('        registerPlugin(PokerGoogleSignInPlugin.class);',
+    '        registerPlugin(PokerGoogleSignInPlugin.class);\n        registerPlugin(PokerAuthTabPlugin.class);');
   if (billing) activity = activity.replace('        registerPlugin(PokerDiagnosticsPlugin.class);',
     '        registerPlugin(PokerDiagnosticsPlugin.class);\n        registerPlugin(PokerSupportBillingPlugin.class);');
   await writeFile(activityFile, activity);
   const plugins = ['PokerAudioPlugin', 'PokerAnalyticsPlugin', 'PokerGoogleSignInPlugin', 'PokerDiagnosticsPlugin'];
+  if (channel === 'production') plugins.push('PokerAuthTabPlugin');
   if (billing) {
     plugins.push('PokerSupportBillingPlugin', 'PlayCheckoutFence');
     if (channel === 'stage') plugins.push('PlayBillingPreviewTarget');

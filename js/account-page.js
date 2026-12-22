@@ -1742,8 +1742,9 @@
   }
 
   function oauthErrorMessage(provider, code){
+    if (code === 'auth_browser_unavailable') return t('authBrowserUnavailable', 'Install or update Chrome to continue, or sign in with email.');
     if (code === 'auth_cancelled') return t('authCallbackCancelled', 'Sign-in was cancelled. You can try again.');
-    if (code === 'auth_failed') return t('authCallbackFailed', 'This sign-in or recovery link could not be used. Try again or request a new link.');
+    if (code === 'auth_failed') return t('authCallbackFailed', 'This sign-in or recovery link could not be used. Try again, use another sign-in method or request a new link.');
     var entry = getOAuthProvider(provider);
     if (code === entry.unavailableCode) return t(entry.unavailableKey, entry.unavailableFallback);
     return t(entry.failedKey, entry.failedFallback);
@@ -1787,7 +1788,11 @@
       setStatus('', '');
     }).catch(function(error){
       if (typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_failed');
-      setStatus(oauthErrorMessage(provider, error && error.message), 'error');
+      var code = error && error.message;
+      var tab = provider === 'github' && window.MobilePoker && typeof window.MobilePoker.openAuthTab === 'function';
+      var message = oauthErrorMessage(provider, code);
+      if (tab && code === 'github_failed' && error.authTabCode) message += ' (' + error.authTabCode + ')';
+      setStatus(message, tab && code === 'auth_cancelled' ? 'info' : 'error');
       setOAuthButtonsBusy(false);
     });
   }
