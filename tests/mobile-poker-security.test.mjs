@@ -225,9 +225,9 @@ test('production native PKCE callback uses HTTPS App Link, rejects Stage scheme,
   const dupProviderOAuth2 = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=github&provider=google&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
   await assert.rejects(() => window.MobilePoker.openOAuth(dupProviderOAuth2), /google_failed/);
 
-  // openOAuth rejects unsupported provider and mismatched github/facebook redirect/origin
-  const twitterOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=twitter&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
-  await assert.rejects(() => window.MobilePoker.openOAuth(twitterOAuth), /google_failed/);
+  // openOAuth rejects unsupported provider and mismatched github redirect/origin
+  const facebookOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=facebook&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
+  await assert.rejects(() => window.MobilePoker.openOAuth(facebookOAuth), /google_failed/);
 
   const stageGithubOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('arcadepoker-stage://auth/callback')}`;
   await assert.rejects(() => window.MobilePoker.openOAuth(stageGithubOAuth), /google_failed/);
@@ -235,16 +235,10 @@ test('production native PKCE callback uses HTTPS App Link, rejects Stage scheme,
   const wrongOriginGithubOAuth = `https://krydukthwdvccggbyjfw.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
   await assert.rejects(() => window.MobilePoker.openOAuth(wrongOriginGithubOAuth), /google_failed/);
 
-  const stageFacebookOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=facebook&redirect_to=${encodeURIComponent('arcadepoker-stage://auth/callback')}`;
-  await assert.rejects(() => window.MobilePoker.openOAuth(stageFacebookOAuth), /google_failed/);
-
-  const wrongOriginFacebookOAuth = `https://krydukthwdvccggbyjfw.supabase.co/auth/v1/authorize?provider=facebook&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
-  await assert.rejects(() => window.MobilePoker.openOAuth(wrongOriginFacebookOAuth), /google_failed/);
-
   // browser.open was never called for any rejected OAuth URL
   assert.equal(openedUrls.length, 0);
 
-  // openOAuth succeeds with single correct URL (google, github and facebook)
+  // openOAuth succeeds with single correct URL (google and github)
   const validOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
   await window.MobilePoker.openOAuth(validOAuth);
   assert.equal(openedUrls.length, 1);
@@ -254,11 +248,6 @@ test('production native PKCE callback uses HTTPS App Link, rejects Stage scheme,
   await window.MobilePoker.openOAuth(validGithubOAuth);
   assert.equal(openedUrls.length, 2);
   assert.equal(openedUrls[1], validGithubOAuth);
-
-  const validFacebookOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=facebook&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
-  await window.MobilePoker.openOAuth(validFacebookOAuth);
-  assert.equal(openedUrls.length, 3);
-  assert.equal(openedUrls[2], validFacebookOAuth);
 
   // HTTPS callback exchanges code
   const prodSecretCode = 'prod-auth-code-12345';

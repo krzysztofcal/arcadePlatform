@@ -303,7 +303,10 @@
     return isProviderEnabled('github');
   }
 
+  // #1646: WWW only. A plain browser tab does not return to the Google Play app; the APK needs the
+  // native Auth Tab from #1651, extended to Facebook and accepted on a device, before this guard goes.
   function isFacebookEnabled(){
+    if (window.MobilePoker) return Promise.resolve(false);
     return isProviderEnabled('facebook');
   }
 
@@ -404,6 +407,7 @@
   }
 
   function signInWithFacebook(){
+    if (window.MobilePoker) return Promise.reject(new Error('facebook_unavailable'));
     return signInWithProvider('facebook', 'public_profile email');
   }
 

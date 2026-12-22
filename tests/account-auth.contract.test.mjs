@@ -199,7 +199,7 @@ test('Facebook login caches settings and rejects facebook_unavailable when disab
   assert.equal(calls.navigation.length, 0);
 });
 
-test('Facebook redirects only to fixed same-origin account page and uses openOAuth on APK', async () => {
+test('Facebook on WWW redirects only to the fixed account page and stays off in the APK until the #1651 Auth Tab supports it', async () => {
   const { auth, calls } = await googleHarness({ enabled: false, facebookEnabled: true });
   assert.equal(await auth.isFacebookEnabled(), true);
   await auth.signInWithFacebook();
@@ -215,10 +215,9 @@ test('Facebook redirects only to fixed same-origin account page and uses openOAu
     facebookEnabled: true,
     mobilePoker: { nativeGoogle: true, redirectTo: 'https://play.kcswh.pl/app/auth/callback' },
   });
-  await apk.auth.signInWithFacebook();
-  assert.equal(apk.calls.oauth[0].options.redirectTo, 'https://play.kcswh.pl/app/auth/callback');
-  assert.equal(apk.calls.mobileOAuth.length, 1);
-  assert.equal(apk.calls.navigation.length, 0);
+  assert.equal(await apk.auth.isFacebookEnabled(), false);
+  await assert.rejects(apk.auth.signInWithFacebook(), /facebook_unavailable/);
+  assert.deepEqual([apk.calls.fetchCount, apk.calls.oauth.length, apk.calls.mobileOAuth.length, apk.calls.navigation.length], [0, 0, 0, 0]);
 });
 
 test('Tampered Facebook authorize URL and settings errors fail closed without navigation', async () => {

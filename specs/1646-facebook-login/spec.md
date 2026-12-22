@@ -3,7 +3,7 @@
 **Issue**: #1646 · **Date**: 2026-12-22 · **Builds on**: #1645 (`specs/1645-github-login/`)
 
 ## Summary
-Optional "Continue with Facebook" on the Account sign-in screen (WWW and APK), next to Google and GitHub. It uses
+Optional "Continue with Facebook" on the Account sign-in screen, **WWW only in this stage**, next to Google and GitHub. It uses
 Supabase Auth's Facebook provider and the shared browser OAuth helper from #1647. The Facebook photo offer is stage 2
 and has its own spec.
 
@@ -16,12 +16,16 @@ and has its own spec.
 - On/off is the Supabase Facebook provider setting, read from the public `/auth/v1/settings` (AGENTS.md excludes
   authentication from runtime feature switches). A disabled provider rejects sign-ins server-side and hides the button.
 - "Allow users without an email" stays off: a Facebook account without an email cannot sign in this way.
+- **Android uses the native Auth Tab, never a plain browser tab** (OWNER, 2026-12-22). GitHub sign-in in the Google Play
+  build 1.0.21 (22) did not return to the app (#1651), although automated tests and the Stage channel passed. Facebook
+  in the APK is a separate stage on top of the shared #1651 transport.
 - One Meta app serves Stage and Production, with both Supabase callbacks as valid OAuth redirect URIs.
 
 ## Functional requirements
 - FR-001 `isFacebookEnabled()` and `signInWithFacebook()` in `js/auth/supabaseClient.js`, through `startBrowserOAuth`
   with provider `facebook`, scopes `public_profile email`, the cached settings and the exact `redirect_to` check.
-- FR-002 `openOAuth` in `mobile/poker/runtime.js` accepts `facebook`; every other check is unchanged.
+- FR-002 In the APK the button stays hidden and `signInWithFacebook()` rejects before any request, even when the provider
+  is enabled. `mobile/poker/**` is not changed here.
 - FR-003 A Facebook button below GitHub (PL/EN, accessible, hidden until enabled). All OAuth buttons lock together.
   Errors use the existing generic pattern. The failure text also suggests another method, because an account without
   an email is rejected by the provider step.
@@ -30,7 +34,9 @@ and has its own spec.
 
 ## Success criteria
 - SC-001 Stage WWW: the OWNER signs in twice and lands on the same account; provider off hides the button.
+- SC-003 Android stage: extend the #1651 Auth Tab to `facebook`, then a sign-in on a device with the build **signed by
+  Google Play (Internal)**, also with Firefox as the default browser. Stage APK alone is not acceptance.
 - SC-002 Before Production: Meta app published, Privacy version naming Facebook live, OWNER GO.
 
 ## Out of scope
-Photo import, Facebook SDK, account unlinking, Production enablement.
+Facebook in the APK (after #1651), photo import, Facebook SDK, account unlinking, Production enablement.
