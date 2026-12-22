@@ -303,10 +303,13 @@
     return isProviderEnabled('github');
   }
 
-  // #1646: WWW only. A plain browser tab does not return to the Google Play app; the APK needs the
-  // native Auth Tab from #1651, extended to Facebook and accepted on a device, before this guard goes.
+  // Stage has only a plain browser tab. Facebook in the APK requires the verified Auth Tab return.
+  function supportsFacebookSignIn(){
+    return !window.MobilePoker || typeof window.MobilePoker.openAuthTab === 'function';
+  }
+
   function isFacebookEnabled(){
-    if (window.MobilePoker) return Promise.resolve(false);
+    if (!supportsFacebookSignIn()) return Promise.resolve(false);
     return isProviderEnabled('facebook');
   }
 
@@ -404,7 +407,7 @@
     if (!redirectTo || !client || !client.auth || !client.auth.signInWithOAuth || !env.url || !env.key){
       return Promise.reject(new Error(unavailableCode));
     }
-    if (window.MobilePoker && typeof window.MobilePoker.openOAuth !== 'function'){
+    if (window.MobilePoker && typeof window.MobilePoker.openAuthTab !== 'function' && typeof window.MobilePoker.openOAuth !== 'function'){
       return Promise.reject(new Error(unavailableCode));
     }
     return startBrowserOAuth({
@@ -425,7 +428,7 @@
   }
 
   function signInWithFacebook(){
-    if (window.MobilePoker) return Promise.reject(new Error('facebook_unavailable'));
+    if (!supportsFacebookSignIn()) return Promise.reject(new Error('facebook_unavailable'));
     return signInWithProvider('facebook', 'public_profile email');
   }
 
