@@ -42,7 +42,7 @@
           url.searchParams.getAll('provider').length !== 1 ||
           url.origin !== config.supabaseUrl ||
           url.pathname !== '/auth/v1/authorize' ||
-          (provider !== 'google' && provider !== 'github') ||
+          (provider !== 'google' && provider !== 'github' && provider !== 'facebook') ||
           url.searchParams.get('redirect_to') !== bound.redirectTo) {
         return Promise.reject(new Error('google_failed'));
       }

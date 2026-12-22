@@ -289,14 +289,22 @@
     return (window.SUPABASE_CONFIG || {}).AUTH_GOOGLE_ENABLED === true;
   }
 
-  function isGithubEnabled(){
+  function isProviderEnabled(provider){
     var env = pickEnv();
     if (!env.url || !env.key) return Promise.resolve(false);
     return fetchAuthSettings(env, true).then(function(settings){
-      return !!(settings && settings.external && settings.external.github === true);
+      return !!(settings && settings.external && settings.external[provider] === true);
     }).catch(function(){
       return false;
     });
+  }
+
+  function isGithubEnabled(){
+    return isProviderEnabled('github');
+  }
+
+  function isFacebookEnabled(){
+    return isProviderEnabled('facebook');
   }
 
   function startBrowserOAuth(options){
@@ -321,7 +329,7 @@
           target.searchParams.get('provider') !== provider){
         throw new Error(failedCode);
       }
-      // GitHub (#1645) must return exactly to the expected page; Google keeps its existing checks unchanged.
+      // GitHub (#1645) and Facebook (#1646) must return exactly to the expected page; Google keeps its existing checks unchanged.
       if (options.exactRedirect && (target.searchParams.getAll('redirect_to').length !== 1 ||
           target.searchParams.get('redirect_to') !== redirectTo)){
         throw new Error(failedCode);
@@ -366,28 +374,37 @@
     });
   }
 
-  function signInWithGithub(){
+  function signInWithProvider(provider, scopes){
     authCallbackError = null;
+    var unavailableCode = provider + '_unavailable';
     var client = getClient();
     var redirectTo = getAuthRedirectTo();
     var env = pickEnv();
     if (!redirectTo || !client || !client.auth || !client.auth.signInWithOAuth || !env.url || !env.key){
-      return Promise.reject(new Error('github_unavailable'));
+      return Promise.reject(new Error(unavailableCode));
     }
     if (window.MobilePoker && typeof window.MobilePoker.openOAuth !== 'function'){
-      return Promise.reject(new Error('github_unavailable'));
+      return Promise.reject(new Error(unavailableCode));
     }
     return startBrowserOAuth({
-      provider: 'github',
-      scopes: 'read:user user:email',
-      unavailableCode: 'github_unavailable',
-      failedCode: 'github_failed',
+      provider: provider,
+      scopes: scopes,
+      unavailableCode: unavailableCode,
+      failedCode: provider + '_failed',
       client: client,
       redirectTo: redirectTo,
       env: env,
       useSettingsCache: true,
       exactRedirect: true
     });
+  }
+
+  function signInWithGithub(){
+    return signInWithProvider('github', 'read:user user:email');
+  }
+
+  function signInWithFacebook(){
+    return signInWithProvider('facebook', 'public_profile email');
   }
 
   function signUp(email, password){
@@ -812,6 +829,8 @@
     signInWithGoogle: signInWithGoogle,
     isGithubEnabled: isGithubEnabled,
     signInWithGithub: signInWithGithub,
+    isFacebookEnabled: isFacebookEnabled,
+    signInWithFacebook: signInWithFacebook,
     getAuthCallbackError: getAuthCallbackError,
     signUp: signUp,
     requestPasswordReset: requestPasswordReset,

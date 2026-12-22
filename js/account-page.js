@@ -162,6 +162,7 @@
     nodes.deletionClose = doc.getElementById('accountDeletionClose');
     nodes.googleSignIn = doc.getElementById('googleSignInButton');
     nodes.githubSignIn = doc.getElementById('githubSignInButton');
+    nodes.facebookSignIn = doc.getElementById('facebookSignInButton');
     nodes.googleProfileNotice = doc.getElementById('googleProfileNotice');
     nodes.googleDivider = doc.getElementById('googleSignInDivider');
     nodes.signInForm = doc.getElementById('signinForm');
@@ -1696,15 +1697,56 @@
     }
   }
 
+  var OAUTH_PROVIDERS = {
+    google: {
+      buttonKey: 'googleSignIn',
+      signInKey: 'signInWithGoogle',
+      signingInKey: 'googleSigningIn',
+      signingInFallback: 'Connecting to Google…',
+      unavailableCode: 'google_unavailable',
+      unavailableKey: 'googleUnavailable',
+      unavailableFallback: 'Google sign-in is unavailable right now. Use email or try again later.',
+      failedKey: 'googleFailed',
+      failedFallback: 'Could not sign in with Google. Please try again.'
+    },
+    github: {
+      buttonKey: 'githubSignIn',
+      signInKey: 'signInWithGithub',
+      enabledKey: 'isGithubEnabled',
+      settingsLog: 'auth:github_settings_failed',
+      signingInKey: 'githubSigningIn',
+      signingInFallback: 'Connecting to GitHub…',
+      unavailableCode: 'github_unavailable',
+      unavailableKey: 'githubUnavailable',
+      unavailableFallback: 'GitHub sign-in is unavailable right now. Use email or try again later.',
+      failedKey: 'githubFailed',
+      failedFallback: 'Could not sign in with GitHub. Please try again.'
+    },
+    facebook: {
+      buttonKey: 'facebookSignIn',
+      signInKey: 'signInWithFacebook',
+      enabledKey: 'isFacebookEnabled',
+      settingsLog: 'auth:facebook_settings_failed',
+      signingInKey: 'facebookSigningIn',
+      signingInFallback: 'Connecting to Facebook…',
+      unavailableCode: 'facebook_unavailable',
+      unavailableKey: 'facebookUnavailable',
+      unavailableFallback: 'Facebook sign-in is unavailable right now. Use email or try again later.',
+      failedKey: 'facebookFailed',
+      failedFallback: 'Could not sign in with Facebook. Please try again or use another sign-in method.'
+    }
+  };
+
+  function getOAuthProvider(provider){
+    return OAUTH_PROVIDERS[provider] || OAUTH_PROVIDERS.google;
+  }
+
   function oauthErrorMessage(provider, code){
     if (code === 'auth_cancelled') return t('authCallbackCancelled', 'Sign-in was cancelled. You can try again.');
     if (code === 'auth_failed') return t('authCallbackFailed', 'This sign-in or recovery link could not be used. Try again or request a new link.');
-    if (provider === 'github'){
-      if (code === 'github_unavailable') return t('githubUnavailable', 'GitHub sign-in is unavailable right now. Use email or try again later.');
-      return t('githubFailed', 'Could not sign in with GitHub. Please try again.');
-    }
-    if (code === 'google_unavailable') return t('googleUnavailable', 'Google sign-in is unavailable right now. Use email or try again later.');
-    return t('googleFailed', 'Could not sign in with Google. Please try again.');
+    var entry = getOAuthProvider(provider);
+    if (code === entry.unavailableCode) return t(entry.unavailableKey, entry.unavailableFallback);
+    return t(entry.failedKey, entry.failedFallback);
   }
 
   function googleErrorMessage(code){
@@ -1718,28 +1760,28 @@
     else if (typeof button.removeAttribute === 'function') button.removeAttribute('aria-busy');
   }
 
-  // Both OAuth buttons are locked together so one sign-in runs at a time (#1645).
+  // All OAuth buttons are locked together so one sign-in runs at a time (#1645, #1646).
   function setOAuthButtonsBusy(busy){
-    setOAuthButtonBusy(nodes.googleSignIn, busy);
-    setOAuthButtonBusy(nodes.githubSignIn, busy);
+    Object.keys(OAUTH_PROVIDERS).forEach(function(provider){
+      setOAuthButtonBusy(nodes[OAUTH_PROVIDERS[provider].buttonKey], busy);
+    });
   }
 
   function handleOAuthSignIn(provider){
-    var isGithub = provider === 'github';
-    var button = isGithub ? nodes.githubSignIn : nodes.googleSignIn;
-    var signInFn = auth && (isGithub ? auth.signInWithGithub : auth.signInWithGoogle);
-    var unavailableCode = isGithub ? 'github_unavailable' : 'google_unavailable';
+    var entry = getOAuthProvider(provider);
+    var button = nodes[entry.buttonKey];
+    var signInFn = auth && auth[entry.signInKey];
     if (deletionReceivedOwnerId) resetDeletionAttempt();
     if (!button || button.disabled) return;
     if (!signInFn){
-      setStatus(oauthErrorMessage(provider, unavailableCode), 'error');
+      setStatus(oauthErrorMessage(provider, entry.unavailableCode), 'error');
       return;
     }
     setOAuthButtonsBusy(true);
-    setStatus(isGithub ? t('githubSigningIn', 'Connecting to GitHub…') : t('googleSigningIn', 'Connecting to Google…'), 'info');
+    setStatus(t(entry.signingInKey, entry.signingInFallback), 'info');
     Promise.resolve().then(function(){ return signInFn(); }).then(function(){
       // WWW success is measured on return from the provider, never on redirect.
-      if (!isGithub && window.MobilePoker && window.MobilePoker.nativeGoogle && typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_ok');
+      if (provider === 'google' && window.MobilePoker && window.MobilePoker.nativeGoogle && typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_ok');
       // Reset before navigation so browser Back restores a usable form.
       setOAuthButtonsBusy(false);
       setStatus('', '');
@@ -2082,17 +2124,24 @@
     setBlockVisibility(nodes.googleSignIn, googleEnabled);
     setBlockVisibility(nodes.googleDivider, googleEnabled);
     if (nodes.googleSignIn) nodes.googleSignIn.addEventListener('click', function(){ handleOAuthSignIn('google'); });
-    if (nodes.githubSignIn) nodes.githubSignIn.addEventListener('click', function(){ handleOAuthSignIn('github'); });
-    if (nodes.githubSignIn && auth && typeof auth.isGithubEnabled === 'function'){
-      Promise.resolve().then(function(){ return auth.isGithubEnabled(); }).then(function(githubEnabled){
-        if (githubEnabled !== true) return;
-        setBlockVisibility(nodes.googleProfileNotice, true);
-        setBlockVisibility(nodes.githubSignIn, true);
-        setBlockVisibility(nodes.googleDivider, true);
-      }).catch(function(){
-        klog('auth:github_settings_failed', {});
-      });
+    function wireAsyncOAuthProvider(provider){
+      var entry = OAUTH_PROVIDERS[provider];
+      var button = nodes[entry.buttonKey];
+      if (!button) return;
+      button.addEventListener('click', function(){ handleOAuthSignIn(provider); });
+      if (auth && typeof auth[entry.enabledKey] === 'function'){
+        Promise.resolve().then(function(){ return auth[entry.enabledKey](); }).then(function(enabled){
+          if (enabled !== true) return;
+          setBlockVisibility(nodes.googleProfileNotice, true);
+          setBlockVisibility(button, true);
+          setBlockVisibility(nodes.googleDivider, true);
+        }).catch(function(){
+          klog(entry.settingsLog, {});
+        });
+      }
     }
+    wireAsyncOAuthProvider('github');
+    wireAsyncOAuthProvider('facebook');
     if (nodes.signInForm){ nodes.signInForm.addEventListener('submit', handleSignIn); }
     if (nodes.signUpForm){ nodes.signUpForm.addEventListener('submit', handleSignUp); }
     if (nodes.signupConfirmationBack){ nodes.signupConfirmationBack.addEventListener('click', closeSignupConfirmation); }
