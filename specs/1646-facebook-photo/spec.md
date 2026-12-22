@@ -49,6 +49,11 @@ links, withdrawal that deletes our copy.
   only when no photo decision exists yet for the account, and only with a fresh Facebook token.
 - FR-012 Tokens, photo URLs and provider errors are never logged, stored or shown.
 
+## Accepted limits
+- The answer to the offer is remembered per account in the browser, not on the server. A new device may ask once more.
+- An account with both Google and Facebook linked is offered the Facebook photo after a Facebook sign-in. At other
+  times the panel offers Google.
+
 ## Success criteria
 - SC-001 Stage: accept, see the photo in Account, leaderboard and at a poker table, withdraw, and the copy is deleted.
 - SC-002 Google photo behaviour and its tests are unchanged, apart from FR-009.
