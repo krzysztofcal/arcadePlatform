@@ -2447,7 +2447,7 @@
     }
 
     var fbEnabled = !!(info.status.facebook && info.status.facebook.importEnabled === true);
-    var fbLinked = !!(fbEnabled && info.status.facebook.linked === true);
+    var fbLinked = !!(typeof api.canOfferFacebook === 'function' && api.canOfferFacebook());
     if (info.status.googleLinked !== true && !fbLinked) {
       host.hidden = false;
       if (fbEnabled && !window.MobilePoker) {

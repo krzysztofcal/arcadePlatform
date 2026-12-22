@@ -781,6 +781,9 @@
 
   async function requestImport(){
     if (busy || !owner || !status) return getStatus();
+    // The choice belongs to this account only: a switch during any wait below ends it (#1646).
+    var expectedUser = owner, expectedGeneration = generation;
+    function current(){ return owner === expectedUser && generation === expectedGeneration; }
     var provider = activeProvider(status);
     var retryAfterInvalidProof = lastError === 'google_proof_invalid' || lastError === 'facebook_proof_invalid';
     lastError = null;
@@ -795,7 +798,8 @@
       return getStatus();
     }
     var session = await currentSession().catch(function(){ return null; });
-    noteSessionToken(session, owner);
+    if (!current()) return getStatus();
+    noteSessionToken(session, expectedUser);
     if (provider === 'facebook') {
       if (!retryAfterInvalidProof && sessionTokenFor(session, 'facebook')) {
         await run('import', { provider: 'facebook' });
@@ -834,7 +838,7 @@
     }
     if (isNativeGoogle()) {
       var nativeProof = await obtainNativeProof();
-      if (nativeProof) await run('import', { provider: 'google', proof: nativeProof });
+      if (nativeProof && current()) await run('import', { provider: 'google', proof: nativeProof });
       return getStatus();
     }
     render(status, true);
@@ -981,7 +985,7 @@
     load();
   }
 
-  window.ProfileGooglePhoto = { load: load, select: selectPhoto, getChoice: getChoice, getPresentation: getPresentation, getStatus: getStatus, getActiveProvider: function(){ return activeProvider(status); }, requestImport: requestImport, setPending: setPending, errorText: errorText, isSelected: function(userId,revision){if(owner!==userId||!status||typeof revision!=='number'||typeof status.avatarRevision!=='number'||status.avatarRevision<revision)return null;return hasCopy(status)&&status.photoInUse===true;}, isArcadeSelectionLocked: function(userId,displayOnly){
+  window.ProfileGooglePhoto = { load: load, select: selectPhoto, getChoice: getChoice, getPresentation: getPresentation, getStatus: getStatus, getActiveProvider: function(){ return activeProvider(status); }, canOfferFacebook: function(){ return facebookOfferAvailable(status); }, requestImport: requestImport, setPending: setPending, errorText: errorText, isSelected: function(userId,revision){if(owner!==userId||!status||typeof revision!=='number'||typeof status.avatarRevision!=='number'||status.avatarRevision<revision)return null;return hasCopy(status)&&status.photoInUse===true;}, isArcadeSelectionLocked: function(userId,displayOnly){
     return !!userId && (busy || owner!==userId || (!statusResolved&&displayOnly!==true));
   } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wire, { once: true });

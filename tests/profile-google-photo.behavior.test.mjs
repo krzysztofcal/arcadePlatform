@@ -1450,4 +1450,21 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
   const apk = await runOfferScenario({ mobilePoker: { nativeGoogle: true }, statusResponse: { ...both, googleLinked: false, consent: null } });
   assert.equal(apk.api.getActiveProvider(), "google");
   assert.equal(apk.nodes.get("googlePhotoPanel").hidden, true);
+  assert.equal(apk.api.canOfferFacebook(), false);
+
+  // 8. An account switch while the import reads the session never imports the new account's photo.
+  const switched = await runOfferScenario({ declinedStored: true });
+  const other = "00000000-0000-4000-8000-000000000303";
+  let release;
+  switched.window.SupabaseAuth.getClient = () => ({ auth: { getSession: () => new Promise((resolve) => { release = resolve; }) } });
+  const importing = switched.api.requestImport();
+  await flush();
+  const answer = release;
+  const session = { data: { session: { access_token: "acc-2", user: { id: other }, provider_token: FB_TOKEN } } };
+  switched.window.SupabaseAuth.getClient = () => ({ auth: { getSession: async () => session } });
+  switched.window.SupabaseAuth.getCurrentUser = async () => ({ id: other });
+  await switched.api.load();
+  answer(session);
+  await importing;
+  assert.equal(switched.fetchCalls.filter((c) => c.method === "POST").length, 0);
 });
