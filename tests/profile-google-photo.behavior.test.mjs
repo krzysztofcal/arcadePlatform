@@ -1261,7 +1261,7 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
   } = {}) {
     const localMap = new Map();
     if (pending) localMap.set("arcade.photoConsent.v1", JSON.stringify(pending));
-    if (declinedStored) localMap.set(`arcade.facebookPhotoOfferDeclined.v1:${userId}`, "1");
+    if (declinedStored) localMap.set(`arcade.facebookPhotoOfferAnswered.v1:${userId}`, "1");
 
     const fetchCalls = [];
     const docListeners = {};
@@ -1297,7 +1297,7 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
     dialog._doc = document;
     dialog.open = false;
     dialog.showModal = () => { dialog.open = true; };
-    dialog.close = () => { dialog.open = false; };
+    dialog.close = () => { dialog.open = false; document.dispatchEvent({ type: "close", target: dialog }); };
     nodes.set("facebookPhotoOfferDialog", dialog);
 
     const prevFocus = makeButton("outsideTrigger");
@@ -1393,7 +1393,7 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
   assert.equal(declined.dialog.open, false);
   assert.equal(declined.document.activeElement, declined.prevFocus);
   assert.equal(declined.fetchCalls.filter((c) => c.method === "POST").length, 0);
-  assert.equal(declined.localMap.get("arcade.facebookPhotoOfferDeclined.v1:00000000-0000-4000-8000-000000000202"), "1");
+  assert.equal(declined.localMap.get("arcade.facebookPhotoOfferAnswered.v1:00000000-0000-4000-8000-000000000202"), "1");
   await declined.api.load();
   await flush();
   assert.equal(declined.dialog.open, false, "not asked again after decline");
@@ -1430,4 +1430,24 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
     },
   });
   assert.equal(bothGoogleTok.api.getActiveProvider(), "google");
+
+  // 6. A failed import is explained in the dialog; closing it never brings the offer back.
+  const failed = await runOfferScenario({ postStatus: 404, postResponse: { error: "facebook_photo_unavailable" } });
+  failed.nodes.get("facebookPhotoOfferAccept").click();
+  await flush();
+  assert.equal(failed.dialog.open, true);
+  assert.equal(failed.nodes.get("facebookPhotoOfferError").hidden, false);
+  assert.match(failed.nodes.get("facebookPhotoOfferError").textContent, /has no photo we can use/);
+  failed.nodes.get("facebookPhotoOfferDecline").click();
+  await flush();
+  assert.equal(failed.dialog.open, false, "offer does not reopen after a failure");
+  assert.equal(failed.fetchCalls.filter((c) => c.method === "POST").length, 1);
+
+  // 7. A withdrawn Facebook photo does not hide the Google offer, and the APK never offers Facebook.
+  const both = { noticeVersion: "2026-11-21-g4", googleLinked: true, photoProvider: null, importEnabled: true, copyStored: false, photoInUse: false,
+    facebook: { linked: true, importEnabled: true, noticeVersion: "2026-12-22-f1" }, consent: { decision: "withdrawn", noticeVersion: "2026-12-22-f1" } };
+  assert.equal((await runOfferScenario({ providerToken: TOKEN, statusResponse: both })).api.getActiveProvider(), "google");
+  const apk = await runOfferScenario({ mobilePoker: { nativeGoogle: true }, statusResponse: { ...both, googleLinked: false, consent: null } });
+  assert.equal(apk.api.getActiveProvider(), "google");
+  assert.equal(apk.nodes.get("googlePhotoPanel").hidden, true);
 });
