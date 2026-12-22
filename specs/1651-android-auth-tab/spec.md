@@ -27,7 +27,7 @@ Zmiana dostępności przeglądarki, utrata procesu, brak sesji w odpowiedzi, fa�
 - FR-001 Zamykać logowanie w aplikacji dla obsługiwanej przeglądarki i zweryfikowanego adresu powrotnego.
 - FR-002 Dopuścić wyłącznie oczekiwany kanał, dostawcę i pojedynczy wynik aktywnej próby.
 - FR-003 Zapewnić świadomy wybór alternatywy i drogę wyjścia przy każdym błędzie.
-- FR-004 Nie umieszczać adresów logowania, kodów, danych gracza ani tokenów w komunikatach i diagnostyce.
+- FR-004 Nie umieszczać adresów logowania, kodów autoryzacji, danych gracza ani tokenów w komunikatach i diagnostyce. Przy błędzie Auth Tab można pokazać lokalnie wyłącznie stałe oznaczenie etapu i sposobu wyboru przeglądarki opisane w [instrukcji weryfikacji](quickstart.md).
 - FR-005 Zachować oddzielne kanały oraz reguły dostępności dostawców. Umożliwić ponowne użycie obsługi powrotu w #1646.
 
 ## Key Entities

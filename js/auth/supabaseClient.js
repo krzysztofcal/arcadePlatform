@@ -343,7 +343,12 @@
       // Never expose raw SDK/provider errors or credential-bearing URLs.
       var code = error && error.message;
       if (useTab && (code === 'auth_cancelled' || code === 'auth_browser_unavailable')) throw new Error(code);
-      throw new Error(code === options.unavailableCode ? options.unavailableCode : options.failedCode);
+      var failure = new Error(code === options.unavailableCode ? options.unavailableCode : options.failedCode);
+      if (useTab && code === 'auth_failed' && typeof error.authTabCode === 'string' &&
+          /^AT(?:0[12]|(?:0[34]|1[0-9]|2[0-5]|3[0-5])-[CD])$/.test(error.authTabCode)){
+        failure.authTabCode = error.authTabCode;
+      }
+      throw failure;
     });
   }
 

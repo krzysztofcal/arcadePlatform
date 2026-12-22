@@ -188,6 +188,25 @@ test('GitHub redirects only to fixed same-origin account page and uses openOAuth
   assert.equal(native.calls.navigation.length, 0);
 });
 
+test('GitHub preserves only a fixed Auth Tab diagnostic through the shared client', async () => {
+  for (const value of ['AT14-C', 'AT31-D', 'AT19-C?code=private', 'AT99-D', 'AT14-C\n', ['AT14-C']]) {
+    const { auth, calls } = await googleHarness({
+      githubEnabled: true,
+      mobilePoker: {
+        redirectTo: 'https://play.kcswh.pl/app/auth/callback',
+        async openAuthTab() { throw Object.assign(new Error('auth_failed'), { authTabCode: value, details: 'private' }); },
+      },
+    });
+    await assert.rejects(auth.signInWithGithub(), error => {
+      assert.equal(error.message, 'github_failed');
+      assert.equal(error.authTabCode, ['AT14-C', 'AT31-D'].includes(value) ? value : undefined);
+      assert.doesNotMatch(JSON.stringify(error), /private/);
+      return true;
+    });
+    assert.doesNotMatch(JSON.stringify(calls.logs), /private|AT14|AT31/);
+  }
+});
+
 test('Tampered GitHub authorize URL and settings errors fail closed without navigation', async () => {
   for (const [config, pattern] of [
     [{ githubEnabled: true, redirectUrl: `https://evil.test/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /github_failed/],

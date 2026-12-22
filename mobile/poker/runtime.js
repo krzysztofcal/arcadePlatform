@@ -214,10 +214,25 @@
 
   var exchanging = false;
   var activeTab = null;
+  function authTabFailure(stage, mode){
+    var error = new Error('auth_failed');
+    error.authTabCode = stage + (mode === 'default' ? '-D' : mode === 'chrome' ? '-C' : '');
+    return error;
+  }
+
+  function exchangeFailureStage(error){
+    if (!error) return 'AT30';
+    if (error.code === 'pkce_code_verifier_not_found' || error.name === 'AuthPKCECodeVerifierMissingError') return 'AT31';
+    if (error.name === 'AuthRetryableFetchError') return 'AT32';
+    if (error.name === 'AuthApiError') return 'AT33';
+    if (error.name === 'AuthInvalidTokenResponseError') return 'AT34';
+    return 'AT30';
+  }
+
   if (bound.channel === 'production'){
     window.MobilePoker.openAuthTab = async function(createRequest){
-      if (activeTab || exchanging || window.location.pathname !== '/account.html') throw new Error('auth_failed');
-      var attempt = { cancelled: false, exchange: null };
+      if (activeTab || exchanging || window.location.pathname !== '/account.html') throw authTabFailure('AT01');
+      var attempt = { cancelled: false, exchange: null, stage: 'AT02' };
       activeTab = attempt;
       function checkAttempt(){
         if (attempt.cancelled) throw new Error('auth_cancelled');
@@ -229,8 +244,10 @@
         if (mode !== 'default' && mode !== 'chrome') throw new Error('auth_browser_unavailable');
         if (mode === 'chrome' && !await confirmChrome()) throw new Error('auth_cancelled');
         checkAttempt();
+        attempt.stage = 'AT03';
         var request = await createRequest();
         checkAttempt();
+        attempt.stage = 'AT04';
         if (!request.flowId) throw new Error('auth_failed');
         var url = authorizeUrl(request.url);
         var params = url.searchParams;
@@ -238,18 +255,27 @@
             !/^[a-zA-Z0-9_-]{43}$/.test(params.get('code_challenge')) ||
             params.getAll('code_challenge_method').length !== 1 ||
             params.get('code_challenge_method').toLowerCase() !== 's256') throw new Error('auth_failed');
+        attempt.stage = 'AT10';
         var result = await native.open({ mode: mode, url: url.href });
         checkAttempt();
+        attempt.stage = 'AT23';
         var code = window.MobilePokerSecurity.callbackCode(result.url, bound.channel);
-        if (sessionStorage.getItem('mobilePokerConsumedAuthCode') === code) throw new Error('auth_failed');
+        attempt.stage = 'AT35';
+        if (sessionStorage.getItem('mobilePokerConsumedAuthCode') === code){
+          attempt.stage = 'AT24';
+          throw new Error('auth_failed');
+        }
         // The bundled SDK keeps separate verifier slots. Never borrow another flow's verifier.
-        attempt.exchange = exchangeCode(code, request.flowId);
+        attempt.stage = 'AT30';
+        attempt.exchange = exchangeCode(code, request.flowId, attempt);
         await attempt.exchange;
         checkAttempt();
       } catch (err){
         var reason = err && (err.code || err.message);
         if (reason === 'auth_cancelled' || reason === 'auth_browser_unavailable' || reason === 'github_unavailable') throw new Error(reason);
-        throw new Error('auth_failed');
+        // Never forward native messages, callback data or SDK details.
+        if (attempt.stage === 'AT10' && typeof reason === 'string' && /^AT(?:1[1-9]|2[0125])$/.test(reason)) attempt.stage = reason;
+        throw authTabFailure(attempt.stage, attempt.stage === 'AT02' ? null : mode);
       } finally {
         activeTab = null;
       }
@@ -262,9 +288,19 @@
     };
   }
 
-  async function exchangeCode(code, flowId){
-    var result = await window.supabaseClient.auth.exchangeCodeForSession(code, flowId ? { flowId: flowId } : undefined);
-    if (!result || result.error || !result.data || !result.data.session) throw new Error('auth_failed');
+  async function exchangeCode(code, flowId, attempt){
+    try {
+      var result = await window.supabaseClient.auth.exchangeCodeForSession(code, flowId ? { flowId: flowId } : undefined);
+      if (result && result.error) throw result.error;
+    } catch (error){
+      if (attempt) attempt.stage = exchangeFailureStage(error);
+      throw new Error('auth_failed');
+    }
+    if (!result || !result.data || !result.data.session){
+      if (attempt) attempt.stage = 'AT34';
+      throw new Error('auth_failed');
+    }
+    if (attempt) attempt.stage = 'AT35';
     sessionStorage.setItem('mobilePokerConsumedAuthCode', code);
   }
 
