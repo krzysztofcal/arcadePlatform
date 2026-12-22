@@ -673,14 +673,16 @@
     var allowed=allowedAvatarVariants();if(googleAvatarChoice())allowed=allowed.concat(['google']);
     if(gallery){if(avatarSelection===null||avatarSelection===gallery._savedAvatarChoice)avatarSelection=saved;gallery._savedAvatarChoice=saved;}
     if(avatarMessage==='arcadeAvatarUnsaved'&&avatarSelection===saved)avatarMessage='';
+    var photoProvider = typeof window !== 'undefined' && window.ProfileGooglePhoto && typeof window.ProfileGooglePhoto.getActiveProvider === 'function' ? window.ProfileGooglePhoto.getActiveProvider() : 'google';
+    var photoTitle = photoProvider === 'facebook' ? t('facebookPhotoTitle', 'Facebook profile photo') : t('googlePhotoTitle', 'Google profile photo');
     if(gallery){
       gallery.setAttribute('aria-busy',String(!!avatarSaving||locked));
       Array.prototype.forEach.call(gallery.children,function(button){
         var variant=button.dataset.variant,selected=variant===avatarSelection,isSaved=variant===saved;
         button.setAttribute('aria-pressed',String(selected));button.setAttribute('data-saved',String(isSaved));button.disabled=!!avatarSaving||avatarSelectionLocked(true)||(variant==='google'&&!googleAvatarChoice(true));
-        var label=variant==='google'?t('googlePhotoTitle','Google profile photo'):t('arcadeAvatarChoice','Choose avatar')+' '+variant;
+        var label=variant==='google'?photoTitle:t('arcadeAvatarChoice','Choose avatar')+' '+variant;
         button.setAttribute('aria-label',label+(isSaved?'. '+t('arcadeAvatarCurrent','Saved'):'')+(selected?'. '+t('arcadeAvatarSelected','Selected'):''));
-        button.title=variant==='google'?t('googlePhotoTitle','Google profile photo'):variant;
+        button.title=variant==='google'?photoTitle:variant;
         button.lastChild.textContent=t('arcadeAvatarCurrent','Saved');button.lastChild.hidden=!isSaved;
       });
     }
@@ -714,9 +716,11 @@
     if(!choices.length){syncAvatarSelection();return;}
     if(avatarSelection===null)avatarSelection=savedAvatarSelection();
     if(choices.length&&choices.indexOf(avatarSelection)===-1){avatarSelection=choices.indexOf(savedAvatarSelection())!==-1?savedAvatarSelection():null;}
+    var photoProvider = typeof window !== 'undefined' && window.ProfileGooglePhoto && typeof window.ProfileGooglePhoto.getActiveProvider === 'function' ? window.ProfileGooglePhoto.getActiveProvider() : 'google';
+    var photoTitle = photoProvider === 'facebook' ? t('facebookPhotoTitle', 'Facebook profile photo') : t('googlePhotoTitle', 'Google profile photo');
     choices.forEach(function(variant){
       var button=doc.createElement('button'),image=doc.createElement(variant==='google'?'span':'img'),check=doc.createElement('span'),saved=doc.createElement('span');
-      button.type='button';button.className='arcade-avatar-choice';button.title=variant==='google'?t('googlePhotoTitle','Google profile photo'):variant;button.dataset.variant=variant;
+      button.type='button';button.className='arcade-avatar-choice';button.title=variant==='google'?photoTitle:variant;button.dataset.variant=variant;
       if(variant==='google'){image.id='googleAvatarCurrentImage';image.className='arcade-avatar-photo';}
       else{image.src=window.ArcadeAvatars.url(variant);image.alt='';image.width=48;image.height=48;}
       button.appendChild(image);
@@ -2315,14 +2319,14 @@
     }
     host.textContent = '';
 
-    function buildHeader(stateText, controlEl){
+    function buildHeader(stateText, controlEl, titleText){
       var head = doc.createElement('div');
       head.className = 'account-privacy__head';
       var copy = doc.createElement('div');
       copy.className = 'account-privacy__copy';
       var title = doc.createElement('div');
       title.className = 'account-privacy__title';
-      title.textContent = t('privacyRowPhoto', 'Google profile photo');
+      title.textContent = titleText || t('privacyRowPhoto', 'Google profile photo');
       var state = doc.createElement('p');
       state.className = 'account-privacy__state';
       state.textContent = stateText;
@@ -2411,6 +2415,11 @@
       return;
     }
 
+    var activeProv = typeof api.getActiveProvider === 'function' ? api.getActiveProvider() : (info.activeProvider || 'google');
+    var signedInTitle = activeProv === 'facebook'
+      ? t('facebookPhotoTitle', 'Facebook profile photo')
+      : t('privacyRowPhoto', 'Google profile photo');
+
     if (info.status.consent && info.status.consent.decision === 'granted') {
       host.hidden = false;
       var withdrawBtn = doc.createElement('button');
@@ -2422,13 +2431,13 @@
         var legacyWithdraw = doc.getElementById('googlePhotoWithdraw');
         if (legacyWithdraw) legacyWithdraw.click();
       });
-      buildHeader(t('privacyStateOn', 'On'), withdrawBtn);
+      buildHeader(t('privacyStateOn', 'On'), withdrawBtn, signedInTitle);
       return;
     }
 
     if (info.status.copyStored === true) {
       host.hidden = false;
-      buildHeader(t('privacyStateDeletionPending', 'Deletion pending'));
+      buildHeader(t('privacyStateDeletionPending', 'Deletion pending'), null, signedInTitle);
       return;
     }
 
@@ -2437,9 +2446,15 @@
       return;
     }
 
-    if (info.status.googleLinked !== true) {
+    var fbEnabled = !!(info.status.facebook && info.status.facebook.importEnabled === true);
+    var fbLinked = !!(typeof api.canOfferFacebook === 'function' && api.canOfferFacebook());
+    if (info.status.googleLinked !== true && !fbLinked) {
       host.hidden = false;
-      buildHeader(t('privacyStateSignIn', 'Sign in with Google to use'));
+      if (fbEnabled && !window.MobilePoker && !window.MOBILE_POKER_CONFIG) {
+        buildHeader(t('privacyStateSignInAny', 'Sign in with Google or Facebook to use'), null, t('privacyRowPhotoAny', 'Profile photo'));
+      } else {
+        buildHeader(t('privacyStateSignIn', 'Sign in with Google to use'));
+      }
       return;
     }
 
@@ -2449,15 +2464,20 @@
     grantSwitch.id = 'privacyPhotoGrant';
     grantSwitch.className = 'account-privacy__toggle';
     grantSwitch.checked = false;
-    grantSwitch.setAttribute('aria-label', t('privacyRowPhoto', 'Google profile photo'));
-    var header8 = buildHeader(t('privacyStateOff', 'Off'), grantSwitch);
+    grantSwitch.setAttribute('aria-label', signedInTitle);
+    var header8 = buildHeader(t('privacyStateOff', 'Off'), grantSwitch, signedInTitle);
     var notice8 = doc.createElement('p');
     notice8.className = 'account-note sub';
     notice8.id = 'privacyPhotoNotice';
-    var key8 = photoNoticeKey(info.status);
-    notice8.textContent = t(key8, key8 === 'googlePhotoConsentG4'
-      ? 'I agree to use my Google photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.'
-      : 'I agree that Arcade Hub copies my current Google profile photo once and shows it as my avatar to signed-in players. Our copy stays in private Storage; access links expire after 60 seconds. Anyone with a valid link can view or save the image. This is voluntary and I can withdraw at any time; copies already saved by others cannot be recalled.');
+    if (activeProv === 'facebook') {
+      notice8.textContent = t('facebookPhotoConsentF1',
+        'I agree to use my Facebook photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.');
+    } else {
+      var key8 = photoNoticeKey(info.status);
+      notice8.textContent = t(key8, key8 === 'googlePhotoConsentG4'
+        ? 'I agree to use my Google photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.'
+        : 'I agree that Arcade Hub copies my current Google profile photo once and shows it as my avatar to signed-in players. Our copy stays in private Storage; access links expire after 60 seconds. Anyone with a valid link can view or save the image. This is voluntary and I can withdraw at any time; copies already saved by others cannot be recalled.');
+    }
     header8.copy.appendChild(notice8);
     grantSwitch.setAttribute('aria-describedby', 'privacyPhotoNotice');
     if (info.lastError) {

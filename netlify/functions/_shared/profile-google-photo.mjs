@@ -16,7 +16,9 @@ import { beginSql, executeSql } from "./supabase-admin.mjs";
 export { googlePhotoEnabled };
 export const GOOGLE_PHOTO_NOTICE_VERSION = "2026-11-17-g2";
 export const GOOGLE_PHOTO_TABLE_NOTICE_VERSION = "2026-11-21-g4";
+export const FACEBOOK_PHOTO_NOTICE_VERSION = "2026-12-22-f1";
 const PREVIOUS_TABLE_NOTICE_VERSION = "2026-11-21-g3";
+const PHOTO_SCOPE = "web-leaderboard-poker-signed-in";
 
 export function currentNotice(env = process.env) {
   return env.POKER_TABLE_PHOTO_ENABLED === "1" ? GOOGLE_PHOTO_TABLE_NOTICE_VERSION : GOOGLE_PHOTO_NOTICE_VERSION;
@@ -28,10 +30,25 @@ const ID_TOKEN_ISSUERS = new Set(["accounts.google.com", "https://accounts.googl
 const VALID_KID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const MAX_JWKS_BYTES = 64 * 1024;
 const PHOTO_HOST_RE = /^lh[3-6]\.googleusercontent\.com$/;
+const FACEBOOK_GRAPH_VERSION = "v25.0";
+const FACEBOOK_ME_URL = `https://graph.facebook.com/${FACEBOOK_GRAPH_VERSION}/me?fields=id,picture.width(512).height(512){url,is_silhouette}`;
+const FACEBOOK_LOOKASIDE_HOST = "platform-lookaside.fbsbx.com";
+const FACEBOOK_CDN_HOST_RE = /^(?:[a-z0-9-]+\.)+fbcdn\.net$/i;
+const FACEBOOK_MAX_REDIRECTS = 2;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_PHOTO_BYTES = 1024 * 1024;
 const TIMEOUT_MS = 5000;
 const jwksCacheByFetch = new WeakMap();
+
+/**
+ * Classifies an OAuth provider access token before sending it to any upstream endpoint.
+ */
+export function classifyProviderToken(token) {
+  if (typeof token !== "string") return "google";
+  if (token.startsWith("EAA")) return "facebook";
+  if (/^gh._/.test(token)) return "github";
+  return "google";
+}
 
 export function photoError(code, status = 409) {
   return Object.assign(new Error(code), { code, status });
@@ -49,21 +66,23 @@ async function assertNoModeratorHold(tx, userId) {
   if (hold?.held === true) throw photoError("photo_import_blocked");
 }
 
-async function googleSubject(tx, userId) {
-  const rows = await tx.unsafe("select provider_id from auth.identities where user_id = $1 and provider = 'google' limit 2;", [userId]);
-  if (rows?.length !== 1 || typeof rows[0].provider_id !== "string" || !rows[0].provider_id) throw photoError("google_identity_required");
+async function providerSubject(tx, userId, provider) {
+  const rows = await tx.unsafe("select provider_id from auth.identities where user_id = $1 and provider = $2 limit 2;", [userId, provider]);
+  if (rows?.length !== 1 || typeof rows[0].provider_id !== "string" || !rows[0].provider_id) {
+    throw photoError(provider === "facebook" ? "facebook_identity_required" : "google_identity_required");
+  }
   return rows[0].provider_id;
 }
 
 // Checks done before any network call and again, under the row locks, before the photo is attached. At most one
 // copy exists and it is always on the consent record: a new import needs the earlier copy deleted first (withdraw).
-async function importChecks(tx, userId, ownKey = null) {
+async function importChecks(tx, userId, ownKey = null, provider = "google") {
   await assertAccountActive(tx, userId);
   await requireCurrentTerms(tx, { kind: "account", id: userId });
   await assertNoModeratorHold(tx, userId);
   const [bucket]=await tx.unsafe("select exists(select 1 from storage.buckets where id='profile-avatar-uploads' and public=false) as private;",[]);
   if (bucket?.private!==true) throw photoError('photo_import_unavailable');
-  const sub = await googleSubject(tx, userId);
+  const sub = await providerSubject(tx, userId, provider);
   const [consent] = await tx.unsafe("select imported_avatar_key from private.profile_photo_consents where user_id = $1 for update;", [userId]);
   const [pending] = await tx.unsafe("select exists(select 1 from private.profile_photo_pending_deletions where user_id = $1 and avatar_key is distinct from $2) as any;", [userId, ownKey]);
   if (consent?.imported_avatar_key || pending?.any === true) throw photoError("photo_copy_exists");
@@ -291,16 +310,45 @@ export async function verifyGoogleIdToken(idToken, expectedSub, fetchImpl = fetc
   return photoUrl(claims.picture);
 }
 
-async function downloadPhoto(url, fetchImpl) {
+function facebookPhotoUrl(value) {
+  let url;
+  try {
+    url = new URL(String(value || ""));
+  } catch {
+    throw photoError("facebook_photo_unavailable", 404);
+  }
+  const host = url.hostname.toLowerCase();
+  const allowedHost = host === FACEBOOK_LOOKASIDE_HOST || FACEBOOK_CDN_HOST_RE.test(host);
+  if (url.protocol !== "https:" || !allowedHost || url.port || url.username || url.password) {
+    throw photoError("facebook_photo_unavailable", 404);
+  }
+  url.hash = "";
+  return url.href;
+}
+
+async function verifyFacebookProof(providerToken, expectedSub, fetchImpl) {
   let response;
   try {
-    // No credentials of ours are ever sent to the image host.
-    response = await fetchImpl(url, { redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Accept: "image/jpeg,image/png,image/webp" } });
+    response = await fetchImpl(FACEBOOK_ME_URL, {
+      headers: { Authorization: `Bearer ${providerToken}`, Accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
   } catch {
-    throw photoError("google_photo_unavailable", 404);
+    throw photoError("facebook_unavailable", 503);
   }
-  if (!response.ok || !response.body) throw photoError("google_photo_unavailable", 404);
-  if (Number(response.headers.get("content-length") || 0) > MAX_PHOTO_BYTES) throw photoError("google_photo_unavailable", 404);
+  if (response.status === 400 || response.status === 401 || response.status === 403) throw photoError("facebook_proof_invalid", 403);
+  if (!response.ok) throw photoError("facebook_unavailable", 503);
+  const info = await response.json().catch(() => null);
+  if (!info || typeof info.id !== "string" || !info.id || info.id !== expectedSub) throw photoError("facebook_proof_invalid", 403);
+  const pic = info.picture && typeof info.picture === "object" ? info.picture.data : null;
+  if (!pic || typeof pic !== "object" || pic.is_silhouette === true) throw photoError("facebook_photo_unavailable", 404);
+  return facebookPhotoUrl(pic.url);
+}
+
+async function readImageBody(response, errorCode) {
+  if (!response.ok || !response.body) throw photoError(errorCode, 404);
+  if (Number(response.headers.get("content-length") || 0) > MAX_PHOTO_BYTES) throw photoError(errorCode, 404);
   const reader = response.body.getReader();
   const chunks = [];
   let size = 0;
@@ -310,12 +358,58 @@ async function downloadPhoto(url, fetchImpl) {
     size += value.byteLength;
     if (size > MAX_PHOTO_BYTES) {
       await reader.cancel().catch(() => {});
-      throw photoError("google_photo_unavailable", 404);
+      throw photoError(errorCode, 404);
     }
     chunks.push(Buffer.from(value));
   }
-  if (!size) throw photoError("google_photo_unavailable", 404);
+  if (!size) throw photoError(errorCode, 404);
   return Buffer.concat(chunks);
+}
+
+async function downloadPhoto(url, fetchImpl) {
+  let response;
+  try {
+    // No credentials of ours are ever sent to the image host.
+    response = await fetchImpl(url, { redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Accept: "image/jpeg,image/png,image/webp" } });
+  } catch {
+    throw photoError("google_photo_unavailable", 404);
+  }
+  return readImageBody(response, "google_photo_unavailable");
+}
+
+async function downloadFacebookPhoto(initialUrl, fetchImpl) {
+  let currentUrl = facebookPhotoUrl(initialUrl);
+  const deadline = Date.now() + TIMEOUT_MS;
+  for (let hop = 0; ; hop += 1) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw photoError("facebook_photo_unavailable", 404);
+    let response;
+    try {
+      // No credentials of ours are ever sent to the image host; redirects are validated hop-by-hop.
+      response = await fetchImpl(currentUrl, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(remaining),
+        headers: { Accept: "image/jpeg,image/png,image/webp" },
+      });
+    } catch {
+      throw photoError("facebook_photo_unavailable", 404);
+    }
+    if (response.status === 301 || response.status === 302 || response.status === 303 || response.status === 307 || response.status === 308) {
+      await response.body?.cancel?.().catch(() => {});
+      if (hop >= FACEBOOK_MAX_REDIRECTS) throw photoError("facebook_photo_unavailable", 404);
+      const location = response.headers && typeof response.headers.get === "function" ? response.headers.get("location") : null;
+      if (!location) throw photoError("facebook_photo_unavailable", 404);
+      let nextHref;
+      try {
+        nextHref = new URL(location, currentUrl).href;
+      } catch {
+        throw photoError("facebook_photo_unavailable", 404);
+      }
+      currentUrl = facebookPhotoUrl(nextHref);
+      continue;
+    }
+    return readImageBody(response, "facebook_photo_unavailable");
+  }
 }
 
 export async function googlePhotoStatus(userId, deps = {}) {
@@ -325,20 +419,32 @@ export async function googlePhotoStatus(userId, deps = {}) {
     `select c.decision, c.notice_version, c.granted_at, c.withdrawn_at, c.imported_avatar_key, c.consent_revision,
             p.avatar_key, p.avatar_revision, (to_jsonb(p)->>'profile_revision')::bigint as profile_revision, p.google_photo_suppressed,
             exists(select 1 from private.profile_photo_pending_deletions d where d.user_id = $1) as pending_copy,
-            exists(select 1 from auth.identities i where i.user_id = $1 and i.provider = 'google') as google_linked
+            exists(select 1 from auth.identities i where i.user_id = $1 and i.provider = 'google') as google_linked,
+            exists(select 1 from auth.identities i where i.user_id = $1 and i.provider = 'facebook') as facebook_linked
      from (select $1::uuid as user_id) u
      left join private.profile_photo_consents c on c.user_id = u.user_id
      left join public.user_profiles p on p.user_id = u.user_id;`,
     [user],
   );
   const iso = (value) => (value ? new Date(value).toISOString() : null);
+  const env = deps.env || process.env;
+  const hasKnownCopy = !!row?.imported_avatar_key || row?.decision === "granted";
+  const photoProvider = hasKnownCopy && row?.notice_version
+    ? (row.notice_version === FACEBOOK_PHOTO_NOTICE_VERSION ? "facebook" : "google")
+    : null;
   return {
     avatarRevision: row?.avatar_revision ? Number(row.avatar_revision) : null,
     // #1312: the owner profile revision after this read or write, for client-side ordering.
     profileRevision: row?.profile_revision ? Number(row.profile_revision) : null,
-    noticeVersion: currentNotice(deps.env || process.env),
+    noticeVersion: currentNotice(env),
     consentRevision: row?.consent_revision ?? null,
     googleLinked: row?.google_linked === true,
+    photoProvider,
+    facebook: {
+      linked: row?.facebook_linked === true,
+      importEnabled: googlePhotoEnabled(env) && deps.facebookPhotoEnabled === true,
+      noticeVersion: FACEBOOK_PHOTO_NOTICE_VERSION,
+    },
     consent: row?.decision ? { decision: row.decision, noticeVersion: row.notice_version, grantedAt: iso(row.granted_at), withdrawnAt: iso(row.withdrawn_at) } : null,
     photoInUse: row?.decision === "granted" && !!row.imported_avatar_key && row.imported_avatar_key === row.avatar_key && row.google_photo_suppressed === false,
     // Our copy still exists (after a withdrawal: its deletion failed and is retried by the next withdrawal).
@@ -437,22 +543,40 @@ export async function upgradeGooglePhotoConsent(userId, input, deps = {}) {
 
 export async function importGooglePhoto(userId, input = {}, deps = {}) {
   const user = requireUser(userId);
-  const allowed = new Set(["action", "consent", "noticeVersion", "providerToken", "idToken", "scope"]);
-  if (!input || typeof input !== "object" || Object.keys(input).some((key) => !allowed.has(key))) throw photoError("invalid_request", 400);
+  const allowed = new Set(["action", "consent", "noticeVersion", "providerToken", "idToken", "scope", "provider"]);
+  if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some((key) => !allowed.has(key))) throw photoError("invalid_request", 400);
+  if (input.provider !== undefined && input.provider !== "google" && input.provider !== "facebook") throw photoError("invalid_request", 400);
+  const isFacebook = input.provider === "facebook";
+  const provider = isFacebook ? "facebook" : "google";
   if (input.consent !== true) throw photoError("consent_required", 400);
   const env = deps.env || process.env;
-  if (input.noticeVersion !== currentNotice(env)) throw photoError("notice_version_changed");
-  if (input.scope !== (input.noticeVersion === GOOGLE_PHOTO_TABLE_NOTICE_VERSION ? "web-leaderboard-poker-signed-in" : undefined)) throw photoError("notice_version_changed");
+  if (isFacebook) {
+    if (input.noticeVersion !== FACEBOOK_PHOTO_NOTICE_VERSION || input.scope !== PHOTO_SCOPE) throw photoError("notice_version_changed");
+  } else {
+    if (input.noticeVersion !== currentNotice(env)) throw photoError("notice_version_changed");
+    if (input.scope !== (input.noticeVersion === GOOGLE_PHOTO_TABLE_NOTICE_VERSION ? PHOTO_SCOPE : undefined)) throw photoError("notice_version_changed");
+  }
   const hasProviderToken = input.providerToken !== undefined;
   const hasIdToken = input.idToken !== undefined;
   if (hasProviderToken && hasIdToken) throw photoError("invalid_request", 400);
-  if (!hasProviderToken && !hasIdToken) throw photoError("google_proof_required", 400);
-  if (hasProviderToken && (typeof input.providerToken !== "string" || !/^[\x21-\x7e]{16,4096}$/.test(input.providerToken))) {
-    throw photoError("google_proof_required", 400);
-  }
-  if (hasIdToken) {
-    if (typeof input.idToken !== "string" || !input.idToken) throw photoError("google_proof_required", 400);
-    if (!allowedIdTokenAudiences(env).length) throw photoError("google_proof_required", 400);
+  if (isFacebook) {
+    if (hasIdToken) throw photoError("invalid_request", 400);
+    if (!hasProviderToken || typeof input.providerToken !== "string" || !/^[\x21-\x7e]{16,4096}$/.test(input.providerToken)) {
+      throw photoError("facebook_proof_required", 400);
+    }
+    if (classifyProviderToken(input.providerToken) !== "facebook") throw photoError("facebook_proof_invalid", 403);
+  } else {
+    if (!hasProviderToken && !hasIdToken) throw photoError("google_proof_required", 400);
+    if (hasProviderToken && (typeof input.providerToken !== "string" || !/^[\x21-\x7e]{16,4096}$/.test(input.providerToken))) {
+      throw photoError("google_proof_required", 400);
+    }
+    if (hasProviderToken && classifyProviderToken(input.providerToken) !== "google") {
+      throw photoError("google_proof_invalid", 403);
+    }
+    if (hasIdToken) {
+      if (typeof input.idToken !== "string" || !input.idToken) throw photoError("google_proof_required", 400);
+      if (!allowedIdTokenAudiences(env).length) throw photoError("google_proof_required", 400);
+    }
   }
   if (env.ACCOUNT_DELETION_AVATAR_TRACKING_ENABLED !== '1' && !accountDeletionEnabled(env)) throw photoError('avatar_tracking_unavailable',503);
   const runTx = deps.beginSql || beginSql;
@@ -460,20 +584,24 @@ export async function importGooglePhoto(userId, input = {}, deps = {}) {
 
   // 1. Short transaction, no lock held during the network calls.
   const before = await runTx(async (tx) => {
-    const sub = await importChecks(tx, user);
+    const sub = await importChecks(tx, user, null, provider);
     const [profile] = await tx.unsafe("select avatar_revision from public.user_profiles where user_id = $1;", [user]);
     if (!profile) throw photoError("profile_not_found", 404);
     return { sub, revision: Number(profile.avatar_revision) };
   });
   // 2. Proof, download and normalization.
-  const url = hasIdToken
-    ? await verifyGoogleIdToken(input.idToken, before.sub, fetchImpl, env)
-    : await verifyGoogleProof(input.providerToken, before.sub, fetchImpl);
+  const url = isFacebook
+    ? await verifyFacebookProof(input.providerToken, before.sub, fetchImpl)
+    : hasIdToken
+      ? await verifyGoogleIdToken(input.idToken, before.sub, fetchImpl, env)
+      : await verifyGoogleProof(input.providerToken, before.sub, fetchImpl);
+  const photoUnavailableCode = isFacebook ? "facebook_photo_unavailable" : "google_photo_unavailable";
   let image;
   try {
-    image = await normalizeAvatarImage(await downloadPhoto(url, fetchImpl), deps);
+    const rawImage = isFacebook ? await downloadFacebookPhoto(url, fetchImpl) : await downloadPhoto(url, fetchImpl);
+    image = await normalizeAvatarImage(rawImage, deps);
   } catch (error) {
-    throw error?.code === "google_photo_unavailable" ? error : photoError("google_photo_unavailable", 404);
+    throw error?.code === photoUnavailableCode ? error : photoError(photoUnavailableCode, 404);
   }
   // 3. Listed for deletion, then written under the avatar manifest protocol (tracked before the Storage write).
   const key = `${crypto.randomUUID()}.webp`;
@@ -494,8 +622,8 @@ export async function importGooglePhoto(userId, input = {}, deps = {}) {
     }
     // 4. Attach under the lifecycle lock and the profile row lock, re-checking everything.
     await runTx(async (tx) => {
-      const sub = await importChecks(tx, user, key);
-      if (sub !== before.sub) throw photoError("google_identity_required");
+      const sub = await importChecks(tx, user, key, provider);
+      if (sub !== before.sub) throw photoError(isFacebook ? "facebook_identity_required" : "google_identity_required");
       const [profile] = await tx.unsafe("select avatar_key, avatar_revision from public.user_profiles where user_id = $1 for update;", [user]);
       if (!profile) throw photoError("profile_not_found", 404);
       if (Number(profile.avatar_revision) !== before.revision) throw photoError("stale_avatar_revision");

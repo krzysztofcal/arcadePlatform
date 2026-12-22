@@ -20,6 +20,7 @@ on:
           - play_sales
           - xp_leaderboard
           - public_profiles
+          - facebook_photo
       enabled:
         description: Desired boolean value ('true' or 'false')
         required: true

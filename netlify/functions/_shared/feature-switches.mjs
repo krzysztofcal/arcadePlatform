@@ -3,6 +3,7 @@ export const FEATURE_SWITCH_NAMES = Object.freeze([
   "play_sales",
   "xp_leaderboard",
   "public_profiles",
+  "facebook_photo",
 ]);
 
 const ALLOWED_SWITCHES = new Set(FEATURE_SWITCH_NAMES);

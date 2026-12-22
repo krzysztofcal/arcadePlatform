@@ -52,7 +52,7 @@
   <script src="js/sidebar.js" defer></script>
   <script src="js/achievements.js" defer></script>
   <script src="js/account-page.js" defer></script>
-  <script src="js/profile-google-photo.js" integrity="sha256-LNhBg1mN/PTZwcf05Np93O6rswL7jtXbtWfMX/f2wZ4=" crossorigin="anonymous" defer></script>
+  <script src="js/profile-google-photo.js" integrity="sha256-x87LZgSYtANjQVGsFcR7xi/Mp7bn2Q5HaPmkAXIjjhY=" crossorigin="anonymous" defer></script>
   <script src="js/supporter-celebration.js" integrity="sha256-n0u4ihx3Zoe5w3nZ0epVKPyxeGYMfLncDXqptMRRnOg=" crossorigin="anonymous" defer></script>
   <link rel="stylesheet" href="js/vendor/klaro/klaro.css">
   <script src="js/klaro-config.js" defer></script>
@@ -256,7 +256,7 @@
                 <button id="publicAvatarSave" type="button" class="btn sm gh arcade-avatar-save" aria-describedby="publicAvatarStatus" aria-busy="false" disabled><span id="publicAvatarSaveLabel" data-i18n="arcadeAvatarSet">Set avatar</span></button>
                 <p id="publicAvatarStatus" class="account-note sub" role="status" aria-live="polite" aria-atomic="true"></p>
                 <fieldset class="google-photo" id="googlePhotoPanel" hidden>
-                  <legend data-i18n="googlePhotoTitle">Google profile photo</legend>
+                  <legend id="googlePhotoLegend" data-i18n="googlePhotoTitle">Google profile photo</legend>
                   <p class="account-note" id="googlePhotoState" role="status" aria-live="polite"></p>
                   <button id="googlePhotoRetry" type="button" class="btn sm gh" hidden data-i18n="googlePhotoRetry">Retry photo read</button>
                   <div id="googlePhotoOffer">
@@ -417,6 +417,21 @@
       <div class="account-delete-dialog__actions">
         <button type="button" class="btn gh" id="googlePhotoWithdrawCancel" data-i18n="cancel" autofocus>Cancel</button>
         <button type="button" class="btn dg" id="googlePhotoWithdrawConfirmButton" data-i18n="googlePhotoWithdrawConfirmAction">Stop using Google photo</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="account-delete-dialog" id="facebookPhotoOfferDialog" aria-labelledby="facebookPhotoOfferTitle" aria-describedby="facebookPhotoOfferText">
+    <div class="account-delete-dialog__content">
+      <div class="sh">
+        <h2 id="facebookPhotoOfferTitle" class="h2" data-i18n="facebookPhotoOfferTitle">Use your Facebook photo?</h2>
+        <button type="button" class="close" id="facebookPhotoOfferClose" data-i18n-aria="accountDeletionClose" aria-label="Cancel and close">×</button>
+      </div>
+      <p id="facebookPhotoOfferText" class="sub" data-i18n="facebookPhotoConsentF1">I agree to use my Facebook photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.</p>
+      <p id="facebookPhotoOfferError" class="account-note sub account-privacy__error" role="alert" hidden></p>
+      <div class="account-delete-dialog__actions">
+        <button type="button" class="btn gh" id="facebookPhotoOfferDecline" data-i18n="facebookPhotoOfferDecline" autofocus>No thanks</button>
+        <button type="button" class="btn" id="facebookPhotoOfferAccept" data-i18n="facebookPhotoOfferAccept">Use my photo</button>
       </div>
     </div>
   </dialog>

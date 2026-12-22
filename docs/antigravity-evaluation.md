@@ -522,3 +522,8 @@ than retrying indefinitely.
 ### 2026-12-22 · #1646 sign in with Facebook, stage 1 · Claude Code coordinator
 - Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time about 2 min (measured). Accepted, partial: the WWW part was usable on first pass.
 - Coordinator rework: dropped the APK change (the coordinator's own task text asked for the plain browser tab, which #1651 showed does not return to the Google Play build), added the APK guard and its test, fixed Polish inflection. Worker and coordinator tokens unknown here. Net savings unmeasured.
+
+### 2026-12-22 · #1646 Facebook photo as avatar, stage 2 · Claude Code coordinator
+- Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time 893 s (measured). Accepted with rework: server, switch and texts were usable on first pass.
+- Coordinator rework: a failed import closed the offer dialog without a message and reopened it, the app could offer Facebook, a withdrawn Facebook photo hid the Google offer. agy's tests did not cover these. Codex review found an account-switch race and one app-only text.
+- Worker tokens reported by the CLI: 584063 total excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
