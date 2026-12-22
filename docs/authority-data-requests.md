@@ -4,8 +4,8 @@ The OWNER declared these four rules to Meta on 2026-12-22 in the App Review for 
 to every request from police, courts, prosecutors, tax or other public authorities for data of Arcade Hub users,
 whichever sign-in method the user has.
 
-Only the OWNER decides and replies. An agent that sees such a request reports it to the OWNER and does nothing else:
-no reply, no data export, no deletion.
+Only the OWNER decides and replies. An agent that sees such a request tells the OWNER only that one arrived and
+where, without quoting it or naming the user or the case, and does nothing else: no reply, no data export, no deletion.
 
 ## Rules
 1. **Check legality.** Confirm that the request really comes from the authority, using contact details found
@@ -23,8 +23,9 @@ Keep the record in the OWNER's private storage. **Never put a request, or anythi
 case, in this public repository, an issue, a pull request or an agent conversation.**
 
 ## Before replying
-- Check whether the law allows or forbids telling the user.
+- Check whether the law or the request forbids telling the user or anyone else, including Meta.
 - Do not delete data covered by a pending request without legal advice, even if the account is being deleted.
-- If the request concerns data received from Meta, check the current Meta Platform Terms for a duty to notify Meta.
+- If the request concerns data received from Meta, check the current Meta Platform Terms for a duty to notify
+  Meta, and notify only if the point above allows it.
 
 This is an internal procedure, not legal advice.
