@@ -281,6 +281,7 @@ Follow the mandatory application-dialog rule in `AGENTS.md` for new and modified
 ## Preview operations (#1385)
 
 - Netlify flag inspection, change, restore, rebuild and readback: [Netlify Preview agent runbook](docs/netlify-preview-agent.md).
+- Requests from public authorities for user data (OWNER only): [procedure](docs/authority-data-requests.md).
 - Stage account deletion window preparation and restore: [VPS Admin Runbook](docs/vps-admin-operations.md#stage-account-deletion-window-1385).
 - Authorization and coordinator/worker roles are defined in [AGENTS.md](AGENTS.md).
 
