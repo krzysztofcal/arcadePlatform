@@ -774,7 +774,8 @@
     var session = await currentSession().catch(function(){ return null; });
     if (owner !== expectedUser || generation !== expectedGeneration) return;
     noteSessionToken(session, expectedUser);
-    if (!sessionTokenFor(session, 'facebook')) return;
+    // Set only for this account's own session.
+    if (sessionTokenProvider !== 'facebook') return;
     if (busy || reading || !termsAccepted(expectedUser) || hasOpenDialog() || hasAnsweredOffer(expectedUser)) return;
     openFacebookOfferDialog(expectedUser);
   }

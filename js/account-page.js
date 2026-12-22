@@ -2450,7 +2450,7 @@
     var fbLinked = !!(typeof api.canOfferFacebook === 'function' && api.canOfferFacebook());
     if (info.status.googleLinked !== true && !fbLinked) {
       host.hidden = false;
-      if (fbEnabled && !window.MobilePoker) {
+      if (fbEnabled && !window.MobilePoker && !window.MOBILE_POKER_CONFIG) {
         buildHeader(t('privacyStateSignInAny', 'Sign in with Google or Facebook to use'), null, t('privacyRowPhotoAny', 'Profile photo'));
       } else {
         buildHeader(t('privacyStateSignIn', 'Sign in with Google to use'));
