@@ -299,7 +299,9 @@
     });
   }
 
+  // OWNER decision 2026-12-23 (#1651): GitHub sign-in is WWW only, never offered in the APK.
   function isGithubEnabled(){
+    if (window.MobilePoker) return Promise.resolve(false);
     return isProviderEnabled('github');
   }
 
@@ -424,6 +426,7 @@
   }
 
   function signInWithGithub(){
+    if (window.MobilePoker) return Promise.reject(new Error('github_unavailable'));
     return signInWithProvider('github', 'read:user user:email');
   }
 

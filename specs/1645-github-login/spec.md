@@ -3,7 +3,7 @@
 **Issue**: #1645 (split from #1116) · **Date**: 2026-12-21
 
 ## Summary
-Optional "Sign in with GitHub" on the Account sign-in screen (WWW, Stage APK, Production APK), next to Google and
+Optional "Sign in with GitHub" on the Account sign-in screen (WWW only since D3), next to Google and
 email/password. Uses Supabase Auth's built-in GitHub provider and the existing browser OAuth flow (PKCE, same
 callback validation and `account.html` return as Google's browser path).
 
@@ -11,6 +11,8 @@ callback validation and `account.html` return as Google's browser path).
 - D1 Account linking: a first GitHub sign-in with the same **verified** email as an existing account signs into
   that same account (Supabase automatic identity linking, as Google today). Profile, XP, CH and poker are unchanged.
 - D2 Scope: GitHub only; Facebook is #1646.
+- D3 (2026-12-23) **WWW only.** GitHub has no native Android sign-in, so the APK neither shows the button nor starts
+  the flow. This replaces every APK part of this spec.
 
 ## Technical decisions (agent)
 - **Runtime on/off = the Supabase GitHub provider setting**, not a `feature_switches` row (AGENTS.md excludes

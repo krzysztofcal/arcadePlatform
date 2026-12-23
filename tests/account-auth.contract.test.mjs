@@ -148,7 +148,7 @@ test('GitHub login caches settings and rejects github_unavailable when disabled'
   assert.equal(calls.navigation.length, 0);
 });
 
-test('GitHub redirects only to fixed same-origin account page and uses openOAuth on APK', async () => {
+test('GitHub redirects only to fixed same-origin account page and stays off in every APK', async () => {
   const { auth, calls } = await googleHarness({ enabled: false, githubEnabled: true });
   assert.equal(await auth.isGithubEnabled(), true);
   await auth.signInWithGithub();
@@ -159,46 +159,27 @@ test('GitHub redirects only to fixed same-origin account page and uses openOAuth
   assert.equal(calls.oauth[0].options.skipBrowserRedirect, true);
   assert.equal(calls.navigation.length, 1);
 
-  const apk = await googleHarness({
-    enabled: false,
-    githubEnabled: true,
-    mobilePoker: { nativeGoogle: true, redirectTo: 'https://play.kcswh.pl/app/auth/callback' },
-  });
-  await apk.auth.signInWithGithub();
-  assert.equal(apk.calls.oauth[0].options.redirectTo, 'https://play.kcswh.pl/app/auth/callback');
-  assert.equal(apk.calls.mobileOAuth.length, 1);
-  assert.equal(apk.calls.navigation.length, 0);
-
-  const native = await googleHarness({
-    githubEnabled: true,
-    mobilePoker: {
-      redirectTo: 'https://play.kcswh.pl/app/auth/callback',
-      async openAuthTab(createRequest) {
-        const request = await createRequest();
-        assert.equal(request.flowId, 'flow-1');
-        const url = new URL(request.url);
-        assert.equal(url.searchParams.get('provider'), 'github');
-        throw new Error('auth_cancelled');
-      },
-    },
-  });
-  await assert.rejects(native.auth.signInWithGithub(), /^Error: auth_cancelled$/);
-  assert.equal(native.calls.oauth.length, 1);
-  assert.equal(native.calls.mobileOAuth.length, 0);
-  assert.equal(native.calls.navigation.length, 0);
+  // WWW only (#1651): the APK never shows the button nor starts a request, with or without the Auth Tab.
+  const redirectTo = 'https://play.kcswh.pl/app/auth/callback';
+  for (const mobilePoker of [{ nativeGoogle: true, redirectTo }, { redirectTo, async openAuthTab() { throw new Error('must not open'); } }]) {
+    const apk = await googleHarness({ enabled: false, githubEnabled: true, mobilePoker });
+    assert.equal(await apk.auth.isGithubEnabled(), false);
+    await assert.rejects(apk.auth.signInWithGithub(), /^Error: github_unavailable$/);
+    assert.deepEqual([apk.calls.fetchCount, apk.calls.oauth.length, apk.calls.mobileOAuth.length, apk.calls.navigation.length], [0, 0, 0, 0]);
+  }
 });
 
-test('GitHub preserves only a fixed Auth Tab diagnostic through the shared client', async () => {
+test('Facebook preserves only a fixed Auth Tab diagnostic through the shared client', async () => {
   for (const value of ['AT14-C', 'AT31-D', 'AT19-C?code=private', 'AT99-D', 'AT14-C\n', ['AT14-C']]) {
     const { auth, calls } = await googleHarness({
-      githubEnabled: true,
+      facebookEnabled: true,
       mobilePoker: {
         redirectTo: 'https://play.kcswh.pl/app/auth/callback',
         async openAuthTab() { throw Object.assign(new Error('auth_failed'), { authTabCode: value, details: 'private' }); },
       },
     });
-    await assert.rejects(auth.signInWithGithub(), error => {
-      assert.equal(error.message, 'github_failed');
+    await assert.rejects(auth.signInWithFacebook(), error => {
+      assert.equal(error.message, 'facebook_failed');
       assert.equal(error.authTabCode, ['AT14-C', 'AT31-D'].includes(value) ? value : undefined);
       assert.doesNotMatch(JSON.stringify(error), /private/);
       return true;
