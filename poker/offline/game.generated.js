@@ -1791,16 +1791,23 @@
     }
     return { advanced, settled: false, state };
   }
-  function needsBlindRunout(state) {
-    if (state?.phase !== "PREFLOP" || !Array.isArray(state.handSeats) || state.handSeats.length !== 2 || !state.handId || state.handSettlement || state.communityDealt !== 0) return false;
+  function hasValidHeadsUpBlinds(state, smallBlind = null) {
+    if (state?.phase !== "PREFLOP" || !Array.isArray(state.handSeats) || state.handSeats.length !== 2 || typeof state.handId !== "string" || !state.handId.trim() || state.handSettlement || state.showdown || state.communityDealt !== 0 || !Array.isArray(state.community) || state.community.length || state.sidePots != null && (!Array.isArray(state.sidePots) || state.sidePots.length) || !Number.isSafeInteger(state.potTotal) || !Number.isSafeInteger(state.currentBet) || !Number.isSafeInteger(state.bigBlind) || state.bigBlind <= 0) return false;
     const [a, b] = state.handSeats;
     if (!a?.userId || !b?.userId || a.userId === b.userId || a.seatNo === b.seatNo) return false;
     const { stacks, contributionsByUserId: paid } = state;
-    if (stacks?.[a.userId] !== 0 && stacks?.[b.userId] !== 0) return false;
+    const dealer = state.handSeats.find((seat) => seat.seatNo === state.dealerSeatNo);
+    if (!dealer || state.turnUserId != null && state.turnUserId !== dealer.userId || Object.keys(paid ?? {}).length !== 2 || Object.keys(state.handStartStacksByUserId ?? {}).length !== 2) return false;
     for (const { userId, seatNo } of state.handSeats) {
-      if (!Number.isInteger(seatNo) || state.actedThisRoundByUserId?.[userId] !== false || state.foldedByUserId?.[userId] || state.leftTableByUserId?.[userId] || state.sitOutByUserId?.[userId] || !Number.isSafeInteger(stacks[userId]) || stacks[userId] < 0 || !Number.isSafeInteger(paid?.[userId]) || paid[userId] <= 0 || paid[userId] + stacks[userId] !== state.handStartStacksByUserId?.[userId] || paid[userId] !== state.betThisRoundByUserId?.[userId] || stacks[userId] > 0 && paid[userId] !== state.currentBet) return false;
+      const blind = seatNo === dealer.seatNo ? smallBlind : state.bigBlind;
+      const start = state.handStartStacksByUserId?.[userId];
+      const amount = paid?.[userId];
+      if (typeof userId !== "string" || !userId.trim() || !Number.isInteger(seatNo) || seatNo < 1 || state.actedThisRoundByUserId?.[userId] !== false || state.foldedByUserId?.[userId] !== false || state.lastBettingRoundActionByUserId?.[userId] != null || state.leftTableByUserId?.[userId] || state.sitOutByUserId?.[userId] || state.pendingAutoSitOutByUserId?.[userId] || !Number.isSafeInteger(stacks?.[userId]) || stacks[userId] < 0 || !Number.isSafeInteger(start) || start <= 0 || !Number.isSafeInteger(amount) || amount + stacks[userId] !== start || amount !== state.betThisRoundByUserId?.[userId] || state.toCallByUserId?.[userId] !== state.currentBet - amount || (blind === null ? amount <= 0 || amount >= state.bigBlind : amount !== Math.min(blind, start))) return false;
     }
-    return paid[a.userId] + paid[b.userId] === state.potTotal && Math.max(paid[a.userId], paid[b.userId]) === state.currentBet && isBettingClosed(state);
+    return paid[a.userId] + paid[b.userId] === state.potTotal && Math.max(paid[a.userId], paid[b.userId]) === state.currentBet;
+  }
+  function needsBlindRunout(state) {
+    return state?.phase === "PREFLOP" && Array.isArray(state.handSeats) && state.handSeats.length === 2 && state.handSeats.some((seat) => state.stacks?.[seat?.userId] === 0) && hasValidHeadsUpBlinds(state) && isBettingClosed(state);
   }
   function applyAction({ pokerState, userId, action, amount, nowIso = "1970-01-01T00:00:00.000Z" }) {
     if (!pokerState || typeof pokerState !== "object" || Array.isArray(pokerState)) {
