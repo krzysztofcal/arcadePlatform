@@ -8,6 +8,7 @@ if not os.path.isdir("ComfyUI"):
     sh("git clone -q --depth 1 https://github.com/comfyanonymous/ComfyUI")
     sh("git clone -q --depth 1 https://github.com/city96/ComfyUI-GGUF ComfyUI/custom_nodes/ComfyUI-GGUF")
 sh("pip install -q -r ComfyUI/requirements.txt -r ComfyUI/custom_nodes/ComfyUI-GGUF/requirements.txt")
+sh("pip install -q -U protobuf")
 H = "https://huggingface.co/"
 R = H + "Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/"
 Q = H + "QuantStack/Wan2.2-I2V-A14B-GGUF/resolve/main/"

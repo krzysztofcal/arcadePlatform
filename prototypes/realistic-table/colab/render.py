@@ -1,7 +1,7 @@
 import json, os, time, urllib.request, glob, subprocess, shutil
 W, H, N = int(os.environ.get("W", 832)), int(os.environ.get("H", 480)), int(os.environ.get("N", 81))
 SEED, NAME, P = int(os.environ.get("SEED", 7)), os.environ.get("NAME", "clip"), open("/content/prompt.txt").read()
-NEG = "static, blurry, low quality, deformed hands, extra fingers, extra limbs, fused fingers, morphing cards, floating objects, text, subtitles, watermark, camera cut, extra people"
+NEG = "distorted face, changing face, cartoon, plastic skin, blurry, low quality, deformed hands, extra fingers, extra limbs, fused fingers, morphing cards, floating objects, text, subtitles, watermark, camera cut, extra people"
 n = lambda t, **i: {"class_type": t, "inputs": i}
 g = {"1": n("UnetLoaderGGUF", unet_name="high.gguf"), "2": n("UnetLoaderGGUF", unet_name="low.gguf"),
  "3": n("CLIPLoaderGGUF", clip_name="umt5.gguf", type="wan"), "4": n("VAELoader", vae_name="wan_vae.safetensors"),
