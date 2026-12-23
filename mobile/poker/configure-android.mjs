@@ -197,6 +197,29 @@ export const GOOGLE_SIGNIN_DEPENDENCIES = [
   'com.google.android.libraries.identity.googleid:googleid:1.2.1',
 ];
 
+export const META_DISABLED = ['AutoInitEnabled', 'AutoLogAppEventsEnabled', 'AutoLogMetaDataEnabled',
+  'AutoLogProductImprovementEnabled', 'AdvertiserIDCollectionEnabled'];
+
+// Keep the experimental SDK out of other Previews, local defaults, AABs and all Play builds.
+export function facebookPrototype(channel, receipt, env = process.env) {
+  return channel === 'stage' && env.MOBILE_STAGE_AAB !== '1' &&
+    receipt.preview?.netlify?.branch === 'feat/1646-facebook-auth0-stage';
+}
+
+function facebookManifest(xml) {
+  return xml.replace('<application', `
+    <uses-permission android:name="android.permission.ACCESS_ADSERVICES_CUSTOM_AUDIENCE" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_ADSERVICES_TOPICS" tools:node="remove" />
+    <queries><package android:name="com.instagram.android" tools:node="remove" /></queries>
+    <application`).replace('</application>', `
+    <provider android:name="com.facebook.internal.FacebookInitProvider" tools:node="remove" />
+    <activity android:name="com.facebook.FacebookActivity" android:exported="false" />
+    <activity android:name="com.facebook.CustomTabActivity" tools:node="remove" />
+    <activity android:name="com.facebook.CustomTabMainActivity" tools:node="remove" />
+    ${META_DISABLED.map(name => `<meta-data android:name="com.facebook.sdk.${name}" android:value="false" />`).join('\n    ')}
+</application>`);
+}
+
 // Credential Manager pulls androidx.biometric, whose manifest requests biometric permissions that Google ID-token
 // sign-in never uses. Drop them in the merged manifest so the release permission allowlist stays unchanged.
 export const REMOVED_LIBRARY_PERMISSIONS = [
@@ -248,8 +271,13 @@ const BACKUP_EXCLUDED_ITEMS = [
   { domain: 'database', path: 'com.google.android.datatransport.events-shm' },
 ];
 
-export function buildDataExtractionRulesXml() {
-  const excludes = BACKUP_EXCLUDED_ITEMS
+function backupExclusions(facebook) {
+  // The test SDK can create its own caches before the callback clears login state.
+  return facebook ? [...BACKUP_EXCLUDED_ITEMS, { domain: 'sharedpref', path: '.' }] : BACKUP_EXCLUDED_ITEMS;
+}
+
+export function buildDataExtractionRulesXml(facebook = false) {
+  const excludes = backupExclusions(facebook)
     .map(({ domain, path: p }) => `        <exclude domain="${domain}" path="${p}" />`)
     .join('\n');
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -264,8 +292,8 @@ ${excludes}
 `;
 }
 
-export function buildFullBackupContentXml() {
-  const excludes = BACKUP_EXCLUDED_ITEMS
+export function buildFullBackupContentXml(facebook = false) {
+  const excludes = backupExclusions(facebook)
     .map(({ domain, path: p }) => `    <exclude domain="${domain}" path="${p}" />`)
     .join('\n');
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -275,7 +303,7 @@ ${excludes}
 `;
 }
 
-export function buildPokerApplicationJava(appId) {
+export function buildPokerApplicationJava(appId, facebook = false) {
   return `package ${appId};
 
 import android.app.ActivityManager;
@@ -293,7 +321,7 @@ public class PokerApplication extends Application {
             return;
         }
         PokerDiagnosticsPlugin.onApplicationCreate(this);
-        PokerAnalyticsPlugin.onApplicationCreate(this);
+        PokerAnalyticsPlugin.onApplicationCreate(this);${facebook ? '\n        PokerFacebookPlugin.restoreClient(this);' : ''}
     }
 
     private static boolean isMainProcess(Context context) {
@@ -571,6 +599,7 @@ if (isDirectRun()) {
     assertFirebaseConfig(firebaseConfig, packageName, FIREBASE_PROJECT_ID);
   }
   const receipt = JSON.parse(await readFile(new URL('./www/build-receipt.json', import.meta.url), 'utf8'));
+  const facebook = facebookPrototype(channel, receipt);
   const resources = buildResources(channel, receipt.sha);
 
   const file = new URL('./android/app/src/main/AndroidManifest.xml', import.meta.url);
@@ -579,6 +608,7 @@ if (isDirectRun()) {
   xml = removeUnusedLibraryPermissions(xml);
   xml = configureDiagnosticsManifest(xml, channel);
   xml = disableFirebaseAutoInit(xml);
+  if (facebook) xml = facebookManifest(xml);
   if (billing) xml = billingManifest(xml, channel, receipt, billingApiOrigin);
   await writeFile(file, xml);
 
@@ -591,6 +621,7 @@ if (isDirectRun()) {
   if (!gradle.includes(capacitorDependency)) throw new Error('Unexpected Android template dependencies');
   gradle = gradle.replace(capacitorDependency, capacitorDependency + [...GOOGLE_SIGNIN_DEPENDENCIES, ...FIREBASE_DEPENDENCIES].map(dep => `    implementation "${dep}"\n`).join(''));
   if (channel === 'production') gradle = gradle.replace(capacitorDependency, capacitorDependency + '    implementation "androidx.browser:browser:1.9.0"\n');
+  if (facebook) gradle = gradle.replace(capacitorDependency, capacitorDependency + '    implementation "com.facebook.android:facebook-login:19.1.0"\n');
   if (billing) gradle = gradle.replace(capacitorDependency, capacitorDependency + '    implementation "com.android.billingclient:billing:9.1.0"\n');
   const servicesBlock = /\ntry \{\n    def servicesJSON = file\('google-services\.json'\)[\s\S]*?\n\} catch\(Exception e\) \{[^}]*\}\s*$/;
   if (!servicesBlock.test(gradle)) throw new Error('Unexpected Android template Google Services block');
@@ -697,13 +728,24 @@ import com.getcapacitor.WebViewListener;`);
     '        registerPlugin(PokerGoogleSignInPlugin.class);\n        registerPlugin(PokerAuthTabPlugin.class);');
   if (billing) activity = activity.replace('        registerPlugin(PokerDiagnosticsPlugin.class);',
     '        registerPlugin(PokerDiagnosticsPlugin.class);\n        registerPlugin(PokerSupportBillingPlugin.class);');
-  await writeFile(activityFile, activity);
   const plugins = ['PokerAudioPlugin', 'PokerAnalyticsPlugin', 'PokerGoogleSignInPlugin', 'PokerDiagnosticsPlugin'];
   if (channel === 'production') plugins.push('PokerAuthTabPlugin');
+  if (facebook) {
+    // The following cap sync copies this into the debug APK. Never log bridge results.
+    capacitorConfig.android = { ...capacitorConfig.android, loggingBehavior: 'none' };
+    await writeFile(new URL('./capacitor.config.json', import.meta.url), JSON.stringify(capacitorConfig));
+    plugins.push('PokerFacebookPlugin', 'FacebookAuth0');
+    const layout = new URL('./android/app/src/main/res/layout/', import.meta.url);
+    await mkdir(layout, { recursive: true });
+    await copyFile(new URL('./facebook-stage-setup.xml', import.meta.url), new URL('poker_facebook_setup.xml', layout));
+    activity = activity.replace('        registerPlugin(PokerGoogleSignInPlugin.class);',
+      '        registerPlugin(PokerGoogleSignInPlugin.class);\n        registerPlugin(PokerFacebookPlugin.class);');
+  }
   if (billing) {
     plugins.push('PokerSupportBillingPlugin', 'PlayCheckoutFence');
     if (channel === 'stage') plugins.push('PlayBillingPreviewTarget');
   }
+  await writeFile(activityFile, activity);
   for (const name of plugins) {
     let pluginSrc = await readFile(new URL(`./${name}.java`, import.meta.url), 'utf8');
     const firstLine = pluginSrc.split(/\r?\n/, 1)[0];
@@ -718,12 +760,12 @@ import com.getcapacitor.WebViewListener;`);
     }
     await writeFile(new URL(`./android/app/src/main/java/${packagePath}/${name}.java`, import.meta.url), pluginSrc);
   }
-  await writeFile(new URL(`./android/app/src/main/java/${packagePath}/PokerApplication.java`, import.meta.url), buildPokerApplicationJava(appId));
+  await writeFile(new URL(`./android/app/src/main/java/${packagePath}/PokerApplication.java`, import.meta.url), buildPokerApplicationJava(appId, facebook));
   await writeFile(new URL(`./android/app/src/main/java/${packagePath}/PokerDiagnosticsGateReceiver.java`, import.meta.url), buildPokerDiagnosticsGateReceiverJava(appId));
   await writeFile(new URL(`./android/app/src/main/java/${packagePath}/PokerRestartActivity.java`, import.meta.url), buildPokerRestartActivityJava(appId));
   await mkdir(new URL('./android/app/src/main/res/xml', import.meta.url), { recursive: true });
-  await writeFile(new URL('./android/app/src/main/res/xml/poker_diagnostics_data_extraction_rules.xml', import.meta.url), buildDataExtractionRulesXml());
-  await writeFile(new URL('./android/app/src/main/res/xml/poker_diagnostics_full_backup_content.xml', import.meta.url), buildFullBackupContentXml());
+  await writeFile(new URL('./android/app/src/main/res/xml/poker_diagnostics_data_extraction_rules.xml', import.meta.url), buildDataExtractionRulesXml(facebook));
+  await writeFile(new URL('./android/app/src/main/res/xml/poker_diagnostics_full_backup_content.xml', import.meta.url), buildFullBackupContentXml(facebook));
   await writeFile(new URL('./android/app/src/main/res/values/poker_diagnostics.xml', import.meta.url), resources);
   if (googleClientId) await writeFile(new URL('./android/app/src/main/res/values/poker_google_signin.xml', import.meta.url), googleSignInResource(googleClientId));
 

@@ -1386,7 +1386,7 @@ test('#1306 consent prompt is marked handled only on an explicit choice or dismi
   assert.match(dismiss, /markPrompted\(\);[\s\S]*dialog\.close\('dismiss'\)/, 'dismiss (close button / Back) marks the prompt handled');
 });
 
-async function authTabHarness({ stage = false, mode = 'default', approve = true } = {}) {
+async function authTabHarness({ stage = false, mode = 'default', approve = true, facebook } = {}) {
   const { runInNewContext } = await import('node:vm');
   const redirect = stage ? 'arcadepoker-stage://auth/callback' : 'https://play.kcswh.pl/app/auth/callback';
   const channel = stage ? config : prodConfig;
@@ -1423,11 +1423,12 @@ async function authTabHarness({ stage = false, mode = 'default', approve = true 
   const window = {
     MobilePokerSecurity: security, MOBILE_POKER_CONFIG: { ...channel, sha: '12345678' },
     location: { pathname: '/account.html' }, addEventListener() {}, supabaseClient: { auth },
+    SUPABASE_CONFIG: { SUPABASE_URL: channel.supabaseUrl },
     KLog: { log(...data) { logs.push(data); } },
     Capacitor: { Plugins: {
       App: { addListener(name, fn) { listeners[name] = fn; }, getLaunchUrl: async () => null },
       Browser: { open: async () => opens.push('plain'), close: async () => {} },
-      SystemBars: { show: async () => {} }, PokerAuthTab: native,
+      SystemBars: { show: async () => {} }, PokerAuthTab: native, PokerFacebook: facebook,
     } },
   };
   runInNewContext(readFileSync(new URL('../mobile/poker/runtime.js', import.meta.url), 'utf8'), {
@@ -1437,8 +1438,81 @@ async function authTabHarness({ stage = false, mode = 'default', approve = true 
     },
   });
   ready();
-  return { mobile: window.MobilePoker, url, request: { url, flowId: 'flow-1' }, native, redirect, prompts, opens, auth, exchanges, logs, listeners };
+  return { window, mobile: window.MobilePoker, url, request: { url, flowId: 'flow-1' }, native, redirect, prompts, opens, auth, exchanges, logs, listeners };
 }
+
+test('Stage Facebook accepts only the native Auth0 result, supports repeat login and never redirects', async () => {
+  const facebook = { signIn: async () => ({ idToken: 'legacy', accessToken: 'ignored' }) };
+  const h = await authTabHarness({ stage: true, facebook });
+  const attempts = [];
+  h.auth.getSession = async () => ({ data: { session: null } });
+  h.auth.signInWithIdToken = async params => {
+    attempts.push({ ...params });
+    return { data: { session: { user: { id: 'existing' } } } };
+  };
+  const signIn = () => h.mobile.signInWithFacebook(async () => true);
+  await assert.rejects(signIn(), { message: 'FB03' });
+  facebook.signIn = async () => { throw { code: 'auth_cancelled' }; };
+  await assert.rejects(signIn(), { message: 'auth_cancelled' });
+  facebook.signIn = async () => { throw new Error('private SDK details'); };
+  await assert.rejects(signIn(), { message: 'FB02' });
+  for (const code of ['FB01', 'FB04', 'FB06', 'FB07', 'FB08', 'FB09']) {
+    facebook.signIn = async () => { throw { code, message: 'private SDK details' }; };
+    await assert.rejects(signIn(), { message: code });
+  }
+  assert.equal(attempts.length, 0);
+  facebook.signIn = async () => ({ auth0IdToken: 'first', accessToken: 'ignored' });
+  await signIn();
+  facebook.signIn = async () => ({ auth0IdToken: 'fresh' });
+  await signIn();
+  assert.deepEqual(attempts, [
+    { provider: 'custom:auth0-facebook', token: 'first' },
+    { provider: 'custom:auth0-facebook', token: 'fresh' },
+  ]);
+  h.auth.signInWithIdToken = async () => ({ error: { message: 'private SDK details' } });
+  await assert.rejects(signIn(), { message: 'FB05' });
+  assert.deepEqual([...h.opens, ...h.prompts], []);
+  assert.doesNotMatch(JSON.stringify(h.logs), /fresh|ignored|private SDK/);
+  assert.equal((await authTabHarness({ facebook })).mobile.signInWithFacebook, undefined);
+  assert.equal((await authTabHarness({ stage: true })).mobile.signInWithFacebook, undefined);
+});
+
+test('Stage Facebook excludes duplicate attempts and discards results on sign-out or session change', async () => {
+  let release, entered, session = null;
+  const launched = new Promise(resolve => { entered = resolve; });
+  const facebook = { signIn: () => new Promise(resolve => { release = resolve; entered(); }) };
+  const h = await authTabHarness({ stage: true, facebook });
+  h.auth.getSession = async () => ({ data: { session } });
+  let exchanges = 0;
+  h.auth.signInWithIdToken = async () => { exchanges++; };
+  const signIn = () => h.mobile.signInWithFacebook(async () => true);
+  const first = signIn();
+  await Promise.race([launched, first]);
+  await assert.rejects(signIn(), /facebook_unavailable/);
+  await h.mobile.cancelAuthTab();
+  release({ auth0IdToken: 'late' });
+  await assert.rejects(first, /auth_cancelled/);
+  facebook.signIn = async () => { session = { user: { id: 'other' } }; return { auth0IdToken: 'late' }; };
+  await assert.rejects(signIn(), /auth_cancelled/);
+  assert.equal(exchanges, 0);
+
+  session = null;
+  let identity = { generation: 1 };
+  h.window.SupabaseAuth = { getIdentity: () => identity };
+  facebook.signIn = async () => { identity = { generation: 3 }; return { auth0IdToken: 'late' }; };
+  await assert.rejects(signIn(), /auth_cancelled/);
+  assert.equal(exchanges, 0);
+  facebook.signIn = async () => ({ auth0IdToken: 'fresh' });
+  const sent = new Promise(resolve => { entered = resolve; });
+  h.auth.signInWithIdToken = () => new Promise(resolve => { release = resolve; entered(); });
+  const exchange = signIn();
+  await Promise.race([sent, exchange]);
+  const cancelled = h.mobile.cancelAuthTab();
+  assert.equal(typeof cancelled.then, 'function');
+  release({ data: { session: { user: { id: 'existing' } } } });
+  await cancelled;
+  await assert.rejects(exchange, /auth_cancelled/);
+});
 
 test('Auth Tab owns a single PKCE attempt from URL creation through callback, Stage keeps its browser', async () => {
   const { mobile, url, opens, exchanges, listeners, redirect, logs } = await authTabHarness();

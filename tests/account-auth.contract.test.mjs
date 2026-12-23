@@ -77,21 +77,30 @@ test("type=recovery URL without a PASSWORD_RECOVERY event does not lock the acco
   assert.equal((await window.SupabaseAuth.getCurrentUser())?.id, user.id);
 });
 
-async function googleHarness({ enabled = true, hash = '', providerEnabled = true, githubEnabled = false, facebookEnabled = false, fetchOk = true, redirectUrl, protocol = 'https:', clientMode = 'ready', sessionPromise, mobilePoker } = {}) {
+async function googleHarness({
+  origin = 'https://arcade.test', supabaseUrl = 'https://stage.supabase.co',
+  enabled = true, hash = '', providerEnabled = true, githubEnabled = false, facebookEnabled = false,
+  fetchOk = true, redirectUrl, protocol = 'https:', clientMode = 'ready', sessionPromise, mobilePoker
+} = {}) {
   const source = await read('js/auth/supabaseClient.js');
   const calls = { oauth: [], navigation: [], history: [], logs: [], fetchCount: 0, mobileOAuth: [] };
   const document = { readyState: 'loading', addEventListener() {} };
   const window = {
-    location: { origin: 'https://arcade.test', protocol, pathname: '/account.html', search: '?next=https://evil.test', hash,
+    location: { origin, protocol, pathname: '/account.html', search: '?next=https://evil.test', hash,
       assign(url) { calls.navigation.push(url); } },
     history: { replaceState(_state, _title, url) { calls.history.push(url); } },
-    SUPABASE_CONFIG: { SUPABASE_URL: 'https://stage.supabase.co', SUPABASE_ANON_KEY: 'anon', AUTH_GOOGLE_ENABLED: enabled },
+    SUPABASE_CONFIG: { SUPABASE_URL: supabaseUrl, SUPABASE_ANON_KEY: 'anon', AUTH_GOOGLE_ENABLED: enabled },
     KLog: { log(label, payload) { calls.logs.push({ label, payload }); } },
     supabase: { createClient: () => ({ auth: {
       getSession: () => sessionPromise || Promise.resolve({ data: { session: { user: { id: 'private-user', email: 'private@example.com' }, expires_at: 123 } } }),
       signInWithPassword: async () => ({ data: { session: { user: { id: 'password-user' } } }, error: null }),
       signOut: async () => ({ error: null }),
-      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { flowId: 'flow-1', url: redirectUrl || `https://stage.supabase.co/auth/v1/authorize?provider=${options.provider}&redirect_to=${encodeURIComponent(options.options.redirectTo)}` } }; },
+      signInWithOAuth: async (request) => {
+        calls.oauth.push(request);
+        const { provider, options } = request;
+        const params = new URLSearchParams({ provider, redirect_to: options.redirectTo, scopes: options.scopes, ...options.queryParams });
+        return { data: { flowId: 'flow-1', url: redirectUrl || `${supabaseUrl}/auth/v1/authorize?${params}` } };
+      },
     } }) },
   };
   if (mobilePoker) {
@@ -236,6 +245,70 @@ test('Facebook uses the fixed account page on WWW and stays off in APKs without 
   assert.equal(await apk.auth.isFacebookEnabled(), false);
   await assert.rejects(apk.auth.signInWithFacebook(), /facebook_unavailable/);
   assert.deepEqual([apk.calls.fetchCount, apk.calls.oauth.length, apk.calls.mobileOAuth.length, apk.calls.navigation.length], [0, 0, 0, 0]);
+});
+
+test('Only the #1669 WWW alias shares the native Facebook identity on Stage', async () => {
+  const origin = 'https://deploy-preview-1669--playkcswh.netlify.app';
+  const supabaseUrl = 'https://krydukthwdvccggbyjfw.supabase.co';
+  const stage = { origin, supabaseUrl, facebookEnabled: true, githubEnabled: true };
+  const { auth, calls } = await googleHarness(stage);
+  assert.equal(await auth.isFacebookEnabled(), true);
+  await auth.signInWithFacebook();
+  assert.equal(calls.fetchCount, 1);
+  assert.equal(calls.oauth[0].provider, 'custom:auth0-facebook');
+  assert.equal(calls.oauth[0].options.scopes, 'openid');
+  assert.deepEqual({ ...calls.oauth[0].options.queryParams }, { connection: 'facebook' });
+  assert.equal(calls.oauth[0].options.skipBrowserRedirect, true);
+  assert.equal(new URL(calls.navigation[0]).searchParams.get('redirect_to'), origin + '/account.html');
+  await auth.signInWithGithub();
+  assert.equal(calls.oauth[1].provider, 'github');
+  assert.equal(calls.oauth[1].options.queryParams, undefined);
+  await auth.signInWithGoogle();
+  assert.equal(calls.oauth[2].provider, 'google');
+  assert.equal(calls.oauth[2].options.queryParams, undefined);
+  const other = await googleHarness({ ...stage, origin: origin.replace('1669', '1668') });
+  await other.auth.signInWithFacebook();
+  assert.equal(other.calls.oauth[0].provider, 'facebook');
+  assert.equal(other.calls.oauth[0].options.scopes, 'public_profile email');
+  assert.equal(other.calls.oauth[0].options.queryParams, undefined);
+  for (const override of [{ facebookEnabled: false }, { supabaseUrl: 'https://other.invalid' }]) {
+    const blocked = await googleHarness({ ...stage, ...override });
+    assert.equal(await blocked.auth.isFacebookEnabled(), false);
+    await assert.rejects(blocked.auth.signInWithFacebook(), /facebook_unavailable/);
+    assert.equal(blocked.calls.oauth.length, 0);
+  }
+  for (const [key, value, method = 'set'] of [
+    ['provider', 'facebook'], ['connection', 'google-oauth2'], ['scopes', 'openid email'],
+    ['connection', 'facebook', 'append'], ['scopes', 'email', 'append'],
+    ['redirect_to', 'https://other.invalid/account.html'],
+  ]) {
+    const redirect = new URL(calls.navigation[0]);
+    redirect.searchParams[method](key, value);
+    const bad = await googleHarness({ ...stage, redirectUrl: redirect.href });
+    await assert.rejects(bad.auth.signInWithFacebook(), /facebook_failed/);
+    assert.equal(bad.calls.oauth.length, 1);
+    assert.equal(bad.calls.navigation.length, 0);
+  }
+});
+
+test('Native Facebook requires enabled Stage provider and cannot fall through to browser OAuth', async () => {
+  let launches = 0;
+  const mobilePoker = {
+    async signInWithFacebook(allowed) {
+      if (!await allowed()) throw new Error('facebook_unavailable');
+      launches++;
+      throw new Error('FB03');
+    },
+  };
+  const disabled = await googleHarness({ facebookEnabled: false, mobilePoker });
+  assert.equal(await disabled.auth.isFacebookEnabled(), false);
+  await assert.rejects(disabled.auth.signInWithFacebook(), /facebook_unavailable/);
+  assert.equal(launches, 0);
+  const { auth, calls } = await googleHarness({ facebookEnabled: true, mobilePoker });
+  assert.equal(await auth.isFacebookEnabled(), true);
+  await assert.rejects(auth.signInWithFacebook(), /FB03/);
+  assert.equal(launches, 1);
+  assert.deepEqual([calls.oauth.length, calls.mobileOAuth.length, calls.navigation.length], [0, 0, 0]);
 });
 
 test('Facebook on Play uses Auth Tab with the original PKCE flow and never opens a plain browser', async () => {

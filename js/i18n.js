@@ -447,6 +447,7 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     githubFailed: { en: 'Could not sign in with GitHub. Please try again.', pl: 'Nie udało się zalogować przez GitHub. Spróbuj ponownie.' },
     continueWithFacebook: { en: 'Continue with Facebook', pl: 'Kontynuuj przez Facebooka' },
     facebookSigningIn: { en: 'Connecting to Facebook…', pl: 'Łączenie z Facebookiem…' },
+    facebookAppRequired: { en: 'Install or enable the Facebook app, or use another sign-in method.', pl: 'Zainstaluj lub włącz aplikację Facebook albo wybierz inną metodę logowania.' },
     facebookUnavailable: { en: 'Facebook sign-in is unavailable right now. Use email or try again later.', pl: 'Logowanie przez Facebooka jest teraz niedostępne. Użyj e-maila lub spróbuj później.' },
     facebookFailed: { en: 'Could not sign in with Facebook. Please try again or use another sign-in method.', pl: 'Nie udało się zalogować przez Facebooka. Spróbuj ponownie lub użyj innej metody logowania.' },
     signInError: { en: 'Could not sign in. Please try again.', pl: 'Nie udało się zalogować. Spróbuj ponownie.' },
