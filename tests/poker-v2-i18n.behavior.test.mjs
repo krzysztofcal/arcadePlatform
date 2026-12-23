@@ -589,3 +589,16 @@ test('(c) join and reservation statuses continue working in Polish mode without 
   await harness.flush();
   assert.equal(harness.elements.pokerLiveNotice.textContent, 'Ponowne łączenie…');
 });
+
+test('(d) a cancelled pre-action names the action in both languages', () => {
+  const source = fs.readFileSync(new URL('../poker/poker-v2.js', import.meta.url), 'utf8');
+  const start = source.indexOf('  function notifyPreactionCancelled(');
+  const body = source.slice(start, source.indexOf('\n  function ', start + 10));
+  const dictionary = fs.readFileSync(new URL('../js/i18n.js', import.meta.url), 'utf8').match(/pokerPreactionCancelledMin: (\{.*\}),/)[1];
+  for (const [lang, expected] of [['en', 'Pre-action cancelled: minimum raise is now 40.'], ['pl', 'Anulowano zaplanowaną akcję: minimalny Raise wynosi teraz 40.']]) {
+    const context = { shown: null, currentPokerLang: () => lang, setError: (text) => { context.shown = text; },
+      tf: (_key, values) => vm.runInNewContext(`(${dictionary})`)[lang].replace(/\{(\w+)\}/g, (_m, name) => String(values[name])) };
+    vm.runInNewContext(`${body}\nnotifyPreactionCancelled('RAISE', { min: 40 });`, context);
+    assert.equal(context.shown, expected);
+  }
+});

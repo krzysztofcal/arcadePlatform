@@ -6709,8 +6709,9 @@
   function notifyPreactionCancelled(amountAction, bounds){
     if (amountAction !== 'RAISE' && amountAction !== 'BET') return;
     if (!bounds || !Number.isFinite(bounds.min)) return;
-    var actionName = amountAction === 'RAISE' ? 'Raise' : 'Bet';
     var noun = amountAction === 'RAISE' ? 'raise' : 'bet';
+    // Polish keeps the button name inside the sentence.
+    var actionName = currentPokerLang() === 'pl' ? (amountAction === 'RAISE' ? 'Raise' : 'Bet') : noun;
     setError(tf('pokerPreactionCancelledMin', { action: actionName, min: Math.trunc(bounds.min) }, 'Pre-action cancelled: minimum ' + noun + ' is now {min}.'));
   }
 

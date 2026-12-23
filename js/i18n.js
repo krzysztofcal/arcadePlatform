@@ -940,6 +940,7 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     pokerConfirmAutoRebuy: { en: 'Confirm auto rebuy', pl: 'Włączyć automatyczne dokupienie?' },
     pokerAutoRebuyConfirmDefault: { en: 'Auto rebuy will use the current table buy-in from your account each time you run out of chips. You can disable it later.', pl: 'Automatyczne dokupienie użyje aktualnego wpisowego stołu z Twojego konta za każdym razem, gdy zabraknie Ci żetonów. Możesz je później wyłączyć.' },
     pokerAutoRebuyConfirmAmount: { en: 'Auto rebuy will use {amount} CH from your account each time you run out of chips. You can disable it later.', pl: 'Automatyczne dokupienie pobierze {amount} CH z Twojego konta za każdym razem, gdy zabraknie Ci żetonów. Możesz je później wyłączyć.' },
+    pokerDiagnostics: { en: 'Diagnostics', pl: 'Diagnostyka' },
     pokerConfirm: { en: 'Confirm', pl: 'Potwierdź' },
     pokerConfirmLeave: { en: 'Confirm leave', pl: 'Opuścić stół?' },
     pokerYes: { en: 'Yes', pl: 'Tak' },
