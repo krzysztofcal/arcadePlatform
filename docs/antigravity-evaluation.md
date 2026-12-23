@@ -527,3 +527,7 @@ than retrying indefinitely.
 - Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time 893 s (measured). Accepted with rework: server, switch and texts were usable on first pass.
 - Coordinator rework: a failed import closed the offer dialog without a message and reopened it, the app could offer Facebook, a withdrawn Facebook photo hid the Google offer. agy's tests did not cover these. Codex review found an account-switch race and one app-only text.
 - Worker tokens reported by the CLI: 584063 total excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-23 · Polish poker table texts · Claude Code coordinator
+- Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time 523 s (measured). Accepted with small rework; the text-comparison trap was handled correctly on first pass.
+- Coordinator rework: removed an unrelated offline engine refresh produced by the offline build, reworded 15 Polish texts. Worker tokens reported by the CLI: 566759 excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
