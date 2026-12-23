@@ -363,7 +363,7 @@ export class CardsAndChipsSystem {
       { value: 100, primary: '#222630', accent: '#e5be6b', max: 360 },
       { value: 500, primary: '#6c35b5', accent: '#f5efe0', max: 260 }
     ];
-    const chipGeo = new THREE.CylinderGeometry(CHIP_RADIUS, CHIP_RADIUS, CHIP_H, 20);
+    const chipGeo = new THREE.CylinderGeometry(CHIP_RADIUS, CHIP_RADIUS, CHIP_H, 14);
     this.chipPools = chipSpecs.map((spec) => {
       const tex = createChipTextureSet(spec.primary, spec.accent, spec.value);
       const mats = [

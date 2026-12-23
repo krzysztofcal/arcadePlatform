@@ -6,7 +6,7 @@ import { PokerTimeline } from './poker-sim.js';
 import { buildCardRoomAndTable, SEAT_LAYOUT, TABLE_Y } from './table.js';
 import { CardsAndChipsSystem } from './cards-chips.js';
 import { CharacterRig } from './characters.js';
-import { loadSculptedFox } from './sculpted-character.js';
+import { loadSculptedCharacter } from './sculpted-character.js';
 
 const SHOTS = ['rezyser', 'gracz', 'mojekarty', 'krupier', 'gora', 'karty', 'przelot'];
 const SPEEDS = [0.5, 1, 2];
@@ -66,7 +66,9 @@ function parseQueryParams() {
   const seedVal = parseInt(params.get('seed'), 10);
   const seed = Number.isFinite(seedVal) ? seedVal : 4207;
   const startPaused = params.get('paused') === '1';
-  return { shot, t, uiHidden, seed, startPaused };
+  const qualRaw = (params.get('quality') || 'auto').toLowerCase();
+  const quality = QUALITIES.includes(qualRaw) ? qualRaw : 'auto';
+  return { shot, t, uiHidden, seed, startPaused, quality };
 }
 
 function getShotPose(shotName, simState, aspect, globalT, heroPeekActive = false) {
@@ -242,6 +244,10 @@ function initApp() {
     return;
   }
 
+  function renderFrame() {
+    renderer.render(scene, camera);
+  }
+
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 0.94;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -288,31 +294,76 @@ function initApp() {
   warmAccentR.position.set(2.4, 1.85, 2.4);
   scene.add(warmAccentL, warmAccentR);
 
-  // Build world, table, cards/chips, and 6 characters (seat 0 uses procedural fox until sculpted GLTF finishes loading)
+  // Build world, table, cards/chips, and 6 characters (primitive rigs render immediately until each sculpted GLTF loads)
   const tableData = buildCardRoomAndTable(scene);
   const cardsAndChips = new CardsAndChipsSystem(scene, tableData.contactShadowMat);
   const characters = [];
   for (let i = 0; i < 6; i += 1) {
     characters.push(new CharacterRig(i, scene));
   }
+  const loadedModels = { fox: false, cat: false, panda: false, alien: false, wizard: false, robot: false };
   let sculptedFoxReady = false;
   let dirtyRender = true;
-  loadSculptedFox(0, scene)
-    .then((sculptedFox) => {
-      const oldFox = characters[0];
-      characters[0] = sculptedFox;
-      if (oldFox && typeof oldFox.dispose === 'function') oldFox.dispose(scene);
-      sculptedFoxReady = true;
+
+  const MODEL_TARGETS = [
+    { key: 'fox', seat: 0 },
+    { key: 'cat', seat: 5 },
+    { key: 'panda', seat: 1 },
+    { key: 'alien', seat: 2 },
+    { key: 'wizard', seat: 3 },
+    { key: 'robot', seat: 4 }
+  ];
+
+  function updateLoadingPill() {
+    const doneCount = Object.values(loadedModels).filter(Boolean).length;
+    if (!loadingPillEl) return;
+    if (doneCount >= MODEL_TARGETS.length) {
+      loadingPillEl.hidden = true;
+    } else {
+      loadingPillEl.hidden = false;
+      loadingPillEl.textContent = `Wczytywanie postaci (${doneCount}/${MODEL_TARGETS.length})...`;
+    }
+  }
+
+  function swapSculptedSeat(target) {
+    return loadSculptedCharacter(target.key, target.seat, scene)
+      .then((sculpted) => {
+        const oldChar = characters[target.seat];
+        if (oldChar) {
+          const wasHeadVis = oldChar.headGroup ? oldChar.headGroup.visible : oldChar.headVisible !== false;
+          const wasTorsoVis = oldChar.torsoGroup ? oldChar.torsoGroup.visible : oldChar.torsoVisible !== false;
+          sculpted.setHeadVisible(wasHeadVis);
+          sculpted.setTorsoVisible(wasTorsoVis);
+          if (typeof oldChar.dispose === 'function') oldChar.dispose(scene);
+        }
+        characters[target.seat] = sculpted;
+        loadedModels[target.key] = true;
+        if (target.key === 'fox') sculptedFoxReady = true;
+        updateLoadingPill();
+        dirtyRender = true;
+      })
+      .catch((err) => {
+        klog('sculpted_character_fallback', { model: target.key, message: err && err.message ? err.message : 'load_failed' });
+      });
+  }
+
+  function flushLoadedRender() {
+    dirtyRender = true;
+    const st = timeline.getStateAt(simTime);
+    applySimStateToWorld(st, 1, true);
+    renderFrame();
+    dirtyRender = false;
+  }
+
+  // Load fox and cat in parallel first, render once ready, then load the remaining 4 characters in parallel
+  updateLoadingPill();
+  Promise.allSettled([swapSculptedSeat(MODEL_TARGETS[0]), swapSculptedSeat(MODEL_TARGETS[1])]).then(() => {
+    flushLoadedRender();
+    return Promise.allSettled(MODEL_TARGETS.slice(2).map(swapSculptedSeat)).then(() => {
       if (loadingPillEl) loadingPillEl.hidden = true;
-      dirtyRender = true;
-      const st = timeline.getStateAt(simTime);
-      applySimStateToWorld(st, 1);
-      renderer.render(scene, camera);
-    })
-    .catch((err) => {
-      klog('sculpted_fox_fallback', { message: err && err.message ? err.message : 'load_failed' });
-      if (loadingPillEl) loadingPillEl.hidden = true;
+      flushLoadedRender();
     });
+  });
 
   // Floating action label DOM elements (one per player seat 0..4)
   const labelEls = [];
@@ -442,6 +493,7 @@ function initApp() {
       transFromFov = camera.fov;
       camTransition = 0;
     }
+    ensureRaf();
   }
 
   function setShot(name, immediate = false) {
@@ -479,6 +531,7 @@ function initApp() {
       transFromTarget.copy(controls.target);
       transFromFov = camera.fov;
       camTransition = 0;
+      ensureRaf();
     }
   }
 
@@ -487,9 +540,13 @@ function initApp() {
     manualOrbit = true;
     dirtyRender = true;
     syncShotButtons();
+    ensureRaf();
   });
   controls.addEventListener('change', () => {
-    if (!suppressControlChange) dirtyRender = true;
+    if (!suppressControlChange) {
+      dirtyRender = true;
+      ensureRaf();
+    }
   });
 
   function handleResize() {
@@ -513,8 +570,8 @@ function initApp() {
     controls.update();
     suppressControlChange = false;
     dirtyRender = true;
-    applySimStateToWorld(simState, 1);
-    renderer.render(scene, camera);
+    applySimStateToWorld(simState, 1, true);
+    renderFrame();
     dirtyRender = false;
   }
   window.addEventListener('resize', handleResize);
@@ -531,6 +588,7 @@ function initApp() {
       paused = !paused;
       btnPause.textContent = paused ? 'Wznów' : 'Pauza';
       btnPause.classList.toggle('is-active', paused);
+      if (!paused) ensureRaf();
     });
   }
 
@@ -746,14 +804,14 @@ function initApp() {
     }
   }
 
-  function applySimStateToWorld(simState, dtCam) {
+  function applySimStateToWorld(simState, dtCam, snapCamera = false) {
     const heroPeekInfo = resolveHeroPeekInfo(simState);
     const isPeekCam = activeShot === 'mojekarty' || (heroPeekInfo.active && (activeShot === 'gracz' || activeShot === 'rezyser'));
 
-    // Trigger smooth glide when Gracz or Rezyser enters/exits peek
+    // Trigger smooth glide when Gracz or Rezyser enters/exits peek (unless snapping immediately while paused/seeking)
     if ((activeShot === 'gracz' || activeShot === 'rezyser') && heroPeekInfo.active !== prevAutoPeekActive) {
       prevAutoPeekActive = heroPeekInfo.active;
-      if (!manualOrbit) {
+      if (!manualOrbit && !snapCamera) {
         transFromPos.copy(camera.position);
         transFromTarget.copy(controls.target);
         transFromFov = camera.fov;
@@ -768,12 +826,7 @@ function initApp() {
     // Cards & instanced chips
     cardsAndChips.updateFromState(simState, heroPeekInfo.active ? heroPeekInfo.bend : 0, activeShot === 'mojekarty');
 
-    // Characters + IK
-    for (let i = 0; i < characters.length; i += 1) {
-      characters[i].update(simState, simTime, i === 0 ? heroPeekInfo : null);
-    }
-
-    // Camera transition / director / fly-around / peek glide
+    // Camera transition / director / fly-around / peek glide FIRST so head visibility & fur LOD match this frame's camera
     if (!manualOrbit) {
       const pose = getShotPose(activeShot, simState, camera.aspect, simTime, heroPeekInfo.active);
       camera.up.set(pose.tiltRoll || 0, 1, 0).normalize();
@@ -786,12 +839,15 @@ function initApp() {
         const cueKey = `${simState.handIndex}:${simState.activeEvent.type}:${simState.activeEvent.street || ''}:${simState.activeEvent.seat ?? ''}`;
         if (cueKey !== lastAutoCueKey) {
           lastAutoCueKey = cueKey;
-          transFromPos.copy(camera.position);
-          transFromTarget.copy(controls.target);
-          transFromFov = camera.fov;
-          camTransition = 0;
+          if (!snapCamera) {
+            transFromPos.copy(camera.position);
+            transFromTarget.copy(controls.target);
+            transFromFov = camera.fov;
+            camTransition = 0;
+          }
         }
       }
+      if (snapCamera) camTransition = 1;
 
       if (activeShot === 'przelot') {
         if (camTransition < 1) {
@@ -850,15 +906,51 @@ function initApp() {
     const camOverhead = camera.position.y > 1.85 && Math.hypot(camera.position.x, camera.position.z) < 1.35;
     tableData.lampGroup.visible = !camOverhead;
 
-    // Hide seated player's head/torso for player-position shots (Gracz, Karty, Moje karty, or close proximity)
+    // Hide seated player's head/torso for player-position shots BEFORE character bone update
     const heroHead = new THREE.Vector3();
     characters[0].getHeadWorldPos(heroHead);
     const camDistToHero = camera.position.distanceTo(heroHead);
     const playerViewShot = !manualOrbit && (activeShot === 'gracz' || activeShot === 'karty' || activeShot === 'mojekarty' || isPeekCam);
     characters[0].setHeadVisible(!playerViewShot && camDistToHero > 0.45);
     characters[0].setTorsoVisible(!(activeShot === 'mojekarty' || isPeekCam));
-    if (typeof characters[0].setFurQuality === 'function') {
-      characters[0].setFurQuality(resolvedFurQuality, camDistToHero);
+
+    const charHeadPos = new THREE.Vector3();
+    const furEntries = [];
+    for (let i = 0; i < characters.length; i += 1) {
+      const c = characters[i];
+      if (typeof c.setFurQuality === 'function') {
+        c.getHeadWorldPos(charHeadPos);
+        const d = camera.position.distanceTo(charHeadPos);
+        c.setFurQuality(resolvedFurQuality, d);
+        if (resolvedFurQuality === 'high' && c.furTrisPerShell > 0 && c.activeShellCount > 0) {
+          furEntries.push({ char: c, dist: d });
+        }
+      }
+    }
+    // Keep high-quality total fur shells within 235k tris so total rendered tris stays safely under 700k
+    if (furEntries.length > 0) {
+      furEntries.sort((a, b) => b.dist - a.dist); // trim farthest characters first
+      let furSum = furEntries.reduce((acc, e) => acc + e.char.activeShellCount * e.char.furTrisPerShell, 0);
+      let guard = 0;
+      while (furSum > 235000 && guard < 24) {
+        let reduced = false;
+        for (let k = 0; k < furEntries.length && furSum > 235000; k += 1) {
+          const c = furEntries[k].char;
+          const minKeep = c.furTrisPerShell < 3000 ? 4 : 2;
+          if (c.activeShellCount > minKeep) {
+            c.setShellCount(c.activeShellCount - 1);
+            furSum -= c.furTrisPerShell;
+            reduced = true;
+          }
+        }
+        if (!reduced) break;
+        guard += 1;
+      }
+    }
+
+    // Characters + IK (now using current frame's exact headVisible)
+    for (let i = 0; i < characters.length; i += 1) {
+      characters[i].update(simState, simTime, i === 0 ? heroPeekInfo : null);
     }
 
     if (phasePillEl) {
@@ -869,24 +961,40 @@ function initApp() {
   }
 
   // Initial setup
-  applyQuality('auto');
+  applyQuality(query.quality);
   syncUiVisibility();
   setShot(activeShot, true);
   handleResize();
-  applySimStateToWorld(timeline.getStateAt(simTime), 1);
-  renderer.render(scene, camera);
+  applySimStateToWorld(timeline.getStateAt(simTime), 1, true);
+  renderFrame();
 
-  // Main render loop with visibility pause (check-lifecycle safe via onvisibilitychange)
+  // Main render loop with visibility & idle pause (check-lifecycle safe via onvisibilitychange)
   let rafId = 0;
   let lastFrameMs = performance.now();
   let tabHidden = Boolean(document.hidden);
 
-  function frame(nowMs) {
-    if (tabHidden) {
-      rafId = 0;
-      return;
+  function needsContinuousLoop() {
+    if (tabHidden) return false;
+    return (
+      !paused ||
+      camTransition < 1 ||
+      manualPeekActive ||
+      dirtyRender ||
+      Boolean(recorder && recorder.state === 'recording')
+    );
+  }
+
+  function ensureRaf() {
+    if (!tabHidden && !rafId && needsContinuousLoop()) {
+      lastFrameMs = performance.now();
+      rafId = window.requestAnimationFrame(frame);
     }
-    rafId = window.requestAnimationFrame(frame);
+  }
+
+  function frame(nowMs) {
+    rafId = 0;
+    if (tabHidden) return;
+
     const rawDt = Math.max(0, Math.min(0.1, (nowMs - lastFrameMs) / 1000));
     lastFrameMs = nowMs;
 
@@ -915,7 +1023,6 @@ function initApp() {
       }
     }
 
-    // FPS auto quality tracking
     fpsFrames += 1;
     fpsElapsed += rawDt;
     if (fpsElapsed >= 1.2) {
@@ -944,21 +1051,22 @@ function initApp() {
       dirtyRender = false;
       const simState = timeline.getStateAt(simTime);
       applySimStateToWorld(simState, rawDt);
-      renderer.render(scene, camera);
+      renderFrame();
+    }
+
+    if (needsContinuousLoop() || (paused && manualOrbit && controls.update())) {
+      rafId = window.requestAnimationFrame(frame);
     }
   }
 
   document.onvisibilitychange = () => {
     tabHidden = Boolean(document.hidden);
     if (!tabHidden && !rafId) {
-      lastFrameMs = performance.now();
-      rafId = window.requestAnimationFrame(frame);
+      ensureRaf();
     }
   };
 
-  if (!tabHidden) {
-    rafId = window.requestAnimationFrame(frame);
-  }
+  ensureRaf();
 
   // Verification / diagnostic API
   window.__scene3d = {
@@ -967,21 +1075,23 @@ function initApp() {
       if (Number.isFinite(num) && num >= 0) {
         simTime = num;
         const simState = timeline.getStateAt(simTime);
-        applySimStateToWorld(simState, 1);
-        renderer.render(scene, camera);
+        applySimStateToWorld(simState, 1, true);
+        renderFrame();
         dirtyRender = false;
       }
       return this.state();
     },
-    setShot(name) {
+    setShot(name, seekT) {
+      if (Number.isFinite(seekT) && seekT >= 0) simTime = seekT;
       setShot(String(name || '').toLowerCase(), true);
       const simState = timeline.getStateAt(simTime);
-      applySimStateToWorld(simState, 1);
-      renderer.render(scene, camera);
+      applySimStateToWorld(simState, 1, true);
+      renderFrame();
       dirtyRender = false;
       return this.state();
     },
-    setView(posArr, targetArr, fovVal) {
+    setView(posArr, targetArr, fovVal, seekT) {
+      if (Number.isFinite(seekT) && seekT >= 0) simTime = seekT;
       manualOrbit = true;
       camTransition = 1;
       camera.position.set(posArr[0], posArr[1], posArr[2]);
@@ -994,8 +1104,8 @@ function initApp() {
       controls.update();
       suppressControlChange = false;
       const simState = timeline.getStateAt(simTime);
-      applySimStateToWorld(simState, 1);
-      renderer.render(scene, camera);
+      applySimStateToWorld(simState, 1, true);
+      renderFrame();
       dirtyRender = false;
       return this.state();
     },
@@ -1009,7 +1119,19 @@ function initApp() {
         btnPause.textContent = paused ? 'Wznów' : 'Pauza';
         btnPause.classList.toggle('is-active', paused);
       }
+      if (!paused) ensureRaf();
       return paused;
+    },
+    setQuality(mode) {
+      const m = String(mode || 'auto').toLowerCase();
+      if (QUALITIES.includes(m)) {
+        applyQuality(m);
+        const simState = timeline.getStateAt(simTime);
+        applySimStateToWorld(simState, 1);
+        renderFrame();
+        dirtyRender = false;
+      }
+      return resolvedQuality;
     },
     state() {
       const s = timeline.getStateAt(simTime);
@@ -1024,7 +1146,11 @@ function initApp() {
         quality: resolvedQuality,
         furQuality: resolvedFurQuality,
         foxLoaded: sculptedFoxReady,
+        loadedModels: { ...loadedModels },
+        loadedCount: Object.values(loadedModels).filter(Boolean).length,
+        allLoaded: Object.values(loadedModels).every(Boolean),
         furShells: characters[0].activeShellCount || 0,
+        characterShells: characters.map((c) => c.activeShellCount || 0),
         fps: Math.round(lastFps),
         calls: renderer.info.render.calls,
         triangles: renderer.info.render.triangles,

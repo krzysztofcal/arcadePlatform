@@ -4,6 +4,16 @@ import { SEAT_LAYOUT, DECK_POSITION, TABLE_Y } from './table.js';
 const _yAxis = new THREE.Vector3(0, 1, 0);
 const _tmpVec = new THREE.Vector3();
 
+// Small per-seat resting hand variations so players look natural and alive, never robotic clones
+const SEAT_REST_VARIATION = [
+  { lx: 0.0, ly: 0.008, lz: 0.0, rx: 0.0, ry: 0.008, rz: 0.0 },
+  { lx: 0.014, ly: 0.006, lz: -0.014, rx: -0.012, ry: 0.009, rz: 0.010 },
+  { lx: -0.010, ly: 0.009, lz: 0.012, rx: 0.016, ry: 0.006, rz: -0.012 },
+  { lx: 0.018, ly: 0.007, lz: 0.006, rx: -0.014, ry: 0.008, rz: 0.014 },
+  { lx: -0.014, ly: 0.008, lz: -0.008, rx: 0.010, ry: 0.007, rz: -0.014 },
+  { lx: 0.024, ly: 0.008, lz: -0.018, rx: -0.024, ry: 0.008, rz: -0.018 }
+];
+
 function toWorldSeat(localVec, baseYaw, rootPos, outVec) {
   return outVec.copy(localVec).applyAxisAngle(_yAxis, baseYaw).add(rootPos);
 }
@@ -44,6 +54,7 @@ export function computeCharacterPose(seatIndex, seat, baseYaw, rootPos, simState
   const isDealer = Boolean(seat.isDealer);
   const s = seatIndex;
   const phaseOffset = s * 1.17;
+  const v = SEAT_REST_VARIATION[s] || SEAT_REST_VARIATION[0];
 
   const breath = Math.sin(globalT * 2.1 + phaseOffset);
   const blinkCycle = (globalT + s * 0.73) % 3.6;
@@ -58,10 +69,14 @@ export function computeCharacterPose(seatIndex, seat, baseYaw, rootPos, simState
   let heroPeekSlide = 0;
   let heroPeekBend = 0;
 
-  toWorldSeat(out.restLocalL, baseYaw, rootPos, out.targetL);
-  toWorldSeat(out.restLocalR, baseYaw, rootPos, out.targetR);
-  toWorldSeat(_tmpVec.set(0.145, 0.750, 0.54), baseYaw, rootPos, out.handFwdL);
-  toWorldSeat(_tmpVec.set(-0.145, 0.750, 0.54), baseYaw, rootPos, out.handFwdR);
+  // Apply subtle natural asymmetric hand offsets around each character's rest felt spot
+  _tmpVec.set(out.restLocalL.x + v.lx, out.restLocalL.y + v.ly, out.restLocalL.z + v.lz);
+  toWorldSeat(_tmpVec, baseYaw, rootPos, out.targetL);
+  _tmpVec.set(out.restLocalR.x + v.rx, out.restLocalR.y + v.ry, out.restLocalR.z + v.rz);
+  toWorldSeat(_tmpVec, baseYaw, rootPos, out.targetR);
+
+  toWorldSeat(_tmpVec.set(0.145 + v.lx * 1.3, 0.754, 0.54 + v.lz), baseYaw, rootPos, out.handFwdL);
+  toWorldSeat(_tmpVec.set(-0.145 + v.rx * 1.3, 0.754, 0.54 + v.rz), baseYaw, rootPos, out.handFwdR);
 
   const isFolded =
     !isDealer &&
@@ -71,42 +86,65 @@ export function computeCharacterPose(seatIndex, seat, baseYaw, rootPos, simState
     activeEvent.type !== 'blind';
 
   if (isDealer) {
+    // At idle rest, Cat dealer frames outside the chip tray (±0.16) & deck (-0.27) on felt
+    if (activeEvent.type !== 'shuffle' && activeEvent.type !== 'dealHole' && activeEvent.type !== 'dealBoard' && activeEvent.type !== 'collect') {
+      out.targetL.set(0.285, TABLE_Y + 0.028, DECK_POSITION.z - 0.12);
+      out.targetR.set(-0.425, TABLE_Y + 0.028, DECK_POSITION.z - 0.09);
+      out.handFwdL.set(0.275, TABLE_Y + 0.015, DECK_POSITION.z + 0.03);
+      out.handFwdR.set(-0.405, TABLE_Y + 0.015, DECK_POSITION.z + 0.04);
+    }
+
     if (activeEvent.type === 'shuffle') {
       leanForward = 0.16;
       headPitch = 0.24;
-      gestureL = 'bet';
-      gestureR = 'bet';
-      const w = Math.sin(progress * Math.PI * 4) * 0.05;
-      out.targetL.set(DECK_POSITION.x - 0.06, TABLE_Y + 0.04 + Math.abs(w) * 0.4, DECK_POSITION.z - 0.02);
-      out.targetR.set(DECK_POSITION.x + 0.05, TABLE_Y + 0.04 + Math.abs(w) * 0.4, DECK_POSITION.z - 0.02);
-      out.handFwdL.set(DECK_POSITION.x, TABLE_Y + 0.02, DECK_POSITION.z + 0.08);
-      out.handFwdR.set(DECK_POSITION.x, TABLE_Y + 0.02, DECK_POSITION.z + 0.08);
+      gestureL = 'peek';
+      gestureR = 'peek';
+      const w = Math.sin(progress * Math.PI * 4) * 0.024;
+      out.targetL.set(DECK_POSITION.x + 0.052, TABLE_Y + 0.072 + Math.abs(w) * 0.45, DECK_POSITION.z + 0.015);
+      out.targetR.set(DECK_POSITION.x - 0.052, TABLE_Y + 0.072 + Math.abs(w) * 0.45, DECK_POSITION.z + 0.015);
+      out.handFwdL.set(DECK_POSITION.x, TABLE_Y + 0.036, DECK_POSITION.z + 0.06);
+      out.handFwdR.set(DECK_POSITION.x, TABLE_Y + 0.036, DECK_POSITION.z + 0.06);
     } else if (activeEvent.type === 'dealHole') {
       leanForward = 0.16;
       headPitch = 0.16;
+      gestureL = 'peek';
       gestureR = 'bet';
       const targetSeat = SEAT_LAYOUT[activeEvent.seat];
       const aim = Math.sin(progress * Math.PI);
       const dirX = targetSeat.holePos.x - DECK_POSITION.x;
       const dirZ = targetSeat.holePos.z - DECK_POSITION.z;
-      headYaw = Math.atan2(targetSeat.pos.x, targetSeat.pos.z) * 0.25;
+      const worldAng = Math.atan2(targetSeat.pos.x - seat.pos.x, targetSeat.pos.z - seat.pos.z);
+      let rel = worldAng - baseYaw;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      headYaw = Math.max(-0.55, Math.min(0.55, rel * 0.55));
+      // Left paw rests lightly steadying deck; right paw slides the dealt card along the arc
+      out.targetL.set(DECK_POSITION.x + 0.072, TABLE_Y + 0.042, DECK_POSITION.z - 0.04);
+      out.handFwdL.set(DECK_POSITION.x, TABLE_Y + 0.025, DECK_POSITION.z + 0.02);
       out.targetR.set(
         DECK_POSITION.x + dirX * aim * 0.28,
-        TABLE_Y + 0.045 + aim * 0.03,
+        TABLE_Y + 0.048 + aim * 0.028,
         DECK_POSITION.z + dirZ * aim * 0.28
       );
       out.handFwdR.copy(targetSeat.holePos);
     } else if (activeEvent.type === 'dealBoard' || activeEvent.type === 'collect') {
       leanForward = 0.20;
       headPitch = 0.22;
+      gestureL = 'peek';
       gestureR = 'bet';
       const reach = Math.sin(progress * Math.PI);
+      out.targetL.set(DECK_POSITION.x + 0.072, TABLE_Y + 0.042, DECK_POSITION.z - 0.04);
+      out.handFwdL.set(DECK_POSITION.x, TABLE_Y + 0.025, DECK_POSITION.z + 0.02);
       out.targetR.set(-0.08 * (1 - reach), TABLE_Y + 0.05 + reach * 0.04, -0.34 + reach * 0.22);
       out.handFwdR.set(0, TABLE_Y, 0.03);
     } else if (activeEvent.type === 'action' || activeEvent.type === 'blind') {
       const actorPos = SEAT_LAYOUT[activeEvent.seat].pos;
-      const angToActor = Math.atan2(actorPos.x - seat.pos.x, actorPos.z - seat.pos.z) - baseYaw;
-      headYaw = Math.max(-0.55, Math.min(0.55, angToActor * 0.45));
+      const angToActor = Math.atan2(actorPos.x - seat.pos.x, actorPos.z - seat.pos.z);
+      let rel = angToActor - baseYaw;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      headYaw = Math.max(-0.62, Math.min(0.62, rel * 0.58));
+      headPitch = 0.08;
     }
   } else if (s === 0 && heroPeekInfo && heroPeekInfo.active) {
     heroPeekSlide = heroPeekInfo.slide;
@@ -114,8 +152,8 @@ export function computeCharacterPose(seatIndex, seat, baseYaw, rootPos, simState
     gestureR = 'heroPeek';
     leanForward = 0.16 * heroPeekBend;
     headPitch = 0.24 * heroPeekBend;
-    toWorldSeat(_tmpVec.set(0.22, 0.750, 0.42), baseYaw, rootPos, out.targetL);
-    toWorldSeat(_tmpVec.set(0.22, 0.748, 0.54), baseYaw, rootPos, out.handFwdL);
+    toWorldSeat(_tmpVec.set(0.22, 0.758, 0.42), baseYaw, rootPos, out.targetL);
+    toWorldSeat(_tmpVec.set(0.22, 0.752, 0.54), baseYaw, rootPos, out.handFwdL);
 
     const wx = 0.140 + (0.064 - 0.140) * heroPeekSlide - 0.002 * heroPeekBend;
     const wy = TABLE_Y + 0.015 + 0.032 * heroPeekBend;
@@ -129,8 +167,8 @@ export function computeCharacterPose(seatIndex, seat, baseYaw, rootPos, simState
     gestureR = 'peek';
     const pLift = Math.sin(progress * Math.PI);
     const hp = seat.holePos;
-    out.targetL.set(hp.x + 0.06, TABLE_Y + 0.024 + pLift * 0.022, hp.z + 0.04);
-    out.targetR.set(hp.x - 0.06, TABLE_Y + 0.024 + pLift * 0.022, hp.z + 0.04);
+    out.targetL.set(hp.x + 0.06, TABLE_Y + 0.026 + pLift * 0.022, hp.z + 0.04);
+    out.targetR.set(hp.x - 0.06, TABLE_Y + 0.026 + pLift * 0.022, hp.z + 0.04);
     out.handFwdL.set(hp.x, TABLE_Y, hp.z - 0.05);
     out.handFwdR.set(hp.x, TABLE_Y, hp.z - 0.05);
   } else if ((activeEvent.type === 'action' || activeEvent.type === 'blind') && activeEvent.seat === s) {
@@ -139,14 +177,14 @@ export function computeCharacterPose(seatIndex, seat, baseYaw, rootPos, simState
       headPitch = 0.14;
       headYaw = Math.sin(progress * Math.PI * 2) * 0.22;
       gestureR = 'fold';
-      out.targetR.copy(seat.holePos).setY(TABLE_Y + 0.025);
+      out.targetR.copy(seat.holePos).setY(TABLE_Y + 0.028);
       out.handFwdR.set(0, TABLE_Y, 0);
     } else if (activeEvent.action === 'check') {
       leanForward = 0.16;
       headPitch = 0.10;
       gestureR = 'check';
       const tap = Math.abs(Math.sin(progress * Math.PI * 2));
-      out.targetR.set(seat.holePos.x * 0.92, TABLE_Y + 0.015 + tap * 0.028, seat.holePos.z * 0.92);
+      out.targetR.set(seat.holePos.x * 0.92, TABLE_Y + 0.022 + tap * 0.028, seat.holePos.z * 0.92);
     } else {
       leanForward = 0.20;
       headPitch = 0.15;
@@ -156,7 +194,7 @@ export function computeCharacterPose(seatIndex, seat, baseYaw, rootPos, simState
       const tMove = Math.min(1, progress * 1.4);
       out.targetR.set(
         sp.x + (bp.x - sp.x) * tMove,
-        TABLE_Y + 0.028 + Math.sin(tMove * Math.PI) * 0.035,
+        TABLE_Y + 0.032 + Math.sin(tMove * Math.PI) * 0.035,
         sp.z + (bp.z - sp.z) * tMove
       );
       out.handFwdR.set(0, TABLE_Y, 0);
@@ -167,7 +205,8 @@ export function computeCharacterPose(seatIndex, seat, baseYaw, rootPos, simState
     let rel = worldAng - baseYaw;
     while (rel > Math.PI) rel -= Math.PI * 2;
     while (rel < -Math.PI) rel += Math.PI * 2;
-    headYaw = Math.max(-0.55, Math.min(0.55, rel * 0.55));
+    headYaw = Math.max(-0.65, Math.min(0.65, rel * 0.62));
+    headPitch = 0.06;
   } else if (activeEvent.type === 'awardPot') {
     const isWinner = activeEvent.winners.includes(s);
     if (isWinner) {

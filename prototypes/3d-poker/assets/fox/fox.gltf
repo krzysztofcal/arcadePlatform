@@ -1,6 +1,6 @@
 {
   "asset": {
-    "generator": "convert-fox.mjs",
+    "generator": "convert-character.mjs",
     "version": "2.0"
   },
   "scene": 0,
@@ -728,18 +728,19 @@
   "accessors": [
     {
       "bufferView": 0,
-      "componentType": 5126,
-      "count": 24210,
+      "componentType": 5121,
+      "normalized": true,
+      "count": 23558,
       "type": "SCALAR"
     },
     {
       "bufferView": 1,
       "componentType": 5126,
-      "count": 24210,
+      "count": 23558,
       "type": "VEC3",
       "min": [
         -0.39111047983169556,
-        -0.4605187177658081,
+        -0.38961607217788696,
         -0.17063657939434052
       ],
       "max": [
@@ -750,32 +751,35 @@
     },
     {
       "bufferView": 2,
-      "componentType": 5126,
-      "count": 24210,
+      "componentType": 5120,
+      "normalized": true,
+      "count": 23558,
       "type": "VEC3"
     },
     {
       "bufferView": 3,
-      "componentType": 5126,
-      "count": 24210,
+      "componentType": 5123,
+      "normalized": true,
+      "count": 23558,
       "type": "VEC2"
     },
     {
       "bufferView": 4,
       "componentType": 5121,
-      "count": 24210,
+      "count": 23558,
       "type": "VEC4"
     },
     {
       "bufferView": 5,
-      "componentType": 5126,
-      "count": 24210,
+      "componentType": 5121,
+      "normalized": true,
+      "count": 23558,
       "type": "VEC4"
     },
     {
       "bufferView": 6,
       "componentType": 5123,
-      "count": 90915,
+      "count": 87924,
       "type": "SCALAR"
     },
     {
@@ -789,55 +793,57 @@
     {
       "buffer": 0,
       "byteOffset": 0,
-      "byteLength": 96840,
+      "byteLength": 94232,
+      "target": 34962,
+      "byteStride": 4
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 94232,
+      "byteLength": 282696,
       "target": 34962
     },
     {
       "buffer": 0,
-      "byteOffset": 96840,
-      "byteLength": 290520,
+      "byteOffset": 376928,
+      "byteLength": 94232,
+      "target": 34962,
+      "byteStride": 4
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 471160,
+      "byteLength": 94232,
       "target": 34962
     },
     {
       "buffer": 0,
-      "byteOffset": 387360,
-      "byteLength": 290520,
+      "byteOffset": 565392,
+      "byteLength": 94232,
       "target": 34962
     },
     {
       "buffer": 0,
-      "byteOffset": 677880,
-      "byteLength": 193680,
+      "byteOffset": 659624,
+      "byteLength": 94232,
       "target": 34962
     },
     {
       "buffer": 0,
-      "byteOffset": 871560,
-      "byteLength": 96840,
-      "target": 34962
-    },
-    {
-      "buffer": 0,
-      "byteOffset": 968400,
-      "byteLength": 387360,
-      "target": 34962
-    },
-    {
-      "buffer": 0,
-      "byteOffset": 1355760,
-      "byteLength": 181830,
+      "byteOffset": 753856,
+      "byteLength": 175848,
       "target": 34963
     },
     {
       "buffer": 0,
-      "byteOffset": 1537592,
+      "byteOffset": 929704,
       "byteLength": 1920
     }
   ],
   "buffers": [
     {
       "uri": "fox.bin",
-      "byteLength": 1539512
+      "byteLength": 931624
     }
   ]
 }
