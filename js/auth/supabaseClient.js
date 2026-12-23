@@ -305,8 +305,14 @@
     return isProviderEnabled('github');
   }
 
+  // Only the #1669 test alias participates in the cross-client experiment.
+  function isFacebookAuth0Preview(){
+    return !window.MobilePoker && window.location && window.location.origin === 'https://deploy-preview-1669--playkcswh.netlify.app';
+  }
+
   // Only the experimental Stage APK has the Facebook SDK bridge.
   function supportsFacebookSignIn(){
+    if (isFacebookAuth0Preview()) return pickEnv().url === 'https://krydukthwdvccggbyjfw.supabase.co';
     return !window.MobilePoker || typeof window.MobilePoker.signInWithFacebook === 'function' ||
       typeof window.MobilePoker.openAuthTab === 'function';
   }
@@ -317,7 +323,8 @@
   }
 
   function createOAuthRequest(options){
-    var provider = options.provider;
+    var auth0Facebook = options.provider === 'facebook' && isFacebookAuth0Preview();
+    var provider = auth0Facebook ? 'custom:auth0-facebook' : options.provider;
     var unavailableCode = options.unavailableCode;
     var failedCode = options.failedCode;
     var client = options.client;
@@ -325,10 +332,11 @@
     var env = options.env;
     // Public Auth settings allow a useful retryable error before leaving Arcade.
     return fetchAuthSettings(env, !!options.useSettingsCache).then(function(settings){
-      if (!settings || !settings.external || settings.external[provider] !== true) throw new Error(unavailableCode);
-      return client.auth.signInWithOAuth({ provider: provider, options: {
-        redirectTo: redirectTo, scopes: options.scopes, skipBrowserRedirect: true
-      } });
+      // Supabase's public settings only list built-in providers, as in the native APK.
+      if (!settings || !settings.external || settings.external[options.provider] !== true) throw new Error(unavailableCode);
+      var oauth = { redirectTo: redirectTo, scopes: auth0Facebook ? 'openid' : options.scopes, skipBrowserRedirect: true };
+      if (auth0Facebook) oauth.queryParams = { connection: 'facebook' };
+      return client.auth.signInWithOAuth({ provider: provider, options: oauth });
     }).then(function(result){
       if (!result || result.error || !result.data || !result.data.url) throw new Error(failedCode);
       var target = new URL(result.data.url);
@@ -336,6 +344,12 @@
           target.pathname !== '/auth/v1/authorize' ||
           target.searchParams.getAll('provider').length !== 1 ||
           target.searchParams.get('provider') !== provider){
+        throw new Error(failedCode);
+      }
+      if (auth0Facebook && (target.searchParams.getAll('connection').length !== 1 ||
+          target.searchParams.get('connection') !== 'facebook' ||
+          target.searchParams.getAll('scopes').length !== 1 ||
+          target.searchParams.get('scopes') !== 'openid')){
         throw new Error(failedCode);
       }
       // GitHub (#1645) and Facebook (#1646) must return exactly to the expected page; Google keeps its existing checks unchanged.

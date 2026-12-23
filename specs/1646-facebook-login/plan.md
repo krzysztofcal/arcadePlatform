@@ -67,3 +67,20 @@ and build boundaries in the repository. Check the user interface manually.
   inconsistent login, FB05 Supabase, FB06 session info, FB07 profile, FB08 Auth0
   exchange, FB09 unexpected ID token. Record only codes and outcomes. Actual
   Graph API support, Auth0 grant and account continuity require device evidence.
+
+### Stage WWW and Android account continuity (#1669)
+
+- Constitution Check. Extend only the Facebook route in
+  `js/auth/supabaseClient.js` and the provider-boundary tests in
+  `tests/account-auth.contract.test.mjs`. No new switches, libraries, server
+  changes or UI test suite. Keep the native SDK path and existing WWW callback.
+- Restrict WWW to the exact #1669 Preview origin and Stage project. Keep the
+  built-in Facebook visibility check. Use [Supabase OAuth](https://supabase.com/docs/reference/javascript/auth-signinwithoauth)
+  with the APK's custom OIDC provider, only `openid` and the fixed
+  [Auth0 connection](https://auth0.com/docs/api/authentication/authorization-code-flow/authorize-application)
+  `facebook`. Validate provider, scope, connection and account return before
+  navigation. Never retry with the legacy provider.
+- The Auth0 WWW client must allow the Stage Supabase callback and the same
+  Facebook connection as Android. Preserve the subject. Compare UUIDs across
+  sign-ins, refresh, sign-out and restart with synthetic identities, then
+  verify the tester's result with aggregate counts only. No account linking.
