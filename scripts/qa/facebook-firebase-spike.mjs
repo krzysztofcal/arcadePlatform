@@ -102,10 +102,14 @@ async function exercise(url, emulator, secret) {
   const initial = await client.signUp(credentials);
   check(!initial.error && initial.data.session?.user.id, 'Local signup failed');
   const player = initial.data.user.id;
-  async function verifySession(result) {
-    check(!result.error && result.data.session?.user.id === player, 'Unexpected control session');
+  async function verifyStoredSession() {
+    // Verify persistence and ask the local Auth server to confirm the user before WS mint.
+    const { data: { session }, error } = await client.getSession();
+    check(!error && session?.user.id === player && session.access_token, 'Unexpected stored session');
+    const confirmed = await client.getUser(session.access_token);
+    check(!confirmed.error && confirmed.data.user?.id === player, 'Auth did not confirm the stored user');
     const response = await mint({ httpMethod: 'POST', headers: { origin: 'https://localhost',
-      authorization: 'Bearer ' + result.data.session.access_token }, body: '{}' });
+      authorization: 'Bearer ' + session.access_token }, body: '{}' });
     const body = JSON.parse(response.body);
     check(response.statusCode === 200 && body.mode === 'user' && body.userId === player, 'WS mint failed');
     const verified = verifyToken({ token: body.token });
@@ -116,10 +120,11 @@ async function exercise(url, emulator, secret) {
     const state = await client.getSession();
     check(!signOut.error && !state.error && state.data.session === null, 'Logout failed');
   }
-  await verifySession(initial);
+  await verifyStoredSession();
   client = connect();
-  await verifySession(await client.getSession());
-  await verifySession(await client.refreshSession());
+  await verifyStoredSession();
+  check(!(await client.refreshSession()).error, 'Refresh failed');
+  await verifyStoredSession();
   await logout();
 
   // Assumed pre-existing reference. A comparison is not proof of account ownership.
@@ -139,7 +144,9 @@ async function exercise(url, emulator, secret) {
   check(denied.error?.status === 400 && denied.error.code === 'validation_failed' && !denied.data?.session && !state.error && state.data.session === null,
     'Unregistered provider result changed');
   for (let i = 0; i < 5; i++) {
-    await verifySession(await client.signInWithPassword(credentials));
+    const { error } = await client.signInWithPassword(credentials);
+    check(!error, 'Control login failed');
+    await verifyStoredSession();
     await logout();
   }
   klog('Password control: SDK restore, refresh, WS mint and verification, 5/5 login and logout.');
