@@ -36,6 +36,233 @@ function createRoundedCardShapeGeometry(w, h, r) {
   return new THREE.ShapeGeometry(shape, 4);
 }
 
+function clampToRoundedRect(x, z, hw, hh, r) {
+  const ix = hw - r;
+  const iz = hh - r;
+  if (Math.abs(x) <= ix || Math.abs(z) <= iz) {
+    return [x, z];
+  }
+  const cx = Math.sign(x) * ix;
+  const cz = Math.sign(z) * iz;
+  const dx = x - cx;
+  const dz = z - cz;
+  const len = Math.hypot(dx, dz) || 1;
+  const scale = Math.min(1, r / len);
+  return [cx + dx * scale, cz + dz * scale];
+}
+
+/**
+ * Creates a subdivided rounded-corner 3D card mesh with real thickness (front, back, and edge rim)
+ * whose vertices can bend smoothly along a roll curve during Hero's hole-card peek.
+ */
+function createBendableCard(frontMat, backMat, edgeMat, contactShadowMat) {
+  const NX = 10;
+  const NZ = 18;
+  const hw = CARD_W * 0.5;
+  const hh = CARD_H * 0.5;
+  const r = 0.008;
+
+  const baseCoords = [];
+  for (let iz = 0; iz <= NZ; iz += 1) {
+    const vz = iz / NZ;
+    const rawZ = -hh + vz * CARD_H;
+    for (let ix = 0; ix <= NX; ix += 1) {
+      const ux = ix / NX;
+      const rawX = -hw + ux * CARD_W;
+      const [rx, rz] = clampToRoundedRect(rawX, rawZ, hw, hh, r);
+      baseCoords.push({ ux, vz, rx, rz });
+    }
+  }
+
+  const gridCount = (NX + 1) * (NZ + 1);
+  // 2 faces (front underside + back topside) + perimeter edge strip (2 * perimeter verts)
+  const perimIndices = [];
+  for (let ix = 0; ix <= NX; ix += 1) perimIndices.push(ix);
+  for (let iz = 1; iz <= NZ; iz += 1) perimIndices.push(iz * (NX + 1) + NX);
+  for (let ix = NX - 1; ix >= 0; ix -= 1) perimIndices.push(NZ * (NX + 1) + ix);
+  for (let iz = NZ - 1; iz >= 0; iz -= 1) perimIndices.push(iz * (NX + 1));
+
+  const perimCount = perimIndices.length;
+  const totalVerts = gridCount * 2 + perimCount * 2;
+  const positions = new Float32Array(totalVerts * 3);
+  const normals = new Float32Array(totalVerts * 3);
+  const uvs = new Float32Array(totalVerts * 2);
+
+  // Back face indices (top when face-down, 0..gridCount-1)
+  const backIdx = [];
+  const frontIdx = [];
+  const edgeIdx = [];
+
+  for (let iz = 0; iz < NZ; iz += 1) {
+    for (let ix = 0; ix < NX; ix += 1) {
+      const a = iz * (NX + 1) + ix;
+      const b = a + 1;
+      const c = a + (NX + 1);
+      const d = c + 1;
+      backIdx.push(a, c, b, b, c, d);
+      const fa = gridCount + a;
+      const fb = gridCount + b;
+      const fc = gridCount + c;
+      const fd = gridCount + d;
+      frontIdx.push(fa, fb, fc, fb, fd, fc);
+    }
+  }
+
+  const edgeBase = gridCount * 2;
+  for (let p = 0; p < perimCount - 1; p += 1) {
+    const t0 = edgeBase + p * 2;
+    const b0 = t0 + 1;
+    const t1 = edgeBase + (p + 1) * 2;
+    const b1 = t1 + 1;
+    edgeIdx.push(t0, b0, t1, t1, b0, b1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex([...backIdx, ...frontIdx, ...edgeIdx]);
+  geo.addGroup(0, backIdx.length, 0);
+  geo.addGroup(backIdx.length, frontIdx.length, 1);
+  geo.addGroup(backIdx.length + frontIdx.length, edgeIdx.length, 2);
+
+  const mesh = new THREE.Mesh(geo, [backMat, frontMat, edgeMat]);
+  mesh.frustumCulled = false;
+
+  const group = new THREE.Group();
+  group.add(mesh);
+
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(CARD_W * 1.24, CARD_H * 1.18), contactShadowMat);
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.0004;
+  group.add(shadow);
+
+  group.visible = false;
+
+  return {
+    group,
+    mesh,
+    geo,
+    shadow,
+    baseCoords,
+    perimIndices,
+    gridCount,
+    cardId: -1,
+    lastBend: -1,
+    lastFlip: -1
+  };
+}
+
+function updateBendableCard(cardObj, cardId, bendAmount, showdownFlip = 0, hingeS = 0.28, maxAngle = 1.65) {
+  if (
+    cardObj.cardId === cardId &&
+    Math.abs(cardObj.lastBend - bendAmount) < 0.001 &&
+    Math.abs(cardObj.lastFlip - showdownFlip) < 0.001 &&
+    cardObj.lastHinge === hingeS &&
+    cardObj.lastMaxAngle === maxAngle
+  ) {
+    return;
+  }
+  cardObj.cardId = cardId;
+  cardObj.lastBend = bendAmount;
+  cardObj.lastFlip = showdownFlip;
+  cardObj.lastHinge = hingeS;
+  cardObj.lastMaxAngle = maxAngle;
+
+  const { geo, baseCoords, perimIndices, gridCount } = cardObj;
+  const pos = geo.attributes.position;
+  const nrm = geo.attributes.normal;
+  const uv = geo.attributes.uv;
+
+  const rect = getCardAtlasRect(cardId);
+  const halfT = CARD_T * 0.65;
+
+  for (let i = 0; i < baseCoords.length; i += 1) {
+    const { ux, vz, rx, rz } = baseCoords[i];
+    // Corner-biased curl: near-left corner (-X, +Z) curls slightly higher & more open toward camera
+    const cornerBias = 0.78 + 0.22 * (1 - ux);
+    const localBend = Math.min(1.04, bendAmount * cornerBias);
+
+    let x = rx;
+    let y = 0.0018;
+    let z = rz;
+    let ny = 1;
+    let nz = 0;
+
+    if (localBend > 0.002 && vz > hingeS) {
+      const arcSpan = (1 - hingeS) * CARD_H;
+      const u = (vz - hingeS) / (1 - hingeS);
+      const totalTheta = localBend * maxAngle;
+      const R = arcSpan / Math.max(0.001, totalTheta);
+      const phi = u * totalTheta;
+      const hingeZ = -CARD_H * 0.5 + hingeS * CARD_H;
+      z = hingeZ + R * Math.sin(phi);
+      y = 0.0018 + R * (1 - Math.cos(phi));
+      ny = Math.cos(phi);
+      nz = -Math.sin(phi);
+    }
+
+    // Apply showdown flip around Z axis if flipping face-up at showdown
+    let fx = x;
+    let fy = y;
+    let fny = ny;
+    let fnx = 0;
+    if (showdownFlip > 0.001) {
+      const a = showdownFlip * Math.PI;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const dy = y - 0.0018;
+      fx = x * ca - dy * sa;
+      fy = 0.0018 + x * sa + dy * ca + Math.sin(a) * 0.036;
+      fnx = -ny * sa;
+      fny = ny * ca;
+    }
+
+    // Back surface (+normal)
+    pos.setXYZ(i, fx + fnx * halfT, fy + fny * halfT, z + nz * halfT);
+    nrm.setXYZ(i, fnx, fny, nz);
+    uv.setXY(i, 1 - (rx / CARD_W + 0.5), 1 - (rz / CARD_H + 0.5));
+
+    // Front surface (-normal when face-down, atlas mapped for upright BR index when curled)
+    const fi = gridCount + i;
+    pos.setXYZ(fi, fx - fnx * halfT, fy - fny * halfT, z - nz * halfT);
+    nrm.setXYZ(fi, -fnx, -fny, -nz);
+    const atlasNx = 1 - (rx / CARD_W + 0.5);
+    const atlasNy = 1 - (rz / CARD_H + 0.5);
+    uv.setXY(fi, rect.u0 + atlasNx * (rect.u1 - rect.u0), rect.v0 + atlasNy * (rect.v1 - rect.v0));
+  }
+
+  // Edge rim vertices
+  const edgeBase = gridCount * 2;
+  for (let p = 0; p < perimIndices.length; p += 1) {
+    const src = perimIndices[p];
+    const fi = gridCount + src;
+    const tx = pos.getX(src);
+    const ty = pos.getY(src);
+    const tz = pos.getZ(src);
+    const bx = pos.getX(fi);
+    const by = pos.getY(fi);
+    const bz = pos.getZ(fi);
+    const ex = baseCoords[src].rx / CARD_W;
+    const ez = baseCoords[src].rz / CARD_H;
+    const len = Math.hypot(ex, ez) || 1;
+    pos.setXYZ(edgeBase + p * 2, tx, ty, tz);
+    pos.setXYZ(edgeBase + p * 2 + 1, bx, by, bz);
+    nrm.setXYZ(edgeBase + p * 2, ex / len, 0, ez / len);
+    nrm.setXYZ(edgeBase + p * 2 + 1, ex / len, 0, ez / len);
+    uv.setXY(edgeBase + p * 2, 0.5, 0.5);
+    uv.setXY(edgeBase + p * 2 + 1, 0.5, 0.5);
+  }
+
+  pos.needsUpdate = true;
+  nrm.needsUpdate = true;
+  uv.needsUpdate = true;
+
+  // Soft shadow under lifted near edge
+  cardObj.shadow.position.z = -bendAmount * 0.015;
+  cardObj.shadow.scale.set(1.0 + bendAmount * 0.08, 1.0 - bendAmount * 0.14, 1);
+}
+
 export class CardsAndChipsSystem {
   constructor(scene, contactShadowMat) {
     this.scene = scene;
@@ -82,12 +309,22 @@ export class CardsAndChipsSystem {
       this.faceGeos.push(geo);
     }
 
+    this.edgeMat = new THREE.MeshStandardMaterial({ color: 0xddd4c2, roughness: 0.72 });
     this.holeCardMeshes = [];
+    this.heroBendCards = [];
     for (let s = 0; s < 5; s += 1) {
-      this.holeCardMeshes.push([
-        this._makeCardObject(contactShadowMat),
-        this._makeCardObject(contactShadowMat)
-      ]);
+      if (s === 0) {
+        const c0 = createBendableCard(this.frontMat, this.backMat, this.edgeMat, contactShadowMat);
+        const c1 = createBendableCard(this.frontMat, this.backMat, this.edgeMat, contactShadowMat);
+        this.root.add(c0.group, c1.group);
+        this.heroBendCards.push(c0, c1);
+        this.holeCardMeshes.push([c0, c1]);
+      } else {
+        this.holeCardMeshes.push([
+          this._makeCardObject(contactShadowMat),
+          this._makeCardObject(contactShadowMat)
+        ]);
+      }
     }
     this.boardCardMeshes = [];
     for (let b = 0; b < 5; b += 1) {
@@ -365,7 +602,7 @@ export class CardsAndChipsSystem {
     }
   }
 
-  updateFromState(simState) {
+  updateFromState(simState, heroPeekBend = 0, forceHeroPeekVisible = false) {
     this._resetChipCounts();
 
     for (let i = 0; i < this._trayChips.length; i += 1) {
@@ -473,7 +710,8 @@ export class CardsAndChipsSystem {
       for (let c = 0; c < 2; c += 1) {
         const cardObj = this.holeCardMeshes[s][c];
         const cardData = hand.holeCards[s][c];
-        this.setCardIdentity(cardObj, cardData.id);
+        const isHeroBend = s === 0;
+        if (!isHeroBend) this.setCardIdentity(cardObj, cardData.id);
 
         let dealEv = null;
         for (let i = 0; i < hand.events.length; i += 1) {
@@ -484,18 +722,21 @@ export class CardsAndChipsSystem {
           }
         }
 
-        if (!dealEv || localT < dealEv.start) {
+        if ((!dealEv || localT < dealEv.start) && !(isHeroBend && forceHeroPeekVisible)) {
           cardObj.group.visible = false;
           continue;
         }
 
         cardObj.group.visible = true;
-        const offsetAlong = (c === 0 ? -0.036 : 0.036);
+        // Remember for seat 0 (yaw=PI), rightX = -1, so +offsetAlong puts c=0 LEFT and -offsetAlong puts c=1 RIGHT.
+        // Card 0 lies slightly under/behind & curls taller; Card 1 lies on top/front & curls lower so both indices stack cleanly.
+        const offsetAlong = isHeroBend ? (c === 0 ? 0.016 : -0.013) : (c === 0 ? -0.036 : 0.036);
+        const offsetDepth = isHeroBend ? (c === 0 ? -0.010 : 0.008) : 0;
         const restX = seat.holePos.x + rightX * offsetAlong;
-        const restZ = seat.holePos.z + rightZ * offsetAlong;
-        const restY = TABLE_Y + 0.0012 + c * 0.0014;
+        const restZ = seat.holePos.z + rightZ * offsetAlong + offsetDepth;
+        const restY = TABLE_Y + (isHeroBend ? (c === 0 ? 0.0002 : 0.0034) : 0.0012 + c * 0.0014);
 
-        if (localT < dealEv.end) {
+        if (dealEv && localT < dealEv.end && !(isHeroBend && forceHeroPeekVisible)) {
           const p = (localT - dealEv.start) / (dealEv.end - dealEv.start);
           const ep = p * p * (3 - 2 * p);
           const px = DECK_POSITION.x + (restX - DECK_POSITION.x) * ep;
@@ -503,8 +744,12 @@ export class CardsAndChipsSystem {
           const py = TABLE_Y + 0.025 + Math.sin(p * Math.PI) * 0.09;
           cardObj.group.position.set(px, py, pz);
           cardObj.group.rotation.set(0, yaw + (1 - ep) * Math.PI * 1.3 + (c === 0 ? -0.1 : 0.12), 0);
-          cardObj.cardPivot.rotation.set(0, 0, Math.PI);
-          cardObj.cardPivot.position.y = 0.0018;
+          if (isHeroBend) {
+            updateBendableCard(cardObj, cardData.id, 0, 0);
+          } else {
+            cardObj.cardPivot.rotation.set(0, 0, Math.PI);
+            cardObj.cardPivot.position.y = 0.0018;
+          }
           cardObj.shadow.visible = false;
         } else if (isCollect) {
           const px = restX + (DECK_POSITION.x - restX) * smooth;
@@ -512,12 +757,16 @@ export class CardsAndChipsSystem {
           const py = restY + Math.sin(smooth * Math.PI) * 0.06;
           cardObj.group.position.set(px, py, pz);
           cardObj.group.rotation.set(0, yaw + smooth * 0.9, 0);
-          cardObj.cardPivot.rotation.set(0, 0, Math.PI);
-          cardObj.cardPivot.position.y = 0.0018;
+          if (isHeroBend) {
+            updateBendableCard(cardObj, cardData.id, 0, 0);
+          } else {
+            cardObj.cardPivot.rotation.set(0, 0, Math.PI);
+            cardObj.cardPivot.position.y = 0.0018;
+          }
           cardObj.shadow.visible = false;
         } else {
           cardObj.group.position.set(restX, restY, restZ);
-          cardObj.group.rotation.set(0, yaw + (c === 0 ? -0.12 : 0.14), 0);
+          cardObj.group.rotation.set(0, isHeroBend ? (c === 0 ? 0.14 : -0.04) : (yaw + (c === 0 ? -0.12 : 0.14)), 0);
           cardObj.shadow.visible = true;
 
           if (foldedNow[s]) {
@@ -525,24 +774,45 @@ export class CardsAndChipsSystem {
             const dirZ = Math.cos(yaw);
             cardObj.group.position.x += dirX * 0.07;
             cardObj.group.position.z += dirZ * 0.07;
-            cardObj.cardPivot.rotation.set(0, 0, Math.PI);
-            cardObj.cardPivot.position.y = 0.0018;
+            if (isHeroBend) {
+              updateBendableCard(cardObj, cardData.id, 0, 0);
+            } else {
+              cardObj.cardPivot.rotation.set(0, 0, Math.PI);
+              cardObj.cardPivot.position.y = 0.0018;
+            }
+          } else if (isHeroBend && heroPeekBend > 0.002) {
+            // Card 0 curls high (hingeS=0.22, maxAngle=1.62) while Card 1 curls lower in front (0.39, 1.30)
+            // so both top-left corner indices stack one above the other with full suit clearance above the felt.
+            if (c === 0) {
+              updateBendableCard(cardObj, cardData.id, heroPeekBend, 0, 0.22, 1.62);
+            } else {
+              updateBendableCard(cardObj, cardData.id, heroPeekBend, 0, 0.39, 1.30);
+            }
           } else if (isPeek) {
             const lift = Math.sin(progress * Math.PI);
-            cardObj.cardPivot.position.y = 0.0018 + lift * 0.026;
-            cardObj.cardPivot.rotation.set(-lift * 0.45, 0, Math.PI);
-          } else if (s === 0 && !isShowdown) {
-            // Hero's hole cards tilt face-up during Gracz / live hand peek-state, or flip face-up at showdown
-            cardObj.cardPivot.position.y = 0.0018;
-            cardObj.cardPivot.rotation.set(0, 0, 0);
+            if (isHeroBend) {
+              updateBendableCard(cardObj, cardData.id, lift, 0);
+            } else {
+              cardObj.cardPivot.position.y = 0.0018 + lift * 0.026;
+              cardObj.cardPivot.rotation.set(-lift * 0.45, 0, Math.PI);
+            }
           } else if (isShowdown && !hand.folded[s]) {
             const flipT = activeEvent.type === 'showdown' ? Math.min(1, progress * 2.2) : 1;
-            const flipAngle = Math.PI * (1 - flipT);
-            cardObj.cardPivot.position.y = 0.0018 + Math.sin(flipT * Math.PI) * 0.036;
-            cardObj.cardPivot.rotation.set(0, 0, flipAngle);
+            if (isHeroBend) {
+              updateBendableCard(cardObj, cardData.id, 0, flipT);
+            } else {
+              const flipAngle = Math.PI * (1 - flipT);
+              cardObj.cardPivot.position.y = 0.0018 + Math.sin(flipT * Math.PI) * 0.036;
+              cardObj.cardPivot.rotation.set(0, 0, flipAngle);
+            }
           } else {
-            cardObj.cardPivot.position.y = 0.0018;
-            cardObj.cardPivot.rotation.set(0, 0, Math.PI);
+            // Lie face down on the table in every shot when not being peeked
+            if (isHeroBend) {
+              updateBendableCard(cardObj, cardData.id, 0, 0);
+            } else {
+              cardObj.cardPivot.position.y = 0.0018;
+              cardObj.cardPivot.rotation.set(0, 0, Math.PI);
+            }
           }
         }
       }

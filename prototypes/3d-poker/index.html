@@ -10,6 +10,7 @@
 <body>
   <canvas id="poker-canvas" aria-label="Stół do pokera 3D w czasie rzeczywistym"></canvas>
 
+  <div id="peek-dof" class="peek-dof" aria-hidden="true"></div>
   <div id="labels-layer" class="labels-layer" aria-hidden="true"></div>
 
   <div id="hud" class="hud">
@@ -32,6 +33,7 @@
       <div class="hud-row" role="toolbar" aria-label="Ujęcia kamery">
         <button type="button" class="pill-btn is-active" data-shot="rezyser">Reżyser</button>
         <button type="button" class="pill-btn" data-shot="gracz">Gracz</button>
+        <button type="button" class="pill-btn" data-shot="mojekarty">Moje karty</button>
         <button type="button" class="pill-btn" data-shot="krupier">Krupier</button>
         <button type="button" class="pill-btn" data-shot="gora">Z góry</button>
         <button type="button" class="pill-btn" data-shot="karty">Karty</button>

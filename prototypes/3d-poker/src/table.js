@@ -29,7 +29,7 @@ export const SEAT_LAYOUT = [
     pos: new THREE.Vector3(0.0, 0, 0.90),
     lookAt: new THREE.Vector3(0.0, 0.85, 0.0),
     holePos: new THREE.Vector3(0.0, TABLE_Y, 0.40),
-    stackPos: new THREE.Vector3(0.27, TABLE_Y, 0.40),
+    stackPos: new THREE.Vector3(0.118, TABLE_Y, 0.320),
     betPos: new THREE.Vector3(0.0, TABLE_Y, 0.24),
     btnPos: new THREE.Vector3(-0.20, TABLE_Y, 0.40)
   },

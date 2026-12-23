@@ -52,8 +52,13 @@ function drawSuitPath(ctx, suitIdx, cx, cy, size) {
     ctx.fill();
   } else {
     const r = s * 0.37;
+    ctx.beginPath();
     ctx.arc(cx, cy - s * 0.38, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
     ctx.arc(cx - s * 0.38, cy + s * 0.14, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
     ctx.arc(cx + s * 0.38, cy + s * 0.14, r, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
@@ -477,19 +482,27 @@ function drawCardFace(ctx, x, y, w, h, suitIdx, rank) {
   ctx.strokeStyle = 'rgba(155, 140, 108, 0.38)';
   ctx.stroke();
 
-  // Extra-large, phone-readable corner indices
+  // Extra-large corner indices (>= 25% of card width) for close-up peek readability
   ctx.fillStyle = ink;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
-  ctx.font = `900 ${rank === 10 ? 48 : 54}px Georgia, "Times New Roman", serif`;
-  ctx.fillText(label, x + 46, y + 18);
-  drawSuitPath(ctx, suitIdx, x + 46, y + 84, 21);
+  ctx.save();
+  ctx.translate(x + 44, y + 12);
+  if (rank === 10) ctx.scale(0.80, 1.0);
+  ctx.font = `900 ${rank === 10 ? 64 : 68}px Georgia, "Times New Roman", serif`;
+  ctx.fillText(label, 0, 0);
+  ctx.restore();
+  drawSuitPath(ctx, suitIdx, x + 44, y + 92, 22);
 
   ctx.save();
-  ctx.translate(x + w - 46, y + h - 18);
+  ctx.translate(x + w - 44, y + h - 12);
   ctx.rotate(Math.PI);
+  ctx.save();
+  if (rank === 10) ctx.scale(0.80, 1.0);
+  ctx.font = `900 ${rank === 10 ? 64 : 68}px Georgia, "Times New Roman", serif`;
   ctx.fillText(label, 0, 0);
-  drawSuitPath(ctx, suitIdx, 0, 66, 21);
+  ctx.restore();
+  drawSuitPath(ctx, suitIdx, 0, 80, 22);
   ctx.restore();
 
   const cx = x + w * 0.5;
@@ -541,9 +554,9 @@ function drawCardFace(ctx, x, y, w, h, suitIdx, rank) {
       10: [[-0.36, -0.60], [0.36, -0.60], [0, -0.38], [-0.36, -0.18], [0.36, -0.18], [-0.36, 0.18], [0.36, 0.18], [0, 0.38], [-0.36, 0.60], [0.36, 0.60]]
     };
     const pts = pipLayouts[rank] || [[0, 0]];
-    const pipScale = rank >= 7 ? 14 : 17;
+    const pipScale = rank >= 7 ? 12 : 15;
     for (let i = 0; i < pts.length; i += 1) {
-      drawSuitPath(ctx, suitIdx, cx + pts[i][0] * (w * 0.34), cy + pts[i][1] * (h * 0.38), pipScale);
+      drawSuitPath(ctx, suitIdx, cx + pts[i][0] * (w * 0.25), cy + pts[i][1] * (h * 0.34), pipScale);
     }
   }
   ctx.restore();

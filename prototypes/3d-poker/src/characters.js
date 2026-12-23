@@ -64,6 +64,14 @@ function makeSculptedTorso(mat, collarMat, neckMat) {
   const group = new THREE.Group();
   group.add(torso);
 
+  // Sculpted shoulder deltoid caps embedded smoothly at shoulder socket so rear views never show detached flaps
+  for (const sx of [-1, 1]) {
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.066, 16, 14), mat);
+    cap.scale.set(1.22, 1.08, 1.04);
+    cap.position.set(sx * 0.142, 0.316, 0.005);
+    group.add(cap);
+  }
+
   const neck = new THREE.Mesh(
     new THREE.CylinderGeometry(0.056, 0.068, 0.14, 16),
     neckMat || mat
@@ -258,7 +266,7 @@ function createContinuousArmRig(sleeveMat, handMat, cuffMat, isPaw = false, isLe
 
   // Open relaxed hand: palm + separated curved fingers + thumb (local +Z = fingers forward, +Y = back of hand)
   const handGroup = new THREE.Group();
-  const palm = new THREE.Mesh(new THREE.SphereGeometry(0.030, 12, 10), handMat);
+  const palm = new THREE.Mesh(new THREE.SphereGeometry(0.030, 18, 14), handMat);
   palm.scale.set(1.05, 0.45, 1.15);
   palm.position.set(0, 0.0, 0.022);
   handGroup.add(palm);
@@ -272,7 +280,7 @@ function createContinuousArmRig(sleeveMat, handMat, cuffMat, isPaw = false, isLe
     fg.rotation.y = -offset * 2.2;
     fg.rotation.x = 0.28; // gently relaxed downward curl toward felt
     const len = f === 1 || (!isPaw && f === 2) ? 0.028 : 0.024;
-    const fMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.0062, len, 4, 8), handMat);
+    const fMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.0062, len, 8, 12), handMat);
     fMesh.rotation.x = Math.PI / 2;
     fMesh.position.z = len * 0.55;
     fg.add(fMesh);
@@ -281,7 +289,7 @@ function createContinuousArmRig(sleeveMat, handMat, cuffMat, isPaw = false, isLe
 
   // Separated thumb on inner side
   const thumbSide = isLeft ? -1 : 1;
-  const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.0072, 0.022, 4, 8), handMat);
+  const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.0072, 0.022, 8, 12), handMat);
   thumb.position.set(thumbSide * 0.028, -0.002, 0.024);
   thumb.rotation.x = Math.PI / 2 + 0.2;
   thumb.rotation.z = thumbSide * 0.48;
@@ -341,7 +349,7 @@ function updateContinuousArm(arm, shoulder, elbow, wrist, handForwardTarget) {
 
   for (let i = 0; i <= SEGMENTS_ALONG; i += 1) {
     const t = i / SEGMENTS_ALONG;
-    let radius = 0.044 * (1 - t * 0.36) + Math.sin(t * Math.PI) * 0.004;
+    let radius = 0.058 * (1 - t * 0.46) + Math.sin(t * Math.PI) * 0.004;
     if (i === SEGMENTS_ALONG) radius = 0.016;
     const pt = _ptsCache[i];
 
@@ -971,8 +979,8 @@ export class CharacterRig {
     mergeGroupByMaterial(this.headGroup, new Set(this.lids));
     mergeGroupByMaterial(this.torsoGroup);
 
-    this.leftShoulderLocal = new THREE.Vector3(0.165, 0.34, 0.01);
-    this.rightShoulderLocal = new THREE.Vector3(-0.165, 0.34, 0.01);
+    this.leftShoulderLocal = new THREE.Vector3(0.146, 0.316, 0.005);
+    this.rightShoulderLocal = new THREE.Vector3(-0.146, 0.316, 0.005);
 
     this.leftArm = createContinuousArmRig(rigInfo.sleeveMat, rigInfo.handMat, rigInfo.cuffMat, rigInfo.isPaw, true);
     this.rightArm = createContinuousArmRig(rigInfo.sleeveMat, rigInfo.handMat, rigInfo.cuffMat, rigInfo.isPaw, false);
@@ -998,13 +1006,17 @@ export class CharacterRig {
     this._yAxis = new THREE.Vector3(0, 1, 0);
 
     // At rest: forearms rest gently across the leather rail (elbow ~0.835 -> wrist ~0.772)
-    // and open relaxed hands rest flat on the green felt beside the cards!
+    // and open relaxed hands rest flat on the green felt beside cards & stacks!
     this.restLocalL = new THREE.Vector3(0.155, 0.752, 0.42);
-    this.restLocalR = new THREE.Vector3(-0.155, 0.752, 0.42);
+    this.restLocalR = new THREE.Vector3(this.seatIndex === 0 ? -0.195 : -0.155, 0.752, 0.42);
   }
 
   setHeadVisible(visible) {
     this.headGroup.visible = visible;
+  }
+
+  setTorsoVisible(visible) {
+    this.torsoGroup.visible = visible;
   }
 
   getHeadWorldPos(outVec) {
@@ -1025,7 +1037,7 @@ export class CharacterRig {
     updateContinuousArm(arm, shoulderWorld, outElbow, outWrist, handFwdTarget);
   }
 
-  update(simState, globalT) {
+  update(simState, globalT, heroPeekInfo = null) {
     const { activeEvent, progress, hand } = simState;
     const isDealer = Boolean(this.seat.isDealer);
     const s = this.seatIndex;
@@ -1087,16 +1099,31 @@ export class CharacterRig {
         const angToActor = Math.atan2(actorPos.x - this.seat.pos.x, actorPos.z - this.seat.pos.z) - this.baseYaw;
         headYaw = Math.max(-0.55, Math.min(0.55, angToActor * 0.45));
       }
-    } else {
-      if (activeEvent.type === 'peek' && !isFolded) {
+    }
+    if (!isDealer) {
+      if (s === 0 && heroPeekInfo && heroPeekInfo.active) {
+        // Hero close-up peek: left paw relaxes wide left, right paw slides in & bends card corner up
+        const slide = heroPeekInfo.slide;
+        const bend = heroPeekInfo.bend;
+        leanForward = 0.16 * bend;
+        headPitch = 0.24 * bend;
+        this._toWorldSeat(new THREE.Vector3(0.22, 0.750, 0.42), this._tmpTargetL);
+        this._toWorldSeat(new THREE.Vector3(0.22, 0.748, 0.54), this._tmpHandFwdL);
+
+        const wx = 0.140 + (0.064 - 0.140) * slide - 0.002 * bend;
+        const wy = TABLE_Y + 0.015 + 0.032 * bend;
+        const wz = 0.452 - 0.004 * slide - 0.014 * bend;
+        this._tmpTargetR.set(wx, wy, wz);
+        this._tmpHandFwdR.set(0.024, TABLE_Y + 0.012 + 0.042 * bend, 0.390 - 0.008 * bend);
+      } else if (activeEvent.type === 'peek' && !isFolded) {
         leanForward = 0.18;
         headPitch = 0.28 * Math.sin(progress * Math.PI);
         const pLift = Math.sin(progress * Math.PI);
         const hp = this.seat.holePos;
-        this._tmpTargetL.set(hp.x, TABLE_Y + 0.032 + pLift * 0.025, hp.z);
-        this._tmpTargetR.set(hp.x, TABLE_Y + 0.028 + pLift * 0.02, hp.z);
-        this._tmpHandFwdL.set(0, TABLE_Y, 0);
-        this._tmpHandFwdR.set(0, TABLE_Y, 0);
+        this._tmpTargetL.set(hp.x + 0.06, TABLE_Y + 0.024 + pLift * 0.022, hp.z + 0.04);
+        this._tmpTargetR.set(hp.x - 0.06, TABLE_Y + 0.024 + pLift * 0.022, hp.z + 0.04);
+        this._tmpHandFwdL.set(hp.x, TABLE_Y, hp.z - 0.05);
+        this._tmpHandFwdR.set(hp.x, TABLE_Y, hp.z - 0.05);
       } else if ((activeEvent.type === 'action' || activeEvent.type === 'blind') && activeEvent.seat === s) {
         if (activeEvent.action === 'fold') {
           leanForward = 0.12;

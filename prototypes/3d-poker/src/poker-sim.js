@@ -353,14 +353,14 @@ export function simulateHand(inputStacks, buttonSeat, seed, options = {}) {
   }
   t += 0.25;
 
-  // Players peek at cards
+  // Players peek at cards (0.45s slide in, 0.50s bend up, 1.90s hold, 0.25s release)
   events.push({
     type: 'peek',
     start: t,
-    end: t + 1.8,
+    end: t + 3.1,
     ...snapshotChips(pot)
   });
-  t += 1.8;
+  t += 3.1;
 
   function activeSeatsCount() {
     let c = 0;

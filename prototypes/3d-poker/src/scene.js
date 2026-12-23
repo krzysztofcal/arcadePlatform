@@ -7,9 +7,53 @@ import { buildCardRoomAndTable, SEAT_LAYOUT, TABLE_Y } from './table.js';
 import { CardsAndChipsSystem } from './cards-chips.js';
 import { CharacterRig } from './characters.js';
 
-const SHOTS = ['rezyser', 'gracz', 'krupier', 'gora', 'karty', 'przelot'];
+const SHOTS = ['rezyser', 'gracz', 'mojekarty', 'krupier', 'gora', 'karty', 'przelot'];
 const SPEEDS = [0.5, 1, 2];
 const QUALITIES = ['auto', 'high', 'low'];
+const PEEK_DURATION = 3.1;
+
+function evalPeekCurve(elapsed) {
+  const t = Math.max(0, Math.min(PEEK_DURATION, elapsed));
+  const smooth = (u) => {
+    const c = Math.max(0, Math.min(1, u));
+    return c * c * (3 - 2 * c);
+  };
+  let slide = 0;
+  let bend = 0;
+  if (t < 0.42) {
+    slide = smooth(t / 0.42);
+    bend = 0;
+  } else if (t < 0.92) {
+    slide = 1;
+    bend = smooth((t - 0.42) / 0.50);
+  } else if (t < 2.80) {
+    slide = 1;
+    bend = 1;
+  } else {
+    const r = Math.min(1, (t - 2.80) / 0.22);
+    slide = Math.max(0, 1 - r);
+    bend = Math.max(0, 1 - r * r);
+  }
+  return { active: true, slide, bend };
+}
+
+function getPeekCameraPose(aspect) {
+  const isPortrait = aspect < 1;
+  if (isPortrait) {
+    return {
+      pos: new THREE.Vector3(-0.046, 0.798, 0.616),
+      target: new THREE.Vector3(0.010, 0.774, 0.392),
+      fov: 68,
+      tiltRoll: -0.07
+    };
+  }
+  return {
+    pos: new THREE.Vector3(-0.056, 0.792, 0.584),
+    target: new THREE.Vector3(0.018, 0.774, 0.390),
+    fov: 35,
+    tiltRoll: -0.06
+  };
+}
 
 function parseQueryParams() {
   const params = new URLSearchParams(window.location.search || '');
@@ -24,13 +68,17 @@ function parseQueryParams() {
   return { shot, t, uiHidden, seed, startPaused };
 }
 
-function getShotPose(shotName, simState, aspect, globalT) {
+function getShotPose(shotName, simState, aspect, globalT, heroPeekActive = false) {
   const isPortrait = aspect < 1;
   const distScale = isPortrait ? Math.min(1.36, 0.94 / Math.max(0.66, aspect)) : 1.0;
   const baseFov = isPortrait ? 52 : 42;
 
   const pos = new THREE.Vector3();
   const target = new THREE.Vector3();
+
+  if (shotName === 'mojekarty' || (heroPeekActive && (shotName === 'gracz' || shotName === 'rezyser'))) {
+    return getPeekCameraPose(aspect);
+  }
 
   if (shotName === 'gracz') {
     pos.set(0.0, 1.28, 0.96);
@@ -170,6 +218,7 @@ function initApp() {
   const hudEl = document.getElementById('hud');
   const restoreBtn = document.getElementById('restore-ui-btn');
   const phasePillEl = document.getElementById('phase-pill');
+  const peekDofEl = document.getElementById('peek-dof');
   const labelsLayerEl = document.getElementById('labels-layer');
   const recStatusEl = document.getElementById('rec-status');
   const recTimerEl = document.getElementById('rec-timer');
@@ -284,6 +333,12 @@ function initApp() {
   const transFromTarget = new THREE.Vector3();
   let transFromFov = 42;
   let lastAutoCueKey = '';
+  let manualPeekActive = false;
+  let manualPeekElapsed = 0;
+  let mojeKartyCycleT = 1.6; // start mid-hold if jumping directly into mojekarty
+  let prevAutoPeekActive = false;
+  const raycaster = new THREE.Raycaster();
+  const pointerNdc = new THREE.Vector2();
 
   // FPS auto-quality monitor
   let fpsFrames = 0;
@@ -333,21 +388,64 @@ function initApp() {
     }
   }
 
+  function resolveHeroPeekInfo(simState) {
+    if (manualPeekActive) {
+      return evalPeekCurve(manualPeekElapsed);
+    }
+    if (simState.activeEvent.type === 'peek' && !simState.hand.folded[0]) {
+      const elapsed = simState.localTime - simState.activeEvent.start;
+      return evalPeekCurve(elapsed);
+    }
+    if (activeShot === 'mojekarty') {
+      if (paused) {
+        return { active: true, slide: 1, bend: 1 };
+      }
+      const cyc = mojeKartyCycleT % 3.6;
+      if (cyc <= PEEK_DURATION) return evalPeekCurve(cyc);
+      return { active: true, slide: 0, bend: 0 };
+    }
+    return { active: false, slide: 0, bend: 0 };
+  }
+
+  function triggerHeroPeek() {
+    manualPeekActive = true;
+    manualPeekElapsed = 0;
+    dirtyRender = true;
+    if (activeShot === 'gracz' && !manualOrbit) {
+      transFromPos.copy(camera.position);
+      transFromTarget.copy(controls.target);
+      transFromFov = camera.fov;
+      camTransition = 0;
+    }
+  }
+
   function setShot(name, immediate = false) {
     if (!SHOTS.includes(name)) return;
     activeShot = name;
     manualOrbit = false;
+    if (name !== 'gracz' && name !== 'mojekarty') {
+      manualPeekActive = false;
+    }
     dirtyRender = true;
+    if (name === 'mojekarty') {
+      mojeKartyCycleT = paused ? 1.6 : 0;
+    }
     syncShotButtons();
     if (immediate) {
       camTransition = 1;
       const simState = timeline.getStateAt(simTime);
+      const peekInfo = resolveHeroPeekInfo(simState);
       const aspect = window.innerWidth / Math.max(1, window.innerHeight);
-      const pose = getShotPose(activeShot, simState, aspect, simTime);
+      const isPeek = activeShot === 'mojekarty' || (peekInfo.active && (activeShot === 'gracz' || activeShot === 'rezyser'));
+      const pose = getShotPose(activeShot, simState, aspect, simTime, peekInfo.active);
       camera.fov = pose.fov;
+      camera.near = isPeek ? 0.02 : 0.08;
+      camera.up.set(pose.tiltRoll || 0, 1, 0).normalize();
       camera.updateProjectionMatrix();
       camera.position.copy(pose.pos);
       controls.target.copy(pose.target);
+      controls.minDistance = isPeek ? 0.12 : 0.48;
+      controls.maxPolarAngle = isPeek ? Math.PI * 0.495 : Math.PI * 0.44;
       controls.update();
     } else {
       transFromPos.copy(camera.position);
@@ -374,9 +472,11 @@ function initApp() {
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     const simState = timeline.getStateAt(simTime);
+    const peekInfo = resolveHeroPeekInfo(simState);
     if (!manualOrbit) {
-      const pose = getShotPose(activeShot, simState, camera.aspect, simTime);
+      const pose = getShotPose(activeShot, simState, camera.aspect, simTime, peekInfo.active);
       camera.fov = pose.fov;
+      camera.up.set(pose.tiltRoll || 0, 1, 0).normalize();
       if (activeShot !== 'przelot') {
         camera.position.copy(pose.pos);
         controls.target.copy(pose.target);
@@ -440,19 +540,34 @@ function initApp() {
     });
   }
 
-  // Tap on canvas brings hidden UI back (when not dragging)
+  // Tap on canvas: brings hidden UI back, OR in "Gracz" tapping Hero's cards triggers peek again
   let pointerDownPos = null;
   canvas.addEventListener('pointerdown', (ev) => {
     pointerDownPos = { x: ev.clientX, y: ev.clientY };
   });
   canvas.addEventListener('pointerup', (ev) => {
-    if (!uiHidden || !pointerDownPos) return;
+    if (!pointerDownPos) return;
     const dist = Math.hypot(ev.clientX - pointerDownPos.x, ev.clientY - pointerDownPos.y);
-    if (dist < 10) {
+    pointerDownPos = null;
+    if (dist >= 10) return;
+
+    if (uiHidden) {
       uiHidden = false;
       syncUiVisibility();
+      return;
     }
-    pointerDownPos = null;
+
+    if (activeShot === 'gracz' && !manualPeekActive) {
+      const rect = canvas.getBoundingClientRect();
+      pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointerNdc, camera);
+      const targets = cardsAndChips.heroBendCards.map((c) => c.mesh).filter((m) => m.parent && m.parent.visible);
+      const hits = raycaster.intersectObjects(targets, false);
+      if (hits.length > 0 || (ev.clientY > rect.height * 0.56 && Math.abs(ev.clientX - rect.width * 0.5) < rect.width * 0.34)) {
+        triggerHeroPeek();
+      }
+    }
   });
 
   // Recording ("Nagraj" -> MediaRecorder)
@@ -600,22 +715,42 @@ function initApp() {
   }
 
   function applySimStateToWorld(simState, dtCam) {
+    const heroPeekInfo = resolveHeroPeekInfo(simState);
+    const isPeekCam = activeShot === 'mojekarty' || (heroPeekInfo.active && (activeShot === 'gracz' || activeShot === 'rezyser'));
+
+    // Trigger smooth glide when Gracz or Rezyser enters/exits peek
+    if ((activeShot === 'gracz' || activeShot === 'rezyser') && heroPeekInfo.active !== prevAutoPeekActive) {
+      prevAutoPeekActive = heroPeekInfo.active;
+      if (!manualOrbit) {
+        transFromPos.copy(camera.position);
+        transFromTarget.copy(controls.target);
+        transFromFov = camera.fov;
+        camTransition = 0;
+      }
+    }
+
     // Dealer button position
     const btnPos = SEAT_LAYOUT[simState.hand.buttonSeat].btnPos;
     tableData.dealerButton.position.copy(btnPos);
 
     // Cards & instanced chips
-    cardsAndChips.updateFromState(simState);
+    cardsAndChips.updateFromState(simState, heroPeekInfo.active ? heroPeekInfo.bend : 0, activeShot === 'mojekarty');
 
     // Characters + IK
     for (let i = 0; i < characters.length; i += 1) {
-      characters[i].update(simState, simTime);
+      characters[i].update(simState, simTime, i === 0 ? heroPeekInfo : null);
     }
 
-    // Camera transition / director / fly-around
+    // Camera transition / director / fly-around / peek glide
     if (!manualOrbit) {
-      const pose = getShotPose(activeShot, simState, camera.aspect, simTime);
-      if (activeShot === 'rezyser') {
+      const pose = getShotPose(activeShot, simState, camera.aspect, simTime, heroPeekInfo.active);
+      camera.up.set(pose.tiltRoll || 0, 1, 0).normalize();
+      const targetNear = isPeekCam ? 0.02 : 0.08;
+      if (Math.abs(camera.near - targetNear) > 0.005) {
+        camera.near = targetNear;
+        camera.updateProjectionMatrix();
+      }
+      if (activeShot === 'rezyser' && !heroPeekInfo.active) {
         const cueKey = `${simState.handIndex}:${simState.activeEvent.type}:${simState.activeEvent.street || ''}:${simState.activeEvent.seat ?? ''}`;
         if (cueKey !== lastAutoCueKey) {
           lastAutoCueKey = cueKey;
@@ -643,7 +778,7 @@ function initApp() {
           }
         }
       } else if (camTransition < 1) {
-        camTransition = Math.min(1, camTransition + dtCam * 1.35);
+        camTransition = Math.min(1, camTransition + dtCam * 2.1);
         const e = camTransition * camTransition * (3 - 2 * camTransition);
         camera.position.lerpVectors(transFromPos, pose.pos, e);
         controls.target.lerpVectors(transFromTarget, pose.target, e);
@@ -652,12 +787,19 @@ function initApp() {
       } else {
         camera.position.copy(pose.pos);
         controls.target.copy(pose.target);
+        if (Math.abs(camera.fov - pose.fov) > 0.1) {
+          camera.fov = pose.fov;
+          camera.updateProjectionMatrix();
+        }
       }
     }
 
+    controls.minDistance = isPeekCam ? 0.12 : 0.48;
+    controls.maxPolarAngle = isPeekCam ? Math.PI * 0.495 : Math.PI * 0.44;
     controls.update();
-    // Hard anti-clipping bounds for camera
-    if (camera.position.y < 0.86) camera.position.y = 0.86;
+
+    const minY = isPeekCam ? 0.765 : 0.86;
+    if (camera.position.y < minY) camera.position.y = minY;
     const horizDist = Math.hypot(camera.position.x, camera.position.z);
     if (horizDist > 3.75) {
       const s = 3.75 / horizDist;
@@ -665,14 +807,21 @@ function initApp() {
       camera.position.z *= s;
     }
 
+    // Cheap fake shallow-DoF background blur overlay during peek close-up
+    if (peekDofEl) {
+      peekDofEl.classList.toggle('is-active', isPeekCam && !manualOrbit);
+    }
+
     // Hide hanging lamp when camera is overhead so "Z góry" shot is completely unobstructed
     const camOverhead = camera.position.y > 1.85 && Math.hypot(camera.position.x, camera.position.z) < 1.35;
     tableData.lampGroup.visible = !camOverhead;
 
-    // Hide hero head if camera is inside hero's first-person seat
+    // Hide seated player's head/torso for player-position shots (Gracz, Karty, Moje karty, or close proximity)
     const heroHead = new THREE.Vector3();
     characters[0].getHeadWorldPos(heroHead);
-    characters[0].setHeadVisible(camera.position.distanceTo(heroHead) > 0.36);
+    const playerViewShot = !manualOrbit && (activeShot === 'gracz' || activeShot === 'karty' || activeShot === 'mojekarty' || isPeekCam);
+    characters[0].setHeadVisible(!playerViewShot && camera.position.distanceTo(heroHead) > 0.45);
+    characters[0].setTorsoVisible(!(activeShot === 'mojekarty' || isPeekCam));
 
     if (phasePillEl) {
       const info = phaseLabelPl(simState);
@@ -705,9 +854,27 @@ function initApp() {
 
     if (!paused) {
       simTime += rawDt * SPEEDS[speedIdx];
+      if (activeShot === 'mojekarty') {
+        mojeKartyCycleT += rawDt * SPEEDS[speedIdx];
+      }
       dirtyRender = true;
     } else if (camTransition < 1 || manualOrbit) {
       dirtyRender = true;
+    }
+
+    if (manualPeekActive) {
+      manualPeekElapsed += rawDt * SPEEDS[speedIdx];
+      dirtyRender = true;
+      if (manualPeekElapsed >= PEEK_DURATION) {
+        manualPeekActive = false;
+        manualPeekElapsed = 0;
+        if (activeShot === 'gracz' && !manualOrbit) {
+          transFromPos.copy(camera.position);
+          transFromTarget.copy(controls.target);
+          transFromFov = camera.fov;
+          camTransition = 0;
+        }
+      }
     }
 
     // FPS auto quality tracking
@@ -770,6 +937,10 @@ function initApp() {
       const simState = timeline.getStateAt(simTime);
       applySimStateToWorld(simState, 1);
       renderer.render(scene, camera);
+      return this.state();
+    },
+    triggerPeek() {
+      triggerHeroPeek();
       return this.state();
     },
     setPaused(val) {
