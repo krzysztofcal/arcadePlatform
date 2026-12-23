@@ -287,3 +287,15 @@ test('settled tournament snapshots include the seat awards and personal prize us
     assert.deepEqual(tournament.standings[1], { seatNo: 2, place: 2, sharedPlaces: 1, prizeCh: 210 });
   } finally { unregisterTournamentTable('cup'); }
 });
+
+test('photo status preserves direct Facebook proof semantics for installed clients and adds a separate Auth0 capability', async () => {
+  const { googlePhotoStatus } = await import('../netlify/functions/_shared/profile-google-photo.mjs');
+  const status = await googlePhotoStatus('00000000-0000-4000-8000-000000000001', {
+    env: { GOOGLE_PHOTO_IMPORT_ENABLED: '1', UGC_SAFETY_ENABLED: '1', SUPABASE_URL: 'https://krydukthwdvccggbyjfw.supabase.co' },
+    facebookPhotoEnabled: true,
+    executeSql: async () => [{ facebook_linked: false, auth0_facebook_linked: true }],
+  });
+  assert.equal(status.googleLinked, false);
+  assert.equal(status.photoProvider, null);
+  assert.deepEqual(status.facebook, { linked: false, auth0Linked: true, importEnabled: true, noticeVersion: '2026-12-22-f1' });
+});

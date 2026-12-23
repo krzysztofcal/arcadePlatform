@@ -13,3 +13,6 @@ The following tasks cover the shared implementation.
 - [x] T007 Run the focused Node suites and isolated session tests, including photo proof isolation in tests/profile-google-photo.behavior.test.mjs.
 
 Exact-diff review in the PR, device acceptance, privacy approval and rollout are separate gates in plan.md.
+
+- [x] T008 Keep login and optional photo import separate. Follow
+  [photo tasks](../1646-facebook-photo/tasks.md) for the client and server changes.

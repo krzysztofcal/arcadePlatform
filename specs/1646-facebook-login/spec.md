@@ -32,8 +32,15 @@ email, name, picture or a client-supplied player ID. Never transfer CH or XP.
 
 ## Boundaries
 
-Supabase remains the session and user authority. No server API, WS, database
+Supabase remains the session and user authority. The sign-in transport needs no server API, WS, database
 migration, runtime feature switch, automatic photo import, account conversion,
 live configuration or publication. Keep the existing photo withdrawal path.
 Before release, review the privacy notice and Play Data safety for Meta SDK and
 Auth0. Require owner approval of that work and each release separately.
+
+## Separate avatar choice
+
+The owner added the optional Facebook photo on both clients to #1672. See
+[Facebook photo](../1646-facebook-photo/spec.md) for the additive photo API
+and its existing switch. Sign-in remains independent of this choice. No tenant
+credentials, photo URLs or Graph tokens pass through the native bridge.

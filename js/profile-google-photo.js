@@ -1,9 +1,9 @@
 (function(){
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
-  // #1140 UGC phase D: optional Google profile photo on the Account page. The consent box is never pre-ticked and
-  // is reset on every render; an import needs a fresh tick and the current Google provider token from this same
-  // session. Every request is bound to the signed-in account it was started for.
+  // Photo import needs an explicit choice independent of sign-in. Google and
+  // direct Facebook use session proof. For Auth0 the server checks the linked
+  // identity. Every request stays bound to the account that started it.
   var ENDPOINT = '/.netlify/functions/profile-google-photo';
   var PHOTO_CONSENT_KEY = 'arcade.photoConsent.v1';
   var OFFER_ANSWERED_PREFIX = 'arcade.facebookPhotoOfferAnswered.v1:';
@@ -104,9 +104,14 @@
     sessionTokenProvider = classifyToken(photoToken(session));
   }
 
+  function auth0FacebookPhoto(statusObj){
+    return !!(statusObj && statusObj.facebook && statusObj.facebook.auth0Linked === true);
+  }
+
   function facebookOfferAvailable(statusObj){
-    // Only an existing direct Facebook session on WWW can still prove a new import.
-    return !!(!isApk() && sessionTokenProvider === 'facebook' && statusObj && statusObj.importEnabled !== false && statusObj.facebook && statusObj.facebook.importEnabled === true && statusObj.facebook.linked === true);
+    if (!statusObj || statusObj.importEnabled === false || !statusObj.facebook || statusObj.facebook.importEnabled !== true) return false;
+    return auth0FacebookPhoto(statusObj) ||
+      (!isApk() && sessionTokenProvider === 'facebook' && statusObj.facebook.linked === true);
   }
 
   function googleOfferAvailable(statusObj){
@@ -116,10 +121,7 @@
   function activeProvider(statusObj){
     if (!statusObj) return 'google';
     if (statusObj.photoProvider === 'facebook' || statusObj.photoProvider === 'google') return statusObj.photoProvider;
-    var gOffer = googleOfferAvailable(statusObj);
-    var fOffer = facebookOfferAvailable(statusObj);
-    if (gOffer && fOffer) return sessionTokenProvider === 'facebook' ? 'facebook' : 'google';
-    if (fOffer) return 'facebook';
+    if (facebookOfferAvailable(statusObj)) return 'facebook';
     return 'google';
   }
 
@@ -364,6 +366,10 @@
         : Object.assign({ action: 'import', consent: true, noticeVersion: status && status.noticeVersion },
             status && status.noticeVersion === G4_NOTICE_VERSION ? { scope: G4_SCOPE } : {}));
       var proofMode = options.proof || (isFacebook ? 'facebook' : 'google');
+      if (action === 'import' && isFacebook && auth0FacebookPhoto(status)){
+        importBody.source = 'auth0';
+        proofMode = false;
+      }
       var result = action === 'withdraw'
         ? await request('POST', { action: 'withdraw' }, expectedUser, false)
         : action === 'upgrade-consent'
@@ -773,7 +779,7 @@
   async function maybeOfferFacebookPhoto(){
     var expectedUser = owner;
     var expectedGeneration = generation;
-    if (!expectedUser || isApk() || busy || reading || resolvingOwner) return;
+    if (!expectedUser || busy || reading || resolvingOwner) return;
     if (!status || !statusResolved || status.importEnabled === false) return;
     if (!facebookOfferAvailable(status)) return;
     if (status.consent || status.copyStored || status.photoInUse) return;
@@ -785,7 +791,7 @@
     if (owner !== expectedUser || generation !== expectedGeneration) return;
     noteSessionToken(session, expectedUser);
     // Set only for this account's own session.
-    if (sessionTokenProvider !== 'facebook') return;
+    if (!session || !session.user || session.user.id !== expectedUser || !facebookOfferAvailable(status)) return;
     if (busy || reading || !termsAccepted(expectedUser) || hasOpenDialog() || hasAnsweredOffer(expectedUser)) return;
     openFacebookOfferDialog(expectedUser);
   }
@@ -812,7 +818,7 @@
     if (!current()) return getStatus();
     noteSessionToken(session, expectedUser);
     if (provider === 'facebook') {
-      if (!retryAfterInvalidProof && sessionTokenFor(session, 'facebook')) {
+      if (auth0FacebookPhoto(status) || (!retryAfterInvalidProof && sessionTokenFor(session, 'facebook'))) {
         await run('import', { provider: 'facebook' });
         return getStatus();
       }

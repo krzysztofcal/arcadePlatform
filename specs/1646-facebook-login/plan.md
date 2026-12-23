@@ -63,3 +63,9 @@ test results. No Production or Play operation in this PR.
   Internal before Alpha under separate GO. For rollback disable custom OIDC
   and remove display inputs in the next builds. Do not silently restore legacy
   login or move player data. Already issued sessions follow Supabase policy.
+
+### Optional photo after authentication
+
+After a verified session the separate [photo plan](../1646-facebook-photo/plan.md)
+applies. No extra sign-in scope or native plugin method is required. The server
+binds the photo request to the account, provider, issuer and subject.
