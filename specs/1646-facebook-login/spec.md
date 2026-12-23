@@ -12,7 +12,22 @@ and has its own spec.
 - D2 Stage 2 offers the Facebook photo as an avatar, with consent, like Google (#1277).
 - D3 Terms/Privacy operator details are revisited once the login works, before it reaches players.
 
-## Technical decisions
+## Native Android feasibility test (OWNER, 2026-12-22)
+
+The new target is sign-in through the installed Facebook app. For the prototype only, the
+Stage debug APK of this PR uses Meta `facebook-login:19.1.0` with `NATIVE_ONLY`. No browser,
+WebView or Auth Tab fallback for Facebook. Keep WWW, Google, GitHub and both AABs unchanged.
+The installed Internal build 1.0.24 still uses Auth Tab and is not acceptance of native login.
+
+- Use the same Meta app as Stage WWW. Configure the public Android client token for this prototype only.
+  Never use the app secret. Start the SDK on explicit login, disable automatic events and advertising
+  collection, and drop unused SDK permissions and web components from the merged manifest.
+- Use only a fresh OIDC ID token for Supabase. Missing token on repeat login is a measurable negative
+  result. Discard the result on cancellation or a changed account. Never auto-link by email in the client.
+- Verify returning to the same Stage player after logout, retry and app restart. No live CH actions,
+  changes to Meta or Supabase, public release, Alpha or Production. The OWNER handles device acceptance.
+
+## Technical decisions for the existing releases
 - On/off is the Supabase Facebook provider setting, read from the public `/auth/v1/settings` (AGENTS.md excludes
   authentication from runtime feature switches). A disabled provider rejects sign-ins server-side and hides the button.
 - "Allow users without an email" stays off: a Facebook account without an email cannot sign in this way.
@@ -40,4 +55,4 @@ and has its own spec.
 - SC-002 Before Production: Meta app published, Privacy version naming Facebook live, OWNER GO.
 
 ## Out of scope
-Photo import, Facebook SDK, account unlinking, Production configuration and publishing.
+Photo import, account unlinking, Production configuration and publishing.

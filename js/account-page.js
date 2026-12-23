@@ -1796,7 +1796,10 @@
       var tab = provider !== 'google' && window.MobilePoker && typeof window.MobilePoker.openAuthTab === 'function';
       var message = oauthErrorMessage(provider, code);
       if (tab && code === provider + '_failed' && error.authTabCode) message += ' (' + error.authTabCode + ')';
-      setStatus(message, tab && code === 'auth_cancelled' ? 'info' : 'error');
+      var nativeFacebook = provider === 'facebook' && window.MobilePoker && typeof window.MobilePoker.signInWithFacebook === 'function';
+      if (nativeFacebook && code === 'FB01') message = t('facebookAppRequired', 'Install or enable the Facebook app, or use another sign-in method.');
+      if (nativeFacebook && typeof code === 'string' && /^FB0[1-5]$/.test(code)) message += ' (' + code + ')';
+      setStatus(message, (tab || nativeFacebook) && code === 'auth_cancelled' ? 'info' : 'error');
       setOAuthButtonsBusy(false);
     });
   }
