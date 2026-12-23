@@ -31,3 +31,26 @@ Only deterministic provider and callback tests belong in the repository. Check p
   sign-in rejects without a request or navigation.
 - Rollout: PR → Codex review (≤3 rounds) → OWNER Stage sign-in → merge → Privacy version → Meta app published →
   WWW release → OWNER enables the provider on Production.
+
+## Firebase feasibility check, 2026-12-23
+
+- Compare [Firebase Android sign-in](https://firebase.google.com/docs/auth/android/facebook-login)
+  with [Supabase third-party auth](https://supabase.com/docs/guides/auth/third-party/overview)
+  and [custom OIDC](https://supabase.com/docs/guides/auth/custom-oauth-providers).
+- Pin Auth to the Stage health response. In `scripts/qa/facebook-firebase-spike.mjs`,
+  start a fresh private PostgreSQL cluster and an isolated Auth process. Compare
+  Google and Firebase discovery through the same provider registration API.
+- Exercise the [Auth emulator](https://firebase.google.com/docs/emulator-suite/connect_auth)
+  and the APK's auth-js client. Compare provider IDs, check the session boundary
+  and run a password control through `ws-mint-token.mjs` and `verifyToken()`.
+- Only if direct exchange succeeds, test the native bridge on a Stage device.
+  See [results](research.md), [boundaries](data-model.md),
+  [acceptance](contracts/native-session.md) and [validation](quickstart.md).
+
+### Constitution check for the spike
+
+The opt-in local lab measures compatibility outside the app and CI. It uses
+firebase-tools and a pinned Auth release under an ignored directory. No secrets,
+profile changes, new trust on Stage, migrations, runtime flags, user-facing changes,
+Play build, WS deployment or change to installed clients. The WS server still
+owns play. Only an authenticated user session may authorize the WS check.
