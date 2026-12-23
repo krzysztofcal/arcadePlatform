@@ -14,10 +14,18 @@ THREE_DIR="$TMPDIR/poker3d-deps/node_modules/three" node prototypes/3d-poker/bui
 
 `build.mjs` bundles `prototypes/3d-poker/src/scene.js` into a minified IIFE `prototypes/3d-poker/scene.bundle.js` using the repository's `esbuild` dependency, preserving the MIT license notice in the bundle header.
 
+### Fox Asset Conversion
+
+To regenerate `prototypes/3d-poker/assets/fox/` (`fox.gltf`, `fox.bin`, and external WebP textures cleanly without `blob:` URLs) from `fox_rigged.glb`:
+
+```bash
+node prototypes/3d-poker/convert-fox.mjs [path/to/fox_rigged.glb]
+```
+
 ## Query Parameters & Verification API
 
-- `?shot=<rezyser|gracz|krupier|gora|karty|przelot>&t=<seconds>&ui=0&seed=<int>`
-- `window.__scene3d`: `{ seek(t), state(), setShot(name), setPaused(bool) }`
+- `?shot=<rezyser|gracz|mojekarty|krupier|gora|karty|przelot>&t=<seconds>&ui=0&seed=<int>`
+- `window.__scene3d`: `{ seek(t), state(), setShot(name), triggerPeek(), setPaused(bool) }`
 
 ## Licenses
 

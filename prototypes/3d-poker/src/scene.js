@@ -6,6 +6,7 @@ import { PokerTimeline } from './poker-sim.js';
 import { buildCardRoomAndTable, SEAT_LAYOUT, TABLE_Y } from './table.js';
 import { CardsAndChipsSystem } from './cards-chips.js';
 import { CharacterRig } from './characters.js';
+import { loadSculptedFox } from './sculpted-character.js';
 
 const SHOTS = ['rezyser', 'gracz', 'mojekarty', 'krupier', 'gora', 'karty', 'przelot'];
 const SPEEDS = [0.5, 1, 2];
@@ -48,9 +49,9 @@ function getPeekCameraPose(aspect) {
     };
   }
   return {
-    pos: new THREE.Vector3(-0.056, 0.792, 0.584),
-    target: new THREE.Vector3(0.018, 0.774, 0.390),
-    fov: 35,
+    pos: new THREE.Vector3(-0.052, 0.796, 0.610),
+    target: new THREE.Vector3(0.028, 0.782, 0.392),
+    fov: 39,
     tiltRoll: -0.06
   };
 }
@@ -218,6 +219,7 @@ function initApp() {
   const hudEl = document.getElementById('hud');
   const restoreBtn = document.getElementById('restore-ui-btn');
   const phasePillEl = document.getElementById('phase-pill');
+  const loadingPillEl = document.getElementById('loading-pill');
   const peekDofEl = document.getElementById('peek-dof');
   const labelsLayerEl = document.getElementById('labels-layer');
   const recStatusEl = document.getElementById('rec-status');
@@ -286,13 +288,31 @@ function initApp() {
   warmAccentR.position.set(2.4, 1.85, 2.4);
   scene.add(warmAccentL, warmAccentR);
 
-  // Build world, table, cards/chips, and 6 characters
+  // Build world, table, cards/chips, and 6 characters (seat 0 uses procedural fox until sculpted GLTF finishes loading)
   const tableData = buildCardRoomAndTable(scene);
   const cardsAndChips = new CardsAndChipsSystem(scene, tableData.contactShadowMat);
   const characters = [];
   for (let i = 0; i < 6; i += 1) {
     characters.push(new CharacterRig(i, scene));
   }
+  let sculptedFoxReady = false;
+  let dirtyRender = true;
+  loadSculptedFox(0, scene)
+    .then((sculptedFox) => {
+      const oldFox = characters[0];
+      characters[0] = sculptedFox;
+      if (oldFox && typeof oldFox.dispose === 'function') oldFox.dispose(scene);
+      sculptedFoxReady = true;
+      if (loadingPillEl) loadingPillEl.hidden = true;
+      dirtyRender = true;
+      const st = timeline.getStateAt(simTime);
+      applySimStateToWorld(st, 1);
+      renderer.render(scene, camera);
+    })
+    .catch((err) => {
+      klog('sculpted_fox_fallback', { message: err && err.message ? err.message : 'load_failed' });
+      if (loadingPillEl) loadingPillEl.hidden = true;
+    });
 
   // Floating action label DOM elements (one per player seat 0..4)
   const labelEls = [];
@@ -328,6 +348,7 @@ function initApp() {
   let uiHidden = query.uiHidden;
   let qualityMode = 'auto';
   let resolvedQuality = 'high';
+  let resolvedFurQuality = 'high';
   let camTransition = 1;
   const transFromPos = new THREE.Vector3();
   const transFromTarget = new THREE.Vector3();
@@ -358,10 +379,14 @@ function initApp() {
     const dpr = window.devicePixelRatio || 1;
     if (mode === 'high') {
       resolvedQuality = 'high';
+      resolvedFurQuality = 'high';
     } else if (mode === 'low') {
       resolvedQuality = 'low';
+      resolvedFurQuality = 'low';
     } else {
-      resolvedQuality = lowFpsStreak >= 2 ? 'low' : 'high';
+      // Auto quality lowers shell fur count first (streak >= 1) before reducing DPR & shadows (streak >= 3)
+      resolvedFurQuality = lowFpsStreak >= 1 ? 'low' : 'high';
+      resolvedQuality = lowFpsStreak >= 3 ? 'low' : 'high';
     }
     const maxDpr = resolvedQuality === 'low' ? 1.25 : 2.0;
     renderer.setPixelRatio(Math.min(dpr, maxDpr));
@@ -446,7 +471,9 @@ function initApp() {
       controls.target.copy(pose.target);
       controls.minDistance = isPeek ? 0.12 : 0.48;
       controls.maxPolarAngle = isPeek ? Math.PI * 0.495 : Math.PI * 0.44;
+      suppressControlChange = true;
       controls.update();
+      suppressControlChange = false;
     } else {
       transFromPos.copy(camera.position);
       transFromTarget.copy(controls.target);
@@ -455,15 +482,14 @@ function initApp() {
     }
   }
 
-  let dirtyRender = true;
-
+  let suppressControlChange = false;
   controls.addEventListener('start', () => {
     manualOrbit = true;
     dirtyRender = true;
     syncShotButtons();
   });
   controls.addEventListener('change', () => {
-    dirtyRender = true;
+    if (!suppressControlChange) dirtyRender = true;
   });
 
   function handleResize() {
@@ -483,7 +509,13 @@ function initApp() {
       }
     }
     camera.updateProjectionMatrix();
+    suppressControlChange = true;
     controls.update();
+    suppressControlChange = false;
+    dirtyRender = true;
+    applySimStateToWorld(simState, 1);
+    renderer.render(scene, camera);
+    dirtyRender = false;
   }
   window.addEventListener('resize', handleResize);
 
@@ -796,7 +828,9 @@ function initApp() {
 
     controls.minDistance = isPeekCam ? 0.12 : 0.48;
     controls.maxPolarAngle = isPeekCam ? Math.PI * 0.495 : Math.PI * 0.44;
+    suppressControlChange = true;
     controls.update();
+    suppressControlChange = false;
 
     const minY = isPeekCam ? 0.765 : 0.86;
     if (camera.position.y < minY) camera.position.y = minY;
@@ -819,9 +853,13 @@ function initApp() {
     // Hide seated player's head/torso for player-position shots (Gracz, Karty, Moje karty, or close proximity)
     const heroHead = new THREE.Vector3();
     characters[0].getHeadWorldPos(heroHead);
+    const camDistToHero = camera.position.distanceTo(heroHead);
     const playerViewShot = !manualOrbit && (activeShot === 'gracz' || activeShot === 'karty' || activeShot === 'mojekarty' || isPeekCam);
-    characters[0].setHeadVisible(!playerViewShot && camera.position.distanceTo(heroHead) > 0.45);
+    characters[0].setHeadVisible(!playerViewShot && camDistToHero > 0.45);
     characters[0].setTorsoVisible(!(activeShot === 'mojekarty' || isPeekCam));
+    if (typeof characters[0].setFurQuality === 'function') {
+      characters[0].setFurQuality(resolvedFurQuality, camDistToHero);
+    }
 
     if (phasePillEl) {
       const info = phaseLabelPl(simState);
@@ -858,7 +896,7 @@ function initApp() {
         mojeKartyCycleT += rawDt * SPEEDS[speedIdx];
       }
       dirtyRender = true;
-    } else if (camTransition < 1 || manualOrbit) {
+    } else if (camTransition < 1 || (manualOrbit && controls.update())) {
       dirtyRender = true;
     }
 
@@ -887,7 +925,9 @@ function initApp() {
       if (qualityMode === 'auto' && !paused) {
         if (lastFps < 28) lowFpsStreak += 1;
         else lowFpsStreak = 0;
-        if (lowFpsStreak >= 2 && resolvedQuality !== 'low') {
+        const nextFurQ = lowFpsStreak >= 1 ? 'low' : 'high';
+        const nextRenderQ = lowFpsStreak >= 3 ? 'low' : 'high';
+        if (nextFurQ !== resolvedFurQuality || nextRenderQ !== resolvedQuality) {
           applyQuality('auto');
         }
       }
@@ -929,6 +969,7 @@ function initApp() {
         const simState = timeline.getStateAt(simTime);
         applySimStateToWorld(simState, 1);
         renderer.render(scene, camera);
+        dirtyRender = false;
       }
       return this.state();
     },
@@ -937,6 +978,25 @@ function initApp() {
       const simState = timeline.getStateAt(simTime);
       applySimStateToWorld(simState, 1);
       renderer.render(scene, camera);
+      dirtyRender = false;
+      return this.state();
+    },
+    setView(posArr, targetArr, fovVal) {
+      manualOrbit = true;
+      camTransition = 1;
+      camera.position.set(posArr[0], posArr[1], posArr[2]);
+      controls.target.set(targetArr[0], targetArr[1], targetArr[2]);
+      if (Number.isFinite(fovVal)) {
+        camera.fov = fovVal;
+        camera.updateProjectionMatrix();
+      }
+      suppressControlChange = true;
+      controls.update();
+      suppressControlChange = false;
+      const simState = timeline.getStateAt(simTime);
+      applySimStateToWorld(simState, 1);
+      renderer.render(scene, camera);
+      dirtyRender = false;
       return this.state();
     },
     triggerPeek() {
@@ -962,6 +1022,9 @@ function initApp() {
         shot: activeShot,
         paused,
         quality: resolvedQuality,
+        furQuality: resolvedFurQuality,
+        foxLoaded: sculptedFoxReady,
+        furShells: characters[0].activeShellCount || 0,
         fps: Math.round(lastFps),
         calls: renderer.info.render.calls,
         triangles: renderer.info.render.triangles,

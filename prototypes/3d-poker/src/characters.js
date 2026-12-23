@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { solveTwoBoneIK } from './ik.js';
-import { SEAT_LAYOUT, DECK_POSITION, TABLE_Y } from './table.js';
+import { SEAT_LAYOUT } from './table.js';
+import { createPoseState, computeCharacterPose } from './character-pose.js';
 import {
   createStarryRobeTexture,
   createFurStrandBumpMap,
@@ -993,22 +994,16 @@ export class CharacterRig {
 
     this._tmpShoulderL = new THREE.Vector3();
     this._tmpShoulderR = new THREE.Vector3();
-    this._tmpTargetL = new THREE.Vector3();
-    this._tmpTargetR = new THREE.Vector3();
     this._tmpElbowL = new THREE.Vector3();
     this._tmpElbowR = new THREE.Vector3();
     this._tmpWristL = new THREE.Vector3();
     this._tmpWristR = new THREE.Vector3();
-    this._tmpPoleL = new THREE.Vector3();
-    this._tmpPoleR = new THREE.Vector3();
-    this._tmpHandFwdL = new THREE.Vector3();
-    this._tmpHandFwdR = new THREE.Vector3();
-    this._yAxis = new THREE.Vector3(0, 1, 0);
 
     // At rest: forearms rest gently across the leather rail (elbow ~0.835 -> wrist ~0.772)
     // and open relaxed hands rest flat on the green felt beside cards & stacks!
     this.restLocalL = new THREE.Vector3(0.155, 0.752, 0.42);
     this.restLocalR = new THREE.Vector3(this.seatIndex === 0 ? -0.195 : -0.155, 0.752, 0.42);
+    this.poseState = createPoseState(this.restLocalL, this.restLocalR);
   }
 
   setHeadVisible(visible) {
@@ -1024,8 +1019,10 @@ export class CharacterRig {
     return this.headPivot.getWorldPosition(outVec);
   }
 
-  _toWorldSeat(localVec, outVec) {
-    return outVec.copy(localVec).applyAxisAngle(this._yAxis, this.baseYaw).add(this.root.position);
+  dispose(scene) {
+    scene.remove(this.root, this.leftArm.armMesh, this.leftArm.handGroup, this.rightArm.armMesh, this.rightArm.handGroup);
+    if (this.leftArm.cuffMesh) scene.remove(this.leftArm.cuffMesh);
+    if (this.rightArm.cuffMesh) scene.remove(this.rightArm.cuffMesh);
   }
 
   _updateArmIK(arm, shoulderWorld, targetWorld, poleWorld, handFwdTarget, outElbow, outWrist) {
@@ -1038,156 +1035,46 @@ export class CharacterRig {
   }
 
   update(simState, globalT, heroPeekInfo = null) {
-    const { activeEvent, progress, hand } = simState;
-    const isDealer = Boolean(this.seat.isDealer);
-    const s = this.seatIndex;
-    const phaseOffset = s * 1.17;
+    const pose = computeCharacterPose(
+      this.seatIndex,
+      this.seat,
+      this.baseYaw,
+      this.root.position,
+      simState,
+      globalT,
+      heroPeekInfo,
+      this.poseState
+    );
 
-    const breath = Math.sin(globalT * 2.1 + phaseOffset);
-    this.spinePivot.position.y = 0.50 + breath * 0.004;
-
-    const blinkCycle = (globalT + s * 0.73) % 3.6;
-    const blink = blinkCycle < 0.14 ? Math.sin((blinkCycle / 0.14) * Math.PI) : 0;
+    this.spinePivot.position.y = 0.50 + pose.breath * 0.004;
     for (let i = 0; i < this.lids.length; i += 1) {
-      this.lids[i].rotation.x = -1.42 + blink * 1.45;
+      this.lids[i].rotation.x = -1.42 + pose.blink * 1.45;
     }
 
-    let leanForward = 0.04 + breath * 0.008;
-    let headPitch = 0.04;
-    let headYaw = Math.sin(globalT * 0.85 + phaseOffset) * 0.08;
-    let headRoll = Math.sin(globalT * 0.65 + phaseOffset) * 0.04;
-
-    // Default relaxed open hands resting on the felt beside cards
-    this._toWorldSeat(this.restLocalL, this._tmpTargetL);
-    this._toWorldSeat(this.restLocalR, this._tmpTargetR);
-    this._toWorldSeat(new THREE.Vector3(0.145, 0.750, 0.54), this._tmpHandFwdL);
-    this._toWorldSeat(new THREE.Vector3(-0.145, 0.750, 0.54), this._tmpHandFwdR);
-
-    const isFolded = !isDealer && hand.folded[s] && activeEvent.type !== 'dealHole' && activeEvent.type !== 'shuffle' && activeEvent.type !== 'blind';
-
-    if (isDealer) {
-      if (activeEvent.type === 'shuffle') {
-        leanForward = 0.16;
-        headPitch = 0.24;
-        const w = Math.sin(progress * Math.PI * 4) * 0.05;
-        this._tmpTargetL.set(DECK_POSITION.x - 0.06, TABLE_Y + 0.04 + Math.abs(w) * 0.4, DECK_POSITION.z - 0.02);
-        this._tmpTargetR.set(DECK_POSITION.x + 0.05, TABLE_Y + 0.04 + Math.abs(w) * 0.4, DECK_POSITION.z - 0.02);
-        this._tmpHandFwdL.set(DECK_POSITION.x, TABLE_Y + 0.02, DECK_POSITION.z + 0.08);
-        this._tmpHandFwdR.set(DECK_POSITION.x, TABLE_Y + 0.02, DECK_POSITION.z + 0.08);
-      } else if (activeEvent.type === 'dealHole') {
-        leanForward = 0.16;
-        headPitch = 0.16;
-        const targetSeat = SEAT_LAYOUT[activeEvent.seat];
-        const aim = Math.sin(progress * Math.PI);
-        const dirX = targetSeat.holePos.x - DECK_POSITION.x;
-        const dirZ = targetSeat.holePos.z - DECK_POSITION.z;
-        headYaw = Math.atan2(targetSeat.pos.x, targetSeat.pos.z) * 0.25;
-        this._tmpTargetR.set(
-          DECK_POSITION.x + dirX * aim * 0.28,
-          TABLE_Y + 0.045 + aim * 0.03,
-          DECK_POSITION.z + dirZ * aim * 0.28
-        );
-        this._tmpHandFwdR.copy(targetSeat.holePos);
-      } else if (activeEvent.type === 'dealBoard' || activeEvent.type === 'collect') {
-        leanForward = 0.20;
-        headPitch = 0.22;
-        const reach = Math.sin(progress * Math.PI);
-        this._tmpTargetR.set(-0.08 * (1 - reach), TABLE_Y + 0.05 + reach * 0.04, -0.34 + reach * 0.22);
-        this._tmpHandFwdR.set(0, TABLE_Y, 0.03);
-      } else if (activeEvent.type === 'action' || activeEvent.type === 'blind') {
-        const actorPos = SEAT_LAYOUT[activeEvent.seat].pos;
-        const angToActor = Math.atan2(actorPos.x - this.seat.pos.x, actorPos.z - this.seat.pos.z) - this.baseYaw;
-        headYaw = Math.max(-0.55, Math.min(0.55, angToActor * 0.45));
-      }
-    }
-    if (!isDealer) {
-      if (s === 0 && heroPeekInfo && heroPeekInfo.active) {
-        // Hero close-up peek: left paw relaxes wide left, right paw slides in & bends card corner up
-        const slide = heroPeekInfo.slide;
-        const bend = heroPeekInfo.bend;
-        leanForward = 0.16 * bend;
-        headPitch = 0.24 * bend;
-        this._toWorldSeat(new THREE.Vector3(0.22, 0.750, 0.42), this._tmpTargetL);
-        this._toWorldSeat(new THREE.Vector3(0.22, 0.748, 0.54), this._tmpHandFwdL);
-
-        const wx = 0.140 + (0.064 - 0.140) * slide - 0.002 * bend;
-        const wy = TABLE_Y + 0.015 + 0.032 * bend;
-        const wz = 0.452 - 0.004 * slide - 0.014 * bend;
-        this._tmpTargetR.set(wx, wy, wz);
-        this._tmpHandFwdR.set(0.024, TABLE_Y + 0.012 + 0.042 * bend, 0.390 - 0.008 * bend);
-      } else if (activeEvent.type === 'peek' && !isFolded) {
-        leanForward = 0.18;
-        headPitch = 0.28 * Math.sin(progress * Math.PI);
-        const pLift = Math.sin(progress * Math.PI);
-        const hp = this.seat.holePos;
-        this._tmpTargetL.set(hp.x + 0.06, TABLE_Y + 0.024 + pLift * 0.022, hp.z + 0.04);
-        this._tmpTargetR.set(hp.x - 0.06, TABLE_Y + 0.024 + pLift * 0.022, hp.z + 0.04);
-        this._tmpHandFwdL.set(hp.x, TABLE_Y, hp.z - 0.05);
-        this._tmpHandFwdR.set(hp.x, TABLE_Y, hp.z - 0.05);
-      } else if ((activeEvent.type === 'action' || activeEvent.type === 'blind') && activeEvent.seat === s) {
-        if (activeEvent.action === 'fold') {
-          leanForward = 0.12;
-          headPitch = 0.14;
-          headYaw = Math.sin(progress * Math.PI * 2) * 0.22;
-          this._tmpTargetR.copy(this.seat.holePos).setY(TABLE_Y + 0.025);
-          this._tmpHandFwdR.set(0, TABLE_Y, 0);
-        } else if (activeEvent.action === 'check') {
-          leanForward = 0.14;
-          headPitch = 0.10;
-          const tap = Math.abs(Math.sin(progress * Math.PI * 2));
-          this._tmpTargetR.set(this.seat.holePos.x * 0.92, TABLE_Y + 0.015 + tap * 0.028, this.seat.holePos.z * 0.92);
-        } else {
-          leanForward = 0.18;
-          headPitch = 0.15;
-          const sp = this.seat.stackPos;
-          const bp = this.seat.betPos;
-          const tMove = Math.min(1, progress * 1.4);
-          this._tmpTargetR.set(
-            sp.x + (bp.x - sp.x) * tMove,
-            TABLE_Y + 0.028 + Math.sin(tMove * Math.PI) * 0.035,
-            sp.z + (bp.z - sp.z) * tMove
-          );
-          this._tmpHandFwdR.set(0, TABLE_Y, 0);
-        }
-      } else if ((activeEvent.type === 'action' || activeEvent.type === 'blind') && activeEvent.seat !== s) {
-        const actor = SEAT_LAYOUT[activeEvent.seat];
-        const worldAng = Math.atan2(actor.pos.x - this.seat.pos.x, actor.pos.z - this.seat.pos.z);
-        let rel = worldAng - this.baseYaw;
-        while (rel > Math.PI) rel -= Math.PI * 2;
-        while (rel < -Math.PI) rel += Math.PI * 2;
-        headYaw = Math.max(-0.55, Math.min(0.55, rel * 0.55));
-      } else if (activeEvent.type === 'awardPot') {
-        const isWinner = activeEvent.winners.includes(s);
-        if (isWinner) {
-          const bounce = Math.abs(Math.sin(progress * Math.PI * 3));
-          leanForward = -0.05;
-          headPitch = -0.14;
-          headRoll = Math.sin(progress * Math.PI * 4) * 0.12;
-          this._toWorldSeat(new THREE.Vector3(0.24, 1.06 + bounce * 0.09, 0.10), this._tmpTargetL);
-          this._toWorldSeat(new THREE.Vector3(-0.24, 1.06 + bounce * 0.09, 0.10), this._tmpTargetR);
-          this._toWorldSeat(new THREE.Vector3(0.24, 1.15, 0.25), this._tmpHandFwdL);
-          this._toWorldSeat(new THREE.Vector3(-0.24, 1.15, 0.25), this._tmpHandFwdR);
-        } else {
-          headYaw = Math.sin(progress * Math.PI * 3) * 0.20;
-          headPitch = 0.12;
-        }
-      } else if (isFolded) {
-        leanForward = -0.05;
-        headPitch = 0.08;
-      }
-    }
-
-    this.spinePivot.rotation.set(leanForward, 0, 0);
-    this.headPivot.rotation.set(headPitch, headYaw, headRoll);
+    this.spinePivot.rotation.set(pose.leanForward, 0, 0);
+    this.headPivot.rotation.set(pose.headPitch, pose.headYaw, pose.headRoll);
     this.root.updateMatrixWorld(true);
 
     this._tmpShoulderL.copy(this.leftShoulderLocal).applyMatrix4(this.spinePivot.matrixWorld);
     this._tmpShoulderR.copy(this.rightShoulderLocal).applyMatrix4(this.spinePivot.matrixWorld);
 
-    this._toWorldSeat(new THREE.Vector3(0.24, 0.87, 0.16), this._tmpPoleL);
-    this._toWorldSeat(new THREE.Vector3(-0.24, 0.87, 0.16), this._tmpPoleR);
-
-    this._updateArmIK(this.leftArm, this._tmpShoulderL, this._tmpTargetL, this._tmpPoleL, this._tmpHandFwdL, this._tmpElbowL, this._tmpWristL);
-    this._updateArmIK(this.rightArm, this._tmpShoulderR, this._tmpTargetR, this._tmpPoleR, this._tmpHandFwdR, this._tmpElbowR, this._tmpWristR);
+    this._updateArmIK(
+      this.leftArm,
+      this._tmpShoulderL,
+      pose.targetL,
+      pose.poleL,
+      pose.handFwdL,
+      this._tmpElbowL,
+      this._tmpWristL
+    );
+    this._updateArmIK(
+      this.rightArm,
+      this._tmpShoulderR,
+      pose.targetR,
+      pose.poleR,
+      pose.handFwdR,
+      this._tmpElbowR,
+      this._tmpWristR
+    );
   }
 }
