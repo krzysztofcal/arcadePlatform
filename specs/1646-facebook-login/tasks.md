@@ -11,3 +11,10 @@
 - [x] T009a Extend provider and single-attempt regression tests for Android.
 - [x] T009b Add Facebook to the #1651 Auth Tab and share the safe error and retry path.
 - [ ] T009c Verify on a Google Play Internal build before Alpha (separate OWNER GO).
+
+## Native Firebase spike (#1663)
+
+- [x] T011 Compare Stage Auth version, OIDC discovery and the token grants with synthetic inputs.
+- [x] T012 Check repeat identity, isolation, refresh and WS controls in `scripts/qa/facebook-firebase-spike.mjs` using firebase-tools and disposable local Auth/Postgres.
+- [x] T013 Check normal nonfinancial Stage sign-in, session refresh and WS auth against the existing #1663 Preview.
+- [ ] T014 Blocked on T011. Verify the actual access-token-only login, new and returning profiles, cancel, missing Facebook app, restart and WS on a phone.

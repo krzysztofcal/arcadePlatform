@@ -41,3 +41,22 @@ and has its own spec.
 
 ## Out of scope
 Photo import, Facebook SDK, account unlinking, Production configuration and publishing.
+
+## Stage investigation of native re-login through Firebase (#1663)
+
+The device signed in through the installed Facebook app once. After logout the SDK
+returned no AuthenticationToken (FB03). Determine whether Firebase Authentication
+can restore the original Supabase user without a browser or another long-lived
+Arcade session system. Run the direct integration in isolation first. A blocked
+session exchange is a valid negative result and precludes testing that route on a phone.
+
+- Require a server-verified Facebook subject under the same Meta application.
+  A Firebase UID or a matching email alone must never select an Arcade account.
+- Require an ordinary Supabase Auth session, the same player UUID after five
+  logout/login cycles, refresh and restart, successful WS authentication, a
+  single profile for a new player and isolation between two players.
+- Preserve the no-Facebook-app and cancel flows. No CH operations, JOIN, shared
+  database changes, Production, app distribution or provider configuration changes.
+- The opt-in experiment in `scripts/qa/facebook-firebase-spike.mjs` uses only
+  isolated fixtures with a disposable PostgreSQL cluster, Supabase Auth and
+  firebase-tools. No additional application dependency or CI job.
