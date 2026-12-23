@@ -41,3 +41,18 @@ and has its own spec.
 
 ## Out of scope
 Photo import, Facebook SDK, account unlinking, Production configuration and publishing.
+
+## Native Auth0 experiment, Stage debug APK only (2026-12-23)
+
+The earlier Stage prototype (#1663) failed with FB03 on repeat login when Meta
+omitted its ID token. On the dedicated test branch a signed-out player with the
+Facebook app should reach the same **test** profile twice without a browser or
+another sign-in method. The tester configures the public Meta Client token on
+the device once. Ask for public profile only. Never accept a raw Facebook access
+token as an ID token. A missing app, cancellation, invalid result or service
+failure must leave the player signed out with another attempt possible.
+
+The Stage Meta test app and the Auth0 connection use a separate identity.
+A new test profile is possible. No lookup by name, email or photo, implicit
+transfer of a legacy account or migration of balances. This experiment does
+not change WWW login, Play builds, the database schema or Production.

@@ -8,6 +8,10 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   ANALYTICS_DISABLED_DEFAULTS,
+  buildFullBackupContentXml,
+  buildDataExtractionRulesXml,
+  facebookPrototype,
+  META_DISABLED,
   callbackIntentFilter,
   assertFirebaseConfig,
   buildResources,
@@ -602,6 +606,43 @@ function assertLauncherIcon(dir, channel) {
   assert.equal(readFileSync(path.join(res, 'drawable/poker_launcher_foreground.xml'), 'utf8'), readFileSync(path.join(rootDir, 'mobile/poker/launcher-foreground.xml'), 'utf8'));
   assert.match(readFileSync(path.join(res, 'values/poker_launcher.xml'), 'utf8'), new RegExp(LAUNCHER_BACKGROUND[channel]));
 }
+
+test('Native Facebook SDK is isolated to the prototype Stage APK with tracking and web fallback disabled', () => {
+  const receipt = { sha: 'a'.repeat(40), preview: { netlify: { branch: 'feat/1646-facebook-auth0-stage' } } };
+  assert.equal(facebookPrototype('production', receipt, {}), false);
+  assert.equal(facebookPrototype('stage', receipt, { MOBILE_STAGE_AAB: '1' }), false);
+  assert.equal(facebookPrototype('stage', { preview: { netlify: { branch: 'another' } } }, {}), false);
+  const dir = androidFixture();
+  try {
+    for (const name of ['PokerFacebookPlugin.java', 'FacebookAuth0.java']) {
+      copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
+    }
+    copyFileSync(path.join(rootDir, 'mobile/poker/facebook-stage-setup.xml'), path.join(dir, 'facebook-stage-setup.xml'));
+    writeFileSync(path.join(dir, 'www/build-receipt.json'), JSON.stringify(receipt));
+    const result = runConfigure(dir, 'stage');
+    assert.equal(result.status, 0, result.stderr);
+    const src = path.join(dir, 'android/app/src/main');
+    assert.equal(JSON.parse(readFileSync(path.join(dir, 'capacitor.config.json'), 'utf8')).android.loggingBehavior, 'none');
+    assert.ok(existsSync(path.join(src, 'java/pl/kcswh/arcadepoker/stage/FacebookAuth0.java')));
+    assert.match(readFileSync(path.join(src, 'java/pl/kcswh/arcadepoker/stage/MainActivity.java'), 'utf8'), /registerPlugin\(PokerFacebookPlugin.class\)/);
+    assert.match(readFileSync(path.join(src, 'java/pl/kcswh/arcadepoker/stage/PokerApplication.java'), 'utf8'), /PokerFacebookPlugin.restoreClient\(this\)/);
+    assert.match(readFileSync(path.join(src, 'res/layout/poker_facebook_setup.xml'), 'utf8'), /android:saveEnabled="false"/);
+    for (const xml of [buildFullBackupContentXml(true), buildDataExtractionRulesXml(true)]) {
+      assert.match(xml, /<exclude domain="sharedpref" path="\."/);
+    }
+    const template = readFileSync(path.join(src, 'AndroidManifest.xml'), 'utf8');
+    for (const component of ['FacebookInitProvider', 'CustomTabActivity', 'CustomTabMainActivity']) {
+      assert.match(template, new RegExp(component + '" tools:node="remove"'));
+    }
+    const meta = '<activity android:name="com.facebook.FacebookActivity" android:exported="false" />' +
+      META_DISABLED.map(name => '<meta-data android:name="com.facebook.sdk.' + name + '" android:value="false" />').join('');
+    const manifest = validMerged('stage').replace('</application>', meta + '</application>');
+    verifyMergedDiagnosticsManifest(manifest, 'stage', {});
+    assert.throws(() => verifyMergedDiagnosticsManifest(manifest.replace('AutoLogAppEventsEnabled" android:value="false', 'AutoLogAppEventsEnabled" android:value="true'), 'stage', {}));
+    assert.throws(() => verifyMergedDiagnosticsManifest(manifest + '<activity android:name="com.facebook.CustomTabActivity" />', 'stage', {}));
+    assert.throws(() => verifyMergedDiagnosticsManifest(validMerged('production') + meta, 'production', {}));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test('configure script: Production with Stage config and empty/unknown channels fail before any file write', () => {
   const dir = androidFixture();

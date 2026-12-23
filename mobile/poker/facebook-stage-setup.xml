@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:background="#141E27" android:padding="20dp">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="Facebook · Auth0 Stage" android:textColor="#FFFFFF" android:textStyle="bold" android:textSize="20sp"/>
+    <TextView android:id="@+id/meta_help" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="12dp" android:textColor="#D0DBE3" android:textSize="16sp"/>
+    <EditText android:id="@+id/meta_client" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:hint="Client token" android:minHeight="48dp" android:textColor="#FFFFFF" android:textColorHint="#B9C9D1"
+        android:inputType="textPassword" android:saveEnabled="false" android:importantForAutofill="no"/>
+    <Button android:id="@+id/meta_submit" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:backgroundTint="#30DFA8" android:textColor="#071410"/>
+    <Button android:id="@+id/meta_cancel" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:backgroundTint="#233441" android:textColor="#FFFFFF"/>
+</LinearLayout>

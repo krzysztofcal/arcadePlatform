@@ -305,9 +305,10 @@
     return isProviderEnabled('github');
   }
 
-  // Stage has only a plain browser tab. Facebook in the APK requires the verified Auth Tab return.
+  // Only the experimental Stage APK has the Facebook SDK bridge.
   function supportsFacebookSignIn(){
-    return !window.MobilePoker || typeof window.MobilePoker.openAuthTab === 'function';
+    return !window.MobilePoker || typeof window.MobilePoker.signInWithFacebook === 'function' ||
+      typeof window.MobilePoker.openAuthTab === 'function';
   }
 
   function isFacebookEnabled(){
@@ -432,6 +433,11 @@
 
   function signInWithFacebook(){
     if (!supportsFacebookSignIn()) return Promise.reject(new Error('facebook_unavailable'));
+    if (window.MobilePoker && typeof window.MobilePoker.signInWithFacebook === 'function'){
+      authCallbackError = null;
+      getClient();
+      return window.MobilePoker.signInWithFacebook(isFacebookEnabled);
+    }
     return signInWithProvider('facebook', 'public_profile email');
   }
 

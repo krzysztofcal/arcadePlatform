@@ -11,3 +11,6 @@
 - [x] T009a Extend provider and single-attempt regression tests for Android.
 - [x] T009b Add Facebook to the #1651 Auth Tab and share the safe error and retry path.
 - [ ] T009c Verify on a Google Play Internal build before Alpha (separate OWNER GO).
+- [x] T010 Stage-only Meta SDK, Auth0 native exchange, Supabase custom provider and regression coverage.
+- [ ] T011 Verify the generated Stage APK on a phone, including repeated login and recovery after cancellation.
+- [ ] T012 Decide how to handle existing accounts before any rollout. Keep legacy login unchanged in this experiment.

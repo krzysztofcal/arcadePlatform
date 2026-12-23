@@ -283,10 +283,59 @@
         activeTab = null;
       }
     };
+  }
+
+  // Only the Stage prototype bundles this plugin. Share the callback and sign-out lock.
+  if (bound.channel === 'stage' && cap && cap.Plugins && cap.Plugins.PokerFacebook){
+    window.MobilePoker.signInWithFacebook = async function(allowed){
+      var client = window.supabaseClient;
+      if (activeTab || exchanging || window.location.pathname !== '/account.html' ||
+          !client || !client.auth || typeof client.auth.signInWithIdToken !== 'function' ||
+          !window.SUPABASE_CONFIG || window.SUPABASE_CONFIG.SUPABASE_URL !== config.supabaseUrl){
+        throw new Error('facebook_unavailable');
+      }
+      var attempt = { cancelled: false, exchange: null };
+      activeTab = attempt;
+      var failure = 'facebook_unavailable';
+      function currentIdentity(){
+        return window.SupabaseAuth && window.SupabaseAuth.getIdentity();
+      }
+      async function ensureSignedOut(){
+        var state = await client.auth.getSession();
+        if (attempt.cancelled || window.location.pathname !== '/account.html' || window.supabaseClient !== client ||
+            !state || state.error ||
+            !state.data || state.data.session !== null) throw new Error('auth_cancelled');
+      }
+      try {
+        if (!await allowed()) throw new Error('facebook_unavailable');
+        await ensureSignedOut();
+        var identity = currentIdentity();
+        failure = 'FB02';
+        var credential = await plugin('PokerFacebook').signIn();
+        if (attempt.cancelled) throw new Error('auth_cancelled');
+        if (!credential || typeof credential.auth0IdToken !== 'string' || !credential.auth0IdToken) throw new Error('FB03');
+        await ensureSignedOut();
+        if (attempt.cancelled || identity !== currentIdentity()) throw new Error('auth_cancelled');
+        failure = 'FB05';
+        attempt.exchange = client.auth.signInWithIdToken({ provider: 'custom:auth0-facebook', token: credential.auth0IdToken });
+        var result = await attempt.exchange;
+        if (attempt.cancelled) throw new Error('auth_cancelled');
+        if (!result || result.error || !result.data || !result.data.session ||
+            !result.data.session.user || !result.data.session.user.id) throw new Error('FB05');
+      } catch (error){
+        var code = error && (error.code || error.message);
+        if (attempt.cancelled || code === 'auth_cancelled') throw new Error('auth_cancelled');
+        throw new Error(failure === 'FB02' && typeof code === 'string' && /^FB0[1-46-9]$/.test(code) ? code : failure);
+      } finally {
+        activeTab = null;
+      }
+    };
+  }
+  if (window.MobilePoker.openAuthTab || window.MobilePoker.signInWithFacebook){
     window.MobilePoker.cancelAuthTab = function(){
       if (!activeTab) return;
       activeTab.cancelled = true;
-      // Sign-out waits only for an exchange already sent, never for a browser window.
+      // Sign-out only waits for an exchange already sent.
       if (activeTab.exchange) return activeTab.exchange.catch(function(){});
     };
   }

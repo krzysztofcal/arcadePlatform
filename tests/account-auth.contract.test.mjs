@@ -238,6 +238,26 @@ test('Facebook uses the fixed account page on WWW and stays off in APKs without 
   assert.deepEqual([apk.calls.fetchCount, apk.calls.oauth.length, apk.calls.mobileOAuth.length, apk.calls.navigation.length], [0, 0, 0, 0]);
 });
 
+test('Native Facebook requires enabled Stage provider and cannot fall through to browser OAuth', async () => {
+  let launches = 0;
+  const mobilePoker = {
+    async signInWithFacebook(allowed) {
+      if (!await allowed()) throw new Error('facebook_unavailable');
+      launches++;
+      throw new Error('FB03');
+    },
+  };
+  const disabled = await googleHarness({ facebookEnabled: false, mobilePoker });
+  assert.equal(await disabled.auth.isFacebookEnabled(), false);
+  await assert.rejects(disabled.auth.signInWithFacebook(), /facebook_unavailable/);
+  assert.equal(launches, 0);
+  const { auth, calls } = await googleHarness({ facebookEnabled: true, mobilePoker });
+  assert.equal(await auth.isFacebookEnabled(), true);
+  await assert.rejects(auth.signInWithFacebook(), /FB03/);
+  assert.equal(launches, 1);
+  assert.deepEqual([calls.oauth.length, calls.mobileOAuth.length, calls.navigation.length], [0, 0, 0]);
+});
+
 test('Facebook on Play uses Auth Tab with the original PKCE flow and never opens a plain browser', async () => {
   const redirectTo = 'https://play.kcswh.pl/app/auth/callback';
   const mobilePoker = {
