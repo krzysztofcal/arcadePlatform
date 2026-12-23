@@ -531,3 +531,7 @@ than retrying indefinitely.
 ### 2026-12-23 · Polish poker table texts · Claude Code coordinator
 - Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time 523 s (measured). Accepted with small rework; the text-comparison trap was handled correctly on first pass.
 - Coordinator rework: removed an unrelated offline engine refresh produced by the offline build, reworded 15 Polish texts. Worker tokens reported by the CLI: 566759 excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-23 · Polish offline poker · Claude Code coordinator
+- Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time 589 s (measured). Accepted on first pass; the coordinator verified the refreshed engine with a hand simulation.
+- Worker tokens reported by the CLI: 540305 excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.

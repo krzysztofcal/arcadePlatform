@@ -119,6 +119,7 @@ for (const name of pages) {
   let html = await readFile(path.join(root, name), 'utf8');
   if (name === 'poker/offline/play.html') {
     // Preserve isolated CSP/SRI: local audio adapter only; no auth, online bootstrap, config or network.
+    await copy('poker/offline/i18n.generated.js');
     await copy('poker/offline/avatar-catalog.generated.js');
     await copy('poker/offline/christmas.generated.js');
     await copy('poker/offline/game.generated.js');

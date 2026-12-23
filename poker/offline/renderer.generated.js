@@ -6497,10 +6497,11 @@
     var show = !!session && session.state.phase === 'SETTLED' && session.state.stacks['offline-human'] < 2;
     els.rebuyPanel.hidden = !show;
     if (!show) return;
-    if (els.rebuyTitle) els.rebuyTitle.textContent = 'Out of Offline Chips';
-    if (els.rebuyCopy) els.rebuyCopy.textContent = 'Rebuy uses your Offline Chips. No automatic rebuy.';
-    if (els.rebuyBalance) els.rebuyBalance.textContent = data.wallet + ' Offline Chips · Buy-in ' + session.buyIn;
-    if (els.rebuyBtn) { els.rebuyBtn.disabled = data.wallet < session.buyIn - session.state.stacks['offline-human']; els.rebuyBtn.textContent = 'Rebuy'; }
+    if (els.rebuyTitle) els.rebuyTitle.textContent = t('pokerOffOutOfChips', 'Out of Offline Chips');
+    if (els.rebuyCopy) els.rebuyCopy.textContent = t('pokerOffRebuyCopy', 'Rebuy uses your Offline Chips. No automatic rebuy.');
+    if (els.rebuyBalance) els.rebuyBalance.textContent = tf('pokerOffRebuyBalance', { wallet: data.wallet, buyIn: session.buyIn }, data.wallet + ' Offline Chips · Buy-in ' + session.buyIn);
+    if (els.rebuyBtn) { els.rebuyBtn.disabled = data.wallet < session.buyIn - session.state.stacks['offline-human']; els.rebuyBtn.textContent = t('pokerOffRebuy', 'Rebuy'); }
+    if (els.rebuyLobbyBtn) els.rebuyLobbyBtn.textContent = t('pokerOffLeave', 'Leave');
     if (els.rebuyWatchBtn) els.rebuyWatchBtn.hidden = true;
     if (els.rebuyAccountLink) els.rebuyAccountLink.hidden = true;
   }
@@ -6543,22 +6544,9 @@
     return !isGuestMode && state.mode === 'live' && ownsTableSession() ? state.currentUserId + ':' + state.tableId : null;
   }
 
-  function renderAccountHud(){
-    if (!els.accountHud || !accountHudIdentity || accountHudIdentity !== accountHudContext()) return;
-    if (accountHudLoading){
-      els.accountHud.textContent = t('pokerWalletLoading', 'Wallet: … Offline Chips');
-      return;
-    }
-    var walletText = tf('pokerWalletHud', { amount: lastRenderedWallet == null ? '—' : formatCompactAmount(lastRenderedWallet) }, 'Wallet: {amount} Offline Chips');
-    var pokerText = lastRenderedPoker > 0 ? tf('pokerPokerHud', { amount: formatCompactAmount(lastRenderedPoker) }, ' · Poker: {amount} Offline Chips') : '';
-    els.accountHud.textContent = walletText + pokerText;
-    els.accountHud.title = lastRenderedWallet == null
-      ? t('pokerWalletUnavailableTitle', 'CH account balance unavailable')
-      : t('pokerWalletTitle', 'CH account balance');
-    els.accountHud.setAttribute('aria-label', tf('pokerWalletAria', { text: els.accountHud.textContent }, 'CH account: {text}'));
-  }
+  function renderAccountHud(){return;}
 
-  function syncAccountHud(){if (els.accountHud) { var data = window.PokerOffline.read(); els.accountHud.hidden = false; els.accountHud.textContent = 'OFFLINE · ' + formatNumber(data.wallet) + ' Offline Chips'; els.accountHud.title = 'Device-local Offline Chips'; }}
+  function syncAccountHud(){if (els.accountHud) { var data = window.PokerOffline.read(); els.accountHud.hidden = false; els.accountHud.textContent = tf('pokerOffHud', { amount: formatNumber(data.wallet) }, 'OFFLINE · ' + formatNumber(data.wallet) + ' Offline Chips'); els.accountHud.title = t('pokerOffHudTitle', 'Device-local Offline Chips'); }}
 
   async function refreshAccountHud(){syncAccountHud();}
 
@@ -6593,7 +6581,7 @@
       var pendingExit = inactivityExit && inactivityExit.status === 'pending';
       var errorText = state.errorText === SNAPSHOT_RECOVERY_TIMEOUT_COPY
         ? t('pokerSnapshotRecoveryTimeout', SNAPSHOT_RECOVERY_TIMEOUT_COPY)
-        : (state.errorText || '');
+        : offlineErrorText(state.errorText || '');
       els.errorText.textContent = pendingExit
         ? t('pokerInactivityPending', 'Removal for inactivity pending — finishing and settling the current hand.')
         : errorText;
@@ -6847,7 +6835,7 @@
     }
 
     var accountActionText = isGuestMode
-      ? t('pokerCreateAccountBonus', 'Poker Offline')
+      ? t('pokerOffTitle', 'Poker Offline')
       : t('pokerSignInToJoinTable', 'Sign in to join this table');
     if (els.menuSignIn) {
       els.menuSignIn.hidden = signedIn && !isGuestMode;
@@ -7479,7 +7467,7 @@
           who.appendChild(hand);
         }
         var amount = document.createElement('span');
-        amount.textContent = '+' + formatNumber(winner.amount) + ' Offline Chips';
+        amount.textContent = '+' + formatNumber(winner.amount) + (currentPokerLang() === 'pl' ? '' : ' Offline Chips');
         row.appendChild(who);
         row.appendChild(amount);
         item.appendChild(row);
@@ -8887,6 +8875,36 @@
     startAuthWatch();
   }
 
+  var OFFLINE_ERROR_KEYS = {
+    'This browser cannot safely save Offline play': 'pokerOffErrNoLocks',
+    'Not enough Offline Chips for this buy-in': 'pokerOffErrBuyInFunds',
+    'Not enough Offline Chips for Rebuy': 'pokerOffErrRebuyFunds',
+    'Offline storage is corrupt; reset local offline data to continue': 'pokerOffErrStorageCorrupt',
+    'Unsupported offline storage': 'pokerOffErrStorageUnsupported',
+    'Invalid offline storage session': 'pokerOffErrStorageSession',
+    'Invalid offline storage roster': 'pokerOffErrStorageRoster',
+    'Invalid offline storage clock': 'pokerOffErrStorageClock',
+    'Invalid offline storage bot timer': 'pokerOffErrStorageBotTimer',
+    'Offline session changed in another tab; resume it': 'pokerOffErrSessionChanged',
+    'No offline session': 'pokerOffErrNoSession',
+    'Not your turn': 'pokerOffErrNotYourTurn',
+    'Invalid Offline Chips buy-in': 'pokerOffErrInvalidBuyIn',
+    'Leave the current session before New Game': 'pokerOffErrLeaveFirst',
+    'Offline deal failed': 'pokerOffErrDealFailed',
+    'Hand is not settled': 'pokerOffErrNotSettled',
+    'Rebuy or Leave to continue': 'pokerOffErrRebuyOrLeave',
+    'Offline rollover failed': 'pokerOffErrRolloverFailed',
+    'Offline hand cannot finish': 'pokerOffErrHandUnfinished',
+    'Offline hand did not settle': 'pokerOffErrHandNotSettled',
+    'Rebuy requires settled hand': 'pokerOffErrRebuySettled',
+    'Offline confirmation unavailable': 'pokerOffErrConfirmUnavailable',
+    'Unavailable offline': 'pokerOffErrUnavailable'
+  };
+  function offlineErrorText(message){
+    if (!message) return '';
+    var key = Object.prototype.hasOwnProperty.call(OFFLINE_ERROR_KEYS, message) ? OFFLINE_ERROR_KEYS[message] : '';
+    return key ? t(key, message) : message;
+  }
   function prepareOfflineFrame(themeReady){
     return themeReady.then(function(){
       render();
@@ -8940,7 +8958,7 @@
       animateCardDiff(previousVisual, nextVisual, frame);
       [els.menuSignIn, els.joinBtn].forEach(function(el){ if(el) el.hidden = true; });
     }, handleTableReaction, function(){ resetQueuedPreactionState(); renderControls(); }, function(){ return prepareOfflineFrame(themeReady); });
-    } catch(error) { if(error.code === 'OFFLINE_STORAGE_INVALID'){window.location.replace('/poker/index.html');return;} document.getElementById('offlineError').textContent = error.message; }
+    } catch(error) { if(error.code === 'OFFLINE_STORAGE_INVALID'){window.location.replace('/poker/index.html');return;} document.getElementById('offlineError').textContent = offlineErrorText(error && error.message ? error.message : ''); }
   }
 
   window.__PokerV2 = {
