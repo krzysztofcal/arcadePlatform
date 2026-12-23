@@ -315,6 +315,8 @@
   var accountHudIdentity = null;
   var accountHudGeneration = 0;
   var lastRenderedWallet = null;
+  var lastRenderedPoker = null;
+  var accountHudLoading = false;
   var renderedSeatBetAnchors = {};
   var renderedSeatStackAnchors = {};
   var seatCommittedByUserId = {};
@@ -650,12 +652,33 @@
     }
     var title = document.createElement('strong');
     title.className = 'poker-celebration__title';
-    title.textContent = selection.kind === 'hand' ? selection.title : selection.kind === 'royal' ? 'ROYAL FLUSH' : selection.kind === 'pot' ? 'MONSTER POT' : 'WIN STREAK ×' + (Number.isSafeInteger(selection.count) ? selection.count : 5);
+    var streakCount = Number.isSafeInteger(selection.count) ? selection.count : 5;
+    if (demo){
+      title.textContent = selection.kind === 'hand' ? selection.title : selection.kind === 'royal' ? 'ROYAL FLUSH' : selection.kind === 'pot' ? 'MONSTER POT' : 'WIN STREAK ×' + streakCount;
+    } else {
+      var handTitleMap = {
+        STRAIGHT: ['pokerHandStraight', 'STRAIGHT'],
+        FLUSH: ['pokerHandFlush', 'FLUSH'],
+        'FULL HOUSE': ['pokerHandFullHouse', 'FULL HOUSE'],
+        'FOUR OF A KIND': ['pokerHandQuads', 'FOUR OF A KIND'],
+        'STRAIGHT FLUSH': ['pokerHandStraightFlush', 'STRAIGHT FLUSH'],
+        'ROYAL FLUSH': ['pokerHandRoyalFlush', 'ROYAL FLUSH']
+      };
+      if (selection.kind === 'hand' && handTitleMap[selection.title]){
+        title.textContent = t(handTitleMap[selection.title][0], handTitleMap[selection.title][1]).toUpperCase();
+      } else if (selection.kind === 'royal'){
+        title.textContent = t('pokerHandRoyalFlush', 'ROYAL FLUSH').toUpperCase();
+      } else if (selection.kind === 'pot'){
+        title.textContent = t('pokerCelebrationMonsterPot', 'MONSTER POT');
+      } else {
+        title.textContent = tf('pokerCelebrationWinStreak', { count: streakCount }, 'WIN STREAK ×{count}');
+      }
+    }
     var caption = document.createElement('span');
     caption.className = 'poker-celebration__caption';
     caption.textContent = demo
       ? selection.kind === 'pot' ? 'DEMO · ' + formatNumber(Number.isSafeInteger(selection.amount) ? selection.amount : 1250) + ' Offline Chips' : 'PREVIEW · VISUAL DEMO'
-      : selection.kind === 'pot' ? tf('pokerCelebrationWinAmount', { amount: formatNumber(selection.amount) }, 'WIN {amount} Offline Chips') : 'EXCEPTIONAL HAND';
+      : selection.kind === 'pot' ? tf('pokerCelebrationWinAmount', { amount: formatNumber(selection.amount) }, 'WIN {amount} Offline Chips') : t('pokerCelebrationExceptionalHand', 'EXCEPTIONAL HAND');
     art.appendChild(hero);
     art.appendChild(title);
     art.appendChild(caption);
@@ -809,11 +832,13 @@
     els.closedTableModal.hidden = !active;
     if (!active) return;
     els.closedTableTitle.textContent = inactivityExit && inactivityExit.status === 'removed'
-      ? (inactivityExit.isSinglePlayer ? 'Game ended due to inactivity' : 'Removed for inactivity')
-      : 'This table has ended. Returning to lobby in 5 seconds…';
+      ? (inactivityExit.isSinglePlayer
+        ? t('pokerInactivitySingleEnded', 'Game ended due to inactivity')
+        : t('pokerInactivityRemoved', 'Removed for inactivity'))
+      : t('pokerClosedTableEnded', 'This table has ended. Returning to lobby in 5 seconds…');
     els.closedTableCountdown.textContent = closedTableRedirectRemaining === CLOSED_TABLE_REDIRECT_SECONDS
-      ? 'Returning to lobby in 5 seconds…'
-      : ('Returning to lobby in ' + closedTableRedirectRemaining + '…');
+      ? t('pokerClosedTableCountdownInitial', 'Returning to lobby in 5 seconds…')
+      : tf('pokerClosedTableCountdown', { seconds: closedTableRedirectRemaining }, 'Returning to lobby in {seconds}…');
   }
 
   function cancelClosedTableRedirect(){
@@ -1023,7 +1048,7 @@
 
   function renderSocialPreferences(){
     if (els.celebrationsPreference) els.celebrationsPreference.checked = socialPreferences.celebrationsEnabled;
-    if (els.celebrationsPreferenceLabel) els.celebrationsPreferenceLabel.textContent = document.documentElement && document.documentElement.lang === 'pl' ? 'Animacje celebracyjne' : 'Celebration animations';
+    if (els.celebrationsPreferenceLabel) els.celebrationsPreferenceLabel.textContent = t('pokerCelebrationsLabel', currentPokerLang() === 'pl' ? 'Animacje celebracyjne' : 'Celebration animations');
     if (els.reactionBubblesPreference) els.reactionBubblesPreference.checked = socialPreferences.reactionBubblesEnabled;
     if (els.reactionHistoryPreference) els.reactionHistoryPreference.checked = socialPreferences.reactionHistoryEnabled;
     if (els.botReactionsPreference) els.botReactionsPreference.checked = socialPreferences.botReactionsEnabled;
@@ -1055,13 +1080,13 @@
     var buyIn = currentTableBuyIn();
     if (els.autoRebuyPreferenceLabel){
       els.autoRebuyPreferenceLabel.textContent = buyIn == null
-        ? 'Auto rebuy at the table buy-in when out of chips'
-        : 'Auto rebuy ' + formatNumber(buyIn) + ' Offline Chips when out of chips';
+        ? t('pokerAutoRebuyDefaultLabel', 'Auto rebuy at the table buy-in when out of chips')
+        : tf('pokerAutoRebuyAmountLabel', { amount: formatNumber(buyIn) }, 'Auto rebuy {amount} Offline Chips when out of chips');
     }
     if (els.autoRebuyPreferenceHint){
       els.autoRebuyPreferenceHint.textContent = buyIn == null
-        ? 'Auto rebuy becomes available once this table reports its authoritative buy-in.'
-        : 'Automatically uses ' + formatNumber(buyIn) + ' Offline Chips from your account each time you run out of chips.';
+        ? t('pokerAutoRebuyUnavailableHint', 'Auto rebuy becomes available once this table reports its authoritative buy-in.')
+        : tf('pokerAutoRebuyAmountHint', { amount: formatNumber(buyIn) }, 'Automatically uses {amount} Offline Chips from your account each time you run out of chips.');
     }
   }
 
@@ -1108,8 +1133,11 @@
 
   function renderAutoRebuyConfirmationCopy(buyIn){
     if (!els.autoRebuyConfirmCopy) return;
-    els.autoRebuyConfirmCopy.textContent = 'Auto rebuy will use ' + formatNumber(buyIn)
-      + ' Offline Chips from your account each time you run out of chips. You can disable it later.';
+    els.autoRebuyConfirmCopy.textContent = tf(
+      'pokerAutoRebuyConfirmAmount',
+      { amount: formatNumber(buyIn) },
+      'Auto rebuy will use {amount} Offline Chips from your account each time you run out of chips. You can disable it later.'
+    );
   }
 
   function closeAutoRebuyConfirm(restoreFocus){
@@ -1250,6 +1278,15 @@
     return output;
   }
 
+  function polishPluralKey(count, oneKey, fewKey, manyKey){
+    var n = Math.abs(Math.trunc(Number(count) || 0));
+    if (n === 1) return oneKey;
+    var mod10 = n % 10;
+    var mod100 = n % 100;
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return fewKey;
+    return manyKey;
+  }
+
   function getAccessToken(){
     var bridge = window.SupabaseAuthBridge;
     if (!bridge || typeof bridge.getAccessToken !== 'function') return Promise.resolve(null);
@@ -1271,25 +1308,26 @@
     if (alreadyUnlocked){
       if (viewOnly){
         return Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0
-          ? 'View only: ' + formatNumber(tableBuyIn) + ' Offline Chips tables are unlocked but not available at your progression level.'
-          : 'View only: this table tier is unlocked but not available at your progression level.';
+          ? tf('pokerViewOnlyTierUnlockedAmount', { amount: formatNumber(tableBuyIn) }, 'View only: {amount} Offline Chips tables are unlocked but not available at your progression level.')
+          : t('pokerViewOnlyTierUnlockedGeneric', 'View only: this table tier is unlocked but not available at your progression level.');
       }
       return Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0
-        ? formatNumber(tableBuyIn) + ' Offline Chips tables are unlocked but not currently available at your progression level.'
-        : 'This table tier is unlocked but not currently available at your progression level.';
+        ? tf('pokerTierUnlockedAmount', { amount: formatNumber(tableBuyIn) }, '{amount} Offline Chips tables are unlocked but not currently available at your progression level.')
+        : t('pokerTierUnlockedGeneric', 'This table tier is unlocked but not currently available at your progression level.');
     }
     if (Number.isSafeInteger(requiredBankroll) && requiredBankroll > 0){
       if (viewOnly){
         return Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0
-          ? 'View only: you need at least ' + formatNumber(requiredBankroll) + ' Offline Chips to unlock ' + formatNumber(tableBuyIn) + ' Offline Chips tables.'
-          : 'View only: you need at least ' + formatNumber(requiredBankroll) + ' Offline Chips to unlock this table tier.';
+          ? tf('pokerViewOnlyNeedBankrollAmount', { required: formatNumber(requiredBankroll), buyIn: formatNumber(tableBuyIn) }, 'View only: you need at least {required} Offline Chips to unlock {buyIn} Offline Chips tables.')
+          : tf('pokerViewOnlyNeedBankrollGeneric', { required: formatNumber(requiredBankroll) }, 'View only: you need at least {required} Offline Chips to unlock this table tier.');
       }
-      var tierLabel = Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0 ? (' to unlock ' + formatNumber(tableBuyIn) + ' Offline Chips tables') : '';
-      return 'You need at least ' + formatNumber(requiredBankroll) + ' Offline Chips' + tierLabel + '.';
+      return Number.isSafeInteger(tableBuyIn) && tableBuyIn > 0
+        ? tf('pokerNeedBankrollAmount', { required: formatNumber(requiredBankroll), buyIn: formatNumber(tableBuyIn) }, 'You need at least {required} Offline Chips to unlock {buyIn} Offline Chips tables.')
+        : tf('pokerNeedBankrollGeneric', { required: formatNumber(requiredBankroll) }, 'You need at least {required} Offline Chips.');
     }
     return viewOnly
-      ? "View only: this table's buy-in tier is not available for your current bankroll."
-      : 'This table tier is locked for your current bankroll.';
+      ? t('pokerViewOnlyTierLocked', "View only: this table's buy-in tier is not available for your current bankroll.")
+      : t('pokerTierLockedBankroll', 'This table tier is locked for your current bankroll.');
   }
 
   function buildViewOnlyAccessState(access, context){
@@ -1323,7 +1361,7 @@
     if (!viewState.reason || viewState.reason === 'buy_in_tier_locked'){
       return formatTierLockedMessage(viewState, true);
     }
-    return 'View only: this table is not available to join with your current account access.';
+    return t('pokerViewOnlyAccountAccess', 'View only: this table is not available to join with your current account access.');
   }
 
   function fetchTableAccess(token){
@@ -1359,11 +1397,11 @@
 
   function tableAccessDeniedMessage(access){
     if (access && access.reason === 'single_player_participation_ended') return joinErrorMessage({ code: access.reason });
-    if (access && access.reason === 'table_not_found') return 'This table is no longer available. Return to the lobby.';
-    if (access && access.reason === 'table_closed') return 'This table is closed. Return to the lobby.';
-    if (access && access.reason === 'table_not_open') return 'This table is not available. Return to the lobby.';
-    if (access && access.reason === 'invalid_table_economy') return 'This table has an invalid buy-in and blinds configuration.';
-    return 'This table tier is not available for your current bankroll.';
+    if (access && access.reason === 'table_not_found') return t('pokerAccessTableNotFound', 'This table is no longer available. Return to the lobby.');
+    if (access && access.reason === 'table_closed') return t('pokerAccessTableClosed', 'This table is closed. Return to the lobby.');
+    if (access && access.reason === 'table_not_open') return t('pokerAccessTableNotOpen', 'This table is not available. Return to the lobby.');
+    if (access && access.reason === 'invalid_table_economy') return t('pokerAccessInvalidEconomy', 'This table has an invalid buy-in and blinds configuration.');
+    return t('pokerAccessTierUnavailable', 'This table tier is not available for your current bankroll.');
   }
 
   function preflightAuthenticatedLiveMode(token, preflightGeneration){
@@ -1410,7 +1448,7 @@
       viewOnlyAccess = null;
       klog('poker_table_access_preflight_failed', { code: error && (error.message || error.code) ? (error.message || error.code) : 'unknown' });
       state.statusText = LIVE_STATUS_COPY.error;
-      setError('This table is not available. Return to the lobby.');
+      setError(t('pokerAccessTableNotOpen', 'This table is not available. Return to the lobby.'));
       markBootReady();
       render();
       return false;
@@ -1764,7 +1802,7 @@
   function supporterBadgeLabel(tier){
     var entry = hasOwn(SUPPORTER_BADGE_TIERS, tier) ? SUPPORTER_BADGE_TIERS[tier] : null;
     if (!entry) return '';
-    var lang = document.documentElement && document.documentElement.lang === 'pl' ? 'pl' : 'en';
+    var lang = currentPokerLang();
     return entry[lang] || entry.en;
   }
 
@@ -3277,8 +3315,8 @@
       if (els.rebuyAccountLink) els.rebuyAccountLink.hidden = code !== 'insufficient_chips';
       setError(code === 'insufficient_chips'
         ? (currentTableBuyIn() == null
-          ? 'Not enough Offline Chips for this table buy-in'
-          : 'Not enough Offline Chips for a ' + formatNumber(currentTableBuyIn()) + ' Offline Chips buy-in')
+          ? t('pokerErrRebuyNoChipsGeneric', 'Not enough Offline Chips for this table buy-in')
+          : tf('pokerErrRebuyNoChipsAmount', { amount: formatNumber(currentTableBuyIn()) }, 'Not enough Offline Chips for a {amount} Offline Chips buy-in'))
         : code);
       render();
       return null;
@@ -3537,7 +3575,9 @@
     var visible = live && socialPreferences.reactionHistoryEnabled;
     if (els.reactionHistory) els.reactionHistory.hidden = !visible;
     if (els.reactionHistoryToggle){
-      els.reactionHistoryToggle.setAttribute('aria-label', 'Reaction history, ' + reactionHistoryEntries.length + ' messages');
+      var historyCount = reactionHistoryEntries.length;
+      var historyAriaKey = polishPluralKey(historyCount, 'pokerReactionHistoryAriaOne', 'pokerReactionHistoryAriaFew', 'pokerReactionHistoryAriaMany');
+      els.reactionHistoryToggle.setAttribute('aria-label', tf(historyAriaKey, { count: historyCount }, 'Reaction history, ' + historyCount + ' messages'));
       els.reactionHistoryToggle.setAttribute('aria-expanded', live && reactionHistoryPanelOpen ? 'true' : 'false');
     }
     if (els.reactionHistoryCount) els.reactionHistoryCount.textContent = String(reactionHistoryEntries.length);
@@ -3547,7 +3587,7 @@
     if (!reactionHistoryEntries.length){
       var empty = document.createElement('div');
       empty.className = 'poker-reaction-history__empty';
-      empty.textContent = 'No reactions yet';
+      empty.textContent = t('pokerReactionHistoryEmpty', 'No reactions yet');
       els.reactionHistoryList.appendChild(empty);
       return;
     }
@@ -3562,11 +3602,11 @@
       nickname.className = 'poker-reaction-history__nickname';
       nickname.textContent = item.senderDisplayName;
       nickname.title = item.senderDisplayName;
-      nickname.setAttribute('aria-label', 'Player nickname: ' + item.senderDisplayName);
+      nickname.setAttribute('aria-label', tf('pokerReactionNicknameAria', { name: item.senderDisplayName }, 'Player nickname: {name}'));
       var seat = document.createElement('span');
       seat.className = 'poker-reaction-history__seat';
       seat.textContent = 'S' + item.senderSeatNo;
-      seat.setAttribute('aria-label', 'Seat ' + item.senderSeatNo);
+      seat.setAttribute('aria-label', tf('pokerSeatNumber', { seat: item.senderSeatNo }, 'Seat {seat}'));
       var separator = document.createElement('span');
       separator.className = 'poker-reaction-history__separator';
       separator.textContent = '·';
@@ -4099,14 +4139,14 @@
 
 
   function getDisplayName(seat){
-    if (!seat) return 'Open seat';
-    if (isCurrentUserSeat(seat)) return state.currentUserId === 'waiting-self' ? t('sitgoYou', 'You') : 'You';
-    return seat.displayName || (seat.isBot ? 'Bot' : shortId(seat.userId)) || 'Player';
+    if (!seat) return t('pokerOpenSeatLabel', 'Open seat');
+    if (isCurrentUserSeat(seat)) return t('sitgoYou', 'You');
+    return seat.displayName || (seat.isBot ? 'Bot' : shortId(seat.userId)) || t('sitgoPlayer', 'Player');
   }
 
   function getPublicDisplayName(seat){
-    if (!seat) return 'Player';
-    return seat.displayName || (seat.isBot ? 'Bot' : shortId(seat.userId)) || 'Player';
+    if (!seat) return t('sitgoPlayer', 'Player');
+    return seat.displayName || (seat.isBot ? 'Bot' : shortId(seat.userId)) || t('sitgoPlayer', 'Player');
   }
 
   var tablePhotoContext = null;
@@ -5893,7 +5933,7 @@
       button.hidden = false; button.disabled = giftPending;
       button.setAttribute('aria-expanded', String(!!open));
       picker.hidden = !open;
-      picker.firstChild.textContent = (document.documentElement.lang === 'pl' ? 'Prezent dla: ' : 'Gift for: ') + getDisplayName(seat) + ' · S' + seat.seatNo;
+      picker.firstChild.textContent = tf('pokerGiftFor', { name: getDisplayName(seat), seat: seat.seatNo }, (currentPokerLang() === 'pl' ? 'Prezent dla: ' : 'Gift for: ') + getDisplayName(seat) + ' · S' + seat.seatNo);
       Array.prototype.forEach.call(picker.querySelectorAll('button'), function(choice){ choice.disabled = giftPending; });
     });
     if (!available) quickGiftTarget = null;
@@ -6012,7 +6052,7 @@
       avatar.setAttribute('data-poker-avatar-center', '');
       avatar.dataset.userId = seat && seat.userId || '';
       if (seat && !reuseAvatar) renderSeatAvatar(avatar, seat);
-      else if (!seat) { avatar.classList.add('poker-seat-avatar--open'); avatar.textContent = 'OPEN'; }
+      else if (!seat) { avatar.classList.add('poker-seat-avatar--open'); avatar.textContent = t('pokerSeatOpenBadge', 'OPEN'); }
       if (seat && Number.isInteger(seat.seatNo)) renderedSeatAvatars[seat.seatNo] = avatar;
       if (seat) attachTablePhoto(avatar, seat);
       if (reuseAvatar){
@@ -6053,8 +6093,8 @@
         autoRebuyIndicator = document.createElement('span');
         autoRebuyIndicator.className = 'poker-auto-rebuy-indicator';
         autoRebuyIndicator.textContent = '↻';
-        autoRebuyIndicator.setAttribute('aria-label', 'Auto rebuy enabled');
-        autoRebuyIndicator.setAttribute('title', 'Auto rebuy enabled');
+        autoRebuyIndicator.setAttribute('aria-label', t('pokerAutoRebuyEnabled', 'Auto rebuy enabled'));
+        autoRebuyIndicator.setAttribute('title', t('pokerAutoRebuyEnabled', 'Auto rebuy enabled'));
       }
 
       var autoRebuyAvatarToast = null;
@@ -6063,7 +6103,7 @@
         autoRebuyAvatarToast.className = 'poker-auto-rebuy-toast poker-auto-rebuy-toast--avatar';
         autoRebuyAvatarToast.setAttribute('role', 'status');
         autoRebuyAvatarToast.setAttribute('aria-live', 'polite');
-        autoRebuyAvatarToast.textContent = 'Auto rebuy: +' + formatNumber(autoRebuyFeedbackState.buyIn) + ' Offline Chips';
+        autoRebuyAvatarToast.textContent = tf('pokerAutoRebuyAddedToast', { amount: formatNumber(autoRebuyFeedbackState.buyIn) }, 'Auto rebuy: +{amount} Offline Chips');
       }
 
       var seatNumber = null;
@@ -6071,7 +6111,7 @@
         seatNumber = document.createElement('span');
         seatNumber.className = 'poker-seat-number';
         seatNumber.textContent = 'S' + seat.seatNo;
-        seatNumber.setAttribute('aria-label', 'Seat ' + seat.seatNo);
+        seatNumber.setAttribute('aria-label', tf('pokerSeatNumber', { seat: seat.seatNo }, 'Seat {seat}'));
       }
 
       var cards = document.createElement('div');
@@ -6080,7 +6120,8 @@
         var heldCards = getOpponentHeldCardCount(seat, state.handId, state.betThisRoundByUserId);
         var revealCards = getSeatRevealCards(seat);
         var visibleCount = revealCards ? 2 : heldCards;
-        cards.setAttribute('aria-label', revealCards ? 'Revealed cards' : visibleCount + ' cards held');
+        var heldCardsAriaKey = polishPluralKey(visibleCount, 'pokerCardsHeldOneAria', 'pokerCardsHeldFewAria', 'pokerCardsHeldManyAria');
+        cards.setAttribute('aria-label', revealCards ? t('pokerCardsRevealedAria', 'Revealed cards') : tf(heldCardsAriaKey, { count: visibleCount }, visibleCount + ' cards held'));
         for (var cardIndex = 0; cardIndex < visibleCount; cardIndex++){
           cards.appendChild(createCard(revealCards ? revealCards[cardIndex] : null));
         }
@@ -6088,7 +6129,7 @@
 
       var name = document.createElement('div');
       name.className = 'poker-seat-name';
-      name.textContent = seat ? getDisplayName(seat) : (state.currentUserId === 'waiting-self' ? t('sitgoOpenSeat', 'Open') : 'Seat ' + String(i + offset));
+      name.textContent = seat ? getDisplayName(seat) : (state.currentUserId === 'waiting-self' ? t('sitgoOpenSeat', 'Open') : tf('pokerSeatNumber', { seat: i + offset }, 'Seat {seat}'));
 
       placeSeatNode(avatar,hud,hud.config.avatar,hud.avatarSize,hud.avatarSize);
       hud.portrait.appendChild(avatar);
@@ -6140,7 +6181,7 @@
       if (seat && !visibleAction && (waitingNextHand || seat.status === 'OUT_OF_CHIPS')){
         var status = document.createElement('div');
         status.className = 'poker-seat-status';
-        status.textContent = waitingNextHand ? 'NEXT HAND' : 'OUT OF CHIPS';
+        status.textContent = waitingNextHand ? t('pokerSeatNextHand', 'NEXT HAND') : t('pokerSeatOutOfChips', 'OUT OF CHIPS');
         placeSeatNode(status,{origin:[0,0]},hud.action,64,12);
         transientSeat.appendChild(status);
       }
@@ -6328,8 +6369,8 @@
       button.type = 'button';
       button.className = 'poker-seat-target-reaction';
       button.textContent = '👍';
-      button.setAttribute('aria-label', 'Send Nice hand');
-      button.title = 'Send Nice hand';
+      button.setAttribute('aria-label', t('pokerSendNiceHandAria', 'Send Nice hand'));
+      button.title = t('pokerSendNiceHandAria', 'Send Nice hand');
       button.disabled = pendingTargetedReactionOfferKeys.has(targetedReactionOfferKey(offer.handId, offer.targetSeatNo));
       button.addEventListener('click', function(event){
         if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
@@ -6441,9 +6482,13 @@
   // Both views use the same owner- and generation-checked wallet read.
   function renderRebuyBalance(){
     if (!els.rebuyBalance || !els.rebuyPanel || els.rebuyPanel.hidden || isGuestMode) return;
-    var buyInLabel = currentTableBuyIn() == null ? 'table buy-in unavailable' : 'Buy-in: ' + formatNumber(currentTableBuyIn()) + ' Offline Chips';
+    var buyInLabel = currentTableBuyIn() == null
+      ? t('pokerTableBuyInUnavailable', 'table buy-in unavailable')
+      : tf('pokerBuyInLabel', { amount: formatNumber(currentTableBuyIn()) }, 'Buy-in: {amount} Offline Chips');
     var wallet = accountHudIdentity && accountHudIdentity === accountHudContext() ? lastRenderedWallet : null;
-    els.rebuyBalance.textContent = wallet == null ? buyInLabel : 'Balance: ' + formatNumber(wallet) + ' Offline Chips · ' + buyInLabel;
+    els.rebuyBalance.textContent = wallet == null
+      ? buyInLabel
+      : tf('pokerBalanceLine', { wallet: formatNumber(wallet), buyInLabel: buyInLabel }, 'Balance: {wallet} Offline Chips · {buyInLabel}');
   }
 
   function renderRebuyPanel(){
@@ -6498,6 +6543,21 @@
     return !isGuestMode && state.mode === 'live' && ownsTableSession() ? state.currentUserId + ':' + state.tableId : null;
   }
 
+  function renderAccountHud(){
+    if (!els.accountHud || !accountHudIdentity || accountHudIdentity !== accountHudContext()) return;
+    if (accountHudLoading){
+      els.accountHud.textContent = t('pokerWalletLoading', 'Wallet: … Offline Chips');
+      return;
+    }
+    var walletText = tf('pokerWalletHud', { amount: lastRenderedWallet == null ? '—' : formatCompactAmount(lastRenderedWallet) }, 'Wallet: {amount} Offline Chips');
+    var pokerText = lastRenderedPoker > 0 ? tf('pokerPokerHud', { amount: formatCompactAmount(lastRenderedPoker) }, ' · Poker: {amount} Offline Chips') : '';
+    els.accountHud.textContent = walletText + pokerText;
+    els.accountHud.title = lastRenderedWallet == null
+      ? t('pokerWalletUnavailableTitle', 'CH account balance unavailable')
+      : t('pokerWalletTitle', 'CH account balance');
+    els.accountHud.setAttribute('aria-label', tf('pokerWalletAria', { text: els.accountHud.textContent }, 'CH account: {text}'));
+  }
+
   function syncAccountHud(){if (els.accountHud) { var data = window.PokerOffline.read(); els.accountHud.hidden = false; els.accountHud.textContent = 'OFFLINE · ' + formatNumber(data.wallet) + ' Offline Chips'; els.accountHud.title = 'Device-local Offline Chips'; }}
 
   async function refreshAccountHud(){syncAccountHud();}
@@ -6506,7 +6566,11 @@
     if (els.liveStatus) els.liveStatus.textContent = resolveLiveBannerStatus();
     if (els.liveNotice){
       els.liveNotice.hidden = !!state.errorText || !(state.mode === 'live' && (!isWsReady() || state.reconnectGate));
-      els.liveNotice.textContent = isGuestMode ? 'Connecting…' : isSignedIn() ? state.hasAppliedAuthoritativeSnapshot ? 'Reconnecting…' : 'Connecting…' : 'Sign in to join';
+      els.liveNotice.textContent = isGuestMode
+        ? t('sitgoConnecting', 'Connecting…')
+        : isSignedIn()
+          ? (state.hasAppliedAuthoritativeSnapshot ? t('pokerReconnecting', 'Reconnecting…') : t('sitgoConnecting', 'Connecting…'))
+          : t('pokerSignInToJoin', 'Sign in to join');
     }
     if (els.viewOnlyNotice){
       var viewNoticeText = state.mode === 'live' && isViewOnlyMode()
@@ -6527,7 +6591,12 @@
     }
     if (els.errorText){
       var pendingExit = inactivityExit && inactivityExit.status === 'pending';
-      els.errorText.textContent = pendingExit ? 'Removal for inactivity pending — finishing and settling the current hand.' : (state.errorText || '');
+      var errorText = state.errorText === SNAPSHOT_RECOVERY_TIMEOUT_COPY
+        ? t('pokerSnapshotRecoveryTimeout', SNAPSHOT_RECOVERY_TIMEOUT_COPY)
+        : (state.errorText || '');
+      els.errorText.textContent = pendingExit
+        ? t('pokerInactivityPending', 'Removal for inactivity pending — finishing and settling the current hand.')
+        : errorText;
       els.errorText.hidden = !pendingExit && !state.errorText;
     }
     if (els.turnText){
@@ -6641,7 +6710,9 @@
     if (amountAction !== 'RAISE' && amountAction !== 'BET') return;
     if (!bounds || !Number.isFinite(bounds.min)) return;
     var noun = amountAction === 'RAISE' ? 'raise' : 'bet';
-    setError('Pre-action cancelled: minimum ' + noun + ' is now ' + Math.trunc(bounds.min) + '.');
+    // Polish keeps the button name inside the sentence.
+    var actionName = currentPokerLang() === 'pl' ? (amountAction === 'RAISE' ? 'Raise' : 'Bet') : noun;
+    setError(tf('pokerPreactionCancelledMin', { action: actionName, min: Math.trunc(bounds.min) }, 'Pre-action cancelled: minimum ' + noun + ' is now {min}.'));
   }
 
   function resetQueuedPreactionState(){
@@ -6775,7 +6846,9 @@
       });
     }
 
-    var accountActionText = isGuestMode ? 'Poker Offline' : 'Sign in to join this table';
+    var accountActionText = isGuestMode
+      ? t('pokerCreateAccountBonus', 'Poker Offline')
+      : t('pokerSignInToJoinTable', 'Sign in to join this table');
     if (els.menuSignIn) {
       els.menuSignIn.hidden = signedIn && !isGuestMode;
       els.menuSignIn.textContent = accountActionText;
@@ -6783,7 +6856,7 @@
     if (els.menuGuestInfo) els.menuGuestInfo.hidden = !isGuestMode;
     if (els.joinBtn) els.joinBtn.disabled = joinDisabled;
     if (els.joinBtn) {
-      els.joinBtn.textContent = 'Join';
+      els.joinBtn.textContent = t('join', 'Join');
       if (joinPending) els.joinBtn.setAttribute('aria-busy', 'true');
       else els.joinBtn.removeAttribute('aria-busy');
     }
@@ -6980,7 +7053,7 @@
   function render(){
     fitTableScene();
     if (els.celebrationPreview) els.celebrationPreview.hidden = !isThemePreviewBuild();
-    if (els.potPill) els.potPill.textContent = 'Pot ' + formatNumber(state.potTotal || 0);
+    if (els.potPill) els.potPill.textContent = tf('pokerPotAmount', { amount: formatNumber(state.potTotal || 0) }, 'Pot {amount}');
     renderCommunityCards();
     renderSeats();
     renderAutoRebuyFeedback();
@@ -7171,7 +7244,7 @@
       state.statusText = 'Action sent';
       renderInfoPanel();
     }).catch(function(err){
-      setError(err && err.message ? err.message : 'Failed to send action');
+      setError(err && err.message ? err.message : t('pokerErrSendAction', 'Failed to send action'));
     });
   }
 
@@ -7211,31 +7284,31 @@
   function joinErrorMessage(error){
     var code = autoJoinErrorCode(error);
     if (code === 'single_player_participation_ended') {
-      return 'Your participation ended when you left. Return to the lobby and choose New Game explicitly to play again.';
+      return t('pokerErrSinglePlayerEnded', 'Your participation ended when you left. Return to the lobby and choose New Game explicitly to play again.');
     }
     if (code === 'single_player_bot_funding_unavailable') {
-      return 'Bot funding pool temporarily unavailable. Please try again later.';
+      return t('pokerErrSinglePlayerBotFunding', 'Bot funding pool temporarily unavailable. Please try again later.');
     }
     if (code === 'single_player_owner_only') {
-      return 'This single player table belongs to another player.';
+      return t('pokerErrSinglePlayerOwnerOnly', 'This single player table belongs to another player.');
     }
     if (code === 'single_player_human_conflict') {
-      return 'Single Player tables permit only one human player.';
+      return t('pokerErrSinglePlayerConflict', 'Single Player tables permit only one human player.');
     }
     if (code === 'single_player_restricted_unavailable') {
-      return 'Single Player vs bots is unavailable for restricted accounts.';
+      return t('pokerErrSinglePlayerRestricted', 'Single Player vs bots is unavailable for restricted accounts.');
     }
     if (code === 'single_player_authoritative_required') {
-      return 'Single Player tables require authoritative game access.';
+      return t('pokerErrSinglePlayerAuthRequired', 'Single Player tables require authoritative game access.');
     }
     if (code === 'buy_in_tier_locked') {
       return formatTierLockedMessage(error, false);
     }
     if (code !== 'insufficient_funds' && code !== 'insufficient_chips') {
-      return error && error.message ? error.message : 'Failed to join';
+      return error && error.message ? error.message : t('pokerErrJoin', 'Failed to join');
     }
     var buyIn = currentTableBuyIn();
-    if (buyIn == null) return 'Not enough Offline Chips to join this table.';
+    if (buyIn == null) return t('pokerErrInsufficientChipsGeneric', 'Not enough Offline Chips to join this table.');
     return t('pokerErrInsufficientChips', 'You need at least {amount} Offline Chips to join a table.').replace('{amount}', String(buyIn));
   }
 
@@ -7329,11 +7402,15 @@
       var amount = (presentation.byUserId[userId] || []).reduce(function(sum, award){ return sum + (award.kind === 'return' ? 0 : award.amount); }, 0);
       var hole = reveal.revealedShowdownCardsByUserId && reveal.revealedShowdownCardsByUserId[userId];
       var label = null;
+      var category = null;
       if (!allFolded && Array.isArray(hole) && hole.length === 2 && board.length >= 3){
         var best = evaluateViewerBestHand(hole.concat(board));
-        if (best && Array.isArray(best.cards) && best.cards.length === 5) label = formatViewerHandCategory(best.category);
+        if (best && Array.isArray(best.cards) && best.cards.length === 5){
+          category = best.category;
+          label = formatViewerHandCategory(best.category);
+        }
       }
-      return { name: resolveSettlementRecipientName(userId), amount: amount, hand: label };
+      return { userId: userId, name: resolveSettlementRecipientName(userId), amount: amount, hand: label, handCategory: category };
     }).filter(function(winner){ return winner.amount > 0; });
     return {
       handId: presentation.handId,
@@ -7393,11 +7470,12 @@
         var row = document.createElement('div');
         row.className = 'poker-hand-history__winner';
         var who = document.createElement('span');
-        who.textContent = winner.name;
-        if (winner.hand){
+        who.textContent = winner.userId ? resolveSettlementRecipientName(winner.userId) : winner.name;
+        var handLabel = winner.handCategory != null ? formatViewerHandCategory(winner.handCategory) : winner.hand;
+        if (handLabel){
           var hand = document.createElement('span');
           hand.className = 'poker-hand-history__hand';
-          hand.textContent = ' · ' + winner.hand;
+          hand.textContent = ' · ' + handLabel;
           who.appendChild(hand);
         }
         var amount = document.createElement('span');
@@ -7662,7 +7740,7 @@
       }
       leaveIntent = null;
       renderRebuyPanel();
-      setError(err && err.message ? err.message : 'Failed to leave');
+      setError(err && err.message ? err.message : t('pokerErrLeave', 'Failed to leave'));
       reconcileTablePhotos();
     });
   }
@@ -7671,7 +7749,7 @@
     if (!intent.tournament){
       leaveIntent = null;
       renderRebuyPanel();
-      setError('Failed to leave');
+      setError(t('pokerErrLeave', 'Failed to leave'));
       reconcileTablePhotos();
       return;
     }
@@ -7927,7 +8005,7 @@
         state.statusText = 'Start hand accepted';
         renderInfoPanel();
       }).catch(function(err){
-        setError(err && err.message ? err.message : 'Failed to start hand');
+        setError(err && err.message ? err.message : t('pokerErrStartHand', 'Failed to start hand'));
       });
     });
     if (els.primaryBtn) els.primaryBtn.addEventListener('click', function(){
@@ -8378,7 +8456,7 @@
     if (!window.PokerWsClient || typeof window.PokerWsClient.create !== 'function'){
       if (!isGuestMode) cancelAutomaticEntry();
       state.statusText = LIVE_STATUS_COPY.error;
-      setError('Poker WS client is unavailable');
+      setError(t('pokerErrWsClientUnavailable', 'Poker WS client is unavailable'));
       render();
       return;
     }
@@ -8620,7 +8698,7 @@
           clearCardFx();
           state.wsReady = false;
           state.statusText = LIVE_STATUS_COPY.error;
-          setError(info && info.code ? info.code : 'Live connection failed');
+          setError(info && info.code ? info.code : t('pokerErrLiveConnectionFailed', 'Live connection failed'));
         } else if (status === 'error'){
           if (!isGuestMode) updatePaidSeat('disconnect');
           clearSupporterBadges();
@@ -8631,7 +8709,7 @@
           state.wsReady = false;
           state.statusText = LIVE_STATUS_COPY.error;
           syncClosedTableRedirectFromSignal(info && info.code ? info.code : null);
-          setError(info && info.code ? info.code : 'Live table unavailable');
+          setError(info && info.code ? info.code : t('pokerErrLiveTableUnavailable', 'Live table unavailable'));
         } else if (status === 'closed'){
           if (!isGuestMode) updatePaidSeat('disconnect');
           clearSupporterBadges();
@@ -8664,7 +8742,7 @@
           return;
         }
         syncClosedTableRedirectFromSignal(info && info.code ? info.code : null);
-        setError(info && info.code ? info.code : 'Protocol error');
+        setError(info && info.code ? info.code : t('pokerErrProtocol', 'Protocol error'));
       }
     });
     wsClient.start();
@@ -8801,7 +8879,7 @@
     }
     if (readGuestMode()){
       applySignedOutState();
-      setError('Guest session expired. Start again from the lobby.');
+      setError(t('pokerErrGuestSessionExpired', 'Guest session expired. Start again from the lobby.'));
       return;
     }
     currentAccessToken = null;

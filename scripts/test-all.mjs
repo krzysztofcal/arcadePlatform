@@ -131,6 +131,7 @@ run("node", ["tests/poker-dead-money-settlement.behavior.test.mjs"], "poker-dead
 run("node", ["tests/poker-ui.behavior.test.mjs"], "poker-ui-behavior");
 run("node", ["tests/poker-settlement-presentation.unit.test.mjs"], "poker-settlement-presentation-unit");
 run("node", ["tests/poker-v2-live.behavior.test.mjs"], "poker-v2-live-behavior");
+run("node", ["tests/poker-v2-i18n.behavior.test.mjs"], "poker-v2-i18n-behavior");
 run("node", ["tests/poker-table-photo.test.mjs"], "poker-table-photo");
 run("node", ["--test", "tests/feature-switches.test.mjs"], "feature-switches");
 run("node", ["ws-server/poker/persistence/inactive-cleanup-adapter.behavior.test.mjs"], "ws-inactive-cleanup-adapter-behavior");
