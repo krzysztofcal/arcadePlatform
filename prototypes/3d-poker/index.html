@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>Arcade Poker 3D — Prototyp</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <canvas id="poker-canvas" aria-label="Stół do pokera 3D w czasie rzeczywistym"></canvas>
+
+  <div id="labels-layer" class="labels-layer" aria-hidden="true"></div>
+
+  <div id="hud" class="hud">
+    <header class="hud-top">
+      <div class="hud-brand">
+        <span class="brand-badge">ARCADE POKER</span>
+        <span id="phase-pill" class="phase-pill">Rozdanie #1</span>
+      </div>
+      <div class="hud-top-actions">
+        <div id="rec-status" class="rec-status" hidden><span class="rec-dot"></span><span id="rec-timer">00:00</span></div>
+        <button id="btn-quality" type="button" class="pill-btn">Jakość: Auto</button>
+        <button id="btn-labels" type="button" class="pill-btn is-active">Napisy: Wł.</button>
+        <button id="btn-hide-ui" type="button" class="pill-btn">Ukryj przyciski</button>
+      </div>
+    </header>
+
+    <div id="rec-notice" class="rec-notice" hidden></div>
+
+    <footer class="hud-bottom">
+      <div class="hud-row" role="toolbar" aria-label="Ujęcia kamery">
+        <button type="button" class="pill-btn is-active" data-shot="rezyser">Reżyser</button>
+        <button type="button" class="pill-btn" data-shot="gracz">Gracz</button>
+        <button type="button" class="pill-btn" data-shot="krupier">Krupier</button>
+        <button type="button" class="pill-btn" data-shot="gora">Z góry</button>
+        <button type="button" class="pill-btn" data-shot="karty">Karty</button>
+        <button type="button" class="pill-btn" data-shot="przelot">Przelot</button>
+      </div>
+      <div class="hud-row" role="toolbar" aria-label="Sterowanie odtwarzaniem i nagrywaniem">
+        <button id="btn-pause" type="button" class="pill-btn">Pauza</button>
+        <button id="btn-speed" type="button" class="pill-btn">1x</button>
+        <button id="btn-record" type="button" class="pill-btn">Nagraj</button>
+        <button id="btn-download" type="button" class="pill-btn is-accent" hidden>Zapisz film</button>
+      </div>
+    </footer>
+  </div>
+
+  <button id="restore-ui-btn" type="button" class="restore-ui-hint" hidden>Dotknij ekran, aby pokazać przyciski</button>
+
+  <div id="webgl-error" class="webgl-error" hidden>
+    <div class="webgl-card">
+      <h1>Brak obsługi WebGL</h1>
+      <p>Twoja przeglądarka lub urządzenie nie obsługuje renderowania 3D WebGL wymaganego do wyświetlenia stołu Arcade Poker.</p>
+    </div>
+  </div>
+
+  <script src="./scene.bundle.js" defer></script>
+</body>
+</html>
