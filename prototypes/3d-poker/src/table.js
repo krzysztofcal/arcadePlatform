@@ -5,6 +5,7 @@ import {
   createLeatherTextures,
   createWoodTexture,
   createWallPanelTexture,
+  createAbstractArtTexture,
   createContactShadowTexture,
   createGlowTexture,
   createDealerButtonTexture
@@ -12,79 +13,79 @@ import {
 
 export const TABLE_Y = 0.74;
 export const RAIL_TOP_Y = 0.816;
+export const FELT_RX = 0.98;
+export const FELT_RZ = 0.58;
+export const CARD_W = 0.098;
+export const CARD_H = 0.136;
+
+export const BOARD_XS = [-0.228, -0.114, 0.0, 0.114, 0.228];
+export const BOARD_Z = 0.035;
 
 // Seat definitions: 0..4 players, 5 dealer
 export const SEAT_LAYOUT = [
   {
     id: 0,
     name: 'Fox',
-    pos: new THREE.Vector3(0.0, 0, 0.82),
+    pos: new THREE.Vector3(0.0, 0, 0.90),
     lookAt: new THREE.Vector3(0.0, 0.85, 0.0),
-    holePos: new THREE.Vector3(0.0, TABLE_Y, 0.33),
-    stackPos: new THREE.Vector3(0.16, TABLE_Y, 0.34),
-    betPos: new THREE.Vector3(0.0, TABLE_Y, 0.19),
-    btnPos: new THREE.Vector3(-0.13, TABLE_Y, 0.33)
+    holePos: new THREE.Vector3(0.0, TABLE_Y, 0.40),
+    stackPos: new THREE.Vector3(0.27, TABLE_Y, 0.40),
+    betPos: new THREE.Vector3(0.0, TABLE_Y, 0.24),
+    btnPos: new THREE.Vector3(-0.20, TABLE_Y, 0.40)
   },
   {
     id: 1,
     name: 'Panda',
-    pos: new THREE.Vector3(-0.85, 0, 0.57),
+    pos: new THREE.Vector3(-0.94, 0, 0.64),
     lookAt: new THREE.Vector3(-0.20, 0.85, 0.05),
-    holePos: new THREE.Vector3(-0.56, TABLE_Y, 0.25),
-    stackPos: new THREE.Vector3(-0.46, TABLE_Y, 0.34),
-    betPos: new THREE.Vector3(-0.36, TABLE_Y, 0.16),
-    btnPos: new THREE.Vector3(-0.62, TABLE_Y, 0.14)
+    holePos: new THREE.Vector3(-0.64, TABLE_Y, 0.28),
+    stackPos: new THREE.Vector3(-0.50, TABLE_Y, 0.42),
+    betPos: new THREE.Vector3(-0.42, TABLE_Y, 0.17),
+    btnPos: new THREE.Vector3(-0.74, TABLE_Y, 0.14)
   },
   {
     id: 2,
     name: 'Nova',
-    pos: new THREE.Vector3(-0.85, 0, -0.57),
+    pos: new THREE.Vector3(-0.94, 0, -0.64),
     lookAt: new THREE.Vector3(-0.20, 0.85, -0.05),
-    holePos: new THREE.Vector3(-0.56, TABLE_Y, -0.25),
-    stackPos: new THREE.Vector3(-0.65, TABLE_Y, -0.14),
-    betPos: new THREE.Vector3(-0.36, TABLE_Y, -0.16),
-    btnPos: new THREE.Vector3(-0.46, TABLE_Y, -0.33)
+    holePos: new THREE.Vector3(-0.64, TABLE_Y, -0.28),
+    stackPos: new THREE.Vector3(-0.74, TABLE_Y, -0.11),
+    betPos: new THREE.Vector3(-0.42, TABLE_Y, -0.17),
+    btnPos: new THREE.Vector3(-0.50, TABLE_Y, -0.40)
   },
   {
     id: 3,
     name: 'Wizard',
-    pos: new THREE.Vector3(0.85, 0, -0.57),
+    pos: new THREE.Vector3(0.94, 0, -0.64),
     lookAt: new THREE.Vector3(0.20, 0.85, -0.05),
-    holePos: new THREE.Vector3(0.56, TABLE_Y, -0.25),
-    stackPos: new THREE.Vector3(0.46, TABLE_Y, -0.34),
-    betPos: new THREE.Vector3(0.36, TABLE_Y, -0.16),
-    btnPos: new THREE.Vector3(0.64, TABLE_Y, -0.14)
+    holePos: new THREE.Vector3(0.64, TABLE_Y, -0.28),
+    stackPos: new THREE.Vector3(0.50, TABLE_Y, -0.42),
+    betPos: new THREE.Vector3(0.42, TABLE_Y, -0.17),
+    btnPos: new THREE.Vector3(0.74, TABLE_Y, -0.14)
   },
   {
     id: 4,
     name: 'Ace',
-    pos: new THREE.Vector3(0.85, 0, 0.57),
+    pos: new THREE.Vector3(0.94, 0, 0.64),
     lookAt: new THREE.Vector3(0.20, 0.85, 0.05),
-    holePos: new THREE.Vector3(0.56, TABLE_Y, 0.25),
-    stackPos: new THREE.Vector3(0.65, TABLE_Y, 0.14),
-    betPos: new THREE.Vector3(0.36, TABLE_Y, 0.16),
-    btnPos: new THREE.Vector3(0.46, TABLE_Y, 0.33)
+    holePos: new THREE.Vector3(0.64, TABLE_Y, 0.28),
+    stackPos: new THREE.Vector3(0.74, TABLE_Y, 0.11),
+    betPos: new THREE.Vector3(0.42, TABLE_Y, 0.17),
+    btnPos: new THREE.Vector3(0.50, TABLE_Y, 0.40)
   },
   {
     id: 5,
     name: 'Krupier',
-    pos: new THREE.Vector3(0.0, 0, -0.82),
+    pos: new THREE.Vector3(0.0, 0, -0.90),
     lookAt: new THREE.Vector3(0.0, 0.85, 0.0),
     isDealer: true
   }
 ];
 
-export const BOARD_POSITIONS = [
-  new THREE.Vector3(-0.160, TABLE_Y + 0.001, 0.025),
-  new THREE.Vector3(-0.080, TABLE_Y + 0.001, 0.025),
-  new THREE.Vector3(0.000, TABLE_Y + 0.001, 0.025),
-  new THREE.Vector3(0.080, TABLE_Y + 0.001, 0.025),
-  new THREE.Vector3(0.160, TABLE_Y + 0.001, 0.025)
-];
-
-export const POT_POSITION = new THREE.Vector3(0.0, TABLE_Y, -0.135);
-export const DECK_POSITION = new THREE.Vector3(-0.21, TABLE_Y, -0.32);
-export const TRAY_POSITION = new THREE.Vector3(0.0, TABLE_Y, -0.35);
+export const BOARD_POSITIONS = BOARD_XS.map((x) => new THREE.Vector3(x, TABLE_Y + 0.001, BOARD_Z));
+export const POT_POSITION = new THREE.Vector3(0.0, TABLE_Y, -0.19);
+export const DECK_POSITION = new THREE.Vector3(-0.27, TABLE_Y, -0.37);
+export const TRAY_POSITION = new THREE.Vector3(0.0, TABLE_Y, -0.41);
 
 function createStadiumShape(rx, rz) {
   const straight = Math.max(0, rx - rz);
@@ -100,18 +101,14 @@ function createStadiumShape(rx, rz) {
 function createStadiumRingCurve(rx, rz, y, segments = 96) {
   const straight = Math.max(0, rx - rz);
   const path = new THREE.CurvePath();
-  // Top straight
   path.add(new THREE.LineCurve3(new THREE.Vector3(-straight, y, -rz), new THREE.Vector3(straight, y, -rz)));
-  // Right arc
   const rightPts = [];
   for (let i = 0; i <= 24; i += 1) {
     const a = -Math.PI / 2 + (i / 24) * Math.PI;
     rightPts.push(new THREE.Vector3(straight + Math.cos(a) * rz, y, Math.sin(a) * rz));
   }
   path.add(new THREE.CatmullRomCurve3(rightPts));
-  // Bottom straight
   path.add(new THREE.LineCurve3(new THREE.Vector3(straight, y, rz), new THREE.Vector3(-straight, y, rz)));
-  // Left arc
   const leftPts = [];
   for (let i = 0; i <= 24; i += 1) {
     const a = Math.PI / 2 + (i / 24) * Math.PI;
@@ -124,7 +121,6 @@ function createStadiumRingCurve(rx, rz, y, segments = 96) {
 function createChair(leatherMat, woodMat, brassMat, shadowMat) {
   const chair = new THREE.Group();
 
-  // Four tapered legs + central hub
   const legGeo = new THREE.CylinderGeometry(0.017, 0.012, 0.42, 10);
   const footOffsets = [
     [-0.17, -0.16], [0.17, -0.16],
@@ -136,7 +132,6 @@ function createChair(leatherMat, woodMat, brassMat, shadowMat) {
     leg.position.set(lx, 0.21, lz);
     leg.rotation.z = lx > 0 ? 0.08 : -0.08;
     leg.rotation.x = lz > 0 ? -0.08 : 0.08;
-    leg.castShadow = true;
     chair.add(leg);
 
     const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.015, 0.025, 10), brassMat);
@@ -144,7 +139,6 @@ function createChair(leatherMat, woodMat, brassMat, shadowMat) {
     chair.add(cap);
   }
 
-  // Seat cushion (rounded bevel box)
   const seatShape = new THREE.Shape();
   const sw = 0.21;
   const sd = 0.20;
@@ -172,13 +166,6 @@ function createChair(leatherMat, woodMat, brassMat, shadowMat) {
   seat.receiveShadow = true;
   chair.add(seat);
 
-  // Curved backrest
-  const backGeo = new THREE.CylinderGeometry(0.24, 0.23, 0.44, 20, 1, true, -0.75, 1.5);
-  const backShell = new THREE.Mesh(
-    new THREE.BoxGeometry(0.42, 0.42, 0.07),
-    leatherMat
-  );
-  // Sculpted padded back using extruded rounded shape
   const backShape = new THREE.Shape();
   backShape.moveTo(-0.20, 0);
   backShape.lineTo(-0.18, 0.36);
@@ -199,11 +186,6 @@ function createChair(leatherMat, woodMat, brassMat, shadowMat) {
   backMesh.receiveShadow = true;
   chair.add(backMesh);
 
-  // Unused helper reference silenced by avoiding dead geometry
-  backGeo.dispose();
-  backShell.geometry.dispose();
-
-  // Floor contact shadow under chair
   const cShadow = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.56), shadowMat);
   cShadow.rotation.x = -Math.PI / 2;
   cShadow.position.y = 0.003;
@@ -219,15 +201,15 @@ export function buildCardRoomAndTable(scene) {
     map: contactShadowTex,
     transparent: true,
     depthWrite: false,
-    opacity: 0.72
+    opacity: 0.78
   });
 
-  // 1. Room: Wood floor + soft dark paneled walls + warm sconce glows
-  const floorWoodMap = createWoodTexture('#351c12', '#1b0c07', true);
+  // 1. Card Room: Wood floor + wood-wainscoted paneled walls + framed abstract pictures + wall lamps
+  const floorWoodMap = createWoodTexture('#351a0f', '#180a05', true);
   const floorMat = new THREE.MeshStandardMaterial({
     map: floorWoodMap,
-    roughness: 0.44,
-    metalness: 0.08
+    roughness: 0.48,
+    metalness: 0.06
   });
   const floor = new THREE.Mesh(new THREE.CircleGeometry(6.5, 48), floorMat);
   floor.rotation.x = -Math.PI / 2;
@@ -237,52 +219,51 @@ export function buildCardRoomAndTable(scene) {
   const wallTex = createWallPanelTexture();
   const wallMat = new THREE.MeshStandardMaterial({
     map: wallTex,
-    roughness: 0.82,
-    metalness: 0.06,
+    roughness: 0.78,
+    metalness: 0.05,
     side: THREE.BackSide
   });
-  const roomWalls = new THREE.Mesh(new THREE.CylinderGeometry(5.2, 5.2, 3.6, 32, 1, true), wallMat);
+  const roomWalls = new THREE.Mesh(new THREE.CylinderGeometry(5.0, 5.0, 3.6, 36, 1, true), wallMat);
   roomWalls.position.y = 1.8;
   root.add(roomWalls);
 
   const ceiling = new THREE.Mesh(
-    new THREE.CircleGeometry(5.3, 32),
-    new THREE.MeshStandardMaterial({ color: 0x0d0b10, roughness: 0.9 })
+    new THREE.CircleGeometry(5.1, 32),
+    new THREE.MeshStandardMaterial({ color: 0x0c0a0f, roughness: 0.9 })
   );
   ceiling.rotation.x = Math.PI / 2;
   ceiling.position.y = 3.55;
   root.add(ceiling);
 
-  // Blurred warm background glow sprites + wall sconces
-  const glowTex = createGlowTexture('rgba(255, 192, 108, 0.72)');
+  const glowTex = createGlowTexture('rgba(255, 192, 108, 0.75)');
   const sconceMat = new THREE.SpriteMaterial({
     map: glowTex,
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
-    opacity: 0.54
+    opacity: 0.62
   });
   const brassMat = new THREE.MeshStandardMaterial({
     color: 0xd4a44a,
     roughness: 0.28,
     metalness: 0.86
   });
-  const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffe4ad });
+  const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffe8ba });
 
   for (let i = 0; i < 6; i += 1) {
     const ang = (i / 6) * Math.PI * 2 + 0.35;
-    const wallR = 5.15;
+    const wallR = 4.94;
     const sx = Math.cos(ang) * wallR;
     const sz = Math.sin(ang) * wallR;
     const nx = -Math.cos(ang);
     const nz = -Math.sin(ang);
 
     const sprite = new THREE.Sprite(sconceMat);
-    sprite.position.set(sx + nx * 0.16, 1.82, sz + nz * 0.16);
-    sprite.scale.set(3.2, 3.0, 1);
+    sprite.position.set(sx + nx * 0.18, 1.86, sz + nz * 0.18);
+    sprite.scale.set(3.4, 3.1, 1);
     root.add(sprite);
 
-    const backplate = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.03, 16), brassMat);
+    const backplate = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.03, 14), brassMat);
     backplate.rotation.z = Math.PI / 2;
     backplate.rotation.y = -ang;
     backplate.position.set(sx, 1.76, sz);
@@ -293,13 +274,39 @@ export function buildCardRoomAndTable(scene) {
     arm.position.set(sx + nx * 0.06, 1.72, sz + nz * 0.06);
     root.add(arm);
 
-    const sconce = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.034, 0.20, 12), brassMat);
+    const sconce = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.042, 0.20, 12), brassMat);
     sconce.position.set(sx + nx * 0.12, 1.76, sz + nz * 0.12);
     root.add(sconce);
 
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.052, 10, 10), bulbMat);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.056, 10, 10), bulbMat);
     bulb.position.set(sx + nx * 0.12, 1.87, sz + nz * 0.12);
     root.add(bulb);
+  }
+
+  // Two pairs of framed abstract pictures on back & front walls (visible in Rezyser, Gracz, Krupier, Przelot)
+  const artMats = [
+    new THREE.MeshStandardMaterial({ map: createAbstractArtTexture(0), roughness: 0.48 }),
+    new THREE.MeshStandardMaterial({ map: createAbstractArtTexture(1), roughness: 0.48 })
+  ];
+  const frameConfigs = [
+    { ang: -Math.PI / 2 - 0.30, artIdx: 0 },
+    { ang: -Math.PI / 2 + 0.30, artIdx: 1 },
+    { ang: Math.PI / 2 - 0.30, artIdx: 1 },
+    { ang: Math.PI / 2 + 0.30, artIdx: 0 }
+  ];
+  for (let i = 0; i < frameConfigs.length; i += 1) {
+    const fc = frameConfigs[i];
+    const r = 4.90;
+    const fg = new THREE.Group();
+    fg.position.set(Math.cos(fc.ang) * r, 1.78, Math.sin(fc.ang) * r);
+    fg.lookAt(0, 1.78, 0);
+
+    const outerFrame = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.86, 0.045), brassMat);
+    fg.add(outerFrame);
+    const canvasPlane = new THREE.Mesh(new THREE.PlaneGeometry(1.06, 0.74), artMats[fc.artIdx]);
+    canvasPlane.position.z = 0.026;
+    fg.add(canvasPlane);
+    root.add(fg);
   }
 
   // 2. Hanging casino lamp over table center
@@ -308,7 +315,7 @@ export function buildCardRoomAndTable(scene) {
     new THREE.CylinderGeometry(0.012, 0.012, 1.45, 10),
     new THREE.MeshStandardMaterial({ color: 0x1a1715, roughness: 0.6, metalness: 0.5 })
   );
-  cord.position.y = 2.82;
+  cord.position.y = 2.86;
   lampGroup.add(cord);
 
   const shadePts = [
@@ -319,18 +326,18 @@ export function buildCardRoomAndTable(scene) {
   ];
   const shadeGeo = new THREE.LatheGeometry(shadePts, 32);
   const shadeMat = new THREE.MeshStandardMaterial({
-    color: 0x183d2b,
-    roughness: 0.32,
+    color: 0x143825,
+    roughness: 0.34,
     metalness: 0.45,
     side: THREE.DoubleSide
   });
   const shade = new THREE.Mesh(shadeGeo, shadeMat);
-  shade.position.y = 2.02;
+  shade.position.y = 2.06;
   lampGroup.add(shade);
 
   const rim = new THREE.Mesh(new THREE.TorusGeometry(0.435, 0.012, 10, 36), brassMat);
   rim.rotation.x = Math.PI / 2;
-  rim.position.y = 2.02;
+  rim.position.y = 2.06;
   lampGroup.add(rim);
 
   const lampGlow = new THREE.Mesh(
@@ -338,7 +345,7 @@ export function buildCardRoomAndTable(scene) {
     new THREE.MeshBasicMaterial({ color: 0xffe5b4, side: THREE.DoubleSide })
   );
   lampGlow.rotation.x = Math.PI / 2;
-  lampGlow.position.y = 2.01;
+  lampGlow.position.y = 2.05;
   lampGroup.add(lampGlow);
 
   const lampHalo = new THREE.Sprite(
@@ -347,41 +354,40 @@ export function buildCardRoomAndTable(scene) {
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
-      opacity: 0.32
+      opacity: 0.34
     })
   );
-  lampHalo.position.set(0, 1.98, 0);
+  lampHalo.position.set(0, 2.02, 0);
   lampHalo.scale.set(1.6, 1.1, 1);
   lampGroup.add(lampHalo);
   root.add(lampGroup);
 
   // 3. Poker Table
-  const tableWoodTex = createWoodTexture('#4c2414', '#261008', false);
+  const tableWoodTex = createWoodTexture('#4a2112', '#230d06', false);
   const woodMat = new THREE.MeshStandardMaterial({
     map: tableWoodTex,
-    roughness: 0.32,
+    roughness: 0.34,
     metalness: 0.08
   });
-  const feltTex = createFeltTextures();
+  const feltTex = createFeltTextures(BOARD_XS, BOARD_Z, CARD_W, CARD_H, FELT_RX, FELT_RZ);
   const feltMat = new THREE.MeshStandardMaterial({
     map: feltTex.colorMap,
     bumpMap: feltTex.bumpMap,
-    bumpScale: 0.0022,
-    roughness: 0.88,
-    metalness: 0.02
+    bumpScale: 0.0024,
+    roughness: 0.90,
+    metalness: 0.01
   });
   const leatherTex = createLeatherTextures();
   const leatherMat = new THREE.MeshPhysicalMaterial({
     map: leatherTex.colorMap,
     bumpMap: leatherTex.bumpMap,
-    bumpScale: 0.003,
-    roughness: 0.56,
+    bumpScale: 0.0032,
+    roughness: 0.48,
     metalness: 0.04,
-    clearcoat: 0.14,
-    clearcoatRoughness: 0.5
+    clearcoat: 0.16,
+    clearcoatRoughness: 0.48
   });
 
-  // Table wooden base & twin turned columns
   const colPts = [
     new THREE.Vector2(0.0, 0.0),
     new THREE.Vector2(0.24, 0.0),
@@ -393,7 +399,7 @@ export function buildCardRoomAndTable(scene) {
     new THREE.Vector2(0.0, 0.67)
   ];
   const colGeo = new THREE.LatheGeometry(colPts, 28);
-  for (const px of [-0.42, 0.42]) {
+  for (const px of [-0.46, 0.46]) {
     const col = new THREE.Mesh(colGeo, woodMat);
     col.position.set(px, 0, 0);
     col.castShadow = true;
@@ -405,18 +411,17 @@ export function buildCardRoomAndTable(scene) {
     ring.position.set(px, 0.036, 0);
     root.add(ring);
   }
-  const stretcher = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.07, 0.12), woodMat);
+  const stretcher = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.07, 0.12), woodMat);
   stretcher.position.set(0, 0.12, 0);
   stretcher.castShadow = true;
   root.add(stretcher);
 
-  const tableFloorShadow = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.5), contactShadowMat);
+  const tableFloorShadow = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 1.7), contactShadowMat);
   tableFloorShadow.rotation.x = -Math.PI / 2;
   tableFloorShadow.position.y = 0.002;
   root.add(tableFloorShadow);
 
-  // Outer wooden table apron (positioned so top incl. bevel sits just beneath felt)
-  const apronShape = createStadiumShape(1.03, 0.63);
+  const apronShape = createStadiumShape(1.09, 0.69);
   const apronGeo = new THREE.ExtrudeGeometry(apronShape, {
     depth: 0.075,
     bevelEnabled: true,
@@ -431,8 +436,7 @@ export function buildCardRoomAndTable(scene) {
   apron.receiveShadow = true;
   root.add(apron);
 
-  // Felt playing surface (planar UV mapped cleanly to [0..1] across stadium!)
-  const feltShape = createStadiumShape(0.93, 0.53);
+  const feltShape = createStadiumShape(FELT_RX, FELT_RZ);
   const feltGeo = new THREE.ShapeGeometry(feltShape, 48);
   feltGeo.rotateX(-Math.PI / 2);
   const posAttr = feltGeo.attributes.position;
@@ -440,8 +444,8 @@ export function buildCardRoomAndTable(scene) {
   for (let i = 0; i < posAttr.count; i += 1) {
     const vx = posAttr.getX(i);
     const vz = posAttr.getZ(i);
-    uvArr[i * 2] = (vx + 0.93) / 1.86;
-    uvArr[i * 2 + 1] = 1 - (vz + 0.53) / 1.06;
+    uvArr[i * 2] = (vx + FELT_RX) / (FELT_RX * 2);
+    uvArr[i * 2 + 1] = 1 - (vz + FELT_RZ) / (FELT_RZ * 2);
   }
   feltGeo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
   const feltMesh = new THREE.Mesh(feltGeo, feltMat);
@@ -449,10 +453,8 @@ export function buildCardRoomAndTable(scene) {
   feltMesh.receiveShadow = true;
   root.add(feltMesh);
 
-  // Padded leather rail along oval centerline
-  const railCurve = createStadiumRingCurve(0.96, 0.56, 0, 128);
-  const railGeo = new THREE.TubeGeometry(railCurve, 128, 0.068, 18, true);
-  // Flatten tube slightly vertically for realistic armrest cushion profile
+  const railCurve = createStadiumRingCurve(1.02, 0.62, 0, 128);
+  const railGeo = new THREE.TubeGeometry(railCurve, 128, 0.070, 18, true);
   railGeo.scale(1, 0.72, 1);
   const railMesh = new THREE.Mesh(railGeo, leatherMat);
   railMesh.position.y = TABLE_Y + 0.027;
@@ -460,34 +462,22 @@ export function buildCardRoomAndTable(scene) {
   railMesh.receiveShadow = true;
   root.add(railMesh);
 
-  // Subtle brass outer trim molding below rail
-  const trimCurve = createStadiumRingCurve(1.032, 0.632, 0, 112);
+  const trimCurve = createStadiumRingCurve(1.092, 0.692, 0, 112);
   const trimGeo = new THREE.TubeGeometry(trimCurve, 112, 0.008, 8, true);
   const trimMesh = new THREE.Mesh(trimGeo, brassMat);
   trimMesh.position.y = TABLE_Y - 0.005;
   root.add(trimMesh);
 
-  // 4. Dealer chip tray + contact shadow
+  // 4. Dealer chip tray + contact shadow (sized cleanly for larger 60mm chips)
   const trayGroup = new THREE.Group();
   trayGroup.position.copy(TRAY_POSITION);
   const trayBase = new THREE.Mesh(
-    new THREE.BoxGeometry(0.28, 0.016, 0.105),
-    new THREE.MeshStandardMaterial({ color: 0x16161a, roughness: 0.35, metalness: 0.3 })
+    new THREE.BoxGeometry(0.32, 0.022, 0.12),
+    new THREE.MeshStandardMaterial({ color: 0x151519, roughness: 0.35, metalness: 0.3 })
   );
-  trayBase.position.y = 0.008;
-  trayBase.castShadow = true;
+  trayBase.position.y = 0.011;
   trayGroup.add(trayBase);
-  for (let r = -1.5; r <= 1.5; r += 1) {
-    const slot = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.021, 0.021, 0.25, 12, 1, true, 0, Math.PI),
-      new THREE.MeshStandardMaterial({ color: 0x0d0d10, roughness: 0.5, side: THREE.DoubleSide })
-    );
-    slot.rotation.z = Math.PI / 2;
-    slot.rotation.x = Math.PI;
-    slot.position.set(0, 0.015, r * 0.024);
-    trayGroup.add(slot);
-  }
-  const trayShadow = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.14), contactShadowMat);
+  const trayShadow = new THREE.Mesh(new THREE.PlaneGeometry(0.36, 0.15), contactShadowMat);
   trayShadow.rotation.x = -Math.PI / 2;
   trayShadow.position.y = 0.001;
   trayGroup.add(trayShadow);
@@ -497,17 +487,16 @@ export function buildCardRoomAndTable(scene) {
   const btnTex = createDealerButtonTexture();
   const btnGroup = new THREE.Group();
   const btnMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.024, 0.024, 0.007, 24),
+    new THREE.CylinderGeometry(0.032, 0.032, 0.009, 24),
     [
       new THREE.MeshStandardMaterial({ color: 0xd4a44a, roughness: 0.3, metalness: 0.7 }),
-      new THREE.MeshStandardMaterial({ map: btnTex, roughness: 0.35 }),
-      new THREE.MeshStandardMaterial({ map: btnTex, roughness: 0.35 })
+      new THREE.MeshStandardMaterial({ map: btnTex, roughness: 0.45 }),
+      new THREE.MeshStandardMaterial({ map: btnTex, roughness: 0.45 })
     ]
   );
-  btnMesh.position.y = 0.0035;
-  btnMesh.castShadow = true;
+  btnMesh.position.y = 0.0045;
   btnGroup.add(btnMesh);
-  const btnShadow = new THREE.Mesh(new THREE.PlaneGeometry(0.068, 0.068), contactShadowMat);
+  const btnShadow = new THREE.Mesh(new THREE.PlaneGeometry(0.085, 0.085), contactShadowMat);
   btnShadow.rotation.x = -Math.PI / 2;
   btnShadow.position.y = 0.0008;
   btnGroup.add(btnShadow);
@@ -516,11 +505,11 @@ export function buildCardRoomAndTable(scene) {
 
   // 6. Six Leather Chairs
   const chairLeatherMat = new THREE.MeshPhysicalMaterial({
-    color: 0x241715,
+    color: 0x1d1311,
     bumpMap: leatherTex.bumpMap,
     bumpScale: 0.002,
-    roughness: 0.52,
-    clearcoat: 0.12
+    roughness: 0.50,
+    clearcoat: 0.14
   });
   for (let i = 0; i < SEAT_LAYOUT.length; i += 1) {
     const s = SEAT_LAYOUT[i];
@@ -532,7 +521,6 @@ export function buildCardRoomAndTable(scene) {
     root.add(chair);
   }
 
-  // Collapse static environment, table, chair, and sconce meshes by material (< 20 draw calls!)
   mergeGroupByMaterial(root, new Set([lampGroup, btnGroup]));
 
   scene.add(root);

@@ -26,66 +26,74 @@ function parseQueryParams() {
 
 function getShotPose(shotName, simState, aspect, globalT) {
   const isPortrait = aspect < 1;
-  const distScale = isPortrait ? Math.min(1.52, 1.02 / Math.max(0.64, aspect)) : 1.0;
-  const baseFov = isPortrait ? Math.min(55, 42 + (1 - aspect) * 22) : 42;
+  const distScale = isPortrait ? Math.min(1.36, 0.94 / Math.max(0.66, aspect)) : 1.0;
+  const baseFov = isPortrait ? 52 : 42;
 
   const pos = new THREE.Vector3();
   const target = new THREE.Vector3();
 
   if (shotName === 'gracz') {
-    pos.set(0.0, 1.13, 0.72);
-    target.set(0.0, 0.74, -0.06);
-    return { pos, target, fov: isPortrait ? 56 : 46 };
+    pos.set(0.0, 1.28, 0.96);
+    target.set(0.0, 0.76, -0.02);
+    return { pos, target, fov: isPortrait ? 61 : 46 };
   }
 
   if (shotName === 'krupier') {
-    pos.set(0.36 * distScale, 1.48, -1.48 * distScale);
-    target.set(0.0, 0.79, 0.14);
+    // Beside & above dealer's right shoulder so dealer's head never blocks the board
+    pos.set(-0.62 * distScale, 1.44, -1.28 * distScale);
+    target.set(0.04, 0.79, 0.15);
     return { pos, target, fov: baseFov };
   }
 
   if (shotName === 'gora') {
-    pos.set(0.0, 2.35 * distScale, 0.85 * distScale);
-    target.set(0.0, 0.74, 0.0);
-    return { pos, target, fov: baseFov };
+    pos.set(0.0, isPortrait ? 2.42 : 2.28, isPortrait ? 0.64 : 0.78);
+    target.set(0.0, 0.74, 0.02);
+    return { pos, target, fov: isPortrait ? 54 : 44 };
   }
 
   if (shotName === 'karty') {
-    const kScale = isPortrait ? 1.32 : 1.0;
-    pos.set(0.0, 1.18 * kScale, 0.56 * kScale);
-    target.set(0.0, 0.745, -0.02);
-    return { pos, target, fov: isPortrait ? 49 : 38 };
+    if (isPortrait) {
+      pos.set(0.0, 1.64, 0.94);
+      target.set(0.0, 0.74, 0.03);
+      return { pos, target, fov: 60 };
+    }
+    pos.set(0.0, 1.24, 0.68);
+    target.set(0.0, 0.74, 0.0);
+    return { pos, target, fov: 39 };
   }
 
   if (shotName === 'przelot') {
     const ang = globalT * 0.24 + 0.55;
-    const rad = 2.02 * distScale;
-    pos.set(Math.sin(ang) * rad, 1.42 + Math.sin(globalT * 0.35) * 0.12, Math.cos(ang) * rad);
-    target.set(0.0, 0.78, 0.0);
+    const rad = (isPortrait ? 2.38 : 2.02);
+    pos.set(Math.sin(ang) * rad, (isPortrait ? 1.46 : 1.38) + Math.sin(globalT * 0.35) * 0.10, Math.cos(ang) * rad);
+    target.set(0.0, 0.82, 0.0);
     return { pos, target, fov: baseFov };
   }
 
-  // 'rezyser' (automatic director cuts following the hand phase)
+  // 'rezyser' (automatic director cuts keeping at least 3 faces visible in portrait)
   const ev = simState.activeEvent;
   if (ev.type === 'shuffle' || ev.type === 'dealHole') {
-    pos.set(0.58 * distScale, 1.56, 1.78 * distScale);
-    target.set(0.0, 0.78, -0.05);
+    pos.set(0.56 * distScale, 1.42, 1.62 * distScale);
+    target.set(-0.04, 0.82, -0.10);
     return { pos, target, fov: baseFov };
   }
   if (ev.type === 'peek') {
-    pos.set(-0.68 * distScale, 1.26, 1.32 * distScale);
-    target.set(0.0, 0.78, 0.06);
+    pos.set(-0.62 * distScale, 1.36, 1.56 * distScale);
+    target.set(0.04, 0.82, -0.06);
     return { pos, target, fov: baseFov };
   }
   if (ev.type === 'dealBoard') {
-    const kScale = isPortrait ? 1.22 : 1.0;
-    pos.set(0.18 * kScale, 1.14 * kScale, 0.58 * kScale);
-    target.set(0.0, 0.745, -0.01);
-    return { pos, target, fov: isPortrait ? 48 : 39 };
+    if (isPortrait) {
+      pos.set(0.18, 1.48, 0.86);
+      target.set(0.0, 0.74, 0.03);
+      return { pos, target, fov: 52 };
+    }
+    pos.set(0.22, 1.24, 0.68);
+    target.set(0.0, 0.74, 0.0);
+    return { pos, target, fov: 40 };
   }
   if (ev.type === 'action' || ev.type === 'blind') {
     const actor = SEAT_LAYOUT[ev.seat];
-    // Frame from across the table with elevated clearance so no other player blocks the shot
     const dirX = -actor.pos.x;
     const dirZ = -actor.pos.z;
     const len = Math.hypot(dirX, dirZ) || 1;
@@ -95,21 +103,21 @@ function getShotPose(shotName, simState, aspect, globalT) {
     const sideZ = nx;
     const sideSign = actor.pos.x >= 0 ? -1 : 1;
     pos.set(
-      (nx * 1.48 + sideX * 0.68 * sideSign) * distScale,
-      1.56,
-      (nz * 1.48 + sideZ * 0.68 * sideSign) * distScale
+      (nx * 1.48 + sideX * 0.54 * sideSign) * distScale,
+      1.48,
+      (nz * 1.48 + sideZ * 0.54 * sideSign) * distScale
     );
-    target.set(actor.pos.x * 0.30, 0.84, actor.pos.z * 0.30);
+    target.set(actor.pos.x * 0.25, 0.84, actor.pos.z * 0.25);
     return { pos, target, fov: baseFov };
   }
   if (ev.type === 'showdown' || ev.type === 'awardPot') {
-    pos.set(-0.66 * distScale, 1.56, 1.66 * distScale);
-    target.set(0.0, 0.78, -0.02);
+    pos.set(-0.56 * distScale, 1.44, 1.62 * distScale);
+    target.set(0.05, 0.82, -0.06);
     return { pos, target, fov: baseFov };
   }
 
-  pos.set(0.0, 1.56, 1.56 * distScale);
-  target.set(0.0, 0.76, 0.0);
+  pos.set(0.0, 1.50, 1.62 * distScale);
+  target.set(0.0, 0.80, 0.0);
   return { pos, target, fov: baseFov };
 }
 
@@ -184,27 +192,27 @@ function initApp() {
   }
 
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.16;
+  renderer.toneMappingExposure = 0.94;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0c0a0e);
-  scene.fog = new THREE.FogExp2(0x0c0a0e, 0.085);
+  scene.background = new THREE.Color(0x0b090d);
+  scene.fog = new THREE.FogExp2(0x0b090d, 0.072);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environment = envTex;
-  scene.environmentIntensity = 0.52;
+  scene.environmentIntensity = 0.28;
   pmrem.dispose();
 
-  // Lighting: ONE shadow-casting SpotLight over table + warm room fills
-  const hemi = new THREE.HemisphereLight(0xffe8c8, 0x1e1524, 1.05);
+  // Lighting: controlled lower ambient, strong warm lamp pool on felt, subtle cool rim on characters
+  const hemi = new THREE.HemisphereLight(0xffdfb8, 0x181020, 0.38);
   scene.add(hemi);
 
-  const lampSpot = new THREE.SpotLight(0xfff0d2, 11.5, 8.5, Math.PI * 0.44, 0.65, 1.35);
-  lampSpot.position.set(0, 1.98, 0);
+  const lampSpot = new THREE.SpotLight(0xffdfa8, 19.0, 7.8, Math.PI * 0.34, 0.72, 1.45);
+  lampSpot.position.set(0, 2.02, 0);
   lampSpot.target.position.set(0, TABLE_Y, 0);
   lampSpot.castShadow = true;
   lampSpot.shadow.mapSize.set(1024, 1024);
@@ -214,19 +222,19 @@ function initApp() {
   lampSpot.shadow.radius = 2.4;
   scene.add(lampSpot, lampSpot.target);
 
-  // Soft non-shadow fills so character faces are well-lit from every angle
-  const frontFill = new THREE.DirectionalLight(0xffdfb8, 0.85);
-  frontFill.position.set(0.4, 1.8, 2.2);
+  // Subtle front face fill + cool rim edge light + warm wall lamp fills for room art & wainscot
+  const frontFill = new THREE.DirectionalLight(0xffd2a0, 0.38);
+  frontFill.position.set(0.4, 1.7, 2.4);
   scene.add(frontFill);
 
-  const backRim = new THREE.DirectionalLight(0x88a8ff, 0.55);
-  backRim.position.set(-0.5, 1.6, -2.2);
+  const backRim = new THREE.DirectionalLight(0x6c9eff, 0.72);
+  backRim.position.set(-0.5, 1.75, -2.5);
   scene.add(backRim);
 
-  const warmAccentL = new THREE.PointLight(0xffa952, 2.4, 6.0, 1.6);
-  warmAccentL.position.set(-2.6, 1.75, 1.4);
-  const warmAccentR = new THREE.PointLight(0xffa952, 2.4, 6.0, 1.6);
-  warmAccentR.position.set(2.6, 1.75, -1.4);
+  const warmAccentL = new THREE.PointLight(0xff9c44, 3.6, 8.0, 1.4);
+  warmAccentL.position.set(-2.4, 1.85, -2.4);
+  const warmAccentR = new THREE.PointLight(0xff9c44, 3.6, 8.0, 1.4);
+  warmAccentR.position.set(2.4, 1.85, 2.4);
   scene.add(warmAccentL, warmAccentR);
 
   // Build world, table, cards/chips, and 6 characters

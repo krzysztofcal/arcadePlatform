@@ -425,7 +425,8 @@ export function simulateHand(inputStacks, buttonSeat, seed, options = {}) {
             label = 'Check';
           }
         } else {
-          const canFold = !preferShowdown && toCall > 0 && strength < 0.45 && roll < 0.52;
+          const isHand0Hero = options.preferShowdown && cursor === 0;
+          const canFold = !isHand0Hero && (!preferShowdown || activeSeatsCount() > 3) && toCall > 0 && strength < 0.45 && roll < 0.52;
           if (canFold) {
             action = 'fold';
             label = 'Fold';
