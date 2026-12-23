@@ -106,7 +106,17 @@ jobs:
           cp capacitor.production.json capacitor.config.json
           node package-web.mjs
           ./node_modules/.bin/cap add android
-          node configure-android.mjs
+      - name: Configure Android and native Facebook login
+        working-directory: mobile/poker
+        env:
+          MOBILE_FACEBOOK_PRODUCTION_CLIENT_TOKEN: ${{ secrets.MOBILE_FACEBOOK_PRODUCTION_CLIENT_TOKEN }}
+          MOBILE_AUTH0_DOMAIN: ${{ vars.MOBILE_AUTH0_DOMAIN }}
+          MOBILE_AUTH0_CLIENT_ID: ${{ vars.MOBILE_AUTH0_CLIENT_ID }}
+        run: node configure-android.mjs
+      - name: Sync Android resources
+        working-directory: mobile/poker
+        run: |
+          set -euo pipefail
           ./node_modules/.bin/cap sync android
           node -e '
             const fs = require("node:fs");

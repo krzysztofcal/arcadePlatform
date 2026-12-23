@@ -1230,6 +1230,7 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
   async function runOfferScenario({
     userId = "00000000-0000-4000-8000-000000000202",
     providerToken = FB_TOKEN,
+    appMetadata = {},
     pending = null,
     declinedStored = false,
     termsReady = true,
@@ -1318,7 +1319,7 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
         getCurrentUser: async () => ({ id: userId }),
         getClient: () => ({
           auth: {
-            getSession: async () => ({ data: { session: { access_token: "acc-1", user: { id: userId }, provider_token: providerToken } } }),
+            getSession: async () => ({ data: { session: { access_token: "acc-1", user: { id: userId, app_metadata: appMetadata }, provider_token: providerToken } } }),
           },
         }),
         onAuthChange() {},
@@ -1368,6 +1369,20 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
   assert.equal(pendingWithFb.fetchCalls.filter((c) => c.method === "POST").length, 0);
   assert.equal(pendingWithFb.api.getActiveProvider(), "facebook", "both linked + Facebook token offers Facebook");
   assert.equal(pendingWithFb.dialog.open, true, "still offers Facebook dialog once on WWW");
+
+  // The token from custom OIDC proves neither Google nor direct Facebook access.
+  for (const token of ['opaque-custom-provider', FB_TOKEN]) {
+    const oidc = await runOfferScenario({
+      providerToken: token,
+      appMetadata: { provider: 'custom:auth0-facebook' },
+      pending: { decision: 'granted', noticeVersion: '2026-11-21-g4', scope: 'web-leaderboard-poker-signed-in' },
+      statusResponse: { noticeVersion: '2026-11-21-g4', googleLinked: true, importEnabled: true, photoProvider: null,
+        consent: null, copyStored: false, photoInUse: false, facebook: { linked: true, importEnabled: true, noticeVersion: '2026-12-22-f1' } },
+    });
+    assert.ok(oidc.fetchCalls.some((c) => c.method === 'GET'));
+    assert.equal(oidc.fetchCalls.some((c) => c.method === 'POST'), false);
+    assert.equal(oidc.api.canOfferFacebook(), false);
+  }
 
   // 2. Accepting the Facebook offer dialog sends provider: "facebook" + f1 + EAA token and closes dialog.
   pendingWithFb.nodes.get("facebookPhotoOfferAccept").click();

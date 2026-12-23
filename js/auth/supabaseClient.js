@@ -305,14 +305,16 @@
     return isProviderEnabled('github');
   }
 
-  // Stage has only a plain browser tab. Facebook in the APK requires the verified Auth Tab return.
+  // The public external.facebook setting belongs to the old provider. Supabase
+  // enforces custom OIDC independently. Only configured builds offer the method.
   function supportsFacebookSignIn(){
-    return !window.MobilePoker || typeof window.MobilePoker.openAuthTab === 'function';
+    if (window.MobilePoker) return typeof window.MobilePoker.signInWithFacebook === 'function';
+    var env = pickEnv();
+    return !!(env.url && env.key && window.SUPABASE_CONFIG.AUTH_FACEBOOK_AUTH0_ENABLED === true);
   }
 
   function isFacebookEnabled(){
-    if (!supportsFacebookSignIn()) return Promise.resolve(false);
-    return isProviderEnabled('facebook');
+    return Promise.resolve(supportsFacebookSignIn());
   }
 
   function createOAuthRequest(options){
@@ -322,19 +324,29 @@
     var client = options.client;
     var redirectTo = options.redirectTo;
     var env = options.env;
-    // Public Auth settings allow a useful retryable error before leaving Arcade.
-    return fetchAuthSettings(env, !!options.useSettingsCache).then(function(settings){
-      if (!settings || !settings.external || settings.external[provider] !== true) throw new Error(unavailableCode);
-      return client.auth.signInWithOAuth({ provider: provider, options: {
-        redirectTo: redirectTo, scopes: options.scopes, skipBrowserRedirect: true
-      } });
+    var facebook = provider === 'custom:auth0-facebook';
+    var enabled = facebook ? Promise.resolve(supportsFacebookSignIn()) :
+      fetchAuthSettings(env, !!options.useSettingsCache).then(function(settings){
+        return !!(settings && settings.external && settings.external[provider] === true);
+      });
+    return enabled.then(function(allowed){
+      if (!allowed) throw new Error(unavailableCode);
+      var oauth = { redirectTo: redirectTo, scopes: options.scopes, skipBrowserRedirect: true };
+      if (facebook) oauth.queryParams = { connection: 'facebook' };
+      return client.auth.signInWithOAuth({ provider: provider, options: oauth });
     }).then(function(result){
       if (!result || result.error || !result.data || !result.data.url) throw new Error(failedCode);
       var target = new URL(result.data.url);
-      if (target.origin !== new URL(env.url).origin ||
+      if (target.username || target.password || target.hash || target.origin !== new URL(env.url).origin ||
           target.pathname !== '/auth/v1/authorize' ||
           target.searchParams.getAll('provider').length !== 1 ||
           target.searchParams.get('provider') !== provider){
+        throw new Error(failedCode);
+      }
+      if (facebook && (target.searchParams.getAll('connection').length !== 1 ||
+          target.searchParams.get('connection') !== 'facebook' ||
+          target.searchParams.getAll('scopes').length !== 1 ||
+          target.searchParams.get('scopes') !== 'openid')){
         throw new Error(failedCode);
       }
       // GitHub (#1645) and Facebook (#1646) must return exactly to the expected page; Google keeps its existing checks unchanged.
@@ -342,29 +354,18 @@
           target.searchParams.get('redirect_to') !== redirectTo)){
         throw new Error(failedCode);
       }
-      return { url: target.href, flowId: result.data.flowId };
+      return target.href;
     });
   }
 
   function startBrowserOAuth(options){
     var mobile = window.MobilePoker;
-    var useTab = options.provider !== 'google' && mobile && typeof mobile.openAuthTab === 'function';
-    function createRequest(){ return createOAuthRequest(options); }
-    // Reserve the native attempt before Supabase creates (and stores) a PKCE verifier.
-    var signIn = useTab ? mobile.openAuthTab(createRequest) : createRequest().then(function(request){
-      if (mobile) return mobile.openOAuth(request.url);
-      window.location.assign(request.url);
-    });
-    return signIn.catch(function(error){
+    return createOAuthRequest(options).then(function(url){
+      if (mobile) return mobile.openOAuth(url);
+      window.location.assign(url);
+    }).catch(function(error){
       // Never expose raw SDK/provider errors or credential-bearing URLs.
-      var code = error && error.message;
-      if (useTab && (code === 'auth_cancelled' || code === 'auth_browser_unavailable')) throw new Error(code);
-      var failure = new Error(code === options.unavailableCode ? options.unavailableCode : options.failedCode);
-      if (useTab && code === 'auth_failed' && typeof error.authTabCode === 'string' &&
-          /^AT(?:0[12]|(?:0[34]|1[0-9]|2[0-5]|3[0-5])-[CD])$/.test(error.authTabCode)){
-        failure.authTabCode = error.authTabCode;
-      }
-      throw failure;
+      throw new Error(error && error.message === options.unavailableCode ? options.unavailableCode : options.failedCode);
     });
   }
 
@@ -406,14 +407,11 @@
     var client = getClient();
     var redirectTo = getAuthRedirectTo();
     var env = pickEnv();
-    if (!redirectTo || !client || !client.auth || !client.auth.signInWithOAuth || !env.url || !env.key){
-      return Promise.reject(new Error(unavailableCode));
-    }
-    if (window.MobilePoker && typeof window.MobilePoker.openAuthTab !== 'function' && typeof window.MobilePoker.openOAuth !== 'function'){
+    if (window.MobilePoker || !redirectTo || !client || !client.auth || !client.auth.signInWithOAuth || !env.url || !env.key){
       return Promise.reject(new Error(unavailableCode));
     }
     return startBrowserOAuth({
-      provider: provider,
+      provider: provider === 'facebook' ? 'custom:auth0-facebook' : provider,
       scopes: scopes,
       unavailableCode: unavailableCode,
       failedCode: provider + '_failed',
@@ -432,7 +430,17 @@
 
   function signInWithFacebook(){
     if (!supportsFacebookSignIn()) return Promise.reject(new Error('facebook_unavailable'));
-    return signInWithProvider('facebook', 'public_profile email');
+    authCallbackError = null;
+    var client = getClient();
+    if (!client || !client.auth) return Promise.reject(new Error('facebook_unavailable'));
+    if (window.MobilePoker) return window.MobilePoker.signInWithFacebook();
+    // A legacy avatar confirmation must never switch a signed-in player to Auth0.
+    return Promise.resolve().then(function(){ return client.auth.getSession(); }).catch(function(){
+      throw new Error('facebook_unavailable');
+    }).then(function(state){
+      if (!state || state.error || !state.data || state.data.session !== null) throw new Error('facebook_unavailable');
+      return signInWithProvider('facebook', 'openid');
+    });
   }
 
   function signUp(email, password){
@@ -481,8 +489,8 @@
     // by this normal sign-out, whose result reaches the caller unchanged.
     try { Promise.resolve(mobile.clearGoogleCredential()).catch(function(){}); } catch (_err){}
     var settled = typeof mobile.googleSettled === 'function' ? Promise.resolve().then(function(){ return mobile.googleSettled(); }).catch(function(){}) : Promise.resolve();
-    var tab = typeof mobile.cancelAuthTab === 'function' ? mobile.cancelAuthTab() : null;
-    return Promise.all([settled, tab]).then(function(){ return client.auth.signOut(); });
+    var facebook = typeof mobile.cancelFacebookSignIn === 'function' ? mobile.cancelFacebookSignIn() : null;
+    return Promise.all([settled, facebook]).then(function(){ return client.auth.signOut(); });
   }
 
   function computeInitials(name){

@@ -189,10 +189,15 @@ function generateBuildInfo() {
 }
 
 function pickSupabasePublicConfig(env) {
+  const url = env.SUPABASE_URL || env.SUPABASE_URL_V2 || "";
   return {
-    url: env.SUPABASE_URL || env.SUPABASE_URL_V2 || "",
+    url,
     anonKey: env.SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY_V2 || "",
     googleEnabled: env.AUTH_GOOGLE_ENABLED === "1",
+    facebookAuth0: env.CONTEXT === "deploy-preview"
+      ? url === "https://krydukthwdvccggbyjfw.supabase.co"
+      : env.CONTEXT === "production" && env.AUTH_FACEBOOK_AUTH0_ENABLED === "1" &&
+        url === "https://otbqfijerkieoxwpxjnm.supabase.co",
   };
 }
 
@@ -215,6 +220,7 @@ function generateSupabaseConfig(env) {
     "window.SUPABASE_CONFIG = {",
     "  SUPABASE_URL: " + JSON.stringify(config.url) + ",",
     "  SUPABASE_ANON_KEY: " + JSON.stringify(config.anonKey) + ",",
+    "  AUTH_FACEBOOK_AUTH0_ENABLED: " + JSON.stringify(config.facebookAuth0) + ",",
     "  AUTH_GOOGLE_ENABLED: " + JSON.stringify(config.googleEnabled),
     "};",
     "",

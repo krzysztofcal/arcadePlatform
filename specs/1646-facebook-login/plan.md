@@ -1,33 +1,65 @@
-# Implementation Plan: Sign in with Facebook (#1646)
+# Implementation plan for #1646
 
 ## Constitution Check
 
-Extend the existing auth bridge and Supabase provider setting. No new SDK, data, feature flag or server changes.
-Only deterministic provider and callback tests belong in the repository. Check presentation on a device.
+Extend the shared IIFE and Capacitor Android generator. The Meta login SDK is
+needed for a native handoff. Reuse Android HTTPS for the documented Auth0
+exchange. Remove the unused Auth Tab transport after #1668. Keep email App Links
+and Stage Google browser login. No schema or WS work, no Stage SQL apply. Use
+only deterministic boundary tests in existing suites. Check presentation on
+Preview and a device. Never include a session, player details or app secrets in
+test results. No Production or Play operation in this PR.
 
-## Android after #1651
+## Contracts
 
-- In `js/auth/supabaseClient.js`, require `openAuthTab` for Facebook in the APK. In `js/account-page.js`, share
-  cancellation and diagnostic handling with GitHub.
-- In `mobile/poker/runtime.js` and `mobile/poker/PokerAuthTabPlugin.java`, allow GitHub and Facebook in Auth Tab.
-  Keep the ordinary browser routes unchanged. Preserve the fixed callback and PKCE checks.
-- Verify provider isolation in `tests/account-auth.contract.test.mjs` and `tests/mobile-poker-security.test.mjs`.
-  Device acceptance is pending. On a Google Play Internal build check cancel, retry and return to the same account
-  with Firefox as default and the Chrome prompt accepted. Check Google and GitHub again before Alpha.
-- See [Supabase Facebook](https://supabase.com/docs/guides/auth/social-sign-in/auth-facebook),
-  [identity linking](https://supabase.com/docs/guides/auth/auth-identity-linking),
-  [OAuth and PKCE](https://supabase.com/docs/reference/javascript/auth-signinwithoauth),
-  [Auth Tab](https://developer.chrome.com/docs/android/custom-tabs/guide-auth-tab).
+1. WWW. In scripts/generate-build-info.js emit AUTH_FACEBOOK_AUTH0_ENABLED for
+   the Stage project in deploy previews or the Production project with explicit
+   opt-in. The built-in Facebook flag in Supabase settings describes a different
+   login. In js/auth/supabaseClient.js use [signInWithOAuth](https://supabase.com/docs/reference/javascript/auth-signinwithoauth)
+   for custom:auth0-facebook with connection facebook. Check origin, provider,
+   scope and return before navigation. Never turn a photo proof into a login.
+   In js/profile-google-photo.js exclude custom Auth0 identities from photo
+   proofs. Existing direct Facebook sessions may still present a valid Graph
+   token. Keep withdrawal available. Block simultaneous form submissions.
+2. Android. In mobile/poker/configure-android.mjs select the environment's
+   configuration, generate the SDK resources and plugin, and disable
+   [Capacitor bridge logging](https://capacitorjs.com/docs/config). Verify the
+   merged manifest in mobile/poker/verify-android-diagnostics.mjs. Pass public
+   build inputs only at packaging in .github/workflows/android-poc.yml and
+   .github/workflows/android-release-aab.yml. A Meta Client token is packaged
+   in the app even when supplied via a GitHub secret. Never use an App Secret.
+3. In mobile/poker/PokerFacebookPlugin.java start [native login only](https://github.com/meta/facebook-android-sdk/blob/sdk-version-19.1.0/facebook-common/src/main/java/com/facebook/login/LoginBehavior.kt)
+   after the user acts. Request public_profile only. Disable [automatic events](https://developers.facebook.com/docs/app-events/getting-started-app-events-android/).
+   FacebookAuth0.java follows the [Android guide](https://auth0.com/docs/quickstart/native/android-facebook-login).
+   Exchange session info and the matching profile ID and available first/last
+   names via [native social exchange](https://auth0.com/docs/api/authentication/token-exchange-for-native-social/token-exchange-native-social).
+   No email or Auth0 refresh token. Check issuer, audience and subject locally.
+4. In mobile/poker/runtime.js guard one attempt, current identity and sign-out.
+   Pass only the Auth0 ID token to [Supabase](https://supabase.com/docs/reference/javascript/auth-signinwithidtoken)
+   for signature verification and session creation. In js/account-page.js and
+   js/i18n.js handle cancellation, fixed diagnostics and missing Facebook.
 
-## Stage 1 on WWW (shipped)
+## Separate operator steps
 
-- `js/auth/supabaseClient.js`: generalise `isGithubEnabled` into one small helper by provider name, keep the public
-  function names, add the Facebook pair.
-- `js/account-page.js`: replace the `isGithub` two-way branches in `handleOAuthSignIn` / `oauthErrorMessage` with a small
-  provider table (button node, sign-in function name, message keys). Reveal each button independently.
-- `account.html`, `css/profile-account.css`, `js/i18n.js`: button, monochrome mark, PL/EN keys.
-- `mobile/poker/**`: no change. The #1651 Auth Tab transport is the only way to add Facebook to the APK later.
-- Tests (fundamental): extend the GitHub auth-wrapper cases to Facebook; in the APK the provider is reported off and
-  sign-in rejects without a request or navigation.
-- Rollout: PR → Codex review (≤3 rounds) → OWNER Stage sign-in → merge → Privacy version → Meta app published →
-  WWW release → OWNER enables the provider on Production.
+- Stage uses the test Meta app and the existing Stage tenant. Provide
+  MOBILE_FACEBOOK_STAGE_CLIENT_TOKEN in repository secrets. Register the APK
+  signing hash on the test app. Verify cancellation, retry, both login orders,
+  profile continuity and refresh on the actual build without collecting IDs.
+- Production requires a separate EU Auth0 tenant. Enable only the Facebook
+  connection on its WWW and Android clients, with the same live Meta app.
+  Enable [native Facebook](https://auth0.com/docs/authenticate/identity-providers/social-identity-providers/facebook-native)
+  on Android. Allow the corresponding Supabase callback on WWW and the Auth0
+  callback at Meta. Register Play app signing hashes for the live package.
+- Set up [custom OIDC](https://supabase.com/docs/guides/auth/custom-oauth-providers)
+  with the exact tenant issuer, web client and secret, Android client in
+  acceptable_client_ids, openid only, email optional, PKCE on, nonce checks on.
+  Do not add email claims or linking rules. Supabase enforces availability.
+  The build settings only control display. Disable the old provider at cutover
+  to avoid two identities. Older installed clients then lose that sign-in option.
+- Supply MOBILE_AUTH0_DOMAIN and MOBILE_AUTH0_CLIENT_ID as [repository variables](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables)
+  and MOBILE_FACEBOOK_PRODUCTION_CLIENT_TOKEN as a repository secret. Set
+  AUTH_FACEBOOK_AUTH0_ENABLED=1 for the Production web build only after approval.
+  Withhold activation until privacy review and configuration checks. Validate
+  Internal before Alpha under separate GO. For rollback disable custom OIDC
+  and remove display inputs in the next builds. Do not silently restore legacy
+  login or move player data. Already issued sessions follow Supabase policy.

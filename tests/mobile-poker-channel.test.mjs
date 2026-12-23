@@ -8,6 +8,10 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   ANALYTICS_DISABLED_DEFAULTS,
+  buildFullBackupContentXml,
+  buildDataExtractionRulesXml,
+  facebookConfig,
+  META_DISABLED,
   callbackIntentFilter,
   assertFirebaseConfig,
   buildResources,
@@ -567,7 +571,7 @@ function runConfigure(dir, channel) {
 
 function androidProductionFixture() {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'configure-android-prod-'));
-  for (const name of ['configure-android.mjs', 'PokerAuthTabPlugin.java', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'PokerAnalyticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
+  for (const name of ['configure-android.mjs', 'PokerAudioPlugin.java', 'PokerGoogleSignInPlugin.java', 'PokerDiagnosticsPlugin.java', 'PokerAnalyticsPlugin.java', 'launch-mark.xml', 'launcher-foreground.xml', 'launcher-monochrome.xml']) {
     copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
   }
   copyFileSync(path.join(rootDir, 'mobile/poker/capacitor.production.json'), path.join(dir, 'capacitor.config.json'));
@@ -602,6 +606,57 @@ function assertLauncherIcon(dir, channel) {
   assert.equal(readFileSync(path.join(res, 'drawable/poker_launcher_foreground.xml'), 'utf8'), readFileSync(path.join(rootDir, 'mobile/poker/launcher-foreground.xml'), 'utf8'));
   assert.match(readFileSync(path.join(res, 'values/poker_launcher.xml'), 'utf8'), new RegExp(LAUNCHER_BACKGROUND[channel]));
 }
+
+test('Native Facebook build inputs are optional, atomic and isolated by channel', () => {
+  const stage = { MOBILE_FACEBOOK_STAGE_CLIENT_TOKEN: 'a'.repeat(32) };
+  const play = { MOBILE_FACEBOOK_PRODUCTION_CLIENT_TOKEN: 'b'.repeat(32),
+    MOBILE_AUTH0_DOMAIN: 'arcade-test.eu.auth0.com', MOBILE_AUTH0_CLIENT_ID: 'C'.repeat(32) };
+  for (const channel of ['stage', 'production']) assert.equal(facebookConfig(channel, {}), null);
+  assert.throws(() => facebookConfig('stage', play));
+  assert.throws(() => facebookConfig('production', stage));
+  for (const name of Object.keys(play)) assert.throws(() => facebookConfig('production', { ...play, [name]: '' }));
+  for (const domain of ['dev-v3trcqzgd3b2xceh.eu.auth0.com', 'other.test', 'a.eu.auth0.com/', 'x@a.eu.auth0.com']) {
+    assert.throws(() => facebookConfig('production', { ...play, MOBILE_AUTH0_DOMAIN: domain }));
+  }
+  assert.throws(() => facebookConfig('production', { ...play, MOBILE_AUTH0_CLIENT_ID: facebookConfig('stage', stage).client }));
+  assert.throws(() => facebookConfig('stage', { MOBILE_FACEBOOK_STAGE_CLIENT_TOKEN: 'wrong' }));
+  for (const [channel, env, appId, tenant] of [
+    ['stage', stage, '1763624255158143', 'dev-v3trcqzgd3b2xceh.eu.auth0.com'],
+    ['production', play, '1736089374819526', play.MOBILE_AUTH0_DOMAIN],
+  ]) {
+    const dir = channel === 'stage' ? androidFixture() : androidProductionFixture();
+    try {
+      for (const name of ['PokerFacebookPlugin.java', 'FacebookAuth0.java']) {
+        copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
+      }
+      const result = spawnSync(process.execPath, ['configure-android.mjs'], { cwd: dir, encoding: 'utf8',
+        env: { ...process.env, MOBILE_CHANNEL: channel, MOBILE_GOOGLE_WEB_CLIENT_ID: TEST_GOOGLE_WEB_CLIENT_ID,
+          MOBILE_VERSION_NAME: '1.2.3', MOBILE_VERSION_CODE: '42', ...env } });
+      assert.equal(result.status, 0, result.stderr);
+      const src = path.join(dir, 'android/app/src/main');
+      const java = path.join(src, 'java/pl/kcswh/arcadepoker', channel === 'stage' ? 'stage' : '');
+      assert.equal(JSON.parse(readFileSync(path.join(dir, 'capacitor.config.json'), 'utf8')).android.loggingBehavior, 'none');
+      assert.match(readFileSync(path.join(java, 'MainActivity.java'), 'utf8'), /registerPlugin\(PokerFacebookPlugin.class\)/);
+      const cfg = readFileSync(path.join(java, 'FacebookConfig.java'), 'utf8');
+      assert.ok(cfg.includes(appId) && cfg.includes('https://' + tenant + '/'));
+      assert.ok(!cfg.includes(channel === 'stage' ? '1736089374819526' : '1763624255158143'));
+      assert.doesNotMatch(result.stdout + result.stderr, /a{32}|b{32}/);
+      for (const xml of [buildFullBackupContentXml(true), buildDataExtractionRulesXml(true)]) {
+        assert.match(xml, /<exclude domain="sharedpref" path="\."/);
+      }
+      const template = readFileSync(path.join(src, 'AndroidManifest.xml'), 'utf8');
+      for (const component of ['FacebookInitProvider', 'CustomTabActivity', 'CustomTabMainActivity']) {
+        assert.match(template, new RegExp(component + '" tools:node="remove"'));
+      }
+      const meta = '<activity android:name="com.facebook.FacebookActivity" android:exported="false" />' +
+        META_DISABLED.map(name => '<meta-data android:name="com.facebook.sdk.' + name + '" android:value="false" />').join('');
+      const manifest = validMerged(channel).replace('</application>', meta + '</application>');
+      verifyMergedDiagnosticsManifest(manifest, channel, {});
+      assert.throws(() => verifyMergedDiagnosticsManifest(manifest.replace('AutoLogAppEventsEnabled" android:value="false', 'AutoLogAppEventsEnabled" android:value="true'), channel, {}));
+      assert.throws(() => verifyMergedDiagnosticsManifest(manifest + '<activity android:name="com.facebook.CustomTabActivity" />', channel, {}));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
 
 test('configure script: Production with Stage config and empty/unknown channels fail before any file write', () => {
   const dir = androidFixture();
@@ -678,10 +733,8 @@ test('configure script: Production in temporary tree with production config and 
     const activitySrc = readFileSync(activityPath, 'utf8');
     assert.ok(activitySrc.includes('registerPlugin(PokerAudioPlugin.class);'));
     assert.ok(activitySrc.includes('registerPlugin(PokerGoogleSignInPlugin.class);'));
-    assert.ok(activitySrc.includes('registerPlugin(PokerAuthTabPlugin.class);'));
-    assert.ok(gradle.includes('implementation "androidx.browser:browser:1.9.0"'));
-    const authTab = readFileSync(path.join(path.dirname(activityPath), 'PokerAuthTabPlugin.java'), 'utf8');
-    assert.ok(authTab.startsWith('package pl.kcswh.arcadepoker;'));
+    assert.doesNotMatch(activitySrc, /PokerAuthTabPlugin|PokerFacebookPlugin/);
+    assert.doesNotMatch(gradle, /facebook-login|androidx.browser:browser/);
     assert.equal(activitySrc.includes('PokerSupportBillingPlugin'), false, 'Billing off registers no billing plugin');
     assert.equal(existsSync(path.join(dir, 'android/app/src/main/java/pl/kcswh/arcadepoker/PokerSupportBillingPlugin.java')), false);
     assert.equal(existsSync(path.join(dir, 'android/app/src/main/java/pl/kcswh/arcadepoker/PlayCheckoutFence.java')), false);
