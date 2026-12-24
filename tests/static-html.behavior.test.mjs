@@ -388,7 +388,13 @@ for (const [override, allowed] of [
     execFileSync(process.execPath, [path.join(root, 'scripts/generate-build-info.js')],
       { cwd, env: { ...prodBuild, ...override }, stdio: 'pipe' });
     const output = await readFile(path.join(cwd, 'js/auth/supabase-config.js'), 'utf8');
-    assert.ok(output.includes('AUTH_FACEBOOK_AUTH0_ENABLED: ' + allowed));
-    assert.ok(!output.includes(tenant));
+    const window = {};
+    vm.runInNewContext(output, { window });
+    assert.deepEqual({ ...window.SUPABASE_CONFIG }, {
+      SUPABASE_URL: override.SUPABASE_URL || productionUrl,
+      SUPABASE_ANON_KEY: 'synthetic',
+      AUTH_FACEBOOK_AUTH0_ENABLED: allowed,
+      AUTH_GOOGLE_ENABLED: false,
+    });
   } finally { await rm(cwd, { recursive: true, force: true }); }
 }
