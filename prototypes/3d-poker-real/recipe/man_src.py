@@ -42,7 +42,7 @@ def bake(o, base, tex, photo, p, tag):
         e = np.array([ed.vertices[:] for ed in me.edges]); mn = vis.copy(); np.minimum.at(mn, e[:, 0], vis[e[:, 1]]); np.minimum.at(mn, e[:, 1], vis[e[:, 0]]); vis = mn
     wt = np.clip((fc - .28) / .30, 0, 1) * vis; u, v = proj(p, P); uvl = me.uv_layers[0].data; UV = np.empty(len(me.loops) * 2, np.float32); uvl.foreach_get("uv", UV); UV = UV.reshape(-1, 2) * [W, -H] + [0, H]
     phc = samp(photo, u, v); k = wt > .9; C = vcol(o, tex); gain = np.array([np.polyfit(C[k][:, q], phc[k][:, q], 1) for q in range(3)]); gain[:, 0] = np.clip(gain[:, 0], .6, 1.6); print(tag, "photo share", round(float((wt > .5).mean()), 3), "gain", gain.round(2).tolist())
-    out = tex * gain[:, 0] + gain[:, 1]; T = np.array([t.vertices[:] for t in me.loop_triangles]); TL = np.array([t.loops[:] for t in me.loop_triangles]); act = np.where(wt[T].max(1) > 0)[0]
+    out = tex * gain[:, 0] + gain[:, 1]; odd = (out.min(-1) > (.60 if tag == 'head' else .50)) & ((out.max(-1) - out.min(-1)) < (1 if tag == 'head' else .10)); out[odd] = [.66, .45, .36] if tag == 'head' else np.median(out[(out[..., 2] > out[..., 0]) & (out.max(-1) < .4)], 0); print(tag, 'odd', int(odd.sum())); T = np.array([t.vertices[:] for t in me.loop_triangles]); TL = np.array([t.loops[:] for t in me.loop_triangles]); act = np.where(wt[T].max(1) > 0)[0]
     for t in act:
         a, b, c_ = UV[TL[t]]; x0, y0 = np.floor(np.minimum(np.minimum(a, b), c_)).astype(int) - 1; x1, y1 = np.ceil(np.maximum(np.maximum(a, b), c_)).astype(int) + 1; x0 = max(x0, 0); y0 = max(y0, 0); x1 = min(x1, W - 1); y1 = min(y1, H - 1)
         if x1 <= x0 or y1 <= y0: continue

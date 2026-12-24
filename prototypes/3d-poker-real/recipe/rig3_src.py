@@ -13,6 +13,13 @@ for ex, ey in ((736, 766), (1076, 764)):
     du = (U - ex) / 82; w = np.clip(1 - du ** 2, 0, 1); dv = V - ey; low = 21 * w; top = -25 * w; hi = top - 62; m = fr & (np.abs(du) < 1) & (dv > hi) & (dv < low + 1); a = np.where(dv < top, hi + (dv - hi) / np.maximum(top - hi, 1) * (low - hi), low); d = np.where(m, a - dv, 0)
     new[:, 2] -= d * mpp; new[:, 1] -= np.where(m, .0016 * w * np.clip(d / 40, 0, 1), 0); eyes.append((m & (dv > top - 1) & (dv < low + 1), ex, ey)); print("eye verts", int(m.sum()), int(eyes[-1][0].sum()))
 k.data.foreach_set("co", new.astype(np.float32).ravel())
+def morph(name, pts):
+    sk = hd.shape_key_add(name=name); co = Ph.copy()
+    for x0, y0, dx, dy, dd, sg in pts: g = np.exp(-(((U - x0) / sg) ** 2 + ((V - y0) / (sg * .8)) ** 2)) * fr; co[:, 0] += g * dx * mpp; co[:, 2] -= g * dy * mpp; co[:, 1] += g * dd
+    sk.data.foreach_set("co", co.astype(np.float32).ravel()); sk.value = 0
+morph("smile", [(764, 1126, -15, -17, .0012, 62), (1044, 1126, 15, -17, .0012, 62), (700, 1010, -3, -10, -.0016, 85), (1108, 1010, 3, -10, -.0016, 85), (736, 800, 0, -4, 0, 70), (1076, 800, 0, -4, 0, 70)])
+morph("frown", [(842, 706, 9, 12, -.0008, 52), (968, 706, -9, 12, -.0008, 52), (736, 700, 0, 6, 0, 70), (1076, 700, 0, 6, 0, 70), (764, 1130, 4, 9, 0, 55), (1044, 1130, -4, 9, 0, 55)])
+morph("browUp", [(736, 692, 0, -17, 0, 78), (1076, 692, 0, -17, 0, 78), (906, 560, 0, -6, 0, 160)])
 # ---- roughness painted per vertex colour class into small textures
 def tri_uv(o): me = o.data; me.calc_loop_triangles(); uv = np.empty(len(me.loops) * 2, np.float32); me.uv_layers[0].data.foreach_get("uv", uv); return np.array([t.vertices[:] for t in me.loop_triangles]), uv.reshape(-1, 2)[np.array([t.loops[:] for t in me.loop_triangles])]
 def fill(a, uv, val):
@@ -79,9 +86,4 @@ bpy.ops.wm.save_as_mainfile(filepath="/content/man_rig.blend")
 for b in pb: b.keyframe_insert("location", frame=1); b.rotation_mode = "QUATERNION"; b.keyframe_insert("rotation_quaternion", frame=1); b.keyframe_insert("scale", frame=1)
 os.makedirs("/content/man_out", exist_ok=True); bpy.ops.object.select_all(action="DESELECT"); [o.select_set(True) for o in (rig, hd, bd)]
 bpy.ops.export_scene.gltf(filepath="/content/man_out/man.gltf", export_format="GLTF_SEPARATE", use_selection=True, export_image_format="JPEG", export_jpeg_quality=94, export_animations=True, export_morph=True, export_morph_normal=False, export_tangents=False, export_frame_range=False)
-# still version for the Cycles preview
-for o in (hd, bd):
-    if o.data.shape_keys: bpy.context.view_layer.objects.active = o; bpy.ops.object.select_all(action="DESELECT"); o.select_set(True); bpy.ops.object.shape_key_remove(all=True)
-bpy.ops.object.select_all(action="DESELECT"); [o.select_set(True) for o in (hd, bd)]; bpy.context.view_layer.objects.active = hd; bpy.ops.object.convert(target="MESH"); bpy.ops.object.parent_clear(type="CLEAR_KEEP_TRANSFORM")
-bpy.ops.export_scene.gltf(filepath="/content/man_static.glb", export_format="GLB", use_selection=True, export_image_format="JPEG", export_jpeg_quality=94, export_animations=False)
 print(sorted((f, round(os.path.getsize("/content/man_out/" + f) / 1e6, 2)) for f in os.listdir("/content/man_out")))

@@ -4,18 +4,25 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { Person, makeSkin, makeCloth } from './person.js';
+import { cardMaterials, Chips } from './props.js';
+import { Director } from './director.js';
+import { tickTweens } from './tween.js';
+import { createDuel } from './duel.js';
+import { createHud } from './hud.js';
 
 const query = new URLSearchParams(location.search);
 const note = document.getElementById('note');
 const canvas = document.getElementById('view');
 if (query.get('ui') === '0') document.body.classList.add('ui-off');
 
+// position, target, field of view (landscape), wide field of view limit (portrait)
 const SHOTS = {
-  gracz: { from: [0.05, 1.24, 1.02], to: [0, 0.98, -0.72], fov: 40, focus: 1.75 },
-  twarz: { from: [-0.24, 1.27, -0.12], to: [0, 1.225, -0.86], fov: 27, focus: 0.74 },
-  dlonie: { from: [0.2, 1.05, 0.12], to: [-0.02, 0.79, -0.44], fov: 34, focus: 0.6 },
-  stol: { from: [-0.62, 1.12, 0.62], to: [0.05, 0.76, -0.12], fov: 40, focus: 0.98 }
+  gracz: { from: [0, 1.3, 0.95], to: [0, 0.9, -0.42], fov: 37 },
+  karty: { from: [0, 0.965, 0.7], to: [0, 0.782, 0.41], fov: 25 },
+  stol: { from: [0, 1.36, 0.62], to: [0, 0.76, -0.04], fov: 40 },
+  twarz: { from: [-0.2, 1.24, -0.02], to: [0, 1.2, -0.86], fov: 28 }
 };
 let quality = query.get('q') === 'low' ? 'low' : 'high';
 let shot = SHOTS[query.get('shot')] ? query.get('shot') : 'gracz';
@@ -34,8 +41,8 @@ controls.minDistance = 0.35;
 controls.maxDistance = 2.4;
 controls.minPolarAngle = 0.5;
 controls.maxPolarAngle = 1.62;
-controls.minAzimuthAngle = -1.15;
-controls.maxAzimuthAngle = 1.15;
+controls.minAzimuthAngle = -1.3;
+controls.maxAzimuthAngle = 1.3;
 
 // Lamp above the table: the only light computed live. Everything else is baked.
 const key = new THREE.SpotLight(new THREE.Color().setRGB(1, 0.79, 0.56), 105 / (4 * Math.PI), 0, THREE.MathUtils.degToRad(64), 0.5, 2);
@@ -49,6 +56,10 @@ key.shadow.radius = 5;
 key.shadow.bias = -0.0016;
 key.shadow.normalBias = 0.02;
 scene.add(key, key.target);
+// soft light from the player's side, only while the own cards are looked at
+const fill = new THREE.PointLight(new THREE.Color().setRGB(1, 0.86, 0.7), 0, 1.4, 2);
+fill.position.set(0, 1.12, 0.86);
+scene.add(fill);
 
 // ---- final image: depth of field, bloom, film curve, grain ----
 const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(4, 4) });
@@ -60,7 +71,7 @@ const finish = new ShaderPass({
     #include <common>
     varying vec2 vUv; uniform sampler2D tDiffuse, tDepth; uniform vec2 size; uniform float near, far, focus, blur, time, exposure;
     float dist(vec2 p){ float z = texture2D(tDepth, p).x; return near * far / (far - z * (far - near)); }
-    float coc(float d){ return clamp(abs(1. / focus - 1. / d) * .85 - .16, 0., 1.); }
+    float coc(float d){ return clamp(abs(1. / focus - 1. / d) * .62 - .12, 0., 1.); }
     vec3 agxContrast(vec3 x){ vec3 a = x * x, b = a * a; return 15.5 * b * a - 40.14 * b * x + 31.96 * b - 6.868 * a * x + .4298 * a + .1191 * x - .00232; }
     vec3 agx(vec3 c){
       c = mat3(.6274, .0691, .0164, .3293, .9195, .0880, .0433, .0113, .8956) * c;
@@ -75,7 +86,7 @@ const finish = new ShaderPass({
     }
     void main(){
       float d = dist(vUv), r = coc(d) * blur * size.y * .016; vec3 c = texture2D(tDiffuse, vUv).rgb; float w = 1.;
-      float a0 = rand(gl_FragCoord.xy) * .9;
+      float a0 = rand(gl_FragCoord.xy) * .35;
       for (int i = 1; i <= TAPS; i++) {
         float f = sqrt(float(i) / float(TAPS)), a = a0 + float(i) * 2.39996; float R = max(r, blur * size.y * .010) * f; vec2 q = vUv + vec2(cos(a), sin(a)) * R / size;
         float dq = dist(q), k = coc(dq) * blur * size.y * .016; float m = dq > d - .03 ? min(k, r) : k; m = smoothstep(R - 1., R + .5, m); c += min(texture2D(tDiffuse, q).rgb, vec3(6.)) * m; w += m;
@@ -102,21 +113,24 @@ function applyFov() {
   const base = SHOTS[shot].fov;
   // portrait: keep the width of the shot
   camera.fov = camera.aspect < 1 ? Math.min(62, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(base) / 2) / Math.max(0.62, camera.aspect)))) : base;
+  // the buttons cover the bottom of the screen, so the picture moves up a little
+  const w = innerWidth, h = innerHeight, off = query.get('ui') === '0' ? 0 : shot === 'karty' ? 0.1 : 0.115;
+  if (camera.aspect < 1) camera.setViewOffset(w, h, 0, h * off, w, h);
+  else camera.setViewOffset(w, h, 0, h * (query.get('ui') === '0' ? 0 : 0.07), w, h);
   camera.updateProjectionMatrix();
 }
 const move = { t: 1, a: new THREE.Vector3(), b: new THREE.Vector3(), ta: new THREE.Vector3(), tb: new THREE.Vector3(), fa: 1.6, fb: 1.6 };
 function go(name, now) {
   shot = name;
   const s = SHOTS[name];
-  move.a.copy(camera.position); move.b.fromArray(s.from); move.ta.copy(controls.target); move.tb.fromArray(s.to); move.fa = finish.uniforms.focus.value; move.fb = s.focus; move.t = now ? 0.999 : 0;
-  for (const b of document.querySelectorAll('[data-shot]')) b.setAttribute('aria-pressed', String(b.dataset.shot === name));
-  applyFov();
+  move.a.copy(camera.position); move.b.fromArray(s.from); move.ta.copy(controls.target); move.tb.fromArray(s.to); move.fa = finish.uniforms.focus.value; move.fb = s.focus || move.b.distanceTo(move.tb); move.t = now ? 0.999 : 0;
+    applyFov();
 }
 
 // ---- assets ----
 const manager = new THREE.LoadingManager();
 const allLoaded = new Promise((done) => { manager.onLoad = done; });
-manager.onProgress = (_url, done, total) => { if (!person) note.textContent = 'Wczytywanie… ' + Math.round((done / total) * 100) + '%'; };
+manager.onProgress = (_url, done, total) => { if (!director) note.textContent = 'Wczytywanie… ' + Math.round((done / total) * 100) + '%'; };
 const textures = new THREE.TextureLoader(manager);
 const tex = (file, srgb, repeat) => {
   const t = textures.load('assets/' + file, undefined, undefined, () => { note.textContent = 'Nie udało się wczytać tekstury.'; });
@@ -143,8 +157,7 @@ function materials(cfg) {
     line: new THREE.MeshStandardMaterial({ color: rgb(0.62, 0.52, 0.3), roughness: 0.8 }),
     thread: new THREE.MeshStandardMaterial({ color: rgb(0.55, 0.42, 0.3), roughness: 0.8 }),
     dark: new THREE.MeshStandardMaterial({ color: rgb(0.02, 0.02, 0.02), roughness: 0.5 }),
-    cards: new THREE.MeshPhysicalMaterial({ map: tex('cards.webp', true), roughness: 0.38, clearcoat: 0.25, clearcoatRoughness: 0.25 }),
-    chips: new THREE.MeshStandardMaterial({ map: tex('chips.webp', true), roughness: 0.55 })
+    cards: new THREE.MeshBasicMaterial()
   };
 }
 /** baked light replaces the diffuse part of the environment; reflections fade where the baked light is dark */
@@ -161,7 +174,9 @@ function baked(material, map, scale) {
   return m;
 }
 
-let person = null;
+let people = null;
+let director = null;
+let chips = null;
 async function start() {
   manager.itemStart('scene');
   const gltf = new GLTFLoader(manager);
@@ -169,36 +184,77 @@ async function start() {
   const [env, room, man] = await Promise.all([
     new HDRLoader(manager).loadAsync('assets/env.hdr'),
     gltf.loadAsync('assets/scene.glb'),
-    query.get('man') === '0' ? null : gltf.loadAsync('assets/man.gltf')
+    gltf.loadAsync('assets/man.gltf')
   ]);
   env.mapping = THREE.EquirectangularReflectionMapping;
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromEquirectangular(env).texture;
   env.dispose();
-  const mats = materials(cfg);
+  const mats = materials(cfg), old = [];
   room.scene.traverse((o) => {
     if (!o.isMesh) return;
-    const group = Object.keys(cfg.lightmaps).find((g) => o.name.startsWith(g) || (o.parent && o.parent.name.startsWith(g)));
+    const group = ['props', ...Object.keys(cfg.lightmaps)].find((g) => o.name.startsWith(g) || (o.parent && o.parent.name.startsWith(g)));
+    if (group === 'props') { old.push(o); return; }
     const lm = (mats['lm_' + group] ||= Object.assign(tex('lm_' + group + '.webp', true), { channel: 1 }));
-    const base = mats[o.material.name] || mats.dark;
-    o.material = baked(base, lm, cfg.lightmaps[group]);
+    o.material = baked(mats[o.material.name] || mats.dark, lm, cfg.lightmaps[group]);
     o.receiveShadow = true;
-    o.castShadow = group === 'props' || (group === 'table' && o.material.name !== 'felt');
+    o.castShadow = group === 'table' && o.material.name !== 'felt';
   });
+  for (const o of old) o.removeFromParent();
   scene.add(room.scene);
-  if (man) {
-    person = new Person(man, { makeSkin, makeCloth });
-    scene.add(man.scene);
-  }
+
+  // both people share one model: the opponent, and your own body turned round and without a head
+  man.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    o.frustumCulled = false; o.castShadow = true; o.receiveShadow = true;
+    for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
+    o.material = o.morphTargetInfluences ? makeSkin(o.material, [0.32, 0.13, 0.07]) : makeCloth(o.material);
+  });
+  const mine = clone(man.scene);
+  mine.traverse((o) => { if (o.morphTargetInfluences) o.visible = false; });
+  people = { bot: new Person(man.scene, man.animations), you: new Person(mine, man.animations) };
+  const turned = new THREE.Group();
+  turned.rotation.y = Math.PI;
+  turned.add(mine);
+  scene.add(man.scene, turned);
+
+  chips = new Chips(tex);
+  scene.add(chips);
+  director = new Director({ scene, chips, materials: cardMaterials(tex), people, camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
   manager.itemEnd('scene');
   await allLoaded;
   renderer.compile(scene, camera);
   note.textContent = '';
 }
 
+/** the picture is played first, then the numbers change; the message about an action comes before its movement */
+function startGame() {
+  let duel = null;
+  const act = async (fn) => { hud.setBusy(true); try { await fn(); } finally { hud.setBusy(false); } };
+  const hud = createHud(document.getElementById('hud'), {
+    lang: query.get('lang') === 'en' ? 'en' : 'pl',
+    onAct: (a) => { act(() => duel.act(a)); },
+    onNext: () => { act(() => duel.next()); },
+    onPeek: () => { director.look(); }
+  });
+  const early = new Set(['hand', 'think', 'action', 'rebuy']);
+  duel = createDuel({
+    emit: async (e) => {
+      if (e.type === 'turn') { hud.setBusy(false); hud.handle(e); return; }
+      if (early.has(e.type)) hud.handle(e);
+      await director.play(e);
+      if (!early.has(e.type)) hud.handle(e);
+    }
+  });
+  window.__real.duel = { legal: () => duel.legal(), hud };
+  duel.start().catch(() => { note.textContent = 'Nie udało się rozpocząć gry. Odśwież stronę.'; });
+}
+
+let auto = true;
+controls.addEventListener('start', () => { auto = false; document.body.classList.add('free-camera'); });
 let last = 0;
 let time = 0;
-function frame(dt) {
+function step(dt) {
   time += dt;
   if (move.t < 1) {
     move.t = Math.min(1, move.t + dt / 1.1);
@@ -206,10 +262,19 @@ function frame(dt) {
     camera.position.lerpVectors(move.a, move.b, k);
     controls.target.lerpVectors(move.ta, move.tb, k);
     finish.uniforms.focus.value = move.fa + (move.fb - move.fa) * k;
+    fill.intensity += ((shot === 'karty' ? 0.55 : 0) - fill.intensity) * k;
   }
   controls.update();
-  if (person) person.update(time, camera);
+  tickTweens(dt);
+  if (director) {
+    director.tick(time);
+    people.bot.update(time, dt);
+    people.you.update(time, dt);
+  }
   finish.uniforms.time.value = time;
+}
+function frame(dt) {
+  step(dt);
   finish.uniforms.tDepth.value = target.depthTexture;
   renderer.setRenderTarget(target);
   renderer.render(scene, camera);
@@ -225,21 +290,30 @@ function loop(now) {
   frame(Math.min(0.05, Math.max(0, (now - last) / 1000)));
   last = now;
 }
-document.getElementById('bar').addEventListener('click', (e) => {
-  const b = e.target.closest('button');
-  if (!b) return;
-  if (b.dataset.shot) go(b.dataset.shot);
-  else {
-    quality = quality === 'high' ? 'low' : 'high';
-    b.textContent = quality === 'high' ? 'Jakość: wysoka' : 'Jakość: niska';
-    finish.uniforms.blur.value = quality === 'high' ? 1 : 0;
-    resize();
-  }
+document.getElementById('camera').addEventListener('click', () => {
+  auto = true;
+  document.body.classList.remove('free-camera');
+  go('gracz');
+});
+document.getElementById('quality').addEventListener('click', (e) => {
+  quality = quality === 'high' ? 'low' : 'high';
+  e.currentTarget.textContent = quality === 'high' ? 'HD' : 'SD';
+  finish.uniforms.blur.value = quality === 'high' ? 1 : 0;
+  key.shadow.mapSize.setScalar(quality === 'high' ? 2048 : 1024);
+  if (key.shadow.map) { key.shadow.map.dispose(); key.shadow.map = null; }
+  resize();
 });
 addEventListener('resize', resize);
 resize();
 go(shot, true);
-start().then(() => {
-  window.__real = { ready: true, step: (t) => { time = t; for (let i = 0; i < 4; i += 1) frame(0.02); }, shot: (n) => { go(n, true); frame(0.02); } };
-  if (query.get('still') !== '1') requestAnimationFrame(loop);
+start().then(async () => {
+  const still = query.get('still') === '1';
+  window.__real = {
+    // steps the picture without waiting for real time (used by checks)
+    run: (seconds, fps = 12, draw = true) => { const n = Math.max(1, Math.round(seconds * fps)); return (async () => { for (let i = 0; i < n; i += 1) { if (draw && i === n - 1) frame(1 / fps); else step(1 / fps); await null; await null; await null; await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }); } })(); },
+    play: (e) => director.play(e), shot: (n) => go(n, true), camera, controls, people
+  };
+  if (still) { if (query.get('gra')) startGame(); return; }
+  requestAnimationFrame(loop);
+  startGame();
 }).catch(() => { note.textContent = 'Nie udało się wczytać sceny. Odśwież stronę.'; });

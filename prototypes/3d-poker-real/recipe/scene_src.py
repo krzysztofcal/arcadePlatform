@@ -153,5 +153,4 @@ cushion("chairback", (0, CY + .22, .80), (.56, .11, .62), math.radians(-9)); cus
 for x in (-.22, .22):
     for y in (-.2, .22): box("chairleg", (x, CY + y, .2), (.04, .04, .4), M["wood"], "table", .005)
 json.dump({"A": A, "R": R, "LZ": LZ}, open(W + "/dims.json", "w"))
-exec(open("/content/props_src.py").read())
 exec(open("/content/out_src.py").read())
