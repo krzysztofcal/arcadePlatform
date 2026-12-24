@@ -16,3 +16,9 @@ Exact-diff review in the PR, device acceptance, privacy approval and rollout are
 
 - [x] T008 Keep login and optional photo import separate. Follow
   [photo tasks](../1646-facebook-photo/tasks.md) for the client and server changes.
+
+## One Free tenant
+
+- [x] T009 [US4] Remove Stage inputs from .github/workflows/android-poc.yml, restrict mobile/poker/{configure-android.mjs,runtime.js,verify-android-diagnostics.mjs} and pass the retirement confirmation in .github/workflows/android-release-aab.yml.
+- [x] T010 [US5] Gate WWW and photo imports in scripts/generate-build-info.js, netlify/functions/_shared/facebook-auth0.cjs and netlify/functions/_shared/profile-google-photo.mjs. Retain withdrawal.
+- [x] T011 [US5] Record owner cutover checks in docs/facebook-auth0.md. Exercise both channels, issuer and project boundaries, native retries and consent using local fixtures.

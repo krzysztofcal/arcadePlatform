@@ -176,7 +176,7 @@
 
   var exchanging = false;
   var facebookAttempt = null;
-  if (cap && cap.Plugins && cap.Plugins.PokerFacebook && typeof cap.Plugins.PokerFacebook.signIn === 'function'){
+  if (bound.channel === 'production' && cap && cap.Plugins && cap.Plugins.PokerFacebook && typeof cap.Plugins.PokerFacebook.signIn === 'function'){
     window.MobilePoker.signInWithFacebook = async function(){
       var client = window.supabaseClient;
       if (facebookAttempt || googleSigningIn || exchanging || window.location.pathname !== '/account.html' ||
