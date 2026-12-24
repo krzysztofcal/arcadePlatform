@@ -7,6 +7,7 @@ import { accountDeletionEnabled, advanceDeletion, scanDeletionRequests, lockAcco
 import { retireUserForDeletion } from '../../../netlify/functions/_shared/chips-ledger.mjs';
 import { handleTournamentAccountDeletion } from '../../../netlify/functions/_shared/poker-tournaments.mjs';
 import { blockRedisIdentity, cleanupRedisIdentity, isMemoryStore } from '../../../netlify/functions/_shared/store-upstash.mjs';
+import { deletionProject, deletionSubject, removeAuth0Profile } from './auth0-account-deletion.mjs';
 import { cleanupDeletionAvatars } from '../../../shared/account-deletion-storage.mjs';
 
 const LIVE_PHASES = ['PREFLOP','FLOP','TURN','RIVER','SHOWDOWN'];
@@ -350,7 +351,7 @@ export function createDeletionPokerLeave({coordinate,executeLeave}) {
 // Existing WS tick owns scheduling. No new worker/service or browser dependency.
 export function createAccountDeletionRuntime({ beginSql, leaveFromTable, disconnectUser, klog = () => {}, env = process.env,
   blockIdentity = blockRedisIdentity, retireWallet = retireUserForDeletion,
-  cleanupAvatars = cleanupDeletionAvatars, cleanupRedis = cleanupRedisIdentity, deleteAuth = deleteAuthUser, redisIsMemory = isMemoryStore,
+  cleanupAvatars = cleanupDeletionAvatars, cleanupRedis = cleanupRedisIdentity, deleteAuth = deleteAuthUser, auth0Fetch = globalThis.fetch, redisIsMemory = isMemoryStore,
   coordinatePokerPrivacy, resyncPokerPrivacy }) {
   // Bound lock/query waits within each effect transaction, below lease horizon.
   const rawBeginSql = beginSql;
@@ -470,9 +471,8 @@ export function createAccountDeletionRuntime({ beginSql, leaveFromTable, disconn
     },
     auth: async (context) => {
       await resyncPokerPrivacy?.(context);
-      return deleteAuth({userId:context.userId,supabaseUrl:env.SUPABASE_URL || env.SUPABASE_URL_V2,
-      serviceRoleKey:env.SUPABASE_SERVICE_ROLE_KEY,
-      authorizeDeletion: (userId) => transactionFor(context,async (tx,request) => {
+      const project = deletionProject(env);
+      const guard = (userId, action, user, expected) => transactionFor(context,async (tx,request) => {
         const [guards] = await tx.unsafe('select private.account_avatar_guards_ready() as ready;');
         if (guards?.ready !== true || request.progress?.avatarPurge?.owner !== userId
           || request.progress?.avatarPurge?.requestId !== context.requestId
@@ -480,9 +480,30 @@ export function createAccountDeletionRuntime({ beginSql, leaveFromTable, disconn
           || userId !== request.old_user_id || request.phase !== 'auth' || request.progress?.cleanup?.done !== true
           || request.progress?.poker?.done !== true || !request.progress?.walletRetirement?.retiredAt) throw new Error('deletion_prerequisites_missing');
         await assertDeletionPokerAbsent(tx,userId);
-        await tx.unsafe(`update public.account_deletion_requests set progress=jsonb_set(progress,'{authIntent}', 'true'::jsonb)
-          where request_id=$1;`,[context.requestId]);
-      })});
+        if (action === 'lookup') return;
+        if (action === 'absent') {
+          const [state] = await tx.unsafe('select exists(select 1 from auth.users where id=$1) as present;', [userId]);
+          if (state?.present !== false || request.progress?.authIntent !== true) throw new Error('auth_absence_unconfirmed');
+          return;
+        }
+        const subject = await deletionSubject(tx, project, userId, user);
+        if (action === 'resolve') return subject;
+        if (subject !== expected) throw new Error('auth_identity_changed');
+        if (action === 'commit') {
+          await tx.unsafe(`update public.account_deletion_requests set progress=jsonb_set(progress,'{authIntent}', 'true'::jsonb)
+            where request_id=$1;`,[context.requestId]);
+        }
+      });
+      return deleteAuth({userId:context.userId,supabaseUrl:project,serviceRoleKey:env.SUPABASE_SERVICE_ROLE_KEY,
+        authorizeDeletion: async (id, action, user) => {
+          if (action !== 'delete') return guard(id, action);
+          const subject = await guard(id, 'resolve', user);
+          if (subject) await removeAuth0Profile({env, subject, fetchImpl:auth0Fetch,
+            reauthorize: () => guard(id, 'recheck', user, subject)});
+          // Recheck the lease and binding after the network round trip. Only
+          // then allow the Supabase cascade which removes our ownership proof.
+          await guard(id, 'commit', user, subject);
+        }});
     }
   };
   return { async tick() {

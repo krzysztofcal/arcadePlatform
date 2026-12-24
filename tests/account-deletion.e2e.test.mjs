@@ -277,23 +277,52 @@ test('local request → all-in showdown/side-pot → real cashout+BURN → index
   const namespace=process.env.XP_KEY_NS,keys=createXpLedgerKeys({namespace}),store=__createMemoryStoreForTests();
   const epochKey=namespace+':lifecycle:epoch';await store.set(epochKey,'fixture-epoch');
   for(const id of [USER,OTHER])await guardedUserMutation({store,userId:id,key:keys.profile(id),value:'private fixture',operation:'set',beginSql:begin});
-  const env={ACCOUNT_DELETION_ENABLED:'1',SUPABASE_URL:'https://local-fixture.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fixture-only',
+  // Production identifiers are fixtures. Both HTTP adapters are injected below.
+  const domain='dev-v3trcqzgd3b2xceh.eu.auth0.com', issuer='https://'+domain+'/';
+  const env={ACCOUNT_DELETION_ENABLED:'1',SUPABASE_URL:'https://otbqfijerkieoxwpxjnm.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fixture-only',
+    SUPABASE_DB_URL:'postgresql://role.otbqfijerkieoxwpxjnm@aws-0-eu-west-3.pooler.supabase.com/postgres',
+    AUTH_FACEBOOK_AUTH0_ISSUER:issuer,AUTH_FACEBOOK_AUTH0_STAGE_RETIRED:domain,
+    AUTH0_DELETION_CLIENT_ID:'x'.repeat(32),AUTH0_DELETION_CLIENT_SECRET:'fixture-m2m',
     UPSTASH_REDIS_REST_URL:'https://local-redis.invalid',ACCOUNT_DELETION_AVATAR_TRACKING_MARKER:'fixture'};
   await db.query('update account_deletion_release set redis_cutover=$1',[{namespace,epoch:'fixture-epoch',endpoint_hash:createHash('sha256').update(env.UPSTASH_REDIS_REST_URL).digest('hex'),writers_drained:true,legacy_xp_reset_verified:true,manifest_hash:'f'.repeat(64)}]);
   await db.exec("insert into private.avatar_tracking_cutover(marker,cutover_at,legacy_inventory_verified,upload_bucket,public_bucket) values('fixture',now()-interval '1 day',true,'profile-avatar-uploads','profile-avatars')");
   const request=await begin(tx=>requestDeletion(tx,USER));
-  let leaveCalls=0,authCalls=0,disconnected=0,authPresent=true;
+  const identity={provider:'custom:auth0-facebook',id:'facebook|12345',user_id:USER};
+  await db.exec('create table auth.identities(user_id uuid references auth.users(id) on delete cascade,provider text,provider_id text,identity_data jsonb)');
+  await db.query('insert into auth.identities values ($1,$2,$3,$4)',[USER,identity.provider,identity.id,{iss:issuer,sub:identity.id}]);
+  let leaveCalls=0,authCalls=0,disconnected=0,authPresent=true,auth0Calls=0;
+  let prematureAbsence=true;
+  const auth0Fetch=async(url,options)=>{
+    assert.equal(options.redirect,'error');
+    if(url===issuer+'oauth/token'){
+      assert.deepEqual(JSON.parse(options.body),{client_id:'x'.repeat(32),client_secret:'fixture-m2m',
+        grant_type:'client_credentials',audience:issuer+'api/v2/',scope:'delete:users'});
+      return Response.json({token_type:'Bearer',access_token:'fixture-access'});
+    }
+    assert.equal(url,issuer+'api/v2/users/facebook%7C12345');
+    assert.equal(options.method,'DELETE');
+    assert.deepEqual(options.headers,{Authorization:'Bearer fixture-access'});
+    assert.equal(authCalls,0);
+    auth0Calls++;
+    if(auth0Calls===1)throw new Error('lost Auth0 response');
+    return new Response(null,{status:204});
+  };
   const fetchImpl=async(url,options={})=>{
     assert.ok(url.endsWith('/admin/users/'+USER));
     assert.equal(await store.get(keys.profile(USER)),null,'Auth must follow proven cleanup');
     assert.equal((await db.query("select balance::int n from chips_accounts where account_type='USER' and coalesce(user_id,retired_user_id)=$1",[USER])).rows[0].n,0);
     if(options.method==='DELETE'){
+      assert.equal(auth0Calls,2);
       authCalls++;await db.query('delete from auth.users where id=$1',[USER]);authPresent=false;
       throw new Error('lost successful provider response');
     }
-    return authPresent?new Response(JSON.stringify({id:USER}),{status:200}):new Response('',{status:404});
+    if(prematureAbsence){
+      prematureAbsence=false;
+      return new Response('',{status:404});
+    }
+    return authPresent?new Response(JSON.stringify({id:USER,identities:[identity]}),{status:200}):new Response('',{status:404});
   };
-  const dependencies={beginSql:begin,env,klog:()=>{},redisIsMemory:false,
+  const dependencies={beginSql:begin,env,auth0Fetch,klog:()=>{},redisIsMemory:false,
     coordinatePokerPrivacy:async(context,tableId,run)=>run(),
     blockIdentity:id=>blockRedisIdentity(id,store),disconnectUser:async()=>{disconnected++;},
     leaveFromTable:async({tableId,userId,requestId})=>{
@@ -334,6 +363,12 @@ test('local request → all-in showdown/side-pot → real cashout+BURN → index
     const outcome=await advance();
     const row=(await db.query('select * from account_deletion_requests')).rows[0];
     assert.notEqual(row.status,'ERROR',JSON.stringify(outcome));
+    if(row.phase==='auth' && !prematureAbsence && auth0Calls<=1){
+      assert.equal(row.status,'RETRY');
+      assert.equal(row.progress.authIntent,undefined);
+      assert.equal(authPresent,true);
+      runtime=createAccountDeletionRuntime(dependencies);
+    }
     if(row.status==='COMPLETED')break;
   }
   const row=(await db.query('select * from account_deletion_requests')).rows[0];
@@ -342,6 +377,8 @@ test('local request → all-in showdown/side-pot → real cashout+BURN → index
   const txs=(await db.query('select tx_type from chips_transactions order by created_at')).rows;
   assert.deepEqual(txs.map(t=>t.tx_type),['TABLE_CASH_OUT','TABLE_CASH_OUT','BURN']);
   assert.equal((await db.query("select amount::int n from chips_entries e join chips_transactions t on t.id=e.transaction_id where t.tx_type='BURN' and amount<0")).rows[0].n,-275);
+  assert.equal(auth0Calls,2);
+  assert.doesNotMatch(JSON.stringify(row.progress),/facebook\||fixture-access|fixture-m2m/);
   assert.equal(authCalls,1);assert.equal(leaveCalls,1);
   assert.equal(await store.get(keys.profile(USER)),null);assert.equal(await store.get(keys.profile(OTHER)),'private fixture');
   assert.equal((await db.query('select count(*)::int n from auth.users where id=$1',[OTHER])).rows[0].n,1);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import './_setup/xp-test-env.mjs';
+import { deletionProject, deletionSubject, removeAuth0Profile } from '../ws-server/poker/runtime/auth0-account-deletion.mjs';
 import { requestDeletion, assertAccountActive, assertAccountActiveUnlocked, getDeletionStatus, advanceDeletion, assertDeletionLease, deleteAuthUser, issueDeletionStatusAccess, readDeletionStatusAccess, queueAccountPrivateFrame } from '../shared/account-deletion.mjs';
 
 const OWNER = '11111111-1111-4111-8111-111111111111';
@@ -308,4 +309,81 @@ test('unlocked auth check matches assertAccountActive results and takes no lifec
   assert.equal(seen.length, 1);
   assert.equal(seen.some(([sql]) => /advisory/.test(sql)), false);
   assert.deepEqual(seen[0][1], [OWNER]);
+});
+
+const prod = 'https://otbqfijerkieoxwpxjnm.supabase.co';
+const stage = 'https://krydukthwdvccggbyjfw.supabase.co';
+const domain = 'dev-v3trcqzgd3b2xceh.eu.auth0.com';
+const issuer = 'https://' + domain + '/';
+const subject = 'facebook|123456789';
+const clientEnv = {
+  SUPABASE_DB_URL:'postgresql://db.otbqfijerkieoxwpxjnm.supabase.co/postgres',
+  SUPABASE_URL:prod, AUTH_FACEBOOK_AUTH0_ISSUER:issuer, AUTH_FACEBOOK_AUTH0_STAGE_RETIRED:domain,
+  AUTH0_DELETION_CLIENT_ID:'a'.repeat(32), AUTH0_DELETION_CLIENT_SECRET:'fixture-m2m'
+};
+
+test('Auth0 deletion binds exactly one SQL + Admin identity, excluding legacy, unrelated and Stage identities', async t => {
+  const {db,beginSql} = await fixture(t);
+  await db.exec('create table auth.identities(user_id uuid references auth.users(id) on delete cascade,provider text,provider_id text,identity_data jsonb)');
+  const identity = {user_id:OWNER,provider:'custom:auth0-facebook',id:subject};
+  const resolve = (identities, project=prod) => beginSql(tx => deletionSubject(tx,project,OWNER,{
+    id:OWNER,identities,user_metadata:{sub:subject,iss:issuer}
+  }));
+  const insert = (data, id=subject, user=OWNER, provider=identity.provider) =>
+    db.query('insert into auth.identities values ($1,$2,$3,$4)',[user,provider,id,data]);
+  await insert({iss:issuer,sub:'facebook|99'},'facebook|99',OTHER);
+  await insert({},'123456789',OWNER,'facebook');
+  assert.equal(await resolve([{...identity,provider:'facebook'}]),null);
+  assert.equal(await resolve(undefined),null);
+  await assert.rejects(resolve([identity]));
+  const valid = {iss:issuer,sub:subject};
+  await insert(valid);
+  assert.equal(await resolve([identity]),subject);
+  assert.equal(await resolve([identity],stage),null);
+  for (const identities of [[],undefined,[identity,identity],[{...identity,user_id:OTHER}],[{...identity,id:'facebook|99'}]]) {
+    await assert.rejects(resolve(identities));
+  }
+  for (const data of [{}, {...valid,iss:'https://other.invalid/'}, {...valid,sub:'facebook|99'}]) {
+    await db.query('update auth.identities set identity_data=$1 where provider_id=$2',[data,subject]);
+    await assert.rejects(resolve([identity]));
+  }
+  await db.query('update auth.identities set identity_data=$1 where provider_id=$2',[valid,subject]);
+  await insert(valid);
+  await assert.rejects(resolve([identity]));
+});
+
+test('Auth0 credentials stay on the pinned production tenant and deletion requires a current lease and HTTP 204', async () => {
+  let calls = [];
+  const request = async (env, overrides={}) => removeAuth0Profile({env,subject,reauthorize:async()=>{},
+    fetchImpl:async(url, options)=>{
+      calls.push(url);
+      assert.equal(options.redirect,'error');
+      if(options.method==='POST')return Response.json({token_type:'Bearer',access_token:'fixture-token',scope:'delete:users'});
+      return new Response(null,{status:204});
+    },...overrides});
+  assert.equal(deletionProject({SUPABASE_URL_V2:stage}),stage);
+  assert.equal(deletionProject({SUPABASE_URL:prod+'/',SUPABASE_URL_V2:prod}),prod);
+  for (const bad of [{SUPABASE_URL:stage},{SUPABASE_URL:prod+'.invalid'},{SUPABASE_URL_V2:stage},
+    {SUPABASE_DB_URL:''},{SUPABASE_DB_URL:'postgresql://db.krydukthwdvccggbyjfw.supabase.co/postgres'},
+    {SUPABASE_DB_URL:'postgresql://role.krydukthwdvccggbyjfw@aws-0-eu-west-3.pooler.supabase.com/postgres'},
+    {SUPABASE_DB_URL:'postgresql://role.otbqfijerkieoxwpxjnm@aws-0-eu-west-3.pooler.supabase.com.invalid/postgres'},
+    {AUTH_FACEBOOK_AUTH0_ISSUER:issuer+'wrong/'},{AUTH_FACEBOOK_AUTH0_STAGE_RETIRED:''},
+    {AUTH0_DELETION_CLIENT_SECRET:''},{AUTH0_DELETION_CLIENT_ID:''}]) {
+    await assert.rejects(request({...clientEnv,...bad}));
+  }
+  for(const id of ['', [subject], 'google|1','facebook|0','facebook|1/other','facebook|1?x=y']){
+    await assert.rejects(request(clientEnv,{subject:id}));
+  }
+  assert.deepEqual(calls,[]);
+  await assert.rejects(request(clientEnv,{reauthorize:async()=>{throw new Error('lease lost');}}),/lease lost/);
+  assert.deepEqual(calls,[issuer+'oauth/token']);
+  for (const invalid of [new Response(null,{status:401}),Response.json({}),
+    Response.json({token_type:'Bearer',access_token:'fake',scope:'read:users delete:users'})]) {
+    await assert.rejects(request(clientEnv,{fetchImpl:async()=>invalid}),/token_unavailable/);
+  }
+  for(const status of [200,302,401,403,404,429,503]){
+    await assert.rejects(request(clientEnv,{fetchImpl:async(_url,options)=>options.method==='POST'
+      ? Response.json({token_type:'Bearer',access_token:'fixture-token'})
+      : new Response(null,{status})}),/deletion_unconfirmed/);
+  }
 });

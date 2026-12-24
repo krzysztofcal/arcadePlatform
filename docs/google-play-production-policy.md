@@ -34,6 +34,39 @@ The OWNER identified `data-safety-2026-12-11-billing-final.csv` as the last file
 - Add analytics to purchase history collection for [automatic Play purchases](https://support.google.com/analytics/answer/9234069?hl=en). Preserve the billing disclosures.
 - Device IDs and diagnostics already cover optional analytics. Keep encryption in transit. No added sharing purpose for Google acting as processor under a12. On 2026-12-15 the Analytics Admin API returned Google signals disabled and technical support as the only enabled account data sharing option. Reassess if data sharing, ad features or processing roles change.
 
+## Facebook i Auth0
+
+[Propozycja CSV](play-store-listing/data-safety-2026-12-24-auth0.csv) dotyczy całego
+pakietu `pl.kcswh.arcadepoker`. Punktem porównania jest plik analityki z 15 grudnia.
+To założenie robocze. Przed jakimkolwiek zgłoszeniem porównaj rzeczywisty eksport
+z bazą przez `--compare-base`. Wstrzymaj zgłoszenie przy różnicy. Zweryfikuj
+również publiczne adresy po osobno zatwierdzonym wydaniu polityki a16.
+
+| Zmiana | Uzasadnienie |
+| --- | --- |
+| Interakcje w aplikacji | Dodaj zarządzanie kontem i bezpieczeństwo. Auth0 odnotowuje próby logowania i ich wynik. |
+| Przybliżona lokalizacja | Dodaj bezpieczeństwo. Dziennik uwierzytelniania może zawierać lokalizację wywnioskowaną z adresu IP. |
+| Usuwanie wybranych danych | Usuń zaznaczenie „Nie”, zaznacz „Tak” i dodaj [adres instrukcji](https://play.kcswh.pl/legal/privacy.en.html#account-deletion). Usunięcie kopii zdjęcia i kontakt e-mail działają niezależnie od [usunięcia konta](https://play.kcswh.pl/account.html#account-deletion). |
+
+W obu pierwszych kategoriach zachowaj analitykę za zgodą. Logi logowania są
+przechowywane także po zakończeniu żądania. Użytkownik może pominąć Facebooka
+i analitykę. Nazwa, identyfikator użytkownika, zdjęcia oraz e-mail z innych
+metod są ujęte w dotychczasowych kategoriach. Zakres `public_profile` pozwala
+przekazać nazwę i adres zdjęcia. Import do awatara wymaga osobnego wyboru.
+Sprawdź [ścieżkę usuwania](facebook-auth0.md#usuwanie-konta-przed-włączeniem-dostawcy)
+i [wymogi Google](https://support.google.com/googleplay/android-developer/answer/13327111?hl=en).
+
+Przed akceptacją właściciel sprawdza wszystkie aktywne wersje i ścieżki
+zgodnie z [zasadami Data safety](https://support.google.com/googleplay/android-developer/answer/10787469?hl=en).
+Propozycja zachowuje dotychczasową odpowiedź o udostępnianiu tylko przy założeniu,
+że Auth0 przetwarza te dane na zlecenie, a przekazanie do Meta mieści się
+w oczekiwanej czynności wybranej przez użytkownika. Zweryfikuj umowy, faktyczny
+ruch [SDK Meta](https://developers.facebook.com/docs/app-events/getting-started-app-events-android/)
+przed i po wybraniu Facebooka, identyfikatory urządzenia i ewentualne cele własne
+odbiorców. Wyłączenie automatycznych zdarzeń i identyfikatora reklamowego
+nie wystarcza do potwierdzenia tych założeń. W razie innego zakresu lub braku
+możliwości rezygnacji zmień odpowiedzi przed zgłoszeniem. Sam PR niczego nie wysyła.
+
 ## Agent procedure
 
 1. Reuse the last confirmed submission unless someone changed answers in the Console or the form changed. If uncertain, compare a fresh export with `python3 scripts/ops/play-data-safety.py --compare-base /path/to/export.csv` before dispatch. Stop on differences, including blank versus false. For the next change, update the baseline path and hash, new dated destination and reviewed answer changes in `scripts/ops/play-data-safety.py`. Preserve historical files. Run `python3 scripts/ops/play-data-safety.py --generate` once for a new target. PR CI checks the configured target byte for byte against the generator. The writer also supports other reviewed dated files.

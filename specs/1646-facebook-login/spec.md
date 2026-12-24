@@ -50,3 +50,15 @@ The owner added the optional Facebook photo on both clients to #1672. See
 [Facebook photo](../1646-facebook-photo/spec.md) for the additive photo API
 and its existing switch. Sign-in remains independent of this choice. No tenant
 credentials, photo URLs or Graph tokens pass through the native bridge.
+
+## Account deletion and privacy follow-up
+
+The existing WS deletion worker must remove the exact linked Auth0 profile after
+local cleanup and before the Supabase identity disappears. Verify the lease,
+UUID, single provider binding and issuer. Retry uncertain outcomes without repeating
+settlement. Never target Auth0 from Stage or infer a link from an email or photo.
+Keep withdrawal of an imported photo independent. Test locally with synthetic
+providers, including an early 404, a lost response and restart. No database
+migration or live deletion is part of this PR. Review the [a16 notice](../../legal/privacy.en.html)
+and [offline Data safety changes](../../docs/google-play-production-policy.md#facebook-i-auth0)
+before activation. Each deployment and store submission needs separate approval.
