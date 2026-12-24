@@ -62,3 +62,12 @@ providers, including an early 404, a lost response and restart. No database
 migration or live deletion is part of this PR. Review the [a16 notice](../../legal/privacy.en.html)
 and [offline Data safety changes](../../docs/google-play-production-policy.md#facebook-i-auth0)
 before activation. Each deployment and store submission needs separate approval.
+
+### VPS delivery of the deletion credential
+
+Only an approved first-attempt VPS Admin request on current main may promote
+the OWNER's local input. Bind the input to its run ID. Keep the M2M pair off
+GitHub and out of environment variables, arguments and logs. Preserve the WS
+manifest and Stage isolation. Configuration alone must never reload or restart
+WS, activate Facebook, or contact Auth0. The worker must stop before any Auth0
+request when the credential is missing, malformed or ambiguous.

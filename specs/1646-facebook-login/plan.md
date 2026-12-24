@@ -80,3 +80,14 @@ before the Supabase cascade. Verify retry and project isolation with local HTTP
 adapters and PostgreSQL fixtures. Review [Google disclosures](https://support.google.com/googleplay/android-developer/answer/10787469?hl=en)
 against the prior CSV. Keep real grants, SDK traffic, runtime delivery and
 store answers as separate operator checks in the [runbook](../../docs/facebook-auth0.md).
+
+### VPS delivery
+
+Reuse the [approval gate](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers),
+installer, protected file operations and deployment lock. Require hidden
+[terminal input](https://docs.python.org/3/library/getpass.html) on the VPS.
+A separate [systemd credential](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#LoadCredential=)
+avoids changing the attested
+Production environment. The deletion worker reads it only after project and
+identity validation. The [operator procedure](../../docs/vps-admin-operations.md#production-auth0-account-deletion)
+covers activation, interruption and rotation. No live change follows from merge.

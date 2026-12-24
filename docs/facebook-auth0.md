@@ -76,11 +76,15 @@ tej domeny w dwóch projektach Supabase jednocześnie.
    wyłącznie [`delete:users`](https://auth0.com/docs/api/management/v2/users/delete-users-by-id).
    Sprawdź [dostępność tokenów dla wewnętrznego API](https://auth0.com/docs/secure/tokens/access-tokens/management-api-access-tokens)
    po zakończeniu trialu. Żaden klient logowania nie potrzebuje tego uprawnienia.
-2. Przez zatwierdzoną procedurę operatora ustaw w **WS Production** wartości
-   `AUTH_FACEBOOK_AUTH0_ISSUER` i `AUTH_FACEBOOK_AUTH0_STAGE_RETIRED` z tabeli
-   oraz `AUTH0_DELETION_CLIENT_ID` i `AUTH0_DELETION_CLIENT_SECRET` tej aplikacji.
-   Para M2M pozostaje wyłącznie na serwerze WS. Nie wprowadzaj jej do Netlify,
-   APK, Stage, logów ani repozytorium. Nie używaj sekretu WWW ani Meta.
+2. Po osobnej zgodzie użyj [operacji VPS Admin dla WS Production](vps-admin-operations.md#production-auth0-account-deletion).
+   Właściciel wpisuje Client ID i Client Secret aplikacji M2M wyłącznie w ukrytych
+   polach terminala VPS. Systemd przekazuje je procesowi jako plik
+   `arcade-auth0-deletion` w `CREDENTIALS_DIRECTORY`. Serwer odrzuca zmienne środowiskowe
+   `AUTH0_DELETION_CLIENT_ID` i `AUTH0_DELETION_CLIENT_SECRET`.
+   Operacja ustawia publiczne wartości
+   `AUTH_FACEBOOK_AUTH0_ISSUER` i `AUTH_FACEBOOK_AUTH0_STAGE_RETIRED` w konfiguracji
+   usługi. Dane M2M pozostają wyłącznie na serwerze WS. Nie wprowadzaj ich do
+   GitHuba, Netlify, APK, Stage, logów ani czatu. Nie używaj sekretu WWW ani Meta.
 3. Przed aktywacją potwierdź zgodność projektu Supabase z połączeniem SQL,
    w tym domenę bezpośrednią lub identyfikator projektu w nazwie użytkownika
    Supavisor w `SUPABASE_DB_URL`, uprawnienia roli WS do odczytu powiązań w `auth.users` i `auth.identities`,

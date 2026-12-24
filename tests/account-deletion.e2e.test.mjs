@@ -1,6 +1,8 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 const USER='11111111-1111-4111-8111-111111111111', OTHER='22222222-2222-4222-8222-222222222222';
 const REQUEST='33333333-3333-4333-8333-333333333333', TABLE='44444444-4444-4444-8444-444444444444';
@@ -260,7 +262,7 @@ test('Leave that ends a hand rolls back SETTLED, cashout, seats and request when
   assert.equal((await db.query("select balance::int n from chips_accounts where user_id=$1",[USER])).rows[0].n,75+94);
 });
 
-test('local request → all-in showdown/side-pot → real cashout+BURN → indexed cleanup → official Auth delete, restart/retry',async()=>{
+test('local request → all-in showdown/side-pot → real cashout+BURN → indexed cleanup → official Auth delete, restart/retry',async t=>{
   const {begin}=await fixture(75);
   await db.exec('delete from account_deletion_requests');
   await db.query('insert into poker_tables(id,status) values($1,\'OPEN\')',[TABLE]);
@@ -278,11 +280,14 @@ test('local request → all-in showdown/side-pot → real cashout+BURN → index
   const epochKey=namespace+':lifecycle:epoch';await store.set(epochKey,'fixture-epoch');
   for(const id of [USER,OTHER])await guardedUserMutation({store,userId:id,key:keys.profile(id),value:'private fixture',operation:'set',beginSql:begin});
   // Production identifiers are fixtures. Both HTTP adapters are injected below.
+  const credentials = await mkdtemp(join(tmpdir(), 'auth0-worker-'));
+  t.after(() => rm(credentials, {recursive:true, force:true}));
+  await writeFile(join(credentials,'arcade-auth0-deletion'), 'x'.repeat(32)+'\n'+'y'.repeat(64)+'\n', {mode:0o400});
   const domain='dev-v3trcqzgd3b2xceh.eu.auth0.com', issuer='https://'+domain+'/';
   const env={ACCOUNT_DELETION_ENABLED:'1',SUPABASE_URL:'https://otbqfijerkieoxwpxjnm.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fixture-only',
     SUPABASE_DB_URL:'postgresql://role.otbqfijerkieoxwpxjnm@aws-0-eu-west-3.pooler.supabase.com/postgres',
     AUTH_FACEBOOK_AUTH0_ISSUER:issuer,AUTH_FACEBOOK_AUTH0_STAGE_RETIRED:domain,
-    AUTH0_DELETION_CLIENT_ID:'x'.repeat(32),AUTH0_DELETION_CLIENT_SECRET:'fixture-m2m',
+    CREDENTIALS_DIRECTORY:credentials,
     UPSTASH_REDIS_REST_URL:'https://local-redis.invalid',ACCOUNT_DELETION_AVATAR_TRACKING_MARKER:'fixture'};
   await db.query('update account_deletion_release set redis_cutover=$1',[{namespace,epoch:'fixture-epoch',endpoint_hash:createHash('sha256').update(env.UPSTASH_REDIS_REST_URL).digest('hex'),writers_drained:true,legacy_xp_reset_verified:true,manifest_hash:'f'.repeat(64)}]);
   await db.exec("insert into private.avatar_tracking_cutover(marker,cutover_at,legacy_inventory_verified,upload_bucket,public_bucket) values('fixture',now()-interval '1 day',true,'profile-avatar-uploads','profile-avatars')");
@@ -295,7 +300,7 @@ test('local request → all-in showdown/side-pot → real cashout+BURN → index
   const auth0Fetch=async(url,options)=>{
     assert.equal(options.redirect,'error');
     if(url===issuer+'oauth/token'){
-      assert.deepEqual(JSON.parse(options.body),{client_id:'x'.repeat(32),client_secret:'fixture-m2m',
+      assert.deepEqual(JSON.parse(options.body),{client_id:'x'.repeat(32),client_secret:'y'.repeat(64),
         grant_type:'client_credentials',audience:issuer+'api/v2/',scope:'delete:users'});
       return Response.json({token_type:'Bearer',access_token:'fixture-access'});
     }
