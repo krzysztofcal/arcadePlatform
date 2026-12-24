@@ -1394,6 +1394,8 @@ class ProductionPoker(unittest.TestCase):
 
 class ProductionAuth0(unittest.TestCase):
     def setUp(self):
+        # Match the installer for the entire fixture, including intermediate parents.
+        self.addCleanup(os.umask, os.umask(0o077))
         spec = importlib.util.spec_from_file_location('auth0', Path(__file__).parents[1] / 'infra/vps/ws-production-auth0.py')
         self.m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.m)
@@ -1419,11 +1421,7 @@ class ProductionAuth0(unittest.TestCase):
         from unittest.mock import patch
         with patch.object(self.m.sys.stdin, 'isatty', return_value=True), \
                 patch.object(self.m.getpass, 'getpass', side_effect=[self.m.DOMAIN, 'x'*32, 'y'*64]):
-            mask = os.umask(0o077)
-            try:
-                self.m.deposit(self.files, '17')
-            finally:
-                os.umask(mask)
+            self.m.deposit(self.files, '17')
         self.assertFalse(self.source.exists())
         self.assertFalse(self.drop.exists())
         with self.assertRaises(FileNotFoundError):

@@ -541,3 +541,9 @@ than retrying indefinitely.
 Independent review only. The [PR review record](https://github.com/krzysztofcal/arcadePlatform/pulls?q=is%3Apr+head%3Afeat%2F1646-auth0-deletion-privacy)
 holds the per-attempt timings, outcomes and overhead outside the reviewed diff
 so recording the verdict does not change the reviewed commit.
+
+### 2026-12-24 · #1646 WS Production Auth0 credential · Codex coordinator
+
+Independent review only. The [PR #1678 record](https://github.com/krzysztofcal/arcadePlatform/pull/1678)
+holds per-round measurements, findings, dispositions, token usage and overhead
+outside the reviewed diff to preserve the final commit identity.
