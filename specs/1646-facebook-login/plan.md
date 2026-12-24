@@ -71,3 +71,12 @@ test results. No Production or Play operation in this PR.
 After a verified session the separate [photo plan](../1646-facebook-photo/plan.md)
 applies. No extra sign-in scope or native plugin method is required. The server
 binds the photo request to the account, provider, issuer and subject.
+
+### Deletion follow-up
+
+Use the [Supabase identity fields](https://github.com/supabase/auth/blob/v2.200.0/internal/models/identity.go)
+and existing auth-phase lease. Require [Auth0 deletion](https://auth0.com/docs/api/management/v2/users/delete-users-by-id)
+before the Supabase cascade. Verify retry and project isolation with local HTTP
+adapters and PostgreSQL fixtures. Review [Google disclosures](https://support.google.com/googleplay/android-developer/answer/10787469?hl=en)
+against the prior CSV. Keep real grants, SDK traffic, runtime delivery and
+store answers as separate operator checks in the [runbook](../../docs/facebook-auth0.md).

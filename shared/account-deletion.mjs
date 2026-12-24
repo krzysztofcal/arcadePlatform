@@ -209,29 +209,33 @@ export async function deleteAuthUser({ userId, supabaseUrl, serviceRoleKey, auth
   if (typeof authorizeDeletion !== 'function') throw new Error('auth_delete_intent_required');
   // Caller must durably persist Auth intent and validate finalized prerequisites,
   // exact owner/phase/generation. Revalidate immediately before the external effect.
-  await authorizeDeletion(userId);
+  await authorizeDeletion(userId, 'lookup');
   const base = new URL(supabaseUrl);
   if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' || base.search || base.hash || !serviceRoleKey) {
     throw new Error('auth_delete_unconfigured');
   }
   const url = base.origin + '/auth/v1/admin/users/' + userId;
   const headers = { apikey: serviceRoleKey, authorization: 'Bearer ' + serviceRoleKey };
-  const read = () => fetchImpl(url, { headers, signal: AbortSignal.timeout(15000) });
+  const read = () => fetchImpl(url, { headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
   const before = await read();
-  if (before.status === 404) return { done: true, reconciled: true };
+  const reconcile = async () => {
+    await authorizeDeletion(userId, 'absent');
+    return { done: true, reconciled: true };
+  };
+  if (before.status === 404) return reconcile();
   if (!before.ok) throw new Error('auth_lookup_failed');
   const existing = await before.json();
   if ((existing?.id || existing?.user?.id) !== userId) throw new Error('auth_identity_mismatch');
-  await authorizeDeletion(userId);
+  await authorizeDeletion(userId, 'delete', existing.user || existing);
   try {
-    const removed = await fetchImpl(url, { method: 'DELETE', headers, signal: AbortSignal.timeout(15000) });
+    const removed = await fetchImpl(url, { method: 'DELETE', headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
     if (removed.ok) return { done: true };
   } catch {
     // A lost response may follow a committed delete. Reconcile exact old UUID.
   }
-  await authorizeDeletion(userId);
+  await authorizeDeletion(userId, 'lookup');
   const after = await read();
-  if (after.status === 404) return { done: true, reconciled: true };
+  if (after.status === 404) return reconcile();
   throw new Error('auth_delete_unconfirmed');
 }
 

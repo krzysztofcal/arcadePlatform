@@ -33,11 +33,14 @@ tej domeny w dwóch projektach Supabase jednocześnie.
    i [tokeny odświeżania](https://auth0.com/docs/secure/tokens/refresh-tokens/revoke-refresh-tokens)
    lub poczekaj na ich wygaśnięcie. Sprawdź też Default App i reguły logowania.
    Przed usunięciem jakichkolwiek danych lub aplikacji uzyskaj odrębną zgodę
-   właściciela. Nie używaj testowych profili Auth0 w Production.
+   właściciela. Dla jednego istniejącego profilu właściciel zdecydował o jego
+   zachowaniu po potwierdzeniu tożsamości przez Meta Live. To nie przenosi
+   konta Supabase, sesji, zdjęcia ani postępów ze Stage. Nie rozszerzaj
+   wyjątku na inne profile.
 4. Odłącz testową aplikację Meta od tej domeny, w tym jej przekierowanie Auth0.
    Wycofaj dawny sekret repozytorium `MOBILE_FACEBOOK_STAGE_CLIENT_TOKEN`.
-   Sprawdź brak dostępu z testowych klientów i brak aktywnych sesji oraz profili
-   testowych w Auth0. Jeśli nie da się tego potwierdzić, zatrzymaj przełączenie.
+   Sprawdź brak dostępu z testowych klientów i brak aktywnych sesji testowych
+   oraz innych profili testowych w Auth0. Jeśli nie da się tego potwierdzić, zatrzymaj przełączenie.
    Zachowaj potwierdzenia bez identyfikatorów graczy, sekretów i tokenów.
 
 ## 2. Skonfiguruj wyłącznie Production
@@ -54,7 +57,8 @@ tej domeny w dwóch projektach Supabase jednocześnie.
   instalację z Play. Pozostaw automatyczne rejestrowanie zakupów wyłączone.
 - Przed aktywacją uzgodnij politykę prywatności, Data safety i usuwanie danych
   w [Auth0](https://auth0.com/docs/manage-users/user-accounts/delete-users).
-  Usunięcie użytkownika z Supabase samo nie usuwa jego profilu w Auth0.
+  Wymagane są akceptacja [deklaracji a16 i Data safety](google-play-production-policy.md#facebook-i-auth0)
+  i działający mechanizm usuwania opisany poniżej.
 - W [Supabase Production](https://supabase.com/dashboard/project/otbqfijerkieoxwpxjnm/auth/providers)
   zaplanowane przełączenie wymaga osobnego GO. Przycisk tworzenia dostawcy może
   go od razu włączyć. Wycofaj bezpośrednie logowanie Facebookiem w uzgodnionym oknie.
@@ -65,9 +69,53 @@ tej domeny w dwóch projektach Supabase jednocześnie.
   opcjonalnego e-maila, PKCE i sprawdzania nonce. Potwierdź odczytem dokładnie
   oba nowe identyfikatory i brak testowych. Nie wystarczy test Try Connection.
 
+## Usuwanie konta przed włączeniem dostawcy
+
+1. Po osobnej zgodzie właściciela utwórz **osobną** aplikację Machine to Machine
+   dla procesu usuwania kont. Przyznaj jej do systemowego Auth0 Management API
+   wyłącznie [`delete:users`](https://auth0.com/docs/api/management/v2/users/delete-users-by-id).
+   Sprawdź [dostępność tokenów dla wewnętrznego API](https://auth0.com/docs/secure/tokens/access-tokens/management-api-access-tokens)
+   po zakończeniu trialu. Żaden klient logowania nie potrzebuje tego uprawnienia.
+2. Przez zatwierdzoną procedurę operatora ustaw w **WS Production** wartości
+   `AUTH_FACEBOOK_AUTH0_ISSUER` i `AUTH_FACEBOOK_AUTH0_STAGE_RETIRED` z tabeli
+   oraz `AUTH0_DELETION_CLIENT_ID` i `AUTH0_DELETION_CLIENT_SECRET` tej aplikacji.
+   Para M2M pozostaje wyłącznie na serwerze WS. Nie wprowadzaj jej do Netlify,
+   APK, Stage, logów ani repozytorium. Nie używaj sekretu WWW ani Meta.
+3. Przed aktywacją potwierdź zgodność projektu Supabase z połączeniem SQL,
+   w tym domenę bezpośrednią lub identyfikator projektu w nazwie użytkownika
+   Supavisor w `SUPABASE_DB_URL`, uprawnienia roli WS do odczytu powiązań w `auth.users` i `auth.identities`,
+   aktywny proces usuwania, a także wydanie WS z obsługą Auth0. Brak uprawnień
+   SQL może zatrzymać także usuwanie innych kont. Wymaga to osobnej procedury
+   wydania. W Preview sprawdź zwykłe usuwanie na zatwierdzonym koncie testowym
+   tylko po odrębnej zgodzie. Stage nigdy nie wywołuje Management API.
+4. Po osobnej zgodzie na test integracji użyj nowego, przeznaczonego do usunięcia
+   konta bez zakupów. Sprawdź zakończenie wniosku, brak profilu po obu stronach
+   i brak powrotu danych przy ponownym logowaniu. Nie testuj na zachowanym profilu.
+   Sam test połączenia w panelu Auth0 nie sprawdza usuwania.
+
+WS po rozliczeniu gry, portfela, usunięciu zdjęć i czyszczeniu Redis porównuje
+UUID i powiązanie zwrócone przez Supabase Admin z jednym wpisem
+`custom:auth0-facebook` w SQL. Weryfikuje wystawcę i dokładny identyfikator.
+Pobiera [token M2M](https://auth0.com/docs/secure/tokens/access-tokens/management-api-access-tokens/get-management-api-access-tokens-for-production)
+i ponownie sprawdza prawo do wykonania zadania przed usunięciem profilu.
+Wymaga odpowiedzi [204, także przy powtórzeniu](https://support.auth0.com/center/s/article/auth0-management-api-delete-endpoint-returns-204-instead-of-404-for-non-existent-users).
+Dopiero po kolejnym sprawdzeniu zapisuje zamiar usunięcia konta Supabase.
+Brak konta po utracie odpowiedzi wymaga tego zapisu oraz zgodności API i SQL.
+Starsze logowanie bezpośrednio przez Facebooka nie upoważnia do usuwania w Auth0.
+
+Przy błędzie wniosek pozostaje w fazie `auth` do ponowienia. Przy incydencie
+sprawdź konfigurację, grant i dostępność usług. Nie kasuj powiązania ręcznie.
+Wyłączenie logowania nie zwalnia z obsługi wcześniejszych kont i wniosków.
+Zachowaj działający proces i jego konfigurację również podczas wycofania wydania.
+Usługi nie mają jednej wspólnej transakcji. [Kolejne logowanie może ponownie
+utworzyć profil społecznościowy](https://support.auth0.com/center/s/article/Delete-a-social-connection-user)
+z tym samym identyfikatorem. Sprawdź takie przypadki również przy logowaniu w trakcie
+usuwania. Nie usuwaj nowego profilu na podstawie starego wniosku. Zdarzenia
+w dziennikach podlegają osobnej retencji. Wycofanie zdjęcia nie usuwa konta.
+
 ## 3. Włącz nowe wydania po sprawdzeniu izolacji
 
-Potwierdzenie wycofania Stage jest deklaracją operatora. Aplikacja nie ma dostępu
+Potwierdzenie wycofania Stage jest deklaracją operatora. Klienci WWW i Android nie mają dostępu
 administracyjnego do Auth0 ani Supabase. Ustaw je dopiero po wykonaniu punktów 1 i 2.
 
 | Miejsce | Zmienna | Wartość |
