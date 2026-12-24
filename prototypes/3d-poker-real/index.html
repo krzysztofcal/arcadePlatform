@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Arcade Poker 3D: próbka realizmu</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="view" aria-label="Gracz przy stole pokerowym"></canvas>
+<p id="note" role="status">Wczytywanie…</p>
+<nav id="bar" aria-label="Ujęcia">
+<button type="button" data-shot="gracz" aria-pressed="true">Gracz</button>
+<button type="button" data-shot="twarz" aria-pressed="false">Twarz</button>
+<button type="button" data-shot="dlonie" aria-pressed="false">Dłonie</button>
+<button type="button" data-shot="stol" aria-pressed="false">Stół</button>
+<button type="button" id="quality">Jakość: wysoka</button>
+</nav>
+<script src="scene.bundle.js" defer></script>
+</body>
+</html>
