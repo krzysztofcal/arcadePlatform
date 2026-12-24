@@ -11,6 +11,7 @@ import { Director } from './director.js';
 import { tickTweens } from './tween.js';
 import { createDuel } from './duel.js';
 import { Sound } from './sound.js';
+import { BENCH_SHOTS, seatEverybody, liven, Meter } from './bench.js';
 import { createHud } from './hud.js';
 
 const query = new URLSearchParams(location.search);
@@ -25,6 +26,8 @@ const SHOTS = {
   stol: { from: [-0.03, 1.42, 0.6], to: [-0.03, 0.76, -0.05], fov: 42, wide: 0.29 },
   twarz: { from: [-0.19, 1.25, 0.0], to: [-0.27, 1.19, -0.8], fov: 28 }
 };
+const bench = query.get('test') === '6';
+if (bench) Object.assign(SHOTS, BENCH_SHOTS);
 let quality = query.get('q') === 'low' ? 'low' : 'high';
 let shot = SHOTS[query.get('shot')] ? query.get('shot') : 'gracz';
 
@@ -114,7 +117,7 @@ function applyFov() {
   const base = SHOTS[shot].fov;
   // portrait: keep the width of the shot
   const wide = SHOTS[shot].wide;
-  camera.fov = camera.aspect < 1 && wide ? THREE.MathUtils.radToDeg(2 * Math.atan(wide / camera.aspect)) : camera.aspect < 1 ? Math.min(62, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(base) / 2) / Math.max(0.62, camera.aspect)))) : base;
+  camera.fov = camera.aspect < 1 && wide ? THREE.MathUtils.radToDeg(2 * Math.atan(wide / camera.aspect)) : camera.aspect < 1 ? Math.min(72, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(base) / 2) / Math.max(0.62, camera.aspect)))) : base;
   // the buttons cover the bottom of the screen, so the picture moves up a little
   const w = innerWidth, h = innerHeight, off = query.get('ui') === '0' ? 0 : shot === 'karty' ? 0.1 : 0.115;
   if (camera.aspect < 1) camera.setViewOffset(w, h, 0, h * off, w, h);
@@ -180,6 +183,8 @@ let people = null;
 let director = null;
 const sound = new Sound();
 let chips = null;
+let crowd = null;
+let meter = null;
 async function start() {
   manager.itemStart('scene');
   const gltf = new GLTFLoader(manager);
@@ -187,8 +192,8 @@ async function start() {
   const [env, room, man, lady] = await Promise.all([
     new HDRLoader(manager).loadAsync('assets/env.hdr'),
     gltf.loadAsync('assets/scene.glb'),
-    gltf.loadAsync('assets/man.gltf'),
-    gltf.loadAsync('assets/lady.gltf')
+    gltf.loadAsync(bench ? 'assets/lite/man.gltf' : 'assets/man.gltf'),
+    gltf.loadAsync(bench ? 'assets/lite/lady.gltf' : 'assets/lady.gltf')
   ]);
   env.mapping = THREE.EquirectangularReflectionMapping;
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -207,6 +212,17 @@ async function start() {
   for (const o of old) o.removeFromParent();
   scene.add(room.scene);
 
+  if (bench) {
+    crowd = seatEverybody(scene, { man, lady });
+    room.scene.traverse((o) => { if (o.isMesh && (o.name.startsWith('lamp') || (o.parent && o.parent.name.startsWith('lamp')))) o.visible = false; });
+    // one higher lamp so that every seat is lit in this test
+    key.position.y = 2.35; key.intensity *= 2.1; key.angle = 1.12; key.penumbra = 0.7;
+    manager.itemEnd('scene');
+    await allLoaded;
+    renderer.compile(scene, camera);
+    note.textContent = '';
+    return;
+  }
   const dress = (root, clothes) => root.traverse((o) => {
     if (!o.isMesh) return;
     o.frustumCulled = false; o.castShadow = true; o.receiveShadow = true;
@@ -270,6 +286,8 @@ function startGame() {
 let auto = true;
 controls.addEventListener('start', () => { auto = false; document.body.classList.add('free-camera'); });
 let last = 0;
+let cpu = 0;
+let drawn = { triangles: 0 };
 let time = 0;
 function step(dt) {
   time += dt;
@@ -289,13 +307,20 @@ function step(dt) {
     people.dealer.update(time, dt);
     people.you.update(time, dt);
   }
+  if (crowd) {
+    liven(crowd, time, camera);
+    for (const p of crowd) p.update(time, dt);
+  }
   finish.uniforms.time.value = time;
 }
 function frame(dt) {
+  const begin = performance.now();
   step(dt);
+  cpu = performance.now() - begin;
   finish.uniforms.tDepth.value = target.depthTexture;
   renderer.setRenderTarget(target);
   renderer.render(scene, camera);
+  drawn = { triangles: renderer.info.render.triangles };
   // bloom is added into the scene image, then the final pass draws to the screen
   renderer.autoClear = false;
   bloom.render(renderer, null, target, dt, false);
@@ -305,8 +330,10 @@ function frame(dt) {
 function loop(now) {
   requestAnimationFrame(loop);
   if (document.hidden) return;
-  frame(Math.min(0.05, Math.max(0, (now - last) / 1000)));
+  const gap = now - last;
+  frame(Math.min(0.05, Math.max(0, gap / 1000)));
   last = now;
+  if (meter && gap < 1000) meter.frame(gap, cpu, drawn);
 }
 document.getElementById('camera').addEventListener('click', () => {
   auto = true;
@@ -338,6 +365,13 @@ start().then(async () => {
   };
   if (still) { if (query.get('gra')) startGame(); return; }
   requestAnimationFrame(loop);
+  if (bench) {
+    const panel = document.getElementById('bench');
+    panel.hidden = false;
+    go('caly', true);
+    window.__real.meter = meter = new Meter(panel, (level) => { quality = level === 0 ? 'high' : 'low'; finish.uniforms.blur.value = level === 2 ? 0 : 1; resize(); go(['caly', 'lewa', 'prawa'][level]); });
+    return;
+  }
   const door = document.getElementById('sit');
   door.hidden = false;
   door.querySelector('button').addEventListener('click', () => {

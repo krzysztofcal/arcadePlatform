@@ -12,3 +12,6 @@ html, body { margin: 0; height: 100%; background: #0a0706; overflow: hidden; fon
 #sit h1 { margin: 0; font-size: 30px; letter-spacing: .02em; color: #ffd9a0; }
 #sit p { margin: 0 0 8px; font-size: 15px; }
 #sit button { min-height: 54px; padding: 0 30px; border: 1px solid #e0b374; border-radius: 14px; background: rgba(34, 24, 12, .9); color: #ffd9a0; font: 700 17px system-ui, Roboto, Arial, sans-serif; }
+#bench { position: fixed; left: 10px; right: 10px; bottom: max(14px, env(safe-area-inset-bottom)); z-index: 25; padding: 12px 14px; border: 1px solid rgba(224, 179, 116, .5); border-radius: 12px; background: rgba(16, 11, 8, .8); color: #ffe2b4; font-size: 15px; }
+#bench[hidden] { display: none; }
+#bench p { margin: 3px 0; }
