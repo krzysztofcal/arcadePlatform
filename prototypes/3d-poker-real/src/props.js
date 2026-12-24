@@ -81,7 +81,7 @@ export function cardMaterials(tex) {
 
 // ---- chips ----
 const VALUES = [500, 100, 25, 5, 1];
-const R = 0.0195, T = 0.0033, SEG = 28, MAX = 90;
+const R = 0.0195, T = 0.0033, SEG = 28, MAX = 150;
 function chipGeometry(cell) {
   const pos = [], nor = [], uv = [], idx = [];
   const P = [[R - 0.0009, 0, -0.5], [R, 0.0007, 0], [R, T - 0.0007, 0], [R - 0.0009, T, 0.5]];
@@ -123,6 +123,19 @@ export class Chips extends THREE.Group {
     this.meshes = VALUES.map((_v, i) => { const m = new THREE.InstancedMesh(chipGeometry(i), material, MAX); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.count = 0; this.add(m); return m; });
     this.piles = new Map();
     this.dirty = true;
+    this.tray(material);
+  }
+
+  /** rows of chips lying in the croupier's tray */
+  tray(material) {
+    const rows = [1, 1, 2, 2, 3, 3], n = 23, m = new THREE.Matrix4(), q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2), spin = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1);
+    for (const kind of [1, 2, 3]) {
+      const mine = rows.map((k, i) => (k === kind ? i : -1)).filter((i) => i >= 0), mesh = new THREE.InstancedMesh(this.meshes[kind].geometry, material, mine.length * n);
+      let c = 0;
+      for (const r of mine) for (let i = 0; i < n; i += 1) mesh.setMatrixAt(c++, m.compose(new THREE.Vector3(0.315 + (r - 2.5) * 0.0415, TOP + 0.0165, -0.585 + i * (T + 0.00005)), q.clone().multiply(spin.setFromAxisAngle(up, hash(r * 31 + i) * 6.283)), one));
+      mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false;
+      this.add(mesh);
+    }
   }
 
   pile(id, x, z, flip = 1) {

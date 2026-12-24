@@ -1,25 +1,32 @@
 # Skeleton, blink, roughness and a seated pose for the player. Needs /content/man.blend from man_src.py
 import bpy, bmesh, numpy as np, math, os, json
 from mathutils import Vector, Quaternion, Matrix
+WHO = os.environ.get("WHO", "man")
+CF = {"man": dict(top=38, eyes=((736, 766), (1076, 764)), k=1.0, sh=(432, 455), el=(282, 700), wr=(150, 948), zn=318, brow=((842, 706), (968, 706), (736, 700), (1076, 700)), mouth=((764, 1126), (1044, 1126)), cheek=((700, 1010), (1108, 1010))),
+ "lady": dict(top=33, eyes=((688, 1050), (1137, 1050)), k=1.32, sh=(436, 462), el=(278, 715), wr=(147, 959), zn=313, brow=((799, 959), (997, 959), (677, 919), (1160, 919)), mouth=((730, 1536), (1095, 1536)), cheek=((600, 1370), (1220, 1370)))}[WHO]
+KK = CF["k"]
 bpy.ops.wm.open_mainfile(filepath="/content/man.blend"); F = np.load("/content/man_fit.npz"); hd, bd = bpy.data.objects["man_head"], bpy.data.objects["man_body"]
-SC, OX = 1.135, Vector((0, 1.0, .898))
-PX = lambda x, y: ((625 - x) * .000696, .407 - (y - 38) * .000696)     # body photo pixel -> |x|, z
-Pb = np.array([v.co for v in bd.data.vertices]); Ph = np.array([v.co for v in hd.data.vertices])
+SC, OX = {"man": (1.135, Vector((0, 1.0, .898))), "lady": (1.06, Vector((0, 1.0, .905)))}[WHO]
+PX = lambda x, y: ((626 - x) * UN, TOP - (y - CF['top']) * UN)     # body photo pixel -> |x|, z
+Pb = np.array([v.co for v in bd.data.vertices]); UN = np.ptp(Pb[:, 0]) / {'man': 1210, 'lady': 1176}[WHO]; TOP = max(v.co.z for v in hd.data.vertices); print('unit', UN, 'top', TOP); Ph = np.array([v.co for v in hd.data.vertices])
 def cen(x, z, r=.025): q = Pb[np.hypot(Pb[:, 0] - x, Pb[:, 2] - z) < r]; return Vector((x, (q[:, 1].min() + q[:, 1].max()) / 2, z))
 # ---- blink shape key, in the space of the head photo
 f, D, cx, cy, pt = F["ph"]; Q = ((Ph - F["t"]) @ F["R"]) / F["s"]; c, s = math.cos(pt), math.sin(pt); yy = Q[:, 1] * c - Q[:, 2] * s; zz = Q[:, 1] * s + Q[:, 2] * c; U = cx + f * Q[:, 0] / (yy + D); V = cy - f * zz / (yy + D); mpp = (yy + D) / f * F["s"]
 N = np.array([v.normal for v in hd.data.vertices]); fr = (N[:, 1] < .2) & (Ph[:, 1] < np.median(Ph[:, 1]) - .02); hd.shape_key_add(name="Basis"); k = hd.shape_key_add(name="blink"); new = Ph.copy(); eyes = []
-for ex, ey in ((736, 766), (1076, 764)):
-    du = (U - ex) / 82; w = np.clip(1 - du ** 2, 0, 1); dv = V - ey; low = 21 * w; top = -25 * w; hi = top - 62; m = fr & (np.abs(du) < 1) & (dv > hi) & (dv < low + 1); a = np.where(dv < top, hi + (dv - hi) / np.maximum(top - hi, 1) * (low - hi), low); d = np.where(m, a - dv, 0)
+for ex, ey in CF['eyes']:
+    du = (U - ex) / (82 * KK if WHO == 'man' else 112); w = np.clip(1 - du ** 2, 0, 1); dv = V - ey; low = 21 * KK * w; top = -25 * KK * w * (1 if WHO == 'man' else 1.25); hi = top - 62 * KK * (1 if WHO == 'man' else .7); m = fr & (np.abs(du) < 1) & (dv > hi) & (dv < low + 1); a = np.where(dv < top, hi + (dv - hi) / np.maximum(top - hi, 1) * (low - hi), low); d = np.where(m, a - dv, 0)
     new[:, 2] -= d * mpp; new[:, 1] -= np.where(m, .0016 * w * np.clip(d / 40, 0, 1), 0); eyes.append((m & (dv > top - 1) & (dv < low + 1), ex, ey)); print("eye verts", int(m.sum()), int(eyes[-1][0].sum()))
 k.data.foreach_set("co", new.astype(np.float32).ravel())
 def morph(name, pts):
     sk = hd.shape_key_add(name=name); co = Ph.copy()
     for x0, y0, dx, dy, dd, sg in pts: g = np.exp(-(((U - x0) / sg) ** 2 + ((V - y0) / (sg * .8)) ** 2)) * fr; co[:, 0] += g * dx * mpp; co[:, 2] -= g * dy * mpp; co[:, 1] += g * dd
     sk.data.foreach_set("co", co.astype(np.float32).ravel()); sk.value = 0
-morph("smile", [(764, 1126, -15, -17, .0012, 62), (1044, 1126, 15, -17, .0012, 62), (700, 1010, -3, -10, -.0016, 85), (1108, 1010, 3, -10, -.0016, 85), (736, 800, 0, -4, 0, 70), (1076, 800, 0, -4, 0, 70)])
-morph("frown", [(842, 706, 9, 12, -.0008, 52), (968, 706, -9, 12, -.0008, 52), (736, 700, 0, 6, 0, 70), (1076, 700, 0, 6, 0, 70), (764, 1130, 4, 9, 0, 55), (1044, 1130, -4, 9, 0, 55)])
-morph("browUp", [(736, 692, 0, -17, 0, 78), (1076, 692, 0, -17, 0, 78), (906, 560, 0, -6, 0, 160)])
+(m0, m1), (c0, c1), (b0, b1, b2, b3) = CF["mouth"], CF["cheek"], CF["brow"]; mc = (m0[0] + m1[0]) / 2; q = lambda pts: [(x, y, dx * KK, dy * KK, dd, sg * KK) for (x, y), dx, dy, dd, sg in pts]
+soft = 1 if WHO == "man" else .8
+morph("smile", q([(m0, -15 * soft, -17 * soft, .0012, 62), (m1, 15 * soft, -17 * soft, .0012, 62), (c0, -3, -10, -.0016, 85), (c1, 3, -10, -.0016, 85)]))
+morph("frown", q([(b0, 9, 12, -.0008, 52), (b1, -9, 12, -.0008, 52), (b2, 0, 6, 0, 70), (b3, 0, 6, 0, 70), (m0, 4, 9, 0, 55), (m1, -4, 9, 0, 55)]))
+morph("browUp", q([(b2, 0, -17, 0, 78), (b3, 0, -17, 0, 78), ((mc, b2[1] - 140 * KK), 0, -6, 0, 160)]))
+morph("talk", q([((mc, m0[1] + 34 * KK), 0, 15, .0006, 58), ((mc, m0[1] + 90 * KK), 0, 13, 0, 95), ((mc, m0[1] - 16 * KK), 0, -4, 0, 40), (m0, 7, 2, 0, 40), (m1, -7, 2, 0, 40)]))
 # ---- roughness painted per vertex colour class into small textures
 def tri_uv(o): me = o.data; me.calc_loop_triangles(); uv = np.empty(len(me.loops) * 2, np.float32); me.uv_layers[0].data.foreach_get("uv", uv); return np.array([t.vertices[:] for t in me.loop_triangles]), uv.reshape(-1, 2)[np.array([t.loops[:] for t in me.loop_triangles])]
 def fill(a, uv, val):
@@ -29,7 +36,7 @@ def fill(a, uv, val):
 from scipy.ndimage import gaussian_filter
 def base(o): return [n.image for n in o.data.materials[0].node_tree.nodes if n.type == "TEX_IMAGE" and n.image.colorspace_settings.name == "sRGB"][0]
 def pix(im): a = np.empty(im.size[0] * im.size[1] * 4, np.float32); im.pixels.foreach_get(a); return a.reshape(im.size[1], im.size[0], 4)
-R = 1024; Hb = pix(base(hd))[::4, ::4, :3][:R, :R]; lum = Hb.mean(-1); skin = np.clip((Hb[..., 0] - Hb[..., 2] - .12) / .12, 0, 1) * np.clip((lum - .28) / .15, 0, 1); rh = gaussian_filter(.72 - .24 * skin, 1.2); T, UVt = tri_uv(hd)
+R = 1024; Hb = pix(base(hd))[::4, ::4, :3][:R, :R]; lum = Hb.mean(-1); skin = np.clip((Hb[..., 0] - Hb[..., 2] - .12) / .12, 0, 1) * np.clip((lum - .28) / .15, 0, 1); rh = gaussian_filter((.72 if WHO == 'man' else .56) - (.24 if WHO == 'man' else .10) * skin, 1.2); T, UVt = tri_uv(hd)
 for m, *_ in eyes: fill(rh, UVt[m[T].all(1)], .10)
 Bb = pix(base(bd))[::4, ::4, :3][:R, :R]; sk = np.clip((Bb[..., 0] - Bb[..., 2] - .08) / .10, 0, 1); rb = gaussian_filter(.92 - .40 * sk, 1.5)
 for o, r in ((hd, rh), (bd, rb)):
@@ -39,7 +46,7 @@ for o, r in ((hd, rh), (bd, rb)):
 # ---- skeleton
 J = {}
 for sd, sx in (("L", 1), ("R", -1)):
-    for n, q in (("sh", (432, 455)), ("el", (282, 700)), ("wr", (150, 948))): x, z = PX(*q); J[n + sd] = cen(x * sx, z)
+    for n, q in (("sh", CF["sh"]), ("el", CF["el"]), ("wr", CF["wr"])): x, z = PX(*q); J[n + sd] = cen(x * sx, z)
     w = np.array(J["wr" + sd]); h = Pb[(Pb[:, 0] * sx > w[0] * sx - .06) & (Pb[:, 2] < w[2] - .01)]; d = np.linalg.norm(h - w, axis=1).copy(); tips = []
     while len(tips) < 5 and d.max() > .05:
         t = h[d.argmax()]; near = np.linalg.norm(h - t, axis=1)
@@ -48,14 +55,16 @@ for sd, sx in (("L", 1), ("R", -1)):
     tips.sort(key=lambda t: t[0] * sx); J["tips" + sd] = [Vector(t) for t in tips]; print(sd, w.round(3), [t.round(3).tolist() for t in tips])
 arm = bpy.data.armatures.new("rig"); rig = bpy.data.objects.new("rig", arm); bpy.context.scene.collection.objects.link(rig); bpy.context.view_layer.objects.active = rig; bpy.ops.object.mode_set(mode="EDIT"); eb = arm.edit_bones
 def bone(n, a, b, p=None): e = eb.new(n); e.head = a; e.tail = b; e.parent = eb[p] if p else None
-ZN = PX(0, 318)[1]
+ZN = PX(0, CF['zn'])[1]
 bone("hips", (0, 0, -.42), (0, 0, -.27)); bone("spine", (0, 0, -.27), (0, .0, -.06), "hips"); bone("chest", (0, .0, -.06), (0, .02, ZN - .02), "spine"); bone("head", (0, .025, ZN), (0, .01, .40), "chest")
 for sd, sx in (("L", 1), ("R", -1)):
     bone("clav" + sd, (.02 * sx, .0, .15), J["sh" + sd], "chest"); bone("upper" + sd, J["sh" + sd], J["el" + sd], "clav" + sd); bone("lower" + sd, J["el" + sd], J["wr" + sd], "upper" + sd); t = J["tips" + sd]; w = J["wr" + sd]; mid = sum(t[1:], Vector()) / (len(t) - 1); bone("hand" + sd, w, w.lerp(mid, .45), "lower" + sd)
     for i, tip in enumerate(t):
-        n = ("thumb", "f1", "f2", "f3", "f4")[i]; r = w.lerp(tip, .5 if i else .36); m = r.lerp(tip, .52); bone(n + "a" + sd, r, m, "hand" + sd); bone(n + "b" + sd, m, tip, n + "a" + sd)
+        n = ("thumb", "f1", "f2", "f3", "f4")[i]; 
+        if i: r = w.lerp(tip, .50); m = r.lerp(tip, .44); m2 = r.lerp(tip, .74); bone(n + "a" + sd, r, m, "hand" + sd); bone(n + "b" + sd, m, m2, n + "a" + sd); bone(n + "c" + sd, m2, tip, n + "b" + sd)
+        else: r = w.lerp(tip, .36); m = r.lerp(tip, .52); bone(n + "a" + sd, r, m, "hand" + sd); bone(n + "b" + sd, m, tip, n + "a" + sd)
 bpy.ops.object.mode_set(mode="OBJECT"); bpy.ops.object.select_all(action="DESELECT"); bd.select_set(True); rig.select_set(True); bpy.context.view_layer.objects.active = rig; bpy.ops.object.parent_set(type="ARMATURE_AUTO"); print("unweighted", sum(1 for v in bd.data.vertices if not v.groups))
-hd.parent = rig; hd.modifiers.new("Armature", "ARMATURE").object = rig; gh, gc = hd.vertex_groups.new(name="head"), hd.vertex_groups.new(name="chest"); x = np.clip((Ph[:, 2] - (ZN - .065)) / .085, 0, 1); x = x * x * (3 - 2 * x); x[(Ph[:, 1] < -.06) & (Ph[:, 2] > ZN - .035)] = 1
+hd.parent = rig; hd.modifiers.new("Armature", "ARMATURE").object = rig; gh, gc = hd.vertex_groups.new(name="head"), hd.vertex_groups.new(name="chest"); x = np.clip((Ph[:, 2] - (ZN - .065)) / .085, 0, 1); x = x * x * (3 - 2 * x); x[(Ph[:, 1] < (-.06 if WHO == 'man' else -9)) & (Ph[:, 2] > ZN - .035)] = 1
 for i, w in enumerate(x): gh.add([i], float(w), "REPLACE"); gc.add([i], float(1 - w), "REPLACE")
 bpy.context.view_layer.objects.active = bd; bpy.ops.object.select_all(action="DESELECT"); bd.select_set(True); bpy.ops.object.mode_set(mode="WEIGHT_PAINT"); bpy.ops.object.vertex_group_limit_total(limit=4); bpy.ops.object.vertex_group_normalize_all(lock_active=False); bpy.ops.object.mode_set(mode="OBJECT")
 rig.scale = (SC,) * 3; rig.location = OX; bpy.context.view_layer.update()

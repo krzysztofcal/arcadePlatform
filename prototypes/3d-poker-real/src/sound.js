@@ -1,5 +1,5 @@
 /** Table sounds: the poker cues of the real game plus small generated ones, all placed in a quiet room. */
-const FILES = ['card_board_1', 'card_board_2', 'card_deal_1', 'card_deal_2', 'card_fold', 'card_shuffle', 'chips_allin', 'chips_bet_1', 'chips_bet_2', 'chips_payout', 'chips_pot_1', 'chips_pot_2', 'chips_win'];
+const FILES = ['card_board_1', 'card_board_2', 'card_deal_1', 'card_deal_2', 'card_fold', 'card_shuffle', 'chips_allin', 'chips_bet_1', 'chips_bet_2', 'chips_payout', 'chips_pot_1', 'chips_pot_2', 'chips_win', 'dealer_flop', 'dealer_turn', 'dealer_river', 'dealer_all_in', 'dealer_winner', 'dealer_next_hand', 'dealer_welcome'];
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 
 export class Sound {
@@ -59,6 +59,17 @@ export class Sound {
     s.playbackRate.value = 0.94 + Math.random() * 0.12;
     s.connect(this.out(x, z, level));
     s.start(this.ctx.currentTime + delay);
+  }
+
+  /** croupier's line; returns its length in seconds */
+  voice(name, x, z) {
+    const b = this.ctx && this.buffers[name];
+    if (!b) return 0;
+    const s = this.ctx.createBufferSource();
+    s.buffer = b;
+    s.connect(this.out(x, z, 1.05));
+    s.start();
+    return b.duration;
   }
 
   burst(freq, q, seconds, level, x, z, attack = 0.004) {

@@ -17,7 +17,7 @@ if "bake" in MODE:
     for g, L in groups.items():
         bpy.ops.object.select_all(action="DESELECT"); [o.select_set(True) for o in L]; bpy.context.view_layer.objects.active = L[0]; bpy.ops.object.make_single_user(object=True, obdata=True); bpy.ops.object.transform_apply(location=True, rotation=True, scale=True); bpy.ops.object.join(); o = bpy.context.object; o.name = g; final[g] = o
         o.data.uv_layers.new(name="LM"); o.data.uv_layers.active = o.data.uv_layers["LM"]; bpy.ops.object.mode_set(mode="EDIT"); bpy.ops.mesh.select_all(action="SELECT"); bpy.ops.uv.smart_project(angle_limit=math.radians(66), island_margin=.0015, area_weight=.0); bpy.ops.object.mode_set(mode="OBJECT")
-    final = {"table": final["table"]}; SZ = {"room": 2048, "table": 1024, "props": 1024, "lamp": 512}; import numpy as np; scale = {}
+    ALL = dict(final); final = {"table": final["table"]}; SZ = {"room": 2048, "table": 1024, "props": 1024, "lamp": 512}; import numpy as np; scale = {}
     S.cycles.samples = int(os.environ.get("BS", 512)); S.render.bake.margin = 6; S.render.bake.use_pass_color = False
     for g, o in final.items():
         bpy.ops.object.select_all(action="DESELECT"); o.select_set(True); bpy.context.view_layer.objects.active = o; tot = 0
@@ -34,3 +34,5 @@ if "bake" in MODE:
         mx = float(np.percentile(tot, 99.8)); scale[g] = mx; out = np.ones((SZ[g], SZ[g], 4), np.float32); out[..., :3] = np.clip(tot / mx, 0, 1)
         q = bpy.data.images.new(g + "_lm", SZ[g], SZ[g], float_buffer=True); q.colorspace_settings.name = "Linear Rec.709"; q.pixels.foreach_set(out.ravel()); s2 = bpy.data.scenes.new("t"); s2.view_settings.view_transform = "Standard"; s2.render.image_settings.file_format = "PNG"; s2.render.image_settings.color_depth = "8"; s2.render.dither_intensity = 1; q.save_render(f"{W}/lm_{g}.png", scene=s2); print("baked", g, round(mx, 3), len(o.data.polygons), flush=True)
     json.dump(scale, open(W + "/lm.json", "w"))
+    bpy.ops.object.select_all(action="DESELECT"); [o.select_set(True) for o in ALL.values()]
+    bpy.ops.export_scene.gltf(filepath=W + "/scene.glb", export_format="GLB", use_selection=True, export_image_format="NONE", export_animations=False, export_apply=True); print("glb", os.path.getsize(W + "/scene.glb") / 1e6)

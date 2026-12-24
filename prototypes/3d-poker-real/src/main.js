@@ -5,7 +5,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
-import { Person, makeSkin, makeCloth } from './person.js';
+import { Person, makeSkin } from './person.js';
 import { cardMaterials, Chips } from './props.js';
 import { Director } from './director.js';
 import { tickTweens } from './tween.js';
@@ -20,10 +20,10 @@ if (query.get('ui') === '0') document.body.classList.add('ui-off');
 
 // position, target, field of view (landscape), wide field of view limit (portrait)
 const SHOTS = {
-  gracz: { from: [0, 1.3, 0.95], to: [0, 0.9, -0.42], fov: 37 },
+  gracz: { from: [-0.01, 1.33, 0.98], to: [-0.02, 0.91, -0.42], fov: 38, wide: 0.342 },
   karty: { from: [0, 0.965, 0.7], to: [0, 0.782, 0.41], fov: 25 },
   stol: { from: [0, 1.36, 0.62], to: [0, 0.76, -0.04], fov: 40 },
-  twarz: { from: [-0.2, 1.24, -0.02], to: [0, 1.2, -0.86], fov: 28 }
+  twarz: { from: [-0.19, 1.25, 0.0], to: [-0.27, 1.19, -0.8], fov: 28 }
 };
 let quality = query.get('q') === 'low' ? 'low' : 'high';
 let shot = SHOTS[query.get('shot')] ? query.get('shot') : 'gracz';
@@ -113,7 +113,8 @@ function resize() {
 function applyFov() {
   const base = SHOTS[shot].fov;
   // portrait: keep the width of the shot
-  camera.fov = camera.aspect < 1 ? Math.min(62, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(base) / 2) / Math.max(0.62, camera.aspect)))) : base;
+  const wide = SHOTS[shot].wide;
+  camera.fov = camera.aspect < 1 && wide ? THREE.MathUtils.radToDeg(2 * Math.atan(wide / camera.aspect)) : camera.aspect < 1 ? Math.min(62, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(base) / 2) / Math.max(0.62, camera.aspect)))) : base;
   // the buttons cover the bottom of the screen, so the picture moves up a little
   const w = innerWidth, h = innerHeight, off = query.get('ui') === '0' ? 0 : shot === 'karty' ? 0.1 : 0.115;
   if (camera.aspect < 1) camera.setViewOffset(w, h, 0, h * off, w, h);
@@ -183,10 +184,11 @@ async function start() {
   manager.itemStart('scene');
   const gltf = new GLTFLoader(manager);
   const cfg = await (await fetch('assets/scene.json')).json();
-  const [env, room, man] = await Promise.all([
+  const [env, room, man, lady] = await Promise.all([
     new HDRLoader(manager).loadAsync('assets/env.hdr'),
     gltf.loadAsync('assets/scene.glb'),
-    gltf.loadAsync('assets/man.gltf')
+    gltf.loadAsync('assets/man.gltf'),
+    gltf.loadAsync('assets/lady.gltf')
   ]);
   env.mapping = THREE.EquirectangularReflectionMapping;
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -205,20 +207,32 @@ async function start() {
   for (const o of old) o.removeFromParent();
   scene.add(room.scene);
 
-  // both people share one model: the opponent, and your own body turned round and without a head
-  man.scene.traverse((o) => {
+  const dress = (root, clothes) => root.traverse((o) => {
     if (!o.isMesh) return;
     o.frustumCulled = false; o.castShadow = true; o.receiveShadow = true;
     for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
-    o.material = o.morphTargetInfluences ? makeSkin(o.material, [0.32, 0.13, 0.07]) : makeCloth(o.material);
+    o.material = makeSkin(o.material, o.morphTargetInfluences ? [0.32, 0.13, 0.07] : clothes);
   });
+  dress(man.scene, [0.06, 0.05, 0.05]);
+  dress(lady.scene, [0.1, 0.09, 0.09]);
+  // your own body is the opponent's model without a head
   const mine = clone(man.scene);
   mine.traverse((o) => { if (o.morphTargetInfluences) o.visible = false; });
-  people = { bot: new Person(man.scene, man.animations), you: new Person(mine, man.animations) };
-  const turned = new THREE.Group();
-  turned.rotation.y = Math.PI;
-  turned.add(mine);
-  scene.add(man.scene, turned);
+  const sit = (root, clips, x, z, yaw, options) => {
+    const person = new Person(root, clips, options), place = new THREE.Group();
+    place.rotation.y = yaw;
+    place.position.set(x + Math.sin(yaw), 0, z + Math.cos(yaw)); // the chair stands one metre behind the centre of seat space
+    place.add(root);
+    scene.add(place);
+    place.updateMatrixWorld(true);
+    return person;
+  };
+  people = {
+    bot: sit(man.scene, man.animations, -0.37, -1.0, 0.16),
+    dealer: sit(lady.scene, lady.animations, 0.33, -0.97, -0.1, { home: (hand) => ({ L: hand(0.12, -0.53, 0.035, -0.385, 14, [24, 28, 32, 36]), R: hand(-0.12, -0.53, -0.04, -0.385, -14, [22, 26, 31, 36]) }) }),
+    you: sit(mine, man.animations, 0, 1.0, Math.PI)
+  };
+  people.dealer.mood = { smile: 0.25, frown: 0, browUp: 0 };
 
   chips = new Chips(tex);
   scene.add(chips);
@@ -271,6 +285,7 @@ function step(dt) {
   if (director) {
     director.tick(time);
     people.bot.update(time, dt);
+    people.dealer.update(time, dt);
     people.you.update(time, dt);
   }
   finish.uniforms.time.value = time;
