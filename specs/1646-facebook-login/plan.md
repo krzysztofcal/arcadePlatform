@@ -14,7 +14,7 @@ test results. No Production or Play operation in this PR.
 
 1. WWW. In scripts/generate-build-info.js emit AUTH_FACEBOOK_AUTH0_ENABLED for
    Production only with explicit opt-in. Match the project, issuer and
-   retirement confirmation using shared/netlify-stage-context.cjs. The built-in
+   retirement confirmation using netlify/functions/_shared/facebook-auth0.cjs. The built-in
    Facebook flag in Supabase settings describes a different login. In js/auth/supabaseClient.js use [signInWithOAuth](https://supabase.com/docs/reference/javascript/auth-signinwithoauth)
    for custom:auth0-facebook with connection facebook. Check origin, provider,
    scope and return before navigation. Never turn a photo proof into a login.

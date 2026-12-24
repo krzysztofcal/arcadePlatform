@@ -85,6 +85,11 @@ poza Preview. Zmiana zmiennych wymaga nowych wydań. W WWW Candidate sprawdź ko
 i przekierowanie. Po osobnym GO na publikację sprawdź na WWW i Play Internal
 dwa natywne logowania bez przeglądarki, restart, odświeżenie sesji, jeden profil
 w obu kolejnościach logowania oraz zgodę, import i wycofanie zdjęcia.
+Przed testem zdjęcia sprawdź też `GOOGLE_PHOTO_IMPORT_ENABLED=1`,
+`UGC_SAFETY_ENABLED=1` i przełącznik `facebook_photo`. Zdjęcia przy stole
+wymagają dodatkowo `POKER_TABLE_PHOTO_ENABLED=1` i `poker_table_photos`.
+Jeśli funkcja jest wyłączona, jej aktywacja wymaga odrębnego GO zgodnie
+z [procedurą przełączników](runtime-feature-switches.md).
 Nie publikuj Alphy w ramach tego testu.
 
 W razie problemu wstrzymaj kolejne wydania. Po decyzji właściciela wyłącz dostawcę

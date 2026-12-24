@@ -195,7 +195,7 @@ function pickSupabasePublicConfig(env) {
     anonKey: env.SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY_V2 || "",
     googleEnabled: env.AUTH_GOOGLE_ENABLED === "1",
     facebookAuth0: env.CONTEXT === "production" && env.AUTH_FACEBOOK_AUTH0_ENABLED === "1" &&
-      !!require("../shared/netlify-stage-context.cjs").productionFacebookIssuer(env),
+      !!require("../netlify/functions/_shared/facebook-auth0.cjs").productionFacebookIssuer(env),
   };
 }
 

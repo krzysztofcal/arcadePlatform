@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import deployPolicy from "../../../shared/netlify-stage-context.cjs";
+import facebookAuth0 from "./facebook-auth0.cjs";
 import { BUILD_DEPLOY_CONTEXT, BUILD_ARTIFACT_IDENTITY } from "../_generated/deploy-context.mjs";
 import { accountDeletionEnabled, assertAccountActive, lockAccountLifecycle } from "../../../shared/account-deletion.mjs";
 import { requireCurrentTerms } from "../../../shared/profile-terms.mjs";
@@ -73,7 +74,7 @@ async function assertNoModeratorHold(tx, userId) {
 // share one custom OIDC provider. Never use user_metadata or a supplied URL.
 function facebookIssuer({ env = process.env, buildContext = BUILD_DEPLOY_CONTEXT, artifactIdentity = BUILD_ARTIFACT_IDENTITY }) {
   if (!deployPolicy.isProductionNetlifyContext(buildContext, artifactIdentity)) return null;
-  return deployPolicy.productionFacebookIssuer(env);
+  return facebookAuth0.productionFacebookIssuer(env);
 }
 
 // Count all identities for this provider, even malformed ones. The status
