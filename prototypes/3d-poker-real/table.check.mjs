@@ -1,0 +1,458 @@
+import assert from 'node:assert/strict';
+import { createTable } from './src/table.js';
+import { NAMES } from './src/hud6.js';
+
+const SEATS = ['you', 'p1', 'p2', 'p3', 'p4', 'p5'];
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makeUuid(rng) {
+  let n = 0;
+  return () => `test6-${++n}-${Math.floor(rng() * 1e9).toString(16)}`;
+}
+
+// Mix normal random legal plays with frequent short-stack / all-in / fold plays
+function pickAction(legal, rng, handNumber) {
+  const mode = handNumber % 5;
+  if (mode === 1 && legal.canFold && rng() < 0.45) {
+    return { type: 'FOLD' };
+  }
+  if (legal.raiseKind && legal.minRaise != null && legal.maxRaise != null) {
+    const r = rng();
+    if (mode === 2 && r < 0.55) {
+      // Leave a short stack (2..25 chips) or push all-in to force short stacks and side pots
+      const leave = 2 + Math.floor(rng() * 24);
+      const target = legal.maxRaise - leave;
+      if (target >= legal.minRaise) {
+        return { type: legal.raiseKind, amount: target };
+      }
+      return { type: legal.raiseKind, amount: legal.maxRaise };
+    }
+    if (mode === 3 && r < 0.45) {
+      return { type: legal.raiseKind, amount: legal.maxRaise };
+    }
+  }
+
+  const options = [];
+  if (legal.canFold) options.push({ type: 'FOLD' });
+  if (legal.canCheck) options.push({ type: 'CHECK' });
+  if (legal.call > 0) options.push({ type: 'CALL' });
+  if (legal.raiseKind && legal.minRaise != null && legal.maxRaise != null) {
+    options.push({ type: legal.raiseKind, amount: legal.minRaise });
+    options.push({ type: legal.raiseKind, amount: legal.maxRaise });
+    const mid = legal.minRaise + Math.floor(rng() * (legal.maxRaise - legal.minRaise + 1));
+    options.push({ type: legal.raiseKind, amount: mid });
+  }
+  assert.ok(options.length > 0, 'At least one legal action must exist');
+  return options[Math.floor(rng() * options.length)];
+}
+
+function assertSixKeys(obj, label) {
+  assert.ok(obj && typeof obj === 'object', `${label} must be an object`);
+  assert.deepEqual(Object.keys(obj).sort(), SEATS.slice().sort(), `${label} must have all 6 seats`);
+}
+
+function sumSix(obj) {
+  let total = 0;
+  for (const id of SEATS) total += obj[id];
+  return total;
+}
+
+const stats = {
+  hands: 0,
+  showdowns: 0,
+  folds: 0,
+  sidePots: 0,
+  splits: 0,
+  refunds: 0,
+  allInRunOuts: 0,
+  rebuys: 0
+};
+
+const rng = mulberry32(0x20261225);
+let nowMs = 1766570000000;
+let expectedTotalChips = 3000;
+let currentHandEvents = [];
+let prevEndStacks = null;
+
+assert.deepEqual(Object.keys(NAMES), ['p1', 'p2', 'p3', 'p4', 'p5']);
+
+const table = createTable({
+  random: rng,
+  uuid: makeUuid(rng),
+  now: () => { nowMs += 250; return nowMs; },
+  emit: async (event) => {
+    currentHandEvents.push(event);
+  }
+});
+
+// Before start: act/next/legal must fail safely
+assert.equal(table.legal().canFold, false);
+assert.equal(await table.act({ type: 'CHECK' }), false);
+assert.equal(await table.next(), false);
+assert.deepEqual(Object.keys(table).sort(), ['act', 'legal', 'next', 'start']);
+
+function verifyEngineTurnOrder(events) {
+  const handEv = events.find((e) => e.type === 'hand');
+  const blinds = events.filter((e) => e.type === 'blind');
+  const order = handEv.order; // clockwise starting left of button (SB, BB, UTG, ..., BTN)
+  const stacks = { ...handEv.stacks };
+  const folded = new Set();
+  const bets = Object.fromEntries(SEATS.map((id) => [id, 0]));
+  const acted = new Set();
+  let currentBet = 0;
+  let phase = 'PREFLOP';
+
+  for (const b of blinds) {
+    stacks[b.who] -= b.amount;
+    bets[b.who] += b.amount;
+    if (bets[b.who] > currentBet) currentBet = bets[b.who];
+  }
+
+  let lastActor = blinds[blinds.length - 1].who;
+
+  const expectedNextTurn = () => {
+    const active = order.filter((id) => !folded.has(id) && stacks[id] > 0);
+    if (active.length === 0) return null;
+    if (active.length === 1) {
+      return currentBet - bets[active[0]] > 0 ? active[0] : null;
+    }
+    if (phase !== 'PREFLOP' && acted.size === 0) {
+      return order.find((id) => !folded.has(id) && stacks[id] > 0) ?? null;
+    }
+    const startIdx = order.indexOf(lastActor);
+    for (let i = 1; i <= order.length; i += 1) {
+      const cand = order[(startIdx + i) % order.length];
+      if (!folded.has(cand) && stacks[cand] > 0) return cand;
+    }
+    return null;
+  };
+
+  for (const ev of events) {
+    if (ev.type === 'turn') {
+      const exp = expectedNextTurn();
+      assert.equal(ev.who, exp, `Turn order mismatch in hand #${handEv.handNo}: got ${ev.who}, expected ${exp}`);
+    } else if (ev.type === 'action') {
+      lastActor = ev.who;
+      acted.add(ev.who);
+      if (ev.action === 'FOLD') {
+        folded.add(ev.who);
+      } else {
+        stacks[ev.who] -= ev.amount;
+        bets[ev.who] += ev.amount;
+        if (bets[ev.who] > currentBet) currentBet = bets[ev.who];
+      }
+      assert.deepEqual(ev.stacks, stacks);
+      assert.deepEqual(ev.bets, bets);
+    } else if (ev.type === 'street') {
+      phase = ev.street;
+      currentBet = 0;
+      acted.clear();
+      for (const id of SEATS) bets[id] = 0;
+    }
+  }
+}
+
+function verifyHandEvents(events, handNumber) {
+  let idx = 0;
+  const rebuyAmounts = Object.fromEntries(SEATS.map((id) => [id, 0]));
+  while (events[idx]?.type === 'rebuy') {
+    const ev = events[idx++];
+    assert.ok(SEATS.includes(ev.who));
+    assertSixKeys(ev.stacks, 'rebuy.stacks');
+    assert.ok(ev.amount > 0 && ev.amount <= 500);
+    assert.equal(ev.stacks[ev.who], 500);
+    rebuyAmounts[ev.who] += ev.amount;
+    expectedTotalChips += ev.amount;
+    stats.rebuys += 1;
+  }
+
+  const handEv = events[idx++];
+  assert.equal(handEv?.type, 'hand');
+  assert.equal(handEv.handNo, handNumber);
+  assert.ok(SEATS.includes(handEv.button));
+  assertSixKeys(handEv.stacks, 'hand.stacks');
+  assert.equal(sumSix(handEv.stacks), expectedTotalChips);
+  assert.equal(handEv.order.length, 6);
+
+  // Verify dealing order starts left of button and ends on button
+  const btnIdx = SEATS.indexOf(handEv.button);
+  const expectedOrder = SEATS.map((_, i) => SEATS[(btnIdx + 1 + i) % SEATS.length]);
+  assert.deepEqual(handEv.order, expectedOrder);
+
+  // Verify end of previous hand + rebuys == start of this hand
+  if (prevEndStacks) {
+    for (const id of SEATS) {
+      assert.equal(handEv.stacks[id], prevEndStacks[id] + rebuyAmounts[id]);
+    }
+  }
+
+  const b1 = events[idx++];
+  const b2 = events[idx++];
+  assert.equal(b1?.type, 'blind');
+  assert.equal(b2?.type, 'blind');
+  assert.equal(b1.who, handEv.order[0]);
+  assert.equal(b2.who, handEv.order[1]);
+  assertSixKeys(b1.bets, 'b1.bets');
+  assertSixKeys(b1.stacks, 'b1.stacks');
+  assertSixKeys(b2.bets, 'b2.bets');
+  assertSixKeys(b2.stacks, 'b2.stacks');
+  assert.equal(sumSix(b1.bets), b1.pot);
+  assert.equal(sumSix(b2.bets), b2.pot);
+  assert.equal(sumSix(b1.stacks) + b1.pot, expectedTotalChips);
+  assert.equal(sumSix(b2.stacks) + b2.pot, expectedTotalChips);
+
+  const dealEv = events[idx++];
+  assert.equal(dealEv?.type, 'deal');
+  assert.deepEqual(dealEv.order, handEv.order);
+  assert.equal(dealEv.you.length, 2);
+  for (const c of dealEv.you) assert.match(c, /^[2-9TJQKA][SHDC]$/);
+
+  let board = [];
+  let seenShowdown = false;
+  let youFolded = false;
+  let runningPot = b2.pot;
+  let postActionStacks = { ...b2.stacks };
+  let hadRunOutStreet = false;
+  let pendingTurn = null;
+  let lastActionBeforeStreet = null;
+  let showdownHands = null;
+  const preShowdownJsons = [
+    JSON.stringify(handEv),
+    JSON.stringify(b1),
+    JSON.stringify(b2),
+    JSON.stringify(dealEv)
+  ];
+  const expectedStreets = ['FLOP', 'TURN', 'RIVER'];
+  let streetIdx = 0;
+  const foldedSet = new Set();
+
+  for (; idx < events.length; idx++) {
+    const ev = events[idx];
+    if (ev.type === 'turn') {
+      assert.ok(SEATS.includes(ev.who));
+      assert.equal(pendingTurn, null, 'Previous turn must resolve before next turn');
+      pendingTurn = ev.who;
+      if (ev.who === 'you') {
+        assert.equal(youFolded, false, 'Folded human must not receive a turn');
+        assert.ok(ev.legal && typeof ev.legal === 'object');
+      } else {
+        assert.equal(ev.legal, undefined);
+      }
+      preShowdownJsons.push(JSON.stringify(ev));
+    } else if (ev.type === 'think') {
+      assert.ok(ev.who !== 'you' && SEATS.includes(ev.who));
+      assert.equal(ev.who, pendingTurn);
+      if (youFolded) {
+        assert.ok(Number.isInteger(ev.ms) && ev.ms >= 450 && ev.ms <= 900, `Bad folded think ms: ${ev.ms}`);
+      } else {
+        assert.ok(Number.isInteger(ev.ms) && ev.ms >= 700 && ev.ms <= 1900, `Bad think ms: ${ev.ms}`);
+      }
+      const nextEv = events[idx + 1];
+      assert.equal(nextEv?.type, 'action');
+      assert.equal(nextEv.who, ev.who);
+      preShowdownJsons.push(JSON.stringify(ev));
+    } else if (ev.type === 'action') {
+      assert.equal(ev.who, pendingTurn);
+      pendingTurn = null;
+      assert.ok(['FOLD', 'CHECK', 'CALL', 'BET', 'RAISE'].includes(ev.action));
+      assert.equal(typeof ev.allIn, 'boolean');
+      assertSixKeys(ev.bets, 'action.bets');
+      assertSixKeys(ev.stacks, 'action.stacks');
+      assert.equal(ev.pot, runningPot + ev.amount);
+      runningPot = ev.pot;
+      postActionStacks = { ...ev.stacks };
+      assert.equal(sumSix(ev.stacks) + ev.pot, expectedTotalChips);
+      assert.equal(ev.allIn, ev.amount > 0 && ev.stacks[ev.who] === 0);
+      if (ev.action === 'FOLD') {
+        foldedSet.add(ev.who);
+        if (ev.who === 'you') youFolded = true;
+      }
+      lastActionBeforeStreet = ev;
+      preShowdownJsons.push(JSON.stringify(ev));
+    } else if (ev.type === 'street') {
+      assert.equal(pendingTurn, null);
+      assert.equal(ev.street, expectedStreets[streetIdx++]);
+      const expectedNew = ev.street === 'FLOP' ? 3 : 1;
+      assert.equal(ev.cards.length, expectedNew);
+      board = board.concat(ev.cards);
+      assert.deepEqual(ev.board, board);
+      assert.equal(ev.pot, runningPot);
+      for (const c of ev.cards) assert.match(c, /^[2-9TJQKA][SHDC]$/);
+      assert.equal(seenShowdown, false, 'Streets must precede showdown');
+      const nextEv = events[idx + 1];
+      if (nextEv?.type === 'street' || nextEv?.type === 'showdown') {
+        hadRunOutStreet = true;
+      }
+      preShowdownJsons.push(JSON.stringify(ev));
+    } else if (ev.type === 'showdown') {
+      assert.equal(seenShowdown, false);
+      assert.equal(board.length, 5, 'All 5 community cards must precede showdown');
+      seenShowdown = true;
+      stats.showdowns += 1;
+      const nonFolded = SEATS.filter((id) => !foldedSet.has(id));
+      assert.ok(nonFolded.length >= 2);
+      assert.deepEqual(Object.keys(ev.hands).sort(), nonFolded.slice().sort());
+      assert.deepEqual(Object.keys(ev.best).sort(), nonFolded.slice().sort());
+      for (const id of nonFolded) {
+        assert.equal(ev.hands[id].length, 2);
+        for (const c of ev.hands[id]) assert.match(c, /^[2-9TJQKA][SHDC]$/);
+        assert.equal(ev.best[id].cards.length, 5);
+      }
+      showdownHands = ev.hands;
+      break;
+    } else if (ev.type === 'refund' || ev.type === 'award' || ev.type === 'end') {
+      assert.equal(lastActionBeforeStreet?.action, 'FOLD', 'No-showdown settlement only via folds');
+      break;
+    } else {
+      assert.fail(`Unexpected event type: ${ev.type}`);
+    }
+  }
+
+  assert.equal(pendingTurn, null);
+  if (!seenShowdown) stats.folds += 1;
+  if (seenShowdown && hadRunOutStreet) stats.allInRunOuts += 1;
+
+  verifyEngineTurnOrder(events);
+
+  let tailIdx = seenShowdown ? idx + 1 : idx;
+  let refundWho = null;
+  let refundAmount = 0;
+  if (events[tailIdx]?.type === 'refund') {
+    const refEv = events[tailIdx++];
+    assert.ok(SEATS.includes(refEv.who));
+    assert.ok(refEv.amount > 0);
+    refundWho = refEv.who;
+    refundAmount = refEv.amount;
+    stats.refunds += 1;
+  }
+
+  const awardEv = events[tailIdx++];
+  assert.equal(awardEv?.type, 'award');
+  assert.ok(Array.isArray(awardEv.pots) && awardEv.pots.length >= 1);
+  if (awardEv.pots.length > 1) stats.sidePots += 1;
+
+  let potsSum = 0;
+  let hasSplit = false;
+  const computedAmounts = {};
+  for (const pot of awardEv.pots) {
+    assert.ok(pot.amount > 0);
+    assert.ok(Array.isArray(pot.winners) && pot.winners.length >= 1);
+    if (pot.winners.length > 1) hasSplit = true;
+    let shareSum = 0;
+    for (const w of pot.winners) {
+      const s = pot.shares[w];
+      assert.ok(Number.isInteger(s) && s >= 0);
+      shareSum += s;
+      computedAmounts[w] = (computedAmounts[w] || 0) + s;
+    }
+    assert.equal(shareSum, pot.amount, 'Pot shares must equal pot.amount');
+    potsSum += pot.amount;
+  }
+  if (hasSplit) stats.splits += 1;
+
+  assert.equal(potsSum + refundAmount, runningPot, 'Sum of pot shares + refunds must equal pot');
+  assert.deepEqual(awardEv.amounts, computedAmounts);
+  assertSixKeys(awardEv.stacks, 'award.stacks');
+  assert.equal(sumSix(awardEv.stacks), expectedTotalChips);
+
+  for (const id of SEATS) {
+    const expectedStack = postActionStacks[id] + (refundWho === id ? refundAmount : 0) + (computedAmounts[id] || 0);
+    assert.equal(awardEv.stacks[id], expectedStack, `Stack mismatch for ${id} at award`);
+  }
+
+  const endEv = events[tailIdx++];
+  assert.equal(endEv?.type, 'end');
+  assert.equal(endEv.handNo, handNumber);
+  assertSixKeys(endEv.stacks, 'end.stacks');
+  assert.deepEqual(endEv.stacks, awardEv.stacks);
+  assert.equal(sumSix(endEv.stacks), expectedTotalChips);
+  assert.equal(tailIdx, events.length, 'No trailing events after end');
+
+  prevEndStacks = { ...endEv.stacks };
+
+  // Verify zero leakage of bot hole cards in any pre-showdown event
+  if (showdownHands) {
+    for (const raw of preShowdownJsons) {
+      for (const id of SEATS) {
+        if (id === 'you' || !showdownHands[id]) continue;
+        for (const card of showdownHands[id]) {
+          assert.equal(raw.includes(card), false, `Bot ${id} card ${card} leaked before showdown: ${raw}`);
+        }
+      }
+    }
+  }
+  for (const raw of preShowdownJsons) {
+    assert.equal(raw.includes('holeCards'), false);
+    assert.equal(raw.includes('handSeed'), false);
+    assert.equal(raw.includes('"deck"'), false);
+  }
+}
+
+async function playHand(handNumber) {
+  currentHandEvents = [];
+  if (handNumber === 1) {
+    assert.equal(await table.start(), true);
+  } else {
+    assert.equal(await table.next(), true);
+  }
+
+  let steps = 0;
+  while (currentHandEvents[currentHandEvents.length - 1]?.type !== 'end') {
+    const legal = table.legal();
+    assert.ok(legal.canFold || legal.canCheck || legal.call > 0 || legal.raiseKind !== null, 'Hand stuck without legal actions');
+    const action = pickAction(legal, rng, handNumber);
+    const ok = await table.act(action);
+    assert.equal(ok, true, `Legal action rejected: ${JSON.stringify(action)}`);
+    steps += 1;
+    assert.ok(steps < 100, `Hand #${handNumber} exceeded 100 steps`);
+  }
+
+  assert.equal(await table.act({ type: 'CHECK' }), false);
+  assert.equal(table.legal().canFold, false);
+
+  verifyHandEvents(currentHandEvents, handNumber);
+  stats.hands += 1;
+}
+
+const TOTAL_HANDS = 2000;
+for (let h = 1; h <= TOTAL_HANDS; h++) {
+  await playHand(h);
+}
+
+// Verify think duration invariance with respect to bot hole cards
+const thinkBySeed = [];
+for (const seedCardsMode of [0, 1]) {
+  let firstThinkMs = null;
+  const t = createTable({
+    random: () => 0.25,
+    uuid: () => `think-invariance-${seedCardsMode}`,
+    now: () => 1766570000000,
+    emit: async (ev) => {
+      if (ev.type === 'think' && firstThinkMs === null) firstThinkMs = ev.ms;
+    }
+  });
+  await t.start();
+  thinkBySeed.push(firstThinkMs);
+}
+assert.equal(thinkBySeed[0], thinkBySeed[1]);
+
+assert.ok(stats.hands >= 1500);
+assert.ok(stats.showdowns > 0, 'Expected showdowns');
+assert.ok(stats.folds > 0, 'Expected folds');
+assert.ok(stats.sidePots > 0, 'Expected side pots');
+assert.ok(stats.splits > 0, 'Expected splits');
+assert.ok(stats.refunds > 0, 'Expected refunds');
+assert.ok(stats.allInRunOuts > 0, 'Expected all-in run-outs');
+assert.ok(stats.rebuys > 0, 'Expected rebuys');
+
+process.stdout.write(`table.check.mjs PASSED: ${JSON.stringify(stats)}\n`);
