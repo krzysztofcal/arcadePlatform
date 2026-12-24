@@ -1,6 +1,8 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import './_setup/xp-test-env.mjs';
 import { deletionProject, deletionSubject, removeAuth0Profile } from '../ws-server/poker/runtime/auth0-account-deletion.mjs';
@@ -316,10 +318,9 @@ const stage = 'https://krydukthwdvccggbyjfw.supabase.co';
 const domain = 'dev-v3trcqzgd3b2xceh.eu.auth0.com';
 const issuer = 'https://' + domain + '/';
 const subject = 'facebook|123456789';
-const clientEnv = {
+const productionEnv = {
   SUPABASE_DB_URL:'postgresql://db.otbqfijerkieoxwpxjnm.supabase.co/postgres',
   SUPABASE_URL:prod, AUTH_FACEBOOK_AUTH0_ISSUER:issuer, AUTH_FACEBOOK_AUTH0_STAGE_RETIRED:domain,
-  AUTH0_DELETION_CLIENT_ID:'a'.repeat(32), AUTH0_DELETION_CLIENT_SECRET:'fixture-m2m'
 };
 
 test('Auth0 deletion binds exactly one SQL + Admin identity, excluding legacy, unrelated and Stage identities', async t => {
@@ -352,7 +353,12 @@ test('Auth0 deletion binds exactly one SQL + Admin identity, excluding legacy, u
   await assert.rejects(resolve([identity]));
 });
 
-test('Auth0 credentials stay on the pinned production tenant and deletion requires a current lease and HTTP 204', async () => {
+test('Auth0 credentials stay on the pinned production tenant and deletion requires a current lease and HTTP 204', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'auth0-worker-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const credential = join(dir, 'arcade-auth0-deletion');
+  const clientEnv = {...productionEnv, CREDENTIALS_DIRECTORY:dir};
+  const pair = 'a'.repeat(32) + '\n' + 'b'.repeat(64) + '\n';
   let calls = [];
   const request = async (env, overrides={}) => removeAuth0Profile({env,subject,reauthorize:async()=>{},
     fetchImpl:async(url, options)=>{
@@ -361,6 +367,20 @@ test('Auth0 credentials stay on the pinned production tenant and deletion requir
       if(options.method==='POST')return Response.json({token_type:'Bearer',access_token:'fixture-token',scope:'delete:users'});
       return new Response(null,{status:204});
     },...overrides});
+  await assert.rejects(request(clientEnv), /auth0_deletion_unconfigured/);
+  for (const bad of [pair + 'extra', pair.slice(1), pair.slice(0,40), pair + '\n', 'x'.repeat(500)]) {
+    await writeFile(credential,bad,{mode:0o400});
+    await assert.rejects(request(clientEnv), /auth0_deletion_unconfigured/);
+    await rm(credential);
+  }
+  await writeFile(credential + '.other',pair,{mode:0o400});
+  await symlink(credential + '.other',credential);
+  await assert.rejects(request(clientEnv), /auth0_deletion_unconfigured/);
+  await rm(credential);
+  await writeFile(credential,pair,{mode:0o400});
+  await chmod(credential,0o444);
+  await assert.rejects(request(clientEnv), /auth0_deletion_unconfigured/);
+  await chmod(credential,0o400);
   assert.equal(deletionProject({SUPABASE_URL_V2:stage}),stage);
   assert.equal(deletionProject({SUPABASE_URL:prod+'/',SUPABASE_URL_V2:prod}),prod);
   for (const bad of [{SUPABASE_URL:stage},{SUPABASE_URL:prod+'.invalid'},{SUPABASE_URL_V2:stage},
@@ -368,7 +388,8 @@ test('Auth0 credentials stay on the pinned production tenant and deletion requir
     {SUPABASE_DB_URL:'postgresql://role.krydukthwdvccggbyjfw@aws-0-eu-west-3.pooler.supabase.com/postgres'},
     {SUPABASE_DB_URL:'postgresql://role.otbqfijerkieoxwpxjnm@aws-0-eu-west-3.pooler.supabase.com.invalid/postgres'},
     {AUTH_FACEBOOK_AUTH0_ISSUER:issuer+'wrong/'},{AUTH_FACEBOOK_AUTH0_STAGE_RETIRED:''},
-    {AUTH0_DELETION_CLIENT_SECRET:''},{AUTH0_DELETION_CLIENT_ID:''}]) {
+    {CREDENTIALS_DIRECTORY:''},{CREDENTIALS_DIRECTORY:'relative'},
+    {AUTH0_DELETION_CLIENT_SECRET:'b'.repeat(64)},{AUTH0_DELETION_CLIENT_ID:'a'.repeat(32)}]) {
     await assert.rejects(request({...clientEnv,...bad}));
   }
   for(const id of ['', [subject], 'google|1','facebook|0','facebook|1/other','facebook|1?x=y']){

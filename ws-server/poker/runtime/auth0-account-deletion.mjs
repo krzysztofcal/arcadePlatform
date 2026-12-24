@@ -1,3 +1,6 @@
+import { constants, openSync, fstatSync, readFileSync, closeSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+
 // The former test tenant now belongs exclusively to Production. Historical
 // Stage identities can have the same issuer AND subject as real players.
 const PROJECT = 'otbqfijerkieoxwpxjnm';
@@ -60,17 +63,37 @@ export async function deletionSubject(tx, project, userId, user) {
   return row.subject;
 }
 
+// Only systemd supplies the M2M pair. Reject competing legacy configuration
+// and keep filesystem errors, paths and credential contents out of job logs.
+function deletionCredential(env) {
+  let fd;
+  try {
+    if (env.AUTH0_DELETION_CLIENT_ID !== undefined || env.AUTH0_DELETION_CLIENT_SECRET !== undefined
+      || !isAbsolute(env.CREDENTIALS_DIRECTORY || '')) return null;
+    fd = openSync(join(env.CREDENTIALS_DIRECTORY, 'arcade-auth0-deletion'),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 162 || stat.nlink !== 1 || (stat.mode & 0o027)) return null;
+    const pair = /^([A-Za-z0-9_-]{32})\n([A-Za-z0-9_-]{43,128})\n$/.exec(readFileSync(fd, 'utf8'));
+    return pair && { client: pair[1], secret: pair[2] };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 // One token and one exact DELETE per attempt. No token, subject or provider
 // response is persisted. An uncertain result leaves the SQL identity intact.
 export async function removeAuth0Profile({env, subject, reauthorize, fetchImpl = globalThis.fetch}) {
-  const client = env.AUTH0_DELETION_CLIENT_ID;
-  const secret = env.AUTH0_DELETION_CLIENT_SECRET;
   if (deletionProject(env) !== PRODUCTION || !productionDatabase(env.SUPABASE_DB_URL)
     || env.AUTH_FACEBOOK_AUTH0_ISSUER !== ISSUER
-    || env.AUTH_FACEBOOK_AUTH0_STAGE_RETIRED !== DOMAIN || !validSubject(subject)
-    || !/^[a-zA-Z0-9_-]{32}$/.test(client || '') || typeof secret !== 'string' || !secret.trim()) {
+    || env.AUTH_FACEBOOK_AUTH0_STAGE_RETIRED !== DOMAIN || !validSubject(subject)) {
     throw new Error('auth0_deletion_unconfigured');
   }
+  const pair = deletionCredential(env);
+  if (!pair) throw new Error('auth0_deletion_unconfigured');
+  const {client, secret} = pair;
   const response = await fetchImpl(ISSUER + 'oauth/token', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
     headers: {'Content-Type':'application/json'},

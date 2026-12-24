@@ -1192,6 +1192,7 @@ test("VPS admin approval summary describes every catalog operation from reviewed
     ["ws-preview-agent-key-revoke", "infra/vps/ws-preview-isolation.py"],
     ["poker-production-pause", "infra/vps/poker-production.py"],
     ["poker-production-resume-two", "infra/vps/poker-production.py"],
+    ["ws-production-auth0-deletion", "infra/vps/ws-production-auth0.py"],
   ]) assert.ok(approvalSummary({ ...request, operation }).includes(`/blob/${request.sha}/${file}`));
   for (const [field, value] of [["operation", "rm-rf"], ["reason", "ok\n## Approved"], ["reason", "see `x` now ok"], ["sha", "abc"], ["actor", "a b"], ["runId", "0"]]) {
     assert.throws(() => approvalSummary({ ...request, [field]: value }), Error, field);
@@ -1290,7 +1291,7 @@ test("VPS admin workflow shows the request before approval and reaches arcade-ad
   assert.equal(evaluate({ actor: "krzysztofcal", ref: "refs/heads/feature" }), false);
   assert.equal(evaluate({ actor: "krzysztofcal", event: "push" }), false);
 
-  for (const operation of ["stage-deletion-window-activate", "stage-deletion-window-restore", "poker-production-pause", "poker-production-resume-two"]) {
+  for (const operation of ["stage-deletion-window-activate", "stage-deletion-window-restore", "poker-production-pause", "poker-production-resume-two", "ws-production-auth0-deletion"]) {
     assert.equal(evaluate({ actor: "krzysztofcal", operation }), true);
     assert.equal(evaluate({ actor: "krzysztofcal", operation, attempt: "2" }), false);
   }
@@ -2155,7 +2156,7 @@ test("WWW read-only SSH catalog keeps fixed command and separate preparation/enr
 });
 
 
-test("Stage deletion window and Production poker require the exact first-attempt OWNER-approved run and fixed argv", async () => {
+test("Stage deletion window, Production Auth0 and poker require the exact first-attempt OWNER-approved run and fixed argv", async () => {
   const { OPERATIONS } = await import("../infra/vps/vps-admin.mjs");
   const github = "https://api.github.com/repos/krzysztofcal/arcadePlatform";
   const owner = { login: "krzysztofcal" };
@@ -2163,14 +2164,17 @@ test("Stage deletion window and Production poker require the exact first-attempt
   const runId = "41700000099";
   const sha = "8".repeat(40);
   const url = github + "/actions/runs/" + runId;
-  for (const action of ["activate", "restore", "pause", "resume-two"]) {
+  for (const action of ["activate", "restore", "pause", "resume-two", "apply"]) {
+    const auth0 = action === "apply";
     const poker = action === "pause" || action === "resume-two";
-    const operation = (poker ? "poker-production-" : "stage-deletion-window-") + action;
+    const operation = auth0 ? "ws-production-auth0-deletion" : (poker ? "poker-production-" : "stage-deletion-window-") + action;
     const phase = action === "activate" ? "on" : "off";
-    const expected = poker
+    const expected = auth0
+      ? ["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-vps-admin/ws-production-auth0.py", "apply", runId]
+      : poker
       ? ["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-vps-admin/poker-production.py", action, runId]
       : ["/usr/bin/python3", "-I", "-B", "/usr/local/libexec/arcade-ws-preview-v3/stage-deletion-window.py", action];
-    for (const scenario of ["approved", "rerun", "wrong-operation", "wrong-reviewer", "old-main", "partial", poker ? "wrong-receipt" : "wrong-helper"]) {
+    for (const scenario of ["approved", "rerun", "wrong-operation", "wrong-reviewer", "old-main", "partial", poker || auth0 ? "wrong-receipt" : "wrong-helper"]) {
       const calls = [];
       const host = {
         verifyStageWindowHelper: () => scenario !== "wrong-helper",
@@ -2188,15 +2192,23 @@ test("Stage deletion window and Production poker require the exact first-attempt
           }]) };
           calls.push(argv);
           return { status: scenario === "partial" ? 1 : 0,
-            stdout: poker ? "production profile_confirmed desired=" + (scenario === "wrong-receipt" ? 5 : action === "pause" ? 0 : 2)
+            stdout: auth0 ? (scenario === "wrong-receipt" ? "private-output" : "production auth0_staged restart=no reload=no")
+              : poker ? "production profile_confirmed desired=" + (scenario === "wrong-receipt" ? 5 : action === "pause" ? 0 : 2)
               + " convergence=unverified" : JSON.stringify({ phase, restart: false, providerOperations: false }) };
         }
       };
       const result = OPERATIONS[operation](host, runId);
       assert.equal(result.ok, scenario === "approved", JSON.stringify({ operation, scenario, result }));
+      assert.doesNotMatch(JSON.stringify(result), /private-output/);
       assert.deepEqual(calls, ["approved", "partial", "wrong-receipt"].includes(scenario) ? [expected] : []);
     }
   }
+});
+
+test("Production Auth0 validates local custody and preserves the WS release boundary", () => {
+  const result = spawnSync("python3", ["-I", "-B", "tests/ws-preview-config.test.py", "ProductionAuth0"],
+    { encoding: "utf8", timeout: 15000 });
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test("Production poker uses only the verified WS endpoint and never repeats an uncertain POST", () => {
