@@ -110,6 +110,7 @@ jobs:
         working-directory: mobile/poker
         env:
           MOBILE_FACEBOOK_PRODUCTION_CLIENT_TOKEN: ${{ secrets.MOBILE_FACEBOOK_PRODUCTION_CLIENT_TOKEN }}
+          AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: ${{ vars.AUTH_FACEBOOK_AUTH0_STAGE_RETIRED }}
           MOBILE_AUTH0_DOMAIN: ${{ vars.MOBILE_AUTH0_DOMAIN }}
           MOBILE_AUTH0_CLIENT_ID: ${{ vars.MOBILE_AUTH0_CLIENT_ID }}
         run: node configure-android.mjs

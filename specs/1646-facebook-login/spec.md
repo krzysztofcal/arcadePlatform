@@ -26,9 +26,15 @@ email, name, picture or a client-supplied player ID. Never transfer CH or XP.
 - US4. Android builds use a pinned Meta SDK with platform-specific configuration
   and no automatic events, advertising ID collection or SDK startup. A missing
   configuration hides the method. Malformed or partial input stops packaging.
-  The WWW build explicitly enables the custom route on Stage previews. Production
-  activation requires separate configuration. Neither client uses the old
-  Facebook provider as a fallback.
+  Reserve one Free tenant exclusively for Production. Preview and Stage
+  must omit the method and Stage APKs must omit the SDK even after the
+  tenant changes role. Production activation requires separate configuration.
+  Neither client uses the old Facebook provider as a fallback.
+- US5. Reassign the former test domain only after retiring Stage trust,
+  sessions at Auth0, test clients and the test connection. Require explicit
+  operator confirmation bound to this domain. Use fresh Production clients,
+  the live Meta app and only Production Supabase. Test flows locally with
+  synthetic responses. Stage users retain access to photo withdrawal.
 
 ## Boundaries
 

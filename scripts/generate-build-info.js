@@ -194,10 +194,8 @@ function pickSupabasePublicConfig(env) {
     url,
     anonKey: env.SUPABASE_ANON_KEY || env.SUPABASE_ANON_KEY_V2 || "",
     googleEnabled: env.AUTH_GOOGLE_ENABLED === "1",
-    facebookAuth0: env.CONTEXT === "deploy-preview"
-      ? url === "https://krydukthwdvccggbyjfw.supabase.co"
-      : env.CONTEXT === "production" && env.AUTH_FACEBOOK_AUTH0_ENABLED === "1" &&
-        url === "https://otbqfijerkieoxwpxjnm.supabase.co",
+    facebookAuth0: env.CONTEXT === "production" && env.AUTH_FACEBOOK_AUTH0_ENABLED === "1" &&
+      !!require("../shared/netlify-stage-context.cjs").productionFacebookIssuer(env),
   };
 }
 

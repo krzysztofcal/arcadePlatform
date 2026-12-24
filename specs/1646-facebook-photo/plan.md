@@ -34,9 +34,10 @@ migration → WWW release → Meta testing notes → switch on.
   bound user's rows through auth.identities, scoped by provider. Expose a
   boolean to the client. Keep the existing rate limiter, switch, ownership,
   deletion, moderation and consent checks. No new DB or WS work.
-- Pin the Stage project and issuer. For a future Production cutover configure
-  AUTH_FACEBOOK_AUTH0_ISSUER on the server for the dedicated EU tenant. No
-  Production changes here. Never use an Auth0 token as Facebook proof.
+- Support Auth0 imports only on a Production build with the Production
+  project and approved EU issuer. See the [retirement procedure](../../docs/facebook-auth0.md).
+  Stage retains withdrawal, with no new Auth0 imports. Never use an Auth0
+  token as Facebook proof.
 - Use [Supabase identity fields](https://supabase.com/docs/guides/auth/identities),
   [Auth0 subjects](https://auth0.com/docs/manage-users/user-accounts/identify-users)
   and [Meta User Picture](https://developers.facebook.com/docs/graph-api/reference/user/picture).
@@ -49,6 +50,7 @@ migration → WWW release → Meta testing notes → switch on.
   consent in the shared dialog or panel. Update account.html integrity.
   Extend the photo behaviour and installed app contract tests for consent,
   binding, provider isolation and withdrawal. No new UI test suite. Verify
-  presentation separately on Preview and on the matching Stage APK.
+  absence on Preview and Stage. Exercise the positive flow with local
+  fixtures and repeat on the authorized Production clients after activation.
 - Respect the existing separate release and privacy gates. To stop new
   imports use the existing facebook_photo switch. Withdrawal remains available.

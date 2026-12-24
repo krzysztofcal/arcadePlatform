@@ -157,11 +157,9 @@ jobs:
           set -euo pipefail
           node package-web.mjs
           ./node_modules/.bin/cap add android
-      - name: Configure Android and native Facebook login
+      - name: Configure Android for Stage
         if: steps.preview.outputs.build == 'true'
         working-directory: mobile/poker
-        env:
-          MOBILE_FACEBOOK_STAGE_CLIENT_TOKEN: ${{ secrets.MOBILE_FACEBOOK_STAGE_CLIENT_TOKEN }}
         run: node configure-android.mjs
       - name: Sync Android resources
         if: steps.preview.outputs.build == 'true'

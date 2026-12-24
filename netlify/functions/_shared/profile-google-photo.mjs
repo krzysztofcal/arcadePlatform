@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import deployPolicy from "../../../shared/netlify-stage-context.cjs";
+import { BUILD_DEPLOY_CONTEXT, BUILD_ARTIFACT_IDENTITY } from "../_generated/deploy-context.mjs";
 import { accountDeletionEnabled, assertAccountActive, lockAccountLifecycle } from "../../../shared/account-deletion.mjs";
 import { requireCurrentTerms } from "../../../shared/profile-terms.mjs";
 import { CAPABILITY_MS, deleteTrackedPhoto, normalizeAvatarImage, signedPhotoUrls, writeTrackedOutput } from "./profile-avatar.mjs";
@@ -69,14 +71,9 @@ async function assertNoModeratorHold(tx, userId) {
 
 // Only trust the issuer paired with this project. The Android and web clients
 // share one custom OIDC provider. Never use user_metadata or a supplied URL.
-function facebookIssuer(env) {
-  const project = env.SUPABASE_URL || env.SUPABASE_URL_V2;
-  const stage = "https://dev-v3trcqzgd3b2xceh.eu.auth0.com/";
-  if (project === "https://krydukthwdvccggbyjfw.supabase.co") return stage;
-  const issuer = env.AUTH_FACEBOOK_AUTH0_ISSUER;
-  if (project === "https://otbqfijerkieoxwpxjnm.supabase.co" && typeof issuer === "string" &&
-      issuer !== stage && /^https:\/\/[a-z0-9][a-z0-9-]{0,62}\.eu\.auth0\.com\/$/.test(issuer)) return issuer;
-  return null;
+function facebookIssuer({ env = process.env, buildContext = BUILD_DEPLOY_CONTEXT, artifactIdentity = BUILD_ARTIFACT_IDENTITY }) {
+  if (!deployPolicy.isProductionNetlifyContext(buildContext, artifactIdentity)) return null;
+  return deployPolicy.productionFacebookIssuer(env);
 }
 
 // Count all identities for this provider, even malformed ones. The status
@@ -473,7 +470,7 @@ export async function googlePhotoStatus(userId, deps = {}) {
      from (select $1::uuid as user_id) u
      left join private.profile_photo_consents c on c.user_id = u.user_id
      left join public.user_profiles p on p.user_id = u.user_id;`,
-    [user, facebookIssuer(deps.env || process.env)],
+    [user, facebookIssuer(deps)],
   );
   const iso = (value) => (value ? new Date(value).toISOString() : null);
   const env = deps.env || process.env;
@@ -611,7 +608,7 @@ export async function importGooglePhoto(userId, input = {}, deps = {}) {
   const hasProviderToken = input.providerToken !== undefined;
   const hasIdToken = input.idToken !== undefined;
   if (hasProviderToken && hasIdToken) throw photoError("invalid_request", 400);
-  const issuer = viaAuth0 ? facebookIssuer(env) : null;
+  const issuer = viaAuth0 ? facebookIssuer(deps) : null;
   if (viaAuth0) {
     if (hasProviderToken || hasIdToken) throw photoError("invalid_request", 400);
     if (!googlePhotoEnabled(env) || deps.facebookPhotoEnabled !== true) throw photoError("not_found", 404);

@@ -17,7 +17,7 @@ links, withdrawal that deletes our copy.
 The following replaces the direct-token requirement in FR-001, FR-002 and
 FR-011 for Auth0 only. The original direct login contract remains available.
 
-- FR-013 A player with one valid custom Facebook identity on Stage can choose
+- FR-013 A player with one valid Production custom Facebook identity can choose
   the Facebook photo in Account on WWW and APK. Offer it after Terms, once per
   account per device without covering another dialog. An earlier refusal keeps
   manual import available. A Google photo, pending deletion or previous consent
@@ -79,7 +79,7 @@ FR-011 for Auth0 only. The original direct login contract remains available.
   times the panel offers Google.
 
 ## Success criteria
-- SC-001 Stage: accept, see the photo in Account, leaderboard and at a poker table, withdraw, and the copy is deleted.
+- SC-001 Once activated on Production, accept, see the photo in Account, leaderboard and at a poker table, withdraw, and the copy is deleted.
 - SC-002 Google photo behaviour and its tests are unchanged, apart from FR-009.
 - SC-003 With the switch off, the site behaves as today.
 

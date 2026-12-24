@@ -1156,7 +1156,9 @@ test("Auth0 Facebook photos require one bound subject, separate consent and a re
   let reply = picture, changeSubject = false, requests = 0;
   const deps = {
     ...net.deps,
-    env: { ...net.deps.env, SUPABASE_URL: "https://krydukthwdvccggbyjfw.supabase.co" },
+    buildContext: "production", artifactIdentity: "netlify-functions",
+    env: { ...net.deps.env, SUPABASE_URL: "https://otbqfijerkieoxwpxjnm.supabase.co",
+      AUTH_FACEBOOK_AUTH0_ISSUER: issuer, AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: new URL(issuer).hostname },
     fetch: async (url, opts) => {
       if (!String(url).startsWith("https://graph.facebook.com/")) return net.deps.fetch(url, opts);
       requests++;
@@ -1188,8 +1190,16 @@ test("Auth0 Facebook photos require one bound subject, separate consent and a re
   await invalid("notice_version_changed", { scope: "unknown" });
   await invalid("not_found", {}, { ...deps, facebookPhotoEnabled: false });
   await invalid("facebook_identity_required", {}, { ...deps, env: net.deps.env });
-  const otherProject = { ...deps.env, SUPABASE_URL: "https://otbqfijerkieoxwpxjnm.supabase.co", AUTH_FACEBOOK_AUTH0_ISSUER: issuer };
-  await invalid("facebook_identity_required", {}, { ...deps, env: otherProject });
+  const stage = { ...deps, env: { ...deps.env, SUPABASE_URL: "https://krydukthwdvccggbyjfw.supabase.co" } };
+  for (const other of [
+    stage, { ...deps, buildContext: "deploy-preview" }, { ...deps, artifactIdentity: "ws-server" },
+    { ...deps, env: { ...deps.env, AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: "" } },
+    { ...deps, env: { ...deps.env, AUTH_FACEBOOK_AUTH0_ISSUER: "https://other.eu.auth0.com/" } },
+    { ...deps, env: { ...deps.env, SUPABASE_URL_V2: stage.env.SUPABASE_URL } },
+  ]) {
+    assert.equal((await photo.googlePhotoStatus(id, other)).facebook.auth0Linked, false);
+    await invalid("facebook_identity_required", {}, other);
+  }
   const disabled = { ...deps, env: { ...deps.env, UGC_SAFETY_ENABLED: "0" } };
   await invalid("not_found", {}, disabled);
   for (const extra of [{ url: FB_LOOKASIDE }, { providerToken: FB_TOKEN }, { idToken: TOKEN }, { provider: "google" }, { source: "unknown" }]) {
@@ -1206,7 +1216,8 @@ test("Auth0 Facebook photos require one bound subject, separate consent and a re
   const imported = await submit();
   assert.ok(imported.photoInUse && imported.photoProvider === "facebook" && imported.copyStored);
   await invalid("photo_copy_exists");
-  const withdrawn = await photo.withdrawGooglePhoto(id, { ...deps, facebookPhotoEnabled: false });
+  // A pre-cutover copy can still be removed on Stage with no Auth0 trust.
+  const withdrawn = await photo.withdrawGooglePhoto(id, { ...stage, facebookPhotoEnabled: false });
   assert.ok(withdrawn.copyDeleted && !withdrawn.copyStored && !withdrawn.photoInUse);
   changeSubject = true;
   await invalid("facebook_identity_required");

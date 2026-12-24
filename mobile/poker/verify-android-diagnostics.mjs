@@ -46,6 +46,9 @@ export function verifyMergedDiagnosticsManifest(manifest, channel, env = process
   }
 
   const metadata = [...manifest.matchAll(/<meta-data\b[^>]*>/g)].map(match => match[0]);
+  if (channel === 'stage' && /android:name="com\.facebook\.|android:scheme="fbconnect"/.test(manifest)) {
+    throw new Error('Unexpected Facebook SDK in Stage manifest');
+  }
   const facebook = /android:name="com\.facebook\.FacebookActivity"/.test(manifest);
   if (/android:name="com\.facebook\.(?:sdk\.|FacebookActivity|CustomTab|internal\.)/.test(manifest) &&
       (!facebook ||

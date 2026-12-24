@@ -1407,9 +1407,15 @@ async function facebookHarness({ stage = false, facebook } = {}) {
   return { window, mobile: window.MobilePoker, opens, auth, logs };
 }
 
-for (const stage of [true, false]) test((stage ? 'Stage' : 'Play') + ' Facebook accepts only the native Auth0 result, supports repeat login and never redirects', async () => {
+test('Stage never exposes Facebook even if a stale native plugin is present', async () => {
+  const h = await facebookHarness({ stage: true, facebook: { signIn() { assert.fail(); } } });
+  assert.equal(h.mobile.signInWithFacebook, undefined);
+  assert.deepEqual(h.opens, []);
+});
+
+test('Play Facebook accepts only the native Auth0 result, supports repeat login and never redirects', async () => {
   const facebook = { signIn: async () => ({ idToken: 'legacy', accessToken: 'ignored' }) };
-  const h = await facebookHarness({ stage, facebook });
+  const h = await facebookHarness({ facebook });
   const attempts = [];
   h.auth.getSession = async () => ({ data: { session: null } });
   h.auth.signInWithIdToken = async params => {
@@ -1444,11 +1450,11 @@ for (const stage of [true, false]) test((stage ? 'Stage' : 'Play') + ' Facebook 
   assert.equal((await facebookHarness({ stage: true })).mobile.signInWithFacebook, undefined);
 });
 
-test('Stage Facebook excludes duplicate attempts and discards results on sign-out or session change', async () => {
+test('Play Facebook excludes duplicate attempts and discards results on sign-out or session change', async () => {
   let release, entered, session = null;
   const launched = new Promise(resolve => { entered = resolve; });
   const facebook = { signIn: () => new Promise(resolve => { release = resolve; entered(); }) };
-  const h = await facebookHarness({ stage: true, facebook });
+  const h = await facebookHarness({ facebook });
   h.auth.getSession = async () => ({ data: { session } });
   let exchanges = 0;
   h.auth.signInWithIdToken = async () => { exchanges++; };

@@ -202,17 +202,20 @@ export const META_DISABLED = ['AutoInitEnabled', 'AutoLogAppEventsEnabled', 'Aut
 
 // A Client token is packaged in the app. No App Secret or server credentials.
 export function facebookConfig(channel, env) {
-  const stage = { appId: '1763624255158143', client: 'coGleVasb4SBd8tfZ23inhAaZEGv5OTm',
-    domain: 'dev-v3trcqzgd3b2xceh.eu.auth0.com', token: env.MOBILE_FACEBOOK_STAGE_CLIENT_TOKEN };
-  const play = { appId: '1736089374819526', client: env.MOBILE_AUTH0_CLIENT_ID,
-    domain: env.MOBILE_AUTH0_DOMAIN, token: env.MOBILE_FACEBOOK_PRODUCTION_CLIENT_TOKEN };
   if (!['production', 'stage'].includes(channel)) throw new Error('Unknown MOBILE_CHANNEL');
-  if (!stage.token && !play.token && !play.client && !play.domain) return null;
-  const config = channel === 'stage' ? stage : play;
-  if ((channel === 'stage' && (play.token || play.client || play.domain)) ||
-      (channel === 'production' && (stage.token || stage.domain === play.domain || stage.client === play.client)) ||
-      !/^[a-z0-9][a-z0-9-]{0,62}\.eu\.auth0\.com$/.test(config.domain) ||
-      !/^[a-zA-Z0-9_-]{32}$/.test(config.client) || !/^[a-zA-Z0-9]{32}$/.test(config.token)) {
+  const config = { appId: '1736089374819526', client: env.MOBILE_AUTH0_CLIENT_ID,
+    domain: env.MOBILE_AUTH0_DOMAIN, token: env.MOBILE_FACEBOOK_PRODUCTION_CLIENT_TOKEN };
+  const retired = env.AUTH_FACEBOOK_AUTH0_STAGE_RETIRED;
+  const formerStage = 'dev-v3trcqzgd3b2xceh.eu.auth0.com';
+  if (!env.MOBILE_FACEBOOK_STAGE_CLIENT_TOKEN && !config.token && !config.client && !config.domain && !retired) return null;
+  // The domain can change roles only after the owner has retired Stage trust.
+  // Neither former Stage client can become the new Play audience.
+  if (channel !== 'production' || env.MOBILE_FACEBOOK_STAGE_CLIENT_TOKEN ||
+      (config.domain === formerStage ? retired !== formerStage : !!retired) ||
+      ['coGleVasb4SBd8tfZ23inhAaZEGv5OTm', 'dzX76FMHXcbOD7wq7S8u8C6bjntxSsKs'].includes(config.client) ||
+      typeof config.domain !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}\.eu\.auth0\.com$/.test(config.domain) ||
+      typeof config.client !== 'string' || !/^[a-zA-Z0-9_-]{32}$/.test(config.client) ||
+      typeof config.token !== 'string' || !/^[a-zA-Z0-9]{32}$/.test(config.token)) {
     throw new Error('Invalid Facebook Android configuration for ' + channel);
   }
   return config;

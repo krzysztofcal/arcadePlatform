@@ -618,13 +618,20 @@ test('Native Facebook build inputs are optional, atomic and isolated by channel'
   for (const domain of ['dev-v3trcqzgd3b2xceh.eu.auth0.com', 'other.test', 'a.eu.auth0.com/', 'x@a.eu.auth0.com']) {
     assert.throws(() => facebookConfig('production', { ...play, MOBILE_AUTH0_DOMAIN: domain }));
   }
-  assert.throws(() => facebookConfig('production', { ...play, MOBILE_AUTH0_CLIENT_ID: facebookConfig('stage', stage).client }));
-  assert.throws(() => facebookConfig('stage', { MOBILE_FACEBOOK_STAGE_CLIENT_TOKEN: 'wrong' }));
-  for (const [channel, env, appId, tenant] of [
-    ['stage', stage, '1763624255158143', 'dev-v3trcqzgd3b2xceh.eu.auth0.com'],
-    ['production', play, '1736089374819526', play.MOBILE_AUTH0_DOMAIN],
-  ]) {
-    const dir = channel === 'stage' ? androidFixture() : androidProductionFixture();
+  const former = 'dev-v3trcqzgd3b2xceh.eu.auth0.com';
+  const reassigned = { ...play, MOBILE_AUTH0_DOMAIN: former, AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: former };
+  for (const inputs of [stage, reassigned, { AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: former }]) {
+    assert.throws(() => facebookConfig('stage', inputs));
+  }
+  for (const client of ['coGleVasb4SBd8tfZ23inhAaZEGv5OTm', 'dzX76FMHXcbOD7wq7S8u8C6bjntxSsKs']) {
+    assert.throws(() => facebookConfig('production', { ...reassigned, MOBILE_AUTH0_CLIENT_ID: client }));
+  }
+  assert.throws(() => facebookConfig('production', { ...reassigned, AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: '1' }));
+  assert.throws(() => facebookConfig('production', { ...reassigned, ...stage }));
+  assert.throws(() => facebookConfig('production', { ...reassigned, MOBILE_AUTH0_DOMAIN: play.MOBILE_AUTH0_DOMAIN }));
+  const channel = 'production';
+  for (const env of [play, reassigned]) {
+    const dir = androidProductionFixture();
     try {
       for (const name of ['PokerFacebookPlugin.java', 'FacebookAuth0.java']) {
         copyFileSync(path.join(rootDir, 'mobile/poker', name), path.join(dir, name));
@@ -634,12 +641,12 @@ test('Native Facebook build inputs are optional, atomic and isolated by channel'
           MOBILE_VERSION_NAME: '1.2.3', MOBILE_VERSION_CODE: '42', ...env } });
       assert.equal(result.status, 0, result.stderr);
       const src = path.join(dir, 'android/app/src/main');
-      const java = path.join(src, 'java/pl/kcswh/arcadepoker', channel === 'stage' ? 'stage' : '');
+      const java = path.join(src, 'java/pl/kcswh/arcadepoker');
       assert.equal(JSON.parse(readFileSync(path.join(dir, 'capacitor.config.json'), 'utf8')).android.loggingBehavior, 'none');
       assert.match(readFileSync(path.join(java, 'MainActivity.java'), 'utf8'), /registerPlugin\(PokerFacebookPlugin.class\)/);
       const cfg = readFileSync(path.join(java, 'FacebookConfig.java'), 'utf8');
-      assert.ok(cfg.includes(appId) && cfg.includes('https://' + tenant + '/'));
-      assert.ok(!cfg.includes(channel === 'stage' ? '1736089374819526' : '1763624255158143'));
+      assert.ok(cfg.includes('1736089374819526') && cfg.includes('https://' + env.MOBILE_AUTH0_DOMAIN + '/'));
+      assert.ok(!cfg.includes('1763624255158143'));
       assert.doesNotMatch(result.stdout + result.stderr, /a{32}|b{32}/);
       for (const xml of [buildFullBackupContentXml(true), buildDataExtractionRulesXml(true)]) {
         assert.match(xml, /<exclude domain="sharedpref" path="\."/);
@@ -652,6 +659,8 @@ test('Native Facebook build inputs are optional, atomic and isolated by channel'
         META_DISABLED.map(name => '<meta-data android:name="com.facebook.sdk.' + name + '" android:value="false" />').join('');
       const manifest = validMerged(channel).replace('</application>', meta + '</application>');
       verifyMergedDiagnosticsManifest(manifest, channel, {});
+      const stageManifest = validMerged('stage').replace('</application>', meta + '</application>');
+      assert.throws(() => verifyMergedDiagnosticsManifest(stageManifest, 'stage', {}), /Facebook SDK in Stage/);
       assert.throws(() => verifyMergedDiagnosticsManifest(manifest.replace('AutoLogAppEventsEnabled" android:value="false', 'AutoLogAppEventsEnabled" android:value="true'), channel, {}));
       assert.throws(() => verifyMergedDiagnosticsManifest(manifest + '<activity android:name="com.facebook.CustomTabActivity" />', channel, {}));
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -1101,6 +1110,12 @@ test('disableFirebaseAutoInit removes FirebaseInitProvider, disables DataTranspo
       assert.equal(run.status, 0, run.stderr);
       const effectiveChannel = channel || 'stage';
       const pkgDir = effectiveChannel === 'production' ? 'pl/kcswh/arcadepoker' : 'pl/kcswh/arcadepoker/stage';
+      if (effectiveChannel === 'stage') {
+        const java = path.join(dir, 'android/app/src/main/java', pkgDir);
+        assert.doesNotMatch(readFileSync(path.join(dir, 'android/app/build.gradle'), 'utf8'), /com\.facebook/);
+        assert.doesNotMatch(readFileSync(path.join(java, 'MainActivity.java'), 'utf8'), /PokerFacebook/);
+        assert.ok(!readdirSync(java).some(file => file.includes('Facebook')));
+      }
       const manifest = readFileSync(path.join(dir, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
       assert.match(manifest, /<manifest\b[^>]*xmlns:tools="http:\/\/schemas\.android\.com\/tools"/);
       assert.ok(manifest.includes('<provider android:name="com.google.firebase.provider.FirebaseInitProvider" android:authorities="${applicationId}.firebaseinitprovider" tools:node="remove" />'));
