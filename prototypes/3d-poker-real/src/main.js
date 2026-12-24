@@ -10,6 +10,7 @@ import { cardMaterials, Chips } from './props.js';
 import { Director } from './director.js';
 import { tickTweens } from './tween.js';
 import { createDuel } from './duel.js';
+import { Sound } from './sound.js';
 import { createHud } from './hud.js';
 
 const query = new URLSearchParams(location.search);
@@ -176,6 +177,7 @@ function baked(material, map, scale) {
 
 let people = null;
 let director = null;
+const sound = new Sound();
 let chips = null;
 async function start() {
   manager.itemStart('scene');
@@ -220,7 +222,7 @@ async function start() {
 
   chips = new Chips(tex);
   scene.add(chips);
-  director = new Director({ scene, chips, materials: cardMaterials(tex), people, camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
+  director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
   manager.itemEnd('scene');
   await allLoaded;
   renderer.compile(scene, camera);
@@ -295,6 +297,11 @@ document.getElementById('camera').addEventListener('click', () => {
   document.body.classList.remove('free-camera');
   go('gracz');
 });
+document.getElementById('sound').addEventListener('click', (e) => {
+  const on = sound.toggle();
+  e.currentTarget.setAttribute('aria-pressed', String(on));
+  e.currentTarget.textContent = on ? 'Dźwięk' : 'Cisza';
+});
 document.getElementById('quality').addEventListener('click', (e) => {
   quality = quality === 'high' ? 'low' : 'high';
   e.currentTarget.textContent = quality === 'high' ? 'HD' : 'SD';
@@ -311,9 +318,15 @@ start().then(async () => {
   window.__real = {
     // steps the picture without waiting for real time (used by checks)
     run: (seconds, fps = 12, draw = true) => { const n = Math.max(1, Math.round(seconds * fps)); return (async () => { for (let i = 0; i < n; i += 1) { if (draw && i === n - 1) frame(1 / fps); else step(1 / fps); await null; await null; await null; await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }); } })(); },
-    play: (e) => director.play(e), shot: (n) => go(n, true), camera, controls, people
+    sound, play: (e) => director.play(e), shot: (n) => go(n, true), camera, controls, people
   };
   if (still) { if (query.get('gra')) startGame(); return; }
   requestAnimationFrame(loop);
-  startGame();
+  const door = document.getElementById('sit');
+  door.hidden = false;
+  door.querySelector('button').addEventListener('click', () => {
+    door.hidden = true;
+    sound.start().catch(() => {});
+    startGame();
+  }, { once: true });
 }).catch(() => { note.textContent = 'Nie udało się wczytać sceny. Odśwież stronę.'; });

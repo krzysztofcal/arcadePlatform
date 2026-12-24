@@ -11,3 +11,4 @@ The rules, legal actions, hand ranking and the bot come from the real poker engi
 - Only the lamp above the table is computed live; all other light is baked into textures.
 - Playing cards: court cards from the CC0 "English pattern playing cards deck" by Dmitry Fomin (Wikimedia Commons); number cards drawn here.
 - The opponent's face and gaze never depend on hidden cards; those stay inside `duel.js` until the showdown.
+- Sounds: `src/sound.js`. Cards and chips are the cues of the real game (Kenney Casino Audio, CC0, licence in `assets/snd/`); knock, card flex, cloth and room tone are generated.
