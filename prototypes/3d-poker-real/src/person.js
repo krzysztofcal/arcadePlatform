@@ -18,7 +18,6 @@ export function makeSkin(source, wrap) {
   };
   return m;
 }
-export const makeCloth = (source) => makeSkin(source, [0.06, 0.05, 0.05]);
 
 const smooth = (x) => { const k = Math.min(1, Math.max(0, x)); return k * k * (3 - 2 * k); };
 const noise = (t, s) => Math.sin(t * 0.61 + s) * 0.5 + Math.sin(t * 1.13 + s * 2.3) * 0.3 + Math.sin(t * 2.17 + s * 4.1) * 0.2;
@@ -30,6 +29,8 @@ function follow(value, speed, target, omega, dt) {
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const Q = () => new THREE.Quaternion();
 const FINGERS = ['f1', 'f2', 'f3', 'f4'];
+// share of the curl in the three joints of a finger, and a little less for the little finger's tip
+const JOINTS = [['a', 0.95], ['b', 1.25], ['c', 0.8]];
 const basis = (d, n) => {
   const f = d.clone().normalize(), s = f.clone().cross(n).normalize(), u = s.clone().cross(f).normalize();
   return new THREE.Matrix4().makeBasis(s, f, u);
@@ -40,7 +41,7 @@ const basis = (d, n) => {
  * The second person at the table is the same model with the root turned by 180 degrees.
  */
 export class Person {
-  constructor(root, clips) {
+  constructor(root, clips, { home } = {}) {
     this.root = root;
     this.bones = {};
     this.bind = {};
@@ -54,29 +55,33 @@ export class Person {
     for (const [n, b] of Object.entries(this.bones)) this.rest[n] = b.quaternion.clone();
     this.arms = {};
     for (const s of ['L', 'R']) {
-      const p = (n) => this.bind[n + s].p, tip = (f) => p(f + 'b').clone().lerp(p(f + 'a'), -1), w = p('hand');
+      const p = (n) => this.bind[n + s].p, tip = (f) => p(f + 'c').clone().lerp(p(f + 'b'), -0.85), w = p('hand');
       const forward = tip('f2').add(tip('f3')).multiplyScalar(0.5).sub(w), back = tip('f1').sub(w).cross(tip('f4').sub(w)).normalize();
       if (back.z < 0) back.negate();
-      this.arms[s] = { upper: p('upper').distanceTo(p('lower')), lower: p('lower').distanceTo(w), dUpper: p('lower').clone().sub(p('upper')).normalize(), dLower: w.clone().sub(p('lower')).normalize(), back, frame: basis(forward, back) };
+      const side = forward.clone().cross(back).normalize(), fan = FINGERS.map((f) => { const d = p(f + 'b').clone().sub(p(f + 'a')); return Math.atan2(d.dot(side), d.dot(forward.clone().normalize())); });
+      this.grip = forward.length() * 0.94; // wrist to the point between the fingertips
+      this.arms[s] = { fan, upper: p('upper').distanceTo(p('lower')), lower: p('lower').distanceTo(w), dUpper: p('lower').clone().sub(p('upper')).normalize(), dLower: w.clone().sub(p('lower')).normalize(), back, frame: basis(forward, back) };
     }
-    const hand = (x, z, ax, az, roll, curl) => ({ at: V(x, 0.783, z), aim: V(ax, 0.755, az), roll, curl, thumb: 0, pace: 15, elbow: V(Math.sign(x) * 0.42, 0.7, -0.8) });
-    this.home = { L: hand(0.175, -0.545, 0.09, -0.36, 6, [10, 12, 14, 18]), R: hand(-0.115, -0.55, -0.015, -0.375, -4, [7, 9, 12, 16]) };
+    const hand = (x, z, ax, az, roll, curl) => ({ at: V(x, 0.79, z), aim: V(ax, 0.768, az), roll, curl, thumb: 8, spread: 0.25, pace: 15, elbow: V(Math.sign(x) * 0.42, 0.7, -0.8) });
+    // relaxed hands: fingers close together and softly bent, tips on the felt
+    this.home = home ? home(hand) : { L: hand(0.165, -0.545, 0.075, -0.375, 12, [22, 26, 30, 34]), R: hand(-0.15, -0.55, -0.075, -0.375, -10, [18, 23, 28, 34]) };
     this.hands = { L: this.copy(this.home.L), R: this.copy(this.home.R) };
     this.live = {};
-    for (const k of ['L', 'R']) this.live[k] = { ...this.copy(this.home[k]), v: { at: V(0, 0, 0), aim: V(0, 0, 0), elbow: V(0, 0, 0), roll: 0, thumb: 0, curl: [0, 0, 0, 0] } };
+    for (const k of ['L', 'R']) this.live[k] = { ...this.copy(this.home[k]), v: { at: V(0, 0, 0), aim: V(0, 0, 0), elbow: V(0, 0, 0), roll: 0, thumb: 0, spread: 0, curl: [0, 0, 0, 0] } };
     this.speed = 0;
     this.reach = 0;
     this.sway = 0;
     this.drum = 0;
     this.face = { smile: 0, frown: 0, browUp: 0 };
     this.mood = { smile: 0, frown: 0, browUp: 0 };
+    this.talkUntil = 0;
     this.lean = 0;
     this.look = V(0, 1.2, 0.8);
     this.yaw = this.pitch = 0;
     this.seed = Math.random() * 20;
   }
 
-  copy(h) { return { at: h.at.clone(), aim: h.aim.clone(), roll: h.roll, curl: [...h.curl], thumb: h.thumb, pace: h.pace, elbow: h.elbow.clone() }; }
+  copy(h) { return { at: h.at.clone(), aim: h.aim.clone(), roll: h.roll, curl: [...h.curl], thumb: h.thumb, spread: h.spread, pace: h.pace, elbow: h.elbow.clone() }; }
 
   /** move a hand to a new pose; `lift` raises it on the way */
   hand(side, to, seconds, lift = 0.03, curve = ease.io) {
@@ -89,14 +94,18 @@ export class Person {
       h.elbow.lerpVectors(a.elbow, b.elbow, k);
       h.roll = a.roll + (b.roll - a.roll) * k;
       h.thumb = a.thumb + (b.thumb - a.thumb) * k;
+      h.spread = a.spread + (b.spread - a.spread) * k;
       h.curl = a.curl.map((c, i) => c + (b.curl[i] - c) * k);
     }, curve);
   }
 
+  /** turn of the whole seat about the vertical axis */
+  yawOfSeat() { this.root.updateWorldMatrix(true, false); return new THREE.Euler().setFromQuaternion(this.root.getWorldQuaternion(Q()), 'YXZ').y; }
+
   /** point on the table held by the hand that is drawn now, in table space */
   held(side, out = V()) {
     const hd = this.rootPos(this.bones['hand' + side], V()), d = this.live[side].aim.clone().sub(this.live[side].at).setY(0).normalize();
-    return this.root.localToWorld(out.copy(hd).addScaledVector(d, 0.158));
+    return this.root.localToWorld(out.copy(hd).addScaledVector(d, this.grip));
   }
 
   goHome(side, seconds = 0.5) {
@@ -118,6 +127,7 @@ export class Person {
       }
       [me.roll, v.roll] = follow(me.roll, v.roll, to.roll + noise(t, n + 2) * 1.5, w * 0.8, dt);
       [me.thumb, v.thumb] = follow(me.thumb, v.thumb, to.thumb, w, dt);
+      [me.spread, v.spread] = follow(me.spread, v.spread, to.spread, w, dt);
       for (let i = 0; i < 4; i += 1) {
         let goal = to.curl[i] + noise(t * 0.9, n * 2 + i * 3 + this.seed) * 2.2;
         if (s === 'L' && this.drum > t) { const p = (t * 1.55 - (3 - i) * 0.13) % 1; if (p > 0 && p < 0.34) goal -= Math.sin((p / 0.34) * Math.PI) * 15; }
@@ -128,7 +138,7 @@ export class Person {
     this.speed = fastest;
     // the body helps: leans in for far targets and turns towards the working hand
     const far = Math.max(this.live.L.at.z, this.live.R.at.z), k = 1 - Math.exp(-dt * 6);
-    this.reach += (THREE.MathUtils.clamp((far + 0.52) * 1.3, 0, 0.34) - this.reach) * k;
+    this.reach += (THREE.MathUtils.clamp((far + 0.55) * 1.45, 0, 0.36) - this.reach) * k;
     this.sway += (THREE.MathUtils.clamp((this.live.L.at.z - this.live.R.at.z) * 0.45, -0.14, 0.14) - this.sway) * k;
   }
   leanTo(v, seconds = 0.5) { const a = this.lean; return tween(seconds, (k) => { this.lean = a + (v - a) * k; }); }
@@ -175,8 +185,8 @@ export class Person {
     const side = V().setFromMatrixColumn(want, 0), n = V().setFromMatrixColumn(want, 2);
     for (const [i, f] of FINGERS.entries()) {
       const c = -THREE.MathUtils.degToRad(h.curl[i]);
-      this.turn(f + 'a' + s, side, c);
-      this.turn(f + 'b' + s, side, c * 1.3);
+      this.turn(f + 'a' + s, n, A.fan[i] * (1 - h.spread));
+      for (const [j, share] of JOINTS) this.turn(f + j + s, side, c * share);
     }
     if (h.thumb) { const k = THREE.MathUtils.degToRad(h.thumb) * (s === 'L' ? -1 : 1); this.turn('thumba' + s, n, k * 0.7); this.turn('thumbb' + s, n, k); }
   }
@@ -217,6 +227,7 @@ export class Person {
     if (this.head) {
       const f = 1 - Math.exp(-dt * 4), m = this.head.morphTargetInfluences, names = this.head.morphTargetDictionary || {};
       for (const n of Object.keys(this.face)) { this.face[n] += (this.mood[n] - this.face[n]) * f; if (names[n] !== undefined) m[names[n]] = this.face[n]; }
+      if (names.talk !== undefined) m[names.talk] = t < this.talkUntil ? 0.35 + 0.65 * Math.abs(Math.sin(t * 13) * Math.sin(t * 7.3 + 1)) : m[names.talk] * 0.7;
       m[names.blink === undefined ? 0 : names.blink] = this.blink(t);
     }
   }

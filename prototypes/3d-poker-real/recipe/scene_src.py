@@ -148,9 +148,17 @@ def cushion(name, c, s, rx, m=M["leather"]):
         ax = max(range(3), key=lambda i: abs(f.normal[i])); ij = [i for i in range(3) if i != ax]
         for l in f.loops: l[uv].uv = (l.vert.co[ij[0]], l.vert.co[ij[1]])
     o = obj(name, bm, m, True, "table"); o.location = c; o.rotation_euler = (rx, 0, 0); return o
-CY = 1.0
-cushion("chairback", (0, CY + .22, .80), (.56, .11, .62), math.radians(-9)); cushion("chairseat", (0, CY - .03, .45), (.56, .52, .13), 0)
-for x in (-.22, .22):
-    for y in (-.2, .22): box("chairleg", (x, CY + y, .2), (.04, .04, .4), M["wood"], "table", .005)
+def chair(x, a):
+    c, s_ = math.cos(a), math.sin(a); R_ = lambda dx, dy: (x + c * dx - s_ * dy, 1.0 + s_ * dx + c * dy)
+    for n, d, z, sz, rx in (("chairback", .22, .80, (.50, .11, .62), math.radians(-9)), ("chairseat", -.03, .45, (.52, .52, .13), 0)):
+        o = cushion(n, (*R_(0, d), z), sz, rx); o.rotation_euler = (rx, 0, a)
+    for dx in (-.21, .21):
+        for dy in (-.2, .22): box("chairleg", (*R_(dx, dy), .2), (.04, .04, .4), M["wood"], "table", .005, rot=a)
+chair(-.37, .16); chair(.33, -.10)
+# chip tray in front of the croupier
+TX, TY = .315, .545
+box("tray", (TX, TY, .744), (.27, .092, .008), M["dark"], "table", .003); 
+for dy in (-.045, .045): box("trayrim", (TX, TY + dy, .752), (.276, .006, .022), M["dark"], "table", .002)
+for dx in (-.135, .135): box("trayrim", (TX + dx, TY, .752), (.006, .092, .022), M["dark"], "table", .002)
 json.dump({"A": A, "R": R, "LZ": LZ}, open(W + "/dims.json", "w"))
 exec(open("/content/out_src.py").read())
