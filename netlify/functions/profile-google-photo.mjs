@@ -12,7 +12,8 @@ import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 // POST { action: "upgrade-consent", consent: true, noticeVersion, expectedConsentRevision } confirms g4 for the stored copy.
 // POST { action: "select", expectedRevision } reuses the owned consented copy; no Google/Facebook proof/download.
 // POST { action: "withdraw" }
-// The request body carries a Google/Facebook provider or ID token: it is never logged.
+// POST import with provider "facebook" and source "auth0" uses the owner identity, f1 and scope. No proof tokens accepted.
+// Never log the body or any upstream response.
 const IMPORT_LIMIT_PER_HOUR = 5;
 const MAX_BODY = 8192;
 

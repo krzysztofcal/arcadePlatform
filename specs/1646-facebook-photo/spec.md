@@ -1,9 +1,9 @@
-# Feature Specification: Facebook photo as avatar, stage 2 (#1646)
+# Feature Specification: Facebook photo as avatar, direct login and Auth0 (#1646)
 
 **Issue**: #1646 · **Date**: 2026-12-22 · **Builds on**: #1140 UGC phase D / #1277 (Google photo), `specs/1646-facebook-login/`
 
 ## Summary
-After signing in with Facebook on WWW, a player is offered once to use their Facebook profile photo as their avatar.
+After signing in with Facebook on WWW or via Auth0 on Android, a player is offered once to use their Facebook profile photo as their avatar.
 It reuses the Google photo pipeline: explicit consent, one server-side import into the private bucket, short-lived
 links, withdrawal that deletes our copy.
 
@@ -12,7 +12,31 @@ links, withdrawal that deletes our copy.
   without the player's explicit choice.
 - D2 Operator details in Terms/Privacy stay as they are (2026-12-22).
 
-## Facts behind the design
+## Auth0 extension for #1672
+
+The following replaces the direct-token requirement in FR-001, FR-002 and
+FR-011 for Auth0 only. The original direct login contract remains available.
+
+- FR-013 A player with one valid custom Facebook identity on Stage can choose
+  the Facebook photo in Account on WWW and APK. Offer it after Terms, once per
+  account per device without covering another dialog. An earlier refusal keeps
+  manual import available. A Google photo, pending deletion or previous consent
+  suppresses the initial prompt. Sign-in or a Google preference alone never grants
+  Facebook photo consent.
+- FR-014 Authenticated status adds facebook.auth0Linked. The import uses
+  provider facebook and source auth0 with explicit f1 consent and scope. No
+  provider token, user-supplied ID or picture URL. Read exactly one
+  custom:auth0-facebook identity for the verified user. Require the configured
+  issuer, equal sub and provider_id and a numeric app-scoped ID after facebook|.
+  Check the binding again when attaching. Never fall back to another provider.
+- FR-015 The server requests the 512 px picture from Meta. Refuse missing
+  images, silhouettes and bad responses without changing the existing avatar.
+  Apply FR-004 through FR-007 and FR-012 to both paths. Keep sign-in independent
+  of photo availability, including when the switch is off.
+- SC-004 Verify these choices with the same account on Preview and the matching
+  APK. No Production or Play operation is part of this acceptance test.
+
+## Original direct Facebook login
 - The photo URL that Supabase stores for Facebook is a 50×50 thumbnail with an expiry. It is not usable as an avatar.
 - After the OAuth return the Supabase session holds a Facebook access token (`provider_token`). With it the server can
   read `id` and a larger `picture` from the Graph API. No App Secret is needed on our side.
@@ -59,9 +83,9 @@ links, withdrawal that deletes our copy.
 - SC-002 Google photo behaviour and its tests are unchanged, apart from FR-009.
 - SC-003 With the switch off, the site behaves as today.
 
-## Before Production
+## Original WWW release prerequisites
 Privacy a15 naming the Facebook photo live · switch migration applied on Production · testing notes in the Meta app
-settings updated (they now say the picture is not shown to other players) · OWNER GO for the switch.
+settings aligned with signed-in visibility · OWNER GO for the switch.
 
 ## Out of scope
-Facebook in the APK, two stored photos at once, automatic refresh of the photo, Facebook name import.
+Two stored photos at once, automatic refresh of the photo, Facebook name import.

@@ -4,7 +4,7 @@
 - `netlify/functions/_shared/profile-google-photo.mjs`: keep the file and exports. Make the import provider-aware:
   subject lookup by provider, `verifyFacebookProof`, Facebook URL allowlist, bounded manual redirects for Facebook
   only (Google keeps `redirect: "error"`). Error codes `facebook_identity_required`, `facebook_proof_invalid`,
-  `facebook_unavailable`, `facebook_photo_unavailable`. Graph version is one constant, `v25.0`.
+  `facebook_unavailable`, `facebook_photo_unavailable`. Direct Facebook uses Graph `v25.0`.
 - `FACEBOOK_PHOTO_NOTICE_VERSION = "2026-12-22-f1"`; `photoProvider` derives from the stored notice version.
 - `netlify/functions/profile-google-photo.mjs`: read the switch only after authentication, for status and for a Facebook import.
 - `netlify/functions/poker-table-photo.mjs`: `notice_version = any(...)` with g4 and f1.
@@ -26,3 +26,29 @@ accepts f1; Google unchanged; offer shown once, declined, not in the APK, not ov
 ## Rollout
 Stage migration (OWNER approval) → Deploy Preview with the Google photo flag on → OWNER test → Privacy a15 → Production
 migration → WWW release → Meta testing notes → switch on.
+
+## Auth0 extension and Constitution Check (#1672)
+
+- Extend netlify/functions/_shared/profile-google-photo.mjs. googlePhotoStatus
+  and both importChecks use the same validated identity rule. Read only the
+  bound user's rows through auth.identities, scoped by provider. Expose a
+  boolean to the client. Keep the existing rate limiter, switch, ownership,
+  deletion, moderation and consent checks. No new DB or WS work.
+- Pin the Stage project and issuer. For a future Production cutover configure
+  AUTH_FACEBOOK_AUTH0_ISSUER on the server for the dedicated EU tenant. No
+  Production changes here. Never use an Auth0 token as Facebook proof.
+- Use [Supabase identity fields](https://supabase.com/docs/guides/auth/identities),
+  [Auth0 subjects](https://auth0.com/docs/manage-users/user-accounts/identify-users)
+  and [Meta User Picture](https://developers.facebook.com/docs/graph-api/reference/user/picture).
+  Fetch v27.0 picture metadata only after consent. Use the existing bounded
+  download and WebP normalization. Require an explicit non-silhouette result.
+  Meta documents silhouettes in [Development](https://developers.facebook.com/docs/resp-plat-initiatives/app-review/introduction).
+  The Stage spike on 2026-12-23 returned a real 720 px JPEG for one test
+  identity without a token. Other accounts may get no usable image.
+- Extend js/profile-google-photo.js in the existing IIFE, with explicit
+  consent in the shared dialog or panel. Update account.html integrity.
+  Extend the photo behaviour and installed app contract tests for consent,
+  binding, provider isolation and withdrawal. No new UI test suite. Verify
+  presentation separately on Preview and on the matching Stage APK.
+- Respect the existing separate release and privacy gates. To stop new
+  imports use the existing facebook_photo switch. Withdrawal remains available.

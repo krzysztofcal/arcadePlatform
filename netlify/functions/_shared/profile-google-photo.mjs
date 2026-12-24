@@ -5,13 +5,14 @@ import { CAPABILITY_MS, deleteTrackedPhoto, normalizeAvatarImage, signedPhotoUrl
 import { googlePhotoEnabled } from "./profile-photo-publication.mjs";
 import { beginSql, executeSql } from "./supabase-admin.mjs";
 
-// #1140 UGC phase D: a voluntary, explicit, withdrawable Google profile photo.
+// #1140 UGC phase D: voluntary, withdrawable Google and Facebook profile photos.
 // - Consent is a separate unticked choice sent with this request; sign-in alone never imports or grants anything.
 // - Proof: either a Google provider token (verified against Google's fixed userinfo endpoint) or a Google ID token
 //   (verified with RS256 against Google's JWKS and GOOGLE_PHOTO_ID_TOKEN_AUDIENCES) must prove the same `sub` as
 //   the account's server-side Google identity. user_metadata, e-mail or a client URL are never trusted.
-// - The photo is downloaded once from a fixed Google image host, re-encoded by the existing avatar normalizer and
-//   stored in the existing private avatar-source bucket. Proof tokens, Google URL and original image are never persisted or logged.
+// - Facebook uses a matching direct token or an issuer-bound Auth0 identity.
+// - Only approved image hosts can supply the image. Store the normalized copy
+//   privately. Never persist or log proof tokens, source URLs or original images.
 // - A moderator avatar hold (phase C) refuses the import; without the phase C table the import fails closed.
 export { googlePhotoEnabled };
 export const GOOGLE_PHOTO_NOTICE_VERSION = "2026-11-17-g2";
@@ -66,7 +67,34 @@ async function assertNoModeratorHold(tx, userId) {
   if (hold?.held === true) throw photoError("photo_import_blocked");
 }
 
-async function providerSubject(tx, userId, provider) {
+// Only trust the issuer paired with this project. The Android and web clients
+// share one custom OIDC provider. Never use user_metadata or a supplied URL.
+function facebookIssuer(env) {
+  const project = env.SUPABASE_URL || env.SUPABASE_URL_V2;
+  const stage = "https://dev-v3trcqzgd3b2xceh.eu.auth0.com/";
+  if (project === "https://krydukthwdvccggbyjfw.supabase.co") return stage;
+  const issuer = env.AUTH_FACEBOOK_AUTH0_ISSUER;
+  if (project === "https://otbqfijerkieoxwpxjnm.supabase.co" && typeof issuer === "string" &&
+      issuer !== stage && /^https:\/\/[a-z0-9][a-z0-9-]{0,62}\.eu\.auth0\.com\/$/.test(issuer)) return issuer;
+  return null;
+}
+
+// Count all identities for this provider, even malformed ones. The status
+// query only returns a boolean. Keep the app-scoped ID inside the function.
+const AUTH0_FACEBOOK_ID = `select case when count(*) = 1 then max(bound.asid) end as asid
+  from (select case when i.identity_data->>'iss' = $2::text
+          and i.identity_data->>'sub' = i.provider_id
+          and i.provider_id ~ '^facebook[|][1-9][0-9]{0,24}$'
+          then split_part(i.provider_id, '|', 2) end as asid
+        from auth.identities i
+        where i.user_id = $1 and i.provider = 'custom:auth0-facebook' limit 2) bound`;
+
+async function providerSubject(tx, userId, provider, issuer) {
+  if (provider === "custom:auth0-facebook") {
+    const [row] = await tx.unsafe(AUTH0_FACEBOOK_ID, [userId, issuer]);
+    if (!row?.asid) throw photoError("facebook_identity_required");
+    return row.asid;
+  }
   const rows = await tx.unsafe("select provider_id from auth.identities where user_id = $1 and provider = $2 limit 2;", [userId, provider]);
   if (rows?.length !== 1 || typeof rows[0].provider_id !== "string" || !rows[0].provider_id) {
     throw photoError(provider === "facebook" ? "facebook_identity_required" : "google_identity_required");
@@ -76,13 +104,13 @@ async function providerSubject(tx, userId, provider) {
 
 // Checks done before any network call and again, under the row locks, before the photo is attached. At most one
 // copy exists and it is always on the consent record: a new import needs the earlier copy deleted first (withdraw).
-async function importChecks(tx, userId, ownKey = null, provider = "google") {
+async function importChecks(tx, userId, ownKey = null, provider = "google", issuer = null) {
   await assertAccountActive(tx, userId);
   await requireCurrentTerms(tx, { kind: "account", id: userId });
   await assertNoModeratorHold(tx, userId);
   const [bucket]=await tx.unsafe("select exists(select 1 from storage.buckets where id='profile-avatar-uploads' and public=false) as private;",[]);
   if (bucket?.private!==true) throw photoError('photo_import_unavailable');
-  const sub = await providerSubject(tx, userId, provider);
+  const sub = await providerSubject(tx, userId, provider, issuer);
   const [consent] = await tx.unsafe("select imported_avatar_key from private.profile_photo_consents where user_id = $1 for update;", [userId]);
   const [pending] = await tx.unsafe("select exists(select 1 from private.profile_photo_pending_deletions where user_id = $1 and avatar_key is distinct from $2) as any;", [userId, ownKey]);
   if (consent?.imported_avatar_key || pending?.any === true) throw photoError("photo_copy_exists");
@@ -346,9 +374,29 @@ async function verifyFacebookProof(providerToken, expectedSub, fetchImpl) {
   return facebookPhotoUrl(pic.url);
 }
 
-async function readImageBody(response, errorCode) {
+async function fetchAuth0FacebookPhoto(asid, fetchImpl) {
+  // Public app-scoped picture lookup, without a provider token. A missing
+  // silhouette flag is inconclusive, so keep the current avatar in that case.
+  let info;
+  try {
+    const response = await fetchImpl(
+      `https://graph.facebook.com/v27.0/${asid}/picture?redirect=false&width=512&height=512`,
+      { headers: { Accept: "application/json" }, redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) },
+    );
+    const body = await readImageBody(response, "facebook_photo_unavailable", 64 * 1024);
+    info = JSON.parse(body.toString("utf8"));
+  } catch {
+    throw photoError("facebook_photo_unavailable", 404);
+  }
+  if (info?.error || info?.data?.is_silhouette !== false || typeof info.data.url !== "string") {
+    throw photoError("facebook_photo_unavailable", 404);
+  }
+  return facebookPhotoUrl(info.data.url);
+}
+
+async function readImageBody(response, errorCode, maxBytes = MAX_PHOTO_BYTES) {
   if (!response.ok || !response.body) throw photoError(errorCode, 404);
-  if (Number(response.headers.get("content-length") || 0) > MAX_PHOTO_BYTES) throw photoError(errorCode, 404);
+  if (Number(response.headers.get("content-length") || 0) > maxBytes) throw photoError(errorCode, 404);
   const reader = response.body.getReader();
   const chunks = [];
   let size = 0;
@@ -356,7 +404,7 @@ async function readImageBody(response, errorCode) {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_PHOTO_BYTES) {
+    if (size > maxBytes) {
       await reader.cancel().catch(() => {});
       throw photoError(errorCode, 404);
     }
@@ -420,11 +468,12 @@ export async function googlePhotoStatus(userId, deps = {}) {
             p.avatar_key, p.avatar_revision, (to_jsonb(p)->>'profile_revision')::bigint as profile_revision, p.google_photo_suppressed,
             exists(select 1 from private.profile_photo_pending_deletions d where d.user_id = $1) as pending_copy,
             exists(select 1 from auth.identities i where i.user_id = $1 and i.provider = 'google') as google_linked,
-            exists(select 1 from auth.identities i where i.user_id = $1 and i.provider = 'facebook') as facebook_linked
+            exists(select 1 from auth.identities i where i.user_id = $1 and i.provider = 'facebook') as facebook_linked,
+            (${AUTH0_FACEBOOK_ID}) is not null as auth0_facebook_linked
      from (select $1::uuid as user_id) u
      left join private.profile_photo_consents c on c.user_id = u.user_id
      left join public.user_profiles p on p.user_id = u.user_id;`,
-    [user],
+    [user, facebookIssuer(deps.env || process.env)],
   );
   const iso = (value) => (value ? new Date(value).toISOString() : null);
   const env = deps.env || process.env;
@@ -442,6 +491,7 @@ export async function googlePhotoStatus(userId, deps = {}) {
     photoProvider,
     facebook: {
       linked: row?.facebook_linked === true,
+      auth0Linked: row?.auth0_facebook_linked === true,
       importEnabled: googlePhotoEnabled(env) && deps.facebookPhotoEnabled === true,
       noticeVersion: FACEBOOK_PHOTO_NOTICE_VERSION,
     },
@@ -543,11 +593,13 @@ export async function upgradeGooglePhotoConsent(userId, input, deps = {}) {
 
 export async function importGooglePhoto(userId, input = {}, deps = {}) {
   const user = requireUser(userId);
-  const allowed = new Set(["action", "consent", "noticeVersion", "providerToken", "idToken", "scope", "provider"]);
+  const allowed = new Set(["action", "consent", "noticeVersion", "providerToken", "idToken", "scope", "provider", "source"]);
   if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some((key) => !allowed.has(key))) throw photoError("invalid_request", 400);
   if (input.provider !== undefined && input.provider !== "google" && input.provider !== "facebook") throw photoError("invalid_request", 400);
   const isFacebook = input.provider === "facebook";
-  const provider = isFacebook ? "facebook" : "google";
+  const viaAuth0 = isFacebook && input.source === "auth0";
+  if (input.source !== undefined && !viaAuth0) throw photoError("invalid_request", 400);
+  const provider = viaAuth0 ? "custom:auth0-facebook" : isFacebook ? "facebook" : "google";
   if (input.consent !== true) throw photoError("consent_required", 400);
   const env = deps.env || process.env;
   if (isFacebook) {
@@ -559,7 +611,12 @@ export async function importGooglePhoto(userId, input = {}, deps = {}) {
   const hasProviderToken = input.providerToken !== undefined;
   const hasIdToken = input.idToken !== undefined;
   if (hasProviderToken && hasIdToken) throw photoError("invalid_request", 400);
-  if (isFacebook) {
+  const issuer = viaAuth0 ? facebookIssuer(env) : null;
+  if (viaAuth0) {
+    if (hasProviderToken || hasIdToken) throw photoError("invalid_request", 400);
+    if (!googlePhotoEnabled(env) || deps.facebookPhotoEnabled !== true) throw photoError("not_found", 404);
+    if (!issuer) throw photoError("facebook_identity_required");
+  } else if (isFacebook) {
     if (hasIdToken) throw photoError("invalid_request", 400);
     if (!hasProviderToken || typeof input.providerToken !== "string" || !/^[\x21-\x7e]{16,4096}$/.test(input.providerToken)) {
       throw photoError("facebook_proof_required", 400);
@@ -584,14 +641,16 @@ export async function importGooglePhoto(userId, input = {}, deps = {}) {
 
   // 1. Short transaction, no lock held during the network calls.
   const before = await runTx(async (tx) => {
-    const sub = await importChecks(tx, user, null, provider);
+    const sub = await importChecks(tx, user, null, provider, issuer);
     const [profile] = await tx.unsafe("select avatar_revision from public.user_profiles where user_id = $1;", [user]);
     if (!profile) throw photoError("profile_not_found", 404);
     return { sub, revision: Number(profile.avatar_revision) };
   });
   // 2. Proof, download and normalization.
   const url = isFacebook
-    ? await verifyFacebookProof(input.providerToken, before.sub, fetchImpl)
+    ? viaAuth0
+      ? await fetchAuth0FacebookPhoto(before.sub, fetchImpl)
+      : await verifyFacebookProof(input.providerToken, before.sub, fetchImpl)
     : hasIdToken
       ? await verifyGoogleIdToken(input.idToken, before.sub, fetchImpl, env)
       : await verifyGoogleProof(input.providerToken, before.sub, fetchImpl);
@@ -622,7 +681,7 @@ export async function importGooglePhoto(userId, input = {}, deps = {}) {
     }
     // 4. Attach under the lifecycle lock and the profile row lock, re-checking everything.
     await runTx(async (tx) => {
-      const sub = await importChecks(tx, user, key, provider);
+      const sub = await importChecks(tx, user, key, provider, issuer);
       if (sub !== before.sub) throw photoError(isFacebook ? "facebook_identity_required" : "google_identity_required");
       const [profile] = await tx.unsafe("select avatar_key, avatar_revision from public.user_profiles where user_id = $1 for update;", [user]);
       if (!profile) throw photoError("profile_not_found", 404);

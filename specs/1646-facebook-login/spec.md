@@ -1,43 +1,46 @@
-# Sign in with Facebook on WWW and Android (#1646)
+# Facebook sign-in for Arcade Hub and Arcade Poker (#1646)
 
-**Issue**: #1646 · **Date**: 2026-12-22 · **Builds on**: #1645 (`specs/1645-github-login/`)
+## Decision and scope
 
-## Summary
-Optional "Continue with Facebook" on the Account sign-in screen on WWW and in the Google Play app, next to Google and GitHub. It uses
-Supabase Auth's Facebook provider and the shared browser OAuth helper from #1647. The Facebook photo offer is stage 2
-and has its own spec.
+The owner chose the native Facebook app for Android and Auth0 for both clients.
+In #1669 two native logins, one private Firefox login and a later Android refresh
+used a single Stage UUID. The owner reports no existing Facebook players and
+excluded account analysis, linking and migration. A legacy Facebook identity
+can create a separate profile on first use of Auth0. Never infer ownership from
+email, name, picture or a client-supplied player ID. Never transfer CH or XP.
 
-## OWNER decisions
-- D1 The same verified email as an existing account opens that account (Supabase automatic linking).
-- D2 Stage 2 offers the Facebook photo as an avatar, with consent, like Google (#1277).
-- D3 Terms/Privacy operator details are revisited once the login works, before it reaches players.
+## User stories and acceptance
 
-## Technical decisions
-- On/off is the Supabase Facebook provider setting, read from the public `/auth/v1/settings` (AGENTS.md excludes
-  authentication from runtime feature switches). A disabled provider rejects sign-ins server-side and hides the button.
-- "Allow users without an email" stays off: a Facebook account without an email cannot sign in this way.
-- **Android uses the native Auth Tab, never a plain browser tab** (OWNER, 2026-12-22). GitHub sign-in in the Google Play
-  build 1.0.21 (22) did not return to the app (#1651), although automated tests and the Stage channel passed. Facebook
-  uses the shared #1651 transport in Google Play. Stage keeps its existing callback and hides Facebook.
-- One Meta app serves Stage and Production, with both Supabase callbacks as valid OAuth redirect URIs.
+- US1. A signed-out visitor opens Account and selects Facebook on WWW. Supabase
+  redirects to the Facebook connection at Auth0 and back to the same site's
+  account page. The only requested OIDC scope is openid. An existing session
+  (including a legacy photo confirmation) cannot start a second sign-in.
+- US2. On Android a new player taps Facebook, confirms in the Facebook app if
+  needed and returns signed in. No setup dialog, browser, Chrome prompt or prior
+  Arcade login. Absence of the Facebook app gives actionable PL/EN text. A
+  cancellation or failure permits retry. No provider data in diagnostics.
+- US3. Both orders of login for the same Auth0 Facebook subject yield one
+  Supabase UUID. Different subjects remain separate. Sign-out invalidates pending
+  results. Refresh and restart preserve ownership. Google, GitHub (WWW only),
+  email links and recovery retain their existing paths.
+- US4. Android builds use a pinned Meta SDK with platform-specific configuration
+  and no automatic events, advertising ID collection or SDK startup. A missing
+  configuration hides the method. Malformed or partial input stops packaging.
+  The WWW build explicitly enables the custom route on Stage previews. Production
+  activation requires separate configuration. Neither client uses the old
+  Facebook provider as a fallback.
 
-## Functional requirements
-- FR-001 `isFacebookEnabled()` and `signInWithFacebook()` in `js/auth/supabaseClient.js`, through `startBrowserOAuth`
-  with provider `facebook`, scopes `public_profile email`, the cached settings and the exact `redirect_to` check.
-- FR-002 The Play app requires both Auth Tab and the enabled Supabase Facebook provider. Without the Auth Tab bridge
-  the APK hides Facebook and rejects sign-in before any request. Preserve the single active attempt, PKCE flow ID,
-  exact HTTPS callback, browser consent, safe diagnostics and retry after cancellation from #1651.
-- FR-003 A Facebook button below GitHub (PL/EN, accessible, hidden until enabled). All OAuth buttons lock together.
-  Errors use the existing generic pattern. The failure text also suggests another method, because an account without
-  an email is rejected by the provider step.
-- FR-004 No Facebook name, photo or email reaches the public profile or poker identity.
-- FR-005 Google, GitHub, email/password and recovery behave as before. Older APKs simply show no button.
+## Boundaries
 
-## Success criteria
-- SC-001 Stage WWW: the OWNER signs in twice and lands on the same account; provider off hides the button.
-- SC-003 Android stage: extend the #1651 Auth Tab to `facebook`, then a sign-in on a device with the build **signed by
-  Google Play (Internal)**, also with Firefox as the default browser. Stage APK alone is not acceptance.
-- SC-002 Before Production: Meta app published, Privacy version naming Facebook live, OWNER GO.
+Supabase remains the session and user authority. The sign-in transport needs no server API, WS, database
+migration, runtime feature switch, automatic photo import, account conversion,
+live configuration or publication. Keep the existing photo withdrawal path.
+Before release, review the privacy notice and Play Data safety for Meta SDK and
+Auth0. Require owner approval of that work and each release separately.
 
-## Out of scope
-Photo import, Facebook SDK, account unlinking, Production configuration and publishing.
+## Separate avatar choice
+
+The owner added the optional Facebook photo on both clients to #1672. See
+[Facebook photo](../1646-facebook-photo/spec.md) for the additive photo API
+and its existing switch. Sign-in remains independent of this choice. No tenant
+credentials, photo URLs or Graph tokens pass through the native bridge.

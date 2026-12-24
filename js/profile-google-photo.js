@@ -1,9 +1,9 @@
 (function(){
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
-  // #1140 UGC phase D: optional Google profile photo on the Account page. The consent box is never pre-ticked and
-  // is reset on every render; an import needs a fresh tick and the current Google provider token from this same
-  // session. Every request is bound to the signed-in account it was started for.
+  // Photo import needs an explicit choice independent of sign-in. Google and
+  // direct Facebook use session proof. For Auth0 the server checks the linked
+  // identity. Every request stays bound to the account that started it.
   var ENDPOINT = '/.netlify/functions/profile-google-photo';
   var PHOTO_CONSENT_KEY = 'arcade.photoConsent.v1';
   var OFFER_ANSWERED_PREFIX = 'arcade.facebookPhotoOfferAnswered.v1:';
@@ -80,8 +80,18 @@
     return 'google';
   }
 
+  // An Auth0 access token must never be used as a Google or Graph photo proof.
+  function photoToken(session){
+    var user = session && session.user;
+    var meta = user && user.app_metadata;
+    var custom = 'custom:auth0-facebook';
+    if (meta && (meta.provider === custom || (Array.isArray(meta.providers) && meta.providers.indexOf(custom) !== -1))) return '';
+    if (user && Array.isArray(user.identities) && user.identities.some(function(i){ return i && i.provider === custom; })) return '';
+    return session && typeof session.provider_token === 'string' ? session.provider_token : '';
+  }
+
   function sessionTokenFor(session, provider){
-    var token = session && typeof session.provider_token === 'string' ? session.provider_token : '';
+    var token = photoToken(session);
     if (!token) return null;
     return classifyToken(token) === provider ? token : null;
   }
@@ -91,12 +101,17 @@
       sessionTokenProvider = null;
       return;
     }
-    sessionTokenProvider = classifyToken(session.provider_token);
+    sessionTokenProvider = classifyToken(photoToken(session));
+  }
+
+  function auth0FacebookPhoto(statusObj){
+    return !!(statusObj && statusObj.facebook && statusObj.facebook.auth0Linked === true);
   }
 
   function facebookOfferAvailable(statusObj){
-    // WWW only (#1646): the app has no Facebook sign-in to prove the identity with.
-    return !!(!isApk() && statusObj && statusObj.importEnabled !== false && statusObj.facebook && statusObj.facebook.importEnabled === true && statusObj.facebook.linked === true);
+    if (!statusObj || statusObj.importEnabled === false || !statusObj.facebook || statusObj.facebook.importEnabled !== true) return false;
+    return auth0FacebookPhoto(statusObj) ||
+      (!isApk() && sessionTokenProvider === 'facebook' && statusObj.facebook.linked === true);
   }
 
   function googleOfferAvailable(statusObj){
@@ -106,10 +121,7 @@
   function activeProvider(statusObj){
     if (!statusObj) return 'google';
     if (statusObj.photoProvider === 'facebook' || statusObj.photoProvider === 'google') return statusObj.photoProvider;
-    var gOffer = googleOfferAvailable(statusObj);
-    var fOffer = facebookOfferAvailable(statusObj);
-    if (gOffer && fOffer) return sessionTokenProvider === 'facebook' ? 'facebook' : 'google';
-    if (fOffer) return 'facebook';
+    if (facebookOfferAvailable(statusObj)) return 'facebook';
     return 'google';
   }
 
@@ -294,7 +306,7 @@
         ? t('googlePhotoUpgrade', 'Confirm use of my photo')
         : (isFacebook ? t('facebookPhotoImport', 'Use my Facebook photo') : t('googlePhotoImport', 'Use my Google photo'));
     }
-    show('googlePhotoReconnect', offer && !!needsProof);
+    show('googlePhotoReconnect', !isFacebook && offer && !!needsProof);
     show('googlePhotoWithdraw', granted || stored || active);
     show('googlePhotoRetry', photoState==='unavailable'||profileFailed);
     if(photoState==='pending')setState(t(isFacebook?'facebookPhotoPreviewPending':'googlePhotoPreviewPending',isFacebook?'Waiting for the Facebook photo preview…':'Waiting for the Google photo preview…'));
@@ -354,6 +366,10 @@
         : Object.assign({ action: 'import', consent: true, noticeVersion: status && status.noticeVersion },
             status && status.noticeVersion === G4_NOTICE_VERSION ? { scope: G4_SCOPE } : {}));
       var proofMode = options.proof || (isFacebook ? 'facebook' : 'google');
+      if (action === 'import' && isFacebook && auth0FacebookPhoto(status)){
+        importBody.source = 'auth0';
+        proofMode = false;
+      }
       var result = action === 'withdraw'
         ? await request('POST', { action: 'withdraw' }, expectedUser, false)
         : action === 'upgrade-consent'
@@ -763,7 +779,7 @@
   async function maybeOfferFacebookPhoto(){
     var expectedUser = owner;
     var expectedGeneration = generation;
-    if (!expectedUser || isApk() || busy || reading || resolvingOwner) return;
+    if (!expectedUser || busy || reading || resolvingOwner) return;
     if (!status || !statusResolved || status.importEnabled === false) return;
     if (!facebookOfferAvailable(status)) return;
     if (status.consent || status.copyStored || status.photoInUse) return;
@@ -775,7 +791,7 @@
     if (owner !== expectedUser || generation !== expectedGeneration) return;
     noteSessionToken(session, expectedUser);
     // Set only for this account's own session.
-    if (sessionTokenProvider !== 'facebook') return;
+    if (!session || !session.user || session.user.id !== expectedUser || !facebookOfferAvailable(status)) return;
     if (busy || reading || !termsAccepted(expectedUser) || hasOpenDialog() || hasAnsweredOffer(expectedUser)) return;
     openFacebookOfferDialog(expectedUser);
   }
@@ -802,22 +818,11 @@
     if (!current()) return getStatus();
     noteSessionToken(session, expectedUser);
     if (provider === 'facebook') {
-      if (!retryAfterInvalidProof && sessionTokenFor(session, 'facebook')) {
+      if (auth0FacebookPhoto(status) || (!retryAfterInvalidProof && sessionTokenFor(session, 'facebook'))) {
         await run('import', { provider: 'facebook' });
         return getStatus();
       }
       render(status, true);
-      var fbAuth = window.SupabaseAuth;
-      if (fbAuth && typeof fbAuth.signInWithFacebook === 'function') {
-        try {
-          await fbAuth.signInWithFacebook();
-        } catch (_err){
-          lastError = 'facebook_failed';
-          setState(errorText(lastError));
-          document.dispatchEvent(new CustomEvent('profile:photo-status'));
-        }
-        return getStatus();
-      }
       lastError = 'facebook_proof_required';
       setState(errorText(lastError));
       document.dispatchEvent(new CustomEvent('profile:photo-status'));
@@ -950,12 +955,7 @@
     var reconnect = node('googlePhotoReconnect');
     if (reconnect) reconnect.addEventListener('click', function(){
       var provider = activeProvider(status);
-      if (provider === 'facebook') {
-        var fbAuth = window.SupabaseAuth;
-        if (!fbAuth || typeof fbAuth.signInWithFacebook !== 'function') return;
-        fbAuth.signInWithFacebook().catch(function(){ setState(errorText('facebook_failed')); });
-        return;
-      }
+      if (provider === 'facebook') return;
       if (isNativeGoogle()) {
         obtainNativeProof().then(function(nativeProof){
           if (nativeProof) run('import', { provider: 'google', proof: nativeProof });

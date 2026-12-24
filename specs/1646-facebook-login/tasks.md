@@ -1,13 +1,18 @@
-# Tasks: Sign in with Facebook (#1646)
+# Tasks for #1646
 
-- [x] T001 Meta app, permissions `email` + `public_profile`, business verification (OWNER, 2026-12-22).
-- [x] T002 Auth wrapper + tests.
-- [x] T003 APK guard: button hidden and sign-in rejected without the #1651 Auth Tab + test.
-- [x] T004 Account button, i18n, CSS.
-- [x] T005 Coordinator check on Deploy Preview, Codex review.
-- [x] T006 Stage provider keys and a real OWNER sign-in.
-- [x] T007 Privacy a14 naming Facebook (#1654, live on Production 2026-12-22).
-- [x] T008 Production: Meta app published, Facebook provider enabled, WWW login confirmed by OWNER.
-- [x] T009a Extend provider and single-attempt regression tests for Android.
-- [x] T009b Add Facebook to the #1651 Auth Tab and share the safe error and retry path.
-- [ ] T009c Verify on a Google Play Internal build before Alpha (separate OWNER GO).
+The original WWW provider and Android Auth Tab shipped as separate steps.
+The Stage prototype #1669 confirmed native login, WWW continuity and refresh.
+The following tasks cover the shared implementation.
+
+- [x] T001 Confirm main, Stage evidence, scope, provider contracts and isolation.
+- [x] T002 Add regression cases in tests/account-auth.contract.test.mjs and tests/mobile-poker-{security,channel}.test.mjs.
+- [x] T003 [US1] Configure scripts/generate-build-info.js and js/auth/supabaseClient.js for custom OIDC.
+- [x] T004 [US2] Implement mobile/poker/{PokerFacebookPlugin,FacebookAuth0}.java, js/account-page.js and js/i18n.js.
+- [x] T005 [US3] Replace the unused Auth Tab in mobile/poker/runtime.js and the shared sign-out path.
+- [x] T006 [US4] Configure SDK packaging in mobile/poker/configure-android.mjs, verify-android-diagnostics.mjs and .github/workflows/android-{poc,release-aab}.yml.
+- [x] T007 Run the focused Node suites and isolated session tests, including photo proof isolation in tests/profile-google-photo.behavior.test.mjs.
+
+Exact-diff review in the PR, device acceptance, privacy approval and rollout are separate gates in plan.md.
+
+- [x] T008 Keep login and optional photo import separate. Follow
+  [photo tasks](../1646-facebook-photo/tasks.md) for the client and server changes.

@@ -36,7 +36,7 @@
     redirectTo: bound.redirectTo,
     publicProfileUrl: function(handle){ return window.MobilePokerSecurity.publicProfileUrl(config, handle); },
     openOAuth: async function(value){
-      var url = authorizeUrl(value, false);
+      var url = authorizeUrl(value);
       return browser.open({ url: url.href });
     },
     // #1300: Production APK signs in with Google natively (Credential Manager ID token), never via a browser callback.
@@ -120,7 +120,7 @@
   // Raw nonce goes to Supabase; Google receives only its SHA-256 hex digest (bound into the ID token).
   async function signInWithGoogle(client){
     if (bound.channel !== 'production') throw new Error('google_unavailable');
-    if (googleSigningIn) throw new Error('google_in_progress');
+    if (googleSigningIn || facebookAttempt) throw new Error('google_in_progress');
     if (!client || !client.auth || typeof client.auth.signInWithIdToken !== 'function') throw new Error('google_unavailable');
     lastGoogleIdToken = null;
     googleSigningIn = true;
@@ -149,7 +149,7 @@
   }
   async function googleIdTokenProof(){
     if (bound.channel !== 'production') throw new Error('google_unavailable');
-    if (googleSigningIn) throw new Error('google_in_progress');
+    if (googleSigningIn || facebookAttempt) throw new Error('google_in_progress');
     googleSigningIn = true;
     var state = { generation: googleGeneration, stage: 'unexpected' };
     try {
@@ -161,12 +161,10 @@
       googleSigningIn = false;
     }
   }
-  function authorizeUrl(value, authTab){
+  function authorizeUrl(value){
     var url = new URL(value);
     var provider = url.searchParams.get('provider');
-    var allowed = authTab
-      ? provider === 'github' || provider === 'facebook'
-      : provider === 'google' || (bound.channel === 'stage' && provider === 'github');
+    var allowed = provider === 'google';
     if (url.username || url.password || url.hash || url.origin !== config.supabaseUrl ||
         url.pathname !== '/auth/v1/authorize' || url.searchParams.getAll('provider').length !== 1 ||
         !allowed ||
@@ -176,139 +174,67 @@
     return url;
   }
 
-  function confirmChrome(){
-    return new Promise(function(resolve){
-      var pl = compatPl();
-      var dialog = document.createElement('dialog');
-      dialog.className = 'account-delete-dialog';
-      var title = document.createElement('h2');
-      title.textContent = pl ? 'Otworzyć Chrome?' : 'Open Chrome?';
-      dialog.setAttribute('aria-label', title.textContent);
-      dialog.appendChild(title);
-      var text = document.createElement('p');
-      text.textContent = pl
-        ? 'Twoja przeglądarka nie obsługuje tego logowania. Możesz użyć Chrome tylko tym razem.'
-        : 'Your browser does not support this sign-in. You can use Chrome just this once.';
-      dialog.appendChild(text);
-      var actions = document.createElement('div');
-      actions.className = 'account-delete-dialog__actions';
-      dialog.appendChild(actions);
-      function finish(accepted){
-        if (dialog.open) dialog.close();
-        dialog.remove();
-        resolve(accepted);
-      }
-      function button(label, accepted){
-        var node = document.createElement('button');
-        node.type = 'button';
-        node.className = accepted ? 'btn' : 'btn gh';
-        node.textContent = label;
-        node.addEventListener('click', function(){ finish(accepted); });
-        actions.appendChild(node);
-      }
-      button(pl ? 'Anuluj' : 'Cancel', false);
-      button(pl ? 'Kontynuuj' : 'Continue', true);
-      dialog.addEventListener('close', function(){ finish(false); });
-      document.body.appendChild(dialog);
-      try { dialog.showModal(); } catch (_err){ finish(false); }
-    });
-  }
-
   var exchanging = false;
-  var activeTab = null;
-  function authTabFailure(stage, mode){
-    var error = new Error('auth_failed');
-    error.authTabCode = stage + (mode === 'default' ? '-D' : mode === 'chrome' ? '-C' : '');
-    return error;
-  }
-
-  function exchangeFailureStage(error){
-    if (!error) return 'AT30';
-    if (error.code === 'pkce_code_verifier_not_found' || error.name === 'AuthPKCECodeVerifierMissingError') return 'AT31';
-    if (error.name === 'AuthRetryableFetchError') return 'AT32';
-    if (error.name === 'AuthApiError') return 'AT33';
-    if (error.name === 'AuthInvalidTokenResponseError') return 'AT34';
-    return 'AT30';
-  }
-
-  if (bound.channel === 'production'){
-    window.MobilePoker.openAuthTab = async function(createRequest){
-      if (activeTab || exchanging || window.location.pathname !== '/account.html') throw authTabFailure('AT01');
-      var attempt = { cancelled: false, exchange: null, stage: 'AT02' };
-      activeTab = attempt;
-      function checkAttempt(){
-        if (attempt.cancelled) throw new Error('auth_cancelled');
+  var facebookAttempt = null;
+  if (cap && cap.Plugins && cap.Plugins.PokerFacebook && typeof cap.Plugins.PokerFacebook.signIn === 'function'){
+    window.MobilePoker.signInWithFacebook = async function(){
+      var client = window.supabaseClient;
+      if (facebookAttempt || googleSigningIn || exchanging || window.location.pathname !== '/account.html' ||
+          !client || !client.auth || typeof client.auth.signInWithIdToken !== 'function' ||
+          !window.SUPABASE_CONFIG || window.SUPABASE_CONFIG.SUPABASE_URL !== config.supabaseUrl){
+        throw new Error('facebook_unavailable');
+      }
+      var attempt = { cancelled: false, exchange: null };
+      facebookAttempt = attempt;
+      var failure = 'facebook_unavailable';
+      function currentIdentity(){
+        return window.SupabaseAuth && window.SupabaseAuth.getIdentity();
+      }
+      async function ensureSignedOut(){
+        var state = await client.auth.getSession();
+        if (attempt.cancelled || window.location.pathname !== '/account.html' || window.supabaseClient !== client ||
+            !state || state.error ||
+            !state.data || state.data.session !== null) throw new Error('auth_cancelled');
       }
       try {
-        var native = plugin('PokerAuthTab');
-        var mode = (await native.browser()).mode;
-        checkAttempt();
-        if (mode !== 'default' && mode !== 'chrome') throw new Error('auth_browser_unavailable');
-        if (mode === 'chrome' && !await confirmChrome()) throw new Error('auth_cancelled');
-        checkAttempt();
-        attempt.stage = 'AT03';
-        var request = await createRequest();
-        checkAttempt();
-        attempt.stage = 'AT04';
-        if (!request.flowId) throw new Error('auth_failed');
-        var url = authorizeUrl(request.url, true);
-        var params = url.searchParams;
-        if (params.getAll('code_challenge').length !== 1 ||
-            !/^[a-zA-Z0-9_-]{43}$/.test(params.get('code_challenge')) ||
-            params.getAll('code_challenge_method').length !== 1 ||
-            params.get('code_challenge_method').toLowerCase() !== 's256') throw new Error('auth_failed');
-        attempt.stage = 'AT10';
-        var result = await native.open({ mode: mode, url: url.href });
-        checkAttempt();
-        attempt.stage = 'AT23';
-        var code = window.MobilePokerSecurity.callbackCode(result.url, bound.channel);
-        attempt.stage = 'AT35';
-        if (sessionStorage.getItem('mobilePokerConsumedAuthCode') === code){
-          attempt.stage = 'AT24';
-          throw new Error('auth_failed');
-        }
-        // The bundled SDK keeps separate verifier slots. Never borrow another flow's verifier.
-        attempt.stage = 'AT30';
-        attempt.exchange = exchangeCode(code, request.flowId, attempt);
-        await attempt.exchange;
-        checkAttempt();
-      } catch (err){
-        var reason = err && (err.code || err.message);
-        if (reason === 'auth_cancelled' || reason === 'auth_browser_unavailable' ||
-            reason === 'github_unavailable' || reason === 'facebook_unavailable') throw new Error(reason);
-        // Never forward native messages, callback data or SDK details.
-        if (attempt.stage === 'AT10' && typeof reason === 'string' && /^AT(?:1[1-9]|2[0125])$/.test(reason)) attempt.stage = reason;
-        throw authTabFailure(attempt.stage, attempt.stage === 'AT02' ? null : mode);
+        await ensureSignedOut();
+        var identity = currentIdentity();
+        failure = 'FB02';
+        var credential = await plugin('PokerFacebook').signIn();
+        if (attempt.cancelled) throw new Error('auth_cancelled');
+        if (!credential || typeof credential.auth0IdToken !== 'string' || !credential.auth0IdToken) throw new Error('FB03');
+        await ensureSignedOut();
+        if (attempt.cancelled || identity !== currentIdentity()) throw new Error('auth_cancelled');
+        failure = 'FB05';
+        attempt.exchange = client.auth.signInWithIdToken({ provider: 'custom:auth0-facebook', token: credential.auth0IdToken });
+        var result = await attempt.exchange;
+        if (attempt.cancelled) throw new Error('auth_cancelled');
+        if (!result || result.error || !result.data || !result.data.session ||
+            !result.data.session.user || !result.data.session.user.id) throw new Error('FB05');
+      } catch (error){
+        var code = error && (error.code || error.message);
+        if (attempt.cancelled || code === 'auth_cancelled') throw new Error('auth_cancelled');
+        throw new Error(failure === 'FB02' && typeof code === 'string' && /^FB0[1-46-9]$/.test(code) ? code : failure);
       } finally {
-        activeTab = null;
+        facebookAttempt = null;
       }
     };
-    window.MobilePoker.cancelAuthTab = function(){
-      if (!activeTab) return;
-      activeTab.cancelled = true;
-      // Sign-out waits only for an exchange already sent, never for a browser window.
-      if (activeTab.exchange) return activeTab.exchange.catch(function(){});
+    window.MobilePoker.cancelFacebookSignIn = function(){
+      if (!facebookAttempt) return;
+      facebookAttempt.cancelled = true;
+      // Sign-out only waits for an exchange already sent.
+      if (facebookAttempt.exchange) return facebookAttempt.exchange.catch(function(){});
     };
   }
 
-  async function exchangeCode(code, flowId, attempt){
-    try {
-      var result = await window.supabaseClient.auth.exchangeCodeForSession(code, flowId ? { flowId: flowId } : undefined);
-      if (result && result.error) throw result.error;
-    } catch (error){
-      if (attempt) attempt.stage = exchangeFailureStage(error);
-      throw new Error('auth_failed');
-    }
-    if (!result || !result.data || !result.data.session){
-      if (attempt) attempt.stage = 'AT34';
-      throw new Error('auth_failed');
-    }
-    if (attempt) attempt.stage = 'AT35';
+  async function exchangeCode(code){
+    var result = await window.supabaseClient.auth.exchangeCodeForSession(code);
+    if (!result || result.error || !result.data || !result.data.session) throw new Error('auth_failed');
     sessionStorage.setItem('mobilePokerConsumedAuthCode', code);
   }
 
   async function callback(value){
-    if (exchanging || activeTab) return;
+    if (exchanging || facebookAttempt) return;
     try {
       var code = window.MobilePokerSecurity.callbackCode(value, bound.channel);
       if (sessionStorage.getItem('mobilePokerConsumedAuthCode') === code) return;

@@ -30,7 +30,7 @@ async function database({ holds = true, guard = false } = {}) {
   await db.exec(`create role anon; create role authenticated; create role service_role; create schema auth; create schema private; create schema storage; create table storage.buckets(id text primary key,public boolean); insert into storage.buckets values('profile-avatar-uploads',false);
   grant usage on schema private to service_role;
   create table auth.users(id uuid primary key, is_anonymous boolean default false);
-  create table auth.identities(id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users(id) on delete cascade, provider text not null, provider_id text not null);
+  create table auth.identities(id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users(id) on delete cascade, provider text not null, provider_id text not null, identity_data jsonb);
   create table public.user_profiles(user_id uuid primary key references auth.users(id) on delete cascade, handle text not null, display_name text not null,
     avatar_key text, avatar_variant text not null default 'fox-blue', avatar_revision integer not null default 1, google_photo_suppressed boolean not null default false,
     leaderboard_visible boolean not null default true, public_profile_blocked boolean not null default false);
@@ -1100,7 +1100,7 @@ test("Facebook import verifies Graph v25.0 proof, follows bounded CDN redirects,
   const status = await photo.importGooglePhoto(id, fbInput(), net.deps);
   assert.equal(status.photoInUse, true);
   assert.equal(status.photoProvider, "facebook");
-  assert.deepEqual(status.facebook, { linked: true, importEnabled: true, noticeVersion: photo.FACEBOOK_PHOTO_NOTICE_VERSION });
+  assert.deepEqual(status.facebook, { linked: true, auth0Linked: false, importEnabled: true, noticeVersion: photo.FACEBOOK_PHOTO_NOTICE_VERSION });
   assert.equal(status.consent.noticeVersion, photo.FACEBOOK_PHOTO_NOTICE_VERSION);
 
   const [graphCall, lookasideCall, cdnCall] = net.calls;
@@ -1139,6 +1139,79 @@ test("Facebook import verifies Graph v25.0 proof, follows bounded CDN redirects,
   // Withdrawal deletes the Facebook copy and resets photoProvider to null.
   const withdrawn = await photo.withdrawGooglePhoto(id, net.deps);
   assert.deepEqual([withdrawn.copyDeleted, withdrawn.copyStored, withdrawn.photoProvider], [true, false, null]);
+});
+
+test("Auth0 Facebook photos require one bound subject, separate consent and a real picture, including on re-check", async () => {
+  const env = await database();
+  const id = await env.user({ google: null });
+  const issuer = "https://dev-v3trcqzgd3b2xceh.eu.auth0.com/";
+  const attach = (sub = "facebook|101", iss = issuer, claim = sub) => env.executeSql(
+    "insert into auth.identities(user_id, provider, provider_id, identity_data) values($1,'custom:auth0-facebook',$2,$3::jsonb)",
+    [id, sub, JSON.stringify({ iss, sub: claim })]);
+  const clear = () => env.executeSql("delete from auth.identities where user_id=$1", [id]);
+  const net = facebookNetwork(env);
+  const request = fbInput({ source: "auth0" });
+  delete request.providerToken;
+  const picture = { url: FB_LOOKASIDE, is_silhouette: false };
+  let reply = picture, changeSubject = false, requests = 0;
+  const deps = {
+    ...net.deps,
+    env: { ...net.deps.env, SUPABASE_URL: "https://krydukthwdvccggbyjfw.supabase.co" },
+    fetch: async (url, opts) => {
+      if (!String(url).startsWith("https://graph.facebook.com/")) return net.deps.fetch(url, opts);
+      requests++;
+      assert.equal(String(url), "https://graph.facebook.com/v27.0/101/picture?redirect=false&width=512&height=512");
+      assert.equal(opts.redirect, "error");
+      assert.equal(new Headers(opts.headers).has("authorization"), false);
+      if (changeSubject) { await clear(); await attach("facebook|202"); }
+      return Response.json({ data: reply });
+    },
+  };
+  const submit = (extra = {}, config = deps) => photo.importGooglePhoto(id, { ...request, ...extra }, config);
+  const invalid = (code, extra, config) => assert.rejects(submit(extra, config), { code });
+  await invalid("facebook_identity_required");
+  for (const binding of [["other|101"], ["facebook|101", "https://other.invalid/"], ["facebook|101", issuer, "facebook|202"]]) {
+    await attach(...binding);
+    assert.equal((await photo.googlePhotoStatus(id, deps)).facebook.auth0Linked, false);
+    await invalid("facebook_identity_required");
+    await clear();
+  }
+  await attach();
+  await attach("facebook|202");
+  await invalid("facebook_identity_required");
+  await clear();
+  await attach();
+  const available = await photo.googlePhotoStatus(id, deps);
+  assert.deepEqual(available.facebook, { linked: false, auth0Linked: true, importEnabled: true, noticeVersion: request.noticeVersion });
+  assert.doesNotMatch(JSON.stringify(available), /facebook[|]101|auth0[.]com/);
+  await invalid("consent_required", { consent: false });
+  await invalid("notice_version_changed", { scope: "unknown" });
+  await invalid("not_found", {}, { ...deps, facebookPhotoEnabled: false });
+  await invalid("facebook_identity_required", {}, { ...deps, env: net.deps.env });
+  const otherProject = { ...deps.env, SUPABASE_URL: "https://otbqfijerkieoxwpxjnm.supabase.co", AUTH_FACEBOOK_AUTH0_ISSUER: issuer };
+  await invalid("facebook_identity_required", {}, { ...deps, env: otherProject });
+  const disabled = { ...deps, env: { ...deps.env, UGC_SAFETY_ENABLED: "0" } };
+  await invalid("not_found", {}, disabled);
+  for (const extra of [{ url: FB_LOOKASIDE }, { providerToken: FB_TOKEN }, { idToken: TOKEN }, { provider: "google" }, { source: "unknown" }]) {
+    await invalid("invalid_request", extra);
+  }
+  assert.equal(requests, 0);
+  for (reply of [{ ...picture, is_silhouette: true }, { url: FB_LOOKASIDE }, { ...picture, url: "https://example.test/invalid" },
+    { ...picture, extra: "x".repeat(65536) }]) {
+    await invalid("facebook_photo_unavailable");
+  }
+  assert.equal(net.calls.length, 0);
+  assert.equal((await profileRow(env, id)).avatar_key, null);
+  reply = picture;
+  const imported = await submit();
+  assert.ok(imported.photoInUse && imported.photoProvider === "facebook" && imported.copyStored);
+  await invalid("photo_copy_exists");
+  const withdrawn = await photo.withdrawGooglePhoto(id, { ...deps, facebookPhotoEnabled: false });
+  assert.ok(withdrawn.copyDeleted && !withdrawn.copyStored && !withdrawn.photoInUse);
+  changeSubject = true;
+  await invalid("facebook_identity_required");
+  assert.equal((await profileRow(env, id)).avatar_key, null);
+  assert.equal(requests, 6);
 });
 
 test("Facebook proof mismatch, silhouette, foreign/excess redirects, and idToken refusal store nothing", async () => {
@@ -1230,6 +1303,7 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
   async function runOfferScenario({
     userId = "00000000-0000-4000-8000-000000000202",
     providerToken = FB_TOKEN,
+    appMetadata = {},
     pending = null,
     declinedStored = false,
     termsReady = true,
@@ -1318,7 +1392,7 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
         getCurrentUser: async () => ({ id: userId }),
         getClient: () => ({
           auth: {
-            getSession: async () => ({ data: { session: { access_token: "acc-1", user: { id: userId }, provider_token: providerToken } } }),
+            getSession: async () => ({ data: { session: { access_token: "acc-1", user: { id: userId, app_metadata: appMetadata }, provider_token: providerToken } } }),
           },
         }),
         onAuthChange() {},
@@ -1368,6 +1442,43 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
   assert.equal(pendingWithFb.fetchCalls.filter((c) => c.method === "POST").length, 0);
   assert.equal(pendingWithFb.api.getActiveProvider(), "facebook", "both linked + Facebook token offers Facebook");
   assert.equal(pendingWithFb.dialog.open, true, "still offers Facebook dialog once on WWW");
+
+  // The token from custom OIDC proves neither Google nor direct Facebook access.
+  for (const token of ['opaque-custom-provider', FB_TOKEN]) {
+    const oidc = await runOfferScenario({
+      providerToken: token,
+      appMetadata: { provider: 'custom:auth0-facebook' },
+      pending: { decision: 'granted', noticeVersion: '2026-11-21-g4', scope: 'web-leaderboard-poker-signed-in' },
+      statusResponse: { noticeVersion: '2026-11-21-g4', googleLinked: true, importEnabled: true, photoProvider: null,
+        consent: null, copyStored: false, photoInUse: false, facebook: { linked: true, importEnabled: true, noticeVersion: '2026-12-22-f1' } },
+    });
+    assert.ok(oidc.fetchCalls.some((c) => c.method === 'GET'));
+    assert.equal(oidc.fetchCalls.some((c) => c.method === 'POST'), false);
+    assert.equal(oidc.api.canOfferFacebook(), false);
+  }
+
+  // A verified server binding is the only way to import without a provider token.
+  for (const mobilePoker of [null, { nativeGoogle: false }]) {
+    const config = {
+      mobilePoker, providerToken: mobilePoker ? null : "opaque-custom-provider",
+      appMetadata: { provider: "custom:auth0-facebook" },
+      statusResponse: { googleLinked: false, photoProvider: null, importEnabled: true, consent: null,
+        copyStored: false, photoInUse: false,
+        facebook: { linked: false, auth0Linked: true, importEnabled: true, noticeVersion: "2026-12-22-f1" } },
+    };
+    const auth0 = await runOfferScenario(config);
+    assert.equal(auth0.api.getActiveProvider(), "facebook");
+    assert.equal(auth0.fetchCalls.some(c => c.method === "POST"), false);
+    auth0.nodes.get("facebookPhotoOfferAccept").click();
+    await flush();
+    const expected = { action: "import", consent: true, provider: "facebook", source: "auth0",
+      noticeVersion: "2026-12-22-f1", scope: "web-leaderboard-poker-signed-in" };
+    assert.deepEqual(auth0.fetchCalls.filter(c => c.method === "POST").map(c => c.body), [expected]);
+    const later = await runOfferScenario({ ...config, declinedStored: true });
+    assert.equal(later.dialog.open, false);
+    await later.api.requestImport();
+    assert.deepEqual(later.fetchCalls.filter(c => c.method === "POST").map(c => c.body), [expected]);
+  }
 
   // 2. Accepting the Facebook offer dialog sends provider: "facebook" + f1 + EAA token and closes dialog.
   pendingWithFb.nodes.get("facebookPhotoOfferAccept").click();

@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { ANALYTICS_DISABLED_DEFAULTS, DIAGNOSTICS_COLLECTION, assertChannelIdentity, billingEnabled } from './configure-android.mjs';
+import { ANALYTICS_DISABLED_DEFAULTS, DIAGNOSTICS_COLLECTION, META_DISABLED, assertChannelIdentity, billingEnabled } from './configure-android.mjs';
 
 const ALLOWED_PROVIDERS = new Set([
   'androidx.core.content.FileProvider',
@@ -46,10 +46,18 @@ export function verifyMergedDiagnosticsManifest(manifest, channel, env = process
   }
 
   const metadata = [...manifest.matchAll(/<meta-data\b[^>]*>/g)].map(match => match[0]);
+  const facebook = /android:name="com\.facebook\.FacebookActivity"/.test(manifest);
+  if (/android:name="com\.facebook\.(?:sdk\.|FacebookActivity|CustomTab|internal\.)/.test(manifest) &&
+      (!facebook ||
+       /com\.facebook\.CustomTab|android:scheme="fbconnect"/.test(manifest) ||
+       !/<activity\b(?=[^>]*android:name="com\.facebook\.FacebookActivity")[^>]*android:exported="false"/.test(manifest))) {
+    throw new Error('Unexpected Facebook SDK configuration');
+  }
   const expectedEligibility = String(DIAGNOSTICS_COLLECTION[channel] === true);
   for (const [name, expectedValue] of [
     ['firebase_crashlytics_collection_enabled', 'false'],
     ...ANALYTICS_DISABLED_DEFAULTS.map(name => [name, 'false']),
+    ...(facebook ? META_DISABLED.map(name => ['com.facebook.sdk.' + name, 'false']) : []),
     ['poker_diagnostics_enabled', expectedEligibility],
   ]) {
     const entries = metadata.filter(tag => tag.includes(`android:name="${name}"`));
