@@ -4,15 +4,13 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { clone } from 'three/addons/utils/SkeletonUtils.js';
-import { Person, makeSkin } from './person.js';
 import { cardMaterials, Chips } from './props.js';
 import { Director } from './director.js';
 import { tickTweens } from './tween.js';
-import { createDuel } from './duel.js';
+import { createTable } from './table.js';
 import { Sound } from './sound.js';
-import { BENCH_SHOTS, seatEverybody, liven, Meter } from './bench.js';
-import { createHud } from './hud.js';
+import { CREW, seatEverybody, liven, Meter } from './crew.js';
+import { createHud6 } from './hud6.js';
 
 const query = new URLSearchParams(location.search);
 const note = document.getElementById('note');
@@ -24,10 +22,14 @@ const SHOTS = {
   gracz: { from: [-0.01, 1.33, 0.98], to: [-0.02, 0.91, -0.42], fov: 38, wide: 0.342 },
   karty: { from: [0, 0.965, 0.7], to: [0, 0.782, 0.41], fov: 25 },
   stol: { from: [-0.03, 1.42, 0.6], to: [-0.03, 0.76, -0.05], fov: 42, wide: 0.29 },
-  twarz: { from: [-0.19, 1.25, 0.0], to: [-0.27, 1.19, -0.8], fov: 28 }
+  caly: { from: [0, 1.72, 0.56], to: [0, 0.72, -0.34], fov: 66, wide: 0.72 },
+  p1: { from: [0.42, 1.3, 0.62], to: [-1.0, 0.96, 0.42], fov: 38, wide: 0.36 },
+  p2: { from: [0.3, 1.3, 0.72], to: [-1.05, 0.95, -0.36], fov: 38, wide: 0.36 },
+  p3: { from: [0.08, 1.3, 0.72], to: [-0.27, 0.96, -0.75], fov: 36, wide: 0.33 },
+  p4: { from: [-0.3, 1.3, 0.72], to: [1.05, 0.95, -0.36], fov: 38, wide: 0.36 },
+  p5: { from: [-0.42, 1.3, 0.62], to: [1.0, 0.96, 0.42], fov: 38, wide: 0.36 }
 };
-const bench = query.get('test') === '6';
-if (bench) Object.assign(SHOTS, BENCH_SHOTS);
+const bench = query.get('test') === '6'; // the same table without a game, for measuring a phone
 let quality = query.get('q') === 'low' ? 'low' : 'high';
 let shot = SHOTS[query.get('shot')] ? query.get('shot') : 'gracz';
 
@@ -36,6 +38,9 @@ renderer.toneMapping = THREE.NoToneMapping;
 renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
+// soft shadows without the dotted noise of the default filter: eight fixed samples
+THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment
+  .replace(/float phi = interleavedGradientNoise\( gl_FragCoord\.xy \) \* PI2;\s*shadow = \([\s\S]*?\) \* 0\.2;/, 'shadow = 0.; for ( int i = 0; i < 8; i ++ ) shadow += texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( i, 8, .6 ) * radius, shadowCoord.z ) ); shadow *= .125;');
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 12);
 const controls = new OrbitControls(camera, canvas);
@@ -48,18 +53,24 @@ controls.maxPolarAngle = 1.62;
 controls.minAzimuthAngle = -1.3;
 controls.maxAzimuthAngle = 1.3;
 
-// Lamp above the table: the only light computed live. Everything else is baked.
-const key = new THREE.SpotLight(new THREE.Color().setRGB(1, 0.79, 0.56), 105 / (4 * Math.PI), 0, THREE.MathUtils.degToRad(64), 0.5, 2);
-key.position.set(0, 1.81, 0);
-key.target.position.set(0, 0, 0);
-key.castShadow = true;
-key.shadow.mapSize.set(2048, 2048);
-key.shadow.camera.near = 0.3;
-key.shadow.camera.far = 3;
-key.shadow.radius = 5;
-key.shadow.bias = -0.0016;
-key.shadow.normalBias = 0.02;
-scene.add(key, key.target);
+// Three lamps above the table are the only lights computed live. Everything else is baked.
+const lamps = [0, -0.86, 0.86].map((x) => {
+  const l = new THREE.SpotLight(new THREE.Color().setRGB(1, 0.79, 0.56), 62 / (4 * Math.PI), 0, THREE.MathUtils.degToRad(66), 0.5, 2);
+  l.position.set(x, 1.89, 0);
+  l.target.position.set(x, 0, 0);
+  l.castShadow = true;
+  l.shadow.mapSize.set(1024, 1024);
+  l.shadow.camera.near = 0.3;
+  l.shadow.camera.far = 3;
+  l.shadow.radius = 2.8;
+  l.shadow.bias = -0.0016;
+  l.shadow.normalBias = 0.02;
+  l.shadow.autoUpdate = false; // one lamp per frame, see frame()
+  l.shadow.needsUpdate = true;
+  scene.add(l, l.target);
+  return l;
+});
+let turnOfLamp = 0;
 // soft light from the player's side, only while the own cards are looked at
 const fill = new THREE.PointLight(new THREE.Color().setRGB(1, 0.86, 0.7), 0, 1.4, 2);
 fill.position.set(0, 1.12, 0.86);
@@ -183,17 +194,16 @@ let people = null;
 let director = null;
 const sound = new Sound();
 let chips = null;
-let crowd = null;
+let hud = null;
 let meter = null;
 async function start() {
   manager.itemStart('scene');
   const gltf = new GLTFLoader(manager);
   const cfg = await (await fetch('assets/scene.json')).json();
-  const [env, room, man, lady] = await Promise.all([
+  const [env, room, ...crew] = await Promise.all([
     new HDRLoader(manager).loadAsync('assets/env.hdr'),
     gltf.loadAsync('assets/scene.glb'),
-    gltf.loadAsync(bench ? 'assets/lite/man.gltf' : 'assets/man.gltf'),
-    gltf.loadAsync(bench ? 'assets/lite/lady.gltf' : 'assets/lady.gltf')
+    ...CREW.map(([, n]) => gltf.loadAsync((n === 'man' ? 'assets/lite/' : 'assets/crew/') + n + '.gltf'))
   ]);
   env.mapping = THREE.EquirectangularReflectionMapping;
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -212,48 +222,10 @@ async function start() {
   for (const o of old) o.removeFromParent();
   scene.add(room.scene);
 
-  if (bench) {
-    crowd = seatEverybody(scene, { man, lady });
-    room.scene.traverse((o) => { if (o.isMesh && (o.name.startsWith('lamp') || (o.parent && o.parent.name.startsWith('lamp')))) o.visible = false; });
-    // one higher lamp so that every seat is lit in this test
-    key.position.y = 2.35; key.intensity *= 2.1; key.angle = 1.12; key.penumbra = 0.7;
-    manager.itemEnd('scene');
-    await allLoaded;
-    renderer.compile(scene, camera);
-    note.textContent = '';
-    return;
-  }
-  const dress = (root, clothes) => root.traverse((o) => {
-    if (!o.isMesh) return;
-    o.frustumCulled = false; o.castShadow = true; o.receiveShadow = true;
-    for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
-    o.material = makeSkin(o.material, o.morphTargetInfluences ? [0.24, 0.12, 0.08] : clothes);
-  });
-  dress(man.scene, [0.06, 0.05, 0.05]);
-  dress(lady.scene, [0.1, 0.09, 0.09]);
-  // your own body is the opponent's model without a head
-  const mine = clone(man.scene);
-  mine.traverse((o) => { if (o.morphTargetInfluences) o.visible = false; });
-  const sit = (root, clips, x, z, yaw, options) => {
-    const person = new Person(root, clips, options), place = new THREE.Group();
-    place.rotation.y = yaw;
-    place.position.set(x + Math.sin(yaw), 0, z + Math.cos(yaw)); // the chair stands one metre behind the centre of seat space
-    place.add(root);
-    scene.add(place);
-    place.updateMatrixWorld(true);
-    return person;
-  };
-  people = {
-    bot: sit(man.scene, man.animations, -0.37, -1.0, 0.16),
-    dealer: sit(lady.scene, lady.animations, 0.33, -0.905, -0.1, { home: (hand) => ({ L: hand(0.12, -0.53, 0.035, -0.385, 14, [24, 28, 32, 36]), R: hand(-0.12, -0.53, -0.04, -0.385, -14, [22, 26, 31, 36]) }) }),
-    you: sit(mine, man.animations, 0, 1.0, Math.PI)
-  };
-  people.dealer.lean = 0.06;
-  people.dealer.mood = { smile: 0.25, frown: 0, browUp: 0 };
-
+  people = seatEverybody(scene, Object.fromEntries(CREW.map(([, n], k) => [n, crew[k]])));
   chips = new Chips(tex);
   scene.add(chips);
-  director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
+  if (!bench) director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
   manager.itemEnd('scene');
   await allLoaded;
   renderer.compile(scene, camera);
@@ -262,28 +234,46 @@ async function start() {
 
 /** the picture is played first, then the numbers change; the message about an action comes before its movement */
 function startGame() {
-  let duel = null;
+  let table = null;
   const act = async (fn) => { hud.setBusy(true); try { await fn(); } finally { hud.setBusy(false); } };
-  const hud = createHud(document.getElementById('hud'), {
+  hud = createHud6(document.getElementById('hud'), {
     lang: query.get('lang') === 'en' ? 'en' : 'pl',
-    onAct: (a) => { act(() => duel.act(a)); },
-    onNext: () => { act(() => duel.next()); },
+    onAct: (a) => { act(() => table.act(a)); },
+    onNext: () => { act(() => table.next()); },
     onPeek: () => { director.look(); }
   });
-  const early = new Set(['hand', 'think', 'action', 'rebuy']);
-  duel = createDuel({
+  const early = new Set(['hand', 'think', 'action', 'rebuy', 'turn']);
+  table = createTable({
     emit: async (e) => {
-      if (e.type === 'turn') { hud.setBusy(false); hud.handle(e); return; }
+      yourTurn = e.type === 'end' || (e.type === 'turn' && e.who === 'you');
+      if (e.type === 'turn' && yourTurn) hud.setBusy(false);
       if (early.has(e.type)) hud.handle(e);
       await director.play(e);
       if (!early.has(e.type)) hud.handle(e);
     }
   });
-  window.__real.duel = { legal: () => duel.legal(), hud };
-  duel.start().catch(() => { note.textContent = 'Nie udało się rozpocząć gry. Odśwież stronę.'; });
+  window.__real.table = { legal: () => table.legal(), hud };
+  table.start().catch(() => { note.textContent = 'Nie udało się rozpocząć gry. Odśwież stronę.'; });
 }
 
+/** name plates follow the heads */
+const spot = new THREE.Vector3();
+function plates() {
+  if (!hud) return;
+  const w = innerWidth, h = innerHeight, close = shot === 'karty';
+  for (const [id] of CREW) {
+    if (id === 'dealer') continue;
+    people[id].bones.head.getWorldPosition(spot);
+    spot.y += 0.33;
+    spot.project(camera);
+    const x = (spot.x * 0.5 + 0.5) * w, y = (0.5 - spot.y * 0.5) * h;
+    hud.plate(id, Math.min(w - 52, Math.max(52, x)), Math.max(74, y), !close && spot.z < 1 && x > -30 && x < w + 30 && y < h * 0.62);
+  }
+}
+
+let yourTurn = false;
 let auto = true;
+const still = query.get('still') === '1';
 controls.addEventListener('start', () => { auto = false; document.body.classList.add('free-camera'); });
 let last = 0;
 let cpu = 0;
@@ -301,16 +291,9 @@ function step(dt) {
   }
   controls.update();
   tickTweens(dt);
-  if (director) {
-    director.tick(time);
-    people.bot.update(time, dt);
-    people.dealer.update(time, dt);
-    people.you.update(time, dt);
-  }
-  if (crowd) {
-    liven(crowd, time, camera);
-    for (const p of crowd) p.update(time, dt);
-  }
+  if (director) director.tick(time);
+  else if (people) liven(Object.values(people), time, camera);
+  if (people) for (const p of Object.values(people)) p.update(time, dt);
   finish.uniforms.time.value = time;
 }
 function frame(dt) {
@@ -318,6 +301,9 @@ function frame(dt) {
   step(dt);
   cpu = performance.now() - begin;
   finish.uniforms.tDepth.value = target.depthTexture;
+  // shadows of one lamp per frame: three lamps for the price of one
+  if (still) for (const l of lamps) l.shadow.needsUpdate = true;
+  else lamps[turnOfLamp = (turnOfLamp + 1) % lamps.length].shadow.needsUpdate = true;
   renderer.setRenderTarget(target);
   renderer.render(scene, camera);
   drawn = { triangles: renderer.info.render.triangles };
@@ -326,11 +312,14 @@ function frame(dt) {
   bloom.render(renderer, null, target, dt, false);
   finish.render(renderer, null, target);
   renderer.autoClear = true;
+  plates();
 }
 function loop(now) {
   requestAnimationFrame(loop);
   if (document.hidden) return;
   const gap = now - last;
+  // while the table waits for you, 30 pictures a second are enough and the phone stays cool
+  if (yourTurn && move.t >= 1 && auto && gap < 30) return;
   frame(Math.min(0.05, Math.max(0, gap / 1000)));
   last = now;
   if (meter && gap < 1000) meter.frame(gap, cpu, drawn);
@@ -349,15 +338,13 @@ document.getElementById('quality').addEventListener('click', (e) => {
   quality = quality === 'high' ? 'low' : 'high';
   e.currentTarget.textContent = quality === 'high' ? 'HD' : 'SD';
   finish.uniforms.blur.value = quality === 'high' ? 1 : 0;
-  key.shadow.mapSize.setScalar(quality === 'high' ? 2048 : 1024);
-  if (key.shadow.map) { key.shadow.map.dispose(); key.shadow.map = null; }
+  for (const l of lamps) { l.shadow.mapSize.setScalar(quality === 'high' ? 1024 : 512); if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null; } l.shadow.needsUpdate = true; }
   resize();
 });
 addEventListener('resize', resize);
 resize();
 go(shot, true);
 start().then(async () => {
-  const still = query.get('still') === '1';
   window.__real = {
     // steps the picture without waiting for real time (used by checks)
     run: (seconds, fps = 12, draw = true) => { const n = Math.max(1, Math.round(seconds * fps)); return (async () => { for (let i = 0; i < n; i += 1) { if (draw && i === n - 1) frame(1 / fps); else step(1 / fps); await null; await null; await null; await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }); } })(); },
@@ -369,7 +356,7 @@ start().then(async () => {
     const panel = document.getElementById('bench');
     panel.hidden = false;
     go('caly', true);
-    window.__real.meter = meter = new Meter(panel, (level) => { quality = level === 0 ? 'high' : 'low'; finish.uniforms.blur.value = level === 2 ? 0 : 1; resize(); go(['caly', 'lewa', 'prawa'][level]); });
+    window.__real.meter = meter = new Meter(panel, (level) => { quality = level === 0 ? 'high' : 'low'; finish.uniforms.blur.value = level === 2 ? 0 : 1; resize(); go(['caly', 'p2', 'p4'][level]); });
     return;
   }
   const door = document.getElementById('sit');

@@ -13,6 +13,8 @@ export function makeSkin(source, wrap) {
       'reflectedLight.directDiffuse += irradiance * diffuseBRDF * ( 1.0 - F );',
       'vec3 softIrradiance = clamp( ( vec3( dot( geometryNormal, directLight.direction ) ) + wrap ) / ( 1. + wrap ), 0., 1. ) * directLight.color;\n\treflectedLight.directDiffuse += softIrradiance * diffuseBRDF * ( 1.0 - F );'
     );
+    // hair does not get the pale sheen of skin
+    if (wrap[0] > 0.2) s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n float skinLike = smoothstep(.03, .10, dot(diffuseColor.rgb, vec3(.3333))); material.sheenColor *= skinLike; material.specularColor *= mix(.3, 1., skinLike); material.specularColorBlended *= mix(.3, 1., skinLike);');
     if (!direct.includes('softIrradiance')) return;
     s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_pars_fragment>', 'uniform vec3 wrap;\n' + direct);
   };
@@ -216,7 +218,7 @@ export class Person {
     if (head) {
       const d = this.look.clone().sub(this.rootPos(head, V())), k = 1 - Math.exp(-dt * 5);
       this.yaw += (THREE.MathUtils.clamp(Math.atan2(d.x, d.z), -0.8, 0.8) * 0.85 - this.yaw) * k;
-      this.pitch += (THREE.MathUtils.clamp(-Math.atan2(d.y - 0.1, Math.hypot(d.x, d.z)), -0.3, 0.62) * 0.8 - lean - this.pitch) * k;
+      this.pitch += (THREE.MathUtils.clamp(-Math.atan2(d.y - 0.1, Math.hypot(d.x, d.z)), -0.3, 0.52) * 0.8 - lean - this.pitch) * k;
       this.turn('chest', Y, this.yaw * 0.12);
       this.turn('head', Y, this.yaw * 0.88 + this.sway * 0.8 + noise(t, 3 + this.seed) * 0.018);
       this.turn('head', V(Math.cos(this.yaw), 0, -Math.sin(this.yaw)), this.pitch + noise(t, 7 + this.seed) * 0.014);
@@ -228,7 +230,8 @@ export class Person {
       const f = 1 - Math.exp(-dt * 4), m = this.head.morphTargetInfluences, names = this.head.morphTargetDictionary || {};
       for (const n of Object.keys(this.face)) { this.face[n] += (this.mood[n] - this.face[n]) * f; if (names[n] !== undefined) m[names[n]] = this.face[n]; }
       if (names.talk !== undefined) m[names.talk] = t < this.talkUntil ? 0.35 + 0.65 * Math.abs(Math.sin(t * 13) * Math.sin(t * 7.3 + 1)) : m[names.talk] * 0.7;
-      m[names.blink === undefined ? 0 : names.blink] = this.blink(t);
+      // looking down lowers the eyelids a little
+      m[names.blink === undefined ? 0 : names.blink] = Math.max(this.blink(t), THREE.MathUtils.clamp((this.pitch + lean - 0.12) * 1.1, 0, 0.42));
     }
   }
 }

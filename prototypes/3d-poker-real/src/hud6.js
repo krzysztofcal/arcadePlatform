@@ -1,10 +1,4 @@
-export const NAMES = {
-  p1: 'Nina',
-  p2: 'Marek',
-  p3: 'Halina',
-  p4: 'Leon',
-  p5: 'Ruta'
-};
+export const NAMES = { p1: 'Halina', p2: 'Leon', p3: 'Marek', p4: 'Ruta', p5: 'Kai' };
 
 const OPPONENTS = ['p1', 'p2', 'p3', 'p4', 'p5'];
 const ALL_SEATS = ['you', ...OPPONENTS];

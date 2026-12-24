@@ -202,7 +202,11 @@ export function createTable({
       const amount = Number(pot?.amount ?? 0);
       const potWinners = Array.isArray(pot?.winners) ? pot.winners.slice() : [];
       const shares = computePotShares(amount, potWinners);
-      pots.push({ amount, winners: potWinners, shares });
+      const last = pots[pots.length - 1];
+      if (last && last.winners.join() === potWinners.join()) {
+        last.amount += amount;
+        for (const id of potWinners) last.shares[id] += shares[id];
+      } else pots.push({ amount, winners: potWinners, shares });
       for (const [id, won] of Object.entries(shares)) {
         amounts[id] = (amounts[id] || 0) + won;
       }

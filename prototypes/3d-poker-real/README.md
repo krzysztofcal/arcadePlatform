@@ -1,14 +1,16 @@
-# Arcade Poker 3D: heads-up duel (prototype, do not merge)
+# Arcade Poker 3D: table for six (prototype, do not merge)
 
-A playable heads-up hand against one photorealistic opponent, rendered live in the browser with a free camera.
-The rules, legal actions, hand ranking and the bot come from the real poker engine (`ws-server/poker`), the same way as offline poker. Play chips exist only in memory: no account, no CH, no network.
+You and five photorealistic bots at one table, with a croupier, rendered live in the browser with a free camera.
+Rules, legal actions, side pots, hand ranking and the bots come from the real poker engine (`ws-server/poker`), the same way as offline poker. Play chips exist only in memory: no account, no CH, no network.
 
-- `src/duel.js`: game (real engine), `src/hud.js`: buttons, `src/director.js`: turns game events into movement, `src/person.js`: skeleton, arm IK, face, `src/props.js`: bending cards and chips. `duel.check.mjs` plays 2,000 hands.
-- `src/`: page code. Build: `THREE_DIR=<three package> node prototypes/3d-poker-real/build.mjs` (three.js 0.188.0, MIT).
-- `recipe/`: Blender scripts used on Google Colab: `man_src.py` joins the head and body models and projects the reference photos, `rig3_src.py` adds the skeleton, blink and seated pose, `scene_src.py` builds the table and room and `out_src.py` bakes the light.
-- The player is an invented, computer generated person. The 3D shapes come from Pixal3D / TRELLIS.2 (MIT) through ComfyUI.
+- `src/table.js`: game (real engine), `src/hud6.js`: buttons and name plates, `src/director.js`: turns game events into movement, `src/person.js`: skeleton, arm IK, face, `src/crew.js`: who sits where, `src/props.js`: bending cards and chips. `table.check.mjs` plays 2,000 hands.
+- Build: `THREE_DIR=<three package> node prototypes/3d-poker-real/build.mjs` (three.js 0.188.0, MIT).
+- `?test=6` shows the same table without a game and measures the frame rate of a phone.
+- All people are invented and computer generated. The 3D shapes come from Pixal3D / TRELLIS.2 (MIT) through ComfyUI.
+- `recipe/crew/`: how a person is made on a free Colab machine. `two.sh <name>` runs everything: `head2_src.py` fits the photo to the scan with 478 face landmarks (MediaPipe, Apache 2.0) and makes a light head with one clean face texture, `head2b_src.py` joins the head with the neck of the body, `rigp2_src.py` adds skeleton, blink, mouth and the seated pose. `scene6_src.py` and `out6_src.py` build the room and bake its light.
 - Table and room materials: Poly Haven (CC0): scuba_suede, brown_leather, sapele_veneer, herringbone_parquet.
-- Only the lamp above the table is computed live; all other light is baked into textures.
+- Only the three lamps above the table are computed live (one shadow map is refreshed per frame); all other light is baked into textures.
+- While the table waits for you, the picture is drawn 30 times a second to keep the phone cool.
 - Playing cards: court cards from the CC0 "English pattern playing cards deck" by Dmitry Fomin (Wikimedia Commons); number cards drawn here.
-- The opponent's face and gaze never depend on hidden cards; those stay inside `duel.js` until the showdown.
+- Faces and gaze never depend on hidden cards; those stay inside `table.js` until the showdown.
 - Sounds: `src/sound.js`. Cards and chips are the cues of the real game (Kenney Casino Audio, CC0, licence in `assets/snd/`); knock, card flex, cloth and room tone are generated.
