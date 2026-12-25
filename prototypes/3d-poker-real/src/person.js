@@ -3,9 +3,9 @@ import { tween, ease } from './tween.js';
 
 /** Skin: light wraps around the form and turns red at the edge of the shadow, like real skin. */
 export function makeSkin(source, wrap) {
-  const m = new THREE.MeshPhysicalMaterial({
+  const m = new THREE.MeshStandardMaterial({
     map: source.map, normalMap: source.normalMap, normalScale: source.normalScale, roughnessMap: source.roughnessMap,
-    roughness: 1, metalness: 0, specularIntensity: 0.55, sheen: 0.18, sheenRoughness: 0.55, sheenColor: new THREE.Color(0.9, 0.72, 0.6)
+    roughness: 1, metalness: 0, envMapIntensity: 1.7
   });
   m.onBeforeCompile = (s) => {
     s.uniforms.wrap = { value: new THREE.Vector3(...wrap) };
@@ -13,8 +13,8 @@ export function makeSkin(source, wrap) {
       'reflectedLight.directDiffuse += irradiance * diffuseBRDF * ( 1.0 - F );',
       'vec3 softIrradiance = clamp( ( vec3( dot( geometryNormal, directLight.direction ) ) + wrap ) / ( 1. + wrap ), 0., 1. ) * directLight.color;\n\treflectedLight.directDiffuse += softIrradiance * diffuseBRDF * ( 1.0 - F );'
     );
-    // hair does not get the pale sheen of skin
-    if (wrap[0] > 0.2) s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n float skinLike = smoothstep(.03, .10, dot(diffuseColor.rgb, vec3(.3333))); material.sheenColor *= skinLike; material.specularColor *= mix(.3, 1., skinLike); material.specularColorBlended *= mix(.3, 1., skinLike);');
+    // skin shines less than plastic, dark hair even less
+    s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n float shine = ' + (wrap[0] > 0.2 ? 'mix(.2, .55, smoothstep(.03, .10, dot(diffuseColor.rgb, vec3(.3333))))' : '.55') + '; material.roughness = max( material.roughness, .34 ); material.specularColor *= shine; material.specularColorBlended *= shine;');
     if (!direct.includes('softIrradiance')) return;
     s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_pars_fragment>', 'uniform vec3 wrap;\n' + direct);
   };

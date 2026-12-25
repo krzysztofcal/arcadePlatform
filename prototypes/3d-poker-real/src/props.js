@@ -72,10 +72,10 @@ export class Card extends THREE.Group {
   }
 }
 export function cardMaterials(tex) {
-  const base = { roughness: 0.42, clearcoat: 0.22, clearcoatRoughness: 0.3 };
+  const base = { roughness: 0.4 };
   return {
-    face: roundCorners(new THREE.MeshPhysicalMaterial({ ...base, map: tex('deck.webp', true) })),
-    back: roundCorners(new THREE.MeshPhysicalMaterial({ ...base, map: tex('back.webp', true) }))
+    face: roundCorners(new THREE.MeshStandardMaterial({ ...base, map: tex('deck.webp', true) })),
+    back: roundCorners(new THREE.MeshStandardMaterial({ ...base, map: tex('back.webp', true) }))
   };
 }
 

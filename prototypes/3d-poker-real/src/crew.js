@@ -4,11 +4,11 @@ import { Person, makeSkin } from './person.js';
 
 /** Everybody at the table: id in the game, model, place of the chair (x, z) and turn. Seats go clockwise from your left. */
 export const CREW = [
-  ['p1', 'grandma', -1.375, 0.53, 2.18], ['p2', 'student', -1.44, -0.57, 0.96], ['p3', 'man', -0.37, -1.0, 0.16],
-  ['p4', 'red', 1.44, -0.57, -0.96], ['p5', 'kai', 1.375, 0.53, -2.18], ['dealer', 'vegas', 0.33, -0.905, -0.1]
+  ['p1', 'grandma', -1.375, 0.53, 2.18], ['p2', 'student', -1.44, -0.57, 0.96], ['p3', 'marek', -0.37, -1.0, 0.16],
+  ['p4', 'red', 1.44, -0.57, -0.96], ['p5', 'young', 1.375, 0.53, -2.18], ['dealer', 'vegas', 0.33, -0.905, -0.1]
 ];
 // The pictures of some people had heads too large for their bodies. [body size, head size, height of the neck above the floor]
-const FIT = { vegas: [1.1, 0.8, 1.1], red: [1.17, 0.84, 1.12], grandma: [1.13, 0.87, 1.09], kai: [1.04, 0.93, 1.12] };
+const FIT = { vegas: [1.1, 0.8, 1.1], red: [1.17, 0.84, 1.12], grandma: [1.13, 0.87, 1.09], young: [1.06, 0.92, 1.12] };
 /** corrects the proportions without changing where the person sits */
 function proportions(scene, name) {
   const fit = FIT[name], root = new THREE.Group();
@@ -38,7 +38,7 @@ export function seatEverybody(scene, models) {
       if (mine) { if (head) o.visible = false; return; }
       o.castShadow = o.receiveShadow = true;
       for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
-      o.material = makeSkin(o.material, head ? [0.24, 0.12, 0.08] : [0.07, 0.06, 0.06]);
+      o.material = makeSkin(o.material, head ? [0.3, 0.22, 0.18] : [0.07, 0.06, 0.06]);
     });
     const person = new Person(root, model.animations, id === 'dealer' ? { home: DEALER_HANDS } : {});
     if (!mine && FIT[model.name]) person.bones.head.scale.setScalar(FIT[model.name][1]); // after the first pose, which resets it
@@ -51,7 +51,7 @@ export function seatEverybody(scene, models) {
     // a fixed sphere around the person: whoever is outside the picture (or the light of a lamp) is not drawn
     root.traverse((o) => { if (o.isSkinnedMesh) o.boundingSphere = new THREE.Sphere(o.worldToLocal(new THREE.Vector3(x + Math.sin(yaw) * 0.2, 0.95, z + Math.cos(yaw) * 0.2)), 0.85 / o.getWorldScale(new THREE.Vector3()).x); });
   };
-  add('you', models.man, 0, 1.0, Math.PI, true);
+  add('you', models.marek, 0, 1.0, Math.PI, true);
   for (const [id, name, x, z, yaw] of CREW) add(id, { ...models[name], name }, x, z, yaw);
   people.dealer.lean = 0.06;
   people.dealer.mood = { smile: 0.25, frown: 0, browUp: 0 };
@@ -71,10 +71,10 @@ export function liven(people, time, camera) {
   });
 }
 
-/** three rounds of eight seconds: HD, SD and SD without blur; the text is what the OWNER sends back */
+/** two rounds of eight seconds, light mode and HD; the text is what the OWNER sends back */
 export class Meter {
   constructor(panel, setLevel) {
-    this.panel = panel; this.setLevel = setLevel; this.levels = ['HD', 'SD', 'SD bez rozmycia']; this.results = []; this.round = -1; this.wait = 0; this.next();
+    this.panel = panel; this.setLevel = setLevel; this.levels = ['Eko', 'HD']; this.results = []; this.round = -1; this.wait = 0; this.next();
   }
 
   next() { this.round += 1; this.frames = []; this.cpu = 0; this.time = 0; if (this.round < this.levels.length) this.setLevel(this.round); }

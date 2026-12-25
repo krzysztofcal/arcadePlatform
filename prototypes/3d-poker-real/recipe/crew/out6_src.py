@@ -20,8 +20,9 @@ if "bake" in MODE:
     ALL = dict(final); SZ = {"room": int(os.environ.get("RS", 2048)), "table": 1024, "props": 1024, "lamp": 512}; import numpy as np; scale = {}
     S.cycles.samples = int(os.environ.get("BS", 512)); S.render.bake.margin = 6; S.render.bake.use_pass_color = False
     for g, o in final.items():
+        if os.environ.get("ONLY", g) != g: continue
         bpy.ops.object.select_all(action="DESELECT"); o.select_set(True); bpy.context.view_layer.objects.active = o; tot = 0
-        for tag, d, i, key in (("ind", False, True, True), ("dir", True, False, False)):
+        for tag, d, i, key in (("ind", False, True, True), ("dir", True, False, g == "room")):  # walls and floor take all light from the picture
             im = bpy.data.images.new(f"{g}_{tag}", SZ[g], SZ[g], float_buffer=True)
             for sl in o.material_slots:
                 nt = sl.material.node_tree; n = nt.nodes.get("BK") or nt.nodes.new("ShaderNodeTexImage"); n.name = "BK"; n.image = im; nt.nodes.active = n

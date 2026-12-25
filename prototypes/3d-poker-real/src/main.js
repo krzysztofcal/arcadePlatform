@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { cardMaterials, Chips } from './props.js';
 import { Director } from './director.js';
@@ -23,70 +22,18 @@ const SHOTS = {
   karty: { from: [0, 0.965, 0.7], to: [0, 0.782, 0.41], fov: 25 },
   stol: { from: [-0.03, 1.42, 0.6], to: [-0.03, 0.76, -0.05], fov: 42, wide: 0.29 },
   caly: { from: [0, 1.72, 0.56], to: [0, 0.72, -0.34], fov: 66, wide: 0.72 },
-  p1: { from: [0.42, 1.3, 0.62], to: [-1.0, 0.96, 0.42], fov: 38, wide: 0.36 },
+  p1: { from: [0.12, 1.36, 0.46], to: [-1.05, 0.98, 0.4], fov: 40, wide: 0.42 },
   p2: { from: [0.3, 1.3, 0.72], to: [-1.05, 0.95, -0.36], fov: 38, wide: 0.36 },
   p3: { from: [0.08, 1.3, 0.72], to: [-0.27, 0.96, -0.75], fov: 36, wide: 0.33 },
   p4: { from: [-0.3, 1.3, 0.72], to: [1.05, 0.95, -0.36], fov: 38, wide: 0.36 },
-  p5: { from: [-0.42, 1.3, 0.62], to: [1.0, 0.96, 0.42], fov: 38, wide: 0.36 }
+  p5: { from: [-0.12, 1.36, 0.46], to: [1.05, 0.98, 0.4], fov: 40, wide: 0.42 }
 };
 const bench = query.get('test') === '6'; // the same table without a game, for measuring a phone
-let quality = query.get('q') === 'low' ? 'low' : 'high';
+let quality = query.get('q') === 'hd' ? 'high' : 'low'; // the light mode is the default: it keeps the phone cool
 let shot = SHOTS[query.get('shot')] ? query.get('shot') : 'gracz';
 
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-renderer.toneMapping = THREE.NoToneMapping;
-renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFShadowMap;
-// soft shadows without the dotted noise of the default filter: eight fixed samples
-THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment
-  .replace(/float phi = interleavedGradientNoise\( gl_FragCoord\.xy \) \* PI2;\s*shadow = \([\s\S]*?\) \* 0\.2;/, 'shadow = 0.; for ( int i = 0; i < 8; i ++ ) shadow += texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( i, 8, .6 ) * radius, shadowCoord.z ) ); shadow *= .125;');
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 12);
-const controls = new OrbitControls(camera, canvas);
-controls.enableDamping = true;
-controls.enablePan = false;
-controls.minDistance = 0.35;
-controls.maxDistance = 2.4;
-controls.minPolarAngle = 0.5;
-controls.maxPolarAngle = 1.62;
-controls.minAzimuthAngle = -1.3;
-controls.maxAzimuthAngle = 1.3;
-
-// Three lamps above the table are the only lights computed live. Everything else is baked.
-const lamps = [0, -0.86, 0.86].map((x) => {
-  const l = new THREE.SpotLight(new THREE.Color().setRGB(1, 0.79, 0.56), 62 / (4 * Math.PI), 0, THREE.MathUtils.degToRad(66), 0.5, 2);
-  l.position.set(x, 1.89, 0);
-  l.target.position.set(x, 0, 0);
-  l.castShadow = true;
-  l.shadow.mapSize.set(1024, 1024);
-  l.shadow.camera.near = 0.3;
-  l.shadow.camera.far = 3;
-  l.shadow.radius = 2.8;
-  l.shadow.bias = -0.0016;
-  l.shadow.normalBias = 0.02;
-  l.shadow.autoUpdate = false; // one lamp per frame, see frame()
-  l.shadow.needsUpdate = true;
-  scene.add(l, l.target);
-  return l;
-});
-let turnOfLamp = 0;
-// soft light from the player's side, only while the own cards are looked at
-const fill = new THREE.PointLight(new THREE.Color().setRGB(1, 0.86, 0.7), 0, 1.4, 2);
-fill.position.set(0, 1.12, 0.86);
-scene.add(fill);
-
-// ---- final image: depth of field, bloom, film curve, grain ----
-const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(4, 4) });
-const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.07, 0.55, 2.2);
-const finish = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, tDepth: { value: null }, size: { value: new THREE.Vector2() }, near: { value: 0.05 }, far: { value: 12 }, focus: { value: 1.6 }, blur: { value: 1 }, time: { value: 0 }, exposure: { value: 1.32 } },
-  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
-  fragmentShader: `
-    #include <common>
-    varying vec2 vUv; uniform sampler2D tDiffuse, tDepth; uniform vec2 size; uniform float near, far, focus, blur, time, exposure;
-    float dist(vec2 p){ float z = texture2D(tDepth, p).x; return near * far / (far - z * (far - near)); }
-    float coc(float d){ return clamp(abs(1. / focus - 1. / d) * .62 - .12, 0., 1.); }
+// the film curve (AgX, a little more contrast); used by every material in the light mode and by the last pass in HD
+const FILM = `
     vec3 agxContrast(vec3 x){ vec3 a = x * x, b = a * a; return 15.5 * b * a - 40.14 * b * x + 31.96 * b - 6.868 * a * x + .4298 * a + .1191 * x - .00232; }
     vec3 agx(vec3 c){
       c = mat3(.6274, .0691, .0164, .3293, .9195, .0880, .0433, .0113, .8956) * c;
@@ -99,10 +46,59 @@ const finish = new ShaderPass({
       c = mat3(1.6605, -.1246, -.0182, -.5876, 1.1329, -.1006, -.0728, -.0083, 1.1187) * c;
       return clamp(c, 0., 1.);
     }
+`;
+THREE.ShaderChunk.tonemapping_pars_fragment = THREE.ShaderChunk.tonemapping_pars_fragment.replace('vec3 CustomToneMapping( vec3 color ) { return color; }', FILM + 'vec3 CustomToneMapping( vec3 color ) { return agx( color * toneMappingExposure ); }');
+const EXPOSURE = 1.32;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+renderer.toneMapping = THREE.CustomToneMapping;
+renderer.toneMappingExposure = EXPOSURE;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+// soft shadows without the dotted noise of the default filter: five fixed samples
+THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fragment
+  .replace(/float phi = interleavedGradientNoise\( gl_FragCoord\.xy \) \* PI2;\s*shadow = \([\s\S]*?\) \* 0\.2;/, 'shadow = 0.; for ( int i = 0; i < 5; i ++ ) shadow += texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( i, 5, .6 ) * radius, shadowCoord.z ) ); shadow *= .2;');
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 12);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.enablePan = false;
+controls.minDistance = 0.35;
+controls.maxDistance = 2.4;
+controls.minPolarAngle = 0.5;
+controls.maxPolarAngle = 1.62;
+controls.minAzimuthAngle = -1.3;
+controls.maxAzimuthAngle = 1.3;
+
+// One live light above the middle of the table stands for the three lamps. Walls, floor and all soft light are baked.
+const key = new THREE.SpotLight(new THREE.Color().setRGB(1, 0.82, 0.64), 17, 0, THREE.MathUtils.degToRad(66), 0.3, 2);
+key.position.set(0, 2.62, 0.12);
+key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.near = 0.6;
+key.shadow.camera.far = 3.6;
+key.shadow.radius = 2.2;
+key.shadow.bias = -0.0016;
+key.shadow.normalBias = 0.02;
+key.shadow.autoUpdate = false; // see frame()
+key.shadow.needsUpdate = true;
+scene.add(key, key.target);
+let sinceShadow = 0;
+
+// ---- HD only: depth of field, film curve, grain ----
+const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, depthTexture: new THREE.DepthTexture(4, 4) });
+const finish = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, tDepth: { value: null }, size: { value: new THREE.Vector2() }, near: { value: 0.05 }, far: { value: 12 }, focus: { value: 1.6 }, blur: { value: 1 }, time: { value: 0 }, exposure: { value: 1.32 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
+  fragmentShader: `
+    #include <common>
+    varying vec2 vUv; uniform sampler2D tDiffuse, tDepth; uniform vec2 size; uniform float near, far, focus, blur, time, exposure;
+    float dist(vec2 p){ float z = texture2D(tDepth, p).x; return near * far / (far - z * (far - near)); }
+    float coc(float d){ return clamp(abs(1. / focus - 1. / d) * .62 - .12, 0., 1.); }
+    ${FILM}
     void main(){
       float d = dist(vUv), r = coc(d) * blur * size.y * .016; vec3 c = texture2D(tDiffuse, vUv).rgb; float w = 1.;
       float a0 = rand(gl_FragCoord.xy) * 1.3;
-      if (blur > 0.) for (int i = 1; i <= TAPS; i++) {
+      for (int i = 1; i <= TAPS; i++) {
         float f = sqrt(float(i) / float(TAPS)), a = a0 + float(i) * 2.39996; float R = max(r, blur * size.y * .010) * f; vec2 q = vUv + vec2(cos(a), sin(a)) * R / size;
         float dq = dist(q), k = coc(dq) * blur * size.y * .016; float m = dq > d - .03 ? min(k, r) : k; m = smoothstep(R - 1., R + .5, m); c += min(texture2D(tDiffuse, q).rgb, vec3(6.)) * m; w += m;
       }
@@ -113,13 +109,13 @@ const finish = new ShaderPass({
   defines: { TAPS: 18 }
 });
 finish.renderToScreen = true;
+finish.material.toneMapped = false; // it brings its own film curve
 
 function resize() {
-  const w = innerWidth, h = innerHeight, dpr = Math.min(devicePixelRatio || 1, quality === 'high' ? 1.6 : 1.2);
+  const w = innerWidth, h = innerHeight, dpr = Math.min(devicePixelRatio || 1, quality === 'high' ? 1.8 : 1.5);
   renderer.setPixelRatio(dpr);
   renderer.setSize(w, h, false);
-  bloom.setSize(w * dpr, h * dpr);
-  target.setSize(Math.round(w * dpr), Math.round(h * dpr));
+  if (quality === 'high') target.setSize(Math.round(w * dpr), Math.round(h * dpr));
   finish.uniforms.size.value.set(w * dpr, h * dpr);
   camera.aspect = w / h;
   applyFov();
@@ -157,15 +153,15 @@ const tex = (file, srgb, repeat) => {
   return t;
 };
 const rgb = (r, g, b) => new THREE.Color().setRGB(r, g, b);
-const scan = (name, repeat, tint, extra) => new THREE.MeshPhysicalMaterial({ map: tex(name + '_diff.webp', true, repeat), normalMap: tex(name + '_nor.webp', false, repeat), roughnessMap: extra && extra.roughness ? null : tex(name + '_rough.webp', false, repeat), color: rgb(...tint), ...extra });
+const scan = (name, repeat, tint, extra) => new THREE.MeshStandardMaterial({ map: tex(name + '_diff.webp', true, repeat), normalMap: tex(name + '_nor.webp', false, repeat), roughnessMap: extra && extra.roughness ? null : tex(name + '_rough.webp', false, repeat), color: rgb(...tint), ...extra });
 function materials(cfg) {
   const m = cfg.materials;
   return {
-    felt: scan('scuba_suede', m.felt.scale, m.felt.tint, { roughness: 0.95, sheen: 0.12, sheenRoughness: 0.5, normalScale: new THREE.Vector2(1.6, 1.6) }),
+    felt: new THREE.MeshLambertMaterial({ map: tex('scuba_suede_diff.webp', true, m.felt.scale), normalMap: tex('scuba_suede_nor.webp', false, m.felt.scale), normalScale: new THREE.Vector2(1.6, 1.6), color: rgb(0.045, 0.25, 0.12) }),
     leather: scan('brown_leather', m.leather.scale, m.leather.tint, { normalScale: new THREE.Vector2(1.5, 1.5) }),
-    wood: scan('sapele_veneer', m.wood.scale, m.wood.tint, { roughness: 0.32, clearcoat: 0.35, clearcoatRoughness: 0.12 }),
-    wall: scan('sapele_veneer', m.wall.scale, m.wall.tint, { roughness: 0.45, clearcoat: 0.15, clearcoatRoughness: 0.12 }),
-    floor: scan('herringbone_parquet', m.floor.scale, m.floor.tint),
+    wood: scan('sapele_veneer', m.wood.scale, m.wood.tint, { roughness: 0.28 }),
+    wall: new THREE.MeshBasicMaterial({ map: tex('sapele_veneer_diff.webp', true, m.wall.scale), color: rgb(...m.wall.tint) }),
+    floor: new THREE.MeshBasicMaterial({ map: tex('herringbone_parquet_diff.webp', true, m.floor.scale), color: rgb(...m.floor.tint) }),
     brass: new THREE.MeshStandardMaterial({ color: rgb(0.78, 0.53, 0.24), metalness: 1, roughness: 0.24 }),
     lampin: new THREE.MeshStandardMaterial({ color: rgb(0.9, 0.85, 0.75), roughness: 0.5, side: THREE.DoubleSide }),
     bulb: new THREE.MeshBasicMaterial({ color: rgb(30, 21.6, 12.6) }),
@@ -178,10 +174,11 @@ function materials(cfg) {
 }
 /** baked light replaces the diffuse part of the environment; reflections fade where the baked light is dark */
 function baked(material, map, scale) {
-  if (material.isMeshBasicMaterial) return material;
+  if (material.isMeshBasicMaterial && !material.map) return material;
   const m = material.clone();
   m.lightMap = map;
   m.lightMapIntensity = scale * Math.PI;
+  if (m.isMeshBasicMaterial) return m;
   m.onBeforeCompile = (s) => {
     s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_maps>', THREE.ShaderChunk.lights_fragment_maps
       .replace('irradiance += getIBLIrradiance( geometryNormal );', '')
@@ -203,7 +200,7 @@ async function start() {
   const [env, room, ...crew] = await Promise.all([
     new HDRLoader(manager).loadAsync('assets/env.hdr'),
     gltf.loadAsync('assets/scene.glb'),
-    ...CREW.map(([, n]) => gltf.loadAsync((n === 'man' ? 'assets/lite/' : 'assets/crew/') + n + '.gltf'))
+    ...CREW.map(([, n]) => gltf.loadAsync('assets/crew/' + n + '.gltf'))
   ]);
   env.mapping = THREE.EquirectangularReflectionMapping;
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -246,6 +243,7 @@ function startGame() {
   table = createTable({
     emit: async (e) => {
       yourTurn = e.type === 'end' || (e.type === 'turn' && e.who === 'you');
+      waiting = performance.now();
       if (e.type === 'turn' && yourTurn) hud.setBusy(false);
       if (early.has(e.type)) hud.handle(e);
       await director.play(e);
@@ -278,11 +276,15 @@ controls.addEventListener('start', () => { auto = false; document.body.classList
 let last = 0;
 let touching = false;
 let touched = 0;
+let waiting = 0;
 controls.addEventListener('start', () => { touching = true; });
 controls.addEventListener('end', () => { touching = false; touched = performance.now(); });
 let cpu = 0;
 let drawn = { triangles: 0 };
 let time = 0;
+let turn = 0;
+const view = new THREE.Frustum();
+const room = new THREE.Matrix4();
 function step(dt) {
   time += dt;
   if (move.t < 1) {
@@ -291,44 +293,58 @@ function step(dt) {
     camera.position.lerpVectors(move.a, move.b, k);
     controls.target.lerpVectors(move.ta, move.tb, k);
     finish.uniforms.focus.value = move.fa + (move.fb - move.fa) * k;
-    fill.intensity += ((shot === 'karty' ? 0.55 : 0) - fill.intensity) * k;
+    // the own cards are looked at with a longer exposure instead of a second lamp
+    renderer.toneMappingExposure += ((shot === 'karty' ? 1.75 : 1) * EXPOSURE - renderer.toneMappingExposure) * k;
+    finish.uniforms.exposure.value = renderer.toneMappingExposure;
   }
   controls.update();
   tickTweens(dt);
   if (director) director.tick(time);
   else if (people) liven(Object.values(people), time, camera);
-  if (people) for (const p of Object.values(people)) p.update(time, dt);
+  if (people) {
+    // people outside the picture are moved only every fourth time
+    turn += 1;
+    camera.updateMatrixWorld();
+    view.setFromProjectionMatrix(room.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+    Object.values(people).forEach((p, i) => {
+      p.late = (p.late || 0) + dt;
+      if (!still && !view.intersectsObject(p.head) && (turn + i) % 4) return;
+      p.update(time, p.late);
+      p.late = 0;
+    });
+  }
   finish.uniforms.time.value = time;
 }
 function frame(dt) {
   const begin = performance.now();
   step(dt);
   cpu = performance.now() - begin;
-  finish.uniforms.tDepth.value = target.depthTexture;
-  // one shadow map per picture: every second time the lamp nearest to the view, otherwise the other two in turn
-  if (still) for (const l of lamps) l.shadow.needsUpdate = true;
-  else {
-    const near = controls.target.x < -0.43 ? 1 : controls.target.x > 0.43 ? 2 : 0;
-    turnOfLamp = (turnOfLamp + 1) % 4;
-    lamps[turnOfLamp % 2 ? near : (near + 1 + turnOfLamp / 2) % 3].shadow.needsUpdate = true;
+  // shadows follow the hands: often while somebody moves, rarely while everybody sits still
+  sinceShadow += 1;
+  const busy = people && Object.values(people).some((p) => p.speed > 0.12);
+  if (still || sinceShadow >= (busy ? 2 : 8)) { key.shadow.needsUpdate = true; sinceShadow = 0; }
+  if (quality === 'high') {
+    finish.uniforms.tDepth.value = target.depthTexture;
+    renderer.setRenderTarget(target);
+    renderer.render(scene, camera);
+    drawn = { triangles: renderer.info.render.triangles };
+    renderer.autoClear = false;
+    finish.render(renderer, null, target);
+    renderer.autoClear = true;
+  } else {
+    renderer.setRenderTarget(null);
+    renderer.render(scene, camera);
+    drawn = { triangles: renderer.info.render.triangles };
   }
-  renderer.setRenderTarget(target);
-  renderer.render(scene, camera);
-  drawn = { triangles: renderer.info.render.triangles };
-  // bloom is added into the scene image, then the final pass draws to the screen
-  renderer.autoClear = false;
-  bloom.render(renderer, null, target, dt, false);
-  finish.render(renderer, null, target);
-  renderer.autoClear = true;
   plates();
 }
 function loop(now) {
   requestAnimationFrame(loop);
   if (document.hidden) return;
   const gap = now - last;
-  // 60 pictures a second only while the camera moves, otherwise 30: half of the work and a cooler phone
-  const quick = move.t < 1 || touching || now - touched < 700 || meter;
-  if (gap < (quick ? 13 : 30)) return;
+  // 60 pictures a second only while you turn the camera, 30 in the game, 20 while the table waits for you
+  const quick = touching || now - touched < 700 || meter, calm = yourTurn && move.t >= 1 && now - waiting > 3000;
+  if (gap < (quick ? 13 : calm ? 46 : 30)) return;
   frame(Math.min(0.05, Math.max(0, gap / 1000)));
   last = now;
   if (meter && gap < 1000) meter.frame(gap, cpu, drawn);
@@ -345,12 +361,11 @@ document.getElementById('sound').addEventListener('click', (e) => {
 });
 document.getElementById('quality').addEventListener('click', (e) => {
   quality = quality === 'high' ? 'low' : 'high';
-  e.currentTarget.textContent = quality === 'high' ? 'HD' : 'SD';
-  finish.uniforms.blur.value = quality === 'high' ? 1 : 0;
-  for (const l of lamps) { l.shadow.mapSize.setScalar(quality === 'high' ? 1024 : 512); if (l.shadow.map) { l.shadow.map.dispose(); l.shadow.map = null; } l.shadow.needsUpdate = true; }
+  e.currentTarget.textContent = quality === 'high' ? 'HD' : 'Eko';
   resize();
 });
 addEventListener('resize', resize);
+document.getElementById('quality').textContent = quality === 'high' ? 'HD' : 'Eko';
 resize();
 go(shot, true);
 start().then(async () => {
@@ -365,7 +380,7 @@ start().then(async () => {
     const panel = document.getElementById('bench');
     panel.hidden = false;
     go('caly', true);
-    window.__real.meter = meter = new Meter(panel, (level) => { quality = level === 0 ? 'high' : 'low'; finish.uniforms.blur.value = level === 2 ? 0 : 1; resize(); go(['caly', 'p2', 'p4'][level]); });
+    window.__real.meter = meter = new Meter(panel, (level) => { quality = level === 1 ? 'high' : 'low'; resize(); go(['caly', 'p2'][level]); });
     return;
   }
   const door = document.getElementById('sit');
