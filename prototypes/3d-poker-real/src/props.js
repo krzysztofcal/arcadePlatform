@@ -146,19 +146,28 @@ export class Chips extends THREE.Group {
   set(id, amount) { this.piles.get(id).amount = Math.max(0, amount); this.dirty = true; }
   drop(id) { this.piles.delete(id); this.dirty = true; }
 
+  /** the stacks of a pile: value, height in chips and place around the middle of the pile */
+  layout(p) {
+    const parts = split(p.amount), columns = [];
+    VALUES.forEach((value, kind) => { for (let left = parts[value]; left > 0; left -= 12) columns.push([kind, Math.min(12, left)]); });
+    const wide = Math.max(1, Math.ceil(columns.length / 2)), all = columns.map(([kind, n], c) => { const row = c % 2, col = Math.floor(c / 2); return { kind, n, x: (col - (wide - 1) / 2) * 0.0415 + row * 0.0205, z: row * 0.0362 }; });
+    const mx = all.reduce((a, c) => a + c.x, 0) / (all.length || 1), mz = all.reduce((a, c) => a + c.z, 0) / (all.length || 1);
+    for (const c of all) { c.x = p.flip * (c.x - mx); c.z = p.flip * (c.z - mz); }
+    return all;
+  }
+
+  /** what a hand feels when it closes around a pile */
+  feel(id) { const p = this.piles.get(id); return { at: p.at, columns: this.layout(p).map((c) => ({ x: c.x, z: c.z, r: R + 0.0006, h: c.n * T })) }; }
+
   draw() {
     if (!this.dirty) return;
     this.dirty = false;
     const count = [0, 0, 0, 0, 0], m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), one = new THREE.Vector3(1, 1, 1);
     for (const p of this.piles.values()) {
-      const parts = split(p.amount), columns = [];
-      VALUES.forEach((value, kind) => { for (let left = parts[value]; left > 0; left -= 12) columns.push([kind, Math.min(12, left)]); });
-      const wide = Math.max(1, Math.ceil(columns.length / 2));
-      columns.forEach(([kind, n], c) => {
-        const row = c % 2, col = Math.floor(c / 2), ox = (col - (wide - 1) / 2) * 0.0415 + row * 0.0205, oz = row * 0.0362;
+      this.layout(p).forEach(({ kind, n, x, z }, c) => {
         for (let k = 0; k < n && count[kind] < MAX; k += 1) {
           const h = p.seed * 31 + c * 13 + k;
-          v.set(p.at.x + p.flip * ox + (hash(h) - 0.5) * 0.0016, p.at.y + k * T, p.at.z + p.flip * oz + (hash(h + 0.5) - 0.5) * 0.0016);
+          v.set(p.at.x + x + (hash(h) - 0.5) * 0.0016, p.at.y + k * T, p.at.z + z + (hash(h + 0.5) - 0.5) * 0.0016);
           this.meshes[kind].setMatrixAt(count[kind]++, m.compose(v, q.setFromAxisAngle(up, hash(h + 0.25) * 6.283), one));
         }
       });

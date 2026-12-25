@@ -8,7 +8,8 @@ import { Director } from './director.js';
 import { tickTweens } from './tween.js';
 import { createTable } from './table.js';
 import { Sound } from './sound.js';
-import { CREW, seatEverybody, liven, Meter } from './crew.js';
+import { clone } from 'three/addons/utils/SkeletonUtils.js';
+import { CREW, HAND_FILES, seatEverybody, liven, Meter } from './crew.js';
 import { createHud6 } from './hud6.js';
 
 const query = new URLSearchParams(location.search);
@@ -202,6 +203,7 @@ async function start() {
     gltf.loadAsync('assets/scene.glb'),
     ...CREW.map(([, n]) => gltf.loadAsync('assets/crew/' + n + '.gltf'))
   ]);
+  const hands = Object.fromEntries(await Promise.all(HAND_FILES.map(async (f) => { const [m, data] = await Promise.all([gltf.loadAsync('assets/hands/' + f + '.gltf'), fetch('assets/hands/' + f + '.json').then((r) => r.json())]); return [f, { data, copy: () => clone(m.scene) }]; })));
   env.mapping = THREE.EquirectangularReflectionMapping;
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromEquirectangular(env).texture;
@@ -219,7 +221,7 @@ async function start() {
   for (const o of old) o.removeFromParent();
   scene.add(room.scene);
 
-  people = seatEverybody(scene, Object.fromEntries(CREW.map(([, n], k) => [n, crew[k]])));
+  people = seatEverybody(scene, Object.fromEntries(CREW.map(([, n], k) => [n, crew[k]])), hands);
   chips = new Chips(tex);
   scene.add(chips);
   if (!bench) director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
@@ -372,7 +374,7 @@ start().then(async () => {
   window.__real = {
     // steps the picture without waiting for real time (used by checks)
     run: (seconds, fps = 12, draw = true) => { const n = Math.max(1, Math.round(seconds * fps)); return (async () => { for (let i = 0; i < n; i += 1) { if (draw && i === n - 1) frame(1 / fps); else step(1 / fps); await null; await null; await null; await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }); } })(); },
-    sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), shot: (n) => go(n, true), camera, controls, people
+    sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true), camera, controls, people
   };
   if (still) { if (query.get('gra')) startGame(); return; }
   requestAnimationFrame(loop);

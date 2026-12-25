@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { Person, makeSkin } from './person.js';
+import { Hand } from './hand.js';
 
 /** Everybody at the table: id in the game, model, place of the chair (x, z) and turn. Seats go clockwise from your left. */
 export const CREW = [
@@ -9,6 +10,49 @@ export const CREW = [
 ];
 // The pictures of some people had heads too large for their bodies. [body size, head size, height of the neck above the floor]
 const FIT = { vegas: [1.1, 0.8, 1.1], red: [1.17, 0.84, 1.12], grandma: [1.13, 0.87, 1.09], young: [1.06, 0.92, 1.12] };
+// which pair of hands a person has, how their skin differs from the scanned hand, and the cuffs: colour, roughness, knitted
+const HANDS = { grandma: ['h_old', [1, 0.96, 0.93], [0x12402a, 0.8, false]], student: ['h_dark', [1, 1, 1], [0xb5832f, 0.85, true]], marek: ['h_man', [1, 0.95, 0.92], [0x2b2c36, 0.95, true]], red: ['h_lady', [1, 0.97, 0.96], [0x1d1a18, 0.5, false]], young: ['h_man', [1.06, 0.98, 0.92], [0x8ea3b8, 0.9, false]], vegas: ['h_lady', [1, 0.93, 0.86], [0x5b2470, 0.42, false]] };
+export const HAND_FILES = ['h_man', 'h_lady', 'h_old', 'h_dark'];
+/** cuts the body's own hands off with a clean edge at the wrist, `end` metres along the hand */
+function withoutHands(mesh, end) {
+  const g = mesh.geometry, bones = mesh.skeleton.bones.map((b) => b.name), names = Object.keys(g.attributes), sizes = names.map((n) => g.attributes[n].itemSize), idx = g.index.array;
+  const out = names.map(() => []), v = new THREE.Vector3(), si = g.attributes.skinIndex, sw = g.attributes.skinWeight, keep = new Float32Array(si.count).fill(1), index = [];
+  for (let i = 0; i < si.count; i += 1) {
+    names.forEach((n, k) => { for (let c = 0; c < sizes[k]; c += 1) out[k].push(g.attributes[n].getComponent(i, c)); });
+    for (const s of ['L', 'R']) {
+      let w = 0;
+      for (let k = 0; k < 4; k += 1) if (new RegExp('^(lower|hand|thumb.|f..)' + s + '$').test(bones[si.getComponent(i, k)])) w += sw.getComponent(i, k);
+      if (w > 0.5) keep[i] = end - v.fromBufferAttribute(g.attributes.position, i).applyMatrix4(mesh.skeleton.boneInverses[bones.indexOf('hand' + s)]).y;
+    }
+  }
+  const made = new Map();
+  const between = (a, b) => {
+    const key = a < b ? a * 1e6 + b : b * 1e6 + a;
+    if (made.has(key)) return made.get(key);
+    const t = keep[a] / (keep[a] - keep[b]), id = out[0].length / sizes[0];
+    names.forEach((n, k) => { for (let c = 0; c < sizes[k]; c += 1) { const x = out[k][a * sizes[k] + c]; out[k].push(/^skin/.test(n) ? x : x + (out[k][b * sizes[k] + c] - x) * t); } });
+    made.set(key, id);
+    return id;
+  };
+  for (let i = 0; i < idx.length; i += 3) {
+    const t = [idx[i], idx[i + 1], idx[i + 2]], poly = [];
+    t.forEach((a, k) => { const b = t[(k + 1) % 3]; if (keep[a] > 0) poly.push(a); if (keep[a] > 0 !== keep[b] > 0) poly.push(keep[a] > 0 ? between(a, b) : between(b, a)); });
+    for (let k = 2; k < poly.length; k += 1) index.push(poly[0], poly[k - 1], poly[k]);
+  }
+  mesh.geometry = new THREE.BufferGeometry();
+  names.forEach((n, k) => mesh.geometry.setAttribute(n, new THREE.BufferAttribute(n === 'skinIndex' ? new Uint16Array(out[k]) : new Float32Array(out[k]), sizes[k])));
+  mesh.geometry.setIndex(index);
+}
+/** the cuff of a sleeve: sleeve and hand meet inside it */
+function cuff([colour, roughness, ribs]) {
+  const g = new THREE.LatheGeometry([[0.025, -0.05], [0.031, -0.052], [0.0325, -0.046], [0.0322, -0.012], [0.0335, -0.004], [0.0322, 0.001], [0.0275, 0]].map(([x, y]) => new THREE.Vector2(x, y)), 60), q = g.attributes.position;
+  if (ribs) for (let i = 0; i < q.count; i += 1) { const a = Math.round(i / 7), k = 1 + (a % 2 ? 0.014 : -0.014); q.setX(i, q.getX(i) * k); q.setZ(i, q.getZ(i) * k); }
+  g.computeVertexNormals();
+  const c = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: colour, roughness }));
+  c.castShadow = c.receiveShadow = true;
+  c.scale.set(1.1, 1, 0.9);
+  return c;
+}
 /** corrects the proportions without changing where the person sits */
 function proportions(scene, name) {
   const fit = FIT[name], root = new THREE.Group();
@@ -28,13 +72,14 @@ const DEALER_HANDS = (hand) => {
 };
 
 /** seats all models; your own body is one of the models without a head */
-export function seatEverybody(scene, models) {
+export function seatEverybody(scene, models, hands) {
   const people = {};
   const add = (id, model, x, z, yaw, mine) => {
-    const root = mine ? clone(model.scene) : proportions(model.scene, model.name), place = new THREE.Group();
+    const name = mine ? 'marek' : model.name, root = mine ? clone(model.scene) : proportions(model.scene, model.name), place = new THREE.Group();
     root.traverse((o) => {
       if (!o.isMesh) return;
       const head = Boolean(o.morphTargetInfluences);
+      if (!head) withoutHands(o, -0.022);
       if (mine) { if (head) o.visible = false; return; }
       o.castShadow = o.receiveShadow = true;
       for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
@@ -42,6 +87,15 @@ export function seatEverybody(scene, models) {
     });
     const person = new Person(root, model.animations, id === 'dealer' ? { home: DEALER_HANDS } : {});
     if (!mine && FIT[model.name]) person.bones.head.scale.setScalar(FIT[model.name][1]); // after the first pose, which resets it
+    const [file, tint, sleeve] = HANDS[name];
+    person.giveHands(...['L', 'R'].map((s) => {
+      const h = new Hand(hands[file], s, tint);
+      h.mesh.castShadow = h.mesh.receiveShadow = true;
+      h.mesh.material = Object.assign(makeSkin(h.mesh.material, [0.3, 0.22, 0.18]), { roughness: 0.55 });
+      h.mesh.material.color.setRGB(...tint);
+      h.wear(cuff(sleeve));
+      return h;
+    }));
     place.rotation.y = yaw;
     place.position.set(x + Math.sin(yaw), 0, z + Math.cos(yaw)); // the chair stands one metre behind the centre of seat space
     place.add(root);
@@ -49,7 +103,7 @@ export function seatEverybody(scene, models) {
     place.updateMatrixWorld(true);
     people[id] = person;
     // a fixed sphere around the person: whoever is outside the picture (or the light of a lamp) is not drawn
-    root.traverse((o) => { if (o.isSkinnedMesh) o.boundingSphere = new THREE.Sphere(o.worldToLocal(new THREE.Vector3(x + Math.sin(yaw) * 0.2, 0.95, z + Math.cos(yaw) * 0.2)), 0.85 / o.getWorldScale(new THREE.Vector3()).x); });
+    root.traverse((o) => { if (o.isSkinnedMesh && o.name !== 'hand_mesh') o.boundingSphere = new THREE.Sphere(o.worldToLocal(new THREE.Vector3(x + Math.sin(yaw) * 0.2, 0.95, z + Math.cos(yaw) * 0.2)), 0.85 / o.getWorldScale(new THREE.Vector3()).x); });
   };
   add('you', models.marek, 0, 1.0, Math.PI, true);
   for (const [id, name, x, z, yaw] of CREW) add(id, { ...models[name], name }, x, z, yaw);

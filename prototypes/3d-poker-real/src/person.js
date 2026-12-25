@@ -21,6 +21,7 @@ export function makeSkin(source, wrap) {
   return m;
 }
 
+const clampTo = (x) => Math.min(1, Math.max(0, x));
 const smooth = (x) => { const k = Math.min(1, Math.max(0, x)); return k * k * (3 - 2 * k); };
 const noise = (t, s) => Math.sin(t * 0.61 + s) * 0.5 + Math.sin(t * 1.13 + s * 2.3) * 0.3 + Math.sin(t * 2.17 + s * 4.1) * 0.2;
 /** critically damped follow: hands never start or stop like a machine and one movement flows into the next */
@@ -28,11 +29,10 @@ function follow(value, speed, target, omega, dt) {
   const k = omega * dt, e = 1 / (1 + k + 0.48 * k * k + 0.235 * k * k * k), d = value - target, t = (speed + omega * d) * dt;
   return [target + (d + t) * e, (speed - omega * t) * e];
 }
+const TABLE = 0.7415;                 // surface of the felt
+const RAIL = { near: -0.735, far: -0.59, top: 0.806 }; // padded edge of the table in seat space
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const Q = () => new THREE.Quaternion();
-const FINGERS = ['f1', 'f2', 'f3', 'f4'];
-// share of the curl in the three joints of a finger, and a little less for the little finger's tip
-const JOINTS = [['a', 0.95], ['b', 1.25], ['c', 0.8]];
 const basis = (d, n) => {
   const f = d.clone().normalize(), s = f.clone().cross(n).normalize(), u = s.clone().cross(f).normalize();
   return new THREE.Matrix4().makeBasis(s, f, u);
@@ -60,10 +60,12 @@ export class Person {
       const p = (n) => this.bind[n + s].p, tip = (f) => p(f + 'c').clone().lerp(p(f + 'b'), -0.85), w = p('hand');
       const forward = tip('f2').add(tip('f3')).multiplyScalar(0.5).sub(w), back = tip('f1').sub(w).cross(tip('f4').sub(w)).normalize();
       if (back.z < 0) back.negate();
-      const side = forward.clone().cross(back).normalize(), fan = FINGERS.map((f) => { const d = p(f + 'b').clone().sub(p(f + 'a')); return Math.atan2(d.dot(side), d.dot(forward.clone().normalize())); });
-      this.grip = forward.length() * 0.94; // wrist to the point between the fingertips
-      this.arms[s] = { fan, upper: p('upper').distanceTo(p('lower')), lower: p('lower').distanceTo(w), dUpper: p('lower').clone().sub(p('upper')).normalize(), dLower: w.clone().sub(p('lower')).normalize(), back, frame: basis(forward, back) };
+      this.arms[s] = { upper: p('upper').distanceTo(p('lower')), lower: p('lower').distanceTo(w), dUpper: p('lower').clone().sub(p('upper')).normalize(), dLower: w.clone().sub(p('lower')).normalize(), back, frame: basis(forward, back) };
     }
+    this.grip = 0.105;                               // from the wrist to the middle of what the hand holds
+    this.floor = () => TABLE;                        // height of what lies under a fingertip
+    this.touch = { L: null, R: null };               // the pile of chips in a hand
+    this.firm = { L: 0, R: 0 };
     const hand = (x, z, ax, az, roll, curl) => ({ at: V(x, 0.79, z), aim: V(ax, 0.768, az), roll, curl, thumb: 8, spread: 0.25, pace: 15, elbow: V(Math.sign(x) * 0.42, 0.7, -0.8) });
     // relaxed hands: fingers close together and softly bent, tips on the felt
     this.home = home ? home(hand) : { L: hand(0.165, -0.545, 0.075, -0.375, 12, [22, 26, 30, 34]), R: hand(-0.15, -0.55, -0.075, -0.375, -10, [18, 23, 28, 34]) };
@@ -72,6 +74,8 @@ export class Person {
     for (const k of ['L', 'R']) this.live[k] = { ...this.copy(this.home[k]), v: { at: V(0, 0, 0), aim: V(0, 0, 0), elbow: V(0, 0, 0), roll: 0, thumb: 0, spread: 0, curl: [0, 0, 0, 0] } };
     this.speed = 0;
     this.reach = 0;
+    this.extra = 0;
+    this.lack = 0;
     this.sway = 0;
     this.drum = 0;
     this.face = { smile: 0, frown: 0, browUp: 0 };
@@ -85,7 +89,7 @@ export class Person {
 
   copy(h) { return { at: h.at.clone(), aim: h.aim.clone(), roll: h.roll, curl: [...h.curl], thumb: h.thumb, spread: h.spread, pace: h.pace, elbow: h.elbow.clone() }; }
 
-  /** move a hand to a new pose; `lift` raises it on the way */
+  /** move a hand to a new pose; `lift` raises it on the way; the answer is false when another movement took over */
   hand(side, to, seconds, lift = 0.03, curve = ease.io) {
     const h = this.hands[side], a = this.copy(h), b = { ...this.copy(h), ...to };
     h.token = {}; h.pace = to.pace || 15; const mine = h.token;
@@ -98,7 +102,7 @@ export class Person {
       h.thumb = a.thumb + (b.thumb - a.thumb) * k;
       h.spread = a.spread + (b.spread - a.spread) * k;
       h.curl = a.curl.map((c, i) => c + (b.curl[i] - c) * k);
-    }, curve);
+    }, curve).then(() => h.token === mine);
   }
 
   /** turn of the whole seat about the vertical axis */
@@ -135,12 +139,17 @@ export class Person {
         if (s === 'L' && this.drum > t) { const p = (t * 1.55 - (3 - i) * 0.13) % 1; if (p > 0 && p < 0.34) goal -= Math.sin((p / 0.34) * Math.PI) * 15; }
         [me.curl[i], v.curl[i]] = follow(me.curl[i], v.curl[i], goal, w * (1.25 - i * 0.1), dt);
       }
+      this.firm[s] += ((this.closing && this.closing[s] ? 1 : 0) - this.firm[s]) * (1 - Math.exp(-dt * 16));
+      if (this.firm[s] < 0.01 && !(this.closing && this.closing[s])) this.touch[s] = null;
       fastest = Math.max(fastest, v.at.length());
     }
     this.speed = fastest;
     // the body helps: leans in for far targets and turns towards the working hand
     const far = Math.max(this.live.L.at.z, this.live.R.at.z), k = 1 - Math.exp(-dt * 6);
-    this.reach += (THREE.MathUtils.clamp((far + 0.55) * 1.45, 0, 0.36) - this.reach) * k;
+    // whoever cannot reach leans in further, exactly as much as is missing
+    this.extra = THREE.MathUtils.clamp(this.extra + (this.lack > 0.003 ? this.lack * 28 * dt : far < -0.47 ? -1.2 * dt : 0), 0, 0.42);
+    this.lack = 0;
+    this.reach += (THREE.MathUtils.clamp((far + 0.52) * 2.6, 0, 0.5) + this.extra - this.reach) * (1 - Math.exp(-dt * 9));
     this.sway += (THREE.MathUtils.clamp((this.live.L.at.z - this.live.R.at.z) * 0.45, -0.14, 0.14) - this.sway) * k;
   }
   leanTo(v, seconds = 0.5) { const a = this.lean; return tween(seconds, (k) => { this.lean = a + (v - a) * k; }); }
@@ -161,11 +170,21 @@ export class Person {
 
   arm(s) {
     const h = this.live[s], A = this.arms[s], up = this.bones['upper' + s], lo = this.bones['lower' + s], hd = this.bones['hand' + s];
-    const S = this.rootPos(up, V()), v = h.at.clone().sub(S), reach = Math.min(v.length(), (A.upper + A.lower) * 0.995);
+    const S = this.rootPos(up, V()), at = h.at.clone();
+    // the wrist never sinks into the felt, and a hand over the padded edge lies on top of it
+    at.y = Math.max(at.y, TABLE + 0.034, at.z < RAIL.far ? RAIL.top + 0.034 : 0);
+    const v = at.sub(S);
+    this.lack = Math.max(this.lack, v.length() - (A.upper + A.lower) * 0.99);
+    const reach = Math.min(v.length(), (A.upper + A.lower) * 0.995);
     v.normalize();
     const T = S.clone().addScaledVector(v, reach), ca = (A.upper ** 2 + reach ** 2 - A.lower ** 2) / (2 * A.upper * reach);
     const p = h.elbow.clone().sub(S); p.addScaledVector(v, -p.dot(v)).normalize();
-    const E = S.clone().addScaledVector(v, A.upper * ca).addScaledVector(p, A.upper * Math.sqrt(Math.max(0, 1 - ca * ca)));
+    const elbow = (q) => S.clone().addScaledVector(v, A.upper * ca).addScaledVector(q, A.upper * Math.sqrt(Math.max(0, 1 - ca * ca)));
+    let E = elbow(p);
+    // the lower arm passes over the padded edge: the elbow swings up until there is room
+    const room = (e) => { if (e.z >= RAIL.far || T.z <= RAIL.near) return 1; const k = clampTo((-0.665 - T.z) / (e.z - T.z)); return T.y + (e.y - T.y) * k - RAIL.top - 0.036; };
+    const high = V(0, 1, 0).addScaledVector(v, -v.y).normalize();
+    for (let i = 1; i <= 8 && room(E) < 0; i += 1) E = elbow(p.clone().lerp(high, i / 8).normalize());
     const place = (bone, name, dir, a, b) => {
       const q = this.rootQuat(bone.parent, Q()).multiply(Q().copy(this.bindParent(name)).invert()).multiply(this.bind[name].q);
       const now = dir.clone().applyQuaternion(q.clone().multiply(this.bind[name].q.clone().invert()));
@@ -175,7 +194,7 @@ export class Person {
     };
     place(up, 'upper' + s, A.dUpper, S, E);
     let ql = place(lo, 'lower' + s, A.dLower, E, T);
-    const r = THREE.MathUtils.degToRad(h.roll), want = basis(h.aim.clone().sub(h.at), V(Math.sin(r), Math.cos(r), 0));
+    const r = THREE.MathUtils.degToRad(h.roll), want = basis(h.aim.clone().sub(at.copy(T)), V(Math.sin(r), Math.cos(r), 0));
     const wq = Q().setFromRotationMatrix(want), hq = wq.clone().multiply(Q().setFromRotationMatrix(A.frame).invert());
     // the lower arm takes part of the wrist twist
     const ax = T.clone().sub(E).normalize(), flat = (x) => x.addScaledVector(ax, -x.dot(ax)).normalize();
@@ -184,14 +203,24 @@ export class Person {
     ql = Q().setFromAxisAngle(ax, twist * 0.55).multiply(ql);
     this.setQuat(lo, ql);
     this.setQuat(hd, hq.multiply(this.bind['hand' + s].q));
-    const side = V().setFromMatrixColumn(want, 0), n = V().setFromMatrixColumn(want, 2);
-    for (const [i, f] of FINGERS.entries()) {
-      const c = -THREE.MathUtils.degToRad(h.curl[i]);
-      this.turn(f + 'a' + s, n, A.fan[i] * (1 - h.spread));
-      for (const [j, share] of JOINTS) this.turn(f + j + s, side, c * share);
-    }
-    if (h.thumb) { const k = THREE.MathUtils.degToRad(h.thumb) * (s === 'L' ? -1 : 1); this.turn('thumba' + s, n, k * 0.7); this.turn('thumbb' + s, n, k); }
+    if (!this.palms) return;
+    if (this.carrying && this.carrying.side === s) this.carrying(); // the chips move with the hand before the fingers look for them
+    const palm = this.palms[s], held = this.touch[s];
+    palm.group.position.copy(T);
+    palm.group.quaternion.copy(wq);
+    palm.group.updateWorldMatrix(true, true);
+    palm.update({ curl: h.curl, thumb: h.thumb, spread: h.spread }, this.floor, held, this.firm[s], this.root.localToWorld(E.clone()).sub(this.root.localToWorld(T.clone())));
   }
+
+  /** hands made separately, with all their detail; the hands of the body are left out of its mesh */
+  giveHands(L, R) {
+    this.palms = { L, R };
+    this.root.add(L.group, R.group);
+  }
+
+  /** the fingers close around a pile of chips or let it go */
+  hold(side, chips) { this.touch[side] = chips; this.closing = { ...this.closing, [side]: true }; }
+  letGo(side) { this.closing = { ...this.closing, [side]: false }; }
 
   bindParent(name) { const p = this.bones[name].parent; return this.bind[p.name] ? this.bind[p.name].q : Q(); }
 
