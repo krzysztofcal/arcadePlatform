@@ -101,8 +101,8 @@ const finish = new ShaderPass({
     }
     void main(){
       float d = dist(vUv), r = coc(d) * blur * size.y * .016; vec3 c = texture2D(tDiffuse, vUv).rgb; float w = 1.;
-      float a0 = rand(gl_FragCoord.xy) * .35;
-      for (int i = 1; i <= TAPS; i++) {
+      float a0 = rand(gl_FragCoord.xy) * 1.3;
+      if (blur > 0.) for (int i = 1; i <= TAPS; i++) {
         float f = sqrt(float(i) / float(TAPS)), a = a0 + float(i) * 2.39996; float R = max(r, blur * size.y * .010) * f; vec2 q = vUv + vec2(cos(a), sin(a)) * R / size;
         float dq = dist(q), k = coc(dq) * blur * size.y * .016; float m = dq > d - .03 ? min(k, r) : k; m = smoothstep(R - 1., R + .5, m); c += min(texture2D(tDiffuse, q).rgb, vec3(6.)) * m; w += m;
       }
@@ -110,12 +110,12 @@ const finish = new ShaderPass({
       c = mix(c * 12.92, 1.055 * pow(max(c, 0.), vec3(1. / 2.4)) - .055, step(.0031308, c));
       c += (rand(vUv + fract(time)) - .5) * .022; gl_FragColor = vec4(c, 1.);
     }`,
-  defines: { TAPS: 30 }
+  defines: { TAPS: 18 }
 });
 finish.renderToScreen = true;
 
 function resize() {
-  const w = innerWidth, h = innerHeight, dpr = Math.min(devicePixelRatio || 1, quality === 'high' ? 2 : 1.25);
+  const w = innerWidth, h = innerHeight, dpr = Math.min(devicePixelRatio || 1, quality === 'high' ? 1.6 : 1.2);
   renderer.setPixelRatio(dpr);
   renderer.setSize(w, h, false);
   bloom.setSize(w * dpr, h * dpr);
@@ -276,6 +276,10 @@ let auto = true;
 const still = query.get('still') === '1';
 controls.addEventListener('start', () => { auto = false; document.body.classList.add('free-camera'); });
 let last = 0;
+let touching = false;
+let touched = 0;
+controls.addEventListener('start', () => { touching = true; });
+controls.addEventListener('end', () => { touching = false; touched = performance.now(); });
 let cpu = 0;
 let drawn = { triangles: 0 };
 let time = 0;
@@ -301,9 +305,13 @@ function frame(dt) {
   step(dt);
   cpu = performance.now() - begin;
   finish.uniforms.tDepth.value = target.depthTexture;
-  // shadows of one lamp per frame: three lamps for the price of one
+  // one shadow map per picture: every second time the lamp nearest to the view, otherwise the other two in turn
   if (still) for (const l of lamps) l.shadow.needsUpdate = true;
-  else lamps[turnOfLamp = (turnOfLamp + 1) % lamps.length].shadow.needsUpdate = true;
+  else {
+    const near = controls.target.x < -0.43 ? 1 : controls.target.x > 0.43 ? 2 : 0;
+    turnOfLamp = (turnOfLamp + 1) % 4;
+    lamps[turnOfLamp % 2 ? near : (near + 1 + turnOfLamp / 2) % 3].shadow.needsUpdate = true;
+  }
   renderer.setRenderTarget(target);
   renderer.render(scene, camera);
   drawn = { triangles: renderer.info.render.triangles };
@@ -318,8 +326,9 @@ function loop(now) {
   requestAnimationFrame(loop);
   if (document.hidden) return;
   const gap = now - last;
-  // while the table waits for you, 30 pictures a second are enough and the phone stays cool
-  if (yourTurn && move.t >= 1 && auto && gap < 30) return;
+  // 60 pictures a second only while the camera moves, otherwise 30: half of the work and a cooler phone
+  const quick = move.t < 1 || touching || now - touched < 700 || meter;
+  if (gap < (quick ? 13 : 30)) return;
   frame(Math.min(0.05, Math.max(0, gap / 1000)));
   last = now;
   if (meter && gap < 1000) meter.frame(gap, cpu, drawn);

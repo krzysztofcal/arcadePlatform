@@ -7,31 +7,52 @@ export const CREW = [
   ['p1', 'grandma', -1.375, 0.53, 2.18], ['p2', 'student', -1.44, -0.57, 0.96], ['p3', 'man', -0.37, -1.0, 0.16],
   ['p4', 'red', 1.44, -0.57, -0.96], ['p5', 'kai', 1.375, 0.53, -2.18], ['dealer', 'vegas', 0.33, -0.905, -0.1]
 ];
-const DEALER_HANDS = (hand) => ({ L: hand(0.12, -0.53, 0.035, -0.385, 14, [24, 28, 32, 36]), R: hand(-0.12, -0.53, -0.04, -0.385, -14, [22, 26, 31, 36]) });
+// The pictures of some people had heads too large for their bodies. [body size, head size, height of the neck above the floor]
+const FIT = { vegas: [1.1, 0.8, 1.1], red: [1.17, 0.84, 1.12], grandma: [1.13, 0.87, 1.09], kai: [1.04, 0.93, 1.12] };
+/** corrects the proportions without changing where the person sits */
+function proportions(scene, name) {
+  const fit = FIT[name], root = new THREE.Group();
+  root.add(scene);
+  if (!fit) return root;
+  const [body, , neck] = fit, bone = scene.getObjectByName('head'), at = new THREE.Vector3();
+  scene.updateMatrixWorld(true);
+  bone.getWorldPosition(at);
+  scene.scale.multiplyScalar(body);
+  scene.position.set(0, neck - at.y * body, at.z - at.z * body);
+  return root;
+}
+const DEALER_HANDS = (hand) => {
+  const home = { L: hand(0.12, -0.53, 0.035, -0.385, 14, [24, 28, 32, 36]), R: hand(-0.12, -0.53, -0.04, -0.385, -14, [22, 26, 31, 36]) };
+  home.L.elbow.set(0.34, 0.74, -0.86); home.R.elbow.set(-0.34, 0.74, -0.86); // elbows close to the body
+  return home;
+};
 
 /** seats all models; your own body is one of the models without a head */
 export function seatEverybody(scene, models) {
   const people = {};
   const add = (id, model, x, z, yaw, mine) => {
-    const root = mine ? clone(model.scene) : model.scene, place = new THREE.Group();
+    const root = mine ? clone(model.scene) : proportions(model.scene, model.name), place = new THREE.Group();
     root.traverse((o) => {
       if (!o.isMesh) return;
       const head = Boolean(o.morphTargetInfluences);
       if (mine) { if (head) o.visible = false; return; }
-      o.frustumCulled = false; o.castShadow = o.receiveShadow = true;
+      o.castShadow = o.receiveShadow = true;
       for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
       o.material = makeSkin(o.material, head ? [0.24, 0.12, 0.08] : [0.07, 0.06, 0.06]);
     });
     const person = new Person(root, model.animations, id === 'dealer' ? { home: DEALER_HANDS } : {});
+    if (!mine && FIT[model.name]) person.bones.head.scale.setScalar(FIT[model.name][1]); // after the first pose, which resets it
     place.rotation.y = yaw;
     place.position.set(x + Math.sin(yaw), 0, z + Math.cos(yaw)); // the chair stands one metre behind the centre of seat space
     place.add(root);
     scene.add(place);
     place.updateMatrixWorld(true);
     people[id] = person;
+    // a fixed sphere around the person: whoever is outside the picture (or the light of a lamp) is not drawn
+    root.traverse((o) => { if (o.isSkinnedMesh) o.boundingSphere = new THREE.Sphere(o.worldToLocal(new THREE.Vector3(x + Math.sin(yaw) * 0.2, 0.95, z + Math.cos(yaw) * 0.2)), 0.85 / o.getWorldScale(new THREE.Vector3()).x); });
   };
-  for (const [id, name, x, z, yaw] of CREW) add(id, models[name], x, z, yaw);
   add('you', models.man, 0, 1.0, Math.PI, true);
+  for (const [id, name, x, z, yaw] of CREW) add(id, { ...models[name], name }, x, z, yaw);
   people.dealer.lean = 0.06;
   people.dealer.mood = { smile: 0.25, frown: 0, browUp: 0 };
   return people;

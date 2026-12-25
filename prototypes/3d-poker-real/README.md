@@ -10,7 +10,7 @@ Rules, legal actions, side pots, hand ranking and the bots come from the real po
 - `recipe/crew/`: how a person is made on a free Colab machine. `two.sh <name>` runs everything: `head2_src.py` fits the photo to the scan with 478 face landmarks (MediaPipe, Apache 2.0) and makes a light head with one clean face texture, `head2b_src.py` joins the head with the neck of the body, `rigp2_src.py` adds skeleton, blink, mouth and the seated pose. `scene6_src.py` and `out6_src.py` build the room and bake its light.
 - Table and room materials: Poly Haven (CC0): scuba_suede, brown_leather, sapele_veneer, herringbone_parquet.
 - Only the three lamps above the table are computed live (one shadow map is refreshed per frame); all other light is baked into textures.
-- While the table waits for you, the picture is drawn 30 times a second to keep the phone cool.
+- 60 pictures a second only while the camera moves, otherwise 30, to keep the phone cool. People outside the picture are not drawn. `FIT` in `crew.js` corrects body and head sizes.
 - Playing cards: court cards from the CC0 "English pattern playing cards deck" by Dmitry Fomin (Wikimedia Commons); number cards drawn here.
 - Faces and gaze never depend on hidden cards; those stay inside `table.js` until the showdown.
 - Sounds: `src/sound.js`. Cards and chips are the cues of the real game (Kenney Casino Audio, CC0, licence in `assets/snd/`); knock, card flex, cloth and room tone are generated.
