@@ -512,24 +512,19 @@ export class Director {
   async action(e) {
     const p = this.people[e.who], me = e.who === 'you';
     if (!me) p.mood = { smile: 0, frown: 0, browUp: 0 };
-    if (e.action === 'CHECK' && this.recorded) {
-      const w = this.at(e.who, -0.06, -0.33), f = p.film('R', 'tap', [{ f: 5, to: [-0.055, -0.33] }, { f: 26, to: [-0.06, -0.36] }], { from: 0.5, till: 5.5, rate: 0.85, blend: 0.3 });
-      const one = f.run(2.6, 0.8), two = f.run(5.5, 1);
-      f.run(3, 0.5);
-      f.done.then((mine) => mine && p.goHome('R', 0.45));
-      await wait(f.until(4.6)); this.sound.knock(w.x, w.z, 0.4);
-      await one; await wait(0.05); this.sound.knock(w.x, w.z, 0.34);
-      await two;
-      await wait(0.15);
-    } else if (e.action === 'CHECK') {
-      const fist = { curl: [66, 70, 72, 74], thumb: 34, roll: -8, spread: 0 }, up = { at: V(-0.12, 0.822, -0.5), aim: V(-0.075, 0.782, -0.35) }, down = { at: V(-0.12, 0.79, -0.495), aim: V(-0.075, 0.742, -0.35) }, w = this.at(e.who, -0.09, -0.36);
-      await p.hand('R', { ...up, ...fist, pace: 18 }, 0.34, 0.02);
+    if (e.action === 'CHECK') {
+      // two short knocks with the knuckles, beside the chips; the wrist leads and the fist stays closed
+      const fist = { fist: 1, curl: [68, 72, 75, 76], thumb: 36, roll: -10, spread: 0 }, x = -0.075, turn = me ? -0.05 : 0.005, w = this.at(e.who, x + 0.02, -0.36);
+      const up = { at: V(x - 0.03, 0.832, -0.485), aim: V(x + turn, 0.812, -0.345), ...fist }, down = { at: V(x - 0.03, 0.806, -0.475), aim: V(x + turn, 0.748, -0.345), ...fist };
+      await p.hand('R', { ...up, pace: 20 }, 0.36, 0.03);
+      await p.settle('R', 0.012);
       for (let i = 0; i < 2; i += 1) {
-        await p.hand('R', { ...down, pace: 42 }, 0.07, 0, ease.in);
+        await p.hand('R', { ...down, pace: 40 }, 0.09, 0, ease.in);
+        await wait(0.03);
         this.sound.knock(w.x, w.z, i ? 0.36 : 0.46);
-        await p.hand('R', { ...up, pace: 30 }, 0.13, 0, ease.out);
+        await p.hand('R', { ...up, pace: 28 }, 0.15, 0, ease.out);
       }
-      p.goHome('R', 0.4);
+      p.goHome('R', 0.45);
       await wait(0.15);
     } else if (e.action === 'FOLD' && this.recorded) {
       this.folded.add(e.who);

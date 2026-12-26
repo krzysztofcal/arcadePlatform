@@ -49,7 +49,7 @@ export class Hand {
     this.palmSpots = [0, 1, 2, 5, 9, 13, 17].map((i) => ({ at: V(...joints[i]), r: thick[i] / 2 + 0.002 }));
     this.palmSpots.push({ at: V(...joints[0]).lerp(V(...joints[17]), 0.4), r: thick[17] / 2 + 0.006 });
     this.tmp = V();
-    this.bones.fore.scale.set(0.84, 1, 0.84); // the cut end stays inside the cuff
+    this.bones.fore.scale.set(0.8, 0.6, 0.8); // the cut end stays inside the cuff
   }
 
   /** something worn on the wrist */
@@ -121,17 +121,25 @@ export class Hand {
     let missing = 0;
     for (const s of this.palmSpots) { const w = this.tmp.copy(s.at).applyMatrix4(this.root.matrixWorld); missing = Math.max(missing, floor(w.x, w.z) + s.r - w.y); }
     if (missing > 0) { this.group.position.y += missing; this.group.updateMatrixWorld(true); }
+    // a closed fist stays closed: it stops on the table as a whole instead of opening the fingers that touch
+    const angles = (i) => { const [m, c] = bent(pose.curl[i - 1]); return [this.digits[i].tilt * (0.25 + 0.75 * pose.spread), m, c]; };
+    const fist = (pose.fist || 0) * (1 - (pose.film ? pose.film.w : 0));
+    if (fist > 0) {
+      let deep = 0;
+      for (let i = 1; i < 5; i += 1) deep = Math.max(deep, -this.room(this.digits[i], angles(i), floor));
+      if (deep > 0) { this.group.position.y += (deep + 0.0005) * fist; this.group.updateMatrixWorld(true); }
+    }
     const world = this.root.matrixWorld, back = world.clone().invert();
     const forward = V(0, 1, 0).transformDirection(world).setY(0).normalize(), side = V(1, 0, 0).transformDirection(world).setY(0).normalize();
     // a finger that finds no place at the side of a pile lies on top of it
     const above = (x, z) => { let y = floor(x, z); for (const o of chips.columns) if (Math.hypot(x - chips.at.x - o.x, z - chips.at.z - o.z) < o.r) y = Math.max(y, chips.at.y + o.h); return y; };
     this.digits.forEach((g, i) => {
-      const [m, c] = bent(i ? pose.curl[i - 1] : 0), t = pose.thumb;
-      let q = i ? [g.tilt * (0.25 + 0.75 * pose.spread), m, c] : [(24 + pose.spread * 14 - Math.max(0, t) * 0.3) * RAD, (16 + t * 0.75) * RAD, (12 + Math.max(0, t) * 0.4) * RAD];
+      const t = pose.thumb;
+      let q = i ? angles(i) : [(24 + pose.spread * 14 - Math.max(0, t) * 0.3) * RAD, (16 + t * 0.75) * RAD, (12 + Math.max(0, t) * 0.4) * RAD];
       // a recorded finger keeps its own angles; the table only pushes it out
       const film = pose.film;
       if (film) q = q.map((v, n) => v + (film.q[i][n] - v) * film.w);
-      const loose = this.lay(g, q, grip > 0.3 && chips && chips.columns ? above : floor, film ? film.w : 0);
+      const loose = this.lay(g, q, grip > 0.3 && chips && chips.columns ? above : floor, Math.max(fist, film ? film.w : 0));
       // ---- contact with the thing that is held
       let goal = null;
       if (grip > 0.001 && chips) {

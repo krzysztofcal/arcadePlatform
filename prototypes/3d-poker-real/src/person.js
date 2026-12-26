@@ -5,7 +5,7 @@ import { Film } from './film.js';
 /** Skin: light wraps around the form and turns red at the edge of the shadow, like real skin. */
 export function makeSkin(source, wrap) {
   const m = new THREE.MeshStandardMaterial({
-    map: source.map, normalMap: source.normalMap, normalScale: source.normalScale, roughnessMap: source.roughnessMap,
+    map: source.map, normalMap: source.normalMap, normalScale: source.normalScale.clone().multiplyScalar(wrap[0] > 0.2 ? 0.55 : 0.8), roughnessMap: source.roughnessMap,
     roughness: 1, metalness: 0, envMapIntensity: 1.7
   });
   m.onBeforeCompile = (s) => {
@@ -16,6 +16,19 @@ export function makeSkin(source, wrap) {
     );
     // skin shines less than plastic, dark hair even less
     s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n float shine = ' + (wrap[0] > 0.2 ? 'mix(.2, .55, smoothstep(.03, .10, dot(diffuseColor.rgb, vec3(.3333))))' : '.55') + '; material.roughness = max( material.roughness, .34 ); material.specularColor *= shine; material.specularColorBlended *= shine;');
+    // light that comes back from the room: a warm edge from the lamps behind, a green breath from the felt below, and no hard black in the folds
+    s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', `{
+      vec3 V = normalize( vViewPosition ), up = normalize( ( viewMatrix * vec4( 0., 1., 0., 0. ) ).xyz );
+      float edge = pow( 1. - saturate( dot( normal, V ) ), 3. ), high = dot( normal, up );
+      outgoingLight += diffuseColor.rgb * ( vec3( 1., .62, .36 ) * edge * ( .55 + .45 * high ) * 1.5 + vec3( .10, .20, .13 ) * saturate( -high ) * .8 );
+    }
+    #include <opaque_fragment>`);
+    // painted wrinkles and seams are softened: very dark spots of the picture come closer to their surroundings
+    s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+    #ifdef USE_MAP
+    { vec3 calm = texture2D( map, vMapUv, 4.5 ).rgb; float l = dot( diffuseColor.rgb, vec3( .3333 ) ), m = dot( calm, vec3( .3333 ) );
+      diffuseColor.rgb = mix( diffuseColor.rgb, calm, ${wrap[0] > 0.2 ? ".22" : ".6"} * smoothstep( .35, .85, 1. - l / max( m, .001 ) ) * smoothstep( .02, .08, m ) ); }
+    #endif`);
     if (!direct.includes('softIrradiance')) return;
     s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_pars_fragment>', 'uniform vec3 wrap;\n' + direct);
   };
@@ -94,7 +107,7 @@ export class Person {
   /** move a hand to a new pose; `lift` raises it on the way; the answer is false when another movement took over */
   hand(side, to, seconds, lift = 0.03, curve = ease.io) {
     const h = this.hands[side], a = this.copy(h), b = { ...this.copy(h), ...to };
-    h.token = {}; h.pace = to.pace || 15; const mine = h.token;
+    h.token = {}; h.pace = to.pace || 15; h.fist = to.fist || 0; const mine = h.token;
     return tween(seconds, (k) => {
       if (h.token !== mine) return;
       h.at.lerpVectors(a.at, b.at, k); h.at.y += Math.sin(k * Math.PI) * lift;
@@ -181,6 +194,7 @@ export class Person {
       [me.roll, v.roll] = follow(me.roll, v.roll, to.roll + noise(t, n + 2) * 1.5, w * 0.8, dt);
       [me.thumb, v.thumb] = follow(me.thumb, v.thumb, to.thumb, w, dt);
       [me.spread, v.spread] = follow(me.spread, v.spread, to.spread, w, dt);
+      me.fist = (me.fist || 0) + ((to.fist || 0) - (me.fist || 0)) * (1 - Math.exp(-dt * 40));
       for (let i = 0; i < 4; i += 1) {
         let goal = to.curl[i] + noise(t * 0.9, n * 2 + i * 3 + this.seed) * 2.2;
         if (s === 'L' && this.drum > t) { const p = (t * 1.55 - (3 - i) * 0.13) % 1; if (p > 0 && p < 0.34) goal -= Math.sin((p / 0.34) * Math.PI) * 15; }
@@ -263,7 +277,7 @@ export class Person {
     palm.group.position.copy(T);
     palm.group.quaternion.copy(wq);
     palm.group.updateWorldMatrix(true, true);
-    palm.update({ curl: h.curl, thumb: h.thumb, spread: h.spread, film: h.taken > 0 ? { q: h.digits, w: smooth(h.taken) } : null }, this.floor, held, this.firm[s], this.root.localToWorld(E.clone()).sub(this.root.localToWorld(T.clone())));
+    palm.update({ curl: h.curl, thumb: h.thumb, spread: h.spread, fist: h.fist, film: h.taken > 0 ? { q: h.digits, w: smooth(h.taken) } : null }, this.floor, held, this.firm[s], this.root.localToWorld(E.clone()).sub(this.root.localToWorld(T.clone())));
   }
 
   /** hands made separately, with all their detail; the hands of the body are left out of its mesh */

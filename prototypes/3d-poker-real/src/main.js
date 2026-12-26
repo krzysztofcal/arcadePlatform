@@ -12,6 +12,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { CREW, HAND_FILES, seatEverybody, liven, Meter } from './crew.js';
 import { createHud6 } from './hud6.js';
 import { compare } from './compare.js';
+import { halos, Contact } from './glow.js';
 
 const query = new URLSearchParams(location.search);
 const note = document.getElementById('note');
@@ -34,6 +35,7 @@ const SHOTS = {
 };
 const bench = query.get('test') === '6'; // the same table without a game, for measuring a phone
 let quality = query.get('q') === 'hd' ? 'high' : 'low'; // the light mode is the default: it keeps the phone cool
+let sharp = 1.75; // pixels per point in the light mode; it goes down by itself on a slow phone
 let shot = SHOTS[query.get('shot')] ? query.get('shot') : 'gracz';
 
 // the film curve (AgX, a little more contrast); used by every material in the light mode and by the last pass in HD
@@ -44,7 +46,7 @@ const FILM = `
       c = mat3(.856627153315983, .137318972929847, .11189821299995, .0951212405381588, .761241990602591, .0767994186031903, .0482516061458583, .101439036467562, .811302368396859) * c;
       c = clamp((log2(max(c, 1e-10)) + 12.47393) / 16.5, 0., 1.);
       c = agxContrast(c);
-      float l = dot(c, vec3(.2126, .7152, .0722)); c = pow(max(c, 0.), vec3(1.12)); c = l + 1.1 * (c - l);
+      float l = dot(c, vec3(.2126, .7152, .0722)); c = pow(max(c, 0.), vec3(1.13)); c = l + 1.09 * (c - l);
       c = mat3(1.1271005818144368, -.1413297634984383, -.14132976349843826, -.11060664309660323, 1.157823702216272, -.11060664309660294, -.016493938717834573, -.016493938717834257, 1.2519364065950405) * c;
       c = pow(max(c, 0.), vec3(2.2));
       c = mat3(1.6605, -.1246, -.0182, -.5876, 1.1329, -.1006, -.0728, -.0083, 1.1187) * c;
@@ -86,6 +88,10 @@ key.shadow.normalBias = 0.02;
 key.shadow.autoUpdate = false; // see frame()
 key.shadow.needsUpdate = true;
 scene.add(key, key.target);
+// two small lights without shadows: the wall lamps behind the players draw their outline, a soft one in front opens the faces
+const rim = new THREE.DirectionalLight(new THREE.Color().setRGB(1, 0.62, 0.34), 1.5), front = new THREE.DirectionalLight(new THREE.Color().setRGB(0.86, 0.92, 1), 0.3);
+rim.position.set(0.4, 1.7, -2.2); front.position.set(-0.6, 1.1, 2.4);
+scene.add(rim, front);
 let sinceShadow = 0;
 
 // ---- HD only: depth of field, film curve, grain ----
@@ -97,7 +103,7 @@ const finish = new ShaderPass({
     #include <common>
     varying vec2 vUv; uniform sampler2D tDiffuse, tDepth; uniform vec2 size; uniform float near, far, focus, blur, time, exposure;
     float dist(vec2 p){ float z = texture2D(tDepth, p).x; return near * far / (far - z * (far - near)); }
-    float coc(float d){ return clamp(abs(1. / focus - 1. / d) * .62 - .12, 0., 1.); }
+    float coc(float d){ return clamp((1. / focus - 1. / d) * .62 - .14, 0., 1.); }
     ${FILM}
     void main(){
       float d = dist(vUv), r = coc(d) * blur * size.y * .016; vec3 c = texture2D(tDiffuse, vUv).rgb; float w = 1.;
@@ -108,7 +114,7 @@ const finish = new ShaderPass({
       }
       c /= w; vec2 v = vUv - .5; c *= 1. - dot(v, v) * .75; c = agx(c * exposure);
       c = mix(c * 12.92, 1.055 * pow(max(c, 0.), vec3(1. / 2.4)) - .055, step(.0031308, c));
-      c += (rand(vUv + fract(time)) - .5) * .022; gl_FragColor = vec4(c, 1.);
+      c += (rand(vUv + fract(time)) - .5) * .008; gl_FragColor = vec4(c, 1.);
     }`,
   defines: { TAPS: 18 }
 });
@@ -116,7 +122,7 @@ finish.renderToScreen = true;
 finish.material.toneMapped = false; // it brings its own film curve
 
 function resize() {
-  const w = innerWidth, h = innerHeight, dpr = Math.min(devicePixelRatio || 1, quality === 'high' ? 1.8 : 1.5);
+  const w = innerWidth, h = innerHeight, dpr = Math.min(devicePixelRatio || 1, quality === 'high' ? 2.2 : sharp);
   renderer.setPixelRatio(dpr);
   renderer.setSize(w, h, false);
   if (quality === 'high') target.setSize(Math.round(w * dpr), Math.round(h * dpr));
@@ -158,13 +164,19 @@ const tex = (file, srgb, repeat) => {
 };
 const rgb = (r, g, b) => new THREE.Color().setRGB(r, g, b);
 const scan = (name, repeat, tint, extra) => new THREE.MeshStandardMaterial({ map: tex(name + '_diff.webp', true, repeat), normalMap: tex(name + '_nor.webp', false, repeat), roughnessMap: extra && extra.roughness ? null : tex(name + '_rough.webp', false, repeat), color: rgb(...tint), ...extra });
+/** dark walnut instead of glowing red: less colour, and the shadows keep a little light */
+function calmWood(m) {
+  m.name = 'wall';
+  return m;
+}
+const quiet = (s) => { s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', 'outgoingLight = mix( vec3( dot( outgoingLight, vec3( .3, .55, .15 ) ) ) * vec3( 1.16, .94, .66 ), outgoingLight, .38 ) * .72 + vec3( .0030, .0023, .0017 );\n#include <opaque_fragment>'); };
 function materials(cfg) {
   const m = cfg.materials;
   return {
-    felt: new THREE.MeshLambertMaterial({ map: tex('scuba_suede_diff.webp', true, m.felt.scale), normalMap: tex('scuba_suede_nor.webp', false, m.felt.scale), normalScale: new THREE.Vector2(1.6, 1.6), color: rgb(0.045, 0.25, 0.12) }),
+    felt: new THREE.MeshLambertMaterial({ name: 'pool', map: tex('scuba_suede_diff.webp', true, m.felt.scale), normalMap: tex('scuba_suede_nor.webp', false, m.felt.scale), normalScale: new THREE.Vector2(1.6, 1.6), color: rgb(0.045, 0.25, 0.12) }),
     leather: scan('brown_leather', m.leather.scale, m.leather.tint, { normalScale: new THREE.Vector2(1.5, 1.5) }),
     wood: scan('sapele_veneer', m.wood.scale, m.wood.tint, { roughness: 0.28 }),
-    wall: new THREE.MeshBasicMaterial({ map: tex('sapele_veneer_diff.webp', true, m.wall.scale), color: rgb(...m.wall.tint) }),
+    wall: calmWood(new THREE.MeshBasicMaterial({ map: tex('sapele_veneer_diff.webp', true, m.wall.scale), color: rgb(...m.wall.tint) })),
     floor: new THREE.MeshBasicMaterial({ map: tex('herringbone_parquet_diff.webp', true, m.floor.scale), color: rgb(...m.floor.tint) }),
     brass: new THREE.MeshStandardMaterial({ color: rgb(0.78, 0.53, 0.24), metalness: 1, roughness: 0.24 }),
     lampin: new THREE.MeshStandardMaterial({ color: rgb(0.9, 0.85, 0.75), roughness: 0.5, side: THREE.DoubleSide }),
@@ -176,14 +188,26 @@ function materials(cfg) {
     cards: new THREE.MeshBasicMaterial()
   };
 }
+/** fabric over a bulb: brightest near the middle, warmer towards the edges */
+function lampshade(old) {
+  const m = old.clone();
+  m.onBeforeCompile = (s) => { s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vN, vE;').replace('#include <project_vertex>', '#include <project_vertex>\nvN = normalMatrix * normal; vE = -mvPosition.xyz;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vN, vE;').replace('#include <opaque_fragment>', 'float mid = pow( abs( dot( normalize( vN ), normalize( vE ) ) ), 1.6 ); outgoingLight *= mix( vec3( .30, .17, .09 ), vec3( .85, .74, .55 ), mid );\n#include <opaque_fragment>'); };
+  return m;
+}
+/** the lamps above the table leave a pool of light on the felt */
+function pool(s) {
+  s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 onTable;').replace('#include <project_vertex>', '#include <project_vertex>\nonTable = ( modelMatrix * vec4( transformed, 1. ) ).xz;');
+  s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 onTable;').replace('#include <map_fragment>', '#include <map_fragment>\n{ float d = length( onTable * vec2( .72, 1.15 ) ); diffuseColor.rgb *= mix( 1.3, .3, smoothstep( .0, 1.0, d ) ); }');
+}
 /** baked light replaces the diffuse part of the environment; reflections fade where the baked light is dark */
 function baked(material, map, scale) {
   if (material.isMeshBasicMaterial && !material.map) return material;
   const m = material.clone();
   m.lightMap = map;
   m.lightMapIntensity = scale * Math.PI;
-  if (m.isMeshBasicMaterial) return m;
+  if (m.isMeshBasicMaterial) { m.onBeforeCompile = quiet; return m; }
   m.onBeforeCompile = (s) => {
+    if (material.name === 'pool') pool(s);
     s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_maps>', THREE.ShaderChunk.lights_fragment_maps
       .replace('irradiance += getIBLIrradiance( geometryNormal );', '')
       + '\n#if defined(USE_LIGHTMAP) && defined(RE_IndirectSpecular)\n float lmL = clamp(dot(lightMapIrradiance, vec3(.33)) * 14., .06, 1.); radiance *= lmL;\n #ifdef USE_CLEARCOAT\n clearcoatRadiance *= lmL;\n #endif\n#endif');
@@ -195,6 +219,7 @@ let people = null;
 let director = null;
 const sound = new Sound();
 let chips = null;
+let contact = null;
 let hud = null;
 let meter = null;
 async function start() {
@@ -217,16 +242,20 @@ async function start() {
     const group = ['props', ...Object.keys(cfg.lightmaps)].find((g) => o.name.startsWith(g) || (o.parent && o.parent.name.startsWith(g)));
     if (group === 'props') { old.push(o); return; }
     const lm = (mats['lm_' + group] ||= Object.assign(tex('lm_' + group + '.webp', true), { channel: 1 }));
+    o.userData.shade = o.material.name === 'shade' || o.material.name === 'lampshade';
     o.material = baked(mats[o.material.name] || mats.dark, lm, cfg.lightmaps[group]);
     o.receiveShadow = true;
     o.castShadow = group === 'table' && o.material.name !== 'felt';
   });
+  room.scene.traverse((o) => { if (o.isMesh && o.userData.shade) o.material = lampshade(o.material); });
   for (const o of old) o.removeFromParent();
   scene.add(room.scene);
+  halos(scene, room.scene);
 
   people = seatEverybody(scene, Object.fromEntries(CREW.map(([, n], k) => [n, crew[k]])), hands);
   chips = new Chips(tex);
   scene.add(chips);
+  contact = new Contact(scene, people, chips);
   if (!bench) director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
   manager.itemEnd('scene');
   await allLoaded;
@@ -319,6 +348,7 @@ function step(dt) {
       p.late = 0;
     });
   }
+  if (contact) contact.update();
   finish.uniforms.time.value = time;
 }
 function frame(dt) {
@@ -344,6 +374,13 @@ function frame(dt) {
   }
   plates();
 }
+/** a phone that cannot keep 30 pictures a second gets fewer pixels, never the other way round while you play */
+let slow = 0;
+function keepUp(gap, calm) {
+  if (calm) return;
+  slow = Math.max(0, slow + (gap > 44 ? 1 : -0.5));
+  if (slow > 45 && sharp > 1.25) { sharp -= 0.25; slow = 0; resize(); }
+}
 function loop(now) {
   requestAnimationFrame(loop);
   if (document.hidden) return;
@@ -352,6 +389,7 @@ function loop(now) {
   const quick = touching || now - touched < 700 || meter, calm = yourTurn && move.t >= 1 && now - waiting > 3000;
   if (gap < (quick ? 13 : calm ? 46 : 30)) return;
   frame(Math.min(0.05, Math.max(0, gap / 1000)) * tempo);
+  if (quality === 'low' && !meter && gap < 500) keepUp(gap, calm);
   last = now;
   if (meter && gap < 1000) meter.frame(gap, cpu, drawn);
 }

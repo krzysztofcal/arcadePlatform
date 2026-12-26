@@ -20,3 +20,4 @@ html, body { margin: 0; height: 100%; background: #0a0706; overflow: hidden; fon
 #compare div { display: flex; gap: 8px; }
 #compare button { flex: 1; min-height: 48px; padding: 0 8px; border: 1px solid rgba(255, 230, 200, .25); border-radius: 12px; background: rgba(16, 11, 8, .7); color: #f2e6d4; font: 600 14px system-ui, Roboto, Arial, sans-serif; }
 #compare button[aria-pressed="true"] { border-color: #e0b374; background: rgba(120, 78, 28, .85); color: #ffe9c8; }
+body::after { content: ''; position: fixed; inset: 0; z-index: 1; pointer-events: none; background: radial-gradient(ellipse at 50% 46%, rgba(0, 0, 0, 0) 45%, rgba(6, 3, 2, .5) 100%); }
