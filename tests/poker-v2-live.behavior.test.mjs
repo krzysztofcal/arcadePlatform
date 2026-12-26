@@ -3829,15 +3829,53 @@ test('socket, authentication, protocol and retry events only expose fixed names'
   ws.onStatus('error', info);
   ws.onStatus('command_error', info);
   ws.onStatus('reconnecting', info);
+  ws.onStatus('reconnect_attempt', info);
   ws.onStatus('failed', info);
   ws.onStatus('failed', { ...info, stage: 'auth' });
   ws.onStatus('auth_ok');
   ws.onStatus('auth_ok');
   assert.deepEqual(events, [
     ['poker_socket_error'], ['poker_protocol_error'], ['poker_protocol_error'],
-    ['poker_reconnect_attempt'], ['poker_reconnect_error'], ['poker_ws_auth_error'],
+    ['poker_connect_delayed'], ['poker_reconnect_attempt'], ['poker_reconnect_error'], ['poker_ws_auth_error'],
     ['poker_reconnect_auth_ok']
   ]);
+});
+
+test('one established table outage ends only when the replacement delivers an accepted full snapshot', async () => {
+  const events = [];
+  const h = createHarness({ track: (...args) => events.push(args) });
+  h.fireDomContentLoaded();
+  await new Promise(resolve => setImmediate(resolve));
+  const ws = h.getCreateOptions();
+  sendInitialTableSnapshot(h);
+  ws.onStatus('reconnecting');
+  ws.onStatus('reconnecting');
+  ws.onStatus('auth_ok');
+  ws.onSnapshot({ kind: 'statePatch', payload: { tableId: 'table-1', stateVersion: 2 } });
+  sendInitialTableSnapshot(h, {tableId: 'other'});
+  sendInitialTableSnapshot(h);
+  assert.deepEqual(events, [['poker_connection_lost'], ['poker_reconnect_auth_ok']]);
+  ws.onStatus('reconnecting');
+  ws.onStatus('auth_ok');
+  const current = { kind: 'stateSnapshot', payload: { tableId: 'table-1', stateVersion: 3 } };
+  ws.onSnapshot(current);
+  ws.onSnapshot(current);
+  assert.deepEqual(events, [['poker_connection_lost'], ['poker_reconnect_auth_ok'],
+    ['poker_reconnect_auth_ok'], ['poker_recovered_fast']]);
+  for (const [delay, expected] of [[5000, 'poker_recovered_medium'], [30000, 'poker_recovered_slow']]){
+    ws.onStatus('reconnecting');
+    h.advanceTime(delay);
+    ws.onStatus('auth_ok');
+    ws.onSnapshot(current);
+    assert.deepEqual(events.slice(-3), [['poker_connection_lost'], ['poker_reconnect_auth_ok'], [expected]]);
+  }
+  ws.onStatus('reconnecting');
+  const notice = h.getDialog('pokerLiveNotice');
+  assert.match(notice.className, /is-reconnecting/);
+  const pendingText = notice.textContent;
+  ws.onStatus('closed', { code: 4001 });
+  assert.doesNotMatch(notice.className, /is-reconnecting/);
+  assert.notEqual(notice.textContent, pendingText);
 });
 
 test('poker v2 sends authoritative maxRaiseTo for all-in even when the active opponent stack is smaller', async () => {
