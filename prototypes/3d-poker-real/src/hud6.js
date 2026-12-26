@@ -1,3 +1,5 @@
+import { REACTIONS, COOLDOWN, BUBBLE } from './social.js';
+
 export const NAMES = { p1: 'Halina', p2: 'Leon', p3: 'Marek', p4: 'Ruta', p5: 'Kai' };
 
 const OPPONENTS = ['p1', 'p2', 'p3', 'p4', 'p5'];
@@ -24,6 +26,8 @@ const COPY = {
     peekAria: (cards) => `Twoje karty: ${cards}`,
     amountAria: 'Kwota zakładu',
     hudAria: 'Interfejs gry',
+    reactionsAria: 'Reakcje',
+    timedOut: (act) => `Czas minął: ${act}`,
     hands: {
       HIGH_CARD: 'wysoka karta',
       PAIR: 'para',
@@ -57,6 +61,8 @@ const COPY = {
     peekAria: (cards) => `Your cards: ${cards}`,
     amountAria: 'Bet amount',
     hudAria: 'Game HUD',
+    reactionsAria: 'Reactions',
+    timedOut: (act) => `Time is up: ${act}`,
     hands: {
       HIGH_CARD: 'high card',
       PAIR: 'pair',
@@ -109,8 +115,9 @@ function makeCardNode(code) {
   return card;
 }
 
-export function createHud6(root, { lang, onAct, onNext, onPeek } = {}) {
+export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) {
   const locale = lang === 'en' ? COPY.en : COPY.pl;
+  const langKey = lang === 'en' ? 'en' : 'pl';
 
   const hud = el('div', 'duel-hud hud6');
   hud.setAttribute('aria-label', locale.hudAria);
@@ -132,13 +139,33 @@ export function createHud6(root, { lang, onAct, onNext, onPeek } = {}) {
     const actionEl = el('span', 'duel-plate__bet hud6-plate__act');
     actionEl.hidden = true;
     meta.append(stackEl, actionEl);
-    plateEl.append(head, meta);
-    platesLayer.append(plateEl);
+    const clockSec = el('span', 'hud6-clock-sec');
+    clockSec.hidden = true;
+    const clockTrack = el('div', 'hud6-clock-track');
+    clockTrack.hidden = true;
+    const clockFill = el('div', 'hud6-clock-fill');
+    clockTrack.append(clockFill);
+    plateEl.append(head, meta, clockSec, clockTrack);
+
+    const bubbleEl = el('div', 'hud6-bubble hud6-bubble--opp');
+    bubbleEl.hidden = true;
+    const bubbleEmoji = el('span', 'hud6-bubble__emoji');
+    const bubbleText = el('span', 'hud6-bubble__text');
+    bubbleEl.append(bubbleEmoji, bubbleText);
+
+    platesLayer.append(plateEl, bubbleEl);
     opponentMap.set(id, {
       plate: plateEl,
       dealer: dealerEl,
       stack: stackEl,
       action: actionEl,
+      clockSec,
+      clockTrack,
+      clockFill,
+      bubble: bubbleEl,
+      bubbleEmoji,
+      bubbleText,
+      bubbleActive: false,
       folded: false,
       allIn: false,
       lastAction: '',
@@ -169,12 +196,13 @@ export function createHud6(root, { lang, onAct, onNext, onPeek } = {}) {
 
   const bottomGrid = el('div', 'duel-hud__grid');
 
-  const selfArea = el('div', 'duel-self');
+  const selfArea = el('div', 'duel-self hud6-self');
   const cardsBtn = el('button', 'duel-cards');
   cardsBtn.type = 'button';
   cardsBtn.hidden = true;
 
-  const selfPlate = el('div', 'duel-plate duel-plate--you');
+  const selfWrap = el('div', 'hud6-self-wrap');
+  const selfPlate = el('div', 'duel-plate duel-plate--you hud6-plate--you');
   const selfHead = el('div', 'duel-plate__head');
   const selfName = el('span', 'duel-plate__name', locale.you);
   const selfBtn = el('span', 'duel-dealer', 'D');
@@ -185,8 +213,46 @@ export function createHud6(root, { lang, onAct, onNext, onPeek } = {}) {
   const selfBet = el('span', 'duel-plate__bet');
   selfBet.hidden = true;
   selfMeta.append(selfStack, selfBet);
-  selfPlate.append(selfHead, selfMeta);
-  selfArea.append(cardsBtn, selfPlate);
+  const selfClockSec = el('span', 'hud6-clock-sec');
+  selfClockSec.hidden = true;
+  const selfClockTrack = el('div', 'hud6-clock-track');
+  selfClockTrack.hidden = true;
+  const selfClockFill = el('div', 'hud6-clock-fill');
+  selfClockTrack.append(selfClockFill);
+  selfPlate.append(selfHead, selfMeta, selfClockSec, selfClockTrack);
+
+  const selfBubble = el('div', 'hud6-bubble hud6-bubble--you');
+  selfBubble.hidden = true;
+  const selfBubbleEmoji = el('span', 'hud6-bubble__emoji');
+  const selfBubbleText = el('span', 'hud6-bubble__text');
+  selfBubble.append(selfBubbleEmoji, selfBubbleText);
+  selfWrap.append(selfPlate, selfBubble);
+
+  const reactBtn = el('button', 'hud6-react-btn');
+  reactBtn.type = 'button';
+  reactBtn.setAttribute('aria-label', locale.reactionsAria);
+  reactBtn.setAttribute('aria-expanded', 'false');
+  const reactIcon = el('span', 'hud6-react-btn__icon', '🙂');
+  const reactCd = el('span', 'hud6-react-btn__cd');
+  reactCd.hidden = true;
+  reactBtn.append(reactIcon, reactCd);
+
+  const reactPanel = el('div', 'hud6-react-panel');
+  reactPanel.hidden = true;
+  reactPanel.setAttribute('role', 'group');
+  reactPanel.setAttribute('aria-label', locale.reactionsAria);
+  for (const [key, item] of Object.entries(REACTIONS)) {
+    if (!item.human) continue;
+    const itemBtn = el('button', 'hud6-react-item');
+    itemBtn.type = 'button';
+    itemBtn.dataset.reaction = key;
+    const eSpan = el('span', 'hud6-react-item__emoji', item.emoji);
+    const tSpan = el('span', 'hud6-react-item__text', item[langKey]);
+    itemBtn.append(eSpan, tSpan);
+    reactPanel.append(itemBtn);
+  }
+
+  selfArea.append(cardsBtn, selfWrap, reactBtn, reactPanel);
 
   const controls = el('div', 'duel-controls');
 
@@ -208,6 +274,14 @@ export function createHud6(root, { lang, onAct, onNext, onPeek } = {}) {
 
   sizingRow.append(chipsRow, sliderWrap);
 
+  const ownClockWrap = el('div', 'hud6-own-clock');
+  ownClockWrap.hidden = true;
+  const ownClockTrack = el('div', 'hud6-own-clock__track');
+  const ownClockFill = el('div', 'hud6-own-clock__fill');
+  ownClockTrack.append(ownClockFill);
+  const ownClockSec = el('span', 'hud6-own-clock__sec');
+  ownClockWrap.append(ownClockTrack, ownClockSec);
+
   const actionsRow = el('div', 'duel-actions');
   const foldBtn = el('button', 'duel-btn duel-btn--fold', 'Fold');
   const callBtn = el('button', 'duel-btn duel-btn--call', 'Check');
@@ -219,7 +293,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek } = {}) {
   nextBtn.type = 'button';
   nextBtn.hidden = true;
 
-  controls.append(sizingRow, actionsRow, nextBtn);
+  controls.append(sizingRow, ownClockWrap, actionsRow, nextBtn);
   bottomGrid.append(selfArea, controls);
   bottomDock.append(message, bottomGrid);
   hud.append(platesLayer, topBar, bottomDock);
@@ -458,6 +532,123 @@ export function createHud6(root, { lang, onAct, onNext, onPeek } = {}) {
   const onPotClick = () => setSliderAmount(computePreset('pot'));
   const onAllInClick = () => setSliderAmount(computePreset('allIn'));
 
+  const clockUi = { who: null, sec: -1, scale: -1, hue: -1, warn: false };
+  const bubbleTimers = new Map();
+  let panelOpen = false;
+  let cooldownUntil = 0;
+  let cooldownTimer = null;
+
+  function getClockTarget(who) {
+    if (who === 'you') {
+      return { plate: selfPlate, secEl: selfClockSec, trackEl: selfClockTrack, fillEl: selfClockFill };
+    }
+    const entry = opponentMap.get(who);
+    if (!entry) return null;
+    return { plate: entry.plate, secEl: entry.clockSec, trackEl: entry.clockTrack, fillEl: entry.clockFill };
+  }
+
+  function hideClockTarget(who) {
+    const t = getClockTarget(who);
+    if (!t) return;
+    t.trackEl.hidden = true;
+    t.secEl.hidden = true;
+    t.plate.classList.remove('is-clock-warn');
+  }
+
+  function positionOpponentBubble(entry) {
+    if (!entry.bubbleActive || !entry.visible) {
+      entry.bubble.hidden = true;
+      return;
+    }
+    entry.bubble.hidden = false;
+    const vw = root.clientWidth || window.innerWidth || 360;
+    const vh = root.clientHeight || window.innerHeight || 800;
+    const bw = entry.bubble.offsetWidth || 96;
+    const bh = entry.bubble.offsetHeight || 28;
+    const ph = entry.plate.offsetHeight || 42;
+    const margin = 8;
+    const halfBw = bw / 2;
+    const bx = Math.max(margin + halfBw, Math.min(vw - margin - halfBw, entry.x));
+    const aboveY = entry.y - ph / 2 - bh - 8;
+    let by;
+    if (aboveY >= margin) {
+      by = aboveY;
+      entry.bubble.classList.remove('is-below');
+    } else {
+      by = Math.min(vh - bh - margin, entry.y + ph / 2 + 8);
+      entry.bubble.classList.add('is-below');
+    }
+    entry.bubble.style.transform = `translate(${Math.round(bx - halfBw)}px, ${Math.round(by)}px)`;
+  }
+
+  function closePanel() {
+    if (!panelOpen) return;
+    panelOpen = false;
+    reactPanel.hidden = true;
+    reactBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function syncCooldown() {
+    const leftMs = cooldownUntil - Date.now();
+    if (leftMs <= 0) {
+      if (cooldownTimer) {
+        clearInterval(cooldownTimer);
+        cooldownTimer = null;
+      }
+      cooldownUntil = 0;
+      reactBtn.disabled = false;
+      reactIcon.hidden = false;
+      reactCd.hidden = true;
+      reactCd.textContent = '';
+      return;
+    }
+    const sec = String(Math.ceil(leftMs / 1000));
+    if (reactCd.textContent !== sec) reactCd.textContent = sec;
+  }
+
+  function startCooldown() {
+    cooldownUntil = Date.now() + COOLDOWN * 1000;
+    reactBtn.disabled = true;
+    reactIcon.hidden = true;
+    reactCd.hidden = false;
+    reactCd.textContent = String(COOLDOWN);
+    if (cooldownTimer) clearInterval(cooldownTimer);
+    cooldownTimer = setInterval(syncCooldown, 200);
+  }
+
+  function handleReactToggle() {
+    if (reactBtn.disabled) return;
+    if (panelOpen) {
+      closePanel();
+    } else {
+      panelOpen = true;
+      reactPanel.hidden = false;
+      reactBtn.setAttribute('aria-expanded', 'true');
+    }
+  }
+
+  function handlePanelClick(e) {
+    const btn = e.target.closest('[data-reaction]');
+    if (!btn) return;
+    const key = btn.dataset.reaction;
+    closePanel();
+    startCooldown();
+    if (typeof onReact === 'function') onReact(key);
+  }
+
+  function handleDocKeydown(e) {
+    if (e.key === 'Escape' && panelOpen) {
+      closePanel();
+      reactBtn.focus();
+    }
+  }
+
+  function handleDocPointerdown(e) {
+    if (panelOpen && !reactPanel.contains(e.target) && !reactBtn.contains(e.target)) {
+      closePanel();
+    }
+  }
+
   cardsBtn.addEventListener('click', handlePeek);
   nextBtn.addEventListener('click', handleNext);
   foldBtn.addEventListener('click', handleFold);
@@ -468,6 +659,10 @@ export function createHud6(root, { lang, onAct, onNext, onPeek } = {}) {
   chipHalf.addEventListener('click', onHalfClick);
   chipPot.addEventListener('click', onPotClick);
   chipAllIn.addEventListener('click', onAllInClick);
+  reactBtn.addEventListener('click', handleReactToggle);
+  reactPanel.addEventListener('click', handlePanelClick);
+  document.addEventListener('keydown', handleDocKeydown);
+  document.addEventListener('pointerdown', handleDocPointerdown);
 
   renderStacksAndBets();
   renderControls();
@@ -477,17 +672,25 @@ export function createHud6(root, { lang, onAct, onNext, onPeek } = {}) {
       const entry = opponentMap.get(id);
       if (!entry) return;
       const show = Boolean(visible) && Number.isFinite(x) && Number.isFinite(y);
-      if (entry.visible !== show) {
+      const visChanged = entry.visible !== show;
+      if (visChanged) {
         entry.visible = show;
         entry.plate.hidden = !show;
       }
-      if (!show) return;
+      if (!show) {
+        if (visChanged && entry.bubbleActive) entry.bubble.hidden = true;
+        return;
+      }
       const nx = Math.round(x);
       const ny = Math.round(y);
-      if (entry.x !== nx || entry.y !== ny) {
+      const moved = entry.x !== nx || entry.y !== ny;
+      if (moved) {
         entry.x = nx;
         entry.y = ny;
         entry.plate.style.transform = `translate(${nx}px, ${ny}px) translate(-50%, -50%)`;
+      }
+      if (entry.bubbleActive && (moved || visChanged)) {
+        positionOpponentBubble(entry);
       }
     },
 
@@ -663,6 +866,103 @@ export function createHud6(root, { lang, onAct, onNext, onPeek } = {}) {
       renderControls();
     },
 
+    setClock(clockState) {
+      if (!clockState || !clockState.who) {
+        if (clockUi.who === null) return;
+        hideClockTarget(clockUi.who);
+        ownClockWrap.hidden = true;
+        ownClockWrap.classList.remove('is-warn');
+        clockUi.who = null;
+        clockUi.sec = -1;
+        clockUi.scale = -1;
+        clockUi.hue = -1;
+        clockUi.warn = false;
+        return;
+      }
+      const who = clockState.who;
+      const target = getClockTarget(who);
+      if (!target) {
+        if (clockUi.who !== null) this.setClock(null);
+        return;
+      }
+      const ratio = Math.max(0, Math.min(1, Number(clockState.ratio ?? 0)));
+      const sec = Math.max(0, Math.ceil(Number(clockState.left ?? 0)));
+      const scale = Math.round(ratio * 240) / 240;
+      const hue = Math.round(ratio * 120);
+      const warn = Boolean(clockState.warn);
+      const switched = who !== clockUi.who;
+
+      if (switched) {
+        if (clockUi.who !== null) hideClockTarget(clockUi.who);
+        target.trackEl.hidden = false;
+        target.secEl.hidden = false;
+        ownClockWrap.hidden = who !== 'you';
+      }
+      if (switched || sec !== clockUi.sec) {
+        const secText = String(sec);
+        target.secEl.textContent = secText;
+        if (who === 'you') ownClockSec.textContent = secText;
+      }
+      if (switched || scale !== clockUi.scale) {
+        const tf = `scaleX(${scale})`;
+        target.fillEl.style.transform = tf;
+        if (who === 'you') ownClockFill.style.transform = tf;
+      }
+      if (switched || hue !== clockUi.hue) {
+        const color = `hsl(${hue}, 82%, 52%)`;
+        target.fillEl.style.backgroundColor = color;
+        if (who === 'you') ownClockFill.style.backgroundColor = color;
+      }
+      if (switched || warn !== clockUi.warn) {
+        target.plate.classList.toggle('is-clock-warn', warn);
+        if (who === 'you') ownClockWrap.classList.toggle('is-warn', warn);
+        else ownClockWrap.classList.remove('is-warn');
+      }
+
+      clockUi.who = who;
+      clockUi.sec = sec;
+      clockUi.scale = scale;
+      clockUi.hue = hue;
+      clockUi.warn = warn;
+    },
+
+    showReaction(who, key) {
+      const item = REACTIONS[key];
+      if (!item) return;
+      const text = item[langKey];
+      const prevTimer = bubbleTimers.get(who);
+      if (prevTimer) clearTimeout(prevTimer);
+
+      if (who === 'you') {
+        selfBubbleEmoji.textContent = item.emoji;
+        selfBubbleText.textContent = text;
+        selfBubble.hidden = false;
+        bubbleTimers.set('you', setTimeout(() => {
+          bubbleTimers.delete('you');
+          selfBubble.hidden = true;
+        }, BUBBLE * 1000));
+        return;
+      }
+
+      const entry = opponentMap.get(who);
+      if (!entry) return;
+      entry.bubbleEmoji.textContent = item.emoji;
+      entry.bubbleText.textContent = text;
+      entry.bubbleActive = true;
+      positionOpponentBubble(entry);
+      bubbleTimers.set(who, setTimeout(() => {
+        bubbleTimers.delete(who);
+        entry.bubbleActive = false;
+        entry.bubble.hidden = true;
+      }, BUBBLE * 1000));
+    },
+
+    timedOut(kind) {
+      const raw = typeof kind === 'string' ? kind : kind?.type;
+      const label = String(raw || '').toUpperCase() === 'CHECK' ? 'Check' : 'Fold';
+      setMessage(locale.timedOut(label));
+    },
+
     destroy() {
       cardsBtn.removeEventListener('click', handlePeek);
       nextBtn.removeEventListener('click', handleNext);
@@ -674,6 +974,16 @@ export function createHud6(root, { lang, onAct, onNext, onPeek } = {}) {
       chipHalf.removeEventListener('click', onHalfClick);
       chipPot.removeEventListener('click', onPotClick);
       chipAllIn.removeEventListener('click', onAllInClick);
+      reactBtn.removeEventListener('click', handleReactToggle);
+      reactPanel.removeEventListener('click', handlePanelClick);
+      document.removeEventListener('keydown', handleDocKeydown);
+      document.removeEventListener('pointerdown', handleDocPointerdown);
+      if (cooldownTimer) {
+        clearInterval(cooldownTimer);
+        cooldownTimer = null;
+      }
+      for (const t of bubbleTimers.values()) clearTimeout(t);
+      bubbleTimers.clear();
       hud.remove();
     }
   };

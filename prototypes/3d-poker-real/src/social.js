@@ -1,0 +1,280 @@
+export const TURN_SECONDS = 20;
+export const WARN_SECONDS = 5;
+export const COOLDOWN = 4;
+export const BUBBLE = 3.5;
+
+export const REACTIONS = {
+  hello: { emoji: '👋', pl: 'Cześć', en: 'Hello', human: true },
+  nice_hand: { emoji: '👍', pl: 'Niezłe rozdanie!', en: 'Nice hand!', human: true },
+  well_played: { emoji: '👏', pl: 'Dobrze zagrane!', en: 'Well played!', human: true },
+  thinking: { emoji: '🤔', pl: 'Myślę...', en: 'Thinking...', human: true },
+  haha: { emoji: '😄', pl: 'Haha', en: 'Haha', human: true },
+  wow: { emoji: '😮', pl: 'Wow!', en: 'Wow!', human: true },
+  bad_beat: { emoji: '😢', pl: 'Pechowe rozdanie', en: 'Bad beat', human: true },
+  nice_bluff: { emoji: '😎', pl: 'Niezły blef!', en: 'Nice bluff!', human: true },
+  good_luck: { emoji: '🤝', pl: 'Powodzenia', en: 'Good luck', human: true },
+  thanks: { emoji: '❤️', pl: 'Dzięki', en: 'Thanks', human: true },
+  cheers: { emoji: '🥂', pl: 'Na zdrowie!', en: 'Cheers!', human: true },
+  gg: { emoji: '🏆', pl: 'GG!', en: 'GG!', human: true },
+  hurry_up: { emoji: '⏳', pl: 'Proszę, szybciej!', en: 'Please, hurry up!', human: true },
+  you_are_bluffing: { emoji: '🧐', pl: 'Blefujesz!', en: 'You are bluffing!', human: false },
+  i_was_bluffing: { emoji: '😏', pl: 'To był blef!', en: 'I was bluffing!', human: false },
+  lucky: { emoji: '🍀', pl: 'Ale szczęście!', en: 'Lucky!', human: false },
+  congrats: { emoji: '🎉', pl: 'Gratulacje!', en: 'Congrats!', human: false },
+  not_this_time: { emoji: '😌', pl: 'Tym razem nie.', en: 'Not this time.', human: false },
+  all_in_oh_no: { emoji: '😞', pl: 'O nie...', en: 'Oh no...', human: false },
+  all_in_that_hurts: { emoji: '😣', pl: 'To boli.', en: 'That hurts.', human: false },
+  all_in_no_way: { emoji: '😠', pl: 'Nie ma mowy...', en: 'No way...', human: false },
+  all_in_come_on: { emoji: '😤', pl: 'No weź!', en: 'Come on!', human: false }
+};
+
+const BOTS = ['p1', 'p2', 'p3', 'p4', 'p5'];
+const BOT_SET = new Set(BOTS);
+const ALL_IN_LOSS_KEYS = ['all_in_oh_no', 'all_in_that_hurts', 'all_in_no_way', 'all_in_come_on'];
+const MIN_UNPROMPTED_GAP = 8;
+const BIG_POT = 80;
+
+export class TurnClock {
+  constructor() {
+    this._who = null;
+    this._left = 0;
+    this._running = false;
+    this._lastBeat = null;
+  }
+
+  start(who) {
+    this._who = who || null;
+    this._left = TURN_SECONDS;
+    this._running = Boolean(this._who);
+    this._lastBeat = null;
+  }
+
+  stop() {
+    this._running = false;
+    this._who = null;
+    this._left = 0;
+    this._lastBeat = null;
+  }
+
+  tick(dt) {
+    if (!this._running) return null;
+    const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    this._left = Math.max(0, this._left - step);
+    const left = this._left;
+    const ratio = TURN_SECONDS > 0 ? Math.max(0, Math.min(1, left / TURN_SECONDS)) : 0;
+    const warn = left <= WARN_SECONDS;
+    const sec = Math.ceil(left);
+    let beat = false;
+    if (warn && sec >= 1 && sec <= WARN_SECONDS && sec !== this._lastBeat) {
+      this._lastBeat = sec;
+      beat = true;
+    }
+    const expired = left <= 0;
+    const who = this._who;
+    if (expired) {
+      this._running = false;
+    }
+    return { who, left, ratio, warn, beat, expired };
+  }
+}
+
+export function timeoutAction(legal) {
+  return legal?.canCheck ? { type: 'CHECK' } : { type: 'FOLD' };
+}
+
+export class BotChat {
+  constructor({ random = Math.random } = {}) {
+    this._rand = typeof random === 'function' ? random : Math.random;
+    this._time = 0;
+    this._lastUnpromptedAt = -MIN_UNPROMPTED_GAP;
+    this._lastGlobalKey = null;
+    this._lastKeyByBot = new Map();
+    this._reactedThisHand = new Set();
+    this._handHasUnprompted = false;
+    this._allInBots = new Set();
+    this._showdownBest = null;
+    this._lastWinners = [];
+    this._turnWho = null;
+    this._pot = 0;
+  }
+
+  tick(dt) {
+    if (Number.isFinite(dt) && dt > 0) this._time += dt;
+  }
+
+  _roll() {
+    const v = Number(this._rand());
+    if (!Number.isFinite(v)) return 0;
+    return Math.max(0, Math.min(0.999999, v));
+  }
+
+  _delay(min = 0.4, max = 2.5) {
+    return Math.round((min + this._roll() * (max - min)) * 100) / 100;
+  }
+
+  _pick(list) {
+    if (!list || list.length === 0) return null;
+    return list[Math.floor(this._roll() * list.length)];
+  }
+
+  _eligibleBots(exclude = null) {
+    return BOTS.filter((b) => b !== exclude && !this._reactedThisHand.has(b));
+  }
+
+  _pickKeyForBot(bot, keys, checkGlobal = true) {
+    const prevBot = this._lastKeyByBot.get(bot);
+    const filtered = keys.filter((k) => k !== prevBot && (!checkGlobal || k !== this._lastGlobalKey));
+    return this._pick(filtered);
+  }
+
+  _canUnprompted() {
+    return !this._handHasUnprompted && (this._time - this._lastUnpromptedAt >= MIN_UNPROMPTED_GAP);
+  }
+
+  _emitUnprompted(bot, keys) {
+    if (!bot || !BOT_SET.has(bot) || this._reactedThisHand.has(bot)) return [];
+    const key = this._pickKeyForBot(bot, keys, true);
+    if (!key) return [];
+    this._reactedThisHand.add(bot);
+    this._lastKeyByBot.set(bot, key);
+    this._lastGlobalKey = key;
+    this._lastUnpromptedAt = this._time;
+    this._handHasUnprompted = true;
+    return [{ who: bot, key, delay: this._delay() }];
+  }
+
+  on(event) {
+    if (!event || typeof event !== 'object') return [];
+    switch (event.type) {
+      case 'hand': {
+        this._reactedThisHand.clear();
+        this._handHasUnprompted = false;
+        this._allInBots.clear();
+        this._showdownBest = null;
+        this._turnWho = null;
+        this._pot = 0;
+        return [];
+      }
+      case 'blind': {
+        this._pot = Number(event.pot ?? this._pot);
+        return [];
+      }
+      case 'turn': {
+        this._turnWho = event.who || null;
+        return [];
+      }
+      case 'action': {
+        this._turnWho = null;
+        this._pot = Number(event.pot ?? this._pot);
+        if (event.allIn) {
+          if (BOT_SET.has(event.who)) this._allInBots.add(event.who);
+          if (this._canUnprompted() && this._roll() < 0.7) {
+            const candidates = this._eligibleBots(event.who);
+            const bot = this._pick(candidates);
+            if (bot) return this._emitUnprompted(bot, ['wow', 'you_are_bluffing']);
+          }
+        }
+        return [];
+      }
+      case 'showdown': {
+        this._showdownBest = event.best || null;
+        return [];
+      }
+      case 'award': {
+        const winners = Array.isArray(event.winners) ? event.winners : [];
+        this._lastWinners = winners.slice();
+        const awarded = Object.values(event.amounts || {}).reduce((s, n) => s + Number(n || 0), 0);
+        const totalPot = Math.max(this._pot, awarded);
+        this._pot = 0;
+
+        if (!this._canUnprompted()) return [];
+
+        const winSet = new Set(winners);
+        const allInLoserSet = new Set(
+          Array.from(this._allInBots).filter((b) => !winSet.has(b) && Number(event.stacks?.[b] ?? 0) === 0)
+        );
+        const allInLosers = Array.from(allInLoserSet).filter((b) => !this._reactedThisHand.has(b));
+        if (allInLosers.length > 0 && this._roll() < 0.9) {
+          const loser = this._pick(allInLosers);
+          return this._emitUnprompted(loser, ALL_IN_LOSS_KEYS);
+        }
+
+        const isBigPot = totalPot >= BIG_POT;
+        const chance = isBigPot ? 0.9 : 0.6;
+        if (this._roll() >= chance) return [];
+
+        const botWinners = winners.filter((w) => BOT_SET.has(w) && !this._reactedThisHand.has(w));
+        const otherBots = this._eligibleBots().filter((b) => !winSet.has(b) && !allInLoserSet.has(b));
+
+        if (botWinners.length > 0 && (otherBots.length === 0 || this._roll() < 0.45)) {
+          const winner = this._pick(botWinners);
+          const keys = isBigPot ? ['thanks', 'haha', 'gg'] : ['thanks', 'haha', 'not_this_time'];
+          if (this._showdownBest?.[winner]?.name === 'HIGH_CARD') keys.push('i_was_bluffing');
+          return this._emitUnprompted(winner, keys);
+        }
+
+        const reactor = this._pick(otherBots);
+        if (!reactor) return [];
+        const keys = isBigPot
+          ? (this._showdownBest ? ['nice_hand', 'well_played', 'bad_beat', 'congrats'] : ['nice_hand', 'well_played', 'congrats'])
+          : ['nice_hand', 'well_played', 'congrats', 'lucky'];
+        return this._emitUnprompted(reactor, keys);
+      }
+      case 'end': {
+        this._turnWho = null;
+        return [];
+      }
+      default:
+        return [];
+    }
+  }
+
+  heard(from, key) {
+    if (!from || BOT_SET.has(from) || !REACTIONS[key]) return [];
+
+    const addReply = (out, bot, keys, minDelay, maxDelay) => {
+      if (!bot || !BOT_SET.has(bot) || this._reactedThisHand.has(bot)) return false;
+      const chosen = this._pickKeyForBot(bot, keys, false);
+      if (!chosen) return false;
+      this._reactedThisHand.add(bot);
+      this._lastKeyByBot.set(bot, chosen);
+      out.push({ who: bot, key: chosen, delay: this._delay(minDelay, maxDelay) });
+      return true;
+    };
+
+    const out = [];
+    if (key === 'nice_hand' || key === 'well_played') {
+      const botWinner = this._pick(this._lastWinners.filter((w) => BOT_SET.has(w) && !this._reactedThisHand.has(w)));
+      if (botWinner && this._roll() < 0.85) addReply(out, botWinner, ['thanks'], 0.4, 1.8);
+      return out;
+    }
+    if (key === 'hurry_up') {
+      if (BOT_SET.has(this._turnWho) && this._roll() < 0.85) addReply(out, this._turnWho, ['thinking'], 0.4, 1.5);
+      return out;
+    }
+
+    const map = {
+      hello: ['hello'],
+      cheers: ['cheers'],
+      good_luck: ['thanks', 'good_luck'],
+      gg: ['gg'],
+      haha: ['haha']
+    };
+    const choices = map[key];
+    if (!choices) return [];
+
+    const r = this._roll();
+    const count = r < 0.12 ? 0 : r < 0.78 ? 1 : 2;
+    if (count === 0) return [];
+
+    const pool = this._eligibleBots(from);
+    for (let i = 0; i < count && pool.length > 0; i += 1) {
+      const idx = Math.floor(this._roll() * pool.length);
+      const bot = pool.splice(idx, 1)[0];
+      const minD = i === 0 ? 0.4 : 1.1;
+      const maxD = i === 0 ? 1.4 : 2.5;
+      addReply(out, bot, choices, minD, maxD);
+    }
+    return out;
+  }
+}
