@@ -35,16 +35,17 @@ export function halos(scene, room) {
 const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), A = new THREE.Vector3(), B = new THREE.Vector3(), F = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
 /** the soft dark place where a hand or a pile of chips touches the table */
 export class Contact {
-  constructor(scene, people, chips) {
+  constructor(scene, people, chips, gifts) {
+    this.gifts = gifts;
     this.palms = Object.values(people).flatMap((p) => [p.palms.L, p.palms.R]);
     this.chips = chips;
     const g = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
-    this.mesh = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ map: spot([[0, 0.85], [0.35, 0.62], [0.7, 0.18], [1, 0]]), color: 0x000000, transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2 }), 48);
+    this.mesh = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ map: spot([[0, 0.85], [0.35, 0.62], [0.7, 0.18], [1, 0]]), color: 0x000000, transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2 }), 72);
     this.mesh.frustumCulled = false; this.mesh.renderOrder = 1;
     scene.add(this.mesh);
   }
 
-  put(x, z, w, l, turn) { if (this.n < 48) this.mesh.setMatrixAt(this.n++, M.compose(A.set(x, TOP + 0.0004, z), Q.setFromAxisAngle(UP, turn), B.set(w, 1, l))); }
+  put(x, z, w, l, turn) { if (this.n < 72) this.mesh.setMatrixAt(this.n++, M.compose(A.set(x, TOP + 0.0004, z), Q.setFromAxisAngle(UP, turn), B.set(w, 1, l))); }
 
   update() {
     this.n = 0;
@@ -55,6 +56,7 @@ export class Contact {
       if (k > 0.05) this.put(w.x + dx * 0.6, w.z + dz * 0.6, 0.15 * (0.5 + 0.5 * k), (Math.hypot(dx, dz) + 0.08) * (0.5 + 0.5 * k), Math.atan2(dx, dz));
     }
     for (const p of this.chips.piles.values()) if (p.amount > 0) this.put(p.at.x, p.at.z, 0.17, 0.17, 0);
+    for (const g of this.gifts ? this.gifts.all : []) { const high = g.position.y - TOP, k = 1 - high / 0.08, w = g.userData.round * 2.7; if (k > 0.05) this.put(g.position.x, g.position.z, w * k, w * k, 0); }
     this.mesh.count = this.n;
     this.mesh.instanceMatrix.needsUpdate = true;
   }

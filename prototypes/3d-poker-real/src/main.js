@@ -14,6 +14,7 @@ import { createHud6 } from './hud6.js';
 import { TurnClock, BotChat, timeoutAction } from './social.js';
 import { compare } from './compare.js';
 import { halos, Contact } from './glow.js';
+import { Gifts } from './gifts.js';
 
 const query = new URLSearchParams(location.search);
 const note = document.getElementById('note');
@@ -221,6 +222,7 @@ let director = null;
 const sound = new Sound();
 let chips = null;
 let contact = null;
+let gifts = null;
 let hud = null;
 let meter = null;
 let social = null; // turn clock and reactions, moved on with the time of the game
@@ -228,9 +230,10 @@ async function start() {
   manager.itemStart('scene');
   const gltf = new GLTFLoader(manager);
   const cfg = await (await fetch('assets/scene.json')).json();
-  const [env, room, ...crew] = await Promise.all([
+  const [env, room, cake, ...crew] = await Promise.all([
     new HDRLoader(manager).loadAsync('assets/env.hdr'),
     gltf.loadAsync('assets/scene.glb'),
+    gltf.loadAsync('assets/gifts/cake.gltf'),
     ...CREW.map(async ([, n]) => { const [m, hair, mend] = await Promise.all([gltf.loadAsync('assets/crew/' + n + '.gltf'), ...['hair', 'mend'].map((k) => fetch('assets/crew/' + n + '_' + k + '.bin').then((r) => r.arrayBuffer()))]); return Object.assign(m, { hair, mend }); })
   ]);
   const hands = Object.fromEntries(await Promise.all(HAND_FILES.map(async (f) => { const [m, data] = await Promise.all([gltf.loadAsync('assets/hands/' + f + '.gltf'), fetch('assets/hands/' + f + '.json').then((r) => r.json())]); return [f, { data, copy: () => clone(m.scene) }]; })));
@@ -257,8 +260,9 @@ async function start() {
   people = seatEverybody(scene, Object.fromEntries(CREW.map(([, n], k) => [n, crew[k]])), hands);
   chips = new Chips(tex);
   scene.add(chips);
-  contact = new Contact(scene, people, chips);
-  if (!bench) director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
+  gifts = new Gifts(scene, { tex, cake: cake.scene });
+  contact = new Contact(scene, people, chips, gifts);
+  if (!bench) director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, gifts, camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
   manager.itemEnd('scene');
   await allLoaded;
   renderer.compile(scene, camera);
@@ -373,6 +377,7 @@ function step(dt) {
       p.late = 0;
     });
   }
+  if (gifts) gifts.tick(time);
   if (contact) contact.update();
   finish.uniforms.time.value = time;
 }
@@ -441,7 +446,7 @@ start().then(async () => {
   window.__real = {
     // steps the picture without waiting for real time (used by checks)
     run: (seconds, fps = 12, draw = true) => { const n = Math.max(1, Math.round(seconds * fps)); return (async () => { for (let i = 0; i < n; i += 1) { if (draw && i === n - 1) frame(1 / fps); else step(1 / fps); await null; await null; await null; await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }); } })(); },
-    sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true), camera, controls, people
+    sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true), camera, controls, people, gifts
   };
   if (still) { if (query.get('gra')) startGame(); if (query.get('proba')) compare({ panel: document.getElementById('compare'), director, chips, go, tempo: () => {} }); return; }
   requestAnimationFrame(loop);
