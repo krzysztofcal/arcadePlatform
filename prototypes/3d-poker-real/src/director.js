@@ -6,11 +6,13 @@ const V = (x, y, z) => new THREE.Vector3(x, y, z);
 // Places in seat space: the person sits at -z, x is their left.
 const SEATS = {
   you: { stack: [-0.225, -0.41], bet: [-0.03, -0.285], cards: [[0.025, -0.385], [-0.022, -0.388]], show: [0, -0.27] },
-  other: { stack: [-0.215, -0.385], bet: [0.015, -0.3], cards: [[0.03, -0.39], [-0.017, -0.393]], show: [0.14, -0.3] }
+  other: { stack: [-0.215, -0.385], bet: [0.015, -0.3], cards: [[0.03, -0.39], [-0.017, -0.393]], show: [0.14, -0.3] },
+  // the recorded push goes straight forward, so these chips stand in front of the right hand
+  p3: { stack: [-0.1, -0.44], bet: [-0.085, -0.28], cards: [[0.135, -0.39], [0.088, -0.393]], show: [0.14, -0.3] }
 };
 const OTHERS = ['p1', 'p2', 'p3', 'p4', 'p5'];
 const ALL = ['you', ...OTHERS];
-const place = (who) => (who === 'you' ? SEATS.you : SEATS.other);
+const place = (who) => SEATS[who] || SEATS.other;
 const DECK = [0.0, -0.458];                       // seat space of the croupier
 const BOARD = { x: -0.142, step: 0.071, z: 0.045 }; // table space
 const POT = [0.17, -0.165];
@@ -28,6 +30,7 @@ export class Director {
     this.actor = null;
     this.pool = [];
     this.moves = 0;
+    this.recorded = true;                          // movements taken from films where there are any
     this.time = 0;
     this.until = Object.fromEntries([...OTHERS, 'dealer'].map((w) => [w, 0]));
     for (const w of ALL) {
@@ -39,7 +42,8 @@ export class Director {
     chips.pile('pot', ...POT);
     this.deckAt = this.at('dealer', ...DECK);
     this.deckYaw = people.dealer.yawOfSeat() + 0.1;
-    people.dealer.floor = (x, z) => (Math.abs(x - this.deckAt.x) < 0.034 && Math.abs(z - this.deckAt.z) < 0.047 ? TOP + 0.0185 : TOP);
+    // the edge of the deck is a short slope, so that a finger on it does not jump
+    people.dealer.floor = (x, z) => TOP + 0.0185 * Math.min(1, Math.max(0, Math.min((0.041 - Math.abs(x - this.deckAt.x)) / 0.013, (0.054 - Math.abs(z - this.deckAt.z)) / 0.013)));
     for (let i = 0; i < 11; i += 1) { const c = this.card(); c.position.copy(this.deckAt).setY(TOP + i * 0.0015); c.rotation.set(0, this.deckYaw, Math.PI); }
   }
 
@@ -77,14 +81,14 @@ export class Director {
     if (s) this.people.dealer.talkUntil = this.time + s;
   }
 
-  async slide(c, to, seconds, { flip = null, lift = 0.012, yaw = null } = {}) {
+  async slide(c, to, seconds, { flip = null, lift = 0.012, yaw = null, curve = ease.io } = {}) {
     const from = c.position.clone(), y0 = c.rotation.y, z0 = c.rotation.z, y1 = yaw === null ? y0 : yaw, z1 = flip === null ? z0 : flip;
     await tween(seconds, (k) => {
       c.position.lerpVectors(from, to, k);
       c.position.y += Math.sin(k * Math.PI) * (z0 === z1 ? lift : Math.max(lift, 0.045));
       c.rotation.y = y0 + (y1 - y0) * k;
       c.rotation.z = z0 + (z1 - z0) * k;
-    });
+    }, curve);
   }
 
   /** part of a pile (or all of it) becomes a pile of its own that can be held */
@@ -150,8 +154,33 @@ export class Director {
   async push(who, amount, all) {
     const { stack: s, bet: b } = place(who), e = this.at(who, ...b), total = this.chips.piles.get('stack-' + who).amount;
     wait(all ? 1.1 : 0.95).then(() => this.sound.play(all ? 'chips_allin' : ['chips_bet_1', 'chips_bet_2'], e.x, e.z, all ? 0.95 : 0.7));
+    if (this.recorded && who === 'p3') { await this.pushFilm(who, amount, amount >= total); return; }
     // a part of the stack is taken from its front edge
     await this.carry(who, 'stack-' + who, amount, amount >= total ? s : [s[0], s[1] + 0.055], b, { seconds: all ? 0.72 : 0.55, into: 'bet-' + who });
+    await wait(0.12);
+  }
+
+  /** the same with a recorded movement: one hand for a part of the stack, both hands for all of it */
+  async pushFilm(who, amount, both) {
+    const p = this.people[who], { stack: s, bet: b } = place(who), a = both ? s : [s[0], s[1] + 0.055], gap = both ? 0.05 : 0, films = [];
+    for (const [side, m] of both ? [['R', -1], ['L', 1]] : [['R', -1]]) films.push(p.film(side, 'push', [{ f: 13, to: [a[0] + gap * m, a[1]] }, { f: 26, to: [b[0] + gap * m, b[1]] }], { from: 1, till: 34, blend: 0.4 }));
+    // fingers lie on the chips under them and never go through; the edge of a chip is a short slope, so no finger jumps
+    const flat = p.floor, under = (piles) => (x, z) => { let y = flat(x, z); for (const q of piles) for (const o of q.columns) y = Math.max(y, TOP + o.h * Math.min(1, Math.max(0, (o.r + 0.007 - Math.hypot(x - q.at.x - o.x, z - q.at.z - o.z)) / 0.013))); return y; };
+    p.floor = under([this.chips.feel('stack-' + who)]);
+    const f = films[0];
+    f.done.then(() => { p.floor = flat; });
+    for (const [i, side] of (both ? ['R', 'L'] : ['R']).entries()) films[i].done.then((mine) => mine && p.goHome(side, 0.6));
+    await wait(f.until(12.5));
+    const start = this.at(who, ...a), load = this.take('stack-' + who, amount, start.x, start.z), g0 = f.now().grip;
+    p.floor = under([both ? null : this.chips.feel('stack-' + who), this.chips.feel(load.id)].filter(Boolean));
+    this.sound.play(['chips_bet_1', 'chips_bet_2'], start.x, start.z, 0.3);
+    const follow = () => { const g = f.now().grip; load.m.at.copy(this.at(who, a[0] + g.x - g0.x, a[1] + g.z - g0.z)); this.chips.dirty = true; };
+    follow.side = 'R'; p.carrying = follow;
+    await wait(f.until(26));
+    p.carrying = null;
+    const end = this.chips.piles.get('bet-' + who).at, here = load.m.at.clone();
+    await tween(0.14, (k) => { load.m.at.lerpVectors(here, end, k); this.chips.dirty = true; }, ease.out);
+    this.join(load.id, 'bet-' + who, amount);
     await wait(0.12);
   }
 
@@ -230,12 +259,37 @@ export class Director {
     return this.slide(c, to, slide, { yaw, flip, lift });
   }
 
+  /**
+   * One card from the deck with a recorded movement: the fingers draw it, lay it down and come back for the next one.
+   * `go`: how far the hand carries it; the rest of the way the card slides alone.
+   */
+  async dealFilm(c, to, { go = 0.2, rate = 1.6, slide = 0.4, yaw = null, flip = null, lift = 0.003, first = false } = {}) {
+    const d = this.people.dealer, t = this.seat('dealer', to), dx = t.x - DECK[0], dz = t.z - DECK[1], l = Math.hypot(dx, dz) || 1, far = Math.min(go, l), turn = Math.atan2(dx, dz) * 0.45;
+    const edge = [DECK[0] - 0.016, DECK[1] + 0.012], lay = [edge[0] + (dx / l) * far, edge[1] + (dz / l) * far];
+    const f = d.film('R', 'deal', [{ f: 24, to: edge, high: 0.006 }, { f: 32, to: lay, yaw: turn }, { f: 40, to: edge, high: 0.006 }], { from: first ? 20 : 22, till: 40, rate, blend: first ? 0.3 : 0.12 });
+    await wait(f.until(24.5));
+    this.sound.play(['card_deal_1', 'card_deal_2'], this.deckAt.x, this.deckAt.z, 0.5);
+    const g0 = f.now().grip, from = c.position.clone(), y0 = c.rotation.y, tip = V(0, 0, 0);
+    const follow = () => {
+      const g = f.now().grip, k = Math.min(1, Math.max(0, (f.frame - 24.5) / 7)), q = this.at('dealer', DECK[0] + g.x - g0.x, DECK[1] + g.z - g0.z), index = d.palms.R.digits[1];
+      tip.copy(index.pts[2]).applyMatrix4(d.palms.R.root.matrixWorld);
+      c.position.set(q.x, from.y + (Math.max(TOP + 0.0012, tip.y - index.r - 0.001) - from.y) * Math.min(1, k * 3), q.z);
+      c.rotation.y = y0 + turn * k;
+    };
+    follow.side = 'R'; d.carrying = follow;
+    await wait(f.until(31.6));
+    if (d.carrying === follow) d.carrying = null;
+    this.slide(c, to, slide, { yaw, flip, lift, curve: ease.out }); // the hand does not wait for the card
+    await f.done;
+  }
+
   // ---- the croupier ----
   holdDeck() {
     const d = this.people.dealer;
+    // a recorded hand comes to the deck by itself
     return Promise.all([
       d.hand('L', { at: V(DECK[0] + 0.108, 0.794, DECK[1] - 0.105), aim: V(DECK[0] + 0.03, 0.772, DECK[1] + 0.015), roll: 14, curl: [24, 28, 34, 40], thumb: 16, spread: 0.1 }, 0.42),
-      d.hand('R', this.over(d, 'R', DECK[0], DECK[1], 0.838, PINCH), 0.42)
+      this.recorded ? null : d.hand('R', this.over(d, 'R', DECK[0], DECK[1], 0.838, PINCH), 0.42)
     ]);
   }
 
@@ -255,8 +309,8 @@ export class Director {
       this.hole[w].push(c);
       this.watch('dealer', to, 0.5);
       const yaw = w === 'you' ? 0 : Math.PI + this.people[w].yawOfSeat();
-      this.send(c, to, { yaw: Math.atan2(Math.sin(yaw - this.deckYaw), Math.cos(yaw - this.deckYaw)) + this.deckYaw + (i ? -0.07 : 0.06) });
-      await wait(0.29);
+      const end = { yaw: Math.atan2(Math.sin(yaw - this.deckYaw), Math.cos(yaw - this.deckYaw)) + this.deckYaw + (i ? -0.07 : 0.06) };
+      if (this.recorded) await this.dealFilm(c, to, { ...end, go: 0.17, first: !i && w === order[0] }); else { this.send(c, to, end); await wait(0.29); }
     }
     await wait(0.3);
     this.rest();
@@ -274,7 +328,8 @@ export class Director {
       for (const w of OTHERS) this.watch(w, to, 1 + Math.random() * 0.8);
       wait(0.62).then(() => this.sound.play(['card_board_1', 'card_board_2'], to.x, to.z, 0.7));
       // the hand carries the card most of the way, then it turns over and slides into its place
-      await this.send(c, to, { step: 0.24, seconds: 0.36, slide: 0.36, flip: 0, lift: 0.03, yaw: (Math.random() - 0.5) * 0.03, pace: 22 });
+      if (this.recorded) await this.dealFilm(c, to, { go: 0.3, rate: 1.05, slide: 0.4, flip: 0, lift: 0.03, yaw: (Math.random() - 0.5) * 0.03, first: code === cards[0] });
+      else await this.send(c, to, { step: 0.24, seconds: 0.36, slide: 0.36, flip: 0, lift: 0.03, yaw: (Math.random() - 0.5) * 0.03, pace: 22 });
       await wait(0.2);
     }
     this.rest();
@@ -334,7 +389,7 @@ export class Director {
       case 'think': {
         const n = Math.random(), p = this.people[e.who];
         p.mood = { smile: 0, frown: n < 0.5 ? 0.45 : 0, browUp: n >= 0.5 ? 0.4 : 0 };
-        this.watch(e.who, n < 0.4 && this.board.length ? V(0, TOP, BOARD.z) : n < 0.75 ? this.at(e.who, ...SEATS.other.stack) : this.cam.position(), e.ms / 1000);
+        this.watch(e.who, n < 0.4 && this.board.length ? V(0, TOP, BOARD.z) : n < 0.75 ? this.at(e.who, ...place(e.who).stack) : this.cam.position(), e.ms / 1000);
         this.watch('dealer', this.eyes(e.who), e.ms / 1000 + 0.6);
         if (Math.random() < 0.4) p.drum = this.time + e.ms / 1000;
         await wait(e.ms / 1000);
@@ -420,7 +475,7 @@ export class Director {
     for (const pot of e.pots) {
       const first = pot.winners[0], centre = this.seat('dealer', V(POT[0], TOP, POT[1]));
       this.watch('dealer', this.eyes(first), 2.4);
-      for (const w of OTHERS) this.watch(w, w === first ? this.at(w, ...SEATS.other.bet) : this.eyes(first), 2);
+      for (const w of OTHERS) this.watch(w, w === first ? this.at(w, ...place(w).bet) : this.eyes(first), 2);
       for (const w of pot.winners) {
         const to = this.seat('dealer', this.at(w, ...place(w).bet)), dx = to.x - centre.x, dz = to.z - centre.z, l = Math.hypot(dx, dz) || 1, step = Math.min(0.1, l * 0.4);
         await this.carry('dealer', 'pot', pot.shares[w], [centre.x, centre.z], [centre.x + (dx / l) * step, centre.z + (dz / l) * step], { seconds: 0.36, into: 'bet-' + w, slide: 0.55 });

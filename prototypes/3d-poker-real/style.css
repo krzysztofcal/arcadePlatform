@@ -15,3 +15,8 @@ html, body { margin: 0; height: 100%; background: #0a0706; overflow: hidden; fon
 #bench { position: fixed; left: 10px; right: 10px; bottom: max(14px, env(safe-area-inset-bottom)); z-index: 25; padding: 12px 14px; border: 1px solid rgba(224, 179, 116, .5); border-radius: 12px; background: rgba(16, 11, 8, .8); color: #ffe2b4; font-size: 15px; }
 #bench[hidden] { display: none; }
 #bench p { margin: 3px 0; }
+#compare { position: fixed; left: 10px; right: 10px; bottom: max(14px, env(safe-area-inset-bottom)); z-index: 25; display: flex; flex-direction: column; gap: 8px; max-width: 520px; margin: 0 auto; }
+#compare[hidden] { display: none; }
+#compare div { display: flex; gap: 8px; }
+#compare button { flex: 1; min-height: 48px; padding: 0 8px; border: 1px solid rgba(255, 230, 200, .25); border-radius: 12px; background: rgba(16, 11, 8, .7); color: #f2e6d4; font: 600 14px system-ui, Roboto, Arial, sans-serif; }
+#compare button[aria-pressed="true"] { border-color: #e0b374; background: rgba(120, 78, 28, .85); color: #ffe9c8; }

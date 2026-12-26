@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { tween, wait, ease } from './tween.js';
+import { Film } from './film.js';
 
 /** Skin: light wraps around the form and turns red at the edge of the shadow, like real skin. */
 export function makeSkin(source, wrap) {
@@ -72,6 +73,7 @@ export class Person {
     this.hands = { L: this.copy(this.home.L), R: this.copy(this.home.R) };
     this.live = {};
     for (const k of ['L', 'R']) this.live[k] = { ...this.copy(this.home[k]), v: { at: V(0, 0, 0), aim: V(0, 0, 0), elbow: V(0, 0, 0), roll: 0, thumb: 0, spread: 0, curl: [0, 0, 0, 0] } };
+    this.films = { L: null, R: null };
     this.speed = 0;
     this.reach = 0;
     this.extra = 0;
@@ -124,6 +126,39 @@ export class Person {
     for (let t = 0; t < longest && h.token === mine && this.live[side].at.distanceTo(h.at) > near; t += 0.03) await wait(0.03);
   }
 
+  /** a recorded movement; it starts from where the hand is now and hands over to the planned movements without a jump */
+  film(side, name, keys, options) {
+    const h = this.hands[side], me = this.live[side], f = new Film(name, side, keys, options), s = f.now(), d = this.palms[side].digits;
+    h.token = {}; f.token = h.token;
+    f.offAt = me.at.clone().sub(V(s.at.x, s.at.y + TABLE, s.at.z));
+    f.offTurn = (me.drawn || s.turn).clone().multiply(s.turn.clone().invert());
+    f.offDigits = s.digits.map((q, i) => q.map((x, k) => d[i].q[k] - x));
+    if (this.films[side]) this.films[side].finish(false);
+    this.films[side] = f;
+    return f;
+  }
+
+  /** the recorded hand replaces the planned one while a film runs */
+  project(side, dt) {
+    const f = this.films[side], h = this.hands[side], me = this.live[side];
+    if (!f) { me.taken = Math.max(0, (me.taken || 0) - dt / 0.3); return false; }
+    if (h.token !== f.token) { this.films[side] = null; f.finish(false); return false; }
+    const over = f.step(dt), s = f.now(), k = 1 - smooth(f.age / f.blend), was = me.at.clone(), was2 = me.aim.clone();
+    me.at.set(s.at.x, s.at.y + TABLE, s.at.z).addScaledVector(f.offAt, k);
+    me.turn = Q().slerp(f.offTurn, k).multiply(s.turn);
+    me.digits = s.digits.map((q, i) => q.map((x, n) => x + f.offDigits[i][n] * k));
+    me.taken = 1;
+    // the same pose in the words of the planned movements, for the moment when the film ends
+    const along = V(0, 1, 0).applyQuaternion(me.turn), up = V(0, 0, 1).applyQuaternion(me.turn), n = up.multiplyScalar(along.z).addScaledVector(along, -up.z / (along.z || 1));
+    me.aim.copy(me.at).addScaledVector(along, 0.14);
+    me.roll = THREE.MathUtils.radToDeg(Math.atan2(n.x, n.y));
+    if (dt > 0) { me.v.at.copy(me.at).sub(was).divideScalar(dt); me.v.aim.copy(me.aim).sub(was2).divideScalar(dt); me.v.roll = 0; }
+    me.curl = me.digits.slice(1).map((q) => THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(q[1] + q[2]) / 1.75, 0, 70));
+    h.at.copy(me.at); h.aim.copy(me.aim); h.roll = me.roll; h.curl = [...me.curl];
+    if (over) { this.films[side] = null; f.finish(true); }
+    return true;
+  }
+
   goHome(side, seconds = 0.5) {
     // never exactly the same resting place twice
     const h = this.copy(this.home[side]), r = (n) => (Math.random() - 0.5) * n;
@@ -137,6 +172,7 @@ export class Person {
     let fastest = 0;
     for (const s of ['L', 'R']) {
       const to = this.hands[s], me = this.live[s], v = me.v, w = to.pace, n = s === 'L' ? 3 : 9;
+      if (this.project(s, dt)) { this.squeeze(s, dt); for (const c of ['x', 'y', 'z']) [me.elbow[c], v.elbow[c]] = follow(me.elbow[c], v.elbow[c], to.elbow[c], w * 0.6, dt); fastest = Math.max(fastest, v.at.length()); continue; }
       for (const [key, omega, wobble] of [['at', w, 0.0016], ['aim', w * 0.8, 0.003], ['elbow', w * 0.6, 0.012]]) for (const [i, c] of ['x', 'y', 'z'].entries()) {
         const goal = to[key][c] + noise(t * 1.3, n + i * 5 + this.seed) * wobble * (c === 'y' && key !== 'elbow' ? 0.3 : 1);
         [me[key][c], v[key][c]] = follow(me[key][c], v[key][c], goal, omega, dt);
@@ -149,8 +185,7 @@ export class Person {
         if (s === 'L' && this.drum > t) { const p = (t * 1.55 - (3 - i) * 0.13) % 1; if (p > 0 && p < 0.34) goal -= Math.sin((p / 0.34) * Math.PI) * 15; }
         [me.curl[i], v.curl[i]] = follow(me.curl[i], v.curl[i], goal, w * (1.25 - i * 0.1), dt);
       }
-      this.firm[s] += ((this.closing && this.closing[s] ? 1 : 0) - this.firm[s]) * (1 - Math.exp(-dt * 16));
-      if (this.firm[s] < 0.01 && !(this.closing && this.closing[s])) this.touch[s] = null;
+      this.squeeze(s, dt);
       fastest = Math.max(fastest, v.at.length());
     }
     this.speed = fastest;
@@ -161,6 +196,11 @@ export class Person {
     this.lack = 0;
     this.reach += (THREE.MathUtils.clamp((far + 0.52) * 2.6, 0, 0.5) + this.extra - this.reach) * (1 - Math.exp(-dt * 9));
     this.sway += (THREE.MathUtils.clamp((this.live.L.at.z - this.live.R.at.z) * 0.45, -0.14, 0.14) - this.sway) * k;
+  }
+  squeeze(s, dt) {
+    const on = this.closing && this.closing[s];
+    this.firm[s] += ((on ? 1 : 0) - this.firm[s]) * (1 - Math.exp(-dt * 16));
+    if (this.firm[s] < 0.01 && !on) this.touch[s] = null;
   }
   leanTo(v, seconds = 0.5) { const a = this.lean; return tween(seconds, (k) => { this.lean = a + (v - a) * k; }); }
 
@@ -205,7 +245,10 @@ export class Person {
     place(up, 'upper' + s, A.dUpper, S, E);
     let ql = place(lo, 'lower' + s, A.dLower, E, T);
     const r = THREE.MathUtils.degToRad(h.roll), want = basis(h.aim.clone().sub(at.copy(T)), V(Math.sin(r), Math.cos(r), 0));
-    const wq = Q().setFromRotationMatrix(want), hq = wq.clone().multiply(Q().setFromRotationMatrix(A.frame).invert());
+    const wq = Q().setFromRotationMatrix(want);
+    if (h.taken > 0 && h.turn) wq.slerp(h.turn, smooth(h.taken));
+    h.drawn = wq.clone();
+    const hq = wq.clone().multiply(Q().setFromRotationMatrix(A.frame).invert());
     // the lower arm takes part of the wrist twist
     const ax = T.clone().sub(E).normalize(), flat = (x) => x.addScaledVector(ax, -x.dot(ax)).normalize();
     const f1 = flat(A.back.clone().applyQuaternion(ql.clone().multiply(this.bind['lower' + s].q.clone().invert()))), f2 = flat(A.back.clone().applyQuaternion(hq));
@@ -219,7 +262,7 @@ export class Person {
     palm.group.position.copy(T);
     palm.group.quaternion.copy(wq);
     palm.group.updateWorldMatrix(true, true);
-    palm.update({ curl: h.curl, thumb: h.thumb, spread: h.spread }, this.floor, held, this.firm[s], this.root.localToWorld(E.clone()).sub(this.root.localToWorld(T.clone())));
+    palm.update({ curl: h.curl, thumb: h.thumb, spread: h.spread, film: h.taken > 0 ? { q: h.digits, w: smooth(h.taken) } : null }, this.floor, held, this.firm[s], this.root.localToWorld(E.clone()).sub(this.root.localToWorld(T.clone())));
   }
 
   /** hands made separately, with all their detail; the hands of the body are left out of its mesh */

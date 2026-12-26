@@ -81,8 +81,8 @@ export class Hand {
   }
 
   /** the pose, with the finger laid on the table by its first joint when the table is near */
-  lay(g, q, floor) {
-    const free = this.room(g, q, floor), lim = LIMIT[g.i], near = free < 0 ? 1 : 1 - smooth((free - 0.022) / 0.02);
+  lay(g, q, floor, own = 0) {
+    const free = this.room(g, q, floor), lim = LIMIT[g.i], near = free < 0 ? 1 : (1 - smooth((free - 0.022) / 0.02)) * (1 - own);
     if (near <= 0) return q;
     let lo = lim[2], hi = Math.min(lim[3], q[1] + (g.i ? 38 : 45) * RAD);
     if (free < 0) hi = q[1]; else lo = q[1];
@@ -128,7 +128,10 @@ export class Hand {
     this.digits.forEach((g, i) => {
       const [m, c] = bent(i ? pose.curl[i - 1] : 0), t = pose.thumb;
       let q = i ? [g.tilt * (0.25 + 0.75 * pose.spread), m, c] : [(24 + pose.spread * 14 - Math.max(0, t) * 0.3) * RAD, (16 + t * 0.75) * RAD, (12 + Math.max(0, t) * 0.4) * RAD];
-      const loose = this.lay(g, q, grip > 0.3 && chips && chips.columns ? above : floor);
+      // a recorded finger keeps its own angles; the table only pushes it out
+      const film = pose.film;
+      if (film) q = q.map((v, n) => v + (film.q[i][n] - v) * film.w);
+      const loose = this.lay(g, q, grip > 0.3 && chips && chips.columns ? above : floor, film ? film.w : 0);
       // ---- contact with the thing that is held
       let goal = null;
       if (grip > 0.001 && chips) {

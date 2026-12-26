@@ -11,6 +11,7 @@ import { Sound } from './sound.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { CREW, HAND_FILES, seatEverybody, liven, Meter } from './crew.js';
 import { createHud6 } from './hud6.js';
+import { compare } from './compare.js';
 
 const query = new URLSearchParams(location.search);
 const note = document.getElementById('note');
@@ -23,6 +24,8 @@ const SHOTS = {
   karty: { from: [0, 0.965, 0.7], to: [0, 0.782, 0.41], fov: 25 },
   stol: { from: [-0.03, 1.42, 0.6], to: [-0.03, 0.76, -0.05], fov: 42, wide: 0.29 },
   caly: { from: [0, 1.72, 0.56], to: [0, 0.72, -0.34], fov: 66, wide: 0.72 },
+  krupierka: { from: [0.16, 1.2, 0.36], to: [0.24, 0.79, -0.28], fov: 34, wide: 0.27 },
+  marek: { from: [-0.2, 1.2, 0.14], to: [-0.42, 0.8, -0.52], fov: 34, wide: 0.27 },
   p1: { from: [0.12, 1.36, 0.46], to: [-1.05, 0.98, 0.4], fov: 40, wide: 0.42 },
   p2: { from: [0.3, 1.3, 0.72], to: [-1.05, 0.95, -0.36], fov: 38, wide: 0.36 },
   p3: { from: [0.08, 1.3, 0.72], to: [-0.27, 0.96, -0.75], fov: 36, wide: 0.33 },
@@ -277,6 +280,7 @@ const still = query.get('still') === '1';
 controls.addEventListener('start', () => { auto = false; document.body.classList.add('free-camera'); });
 let last = 0;
 let touching = false;
+let tempo = 1;                                       // slower on the page for comparing movements
 let touched = 0;
 let waiting = 0;
 controls.addEventListener('start', () => { touching = true; });
@@ -347,7 +351,7 @@ function loop(now) {
   // 60 pictures a second only while you turn the camera, 30 in the game, 20 while the table waits for you
   const quick = touching || now - touched < 700 || meter, calm = yourTurn && move.t >= 1 && now - waiting > 3000;
   if (gap < (quick ? 13 : calm ? 46 : 30)) return;
-  frame(Math.min(0.05, Math.max(0, gap / 1000)));
+  frame(Math.min(0.05, Math.max(0, gap / 1000)) * tempo);
   last = now;
   if (meter && gap < 1000) meter.frame(gap, cpu, drawn);
 }
@@ -376,7 +380,7 @@ start().then(async () => {
     run: (seconds, fps = 12, draw = true) => { const n = Math.max(1, Math.round(seconds * fps)); return (async () => { for (let i = 0; i < n; i += 1) { if (draw && i === n - 1) frame(1 / fps); else step(1 / fps); await null; await null; await null; await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }); } })(); },
     sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true), camera, controls, people
   };
-  if (still) { if (query.get('gra')) startGame(); return; }
+  if (still) { if (query.get('gra')) startGame(); if (query.get('proba')) compare({ panel: document.getElementById('compare'), director, chips, go, tempo: () => {} }); return; }
   requestAnimationFrame(loop);
   if (bench) {
     const panel = document.getElementById('bench');
@@ -385,6 +389,8 @@ start().then(async () => {
     window.__real.meter = meter = new Meter(panel, (level) => { quality = level === 1 ? 'high' : 'low'; resize(); go(['caly', 'p2'][level]); });
     return;
   }
+  if (query.get('ruch') === 'stary') director.recorded = false;
+  if (query.get('proba')) { compare({ panel: document.getElementById('compare'), director, chips, go, tempo: (n) => { tempo = n; } }); return; }
   const door = document.getElementById('sit');
   door.hidden = false;
   door.querySelector('button').addEventListener('click', () => {
