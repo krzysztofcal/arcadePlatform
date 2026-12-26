@@ -1,6 +1,9 @@
 import { defineConfig } from '@playwright/test';
 import { findSystemChromium } from './scripts/system-browser';
 
+const guard = require('./scripts/playwright-guard.cjs');
+guard.checkConfig();
+
 const PORT = process.env.PORT ? Number(process.env.PORT) : 4173;
 const HOST = '127.0.0.1';
 const BASE_URL = `http://${HOST}:${PORT}`;
@@ -48,6 +51,7 @@ if (process.env.CI_NO_E2E === '1') {
 }
 
 export default defineConfig({
+  workers: guard.hosted ? undefined : 1,
   // Only run Playwright specs; ignore browser-only *.test.js files
   testMatch,
   testIgnore: ['.copilot-worktrees/**'],

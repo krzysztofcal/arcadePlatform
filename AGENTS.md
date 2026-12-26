@@ -318,6 +318,12 @@ change always needs its own GO; health alone does not prove playable status.
 
 ## 🧪 Testing Policy (IMPORTANT)
 
+### Shared VPS browser jobs (all agents)
+
+Codex, Claude Code, Antigravity and other agents can work concurrently. Only local Playwright jobs queue. Use `npm run test:e2e -- <focused spec>` with the one-worker default. Send broad runs to the GitHub-hosted Playwright jobs in Tests or Playwright Matrix, keeping all specs and browsers.
+
+Run each standalone probe, screenshot or custom config through `python3 -I scripts/playwright-job.py node <script>` from the reviewed checkout. Queue individual browser invocations, never a parallel fan-out inside one slot. Keep `browser.close()` in `finally`. Never bypass a failed guard, change the VPS limits, remove the lock or kill browsers by name, user, process group or port. See [shared browser job rules](docs/playwright-jobs.md) for CLI coverage, the agent preload, cancellation and verification.
+
 On the shared VPS, run the PGlite tournament suite with `npm run test:poker-tournaments` (optionally `-- --test-name-pattern="..."`). Keep `tests/poker-tournaments.behavior.test.mjs` out of raw Node test batches so the per-user memory, CPU and time limits apply. The normal `npm test` command uses this runner too.
 
 Only fundamental, deterministic tests for critical logic are required.
