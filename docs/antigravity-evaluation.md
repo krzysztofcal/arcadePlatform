@@ -554,6 +554,12 @@ Independent review only. The PR for `perf/tournament-ledger-egress` records
 each attempt, elapsed time, acceptance, overhead and usage outside the diff
 so the recorded verdict refers to the reviewed commit.
 
+### 2026-12-26 · Local Playwright safeguards · Codex coordinator
+
+Independent review only. The PR for `fix/local-playwright-guard` records
+the reviewed commits, findings, dispositions, elapsed time, acceptance,
+rework, overhead and usage outside the diff to keep the reviewed SHA stable.
+
 ### 2026-12-26 · Poker reconnect · Codex coordinator
 
 Independent review only. The PR for `fix/poker-reconnect` records each attempt,
