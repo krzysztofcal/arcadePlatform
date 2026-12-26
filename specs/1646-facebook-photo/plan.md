@@ -54,3 +54,13 @@ migration → WWW release → Meta testing notes → switch on.
   fixtures and repeat on the authorized Production clients after activation.
 - Respect the existing separate release and privacy gates. To stop new
   imports use the existing facebook_photo switch. Withdrawal remains available.
+
+## Manual re-import after a previous choice
+
+- Reuse the Facebook offer dialog, notice f1, progress indicator and single
+  submission guard. The profile button opens it on demand, independently of
+  the saved answer. Check eligibility on open and on confirmation. Keep
+  account binding, the Google panel and the privacy toggles intact.
+- Use the [modal focus pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)
+  and [associate validation with the field](https://www.w3.org/WAI/WCAG22/Techniques/aria/ARIA21).
+  Verify cancel and re-entry with fixture data, including the mobile layout.

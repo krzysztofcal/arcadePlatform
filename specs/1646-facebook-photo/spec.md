@@ -33,6 +33,12 @@ FR-011 for Auth0 only. The original direct login contract remains available.
   images, silhouettes and bad responses without changing the existing avatar.
   Apply FR-004 through FR-007 and FR-012 to both paths. Keep sign-in independent
   of photo availability, including when the switch is off.
+- FR-016 After declining or withdrawing consent, an eligible player can reopen
+  the Facebook photo dialog in Profile → Avatar and photo on WWW and APK.
+  Each manual opening requires a fresh, unchecked choice. Confirming without
+  checking it shows a localized error and focuses the field. Only explicit
+  confirmation after checking the field can send an import. Cancel discards
+  the choice. Keep the one-time automatic prompt and its existing consent action.
 - SC-004 Verify these choices with the same account on Preview and the matching
   APK. No Production or Play operation is part of this acceptance test.
 

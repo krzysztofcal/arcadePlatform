@@ -250,6 +250,7 @@
     if (importButton) importButton.disabled = true;
     show('arcadeAvatarPhotoHint', false);
     show('googlePhotoOffer', false);
+    show('facebookPhotoOpen', false);
     show('googlePhotoWithdraw', false);
     show('googlePhotoReconnect', false);
     show('googlePhotoRetry', false);
@@ -285,30 +286,24 @@
     var upgrade = !isFacebook && granted && stored && status.importEnabled !== false
       && status.noticeVersion === '2026-11-21-g4' && ['2026-11-17-g2', '2026-11-21-g3'].indexOf(status.consent.noticeVersion) !== -1
       && Number.isInteger(status.consentRevision);
-    show('googlePhotoOffer', upgrade || (offer && !needsProof));
+    show('facebookPhotoOpen', isFacebook && !needsProof && canImportFacebookPhoto());
+    show('googlePhotoOffer', upgrade || (!isFacebook && gOffer && !needsProof));
     var label = node('googlePhotoConsentText');
-    if (label && label.dataset) {
-      if (isFacebook) {
-        if (!label.dataset.defaultText) label.dataset.defaultText = label.textContent;
-        label.dataset.i18n = 'facebookPhotoConsentF1';
-        label.textContent = t('facebookPhotoConsentF1',
-          'I agree to use my Facebook photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.');
-      } else {
-        var useG4 = status && status.noticeVersion === '2026-11-21-g4';
-        var consentKey = useG4 ? 'googlePhotoConsentG4' : 'googlePhotoConsent';
-        if (!label.dataset.defaultText) label.dataset.defaultText = label.textContent;
-        label.dataset.i18n = consentKey;
-        label.textContent = t(consentKey, useG4
-          ? 'I agree to use my Google photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.'
-          : label.dataset.defaultText);
-      }
+    if (!isFacebook && label && label.dataset) {
+      var useG4 = status && status.noticeVersion === '2026-11-21-g4';
+      var consentKey = useG4 ? 'googlePhotoConsentG4' : 'googlePhotoConsent';
+      if (!label.dataset.defaultText) label.dataset.defaultText = label.textContent;
+      label.dataset.i18n = consentKey;
+      label.textContent = t(consentKey, useG4
+        ? 'I agree to use my Google photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.'
+        : label.dataset.defaultText);
     }
-    if (importButton && importButton.dataset) {
+    if (!isFacebook && importButton && importButton.dataset) {
       importButton.dataset.action = upgrade ? 'upgrade-consent' : 'import';
-      importButton.dataset.i18n = upgrade ? 'googlePhotoUpgrade' : (isFacebook ? 'facebookPhotoImport' : 'googlePhotoImport');
+      importButton.dataset.i18n = upgrade ? 'googlePhotoUpgrade' : 'googlePhotoImport';
       importButton.textContent = upgrade
         ? t('googlePhotoUpgrade', 'Confirm use of my photo')
-        : (isFacebook ? t('facebookPhotoImport', 'Use my Facebook photo') : t('googlePhotoImport', 'Use my Google photo'));
+        : t('googlePhotoImport', 'Use my Google photo');
     }
     show('googlePhotoReconnect', !isFacebook && offer && !!needsProof);
     show('googlePhotoWithdraw', granted || stored || active);
@@ -678,32 +673,53 @@
     return false;
   }
 
-  function openFacebookOfferDialog(expectedUser){
+  function canImportFacebookPhoto(){
+    return !!owner && statusResolved && !photoState && facebookOfferAvailable(status)
+      && status.facebook.noticeVersion === F1_NOTICE_VERSION
+      && !status.copyStored && !status.photoInUse && (!status.consent || status.consent.decision === 'withdrawn');
+  }
+
+  function openFacebookOfferDialog(expectedUser, manual){
     var dialog = node('facebookPhotoOfferDialog');
     var declineBtn = node('facebookPhotoOfferDecline');
     var acceptBtn = node('facebookPhotoOfferAccept');
     var closeBtn = node('facebookPhotoOfferClose');
     var errorNode = node('facebookPhotoOfferError');
     var progress = node('facebookPhotoOfferProgress');
-    if (!dialog || typeof dialog.showModal !== 'function' || !declineBtn || !acceptBtn || !closeBtn) return;
+    var consent = manual ? node('facebookPhotoOfferConsent') : null;
+    if (!dialog || typeof dialog.showModal !== 'function' || !declineBtn || !acceptBtn || !closeBtn ||
+        (manual && (!consent || !errorNode))){
+      if (manual) setState(errorText('request_failed'));
+      return;
+    }
+    show('facebookPhotoConsentRow', !!manual);
+    if (consent) consent.checked = false;
 
     setLabel('facebookPhotoOfferTitle', 'facebookPhotoOfferTitle', 'Use your Facebook photo?');
     setLabel('facebookPhotoOfferText', 'facebookPhotoConsentF1',
       'I agree to use my Facebook photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.');
-    setLabel('facebookPhotoOfferDecline', 'facebookPhotoOfferDecline', 'No thanks');
+    setLabel('facebookPhotoOfferDecline', manual ? 'cancel' : 'facebookPhotoOfferDecline', manual ? 'Cancel' : 'No thanks');
     setLabel('facebookPhotoOfferAccept', 'facebookPhotoOfferAccept', 'Use my photo');
     if (errorNode){ errorNode.textContent = ''; errorNode.hidden = true; }
 
-    var previousFocus = document.activeElement;
+    var previousFocus = manual ? node('facebookPhotoOpen') : document.activeElement;
     var settled = false;
     var submitting = false;
     offerOpen = true;
+
+    function clearValidation(){
+      if (consent.getAttribute('aria-invalid') !== 'true') return;
+      consent.removeAttribute('aria-invalid');
+      errorNode.textContent = '';
+      errorNode.hidden = true;
+    }
 
     function setOfferBusy(flag){
       submitting = !!flag;
       declineBtn.disabled = submitting;
       closeBtn.disabled = submitting;
       acceptBtn.disabled = submitting;
+      if (consent) consent.disabled = submitting;
       if (typeof acceptBtn.setAttribute === 'function') acceptBtn.setAttribute('aria-busy', submitting ? 'true' : 'false');
       if (submitting) setLabel('facebookPhotoOfferAccept', 'arcadeAvatarSaving', 'Saving…');
       else setLabel('facebookPhotoOfferAccept', 'facebookPhotoOfferAccept', 'Use my photo');
@@ -722,6 +738,11 @@
       declineBtn.removeEventListener('click', dismiss);
       closeBtn.removeEventListener('click', dismiss);
       acceptBtn.removeEventListener('click', accept);
+      if (consent){
+        consent.removeEventListener('change', clearValidation);
+        consent.checked = false;
+        clearValidation();
+      }
       window.removeEventListener('popstate', dismiss);
       setOfferBusy(false);
       if (dialog.open) dialog.close();
@@ -731,6 +752,8 @@
     }
 
     function dismiss(event){
+      // A queued close event can belong to the previous opening of this dialog.
+      if (event && event.type === 'close' && dialog.open) return;
       if (submitting){
         if (event && event.cancelable) event.preventDefault();
         return;
@@ -749,7 +772,7 @@
         return;
       }
       if (event.key !== 'Tab') return;
-      var order = [closeBtn, declineBtn, acceptBtn].filter(function(btn){ return !btn.disabled; });
+      var order = [closeBtn, consent, declineBtn, acceptBtn].filter(function(btn){ return btn && !btn.disabled; });
       if (!order.length) return;
       var first = order[0], last = order[order.length - 1];
       if (event.shiftKey && document.activeElement === first){ event.preventDefault(); last.focus(); }
@@ -757,7 +780,21 @@
     }
 
     async function accept(){
-      if (submitting || busy || owner !== expectedUser) return;
+      if (settled || submitting || busy || owner !== expectedUser) return;
+      if (consent && !consent.checked){
+        consent.setAttribute('aria-invalid', 'true');
+        errorNode.textContent = t('facebookPhotoAgreeRequired', 'Check the box to use your Facebook photo.');
+        errorNode.hidden = false;
+        consent.focus();
+        return;
+      }
+      if (!canImportFacebookPhoto() || !termsAccepted(expectedUser)){
+        if (errorNode){
+          errorNode.textContent = errorText(termsAccepted(expectedUser) ? 'request_failed' : 'terms_required');
+          errorNode.hidden = false;
+        }
+        return;
+      }
       markOfferAnswered(expectedUser);
       if (errorNode){ errorNode.textContent = ''; errorNode.hidden = true; }
       setOfferBusy(true);
@@ -789,17 +826,22 @@
     declineBtn.addEventListener('click', dismiss);
     closeBtn.addEventListener('click', dismiss);
     acceptBtn.addEventListener('click', accept);
+    if (consent) consent.addEventListener('change', clearValidation);
     window.addEventListener('popstate', dismiss);
-    try { dialog.showModal(); declineBtn.focus(); } catch (_err){ cleanup(false); }
+    try {
+      dialog.showModal();
+      (manual ? closeBtn : declineBtn).focus();
+    } catch (_err){
+      cleanup(false);
+      if (manual) setState(errorText('request_failed'));
+    }
   }
 
   async function maybeOfferFacebookPhoto(){
     var expectedUser = owner;
     var expectedGeneration = generation;
     if (!expectedUser || busy || reading || resolvingOwner) return;
-    if (!status || !statusResolved || status.importEnabled === false) return;
-    if (!facebookOfferAvailable(status)) return;
-    if (status.consent || status.copyStored || status.photoInUse) return;
+    if (!canImportFacebookPhoto() || status.consent) return;
     if (hasAnsweredOffer(expectedUser)) return;
     if (!termsAccepted(expectedUser) || hasOpenDialog()) return;
     var dialog = node('facebookPhotoOfferDialog');
@@ -808,7 +850,7 @@
     if (owner !== expectedUser || generation !== expectedGeneration) return;
     noteSessionToken(session, expectedUser);
     // Set only for this account's own session.
-    if (!session || !session.user || session.user.id !== expectedUser || !facebookOfferAvailable(status)) return;
+    if (!session || !session.user || session.user.id !== expectedUser || !canImportFacebookPhoto() || status.consent) return;
     if (busy || reading || !termsAccepted(expectedUser) || hasOpenDialog() || hasAnsweredOffer(expectedUser)) return;
     openFacebookOfferDialog(expectedUser);
   }
@@ -950,6 +992,13 @@
   }
 
   function wire(){
+    var facebookOpen = node('facebookPhotoOpen');
+    if (facebookOpen) facebookOpen.addEventListener('click', function(){
+      // Explicitly opening the dialog is independent of the one-time offer after sign-in.
+      if (busy || reading || !canImportFacebookPhoto() || hasOpenDialog()) return;
+      if (!termsAccepted(owner)){ setState(errorText('terms_required')); return; }
+      openFacebookOfferDialog(owner, true);
+    });
     var consent = node('googlePhotoConsent');
     if (consent) consent.addEventListener('change', function(){
       var importButton = node('googlePhotoImport');
@@ -958,7 +1007,7 @@
     var importButton = node('googlePhotoImport');
     if (importButton) importButton.addEventListener('click', function(){
       var box = node('googlePhotoConsent');
-      if (!box || !box.checked) return;
+      if (!box || !box.checked || activeProvider(status) !== 'google') return;
       run(importButton.dataset && importButton.dataset.action === 'upgrade-consent' ? 'upgrade-consent' : 'import');
     });
     var withdraw = node('googlePhotoWithdraw');
