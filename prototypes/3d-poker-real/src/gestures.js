@@ -24,7 +24,7 @@ function glass() {
  * One movement of a person, kept apart from the game: as soon as the game needs a hand, that hand leaves the gesture.
  * All places are measured from the shoulder and the head, so they fit everybody.
  */
-class Move {
+export class Move {
   constructor(p, sides) { this.p = p; this.sides = sides; this.tokens = {}; for (const s of sides) this.tokens[s] = p.hands[s].token; }
 
   mine(s) { return this.p.hands[s].token === this.tokens[s]; }
@@ -48,7 +48,7 @@ class Move {
 const sign = (s) => (s === 'L' ? 1 : -1);
 const from = (p, s) => p.rootPos(p.bones['upper' + s], V(0, 0, 0));
 /** a pose at a distance from the shoulder: `out` to the side of that hand, `up`, `on` towards the table; fingers point along `way` */
-const pose = (p, s, [out, up, on], way, extra) => {
+export const pose = (p, s, [out, up, on], way, extra) => {
   const at = from(p, s).add(V(out * sign(s), up, on));
   return { at, aim: at.clone().add(V(way[0] * sign(s), way[1], way[2]).normalize().multiplyScalar(0.14)), tip: 0, pace: 17, ...extra, roll: (extra.roll || 0) * sign(s) };
 };

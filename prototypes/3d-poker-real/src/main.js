@@ -11,7 +11,7 @@ import { Sound } from './sound.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { CREW, HAND_FILES, seatEverybody, liven, Meter } from './crew.js';
 import { createHud6 } from './hud6.js';
-import { TurnClock, BotChat, timeoutAction } from './social.js';
+import { TurnClock, BotChat, BotGifts, Purse, timeoutAction } from './social.js';
 import { compare } from './compare.js';
 import { halos, Contact } from './glow.js';
 import { Gifts } from './gifts.js';
@@ -276,14 +276,21 @@ function startGame() {
   // a reaction never holds up the game: bubble, face and hands go on beside it
   const react = (who, key) => { waiting = performance.now(); hud.showReaction(who, key); director.react(who, key).catch(() => {}); };
   const later = (list) => { for (const r of list) wait(r.delay).then(() => react(r.who, r.key)); };
+  // gifts are paid from a pretend purse, never with the chips on the table; one is on its way at a time
+  const purse = new Purse(), kind = new BotGifts();
+  let onTheWay = Promise.resolve();
+  const present = (from, to, key) => { onTheWay = onTheWay.then(async () => { waiting = performance.now(); hud.showGift(from, to, key); await director.give(from, to, key); waiting = performance.now(); later(chat.gifted(from, to, key)); }).catch((e) => reportError(e)); };
+  const bring = (list) => { for (const g of list) wait(g.delay).then(() => present(g.from, g.to, g.key)); };
   const act = async (fn) => { hud.setBusy(true); try { await fn(); } finally { hud.setBusy(false); } };
   hud = createHud6(document.getElementById('hud'), {
     lang: query.get('lang') === 'en' ? 'en' : 'pl',
     onAct: (a) => { act(() => table.act(a)); },
     onNext: () => { act(() => table.next()); },
     onPeek: () => { director.look(); },
-    onReact: (key) => { react('you', key); later(chat.heard('you', key)); }
+    onReact: (key) => { react('you', key); later(chat.heard('you', key)); },
+    onGift: (to, key) => { if (!purse.buy(key)) return; hud.setPurse(purse.amount); present('you', to, key); bring(kind.answered('you', to, key)); }
   });
+  hud.setPurse(purse.amount);
   const early = new Set(['hand', 'think', 'action', 'rebuy', 'turn']);
   table = createTable({
     emit: async (e) => {
@@ -292,13 +299,14 @@ function startGame() {
       if (e.type === 'turn' && yourTurn) hud.setBusy(false);
       if (e.type === 'turn') clock.start(e.who);
       else if (e.type !== 'think') { clock.stop(); hud.setClock(null); }
-      if (early.has(e.type)) { hud.handle(e); later(chat.on(e)); }
+      if (early.has(e.type)) { hud.handle(e); later(chat.on(e)); bring(kind.on(e)); }
       await director.play(e);
-      if (!early.has(e.type)) { hud.handle(e); later(chat.on(e)); }
+      if (!early.has(e.type)) { hud.handle(e); later(chat.on(e)); bring(kind.on(e)); }
     }
   });
   social = (dt) => {
     chat.tick(dt);
+    kind.tick(dt);
     const c = clock.tick(dt);
     if (!c) return;
     hud.setClock(c);
@@ -312,7 +320,7 @@ function startGame() {
     act(() => table.act(a));
     hud.timedOut(a.type);
   };
-  window.__real.table = { legal: () => table.legal(), hud, clock, react };
+  window.__real.table = { legal: () => table.legal(), hud, clock, react, present };
   table.start().catch(() => { note.textContent = 'Nie udało się rozpocząć gry. Odśwież stronę.'; });
 }
 

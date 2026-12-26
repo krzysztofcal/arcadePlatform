@@ -96,9 +96,33 @@ const MAKE = {
       tri.push(M(k - 1), M(k), G(2 * k)); tri.push(L(k), B(2 * k), B(2 * k + 1), L(k), B(2 * k + 1), L(k + 1), L(k + 1), B(2 * k + 1), B(2 * k + 2), tip, L(k), L(k + 1));
     }
     const geo = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(tri.flat(), 3)); geo.computeVertexNormals();
-    const m = std({ color: 0x111418, roughness: 0.02, envMapIntensity: 3, flatShading: true, side: THREE.DoubleSide });
-    // every facet throws back light of its own; colours split a little and change with the way you look at it
-    m.onBeforeCompile = (s) => { s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', `{ vec3 V = normalize( vViewPosition ), N = normalize( normal ); vec3 r1 = refract( -V, N, .42 ); float f = fract( sin( dot( floor( r1 * 7. + N * 5. ), vec3( 12.9, 78.2, 37.7 ) ) ) * 43758.5 ); vec3 split = .5 + .5 * cos( 6.283 * ( f + vec3( 0., .33, .67 ) ) ); float fire = pow( f, 5. ) * 3.2; outgoingLight = outgoingLight * .9 + mix( vec3( .012, .022, .04 ), vec3( .42, .56, .72 ), f * f ) + ( split * .75 + .3 ) * fire; }\n#include <opaque_fragment>`); };
+    const m = std({ color: 0x111418, roughness: 0.02, envMapIntensity: 1.6, flatShading: true, side: THREE.DoubleSide });
+    // the light that goes in is followed to the lower facets, which throw it back bright or dark; the three colours leave at slightly different places
+    m.onBeforeCompile = (s) => {
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vIn, vEye;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvIn = position; vEye = ( inverse( modelMatrix ) * vec4( cameraPosition, 1. ) ).xyz;');
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
+        varying vec3 vIn, vEye;
+        float facet( vec3 p, vec3 d, float turn ) {
+          float light = 0.;
+          for ( int n = 0; n < 3; n ++ ) {
+            // the lower half is a cone with its tip at -.0235
+            vec3 q = p + vec3( 0., .0235, 0. ); float c = .78, A = d.y * d.y - c * dot( d.xz, d.xz ), B = q.y * d.y - c * dot( q.xz, d.xz ), C = q.y * q.y - c * dot( q.xz, q.xz ), D = sqrt( max( 0., B * B - A * C ) );
+            float t1 = ( -B - D ) / A, t2 = ( -B + D ) / A, t = max( .0004, min( t1 > .0004 ? t1 : 9., t2 > .0004 ? t2 : 9. ) );
+            if ( t > .08 ) t = .02;
+            p += d * t;
+            float a = floor( ( atan( p.z, p.x ) + turn ) * 16. / 6.2832 + .5 ), g = a * 6.2832 / 16. - turn, h = fract( sin( a * 12.99 + floor( length( p.xz ) * 95. ) * 78.2 + float( n ) * 3.7 ) * 43758.5 );
+            vec3 N = normalize( vec3( -cos( g ), .88, -sin( g ) ) );
+            d = reflect( d, N );
+            light += pow( h, 2.6 ) * ( d.y > 0. ? 1. : .35 ) / float( n + 1 );
+          }
+          return light;
+        }`).replace('#include <opaque_fragment>', `{
+          vec3 N = normalize( cross( dFdx( vIn ), dFdy( vIn ) ) ), V = normalize( vEye - vIn ); if ( dot( N, V ) < 0. ) N = -N;
+          vec3 d = refract( -V, N, .413 ), f = vec3( facet( vIn, d, .0 ), facet( vIn, d, .035 ), facet( vIn, d, .07 ) );
+          outgoingLight = outgoingLight * .85 + vec3( .012, .018, .028 ) + f * f * vec3( 1.25, 1.3, 1.4 );
+        }
+        #include <opaque_fragment>`);
+    };
     const stone = new THREE.Mesh(geo, m); stone.position.y = 0.0405; stone.castShadow = true;
     const velvet = std({ color: rgb(0.045, 0.012, 0.075), roughness: 1 }), gold = std({ color: rgb(0.83, 0.58, 0.24), metalness: 1, roughness: 0.22 });
     g.add(stone, turned([[0, 0], [0.036, 0], [0.038, 0.002], [0.038, 0.0045], [0.0365, 0.006], [0.034, 0.006]], gold), turned([[0.0352, 0.0055], [0.034, 0.013], [0.028, 0.019], [0.018, 0.0205], [0.012, 0.0185], [0, 0.016]], velvet), turned([[0.0125, 0.0185], [0.0155, 0.0265], [0.0168, 0.0268], [0.0142, 0.0185]], gold));
@@ -108,7 +132,7 @@ const MAKE = {
 };
 const ROUND = { coffee: 0.064, beer: 0.046, whisky: 0.04, pizza: 0.087, cake: 0.087, diamond: 0.039 }; // half the room a gift needs
 /** where a hand holds it: how far beside the middle, how high */
-export const HOLD = { coffee: [0.052, 0.03], beer: [0.03, 0.065], whisky: [0.027, 0.045], pizza: [0.078, 0.022], cake: [0.078, 0.02], diamond: [0.03, 0.02] };
+export const HOLD = { coffee: [0.052, 0.03], beer: [0.03, 0.065], whisky: [0.04, 0.04], pizza: [0.078, 0.022], cake: [0.078, 0.02], diamond: [0.03, 0.02] };
 // three places on the left of every seat, in seat space, as far as possible from chips and cards
 const SPOTS = { p1: [[0.2, -0.45], [0.43, -0.29], [0.23, -0.17]], p2: [[0.24, -0.44], [0.32, -0.29], [0.21, -0.17]], p3: [[0.25, -0.42], [0.4, -0.34], [0.28, -0.22]], p4: [[0.22, -0.45], [0.42, -0.31], [0.51, -0.17]], p5: [[0.24, -0.44], [0.36, -0.32], [0.25, -0.18]], you: [[0.19, -0.36], [0.31, -0.24], [0.34, -0.44]] };
 

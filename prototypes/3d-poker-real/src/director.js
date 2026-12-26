@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { tween, wait, ease } from './tween.js';
 import { Card, TOP } from './props.js';
-import { gesture } from './gestures.js';
+import { gesture, Move } from './gestures.js';
+import { HOLD } from './gifts.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 // Places in seat space: the person sits at -z, x is their left.
@@ -23,8 +24,8 @@ const FLAT = { curl: [10, 12, 14, 18], thumb: 0, spread: 0.12 };
 
 /** Turns game events of the six-seat table into movement. Every event is awaited, so the picture never runs ahead of the game. */
 export class Director {
-  constructor({ scene, chips, materials, people, camera, sound }) {
-    Object.assign(this, { scene, chips, materials, people, cam: camera, sound });
+  constructor({ scene, chips, materials, people, camera, sound, gifts }) {
+    Object.assign(this, { scene, chips, materials, people, cam: camera, sound, gifts });
     this.hole = Object.fromEntries(ALL.map((w) => [w, []]));
     this.board = [];
     this.actor = null;
@@ -509,6 +510,45 @@ export class Director {
     if (who !== 'you') this.watch(who, this.actor && this.actor !== who && Math.random() < 0.4 ? this.eyes(this.actor) : this.cam.position(), 2.2);
     for (const w of OTHERS) if (w !== who && this.time >= this.until[w] && Math.random() < 0.7) this.watch(w, eyes, 1.2 + Math.random());
     return gesture(p, key, who === 'you', { clap: () => this.sound.clap(at.x, at.z), tap: () => this.sound.burst(900, 1.4, 0.035, 0.1, at.x, at.z, 0.001) });
+  }
+
+  /** what lies on the table and must not be pushed around: [x, z, radius] */
+  things(without) {
+    const cards = [...this.board, ...ALL.flatMap((w) => this.hole[w])].map((c) => [c.position.x, c.position.z, 0.05]);
+    const piles = [...this.chips.piles.values()].filter((p) => p.amount > 0).map((p) => [p.at.x, p.at.z, 0.05]);
+    return [...cards, ...piles, ...this.gifts.all.filter((g) => g !== without).map((g) => [g.position.x, g.position.z, g.userData.round]), [this.deckAt.x, this.deckAt.z, 0.06], [0.315, -0.53, 0.13]];
+  }
+
+  /** a gift: the giver puts it on the table and pushes it over to the other one. The game goes on meanwhile. */
+  async give(from, to, key) {
+    const p = this.people[from], free = () => !p.films.R && !p.carrying && p.resting('R');
+    for (let t = 0; t < 6 && !free(); t += 0.25) await wait(0.25);
+    const mine = from === 'you' || to === 'you', before = this.cam.name(), g = this.gifts.add(key, to), end = this.at(to, ...g.userData.to), [beside, high] = HOLD[key], turn = this.people[to].yawOfSeat() + Math.PI;
+    if (mine && before !== 'karty') this.cam.shot('caly');
+    g.rotation.y = p.yawOfSeat(); g.visible = false;
+    const flat = high < 0.03, put = (z, up) => { const at = V(-0.06 - beside - (flat ? 0.012 : 0.02), TOP + high + up, z - 0.085); return { R: { at, aim: at.clone().add(V(0.035, flat ? -0.012 : -0.004, 0.13)), roll: flat ? -28 : -78, tip: 0, curl: flat ? [16, 18, 22, 26] : [34, 37, 41, 46], thumb: flat ? 30 : 24, spread: 0.15, pace: 20 } }; };
+    if (free()) {
+      const m = new Move(p, ['R']), me = p.palms.R.group.position, q = V(0, 0, 0);
+      if (from === 'you') p.upright = false;
+      const follow = p.keep = () => { q.set(me.x + beside + (flat ? 0.012 : 0.02) + 0.008, 0, me.z + 0.085); g.position.copy(this.at(from, q.x, q.z, Math.max(q.z > -0.76 && q.z < -0.56 ? 0.815 : q.z >= -0.56 ? TOP : 0, me.y - high))); g.visible = true; };
+      const ok = await m.to(put(-0.42, 0.05), 0.5, 0.05) && await m.to(put(-0.42, 0), 0.22, 0) && await p.settle('R', 0.008).then(() => m.on);
+      if (ok) { this.sound.touch(key, g.position.x, g.position.z, 0.7); await m.hold(0.1); if (m.on) await m.to(put(-0.33, 0), 0.24, 0, ease.in); }
+      if (p.keep === follow) p.keep = null;
+      m.home(0.6);
+    }
+    // a hand that was needed elsewhere leaves the gift at the edge of the table
+    const local = this.seat(from, g.position);
+    if (!g.visible || local.z < -0.52) { const a = g.visible ? g.position.clone() : this.at(from, -0.06, -0.66, 0.82), b = this.at(from, -0.06, -0.45); g.visible = true; await tween(0.35, (k) => { g.position.lerpVectors(a, b, k); g.position.y = Math.max(g.position.y, k < 0.6 ? 0.815 : TOP); }); }
+    const start = g.position.clone(), way = this.gifts.way(start, end, g.userData.round, this.things(g)), long = way.getLength(), seconds = 0.5 + long * 1.05, y0 = g.rotation.y, spin = Math.atan2(Math.sin(turn - y0), Math.cos(turn - y0));
+    this.watch(to, start, seconds * 0.6);
+    for (const w of [...OTHERS, 'dealer']) if (w !== to && w !== from && this.time >= this.until[w] && Math.random() < 0.7) this.watch(w, end, seconds + 0.6);
+    if (from !== 'you') this.watch(from, this.eyes(to), seconds + 1.2);
+    this.sound.slide(seconds, start.x, start.z);
+    await tween(seconds, (k) => { if (g.userData.gone) return; way.getPointAt(Math.min(1, k), g.position); g.position.y = TOP + Math.max(0, start.y - TOP) * Math.max(0, 1 - k * 8); g.rotation.y = y0 + spin * k; }, (k) => 1 - (1 - k) ** 2.1);
+    this.sound.touch(key, end.x, end.z, 0.35);
+    if (to !== 'you') { this.watch(to, this.eyes(from), 2); this.people[to].mood = { smile: 2, frown: 0, browUp: key === 'diamond' || key === 'cake' ? 1.5 : 0.5 }; }
+    await wait(mine ? 0.9 : 0.2);
+    if (mine && this.cam.name() === 'caly' && before !== 'caly' && before !== 'karty') this.cam.shot(this.actor && this.actor !== 'you' ? this.actor : 'gracz');
   }
 
   /** the player looks at their own cards from close up */

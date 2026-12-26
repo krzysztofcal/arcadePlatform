@@ -90,6 +90,17 @@ export class Sound {
     this.burst(620, 1.2, 0.05, level * 0.5, x, z, 0.001);
   }
 
+  /** something is put down on the felt: glass and china ring, wood knocks, a diamond sparkles */
+  touch(key, x, z, level) {
+    if (!this.ctx) return;
+    const c = this.ctx, t = c.currentTime, tones = { coffee: [2350, 3870, 5200], beer: [1240, 2710, 4100], whisky: [1900, 3300, 5100], cake: [1700, 2950], pizza: [], diamond: [3136, 4186, 6272] }[key] || [];
+    tones.forEach((f, i) => { const o = c.createOscillator(), g = c.createGain(), late = key === 'diamond' ? i * 0.07 : 0; o.frequency.value = f * (0.99 + Math.random() * 0.02); g.gain.setValueAtTime(0.0001, t); g.gain.setValueAtTime((level * 0.055) / (i + 1), t + late); g.gain.exponentialRampToValueAtTime(0.0001, t + late + (key === 'diamond' ? 0.7 : 0.2)); o.connect(g).connect(this.out(x, z, 1)); o.start(t); o.stop(t + late + 0.75); });
+    this.burst(key === 'pizza' ? 380 : 260, 0.9, 0.09, level * 0.4, x, z, 0.001);
+  }
+
+  /** the soft sound of a base gliding over felt; it gets quieter as the thing slows down */
+  slide(seconds, x, z) { this.burst(720, 0.6, seconds, 0.1, x, z, 0.06); }
+
   clap(x, z) { const f = 1050 + Math.random() * 350; this.burst(f, 1.1, 0.07, 0.34, x, z, 0.001); this.burst(f * 2.4, 0.8, 0.035, 0.16, x, z, 0.001); }
 
   /** the last seconds of the own turn */
