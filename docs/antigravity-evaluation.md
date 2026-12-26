@@ -543,3 +543,7 @@ than retrying indefinitely.
 ### 2026-12-26 · 3D poker prototype, gift shop · Claude Code coordinator
 - Attempt 1, agy 1.6.4 implementation of the gift panel, badges, pretend purse and bot gift logic, in parallel with the coordinator's 3D models and giving movement. CLI wall time 280 s (measured). Accepted on first pass after a full diff review, `social.check.mjs`, `table.check.mjs`, a stress run with random gifts and pictures in the real scene.
 - Worker tokens reported by the CLI: 280360 input, 105996 output. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-26 · 3D poker prototype, players joining and leaving · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of the visit rules, table events, name plates and chat for empty chairs, in parallel with the coordinator's walking, chairs and camera. CLI wall time 416 s (measured). Accepted on first pass after a full diff review, the three check scripts, and games played by themselves in the real scene.
+- Coordinator change: visits lengthened from 5–12 to 8–20 hands, with the bounds in `visits.check.mjs` changed to match. Worker tokens reported by the CLI: 417540 input, 169963 output. Coordinator tokens unknown. Net savings unmeasured.

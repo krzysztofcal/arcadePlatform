@@ -81,8 +81,8 @@ for (let h = 1; h <= TOTAL_CALLS; h += 1) {
     } else if (ev.reason === 'time') {
       const startH = chairSeatedAt.get(ev.who);
       const len = h - startH;
-      assert.ok(len >= 5, `Visit length < 5: ${len}`);
-      for (let prevH = startH + 12; prevH < h; prevH += 1) {
+      assert.ok(len >= 8, `Visit length < 8: ${len}`);
+      for (let prevH = startH + 20; prevH < h; prevH += 1) {
         assert.ok(
           leaveHappenedAt.has(prevH) || seatedCountBeforeCall.get(prevH) <= 3,
           `Time leave delayed at hand ${prevH} without max-1-leave or least constraint (len=${len})`

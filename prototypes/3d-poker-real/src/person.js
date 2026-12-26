@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { tween, wait, ease } from './tween.js';
 import { Film } from './film.js';
 
-/** Skin: light wraps around the form and turns red at the edge of the shadow, like real skin. */
-export function makeSkin(source, wrap) {
+/** Skin: light wraps around the form and turns red at the edge of the shadow, like real skin.
+ * `hem`: height of the lower edge of a jacket in the scan. Below it are trousers; traces of the hands that lay there during the scan are painted over. */
+export function makeSkin(source, wrap, hem = null) {
   const m = new THREE.MeshStandardMaterial({
     map: source.map, normalMap: source.normalMap, normalScale: source.normalScale.clone().multiplyScalar(wrap[0] > 0.2 ? 0.55 : 0.8), roughnessMap: source.roughnessMap,
     roughness: 1, metalness: 0, envMapIntensity: 1.7
@@ -29,9 +30,15 @@ export function makeSkin(source, wrap) {
     { vec3 calm = texture2D( map, vMapUv, 4.5 ).rgb; float l = dot( diffuseColor.rgb, vec3( .3333 ) ), m = dot( calm, vec3( .3333 ) );
       diffuseColor.rgb = mix( diffuseColor.rgb, calm, ${wrap[0] > 0.2 ? ".22" : ".6"} * smoothstep( .35, .85, 1. - l / max( m, .001 ) ) * smoothstep( .02, .08, m ) * ( 1. - smoothstep( .06, .16, distance( diffuseColor.rgb / max( l, .004 ), calm / max( m, .004 ) ) * .33 ) ) ); } // only from the same cloth: further away in the picture lies something else
     #endif`);
+    if (hem !== null) {
+      s.vertexShader = 'varying float high0;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n high0 = position.y;');
+      s.fragmentShader = 'varying float high0;\n' + s.fragmentShader.replace('#include <lights_physical_fragment>', `diffuseColor.rgb = mix( diffuseColor.rgb, min( diffuseColor.rgb, vec3( .013, .0135, .016 ) ), 1. - smoothstep( ${(hem - 0.006).toFixed(4)}, ${(hem + 0.002).toFixed(4)}, high0 ) );
+      #include <lights_physical_fragment>`);
+    }
     if (!direct.includes('softIrradiance')) return;
     s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_pars_fragment>', 'uniform vec3 wrap;\n' + direct);
   };
+  m.customProgramCacheKey = () => `skin ${wrap[0] > 0.2} ${hem}`;
   return m;
 }
 
@@ -231,9 +238,9 @@ export class Person {
     // the body helps: leans in for far targets and turns towards the working hand
     const far = Math.max(this.live.L.at.z, this.live.R.at.z), k = 1 - Math.exp(-dt * 6);
     // whoever cannot reach leans in further, exactly as much as is missing
-    this.extra = THREE.MathUtils.clamp(this.extra + (this.upright ? -1.2 * dt : this.lack > 0.003 ? this.lack * 28 * dt : far < -0.47 ? -1.2 * dt : -this.body.back * dt), 0, 0.42);
+    this.extra = this.afoot ? 0 : THREE.MathUtils.clamp(this.extra + (this.upright ? -1.2 * dt : this.lack > 0.003 ? this.lack * 28 * dt : far < -0.47 ? -1.2 * dt : -this.body.back * dt), 0, 0.42);
     this.lack = 0;
-    this.reach += ((this.upright ? 0 : THREE.MathUtils.clamp((far + 0.52) * this.body.bend, 0, 0.5)) + this.extra - this.reach) * (1 - Math.exp(-dt * 9));
+    this.reach += ((this.upright || this.afoot ? 0 : THREE.MathUtils.clamp((far + 0.52) * this.body.bend, 0, 0.5)) + this.extra - this.reach) * (1 - Math.exp(-dt * 9));
     this.sway += (THREE.MathUtils.clamp((this.live.L.at.z - this.live.R.at.z) * this.body.turn, -this.body.most, this.body.most) - this.sway) * k;
   }
   squeeze(s, dt) {

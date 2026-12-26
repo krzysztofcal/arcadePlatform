@@ -564,14 +564,16 @@ export class Director {
       const p = this.people[w] = map[w] ? this.cast[map[w]] : null;
       this.chairs[w]?.put(p ? 0 : 0.14, p ? 0 : 0.22);
       if (p) p.walker.sit(this.seats[w]);
+      this.chips.set('stack-' + w, p ? 500 : 0);
     }
   }
 
   /** somebody takes their chips, gets up and walks out behind the others; the game goes on as soon as they have left the chair */
-  async leave({ who, amount }) {
+  async leave({ who, amount, up }) {
     const p = this.people[who], w = p.walker, seat = this.seats[who], chair = this.chairs[who];
     this.actor = null;
     this.cam.shot(who);
+    await wait(0.4); // a farewell first
     for (let t = 0; t < 4 && (p.films.R || p.films.L || p.carrying || !p.resting('R') || !p.resting('L')); t += 0.2) await wait(0.2);
     this.watch('dealer', this.eyes(who), 3);
     for (const o of this.others) if (o !== who) this.watch(o, this.eyes(who), 2 + Math.random() * 1.5);
@@ -581,6 +583,7 @@ export class Director {
     if (amount > 0) { p.look.set(-0.2, 0.75, -0.4); await this.purse(p, who, amount, false); }
     this.gifts.clear(who);
     this.people[who] = null;
+    if (up) up();
     this.chips.set('stack-' + who, 0);
     this.sound.chair?.(seat.x, seat.z);
     await w.rise(seat, chair);

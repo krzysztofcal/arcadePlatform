@@ -18,6 +18,7 @@ export async function compare({ panel, director, chips, go, tempo }) {
   const choose = (what, shot) => () => { state.what = what; go(shot); };
   row(['Krupierka rozdaje', () => state.what === 'karty', choose('karty', 'krupierka')], ['Marek: żetony', () => state.what === 'zetony', choose('zetony', 'marek')], ['Marek: karty', () => state.what === 'gra', choose('gra', 'marek')]);
   row(['Marek: reakcje', () => state.what === 'reakcje', choose('reakcje', 'p3')], ['Ruta: reakcje', () => state.what === 'reakcje4', choose('reakcje4', 'p4')], ['Ty: reakcje', () => state.what === 'reakcje0', choose('reakcje0', 'gracz')]);
+  row(['Wejścia i wyjścia', () => state.what === 'goscie', choose('goscie', 'caly')]);
   row(['Ruch z filmu', () => state.film, () => { state.film = director.recorded = true; }], ['Poprzedni', () => !state.film, () => { state.film = director.recorded = false; }], ['Wolniej', () => state.slow, () => { state.slow = !state.slow; tempo(state.slow ? 0.35 : 1); }]);
   paint();
   panel.hidden = false;
@@ -29,6 +30,14 @@ export async function compare({ panel, director, chips, go, tempo }) {
     reakcje: reactions('p3'),
     reakcje4: reactions('p4'),
     reakcje0: reactions('you'),
+    goscie: async () => { // gets up, walks out, comes back
+      const who = ['p3', 'p5', 'p1', 'p4', 'p2'][next++ % 5], { guest } = director.people[who];
+      chips.set('stack-' + who, 500);
+      await director.leave({ who, amount: 500 });
+      await wait(1.2);
+      await director.arrive({ who, guest, amount: 500 });
+      await wait(1.2);
+    },
     karty: async () => {
       await director.deal(['QS', '9H'], ['p3', 'you']);
       await wait(0.5);

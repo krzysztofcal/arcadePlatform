@@ -15,6 +15,7 @@ export const CREW = [
 const LIFT = 0.045; // the players sat a little low, which pushed their elbows up over the padded edge
 const FIT = { vegas: [1.1, 0.8, 1.235, 0.09], red: [1.17, 0.84, 1.15, -0.06], grandma: [1.13, 0.87, 1.12, -0.06], young: [1.06, 0.92, 1.12, -0.03] };
 // which pair of hands a person has, how their skin differs from the scanned hand, and the cuffs: colour, roughness, knitted
+const HEM = { young: -0.4 }; // lower edge of the jacket in the scan, where the trousers need cleaning
 const HANDS = { grandma: ['h_old', [1, 0.96, 0.93], [0x12402a, 0.8, false]], student: ['h_dark', [1, 1, 1], [0xb5832f, 0.85, true, 1.08, 1.12]], marek: ['h_man', [1, 0.95, 0.92], [0x2b2c36, 0.95, true]], red: ['h_lady', [1, 0.97, 0.96], [0x1d1a18, 0.5, false]], young: ['h_man', [1.06, 0.98, 0.92], [0x8ea3b8, 0.9, false]], vegas: ['h_lady', [1, 0.93, 0.86], [0x5b2470, 0.42, false, 0.98]] };
 export const HAND_FILES = ['h_man', 'h_lady', 'h_old', 'h_dark'];
 /** your own camera sits where your neck would be, so the neck is left out */
@@ -135,7 +136,7 @@ export function seatEverybody(scene, models, hands) {
       if (mine) { if (head) o.visible = false; else withoutNeck(o); return; }
       o.castShadow = o.receiveShadow = true;
       for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
-      o.material = makeSkin(o.material, head ? [0.3, 0.22, 0.18] : [0.07, 0.06, 0.06]);
+      o.material = makeSkin(o.material, head ? [0.3, 0.22, 0.18] : [0.07, 0.06, 0.06], head ? null : HEM[name] ?? null);
       if (head && model.hair) dress(o, model.hair, name);
     });
     const person = new Person(root, model.animations, id === 'dealer' ? { home: DEALER_HANDS } : { lap: true });
