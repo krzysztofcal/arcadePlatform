@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createTable } from './src/table.js';
+import { GIFT_CATALOG } from '../../shared/poker-domain/gift-catalog.mjs';
 import {
   TURN_SECONDS,
   WARN_SECONDS,
   COOLDOWN,
   BUBBLE,
+  GIFT_COOLDOWN,
+  GIFTS_SHOWN,
+  PURSE,
   REACTIONS,
+  GIFTS,
   TurnClock,
   timeoutAction,
-  BotChat
+  BotChat,
+  Purse,
+  BotGifts
 } from './src/social.js';
 
 function mulberry32(seed) {
@@ -116,9 +123,10 @@ const restarted = clock.tick(1);
 assert.equal(restarted.who, 'p4');
 assert.equal(restarted.left, 19);
 
-// 3. BotChat over 500 simulated hands with real createTable
+// 3. BotChat + BotGifts over 500 simulated hands with real createTable
 const rng = mulberry32(0x50c1a1);
 const chat = new BotChat({ random: rng });
+const gifts = new BotGifts({ random: rng });
 let simTime = 0;
 let lastUnpromptedTime = -100;
 let lastUnpromptedKey = null;
@@ -127,6 +135,11 @@ let totalUnprompted = 0;
 let foldedBotReactions = 0;
 let totalHands = 500;
 let n = 0;
+
+let lastGiftTime = -100;
+let totalBotGifts = 0;
+let handGiftCount = 0;
+const giftCountsByKey = { coffee: 0, beer: 0, whisky: 0, pizza: 0, cake: 0, diamond: 0 };
 
 let handReactionsByBot = new Set();
 let foldedInHand = new Set();
@@ -141,14 +154,17 @@ const table = createTable({
       handReactionsByBot = new Set();
       foldedInHand = new Set();
       showdownInHand = false;
+      handGiftCount = 0;
     } else if (ev.type === 'think') {
       const dt = ev.ms / 1000;
       simTime += dt;
       chat.tick(dt);
+      gifts.tick(dt);
     } else if (ev.type === 'turn' && ev.who === 'you') {
       const dt = 2.0;
       simTime += dt;
       chat.tick(dt);
+      gifts.tick(dt);
     } else if (ev.type === 'action' && ev.action === 'FOLD') {
       foldedInHand.add(ev.who);
     } else if (ev.type === 'showdown') {
@@ -157,6 +173,7 @@ const table = createTable({
       const dt = 1.8;
       simTime += dt;
       chat.tick(dt);
+      gifts.tick(dt);
     }
 
     const out = chat.on(ev);
@@ -179,6 +196,22 @@ const table = createTable({
       lastKeyByBot.set(r.who, r.key);
       lastUnpromptedTime = simTime;
       totalUnprompted += 1;
+    }
+
+    const gout = gifts.on(ev);
+    assert.ok(Array.isArray(gout));
+    for (const g of gout) {
+      assert.ok(['p1', 'p2', 'p3', 'p4', 'p5'].includes(g.from), `Invalid gift from: ${g.from}`);
+      assert.ok(['you', 'p1', 'p2', 'p3', 'p4', 'p5'].includes(g.to), `Invalid gift to: ${g.to}`);
+      assert.notEqual(g.from, g.to, 'Gift from and to must differ');
+      assert.ok(GIFTS[g.key], `Unknown gift key: ${g.key}`);
+      assert.ok(g.delay >= 0.4 && g.delay <= 3, `Bad gift delay: ${g.delay}`);
+      assert.ok(simTime - lastGiftTime >= 60 - 1e-9, `60s gift gap violated: ${simTime - lastGiftTime}`);
+      handGiftCount += 1;
+      assert.ok(handGiftCount <= 1, 'Max one bot gift per hand');
+      giftCountsByKey[g.key] += 1;
+      lastGiftTime = simTime;
+      totalBotGifts += 1;
     }
   }
 });
@@ -207,6 +240,7 @@ for (let h = 1; h <= totalHands; h += 1) {
     if (steps > 60) throw new Error(`Hand ${h} stuck`);
   }
   chat.tick(2.5);
+  gifts.tick(2.5);
   simTime += 2.5;
   handEnded = true;
   assert.ok(handEnded);
@@ -215,6 +249,10 @@ for (let h = 1; h <= totalHands; h += 1) {
 const perHand = totalUnprompted / totalHands;
 assert.ok(perHand >= 0.35 && perHand <= 1.15, `Expected ~0.5..1 reaction per hand, got ${perHand.toFixed(3)} (${totalUnprompted}/${totalHands})`);
 assert.ok(foldedBotReactions > 0, 'Expected folded bots to react at least once over 500 hands');
+const handsPerGift = totalHands / Math.max(1, totalBotGifts);
+assert.ok(handsPerGift >= 3.5 && handsPerGift <= 7.5, `Expected ~1 gift per 4..6 hands, got 1 per ${handsPerGift.toFixed(2)} (${totalBotGifts}/${totalHands})`);
+assert.ok(giftCountsByKey.coffee + giftCountsByKey.beer > giftCountsByKey.cake * 3, 'Cheap gifts must outnumber cake');
+assert.ok(giftCountsByKey.diamond <= 5, 'Diamond must be very rare');
 
 // 4. Synthetic BotChat context + heard() non-cascading checks
 const synRng = mulberry32(0x123456);
@@ -306,4 +344,105 @@ for (let i = 0; i < 10; i += 1) {
 }
 assert.ok(sawThinking, 'Expected thinking from bot on turn');
 
-process.stdout.write(`social.check.mjs PASSED: hands=${totalHands}, unprompted=${totalUnprompted} (${perHand.toFixed(2)}/hand), foldedReactions=${foldedBotReactions}\n`);
+assert.ok(sawThinking, 'Expected thinking from bot on turn');
+
+// 5. GIFTS catalogue matches shared/poker-domain/gift-catalog.mjs
+assert.equal(GIFT_COOLDOWN, 3);
+assert.equal(GIFTS_SHOWN, 3);
+assert.equal(PURSE, 5000);
+assert.deepEqual(
+  Object.entries(GIFTS).map(([giftKey, g]) => ({ giftKey, priceCh: g.price })),
+  GIFT_CATALOG
+);
+for (const [k, g] of Object.entries(GIFTS)) {
+  assert.ok(typeof g.emoji === 'string' && g.emoji.length > 0, `Missing gift emoji for ${k}`);
+  assert.ok(typeof g.pl === 'string' && g.pl.length > 0, `Missing gift pl for ${k}`);
+  assert.ok(typeof g.en === 'string' && g.en.length > 0, `Missing gift en for ${k}`);
+  assert.ok(Number.isInteger(g.price) && g.price > 0, `Bad price for ${k}`);
+}
+
+// 6. Purse
+const purse = new Purse();
+assert.equal(purse.amount, PURSE);
+assert.equal(purse.canBuy('unknown'), false);
+assert.equal(purse.buy('unknown'), false);
+assert.equal(purse.buy('diamond'), true);
+assert.equal(purse.amount, 4000);
+const smallPurse = new Purse(30);
+assert.equal(smallPurse.canBuy('whisky'), false);
+assert.equal(smallPurse.buy('whisky'), false);
+assert.equal(smallPurse.amount, 30);
+assert.equal(smallPurse.buy('beer'), true);
+assert.equal(smallPurse.amount, 5);
+assert.equal(smallPurse.canBuy('coffee'), false);
+assert.equal(smallPurse.buy('coffee'), false);
+assert.equal(smallPurse.amount, 5);
+const zeroPurse = new Purse(0);
+assert.equal(zeroPurse.amount, 0);
+assert.equal(zeroPurse.buy('coffee'), false);
+
+// 7. BotChat.gifted
+const giftChat = new BotChat({ random: mulberry32(0x91f7) });
+assert.deepEqual(giftChat.gifted('p1', 'you', 'coffee'), []);
+assert.deepEqual(giftChat.gifted('you', 'p1', 'unknown'), []);
+
+const g1 = giftChat.gifted('you', 'p1', 'coffee');
+assert.equal(g1.length, 1);
+assert.equal(g1[0].who, 'p1');
+assert.equal(g1[0].key, 'thanks');
+assert.ok(g1[0].delay >= 0.6 && g1[0].delay <= 1.6);
+
+// Same gift again must not repeat same key twice in a row for p1
+const g2 = giftChat.gifted('you', 'p1', 'coffee');
+assert.equal(g2.length, 1);
+assert.notEqual(g2[0].key, g1[0].key);
+
+// Diamond fallback -> wow or haha when thanks was just used
+const gd1 = giftChat.gifted('you', 'p2', 'diamond');
+assert.equal(gd1[0].key, 'thanks');
+const gd2 = giftChat.gifted('you', 'p2', 'diamond');
+assert.equal(gd2.length, 1);
+assert.ok(['haha', 'wow'].includes(gd2[0].key));
+
+// Beer/whisky -> cheers, ignores once-per-hand limit
+giftChat.on({ type: 'hand', handNo: 1, stacks: {} });
+giftChat.on({ type: 'turn', who: 'p3' });
+giftChat.heard('you', 'hurry_up'); // marks p3 as reacted this hand
+const gb = giftChat.gifted('you', 'p3', 'beer');
+assert.equal(gb.length, 1);
+assert.equal(gb[0].key, 'cheers');
+
+// Bot -> bot gift answers ~50%
+let botToBotReplies = 0;
+for (let i = 0; i < 200; i += 1) {
+  const res = giftChat.gifted('p1', 'p4', 'pizza');
+  assert.ok(res.length <= 1);
+  if (res.length === 1) {
+    assert.equal(res[0].who, 'p4');
+    assert.ok(res[0].delay >= 0.6 && res[0].delay <= 1.6);
+    botToBotReplies += 1;
+  }
+}
+assert.ok(botToBotReplies >= 70 && botToBotReplies <= 130, `Expected ~50% bot-to-bot gift replies, got ${botToBotReplies}/200`);
+
+// 8. BotGifts.answered
+const bg = new BotGifts({ random: mulberry32(0xa115e) });
+assert.deepEqual(bg.answered('p1', 'p2', 'coffee'), []);
+assert.deepEqual(bg.answered('p1', 'you', 'coffee'), []);
+assert.deepEqual(bg.answered('you', 'p1', 'unknown'), []);
+
+let answeredCount = 0;
+for (let i = 0; i < 400; i += 1) {
+  const res = bg.answered('you', 'p1', 'whisky');
+  assert.ok(res.length <= 1);
+  if (res.length === 1) {
+    assert.equal(res[0].from, 'p1');
+    assert.equal(res[0].to, 'you');
+    assert.ok(['beer', 'whisky', 'pizza'].includes(res[0].key), `Unexpected return gift for whisky: ${res[0].key}`);
+    assert.ok(res[0].delay >= 4 && res[0].delay <= 8, `Bad return delay: ${res[0].delay}`);
+    answeredCount += 1;
+  }
+}
+assert.ok(answeredCount >= 70 && answeredCount <= 130, `Expected ~25% answered rate, got ${answeredCount}/400`);
+
+process.stdout.write(`social.check.mjs PASSED: hands=${totalHands}, unprompted=${totalUnprompted} (${perHand.toFixed(2)}/hand), foldedReactions=${foldedBotReactions}, botGifts=${totalBotGifts} (${handsPerGift.toFixed(2)} hands/gift), gifts=${JSON.stringify(giftCountsByKey)}\n`);
