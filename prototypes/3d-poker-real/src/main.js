@@ -229,7 +229,7 @@ async function start() {
   const [env, room, ...crew] = await Promise.all([
     new HDRLoader(manager).loadAsync('assets/env.hdr'),
     gltf.loadAsync('assets/scene.glb'),
-    ...CREW.map(async ([, n]) => { const [m, hair] = await Promise.all([gltf.loadAsync('assets/crew/' + n + '.gltf'), fetch('assets/crew/' + n + '_hair.bin').then((r) => r.arrayBuffer())]); return Object.assign(m, { hair }); })
+    ...CREW.map(async ([, n]) => { const [m, hair, mend] = await Promise.all([gltf.loadAsync('assets/crew/' + n + '.gltf'), ...['hair', 'mend'].map((k) => fetch('assets/crew/' + n + '_' + k + '.bin').then((r) => r.arrayBuffer()))]); return Object.assign(m, { hair, mend }); })
   ]);
   const hands = Object.fromEntries(await Promise.all(HAND_FILES.map(async (f) => { const [m, data] = await Promise.all([gltf.loadAsync('assets/hands/' + f + '.gltf'), fetch('assets/hands/' + f + '.json').then((r) => r.json())]); return [f, { data, copy: () => clone(m.scene) }]; })));
   env.mapping = THREE.EquirectangularReflectionMapping;

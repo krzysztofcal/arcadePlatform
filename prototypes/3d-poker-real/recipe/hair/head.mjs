@@ -6,14 +6,15 @@ import sharp from 'sharp';
 const SIZE = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 }, READ = { 5120: 'readInt8', 5121: 'readUInt8', 5122: 'readInt16LE', 5123: 'readUInt16LE', 5125: 'readUInt32LE', 5126: 'readFloatLE' };
 const WIDE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }, FULL = { 5120: 127, 5121: 255, 5122: 32767, 5123: 65535 };
 
-export async function readHead(dir, name) {
+/** the head, or the body when `body` is set (both in the space of the head bone) */
+export async function readHead(dir, name, body = false) {
   const g = JSON.parse(fs.readFileSync(path.join(dir, `${name}.gltf`))), bin = fs.readFileSync(path.join(dir, `${name}.bin`));
   const read = (n) => {
     const a = g.accessors[n], v = g.bufferViews[a.bufferView], w = WIDE[a.type], s = SIZE[a.componentType], step = v.byteStride || w * s, out = new Float32Array(a.count * w), from = (v.byteOffset || 0) + (a.byteOffset || 0);
     for (let i = 0; i < a.count; i += 1) for (let c = 0; c < w; c += 1) out[i * w + c] = bin[READ[a.componentType]](from + i * step + c * s) / (a.normalized ? FULL[a.componentType] : 1);
     return out;
   };
-  const node = g.nodes.find((n) => n.mesh !== undefined && g.meshes[n.mesh].primitives[0].targets), prim = g.meshes[node.mesh].primitives[0], skin = g.skins[node.skin];
+  const node = g.nodes.find((n) => n.mesh !== undefined && Boolean(g.meshes[n.mesh].primitives[0].targets) !== body), prim = g.meshes[node.mesh].primitives[0], skin = g.skins[node.skin];
   const bone = skin.joints.findIndex((j) => g.nodes[j].name === 'head'), M = read(skin.inverseBindMatrices).slice(bone * 16, bone * 16 + 16);
   const P = read(prim.attributes.POSITION), N = read(prim.attributes.NORMAL), uv = read(prim.attributes.TEXCOORD_0), joints = read(prim.attributes.JOINTS_0), weights = read(prim.attributes.WEIGHTS_0), index = Uint32Array.from(read(prim.indices)), n = P.length / 3;
   const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), col = new Float32Array(n * 3), tied = new Float32Array(n);
@@ -28,5 +29,7 @@ export async function readHead(dir, name) {
     for (let c = 0; c < 3; c += 1) col[i * 3 + c] = data[(y * info.width + x) * info.channels + c] / 255;
     for (let c = 0; c < 4; c += 1) if (joints[i * 4 + c] === bone) tied[i] += weights[i * 4 + c];
   }
-  return { name, n, pos, nor, col, tied, index, uv, image: { data, ...info } };
+  // from the space of the head bone back to that of the file (the bone only turns and moves)
+  const size = M[0] ** 2 + M[1] ** 2 + M[2] ** 2, back = (p) => [0, 1, 2].map((r) => [0, 1, 2].reduce((v, c) => v + M[r * 4 + c] * (p[c] - M[12 + c]), 0) / size);
+  return { raw: P, back, name, n, pos, nor, col, tied, index, uv, image: { data, ...info } };
 }

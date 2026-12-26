@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { Person, makeSkin } from './person.js';
 import { Hand } from './hand.js';
-import { dress } from './hair.js';
+import { dress, mend } from './hair.js';
 
 /** Everybody at the table: id in the game, model, place of the chair (x, z) and turn. Seats go clockwise from your left. */
 export const CREW = [
@@ -126,6 +126,7 @@ export function seatEverybody(scene, models, hands) {
     const name = mine ? 'marek' : model.name, root = mine ? clone(model.scene) : proportions(model.scene, model.name), place = new THREE.Group();
     const meshes = [];
     root.traverse((o) => { if (o.isMesh) meshes.push(o); }); // first the list: hair is added on the way
+    if (!mine && model.mend) mend(meshes.find((o) => o.morphTargetInfluences), meshes.find((o) => !o.morphTargetInfluences), model.mend, makeSkin);
     meshes.forEach((o) => {
       const head = Boolean(o.morphTargetInfluences);
       if (!head) fineWrists(o, name === 'vegas' ? 0.0215 : 0.0255, name === 'vegas' ? 0.05 : 0.08);
