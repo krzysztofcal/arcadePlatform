@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Arcade Poker 3D: pojedynek</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="hud6.css">
+<link rel="stylesheet" href="hud.css">
+</head>
+<body>
+<canvas id="view" aria-label="Gracz przy stole pokerowym"></canvas>
+<p id="note" role="status">Wczytywanie…</p>
+<div id="tools"><button type="button" id="camera">Kamera</button><button type="button" id="sound" aria-pressed="true">Dźwięk</button><button type="button" id="quality" aria-label="Jakość obrazu">Eko</button></div>
+<div id="hud"></div>
+<div id="bench" hidden></div>
+<div id="compare" hidden></div>
+<div id="sit" hidden><h1>Stół dla sześciu</h1><p>Ty i pięcioro przeciwników. Rozdaje krupierka. Po 500 żetonów do zabawy.</p><button type="button">Usiądź do stołu</button></div>
+<script src="scene.bundle.js" defer></script>
+</body>
+</html>

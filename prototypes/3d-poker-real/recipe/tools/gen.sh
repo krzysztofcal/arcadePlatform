@@ -1,0 +1,4 @@
+cd /tmp/xmas/man/job; for n in lhead lbody; do colab-agent upload -s lady $n.png /content/ComfyUI/input/$n.png >/dev/null 2>&1; done; cd /tmp/xmas/m3d/job
+one() { timeout 2400 colab-agent exec -s lady --timeout 0 --env IMG=$1.png --env NAME=$1 --env RES=1024 --env REM=$2 --env FACES=$3 --env TEX=4096 -f make3d.py 2>&1 | tail -6 | cut -c1-700; colab-agent download -s lady /content/ComfyUI/output/3d/$1_00001_.glb /tmp/xmas/man/$1.glb 2>&1 | tail -1; }
+one lhead 640 70000; one lbody 512 40000; echo DONE
+colab-agent restart-kernel -s lady >/dev/null 2>&1; colab-agent exec -s lady --timeout 30 -f /tmp/xmas/man/job/kill.py >/dev/null 2>&1; cd /tmp/xmas/man/job; for n in head body; do colab-agent upload -s lady ../l$n.glb /content/l$n.glb 2>&1 | grep -i fail; done; bash /tmp/xmas/duel/person.sh lady lady

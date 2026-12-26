@@ -1,0 +1,3 @@
+import subprocess
+subprocess.run("(pip install -q bpy==5.2.6 --extra-index-url https://download.blender.org/pypi/; pip install -q mediapipe; apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libgles2 libsm6 libxkbcommon0) >/content/pip.log 2>&1; wget -q -O /content/face.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task", shell=True)
+print(subprocess.run("tail -3 /content/pip.log; ls -la /content/face.task; python -c 'import bpy, mediapipe; print(bpy.app.version, mediapipe.__version__)'", shell=True, capture_output=True, text=True))

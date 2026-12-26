@@ -1,0 +1,1 @@
+const s=require('sharp');const [out,cols,w,h,...f]=process.argv.slice(2);(async()=>{const W=+w,H=+h,C=+cols;await s({create:{width:W*C,height:H*Math.ceil(f.length/C),channels:3,background:'#000'}}).composite(await Promise.all(f.map(async(x,i)=>({input:await s(x).resize(W,H,{fit:'contain',background:'#000'}).toBuffer(),left:(i%C)*W,top:Math.floor(i/C)*H})))).png().toFile(out)})()
