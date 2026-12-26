@@ -547,3 +547,9 @@ so recording the verdict does not change the reviewed commit.
 Independent review only. The [PR #1678 record](https://github.com/krzysztofcal/arcadePlatform/pull/1678)
 holds per-round measurements, findings, dispositions, token usage and overhead
 outside the reviewed diff to preserve the final commit identity.
+
+### 2026-12-26 · Tournament and archive egress · Codex coordinator
+
+Independent review only. The PR for `perf/tournament-ledger-egress` records
+each attempt, elapsed time, acceptance, overhead and usage outside the diff
+so the recorded verdict refers to the reviewed commit.

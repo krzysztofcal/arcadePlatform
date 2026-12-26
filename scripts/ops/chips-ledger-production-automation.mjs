@@ -77,7 +77,27 @@ export const PRODUCTION_MODES = Object.freeze(["diagnostic", "prepare", "canary"
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
-const PRODUCTION_OWN_BATCHES_SQL = `select object_path, source_policy_id, status,
+// Inspect the whole policy in one snapshot, but project wide evidence only for
+// two unfinished batches (ambiguity), the latest pruned batch (even if expired)
+// and the exact manual target. Keep the original text ordering for ties.
+export const PRODUCTION_OWN_BATCHES_SQL = `with scoped as materialized (
+  select batch_id, created_at, pruned_at
+    from public.chips_ledger_archive_batches
+   where project_ref = $1 and source_policy_id = $2
+), selected_ids as (
+  (select batch_id from scoped where pruned_at is null
+    order by created_at desc, batch_id::text desc limit 2)
+  union
+  (select batch_id from scoped where pruned_at is not null
+    -- Match findOwnCycle's localeCompare on UTC timestamps: within the
+    -- same second an exact '+00' sorts above a fractional '.1+00'.
+    order by date_trunc('second', created_at) desc,
+             (created_at = date_trunc('second', created_at)) desc,
+             created_at desc, batch_id::text desc limit 1)
+  union
+  select batch_id from scoped where batch_id::text = $3::text
+)
+select object_path, source_policy_id, status,
     batch_id::text as batch_id, project_ref,
     transaction_count::text as transaction_count,
     entry_count::text as entry_count,
@@ -94,6 +114,7 @@ const PRODUCTION_OWN_BATCHES_SQL = `select object_path, source_policy_id, status
     to_jsonb(chips_ledger_archive_batches.*) ->> 'objects_expired_at' as objects_expired_at
   from public.chips_ledger_archive_batches
   where project_ref = $1 and source_policy_id = $2
+    and batch_id in (select batch_id from selected_ids)
   order by created_at desc, batch_id desc;`;
 
 const PRODUCTION_EXECUTE_RECEIPT_FIELDS = Object.freeze([
@@ -1099,7 +1120,9 @@ async function runProductionArchiveCycle({
     }
     // Reject a missing additive schema before any new export, GO or pruning.
     if (policy === "closed-human-30d") await sql.unsafe("select batch_id from public.chips_production_human_lifecycle_receipts limit 0;");
-    const ownRows = await sql.unsafe(PRODUCTION_OWN_BATCHES_SQL, [profile.projectRef, sourcePolicyId]);
+    const exactId = policy === "closed-human-30d" && (mode === "canary" || mode === "lifecycle-completion")
+      ? text(batchId) : null;
+    const ownRows = await sql.unsafe(PRODUCTION_OWN_BATCHES_SQL, [profile.projectRef, sourcePolicyId, exactId]);
     const finalize = (row, extra = {}) => finalizeProductionHumanLifecycle({ sql, lockSession, pruneStore,
       storageTarget, verifyBucket, storageDeps, env: moduleEnv, profile, row, batchId: row.batch_id, tempRoot, deps, automaticContext, ...extra });
     if (mode === "lifecycle-completion") {
