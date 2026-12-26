@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 const POINTS = 7; // along one strip, as in recipe/hair/grow.mjs
 /** colours at the root and at the end of the strands */
-const TINT = { grandma: ['#77757a', '#bdbcc0'], student: ['#0b0908', '#2a201b'], marek: ['#231a14', '#6f5a48'], red: ['#4a2312', '#98532c'], young: ['#060607', '#25201f'], vegas: ['#100a0a', '#3d2723'] };
+export const TINT = { grandma: ['#77757a', '#bdbcc0'], student: ['#0b0908', '#2a201b'], marek: ['#231a14', '#6f5a48'], red: ['#4a2312', '#98532c'], young: ['#060607', '#25201f'], vegas: ['#100a0a', '#3d2723'], nadia: ['#070607', '#241d1b'], wiera: ['#8d8476', '#e6dfd0'], omar: ['#0a0909', '#2a2422'] };
 const PATTERN = [0, 1, 2]; // dense, looser, single hairs
 
 /** the strands of a strip: red is how light a hair is, green how much of the strip it covers. Four strips side by side: dense, looser, single hairs, tight curls */

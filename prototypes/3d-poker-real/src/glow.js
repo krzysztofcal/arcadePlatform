@@ -35,9 +35,9 @@ export function halos(scene, room) {
 const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), A = new THREE.Vector3(), B = new THREE.Vector3(), F = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
 /** the soft dark place where a hand or a pile of chips touches the table */
 export class Contact {
-  constructor(scene, people, chips, gifts) {
+  constructor(scene, crowd, chips, gifts) {
     this.gifts = gifts;
-    this.palms = Object.values(people).flatMap((p) => [p.palms.L, p.palms.R]);
+    this.crowd = crowd; // people come and go
     this.chips = chips;
     const g = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
     this.mesh = new THREE.InstancedMesh(g, new THREE.MeshBasicMaterial({ map: spot([[0, 0.85], [0.35, 0.62], [0.7, 0.18], [1, 0]]), color: 0x000000, transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2 }), 72);
@@ -49,7 +49,7 @@ export class Contact {
 
   update() {
     this.n = 0;
-    for (const h of this.palms) {
+    for (const h of this.crowd.flatMap((p) => [p.palms.L, p.palms.R])) {
       const g = h.digits[2].pts[2]; // from the wrist to the tip of the middle finger
       F.copy(g).applyMatrix4(h.root.matrixWorld);
       if (F.y < TOP - 0.03) continue; // in the lap, or somebody on their feet

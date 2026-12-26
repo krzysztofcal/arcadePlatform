@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { Person, makeSkin } from './person.js';
 import { Hand } from './hand.js';
-import { dress, mend } from './hair.js';
+import { dress, mend, TINT } from './hair.js';
 import { Walker } from './legs.js';
 
 /** Everybody at the table: id in the game, model, place of the chair (x, z) and turn. Seats go clockwise from your left. */
@@ -16,7 +16,8 @@ const LIFT = 0.045; // the players sat a little low, which pushed their elbows u
 const FIT = { vegas: [1.1, 0.8, 1.235, 0.09], red: [1.17, 0.84, 1.15, -0.06], grandma: [1.13, 0.87, 1.12, -0.06], young: [1.06, 0.92, 1.12, -0.03] };
 // which pair of hands a person has, how their skin differs from the scanned hand, and the cuffs: colour, roughness, knitted
 const HEM = { young: -0.4 }; // lower edge of the jacket in the scan, where the trousers need cleaning
-const HANDS = { grandma: ['h_old', [1, 0.96, 0.93], [0x12402a, 0.8, false]], student: ['h_dark', [1, 1, 1], [0xb5832f, 0.85, true, 1.08, 1.12]], marek: ['h_man', [1, 0.95, 0.92], [0x2b2c36, 0.95, true]], red: ['h_lady', [1, 0.97, 0.96], [0x1d1a18, 0.5, false]], young: ['h_man', [1.06, 0.98, 0.92], [0x8ea3b8, 0.9, false]], vegas: ['h_lady', [1, 0.93, 0.86], [0x5b2470, 0.42, false, 0.98]] };
+const HANDS = { grandma: ['h_old', [1, 0.96, 0.93], [0x12402a, 0.8, false]], student: ['h_dark', [1, 1, 1], [0xb5832f, 0.85, true, 1.08, 1.12]], marek: ['h_man', [1, 0.95, 0.92], [0x2b2c36, 0.95, true]], red: ['h_lady', [1, 0.97, 0.96], [0x1d1a18, 0.5, false]], young: ['h_man', [1.06, 0.98, 0.92], [0x8ea3b8, 0.9, false]], vegas: ['h_lady', [1, 0.93, 0.86], [0x5b2470, 0.42, false, 0.98]],
+  bruno: ['h_man', [1, 0.94, 0.9], [0x5a1a22, 0.95, true, 1.04]], nadia: ['h_lady', [0.86, 0.72, 0.6], [0x0f4f57, 0.45, false]], wiera: ['h_lady', [1, 0.94, 0.92], [0x1f2f85, 0.85, false]], omar: ['h_man', [0.95, 0.85, 0.77], [0x363f28, 0.88, false]] };
 export const HAND_FILES = ['h_man', 'h_lady', 'h_old', 'h_dark'];
 /** your own camera sits where your neck would be, so the neck is left out */
 function withoutNeck(mesh) {
@@ -121,49 +122,76 @@ const DEALER_HANDS = (hand) => {
   return home;
 };
 
-/** seats all models; your own body is one of the models without a head */
-export function seatEverybody(scene, models, hands) {
-  const people = {};
-  const add = (id, model, x, z, yaw, mine) => {
-    const name = mine ? 'marek' : model.name, root = mine ? clone(model.scene) : proportions(model.scene, model.name), place = new THREE.Group();
-    const meshes = [];
-    root.traverse((o) => { if (o.isMesh) meshes.push(o); }); // first the list: hair is added on the way
-    if (!mine && model.mend) mend(meshes.find((o) => o.morphTargetInfluences), meshes.find((o) => !o.morphTargetInfluences), model.mend, makeSkin);
-    meshes.forEach((o) => {
-      const head = Boolean(o.morphTargetInfluences);
-      if (!head) fineWrists(o, name === 'vegas' ? 0.0215 : 0.0255, name === 'vegas' ? 0.05 : 0.08);
-      if (!head) withoutHands(o, -0.022);
-      if (mine) { if (head) o.visible = false; else withoutNeck(o); return; }
-      o.castShadow = o.receiveShadow = true;
-      for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
-      o.material = makeSkin(o.material, head ? [0.3, 0.22, 0.18] : [0.07, 0.06, 0.06], head ? null : HEM[name] ?? null);
-      if (head && model.hair) dress(o, model.hair, name);
-    });
-    const person = new Person(root, model.animations, id === 'dealer' ? { home: DEALER_HANDS } : { lap: true });
-    if (!mine && FIT[model.name]) person.bones.head.scale.setScalar(FIT[model.name][1]); // after the first pose, which resets it
-    const [file, tint, sleeve] = HANDS[name];
-    person.giveHands(...['L', 'R'].map((s) => {
-      const h = new Hand(hands[file], s, tint);
-      h.mesh.castShadow = h.mesh.receiveShadow = true;
-      h.mesh.material = Object.assign(makeSkin(h.mesh.material, [0.3, 0.22, 0.18]), { roughness: 0.55 });
-      h.mesh.material.color.setRGB(...tint);
-      h.wear(name === 'vegas' ? ribbon(sleeve[0]) : cuff(sleeve));
-      return h;
-    }));
-    place.rotation.y = yaw;
-    place.position.set(x + Math.sin(yaw), 0, z + Math.cos(yaw)); // the chair stands one metre behind the centre of seat space
-    place.add(root);
-    scene.add(place);
-    place.updateMatrixWorld(true);
-    person.chin = name === 'marek' || name === 'red' ? -0.075 : -0.113; // from the root of the head to the hand under the chin
-    people[id] = person;
-    person.guest = name;
-    if (!mine && id !== 'dealer') person.walker = new Walker(person, place, name);
-    // a fixed sphere around the person: whoever is outside the picture (or the light of a lamp) is not drawn
-    root.traverse((o) => { if (o.isSkinnedMesh && o.name !== 'hand_mesh') o.boundingSphere = new THREE.Sphere(o.worldToLocal(new THREE.Vector3(x + Math.sin(yaw) * 0.2, 0.95, z + Math.cos(yaw) * 0.2)), 0.85 / o.getWorldScale(new THREE.Vector3()).x); });
-  };
-  add('you', models.marek, 0, 1.0, Math.PI, true);
-  for (const [id, name, x, z, yaw] of CREW) add(id, { ...models[name], name }, x, z, yaw);
+/** the files of one person; `gltf` is the loader. Somebody without a tint has no hair to grow. */
+export async function loadPerson(gltf, name) {
+  const file = (k) => fetch('assets/crew/' + name + '_' + k + '.bin').then((r) => { if (!r.ok) throw new Error('No ' + k + ' for ' + name); return r.arrayBuffer(); });
+  const [m, hair, mend] = await Promise.all([gltf.loadAsync('assets/crew/' + name + '.gltf'), TINT[name] ? file('hair') : null, file('mend')]);
+  return Object.assign(m, { name, hair, mend });
+}
+
+/** makes a person out of a model, in steps: a newcomer is made during the game, one step per picture */
+export function* makePerson(scene, id, model, hands, x, z, yaw, mine) {
+  const name = mine ? 'marek' : model.name, root = mine ? clone(model.scene) : proportions(model.scene, model.name), place = new THREE.Group();
+  const meshes = [];
+  root.traverse((o) => { if (o.isMesh) meshes.push(o); }); // first the list: hair is added on the way
+  const pictures = new Set(meshes.flatMap((o) => [o.material.map, o.material.normalMap, o.material.roughnessMap]).filter(Boolean));
+  if (!mine && model.mend) mend(meshes.find((o) => o.morphTargetInfluences), meshes.find((o) => !o.morphTargetInfluences), model.mend, makeSkin);
+  yield;
+  for (const o of meshes) {
+    const head = Boolean(o.morphTargetInfluences);
+    if (!head) fineWrists(o, name === 'vegas' ? 0.0215 : 0.0255, name === 'vegas' ? 0.05 : 0.08);
+    if (!head) withoutHands(o, -0.022);
+    if (mine) { if (head) o.visible = false; else withoutNeck(o); continue; }
+    o.castShadow = o.receiveShadow = true;
+    for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
+    o.material = makeSkin(o.material, head ? [0.3, 0.22, 0.18] : [0.07, 0.06, 0.06], head ? null : HEM[name] ?? null);
+    if (head && model.hair) dress(o, model.hair, name);
+    yield;
+  }
+  const person = new Person(root, model.animations, id === 'dealer' ? { home: DEALER_HANDS } : { lap: true });
+  yield;
+  if (!mine && FIT[model.name]) person.bones.head.scale.setScalar(FIT[model.name][1]); // after the first pose, which resets it
+  const [file, tint, sleeve] = HANDS[name];
+  person.giveHands(...['L', 'R'].map((s) => {
+    const h = new Hand(hands[file], s, tint);
+    h.mesh.castShadow = h.mesh.receiveShadow = true;
+    h.mesh.material = Object.assign(makeSkin(h.mesh.material, [0.3, 0.22, 0.18]), { roughness: 0.55 });
+    h.mesh.material.color.setRGB(...tint);
+    h.wear(name === 'vegas' ? ribbon(sleeve[0]) : cuff(sleeve));
+    return h;
+  }));
+  place.rotation.y = yaw;
+  place.position.set(x + Math.sin(yaw), 0, z + Math.cos(yaw)); // the chair stands one metre behind the centre of seat space
+  place.add(root);
+  scene.add(place);
+  place.updateMatrixWorld(true);
+  person.chin = name === 'marek' || name === 'red' ? -0.075 : -0.113; // from the root of the head to the hand under the chin
+  person.guest = name;
+  person.pictures = pictures;
+  person.place = place;
+  if (!mine && id !== 'dealer') person.walker = new Walker(person, place, name);
+  // a fixed sphere around the person: whoever is outside the picture (or the light of a lamp) is not drawn
+  root.traverse((o) => { if (o.isSkinnedMesh && o.name !== 'hand_mesh') o.boundingSphere = new THREE.Sphere(o.worldToLocal(new THREE.Vector3(x + Math.sin(yaw) * 0.2, 0.95, z + Math.cos(yaw) * 0.2)), 0.85 / o.getWorldScale(new THREE.Vector3()).x); });
+  return person;
+}
+const atOnce = (steps) => { for (;;) { const s = steps.next(); if (s.done) return s.value; } };
+
+/** gives the memory of somebody who has left back to the phone; `kept` pictures are still worn by somebody else */
+export function forget(person, kept = new Set()) {
+  person.place.removeFromParent();
+  person.place.traverse((o) => {
+    if (o.isSkinnedMesh) o.skeleton.dispose();
+    if (!o.isMesh) return;
+    if (o.name !== 'hand_mesh' && !o.userData.shared) o.geometry.dispose();
+    for (const m of [o.material].flat()) m.dispose();
+  });
+  for (const t of person.pictures) if (!kept.has(t)) { t.dispose(); t.source.data?.close?.(); }
+}
+
+/** seats all models; your own body is one of the models without a head. `who`: chair -> model, a chair without a name stays empty */
+export function seatEverybody(scene, models, hands, who) {
+  const people = { you: atOnce(makePerson(scene, 'you', models.marek, hands, 0, 1.0, Math.PI, true)) };
+  for (const [id, , x, z, yaw] of CREW) if (who[id]) people[id] = atOnce(makePerson(scene, id, models[who[id]], hands, x, z, yaw));
   people.dealer.lean = 0.03;
   Object.assign(people.dealer.body, { bend: 0.7, turn: 1.3, most: 0.42, back: 0.5 }); // she reaches by turning a shoulder forward, not by lying down on the table
   people.dealer.mood = { smile: 0.25, frown: 0, browUp: 0 };

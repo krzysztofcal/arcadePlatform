@@ -28,8 +28,8 @@ export class Director {
     Object.assign(this, { scene, chips, materials, people, cam: camera, sound, gifts, seats, chairs });
     this.hole = Object.fromEntries(ALL.map((w) => [w, []]));
     // places stay when people go
-    this.frames = Object.fromEntries([...ALL, 'dealer'].map((w) => { const f = new THREE.Object3D(); people[w].root.updateWorldMatrix(true, false); f.applyMatrix4(people[w].root.matrixWorld); f.updateMatrixWorld(true); return [w, f]; }));
-    this.cast = Object.fromEntries(OTHERS.map((w) => [people[w].guest, people[w]]));
+    this.frames = Object.fromEntries([...ALL, 'dealer'].map((w) => { const f = new THREE.Object3D(), s = seats[w]; if (s) { f.position.set(s.x + Math.sin(s.yaw), 0, s.z + Math.cos(s.yaw)); f.rotation.y = s.yaw; } else { people[w].root.updateWorldMatrix(true, false); f.applyMatrix4(people[w].root.matrixWorld); } f.updateMatrixWorld(true); return [w, f]; }));
+    this.cast = Object.fromEntries(OTHERS.filter((w) => people[w]).map((w) => [people[w].guest, people[w]])); // everybody who is in memory
     this.board = [];
     this.actor = null;
     this.pool = [];
@@ -588,7 +588,7 @@ export class Director {
     this.sound.chair?.(seat.x, seat.z);
     await w.rise(seat, chair);
     const all = w.way(who, seat).getLength();
-    p.away = w.walk(who, seat, 0, all, { step: (x, z) => this.sound.step?.(x, z) }).then(() => { w.free(false); w.place.visible = false; p.away = null; });
+    p.away = w.walk(who, seat, 0, all, { step: (x, z) => this.sound.step?.(x, z) }).then(() => { w.free(false); w.place.visible = false; p.away = null; this.gone?.(p.guest); });
     wait(1.7).then(() => { if (!this.people[who]) chair.move(0.14, 0.22, 0.9); });
     await wait(1.3);
   }

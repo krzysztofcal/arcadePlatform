@@ -8,8 +8,8 @@ const HALF = 0.4;               // thigh and shin
 const ANKLE = 0.085;
 const STEP = 0.62;
 const ROUND = 14, RINGS = 17;
-const DARK = { grandma: 0x0b0d0c, student: 0x10131a, marek: 0x0f111b, red: 0x0c0c0f, young: 0x0c0d10 };
-const SHOE = { grandma: 0x17100d, student: 0xb9b4aa, marek: 0x2a1a12, red: 0x0d0b0b, young: 0xa8a7a5 };
+const DARK = { grandma: 0x0b0d0c, student: 0x10131a, marek: 0x0f111b, red: 0x0c0c0f, young: 0x0c0d10, bruno: 0x111215, nadia: 0x0c0c10, wiera: 0x0d0d10, omar: 0x10100f };
+const SHOE = { grandma: 0x17100d, student: 0xb9b4aa, marek: 0x2a1a12, red: 0x0d0b0b, young: 0xa8a7a5, bruno: 0x23150e, nadia: 0x0d0b0b, wiera: 0x0d0b0b, omar: 0x2a1a12 };
 
 let shoe = null;
 /** one shoe: rings from the heel to the toe, flat below; the ankle is the origin */
@@ -38,7 +38,7 @@ class Legs {
     for (let l = 0; l < 2; l += 1) for (let r = 0; r + 1 < RINGS; r += 1) for (let i = 0; i < ROUND; i += 1) { const o = l * RINGS * ROUND, a = o + r * ROUND + i, b = o + r * ROUND + ((i + 1) % ROUND); idx.push(a, b, a + ROUND, b, b + ROUND, a + ROUND); }
     g.setIndex(idx);
     this.mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: DARK[name] || 0x101114, roughness: 0.92, envMapIntensity: 1.2, side: THREE.DoubleSide }));
-    this.shoes = [1, -1].map(() => new THREE.Mesh(shoeShape(), new THREE.MeshStandardMaterial({ color: SHOE[name] || 0x17100d, roughness: 0.55 })));
+    this.shoes = [1, -1].map(() => { const m = new THREE.Mesh(shoeShape(), new THREE.MeshStandardMaterial({ color: SHOE[name] || 0x17100d, roughness: 0.55 })); m.userData.shared = true; return m; });
     this.group = new THREE.Group();
     this.group.add(this.mesh, ...this.shoes);
     this.group.traverse((o) => { if (o.isMesh) { o.castShadow = o.receiveShadow = true; o.frustumCulled = false; } });

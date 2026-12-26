@@ -10,7 +10,9 @@ import { createTable } from './table.js';
 import { Sound } from './sound.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { freeChairs } from './legs.js';
-import { CREW, HAND_FILES, seatEverybody, liven, Meter } from './crew.js';
+import { CREW, HAND_FILES, seatEverybody, loadPerson, makePerson, forget, liven, Meter } from './crew.js';
+import { GUESTS, Visits } from './visits.js';
+import { Foyer } from './foyer.js';
 import { createHud6 } from './hud6.js';
 import { TurnClock, BotChat, BotGifts, Purse, timeoutAction } from './social.js';
 import { compare } from './compare.js';
@@ -227,16 +229,23 @@ let contact = null;
 let gifts = null;
 let hud = null;
 let meter = null;
+let visits = null;
+let foyer = null; // loads whoever comes next and forgets those who have left
 let social = null; // turn clock and reactions, moved on with the time of the game
 async function start() {
   manager.itemStart('scene');
   const gltf = new GLTFLoader(manager);
   const cfg = await (await fetch('assets/scene.json')).json();
+  // a game begins with four players, the fifth chair waits for the first newcomer; ?goscie=nadia,omar chooses who is there first
+  const full = bench || query.get('proba'), wish = (query.get('goscie') || '').split(',').filter((g) => GUESTS[g]);
+  visits = new Visits({ first: wish, ready: (g) => foyer.ready(g) });
+  const who = { ...(full ? Object.fromEntries(CREW.map(([id, n]) => [id, n])) : visits.start()), dealer: 'vegas' };
+  if (full) wish.slice(0, 5).forEach((g, i) => { const id = 'p' + (i + 1), other = Object.keys(who).find((k) => who[k] === g); if (other) who[other] = who[id]; who[id] = g; });
   const [env, room, cake, ...crew] = await Promise.all([
     new HDRLoader(manager).loadAsync('assets/env.hdr'),
     gltf.loadAsync('assets/scene.glb'),
     gltf.loadAsync('assets/gifts/cake.gltf'),
-    ...CREW.map(async ([, n]) => { const [m, hair, mend] = await Promise.all([gltf.loadAsync('assets/crew/' + n + '.gltf'), ...['hair', 'mend'].map((k) => fetch('assets/crew/' + n + '_' + k + '.bin').then((r) => r.arrayBuffer()))]); return Object.assign(m, { hair, mend }); })
+    ...[...new Set(['marek', ...Object.values(who)])].filter(Boolean).map((n) => loadPerson(gltf, n)) // your own body is Marek's
   ]);
   const hands = Object.fromEntries(await Promise.all(HAND_FILES.map(async (f) => { const [m, data] = await Promise.all([gltf.loadAsync('assets/hands/' + f + '.gltf'), fetch('assets/hands/' + f + '.json').then((r) => r.json())]); return [f, { data, copy: () => clone(m.scene) }]; })));
   env.mapping = THREE.EquirectangularReflectionMapping;
@@ -260,18 +269,45 @@ async function start() {
   scene.add(room.scene);
   halos(scene, room.scene);
 
-  people = seatEverybody(scene, Object.fromEntries(CREW.map(([, n], k) => [n, crew[k]])), hands);
+  people = seatEverybody(scene, Object.fromEntries(crew.map((m) => [m.name, m])), hands, who);
   chips = new Chips(tex);
   scene.add(chips);
   gifts = new Gifts(scene, { tex, cake: cake.scene });
   const seats = Object.fromEntries(CREW.map(([id, , x, z, yaw]) => [id, { x, z, yaw }]));
   crowd = Object.values(people); // also those who are away from the table
-  contact = new Contact(scene, people, chips, gifts);
+  contact = new Contact(scene, crowd, chips, gifts);
   if (!bench) director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, gifts, seats, chairs: freeChairs(room.scene, CREW), camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
   manager.itemEnd('scene');
   await allLoaded;
   renderer.compile(scene, camera);
   note.textContent = '';
+  if (full) return;
+  for (const [id] of CREW) if (!who[id]) director.chairs[id].put(0.14, 0.22);
+  foyer = new Foyer({ load: (g) => prepare(g, hands), free: dismiss, next: (skip) => visits.next(skip) });
+  director.gone = (g) => foyer.out(g);
+  foyer.begin(Object.values(visits.seated).filter(Boolean));
+}
+
+/** a newcomer gets ready while the game goes on: small steps with pictures in between, so that nothing stops */
+const loader = new GLTFLoader();
+const pause = () => new Promise((done) => { setTimeout(done, 40); });
+async function prepare(name, hands) {
+  const model = await loadPerson(loader, name), steps = makePerson(scene, 'guest', model, hands, 0, 3, 0);
+  let made = null;
+  while (!made) { await pause(); const s = steps.next(); if (s.done) made = s.value; }
+  made.place.visible = false;
+  director.cast[name] = made;
+  await renderer.compileAsync(made.place, camera, scene);
+  for (const t of made.pictures) { await pause(); renderer.initTexture(t); }
+  crowd.push(made);
+}
+function dismiss(name) {
+  const p = director.cast[name];
+  if (!p) return;
+  delete director.cast[name];
+  const i = crowd.indexOf(p);
+  if (i >= 0) crowd.splice(i, 1);
+  forget(p, people.you.pictures);
 }
 
 /** the picture is played first, then the numbers change; the message about an action comes before its movement */
@@ -298,6 +334,7 @@ function startGame() {
   hud.setPurse(purse.amount);
   const early = new Set(['hand', 'think', 'action', 'rebuy', 'turn']);
   table = createTable({
+    visits,
     emit: async (e) => {
       yourTurn = e.type === 'end' || (e.type === 'turn' && e.who === 'you');
       waiting = performance.now();
@@ -305,8 +342,9 @@ function startGame() {
       if (e.type === 'turn') clock.start(e.who);
       else if (e.type !== 'think') { clock.stop(); hud.setClock(null); }
       if (early.has(e.type)) { hud.handle(e); later(chat.on(e)); bring(kind.on(e)); }
-      if (e.type === 'leave') { later(chat.on(e)); kind.on(e); await director.play({ ...e, up: () => hud.handle(e) }); return; }
+      if (e.type === 'leave') { foyer?.leaving(e.guest); later(chat.on(e)); kind.on(e); await director.play({ ...e, up: () => hud.handle(e) }); return; }
       await director.play(e);
+      if (e.type === 'join') foyer?.sat(e.guest);
       if (!early.has(e.type)) { hud.handle(e); later(chat.on(e)); bring(kind.on(e)); }
     }
   });
@@ -462,7 +500,7 @@ start().then(async () => {
   window.__real = {
     // steps the picture without waiting for real time (used by checks)
     run: (seconds, fps = 12, draw = true) => { const n = Math.max(1, Math.round(seconds * fps)); return (async () => { for (let i = 0; i < n; i += 1) { if (draw && i === n - 1) frame(1 / fps); else step(1 / fps); await null; await null; await null; await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }); } })(); },
-    sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true), camera, controls, people, gifts
+    sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true), camera, controls, people, gifts, renderer, crowd: () => crowd, foyer: () => foyer
   };
   if (still) { if (query.get('gra')) startGame(); if (query.get('proba')) compare({ panel: document.getElementById('compare'), director, chips, go, tempo: () => {} }); return; }
   requestAnimationFrame(loop);
