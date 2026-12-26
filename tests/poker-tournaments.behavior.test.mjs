@@ -1001,6 +1001,31 @@ test("waiting room is private to the assigned table and survives a withdrawal be
   await f.db.close();
 });
 
+test("sweeps keep rule payloads out of repeated reads and honor a hold that starts at the slot lock", async () => {
+  const f = await fixture();
+  try {
+    await f.setOpenSlot();
+    await f.db.exec(`update public.poker_tournaments set state='SCHEDULED',
+      slot_at=date_trunc('second',now())+interval '8 minutes', registration_opens_at=now()`);
+    const sweep = (fn, pause = false) => f.run(tx => fn({
+      async unsafe(query, params) {
+        const rows = await tx.unsafe(query, params);
+        if (pause && query.includes("tournament-slot:")) {
+          await tx.unsafe("update private.tournament_runtime set registration_paused=true");
+        }
+        for (const row of rows) assert.equal(Object.hasOwn(row, "rules_template"), false);
+        return rows;
+      },
+    }));
+    assert.equal(await sweep(ensureNextSlot, true), null);
+    assert.deepEqual(await sweep(listTournamentWork), []);
+    assert.equal((await f.db.query("select state from public.poker_tournaments")).rows[0].state, "SCHEDULED");
+    await f.db.exec("update private.tournament_runtime set registration_paused=false");
+    assert.ok(await sweep(ensureNextSlot));
+    assert.equal((await f.db.query("select state from public.poker_tournaments")).rows[0].state, "REGISTERING");
+  } finally { await f.db.close(); }
+});
+
 test("the first unpaused sweep opens legacy Classic and Special offers without changing their terms", async () => {
   const f = await fixture();
   try {

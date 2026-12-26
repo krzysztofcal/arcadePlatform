@@ -66,6 +66,8 @@ import {
 } from "../../scripts/ops/_shared/chips-ledger-retention-profile.mjs";
 import {
   buildProductionExportInvocation,
+  PRODUCTION_OWN_BATCHES_SQL,
+  PRODUCTION_POLICIES,
   runProductionAutomation,
 } from "../../scripts/ops/chips-ledger-production-automation.mjs";
 import {
@@ -73,7 +75,7 @@ import {
   buildAccountRecoverySnapshot,
   serializeAccountRecovery,
 } from "../../scripts/ops/_shared/chips-ledger-escrow-retention.mjs";
-import { inspectDurableRecoveryState as inspectProductionRecovery, persistDurableRecovery as persistProductionRecovery, runRetentionCycle } from "../../scripts/ops/_shared/chips-ledger-retention-cycle.mjs";
+import { findOwnCycle as findProductionCycle, inspectDurableRecoveryState as inspectProductionRecovery, persistDurableRecovery as persistProductionRecovery, runRetentionCycle } from "../../scripts/ops/_shared/chips-ledger-retention-cycle.mjs";
 
 // Own only this process's synthetic fixtures; never scan existing /tmp or operational evidence.
 const testTempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "arcade-test-ledger-automation-"));
@@ -530,6 +532,7 @@ function makeProductionLifecycleHarness(options = {}) {
   let inTransaction = false;
   const baseSql = harness.deps.sql.unsafe;
   harness.deps.sql.unsafe = async (query, values) => {
+    if (query === PRODUCTION_OWN_BATCHES_SQL) calls.exactBatch = values[2];
     if (query.includes("from public.chips_production_human_lifecycle_receipts")) return [...lifecycleReceipts.values()];
     if (query.startsWith("insert into public.chips_production_human_lifecycle_receipts")) {
       assert.equal(inTransaction, true, "receipt must commit atomically with marker");
@@ -612,6 +615,7 @@ assert.equal(busyPrepare.reason, "advisory_lock_busy");
 
 const missingLifecycle = makeProductionLifecycleHarness();
 assert.equal((await runProductionLifecycle(missingLifecycle)).state, "completed");
+assert.equal(missingLifecycle.lifecycleCalls.exactBatch, "2");
 assert.equal(missingLifecycle.lifecycleCalls.completion, 1);
 assert.equal(missingLifecycle.calls.execute, 0);
 assert.equal(missingLifecycle.calls.authorize, 0);
@@ -684,6 +688,7 @@ const completeCanaryRetry = makeProductionLifecycleHarness({ marker: "2026-08-15
 assert.equal((await runProductionAutomation({ env: { ...PRODUCTION_ENV, CHIPS_LEDGER_PRODUCTION_CANARY: "1" },
   policy: "closed-human-30d", mode: "canary", batchId: "2", confirmation: "GO 2",
   deps: { ...completeCanaryRetry.deps, read: async ({ profile }) => ({ projectRef: profile.projectRef, systemIdentifier: profile.systemIdentifier }) } })).state, "already_pruned");
+assert.equal(completeCanaryRetry.lifecycleCalls.exactBatch, "2");
 assert.equal(completeCanaryRetry.lifecycleReceipts.size, 1, "manual CANARY must preserve a durable completion receipt before returning");
 assert.equal(completeCanaryRetry.calls.execute, 0);
 assert.equal(completeCanaryRetry.lifecycleCalls.completion, 0);
@@ -695,6 +700,7 @@ const automaticLifecycleResult = await runProductionAutomation({ env: { ...PRODU
       ...activatedState }) } });
 assert.equal(automaticLifecycleResult.state, "completed");
 assert.equal(automaticLifecycleResult.resumed, true);
+assert.equal(automaticLifecycleResume.lifecycleCalls.exactBatch, null);
 assert.equal(automaticLifecycleResume.lifecycleCalls.completion, 1);
 assert.equal(automaticLifecycleResume.calls.execute, 0);
 assert.equal(automaticLifecycleResume.calls.export, 0);
@@ -4752,6 +4758,40 @@ assert.equal((await fs.promises.readFile(new URL("../../scripts/ops/chips-ledger
       pruned_transaction_ids_sha256 = null, pruned_entry_ids_sha256 = null where batch_id in ('2','3')`);
     const ambiguous30d = await select(STAGE_AUTOMATION_POLICY_ID);
     assert.throws(() => findOwnCycle(ambiguous30d), /multiple incomplete/);
+    // Reuse the large fixture for Production's distinct lifecycle rules.
+    const policy = PRODUCTION_POLICIES["closed-human-30d"];
+    const productionRows = async (id = null) =>
+      (await db.query(PRODUCTION_OWN_BATCHES_SQL, [PRODUCTION_PROJECT_REF, policy, id])).rows;
+    await db.exec(`alter table public.chips_ledger_archive_batches
+      alter column batch_id type bigint using batch_id::bigint,
+      add column account_retirement_at timestamptz, add column account_retirement_account_count integer,
+      add column account_retirement_account_ids_sha256 text, add column account_retirement_recovery_object_path text,
+      add column account_retirement_recovery_object_sha256 text, add column account_retirement_snapshot_sha256 text`);
+    assert.deepEqual(await productionRows(), []);
+    await db.query(`update public.chips_ledger_archive_batches set project_ref=$1, source_policy_id=$2,
+      pruned_at='pruned', status='committed'`, [PRODUCTION_PROJECT_REF, policy]);
+    const ids = rows => rows.map(row => row.batch_id);
+    assert.deepEqual(ids(await productionRows()), ["9999"]);
+    // Keep the text batch ID tie-break, even across a change in digit count.
+    await db.exec("update public.chips_ledger_archive_batches set created_at='2027-01-01' where batch_id=10000");
+    assert.deepEqual(ids(await productionRows("9999")), ["9999"]);
+    assert.deepEqual(ids(await productionRows("4")), ["9999", "4"]);
+    assert.deepEqual(ids(await productionRows("10001")), ["9999"]);
+    await db.exec(`alter table public.chips_ledger_archive_batches add column objects_expired_at timestamptz;
+      update public.chips_ledger_archive_batches set objects_expired_at=now() where batch_id=9999;
+      update public.chips_ledger_archive_batches set created_at='2027-01-01 00:00:00.1+00' where batch_id=10000;
+      update public.chips_ledger_archive_batches set pruned_at=null where batch_id=1`);
+    const cycle = findProductionCycle(await productionRows(), policy);
+    assert.equal(cycle.active.batch_id, "1", "old unpruned committed batch must resume");
+    assert.equal(cycle.latestCompleted.batch_id, "9999");
+    assert.ok(cycle.latestCompleted.objects_expired_at, "never substitute an older live object");
+    await db.exec("update public.chips_ledger_archive_batches set pruned_at=null, status='pending' where batch_id in (2,3)");
+    const conflicts = await productionRows("4");
+    assert.equal(conflicts.length, 4);
+    assert.throws(() => findProductionCycle(conflicts, policy), /ambiguous durable state/);
+    await db.query("update public.chips_ledger_archive_batches set project_ref=$1 where batch_id=2", [STAGE_PROJECT_REF]);
+    await db.query("update public.chips_ledger_archive_batches set source_policy_id=$1 where batch_id=3", [PRODUCTION_POLICIES["bot-only-7d"]]);
+    assert.deepEqual(ids(await productionRows("2")), ["9999", "1"]);
     await db.exec("delete from public.chips_ledger_archive_batches");
     assert.equal(assertAutomaticBotOnlyRows(await select()), null);
   } finally {
