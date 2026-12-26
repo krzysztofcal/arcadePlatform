@@ -82,7 +82,7 @@ export class Person {
     this.floor = () => TABLE;                        // height of what lies under a fingertip
     this.touch = { L: null, R: null };               // the pile of chips in a hand
     this.firm = { L: 0, R: 0 };
-    const hand = (x, z, ax, az, roll, curl) => ({ at: V(x, 0.806, z), aim: V(ax, 0.752, az), roll, curl, thumb: 8, spread: 0.25, pace: 15, elbow: V(Math.sign(x) * 0.3, 0.5, -0.9) });
+    const hand = (x, z, ax, az, roll, curl) => ({ at: V(x, 0.806, z), aim: V(ax, 0.752, az), roll, tip: 0, curl, thumb: 8, spread: 0.25, pace: 15, elbow: V(Math.sign(x) * 0.3, 0.5, -0.9) });
     // the wrist is a little higher than the fingertips, so that the hand goes on where the forearm ends
     // relaxed hands: fingers close together and softly bent, tips on the felt
     this.home = home ? home(hand) : { L: hand(0.215, -0.55, 0.17, -0.385, 6, [20, 23, 27, 32]), R: hand(-0.1, -0.56, -0.078, -0.41, -5, [17, 21, 26, 32]) };
@@ -90,7 +90,7 @@ export class Person {
     if (lap) this.home = Object.fromEntries([['L', 1], ['R', -1]].map(([s, m]) => [s, { ...this.copy(this.desk[s]), at: V(m * 0.13, 0.63, -0.83), aim: V(m * 0.1, 0.5, -0.78), roll: 0, elbow: V(m * 0.28, 0.72, -1.15) }]));
     this.hands = { L: this.copy(this.home.L), R: this.copy(this.home.R) };
     this.live = {};
-    for (const k of ['L', 'R']) this.live[k] = { ...this.copy(this.home[k]), v: { at: V(0, 0, 0), aim: V(0, 0, 0), elbow: V(0, 0, 0), roll: 0, thumb: 0, spread: 0, curl: [0, 0, 0, 0] } };
+    for (const k of ['L', 'R']) this.live[k] = { ...this.copy(this.home[k]), v: { at: V(0, 0, 0), aim: V(0, 0, 0), elbow: V(0, 0, 0), roll: 0, tip: 0, thumb: 0, spread: 0, curl: [0, 0, 0, 0] } };
     this.films = { L: null, R: null };
     this.speed = 0;
     this.reach = 0;
@@ -103,16 +103,18 @@ export class Person {
     this.mood = { smile: 0, frown: 0, browUp: 0 };
     this.talkUntil = 0;
     this.lean = 0;
+    this.gesture = { yaw: 0, pitch: 0, heave: 0 };      // what a reaction adds to the head and the chest
+    this.shoulders = 0;
     this.look = V(0, 1.2, 0.8);
     this.yaw = this.pitch = 0;
     this.seed = Math.random() * 20;
   }
 
-  copy(h) { return { at: h.at.clone(), aim: h.aim.clone(), roll: h.roll, curl: [...h.curl], thumb: h.thumb, spread: h.spread, pace: h.pace, elbow: h.elbow.clone() }; }
+  copy(h) { return { at: h.at.clone(), aim: h.aim.clone(), roll: h.roll, tip: h.tip, curl: [...h.curl], thumb: h.thumb, spread: h.spread, pace: h.pace, elbow: h.elbow.clone() }; }
 
-  /** move a hand to a new pose; `lift` raises it on the way; the answer is false when another movement took over */
+  /** move a hand to a new pose; `lift` raises it on the way; `tip` turns the back of the hand from up (0) towards the person (90) or away (-90); the answer is false when another movement took over */
   hand(side, to, seconds, lift = 0.03, curve = ease.io) {
-    const h = this.hands[side], a = this.copy(h), b = { ...this.copy(h), ...to };
+    const h = this.hands[side], a = this.copy(h), b = { ...this.copy(h), tip: 0, ...to };
     h.token = {}; h.pace = to.pace || 15; h.fist = to.fist || 0; const mine = h.token;
     return tween(seconds, (k) => {
       if (h.token !== mine) return;
@@ -120,6 +122,7 @@ export class Person {
       h.aim.lerpVectors(a.aim, b.aim, k); h.aim.y += Math.sin(k * Math.PI) * lift * 0.8;
       h.elbow.lerpVectors(a.elbow, b.elbow, k);
       h.roll = a.roll + (b.roll - a.roll) * k;
+      h.tip = a.tip + (b.tip - a.tip) * k;
       h.thumb = a.thumb + (b.thumb - a.thumb) * k;
       h.spread = a.spread + (b.spread - a.spread) * k;
       h.curl = a.curl.map((c, i) => c + (b.curl[i] - c) * k);
@@ -174,6 +177,7 @@ export class Person {
     me.roll = THREE.MathUtils.radToDeg(Math.atan2(n.x, n.y));
     if (dt > 0) { me.v.at.copy(me.at).sub(was).divideScalar(dt); me.v.aim.copy(me.aim).sub(was2).divideScalar(dt); me.v.roll = 0; }
     me.curl = me.digits.slice(1).map((q) => THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(q[1] + q[2]) / 1.75, 0, 70));
+    me.tip = h.tip = me.v.tip = 0;
     h.at.copy(me.at); h.aim.copy(me.aim); h.roll = me.roll; h.curl = [...me.curl];
     if (over) { this.films[side] = null; f.finish(true); }
     return true;
@@ -209,6 +213,7 @@ export class Person {
         [me[key][c], v[key][c]] = follow(me[key][c], v[key][c], goal, omega, dt);
       }
       [me.roll, v.roll] = follow(me.roll, v.roll, to.roll + noise(t, n + 2) * 1.5, w * 0.8, dt);
+      [me.tip, v.tip] = follow(me.tip, v.tip, to.tip, w * 0.8, dt);
       [me.thumb, v.thumb] = follow(me.thumb, v.thumb, to.thumb, w, dt);
       [me.spread, v.spread] = follow(me.spread, v.spread, to.spread, w, dt);
       me.fist = (me.fist || 0) + ((to.fist || 0) - (me.fist || 0)) * (1 - Math.exp(-dt * 40));
@@ -281,7 +286,7 @@ export class Person {
     [h.wing, h.wingV] = h.wing === undefined ? [wing, 0] : follow(h.wing, h.wingV, wing, wing > h.wing ? 12 : 7, this.dt);
     let { T, E, need } = solve(at, h.wing);
     this.lack = Math.max(this.lack, need);
-    const r = THREE.MathUtils.degToRad(h.roll), wq = Q().setFromRotationMatrix(basis(h.aim.clone().sub(T), V(Math.sin(r), Math.cos(r), 0)));
+    const r = THREE.MathUtils.degToRad(h.roll), t = THREE.MathUtils.degToRad(h.tip), wq = Q().setFromRotationMatrix(basis(h.aim.clone().sub(T), V(Math.sin(r), Math.cos(r) * Math.cos(t), -Math.cos(r) * Math.sin(t))));
     if (h.taken > 0 && h.turn) wq.slerp(h.turn, smooth(h.taken));
     h.drawn = wq.clone();
     // no wrist bends further than a real one: the fingers stay where they are, the wrist and the elbow give way
@@ -349,22 +354,23 @@ export class Person {
     const lean = this.lean + this.reach;
     const X = V(1, 0, 0), Y = V(0, 1, 0), Z = V(0, 0, 1), breath = Math.sin(t * 1.45 + this.seed);
     this.turn('spine', X, breath * 0.006 + noise(t * 0.5, 1 + this.seed) * 0.006 + lean * 0.5);
-    this.turn('chest', X, -breath * 0.009 + lean * 0.5);
+    this.turn('chest', X, -breath * 0.009 + lean * 0.5 + this.gesture.heave * 0.03);
     this.turn('chest', Y, -this.sway);
-    this.turn('clavL', Z, breath * 0.012);
-    this.turn('clavR', Z, -breath * 0.012);
+    this.turn('clavL', Z, breath * 0.012 + this.shoulders * 0.16);
+    this.turn('clavR', Z, -breath * 0.012 - this.shoulders * 0.16);
     const head = this.bones.head;
     if (head) {
       const d = this.look.clone().sub(this.rootPos(head, V())), k = 1 - Math.exp(-dt * 5);
       this.yaw += (THREE.MathUtils.clamp(Math.atan2(d.x, d.z), -0.8, 0.8) * 0.85 - this.yaw) * k;
       this.pitch += (THREE.MathUtils.clamp(-Math.atan2(d.y - 0.1, Math.hypot(d.x, d.z)), -0.3, 0.52) * 0.8 - lean - this.pitch) * k;
       this.turn('chest', Y, this.yaw * 0.12);
-      this.turn('head', Y, this.yaw * 0.88 + this.sway * 0.8 + noise(t, 3 + this.seed) * 0.018);
-      this.turn('head', V(Math.cos(this.yaw), 0, -Math.sin(this.yaw)), this.pitch + noise(t, 7 + this.seed) * 0.014);
+      this.turn('head', Y, this.yaw * 0.88 + this.sway * 0.8 + this.gesture.yaw + noise(t, 3 + this.seed) * 0.018);
+      this.turn('head', V(Math.cos(this.yaw), 0, -Math.sin(this.yaw)), this.pitch + this.gesture.pitch + noise(t, 7 + this.seed) * 0.014);
       this.turn('head', Z, noise(t * 0.8, 11 + this.seed) * 0.02);
     }
     this.arm('L');
     this.arm('R');
+    if (this.keep) this.keep(); // a thing that a reaction holds
     if (this.head) {
       const f = 1 - Math.exp(-dt * 4), m = this.head.morphTargetInfluences, names = this.head.morphTargetDictionary || {};
       for (const n of Object.keys(this.face)) { this.face[n] += (this.mood[n] - this.face[n]) * f; if (names[n] !== undefined) m[names[n]] = this.face[n]; }

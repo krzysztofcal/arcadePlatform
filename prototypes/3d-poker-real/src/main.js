@@ -5,12 +5,13 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { cardMaterials, Chips } from './props.js';
 import { Director } from './director.js';
-import { tickTweens } from './tween.js';
+import { tickTweens, wait } from './tween.js';
 import { createTable } from './table.js';
 import { Sound } from './sound.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { CREW, HAND_FILES, seatEverybody, liven, Meter } from './crew.js';
 import { createHud6 } from './hud6.js';
+import { TurnClock, BotChat, timeoutAction } from './social.js';
 import { compare } from './compare.js';
 import { halos, Contact } from './glow.js';
 
@@ -222,6 +223,7 @@ let chips = null;
 let contact = null;
 let hud = null;
 let meter = null;
+let social = null; // turn clock and reactions, moved on with the time of the game
 async function start() {
   manager.itemStart('scene');
   const gltf = new GLTFLoader(manager);
@@ -266,12 +268,17 @@ async function start() {
 /** the picture is played first, then the numbers change; the message about an action comes before its movement */
 function startGame() {
   let table = null;
+  const clock = new TurnClock(), chat = new BotChat();
+  // a reaction never holds up the game: bubble, face and hands go on beside it
+  const react = (who, key) => { waiting = performance.now(); hud.showReaction(who, key); director.react(who, key).catch(() => {}); };
+  const later = (list) => { for (const r of list) wait(r.delay).then(() => react(r.who, r.key)); };
   const act = async (fn) => { hud.setBusy(true); try { await fn(); } finally { hud.setBusy(false); } };
   hud = createHud6(document.getElementById('hud'), {
     lang: query.get('lang') === 'en' ? 'en' : 'pl',
     onAct: (a) => { act(() => table.act(a)); },
     onNext: () => { act(() => table.next()); },
-    onPeek: () => { director.look(); }
+    onPeek: () => { director.look(); },
+    onReact: (key) => { react('you', key); later(chat.heard('you', key)); }
   });
   const early = new Set(['hand', 'think', 'action', 'rebuy', 'turn']);
   table = createTable({
@@ -279,12 +286,29 @@ function startGame() {
       yourTurn = e.type === 'end' || (e.type === 'turn' && e.who === 'you');
       waiting = performance.now();
       if (e.type === 'turn' && yourTurn) hud.setBusy(false);
-      if (early.has(e.type)) hud.handle(e);
+      if (e.type === 'turn') clock.start(e.who);
+      else if (e.type !== 'think') { clock.stop(); hud.setClock(null); }
+      if (early.has(e.type)) { hud.handle(e); later(chat.on(e)); }
       await director.play(e);
-      if (!early.has(e.type)) hud.handle(e);
+      if (!early.has(e.type)) { hud.handle(e); later(chat.on(e)); }
     }
   });
-  window.__real.table = { legal: () => table.legal(), hud };
+  social = (dt) => {
+    chat.tick(dt);
+    const c = clock.tick(dt);
+    if (!c) return;
+    hud.setClock(c);
+    if (c.who !== 'you') return;
+    if (c.beat) sound.tick(c.left < 1.5);
+    if (!c.expired) return;
+    // the rule of the real table: check when it costs nothing, otherwise fold
+    const legal = table.legal();
+    if (!legal) return;
+    const a = timeoutAction(legal);
+    act(() => table.act(a));
+    hud.timedOut(a.type);
+  };
+  window.__real.table = { legal: () => table.legal(), hud, clock, react };
   table.start().catch(() => { note.textContent = 'Nie udało się rozpocząć gry. Odśwież stronę.'; });
 }
 
@@ -334,6 +358,7 @@ function step(dt) {
   }
   controls.update();
   tickTweens(dt);
+  if (social) social(dt);
   if (director) director.tick(time);
   else if (people) liven(Object.values(people), time, camera);
   if (people) {

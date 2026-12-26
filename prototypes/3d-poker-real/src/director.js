@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { tween, wait, ease } from './tween.js';
 import { Card, TOP } from './props.js';
+import { gesture } from './gestures.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 // Places in seat space: the person sits at -z, x is their left.
@@ -502,6 +503,14 @@ export class Director {
     }
   }
 
+  /** somebody shows a reaction; the others look there for a moment. It never holds up the game. */
+  react(who, key) {
+    const p = this.people[who], at = this.at(who, 0, -0.45), eyes = this.eyes(who);
+    if (who !== 'you') this.watch(who, this.actor && this.actor !== who && Math.random() < 0.4 ? this.eyes(this.actor) : this.cam.position(), 2.2);
+    for (const w of OTHERS) if (w !== who && this.time >= this.until[w] && Math.random() < 0.7) this.watch(w, eyes, 1.2 + Math.random());
+    return gesture(p, key, who === 'you', { clap: () => this.sound.clap(at.x, at.z), tap: () => this.sound.burst(900, 1.4, 0.035, 0.1, at.x, at.z, 0.001) });
+  }
+
   /** the player looks at their own cards from close up */
   async look() {
     if (this.peeking || !this.hole.you.length) return;
@@ -581,7 +590,7 @@ export class Director {
     this.actor = null;
     await this.gather();
     const total = this.chips.piles.get('pot').amount;
-    for (const w of OTHERS) this.people[w].mood = e.winners.includes(w) ? { smile: 1, frown: 0, browUp: 0.25 } : this.folded.has(w) ? { smile: 0, frown: 0, browUp: 0.2 } : { smile: 0, frown: 0.8, browUp: 0 };
+    for (const w of OTHERS) this.people[w].mood = e.winners.includes(w) ? { smile: 2, frown: 0, browUp: 0.4 } : this.folded.has(w) ? { smile: 0, frown: 0, browUp: 0.2 } : { smile: 0, frown: 1.5, browUp: 0 };
     dealer.mood = { smile: 0.6, frown: 0, browUp: 0.2 };
     if (total > 150) this.say('winner');
     for (const pot of e.pots) {

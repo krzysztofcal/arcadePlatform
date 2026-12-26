@@ -153,6 +153,7 @@ export function seatEverybody(scene, models, hands) {
     place.add(root);
     scene.add(place);
     place.updateMatrixWorld(true);
+    if (name === 'grandma') person.chin = -0.113; // her head sits lower between the shoulders
     people[id] = person;
     // a fixed sphere around the person: whoever is outside the picture (or the light of a lamp) is not drawn
     root.traverse((o) => { if (o.isSkinnedMesh && o.name !== 'hand_mesh') o.boundingSphere = new THREE.Sphere(o.worldToLocal(new THREE.Vector3(x + Math.sin(yaw) * 0.2, 0.95, z + Math.cos(yaw) * 0.2)), 0.85 / o.getWorldScale(new THREE.Vector3()).x); });

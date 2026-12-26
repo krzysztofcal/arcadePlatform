@@ -90,6 +90,17 @@ export class Sound {
     this.burst(620, 1.2, 0.05, level * 0.5, x, z, 0.001);
   }
 
+  clap(x, z) { const f = 1050 + Math.random() * 350; this.burst(f, 1.1, 0.07, 0.34, x, z, 0.001); this.burst(f * 2.4, 0.8, 0.035, 0.16, x, z, 0.001); }
+
+  /** the last seconds of the own turn */
+  tick(last) {
+    if (!this.ctx) return;
+    const c = this.ctx, t = c.currentTime, o = c.createOscillator(), g = c.createGain();
+    o.type = 'triangle'; o.frequency.value = last ? 1180 : 880;
+    g.gain.setValueAtTime(0.09, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.07);
+    o.connect(g).connect(this.out(0, 0.3, 1)); o.start(t); o.stop(t + 0.09);
+  }
+
   flex(x, z) { this.burst(2600, 0.9, 0.22, 0.05, x, z, 0.09); this.burst(5200, 1.4, 0.03, 0.05, x, z); }
   snap(x, z) { this.burst(3100, 0.8, 0.05, 0.16, x, z, 0.001); }
 

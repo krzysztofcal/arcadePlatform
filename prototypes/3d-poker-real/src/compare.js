@@ -1,4 +1,5 @@
 import { wait } from './tween.js';
+import { GESTURES } from './gestures.js';
 
 /** The page ?proba=1: the movements again and again, taken from films or made the old way, so that they can be compared. */
 export async function compare({ panel, director, chips, go, tempo }) {
@@ -16,12 +17,18 @@ export async function compare({ panel, director, chips, go, tempo }) {
   };
   const choose = (what, shot) => () => { state.what = what; go(shot); };
   row(['Krupierka rozdaje', () => state.what === 'karty', choose('karty', 'krupierka')], ['Marek: żetony', () => state.what === 'zetony', choose('zetony', 'marek')], ['Marek: karty', () => state.what === 'gra', choose('gra', 'marek')]);
+  row(['Marek: reakcje', () => state.what === 'reakcje', choose('reakcje', 'p3')], ['Ruta: reakcje', () => state.what === 'reakcje4', choose('reakcje4', 'p4')], ['Ty: reakcje', () => state.what === 'reakcje0', choose('reakcje0', 'gracz')]);
   row(['Ruch z filmu', () => state.film, () => { state.film = director.recorded = true; }], ['Poprzedni', () => !state.film, () => { state.film = director.recorded = false; }], ['Wolniej', () => state.slow, () => { state.slow = !state.slow; tempo(state.slow ? 0.35 : 1); }]);
   paint();
   panel.hidden = false;
   go('krupierka', true);
   let open = false;
+  let next = 0;
+  const reactions = (who) => async () => { await director.react(who, GESTURES[next++ % GESTURES.length]); await wait(0.9); };
   const rounds = {
+    reakcje: reactions('p3'),
+    reakcje4: reactions('p4'),
+    reakcje0: reactions('you'),
     karty: async () => {
       await director.deal(['QS', '9H'], ['p3', 'you']);
       await wait(0.5);
