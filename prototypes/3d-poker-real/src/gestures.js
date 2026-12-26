@@ -33,6 +33,9 @@ class Move {
   /** poses for one or two hands at the same time; false when the game took one of them */
   async to(poses, seconds, lift = 0, curve = ease.io) {
     if (!this.on) return false;
+    // out of the lap a hand goes over the padded edge, never through it
+    const low = Object.keys(poses).filter((s) => this.p.resting(s) && poses[s].at.z > -0.75);
+    if (low.length && !await this.to(Object.fromEntries(low.map((s) => [s, { ...this.p.edge(s), pace: 24 }])), 0.3, 0, ease.in)) return false;
     const all = Object.entries(poses).map(([s, pose]) => { const done = this.p.hand(s, pose, seconds, lift, curve); this.tokens[s] = this.p.hands[s].token; return done; });
     return (await Promise.all(all)).every(Boolean);
   }
@@ -71,9 +74,9 @@ const MOVES = {
     if (await m.to(both(0.085), 0.5, 0.02)) for (let i = 0; i < 6; i += 1) { if (!await m.to(both(0.019), 0.11, 0, ease.in)) break; clap(); if (!await m.to(both(0.07), 0.15, 0, ease.out)) break; }
     m.home();
   },
-  async chin(p, me) {
-    if (me) return MOVES.drum(p, me);
-    const m = new Move(p, ['R']), h = p.rootPos(p.bones.head, V(0, 0, 0)), at = V(h.x - 0.035, h.y + (p.chin || -0.075), h.z + 0.135);
+  async chin(p, me, sounds) {
+    if (me) return MOVES.drum(p, me, sounds);
+    const m = new Move(p, ['R']), h = p.rootPos(p.bones.head, V(0, 0, 0)), at = V(h.x - 0.035, h.y + p.chin, h.z + 0.135);
     if (await m.to({ R: { at, aim: at.clone().add(V(0.05, 0.13, -0.02)), tip: -78, roll: -14, curl: [44, 62, 68, 72], thumb: 14, spread: 0, pace: 13 } }, 0.65, 0.01)) await m.hold(1.8);
     m.home(0.7);
   },
@@ -109,7 +112,7 @@ const MOVES = {
     p.keep = () => {
       if (!m.on) { drop(); return; }
       cup.position.copy(V(0.004, 0.088, -0.043)).applyQuaternion(hand.group.quaternion).add(hand.group.position);
-      cup.quaternion.copy(world); cup.position.y -= 0.036;
+      cup.quaternion.copy(world); cup.position.y -= 0.022;
     };
     const drop = () => { cup.removeFromParent(); p.keep = null; };
     const at = (k) => ({ R: pose(p, 'R', [low[0], low[1] + k * 0.13, low[2] + k * 0.03], [-0.42, 0.12, 1], { curl: [44, 46, 48, 52], thumb: 30, spread: 0.1, roll: 84 }) });
@@ -120,7 +123,6 @@ const MOVES = {
   },
   async drum(p, me, { tap }) {
     const m = new Move(p, ['R']), d = p.desk.R, fingers = (k) => ({ R: { ...p.copy(d), tip: 0, curl: d.curl.map((c, i) => c - (i === k ? 26 : 0)), pace: 34 } });
-    await p.ready('R'); m.tokens.R = p.hands.R.token;
     if (await m.to(fingers(-1), 0.4, 0.02)) outer: for (let n = 0; n < 3; n += 1) { for (const k of [3, 2, 1, 0]) { if (!await m.to(fingers(k), 0.055)) break outer; tap(); } if (!await m.to(fingers(-1), 0.2)) break; }
     m.home();
   }
@@ -164,7 +166,9 @@ export async function gesture(p, key, me, sounds) {
   const before = p.mood, mood = p.mood = { smile: (face.smile || 0) * 2.4, frown: (face.frown || 0) * 2.4, browUp: (face.browUp || 0) * 1.5 }; // the shapes of the face are small, twice as much still looks natural
   const free = ['L', 'R'].every((s) => !p.films[s] && p.resting(s)) && !p.carrying;
   if (head && !me) HEAD[head](p);
-  await Promise.all([free && MOVES[name || ''] ? MOVES[name](p, me, sounds) : null, wait(2.2)]);
+  const move = free && MOVES[name || ''] ? MOVES[name](p, me, sounds) : null;
+  if (me && move) { const mine = p.upright = {}; const rise = () => { if (p.upright === mine) p.upright = false; }; move.then(rise, rise); }
+  await Promise.all([move, wait(2.2)]);
   if (p.mood === mood) p.mood = before;
 }
 export const GESTURES = Object.keys(FACE);

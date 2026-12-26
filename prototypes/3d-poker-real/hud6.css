@@ -21,13 +21,13 @@
 .hud6-self-wrap { position: relative; }
 .hud6-bubble { display: inline-flex; align-items: center; gap: 5px; max-width: min(210px, calc(100vw - 16px)); padding: 5px 9px; border-radius: 12px; border: 1px solid rgba(224, 179, 116, .48); background: rgba(18, 12, 9, .94); color: #f7ecdc; font-size: 12px; font-weight: 600; line-height: 1.2; box-shadow: 0 4px 14px rgba(0, 0, 0, .45); pointer-events: none; white-space: nowrap; }
 .hud6-bubble--opp { position: absolute; left: 0; top: 0; z-index: 3; will-change: transform; }
-.hud6-bubble--you { position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 6; }
+.hud6-bubble--you { position: absolute; left: 0; bottom: calc(100% + 48px); z-index: 6; }
 .hud6-bubble__emoji { flex: 0 0 auto; font-size: 14px; line-height: 1; }
 .hud6-bubble__text { overflow: hidden; text-overflow: ellipsis; }
 .hud6-react-btn { pointer-events: auto; display: inline-grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0; border-radius: 12px; border: 1px solid rgba(255, 230, 200, .28); background: rgba(16, 11, 8, .76); color: #f2e6d4; font: 700 18px/1 system-ui, Roboto, Arial, sans-serif; cursor: pointer; font-variant-numeric: tabular-nums; }
 .hud6-react-btn:disabled { opacity: .62; cursor: default; }
 .hud6-react-btn__cd { font-size: 14px; color: #ffd9a0; }
-.hud6-react-panel { pointer-events: auto; position: absolute; left: 0; bottom: calc(100% + 12px); z-index: 30; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: min(336px, calc(100vw - 20px)); max-height: min(340px, calc(100vh - 234px)); padding: 8px; box-sizing: border-box; overflow-y: auto; border-radius: 14px; border: 1px solid rgba(224, 179, 116, .45); background: rgba(16, 11, 8, .95); box-shadow: 0 10px 28px rgba(0, 0, 0, .6); }
+.hud6-react-panel { pointer-events: auto; position: absolute; left: 0; bottom: calc(100% + 12px); z-index: 30; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; width: min(336px, calc(100vw - 20px)); max-height: min(392px, calc(100vh - 234px)); padding: 8px; box-sizing: border-box; overflow-y: auto; border-radius: 14px; border: 1px solid rgba(224, 179, 116, .45); background: rgba(16, 11, 8, .95); box-shadow: 0 10px 28px rgba(0, 0, 0, .6); }
 .hud6-react-item { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 6px 8px; border-radius: 10px; border: 1px solid rgba(255, 230, 200, .18); background: rgba(34, 24, 16, .72); color: #f2e6d4; font: 600 12px/1.15 system-ui, Roboto, Arial, sans-serif; text-align: left; cursor: pointer; }
 .hud6-react-item__emoji { flex: 0 0 auto; font-size: 16px; line-height: 1; }
 .hud6-react-item__text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

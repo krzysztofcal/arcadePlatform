@@ -535,3 +535,7 @@ than retrying indefinitely.
 ### 2026-12-23 · Polish offline poker · Claude Code coordinator
 - Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time 589 s (measured). Accepted on first pass; the coordinator verified the refreshed engine with a hand simulation.
 - Worker tokens reported by the CLI: 540305 excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-26 · 3D poker prototype, turn clock and reactions · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of the HUD and pure logic part, in parallel with the coordinator's gestures. CLI wall time 413 s (measured). Accepted on first pass; two CSS values were adjusted by the coordinator after pictures in the real scene (panel height, place of the own bubble).
+- Worker tokens reported by the CLI: 256692 excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.

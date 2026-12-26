@@ -105,6 +105,7 @@ export class Person {
     this.lean = 0;
     this.gesture = { yaw: 0, pitch: 0, heave: 0 };      // what a reaction adds to the head and the chest
     this.shoulders = 0;
+    this.upright = false;                            // the own body stays out of the picture during a reaction
     this.look = V(0, 1.2, 0.8);
     this.yaw = this.pitch = 0;
     this.seed = Math.random() * 20;
@@ -229,9 +230,9 @@ export class Person {
     // the body helps: leans in for far targets and turns towards the working hand
     const far = Math.max(this.live.L.at.z, this.live.R.at.z), k = 1 - Math.exp(-dt * 6);
     // whoever cannot reach leans in further, exactly as much as is missing
-    this.extra = THREE.MathUtils.clamp(this.extra + (this.lack > 0.003 ? this.lack * 28 * dt : far < -0.47 ? -1.2 * dt : -this.body.back * dt), 0, 0.42);
+    this.extra = THREE.MathUtils.clamp(this.extra + (this.upright ? -1.2 * dt : this.lack > 0.003 ? this.lack * 28 * dt : far < -0.47 ? -1.2 * dt : -this.body.back * dt), 0, 0.42);
     this.lack = 0;
-    this.reach += (THREE.MathUtils.clamp((far + 0.52) * this.body.bend, 0, 0.5) + this.extra - this.reach) * (1 - Math.exp(-dt * 9));
+    this.reach += ((this.upright ? 0 : THREE.MathUtils.clamp((far + 0.52) * this.body.bend, 0, 0.5)) + this.extra - this.reach) * (1 - Math.exp(-dt * 9));
     this.sway += (THREE.MathUtils.clamp((this.live.L.at.z - this.live.R.at.z) * this.body.turn, -this.body.most, this.body.most) - this.sway) * k;
   }
   squeeze(s, dt) {

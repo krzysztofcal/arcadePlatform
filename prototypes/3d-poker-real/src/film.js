@@ -23,7 +23,8 @@ export class Film {
       const at = this.read('at', k.f, V()), grip = this.read('grip', k.f, V()).sub(at).applyAxisAngle(UP, k.yaw || 0);
       return { f: k.f, yaw: k.yaw || 0, off: V(k.to[0] - at.x - grip.x, k.high || 0, k.to[1] - at.z - grip.z) };
     });
-    this.done = new Promise((r) => { this.finish = r; });
+    // whoever waits for a frame of a film that was broken off goes on at once
+    this.done = new Promise((r) => { this.finish = (whole) => { this.over = true; r(whole); for (const n of [this, ...this.next]) if (n.there) n.there(); this.there = null; this.next = []; }; });
   }
 
   row(name, f) { const d = this.data[name], x = Math.min(d.length - 1, Math.max(0, f - this.first)), i = Math.min(d.length - 2, Math.floor(x)); return [d[i], d[i + 1], x - i]; }
@@ -46,7 +47,7 @@ export class Film {
   until(f) { return Math.max(0, (f - this.frame) / this.fps / this.rate); }
 
   /** goes on to another frame, also backwards; the answer comes when the hand is there */
-  run(till, rate = 1) { return new Promise((there) => { this.next.push({ till, rate, there }); }); }
+  run(till, rate = 1) { return new Promise((there) => { if (this.over) there(); else this.next.push({ till, rate, there }); }); }
 
   step(dt) {
     this.age += dt;
