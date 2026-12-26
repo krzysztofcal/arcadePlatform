@@ -19,5 +19,5 @@ Independent review, Preview, APK and device acceptance are recorded separately o
 
 ## Manual re-import
 
-- [x] T012 Reopen the dialog from Profile, validate explicit consent in PL
-  and EN and verify that cancellation and missing consent send no import.
+- [x] T012 Reopen the dialog from Profile and verify that one explicit
+  confirmation imports once. Opening and cancelling send no import.

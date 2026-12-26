@@ -35,10 +35,10 @@ FR-011 for Auth0 only. The original direct login contract remains available.
   of photo availability, including when the switch is off.
 - FR-016 After declining or withdrawing consent, an eligible player can reopen
   the Facebook photo dialog in Profile → Avatar and photo on WWW and APK.
-  Each manual opening requires a fresh, unchecked choice. Confirming without
-  checking it shows a localized error and focuses the field. Only explicit
-  confirmation after checking the field can send an import. Cancel discards
-  the choice. Keep the one-time automatic prompt and its existing consent action.
+  Present the same f1 notice and one explicit “Use my photo” action as in
+  the initial offer. No additional checkbox is needed. Opening, cancelling
+  or closing the dialog cannot import the photo. Keep the one-time limit
+  for automatic offers.
 - SC-004 Verify these choices with the same account on Preview and the matching
   APK. No Production or Play operation is part of this acceptance test.
 

@@ -1306,8 +1306,6 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
       removeEventListener(type, fn) { listeners[type] = (listeners[type] || []).filter((f) => f !== fn); },
       dispatchEvent(ev) { for (const fn of listeners[ev.type] || []) fn(ev); },
       setAttribute(k, v) { this.attributes[k] = String(v); },
-      getAttribute(k) { return this.attributes[k] ?? null; },
-      removeAttribute(k) { delete this.attributes[k]; },
       click() { this.dispatchEvent({ type: "click", preventDefault() {}, cancelable: true }); },
       focus() { this._doc.activeElement = this; },
     };
@@ -1371,7 +1369,7 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
     };
     for (const id of [
       "facebookPhotoOfferTitle", "facebookPhotoOfferText", "facebookPhotoOfferError",
-      "facebookPhotoOpen", "facebookPhotoConsentRow", "facebookPhotoOfferConsent",
+      "facebookPhotoOpen",
       "facebookPhotoOfferDecline", "facebookPhotoOfferAccept", "facebookPhotoOfferClose",
       "googlePhotoLegend", "googlePhotoState", "googlePhotoOffer", "googlePhotoConsent",
       "googlePhotoConsentText", "googlePhotoImport", "googlePhotoReconnect", "googlePhotoWithdraw",
@@ -1493,34 +1491,35 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
     await later.api.requestImport();
     assert.deepEqual(later.fetchCalls.filter(c => c.method === "POST").map(c => c.body), [expected]);
 
-    // A previous answer suppresses only the automatic offer. Explicit re-import needs fresh consent.
-    const manual = await runOfferScenario({ ...config, declinedStored: true,
-      statusResponse: { ...config.statusResponse, consent: { decision: "withdrawn" } } });
-    const control = id => manual.nodes.get(id);
-    const posts = () => manual.fetchCalls.filter(c => c.method === "POST").map(c => c.body);
-    assert.equal(manual.dialog.open, false);
-    control("facebookPhotoOpen").click();
+    // A previous answer suppresses only the automatic offer. Opening or cancelling is not consent.
+    for (const consent of [null, { decision: "withdrawn" }]) {
+      const manual = await runOfferScenario({ ...config, declinedStored: true,
+        statusResponse: { ...config.statusResponse, consent } });
+      const open = manual.nodes.get("facebookPhotoOpen");
+      const accept = manual.nodes.get("facebookPhotoOfferAccept");
+      const posts = () => manual.fetchCalls.filter(c => c.method === "POST").map(c => c.body);
+      assert.equal(manual.dialog.open, false);
+      open.click();
+      await flush();
+      assert.equal(manual.dialog.open, true);
+      manual.nodes.get("facebookPhotoOfferDecline").click();
+      await flush();
+      assert.deepEqual(posts(), []);
+      open.click();
+      await flush();
+      assert.deepEqual(posts(), []);
+      accept.click();
+      accept.click();
+      await flush();
+      assert.deepEqual(posts(), [expected], "one explicit confirmation is sufficient");
+    }
+
+    const pendingDeletion = await runOfferScenario({ ...config,
+      statusResponse: { ...config.statusResponse, consent: { decision: "withdrawn" }, copyStored: true } });
+    pendingDeletion.nodes.get("facebookPhotoOpen").click();
+    pendingDeletion.nodes.get("facebookPhotoOfferAccept").click();
     await flush();
-    assert.equal(manual.dialog.open, true);
-    const checkbox = control("facebookPhotoOfferConsent");
-    const accept = control("facebookPhotoOfferAccept");
-    accept.click();
-    await flush();
-    assert.deepEqual(posts(), []);
-    checkbox.checked = true;
-    checkbox.dispatchEvent({ type: "change" });
-    control("facebookPhotoOfferDecline").click();
-    control("facebookPhotoOpen").click();
-    await flush();
-    accept.click();
-    await flush();
-    assert.deepEqual(posts(), []);
-    checkbox.checked = true;
-    checkbox.dispatchEvent({ type: "change" });
-    accept.click();
-    accept.click();
-    await flush();
-    assert.deepEqual(posts(), [expected]);
+    assert.equal(pendingDeletion.fetchCalls.some(c => c.method === "POST"), false);
   }
 
   // 2. Accepting the Facebook offer dialog sends provider: "facebook" + f1 + EAA token and closes dialog.

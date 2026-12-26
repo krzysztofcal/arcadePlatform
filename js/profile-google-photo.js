@@ -686,14 +686,10 @@
     var closeBtn = node('facebookPhotoOfferClose');
     var errorNode = node('facebookPhotoOfferError');
     var progress = node('facebookPhotoOfferProgress');
-    var consent = manual ? node('facebookPhotoOfferConsent') : null;
-    if (!dialog || typeof dialog.showModal !== 'function' || !declineBtn || !acceptBtn || !closeBtn ||
-        (manual && (!consent || !errorNode))){
+    if (!dialog || typeof dialog.showModal !== 'function' || !declineBtn || !acceptBtn || !closeBtn){
       if (manual) setState(errorText('request_failed'));
       return;
     }
-    show('facebookPhotoConsentRow', !!manual);
-    if (consent) consent.checked = false;
 
     setLabel('facebookPhotoOfferTitle', 'facebookPhotoOfferTitle', 'Use your Facebook photo?');
     setLabel('facebookPhotoOfferText', 'facebookPhotoConsentF1',
@@ -707,19 +703,11 @@
     var submitting = false;
     offerOpen = true;
 
-    function clearValidation(){
-      if (consent.getAttribute('aria-invalid') !== 'true') return;
-      consent.removeAttribute('aria-invalid');
-      errorNode.textContent = '';
-      errorNode.hidden = true;
-    }
-
     function setOfferBusy(flag){
       submitting = !!flag;
       declineBtn.disabled = submitting;
       closeBtn.disabled = submitting;
       acceptBtn.disabled = submitting;
-      if (consent) consent.disabled = submitting;
       if (typeof acceptBtn.setAttribute === 'function') acceptBtn.setAttribute('aria-busy', submitting ? 'true' : 'false');
       if (submitting) setLabel('facebookPhotoOfferAccept', 'arcadeAvatarSaving', 'Saving…');
       else setLabel('facebookPhotoOfferAccept', 'facebookPhotoOfferAccept', 'Use my photo');
@@ -738,16 +726,13 @@
       declineBtn.removeEventListener('click', dismiss);
       closeBtn.removeEventListener('click', dismiss);
       acceptBtn.removeEventListener('click', accept);
-      if (consent){
-        consent.removeEventListener('change', clearValidation);
-        consent.checked = false;
-        clearValidation();
-      }
       window.removeEventListener('popstate', dismiss);
       setOfferBusy(false);
       if (dialog.open) dialog.close();
       if (restoreFocus){
-        try { if (previousFocus && previousFocus.isConnected) previousFocus.focus(); } catch (_err){}
+        // A successful import replaces the manual trigger with the photo status.
+        var target = manual && (!previousFocus || previousFocus.hidden) ? node('googlePhotoState') : previousFocus;
+        try { if (target && target.isConnected) target.focus(); } catch (_err){}
       }
     }
 
@@ -772,7 +757,7 @@
         return;
       }
       if (event.key !== 'Tab') return;
-      var order = [closeBtn, consent, declineBtn, acceptBtn].filter(function(btn){ return btn && !btn.disabled; });
+      var order = [closeBtn, declineBtn, acceptBtn].filter(function(btn){ return !btn.disabled; });
       if (!order.length) return;
       var first = order[0], last = order[order.length - 1];
       if (event.shiftKey && document.activeElement === first){ event.preventDefault(); last.focus(); }
@@ -781,16 +766,10 @@
 
     async function accept(){
       if (settled || submitting || busy || owner !== expectedUser) return;
-      if (consent && !consent.checked){
-        consent.setAttribute('aria-invalid', 'true');
-        errorNode.textContent = t('facebookPhotoAgreeRequired', 'Check the box to use your Facebook photo.');
-        errorNode.hidden = false;
-        consent.focus();
-        return;
-      }
-      if (!canImportFacebookPhoto() || !termsAccepted(expectedUser)){
+      var ready = termsAccepted(expectedUser);
+      if (!canImportFacebookPhoto() || !ready){
         if (errorNode){
-          errorNode.textContent = errorText(termsAccepted(expectedUser) ? 'request_failed' : 'terms_required');
+          errorNode.textContent = errorText(ready ? 'request_failed' : 'terms_required');
           errorNode.hidden = false;
         }
         return;
@@ -826,7 +805,6 @@
     declineBtn.addEventListener('click', dismiss);
     closeBtn.addEventListener('click', dismiss);
     acceptBtn.addEventListener('click', accept);
-    if (consent) consent.addEventListener('change', clearValidation);
     window.addEventListener('popstate', dismiss);
     try {
       dialog.showModal();

@@ -61,6 +61,6 @@ migration → WWW release → Meta testing notes → switch on.
   submission guard. The profile button opens it on demand, independently of
   the saved answer. Check eligibility on open and on confirmation. Keep
   account binding, the Google panel and the privacy toggles intact.
-- Use the [modal focus pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/)
-  and [associate validation with the field](https://www.w3.org/WAI/WCAG22/Techniques/aria/ARIA21).
-  Verify cancel and re-entry with fixture data, including the mobile layout.
+- Use the [modal focus pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/).
+  Keep a single affirmative action inside the dialog. Verify cancellation,
+  re-entry and duplicate submissions with fixtures on WWW and mobile.
