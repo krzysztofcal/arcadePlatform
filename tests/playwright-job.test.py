@@ -54,6 +54,23 @@ class ResourceGuard(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_limits(self):
+        inspect = """
+from pathlib import Path
+group = Path('/sys/fs/cgroup' + Path('/proc/self/cgroup').read_text().strip()[3:])
+for key in ('memory.max', 'memory.swap.max', 'cpu.max', 'pids.max'):
+    print((group / key).read_text().strip())
+"""
+        for profile, mib in (("default", 1024), ("3d", 1500)):
+            env = {**os.environ, "ARCADE_PLAYWRIGHT_PROFILE": profile}
+            values = subprocess.check_output([*RUN, sys.executable, "-c", inspect], env=env, text=True)
+            maximum, swap, cpu, tasks = values.splitlines()
+            self.assertEqual((int(maximum), swap, tasks), (mib * 1024**2, "0", "192"))
+            quota, period = map(int, cpu.split())
+            self.assertEqual(quota * 100, 65 * period)
+        refused = subprocess.run([*RUN, "/usr/bin/true"], env={**env, "ARCADE_PLAYWRIGHT_TIMEOUT": "181"})
+        self.assertNotEqual(refused.returncode, 0)
+
     def test_agent_preload(self):
         preload = ["node", "--require", str(ROOT / "scripts/playwright-preload.cjs")]
         probe = "process.stdout.write(require('fs').readFileSync('/proc/self/cgroup', 'utf8'))"

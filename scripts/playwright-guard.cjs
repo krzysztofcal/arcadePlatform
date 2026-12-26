@@ -5,7 +5,10 @@ const hosted = process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIR
 const localSystemd = !hosted && process.platform === 'linux' && fs.existsSync('/run/systemd/system');
 
 function needsSlot() {
-  return localSystemd && !fs.readFileSync('/proc/self/cgroup', 'utf8').trim().endsWith('/arcade-playwright.service');
+  if (!localSystemd) return false;
+  const uid = process.getuid();
+  const group = `0::/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/arcade-playwright.service`;
+  return fs.readFileSync('/proc/self/cgroup', 'utf8').trim() !== group;
 }
 
 function enter() {

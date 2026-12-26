@@ -40,11 +40,17 @@ checkout with the script path in `PROBE` and input file in `SCENE`, run
 python3 -I scripts/playwright-job.py node "$PROBE" < "$SCENE"
 ```
 
+For one focused software-rendered 3D snapshot, set
+`ARCADE_PLAYWRIGHT_PROFILE=3d` on that invocation. A single observed 3D
+probe peaked near 1.2 GiB. This profile permits up to 1,500 MiB for at most
+180 seconds in the same queue with the same CPU, task and zero-swap caps.
+Keep ordinary browser tests on the default profile.
+
 Use the same wrapper for piped source, custom CLI configs, Python or other
 launchers. Keep the process in the foreground and await
 [`browser.close()`](https://playwright.dev/docs/api/class-browser#browser-close)
 in a finally block. Keep agent sessions, unrelated tests and Production processes
-outside the wrapper. Set `ARCADE_PLAYWRIGHT_TIMEOUT` to an integer from 1 to 900
+outside the wrapper. Set `ARCADE_PLAYWRIGHT_TIMEOUT` to an integer from 1 to 900 (180 for 3D)
 to shorten the run budget. Queue wait is separate. Cancel your invocation with
 Ctrl+C. Never remove the lock, stop a unit by name, or issue browser-wide kills.
 
@@ -61,7 +67,8 @@ in its private `/run/user/<uid>` directory across all checkouts. Waiters
 automatically compete for the free slot. There is no global agent lock.
 A single named [transient user service](https://man7.org/linux/man-pages/man1/systemd-run.1.html)
 is a second interlock while the preceding job drains, even if the launcher dies.
-An unavailable manager or occupied unit fails closed. The launcher passes job
+The launcher checks that the [cgroup has drained](https://docs.kernel.org/admin-guide/cgroup-v2.html#un-populated-notification)
+before reuse. An unavailable manager or occupied unit fails closed. It passes job
 data over a private socket, with [stdin transferred separately](https://docs.python.org/3/library/socket.html#socket.send_fds).
 The service supervisor watches the child via [pidfd](https://docs.python.org/3/library/os.html#os.pidfd_open)
 and the launcher via socket EOF. [Control-group cleanup](https://man7.org/linux/man-pages/man5/systemd.kill.5.html)
@@ -69,8 +76,12 @@ forcibly removes leftovers on exit, interruption or timeout, including detached
 browser children. No PID lists, command matching or stale lock deletion are needed.
 
 The transient job alone has [resource limits](https://man7.org/linux/man-pages/man5/systemd.resource-control.5.html)
-of 65% CPU, nice 15, 768 MiB high, 1 GiB maximum, zero swap, 192 tasks and
-15 minutes. Existing parent and Production limits stay unchanged. These values
+of 65% CPU, nice 15, 1 GiB maximum, zero swap, 192 tasks and 15 minutes by default.
+It uses [OOMPolicy=kill](https://man7.org/linux/man-pages/man5/systemd.service.5.html)
+to stop an over-budget job together. A trial 768 MiB soft limit triggered over
+48,000 high events in one minute with a single renderer and zero swap. The job
+uses the hard cap alone to avoid that reclaim loop.
+Existing parent and Production limits stay unchanged. These values
 leave headroom for other agents and bound an individual failure. They cannot
 guarantee available memory if other jobs exhaust the parent. Use hosted CI if a
 suite exceeds the budget. The VPS uses systemd 255, Python 3.12 and Node 22.23.

@@ -12,11 +12,23 @@ import sys
 import time
 
 UNIT = "arcade-playwright.service"
-LIMIT = 900
+PROFILES = {"default": (1024, 900), "3d": (1500, 180)}
+UID = os.getuid()
+GROUP = f"/user.slice/user-{UID}.slice/user@{UID}.service/app.slice/{UNIT}"
 
 
 def in_job():
-    return Path("/proc/self/cgroup").read_text().strip().endswith("/" + UNIT)
+    return Path("/proc/self/cgroup").read_text().strip() == "0::" + GROUP
+
+
+def populated():
+    # A timeout may unload the unit while its last processes are still exiting.
+    # Do not let a successor reuse a live cgroup during that interval.
+    try:
+        events = Path("/sys/fs/cgroup" + GROUP, "cgroup.events").read_text()
+    except FileNotFoundError:
+        return False
+    return "populated 0" not in events.splitlines()
 
 
 def supervise():
@@ -47,12 +59,15 @@ def run(argv):
         sys.exit("Usage: python3 scripts/playwright-job.py COMMAND [ARG...]")
     if in_job():
         os.execvp(argv[0], argv)
-    seconds = int(os.environ.get("ARCADE_PLAYWRIGHT_TIMEOUT", LIMIT))
-    if not 1 <= seconds <= LIMIT:
-        sys.exit(f"ARCADE_PLAYWRIGHT_TIMEOUT must be 1..{LIMIT} seconds")
-    uid = os.getuid()
-    runtime = Path(f"/run/user/{uid}")
-    if uid == 0 or runtime.stat().st_uid != uid or runtime.stat().st_mode & 0o077:
+    profile = os.environ.get("ARCADE_PLAYWRIGHT_PROFILE", "default")
+    if profile not in PROFILES:
+        sys.exit("ARCADE_PLAYWRIGHT_PROFILE must be default or 3d")
+    memory, limit = PROFILES[profile]
+    seconds = int(os.environ.get("ARCADE_PLAYWRIGHT_TIMEOUT", limit))
+    if not 1 <= seconds <= limit:
+        sys.exit(f"ARCADE_PLAYWRIGHT_TIMEOUT must be 1..{limit} seconds")
+    runtime = Path(f"/run/user/{UID}")
+    if UID == 0 or runtime.stat().st_uid != UID or runtime.stat().st_mode & 0o077:
         sys.exit("A private systemd user runtime directory is required")
     # Keep one stable inode. Never unlink the file or send signals by PID/name.
     lock = os.open(runtime / "arcade-playwright.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -71,7 +86,7 @@ def run(argv):
     for _ in range(60):
         state = subprocess.check_output(
             ["/usr/bin/systemctl", "--user", "show", UNIT, "-p", "LoadState", "--value"], text=True)
-        if state.strip() == "not-found":
+        if state.strip() == "not-found" and not populated():
             break
         time.sleep(0.2)
     else:
@@ -83,9 +98,9 @@ def run(argv):
     # or an aborted/timed out job need forced termination. This unit is transient.
     cmd = [
         "/usr/bin/systemd-run", "--user", "--pipe", "--wait", "--collect", "--quiet",
-        "--same-dir", "--service-type=exec", "--expand-environment=no", "--unit=" + UNIT,
+        "--same-dir", "--service-type=exec", "--expand-environment=no", "--slice=app.slice", "--unit=" + UNIT,
         "-p", "KillMode=control-group", "-p", "KillSignal=SIGKILL", "-p", "TimeoutStopSec=3s", "-p", f"RuntimeMaxSec={seconds}s",
-        "-p", "MemoryHigh=768M", "-p", "MemoryMax=1024M", "-p", "MemorySwapMax=0",
+        "-p", "OOMPolicy=kill", "-p", f"MemoryMax={memory}M", "-p", "MemorySwapMax=0",
         "-p", "CPUQuota=65%", "-p", "Nice=15", "-p", "TasksMax=192",
         "--", "/usr/bin/python3", "-I", "-B", str(Path(__file__).resolve()), "--supervise",
     ]
@@ -105,7 +120,9 @@ def run(argv):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--supervise"] and in_job():
+    if sys.argv[1:] == ["--supervise"]:
+        if not in_job():
+            sys.exit("Unexpected Playwright cgroup")
         sys.exit(supervise())
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     sys.exit(run(sys.argv[1:]))
