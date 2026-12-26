@@ -33,6 +33,16 @@ FR-011 for Auth0 only. The original direct login contract remains available.
   images, silhouettes and bad responses without changing the existing avatar.
   Apply FR-004 through FR-007 and FR-012 to both paths. Keep sign-in independent
   of photo availability, including when the switch is off.
+- FR-016 After declining or withdrawing consent, an eligible player can reopen
+  the Facebook photo dialog in Profile → Avatar and photo on WWW and APK.
+  Present the same f1 notice and one explicit “Use my photo” action as in
+  the initial offer. No additional checkbox is needed. Opening, cancelling
+  or closing the dialog cannot import the photo. Keep the one-time limit
+  for automatic offers.
+- FR-017 The Google profile photo action opens the same dialog on demand,
+  with the applicable Google notice. One confirmation imports the photo or
+  updates the older stored copy's consent. No separate checkbox or automatic
+  Google prompt. Keep the two providers' decisions independent.
 - SC-004 Verify these choices with the same account on Preview and the matching
   APK. No Production or Play operation is part of this acceptance test.
 

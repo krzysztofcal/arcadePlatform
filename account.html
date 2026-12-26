@@ -52,7 +52,7 @@
   <script src="js/sidebar.js" defer></script>
   <script src="js/achievements.js" defer></script>
   <script src="js/account-page.js" defer></script>
-  <script src="js/profile-google-photo.js" integrity="sha256-TRCmSwf4ohz2tp8Ov9quEvMlhgX9vwTyiwW8Ak4ge8U=" crossorigin="anonymous" defer></script>
+  <script src="js/profile-google-photo.js" integrity="sha256-2TVSoxoaQ9SlkU3Zk66VlMYVX0FQ+4t8jnYse+aiPVQ=" crossorigin="anonymous" defer></script>
   <script src="js/supporter-celebration.js" integrity="sha256-n0u4ihx3Zoe5w3nZ0epVKPyxeGYMfLncDXqptMRRnOg=" crossorigin="anonymous" defer></script>
   <link rel="stylesheet" href="js/vendor/klaro/klaro.css">
   <script src="js/klaro-config.js" defer></script>
@@ -257,11 +257,11 @@
                 <p id="publicAvatarStatus" class="account-note sub" role="status" aria-live="polite" aria-atomic="true"></p>
                 <fieldset class="google-photo" id="googlePhotoPanel" hidden>
                   <legend id="googlePhotoLegend" data-i18n="googlePhotoTitle">Google profile photo</legend>
-                  <p class="account-note" id="googlePhotoState" role="status" aria-live="polite"></p>
+                  <p class="account-note" id="googlePhotoState" tabindex="-1" role="status" aria-live="polite"></p>
                   <button id="googlePhotoRetry" type="button" class="btn sm gh" hidden data-i18n="googlePhotoRetry">Retry photo read</button>
-                  <div id="googlePhotoOffer">
-                    <label class="google-photo__consent"><input id="googlePhotoConsent" type="checkbox"> <span id="googlePhotoConsentText" data-i18n="googlePhotoConsent">I agree that Arcade Hub copies my current Google profile photo once and shows it as my avatar to signed-in players. Our copy stays in private Storage; access links expire after 60 seconds. Anyone with a valid link can view or save the image. This is voluntary and I can withdraw at any time; copies already saved by others cannot be recalled.</span></label>
-                    <button type="button" class="btn sm gh" id="googlePhotoImport" disabled data-i18n="googlePhotoImport">Use my Google photo</button>
+                  <button type="button" class="btn sm gh" id="facebookPhotoOpen" aria-haspopup="dialog" aria-controls="photoOfferDialog" hidden data-i18n="facebookPhotoImport">Use my Facebook photo</button>
+                  <div id="googlePhotoOffer" hidden>
+                    <button type="button" class="btn sm gh" id="googlePhotoImport" aria-haspopup="dialog" aria-controls="photoOfferDialog" data-i18n="googlePhotoImport">Use my Google photo</button>
                   </div>
                   <button type="button" class="btn sm gh" id="googlePhotoReconnect" hidden data-i18n="googlePhotoReconnect">Confirm with Google</button>
                   <button type="button" class="btn sm gh" id="googlePhotoWithdraw" aria-haspopup="dialog" aria-controls="googlePhotoWithdrawDialog" hidden data-i18n="googlePhotoWithdraw">Stop using my Google photo</button>
@@ -421,18 +421,18 @@
     </div>
   </dialog>
 
-  <dialog class="account-delete-dialog" id="facebookPhotoOfferDialog" aria-labelledby="facebookPhotoOfferTitle" aria-describedby="facebookPhotoOfferText">
+  <dialog class="account-delete-dialog" id="photoOfferDialog" aria-labelledby="photoOfferTitle" aria-describedby="photoOfferText">
     <div class="account-delete-dialog__content">
       <div class="sh">
-        <h2 id="facebookPhotoOfferTitle" class="h2" data-i18n="facebookPhotoOfferTitle">Use your Facebook photo?</h2>
-        <button type="button" class="close" id="facebookPhotoOfferClose" data-i18n-aria="accountDeletionClose" aria-label="Cancel and close">×</button>
+        <h2 id="photoOfferTitle" class="h2"></h2>
+        <button type="button" class="close" id="photoOfferClose" data-i18n-aria="accountDeletionClose" aria-label="Cancel and close">×</button>
       </div>
-      <p id="facebookPhotoOfferText" class="sub" data-i18n="facebookPhotoConsentF1">I agree to use my Facebook photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.</p>
-      <p id="facebookPhotoOfferError" class="account-note sub account-privacy__error" role="alert" hidden></p>
-      <span id="facebookPhotoOfferProgress" class="sr-only" role="status" aria-atomic="true"></span>
+      <p id="photoOfferText" class="sub"></p>
+      <p id="photoOfferError" class="account-note sub account-privacy__error" role="alert" hidden></p>
+      <span id="photoOfferProgress" class="sr-only" role="status" aria-atomic="true"></span>
       <div class="account-delete-dialog__actions">
-        <button type="button" class="btn gh" id="facebookPhotoOfferDecline" data-i18n="facebookPhotoOfferDecline" autofocus>No thanks</button>
-        <button type="button" class="btn" id="facebookPhotoOfferAccept" data-i18n="facebookPhotoOfferAccept">Use my photo</button>
+        <button type="button" class="btn gh" id="photoOfferDecline" data-i18n="facebookPhotoOfferDecline" autofocus>No thanks</button>
+        <button type="button" class="btn" id="photoOfferAccept" data-i18n="photoOfferAccept">Use my photo</button>
       </div>
     </div>
   </dialog>

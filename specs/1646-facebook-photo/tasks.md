@@ -16,3 +16,10 @@
 - [x] T011 Run the focused regression and packaging suites.
 
 Independent review, Preview, APK and device acceptance are recorded separately on #1672.
+
+## Manual re-import
+
+- [x] T012 Reopen the dialog from Profile and verify that one explicit
+  confirmation imports once. Opening and cancelling send no import.
+- [x] T013 Share the dialog with Google. Check WWW and native proofs, consent
+  upgrades, separate provider decisions and cancellation without importing.

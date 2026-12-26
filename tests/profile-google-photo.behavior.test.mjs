@@ -1360,7 +1360,7 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
       querySelector(sel) {
         if (sel === ".arcade-terms-prompt:not([hidden])") return termsPromptOpen ? {} : null;
         if (sel === "dialog[open], .klaro .cm-modal") {
-          const offerDlg = nodes.get("facebookPhotoOfferDialog");
+          const offerDlg = nodes.get("photoOfferDialog");
           if (otherDialogOpen) return {};
           return offerDlg && offerDlg.open ? offerDlg : null;
         }
@@ -1368,22 +1368,22 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
       },
     };
     for (const id of [
-      "facebookPhotoOfferTitle", "facebookPhotoOfferText", "facebookPhotoOfferError",
-      "facebookPhotoOfferDecline", "facebookPhotoOfferAccept", "facebookPhotoOfferClose",
-      "googlePhotoLegend", "googlePhotoState", "googlePhotoOffer", "googlePhotoConsent",
-      "googlePhotoConsentText", "googlePhotoImport", "googlePhotoReconnect", "googlePhotoWithdraw",
+      "photoOfferTitle", "photoOfferText", "photoOfferError",
+      "facebookPhotoOpen",
+      "photoOfferDecline", "photoOfferAccept", "photoOfferClose",
+      "googlePhotoLegend", "googlePhotoState", "googlePhotoOffer", "googlePhotoImport", "googlePhotoReconnect", "googlePhotoWithdraw",
       "googlePhotoRetry", "googlePhotoPanel", "arcadeAvatarPhotoHint",
     ]) {
       const el = makeButton(id);
       el._doc = document;
       nodes.set(id, el);
     }
-    const dialog = makeButton("facebookPhotoOfferDialog");
+    const dialog = makeButton("photoOfferDialog");
     dialog._doc = document;
     dialog.open = false;
     dialog.showModal = () => { dialog.open = true; };
     dialog.close = () => { dialog.open = false; document.dispatchEvent({ type: "close", target: dialog }); };
-    nodes.set("facebookPhotoOfferDialog", dialog);
+    nodes.set("photoOfferDialog", dialog);
 
     const prevFocus = makeButton("outsideTrigger");
     prevFocus._doc = document;
@@ -1435,6 +1435,48 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
     return { api: window.ProfileGooglePhoto, dialog, nodes, localMap, fetchCalls, document, prevFocus, window };
   }
 
+  // The manual Google dialog grants only the notice shown, with no Facebook decision or silent retry.
+  const googleStatus = { googleLinked: true, importEnabled: true, noticeVersion: "2026-11-21-g4",
+    consent: null, copyStored: false, photoInUse: false };
+  const googleConfig = { providerToken: TOKEN, statusResponse: googleStatus,
+    postResponse: { ...googleStatus, photoProvider: "google", copyStored: true, photoInUse: true,
+      consent: { decision: "granted", noticeVersion: googleStatus.noticeVersion } } };
+  for (const native of [false, true]) {
+    const google = await runOfferScenario({ ...googleConfig, providerToken: native ? null : TOKEN,
+      mobilePoker: native ? { nativeGoogle: true, takeGoogleIdToken: () => "synthetic-google-id" } : null });
+    const posts = () => google.fetchCalls.filter(c => c.method === "POST").map(c => c.body);
+    assert.equal(google.dialog.open, false);
+    google.nodes.get("googlePhotoImport").click();
+    assert.equal(google.dialog.open, true);
+    google.nodes.get("photoOfferDecline").click();
+    await flush();
+    assert.deepEqual(posts(), []);
+    google.nodes.get("googlePhotoImport").click();
+    assert.deepEqual(posts(), []);
+    google.nodes.get("photoOfferAccept").click();
+    google.nodes.get("photoOfferAccept").click();
+    await flush();
+    assert.deepEqual(posts(), [{ action: "import", consent: true, noticeVersion: googleStatus.noticeVersion,
+      scope: "web-leaderboard-poker-signed-in", ...(native ? { idToken: "synthetic-google-id" } : { providerToken: TOKEN }) }]);
+    assert.equal([...google.localMap.keys()].some(key => key.includes("facebookPhotoOfferAnswered")), false);
+  }
+  const earlier = { decision: "granted", noticeVersion: "2026-11-17-g2" };
+  const upgradeStatus = { ...googleStatus, photoProvider: "google", copyStored: true, photoInUse: true,
+    consent: earlier, consentRevision: 7 };
+  const upgrade = await runOfferScenario({ ...googleConfig, statusResponse: upgradeStatus, providerToken: null });
+  upgrade.nodes.get("googlePhotoImport").click();
+  upgrade.nodes.get("photoOfferAccept").click();
+  await flush();
+  assert.deepEqual(upgrade.fetchCalls.filter(c => c.method === "POST").map(c => c.body), [
+    { action: "upgrade-consent", consent: true, noticeVersion: googleStatus.noticeVersion, expectedConsentRevision: 7 }
+  ]);
+  const changed = await runOfferScenario({ ...googleConfig, statusResponse: { ...googleStatus } });
+  changed.nodes.get("googlePhotoImport").click();
+  changed.api.getStatus().status.noticeVersion = "2026-11-17-g2";
+  changed.nodes.get("photoOfferAccept").click();
+  await flush();
+  assert.equal(changed.fetchCalls.some(c => c.method === "POST"), false);
+
   // 1. Pre-sign-in pending consent NEVER sends a Facebook token to Google (even when googleLinked=true).
   const pendingWithFb = await runOfferScenario({
     providerToken: FB_TOKEN,
@@ -1480,7 +1522,7 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
     const auth0 = await runOfferScenario(config);
     assert.equal(auth0.api.getActiveProvider(), "facebook");
     assert.equal(auth0.fetchCalls.some(c => c.method === "POST"), false);
-    auth0.nodes.get("facebookPhotoOfferAccept").click();
+    auth0.nodes.get("photoOfferAccept").click();
     await flush();
     const expected = { action: "import", consent: true, provider: "facebook", source: "auth0",
       noticeVersion: "2026-12-22-f1", scope: "web-leaderboard-poker-signed-in" };
@@ -1489,10 +1531,40 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
     assert.equal(later.dialog.open, false);
     await later.api.requestImport();
     assert.deepEqual(later.fetchCalls.filter(c => c.method === "POST").map(c => c.body), [expected]);
+
+    // A previous answer suppresses only the automatic offer. Opening or cancelling is not consent.
+    for (const consent of [null, { decision: "withdrawn" }]) {
+      const manual = await runOfferScenario({ ...config, declinedStored: true,
+        statusResponse: { ...config.statusResponse, consent } });
+      const open = manual.nodes.get("facebookPhotoOpen");
+      const accept = manual.nodes.get("photoOfferAccept");
+      const posts = () => manual.fetchCalls.filter(c => c.method === "POST").map(c => c.body);
+      assert.equal(manual.dialog.open, false);
+      open.click();
+      await flush();
+      assert.equal(manual.dialog.open, true);
+      manual.nodes.get("photoOfferDecline").click();
+      await flush();
+      assert.deepEqual(posts(), []);
+      open.click();
+      await flush();
+      assert.deepEqual(posts(), []);
+      accept.click();
+      accept.click();
+      await flush();
+      assert.deepEqual(posts(), [expected], "one explicit confirmation is sufficient");
+    }
+
+    const pendingDeletion = await runOfferScenario({ ...config,
+      statusResponse: { ...config.statusResponse, consent: { decision: "withdrawn" }, copyStored: true } });
+    pendingDeletion.nodes.get("facebookPhotoOpen").click();
+    pendingDeletion.nodes.get("photoOfferAccept").click();
+    await flush();
+    assert.equal(pendingDeletion.fetchCalls.some(c => c.method === "POST"), false);
   }
 
   // 2. Accepting the Facebook offer dialog sends provider: "facebook" + f1 + EAA token and closes dialog.
-  pendingWithFb.nodes.get("facebookPhotoOfferAccept").click();
+  pendingWithFb.nodes.get("photoOfferAccept").click();
   await flush();
   const fbPosts = pendingWithFb.fetchCalls.filter((c) => c.method === "POST");
   assert.equal(fbPosts.length, 1);
@@ -1509,7 +1581,7 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
   // 3. Declining / Escape changes nothing, remembers per account in localStorage, restores focus, and never asks again.
   const declined = await runOfferScenario();
   assert.equal(declined.dialog.open, true);
-  assert.equal(declined.document.activeElement.id, "facebookPhotoOfferDecline");
+  assert.equal(declined.document.activeElement.id, "photoOfferDecline");
   declined.dialog.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {}, cancelable: true });
   await flush();
   assert.equal(declined.dialog.open, false);
@@ -1555,12 +1627,12 @@ test("client classifies tokens, skips pre-sign-in pending consent on Facebook to
 
   // 6. A failed import is explained in the dialog; closing it never brings the offer back.
   const failed = await runOfferScenario({ postStatus: 404, postResponse: { error: "facebook_photo_unavailable" } });
-  failed.nodes.get("facebookPhotoOfferAccept").click();
+  failed.nodes.get("photoOfferAccept").click();
   await flush();
   assert.equal(failed.dialog.open, true);
-  assert.equal(failed.nodes.get("facebookPhotoOfferError").hidden, false);
-  assert.match(failed.nodes.get("facebookPhotoOfferError").textContent, /has no photo we can use/);
-  failed.nodes.get("facebookPhotoOfferDecline").click();
+  assert.equal(failed.nodes.get("photoOfferError").hidden, false);
+  assert.match(failed.nodes.get("photoOfferError").textContent, /has no photo we can use/);
+  failed.nodes.get("photoOfferDecline").click();
   await flush();
   assert.equal(failed.dialog.open, false, "offer does not reopen after a failure");
   assert.equal(failed.fetchCalls.filter((c) => c.method === "POST").length, 1);
