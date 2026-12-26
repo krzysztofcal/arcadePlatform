@@ -52,7 +52,7 @@
   <script src="js/sidebar.js" defer></script>
   <script src="js/achievements.js" defer></script>
   <script src="js/account-page.js" defer></script>
-  <script src="js/profile-google-photo.js" integrity="sha256-joU8/u5MoYMkYvZGqwp1ekjpFztoqoBNxIEl1KB5PbM=" crossorigin="anonymous" defer></script>
+  <script src="js/profile-google-photo.js" integrity="sha256-TRCmSwf4ohz2tp8Ov9quEvMlhgX9vwTyiwW8Ak4ge8U=" crossorigin="anonymous" defer></script>
   <script src="js/supporter-celebration.js" integrity="sha256-n0u4ihx3Zoe5w3nZ0epVKPyxeGYMfLncDXqptMRRnOg=" crossorigin="anonymous" defer></script>
   <link rel="stylesheet" href="js/vendor/klaro/klaro.css">
   <script src="js/klaro-config.js" defer></script>
@@ -429,6 +429,7 @@
       </div>
       <p id="facebookPhotoOfferText" class="sub" data-i18n="facebookPhotoConsentF1">I agree to use my Facebook photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.</p>
       <p id="facebookPhotoOfferError" class="account-note sub account-privacy__error" role="alert" hidden></p>
+      <span id="facebookPhotoOfferProgress" class="sr-only" role="status" aria-atomic="true"></span>
       <div class="account-delete-dialog__actions">
         <button type="button" class="btn gh" id="facebookPhotoOfferDecline" data-i18n="facebookPhotoOfferDecline" autofocus>No thanks</button>
         <button type="button" class="btn" id="facebookPhotoOfferAccept" data-i18n="facebookPhotoOfferAccept">Use my photo</button>

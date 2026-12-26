@@ -238,7 +238,11 @@
   function render(next, needsProof, unresolvedState){
     status = next || null;
     lastNeedsProof = !!needsProof;
-    if(!status){photoState=unresolvedState||null;profileFailed=false;}
+    if(!status){
+      photoState=unresolvedState||null;profileFailed=false;
+      var avatar = node('publicProfileAvatar');
+      if (avatar && avatar.dataset) delete avatar.dataset.photoRefresh;
+    }
     document.dispatchEvent(new CustomEvent('profile:photo-status'));
     var consent = node('googlePhotoConsent');
     if (consent) consent.checked = false;
@@ -328,12 +332,19 @@
 
   async function refreshAvatar(expectedUser, expectedGeneration, expectedRevision){
     if (!window.ProfileClient || typeof window.ProfileClient.getMe !== 'function') return;
-    var profile = await window.ProfileClient.getMe(true);
-    if (owner !== expectedUser || generation !== expectedGeneration || typeof expectedRevision==='number'&&profile.avatarRevision!==expectedRevision) throw staleError();
-    // An answer overtaken by a newer revision is neither announced nor drawn.
-    if (!(await publishProfile(profile, expectedUser))) return;
-    if (owner !== expectedUser || generation !== expectedGeneration) throw staleError();
-    if (typeof window.ProfileClient.applyAvatar === 'function') window.ProfileClient.applyAvatar(node('publicProfileAvatar'), profile);
+    var avatar = node('publicProfileAvatar');
+    if (avatar && avatar.dataset && hasCopy(status) && status.photoProvider === 'facebook' && status.photoInUse === true){
+      avatar.dataset.photoRefresh = String(expectedGeneration);
+    }
+    try {
+      var profile = await window.ProfileClient.getMe(true);
+      if (owner !== expectedUser || generation !== expectedGeneration || typeof expectedRevision==='number'&&profile.avatarRevision!==expectedRevision) throw staleError();
+      // account-page renders profile:updated with the owner's shared photo download.
+      // Applying the same avatar here again would start a second, independent image load.
+      await publishProfile(profile, expectedUser);
+    } finally {
+      if (avatar && avatar.dataset && avatar.dataset.photoRefresh === String(expectedGeneration)) delete avatar.dataset.photoRefresh;
+    }
   }
 
   function clearPhotoPresentation(){
@@ -385,6 +396,8 @@
       if(action==='withdraw')clearPhotoPresentation();
       else if(window.ProfileClient)window.ProfileClient.clear();
       finishOperation(operation);
+      // Release the offer on confirmed storage. Keep both revision-checked reads running.
+      if (options.onImported && result.photoProvider === 'facebook' && hasCopy(result) && result.photoInUse === true) options.onImported();
       await refreshReads(expectedUser,expectedGeneration,result.avatarRevision);
       if(expectedGeneration!==generation||owner!==expectedUser)return { ok: true, result: result };
       if(action==='withdraw')setState(result.copyDeleted===true?t(isFacebook?'facebookPhotoWithdrawn':'googlePhotoWithdrawn',isFacebook?'Your Facebook photo is no longer used and our copy was deleted.':'Your Google photo is no longer used and our copy was deleted.'):t(isFacebook?'facebookPhotoCopyPending':'googlePhotoCopyPending','Deletion is not confirmed. Retry withdrawal.'));
@@ -671,6 +684,7 @@
     var acceptBtn = node('facebookPhotoOfferAccept');
     var closeBtn = node('facebookPhotoOfferClose');
     var errorNode = node('facebookPhotoOfferError');
+    var progress = node('facebookPhotoOfferProgress');
     if (!dialog || typeof dialog.showModal !== 'function' || !declineBtn || !acceptBtn || !closeBtn) return;
 
     setLabel('facebookPhotoOfferTitle', 'facebookPhotoOfferTitle', 'Use your Facebook photo?');
@@ -691,6 +705,9 @@
       closeBtn.disabled = submitting;
       acceptBtn.disabled = submitting;
       if (typeof acceptBtn.setAttribute === 'function') acceptBtn.setAttribute('aria-busy', submitting ? 'true' : 'false');
+      if (submitting) setLabel('facebookPhotoOfferAccept', 'arcadeAvatarSaving', 'Saving…');
+      else setLabel('facebookPhotoOfferAccept', 'facebookPhotoOfferAccept', 'Use my photo');
+      if (progress) progress.textContent = submitting ? acceptBtn.textContent : '';
     }
 
     function cleanup(restoreFocus){
@@ -744,7 +761,7 @@
       markOfferAnswered(expectedUser);
       if (errorNode){ errorNode.textContent = ''; errorNode.hidden = true; }
       setOfferBusy(true);
-      var outcome = await run('import', { provider: 'facebook' });
+      var outcome = await run('import', { provider: 'facebook', onImported: function(){ cleanup(true); } });
       if (settled) return;
       if (owner !== expectedUser){
         submitting = false;
