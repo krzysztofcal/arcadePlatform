@@ -92,6 +92,7 @@ export class Person {
     this.extra = 0;
     this.lack = 0;
     this.sway = 0;
+    this.body = { bend: 2.6, turn: 0.45, most: 0.14, back: 0 }; // how much the torso bends and turns for a far hand, and how soon it straightens
     this.drum = 0;
     this.face = { smile: 0, frown: 0, browUp: 0 };
     this.mood = { smile: 0, frown: 0, browUp: 0 };
@@ -207,10 +208,10 @@ export class Person {
     // the body helps: leans in for far targets and turns towards the working hand
     const far = Math.max(this.live.L.at.z, this.live.R.at.z), k = 1 - Math.exp(-dt * 6);
     // whoever cannot reach leans in further, exactly as much as is missing
-    this.extra = THREE.MathUtils.clamp(this.extra + (this.lack > 0.003 ? this.lack * 28 * dt : far < -0.47 ? -1.2 * dt : 0), 0, 0.42);
+    this.extra = THREE.MathUtils.clamp(this.extra + (this.lack > 0.003 ? this.lack * 28 * dt : far < -0.47 ? -1.2 * dt : -this.body.back * dt), 0, 0.42);
     this.lack = 0;
-    this.reach += (THREE.MathUtils.clamp((far + 0.52) * 2.6, 0, 0.5) + this.extra - this.reach) * (1 - Math.exp(-dt * 9));
-    this.sway += (THREE.MathUtils.clamp((this.live.L.at.z - this.live.R.at.z) * 0.45, -0.14, 0.14) - this.sway) * k;
+    this.reach += (THREE.MathUtils.clamp((far + 0.52) * this.body.bend, 0, 0.5) + this.extra - this.reach) * (1 - Math.exp(-dt * 9));
+    this.sway += (THREE.MathUtils.clamp((this.live.L.at.z - this.live.R.at.z) * this.body.turn, -this.body.most, this.body.most) - this.sway) * k;
   }
   squeeze(s, dt) {
     const on = this.closing && this.closing[s];
@@ -243,7 +244,9 @@ export class Person {
     const reach = Math.min(v.length(), (A.upper + A.lower) * 0.995);
     v.normalize();
     const T = S.clone().addScaledVector(v, reach), ca = (A.upper ** 2 + reach ** 2 - A.lower ** 2) / (2 * A.upper * reach);
-    const p = h.elbow.clone().sub(S); p.addScaledVector(v, -p.dot(v)).normalize();
+    const p = h.elbow.clone().sub(S), out = s === 'L' ? 1 : -1;
+    p.x = out * Math.max(out * p.x, 0.12); // an elbow never crosses to the front of the chest
+    p.addScaledVector(v, -p.dot(v)).normalize();
     const elbow = (q) => S.clone().addScaledVector(v, A.upper * ca).addScaledVector(q, A.upper * Math.sqrt(Math.max(0, 1 - ca * ca)));
     let E = elbow(p);
     // the lower arm passes over the padded edge: the elbow swings up until there is room

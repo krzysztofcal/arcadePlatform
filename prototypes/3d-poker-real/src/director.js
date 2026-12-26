@@ -414,7 +414,7 @@ export class Director {
     this.board = [];
     if (!all.length) return;
     const d = this.people.dealer, c = this.seat('dealer', V(-0.02, TOP, 0));
-    if (this.recorded) this.rakeFilm('dealer', null, 0, [c.x - 0.04, -0.2], [DECK[0] - 0.03, DECK[1] + 0.02], null, ['R']);
+    if (this.recorded) this.rakeFilm('dealer', null, 0, [c.x * 0.85, -0.3], [DECK[0] - 0.03, DECK[1] + 0.02], null, ['R']);
     else d.hand('R', { at: V(c.x - 0.1, 0.81, -0.36), aim: V(c.x - 0.16, 0.772, -0.2), roll: -8, ...FLAT }, 0.5, 0.04).then(() => d.hand('R', this.over(d, 'R', DECK[0] - 0.02, DECK[1], 0.806, GRIP), 0.55, 0.01)).then((mine) => mine && d.goHome('R', 0.5));
     this.sound.play('card_shuffle', this.deckAt.x, this.deckAt.z, 0.5, 0.75);
     await wait(0.35);

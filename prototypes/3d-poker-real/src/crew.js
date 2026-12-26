@@ -8,8 +8,9 @@ export const CREW = [
   ['p1', 'grandma', -1.375, 0.53, 2.18], ['p2', 'student', -1.44, -0.57, 0.96], ['p3', 'marek', -0.37, -1.0, 0.16],
   ['p4', 'red', 1.44, -0.57, -0.96], ['p5', 'young', 1.375, 0.53, -2.18], ['dealer', 'vegas', 0.33, -0.905, -0.1]
 ];
-// The pictures of some people had heads too large for their bodies. [body size, head size, height of the neck above the floor]
-const FIT = { vegas: [1.1, 0.8, 1.1], red: [1.17, 0.84, 1.12], grandma: [1.13, 0.87, 1.09], young: [1.06, 0.92, 1.12] };
+// The pictures of some people had heads too large for their bodies. [body size, head size, height of the neck above the floor, closer to the table]
+// The croupier sits higher than the players, as at a real table: only then do her upper arms hang and her elbows stay at her sides.
+const FIT = { vegas: [1.1, 0.8, 1.25, 0.06], red: [1.17, 0.84, 1.12], grandma: [1.13, 0.87, 1.09], young: [1.06, 0.92, 1.12] };
 // which pair of hands a person has, how their skin differs from the scanned hand, and the cuffs: colour, roughness, knitted
 const HANDS = { grandma: ['h_old', [1, 0.96, 0.93], [0x12402a, 0.8, false]], student: ['h_dark', [1, 1, 1], [0xb5832f, 0.85, true, 1.28, 1.25]], marek: ['h_man', [1, 0.95, 0.92], [0x2b2c36, 0.95, true]], red: ['h_lady', [1, 0.97, 0.96], [0x1d1a18, 0.5, false]], young: ['h_man', [1.06, 0.98, 0.92], [0x8ea3b8, 0.9, false]], vegas: ['h_lady', [1, 0.93, 0.86], [0x5b2470, 0.42, false, 0.98]] };
 export const HAND_FILES = ['h_man', 'h_lady', 'h_old', 'h_dark'];
@@ -65,16 +66,16 @@ function proportions(scene, name) {
   const fit = FIT[name], root = new THREE.Group();
   root.add(scene);
   if (!fit) return root;
-  const [body, , neck] = fit, bone = scene.getObjectByName('head'), at = new THREE.Vector3();
+  const [body, , neck, near = 0] = fit, bone = scene.getObjectByName('head'), at = new THREE.Vector3();
   scene.updateMatrixWorld(true);
   bone.getWorldPosition(at);
   scene.scale.multiplyScalar(body);
-  scene.position.set(0, neck - at.y * body, at.z - at.z * body);
+  scene.position.set(0, neck - at.y * body, at.z - at.z * body + near);
   return root;
 }
 const DEALER_HANDS = (hand) => {
-  const home = { L: hand(0.135, -0.53, 0.09, -0.37, 8, [22, 25, 29, 34]), R: hand(-0.135, -0.535, -0.092, -0.375, -8, [20, 23, 28, 34]) };
-  home.L.elbow.set(0.34, 0.74, -0.86); home.R.elbow.set(-0.34, 0.74, -0.86); // elbows close to the body
+  const home = { L: hand(0.138, -0.53, 0.066, -0.395, 8, [16, 18, 22, 28]), R: hand(-0.15, -0.555, -0.085, -0.415, -8, [24, 27, 32, 38]) };
+  home.L.elbow.set(0.2, 0.45, -0.95); home.R.elbow.set(-0.21, 0.45, -0.95);
   return home;
 };
 
@@ -114,7 +115,8 @@ export function seatEverybody(scene, models, hands) {
   };
   add('you', models.marek, 0, 1.0, Math.PI, true);
   for (const [id, name, x, z, yaw] of CREW) add(id, { ...models[name], name }, x, z, yaw);
-  people.dealer.lean = 0.06;
+  people.dealer.lean = 0.03;
+  people.dealer.body = { bend: 0.7, turn: 1.3, most: 0.42, back: 0.5 }; // she reaches by turning a shoulder forward, not by lying down on the table
   people.dealer.mood = { smile: 0.25, frown: 0, browUp: 0 };
   return people;
 }
