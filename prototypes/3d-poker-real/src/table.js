@@ -3,17 +3,86 @@ import { applyAction, needsBlindRunout, runOutBlinds } from '../../../ws-server/
 import { computeSharedLegalActions, toCardCodes } from '../../../ws-server/poker/shared/poker-primitives.mjs';
 import { chooseBotActionProfiled, enrichBotLegalActions, clampRandom } from '../../../ws-server/poker/shared/poker-bot-strategy.mjs';
 import { prepareSeed } from '../../../poker/offline/browser-crypto.mjs';
+import { Visits, GUESTS } from './visits.js';
 
 const SEATS = ['you', 'p1', 'p2', 'p3', 'p4', 'p5'];
-const BOT_PROFILES = {
-  p1: 'TIGHT',
-  p2: 'LOOSE',
-  p3: 'NORMAL',
-  p4: 'TIGHT',
-  p5: 'LOOSE'
-};
+const BOT_CHAIRS = ['p1', 'p2', 'p3', 'p4', 'p5'];
 const STARTING_STACK = 500;
 const MIN_STACK_FOR_HAND = 2;
+
+function activeUserIds(seated) {
+  return ['you', ...BOT_CHAIRS.filter((id) => seated?.[id] != null)];
+}
+
+function deleteKeys(obj, key) {
+  if (!obj || typeof obj !== 'object') return obj;
+  const copy = { ...obj };
+  delete copy[key];
+  return copy;
+}
+
+function removeSeatFromState(pokerState, chair) {
+  const mapKeys = [
+    'stacks',
+    'handStartStacksByUserId',
+    'contributionsByUserId',
+    'betThisRoundByUserId',
+    'toCallByUserId',
+    'actedThisRoundByUserId',
+    'lastBettingRoundActionByUserId',
+    'foldedByUserId',
+    'holeCardsByUserId',
+    'inactivityEjectionByUserId',
+    'missedTurnsByUserId',
+    'pendingAutoSitOutByUserId',
+    'sitOutByUserId',
+    'leftTableByUserId',
+    'waitingForNextHandByUserId'
+  ];
+  const next = { ...pokerState };
+  for (const k of mapKeys) {
+    if (next[k] && typeof next[k] === 'object') {
+      next[k] = deleteKeys(next[k], chair);
+    }
+  }
+  return next;
+}
+
+function clearSeatForJoin(pokerState, chair) {
+  const clearKeys = [
+    'inactivityEjectionByUserId',
+    'missedTurnsByUserId',
+    'pendingAutoSitOutByUserId',
+    'sitOutByUserId',
+    'leftTableByUserId',
+    'waitingForNextHandByUserId'
+  ];
+  const next = { ...pokerState };
+  for (const k of clearKeys) {
+    if (next[k] && typeof next[k] === 'object') {
+      next[k] = deleteKeys(next[k], chair);
+    }
+  }
+  next.stacks = { ...(next.stacks || {}), [chair]: STARTING_STACK };
+  return next;
+}
+
+function normalizeDealerBeforeNext(settledState, coreState) {
+  const members = Array.isArray(coreState?.members) ? coreState.members : [];
+  const eligible = members
+    .filter((m) => Number(settledState?.stacks?.[m.userId] ?? 0) >= (m.userId === 'you' ? 1 : MIN_STACK_FOR_HAND))
+    .slice()
+    .sort((a, b) => a.seat - b.seat);
+  if (eligible.length === 0) return settledState;
+  const prevDealer = Number(settledState?.dealerSeatNo);
+  if (eligible.some((m) => m.seat === prevDealer)) return settledState;
+  let beforeIdx = -1;
+  for (let i = 0; i < eligible.length; i += 1) {
+    if (eligible[i].seat < prevDealer) beforeIdx = i;
+  }
+  const anchorIdx = beforeIdx === -1 ? eligible.length - 1 : beforeIdx;
+  return { ...settledState, dealerSeatNo: eligible[anchorIdx].seat };
+}
 
 function pickSix(source, fallback = 0) {
   const out = {};
@@ -105,7 +174,8 @@ export function createTable({
   random = Math.random,
   uuid = () => globalThis.crypto.randomUUID(),
   now = Date.now,
-  prepare = prepareSeed
+  prepare = prepareSeed,
+  visits = new Visits({ random })
 } = {}) {
   const tableId = `table-${uuid()}`;
   let handNo = 0;
@@ -114,15 +184,22 @@ export function createTable({
 
   const nowIso = () => new Date(now()).toISOString();
 
-  function makeCoreState(version, pokerState = null) {
-    const members = SEATS.map((userId, index) => ({ userId, seat: index + 1 }));
+  function makeCoreState(version, pokerState = null, seated = visits.seated) {
+    const members = [];
     const seats = {};
     const seatDetailsByUserId = {};
-    for (const { userId, seat } of members) {
+    for (let i = 0; i < SEATS.length; i += 1) {
+      const userId = SEATS[i];
+      if (userId !== 'you' && seated?.[userId] == null) continue;
+      const seat = i + 1;
+      members.push({ userId, seat });
       seats[userId] = seat;
-      seatDetailsByUserId[userId] = userId === 'you'
-        ? { isBot: false, botProfile: 'NORMAL' }
-        : { isBot: true, botProfile: BOT_PROFILES[userId] };
+      if (userId === 'you') {
+        seatDetailsByUserId[userId] = { isBot: false, botProfile: 'NORMAL' };
+      } else {
+        const guest = seated[userId];
+        seatDetailsByUserId[userId] = { isBot: true, botProfile: GUESTS[guest]?.profile || 'NORMAL' };
+      }
     }
     return { version, roomId: tableId, members, seats, seatDetailsByUserId, pokerState };
   }
@@ -178,7 +255,8 @@ export function createTable({
       const handsByUser = after.showdown?.handsByUserId || {};
       const hands = {};
       const best = {};
-      for (const id of SEATS) {
+      const handSeatIds = Array.isArray(after.handSeats) ? after.handSeats.map((s) => s.userId) : [];
+      for (const id of handSeatIds) {
         if (after.foldedByUserId?.[id]) continue;
         hands[id] = after.holeCardsByUserId[id].slice();
         best[id] = formatBestHand(handsByUser[id]);
@@ -291,7 +369,10 @@ export function createTable({
         await emit({ type: 'turn', who: 'you', legal: normalizeLegal(state) });
         return;
       }
-      if (!actor || !BOT_PROFILES[actor]) {
+      const seated = visits.seated;
+      const guest = actor ? seated[actor] : null;
+      const profile = guest ? GUESTS[guest]?.profile : null;
+      if (!actor || !profile) {
         const prev = state;
         if (!needsBlindRunout(prev)) {
           throw new Error(`Unexpected turnUserId: ${actor}`);
@@ -311,7 +392,7 @@ export function createTable({
       };
       const botAction = chooseBotActionProfiled(
         enrichBotLegalActions(legalInfo),
-        { userId: actor, profile: BOT_PROFILES[actor], state: botState, random }
+        { userId: actor, profile, state: botState, random }
       );
       if (!botAction) throw new Error(`No legal bot decision for ${actor}`);
       await executeAction(actor, botAction);
@@ -324,11 +405,17 @@ export function createTable({
       busy = true;
       try {
         handNo = 1;
-        await prepare(`ws_seed_${tableId}_${handNo}_${SEATS.length}`);
+        const seated = visits.start();
+        await emit({ type: 'seats', seated });
+        const initialStacks = {};
+        for (const id of activeUserIds(seated)) {
+          initialStacks[id] = STARTING_STACK;
+        }
+        await prepare(`ws_seed_${tableId}_${handNo}_${Object.keys(initialStacks).length}`);
         const initial = buildBootstrappedPokerState({
           tableId,
-          coreState: makeCoreState(handNo),
-          startingStacks: pickSix(null, STARTING_STACK)
+          coreState: makeCoreState(handNo, null, seated),
+          startingStacks: initialStacks
         });
         if (!initial) throw new Error('Table start deal failed');
         state = initial;
@@ -361,22 +448,50 @@ export function createTable({
       if (busy || !state || state.phase !== 'SETTLED') return false;
       busy = true;
       try {
-        const stacks = pickSix(state.stacks);
-        for (const id of SEATS) {
+        const { leave, join } = visits.between(pickSix(state.stacks));
+        for (const item of leave) {
+          const amount = Number(state.stacks?.[item.who] ?? 0);
+          state = removeSeatFromState(state, item.who);
+          await emit({
+            type: 'leave',
+            who: item.who,
+            guest: item.guest,
+            reason: item.reason,
+            amount,
+            stacks: pickSix(state.stacks)
+          });
+        }
+        for (const item of join) {
+          state = clearSeatForJoin(state, item.who);
+          await emit({
+            type: 'join',
+            who: item.who,
+            guest: item.guest,
+            amount: STARTING_STACK,
+            stacks: pickSix(state.stacks)
+          });
+        }
+
+        const seated = visits.seated;
+        const activeIds = activeUserIds(seated);
+        const stacks = { ...state.stacks };
+        for (const id of activeIds) {
           const oldStack = Number(stacks[id] ?? 0);
           if (oldStack < MIN_STACK_FOR_HAND) {
             const added = STARTING_STACK - oldStack;
             stacks[id] = STARTING_STACK;
-            await emit({ type: 'rebuy', who: id, amount: added, stacks: { ...stacks } });
+            await emit({ type: 'rebuy', who: id, amount: added, stacks: pickSix(stacks) });
           }
         }
         state = { ...state, stacks };
         handNo += 1;
-        await prepare(`ws_seed_${tableId}_${handNo}_${SEATS.length}`);
+        await prepare(`ws_seed_${tableId}_${handNo}_${activeIds.length}`);
+        const core = makeCoreState(handNo, state, seated);
+        const settledForNext = normalizeDealerBeforeNext(state, core);
         const nextHand = buildNextHandStateFromSettled({
           tableId,
-          coreState: makeCoreState(handNo, state),
-          settledState: state,
+          coreState: core,
+          settledState: settledForNext,
           nextVersion: handNo
         });
         if (!nextHand) throw new Error('Table next hand failed');

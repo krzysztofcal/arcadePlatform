@@ -75,14 +75,17 @@ const stats = {
   splits: 0,
   refunds: 0,
   allInRunOuts: 0,
-  rebuys: 0
+  rebuys: 0,
+  leaves: 0,
+  joins: 0
 };
 
 const rng = mulberry32(0x20261225);
 let nowMs = 1766570000000;
-let expectedTotalChips = 3000;
+let expectedTotalChips = 0;
 let currentHandEvents = [];
 let prevEndStacks = null;
+let currentSeated = null;
 
 assert.deepEqual(Object.keys(NAMES), ['p1', 'p2', 'p3', 'p4', 'p5']);
 
@@ -101,7 +104,7 @@ assert.equal(await table.act({ type: 'CHECK' }), false);
 assert.equal(await table.next(), false);
 assert.deepEqual(Object.keys(table).sort(), ['act', 'legal', 'next', 'start']);
 
-function verifyEngineTurnOrder(events) {
+function verifyEngineTurnOrder(events, activeSeats) {
   const handEv = events.find((e) => e.type === 'hand');
   const blinds = events.filter((e) => e.type === 'blind');
   const order = handEv.order; // clockwise starting left of button (SB, BB, UTG, ..., BTN)
@@ -113,6 +116,7 @@ function verifyEngineTurnOrder(events) {
   let phase = 'PREFLOP';
 
   for (const b of blinds) {
+    assert.ok(activeSeats.includes(b.who));
     stacks[b.who] -= b.amount;
     bets[b.who] += b.amount;
     if (bets[b.who] > currentBet) currentBet = bets[b.who];
@@ -164,10 +168,56 @@ function verifyEngineTurnOrder(events) {
 
 function verifyHandEvents(events, handNumber) {
   let idx = 0;
+  if (handNumber === 1) {
+    const seatsEv = events[idx++];
+    assert.equal(seatsEv?.type, 'seats');
+    assert.deepEqual(seatsEv.seated, {
+      p1: 'grandma',
+      p2: 'student',
+      p3: 'marek',
+      p4: 'red',
+      p5: null
+    });
+    currentSeated = { ...seatsEv.seated };
+    expectedTotalChips = 500 * (1 + Object.values(currentSeated).filter(Boolean).length);
+  }
+
+  const joinedThisHand = new Set();
+  const leftThisHand = new Set();
+  while (events[idx]?.type === 'leave' || events[idx]?.type === 'join') {
+    const ev = events[idx++];
+    if (ev.type === 'leave') {
+      assert.ok(['p1', 'p2', 'p3', 'p4', 'p5'].includes(ev.who));
+      assert.equal(currentSeated[ev.who], ev.guest);
+      assert.ok(ev.amount >= 0);
+      assertSixKeys(ev.stacks, 'leave.stacks');
+      assert.equal(ev.stacks[ev.who], 0);
+      currentSeated[ev.who] = null;
+      leftThisHand.add(ev.who);
+      expectedTotalChips -= ev.amount;
+      assert.equal(sumSix(ev.stacks), expectedTotalChips);
+      stats.leaves += 1;
+    } else {
+      assert.ok(['p1', 'p2', 'p3', 'p4', 'p5'].includes(ev.who));
+      assert.equal(currentSeated[ev.who], null);
+      assert.equal(ev.amount, 500);
+      assertSixKeys(ev.stacks, 'join.stacks');
+      assert.equal(ev.stacks[ev.who], 500);
+      currentSeated[ev.who] = ev.guest;
+      joinedThisHand.add(ev.who);
+      expectedTotalChips += ev.amount;
+      assert.equal(sumSix(ev.stacks), expectedTotalChips);
+      stats.joins += 1;
+    }
+  }
+
+  const activeSeats = SEATS.filter((id) => id === 'you' || currentSeated[id] !== null);
+  const emptySeats = SEATS.filter((id) => id !== 'you' && currentSeated[id] === null);
+
   const rebuyAmounts = Object.fromEntries(SEATS.map((id) => [id, 0]));
   while (events[idx]?.type === 'rebuy') {
     const ev = events[idx++];
-    assert.ok(SEATS.includes(ev.who));
+    assert.ok(activeSeats.includes(ev.who), `Empty chair ${ev.who} must never rebuy`);
     assertSixKeys(ev.stacks, 'rebuy.stacks');
     assert.ok(ev.amount > 0 && ev.amount <= 500);
     assert.equal(ev.stacks[ev.who], 500);
@@ -179,19 +229,26 @@ function verifyHandEvents(events, handNumber) {
   const handEv = events[idx++];
   assert.equal(handEv?.type, 'hand');
   assert.equal(handEv.handNo, handNumber);
-  assert.ok(SEATS.includes(handEv.button));
+  assert.ok(activeSeats.includes(handEv.button), `Button ${handEv.button} must be a seated chair`);
   assertSixKeys(handEv.stacks, 'hand.stacks');
   assert.equal(sumSix(handEv.stacks), expectedTotalChips);
-  assert.equal(handEv.order.length, 6);
+  assert.equal(handEv.order.length, activeSeats.length);
 
-  // Verify dealing order starts left of button and ends on button
-  const btnIdx = SEATS.indexOf(handEv.button);
-  const expectedOrder = SEATS.map((_, i) => SEATS[(btnIdx + 1 + i) % SEATS.length]);
+  // Verify dealing order starts left of button and ends on button over activeSeats
+  const btnIdx = activeSeats.indexOf(handEv.button);
+  const expectedOrder = activeSeats.map((_, i) => activeSeats[(btnIdx + 1 + i) % activeSeats.length]);
   assert.deepEqual(handEv.order, expectedOrder);
 
-  // Verify end of previous hand + rebuys == start of this hand
+  // Verify empty chairs have 0 chips, newcomers start at 500, and staying seats match end + rebuy
+  for (const id of emptySeats) {
+    assert.equal(handEv.stacks[id], 0, `Empty chair ${id} must have 0 stack`);
+  }
+  for (const id of joinedThisHand) {
+    assert.equal(handEv.stacks[id], 500, `Newcomer ${id} must start with 500, no inherited stack`);
+  }
   if (prevEndStacks) {
-    for (const id of SEATS) {
+    for (const id of activeSeats) {
+      if (joinedThisHand.has(id)) continue;
       assert.equal(handEv.stacks[id], prevEndStacks[id] + rebuyAmounts[id]);
     }
   }
@@ -239,7 +296,7 @@ function verifyHandEvents(events, handNumber) {
   for (; idx < events.length; idx++) {
     const ev = events[idx];
     if (ev.type === 'turn') {
-      assert.ok(SEATS.includes(ev.who));
+      assert.ok(activeSeats.includes(ev.who), `Empty chair ${ev.who} received turn`);
       assert.equal(pendingTurn, null, 'Previous turn must resolve before next turn');
       pendingTurn = ev.who;
       if (ev.who === 'you') {
@@ -250,7 +307,7 @@ function verifyHandEvents(events, handNumber) {
       }
       preShowdownJsons.push(JSON.stringify(ev));
     } else if (ev.type === 'think') {
-      assert.ok(ev.who !== 'you' && SEATS.includes(ev.who));
+      assert.ok(ev.who !== 'you' && activeSeats.includes(ev.who));
       assert.equal(ev.who, pendingTurn);
       if (youFolded) {
         assert.ok(Number.isInteger(ev.ms) && ev.ms >= 450 && ev.ms <= 900, `Bad folded think ms: ${ev.ms}`);
@@ -299,7 +356,7 @@ function verifyHandEvents(events, handNumber) {
       assert.equal(board.length, 5, 'All 5 community cards must precede showdown');
       seenShowdown = true;
       stats.showdowns += 1;
-      const nonFolded = SEATS.filter((id) => !foldedSet.has(id));
+      const nonFolded = activeSeats.filter((id) => !foldedSet.has(id));
       assert.ok(nonFolded.length >= 2);
       assert.deepEqual(Object.keys(ev.hands).sort(), nonFolded.slice().sort());
       assert.deepEqual(Object.keys(ev.best).sort(), nonFolded.slice().sort());
@@ -322,7 +379,7 @@ function verifyHandEvents(events, handNumber) {
   if (!seenShowdown) stats.folds += 1;
   if (seenShowdown && hadRunOutStreet) stats.allInRunOuts += 1;
 
-  verifyEngineTurnOrder(events);
+  verifyEngineTurnOrder(events, activeSeats);
 
   let tailIdx = seenShowdown ? idx + 1 : idx;
   let refundWho = null;
@@ -377,6 +434,12 @@ function verifyHandEvents(events, handNumber) {
   assert.deepEqual(endEv.stacks, awardEv.stacks);
   assert.equal(sumSix(endEv.stacks), expectedTotalChips);
   assert.equal(tailIdx, events.length, 'No trailing events after end');
+
+  for (const id of emptySeats) {
+    assert.equal(endEv.stacks[id], 0, `Empty chair ${id} must end with 0 stack`);
+    assert.equal(awardEv.winners.includes(id), false, `Empty chair ${id} must not be in award.winners`);
+    assert.equal(awardEv.amounts[id], undefined, `Empty chair ${id} must not have award amount`);
+  }
 
   prevEndStacks = { ...endEv.stacks };
 
@@ -454,5 +517,7 @@ assert.ok(stats.splits > 0, 'Expected splits');
 assert.ok(stats.refunds > 0, 'Expected refunds');
 assert.ok(stats.allInRunOuts > 0, 'Expected all-in run-outs');
 assert.ok(stats.rebuys > 0, 'Expected rebuys');
+assert.ok(stats.leaves > 0, 'Expected leaves');
+assert.ok(stats.joins > 0, 'Expected joins');
 
 process.stdout.write(`table.check.mjs PASSED: ${JSON.stringify(stats)}\n`);
