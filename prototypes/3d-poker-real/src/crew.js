@@ -3,6 +3,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { Person, makeSkin } from './person.js';
 import { Hand } from './hand.js';
 import { dress, mend } from './hair.js';
+import { Walker } from './legs.js';
 
 /** Everybody at the table: id in the game, model, place of the chair (x, z) and turn. Seats go clockwise from your left. */
 export const CREW = [
@@ -155,6 +156,8 @@ export function seatEverybody(scene, models, hands) {
     place.updateMatrixWorld(true);
     person.chin = name === 'marek' || name === 'red' ? -0.075 : -0.113; // from the root of the head to the hand under the chin
     people[id] = person;
+    person.guest = name;
+    if (!mine && id !== 'dealer') person.walker = new Walker(person, place, name);
     // a fixed sphere around the person: whoever is outside the picture (or the light of a lamp) is not drawn
     root.traverse((o) => { if (o.isSkinnedMesh && o.name !== 'hand_mesh') o.boundingSphere = new THREE.Sphere(o.worldToLocal(new THREE.Vector3(x + Math.sin(yaw) * 0.2, 0.95, z + Math.cos(yaw) * 0.2)), 0.85 / o.getWorldScale(new THREE.Vector3()).x); });
   };

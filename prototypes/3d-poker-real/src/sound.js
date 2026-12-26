@@ -101,6 +101,10 @@ export class Sound {
   /** the soft sound of a base gliding over felt; it gets quieter as the thing slows down */
   slide(seconds, x, z) { this.burst(720, 0.6, seconds, 0.1, x, z, 0.06); }
 
+  /** a chair on the wooden floor; a shoe on the same floor */
+  chair(x, z) { this.burst(210, 1.6, 0.75, 0.2, x, z, 0.12); this.burst(520, 3, 0.5, 0.05, x, z, 0.2); }
+  step(x, z) { this.burst(150 + Math.random() * 40, 1.2, 0.1, 0.24, x, z, 0.002); this.burst(1400, 0.8, 0.03, 0.03, x, z, 0.001); }
+
   clap(x, z) { const f = 1050 + Math.random() * 350; this.burst(f, 1.1, 0.07, 0.34, x, z, 0.001); this.burst(f * 2.4, 0.8, 0.035, 0.16, x, z, 0.001); }
 
   /** the last seconds of the own turn */

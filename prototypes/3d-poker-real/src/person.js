@@ -109,6 +109,7 @@ export class Person {
     this.look = V(0, 1.2, 0.8);
     this.yaw = this.pitch = 0;
     this.seed = Math.random() * 20;
+    this.afoot = false;                              // standing or walking: no table under the hands
   }
 
   copy(h) { return { at: h.at.clone(), aim: h.aim.clone(), roll: h.roll, tip: h.tip, curl: [...h.curl], thumb: h.thumb, spread: h.spread, pace: h.pace, elbow: h.elbow.clone() }; }
@@ -260,8 +261,8 @@ export class Person {
     const h = this.live[s], A = this.arms[s], up = this.bones['upper' + s], lo = this.bones['lower' + s], hd = this.bones['hand' + s];
     const S = this.rootPos(up, V()), at = h.at.clone();
     // the wrist never sinks into the felt, and a hand over the padded edge lies on top of it
-    at.y = Math.max(at.y, TABLE + 0.034, at.z < RAIL.far ? RAIL.top + 0.034 : 0);
-    if (at.z < RAIL.near) at.y = Math.max(h.at.y, RAIL.top + 0.034 - (RAIL.near - at.z) * 6); // behind the edge there is room down to the lap
+    if (!this.afoot) at.y = Math.max(at.y, TABLE + 0.034, at.z < RAIL.far ? RAIL.top + 0.034 : 0);
+    if (!this.afoot && at.z < RAIL.near) at.y = Math.max(h.at.y, RAIL.top + 0.034 - (RAIL.near - at.z) * 6); // behind the edge there is room down to the lap
     at.y += h.rise || 0;
     const total = A.upper + A.lower, out = s === 'L' ? 1 : -1;
     // shoulder, elbow and wrist for a place of the wrist; the elbow hangs down and back, `wing` turns it outwards about the line from shoulder to wrist
@@ -277,7 +278,7 @@ export class Person {
     };
     // the lower arm passes over the padded edge: the smallest turn that leaves room for it
     const room = ({ T, E }) => {
-      if (T.z <= RAIL.near) return 0.02;
+      if (this.afoot || T.z <= RAIL.near) return 0.02;
       const k = clampTo((-0.665 - T.z) / Math.min(-0.001, E.z - T.z)), past = clampTo((E.z + 0.64) / 0.14); // an elbow beyond the edge only has the table under it
       return T.y + (E.y - T.y) * k - RAIL.top - 0.046 + past * past * (3 - 2 * past) * (RAIL.top - TABLE);
     };
@@ -321,7 +322,7 @@ export class Person {
     palm.group.position.copy(T);
     palm.group.quaternion.copy(wq);
     palm.group.updateWorldMatrix(true, true);
-    palm.update({ curl: h.curl, thumb: h.thumb, spread: h.spread, fist: h.fist, film: h.taken > 0 ? { q: h.digits, w: smooth(h.taken) } : null }, palm.ground = T.z < RAIL.near ? () => -9 : this.floor, held, this.firm[s], this.root.localToWorld(E.clone()).sub(this.root.localToWorld(T.clone())));
+    palm.update({ curl: h.curl, thumb: h.thumb, spread: h.spread, fist: h.fist, film: h.taken > 0 ? { q: h.digits, w: smooth(h.taken) } : null }, palm.ground = this.afoot || T.z < RAIL.near ? () => -9 : this.floor, held, this.firm[s], this.root.localToWorld(E.clone()).sub(this.root.localToWorld(T.clone())));
     // when the table pushed the hand up, the arm follows, so that hand and sleeve stay together
     const pushed = palm.group.position.y - T.y;
     h.rise = THREE.MathUtils.clamp((h.rise || 0) + (pushed > 0.0004 ? pushed * 0.8 : -0.0012), 0, 0.04);
@@ -371,6 +372,7 @@ export class Person {
     }
     this.arm('L');
     this.arm('R');
+    if (this.walker) this.walker.draw();
     if (this.keep) this.keep(); // a thing that a reaction holds
     if (this.head) {
       const f = 1 - Math.exp(-dt * 4), m = this.head.morphTargetInfluences, names = this.head.morphTargetDictionary || {};

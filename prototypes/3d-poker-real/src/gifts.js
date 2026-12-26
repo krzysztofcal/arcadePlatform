@@ -157,6 +157,9 @@ export class Gifts {
     tween(0.35, (k) => { g.scale.setScalar(1 - k * 0.999); }, ease.in).then(() => g.removeFromParent());
   }
 
+  /** somebody has left the table */
+  clear(who) { for (const g of this.all.filter((o) => o.userData.who === who)) this.remove(g); }
+
   tick(time) { for (const g of this.all) if (g.userData.shine) g.userData.shine.rotation.y = time * 0.5; }
 
   /**

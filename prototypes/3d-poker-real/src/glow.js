@@ -52,6 +52,7 @@ export class Contact {
     for (const h of this.palms) {
       const g = h.digits[2].pts[2]; // from the wrist to the tip of the middle finger
       F.copy(g).applyMatrix4(h.root.matrixWorld);
+      if (F.y < TOP - 0.03) continue; // in the lap, or somebody on their feet
       const w = h.group.getWorldPosition(new THREE.Vector3()), high = Math.max(0, (w.y + F.y) / 2 - TOP - 0.02), k = Math.max(0, 1 - high / 0.11), dx = F.x - w.x, dz = F.z - w.z;
       if (k > 0.05) this.put(w.x + dx * 0.6, w.z + dz * 0.6, 0.15 * (0.5 + 0.5 * k), (Math.hypot(dx, dz) + 0.08) * (0.5 + 0.5 * k), Math.atan2(dx, dz));
     }

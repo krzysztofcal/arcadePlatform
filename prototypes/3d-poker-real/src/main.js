@@ -9,6 +9,7 @@ import { tickTweens, wait } from './tween.js';
 import { createTable } from './table.js';
 import { Sound } from './sound.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
+import { freeChairs } from './legs.js';
 import { CREW, HAND_FILES, seatEverybody, liven, Meter } from './crew.js';
 import { createHud6 } from './hud6.js';
 import { TurnClock, BotChat, BotGifts, Purse, timeoutAction } from './social.js';
@@ -218,6 +219,7 @@ function baked(material, map, scale) {
 }
 
 let people = null;
+let crowd = [];
 let director = null;
 const sound = new Sound();
 let chips = null;
@@ -247,6 +249,7 @@ async function start() {
     const group = ['props', ...Object.keys(cfg.lightmaps)].find((g) => o.name.startsWith(g) || (o.parent && o.parent.name.startsWith(g)));
     if (group === 'props') { old.push(o); return; }
     const lm = (mats['lm_' + group] ||= Object.assign(tex('lm_' + group + '.webp', true), { channel: 1 }));
+    o.userData.kind = o.material.name;
     o.userData.shade = o.material.name === 'shade' || o.material.name === 'lampshade';
     o.material = baked(mats[o.material.name] || mats.dark, lm, cfg.lightmaps[group]);
     o.receiveShadow = true;
@@ -261,8 +264,10 @@ async function start() {
   chips = new Chips(tex);
   scene.add(chips);
   gifts = new Gifts(scene, { tex, cake: cake.scene });
+  const seats = Object.fromEntries(CREW.map(([id, , x, z, yaw]) => [id, { x, z, yaw }]));
+  crowd = Object.values(people); // also those who are away from the table
   contact = new Contact(scene, people, chips, gifts);
-  if (!bench) director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, gifts, camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
+  if (!bench) director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, gifts, seats, chairs: freeChairs(room.scene, CREW), camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
   manager.itemEnd('scene');
   await allLoaded;
   renderer.compile(scene, camera);
@@ -331,6 +336,7 @@ function plates() {
   const w = innerWidth, h = innerHeight, close = shot === 'karty';
   for (const [id] of CREW) {
     if (id === 'dealer') continue;
+    if (!people[id]) { hud.plate(id, 0, 0, false); continue; }
     people[id].bones.head.getWorldPosition(spot);
     spot.y += 0.33;
     spot.project(camera);
@@ -378,7 +384,8 @@ function step(dt) {
     turn += 1;
     camera.updateMatrixWorld();
     view.setFromProjectionMatrix(room.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
-    Object.values(people).forEach((p, i) => {
+    crowd.forEach((p, i) => {
+      if (p.walker && !p.walker.place.visible) return;
       p.late = (p.late || 0) + dt;
       if (!still && !view.intersectsObject(p.head) && (turn + i) % 4) return;
       p.update(time, p.late);
@@ -395,7 +402,7 @@ function frame(dt) {
   cpu = performance.now() - begin;
   // shadows follow the hands: often while somebody moves, rarely while everybody sits still
   sinceShadow += 1;
-  const busy = people && Object.values(people).some((p) => p.speed > 0.12);
+  const busy = crowd.some((p) => p.speed > 0.12);
   if (still || sinceShadow >= (busy ? 2 : 8)) { key.shadow.needsUpdate = true; sinceShadow = 0; }
   if (quality === 'high') {
     finish.uniforms.tDepth.value = target.depthTexture;
