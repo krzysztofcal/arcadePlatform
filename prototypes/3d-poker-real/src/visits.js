@@ -3,7 +3,11 @@ export const GUESTS = {
   student: { name: 'Leon', profile: 'LOOSE' },
   marek: { name: 'Marek', profile: 'NORMAL' },
   red: { name: 'Ruta', profile: 'TIGHT' },
-  young: { name: 'Kai', profile: 'LOOSE' }
+  young: { name: 'Kai', profile: 'LOOSE' },
+  bruno: { name: 'Bruno', profile: 'TIGHT' },
+  nadia: { name: 'Nadia', profile: 'LOOSE' },
+  wiera: { name: 'Wiera', profile: 'NORMAL' },
+  omar: { name: 'Omar', profile: 'NORMAL' }
 };
 
 const DEFAULT_CHAIRS = ['p1', 'p2', 'p3', 'p4', 'p5'];
@@ -19,12 +23,29 @@ const MIN_RETURN_GAP = 2;
 const FIRST_LEAVE_HAND = 3;
 
 export class Visits {
-  constructor({ random = Math.random, guests = GUESTS, chairs = DEFAULT_CHAIRS, least = 3 } = {}) {
+  constructor({ random = Math.random, guests = GUESTS, chairs = DEFAULT_CHAIRS, least = 3, ready = () => true, first = null } = {}) {
     this._rand = typeof random === 'function' ? random : Math.random;
     this._guests = guests;
-    this._guestKeys = Object.keys(guests);
+    const rawKeys = Object.keys(guests);
+    if (first && typeof first !== 'string' && typeof first[Symbol.iterator] === 'function') {
+      const seen = new Set();
+      const ordered = [];
+      for (const k of first) {
+        if (Object.prototype.hasOwnProperty.call(guests, k) && !seen.has(k)) {
+          seen.add(k);
+          ordered.push(k);
+        }
+      }
+      for (const k of rawKeys) {
+        if (!seen.has(k)) ordered.push(k);
+      }
+      this._guestKeys = ordered;
+    } else {
+      this._guestKeys = rawKeys;
+    }
     this._chairs = chairs.slice();
     this._least = Math.max(0, Math.min(this._chairs.length, this._guestKeys.length, Math.floor(least)));
+    this._ready = typeof ready === 'function' ? ready : () => true;
     this._init();
   }
 
@@ -63,6 +84,7 @@ export class Visits {
     this._emptyTarget = {};
     this._awaySince = {};
     this._lastLeftGuest = null;
+    this._hasSat = new Set();
 
     const startCount = this._chairs.length > this._least
       ? Math.min(this._guestKeys.length, this._chairs.length - 1)
@@ -76,6 +98,7 @@ export class Visits {
         this._seated[chair] = guest;
         this._visitLen[chair] = lengths[i];
         this._handsSeated[chair] = 0;
+        this._hasSat.add(guest);
       } else {
         this._seated[chair] = null;
         this._emptyHands[chair] = 0;
@@ -128,6 +151,31 @@ export class Visits {
     return null;
   }
 
+  next(skip = []) {
+    const skipSet = skip instanceof Set ? skip : new Set(skip || []);
+    const seatedGuests = new Set(Object.values(this._seated).filter(Boolean));
+    const candidates = this._guestKeys.filter((g) => !seatedGuests.has(g) && !skipSet.has(g));
+    if (candidates.length === 0) return null;
+
+    const others = candidates.filter((g) => g !== this._lastLeftGuest);
+    if (others.length === 0) return candidates[0];
+
+    const neverSat = others.filter((g) => !this._hasSat.has(g));
+    if (neverSat.length > 0) return this._pick(neverSat);
+
+    let longest = others[0];
+    let earliest = this._awaySince[longest] ?? -MIN_RETURN_GAP;
+    for (let i = 1; i < others.length; i += 1) {
+      const g = others[i];
+      const since = this._awaySince[g] ?? -MIN_RETURN_GAP;
+      if (since < earliest) {
+        earliest = since;
+        longest = g;
+      }
+    }
+    return longest;
+  }
+
   _pickJoin(excludeChair) {
     const readyChairs = this._chairs.filter(
       (c) => c !== excludeChair && this._seated[c] === null && this._emptyHands[c] >= this._emptyTarget[c]
@@ -135,11 +183,11 @@ export class Visits {
     if (readyChairs.length === 0) return null;
 
     const seatedGuests = new Set(Object.values(this._seated).filter(Boolean));
-    const allAway = this._guestKeys.filter((g) => !seatedGuests.has(g));
-    if (allAway.length === 0) return null;
+    const allAwayReady = this._guestKeys.filter((g) => !seatedGuests.has(g) && Boolean(this._ready(g)));
+    if (allAwayReady.length === 0) return null;
 
-    const otherAway = allAway.filter((g) => g !== this._lastLeftGuest);
-    const pool = otherAway.length > 0 ? otherAway : allAway;
+    const otherAway = allAwayReady.filter((g) => g !== this._lastLeftGuest);
+    const pool = otherAway.length > 0 ? otherAway : allAwayReady;
     const eligible = pool.filter((g) => this._hand - (this._awaySince[g] ?? -MIN_RETURN_GAP) >= MIN_RETURN_GAP);
     if (eligible.length === 0) return null;
 
@@ -192,6 +240,7 @@ export class Visits {
       this._seated[joining.who] = joining.guest;
       this._handsSeated[joining.who] = 0;
       this._visitLen[joining.who] = len;
+      this._hasSat.add(joining.guest);
       delete this._emptyHands[joining.who];
       delete this._emptyTarget[joining.who];
       delete this._awaySince[joining.guest];
