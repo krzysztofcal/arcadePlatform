@@ -27,10 +27,20 @@ assert.deepEqual(visits.seated, initial);
 
 const chairs = ['p1', 'p2', 'p3', 'p4', 'p5'];
 const guestKeys = Object.keys(GUESTS);
+assert.deepEqual(guestKeys, [
+  'grandma', 'student', 'marek', 'red', 'young', 'bruno', 'nadia', 'wiera', 'omar'
+]);
+assert.deepEqual(GUESTS.bruno, { name: 'Bruno', profile: 'TIGHT' });
+assert.deepEqual(GUESTS.nadia, { name: 'Nadia', profile: 'LOOSE' });
+assert.deepEqual(GUESTS.wiera, { name: 'Wiera', profile: 'NORMAL' });
+assert.deepEqual(GUESTS.omar, { name: 'Omar', profile: 'NORMAL' });
+
+const initialSeatedSet = new Set(Object.values(initial).filter(Boolean));
 const chairSeatedAt = new Map();
 const chairEmptyAt = new Map([['p5', 0]]);
-const guestLeftAt = new Map([['young', -2]]);
+const guestLeftAt = new Map(guestKeys.filter((g) => !initialSeatedSet.has(g)).map((g) => [g, -2]));
 let lastLeftGuest = null;
+const seatedSeen = new Set(initialSeatedSet);
 
 for (const c of chairs) {
   if (initial[c]) chairSeatedAt.set(c, 0);
@@ -127,6 +137,7 @@ for (let h = 1; h <= TOTAL_CALLS; h += 1) {
     chairEmptyAt.delete(ev.who);
     chairSeatedAt.set(ev.who, h);
     guestLeftAt.delete(ev.guest);
+    seatedSeen.add(ev.guest);
     totalJoins += 1;
   }
 
@@ -140,8 +151,9 @@ for (let h = 1; h <= TOTAL_CALLS; h += 1) {
 
 assert.ok(firstLeaveHand >= 3);
 assert.ok(reasonCounts.bust > 0 && reasonCounts.ahead > 0 && reasonCounts.time > 0);
+assert.equal(seatedSeen.size, guestKeys.length, 'Every guest should sit at least once');
 
-// Generic test with >5 guests (7 guests, 5 chairs, least 3)
+// Generic test with >5 guests (11 guests, 5 chairs, least 3)
 const extraGuests = {
   ...GUESTS,
   vip: { name: 'Ewa', profile: 'NORMAL' },
@@ -156,6 +168,127 @@ for (let h = 1; h <= 200; h += 1) {
   const seated = Object.values(manyVisits.seated).filter(Boolean);
   assert.ok(seated.length >= 3);
   assert.equal(new Set(seated).size, seated.length);
+}
+
+// ready() filter: unready guests never join, chair waits, and last-left is judged among ready guests
+{
+  const readySet = new Set(['bruno']);
+  const vReady = new Visits({
+    random: mulberry32(0x1234),
+    ready: (g) => readySet.has(g)
+  });
+  readySet.clear();
+  for (let h = 1; h <= 6; h += 1) {
+    const res = vReady.between({ p1: 500, p2: 500, p3: 500, p4: 500, p5: 500 });
+    assert.equal(res.join.length, 0, `Unready guests must not join (hand ${h})`);
+  }
+  assert.equal(vReady.seated.p5, null, 'Chair p5 waits while nobody away is ready');
+
+  readySet.add('omar');
+  const resJoin = vReady.between({ p1: 500, p2: 500, p3: 500, p4: 500, p5: 500 });
+  assert.equal(resJoin.join.length, 1);
+  assert.equal(resJoin.join[0].who, 'p5');
+  assert.equal(resJoin.join[0].guest, 'omar');
+
+  // Force a leave and verify last-left returns if it is the only ready away guest
+  const vLastReady = new Visits({
+    random: mulberry32(0x555),
+    ready: (g) => readySet.has(g)
+  });
+  readySet.clear();
+  const s1 = vLastReady.between({ p1: 500, p2: 500, p3: 500, p4: 500, p5: 500 });
+  const s2 = vLastReady.between({ p1: 500, p2: 500, p3: 500, p4: 500, p5: 500 });
+  assert.equal(s1.join.length + s2.join.length, 0);
+  const s3 = vLastReady.between({ p1: 0, p2: 500, p3: 500, p4: 500, p5: 500 });
+  assert.equal(s3.leave.length, 1);
+  const departed = s3.leave[0].guest;
+  assert.equal(s3.leave[0].who, 'p1');
+  readySet.add(departed);
+  let returned = false;
+  for (let h = 4; h <= 10; h += 1) {
+    const r = vLastReady.between({ p1: 0, p2: 500, p3: 500, p4: 500, p5: 500 });
+    if (r.join.some((j) => j.guest === departed)) {
+      returned = true;
+      break;
+    }
+  }
+  assert.ok(returned, 'Last left guest should return when it is the only ready away guest');
+}
+
+// first option: ignores unknown/repeated keys and fills remaining chairs in GUESTS order
+{
+  const vFirst = new Visits({
+    random: mulberry32(0x42),
+    first: ['omar', 'ghost', 'bruno', 'omar', 'nadia']
+  });
+  assert.deepEqual(vFirst.start(), {
+    p1: 'omar',
+    p2: 'bruno',
+    p3: 'nadia',
+    p4: 'grandma',
+    p5: null
+  });
+}
+
+// next(skip): never returns seated or skipped, prefers never-sat (using random), then longest away, last-left last
+{
+  const vNext = new Visits({ random: mulberry32(0x777) });
+  vNext.start();
+  const initialSeated = new Set(Object.values(vNext.seated).filter(Boolean));
+  const seenPicked = new Set();
+  for (let i = 0; i < 40; i += 1) {
+    const pick = vNext.next();
+    assert.ok(pick && !initialSeated.has(pick));
+    seenPicked.add(pick);
+  }
+  assert.ok(seenPicked.size >= 3, 'next() should pick randomly among guests who never sat');
+
+  // Skip via Array and Set
+  assert.equal(vNext.next(['young', 'bruno', 'nadia', 'wiera']), 'omar');
+  assert.equal(vNext.next(new Set(['young', 'bruno', 'nadia', 'wiera', 'omar'])), null);
+
+  // Seat every guest at least once so we also test away-longest & last-left fallback
+  const satAll = new Set(initialSeated);
+  let lastDeparted = null;
+  const awayOrder = [];
+  for (let h = 1; h <= 80 && satAll.size < guestKeys.length; h += 1) {
+    const stacks = { p1: 500, p2: 500, p3: 500, p4: 500, p5: 500 };
+    const r = vNext.between(stacks);
+    for (const ev of r.leave) {
+      lastDeparted = ev.guest;
+      const idx = awayOrder.indexOf(ev.guest);
+      if (idx !== -1) awayOrder.splice(idx, 1);
+      awayOrder.push(ev.guest);
+    }
+    for (const ev of r.join) {
+      satAll.add(ev.guest);
+      const idx = awayOrder.indexOf(ev.guest);
+      if (idx !== -1) awayOrder.splice(idx, 1);
+    }
+  }
+  assert.equal(satAll.size, guestKeys.length, 'All 9 guests should have sat in test game');
+  // Ensure at least one leave occurred so lastDeparted exists
+  if (lastDeparted === null || awayOrder.length < 2) {
+    for (let h = 0; h < 20 && awayOrder.length < 2; h += 1) {
+      const r = vNext.between({ p1: 0, p2: 500, p3: 500, p4: 500, p5: 500 });
+      for (const ev of r.leave) {
+        lastDeparted = ev.guest;
+        const idx = awayOrder.indexOf(ev.guest);
+        if (idx !== -1) awayOrder.splice(idx, 1);
+        awayOrder.push(ev.guest);
+      }
+      for (const ev of r.join) {
+        const idx = awayOrder.indexOf(ev.guest);
+        if (idx !== -1) awayOrder.splice(idx, 1);
+      }
+    }
+  }
+  const nowSeated = new Set(Object.values(vNext.seated).filter(Boolean));
+  const awayNonLast = awayOrder.filter((g) => !nowSeated.has(g) && g !== lastDeparted);
+  if (awayNonLast.length > 0) {
+    assert.equal(vNext.next(), awayNonLast[0], 'next() should pick the non-last-left guest away longest');
+    assert.equal(vNext.next(new Set(awayNonLast)), lastDeparted, 'next() returns lastLeft only when nobody else is possible');
+  }
 }
 
 const avgHandsBetweenChanges = TOTAL_CALLS / Math.max(1, changes);
