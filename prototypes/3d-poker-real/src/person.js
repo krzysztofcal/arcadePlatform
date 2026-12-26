@@ -43,6 +43,7 @@ function follow(value, speed, target, omega, dt) {
   const k = omega * dt, e = 1 / (1 + k + 0.48 * k * k + 0.235 * k * k * k), d = value - target, t = (speed + omega * d) * dt;
   return [target + (d + t) * e, (speed - omega * t) * e];
 }
+const WING = 0.22; // how far a resting elbow stands off the body, in radians
 const TABLE = 0.7415;                 // surface of the felt
 const RAIL = { near: -0.735, far: -0.59, top: 0.806 }; // padded edge of the table in seat space
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -257,24 +258,28 @@ export class Person {
     if (at.z < RAIL.near) at.y = Math.max(h.at.y, RAIL.top + 0.034 - (RAIL.near - at.z) * 6); // behind the edge there is room down to the lap
     at.y += h.rise || 0;
     const total = A.upper + A.lower, out = s === 'L' ? 1 : -1;
-    // shoulder, elbow and wrist for a place of the wrist
-    const solve = (goal) => {
-      const v = goal.clone().sub(S);
-      const need = v.length() - total * 0.99, reach = Math.min(v.length(), total * 0.995);
+    // shoulder, elbow and wrist for a place of the wrist; the elbow hangs down and back, `wing` turns it outwards about the line from shoulder to wrist
+    const solve = (goal, wing) => {
+      const v = goal.clone().sub(S), need = v.length() - total * 0.99, reach = Math.min(v.length(), total * 0.995);
       v.normalize();
       const T = S.clone().addScaledVector(v, reach), ca = (A.upper ** 2 + reach ** 2 - A.lower ** 2) / (2 * A.upper * reach);
-      const p = h.elbow.clone().sub(S);
-      p.x = out * Math.max(out * p.x, 0.12); // an elbow never crosses to the front of the chest
-      p.addScaledVector(v, -p.dot(v)).normalize();
-      const elbow = (q) => S.clone().addScaledVector(v, A.upper * ca).addScaledVector(q, A.upper * Math.sqrt(Math.max(0, 1 - ca * ca)));
-      let E = elbow(p);
-      // the lower arm passes over the padded edge: the elbow swings up until there is room
-      const room = (e) => { if (e.z >= RAIL.far || T.z <= RAIL.near) return 1; const k = clampTo((-0.665 - T.z) / (e.z - T.z)); return T.y + (e.y - T.y) * k - RAIL.top - 0.036; };
-      const high = V(0, 1, 0).addScaledVector(v, -v.y).normalize();
-      for (let i = 1; i <= 8 && room(E) < 0; i += 1) E = elbow(p.clone().lerp(high, i / 8).normalize());
+      const down = V(0, -0.6, -0.8); down.addScaledVector(v, -down.dot(v)).normalize();
+      const wide = down.clone().cross(v).multiplyScalar(out).normalize();
+      if (wide.x * out < 0) wide.negate();
+      const E = S.clone().addScaledVector(v, A.upper * ca).addScaledVector(down.multiplyScalar(Math.cos(wing)).addScaledVector(wide, Math.sin(wing)), A.upper * Math.sqrt(Math.max(0, 1 - ca * ca)));
       return { T, E, need };
     };
-    let { T, E, need } = solve(at);
+    // the lower arm passes over the padded edge: the smallest turn that leaves room for it
+    const room = ({ T, E }) => {
+      if (T.z <= RAIL.near) return 0.02;
+      const k = clampTo((-0.665 - T.z) / Math.min(-0.001, E.z - T.z)), past = clampTo((E.z + 0.64) / 0.14); // an elbow beyond the edge only has the table under it
+      return T.y + (E.y - T.y) * k - RAIL.top - 0.046 + past * past * (3 - 2 * past) * (RAIL.top - TABLE);
+    };
+    let wing = WING, before = room(solve(at, WING));
+    while (before < 0 && wing < 1.7) { const next = room(solve(at, wing + 0.15)); if (next >= 0) { wing += (0.15 * before) / (before - next); break; } wing += 0.15; before = next; }
+    // a shoulder turns smoothly: the elbow has weight of its own
+    [h.wing, h.wingV] = h.wing === undefined ? [wing, 0] : follow(h.wing, h.wingV, wing, wing > h.wing ? 12 : 7, this.dt);
+    let { T, E, need } = solve(at, h.wing);
     this.lack = Math.max(this.lack, need);
     const r = THREE.MathUtils.degToRad(h.roll), wq = Q().setFromRotationMatrix(basis(h.aim.clone().sub(T), V(Math.sin(r), Math.cos(r), 0)));
     if (h.taken > 0 && h.turn) wq.slerp(h.turn, smooth(h.taken));
@@ -285,7 +290,7 @@ export class Person {
       if (bend <= free) break;
       const over = bend - free, turn = Q().setFromAxisAngle(points.clone().cross(line).normalize(), over - soft * (1 - Math.exp(-over / soft))), hold = T.clone().addScaledVector(points, 0.13);
       wq.premultiply(turn);
-      ({ T, E } = solve(hold.addScaledVector(points.applyQuaternion(turn), -0.13)));
+      ({ T, E } = solve(hold.addScaledVector(points.applyQuaternion(turn), -0.13), h.wing));
     }
     const place = (bone, name, dir, a, b) => {
       const q = this.rootQuat(bone.parent, Q()).multiply(Q().copy(this.bindParent(name)).invert()).multiply(this.bind[name].q);
@@ -339,6 +344,7 @@ export class Person {
     this.inv = this.root.getWorldQuaternion(Q()).invert();
     for (const [n, b] of Object.entries(this.bones)) b.quaternion.copy(/^(hips|spine|chest|head|clav|root|rig)/.test(n) ? this.rest[n] : this.bind[n].local);
     this.root.updateMatrixWorld(true);
+    this.dt = dt;
     this.ease(t, dt);
     const lean = this.lean + this.reach;
     const X = V(1, 0, 0), Y = V(0, 1, 0), Z = V(0, 0, 1), breath = Math.sin(t * 1.45 + this.seed);
