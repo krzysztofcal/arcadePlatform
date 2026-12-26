@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { tween, ease } from './tween.js';
+import { tween, wait, ease } from './tween.js';
 
 /** Skin: light wraps around the form and turns red at the edge of the shadow, like real skin. */
 export function makeSkin(source, wrap) {
@@ -66,9 +66,9 @@ export class Person {
     this.floor = () => TABLE;                        // height of what lies under a fingertip
     this.touch = { L: null, R: null };               // the pile of chips in a hand
     this.firm = { L: 0, R: 0 };
-    const hand = (x, z, ax, az, roll, curl) => ({ at: V(x, 0.79, z), aim: V(ax, 0.768, az), roll, curl, thumb: 8, spread: 0.25, pace: 15, elbow: V(Math.sign(x) * 0.42, 0.7, -0.8) });
+    const hand = (x, z, ax, az, roll, curl) => ({ at: V(x, 0.78, z), aim: V(ax, 0.77, az), roll, curl, thumb: 8, spread: 0.25, pace: 15, elbow: V(Math.sign(x) * 0.42, 0.7, -0.8) });
     // relaxed hands: fingers close together and softly bent, tips on the felt
-    this.home = home ? home(hand) : { L: hand(0.165, -0.545, 0.075, -0.375, 12, [22, 26, 30, 34]), R: hand(-0.15, -0.55, -0.075, -0.375, -10, [18, 23, 28, 34]) };
+    this.home = home ? home(hand) : { L: hand(0.16, -0.55, 0.1, -0.385, 6, [20, 23, 27, 32]), R: hand(-0.15, -0.555, -0.098, -0.39, -5, [17, 21, 26, 32]) };
     this.hands = { L: this.copy(this.home.L), R: this.copy(this.home.R) };
     this.live = {};
     for (const k of ['L', 'R']) this.live[k] = { ...this.copy(this.home[k]), v: { at: V(0, 0, 0), aim: V(0, 0, 0), elbow: V(0, 0, 0), roll: 0, thumb: 0, spread: 0, curl: [0, 0, 0, 0] } };
@@ -110,8 +110,18 @@ export class Person {
 
   /** point on the table held by the hand that is drawn now, in table space */
   held(side, out = V()) {
-    const hd = this.rootPos(this.bones['hand' + side], V()), d = this.live[side].aim.clone().sub(this.live[side].at).setY(0).normalize();
+    const hd = this.rootPos(this.bones['hand' + side], V()), d = this.live[side].aim.clone().sub(hd).setY(0).normalize();
     return this.root.localToWorld(out.copy(hd).addScaledVector(d, this.grip));
+  }
+
+  /** place of a thing in the hand: how far along the fingers and how far sideways; and back to table space */
+  inHand(side, at) { const c = this.held(side), w = this.root.localToWorld(this.rootPos(this.bones['hand' + side], V())), f = c.clone().sub(w).setY(0).normalize(), d = at.clone().sub(c); return [d.x * f.x + d.z * f.z, d.x * f.z - d.z * f.x]; }
+  fromHand(side, [along, across]) { const c = this.held(side), w = this.root.localToWorld(this.rootPos(this.bones['hand' + side], V())), f = c.clone().sub(w).setY(0).normalize(); return c.set(c.x + f.x * along + f.z * across, c.y, c.z + f.z * along - f.x * across); }
+
+  /** waits until the drawn hand has caught up with the planned one, so that fingers never close beside the thing */
+  async settle(side, near = 0.006, longest = 0.3) {
+    const h = this.hands[side], mine = h.token;
+    for (let t = 0; t < longest && h.token === mine && this.live[side].at.distanceTo(h.at) > near; t += 0.03) await wait(0.03);
   }
 
   goHome(side, seconds = 0.5) {

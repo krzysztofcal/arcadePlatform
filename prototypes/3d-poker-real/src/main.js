@@ -267,7 +267,7 @@ function plates() {
     spot.y += 0.33;
     spot.project(camera);
     const x = (spot.x * 0.5 + 0.5) * w, y = (0.5 - spot.y * 0.5) * h;
-    hud.plate(id, Math.min(w - 52, Math.max(52, x)), Math.max(74, y), !close && spot.z < 1 && x > -30 && x < w + 30 && y < h * 0.62);
+    hud.plate(id, Math.min(w - 52, Math.max(52, x)), Math.max(w < 520 ? 110 : 74, y), !close && spot.z < 1 && x > -30 && x < w + 30 && y < h * 0.62);
   }
 }
 

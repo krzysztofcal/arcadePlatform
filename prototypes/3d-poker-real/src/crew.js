@@ -11,7 +11,7 @@ export const CREW = [
 // The pictures of some people had heads too large for their bodies. [body size, head size, height of the neck above the floor]
 const FIT = { vegas: [1.1, 0.8, 1.1], red: [1.17, 0.84, 1.12], grandma: [1.13, 0.87, 1.09], young: [1.06, 0.92, 1.12] };
 // which pair of hands a person has, how their skin differs from the scanned hand, and the cuffs: colour, roughness, knitted
-const HANDS = { grandma: ['h_old', [1, 0.96, 0.93], [0x12402a, 0.8, false]], student: ['h_dark', [1, 1, 1], [0xb5832f, 0.85, true]], marek: ['h_man', [1, 0.95, 0.92], [0x2b2c36, 0.95, true]], red: ['h_lady', [1, 0.97, 0.96], [0x1d1a18, 0.5, false]], young: ['h_man', [1.06, 0.98, 0.92], [0x8ea3b8, 0.9, false]], vegas: ['h_lady', [1, 0.93, 0.86], [0x5b2470, 0.42, false]] };
+const HANDS = { grandma: ['h_old', [1, 0.96, 0.93], [0x12402a, 0.8, false]], student: ['h_dark', [1, 1, 1], [0xb5832f, 0.85, true, 1.28, 1.25]], marek: ['h_man', [1, 0.95, 0.92], [0x2b2c36, 0.95, true]], red: ['h_lady', [1, 0.97, 0.96], [0x1d1a18, 0.5, false]], young: ['h_man', [1.06, 0.98, 0.92], [0x8ea3b8, 0.9, false]], vegas: ['h_lady', [1, 0.93, 0.86], [0x5b2470, 0.42, false, 0.98]] };
 export const HAND_FILES = ['h_man', 'h_lady', 'h_old', 'h_dark'];
 /** cuts the body's own hands off with a clean edge at the wrist, `end` metres along the hand */
 function withoutHands(mesh, end) {
@@ -44,13 +44,13 @@ function withoutHands(mesh, end) {
   mesh.geometry.setIndex(index);
 }
 /** the cuff of a sleeve: sleeve and hand meet inside it */
-function cuff([colour, roughness, ribs]) {
+function cuff([colour, roughness, ribs, size = 1, long = 1]) {
   const g = new THREE.LatheGeometry([[0.025, -0.05], [0.031, -0.052], [0.0325, -0.046], [0.0322, -0.012], [0.0335, -0.004], [0.0322, 0.001], [0.0275, 0]].map(([x, y]) => new THREE.Vector2(x, y)), 60), q = g.attributes.position;
   if (ribs) for (let i = 0; i < q.count; i += 1) { const a = Math.round(i / 7), k = 1 + (a % 2 ? 0.014 : -0.014); q.setX(i, q.getX(i) * k); q.setZ(i, q.getZ(i) * k); }
   g.computeVertexNormals();
   const c = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: colour, roughness }));
   c.castShadow = c.receiveShadow = true;
-  c.scale.set(1.1, 1, 0.9);
+  c.scale.set(1.1 * size, long, 0.9 * size);
   return c;
 }
 /** corrects the proportions without changing where the person sits */
@@ -66,7 +66,7 @@ function proportions(scene, name) {
   return root;
 }
 const DEALER_HANDS = (hand) => {
-  const home = { L: hand(0.12, -0.53, 0.035, -0.385, 14, [24, 28, 32, 36]), R: hand(-0.12, -0.53, -0.04, -0.385, -14, [22, 26, 31, 36]) };
+  const home = { L: hand(0.135, -0.53, 0.09, -0.37, 8, [22, 25, 29, 34]), R: hand(-0.135, -0.535, -0.092, -0.375, -8, [20, 23, 28, 34]) };
   home.L.elbow.set(0.34, 0.74, -0.86); home.R.elbow.set(-0.34, 0.74, -0.86); // elbows close to the body
   return home;
 };
@@ -79,7 +79,7 @@ export function seatEverybody(scene, models, hands) {
     root.traverse((o) => {
       if (!o.isMesh) return;
       const head = Boolean(o.morphTargetInfluences);
-      if (!head) withoutHands(o, -0.022);
+      if (!head) withoutHands(o, name === 'student' ? -0.004 : -0.022);
       if (mine) { if (head) o.visible = false; return; }
       o.castShadow = o.receiveShadow = true;
       for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;

@@ -6,7 +6,7 @@ const V = (x, y, z) => new THREE.Vector3(x, y, z);
 // Places in seat space: the person sits at -z, x is their left.
 const SEATS = {
   you: { stack: [-0.225, -0.41], bet: [-0.03, -0.285], cards: [[0.025, -0.385], [-0.022, -0.388]], show: [0, -0.27] },
-  other: { stack: [-0.18, -0.4], bet: [0.015, -0.3], cards: [[0.03, -0.39], [-0.017, -0.393]], show: [0.14, -0.3] }
+  other: { stack: [-0.215, -0.385], bet: [0.015, -0.3], cards: [[0.03, -0.39], [-0.017, -0.393]], show: [0.14, -0.3] }
 };
 const OTHERS = ['p1', 'p2', 'p3', 'p4', 'p5'];
 const ALL = ['you', ...OTHERS];
@@ -14,8 +14,8 @@ const place = (who) => (who === 'you' ? SEATS.you : SEATS.other);
 const DECK = [0.0, -0.458];                       // seat space of the croupier
 const BOARD = { x: -0.142, step: 0.071, z: 0.045 }; // table space
 const POT = [0.17, -0.165];
-const OPEN = { curl: [8, 8, 10, 14], thumb: -12, spread: 0.55 };
-const GRIP = { curl: [36, 38, 42, 48], thumb: 30, spread: 0.1 };
+const OPEN = { curl: [24, 24, 27, 32], thumb: 6, spread: 0.6, pace: 22 };
+const GRIP = { curl: [38, 40, 45, 52], thumb: 34, spread: 0.25, pace: 22 };
 const PINCH = { curl: [40, 46, 54, 60], thumb: 34, spread: 0 };
 const FLAT = { curl: [10, 12, 14, 18], thumb: 0, spread: 0.12 };
 
@@ -119,17 +119,18 @@ export class Director {
   async carry(who, pile, amount, from, to, { side = 'R', seconds = 0.6, into = null, slide = 0, haste = 1 } = {}) {
     const p = this.people[who], start = this.at(who, ...from), m = side === 'L' ? -1 : 1;
     await p.hand(side, this.over(p, side, from[0], from[1], 0.858, OPEN), 0.42 * haste, 0.045);
+    await p.settle(side, 0.012);
     const load = this.take(pile, amount, start.x, start.z);
     p.hold(side, this.chips.feel(load.id));
-    await p.hand(side, this.over(p, side, from[0], from[1], 0.836, GRIP), 0.17, 0);
+    await p.hand(side, this.over(p, side, from[0], from[1], 0.824, GRIP), 0.17, 0);
+    await p.settle(side);
     this.sound.play(['chips_bet_1', 'chips_bet_2'], start.x, start.z, 0.3);
-    const held = V(0, 0, 0), offset = load.m.at.clone().sub(p.held(side, held)).setY(0);
-    if (window.__gap) window.__gap.push([who, Math.round(offset.length() * 1000)]);
+    const place = p.inHand(side, load.m.at);
     let on = true;
-    const follow = () => { if (!on) return; p.held(side, held); load.m.at.set(held.x + offset.x, TOP, held.z + offset.z); offset.multiplyScalar(0.96); this.chips.dirty = true; };
+    const follow = () => { if (!on) return; const q = p.fromHand(side, place); load.m.at.set(q.x, TOP, q.z); this.chips.dirty = true; };
     follow.side = side;
     p.carrying = follow;
-    await p.hand(side, this.over(p, side, to[0], to[1], 0.836, GRIP), seconds, 0);
+    await p.hand(side, this.over(p, side, to[0], to[1], 0.824, GRIP), seconds, 0);
     if (!slide) await wait(0.1);
     on = false; p.carrying = null;
     p.letGo(side);
@@ -142,7 +143,7 @@ export class Director {
   /** hand pose with the fingertips over a point of the table, in seat space */
   over(p, side, x, z, y, extra) {
     const m = side === 'L' ? -1 : 1;
-    return { at: V(x - 0.012 * m, y, z - p.grip), aim: V(x, y - 0.022, z), roll: -4 * m, ...extra };
+    return { at: V(x - 0.021 * m, y, z - p.grip), aim: V(x - 0.013 * m, y - 0.024, z), roll: -4 * m, ...extra };
   }
 
   /** puts chips from the own stack in front of the line; everything goes with both hands */
@@ -177,9 +178,9 @@ export class Director {
   async peek(who, seconds = 1.5) {
     const p = this.people[who], cards = this.hole[who], c = place(who).cards[0][0] - 0.0235, here = this.at(who, c, -0.4);
     const cup = { curl: [26, 32, 44, 52], thumb: 8, spread: 0.1 }, root = p.root;
-    const hands = [p.hand('L', { at: V(c + 0.118, 0.802, -0.532), aim: V(c + 0.05, 0.772, -0.405), roll: 12, ...cup }, 0.45), p.hand('R', { at: V(c - 0.118, 0.802, -0.532), aim: V(c - 0.05, 0.772, -0.405), roll: -12, ...cup }, 0.45)];
+    const hands = [p.hand('L', { at: V(c + 0.116, 0.797, -0.527), aim: V(c + 0.08, 0.774, -0.4), roll: 4, ...cup }, 0.45), p.hand('R', { at: V(c - 0.116, 0.797, -0.527), aim: V(c - 0.08, 0.774, -0.4), roll: -4, ...cup }, 0.45)];
     let up = 0;
-    const pinch = (m) => ({ tips: (i, _f, _s, r) => (i > 2 ? null : root.localToWorld(i ? V(c + m * (i === 1 ? 0.044 : 0.058), TOP + 0.0016 + r, -0.372 - (i === 1 ? 0 : 0.012)) : V(c + m * 0.047, TOP + 0.002 + r * 0.4 + up * 0.011, -0.4345 + up * 0.012))) });
+    const pinch = (m) => ({ tips: (i, _f, _s, r) => (i > 2 ? null : root.localToWorld(i ? V(c + m * (i === 1 ? 0.044 : 0.058), TOP + 0.0016 + r, -0.372 - (i === 1 ? 0 : 0.012)) : V(c + m * 0.05, TOP + 0.002 + r * 0.4 + up * 0.011, -0.4345 + up * 0.012))) });
     wait(0.28).then(() => { p.hold('L', pinch(1)); p.hold('R', pinch(-1)); });
     if (who !== 'you') { this.watch(who, here, seconds + 1); p.leanTo(0.07, 0.4); }
     await Promise.all(hands);
@@ -382,6 +383,8 @@ export class Director {
       this.folded.add(e.who);
       const c = place(e.who).cards[0][0] - 0.0235, w = this.at(e.who, 0, -0.25);
       const cards = this.hole[e.who], spot = place(e.who).cards[0], held = V(0, 0, 0);
+      const left = p.home.L; // the other hand makes room
+      p.hand('L', { at: left.at.clone().add(V(0.035, 0, 0)), aim: left.aim.clone().add(V(0.045, 0, 0)) }, 0.35, 0.01).then((mine) => mine && wait(0.7)).then(() => p.goHome('L', 0.6));
       await p.hand('R', this.over(p, 'R', c, spot[1], 0.83, FLAT), 0.36);
       p.hold('R', this.onCard(cards[1]));
       await wait(0.08);

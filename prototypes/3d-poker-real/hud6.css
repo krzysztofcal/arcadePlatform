@@ -10,3 +10,4 @@
 .hud6-msg__main { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hud6-msg__sub { max-width: 100%; font-size: 11px; font-weight: 600; color: #ffd9a0; opacity: .92; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @media (orientation: landscape) and (max-height: 520px) { .hud6-plate { padding: 4px 8px; min-width: 70px; } }
+@media (max-width: 520px) { .hud6__top .duel-pot { grid-column: 1; justify-self: start; } }
