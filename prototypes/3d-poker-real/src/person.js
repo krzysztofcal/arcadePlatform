@@ -80,7 +80,8 @@ export class Person {
     this.floor = () => TABLE;                        // height of what lies under a fingertip
     this.touch = { L: null, R: null };               // the pile of chips in a hand
     this.firm = { L: 0, R: 0 };
-    const hand = (x, z, ax, az, roll, curl) => ({ at: V(x, 0.78, z), aim: V(ax, 0.77, az), roll, curl, thumb: 8, spread: 0.25, pace: 15, elbow: V(Math.sign(x) * 0.42, 0.7, -0.8) });
+    const hand = (x, z, ax, az, roll, curl) => ({ at: V(x, 0.806, z), aim: V(ax, 0.752, az), roll, curl, thumb: 8, spread: 0.25, pace: 15, elbow: V(Math.sign(x) * 0.3, 0.5, -0.9) });
+    // the wrist is a little higher than the fingertips, so that the hand goes on where the forearm ends
     // relaxed hands: fingers close together and softly bent, tips on the felt
     this.home = home ? home(hand) : { L: hand(0.215, -0.55, 0.17, -0.385, 6, [20, 23, 27, 32]), R: hand(-0.1, -0.56, -0.078, -0.41, -5, [17, 21, 26, 32]) };
     this.hands = { L: this.copy(this.home.L), R: this.copy(this.home.R) };
@@ -92,7 +93,7 @@ export class Person {
     this.extra = 0;
     this.lack = 0;
     this.sway = 0;
-    this.body = { bend: 2.6, turn: 0.45, most: 0.14, back: 0, wrist: 180 }; // how much the torso bends and turns for a far hand, how soon it straightens, and how far a wrist bends
+    this.body = { bend: 2.6, turn: 0.45, most: 0.14, back: 0, wrist: 46 }; // how much the torso bends and turns for a far hand, how soon it straightens, and how far a wrist bends
     this.drum = 0;
     this.face = { smile: 0, frown: 0, browUp: 0 };
     this.mood = { smile: 0, frown: 0, browUp: 0 };
@@ -239,20 +240,37 @@ export class Person {
     const S = this.rootPos(up, V()), at = h.at.clone();
     // the wrist never sinks into the felt, and a hand over the padded edge lies on top of it
     at.y = Math.max(at.y, TABLE + 0.034, at.z < RAIL.far ? RAIL.top + 0.034 : 0);
-    const v = at.sub(S);
-    this.lack = Math.max(this.lack, v.length() - (A.upper + A.lower) * 0.99);
-    const reach = Math.min(v.length(), (A.upper + A.lower) * 0.995);
-    v.normalize();
-    const T = S.clone().addScaledVector(v, reach), ca = (A.upper ** 2 + reach ** 2 - A.lower ** 2) / (2 * A.upper * reach);
-    const p = h.elbow.clone().sub(S), out = s === 'L' ? 1 : -1;
-    p.x = out * Math.max(out * p.x, 0.12); // an elbow never crosses to the front of the chest
-    p.addScaledVector(v, -p.dot(v)).normalize();
-    const elbow = (q) => S.clone().addScaledVector(v, A.upper * ca).addScaledVector(q, A.upper * Math.sqrt(Math.max(0, 1 - ca * ca)));
-    let E = elbow(p);
-    // the lower arm passes over the padded edge: the elbow swings up until there is room
-    const room = (e) => { if (e.z >= RAIL.far || T.z <= RAIL.near) return 1; const k = clampTo((-0.665 - T.z) / (e.z - T.z)); return T.y + (e.y - T.y) * k - RAIL.top - 0.036; };
-    const high = V(0, 1, 0).addScaledVector(v, -v.y).normalize();
-    for (let i = 1; i <= 8 && room(E) < 0; i += 1) E = elbow(p.clone().lerp(high, i / 8).normalize());
+    const total = A.upper + A.lower, out = s === 'L' ? 1 : -1;
+    // shoulder, elbow and wrist for a place of the wrist
+    const solve = (goal) => {
+      const v = goal.clone().sub(S);
+      const need = v.length() - total * 0.99, reach = Math.min(v.length(), total * 0.995);
+      v.normalize();
+      const T = S.clone().addScaledVector(v, reach), ca = (A.upper ** 2 + reach ** 2 - A.lower ** 2) / (2 * A.upper * reach);
+      const p = h.elbow.clone().sub(S);
+      p.x = out * Math.max(out * p.x, 0.12); // an elbow never crosses to the front of the chest
+      p.addScaledVector(v, -p.dot(v)).normalize();
+      const elbow = (q) => S.clone().addScaledVector(v, A.upper * ca).addScaledVector(q, A.upper * Math.sqrt(Math.max(0, 1 - ca * ca)));
+      let E = elbow(p);
+      // the lower arm passes over the padded edge: the elbow swings up until there is room
+      const room = (e) => { if (e.z >= RAIL.far || T.z <= RAIL.near) return 1; const k = clampTo((-0.665 - T.z) / (e.z - T.z)); return T.y + (e.y - T.y) * k - RAIL.top - 0.036; };
+      const high = V(0, 1, 0).addScaledVector(v, -v.y).normalize();
+      for (let i = 1; i <= 8 && room(E) < 0; i += 1) E = elbow(p.clone().lerp(high, i / 8).normalize());
+      return { T, E, need };
+    };
+    let { T, E, need } = solve(at);
+    this.lack = Math.max(this.lack, need);
+    const r = THREE.MathUtils.degToRad(h.roll), wq = Q().setFromRotationMatrix(basis(h.aim.clone().sub(T), V(Math.sin(r), Math.cos(r), 0)));
+    if (h.taken > 0 && h.turn) wq.slerp(h.turn, smooth(h.taken));
+    h.drawn = wq.clone();
+    // no wrist bends further than a real one: the fingers stay where they are, the wrist and the elbow give way
+    for (let n = 0; n < 2; n += 1) {
+      const line = T.clone().sub(E).normalize(), points = V(0, 1, 0).applyQuaternion(wq), bend = line.angleTo(points), most = this.body.wrist * Math.PI / 180, free = most * 0.7, soft = most - free;
+      if (bend <= free) break;
+      const over = bend - free, turn = Q().setFromAxisAngle(points.clone().cross(line).normalize(), over - soft * (1 - Math.exp(-over / soft))), hold = T.clone().addScaledVector(points, 0.13);
+      wq.premultiply(turn);
+      ({ T, E } = solve(hold.addScaledVector(points.applyQuaternion(turn), -0.13)));
+    }
     const place = (bone, name, dir, a, b) => {
       const q = this.rootQuat(bone.parent, Q()).multiply(Q().copy(this.bindParent(name)).invert()).multiply(this.bind[name].q);
       const now = dir.clone().applyQuaternion(q.clone().multiply(this.bind[name].q.clone().invert()));
@@ -262,17 +280,6 @@ export class Person {
     };
     place(up, 'upper' + s, A.dUpper, S, E);
     let ql = place(lo, 'lower' + s, A.dLower, E, T);
-    const r = THREE.MathUtils.degToRad(h.roll), want = basis(h.aim.clone().sub(at.copy(T)), V(Math.sin(r), Math.cos(r), 0));
-    const wq = Q().setFromRotationMatrix(want);
-    if (h.taken > 0 && h.turn) wq.slerp(h.turn, smooth(h.taken));
-    // no wrist bends further than a real one: the hand turns back towards the line of the forearm
-    const line = T.clone().sub(E).normalize(), points = V(0, 1, 0).applyQuaternion(wq), bend = line.angleTo(points), most = this.body.wrist * Math.PI / 180;
-    if (bend > most * 0.75) {
-      // only sideways, so that the fingers do not sink into the table
-      const over = bend - most * 0.75, soft = most * 0.25, side = Math.atan2(line.x, line.z) - Math.atan2(points.x, points.z), by = Math.atan2(Math.sin(side), Math.cos(side));
-      wq.premultiply(Q().setFromAxisAngle(V(0, 1, 0), Math.sign(by) * Math.min(Math.abs(by), over - soft * (1 - Math.exp(-over / soft)))));
-    }
-    h.drawn = wq.clone();
     const hq = wq.clone().multiply(Q().setFromRotationMatrix(A.frame).invert());
     // the lower arm takes part of the wrist twist
     const ax = T.clone().sub(E).normalize(), flat = (x) => x.addScaledVector(ax, -x.dot(ax)).normalize();
