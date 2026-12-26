@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { Person, makeSkin } from './person.js';
 import { Hand } from './hand.js';
+import { dress } from './hair.js';
 
 /** Everybody at the table: id in the game, model, place of the chair (x, z) and turn. Seats go clockwise from your left. */
 export const CREW = [
@@ -123,8 +124,9 @@ export function seatEverybody(scene, models, hands) {
   const people = {};
   const add = (id, model, x, z, yaw, mine) => {
     const name = mine ? 'marek' : model.name, root = mine ? clone(model.scene) : proportions(model.scene, model.name), place = new THREE.Group();
-    root.traverse((o) => {
-      if (!o.isMesh) return;
+    const meshes = [];
+    root.traverse((o) => { if (o.isMesh) meshes.push(o); }); // first the list: hair is added on the way
+    meshes.forEach((o) => {
       const head = Boolean(o.morphTargetInfluences);
       if (!head) fineWrists(o, name === 'vegas' ? 0.0215 : 0.0255, name === 'vegas' ? 0.05 : 0.08);
       if (!head) withoutHands(o, -0.022);
@@ -132,6 +134,7 @@ export function seatEverybody(scene, models, hands) {
       o.castShadow = o.receiveShadow = true;
       for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
       o.material = makeSkin(o.material, head ? [0.3, 0.22, 0.18] : [0.07, 0.06, 0.06]);
+      if (head && model.hair) dress(o, model.hair, name);
     });
     const person = new Person(root, model.animations, id === 'dealer' ? { home: DEALER_HANDS } : { lap: true });
     if (!mine && FIT[model.name]) person.bones.head.scale.setScalar(FIT[model.name][1]); // after the first pose, which resets it
