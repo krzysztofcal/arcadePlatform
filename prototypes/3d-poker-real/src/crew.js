@@ -44,7 +44,7 @@ function fineWrists(mesh, half, wide, long = 0.13) {
     for (const [i, p, d] of mine) {
       const x = Math.min(1, Math.max(0, 1 - d / long)), k = x * x * (3 - 2 * x);
       p.addScaledVector(mid, -k).multiplyScalar(1 - (1 - slim) * k);
-      const most = half * 1.15 + Math.max(0, d - 0.04) * 1.5; // the root of a thumb stays inside the cuff
+      const most = half * 1.05 + Math.max(0, d - 0.042) * 1.2; // the root of a thumb stays inside the cuff
       if (d < 0.07 && p.length() > most) p.setLength(most);
       p.addScaledVector(axis, d).applyMatrix4(back);
       pos.setXYZ(i, p.x, p.y, p.z);
@@ -89,7 +89,7 @@ function cuff([colour, roughness, ribs, size = 1, long = 1]) {
   g.computeVertexNormals();
   const c = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: colour, roughness }));
   c.castShadow = c.receiveShadow = true;
-  c.scale.set(size, long, 0.94 * size);
+  c.scale.set(1.07 * size, long, 1.02 * size);
   return c;
 }
 /** a narrow ribbon around a bare wrist; body and hand meet under it */
@@ -97,7 +97,7 @@ function ribbon(colour) {
   const g = new THREE.LatheGeometry([[0.0195, -0.036], [0.021, -0.0365], [0.0218, -0.035], [0.0221, -0.025], [0.0218, -0.015], [0.021, -0.0135], [0.0195, -0.014]].map(([x, y]) => new THREE.Vector2(x, y)), 60);
   const c = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: colour, roughness: 0.42 }));
   c.castShadow = c.receiveShadow = true;
-  c.scale.set(1, 1, 0.98);
+  c.scale.set(1.17, 1, 1.15);
   return c;
 }
 /** corrects the proportions without changing where the person sits */
@@ -126,14 +126,14 @@ export function seatEverybody(scene, models, hands) {
     root.traverse((o) => {
       if (!o.isMesh) return;
       const head = Boolean(o.morphTargetInfluences);
-      if (!head) fineWrists(o, name === 'vegas' ? 0.0175 : 0.0245, name === 'vegas' ? 0.05 : 0.08);
+      if (!head) fineWrists(o, name === 'vegas' ? 0.0215 : 0.0255, name === 'vegas' ? 0.05 : 0.08);
       if (!head) withoutHands(o, -0.022);
       if (mine) { if (head) o.visible = false; else withoutNeck(o); return; }
       o.castShadow = o.receiveShadow = true;
       for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
       o.material = makeSkin(o.material, head ? [0.3, 0.22, 0.18] : [0.07, 0.06, 0.06]);
     });
-    const person = new Person(root, model.animations, id === 'dealer' ? { home: DEALER_HANDS } : {});
+    const person = new Person(root, model.animations, id === 'dealer' ? { home: DEALER_HANDS } : { lap: true });
     if (!mine && FIT[model.name]) person.bones.head.scale.setScalar(FIT[model.name][1]); // after the first pose, which resets it
     const [file, tint, sleeve] = HANDS[name];
     person.giveHands(...['L', 'R'].map((s) => {

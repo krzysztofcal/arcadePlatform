@@ -57,7 +57,8 @@ const basis = (d, n) => {
  * The second person at the table is the same model with the root turned by 180 degrees.
  */
 export class Person {
-  constructor(root, clips, { home } = {}) {
+  constructor(root, clips, { home, lap = false } = {}) {
+    this.lap = lap;
     this.root = root;
     this.bones = {};
     this.bind = {};
@@ -84,6 +85,8 @@ export class Person {
     // the wrist is a little higher than the fingertips, so that the hand goes on where the forearm ends
     // relaxed hands: fingers close together and softly bent, tips on the felt
     this.home = home ? home(hand) : { L: hand(0.215, -0.55, 0.17, -0.385, 6, [20, 23, 27, 32]), R: hand(-0.1, -0.56, -0.078, -0.41, -5, [17, 21, 26, 32]) };
+    this.desk = this.home; // on the table
+    if (lap) this.home = Object.fromEntries([['L', 1], ['R', -1]].map(([s, m]) => [s, { ...this.copy(this.desk[s]), at: V(m * 0.13, 0.63, -0.83), aim: V(m * 0.1, 0.5, -0.78), roll: 0, elbow: V(m * 0.28, 0.72, -1.15) }]));
     this.hands = { L: this.copy(this.home.L), R: this.copy(this.home.R) };
     this.live = {};
     for (const k of ['L', 'R']) this.live[k] = { ...this.copy(this.home[k]), v: { at: V(0, 0, 0), aim: V(0, 0, 0), elbow: V(0, 0, 0), roll: 0, thumb: 0, spread: 0, curl: [0, 0, 0, 0] } };
@@ -180,8 +183,19 @@ export class Person {
     const h = this.copy(this.home[side]), r = (n) => (Math.random() - 0.5) * n;
     h.at.x += r(0.03); h.at.z += r(0.024); h.aim.x += r(0.04); h.aim.z += r(0.02); h.roll += r(8);
     h.curl = h.curl.map((c) => c + r(9));
-    return this.hand(side, h, seconds, 0.045);
+    if (!this.lap) return this.hand(side, h, seconds, 0.045);
+    if (this.resting(side)) return this.hand(side, h, 0.4, 0);
+    // back over the padded edge, then down
+    return this.hand(side, this.edge(side), seconds * 0.8, 0.03, ease.in).then((mine) => mine && this.hand(side, h, 0.4, 0, ease.out));
   }
+
+  /** just above the padded edge: every way between the lap and the table goes through here */
+  edge(side) { const m = side === 'L' ? 1 : -1, d = this.desk[side]; return { ...this.copy(d), at: V(m * 0.15, 0.89, -0.785), aim: V(m * 0.12, 0.85, -0.65), roll: 0 }; }
+
+  resting(side) { const q = this.live[side].at; return q.y < 0.83 && q.z < RAIL.near; }
+
+  /** a hand that rests in the lap comes up before it does something on the table */
+  async ready(...sides) { if (this.lap) await Promise.all(sides.filter((s) => this.resting(s)).map((s) => this.hand(s, { ...this.edge(s), pace: 24 }, 0.3, 0, ease.in))); }
 
   /** the drawn hands follow the planned ones with weight; small tremor and finger life on top */
   ease(t, dt) {
@@ -240,6 +254,8 @@ export class Person {
     const S = this.rootPos(up, V()), at = h.at.clone();
     // the wrist never sinks into the felt, and a hand over the padded edge lies on top of it
     at.y = Math.max(at.y, TABLE + 0.034, at.z < RAIL.far ? RAIL.top + 0.034 : 0);
+    if (at.z < RAIL.near) at.y = Math.max(h.at.y, RAIL.top + 0.034 - (RAIL.near - at.z) * 6); // behind the edge there is room down to the lap
+    at.y += h.rise || 0;
     const total = A.upper + A.lower, out = s === 'L' ? 1 : -1;
     // shoulder, elbow and wrist for a place of the wrist
     const solve = (goal) => {
@@ -294,7 +310,10 @@ export class Person {
     palm.group.position.copy(T);
     palm.group.quaternion.copy(wq);
     palm.group.updateWorldMatrix(true, true);
-    palm.update({ curl: h.curl, thumb: h.thumb, spread: h.spread, fist: h.fist, film: h.taken > 0 ? { q: h.digits, w: smooth(h.taken) } : null }, this.floor, held, this.firm[s], this.root.localToWorld(E.clone()).sub(this.root.localToWorld(T.clone())));
+    palm.update({ curl: h.curl, thumb: h.thumb, spread: h.spread, fist: h.fist, film: h.taken > 0 ? { q: h.digits, w: smooth(h.taken) } : null }, palm.ground = T.z < RAIL.near ? () => -9 : this.floor, held, this.firm[s], this.root.localToWorld(E.clone()).sub(this.root.localToWorld(T.clone())));
+    // when the table pushed the hand up, the arm follows, so that hand and sleeve stay together
+    const pushed = palm.group.position.y - T.y;
+    h.rise = THREE.MathUtils.clamp((h.rise || 0) + (pushed > 0.0004 ? pushed * 0.8 : -0.0012), 0, 0.04);
   }
 
   /** hands made separately, with all their detail; the hands of the body are left out of its mesh */

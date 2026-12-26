@@ -152,6 +152,7 @@ export class Director {
   /** puts chips from the own stack in front of the line; everything goes with both hands */
   async push(who, amount, all) {
     const { stack: s, bet: b } = place(who), e = this.at(who, ...b), total = this.chips.piles.get('stack-' + who).amount;
+    await this.people[who].ready(...(amount >= total ? ['R', 'L'] : ['R']));
     wait(all ? 1.1 : 0.95).then(() => this.sound.play(all ? 'chips_allin' : ['chips_bet_1', 'chips_bet_2'], e.x, e.z, all ? 0.95 : 0.7));
     if (this.recorded) { const whole = amount >= total; await this.pushFilm(who, 'stack-' + who, amount, whole ? s : [s[0], s[1] + 0.055], b, { both: whole, into: 'bet-' + who }); await wait(0.12); return; }
     // a part of the stack is taken from its front edge
@@ -162,6 +163,7 @@ export class Director {
   /** the same with a recorded movement: one hand for a part of the stack, both hands for all of it */
   async pushFilm(who, pile, amount, a, b, { both = false, into, slide = 0, rate = 0.94 + Math.random() * 0.14 } = {}) {
     const p = this.people[who], gap = both ? 0.05 : 0, films = [];
+    await p.ready(...(both ? ['R', 'L'] : ['R']));
     for (const [side, m] of both ? [['R', -1], ['L', 1]] : [['R', -1]]) films.push(p.film(side, 'push', [{ f: 13, to: [a[0] + gap * m, a[1]] }, { f: 26, to: [b[0] + gap * m, b[1]] }], { from: 1, till: 34, rate, blend: 0.4 }));
     // fingers lie on the chips under them and never go through; the edge of a chip is a short slope, so no finger jumps
     this.ground(p, [pile]);
@@ -190,7 +192,9 @@ export class Director {
 
   /** both hands reach around a pile and draw it in */
   async rakeFilm(who, pile, amount, a, b, into, sides = ['R', 'L']) {
-    const p = this.people[who], films = sides.map((side) => p.film(side, 'rake', [{ f: 7, to: a }, { f: 26, to: b }, { f: 47, to: [b[0] + (side === 'R' ? -0.05 : 0.05), b[1] - 0.03] }], { from: 1, till: 27, rate: side === 'R' ? 0.95 : 0.93, blend: 0.45 })), f = films[0];
+    const p = this.people[who];
+    await p.ready(...sides);
+    const films = sides.map((side) => p.film(side, 'rake', [{ f: 7, to: a }, { f: 26, to: b }, { f: 47, to: [b[0] + (side === 'R' ? -0.05 : 0.05), b[1] - 0.03] }], { from: 1, till: 27, rate: side === 'R' ? 0.95 : 0.93, blend: 0.45 })), f = films[0];
     films.forEach((x, i) => { x.run(38, 3.2); x.run(45, 1.1); x.done.then((mine) => mine && p.goHome(sides[i], 0.6)); });
     await wait(f.until(7.5));
     if (!pile) return;
@@ -211,7 +215,7 @@ export class Director {
     if (!bets.length) return;
     const pot = V(POT[0], TOP, POT[1]), d = this.people.dealer;
     this.watch('dealer', pot, 2);
-    await Promise.all(bets.map((w, i) => wait(i * 0.09).then(() => {
+    await Promise.all(bets.map((w, i) => wait(i * 0.09).then(() => this.people[w].ready('R')).then(() => {
       const b = place(w).bet, t = this.seat(w, pot), dx = t.x - b[0], dz = t.z - b[1], l = Math.hypot(dx, dz) || 1, step = Math.min(0.075, l * 0.4);
       wait(0.75).then(() => this.sound.play(['chips_pot_1', 'chips_pot_2'], POT[0], POT[1], 0.4, 0.2));
       if (this.recorded) return this.pushFilm(w, 'bet-' + w, this.chips.piles.get('bet-' + w).amount, b, [b[0] + (dx / l) * step, b[1] + (dz / l) * step], { into: 'pot', slide: 0.5, rate: 1.15 });
@@ -239,6 +243,7 @@ export class Director {
    */
   async lift(who, { rate = 1, top = 72, till = 40 } = {}) {
     const p = this.people[who], cards = this.hole[who], spots = place(who).cards, edge = [spots[1][0] - 0.026, spots[1][1] - 0.012];
+    await p.ready('R');
     const f = p.film('R', 'peek', [{ f: 14, to: edge }, { f: 40, to: [edge[0] - 0.012, edge[1] + 0.012] }], { from: 1, till, rate, blend: 0.4, stay: true });
     await wait(f.until(17));
     const g0 = f.now().grip, axis = V(1, 0, 0).applyQuaternion(p.root.getWorldQuaternion(new THREE.Quaternion())), q = new THREE.Quaternion();
@@ -479,7 +484,6 @@ export class Director {
         p.mood = { smile: 0, frown: n < 0.5 ? 0.45 : 0, browUp: n >= 0.5 ? 0.4 : 0 };
         this.watch(e.who, n < 0.4 && this.board.length ? V(0, TOP, BOARD.z) : n < 0.75 ? this.at(e.who, ...place(e.who).stack) : this.cam.position(), e.ms / 1000);
         this.watch('dealer', this.eyes(e.who), e.ms / 1000 + 0.6);
-        if (Math.random() < 0.4) p.drum = this.time + e.ms / 1000;
         await wait(e.ms / 1000);
         break;
       }
@@ -513,6 +517,7 @@ export class Director {
     const p = this.people[e.who], me = e.who === 'you';
     if (!me) p.mood = { smile: 0, frown: 0, browUp: 0 };
     if (e.action === 'CHECK') {
+      await p.ready('R');
       // two short knocks with the knuckles, beside the chips; the wrist leads and the fist stays closed
       const fist = { fist: 1, curl: [68, 72, 75, 76], thumb: 36, roll: -10, spread: 0 }, x = -0.075, turn = me ? -0.05 : 0.005, w = this.at(e.who, x + 0.02, -0.36);
       const up = { at: V(x - 0.03, 0.832, -0.485), aim: V(x + turn, 0.812, -0.345), ...fist }, down = { at: V(x - 0.03, 0.806, -0.475), aim: V(x + turn, 0.748, -0.345), ...fist };
@@ -529,6 +534,7 @@ export class Director {
     } else if (e.action === 'FOLD' && this.recorded) {
       this.folded.add(e.who);
       const cards = this.hole[e.who], s = place(e.who).cards[1], edge = [s[0] - 0.02, s[1] + 0.01], w = this.at(e.who, 0, -0.25);
+      await p.ready('R');
       const f = p.film('R', 'deal', [{ f: 24, to: edge, high: -0.012 }, { f: 32, to: [edge[0] + 0.02, edge[1] + 0.13] }, { f: 40, to: [edge[0] - 0.05, edge[1] - 0.03] }], { from: 20, till: 38, rate: 1.05, blend: 0.35 });
       f.done.then((mine) => mine && p.goHome('R', 0.5));
       await wait(f.until(24.5));
@@ -544,7 +550,7 @@ export class Director {
       this.folded.add(e.who);
       const c = place(e.who).cards[0][0] - 0.0235, w = this.at(e.who, 0, -0.25);
       const cards = this.hole[e.who], spot = place(e.who).cards[0], held = V(0, 0, 0);
-      const left = p.home.L; // the other hand makes room
+      const left = p.desk.L; // the other hand makes room
       p.hand('L', { at: left.at.clone().add(V(0.035, 0, 0)), aim: left.aim.clone().add(V(0.045, 0, 0)) }, 0.35, 0.01).then((mine) => mine && wait(0.7)).then(() => p.goHome('L', 0.6));
       await p.hand('R', this.over(p, 'R', c, spot[1], 0.83, FLAT), 0.36);
       p.hold('R', this.onCard(cards[1]));

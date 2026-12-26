@@ -53,7 +53,7 @@ export class Hand {
   }
 
   /** something worn on the wrist */
-  wear(thing) { this.worn = thing; this.bones.fore.scale.set(0.68, 0.6, 0.68); this.root.add(thing); }
+  wear(thing) { this.worn = thing; this.bones.fore.scale.set(0.88, 0.6, 0.88); this.root.add(thing); }
 
   /** turns a bone so that its part points along `d` and bends about `n` */
   aim(name, inverse, d, n) {
@@ -84,7 +84,8 @@ export class Hand {
   lay(g, q, floor, own = 0) {
     const free = this.room(g, q, floor), lim = LIMIT[g.i], near = free < 0 ? 1 : (1 - smooth((free - 0.022) / 0.02)) * (1 - own);
     if (near <= 0) return q;
-    let lo = lim[2], hi = Math.min(lim[3], q[1] + (g.i ? 38 : 45) * RAD);
+    // a recorded finger opens only a little; the whole hand makes up the rest
+    let lo = own > 0.5 ? Math.max(lim[2], q[1] - 14 * RAD) : lim[2], hi = Math.min(lim[3], q[1] + (g.i ? 38 : 45) * RAD);
     if (free < 0) hi = q[1]; else lo = q[1];
     const with1 = (m) => this.room(g, [q[0], m, q[2]], floor);
     // a few steps between a free and a touching angle; the lower one always stays free
@@ -93,7 +94,7 @@ export class Hand {
     else for (let n = 0; n < 5 && a > 0.0004; n += 1) { const m = lo + (hi - lo) * clamp(a / (a - b), 0.05, 0.95), r = with1(m); if (r > 0) { lo = m; a = r; } else { hi = m; b = r; } }
     const out = [q[0], q[1] + (lo - q[1]) * near, q[2]];
     // a flat hand close to the table: the finger also has to stretch
-    for (let n = 0; n < 6 && this.room(g, out, floor) < -0.0008; n += 1) out[2] = Math.max(lim[4], out[2] * 0.75);
+    for (let n = 0; n < 6 && own <= 0.5 && this.room(g, out, floor) < -0.0008; n += 1) out[2] = Math.max(lim[4], out[2] * 0.75);
     return out;
   }
 
@@ -170,7 +171,7 @@ export class Hand {
     // what the fingers could not make up by themselves is made up by the whole hand
     let deep = 0;
     for (const g of this.digits) deep = Math.max(deep, -this.room(g, g.q, floor));
-    if (deep > 0) { this.group.position.y += Math.min(deep, 0.02); this.group.updateMatrixWorld(true); }
+    if (deep > 0) { this.group.position.y += Math.min(deep, 0.03); this.group.updateMatrixWorld(true); }
     if (elbow) { const e = elbow.clone().normalize().transformDirection(back); this.aim('fore', this.foreInverse, e, V(1, 0, 0)); if (this.worn) { this.worn.quaternion.setFromUnitVectors(V(0, -1, 0), e); } }
   }
 }
