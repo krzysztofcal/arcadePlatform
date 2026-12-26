@@ -61,26 +61,28 @@ function makeHair(name) {
 
 /** takes away loose crumbs around the collar and closes holes in the clothes with a lining (`recipe/hair/mend.mjs`) */
 export function mend(head, body, file, makeSkin) {
-  const data = new DataView(file), [offHead, offBody, count, faces] = [0, 4, 8, 12].map((a) => data.getUint32(a, true));
-  let o = 16;
+  const data = new DataView(file), [offHead, offBody, count, faces, own] = [0, 4, 8, 12, 16].map((a) => data.getUint32(a, true));
+  let o = 20;
   for (const [mesh, n] of [[head, offHead], [body, offBody]]) {
     const gone = new Set(); for (let i = 0; i < n; i += 1) { gone.add(data.getUint32(o, true)); o += 4; }
     const g = mesh.geometry = mesh.geometry.clone(); if (n) g.setIndex([...g.index.array].filter((_, i) => !gone.has(Math.floor(i / 3))));
   }
   if (!faces) return null;
-  const from = body.geometry.attributes, place = new Float32Array(count * 3), color = new Float32Array(count * 3), joint = new Uint16Array(count * 4), weight = new Float32Array(count * 4), c = new THREE.Color();
+  const from = body.geometry.attributes, place = new Float32Array(count * 3), color = new Float32Array(count * 3), joint = new Uint16Array(count * 4), weight = new Float32Array(count * 4), c = new THREE.Color(), top = body.skeleton.bones.findIndex((b) => b.name === 'head');
   for (let i = 0; i < count; i += 1) {
     const near = data.getUint32(o, true);
     for (let k = 0; k < 3; k += 1) place[i * 3 + k] = from.position.getComponent(near, k) + data.getInt16(o + 4 + k * 2, true) / 100000;
     c.setRGB(...[10, 11, 12].map((k) => data.getUint8(o + k) / 255), THREE.SRGBColorSpace).toArray(color, i * 3);
     for (let k = 0; k < 4; k += 1) { joint[i * 4 + k] = from.skinIndex.getComponent(near, k); weight[i * 4 + k] = from.skinWeight.getComponent(near, k); }
+    const k = data.getUint8(o + 13) / 255; if (k) { for (let q = 0; q < 3; q += 1) weight[i * 4 + q] *= 1 - k; joint[i * 4 + 3] = top; weight[i * 4 + 3] = k; const sum = weight[i * 4] + weight[i * 4 + 1] + weight[i * 4 + 2]; for (let q = 0; q < 3 && sum; q += 1) weight[i * 4 + q] *= (1 - k) / sum; }
     o += 14;
   }
   const g = new THREE.BufferGeometry(), index = []; for (let i = 0; i < faces; i += 1) { index.push(data.getUint16(o, true)); o += 2; }
   for (const [n, a, w] of [['position', place, 3], ['color', color, 3], ['skinIndex', joint, 4], ['skinWeight', weight, 4]]) g.setAttribute(n, new THREE.BufferAttribute(a, w));
   g.setIndex(index); g.computeVertexNormals();
-  const m = makeSkin({ map: null, normalMap: null, normalScale: new THREE.Vector2(1, 1), roughnessMap: null }, [0.07, 0.06, 0.06]); m.vertexColors = true; m.side = THREE.DoubleSide; m.roughness = 0.9; m.customProgramCacheKey = () => 'lining';
-  const mesh = new THREE.SkinnedMesh(g, m); mesh.name = 'lining'; mesh.receiveShadow = true;
+  const plain = (wrap, roughness, key) => Object.assign(makeSkin({ map: null, normalMap: null, normalScale: new THREE.Vector2(1, 1), roughnessMap: null }, wrap), { vertexColors: true, side: THREE.DoubleSide, roughness, customProgramCacheKey: () => key });
+  g.addGroup(0, faces - own, 0); g.addGroup(faces - own, own, 1);
+  const mesh = new THREE.SkinnedMesh(g, [plain([0.07, 0.06, 0.06], 0.9, 'lining'), plain([0.3, 0.22, 0.18], 0.6, 'neck')]); mesh.name = 'lining'; mesh.receiveShadow = true;
   mesh.position.copy(body.position); mesh.quaternion.copy(body.quaternion); mesh.scale.copy(body.scale);
   body.parent.add(mesh); mesh.bind(body.skeleton, body.bindMatrix);
   return mesh;

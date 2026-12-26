@@ -71,19 +71,57 @@ function lining(b, gone, mid) {
   return { points, faces, holes: hole.reduce((a, b_) => a + b_, 0) };
 }
 
+/**
+ * The scans of head and body each brought a thin shell of the neck with torn edges, and the two slid over each other. One smooth neck takes their place:
+ * its top goes with the head, its bottom with the chest. z: middle of the neck, low and high: its ends, shirt: skin above this height belongs to the neck
+ */
+const WHOLE = { red: { z: 0.035, low: -0.062, high: 0.034, shirt: -0.05, wide: 0.05, top: [0.665, 0.51, 0.425], bottom: [0.62, 0.47, 0.395] } };
+const skin = (c) => { const l = (c[0] + c[1] + c[2]) / 3, d = c[0] - c[2]; return l > 0.4 && d > 0.09 && d < 0.42 && c[0] > c[1]; };
+const smooth = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+function neck(h, b, offHead, offBody, w, points, faces) {
+  const N = 64, turn = (p) => Math.atan2(p[0], p[2] - w.z), far = (p) => Math.hypot(p[0], p[2] - w.z);
+  // radius around the neck, from a band of one of the scans; gaps take the usual width, then everything is smoothed
+  const ring = (m, y0, y1, r0, r1) => {
+    const all = Array.from({ length: N }, () => []);
+    for (let i = 0; i < m.n; i += 1) { const p = at(m.pos, i), d = far(p); if (p[1] > y0 && p[1] < y1 && d > r0 && d < r1 && skin(at(m.col, i))) all[Math.floor((turn(p) / 6.2832 + 1) * N) % N].push(d); }
+    let v = all.map((q) => (q.length ? q.sort((a, c) => a - c)[q.length >> 1] : w.wide));
+    for (let k = 0; k < 10; k += 1) v = v.map((x, i) => (v[(i + N - 1) % N] + 2 * x + v[(i + 1) % N]) / 4);
+    return v;
+  };
+  const body = ring(b, -0.045, -0.012, 0.04, 0.062), jaws = [0.002, 0.012, 0.022].map((y) => ring(h, y - 0.006, y + 0.006, 0.055, 0.1)), rows = 34, first = points.length;
+  let chest = 0, best = 9; for (let i = 0; i < b.n; i += 1) { const p = at(b.pos, i), d = Math.hypot(p[0], p[1] + 0.12, p[2] - 0.09); if (d < best) { best = d; chest = i; } }
+  // it widens towards the jaw, covers the torn edge there and then dives into the head
+  const wide = (a, y) => {
+    const u = Math.min(1.999, Math.max(0, (y - 0.002) / 0.01)), l = Math.floor(u), jaw = jaws[l][a] * (1 - u + l) + jaws[l + 1][a] * (u - l);
+    const front = Math.min(a + 0.5, N - a - 0.5) / N * 360, side = smooth(140, 105, front), room = 0.012 + 0.024 * smooth(12, 30, front);
+    return body[a] + 0.0018 + smooth(-0.03, 0.003, y) * Math.min(room, Math.max(0, jaw + 0.0018 - body[a])) * side - 0.006 * smooth(-0.052, w.low, y) - 0.014 * smooth(0.013, 0.027, y);
+  };
+  for (let e = 0; e < rows; e += 1) for (let a = 0; a < N; a += 1) {
+    const y = w.low + (w.high - w.low) * e / (rows - 1), t = ((a + 0.5) / N) * 6.2832, d = wide(a, y), k = smooth(-0.045, 0, y);
+    points.push({ p: [Math.sin(t) * d, y, w.z + Math.cos(t) * d], near: chest, c: [0, 1, 2].map((i) => w.bottom[i] * (1 - k) + w.top[i] * k), head: smooth(-0.05, -0.004, y) });
+  }
+  const own = []; for (let e = 0; e < rows - 1; e += 1) for (let a = 0; a < N; a += 1) { const i = first + e * N, n = (a + 1) % N; own.push(i + a, i + n, i + N + n, i + a, i + N + n, i + N + a); }
+  faces.push(...own);
+  const inside = (m, t, ok) => [0, 1, 2].every((k) => ok(at(m.pos, m.index[t + k]), at(m.col, m.index[t + k])));
+  for (let t = 0; t < h.index.length; t += 3) if (![0, 1, 2].every((k) => at(h.pos, h.index[t + k])[1] > 0.003) && inside(h, t, (p) => p[1] < 0.03 && p[2] < w.z + 0.074 && far(p) < 0.086)) offHead.add(t / 3);
+  for (let t = 0; t < b.index.length; t += 3) if (inside(b, t, (p, c) => p[1] > w.shirt && far(p) < 0.064 && skin(c))) offBody.add(t / 3);
+  return own.length;
+}
+
 for (const name of process.argv.length > 2 ? process.argv.slice(2) : ['grandma', 'student', 'marek', 'red', 'young', 'vegas']) {
   const h = await readHead(crew, name), b = await readHead(crew, name, true), offHead = crumbs(h, -0.2, 0.03), offBody = crumbs(b, -0.16, 0.2);
   if (NECK[name]) for (let t = 0; t < b.index.length; t += 3) if ([0, 1, 2].filter((k) => NECK[name](at(b.pos, b.index[t + k]), at(b.col, b.index[t + k]))).length > 1) offBody.add(t / 3);
   if (SPIKE[name]) for (let t = 0; t < h.index.length; t += 3) if ([0, 1, 2].some((k) => SPIKE[name](at(h.pos, h.index[t + k]), at(h.col, h.index[t + k])))) offHead.add(t / 3);
   const low = []; for (let i = 0; i < h.n; i += 1) if (h.pos[i * 3 + 1] < 0) low.push(h.pos[i * 3 + 2]); low.sort((x, y) => x - y);
   const mid = [0, -0.13, (low[Math.floor(low.length * 0.03)] + low[Math.floor(low.length * 0.97)]) / 2], { points, faces, holes } = BARE.includes(name) ? { points: [], faces: [], holes: 0 } : lining(b, offBody, mid);
-  // counts, loose triangles of head and body, then the lining: place in tenths of a hundredth of a millimetre from the nearest point of the body, that point, colour
-  const out = Buffer.alloc(16 + (offHead.size + offBody.size) * 4 + points.length * 14 + faces.length * 2); let o = 0;
-  for (const v of [offHead.size, offBody.size, points.length, faces.length]) { out.writeUInt32LE(v, o); o += 4; }
+  const own = WHOLE[name] ? neck(h, b, offHead, offBody, WHOLE[name], points, faces) : 0;
+  // counts, loose triangles of head and body, how many of the last corners are skin, then the lining: place in tenths of a hundredth of a millimetre from the nearest point of the body, that point, colour, how much it goes with the head
+  const out = Buffer.alloc(20 + (offHead.size + offBody.size) * 4 + points.length * 14 + faces.length * 2); let o = 0;
+  for (const v of [offHead.size, offBody.size, points.length, faces.length, own]) { out.writeUInt32LE(v, o); o += 4; }
   for (const s of [offHead, offBody]) for (const t of s) { out.writeUInt32LE(t, o); o += 4; }
-  for (const { p, near, c } of points) {
+  for (const { p, near, c, head = 0 } of points) {
     out.writeUInt32LE(near, o); const d = b.back(p); for (let i = 0; i < 3; i += 1) out.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round((d[i] - b.raw[near * 3 + i]) * 100000))), o + 4 + i * 2);
-    for (let i = 0; i < 3; i += 1) out[o + 10 + i] = Math.round(c[i] * 255); o += 14;
+    for (let i = 0; i < 3; i += 1) out[o + 10 + i] = Math.round(c[i] * 255); out[o + 13] = Math.round(head * 255); o += 14;
   }
   for (const f of faces) { out.writeUInt16LE(f, o); o += 2; }
   fs.writeFileSync(path.join(crew, `${name}_mend.bin`), out);

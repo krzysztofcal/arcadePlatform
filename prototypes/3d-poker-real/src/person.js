@@ -20,7 +20,7 @@ export function makeSkin(source, wrap) {
     s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', `{
       vec3 V = normalize( vViewPosition ), up = normalize( ( viewMatrix * vec4( 0., 1., 0., 0. ) ).xyz );
       float edge = pow( 1. - saturate( dot( normal, V ) ), 3. ), high = dot( normal, up );
-      outgoingLight += diffuseColor.rgb * ( vec3( 1., .62, .36 ) * edge * ( .55 + .45 * high ) * 1.5 + vec3( .10, .20, .13 ) * saturate( -high ) * .8 );
+      outgoingLight += diffuseColor.rgb * ( vec3( 1., .62, .36 ) * edge * ( .55 + .45 * high ) * 1.5 + vec3( ${wrap[0] > 0.2 ? '.26, .17, .13' : '.10, .20, .13'} ) * saturate( -high ) * .8 );
     }
     #include <opaque_fragment>`);
     // painted wrinkles and seams are softened: very dark spots of the picture come closer to their surroundings
