@@ -144,13 +144,20 @@ const giftCountsByKey = { coffee: 0, beer: 0, whisky: 0, pizza: 0, cake: 0, diam
 let handReactionsByBot = new Set();
 let foldedInHand = new Set();
 let showdownInHand = false;
+let seatedState = { p1: 'grandma', p2: 'student', p3: 'marek', p4: 'red', p5: 'young' };
 
 const table = createTable({
   random: rng,
   uuid: () => `soc-${++n}`,
   now: () => 1766570000000 + Math.round(simTime * 1000),
   emit: async (ev) => {
-    if (ev.type === 'hand') {
+    if (ev.type === 'seats') {
+      seatedState = { ...ev.seated };
+    } else if (ev.type === 'leave') {
+      seatedState[ev.who] = null;
+    } else if (ev.type === 'join') {
+      seatedState[ev.who] = ev.guest;
+    } else if (ev.type === 'hand') {
       handReactionsByBot = new Set();
       foldedInHand = new Set();
       showdownInHand = false;
@@ -181,6 +188,20 @@ const table = createTable({
     for (const r of out) {
       assert.ok(['p1', 'p2', 'p3', 'p4', 'p5'].includes(r.who), `Invalid bot: ${r.who}`);
       assert.ok(REACTIONS[r.key], `Unknown key: ${r.key}`);
+      if (ev.type === 'leave') {
+        assert.equal(r.who, ev.who);
+        assert.equal(r.delay, 0);
+        assert.ok(['gg', 'thanks'].includes(r.key));
+        lastKeyByBot.set(r.who, r.key);
+        continue;
+      }
+      assert.ok(seatedState[r.who] !== null, `Empty chair ${r.who} spoke on ${ev.type}`);
+      if (ev.type === 'join') {
+        assert.equal(r.key, 'hello');
+        assert.ok(r.delay >= 0.4 && r.delay <= 2.5);
+        lastKeyByBot.set(r.who, r.key);
+        continue;
+      }
       assert.ok(r.delay >= 0.4 && r.delay <= 2.5, `Bad delay: ${r.delay}`);
       assert.ok(simTime - lastUnpromptedTime >= 8 - 1e-9, `8s gap violated: ${simTime - lastUnpromptedTime}`);
       assert.equal(handReactionsByBot.has(r.who), false, `Bot ${r.who} reacted twice in one hand`);
@@ -202,7 +223,9 @@ const table = createTable({
     assert.ok(Array.isArray(gout));
     for (const g of gout) {
       assert.ok(['p1', 'p2', 'p3', 'p4', 'p5'].includes(g.from), `Invalid gift from: ${g.from}`);
+      assert.ok(seatedState[g.from] !== null, `Empty chair ${g.from} gave gift`);
       assert.ok(['you', 'p1', 'p2', 'p3', 'p4', 'p5'].includes(g.to), `Invalid gift to: ${g.to}`);
+      assert.ok(g.to === 'you' || seatedState[g.to] !== null, `Empty chair ${g.to} received gift`);
       assert.notEqual(g.from, g.to, 'Gift from and to must differ');
       assert.ok(GIFTS[g.key], `Unknown gift key: ${g.key}`);
       assert.ok(g.delay >= 0.4 && g.delay <= 3, `Bad gift delay: ${g.delay}`);
@@ -444,5 +467,52 @@ for (let i = 0; i < 400; i += 1) {
   }
 }
 assert.ok(answeredCount >= 70 && answeredCount <= 130, `Expected ~25% answered rate, got ${answeredCount}/400`);
+
+// 9. Empty chairs never speak, give, receive, or answer; join greetings & leave farewells
+const dynChat = new BotChat({ random: mulberry32(0x7e57) });
+const dynGifts = new BotGifts({ random: mulberry32(0x7e57) });
+const seatMap = { p1: 'grandma', p2: 'student', p3: 'marek', p4: null, p5: null };
+dynChat.on({ type: 'seats', seated: seatMap });
+dynGifts.on({ type: 'seats', seated: seatMap });
+
+assert.deepEqual(dynChat.gifted('you', 'p4', 'coffee'), []);
+assert.deepEqual(dynChat.gifted('p4', 'p1', 'coffee'), []);
+assert.deepEqual(dynGifts.answered('you', 'p5', 'coffee'), []);
+
+// Leave -> farewell with delay 0, then silent
+const leaveEv = { type: 'leave', who: 'p3', guest: 'marek', reason: 'time', amount: 600 };
+const leaveRes = dynChat.on(leaveEv);
+dynGifts.on(leaveEv);
+assert.equal(leaveRes.length, 1);
+assert.equal(leaveRes[0].who, 'p3');
+assert.equal(leaveRes[0].delay, 0);
+assert.ok(['gg', 'thanks'].includes(leaveRes[0].key));
+assert.deepEqual(dynChat.gifted('you', 'p3', 'coffee'), []);
+assert.deepEqual(dynGifts.answered('you', 'p3', 'coffee'), []);
+
+// Join greeting rates (~90% newcomer, ~60% responder)
+let newcomerHellos = 0;
+let responderHellos = 0;
+for (let i = 0; i < 200; i += 1) {
+  dynChat.on({ type: 'seats', seated: { p1: 'grandma', p2: 'student', p3: 'marek', p4: null, p5: null } });
+  const j = dynChat.on({ type: 'join', who: 'p4', guest: 'red', amount: 500 });
+  for (const r of j) {
+    assert.ok(['p1', 'p2', 'p3', 'p4'].includes(r.who), `Empty chair spoke on join: ${r.who}`);
+    assert.equal(r.key, 'hello');
+    if (r.who === 'p4') newcomerHellos += 1;
+    else responderHellos += 1;
+  }
+}
+assert.ok(newcomerHellos >= 160 && newcomerHellos <= 198, `Expected ~90% newcomer hello, got ${newcomerHellos}/200`);
+assert.ok(responderHellos >= 90 && responderHellos <= 150, `Expected ~60% responder hello, got ${responderHellos}/200`);
+
+// sit() / leave() explicit methods also work
+dynChat.leave('p1');
+dynGifts.leave('p1');
+assert.deepEqual(dynChat.gifted('you', 'p1', 'coffee'), []);
+assert.deepEqual(dynGifts.answered('you', 'p1', 'coffee'), []);
+dynChat.sit('p1');
+dynGifts.sit('p1');
+assert.equal(dynChat.gifted('you', 'p1', 'coffee').length, 1);
 
 process.stdout.write(`social.check.mjs PASSED: hands=${totalHands}, unprompted=${totalUnprompted} (${perHand.toFixed(2)}/hand), foldedReactions=${foldedBotReactions}, botGifts=${totalBotGifts} (${handsPerGift.toFixed(2)} hands/gift), gifts=${JSON.stringify(giftCountsByKey)}\n`);

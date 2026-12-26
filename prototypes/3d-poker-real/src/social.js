@@ -136,12 +136,29 @@ export class BotChat {
     this._lastGlobalKey = null;
     this._lastKeyByBot = new Map();
     this._reactedThisHand = new Set();
+    this._seated = new Set(BOTS);
     this._handHasUnprompted = false;
     this._allInBots = new Set();
     this._showdownBest = null;
     this._lastWinners = [];
     this._turnWho = null;
     this._pot = 0;
+  }
+
+  sit(who) {
+    if (!BOT_SET.has(who)) return;
+    this._seated.add(who);
+    this._reactedThisHand.delete(who);
+    this._allInBots.delete(who);
+  }
+
+  leave(who) {
+    if (!BOT_SET.has(who)) return;
+    this._seated.delete(who);
+    this._reactedThisHand.delete(who);
+    this._allInBots.delete(who);
+    this._lastWinners = this._lastWinners.filter((w) => w !== who);
+    if (this._turnWho === who) this._turnWho = null;
   }
 
   tick(dt) {
@@ -164,7 +181,7 @@ export class BotChat {
   }
 
   _eligibleBots(exclude = null) {
-    return BOTS.filter((b) => b !== exclude && !this._reactedThisHand.has(b));
+    return BOTS.filter((b) => this._seated.has(b) && b !== exclude && !this._reactedThisHand.has(b));
   }
 
   _pickKeyForBot(bot, keys, checkGlobal = true) {
@@ -178,7 +195,7 @@ export class BotChat {
   }
 
   _emitUnprompted(bot, keys) {
-    if (!bot || !BOT_SET.has(bot) || this._reactedThisHand.has(bot)) return [];
+    if (!bot || !this._seated.has(bot) || this._reactedThisHand.has(bot)) return [];
     const key = this._pickKeyForBot(bot, keys, true);
     if (!key) return [];
     this._reactedThisHand.add(bot);
@@ -192,6 +209,48 @@ export class BotChat {
   on(event) {
     if (!event || typeof event !== 'object') return [];
     switch (event.type) {
+      case 'seats': {
+        this._seated.clear();
+        for (const [who, guest] of Object.entries(event.seated || {})) {
+          if (BOT_SET.has(who) && guest) this._seated.add(who);
+        }
+        this._reactedThisHand.clear();
+        this._lastKeyByBot.clear();
+        this._allInBots.clear();
+        this._lastWinners = [];
+        this._turnWho = null;
+        return [];
+      }
+      case 'leave': {
+        const who = event.who;
+        if (!this._seated.has(who)) {
+          this.leave(who);
+          return [];
+        }
+        const key = this._pickKeyForBot(who, ['gg', 'thanks'], false) || 'gg';
+        this.leave(who);
+        this._lastKeyByBot.set(who, key);
+        return [{ who, key, delay: 0 }];
+      }
+      case 'join': {
+        const who = event.who;
+        if (!BOT_SET.has(who)) return [];
+        this.sit(who);
+        const out = [];
+        if (this._roll() < 0.9) {
+          this._lastKeyByBot.set(who, 'hello');
+          out.push({ who, key: 'hello', delay: this._delay(0.4, 1.4) });
+        }
+        if (this._roll() < 0.6) {
+          const others = BOTS.filter((b) => this._seated.has(b) && b !== who && this._lastKeyByBot.get(b) !== 'hello');
+          const responder = this._pick(others);
+          if (responder) {
+            this._lastKeyByBot.set(responder, 'hello');
+            out.push({ who: responder, key: 'hello', delay: this._delay(1.0, 2.4) });
+          }
+        }
+        return out;
+      }
       case 'hand': {
         this._reactedThisHand.clear();
         this._handHasUnprompted = false;
@@ -237,7 +296,7 @@ export class BotChat {
 
         const winSet = new Set(winners);
         const allInLoserSet = new Set(
-          Array.from(this._allInBots).filter((b) => !winSet.has(b) && Number(event.stacks?.[b] ?? 0) === 0)
+          Array.from(this._allInBots).filter((b) => this._seated.has(b) && !winSet.has(b) && Number(event.stacks?.[b] ?? 0) === 0)
         );
         const allInLosers = Array.from(allInLoserSet).filter((b) => !this._reactedThisHand.has(b));
         if (allInLosers.length > 0 && this._roll() < 0.9) {
@@ -249,7 +308,7 @@ export class BotChat {
         const chance = isBigPot ? 0.9 : 0.6;
         if (this._roll() >= chance) return [];
 
-        const botWinners = winners.filter((w) => BOT_SET.has(w) && !this._reactedThisHand.has(w));
+        const botWinners = winners.filter((w) => this._seated.has(w) && !this._reactedThisHand.has(w));
         const otherBots = this._eligibleBots().filter((b) => !winSet.has(b) && !allInLoserSet.has(b));
 
         if (botWinners.length > 0 && (otherBots.length === 0 || this._roll() < 0.45)) {
@@ -279,7 +338,7 @@ export class BotChat {
     if (!from || BOT_SET.has(from) || !REACTIONS[key]) return [];
 
     const addReply = (out, bot, keys, minDelay, maxDelay) => {
-      if (!bot || !BOT_SET.has(bot) || this._reactedThisHand.has(bot)) return false;
+      if (!bot || !this._seated.has(bot) || this._reactedThisHand.has(bot)) return false;
       const chosen = this._pickKeyForBot(bot, keys, false);
       if (!chosen) return false;
       this._reactedThisHand.add(bot);
@@ -290,12 +349,12 @@ export class BotChat {
 
     const out = [];
     if (key === 'nice_hand' || key === 'well_played') {
-      const botWinner = this._pick(this._lastWinners.filter((w) => BOT_SET.has(w) && !this._reactedThisHand.has(w)));
+      const botWinner = this._pick(this._lastWinners.filter((w) => this._seated.has(w) && !this._reactedThisHand.has(w)));
       if (botWinner && this._roll() < 0.85) addReply(out, botWinner, ['thanks'], 0.4, 1.8);
       return out;
     }
     if (key === 'hurry_up') {
-      if (BOT_SET.has(this._turnWho) && this._roll() < 0.85) addReply(out, this._turnWho, ['thinking'], 0.4, 1.5);
+      if (this._seated.has(this._turnWho) && this._roll() < 0.85) addReply(out, this._turnWho, ['thinking'], 0.4, 1.5);
       return out;
     }
 
@@ -325,7 +384,8 @@ export class BotChat {
   }
 
   gifted(from, to, key) {
-    if (!to || !BOT_SET.has(to) || !GIFTS[key] || from === to) return [];
+    if (!to || !this._seated.has(to) || !GIFTS[key] || from === to) return [];
+    if (from !== 'you' && !this._seated.has(from)) return [];
     if (from !== 'you' && this._roll() >= 0.5) return [];
 
     const primary = (key === 'beer' || key === 'whisky') ? 'cheers' : 'thanks';
@@ -348,7 +408,20 @@ export class BotGifts {
     this._lastGiftAt = -MIN_GIFT_GAP;
     this._handsSinceGift = 2;
     this._giftedThisHand = false;
+    this._seated = new Set(BOTS);
     this._allInPlayers = new Set();
+  }
+
+  sit(who) {
+    if (!BOT_SET.has(who)) return;
+    this._seated.add(who);
+    this._allInPlayers.delete(who);
+  }
+
+  leave(who) {
+    if (!BOT_SET.has(who)) return;
+    this._seated.delete(who);
+    this._allInPlayers.delete(who);
   }
 
   tick(dt) {
@@ -382,6 +455,22 @@ export class BotGifts {
   on(event) {
     if (!event || typeof event !== 'object') return [];
     switch (event.type) {
+      case 'seats': {
+        this._seated.clear();
+        for (const [who, guest] of Object.entries(event.seated || {})) {
+          if (BOT_SET.has(who) && guest) this._seated.add(who);
+        }
+        this._allInPlayers.clear();
+        return [];
+      }
+      case 'leave': {
+        this.leave(event.who);
+        return [];
+      }
+      case 'join': {
+        this.sit(event.who);
+        return [];
+      }
       case 'hand': {
         this._handsSinceGift += 1;
         this._giftedThisHand = false;
@@ -389,7 +478,9 @@ export class BotGifts {
         return [];
       }
       case 'action': {
-        if (event.allIn && event.who) this._allInPlayers.add(event.who);
+        if (event.allIn && event.who && (event.who === 'you' || this._seated.has(event.who))) {
+          this._allInPlayers.add(event.who);
+        }
         return [];
       }
       case 'award': {
@@ -398,10 +489,12 @@ export class BotGifts {
         }
         if (this._roll() >= 0.38) return [];
 
-        const winners = Array.isArray(event.winners) ? event.winners : [];
+        const winners = Array.isArray(event.winners)
+          ? event.winners.filter((p) => p === 'you' || this._seated.has(p))
+          : [];
         const winSet = new Set(winners);
         const allInLosers = Array.from(this._allInPlayers).filter(
-          (p) => !winSet.has(p) && Number(event.stacks?.[p] ?? 0) === 0
+          (p) => (p === 'you' || this._seated.has(p)) && !winSet.has(p) && Number(event.stacks?.[p] ?? 0) === 0
         );
 
         let to = null;
@@ -412,7 +505,7 @@ export class BotGifts {
         }
         if (!to) return [];
 
-        const from = this._pick(BOTS.filter((b) => b !== to));
+        const from = this._pick(BOTS.filter((b) => this._seated.has(b) && b !== to));
         if (!from) return [];
 
         const key = this._pickWeightedGift();
@@ -427,7 +520,7 @@ export class BotGifts {
   }
 
   answered(from, to, key) {
-    if (from !== 'you' || !BOT_SET.has(to) || !GIFTS[key]) return [];
+    if (from !== 'you' || !this._seated.has(to) || !GIFTS[key]) return [];
     if (this._roll() >= 0.25) return [];
     const options = RETURN_GIFTS[key] || ['coffee'];
     const backKey = this._pick(options);

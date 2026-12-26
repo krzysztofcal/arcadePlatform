@@ -1,8 +1,10 @@
 import { REACTIONS, COOLDOWN, BUBBLE, GIFTS, GIFT_COOLDOWN, GIFTS_SHOWN, PURSE } from './social.js';
+import { GUESTS } from './visits.js';
 
 export const NAMES = { p1: 'Halina', p2: 'Leon', p3: 'Marek', p4: 'Ruta', p5: 'Kai' };
 
 const OPPONENTS = ['p1', 'p2', 'p3', 'p4', 'p5'];
+const DEFAULT_GUESTS = { p1: 'grandma', p2: 'student', p3: 'marek', p4: 'red', p5: 'young' };
 const ALL_SEATS = ['you', ...OPPONENTS];
 
 const COPY = {
@@ -33,6 +35,9 @@ const COPY = {
     send: 'Wyślij',
     giftFor: (who) => `Prezent dla: ${who}`,
     giftLine: (from, to, emoji, name) => `${from} → ${to}: ${emoji} ${name}`,
+    left: (who, amount) => `${who} odchodzi od stołu: ${amount}`,
+    leftBust: (who) => `${who} odchodzi bez żetonów`,
+    joined: (who, amount) => `${who} siada do stołu: ${amount}`,
     timedOut: (act) => `Czas minął: ${act}`,
     hands: {
       HIGH_CARD: 'wysoka karta',
@@ -74,6 +79,9 @@ const COPY = {
     send: 'Send',
     giftFor: (who) => `Gift for: ${who}`,
     giftLine: (from, to, emoji, name) => `${from} → ${to}: ${emoji} ${name}`,
+    left: (who, amount) => `${who} leaves the table: ${amount}`,
+    leftBust: (who) => `${who} leaves with no chips`,
+    joined: (who, amount) => `${who} sits down: ${amount}`,
     timedOut: (act) => `Time is up: ${act}`,
     hands: {
       HIGH_CARD: 'high card',
@@ -173,6 +181,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     platesLayer.append(plateEl, bubbleEl);
     opponentMap.set(id, {
       plate: plateEl,
+      nameEl,
       dealer: dealerEl,
       stack: stackEl,
       action: actionEl,
@@ -185,6 +194,9 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
       bubbleEmoji,
       bubbleText,
       bubbleActive: false,
+      guest: DEFAULT_GUESTS[id] || null,
+      name: NAMES[id] || id,
+      seated: true,
       folded: false,
       allIn: false,
       lastAction: '',
@@ -380,7 +392,9 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   };
 
   function actorLabel(who) {
-    return who === 'you' ? locale.you : (NAMES[who] || who);
+    if (who === 'you') return locale.you;
+    const entry = opponentMap.get(who);
+    return entry?.name || NAMES[who] || who;
   }
 
   function translateHand(name) {
@@ -662,10 +676,82 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     rowEl.hidden = list.length === 0;
   }
 
+  function clearSeatGifts(who) {
+    if (who === 'you') {
+      selfGifts.length = 0;
+      renderGiftRow(selfGiftsRow, selfGifts);
+      return;
+    }
+    const entry = opponentMap.get(who);
+    if (!entry) return;
+    entry.gifts.length = 0;
+    renderGiftRow(entry.giftsRow, entry.gifts);
+    if (entry.bubbleActive) positionOpponentBubble(entry);
+  }
+
+  function clearSeatBubble(who) {
+    const prevTimer = bubbleTimers.get(who);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      bubbleTimers.delete(who);
+    }
+    if (who === 'you') {
+      selfBubble.hidden = true;
+      return;
+    }
+    const entry = opponentMap.get(who);
+    if (!entry) return;
+    entry.bubbleActive = false;
+    entry.bubble.hidden = true;
+  }
+
+  function clearClock() {
+    if (clockUi.who === null) return;
+    hideClockTarget(clockUi.who);
+    ownClockWrap.hidden = true;
+    ownClockWrap.classList.remove('is-warn');
+    clockUi.who = null;
+    clockUi.sec = -1;
+    clockUi.scale = -1;
+    clockUi.hue = -1;
+    clockUi.warn = false;
+  }
+
+  function setSeatGuest(id, guest) {
+    const entry = opponentMap.get(id);
+    if (!entry) return;
+    entry.guest = guest || null;
+    entry.seated = Boolean(entry.guest);
+    const label = entry.seated ? (GUESTS[entry.guest]?.name || entry.guest) : '';
+    entry.name = label;
+    entry.nameEl.textContent = label;
+    entry.plate.setAttribute('aria-label', entry.seated ? locale.giftFor(label) : '');
+    entry.plate.tabIndex = entry.seated ? 0 : -1;
+    const tBtn = targetBtns.get(id);
+    if (tBtn) {
+      tBtn.textContent = label;
+      tBtn.hidden = !entry.seated;
+    }
+    if (!entry.seated) {
+      entry.visible = false;
+      entry.plate.hidden = true;
+      clearSeatGifts(id);
+      clearSeatBubble(id);
+      if (clockUi.who === id) clearClock();
+      if (selectedTarget === id) selectedTarget = null;
+      if (lastRecipient === id) lastRecipient = null;
+    }
+  }
+
   function syncGiftShop() {
     giftPurseEl.textContent = locale.purse(purseAmount);
+    if (selectedTarget && !opponentMap.get(selectedTarget)?.seated) {
+      selectedTarget = null;
+    }
     for (const [id, btn] of targetBtns.entries()) {
-      btn.setAttribute('aria-pressed', String(selectedTarget === id));
+      const seated = Boolean(opponentMap.get(id)?.seated);
+      btn.hidden = !seated;
+      btn.setAttribute('aria-pressed', String(seated && selectedTarget === id));
     }
     if (selectedGift && (!GIFTS[selectedGift] || purseAmount < GIFTS[selectedGift].price)) {
       selectedGift = null;
@@ -696,10 +782,10 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   function openGiftPanel(recipientId = null) {
     closePanel();
     selectedGift = null;
-    if (recipientId && opponentMap.has(recipientId)) {
+    if (recipientId && opponentMap.get(recipientId)?.seated) {
       selectedTarget = recipientId;
       lastRecipient = recipientId;
-    } else if (!selectedTarget && lastRecipient && opponentMap.has(lastRecipient)) {
+    } else if (!selectedTarget && lastRecipient && opponentMap.get(lastRecipient)?.seated) {
       selectedTarget = lastRecipient;
     }
     giftPanelOpen = true;
@@ -826,6 +912,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   function handlePlateClick(e) {
     const plate = e.target.closest('.hud6-plate[data-seat]');
     if (!plate || giftBtn.disabled) return;
+    if (!opponentMap.get(plate.dataset.seat)?.seated) return;
     openGiftPanel(plate.dataset.seat);
   }
 
@@ -833,6 +920,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     if (e.key !== 'Enter' && e.key !== ' ') return;
     const plate = e.target.closest('.hud6-plate[data-seat]');
     if (!plate || giftBtn.disabled) return;
+    if (!opponentMap.get(plate.dataset.seat)?.seated) return;
     e.preventDefault();
     openGiftPanel(plate.dataset.seat);
   }
@@ -884,7 +972,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     plate(id, x, y, visible) {
       const entry = opponentMap.get(id);
       if (!entry) return;
-      const show = Boolean(visible) && Number.isFinite(x) && Number.isFinite(y);
+      const show = entry.seated && Boolean(visible) && Number.isFinite(x) && Number.isFinite(y);
       const visChanged = entry.visible !== show;
       if (visChanged) {
         entry.visible = show;
@@ -910,6 +998,40 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     handle(event) {
       if (!event || typeof event !== 'object') return;
       switch (event.type) {
+        case 'seats': {
+          for (const id of OPPONENTS) {
+            setSeatGuest(id, event.seated?.[id] || null);
+          }
+          syncGiftShop();
+          break;
+        }
+        case 'leave': {
+          const leavingName = (event.guest && GUESTS[event.guest]?.name) || actorLabel(event.who);
+          setSeatGuest(event.who, null);
+          if (event.stacks) state.stacks = { ...event.stacks };
+          renderStacksAndBets();
+          syncGiftShop();
+          setMessage(event.reason === 'bust'
+            ? locale.leftBust(leavingName)
+            : locale.left(leavingName, Number(event.amount ?? 0)));
+          break;
+        }
+        case 'join': {
+          setSeatGuest(event.who, event.guest);
+          const entry = opponentMap.get(event.who);
+          if (entry) {
+            entry.folded = false;
+            entry.allIn = false;
+            entry.lastAction = '';
+            entry.dealer.hidden = true;
+            entry.plate.classList.remove('is-folded', 'is-turn', 'is-thinking', 'is-winner');
+          }
+          if (event.stacks) state.stacks = { ...event.stacks };
+          renderStacksAndBets();
+          syncGiftShop();
+          setMessage(locale.joined(GUESTS[event.guest]?.name || actorLabel(event.who), Number(event.amount ?? 500)));
+          break;
+        }
         case 'rebuy': {
           state.stacks = { ...event.stacks };
           renderStacksAndBets();
@@ -1081,21 +1203,17 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
 
     setClock(clockState) {
       if (!clockState || !clockState.who) {
-        if (clockUi.who === null) return;
-        hideClockTarget(clockUi.who);
-        ownClockWrap.hidden = true;
-        ownClockWrap.classList.remove('is-warn');
-        clockUi.who = null;
-        clockUi.sec = -1;
-        clockUi.scale = -1;
-        clockUi.hue = -1;
-        clockUi.warn = false;
+        clearClock();
         return;
       }
       const who = clockState.who;
+      if (who !== 'you' && !opponentMap.get(who)?.seated) {
+        clearClock();
+        return;
+      }
       const target = getClockTarget(who);
       if (!target) {
-        if (clockUi.who !== null) this.setClock(null);
+        clearClock();
         return;
       }
       const ratio = Math.max(0, Math.min(1, Number(clockState.ratio ?? 0)));
@@ -1158,7 +1276,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
       }
 
       const entry = opponentMap.get(who);
-      if (!entry) return;
+      if (!entry || !entry.seated) return;
       entry.bubbleEmoji.textContent = item.emoji;
       entry.bubbleText.textContent = text;
       entry.bubbleActive = true;
@@ -1185,6 +1303,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     showGift(from, to, key) {
       const gift = GIFTS[key];
       if (!gift) return;
+      if (to !== 'you' && !opponentMap.get(to)?.seated) return;
       setMessage(locale.giftLine(actorLabel(from), actorLabel(to), gift.emoji, gift[langKey]));
       if (to === 'you') {
         selfGifts.unshift(gift.emoji);
@@ -1202,23 +1321,14 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
 
     clearGifts(who) {
       if (!who || who === 'you') {
-        selfGifts.length = 0;
-        renderGiftRow(selfGiftsRow, selfGifts);
+        clearSeatGifts('you');
         if (who === 'you') return;
       }
       if (who) {
-        const entry = opponentMap.get(who);
-        if (!entry) return;
-        entry.gifts.length = 0;
-        renderGiftRow(entry.giftsRow, entry.gifts);
-        if (entry.bubbleActive) positionOpponentBubble(entry);
+        clearSeatGifts(who);
         return;
       }
-      for (const entry of opponentMap.values()) {
-        entry.gifts.length = 0;
-        renderGiftRow(entry.giftsRow, entry.gifts);
-        if (entry.bubbleActive) positionOpponentBubble(entry);
-      }
+      for (const id of OPPONENTS) clearSeatGifts(id);
     },
 
     destroy() {
