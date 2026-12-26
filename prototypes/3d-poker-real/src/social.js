@@ -2,6 +2,18 @@ export const TURN_SECONDS = 20;
 export const WARN_SECONDS = 5;
 export const COOLDOWN = 4;
 export const BUBBLE = 3.5;
+export const GIFT_COOLDOWN = 3;
+export const GIFTS_SHOWN = 3;
+export const PURSE = 5000;
+
+export const GIFTS = {
+  coffee: { emoji: '☕', price: 10, pl: 'Kawa', en: 'Coffee' },
+  beer: { emoji: '🍺', price: 25, pl: 'Piwo', en: 'Beer' },
+  whisky: { emoji: '🥃', price: 50, pl: 'Whisky', en: 'Whisky' },
+  pizza: { emoji: '🍕', price: 100, pl: 'Pizza', en: 'Pizza' },
+  cake: { emoji: '🎂', price: 250, pl: 'Tort', en: 'Cake' },
+  diamond: { emoji: '💎', price: 1000, pl: 'Diament', en: 'Diamond' }
+};
 
 export const REACTIONS = {
   hello: { emoji: '👋', pl: 'Cześć', en: 'Hello', human: true },
@@ -33,6 +45,40 @@ const BOT_SET = new Set(BOTS);
 const ALL_IN_LOSS_KEYS = ['all_in_oh_no', 'all_in_that_hurts', 'all_in_no_way', 'all_in_come_on'];
 const MIN_UNPROMPTED_GAP = 8;
 const BIG_POT = 80;
+const MIN_GIFT_GAP = 60;
+const GIFT_WEIGHTS = [
+  ['coffee', 0.42],
+  ['beer', 0.28],
+  ['whisky', 0.16],
+  ['pizza', 0.09],
+  ['cake', 0.04],
+  ['diamond', 0.01]
+];
+const RETURN_GIFTS = {
+  coffee: ['coffee', 'beer'],
+  beer: ['coffee', 'beer', 'whisky'],
+  whisky: ['beer', 'whisky', 'pizza'],
+  pizza: ['whisky', 'pizza'],
+  cake: ['pizza', 'cake'],
+  diamond: ['cake', 'cake', 'cake', 'diamond']
+};
+
+export class Purse {
+  constructor(amount = PURSE) {
+    this.amount = Number.isFinite(amount) && amount >= 0 ? Math.floor(amount) : 0;
+  }
+
+  canBuy(key) {
+    const gift = GIFTS[key];
+    return Boolean(gift && this.amount >= gift.price);
+  }
+
+  buy(key) {
+    if (!this.canBuy(key)) return false;
+    this.amount -= GIFTS[key].price;
+    return true;
+  }
+}
 
 export class TurnClock {
   constructor() {
@@ -276,5 +322,116 @@ export class BotChat {
       addReply(out, bot, choices, minD, maxD);
     }
     return out;
+  }
+
+  gifted(from, to, key) {
+    if (!to || !BOT_SET.has(to) || !GIFTS[key] || from === to) return [];
+    if (from !== 'you' && this._roll() >= 0.5) return [];
+
+    const primary = (key === 'beer' || key === 'whisky') ? 'cheers' : 'thanks';
+    const fallbacks = key === 'diamond'
+      ? ['wow', 'haha']
+      : (primary === 'cheers' ? ['thanks', 'haha'] : ['haha', 'cheers']);
+    const prev = this._lastKeyByBot.get(to);
+    const chosen = prev !== primary ? primary : this._pick(fallbacks.filter((k) => k !== prev));
+    if (!chosen) return [];
+
+    this._lastKeyByBot.set(to, chosen);
+    return [{ who: to, key: chosen, delay: this._delay(0.6, 1.6) }];
+  }
+}
+
+export class BotGifts {
+  constructor({ random = Math.random } = {}) {
+    this._rand = typeof random === 'function' ? random : Math.random;
+    this._time = 0;
+    this._lastGiftAt = -MIN_GIFT_GAP;
+    this._handsSinceGift = 2;
+    this._giftedThisHand = false;
+    this._allInPlayers = new Set();
+  }
+
+  tick(dt) {
+    if (Number.isFinite(dt) && dt > 0) this._time += dt;
+  }
+
+  _roll() {
+    const v = Number(this._rand());
+    if (!Number.isFinite(v)) return 0;
+    return Math.max(0, Math.min(0.999999, v));
+  }
+
+  _delay(min, max) {
+    return Math.round((min + this._roll() * (max - min)) * 100) / 100;
+  }
+
+  _pick(list) {
+    if (!list || list.length === 0) return null;
+    return list[Math.floor(this._roll() * list.length)];
+  }
+
+  _pickWeightedGift() {
+    let r = this._roll();
+    for (const [key, w] of GIFT_WEIGHTS) {
+      if (r < w) return key;
+      r -= w;
+    }
+    return 'coffee';
+  }
+
+  on(event) {
+    if (!event || typeof event !== 'object') return [];
+    switch (event.type) {
+      case 'hand': {
+        this._handsSinceGift += 1;
+        this._giftedThisHand = false;
+        this._allInPlayers.clear();
+        return [];
+      }
+      case 'action': {
+        if (event.allIn && event.who) this._allInPlayers.add(event.who);
+        return [];
+      }
+      case 'award': {
+        if (this._giftedThisHand || this._handsSinceGift < 3 || this._time - this._lastGiftAt < MIN_GIFT_GAP) {
+          return [];
+        }
+        if (this._roll() >= 0.38) return [];
+
+        const winners = Array.isArray(event.winners) ? event.winners : [];
+        const winSet = new Set(winners);
+        const allInLosers = Array.from(this._allInPlayers).filter(
+          (p) => !winSet.has(p) && Number(event.stacks?.[p] ?? 0) === 0
+        );
+
+        let to = null;
+        if (allInLosers.length > 0 && (winners.length === 0 || this._roll() < 0.45)) {
+          to = this._pick(allInLosers);
+        } else if (winners.length > 0) {
+          to = this._pick(winners);
+        }
+        if (!to) return [];
+
+        const from = this._pick(BOTS.filter((b) => b !== to));
+        if (!from) return [];
+
+        const key = this._pickWeightedGift();
+        this._giftedThisHand = true;
+        this._handsSinceGift = 0;
+        this._lastGiftAt = this._time;
+        return [{ from, to, key, delay: this._delay(0.8, 2.4) }];
+      }
+      default:
+        return [];
+    }
+  }
+
+  answered(from, to, key) {
+    if (from !== 'you' || !BOT_SET.has(to) || !GIFTS[key]) return [];
+    if (this._roll() >= 0.25) return [];
+    const options = RETURN_GIFTS[key] || ['coffee'];
+    const backKey = this._pick(options);
+    if (!backKey) return [];
+    return [{ from: to, to: from, key: backKey, delay: this._delay(4, 8) }];
   }
 }

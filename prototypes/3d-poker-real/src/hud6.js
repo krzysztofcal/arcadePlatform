@@ -1,4 +1,4 @@
-import { REACTIONS, COOLDOWN, BUBBLE } from './social.js';
+import { REACTIONS, COOLDOWN, BUBBLE, GIFTS, GIFT_COOLDOWN, GIFTS_SHOWN, PURSE } from './social.js';
 
 export const NAMES = { p1: 'Halina', p2: 'Leon', p3: 'Marek', p4: 'Ruta', p5: 'Kai' };
 
@@ -27,6 +27,12 @@ const COPY = {
     amountAria: 'Kwota zakładu',
     hudAria: 'Interfejs gry',
     reactionsAria: 'Reakcje',
+    giftsAria: 'Sklep z prezentami',
+    purse: (n) => `Portfel na niby: ${n} CH`,
+    recipient: 'Odbiorca',
+    send: 'Wyślij',
+    giftFor: (who) => `Prezent dla: ${who}`,
+    giftLine: (from, to, emoji, name) => `${from} → ${to}: ${emoji} ${name}`,
     timedOut: (act) => `Czas minął: ${act}`,
     hands: {
       HIGH_CARD: 'wysoka karta',
@@ -62,6 +68,12 @@ const COPY = {
     amountAria: 'Bet amount',
     hudAria: 'Game HUD',
     reactionsAria: 'Reactions',
+    giftsAria: 'Gift Shop',
+    purse: (n) => `Pretend purse: ${n} CH`,
+    recipient: 'Recipient',
+    send: 'Send',
+    giftFor: (who) => `Gift for: ${who}`,
+    giftLine: (from, to, emoji, name) => `${from} → ${to}: ${emoji} ${name}`,
     timedOut: (act) => `Time is up: ${act}`,
     hands: {
       HIGH_CARD: 'high card',
@@ -115,7 +127,7 @@ function makeCardNode(code) {
   return card;
 }
 
-export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) {
+export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift } = {}) {
   const locale = lang === 'en' ? COPY.en : COPY.pl;
   const langKey = lang === 'en' ? 'en' : 'pl';
 
@@ -128,6 +140,9 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
   for (const id of OPPONENTS) {
     const plateEl = el('div', 'duel-plate hud6-plate');
     plateEl.dataset.seat = id;
+    plateEl.setAttribute('role', 'button');
+    plateEl.tabIndex = 0;
+    plateEl.setAttribute('aria-label', locale.giftFor(NAMES[id] || id));
     plateEl.hidden = true;
     const head = el('div', 'duel-plate__head');
     const nameEl = el('span', 'duel-plate__name', NAMES[id] || id);
@@ -145,7 +160,9 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
     clockTrack.hidden = true;
     const clockFill = el('div', 'hud6-clock-fill');
     clockTrack.append(clockFill);
-    plateEl.append(head, meta, clockSec, clockTrack);
+    const giftsRow = el('div', 'hud6-gifts hud6-gifts--opp');
+    giftsRow.hidden = true;
+    plateEl.append(head, meta, clockSec, clockTrack, giftsRow);
 
     const bubbleEl = el('div', 'hud6-bubble hud6-bubble--opp');
     bubbleEl.hidden = true;
@@ -162,6 +179,8 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
       clockSec,
       clockTrack,
       clockFill,
+      giftsRow,
+      gifts: [],
       bubble: bubbleEl,
       bubbleEmoji,
       bubbleText,
@@ -219,7 +238,9 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
   selfClockTrack.hidden = true;
   const selfClockFill = el('div', 'hud6-clock-fill');
   selfClockTrack.append(selfClockFill);
-  selfPlate.append(selfHead, selfMeta, selfClockSec, selfClockTrack);
+  const selfGiftsRow = el('div', 'hud6-gifts hud6-gifts--you');
+  selfGiftsRow.hidden = true;
+  selfPlate.append(selfHead, selfMeta, selfClockSec, selfClockTrack, selfGiftsRow);
 
   const selfBubble = el('div', 'hud6-bubble hud6-bubble--you');
   selfBubble.hidden = true;
@@ -237,6 +258,15 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
   reactCd.hidden = true;
   reactBtn.append(reactIcon, reactCd);
 
+  const giftBtn = el('button', 'hud6-react-btn hud6-gift-btn');
+  giftBtn.type = 'button';
+  giftBtn.setAttribute('aria-label', locale.giftsAria);
+  giftBtn.setAttribute('aria-expanded', 'false');
+  const giftIcon = el('span', 'hud6-react-btn__icon', '🎁');
+  const giftCd = el('span', 'hud6-react-btn__cd');
+  giftCd.hidden = true;
+  giftBtn.append(giftIcon, giftCd);
+
   const reactPanel = el('div', 'hud6-react-panel');
   reactPanel.hidden = true;
   reactPanel.setAttribute('role', 'group');
@@ -252,7 +282,44 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
     reactPanel.append(itemBtn);
   }
 
-  selfArea.append(cardsBtn, selfWrap, reactBtn, reactPanel);
+  const giftPanel = el('div', 'hud6-gift-panel');
+  giftPanel.hidden = true;
+  giftPanel.setAttribute('role', 'group');
+  giftPanel.setAttribute('aria-label', locale.giftsAria);
+  const giftHead = el('div', 'hud6-gift-head');
+  const giftPurseEl = el('span', 'hud6-gift-purse', locale.purse(PURSE));
+  giftHead.append(giftPurseEl);
+  const giftTargetLabel = el('span', 'hud6-gift-label', locale.recipient);
+  const giftTargetsRow = el('div', 'hud6-gift-targets');
+  const targetBtns = new Map();
+  for (const id of OPPONENTS) {
+    const tBtn = el('button', 'hud6-gift-target', NAMES[id] || id);
+    tBtn.type = 'button';
+    tBtn.dataset.target = id;
+    tBtn.setAttribute('aria-pressed', 'false');
+    giftTargetsRow.append(tBtn);
+    targetBtns.set(id, tBtn);
+  }
+  const giftItemsGrid = el('div', 'hud6-gift-grid');
+  const giftItemBtns = new Map();
+  for (const [key, item] of Object.entries(GIFTS)) {
+    const gBtn = el('button', 'hud6-gift-item');
+    gBtn.type = 'button';
+    gBtn.dataset.gift = key;
+    gBtn.setAttribute('aria-pressed', 'false');
+    const gEmoji = el('span', 'hud6-gift-item__emoji', item.emoji);
+    const gName = el('span', 'hud6-gift-item__name', item[langKey]);
+    const gPrice = el('span', 'hud6-gift-item__price', `${item.price} CH`);
+    gBtn.append(gEmoji, gName, gPrice);
+    giftItemsGrid.append(gBtn);
+    giftItemBtns.set(key, gBtn);
+  }
+  const giftSendBtn = el('button', 'hud6-gift-send', locale.send);
+  giftSendBtn.type = 'button';
+  giftSendBtn.disabled = true;
+  giftPanel.append(giftHead, giftTargetLabel, giftTargetsRow, giftItemsGrid, giftSendBtn);
+
+  selfArea.append(cardsBtn, selfWrap, reactBtn, giftBtn, reactPanel, giftPanel);
 
   const controls = el('div', 'duel-controls');
 
@@ -534,9 +601,17 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
 
   const clockUi = { who: null, sec: -1, scale: -1, hue: -1, warn: false };
   const bubbleTimers = new Map();
+  const selfGifts = [];
   let panelOpen = false;
   let cooldownUntil = 0;
   let cooldownTimer = null;
+  let giftPanelOpen = false;
+  let giftCooldownUntil = 0;
+  let giftCooldownTimer = null;
+  let purseAmount = PURSE;
+  let selectedTarget = null;
+  let lastRecipient = null;
+  let selectedGift = null;
 
   function getClockTarget(who) {
     if (who === 'you') {
@@ -575,10 +650,33 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
       by = aboveY;
       entry.bubble.classList.remove('is-below');
     } else {
-      by = Math.min(vh - bh - margin, entry.y + ph / 2 + 8);
+      const giftOffset = entry.gifts.length > 0 ? 20 : 0;
+      by = Math.min(vh - bh - margin, entry.y + ph / 2 + 8 + giftOffset);
       entry.bubble.classList.add('is-below');
     }
     entry.bubble.style.transform = `translate(${Math.round(bx - halfBw)}px, ${Math.round(by)}px)`;
+  }
+
+  function renderGiftRow(rowEl, list) {
+    rowEl.replaceChildren(...list.map((emoji) => el('span', 'hud6-gift-badge', emoji)));
+    rowEl.hidden = list.length === 0;
+  }
+
+  function syncGiftShop() {
+    giftPurseEl.textContent = locale.purse(purseAmount);
+    for (const [id, btn] of targetBtns.entries()) {
+      btn.setAttribute('aria-pressed', String(selectedTarget === id));
+    }
+    if (selectedGift && (!GIFTS[selectedGift] || purseAmount < GIFTS[selectedGift].price)) {
+      selectedGift = null;
+    }
+    for (const [key, btn] of giftItemBtns.entries()) {
+      const affordable = purseAmount >= GIFTS[key].price;
+      btn.disabled = !affordable;
+      btn.setAttribute('aria-pressed', String(selectedGift === key && affordable));
+    }
+    const inCooldown = giftCooldownUntil > Date.now();
+    giftSendBtn.disabled = inCooldown || !selectedTarget || !selectedGift;
   }
 
   function closePanel() {
@@ -586,6 +684,28 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
     panelOpen = false;
     reactPanel.hidden = true;
     reactBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function closeGiftPanel() {
+    if (!giftPanelOpen) return;
+    giftPanelOpen = false;
+    giftPanel.hidden = true;
+    giftBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function openGiftPanel(recipientId = null) {
+    closePanel();
+    selectedGift = null;
+    if (recipientId && opponentMap.has(recipientId)) {
+      selectedTarget = recipientId;
+      lastRecipient = recipientId;
+    } else if (!selectedTarget && lastRecipient && opponentMap.has(lastRecipient)) {
+      selectedTarget = lastRecipient;
+    }
+    giftPanelOpen = true;
+    giftPanel.hidden = false;
+    giftBtn.setAttribute('aria-expanded', 'true');
+    syncGiftShop();
   }
 
   function syncCooldown() {
@@ -616,14 +736,53 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
     cooldownTimer = setInterval(syncCooldown, 200);
   }
 
+  function syncGiftCooldown() {
+    const leftMs = giftCooldownUntil - Date.now();
+    if (leftMs <= 0) {
+      if (giftCooldownTimer) {
+        clearInterval(giftCooldownTimer);
+        giftCooldownTimer = null;
+      }
+      giftCooldownUntil = 0;
+      giftBtn.disabled = false;
+      giftIcon.hidden = false;
+      giftCd.hidden = true;
+      giftCd.textContent = '';
+      if (giftPanelOpen) syncGiftShop();
+      return;
+    }
+    const sec = String(Math.ceil(leftMs / 1000));
+    if (giftCd.textContent !== sec) giftCd.textContent = sec;
+  }
+
+  function startGiftCooldown() {
+    giftCooldownUntil = Date.now() + GIFT_COOLDOWN * 1000;
+    giftBtn.disabled = true;
+    giftIcon.hidden = true;
+    giftCd.hidden = false;
+    giftCd.textContent = String(GIFT_COOLDOWN);
+    if (giftCooldownTimer) clearInterval(giftCooldownTimer);
+    giftCooldownTimer = setInterval(syncGiftCooldown, 200);
+  }
+
   function handleReactToggle() {
     if (reactBtn.disabled) return;
     if (panelOpen) {
       closePanel();
     } else {
+      closeGiftPanel();
       panelOpen = true;
       reactPanel.hidden = false;
       reactBtn.setAttribute('aria-expanded', 'true');
+    }
+  }
+
+  function handleGiftToggle() {
+    if (giftBtn.disabled) return;
+    if (giftPanelOpen) {
+      closeGiftPanel();
+    } else {
+      openGiftPanel(lastRecipient);
     }
   }
 
@@ -636,16 +795,65 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
     if (typeof onReact === 'function') onReact(key);
   }
 
+  function handleGiftPanelClick(e) {
+    const targetBtn = e.target.closest('[data-target]');
+    if (targetBtn) {
+      selectedTarget = targetBtn.dataset.target;
+      lastRecipient = selectedTarget;
+      syncGiftShop();
+      return;
+    }
+    const giftItemBtn = e.target.closest('[data-gift]');
+    if (giftItemBtn && !giftItemBtn.disabled) {
+      const key = giftItemBtn.dataset.gift;
+      selectedGift = selectedGift === key ? null : key;
+      syncGiftShop();
+    }
+  }
+
+  function handleGiftSend() {
+    if (!selectedTarget || !selectedGift) return;
+    if (purseAmount < GIFTS[selectedGift]?.price || giftCooldownUntil > Date.now()) return;
+    const to = selectedTarget;
+    const key = selectedGift;
+    lastRecipient = to;
+    selectedGift = null;
+    closeGiftPanel();
+    startGiftCooldown();
+    if (typeof onGift === 'function') onGift(to, key);
+  }
+
+  function handlePlateClick(e) {
+    const plate = e.target.closest('.hud6-plate[data-seat]');
+    if (!plate || giftBtn.disabled) return;
+    openGiftPanel(plate.dataset.seat);
+  }
+
+  function handlePlateKeydown(e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const plate = e.target.closest('.hud6-plate[data-seat]');
+    if (!plate || giftBtn.disabled) return;
+    e.preventDefault();
+    openGiftPanel(plate.dataset.seat);
+  }
+
   function handleDocKeydown(e) {
-    if (e.key === 'Escape' && panelOpen) {
+    if (e.key !== 'Escape') return;
+    if (panelOpen) {
       closePanel();
       reactBtn.focus();
+    } else if (giftPanelOpen) {
+      closeGiftPanel();
+      giftBtn.focus();
     }
   }
 
   function handleDocPointerdown(e) {
     if (panelOpen && !reactPanel.contains(e.target) && !reactBtn.contains(e.target)) {
       closePanel();
+    }
+    if (giftPanelOpen && !giftPanel.contains(e.target) && !giftBtn.contains(e.target) && !e.target.closest('.hud6-plate[data-seat]')) {
+      closeGiftPanel();
     }
   }
 
@@ -660,7 +868,12 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
   chipPot.addEventListener('click', onPotClick);
   chipAllIn.addEventListener('click', onAllInClick);
   reactBtn.addEventListener('click', handleReactToggle);
+  giftBtn.addEventListener('click', handleGiftToggle);
   reactPanel.addEventListener('click', handlePanelClick);
+  giftPanel.addEventListener('click', handleGiftPanelClick);
+  giftSendBtn.addEventListener('click', handleGiftSend);
+  platesLayer.addEventListener('click', handlePlateClick);
+  platesLayer.addEventListener('keydown', handlePlateKeydown);
   document.addEventListener('keydown', handleDocKeydown);
   document.addEventListener('pointerdown', handleDocPointerdown);
 
@@ -963,6 +1176,51 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
       setMessage(locale.timedOut(label));
     },
 
+    setPurse(amount) {
+      const n = Number(amount);
+      purseAmount = Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+      syncGiftShop();
+    },
+
+    showGift(from, to, key) {
+      const gift = GIFTS[key];
+      if (!gift) return;
+      setMessage(locale.giftLine(actorLabel(from), actorLabel(to), gift.emoji, gift[langKey]));
+      if (to === 'you') {
+        selfGifts.unshift(gift.emoji);
+        if (selfGifts.length > GIFTS_SHOWN) selfGifts.length = GIFTS_SHOWN;
+        renderGiftRow(selfGiftsRow, selfGifts);
+        return;
+      }
+      const entry = opponentMap.get(to);
+      if (!entry) return;
+      entry.gifts.unshift(gift.emoji);
+      if (entry.gifts.length > GIFTS_SHOWN) entry.gifts.length = GIFTS_SHOWN;
+      renderGiftRow(entry.giftsRow, entry.gifts);
+      if (entry.bubbleActive) positionOpponentBubble(entry);
+    },
+
+    clearGifts(who) {
+      if (!who || who === 'you') {
+        selfGifts.length = 0;
+        renderGiftRow(selfGiftsRow, selfGifts);
+        if (who === 'you') return;
+      }
+      if (who) {
+        const entry = opponentMap.get(who);
+        if (!entry) return;
+        entry.gifts.length = 0;
+        renderGiftRow(entry.giftsRow, entry.gifts);
+        if (entry.bubbleActive) positionOpponentBubble(entry);
+        return;
+      }
+      for (const entry of opponentMap.values()) {
+        entry.gifts.length = 0;
+        renderGiftRow(entry.giftsRow, entry.gifts);
+        if (entry.bubbleActive) positionOpponentBubble(entry);
+      }
+    },
+
     destroy() {
       cardsBtn.removeEventListener('click', handlePeek);
       nextBtn.removeEventListener('click', handleNext);
@@ -975,12 +1233,21 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact } = {}) 
       chipPot.removeEventListener('click', onPotClick);
       chipAllIn.removeEventListener('click', onAllInClick);
       reactBtn.removeEventListener('click', handleReactToggle);
+      giftBtn.removeEventListener('click', handleGiftToggle);
       reactPanel.removeEventListener('click', handlePanelClick);
+      giftPanel.removeEventListener('click', handleGiftPanelClick);
+      giftSendBtn.removeEventListener('click', handleGiftSend);
+      platesLayer.removeEventListener('click', handlePlateClick);
+      platesLayer.removeEventListener('keydown', handlePlateKeydown);
       document.removeEventListener('keydown', handleDocKeydown);
       document.removeEventListener('pointerdown', handleDocPointerdown);
       if (cooldownTimer) {
         clearInterval(cooldownTimer);
         cooldownTimer = null;
+      }
+      if (giftCooldownTimer) {
+        clearInterval(giftCooldownTimer);
+        giftCooldownTimer = null;
       }
       for (const t of bubbleTimers.values()) clearTimeout(t);
       bubbleTimers.clear();
