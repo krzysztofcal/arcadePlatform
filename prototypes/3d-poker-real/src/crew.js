@@ -13,6 +13,13 @@ const FIT = { vegas: [1.1, 0.8, 1.1], red: [1.17, 0.84, 1.12], grandma: [1.13, 0
 // which pair of hands a person has, how their skin differs from the scanned hand, and the cuffs: colour, roughness, knitted
 const HANDS = { grandma: ['h_old', [1, 0.96, 0.93], [0x12402a, 0.8, false]], student: ['h_dark', [1, 1, 1], [0xb5832f, 0.85, true, 1.28, 1.25]], marek: ['h_man', [1, 0.95, 0.92], [0x2b2c36, 0.95, true]], red: ['h_lady', [1, 0.97, 0.96], [0x1d1a18, 0.5, false]], young: ['h_man', [1.06, 0.98, 0.92], [0x8ea3b8, 0.9, false]], vegas: ['h_lady', [1, 0.93, 0.86], [0x5b2470, 0.42, false, 0.98]] };
 export const HAND_FILES = ['h_man', 'h_lady', 'h_old', 'h_dark'];
+/** your own camera sits where your neck would be, so the neck is left out */
+function withoutNeck(mesh) {
+  const g = mesh.geometry = mesh.geometry.clone(), k = mesh.skeleton.bones.findIndex((b) => b.name === 'head'), si = g.attributes.skinIndex, sw = g.attributes.skinWeight, idx = [...g.index.array], out = [];
+  const tied = (i) => { let w = 0; for (let c = 0; c < 4; c += 1) if (si.getComponent(i, c) === k) w += sw.getComponent(i, c); return w > 0.12; };
+  for (let i = 0; i < idx.length; i += 3) if (!tied(idx[i]) && !tied(idx[i + 1]) && !tied(idx[i + 2])) out.push(idx[i], idx[i + 1], idx[i + 2]);
+  g.setIndex(out);
+}
 /** cuts the body's own hands off with a clean edge at the wrist, `end` metres along the hand */
 function withoutHands(mesh, end) {
   const g = mesh.geometry, bones = mesh.skeleton.bones.map((b) => b.name), names = Object.keys(g.attributes), sizes = names.map((n) => g.attributes[n].itemSize), idx = g.index.array;
@@ -80,7 +87,7 @@ export function seatEverybody(scene, models, hands) {
       if (!o.isMesh) return;
       const head = Boolean(o.morphTargetInfluences);
       if (!head) withoutHands(o, name === 'student' ? -0.004 : -0.022);
-      if (mine) { if (head) o.visible = false; return; }
+      if (mine) { if (head) o.visible = false; else withoutNeck(o); return; }
       o.castShadow = o.receiveShadow = true;
       for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
       o.material = makeSkin(o.material, head ? [0.3, 0.22, 0.18] : [0.07, 0.06, 0.06]);

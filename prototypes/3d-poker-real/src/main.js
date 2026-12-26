@@ -21,7 +21,7 @@ if (query.get('ui') === '0') document.body.classList.add('ui-off');
 // position, target, field of view (landscape), wide field of view limit (portrait)
 const SHOTS = {
   gracz: { from: [-0.01, 1.33, 0.98], to: [-0.02, 0.91, -0.42], fov: 38, wide: 0.342 },
-  karty: { from: [0, 0.965, 0.7], to: [0, 0.782, 0.41], fov: 25 },
+  karty: { from: [-0.02, 1.08, 0.76], to: [-0.025, 0.815, 0.39], fov: 25 },
   stol: { from: [-0.03, 1.42, 0.6], to: [-0.03, 0.76, -0.05], fov: 42, wide: 0.29 },
   caly: { from: [0, 1.72, 0.56], to: [0, 0.72, -0.34], fov: 66, wide: 0.72 },
   krupierka: { from: [0.16, 1.2, 0.36], to: [0.24, 0.79, -0.28], fov: 34, wide: 0.27 },

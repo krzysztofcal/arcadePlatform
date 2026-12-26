@@ -1,6 +1,6 @@
 import { wait } from './tween.js';
 
-/** The page ?proba=1: two movements again and again, taken from films or made the old way, so that they can be compared. */
+/** The page ?proba=1: the movements again and again, taken from films or made the old way, so that they can be compared. */
 export async function compare({ panel, director, chips, go, tempo }) {
   const state = { what: 'karty', film: true, slow: false }, buttons = [];
   const paint = () => { for (const [b, on] of buttons) b.setAttribute('aria-pressed', String(on())); };
@@ -15,11 +15,12 @@ export async function compare({ panel, director, chips, go, tempo }) {
     panel.append(box);
   };
   const choose = (what, shot) => () => { state.what = what; go(shot); };
-  row(['Krupierka rozdaje', () => state.what === 'karty', choose('karty', 'krupierka')], ['Marek stawia', () => state.what === 'zetony', choose('zetony', 'marek')]);
+  row(['Krupierka rozdaje', () => state.what === 'karty', choose('karty', 'krupierka')], ['Marek: żetony', () => state.what === 'zetony', choose('zetony', 'marek')], ['Marek: karty', () => state.what === 'gra', choose('gra', 'marek')]);
   row(['Ruch z filmu', () => state.film, () => { state.film = director.recorded = true; }], ['Poprzedni', () => !state.film, () => { state.film = director.recorded = false; }], ['Wolniej', () => state.slow, () => { state.slow = !state.slow; tempo(state.slow ? 0.35 : 1); }]);
   paint();
   panel.hidden = false;
   go('krupierka', true);
+  let open = false;
   const rounds = {
     karty: async () => {
       await director.deal(['QS', '9H'], ['p3', 'you']);
@@ -35,7 +36,24 @@ export async function compare({ panel, director, chips, go, tempo }) {
       await director.push('p3', 60, false);
       await wait(1);
       if (state.what === 'zetony') await director.push('p3', 440, true);
+      await wait(1.2);
+      if (state.what === 'zetony') await director.rake('p3', 500);
+      await wait(1.4);
+    },
+    gra: async () => {
+      open = !open;
+      director.folded = new Set();
+      await director.deal(['QS', '9H'], ['p3']);
+      await wait(0.3);
+      await director.peek('p3', 1.6);
+      await wait(0.7);
+      if (state.what === 'gra') await director.play({ type: 'action', who: 'p3', action: 'CHECK' });
+      await wait(1);
+      if (open) await director.show('p3', ['QS', '9H']); else await director.play({ type: 'action', who: 'p3', action: 'FOLD' });
       await wait(1.6);
+      await director.clear();
+      chips.set('bet-p3', 0);
+      await wait(0.8);
     }
   };
   for (;;) await rounds[state.what]();

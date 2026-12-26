@@ -69,7 +69,7 @@ export class Person {
     this.firm = { L: 0, R: 0 };
     const hand = (x, z, ax, az, roll, curl) => ({ at: V(x, 0.78, z), aim: V(ax, 0.77, az), roll, curl, thumb: 8, spread: 0.25, pace: 15, elbow: V(Math.sign(x) * 0.42, 0.7, -0.8) });
     // relaxed hands: fingers close together and softly bent, tips on the felt
-    this.home = home ? home(hand) : { L: hand(0.16, -0.55, 0.1, -0.385, 6, [20, 23, 27, 32]), R: hand(-0.15, -0.555, -0.098, -0.39, -5, [17, 21, 26, 32]) };
+    this.home = home ? home(hand) : { L: hand(0.215, -0.55, 0.17, -0.385, 6, [20, 23, 27, 32]), R: hand(-0.1, -0.56, -0.078, -0.41, -5, [17, 21, 26, 32]) };
     this.hands = { L: this.copy(this.home.L), R: this.copy(this.home.R) };
     this.live = {};
     for (const k of ['L', 'R']) this.live[k] = { ...this.copy(this.home[k]), v: { at: V(0, 0, 0), aim: V(0, 0, 0), elbow: V(0, 0, 0), roll: 0, thumb: 0, spread: 0, curl: [0, 0, 0, 0] } };
@@ -144,7 +144,8 @@ export class Person {
     if (!f) { me.taken = Math.max(0, (me.taken || 0) - dt / 0.3); return false; }
     if (h.token !== f.token) { this.films[side] = null; f.finish(false); return false; }
     const over = f.step(dt), s = f.now(), k = 1 - smooth(f.age / f.blend), was = me.at.clone(), was2 = me.aim.clone();
-    me.at.set(s.at.x, s.at.y + TABLE, s.at.z).addScaledVector(f.offAt, k);
+    this.clock = (this.clock || this.seed) + dt * 0.5;
+    me.at.set(s.at.x + noise(this.clock, 5) * 0.0012, s.at.y + TABLE + noise(this.clock, 8) * 0.0008, s.at.z + noise(this.clock, 2) * 0.0012).addScaledVector(f.offAt, k);
     me.turn = Q().slerp(f.offTurn, k).multiply(s.turn);
     me.digits = s.digits.map((q, i) => q.map((x, n) => x + f.offDigits[i][n] * k));
     me.taken = 1;

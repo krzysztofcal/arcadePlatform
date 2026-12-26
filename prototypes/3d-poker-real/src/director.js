@@ -5,10 +5,9 @@ import { Card, TOP } from './props.js';
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 // Places in seat space: the person sits at -z, x is their left.
 const SEATS = {
-  you: { stack: [-0.225, -0.41], bet: [-0.03, -0.285], cards: [[0.025, -0.385], [-0.022, -0.388]], show: [0, -0.27] },
-  other: { stack: [-0.215, -0.385], bet: [0.015, -0.3], cards: [[0.03, -0.39], [-0.017, -0.393]], show: [0.14, -0.3] },
-  // the recorded push goes straight forward, so these chips stand in front of the right hand
-  p3: { stack: [-0.1, -0.44], bet: [-0.085, -0.28], cards: [[0.135, -0.39], [0.088, -0.393]], show: [0.14, -0.3] }
+  // the recorded push goes straight forward, so the chips stand in front of the right hand
+  you: { stack: [-0.2, -0.43], bet: [-0.14, -0.28], cards: [[0.067, -0.385], [0.02, -0.388]], show: [0.02, -0.27] },
+  other: { stack: [-0.195, -0.44], bet: [-0.135, -0.28], cards: [[0.09, -0.39], [0.043, -0.393]], show: [0.14, -0.3] }
 };
 const OTHERS = ['p1', 'p2', 'p3', 'p4', 'p5'];
 const ALL = ['you', ...OTHERS];
@@ -154,34 +153,56 @@ export class Director {
   async push(who, amount, all) {
     const { stack: s, bet: b } = place(who), e = this.at(who, ...b), total = this.chips.piles.get('stack-' + who).amount;
     wait(all ? 1.1 : 0.95).then(() => this.sound.play(all ? 'chips_allin' : ['chips_bet_1', 'chips_bet_2'], e.x, e.z, all ? 0.95 : 0.7));
-    if (this.recorded && who === 'p3') { await this.pushFilm(who, amount, amount >= total); return; }
+    if (this.recorded) { const whole = amount >= total; await this.pushFilm(who, 'stack-' + who, amount, whole ? s : [s[0], s[1] + 0.055], b, { both: whole, into: 'bet-' + who }); await wait(0.12); return; }
     // a part of the stack is taken from its front edge
     await this.carry(who, 'stack-' + who, amount, amount >= total ? s : [s[0], s[1] + 0.055], b, { seconds: all ? 0.72 : 0.55, into: 'bet-' + who });
     await wait(0.12);
   }
 
   /** the same with a recorded movement: one hand for a part of the stack, both hands for all of it */
-  async pushFilm(who, amount, both) {
-    const p = this.people[who], { stack: s, bet: b } = place(who), a = both ? s : [s[0], s[1] + 0.055], gap = both ? 0.05 : 0, films = [];
-    for (const [side, m] of both ? [['R', -1], ['L', 1]] : [['R', -1]]) films.push(p.film(side, 'push', [{ f: 13, to: [a[0] + gap * m, a[1]] }, { f: 26, to: [b[0] + gap * m, b[1]] }], { from: 1, till: 34, blend: 0.4 }));
+  async pushFilm(who, pile, amount, a, b, { both = false, into, slide = 0, rate = 0.94 + Math.random() * 0.14 } = {}) {
+    const p = this.people[who], gap = both ? 0.05 : 0, films = [];
+    for (const [side, m] of both ? [['R', -1], ['L', 1]] : [['R', -1]]) films.push(p.film(side, 'push', [{ f: 13, to: [a[0] + gap * m, a[1]] }, { f: 26, to: [b[0] + gap * m, b[1]] }], { from: 1, till: 34, rate, blend: 0.4 }));
     // fingers lie on the chips under them and never go through; the edge of a chip is a short slope, so no finger jumps
-    const flat = p.floor, under = (piles) => (x, z) => { let y = flat(x, z); for (const q of piles) for (const o of q.columns) y = Math.max(y, TOP + o.h * Math.min(1, Math.max(0, (o.r + 0.007 - Math.hypot(x - q.at.x - o.x, z - q.at.z - o.z)) / 0.013))); return y; };
-    p.floor = under([this.chips.feel('stack-' + who)]);
+    this.ground(p, [pile]);
     const f = films[0];
-    f.done.then(() => { p.floor = flat; });
+    f.done.then((mine) => mine && this.ground(p, []));
     for (const [i, side] of (both ? ['R', 'L'] : ['R']).entries()) films[i].done.then((mine) => mine && p.goHome(side, 0.6));
     await wait(f.until(12.5));
-    const start = this.at(who, ...a), load = this.take('stack-' + who, amount, start.x, start.z), g0 = f.now().grip;
-    p.floor = under([both ? null : this.chips.feel('stack-' + who), this.chips.feel(load.id)].filter(Boolean));
+    const start = this.at(who, ...a), all = this.chips.piles.get(pile).amount, load = this.take(pile, amount, start.x, start.z), g0 = f.now().grip;
+    this.ground(p, amount < all ? [pile, load.id] : [load.id]);
     this.sound.play(['chips_bet_1', 'chips_bet_2'], start.x, start.z, 0.3);
     const follow = () => { const g = f.now().grip; load.m.at.copy(this.at(who, a[0] + g.x - g0.x, a[1] + g.z - g0.z)); this.chips.dirty = true; };
     follow.side = 'R'; p.carrying = follow;
-    await wait(f.until(26));
-    p.carrying = null;
-    const end = this.chips.piles.get('bet-' + who).at, here = load.m.at.clone();
+    await wait(f.until(slide ? 23 : 26));
+    if (p.carrying === follow) p.carrying = null;
+    if (slide) { await this.glide(load, into, amount, slide); return; }
+    const end = this.chips.piles.get(into).at, here = load.m.at.clone();
     await tween(0.14, (k) => { load.m.at.lerpVectors(here, end, k); this.chips.dirty = true; }, ease.out);
-    this.join(load.id, 'bet-' + who, amount);
-    await wait(0.12);
+    this.join(load.id, into, amount);
+  }
+
+  /** the ground under the fingers of a person: the table and these piles; columns are read once, their places all the time */
+  ground(p, ids) {
+    const flat = (p.flat ||= p.floor), piles = ids.map((id) => this.chips.feel(id));
+    p.floor = piles.length ? (x, z) => { let y = flat(x, z); for (const q of piles) for (const o of q.columns) y = Math.max(y, TOP + o.h * Math.min(1, Math.max(0, (o.r + 0.007 - Math.hypot(x - q.at.x - o.x, z - q.at.z - o.z)) / 0.013))); return y; } : flat;
+  }
+
+  /** both hands reach around a pile and draw it in */
+  async rakeFilm(who, pile, amount, a, b, into, sides = ['R', 'L']) {
+    const p = this.people[who], films = sides.map((side) => p.film(side, 'rake', [{ f: 7, to: a }, { f: 26, to: b }, { f: 47, to: [b[0] + (side === 'R' ? -0.05 : 0.05), b[1] - 0.03] }], { from: 1, till: 27, rate: side === 'R' ? 0.95 : 0.93, blend: 0.45 })), f = films[0];
+    films.forEach((x, i) => { x.run(38, 3.2); x.run(45, 1.1); x.done.then((mine) => mine && p.goHome(sides[i], 0.6)); });
+    await wait(f.until(7.5));
+    if (!pile) return;
+    const load = this.take(pile, amount, 0, 0), g0 = f.now().grip, start = this.chips.piles.get(pile).at.clone(), s = this.seat(who, start);
+    const follow = () => { const g = f.now().grip; load.m.at.copy(this.at(who, s.x + g.x - g0.x, s.z + g.z - g0.z)); this.chips.dirty = true; };
+    follow(); follow.side = 'R'; p.carrying = follow;
+    await wait(f.until(26));
+    if (p.carrying === follow) p.carrying = null;
+    const end = this.chips.piles.get(into).at, here = load.m.at.clone();
+    await tween(0.2, (k) => { load.m.at.lerpVectors(here, end, k); this.chips.dirty = true; }, ease.out);
+    this.join(load.id, into, amount);
+    await f.done;
   }
 
   /** everybody pushes their own bet towards the middle, the croupier squares the pot */
@@ -193,9 +214,17 @@ export class Director {
     await Promise.all(bets.map((w, i) => wait(i * 0.09).then(() => {
       const b = place(w).bet, t = this.seat(w, pot), dx = t.x - b[0], dz = t.z - b[1], l = Math.hypot(dx, dz) || 1, step = Math.min(0.075, l * 0.4);
       wait(0.75).then(() => this.sound.play(['chips_pot_1', 'chips_pot_2'], POT[0], POT[1], 0.4, 0.2));
+      if (this.recorded) return this.pushFilm(w, 'bet-' + w, this.chips.piles.get('bet-' + w).amount, b, [b[0] + (dx / l) * step, b[1] + (dz / l) * step], { into: 'pot', slide: 0.5, rate: 1.15 });
       return this.carry(w, 'bet-' + w, this.chips.piles.get('bet-' + w).amount, b, [b[0] + (dx / l) * step, b[1] + (dz / l) * step], { seconds: 0.3, into: 'pot', slide: 0.5, haste: 0.9 });
     })));
     const c = this.seat('dealer', pot);
+    if (this.recorded) {
+      this.ground(d, ['pot']);
+      const f = d.film('R', 'push', [{ f: 13, to: [c.x, c.z - 0.012] }, { f: 26, to: [c.x, c.z + 0.004] }], { from: 1, till: 32, rate: 1.2, blend: 0.4 });
+      f.done.then((mine) => { if (mine) { this.ground(d, []); d.goHome('R', 0.55); } });
+      await f.done;
+      return;
+    }
     await d.hand('R', this.over(d, 'R', c.x, c.z, 0.858, OPEN), 0.4, 0.045);
     d.hold('R', this.chips.feel('pot'));
     await d.hand('R', this.over(d, 'R', c.x, c.z, 0.838, GRIP), 0.2, 0);
@@ -204,7 +233,49 @@ export class Director {
     d.hand('R', this.over(d, 'R', c.x, c.z - 0.02, 0.87, OPEN), 0.2, 0.01).then((mine) => mine && d.goHome('R', 0.5));
   }
 
+  /**
+   * The right hand takes both cards at their edge, lifts them and turns their faces to the player.
+   * Gives { film, turn(angle), drop() }: 0 is face down on the table, 90 upright, 180 face up.
+   */
+  async lift(who, { rate = 1, top = 72, till = 40 } = {}) {
+    const p = this.people[who], cards = this.hole[who], spots = place(who).cards, edge = [spots[1][0] - 0.026, spots[1][1] - 0.012];
+    const f = p.film('R', 'peek', [{ f: 14, to: edge }, { f: 40, to: [edge[0] - 0.012, edge[1] + 0.012] }], { from: 1, till, rate, blend: 0.4, stay: true });
+    await wait(f.until(17));
+    const g0 = f.now().grip, axis = V(1, 0, 0).applyQuaternion(p.root.getWorldQuaternion(new THREE.Quaternion())), q = new THREE.Quaternion();
+    const base = cards.map((c) => ({ at: c.position.clone(), turn: c.quaternion.clone(), off: c.position.clone().sub(this.at(who, g0.x, g0.z)).setY(0) }));
+    const held = { film: f, angle: null };
+    const follow = () => {
+      const now = p.films.R; if (now) held.film = now;
+      const g = held.film.now().grip, k = Math.min(1, Math.max(0, (held.film.frame - 17) / 19)), a = held.angle === null ? top * k * k * (3 - 2 * k) : held.angle, at = this.at(who, g.x, g.z);
+      q.setFromAxisAngle(axis, (a * Math.PI) / 180);
+      const low = 0.0445 * Math.sin((a * Math.PI) / 180);
+      base.forEach((b, i) => { const o = b.off.clone().applyQuaternion(q); cards[i].position.set(at.x + o.x, Math.max(b.at.y + low, b.at.y + (g.y - g0.y) * 0.85 + o.y), at.z + o.z); cards[i].quaternion.copy(q).multiply(b.turn); });
+    };
+    follow.side = 'R'; p.carrying = follow;
+    held.drop = (back) => { if (p.carrying === follow) p.carrying = null; if (back) base.forEach((b, i) => { cards[i].position.copy(b.at); cards[i].quaternion.copy(b.turn); }); };
+    return held;
+  }
+
+  async peekFilm(who, seconds) {
+    const me = who === 'you', p = this.people[who], spots = place(who).cards, here = this.at(who, ...spots[0]);
+    if (!me) { this.watch(who, here, seconds + 2.4); p.leanTo(0.05, 0.5); }
+    const h = await this.lift(who, { rate: me ? 1.25 : 1 + Math.random() * 0.2, top: me ? 112 : 80 }), f = h.film;
+    this.sound.flex(here.x, here.z);
+    // the eyes stay on the cards while the hand never stands quite still
+    f.run(37.5, 0.12 + 2.5 / 24 / Math.max(0.6, seconds));
+    const back = f.run(14, 1.5);
+    f.run(4, 1.2);
+    await back;
+    h.drop(true);
+    this.sound.snap(here.x, here.z);
+    f.stay = false;
+    if (!me) p.leanTo(0, 0.5);
+    f.done.then((mine) => mine && p.goHome('R', 0.55));
+    await wait(0.2);
+  }
+
   async peek(who, seconds = 1.5) {
+    if (this.recorded) { await this.peekFilm(who, seconds); return; }
     const p = this.people[who], cards = this.hole[who], c = place(who).cards[0][0] - 0.0235, here = this.at(who, c, -0.4);
     const cup = { curl: [26, 32, 44, 52], thumb: 8, spread: 0.1 }, root = p.root;
     const hands = [p.hand('L', { at: V(c + 0.116, 0.797, -0.527), aim: V(c + 0.08, 0.774, -0.4), roll: 4, ...cup }, 0.45), p.hand('R', { at: V(c - 0.116, 0.797, -0.527), aim: V(c - 0.08, 0.774, -0.4), roll: -4, ...cup }, 0.45)];
@@ -343,7 +414,8 @@ export class Director {
     this.board = [];
     if (!all.length) return;
     const d = this.people.dealer, c = this.seat('dealer', V(-0.02, TOP, 0));
-    d.hand('R', { at: V(c.x - 0.1, 0.81, -0.36), aim: V(c.x - 0.16, 0.772, -0.2), roll: -8, ...FLAT }, 0.5, 0.04).then(() => d.hand('R', this.over(d, 'R', DECK[0] - 0.02, DECK[1], 0.806, GRIP), 0.55, 0.01)).then((mine) => mine && d.goHome('R', 0.5));
+    if (this.recorded) this.rakeFilm('dealer', null, 0, [c.x - 0.04, -0.2], [DECK[0] - 0.03, DECK[1] + 0.02], null, ['R']);
+    else d.hand('R', { at: V(c.x - 0.1, 0.81, -0.36), aim: V(c.x - 0.16, 0.772, -0.2), roll: -8, ...FLAT }, 0.5, 0.04).then(() => d.hand('R', this.over(d, 'R', DECK[0] - 0.02, DECK[1], 0.806, GRIP), 0.55, 0.01)).then((mine) => mine && d.goHome('R', 0.5));
     this.sound.play('card_shuffle', this.deckAt.x, this.deckAt.z, 0.5, 0.75);
     await wait(0.35);
     await Promise.all(all.map((q, i) => wait(i * 0.025).then(() => this.slide(q, this.deckAt.clone().setY(TOP + 0.017), 0.45, { flip: Math.PI, yaw: this.deckYaw })).then(() => this.recycle(q))));
@@ -351,6 +423,22 @@ export class Director {
 
   async show(who, codes) {
     const p = this.people[who], cards = this.hole[who], c = place(who).cards[0][0] - 0.0235, mid = this.at(who, ...place(who).show);
+    if (this.recorded) {
+      cards.forEach((q, i) => q.set(codes[i]));
+      const h = await this.lift(who, { rate: 1.5, top: 80, till: 34 });
+      await wait(h.film.until(33.5));
+      const g = h.film.now().grip, s = place(who).show, start = h.angle = 80 * 0.97;
+      // the same hand lays them open on the table
+      const f = p.film('R', 'deal', [{ f: 28, to: [g.x, g.z], high: 0.05 }, { f: 33, to: [s[0] - 0.05, s[1] - 0.02] }, { f: 40, to: [s[0] - 0.09, s[1] - 0.08] }], { from: 28, till: 38, rate: 0.62, blend: 0.2 });
+      const time = f.until(32.5);
+      this.sound.play(['card_board_1', 'card_board_2'], mid.x, mid.z, 0.8, time);
+      await tween(time, (k) => { h.angle = start + (180 - start) * k; }, ease.line);
+      h.drop();
+      f.done.then((mine) => mine && p.goHome('R', 0.55));
+      const flat = new THREE.Quaternion();
+      await Promise.all(cards.map((q, i) => { const a = q.position.clone(), b = V(mid.x + (i ? 0.036 : -0.036), TOP, mid.z), t = q.quaternion.clone(); return tween(0.3, (k) => { q.position.lerpVectors(a, b, k); q.quaternion.copy(t).slerp(flat, k); }, ease.out).then(() => q.rotation.set(0, 0, 0)); }));
+      return;
+    }
     await p.hand('R', { at: V(c - 0.045, 0.8, -0.535), aim: V(c, 0.765, -0.385), roll: -6, ...FLAT }, 0.32);
     cards.forEach((q, i) => q.set(codes[i]));
     this.sound.play(['card_board_1', 'card_board_2'], mid.x, mid.z, 0.8, 0.28);
@@ -424,7 +512,16 @@ export class Director {
   async action(e) {
     const p = this.people[e.who], me = e.who === 'you';
     if (!me) p.mood = { smile: 0, frown: 0, browUp: 0 };
-    if (e.action === 'CHECK') {
+    if (e.action === 'CHECK' && this.recorded) {
+      const w = this.at(e.who, -0.06, -0.33), f = p.film('R', 'tap', [{ f: 5, to: [-0.055, -0.33] }, { f: 26, to: [-0.06, -0.36] }], { from: 0.5, till: 5.5, rate: 0.85, blend: 0.3 });
+      const one = f.run(2.6, 0.8), two = f.run(5.5, 1);
+      f.run(3, 0.5);
+      f.done.then((mine) => mine && p.goHome('R', 0.45));
+      await wait(f.until(4.6)); this.sound.knock(w.x, w.z, 0.4);
+      await one; await wait(0.05); this.sound.knock(w.x, w.z, 0.34);
+      await two;
+      await wait(0.15);
+    } else if (e.action === 'CHECK') {
       const fist = { curl: [66, 70, 72, 74], thumb: 34, roll: -8, spread: 0 }, up = { at: V(-0.12, 0.822, -0.5), aim: V(-0.075, 0.782, -0.35) }, down = { at: V(-0.12, 0.79, -0.495), aim: V(-0.075, 0.742, -0.35) }, w = this.at(e.who, -0.09, -0.36);
       await p.hand('R', { ...up, ...fist, pace: 18 }, 0.34, 0.02);
       for (let i = 0; i < 2; i += 1) {
@@ -434,6 +531,20 @@ export class Director {
       }
       p.goHome('R', 0.4);
       await wait(0.15);
+    } else if (e.action === 'FOLD' && this.recorded) {
+      this.folded.add(e.who);
+      const cards = this.hole[e.who], s = place(e.who).cards[1], edge = [s[0] - 0.02, s[1] + 0.01], w = this.at(e.who, 0, -0.25);
+      const f = p.film('R', 'deal', [{ f: 24, to: edge, high: -0.012 }, { f: 32, to: [edge[0] + 0.02, edge[1] + 0.13] }, { f: 40, to: [edge[0] - 0.05, edge[1] - 0.03] }], { from: 20, till: 38, rate: 1.05, blend: 0.35 });
+      f.done.then((mine) => mine && p.goHome('R', 0.5));
+      await wait(f.until(24.5));
+      const g0 = f.now().grip, from = cards.map((q) => q.position.clone());
+      const follow = () => { const g = f.now().grip, d = this.at(e.who, g.x, g.z).sub(this.at(e.who, g0.x, g0.z)), up = Math.sin(Math.min(1, Math.max(0, (f.frame - 24.5) / 6.5)) * Math.PI) * 0.018; cards.forEach((q, i) => q.position.set(from[i].x + d.x, from[i].y + up, from[i].z + d.z)); };
+      follow.side = 'R'; p.carrying = follow;
+      this.sound.play('card_fold', w.x, w.z, 0.7, 0.2);
+      await wait(f.until(31));
+      if (p.carrying === follow) p.carrying = null;
+      await Promise.all(cards.map((q, i) => this.slide(q, V(0.4 + i * 0.012 + Math.random() * 0.03, TOP + i * 0.0006 + this.folded.size * 0.001, -0.25 + Math.random() * 0.03), 0.5, { yaw: q.rotation.y + 0.5 + i * 0.4, lift: 0.002, curve: ease.out })));
+      if (!me) p.mood = { smile: 0, frown: 0.5, browUp: 0 };
     } else if (e.action === 'FOLD') {
       this.folded.add(e.who);
       const c = place(e.who).cards[0][0] - 0.0235, w = this.at(e.who, 0, -0.25);
@@ -478,7 +589,8 @@ export class Director {
       for (const w of OTHERS) this.watch(w, w === first ? this.at(w, ...place(w).bet) : this.eyes(first), 2);
       for (const w of pot.winners) {
         const to = this.seat('dealer', this.at(w, ...place(w).bet)), dx = to.x - centre.x, dz = to.z - centre.z, l = Math.hypot(dx, dz) || 1, step = Math.min(0.1, l * 0.4);
-        await this.carry('dealer', 'pot', pot.shares[w], [centre.x, centre.z], [centre.x + (dx / l) * step, centre.z + (dz / l) * step], { seconds: 0.36, into: 'bet-' + w, slide: 0.55 });
+        if (this.recorded) await this.pushFilm('dealer', 'pot', pot.shares[w], [centre.x, centre.z], [centre.x + (dx / l) * step, centre.z + (dz / l) * step], { into: 'bet-' + w, slide: 0.55, rate: 1.1 });
+        else await this.carry('dealer', 'pot', pot.shares[w], [centre.x, centre.z], [centre.x + (dx / l) * step, centre.z + (dz / l) * step], { seconds: 0.36, into: 'bet-' + w, slide: 0.55 });
       }
       this.sound.play(pot.amount > 150 ? 'chips_win' : 'chips_payout', 0, first === 'you' ? 0.25 : -0.25, 0.85, 0.45);
       await Promise.all(pot.winners.map((w) => this.rake(w, pot.shares[w])));
@@ -493,6 +605,7 @@ export class Director {
 
   async rake(w, amount) {
     const { stack: s, bet: b } = place(w);
+    if (this.recorded) { await this.rakeFilm(w, 'bet-' + w, amount, b, s, 'stack-' + w); return; }
     await this.carry(w, 'bet-' + w, amount, b, s, { seconds: 0.75, into: 'stack-' + w });
   }
 }

@@ -5,15 +5,19 @@ const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const UP = V(0, 1, 0);
 const smooth = (x) => { const k = Math.min(1, Math.max(0, x)); return k * k * (3 - 2 * k); };
 
+/** the other hand of a movement that was measured on one hand only */
+const mirrored = (d) => (d.other ||= { at: d.at.map(([x, y, z]) => [-x, y, z]), grip: d.grip.map(([x, y, z]) => [-x, y, z]), turn: d.turn.map(([x, y, z, w]) => [x, -y, -z, w]), digits: d.digits });
+
 /**
  * Recorded movement of one hand. The numbers in motion.json were measured on films of real hands at a card table (see README).
  * A clip gives the place and the turn of the wrist and all joint angles; `keys` say where the grip has to be at some frames,
  * so the same movement reaches other places: { f: frame, to: [x, z] in seat space, yaw: turn about the vertical axis, high: raised by }.
  */
 export class Film {
-  constructor(name, side, keys, { from, till, rate = 1, blend = 0.22 } = {}) {
+  constructor(name, side, keys, { from, till, rate = 1, blend = 0.22, stay = false } = {}) {
     const m = MOTION[name];
-    this.first = m.first; this.fps = m.fps; this.data = m[side];
+    this.first = m.first; this.fps = m.fps; this.data = m[side] || mirrored(m.R);
+    this.stay = stay; this.next = []; this.speed = 0;
     this.frame = from; this.till = till; this.rate = rate; this.blend = blend; this.age = 0;
     this.keys = keys.map((k) => {
       const at = this.read('at', k.f, V()), grip = this.read('grip', k.f, V()).sub(at).applyAxisAngle(UP, k.yaw || 0);
@@ -41,5 +45,21 @@ export class Film {
   /** seconds until a frame of the clip */
   until(f) { return Math.max(0, (f - this.frame) / this.fps / this.rate); }
 
-  step(dt) { this.age += dt; this.frame += dt * this.fps * this.rate; return this.frame >= this.till; }
+  /** goes on to another frame, also backwards; the answer comes when the hand is there */
+  run(till, rate = 1) { return new Promise((there) => { this.next.push({ till, rate, there }); }); }
+
+  step(dt) {
+    this.age += dt;
+    const way = Math.sign(this.till - this.frame) || 1;
+    // the pace never changes at once
+    this.speed += (way * this.rate - this.speed) * (this.age < 0.03 ? 1 : 1 - Math.exp(-dt * 22));
+    this.frame += dt * this.fps * this.speed;
+    if ((this.till - this.frame) * way > 0) return false;
+    if (this.there) { this.there(); this.there = null; }
+    const n = this.next.shift();
+    if (n) { this.till = n.till; this.rate = n.rate; this.there = n.there; return false; }
+    this.frame = this.till;
+    if (this.stay) { this.speed = 0; return false; }
+    return true;
+  }
 }

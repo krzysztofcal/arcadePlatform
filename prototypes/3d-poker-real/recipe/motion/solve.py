@@ -22,7 +22,8 @@ def local(q): # q [F,5,3] -> [F,21,3]
     return o
 def world(X,m):
     q=X[:,6:21].reshape(-1,5,3);l=local(q)*np.array([m,1,1]);return np.einsum('fij,fkj->fki',Rot.from_rotvec(X[:,3:6]).as_matrix(),l)+X[:,None,:3],q
-def cam(th):c,s=np.cos(th),np.sin(th);return np.array([[1,0,0],[0,-c,-s],[0,s,-c]]) # columns: camera axes in seat space
+BACK=1 # -1: the camera stands behind the person
+def cam(th):c,s=np.cos(th),np.sin(th);return np.array([[1.*BACK,0,0],[0,-c,-s],[0,s*BACK,-c*BACK]]) # columns: camera axes in seat space
 def fit(name,m,lo,hi,contact,foc=1.5,pitch=20*RAD,fixed=None,extra=None,drop=(),wp=1.0,smooth=1.0):
     f=json.load(open(f'f_{name}.json'));w,h=f['w'],f['h'];fr=f['f'];N=hi-lo;P=np.zeros((N,21,2));W=np.zeros((N,21));L=np.zeros((N,21,3))
     for k in range(N):
