@@ -92,7 +92,7 @@ export class Person {
     this.extra = 0;
     this.lack = 0;
     this.sway = 0;
-    this.body = { bend: 2.6, turn: 0.45, most: 0.14, back: 0 }; // how much the torso bends and turns for a far hand, and how soon it straightens
+    this.body = { bend: 2.6, turn: 0.45, most: 0.14, back: 0, wrist: 180 }; // how much the torso bends and turns for a far hand, how soon it straightens, and how far a wrist bends
     this.drum = 0;
     this.face = { smile: 0, frown: 0, browUp: 0 };
     this.mood = { smile: 0, frown: 0, browUp: 0 };
@@ -265,6 +265,13 @@ export class Person {
     const r = THREE.MathUtils.degToRad(h.roll), want = basis(h.aim.clone().sub(at.copy(T)), V(Math.sin(r), Math.cos(r), 0));
     const wq = Q().setFromRotationMatrix(want);
     if (h.taken > 0 && h.turn) wq.slerp(h.turn, smooth(h.taken));
+    // no wrist bends further than a real one: the hand turns back towards the line of the forearm
+    const line = T.clone().sub(E).normalize(), points = V(0, 1, 0).applyQuaternion(wq), bend = line.angleTo(points), most = this.body.wrist * Math.PI / 180;
+    if (bend > most * 0.75) {
+      // only sideways, so that the fingers do not sink into the table
+      const over = bend - most * 0.75, soft = most * 0.25, side = Math.atan2(line.x, line.z) - Math.atan2(points.x, points.z), by = Math.atan2(Math.sin(side), Math.cos(side));
+      wq.premultiply(Q().setFromAxisAngle(V(0, 1, 0), Math.sign(by) * Math.min(Math.abs(by), over - soft * (1 - Math.exp(-over / soft)))));
+    }
     h.drawn = wq.clone();
     const hq = wq.clone().multiply(Q().setFromRotationMatrix(A.frame).invert());
     // the lower arm takes part of the wrist twist

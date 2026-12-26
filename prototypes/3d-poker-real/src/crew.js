@@ -10,7 +10,7 @@ export const CREW = [
 ];
 // The pictures of some people had heads too large for their bodies. [body size, head size, height of the neck above the floor, closer to the table]
 // The croupier sits higher than the players, as at a real table: only then do her upper arms hang and her elbows stay at her sides.
-const FIT = { vegas: [1.1, 0.8, 1.25, 0.06], red: [1.17, 0.84, 1.12], grandma: [1.13, 0.87, 1.09], young: [1.06, 0.92, 1.12] };
+const FIT = { vegas: [1.1, 0.8, 1.235, 0.09], red: [1.17, 0.84, 1.12], grandma: [1.13, 0.87, 1.09], young: [1.06, 0.92, 1.12] };
 // which pair of hands a person has, how their skin differs from the scanned hand, and the cuffs: colour, roughness, knitted
 const HANDS = { grandma: ['h_old', [1, 0.96, 0.93], [0x12402a, 0.8, false]], student: ['h_dark', [1, 1, 1], [0xb5832f, 0.85, true, 1.28, 1.25]], marek: ['h_man', [1, 0.95, 0.92], [0x2b2c36, 0.95, true]], red: ['h_lady', [1, 0.97, 0.96], [0x1d1a18, 0.5, false]], young: ['h_man', [1.06, 0.98, 0.92], [0x8ea3b8, 0.9, false]], vegas: ['h_lady', [1, 0.93, 0.86], [0x5b2470, 0.42, false, 0.98]] };
 export const HAND_FILES = ['h_man', 'h_lady', 'h_old', 'h_dark'];
@@ -20,6 +20,31 @@ function withoutNeck(mesh) {
   const tied = (i) => { let w = 0; for (let c = 0; c < 4; c += 1) if (si.getComponent(i, c) === k) w += sw.getComponent(i, c); return w > 0.12; };
   for (let i = 0; i < idx.length; i += 3) if (!tied(idx[i]) && !tied(idx[i + 1]) && !tied(idx[i + 2])) out.push(idx[i], idx[i + 1], idx[i + 2]);
   g.setIndex(out);
+}
+/** bare arms: the end of the forearm is brought onto the axis of the hand and made as slim as the hand's own wrist */
+function fineWrists(mesh, slim = 0.77, long = 0.13) {
+  const g = mesh.geometry, bones = mesh.skeleton.bones.map((b) => b.name), si = g.attributes.skinIndex = g.attributes.skinIndex.clone(), sw = g.attributes.skinWeight, pos = g.attributes.position = g.attributes.position.clone(), v = new THREE.Vector3();
+  for (const s of ['L', 'R']) {
+    const inv = mesh.skeleton.boneInverses[bones.indexOf('hand' + s)], back = inv.clone().invert(), mine = [], loose = new RegExp('^(hand|thumb.|f..)' + s + '$'), arm = bones.indexOf('lower' + s);
+    const axis = v.setFromMatrixPosition(mesh.skeleton.boneInverses[bones.indexOf('lower' + s)].clone().invert()).applyMatrix4(inv).clone().normalize();
+    for (let i = 0; i < pos.count; i += 1) {
+      let w = 0;
+      for (let k = 0; k < 4; k += 1) if (loose.test(bones[si.getComponent(i, k)]) || si.getComponent(i, k) === arm) w += sw.getComponent(i, k);
+      const p = v.fromBufferAttribute(pos, i).applyMatrix4(inv).clone(), d = p.dot(axis);
+      const near = p.lengthSq() - d * d < 0.0025; // stray points elsewhere on the body stay as they are
+      if (w > 0.5 && near && d > 0 && d < 0.06) for (let k = 0; k < 4; k += 1) if (loose.test(bones[si.getComponent(i, k)])) si.setComponent(i, k, arm); // the stump follows the forearm alone
+      if (w > 0.5 && near && d > -0.03 && d < long) mine.push([i, p.addScaledVector(axis, -d), d]);
+    }
+    const box = new THREE.Box3();
+    for (const [, p, d] of mine) if (d > 0.018 && d < 0.045) box.expandByPoint(p);
+    const mid = box.getCenter(new THREE.Vector3());
+    mid.addScaledVector(axis, -mid.dot(axis));
+    for (const [i, p, d] of mine) {
+      const x = Math.min(1, Math.max(0, 1 - d / long)), k = x * x * (3 - 2 * x);
+      p.addScaledVector(mid, -k).multiplyScalar(1 - (1 - slim) * k).addScaledVector(axis, d).applyMatrix4(back);
+      pos.setXYZ(i, p.x, p.y, p.z);
+    }
+  }
 }
 /** cuts the body's own hands off with a clean edge at the wrist, `end` metres along the hand */
 function withoutHands(mesh, end) {
@@ -61,6 +86,15 @@ function cuff([colour, roughness, ribs, size = 1, long = 1]) {
   c.scale.set(1.1 * size, long, 0.9 * size);
   return c;
 }
+/** a narrow ribbon around a bare wrist; body and hand meet under it */
+function ribbon(colour) {
+  const g = new THREE.LatheGeometry([[0.0195, -0.036], [0.021, -0.0365], [0.0218, -0.035], [0.0221, -0.025], [0.0218, -0.015], [0.021, -0.0135], [0.0195, -0.014]].map(([x, y]) => new THREE.Vector2(x, y)), 60);
+  const c = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: colour, roughness: 0.42 }));
+  c.castShadow = c.receiveShadow = true;
+  c.userData.straight = true;
+  c.scale.set(1, 1, 0.98);
+  return c;
+}
 /** corrects the proportions without changing where the person sits */
 function proportions(scene, name) {
   const fit = FIT[name], root = new THREE.Group();
@@ -75,6 +109,8 @@ function proportions(scene, name) {
 }
 const DEALER_HANDS = (hand) => {
   const home = { L: hand(0.138, -0.53, 0.066, -0.395, 8, [16, 18, 22, 28]), R: hand(-0.15, -0.555, -0.085, -0.415, -8, [24, 27, 32, 38]) };
+  // the wrist is a little higher than the fingertips, so that the hand goes on where the forearm ends
+  for (const h of [home.L, home.R]) { h.at.y = 0.806; h.aim.y = 0.752; }
   home.L.elbow.set(0.2, 0.45, -0.95); home.R.elbow.set(-0.21, 0.45, -0.95);
   return home;
 };
@@ -87,6 +123,7 @@ export function seatEverybody(scene, models, hands) {
     root.traverse((o) => {
       if (!o.isMesh) return;
       const head = Boolean(o.morphTargetInfluences);
+      if (name === 'vegas' && !head) fineWrists(o);
       if (!head) withoutHands(o, name === 'student' ? -0.004 : -0.022);
       if (mine) { if (head) o.visible = false; else withoutNeck(o); return; }
       o.castShadow = o.receiveShadow = true;
@@ -101,7 +138,7 @@ export function seatEverybody(scene, models, hands) {
       h.mesh.castShadow = h.mesh.receiveShadow = true;
       h.mesh.material = Object.assign(makeSkin(h.mesh.material, [0.3, 0.22, 0.18]), { roughness: 0.55 });
       h.mesh.material.color.setRGB(...tint);
-      h.wear(cuff(sleeve));
+      h.wear(name === 'vegas' ? ribbon(sleeve[0]) : cuff(sleeve));
       return h;
     }));
     place.rotation.y = yaw;
@@ -116,7 +153,7 @@ export function seatEverybody(scene, models, hands) {
   add('you', models.marek, 0, 1.0, Math.PI, true);
   for (const [id, name, x, z, yaw] of CREW) add(id, { ...models[name], name }, x, z, yaw);
   people.dealer.lean = 0.03;
-  people.dealer.body = { bend: 0.7, turn: 1.3, most: 0.42, back: 0.5 }; // she reaches by turning a shoulder forward, not by lying down on the table
+  people.dealer.body = { bend: 0.7, turn: 1.3, most: 0.42, back: 0.5, wrist: 42 }; // she reaches by turning a shoulder forward, not by lying down on the table
   people.dealer.mood = { smile: 0.25, frown: 0, browUp: 0 };
   return people;
 }

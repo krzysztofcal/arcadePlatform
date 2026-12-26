@@ -53,7 +53,7 @@ export class Hand {
   }
 
   /** something worn on the wrist */
-  wear(thing) { this.worn = thing; const k = Math.max(1.06, this.wrist / 0.043); thing.scale.multiply(V(k, 1.05, k * 1.08)); this.root.add(thing); }
+  wear(thing) { this.worn = thing; if (thing.userData.straight) this.bones.fore.scale.set(0.68, 0.6, 0.68); const k = thing.userData.straight ? 1 : Math.max(1.06, this.wrist / 0.043); thing.scale.multiply(V(k, 1.05, k * 1.08)); this.root.add(thing); }
 
   /** turns a bone so that its part points along `d` and bends about `n` */
   aim(name, inverse, d, n) {
@@ -167,6 +167,6 @@ export class Hand {
       const nt = g.d.clone().cross(g.p).normalize();
       g.turn.forEach((a, k) => this.aim(g.name + 'abc'[k], g.inverse[k], g.d.clone().multiplyScalar(Math.cos(a)).addScaledVector(g.p, Math.sin(a)), nt));
     });
-    if (elbow) { const e = elbow.clone().normalize().transformDirection(back); this.aim('fore', this.foreInverse, e, V(1, 0, 0)); if (this.worn) { const m = e.clone().multiplyScalar(0.62).add(V(0, -0.38, 0)).normalize(); this.worn.quaternion.setFromUnitVectors(V(0, -1, 0), m); this.worn.position.copy(m).multiplyScalar(0.001); } }
+    if (elbow) { const e = elbow.clone().normalize().transformDirection(back); this.aim('fore', this.foreInverse, e, V(1, 0, 0)); if (this.worn) { const m = this.worn.userData.straight ? e : e.clone().multiplyScalar(0.62).add(V(0, -0.38, 0)).normalize(); this.worn.quaternion.setFromUnitVectors(V(0, -1, 0), m); this.worn.position.copy(m).multiplyScalar(0.001); } }
   }
 }
