@@ -25,7 +25,9 @@ public class PokerAnalyticsPlugin extends Plugin {
         "poker_all_in", "poker_rejected", "poker_bust", "poker_replay_tap", "poker_replay_ready",
         "poker_bonus_claim", "poker_mission_complete", "poker_mission_claim", "poker_leave", "poker_guest_error", "poker_replay_error", "poker_ws_auth_error",
         "poker_socket_error", "poker_protocol_error", "poker_reconnect_attempt",
-        "poker_reconnect_error", "poker_reconnect_auth_ok"
+        "poker_reconnect_error", "poker_reconnect_auth_ok",
+        "poker_connect_delayed", "poker_connect_ready", "poker_connection_lost",
+        "poker_recovered_fast", "poker_recovered_medium", "poker_recovered_slow"
     ));
     private static final String[] COMPONENTS = {
         "com.google.android.gms.measurement.AppMeasurementReceiver",

@@ -559,3 +559,9 @@ so the recorded verdict refers to the reviewed commit.
 Independent review only. The PR for `fix/local-playwright-guard` records
 the reviewed commits, findings, dispositions, elapsed time, acceptance,
 rework, overhead and usage outside the diff to keep the reviewed SHA stable.
+
+### 2026-12-26 · Poker reconnect · Codex coordinator
+
+Independent review only. The PR for `fix/poker-reconnect` records each attempt,
+elapsed time, acceptance, overhead and usage outside the diff so that the verdict
+applies to the exact reviewed commit.

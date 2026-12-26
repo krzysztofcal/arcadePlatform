@@ -824,6 +824,7 @@ test('a changing seat cannot redirect a held resume press or switch it to paid p
   await new Promise((resolve) => setTimeout(resolve, 0));
   const firstClient = reconnectHarness.getLobbyClient(0);
   assert.ok(firstClient, 'lobby should create an initial websocket client');
+  assert.equal(firstClient.options.autoReconnect, false, 'only the authenticated lobby controller may replace this socket');
   firstClient.options.onLobbySnapshot({
     kind: 'lobby_snapshot',
     initial: true,
@@ -855,6 +856,22 @@ test('a changing seat cannot redirect a held resume press or switch it to paid p
   });
   assert.equal(reconnectHarness.elements.pokerError.hidden, true, 'lobby should clear reconnect state after recovering a snapshot');
   assert.equal(reconnectHarness.elements.pokerTableList.children[0].children[0].textContent, 'table_re', 'lobby should render the recovered snapshot after reconnect');
+}
+
+{
+  const network = { offline: false, suspect(){}, connected(){} };
+  const h = loadLobbyHarness({ lobbyNetwork: network });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  h.getLobbyClient(0).options.onStatus('closed', { code: 1006 });
+  network.offline = true;
+  h.advanceTime(1000);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(h.getLobbyClient(1) == null, true);
+  network.offline = false;
+  network.onReturn();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(h.getLobbyClient(1), 'network return should create a single replacement');
+  assert.equal(h.getLobbyClient(2) == null, true);
 }
 
 {

@@ -2458,7 +2458,7 @@
     }
 
     function scheduleLobbyReconnect(data){
-      if (!canMaintainLobbyConnection()) return;
+      if (!canMaintainLobbyConnection() || window.PokerLobbyNetwork?.offline) return;
       clearLobbyReconnectTimer();
       var delayMs = currentLobbyReconnectDelay();
       var attempt = lobbyReconnectAttempt + 1;
@@ -2471,6 +2471,7 @@
       });
       lobbyReconnectTimer = setTimeout(function(){
         lobbyReconnectTimer = null;
+        if (window.PokerLobbyNetwork?.offline) return;
         checkAuth().then(function(authed){
           if (!authed || !canMaintainLobbyConnection()) return;
           requestLiveLobbySnapshot('reconnect');
@@ -3213,7 +3214,7 @@
 
     function ensureLobbyWs(options){
       var opts = options || {};
-      if (lobbyWsClient) {
+      if (lobbyWsClient || window.PokerLobbyNetwork?.offline) {
         return;
       }
       clearLobbyReconnectTimer();
@@ -3229,6 +3230,8 @@
       ensureLobbyLoadingVisible();
       lobbyWsClient = window.PokerWsClient.create({
         mode: 'lobby',
+        // The lobby owns replacement, including the auth check and network probe.
+        autoReconnect: false,
         getAccessToken: getAccessToken,
         onLobbySnapshot: function(snapshot){
           if (generation !== lobbyWsGeneration) return;
@@ -3265,6 +3268,7 @@
           if (status === 'closed'){
             klog('poker_lobby_ws_closed', { code: data && data.code != null ? data.code : null });
             lobbyWsClient = null;
+            if (data && (data.code === 1000 || data.code === 4001)) return;
             if (window.PokerLobbyNetwork) window.PokerLobbyNetwork.suspect();
             scheduleLobbyReconnect(data);
             return;
