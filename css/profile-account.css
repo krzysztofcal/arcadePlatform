@@ -81,15 +81,15 @@ dialog.account-delete-dialog::backdrop{background:rgba(0,0,0,.75);backdrop-filte
 .account-delete-dialog__actions{display:flex;gap:10px;margin-top:6px;}
 #googlePhotoWithdrawDialog .account-delete-dialog__actions{flex-direction:column;}
 #googlePhotoWithdrawDialog .btn{white-space:normal;}
-#facebookPhotoOfferDialog .account-delete-dialog__content{padding:0;}
-#facebookPhotoOfferDialog .sh,#facebookPhotoOfferTitle,#facebookPhotoOfferText{margin:0;}
-#facebookPhotoOfferText{line-height:1.4;}
-#facebookPhotoOfferDialog .account-delete-dialog__actions{flex-direction:column;}
-#facebookPhotoOfferDialog .btn{white-space:normal;}
-#facebookPhotoOfferAccept[aria-busy="true"]{cursor:wait;opacity:1;}
-#facebookPhotoOfferAccept[aria-busy="true"]::before{content:"";flex:none;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;}
+#photoOfferDialog .account-delete-dialog__content{padding:0;}
+#photoOfferDialog .sh,#photoOfferTitle,#photoOfferText{margin:0;}
+#photoOfferText{line-height:1.4;}
+#photoOfferDialog .account-delete-dialog__actions{flex-direction:column;}
+#photoOfferDialog .btn{white-space:normal;}
+#photoOfferAccept[aria-busy="true"]{cursor:wait;opacity:1;}
+#photoOfferAccept[aria-busy="true"]::before{content:"";flex:none;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;}
 #publicProfileAvatar:is([data-photo-refresh],[data-avatar-loading="true"])::after{content:"";position:absolute;inset:-6px;border:3px solid #34796a;border-top-color:var(--ac);border-radius:50%;pointer-events:none;}
-@media(prefers-reduced-motion:no-preference){#facebookPhotoOfferAccept[aria-busy="true"]::before,#publicProfileAvatar:is([data-photo-refresh],[data-avatar-loading="true"])::after{animation:public-avatar-spin .8s linear infinite;}}
+@media(prefers-reduced-motion:no-preference){#photoOfferAccept[aria-busy="true"]::before,#publicProfileAvatar:is([data-photo-refresh],[data-avatar-loading="true"])::after{animation:public-avatar-spin .8s linear infinite;}}
 .public-profile-editor__identity{display:flex;align-items:center;gap:12px;}
 .public-profile-editor__avatar{position:relative;width:48px;height:48px;border-radius:50%;display:grid;place-items:center;color:#fff;font:700 16px/1 Poppins,sans-serif;}
 .public-profile-editor__avatar.profile-avatar--uploaded{background-position:center;background-size:cover;}
@@ -126,7 +126,6 @@ dialog.account-delete-dialog::backdrop{background:rgba(0,0,0,.75);backdrop-filte
 .google-photo[hidden]{display:none!important;}
 .google-photo [hidden]{display:none!important;}
 .google-photo legend{padding:0 6px;font-weight:700;}
-.google-photo__consent{display:flex;gap:8px;align-items:flex-start;}
 
 .arcade-avatar-photo{display:grid;place-items:center;width:48px;height:48px;border-radius:8px;}
 

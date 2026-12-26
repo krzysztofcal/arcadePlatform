@@ -64,3 +64,7 @@ migration → WWW release → Meta testing notes → switch on.
 - Use the [modal focus pattern](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/).
   Keep a single affirmative action inside the dialog. Verify cancellation,
   re-entry and duplicate submissions with fixtures on WWW and mobile.
+- Bind each dialog to its provider, notice and consent revision. Keep Google
+  g2 and g4 scope distinct, preserve the revision check for consent upgrades,
+  and use the existing reconnect flow when proof expires. Preserve the
+  optional pre-login choices and the existing Facebook-only automatic offer.

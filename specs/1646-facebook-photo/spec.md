@@ -39,6 +39,10 @@ FR-011 for Auth0 only. The original direct login contract remains available.
   the initial offer. No additional checkbox is needed. Opening, cancelling
   or closing the dialog cannot import the photo. Keep the one-time limit
   for automatic offers.
+- FR-017 The Google profile photo action opens the same dialog on demand,
+  with the applicable Google notice. One confirmation imports the photo or
+  updates the older stored copy's consent. No separate checkbox or automatic
+  Google prompt. Keep the two providers' decisions independent.
 - SC-004 Verify these choices with the same account on Preview and the matching
   APK. No Production or Play operation is part of this acceptance test.
 
