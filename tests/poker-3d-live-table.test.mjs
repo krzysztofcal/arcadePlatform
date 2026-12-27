@@ -50,7 +50,8 @@ function fakeStage(rng) {
       foyer.begin(Object.values(who).filter((g) => g !== 'vegas'));
       await wait(1);
     },
-    play() {}
+    play() {},
+    frame() {}
   };
   return stage;
 }

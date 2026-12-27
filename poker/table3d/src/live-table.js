@@ -141,6 +141,7 @@ export class LiveTable {
       if (this.closed) return;
       this.opened = true;
       this.sync();
+      stage.frame(0.001); // the first picture takes a moment; the normal table stays until it is there
       stage.play();
       plates.show(true);
       this.o.onReady?.();
