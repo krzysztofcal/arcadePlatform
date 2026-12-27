@@ -160,6 +160,7 @@ function createReferenceScene() {
         break;
       }
       case 'leave':
+        scene.pot += scene.bets[ev.who] || 0;
         scene.seats.delete(ev.who);
         delete scene.stacks[ev.who];
         delete scene.bets[ev.who];
@@ -858,6 +859,20 @@ test('D: explicit edge cases (two folds -> sync, check closing street, raise vs 
     assert.equal(e3[0].action, 'CALL');
     assert.equal(e3[0].allIn, true);
     assert.equal(e3[0].amount, 40);
+  }
+
+  // 3b. A folded player leaves with a bet on the street: the bet stays in the middle, and it is no reason for a jump
+  {
+    const feed = createLiveFeed({ settlement: settlementHook });
+    const { scene, applyAll } = createReferenceScene();
+    const bets = { stacks: { u1: 80, u2: 80, u3: 90 }, pot: { total: 70, sidePots: [] }, turn: { userId: 'u1', seat: 1, startedAt: 100, deadlineAt: 200 }, lastBettingRoundActionByUserId: { u2: 'raise', u3: 'fold' } };
+    const seats = basePayload().public.seats.map((s) => (s.userId === 'u3' ? { ...s, status: 'FOLDED' } : s));
+    applyAll(feed.push(basePayload({ public: { ...bets, seats, betThisRoundByUserId: { u1: 20, u2: 20, u3: 10 } } })));
+    const gone = basePayload({ top: { stateVersion: 2 }, public: { ...bets, seats: seats.slice(0, 2), stacks: { u1: 80, u2: 80 }, betThisRoundByUserId: { u1: 20, u2: 20 } } });
+    const evs = feed.push(gone);
+    assert.deepEqual(evs.map((e) => e.type), ['leave']);
+    applyAll(evs);
+    assertSceneMatchesSnapshot(scene, gone, 'folded player leaves');
   }
 
   // 4. Invalid settlement -> sync with why: 'settlement'

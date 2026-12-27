@@ -196,7 +196,7 @@ function emitSettlementTail(prev, next, postPot, curStacks, pres, bestHand, even
     const best = {};
     for (const [u, cards] of Object.entries(next.shown)) {
       hands[u] = cards.slice();
-      best[u] = bestHand(cards.slice(), next.board.slice());
+      try { best[u] = bestHand(cards.slice(), next.board.slice()); } catch { best[u] = null; }
     }
     events.push({ type: 'showdown', hands, best });
   }
@@ -448,6 +448,7 @@ function verifyEvents(prev, next, events) {
   for (const e of events) {
     if (e.type === 'leave') {
       if (!seats.has(e.who) || e.amount !== stacks[e.who]) return false;
+      pot += bets[e.who] || 0; // what they have bet stays in the middle
       seats.delete(e.who); delete stacks[e.who]; delete bets[e.who]; folded.delete(e.who);
     } else if (e.type === 'join') {
       if (seats.has(e.who)) return false;
