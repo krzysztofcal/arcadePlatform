@@ -126,7 +126,7 @@ test("repeat timeout sweep at identical clock cannot double-apply same turn", ()
   assert.equal(third.stateVersion, first.stateVersion);
 });
 
-test("timeout on a turn with legal CHECK applies CHECK and advances turn", () => {
+test("heads-up timeout checks the big blind and starts a fresh flop timer for the same player", () => {
   const boot = bootstrapCoreStateHand({ tableId: "table_engine_timeout", coreState: initialCore(), nowMs: 8_000 });
 
   const called = applyCoreStateAction({
@@ -139,15 +139,16 @@ test("timeout on a turn with legal CHECK applies CHECK and advances turn", () =>
     nowMs: 8_001
   });
 
-  const flopState = called.coreState;
-  const deadline = flopState.pokerState.turnDeadlineAt;
-  const dueDecision = decideCoreStateTurnTimeout({ coreState: flopState, nowMs: deadline + 1 });
+  const option = called.coreState;
+  assert.equal(option.pokerState.phase, "PREFLOP");
+  const deadline = option.pokerState.turnDeadlineAt;
+  const dueDecision = decideCoreStateTurnTimeout({ coreState: option, nowMs: deadline + 1 });
   assert.equal(dueDecision.due, true);
   assert.equal(dueDecision.decision.action.type, "CHECK");
 
   const timeout = applyCoreStateTurnTimeout({
     tableId: "table_engine_timeout",
-    coreState: flopState,
+    coreState: option,
     nowMs: deadline + 1
   });
 
@@ -156,7 +157,14 @@ test("timeout on a turn with legal CHECK applies CHECK and advances turn", () =>
   assert.equal(timeout.coreState.pokerState.missedTurnsByUserId.user_b, 1);
   assert.equal(timeout.actorUserId, "user_b");
   assert.equal(timeout.coreState.pokerState.phase, "FLOP");
-  assert.equal(timeout.coreState.pokerState.turnUserId, "user_a");
+  assert.equal(timeout.coreState.pokerState.turnUserId, "user_b");
+  const flopDeadline = timeout.coreState.pokerState.turnDeadlineAt;
+  assert.equal(flopDeadline, deadline + 1 + 20_000);
+  const flopTimeout = applyCoreStateTurnTimeout({
+    tableId: "table_engine_timeout", coreState: timeout.coreState, nowMs: flopDeadline + 1
+  });
+  assert.equal(flopTimeout.action, "CHECK");
+  assert.equal(flopTimeout.coreState.pokerState.turnUserId, "user_a");
 });
 
 test("timeout can fold a deferred-leave human even when runtime membership already excludes them", () => {
@@ -230,7 +238,10 @@ test("authoritative timeouts survive hand boundaries, commit sitout safely, and 
     assert.equal(current.pokerState.turnUserId, inactive);
     return current;
   }
-  core = reachInactive(rollover(settle(core)));
+  // Fold the button so the small blind can end the hand after the BB's
+  // automatic check without simulating a manual action by the inactive BB.
+  core = rollover(settle(core));
+  core = reachInactive(act(core, core.pokerState.turnUserId, "FOLD"));
   assert.equal(core.pokerState.missedTurnsByUserId[inactive], 1);
   // Simulate the durable JSON round-trip used by restore before the next timeout.
   core = JSON.parse(JSON.stringify(core));
@@ -279,6 +290,9 @@ for (const isSinglePlayer of [false, true]) {
       core = result.coreState;
     };
     for (let miss = 1; miss <= limit; miss++) {
+      // The second hand puts the inactive player in the BB. Let the button
+      // fold first so the SB can fold on the flop without resetting the BB.
+      if (miss === 2) act('FOLD');
       while (core.pokerState.turnUserId !== inactive) {
         const actor = core.pokerState.turnUserId;
         act(core.pokerState.toCallByUserId[actor] > 0 ? 'CALL' : 'CHECK');

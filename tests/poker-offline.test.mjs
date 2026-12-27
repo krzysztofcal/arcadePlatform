@@ -12,6 +12,38 @@ function finish(g) {
   }
   assert.equal(g.read().session.state.phase,'SETTLED');
 }
+test('offline resume keeps the big blind bot on turn after two calls', async () => {
+  const storage = store();
+  let roll = 0.1;
+  const options = { storage, prepare: async () => {}, uuid: () => 'bb-option', random: () => roll };
+  const g = createOfflineGame(options);
+  await g.newGame(100);
+  roll = 0.99;
+  g.act({ type: 'CALL' });
+  g.botStep();
+  assert.equal(g.read().session.lastAction.type, 'CALL');
+  const saved = storage.getItem(STORAGE_KEY);
+  const resumed = createOfflineGame(options);
+  resumed.resume(true);
+  assert.equal(resumed.read().session.state.phase, 'PREFLOP');
+  assert.equal(resumed.read().session.state.turnUserId, 'bot-offline-2');
+  resumed.botStep();
+  const { lastAction, state } = resumed.read().session;
+  assert.equal(lastAction.type, 'CHECK');
+  assert.equal(state.phase, 'FLOP');
+  assert.equal(state.potTotal, 6);
+
+  storage.setItem(STORAGE_KEY, saved);
+  roll = 0;
+  const aggressive = createOfflineGame(options);
+  aggressive.resume(true);
+  aggressive.botStep();
+  const raised = aggressive.read().session;
+  assert.equal(raised.lastAction.type, 'RAISE');
+  assert.equal(raised.state.currentBet, 4);
+  assert.equal(raised.state.turnUserId, 'offline-human');
+});
+
 test('local session conserves chips, rejects illegal action, resumes and cashes out once',async()=>{
  const storage=store(), g=game(storage); assert.equal(g.read().wallet,5000);
  await g.newGame(100); const tableId=g.read().session.tableId;
