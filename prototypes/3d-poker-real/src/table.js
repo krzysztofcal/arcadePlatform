@@ -70,7 +70,8 @@ function clearSeatForJoin(pokerState, chair) {
 function normalizeDealerBeforeNext(settledState, coreState) {
   const members = Array.isArray(coreState?.members) ? coreState.members : [];
   const eligible = members
-    .filter((m) => Number(settledState?.stacks?.[m.userId] ?? 0) >= (m.userId === 'you' ? 1 : MIN_STACK_FOR_HAND))
+    .filter((m) => !settledState?.sitOutByUserId?.[m.userId]
+      && Number(settledState?.stacks?.[m.userId] ?? 0) >= (m.userId === 'you' ? 1 : MIN_STACK_FOR_HAND))
     .slice()
     .sort((a, b) => a.seat - b.seat);
   if (eligible.length === 0) return settledState;
@@ -180,7 +181,8 @@ function normalizeLegal(state) {
 }
 
 function normalizeAhead(state) {
-  if (!state || state.phase === 'SETTLED' || state.turnUserId === 'you' || state.waitingForNextHandByUserId?.you) {
+  if (!state || state.phase === 'SETTLED' || state.turnUserId === 'you'
+    || state.waitingForNextHandByUserId?.you || state.sitOutByUserId?.you) {
     return { ...EMPTY_LEGAL };
   }
   const info = computeProjectedLegalActions({ statePublic: publicStateFor(state), userId: 'you' });
@@ -212,6 +214,7 @@ export function createTable({
   let handNo = 0;
   let state = null;
   let busy = false;
+  let youSittingOut = false;
 
   const nowIso = () => new Date(now()).toISOString();
 
@@ -245,7 +248,7 @@ export function createTable({
     for (let i = 1; i <= seats.length; i += 1) {
       order.push(seats[(dealerIdx + i) % seats.length].userId);
     }
-    const startStacks = pickSix(handState.handStartStacksByUserId);
+    const startStacks = pickSix({ ...handState.stacks, ...handState.handStartStacksByUserId });
     await emit({ type: 'hand', handNo, button, order: order.slice(), stacks: { ...startStacks } });
 
     const blindPosters = order.filter((id) => Number(handState.contributionsByUserId?.[id] ?? 0) > 0);
@@ -265,7 +268,8 @@ export function createTable({
     const stacks2 = { ...stacks1, [bbWho]: stacks1[bbWho] - bbAmount };
     await emit({ type: 'blind', who: bbWho, amount: bbAmount, bets: bets2, stacks: stacks2, pot: sbAmount + bbAmount });
 
-    await emit({ type: 'deal', order: order.slice(), you: handState.holeCardsByUserId.you.slice() });
+    const youCards = Array.isArray(handState.holeCardsByUserId?.you) ? handState.holeCardsByUserId.you.slice() : [];
+    await emit({ type: 'deal', order: order.slice(), you: youCards });
   }
 
   async function emitSettlement(before, after, postActionPot) {
@@ -436,6 +440,7 @@ export function createTable({
       busy = true;
       try {
         handNo = 1;
+        youSittingOut = false;
         const seated = visits.start();
         await emit({ type: 'seats', seated });
         const initialStacks = {};
@@ -475,10 +480,14 @@ export function createTable({
       }
     },
 
-    async next() {
+    async next(opts = {}) {
       if (busy || !state || state.phase !== 'SETTLED') return false;
       busy = true;
       try {
+        const sitOutArg = opts && typeof opts === 'object' ? opts.sitOut : undefined;
+        const nextSitOut = sitOutArg !== undefined ? Boolean(sitOutArg) : youSittingOut;
+        const sitChanged = nextSitOut !== youSittingOut;
+
         const { leave, join } = visits.between(pickSix(state.stacks));
         for (const item of leave) {
           const amount = Number(state.stacks?.[item.who] ?? 0);
@@ -507,6 +516,7 @@ export function createTable({
         const activeIds = activeUserIds(seated);
         const stacks = { ...state.stacks };
         for (const id of activeIds) {
+          if (id === 'you' && nextSitOut) continue;
           const oldStack = Number(stacks[id] ?? 0);
           if (oldStack < MIN_STACK_FOR_HAND) {
             const added = STARTING_STACK - oldStack;
@@ -514,9 +524,19 @@ export function createTable({
             await emit({ type: 'rebuy', who: id, amount: added, stacks: pickSix(stacks) });
           }
         }
-        state = { ...state, stacks };
+        youSittingOut = nextSitOut;
+        const sitOutByUserId = { ...(state.sitOutByUserId || {}) };
+        if (youSittingOut) sitOutByUserId.you = true;
+        else delete sitOutByUserId.you;
+        state = { ...state, stacks, sitOutByUserId };
+
+        if (sitChanged) {
+          await emit({ type: 'sit', who: 'you', out: youSittingOut });
+        }
+
         handNo += 1;
-        await prepare(`ws_seed_${tableId}_${handNo}_${activeIds.length}`);
+        const dealCount = nextSitOut ? activeIds.length - 1 : activeIds.length;
+        await prepare(`ws_seed_${tableId}_${handNo}_${dealCount}`);
         const core = makeCoreState(handNo, state, seated);
         const settledForNext = normalizeDealerBeforeNext(state, core);
         const nextHand = buildNextHandStateFromSettled({

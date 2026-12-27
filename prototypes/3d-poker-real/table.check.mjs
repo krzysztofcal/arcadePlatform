@@ -556,4 +556,129 @@ assert.ok(stats.rebuys > 0, 'Expected rebuys');
 assert.ok(stats.leaves > 0, 'Expected leaves');
 assert.ok(stats.joins > 0, 'Expected joins');
 
+// Verify sitting out for several hands and coming back, chips conserved, never a turn for you while out
+{
+  const sitRng = mulberry32(0x517007);
+  let sitNow = 1766580000000;
+  let sitEvents = [];
+  let sitTotalChips = 0;
+  const sitTable = createTable({
+    random: sitRng,
+    uuid: makeUuid(sitRng),
+    now: () => { sitNow += 200; return sitNow; },
+    emit: async (ev) => {
+      sitEvents.push(ev);
+      if (ev.type === 'seats') {
+        sitTotalChips = 500 * (1 + Object.values(ev.seated).filter(Boolean).length);
+      } else if (ev.type === 'leave') {
+        sitTotalChips -= ev.amount;
+        assert.equal(sumSix(ev.stacks), sitTotalChips);
+      } else if (ev.type === 'join') {
+        sitTotalChips += ev.amount;
+        assert.equal(sumSix(ev.stacks), sitTotalChips);
+      } else if (ev.type === 'rebuy') {
+        sitTotalChips += ev.amount;
+        assert.equal(sumSix(ev.stacks), sitTotalChips);
+      }
+    }
+  });
+
+  const playOne = async (nextOpts) => {
+    sitEvents = [];
+    if (nextOpts === 'START') assert.equal(await sitTable.start(), true);
+    else assert.equal(await sitTable.next(nextOpts), true);
+    while (sitTable.legal().canFold || sitTable.legal().canCheck || sitTable.legal().call > 0 || sitTable.legal().raiseKind !== null) {
+      const l = sitTable.legal();
+      const act = l.canCheck ? { type: 'CHECK' } : l.call > 0 ? { type: 'CALL' } : { type: 'FOLD' };
+      assert.equal(await sitTable.act(act), true);
+    }
+    return sitEvents.slice();
+  };
+
+  // Play hand 1 normally, then force bust or sit out directly
+  await playOne('START');
+
+  const buttonsSeenOut = new Set();
+  for (let i = 0; i < 6; i += 1) {
+    const evs = await playOne(i === 0 ? { sitOut: true } : undefined);
+    const sitIdx = evs.findIndex((e) => e.type === 'sit');
+    const handIdx = evs.findIndex((e) => e.type === 'hand');
+    assert.ok(handIdx >= 0);
+    if (i === 0) {
+      assert.ok(sitIdx >= 0 && sitIdx < handIdx, 'sit out event must emit before hand on change');
+      assert.deepEqual(evs[sitIdx], { type: 'sit', who: 'you', out: true });
+    } else {
+      assert.equal(sitIdx, -1, 'sit event must not repeat when already sitting out');
+    }
+    const handEv = evs[handIdx];
+    assert.equal(handEv.order.includes('you'), false, 'Sitting-out player must not be in hand.order');
+    assert.notEqual(handEv.button, 'you', 'Sitting-out player must not be button');
+    buttonsSeenOut.add(handEv.button);
+    const dealEv = evs.find((e) => e.type === 'deal');
+    assert.equal(dealEv.order.includes('you'), false);
+    assert.deepEqual(dealEv.you, []);
+    assert.equal(evs.some((e) => e.type === 'turn' && e.who === 'you'), false, 'Sitting-out player must never receive a turn');
+    assert.equal(evs.some((e) => e.type === 'blind' && e.who === 'you'), false);
+    assert.equal(evs.some((e) => e.type === 'action' && e.who === 'you'), false);
+    assert.equal(evs.some((e) => e.type === 'rebuy' && e.who === 'you'), false);
+    const sdEv = evs.find((e) => e.type === 'showdown');
+    if (sdEv) {
+      assert.equal('you' in sdEv.hands, false);
+      assert.equal('you' in sdEv.best, false);
+    }
+    const endEv = evs.find((e) => e.type === 'end');
+    assert.equal(sumSix(endEv.stacks), sitTotalChips);
+    assertEmptyLegal(sitTable.legal(), 'legal while sitting out');
+    assertEmptyLegal(sitTable.ahead(), 'ahead while sitting out');
+  }
+  assert.ok(buttonsSeenOut.size >= 2, 'Button must rotate among bots while you sit out');
+
+  // Come back in
+  const backEvs = await playOne({ sitOut: false });
+  const backSitIdx = backEvs.findIndex((e) => e.type === 'sit');
+  const backHandIdx = backEvs.findIndex((e) => e.type === 'hand');
+  assert.ok(backSitIdx >= 0 && backSitIdx < backHandIdx, 'sit in event must emit before hand');
+  assert.deepEqual(backEvs[backSitIdx], { type: 'sit', who: 'you', out: false });
+  assert.ok(backEvs[backHandIdx].order.includes('you'), 'Returning player must be in hand.order');
+  const backDeal = backEvs.find((e) => e.type === 'deal');
+  assert.equal(backDeal.you.length, 2, 'Returning player must be dealt 2 cards');
+  assert.equal(sumSix(backEvs.find((e) => e.type === 'end').stacks), sitTotalChips);
+
+  // Bust 'you' to 0 chips, sit out for 3 hands with 0 stack, then rebuy back to 500
+  let busted = false;
+  for (let attempt = 0; attempt < 40 && !busted; attempt += 1) {
+    sitEvents = [];
+    assert.equal(await sitTable.next(), true);
+    while (sitTable.legal().canFold || sitTable.legal().canCheck || sitTable.legal().call > 0 || sitTable.legal().raiseKind !== null) {
+      const l = sitTable.legal();
+      const act = l.raiseKind ? { type: l.raiseKind, amount: l.maxRaise } : l.call > 0 ? { type: 'CALL' } : { type: 'CHECK' };
+      await sitTable.act(act);
+    }
+    const endEv = sitEvents.find((e) => e.type === 'end');
+    if (endEv && endEv.stacks.you < 2) busted = true;
+  }
+  assert.ok(busted, 'Expected you to bust (< 2 chips) during all-in attempts');
+
+  for (let h = 0; h < 3; h += 1) {
+    const outEvs = await playOne(h === 0 ? { sitOut: true } : undefined);
+    const handEv = outEvs.find((e) => e.type === 'hand');
+    const endEv = outEvs.find((e) => e.type === 'end');
+    assert.equal(outEvs.some((e) => e.type === 'rebuy' && e.who === 'you'), false, 'Busted sitting-out player must not rebuy');
+    assert.equal(handEv.stacks.you < 2, true);
+    assert.equal(endEv.stacks.you, handEv.stacks.you);
+    assert.equal(sumSix(endEv.stacks), sitTotalChips);
+  }
+
+  const returnEvs = await playOne({ sitOut: false });
+  const rebuyEv = returnEvs.find((e) => e.type === 'rebuy' && e.who === 'you');
+  const returnSitEv = returnEvs.find((e) => e.type === 'sit');
+  const returnHandEv = returnEvs.find((e) => e.type === 'hand');
+  assert.ok(rebuyEv, 'Returning busted player must emit rebuy');
+  assert.equal(rebuyEv.stacks.you, 500);
+  assert.deepEqual(returnSitEv, { type: 'sit', who: 'you', out: false });
+  assert.ok(returnHandEv.order.includes('you'));
+  assert.equal(returnHandEv.stacks.you, 500);
+  assert.equal(sumSix(returnEvs.find((e) => e.type === 'end').stacks), sitTotalChips);
+}
+
 process.stdout.write(`table.check.mjs PASSED: ${JSON.stringify(stats)}\n`);

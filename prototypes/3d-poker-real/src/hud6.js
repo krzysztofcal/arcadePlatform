@@ -6,6 +6,7 @@ import {
   History,
   POKER_HANDS,
   PREACTION_DELAY_SECONDS,
+  bestFiveOf,
   bestOf,
   loadSettings,
   saveSettings
@@ -63,7 +64,29 @@ const COPY = {
     settingAutoNext: 'Następne rozdanie automatycznie',
     settingBubbles: 'Dymki reakcji',
     settingBotReactions: 'Reakcje botów',
+    settingHandHint: 'Podpowiedź układu',
+    settingCelebrations: 'Animacje wygranych',
+    settingAutoRebuy: 'Automatyczne dokupienie, gdy zabraknie żetonów',
+    settingTheme: 'Kolor stołu',
     nextHandCount: (sec) => `Następne rozdanie (${sec})`,
+    sittingOut: 'Poza grą',
+    outOfChipsTitle: 'Skończyły się żetony',
+    outOfChipsCopy: 'Gra przy stole trwa dalej. Dokup żetony, aby dołączyć do następnego rozdania.',
+    buyIn500: 'Dokup 500',
+    keepWatching: 'Oglądaj dalej',
+    joiningNextHand: 'Dołączysz w następnym rozdaniu',
+    celebPot: 'WIELKA PULA',
+    celebStreak: (n) => `SERIA WYGRANYCH ×${n}`,
+    celebWinAmount: (amt) => `WYGRANA ${amt}`,
+    celebExceptional: 'WYJĄTKOWY UKŁAD',
+    celebHands: {
+      STRAIGHT: 'STRIT',
+      FLUSH: 'KOLOR',
+      FULL_HOUSE: 'FULL',
+      QUADS: 'KARETA',
+      STRAIGHT_FLUSH: 'POKER',
+      ROYAL_FLUSH: 'POKER KRÓLEWSKI'
+    },
     hands: {
       HIGH_CARD: 'wysoka karta',
       PAIR: 'para',
@@ -122,7 +145,29 @@ const COPY = {
     settingAutoNext: 'Deal the next hand automatically',
     settingBubbles: 'Reaction bubbles',
     settingBotReactions: 'Bot reactions',
+    settingHandHint: 'Hand hint',
+    settingCelebrations: 'Celebration animations',
+    settingAutoRebuy: 'Rebuy automatically when out of chips',
+    settingTheme: 'Table colour',
     nextHandCount: (sec) => `Next hand (${sec})`,
+    sittingOut: 'Sitting out',
+    outOfChipsTitle: 'Out of chips',
+    outOfChipsCopy: 'The table will keep playing. Buy in to join the next hand.',
+    buyIn500: 'Buy in 500',
+    keepWatching: 'Keep watching',
+    joiningNextHand: 'Joining next hand',
+    celebPot: 'MONSTER POT',
+    celebStreak: (n) => `WIN STREAK ×${n}`,
+    celebWinAmount: (amt) => `WIN ${amt}`,
+    celebExceptional: 'EXCEPTIONAL HAND',
+    celebHands: {
+      STRAIGHT: 'STRAIGHT',
+      FLUSH: 'FLUSH',
+      FULL_HOUSE: 'FULL HOUSE',
+      QUADS: 'FOUR OF A KIND',
+      STRAIGHT_FLUSH: 'STRAIGHT FLUSH',
+      ROYAL_FLUSH: 'ROYAL FLUSH'
+    },
     hands: {
       HIGH_CARD: 'high card',
       PAIR: 'pair',
@@ -182,6 +227,54 @@ function makeMiniCardNode(code) {
   return card;
 }
 
+function normalizeCardCode(card) {
+  if (typeof card !== 'string') return '';
+  return card.trim().toUpperCase();
+}
+
+function makingCardsFromBest(best) {
+  if (!best || !best.name || best.name === 'HIGH_CARD') return new Set();
+  const raw = Array.isArray(best.cards) ? best.cards.map(normalizeCardCode).filter(Boolean) : [];
+  if (raw.length === 0) return new Set();
+  if (raw.length < 5) return new Set(raw);
+  if (best.name === 'PAIR' || best.name === 'TWO_PAIR' || best.name === 'TRIPS' || best.name === 'QUADS') {
+    const targetCount = best.name === 'TRIPS' ? 3 : best.name === 'QUADS' ? 4 : 2;
+    const rankCounts = new Map();
+    for (const c of raw) {
+      const rank = c.slice(0, -1);
+      rankCounts.set(rank, (rankCounts.get(rank) || 0) + 1);
+    }
+    return new Set(raw.filter((c) => rankCounts.get(c.slice(0, -1)) === targetCount));
+  }
+  return new Set(raw);
+}
+
+function makeSmallCardNode(code, baseClass, { isBest = false, isKicker = false } = {}) {
+  const norm = normalizeCardCode(code);
+  const suit = norm.slice(-1);
+  const cls = [baseClass];
+  if (RED_SUITS.has(suit)) cls.push('is-red');
+  if (isBest) cls.push('is-best');
+  if (isKicker) cls.push('is-kicker');
+  const card = el('span', cls.join(' '));
+  card.dataset.card = norm;
+  card.append(
+    el('span', `${baseClass}__r`, formatRank(norm)),
+    el('span', `${baseClass}__s`, SUIT_GLYPH[suit] || suit)
+  );
+  return card;
+}
+
+function prefersReducedMotion() {
+  try {
+    return typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  } catch {
+    return false;
+  }
+}
+
 function hasAheadLegal(legal) {
   return Boolean(legal && (legal.canFold || legal.canCheck || legal.call > 0 || (legal.raiseKind && legal.allIn != null)));
 }
@@ -194,13 +287,17 @@ function formatHistoryTime(ms) {
   }
 }
 
-export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift } = {}) {
+export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift, onBest, themes, onTheme } = {}) {
   const locale = lang === 'en' ? COPY.en : COPY.pl;
   const langKey = lang === 'en' ? 'en' : 'pl';
   const ahead = new Ahead();
   const history = new History();
   const autoNext = new AutoNext();
   let settings = loadSettings();
+  const themeList = Array.isArray(themes) ? themes.filter((t) => t && typeof t.id === 'string' && t.id) : [];
+  if (themeList.length > 0 && !themeList.some((t) => t.id === settings.theme)) {
+    settings = { ...settings, theme: themeList[0].id };
+  }
 
   const hud = el('div', 'duel-hud hud6');
   hud.setAttribute('aria-label', locale.hudAria);
@@ -231,9 +328,14 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     clockTrack.hidden = true;
     const clockFill = el('div', 'hud6-clock-fill');
     clockTrack.append(clockFill);
+    const revealEl = el('div', 'hud6-reveal');
+    revealEl.hidden = true;
+    const revealCards = el('div', 'hud6-reveal__cards');
+    const revealName = el('div', 'hud6-reveal__name');
+    revealEl.append(revealCards, revealName);
     const giftsRow = el('div', 'hud6-gifts hud6-gifts--opp');
     giftsRow.hidden = true;
-    plateEl.append(head, meta, clockSec, clockTrack, giftsRow);
+    plateEl.append(head, meta, revealEl, clockSec, clockTrack, giftsRow);
 
     const bubbleEl = el('div', 'hud6-bubble hud6-bubble--opp');
     bubbleEl.hidden = true;
@@ -248,6 +350,13 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
       dealer: dealerEl,
       stack: stackEl,
       action: actionEl,
+      revealEl,
+      revealCards,
+      revealName,
+      revealedKey: '',
+      sizeW: 0,
+      sizeH: 0,
+      sizeDirty: true,
       clockSec,
       clockTrack,
       clockFill,
@@ -347,7 +456,38 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   const setAutoNextRow = makeSettingRow('autoNext', locale.settingAutoNext);
   const setBubblesRow = makeSettingRow('bubbles', locale.settingBubbles);
   const setBotReactRow = makeSettingRow('botReactions', locale.settingBotReactions);
-  settingsList.append(setAutoNextRow.row, setBubblesRow.row, setBotReactRow.row);
+  const setHandHintRow = makeSettingRow('handHint', locale.settingHandHint);
+  const setCelebRow = makeSettingRow('celebrations', locale.settingCelebrations);
+  const setAutoRebuyRow = makeSettingRow('autoRebuy', locale.settingAutoRebuy);
+  settingsList.append(
+    setAutoNextRow.row,
+    setBubblesRow.row,
+    setBotReactRow.row,
+    setHandHintRow.row,
+    setCelebRow.row,
+    setAutoRebuyRow.row
+  );
+  const themeBtns = new Map();
+  let themeRow = null;
+  if (themeList.length > 0) {
+    themeRow = el('div', 'hud6-setting hud6-setting--theme');
+    themeRow.append(el('span', 'hud6-setting__label', locale.settingTheme));
+    const swatches = el('div', 'hud6-theme-list');
+    for (const item of themeList) {
+      const btn = el('button', 'hud6-theme-btn');
+      btn.type = 'button';
+      btn.dataset.theme = item.id;
+      btn.setAttribute('aria-label', item[langKey] || item.en || item.pl || item.id);
+      btn.setAttribute('aria-pressed', String(item.id === settings.theme));
+      const dot = el('span', 'hud6-theme-btn__dot');
+      if (item.dot) dot.style.backgroundColor = item.dot;
+      btn.append(dot);
+      swatches.append(btn);
+      themeBtns.set(item.id, btn);
+    }
+    themeRow.append(swatches);
+    settingsList.append(themeRow);
+  }
   settingsSub.body.append(settingsList);
 
   const bottomDock = el('div', 'duel-hud__bottom');
@@ -366,6 +506,10 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   const cardsWrap = el('div', 'hud6-cards-wrap');
   const bestEl = el('div', 'hud6-best');
   bestEl.hidden = true;
+  const bestLabelEl = el('span', 'hud6-best__label');
+  const bestCardsEl = el('div', 'hud6-best__cards');
+  bestCardsEl.hidden = true;
+  bestEl.append(bestLabelEl, bestCardsEl);
   const cardsBtn = el('button', 'duel-cards');
   cardsBtn.type = 'button';
   cardsBtn.hidden = true;
@@ -383,6 +527,8 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   const selfBet = el('span', 'duel-plate__bet');
   selfBet.hidden = true;
   selfMeta.append(selfStack, selfBet);
+  const selfStatusEl = el('div', 'hud6-plate__status', locale.sittingOut);
+  selfStatusEl.hidden = true;
   const selfClockSec = el('span', 'hud6-clock-sec');
   selfClockSec.hidden = true;
   const selfClockTrack = el('div', 'hud6-clock-track');
@@ -391,7 +537,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   selfClockTrack.append(selfClockFill);
   const selfGiftsRow = el('div', 'hud6-gifts hud6-gifts--you');
   selfGiftsRow.hidden = true;
-  selfPlate.append(selfHead, selfMeta, selfClockSec, selfClockTrack, selfGiftsRow);
+  selfPlate.append(selfHead, selfMeta, selfStatusEl, selfClockSec, selfClockTrack, selfGiftsRow);
 
   const selfBubble = el('div', 'hud6-bubble hud6-bubble--you');
   selfBubble.hidden = true;
@@ -526,10 +672,33 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   nextBtn.type = 'button';
   nextBtn.hidden = true;
 
-  controls.append(sizingRow, ownClockWrap, aheadRow, actionsRow, nextBtn);
+  const watchActionsRow = el('div', 'hud6-watch-actions');
+  watchActionsRow.hidden = true;
+  const watchBuyBtn = el('button', 'duel-btn duel-btn--next hud6-watch-buy', locale.buyIn500);
+  watchBuyBtn.type = 'button';
+  watchActionsRow.append(watchBuyBtn);
+
+  const rebuyPanel = el('section', 'hud6-rebuy-panel');
+  rebuyPanel.hidden = true;
+  rebuyPanel.setAttribute('aria-label', locale.outOfChipsTitle);
+  const rebuyTitle = el('h2', 'hud6-rebuy-panel__title', locale.outOfChipsTitle);
+  const rebuyCopy = el('p', 'hud6-rebuy-panel__copy', locale.outOfChipsCopy);
+  const rebuyActions = el('div', 'hud6-rebuy-panel__actions');
+  const rebuyPanelBuyBtn = el('button', 'duel-btn duel-btn--next hud6-rebuy-panel__buy', locale.buyIn500);
+  rebuyPanelBuyBtn.type = 'button';
+  const rebuyPanelWatchBtn = el('button', 'duel-btn hud6-rebuy-panel__watch', locale.keepWatching);
+  rebuyPanelWatchBtn.type = 'button';
+  rebuyActions.append(rebuyPanelBuyBtn, rebuyPanelWatchBtn);
+  rebuyPanel.append(rebuyTitle, rebuyCopy, rebuyActions);
+
+  const celebEl = el('div', 'hud6-celeb');
+  celebEl.hidden = true;
+  celebEl.setAttribute('aria-hidden', 'true');
+
+  controls.append(sizingRow, ownClockWrap, aheadRow, actionsRow, watchActionsRow, nextBtn);
   bottomGrid.append(selfArea, controls);
   bottomDock.append(message, bottomGrid);
-  hud.append(platesLayer, topBar, menuPanel, handsSub.panel, historySub.panel, settingsSub.panel, bottomDock);
+  hud.append(platesLayer, celebEl, topBar, menuPanel, handsSub.panel, historySub.panel, settingsSub.panel, rebuyPanel, bottomDock);
   root.append(hud);
 
   const state = {
@@ -544,42 +713,151 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     hole: [],
     board: [],
     selfFolded: false,
+    selfSittingOut: false,
+    pendingBuyIn: false,
+    outOfChipsOpen: false,
     sliderAmount: 0,
     sizing: false,
     showdownHands: null
   };
   let pendingPreaction = null;
   let activeMenuSurface = null;
+  let lastBestKey = '';
+  let celebTimer = null;
+  let celebExitTimer = null;
+  let selfSizeW = 0;
+  let selfSizeH = 0;
+  let selfSizeDirty = true;
+
+  function emitOnBest(cards) {
+    const clean = Array.isArray(cards) ? cards : [];
+    const key = clean.join(',');
+    if (key === lastBestKey) return;
+    lastBestKey = key;
+    if (typeof onBest === 'function') onBest(clean.slice());
+  }
+
+  function clearCelebration() {
+    if (celebTimer) {
+      clearTimeout(celebTimer);
+      celebTimer = null;
+    }
+    if (celebExitTimer) {
+      clearTimeout(celebExitTimer);
+      celebExitTimer = null;
+    }
+    celebEl.hidden = true;
+    celebEl.className = 'hud6-celeb';
+    celebEl.style.left = '';
+    celebEl.style.top = '';
+    celebEl.replaceChildren();
+  }
+
+  function clearOpponentReveal(entry) {
+    if (!entry) return;
+    if (!entry.revealEl.hidden || entry.revealedKey) {
+      entry.revealedKey = '';
+      entry.revealEl.hidden = true;
+      entry.revealCards.replaceChildren();
+      entry.revealName.textContent = '';
+      entry.sizeDirty = true;
+    }
+  }
+
+  function applyReveal(who, cards, best) {
+    if (who === 'you') {
+      if (state.hole.length === 0 && Array.isArray(cards) && cards.length === 2) {
+        state.hole = cards.slice();
+      }
+      updateBestLabel();
+      return;
+    }
+    const entry = opponentMap.get(who);
+    if (!entry || !entry.seated || entry.folded) return;
+    if (!Array.isArray(cards) || cards.length === 0) return;
+    let resolvedBest = best && typeof best === 'object' && best.name ? best : null;
+    if (!resolvedBest && state.board.length >= 3) {
+      resolvedBest = bestOf(cards, state.board);
+    }
+    const bestCodes = Array.isArray(resolvedBest?.cards) ? resolvedBest.cards : [];
+    const key = `${cards.join(',')}|${resolvedBest?.name || ''}|${bestCodes.join(',')}`;
+    if (entry.revealedKey === key) return;
+    entry.revealedKey = key;
+    const makingSet = makingCardsFromBest(resolvedBest);
+    const cardNodes = cards.slice(0, 2).map((code) => {
+      const norm = normalizeCardCode(code);
+      return makeSmallCardNode(norm, 'hud6-reveal-card', { isBest: makingSet.has(norm) });
+    });
+    entry.revealCards.replaceChildren(...cardNodes);
+    const label = resolvedBest?.name ? translateHand(resolvedBest.name) : '';
+    entry.revealName.textContent = label;
+    entry.revealName.hidden = !label;
+    entry.revealEl.hidden = false;
+    entry.sizeDirty = true;
+    if (entry.bubbleActive) positionOpponentBubble(entry);
+  }
 
   function clearPendingPreaction() {
     pendingPreaction = null;
   }
 
   function updateBestLabel() {
-    if (state.selfFolded || state.hole.length !== 2) {
+    if (!settings.handHint || state.selfFolded || state.selfSittingOut || state.hole.length !== 2) {
       bestEl.hidden = true;
-      bestEl.textContent = '';
+      bestLabelEl.textContent = '';
+      bestCardsEl.replaceChildren();
+      bestCardsEl.hidden = true;
+      selfArea.classList.remove('has-best', 'has-best-cards');
       for (const card of cardsBtn.children) card.classList.remove('is-best');
+      emitOnBest([]);
       return;
     }
-    const res = bestOf(state.hole, state.board);
-    const show = Boolean(res && (state.board.length >= 3 || (state.board.length === 0 && res.name === 'PAIR')));
-    if (!show) {
-      bestEl.hidden = true;
-      bestEl.textContent = '';
-      for (const card of cardsBtn.children) card.classList.remove('is-best');
+    if (state.board.length < 3) {
+      const pre = bestOf(state.hole, []);
+      const handName = pre ? pre.name : 'HIGH_CARD';
+      const making = handName === 'PAIR' ? pre.cards : [];
+      const bestSet = new Set(making);
+      bestLabelEl.textContent = locale.youHave(translateHand(handName));
+      bestCardsEl.replaceChildren();
+      bestCardsEl.hidden = true;
+      bestEl.hidden = false;
+      selfArea.classList.add('has-best');
+      selfArea.classList.remove('has-best-cards');
+      for (const card of cardsBtn.children) {
+        card.classList.toggle('is-best', bestSet.has(card.dataset.card));
+      }
+      emitOnBest(making);
       return;
     }
-    bestEl.textContent = locale.youHave(translateHand(res.name));
+    const res = bestFiveOf(state.hole, state.board);
+    if (!res) {
+      bestEl.hidden = true;
+      bestLabelEl.textContent = '';
+      bestCardsEl.replaceChildren();
+      bestCardsEl.hidden = true;
+      selfArea.classList.remove('has-best', 'has-best-cards');
+      for (const card of cardsBtn.children) card.classList.remove('is-best');
+      emitOnBest([]);
+      return;
+    }
+    const makingSet = new Set(res.cards);
+    bestLabelEl.textContent = locale.youHave(translateHand(res.name));
+    const cardNodes = res.best5.map((code) => makeSmallCardNode(code, 'hud6-best-card', {
+      isBest: makingSet.has(code),
+      isKicker: !makingSet.has(code)
+    }));
+    bestCardsEl.replaceChildren(...cardNodes);
+    bestCardsEl.hidden = false;
     bestEl.hidden = false;
-    const bestSet = new Set(res.cards);
+    selfArea.classList.add('has-best', 'has-best-cards');
     for (const card of cardsBtn.children) {
-      card.classList.toggle('is-best', bestSet.has(card.dataset.card));
+      card.classList.toggle('is-best', makingSet.has(card.dataset.card));
     }
+    emitOnBest(res.cards);
   }
 
   function renderAheadControls() {
-    const showAhead = !state.yourTurn && !state.ended && hasAheadLegal(state.ahead);
+    const showAhead = !state.selfSittingOut && !state.yourTurn && !state.ended && hasAheadLegal(state.ahead);
     aheadRow.hidden = !showAhead;
     if (!showAhead) return;
     const l = state.ahead;
@@ -625,27 +903,39 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
 
   function renderOpponentAction(entry, id) {
     const text = entry.lastAction || (state.bets[id] > 0 ? String(state.bets[id]) : '');
-    if (text) {
+    const hidden = !text;
+    if (entry.action.textContent !== text || entry.action.hidden !== hidden) {
       entry.action.textContent = text;
-      entry.action.hidden = false;
-    } else {
-      entry.action.textContent = '';
-      entry.action.hidden = true;
+      entry.action.hidden = hidden;
+      entry.sizeDirty = true;
     }
   }
 
   function renderStacksAndBets() {
-    selfStack.textContent = String(state.stacks.you ?? 0);
+    const youStackText = String(state.stacks.you ?? 0);
+    if (selfStack.textContent !== youStackText) {
+      selfStack.textContent = youStackText;
+      selfSizeDirty = true;
+    }
     potValue.textContent = String(state.pot);
     if (state.bets.you > 0) {
-      selfBet.textContent = String(state.bets.you);
-      selfBet.hidden = false;
-    } else {
+      const betText = String(state.bets.you);
+      if (selfBet.textContent !== betText || selfBet.hidden) {
+        selfBet.textContent = betText;
+        selfBet.hidden = false;
+        selfSizeDirty = true;
+      }
+    } else if (!selfBet.hidden) {
       selfBet.hidden = true;
+      selfSizeDirty = true;
     }
     for (const id of OPPONENTS) {
       const entry = opponentMap.get(id);
-      entry.stack.textContent = String(state.stacks[id] ?? 0);
+      const stackText = String(state.stacks[id] ?? 0);
+      if (entry.stack.textContent !== stackText) {
+        entry.stack.textContent = stackText;
+        entry.sizeDirty = true;
+      }
       renderOpponentAction(entry, id);
     }
   }
@@ -661,14 +951,23 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   }
 
   function renderControls() {
-    const active = state.yourTurn && !state.ended && !state.busy && pendingPreaction === null;
+    const active = !state.selfSittingOut && state.yourTurn && !state.ended && !state.busy && pendingPreaction === null;
     const legal = state.legal;
 
     if (!active) state.sizing = false;
     sizingRow.hidden = !active || !state.sizing;
-    actionsRow.hidden = !(state.yourTurn && !state.ended);
+    actionsRow.hidden = state.selfSittingOut || !(state.yourTurn && !state.ended);
     renderAheadControls();
-    nextBtn.hidden = !state.ended;
+
+    watchActionsRow.hidden = !state.selfSittingOut;
+    watchBuyBtn.disabled = state.busy || state.pendingBuyIn;
+    watchBuyBtn.textContent = state.pendingBuyIn ? locale.joiningNextHand : locale.buyIn500;
+
+    rebuyPanel.hidden = !state.outOfChipsOpen;
+    rebuyPanelBuyBtn.disabled = state.busy || !state.outOfChipsOpen;
+    rebuyPanelWatchBtn.disabled = state.busy || !state.outOfChipsOpen;
+
+    nextBtn.hidden = !state.ended || state.outOfChipsOpen || (state.selfSittingOut && settings.autoNext);
     nextBtn.disabled = state.busy || !state.ended;
     syncNextButtonLabel();
 
@@ -776,9 +1075,44 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   }
 
   function handleNext() {
-    if (state.busy || !state.ended) return;
+    if (state.busy || !state.ended || state.outOfChipsOpen) return;
     autoNext.stop();
-    if (typeof onNext === 'function') onNext();
+    if (typeof onNext === 'function') {
+      if (state.selfSittingOut) {
+        onNext({ sitOut: !state.pendingBuyIn });
+      } else {
+        onNext();
+      }
+    }
+  }
+
+  function handleRebuyBuy() {
+    if (state.busy || !state.ended || !state.outOfChipsOpen) return;
+    state.outOfChipsOpen = false;
+    autoNext.stop();
+    renderControls();
+    if (typeof onNext === 'function') onNext({ sitOut: false });
+  }
+
+  function handleRebuyWatch() {
+    if (state.busy || !state.ended || !state.outOfChipsOpen) return;
+    state.outOfChipsOpen = false;
+    autoNext.stop();
+    renderControls();
+    if (typeof onNext === 'function') onNext({ sitOut: true });
+  }
+
+  function handleWatchBuyClick() {
+    if (!state.selfSittingOut || state.busy) return;
+    if (state.ended) {
+      autoNext.stop();
+      state.pendingBuyIn = true;
+      renderControls();
+      if (typeof onNext === 'function') onNext({ sitOut: false });
+      return;
+    }
+    state.pendingBuyIn = true;
+    renderControls();
   }
 
   function handleFold() {
@@ -947,7 +1281,10 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     entry.seated = Boolean(entry.guest);
     const label = entry.seated ? (GUESTS[entry.guest]?.name || entry.guest) : '';
     entry.name = label;
-    entry.nameEl.textContent = label;
+    if (entry.nameEl.textContent !== label) {
+      entry.nameEl.textContent = label;
+      entry.sizeDirty = true;
+    }
     entry.plate.setAttribute('aria-label', entry.seated ? locale.giftFor(label) : '');
     entry.plate.tabIndex = entry.seated ? 0 : -1;
     const tBtn = targetBtns.get(id);
@@ -958,6 +1295,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     if (!entry.seated) {
       entry.visible = false;
       entry.plate.hidden = true;
+      clearOpponentReveal(entry);
       clearSeatGifts(id);
       clearSeatBubble(id);
       if (clockUi.who === id) clearClock();
@@ -1184,10 +1522,33 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
       clearSeatBubble('you');
       for (const id of OPPONENTS) clearSeatBubble(id);
     }
-    if (key === 'autoNext') {
-      if (state.ended && settings.autoNext && !autoNext.armed) autoNext.start();
-      syncNextButtonLabel();
+    if (key === 'handHint') {
+      updateBestLabel();
     }
+    if (key === 'celebrations' && !settings.celebrations) {
+      clearCelebration();
+    }
+    if (key === 'autoRebuy' && settings.autoRebuy && state.outOfChipsOpen) {
+      state.outOfChipsOpen = false;
+      autoNext.start();
+      renderControls();
+    }
+    if (key === 'autoNext') {
+      if (state.ended && !state.outOfChipsOpen && settings.autoNext && !autoNext.armed) autoNext.start();
+      renderControls();
+    }
+  }
+
+  function handleThemeClick(e) {
+    const btn = e.target.closest('[data-theme]');
+    if (!btn) return;
+    const nextTheme = btn.dataset.theme;
+    if (!nextTheme || nextTheme === settings.theme) return;
+    settings = saveSettings({ ...settings, theme: nextTheme });
+    for (const [id, tBtn] of themeBtns.entries()) {
+      tBtn.setAttribute('aria-pressed', String(id === nextTheme));
+    }
+    if (typeof onTheme === 'function') onTheme(nextTheme);
   }
 
   function handleGiftToggle() {
@@ -1291,9 +1652,13 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   historySub.closeBtn.addEventListener('click', onSubClose);
   settingsSub.closeBtn.addEventListener('click', onSubClose);
   settingsList.addEventListener('change', handleSettingChange);
+  if (themeRow) themeRow.addEventListener('click', handleThemeClick);
   aheadRow.addEventListener('click', handleAheadClick);
   cardsBtn.addEventListener('click', handlePeek);
   nextBtn.addEventListener('click', handleNext);
+  rebuyPanelBuyBtn.addEventListener('click', handleRebuyBuy);
+  rebuyPanelWatchBtn.addEventListener('click', handleRebuyWatch);
+  watchBuyBtn.addEventListener('click', handleWatchBuyClick);
   foldBtn.addEventListener('click', handleFold);
   callBtn.addEventListener('click', handleCallOrCheck);
   raiseBtn.addEventListener('click', handleRaise);
@@ -1314,6 +1679,9 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
 
   renderStacksAndBets();
   renderControls();
+  if (themeList.length > 0 && typeof onTheme === 'function') {
+    onTheme(settings.theme);
+  }
 
   return {
     plate(id, x, y, visible) {
@@ -1324,6 +1692,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
       if (visChanged) {
         entry.visible = show;
         entry.plate.hidden = !show;
+        if (show) entry.sizeDirty = true;
       }
       if (!show) {
         if (visChanged && entry.bubbleActive) entry.bubble.hidden = true;
@@ -1340,6 +1709,132 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
       if (entry.bubbleActive && (moved || visChanged)) {
         positionOpponentBubble(entry);
       }
+    },
+
+    size(id) {
+      if (id === 'you') {
+        if (selfSizeDirty && !hud.hidden) {
+          selfSizeW = selfPlate.offsetWidth || 0;
+          selfSizeH = selfPlate.offsetHeight || 0;
+          selfSizeDirty = false;
+        }
+        return [selfSizeW, selfSizeH];
+      }
+      const entry = opponentMap.get(id);
+      if (!entry || !entry.seated || !entry.visible || entry.plate.hidden) {
+        return [0, 0];
+      }
+      if (entry.sizeDirty) {
+        entry.sizeW = entry.plate.offsetWidth || 0;
+        entry.sizeH = entry.plate.offsetHeight || 0;
+        entry.sizeDirty = false;
+      }
+      return [entry.sizeW, entry.sizeH];
+    },
+
+    reveal(who, cards, best = null) {
+      applyReveal(who, cards, best);
+    },
+
+    celebrate(selection) {
+      clearCelebration();
+      if (!selection || !selection.kind || !settings.celebrations || prefersReducedMotion()) return false;
+      const isOwn = selection.who === 'you';
+      let anchorEntry = null;
+      if (!isOwn) {
+        anchorEntry = opponentMap.get(selection.who);
+        if (!anchorEntry || !anchorEntry.seated || !anchorEntry.visible) return false;
+      }
+
+      const ring = el('div', 'hud6-celeb__ring');
+      const art = el('div', 'hud6-celeb__art');
+      const hero = el('div', 'hud6-celeb__hero');
+
+      let kindClass = 'hand';
+      let titleText = '';
+      let captionText = '';
+
+      if (selection.kind === 'hand') {
+        kindClass = 'hand';
+        const cards = Array.isArray(selection.cards) ? selection.cards.slice(0, 5) : [];
+        cards.forEach((code, idx) => {
+          const norm = normalizeCardCode(code);
+          const suit = norm.slice(-1);
+          const cardNode = el('span', RED_SUITS.has(suit) ? 'hud6-celeb__card is-red' : 'hud6-celeb__card');
+          cardNode.style.setProperty('--fan', `${(idx - 2) * 12}deg`);
+          cardNode.style.setProperty('--rise', `${Math.abs(idx - 2) * 4}px`);
+          cardNode.append(
+            el('span', 'hud6-celeb__card-r', formatRank(norm)),
+            el('span', 'hud6-celeb__card-s', SUIT_GLYPH[suit] || suit)
+          );
+          hero.append(cardNode);
+        });
+        titleText = locale.celebHands[selection.name] || translateHand(selection.name).toUpperCase();
+        captionText = locale.celebExceptional;
+      } else if (selection.kind === 'pot') {
+        kindClass = 'pot';
+        for (let i = 0; i < 5; i += 1) {
+          const chip = el('span', i % 2 ? 'hud6-celeb__chip is-alt' : 'hud6-celeb__chip');
+          chip.style.setProperty('--fan', `${(i - 2) * 16}deg`);
+          hero.append(chip);
+        }
+        titleText = locale.celebPot;
+        captionText = locale.celebWinAmount(selection.amount ?? 0);
+      } else if (selection.kind === 'streak') {
+        kindClass = 'streak';
+        const count = Number.isFinite(Number(selection.count)) ? Math.floor(Number(selection.count)) : 3;
+        hero.append(el('span', 'hud6-celeb__streak', `×${count}`));
+        titleText = locale.celebStreak(count);
+        captionText = locale.celebExceptional;
+      } else {
+        return false;
+      }
+
+      art.append(hero, el('strong', 'hud6-celeb__title', titleText), el('span', 'hud6-celeb__caption', captionText));
+      celebEl.className = `hud6-celeb hud6-celeb--${kindClass} ${isOwn ? 'hud6-celeb--own' : 'hud6-celeb--other'}`;
+      celebEl.append(ring, art);
+
+      for (let i = 0; i < 10; i += 1) {
+        const spark = el('i', 'hud6-celeb__spark');
+        const angle = (Math.PI * 2 * i) / 10;
+        const rx = isOwn ? 130 : 62;
+        const ry = isOwn ? 56 : 30;
+        spark.style.setProperty('--x', `${Math.round(Math.cos(angle) * rx)}px`);
+        spark.style.setProperty('--y', `${Math.round(Math.sin(angle) * ry)}px`);
+        spark.style.setProperty('--delay', `${(i % 4) * 45}ms`);
+        celebEl.append(spark);
+      }
+
+      if (!isOwn && anchorEntry) {
+        const vw = root.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 360) || 360;
+        const vh = root.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 800) || 800;
+        const ph = anchorEntry.plate.offsetHeight || 44;
+        const cx = Math.max(88, Math.min(vw - 88, anchorEntry.x));
+        const aboveTop = anchorEntry.y - ph / 2 - 6;
+        if (aboveTop >= 92) {
+          celebEl.style.left = `${Math.round(cx)}px`;
+          celebEl.style.top = `${Math.round(aboveTop)}px`;
+        } else {
+          celebEl.classList.add('is-below');
+          const belowTop = Math.min(vh - 230, anchorEntry.y + ph / 2 + 6);
+          celebEl.style.left = `${Math.round(cx)}px`;
+          celebEl.style.top = `${Math.round(belowTop)}px`;
+        }
+      } else {
+        celebEl.style.left = '';
+        celebEl.style.top = '';
+      }
+
+      celebEl.hidden = false;
+      celebTimer = setTimeout(() => {
+        celebTimer = null;
+        celebEl.classList.add('is-exit');
+        celebExitTimer = setTimeout(() => {
+          celebExitTimer = null;
+          clearCelebration();
+        }, 400);
+      }, 1600);
+      return true;
     },
 
     handle(event, aheadLegal) {
@@ -1372,7 +1867,11 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
             entry.folded = false;
             entry.allIn = false;
             entry.lastAction = '';
-            entry.dealer.hidden = true;
+            if (!entry.dealer.hidden) {
+              entry.dealer.hidden = true;
+              entry.sizeDirty = true;
+            }
+            clearOpponentReveal(entry);
             entry.plate.classList.remove('is-folded', 'is-turn', 'is-thinking', 'is-winner');
           }
           if (event.stacks) state.stacks = { ...event.stacks };
@@ -1383,14 +1882,39 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
         }
         case 'rebuy': {
           state.stacks = { ...event.stacks };
+          if (event.who === 'you') {
+            state.outOfChipsOpen = false;
+            state.pendingBuyIn = false;
+          }
           renderStacksAndBets();
+          renderControls();
           setMessage(locale.rebuy(actorLabel(event.who)));
+          break;
+        }
+        case 'sit': {
+          if (event.who === 'you') {
+            state.selfSittingOut = Boolean(event.out);
+            if (!state.selfSittingOut) state.pendingBuyIn = false;
+            selfPlate.classList.toggle('is-sitting-out', state.selfSittingOut);
+            if (selfStatusEl.hidden !== !state.selfSittingOut) {
+              selfStatusEl.hidden = !state.selfSittingOut;
+              selfSizeDirty = true;
+            }
+            if (state.selfSittingOut) {
+              ahead.clear();
+              state.ahead = null;
+              if (clockUi.who === 'you') clearClock();
+            }
+            updateBestLabel();
+            renderControls();
+          }
           break;
         }
         case 'hand': {
           ahead.clear();
           clearPendingPreaction();
           autoNext.stop();
+          clearCelebration();
           state.ahead = null;
           state.ended = false;
           state.yourTurn = false;
@@ -1398,18 +1922,28 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
           state.hole = [];
           state.board = [];
           state.selfFolded = false;
+          state.outOfChipsOpen = false;
+          state.pendingBuyIn = false;
           state.showdownHands = null;
           state.pot = 0;
           state.bets = zeroSix();
           state.stacks = { ...event.stacks };
-          selfBtn.hidden = event.button !== 'you';
+          if (selfBtn.hidden !== (event.button !== 'you')) {
+            selfBtn.hidden = event.button !== 'you';
+            selfSizeDirty = true;
+          }
           selfPlate.classList.remove('is-folded');
           for (const id of OPPONENTS) {
             const entry = opponentMap.get(id);
-            entry.dealer.hidden = event.button !== id;
+            const hideDealer = event.button !== id;
+            if (entry.dealer.hidden !== hideDealer) {
+              entry.dealer.hidden = hideDealer;
+              entry.sizeDirty = true;
+            }
             entry.folded = false;
             entry.allIn = false;
             entry.lastAction = '';
+            clearOpponentReveal(entry);
             entry.plate.classList.remove('is-folded');
           }
           cardsBtn.hidden = true;
@@ -1450,9 +1984,14 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
         }
         case 'deal': {
           state.hole = (event.you || []).slice();
-          cardsBtn.replaceChildren(...state.hole.map(makeCardNode));
-          cardsBtn.setAttribute('aria-label', locale.peekAria(state.hole.join(' ')));
-          cardsBtn.hidden = false;
+          if (state.hole.length === 2 && !state.selfSittingOut) {
+            cardsBtn.replaceChildren(...state.hole.map(makeCardNode));
+            cardsBtn.setAttribute('aria-label', locale.peekAria(state.hole.join(' ')));
+            cardsBtn.hidden = false;
+          } else {
+            cardsBtn.replaceChildren();
+            cardsBtn.hidden = true;
+          }
           updateBestLabel();
           if (aheadLegal !== undefined) state.ahead = aheadLegal;
           renderAheadControls();
@@ -1548,6 +2087,11 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
         }
         case 'showdown': {
           state.showdownHands = event.best || null;
+          if (event.hands && typeof event.hands === 'object') {
+            for (const [who, cards] of Object.entries(event.hands)) {
+              applyReveal(who, cards, event.best?.[who] || null);
+            }
+          }
           break;
         }
         case 'refund': {
@@ -1594,7 +2138,14 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
           state.yourTurn = false;
           state.legal = null;
           state.stacks = { ...event.stacks };
-          autoNext.start();
+          const needsRebuyPrompt = !state.selfSittingOut && Number(state.stacks.you ?? 0) < 2 && !settings.autoRebuy;
+          if (needsRebuyPrompt) {
+            state.outOfChipsOpen = true;
+            autoNext.stop();
+          } else {
+            state.outOfChipsOpen = false;
+            autoNext.start();
+          }
           if (activeMenuSurface === 'history') renderHistory();
           setTurnHighlight(null);
           renderStacksAndBets();
@@ -1615,6 +2166,10 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
         return;
       }
       const who = clockState.who;
+      if (who === 'you' && state.selfSittingOut) {
+        clearClock();
+        return;
+      }
       if (who !== 'you' && !opponentMap.get(who)?.seated) {
         clearClock();
         return;
@@ -1756,7 +2311,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
           }
         }
       }
-      if (state.ended) {
+      if (state.ended && !state.outOfChipsOpen) {
         const res = autoNext.tick(step, {
           enabled: settings.autoNext,
           paused: activeMenuSurface !== null || panelOpen || giftPanelOpen || state.busy
@@ -1791,9 +2346,13 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
       historySub.closeBtn.removeEventListener('click', onSubClose);
       settingsSub.closeBtn.removeEventListener('click', onSubClose);
       settingsList.removeEventListener('change', handleSettingChange);
+      if (themeRow) themeRow.removeEventListener('click', handleThemeClick);
       aheadRow.removeEventListener('click', handleAheadClick);
       cardsBtn.removeEventListener('click', handlePeek);
       nextBtn.removeEventListener('click', handleNext);
+      rebuyPanelBuyBtn.removeEventListener('click', handleRebuyBuy);
+      rebuyPanelWatchBtn.removeEventListener('click', handleRebuyWatch);
+      watchBuyBtn.removeEventListener('click', handleWatchBuyClick);
       foldBtn.removeEventListener('click', handleFold);
       callBtn.removeEventListener('click', handleCallOrCheck);
       raiseBtn.removeEventListener('click', handleRaise);
@@ -1821,6 +2380,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
       }
       for (const t of bubbleTimers.values()) clearTimeout(t);
       bubbleTimers.clear();
+      clearCelebration();
       hud.remove();
     }
   };
