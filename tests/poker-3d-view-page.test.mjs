@@ -872,6 +872,20 @@ test('lobby: tile hidden by default in HTML; preload gates quick-seat, failure b
   assert.equal(url.searchParams.get('tableId'), 'bot-t1');
   assert.equal(url.searchParams.get('view'), '3d');
 
+  // The normal PLAY replaces a 3D start that is still being downloaded: one seat, not two.
+  let finishOther;
+  const hOther = createLobby3dHarness({ signedIn: true, pokerTable3d: { available: () => true, preload: () => new Promise((resolve) => { finishOther = resolve; }) } });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  hOther.elements.poker3dPlay.click();
+  await new Promise((r) => setImmediate(r));
+  hOther.elements.pokerSinglePlay.click();
+  finishOther();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(hOther.fetchRequests.filter((r) => String(r.url).includes('poker-quick-seat')).length, 1);
+  assert.equal(new URL(hOther.sandbox.window.location.href, 'https://preview.test').searchParams.has('view'), false);
+
   // Another buy-in chosen during the download: nothing starts with a buy-in the player did not confirm.
   let finishChanged;
   const hChanged = createLobby3dHarness({ signedIn: true, pokerTable3d: { available: () => true, preload: () => new Promise((resolve) => { finishChanged = resolve; }) } });

@@ -2860,6 +2860,13 @@
       return available && lobbyAuthenticated && !lobbyIsAnonymous && !offline;
     }
 
+    // Any other way into a game replaces a 3D start that is still being downloaded.
+    function dropPoker3dStart(){
+      if (!preload3dInFlight && !preload3dPendingNormal) return;
+      abortPoker3dPreload('other_game');
+      renderSingleTiers();
+    }
+
     function abortPoker3dPreload(reason){
       preload3dAction = reason || 'abort';
       preload3dPendingNormal = null;
@@ -3957,6 +3964,7 @@
           setError(errorEl, 'This table is not available.');
           return;
         }
+        dropPoker3dStart();
         navigateToPokerTable(target.dataset.open);
       }
     }
@@ -3986,7 +3994,9 @@
       button.addEventListener('click', function(){
         var before = held;
         held = null;
-        if (!before || before === decision()) play();
+        if (before && before !== decision()) return;
+        if (button !== poker3dPlayBtn && button !== poker3dResumeBtn) dropPoker3dStart();
+        play();
       });
     }
     bindPlay(quickSeatBtn, function(){ return [resumeTableId(), selectedQuickBuyIn]; }, quickSeat);

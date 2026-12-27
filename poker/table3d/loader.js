@@ -266,11 +266,7 @@
         var loaded = 0;
         reportProgress(0);
 
-        if (!items.length){
-          reportProgress(1);
-          finishSuccess();
-          return;
-        }
+        if (!items.length) throw new Error('invalid_files_manifest');
 
         var nextIndex = 0;
         var workerCount = Math.min(PRELOAD_CONCURRENCY, items.length);
@@ -338,6 +334,7 @@
   function showFallbackNotice(){
     var notice = document.getElementById('pokerLiveNotice');
     if (!notice) return;
+    if (!notice.hidden && !(notice.dataset && notice.dataset.table3dNotice === '1')) return; // the state of the connection is more important
     if (noticeTimer){
       clearTimeout(noticeTimer);
       noticeTimer = null;

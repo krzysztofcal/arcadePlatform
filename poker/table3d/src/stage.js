@@ -264,6 +264,7 @@ async function start(who, { next = null, look = null, breathe = null } = {}) {
     gltf.loadAsync(asset('gifts/cake.gltf')),
     ...[...new Set(['marek', ...Object.values(who)])].filter(Boolean).map((n) => loadPerson(gltf, n)) // your own body is Marek's
   ]);
+  wanted();
   const hands = Object.fromEntries(await Promise.all(HAND_FILES.map(async (f) => { const [m, data] = await Promise.all([gltf.loadAsync(asset('hands/' + f + '.gltf')), fetch(asset('hands/' + f + '.json')).then((r) => r.json())]); return [f, { data, copy: () => clone(m.scene) }]; })));
   wanted();
   env.mapping = THREE.EquirectangularReflectionMapping;
@@ -484,23 +485,26 @@ let skipping = false;
 const behind = () => o.behind?.() || 0;
 async function catchUp() {
   skipping = true;
-  for (let n = 0; n < 400 && behind() > 1 && !api.yourTurn && !stopped; n += 1) {
-    step(0.05, true);
-    await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); });
-  }
-  o.caughtUp?.(api.yourTurn);
-  skipping = false;
+  try {
+    for (let n = 0; n < 400 && behind() > 1 && !api.yourTurn && !stopped; n += 1) {
+      step(0.05, true);
+      await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); });
+    }
+    o.caughtUp?.(api.yourTurn);
+  } finally { skipping = false; }
 }
+/** an error in the picture must not leave a frozen table: the page goes back to the normal view */
+function broken(error) { if (stopped) return; if (!o.failed) throw error; o.failed(error); }
 function loop(now) {
   if (stopped) return;
   requestAnimationFrame(loop);
   if (document.hidden || skipping || api.paused) return;
-  if (behind() > 4 && !api.yourTurn) { catchUp(); return; }
+  if (behind() > 4 && !api.yourTurn) { catchUp().catch(broken); return; }
   const gap = now - last;
   // 60 pictures a second only while you turn the camera, 30 in the game, 20 while the table waits for you
   const quick = controls.active || api.meter, calm = api.yourTurn && move.t >= 1 && now - api.waiting > 3000;
   if (gap < (quick ? 13 : calm ? 46 : 30)) return;
-  frame(Math.min(0.05, Math.max(0, gap / 1000)) * api.tempo);
+  try { frame(Math.min(0.05, Math.max(0, gap / 1000)) * api.tempo); } catch (error) { broken(error); return; }
   if (gap > 50 && gap < 1000) o.afterStep?.(gap / 1000 - 0.05, false); // the server does not wait for a slow phone
   if (quality === 'low' && !api.meter && gap < 500) keepUp(gap, calm);
   last = now;
