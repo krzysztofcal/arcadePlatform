@@ -12,8 +12,10 @@ function edge() {
   for (const [wide, a] of [[40, 0.08], [30, 0.1], [21, 0.16]]) { x.globalAlpha = a; x.lineWidth = wide; x.beginPath(); x.roundRect(l, t, cw, ch, r); x.stroke(); }
   // nothing of the light may lie on the picture of the card
   x.globalAlpha = 1; x.globalCompositeOperation = 'destination-out'; x.beginPath(); x.roundRect(l + 2, t + 2, cw - 4, ch - 4, r); x.fill();
-  x.globalCompositeOperation = 'source-over'; x.lineWidth = 11; x.beginPath(); x.roundRect(l, t, cw, ch, r); x.stroke();
-  return new THREE.CanvasTexture(c);
+  x.globalCompositeOperation = 'source-over'; x.lineWidth = 9; x.beginPath(); x.roundRect(l, t, cw, ch, r); x.stroke();
+  const map = new THREE.CanvasTexture(c);
+  map.anisotropy = 8; // seen from far and flat the light must not run over the card
+  return map;
 }
 
 const MANY = 84;

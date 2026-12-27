@@ -19,7 +19,7 @@ import { compare } from './compare.js';
 import { halos, Contact } from './glow.js';
 import { Look, EYES } from './look.js';
 import { Gifts } from './gifts.js';
-import { Themes, dyes, DYE } from './themes.js';
+import { THEMES, Themes, dyes, DYE } from './themes.js';
 import { Shine } from './shine.js';
 
 const query = new URLSearchParams(location.search);
@@ -356,6 +356,9 @@ function startGame() {
   const act = async (fn) => { hud.setBusy(true); try { await fn(); } finally { hud.setBusy(false); } };
   hud = createHud6(document.getElementById('hud'), {
     lang: query.get('lang') === 'en' ? 'en' : 'pl',
+    themes: THEMES.map(({ id, pl, en, dot }) => ({ id, pl, en, dot })),
+    onTheme: (id) => themes.use(id),
+    onBest: (cards) => shine.best(cards),
     onAct: (a) => { act(() => table.act(a)); },
     onNext: (opts) => { act(() => table.next(opts)); },
     onPeek: () => { director.look(); },
@@ -364,24 +367,23 @@ function startGame() {
   });
   hud.setPurse(purse.amount);
   const early = new Set(['hand', 'think', 'action', 'rebuy', 'turn', 'sit']);
-  table = createTable({
-    visits,
-    emit: async (e) => {
-      const win = wins.on(e);
-      yourTurn = e.type === 'end' || (e.type === 'turn' && e.who === 'you');
-      waiting = performance.now();
-      if (e.type === 'turn' && yourTurn) hud.setBusy(false);
-      if (e.type === 'turn') clock.start(e.who);
-      else if (e.type !== 'think') { clock.stop(); hud.setClock(null); }
-      if (early.has(e.type)) { hud.handle(e, table.ahead()); later(chat.on(e)); bring(kind.on(e)); }
-      if (e.type === 'hand') foyer?.again();
-      if (e.type === 'leave') { foyer?.leaving(e.guest); later(chat.on(e)); kind.on(e); await director.play({ ...e, up: () => hud.handle(e, table.ahead()) }); return; }
-      await director.play(e);
-      if (e.type === 'join') foyer?.sat(e.guest);
-      if (!early.has(e.type)) { hud.handle(e, table.ahead()); later(chat.on(e)); bring(kind.on(e)); }
-      if (e.type === 'award' && win && hud.celebrate(win)) director.celebrate?.(win);
-    }
-  });
+  const emit = async (e) => {
+    const win = wins.on(e);
+    yourTurn = e.type === 'end' || (e.type === 'turn' && e.who === 'you');
+    waiting = performance.now();
+    if (e.type === 'turn' && yourTurn) hud.setBusy(false);
+    if (e.type === 'turn') clock.start(e.who);
+    else if (e.type !== 'think') { clock.stop(); hud.setClock(null); }
+    if (early.has(e.type)) { hud.handle(e, table.ahead()); later(chat.on(e)); bring(kind.on(e)); }
+    if (e.type === 'hand') foyer?.again();
+    if (e.type === 'leave') { foyer?.leaving(e.guest); later(chat.on(e)); kind.on(e); await director.play({ ...e, up: () => hud.handle(e, table.ahead()) }); return; }
+    // the picture and the sparks begin while the croupier pushes the pot over
+    if (win && hud.celebrate(win)) director.celebrate(win);
+    await director.play(e.type === 'showdown' ? { ...e, shown: (w) => hud.reveal(w, e.hands[w], e.best?.[w] || null) } : e);
+    if (e.type === 'join') foyer?.sat(e.guest);
+    if (!early.has(e.type)) { hud.handle(e, table.ahead()); later(chat.on(e)); bring(kind.on(e)); }
+  };
+  table = createTable({ visits, emit });
   social = (dt) => {
     chat.tick(dt);
     kind.tick(dt);
@@ -399,7 +401,8 @@ function startGame() {
     act(() => table.act(a));
     hud.timedOut(a.type);
   };
-  window.__real.table = { legal: () => table.legal(), ahead: () => table.ahead(), hud, clock, react, present };
+  window.__real.table = { legal: () => table.legal(), ahead: () => table.ahead(), hud, clock, react, present, emit };
+  if (query.get('gra') === '2') return; // checks send their own events
   table.start().catch(() => { note.textContent = 'Nie udało się rozpocząć gry. Odśwież stronę.'; });
 }
 
@@ -419,7 +422,7 @@ function plates() {
     spot.project(camera);
     const x = (spot.x * 0.5 + 0.5) * w, y = (0.5 - spot.y * 0.5) * h, front = spot.z < 1;
     if (director && director.shown.has(id)) {
-      const [sw, sh] = hud.size?.(id) || [96, 96];
+      const size = hud.size(id), sw = size[0] || 96, sh = size[1] || 96;
       if (front && (all || (x > -30 && x < w + 30 && y < h * 0.62))) { open.push({ id, x, y, sw: sw + 6, sh: sh + 6 }); continue; }
       placed.delete(id);
     }
@@ -428,20 +431,30 @@ function plates() {
   if (open.length) apart(open, w, h, top - 22);
   else placed.clear();
 }
-/** pushes plates that lie on each other apart and keeps them inside the picture, above the own cards and the buttons */
+/** pushes plates that lie on each other apart (sideways where there is no room for two rows) and keeps them inside the picture, above the own cards and the buttons */
 function apart(list, w, h, top) {
   const low = h * (w < h ? 0.6 : 0.66), keep = (p) => { p.x = Math.min(w - p.sw / 2, Math.max(p.sw / 2, p.x)); p.y = Math.min(low - p.sh / 2, Math.max(top + p.sh / 2, p.y)); };
+  let calm = false;
   list.forEach(keep);
-  for (let n = 0; n < 24; n += 1) {
-    let calm = true;
+  for (let n = 0; n < 24 && !calm; n += 1) {
+    calm = true;
     for (let i = 0; i < list.length; i += 1) for (let j = i + 1; j < list.length; j += 1) {
       const a = list[i], b = list[j], dx = b.x - a.x, dy = b.y - a.y, ox = (a.sw + b.sw) / 2 - Math.abs(dx), oy = (a.sh + b.sh) / 2 - Math.abs(dy);
       if (ox <= 0.5 || oy <= 0.5) continue;
       calm = false;
-      if (ox < oy) { const s = (dx < 0 ? -1 : 1) * ox / 2; a.x -= s; b.x += s; } else { const s = (dy < 0 ? -1 : 1) * oy / 2; a.y -= s; b.y += s; }
+      if (ox < oy || low - top < a.sh + b.sh) { const s = (dx < 0 ? -1 : 1) * ox / 2; a.x -= s; b.x += s; } else { const s = (dy < 0 ? -1 : 1) * oy / 2; a.y -= s; b.y += s; }
       keep(a); keep(b);
     }
-    if (calm) break;
+  }
+  if (!calm) {
+    // too crowded: straight rows, those who sit further back above
+    const rows = Math.max(1, Math.floor((low - top) / Math.max(...list.map((p) => p.sh)))), each = Math.ceil(list.length / rows);
+    const sorted = list.slice().sort((a, b) => a.y - b.y);
+    for (let i = 0; i < rows; i += 1) {
+      const row = sorted.slice(i * each, (i + 1) * each).sort((a, b) => a.x - b.x), free = Math.max(0, w - row.reduce((n, p) => n + p.sw, 0)) / Math.max(1, row.length - 1);
+      let x = row.length > 1 ? 0 : w / 2 - (row[0]?.sw || 0) / 2;
+      for (const p of row) { p.x = x + p.sw / 2; p.y = top + p.sh * (i + 0.5); x += p.sw + free; }
+    }
   }
   for (const p of list) {
     const old = placed.get(p.id);

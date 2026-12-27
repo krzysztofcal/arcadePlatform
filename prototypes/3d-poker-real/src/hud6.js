@@ -765,6 +765,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   }
 
   function applyReveal(who, cards, best) {
+    hud.classList.add('is-reveal');
     if (who === 'you') {
       if (state.hole.length === 0 && Array.isArray(cards) && cards.length === 2) {
         state.hole = cards.slice();
@@ -1911,6 +1912,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
           break;
         }
         case 'hand': {
+          hud.classList.remove('is-reveal');
           ahead.clear();
           clearPendingPreaction();
           autoNext.stop();
