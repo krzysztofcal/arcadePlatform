@@ -4,6 +4,7 @@ export const FEATURE_SWITCH_NAMES = Object.freeze([
   "xp_leaderboard",
   "public_profiles",
   "facebook_photo",
+  "photo_signin_offer",
 ]);
 
 const ALLOWED_SWITCHES = new Set(FEATURE_SWITCH_NAMES);
