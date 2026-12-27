@@ -219,7 +219,7 @@ export class LiveTable {
     try {
       while (this.presents.length && !this.closed && this.hurry === null) {
         const g = this.presents.shift(), from = this.chair(g.from), to = this.chair(g.to);
-        if (!from || !to || this.presents.length > 2) continue;
+        if (!from || !to || this.presents.length > 2 || this.tools.seat?.(g.from)?.blocked) continue; // blocked while the gift was waiting
         this.heading = g.to;
         await this.o.stage.director.give(from, to, g.key);
       }
