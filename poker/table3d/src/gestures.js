@@ -151,7 +151,21 @@ const FACE = {
   all_in_oh_no: [null, { frown: 1 }, 'shake'],
   all_in_that_hurts: ['heart', { frown: 1 }, 'shake'],
   all_in_no_way: ['shrug', { frown: 0.8, browUp: 0.6 }, 'shake'],
-  all_in_come_on: ['shrug', { frown: 1 }]
+  all_in_come_on: ['shrug', { frown: 1 }],
+  all_in_censored: ['point', { frown: 1.2 }, 'shake'],
+  ambient_hmm: [null, { frown: 0.3, browUp: 0.3 }],
+  ambient_interesting: [null, { smile: 0.2, browUp: 0.8 }, 'nod'],
+  ambient_lets_see: ['chin', { frown: 0.2, browUp: 0.4 }],
+  ambient_well_see: [null, { smile: 0.3, browUp: 0.3 }, 'nod'],
+  ambient_watching: ['point', { smile: 0.2, browUp: 0.6 }],
+  ambient_good_move: [null, { smile: 0.7, browUp: 0.2 }, 'nod'],
+  ambient_bold: [null, { smile: 0.2, browUp: 0.9 }, 'nod'],
+  ambient_nice: ['thumb', { smile: 0.8, browUp: 0.2 }],
+  ambient_tough_one: [null, { frown: 0.6 }, 'shake'],
+  ambient_here_we_go: [null, { smile: 0.8, browUp: 0.5 }, 'nod'],
+  ambient_your_move: ['offer', { smile: 0.3, browUp: 0.4 }],
+  ambient_lets_play: [null, { smile: 0.8, browUp: 0.4 }, 'nod'],
+  ambient_thinking: ['chin', { frown: 0.4, browUp: 0.3 }]
 };
 const HEAD = {
   nod: (p) => tween(1.1, (k) => { p.gesture.pitch = Math.sin(k * Math.PI * 4) * 0.075 * Math.sin(k * Math.PI); }, ease.line),

@@ -98,7 +98,7 @@ Each stage ends with something the OWNER can see. Implementation by Antigravity 
 - **Accept:** the test passes in CI.
 - **Result 2026-12-27:** 2,000 hands with 12,792 moves; every move was recognised, chips, board, folded players and payouts equal the snapshot after every view, and nothing was replaced by a jump except the first view. In a second run with skipped, repeated and late views the scene equals every accepted view.
 - **Found in the real server:** the board is completed to five cards also when everybody folded; these `street` events carry `extra: true`, and the scene leaves them out (stage 3). A street closes as soon as the bets are equal, so the big blind gets no move of its own after calls only; the adapter follows this.
-- A player who leaves in the middle of a hand while somebody else is on turn arrives as a jump for now. A movement for it belongs to stage 4.
+- A player who leaves in the middle of a hand while somebody else is on turn first arrived as a jump; since stage 4 they give up their cards and walk out.
 
 ### Stage 3 · The tile and the first real hand on Stage, against bots
 - [x] Observer in `poker-v2.js`, loader, live controls over the canvas, plates that follow the heads.
@@ -117,6 +117,9 @@ Each stage ends with something the OWNER can see. Implementation by Antigravity 
 - The turn clock of the 3D buttons is corrected to the clock of the server; the normal view is unchanged.
 
 ### Stage 4 · Online with people
+GO by the OWNER on 2026-12-27 ("Tak, rób etap 4, grę online z ludźmi"), with two additions: the best hand of the player is shown in 3D too, and a reaction is shown even when the camera does not look at the player who reacts.
+- [ ] Best hand of the player: name and five cards over the own plate, from the same evaluation as the normal view (`bestHand` of the seam).
+- [ ] Reactions as bubbles at the plate; when the player is outside the picture, the bubble stands at that edge with the name and an arrow.
 - [ ] "Online" on the tile and 3D at the normal cash tables.
 - [ ] Reactions: 13 of the players and 23 only for bots mapped to gestures. Gifts, including the three newest after coming back.
 - [ ] Photos, badges, blocking and reporting on the plates through the existing code. Players joining, leaving, out of chips, waiting for the next hand.
@@ -144,6 +147,8 @@ Each stage ends with something the OWNER can see. Implementation by Antigravity 
 - Bots have no identity on the server beyond an id. The normal view already gives them a name and picture in the browser. The 3D view gives them one of the nine invented people, with that person's name and portrait, so that the face on the plate is the face at the table. In the other view the same bot has a different name.
 - Real players keep their own name, photo and badge. Their body is one of the nine people, chosen from the account id, never guessed from the name. Two seats never share a person. Later they may choose a figure; that needs a field on the server.
 - Your own arms are always the same ones today. This belongs to choosing a figure.
+
+How it works since stage 4: the page offers the scene one more read-only tool, `social()`, which the scene asks about 7 times a second: bubbles that the normal view shows now, the last accepted reactions and gifts with a growing number, visible gifts per player, open "nice hand" offers. All filters (blocks, switched-off bubbles, bots) stay in the page. A tap on a plate is handed to the page (`pick`), which sends the "nice hand" or opens the existing gift shop. A real player gets a figure by a hash of the account id; if that person already sits at the table, the next free one. If another figure was waiting at the door, the right one is fetched while the player is already in the game.
 
 ## Rotation of bots
 

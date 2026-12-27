@@ -7,7 +7,7 @@ import { LiveTable } from './live-table.js';
 function open({ canvas, layer, base = '/poker/table3d/', lang = 'en', crew = [], onReady, onResult, onFail, onTrouble }) {
   setBase(base + 'assets/');
   if (!document.querySelector('link[href$="table3d/table3d.css"]')) document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: base + 'table3d.css' }));
-  const plates = createPlates(layer, { lang, onSound: (on) => { if (stage.sound.on !== on) stage.sound.toggle(); }, onCamera: () => stage.home() });
+  const plates = createPlates(layer, { lang, onSound: (on) => { if (stage.sound.on !== on) stage.sound.toggle(); }, onCamera: () => stage.home(), onTap: (chair) => live.tap(chair) });
   let live = null, over = false;
   const stage = createStage({ canvas, live: true, plates, free: (on) => plates.free(on), behind: () => live?.behind() || 0, everyFrame: (dt) => live?.tick(dt), failed: (error) => fail(error) });
   const close = () => {

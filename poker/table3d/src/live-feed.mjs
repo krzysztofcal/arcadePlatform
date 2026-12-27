@@ -109,6 +109,9 @@ function normalizeView(payload) {
     sumBets += bets[u];
   }
 
+  // what has to be matched counts also when the one who bet it has left the table
+  const topBet = phase === 'SETTLED' ? 0 : Math.max(0, ...Object.values(rawBets).map(num).filter(Number.isFinite));
+
   const rawPot = num(pub.pot?.total);
   const potTotal = Number.isFinite(rawPot) && rawPot >= 0 ? rawPot : 0;
   const pot = !handId || phase === 'SETTLED' ? 0 : potTotal - sumBets;
@@ -179,7 +182,7 @@ function normalizeView(payload) {
   return {
     tableId, stateVersion, viewerId, handId, phase, dealerSeatNo, button, seats,
     stacks, bets, pot, potTotal, board, hole, shown, folded, actor: turn.userId,
-    turn, lastActions, showdown, handSettlement, _dealtIn: dealtIn, _viewerCards: viewerCards
+    turn, lastActions, showdown, handSettlement, _dealtIn: dealtIn, _viewerCards: viewerCards, _topBet: topBet
   };
 }
 
@@ -298,6 +301,7 @@ function buildSameHandEvents(prev, next, pres, bestHand) {
   const events = [];
   const actor = prev.turn.userId;
   let actorLeftOnFold = false;
+  let leftOutOfTurn = false;
 
   for (const s of prev.seats) {
     if (nextSeats.has(s.userId)) continue;
@@ -307,6 +311,13 @@ function buildSameHandEvents(prev, next, pres, bestHand) {
       events.push({ type: 'leave', who: s.userId, amount, stacks: { ...curStacks } });
     } else if (s.userId === actor && LIVE_PHASES.has(prev.phase) && !actorLeftOnFold) {
       actorLeftOnFold = true;
+    } else if (LIVE_PHASES.has(prev.phase) && actor) {
+      // somebody gives up their cards and goes while another player is thinking; what they have bet stays in the middle
+      leftOutOfTurn = true;
+      const amount = curStacks[s.userId] ?? 0;
+      events.push({ type: 'action', who: s.userId, action: 'FOLD', allIn: false, amount: 0, bets: { ...curBets }, stacks: { ...curStacks }, pot: prev.potTotal });
+      delete curStacks[s.userId]; delete curBets[s.userId];
+      events.push({ type: 'leave', who: s.userId, amount, stacks: { ...curStacks } });
     } else return null;
   }
   for (const s of next.seats) {
@@ -348,7 +359,7 @@ function buildSameHandEvents(prev, next, pres, bestHand) {
 
   if (!moved) {
     if (next.turn.userId !== prev.turn.userId) return null;
-    if (next.turn.userId && (next.turn.startedAt !== prev.turn.startedAt || next.turn.deadlineAt !== prev.turn.deadlineAt)) {
+    if (next.turn.userId && (leftOutOfTurn || next.turn.startedAt !== prev.turn.startedAt || next.turn.deadlineAt !== prev.turn.deadlineAt)) {
       events.push({ type: 'turn', who: next.turn.userId, startedAt: next.turn.startedAt, deadlineAt: next.turn.deadlineAt });
     }
     return events;
@@ -361,7 +372,7 @@ function buildSameHandEvents(prev, next, pres, bestHand) {
   }
 
   if (!actor || !prev._dealtIn.has(actor)) return null;
-  const maxPrevBet = Math.max(0, ...Object.values(prev.bets));
+  const maxPrevBet = prev._topBet;
   const actorPrevBet = prev.bets[actor] ?? 0;
   const added = next.phase === 'SETTLED'
     ? pres.totalAmount - prev.potTotal
@@ -449,6 +460,7 @@ function verifyEvents(prev, next, events) {
     if (e.type === 'leave') {
       if (!seats.has(e.who) || e.amount !== stacks[e.who]) return false;
       pot += bets[e.who] || 0; // what they have bet stays in the middle
+      if (button === e.who) button = null; // the chair is empty until the next hand
       seats.delete(e.who); delete stacks[e.who]; delete bets[e.who]; folded.delete(e.who);
     } else if (e.type === 'join') {
       if (seats.has(e.who)) return false;

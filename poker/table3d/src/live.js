@@ -31,9 +31,12 @@ export class LiveDirector extends Director {
     switch (e.type) {
       case 'leave': {
         e.up?.();
+        // what they have bet stays in the middle
+        const left = Promise.resolve(this.owed[e.who]).then(() => { const n = this.chips.piles.get('bet-' + e.who).amount; return n > 0 ? this.chipsTo('bet-' + e.who, 'pot', n, 0.6) : null; });
         const p = Promise.all([this.coming[e.who], this.walking[e.who]]).then(() => (this.people[e.who] ? this.leave({ ...e, up: null }) : this.chips.set('stack-' + e.who, 0))).finally(() => { if (this.going[e.who] === p) delete this.going[e.who]; });
         p.catch((error) => this.trouble?.(error));
         this.going[e.who] = p;
+        await left;
         return;
       }
       case 'join': {
@@ -101,6 +104,23 @@ export class LiveDirector extends Director {
     p.walker.place.visible = false;
     this.gifts.clear(who);
     this.chairs[who].put(0.14, 0.22);
+  }
+
+  /** a gift goes from hand to hand; when one of the two has no figure just now, `keepGifts` puts it down instead */
+  async give(from, to, key) {
+    const away = (w) => !this.people[w] || this.going[w] || this.coming[w] || this.walking[w];
+    if (!away(from) && !away(to)) await super.give(from, to, key);
+  }
+
+  /** the gifts in front of a player are those the page knows (newest first), whatever has happened meanwhile */
+  keepGifts(who, keys) {
+    const want = keys.slice(), a = this.at(who, 0, 0), b = this.at(who, 0, 1);
+    for (const g of this.gifts.all.filter((q) => q.userData.who === who).reverse()) { const i = want.indexOf(g.userData.key); if (i >= 0) want.splice(i, 1); else this.gifts.remove(g); }
+    for (const key of want.reverse()) {
+      const g = this.gifts.add(key, who);
+      g.position.copy(this.at(who, ...g.userData.to));
+      g.rotation.y = Math.atan2(b.x - a.x, b.z - a.z) + Math.PI;
+    }
   }
 
   /** the figure of a player who is already in the game walks in and sits down; the game does not wait for it */

@@ -7,19 +7,33 @@ const TEXT = {
 };
 
 /** Name plates over the heads: name, chips, last move, time to move, cards at the reveal. They follow the picture, not the server. */
-export function createPlates(layer, { lang = 'en', onSound, onCamera } = {}) {
+export function createPlates(layer, { lang = 'en', onSound, onCamera, onTap } = {}) {
   const words = TEXT[lang] || TEXT.en, say = new Intl.NumberFormat(lang), root = el('div', 'table3d-plates'), all = {};
   root.hidden = true;
   const pot = el('div', 'table3d-pot');
   root.append(pot);
+  // from the bottom: own plate, best hand, own reaction
+  const own = el('div', 'table3d-own'), hint = el('div', 'table3d-hint'), hintName = el('span', 'table3d-hint__name'), hintCards = el('div', 'table3d-hint__cards');
+  hint.append(hintName, hintCards);
+  hint.hidden = true;
+  root.append(own);
   for (const id of CHAIRS) {
-    const box = el('div', 'table3d-plate' + (id === 'you' ? ' table3d-plate--you' : '')), head = el('div', 'table3d-plate__head'), name = el('span', 'table3d-plate__name'), dealer = el('span', 'table3d-plate__dealer', 'D');
+    const box = el('div', 'table3d-plate' + (id === 'you' ? ' table3d-plate--you' : '')), head = el('div', 'table3d-plate__head'), photo = el('img', 'table3d-plate__photo'), name = el('span', 'table3d-plate__name'), badge = el('img', 'table3d-plate__badge'), nice = el('span', 'table3d-plate__nice', '👍'), note = el('div', 'table3d-plate__note'), dealer = el('span', 'table3d-plate__dealer', 'D');
     const line = el('div', 'table3d-plate__line'), stack = el('strong', 'table3d-plate__stack'), act = el('span', 'table3d-plate__act'), open = el('div', 'table3d-plate__open'), hand = el('div', 'table3d-plate__hand'), track = el('div', 'table3d-plate__clock'), bar = el('i', 'table3d-plate__bar');
-    head.append(name, dealer); line.append(stack, act); track.append(bar);
-    box.append(head, line, open, hand, track);
-    dealer.hidden = act.hidden = open.hidden = hand.hidden = track.hidden = box.hidden = true;
-    root.append(box);
-    all[id] = { box, name, dealer, stack, act, open, hand, track, bar, user: null, seen: false, x: 0, y: 0, size: null };
+    photo.alt = ''; photo.decoding = badge.decoding = 'async';
+    for (const i of [photo, badge]) i.addEventListener('error', () => { i.hidden = true; });
+    head.append(photo, name, badge, dealer); line.append(stack, act); track.append(bar);
+    box.append(head, line, note, open, hand, track, nice);
+    photo.hidden = badge.hidden = nice.hidden = note.hidden = dealer.hidden = act.hidden = open.hidden = hand.hidden = track.hidden = box.hidden = true;
+    if (id === 'you') own.append(hint, box);
+    else {
+      root.append(box);
+      box.tabIndex = 0;
+      box.setAttribute('role', 'button');
+      box.addEventListener('click', () => onTap?.(id));
+      box.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onTap?.(id); } });
+    }
+    all[id] = { box, name, photo, badge, nice, note, head: null, dealer, stack, act, open, hand, track, bar, user: null, seen: false, x: 0, y: 0, size: null };
   }
   const icon = (path, label) => { const b = el('button', 'table3d-button'); b.type = 'button'; b.setAttribute('aria-label', label); b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + path + '"/></svg>'; return b; };
   const tools = el('div', 'table3d-tools'), sound = icon('M4 9v6h4l5 4V5L8 9H4Zm12-1a5 5 0 0 1 0 8m2.5-10.5a9 9 0 0 1 0 13', words.sound), camera = icon('M4 12a8 8 0 1 0 2.5-5.8M4 4v4.5h4.5', words.camera), buttons = { sound: true };
@@ -44,14 +58,67 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera } = {}) {
   const setPot = (n) => { pot.hidden = !(n > 0); if (n > 0) text(pot, words.pot + ' ' + say.format(n)); };
   const turn = (id) => { for (const c of CHAIRS) { all[c].box.classList.toggle('is-turn', c === id); if (c !== id) all[c].track.hidden = true; } };
   const button = (id) => { for (const c of CHAIRS) all[c].dealer.hidden = c !== id; };
+  const small = (c) => { const e = el('span', 'table3d-card' + ('HD'.includes(c[1]) ? ' is-red' : '')); e.append(el('b', '', c[0] === 'T' ? '10' : c[0]), el('i', '', SUIT[c[1]] || '')); return e; };
+  let known = null; // the best hand of the player; while the own cards are open on the table, their plate says it
+  const hinted = (b = known) => {
+    known = b;
+    hint.hidden = !b || !all.you.open.hidden;
+    if (hint.hidden) return;
+    text(hintName, b.name || '');
+    const key = b.cards.join();
+    if (hint.dataset.cards !== key) { hint.dataset.cards = key; hintCards.replaceChildren(...b.cards.map(small)); }
+  };
   const reveal = (id, cards, best) => {
     const p = all[id];
-    p.open.replaceChildren(...(cards || []).map((c) => { const e = el('span', 'table3d-card' + ('HD'.includes(c[1]) ? ' is-red' : '')); e.append(el('b', '', c[0] === 'T' ? '10' : c[0]), el('i', '', SUIT[c[1]] || '')); return e; }));
+    p.open.replaceChildren(...(cards || []).map(small));
     p.open.hidden = !cards;
     text(p.hand, best?.name || '');
     p.hand.hidden = !best?.name;
     if (cards) act(p, '');
     changed(p);
+    if (id === 'you') hinted();
+  };
+  const picture = (i, url, title = '') => { if (i.dataset.url !== (url || '')) { i.dataset.url = url || ''; i.hidden = !url; if (url) i.src = url; else i.removeAttribute('src'); } i.title = i.alt = title; };
+  // reactions: at the plate of the player, or at the edge of the picture when the player is somewhere else
+  const talk = new Map();
+  const bubbles = (list, blocked = () => false) => {
+    for (const [id, b] of talk) {
+      if (list.some((x) => x.id === id) || (b.to && performance.now() - b.since < 3000 && !blocked(b.chair))) continue; // what is meant for one player flies over in a second in the normal view
+      b.node.remove();
+      talk.delete(id);
+    }
+    for (const x of list) {
+      if (talk.has(x.id)) continue;
+      const node = el('div', 'table3d-bubble' + (x.chair === 'you' ? ' table3d-bubble--you' : '')), who = el('b', 'table3d-bubble__who', all[x.chair].name.textContent);
+      node.setAttribute('role', 'status');
+      node.append(who, el('span', 'table3d-bubble__emoji', x.emoji), el('span', 'table3d-bubble__text', x.text + (x.to ? ' → ' + x.to : '')));
+      who.hidden = true;
+      if (x.chair === 'you') own.prepend(node); else root.append(node);
+      talk.set(x.id, { node, who, chair: x.chair, to: x.to, since: performance.now(), size: null, far: null });
+    }
+  };
+  /** puts the bubbles where they belong; `top` is the first free line under the bar of the page */
+  const arrange = (w, h, top) => {
+    if (!talk.size) return;
+    const taken = [], mine = { right: own.offsetLeft + own.offsetWidth, top: own.offsetTop };
+    for (const b of talk.values()) {
+      const p = all[b.chair];
+      if (b.chair === 'you') continue;
+      if (!p.user || !p.head) { b.node.hidden = true; continue; }
+      const far = p.box.hidden;
+      if (b.far !== far || b.node.hidden) { b.far = far; b.node.hidden = false; b.who.hidden = !far; b.size = null; }
+      const [bw, bh] = (b.size ||= [b.node.offsetWidth, b.node.offsetHeight]), size = far ? [0, 0] : (p.size ||= [p.box.offsetWidth, p.box.offsetHeight]);
+      const [hx, hy, front] = p.head, out = !front || hx < 0 || hx > w;
+      let x = far ? (out ? (hx < w / 2 ? 0 : w) : hx) : p.x, y = far ? (front ? hy : h * 0.4) : p.y - size[1] / 2 - bh / 2 - 5;
+      if (!far && y - bh / 2 < top - 30) { y = p.y + size[1] / 2 + bh / 2 + 5; x += (x < w / 2 ? 1 : -1) * (bw / 2 + 48); } // no room above: beside the face, not on it
+      x = Math.min(w - bw / 2 - 8, Math.max(bw / 2 + 8, x));
+      y = Math.min(h * 0.56, Math.max(top - 30 + bh / 2, y));
+      if (y + bh / 2 > mine.top - 4 && x - bw / 2 < mine.right + 6) x = mine.right + 8 + bw / 2; // never over your own plate and hint
+      for (let n = 0; n < 6; n += 1) { const hit = taken.find((q) => Math.abs(q.x - x) < (q.w + bw) / 2 + 4 && Math.abs(q.y - y) < (q.h + bh) / 2 + 4); if (!hit) break; y = hit.y + (hit.h + bh) / 2 + 5; }
+      taken.push({ x, y, w: bw, h: bh });
+      b.node.dataset.side = far && out ? (x < w / 2 ? 'left' : 'right') : '';
+      b.node.style.transform = 'translate(' + Math.round(x) + 'px,' + Math.round(y) + 'px) translate(-50%,-50%)';
+    }
   };
   const wipe = (c) => { act(all[c], ''); reveal(c, null, null); all[c].box.classList.remove('is-folded', 'is-winner'); };
   const clean = () => CHAIRS.forEach(wipe);
@@ -66,15 +133,27 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera } = {}) {
         const p = all[c], s = at[c] ? seat(at[c]) : null;
         if (p.user !== (at[c] || null)) { wipe(c); p.box.classList.remove('is-turn'); p.track.hidden = p.dealer.hidden = true; } // nothing of the player before
         p.user = at[c] || null;
+        const before = [p.name.textContent, p.photo.dataset.url, p.badge.dataset.url, p.note.textContent].join('|');
         text(p.name, c === 'you' ? words.you : s?.name || '');
+        picture(p.photo, s && !s.isBot ? s.avatar : null); // a bot looks like its figure
+        picture(p.badge, s?.badge ? '/img/supporter/supporter-' + s.badge.tier + '-small.svg' : null, s?.badge?.label);
+        text(p.note, s?.note || '');
+        p.note.hidden = !s?.note;
         show(p);
-        changed(p);
+        if (before !== [p.name.textContent, p.photo.dataset.url, p.badge.dataset.url, p.note.textContent].join('|')) changed(p);
       }
     },
     away(id, user) { const p = all[id]; if (p.user !== user) return; p.user = null; p.box.classList.remove('is-turn', 'is-folded', 'is-winner'); show(p); },
     state(s) { clean(); stacks(s.stacks); button(s.button); s.folded.forEach((c) => c && fold(c)); turn(s.actor); for (const [c, cards] of Object.entries(s.shown)) reveal(c, cards, null); setPot(s.pot); },
     hand(h) { clean(); button(h.button); stacks(h.stacks); turn(null); setPot(0); },
     turn,
+    best: (b) => hinted(b),
+    bubbles,
+    arrange,
+    /** where the head of somebody is in the picture, also outside of it */
+    head(id, x, y, front) { all[id].head = [x, y, front]; },
+    /** players who can be told "nice hand" with one tap */
+    offers(list) { for (const c of CHAIRS) all[c].nice.hidden = !list.includes(c); },
     street() { turn(null); for (const c of CHAIRS) if (!all[c].box.classList.contains('is-folded') && all[c].act.dataset.kind !== 'allin') act(all[c], ''); },
     stacks,
     reveal,

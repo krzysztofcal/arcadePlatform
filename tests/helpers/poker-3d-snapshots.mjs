@@ -13,6 +13,7 @@ import {
   needsBlindRunout,
   runOutBlinds
 } from '../../ws-server/poker/shared/poker-action-reducer.mjs';
+import { applyLeaveTable } from '../../ws-server/poker/snapshot-runtime/poker-reducer.mjs';
 import { computeSharedLegalActions } from '../../ws-server/poker/shared/poker-primitives.mjs';
 import { computeShowdown } from '../../ws-server/poker/shared/settlement/poker-showdown.mjs';
 import { projectRoomCoreSnapshot } from '../../ws-server/poker/read-model/room-core-snapshot.mjs';
@@ -147,6 +148,7 @@ export function generateSnapshots(totalHands, seed) {
     rebuy: 0,
     join: 0,
     leave: 0,
+    leftOutOfTurn: 0,
     viewerNotDealtIn: 0
   };
 
@@ -282,6 +284,22 @@ export function generateSnapshots(totalHands, seed) {
         engineStats.preflopAllInRunout += 1;
       }
       stream.push({ hand: h, payload: makePayload(pokerState), meta: { action: res.action } });
+
+      // Somebody with cards leaves while another player is on turn
+      if (pokerState.phase !== 'SETTLED' && !midHandEventDone && h % 40 === 7) {
+        const inHand = pokerState.handSeats.map((s) => s.userId).filter((u) => !pokerState.foldedByUserId?.[u] && !pokerState.leftTableByUserId?.[u]);
+        const goes = inHand.find((u) => u !== viewerId && u !== pokerState.turnUserId && pokerState.stacks[u] > 0);
+        if (goes && inHand.length > 2) {
+          midHandEventDone = true;
+          pokerState = applyLeaveTable(pokerState, { userId: goes }).state;
+          coreState.members = coreState.members.filter((m) => m.userId !== goes);
+          delete coreState.seats[goes];
+          delete coreState.seatDetailsByUserId[goes];
+          engineStats.leave += 1;
+          engineStats.leftOutOfTurn += 1;
+          stream.push({ hand: h, payload: makePayload(pokerState), meta: { outOfTurnLeave: goes } });
+        }
+      }
 
       // Mid-hand waiting join / leave or folded leave
       if (pokerState.phase !== 'SETTLED' && !midHandEventDone && h % 25 === 0) {

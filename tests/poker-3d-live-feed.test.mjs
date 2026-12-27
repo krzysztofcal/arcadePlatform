@@ -288,7 +288,7 @@ test('A & C: 2,000 hands complete stream through real engine & snapshot with zer
     assertCardsAndOrder(events, payload, handSeats, `A hand=${hand} idx=${i}`);
     // every frame shows exactly the move the engine accepted, by the player who was on turn
     assert.deepEqual(events.filter((e) => e.type === 'action').map((e) => [e.who, e.action]),
-      meta.action ? [[stream[i - 1].payload.public.turn.userId, meta.action]] : [], `A hand=${hand} idx=${i}: move`);
+      meta.action ? [[stream[i - 1].payload.public.turn.userId, meta.action]] : meta.outOfTurnLeave ? [[meta.outOfTurnLeave, 'FOLD']] : [], `A hand=${hand} idx=${i}: move`);
     ref.applyAll(events);
     assertSceneMatchesSnapshot(ref.scene, payload, `A hand=${hand} idx=${i}`);
 
@@ -326,6 +326,8 @@ test('A & C: 2,000 hands complete stream through real engine & snapshot with zer
   }
 
   assert.equal(feedStats.syncs, 1, 'Expected exactly one initial sync across 2,000 hands');
+  assert.ok(engineStats.leftOutOfTurn > 20, 'Expected players who leave out of turn');
+  feedStats.actions.FOLD -= engineStats.leftOutOfTurn; // the scene shows them giving up their cards
   assert.deepEqual(feedStats.actions, engineStats.acceptedActions, 'Action counts must equal engine accepted moves');
   assert.ok(engineStats.headsUp > 0, 'Expected heads-up hands');
   assert.ok(feedStats.sidePot > 0, 'Expected side pots');
@@ -627,7 +629,7 @@ test('D: explicit edge cases (two folds -> sync, check closing street, raise vs 
     });
     assert.equal(feed.push(tableChange)[0].why, 'table');
 
-    // Mid-hand unfolded player disappearing (not actor) -> sync('gap')
+    // Mid-hand unfolded player disappearing (not actor): gives up the cards and goes, the same player stays on turn
     const disappeared = basePayload({
       top: { stateVersion: 2, table: { tableId: 't2', status: 'OPEN', maxSeats: 6, members: [] } },
       public: {
@@ -638,10 +640,7 @@ test('D: explicit edge cases (two folds -> sync, check closing street, raise vs 
         stacks: { u1: 100, u2: 100 }
       }
     });
-    const gapEvs = feed.push(disappeared);
-    assert.equal(gapEvs.length, 1);
-    assert.equal(gapEvs[0].type, 'sync');
-    assert.equal(gapEvs[0].why, 'gap');
+    assert.deepEqual(feed.push(disappeared).map((e) => [e.type, e.who, e.action]), [['action', 'u3', 'FOLD'], ['leave', 'u3', undefined], ['turn', 'u2', undefined]]);
   }
 
   // 6. Real engine all_folded with uncalledReturn (out-of-turn fold after raise -> refund before award)

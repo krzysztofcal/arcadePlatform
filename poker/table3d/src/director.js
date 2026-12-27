@@ -667,7 +667,7 @@ export class Director {
     for (let t = 0; t < 6 && here() && !free(); t += 0.25) await wait(0.25);
     if (!here()) return; // one of them has left
     const mine = from === 'you' || to === 'you', before = this.cam.name(), g = this.gifts.add(key, to), end = this.at(to, ...g.userData.to), [beside, high] = HOLD[key], turn = this.people[to].yawOfSeat() + Math.PI;
-    if (mine && before !== 'karty') this.cam.shot('caly');
+    if (mine && before !== 'karty' && !(this.live && this.actor === 'you')) this.cam.shot('caly'); // not while you have to decide
     g.rotation.y = p.yawOfSeat(); g.visible = false;
     const flat = high < 0.03, put = (z, up) => { const at = V(-0.06 - beside - (flat ? 0.012 : 0.02), TOP + high + up, z - 0.085); return { R: { at, aim: at.clone().add(V(0.035, flat ? -0.012 : -0.004, 0.13)), roll: flat ? -28 : -78, tip: 0, curl: flat ? [16, 18, 22, 26] : [34, 37, 41, 46], thumb: flat ? 30 : 24, spread: 0.15, pace: 20 } }; };
     if (free()) {

@@ -356,11 +356,13 @@ function plates() {
   const all = director && director.shown.size > 0 && ['caly', 'stol', 'gracz', 'odejscie'].includes(shot);
   for (const [id] of CREW) {
     if (id === 'dealer') continue;
-    if (!people[id]) { hud.plate(id, 0, 0, false); placed.delete(id); continue; }
-    people[id].bones.head.getWorldPosition(spot);
+    if (people[id]) people[id].bones.head.getWorldPosition(spot);
+    else if (hud.head) spot.set(CREW.find((c) => c[0] === id)[2], 1.24, CREW.find((c) => c[0] === id)[3]); // the player is here, only the figure is still on its way
+    else { hud.plate(id, 0, 0, false); placed.delete(id); continue; }
     spot.y += w > h ? -0.3 : 0.33; // in a wide picture there is no room above the heads
     spot.project(camera);
     const x = (spot.x * 0.5 + 0.5) * w, y = (0.5 - spot.y * 0.5) * h, front = spot.z < 1;
+    hud.head?.(id, front ? x : w - x, y, front);
     if (director && director.shown.has(id)) {
       const size = hud.size(id), sw = size[0] || 96, sh = size[1] || 96;
       if (front && (all || (x > -30 && x < w + 30 && y < h * 0.62))) { open.push({ id, x, y, sw: sw + 6, sh: sh + 6 }); continue; }
@@ -370,6 +372,7 @@ function plates() {
   }
   if (open.length) apart(open, w, h, top - 22);
   else placed.clear();
+  hud.arrange?.(w, h, top);
 }
 /** pushes plates that lie on each other apart (sideways where there is no room for two rows) and keeps them inside the picture, above the own cards and the buttons */
 function apart(list, w, h, top) {

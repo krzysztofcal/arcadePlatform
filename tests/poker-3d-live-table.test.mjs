@@ -10,12 +10,14 @@ const CHAIRS = ['you', 'p1', 'p2', 'p3', 'p4', 'p5'];
 
 /** a scene without a picture: it moves chips and people like the real one and takes as long */
 function fakeStage(rng) {
-  const s = { stack: {}, bet: {}, pot: 0, board: [], hole: {}, shown: {}, log: [], people: {}, memory: new Set(), most: 0 };
+  const s = { stack: {}, bet: {}, pot: 0, board: [], hole: {}, shown: {}, log: [], social: [], gifts: {}, leaving: new Set(), people: {}, memory: new Set(), most: 0 };
   const sweep = () => { for (const c of CHAIRS) { s.pot += s.bet[c] || 0; s.bet[c] = 0; } };
   const seated = (c) => assert.ok(CHAIRS.includes(c), 'known chair ' + c);
   let going = {};
   const director = {
-    people: s.people, lag: 0, celebrate({ who }) { seated(who); },
+    people: s.people, lag: 0, react: async (c, key) => { seated(c); s.social.push(['react', c, key]); },
+    give: async (a, b, key) => { seated(a); seated(b); await wait(1); s.social.push(['give', a, b, key]); (s.gifts[b] ||= []).unshift(key); s.gifts[b].length = Math.min(3, s.gifts[b].length); },
+    keepGifts(c, keys) { seated(c); s.gifts[c] = keys.slice(); }, celebrate({ who }) { seated(who); },
     empty(c) { s.people[c] = null; },
     late: (c, guest) => wait(3).then(() => { s.people[c] = { guest }; }),
     jump(v) {
@@ -23,13 +25,16 @@ function fakeStage(rng) {
       Object.assign(s, { pot: v.pot, board: v.board.slice(), hole: { ...v.hole }, shown: { ...v.shown } });
       s.log.push('jump');
       going = {};
+      s.leaving.clear();
     },
     async play(e) {
       s.log.push(e.type);
       if (e.who) seated(e.who);
       if (e.type === 'leave') {
         const p = s.people[e.who];
-        going[e.who] = wait(1.3).then(() => { s.people[e.who] = null; s.stack[e.who] = 0; e.up(); });
+        s.pot += s.bet[e.who] || 0; s.bet[e.who] = 0;
+        s.leaving.add(e.who);
+        going[e.who] = wait(1.3).then(() => { s.leaving.delete(e.who); s.people[e.who] = null; s.stack[e.who] = 0; e.up(); });
         if (p) going[e.who].then(() => wait(4)).then(() => foyer.out(p.guest));
         return;
       }
@@ -57,13 +62,13 @@ function fakeStage(rng) {
 }
 
 /** plays views at the pace of the server and checks the picture whenever it has caught up */
-async function run(stream, { seed, gap = () => 3, spoil = (list) => list, hide = () => null }) {
+async function run(stream, { seed, social, isBot, gap = () => 3, spoil = (list) => list, hide = () => null }) {
   clearTweens();
-  const rng = mulberry32(seed), stage = fakeStage(rng), { s } = stage, troubles = [], plates = { log: [], ...Object.fromEntries(['show', 'people', 'away', 'state', 'hand', 'turn', 'street', 'stacks', 'reveal', 'event', 'award', 'clock'].map((k) => [k, () => {}])) };
+  const rng = mulberry32(seed), stage = fakeStage(rng), { s } = stage, troubles = [], plates = { log: [], ...Object.fromEntries(['show', 'people', 'away', 'state', 'hand', 'turn', 'street', 'stacks', 'reveal', 'event', 'award', 'clock', 'best', 'bubbles', 'offers'].map((k) => [k, () => {}])) };
   let now = 0, ready = 0, results = 0, checks = 0, worst = 0;
   const sexes = (u) => (Number(u.split('_')[1]) % 2 ? 'male' : 'female');
   const table = new LiveTable({ stage, plates, crew: CREW, now: () => now, onReady: () => { ready += 1; }, onResult: () => { results += 1; }, onFail: (e) => { throw e; }, onTrouble: (e) => troubles.push(e) });
-  table.attach({ settlement: settlementHook, bestHand: (hole, board) => (board.length === 5 ? bestHandHook(hole, board) : { name: '', cards: hole }), seat: (u) => ({ name: u, gender: sexes(u) }) });
+  table.attach({ settlement: settlementHook, bestHand: (hole, board) => (board.length === 5 ? bestHandHook(hole, board) : { name: '', cards: hole }), seat: (u) => ({ name: u, gender: sexes(u), isBot: isBot?.(u) }), social: social && (() => social(table)) });
   const turn = () => new Promise((r) => { setImmediate(r); });
   const check = (payload) => {
     const pub = payload.public, done = pub.hand.status === 'SETTLED', me = pub.seats.find((x) => x.userId === 'viewer').seatNo, folded = done && pub.showdown.reason === 'all_folded';
@@ -77,7 +82,7 @@ async function run(stream, { seed, gap = () => 3, spoil = (list) => list, hide =
       assert.equal(table.at[c], x.userId);
       if (c !== 'you') assert.ok(s.people[c] || table.absent.has(c) || table.guests.has(x.userId), 'somebody or a reason ' + c);
     }
-    for (const c of CHAIRS) if (!used.has(c)) assert.equal(s.stack[c] || 0, 0, 'nothing on a free place ' + c);
+    for (const c of CHAIRS) if (!used.has(c) && !s.leaving.has(c)) assert.equal(s.stack[c] || 0, 0, 'nothing on a free place ' + c);
     assert.equal(s.pot, done ? 0 : pub.pot.total - bets, 'middle');
     const board = pub.board.cards.map(card);
     assert.deepEqual(s.board, folded ? board.slice(0, s.board.length) : board, 'board');
@@ -127,4 +132,25 @@ test('missing, repeated and quick views and a hidden page end in the state of th
   assert.deepEqual(r.troubles, []);
   assert.ok(r.jumps > 5 && r.checks > 100, JSON.stringify({ jumps: r.jumps, checks: r.checks }));
   assert.ok(r.worst < 14, 'never far behind: ' + r.worst);
+});
+
+test('real players keep their person, reactions and gifts of the page reach the table once', async () => {
+  const { stream } = generateSnapshots(40, 0x3d03), person = {}, social = { bubbles: [], gestures: [{ seq: 1, who: 'viewer', key: 'hello' }], gifts: {}, moves: [], offers: [] };
+  let n = 0, last = null;
+  const r = await run(stream, {
+    seed: 3, gap: () => 4, isBot: (u) => u !== 'viewer' && Number(u.split('_')[1]) % 2 === 0,
+    social: (table) => {
+      const views = table.feed.view(), others = views.seats.map((s) => s.userId).filter((u) => u !== 'viewer');
+      for (const [u, g] of table.guests) if (Number(u.split('_')[1]) % 2) { person[u] ||= g; assert.equal(person[u], g, 'the same person for ' + u); }
+      n += 1;
+      if (n === 60) { last = others[0]; social.gestures.push({ seq: 2, who: last, key: 'wow' }); social.moves.push({ seq: 3, from: 'viewer', to: last, key: 'cake' }); social.gifts = { [last]: [{ key: 'cake' }] }; }
+      return social;
+    }
+  });
+  assert.deepEqual(r.troubles, []);
+  assert.deepEqual(r.s.social.map((x) => x[0]).sort(), ['give', 'react'], 'once each, and nothing from before the picture');
+  assert.ok(Object.keys(person).length > 2);
+  const chair = r.table.chair(last);
+  if (chair) assert.deepEqual(r.s.gifts[chair], ['cake']);
+  for (const c of CHAIRS) if (c !== chair) assert.deepEqual(r.s.gifts[c], []);
 });

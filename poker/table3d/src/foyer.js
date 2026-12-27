@@ -131,6 +131,15 @@ export class Foyer {
     this._pump();
   }
 
+  /** whoever is ready does not suit the player who has come: somebody else gets ready */
+  other() {
+    const guest = this._waiting;
+    if (guest === null) return;
+    this._waiting = null;
+    this._safeFree(guest);
+    this._pump();
+  }
+
   /** somebody who is ready to come in, or null */
   get waiting() { return this._waiting; }
 

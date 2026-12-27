@@ -22,6 +22,7 @@ export class LiveTable {
     this.at = {};               // chair -> user
     this.guests = new Map();    // user -> figure
     this.absent = new Map();    // chair -> user whose figure is still being loaded
+    this.fetched = new Set();   // real players for whom somebody else was asked to come
     this.opened = false;
     this.opening = false;
     this.asleep = false;
@@ -29,6 +30,8 @@ export class LiveTable {
     this.hurry = null;          // seconds since the scene was asked to come to rest for a jump
     this.failures = 0;
     this.actor = null;
+    this.presents = [];         // gifts that still have to be handed over
+    this.seen = null;           // the last reaction and the last gift of the page that the scene knows
     this.now = o.now || (() => performance.now() / 1000);
     this.rest();
   }
@@ -92,6 +95,7 @@ export class LiveTable {
     }
     this.o.stage.director.lag = this.waited();
     this.fill();
+    this.company();
     this.o.plates.clock(this.tools.turnClock?.() || null, (user) => (user === this.actor ? this.chair(user) : null));
   }
 
@@ -113,25 +117,43 @@ export class LiveTable {
     return out;
   }
 
-  /** the next free figure, a woman for a woman's name where possible; people keep their figure as long as they sit here */
+  /**
+   * The next free figure; people keep it as long as they sit here. A bot with a woman's name gets a woman where possible.
+   * A real player always gets the same person, chosen from the account id and never guessed from the name; if that person already sits here, the next one.
+   */
   pick(user, taken) {
-    const sex = user ? this.tools.seat?.(user)?.gender : null, free = this.o.crew.filter((g) => !taken.has(g));
+    const info = user ? this.tools.seat?.(user) : null;
+    if (info?.isBot === false) {
+      const all = [...this.o.crew].sort();
+      let n = 7;
+      for (const c of user) n = (n * 31 + c.charCodeAt(0)) >>> 0;
+      return all.map((_g, i) => all[(n + i) % all.length]).find((g) => !taken.has(g)) || null;
+    }
+    const sex = info?.gender, free = this.o.crew.filter((g) => !taken.has(g));
     return free.find((g) => (sex === 'female' ? WOMEN.has(g) : sex === 'male' ? !WOMEN.has(g) : true)) || free[0] || null;
   }
 
   /** whoever is loaded next should fit the player who has been waiting longest */
   next(skip) { const first = this.absent.values().next().value; return this.pick(first, skip); }
 
+  /** may this figure stand for this player? Somebody else is fetched only once per player, then whoever comes will do. */
+  suits(user, guest) {
+    if (this.tools.seat?.(user)?.isBot !== false || this.fetched.has(user)) return true;
+    const others = this.o.stage.foyer.loaded;
+    others.delete(guest);
+    return this.pick(user, others) === guest;
+  }
+
   async open() {
     if (this.opening || this.closed) return;
     const view = this.feed.view();
-    if (!view) return;
+    if (!view?.seats.some((s) => s.userId === view.viewerId)) return; // still waiting for a seat
     this.opening = true;
     const { stage, plates } = this.o;
     try {
       const places = this.places(view), who = { dealer: 'vegas' };
-      for (const c of CHAIRS.slice(1)) {
-        if (!places[c]) continue;
+      const real = (c) => this.tools.seat?.(places[c])?.isBot === false;
+      for (const c of CHAIRS.slice(1).filter((x) => places[x]).sort((a, b) => real(b) - real(a))) {
         const g = this.pick(places[c], new Set(this.guests.values()));
         this.guests.set(places[c], g);
         who[c] = g;
@@ -154,13 +176,59 @@ export class LiveTable {
     const { foyer, director } = this.o.stage;
     if (!this.absent.size || !foyer.waiting) return;
     const [chair, user] = this.absent.entries().next().value, guest = foyer.waiting;
+    if (!this.suits(user, guest)) { this.fetched.add(user); foyer.other(); return; }
     this.absent.delete(chair);
     this.guests.set(user, guest);
     foyer.sat(guest);
     director.late(chair, guest).catch(() => this.jump());
   }
 
-  gone(user) { const g = this.guests.get(user); this.guests.delete(user); return g || null; }
+  // ---- reactions and gifts ----
+
+  /** what goes on beside the game: it is never waited for, and nothing of it starts before a jump. The page has already left out blocked players. */
+  company(now = false) {
+    const t = this.now();
+    if (!this.tools.social || (!now && t - (this.asked ?? -1) < 0.14)) return;
+    this.asked = t;
+    const s = this.tools.social(), { stage, plates } = this.o, { director } = stage;
+    if (!s) return;
+    plates.bubbles(s.bubbles.map((b) => ({ id: b.id, chair: this.chair(b.who), emoji: b.emoji, text: b.text, to: b.to ? this.tools.seat?.(b.to)?.name || '' : '' })).filter((b) => b.chair), (c) => !this.at[c] || this.tools.seat?.(this.at[c])?.blocked === true);
+    plates.offers(s.offers.map((u) => this.chair(u)));
+    const last = (list) => Math.max(0, ...list.map((x) => x.seq)), seen = this.seen, calm = this.hurry === null && this.waited() < 4;
+    this.seen = { gesture: Math.max(seen?.gesture || 0, last(s.gestures)), move: Math.max(seen?.move || 0, last(s.moves)) };
+    if (seen && calm) {
+      for (const g of s.gestures) { const c = g.seq > seen.gesture && this.chair(g.who); if (c) director.react(c, g.key).catch((error) => this.o.onTrouble?.(error)); }
+      for (const g of s.moves) if (g.seq > seen.move) this.presents.push(g);
+      this.deliver();
+    }
+    if (!now && t - (this.looked ?? -1) < 1) return;
+    this.looked = t;
+    plates.people(this.at, (u) => this.tools.seat?.(u)); // photos, badges and blocks can change at any time
+    for (const c of CHAIRS) {
+      const user = this.at[c];
+      if ((user && (this.heading === user || this.presents.some((g) => g.to === user))) || director.going?.[c]) continue;
+      director.keepGifts(c, (user && s.gifts[user] ? s.gifts[user] : []).map((g) => g.key));
+    }
+  }
+
+  /** one gift after the other; when many come at once, the older ones just stand on the table */
+  async deliver() {
+    if (this.delivering) return;
+    this.delivering = true;
+    try {
+      while (this.presents.length && !this.closed && this.hurry === null) {
+        const g = this.presents.shift(), from = this.chair(g.from), to = this.chair(g.to);
+        if (!from || !to || this.presents.length > 2) continue;
+        this.heading = g.to;
+        await this.o.stage.director.give(from, to, g.key);
+      }
+    } catch (error) { this.o.onTrouble?.(error); this.jump(); } finally { this.delivering = false; this.heading = null; }
+  }
+
+  /** the plate of a player was tapped: the page knows what to do */
+  tap(chair) { const user = this.at[chair]; if (user && !this.closed) this.tools.pick?.(user); }
+
+  gone(user) { this.fetched.delete(user); const g = this.guests.get(user); this.guests.delete(user); return g || null; }
 
   // ---- showing ----
 
@@ -191,6 +259,7 @@ export class LiveTable {
   jump() {
     if (this.closed || !this.opened || this.hurry !== null) return; // one jump at a time; it shows the newest view
     this.queue.length = 0;
+    this.presents.length = 0;
     this.queue.push({ e: { type: 'sync' }, at: this.now(), frame: -1 });
     this.o.stage.yourTurn = false;
     this.hurry = 0;
@@ -224,15 +293,18 @@ export class LiveTable {
     plates.state({ stacks, button: this.chair(view.button), folded: view.folded.map((u) => this.chair(u)), actor: this.chair(view.actor), shown, pot: view.pot + Object.values(view.bets).reduce((a, b) => a + b, 0) });
     this.hand = hole.you || null;
     this.best(cards(view.board));
+    this.company(true);
     if (view.phase === 'SETTLED') this.o.onResult?.();
     this.idle();
   }
 
-  /** the cards on the table that belong to the best hand of the player glow */
+  /** the best hand of the player: its cards on the table glow, name and cards stand over the own plate */
   best(board) {
-    let list = null;
-    try { list = this.hand && board?.length ? cards(this.tools.bestHand?.(this.hand, board)?.cards) : null; } catch { /* only a decoration */ }
-    this.o.stage.shine?.best(list || []);
+    let b = null;
+    try { b = (this.hand && board?.length && this.tools.bestHand?.(this.hand, board)) || null; } catch { /* only a hint */ }
+    const list = cards(b?.cards) || [];
+    this.o.stage.shine?.best(list);
+    this.o.plates.best(list.length ? { name: b.name, cards: list } : null);
   }
 
   stacks(of) { return Object.fromEntries(CHAIRS.map((c) => [c, (this.at[c] && of?.[this.at[c]]) || 0])); }
@@ -261,10 +333,10 @@ export class LiveTable {
         return;
       }
       case 'join': {
-        const chair = this.chairAt(e.seatNo), guest = foyer.waiting;
+        const chair = this.chairAt(e.seatNo), guest = foyer.waiting && this.suits(e.who, foyer.waiting) ? foyer.waiting : null;
         if (!chair || this.at[chair]) throw new Error('No chair for a newcomer');
         this.at[chair] = e.who;
-        if (guest) { this.guests.set(e.who, guest); foyer.sat(guest); } else this.absent.set(chair, e.who);
+        if (guest) { this.guests.set(e.who, guest); foyer.sat(guest); } else this.absent.set(chair, e.who); // fill() gets the right person
         plates.people(this.at, (u) => this.tools.seat?.(u));
         plates.stacks(this.stacks(e.stacks));
         await director.play({ ...m, who: chair, guest });
