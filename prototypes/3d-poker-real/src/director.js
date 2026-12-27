@@ -4,7 +4,7 @@ import { Card, TOP } from './props.js';
 import { gesture, Move } from './gestures.js';
 import { HOLD } from './gifts.js';
 
-const V = (x, y, z) => new THREE.Vector3(x, y, z);
+export const V = (x, y, z) => new THREE.Vector3(x, y, z);
 // Places in seat space: the person sits at -z, x is their left.
 const SEATS = {
   // the recorded push goes straight forward, so the chips stand in front of the right hand
@@ -12,11 +12,11 @@ const SEATS = {
   other: { stack: [-0.195, -0.44], bet: [-0.135, -0.28], cards: [[0.09, -0.39], [0.043, -0.393]], show: [0.14, -0.3] }
 };
 const OTHERS = ['p1', 'p2', 'p3', 'p4', 'p5'];
-const ALL = ['you', ...OTHERS];
-const place = (who) => SEATS[who] || SEATS.other;
+export const ALL = ['you', ...OTHERS];
+export const place = (who) => SEATS[who] || SEATS.other;
 const DECK = [0.0, -0.458];                       // seat space of the croupier
-const BOARD = { x: -0.142, step: 0.071, z: 0.045 }; // table space
-const POT = [0.17, -0.165];
+export const BOARD = { x: -0.142, step: 0.071, z: 0.045 }; // table space
+export const POT = [0.17, -0.165];
 const OPEN = { curl: [24, 24, 27, 32], thumb: 6, spread: 0.6, pace: 22 };
 const GRIP = { curl: [38, 40, 45, 52], thumb: 34, spread: 0.25, pace: 22 };
 const PINCH = { curl: [40, 46, 54, 60], thumb: 34, spread: 0 };
@@ -38,6 +38,7 @@ export class Director {
     this.moves = 0;
     this.recorded = true;                          // movements taken from films where there are any
     this.time = 0;
+    this.quick = 1;                                // pace of the recorded movements, see live.js
     this.until = Object.fromEntries([...OTHERS, 'dealer'].map((w) => [w, 0]));
     for (const w of ALL) {
       const s = this.at(w, ...place(w).stack), b = this.at(w, ...place(w).bet), f = w === 'you' ? -1 : 1;
@@ -56,6 +57,8 @@ export class Director {
   /** seat space to table space and back */
   at(who, x, z, y = TOP) { return this.frames[who].localToWorld(V(x, y, z)).setY(y); }
   seat(who, v) { return this.frames[who].worldToLocal(v.clone()); }
+  /** things happen side by side, at the pace of the live server */
+  get live() { return this.quick > 1; }
   /** everybody who sits at the table now, without you and the croupier */
   get others() { return OTHERS.filter((w) => this.people[w]); }
   card(code) { const c = this.pool.pop() || new Card(this.materials); if (code) c.set(code); c.bend(0); c.visible = true; this.scene.add(c); return c; }
@@ -163,7 +166,7 @@ export class Director {
   async push(who, amount, all) {
     const { stack: s, bet: b } = place(who), e = this.at(who, ...b), total = this.chips.piles.get('stack-' + who).amount;
     await this.people[who].ready(...(amount >= total ? ['R', 'L'] : ['R']));
-    wait(all ? 1.1 : 0.95).then(() => this.sound.play(all ? 'chips_allin' : ['chips_bet_1', 'chips_bet_2'], e.x, e.z, all ? 0.95 : 0.7));
+    wait((all ? 1.1 : 0.95) / this.quick).then(() => this.sound.play(all ? 'chips_allin' : ['chips_bet_1', 'chips_bet_2'], e.x, e.z, all ? 0.95 : 0.7));
     if (this.recorded) { const whole = amount >= total; await this.pushFilm(who, 'stack-' + who, amount, whole ? s : [s[0], s[1] + 0.055], b, { both: whole, into: 'bet-' + who }); await wait(0.12); return; }
     // a part of the stack is taken from its front edge
     await this.carry(who, 'stack-' + who, amount, amount >= total ? s : [s[0], s[1] + 0.055], b, { seconds: all ? 0.72 : 0.55, into: 'bet-' + who });
@@ -171,7 +174,7 @@ export class Director {
   }
 
   /** the same with a recorded movement: one hand for a part of the stack, both hands for all of it */
-  async pushFilm(who, pile, amount, a, b, { both = false, into, slide = 0, rate = 0.94 + Math.random() * 0.14 } = {}) {
+  async pushFilm(who, pile, amount, a, b, { both = false, into, slide = 0, rate = (0.94 + Math.random() * 0.14) * this.quick } = {}) {
     const p = this.people[who], gap = both ? 0.05 : 0, films = [];
     await p.ready(...(both ? ['R', 'L'] : ['R']));
     for (const [side, m] of both ? [['R', -1], ['L', 1]] : [['R', -1]]) films.push(p.film(side, 'push', [{ f: 13, to: [a[0] + gap * m, a[1]] }, { f: 26, to: [b[0] + gap * m, b[1]] }], { from: 1, till: 34, rate, blend: 0.4 }));
@@ -204,7 +207,7 @@ export class Director {
   async rakeFilm(who, pile, amount, a, b, into, sides = ['R', 'L']) {
     const p = this.people[who];
     await p.ready(...sides);
-    const films = sides.map((side) => p.film(side, 'rake', [{ f: 7, to: a }, { f: 26, to: b }, { f: 47, to: [b[0] + (side === 'R' ? -0.05 : 0.05), b[1] - 0.03] }], { from: 1, till: 27, rate: side === 'R' ? 0.95 : 0.93, blend: 0.45 })), f = films[0];
+    const films = sides.map((side) => p.film(side, 'rake', [{ f: 7, to: a }, { f: 26, to: b }, { f: 47, to: [b[0] + (side === 'R' ? -0.05 : 0.05), b[1] - 0.03] }], { from: 1, till: 27, rate: (side === 'R' ? 0.95 : 0.93) * this.quick, blend: 0.45 })), f = films[0];
     films.forEach((x, i) => { x.run(38, 3.2); x.run(45, 1.1); x.done.then((mine) => mine && p.goHome(sides[i], 0.6)); });
     await wait(f.until(7.5));
     if (!pile) return;
@@ -216,7 +219,7 @@ export class Director {
     const end = this.chips.piles.get(into).at, here = load.m.at.clone();
     await tween(0.2, (k) => { load.m.at.lerpVectors(here, end, k); this.chips.dirty = true; }, ease.out);
     this.join(load.id, into, amount);
-    await f.done;
+    if (!this.live) await f.done;
   }
 
   /** everybody pushes their own bet towards the middle, the croupier squares the pot */
@@ -251,15 +254,18 @@ export class Director {
    * The right hand takes both cards at their edge, lifts them and turns their faces to the player.
    * Gives { film, turn(angle), drop() }: 0 is face down on the table, 90 upright, 180 face up.
    */
-  async lift(who, { rate = 1, top = 72, till = 40 } = {}) {
+  async lift(who, { rate = 1, top = 72, till = 40, unless = null } = {}) {
     const p = this.people[who], cards = this.hole[who], spots = place(who).cards, edge = [spots[1][0] - 0.026, spots[1][1] - 0.012];
     await p.ready('R');
+    if (unless?.()) return null; // the hand was needed for a move meanwhile
     const f = p.film('R', 'peek', [{ f: 14, to: edge }, { f: 40, to: [edge[0] - 0.012, edge[1] + 0.012] }], { from: 1, till, rate, blend: 0.4, stay: true });
     await wait(f.until(17));
+    if (unless && (f.over || this.hole[who] !== cards)) { f.stay = false; f.done.then((mine) => mine && p.goHome('R', 0.5)); return null; }
     const g0 = f.now().grip, axis = V(1, 0, 0).applyQuaternion(p.root.getWorldQuaternion(new THREE.Quaternion())), q = new THREE.Quaternion();
     const base = cards.map((c) => ({ at: c.position.clone(), turn: c.quaternion.clone(), off: c.position.clone().sub(this.at(who, g0.x, g0.z)).setY(0) }));
     const held = { film: f, angle: null };
     const follow = () => {
+      if (this.hole[who] !== cards) return; // the croupier has taken them back
       const now = p.films.R; if (now) held.film = now;
       const g = held.film.now().grip, k = Math.min(1, Math.max(0, (held.film.frame - 17) / 19)), a = held.angle === null ? top * k * k * (3 - 2 * k) : held.angle, at = this.at(who, g.x, g.z);
       q.setFromAxisAngle(axis, (a * Math.PI) / 180);
@@ -267,18 +273,20 @@ export class Director {
       base.forEach((b, i) => { const o = b.off.clone().applyQuaternion(q); cards[i].position.set(at.x + o.x, Math.max(b.at.y + low, b.at.y + (g.y - g0.y) * 0.85 + o.y), at.z + o.z); cards[i].quaternion.copy(q).multiply(b.turn); });
     };
     follow.side = 'R'; p.carrying = follow;
-    held.drop = (back) => { if (p.carrying === follow) p.carrying = null; if (back) base.forEach((b, i) => { cards[i].position.copy(b.at); cards[i].quaternion.copy(b.turn); }); };
+    held.drop = (back) => { if (p.carrying === follow) p.carrying = null; if (back && this.hole[who] === cards) base.forEach((b, i) => { cards[i].position.copy(b.at); cards[i].quaternion.copy(b.turn); }); };
     return held;
   }
 
   async peekFilm(who, seconds) {
     const me = who === 'you', p = this.people[who], spots = place(who).cards, here = this.at(who, ...spots[0]);
     if (!me) { this.watch(who, here, seconds + 2.4); p.leanTo(0.05, 0.5); }
-    const h = await this.lift(who, { rate: me ? 1.25 : 1 + Math.random() * 0.2, top: me ? 112 : 80 }), f = h.film;
+    const h = await this.lift(who, { rate: (me ? 1.25 : 1 + Math.random() * 0.2) * this.quick, top: me ? 112 : 80, unless: () => this.moving?.has(who) });
+    if (!h) { if (!me) p.leanTo(0, 0.5); return; }
+    const f = h.film;
     this.sound.flex(here.x, here.z);
     // the eyes stay on the cards while the hand never stands quite still
     f.run(37.5, 0.12 + 2.5 / 24 / Math.max(0.6, seconds));
-    const back = f.run(14, 1.5);
+    const back = f.run(14, 1.5 * this.quick);
     f.run(4, 1.2);
     await back;
     h.drop(true);
@@ -347,12 +355,13 @@ export class Director {
 
   /**
    * One card from the deck with a recorded movement: the fingers draw it, lay it down and come back for the next one.
-   * `go`: how far the hand carries it; the rest of the way the card slides alone.
+   * `go`: how far the hand carries it; the rest of the way the card slides alone. `more`: cards that lie on it and go along,
+   * `lay`: what happens to all of them when the hand lets go, instead of sliding; `early`: the answer does not wait for the hand.
    */
-  async dealFilm(c, to, { go = 0.2, rate = 1.6, slide = 0.4, yaw = null, flip = null, lift = 0.003, first = false } = {}) {
+  async dealFilm(c, to, { go = 0.2, rate = 1.6, slide = 0.4, yaw = null, flip = null, lift = 0.003, first = false, from: start = first ? 20 : 22, more = [], lay: put = null, early = false } = {}) {
     const d = this.people.dealer, t = this.seat('dealer', to), dx = t.x - DECK[0], dz = t.z - DECK[1], l = Math.hypot(dx, dz) || 1, far = Math.min(go, l), turn = Math.atan2(dx, dz) * 0.45;
     const edge = [DECK[0] - 0.016, DECK[1] + 0.012], lay = [edge[0] + (dx / l) * far, edge[1] + (dz / l) * far];
-    const f = d.film('R', 'deal', [{ f: 24, to: edge, high: 0.006 }, { f: 32, to: lay, yaw: turn }, { f: 40, to: edge, high: 0.006 }], { from: first ? 20 : 22, till: 40, rate, blend: first ? 0.3 : 0.12 });
+    const f = d.film('R', 'deal', [{ f: 24, to: edge, high: 0.006 }, { f: 32, to: lay, yaw: turn }, { f: 40, to: edge, high: 0.006 }], { from: start, till: 40, rate, blend: first ? 0.3 : 0.12 });
     await wait(f.until(24.5));
     this.sound.play(['card_deal_1', 'card_deal_2'], this.deckAt.x, this.deckAt.z, 0.5);
     const g0 = f.now().grip, from = c.position.clone(), y0 = c.rotation.y, tip = V(0, 0, 0);
@@ -361,12 +370,13 @@ export class Director {
       tip.copy(index.pts[2]).applyMatrix4(d.palms.R.root.matrixWorld);
       c.position.set(q.x, from.y + (Math.max(TOP + 0.0012, tip.y - index.r - 0.001) - from.y) * Math.min(1, k * 3), q.z);
       c.rotation.y = y0 + turn * k;
+      more.forEach((q, i) => { q.position.copy(c.position).setY(c.position.y + (i + 1) * 0.0008); q.rotation.copy(c.rotation); });
     };
     follow.side = 'R'; d.carrying = follow;
     await wait(f.until(31.6));
     if (d.carrying === follow) d.carrying = null;
-    this.slide(c, to, slide, { yaw, flip, lift, curve: ease.out }); // the hand does not wait for the card
-    await f.done;
+    const there = put ? put() : this.slide(c, to, slide, { yaw, flip, lift, curve: ease.out }); // the hand does not wait for the card
+    await (early ? there : f.done);
   }
 
   // ---- the croupier ----
@@ -423,7 +433,7 @@ export class Director {
   }
 
   /** the croupier takes all cards back */
-  async clear() {
+  async clear({ lead = 0.35, gap = 0.025, seconds = 0.45 } = {}) {
     const all = [...this.board, ...ALL.flatMap((w) => this.hole[w])];
     this.hole = Object.fromEntries(ALL.map((w) => [w, []]));
     this.board = [];
@@ -432,15 +442,15 @@ export class Director {
     if (this.recorded) this.rakeFilm('dealer', null, 0, [c.x * 0.85, -0.3], [DECK[0] - 0.03, DECK[1] + 0.02], null, ['R']);
     else d.hand('R', { at: V(c.x - 0.1, 0.81, -0.36), aim: V(c.x - 0.16, 0.772, -0.2), roll: -8, ...FLAT }, 0.5, 0.04).then(() => d.hand('R', this.over(d, 'R', DECK[0] - 0.02, DECK[1], 0.806, GRIP), 0.55, 0.01)).then((mine) => mine && d.goHome('R', 0.5));
     this.sound.play('card_shuffle', this.deckAt.x, this.deckAt.z, 0.5, 0.75);
-    await wait(0.35);
-    await Promise.all(all.map((q, i) => wait(i * 0.025).then(() => this.slide(q, this.deckAt.clone().setY(TOP + 0.017), 0.45, { flip: Math.PI, yaw: this.deckYaw })).then(() => this.recycle(q))));
+    await wait(lead);
+    await Promise.all(all.map((q, i) => wait(i * gap).then(() => this.slide(q, this.deckAt.clone().setY(TOP + 0.017), seconds, { flip: Math.PI, yaw: this.deckYaw })).then(() => this.recycle(q))));
   }
 
   async show(who, codes) {
     const p = this.people[who], cards = this.hole[who], c = place(who).cards[0][0] - 0.0235, mid = this.at(who, ...place(who).show);
     if (this.recorded) {
       cards.forEach((q, i) => q.set(codes[i]));
-      const h = await this.lift(who, { rate: 1.5, top: 80, till: 34 });
+      const h = await this.lift(who, { rate: 1.5 * this.quick, top: 80, till: 34 });
       await wait(h.film.until(33.5));
       const g = h.film.now().grip, s = place(who).show, start = h.angle = 80 * 0.97;
       // the same hand lays them open on the table
@@ -519,7 +529,7 @@ export class Director {
         break;
       case 'turn':
         this.actor = e.who;
-        this.cam.shot(e.who === 'you' ? 'gracz' : e.who);
+        this.cam.shot(this.shotOf(e.who));
         break;
       case 'think': {
         const n = Math.random(), p = this.people[e.who];
@@ -606,8 +616,7 @@ export class Director {
   /** somebody takes their chips, gets up and walks out behind the others; the game goes on as soon as they have left the chair */
   async leave({ who, amount, up }) {
     const p = this.people[who], w = p.walker, seat = this.seats[who], chair = this.chairs[who];
-    this.actor = null;
-    this.cam.shot(who);
+    if (!this.live) { this.actor = null; this.cam.shot(who); }
     await wait(0.4); // a farewell first
     for (let t = 0; t < 4 && (p.films.R || p.films.L || p.carrying || !p.resting('R') || !p.resting('L')); t += 0.2) await wait(0.2);
     this.watch('dealer', this.eyes(who), 3);
@@ -631,15 +640,15 @@ export class Director {
   /** a newcomer walks in, sits down and puts chips on the table */
   async arrive({ who, guest, amount }) {
     const p = this.cast[guest], w = p.walker, seat = this.seats[who], chair = this.chairs[who];
-    this.actor = null;
+    if (!this.live) this.actor = null;
     if (p.away) await p.away;
-    this.cam.shot(who);
+    if (!this.live) this.cam.shot(who);
     for (const s of ['L', 'R']) p.hands[s].token = {};
     p.keep = null; p.carrying = null;
     p.mood = { smile: 1, frown: 0, browUp: 0.3 };
     const far = Math.min(2.7, w.way(who, seat).getLength());
     wait(1.0).then(() => chair.move(0.36, 0, 0.8));
-    const come = w.walk(who, seat, far, 0, { eyes: this.eyes('dealer'), step: (x, z) => this.sound.step?.(x, z) });
+    const come = w.walk(who, seat, far, 0, { speed: 1.12 * this.quick, eyes: this.eyes('dealer'), step: (x, z) => this.sound.step?.(x, z) });
     w.place.visible = true;
     this.watch('dealer', this.at(who, 0, -0.95, 1.5), 3);
     for (const o of this.others) this.watch(o, this.at(who, 0, -0.95, 1.5), 2.2 + Math.random());
@@ -685,15 +694,18 @@ export class Director {
     if (mine && this.cam.name() === 'caly' && before !== 'caly' && before !== 'karty') this.cam.shot(this.actor && this.actor !== 'you' ? this.actor : 'gracz');
   }
 
+  shotOf(who) { return who === 'you' ? 'gracz' : who; }
+
   /** the player looks at their own cards from close up */
-  async look() {
+  async look(seconds = 1.9) {
     if (this.peeking || !this.hole.you.length) return;
     this.peeking = true;
     this.cam.shot('karty');
     await wait(0.25);
-    await this.peek('you', 1.9);
-    this.cam.shot('gracz');
+    await this.peek('you', seconds);
     this.peeking = false;
+    if (this.live && this.cam.name() !== 'karty') return; // the game shows something else by now
+    this.cam.shot(this.live && this.actor && this.people[this.actor] ? this.shotOf(this.actor) : 'gracz');
   }
 
   async action(e) {
@@ -704,7 +716,7 @@ export class Director {
       // two short knocks with the knuckles, beside the chips; the wrist leads and the fist stays closed
       const fist = { fist: 1, curl: [68, 72, 75, 76], thumb: 36, roll: -10, spread: 0 }, x = -0.075, turn = me ? -0.05 : 0.005, w = this.at(e.who, x + 0.02, -0.36);
       const up = { at: V(x - 0.03, 0.832, -0.485), aim: V(x + turn, 0.812, -0.345), ...fist }, down = { at: V(x - 0.03, 0.806, -0.475), aim: V(x + turn, 0.748, -0.345), ...fist };
-      await p.hand('R', { ...up, pace: 20 }, 0.36, 0.03);
+      await p.hand('R', { ...up, pace: 20 * this.quick }, 0.36 / this.quick, 0.03);
       await p.settle('R', 0.012);
       for (let i = 0; i < 2; i += 1) {
         await p.hand('R', { ...down, pace: 40 }, 0.09, 0, ease.in);
@@ -718,7 +730,7 @@ export class Director {
       this.folded.add(e.who);
       const cards = this.hole[e.who], s = place(e.who).cards[1], edge = [s[0] - 0.02, s[1] + 0.01], w = this.at(e.who, 0, -0.25);
       await p.ready('R');
-      const f = p.film('R', 'deal', [{ f: 24, to: edge, high: -0.012 }, { f: 32, to: [edge[0] + 0.02, edge[1] + 0.13] }, { f: 40, to: [edge[0] - 0.05, edge[1] - 0.03] }], { from: 20, till: 38, rate: 1.05, blend: 0.35 });
+      const f = p.film('R', 'deal', [{ f: 24, to: edge, high: -0.012 }, { f: 32, to: [edge[0] + 0.02, edge[1] + 0.13] }, { f: 40, to: [edge[0] - 0.05, edge[1] - 0.03] }], { from: 20, till: 38, rate: 1.05 * this.quick, blend: 0.35 });
       f.done.then((mine) => mine && p.goHome('R', 0.5));
       await wait(f.until(24.5));
       const g0 = f.now().grip, from = cards.map((q) => q.position.clone());
@@ -727,7 +739,7 @@ export class Director {
       this.sound.play('card_fold', w.x, w.z, 0.7, 0.2);
       await wait(f.until(31));
       if (p.carrying === follow) p.carrying = null;
-      await Promise.all(cards.map((q, i) => this.slide(q, V(0.4 + i * 0.012 + Math.random() * 0.03, TOP + i * 0.0006 + this.folded.size * 0.001, -0.25 + Math.random() * 0.03), 0.5, { yaw: q.rotation.y + 0.5 + i * 0.4, lift: 0.002, curve: ease.out })));
+      await Promise.all(cards.map((q, i) => this.slide(q, V(0.4 + i * 0.012 + Math.random() * 0.03, TOP + i * 0.0006 + this.folded.size * 0.001, -0.25 + Math.random() * 0.03), 0.5 / this.quick, { yaw: q.rotation.y + 0.5 + i * 0.4, lift: 0.002, curve: ease.out })));
       if (!me) p.mood = { smile: 0, frown: 0.5, browUp: 0 };
     } else if (e.action === 'FOLD') {
       this.folded.add(e.who);

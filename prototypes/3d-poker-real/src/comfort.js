@@ -698,8 +698,8 @@ export class AutoNext {
     return this._armed ? Math.max(0, Math.ceil(this._left)) : 0;
   }
 
-  start() {
-    this._left = this._duration;
+  start(seconds = this._duration) {
+    this._left = seconds;
     this._armed = true;
   }
 

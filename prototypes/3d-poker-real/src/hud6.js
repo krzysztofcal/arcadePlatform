@@ -337,7 +337,7 @@ function formatDuration(seconds) {
   return h > 0 ? `${h}:${pad(m)}:${pad(rem)}` : `${m}:${pad(rem)}`;
 }
 
-export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift, onBest, dev, onLeave, onAgain } = {}) {
+export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift, onBest, dev, nextIn, onLeave, onAgain } = {}) {
   const locale = lang === 'en' ? COPY.en : COPY.pl;
   const langKey = lang === 'en' ? 'en' : 'pl';
   const ahead = new Ahead();
@@ -2665,7 +2665,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
             autoNext.stop();
           } else {
             state.outOfChipsOpen = false;
-            autoNext.start();
+            autoNext.start(nextIn?.());
           }
           if (activeMenuSurface === 'history') renderHistory();
           setTurnHighlight(null);

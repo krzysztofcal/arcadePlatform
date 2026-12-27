@@ -87,9 +87,10 @@ The existing security headers for `/poker/*` allow all of this; no change to `_h
 Each stage ends with something the OWNER can see. Implementation by Antigravity where it is logic or page code, 3D by Claude Code, independent review of every stage.
 
 ### Stage 1 · Live pace in the prototype
-- [ ] `director.js`, `person.js`, `film.js`: a `live` pace with the targets above; `?tempo=live` in the prototype.
-- [ ] Budget per event and catch-up order; a jump to a full state (`sync` with cards, bets, board, folded players, button).
+- [x] A `live` pace with the targets above: `src/live.js` on top of `director.js`, `?tempo=live` in the prototype. `src/pace.js` keeps the times of the server, so the prototype shows how far the picture is behind.
+- [x] Catch-up order (no looks at the cards, then movements that are not drawn) and `jump()` to a full state.
 - **Accept:** measured lengths meet the targets; the OWNER says on the phone that the movements still look natural. If they do not, stop here and rethink before anything is connected.
+- **Measured 2026-12-27** (game time, software rendering, one run with 65 bot moves): median 0 s late, 95% at most 0.8 s, two moves more than 2 s; three other runs 0.3 to 1.4 s for 95%. New hand with blinds and dealing 3.6 s for five and 4.1 s for six players, actions 1.2 to 1.7 s, flop 1.8 s, showdown and payout 5 to 6 s, all-in before the flop about 8 s. The chips moved by hands equalled the engine after every hand. Still over the target: dealing, and the end of a hand, after which the first move of the next hand can be 3 to 4 s late. **Open:** the judgement of the OWNER on a phone.
 
 ### Stage 2 · Adapter
 - [ ] `live-feed.mjs`: view → events, or `sync` when views are missing, out of order, or marked `initial`.

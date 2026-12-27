@@ -4,6 +4,8 @@ import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { cardMaterials, Chips } from './props.js';
 import { Director } from './director.js';
+import { LiveDirector } from './live.js';
+import { ServerPace } from './pace.js';
 import { tickTweens, wait } from './tween.js';
 import { createTable } from './table.js';
 import { Sound } from './sound.js';
@@ -43,6 +45,7 @@ const SHOTS = {
   p4: { from: [-0.3, 1.3, 0.72], to: [1.05, 0.95, -0.36], fov: 38, wide: 0.36 },
   p5: { from: [-0.12, 1.36, 0.46], to: [1.05, 0.98, 0.4], fov: 40, wide: 0.42 }
 };
+const server = query.get('tempo') === 'live' ? new ServerPace() : null; // plays as fast as the live game would
 const bench = query.get('test') === '6'; // the same table without a game, for measuring a phone
 let quality = query.get('q') === 'hd' ? 'high' : 'low'; // the light mode is the default: it keeps the phone cool
 let sharp = 1.75; // pixels per point in the light mode; it goes down by itself on a slow phone
@@ -317,7 +320,7 @@ async function start() {
   const seats = Object.fromEntries(CREW.map(([id, , x, z, yaw]) => [id, { x, z, yaw }]));
   crowd = Object.values(people); // also those who are away from the table
   contact = new Contact(scene, crowd, chips, gifts);
-  if (!bench) director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, gifts, seats, chairs: freeChairs(room.scene, CREW), camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (n === 'odejscie') { controls.shut = true; auto = true; document.body.classList.remove('free-camera'); } else if (controls.shut) return; if (auto) go(n); } } });
+  if (!bench) director = new (server ? LiveDirector : Director)({ scene, chips, materials: cardMaterials(tex), people, sound, gifts, seats, chairs: freeChairs(room.scene, CREW), camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (n === 'odejscie') { controls.shut = true; auto = true; document.body.classList.remove('free-camera'); } else if (controls.shut) return; if (auto) go(n); } } });
   if (director) director.shine = shine;
   manager.itemEnd('scene');
   await allLoaded;
@@ -380,19 +383,21 @@ function startGame() {
     lang: query.get('lang') === 'en' ? 'en' : 'pl',
     // hidden: ?dev=1 or five taps on the heading of the settings
     dev: { tables: THEMES, rooms: ROOMS, now: style.now, set: style.set, open: query.get('dev') === '1' },
+    nextIn: server ? () => server.rest() : undefined,
     onBest: (cards) => shine.best(cards),
     onAct: (a) => { act(() => table.act(a)); },
     onNext: (opts) => { act(() => table.next(opts)); },
     onPeek: () => { director.look(); },
     onReact: (key) => { react('you', key); later(chat.heard('you', key)); },
     onGift: (to, key) => { if (!purse.buy(key)) return; hud.setPurse(purse.amount); present('you', to, key); bring(kind.answered('you', to, key)); },
-    onLeave: async () => { left = true; const { stack } = table.quit(); clock.stop(); director.goodbye(); return session.summary({ stack }); },
+    onLeave: async () => { left = true; if (server) server.late = 0; const { stack } = table.quit(); clock.stop(); director.goodbye(); return session.summary({ stack }); },
     onAgain: () => location.reload()
   });
   hud.setPurse(purse.amount);
   const early = new Set(['hand', 'think', 'action', 'rebuy', 'turn', 'sit']);
   const emit = async (e) => {
     if (left) return;
+    if (server) { e = server.on(e); director.late = server.late; }
     session.on(e);
     const win = wins.on(e);
     yourTurn = e.type === 'end' || (e.type === 'turn' && e.who === 'you');
@@ -504,8 +509,9 @@ let time = 0;
 let turn = 0;
 const view = new THREE.Frustum();
 const room = new THREE.Matrix4();
-function step(dt) {
+function step(dt, skipped = false) {
   time += dt;
+  if (server && !skipped) server.tick(dt);
   if (move.t < 1) {
     move.t = Math.min(1, move.t + dt / 1.1);
     const k = move.t * move.t * (3 - 2 * move.t);
@@ -571,14 +577,28 @@ function keepUp(gap, calm) {
   slow = Math.max(0, slow + (gap > 44 ? 1 : -0.5));
   if (slow > 45 && sharp > 1.25) { sharp -= 0.25; slow = 0; resize(); }
 }
+/** more than 4 seconds behind the server: the movements go on without being drawn until the picture has caught up */
+let skipping = false;
+async function catchUp() {
+  skipping = true;
+  for (let n = 0; n < 400 && server.late > 1 && !yourTurn; n += 1) {
+    step(0.05, true);
+    await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); });
+  }
+  server.late = Math.min(server.late, 1); // the next move measures again; until then the picture is drawn in any case
+  if (yourTurn) server.late = 0;
+  skipping = false;
+}
 function loop(now) {
   requestAnimationFrame(loop);
-  if (document.hidden) return;
+  if (document.hidden || skipping) return;
+  if (server?.late > 4 && !yourTurn) { catchUp(); return; }
   const gap = now - last;
   // 60 pictures a second only while you turn the camera, 30 in the game, 20 while the table waits for you
   const quick = controls.active || meter, calm = yourTurn && move.t >= 1 && now - waiting > 3000;
   if (gap < (quick ? 13 : calm ? 46 : 30)) return;
   frame(Math.min(0.05, Math.max(0, gap / 1000)) * tempo);
+  if (server && gap > 50 && gap < 1000) server.tick(gap / 1000 - 0.05); // the server does not wait for a slow phone
   if (quality === 'low' && !meter && gap < 500) keepUp(gap, calm);
   last = now;
   if (meter && gap < 1000) meter.frame(gap, cpu, drawn);
@@ -606,7 +626,7 @@ start().then(async () => {
   window.__real = {
     // steps the picture without waiting for real time (used by checks)
     run: (seconds, fps = 12, draw = true) => { const n = Math.max(1, Math.round(seconds * fps)); return (async () => { for (let i = 0; i < n; i += 1) { if (draw && i === n - 1) frame(1 / fps); else step(1 / fps); await null; await null; await null; await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }); } })(); },
-    themes, rooms, style, shine, sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true), camera, controls, people, gifts, renderer, crowd: () => crowd, foyer: () => foyer
+    server, catchUp, themes, rooms, style, shine, sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true), camera, controls, people, gifts, renderer, crowd: () => crowd, foyer: () => foyer
   };
   if (still) { if (query.get('gra')) startGame(); if (query.get('proba')) compare({ panel: document.getElementById('compare'), director, chips, go, tempo: () => {} }); return; }
   requestAnimationFrame(loop);
