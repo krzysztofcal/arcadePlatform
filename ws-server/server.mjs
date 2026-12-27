@@ -3369,6 +3369,7 @@ const guestDisconnectCleanupRuntime = createDisconnectCleanupRuntime({
 
 function enqueueDisconnectCleanupCandidate({ tableId, userId }) {
   if (typeof userId !== "string" || !userId) return;
+  if (isTournamentTable(tableId) || tableManager.tableMeta(tableId)?.lifecycleKind === "TOURNAMENT") return;
   if (isGuestTableId(tableId)) {
     const enqueued = guestDisconnectCleanupRuntime.enqueue({ tableId, userId });
     if (enqueued) {
@@ -3593,6 +3594,7 @@ async function listStaleActiveHumanSeatCandidates({ limit = 25 } = {}) {
          from public.poker_seats s
          join public.poker_tables t on t.id = s.table_id
          where t.status = 'OPEN'
+           and t.lifecycle_kind <> 'TOURNAMENT'
            and s.status = 'ACTIVE'
            and coalesce(s.is_bot, false) = false
            and coalesce(s.last_seen_at, to_timestamp(0)) < $1::timestamptz
@@ -3861,6 +3863,7 @@ async function listZombieOpenTableIds({ limit = 25 } = {}) {
         `select t.id
          from public.poker_tables t
          where t.status = 'OPEN'
+           and t.lifecycle_kind <> 'TOURNAMENT'
            and not exists (
              select 1
              from public.poker_seats s
@@ -3916,6 +3919,7 @@ async function listOpenTableIdsForJanitor({ limit = 10 } = {}) {
            end as cursor_wrapped
          from public.poker_tables t
          where t.status = 'OPEN'
+           and t.lifecycle_kind <> 'TOURNAMENT'
          order by cursor_wrapped asc, t.id asc
          limit $2;`,
         [cursorTableId, boundedLimit]

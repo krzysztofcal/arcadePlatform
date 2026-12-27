@@ -231,7 +231,7 @@ async function loadPersistedTableSnapshots(tableIds = []) {
   const tokens = placeholders(ids);
   const tables = await executeSql(
     `
-select id, stakes, max_players, status, created_by, created_at, updated_at, last_activity_at
+select id, stakes, max_players, status, created_by, created_at, updated_at, last_activity_at, lifecycle_kind
 from public.poker_tables
 where id in (${tokens});
     `,
@@ -281,7 +281,7 @@ async function loadPersistedTableSnapshot(tableId) {
 async function loadPersistedTableSnapshotTx(tx, tableId) {
   const tableRows = await tx.unsafe(
     `
-select id, stakes, max_players, status, created_by, created_at, updated_at, last_activity_at
+select id, stakes, max_players, status, created_by, created_at, updated_at, last_activity_at, lifecycle_kind
 from public.poker_tables
 where id = $1
 limit 1

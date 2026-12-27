@@ -9,6 +9,7 @@ import * as tournamentDb from "../netlify/functions/_shared/poker-tournaments.mj
 import { registerTournamentTable, unregisterTournamentTable, setTournamentHandRecorder, tournamentHandRecorder } from "../ws-server/poker/runtime/tournament-registry.mjs";
 import { postTransaction as realPostTransaction, postTournamentRefund } from "../netlify/functions/_shared/chips-ledger.mjs";
 import { applySeatsAndStacksToState, makeBotUserId } from "../shared/poker-domain/bots.mjs";
+import { executeInactiveCleanup } from "../shared/poker-domain/inactive-cleanup.mjs";
 const {
   cancelSlot, cancelTournament, ensureNextSlot, finishTournamentByChips, handleTournamentAccountDeletion, listTournamentWork,
   markTournamentTableClosed, recordTournamentSettledHand, startTournament, escrowKey, payoutTournament, readTournamentSummary, registerForTournament, unregisterFromTournament,
@@ -851,6 +852,21 @@ test("tournament closure needs a terminal result and matching table, and a retry
     await assert.rejects(close(expected), { code: "tournament_result_mismatch" });
     assert.deepEqual(await snapshot(), before);
   };
+  // A disconnect can reach the cash cleanup primitive without a janitor evaluation.
+  await f.db.query("update poker_seats set last_seen_at=now()-interval '1 hour' where table_id=$1", [tableId]);
+  const running = await snapshot();
+  for (const userId of [U(1), null]) {
+    const result = await executeInactiveCleanup({
+      beginSql: f.run, tableId, userId, requestId: "stale-tournament-seat",
+      postTransaction: () => assert.fail("unexpected tournament cashout")
+    });
+    assert.equal(result.status, "tournament_runtime_owned");
+    assert.equal(result.changed, false);
+    assert.equal(result.retryable, false);
+    assert.deepEqual(await snapshot(), running);
+    assert.equal(await f.bal(escrowKey(t.id)), 600);
+    assert.equal(await f.bal("POKER_TABLE:" + tableId), 0);
+  }
   await refuse(); // RUNNING
   const settle = await handWriter(ctx, f, t, tableId);
   await settle("last", Array(6).fill(1500), [9000, 0, 0, 0, 0, 0]);

@@ -94,6 +94,7 @@ async function beginSqlFileStore(fn, { env = process.env } = {}) {
         const limit = Number(params?.[1]) || 25;
         return Object.entries(tables)
           .filter(([, candidate]) => String(candidate?.tableRow?.status || "OPEN").toUpperCase() === "OPEN")
+          .filter(([, candidate]) => candidate?.tableRow?.lifecycle_kind !== "TOURNAMENT")
           .flatMap(([candidateTableId, candidate]) => (candidate?.seatRows || [])
             .filter((seat) => (
               String(seat?.status || "ACTIVE").toUpperCase() === "ACTIVE"
@@ -111,6 +112,7 @@ async function beginSqlFileStore(fn, { env = process.env } = {}) {
         const limit = Number(params?.[1]) || 10;
         const openTableIds = Object.entries(tables)
           .filter(([, candidate]) => String(candidate?.tableRow?.status || "OPEN").toUpperCase() === "OPEN")
+          .filter(([, candidate]) => candidate?.tableRow?.lifecycle_kind !== "TOURNAMENT")
           .map(([candidateTableId]) => candidateTableId)
           .sort();
         const afterCursor = cursorTableId
