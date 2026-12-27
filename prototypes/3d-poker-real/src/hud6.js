@@ -1,5 +1,15 @@
 import { REACTIONS, COOLDOWN, BUBBLE, GIFTS, GIFT_COOLDOWN, GIFTS_SHOWN, PURSE } from './social.js';
 import { GUESTS } from './visits.js';
+import {
+  Ahead,
+  AutoNext,
+  History,
+  POKER_HANDS,
+  PREACTION_DELAY_SECONDS,
+  bestOf,
+  loadSettings,
+  saveSettings
+} from './comfort.js';
 
 export const NAMES = { p1: 'Halina', p2: 'Leon', p3: 'Marek', p4: 'Ruta', p5: 'Kai' };
 
@@ -39,6 +49,21 @@ const COPY = {
     leftBust: (who) => `${who} odchodzi bez żetonów`,
     joined: (who, amount) => `${who} siada do stołu: ${amount}`,
     timedOut: (act) => `Czas minął: ${act}`,
+    youHave: (hand) => `Masz: ${hand}`,
+    aheadCancelled: 'Ruch z góry anulowany',
+    menuAria: 'Menu stołu',
+    closeAria: 'Zamknij',
+    handsTitle: 'Układy pokerowe',
+    historyTitle: 'Historia rozdań',
+    settingsTitle: 'Ustawienia',
+    historyEmpty: 'Przy tym stole nie zakończyło się jeszcze żadne rozdanie.',
+    historyAllFolded: 'Pozostali spasowali',
+    historyPot: (n) => `Pula ${n}`,
+    historyYours: 'Twoje',
+    settingAutoNext: 'Następne rozdanie automatycznie',
+    settingBubbles: 'Dymki reakcji',
+    settingBotReactions: 'Reakcje botów',
+    nextHandCount: (sec) => `Następne rozdanie (${sec})`,
     hands: {
       HIGH_CARD: 'wysoka karta',
       PAIR: 'para',
@@ -83,6 +108,21 @@ const COPY = {
     leftBust: (who) => `${who} leaves with no chips`,
     joined: (who, amount) => `${who} sits down: ${amount}`,
     timedOut: (act) => `Time is up: ${act}`,
+    youHave: (hand) => `You have: ${hand}`,
+    aheadCancelled: 'Pre-action cancelled',
+    menuAria: 'Table menu',
+    closeAria: 'Close',
+    handsTitle: 'Poker hands',
+    historyTitle: 'Hand history',
+    settingsTitle: 'Settings',
+    historyEmpty: 'No finished hands yet at this table.',
+    historyAllFolded: 'Everyone else folded',
+    historyPot: (n) => `Pot ${n}`,
+    historyYours: 'Yours',
+    settingAutoNext: 'Deal the next hand automatically',
+    settingBubbles: 'Reaction bubbles',
+    settingBotReactions: 'Bot reactions',
+    nextHandCount: (sec) => `Next hand (${sec})`,
     hands: {
       HIGH_CARD: 'high card',
       PAIR: 'pair',
@@ -135,9 +175,32 @@ function makeCardNode(code) {
   return card;
 }
 
+function makeMiniCardNode(code) {
+  const suit = code.slice(-1);
+  const card = el('span', RED_SUITS.has(suit) ? 'hud6-mini-card is-red' : 'hud6-mini-card');
+  card.append(el('span', 'hud6-mini-card__r', formatRank(code)), el('span', 'hud6-mini-card__s', SUIT_GLYPH[suit] || suit));
+  return card;
+}
+
+function hasAheadLegal(legal) {
+  return Boolean(legal && (legal.canFold || legal.canCheck || legal.call > 0 || (legal.raiseKind && legal.allIn != null)));
+}
+
+function formatHistoryTime(ms) {
+  try {
+    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
 export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift } = {}) {
   const locale = lang === 'en' ? COPY.en : COPY.pl;
   const langKey = lang === 'en' ? 'en' : 'pl';
+  const ahead = new Ahead();
+  const history = new History();
+  const autoNext = new AutoNext();
+  let settings = loadSettings();
 
   const hud = el('div', 'duel-hud hud6');
   hud.setAttribute('aria-label', locale.hudAria);
@@ -207,13 +270,85 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   }
 
   const topBar = el('div', 'duel-hud__top hud6__top');
-  const leftSpacer = el('div', 'duel-hud__spacer');
+  const leftSpacer = el('div', 'duel-hud__spacer hud6__left');
+  const menuBtn = el('button', 'hud6-menu-btn', '☰');
+  menuBtn.type = 'button';
+  menuBtn.setAttribute('aria-label', locale.menuAria);
+  menuBtn.setAttribute('aria-expanded', 'false');
+  leftSpacer.append(menuBtn);
   const potWrap = el('div', 'duel-pot');
   const potLabel = el('span', 'duel-pot__label', locale.pot);
   const potValue = el('strong', 'duel-pot__value', '0');
   potWrap.append(potLabel, potValue);
   const rightSpacer = el('div', 'duel-hud__spacer');
   topBar.append(leftSpacer, potWrap, rightSpacer);
+
+  const menuPanel = el('div', 'hud6-menu-panel');
+  menuPanel.hidden = true;
+  menuPanel.setAttribute('role', 'menu');
+  menuPanel.setAttribute('aria-label', locale.menuAria);
+  const menuHandsBtn = el('button', 'hud6-menu-item', locale.handsTitle);
+  const menuHistoryBtn = el('button', 'hud6-menu-item', locale.historyTitle);
+  const menuSettingsBtn = el('button', 'hud6-menu-item', locale.settingsTitle);
+  [menuHandsBtn, menuHistoryBtn, menuSettingsBtn].forEach((b) => {
+    b.type = 'button';
+    b.setAttribute('role', 'menuitem');
+  });
+  menuPanel.append(menuHandsBtn, menuHistoryBtn, menuSettingsBtn);
+
+  function makeSubpanel(titleText, extraClass) {
+    const panel = el('section', `hud6-subpanel ${extraClass}`);
+    panel.hidden = true;
+    panel.setAttribute('aria-label', titleText);
+    const head = el('div', 'hud6-subpanel__head');
+    const title = el('h2', 'hud6-subpanel__title', titleText);
+    const closeBtn = el('button', 'hud6-subpanel__close', '×');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', locale.closeAria);
+    head.append(title, closeBtn);
+    const body = el('div', 'hud6-subpanel__body');
+    panel.append(head, body);
+    return { panel, closeBtn, body };
+  }
+
+  const handsSub = makeSubpanel(locale.handsTitle, 'hud6-hands-panel');
+  const handsList = el('ol', 'hud6-hands-list');
+  POKER_HANDS.forEach((item, idx) => {
+    const li = el('li', 'hud6-hands-item');
+    const textWrap = el('div', 'hud6-hands-item__text');
+    const top = el('div', 'hud6-hands-item__top');
+    top.append(el('span', 'hud6-hands-item__rank', String(idx + 1)), el('strong', 'hud6-hands-item__name', item[langKey].name));
+    textWrap.append(top, el('span', 'hud6-hands-item__desc', item[langKey].desc));
+    const cardsRow = el('div', 'hud6-hands-item__cards');
+    for (const c of item.cards) cardsRow.append(makeMiniCardNode(c));
+    li.append(textWrap, cardsRow);
+    handsList.append(li);
+  });
+  handsSub.body.append(handsList);
+
+  const historySub = makeSubpanel(locale.historyTitle, 'hud6-history-panel');
+  const historyEmpty = el('p', 'hud6-history-empty', locale.historyEmpty);
+  const historyList = el('ol', 'hud6-history-list');
+  historySub.body.append(historyEmpty, historyList);
+
+  const settingsSub = makeSubpanel(locale.settingsTitle, 'hud6-settings-panel');
+  const settingsList = el('div', 'hud6-settings-list');
+  function makeSettingRow(key, labelText) {
+    const row = el('label', 'hud6-setting');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.className = 'hud6-setting__input';
+    input.checked = settings[key];
+    input.dataset.setting = key;
+    const text = el('span', 'hud6-setting__label', labelText);
+    row.append(input, text);
+    return { row, input };
+  }
+  const setAutoNextRow = makeSettingRow('autoNext', locale.settingAutoNext);
+  const setBubblesRow = makeSettingRow('bubbles', locale.settingBubbles);
+  const setBotReactRow = makeSettingRow('botReactions', locale.settingBotReactions);
+  settingsList.append(setAutoNextRow.row, setBubblesRow.row, setBotReactRow.row);
+  settingsSub.body.append(settingsList);
 
   const bottomDock = el('div', 'duel-hud__bottom');
 
@@ -228,9 +363,13 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   const bottomGrid = el('div', 'duel-hud__grid');
 
   const selfArea = el('div', 'duel-self hud6-self');
+  const cardsWrap = el('div', 'hud6-cards-wrap');
+  const bestEl = el('div', 'hud6-best');
+  bestEl.hidden = true;
   const cardsBtn = el('button', 'duel-cards');
   cardsBtn.type = 'button';
   cardsBtn.hidden = true;
+  cardsWrap.append(bestEl, cardsBtn);
 
   const selfWrap = el('div', 'hud6-self-wrap');
   const selfPlate = el('div', 'duel-plate duel-plate--you hud6-plate--you');
@@ -331,7 +470,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   giftSendBtn.disabled = true;
   giftPanel.append(giftHead, giftTargetLabel, giftTargetsRow, giftItemsGrid, giftSendBtn);
 
-  selfArea.append(cardsBtn, selfWrap, reactBtn, giftBtn, reactPanel, giftPanel);
+  selfArea.append(cardsWrap, selfWrap, reactBtn, giftBtn, reactPanel, giftPanel);
 
   const controls = el('div', 'duel-controls');
 
@@ -361,6 +500,21 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   const ownClockSec = el('span', 'hud6-own-clock__sec');
   ownClockWrap.append(ownClockTrack, ownClockSec);
 
+  const aheadRow = el('div', 'hud6-ahead-row');
+  aheadRow.hidden = true;
+  function makeAheadBtn(slot, mod, labelText) {
+    const btn = el('button', `hud6-ahead ${mod}`);
+    btn.type = 'button';
+    btn.dataset.slot = slot;
+    btn.setAttribute('aria-pressed', 'false');
+    btn.append(el('span', 'hud6-ahead__mark', '✓'), el('span', 'hud6-ahead__label', labelText));
+    return btn;
+  }
+  const aheadFoldBtn = makeAheadBtn('fold', 'hud6-ahead--fold', 'Fold');
+  const aheadCallBtn = makeAheadBtn('call', 'hud6-ahead--call', 'Check');
+  const aheadAllInBtn = makeAheadBtn('allIn', 'hud6-ahead--allin', 'All in');
+  aheadRow.append(aheadFoldBtn, aheadCallBtn, aheadAllInBtn);
+
   const actionsRow = el('div', 'duel-actions');
   const foldBtn = el('button', 'duel-btn duel-btn--fold', 'Fold');
   const callBtn = el('button', 'duel-btn duel-btn--call', 'Check');
@@ -372,10 +526,10 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   nextBtn.type = 'button';
   nextBtn.hidden = true;
 
-  controls.append(sizingRow, ownClockWrap, actionsRow, nextBtn);
+  controls.append(sizingRow, ownClockWrap, aheadRow, actionsRow, nextBtn);
   bottomGrid.append(selfArea, controls);
   bottomDock.append(message, bottomGrid);
-  hud.append(platesLayer, topBar, bottomDock);
+  hud.append(platesLayer, topBar, menuPanel, handsSub.panel, historySub.panel, settingsSub.panel, bottomDock);
   root.append(hud);
 
   const state = {
@@ -386,10 +540,69 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     bets: zeroSix(),
     stacks: startSix(),
     legal: null,
+    ahead: null,
+    hole: [],
+    board: [],
+    selfFolded: false,
     sliderAmount: 0,
     sizing: false,
     showdownHands: null
   };
+  let pendingPreaction = null;
+  let activeMenuSurface = null;
+
+  function clearPendingPreaction() {
+    pendingPreaction = null;
+  }
+
+  function updateBestLabel() {
+    if (state.selfFolded || state.hole.length !== 2) {
+      bestEl.hidden = true;
+      bestEl.textContent = '';
+      for (const card of cardsBtn.children) card.classList.remove('is-best');
+      return;
+    }
+    const res = bestOf(state.hole, state.board);
+    const show = Boolean(res && (state.board.length >= 3 || (state.board.length === 0 && res.name === 'PAIR')));
+    if (!show) {
+      bestEl.hidden = true;
+      bestEl.textContent = '';
+      for (const card of cardsBtn.children) card.classList.remove('is-best');
+      return;
+    }
+    bestEl.textContent = locale.youHave(translateHand(res.name));
+    bestEl.hidden = false;
+    const bestSet = new Set(res.cards);
+    for (const card of cardsBtn.children) {
+      card.classList.toggle('is-best', bestSet.has(card.dataset.card));
+    }
+  }
+
+  function renderAheadControls() {
+    const showAhead = !state.yourTurn && !state.ended && hasAheadLegal(state.ahead);
+    aheadRow.hidden = !showAhead;
+    if (!showAhead) return;
+    const l = state.ahead;
+    const callAmt = Number(l?.call ?? 0);
+    aheadFoldBtn.disabled = !l?.canFold;
+    aheadFoldBtn.setAttribute('aria-pressed', String(ahead.slot === 'fold'));
+
+    const callLabel = aheadCallBtn.querySelector('.hud6-ahead__label');
+    if (callLabel) callLabel.textContent = callAmt > 0 ? `Call ${callAmt}` : 'Check';
+    aheadCallBtn.disabled = !(callAmt > 0 || l?.canCheck);
+    aheadCallBtn.setAttribute('aria-pressed', String(ahead.slot === 'call'));
+
+    aheadAllInBtn.disabled = !(l?.raiseKind && l?.allIn != null);
+    aheadAllInBtn.setAttribute('aria-pressed', String(ahead.slot === 'allIn'));
+  }
+
+  function syncNextButtonLabel() {
+    if (state.ended && settings.autoNext && autoNext.armed) {
+      nextBtn.textContent = locale.nextHandCount(autoNext.secondsLeft);
+    } else {
+      nextBtn.textContent = locale.nextHand;
+    }
+  }
 
   function actorLabel(who) {
     if (who === 'you') return locale.you;
@@ -448,14 +661,16 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   }
 
   function renderControls() {
-    const active = state.yourTurn && !state.ended && !state.busy;
+    const active = state.yourTurn && !state.ended && !state.busy && pendingPreaction === null;
     const legal = state.legal;
 
     if (!active) state.sizing = false;
     sizingRow.hidden = !active || !state.sizing;
-    actionsRow.hidden = !active;
+    actionsRow.hidden = !(state.yourTurn && !state.ended);
+    renderAheadControls();
     nextBtn.hidden = !state.ended;
     nextBtn.disabled = state.busy || !state.ended;
+    syncNextButtonLabel();
 
     foldBtn.disabled = !active || !legal?.canFold;
 
@@ -562,16 +777,17 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
 
   function handleNext() {
     if (state.busy || !state.ended) return;
+    autoNext.stop();
     if (typeof onNext === 'function') onNext();
   }
 
   function handleFold() {
-    if (!state.yourTurn || state.busy || !state.legal?.canFold) return;
+    if (!state.yourTurn || state.busy || pendingPreaction !== null || !state.legal?.canFold) return;
     if (typeof onAct === 'function') onAct({ type: 'FOLD' });
   }
 
   function handleCallOrCheck() {
-    if (!state.yourTurn || state.busy || !state.legal) return;
+    if (!state.yourTurn || state.busy || pendingPreaction !== null || !state.legal) return;
     if (state.legal.call > 0) {
       if (typeof onAct === 'function') onAct({ type: 'CALL' });
     } else if (state.legal.canCheck) {
@@ -580,7 +796,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   }
 
   function handleRaise() {
-    if (!state.yourTurn || state.busy || !state.legal?.raiseKind) return;
+    if (!state.yourTurn || state.busy || pendingPreaction !== null || !state.legal?.raiseKind) return;
     if (!state.sizing) {
       state.sizing = true;
       renderControls();
@@ -589,6 +805,13 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     if (typeof onAct === 'function') {
       onAct({ type: state.legal.raiseKind, amount: state.sliderAmount });
     }
+  }
+
+  function handleAheadClick(e) {
+    const btn = e.target.closest('[data-slot]');
+    if (!btn || btn.disabled || state.yourTurn || state.ended) return;
+    ahead.choose(btn.dataset.slot, state.ahead);
+    renderAheadControls();
   }
 
   function handleSliderInput() {
@@ -765,6 +988,78 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     giftSendBtn.disabled = inCooldown || !selectedTarget || !selectedGift;
   }
 
+  function renderHistory() {
+    const items = history.entries;
+    historyList.replaceChildren();
+    historyEmpty.hidden = items.length > 0;
+    for (const entry of items) {
+      const li = el('li', 'hud6-history-item');
+      const meta = el('div', 'hud6-history-meta');
+      const timeStr = formatHistoryTime(entry.time);
+      meta.append(
+        el('span', 'hud6-history-no', `#${entry.handNo}${timeStr ? ` · ${timeStr}` : ''}`),
+        el('span', 'hud6-history-pot', locale.historyPot(entry.pot))
+      );
+      li.append(meta);
+
+      const boardRow = el('div', 'hud6-history-board');
+      if (entry.board.length > 0) {
+        const boardCards = el('div', 'hud6-history-cards');
+        for (const c of entry.board) boardCards.append(makeMiniCardNode(c));
+        boardRow.append(boardCards);
+      }
+      if (!entry.showdown) {
+        boardRow.append(el('span', 'hud6-history-folded', locale.historyAllFolded));
+      }
+      if (boardRow.childNodes.length > 0) li.append(boardRow);
+
+      for (const w of entry.winners) {
+        const wRow = el('div', 'hud6-history-winner');
+        const whoLabel = w.who === 'you' ? locale.you : w.name;
+        const handPart = w.handName ? ` · ${translateHand(w.handName)}` : '';
+        wRow.append(
+          el('span', 'hud6-history-winner__who', `${whoLabel}${handPart}`),
+          el('span', 'hud6-history-winner__amt', `+${w.amount}`)
+        );
+        li.append(wRow);
+      }
+
+      const selfRow = el('div', 'hud6-history-self');
+      const holeWrap = el('div', 'hud6-history-hole');
+      if (entry.hole.length > 0) {
+        holeWrap.append(el('span', 'hud6-history-hole__lbl', `${locale.historyYours}:`));
+        for (const c of entry.hole) holeWrap.append(makeMiniCardNode(c));
+      }
+      const resText = entry.yourResult > 0 ? `+${entry.yourResult}` : String(entry.yourResult);
+      const resClass = entry.yourResult > 0 ? 'hud6-history-res is-pos' : entry.yourResult < 0 ? 'hud6-history-res is-neg' : 'hud6-history-res';
+      selfRow.append(holeWrap, el('span', resClass, resText));
+      li.append(selfRow);
+      historyList.append(li);
+    }
+  }
+
+  function closeMenuSurfaces() {
+    if (activeMenuSurface === null) return;
+    activeMenuSurface = null;
+    menuPanel.hidden = true;
+    handsSub.panel.hidden = true;
+    historySub.panel.hidden = true;
+    settingsSub.panel.hidden = true;
+    menuBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function openMenuSurface(surface) {
+    closePanel();
+    closeGiftPanel();
+    menuPanel.hidden = surface !== 'menu';
+    handsSub.panel.hidden = surface !== 'hands';
+    historySub.panel.hidden = surface !== 'history';
+    settingsSub.panel.hidden = surface !== 'settings';
+    if (surface === 'history') renderHistory();
+    activeMenuSurface = surface;
+    menuBtn.setAttribute('aria-expanded', 'true');
+  }
+
   function closePanel() {
     if (!panelOpen) return;
     panelOpen = false;
@@ -781,6 +1076,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
 
   function openGiftPanel(recipientId = null) {
     closePanel();
+    closeMenuSurfaces();
     selectedGift = null;
     if (recipientId && opponentMap.get(recipientId)?.seated) {
       selectedTarget = recipientId;
@@ -857,9 +1153,40 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
       closePanel();
     } else {
       closeGiftPanel();
+      closeMenuSurfaces();
       panelOpen = true;
       reactPanel.hidden = false;
       reactBtn.setAttribute('aria-expanded', 'true');
+    }
+  }
+
+  function handleMenuToggle() {
+    if (activeMenuSurface !== null) {
+      closeMenuSurfaces();
+    } else {
+      openMenuSurface('menu');
+    }
+  }
+
+  const onMenuHands = () => openMenuSurface('hands');
+  const onMenuHistory = () => openMenuSurface('history');
+  const onMenuSettings = () => openMenuSurface('settings');
+  const onSubClose = () => {
+    closeMenuSurfaces();
+    menuBtn.focus();
+  };
+
+  function handleSettingChange(e) {
+    const key = e.target?.dataset?.setting;
+    if (!key || !(key in settings)) return;
+    settings = saveSettings({ ...settings, [key]: Boolean(e.target.checked) });
+    if (key === 'bubbles' && !settings.bubbles) {
+      clearSeatBubble('you');
+      for (const id of OPPONENTS) clearSeatBubble(id);
+    }
+    if (key === 'autoNext') {
+      if (state.ended && settings.autoNext && !autoNext.armed) autoNext.start();
+      syncNextButtonLabel();
     }
   }
 
@@ -927,7 +1254,10 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
 
   function handleDocKeydown(e) {
     if (e.key !== 'Escape') return;
-    if (panelOpen) {
+    if (activeMenuSurface !== null) {
+      closeMenuSurfaces();
+      menuBtn.focus();
+    } else if (panelOpen) {
       closePanel();
       reactBtn.focus();
     } else if (giftPanelOpen) {
@@ -937,6 +1267,14 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
   }
 
   function handleDocPointerdown(e) {
+    if (activeMenuSurface !== null) {
+      const insideMenu = menuPanel.contains(e.target)
+        || handsSub.panel.contains(e.target)
+        || historySub.panel.contains(e.target)
+        || settingsSub.panel.contains(e.target)
+        || menuBtn.contains(e.target);
+      if (!insideMenu) closeMenuSurfaces();
+    }
     if (panelOpen && !reactPanel.contains(e.target) && !reactBtn.contains(e.target)) {
       closePanel();
     }
@@ -945,6 +1283,15 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     }
   }
 
+  menuBtn.addEventListener('click', handleMenuToggle);
+  menuHandsBtn.addEventListener('click', onMenuHands);
+  menuHistoryBtn.addEventListener('click', onMenuHistory);
+  menuSettingsBtn.addEventListener('click', onMenuSettings);
+  handsSub.closeBtn.addEventListener('click', onSubClose);
+  historySub.closeBtn.addEventListener('click', onSubClose);
+  settingsSub.closeBtn.addEventListener('click', onSubClose);
+  settingsList.addEventListener('change', handleSettingChange);
+  aheadRow.addEventListener('click', handleAheadClick);
   cardsBtn.addEventListener('click', handlePeek);
   nextBtn.addEventListener('click', handleNext);
   foldBtn.addEventListener('click', handleFold);
@@ -995,8 +1342,10 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
       }
     },
 
-    handle(event) {
+    handle(event, aheadLegal) {
       if (!event || typeof event !== 'object') return;
+      history.on(event);
+      let cancelledPreaction = false;
       switch (event.type) {
         case 'seats': {
           for (const id of OPPONENTS) {
@@ -1039,9 +1388,16 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
           break;
         }
         case 'hand': {
+          ahead.clear();
+          clearPendingPreaction();
+          autoNext.stop();
+          state.ahead = null;
           state.ended = false;
           state.yourTurn = false;
           state.legal = null;
+          state.hole = [];
+          state.board = [];
+          state.selfFolded = false;
           state.showdownHands = null;
           state.pot = 0;
           state.bets = zeroSix();
@@ -1058,6 +1414,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
           }
           cardsBtn.hidden = true;
           cardsBtn.replaceChildren();
+          updateBestLabel();
           clearWinnerHighlight();
           setTurnHighlight(null);
           renderStacksAndBets();
@@ -1078,26 +1435,53 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
               entry.lastAction = String(event.amount);
             }
           }
+          if (aheadLegal !== undefined) {
+            state.ahead = aheadLegal;
+            if (event.who === 'you' && Number(state.stacks?.you ?? 0) <= 0) {
+              ahead.clear();
+            } else if (hasAheadLegal(aheadLegal) && ahead.sync(aheadLegal).cancelled) {
+              cancelledPreaction = true;
+            }
+          }
           renderStacksAndBets();
-          setMessage(locale.blind(actorLabel(event.who), event.amount));
+          renderAheadControls();
+          setMessage(cancelledPreaction ? locale.aheadCancelled : locale.blind(actorLabel(event.who), event.amount));
           break;
         }
         case 'deal': {
-          cardsBtn.replaceChildren(...(event.you || []).map(makeCardNode));
-          cardsBtn.setAttribute('aria-label', locale.peekAria((event.you || []).join(' ')));
+          state.hole = (event.you || []).slice();
+          cardsBtn.replaceChildren(...state.hole.map(makeCardNode));
+          cardsBtn.setAttribute('aria-label', locale.peekAria(state.hole.join(' ')));
           cardsBtn.hidden = false;
+          updateBestLabel();
+          if (aheadLegal !== undefined) state.ahead = aheadLegal;
+          renderAheadControls();
           setMessage(locale.dealt);
           break;
         }
         case 'turn': {
           state.yourTurn = event.who === 'you';
           state.legal = state.yourTurn ? event.legal : null;
-          if (state.yourTurn && state.legal?.minRaise != null) {
-            state.sliderAmount = state.legal.minRaise;
+          clearPendingPreaction();
+          if (state.yourTurn) {
+            state.ahead = null;
+            if (state.legal?.minRaise != null) {
+              state.sliderAmount = state.legal.minRaise;
+            }
+            const taken = ahead.take(state.legal);
+            if (taken.cancelled) {
+              cancelledPreaction = true;
+            } else if (taken.action) {
+              pendingPreaction = { action: taken.action, left: PREACTION_DELAY_SECONDS };
+            }
+          } else if (aheadLegal !== undefined) {
+            state.ahead = aheadLegal;
+            if (ahead.sync(aheadLegal).cancelled) cancelledPreaction = true;
           }
           setTurnHighlight(event.who);
           renderControls();
-          if (state.yourTurn) setMessage(locale.yourTurn);
+          if (cancelledPreaction) setMessage(locale.aheadCancelled);
+          else if (state.yourTurn) setMessage(locale.yourTurn);
           break;
         }
         case 'think': {
@@ -1108,13 +1492,21 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
         case 'action': {
           state.yourTurn = false;
           state.legal = null;
+          clearPendingPreaction();
           state.bets = { ...event.bets };
           state.stacks = { ...event.stacks };
           state.pot = event.pot;
           setTurnHighlight(null);
           const actionText = formatActionLabel(event);
           if (event.who === 'you') {
-            if (event.action === 'FOLD') selfPlate.classList.add('is-folded');
+            if (event.action === 'FOLD') {
+              state.selfFolded = true;
+              selfPlate.classList.add('is-folded');
+              updateBestLabel();
+            }
+            if (event.action === 'FOLD' || Number(state.stacks?.you ?? 0) <= 0) {
+              ahead.clear();
+            }
           } else {
             const entry = opponentMap.get(event.who);
             if (entry) {
@@ -1126,21 +1518,32 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
               if (event.allIn) entry.allIn = true;
             }
           }
+          if (aheadLegal !== undefined) {
+            state.ahead = aheadLegal;
+            if (hasAheadLegal(aheadLegal) && ahead.sync(aheadLegal).cancelled) cancelledPreaction = true;
+          }
           renderStacksAndBets();
           renderControls();
-          setMessage(`${actorLabel(event.who)}: ${actionText}`);
+          setMessage(cancelledPreaction ? locale.aheadCancelled : `${actorLabel(event.who)}: ${actionText}`);
           break;
         }
         case 'street': {
           state.bets = zeroSix();
           state.pot = event.pot;
+          state.board = Array.isArray(event.board) ? event.board.slice() : state.board.concat(event.cards || []);
           for (const id of OPPONENTS) {
             const entry = opponentMap.get(id);
             if (!entry.folded && !entry.allIn) entry.lastAction = '';
           }
+          updateBestLabel();
+          if (aheadLegal !== undefined) {
+            state.ahead = aheadLegal;
+            if (hasAheadLegal(aheadLegal) && ahead.sync(aheadLegal).cancelled) cancelledPreaction = true;
+          }
           renderStacksAndBets();
+          renderAheadControls();
           const label = event.street === 'FLOP' ? 'Flop' : event.street === 'TURN' ? 'Turn' : 'River';
-          setMessage(`${label}: ${(event.cards || []).join(' ')}`);
+          setMessage(cancelledPreaction ? locale.aheadCancelled : `${label}: ${(event.cards || []).join(' ')}`);
           break;
         }
         case 'showdown': {
@@ -1184,10 +1587,15 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
           break;
         }
         case 'end': {
+          ahead.clear();
+          clearPendingPreaction();
+          state.ahead = null;
           state.ended = true;
           state.yourTurn = false;
           state.legal = null;
           state.stacks = { ...event.stacks };
+          autoNext.start();
+          if (activeMenuSurface === 'history') renderHistory();
           setTurnHighlight(null);
           renderStacksAndBets();
           renderControls();
@@ -1258,6 +1666,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
     },
 
     showReaction(who, key) {
+      if (!settings.bubbles) return;
       const item = REACTIONS[key];
       if (!item) return;
       const text = item[langKey];
@@ -1331,7 +1740,58 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift 
       for (const id of OPPONENTS) clearSeatGifts(id);
     },
 
+    tick(dt) {
+      const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
+      if (pendingPreaction) {
+        if (!state.yourTurn || state.ended || state.busy) {
+          clearPendingPreaction();
+          renderControls();
+        } else {
+          pendingPreaction.left -= step;
+          if (pendingPreaction.left <= 0) {
+            const action = pendingPreaction.action;
+            clearPendingPreaction();
+            renderControls();
+            if (typeof onAct === 'function') onAct(action);
+          }
+        }
+      }
+      if (state.ended) {
+        const res = autoNext.tick(step, {
+          enabled: settings.autoNext,
+          paused: activeMenuSurface !== null || panelOpen || giftPanelOpen || state.busy
+        });
+        syncNextButtonLabel();
+        if (res.trigger) handleNext();
+      }
+    },
+
+    settings() {
+      return { ...settings };
+    },
+
+    isPanelOpen() {
+      return activeMenuSurface !== null || panelOpen || giftPanelOpen;
+    },
+
+    history() {
+      return history.entries;
+    },
+
+    ahead() {
+      return { slot: ahead.slot, mode: ahead.mode, amount: ahead.amount };
+    },
+
     destroy() {
+      menuBtn.removeEventListener('click', handleMenuToggle);
+      menuHandsBtn.removeEventListener('click', onMenuHands);
+      menuHistoryBtn.removeEventListener('click', onMenuHistory);
+      menuSettingsBtn.removeEventListener('click', onMenuSettings);
+      handsSub.closeBtn.removeEventListener('click', onSubClose);
+      historySub.closeBtn.removeEventListener('click', onSubClose);
+      settingsSub.closeBtn.removeEventListener('click', onSubClose);
+      settingsList.removeEventListener('change', handleSettingChange);
+      aheadRow.removeEventListener('click', handleAheadClick);
       cardsBtn.removeEventListener('click', handlePeek);
       nextBtn.removeEventListener('click', handleNext);
       foldBtn.removeEventListener('click', handleFold);

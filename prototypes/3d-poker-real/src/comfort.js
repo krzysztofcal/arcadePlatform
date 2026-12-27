@@ -1,0 +1,473 @@
+import { evaluateBestHand } from '../../../ws-server/poker/shared/settlement/poker-eval.mjs';
+import { toCardCodes } from '../../../ws-server/poker/shared/poker-primitives.mjs';
+import { GUESTS } from './visits.js';
+
+export const SETTINGS_KEY = 'arcade_3d_poker_settings_v1';
+export const DEFAULT_SETTINGS = { autoNext: true, bubbles: true, botReactions: true };
+export const AUTO_NEXT_SECONDS = 4;
+export const PREACTION_DELAY_SECONDS = 0.35;
+export const HISTORY_MAX = 20;
+
+export const POKER_HANDS = [
+  {
+    key: 'ROYAL_FLUSH',
+    pl: { name: 'Poker królewski', desc: 'A, K, Q, J, 10 w tym samym kolorze (najwyższy poker)' },
+    en: { name: 'Royal Flush', desc: 'A, K, Q, J, 10 of the same suit (Ace-high straight flush)' },
+    cards: ['AS', 'KS', 'QS', 'JS', 'TS']
+  },
+  {
+    key: 'STRAIGHT_FLUSH',
+    pl: { name: 'Poker', desc: 'Pięć kolejnych kart w tym samym kolorze' },
+    en: { name: 'Straight Flush', desc: 'Five consecutive cards of the same suit' },
+    cards: ['9D', '8D', '7D', '6D', '5D']
+  },
+  {
+    key: 'QUADS',
+    pl: { name: 'Kareta', desc: 'Cztery karty o tej samej wartości' },
+    en: { name: 'Four of a Kind', desc: 'Four cards of the same numerical rank' },
+    cards: ['AC', 'AD', 'AH', 'AS', '9S']
+  },
+  {
+    key: 'FULL_HOUSE',
+    pl: { name: 'Full', desc: 'Trójka połączona z parą' },
+    en: { name: 'Full House', desc: 'Three of a kind combined with a pair' },
+    cards: ['QS', 'QH', 'QD', 'JC', 'JH']
+  },
+  {
+    key: 'FLUSH',
+    pl: { name: 'Kolor', desc: 'Dowolne pięć kart w tym samym kolorze, nie po kolei' },
+    en: { name: 'Flush', desc: 'Any five cards of the same suit, not in sequence' },
+    cards: ['AD', 'JD', '9D', '7D', '2D']
+  },
+  {
+    key: 'STRAIGHT',
+    pl: { name: 'Strit', desc: 'Pięć kolejnych kart w różnych kolorach' },
+    en: { name: 'Straight', desc: 'Five consecutive cards in rank, mixed suits' },
+    cards: ['9S', '8D', '7H', '6C', '5S']
+  },
+  {
+    key: 'TRIPS',
+    pl: { name: 'Trójka', desc: 'Trzy karty o tej samej wartości' },
+    en: { name: 'Three of a Kind', desc: 'Three cards of the same numerical rank' },
+    cards: ['9S', '9H', '9D', 'KC', '2D']
+  },
+  {
+    key: 'TWO_PAIR',
+    pl: { name: 'Dwie pary', desc: 'Dwie różne pary' },
+    en: { name: 'Two Pair', desc: 'Two distinct pairs of equal rank' },
+    cards: ['AS', 'AD', 'QC', 'QH', '4S']
+  },
+  {
+    key: 'PAIR',
+    pl: { name: 'Jedna para', desc: 'Dwie karty o tej samej wartości' },
+    en: { name: 'One Pair', desc: 'Two cards of the same numerical rank' },
+    cards: ['9D', '9S', 'JH', '7C', '2D']
+  },
+  {
+    key: 'HIGH_CARD',
+    pl: { name: 'Wysoka karta', desc: 'Najwyższa pojedyncza karta, gdy brak innego układu' },
+    en: { name: 'High Card', desc: 'Highest single card when no other hand is made' },
+    cards: ['AS', 'KD', '9H', '6C', '2S']
+  }
+];
+
+const SUIT_SET = new Set(['S', 'H', 'D', 'C']);
+const RANK_MAP = { A: 14, K: 13, Q: 12, J: 11, T: 10 };
+const MAKING_COUNT = {
+  HIGH_CARD: 1,
+  PAIR: 2,
+  TWO_PAIR: 4,
+  TRIPS: 3,
+  STRAIGHT: 5,
+  FLUSH: 5,
+  FULL_HOUSE: 5,
+  QUADS: 4,
+  STRAIGHT_FLUSH: 5,
+  ROYAL_FLUSH: 5
+};
+
+function parseCard(card) {
+  if (typeof card === 'string') {
+    const code = card.trim().toUpperCase();
+    if (code.length < 2) return null;
+    const suit = code.slice(-1);
+    if (!SUIT_SET.has(suit)) return null;
+    const rawRank = code.slice(0, -1);
+    const r = RANK_MAP[rawRank] ?? Number(rawRank);
+    if (!Number.isInteger(r) || r < 2 || r > 14) return null;
+    const normRank = r === 10 ? 'T' : rawRank;
+    return { r, s: suit, code: `${normRank}${suit}` };
+  }
+  if (card && typeof card === 'object') {
+    const code = toCardCodes([card])[0];
+    return code ? parseCard(code) : null;
+  }
+  return null;
+}
+
+/**
+ * Evaluate the best poker hand for 2, 5, 6, or 7 cards using the shared engine evaluator.
+ * Returns { name, cards } where cards are only the cards that form the made hand.
+ */
+export function bestOf(hole = [], board = []) {
+  const holeCards = (Array.isArray(hole) ? hole : []).map(parseCard).filter(Boolean);
+  const boardCards = (Array.isArray(board) ? board : []).map(parseCard).filter(Boolean);
+  const all = holeCards.concat(boardCards);
+  if (all.length === 2) {
+    const [a, b] = all;
+    if (a.code === b.code) return null;
+    if (a.r === b.r) return { name: 'PAIR', cards: [a.code, b.code] };
+    return { name: 'HIGH_CARD', cards: [a.r >= b.r ? a.code : b.code] };
+  }
+  if (all.length < 5) return null;
+  const hand = evaluateBestHand(all);
+  const isRoyal = hand.name === 'STRAIGHT_FLUSH' && hand.ranks?.[0] === 14;
+  const name = isRoyal ? 'ROYAL_FLUSH' : hand.name;
+  const count = MAKING_COUNT[name] || 5;
+  return { name, cards: hand.best5.slice(0, count).map((c) => c.code) };
+}
+
+/** Pure state machine for pre-selected off-turn actions. */
+export class Ahead {
+  constructor() {
+    this._slot = null;
+    this._mode = null;
+    this._amount = null;
+  }
+
+  get slot() {
+    return this._slot;
+  }
+
+  get mode() {
+    return this._mode;
+  }
+
+  get amount() {
+    return this._amount;
+  }
+
+  choose(slot, legal) {
+    if (this._slot === slot) {
+      this.clear();
+      return false;
+    }
+    if (!legal || typeof legal !== 'object') return false;
+    if (slot === 'fold') {
+      if (!legal.canFold) return false;
+      this._slot = 'fold';
+      this._mode = 'FOLD';
+      this._amount = null;
+      return true;
+    }
+    if (slot === 'call') {
+      const callAmt = Number(legal.call ?? 0);
+      if (callAmt > 0) {
+        this._slot = 'call';
+        this._mode = 'CALL';
+        this._amount = callAmt;
+        return true;
+      }
+      if (legal.canCheck) {
+        this._slot = 'call';
+        this._mode = 'CHECK';
+        this._amount = 0;
+        return true;
+      }
+      return false;
+    }
+    if (slot === 'allIn') {
+      if (!legal.raiseKind || legal.allIn == null) return false;
+      this._slot = 'allIn';
+      this._mode = 'ALL_IN';
+      this._amount = null;
+      return true;
+    }
+    return false;
+  }
+
+  sync(legal) {
+    if (!this._slot) return { active: false, cancelled: false, slot: null };
+    if (!legal || typeof legal !== 'object') {
+      this.clear();
+      return { active: false, cancelled: true, slot: null };
+    }
+    let valid = false;
+    if (this._mode === 'FOLD') {
+      valid = Boolean(legal.canFold || legal.canCheck);
+    } else if (this._mode === 'CHECK') {
+      valid = Boolean(legal.canCheck && !(Number(legal.call ?? 0) > 0));
+    } else if (this._mode === 'CALL') {
+      valid = Number(legal.call ?? 0) === this._amount && this._amount > 0;
+    } else if (this._mode === 'ALL_IN') {
+      valid = Boolean(legal.raiseKind && legal.allIn != null);
+    }
+    if (!valid) {
+      this.clear();
+      return { active: false, cancelled: true, slot: null };
+    }
+    return { active: true, cancelled: false, slot: this._slot };
+  }
+
+  take(legal) {
+    if (!this._slot) return { action: null, cancelled: false };
+    const mode = this._mode;
+    const amount = this._amount;
+    this.clear();
+    if (!legal || typeof legal !== 'object') {
+      return { action: null, cancelled: true };
+    }
+    if (mode === 'FOLD') {
+      if (legal.canCheck && !(Number(legal.call ?? 0) > 0)) {
+        return { action: { type: 'CHECK' }, cancelled: false };
+      }
+      if (legal.canFold) return { action: { type: 'FOLD' }, cancelled: false };
+      return { action: null, cancelled: true };
+    }
+    if (mode === 'CHECK') {
+      if (legal.canCheck && !(Number(legal.call ?? 0) > 0)) {
+        return { action: { type: 'CHECK' }, cancelled: false };
+      }
+      return { action: null, cancelled: true };
+    }
+    if (mode === 'CALL') {
+      if (Number(legal.call ?? 0) === amount && amount > 0) {
+        return { action: { type: 'CALL' }, cancelled: false };
+      }
+      return { action: null, cancelled: true };
+    }
+    if (mode === 'ALL_IN') {
+      if (legal.raiseKind && legal.allIn != null) {
+        return { action: { type: legal.raiseKind, amount: legal.allIn }, cancelled: false };
+      }
+      return { action: null, cancelled: true };
+    }
+    return { action: null, cancelled: true };
+  }
+
+  clear() {
+    this._slot = null;
+    this._mode = null;
+    this._amount = null;
+  }
+}
+
+/** Pure ring buffer of finished hands for the current visit, newest first. */
+export class History {
+  constructor({ max = HISTORY_MAX, now = () => Date.now() } = {}) {
+    this._max = Math.max(1, Math.floor(max));
+    this._now = typeof now === 'function' ? now : () => Date.now();
+    this._seated = {};
+    this._entries = [];
+    this._hand = null;
+  }
+
+  get entries() {
+    return this._entries.slice();
+  }
+
+  clear() {
+    this._seated = {};
+    this._entries = [];
+    this._hand = null;
+  }
+
+  _nameOf(who) {
+    if (who === 'you') return 'you';
+    const guest = this._seated[who];
+    if (guest && GUESTS[guest]?.name) return GUESTS[guest].name;
+    return guest || who;
+  }
+
+  on(event) {
+    if (!event || typeof event !== 'object') return;
+    switch (event.type) {
+      case 'seats': {
+        this._seated = { ...(event.seated || {}) };
+        break;
+      }
+      case 'leave': {
+        if (event.who) this._seated[event.who] = null;
+        break;
+      }
+      case 'join': {
+        if (event.who) this._seated[event.who] = event.guest || null;
+        break;
+      }
+      case 'hand': {
+        const names = { you: 'you' };
+        for (const id of Object.keys(this._seated)) {
+          names[id] = this._nameOf(id);
+        }
+        this._hand = {
+          handNo: event.handNo,
+          names,
+          startStackYou: Number(event.stacks?.you ?? 0),
+          hole: [],
+          board: [],
+          potTotal: 0,
+          refundAmount: 0,
+          showdownBest: null,
+          award: null
+        };
+        break;
+      }
+      case 'blind': {
+        if (this._hand) this._hand.potTotal = Number(event.pot ?? this._hand.potTotal);
+        break;
+      }
+      case 'deal': {
+        if (this._hand) this._hand.hole = Array.isArray(event.you) ? event.you.slice() : [];
+        break;
+      }
+      case 'action': {
+        if (this._hand) this._hand.potTotal = Number(event.pot ?? this._hand.potTotal);
+        break;
+      }
+      case 'street': {
+        if (!this._hand) break;
+        this._hand.board = Array.isArray(event.board)
+          ? event.board.slice()
+          : this._hand.board.concat(event.cards || []);
+        this._hand.potTotal = Number(event.pot ?? this._hand.potTotal);
+        break;
+      }
+      case 'showdown': {
+        if (this._hand) this._hand.showdownBest = event.best || {};
+        break;
+      }
+      case 'refund': {
+        if (this._hand) this._hand.refundAmount += Number(event.amount ?? 0);
+        break;
+      }
+      case 'award': {
+        if (!this._hand) break;
+        const pots = Array.isArray(event.pots) ? event.pots : [];
+        const pot = pots.length > 0
+          ? pots.reduce((sum, p) => sum + Number(p?.amount ?? 0), 0)
+          : Math.max(0, this._hand.potTotal - this._hand.refundAmount);
+        const winnersList = Array.isArray(event.winners) ? event.winners : [];
+        const amounts = event.amounts || {};
+        const seen = new Set();
+        const winners = [];
+        for (const who of winnersList) {
+          if (seen.has(who)) continue;
+          seen.add(who);
+          const amount = Number(amounts[who] ?? 0);
+          if (amount <= 0) continue;
+          winners.push({
+            who,
+            name: this._hand.names[who] || this._nameOf(who),
+            amount,
+            handName: this._hand.showdownBest?.[who]?.name || null
+          });
+        }
+        this._hand.award = { pot, winners };
+        break;
+      }
+      case 'end': {
+        if (!this._hand) break;
+        const endStackYou = Number(event.stacks?.you ?? 0);
+        const yourResult = endStackYou - this._hand.startStackYou;
+        const pot = this._hand.award
+          ? this._hand.award.pot
+          : Math.max(0, this._hand.potTotal - this._hand.refundAmount);
+        const winners = this._hand.award ? this._hand.award.winners : [];
+        this._entries.unshift({
+          handNo: this._hand.handNo,
+          time: this._now(),
+          pot,
+          board: this._hand.board.slice(),
+          hole: this._hand.hole.slice(),
+          yourResult,
+          showdown: Boolean(this._hand.showdownBest),
+          winners
+        });
+        if (this._entries.length > this._max) this._entries.length = this._max;
+        this._hand = null;
+        break;
+      }
+    }
+  }
+}
+
+export function normalizeSettings(raw) {
+  return {
+    autoNext: raw?.autoNext !== false,
+    bubbles: raw?.bubbles !== false,
+    botReactions: raw?.botReactions !== false
+  };
+}
+
+export function loadSettings(storage) {
+  try {
+    const store = storage === undefined
+      ? (typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null)
+      : storage;
+    if (!store || typeof store.getItem !== 'function') return { ...DEFAULT_SETTINGS };
+    const raw = store.getItem(SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_SETTINGS };
+    return normalizeSettings(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+export function saveSettings(settings, storage) {
+  const clean = normalizeSettings(settings);
+  try {
+    const store = storage === undefined
+      ? (typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null)
+      : storage;
+    if (store && typeof store.setItem === 'function') {
+      store.setItem(SETTINGS_KEY, JSON.stringify(clean));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return clean;
+}
+
+/** Game-time countdown for automatically starting the next hand. */
+export class AutoNext {
+  constructor(seconds = AUTO_NEXT_SECONDS) {
+    this._duration = seconds;
+    this._left = 0;
+    this._armed = false;
+  }
+
+  get armed() {
+    return this._armed;
+  }
+
+  get left() {
+    return this._left;
+  }
+
+  get secondsLeft() {
+    return this._armed ? Math.max(0, Math.ceil(this._left)) : 0;
+  }
+
+  start() {
+    this._left = this._duration;
+    this._armed = true;
+  }
+
+  stop() {
+    this._armed = false;
+    this._left = 0;
+  }
+
+  tick(dt, { enabled = true, paused = false } = {}) {
+    if (!this._armed || !enabled || paused) {
+      return { armed: this._armed, sec: this.secondsLeft, trigger: false };
+    }
+    const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    this._left = Math.max(0, this._left - step);
+    if (this._left <= 0) {
+      this.stop();
+      return { armed: false, sec: 0, trigger: true };
+    }
+    return { armed: true, sec: Math.ceil(this._left), trigger: false };
+  }
+}

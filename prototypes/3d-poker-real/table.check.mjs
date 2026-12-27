@@ -89,20 +89,55 @@ let currentSeated = null;
 
 assert.deepEqual(Object.keys(NAMES), ['p1', 'p2', 'p3', 'p4', 'p5']);
 
+function assertEmptyLegal(legal, label) {
+  assert.deepEqual(legal, {
+    canFold: false,
+    canCheck: false,
+    call: 0,
+    minRaise: null,
+    maxRaise: null,
+    raiseKind: null,
+    allIn: null
+  }, `${label} must be all-false`);
+}
+
+let youFoldedThisHand = false;
+let youAllInThisHand = false;
+
 const table = createTable({
   random: rng,
   uuid: makeUuid(rng),
   now: () => { nowMs += 250; return nowMs; },
   emit: async (event) => {
     currentHandEvents.push(event);
+    if (event.type === 'hand') {
+      youFoldedThisHand = false;
+      youAllInThisHand = Number(event.stacks?.you ?? 0) <= 0;
+    } else if (event.type === 'blind' && event.who === 'you') {
+      if (Number(event.stacks?.you ?? 0) <= 0) youAllInThisHand = true;
+    } else if (event.type === 'action' && event.who === 'you') {
+      if (event.action === 'FOLD') youFoldedThisHand = true;
+      if (Number(event.stacks?.you ?? 0) <= 0) youAllInThisHand = true;
+    } else if (event.type === 'turn') {
+      const a = table.ahead();
+      if (event.who === 'you' || youFoldedThisHand || youAllInThisHand) {
+        assertEmptyLegal(a, `table.ahead() on turn=${event.who}`);
+      } else {
+        assert.equal(a.canFold, true, 'Active non-turn player must be able to fold ahead');
+        assert.ok(a.canCheck || a.call > 0, 'Active non-turn player must be able to check or call ahead');
+      }
+    } else if (event.type === 'end') {
+      assertEmptyLegal(table.ahead(), 'table.ahead() on end');
+    }
   }
 });
 
-// Before start: act/next/legal must fail safely
+// Before start: act/next/legal/ahead must fail safely
 assert.equal(table.legal().canFold, false);
+assertEmptyLegal(table.ahead(), 'table.ahead() before start');
 assert.equal(await table.act({ type: 'CHECK' }), false);
 assert.equal(await table.next(), false);
-assert.deepEqual(Object.keys(table).sort(), ['act', 'legal', 'next', 'start']);
+assert.deepEqual(Object.keys(table).sort(), ['act', 'ahead', 'legal', 'next', 'start']);
 
 function verifyEngineTurnOrder(events, activeSeats) {
   const handEv = events.find((e) => e.type === 'hand');
@@ -482,6 +517,7 @@ async function playHand(handNumber) {
 
   assert.equal(await table.act({ type: 'CHECK' }), false);
   assert.equal(table.legal().canFold, false);
+  assertEmptyLegal(table.ahead(), 'table.ahead() after end');
 
   verifyHandEvents(currentHandEvents, handNumber);
   stats.hands += 1;

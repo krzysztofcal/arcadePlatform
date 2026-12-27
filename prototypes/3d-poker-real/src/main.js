@@ -321,8 +321,16 @@ function startGame() {
   let table = null;
   const clock = new TurnClock(), chat = new BotChat();
   // a reaction never holds up the game: bubble, face and hands go on beside it
-  const react = (who, key) => { waiting = performance.now(); hud.showReaction(who, key); director.react(who, key).catch(() => {}); };
-  const later = (list) => { for (const r of list) wait(r.delay).then(() => react(r.who, r.key)); };
+  const react = (who, key) => {
+    if (who !== 'you' && !hud.settings().botReactions) return;
+    waiting = performance.now();
+    hud.showReaction(who, key);
+    director.react(who, key).catch(() => {});
+  };
+  const later = (list) => {
+    if (!hud.settings().botReactions) return;
+    for (const r of list) wait(r.delay).then(() => react(r.who, r.key));
+  };
   // gifts are paid from a pretend purse, never with the chips on the table; one is on its way at a time
   const purse = new Purse(), kind = new BotGifts();
   let onTheWay = Promise.resolve();
@@ -347,17 +355,18 @@ function startGame() {
       if (e.type === 'turn' && yourTurn) hud.setBusy(false);
       if (e.type === 'turn') clock.start(e.who);
       else if (e.type !== 'think') { clock.stop(); hud.setClock(null); }
-      if (early.has(e.type)) { hud.handle(e); later(chat.on(e)); bring(kind.on(e)); }
+      if (early.has(e.type)) { hud.handle(e, table.ahead()); later(chat.on(e)); bring(kind.on(e)); }
       if (e.type === 'hand') foyer?.again();
-      if (e.type === 'leave') { foyer?.leaving(e.guest); later(chat.on(e)); kind.on(e); await director.play({ ...e, up: () => hud.handle(e) }); return; }
+      if (e.type === 'leave') { foyer?.leaving(e.guest); later(chat.on(e)); kind.on(e); await director.play({ ...e, up: () => hud.handle(e, table.ahead()) }); return; }
       await director.play(e);
       if (e.type === 'join') foyer?.sat(e.guest);
-      if (!early.has(e.type)) { hud.handle(e); later(chat.on(e)); bring(kind.on(e)); }
+      if (!early.has(e.type)) { hud.handle(e, table.ahead()); later(chat.on(e)); bring(kind.on(e)); }
     }
   });
   social = (dt) => {
     chat.tick(dt);
     kind.tick(dt);
+    hud.tick?.(dt);
     const c = clock.tick(dt);
     if (!c) return;
     hud.setClock(c);
@@ -371,7 +380,7 @@ function startGame() {
     act(() => table.act(a));
     hud.timedOut(a.type);
   };
-  window.__real.table = { legal: () => table.legal(), hud, clock, react, present };
+  window.__real.table = { legal: () => table.legal(), ahead: () => table.ahead(), hud, clock, react, present };
   table.start().catch(() => { note.textContent = 'Nie udało się rozpocząć gry. Odśwież stronę.'; });
 }
 
