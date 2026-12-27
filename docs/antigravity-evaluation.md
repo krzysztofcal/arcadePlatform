@@ -536,6 +536,36 @@ than retrying indefinitely.
 - Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time 589 s (measured). Accepted on first pass; the coordinator verified the refreshed engine with a hand simulation.
 - Worker tokens reported by the CLI: 540305 excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
 
+### 2026-12-24 · #1646 Auth0 deletion and notices · Codex coordinator
+
+Independent review only. The [PR review record](https://github.com/krzysztofcal/arcadePlatform/pulls?q=is%3Apr+head%3Afeat%2F1646-auth0-deletion-privacy)
+holds the per-attempt timings, outcomes and overhead outside the reviewed diff
+so recording the verdict does not change the reviewed commit.
+
+### 2026-12-24 · #1646 WS Production Auth0 credential · Codex coordinator
+
+Independent review only. The [PR #1678 record](https://github.com/krzysztofcal/arcadePlatform/pull/1678)
+holds per-round measurements, findings, dispositions, token usage and overhead
+outside the reviewed diff to preserve the final commit identity.
+
+### 2026-12-26 · Tournament and archive egress · Codex coordinator
+
+Independent review only. The PR for `perf/tournament-ledger-egress` records
+each attempt, elapsed time, acceptance, overhead and usage outside the diff
+so the recorded verdict refers to the reviewed commit.
+
+### 2026-12-26 · Local Playwright safeguards · Codex coordinator
+
+Independent review only. The PR for `fix/local-playwright-guard` records
+the reviewed commits, findings, dispositions, elapsed time, acceptance,
+rework, overhead and usage outside the diff to keep the reviewed SHA stable.
+
+### 2026-12-26 · Poker reconnect · Codex coordinator
+
+Independent review only. The PR for `fix/poker-reconnect` records each attempt,
+elapsed time, acceptance, overhead and usage outside the diff so that the verdict
+applies to the exact reviewed commit.
+
 ### 2026-12-26 · 3D poker prototype, turn clock and reactions · Claude Code coordinator
 - Attempt 1, agy 1.6.4 implementation of the HUD and pure logic part, in parallel with the coordinator's gestures. CLI wall time 413 s (measured). Accepted on first pass; two CSS values were adjusted by the coordinator after pictures in the real scene (panel height, place of the own bubble).
 - Worker tokens reported by the CLI: 256692 excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.

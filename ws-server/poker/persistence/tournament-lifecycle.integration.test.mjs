@@ -914,7 +914,8 @@ async function deletingPlayer(createRuntime, db, userId) {
   assert.equal(phase, "preparing");
   const calls = [], leaves = [], logs = [];
   const env = { ACCOUNT_DELETION_ENABLED: "1", ACCOUNT_DELETION_AVATAR_TRACKING_MARKER: "fixture",
-    SUPABASE_URL: "https://auth.invalid", SUPABASE_SERVICE_ROLE_KEY: "fixture-only" };
+    // Exercise the Stage guard. Supabase HTTP is local to fetchImpl below.
+    SUPABASE_URL: "https://krydukthwdvccggbyjfw.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "fixture-only" };
   const fetchImpl = async (url, options) => {
     assert.equal(url, env.SUPABASE_URL + "/auth/v1/admin/users/" + userId);
     calls.push(options.method || "GET");

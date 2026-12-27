@@ -218,7 +218,5 @@ if (has("CLI")) {
 }
 
 if (has("PLAYWRIGHT")) {
-  // your project already has prepare/run helpers
-  run("node", ["scripts/prepare-playwright.js"], "pw:prepare");
-  run("node", ["scripts/run-e2e.js"], "pw:e2e");
+  run("node", ["scripts/run-e2e.js", "--prepare"], "pw:e2e");
 }

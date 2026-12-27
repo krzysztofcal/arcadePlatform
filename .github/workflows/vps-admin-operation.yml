@@ -34,6 +34,7 @@ on:
           - stage-deletion-window-restore
           - poker-production-pause
           - poker-production-resume-two
+          - ws-production-auth0-deletion
           - volume-workdir-prepare
           - codex-bwrap-apparmor-check
           - codex-bwrap-apparmor-install
@@ -63,7 +64,7 @@ jobs:
   # reason, revision and requester in this job's summary while approving the operate job.
   request:
     name: "1. Review request: ${{ inputs.operation }}"
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.operation != 'google-cloud-cli-install' || github.run_attempt == '1') && ((inputs.operation != 'stage-deletion-window-activate' && inputs.operation != 'stage-deletion-window-restore' && inputs.operation != 'poker-production-pause' && inputs.operation != 'poker-production-resume-two') || github.run_attempt == '1') && ((github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) || (vars.WS_RELEASE_AGENT != '' && github.actor == vars.WS_RELEASE_AGENT && github.triggering_actor == vars.WS_RELEASE_AGENT)) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.operation != 'google-cloud-cli-install' || github.run_attempt == '1') && ((inputs.operation != 'stage-deletion-window-activate' && inputs.operation != 'stage-deletion-window-restore' && inputs.operation != 'poker-production-pause' && inputs.operation != 'poker-production-resume-two' && inputs.operation != 'ws-production-auth0-deletion') || github.run_attempt == '1') && ((github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) || (vars.WS_RELEASE_AGENT != '' && github.actor == vars.WS_RELEASE_AGENT && github.triggering_actor == vars.WS_RELEASE_AGENT)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -97,7 +98,7 @@ jobs:
   operate:
     name: "2. Run on the VPS after approval: ${{ inputs.operation }}"
     needs: request
-    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.operation != 'google-cloud-cli-install' || github.run_attempt == '1') && ((inputs.operation != 'stage-deletion-window-activate' && inputs.operation != 'stage-deletion-window-restore' && inputs.operation != 'poker-production-pause' && inputs.operation != 'poker-production-resume-two') || github.run_attempt == '1') && ((github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) || (vars.WS_RELEASE_AGENT != '' && github.actor == vars.WS_RELEASE_AGENT && github.triggering_actor == vars.WS_RELEASE_AGENT)) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.operation != 'google-cloud-cli-install' || github.run_attempt == '1') && ((inputs.operation != 'stage-deletion-window-activate' && inputs.operation != 'stage-deletion-window-restore' && inputs.operation != 'poker-production-pause' && inputs.operation != 'poker-production-resume-two' && inputs.operation != 'ws-production-auth0-deletion') || github.run_attempt == '1') && ((github.actor == github.repository_owner && github.triggering_actor == github.repository_owner) || (vars.WS_RELEASE_AGENT != '' && github.actor == vars.WS_RELEASE_AGENT && github.triggering_actor == vars.WS_RELEASE_AGENT)) }}
     runs-on: ubuntu-latest
     environment: vps-admin
     timeout-minutes: 15

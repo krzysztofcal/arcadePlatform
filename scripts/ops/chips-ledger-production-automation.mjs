@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import postgres from "postgres";
 import {
   BOT_ONLY_EXPORT_SCHEMA_VERSION,
@@ -76,7 +77,27 @@ export const PRODUCTION_MODES = Object.freeze(["diagnostic", "prepare", "canary"
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
-const PRODUCTION_OWN_BATCHES_SQL = `select object_path, source_policy_id, status,
+// Inspect the whole policy in one snapshot, but project wide evidence only for
+// two unfinished batches (ambiguity), the latest pruned batch (even if expired)
+// and the exact manual target. Keep the original text ordering for ties.
+export const PRODUCTION_OWN_BATCHES_SQL = `with scoped as materialized (
+  select batch_id, created_at, pruned_at
+    from public.chips_ledger_archive_batches
+   where project_ref = $1 and source_policy_id = $2
+), selected_ids as (
+  (select batch_id from scoped where pruned_at is null
+    order by created_at desc, batch_id::text desc limit 2)
+  union
+  (select batch_id from scoped where pruned_at is not null
+    -- Match findOwnCycle's localeCompare on UTC timestamps: within the
+    -- same second an exact '+00' sorts above a fractional '.1+00'.
+    order by date_trunc('second', created_at) desc,
+             (created_at = date_trunc('second', created_at)) desc,
+             created_at desc, batch_id::text desc limit 1)
+  union
+  select batch_id from scoped where batch_id::text = $3::text
+)
+select object_path, source_policy_id, status,
     batch_id::text as batch_id, project_ref,
     transaction_count::text as transaction_count,
     entry_count::text as entry_count,
@@ -93,6 +114,7 @@ const PRODUCTION_OWN_BATCHES_SQL = `select object_path, source_policy_id, status
     to_jsonb(chips_ledger_archive_batches.*) ->> 'objects_expired_at' as objects_expired_at
   from public.chips_ledger_archive_batches
   where project_ref = $1 and source_policy_id = $2
+    and batch_id in (select batch_id from selected_ids)
   order by created_at desc, batch_id desc;`;
 
 const PRODUCTION_EXECUTE_RECEIPT_FIELDS = Object.freeze([
@@ -332,6 +354,38 @@ function assertProductionActiveCanaryBatch({ row, batchId, profile, sourcePolicy
     fail("active Production batch has a partial or foreign destructive GO");
   }
   return row;
+}
+
+async function revalidateAutomaticBotCleanup({ row, evidence }, { profile, lockSession, env, tempRoot, deps }) {
+  const { sql, pruneStore, storageTarget, verifyBucket, automaticContext } = deps;
+  const sourcePolicyId = PRODUCTION_BOT_ONLY_RETENTION_POLICY_ID;
+  await assertRetentionAdvisoryLock(sql, lockSession);
+  await verifyBucket(storageTarget, { fresh: true });
+
+  // Repeat only the read-only checks. Use the original Storage reader, never
+  // the execute step's cached recovery bytes or its destructive arguments.
+  const dry = await pruneArchive({
+    argv: ["--target", "prod", "--object-path", row.object_path, "--confirm-sha", row.compressed_sha256],
+    env, cwd: tempRoot, deps,
+  });
+  if (dry.mode !== "dry-run" || dry.state !== "ready" || dry.read_only !== true
+    || dry.archiveSha256 !== row.compressed_sha256 || !isDeepStrictEqual(dry.row, row)
+    || !isDeepStrictEqual(dry.evidence, evidence)) {
+    fail("Production bot-only retry dry-run differs from the original batch");
+  }
+  assertProductionActiveCanaryBatch({ row: dry.row, batchId: row.batch_id, profile, sourcePolicyId });
+  const inspect = deps.inspectDurableRecovery || inspectDurableRecovery;
+  const durable = await inspect(storageTarget, dry.row, profile, dry.evidence, deps);
+  assertResumeRecoveryState(dry.row, durable, profile);
+
+  // Storage I/O may outlive the session or the operator's authorization.
+  await verifyBucket(storageTarget, { fresh: true });
+  if (!isDeepStrictEqual(await pruneStore.getManifest(row.object_path), row)) {
+    fail("Production bot-only retry manifest changed during recovery verification");
+  }
+  await assertProductionAutomaticContext(sql, automaticContext, sourcePolicyId, row.transaction_count);
+  await assertRetentionAdvisoryLock(sql, lockSession);
+  return { row: dry.row, evidence: dry.evidence };
 }
 
 function assertProductionPrepareBatch(row, activeRow, batchId, profile, sourcePolicyId, maxTransactions = 2) {
@@ -1056,10 +1110,19 @@ async function runProductionArchiveCycle({
       storageTarget = { ...storageTarget, automaticContext };
       storageDeps.automaticContext = automaticContext;
       pruneStore = deps.pruneStore || createPruneStore(sql, storageTarget.target, automaticContext);
+      if (policy === "bot-only-7d") {
+        const retryDeps = { ...storageDeps, sql, pruneStore, storageTarget, verifyBucket,
+          targetOptions: productionTargetOptions(), emit: false };
+        storageDeps.beforeExecuteRetry = (attempt) => revalidateAutomaticBotCleanup(attempt, {
+          profile, lockSession, env: moduleEnv, tempRoot, deps: retryDeps,
+        });
+      }
     }
     // Reject a missing additive schema before any new export, GO or pruning.
     if (policy === "closed-human-30d") await sql.unsafe("select batch_id from public.chips_production_human_lifecycle_receipts limit 0;");
-    const ownRows = await sql.unsafe(PRODUCTION_OWN_BATCHES_SQL, [profile.projectRef, sourcePolicyId]);
+    const exactId = policy === "closed-human-30d" && (mode === "canary" || mode === "lifecycle-completion")
+      ? text(batchId) : null;
+    const ownRows = await sql.unsafe(PRODUCTION_OWN_BATCHES_SQL, [profile.projectRef, sourcePolicyId, exactId]);
     const finalize = (row, extra = {}) => finalizeProductionHumanLifecycle({ sql, lockSession, pruneStore,
       storageTarget, verifyBucket, storageDeps, env: moduleEnv, profile, row, batchId: row.batch_id, tempRoot, deps, automaticContext, ...extra });
     if (mode === "lifecycle-completion") {

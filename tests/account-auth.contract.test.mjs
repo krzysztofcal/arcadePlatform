@@ -85,13 +85,13 @@ async function googleHarness({ enabled = true, hash = '', providerEnabled = true
     location: { origin: 'https://arcade.test', protocol, pathname: '/account.html', search: '?next=https://evil.test', hash,
       assign(url) { calls.navigation.push(url); } },
     history: { replaceState(_state, _title, url) { calls.history.push(url); } },
-    SUPABASE_CONFIG: { SUPABASE_URL: 'https://stage.supabase.co', SUPABASE_ANON_KEY: 'anon', AUTH_GOOGLE_ENABLED: enabled },
+    SUPABASE_CONFIG: { SUPABASE_URL: 'https://stage.supabase.co', SUPABASE_ANON_KEY: 'anon', AUTH_GOOGLE_ENABLED: enabled, AUTH_FACEBOOK_AUTH0_ENABLED: facebookEnabled },
     KLog: { log(label, payload) { calls.logs.push({ label, payload }); } },
     supabase: { createClient: () => ({ auth: {
       getSession: () => sessionPromise || Promise.resolve({ data: { session: { user: { id: 'private-user', email: 'private@example.com' }, expires_at: 123 } } }),
       signInWithPassword: async () => ({ data: { session: { user: { id: 'password-user' } } }, error: null }),
       signOut: async () => ({ error: null }),
-      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { flowId: 'flow-1', url: redirectUrl || `https://stage.supabase.co/auth/v1/authorize?provider=${options.provider}&redirect_to=${encodeURIComponent(options.options.redirectTo)}` } }; },
+      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { flowId: 'flow-1', url: redirectUrl || `https://stage.supabase.co/auth/v1/authorize?provider=${options.provider}&redirect_to=${encodeURIComponent(options.options.redirectTo)}` + (options.options.queryParams ? '&' + new URLSearchParams({ scopes: options.options.scopes, ...options.options.queryParams }) : '') } }; },
     } }) },
   };
   if (mobilePoker) {
@@ -106,7 +106,7 @@ async function googleHarness({ enabled = true, hash = '', providerEnabled = true
   if (clientMode === 'session-throws') window.supabase.createClient = () => ({ auth: { getSession() { throw new Error('private SDK error'); } } });
   const fetch = async () => {
     calls.fetchCount += 1;
-    return { ok: fetchOk, json: async () => ({ external: { google: providerEnabled, github: githubEnabled, facebook: facebookEnabled } }) };
+    return { ok: fetchOk, json: async () => ({ external: { google: providerEnabled, github: githubEnabled, facebook: !facebookEnabled } }) };
   };
   vm.runInNewContext(source, { window, document, Promise, URL, URLSearchParams, fetch, console });
   document.readyState = 'complete';
@@ -169,25 +169,6 @@ test('GitHub redirects only to fixed same-origin account page and stays off in e
   }
 });
 
-test('Facebook preserves only a fixed Auth Tab diagnostic through the shared client', async () => {
-  for (const value of ['AT14-C', 'AT31-D', 'AT19-C?code=private', 'AT99-D', 'AT14-C\n', ['AT14-C']]) {
-    const { auth, calls } = await googleHarness({
-      facebookEnabled: true,
-      mobilePoker: {
-        redirectTo: 'https://play.kcswh.pl/app/auth/callback',
-        async openAuthTab() { throw Object.assign(new Error('auth_failed'), { authTabCode: value, details: 'private' }); },
-      },
-    });
-    await assert.rejects(auth.signInWithFacebook(), error => {
-      assert.equal(error.message, 'facebook_failed');
-      assert.equal(error.authTabCode, ['AT14-C', 'AT31-D'].includes(value) ? value : undefined);
-      assert.doesNotMatch(JSON.stringify(error), /private/);
-      return true;
-    });
-    assert.doesNotMatch(JSON.stringify(calls.logs), /private|AT14|AT31/);
-  }
-});
-
 test('Tampered GitHub authorize URL and settings errors fail closed without navigation', async () => {
   for (const [config, pattern] of [
     [{ githubEnabled: true, redirectUrl: `https://evil.test/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /github_failed/],
@@ -207,77 +188,52 @@ test('Tampered GitHub authorize URL and settings errors fail closed without navi
   }
 });
 
-test('Facebook login caches settings and rejects facebook_unavailable when disabled', async () => {
-  const { auth, calls } = await googleHarness({ enabled: false, facebookEnabled: false });
-  assert.equal(await auth.isFacebookEnabled(), false);
-  assert.equal(await auth.isFacebookEnabled(), false);
-  assert.equal(calls.fetchCount, 1);
-  await assert.rejects(auth.signInWithFacebook(), /facebook_unavailable/);
-  assert.equal(calls.oauth.length, 0);
-  assert.equal(calls.navigation.length, 0);
-});
+const signedOut = Promise.resolve({ data: { session: null } });
 
-test('Facebook uses the fixed account page on WWW and stays off in APKs without Auth Tab', async () => {
-  const { auth, calls } = await googleHarness({ enabled: false, facebookEnabled: true });
+test('Facebook uses only the configured Auth0 connection, independent of the legacy Facebook setting', async () => {
+  const hidden = await googleHarness({ sessionPromise: signedOut });
+  assert.equal(await hidden.auth.isFacebookEnabled(), false);
+  await assert.rejects(hidden.auth.signInWithFacebook(), /facebook_unavailable/);
+  assert.equal(hidden.calls.oauth.length, 0);
+  const { auth, calls } = await googleHarness({ facebookEnabled: true, sessionPromise: signedOut });
   assert.equal(await auth.isFacebookEnabled(), true);
   await auth.signInWithFacebook();
-  assert.equal(calls.fetchCount, 1);
-  assert.equal(calls.oauth[0].provider, 'facebook');
-  assert.equal(calls.oauth[0].options.redirectTo, 'https://arcade.test/account.html');
-  assert.equal(calls.oauth[0].options.scopes, 'public_profile email');
+  assert.equal(calls.oauth[0].provider, 'custom:auth0-facebook');
+  assert.equal(calls.oauth[0].options.scopes, 'openid');
+  assert.equal(calls.oauth[0].options.queryParams.connection, 'facebook');
   assert.equal(calls.oauth[0].options.skipBrowserRedirect, true);
+  assert.equal(calls.oauth[0].options.redirectTo, 'https://arcade.test/account.html');
   assert.equal(calls.navigation.length, 1);
-
-  const apk = await googleHarness({
-    enabled: false,
-    facebookEnabled: true,
-    mobilePoker: { nativeGoogle: true, redirectTo: 'https://play.kcswh.pl/app/auth/callback' },
-  });
-  assert.equal(await apk.auth.isFacebookEnabled(), false);
-  await assert.rejects(apk.auth.signInWithFacebook(), /facebook_unavailable/);
-  assert.deepEqual([apk.calls.fetchCount, apk.calls.oauth.length, apk.calls.mobileOAuth.length, apk.calls.navigation.length], [0, 0, 0, 0]);
+  assert.equal(calls.fetchCount, 0);
+  const active = await googleHarness({ facebookEnabled: true });
+  await assert.rejects(active.auth.signInWithFacebook(), /facebook_unavailable/);
+  assert.equal(active.calls.oauth.length, 0, 'photo confirmation cannot replace the signed-in account');
 });
 
-test('Facebook on Play uses Auth Tab with the original PKCE flow and never opens a plain browser', async () => {
-  const redirectTo = 'https://play.kcswh.pl/app/auth/callback';
-  const mobilePoker = {
-    redirectTo,
-    async openAuthTab(createRequest) {
-      const { url, flowId } = await createRequest();
-      assert.equal(flowId, 'flow-1');
-      assert.equal(new URL(url).searchParams.get('provider'), 'facebook');
-      throw new Error('auth_cancelled');
-    },
-  };
-  const { auth, calls } = await googleHarness({ facebookEnabled: true, mobilePoker });
-  assert.equal(await auth.isFacebookEnabled(), true);
-  await assert.rejects(auth.signInWithFacebook(), /^Error: auth_cancelled$/);
-  assert.deepEqual({ ...calls.oauth[0].options }, { redirectTo, scopes: 'public_profile email', skipBrowserRedirect: true });
-  assert.deepEqual([calls.fetchCount, calls.oauth.length, calls.mobileOAuth.length, calls.navigation.length], [1, 1, 0, 0]);
-
-  const disabled = await googleHarness({ facebookEnabled: false, githubEnabled: true, mobilePoker });
-  assert.equal(await disabled.auth.isFacebookEnabled(), false);
-  await assert.rejects(disabled.auth.signInWithFacebook(), /facebook_unavailable/);
-  assert.equal(disabled.calls.oauth.length, 0);
-});
-
-test('Tampered Facebook authorize URL and settings errors fail closed without navigation', async () => {
-  for (const [config, pattern] of [
-    [{ facebookEnabled: true, redirectUrl: `https://evil.test/auth/v1/authorize?provider=facebook&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /facebook_failed/],
-    [{ facebookEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/other?provider=facebook&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /facebook_failed/],
-    [{ facebookEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /facebook_failed/],
-    [{ facebookEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/authorize?provider=facebook&provider=google&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /facebook_failed/],
-    [{ facebookEnabled: true, protocol: 'file:' }, /facebook_unavailable/],
-    [{ facebookEnabled: true, fetchOk: false }, /facebook_failed/],
-    [{ facebookEnabled: true, redirectUrl: 'https://stage.supabase.co/auth/v1/authorize?provider=facebook' }, /facebook_failed/],
-    [{ facebookEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/authorize?provider=facebook&redirect_to=${encodeURIComponent('https://evil.test/account.html')}` }, /facebook_failed/],
-    [{ facebookEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/authorize?provider=facebook&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}&redirect_to=x` }, /facebook_failed/],
+test('Reject mixed Facebook authorization requests without a redirect or legacy retry', async () => {
+  const target = 'https://stage.supabase.co/auth/v1/authorize?provider=custom%3Aauth0-facebook&scopes=openid&connection=facebook&redirect_to=https%3A%2F%2Farcade.test%2Faccount.html';
+  for (const redirectUrl of [
+    target.replace('stage.supabase.co', 'evil.test'), target.replace('authorize', 'other'),
+    target.replace('custom%3Aauth0-facebook', 'facebook'), target + '&provider=google',
+    target.replace('connection=facebook', 'connection=other'), target + '&connection=other',
+    target.replace('scopes=openid', 'scopes=email'), target + '&scopes=openid',
+    target.replace('arcade.test', 'evil.test'), target + '&redirect_to=x',
   ]) {
-    const { auth, calls } = await googleHarness(config);
-    await assert.rejects(auth.signInWithFacebook(), pattern);
-    assert.equal(calls.navigation.length, 0);
-    assert.equal(calls.mobileOAuth.length, 0);
+    const { auth, calls } = await googleHarness({ facebookEnabled: true, sessionPromise: signedOut, redirectUrl });
+    await assert.rejects(auth.signInWithFacebook(), /facebook_failed/);
+    assert.deepEqual([calls.oauth.length, calls.navigation.length, calls.mobileOAuth.length], [1, 0, 0]);
   }
+});
+
+test('Only the native bridge enables Facebook in the APK, even with an older browser bridge present', async () => {
+  const mobilePoker = { redirectTo: 'https://play.kcswh.pl/app/auth/callback', openAuthTab() { assert.fail(); } };
+  const old = await googleHarness({ facebookEnabled: true, mobilePoker });
+  assert.equal(await old.auth.isFacebookEnabled(), false);
+  await assert.rejects(old.auth.signInWithFacebook(), /facebook_unavailable/);
+  const native = await googleHarness({ mobilePoker: { ...mobilePoker, async signInWithFacebook() { throw new Error('auth_cancelled'); } } });
+  assert.equal(await native.auth.isFacebookEnabled(), true);
+  await assert.rejects(native.auth.signInWithFacebook(), /auth_cancelled/);
+  assert.equal(native.calls.oauth.length + native.calls.navigation.length + native.calls.mobileOAuth.length, 0);
 });
 
 test('A failed OAuth sign-in shows its message and unlocks every provider button', async () => {
@@ -300,12 +256,11 @@ test('A failed OAuth sign-in shows its message and unlocks every provider button
   for (const provider of ['google', 'github', 'facebook']) {
     assert.deepEqual(await run(provider, new Error(`${provider}_failed`)), [`${provider}Failed`, 'error']);
   }
-  const tab = { openAuthTab() {} };
-  for (const provider of ['github', 'facebook']) {
-    assert.deepEqual(await run(provider, new Error('auth_cancelled'), tab), ['authCallbackCancelled', 'info']);
-    const error = Object.assign(new Error(`${provider}_failed`), { authTabCode: 'AT01' });
-    assert.deepEqual(await run(provider, error, tab), [`${provider}Failed (AT01)`, 'error']);
-  }
+  const native = { signInWithFacebook() {} };
+  assert.deepEqual(await run('facebook', new Error('auth_cancelled'), native), ['authCallbackCancelled', 'info']);
+  assert.deepEqual(await run('facebook', new Error('FB01'), native), ['facebookAppRequired (FB01)', 'error']);
+  assert.deepEqual(await run('facebook', new Error('FB08'), native), ['facebookFailed (FB08)', 'error']);
+  assert.deepEqual(await run('facebook', new Error('FB08 private'), native), ['facebookFailed', 'error']);
 });
 
 test('OAuth callback errors are controlled and scrubbed without logging provider text', async () => {

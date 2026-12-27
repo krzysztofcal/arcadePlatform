@@ -18,6 +18,14 @@ savings. Reporting batches are not limits. Do not create a second switch here.
 
 ---
 
+## Browser tests and standalone Playwright scripts
+
+All agents share one local browser queue. Keep non-browser work concurrent.
+Use `npm run test:e2e -- <focused spec>` or wrap each standalone process with
+`python3 -I scripts/playwright-job.py node <script>`. Keep the one-worker default.
+Run full coverage on GitHub-hosted runners. Never kill other jobs or override
+VPS limits. Follow [shared browser job rules](docs/playwright-jobs.md).
+
 ## 🕹️ Portal / Arcade Core
 
 ### Files

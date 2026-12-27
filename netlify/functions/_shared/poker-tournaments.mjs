@@ -50,6 +50,32 @@ export async function readTournamentSettings(tx, { lock = false } = {}) {
   };
 }
 
+// A sweep needs timing only to propose a missing slot. For an existing slot
+// and the work list, only the switches matter. Keep optional columns readable
+// on older schemas and preserve calendar order (and thus the kind lock order).
+async function readSweepSettings(tx, { lock = false, timing = false } = {}) {
+  const [row] = await tx.unsafe(
+    `with settings as materialized (
+       select s.enabled, r.registration_paused, to_jsonb(s) as cfg
+         from private.tournament_settings s cross join private.tournament_runtime r
+        where s.singleton and r.singleton${lock ? " for share of r, s" : ""}
+     )
+     select enabled, registration_paused,
+            ${timing ? "cfg->'cycle_minutes' as cycle_minutes, cfg->'special_cycle_minutes' as special_cycle_minutes," : ""}
+            cfg->'classic_enabled' as classic_enabled,
+            cfg->'special_enabled' as special_enabled,
+            (select jsonb_agg(jsonb_build_object(
+                'kind', item->'kind', 'enabled', item->'enabled'
+                ${timing ? ", 'start', item->'start', 'zone', item->'zone', 'repeat', item->'repeat', 'until', item->'until'" : ""}
+              ) order by ord)
+               from jsonb_array_elements(cfg->'event_calendar') with ordinality as events(item, ord)
+            ) as event_calendar
+       from settings`);
+  if (!row) return { enabled: false };
+  const { enabled, registration_paused, cycle_minutes, ...cycles } = row;
+  return { enabled: enabled === true, registrationPaused: registration_paused === true, cycleMinutes: cycle_minutes, cycles };
+}
+
 export { lockSlot };
 
 // Recheck after obtaining the slot. Neither expiry nor payout takes a state
@@ -100,7 +126,7 @@ async function insertTournament(tx, { kind = TOURNAMENT_KIND_SIT_AND_GO, slotAt,
 // Ensures the next slot (table 0) exists and flips due slots to REGISTERING. Called by the WS sweep.
 // Does nothing while the switch is off or registration is paused for a release.
 export async function ensureNextSlot(tx) {
-  const settings = await readTournamentSettings(tx);
+  const settings = await readSweepSettings(tx, { timing: true });
   if (!settings.enabled || settings.registrationPaused) return null;
   const classic = await ensureCycle(tx, settings, TOURNAMENT_KIND_SIT_AND_GO);
   if (settings.cycles.special_enabled) await ensureCycle(tx, settings, "SPECIAL");
@@ -199,7 +225,7 @@ async function ensureCycle(tx, settings, kind) {
       order by slot_at asc limit 1`, [kind]);
   if (existing) {
     await lockSlot(tx, existing.slot_at);
-    const held = await readTournamentSettings(tx, { lock: true });
+    const held = await readSweepSettings(tx, { lock: true });
     if (!cycleEnabled(held, kind) || held.registrationPaused) return null;
     // Older schedulers published Classic and Special before opening registration.
     // Keep the original edition and price. Only calendar events retain a delayed opening.
@@ -715,7 +741,7 @@ function initialTableState(tableId) {
 
 // Include future entries in stopped cycles without fetching every open Classic table on every sweep.
 export async function listTournamentWork(tx) {
-  const settings = await readTournamentSettings(tx);
+  const settings = await readSweepSettings(tx);
   const checkStops = !!settings.cycles && !settings.registrationPaused;
   const enabledKinds = [TOURNAMENT_KIND_SIT_AND_GO, "SPECIAL", ...(settings.cycles?.event_calendar ?? []).map(s => s.kind)]
     .filter(kind => cycleEnabled(settings, kind));

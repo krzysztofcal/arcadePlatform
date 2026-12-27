@@ -1138,6 +1138,16 @@ export const OPERATIONS = Object.freeze({
   "stage-deletion-window-restore": (host, runId) => stageDeletionWindow(host, runId, "restore"),
   "poker-production-pause": (host, runId) => productionPoker(host, runId, "pause"),
   "poker-production-resume-two": (host, runId) => productionPoker(host, runId, "resume-two"),
+  "ws-production-auth0-deletion": (host, runId) => {
+    const approval = checkApprovedDispatch(host, runId, "ws-production-auth0-deletion", "auth0");
+    if (!approval.ok) return approval;
+    const result = host.run(["/usr/bin/python3", "-I", "-B",
+      "/usr/local/libexec/arcade-vps-admin/ws-production-auth0.py", "apply", String(runId)], 60000);
+    const receipt = "production auth0_staged restart=no reload=no";
+    return result.status === 0 && result.stdout === receipt
+      ? { ok: true, details: receipt }
+      : { ok: false, failed: "auth0_inspect_protected_state_no_retry" };
+  },
   "volume-workdir-prepare": prepareVolumeWorkdir,
   ...Object.fromEntries(["check", "install", "rollback"].map((action) => [
     `codex-bwrap-apparmor-${action}`, (host, runId) => {

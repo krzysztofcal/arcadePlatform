@@ -7,7 +7,7 @@
   var MIN_HEARTBEAT_MS = 1000;
   var MAX_HEARTBEAT_MS = 60000;
   var DEFAULT_RECONNECT_BASE_MS = 500;
-  var DEFAULT_RECONNECT_MAX_MS = 5000;
+  var DEFAULT_RECONNECT_MAX_MS = 15000;
   var SESSION_REBOUND_CLOSE_CODE = 4001;
 
   function klog(kind, data){
@@ -120,6 +120,7 @@
     var heartbeatMs = heartbeatFallbackMs;
     var heartbeatTimer = null;
     var reconnectTimer = null;
+    var waitingToReconnect = false;
     var reconnectAttempt = 0;
 
     function emitStatus(status, data){ try { onStatus(status, data || {}); } catch (_err){} }
@@ -240,11 +241,35 @@
       if (heartbeatTimer && typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
     }
 
+    function cancelRetryTimer(){
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+
     function clearReconnect(){
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
+      cancelRetryTimer();
+      if (!waitingToReconnect) return;
+      waitingToReconnect = false;
+      window.removeEventListener?.('online', resumeReconnect);
+      window.removeEventListener?.('offline', resumeReconnect);
+      window.document?.removeEventListener?.('visibilitychange', resumeReconnect);
+    }
+
+    function retryPaused(){
+      return window.navigator?.onLine === false || window.document?.hidden === true;
+    }
+
+    function resumeReconnect(){
+      if (!waitingToReconnect || destroyed) return;
+      cancelRetryTimer();
+      if (retryPaused()){
+        emitStatus('reconnect_wait');
+        return;
       }
+      clearReconnect();
+      reconnectAttempt += 1;
+      emitStatus('reconnect_attempt', { attempt: reconnectAttempt });
+      openSocket();
     }
 
     function shouldAutoReconnect(code){
@@ -254,17 +279,20 @@
     }
 
     function scheduleReconnect(code){
-      if (!shouldAutoReconnect(code) || reconnectTimer) return;
+      if (!shouldAutoReconnect(code) || waitingToReconnect) return;
+      waitingToReconnect = true;
+      window.addEventListener?.('online', resumeReconnect);
+      window.addEventListener?.('offline', resumeReconnect);
+      window.document?.addEventListener?.('visibilitychange', resumeReconnect); // xp-lifecycle-allow:poker-table-retry-visibility(2027-06-30)
       var attempt = reconnectAttempt + 1;
       var delayMs = Math.min(reconnectMaxMs, reconnectBaseMs * Math.pow(2, Math.max(0, reconnectAttempt)));
-      reconnectAttempt = attempt;
       emitStatus('reconnecting', { code: code || null, attempt: attempt, delayMs: delayMs });
+      if (!waitingToReconnect || retryPaused()) return;
       log('poker_ws_reconnect_scheduled', { tableId: tableId, code: code || null, attempt: attempt, delayMs: delayMs });
-      reconnectTimer = setTimeout(function(){
-        reconnectTimer = null;
-        if (destroyed) return;
-        openSocket();
+      var timer = setTimeout(function(){
+        if (reconnectTimer === timer) resumeReconnect();
       }, delayMs);
+      reconnectTimer = timer;
       if (reconnectTimer && typeof reconnectTimer.unref === 'function') reconnectTimer.unref();
     }
 
@@ -278,7 +306,7 @@
       return null;
     }
 
-    async function mintAndAuth(){
+    async function mintAndAuth(socket){
       if (guestToken){
         emitStatus('authenticating', { mode: 'guest' });
         send('auth', { token: guestToken });
@@ -286,11 +314,13 @@
       }
       if (!getAccessToken) throw new Error('missing_access_token_provider');
       var accessToken = await getAccessToken();
+      if (destroyed || ws !== socket) return;
       if (!accessToken) throw new Error('missing_access_token');
       emitStatus('minting_token', {});
       var mintRes = await fetch(window.ArcadeApi ? window.ArcadeApi.url(mintUrl) : mintUrl, { method: 'POST', headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' }, body: '{}' });
       var mintBody = {};
       try { mintBody = await mintRes.json(); } catch (_err){}
+      if (destroyed || ws !== socket) return;
       if (!mintRes.ok || !mintBody || mintBody.ok !== true || typeof mintBody.token !== 'string' || !mintBody.token){
         var mintErr = new Error(mintBody && mintBody.error ? mintBody.error : 'mint_failed');
         mintErr.code = mintBody && mintBody.error ? mintBody.error : 'mint_failed';
@@ -357,10 +387,18 @@
       if (frame.type === 'helloAck') {
         scheduleHeartbeat(frame.payload && frame.payload.heartbeatMs);
         emitStatus('hello_ack', { heartbeatMs: heartbeatMs });
-        mintAndAuth().catch(function(err){ var code = safeErrorCode(err); log('poker_ws_auth_error', { tableId: tableId, code: code }); emitStatus('failed', { stage: 'auth', code: code }); emitProtocolError(code, 'auth_failed'); destroy(); });
+        var socket = ws;
+        mintAndAuth(socket).catch(function(err){
+          if (destroyed || ws !== socket) return;
+          var code = safeErrorCode(err);
+          log('poker_ws_auth_error', { tableId: tableId, code: code });
+          emitStatus('failed', { stage: 'auth', code: code });
+          emitProtocolError(code, 'auth_failed');
+          destroy();
+        });
         return;
       }
-      if (frame.type === 'authOk') { authOk = true; reconnectAttempt = 0; emitStatus('auth_ok', { roomId: frame.payload && frame.payload.roomId ? frame.payload.roomId : null }); requestLiveState(); if (guestToken) retryPendingResumableCommands(); return; }
+      if (frame.type === 'authOk') { authOk = true; emitStatus('auth_ok', { roomId: frame.payload && frame.payload.roomId ? frame.payload.roomId : null }); requestLiveState(); if (guestToken) retryPendingResumableCommands(); return; }
       if (frame.type === 'lobby_snapshot') {
         var initialLobby = !initialLobbySnapshotDelivered;
         initialLobbySnapshotDelivered = true;
@@ -468,10 +506,26 @@
         });
         throw err;
       }
-      ws.onopen = function(){ connecting = false; clearReconnect(); log('poker_ws_open', { tableId: tableId, readyState: safeReadyState(ws) }); send('hello', { supportedVersions: ['1.0'], client: { name: 'poker-ui', build: 'ws-authoritative' } }); };
-      ws.onmessage = function(evt){ var frame = null; try { frame = JSON.parse(evt && evt.data ? evt.data : '{}'); } catch (_err){ emitProtocolError('invalid_json'); return; } handleMessage(frame); };
-      ws.onerror = function(evt){ log('poker_ws_error', { tableId: tableId, readyState: safeReadyState(ws), message: sanitizeText(evt && evt.message) }); emitStatus('failed', { stage: 'socket', code: 'socket_error' }); };
+      var socket = ws;
+      ws.onopen = function(){
+        if (destroyed || ws !== socket) return;
+        connecting = false;
+        log('poker_ws_open', { tableId: tableId, readyState: safeReadyState(ws) });
+        send('hello', { supportedVersions: ['1.0'], client: { name: 'poker-ui', build: 'ws-authoritative' } });
+      };
+      ws.onmessage = function(evt){
+        if (destroyed || ws !== socket) return;
+        var frame;
+        try { frame = JSON.parse(evt && evt.data ? evt.data : '{}'); } catch (_err){ emitProtocolError('invalid_json'); return; }
+        handleMessage(frame);
+      };
+      ws.onerror = function(evt){
+        if (destroyed || ws !== socket) return;
+        log('poker_ws_error', { tableId: tableId, readyState: safeReadyState(ws), message: sanitizeText(evt && evt.message) });
+        emitStatus('failed', { stage: 'socket', code: 'socket_error' });
+      };
       ws.onclose = function(evt){
+        if (destroyed || ws !== socket) return;
         var code = evt && typeof evt.code === 'number' ? evt.code : null;
         authOk = false;
         connecting = false;
@@ -495,6 +549,10 @@
       if (destroyed || started) return;
       if (mode !== 'lobby' && !tableId){ emitProtocolError('missing_table_id'); return; }
       started = true;
+      if (autoReconnect && retryPaused()){
+        scheduleReconnect(null);
+        return;
+      }
       openSocket();
     }
 
@@ -514,6 +572,8 @@
     return {
       start: start,
       destroy: destroy,
+      // Only the table controller knows that a full snapshot passed its version and table checks.
+      confirmRecovery: function(){ if (authOk) reconnectAttempt = 0; },
       isReady: function(){ return !!authOk && !!ws && ws.readyState === 1; },
       requestLobbySnapshot: requestLobbySnapshot,
       requestGameplaySnapshot: requestGameplaySnapshot,

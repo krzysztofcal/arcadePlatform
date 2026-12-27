@@ -1,10 +1,12 @@
-import { resolveProductionAutomaticContext } from "../../scripts/ops/_shared/chips-ledger-retention-profile.mjs";
+import { runProductionAutomation } from "../../scripts/ops/chips-ledger-production-automation.mjs";
+import { PRODUCTION_PROJECT_REF, PRODUCTION_SYSTEM_IDENTIFIER, resolveProductionAutomaticContext } from "../../scripts/ops/_shared/chips-ledger-retention-profile.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
   BOT_ONLY_RETENTION_POLICY_ID,
+  PRODUCTION_BOT_ONLY_RETENTION_POLICY_ID,
   CLOSED_HUMAN_TABLE_RETENTION_POLICY_ID,
   PRODUCTION_CLOSED_HUMAN_TABLE_RETENTION_POLICY_ID,
   maxBatchSizeForTarget,
@@ -670,6 +672,114 @@ try {
   );
 } finally {
   fs.rmSync(productionRoot, { recursive: true, force: true });
+}
+
+// Exercise the Production orchestrator and its real prune retry loop together.
+// Only the database, private Storage and the backoff clock are simulated.
+async function productionBotRetry(outcomes, { fault, errorPattern } = {}) {
+  const fixture = botOnlyFixture();
+  const policyId = PRODUCTION_BOT_ONLY_RETENTION_POLICY_ID;
+  const row = { ...fixture.row, project_ref: PRODUCTION_PROJECT_REF, source_policy_id: policyId,
+    bot_only_table_exists: true, bot_only_retention_complete_at: null };
+  const state = {
+    projectRef: PRODUCTION_PROJECT_REF, systemIdentifier: PRODUCTION_SYSTEM_IDENTIFIER, fenceActive: true,
+    control: { enabled: true, max_transactions: 5000, activated_at: "2026-10-14", existing_30d_canary_batch_id: "2" },
+    policies: [{ policy_id: policyId, enabled: true, activated_at: "2026-10-14", canary_batch_id: "3" }],
+  };
+  const env = {
+    ...PROD_ENV, CHIPS_LEDGER_PRODUCTION_AUTOMATION_ENABLED: "1", DEPLOYED_COMMIT_SHA: "a".repeat(40),
+    GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REPOSITORY: "krzysztofcal/arcadePlatform",
+    GITHUB_REF: "refs/heads/main", GITHUB_REPOSITORY_OWNER: "krzysztofcal", GITHUB_ACTOR: "krzysztofcal",
+  };
+  const store = fakeBotOnlyAutomaticStore(fixture, outcomes);
+  const waits = [];
+  let reads = 0, inspections = 0, dryRuns = 0, freshChecks = 0;
+  const sql = {
+    unsafe: async (query) => {
+      if (query.includes("pg_try_advisory_lock")) return [{ acquired: true, backend_pid: "1" }];
+      if (query.includes("pg_backend_pid")) return [{ backend_pid: inspections > 1 && fault === "lock" ? "2" : "1" }];
+      if (query.includes("pg_advisory_unlock")) return [{ released: true }];
+      if (query.includes("pg_control_system")) return [{ system_identifier: PRODUCTION_SYSTEM_IDENTIFIER }];
+      if (query.includes("from public.chips_ledger_archive_batches")) return [row];
+      if (query.includes("chips_assert_production_retention_control")) {
+        if (inspections > 1 && fault === "disabled") throw new Error("control disabled");
+        return [{ result: { max_transactions: 5000 } }];
+      }
+      throw new Error("unexpected SQL");
+    },
+    begin: async (callback) => callback(sql),
+  };
+  const deps = {
+    sql, read: async () => state, sqlRead: async () => state,
+    pruneStore: {
+      ...store,
+      getIdentity: async () => PRODUCTION_SYSTEM_IDENTIFIER,
+      getManifest: async () => ({ ...row }),
+      cleanupBotOnly: async (objectPath, evidence, execute, ...rest) => {
+        assert.equal(objectPath, row.object_path);
+        if (execute) return store.cleanupBotOnly(objectPath, evidence, execute, ...rest);
+        dryRuns += 1;
+        return { state: dryRuns > 1 && fault === "terminal" ? "already_cleaned" : "ready" };
+      },
+    },
+    verifyBucket: async (_, options) => { if (options?.fresh) freshChecks += 1; },
+    downloadArchive: async () => {
+      reads += 1;
+      return { bytes: reads > 1 && fault === "archive" ? Buffer.from("changed") : fixture.archive.compressedBytes };
+    },
+    inspectDurableRecoveryState: async () => ({ state: "complete" }),
+    inspectDurableRecovery: async () => {
+      inspections += 1;
+      if (inspections > 1 && fault === "recovery") return null;
+      if (inspections > 1 && fault === "receipt") row.registry_cleaned_at = "2026-01-02T00:02:00Z";
+      return {
+        state: "complete", archiveBytes: fixture.archive.compressedBytes,
+        projectRef: row.project_ref, systemIdentifier: PRODUCTION_SYSTEM_IDENTIFIER, sourcePolicyId: policyId,
+        batchId: row.batch_id, transactionIdsSha256: row.archived_transaction_ids_sha256, entryIdsSha256: row.archived_entry_ids_sha256,
+        archive: { sha256: row.compressed_sha256 }, recoveryArchive: { sha256: row.compressed_sha256 },
+        recoveryManifest: { sha256: "4".repeat(64) },
+      };
+    },
+    waitForExecuteRetry: async ({ sqlstate }) => {
+      waits.push(sqlstate);
+      if (fault === "batch") row.batch_id = "18";
+    },
+  };
+  const run = runProductionAutomation({ policy: "bot-only-7d", mode: "automatic", env, deps });
+  if (errorPattern) {
+    await assert.rejects(run, (error) => {
+      assert.equal(error.executeAttempts, fault ? 1 : outcomes.length);
+      assert.match(error.message, errorPattern);
+      return true;
+    });
+    assert.equal(store.persistedMutations, 0);
+    assert.equal(store.cleanupCalls, fault ? 1 : outcomes.length);
+  } else {
+    assert.equal((await run).state, "cleaned");
+    assert.equal(store.persistedMutations, 1);
+    assert.equal(store.cleanupCalls, outcomes.length + 1);
+    assert.equal(reads, 1 + outcomes.length);
+    assert.equal(inspections, 1 + outcomes.length);
+    assert.equal(dryRuns, 1 + outcomes.length);
+    assert.equal(freshChecks, 2 + 2 * outcomes.length);
+  }
+  assert.equal(store.proofCalls, 0);
+  assert.deepEqual(waits, outcomes.filter(code => ["40001", "55P03"].includes(code)).slice(0, 2));
+}
+await productionBotRetry([]);
+await productionBotRetry(["40001", "55P03"]);
+await productionBotRetry(["40001", "40001", "40001"], { errorPattern: /simulated cleanup failure.*40001/ });
+await productionBotRetry(["08006"], { errorPattern: /simulated cleanup failure.*08006/ });
+for (const [fault, errorPattern] of Object.entries({
+  terminal: /retry dry-run differs/,
+  archive: /compressed artifact does not match/,
+  recovery: /durable recovery is not complete/,
+  receipt: /retry manifest changed/,
+  lock: /advisory lock session changed/,
+  disabled: /control disabled/,
+  batch: /retry dry-run differs/,
+})) {
+  await productionBotRetry(["40001"], { fault, errorPattern });
 }
 
 const botFixture = botOnlyFixture();

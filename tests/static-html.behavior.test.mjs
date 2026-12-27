@@ -342,6 +342,9 @@ try {
       ...process.env,
       CONTEXT: "deploy-preview",
       POKER_DEAL_SECRET: "",
+      AUTH_FACEBOOK_AUTH0_ENABLED: "1",
+      AUTH_FACEBOOK_AUTH0_ISSUER: "https://dev-v3trcqzgd3b2xceh.eu.auth0.com/",
+      AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: "dev-v3trcqzgd3b2xceh.eu.auth0.com",
       XP_REDIS_VERSION: "3", XP_REDIS_ENV: "stage", XP_KEY_NS: "kcswh:stage:xp:v3",
       DEPLOY_PRIME_URL: "https://deploy-preview-388--playkcswh.netlify.app",
       SUPABASE_URL: `https://${fixtureStageRef}.supabase.co`,
@@ -358,8 +361,40 @@ try {
   assert.match(generatedSupabaseConfig, /https:\/\/krydukthwdvccggbyjfw\.supabase\.co/, "build should publish the deploy context Supabase URL to the browser config");
   assert.ok(generatedSupabaseConfig.includes(stageBuildJwt('anon')), "build should publish the deploy context Supabase anon key to the browser config");
   assert.doesNotMatch(generatedSupabaseConfig, /otbqfijerkieoxwpxjnm/, "deploy-preview browser config should not retain the production project ref");
+  assert.match(generatedSupabaseConfig, /AUTH_FACEBOOK_AUTH0_ENABLED: false/);
+  assert.doesNotMatch(generatedSupabaseConfig, /auth0\.com/);
   assert.match(generatedDeployContext, /BUILD_DEPLOY_CONTEXT = "deploy-preview"/, "build should embed the Netlify context for server functions");
   assert.match(generatedDeployContext, /BUILD_DEPLOY_ORIGIN = "https:\/\/deploy-preview-388--playkcswh\.netlify\.app"/, "build should embed only the exact deploy origin for server functions");
 } finally {
   await rm(buildTmpDir, { recursive: true, force: true });
+}
+
+const tenant = 'dev-v3trcqzgd3b2xceh.eu.auth0.com';
+const productionUrl = 'https://otbqfijerkieoxwpxjnm.supabase.co';
+const prodBuild = {
+  PATH: process.env.PATH, CONTEXT: 'production', XP_REDIS_VERSION: '3', XP_REDIS_ENV: 'prod',
+  XP_KEY_NS: 'kcswh:prod:xp:v3', SUPABASE_URL: productionUrl, SUPABASE_ANON_KEY: 'synthetic',
+  AUTH_FACEBOOK_AUTH0_ENABLED: '1', AUTH_FACEBOOK_AUTH0_ISSUER: 'https://' + tenant + '/',
+  AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: tenant,
+};
+for (const [override, allowed] of [
+  [{}, true], [{ SUPABASE_URL: '', SUPABASE_URL_V2: productionUrl }, true],
+  [{ AUTH_FACEBOOK_AUTH0_ENABLED: '0' }, false], [{ AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: '' }, false],
+  [{ AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: '1' }, false], [{ AUTH_FACEBOOK_AUTH0_ISSUER: '' }, false],
+  [{ SUPABASE_URL: 'https://' + fixtureStageRef + '.supabase.co' }, false],
+]) {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'arcade-prod-config-'));
+  try {
+    execFileSync(process.execPath, [path.join(root, 'scripts/generate-build-info.js')],
+      { cwd, env: { ...prodBuild, ...override }, stdio: 'pipe' });
+    const output = await readFile(path.join(cwd, 'js/auth/supabase-config.js'), 'utf8');
+    const window = {};
+    vm.runInNewContext(output, { window });
+    assert.deepEqual({ ...window.SUPABASE_CONFIG }, {
+      SUPABASE_URL: override.SUPABASE_URL || productionUrl,
+      SUPABASE_ANON_KEY: 'synthetic',
+      AUTH_FACEBOOK_AUTH0_ENABLED: allowed,
+      AUTH_GOOGLE_ENABLED: false,
+    });
+  } finally { await rm(cwd, { recursive: true, force: true }); }
 }

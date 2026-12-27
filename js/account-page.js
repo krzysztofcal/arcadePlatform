@@ -1746,7 +1746,6 @@
   }
 
   function oauthErrorMessage(provider, code){
-    if (code === 'auth_browser_unavailable') return t('authBrowserUnavailable', 'Install or update Chrome to continue, or sign in with email.');
     if (code === 'auth_cancelled') return t('authCallbackCancelled', 'Sign-in was cancelled. You can try again.');
     if (code === 'auth_failed') return t('authCallbackFailed', 'This sign-in or recovery link could not be used. Try again, use another sign-in method or request a new link.');
     var entry = getOAuthProvider(provider);
@@ -1766,7 +1765,9 @@
   }
 
   // All OAuth buttons are locked together so one sign-in runs at a time (#1645, #1646).
+  var authBusy = false;
   function setOAuthButtonsBusy(busy){
+    authBusy = busy;
     Object.keys(OAUTH_PROVIDERS).forEach(function(provider){
       setOAuthButtonBusy(nodes[OAUTH_PROVIDERS[provider].buttonKey], busy);
     });
@@ -1777,7 +1778,7 @@
     var button = nodes[entry.buttonKey];
     var signInFn = auth && auth[entry.signInKey];
     if (deletionReceivedOwnerId) resetDeletionAttempt();
-    if (!button || button.disabled) return;
+    if (authBusy || !button || button.disabled) return;
     if (!signInFn){
       setStatus(oauthErrorMessage(provider, entry.unavailableCode), 'error');
       return;
@@ -1793,16 +1794,18 @@
     }).catch(function(error){
       if (typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_failed');
       var code = error && error.message;
-      var tab = provider !== 'google' && window.MobilePoker && typeof window.MobilePoker.openAuthTab === 'function';
       var message = oauthErrorMessage(provider, code);
-      if (tab && code === provider + '_failed' && error.authTabCode) message += ' (' + error.authTabCode + ')';
-      setStatus(message, tab && code === 'auth_cancelled' ? 'info' : 'error');
+      var nativeFacebook = provider === 'facebook' && window.MobilePoker && typeof window.MobilePoker.signInWithFacebook === 'function';
+      if (nativeFacebook && code === 'FB01') message = t('facebookAppRequired', 'Install or enable the Facebook app, or use another sign-in method.');
+      if (nativeFacebook && typeof code === 'string' && /^FB0[1-9]$/.test(code)) message += ' (' + code + ')';
+      setStatus(message, nativeFacebook && code === 'auth_cancelled' ? 'info' : 'error');
       setOAuthButtonsBusy(false);
     });
   }
 
   function handleSignIn(e){
     e.preventDefault();
+    if (authBusy) return;
     if (deletionReceivedOwnerId) resetDeletionAttempt();
     var email = nodes.signInEmail && nodes.signInEmail.value ? nodes.signInEmail.value.trim() : '';
     var password = nodes.signInPass && nodes.signInPass.value ? nodes.signInPass.value : '';
@@ -1822,7 +1825,8 @@
     }
 
     setStatus(t('signingIn', 'Signing in...'), 'info');
-    auth.signIn(email, password).then(function(res){
+    setOAuthButtonsBusy(true);
+    Promise.resolve().then(function(){ return auth.signIn(email, password); }).then(function(res){
       window.PokerEvents?.(res && res.data && res.data.session && !res.error ? 'poker_sign_in_ok' : 'poker_sign_in_failed');
       var user = res && res.data && res.data.user ? res.data.user : null;
       if (user){
@@ -1835,11 +1839,12 @@
       window.PokerEvents?.('poker_sign_in_failed');
       var msg = err && err.message ? String(err.message) : t('signInError', 'Could not sign in. Please try again.');
       setStatus(msg, 'error');
-    });
+    }).finally(function(){ setOAuthButtonsBusy(false); });
   }
 
   function handleSignUp(e){
     e.preventDefault();
+    if (authBusy) return;
     if (deletionReceivedOwnerId) resetDeletionAttempt();
     var email = nodes.signUpEmail && nodes.signUpEmail.value ? nodes.signUpEmail.value.trim() : '';
     var password = nodes.signUpPass && nodes.signUpPass.value ? nodes.signUpPass.value : '';
@@ -1870,7 +1875,8 @@
     }
 
     setStatus(t('creatingAccount', 'Creating your account...'), 'info');
-    auth.signUp(email, password).then(function(res){
+    setOAuthButtonsBusy(true);
+    Promise.resolve().then(function(){ return auth.signUp(email, password); }).then(function(res){
       var user = res && res.data && res.data.user ? res.data.user : null;
       var session = res && res.data && res.data.session ? res.data.session : null;
       var needsVerify = !!(user && !session);
@@ -1885,7 +1891,7 @@
     }).catch(function(err){
       var msg = err && err.message ? String(err.message) : t('signUpError', 'Could not sign up. Please try again.');
       setStatus(msg, 'error');
-    });
+    }).finally(function(){ setOAuthButtonsBusy(false); });
   }
 
   function showPasswordReset(show){
@@ -2446,15 +2452,10 @@
       return;
     }
 
-    var fbEnabled = !!(info.status.facebook && info.status.facebook.importEnabled === true);
     var fbLinked = !!(typeof api.canOfferFacebook === 'function' && api.canOfferFacebook());
     if (info.status.googleLinked !== true && !fbLinked) {
       host.hidden = false;
-      if (fbEnabled && !window.MobilePoker && !window.MOBILE_POKER_CONFIG) {
-        buildHeader(t('privacyStateSignInAny', 'Sign in with Google or Facebook to use'), null, t('privacyRowPhotoAny', 'Profile photo'));
-      } else {
-        buildHeader(t('privacyStateSignIn', 'Sign in with Google to use'));
-      }
+      buildHeader(t('privacyStateSignIn', 'Sign in with Google to use'));
       return;
     }
 

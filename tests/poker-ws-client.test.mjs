@@ -48,6 +48,7 @@ function loadClientHarness(options = {}){
 
   const context = {
     window: {
+      ...options.browser,
       KLog: { log: (kind, data) => logs.push({ kind, data }) },
       WebSocket: FakeWebSocket,
       BUILD_INFO: buildInfo,
@@ -600,6 +601,128 @@ test('poker ws client heartbeat ping does not create pending command timeouts', 
   assert.equal(pingFrames.length, 2);
   assert.equal(timeoutCalls.includes(12000), false);
   assert.equal(h.protocolErrors.length, 0);
+});
+
+function retryHarness(options = {}){
+  const browser = Object.assign(new EventTarget(), { navigator: { onLine: true }, document: new EventTarget() });
+  const timers = new Map();
+  const h = loadClientHarness({
+    browser: { navigator: browser.navigator, document: browser.document,
+      addEventListener: browser.addEventListener.bind(browser), removeEventListener: browser.removeEventListener.bind(browser) },
+    setTimeout(fn, ms){ timers.set(fn, ms); return fn; },
+    clearTimeout(fn){ timers.delete(fn); },
+    ...options
+  });
+  h.client.start();
+  return { ...h, browser, timers, sockets: h.FakeWebSocket.instances,
+    fire(){
+      assert.equal(timers.size, 1);
+      const [[fn, delay]] = timers;
+      timers.delete(fn);
+      fn();
+      return delay;
+    },
+    online(value){
+      browser.navigator.onLine = value;
+      browser.dispatchEvent(new Event(value ? 'online' : 'offline'));
+    },
+    hide(value){
+      browser.document.hidden = value;
+      browser.document.dispatchEvent(new Event('visibilitychange'));
+    }
+  };
+}
+
+test('table recovery pauses without spending attempts and wakes exactly once when visible and online', () => {
+  const h = retryHarness();
+  h.sockets[0].close(1006);
+  const [stale] = h.timers.keys();
+  h.online(false);
+  assert.equal(h.timers.size, 0);
+  h.hide(true);
+  h.online(true);
+  assert.equal(h.sockets.length, 1);
+  h.hide(false);
+  h.online(true);
+  assert.equal(h.sockets.length, 2);
+  h.sockets[1].close(1006);
+  stale();
+  assert.equal(h.sockets.length, 2, 'a stale callback cannot accelerate the next retry');
+  assert.equal(h.fire(), 1000);
+  h.hide(true);
+  h.sockets[2].close(1006);
+  h.online(false);
+  h.hide(false);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.sockets.length, 3);
+  h.online(true);
+  assert.equal(h.sockets.length, 4);
+  assert.equal(h.statuses.filter(s => s.status === 'reconnect_attempt').length, 3);
+  h.client.destroy();
+});
+
+test('retry slows through repeated authentication without a table snapshot and resets on recovery', () => {
+  const h = retryHarness();
+  for (const delay of [500, 1000, 2000, 4000, 8000, 15000, 15000]){
+    h.sockets.at(-1).close(1006);
+    assert.equal(h.fire(), delay);
+    h.sockets.at(-1).open();
+    h.sockets.at(-1).message({ type: 'authOk' });
+  }
+  h.client.confirmRecovery();
+  h.sockets.at(-1).close(1006);
+  assert.equal(h.fire(), 500);
+  h.client.destroy();
+});
+
+test('destroy and terminal closes prevent wake events from reviving a table', () => {
+  for (const code of [1000, 4001, 1006]){
+    const h = retryHarness();
+    h.online(false);
+    h.sockets[0].close(code);
+    if (code === 1006) h.client.destroy();
+    h.online(true);
+    h.hide(false);
+    assert.equal(h.sockets.length, 1);
+    assert.equal(h.timers.size, 0);
+  }
+});
+
+test('a guest starting offline waits for connectivity before the first handshake', () => {
+  const browser = new EventTarget();
+  const navigator = { onLine: false };
+  const h = loadClientHarness({
+    browser: { navigator, addEventListener: browser.addEventListener.bind(browser), removeEventListener: browser.removeEventListener.bind(browser) },
+    clientOptions: { guestToken: 'guest' }
+  });
+  h.client.start();
+  assert.equal(h.FakeWebSocket.instances.length, 0);
+  navigator.onLine = true;
+  browser.dispatchEvent(new Event('online'));
+  assert.equal(h.FakeWebSocket.instances.length, 1);
+  h.client.destroy();
+});
+
+test('a late token response and old socket frames cannot authenticate or tear down the replacement', async () => {
+  let release;
+  const h = retryHarness({ clientOptions: { getAccessToken: () => new Promise(resolve => { release = resolve; }) } });
+  const first = h.sockets[0];
+  first.open();
+  first.message({ type: 'helloAck' });
+  first.close(1006);
+  h.fire();
+  const next = h.sockets[1];
+  next.open();
+  release('expired');
+  await new Promise(resolve => setImmediate(resolve));
+  first.message({ type: 'authOk' });
+  first.close(1006);
+  assert.deepEqual(h.sentFrames.map(f => f.type), ['hello', 'hello']);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.client.isReady(), false);
+  next.message({ type: 'authOk' });
+  assert.equal(h.client.isReady(), true);
+  h.client.destroy();
 });
 
 test('poker ws client auto-reconnects after abnormal close and re-authenticates', async () => {

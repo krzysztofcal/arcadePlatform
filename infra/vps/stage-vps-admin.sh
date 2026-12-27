@@ -28,7 +28,7 @@ try:
                root/'infra/vps/ws-server-preview.service.d', root/'.github', root/'.github/workflows',
                root/'.github/workflows/vps-admin-operation.yml']
     sources += [root/'infra/vps'/name for name in (
-        'poker-production.py', 'www-ws-read.py', 'www-ws-read-owner.pub',
+        'poker-production.py', 'ws-production-auth0.py', 'www-ws-read.py', 'www-ws-read-owner.pub',
         'vps-admin.mjs', 'vps-admin-approval.mjs', 'arcade-admin.sudoers', 'github-app-token.py',
         'ws-preview-isolation.py', 'prepare-ws-preview-v3.py', 'ws-preview-owner.pub', 'ws-preview-agent.pub',
         'codex-bwrap-apparmor.py', 'bwrap-userns-restrict',
@@ -48,7 +48,7 @@ try:
         if (root/rel).read_text().count(marker) != 1:
             raise ValueError()
     for op in ('www-ws-read-prepare', 'www-ws-read-key-sync', 'google-cloud-cli-install',
-               'ws-preview-agent-key-install', 'ws-preview-agent-key-revoke', 'poker-production-pause', 'poker-production-resume-two'):
+               'ws-preview-agent-key-install', 'ws-preview-agent-key-revoke', 'poker-production-pause', 'poker-production-resume-two', 'ws-production-auth0-deletion'):
         for rel, marker in [
             ('infra/vps/vps-admin-approval.mjs', '"' + op + '": {'),
             ('infra/vps/arcade-admin.sudoers', '/usr/local/sbin/arcade-vps-admin ' + op + ' *'),
@@ -60,7 +60,7 @@ try:
         raise ValueError()
     if helper.count('`www-ws-read-${action}`') != 1 or helper.count('["prepare", "key-sync"].map((action)') != 1:
         raise ValueError()
-    if any(helper.count(f'"{op}":') != 1 for op in ('ws-preview-agent-key-install', 'ws-preview-agent-key-revoke', 'poker-production-pause', 'poker-production-resume-two')):
+    if any(helper.count(f'"{op}":') != 1 for op in ('ws-preview-agent-key-install', 'ws-preview-agent-key-revoke', 'poker-production-pause', 'poker-production-resume-two', 'ws-production-auth0-deletion')):
         raise ValueError()
 except (OSError, ValueError):
     sys.exit('untrusted_staging_source: use an OWNER-controlled root-owned reviewed checkout')
@@ -146,7 +146,7 @@ for directory in /usr/local/libexec /usr/local/libexec/arcade-vps-admin /var/lib
 done
 install -d -o root -g root -m 0755 /usr/local/libexec/arcade-vps-admin
 install -d -o root -g root -m 0700 /var/lib/arcade-admin
-for asset in www-ws-read.py www-ws-read-owner.pub poker-production.py github-app-token.py ws-preview-isolation.py prepare-ws-preview-v3.py ws-preview-owner.pub ws-preview-agent.pub codex-bwrap-apparmor.py bwrap-userns-restrict; do
+for asset in www-ws-read.py www-ws-read-owner.pub poker-production.py ws-production-auth0.py github-app-token.py ws-preview-isolation.py prepare-ws-preview-v3.py ws-preview-owner.pub ws-preview-agent.pub codex-bwrap-apparmor.py bwrap-userns-restrict; do
   test -f "$REPO_ROOT/infra/vps/$asset" && test ! -L "$REPO_ROOT/infra/vps/$asset" || exit 1
   install -o root -g root -m 0644 "$REPO_ROOT/infra/vps/$asset" "/usr/local/libexec/arcade-vps-admin/$asset"
   cmp -- "$REPO_ROOT/infra/vps/$asset" "/usr/local/libexec/arcade-vps-admin/$asset"

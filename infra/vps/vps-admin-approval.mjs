@@ -182,6 +182,14 @@ export const APPROVAL = Object.freeze({
     sideEffects: "WS creates new tables. Records a one-use run marker and maintenance audit.",
     rollback: "Request poker-production-pause with a new approval and verify natural retirement.",
   },
+  "ws-production-auth0-deletion": {
+    title: "Stage the Auth0 account deletion credential for WS Production",
+    readOnly: false,
+    changes: "After checking the approved run, Production deployment lock, unit identities and LIVE preflight, promote the OWNER input for this run to a root-only file and install the fixed ws-server.service LoadCredential drop-in. Rotation requires the same client ID.",
+    risk: "Grants WS access to a tenant-wide deletion credential at next start with this unit configuration. Check Stage retirement, the dedicated M2M app and only delete:users before approval. A lost source can block service startup. No verification against Auth0.",
+    sideEffects: "DB identity and Redis PING checks, one-use receipt and local configuration only. No Auth0 calls, account changes, reload, restart or login activation. Initial setup requires separate daemon reload and WS release approvals.",
+    rollback: "Stop on partial state. Before first activation use the documented OWNER recovery. For rotation supply a valid pair for the same client in a fresh approved run and release WS separately.",
+  },
   "volume-workdir-prepare": {
     title: "Prepare the fixed copilot work directory on the Hetzner volume",
     readOnly: false,
@@ -259,6 +267,8 @@ const IMPLEMENTATION_FILES = {
   "ws-preview-isolation-rollback": PREVIEW_IMPLEMENTATION,
   "ws-preview-agent-key-install": PREVIEW_AGENT_KEY_IMPLEMENTATION,
   "ws-preview-agent-key-revoke": PREVIEW_AGENT_KEY_IMPLEMENTATION,
+  "ws-production-auth0-deletion": ["infra/vps/ws-production-auth0.py", "infra/vps/prepare-ws-preview-v3.py",
+    "infra/vps/stage-vps-admin.sh", "docs/vps-admin-operations.md", "ws-server/poker/runtime/auth0-account-deletion.mjs"],
   "poker-production-pause": ["infra/vps/poker-production.py", "infra/vps/stage-vps-admin.sh"],
   "poker-production-resume-two": ["infra/vps/poker-production.py", "infra/vps/stage-vps-admin.sh"],
   "stage-deletion-window-activate": ["infra/vps/stage-deletion-window.py", "infra/vps/stage-vps-admin.sh"],

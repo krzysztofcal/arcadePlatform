@@ -949,6 +949,8 @@
       stateVersion: null,
       hasAppliedAuthoritativeSnapshot: false,
       reconnectGate: false,
+      reconnectStartedAt: null,
+      recoveringTable: false,
       seats: [],
       stacks: {},
       potTotal: 0,
@@ -6554,11 +6556,14 @@
     if (els.liveStatus) els.liveStatus.textContent = resolveLiveBannerStatus();
     if (els.liveNotice){
       els.liveNotice.hidden = !!state.errorText || !(state.mode === 'live' && (!isWsReady() || state.reconnectGate));
-      els.liveNotice.textContent = isGuestMode
-        ? t('sitgoConnecting', 'Connecting…')
-        : isSignedIn()
-          ? (state.hasAppliedAuthoritativeSnapshot ? t('pokerReconnecting', 'Reconnecting…') : t('sitgoConnecting', 'Connecting…'))
-          : t('pokerSignInToJoin', 'Sign in to join');
+      var recovering = state.reconnectStartedAt != null;
+      var offline = recovering && window.navigator?.onLine === false;
+      els.liveNotice.className = 'poker-live-notice' + (recovering && !offline ? ' is-reconnecting' : '');
+      els.liveNotice.textContent = offline ? t('pokerNoNetwork', 'No internet.')
+        : !isGuestMode && !isSignedIn() ? t('pokerSignInToJoin', 'Sign in to join')
+        : state.statusText === LIVE_STATUS_COPY.disconnected ? t('pokerErrLiveConnectionFailed', 'Live connection failed')
+        : state.hasAppliedAuthoritativeSnapshot ? t('pokerReconnecting', 'Reconnecting…')
+        : t('sitgoConnecting', 'Connecting…');
     }
     if (els.viewOnlyNotice){
       var viewNoticeText = state.mode === 'live' && isViewOnlyMode()
@@ -8533,6 +8538,14 @@
       if (authoritativeSnapshot) state.hasAppliedAuthoritativeSnapshot = true;
       // Open the reconnect gate only after a full authoritative snapshot is merged.
       if (authoritativeSnapshot && state.reconnectGate){
+        if (state.reconnectStartedAt != null && isWsReady()){
+          var elapsed = Date.now() - state.reconnectStartedAt;
+          state.reconnectStartedAt = null;
+          wsClient.confirmRecovery?.();
+          window.PokerEvents?.(!state.recoveringTable ? 'poker_connect_ready'
+            : elapsed < 5000 ? 'poker_recovered_fast'
+            : elapsed < 30000 ? 'poker_recovered_medium' : 'poker_recovered_slow');
+        }
         state.reconnectGate = false;
         stopSnapshotRecoveryTimer();
         if (snapshotRecoveryTimedOut){
@@ -8592,7 +8605,18 @@
         if (gen !== liveModeGeneration) return;
         if (status === 'reconnecting'){
           reconnecting = true;
+          if (state.reconnectStartedAt == null){
+            state.reconnectStartedAt = Date.now();
+            state.recoveringTable = state.hasAppliedAuthoritativeSnapshot;
+            window.PokerEvents?.(state.recoveringTable ? 'poker_connection_lost' : 'poker_connect_delayed');
+          }
+        } else if (status === 'reconnect_attempt'){
           window.PokerEvents?.('poker_reconnect_attempt');
+          renderInfoPanel();
+          return;
+        } else if (status === 'reconnect_wait'){
+          renderInfoPanel();
+          return;
         } else if (status === 'auth_ok' && reconnecting){
           reconnecting = false;
           window.PokerEvents?.('poker_reconnect_auth_ok');
@@ -8647,6 +8671,7 @@
             setJoinOperationPhase('checking');
           }
         } else if (status === 'reconnecting'){
+          if (state.errorText === 'socket_error') state.errorText = '';
           clearSupporterBadges();
           cancelSettlementAnimations();
           clearCardFx();
@@ -8699,6 +8724,7 @@
           syncClosedTableRedirectFromSignal(info && info.code ? info.code : null);
           setError(info && info.code ? info.code : t('pokerErrLiveTableUnavailable', 'Live table unavailable'));
         } else if (status === 'closed'){
+          if (info && (info.code === 1000 || info.code === 4001)) state.reconnectStartedAt = null;
           if (!isGuestMode) updatePaidSeat('disconnect');
           clearSupporterBadges();
           interruptTablePhotoRead();

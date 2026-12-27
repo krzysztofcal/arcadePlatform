@@ -1,12 +1,13 @@
 (function(){
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
-  // #1140 UGC phase D: optional Google profile photo on the Account page. The consent box is never pre-ticked and
-  // is reset on every render; an import needs a fresh tick and the current Google provider token from this same
-  // session. Every request is bound to the signed-in account it was started for.
+  // Photo import needs an explicit choice independent of sign-in. Google and
+  // direct Facebook use session proof. For Auth0 the server checks the linked
+  // identity. Every request stays bound to the account that started it.
   var ENDPOINT = '/.netlify/functions/profile-google-photo';
   var PHOTO_CONSENT_KEY = 'arcade.photoConsent.v1';
   var OFFER_ANSWERED_PREFIX = 'arcade.facebookPhotoOfferAnswered.v1:';
+  var G2_NOTICE_VERSION = '2026-11-17-g2';
   var G4_NOTICE_VERSION = '2026-11-21-g4';
   var F1_NOTICE_VERSION = '2026-12-22-f1';
   var G4_SCOPE = 'web-leaderboard-poker-signed-in';
@@ -80,8 +81,18 @@
     return 'google';
   }
 
+  // An Auth0 access token must never be used as a Google or Graph photo proof.
+  function photoToken(session){
+    var user = session && session.user;
+    var meta = user && user.app_metadata;
+    var custom = 'custom:auth0-facebook';
+    if (meta && (meta.provider === custom || (Array.isArray(meta.providers) && meta.providers.indexOf(custom) !== -1))) return '';
+    if (user && Array.isArray(user.identities) && user.identities.some(function(i){ return i && i.provider === custom; })) return '';
+    return session && typeof session.provider_token === 'string' ? session.provider_token : '';
+  }
+
   function sessionTokenFor(session, provider){
-    var token = session && typeof session.provider_token === 'string' ? session.provider_token : '';
+    var token = photoToken(session);
     if (!token) return null;
     return classifyToken(token) === provider ? token : null;
   }
@@ -91,12 +102,17 @@
       sessionTokenProvider = null;
       return;
     }
-    sessionTokenProvider = classifyToken(session.provider_token);
+    sessionTokenProvider = classifyToken(photoToken(session));
+  }
+
+  function auth0FacebookPhoto(statusObj){
+    return !!(statusObj && statusObj.facebook && statusObj.facebook.auth0Linked === true);
   }
 
   function facebookOfferAvailable(statusObj){
-    // WWW only (#1646): the app has no Facebook sign-in to prove the identity with.
-    return !!(!isApk() && statusObj && statusObj.importEnabled !== false && statusObj.facebook && statusObj.facebook.importEnabled === true && statusObj.facebook.linked === true);
+    if (!statusObj || statusObj.importEnabled === false || !statusObj.facebook || statusObj.facebook.importEnabled !== true) return false;
+    return auth0FacebookPhoto(statusObj) ||
+      (!isApk() && sessionTokenProvider === 'facebook' && statusObj.facebook.linked === true);
   }
 
   function googleOfferAvailable(statusObj){
@@ -106,10 +122,7 @@
   function activeProvider(statusObj){
     if (!statusObj) return 'google';
     if (statusObj.photoProvider === 'facebook' || statusObj.photoProvider === 'google') return statusObj.photoProvider;
-    var gOffer = googleOfferAvailable(statusObj);
-    var fOffer = facebookOfferAvailable(statusObj);
-    if (gOffer && fOffer) return sessionTokenProvider === 'facebook' ? 'facebook' : 'google';
-    if (fOffer) return 'facebook';
+    if (facebookOfferAvailable(statusObj)) return 'facebook';
     return 'google';
   }
 
@@ -226,14 +239,15 @@
   function render(next, needsProof, unresolvedState){
     status = next || null;
     lastNeedsProof = !!needsProof;
-    if(!status){photoState=unresolvedState||null;profileFailed=false;}
+    if(!status){
+      photoState=unresolvedState||null;profileFailed=false;
+      var avatar = node('publicProfileAvatar');
+      if (avatar && avatar.dataset) delete avatar.dataset.photoRefresh;
+    }
     document.dispatchEvent(new CustomEvent('profile:photo-status'));
-    var consent = node('googlePhotoConsent');
-    if (consent) consent.checked = false;
-    var importButton = node('googlePhotoImport');
-    if (importButton) importButton.disabled = true;
     show('arcadeAvatarPhotoHint', false);
     show('googlePhotoOffer', false);
+    show('facebookPhotoOpen', false);
     show('googlePhotoWithdraw', false);
     show('googlePhotoReconnect', false);
     show('googlePhotoRetry', false);
@@ -266,35 +280,12 @@
       : 'Stop using Google photo');
     show('googlePhotoPanel', true);
     show('arcadeAvatarPhotoHint', true);
-    var upgrade = !isFacebook && granted && stored && status.importEnabled !== false
-      && status.noticeVersion === '2026-11-21-g4' && ['2026-11-17-g2', '2026-11-21-g3'].indexOf(status.consent.noticeVersion) !== -1
-      && Number.isInteger(status.consentRevision);
-    show('googlePhotoOffer', upgrade || (offer && !needsProof));
-    var label = node('googlePhotoConsentText');
-    if (label && label.dataset) {
-      if (isFacebook) {
-        if (!label.dataset.defaultText) label.dataset.defaultText = label.textContent;
-        label.dataset.i18n = 'facebookPhotoConsentF1';
-        label.textContent = t('facebookPhotoConsentF1',
-          'I agree to use my Facebook photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.');
-      } else {
-        var useG4 = status && status.noticeVersion === '2026-11-21-g4';
-        var consentKey = useG4 ? 'googlePhotoConsentG4' : 'googlePhotoConsent';
-        if (!label.dataset.defaultText) label.dataset.defaultText = label.textContent;
-        label.dataset.i18n = consentKey;
-        label.textContent = t(consentKey, useG4
-          ? 'I agree to use my Google photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.'
-          : label.dataset.defaultText);
-      }
-    }
-    if (importButton && importButton.dataset) {
-      importButton.dataset.action = upgrade ? 'upgrade-consent' : 'import';
-      importButton.dataset.i18n = upgrade ? 'googlePhotoUpgrade' : (isFacebook ? 'facebookPhotoImport' : 'googlePhotoImport');
-      importButton.textContent = upgrade
-        ? t('googlePhotoUpgrade', 'Confirm use of my photo')
-        : (isFacebook ? t('facebookPhotoImport', 'Use my Facebook photo') : t('googlePhotoImport', 'Use my Google photo'));
-    }
-    show('googlePhotoReconnect', offer && !!needsProof);
+    var upgrade = canUpgradeGooglePhoto(status);
+    show('facebookPhotoOpen', isFacebook && !needsProof && canImportFacebookPhoto());
+    show('googlePhotoOffer', upgrade || (!isFacebook && gOffer && !needsProof));
+    setLabel('googlePhotoImport', upgrade ? 'googlePhotoUpgrade' : 'googlePhotoImport',
+      upgrade ? 'Confirm use of my photo' : 'Use my Google photo');
+    show('googlePhotoReconnect', !isFacebook && offer && !!needsProof);
     show('googlePhotoWithdraw', granted || stored || active);
     show('googlePhotoRetry', photoState==='unavailable'||profileFailed);
     if(photoState==='pending')setState(t(isFacebook?'facebookPhotoPreviewPending':'googlePhotoPreviewPending',isFacebook?'Waiting for the Facebook photo preview…':'Waiting for the Google photo preview…'));
@@ -316,12 +307,19 @@
 
   async function refreshAvatar(expectedUser, expectedGeneration, expectedRevision){
     if (!window.ProfileClient || typeof window.ProfileClient.getMe !== 'function') return;
-    var profile = await window.ProfileClient.getMe(true);
-    if (owner !== expectedUser || generation !== expectedGeneration || typeof expectedRevision==='number'&&profile.avatarRevision!==expectedRevision) throw staleError();
-    // An answer overtaken by a newer revision is neither announced nor drawn.
-    if (!(await publishProfile(profile, expectedUser))) return;
-    if (owner !== expectedUser || generation !== expectedGeneration) throw staleError();
-    if (typeof window.ProfileClient.applyAvatar === 'function') window.ProfileClient.applyAvatar(node('publicProfileAvatar'), profile);
+    var avatar = node('publicProfileAvatar');
+    if (avatar && avatar.dataset && hasCopy(status) && status.photoInUse === true){
+      avatar.dataset.photoRefresh = String(expectedGeneration);
+    }
+    try {
+      var profile = await window.ProfileClient.getMe(true);
+      if (owner !== expectedUser || generation !== expectedGeneration || typeof expectedRevision==='number'&&profile.avatarRevision!==expectedRevision) throw staleError();
+      // account-page renders profile:updated with the owner's shared photo download.
+      // Applying the same avatar here again would start a second, independent image load.
+      await publishProfile(profile, expectedUser);
+    } finally {
+      if (avatar && avatar.dataset && avatar.dataset.photoRefresh === String(expectedGeneration)) delete avatar.dataset.photoRefresh;
+    }
   }
 
   function clearPhotoPresentation(){
@@ -354,6 +352,10 @@
         : Object.assign({ action: 'import', consent: true, noticeVersion: status && status.noticeVersion },
             status && status.noticeVersion === G4_NOTICE_VERSION ? { scope: G4_SCOPE } : {}));
       var proofMode = options.proof || (isFacebook ? 'facebook' : 'google');
+      if (action === 'import' && isFacebook && auth0FacebookPhoto(status)){
+        importBody.source = 'auth0';
+        proofMode = false;
+      }
       var result = action === 'withdraw'
         ? await request('POST', { action: 'withdraw' }, expectedUser, false)
         : action === 'upgrade-consent'
@@ -369,6 +371,8 @@
       if(action==='withdraw')clearPhotoPresentation();
       else if(window.ProfileClient)window.ProfileClient.clear();
       finishOperation(operation);
+      // Release the offer on confirmed storage. Keep both revision-checked reads running.
+      if (options.onImported && result.photoProvider === provider && hasCopy(result) && (result.photoInUse === true || action === 'upgrade-consent')) options.onImported();
       await refreshReads(expectedUser,expectedGeneration,result.avatarRevision);
       if(expectedGeneration!==generation||owner!==expectedUser)return { ok: true, result: result };
       if(action==='withdraw')setState(result.copyDeleted===true?t(isFacebook?'facebookPhotoWithdrawn':'googlePhotoWithdrawn',isFacebook?'Your Facebook photo is no longer used and our copy was deleted.':'Your Google photo is no longer used and our copy was deleted.'):t(isFacebook?'facebookPhotoCopyPending':'googlePhotoCopyPending','Deletion is not confirmed. Retry withdrawal.'));
@@ -649,22 +653,76 @@
     return false;
   }
 
-  function openFacebookOfferDialog(expectedUser){
-    var dialog = node('facebookPhotoOfferDialog');
-    var declineBtn = node('facebookPhotoOfferDecline');
-    var acceptBtn = node('facebookPhotoOfferAccept');
-    var closeBtn = node('facebookPhotoOfferClose');
-    var errorNode = node('facebookPhotoOfferError');
-    if (!dialog || typeof dialog.showModal !== 'function' || !declineBtn || !acceptBtn || !closeBtn) return;
+  function canUpgradeGooglePhoto(value){
+    return hasCopy(value) && activeProvider(value) === 'google' && value.importEnabled !== false
+      && value.noticeVersion === G4_NOTICE_VERSION && Number.isInteger(value.consentRevision)
+      && [G2_NOTICE_VERSION, '2026-11-21-g3'].indexOf(value.consent.noticeVersion) !== -1;
+  }
 
-    setLabel('facebookPhotoOfferTitle', 'facebookPhotoOfferTitle', 'Use your Facebook photo?');
-    setLabel('facebookPhotoOfferText', 'facebookPhotoConsentF1',
-      'I agree to use my Facebook photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.');
-    setLabel('facebookPhotoOfferDecline', 'facebookPhotoOfferDecline', 'No thanks');
-    setLabel('facebookPhotoOfferAccept', 'facebookPhotoOfferAccept', 'Use my photo');
+  function canImportFacebookPhoto(){
+    return !!owner && statusResolved && !photoState && facebookOfferAvailable(status)
+      && status.facebook.noticeVersion === F1_NOTICE_VERSION
+      && !status.copyStored && !status.photoInUse && (!status.consent || status.consent.decision === 'withdrawn');
+  }
+
+  function offerAction(provider){
+    if (!owner || !statusResolved || !status || reading || resolvingOwner || activeProvider(status) !== provider) return null;
+    if (provider === 'facebook') return canImportFacebookPhoto() ? 'import' : null;
+    if (canUpgradeGooglePhoto(status)) return 'upgrade-consent';
+    if (!googleOfferAvailable(status) || photoState || status.copyStored || status.photoInUse ||
+        (status.consent && status.consent.decision !== 'withdrawn') ||
+        (status.noticeVersion !== G2_NOTICE_VERSION && status.noticeVersion !== G4_NOTICE_VERSION)) return null;
+    return 'import';
+  }
+
+  function openPhotoOfferDialog(expectedUser, provider, trigger){
+    if (busy || hasOpenDialog() || owner !== expectedUser) return;
+    if (!termsAccepted(expectedUser)){
+      if (trigger) setState(errorText('terms_required'));
+      return;
+    }
+    var action = offerAction(provider);
+    if (!action){
+      if (trigger) setState(errorText('request_failed'));
+      return;
+    }
+    var facebook = provider === 'facebook';
+    var noticeVersion = facebook ? status.facebook.noticeVersion : status.noticeVersion;
+    var revision = status.consentRevision;
+    var dialog = node('photoOfferDialog');
+    var declineBtn = node('photoOfferDecline');
+    var acceptBtn = node('photoOfferAccept');
+    var closeBtn = node('photoOfferClose');
+    var errorNode = node('photoOfferError');
+    var progress = node('photoOfferProgress');
+    if (!dialog || typeof dialog.showModal !== 'function' || !declineBtn || !acceptBtn || !closeBtn){
+      if (trigger) setState(errorText('request_failed'));
+      return;
+    }
+
+    if (facebook){
+      setLabel('photoOfferTitle', 'facebookPhotoOfferTitle', 'Use your Facebook photo?');
+      setLabel('photoOfferText', 'facebookPhotoConsentF1',
+        'I agree to use my Facebook photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.');
+    } else {
+      setLabel('photoOfferTitle', 'googlePhotoOfferTitle', 'Use your Google photo?');
+      if (noticeVersion === G4_NOTICE_VERSION){
+        setLabel('photoOfferText', 'googlePhotoConsentG4',
+          'I agree to use my Google photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.');
+      } else {
+        setLabel('photoOfferText', 'googlePhotoConsent',
+          'I agree that Arcade Hub copies my current Google profile photo once and shows it as my avatar to signed-in players. Our copy stays in private Storage; access links expire after 60 seconds. Anyone with a valid link can view or save the image. This is voluntary and I can withdraw at any time; copies already saved by others cannot be recalled.');
+      }
+    }
+    setLabel('photoOfferDecline', trigger ? 'cancel' : 'facebookPhotoOfferDecline', trigger ? 'Cancel' : 'No thanks');
+    function resetAcceptLabel(){
+      if (action === 'upgrade-consent') setLabel('photoOfferAccept', 'googlePhotoUpgrade', 'Confirm use of my photo');
+      else setLabel('photoOfferAccept', 'photoOfferAccept', 'Use my photo');
+    }
+    resetAcceptLabel();
     if (errorNode){ errorNode.textContent = ''; errorNode.hidden = true; }
 
-    var previousFocus = document.activeElement;
+    var previousFocus = trigger || document.activeElement;
     var settled = false;
     var submitting = false;
     offerOpen = true;
@@ -675,6 +733,9 @@
       closeBtn.disabled = submitting;
       acceptBtn.disabled = submitting;
       if (typeof acceptBtn.setAttribute === 'function') acceptBtn.setAttribute('aria-busy', submitting ? 'true' : 'false');
+      if (submitting) setLabel('photoOfferAccept', 'arcadeAvatarSaving', 'Saving…');
+      else resetAcceptLabel();
+      if (progress) progress.textContent = submitting ? acceptBtn.textContent : '';
     }
 
     function cleanup(restoreFocus){
@@ -693,17 +754,25 @@
       setOfferBusy(false);
       if (dialog.open) dialog.close();
       if (restoreFocus){
-        try { if (previousFocus && previousFocus.isConnected) previousFocus.focus(); } catch (_err){}
+        // A successful import replaces the manual trigger with the photo status.
+        var target = previousFocus;
+        if (trigger && (trigger.hidden || (trigger.closest && trigger.closest('[hidden]')))){
+          var reconnect = node('googlePhotoReconnect');
+          target = reconnect && !reconnect.hidden ? reconnect : node('googlePhotoState');
+        }
+        try { if (target && target.isConnected) target.focus(); } catch (_err){}
       }
     }
 
     function dismiss(event){
+      // A queued close event can belong to the previous opening of this dialog.
+      if (event && event.type === 'close' && dialog.open) return;
       if (submitting){
         if (event && event.cancelable) event.preventDefault();
         return;
       }
       if (event && event.cancelable) event.preventDefault();
-      markOfferAnswered(expectedUser);
+      if (facebook) markOfferAnswered(expectedUser);
       cleanup(true);
     }
 
@@ -724,18 +793,29 @@
     }
 
     async function accept(){
-      if (submitting || busy || owner !== expectedUser) return;
-      markOfferAnswered(expectedUser);
+      if (settled || submitting || busy || owner !== expectedUser) return;
+      var ready = termsAccepted(expectedUser);
+      // Do not approve a different notice or a newer consent while the dialog is open.
+      if (!ready || offerAction(provider) !== action || status.consentRevision !== revision ||
+          (facebook ? status.facebook.noticeVersion : status.noticeVersion) !== noticeVersion){
+        if (errorNode){
+          errorNode.textContent = errorText(ready ? 'request_failed' : 'terms_required');
+          errorNode.hidden = false;
+        }
+        return;
+      }
+      if (facebook) markOfferAnswered(expectedUser);
       if (errorNode){ errorNode.textContent = ''; errorNode.hidden = true; }
       setOfferBusy(true);
-      var outcome = await run('import', { provider: 'facebook' });
+      var outcome = await run(action, { provider: provider, onImported: function(){ cleanup(true); } });
       if (settled) return;
       if (owner !== expectedUser){
         submitting = false;
         cleanup(false);
         return;
       }
-      if (outcome && outcome.ok){
+      // A missing Google proof exposes the existing reconnect action in the panel.
+      if (outcome && (outcome.ok || outcome.code === 'google_proof_required' || outcome.code === 'google_proof_invalid')){
         submitting = false;
         cleanup(true);
         return;
@@ -757,27 +837,31 @@
     closeBtn.addEventListener('click', dismiss);
     acceptBtn.addEventListener('click', accept);
     window.addEventListener('popstate', dismiss);
-    try { dialog.showModal(); declineBtn.focus(); } catch (_err){ cleanup(false); }
+    try {
+      dialog.showModal();
+      (trigger ? closeBtn : declineBtn).focus();
+    } catch (_err){
+      cleanup(false);
+      if (trigger) setState(errorText('request_failed'));
+    }
   }
 
   async function maybeOfferFacebookPhoto(){
     var expectedUser = owner;
     var expectedGeneration = generation;
-    if (!expectedUser || isApk() || busy || reading || resolvingOwner) return;
-    if (!status || !statusResolved || status.importEnabled === false) return;
-    if (!facebookOfferAvailable(status)) return;
-    if (status.consent || status.copyStored || status.photoInUse) return;
+    if (!expectedUser || busy || reading || resolvingOwner) return;
+    if (!canImportFacebookPhoto() || status.consent) return;
     if (hasAnsweredOffer(expectedUser)) return;
     if (!termsAccepted(expectedUser) || hasOpenDialog()) return;
-    var dialog = node('facebookPhotoOfferDialog');
+    var dialog = node('photoOfferDialog');
     if (!dialog || typeof dialog.showModal !== 'function') return;
     var session = await currentSession().catch(function(){ return null; });
     if (owner !== expectedUser || generation !== expectedGeneration) return;
     noteSessionToken(session, expectedUser);
     // Set only for this account's own session.
-    if (sessionTokenProvider !== 'facebook') return;
+    if (!session || !session.user || session.user.id !== expectedUser || !canImportFacebookPhoto() || status.consent) return;
     if (busy || reading || !termsAccepted(expectedUser) || hasOpenDialog() || hasAnsweredOffer(expectedUser)) return;
-    openFacebookOfferDialog(expectedUser);
+    openPhotoOfferDialog(expectedUser, 'facebook');
   }
 
   async function requestImport(){
@@ -788,13 +872,7 @@
     var provider = activeProvider(status);
     var retryAfterInvalidProof = lastError === 'google_proof_invalid' || lastError === 'facebook_proof_invalid';
     lastError = null;
-    var granted = !!(status.consent && status.consent.decision === 'granted');
-    var stored = status.copyStored === true;
-    var upgrade = provider === 'google' && granted && stored && status.importEnabled !== false
-      && status.noticeVersion === G4_NOTICE_VERSION
-      && ['2026-11-17-g2', '2026-11-21-g3'].indexOf(status.consent.noticeVersion) !== -1
-      && Number.isInteger(status.consentRevision);
-    if (upgrade) {
+    if (canUpgradeGooglePhoto(status)) {
       await run('upgrade-consent');
       return getStatus();
     }
@@ -802,22 +880,11 @@
     if (!current()) return getStatus();
     noteSessionToken(session, expectedUser);
     if (provider === 'facebook') {
-      if (!retryAfterInvalidProof && sessionTokenFor(session, 'facebook')) {
+      if (auth0FacebookPhoto(status) || (!retryAfterInvalidProof && sessionTokenFor(session, 'facebook'))) {
         await run('import', { provider: 'facebook' });
         return getStatus();
       }
       render(status, true);
-      var fbAuth = window.SupabaseAuth;
-      if (fbAuth && typeof fbAuth.signInWithFacebook === 'function') {
-        try {
-          await fbAuth.signInWithFacebook();
-        } catch (_err){
-          lastError = 'facebook_failed';
-          setState(errorText(lastError));
-          document.dispatchEvent(new CustomEvent('profile:photo-status'));
-        }
-        return getStatus();
-      }
       lastError = 'facebook_proof_required';
       setState(errorText(lastError));
       document.dispatchEvent(new CustomEvent('profile:photo-status'));
@@ -928,16 +995,13 @@
   }
 
   function wire(){
-    var consent = node('googlePhotoConsent');
-    if (consent) consent.addEventListener('change', function(){
-      var importButton = node('googlePhotoImport');
-      if (importButton) importButton.disabled = !consent.checked || busy;
+    var facebookOpen = node('facebookPhotoOpen');
+    if (facebookOpen) facebookOpen.addEventListener('click', function(){
+      openPhotoOfferDialog(owner, 'facebook', facebookOpen);
     });
     var importButton = node('googlePhotoImport');
     if (importButton) importButton.addEventListener('click', function(){
-      var box = node('googlePhotoConsent');
-      if (!box || !box.checked) return;
-      run(importButton.dataset && importButton.dataset.action === 'upgrade-consent' ? 'upgrade-consent' : 'import');
+      openPhotoOfferDialog(owner, 'google', importButton);
     });
     var withdraw = node('googlePhotoWithdraw');
     if (withdraw) withdraw.addEventListener('click', async function(){
@@ -950,15 +1014,14 @@
     var reconnect = node('googlePhotoReconnect');
     if (reconnect) reconnect.addEventListener('click', function(){
       var provider = activeProvider(status);
-      if (provider === 'facebook') {
-        var fbAuth = window.SupabaseAuth;
-        if (!fbAuth || typeof fbAuth.signInWithFacebook !== 'function') return;
-        fbAuth.signInWithFacebook().catch(function(){ setState(errorText('facebook_failed')); });
-        return;
-      }
+      if (provider === 'facebook') return;
       if (isNativeGoogle()) {
+        var expectedUser = owner, expectedGeneration = generation;
         obtainNativeProof().then(function(nativeProof){
-          if (nativeProof) run('import', { provider: 'google', proof: nativeProof });
+          if (nativeProof && owner === expectedUser && generation === expectedGeneration &&
+              offerAction('google') === 'import' && termsAccepted(owner)){
+            run('import', { provider: 'google', proof: nativeProof });
+          }
         });
         return;
       }
