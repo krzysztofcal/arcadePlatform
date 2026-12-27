@@ -8,12 +8,17 @@ function sameNumMap(a, b, keys) {
   return Object.keys(a).length === keys.length && keys.every((k) => hasOwn(a, k) && a[k] === b[k]);
 }
 
+/** a number, or a number written as text; anything else counts as missing and can never throw */
+function num(v) { return typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN; }
+/** only plain values, so that nothing nested is shared with the payload */
+function plainFields(o) { return Object.fromEntries(Object.entries(o).filter(([, v]) => v === null || ['string', 'number', 'boolean'].includes(typeof v))); }
+
 function cloneProfile(p) {
   if (!isObj(p)) return null;
   const out = {};
   if (typeof p.handle === 'string') out.handle = p.handle;
   if (typeof p.displayName === 'string') out.displayName = p.displayName;
-  if (isObj(p.avatar)) out.avatar = { ...p.avatar };
+  if (isObj(p.avatar)) out.avatar = plainFields(p.avatar);
   if (typeof p.supporterBadge === 'string') out.supporterBadge = p.supporterBadge;
   return out;
 }
@@ -95,16 +100,16 @@ function normalizeView(payload) {
 
   for (const s of seats) {
     const u = s.userId;
-    const st = Number(rawStacks[u]);
+    const st = num(rawStacks[u]);
     stacks[u] = Number.isFinite(st) && st >= 0 ? st : 0;
     if (hasOwn(rawBets, u) && s.status !== 'WAITING_NEXT_HAND' && s.status !== 'OUT_OF_CHIPS') dealtIn.add(u);
     if (s.status === 'FOLDED') folded.push(u);
-    const b = phase !== 'SETTLED' && hasOwn(rawBets, u) ? Number(rawBets[u]) : 0;
+    const b = phase !== 'SETTLED' && hasOwn(rawBets, u) ? num(rawBets[u]) : 0;
     bets[u] = Number.isFinite(b) && b >= 0 ? b : 0;
     sumBets += bets[u];
   }
 
-  const rawPot = Number(pub.pot?.total);
+  const rawPot = num(pub.pot?.total);
   const potTotal = Number.isFinite(rawPot) && rawPot >= 0 ? rawPot : 0;
   const pot = !handId || phase === 'SETTLED' ? 0 : potTotal - sumBets;
   const button = (dealerSeatNo !== null ? seats.find((s) => s.seatNo === dealerSeatNo)?.userId : null) ?? null;
@@ -130,10 +135,10 @@ function normalizeView(payload) {
     const reason = typeof sd.reason === 'string' ? sd.reason : null;
     showdown = {
       handId: typeof sd.handId === 'string' ? sd.handId : null, reason,
-      potAwardedTotal: Number.isFinite(Number(sd.potAwardedTotal)) ? Number(sd.potAwardedTotal) : 0,
+      potAwardedTotal: Number.isFinite(num(sd.potAwardedTotal)) ? num(sd.potAwardedTotal) : 0,
       winners: Array.isArray(sd.winners) ? sd.winners.filter((u) => typeof u === 'string') : [],
       potsAwarded: Array.isArray(sd.potsAwarded) ? sd.potsAwarded.filter(isObj).map((p) => ({
-        amount: Number.isFinite(Number(p.amount)) ? Number(p.amount) : 0,
+        amount: Number.isFinite(num(p.amount)) ? num(p.amount) : 0,
         winners: Array.isArray(p.winners) ? p.winners.filter((u) => typeof u === 'string') : [],
         eligibleUserIds: Array.isArray(p.eligibleUserIds) ? p.eligibleUserIds.filter((u) => typeof u === 'string') : []
       })) : []
@@ -157,8 +162,8 @@ function normalizeView(payload) {
     handSettlement = {
       handId: typeof hs.handId === 'string' ? hs.handId : null,
       settledAt: typeof hs.settledAt === 'string' ? hs.settledAt : null,
-      payouts: isObj(hs.payouts) ? { ...hs.payouts } : hs.payouts,
-      ...(isObj(hs.uncalledReturn) ? { uncalledReturn: { ...hs.uncalledReturn } } : {})
+      payouts: isObj(hs.payouts) ? plainFields(hs.payouts) : null,
+      ...(isObj(hs.uncalledReturn) ? { uncalledReturn: plainFields(hs.uncalledReturn) } : {})
     };
   }
 
@@ -419,6 +424,8 @@ function buildSameHandEvents(prev, next, pres, bestHand) {
     return events;
   }
 
+  // somebody has already acted on the new street: a view is missing
+  if (Object.keys(next.lastActions).length > 0) return null;
   const expectedBoardLen = prev.board.length + (next.phase === 'FLOP' ? 3 : 1);
   if (next.phase !== NEXT_STREET[prev.phase] || !closable() || !next.turn.userId || next.potTotal !== postPot
     || next.board.length !== expectedBoardLen || !sameArray(prev.board, next.board.slice(0, prev.board.length))) return null;

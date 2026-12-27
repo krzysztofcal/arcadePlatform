@@ -596,16 +596,17 @@ test('A & C: 2,000 hands complete stream through real engine & snapshot with zer
     poisonChecked: 0
   };
 
-  // Parallel poisoned feed on sampled frames
-  const cleanFeed = createLiveFeed({ settlement: settlementHook, bestHand: bestHandHook });
   const poisonFeed = createLiveFeed({ settlement: settlementHook, bestHand: bestHandHook });
 
   for (let i = 0; i < stream.length; i += 1) {
-    const { hand, payload, handSeats } = stream[i];
+    const { hand, payload, handSeats, meta } = stream[i];
     const frozen = deepFreeze(JSON.parse(JSON.stringify(payload)));
     const events = feed.push(frozen);
     assertNoHiddenCardLeak(events, payload, `A hand=${hand} idx=${i}`);
     assertCardsAndOrder(events, payload, handSeats, `A hand=${hand} idx=${i}`);
+    // every frame shows exactly the move the engine accepted, by the player who was on turn
+    assert.deepEqual(events.filter((e) => e.type === 'action').map((e) => [e.who, e.action]),
+      meta.action ? [[stream[i - 1].payload.public.turn.userId, meta.action]] : [], `A hand=${hand} idx=${i}: move`);
     ref.applyAll(events);
     assertSceneMatchesSnapshot(ref.scene, payload, `A hand=${hand} idx=${i}`);
 
@@ -624,7 +625,7 @@ test('A & C: 2,000 hands complete stream through real engine & snapshot with zer
       }
     }
 
-    // Check poisoned extra fields equivalence on every frame (and deepFreeze)
+    // Extra fields must not change the events of any frame; the whole view is compared on a sample
     const poisoned = JSON.parse(JSON.stringify(payload));
     poisoned.holeCardsByUserId = { bot_1: ['AS', 'KS'], viewer: ['2C', '3D'] };
     poisoned.deck = ['4C', '5C', '6C'];
@@ -637,16 +638,9 @@ test('A & C: 2,000 hands complete stream through real engine & snapshot with zer
       poisoned.private.deck = ['9C', 'TC'];
       poisoned.private.handSeed = 'poison-priv';
     }
-    if (i % 19 === 0 || i < 40) {
-      const cEvs = cleanFeed.push(deepFreeze(JSON.parse(JSON.stringify(payload))));
-      const pEvs = poisonFeed.push(deepFreeze(poisoned));
-      assert.deepEqual(pEvs, cEvs, `Poison altered events at idx=${i}`);
-      assert.deepEqual(poisonFeed.view(), cleanFeed.view(), `Poison altered view at idx=${i}`);
-      feedStats.poisonChecked += 1;
-    } else {
-      cleanFeed.push(payload);
-      poisonFeed.push(poisoned);
-    }
+    assert.equal(JSON.stringify(poisonFeed.push(deepFreeze(poisoned))), JSON.stringify(events), `Poison altered events at idx=${i}`);
+    feedStats.poisonChecked += 1;
+    if (i % 19 === 0) assert.deepEqual(poisonFeed.view(), feed.view(), `Poison altered view at idx=${i}`);
   }
 
   assert.equal(feedStats.syncs, 1, 'Expected exactly one initial sync across 2,000 hands');
@@ -793,6 +787,14 @@ test('D: explicit edge cases (two folds -> sync, check closing street, raise vs 
     assert.equal(evs[0].amount, 0);
     assert.equal(evs[1].street, 'TURN');
     assert.deepEqual(evs[1].cards, ['4C']);
+
+    // the same, but the first check on the new street has already happened: a view is missing
+    const late = createLiveFeed({ settlement: settlementHook, bestHand: bestHandHook });
+    late.push(start);
+    const acted = JSON.parse(JSON.stringify(closed));
+    acted.public.turn.userId = 'u3';
+    acted.public.lastBettingRoundActionByUserId = { u2: 'check' };
+    assert.deepEqual(late.push(acted).map((e) => [e.type, e.why]), [['sync', 'gap']]);
   }
 
   // 3. BET vs RAISE vs all-in CALL (does not exceed highest bet) vs all-in RAISE (exceeds highest bet)
@@ -896,6 +898,14 @@ test('D: explicit edge cases (two folds -> sync, check closing street, raise vs 
       assert.deepEqual(feed.push(bad), []);
       assert.equal(feed.view(), null);
     }
+    const odd = createLiveFeed({ settlement: settlementHook });
+    const bad = { toString: null };
+    const oddPayload = basePayload({ public: { stacks: { u1: bad }, betThisRoundByUserId: { u1: bad }, pot: { total: bad },
+      seats: [{ userId: 'u1', seatNo: 1, status: 'ACTIVE', profile: { avatar: { type: 'default', extra: { a: 1 } } } }],
+      showdown: { potAwardedTotal: bad, potsAwarded: [{ amount: bad }] }, handSettlement: { payouts: { u1: bad }, uncalledReturn: { amount: bad } } } });
+    assert.equal(odd.push(oddPayload)[0].type, 'sync');
+    assert.deepEqual(odd.view().seats[0].profile, { avatar: { type: 'default' } });
+
     const initEvs = feed.push(basePayload());
     assert.equal(initEvs[0].why, 'first');
     initEvs[0].view.stacks.u1 = 9999;
