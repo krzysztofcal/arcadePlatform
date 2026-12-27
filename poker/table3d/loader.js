@@ -11,6 +11,7 @@
   var HOLD_TIMEOUT_MS = 2500;
   var NOTICE_TIMEOUT_MS = 5000;
   var PRELOAD_CONCURRENCY = 6;
+  var PRELOAD_STALL_MS = 30000; // no file finished for this long: the download hangs
   var FAILURE_REASONS = { fail: true, exception: true, timeout: true, webglcontextlost: true, script_error: true };
 
   var cachedWebgl2 = null;
@@ -21,6 +22,7 @@
   var tableMounted = false;
   var currentEligible = false;
   var autoAttempted = false;
+  var askedByUrl = false;
   var sessionFailed = false;
   var userChose2d = false;
   var menuButton = null;
@@ -175,6 +177,10 @@
     var onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
     var signal = opts.signal || null;
     if (signal && signal.aborted) return Promise.reject(createAbortError());
+    // Own controller: a failed or hanging file also stops the others.
+    var stopper = typeof AbortController === 'function' ? new AbortController() : null;
+    var stopSignal = stopper ? stopper.signal : signal;
+    var stallTimer = null;
 
     function reportProgress(ratio){
       if (!onProgress) return;
@@ -188,6 +194,7 @@
         settled = true;
         cleanupAbort();
         reject(err);
+        if (stopper) stopper.abort();
       }
       function finishSuccess(){
         if (settled) return;
@@ -198,7 +205,12 @@
       function onAbort(){
         finishError(createAbortError());
       }
+      function watchStall(){
+        clearTimeout(stallTimer);
+        stallTimer = setTimeout(function(){ finishError(new Error('preload_stalled')); }, PRELOAD_STALL_MS);
+      }
       function cleanupAbort(){
+        clearTimeout(stallTimer);
         if (signal && typeof signal.removeEventListener === 'function'){
           signal.removeEventListener('abort', onAbort);
         }
@@ -213,7 +225,8 @@
         return;
       }
 
-      fetchFn(FILES_URL, signal ? { signal: signal } : undefined).then(function(res){
+      watchStall();
+      fetchFn(FILES_URL, stopSignal ? { signal: stopSignal } : undefined).then(function(res){
         if (!res || !res.ok) throw new Error('files_manifest_http_' + (res && res.status ? res.status : 'error'));
         return res.json();
       }).then(function(manifest){
@@ -268,9 +281,10 @@
           if (signal && signal.aborted) return Promise.reject(createAbortError());
           if (nextIndex >= items.length) return Promise.resolve();
           var item = items[nextIndex++];
-          return fetchAsset(BASE_URL + item.path, signal).then(function(){
+          return fetchAsset(BASE_URL + item.path, stopSignal).then(function(){
             if (settled) return;
             if (signal && signal.aborted) throw createAbortError();
+            watchStall();
             loaded += useCountFallback ? 1 : item.bytes;
             reportProgress(loaded / denom);
             return runWorker();
@@ -646,7 +660,7 @@
           var phase = extractPhase(payload);
           var wasSettled = session.prevPhase === 'SETTLED';
           if (phase) session.prevPhase = phase;
-          if (phase === 'SETTLED' && !wasSettled) startHold(session);
+          if (phase === 'SETTLED' && !wasSettled && session.ready && !(f && f.initial)) startHold(session);
           try {
             if (scene && typeof scene.frame === 'function') scene.frame(f);
           } catch (err){
@@ -671,7 +685,9 @@
       };
 
       if (window.__PokerV2 && typeof window.__PokerV2.attachTableView === 'function'){
-        session.detach = window.__PokerV2.attachTableView(view);
+        var detach = window.__PokerV2.attachTableView(view); // may call leave() before it returns
+        if (session.closed) detach();
+        else session.detach = detach;
       }
     }).catch(function(err){
       if (session.closed || activeSession !== session) return;
@@ -717,7 +733,12 @@
     currentEligible = Boolean(eligible);
     if (!tableMounted) mountTable();
     updateMenuButton();
-    if (currentEligible && !activeSession && !autoAttempted && !sessionFailed && !userChose2d && available() && readViewChoice() === '3d'){
+    if (!currentEligible && activeSession){
+      autoAttempted = false;
+      leave('not_eligible');
+      return;
+    }
+    if (currentEligible && !activeSession && !autoAttempted && !sessionFailed && !userChose2d && available() && (askedByUrl || readViewChoice() === '3d')){
       autoAttempted = true;
       enter3d();
     }
@@ -734,10 +755,11 @@
     updateMenuButton();
 
     var params = getSearchParams();
-    if (params && params.get('view') === '3d' && available() && !sessionFailed){
-      autoAttempted = true;
-      enter3d();
-    }
+    var asked = params && params.get('tableId') ? params.get('view') : null;
+    if (asked === '2d') userChose2d = true;
+    askedByUrl = asked === '3d';
+    // The scene opens when the table confirms the player's seat among bots; the script can load before.
+    if (askedByUrl && available()) loadSceneScript().catch(function(){});
   }
 
   window.PokerTable3D = {

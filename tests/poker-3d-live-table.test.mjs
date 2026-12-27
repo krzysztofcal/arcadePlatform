@@ -89,6 +89,7 @@ async function run(stream, { seed, gap = () => 3, spoil = (list) => list, hide =
   for (const [i, f] of views.entries()) {
     const h = hide(i);
     if (h !== null) table.visible(!h);
+    if (h === false) table.jump(); // asked again while the first jump is still waiting
     table.frame(f);
     for (let left = gap(rng, f); left > 0; left -= 0.1) {
       now += 0.1;

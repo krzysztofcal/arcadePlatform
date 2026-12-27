@@ -1075,6 +1075,7 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     poker3dPreparing: { en: 'LOADING…', pl: 'POBIERANIE…' },
     poker3dNormalView: { en: 'Normal view', pl: 'Zwykły widok' },
     poker3dDownloading: { en: 'Downloading 3D table… {percent}%', pl: 'Pobieranie stołu 3D… {percent}%' },
+    poker3dChoiceChanged: { en: 'Your choice has changed. Tap PLAY again.', pl: 'Wybór się zmienił. Naciśnij GRAJ jeszcze raz.' },
     poker3dPreloadFailed: { en: 'Could not download 3D table. Try again or use Normal view.', pl: 'Nie udało się pobrać stołu 3D. Spróbuj ponownie lub użyj zwykłego widoku.' },
     pokerMenu3dView: { en: '3D view', pl: 'Widok 3D' },
     pokerMenuNormalView: { en: 'Normal view', pl: 'Zwykły widok' },

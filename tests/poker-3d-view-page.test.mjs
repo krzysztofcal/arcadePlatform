@@ -583,6 +583,7 @@ test('loader: leave on fail, timeout, lost context, other human, tournament; hol
       }
     }
   });
+  hFail.sandbox.window.PokerTable3D._syncTable(true);
   await new Promise((r) => setImmediate(r));
   sceneOpts.onReady();
   assert.equal(hFail.elements.pokerTableScreen.classList.contains('poker-view-3d'), true);
@@ -605,6 +606,7 @@ test('loader: leave on fail, timeout, lost context, other human, tournament; hol
       }
     }
   });
+  hTimeout.sandbox.window.PokerTable3D._syncTable(true);
   await new Promise((r) => setImmediate(r));
   hTimeout.advanceTimers(30000);
   assert.equal(timeoutClosed, 1);
@@ -621,6 +623,7 @@ test('loader: leave on fail, timeout, lost context, other human, tournament; hol
       }
     }
   });
+  hLost.sandbox.window.PokerTable3D._syncTable(true);
   await new Promise((r) => setImmediate(r));
   const canvas = hLost.elements.pokerSceneViewport.children.find((c) => c.id === 'pokerTable3dCanvas');
   canvas.dispatchEvent({ type: 'webglcontextlost' });
@@ -645,6 +648,7 @@ test('loader: leave on fail, timeout, lost context, other human, tournament; hol
       }
     }
   });
+  hFlow.sandbox.window.PokerTable3D._syncTable(true);
   await new Promise((r) => setImmediate(r));
   const view = hFlow.getAttachedView();
   view.frame({ payload: makeSnapshotPayload(), initial: true });
@@ -691,6 +695,7 @@ test('loader: leave on fail, timeout, lost context, other human, tournament; hol
       }
     }
   });
+  hTourney.sandbox.window.PokerTable3D._syncTable(true);
   await new Promise((r) => setImmediate(r));
   hTourney.getAttachedView().frame({ payload: makeSnapshotPayload({ tournament: { tournamentId: 'sng-1' } }), initial: true });
   assert.equal(tourneyClosed, 1);
@@ -847,6 +852,7 @@ test('lobby: tile hidden by default in HTML; preload gates quick-seat, failure b
   await new Promise((r) => setImmediate(r));
   assert.equal(h.fetchRequests.filter((r) => String(r.url).includes('poker-quick-seat')).length, 0, 'no quick-seat request on preload failure');
   assert.equal(h.elements.poker3dPlay.disabled, false);
+  assert.equal(h.elements.poker3dNormalFallback.hidden, false, 'the normal view stays on offer after a failure');
 
   // Successful preload: no quick-seat before preload resolves, double-click safe, exactly one after success with view=3d.
   preloadMode = 'manual';
@@ -866,7 +872,21 @@ test('lobby: tile hidden by default in HTML; preload gates quick-seat, failure b
   assert.equal(url.searchParams.get('tableId'), 'bot-t1');
   assert.equal(url.searchParams.get('view'), '3d');
 
-  // Normal view fallback cancels preload and runs quick-seat without view=3d.
+  // Another buy-in chosen during the download: nothing starts with a buy-in the player did not confirm.
+  let finishChanged;
+  const hChanged = createLobby3dHarness({ signedIn: true, pokerTable3d: { available: () => true, preload: () => new Promise((resolve) => { finishChanged = resolve; }) } });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  hChanged.elements.poker3dPlay.click();
+  await new Promise((r) => setImmediate(r));
+  hChanged.elements.pokerSingleQuickTiers.children.find((c) => c.dataset.buyIn === '500').click();
+  finishChanged();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(hChanged.fetchRequests.filter((r) => String(r.url).includes('poker-quick-seat')).length, 0);
+  assert.equal(hChanged.elements.poker3dPlay.disabled, false);
+
+  // Normal view fallback cancels preload and runs quick-seat with view=2d, which wins over a remembered 3D choice.
   const normalCalls = [];
   let capturedSignal = null;
   const hNorm = createLobby3dHarness({
@@ -889,7 +909,7 @@ test('lobby: tile hidden by default in HTML; preload gates quick-seat, failure b
   await new Promise((r) => setImmediate(r));
   const normUrl = new URL(hNorm.sandbox.window.location.href, 'https://preview.test');
   assert.equal(normUrl.searchParams.get('tableId'), 'bot-t1');
-  assert.equal(normUrl.searchParams.has('view'), false);
+  assert.equal(normUrl.searchParams.get('view'), '2d');
 
   // Leaving page aborts preload without buying a seat.
   let leaveSignal = null;

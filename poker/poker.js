@@ -650,8 +650,8 @@
     if (opts.guest === true){
       query.push('guest=1');
     }
-    if (opts.view === '3d'){
-      query.push('view=3d');
+    if (opts.view === '3d' || opts.view === '2d'){
+      query.push('view=' + opts.view);
     }
     return path + (query.length ? ('?' + query.join('&')) : '');
   }
@@ -2982,8 +2982,8 @@
           poker3dPlayBtn.setAttribute('aria-busy', String(busy3d));
         }
         if (poker3dNormalFallbackBtn){
-          poker3dNormalFallbackBtn.hidden = !preload3dInFlight;
-          poker3dNormalFallbackBtn.disabled = !preload3dInFlight || singlePlayInFlight;
+          poker3dNormalFallbackBtn.hidden = !preload3dPendingNormal;
+          poker3dNormalFallbackBtn.disabled = !preload3dPendingNormal || singlePlayInFlight;
         }
         if (poker3dStatus){
           if (preload3dInFlight){
@@ -3589,7 +3589,7 @@
 
     function openRecommendedTable(data, buyIn, createdAt, options){
       // Only a one-use reference travels in the URL. Never persist an access token.
-      var view = options && options.view === '3d' ? '3d' : undefined;
+      var view = options && options.view;
       var network = window.PokerLobbyNetwork;
       cancelLobbyJoin();
       if (network && network.onOffline === cancelLobbyJoin && !network.offline &&
@@ -3800,7 +3800,7 @@
         }, isCurrent);
         if (!lobbyAuthenticated || !isCurrent()) return;
         if (data && data.ok === true && data.tableId === targetTableId){
-          navigateToPokerTable(targetTableId, { resumeOnly: true, view: opts.view === '3d' ? '3d' : undefined });
+          navigateToPokerTable(targetTableId, { resumeOnly: true, view: opts.view });
           return;
         }
         setError(errorEl, t('pokerErrNoTableId', 'Table created but no ID returned'));
@@ -3839,7 +3839,8 @@
       }
     }
 
-    async function startPoker3dAction(on3d, onNormal){
+    // The download takes a while: what the player chose before must still be chosen after it.
+    async function startPoker3dAction(readChoice, on3d, onNormal){
       if (preload3dInFlight || singlePlayInFlight || !canShowPoker3dTile()) return;
       var api = window.PokerTable3D;
       if (!api || typeof api.preload !== 'function'){
@@ -3851,7 +3852,13 @@
       preload3dError = '';
       preload3dProgress = 0;
       preload3dAction = null;
-      preload3dPendingNormal = onNormal;
+      var choice = JSON.stringify(readChoice());
+      var ifUnchanged = function(action){
+        if (JSON.stringify(readChoice()) === choice) return action();
+        preload3dError = t('poker3dChoiceChanged', 'Your choice has changed. Tap PLAY again.');
+        renderSingleTiers();
+      };
+      preload3dPendingNormal = function(){ return ifUnchanged(onNormal); };
       var controller = typeof AbortController === 'function'
         ? new AbortController()
         : { signal: { aborted: false }, abort: function(){ this.aborted = true; } };
@@ -3880,15 +3887,15 @@
           return;
         }
         renderSingleTiers();
-        await on3d();
+        await ifUnchanged(on3d);
       } catch (err){
         if (preload3dController !== controller) return;
         preload3dController = null;
         preload3dInFlight = false;
         var action = preload3dAction;
         preload3dAction = null;
-        preload3dPendingNormal = null;
         if ((controller.signal && controller.signal.aborted) || action === 'normal'){
+          preload3dPendingNormal = null;
           renderSingleTiers();
           return;
         }
@@ -3991,21 +3998,24 @@
     bindPlay(poker3dResumeBtn, function(){ return singleResumeTableId(poker3dResumeSelect); }, function(){
       var tableIdToResume = singleResumeTableId(poker3dResumeSelect);
       startPoker3dAction(
+        function(){ return singleResumeTableId(poker3dResumeSelect); },
         function(){ return resumeSinglePlayer({ tableId: tableIdToResume, view: '3d' }); },
-        function(){ return resumeSinglePlayer({ tableId: tableIdToResume }); }
+        function(){ return resumeSinglePlayer({ tableId: tableIdToResume, view: '2d' }); }
       );
     });
-    bindPlay(poker3dPlayBtn, function(){
+    var poker3dPlayChoice = function(){
       return [singlePlayRequestId, singlePlayRequestId ? singlePlayRequestBuyIn : selectedSingleBuyIn];
-    }, function(){
+    };
+    bindPlay(poker3dPlayBtn, poker3dPlayChoice, function(){
       startPoker3dAction(
+        poker3dPlayChoice,
         function(){ return playVsBots({ view: '3d' }); },
-        function(){ return playVsBots(); }
+        function(){ return playVsBots({ view: '2d' }); }
       );
     });
     if (poker3dNormalFallbackBtn){
       poker3dNormalFallbackBtn.addEventListener('click', function(){
-        if (!preload3dInFlight) return;
+        if (!preload3dPendingNormal || singlePlayInFlight) return;
         var fallback = preload3dPendingNormal;
         preload3dAction = 'normal';
         preload3dPendingNormal = null;

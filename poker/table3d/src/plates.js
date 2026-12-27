@@ -53,7 +53,8 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera } = {}) {
     if (cards) act(p, '');
     changed(p);
   };
-  const clean = () => { for (const c of CHAIRS) { act(all[c], ''); reveal(c, null, null); all[c].box.classList.remove('is-folded', 'is-winner'); } };
+  const wipe = (c) => { act(all[c], ''); reveal(c, null, null); all[c].box.classList.remove('is-folded', 'is-winner'); };
+  const clean = () => CHAIRS.forEach(wipe);
   const fold = (id) => all[id].box.classList.add('is-folded');
 
   return {
@@ -63,6 +64,7 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera } = {}) {
     people(at, seat) {
       for (const c of CHAIRS) {
         const p = all[c], s = at[c] ? seat(at[c]) : null;
+        if (p.user !== (at[c] || null)) { wipe(c); p.box.classList.remove('is-turn'); p.track.hidden = p.dealer.hidden = true; } // nothing of the player before
         p.user = at[c] || null;
         text(p.name, c === 'you' ? words.you : s?.name || '');
         show(p);

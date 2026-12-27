@@ -250,11 +250,14 @@ let rooms = null;
 let shine = null;
 let foyer = null; // loads whoever comes next and forgets those who have left
 let stopped = false;
+/** closed while files were on their way: nothing may be built any more */
+const wanted = () => { if (stopped) throw new Error('The table was closed'); };
 /** who: chair -> person, with the croupier. next(skip) names whoever could come later; without it nobody comes or goes. look: { table, room } */
 async function start(who, { next = null, look = null, breathe = null } = {}) {
   manager.itemStart('scene');
   const gltf = new GLTFLoader(manager);
   const cfg = await (await fetch(asset('scene.json'))).json();
+  wanted();
   const [env, room, cake, ...crew] = await Promise.all([
     new HDRLoader(manager).loadAsync(asset('env.hdr')),
     gltf.loadAsync(asset('scene.glb')),
@@ -262,6 +265,7 @@ async function start(who, { next = null, look = null, breathe = null } = {}) {
     ...[...new Set(['marek', ...Object.values(who)])].filter(Boolean).map((n) => loadPerson(gltf, n)) // your own body is Marek's
   ]);
   const hands = Object.fromEntries(await Promise.all(HAND_FILES.map(async (f) => { const [m, data] = await Promise.all([gltf.loadAsync(asset('hands/' + f + '.gltf')), fetch(asset('hands/' + f + '.json')).then((r) => r.json())]); return [f, { data, copy: () => clone(m.scene) }]; })));
+  wanted();
   env.mapping = THREE.EquirectangularReflectionMapping;
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromEquirectangular(env).texture;
@@ -289,9 +293,11 @@ async function start(who, { next = null, look = null, breathe = null } = {}) {
   themes = new Themes(table3d);
   rooms = new Rooms(scene, [...table3d.room, ...glows], brass, rim, (file) => new THREE.TextureLoader().loadAsync(asset(file)).then((t) => { t.colorSpace = THREE.SRGBColorSpace; return t; }));
   if (look) { themes.use(look.table); await rooms.use(look.room); }
+  wanted();
   shine = new Shine(scene);
 
   people = await seatEverybody(scene, Object.fromEntries(crew.map((m) => [m.name, m])), hands, who, breathe);
+  wanted();
   chips = new Chips(tex);
   scene.add(chips);
   gifts = new Gifts(scene, { tex, cake: cake.scene });
@@ -302,7 +308,9 @@ async function start(who, { next = null, look = null, breathe = null } = {}) {
   director.shine = shine;
   manager.itemEnd('scene');
   await allLoaded;
+  wanted();
   if (breathe) await renderer.compileAsync(scene, camera); else renderer.compile(scene, camera);
+  wanted();
   if (!next) return;
   for (const [id] of CREW) if (!who[id]) director.chairs[id].put(0.14, 0.22);
   foyer = new Foyer({ load: (g) => prepare(g, hands), free: dismiss, next });
@@ -314,13 +322,17 @@ async function start(who, { next = null, look = null, breathe = null } = {}) {
 const loader = new GLTFLoader();
 const pause = () => new Promise((done) => { setTimeout(done, 40); });
 async function prepare(name, hands) {
-  const model = await loadPerson(loader, name), steps = makePerson(scene, 'guest', model, hands, 0, 3, 0);
+  wanted();
+  const model = await loadPerson(loader, name);
+  wanted();
+  const steps = makePerson(scene, 'guest', model, hands, 0, 3, 0);
   let made = null;
-  while (!made) { await pause(); const s = steps.next(); if (s.done) made = s.value; }
+  while (!made) { await pause(); wanted(); const s = steps.next(); if (s.done) made = s.value; }
   made.place.visible = false;
   director.cast[name] = made;
   await renderer.compileAsync(made.place, camera, scene);
-  for (const t of made.pictures) { await pause(); renderer.initTexture(t); }
+  for (const t of made.pictures) { await pause(); wanted(); renderer.initTexture(t); }
+  wanted();
   crowd.push(made);
 }
 function dismiss(name) {

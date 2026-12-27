@@ -866,7 +866,7 @@ html.xmas-edition #pokerTableScreen .poker-scene .poker-table-shell::after{anima
 #pokerTableScreen.poker-view-3d #pokerHeroCards .poker-card--dealing{visibility:visible;}
 #pokerTableScreen.poker-view-3d{--table3d-low:max(14px,env(safe-area-inset-bottom));}
 @media (orientation:landscape){#pokerTableScreen.poker-view-3d{--table3d-low:calc(max(8px,env(safe-area-inset-bottom)) + 78px);}}
-#pokerTableScreen.poker-view-3d--hold .poker-celebration{visibility:hidden!important;}
-#pokerTableScreen.poker-view-3d--hold .poker-room-event,#pokerTableScreen.poker-view-3d--hold .poker-room-status{visibility:hidden!important;}
-#pokerTableScreen.poker-view-3d--hold .poker-settlement-summary,#pokerTableScreen.poker-view-3d--hold .poker-seat-settlement-badge{visibility:hidden!important;}
-#pokerTableScreen.poker-view-3d--hold .poker-card--made-hand{outline:none;box-shadow:0 7px 14px rgba(0,0,0,0.32);}
+#pokerTableScreen.poker-view-3d.poker-view-3d--hold .poker-celebration{visibility:hidden!important;}
+#pokerTableScreen.poker-view-3d.poker-view-3d--hold .poker-room-event,#pokerTableScreen.poker-view-3d.poker-view-3d--hold .poker-room-status{visibility:hidden!important;}
+#pokerTableScreen.poker-view-3d.poker-view-3d--hold .poker-settlement-summary,#pokerTableScreen.poker-view-3d.poker-view-3d--hold .poker-seat-settlement-badge{visibility:hidden!important;}
+#pokerTableScreen.poker-view-3d.poker-view-3d--hold .poker-card--made-hand{outline:none;box-shadow:0 7px 14px rgba(0,0,0,0.32);}

@@ -2,7 +2,7 @@ import { createLiveFeed } from './live-feed.mjs';
 
 const CHAIRS = ['you', 'p1', 'p2', 'p3', 'p4', 'p5'];
 const WOMEN = new Set(['grandma', 'red', 'nadia', 'wiera']);
-const TOO_LATE = 12, HURRY_YOU = 1.5, CALM_AT_MOST = 12; // seconds
+const TOO_LATE = 12, HURRY_YOU = 1.5, CALM_AT_MOST = 20; // seconds
 
 /** cards of the page ("10H", "Th") in the way the scene writes them ("TH") */
 export const card = (c) => String(c).toUpperCase().replace(/^10/, 'T');
@@ -86,7 +86,8 @@ export class LiveTable {
       this.hurry += dt;
       // a movement that has just ended may start the next one: it has to be quiet twice
       this.quiet = this.o.stage.busy() ? 0 : this.quiet + 1;
-      if (this.quiet > 1 || this.hurry > CALM_AT_MOST) this.calmed();
+      if (this.quiet > 1) this.calmed();
+      else if (this.hurry > CALM_AT_MOST) this.fail(new Error('The scene does not come to rest')); // a jump under a running movement would show a wrong table
       return;
     }
     this.o.stage.director.lag = this.waited();
@@ -169,6 +170,7 @@ export class LiveTable {
       try {
         if (item.e.type === 'sync') { await this.calm; if (this.closed) break; this.sync(); } else await Promise.race([this.play(item.e), this.calm]);
         if (item.e.type === 'end') this.failures = 0;
+        if (this.hurry === null) this.rest(); // nobody keeps waiting for the old promise
       } catch (error) {
         this.failures += 1;
         this.o.onTrouble?.(error);
@@ -185,11 +187,12 @@ export class LiveTable {
 
   /** forget what is waiting; as soon as nothing moves any more, show the table as it is */
   jump() {
-    if (this.closed || !this.opened) return;
+    if (this.closed || !this.opened || this.hurry !== null) return; // one jump at a time; it shows the newest view
     this.queue.length = 0;
     this.queue.push({ e: { type: 'sync' }, at: this.now(), frame: -1 });
     this.o.stage.yourTurn = false;
-    if (this.hurry === null) { this.hurry = 0; this.quiet = 0; }
+    this.hurry = 0;
+    this.quiet = 0;
     this.run();
   }
 
