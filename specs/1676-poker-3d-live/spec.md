@@ -1,6 +1,6 @@
 # 3D view of the live poker table
 
-**Issue** [#1676](https://github.com/krzysztofcal/arcadePlatform/issues/1676) · **Prototype** Draft PR [#1673](https://github.com/krzysztofcal/arcadePlatform/pull/1673) · **Created** 2026-12-27 · **Status** plan accepted 2026-12-27, GO for stage 1 · [Plan](plan.md)
+**Issue** [#1676](https://github.com/krzysztofcal/arcadePlatform/issues/1676) · **Prototype** Draft PR [#1673](https://github.com/krzysztofcal/arcadePlatform/pull/1673) · **Created** 2026-12-27 · **Status** plan accepted 2026-12-27, stage 1 accepted, GO for stage 2 · [Plan](plan.md)
 
 The OWNER asked on 2026-12-27 for a plan to connect the 3D table to the real game, on Stage only. Issue #1676 still describes an offline mode with Offline Chips and lists online opponents as out of scope. This spec changes that direction. Later the same day the OWNER decided: website first, no Android for now, a tile "Poker 3D" in the lobby, games against bots first.
 

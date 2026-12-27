@@ -6,7 +6,7 @@
 
 The live table page keeps doing everything it does today. The 3D scene becomes a second way to draw it. `poker/poker-v2.js` stays the owner of connection, account, chips and commands and hands a read-only view to the scene. A new adapter turns the difference between two views into the events that the prototype already plays (`hand`, `blind`, `deal`, `action`, `street`, `showdown`, `award`, …).
 
-**Decided by the OWNER on 2026-12-27:** website first, no Android for now. The way in is a new tile "Poker 3D" in the poker lobby. It opens the same games on the same server with the same account and CH; it starts with games against bots. GO given for stage 1 only.
+**Decided by the OWNER on 2026-12-27:** website first, no Android for now. The way in is a new tile "Poker 3D" in the poker lobby. It opens the same games on the same server with the same account and CH; it starts with games against bots. GO given for stage 1 (accepted the same day) and stage 2.
 
 Stages 1–3 need no server change, no SQL and no merge. They run in a Draft PR on its Deploy Preview, which uses the Stage database and the Preview game server.
 
@@ -42,7 +42,7 @@ Every move, also of a bot, is saved and broadcast on its own (`onBotStepPersiste
 | `blind` | `committedByUserId` in the first view of the hand |
 | `deal` | `private.holeCards` for the player, card backs for the others |
 | `turn` | `turn.userId`, `startedAt`, `deadlineAt` |
-| `action` with chips | growth of `committedByUserId` (whole hand; the amounts per round go back to 0 when a round closes) |
+| `action` with chips | the player's stack before and after (at the last move of a hand without the payout and the uncalled return). `committedByUserId` is empty in the server's views, and the amounts per round go back to 0 when a round closes |
 | `action` check or fold | the player on turn acted without new chips: `turn.userId`, `turn.startedAt` or the phase changed in the same hand. `FOLDED` in the seat status decides. This includes heads-up, where the big blind checks and is first again on the flop, and the last move of a hand, after which nobody is on turn |
 | `street` | board grew by 3, 1 or 1 cards, or by several streets at once after an all-in |
 | `showdown` | `showdown.revealedShowdownParticipants`; hand names from `evaluateViewerBestHand` |
@@ -90,7 +90,7 @@ Each stage ends with something the OWNER can see. Implementation by Antigravity 
 - [x] A `live` pace with the targets above: `src/live.js` on top of `director.js`, `?tempo=live` in the prototype. `src/pace.js` keeps the times of the server, so the prototype shows how far the picture is behind.
 - [x] Catch-up order (no looks at the cards, then movements that are not drawn) and `jump()` to a full state.
 - **Accept:** measured lengths meet the targets; the OWNER says on the phone that the movements still look natural. If they do not, stop here and rethink before anything is connected.
-- **Measured 2026-12-27** (game time, software rendering, one run with 65 bot moves): median 0 s late, 95% at most 0.8 s, two moves more than 2 s; three other runs 0.3 to 1.4 s for 95%. New hand with blinds and dealing 3.6 s for five and 4.1 s for six players, actions 1.2 to 1.7 s, flop 1.8 s, showdown and payout 5 to 6 s, all-in before the flop about 8 s. The chips moved by hands equalled the engine after every hand. Still over the target: dealing, and the end of a hand, after which the first move of the next hand can be 3 to 4 s late. **Open:** the judgement of the OWNER on a phone.
+- **Measured 2026-12-27** (game time, software rendering, one run with 65 bot moves): median 0 s late, 95% at most 0.8 s, two moves more than 2 s; three other runs 0.3 to 1.4 s for 95%. New hand with blinds and dealing 3.6 s for five and 4.1 s for six players, actions 1.2 to 1.7 s, flop 1.8 s, showdown and payout 5 to 6 s, all-in before the flop about 8 s. The chips moved by hands equalled the engine after every hand. Still over the target: dealing, and the end of a hand, after which the first move of the next hand can be 3 to 4 s late. **Accepted by the OWNER on 2026-12-27** ("Tempo jest ok").
 
 ### Stage 2 · Adapter
 - [ ] `live-feed.mjs`: view → events, or `sync` when views are missing, out of order, or marked `initial`.
