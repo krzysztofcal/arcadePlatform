@@ -1,6 +1,6 @@
 import { buildBootstrappedPokerState, buildNextHandStateFromSettled } from '../../../ws-server/poker/engine/poker-engine.mjs';
 import { applyAction, needsBlindRunout, runOutBlinds } from '../../../ws-server/poker/shared/poker-action-reducer.mjs';
-import { computeSharedLegalActions, toCardCodes } from '../../../ws-server/poker/shared/poker-primitives.mjs';
+import { computeProjectedLegalActions, computeSharedLegalActions, toCardCodes } from '../../../ws-server/poker/shared/poker-primitives.mjs';
 import { chooseBotActionProfiled, enrichBotLegalActions, clampRandom } from '../../../ws-server/poker/shared/poker-bot-strategy.mjs';
 import { prepareSeed } from '../../../poker/offline/browser-crypto.mjs';
 import { Visits, GUESTS } from './visits.js';
@@ -121,13 +121,19 @@ function computeBotThinkMs(state, who, random) {
   return Math.round(lo + ((duelMs - 900) / (2600 - 900)) * (hi - lo));
 }
 
-function normalizeLegal(state) {
-  if (!state || state.phase === 'SETTLED' || state.turnUserId !== 'you') {
-    return { canFold: false, canCheck: false, call: 0, minRaise: null, maxRaise: null, raiseKind: null, allIn: null };
-  }
-  const info = computeSharedLegalActions({ statePublic: state, userId: 'you' });
-  const actions = Array.isArray(info.actions) ? info.actions : [];
-  const stack = Math.max(0, Number(state.stacks?.you ?? 0));
+const EMPTY_LEGAL = {
+  canFold: false,
+  canCheck: false,
+  call: 0,
+  minRaise: null,
+  maxRaise: null,
+  raiseKind: null,
+  allIn: null
+};
+
+function formatLegal(info, stack) {
+  const actions = Array.isArray(info?.actions) ? info.actions : [];
+  if (actions.length === 0) return { ...EMPTY_LEGAL };
   const canFold = actions.includes('FOLD');
   const canCheck = actions.includes('CHECK');
   const call = actions.includes('CALL') ? Math.min(stack, Math.max(0, Number(info.toCall ?? 0))) : 0;
@@ -154,6 +160,31 @@ function normalizeLegal(state) {
     };
   }
   return { canFold, canCheck, call, minRaise: null, maxRaise: null, raiseKind: null, allIn: null };
+}
+
+function publicStateFor(state) {
+  return {
+    ...state,
+    holeCardsByUserId: undefined,
+    deck: undefined,
+    handSeed: undefined
+  };
+}
+
+function normalizeLegal(state) {
+  if (!state || state.phase === 'SETTLED' || state.turnUserId !== 'you') {
+    return { ...EMPTY_LEGAL };
+  }
+  const info = computeSharedLegalActions({ statePublic: publicStateFor(state), userId: 'you' });
+  return formatLegal(info, Math.max(0, Number(state.stacks?.you ?? 0)));
+}
+
+function normalizeAhead(state) {
+  if (!state || state.phase === 'SETTLED' || state.turnUserId === 'you' || state.waitingForNextHandByUserId?.you) {
+    return { ...EMPTY_LEGAL };
+  }
+  const info = computeProjectedLegalActions({ statePublic: publicStateFor(state), userId: 'you' });
+  return formatLegal(info, Math.max(0, Number(state.stacks?.you ?? 0)));
 }
 
 function computePotShares(amount, winners) {
@@ -506,6 +537,10 @@ export function createTable({
 
     legal() {
       return normalizeLegal(state);
+    },
+
+    ahead() {
+      return normalizeAhead(state);
     }
   };
 }

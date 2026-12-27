@@ -1,0 +1,469 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createTable } from './src/table.js';
+import { GUESTS } from './src/visits.js';
+import { evaluateBestHand } from '../../ws-server/poker/shared/settlement/poker-eval.mjs';
+import { toCardCodes } from '../../ws-server/poker/shared/poker-primitives.mjs';
+import {
+  Ahead,
+  AutoNext,
+  AUTO_NEXT_SECONDS,
+  DEFAULT_SETTINGS,
+  History,
+  HISTORY_MAX,
+  POKER_HANDS,
+  SETTINGS_KEY,
+  bestOf,
+  loadSettings,
+  saveSettings
+} from './src/comfort.js';
+
+const SEATS = ['you', 'p1', 'p2', 'p3', 'p4', 'p5'];
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makeUuid(rng) {
+  let n = 0;
+  return () => `comfort-${++n}-${Math.floor(rng() * 1e9).toString(16)}`;
+}
+
+// 0. Pure module checks & Poker hands list
+const comfortSource = fs.readFileSync(new URL('./src/comfort.js', import.meta.url), 'utf8');
+assert.equal(/\b(document|window|three)\b/.test(comfortSource), false, 'comfort.js must not reference DOM, window, or three');
+assert.equal(POKER_HANDS.length, 10);
+assert.deepEqual(POKER_HANDS.map((h) => h.key), [
+  'ROYAL_FLUSH',
+  'STRAIGHT_FLUSH',
+  'QUADS',
+  'FULL_HOUSE',
+  'FLUSH',
+  'STRAIGHT',
+  'TRIPS',
+  'TWO_PAIR',
+  'PAIR',
+  'HIGH_CARD'
+]);
+for (const item of POKER_HANDS) {
+  assert.ok(item.pl.name && item.pl.desc);
+  assert.ok(item.en.name && item.en.desc);
+  assert.equal(item.cards.length, 5);
+}
+
+// 1. bestOf against known hands (2, 5, 6, 7 cards)
+assert.deepEqual(bestOf(['AS', 'AH'], []), { name: 'PAIR', cards: ['AS', 'AH'] });
+assert.deepEqual(bestOf(['7C', 'KD'], []), { name: 'HIGH_CARD', cards: ['KD'] });
+assert.deepEqual(bestOf(['AS', '7C'], []), { name: 'HIGH_CARD', cards: ['AS'] });
+
+assert.deepEqual(
+  bestOf(['AS', 'KS'], ['QS', 'JS', 'TS', '2D', '3C']),
+  { name: 'ROYAL_FLUSH', cards: ['AS', 'KS', 'QS', 'JS', 'TS'] }
+);
+assert.deepEqual(
+  bestOf(['9D', '8D'], ['7D', '6D', '5D', 'AC', 'KH']),
+  { name: 'STRAIGHT_FLUSH', cards: ['9D', '8D', '7D', '6D', '5D'] }
+);
+assert.deepEqual(
+  bestOf(['AS', '2S'], ['3S', '4S', '5S', 'KD']),
+  { name: 'STRAIGHT_FLUSH', cards: ['5S', '4S', '3S', '2S', 'AS'] }
+);
+assert.deepEqual(
+  bestOf(['AC', 'AD'], ['AH', 'AS', '9S', '2C', '3D']),
+  { name: 'QUADS', cards: ['AC', 'AD', 'AH', 'AS'] }
+);
+assert.deepEqual(
+  bestOf(['QS', 'QH'], ['QD', 'JC', 'JH', '2S', '2D']),
+  { name: 'FULL_HOUSE', cards: ['QD', 'QH', 'QS', 'JC', 'JH'] }
+);
+assert.deepEqual(
+  bestOf(['AD', 'JD'], ['9D', '7D', '2D', '4D', 'KC']),
+  { name: 'FLUSH', cards: ['AD', 'JD', '9D', '7D', '4D'] }
+);
+assert.deepEqual(
+  bestOf(['9S', '8D'], ['7H', '6C', '5S']),
+  { name: 'STRAIGHT', cards: ['9S', '8D', '7H', '6C', '5S'] }
+);
+assert.deepEqual(
+  bestOf(['9S', '9H'], ['9D', 'KC', '2D', '7C']),
+  { name: 'TRIPS', cards: ['9D', '9H', '9S'] }
+);
+assert.deepEqual(
+  bestOf(['AS', 'AD'], ['QC', 'QH', '4S', '4D', '2C']),
+  { name: 'TWO_PAIR', cards: ['AD', 'AS', 'QC', 'QH'] }
+);
+assert.deepEqual(
+  bestOf(['9D', '9S'], ['JH', '7C', '2D', '4H', 'KS']),
+  { name: 'PAIR', cards: ['9D', '9S'] }
+);
+assert.deepEqual(
+  bestOf(['AS', '3D'], ['KD', '9H', '6C', '2S', '4C']),
+  { name: 'HIGH_CARD', cards: ['AS'] }
+);
+
+// Cross-check bestOf against evaluateBestHand for random 5/6/7-card hands
+{
+  const rng = mulberry32(0xb3570f);
+  const suits = ['S', 'H', 'D', 'C'];
+  const ranks = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+  const deck = [];
+  for (const s of suits) for (const r of ranks) deck.push({ r, s });
+
+  for (let i = 0; i < 200; i += 1) {
+    const copy = deck.slice();
+    for (let j = copy.length - 1; j > 0; j -= 1) {
+      const k = Math.floor(rng() * (j + 1));
+      [copy[j], copy[k]] = [copy[k], copy[j]];
+    }
+    const boardLen = [3, 4, 5][i % 3];
+    const hole = toCardCodes(copy.slice(0, 2));
+    const board = toCardCodes(copy.slice(2, 2 + boardLen));
+    const res = bestOf(hole, board);
+    const rawEval = evaluateBestHand(copy.slice(0, 2 + boardLen));
+    const expectedName = rawEval.name === 'STRAIGHT_FLUSH' && rawEval.ranks[0] === 14 ? 'ROYAL_FLUSH' : rawEval.name;
+    assert.equal(res.name, expectedName);
+    const best5Codes = new Set(toCardCodes(rawEval.best5));
+    for (const c of res.cards) assert.ok(best5Codes.has(c));
+  }
+}
+
+// 2. Ahead unit rules
+{
+  const a = new Ahead();
+  const checkLegal = { canFold: true, canCheck: true, call: 0, minRaise: 2, maxRaise: 500, raiseKind: 'BET', allIn: 500 };
+  const call2Legal = { canFold: true, canCheck: false, call: 2, minRaise: 4, maxRaise: 500, raiseKind: 'RAISE', allIn: 500 };
+  const call10Legal = { canFold: true, canCheck: false, call: 10, minRaise: 18, maxRaise: 500, raiseKind: 'RAISE', allIn: 500 };
+  const callOnlyLegal = { canFold: true, canCheck: false, call: 500, minRaise: null, maxRaise: null, raiseKind: null, allIn: null };
+
+  // Toggle on and off
+  assert.equal(a.choose('call', checkLegal), true);
+  assert.equal(a.slot, 'call');
+  assert.equal(a.choose('call', checkLegal), false);
+  assert.equal(a.slot, null);
+
+  // Check dropped when call > 0
+  assert.equal(a.choose('call', checkLegal), true);
+  assert.deepEqual(a.sync(checkLegal), { active: true, cancelled: false, slot: 'call' });
+  assert.deepEqual(a.sync(call2Legal), { active: false, cancelled: true, slot: null });
+
+  // Call N dropped when N changes
+  assert.equal(a.choose('call', call2Legal), true);
+  assert.deepEqual(a.sync(call2Legal), { active: true, cancelled: false, slot: 'call' });
+  assert.deepEqual(a.sync(call10Legal), { active: false, cancelled: true, slot: null });
+
+  // Call N executes once when unchanged
+  assert.equal(a.choose('call', call2Legal), true);
+  assert.deepEqual(a.take(call2Legal), { action: { type: 'CALL' }, cancelled: false });
+  assert.deepEqual(a.take(call2Legal), { action: null, cancelled: false });
+
+  // Fold becomes Check when checking is free
+  assert.equal(a.choose('fold', call2Legal), true);
+  assert.deepEqual(a.take(checkLegal), { action: { type: 'CHECK' }, cancelled: false });
+
+  // Fold stays Fold when call > 0
+  assert.equal(a.choose('fold', call2Legal), true);
+  assert.deepEqual(a.take(call10Legal), { action: { type: 'FOLD' }, cancelled: false });
+
+  // All-in stays while legal, drops when illegal
+  assert.equal(a.choose('allIn', checkLegal), true);
+  assert.deepEqual(a.sync(call2Legal), { active: true, cancelled: false, slot: 'allIn' });
+  assert.deepEqual(a.sync(callOnlyLegal), { active: false, cancelled: true, slot: null });
+  assert.equal(a.choose('allIn', callOnlyLegal), false);
+
+  assert.equal(a.choose('allIn', call2Legal), true);
+  assert.deepEqual(a.take(call10Legal), { action: { type: 'RAISE', amount: 500 }, cancelled: false });
+}
+
+// 3. Ahead + History played against real createTable for 1,200 hands
+{
+  const rng = mulberry32(0xc03f07);
+  let nowMs = 1766571000000;
+  let fakeClockMs = 1766571000000;
+  const ahead = new Ahead();
+  const history = new History({ now: () => (fakeClockMs += 60000) });
+
+  let expectedTotalChips = 0;
+  let currentSeated = null;
+  let youFolded = false;
+  let youAllIn = false;
+  let pendingTakeAction = null;
+  let expectedStartYou = 0;
+  let expectedEndYou = 0;
+  let currentHandRefund = 0;
+  let currentHandPot = 0;
+  let currentHandBoard = [];
+  let currentHandShowdown = false;
+  let currentHandHole = [];
+  let currentHandNames = {};
+
+  const stats = {
+    hands: 0,
+    chosen: 0,
+    syncedDrop: 0,
+    takenPlayed: 0,
+    takenDropped: 0,
+    foldToCheck: 0,
+    sidePots: 0,
+    folds: 0
+  };
+
+  function sumSix(obj) {
+    let t = 0;
+    for (const id of SEATS) t += obj[id];
+    return t;
+  }
+
+  let table = null;
+  table = createTable({
+    random: rng,
+    uuid: makeUuid(rng),
+    now: () => { nowMs += 100; return nowMs; },
+    emit: async (ev) => {
+      history.on(ev);
+      if (ev.type === 'seats') {
+        currentSeated = { ...ev.seated };
+        expectedTotalChips = 500 * (1 + Object.values(currentSeated).filter(Boolean).length);
+      } else if (ev.type === 'leave') {
+        currentSeated[ev.who] = null;
+        expectedTotalChips -= ev.amount;
+        assert.equal(sumSix(ev.stacks), expectedTotalChips);
+      } else if (ev.type === 'join') {
+        currentSeated[ev.who] = ev.guest;
+        expectedTotalChips += ev.amount;
+        assert.equal(sumSix(ev.stacks), expectedTotalChips);
+      } else if (ev.type === 'rebuy') {
+        expectedTotalChips += ev.amount;
+        assert.equal(sumSix(ev.stacks), expectedTotalChips);
+      } else if (ev.type === 'hand') {
+        ahead.clear();
+        pendingTakeAction = null;
+        youFolded = false;
+        youAllIn = Number(ev.stacks?.you ?? 0) <= 0;
+        expectedStartYou = ev.stacks.you;
+        currentHandRefund = 0;
+        currentHandPot = 0;
+        currentHandBoard = [];
+        currentHandShowdown = false;
+        currentHandHole = [];
+        currentHandNames = { you: 'you' };
+        for (const id of ['p1', 'p2', 'p3', 'p4', 'p5']) {
+          const g = currentSeated[id];
+          currentHandNames[id] = g ? GUESTS[g].name : id;
+        }
+      } else if (ev.type === 'blind') {
+        if (ev.who === 'you' && ev.stacks.you <= 0) {
+          youAllIn = true;
+          ahead.clear();
+        }
+      } else if (ev.type === 'deal') {
+        currentHandHole = ev.you.slice();
+      } else if (ev.type === 'action') {
+        if (ev.who === 'you') {
+          if (ev.action === 'FOLD') youFolded = true;
+          if (ev.stacks.you <= 0) youAllIn = true;
+          if (youFolded || youAllIn) ahead.clear();
+        }
+        const a = table.ahead();
+        const hasAny = Boolean(a.canFold || a.canCheck || a.call > 0 || (a.raiseKind && a.allIn != null));
+        if (!youFolded && !youAllIn) {
+          if (hasAny) {
+            const syncRes = ahead.sync(a);
+            if (syncRes.cancelled) stats.syncedDrop += 1;
+          }
+        } else {
+          assert.equal(hasAny, false);
+        }
+      } else if (ev.type === 'street') {
+        currentHandBoard = ev.board.slice();
+        const a = table.ahead();
+        const hasAny = Boolean(a.canFold || a.canCheck || a.call > 0 || (a.raiseKind && a.allIn != null));
+        if (!youFolded && !youAllIn && hasAny) {
+          const syncRes = ahead.sync(a);
+          if (syncRes.cancelled) stats.syncedDrop += 1;
+        }
+      } else if (ev.type === 'showdown') {
+        currentHandShowdown = true;
+      } else if (ev.type === 'refund') {
+        currentHandRefund += ev.amount;
+      } else if (ev.type === 'award') {
+        currentHandPot = ev.pots.reduce((s, p) => s + p.amount, 0);
+        if (ev.pots.length > 1) stats.sidePots += 1;
+        assert.equal(sumSix(ev.stacks), expectedTotalChips);
+      } else if (ev.type === 'turn') {
+        const a = table.ahead();
+        if (ev.who === 'you') {
+          assert.equal(a.canFold, false);
+          assert.equal(a.canCheck, false);
+          assert.equal(a.call, 0);
+          assert.equal(a.allIn, null);
+          const wasMode = ahead.mode;
+          const res = ahead.take(ev.legal);
+          assert.equal(ahead.slot, null, 'Ahead must clear on take');
+          assert.deepEqual(ahead.take(ev.legal), { action: null, cancelled: false }, 'Ahead must never fire twice');
+          if (res.cancelled) {
+            assert.equal(res.action, null);
+            stats.takenDropped += 1;
+          } else if (res.action) {
+            if (wasMode === 'FOLD' && res.action.type === 'CHECK') stats.foldToCheck += 1;
+            pendingTakeAction = res.action;
+            stats.takenPlayed += 1;
+          }
+        } else if (!youFolded && !youAllIn) {
+          const syncRes = ahead.sync(a);
+          if (syncRes.cancelled) stats.syncedDrop += 1;
+          // Choose a pre-action while bots act (and occasionally switch or toggle off)
+          const roll = rng();
+          if (ahead.slot === null) {
+            if (roll < 0.75) {
+              const slots = ['fold', 'call', 'allIn'];
+              const slot = slots[Math.floor(rng() * slots.length)];
+              if (ahead.choose(slot, a)) stats.chosen += 1;
+            }
+          } else if (roll < 0.15) {
+            ahead.choose(ahead.slot, a); // toggle off
+          } else if (roll < 0.25) {
+            const slots = ['fold', 'call', 'allIn'];
+            const slot = slots[Math.floor(rng() * slots.length)];
+            if (ahead.choose(slot, a)) stats.chosen += 1;
+          }
+        }
+      } else if (ev.type === 'end') {
+        ahead.clear();
+        expectedEndYou = ev.stacks.you;
+        assert.equal(sumSix(ev.stacks), expectedTotalChips);
+        if (!currentHandShowdown) stats.folds += 1;
+      }
+    }
+  });
+
+  const TOTAL_HANDS = 1200;
+  for (let h = 1; h <= TOTAL_HANDS; h += 1) {
+    if (h === 1) assert.equal(await table.start(), true);
+    else assert.equal(await table.next(), true);
+
+    while (table.legal().canFold || table.legal().canCheck || table.legal().call > 0 || table.legal().raiseKind !== null) {
+      const legal = table.legal();
+      let action;
+      if (pendingTakeAction) {
+        action = pendingTakeAction;
+        pendingTakeAction = null;
+      } else {
+        const opts = [];
+        if (legal.canFold) opts.push({ type: 'FOLD' });
+        if (legal.canCheck) opts.push({ type: 'CHECK' });
+        if (legal.call > 0) opts.push({ type: 'CALL' });
+        if (legal.raiseKind && legal.minRaise != null && legal.maxRaise != null) {
+          opts.push({ type: legal.raiseKind, amount: legal.minRaise });
+          if (rng() < 0.25) opts.push({ type: legal.raiseKind, amount: legal.maxRaise });
+        }
+        action = opts[Math.floor(rng() * opts.length)];
+      }
+      assert.equal(await table.act(action), true, `Action rejected at hand #${h}: ${JSON.stringify(action)}`);
+    }
+
+    assert.equal(ahead.slot, null);
+    stats.hands += 1;
+
+    // Verify newest History entry matches this hand exactly
+    const entries = history.entries;
+    assert.ok(entries.length >= 1 && entries.length <= HISTORY_MAX);
+    const newest = entries[0];
+    assert.equal(newest.handNo, h);
+    assert.equal(newest.pot, currentHandPot);
+    assert.deepEqual(newest.board, currentHandBoard);
+    assert.deepEqual(newest.hole, currentHandHole);
+    assert.equal(newest.yourResult, expectedEndYou - expectedStartYou);
+    assert.equal(newest.showdown, currentHandShowdown);
+    for (const w of newest.winners) {
+      assert.equal(w.name, currentHandNames[w.who]);
+      if (currentHandShowdown) assert.ok(typeof w.handName === 'string' && w.handName.length > 0);
+      else assert.equal(w.handName, null);
+    }
+  }
+
+  assert.equal(history.entries.length, HISTORY_MAX);
+  assert.ok(history.entries[0].handNo > history.entries[1].handNo, 'History must be newest first');
+  assert.ok(stats.chosen > 100, JSON.stringify(stats));
+  assert.ok(stats.takenPlayed > 100, JSON.stringify(stats));
+  assert.ok(stats.syncedDrop > 0, JSON.stringify(stats));
+  assert.ok(stats.foldToCheck > 0, JSON.stringify(stats));
+  assert.ok(stats.sidePots > 0, JSON.stringify(stats));
+  assert.ok(stats.folds > 0, JSON.stringify(stats));
+
+  // Explicit History test: refund excluded from pot & guest name preserved after chair swap
+  const h = new History({ now: () => 42 });
+  h.on({ type: 'seats', seated: { p1: 'grandma', p2: 'student', p3: 'marek', p4: 'red', p5: null } });
+  h.on({ type: 'hand', handNo: 1, stacks: { you: 500, p1: 500, p2: 500, p3: 500, p4: 500, p5: 0 } });
+  h.on({ type: 'deal', you: ['AS', 'KH'] });
+  h.on({ type: 'blind', pot: 3 });
+  h.on({ type: 'action', pot: 120 });
+  h.on({ type: 'refund', who: 'p1', amount: 40 });
+  h.on({ type: 'award', pots: [{ amount: 80, winners: ['p1'], shares: { p1: 80 } }], winners: ['p1'], amounts: { p1: 80 } });
+  h.on({ type: 'end', handNo: 1, stacks: { you: 460, p1: 580, p2: 500, p3: 500, p4: 500, p5: 0 } });
+
+  // Chair p1 changes from Halina (grandma) to Omar (omar) before hand 2
+  h.on({ type: 'leave', who: 'p1', guest: 'grandma', reason: 'time', amount: 580 });
+  h.on({ type: 'join', who: 'p1', guest: 'omar', amount: 500 });
+  h.on({ type: 'hand', handNo: 2, stacks: { you: 460, p1: 500, p2: 500, p3: 500, p4: 500, p5: 0 } });
+  h.on({ type: 'deal', you: ['2C', '7D'] });
+  h.on({ type: 'street', street: 'FLOP', board: ['AS', 'AD', 'AC'], pot: 20 });
+  h.on({ type: 'street', street: 'TURN', board: ['AS', 'AD', 'AC', 'KS'], pot: 20 });
+  h.on({ type: 'street', street: 'RIVER', board: ['AS', 'AD', 'AC', 'KS', '2D'], pot: 20 });
+  h.on({ type: 'showdown', best: { p1: { name: 'FULL_HOUSE' }, you: { name: 'QUADS' } } });
+  h.on({ type: 'award', pots: [{ amount: 20, winners: ['you'], shares: { you: 20 } }], winners: ['you'], amounts: { you: 20 } });
+  h.on({ type: 'end', handNo: 2, stacks: { you: 470, p1: 490, p2: 500, p3: 500, p4: 500, p5: 0 } });
+
+  const list = h.entries;
+  assert.equal(list.length, 2);
+  assert.equal(list[0].handNo, 2);
+  assert.equal(list[0].yourResult, 10);
+  assert.equal(list[0].winners[0].handName, 'QUADS');
+  assert.equal(list[1].handNo, 1);
+  assert.equal(list[1].pot, 80, 'Refund 40 must not be part of pot 80');
+  assert.equal(list[1].showdown, false);
+  assert.equal(list[1].yourResult, -40);
+  assert.equal(list[1].winners[0].name, 'Halina', 'Hand 1 winner name must stay Halina after p1 changed to Omar');
+
+  // 4. Settings storage (single key, safe without storage or when throwing)
+  assert.deepEqual(loadSettings(null), DEFAULT_SETTINGS);
+  const brokenStorage = {
+    getItem() { throw new Error('denied'); },
+    setItem() { throw new Error('denied'); }
+  };
+  assert.deepEqual(loadSettings(brokenStorage), DEFAULT_SETTINGS);
+  assert.deepEqual(saveSettings({ autoNext: false, bubbles: true, botReactions: false }, brokenStorage), {
+    autoNext: false,
+    bubbles: true,
+    botReactions: false
+  });
+
+  const mem = new Map();
+  const mockStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, String(v))
+  };
+  saveSettings({ autoNext: false, bubbles: false, botReactions: true }, mockStorage);
+  assert.deepEqual([...mem.keys()], [SETTINGS_KEY]);
+  assert.deepEqual(loadSettings(mockStorage), { autoNext: false, bubbles: false, botReactions: true });
+
+  // 5. AutoNext countdown
+  const an = new AutoNext();
+  assert.equal(an.armed, false);
+  an.start();
+  assert.equal(an.armed, true);
+  assert.equal(an.secondsLeft, AUTO_NEXT_SECONDS);
+  assert.deepEqual(an.tick(1.2, { enabled: true, paused: true }), { armed: true, sec: 4, trigger: false });
+  assert.deepEqual(an.tick(1.2, { enabled: true, paused: false }), { armed: true, sec: 3, trigger: false });
+  assert.deepEqual(an.tick(2.0, { enabled: false, paused: false }), { armed: true, sec: 3, trigger: false });
+  assert.deepEqual(an.tick(2.8, { enabled: true, paused: false }), { armed: false, sec: 0, trigger: true });
+  assert.deepEqual(an.tick(1.0, { enabled: true, paused: false }), { armed: false, sec: 0, trigger: false });
+
+  process.stdout.write(`comfort.check.mjs PASSED: ${JSON.stringify(stats)}\n`);
+}
