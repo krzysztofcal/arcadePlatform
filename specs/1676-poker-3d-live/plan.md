@@ -25,15 +25,15 @@ Every move, also of a bot, is saved and broadcast on its own (`onBotStepPersiste
 | Scene event | Source in the view |
 |---|---|
 | `hand`, button | new `handId`, `dealerSeatNo` |
-| who is dealt in | keys of `betThisRoundByUserId` |
+| who is dealt in | keys of `betThisRoundByUserId` (every dealt-in player stays in it, also with 0), without seats that are `WAITING_NEXT_HAND` or `OUT_OF_CHIPS`; the same rule as `getOpponentHeldCardCount` |
 | `blind` | `committedByUserId` in the first view of the hand |
 | `deal` | `private.holeCards` for the player, card backs for the others |
 | `turn` | `turn.userId`, `startedAt`, `deadlineAt` |
-| `action` with chips | growth of `committedByUserId` (whole hand; the per-round map is cleared when a round closes) |
-| `action` check or fold | the turn moved without new chips; `FOLDED` in the seat status decides |
+| `action` with chips | growth of `committedByUserId` (whole hand; the amounts per round go back to 0 when a round closes) |
+| `action` check or fold | the player on turn acted without new chips: `turn.userId`, `turn.startedAt` or the phase changed in the same hand. `FOLDED` in the seat status decides. This includes heads-up, where the big blind checks and is first again on the flop, and the last move of a hand, after which nobody is on turn |
 | `street` | board grew by 3, 1 or 1 cards, or by several streets at once after an all-in |
 | `showdown` | `showdown.revealedShowdownParticipants`; hand names from `evaluateViewerBestHand` |
-| `refund`, `award` | `state.settlementPresentation`, already checked against the payouts, and `handSettlement.uncalledReturn` |
+| `refund`, `award` | `showdown.potsAwarded`, `handSettlement.payouts` and `uncalledReturn`, through the existing `buildSettlementPresentation` of the page, which already checks them against each other |
 | `leave`, `join` | seat owner changed, appeared or disappeared |
 
 What it does not send: a list of moves, hand names, a figure for each person. None of these is needed for stages 1–5. If several moves arrive in one view (after a gap), the adapter does not guess: it jumps to the state.
@@ -51,7 +51,7 @@ Measured in the prototype on 2026-12-27 (game time, 2 played hands, 60 bot moves
 | All-in before the flop: three streets, showdown, payout | 27 s | 5 s | 7 s, finishing during the next deal |
 | Somebody leaves / arrives | 7 / 5.3 s | no pause | 2 s, beside the game |
 
-At today's pace the scene would fall about 25 seconds behind in every hand. So the scene gets a live pace: blinds together with the dealing, cards dealt in one sweep, the camera flight cut, reveal and payout overlapping, walking beside the game. Playing the recorded hand movements simply faster is limited to about 1.3×, otherwise hands look unnatural again; the rest comes from overlapping and leaving things out. Longer pauses on the server are not proposed, because they would slow the table down for everybody.
+At today's pace the scene would fall roughly 15 to 25 seconds behind in a hand that goes to the showdown. So the scene gets a live pace: blinds together with the dealing, cards dealt in one sweep, the camera flight cut, reveal and payout overlapping, walking beside the game. Playing the recorded hand movements simply faster is limited to about 1.3×, otherwise hands look unnatural again; the rest comes from overlapping and leaving things out. Longer pauses on the server are not proposed, because they would slow the table down for everybody.
 
 Catching up, in this order: skip idle gestures and camera moves, then shorten movements, then jump.
 
@@ -59,7 +59,7 @@ Catching up, in this order: skip idle gestures and camera moves, then shorten mo
 
 | Area | Files |
 |---|---|
-| Hand-over point (seam) | `poker/poker-v2.js`: one optional observer, called after `render()` in `processSnapshotFrame`, in `handleTableReaction` and `handleTableGift` after the blocking and settings checks, and on `reconnecting`, `resync`, `failed`, `closed`. It receives copies. Without an observer nothing changes. |
+| Hand-over point (seam) | `poker/poker-v2.js`: one optional observer, called after `render()` in `processSnapshotFrame`, in `handleTableReaction`, `handleTableGift` and `applyTableGiftState` after the blocking and settings checks, and on `reconnecting`, `resync`, `failed`, `closed`. It receives copies. Without an observer nothing changes. |
 | Offline copy | `scripts/build-poker-offline-poc.mjs` generates `poker/offline/*` from the same file. Regenerate; the offline page gets no observer. |
 | Adapter | new `poker/table3d/src/live-feed.mjs`: pure functions, no DOM, no three.js |
 | Scene | move `prototypes/3d-poker-real/src` and the needed assets to `poker/table3d/`, without `table.js`, `visits.js`, `hud6.js`. One IIFE bundle like today, `klog` instead of `console`. |
@@ -79,11 +79,12 @@ Each stage ends with something the OWNER can see. Implementation by Antigravity 
 
 ### Stage 2 · Adapter
 - [ ] `live-feed.mjs`: view → events, or `sync` when views are missing, out of order, or marked `initial`.
-- [ ] One deterministic test: 2,000 hands of the real engine through `projectRoomCoreSnapshot` and `buildStateSnapshotPayload`, with skipped, repeated and late frames, side pots, splits, refunds, busts, joins and leaves. It checks SC-1 and that no hidden card ever reaches an event.
+- [ ] One deterministic test: 2,000 hands of the real engine through `projectRoomCoreSnapshot` and `buildStateSnapshotPayload`, then `buildSettlementPresentation` through the existing test hook of `poker-v2.js`. With heads-up hands, skipped, repeated and late frames, side pots, splits, refunds, busts, joins and leaves. It checks SC-1 and that no hidden card ever reaches an event.
 - **Accept:** the test passes in CI.
 
 ### Stage 3 · First real hand on Stage
 - [ ] Observer in `poker-v2.js`, loader, live controls over the canvas, plates that follow the heads.
+- [ ] Results wait for the figures (FR-006): the observer runs in the same task as `render()`, so before anything is painted it can put one class on the table. CSS then hides the result texts until the scene reports the reveal, or for 2.5 s at most. The game state, controls, rebuy and prepared moves are not delayed.
 - [ ] The normal table runs from the start. The 3D files load after the player has taken a seat; the view changes between two hands. Watching without a seat stays in 2D.
 - [ ] Button "3D view / normal view" in the table menu, shown only on Deploy Previews (`isThemePreviewBuild()`), cash tables, seated players.
 - [ ] Fallback for missing WebGL2, slow loading (30 s), errors and a lost graphics context. Pause while the page is hidden.
@@ -92,18 +93,25 @@ Each stage ends with something the OWNER can see. Implementation by Antigravity 
 
 ### Stage 4 · People
 - [ ] Reactions: 13 of the players and 23 only for bots mapped to gestures. Gifts, including the three newest after coming back.
-- [ ] Photos, badges, blocking and reporting on the plates through the existing code. Players joining, leaving, out of chips, waiting for the next hand. Guests without an account.
+- [ ] Photos, badges, blocking and reporting on the plates through the existing code. Players joining, leaving, out of chips, waiting for the next hand.
+- [ ] Players without an account stay in the normal view, because the release switch must not be read for anonymous visitors.
+- **Accept:** with two Stage accounts: a reaction, a gift, a block and a report give the same result as in the normal view; gifts are back after a reconnect; somebody joins and leaves during a hand without delaying it.
 
 ### Stage 5 · Sit & Go
 - [ ] Series colours, blind levels, eliminated players leaving, places.
+- **Accept:** one full Stage tournament in 3D ends with the same places and blind levels as the normal view of a second player.
 
 ### Stage 6 · Weight and heat (needed before any release)
-- [ ] First download is 30.7 MB (about 20 MB compressed) for four opponents; all files together 49 MB. Goal of #1676: at most 10 MB.
-- [ ] Test on a weak and a middle-range Android phone and an iPhone, ten minutes each. Check the monthly transfer against the current Netlify plan before Production; not verified yet.
+- [ ] Today the first download is 30.7 MB (about 20 MB compressed) with three opponents, your own body and the croupier; all files together 49 MB. Compress geometry and face shapes, share textures, a smaller reflection file, load the finest textures and further opponents last.
+- [ ] Estimate the monthly transfer (openings × size) and compare it with the current Netlify plan; not verified yet.
+- **Accept:** first download at most 10 MB, or an exception from the OWNER; SC-4 on a weak and a middle-range Android phone and an iPhone; the transfer fits the plan with a reserve.
 
 ### Stage 7 · Release, each step with its own GO
-- [ ] Runtime switch `poker_table_3d`, off by default, with its row on Stage before merge and on Production before the release (`docs/runtime-feature-switches.md`). Then review, merge by the OWNER, Candidate, Publish.
+- [ ] Runtime switch `poker_table_3d`, off by default, as `AGENTS.md` asks: forward migration for `private.feature_switches` with its Production manifest entry, the name in `FEATURE_SWITCH_NAMES` and in `.github/workflows/feature-switch.yml`, the runbook row, and one test (off, on, environment ceiling wins).
+- [ ] A small authenticated endpoint reads the environment ceiling first, then the switch, and fails closed. Its answer replaces `isThemePreviewBuild()`; the browser never reads the switch itself.
+- [ ] Order: migration on Stage before merge, on Production before the release; merge by the OWNER; Candidate; Publish; then the switch, Stage first.
 - [ ] Rights and likeness checks from #1676.
+- **Accept:** with the switch off Production behaves exactly as before; with it on, the OWNER plays a hand; switching off brings everybody back to the normal view at the next opening of a table.
 
 ## Who sits in which chair
 
