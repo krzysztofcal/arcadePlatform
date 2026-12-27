@@ -15,11 +15,12 @@ export class LiveDirector extends Director {
     this.quick = 1.22;
     this.owed = {};     // blinds on their way to the table
     this.coming = {};   // newcomers who do not sit yet
+    this.walking = {};  // figures who come later than the player they stand for
     this.going = {};    // people who are taking their chips away
     this.acted = new Set(); // who has moved in this hand
     this.moving = new Set(); // who is moving just now
     this.stay = 0;      // the camera shows the new cards until then
-    this.late = 0;      // seconds behind the server, set from outside
+    this.lag = 0;       // seconds behind the server, set from outside
   }
 
   /** chips of people who are arriving or leaving move with their hands */
@@ -29,12 +30,12 @@ export class LiveDirector extends Director {
     switch (e.type) {
       case 'leave': {
         e.up?.();
-        const p = Promise.resolve(this.coming[e.who]).then(() => this.people[e.who] && this.leave({ ...e, up: null })).then(() => { if (this.going[e.who] === p) delete this.going[e.who]; });
+        const p = Promise.all([this.coming[e.who], this.walking[e.who]]).then(() => (this.people[e.who] ? this.leave({ ...e, up: null }) : this.chips.set('stack-' + e.who, 0))).then(() => { if (this.going[e.who] === p) delete this.going[e.who]; });
         this.going[e.who] = p;
         return;
       }
       case 'join': {
-        const p = Promise.resolve(this.going[e.who]).then(() => this.arrive(e)).then(() => { if (this.coming[e.who] === p) delete this.coming[e.who]; });
+        const p = Promise.resolve(this.going[e.who]).then(() => (e.guest ? this.arrive(e) : this.chips.set('stack-' + e.who, e.amount))).then(() => { if (this.coming[e.who] === p) delete this.coming[e.who]; });
         this.coming[e.who] = p;
         return;
       }
@@ -89,6 +90,50 @@ export class LiveDirector extends Director {
     }
   }
 
+  /** a chair is free at once, without anybody walking away */
+  empty(who) {
+    const p = this.people[who];
+    this.people[who] = null;
+    p.walker.free(false);
+    p.walker.place.visible = false;
+    this.gifts.clear(who);
+    this.chairs[who].put(0.14, 0.22);
+  }
+
+  /** the figure of a player who is already in the game walks in and sits down; the game does not wait for it */
+  late(who, guest) {
+    const p = Promise.resolve(this.going[who]).then(() => this.arrive({ who, guest, amount: 0 })).then(() => { if (this.walking[who] === p) delete this.walking[who]; });
+    this.walking[who] = p;
+    return p;
+  }
+
+  // The figure of a player can be missing for a while: it is still being loaded. Their chips and cards then move by themselves.
+  async push(who, amount, all) {
+    if (this.people[who]) { await super.push(who, amount, all); return; }
+    const b = this.at(who, ...place(who).bet);
+    this.sound.play(all ? 'chips_allin' : ['chips_bet_1', 'chips_bet_2'], b.x, b.z, 0.7);
+    await this.chipsTo('stack-' + who, 'bet-' + who, amount, 0.5);
+  }
+
+  async rake(who, amount) { if (this.people[who]) await super.rake(who, amount); else await this.chipsTo('bet-' + who, 'stack-' + who, amount, 0.6); }
+
+  async show(who, codes) {
+    if (this.people[who]) { await super.show(who, codes); return; }
+    const mid = this.at(who, ...place(who).show);
+    this.hole[who].forEach((c, i) => c.set(codes[i]));
+    this.sound.play(['card_board_1', 'card_board_2'], mid.x, mid.z, 0.8, 0.2);
+    await Promise.all(this.hole[who].map((c, i) => this.slide(c, V(mid.x + (i ? 0.036 : -0.036), TOP, mid.z), 0.46, { flip: 0, yaw: 0 })));
+  }
+
+  async action(e) {
+    if (this.people[e.who]) { await super.action(e); return; }
+    if (e.action === 'FOLD') {
+      this.folded.add(e.who);
+      await Promise.all(this.hole[e.who].map((c, i) => this.slide(c, V(0.4 + i * 0.012, TOP + i * 0.0006 + this.folded.size * 0.001, -0.24), 0.5, { yaw: c.rotation.y + 0.5 + i * 0.4, lift: 0.002 })));
+    } else if (e.action !== 'CHECK') await this.push(e.who, e.amount, e.allIn);
+    else { const w = this.at(e.who, -0.055, -0.36); this.sound.knock(w.x, w.z, 0.46); await wait(0.3); }
+  }
+
   /** the camera goes to whose turn it is, but new cards on the table stay in the picture for a moment and your own cards until you have seen them */
   follow(who) {
     if (this.peeking) return; // look() goes on to the player whose turn it is
@@ -99,7 +144,7 @@ export class LiveDirector extends Director {
   /** one stroke of the croupier for the two cards of a player; whoever has cards looks at them while the others get theirs */
   async dealAll({ you, order }) {
     this.holdDeck();
-    const first = order[2] || order[1], calm = this.late < 1.5;
+    const first = order[2] || order[1], calm = this.lag < 1.5;
     for (const w of order) {
       const cards = [0, 1].map((i) => this.fromDeck(w === 'you' ? you[i] : 'AS')), turned = this.frames[w].rotation.y, yaw = w === 'you' ? 0 : Math.PI + turned;
       const ends = cards.map((_c, i) => { const s = place(w).cards[i]; return this.at(w, s[0], s[1], TOP + i * 0.0007); });
@@ -132,6 +177,7 @@ export class LiveDirector extends Director {
     ALL.filter((w) => this.chips.piles.get('bet-' + w).amount > 0).forEach((w, i) => {
       const b = place(w).bet, t = this.seat(w, pot), dx = t.x - b[0], dz = t.z - b[1], l = Math.hypot(dx, dz) || 1, step = Math.min(0.075, l * 0.4);
       out[w] = wait(i * GAP * 0.6).then(() => {
+        if (!this.people[w]) return this.chipsTo('bet-' + w, 'pot', this.chips.piles.get('bet-' + w).amount, 0.5);
         wait(0.75).then(() => this.sound.play(['chips_pot_1', 'chips_pot_2'], POT[0], POT[1], 0.4, 0.2));
         return this.pushFilm(w, 'bet-' + w, this.chips.piles.get('bet-' + w).amount, b, [b[0] + (dx / l) * step, b[1] + (dz / l) * step], { into: 'pot', slide: 0.4, rate: 1.3 });
       });
@@ -195,7 +241,11 @@ export class LiveDirector extends Director {
   /** the table exactly as it is, without a movement: after a break, or when the picture is too far behind. Nothing may be moving any more. */
   jump({ stacks, bets = {}, pot = 0, board = [], hole = {}, shown = {}, folded = [], actor = null }) {
     for (const c of [...this.board, ...ALL.flatMap((w) => this.hole[w])]) this.recycle(c);
-    this.owed = {};
+    this.owed = {}; this.coming = {}; this.going = {}; this.walking = {};
+    this.acted.clear(); this.moving.clear();
+    this.best = null;
+    this.peeking = false;
+    this.shine?.winning(null);
     this.board = board.map((code, i) => { const c = this.card(code); c.position.set(BOARD.x + i * BOARD.step, TOP, BOARD.z); c.rotation.set(0, 0, 0); return c; });
     this.folded = new Set(folded);
     this.shown = new Set(Object.keys(shown));

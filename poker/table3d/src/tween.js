@@ -21,3 +21,5 @@ export function tickTweens(dt) {
   }
 }
 export const clearTweens = () => running.clear();
+/** how many movements (and pauses between them) are going on */
+export const moving = () => running.size;

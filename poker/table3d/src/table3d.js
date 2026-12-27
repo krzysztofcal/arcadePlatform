@@ -1,0 +1,44 @@
+import { setBase } from './files.js';
+import { createStage } from './stage.js';
+import { createPlates } from './plates.js';
+import { LiveTable } from './live-table.js';
+
+/** Opens the 3D picture of a live table on a canvas of the page. The page keeps the game, the buttons and the connection. */
+function open({ canvas, layer, base = '/poker/table3d/', lang = 'en', crew = [], theme = null, sound = true, onReady, onResult, onFail, onTrouble }) {
+  setBase(base + 'assets/');
+  if (!document.querySelector('link[href$="table3d/table3d.css"]')) document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: base + 'table3d.css' }));
+  const plates = createPlates(layer, { lang });
+  let live = null, over = false;
+  const stage = createStage({ canvas, live: true, plates, behind: () => live?.behind() || 0, everyFrame: (dt) => live?.tick(dt) });
+  const close = () => {
+    if (over) return;
+    over = true;
+    live.close();
+    canvas.removeEventListener('webglcontextlost', lost);
+    document.removeEventListener('pointerdown', wake, true);
+    plates.close();
+    stage.close();
+  };
+  const fail = (error) => { if (over) return; close(); onFail?.(error); };
+  const lost = (e) => { e.preventDefault(); fail(new Error('The picture was lost')); };
+  // browsers allow sound only after a tap
+  const wake = () => { document.removeEventListener('pointerdown', wake, true); stage.sound.start().catch(() => {}); };
+  const look = () => { const id = (typeof theme === 'function' ? theme() : theme) || 'classic', known = id === 'classic-casino' ? 'classic' : id; return { table: known, room: known }; };
+  live = new LiveTable({ stage, plates, crew: crew.filter((g) => g !== 'vegas'), look, breathe: () => new Promise((r) => { setTimeout(r, 0); }), onReady, onResult, onFail: fail, onTrouble });
+  if (!sound) stage.sound.toggle();
+  canvas.addEventListener('webglcontextlost', lost);
+  document.addEventListener('pointerdown', wake, true);
+  return {
+    attach: (tools) => live.attach(tools),
+    frame: (f) => { try { live.frame(f); } catch (error) { fail(error); } },
+    link: () => {}, // after a lost connection the page sends the whole view again
+    visible: (on) => live.visible(Boolean(on)),
+    sound: (on) => { if (stage.sound.on !== Boolean(on)) stage.sound.toggle(); },
+    resize: () => stage.resize(),
+    camera: () => stage.home(),
+    close,
+    stage, live // for checks
+  };
+}
+
+window.PokerTable3DScene = { open };

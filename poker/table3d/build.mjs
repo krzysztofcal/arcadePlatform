@@ -1,0 +1,33 @@
+// Usage: THREE_DIR=<node_modules/three> node poker/table3d/build.mjs
+// Writes scene.js (the 3D table for the live page) and files.json (what the page loads before the player sits down).
+import { build } from 'esbuild';
+import { readdir, stat, writeFile } from 'node:fs/promises';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const three = process.env.THREE_DIR;
+if (!three) throw new Error('THREE_DIR is required');
+await build({
+  entryPoints: [join(here, 'src/table3d.js')], outfile: join(here, 'scene.js'), bundle: true, minify: true, format: 'iife', target: 'es2020', legalComments: 'none',
+  alias: { 'three/addons': join(three, 'examples/jsm'), three: join(three, 'build/three.module.js') },
+  banner: { js: '/*! three.js 0.188.0, MIT License, Copyright (c) 2010-2026 three.js authors */' }
+});
+
+const ALWAYS = new Set(['marek', 'vegas']); // your own body and the croupier
+const LATER = /^assets\/(gifts\/(?!cake)|rooms\/)|LICEN[CS]E|\.(md|txt)$/i; // loaded when needed
+const core = [], crew = {};
+for (const e of (await readdir(join(here, 'assets'), { recursive: true, withFileTypes: true })).filter((f) => f.isFile())) {
+  const file = join(e.parentPath, e.name), path = relative(here, file).split('\\').join('/'), item = { path, bytes: (await stat(file)).size };
+  const name = path.match(/^assets\/crew\/([a-z]+)[._]/)?.[1];
+  if (name) crew[name] ||= [];
+  if (name && !ALWAYS.has(name)) crew[name].push(item);
+  else if (!LATER.test(path)) core.push(item);
+}
+for (const path of ['scene.js', 'table3d.css']) core.unshift({ path, bytes: (await stat(join(here, path))).size });
+delete crew.vegas;
+const sorted = (list) => list.sort((a, b) => a.path.localeCompare(b.path));
+const out = { core: sorted(core), crew: Object.fromEntries(Object.keys(crew).sort().map((n) => [n, sorted(crew[n])])) };
+await writeFile(join(here, 'files.json'), JSON.stringify(out) + '\n');
+const mb = (list) => (list.reduce((n, f) => n + f.bytes, 0) / 1e6).toFixed(1);
+console.log('core ' + mb(core) + ' MB, ' + Object.entries(out.crew).map(([n, l]) => n + ' ' + mb(l)).join(', '));

@@ -657,7 +657,7 @@ export class Director {
     await w.rise(seat, chair, true);
     this.people[who] = p;
     this.until[who] = 0;
-    await this.purse(p, who, amount, true);
+    if (amount > 0) await this.purse(p, who, amount, true);
   }
 
   /** a gift: the giver puts it on the table and pushes it over to the other one. The game goes on meanwhile. */

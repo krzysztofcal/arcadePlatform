@@ -94,7 +94,7 @@ function startGame(visits) {
   const early = new Set(['hand', 'think', 'action', 'rebuy', 'turn', 'sit']);
   const emit = async (e) => {
     if (left) return;
-    if (server) { e = server.on(e); director.late = server.late; }
+    if (server) { e = server.on(e); director.lag = server.late; }
     session.on(e);
     const win = wins.on(e);
     const yourTurn = stage.yourTurn = e.type === 'end' || (e.type === 'turn' && e.who === 'you');

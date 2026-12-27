@@ -5,7 +5,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { cardMaterials, Chips } from './props.js';
 import { Director } from './director.js';
 import { LiveDirector } from './live.js';
-import { tickTweens, clearTweens } from './tween.js';
+import { tickTweens, clearTweens, moving } from './tween.js';
 import { Sound } from './sound.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { freeChairs } from './legs.js';
@@ -387,7 +387,7 @@ function apart(list, w, h, top) {
     const old = placed.get(p.id);
     if (old) { p.x = old.x + (p.x - old.x) * 0.25; p.y = old.y + (p.y - old.y) * 0.25; }
     placed.set(p.id, { x: p.x, y: p.y });
-    hud.plate(p.id, p.x, p.y, shot !== 'karty');
+    api.plates.plate(p.id, p.x, p.y, shot !== 'karty');
   }
 }
 
@@ -516,7 +516,11 @@ const api = {
   // set from outside
   yourTurn: false, waiting: 0, tempo: 1, paused: false, meter: null, plates: o.plates || null, everyFrame: o.everyFrame || null,
   start, close, resize, go, step, frame, catchUp, run: runFor, sound, renderer, camera, controls, scene,
+  /** true while anybody or anything on the table still moves */
+  busy: () => moving() > 0 || crowd.some((p) => p.keep || p.carrying || p.films?.R || p.films?.L),
   play: () => { last = performance.now(); requestAnimationFrame(loop); },
+  /** the camera is there at once instead of flying */
+  cut: () => { move.t = Math.max(move.t, 0.999); },
   home: () => { auto = true; o.free?.(false); go('gracz'); },
   setQuality: (q) => { quality = q; resize(); },
   focus: (d) => { finish.uniforms.focus.value = d; },

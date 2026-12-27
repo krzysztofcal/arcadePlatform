@@ -123,6 +123,7 @@ export class Chips extends THREE.Group {
     this.meshes = VALUES.map((_v, i) => { const m = new THREE.InstancedMesh(chipGeometry(i), material, MAX); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.count = 0; this.add(m); return m; });
     this.piles = new Map();
     this.dirty = true;
+    this.unit = 1; // rich tables play with chips of ten, a hundred or a thousand times the value
     this.tray(material);
   }
 
@@ -148,7 +149,7 @@ export class Chips extends THREE.Group {
 
   /** the stacks of a pile: value, height in chips and place around the middle of the pile */
   layout(p) {
-    const parts = split(p.amount), columns = [];
+    const parts = split(Math.ceil(p.amount / this.unit)), columns = [];
     VALUES.forEach((value, kind) => { for (let left = parts[value]; left > 0; left -= 12) columns.push([kind, Math.min(12, left)]); });
     const wide = Math.max(1, Math.ceil(columns.length / 2)), all = columns.map(([kind, n], c) => { const row = c % 2, col = Math.floor(c / 2); return { kind, n, x: (col - (wide - 1) / 2) * 0.0415 + row * 0.0205, z: row * 0.0362 }; });
     const mx = all.reduce((a, c) => a + c.x, 0) / (all.length || 1), mz = all.reduce((a, c) => a + c.z, 0) / (all.length || 1);
