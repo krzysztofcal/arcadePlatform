@@ -163,6 +163,7 @@ function createPokerV2Harness(){
   let wsReady = false;
   const klogs = [];
   const token = makeJwt('user-1');
+  let snapshotRequests = 0;
   const unrefTimeout = (fn, ms) => { const t = setTimeout(fn, ms); if (t && typeof t.unref === 'function') t.unref(); return t; };
 
   const sandbox = {
@@ -204,7 +205,7 @@ function createPokerV2Harness(){
             destroy(){ wsReady = false; },
             isReady(){ return wsReady; },
             confirmRecovery(){},
-            requestGameplaySnapshot(){}
+            requestGameplaySnapshot(){ snapshotRequests += 1; }
           };
         }
       },
@@ -240,6 +241,7 @@ function createPokerV2Harness(){
     sandbox,
     elements,
     klogs,
+    snapshotRequests: () => snapshotRequests,
     emitStatus(status, info = {}){
       if (status === 'auth_ok') wsReady = true;
       else if (status === 'reconnecting' || status === 'failed' || status === 'closed' || status === 'error') wsReady = false;
@@ -340,6 +342,15 @@ test('seam: copy not reference, initial frame on attach, throwing view detaches 
   assert.equal(events[events.length - 1][1].initial, true, 'first frame after resync must have initial: true');
   const skewedClock = toolsRef.turnClock();
   assert.ok(skewedClock && skewedClock.leftMs <= 20000 && skewedClock.leftMs > 15000, 'turnClock must correct for server time offset');
+
+  // `table_state` has no bets, folds or last moves: it never reaches the view, the next full view starts afresh.
+  const beforeShort = events.length, asked = h.snapshotRequests();
+  h.emitSnapshot({ kind: 'table_state', initial: true, ts: Date.now(), payload: { tableId: 't1', stateVersion: 7, seats: makeSnapshotPayload().public.seats, stacks: { 'user-1': 100 }, hand: { handId: 'h1', status: 'PREFLOP' } } });
+  assert.equal(events.length, beforeShort);
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(h.snapshotRequests(), asked + 1, 'the page asks once for a full view');
+  h.emitSnapshot({ kind: 'stateSnapshot', initial: false, ts: Date.now(), payload: makeSnapshotPayload({ stateVersion: 7 }) });
+  assert.equal(events[events.length - 1][1].initial, true);
 
   // A second attach replaces the first.
   const events2 = [];

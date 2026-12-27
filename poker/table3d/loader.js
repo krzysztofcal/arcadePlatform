@@ -378,7 +378,7 @@
 
   function extractPhase(payload){
     if (!payload || typeof payload !== 'object') return '';
-    var hand = (payload.public && payload.public.hand) || payload.hand;
+    var hand = payload.public && payload.public.hand;
     var status = hand && typeof hand.status === 'string' ? hand.status.trim().toUpperCase() : '';
     return status;
   }
@@ -387,7 +387,7 @@
     if (!payload || typeof payload !== 'object') return null;
     if (payload.tournament) return 'tournament';
     var pub = payload.public && typeof payload.public === 'object' ? payload.public : null;
-    var rawSeats = pub && Array.isArray(pub.seats) ? pub.seats : (Array.isArray(payload.seats) ? payload.seats : null);
+    var rawSeats = pub && Array.isArray(pub.seats) ? pub.seats : null;
     if (!rawSeats) return null;
 
     var you = payload.you && typeof payload.you === 'object' ? payload.you : null;

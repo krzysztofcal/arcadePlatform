@@ -424,6 +424,7 @@
   var activeTableView = null;
   var lastMergedPayload = null;
   var viewInitialOnNextFrame = false;
+  var tableViewSnapshotTimer = null;
   var els = {};
 
   var REACTION_HISTORY_LIMIT = 25;
@@ -8642,9 +8643,11 @@
       noteChristmasServerTime(snapshot && snapshot.ts);
       var merged = mergeSnapshot(payload, frame);
       if (!merged) return;
-      lastMergedPayload = payload;
+      // Only full views go to a table view: `table_state` has no bets, folds or last moves.
+      var fullView = isObject(payload.public);
       var viewIsInitial = Boolean(frame.initial || viewInitialOnNextFrame);
-      viewInitialOnNextFrame = false;
+      if (fullView) lastMergedPayload = payload;
+      viewInitialOnNextFrame = !fullView && viewIsInitial;
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'tournament')){
         if (state.tournament && state.tournament.tournamentId !== payload.tournament?.tournamentId) clearTournamentVoices();
         state.tournament = payload.tournament || null;
@@ -8690,7 +8693,8 @@
       else updatePaidSeat('snapshot', authoritativeSnapshot);
       maybeExecuteQueuedPreaction();
       render();
-      notifyTableViewFrame(payload, viewIsInitial);
+      if (fullView) notifyTableViewFrame(payload, viewIsInitial);
+      else requestTableViewSnapshot();
       var currentAccountSeat = deriveCurrentSeat();
       var currentAccountStack = currentAccountSeat ? resolveStack(state.currentUserId) : null;
       if ((previousAccountSeat && previousAccountSeat.seatNo) !== (currentAccountSeat && currentAccountSeat.seatNo)
@@ -9148,6 +9152,18 @@
     callTableView(entry, 'frame', { payload: cloneState(payload), initial: Boolean(isInitial) });
   }
 
+  // The full view mostly follows by itself; ask only when it did not.
+  function requestTableViewSnapshot(){
+    if (!activeTableView || tableViewSnapshotTimer) return;
+    var gen = liveModeGeneration;
+    tableViewSnapshotTimer = window.setTimeout(function(){
+      tableViewSnapshotTimer = null;
+      if (gen !== liveModeGeneration || !activeTableView) return;
+      if (lastMergedPayload && !viewInitialOnNextFrame && Number(lastMergedPayload.stateVersion) >= Number(state.stateVersion)) return;
+      if (wsClient && typeof wsClient.requestGameplaySnapshot === 'function') wsClient.requestGameplaySnapshot();
+    }, 400);
+  }
+
   function notifyTableViewLink(status){
     var entry = activeTableView;
     if (!entry || !entry.active) return;
@@ -9173,6 +9189,7 @@
     if (callTableView(entry, 'attach', tools) && lastMergedPayload && activeTableView === entry && entry.active){
       callTableView(entry, 'frame', { payload: cloneState(lastMergedPayload), initial: true });
     }
+    requestTableViewSnapshot();
     return function detach(){
       if (activeTableView === entry){
         entry.active = false;
