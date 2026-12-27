@@ -425,6 +425,12 @@
   var lastMergedPayload = null;
   var viewInitialOnNextFrame = false;
   var tableViewSnapshotTimer = null;
+  var tableViewSocialSeq = 1;
+  var nextTableViewSocialBubbleId = 1;
+  var tableViewSocialTableId = null;
+  var tableViewSocialGestures = [];
+  var tableViewSocialMoves = [];
+  var lastRenderedTargetedOffers = [];
   var els = {};
 
   var REACTION_HISTORY_LIMIT = 25;
@@ -2029,8 +2035,10 @@
     var phraseIdx = nextChristmasBotPhraseIndex(seat.christmas, isGreeting);
     markChristmasBotLineEmitted(activeTableId, nowMs);
     var seatNo = seat.seatNo;
+    syncTableViewSocialTable(activeTableId);
     if (reactionBubblesBySeatNo[seatNo]) clearReactionBubble(seatNo);
     var bubble = {
+      id: nextTableViewSocialBubbleKey('b'),
       reactionKey: reactionKey,
       ownerUserId: seat.userId,
       senderUserId: seat.userId,
@@ -2047,6 +2055,7 @@
       renderSeats();
     }, REGULAR_REACTION_TTL_MS);
     reactionBubblesBySeatNo[seatNo] = bubble;
+    recordTableViewGesture(seat.userId, reactionKey);
     triggerBotAvatarReaction(seatNo, reactionKey, true);
     return true;
   }
@@ -2937,6 +2946,7 @@
       resetWinStreakSession();
       clearCelebration();
     }
+    syncTableViewSocialTable(state.tableId || tableId);
 
     if (typeof tableObj.status === 'string' && tableObj.status) state.tableStatus = tableObj.status.toUpperCase();
     if (typeof payload.status === 'string' && payload.status) state.tableStatus = payload.status.toUpperCase();
@@ -3815,6 +3825,7 @@
     pendingTargetedReactionOfferKeys.clear();
     targetedReactionOfferHandId = null;
     dismissedTargetedReactionOffersByKey = {};
+    lastRenderedTargetedOffers = [];
     if (els.reactionLayer) els.reactionLayer.innerHTML = '';
   }
 
@@ -4023,7 +4034,9 @@
         christmasLine = { emoji: xmasEntry.emoji, character: senderSeat.christmas, phraseIdx: phraseIdx };
       }
     }
+    syncTableViewSocialTable(state.tableId || tableId);
     appendReactionHistory(seatNo, getPublicDisplayName(senderSeat || { userId: ownerUserId }), reactionKey, ownerUserId, senderIsBot, christmasLine);
+    recordTableViewGesture(ownerUserId, reactionKey);
     if (!socialPreferences.reactionBubblesEnabled){
       triggerBotAvatarReaction(seatNo, reactionKey, senderIsBot);
       return;
@@ -4031,6 +4044,7 @@
     if (hasTargetSeatNo && reactionKey === 'nice_hand'){
       var effectId = String(nextTargetedReactionEffectId++);
       var effect = {
+        socialId: nextTableViewSocialBubbleKey('t'),
         senderSeatNo: seatNo,
         targetSeatNo: targetSeatNo,
         senderOwnerUserId: ownerUserId,
@@ -4053,7 +4067,7 @@
     }
     var previous = reactionBubblesBySeatNo[seatNo];
     if (previous) clearReactionBubble(seatNo);
-    var bubble = { reactionKey: reactionKey, ownerUserId: ownerUserId, senderUserId: ownerUserId, senderIsBot: senderIsBot, animate: true, timer: null };
+    var bubble = { id: nextTableViewSocialBubbleKey('b'), reactionKey: reactionKey, ownerUserId: ownerUserId, senderUserId: ownerUserId, senderIsBot: senderIsBot, animate: true, timer: null };
     if (christmasLine){
       bubble.customEmoji = christmasLine.emoji;
       bubble.christmasCharacter = christmasLine.character;
@@ -4598,10 +4612,11 @@
       }
     }
     if (!seat) return null;
+    var blocked = !!ugcBlocked(seat.userId);
     var avatar = null;
     if (seat.isBot && seat.botPresentation){
       avatar = seat.botPresentation.avatarPath || null;
-    } else if (!seat.isBot && !ugcBlocked(seat.userId)){
+    } else if (!seat.isBot && !blocked){
       var photo = tablePhotoContext && tablePhotoContext.viewer === state.currentUserId
         && tablePhotoContext.table === state.tableId && tablePhotoContext.photos.get(seat.userId);
       if (photo && photo.url){
@@ -4614,24 +4629,31 @@
         }
       }
     }
+    var badgeTier = seatSupporterBadge(seat);
+    var badge = badgeTier ? { tier: badgeTier, label: supporterBadgeLabel(badgeTier) } : null;
+    var seatStatus = String(seat.status || '').toUpperCase();
+    var note = seatStatus === 'WAITING_NEXT_HAND'
+      ? t('pokerSeatNextHand', 'NEXT HAND')
+      : seatStatus === 'OUT_OF_CHIPS'
+        ? t('pokerSeatOutOfChips', 'OUT OF CHIPS')
+        : null;
     return {
       name: getDisplayName(seat),
       avatar: avatar || null,
       gender: seat.christmas === 'santa' ? 'male' : (seat.isBot && seat.botPresentation && seat.botPresentation.gender) || null,
-      isBot: seat.isBot === true
+      isBot: seat.isBot === true,
+      badge: badge,
+      note: note,
+      blocked: blocked
     };
   }
 
   function isTable3dEligible(){
-    if (inactivityExit || !state || state.mode !== 'live' || state.tournament) return false;
-    var seat = deriveCurrentSeat();
-    if (!seat || !state.currentUserId) return false;
-    for (var i = 0; i < state.seats.length; i++){
-      var entry = state.seats[i];
-      if (!entry || !entry.userId) continue;
-      if (entry.userId !== state.currentUserId && entry.isBot !== true) return false;
-    }
-    return true;
+    if (inactivityExit || isGuestMode || !isSignedIn() || !state || state.mode !== 'live' || state.tournament) return false;
+    var maxSeats = Number(state.maxSeats);
+    if ((Number.isInteger(maxSeats) && maxSeats > 6) || (Array.isArray(state.seats) && state.seats.length > 6)) return false;
+    if (deriveCurrentSeat()) return true;
+    return !!(joinOperation.phase === 'waiting_next_hand' || (state.playerState && state.playerState.status === 'WAITING_NEXT_HAND'));
   }
 
   function getSettlementAwardLabel(award){
@@ -5803,6 +5825,10 @@
   }
   function playNextGift(){
     if (giftAnimationTimer || !giftAnimationQueue.length) return;
+    if (els.screen && els.screen.classList && els.screen.classList.contains('poker-view-3d')){
+      giftAnimationQueue = [];
+      return;
+    }
     var event = giftAnimationQueue.shift();
     var gift = giftByKey(event.giftKey);
     var sender = renderedSeatAvatars[event.senderSeatNo];
@@ -5828,8 +5854,12 @@
     giftEventIds.add(event.eventId);
     if (giftEventIds.size > 256) giftEventIds.delete(giftEventIds.values().next().value);
     if (ugcBlocked(currentSeatOwnerUserId(event.senderSeatNo))) return;
+    var senderUserId = currentSeatOwnerUserId(event.senderSeatNo);
     syncGiftOwners();
-    if (!giftOwners[event.recipientSeatNo]) return;
+    var recipientUserId = giftOwners[event.recipientSeatNo];
+    if (!recipientUserId) return;
+    syncTableViewSocialTable(state.tableId || tableId);
+    recordTableViewGiftMove(senderUserId, recipientUserId, event.giftKey);
     var recent = giftsBySeat[event.recipientSeatNo] || [];
     giftsBySeat[event.recipientSeatNo] = [{ eventId: event.eventId, giftKey: event.giftKey, senderUserId: currentSeatOwnerUserId(event.senderSeatNo) || null }].concat(recent).slice(0, 3);
     renderGiftBadges();
@@ -6335,6 +6365,17 @@
   }
 
 
+  function resolveReactionBubbleDisplay(reactionBubble, reactionEntry){
+    if (!reactionEntry) return null;
+    var christmasBubble = !!(reactionBubble && reactionBubble.christmasCharacter && Number.isInteger(reactionBubble.christmasPhraseIdx) && isChristmasBotWindowActive());
+    return {
+      emoji: christmasBubble ? (reactionBubble.customEmoji || reactionEntry.emoji) : reactionEntry.emoji,
+      text: christmasBubble
+        ? getChristmasBotPhrase(reactionBubble.christmasCharacter, reactionBubble.christmasPhraseIdx)
+        : reactionLabel(reactionEntry)
+    };
+  }
+
   function renderRegularReactionBubble(seatNo, reactionBubble, reactionEntry, anchor){
     var reducedMotion = prefersReducedMotion();
     var anchorNode = reactionBubbleNodesBySeatNo[seatNo];
@@ -6359,11 +6400,9 @@
       clearReactionBubble(seatNo);
       return;
     }
-    var christmasBubble = !!(reactionBubble.christmasCharacter && Number.isInteger(reactionBubble.christmasPhraseIdx) && isChristmasBotWindowActive());
-    var bubbleEmoji = christmasBubble ? (reactionBubble.customEmoji || reactionEntry.emoji) : reactionEntry.emoji;
-    var bubbleText = christmasBubble
-      ? getChristmasBotPhrase(reactionBubble.christmasCharacter, reactionBubble.christmasPhraseIdx)
-      : reactionLabel(reactionEntry);
+    var display = resolveReactionBubbleDisplay(reactionBubble, reactionEntry);
+    var bubbleEmoji = display ? display.emoji : reactionEntry.emoji;
+    var bubbleText = display ? display.text : reactionLabel(reactionEntry);
     bubbleNode.className = 'poker-seat-reaction-bubble' + (reactionBubble.animate && !reducedMotion ? ' poker-seat-reaction-bubble--enter' : '');
     bubbleNode.setAttribute('role', 'status');
     bubbleNode.textContent = bubbleEmoji + ' ' + bubbleText;
@@ -6452,6 +6491,11 @@
     clearReactionRenderNodes();
     renderTargetedReactionEffects();
     var targetedOffers = getTargetedReactionOffers();
+    lastRenderedTargetedOffers = targetedOffers.filter(function(offer){
+      return offer && offer.targetUserId && !pendingTargetedReactionOfferKeys.has(targetedReactionOfferKey(offer.handId, offer.targetSeatNo));
+    }).map(function(offer){
+      return offer.targetUserId;
+    });
     targetedOffers.forEach(function(offer){
       var anchor = renderedSeatAnchors[offer.targetSeatNo];
       if (!anchor) return;
@@ -8431,6 +8475,7 @@
     clearReactionControlTimer();
     reactionControlUntilMs = 0;
     clearReactionBubbles();
+    resetTableViewSocial();
     discardDeferredSnapshots();
     cancelSettlementAnimations();
     clearCardFx(true);
@@ -9181,6 +9226,146 @@
     callTableView(entry, 'link', status);
   }
 
+  function nextTableViewSocialBubbleKey(prefix){
+    var id = nextTableViewSocialBubbleId;
+    nextTableViewSocialBubbleId += 1;
+    return (prefix || 'b') + ':' + String(id);
+  }
+
+  function resetTableViewSocial(){
+    tableViewSocialTableId = null;
+    tableViewSocialGestures = [];
+    tableViewSocialMoves = [];
+    lastRenderedTargetedOffers = [];
+  }
+
+  function syncTableViewSocialTable(nextTableId){
+    var normalized = nextTableId ? String(nextTableId) : null;
+    if (tableViewSocialTableId === normalized) return;
+    tableViewSocialTableId = normalized;
+    tableViewSocialGestures = [];
+    tableViewSocialMoves = [];
+    lastRenderedTargetedOffers = [];
+  }
+
+  function recordTableViewGesture(userId, reactionKey){
+    if (!userId || !reactionKey) return;
+    tableViewSocialGestures.push({
+      seq: tableViewSocialSeq++,
+      who: userId,
+      key: reactionKey
+    });
+    if (tableViewSocialGestures.length > 8){
+      tableViewSocialGestures = tableViewSocialGestures.slice(-8);
+    }
+  }
+
+  function recordTableViewGiftMove(senderUserId, recipientUserId, giftKey){
+    if (!senderUserId || !recipientUserId || !giftKey) return;
+    tableViewSocialMoves.push({
+      seq: tableViewSocialSeq++,
+      from: senderUserId,
+      to: recipientUserId,
+      key: giftKey
+    });
+    if (tableViewSocialMoves.length > 8){
+      tableViewSocialMoves = tableViewSocialMoves.slice(-8);
+    }
+  }
+
+  function readTableViewSocial(){
+    var bubbles = [];
+    Object.keys(reactionBubblesBySeatNo).forEach(function(seatNoKey){
+      var seatNo = Number(seatNoKey);
+      var bubble = reactionBubblesBySeatNo[seatNoKey];
+      var ownerUserId = currentSeatOwnerUserId(seatNo);
+      var entry = bubble ? findReactionEntry(bubble.reactionKey) : null;
+      if (!bubble || !ownerUserId || bubble.ownerUserId !== ownerUserId || !entry) return;
+      var display = resolveReactionBubbleDisplay(bubble, entry);
+      if (!display) return;
+      bubbles.push({
+        id: bubble.id,
+        who: bubble.senderUserId || ownerUserId,
+        emoji: display.emoji,
+        text: display.text
+      });
+    });
+    Object.keys(targetedReactionEffectsById).forEach(function(effectId){
+      var effect = targetedReactionEffectsById[effectId];
+      var entry = effect ? findReactionEntry(effect.reactionKey) : null;
+      if (!effect || !entry) return;
+      if (currentSeatOwnerUserId(effect.senderSeatNo) !== effect.senderOwnerUserId
+        || currentSeatOwnerUserId(effect.targetSeatNo) !== effect.targetOwnerUserId) return;
+      var display = resolveReactionBubbleDisplay(null, entry);
+      if (!display) return;
+      bubbles.push({
+        id: effect.socialId,
+        who: effect.senderOwnerUserId,
+        to: effect.targetOwnerUserId,
+        emoji: display.emoji,
+        text: display.text
+      });
+    });
+    var giftsMap = {};
+    if (state && Array.isArray(state.seats)){
+      state.seats.forEach(function(seat){
+        if (!seat || !seat.userId) return;
+        var list = visibleGifts(giftsBySeat[seat.seatNo] || []);
+        var entries = [];
+        for (var j = 0; j < list.length && entries.length < 3; j++){
+          var g = list[j] && giftByKey(list[j].giftKey);
+          if (g) entries.push({ key: g.key });
+        }
+        if (entries.length) giftsMap[seat.userId] = entries;
+      });
+    }
+    return {
+      bubbles: bubbles,
+      gestures: tableViewSocialGestures.map(function(item){
+        return { seq: item.seq, who: item.who, key: item.key };
+      }),
+      gifts: giftsMap,
+      moves: tableViewSocialMoves.map(function(item){
+        return { seq: item.seq, from: item.from, to: item.to, key: item.key };
+      }),
+      offers: lastRenderedTargetedOffers.slice()
+    };
+  }
+
+  function pickTableViewTarget(userId){
+    if (typeof userId !== 'string' || !userId) return;
+    var offers = getTargetedReactionOffers();
+    for (var i = 0; i < offers.length; i++){
+      var offer = offers[i];
+      if (offer && offer.targetUserId === userId
+        && !pendingTargetedReactionOfferKeys.has(targetedReactionOfferKey(offer.handId, offer.targetSeatNo))){
+        sendTargetedReaction(offer.targetSeatNo, offer.handId);
+        return;
+      }
+    }
+    if (!giftShopAvailable() || !els.giftShop || !els.giftRecipient) return;
+    var eligible = giftEligibleSeats();
+    var recipient = null;
+    for (var j = 0; j < eligible.length; j++){
+      if (eligible[j] && eligible[j].userId === userId){
+        recipient = eligible[j];
+        break;
+      }
+    }
+    if (!recipient) return;
+    var seatNoStr = String(recipient.seatNo);
+    if (els.giftRecipient.dataset.value !== seatNoStr) giftRetry = null;
+    els.giftRecipient.dataset.value = seatNoStr;
+    quickGiftTarget = null;
+    els.giftShop.hidden = false;
+    if (els.giftShopButton) els.giftShopButton.setAttribute('aria-expanded', 'true');
+    syncGiftShop();
+    if (els.giftSelect){
+      var firstGiftBtn = els.giftSelect.querySelector('button');
+      if (firstGiftBtn && typeof firstGiftBtn.focus === 'function') firstGiftBtn.focus();
+    }
+  }
+
   function attachTableView(view){
     if (activeTableView){
       activeTableView.active = false;
@@ -9195,6 +9380,8 @@
       seat: resolveTableViewSeat,
       turnClock: getTableViewTurnClock,
       theme: function(){ return resolveTableThemeId(state.tableId); },
+      social: readTableViewSocial,
+      pick: pickTableViewTarget,
       t: t
     };
     if (callTableView(entry, 'attach', tools) && hasCurrentTableView() && activeTableView === entry && entry.active){
