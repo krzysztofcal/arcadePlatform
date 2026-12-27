@@ -21,6 +21,7 @@ import { Look, EYES } from './look.js';
 import { Gifts } from './gifts.js';
 import { THEMES, Themes, dyes, DYE } from './themes.js';
 import { Shine } from './shine.js';
+import { ROOMS, Rooms, pick } from './rooms.js';
 
 const query = new URLSearchParams(location.search);
 const note = document.getElementById('note');
@@ -35,6 +36,7 @@ const SHOTS = {
   caly: { from: [0, 1.72, 0.56], to: [0, 0.72, -0.34], fov: 66, wide: 0.72 },
   krupierka: { from: [0.16, 1.2, 0.36], to: [0.24, 0.79, -0.28], fov: 34, wide: 0.27 },
   marek: { from: [-0.2, 1.2, 0.14], to: [-0.42, 0.8, -0.52], fov: 34, wide: 0.27 },
+  odejscie: { from: [0, 1.74, 1.72], to: [0, 0.98, -0.5], fov: 52, wide: 0.56 },
   p1: { from: [0.12, 1.36, 0.46], to: [-1.05, 0.98, 0.4], fov: 40, wide: 0.42 },
   p2: { from: [0.3, 1.3, 0.72], to: [-1.05, 0.95, -0.36], fov: 38, wide: 0.36 },
   p3: { from: [0.08, 1.3, 0.72], to: [-0.27, 0.96, -0.75], fov: 36, wide: 0.33 },
@@ -244,6 +246,20 @@ let contact = null;
 let gifts = null;
 let hud = null;
 let themes = null;
+let rooms = null;
+/** The scene chooses its own look when it starts, table and hall together as on the live table. ?stol= and ?tlo= choose them for a check. */
+const LOOK_KEY = 'arcade_3d_poker_look_v1';
+const style = {
+  now: () => ({ table: themes.id, room: rooms.id }),
+  set: async ({ table, room }) => { if (table) themes.use(table); if (room) await rooms.use(room); },
+  begin: async () => {
+    let last = null;
+    try { last = localStorage.getItem(LOOK_KEY); } catch { /* private window: any look will do */ }
+    const ids = THEMES.map((t) => t.id), known = (id) => (ids.includes(id) ? id : null), table = known(query.get('stol')) || known(query.get('tlo')) || pick(ids, last);
+    try { localStorage.setItem(LOOK_KEY, table); } catch { /* nothing to remember */ }
+    await style.set({ table, room: known(query.get('tlo')) || table });
+  }
+};
 let shine = null;
 let meter = null;
 let visits = null;
@@ -269,7 +285,8 @@ async function start() {
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromEquirectangular(env).texture;
   env.dispose();
-  const mats = materials(cfg), old = [], table3d = [];
+  const mats = materials(cfg), old = [], table3d = Object.assign([], { room: [] });
+  let brass = null;
   room.scene.traverse((o) => {
     if (!o.isMesh) return;
     const group = ['props', ...Object.keys(cfg.lightmaps)].find((g) => o.name.startsWith(g) || (o.parent && o.parent.name.startsWith(g)));
@@ -279,15 +296,18 @@ async function start() {
     o.userData.shade = o.material.name === 'shade' || o.material.name === 'lampshade';
     o.material = baked(mats[o.material.name] || mats.dark, lm, cfg.lightmaps[group], group === 'table' ? dyes[o.userData.kind] : null);
     if (group === 'table') table3d.push(o);
+    if (group === 'room' || o.userData.shade) table3d.room.push(o);
+    if (o.userData.kind === 'brass') brass = o;
     o.receiveShadow = true;
     o.castShadow = group === 'table' && o.material.name !== 'felt';
   });
   room.scene.traverse((o) => { if (o.isMesh && o.userData.shade) o.material = lampshade(o.material); });
   for (const o of old) o.removeFromParent();
   scene.add(room.scene);
-  halos(scene, room.scene);
+  const glows = halos(scene, room.scene);
   themes = new Themes(table3d);
-  if (query.get('stol')) themes.use(query.get('stol')); // colour of the table for pictures and links
+  rooms = new Rooms(scene, [...table3d.room, ...glows], brass, rim, (file) => new THREE.TextureLoader().loadAsync('assets/' + file).then((t) => { t.colorSpace = THREE.SRGBColorSpace; return t; }));
+  await style.begin();
   shine = new Shine(scene);
 
   people = seatEverybody(scene, Object.fromEntries(crew.map((m) => [m.name, m])), hands, who);
@@ -297,7 +317,7 @@ async function start() {
   const seats = Object.fromEntries(CREW.map(([id, , x, z, yaw]) => [id, { x, z, yaw }]));
   crowd = Object.values(people); // also those who are away from the table
   contact = new Contact(scene, crowd, chips, gifts);
-  if (!bench) director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, gifts, seats, chairs: freeChairs(room.scene, CREW), camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
+  if (!bench) director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, gifts, seats, chairs: freeChairs(room.scene, CREW), camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (n === 'odejscie') { controls.shut = true; auto = true; document.body.classList.remove('free-camera'); } else if (controls.shut) return; if (auto) go(n); } } });
   if (director) director.shine = shine;
   manager.itemEnd('scene');
   await allLoaded;
@@ -413,7 +433,7 @@ function plates() {
   if (!hud) return;
   const w = innerWidth, h = innerHeight, close = shot === 'karty', top = w < 520 ? 134 : 74, open = [];
   // at the reveal everybody's cards stay readable: also of those who sit half outside the picture
-  const all = director && director.shown.size > 0 && ['caly', 'stol', 'gracz'].includes(shot);
+  const all = director && director.shown.size > 0 && ['caly', 'stol', 'gracz', 'odejscie'].includes(shot);
   for (const [id] of CREW) {
     if (id === 'dealer') continue;
     if (!people[id]) { hud.plate(id, 0, 0, false); placed.delete(id); continue; }
@@ -578,7 +598,7 @@ start().then(async () => {
   window.__real = {
     // steps the picture without waiting for real time (used by checks)
     run: (seconds, fps = 12, draw = true) => { const n = Math.max(1, Math.round(seconds * fps)); return (async () => { for (let i = 0; i < n; i += 1) { if (draw && i === n - 1) frame(1 / fps); else step(1 / fps); await null; await null; await null; await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }); } })(); },
-    themes, shine, sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true), camera, controls, people, gifts, renderer, crowd: () => crowd, foyer: () => foyer
+    themes, rooms, style, shine, sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true), camera, controls, people, gifts, renderer, crowd: () => crowd, foyer: () => foyer
   };
   if (still) { if (query.get('gra')) startGame(); if (query.get('proba')) compare({ panel: document.getElementById('compare'), director, chips, go, tempo: () => {} }); return; }
   requestAnimationFrame(loop);

@@ -11,7 +11,7 @@ const spot = (stops) => {
 
 /** a soft halo around every lamp shade; costs one small picture per lamp instead of a pass over the whole screen */
 export function halos(scene, room) {
-  const places = [], v = new THREE.Vector3();
+  const places = [], all = [], v = new THREE.Vector3();
   room.updateMatrixWorld(true);
   room.traverse((o) => {
     if (!o.isMesh || !o.userData.shade) return;
@@ -28,8 +28,9 @@ export function halos(scene, room) {
     s.position.copy(q.sum.divideScalar(q.n)); s.position.multiplyScalar(0.9).setY(q.sum.y);
     s.scale.setScalar(1.15);
     scene.add(s);
+    all.push(s);
   }
-  return places.length;
+  return all;
 }
 
 const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), A = new THREE.Vector3(), B = new THREE.Vector3(), F = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);

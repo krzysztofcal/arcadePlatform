@@ -465,6 +465,22 @@ export class Director {
   /** cards whose faces everybody can see: the shared ones and those shown at the end */
   open() { return [...this.board, ...ALL.flatMap((w) => (this.shown.has(w) ? this.hole[w] : []))]; }
 
+  /** you stand up and step back from the table; the others say goodbye */
+  goodbye() {
+    this.actor = null;
+    this.left = true;
+    this.shine?.best([]);
+    this.people.you.place.visible = false;
+    this.cam.shot('odejscie');
+    const { dealer } = this.people;
+    dealer.mood = { smile: 1, frown: 0, browUp: 0.2 };
+    this.others.forEach((w, i) => {
+      this.watch(w, V(0, 1.7, 1.75), 9);
+      wait(0.7 + i * 0.45).then(() => { const p = this.people[w]; if (p) gesture(p, i % 2 ? 'thanks' : 'hello', false, { clap: () => {}, tap: () => {} }).catch(() => {}); });
+    });
+    this.watch('dealer', V(0, 1.7, 1.75), 9);
+  }
+
   /** golden sparks: over the chips of the winner, for your own win a little nearer to the middle of the table */
   celebrate(win) {
     if (!this.shine || !win) return;

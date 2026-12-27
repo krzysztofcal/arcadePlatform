@@ -16,6 +16,7 @@ export class Look {
     this.camera = camera; this.canvas = canvas; this.begin = begin;
     this.place = new THREE.Vector3(); this.target = new THREE.Vector3(0, 0.8, 0);
     this.lean = new THREE.Vector3();                 // how far the own body has moved from its rest
+    this.shut = false;                               // after the game there is nothing to look around for
     this.free = false; this.yaw = this.pitch = 0; this.goal = { yaw: 0, pitch: 0, zoom: 1 };
     this.fingers = new Map(); this.touched = 0;
     canvas.addEventListener('pointerdown', (e) => {
@@ -24,7 +25,7 @@ export class Look {
     });
     canvas.addEventListener('pointermove', (e) => {
       const old = this.fingers.get(e.pointerId);
-      if (!old) return;
+      if (!old || this.shut) return;
       const before = this.apart(), n = this.fingers.size;
       this.fingers.set(e.pointerId, [e.clientX, e.clientY]);
       if (n > 1) { if (before > 0) this.closer(this.apart() / before); }
@@ -52,7 +53,7 @@ export class Look {
     this.goal.yaw = clamp(this.goal.yaw + x, -SIDE, SIDE);
     this.goal.pitch = clamp(this.goal.pitch + y, low, UP);
   }
-  closer(times) { this.take(); this.goal.zoom = clamp(this.goal.zoom * times, 1, NEAR); }
+  closer(times) { if (this.shut) return; this.take(); this.goal.zoom = clamp(this.goal.zoom * times, 1, NEAR); }
   /** back to the shots of the game */
   release() { this.free = false; this.goal.zoom = 1; }
 
