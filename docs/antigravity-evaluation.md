@@ -547,3 +547,7 @@ than retrying indefinitely.
 ### 2026-12-26 · 3D poker prototype, players joining and leaving · Claude Code coordinator
 - Attempt 1, agy 1.6.4 implementation of the visit rules, table events, name plates and chat for empty chairs, in parallel with the coordinator's walking, chairs and camera. CLI wall time 416 s (measured). Accepted on first pass after a full diff review, the three check scripts, and games played by themselves in the real scene.
 - Coordinator change: visits lengthened from 5–12 to 8–20 hands, with the bounds in `visits.check.mjs` changed to match. Worker tokens reported by the CLI: 417540 input, 169963 output. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-26 · 3D poker prototype, more guests than chairs · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of the guest choice and the waiting room (`foyer.js`) with a 6,000-hand check, in parallel with the coordinator's loading and freeing of models. CLI wall time 244 s (measured). Accepted on first pass after a full diff review, the four check scripts and a game played by itself in the real scene with very short visits. A first launch was stopped after about two minutes because the coordinator had started it from an old commit.
+- Coordinator change: a retry at every new hand after a lost connection. Worker tokens reported by the CLI: 108359 input, 43250 output. Coordinator tokens unknown. Net savings unmeasured.

@@ -7,6 +7,8 @@ const step = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))
 /**
  * hair(p, c): is this point of the head covered with hair (p place, c colour of the picture)
  * ear: box around the ear, never hair [x from, y from, y to, z from, z to]; tip: no hair further out than this at the height of the ear; left: only the left ear is free, up to this x
+ * keep(p): share of the strips that stay here, base(p): how strong the cushion is here; both 1 when missing, for soft edges of a beard
+ * dense: share of the closed strips below, 0.45 when missing
  * calm: how wide the lumps of the scan are smoothed (0.009 when missing)
  * flow(p): which way hair lies here; long(p, random): length; lift: how far a strand stands off in its middle
  */
@@ -50,5 +52,27 @@ export const STYLES = {
     hair: (p, c) => (p[2] < 0.038 && p[1] > -0.035) || p[1] > 0.192 || (lum(c) < 0.27 && p[1] > -0.035 && !(Math.abs(p[0]) < 0.062 && p[1] < 0.128 && p[2] > 0.09)),
     flow: (p) => { const top = step(0.15, 0.215, p[1]), low = step(0.03, -0.03, p[1]), s = away(p[0] - 0.028); return mixed(mixed([0.12 * s, -1, p[2] > 0.09 ? -0.35 : -0.06], [0.9 * s, -0.25, -0.2], top), [-0.5 * away(p[0]), -1, p[2] < 0 ? 0.35 : -0.1], low); },
     long: (p, r) => 0.10 + 0.06 * r
+  },
+  bruno: { // only the beard, where the photo of the face ends: in front of the ears and under the jaw
+    cards: 6400, wide: 0.0034, dense: 0.06, lift: 0.0025, wave: 0.55, over: 0.007, calm: 0.011,
+    ear: [0.079, 0.03, 0.115, -0.03, 0.02], tip: 0.08,
+    hair: (p) => p[1] > -0.032 && p[1] < 0.1 - Math.max(0, p[2] - 0.03) * 1.15 && p[1] > 0.032 - (p[2] - 0.015) * 1.33 && (p[2] > (p[1] > 0.06 ? 0.017 : 0.012) && p[2] < 0.09 || p[2] >= 0.09 && p[2] < 0.105 && p[1] < 0.004),
+    keep: (p) => Math.max(1 - step(0.035, 0.08, p[2]), 0.9 * step(0.012, -0.012, p[1])) * (1 - 0.8 * step(0.06, 0.09, p[1])),
+    base: (p) => 0.7 * Math.max(1 - step(0.035, 0.062, p[2]), step(0.008, -0.012, p[1])) * (1 - 0.85 * step(0.055, 0.085, p[1])),
+    flow: (p) => (p[1] < 0.0 ? [0, -0.55, 0.8] : [0, -1, 0.35 + 6 * Math.max(0, p[2] - 0.03)]), long: (p, r) => (p[1] > 0.075 ? 0.008 : 0.014) + 0.01 * r
+  },
+  wiera: { // short, combed from a parting on her left across the forehead
+    cards: 4400, wide: 0.0056, lift: 0.006, wave: 0.2, over: 0.012, calm: 0.012,
+    ear: [0.064, 0.02, 0.09, -0.014, 0.043],
+    hair: (p, c) => (p[2] < -0.004 && p[1] > 0.006) || p[1] > 0.18 || (p[2] < 0.03 && p[1] > 0.093) || (sat(c) < 0.18 && lum(c) > 0.3 && p[1] > 0.055 && Math.abs(p[0]) > 0.055 && p[2] < (p[1] > 0.095 ? 0.075 : 0.052)) || (sat(c) < 0.2 && p[1] > 0.118 && (Math.abs(p[0]) > 0.05 || p[1] > 0.135)),
+    flow: (p) => { const s = p[0] > 0.042 ? 1 : -1, front = step(-0.03, 0.03, p[2]), high = step(0.12, 0.165, p[1]); return mixed(mixed([p[0] * 5, -1, -0.25], [0.1 * away(p[0]), -1, 0.12], front), mixed([p[0] * 9 - 0.2, -0.3, -0.9], [s * 0.95, -0.28, 0.25], front), high); },
+    long: (p, r) => (0.034 + 0.034 * step(0.06, 0.16, p[1])) * (0.75 + 0.5 * r)
+  },
+  nadia: { // parted in the middle and combed back into a low knot
+    cards: 4300, wide: 0.006, lift: 0.002, wave: 0.06, over: 0.008, calm: 0.014, bun: { at: [0, 0.036, -0.088], size: [0.036, 0.033, 0.027] },
+    ear: [0.068, 0.03, 0.097, -0.012, 0.04], tip: 0.085,
+    hair: (p, c) => (p[2] < -0.014 && p[1] > (p[2] < -0.024 ? -0.018 : -0.004)) || p[1] > 0.2 || (p[2] < 0.03 && p[1] > 0.1) || (lum(c) < 0.26 && p[1] > 0.084 && (Math.abs(p[0]) > 0.061 || p[1] > 0.137)),
+    flow: (p) => { const top = step(0.13, 0.19, p[1]) * step(-0.05, 0.02, p[2]); return mixed([-p[0], 0.036 - p[1], -0.1 - p[2]].map((v) => v * 8), [away(p[0]) * 0.8, -0.35, -0.6], top); },
+    long: (p, r) => 0.09 + 0.05 * r
   }
 };

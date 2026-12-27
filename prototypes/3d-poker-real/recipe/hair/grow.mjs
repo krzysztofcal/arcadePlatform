@@ -60,8 +60,9 @@ function grow(h) {
   const strips = [], swirl = (p, k) => Math.sin(p[0] * 190 + k) + Math.sin(p[1] * 170 + k * 2.1) + Math.sin(p[2] * 210 + k * 3.3);
   const root = () => { const x = rnd() * area; let lo = 0, hi = sum.length - 1; while (lo < hi) { const mid = (lo + hi) >> 1; if (sum[mid] < x) lo = mid + 1; else hi = mid; } const [a, b, c] = tri[lo]; let u = rnd(), v = rnd(); if (u + v > 1) { u = 1 - u; v = 1 - v; } return add(add(at(h.pos, a).map((q) => q * (1 - u - v)), at(h.pos, b), u), at(h.pos, c), v); };
   for (let k = 0; k < s.cards; k += 1) {
-    const deep = k / s.cards, level = deep < 0.45 ? 0 : deep < 0.88 ? 1 : 2, from = root(), r = rnd(), turn = rnd() * 6.28, pts = [];
+    const deep = k / s.cards, level = deep < (s.dense ?? 0.45) ? 0 : deep < 0.88 ? 1 : 2, from = root(), r = rnd(), turn = rnd() * 6.28, pts = [];
     const long = s.long(from, r) * (level === 2 ? 0.85 : 1), base = [0.0002, 0.0018, 0.003][level], high = s.lift * [0.25, 0.8, 1.25][level] * (0.6 + 0.8 * rnd()), wide = s.wide * [1.15, 0.9, 0.55][level] * (0.8 + 0.4 * rnd());
+    if (s.keep && rnd() > s.keep(from)) continue;
     let u = under(from); if (!u) continue;
     if (s.coil) { // short tight curls stand up
       const d = unit(add(flat([Math.cos(turn), Math.sin(turn * 1.7), Math.sin(turn)], u.n), u.n, 0.55 + 0.7 * r)), across = unit(cross(d, u.n));
@@ -89,6 +90,7 @@ function grow(h) {
     }
     strips.push({ pts, wide: 0.0085, r, level: k % 5 ? 1 : 0 });
   }
+  if (s.base) for (let i = 0; i < h.n; i += 1) { const k = s.base(at(h.pos, i)); m[i] *= k; sink[i] = Math.round(sink[i] * k); }
   return { strips, m, sink };
 }
 const length = (pts) => pts.slice(1).reduce((a, q, i) => a + Math.hypot(...add(q.p, pts[i].p, -1)), 0);

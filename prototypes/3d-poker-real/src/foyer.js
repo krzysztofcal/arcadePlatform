@@ -90,6 +90,12 @@ export class Foyer {
     this._pump();
   }
 
+  /** a new hand: after a lost connection it is time to try again */
+  again() {
+    this._failuresInRow = 0;
+    this._pump();
+  }
+
   ready(guest) {
     if (guest == null) return false;
     return this._seated.has(guest) || this._waiting === guest;

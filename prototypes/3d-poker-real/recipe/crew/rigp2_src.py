@@ -14,7 +14,7 @@ Pb = np.array([v.co for v in bd.data.vertices]); UN = np.ptp(Pb[:, 0]) / ((CR['h
 def cen(x, z, r=.025): q = Pb[np.hypot(Pb[:, 0] - x, Pb[:, 2] - z) < r]; return Vector((x, (q[:, 1].min() + q[:, 1].max()) / 2, z))
 # ---- blink shape key, in the space of the head photo
 U, V, mpp = F["U"], F["V"], F["mpp"]
-N = np.array([v.normal for v in hd.data.vertices]); fr = (N[:, 1] < .2) & (Ph[:, 1] < np.median(Ph[:, 1]) - .02); hd.shape_key_add(name="Basis"); k = hd.shape_key_add(name="blink"); new = Ph.copy(); eyes = []
+N = np.array([v.normal for v in hd.data.vertices]); fr = (N[:, 1] < .2) & (Ph[:, 1] < max(np.median(Ph[:, 1]) - .02, Ph[:, 1].min() + .09)); print('front', round(float(np.median(Ph[:, 1]) - .02), 3), round(float(Ph[:, 1].min() + .09), 3), 'eyes', np.round(Ph[np.hypot(F['U'] - CF['eyes'][0][0], F['V'] - CF['eyes'][0][1]) < 30][:, 1].min(), 3)); hd.shape_key_add(name="Basis"); k = hd.shape_key_add(name="blink"); new = Ph.copy(); eyes = []
 for (ex, ey), (up_, lo_) in zip(CF['eyes'], LIDS):
     a_, b_ = L2[up_], L2[lo_]; x0_, x1_ = a_[0, 0] - 6 * KK, a_[-1, 0] + 6 * KK; top = np.interp(U, a_[:, 0], a_[:, 1]); low = np.interp(U, b_[:, 0], b_[:, 1]); hgt = (b_[4, 1] - a_[4, 1]); inx = (U > x0_) & (U < x1_); soft_ = np.clip(np.minimum(U - x0_, x1_ - U) / (18 * KK), 0, 1); hi = top - 48 * KK * soft_ - 2; m = fr & inx & (V > hi) & (V < low + 1); goal = low - 1
     a = np.where(V < top, hi + (V - hi) / np.maximum(top - hi, 1) * (goal - hi), goal + (V - top) * .06); d = np.where(m, np.maximum(a - V, 0), 0)

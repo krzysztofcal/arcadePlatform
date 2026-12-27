@@ -342,6 +342,7 @@ function startGame() {
       if (e.type === 'turn') clock.start(e.who);
       else if (e.type !== 'think') { clock.stop(); hud.setClock(null); }
       if (early.has(e.type)) { hud.handle(e); later(chat.on(e)); bring(kind.on(e)); }
+      if (e.type === 'hand') foyer?.again();
       if (e.type === 'leave') { foyer?.leaving(e.guest); later(chat.on(e)); kind.on(e); await director.play({ ...e, up: () => hud.handle(e) }); return; }
       await director.play(e);
       if (e.type === 'join') foyer?.sat(e.guest);

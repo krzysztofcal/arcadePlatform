@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 const POINTS = 7; // along one strip, as in recipe/hair/grow.mjs
 /** colours at the root and at the end of the strands */
-export const TINT = { grandma: ['#77757a', '#bdbcc0'], student: ['#0b0908', '#2a201b'], marek: ['#231a14', '#6f5a48'], red: ['#4a2312', '#98532c'], young: ['#060607', '#25201f'], vegas: ['#100a0a', '#3d2723'], nadia: ['#070607', '#241d1b'], wiera: ['#8d8476', '#e6dfd0'], omar: ['#0a0909', '#2a2422'] };
+export const TINT = { grandma: ['#77757a', '#bdbcc0'], student: ['#0b0908', '#2a201b'], marek: ['#231a14', '#6f5a48'], red: ['#4a2312', '#98532c'], young: ['#060607', '#25201f'], vegas: ['#100a0a', '#3d2723'], bruno: ['#51473f', '#b9b0a8'], nadia: ['#070607', '#241d1b'], wiera: ['#8d8476', '#e6dfd0'], omar: ['#0a0909', '#2a2422'] };
 const PATTERN = [0, 1, 2]; // dense, looser, single hairs
 
 /** the strands of a strip: red is how light a hair is, green how much of the strip it covers. Four strips side by side: dense, looser, single hairs, tight curls */
@@ -90,8 +90,10 @@ export function mend(head, body, file, makeSkin) {
 
 /** puts the grown hair (`recipe/hair/grow.mjs`) on a head and turns the scanned lump below it into a calm, dark cushion */
 export function dress(head, file, name) {
-  const data = new DataView(file), n = data.getUint32(0, true), count = data.getUint32(4, true), g = head.geometry = head.geometry.clone(), pos = g.attributes.position.clone(), nor = g.attributes.normal, cover = new Float32Array(n), v = new THREE.Vector3(), w = new THREE.Vector3();
+  const data = new DataView(file), n = data.getUint32(0, true), count = data.getUint32(4, true), g = head.geometry = head.geometry.clone(), from = g.attributes.position, pos = new THREE.BufferAttribute(new Float32Array(from.count * 3), 3), nor = g.attributes.normal, cover = new Float32Array(n), v = new THREE.Vector3(), w = new THREE.Vector3();
   if (n !== pos.count) return;
+  // the file stores places in a fixed range; a point moved past its end would come back on the other side, so they become plain numbers first
+  for (let i = 0; i < n; i += 1) pos.setXYZ(i, from.getX(i), from.getY(i), from.getZ(i));
   for (let i = 0; i < n; i += 1) {
     cover[i] = data.getUint8(8 + i) / 255;
     const k = data.getInt8(8 + n + i) / 10000;

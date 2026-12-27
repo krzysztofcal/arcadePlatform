@@ -77,7 +77,7 @@ for v0 in bm.verts:
 big = max(map(len, parts)); bmesh.ops.delete(bm, geom=[v_ for c in parts if len(c) < max(60, big * .004) for v_ in c], context="VERTS")
 bmesh.ops.triangulate(bm, faces=bm.faces); bm.to_mesh(low.data); bm.free(); print("parts", len(parts), "tris", len(low.data.polygons))
 # the face keeps more triangles than the hair
-Pl, Nl = arr(low); u, v = cam(Pl); eye0 = L2[[33, 133, 263, 362]].mean(0); fw = abs(L2[263, 0] - L2[33, 0]); zone = np.clip(1.3 - np.hypot((u - eye0[0]) / fw, (v - eye0[1] - fw * .45) / fw / 1.15), 0, 1) * (Nl[:, 1] < .1); vg = low.vertex_groups.new(name="dense"); [vg.add([i], float(1 - .85 * z), "REPLACE") for i, z in enumerate(zone)]
+Pl, Nl = arr(low); u, v = cam(Pl); eye0 = L2[[33, 133, 263, 362]].mean(0); fw = abs(L2[263, 0] - L2[33, 0]); zone = np.clip(1.3 - np.hypot((u - eye0[0]) / fw, (v - eye0[1] - fw * .45) / fw / 1.15), 0, 1) * (Nl[:, 1] < .1); zone = np.maximum(zone, .8 * (Pl[:, 2] > L3[[33, 263]][:, 2].mean() - .02)) if CR.get('bald') else zone; vg = low.vertex_groups.new(name="dense"); [vg.add([i], float(1 - .85 * z), "REPLACE") for i, z in enumerate(zone)]
 md = low.modifiers.new("d", "DECIMATE"); md.ratio = 27000 / len(low.data.polygons); md.vertex_group = "dense"; md.vertex_group_factor = 1.0; md.use_collapse_triangulate = True; bpy.ops.object.modifier_apply(modifier="d"); low.vertex_groups.clear(); print("light tris", len(low.data.polygons))
 # smooth the edge of the neck
 bm = bmesh.new(); bm.from_mesh(low.data); lz = Pl[:, 2].min(); bv_ = [v_ for v_ in bm.verts if v_.is_boundary]
@@ -159,10 +159,14 @@ rg = np.random.default_rng(2); pick = rg.choice(len(X), min(90000, len(X)), repl
 for a_ in range(0, len(bad), 60000):
     b_ = bad[a_:a_ + 60000]; dd, jj = tk.query(X[b_], k=48, distance_upper_bound=.045 / s_scale); okj = np.isfinite(dd); jj = np.where(okj, jj, 0); q_ = sp[jj] & okj; share = q_.sum(1) / np.maximum(okj.sum(1), 1); g_ = share > .62; m_ = (col[pick][jj] * q_[..., None]).sum(1) / np.maximum(q_.sum(1), 1)[:, None]; col[b_[g_]] = m_[g_]; ln[b_[g_]] = [0, 0, 1]; fixed += int(g_.sum())
 print("strokes fixed", fixed)
+if CR.get("bald"):  # no hair hides the back of the head: one skin tone all around, only the pores stay
+    zc, ze, yE = L3[152, 2], L3[[33, 263]][:, 2].mean(), np.nanmean(L3[[234, 454]][:, 1]); fh = (wt > .9) & (X[:, 2] > np.nanmean(L3[[105, 334]][:, 2]) + .02); tone = np.median(col[fh], 0); open_ = np.clip(np.maximum((X[:, 1] - yE - .004) / .016, (X[:, 2] - ze + .004) / .035), 0, 1); face_ = open_ <= 0; open_ *= np.clip(np.maximum((X[:, 1] - yE + .045) / .035, (X[:, 2] - np.nanmean(L3[[105, 334]][:, 2]) - .008) / .03), 0, 1); sc_ = np.where((open_ > 0) & (X[:, 2] > zc + .01))[0]; tk3 = cKDTree(X[pick]); lm3_ = np.zeros((len(sc_), 3))
+    for a_ in range(0, len(sc_), 60000): b_ = sc_[a_:a_ + 60000]; jj = tk3.query(X[b_], k=60)[1]; lm3_[a_:a_ + 60000] = col[pick][jj].mean(1)
+    pore = np.clip(col[sc_] / np.maximum(lm3_, .05), .8, 1.2); w3 = ((1 - wt[sc_]) * np.clip((X[sc_, 2] - zc - .01) / .03, 0, 1) * np.clip(1.6 - np.abs(lm3_ / np.maximum(lm3_.mean(1, keepdims=True), .02) - tone / tone.mean()).max(1) / .25, 0, 1) * open_[sc_])[:, None]; col[sc_] = col[sc_] * (1 - w3) + tone * (.9 + .1 * np.clip(fc[sc_] + .4, 0, 1))[:, None] * (1 + (pore - 1) * .7) * w3; print("bald tone", tone.round(2), len(sc_), round(float(w3.mean()), 2))
 flat_ = isk(col) * (1 - inner) * .6; ln = ln * (1 - flat_[:, None]) + np.array([0, 0, 1.]) * flat_[:, None]
 # the back of the head was never in the photo: skin-coloured patches there take the colour of the hair
 if not isk(hair_[None])[0]:
-    bk = (fc < .05) & (X[:, 1] > np.median(L3[ok][:, 1]) + .16) & (X[:, 2] > L3[[61, 291]][:, 2].mean()) & (np.ptp(col, axis=1) > np.ptp(hair_) + .04); lb = col[bk].mean(-1, keepdims=True); col[bk] = np.clip(lb / max(np.median(lb), .05) * hair_ * .9, 0, 1) if bk.any() else col[bk]; print("back of head", int(bk.sum()))
+    bk = (fc < .05) & (X[:, 1] > max(np.median(L3[ok][:, 1]) + .16, X[:, 1].min() + .6 * np.ptp(X[:, 1]))) & (X[:, 2] > L3[[61, 291]][:, 2].mean()) & (np.ptp(col, axis=1) > np.ptp(hair_) + .04); lb = col[bk].mean(-1, keepdims=True); col[bk] = np.clip(lb / max(np.median(lb), .05) * hair_ * .9, 0, 1) if bk.any() else col[bk]; print("back of head", int(bk.sum()))
 if hair_.mean() < .35:  # the opposite: pale crumbs in the middle of dark hair
     ish = lambda c_: np.abs(c_ - hair_).max(-1) < .13; hp2 = ish(col[pick]); bad = np.where((inner < .05) & (wt < .97) & (col.mean(-1) > hair_.mean() + .10))[0]; n2 = 0
     for a_ in range(0, len(bad), 60000):

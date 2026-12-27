@@ -13,7 +13,7 @@ export const CREW = [
 // The pictures of some people had heads too large for their bodies. [body size, head size, height of the neck above the floor, closer to the table]
 // The croupier sits higher than the players, as at a real table: only then do her upper arms hang and her elbows stay at her sides.
 const LIFT = 0.045; // the players sat a little low, which pushed their elbows up over the padded edge
-const FIT = { vegas: [1.1, 0.8, 1.235, 0.09], red: [1.17, 0.84, 1.15, -0.06], grandma: [1.13, 0.87, 1.12, -0.06], young: [1.06, 0.92, 1.12, -0.03] };
+const FIT = { vegas: [1.1, 0.8, 1.235, 0.09], red: [1.17, 0.84, 1.15, -0.06], grandma: [1.13, 0.87, 1.12, -0.06], young: [1.06, 0.92, 1.12, -0.03], wiera: [1.09, 0.92, 1.13, -0.04] };
 // which pair of hands a person has, how their skin differs from the scanned hand, and the cuffs: colour, roughness, knitted
 const HEM = { young: -0.4 }; // lower edge of the jacket in the scan, where the trousers need cleaning
 const HANDS = { grandma: ['h_old', [1, 0.96, 0.93], [0x12402a, 0.8, false]], student: ['h_dark', [1, 1, 1], [0xb5832f, 0.85, true, 1.08, 1.12]], marek: ['h_man', [1, 0.95, 0.92], [0x2b2c36, 0.95, true]], red: ['h_lady', [1, 0.97, 0.96], [0x1d1a18, 0.5, false]], young: ['h_man', [1.06, 0.98, 0.92], [0x8ea3b8, 0.9, false]], vegas: ['h_lady', [1, 0.93, 0.86], [0x5b2470, 0.42, false, 0.98]],
@@ -30,14 +30,14 @@ function withoutNeck(mesh) {
 function fineWrists(mesh, half, wide, long = 0.13) {
   const g = mesh.geometry, bones = mesh.skeleton.bones.map((b) => b.name), si = g.attributes.skinIndex = g.attributes.skinIndex.clone(), sw = g.attributes.skinWeight, pos = g.attributes.position = g.attributes.position.clone(), v = new THREE.Vector3();
   for (const s of ['L', 'R']) {
-    const inv = mesh.skeleton.boneInverses[bones.indexOf('hand' + s)], back = inv.clone().invert(), mine = [], loose = new RegExp('^hand' + s + '$'), arm = bones.indexOf('lower' + s);
+    const inv = mesh.skeleton.boneInverses[bones.indexOf('hand' + s)], back = inv.clone().invert(), mine = [], loose = bones.indexOf('hand' + s), arm = bones.indexOf('lower' + s);
     const axis = v.setFromMatrixPosition(mesh.skeleton.boneInverses[bones.indexOf('lower' + s)].clone().invert()).applyMatrix4(inv).clone().normalize();
     for (let i = 0; i < pos.count; i += 1) {
       let w = 0;
-      for (let k = 0; k < 4; k += 1) if (loose.test(bones[si.getComponent(i, k)]) || si.getComponent(i, k) === arm) w += sw.getComponent(i, k);
+      for (let k = 0; k < 4; k += 1) if (si.getComponent(i, k) === loose || si.getComponent(i, k) === arm) w += sw.getComponent(i, k);
       const p = v.fromBufferAttribute(pos, i).applyMatrix4(inv).clone(), d = p.dot(axis);
       const near = p.lengthSq() - d * d < wide * wide; // stray points elsewhere on the body stay as they are
-      if (w > 0.5 && near && d > 0 && d < 0.06) for (let k = 0; k < 4; k += 1) if (loose.test(bones[si.getComponent(i, k)])) si.setComponent(i, k, arm); // the stump follows the forearm alone
+      if (w > 0.5 && near && d > 0 && d < 0.06) for (let k = 0; k < 4; k += 1) if (si.getComponent(i, k) === loose) si.setComponent(i, k, arm); // the stump follows the forearm alone
       if (w > 0.5 && near && d > -0.03 && d < long) mine.push([i, p.addScaledVector(axis, -d), d]);
     }
     const box = new THREE.Box3();
@@ -59,12 +59,13 @@ function fineWrists(mesh, half, wide, long = 0.13) {
 function withoutHands(mesh, end) {
   const g = mesh.geometry, bones = mesh.skeleton.bones.map((b) => b.name), names = Object.keys(g.attributes), sizes = names.map((n) => g.attributes[n].itemSize), idx = g.index.array;
   const out = names.map(() => []), v = new THREE.Vector3(), si = g.attributes.skinIndex, sw = g.attributes.skinWeight, keep = new Float32Array(si.count).fill(1), index = [];
+  const sides = ['L', 'R'].map((s) => ({ back: mesh.skeleton.boneInverses[bones.indexOf('hand' + s)], arm: bones.map((n) => new RegExp('^(lower|hand|thumb.|f..)' + s + '$').test(n)), finger: bones.map((n) => new RegExp('^(thumb.|f..)' + s + '$').test(n)) }));
   for (let i = 0; i < si.count; i += 1) {
     names.forEach((n, k) => { for (let c = 0; c < sizes[k]; c += 1) out[k].push(g.attributes[n].getComponent(i, c)); });
-    for (const s of ['L', 'R']) {
+    for (const s of sides) {
       let w = 0, fingers = 0;
-      for (let k = 0; k < 4; k += 1) { const n = bones[si.getComponent(i, k)], x = sw.getComponent(i, k); if (new RegExp('^(lower|hand|thumb.|f..)' + s + '$').test(n)) w += x; if (new RegExp('^(thumb.|f..)' + s + '$').test(n)) fingers += x; }
-      if (w > 0.5) keep[i] = end - v.fromBufferAttribute(g.attributes.position, i).applyMatrix4(mesh.skeleton.boneInverses[bones.indexOf('hand' + s)]).y;
+      for (let k = 0; k < 4; k += 1) { const n = si.getComponent(i, k), x = sw.getComponent(i, k); if (s.arm[n]) w += x; if (s.finger[n]) fingers += x; }
+      if (w > 0.5) keep[i] = end - v.fromBufferAttribute(g.attributes.position, i).applyMatrix4(s.back).y;
       if (fingers > 0.2) keep[i] = Math.min(keep[i], -0.004); // also a thumb that points backwards
     }
   }
@@ -140,6 +141,7 @@ export function* makePerson(scene, id, model, hands, x, z, yaw, mine) {
   for (const o of meshes) {
     const head = Boolean(o.morphTargetInfluences);
     if (!head) fineWrists(o, name === 'vegas' ? 0.0215 : 0.0255, name === 'vegas' ? 0.05 : 0.08);
+    yield;
     if (!head) withoutHands(o, -0.022);
     if (mine) { if (head) o.visible = false; else withoutNeck(o); continue; }
     o.castShadow = o.receiveShadow = true;
