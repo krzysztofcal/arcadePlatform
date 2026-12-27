@@ -74,5 +74,12 @@ export const STYLES = {
     hair: (p, c) => (p[2] < -0.014 && p[1] > (p[2] < -0.024 ? -0.018 : -0.004)) || p[1] > 0.2 || (p[2] < 0.03 && p[1] > 0.1) || (lum(c) < 0.26 && p[1] > 0.084 && (Math.abs(p[0]) > 0.061 || p[1] > 0.137)),
     flow: (p) => { const top = step(0.13, 0.19, p[1]) * step(-0.05, 0.02, p[2]); return mixed([-p[0], 0.036 - p[1], -0.1 - p[2]].map((v) => v * 8), [away(p[0]) * 0.8, -0.35, -0.6], top); },
     long: (p, r) => 0.09 + 0.05 * r
+  },
+  omar: { // short at the sides, longer on top and combed over; the beard of the scan is good as it is
+    cards: 5600, wide: 0.0034, lift: 0.0025, wave: 0.12, over: 0.006, calm: 0.02,
+    ear: [0.07, 0.028, 0.1, -0.03, 0.016], tip: 0.083,
+    hair: (p, c) => (p[2] < -0.026 && p[1] > 0.02) || p[1] > 0.186 || (p[2] < 0.012 && p[1] > 0.105) || (lum(c) < 0.24 && p[1] > 0.105 && (Math.abs(p[0]) > 0.062 || p[1] > 0.152)),
+    flow: (p) => { const top = step(0.15, 0.2, p[1] + 0.25 * Math.min(0, 0.055 - p[0])); return mixed([0.06 * away(p[0]), -0.9, -0.45], [-0.8, 0.02, p[2] > 0.02 ? -0.35 : -0.6], top); },
+    long: (p, r) => (0.018 + 0.006 * step(0.09, 0.14, p[1]) + 0.018 * step(0.14, 0.19, p[1])) * (0.8 + 0.4 * r)
   }
 };
