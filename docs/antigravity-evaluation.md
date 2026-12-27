@@ -581,3 +581,7 @@ applies to the exact reviewed commit.
 ### 2026-12-26 · 3D poker prototype, more guests than chairs · Claude Code coordinator
 - Attempt 1, agy 1.6.4 implementation of the guest choice and the waiting room (`foyer.js`) with a 6,000-hand check, in parallel with the coordinator's loading and freeing of models. CLI wall time 244 s (measured). Accepted on first pass after a full diff review, the four check scripts and a game played by itself in the real scene with very short visits. A first launch was stopped after about two minutes because the coordinator had started it from an old commit.
 - Coordinator change: a retry at every new hand after a lost connection. Worker tokens reported by the CLI: 108359 input, 43250 output. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-27 · 3D poker prototype, comforts of the live table · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of moves chosen ahead, the hand label, table menu, history, settings and the automatic next hand, in parallel with the coordinator's camera, legs and cloth. CLI wall time 721 s (measured). Accepted on first pass after a full diff review, the five check scripts and games in the real scene at portrait and landscape size.
+- One existing assertion was changed and reported by the worker: the list of table methods in `table.check.mjs` now contains `ahead`. The coordinator moved the name plates below the pot in portrait. Worker tokens reported by the CLI: 303931 input, 110281 output. Coordinator tokens unknown. Net savings unmeasured.

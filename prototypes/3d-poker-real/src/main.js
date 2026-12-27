@@ -208,7 +208,7 @@ function pool(s) {
   s.uniforms.mark = { value: printed ||= tex('felt_mark.webp', false) };
   s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 onTable;').replace('#include <project_vertex>', '#include <project_vertex>\nonTable = ( modelMatrix * vec4( transformed, 1. ) ).xz;');
   s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 onTable; uniform sampler2D mark;').replace('#include <map_fragment>', `#include <map_fragment>
-{ vec2 q = ( onTable - vec2( ${MARK.x.toFixed(3)}, ${MARK.z.toFixed(3)} ) ) / vec2( ${MARK.w.toFixed(3)}, ${MARK.h.toFixed(3)} ) + .5; vec2 in2 = step( abs( q - .5 ), vec2( .5 ) ); float ink = texture2D( mark, q ).r * in2.x * in2.y; float weave = dot( diffuseColor.rgb, vec3( .3, .6, .1 ) ); diffuseColor.rgb = mix( diffuseColor.rgb, vec3( .86, .9, .78 ) * ( .06 + weave * 1.5 ), ink * .62 ); }` + '\n{ float d = length( onTable * vec2( .72, 1.15 ) ); diffuseColor.rgb *= mix( 1.3, .3, smoothstep( .0, 1.0, d ) ); }');
+{ vec2 q = ( onTable - vec2( ${MARK.x.toFixed(3)}, ${MARK.z.toFixed(3)} ) ) / vec2( ${MARK.w.toFixed(3)}, ${MARK.h.toFixed(3)} ) + .5; vec2 in2 = step( abs( q - .5 ), vec2( .5 ) ); float ink = texture2D( mark, q ).r * in2.x * in2.y; float weave = dot( diffuseColor.rgb, vec3( .3, .6, .1 ) ); diffuseColor.rgb = mix( diffuseColor.rgb, vec3( .86, .9, .78 ) * ( .06 + weave * 1.5 ), ink * .52 ); }` + '\n{ float d = length( onTable * vec2( .72, 1.15 ) ); diffuseColor.rgb *= mix( 1.3, .3, smoothstep( .0, 1.0, d ) ); }');
 }
 /** baked light replaces the diffuse part of the environment; reflections fade where the baked light is dark */
 function baked(material, map, scale) {
@@ -396,7 +396,7 @@ function plates() {
     spot.y += 0.33;
     spot.project(camera);
     const x = (spot.x * 0.5 + 0.5) * w, y = (0.5 - spot.y * 0.5) * h;
-    hud.plate(id, Math.min(w - 52, Math.max(52, x)), Math.max(w < 520 ? 110 : 74, y), !close && spot.z < 1 && x > -30 && x < w + 30 && y < h * 0.62);
+    hud.plate(id, Math.min(w - 52, Math.max(52, x)), Math.max(w < 520 ? 134 : 74, y), !close && spot.z < 1 && x > -30 && x < w + 30 && y < h * 0.62);
   }
 }
 
