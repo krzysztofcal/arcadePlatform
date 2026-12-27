@@ -392,17 +392,21 @@
 
     var you = payload.you && typeof payload.you === 'object' ? payload.you : null;
     var viewerId = you && typeof you.userId === 'string' && you.userId ? you.userId : null;
+    var tableObj = payload.table && typeof payload.table === 'object' ? payload.table : null;
+    var maxSeats = Number((tableObj && (tableObj.maxSeats != null ? tableObj.maxSeats : tableObj.maxPlayers)) || payload.maxSeats);
+    if ((Number.isInteger(maxSeats) && maxSeats > 6) || rawSeats.length > 6) return 'too_many_seats';
 
-    for (var i = 0; i < rawSeats.length; i++){
-      var seat = rawSeats[i];
-      if (!seat || typeof seat.userId !== 'string' || !seat.userId) continue;
-      if (seat.userId !== viewerId && seat.isBot !== true) return 'other_human';
-    }
-
+    var priv = payload.private && typeof payload.private === 'object' ? payload.private : null;
+    var playerStatus = priv && priv.playerState && typeof priv.playerState.status === 'string'
+      ? priv.playerState.status.trim().toUpperCase()
+      : '';
+    var waitingNextHand = playerStatus === 'WAITING_NEXT_HAND';
     var explicitNullSeat = !!(you && Object.prototype.hasOwnProperty.call(you, 'seat') && you.seat === null);
-    var hasOwnSeat = !!(viewerId && !explicitNullSeat && rawSeats.some(function(seat){
+    var ownSeat = viewerId ? rawSeats.filter(function(seat){
       return seat && seat.userId === viewerId && seat.status !== 'REMOVED' && seat.status !== 'LEFT' && seat.status !== 'EJECTION_PENDING';
-    }));
+    })[0] || null : null;
+    var ownSeatStatus = ownSeat && typeof ownSeat.status === 'string' ? ownSeat.status.trim().toUpperCase() : '';
+    var hasOwnSeat = !!(viewerId && ((ownSeat && (!explicitNullSeat || waitingNextHand || ownSeatStatus === 'WAITING_NEXT_HAND')) || waitingNextHand));
 
     if (hasOwnSeat){
       session.wasSeated = true;
@@ -755,7 +759,7 @@
     var asked = params && params.get('tableId') ? params.get('view') : null;
     if (asked === '2d') userChose2d = true;
     askedByUrl = asked === '3d';
-    // The scene opens when the table confirms the player's seat among bots; the script can load before.
+    // The scene opens when the table confirms the player's seat; the script can load before.
     if (askedByUrl && available()) loadSceneScript().catch(function(){});
   }
 

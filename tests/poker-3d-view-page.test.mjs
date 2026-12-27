@@ -55,15 +55,42 @@ function makeElement(id, tagName = 'div'){
     removeEventListener(type, fn){ this._listeners[type] = (this._listeners[type] || []).filter((f) => f !== fn); },
     dispatchEvent(evt){ (this._listeners[evt.type] || []).slice().forEach((fn) => fn(evt)); },
     querySelector(selector){
-      const m = String(selector || '').match(/^\[([^=]+)="([^"]+)"\]$/);
-      if (m){
-        const [, attr, val] = m;
-        const prop = attr.startsWith('data-') ? attr.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase()) : null;
-        return this.children.find((c) => c.getAttribute(attr) === val || (prop && String(c.dataset[prop]) === val)) || null;
+      return this.querySelectorAll(selector)[0] || null;
+    },
+    querySelectorAll(selector){
+      const sel = String(selector || '').trim();
+      const attrMatch = sel.match(/^\[([^=]+)="([^"]+)"\]$/);
+      const out = [];
+      const visit = (node) => {
+        for (const c of node.children){
+          let hit = false;
+          if (attrMatch){
+            const [, attr, val] = attrMatch;
+            const prop = attr.startsWith('data-') ? attr.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase()) : null;
+            hit = c.getAttribute(attr) === val || (prop && String(c.dataset[prop]) === val);
+          } else if (sel.startsWith('.')){
+            const cls = sel.slice(1).split('.')[0];
+            hit = c.classList.contains(cls);
+          } else if (/^[a-z0-9-]+$/i.test(sel)){
+            hit = c.tagName === sel.toUpperCase();
+          }
+          if (hit) out.push(c);
+          visit(c);
+        }
+      };
+      visit(this);
+      return out;
+    },
+    closest(selector){
+      const sel = String(selector || '').trim();
+      let cur = this;
+      while (cur){
+        if (/^[a-z0-9-]+$/i.test(sel) && cur.tagName === sel.toUpperCase()) return cur;
+        if (sel.startsWith('.') && cur.classList && cur.classList.contains(sel.slice(1))) return cur;
+        cur = cur.parentNode;
       }
       return null;
     },
-    querySelectorAll(){ return []; },
     getBoundingClientRect(){ return { left: 0, top: 0, width: 390, height: 844, right: 390, bottom: 844 }; },
     setAttribute(name, value){
       this.attributes[name] = String(value);
@@ -118,7 +145,7 @@ function makeJwt(sub, extra = {}){
   return 'hdr.' + Buffer.from(JSON.stringify({ sub, ...extra })).toString('base64url') + '.sig';
 }
 
-function createPokerV2Harness(){
+function createPokerV2Harness(options = {}){
   const elements = {};
   [
     'pokerAccountHud', 'pokerV2AutoRebuyBalanceToast',
@@ -162,13 +189,19 @@ function createPokerV2Harness(){
   let wsCallbacks = null;
   let wsReady = false;
   const klogs = [];
-  const token = makeJwt('user-1');
+  const token = options.guest ? null : makeJwt('user-1');
   let snapshotRequests = 0;
+  const sentTargetedReactions = [];
   const unrefTimeout = (fn, ms) => { const t = setTimeout(fn, ms); if (t && typeof t.unref === 'function') t.unref(); return t; };
+
+  const searchStr = options.search || (options.guest ? '?tableId=t1&guest=1' : '?tableId=t1');
+  const sessionStore = new Map(Object.entries(options.sessionStorage || {}));
+  const localStore = new Map(Object.entries(options.localStorage || {}));
 
   const sandbox = {
     Buffer,
     AbortController,
+    CustomEvent: class CustomEvent { constructor(type, init = {}){ this.type = type; this.detail = init.detail; } },
     atob: (v) => Buffer.from(String(v), 'base64').toString('binary'),
     btoa: (v) => Buffer.from(String(v), 'binary').toString('base64'),
     Image: class { set src(_v){} },
@@ -193,10 +226,23 @@ function createPokerV2Harness(){
       __RUNNING_POKER_UI_TESTS__: false,
       innerWidth: 390,
       innerHeight: 844,
-      location: { origin: 'https://preview.test', href: 'https://preview.test/poker/table-v2.html?tableId=t1', pathname: '/poker/table-v2.html', search: '?tableId=t1', replace(){}, assign(){} },
+      location: { origin: 'https://preview.test', href: 'https://preview.test/poker/table-v2.html' + searchStr, pathname: '/poker/table-v2.html', search: searchStr, replace(){}, assign(){} },
       navigator: { onLine: true, language: 'en-US' },
       KLog: { log(kind, data){ klogs.push({ kind, data }); } },
       SupabaseAuthBridge: { getAccessToken: async () => token },
+      ArcadeUgc: options.ugc,
+      PokerTable3D: options.pokerTable3d,
+      matchMedia: () => ({ matches: false, addEventListener(){} }),
+      localStorage: {
+        getItem: (k) => localStore.has(k) ? localStore.get(k) : null,
+        setItem: (k, v) => localStore.set(k, String(v)),
+        removeItem: (k) => localStore.delete(k)
+      },
+      sessionStorage: {
+        getItem: (k) => sessionStore.has(k) ? sessionStore.get(k) : null,
+        setItem: (k, v) => sessionStore.set(k, String(v)),
+        removeItem: (k) => sessionStore.delete(k)
+      },
       PokerWsClient: {
         create(opts){
           wsCallbacks = opts;
@@ -205,7 +251,12 @@ function createPokerV2Harness(){
             destroy(){ wsReady = false; },
             isReady(){ return wsReady; },
             confirmRecovery(){},
-            requestGameplaySnapshot(){ snapshotRequests += 1; }
+            requestGameplaySnapshot(){ snapshotRequests += 1; },
+            sendTargetedReaction(targetSeatNo, handId){
+              sentTargetedReactions.push({ targetSeatNo, handId });
+              if (options.onSendTargetedReaction) return options.onSendTargetedReaction(targetSeatNo, handId);
+              return Promise.resolve({ ok: true });
+            }
           };
         }
       },
@@ -225,6 +276,7 @@ function createPokerV2Harness(){
       querySelector: (sel) => sel.includes('.poker-scene') ? elements.pokerScene : null,
       querySelectorAll: () => [],
       createElement: (tag) => makeElement('', tag),
+      dispatchEvent(){},
       addEventListener(type, fn){ documentListeners[type] = documentListeners[type] || []; documentListeners[type].push(fn); },
       removeEventListener(){}
     },
@@ -241,6 +293,7 @@ function createPokerV2Harness(){
     sandbox,
     elements,
     klogs,
+    sentTargetedReactions,
     snapshotRequests: () => snapshotRequests,
     emitStatus(status, info = {}){
       if (status === 'auth_ok') wsReady = true;
@@ -249,6 +302,12 @@ function createPokerV2Harness(){
     },
     emitSnapshot(snapshot){
       wsCallbacks.onSnapshot(snapshot);
+    },
+    emitReaction(payload){
+      wsCallbacks.onReaction({ type: 'table_reaction', payload });
+    },
+    emitGift(event){
+      wsCallbacks.onGift(event);
     }
   };
 }
@@ -678,7 +737,7 @@ test('loader: leave on fail, timeout, lost context, other human, tournament; hol
   hFlow.advanceTimers(2500);
   assert.equal(hFlow.elements.pokerTableScreen.classList.contains('poker-view-3d--hold'), false);
 
-  // Another human leaves 3D without failure notice.
+  // Another human keeps 3D open (Stage 4 allows humans at cash tables <= 6 seats).
   view.frame({
     payload: makeSnapshotPayload({
       stateVersion: 5,
@@ -692,8 +751,36 @@ test('loader: leave on fail, timeout, lost context, other human, tournament; hol
     }),
     initial: false
   });
-  assert.equal(hFlow.elements.pokerTableScreen.classList.contains('poker-view-3d'), false);
+  assert.equal(hFlow.elements.pokerTableScreen.classList.contains('poker-view-3d'), true);
   assert.equal(hFlow.elements.pokerLiveNotice.hidden, true);
+
+  // WAITING_NEXT_HAND keeps 3D open even if you.seat is temporarily null.
+  view.frame({
+    payload: makeSnapshotPayload({
+      stateVersion: 6,
+      you: { userId: 'user-1', seat: null },
+      private: { holeCards: [], playerState: { status: 'WAITING_NEXT_HAND', stack: 100, canRebuy: false } },
+      public: {
+        ...makeSnapshotPayload().public,
+        seats: [
+          { userId: 'user-1', seatNo: 1, status: 'WAITING_NEXT_HAND', isBot: false },
+          { userId: 'human-2', seatNo: 2, status: 'ACTIVE', isBot: false }
+        ]
+      }
+    }),
+    initial: false
+  });
+  assert.equal(hFlow.elements.pokerTableScreen.classList.contains('poker-view-3d'), true);
+
+  // > 6 seats leaves 3D.
+  view.frame({
+    payload: makeSnapshotPayload({
+      stateVersion: 7,
+      table: { tableId: 't1', status: 'OPEN', maxSeats: 9, buyIn: 100 }
+    }),
+    initial: false
+  });
+  assert.equal(hFlow.elements.pokerTableScreen.classList.contains('poker-view-3d'), false);
 
   // Tournament leaves 3D.
   let tourneyClosed = 0;
@@ -748,7 +835,7 @@ function createLobby3dHarness(options = {}){
     'pokerError', 'pokerAuthMsg', 'pokerLobbyContent', 'pokerTableList', 'pokerRefresh',
     'pokerQuickSeat', 'pokerQuickTiers', 'pokerQuickStatus', 'pokerResumeBannerBtn',
     'pokerSingleLobbyContent', 'pokerSingleAuthMsg', 'pokerSingleResumeShell', 'pokerSingleResumeSelect', 'pokerSingleResume', 'pokerSinglePlay', 'pokerSingleQuickTiers', 'pokerSingleStatus', 'pokerSingleSignIn',
-    'poker3dTile', 'poker3dResumeShell', 'poker3dResumeSelect', 'poker3dResume', 'poker3dQuickTiers', 'poker3dStatus', 'poker3dPlay', 'poker3dNormalFallback',
+    'poker3dTile', 'poker3dModeSwitch', 'poker3dModeBots', 'poker3dModeOnline', 'poker3dSub', 'poker3dResumeShell', 'poker3dResumeSelect', 'poker3dResume', 'poker3dQuickTiers', 'poker3dStatus', 'poker3dPlay', 'poker3dNormalFallback',
     'pokerCreate', 'pokerProgressRoadmap', 'pokerProgressBankroll', 'pokerProgressCelebration', 'pokerBuyIn', 'pokerMaxPlayers', 'pokerSignIn', 'pokerGuestPlay'
   ].forEach((id) => { elements[id] = makeElement(id); });
   elements.poker3dTile.hidden = true;
@@ -794,15 +881,16 @@ function createLobby3dHarness(options = {}){
         return {
           ok: true,
           status: 200,
-          json: async () => ({
-            availableBuyIns: [100],
+          json: async () => options.progression || {
+            availableBuyIns: [100, 250],
             singlePlayerAvailableBuyIns: [100, 500],
             tiers: [{ buyIn: 100, unlocked: true, available: true, stakes: { sb: 1, bb: 2 } }],
             pokerAccess: { effectiveClass: 'NORMAL' }
-          })
+          }
         };
       }
       if (String(url).includes('poker-quick-seat')){
+        if (options.onQuickSeat) return options.onQuickSeat(url, opts);
         return { ok: true, status: 200, json: async () => ({ ok: true, tableId: 'bot-t1', seatNo: 1 }) };
       }
       return { ok: true, status: 200, json: async () => ({ ok: true }) };
@@ -954,4 +1042,308 @@ test('lobby: tile hidden by default in HTML; preload gates quick-seat, failure b
   hLeave.windowListeners.pagehide.forEach((fn) => fn());
   assert.equal(leaveSignal.aborted, true, 'leaving page must abort preload');
   assert.equal(hLeave.fetchRequests.filter((r) => String(r.url).includes('poker-quick-seat')).length, 0);
+});
+
+test('seam stage 4: social() reactions, blocked filter, bubbles off, gifts, offers, pick(), seat fields, gift fly suppression, and eligibility', async () => {
+  const blocked = new Set(['blocked-user']);
+  let resolveTargeted;
+  const syncStates = [];
+  const h = createPokerV2Harness({
+    ugc: { isBlocked: (id) => blocked.has(id), tablePlayers(){}, onChange(){} },
+    pokerTable3d: { _syncTable(eligible){ syncStates.push(eligible); } },
+    onSendTargetedReaction(){
+      return new Promise((resolve) => { resolveTargeted = resolve; });
+    }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  h.emitStatus('auth_ok');
+
+  const basePayload = makeSnapshotPayload({
+    stateVersion: 1,
+    public: {
+      ...makeSnapshotPayload().public,
+      seats: [
+        { userId: 'user-1', seatNo: 1, status: 'ACTIVE', isBot: false },
+        { userId: 'human-2', seatNo: 2, status: 'WAITING_NEXT_HAND', isBot: false, profile: { handle: 'human2', displayName: 'Human Two', avatar: { type: 'default', variant: 'default' }, supporterBadge: 'gold' } },
+        { userId: 'blocked-user', seatNo: 3, status: 'OUT_OF_CHIPS', isBot: false, profile: { handle: 'blocked', displayName: 'Blocked', avatar: { type: 'default', variant: 'default' }, supporterBadge: 'silver' } }
+      ]
+    }
+  });
+  h.emitSnapshot({ kind: 'stateSnapshot', initial: true, ts: Date.now(), payload: basePayload });
+
+  let tools = null;
+  h.sandbox.window.__PokerV2.attachTableView({ attach(t){ tools = t; } });
+  assert.equal(syncStates[syncStates.length - 1], true, 'other humans must keep 3D eligible');
+
+  // seat() enrichment: supporter badge, localized note, and blocked status
+  const s2 = tools.seat('human-2');
+  assert.deepEqual({ ...s2.badge }, { tier: 'gold', label: 'Gold supporter' });
+  assert.equal(s2.note, 'NEXT HAND');
+  assert.equal(s2.blocked, false);
+  const s3 = tools.seat('blocked-user');
+  assert.equal(s3.blocked, true);
+  assert.equal(s3.badge, null);
+  assert.equal(s3.avatar, null);
+  assert.equal(s3.note, 'OUT OF CHIPS');
+
+  // Reaction from person -> bubbles and gestures; blocked user -> ignored
+  h.emitReaction({ seatNo: 2, reactionKey: 'wow' });
+  h.emitReaction({ seatNo: 3, reactionKey: 'haha' });
+  let soc = tools.social();
+  assert.equal(soc.bubbles.length, 1);
+  assert.equal(soc.bubbles[0].who, 'human-2');
+  assert.ok(soc.bubbles[0].id && soc.bubbles[0].emoji && soc.bubbles[0].text);
+  assert.equal(soc.gestures.length, 1);
+  assert.equal(soc.gestures[0].who, 'human-2');
+  assert.equal(soc.gestures[0].key, 'wow');
+  const prevBubbleId = soc.bubbles[0].id;
+  const prevSeq = soc.gestures[0].seq;
+
+  // Switching bubbles off clears bubbles and stops future bubbles, while gestures continue to record
+  h.elements.pokerReactionBubblesPreference.checked = false;
+  h.elements.pokerReactionBubblesPreference.dispatchEvent({ type: 'change' });
+  h.emitReaction({ seatNo: 2, reactionKey: 'cheers' });
+  soc = tools.social();
+  assert.equal(soc.bubbles.length, 0);
+  assert.equal(soc.gestures.length, 2);
+  assert.equal(soc.gestures[1].key, 'cheers');
+  assert.ok(soc.gestures[1].seq > prevSeq);
+
+  // Bubbles back on -> new bubble gets new id
+  h.elements.pokerReactionBubblesPreference.checked = true;
+  h.elements.pokerReactionBubblesPreference.dispatchEvent({ type: 'change' });
+  h.emitReaction({ seatNo: 2, reactionKey: 'hello' });
+  assert.notEqual(tools.social().bubbles[0].id, prevBubbleId);
+
+  // Gift + blocked sender + flying gift suppressed in poker-view-3d
+  const giftId1 = '00000000-0000-4000-8000-0000000000a1';
+  const giftIdBlocked = '00000000-0000-4000-8000-0000000000a2';
+  h.elements.pokerTableScreen.classList.add('poker-view-3d');
+  h.emitGift({ eventId: giftId1, senderSeatNo: 2, recipientSeatNo: 1, giftKey: 'beer' });
+  h.emitGift({ eventId: giftIdBlocked, senderSeatNo: 3, recipientSeatNo: 1, giftKey: 'pizza' });
+  assert.equal(h.sandbox.document.body.children.some((n) => n.className === 'poker-gift-fly'), false, 'flying gift must not draw in 3D view');
+  assert.equal(h.elements.pokerGiftNotice.hidden, false, 'gift notice remains visible in 3D view');
+  soc = tools.social();
+  assert.deepEqual(JSON.parse(JSON.stringify(soc.gifts['user-1'])), [{ key: 'beer' }]);
+  assert.equal(soc.moves.length, 1);
+  assert.deepEqual({ from: soc.moves[0].from, to: soc.moves[0].to, key: soc.moves[0].key }, { from: 'human-2', to: 'user-1', key: 'beer' });
+  assert.ok(soc.moves[0].seq > prevSeq);
+
+  // pick() opens gift shop with allowed recipient selected when no offer is open
+  h.elements.pokerGiftShop.hidden = true;
+  tools.pick('human-2');
+  assert.equal(h.elements.pokerGiftShop.hidden, false);
+  assert.equal(h.elements.pokerGiftRecipient.dataset.value, '2');
+
+  // Eligibility: WAITING_NEXT_HAND -> true
+  h.emitSnapshot({
+    kind: 'stateSnapshot',
+    initial: false,
+    ts: Date.now(),
+    payload: {
+      ...basePayload,
+      stateVersion: 2,
+      you: { userId: 'user-1', seat: null },
+      private: { holeCards: [], playerState: { status: 'WAITING_NEXT_HAND', stack: 100, canRebuy: false } },
+      public: {
+        ...basePayload.public,
+        hand: { handId: 'h-next', status: 'PREFLOP', dealerSeatNo: 1 },
+        seats: [
+          { userId: 'user-1', seatNo: 1, status: 'WAITING_NEXT_HAND', isBot: false },
+          { userId: 'human-2', seatNo: 2, status: 'ACTIVE', isBot: false }
+        ]
+      }
+    }
+  });
+  assert.equal(syncStates[syncStates.length - 1], true, 'WAITING_NEXT_HAND must keep 3D eligible');
+
+  // Restore eligible 6-seat cash table before settlement offer test
+  h.emitSnapshot({
+    kind: 'stateSnapshot',
+    initial: false,
+    ts: Date.now(),
+    payload: {
+      ...basePayload,
+      stateVersion: 3
+    }
+  });
+  assert.equal(syncStates[syncStates.length - 1], true);
+
+  // Targeted offer in settlement appears in offers; pick() sends targeted reaction and hides pending offer
+  const settleNow = Date.now();
+  h.emitSnapshot({
+    kind: 'stateSnapshot',
+    initial: false,
+    ts: settleNow,
+    payload: {
+      ...basePayload,
+      stateVersion: 4,
+      public: {
+        ...basePayload.public,
+        settlementRevealDueAt: settleNow + 10000,
+        hand: { handId: 'h1', status: 'SETTLED', dealerSeatNo: 1 },
+        showdown: {
+          handId: 'h1',
+          reason: 'computed',
+          potAwardedTotal: 100,
+          potsAwarded: [{ amount: 100, winners: ['human-2'], eligibleUserIds: ['user-1', 'human-2'] }]
+        },
+        handSettlement: { handId: 'h1', settledAt: new Date(settleNow).toISOString(), payouts: { 'human-2': 100 } },
+        pot: { total: 0 }
+      }
+    }
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(tools.social().offers)), ['human-2']);
+  tools.pick('human-2');
+  assert.equal(h.sentTargetedReactions.length, 1);
+  assert.deepEqual({ ...h.sentTargetedReactions[0] }, { targetSeatNo: 2, handId: 'h1' });
+  assert.deepEqual(JSON.parse(JSON.stringify(tools.social().offers)), [], 'pending targeted reaction must be omitted from offers');
+  resolveTargeted({ ok: true });
+  await new Promise((r) => setImmediate(r));
+
+  // Eligibility: > 6 seats -> false, tournament -> false (with settle timer expired / initial=true bypasses reveal defer)
+  h.emitSnapshot({
+    kind: 'stateSnapshot',
+    initial: true,
+    ts: Date.now(),
+    payload: {
+      ...basePayload,
+      stateVersion: 5,
+      public: {
+        ...basePayload.public,
+        seats: [
+          { userId: 'user-1', seatNo: 1, status: 'ACTIVE', isBot: false },
+          { userId: 'human-2', seatNo: 2, status: 'ACTIVE', isBot: false },
+          { userId: 'human-3', seatNo: 3, status: 'ACTIVE', isBot: false },
+          { userId: 'human-4', seatNo: 4, status: 'ACTIVE', isBot: false },
+          { userId: 'human-5', seatNo: 5, status: 'ACTIVE', isBot: false },
+          { userId: 'human-6', seatNo: 6, status: 'ACTIVE', isBot: false },
+          { userId: 'human-7', seatNo: 7, status: 'ACTIVE', isBot: false }
+        ]
+      }
+    }
+  });
+  assert.equal(syncStates[syncStates.length - 1], false, '> 6 seats must make 3D ineligible');
+
+  h.emitSnapshot({
+    kind: 'stateSnapshot',
+    initial: true,
+    ts: Date.now(),
+    payload: {
+      ...basePayload,
+      stateVersion: 6,
+      tournament: { tournamentId: 'sng-1' }
+    }
+  });
+  assert.equal(syncStates[syncStates.length - 1], false, 'tournament must make 3D ineligible');
+
+  // Guest mode -> ineligible
+  const guestStates = [];
+  const hGuest = createPokerV2Harness({
+    guest: true,
+    sessionStorage: { 'poker:guestSession': JSON.stringify({ token: makeJwt('guest-1'), tableId: 't1', expiresAt: Date.now() + 60000 }) },
+    pokerTable3d: { _syncTable(eligible){ guestStates.push(eligible); } }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  hGuest.emitStatus('auth_ok');
+  hGuest.emitSnapshot({
+    kind: 'stateSnapshot',
+    initial: true,
+    ts: Date.now(),
+    payload: makeSnapshotPayload({ you: { userId: 'guest-1', seat: 1 }, public: { ...makeSnapshotPayload().public, seats: [{ userId: 'guest-1', seatNo: 1, status: 'ACTIVE', isBot: false }, { userId: 'bot-1', seatNo: 2, status: 'ACTIVE', isBot: true }] } })
+  });
+  assert.equal(guestStates[guestStates.length - 1], false, 'guest mode must make 3D ineligible');
+});
+
+test('lobby stage 4: Poker 3D online switch starts online quick-seat with view=3d, prevents concurrent requests, and aborts on switch', async () => {
+  // 1. Online start passes view=3d and uses availableBuyIns
+  let quickResolve;
+  const h = createLobby3dHarness({
+    signedIn: true,
+    pokerTable3d: { available: () => true, preload: () => Promise.resolve() },
+    onQuickSeat(){
+      return new Promise((resolve) => {
+        quickResolve = resolve;
+      });
+    }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(h.elements.poker3dModeBots.getAttribute('aria-pressed'), 'true');
+  assert.equal(h.elements.poker3dModeOnline.getAttribute('aria-pressed'), 'false');
+
+  h.elements.poker3dModeOnline.click();
+  assert.equal(h.elements.poker3dModeOnline.getAttribute('aria-pressed'), 'true');
+  assert.equal(h.elements.poker3dModeBots.getAttribute('aria-pressed'), 'false');
+  assert.equal(h.elements.poker3dSub.dataset.i18n, 'poker3dSubOnline');
+
+  // Click tier 250 in Online mode and start
+  h.elements.poker3dQuickTiers.children.find((c) => c.dataset.buyIn === '250').click();
+  h.elements.poker3dPlay.click();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  // While in flight, clicking Play Online on the normal tile must NOT start a second quick-seat request.
+  h.elements.pokerQuickSeat.click();
+  const quickReqs = h.fetchRequests.filter((r) => String(r.url).includes('poker-quick-seat'));
+  assert.equal(quickReqs.length, 1, 'must not start a second concurrent quick-seat request');
+  const sentBody = JSON.parse(quickReqs[0].opts.body);
+  assert.equal(sentBody.buyIn, 250);
+  assert.equal(sentBody.mode, undefined, 'online mode must use standard online quick-seat payload');
+
+  quickResolve({ ok: true, status: 200, json: async () => ({ ok: true, tableId: 'cash-3d', seatNo: 3 }) });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  const navUrl = new URL(h.sandbox.window.location.href, 'https://preview.test');
+  assert.equal(navUrl.searchParams.get('tableId'), 'cash-3d');
+  assert.equal(navUrl.searchParams.get('view'), '3d');
+
+  // 2. Switching bots/online while downloading aborts preload and buys no seat
+  let capturedSignal = null;
+  let resolvePreload;
+  const hSwitch = createLobby3dHarness({
+    signedIn: true,
+    pokerTable3d: {
+      available: () => true,
+      preload({ signal }){
+        capturedSignal = signal;
+        return new Promise((resolve) => { resolvePreload = resolve; });
+      }
+    }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  hSwitch.elements.poker3dModeOnline.click();
+  hSwitch.elements.poker3dPlay.click();
+  await new Promise((r) => setImmediate(r));
+  hSwitch.elements.poker3dModeBots.click();
+  assert.equal(capturedSignal.aborted, true, 'switching mode during download must abort preload');
+  resolvePreload();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(hSwitch.fetchRequests.filter((r) => String(r.url).includes('poker-quick-seat')).length, 0);
+
+  // 3. Online resume opens table with resumeOnly=1 and view=3d
+  const hResume = createLobby3dHarness({
+    signedIn: true,
+    progression: {
+      availableBuyIns: [100],
+      rejoinableTableIds: ['cash-resume-1'],
+      singlePlayerAvailableBuyIns: [100],
+      pokerAccess: { effectiveClass: 'NORMAL' }
+    },
+    pokerTable3d: { available: () => true, preload: () => Promise.resolve() }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  hResume.elements.poker3dModeOnline.click();
+  hResume.elements.poker3dPlay.click();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(hResume.fetchRequests.filter((r) => String(r.url).includes('poker-quick-seat')).length, 0);
+  const resumeUrl = new URL(hResume.sandbox.window.location.href, 'https://preview.test');
+  assert.equal(resumeUrl.searchParams.get('tableId'), 'cash-resume-1');
+  assert.equal(resumeUrl.searchParams.get('resumeOnly'), '1');
+  assert.equal(resumeUrl.searchParams.get('view'), '3d');
 });
