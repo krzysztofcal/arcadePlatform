@@ -42,6 +42,7 @@
   <script src="/poker/poker-stakes-ui.js" defer></script>
   <script src="/poker/poker-ws-client.js" defer></script>
   <script src="/js/poker-sitgo.js" defer></script>
+  <script src="/poker/table3d/loader.js" defer></script>
   <script src="/poker/poker.js" defer></script>
   <link rel="stylesheet" href="/poker/offline/offline.css">
   <link rel="stylesheet" href="../js/vendor/klaro/klaro.css">
@@ -194,6 +195,26 @@
               <div class="poker-auth-actions">
                 <button id="pokerSingleSignIn" class="poker-btn btn gh" type="button" data-i18n="signIn" aria-label="Create account or sign in" data-i18n-aria="signInOrCreateAccount">Sign in</button>
               </div>
+            </div>
+          </div>
+        </article>
+
+        <article class="card mc tile--3d" id="poker3dTile" aria-label="Poker 3D" hidden>
+          <div class="im" style="background-image:url(/poker/assets/lobby/poker3d-v1.webp);">
+            <img src="/poker/assets/lobby/poker3d-v1.webp" alt="" class="poker-mode-img" style="display:none;" />
+            <h3><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9Z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/></svg><span data-i18n="poker3dMode">Poker 3D</span><span class="tile-beta" data-i18n="poker3dBeta">BETA</span></h3>
+          </div>
+          <div class="bd">
+            <p class="sr-only" data-i18n="poker3dSub">Single Player in 3D view.</p>
+            <div class="mode-controls" id="poker3dLobbyContent">
+              <div id="poker3dResumeShell" class="quick-resume-shell" hidden>
+                <select id="poker3dResumeSelect" class="quick-resume-select inp" aria-label="Select table to resume" hidden></select>
+                <button id="poker3dResume" class="tile-action btn" type="button">RESUME GAME</button>
+              </div>
+              <div id="poker3dQuickTiers" class="quick-tiers seg" role="group" aria-label="Poker 3D buy-in"></div>
+              <div id="poker3dStatus" class="quick-status sub" role="status">Loading progression…</div>
+              <button id="poker3dPlay" class="tile-action btn" type="button" disabled>PLAY</button>
+              <button id="poker3dNormalFallback" class="poker-btn btn gh" type="button" data-i18n="poker3dNormalView" hidden>Normal view</button>
             </div>
           </div>
         </article>
