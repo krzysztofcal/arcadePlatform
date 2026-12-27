@@ -12,7 +12,11 @@ import {
   History,
   HISTORY_MAX,
   POKER_HANDS,
+  REACTION_HISTORY_MAX,
+  REACTION_HISTORY_TTL_MS,
+  ReactionHistory,
   SETTINGS_KEY,
+  Session,
   Wins,
   bestFiveOf,
   bestOf,
@@ -447,11 +451,11 @@ assert.deepEqual(
   assert.deepEqual(saveSettings({ autoNext: false, bubbles: true, botReactions: false }, brokenStorage), {
     autoNext: false,
     bubbles: true,
+    reactionHistory: true,
     botReactions: false,
     handHint: true,
     celebrations: true,
-    autoRebuy: false,
-    theme: 'classic'
+    autoRebuy: false
   });
 
   const mem = new Map();
@@ -464,42 +468,46 @@ assert.deepEqual(
   assert.deepEqual(loadSettings(mockStorage), {
     autoNext: false,
     bubbles: false,
+    reactionHistory: true,
     botReactions: true,
     handHint: true,
     celebrations: true,
-    autoRebuy: false,
-    theme: 'classic'
+    autoRebuy: false
   });
 
-  // Old 3-key stored settings migrate cleanly to include new defaults
-  mem.set(SETTINGS_KEY, JSON.stringify({ autoNext: false, bubbles: true, botReactions: false }));
-  assert.deepEqual(loadSettings(mockStorage), {
+  // Old stored settings (including removed theme key) migrate cleanly and drop theme on save
+  mem.set(SETTINGS_KEY, JSON.stringify({ autoNext: false, bubbles: true, botReactions: false, theme: 'crimson' }));
+  const migrated = loadSettings(mockStorage);
+  assert.equal('theme' in migrated, false, 'theme must be stripped on load');
+  assert.deepEqual(migrated, {
     autoNext: false,
     bubbles: true,
+    reactionHistory: true,
     botReactions: false,
     handHint: true,
     celebrations: true,
-    autoRebuy: false,
-    theme: 'classic'
+    autoRebuy: false
   });
+  saveSettings(migrated, mockStorage);
+  assert.equal(JSON.parse(mem.get(SETTINGS_KEY)).theme, undefined, 'theme must be removed on next save');
 
   saveSettings({
     autoNext: true,
     bubbles: true,
+    reactionHistory: false,
     botReactions: true,
     handHint: false,
     celebrations: false,
-    autoRebuy: true,
-    theme: 'crimson'
+    autoRebuy: true
   }, mockStorage);
   assert.deepEqual(loadSettings(mockStorage), {
     autoNext: true,
     bubbles: true,
+    reactionHistory: false,
     botReactions: true,
     handHint: false,
     celebrations: false,
-    autoRebuy: true,
-    theme: 'crimson'
+    autoRebuy: true
   });
 
   // 5. AutoNext countdown
@@ -676,6 +684,183 @@ assert.deepEqual(
     assert.ok(wCounts.hand > 0, `Expected hand celebrations in real hands: ${JSON.stringify(wCounts)}`);
     assert.ok(wCounts.pot > 0, `Expected pot celebrations in real hands: ${JSON.stringify(wCounts)}`);
     assert.ok(wCounts.streak > 0, `Expected streak celebrations in real hands: ${JSON.stringify(wCounts)}`);
+  }
+
+  // 8. ReactionHistory limits (25 entries, 10 minutes TTL, injectable clock, preserved names)
+  {
+    assert.equal(REACTION_HISTORY_MAX, 25);
+    assert.equal(REACTION_HISTORY_TTL_MS, 10 * 60 * 1000);
+    let rhNow = 1000000;
+    const rh = new ReactionHistory({ now: () => rhNow });
+    assert.deepEqual(rh.entries, []);
+
+    rh.add({ who: 'p1', name: 'Halina', key: 'hello' });
+    rhNow += 1000;
+    rh.add({ who: 'you', name: 'Ty', key: 'cheers' });
+    assert.equal(rh.entries.length, 2);
+    assert.equal(rh.entries[0].name, 'Halina');
+    assert.equal(rh.entries[1].who, 'you');
+
+    // Just before 10 minutes, first entry is still present; at 10 minutes, it expires
+    rhNow = 1000000 + REACTION_HISTORY_TTL_MS - 1;
+    assert.equal(rh.entries.length, 2);
+    rhNow = 1000000 + REACTION_HISTORY_TTL_MS;
+    assert.equal(rh.entries.length, 1);
+    assert.equal(rh.entries[0].who, 'you');
+    rhNow = 1001000 + REACTION_HISTORY_TTL_MS;
+    assert.equal(rh.entries.length, 0);
+
+    // Limit 25 keeps newest 25 in chronological order (oldest first, newest last)
+    for (let i = 1; i <= 30; i += 1) {
+      rhNow += 500;
+      rh.add({ who: 'p2', name: `Guest${i}`, key: 'haha' });
+    }
+    const entries = rh.entries;
+    assert.equal(entries.length, 25);
+    assert.equal(entries[0].name, 'Guest6');
+    assert.equal(entries[24].name, 'Guest30');
+    rh.clear();
+    assert.deepEqual(rh.entries, []);
+  }
+
+  // 9. Session unit tests (clock, refunds, rebuys, sitting out, showdown best)
+  {
+    let sNow = 500000;
+    const s = new Session({ now: () => sNow });
+    assert.deepEqual(s.summary({ stack: 500 }), {
+      seconds: 0,
+      hands: 0,
+      won: 0,
+      boughtIn: 500,
+      stack: 500,
+      net: 0,
+      biggestPot: 0,
+      best: null
+    });
+
+    // Sitting out hand does not count as dealt hand
+    s.on({ type: 'hand', handNo: 1 });
+    s.on({ type: 'deal', order: ['p1', 'p2'], you: [] });
+    s.on({ type: 'end', handNo: 1, stacks: { you: 500 } });
+    assert.equal(s.summary({ stack: 500 }).hands, 0);
+
+    // Refund never counts as a win or biggestPot
+    s.on({ type: 'hand', handNo: 2 });
+    s.on({ type: 'deal', order: ['you', 'p1'], you: ['AS', 'KH'] });
+    s.on({ type: 'refund', who: 'you', amount: 150 });
+    s.on({ type: 'award', pots: [{ returnUserId: 'you', amount: 150, winners: ['you'], shares: { you: 150 } }], winners: [], amounts: {} });
+    s.on({ type: 'end', handNo: 2, stacks: { you: 500 } });
+    assert.equal(s.summary({ stack: 500 }).hands, 1);
+    assert.equal(s.summary({ stack: 500 }).won, 0);
+    assert.equal(s.summary({ stack: 500 }).biggestPot, 0);
+
+    // Uncontested pot win counts
+    s.on({ type: 'hand', handNo: 3 });
+    s.on({ type: 'deal', order: ['you', 'p1'], you: ['QC', 'QD'] });
+    s.on({ type: 'award', pots: [{ amount: 80, winners: ['you'], shares: { you: 80 } }], winners: ['you'], amounts: { you: 80 } });
+    s.on({ type: 'end', handNo: 3, stacks: { you: 550 } });
+
+    // Bot rebuy ignored, your rebuy adds to boughtIn
+    s.on({ type: 'rebuy', who: 'p1', amount: 500 });
+    s.on({ type: 'rebuy', who: 'you', amount: 300 });
+
+    // Two showdowns: keep best 5-card hand
+    s.on({ type: 'hand', handNo: 4 });
+    s.on({ type: 'deal', order: ['you', 'p1'], you: ['9S', '9D'] });
+    s.on({ type: 'showdown', hands: { you: ['9S', '9D'], p1: ['2C', '3C'] }, best: { you: { name: 'PAIR', cards: ['9S', '9D', 'AH', 'KC', '4D'] }, p1: { name: 'HIGH_CARD', cards: ['AH', 'KC', '8D', '5S', '3C'] } } });
+    s.on({ type: 'award', pots: [{ amount: 200, winners: ['you'], shares: { you: 200 } }], winners: ['you'], amounts: { you: 200 } });
+    s.on({ type: 'end', handNo: 4, stacks: { you: 950 } });
+
+    s.on({ type: 'hand', handNo: 5 });
+    s.on({ type: 'deal', order: ['you', 'p1'], you: ['AS', 'KS'] });
+    s.on({ type: 'showdown', hands: { you: ['AS', 'KS'], p1: ['AH', 'KD'] }, best: { you: { name: 'FLUSH', cards: ['AS', 'KS', '9S', '5S', '2S'] }, p1: { name: 'PAIR', cards: ['AH', 'AS', 'KS', '9S', '5S'] } } });
+    s.on({ type: 'award', pots: [{ amount: 350, winners: ['you'], shares: { you: 350 } }], winners: ['you'], amounts: { you: 350 } });
+    s.on({ type: 'end', handNo: 5, stacks: { you: 1120 } });
+
+    sNow += 125000;
+    assert.deepEqual(s.summary({ stack: 1120 }), {
+      seconds: 125,
+      hands: 4,
+      won: 3,
+      boughtIn: 800,
+      stack: 1120,
+      net: 320,
+      biggestPot: 350,
+      best: { name: 'FLUSH', cards: ['AS', 'KS', '9S', '5S', '2S'] }
+    });
+  }
+
+  // 10. Session against real createTable hands (net, award wins, refunds, rebuys, sitting out)
+  {
+    const sRng = mulberry32(0x5e5510);
+    let sNow = 1766600000000;
+    let simClock = 1000000;
+    const session = new Session({ now: () => simClock });
+    let expectedDealt = 0;
+    let expectedWon = 0;
+    let expectedBoughtIn = 500;
+    let expectedBiggestPot = 0;
+    let expectedShowdownsYou = 0;
+    let lastStackYou = 500;
+
+    const sTable = createTable({
+      random: sRng,
+      uuid: makeUuid(sRng),
+      now: () => { sNow += 150; return sNow; },
+      emit: async (ev) => {
+        session.on(ev);
+        if (ev.type === 'deal' && ev.you.length > 0) {
+          expectedDealt += 1;
+        } else if (ev.type === 'rebuy' && ev.who === 'you') {
+          expectedBoughtIn += ev.amount;
+          lastStackYou = ev.stacks.you;
+        } else if (ev.type === 'showdown' && ev.best?.you) {
+          expectedShowdownsYou += 1;
+        } else if (ev.type === 'award') {
+          let wonHand = 0;
+          for (const pot of ev.pots) {
+            if (!pot || typeof pot.returnUserId === 'string') continue;
+            if (pot.winners.includes('you')) wonHand += Number(pot.shares?.you ?? 0);
+          }
+          if (wonHand > 0) {
+            expectedWon += 1;
+            if (wonHand > expectedBiggestPot) expectedBiggestPot = wonHand;
+          }
+          lastStackYou = ev.stacks.you;
+        } else if (ev.type === 'end') {
+          lastStackYou = ev.stacks.you;
+        } else if (ev.stacks?.you != null) {
+          lastStackYou = ev.stacks.you;
+        }
+      }
+    });
+
+    for (let h = 1; h <= 400; h += 1) {
+      simClock += 1500;
+      if (h === 1) await sTable.start();
+      else if (h === 150) await sTable.next({ sitOut: true });
+      else if (h === 155) await sTable.next({ sitOut: false });
+      else await sTable.next();
+      while (sTable.legal().canFold || sTable.legal().canCheck || sTable.legal().call > 0 || sTable.legal().raiseKind !== null) {
+        const l = sTable.legal();
+        const act = l.raiseKind && sRng() < 0.35
+          ? { type: l.raiseKind, amount: l.maxRaise }
+          : l.call > 0 ? { type: 'CALL' } : l.canCheck ? { type: 'CHECK' } : { type: 'FOLD' };
+        await sTable.act(act);
+      }
+    }
+    const { stack } = sTable.quit();
+    assert.equal(stack, lastStackYou);
+    const sum = session.summary({ stack });
+    assert.equal(sum.seconds, 600);
+    assert.equal(sum.hands, expectedDealt);
+    assert.equal(sum.won, expectedWon);
+    assert.equal(sum.boughtIn, expectedBoughtIn);
+    assert.equal(sum.stack, stack);
+    assert.equal(sum.net, stack - expectedBoughtIn);
+    assert.equal(sum.biggestPot, expectedBiggestPot);
+    assert.ok(expectedShowdownsYou > 0 && sum.best !== null);
+    assert.equal(sum.best.cards.length, 5);
   }
 
   process.stdout.write(`comfort.check.mjs PASSED: ${JSON.stringify(stats)}\n`);

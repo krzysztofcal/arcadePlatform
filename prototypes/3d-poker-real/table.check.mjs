@@ -137,7 +137,7 @@ assert.equal(table.legal().canFold, false);
 assertEmptyLegal(table.ahead(), 'table.ahead() before start');
 assert.equal(await table.act({ type: 'CHECK' }), false);
 assert.equal(await table.next(), false);
-assert.deepEqual(Object.keys(table).sort(), ['act', 'ahead', 'legal', 'next', 'start']);
+assert.deepEqual(Object.keys(table).sort(), ['act', 'ahead', 'legal', 'next', 'quit', 'start']);
 
 function verifyEngineTurnOrder(events, activeSeats) {
   const handEv = events.find((e) => e.type === 'hand');
@@ -679,6 +679,188 @@ assert.ok(stats.joins > 0, 'Expected joins');
   assert.ok(returnHandEv.order.includes('you'));
   assert.equal(returnHandEv.stacks.you, 500);
   assert.equal(sumSix(returnEvs.find((e) => e.type === 'end').stacks), sitTotalChips);
+}
+
+// Verify table.quit() at every kind of moment (before start, own turn, mid-bots, between hands, mid-next, sitting out)
+{
+  // A. Before start()
+  let preEvents = 0;
+  const preTable = createTable({
+    random: mulberry32(0x1001),
+    uuid: () => 'quit-pre',
+    emit: async () => { preEvents += 1; }
+  });
+  assert.deepEqual(preTable.quit(), { stack: 0 });
+  assert.deepEqual(preTable.quit(), { stack: 0 });
+  assert.equal(await preTable.start(), false);
+  assert.equal(await preTable.act({ type: 'CHECK' }), false);
+  assert.equal(await preTable.next(), false);
+  assertEmptyLegal(preTable.legal(), 'legal after pre-start quit');
+  assertEmptyLegal(preTable.ahead(), 'ahead after pre-start quit');
+  assert.equal(preEvents, 0);
+
+  // B. On own turn (after blinds / possible pot commitment)
+  const ownRng = mulberry32(0x1002);
+  let ownQuitAt = false;
+  let ownEventsAfter = 0;
+  let ownStackSeen = 0;
+  const ownTable = createTable({
+    random: ownRng,
+    uuid: makeUuid(ownRng),
+    emit: async (ev) => {
+      if (ownQuitAt) { ownEventsAfter += 1; return; }
+      if (ev.stacks?.you != null) ownStackSeen = ev.stacks.you;
+    }
+  });
+  assert.equal(await ownTable.start(), true);
+  // Make sure we reach a state where we also put chips in if possible, then quit on own turn
+  if (ownTable.legal().raiseKind) {
+    await ownTable.act({ type: ownTable.legal().raiseKind, amount: ownTable.legal().minRaise });
+  }
+  while (ownTable.legal().canFold === false && (ownTable.legal().canCheck || ownTable.legal().call > 0)) {
+    await ownTable.next();
+  }
+  const qOwn = ownTable.quit();
+  ownQuitAt = true;
+  assert.equal(qOwn.stack, ownStackSeen);
+  assert.deepEqual(ownTable.quit(), qOwn);
+  assert.equal(ownEventsAfter, 0);
+  assert.equal(await ownTable.act({ type: 'FOLD' }), false);
+  assert.equal(await ownTable.next(), false);
+  assert.equal(await ownTable.start(), false);
+  assertEmptyLegal(ownTable.legal(), 'legal after own-turn quit');
+  assertEmptyLegal(ownTable.ahead(), 'ahead after own-turn quit');
+  assert.equal(ownEventsAfter, 0);
+
+  // C. In the middle of bots (while emit is awaiting inside driveTurns)
+  const botRng = mulberry32(0x1003);
+  let botTable = null;
+  let botQuitDone = false;
+  let botQuitResult = null;
+  let botEventsAfter = 0;
+  let botStackAtQuit = 0;
+  botTable = createTable({
+    random: botRng,
+    uuid: makeUuid(botRng),
+    emit: async (ev) => {
+      if (botQuitDone) {
+        botEventsAfter += 1;
+        return;
+      }
+      if (ev.stacks?.you != null) botStackAtQuit = ev.stacks.you;
+      if (ev.type === 'think') {
+        botQuitResult = botTable.quit();
+        botQuitDone = true;
+        await Promise.resolve();
+      }
+    }
+  });
+  // Keep starting/acting until a bot think triggers quit mid-loop
+  const startRes = await botTable.start();
+  if (!botQuitDone && startRes) {
+    const l = botTable.legal();
+    const actRes = await botTable.act(l.canCheck ? { type: 'CHECK' } : l.call > 0 ? { type: 'CALL' } : { type: 'FOLD' });
+    assert.equal(actRes, !botQuitDone ? true : false);
+  }
+  assert.equal(botQuitDone, true, 'Expected quit during bot think');
+  assert.equal(botQuitResult.stack, botStackAtQuit);
+  assert.deepEqual(botTable.quit(), botQuitResult);
+  assert.equal(botEventsAfter, 0, 'No event may be emitted after quit() during bot loop');
+  assert.equal(await botTable.act({ type: 'CHECK' }), false);
+  assert.equal(await botTable.next(), false);
+  assert.equal(botEventsAfter, 0);
+
+  // D. Between hands (phase === SETTLED)
+  const betRng = mulberry32(0x1004);
+  let betEnded = false;
+  let betQuitDone = false;
+  let betEventsAfter = 0;
+  let betEndStack = 0;
+  const betTable = createTable({
+    random: betRng,
+    uuid: makeUuid(betRng),
+    emit: async (ev) => {
+      if (betQuitDone) { betEventsAfter += 1; return; }
+      if (ev.type === 'end') {
+        betEnded = true;
+        betEndStack = ev.stacks.you;
+      }
+    }
+  });
+  await betTable.start();
+  while (!betEnded) {
+    const l = betTable.legal();
+    await betTable.act(l.canFold ? { type: 'FOLD' } : l.canCheck ? { type: 'CHECK' } : { type: 'CALL' });
+  }
+  const qBet = betTable.quit();
+  betQuitDone = true;
+  assert.equal(qBet.stack, betEndStack);
+  assert.deepEqual(betTable.quit(), qBet);
+  assert.equal(await betTable.next(), false);
+  assert.equal(await betTable.act({ type: 'CHECK' }), false);
+  assert.equal(betEventsAfter, 0);
+
+  // E. In the middle of next() while bots leave/join/sit
+  const nextRng = mulberry32(0x1005);
+  let nextTable = null;
+  let nextQuitDone = false;
+  let nextEventsAfter = 0;
+  let nextStackAtQuit = 0;
+  nextTable = createTable({
+    random: nextRng,
+    uuid: makeUuid(nextRng),
+    emit: async (ev) => {
+      if (nextQuitDone) { nextEventsAfter += 1; return; }
+      if (ev.stacks?.you != null) nextStackAtQuit = ev.stacks.you;
+      if (ev.type === 'sit') {
+        const res = nextTable.quit();
+        nextQuitDone = true;
+        assert.equal(res.stack, nextStackAtQuit);
+      }
+    }
+  });
+  await nextTable.start();
+  while (nextTable.legal().canFold || nextTable.legal().canCheck || nextTable.legal().call > 0 || nextTable.legal().raiseKind) {
+    const l = nextTable.legal();
+    await nextTable.act(l.canFold ? { type: 'FOLD' } : l.canCheck ? { type: 'CHECK' } : { type: 'CALL' });
+  }
+  assert.equal(await nextTable.next({ sitOut: true }), false);
+  assert.equal(nextQuitDone, true);
+  assert.equal(nextEventsAfter, 0);
+  assert.equal(await nextTable.next(), false);
+
+  // F. While sitting out (during bot play)
+  const outRng = mulberry32(0x1006);
+  let outTable = null;
+  let outQuitDone = false;
+  let outEventsAfter = 0;
+  let outStackAtQuit = 0;
+  let outHandNo = 0;
+  outTable = createTable({
+    random: outRng,
+    uuid: makeUuid(outRng),
+    emit: async (ev) => {
+      if (outQuitDone) { outEventsAfter += 1; return; }
+      if (ev.type === 'hand') outHandNo = ev.handNo;
+      if (ev.stacks?.you != null) outStackAtQuit = ev.stacks.you;
+      if (outHandNo >= 2 && ev.type === 'think') {
+        const res = outTable.quit();
+        outQuitDone = true;
+        assert.equal(res.stack, outStackAtQuit);
+      }
+    }
+  });
+  await outTable.start();
+  while (outTable.legal().canFold || outTable.legal().canCheck || outTable.legal().call > 0 || outTable.legal().raiseKind) {
+    const l = outTable.legal();
+    await outTable.act(l.canFold ? { type: 'FOLD' } : l.canCheck ? { type: 'CHECK' } : { type: 'CALL' });
+  }
+  assert.equal(await outTable.next({ sitOut: true }), false);
+  assert.equal(outQuitDone, true);
+  assert.equal(outEventsAfter, 0);
+  assert.equal(await outTable.act({ type: 'CHECK' }), false);
+  assert.equal(await outTable.next(), false);
+  assert.equal(outEventsAfter, 0);
 }
 
 process.stdout.write(`table.check.mjs PASSED: ${JSON.stringify(stats)}\n`);

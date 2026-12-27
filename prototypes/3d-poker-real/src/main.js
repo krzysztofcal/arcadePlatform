@@ -13,7 +13,7 @@ import { CREW, HAND_FILES, seatEverybody, loadPerson, makePerson, forget, liven,
 import { GUESTS, Visits } from './visits.js';
 import { Foyer } from './foyer.js';
 import { createHud6 } from './hud6.js';
-import { Wins } from './comfort.js';
+import { Session, Wins } from './comfort.js';
 import { TurnClock, BotChat, BotGifts, Purse, timeoutAction } from './social.js';
 import { compare } from './compare.js';
 import { halos, Contact } from './glow.js';
@@ -335,39 +335,43 @@ function dismiss(name) {
 /** the picture is played first, then the numbers change; the message about an action comes before its movement */
 function startGame() {
   let table = null;
+  let left = false;
   const clock = new TurnClock(), chat = new BotChat();
-  const wins = new Wins();
+  const wins = new Wins(), session = new Session();
   // a reaction never holds up the game: bubble, face and hands go on beside it
   const react = (who, key) => {
+    if (left) return;
     if (who !== 'you' && !hud.settings().botReactions) return;
     waiting = performance.now();
     hud.showReaction(who, key);
     director.react(who, key).catch(() => {});
   };
   const later = (list) => {
-    if (!hud.settings().botReactions) return;
+    if (left || !hud.settings().botReactions) return;
     for (const r of list) wait(r.delay).then(() => react(r.who, r.key));
   };
   // gifts are paid from a pretend purse, never with the chips on the table; one is on its way at a time
   const purse = new Purse(), kind = new BotGifts();
   let onTheWay = Promise.resolve();
-  const present = (from, to, key) => { onTheWay = onTheWay.then(async () => { waiting = performance.now(); hud.showGift(from, to, key); await director.give(from, to, key); waiting = performance.now(); later(chat.gifted(from, to, key)); }).catch((e) => reportError(e)); };
-  const bring = (list) => { for (const g of list) wait(g.delay).then(() => present(g.from, g.to, g.key)); };
+  const present = (from, to, key) => { if (left) return; onTheWay = onTheWay.then(async () => { if (left) return; waiting = performance.now(); hud.showGift(from, to, key); await director.give(from, to, key); if (left) return; waiting = performance.now(); later(chat.gifted(from, to, key)); }).catch((e) => reportError(e)); };
+  const bring = (list) => { if (left) return; for (const g of list) wait(g.delay).then(() => present(g.from, g.to, g.key)); };
   const act = async (fn) => { hud.setBusy(true); try { await fn(); } finally { hud.setBusy(false); } };
   hud = createHud6(document.getElementById('hud'), {
     lang: query.get('lang') === 'en' ? 'en' : 'pl',
-    themes: THEMES.map(({ id, pl, en, dot }) => ({ id, pl, en, dot })),
-    onTheme: (id) => themes.use(id),
     onBest: (cards) => shine.best(cards),
     onAct: (a) => { act(() => table.act(a)); },
     onNext: (opts) => { act(() => table.next(opts)); },
     onPeek: () => { director.look(); },
     onReact: (key) => { react('you', key); later(chat.heard('you', key)); },
-    onGift: (to, key) => { if (!purse.buy(key)) return; hud.setPurse(purse.amount); present('you', to, key); bring(kind.answered('you', to, key)); }
+    onGift: (to, key) => { if (!purse.buy(key)) return; hud.setPurse(purse.amount); present('you', to, key); bring(kind.answered('you', to, key)); },
+    onLeave: async () => { left = true; const { stack } = table.quit(); clock.stop(); director.goodbye?.(); return session.summary({ stack }); },
+    onAgain: () => location.reload()
   });
   hud.setPurse(purse.amount);
   const early = new Set(['hand', 'think', 'action', 'rebuy', 'turn', 'sit']);
   const emit = async (e) => {
+    if (left) return;
+    session.on(e);
     const win = wins.on(e);
     yourTurn = e.type === 'end' || (e.type === 'turn' && e.who === 'you');
     waiting = performance.now();
@@ -376,15 +380,17 @@ function startGame() {
     else if (e.type !== 'think') { clock.stop(); hud.setClock(null); }
     if (early.has(e.type)) { hud.handle(e, table.ahead()); later(chat.on(e)); bring(kind.on(e)); }
     if (e.type === 'hand') foyer?.again();
-    if (e.type === 'leave') { foyer?.leaving(e.guest); later(chat.on(e)); kind.on(e); await director.play({ ...e, up: () => hud.handle(e, table.ahead()) }); return; }
+    if (e.type === 'leave') { foyer?.leaving(e.guest); later(chat.on(e)); kind.on(e); await director.play({ ...e, up: () => { if (!left) hud.handle(e, table.ahead()); } }); return; }
     // the picture and the sparks begin while the croupier pushes the pot over
     if (win && hud.celebrate(win)) director.celebrate(win);
-    await director.play(e.type === 'showdown' ? { ...e, shown: (w) => hud.reveal(w, e.hands[w], e.best?.[w] || null) } : e);
+    await director.play(e.type === 'showdown' ? { ...e, shown: (w) => { if (!left) hud.reveal(w, e.hands[w], e.best?.[w] || null); } } : e);
+    if (left) return;
     if (e.type === 'join') foyer?.sat(e.guest);
     if (!early.has(e.type)) { hud.handle(e, table.ahead()); later(chat.on(e)); bring(kind.on(e)); }
   };
   table = createTable({ visits, emit });
   social = (dt) => {
+    if (left) return;
     chat.tick(dt);
     kind.tick(dt);
     hud.tick?.(dt);
