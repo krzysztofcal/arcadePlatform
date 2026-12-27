@@ -758,6 +758,8 @@ test('#1300 native Google sign-in: Production only, SHA-256 nonce pairing, cance
   };
   assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), null);
   await tokenBoot.window.MobilePoker.signInWithGoogle(tokenClient);
+  assert.equal(tokenBoot.window.MobilePoker.photoSignIn.provider, 'google');
+  assert.equal(tokenBoot.window.MobilePoker.photoSignIn.userId, 'u1');
   assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), 'id-token-1');
   assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), null, 'takeGoogleIdToken is one-shot');
 
@@ -1435,6 +1437,8 @@ test('Play Facebook accepts only the native Auth0 result, supports repeat login 
   assert.equal(attempts.length, 0);
   facebook.signIn = async () => ({ auth0IdToken: 'first', accessToken: 'ignored' });
   await signIn();
+  assert.equal(h.mobile.photoSignIn.provider, 'facebook');
+  assert.equal(h.mobile.photoSignIn.userId, 'existing');
   facebook.signIn = async () => ({ auth0IdToken: 'fresh' });
   await signIn();
   assert.deepEqual(attempts, [

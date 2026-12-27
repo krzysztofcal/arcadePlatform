@@ -23,3 +23,17 @@ Independent review, Preview, APK and device acceptance are recorded separately o
   confirmation imports once. Opening and cancelling send no import.
 - [x] T013 Share the dialog with Google. Check WWW and native proofs, consent
   upgrades, separate provider decisions and cancellation without importing.
+
+## Account choice on sign-in
+
+- [x] T014 Extend the switch allowlist, private answer lifecycle, migration
+  manifest, authenticated photo endpoint and runbook.
+- [x] T015 Bind the shared prompt to the successful social login. Preserve
+  existing grants, refusals, revision guards, manual retry and withdrawal.
+- [x] T016 Bundle Privacy a17 in both languages and preserve earlier snapshots.
+- [x] T017 Verify the switch, provider isolation, first-answer behavior,
+  deletion cascade, older API shape, packaging and local narrow-screen flow.
+- [ ] T018 Record independent review and CI against the exact PR head.
+- [ ] T019 With OWNER authorization inspect and apply the exact Stage migration.
+  Verify Preview and matching APK Stage. Activate on Stage via main after
+  allowlisting, then verify the same Google account on both platforms.

@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { featureSwitches } from "./_shared/feature-switches.mjs";
 import { atomicRateLimitIncr, xpStoreUnavailableResponse } from "./_shared/store-upstash.mjs";
 import { baseHeaders, corsHeaders, extractBearerToken, klog, verifySupabaseJwt } from "./_shared/supabase-admin.mjs";
-import { currentNotice, googlePhotoEnabled, googlePhotoStatus, GOOGLE_PHOTO_TABLE_NOTICE_VERSION, importGooglePhoto, withdrawGooglePhoto, selectGooglePhoto, upgradeGooglePhotoConsent, ownerGooglePhotoPreview } from "./_shared/profile-google-photo.mjs";
+import { dismissPhotoOffer, currentNotice, googlePhotoEnabled, googlePhotoStatus, GOOGLE_PHOTO_TABLE_NOTICE_VERSION, importGooglePhoto, withdrawGooglePhoto, selectGooglePhoto, upgradeGooglePhotoConsent, ownerGooglePhotoPreview } from "./_shared/profile-google-photo.mjs";
 import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 // #1140 UGC phase D (#1427 adds anonymous notice GET and idToken import proof; #1646 adds Facebook provider import), 404 unless GOOGLE_PHOTO_IMPORT_ENABLED=1 & UGC_SAFETY_ENABLED=1:
@@ -12,6 +12,9 @@ import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 // POST { action: "upgrade-consent", consent: true, noticeVersion, expectedConsentRevision } confirms g4 for the stored copy.
 // POST { action: "select", expectedRevision } reuses the owned consented copy; no Google/Facebook proof/download.
 // POST { action: "withdraw" }
+// Optional signInOffer booleans advertise eligibility to updated clients.
+// POST { action: "dismiss-offer", provider } records only a prompt answer.
+// A first-choice import includes signInOffer: true and the usual proof and consent.
 // POST import with provider "facebook" and source "auth0" uses the owner identity, f1 and scope. No proof tokens accepted.
 // Never log the body or any upstream response.
 const IMPORT_LIMIT_PER_HOUR = 5;
@@ -36,6 +39,8 @@ function createProfileGooglePhotoHandler(deps = {}) {
   const selectPhoto = deps.selectGooglePhoto || selectGooglePhoto;
   const upgradeConsent = deps.upgradeGooglePhotoConsent || upgradeGooglePhotoConsent;
   const preview = deps.ownerGooglePhotoPreview || ownerGooglePhotoPreview;
+  const dismiss = deps.dismissPhotoOffer || dismissPhotoOffer;
+  const offerSwitch = deps.signInOfferSwitch || (() => featureSwitches.isEnabled("photo_signin_offer"));
   const fbPhotoSwitch = deps.facebookPhotoSwitch || (() => featureSwitches.isEnabled("facebook_photo"));
   const log = deps.klog || klog;
   const allow = deps.allowImport || allowImport;
@@ -64,15 +69,19 @@ function createProfileGooglePhotoHandler(deps = {}) {
       if (!importEnabled) return false;
       try { return (await fbPhotoSwitch()) === true; } catch { return false; }
     };
+    const readOfferEnabled = async () => {
+      if (!importEnabled) return false;
+      try { return (await offerSwitch()) === true; } catch { return false; }
+    };
     const readTimings={authMs:Date.now()-readStarted};
     try {
       if (event.httpMethod === "GET") {
         // Disabling new imports must not hide an existing user's withdrawal controls.
         const statusStarted=Date.now();
         try {
-          const facebookPhotoEnabled = await readFbEnabled();
+          const [facebookPhotoEnabled, signInOfferEnabled] = await Promise.all([readFbEnabled(), readOfferEnabled()]);
           let current;
-          try { current = await status(auth.userId, { env, facebookPhotoEnabled }); }
+          try { current = await status(auth.userId, { env, facebookPhotoEnabled, signInOfferEnabled }); }
           catch (error) { if (!importEnabled && error?.code === '42P01') return json(404, cors, {error:'not_found'}); throw error; }
           if (!importEnabled && !current.consent && !current.copyStored) return json(404, cors, {error:'not_found'});
           readTimings.statusMs=Date.now()-statusStarted;
@@ -106,9 +115,20 @@ function createProfileGooglePhotoHandler(deps = {}) {
         klog('google_photo_selected', {});
         return json(200, cors, {...result, importEnabled});
       }
+      if (body.action === "dismiss-offer") {
+        if (Object.keys(body).length !== 2 || !["google", "facebook"].includes(body.provider)) return json(400, cors, { error: "invalid_request" });
+        if (!await readOfferEnabled() || (body.provider === "facebook" && !await readFbEnabled())) return json(404, cors, { error: "not_found" });
+        // Bound repeated writes separately so dismissing never consumes import attempts.
+        try {
+          if (!await allow('offer:' + auth.userId)) return json(429, cors, { error: "rate_limit_exceeded" });
+        } catch { return json(503, cors, { error: "rate_limit_unavailable" }); }
+        return json(200, cors, await dismiss(auth.userId, body.provider, { env, signInOfferEnabled: true, facebookPhotoEnabled: body.provider === "facebook" }));
+      }
       if (body.action !== "import") return json(400, cors, { error: "invalid_request" });
       const facebookPhotoEnabled = await readFbEnabled();
       if (body.provider === "facebook" && !facebookPhotoEnabled) return json(404, cors, { error: "not_found" });
+      const signInOfferEnabled = body.signInOffer === true && await readOfferEnabled();
+      if (body.signInOffer !== undefined && !signInOfferEnabled) return json(404, cors, { error: "not_found" });
       const unavailable = storeUnavailable(cors);
       if (unavailable) return unavailable;
       let allowed;
@@ -119,7 +139,7 @@ function createProfileGooglePhotoHandler(deps = {}) {
         return json(503, cors, { error: "rate_limit_unavailable" });
       }
       if (!allowed) return json(429, cors, { error: "rate_limit_exceeded" });
-      const result = await importPhoto(auth.userId, body, { env, facebookPhotoEnabled });
+      const result = await importPhoto(auth.userId, body, { env, facebookPhotoEnabled, signInOfferEnabled });
       klog("google_photo_imported", {});
       return json(200, cors, {...result,importEnabled});
     } catch (error) {
