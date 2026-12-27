@@ -2,6 +2,7 @@ import { createLiveFeed } from './live-feed.mjs';
 
 const CHAIRS = ['you', 'p1', 'p2', 'p3', 'p4', 'p5'];
 const WOMEN = new Set(['grandma', 'red', 'nadia', 'wiera']);
+const BESIDE = new Set(['join', 'leave', 'rebuy']); // the player whose turn it is goes on thinking meanwhile
 const TOO_LATE = 12, HURRY_YOU = 1.5, CALM_AT_MOST = 20; // seconds
 
 /** cards of the page ("10H", "Th") in the way the scene writes them ("TH") */
@@ -192,7 +193,7 @@ export class LiveTable {
     this.asked = t;
     const s = this.tools.social(), { stage, plates } = this.o, { director } = stage;
     if (!s) return;
-    plates.bubbles(s.bubbles.map((b) => ({ id: b.id, chair: this.chair(b.who), emoji: b.emoji, text: b.text, to: b.to ? this.tools.seat?.(b.to)?.name || '' : '' })).filter((b) => b.chair), (c) => !this.at[c] || this.tools.seat?.(this.at[c])?.blocked === true);
+    plates.bubbles(s.bubbles.map((b) => ({ id: b.id, chair: this.chair(b.who), user: b.who, emoji: b.emoji, text: b.text, to: b.to ? this.tools.seat?.(b.to)?.name || '' : '' })).filter((b) => b.chair), (c, user) => this.at[c] !== user || this.tools.seat?.(user)?.blocked === true);
     plates.offers(s.offers.map((u) => this.chair(u)));
     const last = (list) => Math.max(0, ...list.map((x) => x.seq)), seen = this.seen, calm = this.hurry === null && this.waited() < 4;
     this.seen = { gesture: Math.max(seen?.gesture || 0, last(s.gestures)), move: Math.max(seen?.move || 0, last(s.moves)) };
@@ -274,8 +275,8 @@ export class LiveTable {
     const places = this.places(view);
     for (const c of CHAIRS.slice(1)) {
       if (places[c] === this.at[c] && (director.people[c] || this.absent.has(c))) continue;
-      const p = director.people[c], old = this.at[c];
-      if (old && old !== places[c]) this.gone(old);
+      const p = director.people[c], old = this.at[c], lost = old && (old !== places[c] || !p) ? this.gone(old) : null;
+      if (lost && !p) foyer.out(lost); // was on the way in and never sat down
       this.absent.delete(c);
       const free = p && places[c] !== old;
       if (free) director.empty(c);
@@ -320,7 +321,7 @@ export class LiveTable {
   async play(e) {
     const { stage, plates } = this.o, { director, foyer } = stage, who = e.who ? this.chair(e.who) : null;
     stage.waiting = performance.now();
-    if (e.type !== 'turn') { stage.yourTurn = false; this.actor = null; }
+    if (e.type !== 'turn') { stage.yourTurn = false; if (!BESIDE.has(e.type)) this.actor = null; }
     const m = { ...e, who };
     if (e.stacks) m.stacks = this.stacks(e.stacks);
     switch (e.type) {

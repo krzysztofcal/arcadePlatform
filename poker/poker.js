@@ -2786,8 +2786,10 @@
     function resolveQuickSeatState(){
       var allOptions = progressionState && Array.isArray(progressionState.availableBuyIns)
         ? progressionState.availableBuyIns.filter(function(value){ return Number.isSafeInteger(value) && value > 0; }) : [];
-      var options = (allOptions.length <= 3 || quickTiersExpanded) ? allOptions : allOptions.slice(0, 3);
       if (allOptions.indexOf(selectedQuickBuyIn) === -1) selectedQuickBuyIn = allOptions.length ? allOptions[0] : null;
+      var options = (allOptions.length <= 3 || quickTiersExpanded) ? allOptions : allOptions.slice(0, 3);
+      // Two tiles share the choice: the chosen stake stays visible in both, also when the list is folded.
+      if (selectedQuickBuyIn !== null && options.indexOf(selectedQuickBuyIn) === -1) options = options.slice(0, 2).concat(selectedQuickBuyIn);
       var resume = !!resumeTableId();
       var effectiveClass = progressionState && progressionState.pokerAccess && progressionState.pokerAccess.effectiveClass;
       var accessReady = effectiveClass === 'NORMAL' || effectiveClass === 'SLOW' || effectiveClass === 'RESTRICTED';
@@ -4119,7 +4121,8 @@
       );
     });
     var poker3dPlayChoice = function(){
-      if (poker3dMode === 'online') return ['online', resumeTableId(), selectedQuickBuyIn];
+      // Access can be withdrawn while the scene is downloading; returning to a seat does not need it.
+      if (poker3dMode === 'online') return ['online', resumeTableId(), selectedQuickBuyIn, !!resumeTableId() || resolveQuickSeatState().accessReady];
       return ['bots', singlePlayRequestId, singlePlayRequestId ? singlePlayRequestBuyIn : selectedSingleBuyIn];
     };
     bindPlay(poker3dPlayBtn, poker3dPlayChoice, function(){

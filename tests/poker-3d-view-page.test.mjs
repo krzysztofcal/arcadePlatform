@@ -1130,6 +1130,13 @@ test('seam stage 4: social() reactions, blocked filter, bubbles off, gifts, offe
   assert.deepEqual({ from: soc.moves[0].from, to: soc.moves[0].to, key: soc.moves[0].key }, { from: 'human-2', to: 'user-1', key: 'beer' });
   assert.ok(soc.moves[0].seq > prevSeq);
 
+  // Blocking somebody also takes away what is still waiting to be shown
+  blocked.add('human-2');
+  soc = tools.social();
+  assert.deepEqual([soc.bubbles.length, soc.gestures.length, soc.moves.length, Object.keys(soc.gifts).length], [0, 0, 0, 0]);
+  blocked.delete('human-2');
+  assert.equal(tools.social().moves.length, 1);
+
   // pick() opens gift shop with allowed recipient selected when no offer is open
   h.elements.pokerGiftShop.hidden = true;
   tools.pick('human-2');
@@ -1237,6 +1244,12 @@ test('seam stage 4: social() reactions, blocked filter, bubbles off, gifts, offe
     }
   });
   assert.equal(syncStates[syncStates.length - 1], false, 'tournament must make 3D ineligible');
+
+  // A scene that is no longer attached cannot act on the page
+  h.elements.pokerGiftShop.hidden = true;
+  h.sandbox.window.__PokerV2.attachTableView({ frame(){} });
+  tools.pick('human-2');
+  assert.equal(h.elements.pokerGiftShop.hidden, true);
 
   // Guest mode -> ineligible
   const guestStates = [];

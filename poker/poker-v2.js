@@ -9545,6 +9545,7 @@
       var ownerUserId = currentSeatOwnerUserId(seatNo);
       var entry = bubble ? findReactionEntry(bubble.reactionKey) : null;
       if (!bubble || !ownerUserId || bubble.ownerUserId !== ownerUserId || !entry) return;
+      if (ugcBlocked(bubble.senderUserId || ownerUserId)) return;
       var display = resolveReactionBubbleDisplay(bubble, entry);
       if (!display) return;
       bubbles.push({
@@ -9560,6 +9561,7 @@
       if (!effect || !entry) return;
       if (currentSeatOwnerUserId(effect.senderSeatNo) !== effect.senderOwnerUserId
         || currentSeatOwnerUserId(effect.targetSeatNo) !== effect.targetOwnerUserId) return;
+      if (ugcBlocked(effect.senderOwnerUserId)) return;
       var display = resolveReactionBubbleDisplay(null, entry);
       if (!display) return;
       bubbles.push({
@@ -9585,11 +9587,11 @@
     }
     return {
       bubbles: bubbles,
-      gestures: tableViewSocialGestures.map(function(item){
+      gestures: tableViewSocialGestures.filter(function(item){ return !ugcBlocked(item.who); }).map(function(item){
         return { seq: item.seq, who: item.who, key: item.key };
       }),
       gifts: giftsMap,
-      moves: tableViewSocialMoves.map(function(item){
+      moves: tableViewSocialMoves.filter(function(item){ return !ugcBlocked(item.from); }).map(function(item){
         return { seq: item.seq, from: item.from, to: item.to, key: item.key };
       }),
       offers: lastRenderedTargetedOffers.slice()
@@ -9645,7 +9647,7 @@
       turnClock: getTableViewTurnClock,
       theme: function(){ return resolveTableThemeId(state.tableId); },
       social: readTableViewSocial,
-      pick: pickTableViewTarget,
+      pick: function(userId){ if (entry.active && activeTableView === entry) pickTableViewTarget(userId); },
       t: t
     };
     if (callTableView(entry, 'attach', tools) && hasCurrentTableView() && activeTableView === entry && entry.active){

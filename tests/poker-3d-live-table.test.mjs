@@ -84,6 +84,7 @@ async function run(stream, { seed, social, isBot, gap = () => 3, spoil = (list) 
     }
     for (const c of CHAIRS) if (!used.has(c) && !s.leaving.has(c)) assert.equal(s.stack[c] || 0, 0, 'nothing on a free place ' + c);
     assert.equal(s.pot, done ? 0 : pub.pot.total - bets, 'middle');
+    if (!done) assert.equal(table.actor, pub.turn.userId, 'whose turn it is, also after somebody has come or gone');
     const board = pub.board.cards.map(card);
     assert.deepEqual(s.board, folded ? board.slice(0, s.board.length) : board, 'board');
     if (!done && s.hole.you) assert.deepEqual(s.hole.you, payload.private.holeCards.map(card), 'own cards');

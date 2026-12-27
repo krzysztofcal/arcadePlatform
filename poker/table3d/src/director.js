@@ -662,8 +662,8 @@ export class Director {
 
   /** a gift: the giver puts it on the table and pushes it over to the other one. The game goes on meanwhile. */
   async give(from, to, key) {
-    const p = this.people[from], here = () => this.people[from] === p && this.people[to], free = () => here() && !p.keep && !p.films.R && !p.carrying && p.resting('R');
-    if (!p) return;
+    const p = this.people[from], taker = this.people[to], here = () => this.people[from] === p && this.people[to] === taker && !this.going?.[from] && !this.going?.[to], free = () => here() && !p.keep && !p.films.R && !p.carrying && p.resting('R');
+    if (!p || !taker) return;
     for (let t = 0; t < 6 && here() && !free(); t += 0.25) await wait(0.25);
     if (!here()) return; // one of them has left
     const mine = from === 'you' || to === 'you', before = this.cam.name(), g = this.gifts.add(key, to), end = this.at(to, ...g.userData.to), [beside, high] = HOLD[key], turn = this.people[to].yawOfSeat() + Math.PI;

@@ -21,7 +21,7 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera, onTap } = 
     const box = el('div', 'table3d-plate' + (id === 'you' ? ' table3d-plate--you' : '')), head = el('div', 'table3d-plate__head'), photo = el('img', 'table3d-plate__photo'), name = el('span', 'table3d-plate__name'), badge = el('img', 'table3d-plate__badge'), nice = el('span', 'table3d-plate__nice', '👍'), note = el('div', 'table3d-plate__note'), dealer = el('span', 'table3d-plate__dealer', 'D');
     const line = el('div', 'table3d-plate__line'), stack = el('strong', 'table3d-plate__stack'), act = el('span', 'table3d-plate__act'), open = el('div', 'table3d-plate__open'), hand = el('div', 'table3d-plate__hand'), track = el('div', 'table3d-plate__clock'), bar = el('i', 'table3d-plate__bar');
     photo.alt = ''; photo.decoding = badge.decoding = 'async';
-    for (const i of [photo, badge]) i.addEventListener('error', () => { i.hidden = true; });
+    for (const i of [photo, badge]) { i.addEventListener('error', () => { i.hidden = true; }); i.addEventListener('load', () => { i.hidden = !i.dataset.url; changed(all[id]); }); }
     head.append(photo, name, badge, dealer); line.append(stack, act); track.append(bar);
     box.append(head, line, note, open, hand, track, nice);
     photo.hidden = badge.hidden = nice.hidden = note.hidden = dealer.hidden = act.hidden = open.hidden = hand.hidden = track.hidden = box.hidden = true;
@@ -78,12 +78,14 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera, onTap } = 
     changed(p);
     if (id === 'you') hinted();
   };
-  const picture = (i, url, title = '') => { if (i.dataset.url !== (url || '')) { i.dataset.url = url || ''; i.hidden = !url; if (url) i.src = url; else i.removeAttribute('src'); } i.title = i.alt = title; };
+  // hidden until it is there: until then the browser would go on showing the picture of the player before
+  const picture = (i, url, title = '') => { if (i.dataset.url !== (url || '')) { i.dataset.url = url || ''; i.hidden = true; if (url) i.src = url; else i.removeAttribute('src'); } i.title = i.alt = title; };
   // reactions: at the plate of the player, or at the edge of the picture when the player is somewhere else
   const talk = new Map();
-  const bubbles = (list, blocked = () => false) => {
+  /** `over(chair, user)`: this player has left the chair or is blocked by now */
+  const bubbles = (list, over = () => false) => {
     for (const [id, b] of talk) {
-      if (list.some((x) => x.id === id) || (b.to && performance.now() - b.since < 3000 && !blocked(b.chair))) continue; // what is meant for one player flies over in a second in the normal view
+      if (!over(b.chair, b.user) && (list.some((x) => x.id === id) || (b.to && performance.now() - b.since < 3000))) continue; // what is meant for one player flies over in a second in the normal view
       b.node.remove();
       talk.delete(id);
     }
@@ -94,7 +96,7 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera, onTap } = 
       node.append(who, el('span', 'table3d-bubble__emoji', x.emoji), el('span', 'table3d-bubble__text', x.text + (x.to ? ' → ' + x.to : '')));
       who.hidden = true;
       if (x.chair === 'you') own.prepend(node); else root.append(node);
-      talk.set(x.id, { node, who, chair: x.chair, to: x.to, since: performance.now(), size: null, far: null });
+      talk.set(x.id, { node, who, chair: x.chair, user: x.user, to: x.to, since: performance.now(), size: null, far: null });
     }
   };
   /** puts the bubbles where they belong; `top` is the first free line under the bar of the page */
