@@ -6,6 +6,8 @@
 
 The live table page keeps doing everything it does today. The 3D scene becomes a second way to draw it. `poker/poker-v2.js` stays the owner of connection, account, chips and commands and hands a read-only view to the scene. A new adapter turns the difference between two views into the events that the prototype already plays (`hand`, `blind`, `deal`, `action`, `street`, `showdown`, `award`, …).
 
+**Decided by the OWNER on 2026-12-27:** website first, no Android for now. The way in is a new tile "Poker 3D" in the poker lobby. It opens the same games on the same server with the same account and CH; it starts with games against bots. GO given for stage 1 only.
+
 Stages 1–3 need no server change, no SQL and no merge. They run in a Draft PR on its Deploy Preview, which uses the Stage database and the Preview game server.
 
 ## Why not a separate 3D page
@@ -17,6 +19,17 @@ Stages 1–3 need no server change, no SQL and no merge. They run in a Draft PR 
 | 3D page in an iframe | Rejected. Two pages to keep in step, no gain in safety, because the scene gets no commands anyway. |
 
 The prototype HUD (`src/hud6.js`) is not used at the live table. The controls, menu, history, settings and panels of the live page stay and are placed over the 3D picture. `hud6.js` stays in the prototype.
+
+## The lobby tile
+
+"Poker 3D" (marked BETA) is a second door to the existing modes, not a mode of its own.
+
+- **Choice on the tile:** against bots or online, the buy-in, PLAY. PLAY calls the same `poker-quick-seat` as the tiles Single Player and Poker Online (`playVsBots`, `quickSeat` in `poker/poker.js`) and opens the same `table-v2.html` with one more parameter, `view=3d`.
+- **First the files, then the seat:** the 3D files are downloaded before `poker-quick-seat` is called, with progress and a "normal view" way out. So nobody loses time of their turn, or a buy-in, to a download. This replaces "load after sitting down" for players who come through the tile.
+- **One table, two views:** the view is a choice of each browser. Others at the table see their own. The menu of the table changes it between two hands; coming back to a running game keeps the last view of this device.
+- **Bots first:** a Single Player table already runs on the server with real CH and has no other people, so nobody is held up, and the question which figure a real player gets comes later.
+- **Hidden** when signed out, in the installed Android app, without WebGL2, and wherever the release switch is off (before stage 7: everywhere except Deploy Previews).
+- **Sit & Go** is entered in 3D from the existing tournament card, without another tile. **Offline** in 3D comes last, if at all: the files would have to be kept on the device.
 
 ## What the server already sends
 
@@ -64,6 +77,7 @@ Catching up, in this order: skip idle gestures and camera moves, then shorten mo
 | Adapter | new `poker/table3d/src/live-feed.mjs`: pure functions, no DOM, no three.js |
 | Scene | move `prototypes/3d-poker-real/src` and the needed assets to `poker/table3d/`, without `table.js`, `visits.js`, `hud6.js`. One IIFE bundle like today, `klog` instead of `console`. |
 | Loader | new `poker/table3d/loader.js`: checks device and view, loads the bundle, returns to 2D on any error |
+| Lobby tile | `poker/index.html`, `poker/poker.js`, `poker/poker.css` |
 | Page | `poker/table-v2.html` (canvas, loader), `poker/poker-v2.css` (one line per selector), `js/i18n.js` (PL and EN) |
 
 The existing security headers for `/poker/*` allow all of this; no change to `_headers` is planned. Android packs only referenced files, so the app would get the seam but not the scene; the loader also stops when `MOBILE_POKER_CONFIG` exists.
@@ -82,23 +96,25 @@ Each stage ends with something the OWNER can see. Implementation by Antigravity 
 - [ ] One deterministic test: 2,000 hands of the real engine through `projectRoomCoreSnapshot` and `buildStateSnapshotPayload`, then `buildSettlementPresentation` through the existing test hook of `poker-v2.js`. With heads-up hands, skipped, repeated and late frames, side pots, splits, refunds, busts, joins and leaves. It checks SC-1 and that no hidden card ever reaches an event.
 - **Accept:** the test passes in CI.
 
-### Stage 3 · First real hand on Stage
+### Stage 3 · The tile and the first real hand on Stage, against bots
 - [ ] Observer in `poker-v2.js`, loader, live controls over the canvas, plates that follow the heads.
 - [ ] Results wait for the figures (FR-006): the observer runs in the same task as `render()`, so before anything is painted it can put one class on the table. CSS then hides the result texts until the scene reports the reveal, or for 2.5 s at most. The game state, controls, rebuy and prepared moves are not delayed.
-- [ ] The normal table runs from the start. The 3D files load after the player has taken a seat; the view changes between two hands. Watching without a seat stays in 2D.
-- [ ] Button "3D view / normal view" in the table menu, shown only on Deploy Previews (`isThemePreviewBuild()`), cash tables, seated players.
+- [ ] The tile in `poker/index.html`, `poker/poker.js` and `poker/poker.css` as described above, on Deploy Previews only and with bots only.
+- [ ] The normal table runs from the start and stays the fallback. Whoever changes to 3D from the menu of the table gets the files in the background and the new view with the next hand. Watching without a seat stays in 2D.
+- [ ] Button "3D view / normal view" in the table menu, shown only on Deploy Previews (`isThemePreviewBuild()`), Single Player tables, seated players.
 - [ ] Fallback for missing WebGL2, slow loading (30 s), errors and a lost graphics context. Pause while the page is hidden.
 - [ ] Existing client, reconnect, join and rebuy tests stay unchanged and pass.
-- **Accept:** SC-2, SC-3, FR-004 and FR-007, checked with two Stage accounts; then the OWNER plays.
+- **Accept:** SC-2, SC-3, FR-004 and FR-007, checked with a Stage account at a Single Player table, whose final chips are compared with the normal view after every hand; then the OWNER plays.
 
-### Stage 4 · People
+### Stage 4 · Online with people
+- [ ] "Online" on the tile and 3D at the normal cash tables.
 - [ ] Reactions: 13 of the players and 23 only for bots mapped to gestures. Gifts, including the three newest after coming back.
 - [ ] Photos, badges, blocking and reporting on the plates through the existing code. Players joining, leaving, out of chips, waiting for the next hand.
 - [ ] Players without an account stay in the normal view, because the release switch must not be read for anonymous visitors.
-- **Accept:** with two Stage accounts: a reaction, a gift, a block and a report give the same result as in the normal view; gifts are back after a reconnect; somebody joins and leaves during a hand without delaying it.
+- **Accept:** US1 with two browsers at one table, one in each view. With two Stage accounts: a reaction, a gift, a block and a report give the same result as in the normal view; gifts are back after a reconnect; somebody joins and leaves during a hand without delaying it.
 
 ### Stage 5 · Sit & Go
-- [ ] Series colours, blind levels, eliminated players leaving, places.
+- [ ] Entry from the existing tournament card, series colours, blind levels, eliminated players leaving, places.
 - **Accept:** one full Stage tournament in 3D ends with the same places and blind levels as the normal view of a second player.
 
 ### Stage 6 · Weight and heat (needed before any release)
@@ -148,7 +164,8 @@ Bots that leave with chips would need a new rule on the server: `leaveAfterHand`
 
 | Question | Recommended |
 |---|---|
-| 3D as a view of the normal table, or a separate mode? | View of the normal table |
+| 3D as a view of the normal table, or a separate mode? | **Decided:** own tile in the lobby, which opens the normal games in the 3D view |
+| Android | **Decided:** not now, website only |
 | Names of bots in 3D | Those of the nine 3D people |
 | Body of a real player until figures can be chosen | A fixed one of the nine people, chosen from the account id |
 | Rotation of bots | First only real changes (out of chips, players coming and going) |

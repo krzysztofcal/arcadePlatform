@@ -1,12 +1,15 @@
 # 3D view of the live poker table
 
-**Issue** [#1676](https://github.com/krzysztofcal/arcadePlatform/issues/1676) · **Prototype** Draft PR [#1673](https://github.com/krzysztofcal/arcadePlatform/pull/1673) · **Created** 2026-12-27 · **Status** plan, waiting for OWNER GO · [Plan](plan.md)
+**Issue** [#1676](https://github.com/krzysztofcal/arcadePlatform/issues/1676) · **Prototype** Draft PR [#1673](https://github.com/krzysztofcal/arcadePlatform/pull/1673) · **Created** 2026-12-27 · **Status** plan accepted 2026-12-27, GO for stage 1 · [Plan](plan.md)
 
-The OWNER asked on 2026-12-27 for a plan to connect the 3D table to the real game, on Stage only. Issue #1676 still describes an offline mode with Offline Chips and lists online opponents as out of scope. This spec changes that direction. The issue text is updated after the OWNER accepts it.
+The OWNER asked on 2026-12-27 for a plan to connect the 3D table to the real game, on Stage only. Issue #1676 still describes an offline mode with Offline Chips and lists online opponents as out of scope. This spec changes that direction. Later the same day the OWNER decided: website first, no Android for now, a tile "Poker 3D" in the lobby, games against bots first.
 
 ## User stories
 
-**US1 · Play a real hand in 3D (P1).** A signed-in Stage player sits at a cash table and sees the same hand in 3D: same cards, bets, pot and winners as in the normal view.
+**US0 · A way in (P1).** A signed-in player finds the tile "Poker 3D" in the lobby, chooses bots or online and a buy-in, and sits at a table in 3D.
+*Independent test:* on a Deploy Preview the tile opens a Single Player table in 3D; signed out, or without WebGL2, there is no tile and the lobby is as before.
+
+**US1 · Play a real hand in 3D (P1).** A signed-in Stage player sits at a table, first against bots, later with people, and sees the same hand in 3D: same cards, bets, pot and winners as in the normal view.
 *Independent test:* two browsers at one Stage table, one in each view. After every hand both show the same stacks, board and winners.
 
 **US2 · Never lose a turn or chips because of the picture (P1).** When the 3D view is slow, fails to load or crashes, the normal table keeps working and the player can still act.
