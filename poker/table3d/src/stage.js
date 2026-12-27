@@ -486,7 +486,7 @@ const behind = () => o.behind?.() || 0;
 async function catchUp() {
   skipping = true;
   try {
-    for (let n = 0; n < 400 && behind() > 1 && !api.yourTurn && !stopped; n += 1) {
+    for (let n = 0; n < 400 && behind() > 1 && !api.yourTurn && !stopped && !api.paused; n += 1) {
       step(0.05, true);
       await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); });
     }

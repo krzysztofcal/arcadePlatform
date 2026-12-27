@@ -140,6 +140,7 @@ export class LiveTable {
       await stage.start(who, { next: (skip) => this.next(skip), look: this.o.look?.(this.tools.theme?.()) || null, breathe: this.o.breathe });
       if (this.closed) return;
       this.opened = true;
+      stage.director.trouble = (error) => { this.o.onTrouble?.(error); this.jump(); };
       this.sync();
       stage.frame(0.001); // the first picture takes a moment; the normal table stays until it is there
       stage.play();

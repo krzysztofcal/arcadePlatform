@@ -8422,6 +8422,7 @@
     clearCelebration();
     resetWinStreakSession();
     liveModeGeneration += 1;
+    stopTableViewSnapshotTimer();
     replayAwaitingHand = false;
     guestReplayPending = guestReplayFailed = false;
     authenticatedPreflightGeneration += 1;
@@ -8581,6 +8582,7 @@
     startTurnClock();
     // 2. THEN capture the new generation (old = N, stop => N+1 stale, this => N+2 active).
     var gen = ++liveModeGeneration;
+    stopTableViewSnapshotTimer();
     var reconnecting = false;
     if (preservingState){
       // Reconnect: keep the last applied authoritative state and raise a recovery gate.
@@ -9153,13 +9155,22 @@
   }
 
   // The full view mostly follows by itself; ask only when it did not.
+  function stopTableViewSnapshotTimer(){
+    if (tableViewSnapshotTimer) window.clearTimeout(tableViewSnapshotTimer);
+    tableViewSnapshotTimer = null;
+  }
+
+  function hasCurrentTableView(){
+    return !!lastMergedPayload && !viewInitialOnNextFrame && Number(lastMergedPayload.stateVersion) >= Number(state.stateVersion);
+  }
+
   function requestTableViewSnapshot(){
     if (!activeTableView || tableViewSnapshotTimer) return;
     var gen = liveModeGeneration;
     tableViewSnapshotTimer = window.setTimeout(function(){
       tableViewSnapshotTimer = null;
       if (gen !== liveModeGeneration || !activeTableView) return;
-      if (lastMergedPayload && !viewInitialOnNextFrame && Number(lastMergedPayload.stateVersion) >= Number(state.stateVersion)) return;
+      if (hasCurrentTableView()) return;
       if (wsClient && typeof wsClient.requestGameplaySnapshot === 'function') wsClient.requestGameplaySnapshot();
     }, 400);
   }
@@ -9186,7 +9197,7 @@
       theme: function(){ return resolveTableThemeId(state.tableId); },
       t: t
     };
-    if (callTableView(entry, 'attach', tools) && lastMergedPayload && activeTableView === entry && entry.active){
+    if (callTableView(entry, 'attach', tools) && hasCurrentTableView() && activeTableView === entry && entry.active){
       callTableView(entry, 'frame', { payload: cloneState(lastMergedPayload), initial: true });
     }
     requestTableViewSnapshot();

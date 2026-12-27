@@ -20,6 +20,7 @@ export class LiveDirector extends Director {
     this.acted = new Set(); // who has moved in this hand
     this.moving = new Set(); // who is moving just now
     this.stay = 0;      // the camera shows the new cards until then
+    this.trouble = null; // told when somebody could not come or go in the background
     this.lag = 0;       // seconds behind the server, set from outside
   }
 
@@ -30,12 +31,14 @@ export class LiveDirector extends Director {
     switch (e.type) {
       case 'leave': {
         e.up?.();
-        const p = Promise.all([this.coming[e.who], this.walking[e.who]]).then(() => (this.people[e.who] ? this.leave({ ...e, up: null }) : this.chips.set('stack-' + e.who, 0))).then(() => { if (this.going[e.who] === p) delete this.going[e.who]; });
+        const p = Promise.all([this.coming[e.who], this.walking[e.who]]).then(() => (this.people[e.who] ? this.leave({ ...e, up: null }) : this.chips.set('stack-' + e.who, 0))).finally(() => { if (this.going[e.who] === p) delete this.going[e.who]; });
+        p.catch((error) => this.trouble?.(error));
         this.going[e.who] = p;
         return;
       }
       case 'join': {
-        const p = Promise.resolve(this.going[e.who]).then(() => (e.guest ? this.arrive(e) : this.chips.set('stack-' + e.who, e.amount))).then(() => { if (this.coming[e.who] === p) delete this.coming[e.who]; });
+        const p = Promise.resolve(this.going[e.who]).then(() => (e.guest ? this.arrive(e) : this.chips.set('stack-' + e.who, e.amount))).finally(() => { if (this.coming[e.who] === p) delete this.coming[e.who]; });
+        p.catch((error) => this.trouble?.(error));
         this.coming[e.who] = p;
         return;
       }
@@ -102,7 +105,7 @@ export class LiveDirector extends Director {
 
   /** the figure of a player who is already in the game walks in and sits down; the game does not wait for it */
   late(who, guest) {
-    const p = Promise.resolve(this.going[who]).then(() => this.arrive({ who, guest, amount: 0 })).then(() => { if (this.walking[who] === p) delete this.walking[who]; });
+    const p = Promise.resolve(this.going[who]).then(() => this.arrive({ who, guest, amount: 0 })).finally(() => { if (this.walking[who] === p) delete this.walking[who]; });
     this.walking[who] = p;
     return p;
   }
