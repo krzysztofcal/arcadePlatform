@@ -1129,7 +1129,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     renderAheadControls();
 
     watchActionsRow.hidden = !state.selfSittingOut;
-    watchBuyBtn.disabled = state.busy || state.pendingBuyIn;
+    watchBuyBtn.disabled = state.pendingBuyIn;
     watchBuyBtn.textContent = state.pendingBuyIn ? locale.joiningNextHand : locale.buyIn500;
 
     rebuyPanel.hidden = !state.outOfChipsOpen;
@@ -1272,8 +1272,9 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   }
 
   function handleWatchBuyClick() {
-    if (!state.selfSittingOut || state.busy) return;
-    if (state.ended) {
+    if (!state.selfSittingOut || state.pendingBuyIn) return;
+    // busy: the others are still playing this hand, so the choice waits for the next one
+    if (state.ended && !state.busy) {
       autoNext.stop();
       state.pendingBuyIn = true;
       renderControls();
@@ -2443,7 +2444,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
           state.board = [];
           state.selfFolded = false;
           state.outOfChipsOpen = false;
-          state.pendingBuyIn = false;
+          if (!state.selfSittingOut) state.pendingBuyIn = false;
           state.showdownHands = null;
           state.pot = 0;
           state.bets = zeroSix();
