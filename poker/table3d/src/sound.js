@@ -1,3 +1,5 @@
+import { asset } from './files.js';
+
 /** Table sounds: the poker cues of the real game plus small generated ones, all placed in a quiet room. */
 const FILES = ['card_board_1', 'card_board_2', 'card_deal_1', 'card_deal_2', 'card_fold', 'card_shuffle', 'chips_allin', 'chips_bet_1', 'chips_bet_2', 'chips_payout', 'chips_pot_1', 'chips_pot_2', 'chips_win', 'dealer_flop', 'dealer_turn', 'dealer_river', 'dealer_all_in', 'dealer_winner', 'dealer_next_hand', 'dealer_welcome'];
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
@@ -26,11 +28,14 @@ export class Sound {
     for (let i = 0; i < n.length; i += 1) n[i] = Math.random() * 2 - 1;
     this.air = this.bed('lowpass', 170, 0.02);
     this.sleeve = { bot: this.bed('bandpass', 1500, 0), you: this.bed('bandpass', 1150, 0) };
-    window.addEventListener('blur', () => c.suspend());
-    window.addEventListener('focus', () => c.resume());
+    this.away = () => c.suspend(); this.back = () => c.resume();
+    window.addEventListener('blur', this.away);
+    window.addEventListener('focus', this.back);
     await c.resume();
-    await Promise.all(FILES.map(async (f) => { try { this.buffers[f] = await c.decodeAudioData(await (await fetch('assets/snd/' + f + '.wav')).arrayBuffer()); } catch (_err) { /* the game goes on without this cue */ } }));
+    await Promise.all(FILES.map(async (f) => { try { this.buffers[f] = await c.decodeAudioData(await (await fetch(asset('snd/' + f + '.wav'))).arrayBuffer()); } catch (_err) { /* the game goes on without this cue */ } }));
   }
+
+  close() { if (!this.ctx) return; window.removeEventListener('blur', this.away); window.removeEventListener('focus', this.back); this.ctx.close(); this.ctx = null; }
 
   bed(type, freq, level) {
     const c = this.ctx, s = c.createBufferSource(), f = c.createBiquadFilter(), g = c.createGain();

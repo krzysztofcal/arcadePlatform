@@ -4,6 +4,7 @@ import { Person, makeSkin } from './person.js';
 import { Hand } from './hand.js';
 import { dress, mend, TINT } from './hair.js';
 import { Walker } from './legs.js';
+import { asset } from './files.js';
 
 /** Everybody at the table: id in the game, model, place of the chair (x, z) and turn. Seats go clockwise from your left. */
 export const CREW = [
@@ -125,8 +126,8 @@ const DEALER_HANDS = (hand) => {
 
 /** the files of one person; `gltf` is the loader. Somebody without a tint has no hair to grow. */
 export async function loadPerson(gltf, name) {
-  const file = (k) => fetch('assets/crew/' + name + '_' + k + '.bin').then((r) => { if (!r.ok) throw new Error('No ' + k + ' for ' + name); return r.arrayBuffer(); });
-  const [m, hair, mend] = await Promise.all([gltf.loadAsync('assets/crew/' + name + '.gltf'), TINT[name] ? file('hair') : null, file('mend')]);
+  const file = (k) => fetch(asset('crew/' + name + '_' + k + '.bin')).then((r) => { if (!r.ok) throw new Error('No ' + k + ' for ' + name); return r.arrayBuffer(); });
+  const [m, hair, mend] = await Promise.all([gltf.loadAsync(asset('crew/' + name + '.gltf')), TINT[name] ? file('hair') : null, file('mend')]);
   return Object.assign(m, { name, hair, mend });
 }
 
@@ -176,7 +177,7 @@ export function* makePerson(scene, id, model, hands, x, z, yaw, mine) {
   root.traverse((o) => { if (o.isSkinnedMesh && o.name !== 'hand_mesh') o.boundingSphere = new THREE.Sphere(o.worldToLocal(new THREE.Vector3(x + Math.sin(yaw) * 0.2, 0.95, z + Math.cos(yaw) * 0.2)), 0.85 / o.getWorldScale(new THREE.Vector3()).x); });
   return person;
 }
-const atOnce = (steps) => { for (;;) { const s = steps.next(); if (s.done) return s.value; } };
+const inSteps = async (steps, breathe) => { for (;;) { const s = steps.next(); if (s.done) return s.value; if (breathe) await breathe(); } };
 
 /** gives the memory of somebody who has left back to the phone; `kept` pictures are still worn by somebody else */
 export function forget(person, kept = new Set()) {
@@ -190,10 +191,10 @@ export function forget(person, kept = new Set()) {
   for (const t of person.pictures) if (!kept.has(t)) { t.dispose(); t.source.data?.close?.(); }
 }
 
-/** seats all models; your own body is one of the models without a head. `who`: chair -> model, a chair without a name stays empty */
-export function seatEverybody(scene, models, hands, who) {
-  const people = { you: atOnce(makePerson(scene, 'you', models.marek, hands, 0, 1.0, Math.PI, true)) };
-  for (const [id, , x, z, yaw] of CREW) if (who[id]) people[id] = atOnce(makePerson(scene, id, models[who[id]], hands, x, z, yaw));
+/** seats all models; your own body is one of the models without a head. `who`: chair -> model, a chair without a name stays empty. `breathe`: a pause between the steps, so that a page that is in use does not stop */
+export async function seatEverybody(scene, models, hands, who, breathe = null) {
+  const people = { you: await inSteps(makePerson(scene, 'you', models.marek, hands, 0, 1.0, Math.PI, true), breathe) };
+  for (const [id, , x, z, yaw] of CREW) if (who[id]) people[id] = await inSteps(makePerson(scene, id, models[who[id]], hands, x, z, yaw), breathe);
   people.dealer.lean = 0.03;
   Object.assign(people.dealer.body, { bend: 0.7, turn: 1.3, most: 0.42, back: 0.5 }); // she reaches by turning a shoulder forward, not by lying down on the table
   people.dealer.mood = { smile: 0.25, frown: 0, browUp: 0 };

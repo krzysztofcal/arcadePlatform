@@ -1,5 +1,5 @@
-import { wait } from './tween.js';
-import { GESTURES } from './gestures.js';
+import { wait } from '../../../poker/table3d/src/tween.js';
+import { GESTURES } from '../../../poker/table3d/src/gestures.js';
 
 /** The page ?proba=1: the movements again and again, taken from films or made the old way, so that they can be compared. */
 export async function compare({ panel, director, chips, go, tempo }) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { GUESTS, Visits } from './src/visits.js';
-import { Foyer } from './src/foyer.js';
+import { Foyer } from '../../poker/table3d/src/foyer.js';
 
 function mulberry32(seed) {
   let a = seed >>> 0;

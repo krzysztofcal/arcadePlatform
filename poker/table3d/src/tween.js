@@ -20,3 +20,4 @@ export function tickTweens(dt) {
     if (w.t >= 1) { running.delete(w); w.done(); }
   }
 }
+export const clearTweens = () => running.clear();

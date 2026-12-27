@@ -131,6 +131,9 @@ export class Foyer {
     this._pump();
   }
 
+  /** somebody who is ready to come in, or null */
+  get waiting() { return this._waiting; }
+
   get loaded() {
     const out = new Set(this._seated);
     for (const g of this._leaving) out.add(g);
