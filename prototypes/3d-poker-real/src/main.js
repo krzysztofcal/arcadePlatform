@@ -13,6 +13,7 @@ import { CREW, HAND_FILES, seatEverybody, loadPerson, makePerson, forget, liven,
 import { GUESTS, Visits } from './visits.js';
 import { Foyer } from './foyer.js';
 import { createHud6 } from './hud6.js';
+import { Wins } from './comfort.js';
 import { TurnClock, BotChat, BotGifts, Purse, timeoutAction } from './social.js';
 import { compare } from './compare.js';
 import { halos, Contact } from './glow.js';
@@ -320,6 +321,7 @@ function dismiss(name) {
 function startGame() {
   let table = null;
   const clock = new TurnClock(), chat = new BotChat();
+  const wins = new Wins();
   // a reaction never holds up the game: bubble, face and hands go on beside it
   const react = (who, key) => {
     if (who !== 'you' && !hud.settings().botReactions) return;
@@ -340,16 +342,17 @@ function startGame() {
   hud = createHud6(document.getElementById('hud'), {
     lang: query.get('lang') === 'en' ? 'en' : 'pl',
     onAct: (a) => { act(() => table.act(a)); },
-    onNext: () => { act(() => table.next()); },
+    onNext: (opts) => { act(() => table.next(opts)); },
     onPeek: () => { director.look(); },
     onReact: (key) => { react('you', key); later(chat.heard('you', key)); },
     onGift: (to, key) => { if (!purse.buy(key)) return; hud.setPurse(purse.amount); present('you', to, key); bring(kind.answered('you', to, key)); }
   });
   hud.setPurse(purse.amount);
-  const early = new Set(['hand', 'think', 'action', 'rebuy', 'turn']);
+  const early = new Set(['hand', 'think', 'action', 'rebuy', 'turn', 'sit']);
   table = createTable({
     visits,
     emit: async (e) => {
+      const win = wins.on(e);
       yourTurn = e.type === 'end' || (e.type === 'turn' && e.who === 'you');
       waiting = performance.now();
       if (e.type === 'turn' && yourTurn) hud.setBusy(false);
@@ -361,6 +364,7 @@ function startGame() {
       await director.play(e);
       if (e.type === 'join') foyer?.sat(e.guest);
       if (!early.has(e.type)) { hud.handle(e, table.ahead()); later(chat.on(e)); bring(kind.on(e)); }
+      if (e.type === 'award' && win && hud.celebrate(win)) director.celebrate?.(win);
     }
   });
   social = (dt) => {

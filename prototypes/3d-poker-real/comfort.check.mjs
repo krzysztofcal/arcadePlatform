@@ -13,6 +13,8 @@ import {
   HISTORY_MAX,
   POKER_HANDS,
   SETTINGS_KEY,
+  Wins,
+  bestFiveOf,
   bestOf,
   loadSettings,
   saveSettings
@@ -131,6 +133,10 @@ assert.deepEqual(
     assert.equal(res.name, expectedName);
     const best5Codes = new Set(toCardCodes(rawEval.best5));
     for (const c of res.cards) assert.ok(best5Codes.has(c));
+    const five = bestFiveOf(hole, board);
+    assert.equal(five.name, expectedName);
+    assert.equal(five.best5.length, 5);
+    assert.deepEqual(five.cards, expectedName === 'HIGH_CARD' ? [] : res.cards);
   }
 }
 
@@ -431,7 +437,7 @@ assert.deepEqual(
   assert.equal(list[1].yourResult, -40);
   assert.equal(list[1].winners[0].name, 'Halina', 'Hand 1 winner name must stay Halina after p1 changed to Omar');
 
-  // 4. Settings storage (single key, safe without storage or when throwing)
+  // 4. Settings storage & migration (single key, safe without storage or when throwing)
   assert.deepEqual(loadSettings(null), DEFAULT_SETTINGS);
   const brokenStorage = {
     getItem() { throw new Error('denied'); },
@@ -441,7 +447,11 @@ assert.deepEqual(
   assert.deepEqual(saveSettings({ autoNext: false, bubbles: true, botReactions: false }, brokenStorage), {
     autoNext: false,
     bubbles: true,
-    botReactions: false
+    botReactions: false,
+    handHint: true,
+    celebrations: true,
+    autoRebuy: false,
+    theme: 'classic'
   });
 
   const mem = new Map();
@@ -451,7 +461,46 @@ assert.deepEqual(
   };
   saveSettings({ autoNext: false, bubbles: false, botReactions: true }, mockStorage);
   assert.deepEqual([...mem.keys()], [SETTINGS_KEY]);
-  assert.deepEqual(loadSettings(mockStorage), { autoNext: false, bubbles: false, botReactions: true });
+  assert.deepEqual(loadSettings(mockStorage), {
+    autoNext: false,
+    bubbles: false,
+    botReactions: true,
+    handHint: true,
+    celebrations: true,
+    autoRebuy: false,
+    theme: 'classic'
+  });
+
+  // Old 3-key stored settings migrate cleanly to include new defaults
+  mem.set(SETTINGS_KEY, JSON.stringify({ autoNext: false, bubbles: true, botReactions: false }));
+  assert.deepEqual(loadSettings(mockStorage), {
+    autoNext: false,
+    bubbles: true,
+    botReactions: false,
+    handHint: true,
+    celebrations: true,
+    autoRebuy: false,
+    theme: 'classic'
+  });
+
+  saveSettings({
+    autoNext: true,
+    bubbles: true,
+    botReactions: true,
+    handHint: false,
+    celebrations: false,
+    autoRebuy: true,
+    theme: 'crimson'
+  }, mockStorage);
+  assert.deepEqual(loadSettings(mockStorage), {
+    autoNext: true,
+    bubbles: true,
+    botReactions: true,
+    handHint: false,
+    celebrations: false,
+    autoRebuy: true,
+    theme: 'crimson'
+  });
 
   // 5. AutoNext countdown
   const an = new AutoNext();
@@ -464,6 +513,170 @@ assert.deepEqual(
   assert.deepEqual(an.tick(2.0, { enabled: false, paused: false }), { armed: true, sec: 3, trigger: false });
   assert.deepEqual(an.tick(2.8, { enabled: true, paused: false }), { armed: false, sec: 0, trigger: true });
   assert.deepEqual(an.tick(1.0, { enabled: true, paused: false }), { armed: false, sec: 0, trigger: false });
+
+  // 6. Wins unit tests (priority, side pots, refunds, ties, streaks, guest changes, sitting out)
+  {
+    const w = new Wins();
+    w.on({ type: 'seats', seated: { p1: 'grandma', p2: 'student', p3: 'marek', p4: 'red', p5: null } });
+
+    // Pair at showdown -> null; 2 wins in a row -> null; 3rd win -> streak x3
+    for (let i = 1; i <= 3; i += 1) {
+      assert.equal(w.on({ type: 'hand', handNo: i, order: ['you', 'p1', 'p2'] }), null);
+      if (i === 1) {
+        assert.equal(w.on({
+          type: 'showdown',
+          hands: { you: ['AS', 'AD'], p1: ['KH', 'KD'] },
+          best: {
+            you: { name: 'PAIR', cards: ['AS', 'AD', '9C', '7D', '2S'] },
+            p1: { name: 'PAIR', cards: ['KH', 'KD', '9C', '7D', '2S'] }
+          }
+        }), null);
+      }
+      const res = w.on({
+        type: 'award',
+        pots: [{ amount: 100, winners: ['you'], shares: { you: 100 } }],
+        winners: ['you'],
+        amounts: { you: 100 }
+      });
+      if (i < 3) assert.equal(res, null);
+      else assert.deepEqual(res, { kind: 'streak', who: 'you', count: 3 });
+      w.on({ type: 'end', handNo: i });
+    }
+
+    // Sitting out ends 'you' streak
+    w.on({ type: 'sit', who: 'you', out: true });
+    w.on({ type: 'sit', who: 'you', out: false });
+    w.on({ type: 'hand', handNo: 4, order: ['you', 'p1'] });
+    assert.equal(w.on({
+      type: 'award',
+      pots: [{ amount: 100, winners: ['you'], shares: { you: 100 } }],
+      winners: ['you'],
+      amounts: { you: 100 }
+    }), null, 'Streak must reset after sitting out');
+    w.on({ type: 'end', handNo: 4 });
+
+    // Monster pot >= 1500 from contested pots; refunds never count
+    w.on({ type: 'hand', handNo: 5, order: ['you', 'p1', 'p2'] });
+    w.on({ type: 'refund', who: 'p1', amount: 400 });
+    assert.equal(w.on({
+      type: 'award',
+      pots: [{ amount: 1200, winners: ['p1'], shares: { p1: 1200 } }],
+      winners: ['p1'],
+      amounts: { p1: 1200 }
+    }), null, '1200 contested + 400 refund must NOT trigger monster pot');
+    w.on({ type: 'end', handNo: 5 });
+
+    // Contested main + side pot >= 1500 triggers pot
+    w.on({ type: 'hand', handNo: 6, order: ['you', 'p1', 'p2'] });
+    assert.deepEqual(w.on({
+      type: 'award',
+      pots: [
+        { amount: 900, winners: ['p1'], shares: { p1: 900 } },
+        { amount: 700, winners: ['p1'], shares: { p1: 700 } }
+      ],
+      winners: ['p1'],
+      amounts: { p1: 1600 }
+    }), { kind: 'pot', who: 'p1', amount: 1600 });
+    w.on({ type: 'end', handNo: 6 });
+
+    // Guest change in chair ends streak (p1 is at 2 wins after hands 5 & 6; leaving resets it)
+    w.on({ type: 'leave', who: 'p1', guest: 'grandma', reason: 'time', amount: 1600 });
+    w.on({ type: 'join', who: 'p1', guest: 'omar', amount: 500 });
+    w.on({ type: 'hand', handNo: 7, order: ['you', 'p1', 'p2'] });
+    assert.equal(w.on({
+      type: 'award',
+      pots: [{ amount: 100, winners: ['p1'], shares: { p1: 100 } }],
+      winners: ['p1'],
+      amounts: { p1: 100 }
+    }), null, 'Guest change in chair must end win streak');
+    w.on({ type: 'end', handNo: 7 });
+
+    // Showdown hand priority: best hand first when multiple win side pots; 'you' first on tie
+    w.on({ type: 'hand', handNo: 8, order: ['you', 'p1', 'p2'] });
+    w.on({
+      type: 'showdown',
+      hands: { p1: ['9S', '8S'], p2: ['AH', 'KH'], you: ['AD', 'KD'] },
+      best: {
+        p1: { name: 'STRAIGHT', cards: ['9S', '8S', '7D', '6C', '5H'] },
+        p2: { name: 'FLUSH', cards: ['AH', 'KH', 'QH', 'JH', '2H'] },
+        you: { name: 'FULL_HOUSE', cards: ['AD', 'AS', 'AC', 'KD', 'KS'] }
+      }
+    });
+    assert.deepEqual(w.on({
+      type: 'award',
+      pots: [
+        { amount: 1600, winners: ['p2'], shares: { p2: 1600 } },
+        { amount: 400, winners: ['you'], shares: { you: 400 } }
+      ],
+      winners: ['p2', 'you'],
+      amounts: { p2: 1600, you: 400 }
+    }), { kind: 'hand', who: 'you', name: 'FULL_HOUSE', cards: ['AD', 'AS', 'AC', 'KD', 'KS'] });
+    w.on({ type: 'end', handNo: 8 });
+
+    // Tie at showdown puts 'you' first
+    w.on({ type: 'hand', handNo: 9, order: ['p1', 'you'] });
+    w.on({
+      type: 'showdown',
+      hands: { p1: ['AS', '2C'], you: ['AD', '3C'] },
+      best: {
+        p1: { name: 'STRAIGHT', cards: ['TS', 'JH', 'QD', 'KC', 'AS'] },
+        you: { name: 'STRAIGHT', cards: ['TS', 'JH', 'QD', 'KC', 'AD'] }
+      }
+    });
+    assert.deepEqual(w.on({
+      type: 'award',
+      pots: [{ amount: 500, winners: ['p1', 'you'], shares: { p1: 250, you: 250 } }],
+      winners: ['p1', 'you'],
+      amounts: { p1: 250, you: 250 }
+    }), { kind: 'hand', who: 'you', name: 'STRAIGHT', cards: ['TS', 'JH', 'QD', 'KC', 'AD'] });
+    w.on({ type: 'end', handNo: 9 });
+  }
+
+  // 7. Wins against real createTable hands (incl. side pots, refunds, guest changes, sit out)
+  {
+    const wRng = mulberry32(0x771155);
+    let wNow = 1766590000000;
+    const wins = new Wins();
+    const wCounts = { hand: 0, pot: 0, streak: 0 };
+    const wTable = createTable({
+      random: wRng,
+      uuid: makeUuid(wRng),
+      now: () => { wNow += 150; return wNow; },
+      emit: async (ev) => {
+        const sel = wins.on(ev);
+        if (ev.type !== 'award') {
+          assert.equal(sel, null);
+        } else if (sel) {
+          wCounts[sel.kind] += 1;
+          assert.ok(SEATS.includes(sel.who));
+          if (sel.kind === 'hand') {
+            assert.ok(['STRAIGHT', 'FLUSH', 'FULL_HOUSE', 'QUADS', 'STRAIGHT_FLUSH', 'ROYAL_FLUSH'].includes(sel.name));
+            assert.equal(sel.cards.length, 5);
+          } else if (sel.kind === 'pot') {
+            assert.ok(sel.amount >= 1500);
+          } else if (sel.kind === 'streak') {
+            assert.ok(sel.count >= 3);
+          }
+        }
+      }
+    });
+    for (let h = 1; h <= 600; h += 1) {
+      if (h === 1) await wTable.start();
+      else if (h === 200) await wTable.next({ sitOut: true });
+      else if (h === 205) await wTable.next({ sitOut: false });
+      else await wTable.next();
+      while (wTable.legal().canFold || wTable.legal().canCheck || wTable.legal().call > 0 || wTable.legal().raiseKind !== null) {
+        const l = wTable.legal();
+        const act = l.raiseKind && wRng() < 0.35
+          ? { type: l.raiseKind, amount: l.maxRaise }
+          : l.call > 0 ? { type: 'CALL' } : l.canCheck ? { type: 'CHECK' } : { type: 'FOLD' };
+        await wTable.act(act);
+      }
+    }
+    assert.ok(wCounts.hand > 0, `Expected hand celebrations in real hands: ${JSON.stringify(wCounts)}`);
+    assert.ok(wCounts.pot > 0, `Expected pot celebrations in real hands: ${JSON.stringify(wCounts)}`);
+    assert.ok(wCounts.streak > 0, `Expected streak celebrations in real hands: ${JSON.stringify(wCounts)}`);
+  }
 
   process.stdout.write(`comfort.check.mjs PASSED: ${JSON.stringify(stats)}\n`);
 }

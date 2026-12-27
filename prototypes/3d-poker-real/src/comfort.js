@@ -3,10 +3,28 @@ import { toCardCodes } from '../../../ws-server/poker/shared/poker-primitives.mj
 import { GUESTS } from './visits.js';
 
 export const SETTINGS_KEY = 'arcade_3d_poker_settings_v1';
-export const DEFAULT_SETTINGS = { autoNext: true, bubbles: true, botReactions: true };
+export const DEFAULT_SETTINGS = {
+  autoNext: true,
+  bubbles: true,
+  botReactions: true,
+  handHint: true,
+  celebrations: true,
+  autoRebuy: false,
+  theme: 'classic'
+};
 export const AUTO_NEXT_SECONDS = 4;
 export const PREACTION_DELAY_SECONDS = 0.35;
 export const HISTORY_MAX = 20;
+const BIG_POT_MIN = 3 * 500;
+const WIN_STREAK_MIN = 3;
+const BIG_HAND_RANK = {
+  STRAIGHT: 5,
+  FLUSH: 6,
+  FULL_HOUSE: 7,
+  QUADS: 8,
+  STRAIGHT_FLUSH: 9,
+  ROYAL_FLUSH: 10
+};
 
 export const POKER_HANDS = [
   {
@@ -125,6 +143,23 @@ export function bestOf(hole = [], board = []) {
   const name = isRoyal ? 'ROYAL_FLUSH' : hand.name;
   const count = MAKING_COUNT[name] || 5;
   return { name, cards: hand.best5.slice(0, count).map((c) => c.code) };
+}
+
+/**
+ * Evaluate the best 5-card hand and return { name, cards, best5 }.
+ * `cards` holds the making cards ([] for HIGH_CARD), `best5` holds all 5 cards in evaluation order.
+ */
+export function bestFiveOf(hole = [], board = []) {
+  const holeCards = (Array.isArray(hole) ? hole : []).map(parseCard).filter(Boolean);
+  const boardCards = (Array.isArray(board) ? board : []).map(parseCard).filter(Boolean);
+  const all = holeCards.concat(boardCards);
+  if (all.length < 5) return null;
+  const hand = evaluateBestHand(all);
+  const isRoyal = hand.name === 'STRAIGHT_FLUSH' && hand.ranks?.[0] === 14;
+  const name = isRoyal ? 'ROYAL_FLUSH' : hand.name;
+  const count = name === 'HIGH_CARD' ? 0 : (MAKING_COUNT[name] || 5);
+  const best5 = hand.best5.map((c) => c.code);
+  return { name, cards: best5.slice(0, count), best5 };
 }
 
 /** Pure state machine for pre-selected off-turn actions. */
@@ -391,11 +426,212 @@ export class History {
   }
 }
 
+function compareRankArrays(a, b) {
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    const diff = (a[i] || 0) - (b[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/** Pure big-win detector fed with table events. */
+export class Wins {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this._seated = {};
+    this._streaks = {};
+    this._sittingOut = false;
+    this._hand = null;
+  }
+
+  on(event) {
+    if (!event || typeof event !== 'object') return null;
+    switch (event.type) {
+      case 'seats': {
+        this._seated = { ...(event.seated || {}) };
+        this._streaks = {};
+        return null;
+      }
+      case 'leave': {
+        if (event.who) {
+          this._seated[event.who] = null;
+          this._streaks[event.who] = 0;
+        }
+        return null;
+      }
+      case 'join': {
+        if (event.who) {
+          this._seated[event.who] = event.guest || null;
+          this._streaks[event.who] = 0;
+        }
+        return null;
+      }
+      case 'sit': {
+        if (event.who === 'you') {
+          this._sittingOut = Boolean(event.out);
+          if (this._sittingOut) this._streaks.you = 0;
+        }
+        return null;
+      }
+      case 'hand': {
+        const order = Array.isArray(event.order) ? event.order.slice() : [];
+        if (this._sittingOut || !order.includes('you')) {
+          this._streaks.you = 0;
+        }
+        this._hand = {
+          order,
+          folded: new Set(),
+          showdown: null
+        };
+        return null;
+      }
+      case 'action': {
+        if (this._hand && event.action === 'FOLD' && event.who) {
+          this._hand.folded.add(event.who);
+          this._streaks[event.who] = 0;
+        }
+        return null;
+      }
+      case 'showdown': {
+        if (this._hand) {
+          this._hand.showdown = {
+            hands: event.hands || {},
+            best: event.best || {}
+          };
+        }
+        return null;
+      }
+      case 'award': {
+        if (!this._hand) return null;
+        const hand = this._hand;
+        this._hand = null;
+
+        const wonByUser = {};
+        const pots = Array.isArray(event.pots) ? event.pots : [];
+        if (pots.length > 0) {
+          for (const pot of pots) {
+            if (!pot || typeof pot.returnUserId === 'string') continue;
+            const potWinners = Array.isArray(pot.winners) ? pot.winners : [];
+            for (const who of potWinners) {
+              const share = Number(pot.shares?.[who] ?? 0);
+              if (share > 0) wonByUser[who] = (wonByUser[who] || 0) + share;
+            }
+          }
+        } else if (event.amounts && typeof event.amounts === 'object') {
+          for (const [who, amt] of Object.entries(event.amounts)) {
+            const n = Number(amt ?? 0);
+            if (n > 0) wonByUser[who] = n;
+          }
+        }
+
+        const participants = new Set(hand.order);
+        for (const who of Object.keys(wonByUser)) participants.add(who);
+        for (const who of participants) {
+          if (hand.folded.has(who) || !(wonByUser[who] > 0)) {
+            this._streaks[who] = 0;
+          } else {
+            this._streaks[who] = (this._streaks[who] || 0) + 1;
+          }
+        }
+        if (this._sittingOut) this._streaks.you = 0;
+
+        const contestedWinners = Object.keys(wonByUser).filter((who) => wonByUser[who] > 0);
+        if (contestedWinners.length === 0) return null;
+
+        // 1. Straight or better at a real showdown (best hand first, 'you' first on tie)
+        if (hand.showdown) {
+          const bestHands = [];
+          for (const who of contestedWinners) {
+            const entry = hand.showdown.best?.[who];
+            const name = entry?.name;
+            if (!name || !(BIG_HAND_RANK[name] >= BIG_HAND_RANK.STRAIGHT)) continue;
+            const parsed = Array.isArray(entry.cards) ? entry.cards.map(parseCard).filter(Boolean) : [];
+            if (parsed.length !== 5) continue;
+            let evaluated;
+            try {
+              evaluated = evaluateBestHand(parsed);
+            } catch {
+              continue;
+            }
+            const evalRank = evaluated.name === 'STRAIGHT_FLUSH' && evaluated.ranks?.[0] === 14
+              ? BIG_HAND_RANK.ROYAL_FLUSH
+              : BIG_HAND_RANK[evaluated.name] || BIG_HAND_RANK[name];
+            bestHands.push({
+              who,
+              name,
+              cards: parsed.map((c) => c.code),
+              evalRank,
+              ranks: evaluated.ranks || []
+            });
+          }
+          if (bestHands.length > 0) {
+            bestHands.sort((a, b) => {
+              if (b.evalRank !== a.evalRank) return b.evalRank - a.evalRank;
+              const cmp = compareRankArrays(b.ranks, a.ranks);
+              if (cmp !== 0) return cmp;
+              if (a.who === 'you' && b.who !== 'you') return -1;
+              if (b.who === 'you' && a.who !== 'you') return 1;
+              return a.who.localeCompare(b.who);
+            });
+            const pick = bestHands[0];
+            return { kind: 'hand', who: pick.who, name: pick.name, cards: pick.cards };
+          }
+        }
+
+        // 2. Monster pot (>= 3 x 500 from contested pots; refunds never count)
+        const bigPots = contestedWinners
+          .filter((who) => wonByUser[who] >= BIG_POT_MIN)
+          .map((who) => ({ who, amount: wonByUser[who] }));
+        if (bigPots.length > 0) {
+          bigPots.sort((a, b) => {
+            if (a.who === 'you' && b.who !== 'you') return -1;
+            if (b.who === 'you' && a.who !== 'you') return 1;
+            if (b.amount !== a.amount) return b.amount - a.amount;
+            return a.who.localeCompare(b.who);
+          });
+          return { kind: 'pot', who: bigPots[0].who, amount: bigPots[0].amount };
+        }
+
+        // 3. Win streak >= 3 hands in a row
+        const streaks = contestedWinners
+          .filter((who) => (this._streaks[who] || 0) >= WIN_STREAK_MIN)
+          .map((who) => ({ who, count: this._streaks[who] }));
+        if (streaks.length > 0) {
+          streaks.sort((a, b) => {
+            if (a.who === 'you' && b.who !== 'you') return -1;
+            if (b.who === 'you' && a.who !== 'you') return 1;
+            if (b.count !== a.count) return b.count - a.count;
+            return a.who.localeCompare(b.who);
+          });
+          return { kind: 'streak', who: streaks[0].who, count: streaks[0].count };
+        }
+
+        return null;
+      }
+      case 'end': {
+        this._hand = null;
+        return null;
+      }
+      default:
+        return null;
+    }
+  }
+}
+
 export function normalizeSettings(raw) {
+  const theme = typeof raw?.theme === 'string' && raw.theme.trim() ? raw.theme.trim() : 'classic';
   return {
     autoNext: raw?.autoNext !== false,
     bubbles: raw?.bubbles !== false,
-    botReactions: raw?.botReactions !== false
+    botReactions: raw?.botReactions !== false,
+    handHint: raw?.handHint !== false,
+    celebrations: raw?.celebrations !== false,
+    autoRebuy: raw?.autoRebuy === true,
+    theme
   };
 }
 
