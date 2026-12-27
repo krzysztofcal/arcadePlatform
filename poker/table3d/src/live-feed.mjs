@@ -179,9 +179,11 @@ function normalizeView(payload) {
 }
 
 function emitSettlementTail(prev, next, postPot, curStacks, pres, bestHand, events) {
+  // The server completes the board even when everybody folded; `extra` tells the scene that nobody waits for these cards.
+  const extra = next.showdown?.reason === 'all_folded' ? { extra: true } : {};
   for (const [st, len, start] of [['FLOP', 3, 0], ['TURN', 4, 3], ['RIVER', 5, 4]]) {
     if (prev.board.length < len && next.board.length >= len) {
-      events.push({ type: 'street', street: st, cards: next.board.slice(start, len), board: next.board.slice(0, len), pot: postPot });
+      events.push({ type: 'street', street: st, cards: next.board.slice(start, len), board: next.board.slice(0, len), pot: postPot, ...extra });
     }
   }
   if (next.showdown?.reason !== 'all_folded') {
@@ -400,6 +402,7 @@ function buildSameHandEvents(prev, next, pres, bestHand) {
     if (activeAfter.length === 0) return true;
     const betOf = (u) => (u === actor ? actorPrevBet + added : (prev.bets[u] ?? 0));
     if (activeAfter.some((u) => betOf(u) !== newMaxBet)) return false;
+    // As isBettingClosed on the server: equal bets close the street, also when the big blind has only posted.
     return activeAfter.length === 1 || newMaxBet > 0 || activeAfter.every((u) => u === actor || prev.lastActions[u] != null);
   };
 

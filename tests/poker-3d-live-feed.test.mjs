@@ -250,6 +250,25 @@ function createReferenceScene() {
   return { scene, applyAll(events) { for (const ev of events) apply(ev); } };
 }
 
+// What a card or the button shows must be right too, not only the sums.
+function assertCardsAndOrder(events, payload, handSeats, label) {
+  const pub = payload.public;
+  for (const ev of events) {
+    if (ev.type === 'hand' || ev.type === 'deal') {
+      const button = handSeats.findIndex((s) => s.seatNo === pub.hand.dealerSeatNo);
+      const expected = handSeats.map((_, i) => handSeats[(button + 1 + i) % handSeats.length].userId);
+      assert.deepEqual(ev.order, expected, `${label}: order`);
+      if (ev.type === 'hand') assert.equal(ev.button, handSeats[button].userId, `${label}: button`);
+      else assert.deepEqual(ev.you, expected.includes(payload.you.userId) ? payload.private.holeCards : null, `${label}: own cards`);
+    } else if (ev.type === 'showdown') {
+      const revealed = Object.fromEntries(pub.showdown.revealedShowdownParticipants.map((p) => [p.userId, p.holeCards]));
+      assert.deepEqual(ev.hands, revealed, `${label}: revealed hands`);
+    } else if (ev.type === 'street') {
+      assert.equal(ev.extra === true, pub.showdown?.reason === 'all_folded', `${label}: extra street`);
+    }
+  }
+}
+
 function assertSceneMatchesSnapshot(scene, payload, label) {
   const pub = payload.public;
   const phase = pub.hand.status;
@@ -477,7 +496,7 @@ function generateSnapshots(totalHands, seed) {
       pokerState.turnDeadlineAt = nowCounter + 20_000;
     }
 
-    stream.push({ hand: h, payload: makePayload(pokerState), meta: { start: true, blindRunout: needsBlindRunout(pokerState) } });
+    stream.push({ hand: h, payload: makePayload(pokerState), handSeats: pokerState.handSeats.map((s) => ({ ...s })), meta: { start: true, blindRunout: needsBlindRunout(pokerState) } });
 
     if (needsBlindRunout(pokerState)) {
       engineStats.blindRunout += 1;
@@ -582,10 +601,11 @@ test('A & C: 2,000 hands complete stream through real engine & snapshot with zer
   const poisonFeed = createLiveFeed({ settlement: settlementHook, bestHand: bestHandHook });
 
   for (let i = 0; i < stream.length; i += 1) {
-    const { hand, payload } = stream[i];
+    const { hand, payload, handSeats } = stream[i];
     const frozen = deepFreeze(JSON.parse(JSON.stringify(payload)));
     const events = feed.push(frozen);
     assertNoHiddenCardLeak(events, payload, `A hand=${hand} idx=${i}`);
+    assertCardsAndOrder(events, payload, handSeats, `A hand=${hand} idx=${i}`);
     ref.applyAll(events);
     assertSceneMatchesSnapshot(ref.scene, payload, `A hand=${hand} idx=${i}`);
 

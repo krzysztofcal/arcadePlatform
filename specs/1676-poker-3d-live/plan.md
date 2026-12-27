@@ -93,9 +93,12 @@ Each stage ends with something the OWNER can see. Implementation by Antigravity 
 - **Measured 2026-12-27** (game time, software rendering, one run with 65 bot moves): median 0 s late, 95% at most 0.8 s, two moves more than 2 s; three other runs 0.3 to 1.4 s for 95%. New hand with blinds and dealing 3.6 s for five and 4.1 s for six players, actions 1.2 to 1.7 s, flop 1.8 s, showdown and payout 5 to 6 s, all-in before the flop about 8 s. The chips moved by hands equalled the engine after every hand. Still over the target: dealing, and the end of a hand, after which the first move of the next hand can be 3 to 4 s late. **Accepted by the OWNER on 2026-12-27** ("Tempo jest ok").
 
 ### Stage 2 · Adapter
-- [ ] `live-feed.mjs`: view → events, or `sync` when views are missing, out of order, or marked `initial`.
-- [ ] One deterministic test: 2,000 hands of the real engine through `projectRoomCoreSnapshot` and `buildStateSnapshotPayload`, then `buildSettlementPresentation` through the existing test hook of `poker-v2.js`. With heads-up hands, skipped, repeated and late frames, side pots, splits, refunds, busts, joins and leaves. It checks SC-1 and that no hidden card ever reaches an event.
+- [x] `poker/table3d/src/live-feed.mjs`: view → events, or `sync` when views are missing, out of order, or marked `initial`.
+- [x] One deterministic test (`tests/poker-3d-live-feed.test.mjs`, 12 s): 2,000 hands of the real engine through `projectRoomCoreSnapshot` and `buildStateSnapshotPayload`, then `buildSettlementPresentation` through the existing test hook of `poker-v2.js`. With heads-up hands, skipped, repeated and late frames, side pots, splits, refunds, busts, joins and leaves. It checks SC-1 and that no hidden card ever reaches an event.
 - **Accept:** the test passes in CI.
+- **Result 2026-12-27:** 2,000 hands with 12,792 moves; every move was recognised, chips, board, folded players and payouts equal the snapshot after every view, and nothing was replaced by a jump except the first view. In a second run with skipped, repeated and late views the scene equals every accepted view.
+- **Found in the real server:** the board is completed to five cards also when everybody folded; these `street` events carry `extra: true`, and the scene leaves them out (stage 3). A street closes as soon as the bets are equal, so the big blind gets no move of its own after calls only; the adapter follows this.
+- A player who leaves in the middle of a hand while somebody else is on turn arrives as a jump for now. A movement for it belongs to stage 4.
 
 ### Stage 3 · The tile and the first real hand on Stage, against bots
 - [ ] Observer in `poker-v2.js`, loader, live controls over the canvas, plates that follow the heads.
