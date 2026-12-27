@@ -52,6 +52,8 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera, onTap } = 
   layer.append(root);
   const text = (e, value) => { if (e.textContent !== value) e.textContent = value; };
   const changed = (p) => { p.size = null; };
+  /** measured once; nothing has a size before the first picture is shown */
+  const sized = (p, node) => (p.size?.[0] ? p.size : (p.size = [node.offsetWidth, node.offsetHeight]));
   const show = (p) => { const on = Boolean(p.user) && (p.seen || p === all.you); if (p.box.hidden === on) { p.box.hidden = !on; changed(p); } };
   const act = (p, value, kind = '') => { text(p.act, value || ''); p.act.hidden = !value; p.act.dataset.kind = kind; changed(p); };
   const stacks = (map) => { for (const id of CHAIRS) if (map && all[id].user) { text(all[id].stack, say.format(map[id] || 0)); changed(all[id]); } };
@@ -109,7 +111,7 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera, onTap } = 
       if (!p.user || !p.head) { b.node.hidden = true; continue; }
       const far = p.box.hidden;
       if (b.far !== far || b.node.hidden) { b.far = far; b.node.hidden = false; b.who.hidden = !far; b.size = null; }
-      const [bw, bh] = (b.size ||= [b.node.offsetWidth, b.node.offsetHeight]), size = far ? [0, 0] : (p.size ||= [p.box.offsetWidth, p.box.offsetHeight]);
+      const [bw, bh] = sized(b, b.node), size = far ? [0, 0] : sized(p, p.box);
       const [hx, hy, front] = p.head, out = !front || hx < 0 || hx > w;
       let x = far ? (out ? (hx < w / 2 ? 0 : w) : hx) : p.x, y = far ? (front ? hy : h * 0.4) : p.y - size[1] / 2 - bh / 2 - 5;
       if (!far && y - bh / 2 < top - 30) { y = p.y + size[1] / 2 + bh / 2 + 5; x += (x < w / 2 ? 1 : -1) * (bw / 2 + 48); } // no room above: beside the face, not on it
@@ -189,7 +191,7 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera, onTap } = 
       p.x = nx; p.y = ny;
       p.box.style.transform = 'translate(' + nx + 'px,' + ny + 'px) translate(-50%,-50%)';
     },
-    size(id) { const p = all[id]; if (p.box.hidden) return [0, 0]; return (p.size ||= [p.box.offsetWidth, p.box.offsetHeight]); },
+    size(id) { const p = all[id]; if (p.box.hidden) return [0, 0]; return sized(p, p.box); },
     close() { root.remove(); }
   };
 }

@@ -118,13 +118,19 @@ Each stage ends with something the OWNER can see. Implementation by Antigravity 
 
 ### Stage 4 · Online with people
 GO by the OWNER on 2026-12-27 ("Tak, rób etap 4, grę online z ludźmi"), with two additions: the best hand of the player is shown in 3D too, and a reaction is shown even when the camera does not look at the player who reacts.
-- [ ] Best hand of the player: name and five cards over the own plate, from the same evaluation as the normal view (`bestHand` of the seam).
-- [ ] Reactions as bubbles at the plate; when the player is outside the picture, the bubble stands at that edge with the name and an arrow.
-- [ ] "Online" on the tile and 3D at the normal cash tables.
-- [ ] Reactions: 13 of the players and 23 only for bots mapped to gestures. Gifts, including the three newest after coming back.
-- [ ] Photos, badges, blocking and reporting on the plates through the existing code. Players joining, leaving, out of chips, waiting for the next hand.
-- [ ] Players without an account stay in the normal view, because the release switch must not be read for anonymous visitors.
-- **Accept:** US1 with two browsers at one table, one in each view. With two Stage accounts: a reaction, a gift, a block and a report give the same result as in the normal view; gifts are back after a reconnect; somebody joins and leaves during a hand without delaying it.
+- [x] Best hand of the player: name and five cards over the own plate, from the same evaluation as the normal view (`bestHand` of the seam).
+- [x] Reactions as bubbles at the plate; when the player is outside the picture, the bubble stands at that edge with the name and an arrow.
+- [x] "Online" on the tile and 3D at the normal cash tables.
+- [x] Reactions: 13 of the players and 23 only for bots mapped to gestures. Gifts, including the three newest after coming back.
+- [x] Photos, badges, blocking and reporting on the plates through the existing code. Players joining, leaving, out of chips, waiting for the next hand.
+- [x] Players without an account stay in the normal view, because the release switch must not be read for anonymous visitors.
+- **Accept (open):** US1 with two browsers at one table, one in each view. With two Stage accounts: a reaction, a gift, a block and a report give the same result as in the normal view; gifts are back after a reconnect; somebody joins and leaves during a hand without delaying it.
+- **Built 2026-12-27:** `social()` and `pick()` in the seam; `src/live-table.js` starts reactions and gifts beside the game and never waits for them; `src/plates.js` draws the hint, the bubbles, photos, badges and notes; `src/foyer.js` fetches the figure of a real player. Until stage 4 the hint, the bubbles and the gifts were missing in 3D because the 3D view covers the part of the page that draws them, and the seam did not pass them on.
+- **Figures of real players** follow a hash of the account id, never the name.
+- **Independent review (Codex, page and scene apart):** 9 findings in round 1, all accepted and fixed, among them one that hid the clock of the player on turn after somebody else had left or joined. Round 2 had two: one fixed, one rejected (a movement that has already begun ends by itself when the receiver gets up; the gift disappears). The one-line fix of round 2 has not been reviewed again.
+- **Checked on the Deploy Preview on 2026-12-27** with Stage test account B at a normal cash table (1,000 CH) with bots: the "Online" tile takes a seat and opens in 3D; the hint, the own reaction, reactions of others also from players outside the picture, a tap on a plate that opens the gift shop with this player, a gift, the gift still there after a broken connection, leaving. The plates equalled the server whenever the scene had caught up (3 comparisons, 1 hand). The check found a bubble that hung over the left edge, because it was measured before the first picture; fixed.
+- **Not checked yet: two people at one table on the preview.** The two Stage accounts cannot meet: a player may only choose the two highest stakes their chips allow, account A has 39 CH left and cannot sit down, account B is offered 500 and 1,000. Reactions, gifts, leaving out of turn and blocking between people are covered by the tests and by pictures of the real scene with made-up players only. The accept criterion stays open until account A has at least 550 CH on Stage (then both can choose the 500 table), or the OWNER plays against account B.
+- A seat is released after two missed turns, as in the normal view; while the scene loads, the normal table stays playable, so a slow phone does not lose the seat as long as the player acts.
 
 ### Stage 5 · Sit & Go
 - [ ] Entry from the existing tournament card, series colours, blind levels, eliminated players leaving, places.
