@@ -7,7 +7,7 @@
   var VIEW_STORAGE_KEY = 'poker:table3d:view';
   var CREW_STORAGE_KEY = 'poker:table3d:crew';
   var DEFAULT_CREW = ['bruno', 'grandma', 'nadia', 'omar', 'red', 'student', 'wiera', 'young'];
-  var READY_TIMEOUT_MS = 30000;
+  var READY_TIMEOUT_MS = 90000; // the normal table is in use meanwhile, so a slow phone may take its time
   var HOLD_TIMEOUT_MS = 2500;
   var NOTICE_TIMEOUT_MS = 5000;
   var PRELOAD_CONCURRENCY = 6;

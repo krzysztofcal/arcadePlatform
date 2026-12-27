@@ -106,11 +106,12 @@ Each stage ends with something the OWNER can see. Implementation by Antigravity 
 - [x] The tile in `poker/index.html`, `poker/poker.js` and `poker/poker.css` as described above, on Deploy Previews only and with bots only.
 - [x] The normal table runs from the start and stays the fallback. Whoever changes to 3D from the menu of the table gets the files in the background and the new view with the next hand. Watching without a seat stays in 2D.
 - [x] Button "3D view / normal view" in the table menu, shown only on Deploy Previews (`isThemePreviewBuild()`), Single Player tables, seated players.
-- [x] Fallback for missing WebGL2, slow loading (30 s), errors and a lost graphics context. Pause while the page is hidden.
+- [x] Fallback for missing WebGL2, slow loading (the lobby stops when no file arrives for 30 s; at the table the normal view stays in use and 3D may take up to 90 s), errors and a lost graphics context. Pause while the page is hidden.
 - [x] Existing client, reconnect, join and rebuy tests stay unchanged and pass.
 - **Accept:** SC-2, SC-3, FR-004 and FR-007, checked with a Stage account at a Single Player table, whose final chips are compared with the normal view after every hand; then the OWNER plays.
 - **Built 2026-12-27:** `poker/table3d/loader.js` (`window.PokerTable3D`, page side), `src/live-table.js` (queue of movements, jump, late guests), `src/stage.js` (scene, camera, light; shared with the prototype), `src/plates.js`, `src/table3d.js`. `node poker/table3d/build.mjs` writes `scene.js` and `files.json`. `tests/poker-3d-live-table.test.mjs` plays real engine hands through the queue, `tests/poker-3d-view-page.test.mjs` covers the page.
 - **Weight now:** 19 MB for the room, the croupier, the own body and the scene, and 3.4 to 4.4 MB for each guest, so about 38 MB the first time for a full table. Making it lighter is stage 6.
+- **Two forms of a view:** the server answers a subscription or a join with `table_state`, which has no bets, folds or last moves. The page passes only full views (`stateSnapshot`, `statePatch`) to the scene and asks for one when none follows within 0.4 s.
 - The turn clock of the 3D buttons is corrected to the clock of the server; the normal view is unchanged.
 
 ### Stage 4 · Online with people

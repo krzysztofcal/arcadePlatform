@@ -607,7 +607,7 @@ test('loader: leave on fail, timeout, lost context, other human, tournament; hol
   assert.equal(hFail.elements.pokerLiveNotice.hidden, false);
   assert.match(hFail.elements.pokerLiveNotice.textContent, /3D view is not available/);
 
-  // 2. 30s timeout when onReady never fires
+  // 2. timeout when onReady never fires
   let timeoutClosed = 0;
   const hTimeout = createLoaderHarness({
     search: '?tableId=t1&view=3d',
@@ -619,7 +619,7 @@ test('loader: leave on fail, timeout, lost context, other human, tournament; hol
   });
   hTimeout.sandbox.window.PokerTable3D._syncTable(true);
   await new Promise((r) => setImmediate(r));
-  hTimeout.advanceTimers(30000);
+  hTimeout.advanceTimers(90000);
   assert.equal(timeoutClosed, 1);
   assert.equal(hTimeout.elements.pokerLiveNotice.hidden, false);
 
