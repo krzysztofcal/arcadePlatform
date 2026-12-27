@@ -31,6 +31,8 @@ export class Director {
     this.frames = Object.fromEntries([...ALL, 'dealer'].map((w) => { const f = new THREE.Object3D(), s = seats[w]; if (s) { f.position.set(s.x + Math.sin(s.yaw), 0, s.z + Math.cos(s.yaw)); f.rotation.y = s.yaw; } else { people[w].root.updateWorldMatrix(true, false); f.applyMatrix4(people[w].root.matrixWorld); } f.updateMatrixWorld(true); return [w, f]; }));
     this.cast = Object.fromEntries(OTHERS.filter((w) => people[w]).map((w) => [people[w].guest, people[w]])); // everybody who is in memory
     this.board = [];
+    this.shown = new Set();
+    this.shine = null;
     this.actor = null;
     this.pool = [];
     this.moves = 0;
@@ -460,6 +462,17 @@ export class Director {
     await Promise.all(cards.map((q, i) => this.slide(q, V(mid.x + (i ? 0.036 : -0.036), TOP, mid.z), 0.46, { flip: 0, yaw: 0 })));
   }
 
+  /** cards whose faces everybody can see: the shared ones and those shown at the end */
+  open() { return [...this.board, ...ALL.flatMap((w) => (this.shown.has(w) ? this.hole[w] : []))]; }
+
+  /** golden sparks: over the chips of the winner, for your own win a little nearer to the middle of the table */
+  celebrate(win) {
+    if (!this.shine || !win) return;
+    const p = this.at(win.who, ...place(win.who).bet);
+    if (win.who === 'you') p.set(0, p.y, p.z * 0.6);
+    this.shine.burst(p, win.who === 'you' ? 1 : 0.4);
+  }
+
   sync(e) { if (e.stacks) for (const w of ALL) this.chips.set('stack-' + w, e.stacks[w]); }
 
   async play(e) {
@@ -470,6 +483,8 @@ export class Director {
       case 'hand': {
         this.actor = null;
         this.folded = new Set();
+        this.shown.clear();
+        this.shine?.winning(null);
         for (const w of this.others) this.people[w].mood = { smile: 0, frown: 0, browUp: 0 };
         this.cam.shot('gracz');
         this.say(e.handNo === 1 ? 'welcome' : 'next_hand');
@@ -505,10 +520,14 @@ export class Director {
         this.actor = null;
         this.cam.shot('caly');
         await this.gather();
-        await Promise.all(Object.keys(e.hands).map((w, i) => wait(i * 0.3).then(() => this.show(w, e.hands[w]))));
+        await Promise.all(Object.keys(e.hands).map((w, i) => wait(i * 0.3).then(() => this.show(w, e.hands[w])).then(() => { this.shown.add(w); e.shown?.(w); })));
+        this.best = e.best || null;
         await wait(1.4);
         break;
-      case 'award': await this.award(e); break;
+      case 'award':
+        if (this.shown.size && this.best) this.shine?.winning([...new Set(e.winners.flatMap((w) => this.best[w]?.cards || []))]);
+        await this.award(e);
+        break;
       default: break;
     }
   }

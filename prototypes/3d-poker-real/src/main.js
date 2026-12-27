@@ -18,6 +18,8 @@ import { compare } from './compare.js';
 import { halos, Contact } from './glow.js';
 import { Look, EYES } from './look.js';
 import { Gifts } from './gifts.js';
+import { Themes, dyes, DYE } from './themes.js';
+import { Shine } from './shine.js';
 
 const query = new URLSearchParams(location.search);
 const note = document.getElementById('note');
@@ -206,12 +208,13 @@ const MARK = { x: 0, z: 0.205, w: 0.44, h: 0.269 };
 let printed = null;
 function pool(s) {
   s.uniforms.mark = { value: printed ||= tex('felt_mark.webp', false) };
+  s.uniforms.inkColor = dyes.ink;
   s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 onTable;').replace('#include <project_vertex>', '#include <project_vertex>\nonTable = ( modelMatrix * vec4( transformed, 1. ) ).xz;');
-  s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 onTable; uniform sampler2D mark;').replace('#include <map_fragment>', `#include <map_fragment>
-{ vec2 q = ( onTable - vec2( ${MARK.x.toFixed(3)}, ${MARK.z.toFixed(3)} ) ) / vec2( ${MARK.w.toFixed(3)}, ${MARK.h.toFixed(3)} ) + .5; vec2 in2 = step( abs( q - .5 ), vec2( .5 ) ); float ink = texture2D( mark, q ).r * in2.x * in2.y; float weave = dot( diffuseColor.rgb, vec3( .3, .6, .1 ) ); diffuseColor.rgb = mix( diffuseColor.rgb, vec3( .86, .9, .78 ) * ( .06 + weave * 1.5 ), ink * .52 ); }` + '\n{ float d = length( onTable * vec2( .72, 1.15 ) ); diffuseColor.rgb *= mix( 1.3, .3, smoothstep( .0, 1.0, d ) ); }');
+  s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 onTable; uniform sampler2D mark; uniform vec3 inkColor;').replace('#include <map_fragment>', `#include <map_fragment>
+{ vec2 q = ( onTable - vec2( ${MARK.x.toFixed(3)}, ${MARK.z.toFixed(3)} ) ) / vec2( ${MARK.w.toFixed(3)}, ${MARK.h.toFixed(3)} ) + .5; vec2 in2 = step( abs( q - .5 ), vec2( .5 ) ); float ink = texture2D( mark, q ).r * in2.x * in2.y; float weave = dot( diffuseColor.rgb, vec3( .3, .6, .1 ) ); diffuseColor.rgb = mix( diffuseColor.rgb, inkColor * ( .06 + weave * 1.5 ), ink * .52 ); }` + '\n{ float d = length( onTable * vec2( .72, 1.15 ) ); diffuseColor.rgb *= mix( 1.3, .3, smoothstep( .0, 1.0, d ) ); }');
 }
 /** baked light replaces the diffuse part of the environment; reflections fade where the baked light is dark */
-function baked(material, map, scale) {
+function baked(material, map, scale, dye = null) {
   if (material.isMeshBasicMaterial && !material.map) return material;
   const m = material.clone();
   m.lightMap = map;
@@ -219,10 +222,15 @@ function baked(material, map, scale) {
   if (m.isMeshBasicMaterial) { m.onBeforeCompile = quiet; return m; }
   m.onBeforeCompile = (s) => {
     if (material.name === 'pool') pool(s);
+    if (dye) {
+      s.uniforms.dye = dye;
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec4 dye;').replace('#include <map_fragment>', '#include <map_fragment>' + DYE);
+    }
     s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_maps>', THREE.ShaderChunk.lights_fragment_maps
       .replace('irradiance += getIBLIrradiance( geometryNormal );', '')
       + '\n#if defined(USE_LIGHTMAP) && defined(RE_IndirectSpecular)\n float lmL = clamp(dot(lightMapIrradiance, vec3(.33)) * 14., .06, 1.); radiance *= lmL;\n #ifdef USE_CLEARCOAT\n clearcoatRadiance *= lmL;\n #endif\n#endif');
   };
+  m.customProgramCacheKey = () => 'baked-' + material.name + (dye ? '-dye' : '');
   return m;
 }
 
@@ -234,6 +242,8 @@ let chips = null;
 let contact = null;
 let gifts = null;
 let hud = null;
+let themes = null;
+let shine = null;
 let meter = null;
 let visits = null;
 let foyer = null; // loads whoever comes next and forgets those who have left
@@ -258,7 +268,7 @@ async function start() {
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromEquirectangular(env).texture;
   env.dispose();
-  const mats = materials(cfg), old = [];
+  const mats = materials(cfg), old = [], table3d = [];
   room.scene.traverse((o) => {
     if (!o.isMesh) return;
     const group = ['props', ...Object.keys(cfg.lightmaps)].find((g) => o.name.startsWith(g) || (o.parent && o.parent.name.startsWith(g)));
@@ -266,7 +276,8 @@ async function start() {
     const lm = (mats['lm_' + group] ||= Object.assign(tex('lm_' + group + '.webp', true), { channel: 1 }));
     o.userData.kind = o.material.name;
     o.userData.shade = o.material.name === 'shade' || o.material.name === 'lampshade';
-    o.material = baked(mats[o.material.name] || mats.dark, lm, cfg.lightmaps[group]);
+    o.material = baked(mats[o.material.name] || mats.dark, lm, cfg.lightmaps[group], group === 'table' ? dyes[o.userData.kind] : null);
+    if (group === 'table') table3d.push(o);
     o.receiveShadow = true;
     o.castShadow = group === 'table' && o.material.name !== 'felt';
   });
@@ -274,6 +285,9 @@ async function start() {
   for (const o of old) o.removeFromParent();
   scene.add(room.scene);
   halos(scene, room.scene);
+  themes = new Themes(table3d);
+  if (query.get('stol')) themes.use(query.get('stol')); // colour of the table for pictures and links
+  shine = new Shine(scene);
 
   people = seatEverybody(scene, Object.fromEntries(crew.map((m) => [m.name, m])), hands, who);
   chips = new Chips(tex);
@@ -283,6 +297,7 @@ async function start() {
   crowd = Object.values(people); // also those who are away from the table
   contact = new Contact(scene, crowd, chips, gifts);
   if (!bench) director = new Director({ scene, chips, materials: cardMaterials(tex), people, sound, gifts, seats, chairs: freeChairs(room.scene, CREW), camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (auto) go(n); } } });
+  if (director) director.shine = shine;
   manager.itemEnd('scene');
   await allLoaded;
   renderer.compile(scene, camera);
@@ -386,17 +401,49 @@ function startGame() {
 
 /** name plates follow the heads */
 const spot = new THREE.Vector3();
+const placed = new Map(); // where the plates with open cards are, so that they do not jump
 function plates() {
   if (!hud) return;
-  const w = innerWidth, h = innerHeight, close = shot === 'karty';
+  const w = innerWidth, h = innerHeight, close = shot === 'karty', top = w < 520 ? 134 : 74, open = [];
+  // at the reveal everybody's cards stay readable: also of those who sit half outside the picture
+  const all = director && director.shown.size > 0 && ['caly', 'stol', 'gracz'].includes(shot);
   for (const [id] of CREW) {
     if (id === 'dealer') continue;
-    if (!people[id]) { hud.plate(id, 0, 0, false); continue; }
+    if (!people[id]) { hud.plate(id, 0, 0, false); placed.delete(id); continue; }
     people[id].bones.head.getWorldPosition(spot);
     spot.y += 0.33;
     spot.project(camera);
-    const x = (spot.x * 0.5 + 0.5) * w, y = (0.5 - spot.y * 0.5) * h;
-    hud.plate(id, Math.min(w - 52, Math.max(52, x)), Math.max(w < 520 ? 134 : 74, y), !close && spot.z < 1 && x > -30 && x < w + 30 && y < h * 0.62);
+    const x = (spot.x * 0.5 + 0.5) * w, y = (0.5 - spot.y * 0.5) * h, front = spot.z < 1;
+    if (director && director.shown.has(id)) {
+      const [sw, sh] = hud.size?.(id) || [96, 96];
+      if (front && (all || (x > -30 && x < w + 30 && y < h * 0.62))) { open.push({ id, x, y, sw: sw + 6, sh: sh + 6 }); continue; }
+      placed.delete(id);
+    }
+    hud.plate(id, Math.min(w - 52, Math.max(52, x)), Math.max(top, y), !close && front && x > -30 && x < w + 30 && y < h * 0.62);
+  }
+  if (open.length) apart(open, w, h, top - 22);
+  else placed.clear();
+}
+/** pushes plates that lie on each other apart and keeps them inside the picture, above the own cards and the buttons */
+function apart(list, w, h, top) {
+  const low = h * (w < h ? 0.6 : 0.66), keep = (p) => { p.x = Math.min(w - p.sw / 2, Math.max(p.sw / 2, p.x)); p.y = Math.min(low - p.sh / 2, Math.max(top + p.sh / 2, p.y)); };
+  list.forEach(keep);
+  for (let n = 0; n < 24; n += 1) {
+    let calm = true;
+    for (let i = 0; i < list.length; i += 1) for (let j = i + 1; j < list.length; j += 1) {
+      const a = list[i], b = list[j], dx = b.x - a.x, dy = b.y - a.y, ox = (a.sw + b.sw) / 2 - Math.abs(dx), oy = (a.sh + b.sh) / 2 - Math.abs(dy);
+      if (ox <= 0.5 || oy <= 0.5) continue;
+      calm = false;
+      if (ox < oy) { const s = (dx < 0 ? -1 : 1) * ox / 2; a.x -= s; b.x += s; } else { const s = (dy < 0 ? -1 : 1) * oy / 2; a.y -= s; b.y += s; }
+      keep(a); keep(b);
+    }
+    if (calm) break;
+  }
+  for (const p of list) {
+    const old = placed.get(p.id);
+    if (old) { p.x = old.x + (p.x - old.x) * 0.25; p.y = old.y + (p.y - old.y) * 0.25; }
+    placed.set(p.id, { x: p.x, y: p.y });
+    hud.plate(p.id, p.x, p.y, shot !== 'karty');
   }
 }
 
@@ -444,6 +491,7 @@ function step(dt) {
       p.late = 0;
     });
   }
+  if (shine && director) shine.tick(dt, director.open());
   if (gifts) gifts.tick(time);
   if (contact) contact.update();
   finish.uniforms.time.value = time;
@@ -513,7 +561,7 @@ start().then(async () => {
   window.__real = {
     // steps the picture without waiting for real time (used by checks)
     run: (seconds, fps = 12, draw = true) => { const n = Math.max(1, Math.round(seconds * fps)); return (async () => { for (let i = 0; i < n; i += 1) { if (draw && i === n - 1) frame(1 / fps); else step(1 / fps); await null; await null; await null; await new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); }); } })(); },
-    sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true), camera, controls, people, gifts, renderer, crowd: () => crowd, foyer: () => foyer
+    themes, shine, sound, focus: (d) => { finish.uniforms.focus.value = d; }, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true), camera, controls, people, gifts, renderer, crowd: () => crowd, foyer: () => foyer
   };
   if (still) { if (query.get('gra')) startGame(); if (query.get('proba')) compare({ panel: document.getElementById('compare'), director, chips, go, tempo: () => {} }); return; }
   requestAnimationFrame(loop);
