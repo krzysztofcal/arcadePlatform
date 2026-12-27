@@ -248,6 +248,12 @@ export class Person {
     this.firm[s] += ((on ? 1 : 0) - this.firm[s]) * (1 - Math.exp(-dt * 16));
     if (this.firm[s] < 0.01 && !on) this.touch[s] = null;
   }
+  /** how far the head has come from its place at rest because the body reaches for something (in the world); breathing does not count */
+  leaning(out) {
+    const at = this.bones.head.getWorldPosition(new THREE.Vector3());
+    if (this.reach < 0.004 || !this.restAt) this.restAt = at.clone();
+    return out.lerp(at.sub(this.restAt), 0.5);
+  }
   leanTo(v, seconds = 0.5) { const a = this.lean; return tween(seconds, (k) => { this.lean = a + (v - a) * k; }); }
 
   rootQuat(bone, out) { bone.getWorldQuaternion(out); return out.premultiply(this.inv); }

@@ -27,7 +27,7 @@ function shoeShape() {
   return shoe;
 }
 
-/** Trousers and shoes. The bodies end at the top of the thighs; the legs go on from there, only while somebody is on their feet. */
+/** Trousers and shoes. The bodies end at the top of the thighs; the legs go on from there. On the chair they are drawn once and then stay. */
 class Legs {
   constructor(person, name) {
     this.person = person;
@@ -41,11 +41,15 @@ class Legs {
     this.shoes = [1, -1].map(() => { const m = new THREE.Mesh(shoeShape(), new THREE.MeshStandardMaterial({ color: SHOE[name] || 0x17100d, roughness: 0.55 })); m.userData.shared = true; return m; });
     this.group = new THREE.Group();
     this.group.add(this.mesh, ...this.shoes);
-    this.group.traverse((o) => { if (o.isMesh) { o.castShadow = o.receiveShadow = true; o.frustumCulled = false; } });
-    this.group.visible = false;
+    this.group.traverse((o) => { if (o.isMesh) { o.castShadow = o.receiveShadow = true; } });
+    g.boundingSphere = new THREE.Sphere(V(0, 0.4, -0.95), 0.85); // walking and sitting
     person.root.add(this.group);
     this.feet = [1, -1].map((m) => ({ at: V(m * 0.1, ANKLE, -0.8), pitch: 0, turn: 0 })); // in the space of the person
+    this.rest();
   }
+
+  /** on the chair, knees under the table, as at the beginning of standing up */
+  rest() { this.feet.forEach((f, l) => { const m = l ? -1 : 1; f.at.set(m * 0.085, ANKLE, -0.86); f.turn = m * 0.12; f.pitch = 0; }); this.draw(); }
 
   /** draws both legs from the hips to the feet */
   draw() {
@@ -149,7 +153,7 @@ export class Walker {
     }
   }
 
-  free(on) { this.on = on; this.person.afoot = on; this.legs.group.visible = on; }
+  free(on) { this.on = on; this.person.afoot = on; if (!on) this.legs.rest(); }
 
   sit(seat) { this.free(false); this.put(seat.x, seat.z, seat.yaw, 0); this.place.visible = true; const p = this.person; for (const s of ['L', 'R']) { const h = p.copy(p.home[s]); Object.assign(p.hands[s], h, { token: {} }); } p.lean = 0; p.look.set(0, 1.15, 1); }
 

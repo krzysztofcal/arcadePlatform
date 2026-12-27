@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { cardMaterials, Chips } from './props.js';
 import { Director } from './director.js';
@@ -17,6 +16,7 @@ import { createHud6 } from './hud6.js';
 import { TurnClock, BotChat, BotGifts, Purse, timeoutAction } from './social.js';
 import { compare } from './compare.js';
 import { halos, Contact } from './glow.js';
+import { Look, EYES } from './look.js';
 import { Gifts } from './gifts.js';
 
 const query = new URLSearchParams(location.search);
@@ -70,15 +70,14 @@ THREE.ShaderChunk.shadowmap_pars_fragment = THREE.ShaderChunk.shadowmap_pars_fra
   .replace(/float phi = interleavedGradientNoise\( gl_FragCoord\.xy \) \* PI2;\s*shadow = \([\s\S]*?\) \* 0\.2;/, 'shadow = 0.; for ( int i = 0; i < 5; i ++ ) shadow += texture( shadowMap, vec3( shadowCoord.xy + vogelDiskSample( i, 5, .6 ) * radius, shadowCoord.z ) ); shadow *= .2;');
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(40, 1, 0.05, 12);
-const controls = new OrbitControls(camera, canvas);
-controls.enableDamping = true;
-controls.enablePan = false;
-controls.minDistance = 0.35;
-controls.maxDistance = 2.4;
-controls.minPolarAngle = 0.5;
-controls.maxPolarAngle = 1.62;
-controls.minAzimuthAngle = -1.3;
-controls.maxAzimuthAngle = 1.3;
+const controls = new Look(camera, canvas, () => {
+  auto = false;
+  document.body.classList.add('free-camera');
+  // from wherever the game was showing something, back to the own chair
+  shot = 'gracz';
+  move.a.copy(controls.place); move.b.fromArray(EYES); move.ta.copy(controls.target); move.tb.copy(controls.target); move.fa = finish.uniforms.focus.value; move.fb = 1.5; move.t = 0;
+  applyFov();
+});
 
 // One live light above the middle of the table stands for the three lamps. Walls, floor and all soft light are baked.
 const key = new THREE.SpotLight(new THREE.Color().setRGB(1, 0.82, 0.64), 17, 0, THREE.MathUtils.degToRad(66), 0.3, 2);
@@ -133,25 +132,28 @@ function resize() {
   if (quality === 'high') target.setSize(Math.round(w * dpr), Math.round(h * dpr));
   finish.uniforms.size.value.set(w * dpr, h * dpr);
   camera.aspect = w / h;
-  applyFov();
+  applyFov(true);
 }
-function applyFov() {
+function applyFov(now) {
   const base = SHOTS[shot].fov;
   // portrait: keep the width of the shot
   const wide = SHOTS[shot].wide;
-  camera.fov = camera.aspect < 1 && wide ? THREE.MathUtils.radToDeg(2 * Math.atan(wide / camera.aspect)) : camera.aspect < 1 ? Math.min(72, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(base) / 2) / Math.max(0.62, camera.aspect)))) : base;
+  const fov = camera.aspect < 1 && wide ? THREE.MathUtils.radToDeg(2 * Math.atan(wide / camera.aspect)) : camera.aspect < 1 ? Math.min(72, THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(base) / 2) / Math.max(0.62, camera.aspect)))) : base;
   // the buttons cover the bottom of the screen, so the picture moves up a little
   const w = innerWidth, h = innerHeight, off = query.get('ui') === '0' ? 0 : shot === 'karty' ? 0.1 : 0.115;
   if (camera.aspect < 1) camera.setViewOffset(w, h, 0, h * off, w, h);
   else camera.setViewOffset(w, h, 0, h * (query.get('ui') === '0' ? 0 : 0.07), w, h);
+  if (now) camera.fov = fov;
+  move.va = camera.fov; move.vb = fov;
   camera.updateProjectionMatrix();
 }
-const move = { t: 1, a: new THREE.Vector3(), b: new THREE.Vector3(), ta: new THREE.Vector3(), tb: new THREE.Vector3(), fa: 1.6, fb: 1.6 };
+const move = { t: 1, va: 40, vb: 40, a: new THREE.Vector3(), b: new THREE.Vector3(), ta: new THREE.Vector3(), tb: new THREE.Vector3(), fa: 1.6, fb: 1.6 };
 function go(name, now) {
   shot = name;
   const s = SHOTS[name];
-  move.a.copy(camera.position); move.b.fromArray(s.from); move.ta.copy(controls.target); move.tb.fromArray(s.to); move.fa = finish.uniforms.focus.value; move.fb = s.focus || move.b.distanceTo(move.tb); move.t = now ? 0.999 : 0;
-    applyFov();
+  controls.release();
+  move.a.copy(camera.position).sub(controls.lean); move.b.fromArray(s.from); move.ta.copy(controls.target); move.tb.fromArray(s.to); move.fa = finish.uniforms.focus.value; move.fb = s.focus || move.b.distanceTo(move.tb); move.t = now ? 0.999 : 0;
+  applyFov(now);
 }
 
 // ---- assets ----
@@ -199,10 +201,14 @@ function lampshade(old) {
   m.onBeforeCompile = (s) => { s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vN, vE;').replace('#include <project_vertex>', '#include <project_vertex>\nvN = normalMatrix * normal; vE = -mvPosition.xyz;'); s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vN, vE;').replace('#include <opaque_fragment>', 'float mid = pow( abs( dot( normalize( vN ), normalize( vE ) ) ), 1.6 ); outgoingLight *= mix( vec3( .30, .17, .09 ), vec3( .85, .74, .55 ), mid );\n#include <opaque_fragment>'); };
   return m;
 }
-/** the lamps above the table leave a pool of light on the felt */
+/** the lamps above the table leave a pool of light on the felt; the house mark is printed into the cloth in front of the shared cards */
+const MARK = { x: 0, z: 0.205, w: 0.44, h: 0.269 };
+let printed = null;
 function pool(s) {
+  s.uniforms.mark = { value: printed ||= tex('felt_mark.webp', false) };
   s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 onTable;').replace('#include <project_vertex>', '#include <project_vertex>\nonTable = ( modelMatrix * vec4( transformed, 1. ) ).xz;');
-  s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 onTable;').replace('#include <map_fragment>', '#include <map_fragment>\n{ float d = length( onTable * vec2( .72, 1.15 ) ); diffuseColor.rgb *= mix( 1.3, .3, smoothstep( .0, 1.0, d ) ); }');
+  s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 onTable; uniform sampler2D mark;').replace('#include <map_fragment>', `#include <map_fragment>
+{ vec2 q = ( onTable - vec2( ${MARK.x.toFixed(3)}, ${MARK.z.toFixed(3)} ) ) / vec2( ${MARK.w.toFixed(3)}, ${MARK.h.toFixed(3)} ) + .5; vec2 in2 = step( abs( q - .5 ), vec2( .5 ) ); float ink = texture2D( mark, q ).r * in2.x * in2.y; float weave = dot( diffuseColor.rgb, vec3( .3, .6, .1 ) ); diffuseColor.rgb = mix( diffuseColor.rgb, vec3( .86, .9, .78 ) * ( .06 + weave * 1.5 ), ink * .62 ); }` + '\n{ float d = length( onTable * vec2( .72, 1.15 ) ); diffuseColor.rgb *= mix( 1.3, .3, smoothstep( .0, 1.0, d ) ); }');
 }
 /** baked light replaces the diffuse part of the environment; reflections fade where the baked light is dark */
 function baked(material, map, scale) {
@@ -388,14 +394,9 @@ function plates() {
 let yourTurn = false;
 let auto = true;
 const still = query.get('still') === '1';
-controls.addEventListener('start', () => { auto = false; document.body.classList.add('free-camera'); });
 let last = 0;
-let touching = false;
 let tempo = 1;                                       // slower on the page for comparing movements
-let touched = 0;
 let waiting = 0;
-controls.addEventListener('start', () => { touching = true; });
-controls.addEventListener('end', () => { touching = false; touched = performance.now(); });
 let cpu = 0;
 let drawn = { triangles: 0 };
 let time = 0;
@@ -407,14 +408,16 @@ function step(dt) {
   if (move.t < 1) {
     move.t = Math.min(1, move.t + dt / 1.1);
     const k = move.t * move.t * (3 - 2 * move.t);
-    camera.position.lerpVectors(move.a, move.b, k);
-    controls.target.lerpVectors(move.ta, move.tb, k);
+    controls.place.lerpVectors(move.a, move.b, k);
+    if (!controls.free) controls.target.lerpVectors(move.ta, move.tb, k);
+    if (camera.fov !== move.vb) { camera.fov = move.va + (move.vb - move.va) * k; camera.updateProjectionMatrix(); }
     finish.uniforms.focus.value = move.fa + (move.fb - move.fa) * k;
     // the own cards are looked at with a longer exposure instead of a second lamp
     renderer.toneMappingExposure += ((shot === 'karty' ? 1.75 : 1) * EXPOSURE - renderer.toneMappingExposure) * k;
     finish.uniforms.exposure.value = renderer.toneMappingExposure;
   }
-  controls.update();
+  if (people) people.you.leaning(controls.lean);
+  controls.update(dt);
   tickTweens(dt);
   if (social) social(dt);
   if (director) director.tick(time);
@@ -471,7 +474,7 @@ function loop(now) {
   if (document.hidden) return;
   const gap = now - last;
   // 60 pictures a second only while you turn the camera, 30 in the game, 20 while the table waits for you
-  const quick = touching || now - touched < 700 || meter, calm = yourTurn && move.t >= 1 && now - waiting > 3000;
+  const quick = controls.active || meter, calm = yourTurn && move.t >= 1 && now - waiting > 3000;
   if (gap < (quick ? 13 : calm ? 46 : 30)) return;
   frame(Math.min(0.05, Math.max(0, gap / 1000)) * tempo);
   if (quality === 'low' && !meter && gap < 500) keepUp(gap, calm);
