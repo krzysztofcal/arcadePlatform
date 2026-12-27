@@ -73,6 +73,27 @@ test("evaluateTableHealth does not count a persisted active seat flagged left in
   assert.equal(result.reasonCode, "open_table_without_active_humans");
 });
 
+test("tournament runtime keeps stale seats and expired live hands out of cash cleanup", () => {
+  const staleSeat = { user_id: "u1", status: "ACTIVE", is_bot: false, last_seen_at: iso(-600_000) };
+  const expiredHand = { phase: "PREFLOP", turnUserId: "u1", turnDeadlineAt: NOW_MS - 30_000 };
+  for (const [persistedSeats, persistedState] of [
+    [[staleSeat], { phase: "SETTLED" }],
+    [[staleSeat], expiredHand],
+    [[], expiredHand]
+  ]) {
+    const result = evaluateTableHealth({
+      tableId: "t_sit_and_go",
+      nowMs: NOW_MS,
+      persistedTable: { status: "OPEN", lifecycle_kind: "TOURNAMENT", last_activity_at: iso(-600_000) },
+      persistedSeats,
+      persistedState
+    });
+    assert.equal(result.action, "noop");
+    assert.equal(result.reasonCode, "tournament_runtime_owned");
+    assert.equal(result.userId, null);
+  }
+});
+
 test("evaluateTableHealth classifies stale human seats from last_seen_at", () => {
   const result = evaluateTableHealth({
     tableId: "t_stale_human",
