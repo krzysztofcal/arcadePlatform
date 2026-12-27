@@ -21,6 +21,7 @@ on:
           - xp_leaderboard
           - public_profiles
           - facebook_photo
+          - photo_signin_offer
       enabled:
         description: Desired boolean value ('true' or 'false')
         required: true
