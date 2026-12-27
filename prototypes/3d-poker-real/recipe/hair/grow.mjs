@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { readHead } from './head.mjs';
 import { STYLES } from './styles.mjs';
 
-const crew = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../assets/crew');
+const crew = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../../poker/table3d/assets/crew');
 const POINTS = 7; // along one strip, as in src/hair.js
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
 const unit = (a) => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }, cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];

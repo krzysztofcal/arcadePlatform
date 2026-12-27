@@ -856,14 +856,16 @@ html.xmas-edition #pokerTableScreen .poker-scene .poker-table-shell::after{anima
 #pokerTable3dCanvas,#pokerTable3dLayer{position:fixed;inset:0;width:100%;height:100%;visibility:hidden;pointer-events:none;z-index:1;}
 #pokerTable3dLayer{z-index:2;}
 #pokerTableScreen.poker-view-3d #pokerTable3dCanvas,#pokerTableScreen.poker-view-3d #pokerTable3dLayer{visibility:visible;}
+#pokerTableScreen.poker-view-3d #pokerTable3dCanvas{pointer-events:auto;touch-action:none;}
 #pokerTableScreen.poker-view-3d .poker-scene{visibility:hidden;pointer-events:none;}
 #pokerTableScreen.poker-view-3d .poker-scene :not(#pokerHeroCards):not(#pokerHeroCards *){animation:none!important;transition:none!important;}
 #pokerTableScreen.poker-view-3d .poker-room-status{visibility:hidden;}
-#pokerTableScreen.poker-view-3d #pokerHeroCards{position:fixed;left:max(12px,env(safe-area-inset-left));top:auto;right:auto;bottom:max(14px,env(safe-area-inset-bottom));width:auto;height:auto;transform:none;visibility:visible;z-index:24;pointer-events:none;}
+#pokerTableScreen.poker-view-3d #pokerHeroCards{position:fixed;left:max(14px,env(safe-area-inset-left))!important;top:auto!important;right:auto;bottom:var(--table3d-low);width:auto;height:auto;transform:none!important;visibility:visible;z-index:24;pointer-events:none;}
 #pokerTableScreen.poker-view-3d #pokerHeroCards .poker-card{width:60px;height:82px;font-size:1.9rem;}
 #pokerTableScreen.poker-view-3d #pokerHeroCards .poker-card small{font-size:1rem;}
 #pokerTableScreen.poker-view-3d #pokerHeroCards .poker-card--dealing{visibility:visible;}
-@media (orientation:landscape){#pokerTableScreen.poker-view-3d #pokerHeroCards{bottom:calc(max(8px,env(safe-area-inset-bottom)) + 78px);}}
+#pokerTableScreen.poker-view-3d{--table3d-low:max(14px,env(safe-area-inset-bottom));}
+@media (orientation:landscape){#pokerTableScreen.poker-view-3d{--table3d-low:calc(max(8px,env(safe-area-inset-bottom)) + 78px);}}
 #pokerTableScreen.poker-view-3d--hold .poker-celebration{visibility:hidden!important;}
 #pokerTableScreen.poker-view-3d--hold .poker-room-event,#pokerTableScreen.poker-view-3d--hold .poker-room-status{visibility:hidden!important;}
 #pokerTableScreen.poker-view-3d--hold .poker-settlement-summary,#pokerTableScreen.poker-view-3d--hold .poker-seat-settlement-badge{visibility:hidden!important;}

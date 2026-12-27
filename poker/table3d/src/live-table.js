@@ -136,7 +136,7 @@ export class LiveTable {
         who[c] = g;
       }
       this.at = { ...places };
-      await stage.start(who, { next: (skip) => this.next(skip), look: this.o.look?.() || null, breathe: this.o.breathe });
+      await stage.start(who, { next: (skip) => this.next(skip), look: this.o.look?.(this.tools.theme?.()) || null, breathe: this.o.breathe });
       if (this.closed) return;
       this.opened = true;
       this.sync();

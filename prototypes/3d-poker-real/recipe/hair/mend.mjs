@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readHead } from './head.mjs';
 
-const crew = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../assets/crew');
+const crew = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../../poker/table3d/assets/crew');
 /** parts of the body that belong to the old neck (p place in the space of the head bone, c colour) */
 const NECK = { grandma: (p, c) => p[1] > -0.1 && Math.abs(p[0]) < 0.085 && c[0] > c[1] + 0.03 && (c[0] + c[1] + c[2]) / 3 > 0.2 };
 /** dark spikes of the jacket that were scanned together with the head */

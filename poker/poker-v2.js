@@ -4638,7 +4638,7 @@
     if (!deadlineAt || !state.turnUserId) return null;
     var startedAt = normalizeTimerMs(state.turnStartedAt);
     var totalMs = startedAt && deadlineAt > startedAt ? (deadlineAt - startedAt) : 20_000;
-    var remainingMs = Math.max(0, deadlineAt - christmasNowMs());
+    var remainingMs = Math.max(0, deadlineAt - Date.now());
     return {
       userId: state.turnUserId,
       totalMs: totalMs,
@@ -4653,7 +4653,7 @@
     if (!clock) return null;
     return {
       userId: clock.userId,
-      leftMs: clock.remainingMs,
+      leftMs: Math.max(0, normalizeTimerMs(state.turnDeadlineAt) - christmasNowMs()), // corrected by the server clock
       totalMs: clock.totalMs
     };
   }
@@ -4714,6 +4714,7 @@
     return {
       name: getDisplayName(seat),
       avatar: avatar || null,
+      gender: seat.christmas === 'santa' ? 'male' : (seat.isBot && seat.botPresentation && seat.botPresentation.gender) || null,
       isBot: seat.isBot === true
     };
   }
@@ -9430,6 +9431,7 @@
       bestHand: evaluateTableViewBestHand,
       seat: resolveTableViewSeat,
       turnClock: getTableViewTurnClock,
+      theme: function(){ return resolveTableThemeId(state.tableId); },
       t: t
     };
     if (callTableView(entry, 'attach', tools) && lastMergedPayload && activeTableView === entry && entry.active){

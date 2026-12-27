@@ -421,6 +421,9 @@
   var winStreakCursor = newWinStreakCursor();
   var winStreakPendingHandId = null;
   var winStreakSequenceIntact = true;
+  var activeTableView = null;
+  var lastMergedPayload = null;
+  var viewInitialOnNextFrame = false;
   var els = {};
 
   var REACTION_HISTORY_LIMIT = 25;
@@ -2883,8 +2886,8 @@
   }
 
   function mergeSnapshot(payload, frame){
-    if (inactivityExit && inactivityExit.status === 'removed') return;
-    if (!isObject(payload)) return;
+    if (inactivityExit && inactivityExit.status === 'removed') return false;
+    if (!isObject(payload)) return false;
     var previousTableId = state.tableId;
     var previousHandId = state.handId;
     var previousPhase = state.phase;
@@ -2925,7 +2928,7 @@
     if (snapshotTableId && state.tableId && snapshotTableId !== state.tableId){
       resetWinStreakSession();
       clearCelebration();
-      return;
+      return false;
     }
     if (snapshotTableId) state.tableId = snapshotTableId;
     else if (tableObj.tableId) state.tableId = tableObj.tableId;
@@ -3183,6 +3186,7 @@
         else offerLeaveRetry(leaveIntent);
       }
     }
+    return true;
   }
 
   function isSignedIn(){
@@ -4538,10 +4542,95 @@
     var totalMs = startedAt && deadlineAt > startedAt ? (deadlineAt - startedAt) : 20_000;
     var remainingMs = Math.max(0, deadlineAt - Date.now());
     return {
+      userId: state.turnUserId,
+      totalMs: totalMs,
       remainingMs: remainingMs,
       remainingSeconds: Math.ceil(remainingMs / 1000),
       ratio: totalMs > 0 ? Math.max(0, Math.min(1, remainingMs / totalMs)) : 0
     };
+  }
+
+  function getTableViewTurnClock(){
+    var clock = getTurnClockState();
+    if (!clock) return null;
+    return {
+      userId: clock.userId,
+      leftMs: Math.max(0, normalizeTimerMs(state.turnDeadlineAt) - christmasNowMs()), // corrected by the server clock
+      totalMs: clock.totalMs
+    };
+  }
+
+  function evaluateTableViewBestHand(holeCards, board){
+    var all = (Array.isArray(holeCards) ? holeCards : []).concat(Array.isArray(board) ? board : []);
+    if (all.length < 5) return null;
+    var normalizedObjects = [];
+    var originalByKey = Object.create(null);
+    for (var i = 0; i < all.length; i++){
+      var raw = all[i];
+      var card = normalizeCard(raw);
+      if (!card) return null;
+      var key = card.r + ':' + card.s;
+      if (hasOwn(originalByKey, key)) return null;
+      originalByKey[key] = typeof raw === 'string' ? raw.trim() : (card.r + card.s);
+      normalizedObjects.push(card);
+    }
+    var best = evaluateViewerBestHand(normalizedObjects);
+    if (!best || !Array.isArray(best.cards)) return null;
+    return {
+      name: formatViewerHandCategory(best.category),
+      category: best.category,
+      cards: best.cards.map(function(card){
+        var norm = normalizeCard(card);
+        var key = norm ? (norm.r + ':' + norm.s) : '';
+        return (key && originalByKey[key]) || (norm ? (norm.r + norm.s) : '');
+      })
+    };
+  }
+
+  function resolveTableViewSeat(userId){
+    if (typeof userId !== 'string' || !userId) return null;
+    var seat = null;
+    for (var i = 0; i < state.seats.length; i++){
+      if (state.seats[i] && state.seats[i].userId === userId){
+        seat = state.seats[i];
+        break;
+      }
+    }
+    if (!seat) return null;
+    var avatar = null;
+    if (seat.isBot && seat.botPresentation){
+      avatar = seat.botPresentation.avatarPath || null;
+    } else if (!seat.isBot && !ugcBlocked(seat.userId)){
+      var photo = tablePhotoContext && tablePhotoContext.viewer === state.currentUserId
+        && tablePhotoContext.table === state.tableId && tablePhotoContext.photos.get(seat.userId);
+      if (photo && photo.url){
+        avatar = photo.url;
+      } else if (seat.profile && seat.profile.avatar){
+        if (seat.profile.avatar.type === 'default'){
+          avatar = window.ArcadeAvatars ? window.ArcadeAvatars.url(seat.profile.avatar.variant) : null;
+        } else if (seat.profile.avatar.type === 'uploaded'){
+          avatar = seat.profile.avatar.url || null;
+        }
+      }
+    }
+    return {
+      name: getDisplayName(seat),
+      avatar: avatar || null,
+      gender: seat.christmas === 'santa' ? 'male' : (seat.isBot && seat.botPresentation && seat.botPresentation.gender) || null,
+      isBot: seat.isBot === true
+    };
+  }
+
+  function isTable3dEligible(){
+    if (inactivityExit || !state || state.mode !== 'live' || state.tournament) return false;
+    var seat = deriveCurrentSeat();
+    if (!seat || !state.currentUserId) return false;
+    for (var i = 0; i < state.seats.length; i++){
+      var entry = state.seats[i];
+      if (!entry || !entry.userId) continue;
+      if (entry.userId !== state.currentUserId && entry.isBot !== true) return false;
+    }
+    return true;
   }
 
   function getSettlementAwardLabel(award){
@@ -6451,6 +6540,10 @@
 
   function positionHeroCards(){
     if (!els.heroCards || !els.scene) return;
+    if (els.screen && els.screen.classList.contains('poker-view-3d')){
+      if (els.sceneViewport && els.heroCards.parentNode !== els.sceneViewport) els.sceneViewport.appendChild(els.heroCards);
+      return;
+    }
     // The persistent deal belongs to the scene, never a disposable seat HUD.
     if (els.heroCards.parentNode !== els.scene) els.scene.appendChild(els.heroCards);
     var config = seatSceneGeometry[seatSceneOrientation].seats[3];
@@ -6555,15 +6648,27 @@
   function renderInfoPanel(){
     if (els.liveStatus) els.liveStatus.textContent = resolveLiveBannerStatus();
     if (els.liveNotice){
-      els.liveNotice.hidden = !!state.errorText || !(state.mode === 'live' && (!isWsReady() || state.reconnectGate));
+      var showWsNotice = !state.errorText && (state.mode === 'live' && (!isWsReady() || state.reconnectGate));
       var recovering = state.reconnectStartedAt != null;
       var offline = recovering && window.navigator?.onLine === false;
-      els.liveNotice.className = 'poker-live-notice' + (recovering && !offline ? ' is-reconnecting' : '');
-      els.liveNotice.textContent = offline ? t('pokerNoNetwork', 'No internet.')
-        : !isGuestMode && !isSignedIn() ? t('pokerSignInToJoin', 'Sign in to join')
-        : state.statusText === LIVE_STATUS_COPY.disconnected ? t('pokerErrLiveConnectionFailed', 'Live connection failed')
-        : state.hasAppliedAuthoritativeSnapshot ? t('pokerReconnecting', 'Reconnecting…')
-        : t('sitgoConnecting', 'Connecting…');
+      if (showWsNotice){
+        if (els.liveNotice.dataset) delete els.liveNotice.dataset.table3dNotice;
+        els.liveNotice.hidden = false;
+        els.liveNotice.className = 'poker-live-notice' + (recovering && !offline ? ' is-reconnecting' : '');
+        els.liveNotice.textContent = offline ? t('pokerNoNetwork', 'No internet.')
+          : !isGuestMode && !isSignedIn() ? t('pokerSignInToJoin', 'Sign in to join')
+          : state.statusText === LIVE_STATUS_COPY.disconnected ? t('pokerErrLiveConnectionFailed', 'Live connection failed')
+          : state.hasAppliedAuthoritativeSnapshot ? t('pokerReconnecting', 'Reconnecting…')
+          : t('sitgoConnecting', 'Connecting…');
+      } else if (!els.liveNotice.dataset || els.liveNotice.dataset.table3dNotice !== '1'){
+        els.liveNotice.hidden = true;
+        els.liveNotice.className = 'poker-live-notice' + (recovering && !offline ? ' is-reconnecting' : '');
+        els.liveNotice.textContent = offline ? t('pokerNoNetwork', 'No internet.')
+          : !isGuestMode && !isSignedIn() ? t('pokerSignInToJoin', 'Sign in to join')
+          : state.statusText === LIVE_STATUS_COPY.disconnected ? t('pokerErrLiveConnectionFailed', 'Live connection failed')
+          : state.hasAppliedAuthoritativeSnapshot ? t('pokerReconnecting', 'Reconnecting…')
+          : t('sitgoConnecting', 'Connecting…');
+      }
     }
     if (els.viewOnlyNotice){
       var viewNoticeText = state.mode === 'live' && isViewOnlyMode()
@@ -6864,6 +6969,9 @@
     if (els.menuLeave) {
       els.menuLeave.hidden = !!inactivityExit || !signedIn || !seated || !!state.tournament;
       els.menuLeave.disabled = !!inactivityExit || !liveReady;
+    }
+    if (window.PokerTable3D && typeof window.PokerTable3D._syncTable === 'function'){
+      window.PokerTable3D._syncTable(isTable3dEligible());
     }
     if ((inactivityExit || !signedIn || !seated) && leaveConfirmOpen) closeLeaveConfirm();
     if ((!signedIn || isGuestMode) && autoRebuyConfirmation){
@@ -8251,6 +8359,8 @@
 
   function startDemoMode(){
     viewOnlyAccess = null;
+    lastMergedPayload = null;
+    viewInitialOnNextFrame = false;
     startTurnClock();
     resetQueuedPreactionState();
     state = cloneState(demoState);
@@ -8373,6 +8483,8 @@
 
   function applySignedOutState(){
     viewOnlyAccess = null;
+    lastMergedPayload = null;
+    viewInitialOnNextFrame = false;
     clearTablePhotos();
     resetExitForIdentity();
     heroLifecycleTransition = 'signed_out';
@@ -8402,8 +8514,13 @@
     currentGuestSession = null;
     if (!preservingState){
       viewOnlyAccess = null;
+      lastMergedPayload = null;
+      viewInitialOnNextFrame = false;
       state = createEmptyLiveState(tableId, user && user.id ? String(user.id) : null);
-    } else state.reconnectGate = true;
+    } else {
+      viewInitialOnNextFrame = true;
+      state.reconnectGate = true;
+    }
     state.statusText = LIVE_STATUS_COPY.connecting;
     render();
     if (!(options && options.keepBootSplash === true)) markBootReady();
@@ -8466,6 +8583,7 @@
     var reconnecting = false;
     if (preservingState){
       // Reconnect: keep the last applied authoritative state and raise a recovery gate.
+      viewInitialOnNextFrame = true;
       state.wsReady = false;
       state.statusText = LIVE_STATUS_COPY.connecting;
       state.errorText = '';
@@ -8474,6 +8592,8 @@
       renderControls();
     } else {
       // Cold start: a fresh empty model is fine.
+      lastMergedPayload = null;
+      viewInitialOnNextFrame = false;
       state = createEmptyLiveState(tableId, getUserIdFromToken(token));
       state.reconnectGate = false;
       render();
@@ -8520,7 +8640,11 @@
       var previousAccountStack = previousAccountSeat ? resolveStack(state.currentUserId) : null;
       var wasOut = currentPlayerStatus() === 'OUT_OF_CHIPS';
       noteChristmasServerTime(snapshot && snapshot.ts);
-      mergeSnapshot(payload, frame);
+      var merged = mergeSnapshot(payload, frame);
+      if (!merged) return;
+      lastMergedPayload = payload;
+      var viewIsInitial = Boolean(frame.initial || viewInitialOnNextFrame);
+      viewInitialOnNextFrame = false;
       if (payload && Object.prototype.hasOwnProperty.call(payload, 'tournament')){
         if (state.tournament && state.tournament.tournamentId !== payload.tournament?.tournamentId) clearTournamentVoices();
         state.tournament = payload.tournament || null;
@@ -8566,6 +8690,7 @@
       else updatePaidSeat('snapshot', authoritativeSnapshot);
       maybeExecuteQueuedPreaction();
       render();
+      notifyTableViewFrame(payload, viewIsInitial);
       var currentAccountSeat = deriveCurrentSeat();
       var currentAccountStack = currentAccountSeat ? resolveStack(state.currentUserId) : null;
       if ((previousAccountSeat && previousAccountSeat.seatNo) !== (currentAccountSeat && currentAccountSeat.seatNo)
@@ -8647,6 +8772,7 @@
           state.statusText = LIVE_STATUS_COPY.live;
           state.errorText = '';
           render();
+          notifyTableViewLink('live');
           // Ordinary Leave may have been clicked before the first connection.
           if (leaveIntent && !leaveIntent.tournament && leaveIntent.phase === 'checking'
               && !state.reconnectGate && leaveIntent.attempts < 2){
@@ -8681,12 +8807,14 @@
             autoJoinAttempted = false;
             if (!isJoinOperationPending()) joinOperation.phase = 'idle';
           } else updatePaidSeat('disconnect');
+          viewInitialOnNextFrame = true;
           state.wsReady = false;
           interruptTablePhotoRead();
           state.statusText = LIVE_STATUS_COPY.connecting;
           state.reconnectGate = true;
           renderInfoPanel();
           renderControls();
+          notifyTableViewLink('reconnecting');
         } else if (status === 'command_result') {
           if (info && info.status === 'rejected') window.PokerEvents?.('poker_rejected');
           if(info && info.reason==='terms_required')document.dispatchEvent(new CustomEvent('profile:terms-required'));
@@ -8697,6 +8825,7 @@
           interruptTablePhotoRead();
           cancelSettlementAnimations();
           clearCardFx();
+          viewInitialOnNextFrame = true;
           suppressSettlementAnimationUntilAuthoritativeSnapshot = true;
           state.reconnectGate = true;
           renderInfoPanel();
@@ -8712,6 +8841,7 @@
           state.wsReady = false;
           state.statusText = LIVE_STATUS_COPY.error;
           setError(info && info.code ? info.code : t('pokerErrLiveConnectionFailed', 'Live connection failed'));
+          notifyTableViewLink('failed');
         } else if (status === 'error'){
           if (!isGuestMode) updatePaidSeat('disconnect');
           clearSupporterBadges();
@@ -8723,6 +8853,7 @@
           state.statusText = LIVE_STATUS_COPY.error;
           syncClosedTableRedirectFromSignal(info && info.code ? info.code : null);
           setError(info && info.code ? info.code : t('pokerErrLiveTableUnavailable', 'Live table unavailable'));
+          notifyTableViewLink('failed');
         } else if (status === 'closed'){
           if (info && (info.code === 1000 || info.code === 4001)) state.reconnectStartedAt = null;
           if (!isGuestMode) updatePaidSeat('disconnect');
@@ -8735,6 +8866,7 @@
           state.statusText = LIVE_STATUS_COPY.disconnected;
           renderInfoPanel();
           renderControls();
+          notifyTableViewLink('closed');
         }
       },
       onSnapshot: processSnapshotFrame,
@@ -8757,6 +8889,7 @@
         }
         syncClosedTableRedirectFromSignal(info && info.code ? info.code : null);
         setError(info && info.code ? info.code : t('pokerErrProtocol', 'Protocol error'));
+        notifyTableViewLink('failed');
       }
     });
     wsClient.start();
@@ -8987,9 +9120,71 @@
     } catch(error) { if(error.code === 'OFFLINE_STORAGE_INVALID'){window.location.replace('/poker/index.html');return;} document.getElementById('offlineError').textContent = offlineErrorText(error && error.message ? error.message : ''); }
   }
 
+  function callTableView(entry, method, arg){
+    if (!entry || !entry.active || activeTableView !== entry) return false;
+    var fn = entry.view && entry.view[method];
+    if (typeof fn !== 'function') return true;
+    try {
+      fn.call(entry.view, arg);
+      return true;
+    } catch (err){
+      klog('poker_table_view_error', { method: method, message: err && err.message ? String(err.message) : 'unknown' });
+      if (activeTableView === entry){
+        entry.active = false;
+        activeTableView = null;
+      }
+      try {
+        if (entry.view && typeof entry.view.failed === 'function') entry.view.failed(err);
+      } catch (failErr){
+        klog('poker_table_view_failed_error', { message: failErr && failErr.message ? String(failErr.message) : 'unknown' });
+      }
+      return false;
+    }
+  }
+
+  function notifyTableViewFrame(payload, isInitial){
+    var entry = activeTableView;
+    if (!entry || !entry.active) return;
+    callTableView(entry, 'frame', { payload: cloneState(payload), initial: Boolean(isInitial) });
+  }
+
+  function notifyTableViewLink(status){
+    var entry = activeTableView;
+    if (!entry || !entry.active) return;
+    callTableView(entry, 'link', status);
+  }
+
+  function attachTableView(view){
+    if (activeTableView){
+      activeTableView.active = false;
+      activeTableView = null;
+    }
+    if (!view || typeof view !== 'object') return function(){};
+    var entry = { view: view, active: true };
+    activeTableView = entry;
+    var tools = {
+      settlement: buildSettlementPresentation,
+      bestHand: evaluateTableViewBestHand,
+      seat: resolveTableViewSeat,
+      turnClock: getTableViewTurnClock,
+      theme: function(){ return resolveTableThemeId(state.tableId); },
+      t: t
+    };
+    if (callTableView(entry, 'attach', tools) && lastMergedPayload && activeTableView === entry && entry.active){
+      callTableView(entry, 'frame', { payload: cloneState(lastMergedPayload), initial: true });
+    }
+    return function detach(){
+      if (activeTableView === entry){
+        entry.active = false;
+        activeTableView = null;
+      }
+    };
+  }
+
   window.__PokerV2 = {
     _mergeSnapshot: mergeSnapshot,
-    _resolveAllInPlan: resolveAllInPlan
+    _resolveAllInPlan: resolveAllInPlan,
+    attachTableView: attachTableView
   };
 
   if (window.__RUNNING_POKER_UI_TESTS__ === true){

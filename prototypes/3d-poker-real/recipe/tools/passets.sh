@@ -1,5 +1,5 @@
 # passets.sh <man|lady> : converts one person for the page
-P=/mnt/HC_Volume_107462648/copilot-work/claude-3d-poker-real/prototypes/3d-poker-real; W=$1; O=/tmp/xmas/man/out4/${2:-$W}; RT=/mnt/HC_Volume_107462648/copilot-work/agy-3d-poker-prototype-runtime
+P=/mnt/HC_Volume_107462648/copilot-work/claude-3d-poker-real/poker/table3d; W=$1; O=/tmp/xmas/man/out4/${2:-$W}; RT=/mnt/HC_Volume_107462648/copilot-work/agy-3d-poker-prototype-runtime
 NODE_PATH=/mnt/HC_Volume_107462648/copilot-work/agy-1635-christmas-bots/node_modules node -e "
 const s=require('sharp'),fs=require('fs'),O='$O/',A='$P/assets/',W='$W';(async()=>{const g=JSON.parse(fs.readFileSync(O+'man.gltf','utf8'));for(const im of g.images){const src=decodeURIComponent(im.uri);const o=W+'_'+src.replace(/\.(jpg|png)$/,'').replace(/[^a-zA-Z0-9]/g,'_')+'.webp';const nrm=/Image_2/.test(src),m=/_mr/.test(src);await s(O+src).resize({width:m?1024:nrm?2048:4096,withoutEnlargement:true}).webp({quality:nrm?82:86}).toFile(A+o);im.uri=o;delete im.mimeType}
 fs.copyFileSync(O+'man.bin',A+W+'.bin');g.buffers[0].uri=W+'.bin';fs.writeFileSync(A+W+'.gltf',JSON.stringify(g))})()"

@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '../../..');
 const sharp = createRequire(join(root, 'package.json'))('sharp');
-mkdirSync(join(here, '../assets/rooms'), { recursive: true });
+mkdirSync(join(here, '../../../poker/table3d/assets/rooms'), { recursive: true });
 for (const id of ['royal-gold', 'neon-vegas', 'midnight-sapphire', 'crimson-velvet', 'emerald-palace']) {
-  const out = join(here, '../assets/rooms', id + '.webp');
+  const out = join(here, '../../../poker/table3d/assets/rooms', id + '.webp');
   const i = await sharp(join(root, 'poker/assets/themes', id, 'room.webp')).extract({ left: 0, top: 0, width: 1600, height: 350 }).webp({ quality: 84 }).toFile(out);
   console.log(id, i.width, i.height, i.size);
 }

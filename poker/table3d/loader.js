@@ -610,7 +610,7 @@
           leave('exception');
         }
       };
-      document.addEventListener('visibilitychange', session.onVisibilityChange);
+      document.addEventListener('visibilitychange', session.onVisibilityChange); // xp-lifecycle-allow:poker-table3d-visibility(2027-03-01)
       window.addEventListener('resize', session.onResize);
       window.addEventListener('orientationchange', session.onResize);
 

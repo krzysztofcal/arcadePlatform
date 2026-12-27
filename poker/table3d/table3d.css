@@ -1,7 +1,7 @@
 .table3d-plates { position: absolute; inset: 0; overflow: hidden; pointer-events: none; font: 600 12px/1.15 system-ui, Roboto, Arial, sans-serif; color: #f2e6d4; }
 .table3d-plate { position: absolute; left: 0; top: 0; box-sizing: border-box; min-width: 78px; max-width: 148px; padding: 5px 9px 6px; border: 1px solid rgba(255, 230, 200, .22); border-radius: 12px; background: rgba(16, 11, 8, .78); will-change: transform; }
 .table3d-plate[hidden], .table3d-plates [hidden] { display: none; }
-.table3d-plate--you { left: 50%; top: auto; bottom: 8px; transform: translateX(-50%); }
+.table3d-plate--you { left: max(14px, env(safe-area-inset-left)); top: auto; bottom: calc(var(--table3d-low, 14px) + 94px); }
 .table3d-plate__head { display: flex; align-items: center; gap: 5px; }
 .table3d-plate__name { flex: 1 1 auto; min-width: 0; overflow: hidden; font-size: 11px; color: rgba(242, 230, 212, .8); text-overflow: ellipsis; white-space: nowrap; }
 .table3d-plate__dealer { display: grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; background: #f7efdd; color: #2a1b0e; font-size: 9px; font-weight: 800; }
@@ -21,4 +21,9 @@
 .table3d-card { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; width: 28px; height: 38px; border-radius: 5px; background: linear-gradient(180deg, #faf4ea, #e9decb); color: #19130f; font-size: 13px; line-height: 1; }
 .table3d-card i { font-style: normal; font-size: 12px; }
 .table3d-card.is-red { color: #b82323; }
-.table3d-pot { position: absolute; left: 50%; top: 10px; padding: 5px 12px; border: 1px solid rgba(224, 179, 116, .4); border-radius: 999px; background: rgba(16, 11, 8, .72); color: #ffd9a0; font-size: 13px; font-variant-numeric: tabular-nums; transform: translateX(-50%); }
+.table3d-pot { position: absolute; left: 50%; top: calc(max(8px, env(safe-area-inset-top)) + 50px); padding: 5px 12px; border: 1px solid rgba(224, 179, 116, .4); border-radius: 999px; background: rgba(16, 11, 8, .72); color: #ffd9a0; font-size: 13px; font-variant-numeric: tabular-nums; transform: translateX(-50%); }
+.table3d-tools { position: absolute; right: max(10px, env(safe-area-inset-right)); top: calc(max(8px, env(safe-area-inset-top)) + 48px); display: flex; gap: 8px; }
+.table3d-button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 1px solid rgba(255, 230, 200, .24); border-radius: 12px; background: rgba(16, 11, 8, .72); color: #f2e6d4; pointer-events: auto; cursor: pointer; }
+.table3d-button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.table3d-button[aria-pressed="false"] { opacity: .5; }
+.table3d-button:focus-visible { outline: 2px solid #ffd9a0; outline-offset: 2px; }

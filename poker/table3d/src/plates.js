@@ -2,12 +2,12 @@ const el = (tag, name, text) => { const e = document.createElement(tag); e.class
 const CHAIRS = ['you', 'p1', 'p2', 'p3', 'p4', 'p5'];
 const SUIT = { S: '♠', H: '♥', D: '♦', C: '♣' };
 const TEXT = {
-  pl: { FOLD: 'Pas', CHECK: 'Czeka', CALL: 'Sprawdza', BET: 'Stawia', RAISE: 'Podbija', allIn: 'All in', blind: 'Blind', pot: 'Pula', you: 'Ty' },
-  en: { FOLD: 'Fold', CHECK: 'Check', CALL: 'Call', BET: 'Bet', RAISE: 'Raise', allIn: 'All in', blind: 'Blind', pot: 'Pot', you: 'You' }
+  pl: { FOLD: 'Pas', CHECK: 'Czeka', CALL: 'Sprawdza', BET: 'Stawia', RAISE: 'Podbija', allIn: 'All in', blind: 'Blind', pot: 'Pula', you: 'Ty', sound: 'Dźwięk', camera: 'Wróć na swoje miejsce' },
+  en: { FOLD: 'Fold', CHECK: 'Check', CALL: 'Call', BET: 'Bet', RAISE: 'Raise', allIn: 'All in', blind: 'Blind', pot: 'Pot', you: 'You', sound: 'Sound', camera: 'Back to your seat' }
 };
 
 /** Name plates over the heads: name, chips, last move, time to move, cards at the reveal. They follow the picture, not the server. */
-export function createPlates(layer, { lang = 'en' } = {}) {
+export function createPlates(layer, { lang = 'en', onSound, onCamera } = {}) {
   const words = TEXT[lang] || TEXT.en, say = new Intl.NumberFormat(lang), root = el('div', 'table3d-plates'), all = {};
   root.hidden = true;
   const pot = el('div', 'table3d-pot');
@@ -21,6 +21,20 @@ export function createPlates(layer, { lang = 'en' } = {}) {
     root.append(box);
     all[id] = { box, name, dealer, stack, act, open, hand, track, bar, user: null, seen: false, x: 0, y: 0, size: null };
   }
+  const icon = (path, label) => { const b = el('button', 'table3d-button'); b.type = 'button'; b.setAttribute('aria-label', label); b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + path + '"/></svg>'; return b; };
+  const tools = el('div', 'table3d-tools'), sound = icon('M4 9v6h4l5 4V5L8 9H4Zm12-1a5 5 0 0 1 0 8m2.5-10.5a9 9 0 0 1 0 13', words.sound), camera = icon('M4 12a8 8 0 1 0 2.5-5.8M4 4v4.5h4.5', words.camera), buttons = { sound: true };
+  try { buttons.sound = localStorage.getItem('poker:table3d:sound') !== 'off'; } catch { /* private window */ }
+  sound.setAttribute('aria-pressed', String(buttons.sound));
+  sound.addEventListener('click', () => {
+    buttons.sound = !buttons.sound;
+    sound.setAttribute('aria-pressed', String(buttons.sound));
+    try { localStorage.setItem('poker:table3d:sound', buttons.sound ? 'on' : 'off'); } catch { /* private window */ }
+    onSound?.(buttons.sound);
+  });
+  camera.hidden = true;
+  camera.addEventListener('click', () => onCamera?.());
+  tools.append(camera, sound);
+  root.append(tools);
   layer.append(root);
   const text = (e, value) => { if (e.textContent !== value) e.textContent = value; };
   const changed = (p) => { p.size = null; };
@@ -43,6 +57,8 @@ export function createPlates(layer, { lang = 'en' } = {}) {
   const fold = (id) => all[id].box.classList.add('is-folded');
 
   return {
+    buttons,
+    free(on) { camera.hidden = !on; },
     show(on) { root.hidden = !on; },
     people(at, seat) {
       for (const c of CHAIRS) {

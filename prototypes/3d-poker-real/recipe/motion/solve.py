@@ -2,7 +2,7 @@
 import json,sys,numpy as np,time
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation as Rot
-A='../../assets/hands/'
+A='../../../../poker/table3d/assets/hands/'
 D=json.load(open(A+'h_man.json'));J=np.array(D['joints']);RAD=np.pi/180
 n_=lambda v:v/np.linalg.norm(v,axis=-1,keepdims=True)
 TH=n_(np.array([.62,0,-.78]));CONV=[0,.05,-.02,-.12,-.22]

@@ -345,7 +345,7 @@ function plates() {
     if (id === 'dealer') continue;
     if (!people[id]) { hud.plate(id, 0, 0, false); placed.delete(id); continue; }
     people[id].bones.head.getWorldPosition(spot);
-    spot.y += 0.33;
+    spot.y += w > h ? -0.3 : 0.33; // in a wide picture there is no room above the heads
     spot.project(camera);
     const x = (spot.x * 0.5 + 0.5) * w, y = (0.5 - spot.y * 0.5) * h, front = spot.z < 1;
     if (director && director.shown.has(id)) {

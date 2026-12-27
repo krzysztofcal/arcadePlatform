@@ -3,6 +3,7 @@
 You and five photorealistic bots at one table, with a croupier, rendered live in the browser as the player on the chair sees them.
 Rules, legal actions, side pots, hand ranking and the bots come from the real poker engine (`ws-server/poker`), the same way as offline poker. Play chips exist only in memory: no account, no CH, no network.
 
+- Since stage 3 of `specs/1676-poker-3d-live` the scene, the people, their movements and all pictures live in `poker/table3d` (`src/`, `assets/`), because the live table uses them too. Here remain the pretend game (`table.js`, `social.js`, `visits.js`, `comfort.js`), its buttons (`hud6.js`), `main.js` and the recipes. File names below are in one of these two `src` folders.
 - `src/table.js`: game (real engine), `src/hud6.js`: buttons and name plates, `src/director.js`: turns game events into movement, `src/person.js`: skeleton, arm IK, face, `src/hand.js`: detailed hands whose fingers find the felt, chips or a card by themselves, `src/crew.js`: who sits where, `src/props.js`: bending cards and chips. `table.check.mjs` plays 2,000 hands.
 - Build: `THREE_DIR=<three package> node prototypes/3d-poker-real/build.mjs` (three.js 0.188.0, MIT).
 - `?test=6` shows the same table without a game and measures the frame rate of a phone.

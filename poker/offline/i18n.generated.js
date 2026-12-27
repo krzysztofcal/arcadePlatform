@@ -1067,6 +1067,19 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     pokerErrProtocol: { en: 'Protocol error', pl: 'Błąd protokołu' },
     pokerErrGuestSessionExpired: { en: 'Guest session expired. Start again from the lobby.', pl: 'Sesja gościa wygasła. Rozpocznij ponownie z lobby.' },
 
+    // Poker 3D view (#1676)
+    poker3dMode: { en: 'Poker 3D', pl: 'Poker 3D' },
+    poker3dBeta: { en: 'BETA', pl: 'BETA' },
+    poker3dSub: { en: 'Single Player in 3D view.', pl: 'Gra solo w widoku 3D.' },
+    poker3dPlay: { en: 'PLAY', pl: 'GRAJ' },
+    poker3dPreparing: { en: 'LOADING…', pl: 'POBIERANIE…' },
+    poker3dNormalView: { en: 'Normal view', pl: 'Zwykły widok' },
+    poker3dDownloading: { en: 'Downloading 3D table… {percent}%', pl: 'Pobieranie stołu 3D… {percent}%' },
+    poker3dPreloadFailed: { en: 'Could not download 3D table. Try again or use Normal view.', pl: 'Nie udało się pobrać stołu 3D. Spróbuj ponownie lub użyj zwykłego widoku.' },
+    pokerMenu3dView: { en: '3D view', pl: 'Widok 3D' },
+    pokerMenuNormalView: { en: 'Normal view', pl: 'Zwykły widok' },
+    poker3dUnavailableNotice: { en: '3D view is not available, showing the normal table', pl: 'Widok 3D jest niedostępny, pokazuję zwykły stół' },
+
     // Poker Offline UI & dialogs
     pokerOffTitle: { en: 'Poker Offline', pl: 'Poker Offline' },
     pokerOffPageTitle: { en: 'Poker Offline — Offline Chips', pl: 'Poker Offline — Żetony offline' },
