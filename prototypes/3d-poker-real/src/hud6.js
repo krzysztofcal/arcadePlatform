@@ -6,6 +6,7 @@ import {
   History,
   POKER_HANDS,
   PREACTION_DELAY_SECONDS,
+  ReactionHistory,
   bestFiveOf,
   bestOf,
   loadSettings,
@@ -56,18 +57,38 @@ const COPY = {
     closeAria: 'Zamknij',
     handsTitle: 'Układy pokerowe',
     historyTitle: 'Historia rozdań',
+    reactionHistoryTitle: 'Historia reakcji',
     settingsTitle: 'Ustawienia',
     historyEmpty: 'Przy tym stole nie zakończyło się jeszcze żadne rozdanie.',
+    reactionHistoryEmpty: 'Brak reakcji',
     historyAllFolded: 'Pozostali spasowali',
     historyPot: (n) => `Pula ${n}`,
     historyYours: 'Twoje',
     settingAutoNext: 'Następne rozdanie automatycznie',
     settingBubbles: 'Dymki reakcji',
+    settingReactionHistory: 'Historia reakcji',
     settingBotReactions: 'Reakcje botów',
     settingHandHint: 'Podpowiedź układu',
     settingCelebrations: 'Animacje wygranych',
     settingAutoRebuy: 'Automatyczne dokupienie, gdy zabraknie żetonów',
-    settingTheme: 'Kolor stołu',
+    devTitle: 'Dla dewelopera',
+    devTable: 'Stół',
+    devRoom: 'Tło',
+    leaveMenu: 'Opuść stół',
+    leaveConfirmTitle: 'Opuścić stół?',
+    leaveConfirmWarn: 'Karty zostaną spasowane, a żetony w puli przepadną.',
+    leaveConfirmYes: 'Opuść stół',
+    leaveConfirmStay: 'Zostań',
+    summaryTitle: 'Podsumowanie gry',
+    summaryTime: 'Czas przy stole',
+    summaryHands: 'Rozdania',
+    summaryWon: 'Wygrane',
+    summaryBiggestPot: 'Największa pula',
+    summaryBoughtIn: 'Wpisowe',
+    summaryTaken: 'Zabrane ze stołu',
+    summaryBest: 'Najlepszy układ',
+    summaryFarewell: 'Dziękujemy za grę! Do zobaczenia przy stole.',
+    summaryAgain: 'Zagraj ponownie',
     nextHandCount: (sec) => `Następne rozdanie (${sec})`,
     sittingOut: 'Poza grą',
     outOfChipsTitle: 'Skończyły się żetony',
@@ -137,18 +158,38 @@ const COPY = {
     closeAria: 'Close',
     handsTitle: 'Poker hands',
     historyTitle: 'Hand history',
+    reactionHistoryTitle: 'Reaction history',
     settingsTitle: 'Settings',
     historyEmpty: 'No finished hands yet at this table.',
+    reactionHistoryEmpty: 'No reactions yet',
     historyAllFolded: 'Everyone else folded',
     historyPot: (n) => `Pot ${n}`,
     historyYours: 'Yours',
     settingAutoNext: 'Deal the next hand automatically',
     settingBubbles: 'Reaction bubbles',
+    settingReactionHistory: 'Reaction history',
     settingBotReactions: 'Bot reactions',
     settingHandHint: 'Hand hint',
     settingCelebrations: 'Celebration animations',
     settingAutoRebuy: 'Rebuy automatically when out of chips',
-    settingTheme: 'Table colour',
+    devTitle: 'Developer',
+    devTable: 'Table',
+    devRoom: 'Background',
+    leaveMenu: 'Leave table',
+    leaveConfirmTitle: 'Leave the table?',
+    leaveConfirmWarn: 'Your cards will be folded and the chips in the pot are lost.',
+    leaveConfirmYes: 'Leave table',
+    leaveConfirmStay: 'Stay',
+    summaryTitle: 'Game summary',
+    summaryTime: 'Time at table',
+    summaryHands: 'Hands',
+    summaryWon: 'Hands won',
+    summaryBiggestPot: 'Biggest pot',
+    summaryBoughtIn: 'Bought in',
+    summaryTaken: 'Taken from table',
+    summaryBest: 'Best hand',
+    summaryFarewell: 'Thanks for playing! See you at the table.',
+    summaryAgain: 'Play again',
     nextHandCount: (sec) => `Next hand (${sec})`,
     sittingOut: 'Sitting out',
     outOfChipsTitle: 'Out of chips',
@@ -287,17 +328,23 @@ function formatHistoryTime(ms) {
   }
 }
 
-export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift, onBest, themes, onTheme } = {}) {
+function formatDuration(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  const pad = (n) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(rem)}` : `${m}:${pad(rem)}`;
+}
+
+export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift, onBest, dev, onLeave, onAgain } = {}) {
   const locale = lang === 'en' ? COPY.en : COPY.pl;
   const langKey = lang === 'en' ? 'en' : 'pl';
   const ahead = new Ahead();
   const history = new History();
+  const reactionHistory = new ReactionHistory();
   const autoNext = new AutoNext();
   let settings = loadSettings();
-  const themeList = Array.isArray(themes) ? themes.filter((t) => t && typeof t.id === 'string' && t.id) : [];
-  if (themeList.length > 0 && !themeList.some((t) => t.id === settings.theme)) {
-    settings = { ...settings, theme: themeList[0].id };
-  }
 
   const hud = el('div', 'duel-hud hud6');
   hud.setAttribute('aria-label', locale.hudAria);
@@ -335,7 +382,9 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     revealEl.append(revealCards, revealName);
     const giftsRow = el('div', 'hud6-gifts hud6-gifts--opp');
     giftsRow.hidden = true;
-    plateEl.append(head, meta, revealEl, clockSec, clockTrack, giftsRow);
+    const giftHint = el('span', 'hud6-plate__gift-hint', '🎁');
+    giftHint.setAttribute('aria-hidden', 'true');
+    plateEl.append(head, meta, revealEl, clockSec, clockTrack, giftHint, giftsRow);
 
     const bubbleEl = el('div', 'hud6-bubble hud6-bubble--opp');
     bubbleEl.hidden = true;
@@ -360,6 +409,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
       clockSec,
       clockTrack,
       clockFill,
+      giftHint,
       giftsRow,
       gifts: [],
       bubble: bubbleEl,
@@ -398,12 +448,18 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   menuPanel.setAttribute('aria-label', locale.menuAria);
   const menuHandsBtn = el('button', 'hud6-menu-item', locale.handsTitle);
   const menuHistoryBtn = el('button', 'hud6-menu-item', locale.historyTitle);
+  const menuRHistoryBtn = el('button', 'hud6-menu-item hud6-menu-item--count');
+  const menuRHistoryLabel = el('span', 'hud6-menu-item__label', locale.reactionHistoryTitle);
+  const menuRHistoryCount = el('span', 'hud6-menu-item__count', '0');
+  menuRHistoryBtn.append(menuRHistoryLabel, menuRHistoryCount);
+  menuRHistoryBtn.hidden = !settings.reactionHistory;
   const menuSettingsBtn = el('button', 'hud6-menu-item', locale.settingsTitle);
-  [menuHandsBtn, menuHistoryBtn, menuSettingsBtn].forEach((b) => {
+  const menuLeaveBtn = el('button', 'hud6-menu-item hud6-menu-item--leave', locale.leaveMenu);
+  [menuHandsBtn, menuHistoryBtn, menuRHistoryBtn, menuSettingsBtn, menuLeaveBtn].forEach((b) => {
     b.type = 'button';
     b.setAttribute('role', 'menuitem');
   });
-  menuPanel.append(menuHandsBtn, menuHistoryBtn, menuSettingsBtn);
+  menuPanel.append(menuHandsBtn, menuHistoryBtn, menuRHistoryBtn, menuSettingsBtn, menuLeaveBtn);
 
   function makeSubpanel(titleText, extraClass) {
     const panel = el('section', `hud6-subpanel ${extraClass}`);
@@ -417,7 +473,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     head.append(title, closeBtn);
     const body = el('div', 'hud6-subpanel__body');
     panel.append(head, body);
-    return { panel, closeBtn, body };
+    return { panel, title, closeBtn, body };
   }
 
   const handsSub = makeSubpanel(locale.handsTitle, 'hud6-hands-panel');
@@ -440,6 +496,11 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   const historyList = el('ol', 'hud6-history-list');
   historySub.body.append(historyEmpty, historyList);
 
+  const rhistorySub = makeSubpanel(locale.reactionHistoryTitle, 'hud6-rhistory-panel');
+  const rhistoryEmpty = el('p', 'hud6-history-empty', locale.reactionHistoryEmpty);
+  const rhistoryList = el('ol', 'hud6-rhistory-list');
+  rhistorySub.body.append(rhistoryEmpty, rhistoryList);
+
   const settingsSub = makeSubpanel(locale.settingsTitle, 'hud6-settings-panel');
   const settingsList = el('div', 'hud6-settings-list');
   function makeSettingRow(key, labelText) {
@@ -455,6 +516,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   }
   const setAutoNextRow = makeSettingRow('autoNext', locale.settingAutoNext);
   const setBubblesRow = makeSettingRow('bubbles', locale.settingBubbles);
+  const setReactionHistoryRow = makeSettingRow('reactionHistory', locale.settingReactionHistory);
   const setBotReactRow = makeSettingRow('botReactions', locale.settingBotReactions);
   const setHandHintRow = makeSettingRow('handHint', locale.settingHandHint);
   const setCelebRow = makeSettingRow('celebrations', locale.settingCelebrations);
@@ -462,31 +524,52 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   settingsList.append(
     setAutoNextRow.row,
     setBubblesRow.row,
+    setReactionHistoryRow.row,
     setBotReactRow.row,
     setHandHintRow.row,
     setCelebRow.row,
     setAutoRebuyRow.row
   );
-  const themeBtns = new Map();
-  let themeRow = null;
-  if (themeList.length > 0) {
-    themeRow = el('div', 'hud6-setting hud6-setting--theme');
-    themeRow.append(el('span', 'hud6-setting__label', locale.settingTheme));
-    const swatches = el('div', 'hud6-theme-list');
-    for (const item of themeList) {
-      const btn = el('button', 'hud6-theme-btn');
-      btn.type = 'button';
-      btn.dataset.theme = item.id;
-      btn.setAttribute('aria-label', item[langKey] || item.en || item.pl || item.id);
-      btn.setAttribute('aria-pressed', String(item.id === settings.theme));
-      const dot = el('span', 'hud6-theme-btn__dot');
-      if (item.dot) dot.style.backgroundColor = item.dot;
-      btn.append(dot);
-      swatches.append(btn);
-      themeBtns.set(item.id, btn);
-    }
-    themeRow.append(swatches);
-    settingsList.append(themeRow);
+  const hasDev = Boolean(dev && typeof dev === 'object');
+  const devTableBtns = new Map();
+  const devRoomBtns = new Map();
+  let devVisible = hasDev ? Boolean(dev.open) : false;
+  let devTaps = [];
+  let devSection = null;
+  let devIdsEl = null;
+  if (hasDev) {
+    settingsSub.title.classList.add('hud6-subpanel__title--tap');
+    devSection = el('div', 'hud6-dev');
+    devSection.hidden = !devVisible;
+    devSection.append(el('div', 'hud6-dev__title', locale.devTitle));
+    const makeDevRow = (labelText, items, kind, map) => {
+      const row = el('div', 'hud6-setting hud6-dev__row');
+      row.append(el('span', 'hud6-setting__label', labelText));
+      const listEl = el('div', 'hud6-dev__list');
+      for (const item of (Array.isArray(items) ? items : [])) {
+        if (!item || typeof item.id !== 'string' || !item.id) continue;
+        const btn = el('button', 'hud6-dev__btn');
+        btn.type = 'button';
+        btn.dataset.devKind = kind;
+        btn.dataset.devId = item.id;
+        btn.setAttribute('aria-label', item[langKey] || item.en || item.pl || item.id);
+        btn.setAttribute('aria-pressed', 'false');
+        const dot = el('span', 'hud6-dev__dot');
+        if (item.dot) dot.style.backgroundColor = item.dot;
+        btn.append(dot);
+        listEl.append(btn);
+        map.set(item.id, btn);
+      }
+      row.append(listEl);
+      return row;
+    };
+    devSection.append(
+      makeDevRow(locale.devTable, dev.tables, 'table', devTableBtns),
+      makeDevRow(locale.devRoom, dev.rooms, 'room', devRoomBtns)
+    );
+    devIdsEl = el('div', 'hud6-dev__ids');
+    devSection.append(devIdsEl);
+    settingsList.append(devSection);
   }
   settingsSub.body.append(settingsList);
 
@@ -691,6 +774,72 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   rebuyActions.append(rebuyPanelBuyBtn, rebuyPanelWatchBtn);
   rebuyPanel.append(rebuyTitle, rebuyCopy, rebuyActions);
 
+  const quickGiftPanel = el('div', 'hud6-quick-gift');
+  quickGiftPanel.hidden = true;
+  quickGiftPanel.setAttribute('role', 'group');
+  const quickGiftHead = el('div', 'hud6-quick-gift__head');
+  const quickGiftGrid = el('div', 'hud6-quick-gift__grid');
+  const quickGiftBtns = new Map();
+  for (const [key, item] of Object.entries(GIFTS)) {
+    const qBtn = el('button', 'hud6-quick-gift__item');
+    qBtn.type = 'button';
+    qBtn.dataset.gift = key;
+    qBtn.append(
+      el('span', 'hud6-quick-gift__emoji', item.emoji),
+      el('span', 'hud6-quick-gift__name', item[langKey]),
+      el('span', 'hud6-quick-gift__price', `${item.price} CH`)
+    );
+    quickGiftGrid.append(qBtn);
+    quickGiftBtns.set(key, qBtn);
+  }
+  quickGiftPanel.append(quickGiftHead, quickGiftGrid);
+
+  const leavePanel = el('section', 'hud6-leave-panel');
+  leavePanel.hidden = true;
+  leavePanel.setAttribute('aria-label', locale.leaveConfirmTitle);
+  const leaveTitle = el('h2', 'hud6-leave-panel__title', locale.leaveConfirmTitle);
+  const leaveWarn = el('p', 'hud6-leave-panel__warn', locale.leaveConfirmWarn);
+  leaveWarn.hidden = true;
+  const leaveActions = el('div', 'hud6-leave-panel__actions');
+  const leaveConfirmBtn = el('button', 'duel-btn hud6-leave-panel__yes', locale.leaveConfirmYes);
+  leaveConfirmBtn.type = 'button';
+  const leaveStayBtn = el('button', 'duel-btn duel-btn--next hud6-leave-panel__stay', locale.leaveConfirmStay);
+  leaveStayBtn.type = 'button';
+  leaveActions.append(leaveConfirmBtn, leaveStayBtn);
+  leavePanel.append(leaveTitle, leaveWarn, leaveActions);
+
+  const summaryPanel = el('section', 'hud6-summary-panel');
+  summaryPanel.hidden = true;
+  summaryPanel.setAttribute('aria-label', locale.summaryTitle);
+  const summaryTitle = el('h2', 'hud6-summary-panel__title', locale.summaryTitle);
+  const summaryNet = el('div', 'hud6-summary-net', '0');
+  const summaryStats = el('dl', 'hud6-summary-stats');
+  const makeStatRow = (labelText) => {
+    const row = el('div', 'hud6-summary-stat');
+    const dt = el('dt', 'hud6-summary-stat__label', labelText);
+    const dd = el('dd', 'hud6-summary-stat__value', '0');
+    row.append(dt, dd);
+    summaryStats.append(row);
+    return dd;
+  };
+  const summaryTimeVal = makeStatRow(locale.summaryTime);
+  const summaryHandsVal = makeStatRow(locale.summaryHands);
+  const summaryWonVal = makeStatRow(locale.summaryWon);
+  const summaryBiggestVal = makeStatRow(locale.summaryBiggestPot);
+  const summaryBoughtVal = makeStatRow(locale.summaryBoughtIn);
+  const summaryTakenVal = makeStatRow(locale.summaryTaken);
+  const summaryBestWrap = el('div', 'hud6-summary-best');
+  const summaryBestHead = el('div', 'hud6-summary-best__head');
+  summaryBestHead.append(el('span', 'hud6-summary-best__label', locale.summaryBest));
+  const summaryBestName = el('strong', 'hud6-summary-best__name', '—');
+  summaryBestHead.append(summaryBestName);
+  const summaryBestCards = el('div', 'hud6-summary-best__cards');
+  summaryBestWrap.append(summaryBestHead, summaryBestCards);
+  const summaryFarewell = el('p', 'hud6-summary-farewell', locale.summaryFarewell);
+  const summaryAgainBtn = el('button', 'duel-btn duel-btn--next hud6-summary-again', locale.summaryAgain);
+  summaryAgainBtn.type = 'button';
+  summaryPanel.append(summaryTitle, summaryNet, summaryStats, summaryBestWrap, summaryFarewell, summaryAgainBtn);
+
   const celebEl = el('div', 'hud6-celeb');
   celebEl.hidden = true;
   celebEl.setAttribute('aria-hidden', 'true');
@@ -698,7 +847,21 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   controls.append(sizingRow, ownClockWrap, aheadRow, actionsRow, watchActionsRow, nextBtn);
   bottomGrid.append(selfArea, controls);
   bottomDock.append(message, bottomGrid);
-  hud.append(platesLayer, celebEl, topBar, menuPanel, handsSub.panel, historySub.panel, settingsSub.panel, rebuyPanel, bottomDock);
+  hud.append(
+    platesLayer,
+    celebEl,
+    topBar,
+    menuPanel,
+    handsSub.panel,
+    historySub.panel,
+    rhistorySub.panel,
+    settingsSub.panel,
+    quickGiftPanel,
+    leavePanel,
+    rebuyPanel,
+    bottomDock,
+    summaryPanel
+  );
   root.append(hud);
 
   const state = {
@@ -728,6 +891,9 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   let selfSizeW = 0;
   let selfSizeH = 0;
   let selfSizeDirty = true;
+  let quitted = false;
+  let leavingInFlight = false;
+  let destroyed = false;
 
   function emitOnBest(cards) {
     const clean = Array.isArray(cards) ? cards : [];
@@ -762,6 +928,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
       entry.revealName.textContent = '';
       entry.sizeDirty = true;
     }
+    entry.giftHint.hidden = !entry.seated;
   }
 
   function applyReveal(who, cards, best) {
@@ -794,6 +961,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     entry.revealName.textContent = label;
     entry.revealName.hidden = !label;
     entry.revealEl.hidden = false;
+    entry.giftHint.hidden = true;
     entry.sizeDirty = true;
     if (entry.bubbleActive) positionOpponentBubble(entry);
   }
@@ -1184,6 +1352,11 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   let selectedTarget = null;
   let lastRecipient = null;
   let selectedGift = null;
+  let quickGiftTarget = null;
+  let quickGiftAnchor = null;
+  let quickPickerW = 0;
+  let quickPickerH = 0;
+  let quickSafeBottom = 0;
 
   function getClockTarget(who) {
     if (who === 'you') {
@@ -1296,13 +1469,119 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     if (!entry.seated) {
       entry.visible = false;
       entry.plate.hidden = true;
+      entry.giftHint.hidden = true;
       clearOpponentReveal(entry);
       clearSeatGifts(id);
       clearSeatBubble(id);
+      if (quickGiftTarget === id) closeQuickGift();
       if (clockUi.who === id) clearClock();
       if (selectedTarget === id) selectedTarget = null;
       if (lastRecipient === id) lastRecipient = null;
+    } else if (!entry.revealEl.hidden) {
+      entry.giftHint.hidden = true;
+    } else {
+      entry.giftHint.hidden = false;
     }
+  }
+
+  function syncQuickGift() {
+    if (!quickGiftTarget || !opponentMap.get(quickGiftTarget)?.seated) {
+      closeQuickGift();
+      return;
+    }
+    const inCooldown = giftCooldownUntil > Date.now();
+    for (const [key, btn] of quickGiftBtns.entries()) {
+      const affordable = purseAmount >= GIFTS[key].price;
+      btn.disabled = inCooldown || !affordable;
+    }
+  }
+
+  function measureQuickGiftBounds() {
+    const vw = root.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 360) || 360;
+    const vh = root.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 800) || 800;
+    const margin = 8;
+    quickPickerW = quickGiftPanel.offsetWidth || 244;
+    quickPickerH = quickGiftPanel.offsetHeight || 160;
+    let safeBottom = vh - margin;
+    for (const row of [actionsRow, aheadRow, sizingRow, nextBtn, watchActionsRow]) {
+      if (row.hidden) continue;
+      const rect = row.getBoundingClientRect();
+      if (rect && rect.height > 0 && rect.top - 8 < safeBottom) {
+        safeBottom = rect.top - 8;
+      }
+    }
+    if (safeBottom < margin + quickPickerH) {
+      safeBottom = Math.max(margin + quickPickerH, vh - margin);
+    }
+    quickSafeBottom = safeBottom;
+    return { vw, vh, margin };
+  }
+
+  function positionQuickGiftPicker(entry, remeasure = false) {
+    if (!entry || !entry.seated || !entry.visible || quickGiftPanel.hidden) return;
+    const vw = root.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 360) || 360;
+    const vh = root.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 800) || 800;
+    const margin = 8;
+    if (remeasure || !quickPickerW || !quickPickerH || !quickSafeBottom) {
+      measureQuickGiftBounds();
+    }
+    const pw = entry.sizeW || 96;
+    const ph = entry.sizeH || 48;
+    const bw = quickPickerW;
+    const bh = quickPickerH;
+    const safeBottom = Math.min(vh - margin, quickSafeBottom || (vh - margin));
+    const maxTop = Math.max(margin, safeBottom - bh);
+    const maxLeft = Math.max(margin, vw - margin - bw);
+    const pLeft = entry.x - pw / 2;
+    const pRight = entry.x + pw / 2;
+    const pTop = entry.y - ph / 2;
+    const pBottom = entry.y + ph / 2;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+    let left;
+    let top;
+    if (pRight + 8 + bw <= vw - margin) {
+      left = pRight + 8;
+      top = clamp(pTop, margin, maxTop);
+    } else if (pLeft - bw - 8 >= margin) {
+      left = pLeft - bw - 8;
+      top = clamp(pTop, margin, maxTop);
+    } else if (pBottom + 8 + bh <= safeBottom) {
+      left = clamp(entry.x - bw / 2, margin, maxLeft);
+      top = pBottom + 8;
+    } else if (pTop - bh - 8 >= margin) {
+      left = clamp(entry.x - bw / 2, margin, maxLeft);
+      top = Math.min(maxTop, pTop - bh - 8);
+    } else {
+      left = clamp(entry.x - bw / 2, margin, maxLeft);
+      top = clamp(pBottom + 8, margin, maxTop);
+    }
+    quickGiftPanel.style.left = `${Math.round(left)}px`;
+    quickGiftPanel.style.top = `${Math.round(top)}px`;
+  }
+
+  function closeQuickGift() {
+    if (!quickGiftTarget && quickGiftPanel.hidden) return;
+    quickGiftTarget = null;
+    quickGiftAnchor = null;
+    quickGiftPanel.hidden = true;
+  }
+
+  function openQuickGift(seatId) {
+    const entry = opponentMap.get(seatId);
+    if (!entry || !entry.seated || !entry.visible || quitted) return;
+    closePanel();
+    closeGiftPanel();
+    closeMenuSurfaces();
+    quickGiftTarget = seatId;
+    lastRecipient = seatId;
+    const heading = locale.giftFor(entry.name);
+    quickGiftHead.textContent = heading;
+    quickGiftPanel.setAttribute('aria-label', heading);
+    quickGiftPanel.hidden = false;
+    syncQuickGift();
+    quickGiftAnchor = { x: entry.x, y: entry.y };
+    positionQuickGiftPicker(entry, true);
   }
 
   function syncGiftShop() {
@@ -1377,24 +1656,119 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     }
   }
 
+  function syncReactionHistoryCount() {
+    const count = reactionHistory.entries.length;
+    menuRHistoryCount.textContent = String(count);
+  }
+
+  function renderReactionHistory() {
+    const items = reactionHistory.entries;
+    rhistoryList.replaceChildren();
+    rhistoryEmpty.hidden = items.length > 0;
+    for (const entry of items) {
+      const def = REACTIONS[entry.key];
+      if (!def) continue;
+      const li = el('li', 'hud6-rhistory-item');
+      const author = el('span', 'hud6-rhistory-item__who', entry.who === 'you' ? locale.you : entry.name);
+      const body = el('span', 'hud6-rhistory-item__text', `${def.emoji} ${def[langKey]}`);
+      const timeStr = formatHistoryTime(entry.time);
+      const timeEl = el('span', 'hud6-rhistory-item__time', timeStr);
+      li.append(author, body, timeEl);
+      rhistoryList.append(li);
+    }
+  }
+
+  function syncDevSection() {
+    if (!hasDev || !devSection) return;
+    devSection.hidden = !devVisible;
+    const cur = typeof dev.now === 'function' ? (dev.now() || {}) : {};
+    for (const [id, btn] of devTableBtns.entries()) {
+      btn.setAttribute('aria-pressed', String(id === cur.table));
+    }
+    for (const [id, btn] of devRoomBtns.entries()) {
+      btn.setAttribute('aria-pressed', String(id === cur.room));
+    }
+    if (devIdsEl) {
+      devIdsEl.textContent = [cur.table || '', cur.room || ''].filter(Boolean).join(' · ');
+    }
+  }
+
+  function hasLiveCardsInHand() {
+    return !state.ended && !state.selfFolded && !state.selfSittingOut && state.hole.length === 2;
+  }
+
+  function syncLeaveConfirm() {
+    if (leavePanel.hidden) return;
+    leaveWarn.hidden = !hasLiveCardsInHand();
+  }
+
+  function showSummary(summary) {
+    const net = Math.round(Number(summary?.net ?? 0));
+    const netText = net > 0 ? `+${net}` : net < 0 ? `−${Math.abs(net)}` : '0';
+    summaryNet.textContent = netText;
+    summaryNet.className = net > 0
+      ? 'hud6-summary-net is-pos'
+      : net < 0
+        ? 'hud6-summary-net is-neg'
+        : 'hud6-summary-net is-zero';
+    summaryTimeVal.textContent = formatDuration(summary?.seconds ?? 0);
+    summaryHandsVal.textContent = String(summary?.hands ?? 0);
+    summaryWonVal.textContent = String(summary?.won ?? 0);
+    summaryBiggestVal.textContent = String(summary?.biggestPot ?? 0);
+    summaryBoughtVal.textContent = String(summary?.boughtIn ?? 0);
+    summaryTakenVal.textContent = String(summary?.stack ?? 0);
+
+    const best = summary?.best && summary.best.name ? summary.best : null;
+    if (best && Array.isArray(best.cards) && best.cards.length === 5) {
+      summaryBestName.textContent = translateHand(best.name);
+      const makingSet = makingCardsFromBest(best);
+      const nodes = best.cards.map((code) => {
+        const norm = normalizeCardCode(code);
+        return makeSmallCardNode(norm, 'hud6-best-card', {
+          isBest: makingSet.has(norm),
+          isKicker: !makingSet.has(norm)
+        });
+      });
+      summaryBestCards.replaceChildren(...nodes);
+      summaryBestCards.hidden = false;
+    } else {
+      summaryBestName.textContent = '—';
+      summaryBestCards.replaceChildren();
+      summaryBestCards.hidden = true;
+    }
+    summaryPanel.hidden = false;
+  }
+
   function closeMenuSurfaces() {
     if (activeMenuSurface === null) return;
     activeMenuSurface = null;
     menuPanel.hidden = true;
     handsSub.panel.hidden = true;
     historySub.panel.hidden = true;
+    rhistorySub.panel.hidden = true;
     settingsSub.panel.hidden = true;
+    leavePanel.hidden = true;
     menuBtn.setAttribute('aria-expanded', 'false');
   }
 
   function openMenuSurface(surface) {
     closePanel();
     closeGiftPanel();
+    closeQuickGift();
+    if (surface === 'menu') syncReactionHistoryCount();
     menuPanel.hidden = surface !== 'menu';
     handsSub.panel.hidden = surface !== 'hands';
     historySub.panel.hidden = surface !== 'history';
+    rhistorySub.panel.hidden = surface !== 'reactionHistory';
     settingsSub.panel.hidden = surface !== 'settings';
+    leavePanel.hidden = surface !== 'leave';
     if (surface === 'history') renderHistory();
+    if (surface === 'reactionHistory') {
+      renderReactionHistory();
+      rhistorySub.body.scrollTop = rhistorySub.body.scrollHeight;
+    }
+    if (surface === 'settings') syncDevSection();
+    if (surface === 'leave') syncLeaveConfirm();
     activeMenuSurface = surface;
     menuBtn.setAttribute('aria-expanded', 'true');
   }
@@ -1415,6 +1789,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
 
   function openGiftPanel(recipientId = null) {
     closePanel();
+    closeQuickGift();
     closeMenuSurfaces();
     selectedGift = null;
     if (recipientId && opponentMap.get(recipientId)?.seated) {
@@ -1470,6 +1845,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
       giftCd.hidden = true;
       giftCd.textContent = '';
       if (giftPanelOpen) syncGiftShop();
+      if (quickGiftTarget) syncQuickGift();
       return;
     }
     const sec = String(Math.ceil(leftMs / 1000));
@@ -1487,11 +1863,12 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   }
 
   function handleReactToggle() {
-    if (reactBtn.disabled) return;
+    if (reactBtn.disabled || quitted) return;
     if (panelOpen) {
       closePanel();
     } else {
       closeGiftPanel();
+      closeQuickGift();
       closeMenuSurfaces();
       panelOpen = true;
       reactPanel.hidden = false;
@@ -1500,6 +1877,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   }
 
   function handleMenuToggle() {
+    if (quitted) return;
     if (activeMenuSurface !== null) {
       closeMenuSurfaces();
     } else {
@@ -1509,11 +1887,40 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
 
   const onMenuHands = () => openMenuSurface('hands');
   const onMenuHistory = () => openMenuSurface('history');
+  const onMenuRHistory = () => openMenuSurface('reactionHistory');
   const onMenuSettings = () => openMenuSurface('settings');
+  const onMenuLeave = () => openMenuSurface('leave');
   const onSubClose = () => {
     closeMenuSurfaces();
     menuBtn.focus();
   };
+
+  function handleSettingsTitleClick() {
+    if (!hasDev) return;
+    const nowTs = Date.now();
+    devTaps = devTaps.filter((t) => nowTs - t <= 3000);
+    devTaps.push(nowTs);
+    if (devTaps.length >= 5) {
+      devTaps = [];
+      devVisible = !devVisible;
+      syncDevSection();
+    }
+  }
+
+  function handleDevClick(e) {
+    if (!hasDev) return;
+    const btn = e.target.closest('[data-dev-kind][data-dev-id]');
+    if (!btn) return;
+    const kind = btn.dataset.devKind;
+    const id = btn.dataset.devId;
+    const cur = typeof dev.now === 'function' ? (dev.now() || {}) : {};
+    if (kind === 'table') {
+      dev.set?.({ table: id, room: cur.room });
+    } else if (kind === 'room') {
+      dev.set?.({ table: cur.table, room: id });
+    }
+    syncDevSection();
+  }
 
   function handleSettingChange(e) {
     const key = e.target?.dataset?.setting;
@@ -1522,6 +1929,13 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     if (key === 'bubbles' && !settings.bubbles) {
       clearSeatBubble('you');
       for (const id of OPPONENTS) clearSeatBubble(id);
+    }
+    if (key === 'reactionHistory') {
+      menuRHistoryBtn.hidden = !settings.reactionHistory;
+      syncReactionHistoryCount();
+      if (!settings.reactionHistory && activeMenuSurface === 'reactionHistory') {
+        closeMenuSurfaces();
+      }
     }
     if (key === 'handHint') {
       updateBestLabel();
@@ -1540,20 +1954,70 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     }
   }
 
-  function handleThemeClick(e) {
-    const btn = e.target.closest('[data-theme]');
-    if (!btn) return;
-    const nextTheme = btn.dataset.theme;
-    if (!nextTheme || nextTheme === settings.theme) return;
-    settings = saveSettings({ ...settings, theme: nextTheme });
-    for (const [id, tBtn] of themeBtns.entries()) {
-      tBtn.setAttribute('aria-pressed', String(id === nextTheme));
+  function handleLeaveStay() {
+    if (leavingInFlight) return;
+    closeMenuSurfaces();
+    menuBtn.focus();
+  }
+
+  async function handleLeaveConfirm() {
+    if (leavingInFlight || quitted) return;
+    leavingInFlight = true;
+    quitted = true;
+    leaveConfirmBtn.disabled = true;
+    leaveStayBtn.disabled = true;
+    autoNext.stop();
+    clearPendingPreaction();
+    clearCelebration();
+    clearClock();
+    if (cooldownTimer) {
+      clearInterval(cooldownTimer);
+      cooldownTimer = null;
     }
-    if (typeof onTheme === 'function') onTheme(nextTheme);
+    if (giftCooldownTimer) {
+      clearInterval(giftCooldownTimer);
+      giftCooldownTimer = null;
+    }
+    for (const t of bubbleTimers.values()) clearTimeout(t);
+    bubbleTimers.clear();
+    closeMenuSurfaces();
+    closePanel();
+    closeGiftPanel();
+    closeQuickGift();
+    platesLayer.hidden = true;
+    topBar.hidden = true;
+    bottomDock.hidden = true;
+    selfArea.hidden = true;
+    controls.hidden = true;
+    message.hidden = true;
+    menuBtn.hidden = true;
+    rebuyPanel.hidden = true;
+    celebEl.hidden = true;
+    try {
+      const summary = typeof onLeave === 'function' ? await onLeave() : null;
+      if (!destroyed) {
+        showSummary(summary || {
+          seconds: 0,
+          hands: 0,
+          won: 0,
+          boughtIn: 500,
+          stack: 0,
+          net: -500,
+          biggestPot: 0,
+          best: null
+        });
+      }
+    } finally {
+      leavingInFlight = false;
+    }
+  }
+
+  function handleSummaryAgain() {
+    if (typeof onAgain === 'function') onAgain();
   }
 
   function handleGiftToggle() {
-    if (giftBtn.disabled) return;
+    if (giftBtn.disabled || quitted) return;
     if (giftPanelOpen) {
       closeGiftPanel();
     } else {
@@ -1598,20 +2062,48 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     if (typeof onGift === 'function') onGift(to, key);
   }
 
+  function handleQuickGiftClick(e) {
+    const btn = e.target.closest('[data-gift]');
+    if (!btn || btn.disabled) return;
+    const key = btn.dataset.gift;
+    const to = quickGiftTarget;
+    if (!to || !opponentMap.get(to)?.seated) {
+      closeQuickGift();
+      return;
+    }
+    if (purseAmount < GIFTS[key]?.price || giftCooldownUntil > Date.now()) return;
+    lastRecipient = to;
+    closeQuickGift();
+    startGiftCooldown();
+    if (typeof onGift === 'function') onGift(to, key);
+  }
+
   function handlePlateClick(e) {
+    if (quitted) return;
     const plate = e.target.closest('.hud6-plate[data-seat]');
-    if (!plate || giftBtn.disabled) return;
-    if (!opponentMap.get(plate.dataset.seat)?.seated) return;
-    openGiftPanel(plate.dataset.seat);
+    if (!plate) return;
+    const seatId = plate.dataset.seat;
+    if (!opponentMap.get(seatId)?.seated) return;
+    if (quickGiftTarget === seatId) {
+      closeQuickGift();
+    } else {
+      openQuickGift(seatId);
+    }
   }
 
   function handlePlateKeydown(e) {
+    if (quitted) return;
     if (e.key !== 'Enter' && e.key !== ' ') return;
     const plate = e.target.closest('.hud6-plate[data-seat]');
-    if (!plate || giftBtn.disabled) return;
-    if (!opponentMap.get(plate.dataset.seat)?.seated) return;
+    if (!plate) return;
+    const seatId = plate.dataset.seat;
+    if (!opponentMap.get(seatId)?.seated) return;
     e.preventDefault();
-    openGiftPanel(plate.dataset.seat);
+    if (quickGiftTarget === seatId) {
+      closeQuickGift();
+    } else {
+      openQuickGift(seatId);
+    }
   }
 
   function handleDocKeydown(e) {
@@ -1625,6 +2117,11 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     } else if (giftPanelOpen) {
       closeGiftPanel();
       giftBtn.focus();
+    } else if (quickGiftTarget) {
+      const seat = quickGiftTarget;
+      closeQuickGift();
+      const entry = opponentMap.get(seat);
+      if (entry?.seated && entry.visible) entry.plate.focus();
     }
   }
 
@@ -1633,27 +2130,39 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
       const insideMenu = menuPanel.contains(e.target)
         || handsSub.panel.contains(e.target)
         || historySub.panel.contains(e.target)
+        || rhistorySub.panel.contains(e.target)
         || settingsSub.panel.contains(e.target)
+        || leavePanel.contains(e.target)
         || menuBtn.contains(e.target);
       if (!insideMenu) closeMenuSurfaces();
     }
     if (panelOpen && !reactPanel.contains(e.target) && !reactBtn.contains(e.target)) {
       closePanel();
     }
-    if (giftPanelOpen && !giftPanel.contains(e.target) && !giftBtn.contains(e.target) && !e.target.closest('.hud6-plate[data-seat]')) {
+    if (giftPanelOpen && !giftPanel.contains(e.target) && !giftBtn.contains(e.target)) {
       closeGiftPanel();
+    }
+    if (quickGiftTarget && !quickGiftPanel.contains(e.target) && !e.target.closest('.hud6-plate[data-seat]')) {
+      closeQuickGift();
     }
   }
 
   menuBtn.addEventListener('click', handleMenuToggle);
   menuHandsBtn.addEventListener('click', onMenuHands);
   menuHistoryBtn.addEventListener('click', onMenuHistory);
+  menuRHistoryBtn.addEventListener('click', onMenuRHistory);
   menuSettingsBtn.addEventListener('click', onMenuSettings);
+  menuLeaveBtn.addEventListener('click', onMenuLeave);
   handsSub.closeBtn.addEventListener('click', onSubClose);
   historySub.closeBtn.addEventListener('click', onSubClose);
+  rhistorySub.closeBtn.addEventListener('click', onSubClose);
   settingsSub.closeBtn.addEventListener('click', onSubClose);
+  settingsSub.title.addEventListener('click', handleSettingsTitleClick);
+  if (devSection) devSection.addEventListener('click', handleDevClick);
+  leaveConfirmBtn.addEventListener('click', handleLeaveConfirm);
+  leaveStayBtn.addEventListener('click', handleLeaveStay);
+  summaryAgainBtn.addEventListener('click', handleSummaryAgain);
   settingsList.addEventListener('change', handleSettingChange);
-  if (themeRow) themeRow.addEventListener('click', handleThemeClick);
   aheadRow.addEventListener('click', handleAheadClick);
   cardsBtn.addEventListener('click', handlePeek);
   nextBtn.addEventListener('click', handleNext);
@@ -1673,6 +2182,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   reactPanel.addEventListener('click', handlePanelClick);
   giftPanel.addEventListener('click', handleGiftPanelClick);
   giftSendBtn.addEventListener('click', handleGiftSend);
+  quickGiftPanel.addEventListener('click', handleQuickGiftClick);
   platesLayer.addEventListener('click', handlePlateClick);
   platesLayer.addEventListener('keydown', handlePlateKeydown);
   document.addEventListener('keydown', handleDocKeydown);
@@ -1680,12 +2190,10 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
 
   renderStacksAndBets();
   renderControls();
-  if (themeList.length > 0 && typeof onTheme === 'function') {
-    onTheme(settings.theme);
-  }
 
   return {
     plate(id, x, y, visible) {
+      if (quitted) return;
       const entry = opponentMap.get(id);
       if (!entry) return;
       const show = entry.seated && Boolean(visible) && Number.isFinite(x) && Number.isFinite(y);
@@ -1697,6 +2205,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
       }
       if (!show) {
         if (visChanged && entry.bubbleActive) entry.bubble.hidden = true;
+        if (quickGiftTarget === id) closeQuickGift();
         return;
       }
       const nx = Math.round(x);
@@ -1709,6 +2218,14 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
       }
       if (entry.bubbleActive && (moved || visChanged)) {
         positionOpponentBubble(entry);
+      }
+      if (quickGiftTarget === id && quickGiftAnchor) {
+        const dx = nx - quickGiftAnchor.x;
+        const dy = ny - quickGiftAnchor.y;
+        if (dx * dx + dy * dy > 1600) {
+          quickGiftAnchor = { x: nx, y: ny };
+          positionQuickGiftPicker(entry, true);
+        }
       }
     },
 
@@ -1734,12 +2251,13 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     },
 
     reveal(who, cards, best = null) {
+      if (quitted) return;
       applyReveal(who, cards, best);
     },
 
     celebrate(selection) {
       clearCelebration();
-      if (!selection || !selection.kind || !settings.celebrations || prefersReducedMotion()) return false;
+      if (quitted || !selection || !selection.kind || !settings.celebrations || prefersReducedMotion()) return false;
       const isOwn = selection.who === 'you';
       let anchorEntry = null;
       if (!isOwn) {
@@ -1839,7 +2357,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     },
 
     handle(event, aheadLegal) {
-      if (!event || typeof event !== 'object') return;
+      if (quitted || !event || typeof event !== 'object') return;
       history.on(event);
       let cancelledPreaction = false;
       switch (event.type) {
@@ -2155,14 +2673,17 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
           break;
         }
       }
+      syncLeaveConfirm();
     },
 
     setBusy(flag) {
+      if (quitted) return;
       state.busy = Boolean(flag);
       renderControls();
     },
 
     setClock(clockState) {
+      if (quitted) return;
       if (!clockState || !clockState.who) {
         clearClock();
         return;
@@ -2223,9 +2744,26 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     },
 
     showReaction(who, key) {
-      if (!settings.bubbles) return;
+      if (quitted) return;
       const item = REACTIONS[key];
       if (!item) return;
+      const entry = who === 'you' ? null : opponentMap.get(who);
+      if (who !== 'you' && (!entry || !entry.seated)) return;
+
+      if (settings.reactionHistory) {
+        reactionHistory.add({
+          who,
+          name: who === 'you' ? locale.you : entry.name,
+          key
+        });
+        if (activeMenuSurface === 'menu') syncReactionHistoryCount();
+        if (activeMenuSurface === 'reactionHistory') {
+          renderReactionHistory();
+          rhistorySub.body.scrollTop = rhistorySub.body.scrollHeight;
+        }
+      }
+
+      if (!settings.bubbles) return;
       const text = item[langKey];
       const prevTimer = bubbleTimers.get(who);
       if (prevTimer) clearTimeout(prevTimer);
@@ -2241,8 +2779,6 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
         return;
       }
 
-      const entry = opponentMap.get(who);
-      if (!entry || !entry.seated) return;
       entry.bubbleEmoji.textContent = item.emoji;
       entry.bubbleText.textContent = text;
       entry.bubbleActive = true;
@@ -2255,6 +2791,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     },
 
     timedOut(kind) {
+      if (quitted) return;
       const raw = typeof kind === 'string' ? kind : kind?.type;
       const label = String(raw || '').toUpperCase() === 'CHECK' ? 'Check' : 'Fold';
       setMessage(locale.timedOut(label));
@@ -2264,9 +2801,11 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
       const n = Number(amount);
       purseAmount = Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
       syncGiftShop();
+      if (quickGiftTarget) syncQuickGift();
     },
 
     showGift(from, to, key) {
+      if (quitted) return;
       const gift = GIFTS[key];
       if (!gift) return;
       if (to !== 'you' && !opponentMap.get(to)?.seated) return;
@@ -2298,6 +2837,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     },
 
     tick(dt) {
+      if (quitted) return;
       const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
       if (pendingPreaction) {
         if (!state.yourTurn || state.ended || state.busy) {
@@ -2316,7 +2856,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
       if (state.ended && !state.outOfChipsOpen) {
         const res = autoNext.tick(step, {
           enabled: settings.autoNext,
-          paused: activeMenuSurface !== null || panelOpen || giftPanelOpen || state.busy
+          paused: activeMenuSurface !== null || panelOpen || giftPanelOpen || quickGiftTarget !== null || state.busy
         });
         syncNextButtonLabel();
         if (res.trigger) handleNext();
@@ -2328,11 +2868,15 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     },
 
     isPanelOpen() {
-      return activeMenuSurface !== null || panelOpen || giftPanelOpen;
+      return activeMenuSurface !== null || panelOpen || giftPanelOpen || quickGiftTarget !== null;
     },
 
     history() {
       return history.entries;
+    },
+
+    reactionHistory() {
+      return reactionHistory.entries;
     },
 
     ahead() {
@@ -2340,15 +2884,23 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     },
 
     destroy() {
+      destroyed = true;
       menuBtn.removeEventListener('click', handleMenuToggle);
       menuHandsBtn.removeEventListener('click', onMenuHands);
       menuHistoryBtn.removeEventListener('click', onMenuHistory);
+      menuRHistoryBtn.removeEventListener('click', onMenuRHistory);
       menuSettingsBtn.removeEventListener('click', onMenuSettings);
+      menuLeaveBtn.removeEventListener('click', onMenuLeave);
       handsSub.closeBtn.removeEventListener('click', onSubClose);
       historySub.closeBtn.removeEventListener('click', onSubClose);
+      rhistorySub.closeBtn.removeEventListener('click', onSubClose);
       settingsSub.closeBtn.removeEventListener('click', onSubClose);
+      settingsSub.title.removeEventListener('click', handleSettingsTitleClick);
+      if (devSection) devSection.removeEventListener('click', handleDevClick);
+      leaveConfirmBtn.removeEventListener('click', handleLeaveConfirm);
+      leaveStayBtn.removeEventListener('click', handleLeaveStay);
+      summaryAgainBtn.removeEventListener('click', handleSummaryAgain);
       settingsList.removeEventListener('change', handleSettingChange);
-      if (themeRow) themeRow.removeEventListener('click', handleThemeClick);
       aheadRow.removeEventListener('click', handleAheadClick);
       cardsBtn.removeEventListener('click', handlePeek);
       nextBtn.removeEventListener('click', handleNext);
@@ -2368,6 +2920,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
       reactPanel.removeEventListener('click', handlePanelClick);
       giftPanel.removeEventListener('click', handleGiftPanelClick);
       giftSendBtn.removeEventListener('click', handleGiftSend);
+      quickGiftPanel.removeEventListener('click', handleQuickGiftClick);
       platesLayer.removeEventListener('click', handlePlateClick);
       platesLayer.removeEventListener('keydown', handlePlateKeydown);
       document.removeEventListener('keydown', handleDocKeydown);

@@ -215,8 +215,14 @@ export function createTable({
   let state = null;
   let busy = false;
   let youSittingOut = false;
+  let quitResult = null;
 
   const nowIso = () => new Date(now()).toISOString();
+
+  async function safeEmit(event) {
+    if (quitResult) return;
+    await emit(event);
+  }
 
   function makeCoreState(version, pokerState = null, seated = visits.seated) {
     const members = [];
@@ -249,7 +255,9 @@ export function createTable({
       order.push(seats[(dealerIdx + i) % seats.length].userId);
     }
     const startStacks = pickSix({ ...handState.stacks, ...handState.handStartStacksByUserId });
-    await emit({ type: 'hand', handNo, button, order: order.slice(), stacks: { ...startStacks } });
+    if (quitResult) return;
+    await safeEmit({ type: 'hand', handNo, button, order: order.slice(), stacks: { ...startStacks } });
+    if (quitResult) return;
 
     const blindPosters = order.filter((id) => Number(handState.contributionsByUserId?.[id] ?? 0) > 0);
     const sbWho = seats.length === 2 ? button : blindPosters[0];
@@ -262,29 +270,35 @@ export function createTable({
     const bets1 = pickSix(null, 0);
     bets1[sbWho] = sbAmount;
     const stacks1 = { ...startStacks, [sbWho]: startStacks[sbWho] - sbAmount };
-    await emit({ type: 'blind', who: sbWho, amount: sbAmount, bets: bets1, stacks: stacks1, pot: sbAmount });
+    await safeEmit({ type: 'blind', who: sbWho, amount: sbAmount, bets: bets1, stacks: stacks1, pot: sbAmount });
+    if (quitResult) return;
 
     const bets2 = { ...bets1, [bbWho]: bbAmount };
     const stacks2 = { ...stacks1, [bbWho]: stacks1[bbWho] - bbAmount };
-    await emit({ type: 'blind', who: bbWho, amount: bbAmount, bets: bets2, stacks: stacks2, pot: sbAmount + bbAmount });
+    await safeEmit({ type: 'blind', who: bbWho, amount: bbAmount, bets: bets2, stacks: stacks2, pot: sbAmount + bbAmount });
+    if (quitResult) return;
 
     const youCards = Array.isArray(handState.holeCardsByUserId?.you) ? handState.holeCardsByUserId.you.slice() : [];
-    await emit({ type: 'deal', order: order.slice(), you: youCards });
+    await safeEmit({ type: 'deal', order: order.slice(), you: youCards });
   }
 
   async function emitSettlement(before, after, postActionPot) {
+    if (quitResult) return;
     const isFold = after.showdown?.reason === 'all_folded';
     if (!isFold) {
       const beforeLen = Array.isArray(before.community) ? before.community.length : 0;
       const community = Array.isArray(after.community) ? after.community : [];
       if (beforeLen < 3 && community.length >= 3) {
-        await emit({ type: 'street', street: 'FLOP', cards: community.slice(0, 3), board: community.slice(0, 3), pot: postActionPot });
+        await safeEmit({ type: 'street', street: 'FLOP', cards: community.slice(0, 3), board: community.slice(0, 3), pot: postActionPot });
+        if (quitResult) return;
       }
       if (beforeLen < 4 && community.length >= 4) {
-        await emit({ type: 'street', street: 'TURN', cards: community.slice(3, 4), board: community.slice(0, 4), pot: postActionPot });
+        await safeEmit({ type: 'street', street: 'TURN', cards: community.slice(3, 4), board: community.slice(0, 4), pot: postActionPot });
+        if (quitResult) return;
       }
       if (beforeLen < 5 && community.length >= 5) {
-        await emit({ type: 'street', street: 'RIVER', cards: community.slice(4, 5), board: community.slice(0, 5), pot: postActionPot });
+        await safeEmit({ type: 'street', street: 'RIVER', cards: community.slice(4, 5), board: community.slice(0, 5), pot: postActionPot });
+        if (quitResult) return;
       }
 
       const handsByUser = after.showdown?.handsByUserId || {};
@@ -296,7 +310,8 @@ export function createTable({
         hands[id] = after.holeCardsByUserId[id].slice();
         best[id] = formatBestHand(handsByUser[id]);
       }
-      await emit({ type: 'showdown', hands, best });
+      await safeEmit({ type: 'showdown', hands, best });
+      if (quitResult) return;
     }
 
     const potsAwarded = Array.isArray(after.showdown?.potsAwarded) ? after.showdown.potsAwarded : [];
@@ -305,7 +320,8 @@ export function createTable({
     const refundAmount = returnPot ? Number(returnPot.amount ?? 0) : 0;
 
     if (refundWho && refundAmount > 0) {
-      await emit({ type: 'refund', who: refundWho, amount: refundAmount });
+      await safeEmit({ type: 'refund', who: refundWho, amount: refundAmount });
+      if (quitResult) return;
     }
 
     const pots = [];
@@ -328,11 +344,13 @@ export function createTable({
     const winners = Array.isArray(after.showdown?.winners) ? after.showdown.winners.slice() : [];
     const finalStacks = pickSix(after.stacks);
 
-    await emit({ type: 'award', pots, winners, amounts, stacks: { ...finalStacks } });
-    await emit({ type: 'end', handNo, stacks: { ...finalStacks } });
+    await safeEmit({ type: 'award', pots, winners, amounts, stacks: { ...finalStacks } });
+    if (quitResult) return;
+    await safeEmit({ type: 'end', handNo, stacks: { ...finalStacks } });
   }
 
   async function executeAction(who, action) {
+    if (quitResult) return false;
     const before = state;
     const normalizedType = typeof action?.type === 'string' ? action.type.trim().toUpperCase() : '';
     const rawAmount = action?.amount;
@@ -368,7 +386,7 @@ export function createTable({
     const postActionPot = Number(before.potTotal ?? 0) + added;
     const allIn = added > 0 && postActionStacks[who] === 0;
 
-    await emit({
+    await safeEmit({
       type: 'action',
       who,
       action: result.action,
@@ -378,30 +396,32 @@ export function createTable({
       stacks: postActionStacks,
       pot: postActionPot
     });
+    if (quitResult) return false;
 
     if (after.phase === 'SETTLED') {
       await emitSettlement(before, after, postActionPot);
-      return true;
+      return !quitResult;
     }
 
     if (after.phase !== before.phase) {
       const beforeLen = Array.isArray(before.community) ? before.community.length : 0;
-      await emit({
+      await safeEmit({
         type: 'street',
         street: after.phase,
         cards: after.community.slice(beforeLen),
         board: after.community.slice(),
         pot: postActionPot
       });
+      if (quitResult) return false;
     }
     return true;
   }
 
   async function driveTurns() {
-    while (state && state.phase !== 'SETTLED') {
+    while (!quitResult && state && state.phase !== 'SETTLED') {
       const actor = state.turnUserId;
       if (actor === 'you') {
-        await emit({ type: 'turn', who: 'you', legal: normalizeLegal(state) });
+        await safeEmit({ type: 'turn', who: 'you', legal: normalizeLegal(state) });
         return;
       }
       const seated = visits.seated;
@@ -417,9 +437,11 @@ export function createTable({
         await emitSettlement(prev, settled, prev.potTotal);
         return;
       }
-      await emit({ type: 'turn', who: actor });
+      await safeEmit({ type: 'turn', who: actor });
+      if (quitResult) return;
       const ms = computeBotThinkMs(state, actor, random);
-      await emit({ type: 'think', who: actor, ms });
+      await safeEmit({ type: 'think', who: actor, ms });
+      if (quitResult) return;
       const legalInfo = computeSharedLegalActions({ statePublic: state, userId: actor });
       const botState = {
         ...state,
@@ -431,23 +453,26 @@ export function createTable({
       );
       if (!botAction) throw new Error(`No legal bot decision for ${actor}`);
       await executeAction(actor, botAction);
+      if (quitResult) return;
     }
   }
 
   return {
     async start() {
-      if (busy || state !== null) return false;
+      if (quitResult || busy || state !== null) return false;
       busy = true;
       try {
         handNo = 1;
         youSittingOut = false;
         const seated = visits.start();
-        await emit({ type: 'seats', seated });
+        await safeEmit({ type: 'seats', seated });
+        if (quitResult) return false;
         const initialStacks = {};
         for (const id of activeUserIds(seated)) {
           initialStacks[id] = STARTING_STACK;
         }
         await prepare(`ws_seed_${tableId}_${handNo}_${Object.keys(initialStacks).length}`);
+        if (quitResult) return false;
         const initial = buildBootstrappedPokerState({
           tableId,
           coreState: makeCoreState(handNo, null, seated),
@@ -456,32 +481,33 @@ export function createTable({
         if (!initial) throw new Error('Table start deal failed');
         state = initial;
         await emitHandIntro(initial);
+        if (quitResult) return false;
         await driveTurns();
-        return true;
+        return !quitResult;
       } finally {
         busy = false;
       }
     },
 
     async act(action) {
-      if (busy || !state || state.phase === 'SETTLED' || state.turnUserId !== 'you') {
+      if (quitResult || busy || !state || state.phase === 'SETTLED' || state.turnUserId !== 'you') {
         return false;
       }
       busy = true;
       try {
         const ok = await executeAction('you', action);
-        if (!ok) return false;
+        if (quitResult || !ok) return false;
         if (state.phase !== 'SETTLED') {
           await driveTurns();
         }
-        return true;
+        return !quitResult;
       } finally {
         busy = false;
       }
     },
 
     async next(opts = {}) {
-      if (busy || !state || state.phase !== 'SETTLED') return false;
+      if (quitResult || busy || !state || state.phase !== 'SETTLED') return false;
       busy = true;
       try {
         const sitOutArg = opts && typeof opts === 'object' ? opts.sitOut : undefined;
@@ -490,9 +516,10 @@ export function createTable({
 
         const { leave, join } = visits.between(pickSix(state.stacks));
         for (const item of leave) {
+          if (quitResult) return false;
           const amount = Number(state.stacks?.[item.who] ?? 0);
           state = removeSeatFromState(state, item.who);
-          await emit({
+          await safeEmit({
             type: 'leave',
             who: item.who,
             guest: item.guest,
@@ -500,28 +527,34 @@ export function createTable({
             amount,
             stacks: pickSix(state.stacks)
           });
+          if (quitResult) return false;
         }
         for (const item of join) {
+          if (quitResult) return false;
           state = clearSeatForJoin(state, item.who);
-          await emit({
+          await safeEmit({
             type: 'join',
             who: item.who,
             guest: item.guest,
             amount: STARTING_STACK,
             stacks: pickSix(state.stacks)
           });
+          if (quitResult) return false;
         }
 
         const seated = visits.seated;
         const activeIds = activeUserIds(seated);
         const stacks = { ...state.stacks };
         for (const id of activeIds) {
+          if (quitResult) return false;
           if (id === 'you' && nextSitOut) continue;
           const oldStack = Number(stacks[id] ?? 0);
           if (oldStack < MIN_STACK_FOR_HAND) {
             const added = STARTING_STACK - oldStack;
             stacks[id] = STARTING_STACK;
-            await emit({ type: 'rebuy', who: id, amount: added, stacks: pickSix(stacks) });
+            state = { ...state, stacks: { ...stacks } };
+            await safeEmit({ type: 'rebuy', who: id, amount: added, stacks: pickSix(stacks) });
+            if (quitResult) return false;
           }
         }
         youSittingOut = nextSitOut;
@@ -531,12 +564,14 @@ export function createTable({
         state = { ...state, stacks, sitOutByUserId };
 
         if (sitChanged) {
-          await emit({ type: 'sit', who: 'you', out: youSittingOut });
+          await safeEmit({ type: 'sit', who: 'you', out: youSittingOut });
+          if (quitResult) return false;
         }
 
         handNo += 1;
         const dealCount = nextSitOut ? activeIds.length - 1 : activeIds.length;
         await prepare(`ws_seed_${tableId}_${handNo}_${dealCount}`);
+        if (quitResult) return false;
         const core = makeCoreState(handNo, state, seated);
         const settledForNext = normalizeDealerBeforeNext(state, core);
         const nextHand = buildNextHandStateFromSettled({
@@ -548,18 +583,28 @@ export function createTable({
         if (!nextHand) throw new Error('Table next hand failed');
         state = nextHand;
         await emitHandIntro(nextHand);
+        if (quitResult) return false;
         await driveTurns();
-        return true;
+        return !quitResult;
       } finally {
         busy = false;
       }
     },
 
+    quit() {
+      if (quitResult) return { ...quitResult };
+      const stack = Math.max(0, Number(state?.stacks?.you ?? 0));
+      quitResult = { stack };
+      return { ...quitResult };
+    },
+
     legal() {
+      if (quitResult) return { ...EMPTY_LEGAL };
       return normalizeLegal(state);
     },
 
     ahead() {
+      if (quitResult) return { ...EMPTY_LEGAL };
       return normalizeAhead(state);
     }
   };

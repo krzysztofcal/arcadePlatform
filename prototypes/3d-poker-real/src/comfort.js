@@ -6,17 +6,32 @@ export const SETTINGS_KEY = 'arcade_3d_poker_settings_v1';
 export const DEFAULT_SETTINGS = {
   autoNext: true,
   bubbles: true,
+  reactionHistory: true,
   botReactions: true,
   handHint: true,
   celebrations: true,
-  autoRebuy: false,
-  theme: 'classic'
+  autoRebuy: false
 };
 export const AUTO_NEXT_SECONDS = 4;
 export const PREACTION_DELAY_SECONDS = 0.35;
 export const HISTORY_MAX = 20;
+export const REACTION_HISTORY_MAX = 25;
+export const REACTION_HISTORY_TTL_MS = 10 * 60 * 1000;
 const BIG_POT_MIN = 3 * 500;
 const WIN_STREAK_MIN = 3;
+const START_STACK = 500;
+const HAND_RANK = {
+  HIGH_CARD: 1,
+  PAIR: 2,
+  TWO_PAIR: 3,
+  TRIPS: 4,
+  STRAIGHT: 5,
+  FLUSH: 6,
+  FULL_HOUSE: 7,
+  QUADS: 8,
+  STRAIGHT_FLUSH: 9,
+  ROYAL_FLUSH: 10
+};
 const BIG_HAND_RANK = {
   STRAIGHT: 5,
   FLUSH: 6,
@@ -623,15 +638,14 @@ export class Wins {
 }
 
 export function normalizeSettings(raw) {
-  const theme = typeof raw?.theme === 'string' && raw.theme.trim() ? raw.theme.trim() : 'classic';
   return {
     autoNext: raw?.autoNext !== false,
     bubbles: raw?.bubbles !== false,
+    reactionHistory: raw?.reactionHistory !== false,
     botReactions: raw?.botReactions !== false,
     handHint: raw?.handHint !== false,
     celebrations: raw?.celebrations !== false,
-    autoRebuy: raw?.autoRebuy === true,
-    theme
+    autoRebuy: raw?.autoRebuy === true
   };
 }
 
@@ -705,5 +719,174 @@ export class AutoNext {
       return { armed: false, sec: 0, trigger: true };
     }
     return { armed: true, sec: Math.ceil(this._left), trigger: false };
+  }
+}
+
+/** Pure bounded reaction history for the current visit (newest last, 10-minute TTL). */
+export class ReactionHistory {
+  constructor({ max = REACTION_HISTORY_MAX, ttlMs = REACTION_HISTORY_TTL_MS, now = () => Date.now() } = {}) {
+    this._max = Math.max(1, Math.floor(max));
+    this._ttlMs = Math.max(1, Math.floor(ttlMs));
+    this._now = typeof now === 'function' ? now : () => Date.now();
+    this._entries = [];
+  }
+
+  prune(nowMs = this._now()) {
+    const cutoff = Number(nowMs) - this._ttlMs;
+    this._entries = this._entries.filter((item) => item.time > cutoff);
+    if (this._entries.length > this._max) {
+      this._entries = this._entries.slice(-this._max);
+    }
+  }
+
+  add({ who, name, key } = {}) {
+    if (!who || !key) return null;
+    const time = Number(this._now());
+    this.prune(time);
+    const entry = {
+      who,
+      name: typeof name === 'string' && name ? name : who,
+      key,
+      time
+    };
+    this._entries.push(entry);
+    if (this._entries.length > this._max) {
+      this._entries = this._entries.slice(-this._max);
+    }
+    return entry;
+  }
+
+  get entries() {
+    this.prune();
+    return this._entries.slice();
+  }
+
+  clear() {
+    this._entries = [];
+  }
+}
+
+/** Pure session tracker fed with table events and an injectable clock. */
+export class Session {
+  constructor({ now = () => Date.now(), startStack = START_STACK } = {}) {
+    this._now = typeof now === 'function' ? now : () => Date.now();
+    this._startStack = Math.max(0, Math.round(Number(startStack) || 0));
+    this.reset();
+  }
+
+  reset() {
+    this._startedAt = Number(this._now());
+    this._hands = 0;
+    this._won = 0;
+    this._boughtIn = this._startStack;
+    this._biggestPot = 0;
+    this._best = null;
+    this._bestEval = null;
+    this._board = [];
+  }
+
+  on(event) {
+    if (!event || typeof event !== 'object') return;
+    switch (event.type) {
+      case 'hand': {
+        this._board = [];
+        break;
+      }
+      case 'deal': {
+        if (Array.isArray(event.you) && event.you.length > 0) {
+          this._hands += 1;
+        }
+        break;
+      }
+      case 'street': {
+        this._board = Array.isArray(event.board)
+          ? event.board.slice()
+          : this._board.concat(event.cards || []);
+        break;
+      }
+      case 'rebuy': {
+        if (event.who === 'you') {
+          const added = Number(event.amount ?? 0);
+          if (Number.isFinite(added) && added > 0) this._boughtIn += added;
+        }
+        break;
+      }
+      case 'showdown': {
+        const youBest = event.best?.you;
+        let parsed = Array.isArray(youBest?.cards) ? youBest.cards.map(parseCard).filter(Boolean) : [];
+        let candidateName = youBest?.name || null;
+        if (parsed.length !== 5 && Array.isArray(event.hands?.you)) {
+          const hole = event.hands.you.map(parseCard).filter(Boolean);
+          const board = this._board.map(parseCard).filter(Boolean);
+          if (hole.length + board.length >= 5) {
+            const evalFull = evaluateBestHand(hole.concat(board));
+            parsed = evalFull.best5 || [];
+            candidateName = evalFull.name === 'STRAIGHT_FLUSH' && evalFull.ranks?.[0] === 14
+              ? 'ROYAL_FLUSH'
+              : evalFull.name;
+          }
+        }
+        if (parsed.length !== 5) break;
+        let evaluated;
+        try {
+          evaluated = evaluateBestHand(parsed);
+        } catch {
+          break;
+        }
+        const evalName = evaluated.name === 'STRAIGHT_FLUSH' && evaluated.ranks?.[0] === 14
+          ? 'ROYAL_FLUSH'
+          : evaluated.name;
+        const evalRank = HAND_RANK[evalName] || 0;
+        const ranks = evaluated.ranks || [];
+        if (
+          !this._bestEval
+          || evalRank > this._bestEval.evalRank
+          || (evalRank === this._bestEval.evalRank && compareRankArrays(ranks, this._bestEval.ranks) > 0)
+        ) {
+          this._bestEval = { evalRank, ranks };
+          this._best = {
+            name: candidateName || evalName,
+            cards: parsed.map((c) => c.code)
+          };
+        }
+        break;
+      }
+      case 'award': {
+        let wonAmount = 0;
+        const pots = Array.isArray(event.pots) ? event.pots : [];
+        if (pots.length > 0) {
+          for (const pot of pots) {
+            if (!pot || typeof pot.returnUserId === 'string') continue;
+            const potWinners = Array.isArray(pot.winners) ? pot.winners : [];
+            if (!potWinners.includes('you')) continue;
+            const share = Number(pot.shares?.you ?? 0);
+            if (share > 0) wonAmount += share;
+          }
+        } else if (event.amounts && typeof event.amounts === 'object') {
+          const share = Number(event.amounts.you ?? 0);
+          if (share > 0) wonAmount = share;
+        }
+        if (wonAmount > 0) {
+          this._won += 1;
+          if (wonAmount > this._biggestPot) this._biggestPot = wonAmount;
+        }
+        break;
+      }
+    }
+  }
+
+  summary({ stack = 0 } = {}) {
+    const elapsedMs = Math.max(0, Number(this._now()) - this._startedAt);
+    const cleanStack = Math.max(0, Math.round(Number(stack) || 0));
+    return {
+      seconds: Math.floor(elapsedMs / 1000),
+      hands: this._hands,
+      won: this._won,
+      boughtIn: this._boughtIn,
+      stack: cleanStack,
+      net: cleanStack - this._boughtIn,
+      biggestPot: this._biggestPot,
+      best: this._best ? { name: this._best.name, cards: this._best.cards.slice() } : null
+    };
   }
 }
