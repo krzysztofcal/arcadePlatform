@@ -320,8 +320,6 @@ export function evaluateTableHealth({
 } = {}) {
   const tableStatus = normalizeStatus(persistedTable?.status, "OPEN");
   const state = normalizeState(persistedState);
-  const activeHumanSeats = listActiveHumanSeats(persistedSeats, state);
-  const connectedUserIds = resolveConnectedUserIds(runtime);
   const concerns = buildConcerns({ tableStatus, runtime });
   if (tableStatus !== "OPEN") {
     return buildClassification({
@@ -334,6 +332,16 @@ export function evaluateTableHealth({
     });
   }
 
+  // #797: tournament tables are owned by the tournament runtime (play to the end, then a dedicated close).
+  if (normalizeStatus(persistedTable?.lifecycle_kind, "") === "TOURNAMENT") {
+    return buildClassification({
+      tableId, healthy: true, classification: "healthy", action: "noop", reasonCode: "tournament_runtime_owned", concerns,
+      details: { phase: typeof state?.phase === "string" ? state.phase : null }
+    });
+  }
+
+  const activeHumanSeats = listActiveHumanSeats(persistedSeats, state);
+  const connectedUserIds = resolveConnectedUserIds(runtime);
   const staleHumanSeat = findStaleHumanSeat({
     activeHumanSeats,
     connectedUserIds,
@@ -396,13 +404,6 @@ export function evaluateTableHealth({
     });
   }
 
-  // #797: tournament tables are owned by the tournament runtime (play to the end, then a dedicated close).
-  if (normalizeStatus(persistedTable?.lifecycle_kind, "") === "TOURNAMENT") {
-    return buildClassification({
-      tableId, healthy: true, classification: "healthy", action: "noop", reasonCode: "tournament_runtime_owned", concerns,
-      details: { phase: typeof state?.phase === "string" ? state.phase : null }
-    });
-  }
   const managedContinuousTable = normalizeStatus(persistedTable?.lifecycle_kind, "") === "CONTINUOUS_BOT"
     && normalizeRequiredString(persistedTable?.managed_profile_key).toUpperCase() === "CONTINUOUS_BOT_DEFAULT";
   const rotationDueAtMs = parseTimestampMs(persistedTable?.rotation_due_at);

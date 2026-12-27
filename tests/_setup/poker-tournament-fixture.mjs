@@ -26,7 +26,7 @@ export async function fixture({ users = 8, balance = 1000 } = {}) {
     create table public.user_profiles(user_id uuid primary key, public_profile_blocked boolean, avatar_variant text);
     create type public.chips_tx_type as enum ('MINT');
     create table public.poker_tables(id uuid primary key default gen_random_uuid(), lifecycle_kind text not null default 'STANDARD', managed_profile_key text,
-      stakes jsonb, buy_in integer, max_players integer, status text default 'OPEN', created_by uuid, updated_at timestamptz, last_activity_at timestamptz, is_single_player boolean default false,
+      stakes jsonb, buy_in integer, max_players integer, status text default 'OPEN', created_by uuid, created_at timestamptz default now(), updated_at timestamptz, last_activity_at timestamptz, is_single_player boolean default false,
       constraint poker_tables_lifecycle_kind_chk check (lifecycle_kind in ('STANDARD','CONTINUOUS_BOT')),
       constraint poker_tables_managed_profile_chk check ((lifecycle_kind='STANDARD' and managed_profile_key is null) or (lifecycle_kind='CONTINUOUS_BOT' and managed_profile_key is not null)));
     create table public.poker_access_policy(id integer);
