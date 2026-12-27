@@ -593,7 +593,7 @@ export function createTable({
 
     quit() {
       if (quitResult) return { ...quitResult };
-      const stack = Math.max(0, Number(state?.stacks?.you ?? 0));
+      const stack = Math.max(0, Number(state ? state.stacks?.you ?? 0 : STARTING_STACK)); // nothing is lost before the first hand
       quitResult = { stack };
       return { ...quitResult };
     },

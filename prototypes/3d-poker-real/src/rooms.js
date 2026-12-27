@@ -75,6 +75,7 @@ export class Rooms {
   async use(id) {
     const r = ROOMS.find((q) => q.id === id) || ROOMS[0], turn = this.turn += 1;
     let picture = null;
+    this.id = r.id;
     if (r.floor) {
       try { picture = await this.tex('rooms/' + r.id + '.webp'); } catch { return this.use('classic'); }
       if (turn !== this.turn) { picture.dispose(); return this.id; }
@@ -89,7 +90,6 @@ export class Rooms {
     } else { this.rim.color.copy(this.old.color); this.rim.intensity = this.old.power; }
     if (this.hall) { this.hall.visible = Boolean(r.floor); this.brass.geometry.setIndex(r.floor ? this.part : this.full); }
     for (const o of this.own) o.visible = !r.floor;
-    this.id = r.id;
     return r.id;
   }
 }

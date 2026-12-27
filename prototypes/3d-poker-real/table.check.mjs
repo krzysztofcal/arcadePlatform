@@ -690,8 +690,8 @@ assert.ok(stats.joins > 0, 'Expected joins');
     uuid: () => 'quit-pre',
     emit: async () => { preEvents += 1; }
   });
-  assert.deepEqual(preTable.quit(), { stack: 0 });
-  assert.deepEqual(preTable.quit(), { stack: 0 });
+  assert.deepEqual(preTable.quit(), { stack: 500 });
+  assert.deepEqual(preTable.quit(), { stack: 500 });
   assert.equal(await preTable.start(), false);
   assert.equal(await preTable.act({ type: 'CHECK' }), false);
   assert.equal(await preTable.next(), false);

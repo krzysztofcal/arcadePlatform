@@ -157,7 +157,7 @@ function go(name, now) {
   shot = name;
   const s = SHOTS[name];
   controls.release();
-  move.a.copy(camera.position).sub(controls.lean); move.b.fromArray(s.from); move.ta.copy(controls.target); move.tb.fromArray(s.to); move.fa = finish.uniforms.focus.value; move.fb = s.focus || move.b.distanceTo(move.tb); move.t = now ? 0.999 : 0;
+  move.a.copy(camera.position).sub(controls.lean); move.b.fromArray(s.from); move.ta.copy(controls.target); move.tb.fromArray(s.to); if (name === 'odejscie' && camera.aspect > 1.2) move.tb.x -= 0.7; /* beside the summary */ move.fa = finish.uniforms.focus.value; move.fb = s.focus || move.b.distanceTo(move.tb); move.t = now ? 0.999 : 0;
   applyFov(now);
 }
 
@@ -378,13 +378,15 @@ function startGame() {
   const act = async (fn) => { hud.setBusy(true); try { await fn(); } finally { hud.setBusy(false); } };
   hud = createHud6(document.getElementById('hud'), {
     lang: query.get('lang') === 'en' ? 'en' : 'pl',
+    // hidden: ?dev=1 or five taps on the heading of the settings
+    dev: { tables: THEMES, rooms: ROOMS, now: style.now, set: style.set, open: query.get('dev') === '1' },
     onBest: (cards) => shine.best(cards),
     onAct: (a) => { act(() => table.act(a)); },
     onNext: (opts) => { act(() => table.next(opts)); },
     onPeek: () => { director.look(); },
     onReact: (key) => { react('you', key); later(chat.heard('you', key)); },
     onGift: (to, key) => { if (!purse.buy(key)) return; hud.setPurse(purse.amount); present('you', to, key); bring(kind.answered('you', to, key)); },
-    onLeave: async () => { left = true; const { stack } = table.quit(); clock.stop(); director.goodbye?.(); return session.summary({ stack }); },
+    onLeave: async () => { left = true; const { stack } = table.quit(); clock.stop(); director.goodbye(); return session.summary({ stack }); },
     onAgain: () => location.reload()
   });
   hud.setPurse(purse.amount);
