@@ -1069,7 +1069,11 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     // Poker 3D view (#1676)
     poker3dMode: { en: 'Poker 3D', pl: 'Poker 3D' },
     poker3dBeta: { en: 'BETA', pl: 'BETA' },
-    poker3dSub: { en: 'Single Player in 3D view.', pl: 'Gra solo w widoku 3D.' },
+    poker3dSub: { en: 'Play with bots in 3D view.', pl: 'Graj z botami w widoku 3D.' },
+    poker3dSubOnline: { en: 'Play online with other players in 3D view.', pl: 'Graj online z innymi graczami w widoku 3D.' },
+    poker3dModeSwitchAria: { en: 'Poker 3D mode', pl: 'Tryb Poker 3D' },
+    poker3dModeBots: { en: 'With bots', pl: 'Z botami' },
+    poker3dModeOnline: { en: 'Online', pl: 'Online' },
     poker3dPlay: { en: 'PLAY', pl: 'GRAJ' },
     poker3dPreparing: { en: 'LOADING…', pl: 'POBIERANIE…' },
     poker3dNormalView: { en: 'Normal view', pl: 'Zwykły widok' },

@@ -204,8 +204,12 @@
             <h3><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9Z"/><path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/></svg><span data-i18n="poker3dMode">Poker 3D</span><span class="tile-beta" data-i18n="poker3dBeta">BETA</span></h3>
           </div>
           <div class="bd">
-            <p class="sr-only" data-i18n="poker3dSub">Single Player in 3D view.</p>
+            <p id="poker3dSub" class="sr-only" data-i18n="poker3dSub">Play with bots in 3D view.</p>
             <div class="mode-controls" id="poker3dLobbyContent">
+              <div id="poker3dModeSwitch" class="quick-tiers seg" role="group" aria-label="Poker 3D mode" data-i18n-aria="poker3dModeSwitchAria">
+                <button id="poker3dModeBots" class="quick-tier on" type="button" data-mode="bots" aria-pressed="true" data-i18n="poker3dModeBots">With bots</button>
+                <button id="poker3dModeOnline" class="quick-tier" type="button" data-mode="online" aria-pressed="false" data-i18n="poker3dModeOnline">Online</button>
+              </div>
               <div id="poker3dResumeShell" class="quick-resume-shell" hidden>
                 <select id="poker3dResumeSelect" class="quick-resume-select inp" aria-label="Select table to resume" hidden></select>
                 <button id="poker3dResume" class="tile-action btn" type="button">RESUME GAME</button>
