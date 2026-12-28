@@ -11,16 +11,8 @@ function table3dCors(origin) {
   return headers ? { ...headers, "cache-control": "no-store" } : null;
 }
 
-// Values in netlify.toml reach only the build, so a preview (Stage) is recognised by itself; Production needs the variable set in Netlify.
-function table3dAllowed(env, event) {
-  if (Object.prototype.hasOwnProperty.call(env, "POKER_TABLE_3D_ENABLED")) return env.POKER_TABLE_3D_ENABLED === "1";
-  if (env.CONTEXT === "deploy-preview" || env.NETLIFY_CONTEXT === "deploy-preview") return true;
-  const host = String(event.headers?.host || event.headers?.Host || "").split(":")[0];
-  return /^deploy-preview-[a-z0-9-]+\.netlify\.app$/i.test(host);
-}
-
+// The runtime switch alone decides: OWNER decision, no environment variable (docs/runtime-feature-switches.md).
 export function createPokerTable3dHandler(deps = {}) {
-  const env = deps.env || process.env;
   const verifyJwt = deps.verifySupabaseJwt || deps.verify || verifySupabaseJwt;
   const readSwitch = deps.isSwitchEnabled || (() => (deps.featureSwitches || featureSwitches).isEnabled("poker_table_3d"));
 
@@ -37,9 +29,6 @@ export function createPokerTable3dHandler(deps = {}) {
       const auth = await verifyJwt(token);
       if (!auth?.valid || !auth?.userId || auth.user?.claims?.is_anonymous === true || auth.user?.is_anonymous === true) {
         return json(401, cors, { error: "unauthorized" });
-      }
-      if (!table3dAllowed(env, event)) {
-        return json(200, cors, { enabled: false });
       }
       const enabled = await readSwitch() === true;
       return json(200, cors, { enabled });

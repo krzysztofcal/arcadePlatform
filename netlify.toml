@@ -130,8 +130,6 @@
 #
 # Public profiles:
 #   PUBLIC_PROFILES_ENABLED - Set to 1 only after approved Terms/Privacy copy is published with the public profile route.
-# 3D Poker Table:
-#   POKER_TABLE_3D_ENABLED - Set to 1 in the Netlify UI (Production, Functions scope) to let the runtime switch poker_table_3d enable the 3D view. Previews need no value.
 #
 # Rate Limiting:
 #   XP_RATE_LIMIT_USER_PER_MIN - Requests per user per minute (default: 10)
