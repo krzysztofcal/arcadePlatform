@@ -1477,11 +1477,11 @@ test('loader cover: appears only on automatic 3D opening, logs ready time, and h
   });
   hTurn.sandbox.window.PokerTable3D._syncTable(true, false, 20000);
   hTurn.advanceTimers(6000);
-  hTurn.sandbox.window.PokerTable3D._syncTable(true, false, 14000);
-  hTurn.advanceTimers(5999);
+  hTurn.sandbox.window.PokerTable3D._syncTable(true, false, 13000);
+  hTurn.advanceTimers(4999);
   assert.ok(findCover(hTurn), 'cover remains while more than 8s of the turn are left');
   hTurn.advanceTimers(1);
-  assert.equal(Boolean(findCover(hTurn)), false, 'cover must hide 12s into a 20s turn');
+  assert.equal(Boolean(findCover(hTurn)), false, 'cover must hide with 8s of the turn left, by the latest clock');
   await new Promise((r) => setImmediate(r));
   assert.equal(hTurn.elements.pokerTableScreen.classList.contains('poker-view-3d'), false);
   turnOpts.onReady();

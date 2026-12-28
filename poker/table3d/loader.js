@@ -893,7 +893,9 @@
     currentEligible = Boolean(eligible) && !isWaitingRoom();
     if (!tableMounted) mountTable();
     if (ruledOut && !currentEligible) hideCover(); // a watcher or a guest uses the normal table
-    if (coverEl && !coverTurnTimer && typeof ownTurnLeftMs === 'number'){
+    clearTimeout(coverTurnTimer);
+    coverTurnTimer = null;
+    if (coverEl && typeof ownTurnLeftMs === 'number'){
       coverTurnTimer = setTimeout(hideCover, Math.max(0, ownTurnLeftMs - COVER_TURN_RESERVE_MS));
     }
     updateMenuButton();
