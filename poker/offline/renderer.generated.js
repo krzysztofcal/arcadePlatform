@@ -4654,11 +4654,15 @@
       : seatStatus === 'OUT_OF_CHIPS'
         ? t('pokerSeatOutOfChips', 'OUT OF CHIPS')
         : null;
+    var character = (seat.christmas === 'santa' || seat.christmas === 'rudolph' || seat.christmas === 'elf') && isChristmasBotWindowActive()
+      ? seat.christmas
+      : null;
     return {
       name: getDisplayName(seat),
       avatar: avatar || null,
       gender: seat.christmas === 'santa' ? 'male' : (seat.isBot && seat.botPresentation && seat.botPresentation.gender) || null,
       isBot: seat.isBot === true,
+      character: character,
       badge: badge,
       note: note,
       blocked: blocked
@@ -8581,6 +8585,14 @@
     cancelClosedTableRedirect();
   }
 
+  function refreshTable3dPermission(){
+    try {
+      if (window.PokerTable3D && typeof window.PokerTable3D.refresh === 'function'){
+        window.PokerTable3D.refresh();
+      }
+    } catch (_err){}
+  }
+
   function applySignedOutState(){
     viewOnlyAccess = null;
     lastMergedPayload = null;
@@ -8589,6 +8601,7 @@
     resetExitForIdentity();
     heroLifecycleTransition = 'signed_out';
     syncSocialPreferencesIdentity(null);
+    refreshTable3dPermission();
     hideAutoRebuyFeedback();
     clearReactionHistory();
     stopLiveMode();
@@ -8642,6 +8655,7 @@
     }
     var nextUserId = getUserIdFromToken(token);
     if (nextUserId) syncTableIdentity(nextUserId);
+    refreshTable3dPermission();
     var previousUserId = state && state.currentUserId ? String(state.currentUserId) : getUserIdFromToken(currentAccessToken);
     var userChanged = !!(nextUserId && previousUserId && nextUserId !== previousUserId);
     if (!nextUserId || userChanged) clearTablePhotos();
@@ -9041,6 +9055,7 @@
       if (entered) return;
       entered = true;
       if (!owner) { navigateToLobby(); return; }
+      refreshTable3dPermission();
       startWaitingRoom();
     }
     bindAuthLifecycle(waiting ? enterRoom : null);
@@ -9124,6 +9139,7 @@
       viewOnlyAccess = null;
       currentAccessToken = null;
       syncSocialPreferencesIdentity(null);
+      refreshTable3dPermission();
       startLiveMode(currentGuestSession.token);
       startAuthWatch();
       return;
@@ -9421,6 +9437,10 @@
     }
   }
 
+  function resolveTableViewSeason(){
+    return isChristmasBotWindowActive() ? 'christmas' : null;
+  }
+
   function attachTableView(view){
     if (activeTableView){
       activeTableView.active = false;
@@ -9435,6 +9455,7 @@
       seat: resolveTableViewSeat,
       turnClock: getTableViewTurnClock,
       theme: resolveTableViewTheme,
+      season: resolveTableViewSeason,
       social: readTableViewSocial,
       pick: function(userId){ if (entry.active && activeTableView === entry) pickTableViewTarget(userId); },
       t: t

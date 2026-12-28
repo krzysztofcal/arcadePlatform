@@ -346,6 +346,7 @@ async function prepare(name, hands) {
   for (const t of made.pictures) { await pause(); wanted(); renderer.initTexture(t); }
   wanted();
   crowd.push(made);
+  if (!festivity()) made.undress?.(); // Christmas ended meanwhile
 }
 function dismiss(name) {
   const p = director.cast[name];
@@ -370,7 +371,7 @@ function plates() {
     if (people[id]) people[id].bones.head.getWorldPosition(spot);
     else if (hud.head) spot.set(CREW.find((c) => c[0] === id)[2], 1.24, CREW.find((c) => c[0] === id)[3]); // the player is here, only the figure is still on its way
     else { hud.plate(id, 0, 0, false); placed.delete(id); continue; }
-    spot.y += w > h ? -0.3 : 0.33; // in a wide picture there is no room above the heads
+    spot.y += w > h ? -0.3 : people[id]?.undress ? 0.42 : 0.33; // in a wide picture there is no room above the heads; a hat needs more
     spot.project(camera);
     const x = (spot.x * 0.5 + 0.5) * w, y = (0.5 - spot.y * 0.5) * h, front = spot.z < 1;
     hud.head?.(id, front ? x : w - x, y, front);

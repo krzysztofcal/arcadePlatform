@@ -127,7 +127,7 @@ function santa(head) {
   const N = 26, M = 12, sheet = new THREE.PlaneGeometry(1, 1, N, M), a = sheet.attributes.position;
   for (let j = 0; j <= M; j += 1) for (let i = 0; i <= N; i += 1) a.setXYZ(j * (N + 1) + i, ...beard((i / N * 2 - 1) * 0.97, j / M * 0.94, 0.007 * smooth(j / 3)).toArray());
   sheet.computeVertexNormals();
-  const cushion = new THREE.Mesh(sheet, new THREE.MeshStandardMaterial({ color: 0xb8b2a8, roughness: 1, side: THREE.DoubleSide }));
+  const cushion = new THREE.Mesh(sheet, new THREE.MeshStandardMaterial({ color: 0xc9c3b9, roughness: 1, side: THREE.DoubleSide }));
   cushion.castShadow = cushion.receiveShadow = true;
   const gold = new THREE.MeshStandardMaterial({ color: 0xd9a441, metalness: 1, roughness: 0.25 }), glass = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.05, transparent: true, opacity: 0.1, depthWrite: false });
   const EYE = 0.034, HIGH = 0.1, FRONT = Math.max(face(0.33, HIGH).z, face(-0.33, HIGH).z) + 0.013, metal = [], lenses = [], wire = (list) => metal.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(list), 12, 0.0011, 6));
