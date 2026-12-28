@@ -416,6 +416,37 @@ test('seam: copy not reference, initial frame on attach, throwing view detaches 
   h.emitSnapshot({ kind: 'stateSnapshot', initial: false, ts: Date.now(), payload: makeSnapshotPayload({ stateVersion: 7 }) });
   assert.equal(events[events.length - 1][1].initial, true);
 
+  // Inside Christmas window: season() === 'christmas' and active Christmas bots expose character.
+  const xmasPayload = makeSnapshotPayload({
+    stateVersion: 8,
+    public: {
+      ...makeSnapshotPayload().public,
+      seats: [
+        { userId: 'user-1', seatNo: 1, status: 'ACTIVE', isBot: false },
+        { userId: 'bot-1', seatNo: 2, status: 'ACTIVE', isBot: true },
+        { userId: 'bot-2', seatNo: 3, status: 'ACTIVE', isBot: true },
+        { userId: 'bot-3', seatNo: 4, status: 'ACTIVE', isBot: true },
+        { userId: 'bot-4', seatNo: 5, status: 'ACTIVE', isBot: true }
+      ]
+    }
+  });
+  h.emitSnapshot({ kind: 'stateSnapshot', initial: false, ts: Date.parse('2026-12-28T12:00:00Z'), payload: xmasPayload });
+  assert.equal(toolsRef.season(), 'christmas');
+  const xmasBotId = ['bot-1', 'bot-2', 'bot-3', 'bot-4'].find((id) => {
+    const s = toolsRef.seat(id);
+    return s && ['santa', 'rudolph', 'elf'].includes(s.character);
+  });
+  assert.ok(xmasBotId, 'at least one bot should carry a Christmas character during the window');
+  assert.equal(toolsRef.seat('user-1').character, null);
+
+  // After Christmas window (ends 2027-01-07T00:00 Warsaw time): season() and character become null.
+  h.emitSnapshot({ kind: 'stateSnapshot', initial: false, ts: Date.parse('2027-01-08T00:00:00Z'), payload: makeSnapshotPayload({
+    ...xmasPayload,
+    stateVersion: 9
+  }) });
+  assert.equal(toolsRef.season(), null);
+  assert.equal(toolsRef.seat(xmasBotId).character, null);
+
   // A second attach replaces the first.
   const events2 = [];
   const detach2 = h.sandbox.window.__PokerV2.attachTableView({
@@ -501,12 +532,33 @@ function createLoaderHarness(options = {}){
   let detachCalls = 0;
   const klogs = [];
   const storageMap = new Map(Object.entries(options.localStorage || {}));
-  const sessionMap = new Map();
+  const sessionMap = new Map(Object.entries(options.sessionStorage || {}));
+  if (options.permission !== false && !options.sessionStorage && options.token !== null && !options.initialPermissionUnknown){
+    sessionMap.set('poker:table3d:permission', JSON.stringify({
+      owner: options.permissionOwner || 'sub:u1',
+      enabled: options.permission !== 'off',
+      at: Date.now()
+    }));
+  }
+  const defaultToken = options.signedIn === false ? null : (options.token !== undefined ? options.token : 'h.eyJzdWIiOiJ1MSJ9.s');
+  const bridgeMock = options.supabaseBridge !== undefined ? options.supabaseBridge : {
+    getAccessToken: async () => (typeof defaultToken === 'function' ? defaultToken() : defaultToken)
+  };
+  const fetchMock = options.fetch || (async (url) => {
+    if (String(url).includes('/.netlify/functions/poker-table3d')){
+      return { ok: true, status: 200, json: async () => ({ enabled: options.permission !== 'off' && options.permission !== false }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  });
 
   const sandbox = {
     URL,
     URLSearchParams,
-    Date,
+    AbortController,
+    Uint8Array,
+    atob: (v) => Buffer.from(String(v), 'base64').toString('binary'),
+    btoa: (v) => Buffer.from(String(v), 'binary').toString('base64'),
+    Date: options.dateNow ? Object.assign(function(...a){ return new Date(...a); }, { now: options.dateNow, parse: Date.parse }) : Date,
     Math,
     JSON,
     Object,
@@ -519,8 +571,9 @@ function createLoaderHarness(options = {}){
     setTimeout: setTimer,
     clearTimeout: clearTimer,
     window: {
-      BUILD_INFO: options.buildInfo !== undefined ? options.buildInfo : { context: 'deploy-preview', isPreview: true },
+      BUILD_INFO: options.buildInfo !== undefined ? options.buildInfo : { context: 'production', isPreview: false },
       MOBILE_POKER_CONFIG: options.mobileConfig,
+      SupabaseAuthBridge: bridgeMock,
       I18N: { getLang: () => 'en', t: (k) => k },
       KLog: { log(kind, data){ klogs.push({ kind, data }); } },
       location: { search: options.search || '' },
@@ -531,9 +584,14 @@ function createLoaderHarness(options = {}){
         getItem: (k) => storageMap.has(k) ? storageMap.get(k) : null,
         setItem: (k, v) => storageMap.set(k, String(v))
       },
-      sessionStorage: {
+      sessionStorage: options.storageThrows ? {
+        getItem(){ throw new Error('denied'); },
+        setItem(){ throw new Error('denied'); },
+        removeItem(){ throw new Error('denied'); }
+      } : {
         getItem: (k) => sessionMap.has(k) ? sessionMap.get(k) : null,
-        setItem: (k, v) => sessionMap.set(k, String(v))
+        setItem: (k, v) => sessionMap.set(k, String(v)),
+        removeItem: (k) => sessionMap.delete(k)
       },
       __PokerV2: {
         attachTableView(view){
@@ -570,10 +628,10 @@ function createLoaderHarness(options = {}){
       addEventListener(type, fn){ documentListeners[type] = documentListeners[type] || []; documentListeners[type].push(fn); },
       removeEventListener(type, fn){ documentListeners[type] = (documentListeners[type] || []).filter((f) => f !== fn); }
     },
-    fetch: options.fetch
+    fetch: fetchMock
   };
   sandbox.window.document = sandbox.document;
-  sandbox.window.fetch = options.fetch;
+  sandbox.window.fetch = fetchMock;
   sandbox.window.localStorage = sandbox.window.localStorage;
   sandbox.window.sessionStorage = sandbox.window.sessionStorage;
 
@@ -595,20 +653,29 @@ function createLoaderHarness(options = {}){
   };
 }
 
-test('loader: available() is false on Production, in Android app, and without WebGL2 or unpacking; tests WebGL2 once and loses context', () => {
-  const prod = createLoaderHarness({ buildInfo: { context: 'production', isPreview: false } });
-  assert.equal(prod.sandbox.window.PokerTable3D.available(), false);
-
+test('loader: capable() and available() obey capabilities and server permission regardless of BUILD_INFO; tests WebGL2 once and loses context', async () => {
   const android = createLoaderHarness({ mobileConfig: { versionCode: 1 } });
+  assert.equal(android.sandbox.window.PokerTable3D.capable(), false);
   assert.equal(android.sandbox.window.PokerTable3D.available(), false);
 
   const noGl = createLoaderHarness({ webgl2: false });
+  assert.equal(noGl.sandbox.window.PokerTable3D.capable(), false);
   assert.equal(noGl.sandbox.window.PokerTable3D.available(), false);
 
   const cannotUnpack = createLoaderHarness({ unpack: false });
+  assert.equal(cannotUnpack.sandbox.window.PokerTable3D.capable(), false);
   assert.equal(cannotUnpack.sandbox.window.PokerTable3D.available(), false);
 
-  const ok = createLoaderHarness({});
+  const off = createLoaderHarness({ permission: 'off', buildInfo: { context: 'deploy-preview', isPreview: true } });
+  await off.sandbox.window.PokerTable3D.refresh();
+  assert.equal(off.sandbox.window.PokerTable3D.capable(), true);
+  assert.equal(off.sandbox.window.PokerTable3D.available(), false);
+
+  // Even on Production BUILD_INFO, capable + permission 'on' enables 3D.
+  const ok = createLoaderHarness({ buildInfo: { context: 'production', isPreview: false }, initialPermissionUnknown: true });
+  assert.equal(ok.sandbox.window.PokerTable3D.capable(), true);
+  assert.equal(ok.sandbox.window.PokerTable3D.available(), false, 'available stays false while permission is unknown');
+  assert.equal(await ok.sandbox.window.PokerTable3D.refresh(), true);
   assert.equal(ok.sandbox.window.PokerTable3D.available(), true);
   assert.equal(ok.sandbox.window.PokerTable3D.available(), true);
   assert.equal(ok.getWebglCalls(), 1, 'WebGL2 probe must run only once');
@@ -840,6 +907,7 @@ test('loader: leave on fail, timeout, lost context, other human, tournament; hol
   const menuBtn = hMenu.elements.pokerMenuPanel.children.find((c) => c.id === 'pokerMenuView3d');
   assert.ok(menuBtn, 'menu button should be created in #pokerMenuPanel');
   assert.equal(menuBtn.hidden, true, 'menu button hidden until eligible');
+  await hMenu.sandbox.window.PokerTable3D.refresh();
   hMenu.sandbox.window.PokerTable3D._syncTable(true);
   assert.equal(menuBtn.hidden, false);
   assert.equal(menuBtn.textContent, '3D view');
@@ -1384,6 +1452,7 @@ test('loader cover: appears only on automatic 3D opening, logs ready time, and h
     search: '?tableId=t1',
     sceneApi: { open(opts){ opts.onReady(); return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){} }; } }
   });
+  await hMenuOpen.sandbox.window.PokerTable3D.refresh();
   assert.equal(Boolean(findCover(hMenuOpen)), false, 'no cover before manual menu open');
   hMenuOpen.sandbox.window.PokerTable3D._syncTable(true);
   hMenuOpen.elements.pokerMenuPanel.children.find((c) => c.id === 'pokerMenuView3d').click();
@@ -1661,4 +1730,121 @@ test('stage 5: tournament eligibility (busted, finished, spectator, >6 seats, wa
   assert.equal(waitingRoomMounted, 1);
   hWait.emitDocEvent('langchange');
   assert.equal(waitSyncStates.some(Boolean), false, 'waiting room must never signal 3D eligible');
+});
+
+test('stage 7: table cover waits on unknown permission, hides cleanly on off without error/clearing choice, keeps active 3D, caches per user, and notifies lobby onChange', async () => {
+  // 1. Table page with ?view=3d while permission is unknown -> cover shown, scene.js NOT loaded; when off -> cover disappears, no error notice, stored choice preserved
+  let resolvePerm;
+  let fetchCount = 0;
+  const hTableOff = createLoaderHarness({
+    search: '?tableId=t1&view=3d',
+    localStorage: { 'poker:table3d:view': '3d' },
+    initialPermissionUnknown: true,
+    fetch: async (url) => {
+      if (String(url).includes('/.netlify/functions/poker-table3d')){
+        fetchCount += 1;
+        return new Promise((resolve) => { resolvePerm = resolve; });
+      }
+      return { ok: true, json: async () => ({}) };
+    }
+  });
+  assert.ok(hTableOff.elements.pokerTableScreen.children.find((c) => c.id === 'pokerTable3dCover'), 'cover appears while permission is unknown');
+  assert.equal(hTableOff.head.children.some((c) => String(c.src || '').includes('scene.js')), false, 'scene.js must not load while permission is unknown');
+  hTableOff.sandbox.window.PokerTable3D._syncTable(true);
+  assert.equal(hTableOff.head.children.some((c) => String(c.src || '').includes('scene.js')), false, 'syncTable waits for permission answer');
+  await new Promise((r) => setImmediate(r));
+  resolvePerm({ ok: true, json: async () => ({ enabled: false }) });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(fetchCount, 1);
+  assert.equal(Boolean(hTableOff.elements.pokerTableScreen.children.find((c) => c.id === 'pokerTable3dCover')), false, 'cover disappears at once when off');
+  assert.equal(hTableOff.elements.pokerLiveNotice.hidden, true, 'no error notice when switch is off');
+  assert.equal(hTableOff.getStorage('poker:table3d:view'), '3d', 'stored view choice must not change when switch is off');
+  assert.equal(hTableOff.head.children.some((c) => String(c.src || '').includes('scene.js')), false);
+
+  // 2. Cached permission stays isolated per user, cleared on sign-out, skips guests/signed-out/incapable, and running 3D stays open when switch turns off
+  let currentToken = makeJwt('user-a');
+  let serverEnabled = true;
+  let apiCalls = 0;
+  let nowFake = 1000000;
+  let closed = 0;
+  const hAuth = createLoaderHarness({
+    search: '?tableId=t1&view=3d',
+    initialPermissionUnknown: true,
+    token: () => currentToken,
+    dateNow: () => nowFake,
+    sceneApi: { open(opts){ opts.onReady(); return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){ closed += 1; } }; } },
+    fetch: async (url) => {
+      if (String(url).includes('/.netlify/functions/poker-table3d')){
+        apiCalls += 1;
+        return { ok: true, status: 200, json: async () => ({ enabled: serverEnabled }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    }
+  });
+  hAuth.sandbox.window.PokerTable3D._syncTable(true);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(apiCalls, 1);
+  assert.equal(hAuth.sandbox.window.PokerTable3D.available(), true);
+  assert.equal(hAuth.elements.pokerTableScreen.classList.contains('poker-view-3d'), true);
+
+  // Within 60s for same user -> cache hit, no extra request; turning switch off after TTL must not close active 3D view
+  assert.equal(await hAuth.sandbox.window.PokerTable3D.refresh(), true);
+  assert.equal(apiCalls, 1, 'cached answer reused for same user within 60s');
+  nowFake += 61000;
+  serverEnabled = false;
+  assert.equal(await hAuth.sandbox.window.PokerTable3D.refresh(), false);
+  assert.equal(apiCalls, 2);
+  assert.equal(closed, 0, 'running 3D view is not closed when switch turns off');
+  assert.equal(hAuth.elements.pokerTableScreen.classList.contains('poker-view-3d'), true);
+
+  // Re-cache 'on' for user-a after TTL expires, then switch to user-b -> user-b must NOT reuse user-a's cached 'on'
+  nowFake += 61000;
+  serverEnabled = true;
+  const [r1, r2] = await Promise.all([
+    hAuth.sandbox.window.PokerTable3D.refresh(),
+    hAuth.sandbox.window.PokerTable3D.refresh()
+  ]);
+  assert.equal(r1, true);
+  assert.equal(r2, true);
+  assert.equal(apiCalls, 3, 'concurrent refresh() calls must share one in-flight request');
+  currentToken = makeJwt('user-b');
+  serverEnabled = false;
+  assert.equal(await hAuth.sandbox.window.PokerTable3D.refresh(), false);
+  assert.equal(apiCalls, 4, 'user-b must query endpoint rather than reusing user-a cache');
+
+  // Network error on refresh() -> off
+  nowFake += 61000;
+  const hErr = createLoaderHarness({
+    initialPermissionUnknown: true,
+    fetch: async () => { throw new Error('network_down'); }
+  });
+  assert.equal(await hErr.sandbox.window.PokerTable3D.refresh(), false);
+  assert.equal(hErr.sandbox.window.PokerTable3D.available(), false);
+
+  // Signed-out and anonymous guest never query the endpoint and yield available() === false
+  currentToken = null;
+  assert.equal(await hAuth.sandbox.window.PokerTable3D.refresh(), false);
+  currentToken = makeJwt('anon-1', { is_anonymous: true });
+  assert.equal(await hAuth.sandbox.window.PokerTable3D.refresh(), false);
+  assert.equal(apiCalls, 4, 'signed-out and guest visitors must never fetch endpoint');
+
+  // 3. Lobby tile stays hidden until PokerTable3D.onChange fires true
+  let avail = false;
+  let onChangeCb = null;
+  const hLobbyGate = createLobby3dHarness({
+    signedIn: true,
+    pokerTable3d: {
+      available: () => avail,
+      refresh: async () => avail,
+      onChange(fn){ onChangeCb = fn; return () => { onChangeCb = null; }; }
+    }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(hLobbyGate.elements.poker3dTile.hidden, true, 'tile stays hidden while switch is off');
+  avail = true;
+  onChangeCb(true);
+  assert.equal(hLobbyGate.elements.poker3dTile.hidden, false, 'tile reveals once onChange reports available=true');
 });

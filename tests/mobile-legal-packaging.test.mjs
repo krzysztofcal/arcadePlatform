@@ -271,6 +271,12 @@ test('approved legal content, historical policies and the active legal aliases s
         }
         const scripts = (await readdir(www, { recursive: true })).filter(file => path.basename(file) === 'support-billing.js');
         assert.deepEqual(scripts, billing ? [billingPath] : []);
+        const table3dFiles = (await readdir(www, { recursive: true })).filter(file => file.replace(/\\/g, '/').startsWith('poker/table3d/'));
+        assert.deepEqual(table3dFiles, [], 'Android package must not contain /poker/table3d files');
+        for (const no3dPage of ['poker/index.html', 'poker/table-v2.html']) {
+          const pageHtml = await readFile(path.join(www, no3dPage), 'utf8');
+          assert.doesNotMatch(pageHtml, /\/poker\/table3d\//, `${no3dPage} must not request /poker/table3d assets`);
+        }
         const packagedReceipt = JSON.parse(await readFile(path.join(www, 'build-receipt.json'), 'utf8'));
         assert.equal(packagedReceipt.securityChecks.csp, 'PASS');
         assert.equal(packagedReceipt.securityChecks.sri, 'PASS');

@@ -649,6 +649,9 @@
       }
     }
     var unsubscribe = subscribe(render);
+    var unsubscribe3d = window.PokerTable3D && typeof window.PokerTable3D.onChange === 'function'
+      ? window.PokerTable3D.onChange(function(){ render(); })
+      : function(){};
     startTicker();
     render();
     function showCalendar(open){
@@ -658,6 +661,7 @@
     }
     return { render: render, showCalendar: showCalendar, destroy: function(){
       preloader.abort();
+      unsubscribe3d();
       unsubscribe();
       while (cards.length > 1) cards.pop().node.remove();
       root.removeEventListener('animationend', endReveal);
@@ -903,6 +907,7 @@
       state.waiting = null;
       waitPreloader.abort();
       clearInterval(poll);
+      unsubscribe3d();
       unsubscribe();
       scene.removeChild(center);
       document.body.dataset.series = '';
@@ -959,6 +964,9 @@
       }).finally(function(){ polling = false; });
     }
     var unsubscribe = subscribe(render);
+    var unsubscribe3d = window.PokerTable3D && typeof window.PokerTable3D.onChange === 'function'
+      ? window.PokerTable3D.onChange(function(){ render(state.summary); })
+      : function(){};
     startTicker();
     var poll = setInterval(refresh, 3000);
     refresh();

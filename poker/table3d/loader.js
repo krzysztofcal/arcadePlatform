@@ -4,6 +4,10 @@
   var BASE_URL = '/poker/table3d/';
   var FILES_URL = BASE_URL + 'files.json';
   var SCENE_URL = BASE_URL + 'scene.js';
+  var ENDPOINT_URL = '/.netlify/functions/poker-table3d';
+  var PERMISSION_STORAGE_KEY = 'poker:table3d:permission';
+  var PERMISSION_TTL_MS = 60000;
+  var PERMISSION_TIMEOUT_MS = 4000;
   var VIEW_STORAGE_KEY = 'poker:table3d:view';
   var CREW_STORAGE_KEY = 'poker:table3d:crew';
   var DEFAULT_CREW = ['bruno', 'grandma', 'nadia', 'omar', 'red', 'student', 'wiera', 'young'];
@@ -17,6 +21,11 @@
   var FAILURE_REASONS = { fail: true, exception: true, timeout: true, webglcontextlost: true, script_error: true };
 
   var cachedWebgl2 = null;
+  var permissionState = 'unknown';
+  var permissionGeneration = 0;
+  var inflightRefresh = null;
+  var changeListeners = [];
+  var lastNotifiedAvailable = false;
   var memoryStorage = Object.create(null);
   var sceneLoadPromise = null;
   var activeSession = null;
@@ -169,11 +178,204 @@
     try { return !!new window.DecompressionStream('deflate-raw'); } catch (_err){ return false; }
   }
 
-  function available(){
-    var build = window.BUILD_INFO;
-    if (!build || build.context !== 'deploy-preview' || build.isPreview !== true) return false;
+  function capable(){
     if (window.MOBILE_POKER_CONFIG) return false;
     return canUnpack() && hasWebGL2();
+  }
+
+  function available(){
+    return capable() && permissionState === 'on';
+  }
+
+  function decodeJwtClaims(token){
+    if (typeof token !== 'string') return null;
+    var parts = token.split('.');
+    if (parts.length !== 3 || !parts[1]) return null;
+    try {
+      var b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      if (typeof atob !== 'function') return null;
+      var parsed = JSON.parse(atob(b64));
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_err){
+      return null;
+    }
+  }
+
+  function tokenOwnerKey(token, claims){
+    if (claims && typeof claims.sub === 'string' && claims.sub.trim()) return 'sub:' + claims.sub.trim();
+    var h1 = 2166136261;
+    var h2 = 33554467;
+    for (var i = 0; i < token.length; i++){
+      var c = token.charCodeAt(i);
+      h1 = ((h1 ^ c) * 16777619) >>> 0;
+      h2 = ((h2 ^ c) * 2654435761) >>> 0;
+    }
+    return 'tok:' + h1.toString(36) + '_' + h2.toString(36);
+  }
+
+  function clearPermissionCache(){
+    var memKey = 'sessionStorage:' + PERMISSION_STORAGE_KEY;
+    delete memoryStorage[memKey];
+    try {
+      var store = window.sessionStorage;
+      if (store && typeof store.removeItem === 'function') store.removeItem(PERMISSION_STORAGE_KEY);
+      else if (store && typeof store.setItem === 'function') store.setItem(PERMISSION_STORAGE_KEY, '');
+    } catch (_err){}
+  }
+
+  function readPermissionCache(ownerKey){
+    if (!ownerKey) return null;
+    var raw = readStorage('sessionStorage', PERMISSION_STORAGE_KEY);
+    if (!raw) return null;
+    try {
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      if (parsed.owner !== ownerKey || typeof parsed.enabled !== 'boolean') return null;
+      var at = Number(parsed.at);
+      if (!isFinite(at)) return null;
+      var now = Date.now();
+      if (now < at || (now - at) >= PERMISSION_TTL_MS) return null;
+      return parsed.enabled;
+    } catch (_err){
+      return null;
+    }
+  }
+
+  function writePermissionCache(ownerKey, enabled){
+    if (!ownerKey) return;
+    writeStorage('sessionStorage', PERMISSION_STORAGE_KEY, JSON.stringify({
+      owner: ownerKey,
+      enabled: !!enabled,
+      at: Date.now()
+    }));
+  }
+
+  function readBridgeToken(){
+    var bridge = window.SupabaseAuthBridge;
+    if (!bridge || typeof bridge.getAccessToken !== 'function') return Promise.resolve(null);
+    try {
+      return Promise.resolve(bridge.getAccessToken()).catch(function(){ return null; });
+    } catch (_err){
+      return Promise.resolve(null);
+    }
+  }
+
+  function notifyAvailableChange(){
+    var nextAvail = available();
+    if (lastNotifiedAvailable === nextAvail) return;
+    lastNotifiedAvailable = nextAvail;
+    updateMenuButton();
+    var listeners = changeListeners.slice();
+    for (var i = 0; i < listeners.length; i++){
+      try { listeners[i](nextAvail); } catch (_err){}
+    }
+  }
+
+  function tryAutoEnter3d(){
+    if (currentEligible && !activeSession && !autoAttempted && !sessionFailed && !userChose2d && available() && (askedByUrl || readViewChoice() === '3d')){
+      autoAttempted = true;
+      enter3d();
+    }
+  }
+
+  function applyPermissionState(nextState){
+    permissionState = nextState;
+    if (nextState === 'off'){
+      if (tableMounted && !activeSession) hideCover();
+    } else if (nextState === 'on'){
+      if (tableMounted && !isWaitingRoom() && !activeSession && !userChose2d && !sessionFailed){
+        if (askedByUrl) loadSceneScript().catch(function(){});
+        tryAutoEnter3d();
+      }
+    }
+    notifyAvailableChange();
+  }
+
+  function onChange(fn){
+    if (typeof fn !== 'function') return function(){};
+    changeListeners.push(fn);
+    return function(){
+      var idx = changeListeners.indexOf(fn);
+      if (idx !== -1) changeListeners.splice(idx, 1);
+    };
+  }
+
+  function refresh(){
+    if (!capable()){
+      permissionGeneration += 1;
+      clearPermissionCache();
+      applyPermissionState('off');
+      return Promise.resolve(false);
+    }
+    if (inflightRefresh) return inflightRefresh;
+    var gen = ++permissionGeneration;
+    var currentRefresh = readBridgeToken().then(function(token){
+      if (gen !== permissionGeneration) return available();
+      if (!token || typeof token !== 'string'){
+        clearPermissionCache();
+        applyPermissionState('off');
+        return false;
+      }
+      var claims = decodeJwtClaims(token);
+      if (claims && (claims.is_anonymous === true || claims.role === 'anon')){
+        clearPermissionCache();
+        applyPermissionState('off');
+        return false;
+      }
+      var ownerKey = tokenOwnerKey(token, claims);
+      var cached = readPermissionCache(ownerKey);
+      if (cached !== null){
+        applyPermissionState(cached ? 'on' : 'off');
+        return !!cached;
+      }
+      var fetchFn = window.fetch || (typeof fetch === 'function' ? fetch : null);
+      if (typeof fetchFn !== 'function'){
+        clearPermissionCache();
+        applyPermissionState('off');
+        return false;
+      }
+      var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      var timer = null;
+      var timeoutPromise = new Promise(function(resolve){
+        timer = setTimeout(function(){
+          timer = null;
+          if (ctrl){ try { ctrl.abort(); } catch (_err){} }
+          resolve(null);
+        }, PERMISSION_TIMEOUT_MS);
+      });
+      var reqOpts = { method: 'GET', headers: { Authorization: 'Bearer ' + token } };
+      if (ctrl) reqOpts.signal = ctrl.signal;
+      var fetchPromise = Promise.resolve().then(function(){ return fetchFn(ENDPOINT_URL, reqOpts); });
+      fetchPromise.catch(function(){});
+      return Promise.race([fetchPromise, timeoutPromise]).then(function(res){
+        if (timer){ clearTimeout(timer); timer = null; }
+        if (gen !== permissionGeneration) return available();
+        if (!res || !res.ok){
+          if (ctrl){ try { ctrl.abort(); } catch (_err){} }
+          clearPermissionCache();
+          applyPermissionState('off');
+          return false;
+        }
+        return Promise.resolve(typeof res.json === 'function' ? res.json() : null).then(function(data){
+          if (gen !== permissionGeneration) return available();
+          var enabled = !!(data && data.enabled === true);
+          writePermissionCache(ownerKey, enabled);
+          applyPermissionState(enabled ? 'on' : 'off');
+          return enabled;
+        });
+      }).catch(function(){
+        if (timer){ clearTimeout(timer); timer = null; }
+        if (gen !== permissionGeneration) return available();
+        clearPermissionCache();
+        applyPermissionState('off');
+        return false;
+      });
+    }).finally(function(){
+      if (inflightRefresh === currentRefresh) inflightRefresh = null;
+    });
+    inflightRefresh = currentRefresh;
+    return currentRefresh;
   }
 
   function createAbortError(){
@@ -503,9 +705,9 @@
 
   function updateMenuButton(){
     if (!menuButton) return;
-    var show = !!(available() && currentEligible && !isWaitingRoom());
-    menuButton.hidden = !show;
     var in3d = !!activeSession;
+    var show = !!((available() || in3d) && currentEligible && !isWaitingRoom());
+    menuButton.hidden = !show;
     menuButton.textContent = in3d
       ? tr('pokerMenuNormalView', 'Normal view')
       : tr('pokerMenu3dView', '3D view');
@@ -904,10 +1106,13 @@
       leave('not_eligible');
       return;
     }
-    if (currentEligible && !activeSession && !autoAttempted && !sessionFailed && !userChose2d && available() && (askedByUrl || readViewChoice() === '3d')){
-      autoAttempted = true;
-      enter3d();
+    if (permissionState === 'unknown'){
+      if (window.SupabaseAuthBridge && typeof window.SupabaseAuthBridge.getAccessToken === 'function' && !inflightRefresh){
+        refresh();
+      }
+      return;
     }
+    tryAutoEnter3d();
   }
 
   function mountTable(){
@@ -929,15 +1134,21 @@
     if (asked === '2d') userChose2d = true;
     askedByUrl = asked === '3d';
     if (isWaitingRoom()) return;
-    if (hasTableId && available() && !userChose2d && (askedByUrl || readViewChoice() === '3d')){
+    if (hasTableId && capable() && !userChose2d && permissionState !== 'off' && (askedByUrl || readViewChoice() === '3d')){
       showCover();
     }
-    // The scene opens when the table confirms the player's seat; the script can load before.
+    // The scene opens when the table confirms the player's seat; the script loads only once permission is on.
     if (askedByUrl && available()) loadSceneScript().catch(function(){});
+    if (permissionState === 'unknown' && window.SupabaseAuthBridge && typeof window.SupabaseAuthBridge.getAccessToken === 'function'){
+      refresh();
+    }
   }
 
   window.PokerTable3D = {
+    capable: capable,
     available: available,
+    refresh: refresh,
+    onChange: onChange,
     choice: choice,
     choose: choose,
     preload: preload,

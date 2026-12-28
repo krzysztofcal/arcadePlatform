@@ -134,6 +134,7 @@ run("node", ["tests/poker-settlement-presentation.unit.test.mjs"], "poker-settle
 run("node", ["--test", "tests/poker-3d-live-feed.test.mjs"], "poker-3d-live-feed");
 run("node", ["--test", "tests/poker-3d-live-table.test.mjs"], "poker-3d-live-table");
 run("node", ["--test", "tests/poker-3d-view-page.test.mjs"], "poker-3d-view-page");
+run("node", ["--test", "tests/poker-table3d-endpoint.behavior.test.mjs"], "poker-table3d-endpoint-behavior");
 run("node", ["tests/poker-v2-live.behavior.test.mjs"], "poker-v2-live-behavior");
 run("node", ["tests/poker-v2-i18n.behavior.test.mjs"], "poker-v2-i18n-behavior");
 run("node", ["tests/poker-table-photo.test.mjs"], "poker-table-photo");

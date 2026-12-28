@@ -2487,7 +2487,10 @@
       lobbyReconnectTimer = setTimeout(function(){
         lobbyReconnectTimer = null;
         if (window.PokerLobbyNetwork?.offline) return;
-        checkAuth().then(function(authed){
+        if (window.PokerTable3D && typeof window.PokerTable3D.onChange === 'function'){
+      window.PokerTable3D.onChange(function(){ renderPoker3dTile(); });
+    }
+    checkAuth().then(function(authed){
           if (!authed || !canMaintainLobbyConnection()) return;
           requestLiveLobbySnapshot('reconnect');
         });
@@ -2502,7 +2505,10 @@
     function startAuthWatch(){
       if (authTimer) return;
       authTimer = setInterval(function(){
-        checkAuth().then(function(authed){
+        if (window.PokerTable3D && typeof window.PokerTable3D.onChange === 'function'){
+      window.PokerTable3D.onChange(function(){ renderPoker3dTile(); });
+    }
+    checkAuth().then(function(authed){
           if (authed){
             stopAuthWatch();
             requestLiveLobbySnapshot('auth_watch');
@@ -3234,6 +3240,9 @@
       lobbyIdentity = identity;
       lobbyOwnerId = tournamentOwner || null;
       lobbyIdentityGeneration += 1;
+      if (window.PokerTable3D && typeof window.PokerTable3D.refresh === 'function'){
+        window.PokerTable3D.refresh();
+      }
       missionUserId = null;
       missionRequest = null;
       missionState = null;
@@ -3428,7 +3437,10 @@
     }
 
     function refreshLobby(reason){
-      checkAuth().then(function(authed){
+      if (window.PokerTable3D && typeof window.PokerTable3D.onChange === 'function'){
+      window.PokerTable3D.onChange(function(){ renderPoker3dTile(); });
+    }
+    checkAuth().then(function(authed){
         if (!authed) return;
         refreshProgression();
         requestLiveLobbySnapshot(reason || 'refresh');
@@ -4239,6 +4251,9 @@
       }
     });
 
+    if (window.PokerTable3D && typeof window.PokerTable3D.onChange === 'function'){
+      window.PokerTable3D.onChange(function(){ renderPoker3dTile(); });
+    }
     checkAuth().then(function(authed){
       if (authed) requestLiveLobbySnapshot('initial');
     });

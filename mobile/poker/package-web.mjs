@@ -185,8 +185,13 @@ for (const name of pages) {
   for (const match of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
     if (/^(https?:|data:|#|mailto:)/.test(match[1])) continue;
     const url = new URL(match[1], 'https://localhost/' + name);
-    if (/\.(js|css|png|webp|svg|jpg|woff2?)$/.test(url.pathname)) await copy(url.pathname.slice(1));
+    if (!url.pathname.startsWith('/poker/table3d/') && /\.(js|css|png|webp|svg|jpg|woff2?)$/.test(url.pathname)) await copy(url.pathname.slice(1));
   }
+  html = html.replace(/[ \t]*<script\b[^>]*\bsrc=["']([^"']+)["'][^>]*>\s*<\/script>[ \t]*\n?/gi, (tag, src) => {
+    if (/^(https?:|data:|#|mailto:)/.test(src)) return tag;
+    const pathname = new URL(src, 'https://localhost/' + name).pathname.slice(1);
+    return copied.has(pathname) ? tag : '';
+  });
   const hashes = [...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(m => "'sha256-" + createHash('sha256').update(m[1]).digest('base64') + "'");
   const csp = `default-src 'self'; script-src 'self' ${hashes.join(' ')} ${name === 'poker/index.html' ? "'" + launch.match(/integrity="([^"]+)"/)[1] + "'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${config.supabaseUrl}; connect-src 'self' ${config.apiOrigin} ${config.supabaseUrl} ${config.wsUrl}; font-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'`;
   // Keep the hashed table entry guard ahead of even the synchronous WebView scripts.
