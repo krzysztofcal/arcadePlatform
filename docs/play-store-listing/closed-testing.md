@@ -1,16 +1,30 @@
-# Closed testing · Arcade Poker (#1140)
+# Closed testing · Arcade Poker
 
-**17 December 2026.** Use this checklist with the [P01 evidence and decisions](p01-policy-legal.md). Keep #1140 open. Existing Alpha distribution, a wider tester invitation and a public rollout are separate decisions.
+**28 December 2026 · [#1140](https://github.com/krzysztofcal/arcadePlatform/issues/1140) · Keep the access request on hold.** The last Console screenshot, on 26 December, showed 12 testers for 11 of the required 14 days. Check the dashboard again around 29 December if enrollment has continued. Record the actual eligibility date and whether the button is enabled. [Google also assesses engagement and feedback](https://support.google.com/googleplay/android-developer/answer/14151465?hl=en).
 
 ## 1. Release snapshot
 
-| Evidence | Result |
-| --- | --- |
-| Google Play Reporting | Alpha served 1.0.18 (19). Internal served 1.0.9 (10). No serving release was reported for Beta or Production. |
-| [Android run 50050582943](https://github.com/krzysztofcal/arcadePlatform/actions/runs/50050582943) | Signed 1.0.19 (20), Production Billing, uploaded to Alpha. Last successful lifecycle read showed IN_REVIEW. The audit's later detail read returned HTTP 403. Recheck before naming the available version. |
-| [WWW and WS](https://github.com/krzysztofcal/arcadePlatform/releases/tag/release-20261217-18) | Both at 3f4bf1e1. P01 confirms the signed VC20 legal text and live documents. |
+Play Reporting lists the following serving releases for `pl.kcswh.arcadepoker`. No serving release appeared for open testing or Production. The separate release detail reads returned HTTP 403 during this pass. Verify the version on an eligible installation before recording a tester result.
 
-Only PUBLISHED plus a serving-track check and an eligible install establish tester availability. Do not retry the upload on a read error. If Play shows APPROVED_NOT_PUBLISHED, check managed publishing with the OWNER.
+| Serving track | Source and signed bundle | English and Polish documents | What to test |
+| --- | --- | --- | --- |
+| [Alpha 1.0.33 (34)](https://github.com/krzysztofcal/arcadePlatform/actions/runs/52207416442) | [2733dabd](https://github.com/krzysztofcal/arcadePlatform/commit/2733dabd96b78886b178628167f2f1f4714c4e7d) | Terms a5, Privacy a16 | Guest play, big blind decision after calls, reconnect and offline play |
+| [Internal 1.0.35 (36)](https://github.com/krzysztofcal/arcadePlatform/actions/runs/52360226096) | [9b502c57](https://github.com/krzysztofcal/arcadePlatform/commit/9b502c57b802bbab5a074a1df5aa1a74f478928e) | Terms a5, Privacy a17 | Also check the one-time photo offer and [manual reconnect retry](https://github.com/krzysztofcal/arcadePlatform/pull/1694) |
+
+The signed AAB bytes matched the SHA-256 values in their workflow receipts. Both bundles enable Supporter Billing. The packaged legal content inside `main` and the lobby, sidebar model and onboarding scripts matched the respective source revisions.
+
+- Alpha 34 · `eddfb6d1db532a38363fea22e795b5cb7ff38134e5483bcaead7e9ea0e2e0927`
+- Internal 36 · `1939583c9f85aeec89605e5aa37c1fa589be771a3239adcfaf1dafa5c3026f7f`
+
+For each future upload, verify PUBLISHED, the serving track and an eligible install separately. Never retry an upload on a read error. If Play shows APPROVED_NOT_PUBLISHED, check managed publishing with the OWNER.
+
+### Closed-test evidence
+
+The owner recruited volunteers through Reddit. The one report of online play did not identify the account mode. Preserve the limited feedback as received. Keep tester contact details and draft answers private.
+
+- **Android Analytics.** Reviewed 15–27 December and preliminary 28 December in Europe/Warsaw, filtered to the Android stream and grouped by app version. [Guest starts, joins and action submissions](../poker-analytics.md) were observed. A version can be shared by tracks. The events cannot identify the opted-in cohort, count completed hands or show that the same people performed each step.
+- **Reconnect.** The preliminary 1.0.33 sample includes a socket error and repeated reconnect errors. Retry events can come from one interruption. The new controls were checked on Stage and shipped to Internal. Retest the actual Alpha build before claiming a resolution there.
+- **Stability.** The 14-day Crashlytics top issues and versions reports returned no rows. Android vitals lacked fresh daily tester rates for crashes and ANRs. Reporting is optional in the app. No crash-free percentage can be inferred.
 
 ## 2. One evidence handoff
 
@@ -22,9 +36,9 @@ The OWNER can provide a single set of cropped Console screenshots and the origin
 | Countries and regions | Verify DZ, IR, KR, LY, QA, SY and YE excluded across all tracks as described in D1. Capture Production and each open/closed list, inheritance and Internal eligibility controls. If any mismatch remains, prepare the targeting correction for OWNER approval and submission through Publishing overview. Confirm the outcome. No appeal without Korean GRAC. |
 | App content → Content ratings | Capture questionnaire summary, date, actual regional ratings and descriptors. Compare with D2, including simulation, paid digital goods, interaction, daily missions and streaks. Save differences for review before changing responses. |
 | Target audience and content | Capture 18+ selection and minor-access setting. Check actual availability to minors with an appropriate test method. No recruitment of minors. |
-| App content → Data safety | Export the current declaration. Compare it to the December 15 filing using the command below. Resolve every changed, missing or additional answer against D3. A matching file still needs a check against actual processing. |
+| App content → Data safety | Export the current declaration. Compare it to the [24 December submission](data-safety-2026-12-24-auth0.csv) using the command below. The supplied export matched every answer on recheck. Resolve every changed, missing or additional answer against D3. A matching file still needs a check against actual processing. |
 | App access, store listing and account deletion | Verify reviewer access and instructions privately, ads answer, PL/EN text and screenshots, privacy URL, deletion URL, support and contact details. Test navigation to Account → Danger zone without deleting an account. |
-| Monetization and closed testing | Confirm badge prices and availability per eligible market, merchant information, current Alpha release, actual tester list or group and opt-in link. Check whether a personal-account production access requirement applies. |
+| Monetization and closed testing | Confirm badge prices and availability per eligible market, merchant information, current Alpha release, actual tester list or group and opt-in link. Verify the continuous opt-in counter and the application button. |
 
 From the repository root, the reviewer can run the offline comparison on the original export. It compares machine IDs and distinguishes empty from false. Use the [policy procedure](../google-play-production-policy.md) for any separately approved correction.
 
@@ -48,7 +62,7 @@ For a group-based test, select Google Groups on the [closed track](https://suppo
 
 Verify access approval → Play opt-in → installation → Account version → feedback on an eligible Android account outside Internal. Existing Internal participants must leave Internal before joining closed testing. Use the actual tester links. Confirm guest/offline access, table and profile screens, visible prices and the privacy controls. No checkout is required. [Test-track membership does not make someone a license tester](https://developer.android.com/google/play/billing/test). Hold recruitment if access or policy checks fail.
 
-For future builds obtain explicit OWNER approval for the exact release. Use [Android Release](../../.github/workflows/android-release-aab.yml) with current main `sourceSha`, unused `versionCode`, chosen `versionName`, `productionBilling=true`, `track=alpha` and the verified current Alpha `previousVersionCode`. Verify legal documents, package, signer and receipt. Confirm ALPHA, prior code, artifact and hashes before the OWNER approves the [testing-track upload](../google-play-production-internal.md#closed-testing-alpha) in `google-play-production-internal`. Keep earlier evidence. Do not resubmit VC20 or assume the workflow changes country targeting.
+For future builds obtain explicit OWNER approval for the exact release. Use [Android Release](../../.github/workflows/android-release-aab.yml) with current main `sourceSha`, unused `versionCode`, chosen `versionName`, `productionBilling=true`, `track=alpha` and the verified current Alpha `previousVersionCode`. Verify legal documents, package, signer and receipt. Confirm ALPHA, prior code, artifact and hashes before the OWNER approves the [testing-track upload](../google-play-production-internal.md#closed-testing-alpha) in `google-play-production-internal`. Keep earlier evidence. Never reuse an uploaded version code. Check country targeting separately.
 
 ## 5. Reddit draft · hold until verified
 
@@ -76,4 +90,14 @@ Uwagi możesz przesłać prywatnie przez Google Play. Przy błędzie przyda się
 
 ## 6. Feedback and production access
 
-Aim for 25–30 volunteers as a buffer. For [affected personal accounts](https://support.google.com/googleplay/android-developer/answer/14151465?hl=en) created after November 13, 2023, at least 12 testers must remain opted in continuously for the preceding 14 days at application. Track eligibility in Play Console. Record build, date, actual use, feedback themes, fixes and retest outcomes without public identifiers. Apply for access only when eligible using real evidence. Public rollout requires a separate OWNER decision.
+Work with current eligible adults first. Keep wider recruitment on hold until the [policy checks](p01-policy-legal.md) are complete. Ask for feedback privately, without requesting purchases, identifiers or account deletion.
+
+1. Confirm the closed-track opt-in link and feedback channel. Verify the installed version in Profile on an account outside Internal.
+2. Start a guest game against bots. Complete a hand and describe anything unexpected. In a separate practice hand, briefly interrupt connectivity when safe, reconnect and check seat, cards and controls. Record whether the next legal move worked. A timed-out turn is possible.
+3. Try one hand of Poker Offline without a connection. Confirm the local balance remains separate. Record the build, date, mode, expected result, actual result and one improvement suggestion. For each issue record the change, retest build and outcome.
+4. Before requesting access, compare the live questions with [Google's application guide](https://support.google.com/googleplay/android-developer/answer/14151465?hl=en). Report recruitment, usage versus expectations, feedback collection, the adult audience, the game's distinctive features, changes and evidence of readiness. Do not infer the difficulty of recruitment or an install forecast from telemetry.
+5. The OWNER decides whether to apply and records Google's answer separately. Production access, release approval and public rollout are separate steps. Keep #1140 open through the final public installation check.
+
+## 7. Before a public release
+
+Keep the [physical Android GitHub sign-in check](https://github.com/krzysztofcal/arcadePlatform/issues/1140#issuecomment-7943503485) open until a permitted user verifies it on Stage. For the selected release confirm signing and recovery, rollback options, guest and account flows, offline play, bonuses, notifications, resume, back navigation, safe areas, rotation and a small screen. Check the deletion path without submitting a deletion request. Keep login credentials out of evidence.

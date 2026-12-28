@@ -578,3 +578,8 @@ the exact reviewed commit.
 Independent review only. The PR for `fix/poker-connection-retry` records each
 invocation, elapsed time, acceptance, overhead, rework and usage separately
 from the reviewed commit.
+
+### 2026-12-28 · Google Play listing refresh #1140 · Codex coordinator
+
+Independent review only. The PR for `docs/1140-play-listing-refresh` records
+the reviewed revisions, results, timing, overhead and usage outside the diff.
