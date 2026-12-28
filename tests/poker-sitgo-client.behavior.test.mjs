@@ -419,6 +419,7 @@ function makeSitGoDomHarness(options = {}) {
     SupabaseAuthBridge: { getAccessToken: async () => tokenFor("A") },
     crypto: { getRandomValues: (a) => { for (let i = 0; i < a.length; i += 1) a[i] = i + 1; return a; } },
     requestAnimationFrame(fn) { rafQueue.push(fn); },
+    innerHeight: 640,
     addEventListener(type, fn) { winListeners[type] = winListeners[type] || []; winListeners[type].push(fn); },
     removeEventListener(type, fn) { winListeners[type] = (winListeners[type] || []).filter((f) => f !== fn); }
   };
@@ -529,7 +530,7 @@ test("stage 5: Sit & Go 3D switch visibility, shared choice, non-interfering cli
   assert.equal(hWait.preloadCalls[0].signal.aborted, true, "leaving waiting room aborts preload");
 });
 
-test("stage 5: elimination banner names in 3D vs #seatNo in 2D, 3D medals at 56px, and the buttons at the top", () => {
+test("stage 5: elimination banner names in 3D vs #seatNo in 2D, 3D medals at 56px, and the places of the buttons", () => {
   const h = makeSitGoDomHarness();
   const seatNameWrap = h.makeNode("div");
   seatNameWrap.dataset.seatNo = "2";
@@ -582,16 +583,18 @@ test("stage 5: elimination banner names in 3D vs #seatNo in 2D, 3D medals at 56p
   assert.equal(medals[0].style.left, "170px");
   assert.equal(medals[0].style.top, "425px");
 
-  // the buttons stay at the top in 3D: under the bar where both do not fit, beside it where they do
+  // the hidden seats of the normal view do not push the buttons up; without the action bar they stand at the bottom
+  const hiddenSeat = h.makeNode("div");
+  hiddenSeat.className = "poker-seat-avatar";
+  hiddenSeat._rect = { left: 300, top: 450, right: 350, bottom: 520, width: 50, height: 70 };
+  h.seatLayer.append(hiddenSeat);
   h.actionBar._rect = { left: 0, top: 550, right: 360, bottom: 630, width: 360, height: 80 };
   h.rail._rect = { left: 310, top: 490, right: 352, bottom: 520, width: 42, height: 30 };
-  h.tableUi.children[0]._rect = { left: 56, top: 6, right: 330, bottom: 60, width: 274, height: 54 };
   h.api.positionTools();
-  assert.equal(h.rail.classList.contains("sitgo-tools-high"), true);
-  assert.equal(h.body.style["--sitgo-3d-tools"], "66px");
-  assert.equal(h.body.style["--sitgo-3d-below"], "102px");
-  h.tableUi.children[0]._rect = { left: 56, top: 6, right: 280, bottom: 60, width: 224, height: 54 };
+  assert.equal(h.rail.classList.contains("sitgo-tools-high"), false);
+  assert.equal(h.rail.style["--sitgo-tools-top"], "514px");
+  h.actionBar._rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
   h.api.positionTools();
-  assert.equal(h.body.style["--sitgo-3d-tools"], "6px");
-  assert.equal(h.body.style["--sitgo-3d-below"], "56px");
+  assert.equal(h.rail.classList.contains("sitgo-tools-high"), false);
+  assert.equal(h.rail.style["--sitgo-tools-top"], "596px");
 });

@@ -1121,7 +1121,6 @@
       table.prizesOpen = !table.prizesOpen;
       line.setAttribute('aria-expanded', table.prizesOpen ? 'true' : 'false');
       renderTable();
-      if (inView3d()) positionTools();
     });
     table.root = { host: host, bar: bar, line: line, prizes: prizes, banner: banner };
     subscribe(function(){ if (table.view) renderTable(); });
@@ -1178,20 +1177,14 @@
     var box = actions.getBoundingClientRect();
     var tools = rail.getBoundingClientRect();
     var ui = table.root;
-    var top = box.top - tools.height - 6;
-    // Over the 3D table the tools stay up: beside the bar where there is room, otherwise under it.
-    var blocked = is3d || !box.height || top < 110 || Array.from(document.querySelectorAll('.poker-seat-avatar,.poker-seat-name,.poker-hero-cards')).some(function(node){
+    // Over the 3D table nothing but the height counts: the seats of the normal view are hidden, and without the action bar the tools go to the bottom.
+    var top = (is3d && !box.height ? window.innerHeight - 8 : box.top) - tools.height - 6;
+    var blocked = top < 110 || (!is3d && (!box.height || Array.from(document.querySelectorAll('.poker-seat-avatar,.poker-seat-name,.poker-hero-cards')).some(function(node){
       var rect = node.getBoundingClientRect();
       return rect.width && rect.right > tools.left - 4 && rect.bottom > top - 4 && rect.top < box.top;
-    });
+    })));
     rail.classList.toggle('sitgo-tools-high', blocked);
     rail.style.setProperty('--sitgo-tools-top', Math.round(top) + 'px');
-    if (is3d && ui){
-      var bar = ui.bar.getBoundingClientRect();
-      var high = Math.round(bar.right > tools.left - 4 ? bar.bottom + 6 : bar.top);
-      document.body.style.setProperty('--sitgo-3d-tools', high + 'px');
-      document.body.style.setProperty('--sitgo-3d-below', Math.round(Math.max(56, high + tools.height + 6)) + 'px');
-    }
     // The upper rail shares the row below the header with announcements.
     if (ui && !ui.banner.hidden){
       var header = ui.host.getBoundingClientRect();
