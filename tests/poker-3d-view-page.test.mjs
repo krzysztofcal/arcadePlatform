@@ -593,12 +593,12 @@ function createLoaderHarness(options = {}){
         setItem: (k, v) => sessionMap.set(k, String(v)),
         removeItem: (k) => sessionMap.delete(k)
       },
-      __PokerV2: {
+      __PokerV2: Object.assign({
         attachTableView(view){
           attachedView = view;
           return () => { detachCalls += 1; attachedView = null; };
         }
-      },
+      }, typeof options.tableTheme === 'function' ? { tableTheme: options.tableTheme } : {}),
       PokerTable3DScene: options.sceneApi,
       DecompressionStream: options.unpack === false ? undefined : DecompressionStream,
       addEventListener(type, fn){ windowListeners[type] = windowListeners[type] || []; windowListeners[type].push(fn); },
@@ -606,7 +606,7 @@ function createLoaderHarness(options = {}){
     },
     document: {
       readyState: 'complete',
-      hidden: false,
+      hidden: Boolean(options.hidden),
       head,
       documentElement: { lang: 'en' },
       body: makeElement('body', 'body'),
@@ -1888,4 +1888,297 @@ test('stage 7: table cover waits on unknown permission, hides cleanly on off wit
   avail = true;
   onChangeCb(true);
   assert.equal(hLobbyGate.elements.poker3dTile.hidden, false, 'tile reveals once onChange reports available=true');
+});
+
+test('fast open: poker-v2 tableTheme() falls back to address tableId before state learns it', async () => {
+  const h = createPokerV2Harness({ search: '?tableId=royal-table-42' });
+  const initialTheme = h.sandbox.window.__PokerV2.tableTheme();
+  assert.ok(['classic-casino', 'royal-gold', 'neon-vegas', 'midnight-sapphire', 'crimson-velvet', 'emerald-palace'].includes(initialTheme));
+  assert.notEqual(initialTheme, 'classic-casino', 'royal-table-42 hashes to a non-classic theme or matches state theme');
+
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  h.emitStatus('auth_ok');
+  h.emitSnapshot({
+    kind: 'stateSnapshot',
+    initial: true,
+    ts: Date.now(),
+    payload: makeSnapshotPayload({
+      tableId: 'royal-table-42',
+      table: { tableId: 'royal-table-42', status: 'OPEN', maxSeats: 6, buyIn: 100 },
+      tournament: { tournamentId: 'sng-1', state: 'RUNNING', series: { theme: 'royal' } }
+    })
+  });
+  assert.equal(h.sandbox.window.__PokerV2.tableTheme(), 'royal-gold');
+});
+
+test('fast open: warm scene opens before seat is known, ignores hidden page, and is taken over once with callbacks and warmMs', async () => {
+  let nowFake = 10000;
+  let openCalls = 0;
+  let openedOpts = null;
+  let visibleCalls = [];
+  let attachCalls = 0;
+  let frameCalls = 0;
+  let resolvePerm;
+
+  const h = createLoaderHarness({
+    search: '?tableId=t-fast&view=3d',
+    initialPermissionUnknown: true,
+    hidden: true,
+    dateNow: () => nowFake,
+    tableTheme: () => 'royal-gold',
+    fetch: async (url) => {
+      if (String(url).includes('/.netlify/functions/poker-table3d')){
+        return new Promise((resolve) => { resolvePerm = resolve; });
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+    sceneApi: {
+      open(opts){
+        openCalls += 1;
+        openedOpts = opts;
+        return {
+          attach(){ attachCalls += 1; },
+          frame(){ frameCalls += 1; },
+          link(){},
+          visible(v){ visibleCalls.push(v); },
+          sound(){},
+          resize(){},
+          close(){}
+        };
+      }
+    }
+  });
+
+  // While permission is unknown, cover is up and open() has not been called yet.
+  assert.ok(h.elements.pokerTableScreen.children.find((c) => c.id === 'pokerTable3dCover'));
+  assert.equal(openCalls, 0);
+
+  // Permission turns on while cover is still up -> warm scene opens with theme, even while document.hidden is true.
+  await new Promise((r) => setImmediate(r));
+  resolvePerm({ ok: true, json: async () => ({ enabled: true }) });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(openCalls, 1);
+  assert.equal(openedOpts.theme, 'royal-gold');
+  assert.equal(visibleCalls.length, 0, 'visible() must not be called before takeover');
+  assert.equal(h.elements.pokerTableScreen.classList.contains('poker-view-3d'), false);
+  const warmCanvas = h.elements.pokerSceneViewport.children.find((c) => c.id === 'pokerTable3dCanvas');
+  const warmLayer = h.elements.pokerSceneViewport.children.find((c) => c.id === 'pokerTable3dLayer');
+  assert.ok(warmCanvas && warmLayer);
+
+  // READY_TIMEOUT_MS must not count before enter3d().
+  nowFake += 1500;
+  h.advanceTimers(25000); // cover times out at 25s -> warm scene stays open!
+  assert.equal(Boolean(h.elements.pokerTableScreen.children.find((c) => c.id === 'pokerTable3dCover')), false);
+
+  // Seat arrives -> enter3d() takes over warm scene (no second open() call, same canvas/layer).
+  const seatAt = nowFake;
+  h.sandbox.window.PokerTable3D._syncTable(true);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(openCalls, 1);
+  assert.equal(h.elements.pokerSceneViewport.children.find((c) => c.id === 'pokerTable3dCanvas'), warmCanvas);
+  assert.equal(h.elements.pokerSceneViewport.children.find((c) => c.id === 'pokerTable3dLayer'), warmLayer);
+
+  const view = h.getAttachedView();
+  assert.ok(view);
+  view.attach({});
+  view.frame({ payload: makeSnapshotPayload(), initial: true });
+  assert.equal(attachCalls, 1);
+  assert.equal(frameCalls, 1);
+
+  // Ready timeout starts at enter3d(), so advancing 89s after enter3d() does not time out.
+  h.advanceTimers(89000);
+  nowFake = seatAt + 500;
+  openedOpts.onReady();
+  assert.equal(h.elements.pokerTableScreen.classList.contains('poker-view-3d'), true);
+  assert.deepEqual(visibleCalls, [false]);
+  const readyLog = h.klogs.find((k) => k.kind === 'poker_table3d_ready');
+  assert.ok(readyLog && readyLog.data.ms === 500 && readyLog.data.warmMs === 1500);
+
+  // onResult callback given to open() still reaches the taken-over session.
+  view.frame({ payload: makeSnapshotPayload({ stateVersion: 2, public: { ...makeSnapshotPayload().public, hand: { handId: 'h1', status: 'SETTLED' } } }), initial: false });
+  assert.equal(h.elements.pokerTableScreen.classList.contains('poker-view-3d--hold'), true);
+  openedOpts.onResult();
+  assert.equal(h.elements.pokerTableScreen.classList.contains('poker-view-3d--hold'), false);
+
+  // Without tableTheme(), no theme option is passed.
+  let coldOpts = null;
+  const hNoTheme = createLoaderHarness({
+    search: '?tableId=t1&view=3d',
+    sceneApi: { open(opts){ coldOpts = opts; return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){} }; } }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(Object.prototype.hasOwnProperty.call(coldOpts, 'theme'), false);
+});
+
+test('fast open: warm scene is closed and elements removed on Normal view, ruled out, permission off, context lost, and leave', async () => {
+  const hasWarmEls = (h) => h.elements.pokerSceneViewport.children.some((c) => c.id === 'pokerTable3dCanvas' || c.id === 'pokerTable3dLayer');
+
+  // 1. "Normal view" button on cover
+  let normalClosed = 0;
+  const hNormal = createLoaderHarness({
+    search: '?tableId=t1&view=3d',
+    sceneApi: { open(){ return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){ normalClosed += 1; } }; } }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(hasWarmEls(hNormal), true);
+  const coverBtn = hNormal.elements.pokerTableScreen.children.find((c) => c.id === 'pokerTable3dCover').children[0].children.find((c) => c.id === 'pokerTable3dCoverNormal');
+  coverBtn.click();
+  assert.equal(normalClosed, 1);
+  assert.equal(hasWarmEls(hNormal), false);
+  assert.equal(hNormal.getStorage('poker:table3d:view'), '2d');
+
+  // 2. Ruled out via _syncTable(false, true)
+  let ruledClosed = 0;
+  const hRuled = createLoaderHarness({
+    search: '?tableId=t1&view=3d',
+    sceneApi: { open(){ return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){ ruledClosed += 1; } }; } }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  hRuled.sandbox.window.PokerTable3D._syncTable(false, false);
+  assert.equal(ruledClosed, 0, 'not seated yet keeps warm scene');
+  hRuled.sandbox.window.PokerTable3D._syncTable(false, true);
+  assert.equal(ruledClosed, 1);
+  assert.equal(hasWarmEls(hRuled), false);
+
+  // 3. Permission turns off
+  let permEnabled = true;
+  let nowFake = 10000;
+  let permClosed = 0;
+  const hPerm = createLoaderHarness({
+    search: '?tableId=t1&view=3d',
+    initialPermissionUnknown: true,
+    dateNow: () => nowFake,
+    fetch: async () => ({ ok: true, json: async () => ({ enabled: permEnabled }) }),
+    sceneApi: { open(){ return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){ permClosed += 1; } }; } }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(hasWarmEls(hPerm), true);
+  nowFake += 61000;
+  permEnabled = false;
+  await hPerm.sandbox.window.PokerTable3D.refresh();
+  assert.equal(permClosed, 1);
+  assert.equal(hasWarmEls(hPerm), false);
+
+  // 4. WebGL context lost + leave()
+  let lostClosed = 0;
+  const hLost = createLoaderHarness({
+    search: '?tableId=t1&view=3d',
+    sceneApi: { open(){ return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){ lostClosed += 1; } }; } }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  hLost.elements.pokerSceneViewport.children.find((c) => c.id === 'pokerTable3dCanvas').dispatchEvent({ type: 'webglcontextlost' });
+  assert.equal(lostClosed, 1);
+  assert.equal(hasWarmEls(hLost), false);
+
+  let leaveClosed = 0;
+  const hLeave = createLoaderHarness({
+    search: '?tableId=t1&view=3d',
+    sceneApi: { open(){ return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){ leaveClosed += 1; } }; } }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  hLeave.sandbox.window.PokerTable3D.leave('test');
+  assert.equal(leaveClosed, 1);
+  assert.equal(hasWarmEls(hLeave), false);
+});
+
+test('fast open: failed warm scene is closed, logged, and replaced once on enter3d()', async () => {
+  let openCalls = 0;
+  let closeCalls = 0;
+  const optsList = [];
+  const h = createLoaderHarness({
+    search: '?tableId=t1&view=3d',
+    sceneApi: {
+      open(opts){
+        openCalls += 1;
+        optsList.push(opts);
+        return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){ closeCalls += 1; } };
+      }
+    }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(openCalls, 1);
+
+  optsList[0].onFail(new Error('warm_boom'));
+  assert.equal(closeCalls, 1);
+  assert.equal(h.elements.pokerSceneViewport.children.some((c) => c.id === 'pokerTable3dCanvas' || c.id === 'pokerTable3dLayer'), false);
+  assert.ok(h.klogs.some((k) => k.kind === 'poker_table3d_warm_fail' && k.data.message === 'warm_boom'));
+  assert.equal(h.elements.pokerLiveNotice.hidden, true, 'warm failure must not show fallback notice before enter3d');
+
+  // Seat arrives -> enter3d() tries once in the normal way.
+  h.sandbox.window.PokerTable3D._syncTable(true);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(openCalls, 2);
+  optsList[1].onReady();
+  assert.equal(h.elements.pokerTableScreen.classList.contains('poker-view-3d'), true);
+  const readyLog = h.klogs.find((k) => k.kind === 'poker_table3d_ready');
+  assert.ok(readyLog && readyLog.data.warmMs === 0);
+});
+
+test('fast open: preload appends encoded ?v= only to assets/* paths when manifest.v is present', async () => {
+  const withVersionUrls = [];
+  const hWith = createLoaderHarness({
+    fetch: async (url) => {
+      withVersionUrls.push(url);
+      if (url === '/poker/table3d/files.json'){
+        return {
+          ok: true,
+          json: async () => ({
+            v: 'a1 b+2',
+            core: [
+              { path: 'assets/back.webp', bytes: 100 },
+              { path: 'scene.js', bytes: 200 },
+              { path: 'table3d.css', bytes: 50 }
+            ],
+            crew: {
+              vegas: [{ path: 'assets/crew/vegas.p3d', bytes: 100 }],
+              marek: [{ path: 'assets/crew/own.p3d', bytes: 100 }]
+            }
+          })
+        };
+      }
+      return { ok: true, arrayBuffer: async () => new ArrayBuffer(0) };
+    }
+  });
+  await hWith.sandbox.window.PokerTable3D.preload();
+  assert.deepEqual(withVersionUrls.sort(), [
+    '/poker/table3d/assets/back.webp?v=a1%20b%2B2',
+    '/poker/table3d/assets/crew/own.p3d?v=a1%20b%2B2',
+    '/poker/table3d/assets/crew/vegas.p3d?v=a1%20b%2B2',
+    '/poker/table3d/files.json',
+    '/poker/table3d/scene.js',
+    '/poker/table3d/table3d.css'
+  ]);
+
+  const withoutVersionUrls = [];
+  const hWithout = createLoaderHarness({
+    fetch: async (url) => {
+      withoutVersionUrls.push(url);
+      if (url === '/poker/table3d/files.json'){
+        return {
+          ok: true,
+          json: async () => ({
+            core: [{ path: 'assets/back.webp', bytes: 100 }, { path: 'scene.js', bytes: 200 }],
+            crew: { vegas: [], marek: [] }
+          })
+        };
+      }
+      return { ok: true, arrayBuffer: async () => new ArrayBuffer(0) };
+    }
+  });
+  await hWithout.sandbox.window.PokerTable3D.preload();
+  assert.deepEqual(withoutVersionUrls.sort(), [
+    '/poker/table3d/assets/back.webp',
+    '/poker/table3d/files.json',
+    '/poker/table3d/scene.js'
+  ]);
 });

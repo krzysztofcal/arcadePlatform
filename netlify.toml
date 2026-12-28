@@ -184,6 +184,12 @@
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
 
+# The query parameter v carries the version of the files.
+[[headers]]
+  for = "/poker/table3d/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
 # Redirects for Netlify Functions
 [[redirects]]
   from = "/api/start-session"
