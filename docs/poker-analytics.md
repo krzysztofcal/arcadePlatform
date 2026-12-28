@@ -28,12 +28,21 @@ All names below have the `poker_` prefix.
 | fold, check, call, bet, raise, all_in | Submitted action including executed preselection. All-in follows the chosen control regardless of wire action |
 | rejected, protocol_error | Rejected result or protocol/command error. No reason text |
 | guest_error, replay_error | Guest start or free replay failed |
-| ws_auth_error, socket_error | WS authentication failure or other initial connection failure |
-| reconnect_attempt, reconnect_auth_ok, reconnect_error | Retry scheduled, subsequent authentication or non-auth recovery failure. Auth success does not prove a playable table |
+| ws_auth_error, socket_error | Local WS authentication failure or socket error outside the retry authentication window |
+| reconnect_attempt, reconnect_auth_ok, reconnect_error | Retry started, subsequent authentication or socket error before retry authentication completes |
+| connect_delayed, connect_ready | First scheduled retry before any accepted table snapshot, then the first authenticated connection with an accepted full snapshot |
+| connect_ready_fast, connect_ready_medium, connect_ready_slow | Delayed initial connection completed in under 5 s, 5 to under 30 s, or at least 30 s from client start, including pauses |
+| connection_lost, recovered_fast, recovered_medium, recovered_slow | Established table interrupted, then restored in the same time bands from the first scheduled retry |
+| ws_open_interrupted, ws_hello_interrupted | Retryable close before the socket opened or while waiting for helloAck |
+| ws_token_interrupted, ws_auth_interrupted | Retryable close during access token lookup or minting, or during WS authentication. Guests skip token lookup |
+| ws_snapshot_interrupted, ws_live_interrupted | Retryable close after authentication, before or after the table accepted a full snapshot on this socket |
+| connect_paused, retry_now | Retry paused while hidden or offline (once per outage), or the player advanced a pending retry |
 | error | Legacy clients combine several failures |
 | bust | Client entered the out-of-chips state. A reload can observe it again |
 | replay_tap, replay_ready | Explicit free replay and subsequent guest join with an active hand, in either ACK/snapshot order |
 | bonus_claim, leave | Successful manual campaign claim or lobby leave intent. Automatic welcome grants are separate |
+
+One socket can produce an error and a close. Only the retryable close contributes an interruption phase. Do not add these counts together. The phase identifies the last observed step. [Browser WebSocket errors](https://websockets.spec.whatwg.org/#feedback-from-the-protocol) cannot distinguish DNS, TLS and several other transport failures. An initial offline wait can produce `connect_delayed` without any socket opening.
 
 The client drops events when permission is unavailable. A missing event cannot prove inactivity. Do not sum users across rows. Google identifiers may count different installations separately.
 
