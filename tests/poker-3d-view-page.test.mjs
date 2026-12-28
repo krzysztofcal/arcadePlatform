@@ -499,12 +499,14 @@ function createLoaderHarness(options = {}){
   let webglCalls = 0;
   let attachedView = null;
   let detachCalls = 0;
+  const klogs = [];
   const storageMap = new Map(Object.entries(options.localStorage || {}));
   const sessionMap = new Map();
 
   const sandbox = {
     URL,
     URLSearchParams,
+    Date,
     Math,
     JSON,
     Object,
@@ -520,7 +522,7 @@ function createLoaderHarness(options = {}){
       BUILD_INFO: options.buildInfo !== undefined ? options.buildInfo : { context: 'deploy-preview', isPreview: true },
       MOBILE_POKER_CONFIG: options.mobileConfig,
       I18N: { getLang: () => 'en', t: (k) => k },
-      KLog: { log(){} },
+      KLog: { log(kind, data){ klogs.push({ kind, data }); } },
       location: { search: options.search || '' },
       localStorage: options.storageThrows ? {
         getItem(){ throw new Error('denied'); },
@@ -582,6 +584,8 @@ function createLoaderHarness(options = {}){
     sandbox,
     elements,
     head,
+    timers,
+    klogs,
     advanceTimers,
     getAttachedView: () => attachedView,
     getDetachCalls: () => detachCalls,
@@ -856,7 +860,7 @@ function createLobby3dHarness(options = {}){
     'pokerError', 'pokerAuthMsg', 'pokerLobbyContent', 'pokerTableList', 'pokerRefresh',
     'pokerQuickSeat', 'pokerQuickTiers', 'pokerQuickStatus', 'pokerResumeBannerBtn',
     'pokerSingleLobbyContent', 'pokerSingleAuthMsg', 'pokerSingleResumeShell', 'pokerSingleResumeSelect', 'pokerSingleResume', 'pokerSinglePlay', 'pokerSingleQuickTiers', 'pokerSingleStatus', 'pokerSingleSignIn',
-    'poker3dTile', 'poker3dModeSwitch', 'poker3dModeBots', 'poker3dModeOnline', 'poker3dSub', 'poker3dResumeShell', 'poker3dResumeSelect', 'poker3dResume', 'poker3dQuickTiers', 'poker3dStatus', 'poker3dPlay', 'poker3dNormalFallback',
+    'poker3dTile', 'poker3dQuickTiers', 'poker3dStatus', 'poker3dPlay', 'poker3dNormalFallback',
     'pokerCreate', 'pokerProgressRoadmap', 'pokerProgressBankroll', 'pokerProgressCelebration', 'pokerBuyIn', 'pokerMaxPlayers', 'pokerSignIn', 'pokerGuestPlay'
   ].forEach((id) => { elements[id] = makeElement(id); });
   elements.poker3dTile.hidden = true;
@@ -999,7 +1003,7 @@ test('lobby: tile hidden by default in HTML; preload gates quick-seat, failure b
   await new Promise((r) => setImmediate(r));
   hOther.elements.poker3dPlay.click();
   await new Promise((r) => setImmediate(r));
-  hOther.elements.pokerSinglePlay.click();
+  hOther.elements.pokerQuickSeat.click();
   finishOther();
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
@@ -1013,7 +1017,7 @@ test('lobby: tile hidden by default in HTML; preload gates quick-seat, failure b
   await new Promise((r) => setImmediate(r));
   hChanged.elements.poker3dPlay.click();
   await new Promise((r) => setImmediate(r));
-  hChanged.elements.pokerSingleQuickTiers.children.find((c) => c.dataset.buyIn === '500').click();
+  hChanged.elements.pokerQuickTiers.children.find((c) => c.dataset.buyIn === '250').click();
   finishChanged();
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
@@ -1306,7 +1310,10 @@ test('seam stage 4: social() reactions, blocked filter, bubbles off, gifts, offe
   assert.equal(guestStates[guestStates.length - 1], false, 'guest mode must make 3D ineligible');
 });
 
-test('lobby stage 4: Poker 3D online switch starts online quick-seat with view=3d, prevents concurrent requests, and aborts on switch', async () => {
+test('lobby: Poker 3D tile is online-only, starts online quick-seat with view=3d, prevents concurrent requests, and resumes cash', async () => {
+  assert.equal(pokerIndexHtml.includes('poker3dModeSwitch'), false, 'mode switch markup must be removed');
+  assert.equal(pokerIndexHtml.includes('poker3dResumeShell'), false, 'bots resume markup on 3D tile must be removed');
+
   // 1. Online start passes view=3d and uses availableBuyIns
   let quickResolve;
   const h = createLobby3dHarness({
@@ -1320,15 +1327,8 @@ test('lobby stage 4: Poker 3D online switch starts online quick-seat with view=3
   });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  assert.equal(h.elements.poker3dModeBots.getAttribute('aria-pressed'), 'true');
-  assert.equal(h.elements.poker3dModeOnline.getAttribute('aria-pressed'), 'false');
 
-  h.elements.poker3dModeOnline.click();
-  assert.equal(h.elements.poker3dModeOnline.getAttribute('aria-pressed'), 'true');
-  assert.equal(h.elements.poker3dModeBots.getAttribute('aria-pressed'), 'false');
-  assert.equal(h.elements.poker3dSub.dataset.i18n, 'poker3dSubOnline');
-
-  // Click tier 250 in Online mode and start
+  // Click tier 250 on the 3D tile and start
   h.elements.poker3dQuickTiers.children.find((c) => c.dataset.buyIn === '250').click();
   h.elements.poker3dPlay.click();
   await new Promise((r) => setImmediate(r));
@@ -1340,7 +1340,7 @@ test('lobby stage 4: Poker 3D online switch starts online quick-seat with view=3
   assert.equal(quickReqs.length, 1, 'must not start a second concurrent quick-seat request');
   const sentBody = JSON.parse(quickReqs[0].opts.body);
   assert.equal(sentBody.buyIn, 250);
-  assert.equal(sentBody.mode, undefined, 'online mode must use standard online quick-seat payload');
+  assert.equal(sentBody.mode, undefined, '3D tile must send standard online quick-seat payload');
 
   quickResolve({ ok: true, status: 200, json: async () => ({ ok: true, tableId: 'cash-3d', seatNo: 3 }) });
   await new Promise((r) => setImmediate(r));
@@ -1349,31 +1349,7 @@ test('lobby stage 4: Poker 3D online switch starts online quick-seat with view=3
   assert.equal(navUrl.searchParams.get('tableId'), 'cash-3d');
   assert.equal(navUrl.searchParams.get('view'), '3d');
 
-  // 2. Switching bots/online while downloading aborts preload and buys no seat
-  let capturedSignal = null;
-  let resolvePreload;
-  const hSwitch = createLobby3dHarness({
-    signedIn: true,
-    pokerTable3d: {
-      available: () => true,
-      preload({ signal }){
-        capturedSignal = signal;
-        return new Promise((resolve) => { resolvePreload = resolve; });
-      }
-    }
-  });
-  await new Promise((r) => setImmediate(r));
-  await new Promise((r) => setImmediate(r));
-  hSwitch.elements.poker3dModeOnline.click();
-  hSwitch.elements.poker3dPlay.click();
-  await new Promise((r) => setImmediate(r));
-  hSwitch.elements.poker3dModeBots.click();
-  assert.equal(capturedSignal.aborted, true, 'switching mode during download must abort preload');
-  resolvePreload();
-  await new Promise((r) => setImmediate(r));
-  assert.equal(hSwitch.fetchRequests.filter((r) => String(r.url).includes('poker-quick-seat')).length, 0);
-
-  // 3. Online resume opens table with resumeOnly=1 and view=3d
+  // 2. Online resume opens table with resumeOnly=1 and view=3d
   const hResume = createLobby3dHarness({
     signedIn: true,
     progression: {
@@ -1386,15 +1362,121 @@ test('lobby stage 4: Poker 3D online switch starts online quick-seat with view=3
   });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  hResume.elements.poker3dModeOnline.click();
   hResume.elements.poker3dPlay.click();
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
   assert.equal(hResume.fetchRequests.filter((r) => String(r.url).includes('poker-quick-seat')).length, 0);
   const resumeUrl = new URL(hResume.sandbox.window.location.href, 'https://preview.test');
-  assert.equal(new URL(hResume.sandbox.window.location.href, 'https://preview.test').searchParams.get('tableId'), 'cash-resume-1');
+  assert.equal(resumeUrl.searchParams.get('tableId'), 'cash-resume-1');
   assert.equal(resumeUrl.searchParams.get('resumeOnly'), '1');
   assert.equal(resumeUrl.searchParams.get('view'), '3d');
+});
+
+test('loader cover: appears only on automatic 3D opening, logs ready time, and hides on ready, leave, button, 25s, and 12s own turn', async () => {
+  const findCover = (h) => h.elements.pokerTableScreen.children.find((c) => c.id === 'pokerTable3dCover');
+  const findCoverBtn = (cover) => cover.children[0].children.find((c) => c.id === 'pokerTable3dCoverNormal');
+
+  // 1. Not created when view=2d (even with remembered 3d), waiting=1, unavailable, or plain menu-only page
+  assert.equal(Boolean(findCover(createLoaderHarness({ search: '?tableId=t1&view=2d', localStorage: { 'poker:table3d:view': '3d' } }))), false);
+  assert.equal(Boolean(findCover(createLoaderHarness({ search: '?waiting=1', localStorage: { 'poker:table3d:view': '3d' } }))), false);
+  assert.equal(Boolean(findCover(createLoaderHarness({ search: '?tableId=t1&view=3d', webgl2: false }))), false);
+  const hMenuOpen = createLoaderHarness({
+    search: '?tableId=t1',
+    sceneApi: { open(opts){ opts.onReady(); return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){} }; } }
+  });
+  assert.equal(Boolean(findCover(hMenuOpen)), false, 'no cover before manual menu open');
+  hMenuOpen.sandbox.window.PokerTable3D._syncTable(true);
+  hMenuOpen.elements.pokerMenuPanel.children.find((c) => c.id === 'pokerMenuView3d').click();
+  assert.equal(Boolean(findCover(hMenuOpen)), false, 'opening from menu must not show cover');
+
+  // 2. Appears immediately on automatic opening (?tableId=t1&view=3d), disappears AFTER poker-view-3d is set on ready, logs poker_table3d_ready
+  let sceneOpts = null;
+  let coverDuringReady = null;
+  let viewClassDuringReady = null;
+  const hReady = createLoaderHarness({
+    search: '?tableId=t1&view=3d',
+    sceneApi: {
+      open(opts){
+        sceneOpts = opts;
+        return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){} };
+      }
+    }
+  });
+  assert.ok(findCover(hReady), 'cover must exist immediately on mountTable');
+  assert.equal(hReady.elements.pokerTableScreen.classList.contains('poker-view-3d--cover'), true);
+  hReady.sandbox.window.PokerTable3D._syncTable(true);
+  await new Promise((r) => setImmediate(r));
+  sceneOpts.onReady();
+  viewClassDuringReady = hReady.elements.pokerTableScreen.classList.contains('poker-view-3d');
+  coverDuringReady = findCover(hReady);
+  assert.equal(viewClassDuringReady, true);
+  assert.equal(Boolean(coverDuringReady), false, 'cover must be removed when onReady fires');
+  assert.equal(hReady.elements.pokerTableScreen.classList.contains('poker-view-3d--cover'), false);
+  const readyLog = hReady.klogs.find((k) => k.kind === 'poker_table3d_ready');
+  assert.ok(readyLog && typeof readyLog.data.ms === 'number' && readyLog.data.ms >= 0);
+
+  // 3. Disappears on leave(...)
+  let leaveOpts = null;
+  const hLeave = createLoaderHarness({
+    search: '?tableId=t1&view=3d',
+    sceneApi: { open(opts){ leaveOpts = opts; return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){} }; } }
+  });
+  assert.ok(findCover(hLeave));
+  hLeave.sandbox.window.PokerTable3D._syncTable(true);
+  await new Promise((r) => setImmediate(r));
+  leaveOpts.onFail(new Error('boom'));
+  assert.equal(Boolean(findCover(hLeave)), false);
+  assert.equal(hLeave.elements.pokerTableScreen.classList.contains('poker-view-3d--cover'), false);
+
+  // 4. Button writes '2d', stops opening with reason 'menu', and removes cover
+  let btnClosed = 0;
+  const hBtn = createLoaderHarness({
+    localStorage: { 'poker:table3d:view': '3d' },
+    search: '?tableId=t1',
+    sceneApi: { open(){ return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){ btnClosed += 1; } }; } }
+  });
+  const coverBtn = findCoverBtn(findCover(hBtn));
+  hBtn.sandbox.window.PokerTable3D._syncTable(true);
+  await new Promise((r) => setImmediate(r));
+  coverBtn.click();
+  assert.equal(Boolean(findCover(hBtn)), false);
+  assert.equal(hBtn.getStorage('poker:table3d:view'), '2d');
+  assert.equal(btnClosed, 1);
+  assert.ok(hBtn.klogs.some((k) => k.kind === 'poker_table3d_leave' && k.data.reason === 'menu'));
+
+  // 5. 25s max timeout removes cover and leaves no dangling timers when never eligible
+  const h25 = createLoaderHarness({
+    localStorage: { 'poker:table3d:view': '3d' },
+    search: '?tableId=t1'
+  });
+  assert.ok(findCover(h25));
+  h25.advanceTimers(24999);
+  assert.ok(findCover(h25));
+  h25.advanceTimers(1);
+  assert.equal(Boolean(findCover(h25)), false, 'cover must vanish after 25s without seat');
+  assert.equal(h25.timers.some((t) => !t.cleared), false, 'no leftover cover timer after 25s');
+
+  // 6. 12s after own turn begins, cover hides while scene keeps loading and still takes over onReady
+  let turnOpts = null;
+  const hTurn = createLoaderHarness({
+    search: '?tableId=t1&view=3d',
+    sceneApi: {
+      open(opts){
+        turnOpts = opts;
+        return { attach(){}, frame(){}, link(){}, visible(){}, sound(){}, resize(){}, close(){} };
+      }
+    }
+  });
+  hTurn.sandbox.window.PokerTable3D._syncTable(true);
+  await new Promise((r) => setImmediate(r));
+  hTurn.getAttachedView().frame({ payload: makeSnapshotPayload(), initial: true });
+  hTurn.advanceTimers(11999);
+  assert.ok(findCover(hTurn), 'cover remains before 12s own-turn limit');
+  hTurn.advanceTimers(1);
+  assert.equal(Boolean(findCover(hTurn)), false, 'cover must hide 12s after own turn starts');
+  assert.equal(hTurn.elements.pokerTableScreen.classList.contains('poker-view-3d'), false);
+  turnOpts.onReady();
+  assert.equal(hTurn.elements.pokerTableScreen.classList.contains('poker-view-3d'), true, 'scene still takes over when ready');
 });
 
 test('stage 5: tournament eligibility (busted, finished, spectator, >6 seats, waiting room), series theme(), choice/choose, and single-flight preload', async () => {
