@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { skinned } from './models.js';
 
 /** colours at the root and at the end of the strands */
-export const TINT = { grandma: ['#77757a', '#bdbcc0'], student: ['#0b0908', '#2a201b'], marek: ['#231a14', '#6f5a48'], red: ['#4a2312', '#98532c'], young: ['#060607', '#25201f'], vegas: ['#100a0a', '#3d2723'], bruno: ['#51473f', '#b9b0a8'], nadia: ['#070607', '#241d1b'], wiera: ['#8d8476', '#e6dfd0'], omar: ['#0a0909', '#2a2422'] };
+export const TINT = { grandma: ['#77757a', '#bdbcc0'], student: ['#0b0908', '#2a201b'], marek: ['#231a14', '#6f5a48'], red: ['#4a2312', '#98532c'], young: ['#060607', '#25201f'], vegas: ['#100a0a', '#3d2723'], bruno: ['#51473f', '#b9b0a8'], nadia: ['#070607', '#241d1b'], wiera: ['#8d8476', '#e6dfd0'], omar: ['#0a0909', '#2a2422'], fur: ['#eeeae4', '#ffffff'], santa: ['#cfcac2', '#ffffff'] };
 const PATTERN = [0, 1, 2]; // dense, looser, single hairs
 
 /** the strands of a strip: red is how light a hair is, green how much of the strip it covers. Four strips side by side: dense, looser, single hairs, tight curls */
@@ -69,22 +69,15 @@ export function line(parts, bones, makeSkin) {
   });
 }
 
-/** puts the grown hair (`recipe/hair/grow.mjs`) on a head and turns the scanned lump below it into a calm, dark cushion */
-export function dress(head, rows, name) {
-  const { count, points } = rows, skin = head.material, before = skin.onBeforeCompile;
-  skin.onBeforeCompile = (s) => {
-    before(s);
-    s.uniforms.cushion = { value: new THREE.Color(TINT[name][0]).lerp(new THREE.Color(TINT[name][1]), 0.3).multiplyScalar(0.85) };
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float cover; varying float vCover;').replace('#include <begin_vertex>', '#include <begin_vertex>\n vCover = cover;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 cushion; varying float vCover;').replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = mix( diffuseColor.rgb, cushion, smoothstep( .35, .9, vCover ) );');
-  };
-  skin.customProgramCacheKey = () => 'dressed';
+/** strips of hair in one mesh; `curls`: the column of the pattern when all of them are alike */
+function strips(rows, name, curls = null) {
+  const { count, points } = rows;
   const n = count * points, place = new Float32Array(n * 6), normal = new Float32Array(n * 6), strand = new Float32Array(n * 6), kind = new Float32Array(n * 6), uv = new Float32Array(n * 4), index = n * 2 > 65535 ? new Uint32Array(count * (points - 1) * 6) : new Uint16Array(count * (points - 1) * 6);
   const { place: P, normal: N, side: S } = rows;
   let q = 0;
   for (let k = 0; k < count; k += 1) {
     const wide = rows.wide[k] / 10000, r = rows.tone[k] / 255, level = rows.level[k], from = k * points;
-    const column = name === 'student' ? 3 : PATTERN[level], flip = r * 97 % 1 < 0.5;
+    const column = curls ?? PATTERN[level], flip = r * 97 % 1 < 0.5;
     for (let i = 0; i < points; i += 1) {
       const t = i / (points - 1), p = (from + i) * 3, a = (from + Math.max(0, i - 1)) * 3, b = (from + Math.min(points - 1, i + 1)) * 3, half = wide * 0.5 * (1 - 0.25 * t * t);
       for (const s of [-1, 1]) {
@@ -100,5 +93,28 @@ export function dress(head, rows, name) {
   h.setAttribute('position', new THREE.BufferAttribute(place, 3)); h.setAttribute('normal', new THREE.BufferAttribute(normal, 3)); h.setAttribute('strand', new THREE.BufferAttribute(strand, 3)); h.setAttribute('kind', new THREE.BufferAttribute(kind, 3)); h.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); h.setIndex(new THREE.BufferAttribute(index, 1));
   const mesh = new THREE.Mesh(h, makeHair(name));
   mesh.name = 'hair'; mesh.receiveShadow = true;
-  head.skeleton.bones.find((b) => b.name === 'head').add(mesh);
+  return mesh;
+}
+
+/** strips that are made in the page: { points, normal, side, wide in metres, tone 0..1, level } */
+export function weave(list, name) {
+  const count = list.length, points = list[0].points.length, rows = { count, points, place: new Float32Array(count * points * 3), normal: new Float32Array(count * points * 3), side: new Float32Array(count * points * 3), wide: new Float32Array(count), tone: new Float32Array(count), level: new Uint8Array(count) };
+  list.forEach((s, k) => {
+    rows.wide[k] = s.wide * 10000; rows.tone[k] = s.tone * 255; rows.level[k] = s.level;
+    s.points.forEach((p, i) => { const at = (k * points + i) * 3; p.toArray(rows.place, at); s.normal.toArray(rows.normal, at); s.side.toArray(rows.side, at); });
+  });
+  return strips(rows, name);
+}
+
+/** puts the grown hair (`recipe/hair/grow.mjs`) on a head and turns the scanned lump below it into a calm, dark cushion */
+export function dress(head, rows, name) {
+  const skin = head.material, before = skin.onBeforeCompile;
+  skin.onBeforeCompile = (s) => {
+    before(s);
+    s.uniforms.cushion = { value: new THREE.Color(TINT[name][0]).lerp(new THREE.Color(TINT[name][1]), 0.3).multiplyScalar(0.85) };
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float cover; varying float vCover;').replace('#include <begin_vertex>', '#include <begin_vertex>\n vCover = cover;');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 cushion; varying float vCover;').replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = mix( diffuseColor.rgb, cushion, smoothstep( .35, .9, vCover ) );');
+  };
+  skin.customProgramCacheKey = () => 'dressed';
+  head.skeleton.bones.find((b) => b.name === 'head').add(strips(rows, name, name === 'student' ? 3 : null));
 }

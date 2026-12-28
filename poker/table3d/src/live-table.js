@@ -2,6 +2,7 @@ import { createLiveFeed } from './live-feed.mjs';
 
 const CHAIRS = ['you', 'p1', 'p2', 'p3', 'p4', 'p5'];
 const WOMEN = new Set(['grandma', 'red', 'nadia', 'wiera']);
+const SANTA = 'bruno'; // the figure that wears the beard at Christmas
 const BESIDE = new Set(['join', 'leave', 'rebuy']); // the player whose turn it is goes on thinking meanwhile
 const TOO_LATE = 12, HURRY_YOU = 1.5, CALM_AT_MOST = 20; // seconds
 
@@ -82,6 +83,7 @@ export class LiveTable {
   }
 
   mine(user) { return Boolean(user) && user === this.at.you; }
+  festive() { return this.tools?.season?.() === 'christmas'; }
   chair(user) { return CHAIRS.find((c) => this.at[c] === user) || null; }
 
   /** the scene counts its own time; also while it hurries without being drawn */
@@ -122,9 +124,14 @@ export class LiveTable {
   /**
    * The next free figure; people keep it as long as they sit here. A bot with a woman's name gets a woman where possible.
    * A real player always gets the same person, chosen from the account id and never guessed from the name; if that person already sits here, the next one.
+   * At Christmas one figure is dressed as Santa and kept for him.
    */
-  pick(user, taken) {
-    const info = user ? this.tools.seat?.(user) : null;
+  pick(user, seated) {
+    const info = user ? this.tools.seat?.(user) : null, taken = new Set(seated);
+    if (this.festive()) {
+      if (info?.character === 'santa' && !taken.has(SANTA)) return SANTA;
+      if (this.o.crew.some((g) => g !== SANTA && !taken.has(g))) taken.add(SANTA);
+    }
     if (info?.isBot === false) {
       const all = [...this.o.crew].sort();
       let n = 7;
@@ -140,7 +147,8 @@ export class LiveTable {
 
   /** may this figure stand for this player? Somebody else is fetched only once per player, then whoever comes will do. */
   suits(user, guest) {
-    if (this.tools.seat?.(user)?.isBot !== false || this.fetched.has(user)) return true;
+    const info = this.tools.seat?.(user), dressed = this.festive() && (info?.character === 'santa' || guest === SANTA);
+    if ((info?.isBot !== false && !dressed) || this.fetched.has(user)) return true;
     const others = this.o.stage.foyer.loaded;
     others.delete(guest);
     return this.pick(user, others) === guest;
@@ -154,8 +162,8 @@ export class LiveTable {
     const { stage, plates } = this.o;
     try {
       const places = this.places(view), who = { dealer: 'vegas' };
-      const real = (c) => this.tools.seat?.(places[c])?.isBot === false;
-      for (const c of CHAIRS.slice(1).filter((x) => places[x]).sort((a, b) => real(b) - real(a))) {
+      const first = (c) => { const s = this.tools.seat?.(places[c]); return s?.character === 'santa' ? 2 : Number(s?.isBot === false); };
+      for (const c of CHAIRS.slice(1).filter((x) => places[x]).sort((a, b) => first(b) - first(a))) {
         const g = this.pick(places[c], new Set(this.guests.values()));
         this.guests.set(places[c], g);
         who[c] = g;
@@ -163,7 +171,7 @@ export class LiveTable {
       this.at = { ...places };
       const size = this.size || 6;
       plates.seats(CHAIRS.map((_c, i) => (i < size ? ((this.seatNo - 1 + i) % size) + 1 : null)));
-      await stage.start(who, { next: (skip) => this.next(skip), look: this.o.look?.(this.tools.theme?.()) || null, breathe: this.o.breathe });
+      await stage.start(who, { next: (skip) => this.next(skip), look: this.o.look?.(this.tools.theme?.()) || null, breathe: this.o.breathe, party: () => this.festive() });
       if (this.closed) return;
       this.opened = true;
       stage.director.trouble = (error) => { this.o.onTrouble?.(error); this.jump(); };
@@ -348,6 +356,7 @@ export class LiveTable {
       }
       case 'hand':
         foyer.again();
+        stage.season?.();
         this.hand = null;
         this.best(null);
         this.unit(e.stacks);

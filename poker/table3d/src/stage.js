@@ -272,8 +272,10 @@ const loadHands = async () => Object.fromEntries(await Promise.all(HAND_FILES.ma
   root.add(skinned(geometry(data, about.m), new THREE.MeshStandardMaterial({ ...s, metalness: 0, roughness: 0.5 }), bones, 'hand_mesh'));
   return [f, { data: about.hand, copy: () => clone(root) }];
 })));
-/** who: chair -> person, with the croupier. next(skip) names whoever could come later; without it nobody comes or goes. look: { table, room } */
-async function start(who, { next = null, look = null, breathe = null } = {}) {
+/** who: chair -> person, with the croupier. next(skip) names whoever could come later; without it nobody comes or goes. look: { table, room }; party() -> dressed for Christmas? */
+let festivity = () => false;
+async function start(who, { next = null, look = null, breathe = null, party = festivity } = {}) {
+  festivity = party;
   manager.itemStart('scene');
   const cfg = await (await fetch(asset('scene.json'))).json();
   wanted();
@@ -307,7 +309,7 @@ async function start(who, { next = null, look = null, breathe = null } = {}) {
   wanted();
   shine = new Shine(scene);
 
-  people = await seatEverybody(scene, Object.fromEntries(crew.map((m) => [m.name, m])), hands, who, breathe);
+  people = await seatEverybody(scene, Object.fromEntries(crew.map((m) => [m.name, m])), hands, who, breathe, party());
   wanted();
   chips = new Chips(tex);
   scene.add(chips);
@@ -335,7 +337,7 @@ async function prepare(name, hands) {
   wanted();
   const model = await loadPerson(name);
   wanted();
-  const steps = makePerson(scene, 'guest', model, hands, 0, 3, 0);
+  const steps = makePerson(scene, 'guest', model, hands, 0, 3, 0, festivity());
   let made = null;
   while (!made) { await pause(); wanted(); const s = steps.next(); if (s.done) made = s.value; }
   made.place.visible = false;
@@ -549,6 +551,8 @@ const api = {
   start, close, resize, go, step, frame, catchUp, run: runFor, sound, renderer, camera, controls, scene,
   /** true while anybody or anything on the table still moves */
   busy: () => moving() > 0 || crowd.some((p) => p.keep || p.carrying || p.films?.R || p.films?.L),
+  /** Christmas may end while the page is open: hats off */
+  season: () => { if (people && !festivity()) for (const p of crowd) p.undress?.(); },
   play: () => { last = performance.now(); requestAnimationFrame(loop); },
   /** the camera is there at once instead of flying */
   cut: () => { move.t = Math.max(move.t, 0.999); },

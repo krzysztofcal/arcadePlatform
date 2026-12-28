@@ -48,7 +48,7 @@ function fakeStage(rng) {
   };
   let foyer = null;
   const stage = {
-    s, director, chips: {}, shine: { best: (list) => { s.glow = list; } }, busy: () => moving() > 0,
+    s, director, season() { s.seasons = (s.seasons || 0) + 1; }, chips: {}, shine: { best: (list) => { s.glow = list; } }, busy: () => moving() > 0,
     async start(who, { next }) {
       for (const [c, g] of Object.entries(who)) { if (c === 'dealer') continue; s.people[c] = { guest: g }; s.memory.add(g); }
       foyer = stage.foyer = new Foyer({ next, load: async (g) => { await wait(2 + rng() * 5); s.memory.add(g); s.most = Math.max(s.most, s.memory.size); }, free: (g) => s.memory.delete(g) });
@@ -62,13 +62,13 @@ function fakeStage(rng) {
 }
 
 /** plays views at the pace of the server and checks the picture whenever it has caught up */
-async function run(stream, { seed, listed = (payload) => payload.public.seats, social, isBot, gap = () => 3, spoil = (list) => list, hide = () => null }) {
+async function run(stream, { seed, listed = (payload) => payload.public.seats, social, isBot, santa, season, gap = () => 3, spoil = (list) => list, hide = () => null }) {
   clearTweens();
   const rng = mulberry32(seed), stage = fakeStage(rng), { s } = stage, troubles = [], plates = { log: [], ...Object.fromEntries(['show', 'seats', 'people', 'away', 'state', 'hand', 'turn', 'street', 'stacks', 'reveal', 'event', 'award', 'clock', 'best', 'bubbles', 'offers'].map((k) => [k, () => {}])) };
   let now = 0, ready = 0, results = 0, checks = 0, worst = 0;
   const sexes = (u) => (Number(u.split('_')[1]) % 2 ? 'male' : 'female');
   const table = new LiveTable({ stage, plates, crew: CREW, now: () => now, onReady: () => { ready += 1; }, onResult: () => { results += 1; }, onFail: (e) => { throw e; }, onTrouble: (e) => troubles.push(e) });
-  table.attach({ settlement: settlementHook, bestHand: (hole, board) => (board.length === 5 ? bestHandHook(hole, board) : { name: '', cards: hole }), seat: (u) => ({ name: u, gender: sexes(u), isBot: isBot?.(u) }), social: social && (() => social(table)) });
+  table.attach({ settlement: settlementHook, bestHand: (hole, board) => (board.length === 5 ? bestHandHook(hole, board) : { name: '', cards: hole }), seat: (u) => ({ name: u, gender: sexes(u), isBot: isBot?.(u), character: u === santa ? 'santa' : null }), season, social: social && (() => social(table)) });
   const turn = () => new Promise((r) => { setImmediate(r); });
   const check = (payload) => {
     const pub = payload.public, done = pub.hand.status === 'SETTLED', me = pub.seats.find((x) => x.userId === 'viewer').seatNo, folded = done && pub.showdown.reason === 'all_folded';
@@ -154,6 +154,22 @@ test('real players keep their person, reactions and gifts of the page reach the 
   const chair = r.table.chair(last);
   if (chair) assert.deepEqual(r.s.gifts[chair], ['cake']);
   for (const c of CHAIRS) if (c !== chair) assert.deepEqual(r.s.gifts[c], []);
+});
+
+test('at Christmas one figure is kept for Santa, and afterwards it is a guest like the others', async () => {
+  const { stream } = generateSnapshots(60, 0x3d05), users = stream.flatMap((x) => x.payload.public.seats.map((y) => y.userId)).filter((u) => u !== 'viewer');
+  const first = users[0], late = users.find((u) => !stream[0].payload.public.seats.some((x) => x.userId === u));
+  for (const santa of [first, late]) {
+    let seen = 0, others = 0;
+    const watch = (table) => { for (const [u, g] of table.guests) { if (u === santa) { seen += 1; assert.equal(g, 'bruno'); } else if (g === 'bruno') others += 1; } return null; };
+    const r = await run(stream, { seed: 5, santa, season: () => 'christmas', social: watch, isBot: (u) => u !== users[1] });
+    assert.deepEqual(r.troubles, []);
+    assert.ok(seen > 0 && others === 0, JSON.stringify({ seen, others }));
+    assert.ok(r.s.seasons > 50, 'every hand asks whether Christmas is over');
+  }
+  const crew = new LiveTable({ crew: CREW, stage: {}, plates: {} });
+  crew.tools = { season: () => null, seat: () => ({ gender: 'male' }) };
+  assert.equal(crew.pick('bot_1', new Set(CREW.filter((g) => g !== 'bruno'))), 'bruno');
 });
 
 test('whole tournaments: eliminated players walk out, nobody new is loaded, and the player stays to watch', async () => {

@@ -46,7 +46,7 @@ async function start() {
   const visits = new Visits({ first: wish, ready: (g) => stage.foyer.ready(g) });
   const who = { ...(full ? Object.fromEntries(CREW.map(([id, n]) => [id, n])) : visits.start()), dealer: 'vegas' };
   if (full) wish.slice(0, 5).forEach((g, i) => { const id = 'p' + (i + 1), other = Object.keys(who).find((k) => who[k] === g); if (other) who[other] = who[id]; who[id] = g; });
-  await stage.start(who, { next: full ? null : (skip) => visits.next(skip), look: style.begin() });
+  await stage.start(who, { next: full ? null : (skip) => visits.next(skip), look: style.begin(), party: () => query.get('swieta') === '1' });
   note.textContent = '';
   return visits;
 }

@@ -22,11 +22,12 @@ const bent = (c) => [clamp(c * 0.75 * RAD, LIMIT[1][2], LIMIT[1][3]), clamp(c * 
  * only the knuckle, and something held changes all of them as little as possible. A finger that cannot reach stays relaxed.
  */
 export class Hand {
-  constructor(model, side, tint) {
+  constructor(model, side, tint, size = 1) {
     const { joints, thick, thumb } = model.data;
     this.group = new THREE.Group();
     this.root = model.copy();
-    if (side === 'L') this.root.scale.x = -1;
+    this.root.scale.multiplyScalar(size);
+    if (side === 'L') this.root.scale.x *= -1;
     this.group.add(this.root);
     this.mirror = side === 'L' ? -1 : 1;
     this.bones = {};

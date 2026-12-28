@@ -3,6 +3,7 @@ import { Person, makeSkin } from './person.js';
 import { Hand } from './hand.js';
 import { dress, line, TINT } from './hair.js';
 import { Walker } from './legs.js';
+import { festive } from './festive.js';
 import { strands } from './unpack.js';
 import { load, geometry, skeleton, skinned, surface, lightShadow } from './models.js';
 
@@ -14,11 +15,11 @@ export const CREW = [
 // The pictures of some people had heads too large for their bodies. [body size, head size, height of the neck above the floor, closer to the table]
 // The croupier sits higher than the players, as at a real table: only then do her upper arms hang and her elbows stay at her sides.
 const LIFT = 0.045; // the players sat a little low, which pushed their elbows up over the padded edge
-const FIT = { vegas: [1.1, 0.8, 1.235, 0.09], red: [1.17, 0.84, 1.15, -0.06], grandma: [1.13, 0.87, 1.12, -0.06], young: [1.06, 0.92, 1.12, -0.03], wiera: [1.09, 0.92, 1.13, -0.04] };
-// which pair of hands a person has, how their skin differs from the scanned hand, and the cuffs: colour, roughness, knitted
+const FIT = { vegas: [1.1, 0.8, 1.235, 0.09], red: [1.17, 0.84, 1.15, -0.06], grandma: [1.13, 0.87, 1.12, -0.06], young: [1.06, 0.92, 1.12, -0.03], wiera: [1.09, 0.92, 1.13, -0.04], bruno: [1.07, 0.87, 1.135, -0.03] };
+// which pair of hands a person has, how their skin differs from the scanned hand, the cuffs (colour, roughness, knitted), and larger hands for a broad man
 const HEM = { young: -0.4 }; // lower edge of the jacket in the scan, where the trousers need cleaning
 const HANDS = { grandma: ['h_old', [1, 0.96, 0.93], [0x12402a, 0.8, false]], student: ['h_dark', [1, 1, 1], [0xb5832f, 0.85, true, 1.08, 1.12]], marek: ['h_man', [1, 0.95, 0.92], [0x2b2c36, 0.95, true]], red: ['h_lady', [1, 0.97, 0.96], [0x1d1a18, 0.5, false]], young: ['h_man', [1.06, 0.98, 0.92], [0x8ea3b8, 0.9, false]], vegas: ['h_lady', [1, 0.93, 0.86], [0x5b2470, 0.42, false, 0.98]],
-  bruno: ['h_man', [1, 0.94, 0.9], [0x5a1a22, 0.95, true, 1.04]], nadia: ['h_lady', [0.86, 0.72, 0.6], [0x0f4f57, 0.45, false]], wiera: ['h_lady', [1, 0.94, 0.92], [0x1f2f85, 0.85, false]], omar: ['h_man', [0.95, 0.85, 0.77], [0x363f28, 0.88, false]] };
+  bruno: ['h_man', [1, 0.94, 0.9], [0x5a1a22, 0.95, true, 1.04], 1.13], nadia: ['h_lady', [0.86, 0.72, 0.6], [0x0f4f57, 0.45, false]], wiera: ['h_lady', [1, 0.94, 0.92], [0x1f2f85, 0.85, false]], omar: ['h_man', [0.95, 0.85, 0.77], [0x363f28, 0.88, false]] };
 export const HAND_FILES = ['h_man', 'h_lady', 'h_old', 'h_dark'];
 /** the cuff of a sleeve lies along the forearm; sleeve and hand meet inside it */
 function cuff([colour, roughness, ribs, size = 1, long = 1]) {
@@ -63,7 +64,7 @@ export async function loadPerson(name, manager) {
 }
 
 /** makes a person out of a model, in steps: a newcomer is made during the game, one step per picture */
-export function* makePerson(scene, id, model, hands, x, z, yaw) {
+export function* makePerson(scene, id, model, hands, x, z, yaw, party = false) {
   const mine = model.name === 'own', name = mine ? 'marek' : model.name, { about, data } = model, { root: figure, skeleton: bones } = skeleton(about.bones), place = new THREE.Group();
   const pictures = new Set([model.body, model.head].filter(Boolean).flatMap((p) => [p.map, p.normalMap, p.roughnessMap]));
   for (const p of [model.body, model.head]) if (p) for (const t of [p.map, p.normalMap]) t.anisotropy = mine ? 1 : 4;
@@ -84,9 +85,9 @@ export function* makePerson(scene, id, model, hands, x, z, yaw) {
   const person = new Person(root, id === 'dealer' ? { home: DEALER_HANDS } : { lap: true });
   yield;
   if (!mine && FIT[name]) person.bones.head.scale.setScalar(FIT[name][1]); // after the first pose, which resets it
-  const [file, tint, sleeve] = HANDS[name];
+  const [file, tint, sleeve, size] = HANDS[name];
   person.giveHands(...['L', 'R'].map((s) => {
-    const h = new Hand(hands[file], s, tint);
+    const h = new Hand(hands[file], s, tint, size);
     lightShadow(h.mesh).receiveShadow = true;
     h.mesh.material = Object.assign(makeSkin(h.mesh.material, [0.3, 0.22, 0.18]), { roughness: 0.55 });
     h.mesh.material.color.setRGB(...tint);
@@ -102,6 +103,7 @@ export function* makePerson(scene, id, model, hands, x, z, yaw) {
   person.guest = name;
   person.pictures = pictures;
   person.place = place;
+  if (party && !mine) { yield; festive(person); }
   if (!mine && id !== 'dealer') person.walker = new Walker(person, place, name);
   // a fixed sphere around the person: whoever is outside the picture (or the light of a lamp) is not drawn
   root.traverse((o) => { if (o.isSkinnedMesh && o.name !== 'hand_mesh') o.boundingSphere = new THREE.Sphere(o.worldToLocal(new THREE.Vector3(x + Math.sin(yaw) * 0.2, 0.95, z + Math.cos(yaw) * 0.2)), 0.85 / o.getWorldScale(new THREE.Vector3()).x); });
@@ -121,10 +123,10 @@ export function forget(person, kept = new Set()) {
   for (const t of person.pictures) if (!kept.has(t)) { t.dispose(); t.source.data?.close?.(); }
 }
 
-/** seats all models; your own body is one of the models without a head. `who`: chair -> model, a chair without a name stays empty. `breathe`: a pause between the steps, so that a page that is in use does not stop */
-export async function seatEverybody(scene, models, hands, who, breathe = null) {
+/** seats all models; your own body is one of the models without a head. `who`: chair -> model, a chair without a name stays empty. `party`: dressed for Christmas. `breathe`: a pause between the steps, so that a page that is in use does not stop */
+export async function seatEverybody(scene, models, hands, who, breathe = null, party = false) {
   const people = { you: await inSteps(makePerson(scene, 'you', models.own, hands, 0, 1.0, Math.PI), breathe) };
-  for (const [id, , x, z, yaw] of CREW) if (who[id]) people[id] = await inSteps(makePerson(scene, id, models[who[id]], hands, x, z, yaw), breathe);
+  for (const [id, , x, z, yaw] of CREW) if (who[id]) people[id] = await inSteps(makePerson(scene, id, models[who[id]], hands, x, z, yaw, party), breathe);
   people.dealer.lean = 0.03;
   Object.assign(people.dealer.body, { bend: 0.7, turn: 1.3, most: 0.42, back: 0.5 }); // she reaches by turning a shoulder forward, not by lying down on the table
   people.dealer.mood = { smile: 0.25, frown: 0, browUp: 0 };
