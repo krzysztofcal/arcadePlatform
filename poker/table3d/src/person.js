@@ -11,7 +11,7 @@ export function makeSkin(source, wrap, hem = null, eyes = null) {
     roughness: 1, metalness: 0, envMapIntensity: 1.7
   });
   m.onBeforeCompile = (s) => {
-    s.uniforms.wrap = { value: new THREE.Vector3(...wrap) }; s.uniforms.airEdge = air.edge; s.uniforms.airBelow = air.below;
+    s.uniforms.wrap = { value: new THREE.Vector3(...wrap) }; s.uniforms.airEdge = air.edge;
     const direct = THREE.ShaderChunk.lights_physical_pars_fragment.replace(
       'reflectedLight.directDiffuse += irradiance * diffuseBRDF * ( 1.0 - F );',
       'vec3 softIrradiance = clamp( ( vec3( dot( geometryNormal, directLight.direction ) ) + wrap ) / ( 1. + wrap ), 0., 1. ) * directLight.color;\n\treflectedLight.directDiffuse += softIrradiance * diffuseBRDF * ( 1.0 - F );'
@@ -24,7 +24,7 @@ export function makeSkin(source, wrap, hem = null, eyes = null) {
       float edge = pow( 1. - saturate( dot( normal, V ) ), 3. ), high = dot( normal, up );
       outgoingLight += diffuseColor.rgb * ( airEdge * edge * ( .55 + .45 * high ) * 1.5 + vec3( ${wrap[0] > 0.2 ? '.26, .17, .13' : '.10, .20, .13'} ) * saturate( -high ) * .8 );
       float level = cameraPosition.y + dot( viewMatrix[1].xyz, - vViewPosition ); // the lamps do not reach the lap
-      outgoingLight *= mix( 1., mix( airBelow.x, 1., smoothstep( .74, 1.16, level ) ), airBelow.y * step( .55, viewMatrix[1].y ) );
+      outgoingLight *= mix( 1., mix( .32, 1., smoothstep( .74, 1.16, level ) ), smoothstep( .45, .7, viewMatrix[1].y ) );
     }
     #include <opaque_fragment>`);
     // painted wrinkles and seams are softened: very dark spots of the picture come closer to their surroundings
@@ -38,7 +38,7 @@ export function makeSkin(source, wrap, hem = null, eyes = null) {
       s.fragmentShader = 'varying float high0;\n' + s.fragmentShader.replace('#include <lights_physical_fragment>', `diffuseColor.rgb = mix( diffuseColor.rgb, min( diffuseColor.rgb, vec3( .013, .0135, .016 ) ), 1. - smoothstep( ${(hem - 0.006).toFixed(4)}, ${(hem + 0.002).toFixed(4)}, high0 ) );
       #include <lights_physical_fragment>`);
     }
-    s.fragmentShader = 'uniform vec3 airEdge; uniform vec2 airBelow;\n' + s.fragmentShader;
+    s.fragmentShader = 'uniform vec3 airEdge;\n' + s.fragmentShader;
     if (eyes) lively(s, eyes);
     if (!direct.includes('softIrradiance')) return;
     s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_pars_fragment>', 'uniform vec3 wrap;\n' + direct);
@@ -49,10 +49,10 @@ export function makeSkin(source, wrap, hem = null, eyes = null) {
 
 /** painted eyes come alive: the lids throw a shadow on them, and a lamp is mirrored in the wet round surface. `eyes`: middle and half size of both, in the space of the head mesh */
 function lively(s, eyes) {
-  s.uniforms.eyeAt = { value: eyes.map((e) => e.at) }; s.uniforms.eyeSize = { value: eyes.map((e) => e.size) }; s.uniforms.airEyes = air.eyes;
+  s.uniforms.eyeAt = { value: eyes.map((e) => e.at) }; s.uniforms.eyeSize = { value: eyes.map((e) => e.size) };
   s.vertexShader = 'varying vec3 bound0;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n bound0 = position;');
-  s.fragmentShader = 'varying vec3 bound0; uniform vec3 eyeAt[2]; uniform vec3 eyeSize[2]; uniform float airEyes;\n' + s.fragmentShader.replace('#include <opaque_fragment>', `for ( int i = 0; i < 2; i ++ ) {
-      vec2 e = ( bound0.xy - eyeAt[i].xy ) / eyeSize[i].xy; float in_ = ( 1. - smoothstep( .55, 1., length( e ) ) ) * step( abs( bound0.z - eyeAt[i].z ), .03 ) * airEyes;
+  s.fragmentShader = 'varying vec3 bound0; uniform vec3 eyeAt[2]; uniform vec3 eyeSize[2];\n' + s.fragmentShader.replace('#include <opaque_fragment>', `for ( int i = 0; i < 2; i ++ ) {
+      vec2 e = ( bound0.xy - eyeAt[i].xy ) / eyeSize[i].xy; float in_ = ( 1. - smoothstep( .55, 1., length( e ) ) ) * step( abs( bound0.z - eyeAt[i].z ), .03 );
       if ( in_ <= 0. ) continue;
       float l = dot( diffuseColor.rgb, vec3( .3333 ) ), pale = smoothstep( .12, .4, l );
       outgoingLight *= mix( 1., mix( .62, .36, smoothstep( -.3, .6, e.y ) ), in_ * mix( .55, 1., pale ) );

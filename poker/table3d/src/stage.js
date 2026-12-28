@@ -101,25 +101,21 @@ const rim = new THREE.DirectionalLight(new THREE.Color().setRGB(1, 0.62, 0.34), 
 rim.position.set(0.4, 1.7, -2.2); front.position.set(-0.6, 1.1, 2.4);
 scene.add(rim, front);
 const glass = lens(scene);
-/** the lamps as they are in the panelled room, and as a hall with a light of its own wants them */
-const plainLight = { key: [...key.color.toArray(), key.intensity, key.position.y, key.position.z], front: [...front.color.toArray(), front.intensity, ...front.position.toArray()], rim: rim.position.toArray(), edge: air.edge.value.toArray() };
+/** the lamps, the air and the seat for the light of a hall (see `lightOf` in rooms.js); `mirror`: its reflection, without one the panelled room is mirrored */
 let exposure = EXPOSURE;
-const seat = SHOTS.gracz;
-function lit(mood, mirror) {
-  const m = mood || plainLight, set = (l, c) => { l.color.setRGB(c[0], c[1], c[2]); l.intensity = c[3]; };
+function lit(m, mirror) {
+  const set = (l, c) => { l.color.setRGB(c[0], c[1], c[2]); l.intensity = c[3]; };
   set(key, m.key); key.position.y = m.key[4]; key.position.z = m.key[5];
-  set(front, m.front); front.position.set(m.front[4], m.front[5], m.front[6]);
-  if (mood) { set(rim, m.rim); rim.position.set(m.rim[4], m.rim[5], m.rim[6]); } else rim.position.fromArray(plainLight.rim);
+  set(front, m.front); front.position.fromArray(m.front, 4);
+  set(rim, m.rim); rim.position.fromArray(m.rim, 4);
   air.edge.value.setRGB(...m.edge);
-  air.below.value.set(mood ? m.below[0] : 1, mood ? m.below[1] : 0);
-  air.eyes.value = air.calm.value = mood ? 1 : 0;
-  if (within) within.emissive.setRGB(...(mood ? [2.6, 1.7, 0.95] : [0, 0, 0]));
-  glass.userData.set(...(mood ? m.vignette : [0, 0]));
-  scene.environment = mirror || study; scene.environmentIntensity = mood ? m.env : 1;
-  exposure = mood ? m.exposure : EXPOSURE;
+  if (within) within.emissive.setRGB(2.6, 1.7, 0.95);
+  glass.userData.set(...m.vignette);
+  scene.environment = mirror || study; scene.environmentIntensity = m.env;
+  exposure = m.exposure;
   renderer.toneMappingExposure = finish.uniforms.exposure.value = exposure * (shot === 'karty' ? 1.75 : 1);
   key.shadow.needsUpdate = true;
-  SHOTS.gracz = mood ? { ...seat, ...m.seat } : seat; // closer to the people
+  Object.assign(SHOTS.gracz, m.seat);
   if (shot === 'gracz' && !controls.free) go('gracz', true);
 }
 let within = null; // the inside of the lamps over the table
@@ -330,8 +326,9 @@ async function start(who, { next = null, look = null, breathe = null, party = fe
   scene.add(room);
   const glows = halos(scene, room);
   themes = new Themes(table3d);
-  rooms = new Rooms(scene, [...table3d.room, ...glows], brass, rim, (file) => new THREE.TextureLoader().loadAsync(asset(file)).then((t) => { t.colorSpace = THREE.SRGBColorSpace; return t; }), renderer, lit);
-  if (look) { themes.use(look.table); await rooms.use(look.room); }
+  rooms = new Rooms(scene, [...table3d.room, ...glows], brass, (file) => new THREE.TextureLoader().loadAsync(asset(file)).then((t) => { t.colorSpace = THREE.SRGBColorSpace; return t; }), renderer, lit);
+  if (look) themes.use(look.table);
+  await rooms.use(look ? look.room : 'classic');
   wanted();
   shine = new Shine(scene);
 
@@ -499,6 +496,7 @@ function frame(dt) {
   sinceShadow += 1;
   const busy = crowd.some((p) => p.speed > 0.12);
   if (still || sinceShadow >= (busy ? 2 : 8)) { key.shadow.needsUpdate = true; sinceShadow = 0; }
+  glass.visible = quality !== 'high'; // the last pass has a lens of its own
   if (quality === 'high') {
     finish.uniforms.tDepth.value = target.depthTexture;
     renderer.setRenderTarget(target);
