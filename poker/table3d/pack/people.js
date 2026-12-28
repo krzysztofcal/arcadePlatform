@@ -71,11 +71,11 @@ export function bones(scene, meshes, clips) {
 /** o: { source, name, own (your own body: no head), head, body (triangles) } */
 export async function person({ source, name, own = false, head: headTo, body: bodyTo, hairKeep = 1 }) {
   await MeshoptSimplifier.ready;
-  const crew = join(source, 'crew'), model = await readModel(crew, name + '.gltf'), file = (k) => readFile(join(crew, name + '_' + k + '.bin')).then((b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)).catch(() => null);
+  const crew = join(source, 'crew'), model = await readModel(crew, name + '.gltf'), file = (k, needed) => readFile(join(crew, name + '_' + k + '.bin')).then((b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)).catch((error) => { if (needed || error.code !== 'ENOENT') throw error; return null; });
   const all = [];
   model.scene.traverse((o) => { if (o.isMesh) all.push(o); });
   const head = all.find((o) => o.morphTargetInfluences), body = all.find((o) => !o.morphTargetInfluences);
-  const hair = await file('hair'), mending = await file('mend');
+  const hair = own ? null : await file('hair', true), mending = await file('mend');
   const lining = own ? null : mend(head, body, mending);
   fineWrists(body, name === 'vegas' ? 0.0215 : 0.0255, name === 'vegas' ? 0.05 : 0.08);
   withoutHands(body, -0.022);

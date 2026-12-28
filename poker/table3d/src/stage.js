@@ -452,7 +452,7 @@ function step(dt, skipped = false) {
     crowd.forEach((p, i) => {
       if (p.walker && !p.walker.place.visible) return;
       p.late = (p.late || 0) + dt;
-      if (!still && !view.intersectsObject(p.head) && (turn + i) % 4) return;
+      if (!still && p.head && !view.intersectsObject(p.head) && (turn + i) % 4) return;
       p.update(time, p.late);
       p.late = 0;
     });
