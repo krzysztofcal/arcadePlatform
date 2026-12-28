@@ -116,6 +116,7 @@ export function dress(head, rows, name) {
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float cover; varying float vCover;').replace('#include <begin_vertex>', '#include <begin_vertex>\n vCover = cover;');
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 cushion; varying float vCover;').replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = mix( diffuseColor.rgb, cushion, smoothstep( .35, .9, vCover ) );').replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n { float dull = 1. - .95 * smoothstep( .2, .7, vCover ); material.specularColor *= dull; material.specularColorBlended *= dull; material.specularF90 *= dull; }');
   };
-  skin.customProgramCacheKey = () => 'dressed';
+  const key = skin.customProgramCacheKey();
+  skin.customProgramCacheKey = () => key + ' dressed';
   head.skeleton.bones.find((b) => b.name === 'head').add(strips(rows, name, name === 'student' ? 3 : null));
 }

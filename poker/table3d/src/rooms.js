@@ -40,8 +40,8 @@ float noise2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f)
 void main(){
   vec3 r = normalize(at - eye); float flat_ = 1. - abs(r.y); r.y = -r.y;
   float a = dot(r.xz, r.xz), b = dot(at.xz, r.xz), c = dot(at.xz, at.xz) - ${(R * R).toFixed(3)}, t = (-b + sqrt(max(0., b * b - a * c))) / max(a, 1e-4);
-  vec3 hit = at + r * t; float cloud = noise2(at.xz * 1.7) * .6 + noise2(at.xz * 5.3) * .4, vein = smoothstep(.02, .0, abs(noise2(at.xz * 1.3 + 7.) - .5)) * .22;
-  vec3 mirror = wallAt(hit, 3.) * smoothstep(${(HIGH * 1.25).toFixed(2)}, ${(HIGH * 0.8).toFixed(2)}, hit.y);
+  vec3 hit = at + r * t; float cloud = noise2(at.xz * 1.7) * .6 + noise2(at.xz * 5.3) * .4, vein = (1. - smoothstep(0., .02, abs(noise2(at.xz * 1.3 + 7.) - .5))) * .22;
+  vec3 mirror = wallAt(hit, 3.) * (1. - smoothstep(${(HIGH * 0.8).toFixed(2)}, ${(HIGH * 1.25).toFixed(2)}, hit.y));
   vec3 col = stone * (.75 + .4 * cloud + vein) + mirror * (.10 + .385 * pow(max(flat_, 0.), 3.)) * (.88 + .24 * cloud);
   // the table keeps the light away from the floor under it
   col *= mix(.12, 1., smoothstep(.9, 2.1, length((at.xz - vec2(0., ${(-BACK).toFixed(2)})) * vec2(.8, 1.15))));
@@ -87,7 +87,7 @@ export class Rooms {
     let picture = null;
     this.id = r.id;
     if (r.floor) {
-      try { picture = await this.tex('rooms/' + r.id + '.webp'); } catch { return this.use('classic'); }
+      try { picture = await this.tex('rooms/' + r.id + '.webp'); } catch { return turn === this.turn ? this.use('classic') : this.id; }
       if (turn !== this.turn) { picture.dispose(); return this.id; }
       if (!this.hall) this.build();
       picture.wrapS = THREE.MirroredRepeatWrapping; picture.wrapT = THREE.ClampToEdgeWrapping;
@@ -113,6 +113,9 @@ export class Rooms {
     this.mirror = reflection(renderer, this.hall, mood, [0.004, 0.03, 0.02]);
     this.lit(mood, this.mirror.texture);
   }
+
+  /** the table is closed: a picture that is still on its way is thrown away */
+  close() { this.turn = -1; this.bare(); }
 
   /** gives the pictures of the last hall back */
   bare(keep = null) {

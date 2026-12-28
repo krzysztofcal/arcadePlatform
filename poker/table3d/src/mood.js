@@ -53,7 +53,7 @@ export function reflection(renderer, hall, mood, felt) {
 /** darker towards the corners, like a real lens; one quad, no pass over the picture */
 export function lens(scene) {
   const m = quad({ uniforms: { power: { value: 0 }, low: { value: 0 } }, transparent: true, toneMapped: false, fragmentShader: `varying vec2 vUv; uniform float power, low;
-    void main(){ vec2 v = (vUv - vec2(.5, .6)) * vec2(1.05, 1.1); float a = power * smoothstep(.12, .95, dot(v, v) * 2.2) + low * smoothstep(.42, 0., vUv.y);
+    void main(){ vec2 v = (vUv - vec2(.5, .6)) * vec2(1.05, 1.1); float a = power * smoothstep(.12, .95, dot(v, v) * 2.2) + low * (1. - smoothstep(0., .42, vUv.y));
       a += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) * .012; gl_FragColor = vec4(.004, .005, .008, clamp(a, 0., 1.)); }` });
   m.renderOrder = 999; m.castShadow = m.receiveShadow = false;
   m.userData.set = (power, low) => { m.material.uniforms.power.value = power; m.material.uniforms.low.value = low; };

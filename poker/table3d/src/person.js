@@ -73,6 +73,7 @@ export function findEyes(geometry, faces = []) {
   for (let k = 0; k < d.count; k += 1) if (Math.hypot(d.getX(k), d.getY(k), d.getZ(k)) > most * 0.3) moved.push(v.fromBufferAttribute(p, k).clone());
   const middle = moved.reduce((n, q) => n + q.x, 0) / Math.max(1, moved.length);
   for (const q of moved) box[q.x < middle ? 0 : 1].expandByPoint(q);
+  if (box.some((b) => b.isEmpty() || b.max.x - b.min.x < 1e-4 || b.max.y - b.min.y < 1e-4)) return null;
   // the upper lid moves most: the eye itself is wider and lies a little lower
   return box.map((b) => { const at = b.getCenter(new THREE.Vector3()), size = b.getSize(new THREE.Vector3()).multiplyScalar(0.5); at.y -= size.y * 0.85; size.x *= 1.7; size.y *= 1.4; return { at, size }; });
 }

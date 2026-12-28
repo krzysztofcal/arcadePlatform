@@ -177,7 +177,7 @@ function go(name, now) {
   shot = name;
   const s = SHOTS[name];
   controls.release();
-  move.a.copy(camera.position).sub(controls.lean); move.b.fromArray(s.from); move.ta.copy(controls.target); move.tb.fromArray(s.to); if (name === 'odejscie' && camera.aspect > 1.2) move.tb.x -= 0.7; /* beside the summary */ move.fa = finish.uniforms.focus.value; move.fb = s.focus || move.b.distanceTo(move.tb); move.t = now ? 0.999 : 0;
+  move.a.copy(camera.position).sub(controls.lean); move.b.fromArray(s.from); move.ta.copy(controls.target); move.tb.fromArray(s.to); if (name === 'odejscie' && camera.aspect > 1.2) move.tb.x -= 0.7; /* beside the summary */ if (camera.aspect < 1 && /^p\d$/.test(name)) move.tb.y += 0.12; /* room for the name above the head */ move.fa = finish.uniforms.focus.value; move.fb = s.focus || move.b.distanceTo(move.tb); move.t = now ? 0.999 : 0;
   applyFov(now);
 }
 
@@ -563,7 +563,7 @@ function close() {
   sound.close();
   clearTweens();
   scene.traverse((q) => { if (q.isMesh) { q.geometry.dispose(); for (const m of [q.material].flat()) { for (const t of Object.values(m)) if (t?.isTexture) t.dispose(); m.dispose(); } } });
-  rooms?.bare();
+  rooms?.close();
   study?.dispose();
   target.dispose();
   renderer.dispose();
