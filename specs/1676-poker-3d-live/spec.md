@@ -6,8 +6,8 @@ The OWNER asked on 2026-12-27 for a plan to connect the 3D table to the real gam
 
 ## User stories
 
-**US0 · A way in (P1).** A signed-in player finds the tile "Poker 3D" in the lobby, chooses bots or online and a buy-in, and sits at a table in 3D.
-*Independent test:* on a Deploy Preview the tile opens a Single Player table in 3D; signed out, or without WebGL2, there is no tile and the lobby is as before.
+**US0 · A way in (P1).** A signed-in player finds the tile "Poker 3D" in the lobby, chooses a buy-in and sits at an online table in 3D (bots fill it when there are not enough people), without seeing the normal table first.
+*Independent test:* on a Deploy Preview the tile opens an online table in 3D; signed out, or without WebGL2, there is no tile and the lobby is as before.
 
 **US1 · Play a real hand in 3D (P1).** A signed-in Stage player sits at a table, first against bots, later with people, and sees the same hand in 3D: same cards, bets, pot and winners as in the normal view.
 *Independent test:* two browsers at one Stage table, one in each view. After every hand both show the same stacks, board and winners.
