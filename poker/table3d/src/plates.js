@@ -109,10 +109,10 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera, onTap } = 
       const p = all[b.chair];
       if (b.chair === 'you') continue;
       if (!p.user || !p.head) { b.node.hidden = true; continue; }
-      const far = p.box.hidden;
+      const far = p.box.hidden, [hx, hy, front] = p.head, out = !front || hx < 0 || hx > w, side = far && out ? (hx < w / 2 ? 'left' : 'right') : '';
+      if (b.node.dataset.side !== side) { b.node.dataset.side = side; b.size = null; } // the arrow makes it wider
       if (b.far !== far || b.node.hidden) { b.far = far; b.node.hidden = false; b.who.hidden = !far; b.size = null; }
       const [bw, bh] = sized(b, b.node), size = far ? [0, 0] : sized(p, p.box);
-      const [hx, hy, front] = p.head, out = !front || hx < 0 || hx > w;
       let x = far ? (out ? (hx < w / 2 ? 0 : w) : hx) : p.x, y = far ? (front ? hy : h * 0.4) : p.y - size[1] / 2 - bh / 2 - 5;
       if (!far && y - bh / 2 < top - 30) { y = p.y + size[1] / 2 + bh / 2 + 5; x += (x < w / 2 ? 1 : -1) * (bw / 2 + 48); } // no room above: beside the face, not on it
       x = Math.min(w - bw / 2 - 8, Math.max(bw / 2 + 8, x));
@@ -120,7 +120,6 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera, onTap } = 
       if (y + bh / 2 > mine.top - 4 && x - bw / 2 < mine.right + 6) x = mine.right + 8 + bw / 2; // never over your own plate and hint
       for (let n = 0; n < 6; n += 1) { const hit = taken.find((q) => Math.abs(q.x - x) < (q.w + bw) / 2 + 4 && Math.abs(q.y - y) < (q.h + bh) / 2 + 4); if (!hit) break; y = hit.y + (hit.h + bh) / 2 + 5; }
       taken.push({ x, y, w: bw, h: bh });
-      b.node.dataset.side = far && out ? (x < w / 2 ? 'left' : 'right') : '';
       b.node.style.transform = 'translate(' + Math.round(x) + 'px,' + Math.round(y) + 'px) translate(-50%,-50%)';
     }
   };
