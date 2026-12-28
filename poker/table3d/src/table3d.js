@@ -1,7 +1,7 @@
 import { setBase } from './files.js';
 import { createStage } from './stage.js';
 import { createPlates } from './plates.js';
-import { LiveTable } from './live-table.js';
+import { LiveTable, likely } from './live-table.js';
 
 /** Opens the 3D picture of a live table on a canvas of the page. The page keeps the game, the buttons and the connection. */
 function open({ canvas, layer, base = '/poker/table3d/', lang = 'en', crew = [], theme = null, onReady, onResult, onFail, onTrouble }) {
@@ -29,7 +29,7 @@ function open({ canvas, layer, base = '/poker/table3d/', lang = 'en', crew = [],
   if (!plates.buttons.sound) stage.sound.toggle();
   canvas.addEventListener('webglcontextlost', lost);
   document.addEventListener('pointerdown', wake, true);
-  if (theme) stage.prepare({ look: look(theme), breathe }).catch(fail); // while the page is still waiting for a seat
+  if (theme) stage.prepare({ look: look(theme), breathe, likely: likely(crew) }).catch(fail); // while the page is still waiting for a seat
   return {
     attach: (tools) => live.attach(tools),
     frame: (f) => { try { live.frame(f); } catch (error) { fail(error); } },

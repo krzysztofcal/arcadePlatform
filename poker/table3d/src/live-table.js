@@ -2,6 +2,8 @@ import { createLiveFeed } from './live-feed.mjs';
 
 const CHAIRS = ['you', 'p1', 'p2', 'p3', 'p4', 'p5'];
 const WOMEN = new Set(['grandma', 'red', 'nadia', 'wiera']);
+/** two women and two men who are asked first; Santa has his own place */
+export const likely = (crew) => [true, false].flatMap((w) => crew.filter((g) => g !== 'vegas' && g !== SANTA && WOMEN.has(g) === w).slice(0, 2));
 const SANTA = 'bruno'; // the figure that wears the beard at Christmas
 const BESIDE = new Set(['join', 'leave', 'rebuy']); // the player whose turn it is goes on thinking meanwhile
 const TOO_LATE = 12, HURRY_YOU = 1.5, CALM_AT_MOST = 20; // seconds

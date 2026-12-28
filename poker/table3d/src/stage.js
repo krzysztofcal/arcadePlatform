@@ -304,14 +304,17 @@ const loadHands = async () => Object.fromEntries(await Promise.all(HAND_FILES.ma
 })));
 let festivity = () => false;
 let ground = null;
+const models = new Map(); // people whose files are on their way
+const model = (n) => models.get(n) || models.set(n, loadPerson(n, manager)).get(n);
 let hands = null;
 /**
  * Everything that does not depend on the other players: the hall, the croupier, your own body and the light, already in the memory of the graphics chip.
- * A page that waits for a seat calls it early, so that only the players are missing when they are known. look: { table, room }
+ * A page that waits for a seat calls it early, so that only the players are missing when they are known. look: { table, room }; likely: people who will probably come, their files are unpacked in advance
  */
 const prepare = (o_ = {}) => (ground ||= furnish(o_));
-async function furnish({ look = null, breathe = null }) {
+async function furnish({ look = null, breathe = null, likely = [] }) {
   manager.itemStart('scene');
+  for (const n of likely) model(n).catch(() => {}); // start() reports it
   const cfg = await (await fetch(asset('scene.json'))).json();
   wanted();
   let room, cake, own, vegas;
@@ -365,12 +368,14 @@ async function warm(who, breathe) {
 /** who: chair -> person, with the croupier. next(skip) names whoever could come later; without it nobody comes or goes. party() -> dressed for Christmas? */
 async function start(who, { next = null, look = null, breathe = null, party = festivity } = {}) {
   festivity = party;
-  const names = [...new Set(Object.values(who))].filter((n) => n && n !== 'vegas'), coming = Promise.all(names.map((n) => loadPerson(n, manager)));
+  const names = [...new Set(Object.values(who))].filter((n) => n && n !== 'vegas'), coming = Promise.all(names.map(model));
   coming.catch(() => {}); // reported below, after the hall
   const { room, here } = await prepare({ look, breathe });
   await dressAs(look);
   const crew = await coming;
   wanted();
+  for (const [n, m] of models) if (!names.includes(n)) m.then((q) => { for (const p of [q.body, q.head]) for (const t of [p.map, p.normalMap, p.roughnessMap]) t?.source.data?.close?.(); }, () => {}); // guessed wrong
+  models.clear();
   if (party()) festive(here.dealer);
   people = await seatEverybody(scene, Object.fromEntries(crew.map((m) => [m.name, m])), hands, who, breathe, party(), here);
   wanted();
