@@ -88,7 +88,6 @@
   XP_SERVER_SESSION_WARN_MODE = "1"
   XP_REQUIRE_SERVER_SESSION = "0"
   PUBLIC_PROFILES_ENABLED = "1"
-  POKER_TABLE_3D_ENABLED = "1"
   WELCOME_BONUS_START_AT = "2025-06-01T00:00:00Z"
   WELCOME_BONUS_CHIPS = "500"
 
@@ -108,7 +107,6 @@
   # XP_REQUIRE_SERVER_SESSION = "1"
   XP_REQUIRE_SERVER_SESSION = "0"
   PUBLIC_PROFILES_ENABLED = "0"
-  POKER_TABLE_3D_ENABLED = "1"
 
 # =============================================================================
 # All Environment Variables Reference
@@ -133,7 +131,7 @@
 # Public profiles:
 #   PUBLIC_PROFILES_ENABLED - Set to 1 only after approved Terms/Privacy copy is published with the public profile route.
 # 3D Poker Table:
-#   POKER_TABLE_3D_ENABLED - Set to 1 to allow the runtime feature switch poker_table_3d to enable the 3D view.
+#   POKER_TABLE_3D_ENABLED - Set to 1 in the Netlify UI (Production, Functions scope) to let the runtime switch poker_table_3d enable the 3D view. Previews need no value.
 #
 # Rate Limiting:
 #   XP_RATE_LIMIT_USER_PER_MIN - Requests per user per minute (default: 10)

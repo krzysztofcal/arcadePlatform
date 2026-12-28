@@ -14,7 +14,7 @@ Allowlisted switches in `private.feature_switches`:
 | `public_profiles` | `PUBLIC_PROFILES_ENABLED` / preview context | `netlify/functions/profile-public.mjs` | `404 { error: "not_found" }` |
 | `facebook_photo` | `GOOGLE_PHOTO_IMPORT_ENABLED=1` & `UGC_SAFETY_ENABLED=1` (`googlePhotoEnabled`) | `netlify/functions/profile-google-photo.mjs` | `404 { error: "not_found" }` (no offer / Facebook import disabled) |
 | `photo_signin_offer` | `googlePhotoEnabled` and, for Facebook, `facebook_photo` | `netlify/functions/profile-google-photo.mjs` | Previous device-local Facebook prompt and manual Google import. No account prompt writes. Switching off preserves saved answers and never affects withdrawal. |
-| `poker_table_3d` | `POKER_TABLE_3D_ENABLED=1` | `netlify/functions/poker-table3d.mjs` (ships with the 3D view, #1676) | `200 { enabled: false }` (normal poker table, no 3D tile) |
+| `poker_table_3d` | `POKER_TABLE_3D_ENABLED=1` (set in the Netlify UI, `netlify.toml` does not reach functions) / preview context | `netlify/functions/poker-table3d.mjs` (ships with the 3D view, #1676) | `200 { enabled: false }` (normal poker table, no 3D tile) |
 
 Rules:
 - **Env ceiling first, then switch**: effective state is `env_ceiling AND db_switch` (and for Production `play_sales`, `AND redis_sales_stop`). A `true` DB row never enables a feature that an environment ceiling or Redis stop denies.

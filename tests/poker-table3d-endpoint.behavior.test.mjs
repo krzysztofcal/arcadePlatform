@@ -50,6 +50,15 @@ test('poker-table3d endpoint: auth first, ceiling before switch, fails closed wi
   assert.deepEqual(JSON.parse(ceilingOff.body), { enabled: false });
   assert.equal(switchCalls.length, 0, 'ceiling off must skip switch read');
 
+  // No variable: a preview may read the switch, any other host stays off
+  const unset = (host, env = {}) => createPokerTable3dHandler({ env, verifySupabaseJwt: async () => ({ valid: true, userId: 'u1' }), isSwitchEnabled: async () => true })({
+    httpMethod: 'GET', headers: { host, origin: ORIGIN, authorization: 'Bearer ok' }
+  }).then((r) => JSON.parse(r.body).enabled);
+  assert.equal(await unset('deploy-preview-1693--playkcswh.netlify.app'), true);
+  assert.equal(await unset('play.kcswh.pl'), false);
+  assert.equal(await unset('0123456789abcdef--playkcswh.netlify.app'), false);
+  assert.equal(await unset('deploy-preview-1693--playkcswh.netlify.app', { POKER_TABLE_3D_ENABLED: '0' }), false);
+
   // Ceiling on, switch off -> 200 { enabled: false }
   const switchOff = await makeHandler({ ceiling: '1', switchResult: false })({
     httpMethod: 'GET',
