@@ -24,6 +24,7 @@
   var refreshing = false;
   var resolvingOwner = false;
   var pendingAppliedOwner = null;
+  var pendingOffer = null;
   var lastError = null;
   var anonymousNotice = null;
   var activeOperation = null;
@@ -175,10 +176,11 @@
     var headers = { Authorization: 'Bearer ' + session.access_token };
     if (payload) headers['Content-Type'] = 'application/json';
     // A photo action can change the profile avatar: profile reads must not reuse one started before it (#1309).
-    var client = window.ProfileClient, invalidate = method !== 'GET' && client && typeof client.invalidate === 'function';
+    var dismissing = body && body.action === 'dismiss-offer';
+    var client = window.ProfileClient, invalidate = method !== 'GET' && !dismissing && client && typeof client.invalidate === 'function';
     var response;
     if (invalidate) client.invalidate();
-    try { response = await fetch(window.ArcadeApi ? window.ArcadeApi.url(ENDPOINT) : ENDPOINT, { method: method, headers: headers, body: payload ? JSON.stringify(payload) : undefined, credentials: 'omit', signal: signal }); }
+    try { response = await fetch(window.ArcadeApi ? window.ArcadeApi.url(ENDPOINT) : ENDPOINT, { method: method, headers: headers, body: payload ? JSON.stringify(payload) : undefined, credentials: 'omit', keepalive: !!dismissing, signal: signal }); }
     finally { if (invalidate) client.invalidate(); }
     var data = {};
     try { data = await response.json(); } catch (_err){}
@@ -341,6 +343,7 @@
     var provider = options.provider || activeProvider(status);
     var isFacebook = provider === 'facebook';
     var operation={};activeOperation=operation;
+    show('photoOfferWarning', false);
     busy = true;profileFailed=false;photoState=action==='import'?'pending':null;
     if(action==='import'||action==='upgrade-consent')lastError=null;
     if(action==='withdraw'){if(status)status=Object.assign({},status,{previewAvatar:null});clearPhotoPresentation();}
@@ -351,6 +354,7 @@
         ? { action: 'import', consent: true, noticeVersion: (status && status.facebook && status.facebook.noticeVersion) || F1_NOTICE_VERSION, scope: G4_SCOPE, provider: 'facebook' }
         : Object.assign({ action: 'import', consent: true, noticeVersion: status && status.noticeVersion },
             status && status.noticeVersion === G4_NOTICE_VERSION ? { scope: G4_SCOPE } : {}));
+      if (options.signInOffer) importBody.signInOffer = true;
       var proofMode = options.proof || (isFacebook ? 'facebook' : 'google');
       if (action === 'import' && isFacebook && auth0FacebookPhoto(status)){
         importBody.source = 'auth0';
@@ -586,6 +590,14 @@
     pendingAppliedOwner = expectedUser;
     var pending = readPending();
     clearPendingStorage();
+    pendingOffer = null;
+    if (status && status.signInOffer) {
+      // Bind this device's pending choice to this account while Terms and
+      // the native sign-in finish. Never carry it across a sign-out.
+      if (pending && status.signInOffer.google) pendingOffer = { userId: expectedUser, choice: pending };
+      if (pending) document.dispatchEvent(new CustomEvent('profile:photo-status'));
+      return;
+    }
     if (!pending || pending.decision !== 'granted') {
       if (pending) document.dispatchEvent(new CustomEvent('profile:photo-status'));
       return;
@@ -629,15 +641,33 @@
   }
 
   // Any answer counts, also an accepted import that failed: the player is asked once and can retry in Account.
-  function hasAnsweredOffer(userId){
-    if (offerAnswered[userId]) return true;
+  function hasAnsweredOffer(userId, provider){
+    if (offerAnswered[provider + ':' + userId]) return true;
+    if (provider !== 'facebook') return false;
     try { return !!(window.localStorage && window.localStorage.getItem(OFFER_ANSWERED_PREFIX + userId) === '1'); }
     catch (_err){ return false; }
   }
-  function markOfferAnswered(userId){
-    offerAnswered[userId] = true;
+  function markOfferAnswered(userId, provider){
+    offerAnswered[provider + ':' + userId] = true;
+    if (provider !== 'facebook') return;
     try { if (window.localStorage) window.localStorage.setItem(OFFER_ANSWERED_PREFIX + userId, '1'); }
     catch (_err){}
+  }
+
+  async function dismissAccountOffer(expectedUser, provider){
+    markOfferAnswered(expectedUser, provider);
+    var controller = typeof AbortController === 'function' ? new AbortController() : null;
+    var timeout = controller ? setTimeout(function(){ controller.abort(); }, 12000) : null;
+    try {
+      var result = await request('POST', { action: 'dismiss-offer', provider: provider },
+        expectedUser, false, null, controller && controller.signal);
+      if (result.answered !== true) throw new Error('answer_not_saved');
+    } catch (_err){
+      if (owner === expectedUser){
+        setLabel('photoOfferWarning', 'photoOfferUnsaved', 'Could not save your answer. You may be asked again.');
+        show('photoOfferWarning', true);
+      }
+    } finally { if (timeout !== null) clearTimeout(timeout); }
   }
 
   function termsAccepted(userId){
@@ -700,21 +730,35 @@
       return;
     }
 
+    var accountOffer = !trigger && !!status.signInOffer;
+    var details = node('photoOfferDetails');
+    var compact = accountOffer && details && node('photoOfferSummary') && node('photoOfferDetailsText');
+    var noticeId = compact ? 'photoOfferDetailsText' : 'photoOfferText';
+    if (details) details.open = false;
+    show('photoOfferText', !compact);
+    show('photoOfferSummary', !!compact);
+    show('photoOfferDetails', !!compact);
+    if (dialog.setAttribute) dialog.setAttribute('aria-describedby', compact ? 'photoOfferSummary' : 'photoOfferText');
+    if (compact){
+      setLabel('photoOfferSummary', noticeVersion === G2_NOTICE_VERSION ? 'photoOfferSummaryWeb' : 'photoOfferSummary',
+        'Arcade saves a private copy for signed-in users. You can withdraw permission in Account.');
+    }
     if (facebook){
       setLabel('photoOfferTitle', 'facebookPhotoOfferTitle', 'Use your Facebook photo?');
-      setLabel('photoOfferText', 'facebookPhotoConsentF1',
+      setLabel(noticeId, 'facebookPhotoConsentF1',
         'I agree to use my Facebook photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.');
     } else {
       setLabel('photoOfferTitle', 'googlePhotoOfferTitle', 'Use your Google photo?');
       if (noticeVersion === G4_NOTICE_VERSION){
-        setLabel('photoOfferText', 'googlePhotoConsentG4',
+        setLabel(noticeId, 'googlePhotoConsentG4',
           'I agree to use my Google photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.');
       } else {
-        setLabel('photoOfferText', 'googlePhotoConsent',
+        setLabel(noticeId, 'googlePhotoConsent',
           'I agree that Arcade Hub copies my current Google profile photo once and shows it as my avatar to signed-in players. Our copy stays in private Storage; access links expire after 60 seconds. Anyone with a valid link can view or save the image. This is voluntary and I can withdraw at any time; copies already saved by others cannot be recalled.');
       }
     }
-    setLabel('photoOfferDecline', trigger ? 'cancel' : 'facebookPhotoOfferDecline', trigger ? 'Cancel' : 'No thanks');
+    if (accountOffer) setLabel('photoOfferDecline', 'photoOfferKeep', 'Keep my avatar');
+    else setLabel('photoOfferDecline', trigger ? 'cancel' : 'facebookPhotoOfferDecline', trigger ? 'Cancel' : 'No thanks');
     function resetAcceptLabel(){
       if (action === 'upgrade-consent') setLabel('photoOfferAccept', 'googlePhotoUpgrade', 'Confirm use of my photo');
       else setLabel('photoOfferAccept', 'photoOfferAccept', 'Use my photo');
@@ -772,7 +816,8 @@
         return;
       }
       if (event && event.cancelable) event.preventDefault();
-      if (facebook) markOfferAnswered(expectedUser);
+      if (accountOffer && owner === expectedUser) dismissAccountOffer(expectedUser, provider);
+      else if (facebook) markOfferAnswered(expectedUser, provider);
       cleanup(true);
     }
 
@@ -797,6 +842,7 @@
       var ready = termsAccepted(expectedUser);
       // Do not approve a different notice or a newer consent while the dialog is open.
       if (!ready || offerAction(provider) !== action || status.consentRevision !== revision ||
+          (accountOffer && (!status.signInOffer || !status.signInOffer[provider])) ||
           (facebook ? status.facebook.noticeVersion : status.noticeVersion) !== noticeVersion){
         if (errorNode){
           errorNode.textContent = errorText(ready ? 'request_failed' : 'terms_required');
@@ -804,10 +850,10 @@
         }
         return;
       }
-      if (facebook) markOfferAnswered(expectedUser);
+      if (accountOffer || facebook) markOfferAnswered(expectedUser, provider);
       if (errorNode){ errorNode.textContent = ''; errorNode.hidden = true; }
       setOfferBusy(true);
-      var outcome = await run(action, { provider: provider, onImported: function(){ cleanup(true); } });
+      var outcome = await run(action, { provider: provider, signInOffer: accountOffer, onImported: function(){ cleanup(true); } });
       if (settled) return;
       if (owner !== expectedUser){
         submitting = false;
@@ -846,22 +892,54 @@
     }
   }
 
-  async function maybeOfferFacebookPhoto(){
-    var expectedUser = owner;
-    var expectedGeneration = generation;
-    if (!expectedUser || busy || reading || resolvingOwner) return;
-    if (!canImportFacebookPhoto() || status.consent) return;
-    if (hasAnsweredOffer(expectedUser)) return;
+  function signInProvider(session, userId){
+    if (isApk()){
+      var hint = window.MobilePoker && window.MobilePoker.photoSignIn;
+      if (!hint || hint.userId !== userId) return null;
+      if (hint.provider === 'facebook') return auth0FacebookPhoto(status) ? 'facebook' : null;
+      if (hint.provider === 'google' && (isNativeGoogle() || sessionTokenFor(session, 'google'))) return 'google';
+      return null;
+    }
+    var auth = window.SupabaseAuth;
+    if (!auth || !auth.returnedFromSocialLogin || !auth.returnedFromSocialLogin(userId)) return null;
+    var meta = session.user.app_metadata;
+    if (auth0FacebookPhoto(status) && meta && meta.provider === 'custom:auth0-facebook') return 'facebook';
+    return sessionTokenProvider;
+  }
+
+  async function maybeOfferPhoto(){
+    var expectedUser = owner, expectedGeneration = generation;
+    if (!expectedUser || busy || reading || resolvingOwner || !statusResolved || !status || status.consent) return;
     if (!termsAccepted(expectedUser) || hasOpenDialog()) return;
-    var dialog = node('photoOfferDialog');
-    if (!dialog || typeof dialog.showModal !== 'function') return;
     var session = await currentSession().catch(function(){ return null; });
-    if (owner !== expectedUser || generation !== expectedGeneration) return;
+    if (owner !== expectedUser || generation !== expectedGeneration || !session || !session.user || session.user.id !== expectedUser) return;
+    if (busy || reading || !status || status.consent || !termsAccepted(expectedUser) || hasOpenDialog()) return;
     noteSessionToken(session, expectedUser);
-    // Set only for this account's own session.
-    if (!session || !session.user || session.user.id !== expectedUser || !canImportFacebookPhoto() || status.consent) return;
-    if (busy || reading || !termsAccepted(expectedUser) || hasOpenDialog() || hasAnsweredOffer(expectedUser)) return;
-    openPhotoOfferDialog(expectedUser, 'facebook');
+    // Without a server offer use the previous device-local Facebook flow.
+    var provider = status.signInOffer ? signInProvider(session, expectedUser) : 'facebook';
+    if (provider !== 'google' && provider !== 'facebook') return;
+    if (offerAction(provider) !== 'import' || (status.signInOffer && status.signInOffer[provider] !== true)) return;
+    if (hasAnsweredOffer(expectedUser, provider)){
+      // Carry a legacy device answer forward once, never as consent.
+      if (status.signInOffer && provider === 'facebook' && !offerAnswered['facebook:' + expectedUser])
+        await dismissAccountOffer(expectedUser, provider);
+      return;
+    }
+    if (provider === 'google' && pendingOffer && pendingOffer.userId === expectedUser){
+      var pending = pendingOffer.choice;
+      pendingOffer = null;
+      if (pending.decision === 'declined'){
+        await dismissAccountOffer(expectedUser, provider);
+        return;
+      }
+      if (pending.decision === 'granted' && pending.noticeVersion === status.noticeVersion &&
+          pending.scope === (status.noticeVersion === G4_NOTICE_VERSION ? G4_SCOPE : undefined)){
+        markOfferAnswered(expectedUser, provider);
+        await run('import', { provider: provider, signInOffer: true });
+        return;
+      }
+    }
+    openPhotoOfferDialog(expectedUser, provider);
   }
 
   async function requestImport(){
@@ -939,11 +1017,11 @@
     try{
       var result=await request('GET',null,expectedUser,false,null,controller&&controller.signal);
       if(typeof result.copyStored!=='boolean'||typeof result.photoInUse!=='boolean'||!Object.prototype.hasOwnProperty.call(result,'consent'))throw new Error('invalid_photo_status');
-      if(current===generation&&owner===expectedUser){reading=false;readFailed=false;if(result.consent&&result.consent.decision==='granted')lastError=null;statusResolved=true;statusKnown=true;photoState=stateFor(result);render(result);await applyPendingConsent(expectedUser,current);await maybeOfferFacebookPhoto();}
+      if(current===generation&&owner===expectedUser){reading=false;readFailed=false;if(result.consent&&result.consent.decision==='granted')lastError=null;statusResolved=true;statusKnown=true;photoState=stateFor(result);render(result);await applyPendingConsent(expectedUser,current);await maybeOfferPhoto();}
     }catch(error){
       if(current!==generation||owner!==expectedUser)return;
       reading=false;
-      if(error&&error.code==='stale_identity'){readFailed=false;owner=null;pendingAppliedOwner=null;lastError=null;render(null);}
+      if(error&&error.code==='stale_identity'){readFailed=false;owner=null;pendingAppliedOwner=null;pendingOffer=null;lastError=null;render(null);}
       else if(error&&error.status===404){readFailed=false;statusResolved=true;statusKnown=true;render(null);await applyPendingConsent(expectedUser,current);}
       else if(error&&[401,403].indexOf(error.status)!==-1){readFailed=true;statusResolved=false;render(null);}
       else{
@@ -979,7 +1057,8 @@
     if(current!==generation)return;
     resolvingOwner=false;
     owner=user&&user.id?String(user.id):null;
-    if(owner!==previousOwner||!owner){if(closeOfferDialog)closeOfferDialog();pendingAppliedOwner=null;activeOperation=null;busy=false;reading=false;readFailed=false;refreshing=false;statusKnown=false;sessionTokenProvider=null;lastError=null;anonymousNotice=null;render(null,false,owner?'pending':null);}
+    if(owner!==previousOwner||!owner)show('photoOfferWarning',false);
+    if(owner!==previousOwner||!owner){if(closeOfferDialog)closeOfferDialog();pendingAppliedOwner=null;pendingOffer=null;activeOperation=null;busy=false;reading=false;readFailed=false;refreshing=false;statusKnown=false;sessionTokenProvider=null;lastError=null;anonymousNotice=null;render(null,false,owner?'pending':null);}
     if(!owner){
       reading=true;
       document.dispatchEvent(new CustomEvent('profile:photo-status'));
@@ -1029,10 +1108,11 @@
       if (!auth || typeof auth.signInWithGoogle !== 'function') return;
       auth.signInWithGoogle().catch(function(){ setState(errorText('request_failed')); });
     });
-    document.addEventListener('profile:terms-status', function(){ maybeOfferFacebookPhoto(); });
-    document.addEventListener('profile:terms-accepted', function(){ maybeOfferFacebookPhoto(); });
+    document.addEventListener('profile:photo-signin', function(){ maybeOfferPhoto(); });
+    document.addEventListener('profile:terms-status', function(){ maybeOfferPhoto(); });
+    document.addEventListener('profile:terms-accepted', function(){ maybeOfferPhoto(); });
     document.addEventListener('close', function(){
-      if (typeof setTimeout === 'function') setTimeout(function(){ maybeOfferFacebookPhoto(); }, 0);
+      if (typeof setTimeout === 'function') setTimeout(function(){ maybeOfferPhoto(); }, 0);
     }, true);
     document.addEventListener('langchange', function(){
       if (owner && status && !busy) render(status, lastNeedsProof);
@@ -1043,7 +1123,7 @@
         if(session)noteSessionToken(session,owner);
         if(busy||reading||refreshing||photoState==='pending')return;
       }
-      if(!user||String(user.id)!==owner){if(closeOfferDialog)closeOfferDialog();owner=null;pendingAppliedOwner=null;activeOperation=null;busy=false;reading=false;readFailed=false;refreshing=false;statusResolved=false;sessionTokenProvider=null;lastError=null;render(null);}
+      if(!user||String(user.id)!==owner){if(closeOfferDialog)closeOfferDialog();owner=null;pendingAppliedOwner=null;pendingOffer=null;activeOperation=null;busy=false;reading=false;readFailed=false;refreshing=false;statusResolved=false;sessionTokenProvider=null;lastError=null;render(null);}
       load();
     });
     load();

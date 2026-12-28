@@ -271,6 +271,16 @@ test('OAuth callback errors are controlled and scrubbed without logging provider
   assert.doesNotMatch(JSON.stringify(calls.logs), /private-user|example.com|expires_at|secret-provider-text/);
 });
 
+test('only a successful web social return signals the matching photo owner', async () => {
+  for (const [hash, offered] of [['', false], ['#access_token=fake&type=recovery', false],
+    ['#error=access_denied', false], ['#access_token=fake&provider_token=example', true]]) {
+    const { auth } = await googleHarness({ hash });
+    await auth.getCurrentUser();
+    assert.equal(auth.returnedFromSocialLogin('private-user'), offered);
+    assert.equal(auth.returnedFromSocialLogin('other'), false);
+  }
+});
+
 test('Token callback history is cleaned after SDK consumption; recovery remains SDK-owned', async () => {
   const { auth, calls } = await googleHarness({ hash: '#access_token=secret&refresh_token=secret&type=recovery' });
   assert.equal(calls.history.length, 0);

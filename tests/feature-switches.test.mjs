@@ -626,6 +626,40 @@ test("after a slow query finally settles, the next TTL window reads again", asyn
   assert.equal(calls, 2);
 });
 
+test("photo_signin_offer requires authentication and the import ceiling and leaves manual operations alone", async () => {
+  const { createProfileGooglePhotoHandler } = await import("../netlify/functions/profile-google-photo.mjs");
+  let reads = 0, enabled = false;
+  const answers = [];
+  const env = {};
+  const handle = createProfileGooglePhotoHandler({
+    env, verifySupabaseJwt: async token => token === "jwt" ? { valid: true, userId: USER_ID } : null,
+    signInOfferSwitch: async () => { reads++; return enabled; },
+    allowImport: async key => key === 'offer:' + USER_ID,
+    facebookPhotoSwitch: async () => false,
+    googlePhotoStatus: async (_, opts) => ({ signInOffer: opts.signInOfferEnabled }),
+    dismissPhotoOffer: async (id, provider) => { answers.push([id, provider]); return { answered: true }; },
+  });
+  const request = (body, auth = true) => handle({
+    httpMethod: body ? "POST" : "GET",
+    headers: { origin: "https://play.kcswh.pl", ...(auth && { authorization: "Bearer jwt" }) },
+    body: JSON.stringify(body),
+  });
+  const decline = { action: "dismiss-offer", provider: "google" };
+  assert.equal((await request(decline)).statusCode, 404);
+  Object.assign(env, { GOOGLE_PHOTO_IMPORT_ENABLED: "1", UGC_SAFETY_ENABLED: "1" });
+  await request(undefined, false);
+  assert.equal((await request(decline, false)).statusCode, 401);
+  assert.equal(reads, 0);
+  assert.equal((await request(decline)).statusCode, 404);
+  assert.equal((await request({ action: "import", signInOffer: true })).statusCode, 404);
+  enabled = true;
+  assert.equal(JSON.parse((await request()).body).signInOffer, true);
+  assert.equal((await request({ ...decline, provider: "facebook" })).statusCode, 404);
+  assert.equal((await request({ ...decline, userId: USER_ID })).statusCode, 400);
+  assert.equal((await request(decline)).statusCode, 200);
+  assert.deepEqual(answers, [[USER_ID, "google"]]);
+});
+
 test("facebook_photo switch gates Facebook photo import after auth, ceiling wins, and withdrawal/select ignore it", async () => {
   const { createProfileGooglePhotoHandler } = await import("../netlify/functions/profile-google-photo.mjs");
   let switchReads = 0;

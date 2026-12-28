@@ -617,3 +617,10 @@ applies to the exact reviewed commit.
 ### 2026-12-28 · 3D poker, release behind the runtime switch, page and server side (#1676, stage 7) · Claude Code coordinator
 - Attempt 1, agy 1.6.4 implementation of `netlify/functions/poker-table3d.mjs`, the permission in `poker/table3d/loader.js` instead of the build check, no 3D files in the Android package, the Christmas facts in the seam and the tests, in parallel with the coordinator's scene side (hats, Santa). CLI wall time 502 s (measured). Accepted after a full diff review, a rerun of the tests with installed packages (the worker had none) and the real page with the switch on and off.
 - Coordinator changes: the lobby listener had been added in four places, one of them a timer; a question for one account was shared with the next account; the Android package removed every script it had not copied instead of the 3D ones. The independent review by Codex found two small problems in round 1 (3D could open from the menu with an old answer), fixed, and two rare ones in round 2, rejected with reasons. Worker tokens reported by the CLI: 3041699 input, 413308 output, excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-28 · Photo choice on sign-in · Codex coordinator
+
+[PR #1688](https://github.com/krzysztofcal/arcadePlatform/pull/1688) records
+the independent reviews, including the incomplete first attempt, elapsed time,
+acceptance, rework, overhead and usage. Keeping the verdict on the PR preserves
+the exact reviewed commit.
