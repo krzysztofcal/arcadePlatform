@@ -68,3 +68,40 @@ migration → WWW release → Meta testing notes → switch on.
   g2 and g4 scope distinct, preserve the revision check for consent upgrades,
   and use the existing reconnect flow when proof expires. Preserve the
   optional pre-login choices and the existing Facebook-only automatic offer.
+
+## Account choice on sign-in (2026-12-27)
+
+- Use a page-local hint from the completed social return or Android exchange.
+  [Supabase auth events](https://supabase.com/docs/reference/javascript/auth-onauthstatechange)
+  can repeat. The hint carries no credentials and authorizes nothing.
+  The existing status, session, notice, provider proof and server checks apply.
+- Add optional `signInOffer.google` and `signInOffer.facebook` to authenticated
+  GET, `dismiss-offer` for the verified owner and `signInOffer: true` on
+  first-offer imports. Older clients omit these. The database switch is
+  subordinate to the import ceiling and the Facebook switch. No change to
+  login, manual import, account deletion, withdrawal, WS, purchases or chips.
+- Store only account ID and provider in a private RLS table until account
+  deletion by FK cascade. A unique key and [ON CONFLICT](https://www.postgresql.org/docs/current/sql-insert.html)
+  settle simultaneous attempts. Record the first attempt under the account
+  lock before network work. Only a successful import stores photo consent.
+  Explicit manual retry remains available even after a failed download.
+- Egress estimate for Supabase Postgres. Add three scalar flags to one existing
+  status row, two indexed probes and no extra GET. At 1,000 reads per day
+  budget 150 KB/day for extra column metadata and values. At 100 first answers
+  budget another 200 KB/day at 2 KB per small transaction. The common switch
+  cache adds one row per refresh. These are assumptions, not billing measurements.
+  No polling, history scans, new image downloads on refusal or recurring imports.
+- Privacy a17 in English and Polish describes suppression separately from consent.
+  The proposed legitimate interest is respecting the response on other devices.
+  Only a minimal marker is needed, with no new recipients or use for profiling.
+  Review the balance and wording with the owner before release. See
+  [GDPR Articles 5–7 and 21](https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng),
+  [EDPB consent guidelines](https://www.edpb.europa.eu/our-work-tools/our-documents/guidelines/guidelines-052020-consent-under-regulation-2016679_en)
+  and [Google user data policy](https://developers.google.com/terms/api-services-user-data-policy)
+  consulted 2026-12-27. No new scopes, SDKs or providers. Terms unchanged.
+- Constitution check. Extend only the existing deterministic contract and
+  behavior suites. Inspect the reused dialog in a narrow browser manually.
+  No live data or real provider calls in local tests. Stage SQL requires
+  exact-source approval before merge. The main-only workflow can enable the
+  new switch after its allowlist reaches main. Verify Stage first. Publishing
+  and Production migration and activation each need separate approval.

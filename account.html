@@ -52,7 +52,7 @@
   <script src="js/sidebar.js" defer></script>
   <script src="js/achievements.js" defer></script>
   <script src="js/account-page.js" defer></script>
-  <script src="js/profile-google-photo.js" integrity="sha256-2TVSoxoaQ9SlkU3Zk66VlMYVX0FQ+4t8jnYse+aiPVQ=" crossorigin="anonymous" defer></script>
+  <script src="js/profile-google-photo.js" integrity="sha256-ekLKjyGUqE/uiti4mCHOa2tsqT6gu7gULYvWiBXuNAI=" crossorigin="anonymous" defer></script>
   <script src="js/supporter-celebration.js" integrity="sha256-n0u4ihx3Zoe5w3nZ0epVKPyxeGYMfLncDXqptMRRnOg=" crossorigin="anonymous" defer></script>
   <link rel="stylesheet" href="js/vendor/klaro/klaro.css">
   <script src="js/klaro-config.js" defer></script>
@@ -152,6 +152,7 @@
         </header>
 
         <div class="account-status" id="accountStatus" aria-live="polite" hidden></div>
+        <div class="account-status" id="photoOfferWarning" role="status" hidden></div>
 
         <section id="authForms" data-i18n-aria="authentication" aria-label="Authentication">
           <div class="account-auth-tabs seg" role="tablist" aria-label="Sign in or create account">
@@ -427,6 +428,11 @@
         <h2 id="photoOfferTitle" class="h2"></h2>
         <button type="button" class="close" id="photoOfferClose" data-i18n-aria="accountDeletionClose" aria-label="Cancel and close">×</button>
       </div>
+      <p id="photoOfferSummary" class="sub" hidden></p>
+      <details id="photoOfferDetails" hidden>
+        <summary data-i18n="photoOfferDetails">How your photo is used</summary>
+        <p id="photoOfferDetailsText" class="sub"></p>
+      </details>
       <p id="photoOfferText" class="sub"></p>
       <p id="photoOfferError" class="account-note sub account-privacy__error" role="alert" hidden></p>
       <span id="photoOfferProgress" class="sr-only" role="status" aria-atomic="true"></span>

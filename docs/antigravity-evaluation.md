@@ -565,3 +565,10 @@ rework, overhead and usage outside the diff to keep the reviewed SHA stable.
 Independent review only. The PR for `fix/poker-reconnect` records each attempt,
 elapsed time, acceptance, overhead and usage outside the diff so that the verdict
 applies to the exact reviewed commit.
+
+### 2026-12-28 · Photo choice on sign-in · Codex coordinator
+
+[PR #1688](https://github.com/krzysztofcal/arcadePlatform/pull/1688) records
+the independent reviews, including the incomplete first attempt, elapsed time,
+acceptance, rework, overhead and usage. Keeping the verdict on the PR preserves
+the exact reviewed commit.
