@@ -157,11 +157,16 @@
     }
   }
 
+  // the models are packed files that the browser has to unpack
+  function canUnpack(){
+    try { return !!new window.DecompressionStream('deflate-raw'); } catch (_err){ return false; }
+  }
+
   function available(){
     var build = window.BUILD_INFO;
     if (!build || build.context !== 'deploy-preview' || build.isPreview !== true) return false;
     if (window.MOBILE_POKER_CONFIG) return false;
-    return hasWebGL2();
+    return canUnpack() && hasWebGL2();
   }
 
   function createAbortError(){

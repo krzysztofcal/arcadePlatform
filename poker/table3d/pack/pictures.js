@@ -7,7 +7,7 @@ import { Writer } from './write.js';
 import { STEP } from '../src/sound.js';
 
 // [file, width, quality]; a phone shows a head with 150 to 300 pixels
-const PEOPLE = [['_head', 1280, 74], ['_head_n', 768, 70], ['_head_r', 256, 70], ['_body', 1024, 72], ['_body_n', 768, 66], ['_body_r', 256, 70]];
+const PEOPLE = [['_head', 1536, 84], ['_head_n', 1024, 78], ['_head_r', 256, 70], ['_body', 1024, 82], ['_body_n', 768, 66], ['_body_r', 256, 70]];
 const THINGS = {
   'deck.webp': [3120, 78], 'back.webp': [312, 72], 'chips5.webp': [1600, 78], 'felt_mark.webp': [1024, 70],
   'brown_leather_diff.webp': [640, 70], 'brown_leather_nor.webp': [640, 70], 'brown_leather_rough.webp': [512, 60],

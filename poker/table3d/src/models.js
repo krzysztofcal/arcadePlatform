@@ -17,9 +17,11 @@ const SIZE = { position: 3, normal: 3, color: 3, uv: 2, uv1: 2, skinIndex: 4, sk
 /** a mesh of a packed model, ready to be drawn */
 export function geometry(data, m, faces = []) {
   const g = new THREE.BufferGeometry(), parts = unpack(data, m), moves = [];
-  g.setIndex(new THREE.BufferAttribute(parts.index, 1));
+  const { index, shade } = parts;
+  g.setIndex(new THREE.BufferAttribute(shade ? new index.constructor(index.length + shade.length) : index, 1));
+  if (shade) { g.index.array.set(index); g.index.array.set(shade, index.length); g.setDrawRange(0, index.length); g.userData.shade = [index.length, shade.length]; }
   for (const [name, list] of Object.entries(parts)) {
-    if (name === 'index') continue;
+    if (name === 'index' || name === 'shade') continue;
     if (name.startsWith('morph')) { const a = new THREE.BufferAttribute(list, 3); a.name = faces[+name.slice(5)]; moves.push(a); continue; }
     // weights are stored in 31 parts; the first bone gets what is missing, so that nothing shrinks
     if (name === 'skinWeight') for (let i = 0; i < list.length; i += 4) { for (let k = 1; k < 4; k += 1) list[i + k] = Math.round(list[i + k] * 255 / 31); list[i] = 255 - list[i + 1] - list[i + 2] - list[i + 3]; }
@@ -27,6 +29,16 @@ export function geometry(data, m, faces = []) {
   }
   if (moves.length) { g.morphAttributes.position = moves; g.morphTargetsRelative = true; }
   return g;
+}
+
+/** the shadow is drawn from the few triangles at the end of the list */
+export function lightShadow(o) {
+  const g = o.geometry, shade = g.userData.shade;
+  o.castShadow = true;
+  if (!shade) return o;
+  o.onBeforeShadow = () => g.setDrawRange(...shade);
+  o.onAfterShadow = () => g.setDrawRange(0, shade[0]);
+  return o;
 }
 
 /** the bones of a figure; `rest` is the pose in which it sits */

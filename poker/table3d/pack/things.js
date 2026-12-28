@@ -5,7 +5,7 @@ import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.j
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Writer, writeMesh } from './write.js';
-import { readModel, fewer, floats, tidy, bones } from './people.js';
+import { readModel, fewer, floats, tidy, bones, shadow } from './people.js';
 
 const KIND = { position: { bits: 14, kind: 'range', even: true }, normal: { bits: 8, kind: 'oct' }, uv: { bits: 14, kind: 'range' }, uv1: { bits: 12, kind: 'range' } };
 /** a mesh without a skeleton; `o`: { drop: names of numbers nobody needs, to: triangles, error, bits } */
@@ -47,7 +47,7 @@ export async function hand(source, name) {
   scene.traverse((o) => { if (o.isSkinnedMesh) mesh = o; });
   const g = mesh.geometry, n = g.attributes.position.count, position = floats(g.attributes.position), normal = floats(g.attributes.normal), uv = floats(g.attributes.uv), [j, k] = tidy(g.attributes.skinIndex, g.attributes.skinWeight, n);
   about.bones = bones(scene, [mesh], []);
-  about.m = writeMesh(w, g.index.array, n, [{ name: 'position', n: 3, data: position, bits: 13, kind: 'range', even: true }, { name: 'normal', n: 3, data: normal, bits: 8, kind: 'oct' }, { name: 'uv', n: 2, data: uv, bits: 12, kind: 'range' }, { name: 'skinIndex', n: 4, data: j, kind: 'byte', flat: true }, { name: 'skinWeight', n: 4, data: k, kind: 'byte', flat: true }]);
-  report.hand = about.m.t + ' tri';
+  about.m = writeMesh(w, g.index.array, n, [{ name: 'position', n: 3, data: position, bits: 13, kind: 'range', even: true }, { name: 'normal', n: 3, data: normal, bits: 8, kind: 'oct' }, { name: 'uv', n: 2, data: uv, bits: 12, kind: 'range' }, { name: 'skinIndex', n: 4, data: j, kind: 'byte', flat: true }, { name: 'skinWeight', n: 4, data: k, kind: 'byte', flat: true }], shadow(g.index.array, position, 450));
+  report.hand = `${about.m.t} tri, shadow ${about.m.shade}`;
   return { bytes: w.file(about), report };
 }

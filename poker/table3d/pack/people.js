@@ -28,6 +28,13 @@ export function fewer(index, position, extra, target, error = 0.02, lock = null)
   return { index: out, missed };
 }
 
+const SHADE = { body: 1500, head: 1200 };
+/** the same shape with far fewer triangles; what it misses (`error`: part of the size) is hidden by the softness of the shadow */
+export const shadow = (index, position, target) => {
+  const from = new Uint32Array(index), out = MeshoptSimplifier.simplify(from, position, 3, target * 3, 0.015, ['Permissive', 'Prune'])[0];
+  return out.length <= target * 4.5 ? out : MeshoptSimplifier.simplifySloppy(from, position, 3, null, target * 3, 0.03)[0];
+};
+
 /** four bones per point, heaviest first, 5 bits each: nobody sees more */
 export function tidy(si, sw, n) {
   const j = new Uint8Array(n * 4), w = new Uint8Array(n * 4);
@@ -83,13 +90,13 @@ export async function person({ source, name, own = false, head: headTo, body: bo
     const position = floats(g.attributes.position), n = g.attributes.position.count, normal = floats(g.attributes.normal), uv = g.attributes.uv && floats(g.attributes.uv), box = new THREE.Box3().setFromBufferAttribute(new THREE.BufferAttribute(position, 3)), size = Math.max(...box.getSize(new THREE.Vector3()).toArray());
     const soft = [{ n: 3, data: normal, weight: quality.normal ?? 0.35 }, ...(uv ? [{ n: 2, data: uv, weight: quality.uv ?? 0.6 }] : []), ...extra.map((e) => ({ n: e.n, weight: e.weight, data: e.scale ? e.data.map((x) => x / size) : e.data }))];
     const { index, missed } = target ? fewer(g.index.array, position, soft, target, quality.error ?? 0.05) : { index: g.index.array, missed: 0 };
-    const [j, k] = tidy(g.attributes.skinIndex, g.attributes.skinWeight, n), before = w.length;
+    const [j, k] = tidy(g.attributes.skinIndex, g.attributes.skinWeight, n), before = w.length, shade = own ? null : shadow(index, position, SHADE[id]);
     about.meshes[id] = writeMesh(w, index, n, [
       { name: 'position', n: 3, data: position, bits: quality.bits ?? 13, kind: 'range', even: true }, { name: 'normal', n: 3, data: normal, bits: 7, kind: 'oct' },
       ...(uv ? [{ name: 'uv', n: 2, data: uv, bits: 12, kind: 'range' }] : []), { name: 'skinIndex', n: 4, data: j, kind: 'byte', flat: true }, { name: 'skinWeight', n: 4, data: k, kind: 'byte', flat: true },
       ...extra.map((e) => ({ name: e.name, n: e.n, data: e.data, bits: e.bits, kind: e.kind, size: e.step }))
-    ]);
-    report[id] = `${g.index.count / 3 | 0}->${about.meshes[id].t} tri, ${n}->${about.meshes[id].v} v, error ${missed.toFixed(4)}, raw ${(w.length - before) >> 10} KB`;
+    ], shade);
+    report[id] = `${g.index.count / 3 | 0}->${about.meshes[id].t} tri, ${n}->${about.meshes[id].v} v, shadow ${about.meshes[id].shade || 0}, error ${missed.toFixed(4)}, raw ${(w.length - before) >> 10} KB`;
   };
   save('body', body.geometry, bodyTo);
   if (!own) {

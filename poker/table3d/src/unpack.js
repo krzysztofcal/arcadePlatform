@@ -45,9 +45,17 @@ function triangles(data, m) {
   return { index: m.v > 65535 ? index : new Uint16Array(index), guess };
 }
 
-/** one mesh: { index, name of the numbers: Float32Array or Uint8Array } */
+/** the triangles for the shadow: from corner to corner of the one before */
+function shadow(data, m) {
+  const diff = numbers(data, m.shadeAt, m.shade * 3, true), out = new Uint16Array(diff.length);
+  for (let i = 0; i < out.length; i += 3) { const a = (i ? out[i - 3] : 0) + diff[i]; out[i] = a; out[i + 1] = a + diff[i + 1]; out[i + 2] = a + diff[i + 2]; }
+  return out;
+}
+
+/** one mesh: { index, shade (if there is one), name of the numbers: Float32Array or Uint8Array } */
 export function mesh(data, m) {
   const { index, guess } = triangles(data, m), out = { index };
+  if (m.shade) out.shade = shadow(data, m);
   for (const a of m.a) {
     const { n, bits } = a, count = m.v * n, diff = numbers(data, a.at, count, bits > 8), q = new Int32Array(count), round = 2 ** bits, half = round / 2;
     for (let i = 0; i < m.v; i += 1) {

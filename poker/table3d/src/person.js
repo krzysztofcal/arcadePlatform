@@ -60,6 +60,7 @@ const basis = (d, n) => {
   return new THREE.Matrix4().makeBasis(s, f, u);
 };
 
+const MOVED = /^(hips|spine|chest|head|clav|root|rig)/, SPARE = V(), SPARE2 = V(); // the other bones start from the pose in which the figure was made
 /**
  * A seated person. All targets are in seat space: the person sits at -z and looks towards +z, x is their left.
  * The second person at the table is the same model with the root turned by 180 degrees.
@@ -116,6 +117,23 @@ export class Person {
     this.yaw = this.pitch = 0;
     this.seed = Math.random() * 20;
     this.afoot = false;                              // standing or walking: no table under the hands
+    for (const [n, b] of Object.entries(this.bones)) if (!MOVED.test(n)) b.quaternion.copy(this.bind[n].local);
+    this.chain();
+  }
+
+  /** the bones that are moved here, with everything between them and the root; only they are worked out again, and only when somebody asks */
+  chain() {
+    this.links = new Map();
+    const add = (o) => { if (o === this.root || this.links.has(o)) return; add(o.parent); this.links.set(o, { below: [], old: true, start: null }); };
+    for (const [n, b] of Object.entries(this.bones)) if (/^(spine|chest|clav[LR]|head|(upper|lower|hand)[LR])$/.test(n)) { add(b); this.links.get(b).start = MOVED.test(n) ? this.rest[n] : this.bind[n].local; }
+    for (const [o, l] of this.links) for (let p = o.parent; p !== this.root; p = p.parent) this.links.get(p).below.push(l);
+  }
+  /** place and turn of a bone in the world */
+  world(o) {
+    const l = this.links.get(o);
+    if (!l) return this.root.matrixWorld;
+    if (l.old) { o.updateMatrix(); o.matrixWorld.multiplyMatrices(this.world(o.parent), o.matrix); l.old = false; }
+    return o.matrixWorld;
   }
 
   copy(h) { return { at: h.at.clone(), aim: h.aim.clone(), roll: h.roll, tip: h.tip, curl: [...h.curl], thumb: h.thumb, spread: h.spread, pace: h.pace, elbow: h.elbow.clone() }; }
@@ -255,11 +273,13 @@ export class Person {
   }
   leanTo(v, seconds = 0.5) { const a = this.lean; return tween(seconds, (k) => { this.lean = a + (v - a) * k; }); }
 
-  rootQuat(bone, out) { bone.getWorldQuaternion(out); return out.premultiply(this.inv); }
+  rootQuat(bone, out) { this.world(bone).decompose(SPARE, out, SPARE2); return out.premultiply(this.inv); }
   rootPos(bone, out) { bone.getWorldPosition(out); return this.root.worldToLocal(out); }
   setQuat(bone, q) {
     bone.quaternion.copy(this.rootQuat(bone.parent, Q()).invert().multiply(q));
-    bone.updateWorldMatrix(false, true);
+    const l = this.links.get(bone);
+    l.old = true;
+    for (const b of l.below) b.old = true;
   }
 
   turn(name, axis, angle) {
@@ -271,7 +291,7 @@ export class Person {
 
   arm(s) {
     const h = this.live[s], A = this.arms[s], up = this.bones['upper' + s], lo = this.bones['lower' + s], hd = this.bones['hand' + s];
-    const S = this.rootPos(up, V()), at = h.at.clone();
+    const S = V().setFromMatrixPosition(this.world(up)).applyMatrix4(this.back), at = h.at.clone();
     // the wrist never sinks into the felt, and a hand over the padded edge lies on top of it
     if (!this.afoot) at.y = Math.max(at.y, TABLE + 0.034, at.z < RAIL.far ? RAIL.top + 0.034 : 0);
     if (!this.afoot && at.z < RAIL.near) at.y = Math.max(h.at.y, RAIL.top + 0.034 - (RAIL.near - at.z) * 6); // behind the edge there is room down to the lap
@@ -333,8 +353,9 @@ export class Person {
     const palm = this.palms[s], held = this.touch[s];
     palm.group.position.copy(T);
     palm.group.quaternion.copy(wq);
-    palm.group.updateWorldMatrix(true, true);
-    palm.update({ curl: h.curl, thumb: h.thumb, spread: h.spread, fist: h.fist, film: h.taken > 0 ? { q: h.digits, w: smooth(h.taken) } : null }, palm.ground = this.afoot || T.z < RAIL.near ? () => -9 : this.floor, held, this.firm[s], this.root.localToWorld(E.clone()).sub(this.root.localToWorld(T.clone())));
+    // fingers that rest in the lap are worked out only now and then
+    if (!held && !this.afoot && !(h.taken > 0) && this.resting(s) && h.v.at.lengthSq() < 0.0025 && (h.nap = (h.nap || 0) + 1) % 5) { palm.placed(); return; }
+    palm.update({ curl: h.curl, thumb: h.thumb, spread: h.spread, fist: h.fist, film: h.taken > 0 ? { q: h.digits, w: smooth(h.taken) } : null }, palm.ground = this.afoot || T.z < RAIL.near ? () => -9 : this.floor, held, this.firm[s], E.clone().applyMatrix4(this.root.matrixWorld).sub(T.clone().applyMatrix4(this.root.matrixWorld)));
     // when the table pushed the hand up, the arm follows, so that hand and sleeve stay together
     const pushed = palm.group.position.y - T.y;
     h.rise = THREE.MathUtils.clamp((h.rise || 0) + (pushed > 0.0004 ? pushed * 0.8 : -0.0012), 0, 0.04);
@@ -360,9 +381,9 @@ export class Person {
   }
 
   update(t, dt) {
-    this.inv = this.root.getWorldQuaternion(Q()).invert();
-    for (const [n, b] of Object.entries(this.bones)) b.quaternion.copy(/^(hips|spine|chest|head|clav|root|rig)/.test(n) ? this.rest[n] : this.bind[n].local);
-    this.root.updateMatrixWorld(true);
+    this.inv = this.root.getWorldQuaternion(Q()).invert(); // brings the root up to date
+    this.back = this.root.matrixWorld.clone().invert();
+    for (const [o, l] of this.links) { if (l.start) o.quaternion.copy(l.start); l.old = true; }
     this.dt = dt;
     this.ease(t, dt);
     const lean = this.lean + this.reach;
@@ -374,7 +395,7 @@ export class Person {
     this.turn('clavR', Z, -breath * 0.012 - this.shoulders * 0.16);
     const head = this.bones.head;
     if (head) {
-      const d = this.look.clone().sub(this.rootPos(head, V())), k = 1 - Math.exp(-dt * 5);
+      const d = this.look.clone().sub(V().setFromMatrixPosition(this.world(head)).applyMatrix4(this.back)), k = 1 - Math.exp(-dt * 5);
       this.yaw += (THREE.MathUtils.clamp(Math.atan2(d.x, d.z), -0.8, 0.8) * 0.85 - this.yaw) * k;
       this.pitch += (THREE.MathUtils.clamp(-Math.atan2(d.y - 0.1, Math.hypot(d.x, d.z)), -0.3, 0.52) * 0.8 - lean - this.pitch) * k;
       this.turn('chest', Y, this.yaw * 0.12);

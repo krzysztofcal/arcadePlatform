@@ -3,7 +3,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { cardMaterials, Chips } from './props.js';
 import { Director } from './director.js';
 import { LiveDirector } from './live.js';
-import { tickTweens, clearTweens, moving } from './tween.js';
+import { tickTweens, clearTweens, moving, acting } from './tween.js';
 import { Sound } from './sound.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { freeChairs } from './legs.js';
@@ -64,9 +64,9 @@ export function createStage(o) {
 const { canvas, live = false, still = false, plain = false } = o;
 let W = 1, H = 1; // size of the picture in points
 let quality = o.hd ? 'high' : 'low'; // the light mode is the default: it keeps the phone cool
-let sharp = 1.75; // pixels per point in the light mode; it goes down by itself on a slow phone
+let sharp = 1.5; // pixels per point in the light mode; it goes down by itself on a slow phone
 let shot = SHOTS[o.shot] ? o.shot : 'gracz';
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'default' });
 renderer.toneMapping = THREE.CustomToneMapping;
 renderer.toneMappingExposure = EXPOSURE;
 renderer.shadowMap.enabled = true;
@@ -490,10 +490,11 @@ let slow = 0;
 function keepUp(gap, calm) {
   if (calm) return;
   slow = Math.max(0, slow + (gap > 44 ? 1 : -0.5));
-  if (slow > 45 && sharp > 1.25) { sharp -= 0.25; slow = 0; resize(); }
+  if (slow > 45 && sharp > 1) { sharp -= 0.25; slow = 0; resize(); }
 }
 /** more than 4 seconds behind the server: the movements go on without being drawn until the picture has caught up */
 let skipping = false;
+let lively = 0; // when something moved last
 const behind = () => o.behind?.() || 0;
 async function catchUp() {
   skipping = true;
@@ -513,8 +514,9 @@ function loop(now) {
   if (document.hidden || skipping || api.paused) return;
   if (behind() > 4 && !api.yourTurn) { catchUp().catch(broken); return; }
   const gap = now - last;
-  // 60 pictures a second only while you turn the camera, 30 in the game, 20 while the table waits for you
-  const quick = controls.active || api.meter, calm = api.yourTurn && move.t >= 1 && now - api.waiting > 3000;
+  // 60 pictures a second only while you turn the camera, 30 while something moves, 20 while everybody sits and thinks
+  if (acting() || move.t < 1 || crowd.some((p) => p.speed > 0.12 || p.films.L || p.films.R)) lively = now;
+  const quick = controls.active || api.meter, calm = now - lively > 700;
   if (gap < (quick ? 13 : calm ? 46 : 30)) return;
   try { frame(Math.min(0.05, Math.max(0, gap / 1000)) * api.tempo); } catch (error) { broken(error); return; }
   if (gap > 50 && gap < 1000) o.afterStep?.(gap / 1000 - 0.05, false); // the server does not wait for a slow phone

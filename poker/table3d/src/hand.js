@@ -55,6 +55,9 @@ export class Hand {
   /** something worn on the wrist */
   wear(thing) { this.worn = thing; this.bones.fore.scale.set(0.88, 0.6, 0.88); this.root.add(thing); }
 
+  /** where the hand is; the bones of the fingers are worked out once, when the picture is drawn */
+  placed() { this.group.updateMatrix(); this.group.matrixWorld.multiplyMatrices(this.group.parent.matrixWorld, this.group.matrix); this.root.matrixWorld.multiplyMatrices(this.group.matrixWorld, this.root.matrix); }
+
   /** turns a bone so that its part points along `d` and bends about `n` */
   aim(name, inverse, d, n) {
     const abs = new THREE.Quaternion().setFromRotationMatrix(frame(d, n).multiply(inverse)).multiply(this.rest[name]), b = this.bones[name];
@@ -117,18 +120,18 @@ export class Hand {
    * `chips`: { at, columns } a pile that is held, or { tips } a function that gives a place for each fingertip, `grip`: 0..1 how firmly.
    */
   update(pose, floor, chips, grip, elbow) {
-    this.group.updateMatrixWorld(true);
+    this.placed();
     // the palm never sinks into the table: the whole hand rises by what is missing
     let missing = 0;
     for (const s of this.palmSpots) { const w = this.tmp.copy(s.at).applyMatrix4(this.root.matrixWorld); missing = Math.max(missing, floor(w.x, w.z) + s.r - w.y); }
-    if (missing > 0) { this.group.position.y += missing; this.group.updateMatrixWorld(true); }
+    if (missing > 0) { this.group.position.y += missing; this.placed(); }
     // a closed fist stays closed: it stops on the table as a whole instead of opening the fingers that touch
     const angles = (i) => { const [m, c] = bent(pose.curl[i - 1]); return [this.digits[i].tilt * (0.25 + 0.75 * pose.spread), m, c]; };
     const fist = (pose.fist || 0) * (1 - (pose.film ? pose.film.w : 0));
     if (fist > 0) {
       let deep = 0;
       for (let i = 1; i < 5; i += 1) deep = Math.max(deep, -this.room(this.digits[i], angles(i), floor));
-      if (deep > 0) { this.group.position.y += (deep + 0.0005) * fist; this.group.updateMatrixWorld(true); }
+      if (deep > 0) { this.group.position.y += (deep + 0.0005) * fist; this.placed(); }
     }
     const world = this.root.matrixWorld, back = world.clone().invert();
     const forward = V(0, 1, 0).transformDirection(world).setY(0).normalize(), side = V(1, 0, 0).transformDirection(world).setY(0).normalize();
@@ -171,7 +174,7 @@ export class Hand {
     // what the fingers could not make up by themselves is made up by the whole hand
     let deep = 0;
     for (const g of this.digits) deep = Math.max(deep, -this.room(g, g.q, floor));
-    if (deep > 0) { this.group.position.y += Math.min(deep, 0.03); this.group.updateMatrixWorld(true); }
+    if (deep > 0) { this.group.position.y += Math.min(deep, 0.03); this.placed(); }
     if (elbow) { const e = elbow.clone().normalize().transformDirection(back); this.aim('fore', this.foreInverse, e, V(1, 0, 0)); if (this.worn) { this.worn.quaternion.setFromUnitVectors(V(0, -1, 0), e); } }
   }
 }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { lightShadow } from './models.js';
 
 export const TOP = 0.7404;
 const W = 0.063, H = 0.088, NX = 6, NZ = 18;
@@ -96,11 +97,15 @@ function chipGeometry(cell) {
     for (let i = 0; i <= SEG; i += 1) { const a = (i / SEG) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a); pos.push((R - 0.0009) * c, y, (R - 0.0009) * s); nor.push(0, ny, 0); uv.push((cell + 0.5 + 0.487 * c) / 5, 0.4 + 0.39 * s); }
     for (let i = 1; i <= SEG; i += 1) if (ny > 0) idx.push(c0, c0 + i + 1, c0 + i); else idx.push(c0, c0 + i, c0 + i + 1);
   }
-  const g = new THREE.BufferGeometry();
+  const g = new THREE.BufferGeometry(), all = idx.length, top = (SEG + 1) * 4;
+  // for the shadow: half the corners, a wall and a lid
+  for (let i = 0; i < SEG; i += 2) { const a = i * 4, b = a + 8; idx.push(a, a + 3, b, b, a + 3, b + 3, top, top + i + 3, top + i + 1); }
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(idx);
+  g.setDrawRange(0, all);
+  g.userData.shade = [all, idx.length - all];
   return g;
 }
 export function split(amount) {
@@ -120,7 +125,7 @@ export class Chips extends THREE.Group {
   constructor(tex) {
     super();
     const material = new THREE.MeshStandardMaterial({ map: tex('chips5.webp', true), roughness: 0.52 });
-    this.meshes = VALUES.map((_v, i) => { const m = new THREE.InstancedMesh(chipGeometry(i), material, MAX); m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.count = 0; this.add(m); return m; });
+    this.meshes = VALUES.map((_v, i) => { const m = new THREE.InstancedMesh(chipGeometry(i), material, MAX); lightShadow(m).receiveShadow = true; m.frustumCulled = false; m.count = 0; this.add(m); return m; });
     this.piles = new Map();
     this.dirty = true;
     this.unit = 1; // rich tables play with chips of ten, a hundred or a thousand times the value
@@ -134,7 +139,7 @@ export class Chips extends THREE.Group {
       const mine = rows.map((k, i) => (k === kind ? i : -1)).filter((i) => i >= 0), mesh = new THREE.InstancedMesh(this.meshes[kind].geometry, material, mine.length * n);
       let c = 0;
       for (const r of mine) for (let i = 0; i < n; i += 1) mesh.setMatrixAt(c++, m.compose(new THREE.Vector3(0.315 + (r - 2.5) * 0.0415, TOP + 0.0165, -0.585 + i * (T + 0.00005)), q.clone().multiply(spin.setFromAxisAngle(up, hash(r * 31 + i) * 6.283)), one));
-      mesh.castShadow = mesh.receiveShadow = true; mesh.frustumCulled = false;
+      lightShadow(mesh).receiveShadow = true; mesh.frustumCulled = false;
       this.add(mesh);
     }
   }

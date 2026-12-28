@@ -54,9 +54,9 @@ const oct = (x, y, z) => { const l = Math.abs(x) + Math.abs(y) + Math.abs(z) || 
 
 /**
  * writes a mesh; attrs: [{ name, n, data, bits, kind }], kind: 'range' (numbers between the smallest and the largest), 'step' (numbers around 0 in steps of `size`),
- * 'oct' (directions) or 'byte'. The answer is the description for the reader.
+ * 'oct' (directions) or 'byte'. `shade`: far fewer triangles between the same points, only for the shadow. The answer is the description for the reader.
  */
-export function writeMesh(w, index, count, attrs) {
+export function writeMesh(w, index, count, attrs, shade = null) {
   // triangles without an area cannot be drawn and would confuse the order
   const clean = [];
   for (let i = 0; i < index.length; i += 3) { const [a, b, c] = [index[i], index[i + 1], index[i + 2]]; if (a !== b && b !== c && a !== c) clean.push(a, b, c); }
@@ -93,6 +93,18 @@ export function writeMesh(w, index, count, attrs) {
     // one row per direction: neighbours in the file are alike
     d.n = n; d.bits = bits; d.at = w.numbers(diff, bits > 8);
     m.a.push(d);
+  }
+  if (shade) {
+    const id = new Int32Array(count).fill(-1), list = [];
+    g.from.forEach((x, i) => { id[x] = i; });
+    for (let i = 0; i < shade.length; i += 3) {
+      const t = [0, 1, 2].map((k) => id[shade[i + k]]), k = t.indexOf(Math.min(...t));
+      if (t[0] !== t[1] && t[1] !== t[2] && t[0] !== t[2]) list.push([t[k], t[(k + 1) % 3], t[(k + 2) % 3]]);
+    }
+    if (list.some((t) => t[0] < 0)) throw new Error('The shadow uses a point that is not drawn');
+    list.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    m.shade = list.length;
+    m.shadeAt = w.numbers(list.flatMap((t, i) => [t[0] - (i ? list[i - 1][0] : 0), t[1] - t[0], t[2] - t[0]]), true);
   }
   return m;
 }

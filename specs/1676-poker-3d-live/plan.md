@@ -148,9 +148,14 @@ GO by the OWNER on 2026-12-28 ("Tak, rób etap 5, turnieje Sit & Go w 3D"). Depl
 - **Not seen on Stage:** a busted player getting up while the others play on, and staying to watch after going out, because both tournaments ended with one common all-in. The first is covered by the tests with whole tournaments and by pictures of a local tournament. Pace and heat on a real phone are still open.
 
 ### Stage 6 · Weight and heat (needed before any release)
-- [ ] Today the first download is 30.7 MB (about 20 MB compressed) with three opponents, your own body and the croupier; all files together 49 MB. Compress geometry and face shapes, share textures, a smaller reflection file, load the finest textures and further opponents last.
-- [ ] Estimate the monthly transfer (openings × size) and compare it with the current Netlify plan; not verified yet.
+GO by the OWNER on 2026-12-28 ("Tak, rób etap 6, mniejsze pliki i mniej grzania"). Deploy Previews only.
+- [x] First download for a full table: 8.4 MB by the sizes of the files, about 7.8 MB over the network (before: about 38 MB). Room, croupier, own body and scene 3.7 MB, each guest 0.8 to 1.1 MB. The test `poker-3d-packed-models` keeps it below 10 MB.
+- [x] Monthly transfer compared with the plan (below).
+- [ ] Heat on real phones: SC-4 is judged by the OWNER.
 - **Accept:** first download at most 10 MB, or an exception from the OWNER; SC-4 on a weak and a middle-range Android phone and an iPhone; the transfer fits the plan with a reserve.
+- **Packed models** (`poker/table3d/pack`, `src/unpack.js`): the host does not compress models and the page may not run WebAssembly, so there is an own format read by plain JavaScript and the unpacking built into the browser. A browser without it (`DecompressionStream`, about before 2023) keeps the normal table. All one-time work on the figures is done while packing, not on the phone.
+- **Work per picture, before and after:** triangles from the chair of the player 416,000 and 251,000, with the whole crowd in the shadow 852,000 and 331,000; movement of all people about 15 to 20 ms and 3 to 5 ms on the test machine, with the same places of all bones to the sixth digit; 1.5 instead of 1.75 pixels per point (27% fewer pixels); 20 instead of 30 pictures a second whenever nothing moves, not only on the own turn.
+- **Transfer:** the Personal plan has 1,000 credits a month, 20 per GB and 2 per 10,000 requests (Netlify documentation, read on 2026-12-28). A first opening costs about 0.17 credits, a later one almost nothing, because the browser keeps the files and only asks whether they have changed. 1,000 first openings a month are about 170 credits. Analytics counted 6 views of poker pages in the last 28 days (only visitors who allowed it), so there is a large reserve.
 
 ### Stage 7 · Release, each step with its own GO
 - [ ] Runtime switch `poker_table_3d`, off by default, as `AGENTS.md` asks: forward migration for `private.feature_switches` with its Production manifest entry, the name in `FEATURE_SWITCH_NAMES` and in `.github/workflows/feature-switch.yml`, the runbook row, and one test (off, on, environment ceiling wins).

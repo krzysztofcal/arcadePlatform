@@ -4,7 +4,7 @@ import { Hand } from './hand.js';
 import { dress, line, TINT } from './hair.js';
 import { Walker } from './legs.js';
 import { strands } from './unpack.js';
-import { load, geometry, skeleton, skinned, surface } from './models.js';
+import { load, geometry, skeleton, skinned, surface, lightShadow } from './models.js';
 
 /** Everybody at the table: id in the game, model, place of the chair (x, z) and turn. Seats go clockwise from your left. */
 export const CREW = [
@@ -66,7 +66,7 @@ export async function loadPerson(name, manager) {
 export function* makePerson(scene, id, model, hands, x, z, yaw) {
   const mine = model.name === 'own', name = mine ? 'marek' : model.name, { about, data } = model, { root: figure, skeleton: bones } = skeleton(about.bones), place = new THREE.Group();
   const pictures = new Set([model.body, model.head].filter(Boolean).flatMap((p) => [p.map, p.normalMap, p.roughnessMap]));
-  for (const p of [model.body, model.head]) if (p) for (const t of [p.map, p.normalMap]) t.anisotropy = mine ? 1 : 8;
+  for (const p of [model.body, model.head]) if (p) for (const t of [p.map, p.normalMap]) t.anisotropy = mine ? 1 : 4;
   yield;
   if (mine) figure.add(skinned(geometry(data, about.meshes.body), new THREE.MeshStandardMaterial({ ...model.body, side: THREE.DoubleSide, metalness: 0 }), bones, 'body'));
   else {
@@ -74,7 +74,7 @@ export function* makePerson(scene, id, model, hands, x, z, yaw) {
     yield;
     const head = skinned(geometry(data, about.meshes.head, about.faces), makeSkin(model.head, [0.3, 0.22, 0.18], null), bones, 'head');
     figure.add(head);
-    for (const o of figure.children) if (o.isMesh) o.castShadow = o.receiveShadow = true;
+    for (const o of figure.children) if (o.isMesh) lightShadow(o).receiveShadow = true;
     yield;
     if (about.hair) { dress(head, strands(data, about.hair), name); yield; }
     if (about.lining) figure.add(...line(about.lining.map((m, i) => [geometry(data, m), ...[[[0.07, 0.06, 0.06], 0.9, 'lining'], [[0.3, 0.22, 0.18], 0.6, 'neck']][i]]).filter(([g]) => g.index.count), bones, makeSkin));
@@ -87,7 +87,7 @@ export function* makePerson(scene, id, model, hands, x, z, yaw) {
   const [file, tint, sleeve] = HANDS[name];
   person.giveHands(...['L', 'R'].map((s) => {
     const h = new Hand(hands[file], s, tint);
-    h.mesh.castShadow = h.mesh.receiveShadow = true;
+    lightShadow(h.mesh).receiveShadow = true;
     h.mesh.material = Object.assign(makeSkin(h.mesh.material, [0.3, 0.22, 0.18]), { roughness: 0.55 });
     h.mesh.material.color.setRGB(...tint);
     h.wear(name === 'vegas' ? ribbon(sleeve[0]) : cuff(sleeve));

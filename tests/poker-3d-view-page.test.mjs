@@ -540,6 +540,7 @@ function createLoaderHarness(options = {}){
         }
       },
       PokerTable3DScene: options.sceneApi,
+      DecompressionStream: options.unpack === false ? undefined : DecompressionStream,
       addEventListener(type, fn){ windowListeners[type] = windowListeners[type] || []; windowListeners[type].push(fn); },
       removeEventListener(type, fn){ windowListeners[type] = (windowListeners[type] || []).filter((f) => f !== fn); }
     },
@@ -590,7 +591,7 @@ function createLoaderHarness(options = {}){
   };
 }
 
-test('loader: available() is false on Production, in Android app, and without WebGL2; tests WebGL2 once and loses context', () => {
+test('loader: available() is false on Production, in Android app, and without WebGL2 or unpacking; tests WebGL2 once and loses context', () => {
   const prod = createLoaderHarness({ buildInfo: { context: 'production', isPreview: false } });
   assert.equal(prod.sandbox.window.PokerTable3D.available(), false);
 
@@ -599,6 +600,9 @@ test('loader: available() is false on Production, in Android app, and without We
 
   const noGl = createLoaderHarness({ webgl2: false });
   assert.equal(noGl.sandbox.window.PokerTable3D.available(), false);
+
+  const cannotUnpack = createLoaderHarness({ unpack: false });
+  assert.equal(cannotUnpack.sandbox.window.PokerTable3D.available(), false);
 
   const ok = createLoaderHarness({});
   assert.equal(ok.sandbox.window.PokerTable3D.available(), true);

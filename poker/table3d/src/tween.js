@@ -12,7 +12,8 @@ export function tween(seconds, step, curve = ease.io) {
     running.add({ t: 0, seconds, step, curve, done });
   });
 }
-export const wait = (seconds) => tween(seconds, () => {}, ease.line);
+const pause = () => {};
+export const wait = (seconds) => tween(seconds, pause, ease.line);
 export function tickTweens(dt) {
   for (const w of [...running]) {
     w.t = Math.min(1, w.t + dt / w.seconds);
@@ -23,3 +24,5 @@ export function tickTweens(dt) {
 export const clearTweens = () => running.clear();
 /** how many movements (and pauses between them) are going on */
 export const moving = () => running.size;
+/** something really changes its place; a pause does not count */
+export const acting = () => { for (const w of running) if (w.step !== pause) return true; return false; };
