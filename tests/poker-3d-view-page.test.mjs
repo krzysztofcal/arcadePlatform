@@ -1372,7 +1372,7 @@ test('lobby: Poker 3D tile is online-only, starts online quick-seat with view=3d
   assert.equal(resumeUrl.searchParams.get('view'), '3d');
 });
 
-test('loader cover: appears only on automatic 3D opening, logs ready time, and hides on ready, leave, button, 25s, and 12s own turn', async () => {
+test('loader cover: appears only on automatic 3D opening, logs ready time, and hides on ready, leave, button, 25s, and the own turn', async () => {
   const findCover = (h) => h.elements.pokerTableScreen.children.find((c) => c.id === 'pokerTable3dCover');
   const findCoverBtn = (cover) => cover.children[0].children.find((c) => c.id === 'pokerTable3dCoverNormal');
 
@@ -1456,7 +1456,15 @@ test('loader cover: appears only on automatic 3D opening, logs ready time, and h
   assert.equal(Boolean(findCover(h25)), false, 'cover must vanish after 25s without seat');
   assert.equal(h25.timers.some((t) => !t.cleared), false, 'no leftover cover timer after 25s');
 
-  // 6. 12s after own turn begins, cover hides while scene keeps loading and still takes over onReady
+  // A watcher or a guest gets the normal table at once; "not seated yet" alone keeps the cover
+  const hWatch = createLoaderHarness({ localStorage: { 'poker:table3d:view': '3d' }, search: '?tableId=t1' });
+  hWatch.sandbox.window.PokerTable3D._syncTable(false, false);
+  assert.ok(findCover(hWatch), 'cover stays while the seat is on its way');
+  hWatch.sandbox.window.PokerTable3D._syncTable(false, true);
+  assert.equal(Boolean(findCover(hWatch)), false, 'no cover once 3D is ruled out');
+  assert.equal(hWatch.timers.some((t) => !t.cleared), false);
+
+  // 6. With 8s left of the own turn the cover hides, even before the scene script has loaded; the scene still takes over onReady
   let turnOpts = null;
   const hTurn = createLoaderHarness({
     search: '?tableId=t1&view=3d',
@@ -1467,13 +1475,14 @@ test('loader cover: appears only on automatic 3D opening, logs ready time, and h
       }
     }
   });
-  hTurn.sandbox.window.PokerTable3D._syncTable(true);
-  await new Promise((r) => setImmediate(r));
-  hTurn.getAttachedView().frame({ payload: makeSnapshotPayload(), initial: true });
-  hTurn.advanceTimers(11999);
-  assert.ok(findCover(hTurn), 'cover remains before 12s own-turn limit');
+  hTurn.sandbox.window.PokerTable3D._syncTable(true, false, 20000);
+  hTurn.advanceTimers(6000);
+  hTurn.sandbox.window.PokerTable3D._syncTable(true, false, 14000);
+  hTurn.advanceTimers(5999);
+  assert.ok(findCover(hTurn), 'cover remains while more than 8s of the turn are left');
   hTurn.advanceTimers(1);
-  assert.equal(Boolean(findCover(hTurn)), false, 'cover must hide 12s after own turn starts');
+  assert.equal(Boolean(findCover(hTurn)), false, 'cover must hide 12s into a 20s turn');
+  await new Promise((r) => setImmediate(r));
   assert.equal(hTurn.elements.pokerTableScreen.classList.contains('poker-view-3d'), false);
   turnOpts.onReady();
   assert.equal(hTurn.elements.pokerTableScreen.classList.contains('poker-view-3d'), true, 'scene still takes over when ready');

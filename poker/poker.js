@@ -2808,7 +2808,8 @@
       onlineState.options.forEach(function(buyIn){
         var node = document.createElement(onlineState.allOptions.length > 1 ? 'button' : 'span');
         node.className = (onlineState.allOptions.length > 1 ? 'quick-tier' : 'quick-tier-label') + (buyIn === selectedQuickBuyIn ? ' on' : '');
-        node.textContent = formatChips(buyIn) + ' CH';
+        node.textContent = formatChips(buyIn) + (container === poker3dQuickTiers ? '' : ' CH'); // the 3D tile is narrow
+        node.setAttribute('aria-label', formatChips(buyIn) + ' CH');
         if (onlineState.allOptions.length > 1){
           node.type = 'button';
           node.dataset.buyIn = String(buyIn);

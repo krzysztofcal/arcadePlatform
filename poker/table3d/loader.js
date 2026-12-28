@@ -9,7 +9,7 @@
   var DEFAULT_CREW = ['bruno', 'grandma', 'nadia', 'omar', 'red', 'student', 'wiera', 'young'];
   var READY_TIMEOUT_MS = 90000; // the normal table is in use meanwhile, so a slow phone may take its time
   var COVER_TIMEOUT_MS = 25000;
-  var COVER_TURN_TIMEOUT_MS = 12000;
+  var COVER_TURN_RESERVE_MS = 8000; // time that must be left of the own turn when the normal table comes back
   var HOLD_TIMEOUT_MS = 2500;
   var NOTICE_TIMEOUT_MS = 5000;
   var PRELOAD_CONCURRENCY = 6;
@@ -817,16 +817,6 @@
             leave(reason);
             return;
           }
-          if (coverEl && !coverTurnTimer && payload && payload.public && payload.public.turn && payload.you){
-            var turnUserId = typeof payload.public.turn.userId === 'string' ? payload.public.turn.userId : null;
-            var youUserId = typeof payload.you.userId === 'string' ? payload.you.userId : null;
-            if (turnUserId && youUserId && turnUserId === youUserId){
-              coverTurnTimer = setTimeout(function(){
-                coverTurnTimer = null;
-                hideCover();
-              }, COVER_TURN_TIMEOUT_MS);
-            }
-          }
           var phase = extractPhase(payload);
           var wasSettled = session.prevPhase === 'SETTLED';
           if (phase) session.prevPhase = phase;
@@ -899,9 +889,13 @@
     return btn;
   }
 
-  function syncTable(eligible){
+  function syncTable(eligible, ruledOut, ownTurnLeftMs){
     currentEligible = Boolean(eligible) && !isWaitingRoom();
     if (!tableMounted) mountTable();
+    if (ruledOut && !currentEligible) hideCover(); // a watcher or a guest uses the normal table
+    if (coverEl && !coverTurnTimer && typeof ownTurnLeftMs === 'number'){
+      coverTurnTimer = setTimeout(hideCover, Math.max(0, ownTurnLeftMs - COVER_TURN_RESERVE_MS));
+    }
     updateMenuButton();
     if (!currentEligible && activeSession){
       autoAttempted = false;
@@ -932,10 +926,7 @@
     var asked = hasTableId ? params.get('view') : null;
     if (asked === '2d') userChose2d = true;
     askedByUrl = asked === '3d';
-    if (isWaitingRoom()){
-      updateMenuButton();
-      return;
-    }
+    if (isWaitingRoom()) return;
     if (hasTableId && available() && !userChose2d && (askedByUrl || readViewChoice() === '3d')){
       showCover();
     }

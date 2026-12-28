@@ -4674,6 +4674,16 @@
     return !!(joinOperation.phase === 'waiting_next_hand' || (state.playerState && state.playerState.status === 'WAITING_NEXT_HAND'));
   }
 
+  // True once it is known that no seat is on its way, so the 3D table must not keep the page covered.
+  function isTable3dRuledOut(){
+    if (inactivityExit || isGuestMode || (bootReady && !isSignedIn())) return true;
+    if (state && state.statusText === LIVE_STATUS_COPY.error) return true; // no access, or the connection failed
+    if (!state || state.reconnectGate || state.hasAppliedAuthoritativeSnapshot !== true) return false;
+    if (Number(state.maxSeats) > 6) return true;
+    if (isTable3dEligible() || isJoinOperationPending() || joinOperation.phase === 'active') return false;
+    return !shouldAutoJoin || joinOperation.phase === 'rejected';
+  }
+
   function getSettlementAwardLabel(award){
     if (!award) return '';
     if (award.kind === 'main') return t('pokerSettlementMainPot', 'Main pot');
@@ -7059,7 +7069,7 @@
       els.menuLeave.disabled = !!inactivityExit || !liveReady;
     }
     if (window.PokerTable3D && typeof window.PokerTable3D._syncTable === 'function'){
-      window.PokerTable3D._syncTable(isTable3dEligible());
+      window.PokerTable3D._syncTable(isTable3dEligible(), isTable3dRuledOut(), usersTurn && state.turnDeadlineAt ? Math.max(0, normalizeTimerMs(state.turnDeadlineAt) - christmasNowMs()) : null);
     }
     if ((inactivityExit || !signedIn || !seated) && leaveConfirmOpen) closeLeaveConfirm();
     if ((!signedIn || isGuestMode) && autoRebuyConfirmation){
