@@ -650,6 +650,9 @@
     if (opts.guest === true){
       query.push('guest=1');
     }
+    if (opts.view === '3d' || opts.view === '2d'){
+      query.push('view=' + opts.view);
+    }
     return path + (query.length ? ('?' + query.join('&')) : '');
   }
 
@@ -1547,7 +1550,19 @@
     var singlePlayInFlight = false;
     var singlePlayRequestId = null;
     var singlePlayRequestBuyIn = null;
+    var poker3dTile = document.getElementById('poker3dTile');
+    var poker3dQuickTiers = document.getElementById('poker3dQuickTiers');
+    var poker3dStatus = document.getElementById('poker3dStatus');
+    var poker3dPlayBtn = document.getElementById('poker3dPlay');
+    var poker3dNormalFallbackBtn = document.getElementById('poker3dNormalFallback');
+    var preload3dController = null;
+    var preload3dInFlight = false;
+    var preload3dProgress = 0;
+    var preload3dError = '';
+    var preload3dAction = null;
+    var preload3dPendingNormal = null;
     var lobbyAuthenticated = false;
+    var lobbyIsAnonymous = false;
     var lobbyIdentity = null;
     var lobbyOwnerId = null;
     var lobbyIdentityGeneration = 0;
@@ -2727,17 +2742,19 @@
     }
 
     // Resume is not matchmaking. Losing a seat must never authorize a new buy-in.
-    function resumeCash(){
+    function resumeCash(options){
       var id = resumeTableId();
+      var opts = options || {};
       if (!id || !lobbyAuthenticated || quickSeatInFlight || (window.PokerLobbyNetwork && window.PokerLobbyNetwork.offline)) return;
-      navigateToPokerTable(id, { resumeOnly: true });
+      navigateToPokerTable(id, { resumeOnly: true, view: opts.view });
     }
 
     // Refreshes rebuild tiers and can disable Play or hide Resume on a failed read.
     function restoreModeFocus(group){
       var focused = document.activeElement;
       if (!group || !focused) return null;
-      var tile = group.closest('article');
+      var tile = typeof group.closest === 'function' ? group.closest('article') : null;
+      if (!tile) return null;
       if (!tile.contains(focused) && !(group === quickTiers && focused === resumeBannerBtn)) return null;
       var wasTier = focused.parentNode === group;
       return function(){
@@ -2759,68 +2776,90 @@
     }
 
     var quickTiersExpanded = false;
-    function renderQuickTiers(){
-      var refocus = restoreModeFocus(quickTiers);
+    function resolveQuickSeatState(){
       var allOptions = progressionState && Array.isArray(progressionState.availableBuyIns)
         ? progressionState.availableBuyIns.filter(function(value){ return Number.isSafeInteger(value) && value > 0; }) : [];
-      var options = (allOptions.length <= 3 || quickTiersExpanded) ? allOptions : allOptions.slice(0, 3);
       if (allOptions.indexOf(selectedQuickBuyIn) === -1) selectedQuickBuyIn = allOptions.length ? allOptions[0] : null;
+      var options = (allOptions.length <= 3 || quickTiersExpanded) ? allOptions : allOptions.slice(0, 3);
+      // Two tiles share the choice: the chosen stake stays visible in both, also when the list is folded.
+      if (selectedQuickBuyIn !== null && options.indexOf(selectedQuickBuyIn) === -1) options = options.slice(0, 2).concat(selectedQuickBuyIn);
       var resume = !!resumeTableId();
-      var resumeBanner = document.getElementById('pokerResumeBanner');
-      if (resumeBanner){
-        resumeBanner.hidden = !resume;
-      }
       var effectiveClass = progressionState && progressionState.pokerAccess && progressionState.pokerAccess.effectiveClass;
       var accessReady = effectiveClass === 'NORMAL' || effectiveClass === 'SLOW' || effectiveClass === 'RESTRICTED';
-      if (quickTiers){
-        quickTiers.innerHTML = '';
-        quickTiers.hidden = resume || !allOptions.length;
-        options.forEach(function(buyIn){
-          var node = document.createElement(allOptions.length > 1 ? 'button' : 'span');
-          node.className = (allOptions.length > 1 ? 'quick-tier' : 'quick-tier-label') + (buyIn === selectedQuickBuyIn ? ' on' : '');
-          node.textContent = formatChips(buyIn) + ' CH';
-          if (allOptions.length > 1){
-            node.type = 'button';
-            node.dataset.buyIn = String(buyIn);
-            node.setAttribute('aria-pressed', String(buyIn === selectedQuickBuyIn));
-            node.disabled = quickSeatInFlight;
-            node.addEventListener('click', function(){
-              selectedQuickBuyIn = buyIn;
-              quickTiers.querySelectorAll('button.quick-tier').forEach(function(button){
-                var isSelected = Number(button.dataset.buyIn) === buyIn;
-                button.setAttribute('aria-pressed', String(isSelected));
-                button.classList.toggle('on', isSelected);
-              });
-            });
-          }
-          quickTiers.appendChild(node);
-        });
-        if (allOptions.length > 3){
-          var moreBtn = document.createElement('button');
-          moreBtn.type = 'button';
-          moreBtn.className = 'quick-tier-more btn sm gh';
-          moreBtn.textContent = quickTiersExpanded ? (t('less', 'Less')) : (t('more', 'More') + '…');
-          moreBtn.addEventListener('click', function(){
-            quickTiersExpanded = !quickTiersExpanded;
-            renderQuickTiers();
-          });
-          quickTiers.appendChild(moreBtn);
-        }
-      }
-      if (quickSeatBtn){
-        quickSeatBtn.textContent = quickSeatInFlight ? 'CONNECTING…' : resume ? t('pokerResumeGame', 'Resume game') : t('mobileNavLobby', 'Play');
-        quickSeatBtn.setAttribute('aria-label', quickSeatInFlight || resume ? quickSeatBtn.textContent
-          : t('pokerPlayOnline', 'Play Online'));
-        quickSeatBtn.classList.toggle('mode-play', !quickSeatInFlight && !resume);
-        quickSeatBtn.disabled = quickSeatInFlight || !lobbyAuthenticated || (!resume && (!allOptions.length || !accessReady));
-        quickSeatBtn.setAttribute('aria-busy', String(quickSeatInFlight));
-      }
-      if (quickStatus) quickStatus.textContent = quickSeatInFlight ? 'Finding your table…'
+      var statusText = quickSeatInFlight ? 'Finding your table…'
         : resume ? t('pokerQuickResume', 'Return to your existing seat. No additional buy-in.')
         : !progressionState ? 'Progression unavailable. Refresh to retry.'
         : !accessReady ? 'Poker access temporarily unavailable.'
         : !allOptions.length ? 'No playable tier for your current bankroll.'
         : '';
+      return {
+        allOptions: allOptions,
+        options: options,
+        resume: resume,
+        accessReady: accessReady,
+        statusText: statusText
+      };
+    }
+
+    function renderQuickTierControls(container, onlineState, disabled, onSelect, onToggleMore){
+      if (!container) return;
+      container.innerHTML = '';
+      container.hidden = onlineState.resume || !onlineState.allOptions.length;
+      onlineState.options.forEach(function(buyIn){
+        var node = document.createElement(onlineState.allOptions.length > 1 ? 'button' : 'span');
+        node.className = (onlineState.allOptions.length > 1 ? 'quick-tier' : 'quick-tier-label') + (buyIn === selectedQuickBuyIn ? ' on' : '');
+        node.textContent = formatChips(buyIn) + (container === poker3dQuickTiers ? '' : ' CH'); // the 3D tile is narrow
+        node.setAttribute('aria-label', formatChips(buyIn) + ' CH');
+        if (onlineState.allOptions.length > 1){
+          node.type = 'button';
+          node.dataset.buyIn = String(buyIn);
+          node.setAttribute('aria-pressed', String(buyIn === selectedQuickBuyIn));
+          node.disabled = disabled;
+          node.addEventListener('click', function(){ onSelect(buyIn); });
+        }
+        container.appendChild(node);
+      });
+      if (onlineState.allOptions.length > 3){
+        var moreBtn = document.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'quick-tier-more btn sm gh';
+        moreBtn.textContent = quickTiersExpanded ? (t('less', 'Less')) : (t('more', 'More') + '…');
+        moreBtn.disabled = disabled;
+        moreBtn.addEventListener('click', onToggleMore);
+        container.appendChild(moreBtn);
+      }
+    }
+
+    function renderQuickTiers(){
+      var refocus = restoreModeFocus(quickTiers);
+      var onlineState = resolveQuickSeatState();
+      var resumeBanner = document.getElementById('pokerResumeBanner');
+      if (resumeBanner){
+        resumeBanner.hidden = !onlineState.resume;
+      }
+      renderQuickTierControls(quickTiers, onlineState, quickSeatInFlight, function(buyIn){
+        selectedQuickBuyIn = buyIn;
+        preload3dError = '';
+        quickTiers.querySelectorAll('button.quick-tier').forEach(function(button){
+          var isSelected = Number(button.dataset.buyIn) === buyIn;
+          button.setAttribute('aria-pressed', String(isSelected));
+          button.classList.toggle('on', isSelected);
+        });
+        renderPoker3dTile();
+      }, function(){
+        quickTiersExpanded = !quickTiersExpanded;
+        renderQuickTiers();
+      });
+      if (quickSeatBtn){
+        quickSeatBtn.textContent = quickSeatInFlight ? 'CONNECTING…' : onlineState.resume ? t('pokerResumeGame', 'Resume game') : t('mobileNavLobby', 'Play');
+        quickSeatBtn.setAttribute('aria-label', quickSeatInFlight || onlineState.resume ? quickSeatBtn.textContent
+          : t('pokerPlayOnline', 'Play Online'));
+        quickSeatBtn.classList.toggle('mode-play', !quickSeatInFlight && !onlineState.resume);
+        quickSeatBtn.disabled = quickSeatInFlight || !lobbyAuthenticated || (!onlineState.resume && (!onlineState.allOptions.length || !onlineState.accessReady));
+        quickSeatBtn.setAttribute('aria-busy', String(quickSeatInFlight));
+      }
+      if (quickStatus) quickStatus.textContent = onlineState.statusText;
+      renderPoker3dTile();
       if (refocus) refocus();
     }
 
@@ -2835,8 +2874,89 @@
       return [];
     }
 
-    function renderSingleTiers(){
-      var refocus = restoreModeFocus(singleQuickTiers);
+    function canShowPoker3dTile(){
+      var api = window.PokerTable3D;
+      var available = !!(api && typeof api.available === 'function' && api.available());
+      var offline = !!(window.PokerLobbyNetwork && window.PokerLobbyNetwork.offline);
+      return available && lobbyAuthenticated && !lobbyIsAnonymous && !offline;
+    }
+
+    // Any other way into a game replaces a 3D start that is still being downloaded.
+    function dropPoker3dStart(){
+      if (!preload3dInFlight && !preload3dPendingNormal) return;
+      abortPoker3dPreload('other_game');
+      renderPoker3dTile();
+    }
+
+    function abortPoker3dPreload(reason){
+      preload3dAction = reason || 'abort';
+      preload3dPendingNormal = null;
+      if (preload3dController){
+        try { preload3dController.abort(); } catch (_err){}
+        preload3dController = null;
+      }
+      preload3dInFlight = false;
+      if (poker3dNormalFallbackBtn) poker3dNormalFallbackBtn.hidden = true;
+    }
+
+    function renderSingleTierControls(container, singleOptions, disabled){
+      if (!container) return;
+      container.innerHTML = '';
+      container.hidden = !singleOptions.length;
+      singleOptions.forEach(function(buyIn){
+        var node = document.createElement(singleOptions.length > 1 ? 'button' : 'span');
+        node.className = singleOptions.length > 1 ? 'quick-tier' : 'quick-tier-label';
+        node.textContent = formatChips(buyIn);
+        node.setAttribute('aria-label', node.textContent + ' CH');
+        if (singleOptions.length > 1){
+          node.type = 'button';
+          node.dataset.buyIn = String(buyIn);
+          node.setAttribute('aria-pressed', String(buyIn === selectedSingleBuyIn));
+          node.disabled = disabled;
+          node.addEventListener('click', function(){
+            selectedSingleBuyIn = buyIn;
+            singlePlayRequestId = null;
+            singlePlayRequestBuyIn = null;
+            preload3dError = '';
+            renderSingleTiers();
+          });
+        }
+        container.appendChild(node);
+      });
+    }
+
+    function renderSingleResumeControls(shell, selectEl, btnEl, resumeTables, isRestricted, busy, busyLabel){
+      if (!shell) return;
+      var hasResume = resumeTables.length > 0;
+      shell.hidden = !hasResume;
+      if (!hasResume) return;
+      if (selectEl){
+        var selectedResumeTableId = selectEl.value;
+        selectEl.hidden = resumeTables.length <= 1;
+        selectEl.innerHTML = '';
+        resumeTables.forEach(function(tbl, idx){
+          var opt = document.createElement('option');
+          opt.value = tbl.id;
+          var label = 'Table ' + (idx + 1);
+          if (Number.isSafeInteger(tbl.buyIn) && tbl.buyIn > 0){
+            label += ' · ' + formatChips(tbl.buyIn) + ' CH';
+          }
+          opt.textContent = label;
+          selectEl.appendChild(opt);
+        });
+        if (resumeTables.some(function(tbl){ return tbl.id === selectedResumeTableId; })) selectEl.value = selectedResumeTableId;
+      }
+      if (btnEl){
+        var singleTable = resumeTables[0];
+        var btnLabel = resumeTables.length === 1 && Number.isSafeInteger(singleTable.buyIn) && singleTable.buyIn > 0
+          ? 'RESUME (' + formatChips(singleTable.buyIn) + ' CH)'
+          : 'RESUME GAME';
+        btnEl.textContent = busy ? busyLabel : btnLabel;
+        btnEl.disabled = busy || !lobbyAuthenticated || isRestricted;
+      }
+    }
+
+    function resolveSinglePlayerState(){
       var singleOptions = progressionState && Array.isArray(progressionState.singlePlayerAvailableBuyIns)
         ? progressionState.singlePlayerAvailableBuyIns.filter(function(value){ return Number.isSafeInteger(value) && value > 0 && value <= 1000; }) : [];
       if (singleOptions.indexOf(selectedSingleBuyIn) === -1){
@@ -2847,78 +2967,82 @@
       var isRestricted = effectiveClass === 'RESTRICTED';
       var resumeTables = getSinglePlayerResumeTables();
       var hasResume = resumeTables.length > 0;
+      var statusText = singlePlayInFlight ? 'Setting up your table…'
+        : !progressionState ? 'Progression unavailable. Refresh to retry.'
+        : !accessReady ? 'Poker access temporarily unavailable.'
+        : isRestricted ? 'Single Player vs bots is unavailable for restricted accounts.'
+        : singlePlayRequestId ? 'Retry starting your ' + formatChips(singlePlayRequestBuyIn) + ' CH table.'
+        : hasResume ? 'Resume active table or start a new game (≤ 1,000 CH).'
+        : !singleOptions.length ? 'Requires bankroll for ≤ 1,000 CH tiers.'
+        : '';
+      return {
+        singleOptions: singleOptions,
+        accessReady: accessReady,
+        isRestricted: isRestricted,
+        resumeTables: resumeTables,
+        hasResume: hasResume,
+        statusText: statusText
+      };
+    }
 
-      if (singleResumeShell){
-        singleResumeShell.hidden = !hasResume;
-        if (hasResume){
-          if (singleResumeSelect){
-            var selectedResumeTableId = singleResumeSelect.value;
-            singleResumeSelect.hidden = resumeTables.length <= 1;
-            singleResumeSelect.innerHTML = '';
-            resumeTables.forEach(function(tbl, idx){
-              var opt = document.createElement('option');
-              opt.value = tbl.id;
-              var label = 'Table ' + (idx + 1);
-              if (Number.isSafeInteger(tbl.buyIn) && tbl.buyIn > 0){
-                label += ' · ' + formatChips(tbl.buyIn) + ' CH';
-              }
-              opt.textContent = label;
-              singleResumeSelect.appendChild(opt);
-            });
-            if (resumeTables.some(function(tbl){ return tbl.id === selectedResumeTableId; })) singleResumeSelect.value = selectedResumeTableId;
-          }
-          if (singleResumeBtn){
-            var singleTable = resumeTables[0];
-            var btnLabel = resumeTables.length === 1 && Number.isSafeInteger(singleTable.buyIn) && singleTable.buyIn > 0
-              ? 'RESUME (' + formatChips(singleTable.buyIn) + ' CH)'
-              : 'RESUME GAME';
-            singleResumeBtn.textContent = singlePlayInFlight ? 'CONNECTING…' : btnLabel;
-            singleResumeBtn.disabled = singlePlayInFlight || !lobbyAuthenticated || isRestricted;
-          }
+    function renderPoker3dTile(){
+      if (!poker3dTile) return;
+      poker3dTile.hidden = !canShowPoker3dTile();
+      var onlineState = resolveQuickSeatState();
+      var busy = preload3dInFlight || quickSeatInFlight;
+      renderQuickTierControls(poker3dQuickTiers, onlineState, busy, function(buyIn){
+        selectedQuickBuyIn = buyIn;
+        preload3dError = '';
+        renderQuickTiers();
+      }, function(){
+        quickTiersExpanded = !quickTiersExpanded;
+        renderQuickTiers();
+      });
+      if (poker3dPlayBtn){
+        poker3dPlayBtn.textContent = preload3dInFlight ? t('poker3dPreparing', 'LOADING…')
+          : quickSeatInFlight ? 'CONNECTING…'
+          : onlineState.resume ? t('pokerResumeGame', 'Resume game')
+          : selectedQuickBuyIn ? formatChips(selectedQuickBuyIn) + ' CH'
+          : t('poker3dPlay', 'PLAY');
+        poker3dPlayBtn.setAttribute('aria-label', t('poker3dMode', 'Poker 3D') + ' · ' + poker3dPlayBtn.textContent);
+        poker3dPlayBtn.classList.toggle('mode-play', !busy && !onlineState.resume);
+        poker3dPlayBtn.disabled = busy || !lobbyAuthenticated || (!onlineState.resume && (!onlineState.allOptions.length || !onlineState.accessReady));
+        poker3dPlayBtn.setAttribute('aria-busy', String(busy));
+      }
+      if (poker3dNormalFallbackBtn){
+        poker3dNormalFallbackBtn.hidden = !preload3dPendingNormal;
+        poker3dNormalFallbackBtn.disabled = !preload3dPendingNormal || quickSeatInFlight;
+      }
+      if (poker3dStatus){
+        if (preload3dInFlight){
+          var pct = Math.max(0, Math.min(100, Math.round(preload3dProgress * 100)));
+          poker3dStatus.textContent = tf('poker3dDownloading', { percent: pct }, 'Downloading 3D table… {percent}%');
+        } else {
+          poker3dStatus.textContent = preload3dError || onlineState.statusText;
         }
       }
+    }
 
-      if (singleQuickTiers){
-        singleQuickTiers.innerHTML = '';
-        singleQuickTiers.hidden = !singleOptions.length;
-        singleOptions.forEach(function(buyIn){
-          var node = document.createElement(singleOptions.length > 1 ? 'button' : 'span');
-          node.className = singleOptions.length > 1 ? 'quick-tier' : 'quick-tier-label';
-          node.textContent = formatChips(buyIn);
-          node.setAttribute('aria-label', node.textContent + ' CH');
-          if (singleOptions.length > 1){
-            node.type = 'button';
-            node.dataset.buyIn = String(buyIn);
-            node.setAttribute('aria-pressed', String(buyIn === selectedSingleBuyIn));
-            node.disabled = singlePlayInFlight;
-            node.addEventListener('click', function(){
-              selectedSingleBuyIn = buyIn;
-              singlePlayRequestId = null;
-              singlePlayRequestBuyIn = null;
-              renderSingleTiers();
-            });
-          }
-          singleQuickTiers.appendChild(node);
-        });
-      }
+    function renderSingleTiers(){
+      var refocus = restoreModeFocus(singleQuickTiers);
+      var singleState = resolveSinglePlayerState();
+
+      renderSingleResumeControls(singleResumeShell, singleResumeSelect, singleResumeBtn, singleState.resumeTables, singleState.isRestricted, singlePlayInFlight, 'CONNECTING…');
+      renderSingleTierControls(singleQuickTiers, singleState.singleOptions, singlePlayInFlight);
+
       if (singlePlayBtn){
         singlePlayBtn.textContent = singlePlayInFlight ? 'STARTING…' : singlePlayRequestId ? 'RETRY START' : selectedSingleBuyIn ? formatChips(selectedSingleBuyIn) + ' CH' : t('mobileNavLobby', 'Play');
         singlePlayBtn.setAttribute('aria-label', (!singlePlayInFlight && !singlePlayRequestId && selectedSingleBuyIn
           ? t('pokerPlayBots', 'Play vs bots') + ' · ' : '') + singlePlayBtn.textContent);
         singlePlayBtn.classList.toggle('mode-play', !singlePlayInFlight && !singlePlayRequestId);
-        singlePlayBtn.disabled = singlePlayInFlight || !lobbyAuthenticated || (!singlePlayRequestId && !singleOptions.length) || !accessReady || isRestricted;
+        singlePlayBtn.disabled = singlePlayInFlight || !lobbyAuthenticated || (!singlePlayRequestId && !singleState.singleOptions.length) || !singleState.accessReady || singleState.isRestricted;
         singlePlayBtn.setAttribute('aria-busy', String(singlePlayInFlight));
       }
       if (singleStatus){
-        singleStatus.textContent = singlePlayInFlight ? 'Setting up your table…'
-          : !progressionState ? 'Progression unavailable. Refresh to retry.'
-          : !accessReady ? 'Poker access temporarily unavailable.'
-          : isRestricted ? 'Single Player vs bots is unavailable for restricted accounts.'
-          : singlePlayRequestId ? 'Retry starting your ' + formatChips(singlePlayRequestBuyIn) + ' CH table.'
-          : hasResume ? 'Resume active table or start a new game (≤ 1,000 CH).'
-          : !singleOptions.length ? 'Requires bankroll for ≤ 1,000 CH tiers.'
-          : '';
+        singleStatus.textContent = singleState.statusText;
       }
+
+      renderPoker3dTile();
       if (refocus) refocus();
     }
 
@@ -3094,6 +3218,8 @@
     function setLobbyIdentity(identity, tournamentOwner){
       if (lobbyIdentity === identity) return;
       cancelLobbyJoin();
+      abortPoker3dPreload('identity');
+      preload3dError = '';
       // Initial token hydration can precede the auth listener. Only a real identity
       // change should reset an in-flight registration. Never persist a fallback token.
       if (window.PokerSitGo){
@@ -3108,6 +3234,9 @@
       lobbyIdentity = identity;
       lobbyOwnerId = tournamentOwner || null;
       lobbyIdentityGeneration += 1;
+      if (window.PokerTable3D && typeof window.PokerTable3D.refresh === 'function'){
+        window.PokerTable3D.refresh();
+      }
       missionUserId = null;
       missionRequest = null;
       missionState = null;
@@ -3156,6 +3285,7 @@
       if (checkGeneration !== authCheckGeneration) return false;
       if (!token){
         lobbyAuthenticated = false;
+        lobbyIsAnonymous = false;
         setLobbyIdentity(null);
         progressionState = null;
         selectedQuickBuyIn = null;
@@ -3184,8 +3314,9 @@
       // JWT subject is UI identity only; all authorization remains server-side.
       lobbyAuthenticated = true;
       var subject = getUserIdFromToken(token);
-      setLobbyIdentity(subject || token, subject);
       var claims = decodeJwtPayload(token);
+      lobbyIsAnonymous = !!(claims && claims.is_anonymous);
+      setLobbyIdentity(subject || token, subject);
       missionUserId = claims && !claims.is_anonymous ? claims.sub : null;
       updateBonusDot();
       renderQuickTiers();
@@ -3311,6 +3442,7 @@
       if ('onOffline' in window.PokerLobbyNetwork) window.PokerLobbyNetwork.onOffline = cancelLobbyJoin;
       window.PokerLobbyNetwork.onReturn = function(){
         guestReplay = null;
+        renderSingleTiers();
         refreshLobby('network');
         if (window.PokerSitGo) window.PokerSitGo.fetchSummary().catch(function(){});
       };
@@ -3501,10 +3633,15 @@
     // The lobby still owns the decision while the table document is in flight.
     function cancelLobbyJoin(){
       try { window.sessionStorage.removeItem('poker:joinIntent:v3'); } catch (_err){}
+      if (window.PokerLobbyNetwork && window.PokerLobbyNetwork.offline && preload3dInFlight){
+        abortPoker3dPreload('offline');
+        renderSingleTiers();
+      }
     }
 
-    function openRecommendedTable(data, buyIn, createdAt){
+    function openRecommendedTable(data, buyIn, createdAt, options){
       // Only a one-use reference travels in the URL. Never persist an access token.
+      var view = options && options.view;
       var network = window.PokerLobbyNetwork;
       cancelLobbyJoin();
       if (network && network.onOffline === cancelLobbyJoin && !network.offline &&
@@ -3516,11 +3653,11 @@
           }));
         } catch (_err){ id = null; }
         if (id){
-          navigateToPokerTable(data.tableId, { seatNo: data.seatNo, joinIntent: id });
+          navigateToPokerTable(data.tableId, { seatNo: data.seatNo, joinIntent: id, view: view });
           return;
         }
       }
-      navigateToPokerTable(data.tableId, { resumeOnly: true });
+      navigateToPokerTable(data.tableId, { resumeOnly: true, view: view });
     }
 
     async function playAsGuest(intent){
@@ -3557,9 +3694,9 @@
       }
     }
 
-    async function quickSeat(){
+    async function quickSeat(options){
       if (quickSeatInFlight || !lobbyAuthenticated) return;
-      if (resumeTableId()) return resumeCash();
+      if (resumeTableId()) return resumeCash(options);
       if (selectedQuickBuyIn === null) return;
       setError(errorEl, null);
       var maxPlayers = resolveLobbyMaxPlayers();
@@ -3573,7 +3710,7 @@
         var data = await apiPost(QUICK_SEAT_URL, payload, isCurrent);
         if (!lobbyAuthenticated || !isCurrent()) return;
         if (data && data.ok === true && data.tableId){
-          openRecommendedTable(data, payload.buyIn, createdAt);
+          openRecommendedTable(data, payload.buyIn, createdAt, options);
           return;
         }
         setError(errorEl, t('pokerErrNoTableId', 'Table created but no ID returned'));
@@ -3649,7 +3786,7 @@
             content: lobbyContent,
             errorEl: errorEl,
             stopPolling: stopLobbyWs,
-            onAuthExpired: function(){ authCheckGeneration += 1; setLobbyIdentity(null); lobbyAuthenticated = false; progressionState = null; selectedQuickBuyIn = null; selectedSingleBuyIn = null; renderQuickTiers(); renderSingleTiers(); showLobbyView('modes'); startAuthWatch(); }
+            onAuthExpired: function(){ authCheckGeneration += 1; lobbyIsAnonymous = false; setLobbyIdentity(null); lobbyAuthenticated = false; progressionState = null; selectedQuickBuyIn = null; selectedSingleBuyIn = null; renderQuickTiers(); renderSingleTiers(); showLobbyView('modes'); startAuthWatch(); }
           });
           return;
         }
@@ -3725,7 +3862,7 @@
             content: lobbyContent,
             errorEl: errorEl,
             stopPolling: stopLobbyWs,
-            onAuthExpired: function(){ authCheckGeneration += 1; setLobbyIdentity(null); lobbyAuthenticated = false; progressionState = null; selectedQuickBuyIn = null; selectedSingleBuyIn = null; renderQuickTiers(); renderSingleTiers(); showLobbyView('modes'); startAuthWatch(); }
+            onAuthExpired: function(){ authCheckGeneration += 1; lobbyIsAnonymous = false; setLobbyIdentity(null); lobbyAuthenticated = false; progressionState = null; selectedQuickBuyIn = null; selectedSingleBuyIn = null; renderQuickTiers(); renderSingleTiers(); showLobbyView('modes'); startAuthWatch(); }
           });
           return;
         }
@@ -3749,6 +3886,72 @@
       } finally {
         singlePlayInFlight = false;
         renderSingleTiers();
+      }
+    }
+
+    // The download takes a while: what the player chose before must still be chosen after it.
+    async function startPoker3dAction(readChoice, on3d, onNormal){
+      if (preload3dInFlight || singlePlayInFlight || quickSeatInFlight || !canShowPoker3dTile()) return;
+      var api = window.PokerTable3D;
+      if (!api || typeof api.preload !== 'function'){
+        preload3dError = t('poker3dPreloadFailed', 'Could not download 3D table. Try again or use Normal view.');
+        renderPoker3dTile();
+        return;
+      }
+      setError(errorEl, null);
+      preload3dError = '';
+      preload3dProgress = 0;
+      preload3dAction = null;
+      var choice = JSON.stringify(readChoice());
+      var ifUnchanged = function(action){
+        if (JSON.stringify(readChoice()) === choice) return action();
+        preload3dError = t('poker3dChoiceChanged', 'Your choice has changed. Tap PLAY again.');
+        renderPoker3dTile();
+      };
+      preload3dPendingNormal = function(){ return ifUnchanged(onNormal); };
+      var controller = typeof AbortController === 'function'
+        ? new AbortController()
+        : { signal: { aborted: false }, abort: function(){ this.aborted = true; } };
+      preload3dController = controller;
+      preload3dInFlight = true;
+      renderPoker3dTile();
+      var isCurrent = tableRequestGuard();
+      try {
+        await api.preload({
+          signal: controller.signal,
+          onProgress: function(ratio){
+            if (preload3dController !== controller || (controller.signal && controller.signal.aborted)) return;
+            preload3dProgress = Number(ratio) || 0;
+            if (poker3dStatus){
+              var pct = Math.max(0, Math.min(100, Math.round(preload3dProgress * 100)));
+              poker3dStatus.textContent = tf('poker3dDownloading', { percent: pct }, 'Downloading 3D table… {percent}%');
+            }
+          }
+        });
+        if (preload3dController !== controller || (controller.signal && controller.signal.aborted)) return;
+        preload3dController = null;
+        preload3dInFlight = false;
+        preload3dPendingNormal = null;
+        if (!canShowPoker3dTile() || !isCurrent()){
+          renderPoker3dTile();
+          return;
+        }
+        renderPoker3dTile();
+        await ifUnchanged(on3d);
+      } catch (err){
+        if (preload3dController !== controller) return;
+        preload3dController = null;
+        preload3dInFlight = false;
+        var action = preload3dAction;
+        preload3dAction = null;
+        if ((controller.signal && controller.signal.aborted) || action === 'normal'){
+          preload3dPendingNormal = null;
+          renderPoker3dTile();
+          return;
+        }
+        klog('poker_3d_preload_error', { error: err && (err.message || err.code) ? (err.message || err.code) : 'unknown' });
+        preload3dError = t('poker3dPreloadFailed', 'Could not download 3D table. Try again or use Normal view.');
+        renderPoker3dTile();
       }
     }
     async function createTable(){
@@ -3804,6 +4007,7 @@
           setError(errorEl, 'This table is not available.');
           return;
         }
+        dropPoker3dStart();
         navigateToPokerTable(target.dataset.open);
       }
     }
@@ -3833,15 +4037,51 @@
       button.addEventListener('click', function(){
         var before = held;
         held = null;
-        if (!before || before === decision()) play();
+        if (before && before !== decision()) return;
+        if (button !== poker3dPlayBtn) dropPoker3dStart();
+        play();
       });
     }
-    bindPlay(quickSeatBtn, function(){ return [resumeTableId(), selectedQuickBuyIn]; }, quickSeat);
-    bindPlay(resumeBannerBtn, resumeTableId, resumeCash);
+    bindPlay(quickSeatBtn, function(){ return [resumeTableId(), selectedQuickBuyIn]; }, function(){ quickSeat(); });
+    bindPlay(resumeBannerBtn, resumeTableId, function(){ resumeCash(); });
     bindPlay(singleResumeBtn, singleResumeTableId, resumeSinglePlayer);
     bindPlay(singlePlayBtn, function(){
       return [singlePlayRequestId, singlePlayRequestId ? singlePlayRequestBuyIn : selectedSingleBuyIn];
-    }, playVsBots);
+    }, function(){ playVsBots(); });
+    var poker3dPlayChoice = function(){
+      // Access can be withdrawn while the scene is downloading; returning to a seat does not need it.
+      return [resumeTableId(), selectedQuickBuyIn, !!resumeTableId() || resolveQuickSeatState().accessReady];
+    };
+    bindPlay(poker3dPlayBtn, poker3dPlayChoice, function(){
+      if (resumeTableId()){
+        return startPoker3dAction(
+          poker3dPlayChoice,
+          function(){ return resumeCash({ view: '3d' }); },
+          function(){ return resumeCash({ view: '2d' }); }
+        );
+      }
+      return startPoker3dAction(
+        poker3dPlayChoice,
+        function(){ return quickSeat({ view: '3d' }); },
+        function(){ return quickSeat({ view: '2d' }); }
+      );
+    });
+    if (poker3dNormalFallbackBtn){
+      poker3dNormalFallbackBtn.addEventListener('click', function(){
+        if (!preload3dPendingNormal || quickSeatInFlight) return;
+        var fallback = preload3dPendingNormal;
+        preload3dAction = 'normal';
+        preload3dPendingNormal = null;
+        if (preload3dController){
+          try { preload3dController.abort(); } catch (_err){}
+          preload3dController = null;
+        }
+        preload3dInFlight = false;
+        preload3dError = '';
+        renderPoker3dTile();
+        if (typeof fallback === 'function') fallback();
+      });
+    }
     bindPlay(createBtn, function(){ return [buyInInput && buyInInput.value, resolveLobbyMaxPlayers()]; }, createTable);
     if (tableList){
       tableList.addEventListener('click', handleClick);
@@ -3859,6 +4099,7 @@
     if (window.PokerSitGo){
       sitgoLobby = window.PokerSitGo.mountLobbyCard(document.getElementById('pokerSitGoCard'), {
         isSignedIn: function(){ return lobbyAuthenticated; },
+        isPreloadBusy: function(){ return preload3dInFlight; },
         onIdentityMismatch: function(){
           // Discard the old WS and reload identity without replaying the click.
           lobbyAuthenticated = false;
@@ -3893,6 +4134,7 @@
       window.SupabaseAuth.onAuthChange(function(_event, user){
         authCheckGeneration += 1;
         lobbyAuthenticated = !!user;
+        lobbyIsAnonymous = !!(user && user.is_anonymous);
         var ownerId = user && user.id ? user.id : null;
         setLobbyIdentity(ownerId, ownerId);
         renderQuickTiers();
@@ -3903,6 +4145,9 @@
         setTimeout(function(){ refreshLobby('auth_change'); }, 0);
       });
     }
+
+    window.addEventListener('pagehide', function(){ abortPoker3dPreload('pagehide'); }); // xp-lifecycle-allow:poker-lobby-3d(2027-01-01)
+    window.addEventListener('beforeunload', function(){ abortPoker3dPreload('beforeunload'); }); // xp-lifecycle-allow:poker-lobby-3d-unload(2027-01-01)
 
     window.addEventListener('beforeunload', stopAuthWatch); // xp-lifecycle-allow:poker-lobby(2026-01-01)
     window.addEventListener('beforeunload', stopLobbyWs); // xp-lifecycle-allow:poker-lobby-ws(2026-01-01)
@@ -3997,6 +4242,9 @@
       }
     });
 
+    if (window.PokerTable3D && typeof window.PokerTable3D.onChange === 'function'){
+      window.PokerTable3D.onChange(function(){ renderPoker3dTile(); });
+    }
     checkAuth().then(function(authed){
       if (authed) requestLiveLobbySnapshot('initial');
     });
