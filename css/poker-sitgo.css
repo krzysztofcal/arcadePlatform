@@ -9,6 +9,7 @@ body.poker-lobby .tile--sitgo .bd{position:relative;display:grid;grid-template-c
 #pokerTournamentStrip :is(#pokerSitGoLoading,#pokerSitGoCard) .bd{grid-template-rows:max(21px,1.3125rem) max(17px,1.0625rem) minmax(var(--sitgo-action-height),auto);align-items:center;}
 #pokerSitGoCard .sitgo-card__heading,#pokerSitGoCard .sitgo-card__meta{flex-wrap:nowrap;}
 #pokerSitGoCard .sitgo-card__heading h3{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.sitgo-card__heading:has(.sitgo-card__3d:not([hidden])){flex-wrap:nowrap;}
 .sitgo-card__heading:has(.sitgo-card__3d:not([hidden])) h3{min-width:0;flex:1 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .sitgo-card__3d{position:relative;flex:0 0 auto;height:20px;min-height:0;padding:0 6px;border:1px solid var(--bd,#2a3a4b);border-radius:999px;background:transparent;color:var(--mu,#b3c0cd);font-size:10px;font-weight:800;line-height:1;cursor:pointer;}
 .sitgo-card__3d::after{content:"";position:absolute;inset:-12px -8px;}
