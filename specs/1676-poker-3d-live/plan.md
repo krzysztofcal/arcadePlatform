@@ -97,8 +97,8 @@ Each stage ends with something the OWNER can see. Implementation by Antigravity 
 - [x] One deterministic test (`tests/poker-3d-live-feed.test.mjs`, 12 s): 2,000 hands of the real engine through `projectRoomCoreSnapshot` and `buildStateSnapshotPayload`, then `buildSettlementPresentation` through the existing test hook of `poker-v2.js`. With heads-up hands, skipped, repeated and late frames, side pots, splits, refunds, busts, joins and leaves. It checks SC-1 and that no hidden card ever reaches an event.
 - **Accept:** the test passes in CI.
 - **Result 2026-12-27:** 2,000 hands with 12,792 moves; every move was recognised, chips, board, folded players and payouts equal the snapshot after every view, and nothing was replaced by a jump except the first view. In a second run with skipped, repeated and late views the scene equals every accepted view.
-- **Found in the real server:** the board is completed to five cards also when everybody folded; these `street` events carry `extra: true`, and the scene leaves them out (stage 3). A street closes as soon as the bets are equal, so the big blind gets no move of its own after calls only; the adapter follows this.
-- A player who leaves in the middle of a hand while somebody else is on turn first arrived as a jump; since stage 4 they give up their cards and walk out.
+- **Found in the real server:** the board is completed to five cards also when everybody folded; these `street` events carry `extra: true`, and the scene leaves them out (stage 3). A street closed as soon as the bets were equal, so the big blind got no move of its own after calls only; since #1690 it has one, and the adapter shows it like any other move.
+- A player who leaves in the middle of a hand while somebody else is on turn first arrived as a jump; since stage 4 they give up their cards and walk out. One rare jump remains (1 of 2,000 test hands): somebody raises, leaves, and the server returns to them what nobody called.
 
 ### Stage 3 · The tile and the first real hand on Stage, against bots
 - [x] Observer in `poker-v2.js`, loader, live controls over the canvas, plates that follow the heads.

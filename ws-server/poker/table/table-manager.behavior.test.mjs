@@ -2237,14 +2237,14 @@ test("applyAction accepts legal turn CALL and increments state version once", ()
   assert.equal(action.accepted, true);
   assert.equal(after.stateVersion, before.stateVersion + 1);
   assert.deepEqual(after.pot, { total: 4, sidePots: [] });
-  assert.equal(after.hand.status, "FLOP");
-  assert.equal(after.board.cards.length, 3);
+  assert.equal(after.hand.status, "PREFLOP");
+  assert.equal(after.board.cards.length, 0);
   assert.equal(after.turn.userId, "user_b");
   assert.deepEqual(after.legalActions, { seat: 1, actions: ["FOLD"] });
   assert.equal(after.private.holeCards.length, 2);
 });
 
-test("applyAction CALL closes initial heads-up preflop loop coherently", () => {
+test("applyAction lets the heads-up big blind raise after a call and reopens action", () => {
   const tableManager = createTableManager({ maxSeats: 4 });
   const wsA = fakeWs("close-a");
   const wsB = fakeWs("close-b");
@@ -2267,11 +2267,22 @@ test("applyAction CALL closes initial heads-up preflop loop coherently", () => {
   const otherAfter = tableManager.tableSnapshot(tableId, "user_b");
 
   assert.equal(action.accepted, true);
-  assert.equal(actorAfter.hand.status, "FLOP");
-  assert.equal(actorAfter.board.cards.length, 3);
+  assert.equal(actorAfter.hand.status, "PREFLOP");
+  assert.equal(actorAfter.board.cards.length, 0);
   assert.equal(actorAfter.turn.userId, "user_b");
   assert.deepEqual(actorAfter.legalActions, { seat: 1, actions: ["FOLD"] });
-  assert.deepEqual(otherAfter.legalActions.actions.includes("CHECK"), true);
+  assert.ok(otherAfter.legalActions.actions.includes("CHECK"));
+  assert.ok(otherAfter.legalActions.actions.includes("RAISE"));
+  const handId = before.hand.handId;
+  assert.equal(tableManager.applyAction({ tableId, handId, userId: "user_b", requestId: "bb-raise", action: "RAISE", amount: 5 }).accepted, true);
+  const reopened = tableManager.tableSnapshot(tableId, "user_a");
+  assert.equal(reopened.turn.userId, "user_a");
+  assert.equal(reopened.pot.total, 7);
+  assert.equal(tableManager.applyAction({ tableId, handId, userId: "user_a", requestId: "call-raise", action: "CALL" }).accepted, true);
+  const flop = tableManager.tableSnapshot(tableId, "user_a");
+  assert.equal(flop.hand.status, "FLOP");
+  assert.equal(flop.board.cards.length, 3);
+  assert.equal(flop.pot.total, 10);
 });
 
 test("applyAction rejects mismatched hand and keeps snapshot unchanged", () => {
@@ -2480,6 +2491,11 @@ test("applyAction cache is bounded and evicts oldest requestIds deterministicall
   assert.equal(tableManager.__debugCore(tableId).actionResultsCacheSize, 2);
 });
 
+function callAndCheckHeadsUp(tableManager, tableId, handId) {
+  assert.equal(tableManager.applyAction({ tableId, handId, userId: "user_a", requestId: "req-pre-call", action: "CALL", amount: 0 }).accepted, true);
+  assert.equal(tableManager.applyAction({ tableId, handId, userId: "user_b", requestId: "req-pre-check", action: "CHECK" }).accepted, true);
+}
+
 test("applyAction remains actionable after preflop street progression", () => {
   const tableManager = createTableManager({ maxSeats: 4 });
   const wsA = fakeWs("street-a");
@@ -2491,8 +2507,7 @@ test("applyAction remains actionable after preflop street progression", () => {
   assert.equal(tableManager.bootstrapHand(tableId).ok, true);
 
   const pre = tableManager.tableSnapshot(tableId, "user_a");
-  const closePreflop = tableManager.applyAction({ tableId, handId: pre.hand.handId, userId: "user_a", requestId: "req-pre-close", action: "CALL", amount: 0 });
-  assert.equal(closePreflop.accepted, true);
+  callAndCheckHeadsUp(tableManager, tableId, pre.hand.handId);
 
   const flop = tableManager.tableSnapshot(tableId, "user_b");
   assert.equal(flop.hand.status, "FLOP");
@@ -2511,9 +2526,14 @@ test("applyAction replay does not advance street or board twice", () => {
   assert.equal(tableManager.bootstrapHand(tableId).ok, true);
 
   const before = tableManager.tableSnapshot(tableId, "user_a");
-  const first = tableManager.applyAction({ tableId, handId: before.hand.handId, userId: "user_a", requestId: "req-close-replay", action: "CALL", amount: 0 });
+  const call = { tableId, handId: before.hand.handId, userId: "user_a", requestId: "req-call-replay", action: "CALL", amount: 0 };
+  assert.equal(tableManager.applyAction(call).accepted, true);
+  assert.equal(tableManager.applyAction(call).replayed, true);
+  assert.equal(tableManager.tableSnapshot(tableId, "user_b").hand.status, "PREFLOP");
+  const check = { tableId, handId: before.hand.handId, userId: "user_b", requestId: "req-close-replay", action: "CHECK" };
+  const first = tableManager.applyAction(check);
   const mid = tableManager.tableSnapshot(tableId, "user_a");
-  const second = tableManager.applyAction({ tableId, handId: before.hand.handId, userId: "user_a", requestId: "req-close-replay", action: "CALL", amount: 0 });
+  const second = tableManager.applyAction(check);
   const after = tableManager.tableSnapshot(tableId, "user_a");
 
   assert.equal(first.accepted, true);
@@ -2523,6 +2543,7 @@ test("applyAction replay does not advance street or board twice", () => {
   assert.equal(second.changed, false);
   assert.equal(second.stateVersion, first.stateVersion);
   assert.deepEqual(after.board.cards, mid.board.cards);
+  assert.equal(after.turn.userId, "user_b");
   assert.equal(after.stateVersion, mid.stateVersion);
 });
 
@@ -2536,7 +2557,7 @@ test("first FLOP CHECK keeps FLOP and passes turn", () => {
   assert.equal(tableManager.join({ ws: wsB, userId: "user_b", tableId, requestId: "join-b", nowTs: 1 }).ok, true);
   assert.equal(tableManager.bootstrapHand(tableId).ok, true);
   const pre = tableManager.tableSnapshot(tableId, "user_a");
-  assert.equal(tableManager.applyAction({ tableId, handId: pre.hand.handId, userId: "user_a", requestId: "req-pre-call", action: "CALL", amount: 0 }).accepted, true);
+  callAndCheckHeadsUp(tableManager, tableId, pre.hand.handId);
 
   const flopBefore = tableManager.tableSnapshot(tableId, "user_b");
   assert.equal(flopBefore.hand.status, "FLOP");
@@ -2594,7 +2615,7 @@ test("closing RIVER action settles first and replay is idempotent before rollove
   assert.equal(tableManager.bootstrapHand(tableId).ok, true);
 
   const pre = tableManager.tableSnapshot(tableId, "user_a");
-  assert.equal(tableManager.applyAction({ tableId, handId: pre.hand.handId, userId: "user_a", requestId: "req-pre-call", action: "CALL", amount: 0 }).accepted, true);
+  callAndCheckHeadsUp(tableManager, tableId, pre.hand.handId);
   const flop = tableManager.tableSnapshot(tableId, "user_b");
   assert.equal(tableManager.applyAction({ tableId, handId: flop.hand.handId, userId: "user_b", requestId: "req-flop-check-1", action: "CHECK", amount: 0 }).accepted, true);
   assert.equal(tableManager.applyAction({ tableId, handId: flop.hand.handId, userId: "user_a", requestId: "req-flop-check-2", action: "CHECK", amount: 0 }).accepted, true);

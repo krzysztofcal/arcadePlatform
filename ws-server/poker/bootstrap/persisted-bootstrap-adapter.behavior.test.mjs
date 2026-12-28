@@ -109,6 +109,29 @@ test("cash keeps a legacy zero small blind and a subsequent raise as real decisi
   assert.deepEqual(after.table.coreState.pokerState, { ...persisted, deck, holeCardsByUserId });
 });
 
+test("resume before the last call gives the big blind one option and never reopens a saved flop", () => {
+  const rows = savedBlinds(2300);
+  function restart() {
+    const restored = adaptPersistedBootstrap(rows);
+    assert.equal(restored.ok, true);
+    return restored.table.coreState.pokerState;
+  }
+  function save(state) {
+    const { deck, holeCardsByUserId, ...persisted } = stampTurnDeadline(state, 5000);
+    rows.stateRow = { version: rows.stateRow.version + 1, state: persisted };
+  }
+  const called = applyAction({ pokerState: restart(), userId: "a", action: "CALL" });
+  save(called.state);
+  const pending = restart();
+  assert.equal(pending.phase, "PREFLOP");
+  assert.equal(pending.turnUserId, "b");
+  const checked = applyAction({ pokerState: pending, userId: "b", action: "CHECK" });
+  save(checked.state);
+  const flop = restart();
+  assert.equal(flop.phase, "FLOP");
+  assert.deepEqual(flop.community, checked.state.community);
+});
+
 test("live tournament restart checks the deal and turn on every street", () => {
   const tableId = "multi";
   const members = ["a", "b", "c"].map((userId, index) => ({ userId, seat: index + 1 }));

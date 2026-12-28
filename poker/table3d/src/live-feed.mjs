@@ -418,7 +418,7 @@ function buildSameHandEvents(prev, next, pres, bestHand) {
     if (activeAfter.length === 0) return true;
     const betOf = (u) => (u === actor ? actorPrevBet + added : (prev.bets[u] ?? 0));
     if (activeAfter.some((u) => betOf(u) !== newMaxBet)) return false;
-    // As isBettingClosed on the server: equal bets close the street, also when the big blind has only posted.
+    // Equal bets close the street. The big blind may still move after calls only (#1690); when that view is missing, the street simply goes on.
     return activeAfter.length === 1 || newMaxBet > 0 || activeAfter.every((u) => u === actor || prev.lastActions[u] != null);
   };
 

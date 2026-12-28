@@ -525,13 +525,21 @@ test("buildStateSnapshotPayload keeps minBetAmount for a later BET turn in the s
   const preflopHandId = tableManager.tableSnapshot(tableId, "user_a").hand.handId;
   assert.equal(typeof preflopHandId, "string");
 
-  // First turn: user_a calls preflop, user_b checks -> FLOP, action returns to
-  // user_a with a legal opening BET on the flop.
+  // Heads up, the BB acts last before the flop and first on the flop.
   const callA = tableManager.applyAction({ tableId, handId: preflopHandId, userId: "user_a", requestId: "a-call", action: "CALL" });
   assert.equal(callA.accepted, true);
+  const option = buildStateSnapshotPayload({
+    tableSnapshot: tableManager.tableSnapshot(tableId, "user_b"), userId: "user_b"
+  }).public;
+  assert.equal(option.turn.userId, "user_b");
+  assert.ok(option.legalActions.actions.includes("CHECK"));
+  assert.ok(option.legalActions.actions.includes("RAISE"));
+  assert.equal(option.actionConstraints.minRaiseTo, 4);
   const checkB = tableManager.applyAction({ tableId, handId: preflopHandId, userId: "user_b", requestId: "b-check", action: "CHECK" });
   assert.equal(checkB.accepted, true);
   assert.equal(tableManager.tableSnapshot(tableId, "user_b").hand.status, "FLOP");
+  const flopCheck = tableManager.applyAction({ tableId, handId: preflopHandId, userId: "user_b", requestId: "b-flop-check", action: "CHECK" });
+  assert.equal(flopCheck.accepted, true);
 
   const snapshot = tableManager.tableSnapshot(tableId, "user_a");
   const payload = buildStateSnapshotPayload({ tableSnapshot: snapshot, userId: "user_a" });

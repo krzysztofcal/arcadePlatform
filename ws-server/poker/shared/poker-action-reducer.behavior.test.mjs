@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { applyAction, applyPreflopAction } from "./poker-action-reducer.mjs";
-import { computeSharedLegalActions } from "../shared/poker-primitives.mjs";
-import { dealHoleCards, deriveDeck, toCardCodes } from "../shared/poker-primitives.mjs";
+import { buildBootstrappedPokerState } from "../engine/poker-engine.mjs";
+import { computeProjectedLegalActions, computeSharedLegalActions, dealHoleCards, deriveDeck, toCardCodes } from "./poker-primitives.mjs";
 
 function stateFixture(overrides = {}) {
   return {
@@ -41,9 +41,103 @@ test("applyPreflopAction CALL is deterministic", () => {
   assert.equal(first.ok, true);
   assert.deepEqual(first, second);
   assert.equal(first.state.potTotal, 4);
-  assert.equal(first.state.phase, "FLOP");
-  assert.equal(first.state.community.length, 3);
+  assert.equal(first.state.phase, "PREFLOP");
+  assert.equal(first.state.turnUserId, "u2");
+  assert.deepEqual(first.state.community, []);
   assert.deepEqual(first.state.toCallByUserId, { u1: 0, u2: 0 });
+});
+
+function blindHand(count, stacks = {}) {
+  const members = Array.from({ length: count }, (_, i) => ({ userId: `p${i + 1}`, seat: i + 1 }));
+  return buildBootstrappedPokerState({
+    tableId: "blind-option", coreState: { members, version: 1 }, dealerSeatNo: 1,
+    stakes: { sb: 5, bb: 10 },
+    startingStacks: Object.fromEntries(members.map(({ userId }) => [userId, stacks[userId] ?? 100]))
+  });
+}
+
+function act(pokerState, userId, action, amount) {
+  assert.equal(pokerState.turnUserId, userId);
+  const result = applyAction({ pokerState, userId, action, amount });
+  assert.equal(result.ok, true, result.reason);
+  return result.state;
+}
+
+for (const [count, blind, callers] of [
+  [2, "p2", ["p1"]],
+  [3, "p3", ["p1", "p2"]],
+  [6, "p3", ["p4", "p5", "p6", "p1", "p2"]]
+]) {
+  test(`${count} players: calls leave the big blind a check or a raise to at least twice the blind`, () => {
+    const initial = blindHand(count);
+    const callAround = state => callers.reduce((s, id) => act(s, id, "CALL"), state);
+    const option = callAround(initial);
+    assert.equal(option.phase, "PREFLOP");
+    assert.equal(option.community.length, 0);
+    assert.equal(option.potTotal, count * 10);
+    const legal = computeSharedLegalActions({ statePublic: option, userId: blind });
+    assert.ok(legal.actions.includes("CHECK"));
+    assert.ok(legal.actions.includes("RAISE"));
+    assert.ok(!legal.actions.includes("CALL"));
+    assert.equal(legal.minRaiseTo, 20);
+    assert.equal(legal.maxRaiseTo, 100);
+    assert.deepEqual(computeProjectedLegalActions({ statePublic: initial, userId: blind }), legal);
+
+    const checked = act(option, blind, "CHECK");
+    assert.equal(checked.phase, "FLOP");
+    assert.equal(checked.community.length, 3);
+    assert.equal(checked.potTotal, count * 10);
+    assert.equal(checked.turnUserId, "p2");
+
+    assert.equal(applyAction({ pokerState: option, userId: blind, action: "RAISE", amount: 19 }).ok, false);
+    const raised = act(option, blind, "RAISE", 25);
+    assert.equal(raised.currentBet, 25);
+    assert.equal(raised.lastRaiseSize, 15);
+    assert.equal(raised.stacks[blind], 75);
+    const called = callAround(raised);
+    assert.equal(called.phase, "FLOP");
+    assert.equal(called.potTotal, count * 25);
+    assert.equal(called.community.length, 3);
+  });
+}
+
+test("all-in blinds and a lone funded player have no free preflop turn", () => {
+  for (const p3 of [7, 10]) {
+    const first = act(blindHand(3, { p3 }), "p1", "CALL");
+    const flop = act(first, "p2", "CALL");
+    assert.equal(flop.phase, "FLOP");
+    assert.equal(flop.turnUserId, "p2");
+  }
+  assert.equal(act(blindHand(2, { p1: 10 }), "p1", "CALL").phase, "SETTLED");
+});
+
+test("a short all-in BB at or below the SB does not give the SB a blind option", () => {
+  for (const p3 of [3, 5]) {
+    const flop = act(blindHand(3, { p3 }), "p1", "CALL");
+    assert.equal(flop.phase, "FLOP");
+    assert.equal(flop.turnUserId, "p2");
+  }
+});
+
+test("a called opening raise and a legacy hand without action flags still close preflop", () => {
+  const raised = act(blindHand(3), "p1", "RAISE", 25);
+  const called = act(act(raised, "p2", "CALL"), "p3", "CALL");
+  assert.equal(called.phase, "FLOP");
+  assert.equal(called.potTotal, 75);
+
+  const legacy = blindHand(2);
+  delete legacy.actedThisRoundByUserId;
+  assert.equal(act(legacy, "p1", "CALL").phase, "FLOP");
+});
+
+test("an out-of-turn fold removes the blind option when the only opponent is all-in", () => {
+  const first = act(blindHand(3, { p1: 10 }), "p1", "CALL");
+  const option = act(first, "p2", "CALL");
+  assert.equal(option.turnUserId, "p3");
+  const fold = applyAction({ pokerState: option, userId: "p2", action: "FOLD" });
+  assert.equal(fold.ok, true);
+  assert.equal(fold.state.phase, "SETTLED");
+  assert.equal(fold.state.potTotal, 0);
 });
 
 test("applyAction first CHECK on zero-bet FLOP does not close street", () => {
@@ -534,7 +628,11 @@ test("applyAction preserves private state during street progression", () => {
   const res = applyAction({ pokerState: preflop, userId: "u1", action: "CALL", amount: 0 });
   assert.equal(res.ok, true);
   assert.deepEqual(res.state.holeCardsByUserId, preflop.holeCardsByUserId);
-  assert.deepEqual(res.state.deck, ["6H", "7H"]);
+  assert.deepEqual(res.state.deck, preflop.deck);
+  const flop = applyAction({ pokerState: res.state, userId: "u2", action: "CHECK" });
+  assert.equal(flop.ok, true);
+  assert.deepEqual(flop.state.holeCardsByUserId, preflop.holeCardsByUserId);
+  assert.deepEqual(flop.state.deck, ["6H", "7H"]);
 });
 
 test("applyAction rejects invalid actor/phase/amount deterministically", () => {
@@ -664,6 +762,9 @@ test("BB preflop option: BET is an increment over the posted blind", () => {
   assert.equal(fullRaise.state.currentBet, 20);
 
   const shortStack = { ...preflop, stacks: { a: 90, b: 90, c: 3 } };
+  const allInRaise = act(shortStack, "c", "RAISE", 13);
+  assert.equal(allInRaise.lastRaiseSize, 10);
+  assert.equal(computeSharedLegalActions({ statePublic: allInRaise, userId: "a" }).minRaiseTo, null);
   const allInBet = applyAction({ pokerState: shortStack, userId: "c", action: "BET", amount: 3 });
   assert.equal(allInBet.ok, true);
   assert.equal(allInBet.state.betThisRoundByUserId.c, 13);

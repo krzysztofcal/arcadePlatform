@@ -1,4 +1,4 @@
-import { computeSharedLegalActions, dealHoleCards, deriveBigBlind, deriveDeck, toCardCodes } from "./poker-primitives.mjs";
+import { computeSharedLegalActions, dealHoleCards, deriveBigBlind, deriveDeck, hasBlindOption, toCardCodes } from "./poker-primitives.mjs";
 import { materializeShowdownAndPayout } from "./settlement/poker-materialize-showdown.mjs";
 import { awardPotsAtShowdown } from "./settlement/poker-payout.mjs";
 import { computeShowdown } from "./settlement/poker-showdown.mjs";
@@ -252,7 +252,7 @@ function isBettingClosed(state) {
     return false;
   }
   if (Number(state.currentBet ?? 0) > 0) {
-    return true;
+    return !active.some(({ userId }) => hasBlindOption(state, userId));
   }
   return active.every((seat) => state.actedThisRoundByUserId?.[seat.userId] === true);
 }
@@ -516,7 +516,9 @@ export function applyAction({ pokerState, userId, action, amount, nowIso = "1970
     };
   }
 
-  if (wasOutOfTurnFold) {
+  // A fold can leave the unacted blind alone against all-in opponents.
+  // Run out that board instead of waiting for a meaningless check.
+  if (wasOutOfTurnFold && (!hasBlindOption(nextState, pokerState.turnUserId) || !isBettingClosed(nextState))) {
     nextState.turnUserId = pokerState.turnUserId;
     return {
       ok: true,

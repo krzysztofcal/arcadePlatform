@@ -275,7 +275,8 @@ test('A & C: 2,000 hands complete stream through real engine & snapshot with zer
     split: 0,
     allFolded: 0,
     refundComputed: 0,
-    poisonChecked: 0
+    poisonChecked: 0,
+    paidToGone: 0
   };
 
   const poisonFeed = createLiveFeed({ settlement: settlementHook, bestHand: bestHandHook });
@@ -284,16 +285,20 @@ test('A & C: 2,000 hands complete stream through real engine & snapshot with zer
     const { hand, payload, handSeats, meta } = stream[i];
     const frozen = deepFreeze(JSON.parse(JSON.stringify(payload)));
     const events = feed.push(frozen);
+    // Somebody raised, left, and gets back what nobody called: chips for a player who is not here cannot be shown, so the scene jumps.
+    const paidToGone = Object.keys(payload.public.handSettlement?.payouts || {}).some((u) => !payload.public.seats.some((s) => s.userId === u));
     assertNoHiddenCardLeak(events, payload, `A hand=${hand} idx=${i}`);
     assertCardsAndOrder(events, payload, handSeats, `A hand=${hand} idx=${i}`);
     // every frame shows exactly the move the engine accepted, by the player who was on turn
-    assert.deepEqual(events.filter((e) => e.type === 'action').map((e) => [e.who, e.action]),
+    if (paidToGone) assert.deepEqual(events.map((e) => e.type), ['sync'], `A hand=${hand} idx=${i}: jump`);
+    else assert.deepEqual(events.filter((e) => e.type === 'action').map((e) => [e.who, e.action]),
       meta.action ? [[stream[i - 1].payload.public.turn.userId, meta.action]] : meta.outOfTurnLeave ? [[meta.outOfTurnLeave, 'FOLD']] : [], `A hand=${hand} idx=${i}: move`);
     ref.applyAll(events);
     assertSceneMatchesSnapshot(ref.scene, payload, `A hand=${hand} idx=${i}`);
 
     for (const ev of events) {
       if (ev.type === 'sync') {
+        if (paidToGone) { feedStats.paidToGone += 1; if (meta.action) feedStats.actions[meta.action] += 1; continue; }
         feedStats.syncs += 1;
         assert.equal(i, 0, `Unexpected sync at idx=${i} hand=${hand} why=${ev.why}`);
       } else if (ev.type === 'action') {
@@ -330,6 +335,7 @@ test('A & C: 2,000 hands complete stream through real engine & snapshot with zer
   feedStats.actions.FOLD -= engineStats.leftOutOfTurn; // the scene shows them giving up their cards
   assert.deepEqual(feedStats.actions, engineStats.acceptedActions, 'Action counts must equal engine accepted moves');
   assert.ok(engineStats.headsUp > 0, 'Expected heads-up hands');
+  assert.ok(feedStats.paidToGone <= 5, 'a rare case');
   assert.ok(feedStats.sidePot > 0, 'Expected side pots');
   assert.ok(feedStats.split > 0, 'Expected split pots');
   assert.ok(feedStats.allFolded > 0, 'Expected all_folded hands');
