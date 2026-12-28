@@ -126,7 +126,7 @@ function panelled() {
   if (study) return study;
   const pmrem = new THREE.PMREMGenerator(renderer);
   study = pmrem.fromEquirectangular(reflected).texture;
-  pmrem.dispose();
+  pmrem.dispose(); reflected.dispose(); reflected = null;
   return study;
 }
 let sinceShadow = 0;
@@ -305,7 +305,12 @@ const loadHands = async () => Object.fromEntries(await Promise.all(HAND_FILES.ma
 let festivity = () => false;
 let ground = null;
 const models = new Map(); // people whose files are on their way
-const model = (n) => models.get(n) || models.set(n, loadPerson(n, manager)).get(n);
+const model = (n) => models.get(n) || models.set(n, loadPerson(n)).get(n); // without the manager: a wrong guess must not hold the table up
+/** gives back the pictures of people who were guessed wrong */
+function dropModels(used = []) {
+  for (const [n, m] of models) if (!used.includes(n)) m.then((q) => { for (const p of [q.body, q.head]) for (const t of [p.map, p.normalMap, p.roughnessMap]) t?.source.data?.close?.(); }, () => {});
+  models.clear();
+}
 let hands = null;
 /**
  * Everything that does not depend on the other players: the hall, the croupier, your own body and the light, already in the memory of the graphics chip.
@@ -351,10 +356,10 @@ async function furnish({ look = null, breathe = null, likely = [] }) {
 /** the colours of the table and the hall around it */
 let worn = null;
 async function dressAs(look) {
-  const id = look ? look.table + ' ' + look.room : ' classic';
+  const { table, room } = look || { table: 'classic', room: 'classic' }, id = table + ' ' + room;
   if (worn === id) return;
-  if (look) themes.use(look.table);
-  await rooms.use(look ? look.room : 'classic');
+  themes.use(table);
+  await rooms.use(room);
   wanted();
   worn = id;
 }
@@ -374,8 +379,7 @@ async function start(who, { next = null, look = null, breathe = null, party = fe
   await dressAs(look);
   const crew = await coming;
   wanted();
-  for (const [n, m] of models) if (!names.includes(n)) m.then((q) => { for (const p of [q.body, q.head]) for (const t of [p.map, p.normalMap, p.roughnessMap]) t?.source.data?.close?.(); }, () => {}); // guessed wrong
-  models.clear();
+  dropModels(names);
   if (party()) festive(here.dealer);
   people = await seatEverybody(scene, Object.fromEntries(crew.map((m) => [m.name, m])), hands, who, breathe, party(), here);
   wanted();
@@ -602,6 +606,7 @@ async function runFor(seconds, fps = 12, draw = true) {
 /** gives everything back to the phone */
 function close() {
   stopped = true;
+  dropModels();
   sound.close();
   clearTweens();
   scene.traverse((q) => { if (q.isMesh) { q.geometry.dispose(); for (const m of [q.material].flat()) { for (const t of Object.values(m)) if (t?.isTexture) t.dispose(); m.dispose(); } } });

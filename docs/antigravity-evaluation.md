@@ -630,3 +630,7 @@ the exact reviewed commit.
 Independent review only. The PR for `fix/poker-connection-retry` records each
 invocation, elapsed time, acceptance, overhead, rework and usage separately
 from the reviewed commit.
+
+### 2026-12-28 — faster opening of the 3D poker table, page side (#1676, PR #1693)
+
+- Attempt 1, agy 1.6.4 implementation of the early ("warm") scene in `poker/table3d/loader.js`, versioned addresses in the download, the cache header, `tableTheme()` and the tests, in parallel with the coordinator's scene side (`prepare()`, dealing). CLI wall time 342 s (measured), 291,870 tokens without cache reads. Accepted after a full diff review, a rerun of the tests and the real page with recorded hands.
