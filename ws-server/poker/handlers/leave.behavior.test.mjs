@@ -200,6 +200,10 @@ test('normal Leave reloads private starting stacks through bot settlement withou
   // Real legal engine actions, not a synthetic settlement/audit status.
   let state = manager.persistedPokerState(tableId);
   for (let step = 0; state.phase !== 'SETTLED' && step < 20; step++) {
+    if (step === 1) {
+      assert.equal(state.phase, 'PREFLOP');
+      assert.equal(state.turnUserId, 'b2');
+    }
     const toCall = Number(state.toCallByUserId[state.turnUserId] || 0);
     const action = manager.applyAction({ tableId, handId: state.handId, userId: state.turnUserId,
       action: toCall > 0 ? 'CALL' : 'CHECK', requestId: `bot-${step}` });
@@ -213,6 +217,7 @@ test('normal Leave reloads private starting stacks through bot settlement withou
   const writer = createPersistedStateWriter({ env: { SUPABASE_DB_URL: 'postgres://example.invalid/db' },
     beginSql: async fn => fn({ unsafe: async (query, params = []) => {
       if (query.startsWith('update public.poker_state set version')) return [{ version: 20 }];
+      if (query.includes('returning lifecycle_kind')) return [{ lifecycle_kind: 'STANDARD' }];
       if (query.startsWith('insert into public.poker_actions') && params[3] === 'HAND_SETTLED') {
         audit = params[9]; return [{ id: 1 }];
       }

@@ -179,6 +179,15 @@ function isSeatedPlayer(state, userId) {
   return !!(state.stacks && typeof state.stacks === "object" && Object.prototype.hasOwnProperty.call(state.stacks, userId));
 }
 
+// Only a full, unacted blind keeps preflop open. If a short BB posts less
+// than the SB, the matched SB is not the BB. Legacy states can lack bigBlind.
+export function hasBlindOption(state, userId) {
+  return state.phase === "PREFLOP" && state.currentBet > 0
+    && (state.bigBlind == null || state.currentBet === state.bigBlind)
+    && state.betThisRoundByUserId?.[userId] === state.currentBet
+    && state.actedThisRoundByUserId?.[userId] === false;
+}
+
 function computeLegalActionsForSeatedPlayer(state, userId) {
   const stack = toSafeInt(state.stacks?.[userId], 0);
   const currentUserBet = toSafeInt(state.betThisRoundByUserId?.[userId], 0);
@@ -206,8 +215,16 @@ function computeLegalActionsForSeatedPlayer(state, userId) {
     };
   }
 
-  const actions = ["FOLD", "CHECK"];
-  if (stack > 0) actions.push("BET");
+  const actions = ["FOLD", "CHECK", "BET"];
+  if (hasBlindOption(state, userId)) {
+    // Older clients use BET for the increment. RAISE specifies the total.
+    const minBetAmount = Math.min(Math.max(deriveBigBlind(state), lastRaiseSize), stack);
+    return {
+      actions: [...actions, "RAISE"], toCall,
+      minRaiseTo: currentBet + minBetAmount, maxRaiseTo: currentBet + stack,
+      minBetAmount, maxBetAmount: stack
+    };
+  }
   const minBetAmount = Math.min(deriveBigBlind(state), stack);
   return { actions, toCall, minRaiseTo: null, maxRaiseTo: null, maxBetAmount: stack, minBetAmount };
 }

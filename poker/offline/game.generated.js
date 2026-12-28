@@ -763,6 +763,9 @@
     }
     return !!(state.stacks && typeof state.stacks === "object" && Object.prototype.hasOwnProperty.call(state.stacks, userId));
   }
+  function hasBlindOption(state, userId) {
+    return state.phase === "PREFLOP" && state.currentBet > 0 && (state.bigBlind == null || state.currentBet === state.bigBlind) && state.betThisRoundByUserId?.[userId] === state.currentBet && state.actedThisRoundByUserId?.[userId] === false;
+  }
   function computeLegalActionsForSeatedPlayer(state, userId) {
     const stack = toSafeInt(state.stacks?.[userId], 0);
     const currentUserBet = toSafeInt(state.betThisRoundByUserId?.[userId], 0);
@@ -788,8 +791,18 @@
         minBetAmount: null
       };
     }
-    const actions = ["FOLD", "CHECK"];
-    if (stack > 0) actions.push("BET");
+    const actions = ["FOLD", "CHECK", "BET"];
+    if (hasBlindOption(state, userId)) {
+      const minBetAmount2 = Math.min(Math.max(deriveBigBlind(state), lastRaiseSize), stack);
+      return {
+        actions: [...actions, "RAISE"],
+        toCall,
+        minRaiseTo: currentBet + minBetAmount2,
+        maxRaiseTo: currentBet + stack,
+        minBetAmount: minBetAmount2,
+        maxBetAmount: stack
+      };
+    }
     const minBetAmount = Math.min(deriveBigBlind(state), stack);
     return { actions, toCall, minRaiseTo: null, maxRaiseTo: null, maxBetAmount: stack, minBetAmount };
   }
@@ -1680,7 +1693,7 @@
       return false;
     }
     if (Number(state.currentBet ?? 0) > 0) {
-      return true;
+      return !active2.some(({ userId }) => hasBlindOption(state, userId));
     }
     return active2.every((seat) => state.actedThisRoundByUserId?.[seat.userId] === true);
   }
@@ -1893,7 +1906,7 @@
         state: settleHandState(nextState, nowIso)
       };
     }
-    if (wasOutOfTurnFold) {
+    if (wasOutOfTurnFold && (!hasBlindOption(nextState, pokerState.turnUserId) || !isBettingClosed(nextState))) {
       nextState.turnUserId = pokerState.turnUserId;
       return {
         ok: true,
@@ -2390,7 +2403,7 @@
     const thresholds = strengthThresholds(profile);
     const roll = clampRandom(context?.random);
     const toCall = Number(context?.state?.toCallByUserId?.[context?.userId] ?? 0);
-    const aggressiveTypes = hasAggressedThisRound(context) ? ["BET", "CALL", "CHECK", "FOLD"] : ["BET", "RAISE", "CALL", "CHECK", "FOLD"];
+    const aggressiveTypes = hasAggressedThisRound(context) ? ["BET", "CALL", "CHECK", "FOLD"] : ["RAISE", "BET", "CALL", "CHECK", "FOLD"];
     if (strength >= thresholds.bet && roll < thresholds.aggression || roll < thresholds.bluff) return pickLegalAction(legalActions, aggressiveTypes);
     if (toCall <= 0 && strength >= thresholds.call - 0.15) return pickLegalAction(legalActions, ["CHECK", "BET", "CALL", "FOLD"]);
     if (strength >= thresholds.call || roll < thresholds.call * 0.35) return pickLegalAction(legalActions, ["CALL", "CHECK", "FOLD"]);
