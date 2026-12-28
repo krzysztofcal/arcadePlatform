@@ -27,6 +27,8 @@
   var userChose2d = false;
   var menuButton = null;
 
+  var activePreload = null;
+
   function klog(kind, data){
     try {
       if (window.KLog && typeof window.KLog.log === 'function') window.KLog.log(kind, data || {});
@@ -80,6 +82,16 @@
 
   function writeViewChoice(choice){
     writeStorage('localStorage', VIEW_STORAGE_KEY, choice);
+  }
+
+  function choice(){
+    return readViewChoice() === '3d';
+  }
+
+  function choose(on){
+    var next = on ? '3d' : '2d';
+    writeViewChoice(next);
+    return next === '3d';
   }
 
   function shuffle(list){
@@ -172,51 +184,51 @@
     });
   }
 
-  function preload(options){
-    var opts = options || {};
-    var onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
-    var signal = opts.signal || null;
-    if (signal && signal.aborted) return Promise.reject(createAbortError());
+  function startSharedPreload(){
     // Own controller: a failed or hanging file also stops the others.
     var stopper = typeof AbortController === 'function' ? new AbortController() : null;
-    var stopSignal = stopper ? stopper.signal : signal;
+    var stopSignal = stopper ? stopper.signal : null;
     var stallTimer = null;
+    var run = {
+      stopper: stopper,
+      listeners: [],
+      lastRatio: null,
+      settled: false,
+      promise: null
+    };
 
-    function reportProgress(ratio){
-      if (!onProgress) return;
-      try { onProgress(Math.max(0, Math.min(1, ratio))); } catch (_err){}
+    function broadcastProgress(ratio){
+      var clamped = Math.max(0, Math.min(1, ratio));
+      run.lastRatio = clamped;
+      for (var i = 0; i < run.listeners.length; i++){
+        var cb = run.listeners[i] && run.listeners[i].onProgress;
+        if (cb){
+          try { cb(clamped); } catch (_err){}
+        }
+      }
     }
 
-    return new Promise(function(resolve, reject){
-      var settled = false;
+    run.promise = new Promise(function(resolve, reject){
       function finishError(err){
-        if (settled) return;
-        settled = true;
-        cleanupAbort();
+        if (run.settled) return;
+        run.settled = true;
+        clearTimeout(stallTimer);
+        if (activePreload === run) activePreload = null;
         reject(err);
-        if (stopper) stopper.abort();
+        if (stopper){
+          try { stopper.abort(); } catch (_err){}
+        }
       }
       function finishSuccess(){
-        if (settled) return;
-        settled = true;
-        cleanupAbort();
+        if (run.settled) return;
+        run.settled = true;
+        clearTimeout(stallTimer);
+        if (activePreload === run) activePreload = null;
         resolve();
-      }
-      function onAbort(){
-        finishError(createAbortError());
       }
       function watchStall(){
         clearTimeout(stallTimer);
         stallTimer = setTimeout(function(){ finishError(new Error('preload_stalled')); }, PRELOAD_STALL_MS);
-      }
-      function cleanupAbort(){
-        clearTimeout(stallTimer);
-        if (signal && typeof signal.removeEventListener === 'function'){
-          signal.removeEventListener('abort', onAbort);
-        }
-      }
-      if (signal && typeof signal.addEventListener === 'function'){
-        signal.addEventListener('abort', onAbort, { once: true });
       }
 
       var fetchFn = window.fetch || (typeof fetch === 'function' ? fetch : null);
@@ -230,8 +242,8 @@
         if (!res || !res.ok) throw new Error('files_manifest_http_' + (res && res.status ? res.status : 'error'));
         return res.json();
       }).then(function(manifest){
-        if (settled) return;
-        if (signal && signal.aborted) throw createAbortError();
+        if (run.settled) return;
+        if (stopSignal && stopSignal.aborted) throw createAbortError();
         if (!manifest || typeof manifest !== 'object') throw new Error('invalid_files_manifest');
 
         var crewMap = manifest.crew && typeof manifest.crew === 'object' ? manifest.crew : {};
@@ -264,7 +276,7 @@
         var useCountFallback = totalBytes <= 0;
         var denom = useCountFallback ? Math.max(1, items.length) : totalBytes;
         var loaded = 0;
-        reportProgress(0);
+        broadcastProgress(0);
 
         if (!items.length) throw new Error('invalid_files_manifest');
 
@@ -273,28 +285,81 @@
         var workers = [];
 
         function runWorker(){
-          if (settled) return Promise.resolve();
-          if (signal && signal.aborted) return Promise.reject(createAbortError());
+          if (run.settled) return Promise.resolve();
+          if (stopSignal && stopSignal.aborted) return Promise.reject(createAbortError());
           if (nextIndex >= items.length) return Promise.resolve();
           var item = items[nextIndex++];
           return fetchAsset(BASE_URL + item.path, stopSignal).then(function(){
-            if (settled) return;
-            if (signal && signal.aborted) throw createAbortError();
+            if (run.settled) return;
+            if (stopSignal && stopSignal.aborted) throw createAbortError();
             watchStall();
             loaded += useCountFallback ? 1 : item.bytes;
-            reportProgress(loaded / denom);
+            broadcastProgress(loaded / denom);
             return runWorker();
           });
         }
 
         for (var w = 0; w < workerCount; w++) workers.push(runWorker());
         return Promise.all(workers).then(function(){
-          if (settled) return;
-          reportProgress(1);
+          if (run.settled) return;
+          broadcastProgress(1);
           finishSuccess();
         });
       }).catch(function(err){
-        finishError(signal && signal.aborted ? createAbortError() : err);
+        finishError(stopSignal && stopSignal.aborted ? createAbortError() : err);
+      });
+    });
+
+    activePreload = run;
+    return run;
+  }
+
+  function preload(options){
+    var opts = options || {};
+    var onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+    var signal = opts.signal || null;
+    if (signal && signal.aborted) return Promise.reject(createAbortError());
+
+    var run = activePreload || startSharedPreload();
+    if (onProgress && run.lastRatio !== null){
+      try { onProgress(run.lastRatio); } catch (_err){}
+    }
+
+    return new Promise(function(resolve, reject){
+      var listener = { onProgress: onProgress };
+      var done = false;
+      function cleanup(){
+        if (done) return;
+        done = true;
+        var idx = run.listeners.indexOf(listener);
+        if (idx !== -1) run.listeners.splice(idx, 1);
+        if (signal && typeof signal.removeEventListener === 'function'){
+          signal.removeEventListener('abort', onAbort);
+        }
+      }
+      function onAbort(){
+        cleanup();
+        if (!run.settled && run.listeners.length === 0){
+          run.settled = true;
+          if (activePreload === run) activePreload = null;
+          if (run.stopper){
+            try { run.stopper.abort(); } catch (_err){}
+          }
+        }
+        reject(createAbortError());
+      }
+      run.listeners.push(listener);
+      if (signal && typeof signal.addEventListener === 'function'){
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      run.promise.then(function(){
+        if (done) return;
+        cleanup();
+        resolve();
+      }, function(err){
+        if (done) return;
+        cleanup();
+        reject(err);
       });
     });
   }
@@ -385,7 +450,6 @@
 
   function checkPayloadEligibility(payload, session, joinExpected){
     if (!payload || typeof payload !== 'object') return null;
-    if (payload.tournament) return 'tournament';
     var pub = payload.public && typeof payload.public === 'object' ? payload.public : null;
     var rawSeats = pub && Array.isArray(pub.seats) ? pub.seats : null;
     if (!rawSeats) return null;
@@ -419,9 +483,15 @@
     return session.unseatedCount >= 3 ? 'no_seat' : null;
   }
 
+  function isWaitingRoom(){
+    var params = getSearchParams();
+    if (params && params.get('waiting') === '1' && !params.get('tableId')) return true;
+    return !!(document.body && document.body.classList && document.body.classList.contains('sitgo-waiting'));
+  }
+
   function updateMenuButton(){
     if (!menuButton) return;
-    var show = !!(available() && currentEligible);
+    var show = !!(available() && currentEligible && !isWaitingRoom());
     menuButton.hidden = !show;
     var in3d = !!activeSession;
     menuButton.textContent = in3d
@@ -731,7 +801,7 @@
   }
 
   function syncTable(eligible){
-    currentEligible = Boolean(eligible);
+    currentEligible = Boolean(eligible) && !isWaitingRoom();
     if (!tableMounted) mountTable();
     updateMenuButton();
     if (!currentEligible && activeSession){
@@ -765,6 +835,8 @@
 
   window.PokerTable3D = {
     available: available,
+    choice: choice,
+    choose: choose,
     preload: preload,
     leave: leave,
     _mountTable: mountTable,

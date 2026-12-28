@@ -256,3 +256,347 @@ for (const action of ["register", "unregister"]) {
     assert.equal(sent.filter(Boolean).length, 1, "no retry under the restored connection");
   });
 }
+
+function makeSitGoDomHarness(options = {}) {
+  function makeNode(tag = "div") {
+    const style = {
+      setProperty(k, v) { this[k] = String(v); },
+      removeProperty(k) { delete this[k]; }
+    };
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      hidden: false,
+      disabled: false,
+      id: "",
+      title: "",
+      dataset: {},
+      style,
+      children: [],
+      parentNode: null,
+      attributes: {},
+      _listeners: {},
+      _text: "",
+      _rect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+      append(...items) { items.forEach((c) => this.appendChild(c)); },
+      prepend(...items) { items.slice().reverse().forEach((c) => { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.unshift(c); }); },
+      before(other) {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (other.parentNode) other.parentNode.removeChild(other);
+        other.parentNode = this.parentNode;
+        this.parentNode.children.splice(idx, 0, other);
+      },
+      after(other) {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (other.parentNode) other.parentNode.removeChild(other);
+        other.parentNode = this.parentNode;
+        this.parentNode.children.splice(idx + 1, 0, other);
+      },
+      replaceWith(other) {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (other.parentNode) other.parentNode.removeChild(other);
+        other.parentNode = this.parentNode;
+        this.parentNode.children[idx] = other;
+        this.parentNode = null;
+      },
+      appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.children.push(c); return c; },
+      insertBefore(c, ref) {
+        if (c.parentNode) c.parentNode.removeChild(c);
+        c.parentNode = this;
+        const idx = this.children.indexOf(ref);
+        if (idx === -1) this.children.push(c);
+        else this.children.splice(idx, 0, c);
+        return c;
+      },
+      removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; },
+      remove() { if (this.parentNode) this.parentNode.removeChild(this); },
+      addEventListener(type, fn) { this._listeners[type] = this._listeners[type] || []; this._listeners[type].push(fn); },
+      removeEventListener(type, fn) { this._listeners[type] = (this._listeners[type] || []).filter((f) => f !== fn); },
+      setAttribute(k, v) { this.attributes[k] = String(v); if (k === "hidden") this.hidden = true; },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; },
+      animate() {},
+      getBoundingClientRect() { return this._rect; },
+      click() {
+        if (this.disabled) return;
+        (this._listeners.click || []).slice().forEach((fn) => fn({ detail: 1, preventDefault() {}, stopPropagation() {} }));
+      }
+    };
+    node.className = "";
+    Object.defineProperty(node, "textContent", {
+      get() { return node._text; },
+      set(v) { node._text = String(v == null ? "" : v); node.children = []; }
+    });
+    node.classList = {
+      add(...names) { const s = new Set(String(node.className || "").split(/\s+/).filter(Boolean)); names.forEach((n) => n && s.add(n)); node.className = [...s].join(" "); },
+      remove(...names) { const rm = new Set(names); node.className = String(node.className || "").split(/\s+/).filter((n) => n && !rm.has(n)).join(" "); },
+      contains(name) { return String(node.className || "").split(/\s+/).includes(name); },
+      toggle(name, force) { const next = force === undefined ? !this.contains(name) : Boolean(force); if (next) this.add(name); else this.remove(name); return next; }
+    };
+    Object.defineProperty(node, "isConnected", { get() { let c = this; while (c) { if (c === body) return true; c = c.parentNode; } return false; } });
+    Object.defineProperty(node, "firstChild", { get() { return this.children[0] || null; } });
+    Object.defineProperty(node, "lastChild", { get() { return this.children[this.children.length - 1] || null; } });
+    Object.defineProperty(node, "nextSibling", { get() { if (!this.parentNode) return null; const i = this.parentNode.children.indexOf(this); return i === -1 ? null : (this.parentNode.children[i + 1] || null); } });
+    return node;
+  }
+
+  const body = makeNode("body");
+  const root = makeNode("div");
+  const card = makeNode("article");
+  const modesGrid = makeNode("div"); modesGrid.className = "poker-modes-grid";
+  const tableUi = makeNode("div"); tableUi.id = "pokerSitGoTableUi";
+  const tableScreen = makeNode("div"); tableScreen.id = "pokerTableScreen";
+  const seatLayer = makeNode("div"); seatLayer.id = "pokerSeatLayer";
+  const seatNameLayer = makeNode("div"); seatNameLayer.id = "pokerSeatNameLayer";
+  const table3dLayer = makeNode("div"); table3dLayer.id = "pokerTable3dLayer";
+  const sceneEl = makeNode("div"); sceneEl.className = "poker-scene";
+  const actionBar = makeNode("div"); actionBar.id = "pokerActionBar";
+  const rail = makeNode("div"); rail.className = "poker-top-right-rail";
+  tableScreen.append(sceneEl, seatLayer, seatNameLayer, table3dLayer, actionBar, rail);
+  root.append(card);
+  body.append(root, modesGrid, tableUi, tableScreen);
+
+  const byId = { pokerSitGoTableUi: tableUi, pokerTableScreen: tableScreen, pokerSeatLayer: seatLayer, pokerSeatNameLayer: seatNameLayer, pokerTable3dLayer: table3dLayer, pokerActionBar: actionBar };
+  function findAll(sel) {
+    const out = [];
+    const parts = sel.split(",").map((s) => s.trim());
+    const walk = (node) => {
+      for (const p of parts) {
+        if (p.startsWith(".") && node.classList.contains(p.slice(1))) { out.push(node); break; }
+      }
+      node.children.forEach(walk);
+    };
+    walk(body);
+    return out;
+  }
+  function findOne(sel) {
+    const mName = String(sel).match(/^#pokerSeatNameLayer \[data-seat-no="(\d+)"\] \.poker-seat-name$/);
+    if (mName) {
+      const seat = seatNameLayer.children.find((c) => String(c.dataset.seatNo) === mName[1]);
+      return seat ? seat.children.find((c) => c.classList.contains("poker-seat-name")) || null : null;
+    }
+    const mPlate = String(sel).match(/^#pokerTable3dLayer \.table3d-plate\[data-seat-no="(\d+)"\]$/);
+    if (mPlate) {
+      return table3dLayer.children.find((c) => c.classList.contains("table3d-plate") && String(c.dataset.seatNo) === mPlate[1]) || null;
+    }
+    const mAvatar = String(sel).match(/^#pokerSeatLayer \[data-seat-no="(\d+)"\] \.poker-seat-avatar$/);
+    if (mAvatar) {
+      const seat = seatLayer.children.find((c) => String(c.dataset.seatNo) === mAvatar[1]);
+      return seat ? seat.children.find((c) => c.classList.contains("poker-seat-avatar")) || null : null;
+    }
+    if (sel === ".poker-top-right-rail") return rail;
+    if (sel === ".poker-scene") return sceneEl;
+    if (sel === ".poker-modes-grid") return modesGrid;
+    return null;
+  }
+
+  const storage = new Map();
+  let available3d = options.available3d !== false;
+  const preloadCalls = [];
+  const sent = [];
+  const rafQueue = [];
+  const timers = [];
+  const winListeners = {};
+  let signedIn = options.signedIn !== false;
+  const viewKey = "poker:table3d:view";
+
+  const pokerTable3d = {
+    available: () => available3d,
+    choice: () => storage.get(viewKey) === "3d",
+    choose: (on) => { storage.set(viewKey, on ? "3d" : "2d"); return on ? true : false; },
+    preload: ({ signal }) => {
+      preloadCalls.push({ signal });
+      return new Promise(() => {});
+    }
+  };
+
+  const windowObj = {
+    location: { replace() {}, href: "" },
+    I18N: { t: (k) => (k === "pokerMenu3dView" ? "3D view" : ""), getLang: () => "en" },
+    KLog: { log() {} },
+    PokerTable3D: options.withPokerTable3d === false ? undefined : pokerTable3d,
+    SupabaseAuthBridge: { getAccessToken: async () => tokenFor("A") },
+    crypto: { getRandomValues: (a) => { for (let i = 0; i < a.length; i += 1) a[i] = i + 1; return a; } },
+    requestAnimationFrame(fn) { rafQueue.push(fn); },
+    addEventListener(type, fn) { winListeners[type] = winListeners[type] || []; winListeners[type].push(fn); },
+    removeEventListener(type, fn) { winListeners[type] = (winListeners[type] || []).filter((f) => f !== fn); }
+  };
+  const context = {
+    window: windowObj,
+    AbortController,
+    atob,
+    document: {
+      hidden: false,
+      body,
+      getElementById: (id) => byId[id] || null,
+      querySelector: findOne,
+      querySelectorAll: findAll,
+      createElement: makeNode,
+      addEventListener() {},
+      removeEventListener() {}
+    },
+    fetch: async (url, init) => {
+      if (init && init.method === "POST") sent.push(JSON.parse(init.body));
+      if (options.onFetch) return options.onFetch(url, init);
+      return reply(200, { ok: true, enabled: true, serverTime: iso(Date.now()), next: null });
+    },
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout(fn, delay) { timers.push({ fn, delay }); return timers.length; },
+    clearTimeout() {},
+    Date, Math, JSON, Promise, Uint8Array
+  };
+  vm.runInNewContext(fs.readFileSync(new URL("../js/poker-sitgo.js", import.meta.url), "utf8"), context);
+  return {
+    api: windowObj.PokerSitGo,
+    card, body, tableUi, tableScreen, seatLayer, seatNameLayer, table3dLayer, actionBar, rail,
+    storage, preloadCalls, sent, rafQueue, timers, winListeners, makeNode,
+    setAvailable3d(v) { available3d = v; },
+    setSignedIn(v) { signedIn = v; },
+    isSignedIn: () => signedIn
+  };
+}
+
+test("stage 5: Sit & Go 3D switch visibility, shared choice, non-interfering click, and preload gating", async () => {
+  // Hidden when available() is false
+  const hUnavail = makeSitGoDomHarness({ available3d: false });
+  const now = Date.now();
+  const offer = { kind: "SIT_AND_GO", slotAt: iso(now + 120000), entryCh: 100, seats: 6, registrationOpen: true };
+  hUnavail.api.clearSummary("A");
+  hUnavail.api.applySummary({ enabled: true, serverTime: iso(now), next: offer, events: [offer], me: { balanceCh: 500 } }, "http");
+  hUnavail.api.mountLobbyCard(hUnavail.card, { isSignedIn: hUnavail.isSignedIn });
+  const hiddenToggle = hUnavail.card.children[1].children[0].children.find((c) => c.className === "sitgo-card__3d");
+  assert.equal(hiddenToggle.hidden, true, "3D switch must stay hidden when available() is false");
+
+  // Shown when available() && signedIn && seats <= 6; hidden when > 6 seats
+  const h = makeSitGoDomHarness({ available3d: true });
+  h.api.clearSummary("A");
+  h.api.applySummary({ enabled: true, serverTime: iso(now), next: offer, events: [offer], me: { balanceCh: 500 } }, "http");
+  h.api.mountLobbyCard(h.card, { isSignedIn: h.isSignedIn });
+  const toggle = h.card.children[1].children[0].children.find((c) => c.className === "sitgo-card__3d");
+  const registerBtn = h.card.children[1].children[2].children[1];
+  assert.equal(toggle.hidden, false);
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  assert.equal(toggle.getAttribute("aria-label"), "3D view");
+
+  // Toggle ON -> writes shared poker:table3d:view, starts NO download before registration, never registers, does not trigger repeatedTap
+  toggle.click();
+  assert.equal(h.storage.get("poker:table3d:view"), "3d");
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  assert.equal(h.preloadCalls.length, 0, "no preload before player is registered");
+  assert.equal(h.sent.length, 0, "toggling 3D must never register");
+  registerBtn.click();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(h.sent.length, 1, "3D toggle must not block paid button via repeatedTap guard");
+
+  // Registered player with switch ON starts preload once; switching OFF aborts it
+  const slotAt = iso(now + 120000);
+  h.api.applySummary({
+    enabled: true, serverTime: iso(now + 500), next: offer, events: [offer],
+    me: { entryId: "e-1", registeredSlotAt: slotAt, registeredKind: "SIT_AND_GO", balanceCh: 400 }
+  }, "ws");
+  assert.equal(h.preloadCalls.length, 1, "registered player with 3D switch on starts preload");
+  assert.equal(h.preloadCalls[0].signal.aborted, false);
+  // Repeated summary refresh does not start a second preload
+  h.api.applySummary({
+    enabled: true, serverTime: iso(now + 1000), next: offer, events: [offer],
+    me: { entryId: "e-1", registeredSlotAt: slotAt, registeredKind: "SIT_AND_GO", balanceCh: 400 }
+  }, "ws");
+  assert.equal(h.preloadCalls.length, 1);
+
+  toggle.click();
+  assert.equal(h.storage.get("poker:table3d:view"), "2d");
+  assert.equal(h.preloadCalls[0].signal.aborted, true, "switching 3D off aborts preload");
+
+  // > 6 seats offer hides 3D toggle
+  const bigOffer = { kind: "BIG_9", slotAt: iso(now + 120000), entryCh: 100, seats: 9, registrationOpen: true };
+  h.api.applySummary({ enabled: true, serverTime: iso(now + 2000), next: bigOffer, events: [bigOffer], me: { balanceCh: 500 } }, "ws");
+  assert.equal(toggle.hidden, true, "offer with > 6 seats must hide 3D switch");
+
+  // Waiting room preloads when registered & choice() === true, and aborts on pagehide/dispose
+  const waitSummary = {
+    enabled: true, serverTime: iso(now),
+    me: { entryId: "e-w1", registeredSlotAt: iso(now + 60000), waiting: { seats: 6, startingStack: 1000, players: [{ seatNo: 1, mine: true }] } }
+  };
+  const hWait = makeSitGoDomHarness({ available3d: true, onFetch: () => reply(200, waitSummary) });
+  hWait.storage.set("poker:table3d:view", "3d");
+  hWait.api.clearSummary("A");
+  hWait.api.applySummary(waitSummary, "http");
+  hWait.api.mountWaitingRoom(() => {}, () => {});
+  assert.equal(hWait.preloadCalls.length, 1, "waiting room starts preload when registered and 3D choice is on");
+  hWait.winListeners.pagehide.forEach((fn) => fn());
+  assert.equal(hWait.preloadCalls[0].signal.aborted, true, "leaving waiting room aborts preload");
+});
+
+test("stage 5: elimination banner names in 3D vs #seatNo in 2D, 3D medals at 56px, and positionTools ignores hidden 2D seats", () => {
+  const h = makeSitGoDomHarness();
+  const seatNameWrap = h.makeNode("div");
+  seatNameWrap.dataset.seatNo = "2";
+  const seatNameText = h.makeNode("div");
+  seatNameText.className = "poker-seat-name";
+  seatNameText.textContent = "Alice";
+  seatNameWrap.append(seatNameText);
+  h.seatNameLayer.append(seatNameWrap);
+
+  h.api.applyTableView({ tournamentId: "t-el", state: "RUNNING", level: 1, blinds: { sb: 10, bb: 20 }, seats: 6, playersLeft: 4, averageStack: 1500 }, { userId: "user-1", tableId: "tbl-1" });
+  const banner = h.tableUi.children[1];
+
+  // Normal view: uses #seatNo
+  h.api.applyTableEvent({ tournamentId: "t-el", eventId: "ev-2d", kind: "eliminated", participants: [{ seatNo: 2, userId: "u2", place: 5 }] });
+  assert.match(banner.children[0].textContent, /#2 5th/);
+
+  // 3D view: uses visible name from #pokerSeatNameLayer; falls back to #seatNo without name
+  h.tableScreen.classList.add("poker-view-3d");
+  h.api.applyTableEvent({
+    tournamentId: "t-el", eventId: "ev-3d", kind: "eliminated",
+    participants: [{ seatNo: 2, userId: "u2", place: 4 }, { seatNo: 3, userId: "u3", place: 3 }]
+  });
+  assert.match(banner.children[0].textContent, /Alice 4th/);
+  assert.match(banner.children[0].textContent, /#3 3rd/);
+
+  // settleView in 3D: places 56px medal on visible .table3d-plate[data-seat-no="N"], skips hidden plate, keeps confetti
+  const plate1 = h.makeNode("div");
+  plate1.className = "table3d-plate table3d-plate--you";
+  plate1.dataset.seatNo = "1";
+  plate1._rect = { left: 100, top: 400, right: 240, bottom: 450, width: 140, height: 50 };
+  const plate2 = h.makeNode("div");
+  plate2.className = "table3d-plate";
+  plate2.dataset.seatNo = "2";
+  plate2.hidden = true;
+  plate2._rect = { left: 20, top: 100, right: 160, bottom: 150, width: 140, height: 50 };
+  h.table3dLayer.append(plate1, plate2);
+
+  h.api.applyTableEvent({ tournamentId: "t-el", eventId: "ev-fin", kind: "finished" });
+  h.api.applyTableView({
+    tournamentId: "t-el", state: "FINISHED", level: 1, blinds: { sb: 10, bb: 20 }, seats: 6, playersLeft: 1, averageStack: 6000,
+    myPlace: 1, myPrizeCh: 400, entryCh: 100,
+    standings: [{ seatNo: 1, place: 1, prizeCh: 400 }, { seatNo: 2, place: 2, prizeCh: 200 }]
+  }, { userId: "user-1", tableId: "tbl-1", effects: true });
+  h.rafQueue.forEach((fn) => fn());
+  const awards = h.body.children.find((n) => n.id === "sitgoAwards");
+  assert.ok(awards, "confetti/awards overlay must render");
+  const medals = awards.children.filter((n) => n.className.includes("sitgo-medal"));
+  assert.equal(medals.length, 1, "only visible plate gets a medal in 3D");
+  assert.equal(medals[0].style.width, "56px", "medal width in 3D must be 56px, not plate width");
+  assert.equal(medals[0].style.left, "170px");
+  assert.equal(medals[0].style.top, "425px");
+
+  // positionTools in 3D: hidden 2D seats do not trigger sitgo-tools-high; free height below bar governs
+  const hiddenSeatAvatar = h.makeNode("div");
+  hiddenSeatAvatar.className = "poker-seat-avatar";
+  hiddenSeatAvatar._rect = { left: 300, top: 450, right: 350, bottom: 520, width: 50, height: 70 };
+  h.seatLayer.append(hiddenSeatAvatar);
+  h.actionBar._rect = { left: 0, top: 550, right: 360, bottom: 630, width: 360, height: 80 };
+  h.rail._rect = { left: 310, top: 490, right: 352, bottom: 540, width: 42, height: 50 };
+  h.tableUi.children[0]._rect = { left: 56, top: 6, right: 330, bottom: 60, width: 274, height: 54 };
+
+  h.api.positionTools();
+  assert.equal(h.rail.classList.contains("sitgo-tools-high"), false, "hidden 2D seats must not push tools high in 3D");
+
+  // If tournament bar reaches down near rail top (free height too small), push tools high below bar
+  h.actionBar._rect = { left: 0, top: 140, right: 360, bottom: 200, width: 360, height: 60 };
+  h.api.positionTools();
+  assert.equal(h.rail.classList.contains("sitgo-tools-high"), true);
+  assert.equal(h.rail.style["--sitgo-tools-high-top"], "66px");
+});

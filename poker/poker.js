@@ -4179,6 +4179,7 @@
     if (window.PokerSitGo){
       sitgoLobby = window.PokerSitGo.mountLobbyCard(document.getElementById('pokerSitGoCard'), {
         isSignedIn: function(){ return lobbyAuthenticated; },
+        isPreloadBusy: function(){ return preload3dInFlight; },
         onIdentityMismatch: function(){
           // Discard the old WS and reload identity without replaying the click.
           lobbyAuthenticated = false;
