@@ -1682,6 +1682,13 @@
       "sha256": "aefe2ccc0d4cdc94e5349adffe55a9bede09921b16283e0444a09caa843681b1",
       "category": "needs-production-equivalent",
       "purpose": "#1646 Private account photo prompt answers and disabled photo_signin_offer switch. Stage apply and equivalent Production apply require separate OWNER approval."
+    },
+    {
+      "file": "20261228120000_runtime_switch_poker_table_3d.sql",
+      "version": "20261228120000",
+      "sha256": "dda6e3b2b6de4c944832e06f0b7732a1ce6a677f17854e28e65e24f17bf66709",
+      "category": "needs-production-equivalent",
+      "purpose": "#1676 Runtime feature switch poker_table_3d: 7-name allowlist check and initial enabled=false row plus initial history row. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }
