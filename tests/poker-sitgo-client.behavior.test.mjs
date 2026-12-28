@@ -529,7 +529,7 @@ test("stage 5: Sit & Go 3D switch visibility, shared choice, non-interfering cli
   assert.equal(hWait.preloadCalls[0].signal.aborted, true, "leaving waiting room aborts preload");
 });
 
-test("stage 5: elimination banner names in 3D vs #seatNo in 2D, 3D medals at 56px, and positionTools ignores hidden 2D seats", () => {
+test("stage 5: elimination banner names in 3D vs #seatNo in 2D, 3D medals at 56px, and the buttons at the top", () => {
   const h = makeSitGoDomHarness();
   const seatNameWrap = h.makeNode("div");
   seatNameWrap.dataset.seatNo = "2";
@@ -582,21 +582,16 @@ test("stage 5: elimination banner names in 3D vs #seatNo in 2D, 3D medals at 56p
   assert.equal(medals[0].style.left, "170px");
   assert.equal(medals[0].style.top, "425px");
 
-  // positionTools in 3D: hidden 2D seats do not trigger sitgo-tools-high; free height below bar governs
-  const hiddenSeatAvatar = h.makeNode("div");
-  hiddenSeatAvatar.className = "poker-seat-avatar";
-  hiddenSeatAvatar._rect = { left: 300, top: 450, right: 350, bottom: 520, width: 50, height: 70 };
-  h.seatLayer.append(hiddenSeatAvatar);
+  // the buttons stay at the top in 3D: under the bar where both do not fit, beside it where they do
   h.actionBar._rect = { left: 0, top: 550, right: 360, bottom: 630, width: 360, height: 80 };
-  h.rail._rect = { left: 310, top: 490, right: 352, bottom: 540, width: 42, height: 50 };
+  h.rail._rect = { left: 310, top: 490, right: 352, bottom: 520, width: 42, height: 30 };
   h.tableUi.children[0]._rect = { left: 56, top: 6, right: 330, bottom: 60, width: 274, height: 54 };
-
-  h.api.positionTools();
-  assert.equal(h.rail.classList.contains("sitgo-tools-high"), false, "hidden 2D seats must not push tools high in 3D");
-
-  // If tournament bar reaches down near rail top (free height too small), push tools high below bar
-  h.actionBar._rect = { left: 0, top: 140, right: 360, bottom: 200, width: 360, height: 60 };
   h.api.positionTools();
   assert.equal(h.rail.classList.contains("sitgo-tools-high"), true);
-  assert.equal(h.rail.style["--sitgo-tools-high-top"], "66px");
+  assert.equal(h.body.style["--sitgo-3d-tools"], "66px");
+  assert.equal(h.body.style["--sitgo-3d-below"], "102px");
+  h.tableUi.children[0]._rect = { left: 56, top: 6, right: 280, bottom: 60, width: 224, height: 54 };
+  h.api.positionTools();
+  assert.equal(h.body.style["--sitgo-3d-tools"], "6px");
+  assert.equal(h.body.style["--sitgo-3d-below"], "56px");
 });

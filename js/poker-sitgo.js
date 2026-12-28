@@ -1178,20 +1178,20 @@
     var box = actions.getBoundingClientRect();
     var tools = rail.getBoundingClientRect();
     var ui = table.root;
-    var barRect = is3d && ui && !ui.bar.hidden ? ui.bar.getBoundingClientRect() : null;
-    var barOverlap = !!(barRect && barRect.width && barRect.height && barRect.right > tools.left - 4);
-    var barFloor = barOverlap ? Math.ceil(barRect.bottom + 6) : 0;
-    var minFreeTop = Math.max(110, barFloor);
     var top = box.top - tools.height - 6;
-    var seatBlocked = !is3d && Array.from(document.querySelectorAll('.poker-seat-avatar,.poker-seat-name,.poker-hero-cards')).some(function(node){
+    // Over the 3D table the tools stay up: beside the bar where there is room, otherwise under it.
+    var blocked = is3d || !box.height || top < 110 || Array.from(document.querySelectorAll('.poker-seat-avatar,.poker-seat-name,.poker-hero-cards')).some(function(node){
       var rect = node.getBoundingClientRect();
       return rect.width && rect.right > tools.left - 4 && rect.bottom > top - 4 && rect.top < box.top;
     });
-    var blocked = !box.height || top < minFreeTop || seatBlocked;
     rail.classList.toggle('sitgo-tools-high', blocked);
-    rail.style.setProperty('--sitgo-tools-top', Math.round(Math.max(top, barFloor)) + 'px');
-    if (barFloor > 0) rail.style.setProperty('--sitgo-tools-high-top', barFloor + 'px');
-    else rail.style.removeProperty('--sitgo-tools-high-top');
+    rail.style.setProperty('--sitgo-tools-top', Math.round(top) + 'px');
+    if (is3d && ui){
+      var bar = ui.bar.getBoundingClientRect();
+      var high = Math.round(bar.right > tools.left - 4 ? bar.bottom + 6 : bar.top);
+      document.body.style.setProperty('--sitgo-3d-tools', high + 'px');
+      document.body.style.setProperty('--sitgo-3d-below', Math.round(Math.max(56, high + tools.height + 6)) + 'px');
+    }
     // The upper rail shares the row below the header with announcements.
     if (ui && !ui.banner.hidden){
       var header = ui.host.getBoundingClientRect();

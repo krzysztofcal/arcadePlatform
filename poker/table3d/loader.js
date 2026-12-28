@@ -511,6 +511,11 @@
     if (node && node.parentNode) node.parentNode.removeChild(node);
   }
 
+  // The buttons of a tournament have another place over the 3D table.
+  function placeTournamentTools(){
+    try { if (window.PokerSitGo && typeof window.PokerSitGo.positionTools === 'function') window.PokerSitGo.positionTools(); } catch (_err){}
+  }
+
   function leave(reason){
     if (!activeSession) return;
     var session = activeSession;
@@ -528,6 +533,7 @@
       screen.classList.remove('poker-view-3d');
       screen.classList.remove('poker-view-3d--hold');
     }
+    placeTournamentTools();
     var heroCards = document.getElementById('pokerHeroCards');
     var sceneEl = typeof document.querySelector === 'function' ? document.querySelector('#pokerTableScreen .poker-scene') : null;
     if (heroCards && sceneEl && heroCards.parentNode !== sceneEl){
@@ -646,6 +652,7 @@
           }
           writeViewChoice('3d');
           screen.classList.add('poker-view-3d');
+          placeTournamentTools();
           var heroCards = document.getElementById('pokerHeroCards');
           if (heroCards && heroCards.parentNode !== viewport) viewport.appendChild(heroCards);
           if (session.scene){
