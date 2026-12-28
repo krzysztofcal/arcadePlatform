@@ -170,6 +170,8 @@ test("poker table filters only presentation of blocked players", async () => {
     ["reconcileTablePhotos", 2],
     ["seatAvatarSource", 1],
     ["renderSeatAvatar", 1],
+    ["resolveTableViewSeat", 1],
+    ["readTableViewSocial", 4],
     ["visibleGifts", 1],
     ["seatSupporterBadge", 1],
     ["handleTableGift", 1]
