@@ -135,13 +135,17 @@ GO by the OWNER on 2026-12-27 ("Tak, rób etap 4, grę online z ludźmi"), with 
 
 ### Stage 5 · Sit & Go
 GO by the OWNER on 2026-12-28 ("Tak, rób etap 5, turnieje Sit & Go w 3D"). Deploy Previews only, like everything before stage 7.
-- [ ] Entry: a "3D" switch on the existing tournament card. It is the same remembered choice as in the table menu, so a tournament opens in the view that the player used last. While the player waits for the start, the files are downloaded. The waiting room stays in the normal view.
-- [ ] A seated player, also after going out, may use 3D at a tournament table of at most 6 seats. Somebody who only watches stays in the normal view.
-- [ ] Series colours: the seam gives the 3D table the theme of the series.
-- [ ] Blind levels, bubble, heads-up, time and places: the existing tournament bar, announcements and result dialog stay over the 3D picture. In 3D an announcement names the player instead of "#seat", because there are no seat numbers.
-- [ ] Eliminated players: the server keeps their seat with no chips until the end. The 3D feed treats them as gone when the next hand starts, so they get up and leave. The last one stays for the ceremony, and the player keeps their own place to watch from.
-- [ ] Ceremony: medals and prizes stand at the name plates (`data-seat-no`).
-- **Accept:** one full Stage tournament in 3D ends with the same places and blind levels as the normal view of a second player.
+- [x] Entry: a "3D" switch on the existing tournament card. It is the same remembered choice as in the table menu, so a tournament opens in the view that the player used last. While the player waits for the start, the files are downloaded. The waiting room stays in the normal view.
+- [x] A seated player, also after going out, may use 3D at a tournament table of at most 6 seats. Somebody who only watches stays in the normal view.
+- [x] Series colours: the seam gives the 3D table the theme of the series.
+- [x] Blind levels, bubble, heads-up, time and places: the existing tournament bar, announcements and result dialog stay over the 3D picture. In 3D an announcement names the player instead of "#seat", because there are no seat numbers.
+- [x] Eliminated players: the server keeps their seat with no chips until the end. The 3D feed treats them as gone when the next hand starts, so they get up and leave. The last one stays for the ceremony, and the player keeps their own place to watch from.
+- [x] Ceremony: medals and prizes stand at the name plates (`data-seat-no`).
+- **Accept (met on 2026-12-28):** one full Stage tournament in 3D ends with the same places and blind levels as the normal view of a second player.
+- **Built 2026-12-28:** `js/poker-sitgo.js` (switch, download while waiting, medals, names), `poker/table3d/loader.js` (one shared download, place of the tournament tools), the series theme in the seam, `src/live-feed.mjs` (busted players leave), seat numbers in `src/plates.js`. Tests: 40 whole tournaments through the feed, 3 through the scene queue, and the page tests.
+- **Independent review (Codex, page and scene apart):** the scene had no findings. The page had 3 in round 1, all fixed (two were about gifts of blocked players and also concern the normal view), and 2 in round 2: one fixed, one rejected, because the server never names the sender of a gift in a table view. Round 3 had no findings.
+- **Checked on the Deploy Preview on 2026-12-28** in two real Stage tournaments (entry 100 CH, 6 seats) with accounts A (3D) and B (normal view) at the same table. Both ended with the same levels, announcements, places and prizes in the two views, and the table opened in 3D by itself after the switch on the card. The plates equalled the server in all 268 and 126 comparisons, without an error or a jump. In the first one A came back to the table in 3D during level 1, after a mistake in the test script, and it reached level 3; in the second one A was in 3D from the first hand, and it ended in level 1. The check ran without drawing, because the test machine has no graphics card.
+- **Not seen on Stage:** a busted player getting up while the others play on, and staying to watch after going out, because both tournaments ended with one common all-in. The first is covered by the tests with whole tournaments and by pictures of a local tournament. Pace and heat on a real phone are still open.
 
 ### Stage 6 · Weight and heat (needed before any release)
 - [ ] Today the first download is 30.7 MB (about 20 MB compressed) with three opponents, your own body and the croupier; all files together 49 MB. Compress geometry and face shapes, share textures, a smaller reflection file, load the finest textures and further opponents last.
