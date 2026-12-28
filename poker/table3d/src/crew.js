@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Person, makeSkin } from './person.js';
+import { Person, makeSkin, findEyes } from './person.js';
 import { Hand } from './hand.js';
 import { dress, line, TINT } from './hair.js';
 import { Walker } from './legs.js';
@@ -73,7 +73,7 @@ export function* makePerson(scene, id, model, hands, x, z, yaw, party = false) {
   else {
     figure.add(skinned(geometry(data, about.meshes.body), makeSkin(model.body, [0.07, 0.06, 0.06], HEM[name] ?? null), bones, 'body'));
     yield;
-    const head = skinned(geometry(data, about.meshes.head, about.faces), makeSkin(model.head, [0.3, 0.22, 0.18], null), bones, 'head');
+    const face = geometry(data, about.meshes.head, about.faces), head = skinned(face, makeSkin(model.head, [0.3, 0.22, 0.18], null, findEyes(face, about.faces)), bones, 'head');
     figure.add(head);
     for (const o of figure.children) if (o.isMesh) lightShadow(o).receiveShadow = true;
     yield;

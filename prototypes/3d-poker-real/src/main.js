@@ -1,3 +1,4 @@
+import { air } from '../../../poker/table3d/src/mood.js';
 import { setBase } from '../../../poker/table3d/src/files.js';
 import { createStage } from '../../../poker/table3d/src/stage.js';
 import { ServerPace } from '../../../poker/table3d/src/pace.js';
@@ -151,7 +152,7 @@ addEventListener('resize', () => stage.resize());
 start().then((visits) => {
   const { director, chips, go } = stage;
   window.__real = {
-    run: stage.run, server, catchUp: stage.catchUp, themes: stage.themes, rooms: stage.rooms, style, shine: stage.shine, sound: stage.sound, focus: stage.focus, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true),
+    stage, air, run: stage.run, server, catchUp: stage.catchUp, themes: stage.themes, rooms: stage.rooms, style, shine: stage.shine, sound: stage.sound, focus: stage.focus, play: (e) => director.play(e), look: () => director.look(), dir: () => director, shot: (n) => go(n, true),
     camera: stage.camera, controls: stage.controls, people: stage.people, gifts: stage.gifts, renderer: stage.renderer, crowd: () => stage.crowd, foyer: () => stage.foyer
   };
   if (still) { if (query.get('gra')) startGame(visits); if (query.get('proba')) compare({ panel: document.getElementById('compare'), director, chips, go, tempo: () => {} }); return; }

@@ -15,6 +15,7 @@ import { Gifts } from './gifts.js';
 import { Themes, dyes, DYE } from './themes.js';
 import { Shine } from './shine.js';
 import { Rooms } from './rooms.js';
+import { air, lens } from './mood.js';
 import { asset } from './files.js';
 import { load, geometry, skeleton, skinned, surface, light } from './models.js';
 
@@ -99,6 +100,30 @@ scene.add(key, key.target);
 const rim = new THREE.DirectionalLight(new THREE.Color().setRGB(1, 0.62, 0.34), 1.5), front = new THREE.DirectionalLight(new THREE.Color().setRGB(0.86, 0.92, 1), 0.3);
 rim.position.set(0.4, 1.7, -2.2); front.position.set(-0.6, 1.1, 2.4);
 scene.add(rim, front);
+const glass = lens(scene);
+/** the lamps as they are in the panelled room, and as a hall with a light of its own wants them */
+const plainLight = { key: [...key.color.toArray(), key.intensity, key.position.y, key.position.z], front: [...front.color.toArray(), front.intensity, ...front.position.toArray()], rim: rim.position.toArray(), edge: air.edge.value.toArray() };
+let exposure = EXPOSURE;
+const seat = SHOTS.gracz;
+function lit(mood, mirror) {
+  const m = mood || plainLight, set = (l, c) => { l.color.setRGB(c[0], c[1], c[2]); l.intensity = c[3]; };
+  set(key, m.key); key.position.y = m.key[4]; key.position.z = m.key[5];
+  set(front, m.front); front.position.set(m.front[4], m.front[5], m.front[6]);
+  if (mood) { set(rim, m.rim); rim.position.set(m.rim[4], m.rim[5], m.rim[6]); } else rim.position.fromArray(plainLight.rim);
+  air.edge.value.setRGB(...m.edge);
+  air.below.value.set(mood ? m.below[0] : 1, mood ? m.below[1] : 0);
+  air.eyes.value = air.calm.value = mood ? 1 : 0;
+  if (within) within.emissive.setRGB(...(mood ? [2.6, 1.7, 0.95] : [0, 0, 0]));
+  glass.userData.set(...(mood ? m.vignette : [0, 0]));
+  scene.environment = mirror || study; scene.environmentIntensity = mood ? m.env : 1;
+  exposure = mood ? m.exposure : EXPOSURE;
+  renderer.toneMappingExposure = finish.uniforms.exposure.value = exposure * (shot === 'karty' ? 1.75 : 1);
+  key.shadow.needsUpdate = true;
+  SHOTS.gracz = mood ? { ...seat, ...m.seat } : seat; // closer to the people
+  if (shot === 'gracz' && !controls.free) go('gracz', true);
+}
+let within = null; // the inside of the lamps over the table
+let study = null; // what is mirrored in the panelled room
 let sinceShadow = 0;
 
 // ---- HD only: depth of field, film curve, grain ----
@@ -285,7 +310,7 @@ async function start(who, { next = null, look = null, breathe = null, party = fe
   ]);
   wanted();
   const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromEquirectangular(env).texture;
+  scene.environment = study = pmrem.fromEquirectangular(env).texture;
   pmrem.dispose();
   env.dispose();
   const mats = materials(cfg), table3d = Object.assign([], { room: [] });
@@ -297,6 +322,7 @@ async function start(who, { next = null, look = null, breathe = null, party = fe
     if (group === 'table') table3d.push(o);
     if (group === 'room' || o.userData.shade) table3d.room.push(o);
     if (kind === 'brass') brass = o;
+    if (kind === 'lampin') within = o.material;
     o.receiveShadow = true;
     o.castShadow = group === 'table' && kind !== 'felt';
   }
@@ -304,7 +330,7 @@ async function start(who, { next = null, look = null, breathe = null, party = fe
   scene.add(room);
   const glows = halos(scene, room);
   themes = new Themes(table3d);
-  rooms = new Rooms(scene, [...table3d.room, ...glows], brass, rim, (file) => new THREE.TextureLoader().loadAsync(asset(file)).then((t) => { t.colorSpace = THREE.SRGBColorSpace; return t; }));
+  rooms = new Rooms(scene, [...table3d.room, ...glows], brass, rim, (file) => new THREE.TextureLoader().loadAsync(asset(file)).then((t) => { t.colorSpace = THREE.SRGBColorSpace; return t; }), renderer, lit);
   if (look) { themes.use(look.table); await rooms.use(look.room); }
   wanted();
   shine = new Shine(scene);
@@ -438,7 +464,7 @@ function step(dt, skipped = false) {
     if (camera.fov !== move.vb) { camera.fov = move.va + (move.vb - move.va) * k; camera.updateProjectionMatrix(); }
     finish.uniforms.focus.value = move.fa + (move.fb - move.fa) * k;
     // the own cards are looked at with a longer exposure instead of a second lamp
-    renderer.toneMappingExposure += ((shot === 'karty' ? 1.75 : 1) * EXPOSURE - renderer.toneMappingExposure) * k;
+    renderer.toneMappingExposure += ((shot === 'karty' ? 1.75 : 1) * exposure - renderer.toneMappingExposure) * k;
     finish.uniforms.exposure.value = renderer.toneMappingExposure;
   }
   if (people) people.you.leaning(controls.lean);
@@ -539,7 +565,8 @@ function close() {
   sound.close();
   clearTweens();
   scene.traverse((q) => { if (q.isMesh) { q.geometry.dispose(); for (const m of [q.material].flat()) { for (const t of Object.values(m)) if (t?.isTexture) t.dispose(); m.dispose(); } } });
-  scene.environment?.dispose();
+  rooms?.bare();
+  study?.dispose();
   target.dispose();
   renderer.dispose();
   renderer.forceContextLoss();

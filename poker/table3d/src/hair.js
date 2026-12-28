@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { skinned } from './models.js';
+import { air } from './mood.js';
 
 /** colours at the root and at the end of the strands */
 export const TINT = { grandma: ['#77757a', '#bdbcc0'], student: ['#0b0908', '#2a201b'], marek: ['#231a14', '#6f5a48'], red: ['#4a2312', '#98532c'], young: ['#060607', '#25201f'], vegas: ['#100a0a', '#3d2723'], bruno: ['#51473f', '#b9b0a8'], nadia: ['#070607', '#241d1b'], wiera: ['#8d8476', '#e6dfd0'], omar: ['#0a0909', '#2a2422'], fur: ['#d6d1c9', '#f4f1ec', 0.12], santa: ['#b9b3a9', '#ebe6de', 0.16] };
@@ -38,11 +39,12 @@ function makeHair(name) {
   m.alphaToCoverage = true;
   m.userData.keep = true;
   m.onBeforeCompile = (s) => {
-    s.uniforms.rootTint = { value: new THREE.Color(TINT[name][0]) }; s.uniforms.endTint = { value: new THREE.Color(TINT[name][1]) }; s.uniforms.sheen = { value: TINT[name][2] ?? 0.75 };
+    s.uniforms.rootTint = { value: new THREE.Color(TINT[name][0]) }; s.uniforms.endTint = { value: new THREE.Color(TINT[name][1]) }; s.uniforms.sheen = { value: TINT[name][2] ?? 0.75 }; s.uniforms.airCalm = air.calm;
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 strand; attribute vec3 kind; varying vec3 vStrand; varying vec3 vKind;').replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n vStrand = normalMatrix * strand; vKind = kind;');
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 rootTint, endTint; uniform float sheen; varying vec3 vStrand; varying vec3 vKind; vec3 hairs = vec3( .45 );')
+      .replace('#include <common>', '#include <common>\nuniform vec3 rootTint, endTint; uniform float sheen, airCalm; varying vec3 vStrand; varying vec3 vKind; vec3 hairs = vec3( .45 );')
       .replace('#include <map_fragment>', `hairs = texture2D( map, vMapUv ).rgb;
+        { float away = airCalm * smoothstep( .3, 2., log2( max( length( dFdx( vMapUv * vec2( 1024., 512. ) ) ), length( dFdy( vMapUv * vec2( 1024., 512. ) ) ) ) + .001 ) ); hairs.r = mix( hairs.r, .45, away * .75 ); }
         float along = vKind.x, one = vKind.y, top = vKind.z, far_ = max( 0., log2( max( length( dFdx( vMapUv * vec2( 1024., 512. ) ) ), length( dFdy( vMapUv * vec2( 1024., 512. ) ) ) ) + .001 ) );
         diffuseColor.rgb = mix( rootTint, endTint, clamp( .25 + .35 * along + .75 * ( hairs.r - .45 ) + .14 * ( one - .5 ), 0., 1. ) ) * mix( .72, 1., smoothstep( 0., .35, along ) ) * mix( .72, 1.04, top );
         diffuseColor.a = hairs.g * ( 1. + .1 * far_ );`)
@@ -52,7 +54,7 @@ function makeHair(name) {
         .replace('vec3 specularBRDF = BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, material );', `vec3 T_ = normalize( vStrand ), H_ = normalize( directLight.direction + geometryViewDir );
           float a_ = dot( normalize( T_ + geometryNormal * ( .10 + .04 * ( vKind.y - .5 ) + .16 * ( hairs.r - .45 ) ) ), H_ ), b_ = dot( normalize( T_ - geometryNormal * ( .16 - .04 * ( vKind.y - .5 ) - .2 * ( hairs.r - .45 ) ) ), H_ );
           float open_ = smoothstep( -.1, .5, dotNL ) * mix( .25, 1., vKind.z ) * smoothstep( .0, .35, vKind.x ) * ( .6 + .8 * hairs.r );
-          vec3 specularBRDF = open_ * ( vec3( .022 ) * pow( max( 0., 1. - a_ * a_ ), 60. ) + material.diffuseColor * sheen * pow( max( 0., 1. - b_ * b_ ), 14. ) );`)
+          vec3 specularBRDF = open_ * ( vec3( .022 ) * ( 1. - .85 * airCalm ) * pow( max( 0., 1. - a_ * a_ ), 60. ) + material.diffuseColor * sheen * ( 1. - .3 * airCalm ) * pow( max( 0., 1. - b_ * b_ ), 14. ) );`)
         .replace('reflectedLight.directSpecular += irradiance *', 'reflectedLight.directSpecular += directLight.color *'));
   };
   m.customProgramCacheKey = () => 'hair';
@@ -111,9 +113,10 @@ export function dress(head, rows, name) {
   const skin = head.material, before = skin.onBeforeCompile;
   skin.onBeforeCompile = (s) => {
     before(s);
+    s.uniforms.airCalm = air.calm;
     s.uniforms.cushion = { value: new THREE.Color(TINT[name][0]).lerp(new THREE.Color(TINT[name][1]), 0.3).multiplyScalar(0.85) };
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float cover; varying float vCover;').replace('#include <begin_vertex>', '#include <begin_vertex>\n vCover = cover;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 cushion; varying float vCover;').replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = mix( diffuseColor.rgb, cushion, smoothstep( .35, .9, vCover ) );');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 cushion; uniform float airCalm; varying float vCover;').replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = mix( diffuseColor.rgb, cushion, smoothstep( .35, .9, vCover ) );').replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n { float dull = 1. - .95 * airCalm * smoothstep( .2, .7, vCover ); material.specularColor *= dull; material.specularColorBlended *= dull; material.specularF90 *= dull; }');
   };
   skin.customProgramCacheKey = () => 'dressed';
   head.skeleton.bones.find((b) => b.name === 'head').add(strips(rows, name, name === 'student' ? 3 : null));
