@@ -212,8 +212,8 @@
 @keyframes hud6CelebSpark { 0% { opacity: 0; transform: translate(0, 0) scale(.4); } 20% { opacity: .9; } 100% { opacity: 0; transform: translate(var(--x), var(--y)) scale(.3); } }
 @keyframes hud6CelebExit { from { opacity: .9; } to { opacity: 0; } }
 @media (max-width: 420px) { .hud6-self { gap: 6px; } }
-.hud6-ahead-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.hud6-ahead { pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 44px; min-height: 44px; padding: 0 10px; border-radius: 12px; border: 1.5px dashed rgba(242, 230, 212, .38); background: rgba(16, 11, 8, .35); color: #f2e6d4; font: 600 13px/1.1 system-ui, Roboto, Arial, sans-serif; cursor: pointer; font-variant-numeric: tabular-nums; }
+.hud6-ahead-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.hud6-ahead { pointer-events: auto; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 44px; min-height: 44px; padding: 0 4px; border-radius: 12px; border: 1.5px dashed rgba(242, 230, 212, .38); background: rgba(16, 11, 8, .35); color: #f2e6d4; font: 600 13px/1.1 system-ui, Roboto, Arial, sans-serif; cursor: pointer; font-variant-numeric: tabular-nums; }
 .hud6-ahead[aria-pressed="true"] { border-style: solid; border-color: #e0b374; background: rgba(120, 78, 28, .42); color: #ffe9c8; box-shadow: inset 0 0 0 1px rgba(224, 179, 116, .4); }
 .hud6-ahead__mark { display: none; font-size: 12px; font-weight: 800; color: #ffd9a0; }
 .hud6-ahead[aria-pressed="true"] .hud6-ahead__mark { display: inline; }

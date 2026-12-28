@@ -742,7 +742,8 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   const aheadFoldBtn = makeAheadBtn('fold', 'hud6-ahead--fold', 'Fold');
   const aheadCallBtn = makeAheadBtn('call', 'hud6-ahead--call', 'Check');
   const aheadAllInBtn = makeAheadBtn('allIn', 'hud6-ahead--allin', 'All in');
-  aheadRow.append(aheadFoldBtn, aheadCallBtn, aheadAllInBtn);
+  const aheadBetBtn = makeAheadBtn('bet', 'hud6-ahead--bet', 'Bet');
+  aheadRow.append(aheadFoldBtn, aheadCallBtn, aheadBetBtn, aheadAllInBtn);
 
   const actionsRow = el('div', 'duel-actions');
   const foldBtn = el('button', 'duel-btn duel-btn--fold', 'Fold');
@@ -1028,6 +1029,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   function renderAheadControls() {
     const showAhead = !state.selfSittingOut && !state.yourTurn && !state.ended && hasAheadLegal(state.ahead);
     aheadRow.hidden = !showAhead;
+    if (!state.yourTurn) syncSizing(showAhead && ahead.slot === 'bet');
     if (!showAhead) return;
     const l = state.ahead;
     const callAmt = Number(l?.call ?? 0);
@@ -1039,8 +1041,35 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     aheadCallBtn.disabled = !(callAmt > 0 || l?.canCheck);
     aheadCallBtn.setAttribute('aria-pressed', String(ahead.slot === 'call'));
 
+    const canBet = Boolean(l?.raiseKind && l.minRaise != null && l.maxRaise != null);
+    const betLabel = aheadBetBtn.querySelector('.hud6-ahead__label');
+    if (betLabel) betLabel.textContent = `${l?.raiseKind === 'RAISE' ? 'Raise' : 'Bet'}${canBet ? ` ${ahead.slot === 'bet' ? ahead.amount : l.minRaise}` : ''}`;
+    aheadBetBtn.disabled = !canBet;
+    aheadBetBtn.setAttribute('aria-pressed', String(ahead.slot === 'bet'));
+
     aheadAllInBtn.disabled = !(l?.raiseKind && l?.allIn != null);
     aheadAllInBtn.setAttribute('aria-pressed', String(ahead.slot === 'allIn'));
+  }
+
+  /** what the slider works on: the own turn, or the bet that is chosen ahead of it */
+  function sizingLegal() { return state.yourTurn ? state.legal : ahead.slot === 'bet' ? state.ahead : null; }
+
+  function syncSizing(open) {
+    const legal = sizingLegal(), on = open && !!legal?.raiseKind && legal.minRaise != null && legal.maxRaise != null;
+    if (!state.yourTurn) sizingRow.hidden = !on;
+    if (on) {
+      slider.min = String(legal.minRaise);
+      slider.max = String(legal.maxRaise);
+      slider.step = '1';
+      state.sliderAmount = clampInt((state.yourTurn ? state.sliderAmount : ahead.amount) || legal.minRaise, legal.minRaise, legal.maxRaise);
+      slider.value = String(state.sliderAmount);
+    } else {
+      slider.min = '0';
+      slider.max = '0';
+      slider.value = '0';
+    }
+    slider.disabled = !on;
+    [chipMin, chipHalf, chipPot, chipAllIn].forEach((b) => { b.disabled = !on; });
   }
 
   function syncNextButtonLabel() {
@@ -1124,7 +1153,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     const legal = state.legal;
 
     if (!active) state.sizing = false;
-    sizingRow.hidden = !active || !state.sizing;
+    if (state.yourTurn) sizingRow.hidden = !active || !state.sizing;
     actionsRow.hidden = state.selfSittingOut || !(state.yourTurn && !state.ended);
     renderAheadControls();
 
@@ -1151,29 +1180,17 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
     }
 
     const canRaise = active && !!legal?.raiseKind && legal.minRaise != null && legal.maxRaise != null;
-    if (canRaise) {
-      slider.min = String(legal.minRaise);
-      slider.max = String(legal.maxRaise);
-      slider.step = '1';
-      state.sliderAmount = clampInt(state.sliderAmount || legal.minRaise, legal.minRaise, legal.maxRaise);
-      slider.value = String(state.sliderAmount);
-    } else {
-      slider.min = '0';
-      slider.max = '0';
-      slider.value = '0';
-    }
-
-    slider.disabled = !canRaise;
+    if (state.yourTurn) syncSizing(canRaise);
     raiseBtn.disabled = !canRaise;
-    [chipMin, chipHalf, chipPot, chipAllIn].forEach((b) => { b.disabled = !canRaise; });
     syncRaiseLabel();
   }
 
   function setSliderAmount(val) {
-    const legal = state.legal;
+    const legal = sizingLegal();
     if (!legal || legal.minRaise == null || legal.maxRaise == null) return;
     state.sliderAmount = clampInt(val, legal.minRaise, legal.maxRaise);
     slider.value = String(state.sliderAmount);
+    if (!state.yourTurn) { ahead.resize(state.sliderAmount, legal); renderAheadControls(); }
     syncRaiseLabel();
   }
 
@@ -1314,7 +1331,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   function handleAheadClick(e) {
     const btn = e.target.closest('[data-slot]');
     if (!btn || btn.disabled || state.yourTurn || state.ended) return;
-    ahead.choose(btn.dataset.slot, state.ahead);
+    ahead.choose(btn.dataset.slot, state.ahead, state.ahead?.minRaise ?? null);
     renderAheadControls();
   }
 
@@ -1323,7 +1340,7 @@ export function createHud6(root, { lang, onAct, onNext, onPeek, onReact, onGift,
   }
 
   function computePreset(kind) {
-    const legal = state.legal;
+    const legal = sizingLegal();
     if (!legal || !legal.raiseKind) return 0;
     if (kind === 'min') return legal.minRaise;
     if (kind === 'allIn') return legal.maxRaise;

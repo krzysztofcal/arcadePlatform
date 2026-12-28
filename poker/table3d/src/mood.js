@@ -12,11 +12,11 @@ const FULL = { vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Positi
 const quad = (shader) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ ...FULL, ...shader })); m.frustumCulled = false; return m; };
 
 /**
- * The hall as a camera sees it that is focused on the people: soft, with round lights that bloom into the air.
+ * The hall a little out of focus behind the people, with lights that bloom into the air; everybody still sees where the table stands.
  * It is worked out once when the hall is loaded; afterwards the wall costs one look into a picture, as before.
  */
 export function soften(renderer, picture, mood) {
-  const w = 1280, h = 280, out = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, depthBuffer: false, wrapS: THREE.MirroredRepeatWrapping });
+  const w = 1600, h = 350, out = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, depthBuffer: false, wrapS: THREE.MirroredRepeatWrapping });
   const q = quad({
     uniforms: { wall: { value: picture }, blur: { value: mood.blur }, boost: { value: mood.boost }, glow: { value: mood.glow }, tint: { value: new THREE.Color().setRGB(...mood.tint) }, haze: { value: new THREE.Vector4(...mood.haze) }, vivid: { value: mood.vivid } },
     fragmentShader: `varying vec2 vUv; uniform sampler2D wall; uniform float blur, boost, glow, vivid; uniform vec3 tint; uniform vec4 haze;

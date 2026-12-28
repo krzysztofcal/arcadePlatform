@@ -10,7 +10,7 @@ export const ROOMS = [
   { id: 'crimson-velvet', pl: 'Salon karmazynowy', en: 'Crimson salon', dot: '#a32a41', floor: '#1e120c', ceiling: '#1c0d07', rim: [1, 0.5, 0.3, 1.7] },
   { id: 'emerald-palace', pl: 'Pałacowy ogród', en: 'Palace garden', dot: '#1d8a68', floor: '#141c16', ceiling: '#1b1f14', rim: [1, 0.86, 0.6, 1.9],
     mood: {
-      blur: 9, boost: 9, glow: 0.8, tint: [0.62, 0.62, 0.58], haze: [0.10, 0.12, 0.09, 0.5], vivid: 1.12, lamp: [22, 15, 9], window: [2.6, 2.8, 3, -3.2, 2.6, 2.6, 2.6], env: 0.42,
+      blur: 1.8, boost: 5, glow: 0.4, tint: [0.62, 0.62, 0.58], haze: [0.10, 0.12, 0.09, 0.25], vivid: 1.1, lamp: [22, 15, 9], window: [2.6, 2.8, 3, -3.2, 2.6, 2.6, 2.6], env: 0.42,
       key: [1, 0.81, 0.6, 13, 2.3, 0.35], rim: [0.78, 0.91, 1, 7, 1.4, 2.1, -2.1], front: [1, 0.87, 0.72, 2.2, -2.2, 1.7, 1.1], edge: [0.72, 0.84, 0.8], below: [0.32, 1], vignette: [0.5, 0.18], exposure: 1.36,
       seat: { from: [-0.01, 1.31, 0.86], to: [0.015, 1.03, -0.42], wide: 0.33 }
     } }

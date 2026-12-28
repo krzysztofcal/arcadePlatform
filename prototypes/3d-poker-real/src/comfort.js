@@ -197,7 +197,7 @@ export class Ahead {
     return this._amount;
   }
 
-  choose(slot, legal) {
+  choose(slot, legal, amount = null) {
     if (this._slot === slot) {
       this.clear();
       return false;
@@ -233,7 +233,23 @@ export class Ahead {
       this._amount = null;
       return true;
     }
+    if (slot === 'bet') {
+      if (!legal.raiseKind || !this._within(amount, legal)) return false;
+      this._slot = 'bet';
+      this._mode = legal.raiseKind;
+      this._amount = amount;
+      return true;
+    }
     return false;
+  }
+
+  _within(amount, legal) {
+    return Number.isFinite(amount) && legal.minRaise != null && legal.maxRaise != null && amount >= legal.minRaise && amount <= legal.maxRaise;
+  }
+
+  /** the slider moves while the bet is already chosen */
+  resize(amount, legal) {
+    if (this._slot === 'bet' && legal && this._within(amount, legal)) this._amount = amount;
   }
 
   sync(legal) {
@@ -251,6 +267,8 @@ export class Ahead {
       valid = Number(legal.call ?? 0) === this._amount && this._amount > 0;
     } else if (this._mode === 'ALL_IN') {
       valid = Boolean(legal.raiseKind && legal.allIn != null);
+    } else if (this._slot === 'bet') {
+      valid = legal.raiseKind === this._mode && this._within(this._amount, legal);
     }
     if (!valid) {
       this.clear();
@@ -291,6 +309,9 @@ export class Ahead {
         return { action: { type: legal.raiseKind, amount: legal.allIn }, cancelled: false };
       }
       return { action: null, cancelled: true };
+    }
+    if (mode === 'BET' || mode === 'RAISE') {
+      if (legal.raiseKind === mode && this._within(amount, legal)) return { action: { type: mode, amount }, cancelled: false };
     }
     return { action: null, cancelled: true };
   }
