@@ -514,7 +514,7 @@ test("stage 5: Sit & Go 3D switch visibility, shared choice, non-interfering cli
   h.api.applySummary({ enabled: true, serverTime: iso(now + 2000), next: bigOffer, events: [bigOffer], me: { balanceCh: 500 } }, "ws");
   assert.equal(toggle.hidden, true, "offer with > 6 seats must hide 3D switch");
 
-  // Waiting room preloads when registered & choice() === true, and aborts on pagehide/dispose
+  // Waiting room preloads when registered & choice() === true, and stops when the table opens
   const waitSummary = {
     enabled: true, serverTime: iso(now),
     me: { entryId: "e-w1", registeredSlotAt: iso(now + 60000), waiting: { seats: 6, startingStack: 1000, players: [{ seatNo: 1, mine: true }] } }
@@ -522,10 +522,10 @@ test("stage 5: Sit & Go 3D switch visibility, shared choice, non-interfering cli
   const hWait = makeSitGoDomHarness({ available3d: true, onFetch: () => reply(200, waitSummary) });
   hWait.storage.set("poker:table3d:view", "3d");
   hWait.api.clearSummary("A");
-  hWait.api.applySummary(waitSummary, "http");
   hWait.api.mountWaitingRoom(() => {}, () => {});
+  hWait.api.applySummary(waitSummary, "http");
   assert.equal(hWait.preloadCalls.length, 1, "waiting room starts preload when registered and 3D choice is on");
-  hWait.winListeners.pagehide.forEach((fn) => fn());
+  hWait.api.applySummary({ ...waitSummary, serverTime: iso(now + 1000), me: { activeTournament: { id: "t-1", tableId: "tbl-1" } } }, "http");
   assert.equal(hWait.preloadCalls[0].signal.aborted, true, "leaving waiting room aborts preload");
 });
 

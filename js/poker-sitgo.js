@@ -82,7 +82,7 @@
   }
   function createBgPreloader(isBusyFn){
     var ctrl = null;
-    var done = false;
+    var done = false; // loaded, or failed: the table loads its files itself in any case
     function abort(){
       if (ctrl){
         try { ctrl.abort(); } catch (_err){}
@@ -111,6 +111,7 @@
           }
         }, function(err){
           if (ctrl === nextCtrl){
+            done = true;
             ctrl = null;
             if (!(err && err.name === 'AbortError') && !(nextCtrl.signal && nextCtrl.signal.aborted)){
               klog('sitgo_3d_preload_error', { message: err && err.message ? String(err.message) : 'unknown' });
@@ -118,6 +119,7 @@
           }
         });
       } catch (err){
+        done = true;
         ctrl = null;
         klog('sitgo_3d_preload_error', { message: err && err.message ? String(err.message) : 'unknown' });
       }
@@ -584,7 +586,6 @@
       return false;
     }
     var preloader = createBgPreloader(options && options.isPreloadBusy);
-    if (typeof window.addEventListener === 'function') window.addEventListener('pagehide', preloader.abort);
     var cards = [];
     var cardOptions = Object.assign({}, options, { onView3dChange: function(){ render(); } });
     function render(){
@@ -649,7 +650,6 @@
       }
     }
     var unsubscribe = subscribe(render);
-    if (state.summary) render(state.summary);
     startTicker();
     render();
     function showCalendar(open){
@@ -659,7 +659,6 @@
     }
     return { render: render, showCalendar: showCalendar, destroy: function(){
       preloader.abort();
-      if (typeof window.removeEventListener === 'function') window.removeEventListener('pagehide', preloader.abort);
       unsubscribe();
       while (cards.length > 1) cards.pop().node.remove();
       root.removeEventListener('animationend', endReveal);
@@ -901,11 +900,9 @@
     var polling = false;
     var leaving = false;
     var waitPreloader = createBgPreloader();
-    if (typeof window.addEventListener === 'function') window.addEventListener('pagehide', waitPreloader.abort);
     function dispose(){
       state.waiting = null;
       waitPreloader.abort();
-      if (typeof window.removeEventListener === 'function') window.removeEventListener('pagehide', waitPreloader.abort);
       clearInterval(poll);
       unsubscribe();
       scene.removeChild(center);
@@ -916,7 +913,6 @@
     function leave(url){
       leaving = true;
       waitPreloader.abort();
-      if (typeof window.removeEventListener === 'function') window.removeEventListener('pagehide', waitPreloader.abort);
       window.location.replace(url);
     }
     function render(summary){
@@ -964,7 +960,6 @@
       }).finally(function(){ polling = false; });
     }
     var unsubscribe = subscribe(render);
-    if (state.summary) render(state.summary);
     startTicker();
     var poll = setInterval(refresh, 3000);
     refresh();
@@ -1126,7 +1121,7 @@
       table.prizesOpen = !table.prizesOpen;
       line.setAttribute('aria-expanded', table.prizesOpen ? 'true' : 'false');
       renderTable();
-      positionTools();
+      if (inView3d()) positionTools();
     });
     table.root = { host: host, bar: bar, line: line, prizes: prizes, banner: banner };
     subscribe(function(){ if (table.view) renderTable(); });
@@ -1183,8 +1178,7 @@
     var box = actions.getBoundingClientRect();
     var tools = rail.getBoundingClientRect();
     var ui = table.root;
-    var barRect = ui && ui.bar && !ui.bar.hidden && typeof ui.bar.getBoundingClientRect === 'function'
-      ? ui.bar.getBoundingClientRect() : null;
+    var barRect = is3d && ui && !ui.bar.hidden ? ui.bar.getBoundingClientRect() : null;
     var barOverlap = !!(barRect && barRect.width && barRect.height && barRect.right > tools.left - 4);
     var barFloor = barOverlap ? Math.ceil(barRect.bottom + 6) : 0;
     var minFreeTop = Math.max(110, barFloor);
