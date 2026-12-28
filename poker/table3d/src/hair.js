@@ -1,6 +1,6 @@
 import * as THREE from 'three';
+import { skinned } from './models.js';
 
-const POINTS = 7; // along one strip, as in recipe/hair/grow.mjs
 /** colours at the root and at the end of the strands */
 export const TINT = { grandma: ['#77757a', '#bdbcc0'], student: ['#0b0908', '#2a201b'], marek: ['#231a14', '#6f5a48'], red: ['#4a2312', '#98532c'], young: ['#060607', '#25201f'], vegas: ['#100a0a', '#3d2723'], bruno: ['#51473f', '#b9b0a8'], nadia: ['#070607', '#241d1b'], wiera: ['#8d8476', '#e6dfd0'], omar: ['#0a0909', '#2a2422'] };
 const PATTERN = [0, 1, 2]; // dense, looser, single hairs
@@ -59,49 +59,19 @@ function makeHair(name) {
   return m;
 }
 
-/** takes away loose crumbs around the collar and closes holes in the clothes with a lining (`recipe/hair/mend.mjs`) */
-export function mend(head, body, file, makeSkin) {
-  const data = new DataView(file), [offHead, offBody, count, faces, own] = [0, 4, 8, 12, 16].map((a) => data.getUint32(a, true));
-  let o = 20;
-  for (const [mesh, n] of [[head, offHead], [body, offBody]]) {
-    const gone = new Set(); for (let i = 0; i < n; i += 1) { gone.add(data.getUint32(o, true)); o += 4; }
-    const g = mesh.geometry = mesh.geometry.clone(); if (n) g.setIndex([...g.index.array].filter((_, i) => !gone.has(Math.floor(i / 3))));
-  }
-  if (!faces) return null;
-  const from = body.geometry.attributes, place = new Float32Array(count * 3), color = new Float32Array(count * 3), joint = new Uint16Array(count * 4), weight = new Float32Array(count * 4), c = new THREE.Color(), top = body.skeleton.bones.findIndex((b) => b.name === 'head');
-  for (let i = 0; i < count; i += 1) {
-    const near = data.getUint32(o, true);
-    for (let k = 0; k < 3; k += 1) place[i * 3 + k] = from.position.getComponent(near, k) + data.getInt16(o + 4 + k * 2, true) / 100000;
-    c.setRGB(...[10, 11, 12].map((k) => data.getUint8(o + k) / 255), THREE.SRGBColorSpace).toArray(color, i * 3);
-    for (let k = 0; k < 4; k += 1) { joint[i * 4 + k] = from.skinIndex.getComponent(near, k); weight[i * 4 + k] = from.skinWeight.getComponent(near, k); }
-    const k = data.getUint8(o + 13) / 255; if (k) { for (let q = 0; q < 3; q += 1) weight[i * 4 + q] *= 1 - k; joint[i * 4 + 3] = top; weight[i * 4 + 3] = k; const sum = weight[i * 4] + weight[i * 4 + 1] + weight[i * 4 + 2]; for (let q = 0; q < 3 && sum; q += 1) weight[i * 4 + q] *= (1 - k) / sum; }
-    o += 14;
-  }
-  const g = new THREE.BufferGeometry(), index = []; for (let i = 0; i < faces; i += 1) { index.push(data.getUint16(o, true)); o += 2; }
-  for (const [n, a, w] of [['position', place, 3], ['color', color, 3], ['skinIndex', joint, 4], ['skinWeight', weight, 4]]) g.setAttribute(n, new THREE.BufferAttribute(a, w));
-  g.setIndex(index); g.computeVertexNormals();
-  const plain = (wrap, roughness, key) => Object.assign(makeSkin({ map: null, normalMap: null, normalScale: new THREE.Vector2(1, 1), roughnessMap: null }, wrap), { vertexColors: true, side: THREE.DoubleSide, roughness, customProgramCacheKey: () => key });
-  g.addGroup(0, faces - own, 0); g.addGroup(faces - own, own, 1);
-  const mesh = new THREE.SkinnedMesh(g, [plain([0.07, 0.06, 0.06], 0.9, 'lining'), plain([0.3, 0.22, 0.18], 0.6, 'neck')]); mesh.name = 'lining'; mesh.receiveShadow = true;
-  mesh.position.copy(body.position); mesh.quaternion.copy(body.quaternion); mesh.scale.copy(body.scale);
-  body.parent.add(mesh); mesh.bind(body.skeleton, body.bindMatrix);
-  return mesh;
+/** the lining that closes holes in the clothes (`recipe/hair/mend.mjs`): cloth and neck */
+export function line(parts, bones, makeSkin) {
+  return parts.map(([g, wrap, roughness, key]) => {
+    const m = Object.assign(makeSkin({ map: null, normalMap: null, normalScale: new THREE.Vector2(1, 1), roughnessMap: null }, wrap), { vertexColors: true, side: THREE.DoubleSide, roughness, customProgramCacheKey: () => key });
+    const mesh = skinned(g, m, bones, 'lining');
+    mesh.receiveShadow = true;
+    return mesh;
+  });
 }
 
 /** puts the grown hair (`recipe/hair/grow.mjs`) on a head and turns the scanned lump below it into a calm, dark cushion */
-export function dress(head, file, name) {
-  const data = new DataView(file), n = data.getUint32(0, true), count = data.getUint32(4, true), g = head.geometry = head.geometry.clone(), from = g.attributes.position, pos = new THREE.BufferAttribute(new Float32Array(from.count * 3), 3), nor = g.attributes.normal, cover = new Float32Array(n), v = new THREE.Vector3(), w = new THREE.Vector3();
-  if (n !== pos.count) return;
-  // the file stores places in a fixed range; a point moved past its end would come back on the other side, so they become plain numbers first
-  for (let i = 0; i < n; i += 1) pos.setXYZ(i, from.getX(i), from.getY(i), from.getZ(i));
-  for (let i = 0; i < n; i += 1) {
-    cover[i] = data.getUint8(8 + i) / 255;
-    const k = data.getInt8(8 + n + i) / 10000;
-    if (k) pos.setXYZ(i, ...v.fromBufferAttribute(pos, i).addScaledVector(w.fromBufferAttribute(nor, i), k).toArray());
-  }
-  g.attributes.position = pos;
-  g.setAttribute('cover', new THREE.BufferAttribute(cover, 1));
-  const skin = head.material, before = skin.onBeforeCompile;
+export function dress(head, rows, name) {
+  const { count, points } = rows, skin = head.material, before = skin.onBeforeCompile;
   skin.onBeforeCompile = (s) => {
     before(s);
     s.uniforms.cushion = { value: new THREE.Color(TINT[name][0]).lerp(new THREE.Color(TINT[name][1]), 0.3).multiplyScalar(0.85) };
@@ -109,22 +79,21 @@ export function dress(head, file, name) {
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 cushion; varying float vCover;').replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = mix( diffuseColor.rgb, cushion, smoothstep( .35, .9, vCover ) );');
   };
   skin.customProgramCacheKey = () => 'dressed';
-  const place = new Float32Array(count * POINTS * 6), normal = new Float32Array(place.length), strand = new Float32Array(place.length), kind = new Float32Array(place.length), uv = new Float32Array(count * POINTS * 4), index = new Uint32Array(count * (POINTS - 1) * 6);
-  let o = 8 + n * 2, q = 0;
+  const n = count * points, place = new Float32Array(n * 6), normal = new Float32Array(n * 6), strand = new Float32Array(n * 6), kind = new Float32Array(n * 6), uv = new Float32Array(n * 4), index = n * 2 > 65535 ? new Uint32Array(count * (points - 1) * 6) : new Uint16Array(count * (points - 1) * 6);
+  const { place: P, normal: N, side: S } = rows;
+  let q = 0;
   for (let k = 0; k < count; k += 1) {
-    const p = [], nn = [], side = [], from = o; o += POINTS * 12;
-    const wide = data.getUint8(o) / 10000, r = data.getUint8(o + 1) / 255, level = data.getUint8(o + 2); o += 4;
-    for (let i = 0; i < POINTS; i += 1) { const a = from + i * 12, i8 = (b) => data.getInt8(a + b) / 127; p.push([0, 2, 4].map((b) => data.getInt16(a + b, true) / 100000)); nn.push([6, 7, 8].map(i8)); side.push([9, 10, 11].map(i8)); }
+    const wide = rows.wide[k] / 10000, r = rows.tone[k] / 255, level = rows.level[k], from = k * points;
     const column = name === 'student' ? 3 : PATTERN[level], flip = r * 97 % 1 < 0.5;
-    for (let i = 0; i < POINTS; i += 1) {
-      const t = i / (POINTS - 1), a = p[Math.max(0, i - 1)], b = p[Math.min(POINTS - 1, i + 1)], half = wide * 0.5 * (1 - 0.25 * t * t);
+    for (let i = 0; i < points; i += 1) {
+      const t = i / (points - 1), p = (from + i) * 3, a = (from + Math.max(0, i - 1)) * 3, b = (from + Math.min(points - 1, i + 1)) * 3, half = wide * 0.5 * (1 - 0.25 * t * t);
       for (const s of [-1, 1]) {
-        const at = (k * POINTS + i) * 2 + (s > 0 ? 1 : 0);
-        for (let c = 0; c < 3; c += 1) { place[at * 3 + c] = p[i][c] + side[i][c] * half * s - nn[i][c] * 0.0006; normal[at * 3 + c] = nn[i][c] + side[i][c] * 0.18 * s; strand[at * 3 + c] = b[c] - a[c]; }
+        const at = (from + i) * 2 + (s > 0 ? 1 : 0);
+        for (let c = 0; c < 3; c += 1) { place[at * 3 + c] = P[p + c] + S[p + c] * half * s - N[p + c] * 0.0006; normal[at * 3 + c] = N[p + c] + S[p + c] * 0.18 * s; strand[at * 3 + c] = P[b + c] - P[a + c]; }
         kind[at * 3] = t; kind[at * 3 + 1] = r; kind[at * 3 + 2] = [0.1, 0.75, 1][level];
         uv[at * 2] = (column + (((s > 0) !== flip) ? 0.98 : 0.02)) / 4; uv[at * 2 + 1] = t;
       }
-      if (i) { const a0 = (k * POINTS + i) * 2; index.set([a0 - 2, a0 - 1, a0, a0 - 1, a0 + 1, a0], q); q += 6; }
+      if (i) { const a0 = (from + i) * 2; index.set([a0 - 2, a0 - 1, a0, a0 - 1, a0 + 1, a0], q); q += 6; }
     }
   }
   const h = new THREE.BufferGeometry();

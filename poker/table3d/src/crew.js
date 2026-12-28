@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { Person, makeSkin } from './person.js';
 import { Hand } from './hand.js';
-import { dress, mend, TINT } from './hair.js';
+import { dress, line, TINT } from './hair.js';
 import { Walker } from './legs.js';
-import { asset } from './files.js';
+import { strands } from './unpack.js';
+import { load, geometry, skeleton, skinned, surface } from './models.js';
 
 /** Everybody at the table: id in the game, model, place of the chair (x, z) and turn. Seats go clockwise from your left. */
 export const CREW = [
@@ -20,74 +20,6 @@ const HEM = { young: -0.4 }; // lower edge of the jacket in the scan, where the 
 const HANDS = { grandma: ['h_old', [1, 0.96, 0.93], [0x12402a, 0.8, false]], student: ['h_dark', [1, 1, 1], [0xb5832f, 0.85, true, 1.08, 1.12]], marek: ['h_man', [1, 0.95, 0.92], [0x2b2c36, 0.95, true]], red: ['h_lady', [1, 0.97, 0.96], [0x1d1a18, 0.5, false]], young: ['h_man', [1.06, 0.98, 0.92], [0x8ea3b8, 0.9, false]], vegas: ['h_lady', [1, 0.93, 0.86], [0x5b2470, 0.42, false, 0.98]],
   bruno: ['h_man', [1, 0.94, 0.9], [0x5a1a22, 0.95, true, 1.04]], nadia: ['h_lady', [0.86, 0.72, 0.6], [0x0f4f57, 0.45, false]], wiera: ['h_lady', [1, 0.94, 0.92], [0x1f2f85, 0.85, false]], omar: ['h_man', [0.95, 0.85, 0.77], [0x363f28, 0.88, false]] };
 export const HAND_FILES = ['h_man', 'h_lady', 'h_old', 'h_dark'];
-/** your own camera sits where your neck would be, so the neck is left out */
-function withoutNeck(mesh) {
-  const g = mesh.geometry = mesh.geometry.clone(), k = mesh.skeleton.bones.findIndex((b) => b.name === 'head'), si = g.attributes.skinIndex, sw = g.attributes.skinWeight, idx = [...g.index.array], out = [];
-  const tied = (i) => { let w = 0; for (let c = 0; c < 4; c += 1) if (si.getComponent(i, c) === k) w += sw.getComponent(i, c); return w > 0.12; };
-  for (let i = 0; i < idx.length; i += 3) if (!tied(idx[i]) && !tied(idx[i + 1]) && !tied(idx[i + 2])) out.push(idx[i], idx[i + 1], idx[i + 2]);
-  g.setIndex(out);
-}
-/** the end of the forearm or sleeve is brought onto the axis of the hand and made slim enough for the cuff; `half` is its new half width */
-function fineWrists(mesh, half, wide, long = 0.13) {
-  const g = mesh.geometry, bones = mesh.skeleton.bones.map((b) => b.name), si = g.attributes.skinIndex = g.attributes.skinIndex.clone(), sw = g.attributes.skinWeight, pos = g.attributes.position = g.attributes.position.clone(), v = new THREE.Vector3();
-  for (const s of ['L', 'R']) {
-    const inv = mesh.skeleton.boneInverses[bones.indexOf('hand' + s)], back = inv.clone().invert(), mine = [], loose = bones.indexOf('hand' + s), arm = bones.indexOf('lower' + s);
-    const axis = v.setFromMatrixPosition(mesh.skeleton.boneInverses[bones.indexOf('lower' + s)].clone().invert()).applyMatrix4(inv).clone().normalize();
-    for (let i = 0; i < pos.count; i += 1) {
-      let w = 0;
-      for (let k = 0; k < 4; k += 1) if (si.getComponent(i, k) === loose || si.getComponent(i, k) === arm) w += sw.getComponent(i, k);
-      const p = v.fromBufferAttribute(pos, i).applyMatrix4(inv).clone(), d = p.dot(axis);
-      const near = p.lengthSq() - d * d < wide * wide; // stray points elsewhere on the body stay as they are
-      if (w > 0.5 && near && d > 0 && d < 0.06) for (let k = 0; k < 4; k += 1) if (si.getComponent(i, k) === loose) si.setComponent(i, k, arm); // the stump follows the forearm alone
-      if (w > 0.5 && near && d > -0.03 && d < long) mine.push([i, p.addScaledVector(axis, -d), d]);
-    }
-    const box = new THREE.Box3();
-    for (const [, p, d] of mine) if (d > 0.034 && d < 0.055) box.expandByPoint(p);
-    const mid = box.getCenter(new THREE.Vector3());
-    mid.addScaledVector(axis, -mid.dot(axis));
-    const size = box.getSize(new THREE.Vector3()), slim = Math.min(1, (2 * half) / Math.max(size.x, size.z));
-    for (const [i, p, d] of mine) {
-      const x = Math.min(1, Math.max(0, 1 - d / long)), k = x * x * (3 - 2 * x);
-      p.addScaledVector(mid, -k).multiplyScalar(1 - (1 - slim) * k);
-      const most = half * 1.05 + Math.max(0, d - 0.042) * 1.2; // the root of a thumb stays inside the cuff
-      if (d < 0.07 && p.length() > most) p.setLength(most);
-      p.addScaledVector(axis, d).applyMatrix4(back);
-      pos.setXYZ(i, p.x, p.y, p.z);
-    }
-  }
-}
-/** cuts the body's own hands off with a clean edge at the wrist, `end` metres along the hand */
-function withoutHands(mesh, end) {
-  const g = mesh.geometry, bones = mesh.skeleton.bones.map((b) => b.name), names = Object.keys(g.attributes), sizes = names.map((n) => g.attributes[n].itemSize), idx = g.index.array;
-  const out = names.map(() => []), v = new THREE.Vector3(), si = g.attributes.skinIndex, sw = g.attributes.skinWeight, keep = new Float32Array(si.count).fill(1), index = [];
-  const sides = ['L', 'R'].map((s) => ({ back: mesh.skeleton.boneInverses[bones.indexOf('hand' + s)], arm: bones.map((n) => new RegExp('^(lower|hand|thumb.|f..)' + s + '$').test(n)), finger: bones.map((n) => new RegExp('^(thumb.|f..)' + s + '$').test(n)) }));
-  for (let i = 0; i < si.count; i += 1) {
-    names.forEach((n, k) => { for (let c = 0; c < sizes[k]; c += 1) out[k].push(g.attributes[n].getComponent(i, c)); });
-    for (const s of sides) {
-      let w = 0, fingers = 0;
-      for (let k = 0; k < 4; k += 1) { const n = si.getComponent(i, k), x = sw.getComponent(i, k); if (s.arm[n]) w += x; if (s.finger[n]) fingers += x; }
-      if (w > 0.5) keep[i] = end - v.fromBufferAttribute(g.attributes.position, i).applyMatrix4(s.back).y;
-      if (fingers > 0.2) keep[i] = Math.min(keep[i], -0.004); // also a thumb that points backwards
-    }
-  }
-  const made = new Map();
-  const between = (a, b) => {
-    const key = a < b ? a * 1e6 + b : b * 1e6 + a;
-    if (made.has(key)) return made.get(key);
-    const t = keep[a] / (keep[a] - keep[b]), id = out[0].length / sizes[0];
-    names.forEach((n, k) => { for (let c = 0; c < sizes[k]; c += 1) { const x = out[k][a * sizes[k] + c]; out[k].push(/^skin/.test(n) ? x : x + (out[k][b * sizes[k] + c] - x) * t); } });
-    made.set(key, id);
-    return id;
-  };
-  for (let i = 0; i < idx.length; i += 3) {
-    const t = [idx[i], idx[i + 1], idx[i + 2]], poly = [];
-    t.forEach((a, k) => { const b = t[(k + 1) % 3]; if (keep[a] > 0) poly.push(a); if (keep[a] > 0 !== keep[b] > 0) poly.push(keep[a] > 0 ? between(a, b) : between(b, a)); });
-    for (let k = 2; k < poly.length; k += 1) index.push(poly[0], poly[k - 1], poly[k]);
-  }
-  mesh.geometry = new THREE.BufferGeometry();
-  names.forEach((n, k) => mesh.geometry.setAttribute(n, new THREE.BufferAttribute(n === 'skinIndex' ? new Uint16Array(out[k]) : new Float32Array(out[k]), sizes[k])));
-  mesh.geometry.setIndex(index);
-}
 /** the cuff of a sleeve lies along the forearm; sleeve and hand meet inside it */
 function cuff([colour, roughness, ribs, size = 1, long = 1]) {
   const g = new THREE.LatheGeometry([[0.024, -0.058], [0.0305, -0.06], [0.0318, -0.056], [0.0308, -0.03], [0.0298, -0.012], [0.0288, -0.0085], [0.0265, -0.009], [0.0255, -0.016]].map(([x, y]) => new THREE.Vector2(x, y)), 60), q = g.attributes.position;
@@ -124,36 +56,34 @@ const DEALER_HANDS = (hand) => {
   return home;
 };
 
-/** the files of one person; `gltf` is the loader. Somebody without a tint has no hair to grow. */
-export async function loadPerson(gltf, name) {
-  const file = (k) => fetch(asset('crew/' + name + '_' + k + '.bin')).then((r) => { if (!r.ok) throw new Error('No ' + k + ' for ' + name); return r.arrayBuffer(); });
-  const [m, hair, mend] = await Promise.all([gltf.loadAsync(asset('crew/' + name + '.gltf')), TINT[name] ? file('hair') : null, file('mend')]);
-  return Object.assign(m, { name, hair, mend });
+/** the files of one person; 'own' is your own body: Marek without head, neck and hands */
+export async function loadPerson(name, manager) {
+  const wears = name === 'own' ? 'marek' : name, [m, body, head] = await Promise.all([load('crew/' + name + '.p3d', manager), surface('crew/' + wears + '_body', manager), name === 'own' ? null : surface('crew/' + name + '_head', manager)]);
+  return Object.assign(m, { name, body, head });
 }
 
 /** makes a person out of a model, in steps: a newcomer is made during the game, one step per picture */
-export function* makePerson(scene, id, model, hands, x, z, yaw, mine) {
-  const name = mine ? 'marek' : model.name, root = mine ? clone(model.scene) : proportions(model.scene, model.name), place = new THREE.Group();
-  const meshes = [];
-  root.traverse((o) => { if (o.isMesh) meshes.push(o); }); // first the list: hair is added on the way
-  const pictures = new Set(meshes.flatMap((o) => [o.material.map, o.material.normalMap, o.material.roughnessMap]).filter(Boolean));
-  if (!mine && model.mend) mend(meshes.find((o) => o.morphTargetInfluences), meshes.find((o) => !o.morphTargetInfluences), model.mend, makeSkin);
+export function* makePerson(scene, id, model, hands, x, z, yaw) {
+  const mine = model.name === 'own', name = mine ? 'marek' : model.name, { about, data } = model, { root: figure, skeleton: bones } = skeleton(about.bones), place = new THREE.Group();
+  const pictures = new Set([model.body, model.head].filter(Boolean).flatMap((p) => [p.map, p.normalMap, p.roughnessMap]));
+  for (const p of [model.body, model.head]) if (p) for (const t of [p.map, p.normalMap]) t.anisotropy = mine ? 1 : 8;
   yield;
-  for (const o of meshes) {
-    const head = Boolean(o.morphTargetInfluences);
-    if (!head) fineWrists(o, name === 'vegas' ? 0.0215 : 0.0255, name === 'vegas' ? 0.05 : 0.08);
+  if (mine) figure.add(skinned(geometry(data, about.meshes.body), new THREE.MeshStandardMaterial({ ...model.body, side: THREE.DoubleSide, metalness: 0 }), bones, 'body'));
+  else {
+    figure.add(skinned(geometry(data, about.meshes.body), makeSkin(model.body, [0.07, 0.06, 0.06], HEM[name] ?? null), bones, 'body'));
     yield;
-    if (!head) withoutHands(o, -0.022);
-    if (mine) { if (head) o.visible = false; else withoutNeck(o); continue; }
-    o.castShadow = o.receiveShadow = true;
-    for (const t of [o.material.map, o.material.normalMap]) if (t) t.anisotropy = 8;
-    o.material = makeSkin(o.material, head ? [0.3, 0.22, 0.18] : [0.07, 0.06, 0.06], head ? null : HEM[name] ?? null);
-    if (head && model.hair) dress(o, model.hair, name);
+    const head = skinned(geometry(data, about.meshes.head, about.faces), makeSkin(model.head, [0.3, 0.22, 0.18], null), bones, 'head');
+    figure.add(head);
+    for (const o of figure.children) if (o.isMesh) o.castShadow = o.receiveShadow = true;
     yield;
+    if (about.hair) { dress(head, strands(data, about.hair), name); yield; }
+    if (about.lining) figure.add(...line(about.lining.map((m, i) => [geometry(data, m), ...[[[0.07, 0.06, 0.06], 0.9, 'lining'], [[0.3, 0.22, 0.18], 0.6, 'neck']][i]]).filter(([g]) => g.index.count), bones, makeSkin));
   }
-  const person = new Person(root, model.animations, id === 'dealer' ? { home: DEALER_HANDS } : { lap: true });
+  const root = mine ? figure : proportions(figure, name);
   yield;
-  if (!mine && FIT[model.name]) person.bones.head.scale.setScalar(FIT[model.name][1]); // after the first pose, which resets it
+  const person = new Person(root, id === 'dealer' ? { home: DEALER_HANDS } : { lap: true });
+  yield;
+  if (!mine && FIT[name]) person.bones.head.scale.setScalar(FIT[name][1]); // after the first pose, which resets it
   const [file, tint, sleeve] = HANDS[name];
   person.giveHands(...['L', 'R'].map((s) => {
     const h = new Hand(hands[file], s, tint);
@@ -193,7 +123,7 @@ export function forget(person, kept = new Set()) {
 
 /** seats all models; your own body is one of the models without a head. `who`: chair -> model, a chair without a name stays empty. `breathe`: a pause between the steps, so that a page that is in use does not stop */
 export async function seatEverybody(scene, models, hands, who, breathe = null) {
-  const people = { you: await inSteps(makePerson(scene, 'you', models.marek, hands, 0, 1.0, Math.PI, true), breathe) };
+  const people = { you: await inSteps(makePerson(scene, 'you', models.own, hands, 0, 1.0, Math.PI), breathe) };
   for (const [id, , x, z, yaw] of CREW) if (who[id]) people[id] = await inSteps(makePerson(scene, id, models[who[id]], hands, x, z, yaw), breathe);
   people.dealer.lean = 0.03;
   Object.assign(people.dealer.body, { bend: 0.7, turn: 1.3, most: 0.42, back: 0.5 }); // she reaches by turning a shoulder forward, not by lying down on the table

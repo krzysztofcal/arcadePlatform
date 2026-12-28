@@ -1,7 +1,8 @@
-import { asset } from './files.js';
+import { load } from './models.js';
 
 /** Table sounds: the poker cues of the real game plus small generated ones, all placed in a quiet room. */
-const FILES = ['card_board_1', 'card_board_2', 'card_deal_1', 'card_deal_2', 'card_fold', 'card_shuffle', 'chips_allin', 'chips_bet_1', 'chips_bet_2', 'chips_payout', 'chips_pot_1', 'chips_pot_2', 'chips_win', 'dealer_flop', 'dealer_turn', 'dealer_river', 'dealer_all_in', 'dealer_winner', 'dealer_next_hand', 'dealer_welcome'];
+export const FILES = ['card_board_1', 'card_board_2', 'card_deal_1', 'card_deal_2', 'card_fold', 'card_shuffle', 'chips_allin', 'chips_bet_1', 'chips_bet_2', 'chips_payout', 'chips_pot_1', 'chips_pot_2', 'chips_win', 'dealer_flop', 'dealer_turn', 'dealer_river', 'dealer_all_in', 'dealer_winner', 'dealer_next_hand', 'dealer_welcome'];
+export const STEP = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767];
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
 
 export class Sound {
@@ -32,7 +33,28 @@ export class Sound {
     window.addEventListener('blur', this.away);
     window.addEventListener('focus', this.back);
     await c.resume();
-    await Promise.all(FILES.map(async (f) => { try { this.buffers[f] = await c.decodeAudioData(await (await fetch(asset('snd/' + f + '.wav'))).arrayBuffer()); } catch (_err) { /* the game goes on without this cue */ } }));
+    try { await this.unpack(await load('snd/sounds.p3d')); } catch { /* the game goes on without these cues */ }
+  }
+
+  /** four bits per sample (IMA ADPCM), see pack/pictures.js */
+  async unpack({ about, data }) {
+    for (const [name, [rate, n, at]] of Object.entries(about)) {
+      if (!this.ctx) return;
+      const b = this.ctx.createBuffer(1, n, rate), out = b.getChannelData(0);
+      let value = 0, k = 0;
+      for (let i = 0; i < n; i += 1) {
+        const code = (data[at + (i >> 1)] >> (i & 1 ? 4 : 0)) & 15, step = STEP[k];
+        let add = step >> 3;
+        if (code & 4) add += step;
+        if (code & 2) add += step >> 1;
+        if (code & 1) add += step >> 2;
+        value = Math.min(32767, Math.max(-32768, value + (code & 8 ? -add : add)));
+        k = Math.min(88, Math.max(0, k + (code & 4 ? ((code & 3) + 1) * 2 : -1)));
+        out[i] = value / 32768;
+      }
+      this.buffers[name] = b;
+      await null;
+    }
   }
 
   close() { if (!this.ctx) return; window.removeEventListener('blur', this.away); window.removeEventListener('focus', this.back); this.ctx.close(); this.ctx = null; }

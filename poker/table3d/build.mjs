@@ -16,18 +16,17 @@ await build({
   banner: { js: '/*! three.js 0.188.0, MIT License, Copyright (c) 2010-2026 three.js authors */' }
 });
 
-const ALWAYS = new Set(['marek', 'vegas']); // your own body and the croupier
 const LATER = /^assets\/(gifts\/(?!cake)|rooms\/)|LICEN[CS]E|\.(md|txt)$/i; // loaded when needed
 const core = [], crew = {};
 for (const e of (await readdir(join(here, 'assets'), { recursive: true, withFileTypes: true })).filter((f) => f.isFile())) {
   const file = join(e.parentPath, e.name), path = relative(here, file).split('\\').join('/'), item = { path, bytes: (await stat(file)).size };
   const name = path.match(/^assets\/crew\/([a-z]+)[._]/)?.[1];
-  if (name) crew[name] ||= [];
-  if (name && !ALWAYS.has(name)) crew[name].push(item);
+  // your own body wears the clothes of Marek; Marek himself only sits in the prototype
+  if (name === 'marek') { if (path.includes('marek_body')) core.push(item); }
+  else if (name && name !== 'own' && name !== 'vegas') (crew[name] ||= []).push(item);
   else if (!LATER.test(path)) core.push(item);
 }
 for (const path of ['scene.js', 'table3d.css']) core.unshift({ path, bytes: (await stat(join(here, path))).size });
-delete crew.vegas;
 const sorted = (list) => list.sort((a, b) => a.path.localeCompare(b.path));
 const out = { core: sorted(core), crew: Object.fromEntries(Object.keys(crew).sort().map((n) => [n, sorted(crew[n])])) };
 await writeFile(join(here, 'files.json'), JSON.stringify(out) + '\n');

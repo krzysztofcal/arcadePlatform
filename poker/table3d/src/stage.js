@@ -1,6 +1,4 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { cardMaterials, Chips } from './props.js';
 import { Director } from './director.js';
@@ -18,6 +16,7 @@ import { Themes, dyes, DYE } from './themes.js';
 import { Shine } from './shine.js';
 import { Rooms } from './rooms.js';
 import { asset } from './files.js';
+import { load, geometry, skeleton, skinned, surface, light } from './models.js';
 
 // position, target, field of view (landscape), wide field of view limit (portrait)
 const SHOTS = {
@@ -252,45 +251,56 @@ let foyer = null; // loads whoever comes next and forgets those who have left
 let stopped = false;
 /** closed while files were on their way: nothing may be built any more */
 const wanted = () => { if (stopped) throw new Error('The table was closed'); };
+/** the hall with the table: one mesh per material and group (lamp, room, table) */
+async function loadRoom() {
+  const { about, data } = await load('room.p3d', manager), all = new THREE.Group();
+  for (const p of about.parts) {
+    const o = new THREE.Mesh(geometry(data, p.m));
+    o.name = p.group; o.userData = { group: p.group, kind: p.kind };
+    o.position.fromArray(p.at); o.scale.setScalar(p.size);
+    all.add(o);
+  }
+  return all;
+}
+async function loadCake() {
+  const [{ about, data }, s] = await Promise.all([load('gifts/cake.p3d', manager), surface('gifts/cake', manager, ['_diff', '_nor', '_arm'])]), all = new THREE.Group();
+  all.add(new THREE.Mesh(geometry(data, about.m), new THREE.MeshStandardMaterial({ ...s, side: THREE.DoubleSide, metalnessMap: s.roughnessMap, metalness: 1 })));
+  return all;
+}
+const loadHands = async () => Object.fromEntries(await Promise.all(HAND_FILES.map(async (f) => {
+  const [{ about, data }, s] = await Promise.all([load('hands/' + f + '.p3d', manager), surface('hands/' + f, manager, ['_col', '_nor'])]), { root, skeleton: bones } = skeleton(about.bones);
+  root.add(skinned(geometry(data, about.m), new THREE.MeshStandardMaterial({ ...s, metalness: 0, roughness: 0.5 }), bones, 'hand_mesh'));
+  return [f, { data: about.hand, copy: () => clone(root) }];
+})));
 /** who: chair -> person, with the croupier. next(skip) names whoever could come later; without it nobody comes or goes. look: { table, room } */
 async function start(who, { next = null, look = null, breathe = null } = {}) {
   manager.itemStart('scene');
-  const gltf = new GLTFLoader(manager);
   const cfg = await (await fetch(asset('scene.json'))).json();
   wanted();
-  const [env, room, cake, ...crew] = await Promise.all([
-    new HDRLoader(manager).loadAsync(asset('env.hdr')),
-    gltf.loadAsync(asset('scene.glb')),
-    gltf.loadAsync(asset('gifts/cake.gltf')),
-    ...[...new Set(['marek', ...Object.values(who)])].filter(Boolean).map((n) => loadPerson(gltf, n)) // your own body is Marek's
+  const [env, room, cake, hands, ...crew] = await Promise.all([
+    light('env.webp', manager), loadRoom(), loadCake(), loadHands(),
+    ...['own', ...new Set(Object.values(who))].filter(Boolean).map((n) => loadPerson(n, manager))
   ]);
   wanted();
-  const hands = Object.fromEntries(await Promise.all(HAND_FILES.map(async (f) => { const [m, data] = await Promise.all([gltf.loadAsync(asset('hands/' + f + '.gltf')), fetch(asset('hands/' + f + '.json')).then((r) => r.json())]); return [f, { data, copy: () => clone(m.scene) }]; })));
-  wanted();
-  env.mapping = THREE.EquirectangularReflectionMapping;
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromEquirectangular(env).texture;
+  pmrem.dispose();
   env.dispose();
-  const mats = materials(cfg), old = [], table3d = Object.assign([], { room: [] });
+  const mats = materials(cfg), table3d = Object.assign([], { room: [] });
   let brass = null;
-  room.scene.traverse((o) => {
-    if (!o.isMesh) return;
-    const group = ['props', ...Object.keys(cfg.lightmaps)].find((g) => o.name.startsWith(g) || (o.parent && o.parent.name.startsWith(g)));
-    if (group === 'props') { old.push(o); return; }
-    const lm = (mats['lm_' + group] ||= Object.assign(tex('lm_' + group + '.webp', true), { channel: 1 }));
-    o.userData.kind = o.material.name;
-    o.userData.shade = o.material.name === 'shade' || o.material.name === 'lampshade';
-    o.material = baked(mats[o.material.name] || mats.dark, lm, cfg.lightmaps[group], group === 'table' ? dyes[o.userData.kind] : null);
+  for (const o of room.children) {
+    const { group, kind } = o.userData, lm = (mats['lm_' + group] ||= Object.assign(tex('lm_' + group + '.webp', true), { channel: 1 }));
+    o.userData.shade = kind === 'shade';
+    o.material = baked(mats[kind] || mats.dark, lm, cfg.lightmaps[group], group === 'table' ? dyes[kind] : null);
     if (group === 'table') table3d.push(o);
     if (group === 'room' || o.userData.shade) table3d.room.push(o);
-    if (o.userData.kind === 'brass') brass = o;
+    if (kind === 'brass') brass = o;
     o.receiveShadow = true;
-    o.castShadow = group === 'table' && o.material.name !== 'felt';
-  });
-  room.scene.traverse((o) => { if (o.isMesh && o.userData.shade) o.material = lampshade(o.material); });
-  for (const o of old) o.removeFromParent();
-  scene.add(room.scene);
-  const glows = halos(scene, room.scene);
+    o.castShadow = group === 'table' && kind !== 'felt';
+  }
+  for (const o of room.children) if (o.userData.shade) o.material = lampshade(o.material);
+  scene.add(room);
+  const glows = halos(scene, room);
   themes = new Themes(table3d);
   rooms = new Rooms(scene, [...table3d.room, ...glows], brass, rim, (file) => new THREE.TextureLoader().loadAsync(asset(file)).then((t) => { t.colorSpace = THREE.SRGBColorSpace; return t; }));
   if (look) { themes.use(look.table); await rooms.use(look.room); }
@@ -301,11 +311,11 @@ async function start(who, { next = null, look = null, breathe = null } = {}) {
   wanted();
   chips = new Chips(tex);
   scene.add(chips);
-  gifts = new Gifts(scene, { tex, cake: cake.scene });
+  gifts = new Gifts(scene, { tex, cake });
   const seats = Object.fromEntries(CREW.map(([id, , x, z, yaw]) => [id, { x, z, yaw }]));
   crowd = Object.values(people); // also those who are away from the table
   contact = new Contact(scene, crowd, chips, gifts);
-  director = new (live ? LiveDirector : Director)({ scene, chips, materials: cardMaterials(tex), people, sound, gifts, seats, chairs: freeChairs(room.scene, CREW), camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (n === 'odejscie') { controls.shut = true; auto = true; o.free?.(false); } else if (controls.shut) return; if (auto) go(n); } } });
+  director = new (live ? LiveDirector : Director)({ scene, chips, materials: cardMaterials(tex), people, sound, gifts, seats, chairs: freeChairs(room, CREW), camera: { position: () => camera.position, name: () => shot, shot: (n) => { if (n === 'odejscie') { controls.shut = true; auto = true; o.free?.(false); } else if (controls.shut) return; if (auto) go(n); } } });
   director.shine = shine;
   manager.itemEnd('scene');
   await allLoaded;
@@ -320,11 +330,10 @@ async function start(who, { next = null, look = null, breathe = null } = {}) {
 }
 
 /** a newcomer gets ready while the game goes on: small steps with pictures in between, so that nothing stops */
-const loader = new GLTFLoader();
 const pause = () => new Promise((done) => { setTimeout(done, 40); });
 async function prepare(name, hands) {
   wanted();
-  const model = await loadPerson(loader, name);
+  const model = await loadPerson(name);
   wanted();
   const steps = makePerson(scene, 'guest', model, hands, 0, 3, 0);
   let made = null;

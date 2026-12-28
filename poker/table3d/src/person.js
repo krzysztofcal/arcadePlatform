@@ -65,7 +65,7 @@ const basis = (d, n) => {
  * The second person at the table is the same model with the root turned by 180 degrees.
  */
 export class Person {
-  constructor(root, clips, { home, lap = false } = {}) {
+  constructor(root, { home, lap = false } = {}) {
     this.lap = lap;
     this.root = root;
     this.bones = {};
@@ -73,9 +73,8 @@ export class Person {
     root.updateMatrixWorld(true);
     root.traverse((o) => { if (o.isBone) this.bones[o.name] = o; if (o.morphTargetInfluences) this.head = o; });
     for (const [n, b] of Object.entries(this.bones)) this.bind[n] = { q: b.getWorldQuaternion(Q()), p: b.getWorldPosition(V()), local: b.quaternion.clone() };
-    const mixer = new THREE.AnimationMixer(root);
-    for (const clip of clips) mixer.clipAction(clip).play();
-    mixer.setTime(0);
+    // the pose in which the figure sits
+    root.traverse((o) => { if (o.userData.rest) o.quaternion.fromArray(o.userData.rest); if (o.userData.moved) { o.position.fromArray(o.userData.moved[0]); o.scale.fromArray(o.userData.moved[1]); } });
     this.rest = {};
     for (const [n, b] of Object.entries(this.bones)) this.rest[n] = b.quaternion.clone();
     this.arms = {};
