@@ -56,7 +56,7 @@ export function mesh(data, m) {
         let x = p < 0 ? 0 : q[p * n + k];
         if (r >= 0) x = a.flat ? x : x + q[r * n + k] - q[s * n + k];
         x += diff[i * n + k];
-        q[i * n + k] = a.signed ? x : (x + round) % round; // plain numbers go round at the end of their range
+        q[i * n + k] = a.signed ? x : x & (round - 1); // plain numbers go round at the end of their range
       }
     }
     if (a.oct) {
