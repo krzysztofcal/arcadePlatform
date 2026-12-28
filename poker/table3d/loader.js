@@ -8,6 +8,8 @@
   var CREW_STORAGE_KEY = 'poker:table3d:crew';
   var DEFAULT_CREW = ['bruno', 'grandma', 'nadia', 'omar', 'red', 'student', 'wiera', 'young'];
   var READY_TIMEOUT_MS = 90000; // the normal table is in use meanwhile, so a slow phone may take its time
+  var COVER_TIMEOUT_MS = 25000;
+  var COVER_TURN_TIMEOUT_MS = 12000;
   var HOLD_TIMEOUT_MS = 2500;
   var NOTICE_TIMEOUT_MS = 5000;
   var PRELOAD_CONCURRENCY = 6;
@@ -26,6 +28,11 @@
   var sessionFailed = false;
   var userChose2d = false;
   var menuButton = null;
+  var coverEl = null;
+  var coverLabelEl = null;
+  var coverBtnEl = null;
+  var coverTimer = null;
+  var coverTurnTimer = null;
 
   var activePreload = null;
 
@@ -516,12 +523,79 @@
     if (node && node.parentNode) node.parentNode.removeChild(node);
   }
 
+  function hideCover(){
+    if (coverTimer){
+      clearTimeout(coverTimer);
+      coverTimer = null;
+    }
+    if (coverTurnTimer){
+      clearTimeout(coverTurnTimer);
+      coverTurnTimer = null;
+    }
+    var screen = document.getElementById('pokerTableScreen');
+    if (screen && screen.classList) screen.classList.remove('poker-view-3d--cover');
+    removeElement(coverEl || document.getElementById('pokerTable3dCover'));
+    coverEl = null;
+    coverLabelEl = null;
+    coverBtnEl = null;
+  }
+
+  function updateCoverCopy(){
+    if (coverLabelEl) coverLabelEl.textContent = tr('poker3dOpening', 'Preparing the 3D table…');
+    if (coverBtnEl) coverBtnEl.textContent = tr('poker3dNormalView', 'Normal view');
+  }
+
+  function showCover(){
+    var screen = document.getElementById('pokerTableScreen');
+    if (!screen) return;
+    hideCover();
+    var cover = document.createElement('div');
+    cover.id = 'pokerTable3dCover';
+    cover.className = 'poker-boot-splash poker-table3d-cover';
+    var card = document.createElement('div');
+    card.className = 'poker-boot-splash__card poker-table3d-cover__card';
+    var status = document.createElement('div');
+    status.className = 'poker-table3d-cover__status';
+    status.setAttribute('role', 'status');
+    var spinner = document.createElement('span');
+    spinner.className = 'poker-table3d-cover__spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    var label = document.createElement('span');
+    label.className = 'poker-table3d-cover__label';
+    status.appendChild(spinner);
+    status.appendChild(label);
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = 'pokerTable3dCoverNormal';
+    btn.className = 'poker-live-btn poker-table3d-cover__btn';
+    btn.addEventListener('click', function(){
+      writeViewChoice('2d');
+      userChose2d = true;
+      hideCover();
+      if (activeSession) leave('menu');
+    });
+    card.appendChild(status);
+    card.appendChild(btn);
+    cover.appendChild(card);
+    if (screen.classList) screen.classList.add('poker-view-3d--cover');
+    screen.appendChild(cover);
+    coverEl = cover;
+    coverLabelEl = label;
+    coverBtnEl = btn;
+    updateCoverCopy();
+    coverTimer = setTimeout(function(){
+      coverTimer = null;
+      hideCover();
+    }, COVER_TIMEOUT_MS);
+  }
+
   // The buttons of a tournament have another place over the 3D table.
   function placeTournamentTools(){
     try { if (window.PokerSitGo && typeof window.PokerSitGo.positionTools === 'function') window.PokerSitGo.positionTools(); } catch (_err){}
   }
 
   function leave(reason){
+    hideCover();
     if (!activeSession) return;
     var session = activeSession;
     activeSession = null;
@@ -607,6 +681,7 @@
     var session = {
       closed: false,
       ready: false,
+      startedAt: Date.now(),
       canvas: canvas,
       layer: layer,
       scene: null,
@@ -657,6 +732,8 @@
           }
           writeViewChoice('3d');
           screen.classList.add('poker-view-3d');
+          hideCover();
+          klog('poker_table3d_ready', { ms: Math.max(0, Date.now() - session.startedAt) });
           placeTournamentTools();
           var heroCards = document.getElementById('pokerHeroCards');
           if (heroCards && heroCards.parentNode !== viewport) viewport.appendChild(heroCards);
@@ -739,6 +816,16 @@
           if (reason){
             leave(reason);
             return;
+          }
+          if (coverEl && !coverTurnTimer && payload && payload.public && payload.public.turn && payload.you){
+            var turnUserId = typeof payload.public.turn.userId === 'string' ? payload.public.turn.userId : null;
+            var youUserId = typeof payload.you.userId === 'string' ? payload.you.userId : null;
+            if (turnUserId && youUserId && turnUserId === youUserId){
+              coverTurnTimer = setTimeout(function(){
+                coverTurnTimer = null;
+                hideCover();
+              }, COVER_TURN_TIMEOUT_MS);
+            }
           }
           var phase = extractPhase(payload);
           var wasSettled = session.prevPhase === 'SETTLED';
@@ -834,13 +921,24 @@
     if (!screen || !viewport) return;
     tableMounted = true;
     menuButton = ensureMenuButton();
-    document.addEventListener('langchange', updateMenuButton);
+    document.addEventListener('langchange', function(){
+      updateMenuButton();
+      updateCoverCopy();
+    });
     updateMenuButton();
 
     var params = getSearchParams();
-    var asked = params && params.get('tableId') ? params.get('view') : null;
+    var hasTableId = !!(params && params.get('tableId'));
+    var asked = hasTableId ? params.get('view') : null;
     if (asked === '2d') userChose2d = true;
     askedByUrl = asked === '3d';
+    if (isWaitingRoom()){
+      updateMenuButton();
+      return;
+    }
+    if (hasTableId && available() && !userChose2d && (askedByUrl || readViewChoice() === '3d')){
+      showCover();
+    }
     // The scene opens when the table confirms the player's seat; the script can load before.
     if (askedByUrl && available()) loadSceneScript().catch(function(){});
   }

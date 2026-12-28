@@ -871,3 +871,11 @@ html.xmas-edition #pokerTableScreen .poker-scene .poker-table-shell::after{anima
 #pokerTableScreen.poker-view-3d.poker-view-3d--hold .poker-room-event,#pokerTableScreen.poker-view-3d.poker-view-3d--hold .poker-room-status{visibility:hidden!important;}
 #pokerTableScreen.poker-view-3d.poker-view-3d--hold .poker-settlement-summary,#pokerTableScreen.poker-view-3d.poker-view-3d--hold .poker-seat-settlement-badge{visibility:hidden!important;}
 #pokerTableScreen.poker-view-3d.poker-view-3d--hold .poker-card--made-hand{outline:none;box-shadow:0 7px 14px rgba(0,0,0,0.32);}
+.poker-table3d-cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;z-index:28;}
+.poker-table3d-cover__card{display:grid;justify-items:center;gap:14px;text-align:center;text-transform:none;letter-spacing:normal;}
+.poker-table3d-cover__status{display:inline-flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;}
+.poker-table3d-cover__spinner{width:16px;height:16px;flex:none;border-radius:50%;border:2px solid rgba(47,224,160,.28);border-top-color:#2fe0a0;animation:poker-reconnect-spin .85s linear infinite;}
+@media (prefers-reduced-motion:reduce){.poker-table3d-cover__spinner{animation:none;}}
+.poker-table3d-cover__btn{min-height:36px;padding:6px 14px;}
+#pokerTableScreen.poker-view-3d--cover .poker-live-panel{z-index:auto;}
+#pokerTableScreen.poker-view-3d--cover #pokerLiveNotice,#pokerTableScreen.poker-view-3d--cover .poker-live-error{z-index:29;}

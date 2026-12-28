@@ -499,7 +499,6 @@ body.poker-lobby :is(.tile--offline,.tile--single,.tile--3d) .mode-controls .qui
 body.poker-lobby :is(.tile--offline,.tile--single,.tile--3d) .mode-controls .tile-action::before{color:var(--ac);}
 body.poker-lobby .tile--3d .tile-beta{position:absolute;top:8px;right:8px;padding:2px 7px;border:1px solid var(--ac);border-radius:999px;background:rgba(5,16,22,.72);color:var(--ac);font-size:10px;font-weight:800;letter-spacing:.08em;line-height:1.2;}
 body.poker-lobby .tile--3d .im h3{white-space:nowrap;}
-body.poker-lobby .tile--3d #poker3dModeSwitch .quick-tier{min-height:36px;}
 body.poker-lobby .poker-modes-grid.is-disconnected .tile--3d{display:none!important;}
 @media(max-width:370px){
 body.poker-lobby .poker-modes-grid,body.poker-lobby .lobby-links{gap:8px;}
