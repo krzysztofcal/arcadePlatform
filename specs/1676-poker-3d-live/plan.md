@@ -162,6 +162,8 @@ GO by the OWNER on 2026-12-28 ("Tak, rób etap 6, mniejsze pliki i mniej grzania
 - **Independent review (Codex, packing and scene apart):** 4 findings in round 1: two accepted and fixed (a missing hair file now stops the packing; on 90 Hz screens the quiet table would have been 10% slow), two rejected (sizes that the packer refuses). Round 2 of the scene had no findings.
 
 ### Stage 7 · Release, each step with its own GO
+
+- **Look, 2026-12-28 (OWNER: "zrób próbę światła i kadru", then "Tak" for all halls):** every hall has a light of its own (`lightOf` in `src/rooms.js`): lamps, colour from behind, mirror image of the hall in skin, leather and brass, a view that is only slightly out of focus, darker corners (`src/mood.js`). It is worked out once when the hall is loaded; no new files to download, the same number of triangles. The seat is closer to the people. Heat and pace on a real phone are still to be checked.
 - [x] (PR #1692) Runtime switch `poker_table_3d`, off by default, as `AGENTS.md` asks: forward migration for `private.feature_switches` with its Production manifest entry, the name in `FEATURE_SWITCH_NAMES` and in `.github/workflows/feature-switch.yml`, the runbook row, and one test (off, on, environment ceiling wins).
 - [x] A small authenticated endpoint (`netlify/functions/poker-table3d.mjs`) reads the environment ceiling first, then the switch, and fails closed. Its answer replaces `isThemePreviewBuild()`; the browser never reads the switch itself.
 - [ ] Order: migration on Stage before merge, on Production before the release; merge by the OWNER; Candidate; Publish; then the switch, Stage first.

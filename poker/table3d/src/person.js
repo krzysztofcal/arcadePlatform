@@ -1,16 +1,17 @@
 import * as THREE from 'three';
 import { tween, wait, ease } from './tween.js';
 import { Film } from './film.js';
+import { air } from './mood.js';
 
 /** Skin: light wraps around the form and turns red at the edge of the shadow, like real skin.
  * `hem`: height of the lower edge of a jacket in the scan. Below it are trousers; traces of the hands that lay there during the scan are painted over. */
-export function makeSkin(source, wrap, hem = null) {
+export function makeSkin(source, wrap, hem = null, eyes = null) {
   const m = new THREE.MeshStandardMaterial({
     map: source.map, normalMap: source.normalMap, normalScale: source.normalScale.clone().multiplyScalar(wrap[0] > 0.2 ? 0.55 : 0.8), roughnessMap: source.roughnessMap,
     roughness: 1, metalness: 0, envMapIntensity: 1.7
   });
   m.onBeforeCompile = (s) => {
-    s.uniforms.wrap = { value: new THREE.Vector3(...wrap) };
+    s.uniforms.wrap = { value: new THREE.Vector3(...wrap) }; s.uniforms.airEdge = air.edge;
     const direct = THREE.ShaderChunk.lights_physical_pars_fragment.replace(
       'reflectedLight.directDiffuse += irradiance * diffuseBRDF * ( 1.0 - F );',
       'vec3 softIrradiance = clamp( ( vec3( dot( geometryNormal, directLight.direction ) ) + wrap ) / ( 1. + wrap ), 0., 1. ) * directLight.color;\n\treflectedLight.directDiffuse += softIrradiance * diffuseBRDF * ( 1.0 - F );'
@@ -21,7 +22,9 @@ export function makeSkin(source, wrap, hem = null) {
     s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', `{
       vec3 V = normalize( vViewPosition ), up = normalize( ( viewMatrix * vec4( 0., 1., 0., 0. ) ).xyz );
       float edge = pow( 1. - saturate( dot( normal, V ) ), 3. ), high = dot( normal, up );
-      outgoingLight += diffuseColor.rgb * ( vec3( 1., .62, .36 ) * edge * ( .55 + .45 * high ) * 1.5 + vec3( ${wrap[0] > 0.2 ? '.26, .17, .13' : '.10, .20, .13'} ) * saturate( -high ) * .8 );
+      outgoingLight += diffuseColor.rgb * ( airEdge * edge * ( .55 + .45 * high ) * 1.5 + vec3( ${wrap[0] > 0.2 ? '.26, .17, .13' : '.10, .20, .13'} ) * saturate( -high ) * .8 );
+      float level = cameraPosition.y + dot( viewMatrix[1].xyz, - vViewPosition ); // the lamps do not reach the lap
+      outgoingLight *= mix( 1., mix( .32, 1., smoothstep( .74, 1.16, level ) ), smoothstep( .45, .7, viewMatrix[1].y ) );
     }
     #include <opaque_fragment>`);
     // painted wrinkles and seams are softened: very dark spots of the picture come closer to their surroundings
@@ -35,11 +38,44 @@ export function makeSkin(source, wrap, hem = null) {
       s.fragmentShader = 'varying float high0;\n' + s.fragmentShader.replace('#include <lights_physical_fragment>', `diffuseColor.rgb = mix( diffuseColor.rgb, min( diffuseColor.rgb, vec3( .013, .0135, .016 ) ), 1. - smoothstep( ${(hem - 0.006).toFixed(4)}, ${(hem + 0.002).toFixed(4)}, high0 ) );
       #include <lights_physical_fragment>`);
     }
+    s.fragmentShader = 'uniform vec3 airEdge;\n' + s.fragmentShader;
+    if (eyes) lively(s, eyes);
     if (!direct.includes('softIrradiance')) return;
     s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_pars_fragment>', 'uniform vec3 wrap;\n' + direct);
   };
-  m.customProgramCacheKey = () => `skin ${wrap[0] > 0.2} ${hem}`;
+  m.customProgramCacheKey = () => `skin ${wrap[0] > 0.2} ${hem} ${Boolean(eyes)}`;
   return m;
+}
+
+/** painted eyes come alive: the lids throw a shadow on them, and a lamp is mirrored in the wet round surface. `eyes`: middle and half size of both, in the space of the head mesh */
+function lively(s, eyes) {
+  s.uniforms.eyeAt = { value: eyes.map((e) => e.at) }; s.uniforms.eyeSize = { value: eyes.map((e) => e.size) };
+  s.vertexShader = 'varying vec3 bound0;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n bound0 = position;');
+  s.fragmentShader = 'varying vec3 bound0; uniform vec3 eyeAt[2]; uniform vec3 eyeSize[2];\n' + s.fragmentShader.replace('#include <opaque_fragment>', `for ( int i = 0; i < 2; i ++ ) {
+      vec2 e = ( bound0.xy - eyeAt[i].xy ) / eyeSize[i].xy; float in_ = ( 1. - smoothstep( .55, 1., length( e ) ) ) * step( abs( bound0.z - eyeAt[i].z ), .03 );
+      if ( in_ <= 0. ) continue;
+      float l = dot( diffuseColor.rgb, vec3( .3333 ) ), pale = smoothstep( .12, .4, l );
+      outgoingLight *= mix( 1., mix( .62, .36, smoothstep( -.3, .6, e.y ) ), in_ * mix( .55, 1., pale ) );
+      // the pale rim that the scan painted under the eye belongs to the skin
+      float grey = 1. - smoothstep( .25, .5, ( max( diffuseColor.r, max( diffuseColor.g, diffuseColor.b ) ) - min( diffuseColor.r, min( diffuseColor.g, diffuseColor.b ) ) ) / max( .001, max( diffuseColor.r, max( diffuseColor.g, diffuseColor.b ) ) ) );
+      outgoingLight *= mix( vec3( 1. ), vec3( .72, .48, .38 ), in_ * pale * grey * ( 1. - smoothstep( -.4, -.08, e.y ) ) );
+      vec2 g = ( e - vec2( -.16, .2 ) ) * eyeSize[i].xy / eyeSize[i].y; outgoingLight += vec3( 1., .95, .88 ) * in_ * ( 1.5 * ( 1. - smoothstep( .10, .2, length( g ) ) ) );
+    }
+    #include <opaque_fragment>`);
+}
+/** where the eyes are: the middle of what the lids move over */
+export function findEyes(geometry, faces = []) {
+  const i = Math.max(0, faces.indexOf('blink')), d = geometry.morphAttributes.position?.[i], p = geometry.attributes.position;
+  if (!d) return null;
+  let most = 0;
+  for (let k = 0; k < d.count; k += 1) most = Math.max(most, Math.hypot(d.getX(k), d.getY(k), d.getZ(k)));
+  const box = [new THREE.Box3(), new THREE.Box3()], v = new THREE.Vector3(), moved = [];
+  for (let k = 0; k < d.count; k += 1) if (Math.hypot(d.getX(k), d.getY(k), d.getZ(k)) > most * 0.3) moved.push(v.fromBufferAttribute(p, k).clone());
+  const middle = moved.reduce((n, q) => n + q.x, 0) / Math.max(1, moved.length);
+  for (const q of moved) box[q.x < middle ? 0 : 1].expandByPoint(q);
+  if (box.some((b) => b.isEmpty() || b.max.x - b.min.x < 1e-4 || b.max.y - b.min.y < 1e-4)) return null;
+  // the upper lid moves most: the eye itself is wider and lies a little lower
+  return box.map((b) => { const at = b.getCenter(new THREE.Vector3()), size = b.getSize(new THREE.Vector3()).multiplyScalar(0.5); at.y -= size.y * 0.85; size.x *= 1.7; size.y *= 1.4; return { at, size }; });
 }
 
 const clampTo = (x) => Math.min(1, Math.max(0, x));

@@ -43,6 +43,7 @@ function makeHair(name) {
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', '#include <common>\nuniform vec3 rootTint, endTint; uniform float sheen; varying vec3 vStrand; varying vec3 vKind; vec3 hairs = vec3( .45 );')
       .replace('#include <map_fragment>', `hairs = texture2D( map, vMapUv ).rgb;
+        { float away = smoothstep( .3, 2., log2( max( length( dFdx( vMapUv * vec2( 1024., 512. ) ) ), length( dFdy( vMapUv * vec2( 1024., 512. ) ) ) ) + .001 ) ); hairs.r = mix( hairs.r, .45, away * .75 ); }
         float along = vKind.x, one = vKind.y, top = vKind.z, far_ = max( 0., log2( max( length( dFdx( vMapUv * vec2( 1024., 512. ) ) ), length( dFdy( vMapUv * vec2( 1024., 512. ) ) ) ) + .001 ) );
         diffuseColor.rgb = mix( rootTint, endTint, clamp( .25 + .35 * along + .75 * ( hairs.r - .45 ) + .14 * ( one - .5 ), 0., 1. ) ) * mix( .72, 1., smoothstep( 0., .35, along ) ) * mix( .72, 1.04, top );
         diffuseColor.a = hairs.g * ( 1. + .1 * far_ );`)
@@ -52,7 +53,7 @@ function makeHair(name) {
         .replace('vec3 specularBRDF = BRDF_GGX( directLight.direction, geometryViewDir, geometryNormal, material );', `vec3 T_ = normalize( vStrand ), H_ = normalize( directLight.direction + geometryViewDir );
           float a_ = dot( normalize( T_ + geometryNormal * ( .10 + .04 * ( vKind.y - .5 ) + .16 * ( hairs.r - .45 ) ) ), H_ ), b_ = dot( normalize( T_ - geometryNormal * ( .16 - .04 * ( vKind.y - .5 ) - .2 * ( hairs.r - .45 ) ) ), H_ );
           float open_ = smoothstep( -.1, .5, dotNL ) * mix( .25, 1., vKind.z ) * smoothstep( .0, .35, vKind.x ) * ( .6 + .8 * hairs.r );
-          vec3 specularBRDF = open_ * ( vec3( .022 ) * pow( max( 0., 1. - a_ * a_ ), 60. ) + material.diffuseColor * sheen * pow( max( 0., 1. - b_ * b_ ), 14. ) );`)
+          vec3 specularBRDF = open_ * ( vec3( .0033 ) * pow( max( 0., 1. - a_ * a_ ), 60. ) + material.diffuseColor * sheen * .7 * pow( max( 0., 1. - b_ * b_ ), 14. ) );`)
         .replace('reflectedLight.directSpecular += irradiance *', 'reflectedLight.directSpecular += directLight.color *'));
   };
   m.customProgramCacheKey = () => 'hair';
@@ -113,8 +114,9 @@ export function dress(head, rows, name) {
     before(s);
     s.uniforms.cushion = { value: new THREE.Color(TINT[name][0]).lerp(new THREE.Color(TINT[name][1]), 0.3).multiplyScalar(0.85) };
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float cover; varying float vCover;').replace('#include <begin_vertex>', '#include <begin_vertex>\n vCover = cover;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 cushion; varying float vCover;').replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = mix( diffuseColor.rgb, cushion, smoothstep( .35, .9, vCover ) );');
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nuniform vec3 cushion; varying float vCover;').replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = mix( diffuseColor.rgb, cushion, smoothstep( .35, .9, vCover ) );').replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n { float dull = 1. - .95 * smoothstep( .2, .7, vCover ); material.specularColor *= dull; material.specularColorBlended *= dull; material.specularF90 *= dull; }');
   };
-  skin.customProgramCacheKey = () => 'dressed';
+  const key = skin.customProgramCacheKey();
+  skin.customProgramCacheKey = () => key + ' dressed';
   head.skeleton.bones.find((b) => b.name === 'head').add(strips(rows, name, name === 'student' ? 3 : null));
 }
