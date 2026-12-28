@@ -306,6 +306,7 @@ function createPokerV2Harness(options = {}){
     emitReaction(payload){
       wsCallbacks.onReaction({ type: 'table_reaction', payload });
     },
+    emitGiftState(payload){ wsCallbacks.onGiftState(payload); },
     emitGift(event){
       wsCallbacks.onGift(event);
     }
@@ -1134,7 +1135,11 @@ test('seam stage 4: social() reactions, blocked filter, bubbles off, gifts, offe
   blocked.add('human-2');
   soc = tools.social();
   assert.deepEqual([soc.bubbles.length, soc.gestures.length, soc.moves.length, Object.keys(soc.gifts).length], [0, 0, 0, 0]);
+  // The server repeats gifts without the sender: those of a blocked player still do not come back
+  h.emitGiftState({ seats: [{ seatNo: 1, userId: 'user-1', recentGifts: [{ eventId: giftId1, giftKey: 'beer' }, { eventId: giftIdBlocked, giftKey: 'pizza' }] }] });
+  assert.equal(tools.social().gifts['user-1'], undefined);
   blocked.delete('human-2');
+  assert.deepEqual(JSON.parse(JSON.stringify(tools.social().gifts['user-1'])), [{ key: 'beer' }]);
   assert.equal(tools.social().moves.length, 1);
 
   // pick() opens gift shop with allowed recipient selected when no offer is open

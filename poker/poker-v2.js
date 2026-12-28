@@ -5832,6 +5832,7 @@
   var giftsBySeat = {};
   var giftOwners = {};
   var giftEventIds = new Set();
+  var giftSenders = new Map(); // eventId -> user: a server view repeats a gift without its sender
   var giftAnimationQueue = [];
   var giftAnimationTimer = null;
   var giftTableId = null;
@@ -5863,8 +5864,8 @@
     })[0] || null;
   }
   function clearHeroGiftDemo(){ heroGiftDemo = null; renderGiftBadges(); }
-  // #1140: gift badges of a blocked sender are hidden. Live gifts remember their sender; gifts restored from the
-  // server snapshot carry no sender and stay as they are.
+  // #1140: gift badges of a blocked sender are hidden. Live gifts remember their sender, also when a server view
+  // repeats them; gifts from before this page was opened carry no sender and stay as they are.
   function visibleGifts(gifts){
     return gifts.filter(function(gift){ return !(gift && gift.senderUserId && ugcBlocked(gift.senderUserId)); });
   }
@@ -5894,7 +5895,7 @@
     });
   }
   function syncGiftOwners(){
-    if (giftTableId !== state.tableId) { giftsBySeat = {}; giftOwners = {}; giftEventIds.clear(); giftAnimationQueue = []; giftRetry = null; giftTableId = state.tableId; quickGiftTarget = null; }
+    if (giftTableId !== state.tableId) { giftsBySeat = {}; giftOwners = {}; giftEventIds.clear(); giftSenders.clear(); giftAnimationQueue = []; giftRetry = null; giftTableId = state.tableId; quickGiftTarget = null; }
     var owners = {};
     state.seats.forEach(function(seat){ if (seat && seat.userId && !/LEFT|INACTIVE|EMPTY/.test(seat.status || '')) owners[seat.seatNo] = seat.userId; });
     Object.keys(giftOwners).forEach(function(seatNo){ if (giftOwners[seatNo] !== owners[seatNo]) delete giftsBySeat[seatNo]; });
@@ -5915,7 +5916,9 @@
       if (!Number.isInteger(seat.seatNo) || !giftOwners[seat.seatNo]
           || (seat.userId && seat.userId !== giftOwners[seat.seatNo])) return;
       var recent = Array.isArray(seat.recentGifts) ? seat.recentGifts : (Array.isArray(seat.gifts) ? seat.gifts : []);
-      giftsBySeat[seat.seatNo] = recent.filter(function(gift){ return gift && giftByKey(gift.giftKey); }).slice(0, 3);
+      giftsBySeat[seat.seatNo] = recent.filter(function(gift){ return gift && giftByKey(gift.giftKey); }).slice(0, 3).map(function(gift){
+        return !gift.senderUserId && giftSenders.has(gift.eventId) ? Object.assign({}, gift, { senderUserId: giftSenders.get(gift.eventId) }) : gift;
+      });
       giftsBySeat[seat.seatNo].forEach(function(gift){ if (gift.eventId) giftEventIds.add(gift.eventId); });
     });
     while (giftEventIds.size > 256) giftEventIds.delete(giftEventIds.values().next().value);
@@ -5951,8 +5954,10 @@
         || !Number.isInteger(event.senderSeatNo) || !Number.isInteger(event.recipientSeatNo) || giftEventIds.has(event.eventId)) return;
     giftEventIds.add(event.eventId);
     if (giftEventIds.size > 256) giftEventIds.delete(giftEventIds.values().next().value);
-    if (ugcBlocked(currentSeatOwnerUserId(event.senderSeatNo))) return;
     var senderUserId = currentSeatOwnerUserId(event.senderSeatNo);
+    if (senderUserId) giftSenders.set(event.eventId, senderUserId);
+    if (giftSenders.size > 256) giftSenders.delete(giftSenders.keys().next().value);
+    if (ugcBlocked(currentSeatOwnerUserId(event.senderSeatNo))) return;
     syncGiftOwners();
     var recipientUserId = giftOwners[event.recipientSeatNo];
     if (!recipientUserId) return;
