@@ -27,6 +27,9 @@ public class PokerAnalyticsPlugin extends Plugin {
         "poker_socket_error", "poker_protocol_error", "poker_reconnect_attempt",
         "poker_reconnect_error", "poker_reconnect_auth_ok",
         "poker_connect_delayed", "poker_connect_ready", "poker_connection_lost",
+        "poker_connect_ready_fast", "poker_connect_ready_medium", "poker_connect_ready_slow",
+        "poker_ws_open_interrupted", "poker_ws_hello_interrupted", "poker_ws_token_interrupted", "poker_ws_auth_interrupted",
+        "poker_ws_snapshot_interrupted", "poker_ws_live_interrupted", "poker_connect_paused", "poker_retry_now",
         "poker_recovered_fast", "poker_recovered_medium", "poker_recovered_slow"
     ));
     private static final String[] COMPONENTS = {

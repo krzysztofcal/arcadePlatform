@@ -624,3 +624,9 @@ applies to the exact reviewed commit.
 the independent reviews, including the incomplete first attempt, elapsed time,
 acceptance, rework, overhead and usage. Keeping the verdict on the PR preserves
 the exact reviewed commit.
+
+### 2026-12-28 · Poker connection diagnostics and retry · Codex coordinator
+
+Independent review only. The PR for `fix/poker-connection-retry` records each
+invocation, elapsed time, acceptance, overhead, rework and usage separately
+from the reviewed commit.

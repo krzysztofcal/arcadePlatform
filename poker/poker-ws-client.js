@@ -122,6 +122,7 @@
     var reconnectTimer = null;
     var waitingToReconnect = false;
     var reconnectAttempt = 0;
+    var socketPhase = null;
 
     function emitStatus(status, data){ try { onStatus(status, data || {}); } catch (_err){} }
     function emitProtocolError(code, detail){ try { onProtocolError({ code: code, detail: detail || null }); } catch (_err){} }
@@ -259,6 +260,17 @@
       return window.navigator?.onLine === false || window.document?.hidden === true;
     }
 
+    function canRetryNow(){
+      return mode === 'table' && waitingToReconnect && !destroyed && !ws && !connecting && !retryPaused();
+    }
+
+    function retryNow(){
+      if (!canRetryNow()) return false;
+      // Consume the same pending attempt as the timer or a browser wakeup.
+      resumeReconnect();
+      return true;
+    }
+
     function resumeReconnect(){
       if (!waitingToReconnect || destroyed) return;
       cancelRetryTimer();
@@ -278,7 +290,7 @@
       return true;
     }
 
-    function scheduleReconnect(code){
+    function scheduleReconnect(code, interruptedPhase){
       if (!shouldAutoReconnect(code) || waitingToReconnect) return;
       waitingToReconnect = true;
       window.addEventListener?.('online', resumeReconnect);
@@ -286,7 +298,10 @@
       window.document?.addEventListener?.('visibilitychange', resumeReconnect); // xp-lifecycle-allow:poker-table-retry-visibility(2027-06-30)
       var attempt = reconnectAttempt + 1;
       var delayMs = Math.min(reconnectMaxMs, reconnectBaseMs * Math.pow(2, Math.max(0, reconnectAttempt)));
-      emitStatus('reconnecting', { code: code || null, attempt: attempt, delayMs: delayMs });
+      emitStatus('reconnecting', {
+        code: code || null, attempt: attempt, delayMs: delayMs,
+        interruptedPhase: interruptedPhase, paused: retryPaused()
+      });
       if (!waitingToReconnect || retryPaused()) return;
       log('poker_ws_reconnect_scheduled', { tableId: tableId, code: code || null, attempt: attempt, delayMs: delayMs });
       var timer = setTimeout(function(){
@@ -326,6 +341,7 @@
         mintErr.code = mintBody && mintBody.error ? mintBody.error : 'mint_failed';
         throw mintErr;
       }
+      socketPhase = 'auth';
       emitStatus('authenticating', { mode: mintBody.mode || null });
       send('auth', { token: mintBody.token });
     }
@@ -385,6 +401,7 @@
       if (!frame || typeof frame !== 'object' || !frame.type) return;
       log('poker_ws_recv', summarizeFrame(frame.type, frame.payload || null, frame.requestId || null, frame.roomId || null, tableId || null));
       if (frame.type === 'helloAck') {
+        socketPhase = guestToken ? 'auth' : 'token';
         scheduleHeartbeat(frame.payload && frame.payload.heartbeatMs);
         emitStatus('hello_ack', { heartbeatMs: heartbeatMs });
         var socket = ws;
@@ -398,7 +415,14 @@
         });
         return;
       }
-      if (frame.type === 'authOk') { authOk = true; emitStatus('auth_ok', { roomId: frame.payload && frame.payload.roomId ? frame.payload.roomId : null }); requestLiveState(); if (guestToken) retryPendingResumableCommands(); return; }
+      if (frame.type === 'authOk') {
+        authOk = true;
+        socketPhase = 'snapshot';
+        emitStatus('auth_ok', { roomId: frame.payload && frame.payload.roomId ? frame.payload.roomId : null });
+        requestLiveState();
+        if (guestToken) retryPendingResumableCommands();
+        return;
+      }
       if (frame.type === 'lobby_snapshot') {
         var initialLobby = !initialLobbySnapshotDelivered;
         initialLobbySnapshotDelivered = true;
@@ -493,6 +517,7 @@
       log('poker_ws_url_resolved', { tableId: tableId, url: wsUrl });
       log('poker_ws_ctor', { tableId: tableId, url: wsUrl });
       connecting = true;
+      socketPhase = 'open';
       try {
         ws = new window.WebSocket(wsUrl);
       } catch (err) {
@@ -510,6 +535,7 @@
       ws.onopen = function(){
         if (destroyed || ws !== socket) return;
         connecting = false;
+        socketPhase = 'hello';
         log('poker_ws_open', { tableId: tableId, readyState: safeReadyState(ws) });
         send('hello', { supportedVersions: ['1.0'], client: { name: 'poker-ui', build: 'ws-authoritative' } });
       };
@@ -538,7 +564,7 @@
         emitStatus('closed', { code: code });
         ws = null;
         if (willReconnect) {
-          scheduleReconnect(code);
+          scheduleReconnect(code, socketPhase);
           return;
         }
         started = false;
@@ -572,8 +598,14 @@
     return {
       start: start,
       destroy: destroy,
+      canRetryNow: canRetryNow,
+      retryNow: retryNow,
       // Only the table controller knows that a full snapshot passed its version and table checks.
-      confirmRecovery: function(){ if (authOk) reconnectAttempt = 0; },
+      confirmRecovery: function(){
+        if (!authOk) return;
+        socketPhase = 'live';
+        reconnectAttempt = 0;
+      },
       isReady: function(){ return !!authOk && !!ws && ws.readyState === 1; },
       requestLobbySnapshot: requestLobbySnapshot,
       requestGameplaySnapshot: requestGameplaySnapshot,
