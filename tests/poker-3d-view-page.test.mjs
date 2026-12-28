@@ -1158,6 +1158,16 @@ test('seam stage 4: social() reactions, blocked filter, bubbles off, gifts, offe
   assert.deepEqual(JSON.parse(JSON.stringify(tools.social().gifts['user-1'])), [{ key: 'beer' }]);
   assert.equal(tools.social().moves.length, 1);
 
+  // The view may come before the live event that names the sender, and that sender is not forgotten while the gift is shown
+  const giftEarly = '00000000-0000-4000-8000-0000000000a3';
+  const early = { seats: [{ seatNo: 1, userId: 'user-1', recentGifts: [{ eventId: giftEarly, giftKey: 'pizza' }] }] };
+  h.emitGiftState(early);
+  h.emitGift({ eventId: giftEarly, senderSeatNo: 3, recipientSeatNo: 1, giftKey: 'pizza' });
+  assert.equal(tools.social().gifts['user-1'], undefined, 'the late event names a blocked sender');
+  for (let i = 0; i < 300; i += 1) h.emitGift({ eventId: '00000000-0000-4000-8000-' + String(i).padStart(12, '0'), senderSeatNo: 1, recipientSeatNo: 2, giftKey: 'beer' });
+  h.emitGiftState(early);
+  assert.equal(tools.social().gifts['user-1'], undefined, 'many later gifts do not push the sender out');
+
   // pick() opens gift shop with allowed recipient selected when no offer is open
   h.elements.pokerGiftShop.hidden = true;
   tools.pick('human-2');

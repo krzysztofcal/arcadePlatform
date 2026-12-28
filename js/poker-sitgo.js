@@ -97,11 +97,10 @@
         abort();
         return;
       }
-      if (ctrl || done || typeof api.preload !== 'function') return;
+      // A download that cannot be stopped is not started: the table loads its files itself.
+      if (ctrl || done || typeof api.preload !== 'function' || typeof AbortController !== 'function') return;
       if (typeof isBusyFn === 'function' && isBusyFn()) return;
-      var nextCtrl = typeof AbortController === 'function'
-        ? new AbortController()
-        : { signal: { aborted: false }, abort: function(){ this.signal.aborted = true; } };
+      var nextCtrl = new AbortController();
       ctrl = nextCtrl;
       try {
         Promise.resolve(api.preload({ signal: nextCtrl.signal })).then(function(){
@@ -113,7 +112,7 @@
           if (ctrl === nextCtrl){
             done = true;
             ctrl = null;
-            if (!(err && err.name === 'AbortError') && !(nextCtrl.signal && nextCtrl.signal.aborted)){
+            if (!(err && err.name === 'AbortError') && !nextCtrl.signal.aborted){
               klog('sitgo_3d_preload_error', { message: err && err.message ? String(err.message) : 'unknown' });
             }
           }

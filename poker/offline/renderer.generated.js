@@ -5868,17 +5868,37 @@
     document.body.appendChild(node);
     giftAnimationTimer = setTimeout(function(){ node.remove(); giftAnimationTimer = null; playNextGift(); }, 800);
   }
+  // The server view may bring a gift (without its sender) before the live event that names the sender.
+  function rememberGiftSender(eventId, senderUserId){
+    if (!senderUserId || giftSenders.has(eventId)) return;
+    giftSenders.set(eventId, senderUserId);
+    var shown = new Set([eventId]);
+    var filled = false;
+    Object.keys(giftsBySeat).forEach(function(seatNo){
+      giftsBySeat[seatNo] = giftsBySeat[seatNo].map(function(gift){
+        shown.add(gift.eventId);
+        if (gift.eventId !== eventId || gift.senderUserId) return gift;
+        filled = true;
+        return Object.assign({}, gift, { senderUserId: senderUserId });
+      });
+    });
+    if (giftSenders.size > 256) {
+      var oldest = Array.from(giftSenders.keys()).find(function(id){ return !shown.has(id); });
+      if (oldest) giftSenders.delete(oldest);
+    }
+    if (filled) renderGiftBadges();
+  }
   function handleTableGift(event){
     var gift = event && giftByKey(event.giftKey);
     if (!gift || typeof event.eventId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(event.eventId)
-        || !Number.isInteger(event.senderSeatNo) || !Number.isInteger(event.recipientSeatNo) || giftEventIds.has(event.eventId)) return;
+        || !Number.isInteger(event.senderSeatNo) || !Number.isInteger(event.recipientSeatNo)) return;
+    syncGiftOwners();
+    var senderUserId = currentSeatOwnerUserId(event.senderSeatNo);
+    rememberGiftSender(event.eventId, senderUserId);
+    if (giftEventIds.has(event.eventId)) return;
     giftEventIds.add(event.eventId);
     if (giftEventIds.size > 256) giftEventIds.delete(giftEventIds.values().next().value);
-    var senderUserId = currentSeatOwnerUserId(event.senderSeatNo);
-    if (senderUserId) giftSenders.set(event.eventId, senderUserId);
-    if (giftSenders.size > 256) giftSenders.delete(giftSenders.keys().next().value);
     if (ugcBlocked(currentSeatOwnerUserId(event.senderSeatNo))) return;
-    syncGiftOwners();
     var recipientUserId = giftOwners[event.recipientSeatNo];
     if (!recipientUserId) return;
     syncTableViewSocialTable(state.tableId || tableId);
