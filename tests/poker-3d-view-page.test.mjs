@@ -232,6 +232,7 @@ function createPokerV2Harness(options = {}){
       SupabaseAuthBridge: { getAccessToken: async () => token },
       ArcadeUgc: options.ugc,
       PokerTable3D: options.pokerTable3d,
+      PokerSitGo: options.pokerSitGo,
       matchMedia: () => ({ matches: false, addEventListener(){} }),
       localStorage: {
         getItem: (k) => localStore.has(k) ? localStore.get(k) : null,
@@ -280,7 +281,7 @@ function createPokerV2Harness(options = {}){
       addEventListener(type, fn){ documentListeners[type] = documentListeners[type] || []; documentListeners[type].push(fn); },
       removeEventListener(){}
     },
-    fetch: async () => ({ ok: true, status: 200, json: async () => ({ tableAccess: { tableId: 't1', buyIn: 100, allowed: true, rejoin: false, reason: 'available' } }) })
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ tableAccess: { tableId: new URLSearchParams(searchStr).get('tableId') || 't1', buyIn: 100, allowed: true, rejoin: false, reason: 'available' } }) })
   };
   sandbox.window.document = sandbox.document;
   sandbox.window.window = sandbox.window;
@@ -309,6 +310,9 @@ function createPokerV2Harness(options = {}){
     emitGiftState(payload){ wsCallbacks.onGiftState(payload); },
     emitGift(event){
       wsCallbacks.onGift(event);
+    },
+    emitDocEvent(type){
+      (documentListeners[type] || []).slice().forEach((fn) => fn({ type }));
     }
   };
 }
@@ -544,6 +548,7 @@ function createLoaderHarness(options = {}){
       hidden: false,
       head,
       documentElement: { lang: 'en' },
+      body: makeElement('body', 'body'),
       getElementById: (id) => elements[id] || null,
       querySelector: (sel) => sel.includes('.poker-scene') ? elements.pokerScene : null,
       createElement(tag){
@@ -783,10 +788,11 @@ test('loader: leave on fail, timeout, lost context, other human, tournament; hol
   });
   assert.equal(hFlow.elements.pokerTableScreen.classList.contains('poker-view-3d'), false);
 
-  // Tournament leaves 3D.
+  // Tournament keeps 3D open for a seated player (<= 6 seats); a spectator without a seat leaves 3D.
   let tourneyClosed = 0;
   const hTourney = createLoaderHarness({
-    search: '?tableId=t1&view=3d',
+    localStorage: { 'poker:table3d:view': '3d' },
+    search: '?tableId=t1',
     sceneApi: {
       open(opts){
         opts.onReady();
@@ -797,7 +803,17 @@ test('loader: leave on fail, timeout, lost context, other human, tournament; hol
   hTourney.sandbox.window.PokerTable3D._syncTable(true);
   await new Promise((r) => setImmediate(r));
   hTourney.getAttachedView().frame({ payload: makeSnapshotPayload({ tournament: { tournamentId: 'sng-1' } }), initial: true });
-  assert.equal(tourneyClosed, 1);
+  assert.equal(tourneyClosed, 0, 'tournament table with own seat must stay open in 3D via remembered view=3d');
+  assert.equal(hTourney.elements.pokerTableScreen.classList.contains('poker-view-3d'), true);
+  hTourney.getAttachedView().frame({
+    payload: makeSnapshotPayload({
+      stateVersion: 2,
+      tournament: { tournamentId: 'sng-1' },
+      you: { userId: 'spec-1', seat: null }
+    }),
+    initial: false
+  });
+  assert.equal(tourneyClosed, 1, 'tournament spectator without a seat must leave 3D');
   assert.equal(hTourney.elements.pokerTableScreen.classList.contains('poker-view-3d'), false);
 
   // Menu button visibility & toggle, plus in-memory storage fallback when localStorage throws.
@@ -1245,10 +1261,11 @@ test('seam stage 4: social() reactions, blocked filter, bubbles off, gifts, offe
     payload: {
       ...basePayload,
       stateVersion: 6,
-      tournament: { tournamentId: 'sng-1' }
+      tournament: { tournamentId: 'sng-1', state: 'RUNNING', series: { theme: 'royal' } }
     }
   });
-  assert.equal(syncStates[syncStates.length - 1], false, 'tournament must make 3D ineligible');
+  assert.equal(syncStates[syncStates.length - 1], true, 'seated tournament player must keep 3D eligible');
+  assert.equal(tools.theme(), 'royal-gold', 'tools.theme() must return series theme during series tournament');
 
   // A scene that is no longer attached cannot act on the page
   h.elements.pokerGiftShop.hidden = true;
@@ -1361,7 +1378,182 @@ test('lobby stage 4: Poker 3D online switch starts online quick-seat with view=3
   await new Promise((r) => setImmediate(r));
   assert.equal(hResume.fetchRequests.filter((r) => String(r.url).includes('poker-quick-seat')).length, 0);
   const resumeUrl = new URL(hResume.sandbox.window.location.href, 'https://preview.test');
-  assert.equal(resumeUrl.searchParams.get('tableId'), 'cash-resume-1');
+  assert.equal(new URL(hResume.sandbox.window.location.href, 'https://preview.test').searchParams.get('tableId'), 'cash-resume-1');
   assert.equal(resumeUrl.searchParams.get('resumeOnly'), '1');
   assert.equal(resumeUrl.searchParams.get('view'), '3d');
+});
+
+test('stage 5: tournament eligibility (busted, finished, spectator, >6 seats, waiting room), series theme(), choice/choose, and single-flight preload', async () => {
+  // 1. choice(), choose(), waiting room blocking, and single-flight preload dedup
+  let manifestFetches = 0;
+  let resolveManifest;
+  const hLoader = createLoaderHarness({
+    search: '?waiting=1',
+    fetch: async (url) => {
+      if (url === '/poker/table3d/files.json'){
+        manifestFetches += 1;
+        return new Promise((resolve) => {
+          resolveManifest = () => resolve({
+            ok: true,
+            json: async () => ({ core: [{ path: 'core/a.glb', bytes: 100 }], crew: { vegas: [], marek: [] } })
+          });
+        });
+      }
+      return { ok: true, arrayBuffer: async () => new ArrayBuffer(0) };
+    }
+  });
+  const api = hLoader.sandbox.window.PokerTable3D;
+  assert.equal(api.choice(), false);
+  api.choose(true);
+  assert.equal(api.choice(), true);
+  assert.equal(hLoader.getStorage('poker:table3d:view'), '3d');
+  api.choose(false);
+  assert.equal(api.choice(), false);
+  assert.equal(hLoader.getStorage('poker:table3d:view'), '2d');
+
+  // Waiting room (?waiting=1): never opens 3D or shows the menu button even when choice() is true and _syncTable(true) is called
+  api.choose(true);
+  api._syncTable(true);
+  const waitMenuBtn = hLoader.elements.pokerMenuPanel.children.find((c) => c.id === 'pokerMenuView3d');
+  assert.equal(waitMenuBtn.hidden, true, 'waiting room must hide 3D menu button');
+  assert.equal(hLoader.elements.pokerTableScreen.classList.contains('poker-view-3d'), false);
+
+  // Two concurrent preloads share one download (no second fetch of files.json)
+  const p1 = api.preload();
+  const p2 = api.preload();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(manifestFetches, 1, 'concurrent preloads must share a single running download');
+  resolveManifest();
+  await Promise.all([p1, p2]);
+
+  // 2. poker-v2 eligibility for tournament seated, busted (OUT_OF_CHIPS), finished, spectator, >6 seats, and series theme()
+  const syncStates = [];
+  const h = createPokerV2Harness({
+    search: '?tableId=tourney-42',
+    pokerTable3d: { _syncTable(eligible){ syncStates.push(eligible); } }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  h.emitStatus('auth_ok');
+
+  let tools = null;
+  h.sandbox.window.__PokerV2.attachTableView({ attach(t){ tools = t; } });
+
+  const tourneyBase = makeSnapshotPayload({
+    stateVersion: 1,
+    table: { tableId: 'tourney-42', status: 'OPEN', maxSeats: 6, buyIn: 100 },
+    tournament: { tournamentId: 't-1', state: 'RUNNING', series: { theme: 'midnight' } },
+    public: {
+      ...makeSnapshotPayload().public,
+      seats: [
+        { userId: 'user-1', seatNo: 1, status: 'ACTIVE', isBot: false },
+        { userId: 'human-2', seatNo: 2, status: 'ACTIVE', isBot: false }
+      ]
+    }
+  });
+  tourneyBase.tableId = 'tourney-42';
+  h.emitSnapshot({ kind: 'stateSnapshot', initial: true, ts: Date.now(), payload: tourneyBase });
+  assert.equal(syncStates[syncStates.length - 1], true, 'seated tournament player must be eligible');
+  assert.equal(tools.theme(), 'midnight-sapphire', 'series midnight must map to midnight-sapphire');
+
+  // Tournament player without chips (OUT_OF_CHIPS) stays eligible, and after FINISHED
+  h.emitSnapshot({
+    kind: 'stateSnapshot',
+    initial: false,
+    ts: Date.now(),
+    payload: {
+      ...tourneyBase,
+      stateVersion: 2,
+      tournament: { tournamentId: 't-1', state: 'FINISHED', series: { theme: 'champions' } },
+      public: {
+        ...tourneyBase.public,
+        stacks: { 'user-1': 0, 'human-2': 200 },
+        seats: [
+          { userId: 'user-1', seatNo: 1, status: 'OUT_OF_CHIPS', isBot: false },
+          { userId: 'human-2', seatNo: 2, status: 'ACTIVE', isBot: false }
+        ]
+      },
+      private: { holeCards: [], playerState: { status: 'OUT_OF_CHIPS', stack: 0, canRebuy: false } }
+    }
+  });
+  assert.equal(syncStates[syncStates.length - 1], true, 'busted/finished tournament player with seat stays eligible');
+  assert.equal(tools.theme(), 'emerald-palace');
+
+  // Tournament without series falls back to resolveTableThemeId(tableId)
+  h.emitSnapshot({
+    kind: 'stateSnapshot',
+    initial: false,
+    ts: Date.now(),
+    payload: {
+      ...tourneyBase,
+      stateVersion: 3,
+      tournament: { tournamentId: 't-1', state: 'RUNNING' }
+    }
+  });
+  assert.ok(['classic-casino', 'royal-gold', 'neon-vegas', 'midnight-sapphire', 'crimson-velvet', 'emerald-palace'].includes(tools.theme()));
+
+  // Tournament with > 6 seats -> ineligible
+  h.emitSnapshot({
+    kind: 'stateSnapshot',
+    initial: false,
+    ts: Date.now(),
+    payload: {
+      ...tourneyBase,
+      stateVersion: 4,
+      public: {
+        ...tourneyBase.public,
+        seats: [
+          { userId: 'user-1', seatNo: 1, status: 'ACTIVE', isBot: false },
+          { userId: 'h2', seatNo: 2, status: 'ACTIVE', isBot: false },
+          { userId: 'h3', seatNo: 3, status: 'ACTIVE', isBot: false },
+          { userId: 'h4', seatNo: 4, status: 'ACTIVE', isBot: false },
+          { userId: 'h5', seatNo: 5, status: 'ACTIVE', isBot: false },
+          { userId: 'h6', seatNo: 6, status: 'ACTIVE', isBot: false },
+          { userId: 'h7', seatNo: 7, status: 'ACTIVE', isBot: false }
+        ]
+      }
+    }
+  });
+  assert.equal(syncStates[syncStates.length - 1], false, 'tournament with > 6 seats must be ineligible');
+
+  // Spectator without a seat at tournament table -> ineligible
+  const specStates = [];
+  const hSpec = createPokerV2Harness({
+    pokerTable3d: { _syncTable(eligible){ specStates.push(eligible); } }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  hSpec.emitStatus('auth_ok');
+  hSpec.emitSnapshot({
+    kind: 'stateSnapshot',
+    initial: true,
+    ts: Date.now(),
+    payload: makeSnapshotPayload({
+      you: { userId: 'user-1', seat: null },
+      tournament: { tournamentId: 't-1', state: 'RUNNING' },
+      public: {
+        ...makeSnapshotPayload().public,
+        seats: [
+          { userId: 'human-2', seatNo: 2, status: 'ACTIVE', isBot: false },
+          { userId: 'human-3', seatNo: 3, status: 'ACTIVE', isBot: false }
+        ]
+      },
+      private: { holeCards: [], playerState: null }
+    })
+  });
+  assert.equal(specStates[specStates.length - 1], false, 'tournament spectator without a seat must not be eligible');
+
+  // Waiting room startWaitingRoom -> ineligible even on langchange render
+  const waitSyncStates = [];
+  let waitingRoomMounted = 0;
+  const hWait = createPokerV2Harness({
+    search: '?waiting=1',
+    pokerSitGo: { mountWaitingRoom(){ waitingRoomMounted += 1; } },
+    pokerTable3d: { _syncTable(eligible){ waitSyncStates.push(eligible); } }
+  });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(waitingRoomMounted, 1);
+  hWait.emitDocEvent('langchange');
+  assert.equal(waitSyncStates.some(Boolean), false, 'waiting room must never signal 3D eligible');
 });

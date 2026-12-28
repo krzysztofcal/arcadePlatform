@@ -15,6 +15,23 @@
   ];
   var tableThemeRequest = 0;
 
+  var SERIES_THEME_IDS = {
+    christmas: 'crimson-velvet',
+    midnight: 'midnight-sapphire',
+    royal: 'royal-gold',
+    champions: 'emerald-palace'
+  };
+
+  function resolveSeriesThemeId(series){
+    var key = series && typeof series.theme === 'string' ? series.theme : '';
+    return (key && hasOwn(SERIES_THEME_IDS, key)) ? SERIES_THEME_IDS[key] : null;
+  }
+
+  function resolveTableViewTheme(){
+    var seriesTheme = state && state.tournament && resolveSeriesThemeId(state.tournament.series);
+    return seriesTheme || resolveTableThemeId(state && state.tableId);
+  }
+
   var renderedSeriesTheme = '';
   function applySeriesTheme(series){
     if (!series){
@@ -23,7 +40,7 @@
       return;
     }
     if (renderedSeriesTheme === series.theme) return;
-    var theme = { christmas: 'crimson-velvet', midnight: 'midnight-sapphire', royal: 'royal-gold', champions: 'emerald-palace' }[series.theme];
+    var theme = resolveSeriesThemeId(series);
     if (!theme) return;
     renderedSeriesTheme = series.theme;
     applyTableTheme(theme);
@@ -4747,7 +4764,8 @@
   }
 
   function isTable3dEligible(){
-    if (inactivityExit || isGuestMode || !isSignedIn() || !state || state.mode !== 'live' || state.tournament) return false;
+    if (inactivityExit || isGuestMode || !isSignedIn() || !state || state.mode !== 'live' || !state.tableId) return false;
+    if (document.body && document.body.classList && document.body.classList.contains('sitgo-waiting')) return false;
     var maxSeats = Number(state.maxSeats);
     if ((Number.isInteger(maxSeats) && maxSeats > 6) || (Array.isArray(state.seats) && state.seats.length > 6)) return false;
     if (deriveCurrentSeat()) return true;
@@ -9650,7 +9668,7 @@
       bestHand: evaluateTableViewBestHand,
       seat: resolveTableViewSeat,
       turnClock: getTableViewTurnClock,
-      theme: function(){ return resolveTableThemeId(state.tableId); },
+      theme: resolveTableViewTheme,
       social: readTableViewSocial,
       pick: function(userId){ if (entry.active && activeTableView === entry) pickTableViewTarget(userId); },
       t: t

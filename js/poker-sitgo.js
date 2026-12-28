@@ -50,6 +50,80 @@
     if (text != null) node.textContent = text;
     return node;
   }
+  function inView3d(){
+    var screen = document.getElementById('pokerTableScreen');
+    return !!(screen && screen.classList && screen.classList.contains('poker-view-3d'));
+  }
+  function seatDisplayName(seatNo, fallback){
+    var node = document.querySelector('#pokerSeatNameLayer [data-seat-no="' + Number(seatNo) + '"] .poker-seat-name');
+    var text = node && typeof node.textContent === 'string' ? node.textContent.trim() : '';
+    return text || fallback;
+  }
+  function isVisibleElement(node){
+    if (!node) return false;
+    var cur = node;
+    while (cur && typeof cur === 'object'){
+      if (cur.hidden === true) return false;
+      cur = cur.parentNode;
+    }
+    if (typeof window.getComputedStyle === 'function'){
+      var cs = window.getComputedStyle(node);
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) return false;
+    }
+    var box = typeof node.getBoundingClientRect === 'function' ? node.getBoundingClientRect() : null;
+    return !!(box && box.width > 0 && box.height > 0);
+  }
+  function offerHasAtMost6Seats(offer){
+    if (!offer) return true;
+    var count = offer.seats != null ? offer.seats : offer.maxSeats;
+    if (count == null) return true;
+    var n = Number(count);
+    return Number.isFinite(n) && n <= 6;
+  }
+  function createBgPreloader(isBusyFn){
+    var ctrl = null;
+    var done = false;
+    function abort(){
+      if (ctrl){
+        try { ctrl.abort(); } catch (_err){}
+        ctrl = null;
+      }
+    }
+    function sync(active){
+      var api = window.PokerTable3D;
+      var avail = !!(api && typeof api.available === 'function' && api.available());
+      var on = !!(avail && typeof api.choice === 'function' && api.choice());
+      if (!active || !avail || !on){
+        abort();
+        return;
+      }
+      if (ctrl || done || typeof api.preload !== 'function') return;
+      if (typeof isBusyFn === 'function' && isBusyFn()) return;
+      var nextCtrl = typeof AbortController === 'function'
+        ? new AbortController()
+        : { signal: { aborted: false }, abort: function(){ this.signal.aborted = true; } };
+      ctrl = nextCtrl;
+      try {
+        Promise.resolve(api.preload({ signal: nextCtrl.signal })).then(function(){
+          if (ctrl === nextCtrl){
+            done = true;
+            ctrl = null;
+          }
+        }, function(err){
+          if (ctrl === nextCtrl){
+            ctrl = null;
+            if (!(err && err.name === 'AbortError') && !(nextCtrl.signal && nextCtrl.signal.aborted)){
+              klog('sitgo_3d_preload_error', { message: err && err.message ? String(err.message) : 'unknown' });
+            }
+          }
+        });
+      } catch (err){
+        ctrl = null;
+        klog('sitgo_3d_preload_error', { message: err && err.message ? String(err.message) : 'unknown' });
+      }
+    }
+    return { sync: sync, abort: abort };
+  }
 
   // ---- clock and freshness ---------------------------------------------------------------------------------
 
@@ -509,7 +583,10 @@
       lastDecision = now;
       return false;
     }
+    var preloader = createBgPreloader(options && options.isPreloadBusy);
+    if (typeof window.addEventListener === 'function') window.addEventListener('pagehide', preloader.abort);
     var cards = [];
+    var cardOptions = Object.assign({}, options, { onView3dChange: function(){ render(); } });
     function render(){
       updateLoading(state.summary);
       var first = nextOffer(state.summary);
@@ -517,6 +594,12 @@
       var me = state.summary && state.summary.me;
       var active = me && me.activeTournament;
       var last = recentResult(me);
+      var signedIn = !!(options && typeof options.isSignedIn === 'function' && options.isSignedIn());
+      var registered = !!(me && (me.entryId || active));
+      var regOffer = registeredOffer(state.summary);
+      var waitingSeats = me && me.waiting && me.waiting.seats;
+      var preloadSeatsOk = offerHasAtMost6Seats(regOffer) && (waitingSeats == null || (Number.isFinite(Number(waitingSeats)) && Number(waitingSeats) <= 6));
+      preloader.sync(signedIn && registered && preloadSeatsOk);
       // Only an offer belongs above the modes. Standalone links live below the grid.
       if (first && result.parentNode !== more) more.insertBefore(result, toggle.nextSibling);
       if (!first && result.parentNode !== extras) extras.appendChild(result);
@@ -554,7 +637,7 @@
       while (cards.length < size){
         var node = cards.length ? el('article', 'card mc tile--sitgo') : root;
         if (cards.length) more.appendChild(node);
-        cards.push({ node: node, draw: createCard(node, options, cards.length, repeatedTap, cards.length ? null : live) });
+        cards.push({ node: node, draw: createCard(node, cardOptions, cards.length, repeatedTap, cards.length ? null : live) });
       }
       while (cards.length > size) cards.pop().node.remove();
       cards.forEach(function(card, index){ card.draw(events[index], calendarOpen); });
@@ -566,6 +649,7 @@
       }
     }
     var unsubscribe = subscribe(render);
+    if (state.summary) render(state.summary);
     startTicker();
     render();
     function showCalendar(open){
@@ -574,6 +658,8 @@
       render();
     }
     return { render: render, showCalendar: showCalendar, destroy: function(){
+      preloader.abort();
+      if (typeof window.removeEventListener === 'function') window.removeEventListener('pagehide', preloader.abort);
       unsubscribe();
       while (cards.length > 1) cards.pop().node.remove();
       root.removeEventListener('animationend', endReveal);
@@ -597,8 +683,20 @@
     root.setAttribute('aria-labelledby', title.id);
     var head = el('p', 'sitgo-card__head');
     head.setAttribute('role', 'timer');
+    var toggle3d = el('button', 'sitgo-card__3d', '3D');
+    toggle3d.type = 'button';
+    toggle3d.hidden = true;
+    toggle3d.addEventListener('click', function(){
+      if (root.hidden || toggle3d.hidden || toggle3d.disabled) return;
+      var api = window.PokerTable3D;
+      if (!api || typeof api.choose !== 'function') return;
+      var current = typeof api.choice === 'function' && !!api.choice();
+      api.choose(!current);
+      if (typeof opts.onView3dChange === 'function') opts.onView3dChange();
+      else render(selected, calendarOpen);
+    });
     var heading = el('div', 'sitgo-card__heading');
-    heading.append(title, head);
+    heading.append(title, toggle3d, head);
     var calendar = el('p', 'sitgo-card__calendar');
     var meta = el('div', 'sitgo-card__meta');
     meta.setAttribute('role', 'group');
@@ -674,6 +772,14 @@
       root.dataset.series = offer && offer.series ? offer.series.theme : '';
       title.textContent = offerLabel(offer);
       title.title = title.textContent;
+      var api3d = window.PokerTable3D;
+      var show3d = !!(api3d && typeof api3d.available === 'function' && api3d.available() && signedIn && offerHasAtMost6Seats(offer));
+      var on3d = show3d && typeof api3d.choice === 'function' && !!api3d.choice();
+      toggle3d.hidden = !show3d;
+      toggle3d.setAttribute('aria-pressed', on3d ? 'true' : 'false');
+      var label3d = t('pokerMenu3dView', '3D view');
+      toggle3d.setAttribute('aria-label', label3d);
+      toggle3d.title = label3d;
       var h = headline(me && me.activeTournament ? Object.assign({}, summary, { me: null }) : summary);
       var closed = !h.registered && !openForRegistration(next);
       var pending = state.busy && state.busy.action === 'register' && next &&
@@ -794,8 +900,12 @@
     var lastRoom = '';
     var polling = false;
     var leaving = false;
+    var waitPreloader = createBgPreloader();
+    if (typeof window.addEventListener === 'function') window.addEventListener('pagehide', waitPreloader.abort);
     function dispose(){
       state.waiting = null;
+      waitPreloader.abort();
+      if (typeof window.removeEventListener === 'function') window.removeEventListener('pagehide', waitPreloader.abort);
       clearInterval(poll);
       unsubscribe();
       scene.removeChild(center);
@@ -805,11 +915,16 @@
     }
     function leave(url){
       leaving = true;
+      waitPreloader.abort();
+      if (typeof window.removeEventListener === 'function') window.removeEventListener('pagehide', waitPreloader.abort);
       window.location.replace(url);
     }
     function render(summary){
       var me = summary && summary.me;
       if (!me || leaving || document.hidden) return;
+      var room = me.waiting;
+      var waitSeatsOk = !room || room.seats == null || (Number.isFinite(Number(room.seats)) && Number(room.seats) <= 6);
+      waitPreloader.sync(!!((me.entryId || me.activeTournament) && waitSeatsOk));
       if (me.activeTournament && me.activeTournament.tableId){
         if (lastRoom){
           try { window.sessionStorage.setItem('sitgo:start:' + me.activeTournament.tableId, String(Date.now())); } catch (_err){}
@@ -817,7 +932,6 @@
         leave(tableUrl(me.activeTournament.tableId));
         return;
       }
-      var room = me.waiting;
       if (!room) {
         if (!me.entryId) leave(lobbyUrl());
         else count.textContent = t('sitgoConnecting', 'Connecting…');
@@ -850,6 +964,7 @@
       }).finally(function(){ polling = false; });
     }
     var unsubscribe = subscribe(render);
+    if (state.summary) render(state.summary);
     startTicker();
     var poll = setInterval(refresh, 3000);
     refresh();
@@ -1011,6 +1126,7 @@
       table.prizesOpen = !table.prizesOpen;
       line.setAttribute('aria-expanded', table.prizesOpen ? 'true' : 'false');
       renderTable();
+      positionTools();
     });
     table.root = { host: host, bar: bar, line: line, prizes: prizes, banner: banner };
     subscribe(function(){ if (table.view) renderTable(); });
@@ -1063,17 +1179,26 @@
     var rail = document.querySelector('.poker-top-right-rail');
     var actions = document.getElementById('pokerActionBar');
     if (!rail || !actions) return;
+    var is3d = inView3d();
     var box = actions.getBoundingClientRect();
     var tools = rail.getBoundingClientRect();
+    var ui = table.root;
+    var barRect = ui && ui.bar && !ui.bar.hidden && typeof ui.bar.getBoundingClientRect === 'function'
+      ? ui.bar.getBoundingClientRect() : null;
+    var barOverlap = !!(barRect && barRect.width && barRect.height && barRect.right > tools.left - 4);
+    var barFloor = barOverlap ? Math.ceil(barRect.bottom + 6) : 0;
+    var minFreeTop = Math.max(110, barFloor);
     var top = box.top - tools.height - 6;
-    var blocked = !box.height || top < 110 || Array.from(document.querySelectorAll('.poker-seat-avatar,.poker-seat-name,.poker-hero-cards')).some(function(node){
+    var seatBlocked = !is3d && Array.from(document.querySelectorAll('.poker-seat-avatar,.poker-seat-name,.poker-hero-cards')).some(function(node){
       var rect = node.getBoundingClientRect();
       return rect.width && rect.right > tools.left - 4 && rect.bottom > top - 4 && rect.top < box.top;
     });
+    var blocked = !box.height || top < minFreeTop || seatBlocked;
     rail.classList.toggle('sitgo-tools-high', blocked);
-    rail.style.setProperty('--sitgo-tools-top', Math.round(top) + 'px');
+    rail.style.setProperty('--sitgo-tools-top', Math.round(Math.max(top, barFloor)) + 'px');
+    if (barFloor > 0) rail.style.setProperty('--sitgo-tools-high-top', barFloor + 'px');
+    else rail.style.removeProperty('--sitgo-tools-high-top');
     // The upper rail shares the row below the header with announcements.
-    var ui = table.root;
     if (ui && !ui.banner.hidden){
       var header = ui.host.getBoundingClientRect();
       var beside = blocked && tools.left < header.right + 6;
@@ -1162,16 +1287,19 @@
     // The seat layer is rebuilt after applyTableView in this frame.
     window.requestAnimationFrame(function(){
       if (!layer.isConnected || document.hidden) return;
+      var is3d = inView3d();
       var winners = podium.filter(function(row){ return row.prizeCh > 0; });
       winners.forEach(function(row){
-        var avatar = document.querySelector('#pokerSeatLayer [data-seat-no="' + Number(row.seatNo) + '"] .poker-seat-avatar');
-        if (!avatar) return;
-        var box = avatar.getBoundingClientRect();
+        var anchor = is3d
+          ? document.querySelector('#pokerTable3dLayer .table3d-plate[data-seat-no="' + Number(row.seatNo) + '"]')
+          : document.querySelector('#pokerSeatLayer [data-seat-no="' + Number(row.seatNo) + '"] .poker-seat-avatar');
+        if (!anchor || (is3d && !isVisibleElement(anchor))) return;
+        var box = anchor.getBoundingClientRect();
         var x = box.left + box.width / 2, y = box.top + box.height / 2;
         var ring = el('div', 'sitgo-medal' + (row.place === 1 ? ' is-gold' : ''));
         ring.style.left = x + 'px';
         ring.style.top = y + 'px';
-        ring.style.width = box.width + 'px';
+        ring.style.width = (is3d ? 56 : box.width) + 'px';
         var amount = el('b', '', '0 CH');
         ring.appendChild(amount);
         layer.appendChild(ring);
@@ -1226,7 +1354,11 @@
     } else if (kind === 'eliminated'){
       var me = (payload.participants || []).filter(function(p){ return p.userId && p.userId === table.ctx.userId; })[0];
       if (me) return; // the result dialog follows from the snapshot
-      var seats = (payload.participants || []).map(function(p){ return '#' + p.seatNo + ' ' + placeText(p.place, p.sharedPlaces); }).join(', ');
+      var useNames = inView3d();
+      var seats = (payload.participants || []).map(function(p){
+        var label = useNames ? seatDisplayName(p.seatNo, '#' + p.seatNo) : ('#' + p.seatNo);
+        return label + ' ' + placeText(p.place, p.sharedPlaces);
+      }).join(', ');
       showBanner(tf('sitgoEliminated', { players: seats }, 'Out: {players}'));
     } else if (kind === 'finished'){
       showBanner(t('sitgoFinished', 'The tournament is over'), t('sitgoDealerWinner', 'We have a winner'));
@@ -1359,8 +1491,7 @@
     if (r.podium && r.podium.length){
       var list = el('div', 'sitgo-podium');
       r.podium.forEach(function(row){
-        var name = document.querySelector('#pokerSeatNameLayer [data-seat-no="' + Number(row.seatNo) + '"] .poker-seat-name');
-        var label = name && name.textContent || tf('sitgoSeat', { seat: row.seatNo }, 'Seat {seat}');
+        var label = seatDisplayName(row.seatNo, tf('sitgoSeat', { seat: row.seatNo }, 'Seat {seat}'));
         var item = el('div', '', placeText(row.place, row.sharedPlaces) + '  ' + label);
         item.appendChild(el('strong', '', num(row.prizeCh) + ' CH'));
         list.appendChild(item);
