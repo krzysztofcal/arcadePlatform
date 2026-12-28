@@ -164,18 +164,18 @@ export class LiveDirector extends Director {
     wait(this.stay - this.time).then(() => { if (this.actor === who && !this.peeking) this.cam.shot(this.shotOf(who)); });
   }
 
-  /** one stroke of the croupier for the two cards of a player; whoever has cards looks at them while the others get theirs */
+  /** one card for everybody, then the second one, in quick strokes; whoever has both cards looks at them while the others get theirs */
   async dealAll({ you, order }) {
     this.holdDeck();
     const first = order[2] || order[1], calm = this.lag < 1.5;
-    for (const w of order) {
-      const cards = [0, 1].map((i) => this.fromDeck(w === 'you' ? you[i] : 'AS')), turned = this.frames[w].rotation.y, yaw = w === 'you' ? 0 : Math.PI + turned;
-      const ends = cards.map((_c, i) => { const s = place(w).cards[i]; return this.at(w, s[0], s[1], TOP + i * 0.0007); });
-      this.hole[w].push(...cards);
-      this.watch('dealer', ends[0], 0.6);
-      await this.dealFilm(cards[0], ends[0], {
-        go: 0.17, rate: 1.7, first: w === order[0], more: [cards[1]],
-        lay: () => Promise.all(cards.map((c, i) => wait(i * 0.07).then(() => this.slide(c, ends[i], 0.36, { yaw: Math.atan2(Math.sin(yaw - this.deckYaw), Math.cos(yaw - this.deckYaw)) + this.deckYaw + (i ? -0.07 : 0.06), lift: 0.003, curve: ease.out })))).then(() => { if (w !== 'you' && calm) this.glance(w, w === first); })
+    for (const i of [0, 1]) for (const w of order) {
+      const c = this.fromDeck(w === 'you' ? you[i] : 'AS'), s = place(w).cards[i], end = this.at(w, s[0], s[1], TOP + i * 0.0007), yaw = w === 'you' ? 0 : Math.PI + this.frames[w].rotation.y;
+      this.hole[w].push(c);
+      this.watch('dealer', end, 0.4);
+      const start = !i && w === order[0];
+      await this.dealFilm(c, end, {
+        go: 0.15, rate: calm ? 2.6 : 3, first: start, from: start ? 20 : 22.5, till: 38,
+        lay: () => this.slide(c, end, 0.34, { yaw: Math.atan2(Math.sin(yaw - this.deckYaw), Math.cos(yaw - this.deckYaw)) + this.deckYaw + (i ? -0.07 : 0.06), lift: 0.003, curve: ease.out }).then(() => { if (i && w !== 'you' && calm) this.glance(w, w === first); })
       });
     }
     this.rest();

@@ -7,6 +7,7 @@ import { tickTweens, clearTweens, moving, acting } from './tween.js';
 import { Sound } from './sound.js';
 import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { freeChairs } from './legs.js';
+import { festive } from './festive.js';
 import { CREW, HAND_FILES, seatEverybody, loadPerson, makePerson, forget, liven } from './crew.js';
 import { Foyer } from './foyer.js';
 import { halos, Contact } from './glow.js';
@@ -111,7 +112,7 @@ function lit(m, mirror) {
   air.edge.value.setRGB(...m.edge);
   if (within) within.emissive.setRGB(2.6, 1.7, 0.95);
   glass.userData.set(...m.vignette);
-  scene.environment = mirror || study; scene.environmentIntensity = m.env;
+  scene.environment = mirror || panelled(); scene.environmentIntensity = m.env;
   exposure = m.exposure;
   renderer.toneMappingExposure = finish.uniforms.exposure.value = exposure * (shot === 'karty' ? 1.75 : 1);
   key.shadow.needsUpdate = true;
@@ -120,6 +121,14 @@ function lit(m, mirror) {
 }
 let within = null; // the inside of the lamps over the table
 let study = null; // what is mirrored in the panelled room
+let reflected = null; // the picture for it
+function panelled() {
+  if (study) return study;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  study = pmrem.fromEquirectangular(reflected).texture;
+  pmrem.dispose();
+  return study;
+}
 let sinceShadow = 0;
 
 // ---- HD only: depth of field, film curve, grain ----
@@ -293,22 +302,21 @@ const loadHands = async () => Object.fromEntries(await Promise.all(HAND_FILES.ma
   root.add(skinned(geometry(data, about.m), new THREE.MeshStandardMaterial({ ...s, metalness: 0, roughness: 0.5 }), bones, 'hand_mesh'));
   return [f, { data: about.hand, copy: () => clone(root) }];
 })));
-/** who: chair -> person, with the croupier. next(skip) names whoever could come later; without it nobody comes or goes. look: { table, room }; party() -> dressed for Christmas? */
 let festivity = () => false;
-async function start(who, { next = null, look = null, breathe = null, party = festivity } = {}) {
-  festivity = party;
+let ground = null;
+let hands = null;
+/**
+ * Everything that does not depend on the other players: the hall, the croupier, your own body and the light, already in the memory of the graphics chip.
+ * A page that waits for a seat calls it early, so that only the players are missing when they are known. look: { table, room }
+ */
+const prepare = (o_ = {}) => (ground ||= furnish(o_));
+async function furnish({ look = null, breathe = null }) {
   manager.itemStart('scene');
   const cfg = await (await fetch(asset('scene.json'))).json();
   wanted();
-  const [env, room, cake, hands, ...crew] = await Promise.all([
-    light('env.webp', manager), loadRoom(), loadCake(), loadHands(),
-    ...['own', ...new Set(Object.values(who))].filter(Boolean).map((n) => loadPerson(n, manager))
-  ]);
+  let room, cake, own, vegas;
+  [reflected, room, cake, hands, own, vegas] = await Promise.all([light('env.webp', manager), loadRoom(), loadCake(), loadHands(), loadPerson('own', manager), loadPerson('vegas', manager)]);
   wanted();
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = study = pmrem.fromEquirectangular(env).texture;
-  pmrem.dispose();
-  env.dispose();
   const mats = materials(cfg), table3d = Object.assign([], { room: [] });
   let brass = null;
   for (const o of room.children) {
@@ -327,16 +335,45 @@ async function start(who, { next = null, look = null, breathe = null, party = fe
   const glows = halos(scene, room);
   themes = new Themes(table3d);
   rooms = new Rooms(scene, [...table3d.room, ...glows], brass, (file) => new THREE.TextureLoader().loadAsync(asset(file)).then((t) => { t.colorSpace = THREE.SRGBColorSpace; return t; }), renderer, lit);
-  if (look) themes.use(look.table);
-  await rooms.use(look ? look.room : 'classic');
-  wanted();
+  await dressAs(look);
   shine = new Shine(scene);
-
-  people = await seatEverybody(scene, Object.fromEntries(crew.map((m) => [m.name, m])), hands, who, breathe, party());
+  const here = await seatEverybody(scene, { own, vegas }, hands, { dealer: 'vegas' }, breathe);
   wanted();
   chips = new Chips(tex);
   scene.add(chips);
   gifts = new Gifts(scene, { tex, cake });
+  if (breathe) await warm(Object.values(here), breathe);
+  return { room, here };
+}
+/** the colours of the table and the hall around it */
+let worn = null;
+async function dressAs(look) {
+  const id = look ? look.table + ' ' + look.room : ' classic';
+  if (worn === id) return;
+  if (look) themes.use(look.table);
+  await rooms.use(look ? look.room : 'classic');
+  wanted();
+  worn = id;
+}
+/** pictures and programs go to the graphics chip one by one, so that the page does not stop at the first picture */
+async function warm(who, breathe) {
+  await renderer.compileAsync(scene, camera);
+  for (const t of who.flatMap((q) => [...q.pictures])) { await breathe(); wanted(); renderer.initTexture(t); }
+  await breathe();
+  wanted();
+}
+/** who: chair -> person, with the croupier. next(skip) names whoever could come later; without it nobody comes or goes. party() -> dressed for Christmas? */
+async function start(who, { next = null, look = null, breathe = null, party = festivity } = {}) {
+  festivity = party;
+  const names = [...new Set(Object.values(who))].filter((n) => n && n !== 'vegas'), coming = Promise.all(names.map((n) => loadPerson(n, manager)));
+  coming.catch(() => {}); // reported below, after the hall
+  const { room, here } = await prepare({ look, breathe });
+  await dressAs(look);
+  const crew = await coming;
+  wanted();
+  if (party()) festive(here.dealer);
+  people = await seatEverybody(scene, Object.fromEntries(crew.map((m) => [m.name, m])), hands, who, breathe, party(), here);
+  wanted();
   const seats = Object.fromEntries(CREW.map(([id, , x, z, yaw]) => [id, { x, z, yaw }]));
   crowd = Object.values(people); // also those who are away from the table
   contact = new Contact(scene, crowd, chips, gifts);
@@ -345,18 +382,18 @@ async function start(who, { next = null, look = null, breathe = null, party = fe
   manager.itemEnd('scene');
   await allLoaded;
   wanted();
-  if (breathe) await renderer.compileAsync(scene, camera); else renderer.compile(scene, camera);
+  if (breathe) await warm(crowd.filter((q) => q !== here.you && q !== here.dealer), breathe); else renderer.compile(scene, camera);
   wanted();
   if (!next) return;
   for (const [id] of CREW) if (!who[id]) director.chairs[id].put(0.14, 0.22);
-  foyer = new Foyer({ load: (g) => prepare(g, hands), free: dismiss, next });
+  foyer = new Foyer({ load: invite, free: dismiss, next });
   director.gone = (g) => foyer.out(g);
   foyer.begin(Object.entries(who).filter(([id, g]) => g && id !== 'dealer').map(([, g]) => g));
 }
 
 /** a newcomer gets ready while the game goes on: small steps with pictures in between, so that nothing stops */
 const pause = () => new Promise((done) => { setTimeout(done, 40); });
-async function prepare(name, hands) {
+async function invite(name) {
   wanted();
   const model = await loadPerson(name);
   wanted();
@@ -564,7 +601,7 @@ function close() {
   clearTweens();
   scene.traverse((q) => { if (q.isMesh) { q.geometry.dispose(); for (const m of [q.material].flat()) { for (const t of Object.values(m)) if (t?.isTexture) t.dispose(); m.dispose(); } } });
   rooms?.close();
-  study?.dispose();
+  study?.dispose(); reflected?.dispose();
   target.dispose();
   renderer.dispose();
   renderer.forceContextLoss();
@@ -574,7 +611,7 @@ go(shot, true);
 const api = {
   // set from outside
   yourTurn: false, waiting: 0, tempo: 1, paused: false, meter: null, plates: o.plates || null, everyFrame: o.everyFrame || null,
-  start, close, resize, go, step, frame, catchUp, run: runFor, sound, renderer, camera, controls, scene,
+  prepare, start, close, resize, go, step, frame, catchUp, run: runFor, sound, renderer, camera, controls, scene,
   /** true while anybody or anything on the table still moves */
   busy: () => moving() > 0 || crowd.some((p) => p.keep || p.carrying || p.films?.R || p.films?.L),
   /** Christmas may end while the page is open: hats off */

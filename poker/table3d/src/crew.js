@@ -123,13 +123,16 @@ export function forget(person, kept = new Set()) {
   for (const t of person.pictures) if (!kept.has(t)) { t.dispose(); t.source.data?.close?.(); }
 }
 
-/** seats all models; your own body is one of the models without a head. `who`: chair -> model, a chair without a name stays empty. `party`: dressed for Christmas. `breathe`: a pause between the steps, so that a page that is in use does not stop */
-export async function seatEverybody(scene, models, hands, who, breathe = null, party = false) {
-  const people = { you: await inSteps(makePerson(scene, 'you', models.own, hands, 0, 1.0, Math.PI), breathe) };
-  for (const [id, , x, z, yaw] of CREW) if (who[id]) people[id] = await inSteps(makePerson(scene, id, models[who[id]], hands, x, z, yaw, party), breathe);
-  people.dealer.lean = 0.03;
-  Object.assign(people.dealer.body, { bend: 0.7, turn: 1.3, most: 0.42, back: 0.5 }); // she reaches by turning a shoulder forward, not by lying down on the table
-  people.dealer.mood = { smile: 0.25, frown: 0, browUp: 0 };
+const poise = (dealer) => {
+  dealer.lean = 0.03;
+  Object.assign(dealer.body, { bend: 0.7, turn: 1.3, most: 0.42, back: 0.5 }); // she reaches by turning a shoulder forward, not by lying down on the table
+  dealer.mood = { smile: 0.25, frown: 0, browUp: 0 };
+};
+/** seats all models; your own body is one of the models without a head. `who`: chair -> model, a chair without a name stays empty. `party`: dressed for Christmas. `breathe`: a pause between the steps, so that a page that is in use does not stop. `here`: people who sit already */
+export async function seatEverybody(scene, models, hands, who, breathe = null, party = false, here = {}) {
+  const people = { you: here.you || await inSteps(makePerson(scene, 'you', models.own, hands, 0, 1.0, Math.PI), breathe) };
+  for (const [id, , x, z, yaw] of CREW) if (who[id]) people[id] = here[id] || await inSteps(makePerson(scene, id, models[who[id]], hands, x, z, yaw, party), breathe);
+  if (!here.dealer) poise(people.dealer);
   return people;
 }
 

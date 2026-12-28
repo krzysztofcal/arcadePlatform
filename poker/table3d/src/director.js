@@ -358,10 +358,10 @@ export class Director {
    * `go`: how far the hand carries it; the rest of the way the card slides alone. `more`: cards that lie on it and go along,
    * `lay`: what happens to all of them when the hand lets go, instead of sliding; `early`: the answer does not wait for the hand.
    */
-  async dealFilm(c, to, { go = 0.2, rate = 1.6, slide = 0.4, yaw = null, flip = null, lift = 0.003, first = false, from: start = first ? 20 : 22, more = [], lay: put = null, early = false } = {}) {
+  async dealFilm(c, to, { go = 0.2, rate = 1.6, slide = 0.4, yaw = null, flip = null, lift = 0.003, first = false, from: start = first ? 20 : 22, more = [], lay: put = null, early = false, till = 40 } = {}) {
     const d = this.people.dealer, t = this.seat('dealer', to), dx = t.x - DECK[0], dz = t.z - DECK[1], l = Math.hypot(dx, dz) || 1, far = Math.min(go, l), turn = Math.atan2(dx, dz) * 0.45;
     const edge = [DECK[0] - 0.016, DECK[1] + 0.012], lay = [edge[0] + (dx / l) * far, edge[1] + (dz / l) * far];
-    const f = d.film('R', 'deal', [{ f: 24, to: edge, high: 0.006 }, { f: 32, to: lay, yaw: turn }, { f: 40, to: edge, high: 0.006 }], { from: start, till: 40, rate, blend: first ? 0.3 : 0.12 });
+    const f = d.film('R', 'deal', [{ f: 24, to: edge, high: 0.006 }, { f: 32, to: lay, yaw: turn }, { f: 40, to: edge, high: 0.006 }], { from: start, till, rate, blend: first ? 0.3 : 0.12 });
     await wait(f.until(24.5));
     this.sound.play(['card_deal_1', 'card_deal_2'], this.deckAt.x, this.deckAt.z, 0.5);
     const g0 = f.now().grip, from = c.position.clone(), y0 = c.rotation.y, tip = V(0, 0, 0);
