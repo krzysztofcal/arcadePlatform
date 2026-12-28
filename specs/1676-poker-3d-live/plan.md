@@ -134,7 +134,13 @@ GO by the OWNER on 2026-12-27 ("Tak, rób etap 4, grę online z ludźmi"), with 
 - A seat is released after two missed turns, as in the normal view; while the scene loads, the normal table stays playable, so a slow phone does not lose the seat as long as the player acts.
 
 ### Stage 5 · Sit & Go
-- [ ] Entry from the existing tournament card, series colours, blind levels, eliminated players leaving, places.
+GO by the OWNER on 2026-12-28 ("Tak, rób etap 5, turnieje Sit & Go w 3D"). Deploy Previews only, like everything before stage 7.
+- [ ] Entry: a "3D" switch on the existing tournament card. It is the same remembered choice as in the table menu, so a tournament opens in the view that the player used last. While the player waits for the start, the files are downloaded. The waiting room stays in the normal view.
+- [ ] A seated player, also after going out, may use 3D at a tournament table of at most 6 seats. Somebody who only watches stays in the normal view.
+- [ ] Series colours: the seam gives the 3D table the theme of the series.
+- [ ] Blind levels, bubble, heads-up, time and places: the existing tournament bar, announcements and result dialog stay over the 3D picture. In 3D an announcement names the player instead of "#seat", because there are no seat numbers.
+- [ ] Eliminated players: the server keeps their seat with no chips until the end. The 3D feed treats them as gone when the next hand starts, so they get up and leave. The last one stays for the ceremony, and the player keeps their own place to watch from.
+- [ ] Ceremony: medals and prizes stand at the name plates (`data-seat-no`).
 - **Accept:** one full Stage tournament in 3D ends with the same places and blind levels as the normal view of a second player.
 
 ### Stage 6 · Weight and heat (needed before any release)
