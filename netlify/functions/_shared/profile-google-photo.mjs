@@ -458,6 +458,35 @@ async function downloadFacebookPhoto(initialUrl, fetchImpl) {
   }
 }
 
+// First answer wins across devices. A dismissed offer or an unsuccessful attempt
+// suppresses future prompts, but cannot create consent or block manual import.
+async function recordOfferAnswer(tx, user, provider) {
+  const rows = await tx.unsafe(
+    `insert into private.profile_photo_offer_answers (user_id, provider) values ($1, $2)
+     on conflict (user_id, provider) do nothing returning provider`, [user, provider]);
+  return rows.length === 1;
+}
+
+export async function dismissPhotoOffer(userId, provider, deps = {}) {
+  const user = requireUser(userId);
+  const env = deps.env || process.env;
+  if (!googlePhotoEnabled(env) || !deps.signInOfferEnabled ||
+      (provider === "facebook" && !deps.facebookPhotoEnabled)) throw photoError("not_found", 404);
+  if (provider !== "google" && provider !== "facebook") throw photoError("invalid_request", 400);
+  const runTx = deps.beginSql || beginSql;
+  await runTx(async (tx) => {
+    await assertAccountActive(tx, user);
+    await requireCurrentTerms(tx, { kind: "account", id: user });
+    const [identity] = await tx.unsafe(
+      `select exists(select 1 from auth.identities where user_id = $1 and provider = $3)
+              or ($3 = 'facebook' and (${AUTH0_FACEBOOK_ID}) is not null) as linked`,
+      [user, facebookIssuer(deps), provider]);
+    if (!identity?.linked) throw photoError("invalid_request", 400);
+    await recordOfferAnswer(tx, user, provider);
+  });
+  return { answered: true };
+}
+
 export async function googlePhotoStatus(userId, deps = {}) {
   const user = requireUser(userId);
   const runSql = deps.executeSql || executeSql;
@@ -468,6 +497,9 @@ export async function googlePhotoStatus(userId, deps = {}) {
             exists(select 1 from auth.identities i where i.user_id = $1 and i.provider = 'google') as google_linked,
             exists(select 1 from auth.identities i where i.user_id = $1 and i.provider = 'facebook') as facebook_linked,
             (${AUTH0_FACEBOOK_ID}) is not null as auth0_facebook_linked
+            ${deps.signInOfferEnabled ? `, p.public_profile_blocked,
+              exists(select 1 from private.profile_photo_offer_answers where user_id=$1 and provider='google') as google_answered,
+              exists(select 1 from private.profile_photo_offer_answers where user_id=$1 and provider='facebook') as facebook_answered` : ""}
      from (select $1::uuid as user_id) u
      left join private.profile_photo_consents c on c.user_id = u.user_id
      left join public.user_profiles p on p.user_id = u.user_id;`,
@@ -475,6 +507,8 @@ export async function googlePhotoStatus(userId, deps = {}) {
   );
   const iso = (value) => (value ? new Date(value).toISOString() : null);
   const env = deps.env || process.env;
+  const untouched = Number(row?.avatar_revision) === 1 && !row.avatar_key && !row.decision && !row.pending_copy &&
+    row.public_profile_blocked === false && row.google_photo_suppressed === false;
   const hasKnownCopy = !!row?.imported_avatar_key || row?.decision === "granted";
   const photoProvider = hasKnownCopy && row?.notice_version
     ? (row.notice_version === FACEBOOK_PHOTO_NOTICE_VERSION ? "facebook" : "google")
@@ -485,6 +519,10 @@ export async function googlePhotoStatus(userId, deps = {}) {
     profileRevision: row?.profile_revision ? Number(row.profile_revision) : null,
     noticeVersion: currentNotice(env),
     consentRevision: row?.consent_revision ?? null,
+    ...(deps.signInOfferEnabled && googlePhotoEnabled(env) ? { signInOffer: {
+      google: untouched && row.google_linked === true && row.google_answered === false,
+      facebook: untouched && deps.facebookPhotoEnabled === true && (row.facebook_linked || row.auth0_facebook_linked) === true && row.facebook_answered === false,
+    } } : {}),
     googleLinked: row?.google_linked === true,
     photoProvider,
     facebook: {
@@ -591,9 +629,11 @@ export async function upgradeGooglePhotoConsent(userId, input, deps = {}) {
 
 export async function importGooglePhoto(userId, input = {}, deps = {}) {
   const user = requireUser(userId);
-  const allowed = new Set(["action", "consent", "noticeVersion", "providerToken", "idToken", "scope", "provider", "source"]);
+  const allowed = new Set(["action", "consent", "noticeVersion", "providerToken", "idToken", "scope", "provider", "source", "signInOffer"]);
   if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some((key) => !allowed.has(key))) throw photoError("invalid_request", 400);
   if (input.provider !== undefined && input.provider !== "google" && input.provider !== "facebook") throw photoError("invalid_request", 400);
+  if (input.signInOffer !== undefined && (input.signInOffer !== true || deps.signInOfferEnabled !== true ||
+      !googlePhotoEnabled(deps.env || process.env))) throw photoError("not_found", 404);
   const isFacebook = input.provider === "facebook";
   const viaAuth0 = isFacebook && input.source === "auth0";
   if (input.source !== undefined && !viaAuth0) throw photoError("invalid_request", 400);
@@ -642,6 +682,17 @@ export async function importGooglePhoto(userId, input = {}, deps = {}) {
     const sub = await importChecks(tx, user, null, provider, issuer);
     const [profile] = await tx.unsafe("select avatar_revision from public.user_profiles where user_id = $1;", [user]);
     if (!profile) throw photoError("profile_not_found", 404);
+    if (input.signInOffer) {
+      // Check again under lock before any network I/O. The attach step also
+      // checks this revision after the download, just as for manual imports.
+      const [eligible] = await tx.unsafe(
+        `select 1 from public.user_profiles p where user_id=$1 and avatar_revision=1
+           and avatar_key is null and not public_profile_blocked and not google_photo_suppressed
+           and not exists(select 1 from private.profile_photo_consents where user_id=$1)
+           for update of p`, [user]);
+      if (!eligible || !await recordOfferAnswer(tx, user, isFacebook ? "facebook" : "google"))
+        throw photoError("stale_avatar_revision");
+    }
     return { sub, revision: Number(profile.avatar_revision) };
   });
   // 2. Proof, download and normalization.

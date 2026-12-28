@@ -298,4 +298,12 @@ test('photo status preserves direct Facebook proof semantics for installed clien
   assert.equal(status.googleLinked, false);
   assert.equal(status.photoProvider, null);
   assert.deepEqual(status.facebook, { linked: false, auth0Linked: true, importEnabled: true, noticeVersion: '2026-12-22-f1' });
+  assert.equal('signInOffer' in status, false);
+  const extended = await googlePhotoStatus('00000000-0000-4000-8000-000000000001', {
+    env: { GOOGLE_PHOTO_IMPORT_ENABLED: '1', UGC_SAFETY_ENABLED: '1' },
+    facebookPhotoEnabled: true, signInOfferEnabled: true,
+    executeSql: async () => [{ facebook_linked: false, auth0_facebook_linked: true, facebook_answered: false,
+      avatar_revision: 1, google_photo_suppressed: false, public_profile_blocked: false }],
+  });
+  assert.deepEqual(extended, { ...status, avatarRevision: 1, signInOffer: { google: false, facebook: true } });
 });

@@ -54,6 +54,7 @@
     // sign-in waits until this clear has finished.
     clearGoogleCredential: function(){
       googleGeneration++;
+      window.MobilePoker.photoSignIn = null;
       lastGoogleIdToken = null;
       lastGoogleIdTokenGeneration = googleGeneration;
       if (typeof window.MobilePoker.clearSupportAccount === 'function') window.MobilePoker.clearSupportAccount();
@@ -69,6 +70,13 @@
   var googleGeneration = 0;
   var pendingClear = Promise.resolve(true);
   var exchangeInFlight = Promise.resolve(true);
+  // The SDK can emit SIGNED_IN before the native exchange returns its proof.
+  // Remember only the successful account/provider pair in this page.
+  function notePhotoSignIn(session, provider){
+    if (!session.user || !session.user.id) return;
+    window.MobilePoker.photoSignIn = { userId: session.user.id, provider: provider };
+    try { document.dispatchEvent(new CustomEvent('profile:photo-signin')); } catch (_err){}
+  }
   var lastGoogleIdToken = null;
   var lastGoogleIdTokenGeneration = 0;
   function reportDiagnostic(code, stage){
@@ -140,6 +148,7 @@
       if (!result || result.error || !result.data || !result.data.session) throw new Error('google_failed');
       lastGoogleIdToken = picked.idToken;
       lastGoogleIdTokenGeneration = state.generation;
+      notePhotoSignIn(result.data.session, 'google');
       return result;
     } catch (err){
       throw mapGoogleError(err, state.stage);
@@ -211,6 +220,7 @@
         if (attempt.cancelled) throw new Error('auth_cancelled');
         if (!result || result.error || !result.data || !result.data.session ||
             !result.data.session.user || !result.data.session.user.id) throw new Error('FB05');
+        notePhotoSignIn(result.data.session, 'facebook');
       } catch (error){
         var code = error && (error.code || error.message);
         if (attempt.cancelled || code === 'auth_cancelled') throw new Error('auth_cancelled');
@@ -231,6 +241,7 @@
     var result = await window.supabaseClient.auth.exchangeCodeForSession(code);
     if (!result || result.error || !result.data || !result.data.session) throw new Error('auth_failed');
     sessionStorage.setItem('mobilePokerConsumedAuthCode', code);
+    if (result.data.session.provider_token) notePhotoSignIn(result.data.session, 'google');
   }
 
   async function callback(value){

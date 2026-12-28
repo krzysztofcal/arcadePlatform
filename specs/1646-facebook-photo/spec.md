@@ -12,6 +12,35 @@ links, withdrawal that deletes our copy.
   without the player's explicit choice.
 - D2 Operator details in Terms/Privacy stay as they are (2026-12-22).
 
+## Account choice on sign-in (2026-12-27)
+
+With `photo_signin_offer` enabled, FR-018 through FR-021 supersede only
+the automatic prompt rules in FR-011, FR-013 and FR-017 and the device-only
+assumption below. The switch defaults off. Existing apps retain their UI.
+
+- FR-018 On the first eligible successful Google or Facebook sign-in, offer
+  that provider's picture once on Account, on the web and Android. Wait for
+  Terms and other dialogs. A restored session, focus change, cancelled login,
+  password sign-in or GitHub login must not open the new prompt.
+- FR-019 Use a short localized explanation and expandable full notice. State
+  who can see the photo and where, private storage and withdrawal. Keep the
+  g2 scope narrower than g4 and f1. One explicit confirmation starts one
+  import with immediate progress. No extra checkbox. Dismissal, including
+  Escape, Back or closing, keeps the current avatar.
+- FR-020 Remember that the player answered on this account for this provider.
+  On the next device, no further automatic prompt or silent retry after a
+  recorded answer. Preserve manual retry and withdrawal in Profile. Legacy
+  Facebook answers can only be carried over from a device that has them.
+  An unsuccessful save can leave the question open on another device.
+- FR-021 A valid pending Google grant for this notice and scope can trigger
+  the first import without a second prompt. Honor a pending refusal. Never
+  apply either to Facebook. Existing consent, withdrawal, stored or pending
+  copies and a manually changed avatar take precedence. Check again before
+  downloading and after the network round trip.
+- SC-005 Verify both providers using synthetic sign-ins and isolated database
+  fixtures. Check a fresh Google account across Preview and APK Stage after
+  activation. Keep Auth0 disabled on Stage. Do not reset a real player's choice.
+
 ## Auth0 extension for #1672
 
 The following replaces the direct-token requirement in FR-001, FR-002 and

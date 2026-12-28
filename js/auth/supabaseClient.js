@@ -58,12 +58,20 @@
   }
 
   var callbackPending = false;
+  // Ephemeral UI hint. Restoring a saved session, refreshing a token or
+  // receiving SIGNED_IN on focus must not trigger the account photo prompt.
+  var socialReturn = false;
+  var socialReturnOwner = null;
   var authCallbackError = null;
   try {
     var callbackHash = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
     var callbackQuery = new URLSearchParams(window.location.search || '');
     callbackPending = callbackHash.has('access_token') || callbackHash.has('refresh_token') || callbackHash.has('error') || callbackQuery.has('error');
     var callbackError = callbackHash.get('error') || callbackQuery.get('error');
+    // Custom OIDC sign-in can return just the Supabase session. The account
+    // panel still requires a provider-specific proof or a bound Auth0 identity.
+    socialReturn = callbackHash.has('access_token') &&
+      !callbackError && callbackHash.get('type') !== 'recovery';
     var callbackCode = callbackHash.get('error_code') || callbackQuery.get('error_code');
     if (callbackError) authCallbackError = callbackError === 'access_denied' && !callbackCode ? 'auth_cancelled' : 'auth_failed';
     callbackCode = null;
@@ -75,6 +83,8 @@
   function cleanAuthCallback(user){
     if (!callbackPending) return;
     if (!window.MobilePoker && !recoveryPending){
+      if (socialReturn && user && !authCallbackError) socialReturnOwner = user.id;
+      socialReturn = false;
       window.PokerEvents?.(user && !authCallbackError ? 'poker_sign_in_ok' : 'poker_sign_in_failed');
     }
     try {
@@ -214,6 +224,8 @@
         hasUser: !!user
       });
       if (event === 'SIGNED_IN' && user) authCallbackError = null;
+      if (event === 'SIGNED_OUT' || (user && user.id !== socialReturnOwner)) socialReturnOwner = null;
+      if (event === 'SIGNED_OUT' && window.MobilePoker) window.MobilePoker.photoSignIn = null;
       if (event === 'PASSWORD_RECOVERY'){
         recoveryPending = true;
         recoverySession = session || null;
@@ -869,6 +881,7 @@
     isFacebookEnabled: isFacebookEnabled,
     signInWithFacebook: signInWithFacebook,
     getAuthCallbackError: getAuthCallbackError,
+    returnedFromSocialLogin: function(userId){ return !!userId && socialReturnOwner === userId; },
     signUp: signUp,
     requestPasswordReset: requestPasswordReset,
     updatePassword: updatePassword,
