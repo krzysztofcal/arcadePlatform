@@ -864,6 +864,7 @@ html.xmas-edition #pokerTableScreen .poker-scene .poker-table-shell::after{anima
 #pokerTableScreen.poker-view-3d #pokerHeroCards .poker-card{width:60px;height:82px;font-size:1.9rem;}
 #pokerTableScreen.poker-view-3d #pokerHeroCards .poker-card small{font-size:1rem;}
 #pokerTableScreen.poker-view-3d #pokerHeroCards .poker-card--dealing{visibility:visible;}
+#pokerTableScreen.poker-view-3d #pokerHeroCards .poker-card--back{display:none;}
 #pokerTableScreen.poker-view-3d{--table3d-low:max(14px,env(safe-area-inset-bottom));}
 @media (orientation:landscape){#pokerTableScreen.poker-view-3d{--table3d-low:calc(max(8px,env(safe-area-inset-bottom)) + 78px);}}
 #pokerTableScreen.poker-view-3d.poker-view-3d--hold .poker-celebration{visibility:hidden!important;}
