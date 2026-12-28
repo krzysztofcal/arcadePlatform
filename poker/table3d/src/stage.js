@@ -495,6 +495,7 @@ function keepUp(gap, calm) {
 /** more than 4 seconds behind the server: the movements go on without being drawn until the picture has caught up */
 let skipping = false;
 let lively = 0; // when something moved last
+const LONGEST = 0.068; // of one picture, in seconds; 20 pictures a second are 56 ms apart on a screen with 90 Hz
 const behind = () => o.behind?.() || 0;
 async function catchUp() {
   skipping = true;
@@ -518,8 +519,8 @@ function loop(now) {
   if (acting() || move.t < 1 || crowd.some((p) => p.speed > 0.12 || p.films.L || p.films.R)) lively = now;
   const quick = controls.active || api.meter, calm = now - lively > 700;
   if (gap < (quick ? 13 : calm ? 46 : 30)) return;
-  try { frame(Math.min(0.05, Math.max(0, gap / 1000)) * api.tempo); } catch (error) { broken(error); return; }
-  if (gap > 50 && gap < 1000) o.afterStep?.(gap / 1000 - 0.05, false); // the server does not wait for a slow phone
+  try { frame(Math.min(LONGEST, Math.max(0, gap / 1000)) * api.tempo); } catch (error) { broken(error); return; }
+  if (gap / 1000 > LONGEST && gap < 1000) o.afterStep?.(gap / 1000 - LONGEST, false); // the server does not wait for a slow phone
   if (quality === 'low' && !api.meter && gap < 500) keepUp(gap, calm);
   last = now;
   if (api.meter && gap < 1000) api.meter.frame(gap, cpu, drawn);
