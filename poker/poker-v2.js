@@ -29,7 +29,7 @@
 
   function resolveTableViewTheme(){
     var seriesTheme = state && state.tournament && resolveSeriesThemeId(state.tournament.series);
-    return seriesTheme || resolveTableThemeId(state && state.tableId);
+    return seriesTheme || resolveTableThemeId((state && state.tableId) || tableId);
   }
 
   var renderedSeriesTheme = '';
@@ -9808,7 +9808,8 @@
   window.__PokerV2 = {
     _mergeSnapshot: mergeSnapshot,
     _resolveAllInPlan: resolveAllInPlan,
-    attachTableView: attachTableView
+    attachTableView: attachTableView,
+    tableTheme: resolveTableViewTheme
   };
 
   if (window.__RUNNING_POKER_UI_TESTS__ === true){

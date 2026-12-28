@@ -31,6 +31,8 @@
   var memoryStorage = Object.create(null);
   var sceneLoadPromise = null;
   var activeSession = null;
+  var warmSession = null;
+  var warmFailed = false;
   var noticeTimer = null;
   var tableMounted = false;
   var currentEligible = false;
@@ -285,11 +287,17 @@
     permissionState = nextState;
     permissionAt = Date.now();
     if (nextState === 'off'){
-      if (tableMounted && !activeSession) hideCover();
+      if (tableMounted && !activeSession){
+        hideCover();
+        closeWarm();
+      }
     } else if (nextState === 'on'){
       if (tableMounted && !isWaitingRoom() && !activeSession && !userChose2d && !sessionFailed){
-        if (askedByUrl) loadSceneScript().catch(function(){});
         tryAutoEnter3d();
+        if (!activeSession){
+          if (coverEl) tryStartWarm();
+          else if (askedByUrl) loadSceneScript().catch(function(){});
+        }
       }
     }
     notifyAvailableChange();
@@ -473,6 +481,7 @@
         if (run.settled) return;
         if (stopSignal && stopSignal.aborted) throw createAbortError();
         if (!manifest || typeof manifest !== 'object') throw new Error('invalid_files_manifest');
+        var assetVersion = typeof manifest.v === 'string' && manifest.v ? manifest.v : '';
 
         var crewMap = manifest.crew && typeof manifest.crew === 'object' ? manifest.crew : {};
         var order = resolveCrewOrder(Object.keys(crewMap));
@@ -517,7 +526,11 @@
           if (stopSignal && stopSignal.aborted) return Promise.reject(createAbortError());
           if (nextIndex >= items.length) return Promise.resolve();
           var item = items[nextIndex++];
-          return fetchAsset(BASE_URL + item.path, stopSignal).then(function(){
+          var assetUrl = BASE_URL + item.path;
+          if (assetVersion && item.path.indexOf('assets/') === 0){
+            assetUrl += '?v=' + encodeURIComponent(assetVersion);
+          }
+          return fetchAsset(assetUrl, stopSignal).then(function(){
             if (run.settled) return;
             if (stopSignal && stopSignal.aborted) throw createAbortError();
             watchStall();
@@ -788,6 +801,7 @@
       writeViewChoice('2d');
       userChose2d = true;
       hideCover();
+      closeWarm();
       if (activeSession) leave('menu');
     });
     card.appendChild(status);
@@ -810,18 +824,52 @@
     try { if (window.PokerSitGo && typeof window.PokerSitGo.positionTools === 'function') window.PokerSitGo.positionTools(); } catch (_err){}
   }
 
-  function leave(reason){
-    hideCover();
-    if (!activeSession) return;
-    var session = activeSession;
-    activeSession = null;
+  function cleanupSessionResources(session){
+    if (!session) return;
     session.closed = true;
-
     if (session.readyTimer){
       clearTimeout(session.readyTimer);
       session.readyTimer = null;
     }
     endHold(session);
+    if (session.onVisibilityChange) document.removeEventListener('visibilitychange', session.onVisibilityChange);
+    if (session.onResize){
+      window.removeEventListener('resize', session.onResize);
+      window.removeEventListener('orientationchange', session.onResize);
+    }
+    if (session.canvas && session.onContextLost){
+      session.canvas.removeEventListener('webglcontextlost', session.onContextLost);
+    }
+    if (typeof session.detach === 'function'){
+      try { session.detach(); } catch (_err){}
+    }
+    if (session.scene && typeof session.scene.close === 'function'){
+      try { session.scene.close(); } catch (_err){}
+    }
+    removeElement(session.canvas);
+    removeElement(session.layer);
+  }
+
+  function closeWarm(){
+    if (!warmSession) return;
+    var session = warmSession;
+    warmSession = null;
+    cleanupSessionResources(session);
+  }
+
+  function failWarm(session, message){
+    if (!session || warmSession !== session) return;
+    warmFailed = true;
+    klog('poker_table3d_warm_fail', { message: message || 'unknown' });
+    closeWarm();
+  }
+
+  function leave(reason){
+    hideCover();
+    closeWarm();
+    if (!activeSession) return;
+    var session = activeSession;
+    activeSession = null;
 
     var screen = document.getElementById('pokerTableScreen');
     if (screen && screen.classList){
@@ -835,23 +883,7 @@
       sceneEl.appendChild(heroCards);
     }
 
-    if (session.onVisibilityChange) document.removeEventListener('visibilitychange', session.onVisibilityChange);
-    if (session.onResize){
-      window.removeEventListener('resize', session.onResize);
-      window.removeEventListener('orientationchange', session.onResize);
-    }
-    if (session.canvas && session.onContextLost){
-      session.canvas.removeEventListener('webglcontextlost', session.onContextLost);
-    }
-
-    if (typeof session.detach === 'function'){
-      try { session.detach(); } catch (_err){}
-    }
-    if (session.scene && typeof session.scene.close === 'function'){
-      try { session.scene.close(); } catch (_err){}
-    }
-    removeElement(session.canvas);
-    removeElement(session.layer);
+    cleanupSessionResources(session);
 
     if (reason === 'menu') userChose2d = true;
     if (FAILURE_REASONS[reason]){
@@ -876,12 +908,23 @@
     return !!(params.get('joinIntent') || params.get('autoJoin') === '1');
   }
 
-  function enter3d(){
-    if (activeSession || !available()) return;
-    var screen = document.getElementById('pokerTableScreen');
-    var viewport = document.getElementById('pokerSceneViewport');
-    if (!screen || !viewport) return;
+  function resolveSceneTheme(){
+    try {
+      if (window.__PokerV2 && typeof window.__PokerV2.tableTheme === 'function'){
+        var theme = window.__PokerV2.tableTheme();
+        if (typeof theme === 'string' && theme) return theme;
+      }
+    } catch (_err){}
+    return null;
+  }
 
+  function isLiveSession(session){
+    return !session.closed && (activeSession === session || warmSession === session);
+  }
+
+  function createSession(isWarm){
+    var viewport = document.getElementById('pokerSceneViewport');
+    if (!viewport) return null;
     removeElement(document.getElementById('pokerTable3dCanvas'));
     removeElement(document.getElementById('pokerTable3dLayer'));
 
@@ -895,9 +938,12 @@
     viewport.appendChild(layer);
 
     var session = {
+      warm: !!isWarm,
       closed: false,
       ready: false,
-      startedAt: Date.now(),
+      openedAt: 0,
+      startedAt: isWarm ? 0 : Date.now(),
+      warmMs: 0,
       canvas: canvas,
       layer: layer,
       scene: null,
@@ -911,12 +957,226 @@
       onResize: null,
       onContextLost: null
     };
-    activeSession = session;
     session.onContextLost = function(){
-      if (activeSession === session) leave('webglcontextlost');
+      if (activeSession === session){
+        leave('webglcontextlost');
+      } else if (warmSession === session){
+        failWarm(session, 'webglcontextlost');
+      }
     };
     canvas.addEventListener('webglcontextlost', session.onContextLost);
+    return session;
+  }
 
+  function handleSessionReady(session){
+    var screen = document.getElementById('pokerTableScreen');
+    var viewport = document.getElementById('pokerSceneViewport');
+    session.ready = true;
+    if (session.readyTimer){
+      clearTimeout(session.readyTimer);
+      session.readyTimer = null;
+    }
+    writeViewChoice('3d');
+    if (screen && screen.classList) screen.classList.add('poker-view-3d');
+    hideCover();
+    klog('poker_table3d_ready', {
+      ms: Math.max(0, Date.now() - session.startedAt),
+      warmMs: session.warmMs || 0
+    });
+    placeTournamentTools();
+    var heroCards = document.getElementById('pokerHeroCards');
+    if (heroCards && viewport && heroCards.parentNode !== viewport) viewport.appendChild(heroCards);
+    if (session.scene){
+      try { if (typeof session.scene.resize === 'function') session.scene.resize(); } catch (_err){ leave('exception'); return; }
+      try { if (typeof session.scene.visible === 'function') session.scene.visible(!document.hidden); } catch (_err){ leave('exception'); return; }
+    }
+    updateMenuButton();
+  }
+
+  function attachActiveSession(session){
+    var scene = session.scene;
+    session.onVisibilityChange = function(){
+      if (activeSession !== session || !session.scene) return;
+      try {
+        if (typeof session.scene.visible === 'function') session.scene.visible(!document.hidden);
+      } catch (_err){
+        leave('exception');
+      }
+    };
+    session.onResize = function(){
+      if (activeSession !== session || !session.scene) return;
+      try {
+        if (typeof session.scene.resize === 'function') session.scene.resize();
+      } catch (_err){
+        leave('exception');
+      }
+    };
+    document.addEventListener('visibilitychange', session.onVisibilityChange); // xp-lifecycle-allow:poker-table3d-visibility(2027-03-01)
+    window.addEventListener('resize', session.onResize);
+    window.addEventListener('orientationchange', session.onResize);
+
+    if (session.ready){
+      try {
+        if (typeof scene.resize === 'function') scene.resize();
+        if (typeof scene.visible === 'function') scene.visible(!document.hidden);
+      } catch (_err){
+        leave('exception');
+        return;
+      }
+    }
+
+    var joinExpected = hasJoinQueryParam();
+    var view = {
+      attach: function(tools){
+        if (session.closed || activeSession !== session) return;
+        try {
+          if (scene && typeof scene.attach === 'function') scene.attach(tools);
+        } catch (err){
+          klog('poker_table3d_attach_error', { message: err && err.message ? String(err.message) : 'unknown' });
+          leave('exception');
+        }
+      },
+      frame: function(f){
+        if (session.closed || activeSession !== session) return;
+        var payload = f && f.payload;
+        var reason = checkPayloadEligibility(payload, session, joinExpected);
+        if (reason){
+          leave(reason);
+          return;
+        }
+        var phase = extractPhase(payload);
+        var wasSettled = session.prevPhase === 'SETTLED';
+        if (phase) session.prevPhase = phase;
+        if (phase === 'SETTLED' && !wasSettled && session.ready && !(f && f.initial)) startHold(session);
+        try {
+          if (scene && typeof scene.frame === 'function') scene.frame(f);
+        } catch (err){
+          klog('poker_table3d_frame_error', { message: err && err.message ? String(err.message) : 'unknown' });
+          leave('exception');
+        }
+      },
+      link: function(status){
+        if (session.closed || activeSession !== session) return;
+        try {
+          if (scene && typeof scene.link === 'function') scene.link(status);
+        } catch (err){
+          klog('poker_table3d_link_error', { message: err && err.message ? String(err.message) : 'unknown' });
+          leave('exception');
+        }
+      },
+      failed: function(err){
+        if (session.closed || activeSession !== session) return;
+        klog('poker_table3d_view_error', { message: err && err.message ? String(err.message) : 'unknown' });
+        leave('exception');
+      }
+    };
+
+    if (window.__PokerV2 && typeof window.__PokerV2.attachTableView === 'function'){
+      var detach = window.__PokerV2.attachTableView(view); // may call leave() before it returns
+      if (session.closed) detach();
+      else session.detach = detach;
+    }
+  }
+
+  function openSessionScene(session){
+    loadSceneScript().then(function(api){
+      if (!isLiveSession(session)) return;
+      if (!api || typeof api.open !== 'function'){
+        if (activeSession === session) leave('script_error');
+        else failWarm(session, 'scene_api_missing');
+        return;
+      }
+
+      var options = {
+        canvas: session.canvas,
+        layer: session.layer,
+        base: BASE_URL,
+        lang: currentLang(),
+        crew: resolveCrewOrder(),
+        onReady: function(){
+          if (session.closed || activeSession !== session) return;
+          handleSessionReady(session);
+        },
+        onResult: function(){
+          if (session.closed || activeSession !== session) return;
+          endHold(session);
+        },
+        onFail: function(err){
+          if (session.closed) return;
+          var msg = err && err.message ? String(err.message) : 'unknown';
+          if (activeSession === session){
+            klog('poker_table3d_scene_fail', { message: msg });
+            leave('fail');
+          } else if (warmSession === session){
+            failWarm(session, msg);
+          }
+        }
+      };
+      var theme = resolveSceneTheme();
+      if (theme) options.theme = theme;
+
+      var scene;
+      session.openedAt = Date.now();
+      try {
+        scene = api.open(options);
+      } catch (err){
+        var msg = err && err.message ? String(err.message) : 'unknown';
+        if (activeSession === session){
+          klog('poker_table3d_open_error', { message: msg });
+          leave('exception');
+        } else if (warmSession === session){
+          failWarm(session, msg);
+        }
+        return;
+      }
+      if (!isLiveSession(session)){
+        try { if (scene && typeof scene.close === 'function') scene.close(); } catch (_err){}
+        return;
+      }
+      session.scene = scene;
+      if (activeSession === session) attachActiveSession(session);
+    }).catch(function(err){
+      if (session.closed) return;
+      var msg = err && err.message ? String(err.message) : 'unknown';
+      if (activeSession === session){
+        klog('poker_table3d_load_error', { message: msg });
+        leave('script_error');
+      } else if (warmSession === session){
+        failWarm(session, msg);
+      }
+    });
+  }
+
+  function tryStartWarm(){
+    if (!tableMounted || isWaitingRoom() || !coverEl || !available() || activeSession || warmSession || warmFailed || userChose2d || sessionFailed) return;
+    var session = createSession(true);
+    if (!session) return;
+    warmSession = session;
+    openSessionScene(session);
+  }
+
+  function enter3d(){
+    if (activeSession || !available()) return;
+    var screen = document.getElementById('pokerTableScreen');
+    var viewport = document.getElementById('pokerSceneViewport');
+    if (!screen || !viewport) return;
+
+    var session = null;
+    var fromWarm = false;
+    if (warmSession && !warmSession.closed){
+      session = warmSession;
+      warmSession = null;
+      fromWarm = true;
+      session.warm = false;
+      session.startedAt = Date.now();
+      session.warmMs = session.openedAt ? Math.max(0, session.startedAt - session.openedAt) : 0;
+    } else {
+      closeWarm();
+      session = createSession(false);
+      if (!session) return;
+    }
+
+    activeSession = session;
     session.readyTimer = setTimeout(function(){
       if (activeSession === session && !session.ready){
         klog('poker_table3d_ready_timeout', {});
@@ -926,150 +1186,11 @@
 
     updateMenuButton();
 
-    loadSceneScript().then(function(api){
-      if (session.closed || activeSession !== session) return;
-      if (!api || typeof api.open !== 'function'){
-        leave('script_error');
-        return;
-      }
-
-      var options = {
-        canvas: canvas,
-        layer: layer,
-        base: BASE_URL,
-        lang: currentLang(),
-        crew: resolveCrewOrder(),
-        onReady: function(){
-          if (session.closed || activeSession !== session) return;
-          session.ready = true;
-          if (session.readyTimer){
-            clearTimeout(session.readyTimer);
-            session.readyTimer = null;
-          }
-          writeViewChoice('3d');
-          screen.classList.add('poker-view-3d');
-          hideCover();
-          klog('poker_table3d_ready', { ms: Math.max(0, Date.now() - session.startedAt) });
-          placeTournamentTools();
-          var heroCards = document.getElementById('pokerHeroCards');
-          if (heroCards && heroCards.parentNode !== viewport) viewport.appendChild(heroCards);
-          if (session.scene){
-            try { if (typeof session.scene.resize === 'function') session.scene.resize(); } catch (_err){ leave('exception'); return; }
-            try { if (typeof session.scene.visible === 'function') session.scene.visible(!document.hidden); } catch (_err){ leave('exception'); return; }
-          }
-          updateMenuButton();
-        },
-        onResult: function(){
-          if (session.closed || activeSession !== session) return;
-          endHold(session);
-        },
-        onFail: function(err){
-          if (session.closed || activeSession !== session) return;
-          klog('poker_table3d_scene_fail', { message: err && err.message ? String(err.message) : 'unknown' });
-          leave('fail');
-        }
-      };
-
-      var scene;
-      try {
-        scene = api.open(options);
-      } catch (err){
-        klog('poker_table3d_open_error', { message: err && err.message ? String(err.message) : 'unknown' });
-        leave('exception');
-        return;
-      }
-      if (session.closed || activeSession !== session){
-        try { if (scene && typeof scene.close === 'function') scene.close(); } catch (_err){}
-        return;
-      }
-      session.scene = scene;
-
-      session.onVisibilityChange = function(){
-        if (activeSession !== session || !session.scene) return;
-        try {
-          if (typeof session.scene.visible === 'function') session.scene.visible(!document.hidden);
-        } catch (_err){
-          leave('exception');
-        }
-      };
-      session.onResize = function(){
-        if (activeSession !== session || !session.scene) return;
-        try {
-          if (typeof session.scene.resize === 'function') session.scene.resize();
-        } catch (_err){
-          leave('exception');
-        }
-      };
-      document.addEventListener('visibilitychange', session.onVisibilityChange); // xp-lifecycle-allow:poker-table3d-visibility(2027-03-01)
-      window.addEventListener('resize', session.onResize);
-      window.addEventListener('orientationchange', session.onResize);
-
-      if (session.ready){
-        try {
-          if (typeof scene.resize === 'function') scene.resize();
-          if (typeof scene.visible === 'function') scene.visible(!document.hidden);
-        } catch (_err){
-          leave('exception');
-          return;
-        }
-      }
-
-      var joinExpected = hasJoinQueryParam();
-      var view = {
-        attach: function(tools){
-          if (session.closed || activeSession !== session) return;
-          try {
-            if (scene && typeof scene.attach === 'function') scene.attach(tools);
-          } catch (err){
-            klog('poker_table3d_attach_error', { message: err && err.message ? String(err.message) : 'unknown' });
-            leave('exception');
-          }
-        },
-        frame: function(f){
-          if (session.closed || activeSession !== session) return;
-          var payload = f && f.payload;
-          var reason = checkPayloadEligibility(payload, session, joinExpected);
-          if (reason){
-            leave(reason);
-            return;
-          }
-          var phase = extractPhase(payload);
-          var wasSettled = session.prevPhase === 'SETTLED';
-          if (phase) session.prevPhase = phase;
-          if (phase === 'SETTLED' && !wasSettled && session.ready && !(f && f.initial)) startHold(session);
-          try {
-            if (scene && typeof scene.frame === 'function') scene.frame(f);
-          } catch (err){
-            klog('poker_table3d_frame_error', { message: err && err.message ? String(err.message) : 'unknown' });
-            leave('exception');
-          }
-        },
-        link: function(status){
-          if (session.closed || activeSession !== session) return;
-          try {
-            if (scene && typeof scene.link === 'function') scene.link(status);
-          } catch (err){
-            klog('poker_table3d_link_error', { message: err && err.message ? String(err.message) : 'unknown' });
-            leave('exception');
-          }
-        },
-        failed: function(err){
-          if (session.closed || activeSession !== session) return;
-          klog('poker_table3d_view_error', { message: err && err.message ? String(err.message) : 'unknown' });
-          leave('exception');
-        }
-      };
-
-      if (window.__PokerV2 && typeof window.__PokerV2.attachTableView === 'function'){
-        var detach = window.__PokerV2.attachTableView(view); // may call leave() before it returns
-        if (session.closed) detach();
-        else session.detach = detach;
-      }
-    }).catch(function(err){
-      if (session.closed || activeSession !== session) return;
-      klog('poker_table3d_load_error', { message: err && err.message ? String(err.message) : 'unknown' });
-      leave('script_error');
-    });
+    if (fromWarm){
+      if (session.scene) attachActiveSession(session);
+    } else {
+      openSessionScene(session);
+    }
   }
 
   function ensureMenuButton(){
@@ -1110,7 +1231,10 @@
   function syncTable(eligible, ruledOut, ownTurnLeftMs){
     currentEligible = Boolean(eligible) && !isWaitingRoom();
     if (!tableMounted) mountTable();
-    if (ruledOut && !currentEligible) hideCover(); // a watcher or a guest uses the normal table
+    if (ruledOut && !currentEligible){
+      hideCover(); // a watcher or a guest uses the normal table
+      closeWarm();
+    }
     clearTimeout(coverTurnTimer);
     coverTurnTimer = null;
     if (coverEl && typeof ownTurnLeftMs === 'number'){
@@ -1153,8 +1277,8 @@
     if (hasTableId && capable() && !userChose2d && permissionState !== 'off' && (askedByUrl || readViewChoice() === '3d')){
       showCover();
     }
-    // The scene opens when the table confirms the player's seat; the script loads only once permission is on.
-    if (askedByUrl && available()) loadSceneScript().catch(function(){});
+    tryStartWarm();
+    if (!warmSession && askedByUrl && available()) loadSceneScript().catch(function(){});
     if (permissionState === 'unknown' && window.SupabaseAuthBridge && typeof window.SupabaseAuthBridge.getAccessToken === 'function'){
       refresh();
     }
