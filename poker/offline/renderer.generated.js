@@ -284,6 +284,8 @@
   var participatingSeat = null;
   var PROGRESSION_URL = '/.netlify/functions/poker-progression';
   var wsClient = null;
+  var connectionWaitTimer = null;
+  var longConnectionWait = false;
   var currentAccessToken = null;
   var guestReplayPending = false;
   var guestReplayFailed = false;
@@ -6552,18 +6554,43 @@
 
   async function refreshAccountHud(){syncAccountHud();}
 
+  function watchConnectionWait(){
+    if (connectionWaitTimer !== null || longConnectionWait) return;
+    var timer = window.setTimeout(function(){
+      if (connectionWaitTimer !== timer) return;
+      connectionWaitTimer = null;
+      longConnectionWait = true;
+      renderInfoPanel();
+    }, 5000);
+    connectionWaitTimer = timer;
+  }
+
+  function clearConnectionWait(){
+    if (connectionWaitTimer !== null) window.clearTimeout(connectionWaitTimer);
+    connectionWaitTimer = null;
+    longConnectionWait = false;
+    if (els.retryNow) els.retryNow.hidden = true;
+  }
+
   function renderInfoPanel(){
     if (els.liveStatus) els.liveStatus.textContent = resolveLiveBannerStatus();
     if (els.liveNotice){
-      els.liveNotice.hidden = !!state.errorText || !(state.mode === 'live' && (!isWsReady() || state.reconnectGate));
+      var waitingForTable = !isWsReady() || state.reconnectGate || (longConnectionWait && !state.hasAppliedAuthoritativeSnapshot);
+      els.liveNotice.hidden = !!state.errorText || state.mode !== 'live' || !waitingForTable;
       var recovering = state.reconnectStartedAt != null;
-      var offline = recovering && window.navigator?.onLine === false;
-      els.liveNotice.className = 'poker-live-notice' + (recovering && !offline ? ' is-reconnecting' : '');
-      els.liveNotice.textContent = offline ? t('pokerNoNetwork', 'No internet.')
-        : !isGuestMode && !isSignedIn() ? t('pokerSignInToJoin', 'Sign in to join')
+      var offline = (recovering || longConnectionWait) && window.navigator?.onLine === false;
+      var signedOut = !isGuestMode && !isSignedIn();
+      var canRetry = !els.liveNotice.hidden && longConnectionWait && !signedOut && wsClient?.canRetryNow?.();
+      if (els.retryNow) els.retryNow.hidden = !canRetry;
+      els.liveNotice.className = 'poker-live-notice' + ((recovering || longConnectionWait) && !offline ? ' is-reconnecting' : '');
+      var notice = offline ? t('pokerNoNetwork', 'No internet.')
+        : signedOut ? t('pokerSignInToJoin', 'Sign in to join')
         : state.statusText === LIVE_STATUS_COPY.disconnected ? t('pokerErrLiveConnectionFailed', 'Live connection failed')
+        : canRetry ? t('pokerRetryScheduled', 'We’ll retry automatically.')
+        : longConnectionWait ? t('pokerStillConnecting', 'Still connecting to the table…')
         : state.hasAppliedAuthoritativeSnapshot ? t('pokerReconnecting', 'Reconnecting…')
         : t('sitgoConnecting', 'Connecting…');
+      if (els.liveNotice.textContent !== notice) els.liveNotice.textContent = notice;
     }
     if (els.viewOnlyNotice){
       var viewNoticeText = state.mode === 'live' && isViewOnlyMode()
@@ -7923,6 +7950,14 @@
   }
 
   function bindControls(){
+    els.retryNow?.addEventListener('click', function(){
+      if (els.retryNow.hidden || !wsClient?.retryNow?.()) return;
+      window.PokerEvents?.('poker_retry_now');
+      // Require another long wait before offering another shortcut.
+      clearConnectionWait();
+      watchConnectionWait();
+      renderInfoPanel();
+    });
     function bindPreaction(slot){
       var input = getPreactionInput(slot);
       if (!input) return;
@@ -8101,6 +8136,7 @@
     els.roomEvent = document.getElementById('pokerRoomEvent');
     els.roomStatus = document.getElementById('pokerRoomStatus');
     els.liveNotice = document.getElementById('pokerLiveNotice');
+    els.retryNow = document.getElementById('pokerRetryNow');
     els.viewOnlyNotice = document.getElementById('pokerV2ViewOnlyNotice');
     if (typeof document.querySelector === 'function') els.centerLayer = document.querySelector('.poker-center-layer');
     if (!els.scene) els.scene = els.screen;
@@ -8306,6 +8342,7 @@
   }
 
   function stopLiveMode(){
+    clearConnectionWait();
     if (wsClient && !isGuestMode) updatePaidSeat('disconnect');
     clearSupporterBadges();
     clearCelebration();
@@ -8464,6 +8501,28 @@
     // 2. THEN capture the new generation (old = N, stop => N+1 stale, this => N+2 active).
     var gen = ++liveModeGeneration;
     var reconnecting = false;
+    var connectionStartedAt = Date.now();
+    var pauseReported = false;
+    var acceptedOnSocket = false;
+
+    function noteTableReady(){
+      if (!acceptedOnSocket || !isWsReady()) return;
+      clearConnectionWait();
+      wsClient.confirmRecovery?.();
+      if (state.reconnectStartedAt == null) return;
+      var elapsed = Date.now() - (state.recoveringTable ? state.reconnectStartedAt : connectionStartedAt);
+      state.reconnectStartedAt = null;
+      pauseReported = false;
+      if (state.recoveringTable){
+        window.PokerEvents?.(elapsed < 5000 ? 'poker_recovered_fast'
+          : elapsed < 30000 ? 'poker_recovered_medium' : 'poker_recovered_slow');
+      } else {
+        window.PokerEvents?.('poker_connect_ready');
+        window.PokerEvents?.(elapsed < 5000 ? 'poker_connect_ready_fast'
+          : elapsed < 30000 ? 'poker_connect_ready_medium' : 'poker_connect_ready_slow');
+      }
+    }
+
     if (preservingState){
       // Reconnect: keep the last applied authoritative state and raise a recovery gate.
       state.wsReady = false;
@@ -8536,16 +8595,12 @@
       if (!wasOut && currentPlayerStatus() === 'OUT_OF_CHIPS') window.PokerEvents?.('poker_bust');
       if (authoritativeSnapshot) suppressSettlementAnimationUntilAuthoritativeSnapshot = false;
       if (authoritativeSnapshot) state.hasAppliedAuthoritativeSnapshot = true;
+      if (authoritativeSnapshot && !acceptedOnSocket){
+        acceptedOnSocket = true;
+        noteTableReady();
+      }
       // Open the reconnect gate only after a full authoritative snapshot is merged.
       if (authoritativeSnapshot && state.reconnectGate){
-        if (state.reconnectStartedAt != null && isWsReady()){
-          var elapsed = Date.now() - state.reconnectStartedAt;
-          state.reconnectStartedAt = null;
-          wsClient.confirmRecovery?.();
-          window.PokerEvents?.(!state.recoveringTable ? 'poker_connect_ready'
-            : elapsed < 5000 ? 'poker_recovered_fast'
-            : elapsed < 30000 ? 'poker_recovered_medium' : 'poker_recovered_slow');
-        }
         state.reconnectGate = false;
         stopSnapshotRecoveryTimer();
         if (snapshotRecoveryTimedOut){
@@ -8603,8 +8658,23 @@
       },
       onStatus: function(status, info){
         if (gen !== liveModeGeneration) return;
+        if (!pauseReported && (status === 'reconnect_wait' || (status === 'reconnecting' && info?.paused))){
+          pauseReported = true;
+          window.PokerEvents?.('poker_connect_paused');
+        }
         if (status === 'reconnecting'){
           reconnecting = true;
+          acceptedOnSocket = false;
+          watchConnectionWait();
+          // A socket may emit both error and close, or only close. Count the interruption once.
+          switch (info?.interruptedPhase){
+            case 'open': window.PokerEvents?.('poker_ws_open_interrupted'); break;
+            case 'hello': window.PokerEvents?.('poker_ws_hello_interrupted'); break;
+            case 'token': window.PokerEvents?.('poker_ws_token_interrupted'); break;
+            case 'auth': window.PokerEvents?.('poker_ws_auth_interrupted'); break;
+            case 'snapshot': window.PokerEvents?.('poker_ws_snapshot_interrupted'); break;
+            case 'live': window.PokerEvents?.('poker_ws_live_interrupted'); break;
+          }
           if (state.reconnectStartedAt == null){
             state.reconnectStartedAt = Date.now();
             state.recoveringTable = state.hasAppliedAuthoritativeSnapshot;
@@ -8644,6 +8714,7 @@
           // Socket is authenticated, but the table is NOT ready until a full
           // authoritative snapshot is applied. Do not open the recovery gate here.
           state.wsReady = true;
+          noteTableReady();
           state.statusText = LIVE_STATUS_COPY.live;
           state.errorText = '';
           render();
@@ -8703,6 +8774,7 @@
           renderControls();
           startSnapshotRecovery(gen);
         } else if (status === 'failed'){
+          if (info?.stage === 'auth') clearConnectionWait();
           if (!isGuestMode) updatePaidSeat('disconnect');
           clearSupporterBadges();
           interruptTablePhotoRead();
@@ -8724,7 +8796,10 @@
           syncClosedTableRedirectFromSignal(info && info.code ? info.code : null);
           setError(info && info.code ? info.code : t('pokerErrLiveTableUnavailable', 'Live table unavailable'));
         } else if (status === 'closed'){
-          if (info && (info.code === 1000 || info.code === 4001)) state.reconnectStartedAt = null;
+          if (info && (info.code === 1000 || info.code === 4001)){
+            clearConnectionWait();
+            state.reconnectStartedAt = null;
+          }
           if (!isGuestMode) updatePaidSeat('disconnect');
           clearSupporterBadges();
           interruptTablePhotoRead();
@@ -8759,6 +8834,7 @@
         setError(info && info.code ? info.code : t('pokerErrProtocol', 'Protocol error'));
       }
     });
+    watchConnectionWait();
     wsClient.start();
   }
 

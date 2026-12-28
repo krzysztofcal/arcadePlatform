@@ -115,7 +115,7 @@ function createHarness(options = {}){
     'pokerAutoRebuyPreference', 'pokerAutoRebuyPreferenceWrap', 'pokerAutoRebuyPreferenceHint',
     'pokerCardFxLayer', 'pokerRoomDealer', 'pokerSeatLayer', 'pokerSeatNameLayer', 'pokerSeatTransientLayer', 'pokerSeatChipLayer', 'pokerChipFxLayer', 'pokerReactionLayer', 'pokerPotPill', 'pokerPotChipStack', 'pokerCommunityCards', 'pokerDealerChip',
     'pokerHeroCards', 'pokerV2LiveStatus', 'pokerV2TableMeta', 'pokerV2TurnText',
-    'pokerV2StackText', 'pokerV2ErrorText', 'pokerLiveNotice', 'pokerV2ViewOnlyNotice', 'pokerV2SeatNo',
+    'pokerV2StackText', 'pokerV2ErrorText', 'pokerLiveNotice', 'pokerRetryNow', 'pokerV2ViewOnlyNotice', 'pokerV2SeatNo',
     'pokerV2BuyIn', 'pokerV2JoinBtn', 'pokerV2StartBtn', 'pokerV2LeaveConfirmModal', 'pokerV2LeaveConfirmYes', 'pokerV2LeaveConfirmCancel',
     'pokerV2AutoRebuyConfirmModal', 'pokerV2AutoRebuyConfirmTitle', 'pokerV2AutoRebuyConfirmCopy', 'pokerV2AutoRebuyConfirmYes', 'pokerV2AutoRebuyConfirmCancel',
     'pokerV2ReactionControl', 'pokerV2ReactionBtn', 'pokerV2ReactionMenu',
@@ -3841,6 +3841,91 @@ test('socket, authentication, protocol and retry events only expose fixed names'
   ]);
 });
 
+test('initial retries report one interruption phase per socket, manual retry never sends a cash command', async () => {
+  const events = [];
+  const wire = { frames: [] };
+  const h = createHarness({ track: (...args) => events.push(args), wire });
+  h.fireDomContentLoaded();
+  await waitFor(() => wire.socket);
+  const retry = h.elements.pokerRetryNow;
+  const auth = async () => {
+    wire.socket.open();
+    wire.socket.message({ type: 'helloAck' });
+    await h.flush();
+    wire.socket.message({ type: 'authOk' });
+  };
+  wire.socket.onerror({ message: 'private' });
+  wire.socket.close();
+  h.advanceTime(500);
+  wire.socket.open();
+  wire.socket.close();
+  h.advanceTime(1000);
+  wire.socket.open();
+  wire.socket.message({ type: 'helloAck' });
+  wire.socket.close();
+  h.advanceTime(2000);
+  wire.socket.open();
+  wire.socket.message({ type: 'helloAck' });
+  await h.flush();
+  assert.equal(wire.frames.at(-1).type, 'auth');
+  wire.socket.close();
+  h.advanceTime(1499);
+  assert.equal(retry.hidden, true);
+  h.advanceTime(2501);
+  await auth();
+  wire.socket.message({ type: 'stateSnapshot', payload: { tableId: 'other' } });
+  wire.socket.close();
+  assert.equal(retry.hidden, false);
+  const previous = wire.socket;
+  retry.click();
+  const replacement = wire.socket;
+  assert.notEqual(replacement, previous);
+  retry.click();
+  h.advanceTime(8000);
+  assert.equal(wire.socket, replacement);
+  await auth();
+  assert.equal(retry.hidden, true);
+  const snapshot = { type: 'stateSnapshot', payload: { tableId: 'table-1', stateVersion: 3 } };
+  wire.socket.message(snapshot);
+  wire.socket.message(snapshot);
+  assert.equal(h.elements.pokerLiveNotice.hidden, true);
+  wire.socket.close();
+  assert.equal(retry.hidden, true);
+  assert.deepEqual(events.filter(([name]) => name.endsWith('_interrupted')), [
+    ['poker_ws_open_interrupted'], ['poker_ws_hello_interrupted'], ['poker_ws_token_interrupted'], ['poker_ws_auth_interrupted'],
+    ['poker_ws_snapshot_interrupted'], ['poker_ws_live_interrupted']
+  ]);
+  assert.deepEqual(events.filter(([name]) => name.startsWith('poker_connect_') || name === 'poker_retry_now'), [
+    ['poker_connect_delayed'], ['poker_retry_now'], ['poker_connect_ready'], ['poker_connect_ready_medium']
+  ]);
+  assert.ok(wire.frames.every(f => ['hello', 'auth', 'table_state_sub'].includes(f.type)));
+});
+
+test('a background start reports one pause without a fictitious socket failure and waits for the full state', async () => {
+  const events = [];
+  const wire = { frames: [] };
+  const h = createHarness({ track: name => events.push(name), wire });
+  h.setDocumentHidden(true);
+  h.fireDomContentLoaded();
+  await waitFor(() => events.includes('poker_connect_delayed'));
+  h.fireDocumentEvent('visibilitychange');
+  h.advanceTime(30000);
+  assert.equal(wire.socket, undefined);
+  assert.equal(h.elements.pokerRetryNow.hidden, true);
+  h.setDocumentHidden(false);
+  h.fireDocumentEvent('visibilitychange');
+  wire.socket.open();
+  wire.socket.message({ type: 'helloAck' });
+  await h.flush();
+  wire.socket.message({ type: 'authOk' });
+  wire.socket.message({ type: 'statePatch', payload: { tableId: 'table-1', stateVersion: 1 } });
+  assert.equal(events.includes('poker_connect_ready'), false);
+  wire.socket.message({ type: 'stateSnapshot', payload: { tableId: 'table-1', stateVersion: 2 } });
+  assert.deepEqual(events.filter(name => name.startsWith('poker_connect_') || name.endsWith('_interrupted')),
+    ['poker_connect_paused', 'poker_connect_delayed', 'poker_connect_ready', 'poker_connect_ready_slow']);
+  assert.equal(h.elements.pokerLiveNotice.hidden, true);
+});
+
 test('one established table outage ends only when the replacement delivers an accepted full snapshot', async () => {
   const events = [];
   const h = createHarness({ track: (...args) => events.push(args) });
@@ -3952,7 +4037,7 @@ async function startPaidTable(options, beforeConnect){
   if (beforeConnect) await beforeConnect(h, wire);
   await connect();
   return {
-    h, connect,
+    h, connect, wire,
     commands: () => wire.frames.filter(f => f.type === 'join' || f.type === 'rebuy'),
     async send(type, payload){ wire.socket.message({ type, payload }); await h.flush(); },
     async reconnect(){
@@ -4270,6 +4355,37 @@ for (const outcome of ['unknown-empty', 'unknown-seated', 'accepted', 'table_ful
     }
   });
 }
+
+test('waking a delayed connection after a lost REBUY reply cannot authorize a second purchase', async () => {
+  const events = [];
+  const { h, commands, send, wire, connect } = await startPaidTable({
+    search: '?tableId=table-1&resumeOnly=1', track: name => events.push(name)
+  });
+  const bust = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }).payload;
+  await send('stateSnapshot', bust);
+  h.elements.pokerV2RebuyBtn.click();
+  await h.flush();
+  assert.equal(commands().length, 1);
+  const retry = h.elements.pokerRetryNow;
+  for (const delay of [500, 1000, 2000, 4000]){
+    wire.socket.close();
+    h.advanceTime(delay);
+  }
+  wire.socket.close();
+  assert.equal(retry.hidden, false);
+  retry.click();
+  wire.socket.close();
+  assert.equal(retry.hidden, true, 'no rapid manual retry loop');
+  h.advanceTime(5000);
+  assert.equal(retry.hidden, false);
+  retry.click();
+  await connect();
+  await send('stateSnapshot', bust);
+  assert.equal(commands().length, 1);
+  assert.equal(events.filter(name => name === 'poker_retry_now').length, 2);
+  assert.equal(events.filter(name => name === 'poker_recovered_medium').length, 1);
+  assert.equal(h.elements.pokerV2RebuyBtn.disabled, false);
+});
 
 test('paid controller waits for a manual retry on a lost REBUY reply and keeps its ID', async () => {
   const { h, commands, send, reconnect } = await startPaidTable({ search: '?tableId=table-1&resumeOnly=1' });

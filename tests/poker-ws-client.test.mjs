@@ -633,6 +633,42 @@ function retryHarness(options = {}){
   };
 }
 
+test('manual retry consumes only one scheduled table attempt and preserves automatic backoff', () => {
+  const h = retryHarness();
+  assert.equal(h.client.retryNow(), false);
+  h.sockets[0].close(1006);
+  const [stale] = h.timers.keys();
+  assert.equal(h.client.canRetryNow(), true);
+  assert.equal(h.client.retryNow(), true);
+  assert.equal(h.client.retryNow(), false);
+  assert.equal(h.timers.size, 0);
+  h.sockets[1].open();
+  assert.equal(h.client.retryNow(), false);
+  h.sockets[1].close(1006);
+  stale();
+  assert.equal(h.sockets.length, 2);
+  assert.equal(h.fire(), 1000);
+  h.sockets[2].close(1006);
+  h.hide(true);
+  assert.equal(h.client.retryNow(), false);
+  h.online(false);
+  h.hide(false);
+  assert.equal(h.client.retryNow(), false);
+  h.online(true);
+  assert.equal(h.sockets.length, 4);
+  h.sockets[3].close(4001);
+  assert.equal(h.client.retryNow(), false);
+  h.client.destroy();
+  for (const mode of ['table', 'lobby']){
+    const other = retryHarness({ clientOptions: { mode } });
+    other.sockets[0].close(1006);
+    if (mode === 'lobby') assert.equal(other.client.retryNow(), false);
+    other.client.destroy();
+    assert.equal(other.client.retryNow(), false);
+    assert.equal(other.sockets.length, 1);
+  }
+});
+
 test('table recovery pauses without spending attempts and wakes exactly once when visible and online', () => {
   const h = retryHarness();
   h.sockets[0].close(1006);
