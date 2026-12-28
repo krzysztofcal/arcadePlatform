@@ -131,6 +131,8 @@ export function createPlates(layer, { lang = 'en', onSound, onCamera, onTap } = 
     buttons,
     free(on) { camera.hidden = !on; },
     show(on) { root.hidden = !on; },
+    /** seat numbers of the page: it puts the medals of a tournament at the plates */
+    seats(numbers) { CHAIRS.forEach((c, i) => { all[c].box.dataset.seatNo = numbers[i] || ''; }); },
     people(at, seat) {
       for (const c of CHAIRS) {
         const p = all[c], s = at[c] ? seat(at[c]) : null;

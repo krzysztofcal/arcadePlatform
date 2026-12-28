@@ -18,6 +18,7 @@ import { computeSharedLegalActions } from '../../ws-server/poker/shared/poker-pr
 import { computeShowdown } from '../../ws-server/poker/shared/settlement/poker-showdown.mjs';
 import { projectRoomCoreSnapshot } from '../../ws-server/poker/read-model/room-core-snapshot.mjs';
 import { buildStateSnapshotPayload } from '../../ws-server/poker/read-model/state-snapshot.mjs';
+import { DEFAULT_TOURNAMENT_RULES } from '../../shared/poker-domain/tournament.mjs';
 
 /** Real views of the poker server, made with the real engine, for tests of the 3D table. */
 function loadSettlementHook() {
@@ -343,4 +344,48 @@ export function generateSnapshots(totalHands, seed) {
   }
 
   return { stream, engineStats };
+}
+
+/** One whole tournament of six with rising blinds, as the tournament runtime plays it: seats stay, nobody without chips is dealt in. */
+export function generateTournament(seed) {
+  const rng = mulberry32(seed), tableId = `cup-3d-${seed}`, viewerId = 'viewer';
+  const ids = [viewerId, 'bot_1', 'person_2', 'bot_3', 'bot_4', 'bot_5'], members = ids.map((userId, i) => ({ userId, seat: i + 1 }));
+  const coreState = {
+    version: 1, roomId: tableId, members, seats: Object.fromEntries(members.map((m) => [m.userId, m.seat])),
+    seatDetailsByUserId: Object.fromEntries(ids.map((u) => [u, u.startsWith('bot') ? { isBot: true, botProfile: 'NORMAL' } : { isBot: false, botProfile: null }])), pokerState: null
+  };
+  const { levels, startingStack } = DEFAULT_TOURNAMENT_RULES, stream = [], places = {};
+  const alive = (state) => ids.filter((u) => Number(state.stacks[u]) > 0);
+  let version = 1, now = 1_700_000_000_000, state = null;
+  const view = (hand, meta = {}) => {
+    version += 1;
+    if (state.turnUserId) { now += 100; state.turnStartedAt = now; state.turnDeadlineAt = now + 20_000; }
+    const youSeat = 1, snap = projectRoomCoreSnapshot({ tableId, roomId: tableId, coreState: { ...coreState, version, pokerState: state }, members, userId: viewerId, youSeat });
+    const level = Math.min(levels.length, 1 + Math.floor((hand - 1) / 4)), over = alive(state).length === 1 && state.phase === 'SETTLED';
+    const tournamentRuntime = { tableView: () => ({ tournamentId: 'cup', state: over && meta.closing ? 'FINISHED' : 'RUNNING', level, blinds: levels[level - 1], playersLeft: alive(state).length, seats: 6 }) };
+    const payload = buildStateSnapshotPayload({ tableSnapshot: { ...snap, tableId, stateVersion: version, youSeat, members }, userId: viewerId, tournamentRuntime });
+    stream.push({ hand, meta, payload: JSON.parse(JSON.stringify(payload)) });
+  };
+  for (let h = 1; ; h += 1) {
+    const stakes = levels[Math.min(levels.length, 1 + Math.floor((h - 1) / 4)) - 1], before = state ? alive(state) : ids;
+    state = state
+      ? buildNextHandStateFromSettled({ tableId, coreState: { ...coreState, version: h }, settledState: { ...state, sitOutByUserId: {}, pendingAutoSitOutByUserId: {} }, nextVersion: h, stakes })
+      : buildBootstrappedPokerState({ tableId, coreState: { ...coreState, version: h }, startingStacks: Object.fromEntries(ids.map((u) => [u, startingStack])), stakes });
+    assert.ok(state && h < 400, 'the tournament goes on until one player has all chips');
+    view(h, { start: true, dealt: before });
+    if (needsBlindRunout(state)) { now += 500; state = runOutBlinds(state, new Date(now).toISOString()); view(h, { settled: true }); }
+    while (state.phase !== 'SETTLED') {
+      const actor = state.turnUserId, legal = computeSharedLegalActions({ statePublic: state, userId: actor }), can = (a) => legal.actions.includes(a), r = rng();
+      const move = can('FOLD') && r < 0.4 ? { type: 'FOLD' } : can('RAISE') && r > 0.85 ? { type: 'RAISE', amount: rng() < 0.5 ? legal.maxRaiseTo : legal.minRaiseTo }
+        : can('BET') && r > 0.8 ? { type: 'BET', amount: legal.minBetAmount } : { type: can('CALL') ? 'CALL' : can('CHECK') ? 'CHECK' : legal.actions[0] };
+      now += 500;
+      const res = applyAction({ pokerState: state, userId: actor, action: move.type, amount: move.amount, nowIso: new Date(now).toISOString() });
+      assert.equal(res.ok, true);
+      state = res.state;
+      view(h, { action: res.action });
+    }
+    const left = alive(state);
+    for (const u of before) if (!left.includes(u)) places[u] = left.length + 1;
+    if (left.length === 1) { places[left[0]] = 1; view(h, { closing: true }); return { stream, places, hands: h, ids }; }
+  }
 }

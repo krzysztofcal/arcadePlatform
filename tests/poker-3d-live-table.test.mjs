@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { settlementHook, bestHandHook, mulberry32, generateSnapshots } from './helpers/poker-3d-snapshots.mjs';
+import { settlementHook, bestHandHook, mulberry32, generateSnapshots, generateTournament } from './helpers/poker-3d-snapshots.mjs';
 import { LiveTable, card } from '../poker/table3d/src/live-table.js';
 import { Foyer } from '../poker/table3d/src/foyer.js';
 import { tickTweens, clearTweens, moving, wait } from '../poker/table3d/src/tween.js';
@@ -62,9 +62,9 @@ function fakeStage(rng) {
 }
 
 /** plays views at the pace of the server and checks the picture whenever it has caught up */
-async function run(stream, { seed, social, isBot, gap = () => 3, spoil = (list) => list, hide = () => null }) {
+async function run(stream, { seed, listed = (payload) => payload.public.seats, social, isBot, gap = () => 3, spoil = (list) => list, hide = () => null }) {
   clearTweens();
-  const rng = mulberry32(seed), stage = fakeStage(rng), { s } = stage, troubles = [], plates = { log: [], ...Object.fromEntries(['show', 'people', 'away', 'state', 'hand', 'turn', 'street', 'stacks', 'reveal', 'event', 'award', 'clock', 'best', 'bubbles', 'offers'].map((k) => [k, () => {}])) };
+  const rng = mulberry32(seed), stage = fakeStage(rng), { s } = stage, troubles = [], plates = { log: [], ...Object.fromEntries(['show', 'seats', 'people', 'away', 'state', 'hand', 'turn', 'street', 'stacks', 'reveal', 'event', 'award', 'clock', 'best', 'bubbles', 'offers'].map((k) => [k, () => {}])) };
   let now = 0, ready = 0, results = 0, checks = 0, worst = 0;
   const sexes = (u) => (Number(u.split('_')[1]) % 2 ? 'male' : 'female');
   const table = new LiveTable({ stage, plates, crew: CREW, now: () => now, onReady: () => { ready += 1; }, onResult: () => { results += 1; }, onFail: (e) => { throw e; }, onTrouble: (e) => troubles.push(e) });
@@ -74,7 +74,7 @@ async function run(stream, { seed, social, isBot, gap = () => 3, spoil = (list) 
     const pub = payload.public, done = pub.hand.status === 'SETTLED', me = pub.seats.find((x) => x.userId === 'viewer').seatNo, folded = done && pub.showdown.reason === 'all_folded';
     const chair = (n) => CHAIRS[(n - me + 6) % 6], used = new Set();
     let bets = 0;
-    for (const x of pub.seats) {
+    for (const x of listed(payload)) {
       const c = chair(x.seatNo), b = done ? 0 : pub.betThisRoundByUserId[x.userId] ?? 0;
       used.add(c); bets += b;
       assert.equal(s.stack[c], pub.stacks[x.userId], 'stack ' + c);
@@ -154,4 +154,22 @@ test('real players keep their person, reactions and gifts of the page reach the 
   const chair = r.table.chair(last);
   if (chair) assert.deepEqual(r.s.gifts[chair], ['cake']);
   for (const c of CHAIRS) if (c !== chair) assert.deepEqual(r.s.gifts[c], []);
+});
+
+test('whole tournaments: eliminated players walk out, nobody new is loaded, and the player stays to watch', async () => {
+  let watched = 0;
+  for (const seed of [3, 4, 5]) {
+    const { stream, places } = generateTournament(seed), gone = new Set(), out = new Map();
+    // who is still at the table: everybody dealt into the hand of this view, and the player
+    for (const x of stream) { if (x.meta.start) for (const s of x.payload.public.seats) if (s.userId !== 'viewer' && !x.meta.dealt.includes(s.userId)) gone.add(s.userId); out.set(x.payload, new Set(gone)); }
+    const r = await run(stream, { seed, listed: (payload) => payload.public.seats.filter((s) => ![...out].find(([p]) => p === payload)[1].has(s.userId)), gap: (rng, f) => (f.payload.public.hand.status === 'SETTLED' ? 5 : 2 + rng() * 2) });
+    assert.deepEqual(r.troubles, []);
+    assert.ok(r.jumps <= 2, 'jumps ' + r.jumps);
+    assert.ok(r.checks > stream.length * 0.6, 'checked ' + r.checks + ' of ' + stream.length);
+    assert.equal(r.s.log.filter((t) => t === 'leave').length, gone.size, 'everybody who is out has left once');
+    assert.ok(!r.s.log.includes('join'));
+    assert.equal(r.s.memory.size, 5 - gone.size, 'the figures of those who left are free, and nobody waits outside');
+    if (places.viewer > 2) watched += 1;
+  }
+  assert.ok(watched > 0, 'the player was out before the end');
 });

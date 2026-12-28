@@ -50,6 +50,7 @@ export class LiveTable {
     const events = this.feed.push(payload, { initial });
     const seats = payload?.table?.maxSeats ?? payload?.maxSeats;
     if (Number.isInteger(seats) && seats > 1) this.size = seats;
+    this.cup = Boolean(payload?.tournament);
     if (!this.opened) { this.open(); return; }
     if (this.asleep || !events.length || this.hurry !== null) return; // a jump shows the newest view in any case
     if (events[0].type === 'sync') { this.jump(); return; }
@@ -134,8 +135,8 @@ export class LiveTable {
     return free.find((g) => (sex === 'female' ? WOMEN.has(g) : sex === 'male' ? !WOMEN.has(g) : true)) || free[0] || null;
   }
 
-  /** whoever is loaded next should fit the player who has been waiting longest */
-  next(skip) { const first = this.absent.values().next().value; return this.pick(first, skip); }
+  /** whoever is loaded next should fit the player who has been waiting longest; nobody new comes to a tournament */
+  next(skip) { const first = this.absent.values().next().value; return !first && this.cup ? null : this.pick(first, skip); }
 
   /** may this figure stand for this player? Somebody else is fetched only once per player, then whoever comes will do. */
   suits(user, guest) {
@@ -160,6 +161,8 @@ export class LiveTable {
         who[c] = g;
       }
       this.at = { ...places };
+      const size = this.size || 6;
+      plates.seats(CHAIRS.map((_c, i) => (i < size ? ((this.seatNo - 1 + i) % size) + 1 : null)));
       await stage.start(who, { next: (skip) => this.next(skip), look: this.o.look?.(this.tools.theme?.()) || null, breathe: this.o.breathe });
       if (this.closed) return;
       this.opened = true;

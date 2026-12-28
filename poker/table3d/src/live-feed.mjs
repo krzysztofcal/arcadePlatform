@@ -78,8 +78,11 @@ function normalizeView(payload) {
 
   const seats = [];
   const seen = new Set();
+  // A tournament keeps the seat of an eliminated player until its end; at the 3D table they get up when a hand starts without them.
+  const eliminated = (u) => isObj(payload.tournament) && u !== viewerId && !(num(pub.stacks?.[u]) > 0)
+    && !(isObj(pub.betThisRoundByUserId) && hasOwn(pub.betThisRoundByUserId, u));
   for (const s of (Array.isArray(pub.seats) ? pub.seats : [])) {
-    if (!isObj(s) || typeof s.userId !== 'string' || !s.userId || !Number.isInteger(s.seatNo) || seen.has(s.userId)) continue;
+    if (!isObj(s) || typeof s.userId !== 'string' || !s.userId || !Number.isInteger(s.seatNo) || seen.has(s.userId) || eliminated(s.userId)) continue;
     seen.add(s.userId);
     seats.push({
       userId: s.userId, seatNo: s.seatNo,

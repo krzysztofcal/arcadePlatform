@@ -1,7 +1,7 @@
 import './_setup/poker-deal-secret.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { settlementHook, bestHandHook, mulberry32, generateSnapshots } from './helpers/poker-3d-snapshots.mjs';
+import { settlementHook, bestHandHook, mulberry32, generateSnapshots, generateTournament } from './helpers/poker-3d-snapshots.mjs';
 import { buildBootstrappedPokerState } from '../ws-server/poker/engine/poker-engine.mjs';
 import { applyAction } from '../ws-server/poker/shared/poker-action-reducer.mjs';
 import { projectRoomCoreSnapshot } from '../ws-server/poker/read-model/room-core-snapshot.mjs';
@@ -678,4 +678,33 @@ test('D: explicit edge cases (two folds -> sync, check closing street, raise vs 
     assert.deepEqual(evs[awIdx].stacks, { u1: 98, u2: 99, u3: 103 });
     assert.equal(evs.some((e) => e.type === 'showdown'), false);
   }
+});
+
+test('E: whole tournaments: no jumps, rising blinds, and eliminated players get up when the next hand starts', () => {
+  let viewerOutEarly = 0, together = 0;
+  for (let seed = 1; seed <= 40; seed += 1) {
+    const { stream, places, ids } = generateTournament(seed), feed = createLiveFeed({ settlement: settlementHook, bestHand: bestHandHook }), ref = createReferenceScene();
+    const goneAt = {};
+    stream.forEach(({ hand, meta, payload }, i) => {
+      const label = `cup ${seed} hand ${hand} view ${i}`, events = feed.push(deepFreeze(payload));
+      ref.applyAll(events);
+      assert.equal(events.some((e) => e.type === 'sync'), i === 0, `${label}: only the first view may jump`);
+      assertNoHiddenCardLeak(events, payload, label);
+      for (const e of events) {
+        if (e.type === 'leave') { assert.ok(meta.start && e.amount === 0, `${label}: leaves between two hands, without chips`); goneAt[e.who] = hand; }
+        if (e.type === 'blind') { const { sb, bb } = payload.tournament.blinds; assert.ok(e.amount === sb || e.amount === bb || (e.amount < bb && e.stacks[e.who] === 0), `${label}: blinds of this level`); }
+      }
+      // everybody the server lists is here, without those who are out; the player stays to watch
+      const here = payload.public.seats.filter((s) => s.userId === 'viewer' || !goneAt[s.userId]);
+      assertSceneMatchesSnapshot(ref.scene, { ...payload, public: { ...payload.public, seats: here } }, label);
+      if (meta.start) assert.deepEqual([...ref.scene.seats.keys()].filter((u) => u !== 'viewer').sort(), meta.dealt.filter((u) => u !== 'viewer').sort(), `${label}: only players with chips`);
+    });
+    const last = stream.at(-1).hand;
+    assert.ok(stream.at(-1).payload.tournament.level > 1, 'the blinds went up');
+    // who went out in the last hand is still here for the ceremony
+    for (const u of ids) if (u !== 'viewer') assert.equal(goneAt[u] === undefined, places[u] <= 2 && ref.scene.seats.has(u), `cup ${seed}: ${u} is ${places[u]} and left in hand ${goneAt[u]} of ${last}`);
+    if (places.viewer > 2) viewerOutEarly += 1;
+    if (new Set(Object.values(goneAt)).size < Object.keys(goneAt).length) together += 1;
+  }
+  assert.ok(viewerOutEarly > 5 && together > 0, 'the player was out early, and several went out in one hand');
 });
