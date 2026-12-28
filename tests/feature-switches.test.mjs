@@ -433,13 +433,19 @@ test("scripts/ops/feature-switch.mjs validates inputs and runs atomic updates wi
     await db.exec(m1);
     await db.exec(m2);
     await db.exec(m3);
+    // The row of photo_signin_offer (#1646) may exist before the migration of poker_table_3d (#1676): it must survive it.
+    const m4 = await readFile(new URL("../supabase/migrations/20261228120000_runtime_switch_poker_table_3d.sql", import.meta.url), "utf8");
+    await db.exec("alter table private.feature_switches drop constraint feature_switches_name_check; insert into private.feature_switches(name, enabled) values ('photo_signin_offer', false);");
+    await db.exec(m4);
     // Re-running latest forward migration is additive / idempotent.
-    await db.exec(m3);
+    await db.exec(m4);
 
     const rows = (await db.query("select name, enabled, revision from private.feature_switches order by name")).rows;
     assert.deepEqual(rows.map((r) => [r.name, r.enabled, Number(r.revision)]), [
       ["facebook_photo", false, 1],
+      ["photo_signin_offer", false, 1],
       ["play_sales", true, 1],
+      ["poker_table_3d", false, 1],
       ["poker_table_photos", true, 1],
       ["public_profiles", true, 1],
       ["xp_leaderboard", true, 1],

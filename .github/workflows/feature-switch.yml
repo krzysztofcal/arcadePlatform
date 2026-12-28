@@ -22,6 +22,7 @@ on:
           - public_profiles
           - facebook_photo
           - photo_signin_offer
+          - poker_table_3d
       enabled:
         description: Desired boolean value ('true' or 'false')
         required: true
