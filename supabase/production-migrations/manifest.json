@@ -1675,6 +1675,13 @@
       "sha256": "773fa032accf237278079a295ccf40bff38baf1271f9ae649796bbfaf6a0482e",
       "category": "needs-production-equivalent",
       "purpose": "#1646 Runtime feature switch facebook_photo: 5-name allowlist check and initial enabled=false row plus initial history row. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261228120000_runtime_switch_poker_table_3d.sql",
+      "version": "20261228120000",
+      "sha256": "dda6e3b2b6de4c944832e06f0b7732a1ce6a677f17854e28e65e24f17bf66709",
+      "category": "needs-production-equivalent",
+      "purpose": "#1676 Runtime feature switch poker_table_3d: 7-name allowlist check and initial enabled=false row plus initial history row. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }
