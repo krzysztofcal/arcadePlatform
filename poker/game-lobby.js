@@ -350,7 +350,7 @@
   }
 
   function syncPlayingTransition(data){
-    var p = data && data.primary, errEl = byId('pokerError'), sgErr = byId('pokerSitGoFeedback'), offErr = byId('offlineError');
+    var p = state.playTarget || (data && data.primary), errEl = byId('pokerError'), sgErr = byId('pokerSitGoFeedback'), offErr = byId('offlineError');
     var hasErr = (errEl && !errEl.hidden) || (sgErr && !sgErr.hidden) || (offErr && offErr.textContent.trim() !== '');
     var busy = !!(p && (p.getAttribute('aria-busy') === 'true' || (state.playTarget === p && p.disabled)));
     if (!busy || hasErr) state.playTarget = null;
@@ -548,7 +548,7 @@
     if (modesView){ modesView.inert = false; modesView.removeAttribute('aria-hidden'); }
     if (state.refs.topbar) state.refs.topbar.inert = false;
     if (byId('pokerTabModes')) byId('pokerTabModes').style.top = '';
-    state.moved.forEach(function(item){ try { item.parent.insertBefore(item.node, item.next); } catch (_e){} });
+    state.moved.reverse().forEach(function(item){ try { item.parent.insertBefore(item.node, item.next); } catch (_e){} });
     state.moved = [];
     ['glBonusPlus', 'glMessages', 'glSheetBackdrop', 'gameLobby'].forEach(function(id){ var n = byId(id); if (n && n.parentNode) n.parentNode.removeChild(n); });
     state.refs = {};
@@ -572,7 +572,7 @@
       .then(function(data){
         if (!data || typeof data.enabled !== 'boolean') throw new Error('invalid_payload');
         saveSwitch(data.enabled);
-        var wasWaiting = root.classList.contains('game-lobby-wait');
+        var wasWaiting = root.classList.contains('game-lobby-wait') || root.classList.contains('game-lobby-on');
         if (boot) boot.clearWait();
         if (data.enabled){
           var touched = boot && boot.isTouched();
