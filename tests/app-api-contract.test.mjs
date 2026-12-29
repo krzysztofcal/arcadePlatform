@@ -387,3 +387,31 @@ test('rescue contract exposes the displayed amount, claim version, next availabi
   assert.equal(wait.nextEligibleAt, '2026-12-30T00:00:00.000Z');
   assert.equal(wait.offerId, undefined);
 });
+
+test('live table: Android and web have independent 3D switches and distinct boolean contracts', async () => {
+  const { createPokerTable3dHandler } = await import('../netlify/functions/poker-table3d.mjs');
+  const get = async (platform, enabledName, valid = true) => {
+    const calls = [];
+    const handler = createPokerTable3dHandler({
+      verifySupabaseJwt: async () => ({ valid, userId: 'player' }),
+      featureSwitches: { isEnabled: async name => {
+        calls.push(name);
+        if (enabledName === 'error') throw new Error('test');
+        return name === enabledName;
+      } }
+    });
+    const result = await handler({
+      httpMethod: 'GET', headers: { origin: ORIGIN, authorization: 'Bearer test' },
+      queryStringParameters: platform ? { platform } : {}
+    });
+    assert.equal(result.statusCode, valid ? 200 : 401);
+    assert.deepEqual(calls, valid ? [platform === 'android' ? 'poker_table_3d_android' : 'poker_table_3d'] : []);
+    return JSON.parse(result.body);
+  };
+  await get('android', 'poker_table_3d_android', false);
+  assert.deepEqual(await get('android', 'poker_table_3d_android'), { androidEnabled: true });
+  assert.deepEqual(await get('android', 'poker_table_3d'), { androidEnabled: false });
+  assert.deepEqual(await get('android', 'error'), { androidEnabled: false });
+  assert.deepEqual(await get(null, 'poker_table_3d_android'), { enabled: false });
+  assert.deepEqual(await get(null, 'poker_table_3d'), { enabled: true });
+});

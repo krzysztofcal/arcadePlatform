@@ -1724,6 +1724,13 @@
       "sha256": "b01d1243e28515020f626ba38ae91fc63c36437285bf31ab8d604923f06bb6bf",
       "category": "needs-production-equivalent",
       "purpose": "#1708 Runtime switch poker_game_lobby, seeded disabled with history. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261229220000_runtime_switch_poker_table_3d_android.sql",
+      "version": "20261229220000",
+      "sha256": "7b02604952c3c9995a2cd8bfd8087dc759d1ceeb903631b160e07ca964db6ce5",
+      "category": "needs-production-equivalent",
+      "purpose": "Seed poker_table_3d_android disabled with history. Independent from the web 3D switch. Stage apply and Production equivalent each require OWNER approval."
     }
   ]
 }

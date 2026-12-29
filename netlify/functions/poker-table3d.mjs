@@ -14,7 +14,7 @@ function table3dCors(origin) {
 // The runtime switch alone decides: OWNER decision, no environment variable (docs/runtime-feature-switches.md).
 export function createPokerTable3dHandler(deps = {}) {
   const verifyJwt = deps.verifySupabaseJwt || deps.verify || verifySupabaseJwt;
-  const readSwitch = deps.isSwitchEnabled || (() => (deps.featureSwitches || featureSwitches).isEnabled("poker_table_3d"));
+  const readSwitch = deps.isSwitchEnabled || ((name) => (deps.featureSwitches || featureSwitches).isEnabled(name));
 
   return async function handler(event) {
     const origin = event.headers?.origin || event.headers?.Origin;
@@ -23,6 +23,9 @@ export function createPokerTable3dHandler(deps = {}) {
     if (event.httpMethod === "OPTIONS") return { statusCode: 204, headers: cors, body: "" };
     if (event.httpMethod !== "GET") return json(405, cors, { error: "method_not_allowed" });
 
+    // Platform selects a presentation setting only. Both clients require the same verified account.
+    const android = event.queryStringParameters?.platform === "android";
+    const answer = (enabled) => json(200, cors, android ? { androidEnabled: enabled } : { enabled });
     try {
       const token = extractBearerToken(event.headers);
       if (!token) return json(401, cors, { error: "unauthorized" });
@@ -30,11 +33,10 @@ export function createPokerTable3dHandler(deps = {}) {
       if (!auth?.valid || !auth?.userId || auth.user?.claims?.is_anonymous === true || auth.user?.is_anonymous === true) {
         return json(401, cors, { error: "unauthorized" });
       }
-      const enabled = await readSwitch() === true;
-      return json(200, cors, { enabled });
+      return answer((await readSwitch(android ? "poker_table_3d_android" : "poker_table_3d")) === true);
     } catch {
       klog("poker_table3d_read_failed", {});
-      return json(200, cors, { enabled: false });
+      return answer(false);
     }
   };
 }

@@ -271,12 +271,19 @@ test('approved legal content, historical policies and the active legal aliases s
         }
         const scripts = (await readdir(www, { recursive: true })).filter(file => path.basename(file) === 'support-billing.js');
         assert.deepEqual(scripts, billing ? [billingPath] : []);
-        const table3dFiles = (await readdir(www, { recursive: true })).filter(file => file.replace(/\\/g, '/').startsWith('poker/table3d/'));
-        assert.deepEqual(table3dFiles, [], 'Android package must not contain /poker/table3d files');
-        for (const no3dPage of ['poker/index.html', 'poker/table-v2.html']) {
-          const pageHtml = await readFile(path.join(www, no3dPage), 'utf8');
-          assert.doesNotMatch(pageHtml, /\/poker\/table3d\//, `${no3dPage} must not request /poker/table3d assets`);
+        const sceneRoot = 'poker/table3d/';
+        const packaged3d = (await readdir(www, { recursive: true }))
+          .map(file => file.replace(/\\/g, '/')).filter(file => file.startsWith(sceneRoot));
+        for (const file of ['loader.js', 'scene.js', 'table3d.css', 'files.json']) assert.ok(packaged3d.includes(sceneRoot + file), file);
+        assert.ok(packaged3d.every(file => !/\.mjs$|\/(src|pack)\//.test(file)), 'no scene sources or build tools');
+        const assets = await readdir(path.join(root, sceneRoot, 'assets'), { recursive: true });
+        for (const file of assets) assert.ok(packaged3d.includes(sceneRoot + 'assets/' + file.replace(/\\/g, '/')), file);
+        for (const page of ['poker/index.html', 'poker/table-v2.html']) {
+          const pageHtml = await readFile(path.join(www, page), 'utf8');
+          assert.match(pageHtml, /src="\/poker\/table3d\/loader\.js"/);
+          assert.doesNotMatch(pageHtml, /src="\/poker\/table3d\/scene\.js"/, 'load only on demand');
         }
+        assert.doesNotMatch(await readFile(path.join(www, 'poker/offline/play.html'), 'utf8'), /\/poker\/table3d\//);
         const packagedReceipt = JSON.parse(await readFile(path.join(www, 'build-receipt.json'), 'utf8'));
         assert.equal(packagedReceipt.securityChecks.csp, 'PASS');
         assert.equal(packagedReceipt.securityChecks.sri, 'PASS');

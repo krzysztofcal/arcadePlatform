@@ -647,6 +647,11 @@ DONE, no GO-gate denials. Accepted with rework: the structure and all state mapp
 shortcuts, a seasonal strip over the header, hidden 3D download progress, a scroll shift on focus, late first paint and repaint-heavy animations.
 Worker usage (CLI): 483,435 input, 127,169 output (67,998 thinking), 22.8 M cache read. Coordinator usage and net savings: unknown.
 
+### 2026-12-29 · Optional Android 3D tables · Codex coordinator
+
+Independent review only. The PR for `feat/android-poker3d` records the reviewed
+revisions, results, timing, overhead and usage outside the diff.
+
 ### 2026-12-29 · Android lobby progress label · Codex coordinator
 
 Independent review only. The PR for `fix/poker-lobby-progress-label` records

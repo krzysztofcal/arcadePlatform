@@ -2,6 +2,42 @@
 
 Locally bundled Stage-only Capacitor PoC for #1139. Source: existing `poker/index.html`, `poker/table-v2.html`, `account.html`; no second account/Poker UI. `package-web.mjs` stages only referenced JS/CSS and Poker assets, composes navigation and supplies a local pinned Supabase UMD. Web files retain existing behavior when `MOBILE_POKER_CONFIG` is absent. No server.url, OTA, payments, engine, database or WS deployment.
 
+## Optional 3D view for online tables
+
+The app starts in 2D. Signed-in players can choose 3D at a supported online table
+(up to six seats) when the WebView supports WebGL 2 and gzip decompression and
+the Android switch is enabled. Guests and Poker Offline keep their 2D tables.
+The same game connection owns both views. Switching views must never join a table,
+change seats or send a game action.
+
+The loader asks the app's pinned API for `poker-table3d?platform=android`. Only
+`androidEnabled: true` enables the option. A web-only response, missing switch or
+failed check leaves the app in 2D. The [runtime switch](../../docs/runtime-feature-switches.md)
+is `poker_table_3d_android` and starts off independently of the web rollout.
+Allow for the server cache (30 seconds) and the account-specific client cache
+(60 seconds) when verifying a change. Use a fresh session to check rollback.
+
+The [Capacitor bundle](https://capacitorjs.com/docs/v8/config) contains the scene,
+models and textures. Skip the web download step in the lobby and load the scene
+from local assets on demand. The Android renderer requests low power, caps the
+initial pixel ratio at 1.25, reduces it to 1 under load and spaces moving frames
+by at least 30 ms, including camera movement. These are rendering limits, not
+device performance measurements.
+
+### Device checks before enabling a release
+
+1. Confirm the Stage APK and Preview share a commit. With the switch off, check
+   the 2D lobby, table and offline entry. Check the existing web setting separately.
+2. After an approved Stage rollout and explicit permission to join, use a test
+   account at a private table with bots. Check camera controls, card visibility,
+   timer, safe areas and action buttons in both orientations. Play at least 20
+   hands. Record device, WebView version, startup delay, frame rate and heating.
+3. Background the app and resume. Interrupt connectivity and reconnect. Verify
+   the same seat, turn and balance and check that a pending action is sent once.
+4. Return to 2D during a hand. Also test a lost WebGL context and fresh start on
+   an unsupported WebView. Confirm the table stays playable without a second join.
+   Repeat on a lower-powered phone before considering Google Play Internal.
+
 ## Build and provenance
 
 Build only on GitHub-hosted ubuntu-24.04 using **Android Poker M0 APK**, from a same-repo Draft PR or manual dispatch after the workflow exists on main. Workflow checks exact source HEAD, disk, hosted identity, uses locked Capacitor 8.5.3 dependencies, Node 22.23.1 and JDK 21.0.10+7.0.LTS, generates Android from the pinned template, uses its Gradle Wrapper and runs assembleDebug. SDK/build-tools/Gradle versions are controlled by the pinned template and recorded in toolchain.txt. No emulator, release key or environment secrets. Debug signing is ephemeral; APK bytes/signature can differ between builds; reproduction means the same locked sources/toolchain and behavior, not byte-identical debug signatures. Installed builds signed by a different ephemeral key require uninstall first (loses app-local session).

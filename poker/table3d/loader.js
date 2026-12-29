@@ -5,7 +5,14 @@
   var FILES_URL = BASE_URL + 'files.json';
   var SCENE_URL = BASE_URL + 'scene.js';
   var ENDPOINT_URL = '/.netlify/functions/poker-table3d';
-  var PERMISSION_STORAGE_KEY = 'poker:table3d:permission';
+  var mobile = !!window.MOBILE_POKER_CONFIG;
+  var permissionUrl = ENDPOINT_URL;
+  if (mobile){
+    // ArcadeApi verifies the channel and binds only the function call to its pinned origin.
+    try { permissionUrl = window.ArcadeApi.url(ENDPOINT_URL + '?platform=android'); }
+    catch (_err){ permissionUrl = null; }
+  }
+  var PERMISSION_STORAGE_KEY = mobile ? 'poker:table3d:android:permission' : 'poker:table3d:permission';
   var PERMISSION_TTL_MS = 60000;
   var PERMISSION_TIMEOUT_MS = 4000;
   var VIEW_STORAGE_KEY = 'poker:table3d:view';
@@ -183,8 +190,7 @@
   }
 
   function capable(){
-    if (window.MOBILE_POKER_CONFIG) return false;
-    return canUnpack() && hasWebGL2();
+    return !!permissionUrl && canUnpack() && hasWebGL2();
   }
 
   function available(){
@@ -368,7 +374,8 @@
       });
       var reqOpts = { method: 'GET', headers: { Authorization: 'Bearer ' + token } };
       if (ctrl) reqOpts.signal = ctrl.signal;
-      var fetchPromise = Promise.resolve().then(function(){ return fetchFn(ENDPOINT_URL, reqOpts); });
+      if (mobile) reqOpts.redirect = 'error';
+      var fetchPromise = Promise.resolve().then(function(){ return fetchFn(permissionUrl, reqOpts); });
       fetchPromise.catch(function(){});
       inflightRefresh = request;
       request.promise = Promise.race([fetchPromise, timeoutPromise]).then(function(res){
@@ -381,7 +388,7 @@
         }
         return Promise.resolve(typeof res.json === 'function' ? res.json() : null).then(function(data){
           if (outdated()) return latestRefresh;
-          var enabled = !!(data && data.enabled === true);
+          var enabled = !!(data && (mobile ? data.androidEnabled : data.enabled) === true);
           writePermissionCache(ownerKey, enabled);
           applyPermissionState(enabled ? 'on' : 'off');
           return enabled;
@@ -561,6 +568,8 @@
     var signal = opts.signal || null;
     if (signal && signal.aborted) return Promise.reject(createAbortError());
 
+    // The APK already contains the full table. Avoid decoding a second copy in the lobby.
+    if (mobile) return Promise.resolve();
     var run = activePreload || startSharedPreload();
     if (onProgress && run.lastRatio !== null){
       try { onProgress(run.lastRatio); } catch (_err){}
@@ -1089,6 +1098,7 @@
 
       var options = {
         canvas: session.canvas,
+        android: mobile,
         layer: session.layer,
         base: BASE_URL,
         lang: currentLang(),
