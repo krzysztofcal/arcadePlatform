@@ -61,7 +61,8 @@ body.poker-lobby .tile--sitgo .sitgo-submitting:disabled{opacity:1;cursor:progre
 .sitgo-strip [hidden]{display:none!important}
 .sitgo-strip .sitgo-current:not([hidden]){display:block;margin-bottom:8px;padding:12px;border:1px solid #39cda3;border-radius:12px;background:#102f28;color:#ffdc84;font-weight:700;text-align:center;text-decoration:none}
 .sitgo-strip__title{font-size:15px;font-weight:800;}
-.sitgo-strip__rows{flex:1 0 100%;min-width:0;}
+.sitgo-strip__rows{flex:1 0 100%;min-width:0;pointer-events:none;}
+.sitgo-strip__empty{font-size:14px;color:var(--mu,#b3c0cd);}
 .sitgo-strip__row{display:flex;align-items:baseline;gap:12px;padding:6px 0;border-top:1px solid var(--bd,#2a3a4b);font-size:14px;line-height:1.4;}
 .sitgo-strip__name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .sitgo-strip__time{flex:none;font-weight:700;color:var(--ac,#2fe0a0);font-variant-numeric:tabular-nums;}

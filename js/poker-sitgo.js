@@ -1014,7 +1014,7 @@
       cta.textContent = t('sitgoOpenLobby', 'Open the lobby ›');
       rows.textContent = '';
       events.forEach(function(offer){ addRow(offerLabel(offer), rowTime(summary, offer)); });
-      if (!events.length) rows.appendChild(el('span', 'sitgo-strip__name', headline(summary).text));
+      if (!events.length) rows.appendChild(el('span', 'sitgo-strip__empty', headline(summary).text));
     }
     subscribe(render);
     startTicker();
