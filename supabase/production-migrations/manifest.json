@@ -1717,6 +1717,13 @@
       "sha256": "b0f974ee9c1cae44c13d923f75647ebc91e62bcafe6075fc69e39096c65e08d5",
       "category": "needs-production-equivalent",
       "purpose": "#1595 Turn on paired invitation awards: private.referral_settings.grants=true. OWNER GO 2026-12-29. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261229160000_runtime_switch_poker_game_lobby.sql",
+      "version": "20261229160000",
+      "sha256": "b01d1243e28515020f626ba38ae91fc63c36437285bf31ab8d604923f06bb6bf",
+      "category": "needs-production-equivalent",
+      "purpose": "#1708 Runtime switch poker_game_lobby, seeded disabled with history. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }

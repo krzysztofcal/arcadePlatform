@@ -1,0 +1,194 @@
+@font-face{font-family:'Baloo 2';font-style:normal;font-weight:700 800;font-display:swap;src:url(/poker/assets/fonts/baloo2-latin-ext.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:'Baloo 2';font-style:normal;font-weight:700 800;font-display:swap;src:url(/poker/assets/fonts/baloo2-latin.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:'Lilita One';font-style:normal;font-weight:400;font-display:swap;src:url(/poker/assets/fonts/lilita-one-latin-ext.woff2) format('woff2');unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:'Lilita One';font-style:normal;font-weight:400;font-display:swap;src:url(/poker/assets/fonts/lilita-one-latin.woff2) format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+html.game-lobby-wait body{background:#0b0714}
+html.game-lobby-wait main{visibility:hidden}
+html.game-lobby-on,html.game-lobby-on body.poker-lobby{height:100dvh;min-height:100dvh;margin:0;padding:0!important;overflow:hidden!important;background:#0b0714;color:#fff7e4;font-family:'Baloo 2',system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+html.game-lobby-on .shell{display:block;width:100%;max-width:none;min-height:100dvh;padding:0!important;margin:0}
+html.game-lobby-on main.poker-page.lobby{position:relative;width:100%;max-width:none;height:100dvh;min-height:100dvh;padding:0!important;margin:0;overflow:hidden}
+html.game-lobby-on #mobileBottomNav,html.game-lobby-on .topbar .brand,html.game-lobby-on #avatarLabel,html.game-lobby-on #chipsPill{display:none!important}
+html.game-lobby-on #pokerModesView{position:fixed!important;left:-9999px!important;top:0!important;width:320px!important;height:200px!important;overflow:hidden!important;opacity:0.001!important;pointer-events:none!important}
+html.game-lobby-on .topbar{left:50%;right:auto;transform:translateX(-50%);width:min(100%,560px);height:auto;min-height:58px;padding:calc(8px + env(safe-area-inset-top,0px)) calc(12px + env(safe-area-inset-right,0px)) 6px calc(12px + env(safe-area-inset-left,0px));background:none!important;border:0!important;box-shadow:none!important;z-index:40;gap:8px;align-items:center}
+html.game-lobby-on .topbar::before,html.game-lobby-on .topbar::after{display:none!important}
+html.game-lobby-on .topbar-left,html.game-lobby-on .topbar-right{display:contents}
+html.game-lobby-on #avatarShell{order:1;flex:none;display:flex;align-items:center}
+html.game-lobby-on #avatarButton{min-width:44px;min-height:44px;justify-content:center}
+html.game-lobby-on #avatarInitials{width:46px;height:46px;border:3px solid #f6c453;box-shadow:0 3px 0 #7a4a10,0 6px 12px #0008;font:800 15px/1 'Baloo 2',sans-serif}
+html.game-lobby-on .avatar-menu{left:0;right:auto;top:calc(100% + 8px);z-index:120;background:#1b0e30;border:1px solid #f6c45366;color:#fff7e4;box-shadow:0 16px 36px #000c}
+html.game-lobby-on #xpBadge{order:2;margin-right:auto;min-width:0;max-width:42vw;height:36px;padding:0 12px;border-radius:18px;border:2px solid #f6c45388;background:#170d2bd9;color:#fff7e4;font:700 13px/1 'Baloo 2',sans-serif;text-decoration:none}
+html.game-lobby-on #xpBadge .xp-badge__label{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+html.game-lobby-on #chipBadge{order:3;flex:0 1 auto;min-width:0;height:44px;padding:0 12px 0 6px;border-radius:22px;border:0;background:#170d2bd9;box-shadow:inset 0 0 0 2px #f6c453;color:#fff7e4;font:400 18px/1 'Lilita One','Baloo 2',sans-serif;font-variant-numeric:tabular-nums;gap:6px}
+html.game-lobby-on #chipBadge .chip-badge__label{display:inline-flex;align-items:center;gap:6px;min-width:0}
+html.game-lobby-on #chipBadge .chip-badge__label::before{content:"";width:28px;height:28px;flex:none;border-radius:0;border:0;background:url(/poker/assets/chips/chip-yellow-1.png) center/contain no-repeat}
+html.game-lobby-on #chipBadgeAmount{font-family:'Lilita One','Baloo 2',sans-serif;font-weight:400;letter-spacing:.01em}
+html.game-lobby-on #chipBadgePoker{font:700 11px/1 'Baloo 2',sans-serif;color:#ffd766}
+html.game-lobby-on .gl-plus{order:4;flex:none;position:relative;width:36px;height:36px;margin-left:0;border:0;border-radius:50%;background:#2ec06f;color:#fff;font:800 22px/1 'Baloo 2',sans-serif;display:grid;place-items:center;cursor:pointer;box-shadow:inset 0 -3px #15804a,0 0 0 2px #f6c453;z-index:2}
+html.game-lobby-on .gl-plus::after{content:"";position:absolute;inset:-5px}
+html.game-lobby-on #lobbyNotices{order:5;flex:none}
+html.game-lobby-on #lobbyNotices summary{width:44px;height:44px;border-radius:50%;background:#170d2bd9;border:1.5px solid #f6c45366;color:#ffe9b8}
+html.game-lobby-on .notice-panel{z-index:120;background:#1b0e30;border-color:#f6c45366;color:#fff7e4}
+html.game-lobby-on #sbToggle{order:6;flex:none;display:flex!important;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:44px;height:44px;padding:0;border-radius:50%;border:1.5px solid #f6c45366;background:#170d2bd9;cursor:pointer}
+html.game-lobby-on #sbToggle span{display:block!important;width:18px;height:2px;border-radius:2px;background:#ffe9b8;margin:0}
+html.game-lobby-on #sidebar{display:none;position:fixed;top:calc(62px + env(safe-area-inset-top,0px));right:max(12px,calc(50% - 268px));left:auto;width:min(280px,calc(100vw - 24px));height:auto;max-height:calc(100dvh - 82px);z-index:130;background:#1b0e30f5;border:1px solid #f6c45366;border-radius:18px;padding:14px;overflow-y:auto;box-shadow:0 18px 44px #000c;transform:none}
+html.game-lobby-on #sidebar.expanded{display:flex;flex-direction:column}
+html.game-lobby-on #sidebar .sb-label{opacity:1;max-width:none;color:#fff7e4}
+html.game-lobby-on #sidebar .sb-section{display:list-item;color:#ffd766}
+html.game-lobby-on #sidebar .sb-lang-item{display:list-item}
+html.game-lobby-on #sidebar .sb-link:hover,html.game-lobby-on #sidebar .sb-link.is-active{background:#ffffff1a;color:#ffd766}
+html.game-lobby-on .gl-root{position:fixed;inset:0;z-index:10;background:#0b0714;overflow:hidden;overflow:clip}
+html.game-lobby-on .gl-stage{--line:48cqh;--dh:min(39cqh,96cqw);position:relative;container-type:size;width:min(100%,560px);height:100%;margin:0 auto;overflow:hidden;overflow:clip;background:#120a22;isolation:isolate}
+html.game-lobby-on .gl-scene,html.game-lobby-on .gl-scene>*{position:absolute}
+html.game-lobby-on .gl-scene{inset:0;transition:transform .9s cubic-bezier(.5,0,.2,1);transform-origin:50% 44%}
+html.game-lobby-on .gl-room{left:50%;top:-4cqh;height:66cqh;width:calc(66cqh * 16 / 9);transform:translateX(-50%);background:url(/poker/assets/themes/neon-vegas/room.webp) center/cover;filter:brightness(1.22) saturate(1.15)}
+html.game-lobby-on .gl-haze{inset:0 0 40% 0;background:radial-gradient(60% 45% at 50% 48%,#ffcf6b4d,transparent 70%),linear-gradient(#0b071499,transparent 22%)}
+html.game-lobby-on .gl-dealer{left:50%;height:var(--dh);width:calc(var(--dh) * .853);top:calc(var(--line) - var(--dh) * .893);transform:translateX(-50%);background:url(/poker/assets/scene/dealer-v2.webp) center/contain no-repeat;transform-origin:50% 100%;animation:gl-breathe 4.6s ease-in-out infinite}
+html.game-lobby-on .gl-hands{animation:none;clip-path:polygon(0 80%,20% 80%,24% 88%,30% 89.3%,75% 89.3%,78% 84%,80% 82%,100% 82%,100% 100%,0 100%)}
+html.game-lobby-on .gl-table{left:50%;top:calc(var(--line) - 1.2cqh);width:max(170cqw,700px);height:120cqh;transform:translateX(-50%);border-radius:50%/34cqh;background:#3a1a0a;box-shadow:inset 0 .5cqh #ffdf8f,inset 0 1cqh 1cqh #a5662a,0 -1cqh 4cqh #000a}
+html.game-lobby-on .gl-felt{left:50%;top:calc(var(--line) + 1.7cqh);width:max(162cqw,668px);height:120cqh;transform:translateX(-50%);border-radius:50%/33cqh;background:radial-gradient(60% 34% at 50% 14%,#2fbf7a,#0f7d4c 55%,#064429),url(/poker/assets/scene/felt-weave.webp);background-blend-mode:multiply;box-shadow:inset 0 1.2cqh 2.4cqh #0009,0 0 0 2px #e9b64e}
+html.game-lobby-on .gl-deco{top:calc(var(--line) + 3.6cqh);height:7.4cqh;filter:drop-shadow(0 6px 5px #0007)}
+html.game-lobby-on .gl-c1{left:calc(50cqw - min(100cqw,480px) * .41);height:5.6cqh}
+html.game-lobby-on .gl-c2{left:calc(50cqw - min(100cqw,480px) * .3);top:calc(var(--line) + 5cqh);height:4.6cqh}
+html.game-lobby-on .gl-c3{right:calc(50cqw - min(100cqw,480px) * .4);height:5.8cqh}
+html.game-lobby-on .gl-hand{left:50%;top:calc(var(--line) + 2.8cqh);width:0;transition:transform .7s .15s cubic-bezier(.3,1.4,.5,1)}
+html.game-lobby-on .gl-card{position:absolute;width:5.8cqh;height:8.1cqh;left:-2.9cqh;border-radius:.8cqh;background:#fffdf6;box-shadow:0 .6cqh 1.2cqh #0008;color:#191522;font:400 3.2cqh/1 'Lilita One','Baloo 2',sans-serif;padding:.6cqh;transform:translateX(-2.2cqh) rotate(-9deg)}
+html.game-lobby-on .gl-card+.gl-card{transform:translateX(2.2cqh) rotate(8deg);color:#cf2030}
+html.game-lobby-on .gl-card svg{display:block;height:3.2cqh;margin-top:.3cqh}
+html.game-lobby-on .gl-rail{position:absolute;z-index:2;top:calc(74px + env(safe-area-inset-top,0px));display:grid;gap:8px;justify-items:center;transition:transform .4s,opacity .4s}
+html.game-lobby-on .gl-rail--l{left:max(8px,env(safe-area-inset-left,0px))}
+html.game-lobby-on .gl-rail--r{right:max(8px,env(safe-area-inset-right,0px))}
+html.game-lobby-on .gl-rail-btn{position:relative;min-width:48px;min-height:44px;width:66px;display:grid;justify-items:center;padding:0;border:0;background:none;color:#fff7e4;text-decoration:none;font:700 13px/1.15 'Baloo 2',sans-serif;cursor:pointer;touch-action:manipulation;transition:transform .12s}
+html.game-lobby-on .gl-rail-btn:active{transform:scale(.94)}
+html.game-lobby-on .gl-pic{width:54px;height:54px;border-radius:17px;background:#40207a center/155% no-repeat;border:3px solid #f6c453;box-shadow:0 4px 0 #7a4a10,0 8px 12px #0008;display:block}
+html.game-lobby-on .gl-rail-btn[data-gl-rail="bonus"] .gl-pic,html.game-lobby-on .gl-rail-btn[data-gl-rail="supporter"] .gl-pic{background-size:88%}
+html.game-lobby-on .gl-txt{margin-top:4px;text-align:center;text-shadow:0 1px 2px #000,0 0 6px #000,0 0 2px #000;overflow-wrap:anywhere}
+html.game-lobby-on .gl-dot{position:absolute;top:-5px;right:1px;min-width:20px;height:20px;padding:0 5px;border-radius:10px;background:#ff3b4e;border:2px solid #fff;color:#fff;font:800 12px/16px 'Baloo 2',sans-serif;text-align:center;animation:gl-pop 1.6s infinite}
+html.game-lobby-on .gl-dot:empty{min-width:14px;width:14px;height:14px;padding:0;top:-2px;right:2px}
+html.game-lobby-on .gl-time{position:absolute;top:36px;background:#ff3b4e;border-radius:8px;padding:0 7px;color:#fff;font:800 13px/19px 'Baloo 2',sans-serif;font-variant-numeric:tabular-nums;box-shadow:0 2px 6px #0008}
+html.game-lobby-on .gl-amt{position:absolute;top:37px;background:#2ec06f;color:#052814;border-radius:8px;padding:0 6px;font:800 11px/17px 'Baloo 2',sans-serif;white-space:nowrap;box-shadow:0 2px 6px #0008}
+html.game-lobby-on .gl-deck{position:absolute;z-index:2;inset:auto 0 0;padding:0 calc(12px + env(safe-area-inset-right,0px)) max(12px,env(safe-area-inset-bottom,0px),1.8cqh) calc(12px + env(safe-area-inset-left,0px));display:grid;gap:min(10px,1.2cqh);transition:transform .45s,opacity .45s}
+html.game-lobby-on .gl-modes{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px;align-items:end}
+html.game-lobby-on .gl-mode{position:relative;height:clamp(60px,11.2cqh,96px);border:0;padding:0;border-radius:16px;background:#201038 center 24%/cover;box-shadow:0 0 0 2px #0006,0 4px 0 #04301e;overflow:hidden;opacity:.86;cursor:pointer;color:#fff7e4;font:800 14px/1.1 'Baloo 2',sans-serif;transition:.18s}
+html.game-lobby-on .gl-mode span{position:absolute;inset:auto 0 0;padding:12px 4px 4px;background:linear-gradient(transparent,#0b0714eb 55%);text-shadow:0 1px 2px #000}
+html.game-lobby-on .gl-mode[aria-pressed="true"]{opacity:1;transform:translateY(-5px);box-shadow:0 0 0 3px #ffd766,0 5px 0 3px #8a5714,0 12px 18px #0009}
+html.game-lobby-on .gl-mode:disabled{opacity:.42;cursor:not-allowed}
+html.game-lobby-on .gl-resume-wrap{display:flex;justify-content:center}
+html.game-lobby-on .gl-resume-select{width:100%;max-width:340px;min-height:44px;padding:6px 12px;border-radius:14px;border:2px solid #f6c45388;background:#170d2be6;color:#fff7e4;font:700 14px/1.2 'Baloo 2',sans-serif}
+html.game-lobby-on .gl-stake{display:flex;align-items:center;justify-content:center;gap:12px;min-height:44px}
+html.game-lobby-on .gl-step{min-width:48px;min-height:44px;border:0;border-radius:14px;background:#0a5534;color:#fff7e4;box-shadow:inset 0 0 0 2px #ffffff40,0 3px 0 #03291a;font:800 24px/1 'Baloo 2',sans-serif;cursor:pointer}
+html.game-lobby-on .gl-step:disabled{opacity:.35;cursor:not-allowed}
+html.game-lobby-on .gl-stake-info{min-width:140px;text-align:center;font:700 14px/1.15 'Baloo 2',sans-serif;text-shadow:0 1px 3px #000c}
+html.game-lobby-on .gl-stake-info strong{display:block;font:800 24px/1.05 'Baloo 2',sans-serif}
+html.game-lobby-on .gl-status,html.game-lobby-on .gl-offline-bal{margin:0;text-align:center;font:700 13px/1.25 'Baloo 2',sans-serif;color:#ffe6aa;text-shadow:0 1px 3px #000d}
+html.game-lobby-on .gl-play{position:relative;width:100%;min-height:clamp(60px,9.6cqh,82px);padding:8px 16px;border:0;border-radius:24px;background:linear-gradient(#fff0a8,#ffc93c 42%,#f79a1b);color:#4a2003;box-shadow:inset 0 0 0 3px #fff6,inset 0 -6px 0 #c8690c,0 6px 0 #7b3b06,0 10px 30px #ffc93c80;overflow:hidden;cursor:pointer;transition:transform .1s}
+html.game-lobby-on .gl-play:active:not(:disabled){transform:translateY(4px)}
+html.game-lobby-on .gl-play:disabled{filter:grayscale(.75);opacity:.65;cursor:not-allowed;animation:none}
+html.game-lobby-on .gl-big{position:relative;z-index:1;font:800 20px/1.1 'Baloo 2',sans-serif;letter-spacing:.02em}
+html.game-lobby-on .gl-play.is-word .gl-big{font-family:'Lilita One','Baloo 2',sans-serif;font-weight:400;font-size:clamp(34px,5.6cqh,46px);line-height:.95;letter-spacing:.03em}
+html.game-lobby-on .gl-play:not(:disabled)::after{content:"";position:absolute;inset:-20% auto -20% -40%;width:22%;will-change:transform;background:linear-gradient(90deg,transparent,#fff9,transparent);transform:skewX(-20deg);animation:gl-shine 3.6s infinite}
+html.game-lobby-on .gl-sub-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+html.game-lobby-on .gl-sec{min-height:44px;padding:6px 16px;border-radius:14px;border:2px solid #f6c45366;background:#170d2be0;color:#fff7e4;font:700 14px/1.2 'Baloo 2',sans-serif;cursor:pointer}
+html.game-lobby-on .gl-sec:disabled{opacity:.5;cursor:not-allowed}
+html.game-lobby-on.game-lobby-playing .gl-scene{transform:scale(1.12) translateY(-1cqh)}
+html.game-lobby-on.game-lobby-playing .gl-rail--l{transform:translateX(-130%);opacity:0;pointer-events:none}
+html.game-lobby-on.game-lobby-playing .gl-rail--r{transform:translateX(130%);opacity:0;pointer-events:none}
+html.game-lobby-on.game-lobby-playing .gl-deck{transform:translateY(115%);opacity:0;pointer-events:none}
+html.game-lobby-on.game-lobby-playing .gl-hand{transform:translateY(8.5cqh) scale(1.5)}
+html.game-lobby-on .gl-wait{position:absolute;z-index:3;inset:auto 16px calc(9cqh + env(safe-area-inset-bottom,0px));margin:0;text-align:center;font:800 22px/1.2 'Baloo 2',sans-serif;text-shadow:0 2px 8px #000c}
+html.game-lobby-on .gl-messages{position:fixed;z-index:75;top:calc(62px + env(safe-area-inset-top,0px));left:50%;transform:translateX(-50%);width:min(calc(100% - 160px),380px);display:grid;gap:8px;pointer-events:none}
+html.game-lobby-on.game-lobby-sheet-open .gl-messages{width:min(calc(100% - 24px),536px)}
+html.game-lobby-on .gl-messages>*:not([hidden]){pointer-events:auto}
+html.game-lobby-on .gl-messages .poker-lobby-messages{position:static!important;transform:none!important;width:100%!important;max-width:none!important;margin:0;display:grid;gap:6px}
+html.game-lobby-on .gl-messages .poker-error{margin:0;padding:10px 14px;border-radius:14px;background:#3a1428f2;border:1.5px solid #ff7b7b;color:#ffe6e6;font:700 13px/1.35 'Baloo 2',sans-serif;box-shadow:0 8px 20px #0008;text-align:center}
+html.game-lobby-on .gl-messages .poker-bonus-banner{margin:0;padding:10px 14px;border-radius:16px;background:#26133ff5;border:1.5px solid #f6c453;color:#fff7e4;box-shadow:0 10px 24px #0009}
+html.game-lobby-on .gl-messages .poker-bonus-banner .sub,html.game-lobby-on .gl-messages #pokerWelcomeBonusStatus{color:#e6dbf7;font:600 13px/1.35 'Baloo 2',sans-serif;margin:0}
+html.game-lobby-on .gl-messages #pokerWelcomeBonusStatus{padding:8px 12px;border-radius:12px;background:#26133ff2;border:1px solid #f6c45366;text-align:center}
+html.game-lobby-on .gl-messages .btn{background:linear-gradient(#ffe48a,#f9a825);color:#3d1902;border:0;font-family:'Baloo 2',sans-serif}
+html.game-lobby-on .poker-daily-bonus-card .eyebrow{display:none}
+html.game-lobby-on[data-auth="in"] #dailyEligibility{display:none}
+html.game-lobby-on #klaro .cookie-notice:not(.cookie-modal-notice){background:#26133f !important;color:#fff7e4 !important;border:2px solid #f6c453 !important;border-radius:22px !important;box-shadow:0 18px 40px #000c !important;font-family:'Baloo 2',sans-serif !important}
+html.game-lobby-on #klaro .cookie-notice:not(.cookie-modal-notice) .cn-body p{color:#fff7e4 !important}
+html.game-lobby-on #klaro .cookie-notice:not(.cookie-modal-notice) .cn-learn-more{color:#ffd766 !important;font-family:inherit !important}
+html.game-lobby-on #klaro .cookie-notice:not(.cookie-modal-notice) .cm-btn{min-height:44px !important;min-width:110px !important;background:#ffffff1c !important;color:#fff7e4 !important;border:2px solid #ffffff59 !important;border-radius:14px !important;font:800 15px/1.1 'Baloo 2',sans-serif !important}
+html.game-lobby-on .gl-sheet-backdrop{position:fixed;inset:0;z-index:60;background:#07030fb8;backdrop-filter:blur(3px)}
+html.game-lobby-on .lobby-subview{position:fixed;left:50%;bottom:0;transform:translateX(-50%);width:min(100%,560px);max-height:84dvh;overflow-y:auto;z-index:65;margin:0;padding:20px 18px calc(24px + env(safe-area-inset-bottom,0px));background:#26133f;color:#fff7e4;border-radius:28px 28px 0 0;box-shadow:inset 0 4px #f6c453,0 -14px 40px #000b;font-family:'Baloo 2',sans-serif;--sf:#331c54;--sf2:#1d0e33;--bg2:#1a0c2e;--bd:rgba(246,196,83,0.3);--tx:#fff7e4;--mu:#e2d7f3;--ac:#ffd766;--ink:#3d1902;--gold:#ffd766}
+html.game-lobby-on .lobby-subview:not([hidden]){animation:gl-up .28s cubic-bezier(.2,1.25,.4,1)}
+html.game-lobby-on .lobby-subview :is(h2,h3,.h1,.h2){color:#fff7e4;font-family:'Baloo 2',sans-serif}
+html.game-lobby-on .lobby-subview *{font-family:inherit}
+html.game-lobby-on .lobby-subview [tabindex="-1"]:focus{outline:none}
+html.game-lobby-on .lobby-subview>:first-child{padding-right:54px}
+html.game-lobby-on #pokerTablesContent>.sh{padding-right:54px}
+html.game-lobby-on #pokerBonusView>.lobby-link:first-child{width:calc(100% - 58px);padding-right:12px}
+html.game-lobby-on #pokerTabModes{position:fixed;right:max(14px,calc(50% - 266px));top:calc(16dvh + 12px);z-index:66;width:46px;height:46px;min-height:46px;padding:0;margin:0;border:0;border-radius:50%;background:#ffffff24;color:#fff7e4;display:grid;place-items:center;cursor:pointer;box-shadow:0 4px 12px #0006}
+html.game-lobby-on #pokerTabModes span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+html.game-lobby-on #pokerTabModes::before{content:"×";font:800 28px/1 'Baloo 2',sans-serif;color:#fff7e4}
+html.game-lobby-on .lobby-subview .btn:not(.gh),html.game-lobby-on .lobby-subview #dailyClaim:not(:disabled),html.game-lobby-on .lobby-subview #dailySignIn,html.game-lobby-on .lobby-subview .poker-btn--primary{background:linear-gradient(#ffe48a,#f9a825);color:#3d1902;border:0;box-shadow:inset 0 -3px #c8690c,0 3px #7b3b06;font-weight:800}
+html.game-lobby-on .lobby-subview .btn.gh,html.game-lobby-on .lobby-subview .poker-btn--secondary{background:#ffffff1a;border:1.5px solid #ffffff4d;color:#fff7e4}
+html.game-lobby-on .lobby-subview .poker-table-row{background:#331c54!important;border-color:#f6c4534d!important}
+html.game-lobby-on .lobby-subview .poker-table-row .seats{background:#18523d;border-color:#f6c45388;color:#fff7e4}
+html.game-lobby-on .lobby-subview .bonus-day--current{background:#ffd7661f!important;border-color:#ffd766!important}
+html.game-lobby-on .lobby-subview .tile--sitgo{background:#331c54;border-color:#f6c45388}
+html.game-lobby-on .lobby-subview .lobby-link{background:#331c54;border-color:#f6c45355;color:#fff7e4}
+html.game-lobby-on.game-lobby-sheet-open #gameLobby *,html.game-lobby-on.game-lobby-sheet-open #gameLobby *::after,html.game-lobby-on.game-lobby-paused #gameLobby *,html.game-lobby-on.game-lobby-paused #gameLobby *::after{animation-play-state:paused!important}
+@media(max-height:660px){
+html.game-lobby-on .gl-stage{--line:44cqh}
+html.game-lobby-on .gl-rail{top:calc(62px + env(safe-area-inset-top,0px));gap:4px}
+html.game-lobby-on .gl-pic{width:46px;height:46px;border-radius:14px;border-width:2.5px}
+html.game-lobby-on .gl-time{top:30px;font-size:11px;line-height:16px}
+html.game-lobby-on .gl-amt{top:30px;font-size:10px;line-height:15px}
+html.game-lobby-on .gl-rail-btn{width:60px;font-size:12px}
+html.game-lobby-on .gl-mode{height:clamp(54px,10cqh,82px);font-size:13px}
+html.game-lobby-on .gl-play{min-height:clamp(54px,8.8cqh,74px)}
+}
+@media(max-width:400px){
+html.game-lobby-on .topbar{padding-inline:8px;gap:5px}
+html.game-lobby-on #avatarInitials{width:42px;height:42px}
+html.game-lobby-on #xpBadge{padding:0 8px;font-size:12px;height:34px;max-width:30vw}
+html.game-lobby-on #chipBadge{height:40px;padding:0 10px 0 5px;font-size:16px}
+html.game-lobby-on #chipBadge .chip-badge__label::before{width:24px;height:24px}
+html.game-lobby-on .gl-plus{width:32px;height:32px;margin-left:0;font-size:20px}
+html.game-lobby-on #lobbyNotices summary,html.game-lobby-on #sbToggle{width:40px;height:40px}
+}
+@media(max-width:380px){
+html.game-lobby-on .gl-plus{display:none}
+}
+@media(min-width:700px) and (min-height:501px){
+html.game-lobby-on .gl-stage{width:100%}
+html.game-lobby-on .topbar{width:min(100%,780px)}
+html.game-lobby-on .gl-room{width:max(100cqw,calc(66cqh * 16 / 9));height:104cqh}
+html.game-lobby-on .gl-table{width:max(760px,min(170cqw,190cqh))}
+html.game-lobby-on .gl-felt{width:max(728px,min(162cqw,182cqh))}
+html.game-lobby-on .gl-rail--l{left:max(12px,calc(50% - 378px))}
+html.game-lobby-on .gl-rail--r{right:max(12px,calc(50% - 378px))}
+html.game-lobby-on .gl-deck{left:50%;right:auto;width:min(100%,540px);margin-left:calc(min(100%,540px) / -2)}
+html.game-lobby-on #sidebar{right:max(12px,calc(50% - 378px))}
+}
+@media(orientation:landscape) and (max-height:500px){
+html.game-lobby-on .gl-stage{background:linear-gradient(#0b0714a6,#0b0714e0),url(/poker/assets/themes/neon-vegas/room.webp) center/cover}
+html.game-lobby-on .gl-wait{left:53%;bottom:30cqh}
+html.game-lobby-on .topbar{width:100%;max-width:none;min-height:50px;padding-top:4px;padding-bottom:2px}
+html.game-lobby-on .gl-stage{width:100%;max-width:none}
+html.game-lobby-on .gl-scene{left:0;right:auto;width:52%;height:100%;container-type:size;--line:56cqh;--dh:min(52cqh,88cqw);overflow:hidden}
+html.game-lobby-on .gl-rail{top:calc(54px + env(safe-area-inset-top,0px));gap:4px}
+html.game-lobby-on .gl-rail--r{left:calc(52% - 68px);right:auto}
+html.game-lobby-on .gl-pic{width:42px;height:42px;border-radius:13px;border-width:2px}
+html.game-lobby-on .gl-rail-btn{width:56px;font-size:11px}
+html.game-lobby-on .gl-txt{margin-top:2px}
+html.game-lobby-on .gl-time{top:27px;font-size:10px;line-height:15px}
+html.game-lobby-on .gl-amt{top:27px;font-size:9.5px;line-height:14px}
+html.game-lobby-on .gl-deck{left:53%;right:0;bottom:0;top:auto;padding:0 calc(12px + env(safe-area-inset-right,0px)) max(10px,env(safe-area-inset-bottom,0px)) 8px;gap:6px}
+html.game-lobby-on .gl-mode{height:58px;font-size:13px}
+html.game-lobby-on .gl-stake{min-height:40px;gap:8px}
+html.game-lobby-on .gl-step{min-width:44px;min-height:40px}
+html.game-lobby-on .gl-stake-info strong{font-size:20px}
+html.game-lobby-on .gl-play{min-height:56px;border-radius:20px}
+html.game-lobby-on .gl-play.is-word .gl-big{font-size:32px}
+html.game-lobby-on .gl-messages{left:auto;right:12px;transform:none;top:54px;width:45%}
+}
+@media(prefers-reduced-motion:reduce){
+html.game-lobby-on *,html.game-lobby-on *::after{animation:none!important;transition:none!important}
+}
+@keyframes gl-breathe{50%{transform:translateX(-50%) scaleY(1.008)}}
+@keyframes gl-shine{0%,55%{transform:translateX(0) skewX(-20deg)}85%,100%{transform:translateX(760%) skewX(-20deg)}}
+@keyframes gl-pop{50%{transform:scale(1.16)}}
+@keyframes gl-up{from{transform:translate(-50%,30%);opacity:0}to{transform:translate(-50%,0);opacity:1}}

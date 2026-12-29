@@ -25,6 +25,7 @@ on:
           - poker_table_3d
           - poker_referrals
           - poker_rescue
+          - poker_game_lobby
       enabled:
         description: Desired boolean value ('true' or 'false')
         required: true
