@@ -5,7 +5,7 @@ Locally bundled Stage-only Capacitor PoC for #1139. Source: existing `poker/inde
 ## Optional 3D view for online tables
 
 The app starts in 2D. Signed-in players can choose 3D at a supported online table
-(up to six seats) when the WebView supports WebGL 2 and gzip decompression and
+(up to six seats) when the WebView supports WebGL 2 and `deflate-raw` decompression and
 the Android switch is enabled. Guests and Poker Offline keep their 2D tables.
 The same game connection owns both views. Switching views must never join a table,
 change seats or send a game action.
