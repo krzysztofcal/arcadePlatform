@@ -1803,6 +1803,20 @@
     });
   }
 
+  // Supabase answers with {error} instead of rejecting: a wrong password must never look like a success.
+  function requireAuthSuccess(res){
+    if (res && res.error) throw res.error;
+    return res;
+  }
+
+  function authErrorText(err, key, fallback){
+    var code = err && err.code;
+    if (code === 'invalid_credentials') return t('invalidCredentials', 'Wrong email or password.');
+    if (code === 'email_not_confirmed') return t('verifyEmail', 'Check your inbox to confirm your email.');
+    if (err && err.status === 429) return t('authTooManyAttempts', 'Too many attempts. Wait a moment and try again.');
+    return err && err.message ? String(err.message) : t(key, fallback);
+  }
+
   function handleSignIn(e){
     e.preventDefault();
     if (authBusy) return;
@@ -1826,8 +1840,8 @@
 
     setStatus(t('signingIn', 'Signing in...'), 'info');
     setOAuthButtonsBusy(true);
-    Promise.resolve().then(function(){ return auth.signIn(email, password); }).then(function(res){
-      window.PokerEvents?.(res && res.data && res.data.session && !res.error ? 'poker_sign_in_ok' : 'poker_sign_in_failed');
+    Promise.resolve().then(function(){ return auth.signIn(email, password); }).then(requireAuthSuccess).then(function(res){
+      window.PokerEvents?.(res && res.data && res.data.session ? 'poker_sign_in_ok' : 'poker_sign_in_failed');
       var user = res && res.data && res.data.user ? res.data.user : null;
       if (user){
         setStatus(t('signedInSuccessfully', 'Signed in successfully.'), 'success', 'auth');
@@ -1837,8 +1851,7 @@
       }
     }).catch(function(err){
       window.PokerEvents?.('poker_sign_in_failed');
-      var msg = err && err.message ? String(err.message) : t('signInError', 'Could not sign in. Please try again.');
-      setStatus(msg, 'error');
+      setStatus(authErrorText(err, 'signInError', 'Could not sign in. Please try again.'), 'error');
     }).finally(function(){ setOAuthButtonsBusy(false); });
   }
 
@@ -1876,7 +1889,7 @@
 
     setStatus(t('creatingAccount', 'Creating your account...'), 'info');
     setOAuthButtonsBusy(true);
-    Promise.resolve().then(function(){ return auth.signUp(email, password); }).then(function(res){
+    Promise.resolve().then(function(){ return auth.signUp(email, password); }).then(requireAuthSuccess).then(function(res){
       var user = res && res.data && res.data.user ? res.data.user : null;
       var session = res && res.data && res.data.session ? res.data.session : null;
       var needsVerify = !!(user && !session);
@@ -1889,8 +1902,7 @@
       loadChips();
       refreshWelcomeBonus(user || currentUser);
     }).catch(function(err){
-      var msg = err && err.message ? String(err.message) : t('signUpError', 'Could not sign up. Please try again.');
-      setStatus(msg, 'error');
+      setStatus(authErrorText(err, 'signUpError', 'Could not sign up. Please try again.'), 'error');
     }).finally(function(){ setOAuthButtonsBusy(false); });
   }
 
@@ -1906,7 +1918,7 @@
     if (!validEmail(email)){ setStatus(t('invalidEmail', 'Enter a valid email address.'), 'error'); return; }
     if (!auth || typeof auth.requestPasswordReset !== 'function'){ setStatus(t('authenticationNotReady', 'Authentication is not ready. Refresh and try again.'), 'error'); return; }
     setStatus(t('sendResetLink', 'Send reset link') + '...', 'info');
-    auth.requestPasswordReset(email).then(function(){ setStatus(t('resetLinkSent', 'Check your inbox for the password reset link.'), 'success'); }).catch(function(err){ setStatus(err && err.message ? String(err.message) : t('signInError', 'Could not sign in. Please try again.'), 'error'); });
+    auth.requestPasswordReset(email).then(requireAuthSuccess).then(function(){ setStatus(t('resetLinkSent', 'Check your inbox for the password reset link.'), 'success'); }).catch(function(err){ setStatus(authErrorText(err, 'signInError', 'Could not sign in. Please try again.'), 'error'); });
   }
 
   function handlePasswordRecovery(e){
@@ -1915,7 +1927,7 @@
     var confirmation = nodes.recoveryPasswordConfirm ? nodes.recoveryPasswordConfirm.value : '';
     if (password.length < 8){ setStatus(t('passwordTooShort', 'Password must contain at least 8 characters.'), 'error'); return; }
     if (password !== confirmation){ setStatus(t('passwordsDoNotMatch', 'Passwords do not match.'), 'error'); return; }
-    auth.updatePassword(password).then(function(){
+    auth.updatePassword(password).then(requireAuthSuccess).then(function(){
       return auth.getCurrentUser();
     }).then(function(user){
       if (!user) throw new Error('not_authenticated');
@@ -1925,7 +1937,7 @@
       passwordRecoveryActive = false;
       openAccountPanel(user);
       setStatus(t('passwordUpdated', 'Password updated. You can continue to your profile.'), 'success');
-    }).catch(function(err){ setStatus(err && err.message ? String(err.message) : t('signInError', 'Could not sign in. Please try again.'), 'error'); });
+    }).catch(function(err){ setStatus(authErrorText(err, 'signInError', 'Could not sign in. Please try again.'), 'error'); });
   }
 
   function showPasswordRecovery(){

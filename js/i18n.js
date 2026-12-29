@@ -450,6 +450,8 @@ homeBonusLoadError: { en: 'Could not load available bonuses.', pl: 'Nie udało s
     facebookUnavailable: { en: 'Facebook sign-in is unavailable right now. Use email or try again later.', pl: 'Logowanie przez Facebooka jest teraz niedostępne. Użyj e-maila lub spróbuj później.' },
     facebookFailed: { en: 'Could not sign in with Facebook. Please try again or use another sign-in method.', pl: 'Nie udało się zalogować przez Facebooka. Spróbuj ponownie lub użyj innej metody logowania.' },
     signInError: { en: 'Could not sign in. Please try again.', pl: 'Nie udało się zalogować. Spróbuj ponownie.' },
+    invalidCredentials: { en: 'Wrong email or password.', pl: 'Nieprawidłowy e-mail lub hasło.' },
+    authTooManyAttempts: { en: 'Too many attempts. Wait a moment and try again.', pl: 'Za dużo prób. Poczekaj chwilę i spróbuj ponownie.' },
     creatingAccount: { en: 'Creating your account...', pl: 'Tworzenie konta...' },
     verifyEmail: { en: 'Check your inbox to confirm your email.', pl: 'Sprawdź skrzynkę, aby potwierdzić e-mail.' },
     confirmationEmailSentTitle: { en: 'Confirmation email sent', pl: 'E-mail potwierdzający został wysłany' },
