@@ -29,6 +29,7 @@ join public.poker_seats s on s.table_id = t.id
 where t.status = 'OPEN'
   and s.user_id = $1
   and s.status = 'ACTIVE'
+  and t.lifecycle_kind <> 'TOURNAMENT'
   and coalesce(t.is_single_player, false) = false
   and not exists(select 1 from public.poker_state ps where ps.table_id = t.id and ps.state -> 'inactivityEjectionByUserId' ? $1::uuid::text);
     `,
@@ -112,6 +113,10 @@ async function readTableAccess(tx, { userId, tableId, progression }) {
   }
   if (table.is_single_player === true && table.has_human_participant === true) {
     return { tableId, buyIn: normalizedBuyIn, allowed: false, rejoin: false, reason: 'single_player_participation_ended' };
+  }
+  // Tournament buy_in is a starting stack. Only an existing seat can play.
+  if (table.lifecycle_kind === "TOURNAMENT") {
+    return { tableId, buyIn: normalizedBuyIn, allowed: false, viewAllowed: true, rejoin: false, reason: "tournament_spectator" };
   }
   if (progression.pokerAccess?.effectiveClass !== "NORMAL" && progression.pokerAccess?.effectiveClass !== "SLOW") {
     if (progression.pokerAccess?.effectiveClass !== "RESTRICTED") {

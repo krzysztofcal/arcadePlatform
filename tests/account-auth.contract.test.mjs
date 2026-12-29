@@ -78,28 +78,37 @@ test("type=recovery URL without a PASSWORD_RECOVERY event does not lock the acco
   assert.equal((await window.SupabaseAuth.getCurrentUser())?.id, user.id);
 });
 
-async function googleHarness({ enabled = true, hash = '', providerEnabled = true, redirectUrl, protocol = 'https:', clientMode = 'ready', sessionPromise } = {}) {
+async function googleHarness({ enabled = true, hash = '', providerEnabled = true, githubEnabled = false, facebookEnabled = false, fetchOk = true, redirectUrl, protocol = 'https:', clientMode = 'ready', sessionPromise, mobilePoker } = {}) {
   const source = await read('js/auth/supabaseClient.js');
-  const calls = { oauth: [], navigation: [], history: [], logs: [] };
+  const calls = { oauth: [], navigation: [], history: [], logs: [], fetchCount: 0, mobileOAuth: [] };
   const document = { readyState: 'loading', addEventListener() {} };
   const window = {
     location: { origin: 'https://arcade.test', protocol, pathname: '/account.html', search: '?next=https://evil.test', hash,
       assign(url) { calls.navigation.push(url); } },
     history: { replaceState(_state, _title, url) { calls.history.push(url); } },
-    SUPABASE_CONFIG: { SUPABASE_URL: 'https://stage.supabase.co', SUPABASE_ANON_KEY: 'anon', AUTH_GOOGLE_ENABLED: enabled },
+    SUPABASE_CONFIG: { SUPABASE_URL: 'https://stage.supabase.co', SUPABASE_ANON_KEY: 'anon', AUTH_GOOGLE_ENABLED: enabled, AUTH_FACEBOOK_AUTH0_ENABLED: facebookEnabled },
     KLog: { log(label, payload) { calls.logs.push({ label, payload }); } },
     supabase: { createClient: () => ({ auth: {
       getSession: () => sessionPromise || Promise.resolve({ data: { session: { user: { id: 'private-user', email: 'private@example.com' }, expires_at: 123 } } }),
       signInWithPassword: async () => ({ data: { session: { user: { id: 'password-user' } } }, error: null }),
       signOut: async () => ({ error: null }),
-      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { url: redirectUrl || 'https://stage.supabase.co/auth/v1/authorize?provider=google' } }; },
+      signInWithOAuth: async (options) => { calls.oauth.push(options); return { data: { flowId: 'flow-1', url: redirectUrl || `https://stage.supabase.co/auth/v1/authorize?provider=${options.provider}&redirect_to=${encodeURIComponent(options.options.redirectTo)}` + (options.options.queryParams ? '&' + new URLSearchParams({ scopes: options.options.scopes, ...options.options.queryParams }) : '') } }; },
     } }) },
   };
+  if (mobilePoker) {
+    window.MobilePoker = {
+      openOAuth: async (url) => { calls.mobileOAuth.push(url); },
+      ...mobilePoker,
+    };
+  }
   if (clientMode === 'missing') delete window.supabase;
   if (clientMode === 'throws') window.supabase.createClient = () => { throw new Error('SDK failed'); };
   if (clientMode === 'broken') window.supabase.createClient = () => ({ auth: {} });
   if (clientMode === 'session-throws') window.supabase.createClient = () => ({ auth: { getSession() { throw new Error('private SDK error'); } } });
-  const fetch = async () => ({ ok: true, json: async () => ({ external: { google: providerEnabled } }) });
+  const fetch = async () => {
+    calls.fetchCount += 1;
+    return { ok: fetchOk, json: async () => ({ external: { google: providerEnabled, github: githubEnabled, facebook: !facebookEnabled } }) };
+  };
   vm.runInNewContext(source, { window, document, Promise, URL, URLSearchParams, fetch, console });
   document.readyState = 'complete';
   return { auth: window.SupabaseAuth, calls, window, document };
@@ -130,12 +139,147 @@ test('Unconfigured Google and unsafe authorize URL fail closed without navigatio
   }
 });
 
+test('GitHub login caches settings and rejects github_unavailable when disabled', async () => {
+  const { auth, calls } = await googleHarness({ enabled: false, githubEnabled: false });
+  assert.equal(await auth.isGithubEnabled(), false);
+  assert.equal(await auth.isGithubEnabled(), false);
+  assert.equal(calls.fetchCount, 1);
+  await assert.rejects(auth.signInWithGithub(), /github_unavailable/);
+  assert.equal(calls.oauth.length, 0);
+  assert.equal(calls.navigation.length, 0);
+});
+
+test('GitHub redirects only to fixed same-origin account page and stays off in every APK', async () => {
+  const { auth, calls } = await googleHarness({ enabled: false, githubEnabled: true });
+  assert.equal(await auth.isGithubEnabled(), true);
+  await auth.signInWithGithub();
+  assert.equal(calls.fetchCount, 1);
+  assert.equal(calls.oauth[0].provider, 'github');
+  assert.equal(calls.oauth[0].options.redirectTo, 'https://arcade.test/account.html');
+  assert.equal(calls.oauth[0].options.scopes, 'read:user user:email');
+  assert.equal(calls.oauth[0].options.skipBrowserRedirect, true);
+  assert.equal(calls.navigation.length, 1);
+
+  // WWW only (#1651): the APK never shows the button nor starts a request, with or without the Auth Tab.
+  const redirectTo = 'https://play.kcswh.pl/app/auth/callback';
+  for (const mobilePoker of [{ nativeGoogle: true, redirectTo }, { redirectTo, async openAuthTab() { throw new Error('must not open'); } }]) {
+    const apk = await googleHarness({ enabled: false, githubEnabled: true, mobilePoker });
+    assert.equal(await apk.auth.isGithubEnabled(), false);
+    await assert.rejects(apk.auth.signInWithGithub(), /^Error: github_unavailable$/);
+    assert.deepEqual([apk.calls.fetchCount, apk.calls.oauth.length, apk.calls.mobileOAuth.length, apk.calls.navigation.length], [0, 0, 0, 0]);
+  }
+});
+
+test('Tampered GitHub authorize URL and settings errors fail closed without navigation', async () => {
+  for (const [config, pattern] of [
+    [{ githubEnabled: true, redirectUrl: `https://evil.test/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/other?provider=github&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/authorize?provider=github&provider=google&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}` }, /github_failed/],
+    [{ githubEnabled: true, protocol: 'file:' }, /github_unavailable/],
+    [{ githubEnabled: true, fetchOk: false }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: 'https://stage.supabase.co/auth/v1/authorize?provider=github' }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://evil.test/account.html')}` }, /github_failed/],
+    [{ githubEnabled: true, redirectUrl: `https://stage.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://arcade.test/account.html')}&redirect_to=x` }, /github_failed/],
+  ]) {
+    const { auth, calls } = await googleHarness(config);
+    await assert.rejects(auth.signInWithGithub(), pattern);
+    assert.equal(calls.navigation.length, 0);
+    assert.equal(calls.mobileOAuth.length, 0);
+  }
+});
+
+const signedOut = Promise.resolve({ data: { session: null } });
+
+test('Facebook uses only the configured Auth0 connection, independent of the legacy Facebook setting', async () => {
+  const hidden = await googleHarness({ sessionPromise: signedOut });
+  assert.equal(await hidden.auth.isFacebookEnabled(), false);
+  await assert.rejects(hidden.auth.signInWithFacebook(), /facebook_unavailable/);
+  assert.equal(hidden.calls.oauth.length, 0);
+  const { auth, calls } = await googleHarness({ facebookEnabled: true, sessionPromise: signedOut });
+  assert.equal(await auth.isFacebookEnabled(), true);
+  await auth.signInWithFacebook();
+  assert.equal(calls.oauth[0].provider, 'custom:auth0-facebook');
+  assert.equal(calls.oauth[0].options.scopes, 'openid');
+  assert.equal(calls.oauth[0].options.queryParams.connection, 'facebook');
+  assert.equal(calls.oauth[0].options.skipBrowserRedirect, true);
+  assert.equal(calls.oauth[0].options.redirectTo, 'https://arcade.test/account.html');
+  assert.equal(calls.navigation.length, 1);
+  assert.equal(calls.fetchCount, 0);
+  const active = await googleHarness({ facebookEnabled: true });
+  await assert.rejects(active.auth.signInWithFacebook(), /facebook_unavailable/);
+  assert.equal(active.calls.oauth.length, 0, 'photo confirmation cannot replace the signed-in account');
+});
+
+test('Reject mixed Facebook authorization requests without a redirect or legacy retry', async () => {
+  const target = 'https://stage.supabase.co/auth/v1/authorize?provider=custom%3Aauth0-facebook&scopes=openid&connection=facebook&redirect_to=https%3A%2F%2Farcade.test%2Faccount.html';
+  for (const redirectUrl of [
+    target.replace('stage.supabase.co', 'evil.test'), target.replace('authorize', 'other'),
+    target.replace('custom%3Aauth0-facebook', 'facebook'), target + '&provider=google',
+    target.replace('connection=facebook', 'connection=other'), target + '&connection=other',
+    target.replace('scopes=openid', 'scopes=email'), target + '&scopes=openid',
+    target.replace('arcade.test', 'evil.test'), target + '&redirect_to=x',
+  ]) {
+    const { auth, calls } = await googleHarness({ facebookEnabled: true, sessionPromise: signedOut, redirectUrl });
+    await assert.rejects(auth.signInWithFacebook(), /facebook_failed/);
+    assert.deepEqual([calls.oauth.length, calls.navigation.length, calls.mobileOAuth.length], [1, 0, 0]);
+  }
+});
+
+test('Only the native bridge enables Facebook in the APK, even with an older browser bridge present', async () => {
+  const mobilePoker = { redirectTo: 'https://play.kcswh.pl/app/auth/callback', openAuthTab() { assert.fail(); } };
+  const old = await googleHarness({ facebookEnabled: true, mobilePoker });
+  assert.equal(await old.auth.isFacebookEnabled(), false);
+  await assert.rejects(old.auth.signInWithFacebook(), /facebook_unavailable/);
+  const native = await googleHarness({ mobilePoker: { ...mobilePoker, async signInWithFacebook() { throw new Error('auth_cancelled'); } } });
+  assert.equal(await native.auth.isFacebookEnabled(), true);
+  await assert.rejects(native.auth.signInWithFacebook(), /auth_cancelled/);
+  assert.equal(native.calls.oauth.length + native.calls.navigation.length + native.calls.mobileOAuth.length, 0);
+});
+
+test('A failed OAuth sign-in shows its message and unlocks every provider button', async () => {
+  const source = await read('js/account-page.js');
+  const block = source.slice(source.indexOf('  var OAUTH_PROVIDERS = {'), source.indexOf('  function handleSignIn(e){'));
+  const run = async (provider, failure, mobile) => {
+    const button = () => ({ disabled: false, setAttribute() {}, removeAttribute() {} });
+    const nodes = { googleSignIn: button(), githubSignIn: button(), facebookSignIn: button() };
+    const fail = () => Promise.reject(failure);
+    const statuses = [];
+    const context = { nodes, auth: { signInWithGoogle: fail, signInWithGithub: fail, signInWithFacebook: fail }, window: { MobilePoker: mobile },
+      deletionReceivedOwnerId: null, t: (key) => key, setStatus: (message, tone) => statuses.push([message, tone]) };
+    vm.runInNewContext(`${block}\nthis.start = handleOAuthSignIn;`, context);
+    context.start(provider);
+    assert.ok(Object.values(nodes).every((node) => node.disabled));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(Object.values(nodes).every((node) => !node.disabled), `${provider} buttons stay locked`);
+    return statuses.at(-1);
+  };
+  for (const provider of ['google', 'github', 'facebook']) {
+    assert.deepEqual(await run(provider, new Error(`${provider}_failed`)), [`${provider}Failed`, 'error']);
+  }
+  const native = { signInWithFacebook() {} };
+  assert.deepEqual(await run('facebook', new Error('auth_cancelled'), native), ['authCallbackCancelled', 'info']);
+  assert.deepEqual(await run('facebook', new Error('FB01'), native), ['facebookAppRequired (FB01)', 'error']);
+  assert.deepEqual(await run('facebook', new Error('FB08'), native), ['facebookFailed (FB08)', 'error']);
+  assert.deepEqual(await run('facebook', new Error('FB08 private'), native), ['facebookFailed', 'error']);
+});
+
 test('OAuth callback errors are controlled and scrubbed without logging provider text', async () => {
   const { auth, calls } = await googleHarness({ hash: '#error=access_denied&error_description=secret-provider-text' });
   assert.equal(auth.getAuthCallbackError(), 'auth_cancelled');
   await auth.getCurrentUser();
   assert.equal(calls.history.at(-1), '/account.html');
   assert.doesNotMatch(JSON.stringify(calls.logs), /private-user|example.com|expires_at|secret-provider-text/);
+});
+
+test('only a successful web social return signals the matching photo owner', async () => {
+  for (const [hash, offered] of [['', false], ['#access_token=fake&type=recovery', false],
+    ['#error=access_denied', false], ['#access_token=fake&provider_token=example', true]]) {
+    const { auth } = await googleHarness({ hash });
+    await auth.getCurrentUser();
+    assert.equal(auth.returnedFromSocialLogin('private-user'), offered);
+    assert.equal(auth.returnedFromSocialLogin('other'), false);
+  }
 });
 
 test('Token callback history is cleaned after SDK consumption; recovery remains SDK-owned', async () => {

@@ -57,6 +57,7 @@ run("node", ["tests/secureStorage.test.mjs"], "secure-storage");
 run("node", ["tests/favorites-service.test.mjs"], "favorites-service");
 run("node", ["tests/poker-stakes.test.mjs"], "poker-stakes");
 run("node", ["--test", "tests/poker-offline.test.mjs"], "poker-offline");
+run("node", ["--test", "tests/poker-offline-i18n.behavior.test.mjs"], "poker-offline-i18n-behavior");
 run("node", ["tests/poker-bots.unit.test.mjs"], "poker-bots-unit");
 run("node", ["--test", "shared/poker-domain/demand-refill.behavior.test.mjs"], "poker-demand-refill");
 run("node", ["tests/poker-bot-cashout.userId-is-bot.unit.test.mjs"], "poker-bot-cashout-userid-is-bot-unit");
@@ -104,6 +105,13 @@ run("node", ["tests/poker-hole-cards.rls.test.mjs"], "poker-hole-cards-rls");
 run("node", ["tests/poker-hole-cards.allow-bots.contract.test.mjs"], "poker-hole-cards-allow-bots-contract");
 run("node", ["tests/poker-rls.read.test.mjs"], "poker-rls-read");
 run("node", ["tests/poker-reducer.test.mjs"], "poker-reducer");
+run("node", ["tests/poker-sitout-policy.test.mjs"], "poker-sitout-policy");
+run("node", ["tests/poker-timeout-default-action.test.mjs"], "poker-timeout-default-action");
+run("node", ["tests/poker-timeout-missed-turns.test.mjs"], "poker-timeout-missed-turns");
+run("node", ["tests/poker-timeout-no-side-effects.test.mjs"], "poker-timeout-no-side-effects");
+run("node", ["tests/poker-timeout-payout-streets.test.mjs"], "poker-timeout-payout-streets");
+run("node", ["tests/poker-timeout-river-payout.test.mjs"], "poker-timeout-river-payout");
+run("node", ["tests/poker-timeout-private-fields.test.mjs"], "poker-timeout-private-fields");
 run("node", ["tests/poker-reducer.left-player.applyAction.invalid-player.unit.test.mjs"], "poker-reducer-left-player-invalid-player-unit");
 run("node", ["tests/poker-handSeats-routing.behavior.test.mjs"], "poker-handseats-routing-behavior");
 run("node", ["tests/poker-handSeats.left-player.excluded.behavior.test.mjs"], "poker-handseats-left-player-excluded-behavior");
@@ -123,8 +131,14 @@ run("node", ["tests/poker-dead-money-settlement.behavior.test.mjs"], "poker-dead
 
 run("node", ["tests/poker-ui.behavior.test.mjs"], "poker-ui-behavior");
 run("node", ["tests/poker-settlement-presentation.unit.test.mjs"], "poker-settlement-presentation-unit");
+run("node", ["--test", "tests/poker-3d-live-feed.test.mjs"], "poker-3d-live-feed");
+run("node", ["--test", "tests/poker-3d-live-table.test.mjs"], "poker-3d-live-table");
+run("node", ["--test", "tests/poker-3d-view-page.test.mjs"], "poker-3d-view-page");
+run("node", ["--test", "tests/poker-table3d-endpoint.behavior.test.mjs"], "poker-table3d-endpoint-behavior");
 run("node", ["tests/poker-v2-live.behavior.test.mjs"], "poker-v2-live-behavior");
+run("node", ["tests/poker-v2-i18n.behavior.test.mjs"], "poker-v2-i18n-behavior");
 run("node", ["tests/poker-table-photo.test.mjs"], "poker-table-photo");
+run("node", ["--test", "tests/feature-switches.test.mjs"], "feature-switches");
 run("node", ["ws-server/poker/persistence/inactive-cleanup-adapter.behavior.test.mjs"], "ws-inactive-cleanup-adapter-behavior");
 run("node", ["ws-server/poker/persistence/deferred-leave-finalization-adapter.behavior.test.mjs"], "ws-deferred-leave-finalization-adapter-behavior");
 run("node", ["ws-server/poker/persistence/persisted-state-writer.behavior.test.mjs"], "ws-persisted-state-writer-behavior");
@@ -171,8 +185,9 @@ run("node", ["tests/poker-referrals.behavior.test.mjs"], "poker-referrals-behavi
 run("node", ["tests/poker-missions.behavior.test.mjs"], "poker-missions-behavior");
 run("node", ["tests/poker-achievements.behavior.test.mjs"], "poker-achievements-behavior");
 run("node", ["tests/poker-tournament-domain.behavior.test.mjs"], "poker-tournament-domain-behavior");
-run("node", ["tests/poker-tournaments.behavior.test.mjs"], "poker-tournaments-behavior");
+run("node", ["scripts/test-poker-tournaments.mjs"], "poker-tournaments-behavior");
 run("node", ["tests/poker-tournaments-runtime.behavior.test.mjs"], "poker-tournaments-runtime-behavior");
+run("node", ["tests/poker-sitgo-client.behavior.test.mjs"], "poker-sitgo-client");
 run("node", ["tests/poker-tournaments-endpoint.behavior.test.mjs"], "poker-tournaments-endpoint-behavior");
 run("node", ["tests/legal-shared-script-pin.guard.test.mjs"], "legal-shared-script-pin-guard");
 run("node", ["tests/user-ui-state.behavior.test.mjs"], "user-ui-state-behavior");
@@ -208,7 +223,5 @@ if (has("CLI")) {
 }
 
 if (has("PLAYWRIGHT")) {
-  // your project already has prepare/run helpers
-  run("node", ["scripts/prepare-playwright.js"], "pw:prepare");
-  run("node", ["scripts/run-e2e.js"], "pw:e2e");
+  run("node", ["scripts/run-e2e.js", "--prepare"], "pw:e2e");
 }

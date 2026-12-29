@@ -39,6 +39,7 @@ test("authenticated badge and public profile use the same canonical XP total", a
   const publicHandler = createProfilePublicHandler({
     verifySupabaseJwt: async()=>({valid:true,userId:USER_ID}),
     env: { PUBLIC_PROFILES_ENABLED: "1" },
+    publicProfilesSwitch: async () => true,
     findPublicProfile: async () => profile(),
     allowPublicRead: async () => true,
   });

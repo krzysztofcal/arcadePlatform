@@ -1,4 +1,4 @@
-import { computeSharedLegalActions, dealHoleCards, deriveBigBlind, deriveDeck, toCardCodes } from "./poker-primitives.mjs";
+import { computeSharedLegalActions, dealHoleCards, deriveBigBlind, deriveDeck, hasBlindOption, toCardCodes } from "./poker-primitives.mjs";
 import { materializeShowdownAndPayout } from "./settlement/poker-materialize-showdown.mjs";
 import { awardPotsAtShowdown } from "./settlement/poker-payout.mjs";
 import { computeShowdown } from "./settlement/poker-showdown.mjs";
@@ -252,7 +252,7 @@ function isBettingClosed(state) {
     return false;
   }
   if (Number(state.currentBet ?? 0) > 0) {
-    return true;
+    return !active.some(({ userId }) => hasBlindOption(state, userId));
   }
   return active.every((seat) => state.actedThisRoundByUserId?.[seat.userId] === true);
 }
@@ -374,6 +374,50 @@ function advanceClosedStreets(state, nowIso) {
   return { advanced, settled: false, state };
 }
 
+// Both a real first decision and a forced board need the original blind payments.
+// The dealer may still have the clock on an older all-in hand.
+export function hasValidHeadsUpBlinds(state, smallBlind = null) {
+  if (state?.phase !== "PREFLOP" || !Array.isArray(state.handSeats) || state.handSeats.length !== 2
+    || typeof state.handId !== "string" || !state.handId.trim() || state.handSettlement || state.showdown
+    || state.communityDealt !== 0 || !Array.isArray(state.community) || state.community.length
+    || (state.sidePots != null && (!Array.isArray(state.sidePots) || state.sidePots.length))
+    || !Number.isSafeInteger(state.potTotal) || !Number.isSafeInteger(state.currentBet)
+    || !Number.isSafeInteger(state.bigBlind) || state.bigBlind <= 0) return false;
+  const [a, b] = state.handSeats;
+  if (!a?.userId || !b?.userId || a.userId === b.userId || a.seatNo === b.seatNo) return false;
+  const { stacks, contributionsByUserId: paid } = state;
+  const dealer = state.handSeats.find(seat => seat.seatNo === state.dealerSeatNo);
+  if (!dealer || (state.turnUserId != null && state.turnUserId !== dealer.userId)
+    || Object.keys(paid ?? {}).length !== 2 || Object.keys(state.handStartStacksByUserId ?? {}).length !== 2) return false;
+  for (const { userId, seatNo } of state.handSeats) {
+    const blind = seatNo === dealer.seatNo ? smallBlind : state.bigBlind;
+    const start = state.handStartStacksByUserId?.[userId];
+    const amount = paid?.[userId];
+    if (typeof userId !== "string" || !userId.trim() || !Number.isInteger(seatNo) || seatNo < 1
+      || state.actedThisRoundByUserId?.[userId] !== false || state.foldedByUserId?.[userId] !== false
+      || state.lastBettingRoundActionByUserId?.[userId] != null
+      || state.leftTableByUserId?.[userId] || state.sitOutByUserId?.[userId] || state.pendingAutoSitOutByUserId?.[userId]
+      || !Number.isSafeInteger(stacks?.[userId]) || stacks[userId] < 0
+      || !Number.isSafeInteger(start) || start <= 0 || !Number.isSafeInteger(amount)
+      || amount + stacks[userId] !== start || amount !== state.betThisRoundByUserId?.[userId]
+      || state.toCallByUserId?.[userId] !== state.currentBet - amount
+      || (blind === null ? amount <= 0 || amount >= state.bigBlind : amount !== Math.min(blind, start))) return false;
+  }
+  return paid[a.userId] + paid[b.userId] === state.potTotal
+    && Math.max(paid[a.userId], paid[b.userId]) === state.currentBet;
+}
+
+export function needsBlindRunout(state) {
+  return state?.phase === "PREFLOP" && Array.isArray(state.handSeats) && state.handSeats.length === 2
+    && state.handSeats.some(seat => state.stacks?.[seat?.userId] === 0)
+    && hasValidHeadsUpBlinds(state) && isBettingClosed(state);
+}
+
+export function runOutBlinds(state, nowIso) {
+  if (!needsBlindRunout(state)) throw new Error("invalid_blind_runout");
+  return advanceClosedStreets(asStateCopy(state), nowIso).state;
+}
+
 export function applyAction({ pokerState, userId, action, amount, nowIso = "1970-01-01T00:00:00.000Z" }) {
   if (!pokerState || typeof pokerState !== "object" || Array.isArray(pokerState)) {
     return { ok: false, reason: "invalid_state" };
@@ -472,7 +516,9 @@ export function applyAction({ pokerState, userId, action, amount, nowIso = "1970
     };
   }
 
-  if (wasOutOfTurnFold) {
+  // A fold can leave the unacted blind alone against all-in opponents.
+  // Run out that board instead of waiting for a meaningless check.
+  if (wasOutOfTurnFold && (!hasBlindOption(nextState, pokerState.turnUserId) || !isBettingClosed(nextState))) {
     nextState.turnUserId = pokerState.turnUserId;
     return {
       ok: true,

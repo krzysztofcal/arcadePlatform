@@ -232,6 +232,11 @@ export async function executeInactiveCleanup({
       [tableId]
     );
     const tableRow = tableRows?.[0] || null;
+    // Disconnect callbacks can bypass janitor classification. Tournament stacks are not cash balances.
+    if (tableRow?.lifecycle_kind === "TOURNAMENT") {
+      return { ok: true, changed: false, closed: false, status: "tournament_runtime_owned", retryable: false };
+    }
+
     const managedContinuousTable = isManagedContinuousTable(tableRow);
     const tableCreatedAtMs = parseTimestampMs(tableRows?.[0]?.created_at);
     const tableLastActivityAtMs =

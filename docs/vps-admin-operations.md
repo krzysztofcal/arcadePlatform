@@ -18,6 +18,9 @@ This reuses the T004 release pattern (`ws-server-deploy.yml` job `deploy`, `ws-p
 
 | Operation | Effect |
 |---|---|
+| `poker-production-pause` | [Production continuous tables](#production-continuous-tables). Request graceful retirement from enabled/2 to disabled/0. |
+| `poker-production-resume-two` | [Production continuous tables](#production-continuous-tables). Request enabled/2 from disabled/0 with no open managed tables. Normal bot funding applies. |
+| `ws-production-auth0-deletion` | [Stage the WS Production Auth0 credential](#production-auth0-account-deletion) from a one-use local OWNER input. No reload or restart. |
 | `volume-workdir-prepare` | Verifies the fixed writable EXT4 `/dev/sdb` mount and Hetzner by-id identity, then creates only `/mnt/HC_Volume_107462648/copilot-work` as `copilot:copilot 0750`. Correct existing directory is a no-op; symlinks or conflicting ownership/modes block without repair. No mount/fstab/format/service/data changes. |
 | `ledger-dispatchers-status` | Read-only: user, state, timer state and pending `daemon-reload` of both ledger dispatchers |
 | `npm-cache-1240-check` | Read-only check of three fixed public npm archive blobs: owner, size, age, SHA-512, root device and process references. No move or deletion. |
@@ -117,6 +120,131 @@ The same applies to `WS Server Deploy` (job `Review WS Production release reques
 - Requests are serialized by the workflow concurrency group `vps-admin` and by `flock(1)` on
   `/run/arcade-vps-admin.lock`. The kernel releases the lock when the helper exits or dies, so there is no stale
   lock to clean up; a second request while one runs is `busy`.
+
+## Production continuous tables
+
+Use these two commands only for the normal **two-table** Production profile.
+They reuse the Admin panel's WS `set_desired_state` operation. They do not change
+stakes, bot counts, tournaments, service state or deployment holds. WS owns all
+settlement, retirement and funding. No new account or secret is required.
+
+1. After merge and separate OWNER approval, use the [trusted installation procedure](#activation-owner-each-step-a-separate-go)
+   for the catalog, sudoers and `poker-production.py` from the same reviewed main.
+   Check the installed files against that revision. Use the existing environment and key.
+   Never run bootstrap on the live host. Installation does not issue a poker request.
+2. Before pausing, record the enabled/2 profile and the open managed table IDs privately.
+   Check active seats and escrow. Before resuming, verify the prior pause, closures,
+   zero escrow, enabled tier 100 and funding readiness per [poker deployment](poker-deployment.md).
+   Stop on drift. Avoid concurrent Admin edits and deployments. WS accepts an absolute
+   target, so a simultaneous panel edit could overwrite the requested setting.
+3. Obtain separate OWNER GO per action. [Request](#request) exactly one operation from
+   current main via the App. Confirm the run summary and OWNER approval in `vps-admin`.
+   No reruns. The helper verifies the run, approval, main, deployment lock, Production
+   preflight, local WS process, profile and hold status. Human or unknown participation
+   blocks the initial request. Anyone arriving later is protected by WS retirement rules.
+4. `ADMIN_OK` confirms **profile readback only**. Wait for WS to converge.
+   For pause, verify disabled/0, zero open managed tables, each recorded table closed
+   and its escrow zero before repeating release preflight. For resume, verify enabled/2,
+   two healthy open tables at 100 CH and 1/2, normal funding, hands and balanced escrow.
+   If a hand or player remains, wait. Never force a leave or repair state directly.
+5. On refusal, failure, timeout or lost receipt, stop and inspect the profile, tables,
+   escrow and audit before any new decision. An uncertain POST can have taken effect.
+   The one-use marker in `/var/lib/arcade-admin/poker-production-<runId>` records intent
+   before POST. Never remove it to replay a request. The opposite action requires a
+   fresh approval and verified prerequisites.
+
+WS records `vps-admin-<runId>` and the catalog audit UUID
+`336b4933-0ea6-5b35-ad95-6a30654d56d9` (UUIDv5 URL namespace for this repository's
+workflow URL ending in `/actions/workflows/vps-admin-operation.yml#poker-production`).
+Use the GitHub run and VPS journal to identify the requester and approver.
+No human identity is supplied to WS. The token travels only over the verified loopback connection to WS.
+
+## Production Auth0 account deletion
+
+Only the **dedicated** Account Deletion machine-to-machine application belongs
+here. This is a separate credential for the existing WS worker. It can delete
+users across the tenant. Keep it off GitHub (including Actions secrets), Netlify,
+Stage, Android, chat, logs, screenshots and command lines. No new service,
+database migration, paid plan or account deletion is part of this operation.
+
+### Before approval
+
+1. Complete [Stage retirement and the Production checklist](facebook-auth0.md).
+   Confirm the two Supabase projects are isolated. In Auth0 check the dedicated
+   M2M app, **Client Secret (Post)** and exactly **delete:users** under Management
+   API client access. This is an OWNER check. The installer validates the format
+   of the pair offline and cannot check its grant, validity or pricing.
+2. After merge and separate GO follow [Activation](#activation-owner-each-step-a-separate-go)
+   using the trusted root-owned copy of reviewed main. Reinstall the catalog once
+   with `infra/vps/stage-vps-admin.sh`. Compare the installed helper, Python assets
+   and sudoers with the reviewed revision. No agent SSH or staging from an agent tree.
+   Check systemd 247+, distinct Production and isolated Preview service accounts,
+   and no conflicting credential, issuer, retirement or legacy M2M variables in the
+   unit and its environment files. Inspect names only. Check the WS release queue
+   and avoid concurrent maintenance. Stop on any drift.
+3. After separate GO the App requests a new `ws-production-auth0-deletion` on
+   current main. Review the exact pending run, SHA, requester and operation.
+   The numeric **run ID** binds the input to this request. Do not approve yet.
+4. Only the OWNER supplies this input in the trusted VPS root terminal used for
+   installation, with recording disabled. Run the following in that terminal.
+   Enter each value separately after its prompt. All three inputs after the run
+   ID are hidden. Use the displayed tenant domain only after confirming Stage
+   retirement. Then use the dedicated M2M Client ID and Client Secret. Clear
+   the clipboard. Stop on any unexpected prompt or echo.
+
+```bash
+(
+  set -eu
+  read -rp 'Pending VPS Admin run ID: ' run
+  /usr/bin/python3 -I -B /usr/local/libexec/arcade-vps-admin/ws-production-auth0.py deposit "$run"
+)
+```
+
+5. Expect `input_staged_only`. This creates only a per-run root-only
+   `/run/arcade-auth0-<runId>.pending` file, lost on reboot. No service reads it.
+   Approve only that pending run in `vps-admin`. The catalog rechecks the exact
+   first attempt, matching OWNER approval and current main, takes the deployment
+   lock, checks service identities, and runs the existing Production preflight
+   (DB identity and Redis PING). It records intent at
+   `/var/lib/arcade-admin/auth0-<runId>` before consuming the input.
+6. Expect `ADMIN_OK ws-production-auth0-deletion production auth0_staged restart=no reload=no`.
+   The two-line source `/etc/arcadeplatform/ws-production-auth0.credential`
+   (root:root 0600) is installed atomically before
+   `/etc/systemd/system/ws-server.service.d/70-auth0-deletion.conf` (root:root 0644).
+   The drop-in contains only the [LoadCredential](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#LoadCredential=)
+   mapping and two public tenant settings. The existing WS environment and its
+   deletion manifest stay intact. The pair is available to the WS service UID
+   and root on the next start with this configuration. Any restart, including
+   automatic recovery after a crash, can load newly staged values once the unit
+   has been reloaded. Missing source can prevent startup.
+
+### Activation and recovery
+
+- For first installation schedule a separately approved `systemd-daemon-reload`
+  only after checking for unrelated pending unit changes. Confirm the expected
+  drop-in is loaded and no further reload is pending. Release the compatible
+  current main through **WS Server Deploy** with separate approval. Do not
+  restart manually. Verify the running release, worker, project and SQL read
+  permissions per [Facebook runbook](facebook-auth0.md). Check credential file
+  presence and metadata only. Configuration success does not prove a token
+  exchange or deletion. Keep login off until the separate release checks pass.
+- On interruption, rejection or ambiguous output stop. Inspect only file
+  metadata, the non-secret drop-in and the journal for this run. Never replay a
+  run or clear its receipt. A failed operation may have installed the source
+  alone or both files. After confirming the run has ended the OWNER can discard
+  its exact leftover pending input under separate authorization. Never use a glob.
+- Before first activation, with no affected identities or requests, use a
+  separately authorized OWNER recovery to remove only the verified managed
+  drop-in, then reload through the approved operation and verify the reference
+  is gone before retiring its source. If only the source was written, verify
+  there is no reference before retiring it. Preserve all unrelated files.
+- Once in use, retain the worker and credential even if login is disabled.
+  For rotation or recovery use a fresh request and a valid pair for the same
+  M2M client, followed by a separately approved WS release. A running process
+  keeps its previous systemd credential copy until restart. A changed client
+  ID, missing half or modified drop-in requires separate reviewed recovery.
+  No copy of the old secret is retained by the helper. The WS environment
+  backup excludes this file. Plan to re-provision it from Auth0 during recovery.
 
 ## Adding an operation
 

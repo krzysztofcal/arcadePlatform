@@ -18,6 +18,14 @@ savings. Reporting batches are not limits. Do not create a second switch here.
 
 ---
 
+## Browser tests and standalone Playwright scripts
+
+All agents share one local browser queue. Keep non-browser work concurrent.
+Use `npm run test:e2e -- <focused spec>` or wrap each standalone process with
+`python3 -I scripts/playwright-job.py node <script>`. Keep the one-worker default.
+Run full coverage on GitHub-hosted runners. Never kill other jobs or override
+VPS limits. Follow [shared browser job rules](docs/playwright-jobs.md).
+
 ## 🕹️ Portal / Arcade Core
 
 ### Files
@@ -55,6 +63,7 @@ savings. Reporting batches are not limits. Do not create a second switch here.
 - `/poker/poker.js`
 - `/poker/poker-realtime.js`
 - `/poker/poker.css`
+- 3D view of the table (web only, runtime switch `poker_table_3d`): `/poker/table3d/loader.js` (page side), `/poker/table3d/src/` (scene; `build.mjs` makes `scene.js`), `netlify/functions/poker-table3d.mjs`; plan in `specs/1676-poker-3d-live/`, sources and licences in `docs/poker-3d-assets.md`
 
 ### Responsibilities
 - Table rendering
@@ -269,7 +278,7 @@ When solving a problem:
 - `scripts/www-production-release.mjs`: existing validation, exact-main/WS rechecks, locked publication and guarded discard.
 - `scripts/www-release-actions.mjs`: Candidate OWNER/App authorization and OWNER-only publication, Environment/approval/provenance checks, hook correlation, static LIVE verification.
 - `.github/workflows/www-candidate.yml`, `www-publish.yml`: two-phase release; T007 permits explicitly requested App Candidate after separate activation, never agent publication or CI/merge-triggered creation.
-- `.github/workflows/release-record.yml`, `scripts/release-manifest.mjs`: direct OWNER record or restricted approved WWW chain.
+- `.github/workflows/release-record.yml`, `scripts/release-manifest.mjs` support direct OWNER records, the approved WWW chain and [OWNER-approved App requests for WS records](docs/release-records.md#agent-requested-ws-record).
 - Configuration, activation and retained manual path: [WWW release SOP](docs/www-production-release.md).
 
 - T007 Candidate agents: follow `AGENTS.md` Agent Candidate operating rule, including queue/deduplication checks, wait, receipts and immutable-link handoff; audit/activation remains separate.
@@ -278,8 +287,29 @@ When solving a problem:
 
 Follow the mandatory application-dialog rule in `AGENTS.md` for new and modified code. Reuse the accessible `accountDeletionDialog` pattern in `account.html`, `confirmAccountDeletion()` in `js/account-page.js`, and the shared `.account-delete-dialog` styles in `css/profile-account.css`. Native Android Back handling for open HTML dialogs lives in `mobile/poker/runtime.js`. Do not rewrite historical dialogs outside the task scope.
 
+## User data requests
+
+- Requests from public authorities for user data (OWNER only): [procedure](docs/authority-data-requests.md).
+
 ## Preview operations (#1385)
 
 - Netlify flag inspection, change, restore, rebuild and readback: [Netlify Preview agent runbook](docs/netlify-preview-agent.md).
 - Stage account deletion window preparation and restore: [VPS Admin Runbook](docs/vps-admin-operations.md#stage-account-deletion-window-1385).
 - Authorization and coordinator/worker roles are defined in [AGENTS.md](AGENTS.md).
+
+## Runtime feature switches (#1324)
+
+- Cached allowlisted reader (`createFeatureSwitches`, `featureSwitches`, `createPhotoSwitch`, `tablePhotosEnabled`): `netlify/functions/_shared/feature-switches.mjs`.
+- Gated endpoints: `netlify/functions/poker-table-photo.mjs`, `netlify/functions/profile-public.mjs`, `netlify/functions/xp-leaderboard.mjs`, `netlify/functions/xp-leaderboard-me.mjs`, `netlify/functions/_shared/play-support-stage-client.mjs`.
+- Atomic CLI & workflow: `scripts/ops/feature-switch.mjs`, `.github/workflows/feature-switch.yml`.
+- Migrations: `supabase/migrations/20261217010000_runtime_switches.sql`, `supabase/migrations/20261221150000_runtime_switches_v2.sql`.
+- Runbook & OWNER setup: [docs/runtime-feature-switches.md](docs/runtime-feature-switches.md).
+- Adding a switch touches exactly these places:
+  - a new forward migration (name check + row + history) and its manifest entry,
+  - `FEATURE_SWITCH_NAMES`,
+  - the workflow `switch` options,
+  - the server gate after authentication,
+  - one test,
+  - the runbook table.
+
+  Rules: `AGENTS.md` → Runtime feature switches.

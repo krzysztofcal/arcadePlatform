@@ -1,3 +1,4 @@
+import { featureSwitches } from "./_shared/feature-switches.mjs";
 import { xpStoreUnavailableResponse } from "./_shared/store-upstash.mjs";
 import { extractBearerToken, verifySupabaseJwt, klog } from "./_shared/supabase-admin.mjs";
 import {
@@ -16,6 +17,7 @@ function createXpLeaderboardHandler(deps = {}) {
   const env = deps.env || process.env;
   const verifyJwt = deps.verifySupabaseJwt || verifySupabaseJwt;
   const enabled = deps.leaderboardEnabled || leaderboardEnabled;
+  const leaderboardSwitch = deps.leaderboardSwitch || (() => featureSwitches.isEnabled("xp_leaderboard"));
   const allowRead = deps.allowLeaderboardRead || ((event) => allowLeaderboardRead(event, {
     scope: "public",
     limit: configuredRateLimit(env.XP_LEADERBOARD_RATE_LIMIT_IP_PER_MIN),
@@ -37,6 +39,9 @@ function createXpLeaderboardHandler(deps = {}) {
       if (!enabled(env, event)) return json(404, cors, { error: "not_found" });
       const unavailable = xpStoreUnavailableResponse(cors);
       if (unavailable) return unavailable;
+      let switchOn = false;
+      try { switchOn = await leaderboardSwitch() === true; } catch { switchOn = false; }
+      if (!switchOn) return json(404, cors, { error: "not_found" });
       if (!await allowRead(event)) {
         return json(429, { ...cors, "cache-control": "no-store", "retry-after": "60" }, { error: "rate_limit_exceeded" });
       }

@@ -497,3 +497,140 @@ than retrying indefinitely.
 ### 2026-12-16 · #1576 WS review · Codex coordinator
 - Round 1, agy 1.5.32 gemini-4-hydrogen-high, text only. HTTP 429 after 8 s measured, no findings available. First pass unusable, independent Codex fallback. No worker edits.
 - Coordinator preparation/check estimated 1 min. Overlapped test runs, added delay and worker-reported time unknown. Token use and savings unknown.
+
+### 2026-12-21 · Poker #1623, #1634 · Codex coordinator
+
+- Antigravity CLI 1.6.1, gemini-4-hydrogen-high, full text diff and selected code. No tool use. Coordinator and reviewer tokens, worker-reported time, exact added delay and net savings unknown.
+- R1 took 181 s measured on the critical path with some parallel PR preparation. Useful first pass. Addressed one P1, three P2 and one P3 on synchronization, privacy, closure and test design. Checked the pre-tournament schema and corrected two overstatements. Preparation estimated at one minute. Verification and rework time unknown.
+- R2 took 59 s measured on the critical path alongside local checks. Accepted on first pass with no findings, no rework. Preparation and verification estimated under a minute.
+- R3 covers the approved direction and Spec Kit conversion. The [PR review record](https://github.com/krzysztofcal/arcadePlatform/pull/1633) carries timing, findings and disposition for the final SHA to avoid modifying the reviewed diff.
+
+### 2026-12-21 · #1635 Christmas bot characters · Claude Code coordinator
+- Attempt 1, agy 1.6.1 implementation (T001–T009), on the critical path. CLI wall time 11 min (measured). Result accepted, partial: first pass usable; all targeted tests and migration checks passed.
+- Coordinator rework (measured in diff): server character resolution aligned with the client (resolve over all seated bots, then keep participants) plus a test; seasonal seat hat suppressed on character seats (found only via coordinator screenshots). No test assertions were removed.
+- Worker tokens (CLI-reported): input 423,558, output 91,190, thinking 41,243 (included in total), total 514,748, cache read 19,471,996. Coordinator tokens unknown; coordinator preparation/verification about 35 min (estimate). Net savings unmeasured.
+
+### 2026-12-21 · #1324 runtime feature switches v2 · Claude Code coordinator
+- Attempt 1, agy 1.6.1 implementation (T001–T006), on the critical path. CLI wall time 9 min (measured). Accepted, partial: first pass usable; targeted tests (98) and actionlint passed; existing tests only gained injected `switch=true` dependencies, no assertions changed.
+- Coordinator rework (measured in diff): OWNER approval and Environment protection verified through the GitHub API before any SQL (pattern from DB Stage Apply) with tests; runbook rollout order, revision lookup and Session pooler note.
+- Worker tokens (CLI-reported): input 687,737, output 73,030, thinking 39,674 (included in total), total 760,767, cache read 9,884,079. Coordinator tokens unknown; coordinator verification about 30 min (estimate). Net savings unmeasured.
+
+### 2026-12-21 · #1645 sign in with GitHub · Claude Code coordinator
+- Attempt 1, agy 1.6.1 implementation (T002–T004), on the critical path. CLI wall time 3 min (measured). Accepted on first pass: shared browser-OAuth helper keeps the Google path's behaviour (adds a single-provider check), tests extend the existing harness without changing assertions.
+- Coordinator review only, no rework. Worker and coordinator tokens unknown (not reported by this run). Net savings unmeasured.
+
+### 2026-12-22 · #1646 sign in with Facebook, stage 1 · Claude Code coordinator
+- Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time about 2 min (measured). Accepted, partial: the WWW part was usable on first pass.
+- Coordinator rework: dropped the APK change (the coordinator's own task text asked for the plain browser tab, which #1651 showed does not return to the Google Play build), added the APK guard and its test, fixed Polish inflection. Worker and coordinator tokens unknown here. Net savings unmeasured.
+
+### 2026-12-22 · #1646 Facebook photo as avatar, stage 2 · Claude Code coordinator
+- Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time 893 s (measured). Accepted with rework: server, switch and texts were usable on first pass.
+- Coordinator rework: a failed import closed the offer dialog without a message and reopened it, the app could offer Facebook, a withdrawn Facebook photo hid the Google offer. agy's tests did not cover these. Codex review found an account-switch race and one app-only text.
+- Worker tokens reported by the CLI: 584063 total excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-23 · Polish poker table texts · Claude Code coordinator
+- Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time 523 s (measured). Accepted with small rework; the text-comparison trap was handled correctly on first pass.
+- Coordinator rework: removed an unrelated offline engine refresh produced by the offline build, reworded 15 Polish texts. Worker tokens reported by the CLI: 566759 excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-23 · Polish offline poker · Claude Code coordinator
+- Attempt 1, agy 1.6.2 implementation, on the critical path. CLI wall time 589 s (measured). Accepted on first pass; the coordinator verified the refreshed engine with a hand simulation.
+- Worker tokens reported by the CLI: 540305 excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-24 · #1646 Auth0 deletion and notices · Codex coordinator
+
+Independent review only. The [PR review record](https://github.com/krzysztofcal/arcadePlatform/pulls?q=is%3Apr+head%3Afeat%2F1646-auth0-deletion-privacy)
+holds the per-attempt timings, outcomes and overhead outside the reviewed diff
+so recording the verdict does not change the reviewed commit.
+
+### 2026-12-24 · #1646 WS Production Auth0 credential · Codex coordinator
+
+Independent review only. The [PR #1678 record](https://github.com/krzysztofcal/arcadePlatform/pull/1678)
+holds per-round measurements, findings, dispositions, token usage and overhead
+outside the reviewed diff to preserve the final commit identity.
+
+### 2026-12-26 · Tournament and archive egress · Codex coordinator
+
+Independent review only. The PR for `perf/tournament-ledger-egress` records
+each attempt, elapsed time, acceptance, overhead and usage outside the diff
+so the recorded verdict refers to the reviewed commit.
+
+### 2026-12-26 · Local Playwright safeguards · Codex coordinator
+
+Independent review only. The PR for `fix/local-playwright-guard` records
+the reviewed commits, findings, dispositions, elapsed time, acceptance,
+rework, overhead and usage outside the diff to keep the reviewed SHA stable.
+
+### 2026-12-26 · Poker reconnect · Codex coordinator
+
+Independent review only. The PR for `fix/poker-reconnect` records each attempt,
+elapsed time, acceptance, overhead and usage outside the diff so that the verdict
+applies to the exact reviewed commit.
+
+### 2026-12-26 · 3D poker prototype, turn clock and reactions · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of the HUD and pure logic part, in parallel with the coordinator's gestures. CLI wall time 413 s (measured). Accepted on first pass; two CSS values were adjusted by the coordinator after pictures in the real scene (panel height, place of the own bubble).
+- Worker tokens reported by the CLI: 256692 excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-26 · 3D poker prototype, gift shop · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of the gift panel, badges, pretend purse and bot gift logic, in parallel with the coordinator's 3D models and giving movement. CLI wall time 280 s (measured). Accepted on first pass after a full diff review, `social.check.mjs`, `table.check.mjs`, a stress run with random gifts and pictures in the real scene.
+- Worker tokens reported by the CLI: 280360 input, 105996 output. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-26 · 3D poker prototype, players joining and leaving · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of the visit rules, table events, name plates and chat for empty chairs, in parallel with the coordinator's walking, chairs and camera. CLI wall time 416 s (measured). Accepted on first pass after a full diff review, the three check scripts, and games played by themselves in the real scene.
+- Coordinator change: visits lengthened from 5–12 to 8–20 hands, with the bounds in `visits.check.mjs` changed to match. Worker tokens reported by the CLI: 417540 input, 169963 output. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-26 · 3D poker prototype, more guests than chairs · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of the guest choice and the waiting room (`foyer.js`) with a 6,000-hand check, in parallel with the coordinator's loading and freeing of models. CLI wall time 244 s (measured). Accepted on first pass after a full diff review, the four check scripts and a game played by itself in the real scene with very short visits. A first launch was stopped after about two minutes because the coordinator had started it from an old commit.
+- Coordinator change: a retry at every new hand after a lost connection. Worker tokens reported by the CLI: 108359 input, 43250 output. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-27 · 3D poker prototype, comforts of the live table · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of moves chosen ahead, the hand label, table menu, history, settings and the automatic next hand, in parallel with the coordinator's camera, legs and cloth. CLI wall time 721 s (measured). Accepted on first pass after a full diff review, the five check scripts and games in the real scene at portrait and landscape size.
+- One existing assertion was changed and reported by the worker: the list of table methods in `table.check.mjs` now contains `ahead`. The coordinator moved the name plates below the pot in portrait. Worker tokens reported by the CLI: 303931 input, 110281 output. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-27 · 3D poker prototype, reveal, hand hint, big wins and out of chips · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of the cards in the name plates, the five-card hint, win detection and overlay, buying in or watching, and the colour picker, in parallel with the coordinator's table colours, golden edges, sparks and plate layout. CLI wall time 731 s (measured). Accepted on first pass after a full diff review, the five check scripts, pictures in the real scene at portrait and landscape size and a game played by itself with many all ins.
+- One existing assertion on the default settings was extended with the four new fields and reported by the worker. Coordinator changes: the win overlay starts with the award instead of after it, and the message line leaves the shared cards free in landscape at the reveal. Worker tokens reported by the CLI: 356298 input, 114353 output. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-27 · 3D poker prototype, reaction history, quick gift and leaving · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of the reaction history, the gift picker at a plate, `table.quit()`, the session summary and the hidden developer choice, in parallel with the coordinator's halls, random look and farewell. CLI wall time 668 s (measured). Accepted after a full diff review, the five check scripts, pictures in the real scene and a game played by itself that was left in the middle of the bots' moves (no event afterwards).
+- Changed assertions reported by the worker: list of table methods, `theme` in the settings (removed by the task). Coordinator changes: leaving before the first hand returns the 500 chips (the worker's own new assertion expected 0), and the summary stands beside the scene in landscape. Worker tokens reported by the CLI: 387147 input, 130410 output. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-27 · 3D poker, live table views to movements (#1676, stage 2) · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of `poker/table3d/src/live-feed.mjs` and its 2,000-hand test. CLI wall time 757 s (measured). Accepted after a full diff review, a rerun of the test, and three deliberate faults that the test caught. The first review by Antigravity had no findings, but it does not count as independent, because Antigravity wrote the code. The independent review by Codex found three P2 and two P3 (a move lost with a missing view at a new street, malformed numbers, a shared avatar object, two weak checks); all were fixed.
+- The worker reported four differences between the task and the real server and followed the server. The module has 508 lines against a target of 250. Coordinator changes: a mark on cards dealt after everybody folded, and checks of the order, the button, the viewer's cards and the revealed hands, which the first version of the test left out. Worker tokens reported by the CLI: 372167 input, 134159 output. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-27 · 3D poker, tile and page side of the live table (#1676, stage 3) · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of the read-only seam in `poker/poker-v2.js`, `poker/table3d/loader.js`, the lobby tile, the overlay and `tests/poker-3d-view-page.test.mjs`, in parallel with the coordinator's scene, movement queue and name plates. CLI wall time 895 s (measured). Accepted after a full diff review, a rerun of its tests and pictures of the real page with the real scene in portrait, landscape and desktop size.
+- Coordinator changes: the worker had moved the turn clock of the normal table to server time, which nobody asked for (now only in the 3D tool); taps did not reach the canvas; the player's cards kept their inline position; the gender of a player was missing in the seam. Worker tokens are in the wrapper report; coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-27 · 3D poker, page side of playing online with people (#1676, stage 4) · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of `social()` and `pick()` in the seam, the seat fields for badges, notes and blocks, the "Z botami / Online" switch on the tile and the tests, in parallel with the coordinator's scene side (bubbles, hint, gifts, figures of real players, leaving out of turn). CLI wall time 593 s (measured). Accepted after a full diff review and a rerun of the tests.
+- The independent review by Codex found four problems on the page side, all small and fixed by the coordinator: something already waiting was still shown after a block, a folded stake list could hide the chosen stake, a detached scene could still act on the page, and access withdrawn during the download was not noticed. Worker tokens reported by the CLI: 1883035 input, 233345 output, excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-28 · 3D poker, page side of Sit & Go (#1676, stage 5) · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of the "3D" switch on the tournament card, the download while the player waits, the series theme in the seam, tournament tables in 3D, medals at the name plates, names in the announcements and the tests, in parallel with the coordinator's scene side (busted players get up, seat numbers on the plates). CLI wall time 443 s (measured). Accepted after a full diff review, a rerun of the tests and pictures of a whole tournament.
+- Coordinator changes: a failed background download was tried again every second, the normal view had been changed by the way (place of the tools, title), needless redraws, and the buttons stood over the pot. The independent review by Codex found three problems on the page side in round 1 (two older ones about gifts of blocked players) and one small one in round 2, all fixed. Worker tokens reported by the CLI: 2305921 input, 305433 output, excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-28 · 3D poker, tile online only and a cover while the 3D table opens (#1676) · Claude Code coordinator
+- Attempt 1, agy 1.6.4 removal of the switch between bots and online on the lobby tile, the cover "Preparing the 3D table…" with its time limits, texts and tests. Accepted after a full diff review, a rerun of the tests and pictures of the tile and the cover on phone and desktop sizes.
+- Coordinator changes: a watcher or a guest who had chosen 3D before would have sat behind the cover for 25 seconds, and so would an access error; the page now tells the loader when 3D is ruled out. Shorter amounts on the narrow tile, offline files rebuilt. The independent review by Codex found three small problems in two rounds, all fixed: the limit for the own turn started only after the scene script had loaded, and a table for more than six was ruled out too late while joining, and a corrected turn clock was ignored. CLI wall time 253 s (measured). Worker tokens reported by the CLI: 2807577 input, 343038 output, excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-28 · 3D poker, release behind the runtime switch, page and server side (#1676, stage 7) · Claude Code coordinator
+- Attempt 1, agy 1.6.4 implementation of `netlify/functions/poker-table3d.mjs`, the permission in `poker/table3d/loader.js` instead of the build check, no 3D files in the Android package, the Christmas facts in the seam and the tests, in parallel with the coordinator's scene side (hats, Santa). CLI wall time 502 s (measured). Accepted after a full diff review, a rerun of the tests with installed packages (the worker had none) and the real page with the switch on and off.
+- Coordinator changes: the lobby listener had been added in four places, one of them a timer; a question for one account was shared with the next account; the Android package removed every script it had not copied instead of the 3D ones. The independent review by Codex found two small problems in round 1 (3D could open from the menu with an old answer), fixed, and two rare ones in round 2, rejected with reasons. Worker tokens reported by the CLI: 3041699 input, 413308 output, excluding cache reads. Coordinator tokens unknown. Net savings unmeasured.
+
+### 2026-12-28 · Photo choice on sign-in · Codex coordinator
+
+[PR #1688](https://github.com/krzysztofcal/arcadePlatform/pull/1688) records
+the independent reviews, including the incomplete first attempt, elapsed time,
+acceptance, rework, overhead and usage. Keeping the verdict on the PR preserves
+the exact reviewed commit.
+
+### 2026-12-28 · Poker connection diagnostics and retry · Codex coordinator
+
+Independent review only. The PR for `fix/poker-connection-retry` records each
+invocation, elapsed time, acceptance, overhead, rework and usage separately
+from the reviewed commit.
+
+### 2026-12-28 — faster opening of the 3D poker table, page side (#1676, PR #1693)
+
+- Attempt 1, agy 1.6.4 implementation of the early ("warm") scene in `poker/table3d/loader.js`, versioned addresses in the download, the cache header, `tableTheme()` and the tests, in parallel with the coordinator's scene side (`prepare()`, dealing). CLI wall time 342 s (measured), 291,870 tokens without cache reads. Accepted after a full diff review, a rerun of the tests and the real page with recorded hands.

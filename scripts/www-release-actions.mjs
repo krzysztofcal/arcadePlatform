@@ -10,6 +10,8 @@ const RUN = /^[1-9][0-9]{0,19}$/;
 const REPO = 'krzysztofcal/arcadePlatform';
 const AGENT = 'arcade-code-agent[bot]';
 const CANDIDATE_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+// Far beyond the 48-hour candidate lifetime, so no live candidate can be older than the inventory window.
+const INVENTORY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const QUEUE_READ_ATTEMPTS = 5;
 const QUEUE_READ_DELAY_MS = 4000;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -230,7 +232,8 @@ async function candidate(env) {
   const site = await api.site();
   if (site.id !== SITE.id || site.name !== SITE.name || site.published_deploy?.locked !== true) fail('site_identity_or_lock_missing');
   const before = env.GITHUB_ACTOR === AGENT
-    ? await readCandidateInventory(sha, page => apiGet(`/sites/${SITE.id}/deploys?production=true&branch=main&per_page=100&page=${page}`, env))
+    ? await readCandidateInventory(sha, page => apiGet(`/sites/${SITE.id}/deploys?production=true&branch=main&per_page=100&page=${page}`, env),
+      git('show', '-s', '--format=%cI', sha))
     : await apiGet(`/sites/${SITE.id}/deploys?per_page=100`, env);
   const p = { schema: 1, runId: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, sha, siteId: SITE.id,
     actor: env.GITHUB_ACTOR, triggeringActor: env.GITHUB_TRIGGERING_ACTOR, createdAt: new Date().toISOString(),
@@ -371,16 +374,26 @@ export function assertCandidateInventoryClear(deploys, sha) {
   if (deploys.some(d => !d.published_at && (String(d.title || '').startsWith('www-candidate:')
     || (d.commit_ref === sha && !ignoredGitBuild(d))))) fail('unreconciled_candidate_deploy_STOP');
 }
-export async function readCandidateInventory(sha, readPage) {
+export async function readCandidateInventory(sha, readPage, committedAt, now = Date.now()) {
   const deploys = [];
-  // Skipped Git builds remain in Netlify history. Read at most three complete production/main pages.
+  // Skipped Git builds stay in Netlify history forever, so stop at a date and not at the end of history (#1655).
+  // The window reaches back past both the candidate lifetime and the commit itself: no deploy of this SHA is older.
+  const cutoff = Math.min(now - INVENTORY_WINDOW_MS, Date.parse(committedAt));
+  if (!Number.isFinite(cutoff)) fail('candidate_inventory_unknown');
+  let previous = Infinity;
   for (let page = 1; page <= 3; page++) {
     const batch = await readPage(page);
     assertCandidateInventoryClear(batch, sha);
+    for (const d of batch) {
+      const createdAt = Date.parse(d.created_at);
+      // Stopping early is only safe for a verified newest-first list.
+      if (!Number.isFinite(createdAt) || createdAt > previous) fail('candidate_inventory_unknown');
+      previous = createdAt;
+    }
     deploys.push(...batch);
-    if (batch.length < 100) return deploys;
+    if (batch.length < 100 || previous < cutoff) return deploys;
   }
-  fail('candidate_inventory_unknown'); // No complete negative evidence beyond the fixed bound.
+  fail('candidate_inventory_unknown'); // More than 300 deploys inside the window: no complete negative evidence.
 }
 export async function ensureNoExistingCandidate(sha, options) {
   try { await resolveCandidate('', sha, options); }

@@ -335,11 +335,12 @@ operating checks and separate GO still apply to every Candidate. Do not repeat c
    Both paths now also recheck main immediately before the hook: a stale OWNER run stops with hook not called.
    No merge/CI/scheduled creation. The App path repeats queue checks (the legacy OWNER queue behavior is unchanged); any competing Candidate/Publish or incomplete
    history means STOP. Before a bot calls the hook, complete existing-candidate discovery/safety validation must show
-   none eligible. A second bounded Netlify production/main inventory (at most three pages of 100 entries; a full final page is STOP)
+   none eligible. A second bounded Netlify production/main inventory (newest first, back past 7 days and the main commit date; at most three pages of 100 entries, a longer window or an unordered/undated list is STOP)
    refuses unpublished matching-SHA or `www-candidate:` marker deploys, including failed/expired/building orphans
    from non-successful runs. Non-marker Git builds in `error` with the exact observed no-content-change ignore
-   error are not candidates; `skipped` is null on the observed live records. All marker intents still block,
-   even if they carry that error. Unknown/error shapes fail closed. Existing/ambiguous/unknown evidence means STOP, never a duplicate build or latest-deploy guess.
+   error are not candidates; `skipped` is null on the observed live records. All marker intents inside the window still block,
+   even if they carry that error. Older orphans of earlier SHAs are not searched for: they are past the 48-hour
+   candidate lifetime, so Publish refuses them. Unknown/error shapes fail closed. Existing/ambiguous/unknown evidence means STOP, never a duplicate build or latest-deploy guess.
 5. Agent waits boundedly (up to the workflow deadline; read-only polling), then verifies completed/success attempt 1,
    genuine run metadata, matching App actor/triggering_actor/SHA, unexpired unique `www-candidate-1`, `candidate_ready`,
    policy `t007-agent-candidate-v1`/Environment, matching dry-run/static receipts, current main, actual Netlify site/
@@ -354,7 +355,7 @@ operating checks and separate GO still apply to every Candidate. Do not repeat c
    on that same SHA: reconciliation does not recreate lost evidence. In that case use the supported OWNER Candidate
    path for that SHA and give OWNER Publish the fresh explicit run ID (automatic discovery can still STOP),
    or wait for a normally reviewed main change. Do not retry/clear evidence or move main just
-   to bypass the block. Published/old histories that cannot fit the bounded inventory also mean STOP.
+   to bypass the block. More than 300 deploys inside the inventory window also mean STOP.
 
 OWNER Publish accepts legacy OWNER artifacts unchanged and new verified App artifacts. New App receipts bind actor,
 Environment/policy and both safety results to genuine successful main-run metadata; artifact text alone cannot

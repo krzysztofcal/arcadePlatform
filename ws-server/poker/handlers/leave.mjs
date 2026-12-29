@@ -1,3 +1,5 @@
+import { isTournamentTable } from "../runtime/tournament-registry.mjs";
+
 export async function handleLeaveCommand({
   frame,
   ws,
@@ -12,6 +14,7 @@ export async function handleLeaveCommand({
   scheduleBotStep = () => {},
   klog = () => {}
 }) {
+  let leaveCommitted = false;
   try {
     const executeAuthoritativeLeave = await loadAuthoritativeLeaveExecutor();
     const left = await executeAuthoritativeLeave({
@@ -40,6 +43,7 @@ export async function handleLeaveCommand({
       return;
     }
 
+    leaveCommitted = true;
     // Leave returns a public projection. Reload full committed state rather than
     // replacing private audit metadata (or replaying an old idempotent response).
     const restored = await restoreTableFromPersisted(tableId);
@@ -53,6 +57,7 @@ export async function handleLeaveCommand({
         requestId: frame.requestId ?? null,
         tableId,
         status: "rejected",
+        leaveCommitted,
         reason: restored?.code || restored?.reason || "authoritative_state_invalid"
       });
       return;
@@ -71,6 +76,7 @@ export async function handleLeaveCommand({
         requestId: frame.requestId ?? null,
         tableId,
         status: "rejected",
+        leaveCommitted,
         reason: detached?.code || "state_invalid"
       });
       return;
@@ -107,6 +113,7 @@ export async function handleLeaveCommand({
       requestId: frame.requestId ?? null,
       tableId,
       status: "rejected",
+      ...(leaveCommitted ? { leaveCommitted } : {}),
       reason
     });
   }
@@ -126,7 +133,9 @@ export function listPendingInactivityLeaveEntries(state) {
 export async function reconcileInactivityEjectionsCommand({ tableId, tableManager,
   loadAuthoritativeLeaveExecutor, restoreTableFromPersisted, broadcastStateSnapshots,
   broadcastTableState, klog = () => {} }) {
-  if (tableManager.isTableClosed(tableId)) return { ok: true };
+  // Never send a cash leave for a restored tournament with a legacy timeout marker.
+  if (isTournamentTable(tableId) || tableManager.tableMeta?.(tableId)?.lifecycleKind === "TOURNAMENT"
+      || tableManager.isTableClosed(tableId)) return { ok: true };
   let state = tableManager.persistedPokerState(tableId);
   for (const [userId, intent] of listPendingInactivityLeaveEntries(state)) {
     if (state?.leftTableByUserId?.[userId] === true) continue;

@@ -86,10 +86,13 @@ jobs:
 
       - name: Require OWNER protection on ws-preview
         if: ${{ steps.lane.outputs.lane == 'owner' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          endpoint="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/ws-preview"
-          curl -q -fsS --max-time 15 "$endpoint" | jq -e '
+          test -n "$GH_TOKEN"
+          endpoint="repos/$GITHUB_REPOSITORY/environments/ws-preview"
+          timeout 15s gh api "$endpoint" | jq -e '
             .can_admins_bypass == false
             and .deployment_branch_policy.custom_branch_policies == true
             and .deployment_branch_policy.protected_branches == false
@@ -97,16 +100,19 @@ jobs:
               | length == 1 and .[0].prevent_self_review == false
                 and (.[0].reviewers | map([.type, .reviewer.login])) == [["User", "krzysztofcal"]])
           ' >/dev/null
-          curl -q -fsS --max-time 15 "$endpoint/deployment-branch-policies" | jq -e '
+          timeout 15s gh api "$endpoint/deployment-branch-policies" | jq -e '
             .total_count == 1 and (.branch_policies | map([.type, .name])) == [["branch", "main"]]
           ' >/dev/null
 
       - name: Require main-only protection on ws-preview-agent
         if: ${{ steps.lane.outputs.lane == 'agent-main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          endpoint="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/environments/ws-preview-agent"
-          curl -q -fsS --max-time 15 "$endpoint" | jq -e '
+          test -n "$GH_TOKEN"
+          endpoint="repos/$GITHUB_REPOSITORY/environments/ws-preview-agent"
+          timeout 15s gh api "$endpoint" | jq -e '
             .can_admins_bypass == false
             and .deployment_branch_policy.custom_branch_policies == true
             and .deployment_branch_policy.protected_branches == false
@@ -114,7 +120,7 @@ jobs:
             and ([.protection_rules[] | select(.type == "required_reviewers")] | length == 0)
             and all(.protection_rules[]; .type == "branch_policy")
           ' >/dev/null
-          curl -q -fsS --max-time 15 "$endpoint/deployment-branch-policies" | jq -e '
+          timeout 15s gh api "$endpoint/deployment-branch-policies" | jq -e '
             .total_count == 1 and (.branch_policies | map([.type, .name])) == [["branch", "main"]]
           ' >/dev/null
 

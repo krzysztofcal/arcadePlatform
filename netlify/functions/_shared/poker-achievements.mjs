@@ -3,6 +3,8 @@ import { executeSql, klog } from "./supabase-admin.mjs";
 // #803: the caller's achievements (GET) and "seen" marks (POST). Hand-based unlocks are written only by the WS
 // server at settlement; bankroll milestones are detected here from the authoritative balance (owner-only).
 export const CODE_RE = /^[a-z0-9_]{3,40}$/;
+// Exclusive end of the #1635 window (whole of 2027-01-06 Europe/Warsaw).
+export const CHRISTMAS_BOT_END_MS = Date.parse("2027-01-07T00:00:00+01:00");
 
 async function enabled(run) {
   const rows = await run("select enabled from private.poker_achievement_settings where singleton = true");
@@ -13,7 +15,10 @@ function text(row, lang, field) {
   return lang === "pl" ? row[field + "_pl"] : row[field + "_en"];
 }
 
-export async function readAchievements(tx, userId, lang = "en") {
+export async function readAchievements(tx, userId, lang = "en", nowOrOptions = Date.now()) {
+  const effectiveNowMs = typeof nowOrOptions === "number"
+    ? nowOrOptions
+    : (Number.isFinite(nowOrOptions?.nowMs) ? nowOrOptions.nowMs : Date.now());
   const run = (q, p) => tx.unsafe(q, p);
   if (!(await enabled(run))) return { enabled: false, items: [] };
   // Bankroll milestones: detected from the active USER balance at read time (unlock time = detection time).
@@ -36,7 +41,9 @@ export async function readAchievements(tx, userId, lang = "en") {
        left join public.poker_player_achievements a on a.code = c.code and a.user_id = u.user_id
       order by c.sort`, [userId]);
   const stats = rows[0] || {};
-  const items = rows.filter((row) => row.code != null).map((row) => {
+  const items = rows
+    .filter((row) => row.code != null && !(row.kind === "christmas_bot" && row.unlocked_at == null && effectiveNowMs >= CHRISTMAS_BOT_END_MS))
+    .map((row) => {
     const unlocked = row.unlocked_at != null;
     // Hidden achievements stay anonymous until earned: no code, name, condition or icon.
     if (row.hidden && !unlocked) return { hidden: true, unlocked: false };

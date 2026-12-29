@@ -204,6 +204,56 @@ export const GOOGLE_SIGNIN_DEPENDENCIES = [
   'com.google.android.libraries.identity.googleid:googleid:1.2.1',
 ];
 
+export const META_DISABLED = ['AutoInitEnabled', 'AutoLogAppEventsEnabled', 'AutoLogMetaDataEnabled',
+  'AutoLogProductImprovementEnabled', 'AdvertiserIDCollectionEnabled'];
+
+// A Client token is packaged in the app. No App Secret or server credentials.
+export function facebookConfig(channel, env) {
+  if (!['production', 'stage'].includes(channel)) throw new Error('Unknown MOBILE_CHANNEL');
+  const config = { appId: '1736089374819526', client: env.MOBILE_AUTH0_CLIENT_ID,
+    domain: env.MOBILE_AUTH0_DOMAIN, token: env.MOBILE_FACEBOOK_PRODUCTION_CLIENT_TOKEN };
+  const retired = env.AUTH_FACEBOOK_AUTH0_STAGE_RETIRED;
+  const formerStage = 'dev-v3trcqzgd3b2xceh.eu.auth0.com';
+  if (!env.MOBILE_FACEBOOK_STAGE_CLIENT_TOKEN && !config.token && !config.client && !config.domain && !retired) return null;
+  // The domain can change roles only after the owner has retired Stage trust.
+  // Neither former Stage client can become the new Play audience.
+  if (channel !== 'production' || env.MOBILE_FACEBOOK_STAGE_CLIENT_TOKEN ||
+      (config.domain === formerStage ? retired !== formerStage : !!retired) ||
+      ['coGleVasb4SBd8tfZ23inhAaZEGv5OTm', 'dzX76FMHXcbOD7wq7S8u8C6bjntxSsKs'].includes(config.client) ||
+      typeof config.domain !== 'string' || !/^[a-z0-9][a-z0-9-]{0,62}\.eu\.auth0\.com$/.test(config.domain) ||
+      typeof config.client !== 'string' || !/^[a-zA-Z0-9_-]{32}$/.test(config.client) ||
+      typeof config.token !== 'string' || !/^[a-zA-Z0-9]{32}$/.test(config.token)) {
+    throw new Error('Invalid Facebook Android configuration for ' + channel);
+  }
+  return config;
+}
+
+export function facebookConfigJava(appId, config) {
+  return `package ${appId};
+
+final class FacebookConfig {
+    static final String APP_ID = "${config.appId}";
+    static final String CLIENT_TOKEN = "${config.token}";
+    static final String CLIENT = "${config.client}";
+    static final String ISSUER = "https://${config.domain}/";
+}
+`;
+}
+
+function facebookManifest(xml) {
+  return xml.replace('<application', `
+    <uses-permission android:name="android.permission.ACCESS_ADSERVICES_CUSTOM_AUDIENCE" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_ADSERVICES_TOPICS" tools:node="remove" />
+    <queries><package android:name="com.instagram.android" tools:node="remove" /></queries>
+    <application`).replace('</application>', `
+    <provider android:name="com.facebook.internal.FacebookInitProvider" tools:node="remove" />
+    <activity android:name="com.facebook.FacebookActivity" android:exported="false" />
+    <activity android:name="com.facebook.CustomTabActivity" tools:node="remove" />
+    <activity android:name="com.facebook.CustomTabMainActivity" tools:node="remove" />
+    ${META_DISABLED.map(name => `<meta-data android:name="com.facebook.sdk.${name}" android:value="false" />`).join('\n    ')}
+</application>`);
+}
+
 // Credential Manager pulls androidx.biometric, whose manifest requests biometric permissions that Google ID-token
 // sign-in never uses. Drop them in the merged manifest so the release permission allowlist stays unchanged.
 export const REMOVED_LIBRARY_PERMISSIONS = [
@@ -255,8 +305,13 @@ const BACKUP_EXCLUDED_ITEMS = [
   { domain: 'database', path: 'com.google.android.datatransport.events-shm' },
 ];
 
-export function buildDataExtractionRulesXml() {
-  const excludes = BACKUP_EXCLUDED_ITEMS
+function backupExclusions(facebook) {
+  // The SDK can create its own caches before the callback clears login state.
+  return facebook ? [...BACKUP_EXCLUDED_ITEMS, { domain: 'sharedpref', path: '.' }] : BACKUP_EXCLUDED_ITEMS;
+}
+
+export function buildDataExtractionRulesXml(facebook = false) {
+  const excludes = backupExclusions(facebook)
     .map(({ domain, path: p }) => `        <exclude domain="${domain}" path="${p}" />`)
     .join('\n');
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -271,8 +326,8 @@ ${excludes}
 `;
 }
 
-export function buildFullBackupContentXml() {
-  const excludes = BACKUP_EXCLUDED_ITEMS
+export function buildFullBackupContentXml(facebook = false) {
+  const excludes = backupExclusions(facebook)
     .map(({ domain, path: p }) => `    <exclude domain="${domain}" path="${p}" />`)
     .join('\n');
   return `<?xml version="1.0" encoding="utf-8"?>
@@ -556,6 +611,7 @@ if (isDirectRun()) {
   const version = releaseVersion(channel, process.env);
   const billing = billingEnabled(channel);
   const googleClientId = googleWebClientId(channel, process.env);
+  const facebook = facebookConfig(channel, process.env);
   const packagePath = appId.split('.').join('/');
   let billingApiOrigin = null;
   if (billing && channel === 'production') {
@@ -586,6 +642,7 @@ if (isDirectRun()) {
   xml = removeUnusedLibraryPermissions(xml);
   xml = configureDiagnosticsManifest(xml, channel);
   xml = disableFirebaseAutoInit(xml);
+  if (facebook) xml = facebookManifest(xml);
   if (billing) xml = billingManifest(xml, channel, receipt, billingApiOrigin);
   await writeFile(file, xml);
 
@@ -597,6 +654,7 @@ if (isDirectRun()) {
   const capacitorDependency = "    implementation project(':capacitor-android')\n";
   if (!gradle.includes(capacitorDependency)) throw new Error('Unexpected Android template dependencies');
   gradle = gradle.replace(capacitorDependency, capacitorDependency + [...GOOGLE_SIGNIN_DEPENDENCIES, ...FIREBASE_DEPENDENCIES].map(dep => `    implementation "${dep}"\n`).join(''));
+  if (facebook) gradle = gradle.replace(capacitorDependency, capacitorDependency + '    implementation "com.facebook.android:facebook-login:19.1.0"\n');
   if (billing) gradle = gradle.replace(capacitorDependency, capacitorDependency + '    implementation "com.android.billingclient:billing:9.1.0"\n');
   const servicesBlock = /\ntry \{\n    def servicesJSON = file\('google-services\.json'\)[\s\S]*?\n\} catch\(Exception e\) \{[^}]*\}\s*$/;
   if (!servicesBlock.test(gradle)) throw new Error('Unexpected Android template Google Services block');
@@ -702,12 +760,22 @@ import com.getcapacitor.WebViewListener;`);
 }`);
   if (billing) activity = activity.replace('        registerPlugin(PokerDiagnosticsPlugin.class);',
     '        registerPlugin(PokerDiagnosticsPlugin.class);\n        registerPlugin(PokerSupportBillingPlugin.class);');
-  await writeFile(activityFile, activity);
   const plugins = ['PokerAudioPlugin', 'PokerAnalyticsPlugin', 'PokerGoogleSignInPlugin', 'PokerInvitePlugin', 'PokerDiagnosticsPlugin'];
+  if (facebook) {
+    // The following cap sync copies this into the app. Never log bridge results.
+    capacitorConfig.android = { ...capacitorConfig.android, loggingBehavior: 'none' };
+    await writeFile(new URL('./capacitor.config.json', import.meta.url), JSON.stringify(capacitorConfig));
+    plugins.push('PokerFacebookPlugin', 'FacebookAuth0');
+    const cfg = new URL(`./android/app/src/main/java/${packagePath}/FacebookConfig.java`, import.meta.url);
+    await writeFile(cfg, facebookConfigJava(appId, facebook));
+    activity = activity.replace('        registerPlugin(PokerGoogleSignInPlugin.class);',
+      '        registerPlugin(PokerGoogleSignInPlugin.class);\n        registerPlugin(PokerFacebookPlugin.class);');
+  }
   if (billing) {
     plugins.push('PokerSupportBillingPlugin', 'PlayCheckoutFence');
     if (channel === 'stage') plugins.push('PlayBillingPreviewTarget');
   }
+  await writeFile(activityFile, activity);
   for (const name of plugins) {
     let pluginSrc = await readFile(new URL(`./${name}.java`, import.meta.url), 'utf8');
     const firstLine = pluginSrc.split(/\r?\n/, 1)[0];
@@ -726,8 +794,8 @@ import com.getcapacitor.WebViewListener;`);
   await writeFile(new URL(`./android/app/src/main/java/${packagePath}/PokerDiagnosticsGateReceiver.java`, import.meta.url), buildPokerDiagnosticsGateReceiverJava(appId));
   await writeFile(new URL(`./android/app/src/main/java/${packagePath}/PokerRestartActivity.java`, import.meta.url), buildPokerRestartActivityJava(appId));
   await mkdir(new URL('./android/app/src/main/res/xml', import.meta.url), { recursive: true });
-  await writeFile(new URL('./android/app/src/main/res/xml/poker_diagnostics_data_extraction_rules.xml', import.meta.url), buildDataExtractionRulesXml());
-  await writeFile(new URL('./android/app/src/main/res/xml/poker_diagnostics_full_backup_content.xml', import.meta.url), buildFullBackupContentXml());
+  await writeFile(new URL('./android/app/src/main/res/xml/poker_diagnostics_data_extraction_rules.xml', import.meta.url), buildDataExtractionRulesXml(facebook));
+  await writeFile(new URL('./android/app/src/main/res/xml/poker_diagnostics_full_backup_content.xml', import.meta.url), buildFullBackupContentXml(facebook));
   await writeFile(new URL('./android/app/src/main/res/values/poker_diagnostics.xml', import.meta.url), resources);
   if (googleClientId) await writeFile(new URL('./android/app/src/main/res/values/poker_google_signin.xml', import.meta.url), googleSignInResource(googleClientId));
 

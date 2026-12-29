@@ -24,6 +24,10 @@ EVENTS = {"first_open", "app_update"} | {"poker_" + name for name in """
 guest_start sign_in_ok sign_in_failed terms_accepted join fold check call bet raise all_in
 rejected bust replay_tap replay_ready bonus_claim leave guest_error replay_error ws_auth_error
 socket_error protocol_error reconnect_attempt reconnect_error reconnect_auth_ok error
+connect_delayed connect_ready connection_lost recovered_fast recovered_medium recovered_slow
+connect_ready_fast connect_ready_medium connect_ready_slow connect_paused retry_now
+ws_open_interrupted ws_hello_interrupted ws_token_interrupted ws_auth_interrupted
+ws_snapshot_interrupted ws_live_interrupted
 """.split()}
 STATE = Path.home() / ".local/state/arcade-1511"
 

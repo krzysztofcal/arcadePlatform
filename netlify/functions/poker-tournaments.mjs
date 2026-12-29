@@ -7,7 +7,7 @@ const RATE_LIMIT_PER_MIN = 20;
 const MAX_BODY = 1024;
 const PUBLIC_CODES = new Set([
   "invalid_request", "request_key_reused", "access_restricted", "not_enabled", "entry_not_found", "tournament_closed",
-  "tournament_on_hold", "already_registered", "already_playing", "insufficient_funds", "tournament_busy",
+  "qualification_required", "tournament_on_hold", "already_registered", "already_playing", "insufficient_funds", "tournament_busy",
 ]);
 
 // Per-user limit for POST before any transaction (fails open on a limiter error, like other poker endpoints).
@@ -47,15 +47,15 @@ export function createPokerTournamentsHandler(deps = {}) {
       const auth = await verifyJwt(extractBearerToken(event.headers));
       if (!auth?.valid || !auth.userId) return reply(401, { error: "unauthorized" });
       if (event.httpMethod === "GET") {
-        return reply(200, await begin((tx) => readSummary(tx, { userId: auth.userId })));
+        return reply(200, await begin((tx) => readSummary(tx, { userId: auth.userId, waiting: event.queryStringParameters?.waiting === "1" })));
       }
       if (typeof event.body === "string" && event.body.length > MAX_BODY) return reply(400, { error: "invalid_request" });
       let body;
       try { body = JSON.parse(event.body || "{}"); } catch { return reply(400, { error: "invalid_request" }); }
       if (!body || typeof body !== "object" || Array.isArray(body)) return reply(400, { error: "invalid_request" });
       if (!(await allow(auth.userId))) return reply(429, { error: "rate_limited" });
-      if (body.action === "register" && Object.keys(body).every((k) => ["action", "slotAt", "requestKey"].includes(k))) {
-        return reply(200, await begin((tx) => registerForTournament(tx, { userId: auth.userId, requestKey: body.requestKey, slotAt: body.slotAt })));
+      if (body.action === "register" && Object.keys(body).every((k) => ["action", "slotAt", "requestKey", "kind", "entryCh"].includes(k))) {
+        return reply(200, await begin((tx) => registerForTournament(tx, { userId: auth.userId, requestKey: body.requestKey, slotAt: body.slotAt, kind: body.kind, entryCh: body.entryCh })));
       }
       if (body.action === "unregister" && Object.keys(body).every((k) => ["action", "entryId", "requestKey"].includes(k))) {
         return reply(200, await begin((tx) => unregisterFromTournament(tx, { userId: auth.userId, requestKey: body.requestKey, entryId: body.entryId })));
@@ -63,6 +63,14 @@ export function createPokerTournamentsHandler(deps = {}) {
       return reply(400, { error: "invalid_request" });
     } catch (error) {
       const code = error?.code;
+      // A database without the tournament migration: the first read (tournament settings) finds no table, so
+      // tournaments are simply off (no error, no log per request). Any other missing relation stays a 503 + log.
+      if (code === "42P01" && /relation "(?:private\.)?tournament_(?:settings|runtime)" does not exist/.test(String(error?.message || ""))) {
+        if (event.httpMethod === "GET") {
+          return reply(200, { enabled: false, serverTime: new Date().toISOString(), next: null }, hasAuth ? "private, no-store" : "public, max-age=60");
+        }
+        return reply(404, { error: "not_enabled" });
+      }
       if (code === "unauthorized") return reply(401, { error: "unauthorized" });
       if (PUBLIC_CODES.has(code) && Number.isInteger(error?.status)) return reply(error.status, { error: code });
       klog("poker_tournaments_failed", { code: code || "error" });

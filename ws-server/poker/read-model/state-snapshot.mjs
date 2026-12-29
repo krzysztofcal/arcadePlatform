@@ -187,7 +187,63 @@ export function normalizePrivateBranch(privateBranch, { userId, youSeat }) {
   };
 }
 
-export function buildStateSnapshotPayload({ tableSnapshot, userId, publicProfileStorageBaseUrl = "", settlementRevealDueAt = null }) {
+// Both subscription formats must identify tournament play before the first action.
+// tableView is a per-recipient registry lookup and returns null for cash tables.
+function attachTournamentView(payload, tournamentRuntime, tableId, userId) {
+  const view = tournamentRuntime?.tableView(tableId, userId);
+  if (view) payload.tournament = view;
+}
+
+export function buildTableStatePayload({ tableState, tableSnapshot, userId, tournamentRuntime }) {
+  const payload = {
+    tableId: tableState.tableId,
+    members: Array.isArray(tableState.members) ? tableState.members : []
+  };
+
+  attachTournamentView(payload, tournamentRuntime, tableState.tableId, userId);
+  if (!tableSnapshot || typeof tableSnapshot !== "object") {
+    return payload;
+  }
+
+  if (typeof tableSnapshot.roomId === "string" && tableSnapshot.roomId) payload.roomId = tableSnapshot.roomId;
+  if (typeof tableSnapshot.status === "string" && tableSnapshot.status) payload.status = tableSnapshot.status;
+  if (Number.isInteger(tableSnapshot.stateVersion)) payload.stateVersion = tableSnapshot.stateVersion;
+  if (Number.isInteger(tableSnapshot.memberCount)) payload.memberCount = tableSnapshot.memberCount;
+  if (Number.isInteger(tableSnapshot.maxSeats)) payload.maxSeats = tableSnapshot.maxSeats;
+  if (Number.isSafeInteger(tableSnapshot.buyIn) && tableSnapshot.buyIn > 0) payload.buyIn = tableSnapshot.buyIn;
+  if (Number.isInteger(tableSnapshot.youSeat)) payload.youSeat = tableSnapshot.youSeat;
+  if (Number.isInteger(tableSnapshot.dealerSeatNo)) payload.dealerSeatNo = tableSnapshot.dealerSeatNo;
+  if (Array.isArray(tableSnapshot.seats)) payload.seats = tableSnapshot.seats;
+  if (tableSnapshot.stacks && typeof tableSnapshot.stacks === "object" && !Array.isArray(tableSnapshot.stacks)) payload.stacks = tableSnapshot.stacks;
+  if (Number.isInteger(tableSnapshot.bigBlind) && tableSnapshot.bigBlind > 0) payload.bigBlind = tableSnapshot.bigBlind;
+  if (tableSnapshot.hand && typeof tableSnapshot.hand === "object") {
+    payload.hand = { ...tableSnapshot.hand };
+    if (!Number.isInteger(payload.hand.dealerSeatNo) && Number.isInteger(tableSnapshot.dealerSeatNo)) {
+      payload.hand.dealerSeatNo = tableSnapshot.dealerSeatNo;
+    }
+  }
+  if (tableSnapshot.board && typeof tableSnapshot.board === "object") payload.board = tableSnapshot.board;
+  if (tableSnapshot.pot && typeof tableSnapshot.pot === "object") payload.pot = tableSnapshot.pot;
+  if (tableSnapshot.turn && typeof tableSnapshot.turn === "object") payload.turn = tableSnapshot.turn;
+  if (tableSnapshot.legalActions && typeof tableSnapshot.legalActions === "object") payload.legalActions = tableSnapshot.legalActions;
+  if (tableSnapshot.projectedLegalActions && typeof tableSnapshot.projectedLegalActions === "object") payload.projectedLegalActions = tableSnapshot.projectedLegalActions;
+  if (tableSnapshot.actionConstraints && typeof tableSnapshot.actionConstraints === "object") payload.actionConstraints = tableSnapshot.actionConstraints;
+  if (Array.isArray(tableSnapshot.members)) payload.authoritativeMembers = tableSnapshot.members;
+  if (tableSnapshot.showdown && typeof tableSnapshot.showdown === "object") payload.showdown = tableSnapshot.showdown;
+  if (tableSnapshot.handSettlement && typeof tableSnapshot.handSettlement === "object") payload.handSettlement = tableSnapshot.handSettlement;
+  if (Number.isSafeInteger(tableSnapshot.settlementRevealDueAt) && tableSnapshot.settlementRevealDueAt >= 0) payload.settlementRevealDueAt = tableSnapshot.settlementRevealDueAt;
+
+  // Identyczny bezpieczny kontrakt jak buildStateSnapshotPayload:
+  // prywatny branch tylko dla siedzącego usera, hole cards przeciwników nie wyciekają.
+  const youSeat = Number.isInteger(tableSnapshot.youSeat) ? tableSnapshot.youSeat : null;
+  if (youSeat !== null && typeof userId === "string" && userId) {
+    payload.private = normalizePrivateBranch(tableSnapshot?.private, { userId, youSeat });
+  }
+
+  return payload;
+}
+
+export function buildStateSnapshotPayload({ tableSnapshot, userId, tournamentRuntime, publicProfileStorageBaseUrl = "", settlementRevealDueAt = null }) {
   const tableId = normalizeString(tableSnapshot?.tableId);
   const stateVersion = Number.isInteger(tableSnapshot?.stateVersion) ? tableSnapshot.stateVersion : 0;
   const maxSeats = Number.isInteger(tableSnapshot?.maxSeats) ? tableSnapshot.maxSeats : null;
@@ -289,6 +345,7 @@ export function buildStateSnapshotPayload({ tableSnapshot, userId, publicProfile
     payload.public.settlementRevealDueAt = settlementRevealDueAt;
   }
 
+  attachTournamentView(payload, tournamentRuntime, tableId, userId);
   return payload;
 }
 

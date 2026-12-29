@@ -1,5 +1,5 @@
 import {requireCurrentTerms,cleanupExpiredGuestReceipts} from '../shared/profile-terms.mjs';
-import { accountDeletionEnabled, assertAccountActive, lockAccountLifecycle, queueAccountPrivateFrame } from '../shared/account-deletion.mjs';
+import { accountDeletionEnabled, assertAccountActive, lockAccountLifecycle, pokerFailure, queueAccountPrivateFrame } from '../shared/account-deletion.mjs';
 import { createGiftAdapter } from './poker/persistence/gift-adapter.mjs';
 import { handleGiftSendCommand } from './poker/handlers/gift.mjs';
 import { resolvePlaySupportWsDbUrl } from "./poker/profile/public-profile-repository.mjs";
@@ -23,7 +23,7 @@ import {
 import { ackSessionSeq, touchSession } from "./poker/runtime/session.mjs";
 import { recordProtocolViolation, shouldClose } from "./poker/runtime/conn-guards.mjs";
 import { createTableManager } from "./poker/table/table-manager.mjs";
-import { adaptPersistedBootstrap } from "./poker/bootstrap/persisted-bootstrap-adapter.mjs";
+import { createPersistedBootstrapLoader } from "./poker/bootstrap/persisted-bootstrap-repository.mjs";
 import { createSessionStore } from "./poker/runtime/session-store.mjs";
 import { createDisconnectCleanupRuntime } from "./poker/runtime/disconnect-cleanup.mjs";
 import { isWsDrainActive, newHandsHoldStatus, summarizeRestartFinancials } from "./poker/runtime/new-hands-hold.mjs";
@@ -35,7 +35,7 @@ import {
   matchesNonRetryableTerminalJanitorSuppression,
   runTableJanitor
 } from "./poker/runtime/table-janitor.mjs";
-import { buildStateSnapshotPayload, normalizePrivateBranch, refreshResumeSnapshot } from "./poker/read-model/state-snapshot.mjs";
+import { buildStateSnapshotPayload, buildTableStatePayload, refreshResumeSnapshot } from "./poker/read-model/state-snapshot.mjs";
 import { buildStatePatch } from "./poker/read-model/state-patch.mjs";
 import { createStreamLog } from "./poker/runtime/stream-log.mjs";
 import { createPersistedStateWriter, maybeWriteSettlementAudit } from "./poker/persistence/persisted-state-writer.mjs";
@@ -271,37 +271,6 @@ const authoritativeJoinEnabled = resolveAuthoritativeJoinEnabled(process.env.WS_
   observeOnlyJoinEnabled
 });
 
-function createPersistedBootstrapLoader({ env = process.env } = {}) {
-  let repositoryPromise = null;
-
-  async function loadRepository() {
-    if (!repositoryPromise) {
-      repositoryPromise = import("./poker/bootstrap/persisted-bootstrap-repository.mjs")
-        .then((module) => module.createPersistedBootstrapRepository({ env }));
-    }
-    return repositoryPromise;
-  }
-
-  return async function loadPersistedTableBootstrap({ tableId }) {
-    const repository = await loadRepository();
-    const loaded = await repository.load(tableId);
-    const adapted = adaptPersistedBootstrap({
-      tableId,
-      tableRow: loaded?.tableRow,
-      seatRows: loaded?.seatRows,
-      stateRow: loaded?.stateRow
-    });
-    if (adapted?.reason === "live_hand_runtime_unrecoverable") {
-      klogSafe("ws_persisted_bootstrap_live_hand_rejected", {
-        tableId,
-        code: adapted.code,
-        reason: adapted.reason
-      });
-    }
-    return adapted;
-  };
-}
-
 function createPublicProfileLoader({ env = process.env, playSupportDbUrl = resolvePlaySupportWsDbUrl(env) } = {}) {
   let repositoryPromise = null;
   async function loadRepository() {
@@ -317,7 +286,10 @@ function createPublicProfileLoader({ env = process.env, playSupportDbUrl = resol
   };
 }
 
-const loadPersistedTableBootstrap = persistedBootstrapEnabled ? createPersistedBootstrapLoader() : null;
+const loadPersistedTableBootstrap = persistedBootstrapEnabled ? createPersistedBootstrapLoader({
+  ensureTableInfo: tableId => tournamentRuntime?.ensureTableInfo(tableId),
+  klog: klogSafe
+}) : null;
 const loadPublicProfiles = hasSupabaseDbUrl
   ? createPublicProfileLoader({ playSupportDbUrl: playSupportWsDbUrl })
   : null;
@@ -338,12 +310,8 @@ const tableManager = createTableManager({
   observeOnlyJoin: observeOnlyJoinEnabled
 });
 const tableCommandQueue = createTableCommandQueue({
-  onError: (error, meta) => {
-    klogSafe("ws_table_command_queue_unhandled", {
-      tableId: meta?.tableId || null,
-      dedupeKey: meta?.dedupeKey || null,
-      message: error?.message || "unknown"
-    });
+  onError: (error) => {
+    klogSafe("ws_table_command_queue_unhandled", pokerFailure("command_queue", error, "failed"));
   }
 });
 const sessionStore = createSessionStore({
@@ -1289,14 +1257,14 @@ async function runGuestReceiptCleanupTick(){
 }
 const pokerAccessRefreshTimer = setInterval(() => {
   void runGuestReceiptCleanupTick().catch(()=>klogSafe('profile_terms_retention_failed',{code:'dependency_unavailable'}));
-  void runAccountDeletionTick().catch(() => klogSafe('account_deletion_tick_failed',{code:'dependency_unavailable'}));
+  void runAccountDeletionTick().catch(error => klogSafe('account_deletion_tick_failed', pokerFailure('tick', error)));
   void refreshActivePokerAccess().catch((error) => {
     klogSafe("ws_poker_access_refresh_sweep_failed", { code: error?.code || "access_refresh_sweep_failed" });
   });
 }, 25_000);
 pokerAccessRefreshTimer.unref();
 void refreshActivePokerAccess();
-void runAccountDeletionTick().catch(() => klogSafe('account_deletion_tick_failed',{code:'dependency_unavailable'}));
+void runAccountDeletionTick().catch(error => klogSafe('account_deletion_tick_failed', pokerFailure('tick', error)));
 
 function loadReleaseMetadata() {
   const fallback = {
@@ -1532,18 +1500,16 @@ function enqueueTableCommand({ tableId, commandName, dedupeKey = null, run }) {
     dedupeKey,
     run: async () => {
       try {
-        if (tableManager.isTableMutationBlocked(tableId) && commandName!=='account_delete_privacy') throw new Error('table_resync_required');
+        const recovery = commandName === "tournament_restore" && tableManager.needsTournamentRestore(tableId);
+        if (tableManager.isTableMutationBlocked(tableId) && !recovery && commandName !== "account_delete_privacy") {
+          throw new Error("table_resync_required");
+        }
         if (commandName !== "settled_rollover" && isWsDrainActive()) {
           return { ok: false, changed: false, retryable: true, code: "ws_drain_active", reason: "ws_drain_active" };
         }
         return await run();
       } catch (error) {
-        klogSafe("ws_table_command_failed", {
-          tableId,
-          commandName,
-          dedupeKey,
-          message: error?.message || "unknown"
-        });
+        klogSafe("ws_table_command_failed", pokerFailure("table_command", error, "failed"));
         throw error;
       }
     }
@@ -1923,54 +1889,6 @@ function maybeBroadcastLobbySnapshot({ force = false } = {}) {
   }
 }
 
-function buildTableStatePayload({ tableState, tableSnapshot, userId }) {
-  const payload = {
-    tableId: tableState.tableId,
-    members: Array.isArray(tableState.members) ? tableState.members : []
-  };
-
-  if (!tableSnapshot || typeof tableSnapshot !== "object") {
-    return payload;
-  }
-
-  if (typeof tableSnapshot.roomId === "string" && tableSnapshot.roomId) payload.roomId = tableSnapshot.roomId;
-  if (typeof tableSnapshot.status === "string" && tableSnapshot.status) payload.status = tableSnapshot.status;
-  if (Number.isInteger(tableSnapshot.stateVersion)) payload.stateVersion = tableSnapshot.stateVersion;
-  if (Number.isInteger(tableSnapshot.memberCount)) payload.memberCount = tableSnapshot.memberCount;
-  if (Number.isInteger(tableSnapshot.maxSeats)) payload.maxSeats = tableSnapshot.maxSeats;
-  if (Number.isSafeInteger(tableSnapshot.buyIn) && tableSnapshot.buyIn > 0) payload.buyIn = tableSnapshot.buyIn;
-  if (Number.isInteger(tableSnapshot.youSeat)) payload.youSeat = tableSnapshot.youSeat;
-  if (Number.isInteger(tableSnapshot.dealerSeatNo)) payload.dealerSeatNo = tableSnapshot.dealerSeatNo;
-  if (Array.isArray(tableSnapshot.seats)) payload.seats = tableSnapshot.seats;
-  if (tableSnapshot.stacks && typeof tableSnapshot.stacks === "object" && !Array.isArray(tableSnapshot.stacks)) payload.stacks = tableSnapshot.stacks;
-  if (Number.isInteger(tableSnapshot.bigBlind) && tableSnapshot.bigBlind > 0) payload.bigBlind = tableSnapshot.bigBlind;
-  if (tableSnapshot.hand && typeof tableSnapshot.hand === "object") {
-    payload.hand = { ...tableSnapshot.hand };
-    if (!Number.isInteger(payload.hand.dealerSeatNo) && Number.isInteger(tableSnapshot.dealerSeatNo)) {
-      payload.hand.dealerSeatNo = tableSnapshot.dealerSeatNo;
-    }
-  }
-  if (tableSnapshot.board && typeof tableSnapshot.board === "object") payload.board = tableSnapshot.board;
-  if (tableSnapshot.pot && typeof tableSnapshot.pot === "object") payload.pot = tableSnapshot.pot;
-  if (tableSnapshot.turn && typeof tableSnapshot.turn === "object") payload.turn = tableSnapshot.turn;
-  if (tableSnapshot.legalActions && typeof tableSnapshot.legalActions === "object") payload.legalActions = tableSnapshot.legalActions;
-  if (tableSnapshot.projectedLegalActions && typeof tableSnapshot.projectedLegalActions === "object") payload.projectedLegalActions = tableSnapshot.projectedLegalActions;
-  if (tableSnapshot.actionConstraints && typeof tableSnapshot.actionConstraints === "object") payload.actionConstraints = tableSnapshot.actionConstraints;
-  if (Array.isArray(tableSnapshot.members)) payload.authoritativeMembers = tableSnapshot.members;
-  if (tableSnapshot.showdown && typeof tableSnapshot.showdown === "object") payload.showdown = tableSnapshot.showdown;
-  if (tableSnapshot.handSettlement && typeof tableSnapshot.handSettlement === "object") payload.handSettlement = tableSnapshot.handSettlement;
-  if (Number.isSafeInteger(tableSnapshot.settlementRevealDueAt) && tableSnapshot.settlementRevealDueAt >= 0) payload.settlementRevealDueAt = tableSnapshot.settlementRevealDueAt;
-
-  // Identyczny bezpieczny kontrakt jak buildStateSnapshotPayload:
-  // prywatny branch tylko dla siedzącego usera, hole cards przeciwników nie wyciekają.
-  const youSeat = Number.isInteger(tableSnapshot.youSeat) ? tableSnapshot.youSeat : null;
-  if (youSeat !== null && typeof userId === "string" && userId) {
-    payload.private = normalizePrivateBranch(tableSnapshot?.private, { userId, youSeat });
-  }
-
-  return payload;
-}
-
 function sendTableState(ws, connState, { requestId = null, tableState, tableSnapshot = null }) {
   if (!tableManager.isTableViewCurrent(tableState) || (tableSnapshot && !tableManager.isTableViewCurrent(tableSnapshot))) return null;
   if (tableManager.isTableMutationBlocked(tableState.tableId)) return null;
@@ -1986,7 +1904,7 @@ function sendTableState(ws, connState, { requestId = null, tableState, tableSnap
     ts: nowTs(),
     roomId: tableState.tableId,
     sessionId: connState.sessionId,
-    payload: buildTableStatePayload({ tableState, tableSnapshot: snapshotWithRevealDeadline, userId: connState.session.userId })
+    payload: buildTableStatePayload({ tableState, tableSnapshot: snapshotWithRevealDeadline, userId: connState.session.userId, tournamentRuntime })
   };
 
   if (requestId) {
@@ -2003,14 +1921,12 @@ function sendStateSnapshot(ws, connState, { requestId = null, tableSnapshot, rea
   const settlementRevealDueAt = preparedReveal?.dueAt ?? null;
   maybeScheduleSettledRollover(tableSnapshot.tableId, preparedReveal?.dueAt ?? null);
   const payload = buildStateSnapshotPayload({
+    tournamentRuntime,
     tableSnapshot,
     userId: connState.session.userId,
     publicProfileStorageBaseUrl,
     settlementRevealDueAt
   });
-  if (tournamentRuntime && isTournamentTable(tableSnapshot.tableId)) {
-    payload.tournament = tournamentRuntime.tableView(tableSnapshot.tableId, connState.session.userId);
-  }
 
   const frame = {
     version: "1.0",
@@ -2040,14 +1956,12 @@ function sendStateDelta(ws, connState, { tableSnapshot }) {
   const settlementRevealDueAt = preparedReveal?.dueAt ?? null;
   maybeScheduleSettledRollover(tableSnapshot.tableId, preparedReveal?.dueAt ?? null);
   const payload = buildStateSnapshotPayload({
+    tournamentRuntime,
     tableSnapshot,
     userId: connState.session.userId,
     publicProfileStorageBaseUrl,
     settlementRevealDueAt
   });
-  if (tournamentRuntime && isTournamentTable(tableSnapshot.tableId)) {
-    payload.tournament = tournamentRuntime.tableView(tableSnapshot.tableId, connState.session.userId);
-  }
   const cacheKey = snapshotCacheKey(connState.sessionId, tableSnapshot.tableId);
   const previousPayload = lastSnapshotBySessionAndTable.get(cacheKey) ?? null;
   const patch = buildStatePatch({ beforePayload: previousPayload, nextPayload: payload });
@@ -2246,6 +2160,13 @@ async function persistMutatedStateNow({
   const persistStartedAtMs = pokerLogRuntimeControl.mayBuildDebugPayload("ws_state_persist_start", { tableId }) ? Date.now() : 0;
   klogVerbose("ws_state_persist_start", () => ({ tableId, expectedVersion, mutationKind }), { tableId });
   if (tableManager.isTableMutationBlocked(tableId)) return {ok:false,reason:"table_resync_required"};
+  // ACT, bot moves and ordinary timeouts have already changed RAM. Keep
+  // tentative results invisible until commit or a successful canonical read.
+  // Prepared runouts and rollovers install their candidate only after commit.
+  const tentative = !nextStateOverride && (nextState.phase === "SETTLED" ||
+    ["start_hand", "tournament_table_bootstrap"].includes(mutationKind)) &&
+    (isTournamentTable(tableId) || tableManager.tableMeta(tableId)?.lifecycleKind === "TOURNAMENT");
+  if (tentative) tableManager.holdTournamentWrite(tableId);
   const persisted = await persistedStateWriter.writeMutation({
     tableId,
     expectedVersion,
@@ -2276,6 +2197,7 @@ async function persistMutatedStateNow({
     newVersion: persisted.newVersion ?? null,
     durationMs: Math.max(0, Date.now() - persistStartedAtMs)
   }), { tableId });
+  if (tentative && persisted.outcome !== "durable_replay") tableManager.confirmTournamentWrite(tableId);
   if (!deferRuntimeVersionUpdate && persisted.outcome !== "durable_replay") {
     tableManager.setPersistedStateVersion(tableId, persisted.newVersion);
   }
@@ -2359,8 +2281,8 @@ async function restoreTableFromPersisted(tableId) {
       ...applied,
       restoredTable: restored.table
     };
-  } catch (error) {
-    klogSafe("ws_state_restore_failed", { tableId, message: error?.message || "unknown" });
+  } catch {
+    klogSafe("ws_state_restore_failed", { stage: "restore", code: "readback_failed", outcome: "retry" });
     klogVerbose("ws_restore_outcome", () => ({
       tableId,
       stage: "exception",
@@ -2746,7 +2668,7 @@ async function runSettledRolloverCommand({ tableId, generationKey, attempt = 0 }
       if (result?.ok === false) scheduleSettledRolloverRetry({ tableId, generationKey, attempt: attempt + 1 });
       return finishSettledRollover(result || { ok: false, changed: false, reason: "tournament_settled_failed" });
     } catch (error) {
-      klogSafe("ws_tournament_settled_failed", { tableId, message: String(error?.message || "").slice(0, 120) });
+      klogSafe("ws_tournament_settled_failed", pokerFailure("rollover", error));
       scheduleSettledRolloverRetry({ tableId, generationKey, attempt: attempt + 1 });
       return finishSettledRollover({ ok: false, changed: false, reason: "tournament_settled_failed" });
     }
@@ -3447,6 +3369,7 @@ const guestDisconnectCleanupRuntime = createDisconnectCleanupRuntime({
 
 function enqueueDisconnectCleanupCandidate({ tableId, userId }) {
   if (typeof userId !== "string" || !userId) return;
+  if (isTournamentTable(tableId) || tableManager.tableMeta(tableId)?.lifecycleKind === "TOURNAMENT") return;
   if (isGuestTableId(tableId)) {
     const enqueued = guestDisconnectCleanupRuntime.enqueue({ tableId, userId });
     if (enqueued) {
@@ -3671,6 +3594,7 @@ async function listStaleActiveHumanSeatCandidates({ limit = 25 } = {}) {
          from public.poker_seats s
          join public.poker_tables t on t.id = s.table_id
          where t.status = 'OPEN'
+           and t.lifecycle_kind <> 'TOURNAMENT'
            and s.status = 'ACTIVE'
            and coalesce(s.is_bot, false) = false
            and coalesce(s.last_seen_at, to_timestamp(0)) < $1::timestamptz
@@ -3939,6 +3863,7 @@ async function listZombieOpenTableIds({ limit = 25 } = {}) {
         `select t.id
          from public.poker_tables t
          where t.status = 'OPEN'
+           and t.lifecycle_kind <> 'TOURNAMENT'
            and not exists (
              select 1
              from public.poker_seats s
@@ -3994,6 +3919,7 @@ async function listOpenTableIdsForJanitor({ limit = 10 } = {}) {
            end as cursor_wrapped
          from public.poker_tables t
          where t.status = 'OPEN'
+           and t.lifecycle_kind <> 'TOURNAMENT'
          order by cursor_wrapped asc, t.id asc
          limit $2;`,
         [cursorTableId, boundedLimit]
@@ -6528,7 +6454,7 @@ tournamentRuntime = hasSupabaseDbUrl
   : null;
 const TOURNAMENT_SWEEP_MS = 5_000;
 const tournamentSweepTimer = tournamentRuntime
-  ? setInterval(() => { tournamentRuntime.sweep().catch((error) => klogSafe("ws_tournament_sweep_failed", { message: String(error?.message || "").slice(0, 120) })); }, TOURNAMENT_SWEEP_MS)
+  ? setInterval(() => { tournamentRuntime.sweep().catch((error) => klogSafe("ws_tournament_sweep_failed", pokerFailure("sweep", error))); }, TOURNAMENT_SWEEP_MS)
   : null;
 tournamentSweepTimer?.unref?.();
 

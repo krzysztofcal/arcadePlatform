@@ -1,3 +1,4 @@
+import { featureSwitches } from "./_shared/feature-switches.mjs";
 import { xpStoreUnavailableResponse } from "./_shared/store-upstash.mjs";
 import { extractBearerToken, klog, verifySupabaseJwt } from "./_shared/supabase-admin.mjs";
 import {
@@ -15,6 +16,7 @@ import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 function createXpLeaderboardMeHandler(deps = {}) {
   const env = deps.env || process.env;
   const enabled = deps.leaderboardEnabled || leaderboardEnabled;
+  const leaderboardSwitch = deps.leaderboardSwitch || (() => featureSwitches.isEnabled("xp_leaderboard"));
   const verifyJwt = deps.verifySupabaseJwt || verifySupabaseJwt;
   const allowRead = deps.allowLeaderboardRead || ((event) => allowLeaderboardRead(event, {
     scope: "me",
@@ -33,6 +35,10 @@ function createXpLeaderboardMeHandler(deps = {}) {
     if (!enabled(env, event)) return json(404, cors, { error: "not_found" });
     const auth = await verifyJwt(extractBearerToken(event.headers));
     if (!auth.valid || !auth.userId) return json(401, { ...cors, "cache-control": "no-store" }, { error: "unauthorized" });
+    // Read the runtime switch only for verified callers, so anonymous traffic never reaches the database.
+    let switchOn = false;
+    try { switchOn = await leaderboardSwitch() === true; } catch { switchOn = false; }
+    if (!switchOn) return json(404, cors, { error: "not_found" });
     let options;
     try {
       if (!await allowRead(event)) {

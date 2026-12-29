@@ -205,7 +205,19 @@ callbackBlocks.forEach((block) => assert.doesNotMatch(block, /google|googletagma
 // #1140 T2d: Production App Links statement matches the approved package and the Production callback host.
 const { APPROVED_PRODUCTION_APP_ID, callbackIntentFilter } = await import(pathToFileURL(path.join(root, 'mobile', 'poker', 'configure-android.mjs')).href);
 const assetLinks = JSON.parse(await readFile(path.join(root, '.well-known', 'assetlinks.json'), 'utf8'));
-assert.deepEqual(assetLinks, [{ relation: ['delegate_permission/common.handle_all_urls'], target: { namespace: 'android_app', package_name: APPROVED_PRODUCTION_APP_ID, sha256_cert_fingerprints: ['A2:63:D1:F8:C5:93:3F:C6:16:09:2E:43:BB:AE:BE:59:49:EB:52:F9:61:27:21:6A:0E:3A:86:2D:79:34:B9:2A'] } }], 'assetlinks.json should hold exactly the Play App Signing statement for the Production package');
+// #1651: Play's hybrid signing uses different certificates across Android versions.
+assert.deepEqual(assetLinks, [{
+  relation: ['delegate_permission/common.handle_all_urls'],
+  target: {
+    namespace: 'android_app',
+    package_name: APPROVED_PRODUCTION_APP_ID,
+    sha256_cert_fingerprints: [
+      'A2:63:D1:F8:C5:93:3F:C6:16:09:2E:43:BB:AE:BE:59:49:EB:52:F9:61:27:21:6A:0E:3A:86:2D:79:34:B9:2A',
+      '55:C3:08:A6:EB:70:52:2A:AA:52:C2:29:0A:96:F5:DF:67:8E:AA:41:01:0A:E7:2E:0D:F7:BA:50:A2:8A:C5:25',
+      '04:BB:4A:81:AF:11:6E:F2:52:0C:B3:FB:C3:A2:0E:4E:05:F9:51:48:04:F1:6A:B2:38:8E:0C:0A:30:12:9E:45',
+    ],
+  },
+}], 'Production App Links must trust exactly the three approved Play signing certificates');
 assert.match(callbackIntentFilter('production'), /android:autoVerify="true"[\s\S]*android:host="play\.kcswh\.pl"/, 'verified App Link host should be the site serving assetlinks.json');
 assert.match(headersFile, /\n\/\.well-known\/assetlinks\.json\n  Content-Type: application\/json\n/, 'assetlinks.json should be served as application/json');
 for (const [, , from] of netlifyToml.matchAll(/^\s*from\s*=\s*(["'])([^"']+)\1/gm)) {
@@ -330,6 +342,9 @@ try {
       ...process.env,
       CONTEXT: "deploy-preview",
       POKER_DEAL_SECRET: "",
+      AUTH_FACEBOOK_AUTH0_ENABLED: "1",
+      AUTH_FACEBOOK_AUTH0_ISSUER: "https://dev-v3trcqzgd3b2xceh.eu.auth0.com/",
+      AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: "dev-v3trcqzgd3b2xceh.eu.auth0.com",
       XP_REDIS_VERSION: "3", XP_REDIS_ENV: "stage", XP_KEY_NS: "kcswh:stage:xp:v3",
       DEPLOY_PRIME_URL: "https://deploy-preview-388--playkcswh.netlify.app",
       SUPABASE_URL: `https://${fixtureStageRef}.supabase.co`,
@@ -346,8 +361,40 @@ try {
   assert.match(generatedSupabaseConfig, /https:\/\/krydukthwdvccggbyjfw\.supabase\.co/, "build should publish the deploy context Supabase URL to the browser config");
   assert.ok(generatedSupabaseConfig.includes(stageBuildJwt('anon')), "build should publish the deploy context Supabase anon key to the browser config");
   assert.doesNotMatch(generatedSupabaseConfig, /otbqfijerkieoxwpxjnm/, "deploy-preview browser config should not retain the production project ref");
+  assert.match(generatedSupabaseConfig, /AUTH_FACEBOOK_AUTH0_ENABLED: false/);
+  assert.doesNotMatch(generatedSupabaseConfig, /auth0\.com/);
   assert.match(generatedDeployContext, /BUILD_DEPLOY_CONTEXT = "deploy-preview"/, "build should embed the Netlify context for server functions");
   assert.match(generatedDeployContext, /BUILD_DEPLOY_ORIGIN = "https:\/\/deploy-preview-388--playkcswh\.netlify\.app"/, "build should embed only the exact deploy origin for server functions");
 } finally {
   await rm(buildTmpDir, { recursive: true, force: true });
+}
+
+const tenant = 'dev-v3trcqzgd3b2xceh.eu.auth0.com';
+const productionUrl = 'https://otbqfijerkieoxwpxjnm.supabase.co';
+const prodBuild = {
+  PATH: process.env.PATH, CONTEXT: 'production', XP_REDIS_VERSION: '3', XP_REDIS_ENV: 'prod',
+  XP_KEY_NS: 'kcswh:prod:xp:v3', SUPABASE_URL: productionUrl, SUPABASE_ANON_KEY: 'synthetic',
+  AUTH_FACEBOOK_AUTH0_ENABLED: '1', AUTH_FACEBOOK_AUTH0_ISSUER: 'https://' + tenant + '/',
+  AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: tenant,
+};
+for (const [override, allowed] of [
+  [{}, true], [{ SUPABASE_URL: '', SUPABASE_URL_V2: productionUrl }, true],
+  [{ AUTH_FACEBOOK_AUTH0_ENABLED: '0' }, false], [{ AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: '' }, false],
+  [{ AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: '1' }, false], [{ AUTH_FACEBOOK_AUTH0_ISSUER: '' }, false],
+  [{ SUPABASE_URL: 'https://' + fixtureStageRef + '.supabase.co' }, false],
+]) {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'arcade-prod-config-'));
+  try {
+    execFileSync(process.execPath, [path.join(root, 'scripts/generate-build-info.js')],
+      { cwd, env: { ...prodBuild, ...override }, stdio: 'pipe' });
+    const output = await readFile(path.join(cwd, 'js/auth/supabase-config.js'), 'utf8');
+    const window = {};
+    vm.runInNewContext(output, { window });
+    assert.deepEqual({ ...window.SUPABASE_CONFIG }, {
+      SUPABASE_URL: override.SUPABASE_URL || productionUrl,
+      SUPABASE_ANON_KEY: 'synthetic',
+      AUTH_FACEBOOK_AUTH0_ENABLED: allowed,
+      AUTH_GOOGLE_ENABLED: false,
+    });
+  } finally { await rm(cwd, { recursive: true, force: true }); }
 }

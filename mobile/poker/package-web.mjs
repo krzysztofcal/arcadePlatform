@@ -53,7 +53,9 @@ async function copy(name){
   if (name.startsWith('../') || path.isAbsolute(name)) throw new Error('Asset outside repository');
   let value = await readFile(path.join(root, name));
   // Reuse table styles (including JS panel styles) with the native single-owner values.
-  if (name === 'poker/poker-v2.css' || name === 'poker/poker-v2.js' || name === 'poker/offline/renderer.generated.js') value = Buffer.from(value.toString().replace(/env\(safe-area-inset-(top|right|bottom|left)(?:,\s*0px)?\)/g, 'var(--mobile-safe-$1,0px)'));
+  if (name === 'poker/poker-v2.css' || name === 'css/poker-sitgo.css' || name === 'poker/poker-v2.js' || name === 'poker/offline/renderer.generated.js') {
+    value = Buffer.from(value.toString().replace(/env\(safe-area-inset-(top|right|bottom|left)(?:,\s*0px)?\)/g, 'var(--mobile-safe-$1,0px)'));
+  }
   await put(name, value);
   if (name.endsWith('.css')) {
     for (const match of value.toString().matchAll(/url\(["']?([^\s)"']+)/g)) {
@@ -99,7 +101,7 @@ for (const version of ['2026-11-26-a3', '2026-12-10-a4', '2026-12-15-a5']) {
   for (const lang of ['en', 'pl']) legalPages.push(`legal/terms.${version}.${lang}.html`);
 }
 // Keep versioned Privacy documents alongside the current aliases.
-for (const version of ['2026-11-12-a3', '2026-11-20-a4', '2026-11-21-a5', '2026-11-26-a6', '2026-12-02-a7', '2026-12-03-a8', '2026-12-10-a9', '2026-12-11-a10', '2026-12-13-a11', '2026-12-14-a12']) {
+for (const version of ['2026-11-12-a3', '2026-11-20-a4', '2026-11-21-a5', '2026-11-26-a6', '2026-12-02-a7', '2026-12-03-a8', '2026-12-10-a9', '2026-12-11-a10', '2026-12-13-a11', '2026-12-14-a12', '2026-12-21-a13', '2026-12-22-a14', '2026-12-22-a15', '2026-12-24-a16', '2026-12-27-a17']) {
   for (const lang of ['en', 'pl']) legalPages.push(`legal/privacy.${version}.${lang}.html`);
 }
 const pages = ['poker/index.html', 'poker/table-v2.html', 'poker/offline/play.html', 'account.html', ...legalPages];
@@ -117,6 +119,7 @@ for (const name of pages) {
   let html = await readFile(path.join(root, name), 'utf8');
   if (name === 'poker/offline/play.html') {
     // Preserve isolated CSP/SRI: local audio adapter only; no auth, online bootstrap, config or network.
+    await copy('poker/offline/i18n.generated.js');
     await copy('poker/offline/avatar-catalog.generated.js');
     await copy('poker/offline/christmas.generated.js');
     await copy('poker/offline/game.generated.js');
@@ -182,11 +185,16 @@ for (const name of pages) {
   for (const match of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
     if (/^(https?:|data:|#|mailto:)/.test(match[1])) continue;
     const url = new URL(match[1], 'https://localhost/' + name);
-    if (/\.(js|css|png|webp|svg|jpg|woff2?)$/.test(url.pathname)) await copy(url.pathname.slice(1));
+    if (!url.pathname.startsWith('/poker/table3d/') && /\.(js|css|png|webp|svg|jpg|woff2?)$/.test(url.pathname)) await copy(url.pathname.slice(1));
   }
+  html = html.split('\n').filter((line) => !line.includes('/poker/table3d/')).join('\n'); // the 3D table is for the web only
   const hashes = [...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(m => "'sha256-" + createHash('sha256').update(m[1]).digest('base64') + "'");
   const csp = `default-src 'self'; script-src 'self' ${hashes.join(' ')} ${name === 'poker/index.html' ? "'" + launch.match(/integrity="([^"]+)"/)[1] + "'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${config.supabaseUrl}; connect-src 'self' ${config.apiOrigin} ${config.supabaseUrl} ${config.wsUrl}; font-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'`;
-  html = html.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n<script src="/mobile/diagnostics.js"></script>\n<script src="/mobile/config.js"></script>\n<script src="/mobile/legal.js"></script>\n<script src="/mobile/security.js"></script>\n<script src="/mobile/audio.js" defer></script>\n<script src="/mobile/runtime.js" defer></script>\n<link rel="stylesheet" href="/mobile/mobile.css">');
+  // Keep the hashed table entry guard ahead of even the synchronous WebView scripts.
+  const entryGuard = name === 'poker/table-v2.html' && html.match(/<script data-poker-entry>[\s\S]*?<\/script>/);
+  if (name === 'poker/table-v2.html' && !entryGuard) throw new Error('Missing table entry guard');
+  if (entryGuard) html = html.replace(entryGuard[0], '');
+  html = html.replace('<head>', '<head>\n<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n' + (entryGuard ? entryGuard[0] + '\n' : '') + '<script src="/mobile/diagnostics.js"></script>\n<script src="/mobile/config.js"></script>\n<script src="/mobile/legal.js"></script>\n<script src="/mobile/security.js"></script>\n<script src="/mobile/audio.js" defer></script>\n<script src="/mobile/runtime.js" defer></script>\n<link rel="stylesheet" href="/mobile/mobile.css">');
   if (billing && (name === 'account.html' || name === 'poker/index.html')) {
     // The deferred page controller binds the shop during its initialization.
     const controller = name === 'account.html' ? 'js/account-page.js' : '/poker/poker.js';

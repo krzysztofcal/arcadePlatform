@@ -1,4 +1,4 @@
-import { applyInactivityPolicy } from "../../../netlify/functions/_shared/poker-inactivity-policy.mjs";
+import { applyInactivityPolicy } from "../snapshot-runtime/poker-inactivity-policy.mjs";
 import { clearInactivityPenalty, patchMissedTurnsByUserId } from "../../../shared/poker-domain/poker-missed-turns.mjs";
 import { createHash } from "node:crypto";
 import {
@@ -8,7 +8,7 @@ import {
   toHoleCardCodeMap,
   toCardCodes
 } from "../shared/poker-primitives.mjs";
-import { applyAction as applyPokerAction } from "../shared/poker-action-reducer.mjs";
+import { applyAction as applyPokerAction, needsBlindRunout } from "../shared/poker-action-reducer.mjs";
 import { decideTurnTimeout, stampTurnDeadline } from "../shared/poker-turn-timeout.mjs";
 import { CANONICAL_POKER_BUY_IN_TIERS } from "../../../shared/poker-domain/table-economy.mjs";
 
@@ -63,6 +63,18 @@ function nextHandId(tableId, version, seatCount) {
 
 function nextHandSeed(tableId, version, seatCount) {
   return `ws_seed_${tableId}_${version}_${seatCount}`;
+}
+
+// A later write can advance the state version without changing the deal.
+// Check the pair issued by this engine without deriving a missing seed from the ID.
+export function matchesHandSeed({ tableId, stateVersion, state }) {
+  const { handId, handSeed, handSeats } = state;
+  if (typeof handId !== "string" || typeof handSeed !== "string") return false;
+  if (!handId.startsWith("ws_hand_") && !handSeed.startsWith("ws_seed_")) return true;
+  const version = Number(handId.split("_").at(-2));
+  return Number.isSafeInteger(version) && version >= 0 && version <= stateVersion
+    && handId === nextHandId(tableId, version, handSeats.length)
+    && handSeed === nextHandSeed(tableId, version, handSeats.length);
 }
 
 export function asLiveHandState(value) {
@@ -187,7 +199,7 @@ export function buildBootstrappedPokerState({
 
   const handSeats = members.map((member) => ({ userId: member.userId, seatNo: member.seat }));
 
-  return {
+  const hand = {
     ...inactivity,
     roomId: coreState.roomId || tableId,
     handId: nextHandId(tableId, versionForHand, members.length),
@@ -217,6 +229,8 @@ export function buildBootstrappedPokerState({
     turnStartedAt: null,
     turnDeadlineAt: null
   };
+  if (needsBlindRunout(hand)) hand.turnUserId = null;
+  return hand;
 }
 
 export function resolveNextDealerSeatNo({ members, settledState, coreState = null }) {
@@ -778,7 +792,7 @@ export function applyCoreStateTurnTimeout({ tableId, coreState, nowMs = Date.now
     const previous = liveState.missedTurnsByUserId?.[actorUserId];
     const count = Number.isInteger(previous) && previous >= 0 ? previous + 1 : 1;
     const counted = patchMissedTurnsByUserId(nextCoreState.pokerState, actorUserId, count).nextState;
-    nextCoreState.pokerState = applyInactivityPolicy(counted, [], { isSinglePlayer }).state;
+    nextCoreState.pokerState = applyInactivityPolicy(counted, [], { isSinglePlayer, tableId }).state;
   }
 
   return {

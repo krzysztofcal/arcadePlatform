@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="rudolphBg" cx="50%" cy="38%" r="72%">
+      <stop offset="0%" stop-color="#0f5132"/>
+      <stop offset="58%" stop-color="#062e1e"/>
+      <stop offset="100%" stop-color="#03160f"/>
+    </radialGradient>
+    <radialGradient id="rudolphGlow" cx="50%" cy="54%" r="48%">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#fbbf24" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="deerFur" x1="128" y1="80" x2="128" y2="210" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c27a44"/>
+      <stop offset="60%" stop-color="#9a5828"/>
+      <stop offset="100%" stop-color="#7c421a"/>
+    </linearGradient>
+    <linearGradient id="antlerGrad" x1="128" y1="18" x2="128" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#78350f"/>
+      <stop offset="100%" stop-color="#451a03"/>
+    </linearGradient>
+    <radialGradient id="redNose" cx="38%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#ff8a8a"/>
+      <stop offset="45%" stop-color="#ef4444"/>
+      <stop offset="100%" stop-color="#991b1b"/>
+    </radialGradient>
+    <radialGradient id="noseAura" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff4d4d" stop-opacity="0.72"/>
+      <stop offset="55%" stop-color="#ef4444" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ef4444" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="goldTrimR" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="55%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Warm forest winter background -->
+  <rect width="256" height="256" fill="url(#rudolphBg)"/>
+  <circle cx="128" cy="134" r="115" fill="url(#rudolphGlow)"/>
+
+  <!-- Snowflakes & warm sparks -->
+  <circle cx="44" cy="64" r="3" fill="#e0f2fe" opacity="0.6"/>
+  <circle cx="212" cy="58" r="2.8" fill="#fef08a" opacity="0.65"/>
+  <circle cx="38" cy="164" r="2.4" fill="#bae6fd" opacity="0.5"/>
+  <circle cx="216" cy="170" r="2.6" fill="#fef08a" opacity="0.55"/>
+  <path d="M52 104l1.8 4.2 4.2 1.8-4.2 1.8-1.8 4.2-1.8-4.2-4.2-1.8 4.2-1.8Z" fill="#fef08a" opacity="0.72"/>
+
+  <!-- Reindeer neck / shoulders -->
+  <path d="M54 256c8-42 36-62 74-62s66 20 74 62Z" fill="#8c4e22"/>
+
+  <!-- Cozy red & gold Christmas scarf -->
+  <path d="M68 196c16 18 40 26 60 26s44-8 60-26l-10-16c-14 14-34 20-50 20s-36-6-50-20Z" fill="#dc2626"/>
+  <path d="M74 198c16 14 36 20 54 20s38-6 54-20" fill="none" stroke="#fef08a" stroke-width="3" stroke-dasharray="6 5" stroke-linecap="round"/>
+  <path d="M138 206l16 42h-22l-10-38Z" fill="#b91c1c"/>
+
+  <!-- Antlers -->
+  <path d="M98 92C84 74 70 52 72 28c1-3 7-3 7 1 0 11 4 21 9 29 2-12 6-22 12-28 3-3 7 1 4 5-4 5-7 13-8 23 5-5 11-9 17-11 4-1 5 5 1 6-6 3-11 9-13 17 3 8 6 15 10 20Z" fill="url(#antlerGrad)"/>
+  <path d="M158 92c14-18 28-40 26-64-1-3-7-3-7 1 0 11-4 21-9 29-2-12-6-22-12-28-3-3-7 1-4 5 4 5 7 13 8 23-5-5-11-9-17-11-4-1-5 5-1 6 6 3 11 9 13 17-3 8-6 15-10 20Z" fill="url(#antlerGrad)"/>
+
+  <!-- Reindeer ears -->
+  <g transform="rotate(-24 72 108)">
+    <ellipse cx="72" cy="108" rx="22" ry="11" fill="#8c4e22"/>
+    <ellipse cx="72" cy="109" rx="14" ry="6" fill="#fed7aa"/>
+  </g>
+  <g transform="rotate(24 184 108)">
+    <ellipse cx="184" cy="108" rx="22" ry="11" fill="#8c4e22"/>
+    <ellipse cx="184" cy="109" rx="14" ry="6" fill="#fed7aa"/>
+  </g>
+
+  <!-- Reindeer head -->
+  <ellipse cx="128" cy="134" rx="52" ry="54" fill="url(#deerFur)"/>
+  <!-- Cute head tuft -->
+  <path d="M120 82c4-10 12-10 16 0 4-6 10-4 8 4-8-2-20-2-28 0-2-8 2-10 4-4Z" fill="#b46936"/>
+
+  <!-- Cream muzzle -->
+  <ellipse cx="128" cy="160" rx="37" ry="28" fill="#fde6c4"/>
+
+  <!-- Rosy cheeks -->
+  <ellipse cx="90" cy="144" rx="10" ry="6.5" fill="#fb7185" opacity="0.45"/>
+  <ellipse cx="166" cy="144" rx="10" ry="6.5" fill="#fb7185" opacity="0.45"/>
+
+  <!-- Friendly eyes -->
+  <ellipse cx="105" cy="121" rx="7.5" ry="9" fill="#1e293b"/>
+  <ellipse cx="151" cy="121" rx="7.5" ry="9" fill="#1e293b"/>
+  <circle cx="102.5" cy="117.5" r="2.8" fill="#ffffff"/>
+  <circle cx="148.5" cy="117.5" r="2.8" fill="#ffffff"/>
+  <circle cx="107" cy="124" r="1.4" fill="#ffffff" opacity="0.7"/>
+  <circle cx="153" cy="124" r="1.4" fill="#ffffff" opacity="0.7"/>
+
+  <!-- Friendly brows -->
+  <path d="M95 107c6-4 14-4 19 0" fill="none" stroke="#5c2f10" stroke-width="3" stroke-linecap="round"/>
+  <path d="M142 107c5-4 13-4 19 0" fill="none" stroke="#5c2f10" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- Happy smile -->
+  <path d="M114 166c5 8 23 8 28 0" fill="none" stroke="#6b3410" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M128 154v16" stroke="#6b3410" stroke-width="2.6" stroke-linecap="round"/>
+
+  <!-- Glowing bright red nose -->
+  <circle cx="128" cy="146" r="34" fill="url(#noseAura)"/>
+  <ellipse cx="128" cy="145" rx="15" ry="12.5" fill="url(#redNose)"/>
+  <ellipse cx="122.5" cy="140.5" rx="4.8" ry="3" fill="#ffffff" opacity="0.78" transform="rotate(-18 122.5 140.5)"/>
+
+  <!-- Gold ring -->
+  <circle cx="128" cy="128" r="123" fill="none" stroke="url(#goldTrimR)" stroke-width="4" opacity="0.82"/>
+</svg>

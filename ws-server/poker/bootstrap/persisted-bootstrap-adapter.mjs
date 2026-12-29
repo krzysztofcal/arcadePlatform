@@ -1,8 +1,13 @@
+import { isDeepStrictEqual } from "node:util";
 import { parseStakes } from "../../shared/poker-domain/bots.mjs";
+import { matchesHandSeed } from "../engine/poker-engine.mjs";
 import { areCardsUnique, isValidTwoCards } from "../snapshot-runtime/poker-cards-utils.mjs";
 import { deriveDeterministicRuntimeHandState } from "../shared/runtime-hand-state.mjs";
+import { hasValidHeadsUpBlinds, needsBlindRunout } from "../shared/poker-action-reducer.mjs";
+import { computeSharedLegalActions } from "../shared/poker-primitives.mjs";
 
-const LIVE_HAND_PHASES = new Set(["PREFLOP", "FLOP", "TURN", "RIVER"]);
+const COMMUNITY_BY_PHASE = { PREFLOP: 0, FLOP: 3, TURN: 4, RIVER: 5 };
+const LIVE_HAND_PHASES = new Set(Object.keys(COMMUNITY_BY_PHASE));
 
 function hasCompleteRuntimePrivateHandState(state) {
   const handSeats = Array.isArray(state?.handSeats) && state.handSeats.length > 0
@@ -37,11 +42,42 @@ function hasCompleteRuntimePrivateHandState(state) {
   if (!showdownHoleCards.every(isValidTwoCards)) {
     return false;
   }
-  return areCardsUnique([
-    ...state.community,
-    ...state.deck,
-    ...showdownHoleCards.flat()
-  ]);
+  const cards = [...state.community, ...state.deck, ...showdownHoleCards.flat()];
+  return cards.every(card => typeof card === "string") && areCardsUnique(cards);
+}
+
+function canResumeDeal({ tableId, stateVersion, state, seats, derived, blindRunout, tournament, stakes }) {
+  const { handSeats, turnUserId } = state;
+  if (typeof state.handId !== "string" || !state.handId.trim() || state.handSettlement || state.showdown
+    || !Array.isArray(handSeats) || handSeats.length < 2 || !Array.isArray(state.seats)
+    || state.communityDealt !== COMMUNITY_BY_PHASE[state.phase] || !Array.isArray(state.community)
+    || state.community.length !== state.communityDealt) return false;
+  // WS computes side pots from the contributions at settlement. A stored
+  // allocation here would take precedence and could change the winners.
+  if (tournament && state.sidePots != null && (!Array.isArray(state.sidePots) || state.sidePots.length)) return false;
+  for (const seat of handSeats) {
+    if (!seat?.userId || !state.seats.some(s => s?.userId === seat.userId && s.seatNo === seat.seatNo)
+      || !seats.some(s => s.userId === seat.userId && s.seat === seat.seatNo)) return false;
+  }
+  // An inconsistent blind must not fall through as an ordinary player turn.
+  if (state.phase === "PREFLOP" && handSeats.length === 2) {
+    const hasAction = handSeats.some(({ userId }) => state.actedThisRoundByUserId?.[userId] === true
+      && state.lastBettingRoundActionByUserId?.[userId] != null);
+    // Historical cash stakes allow a zero small blind. WS issues 1/2 for those tables.
+    const useCashStakes = !tournament && stakes && (stakes.sb > 0 || !state.handId.startsWith("ws_hand_"));
+    const smallBlind = useCashStakes ? stakes.sb : null;
+    if (!hasAction && !hasValidHeadsUpBlinds(state, smallBlind)) return false;
+  }
+  if (!blindRunout) {
+    if (!Number.isSafeInteger(state.turnStartedAt) || !Number.isSafeInteger(state.turnDeadlineAt)
+      || state.turnDeadlineAt <= state.turnStartedAt || !Number.isSafeInteger(state.stacks?.[turnUserId])
+      || !computeSharedLegalActions({ statePublic: state, userId: turnUserId }).actions.length) return false;
+  }
+
+  if (!state.handSeed) return !tournament && hasCompleteRuntimePrivateHandState(state);
+  return !!derived && matchesHandSeed({ tableId, stateVersion, state })
+    && (state.deck === undefined || isDeepStrictEqual(state.deck, derived.deck))
+    && (state.holeCardsByUserId === undefined || isDeepStrictEqual(state.holeCardsByUserId, derived.holeCardsByUserId));
 }
 
 function isTerminalAllInCallPending(state) {
@@ -520,18 +556,30 @@ export function adaptPersistedBootstrap({ tableId, tableRow, seatRows, stateRow 
   const publicStacks = publicStackResult.stacks;
   const normalizedPokerState = { ...reconciledPokerState, seats: stateSeats };
   const derivedRuntimeHandState = deriveDeterministicRuntimeHandState(normalizedPokerState);
-  if (
-    LIVE_HAND_PHASES.has(normalizedPokerState.phase)
-    && !derivedRuntimeHandState
-    && !hasCompleteRuntimePrivateHandState(normalizedPokerState)
-    && isTerminalAllInCallPending(normalizedPokerState)
-  ) {
-    return {
-      ok: false,
-      code: "invalid_persisted_state",
-      message: "invalid_persisted_state",
-      reason: "live_hand_runtime_unrecoverable"
-    };
+  const blindRunout = needsBlindRunout(normalizedPokerState);
+  const tableMeta = normalizeTableMeta(tableRow, maxSeats);
+  const tournament = tableRow.lifecycle_kind === "TOURNAMENT";
+  const headsUp = pokerState.phase === "PREFLOP"
+    && (pokerState.handSeats?.length === 2 || Object.keys(pokerState.handStartStacksByUserId ?? {}).length === 2);
+  if (LIVE_HAND_PHASES.has(pokerState.phase)) {
+    const recoverable = tournament || headsUp
+      ? canResumeDeal({ tableId, stateVersion, state: pokerState, seats, derived: derivedRuntimeHandState,
+          blindRunout, tournament, stakes: tableMeta.stakes })
+      : derivedRuntimeHandState || !isTerminalAllInCallPending(normalizedPokerState)
+        || hasCompleteRuntimePrivateHandState(normalizedPokerState);
+    if (!recoverable) {
+      return {
+        ok: false,
+        code: "invalid_persisted_state",
+        message: "invalid_persisted_state",
+        reason: "live_hand_runtime_unrecoverable"
+      };
+    }
+  }
+  if (blindRunout) {
+    normalizedPokerState.turnUserId = null;
+    normalizedPokerState.turnStartedAt = null;
+    normalizedPokerState.turnDeadlineAt = null;
   }
   const seatDetailsByUserId = {};
   for (const seat of runtimeSeats) {
@@ -559,7 +607,7 @@ export function adaptPersistedBootstrap({ tableId, tableRow, seatRows, stateRow 
     table: {
       tableId,
       tableStatus: normalizeTableStatus(tableRow.status),
-      tableMeta: normalizeTableMeta(tableRow, maxSeats),
+      tableMeta,
       coreState: {
         roomId: tableId,
         maxSeats,

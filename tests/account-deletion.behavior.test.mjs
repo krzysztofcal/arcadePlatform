@@ -1,7 +1,11 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
+import './_setup/xp-test-env.mjs';
+import { deletionProject, deletionSubject, removeAuth0Profile } from '../ws-server/poker/runtime/auth0-account-deletion.mjs';
 import { requestDeletion, assertAccountActive, assertAccountActiveUnlocked, getDeletionStatus, advanceDeletion, assertDeletionLease, deleteAuthUser, issueDeletionStatusAccess, readDeletionStatusAccess, queueAccountPrivateFrame } from '../shared/account-deletion.mjs';
 
 const OWNER = '11111111-1111-4111-8111-111111111111';
@@ -215,6 +219,60 @@ test('privileged profile/favorite writes cannot recreate a suspended owner; exac
 });
 
 
+test('deletion tick distinguishes a game wait, retry, overdue incident and financial stop without exposing the request', async t => {
+  const { createAccountDeletionRuntime } = await import('../ws-server/poker/runtime/account-deletion.mjs');
+  const { db, beginSql } = await fixture(t);
+  const request = await beginSql(tx => requestDeletion(tx, OWNER));
+  const privateData = `select ${OWNER} ${request.request_id} {"handSeed":"seed","cards":["As"]}`;
+  const logs = [];
+  const runtime = createAccountDeletionRuntime({
+    beginSql, env: { ACCOUNT_DELETION_ENABLED: '1' }, klog: (...args) => logs.push(args),
+  });
+  await db.exec("update account_deletion_requests set phase='poker', accepted_at=clock_timestamp()");
+  runtime.steps.poker = async () => ({ waitUntil: new Date(Date.now() + 15000).toISOString() });
+  await runtime.tick();
+  assert.deepEqual(logs.splice(0), [['account_deletion_waiting', { stage: 'poker', code: 'waiting_for_game', outcome: 'waiting' }]]);
+  for (const [failure, code, overdue] of [
+    [privateData, 'dependency_unavailable'],
+    ['55P03', 'resource_busy'],
+    ['poker_privacy_conflict', 'version_conflict'],
+    ['poker_privacy_resync_required', 'readback_failed'],
+    ['poker_privacy_unknown_field', 'unknown_field', true],
+    ['poker_privacy_unknown_field', 'unknown_field', true],
+    ['financial_mismatch', 'financial_mismatch'],
+  ]) {
+    await db.exec("update account_deletion_requests set next_attempt_at=clock_timestamp()");
+    if (overdue) await db.exec("update account_deletion_requests set actionable_since=clock_timestamp()-interval '31 minutes'");
+    const [{ incident }] = (await db.query('select incident from account_deletion_requests')).rows;
+    runtime.steps.poker = async () => { throw Object.assign(new Error(privateData), { code: failure, detail: privateData }); };
+    await runtime.tick();
+    const financial = code === 'financial_mismatch';
+    const alert = financial || (overdue && !incident);
+    assert.deepEqual(logs.splice(0), [[alert ? 'account_deletion_operator_incident' : 'account_deletion_retry',
+      { stage: 'poker', code, outcome: alert ? 'incident' : 'retry' }]]);
+    const [row] = (await db.query(`select status, phase, error_code, incident,
+      next_attempt_at > clock_timestamp() as deferred from account_deletion_requests`)).rows;
+    assert.deepEqual(row, { status: financial ? 'ERROR' : 'RETRY', phase: 'poker', deferred: !financial,
+      error_code: financial ? 'financial_mismatch' : 'dependency_unavailable', incident: Boolean(overdue || financial) });
+  }
+  await runtime.tick();
+  assert.deepEqual(logs, []);
+});
+
+test('deletion scan treats only known error codes as busy and never logs provider fields', async () => {
+  const { createAccountDeletionRuntime } = await import('../ws-server/poker/runtime/account-deletion.mjs');
+  const logs = [];
+  const privateData = `select ${OWNER} {"cards":["AS"],"requestId":"${OTHER}"}`;
+  for (const [failure, code] of [['55P03', 'resource_busy'], [privateData, 'dependency_unavailable']]) {
+    const runtime = createAccountDeletionRuntime({
+      beginSql: async () => { throw Object.assign(new Error(privateData), { code: failure }); },
+      env: { ACCOUNT_DELETION_ENABLED: '1' }, klog: (...args) => logs.push(args),
+    });
+    await runtime.tick();
+    assert.deepEqual(logs.splice(0), [['account_deletion_tick_failed', { stage: 'tick', code, outcome: 'retry' }]]);
+  }
+});
+
 test('BURN diagnostic redacts provider details and preserves the original failure',async()=>{
  const {createAccountDeletionRuntime}=await import('../ws-server/poker/runtime/account-deletion.mjs');
  const failure=Object.assign(new Error('private SQL/token must not be logged'),{code:'57014'});
@@ -223,10 +281,9 @@ test('BURN diagnostic redacts provider details and preserves the original failur
   env:{ACCOUNT_DELETION_ENABLED:'1'},klog:(event,data)=>logs.push({event,data}),
   retireWallet:async()=>{throw failure;}});
  await assert.rejects(runtime.steps.burn({userId:OWNER,requestId:OTHER}),error=>error===failure);
- assert.equal(logs.length,1);assert.equal(logs[0].event,'account_deletion_burn_failed');
- assert.equal(logs[0].data.sqlState,'57014');assert.equal(logs[0].data.requestId,OTHER);
- assert.equal(typeof logs[0].data.durationMs,'number');
- assert.doesNotMatch(JSON.stringify(logs),/private SQL|token|message|stack/);
+ assert.deepEqual(logs,[{event:'account_deletion_burn_failed',data:{
+  stage:'burn',code:'dependency_unavailable',outcome:'retry'
+ }}]);
 });
 
 
@@ -254,4 +311,100 @@ test('unlocked auth check matches assertAccountActive results and takes no lifec
   assert.equal(seen.length, 1);
   assert.equal(seen.some(([sql]) => /advisory/.test(sql)), false);
   assert.deepEqual(seen[0][1], [OWNER]);
+});
+
+const prod = 'https://otbqfijerkieoxwpxjnm.supabase.co';
+const stage = 'https://krydukthwdvccggbyjfw.supabase.co';
+const domain = 'dev-v3trcqzgd3b2xceh.eu.auth0.com';
+const issuer = 'https://' + domain + '/';
+const subject = 'facebook|123456789';
+const productionEnv = {
+  SUPABASE_DB_URL:'postgresql://db.otbqfijerkieoxwpxjnm.supabase.co/postgres',
+  SUPABASE_URL:prod, AUTH_FACEBOOK_AUTH0_ISSUER:issuer, AUTH_FACEBOOK_AUTH0_STAGE_RETIRED:domain,
+};
+
+test('Auth0 deletion binds exactly one SQL + Admin identity, excluding legacy, unrelated and Stage identities', async t => {
+  const {db,beginSql} = await fixture(t);
+  await db.exec('create table auth.identities(user_id uuid references auth.users(id) on delete cascade,provider text,provider_id text,identity_data jsonb)');
+  const identity = {user_id:OWNER,provider:'custom:auth0-facebook',id:subject};
+  const resolve = (identities, project=prod) => beginSql(tx => deletionSubject(tx,project,OWNER,{
+    id:OWNER,identities,user_metadata:{sub:subject,iss:issuer}
+  }));
+  const insert = (data, id=subject, user=OWNER, provider=identity.provider) =>
+    db.query('insert into auth.identities values ($1,$2,$3,$4)',[user,provider,id,data]);
+  await insert({iss:issuer,sub:'facebook|99'},'facebook|99',OTHER);
+  await insert({},'123456789',OWNER,'facebook');
+  assert.equal(await resolve([{...identity,provider:'facebook'}]),null);
+  assert.equal(await resolve(undefined),null);
+  await assert.rejects(resolve([identity]));
+  const valid = {iss:issuer,sub:subject};
+  await insert(valid);
+  assert.equal(await resolve([identity]),subject);
+  assert.equal(await resolve([identity],stage),null);
+  for (const identities of [[],undefined,[identity,identity],[{...identity,user_id:OTHER}],[{...identity,id:'facebook|99'}]]) {
+    await assert.rejects(resolve(identities));
+  }
+  for (const data of [{}, {...valid,iss:'https://other.invalid/'}, {...valid,sub:'facebook|99'}]) {
+    await db.query('update auth.identities set identity_data=$1 where provider_id=$2',[data,subject]);
+    await assert.rejects(resolve([identity]));
+  }
+  await db.query('update auth.identities set identity_data=$1 where provider_id=$2',[valid,subject]);
+  await insert(valid);
+  await assert.rejects(resolve([identity]));
+});
+
+test('Auth0 credentials stay on the pinned production tenant and deletion requires a current lease and HTTP 204', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'auth0-worker-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const credential = join(dir, 'arcade-auth0-deletion');
+  const clientEnv = {...productionEnv, CREDENTIALS_DIRECTORY:dir};
+  const pair = 'a'.repeat(32) + '\n' + 'b'.repeat(64) + '\n';
+  let calls = [];
+  const request = async (env, overrides={}) => removeAuth0Profile({env,subject,reauthorize:async()=>{},
+    fetchImpl:async(url, options)=>{
+      calls.push(url);
+      assert.equal(options.redirect,'error');
+      if(options.method==='POST')return Response.json({token_type:'Bearer',access_token:'fixture-token',scope:'delete:users'});
+      return new Response(null,{status:204});
+    },...overrides});
+  await assert.rejects(request(clientEnv), /auth0_deletion_unconfigured/);
+  for (const bad of [pair + 'extra', pair.slice(1), pair.slice(0,40), pair + '\n', 'x'.repeat(500)]) {
+    await writeFile(credential,bad,{mode:0o400});
+    await assert.rejects(request(clientEnv), /auth0_deletion_unconfigured/);
+    await rm(credential);
+  }
+  await writeFile(credential + '.other',pair,{mode:0o400});
+  await symlink(credential + '.other',credential);
+  await assert.rejects(request(clientEnv), /auth0_deletion_unconfigured/);
+  await rm(credential);
+  await writeFile(credential,pair,{mode:0o400});
+  await chmod(credential,0o444);
+  await assert.rejects(request(clientEnv), /auth0_deletion_unconfigured/);
+  await chmod(credential,0o400);
+  assert.equal(deletionProject({SUPABASE_URL_V2:stage}),stage);
+  assert.equal(deletionProject({SUPABASE_URL:prod+'/',SUPABASE_URL_V2:prod}),prod);
+  for (const bad of [{SUPABASE_URL:stage},{SUPABASE_URL:prod+'.invalid'},{SUPABASE_URL_V2:stage},
+    {SUPABASE_DB_URL:''},{SUPABASE_DB_URL:'postgresql://db.krydukthwdvccggbyjfw.supabase.co/postgres'},
+    {SUPABASE_DB_URL:'postgresql://role.krydukthwdvccggbyjfw@aws-0-eu-west-3.pooler.supabase.com/postgres'},
+    {SUPABASE_DB_URL:'postgresql://role.otbqfijerkieoxwpxjnm@aws-0-eu-west-3.pooler.supabase.com.invalid/postgres'},
+    {AUTH_FACEBOOK_AUTH0_ISSUER:issuer+'wrong/'},{AUTH_FACEBOOK_AUTH0_STAGE_RETIRED:''},
+    {CREDENTIALS_DIRECTORY:''},{CREDENTIALS_DIRECTORY:'relative'},
+    {AUTH0_DELETION_CLIENT_SECRET:'b'.repeat(64)},{AUTH0_DELETION_CLIENT_ID:'a'.repeat(32)}]) {
+    await assert.rejects(request({...clientEnv,...bad}));
+  }
+  for(const id of ['', [subject], 'google|1','facebook|0','facebook|1/other','facebook|1?x=y']){
+    await assert.rejects(request(clientEnv,{subject:id}));
+  }
+  assert.deepEqual(calls,[]);
+  await assert.rejects(request(clientEnv,{reauthorize:async()=>{throw new Error('lease lost');}}),/lease lost/);
+  assert.deepEqual(calls,[issuer+'oauth/token']);
+  for (const invalid of [new Response(null,{status:401}),Response.json({}),
+    Response.json({token_type:'Bearer',access_token:'fake',scope:'read:users delete:users'})]) {
+    await assert.rejects(request(clientEnv,{fetchImpl:async()=>invalid}),/token_unavailable/);
+  }
+  for(const status of [200,302,401,403,404,429,503]){
+    await assert.rejects(request(clientEnv,{fetchImpl:async(_url,options)=>options.method==='POST'
+      ? Response.json({token_type:'Bearer',access_token:'fixture-token'})
+      : new Response(null,{status})}),/deletion_unconfirmed/);
+  }
 });

@@ -59,6 +59,7 @@ register("WARN", "accounting", ["ws_gift_purchase_rejected"]);
 
 // #797 Sit & Go runtime.
 register("INFO", "table_lifecycle", [
+  "ws_tournament_schema_missing",
   "ws_tournament_closed",
   "ws_tournament_hand_recorded",
   "ws_tournament_started",
@@ -447,5 +448,5 @@ export {
   POKER_LOG_SEVERITIES
 };
 
-register("INFO", "ledger", ["poker_demand_refill_seed", "ws_demand_refill_settled"]);
+register("INFO", "ledger", ["poker_demand_refill_seed", "ws_demand_refill_settled", "ws_tournament_bot_funding"]);
 register("WARN", "ledger", ["poker_demand_refill_seed_error", "ws_demand_refill_settled_error"]);

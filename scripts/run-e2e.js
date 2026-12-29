@@ -21,6 +21,14 @@ function resolvePlaywrightCli() {
   return null;
 }
 
+// Keep browser preparation and its skip marker in the same slot as the tests.
+require('./playwright-guard.cjs').enter();
+const args = process.argv.slice(2);
+if (args[0] === '--prepare') {
+  args.shift();
+  const prep = spawnSync(process.execPath, [path.join(__dirname, 'prepare-playwright.js')], { stdio: 'inherit' });
+  if (prep.status !== 0) process.exit(prep.status ?? 1);
+}
 const resolvedCli = resolvePlaywrightCli();
 if (!resolvedCli) {
   console.warn('⚠️  Playwright tests skipped: no Playwright package is installed.');
@@ -57,7 +65,7 @@ if (!childEnv.XP_DEBUG) {
   childEnv.XP_DEBUG = '1';
 }
 
-const result = spawnSync(process.execPath, [cliPath, 'test', ...process.argv.slice(2)], {
+const result = spawnSync(process.execPath, [cliPath, 'test', ...args], {
   stdio: 'inherit',
   env: childEnv,
 });

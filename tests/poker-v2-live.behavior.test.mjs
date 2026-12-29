@@ -33,6 +33,7 @@ function makeElement(id){
     parentNode: null,
     attributes: {},
     _listeners: {},
+    append(...children){ children.forEach(child => this.appendChild(child)); },
     appendChild(child){ if (child.parentNode) child.parentNode.removeChild(child); child.parentNode = this; this.children.push(child); return child; },
     removeChild(child){ this.children = this.children.filter((it) => it !== child); child.parentNode = null; },
     contains(target){
@@ -114,7 +115,7 @@ function createHarness(options = {}){
     'pokerAutoRebuyPreference', 'pokerAutoRebuyPreferenceWrap', 'pokerAutoRebuyPreferenceHint',
     'pokerCardFxLayer', 'pokerRoomDealer', 'pokerSeatLayer', 'pokerSeatNameLayer', 'pokerSeatTransientLayer', 'pokerSeatChipLayer', 'pokerChipFxLayer', 'pokerReactionLayer', 'pokerPotPill', 'pokerPotChipStack', 'pokerCommunityCards', 'pokerDealerChip',
     'pokerHeroCards', 'pokerV2LiveStatus', 'pokerV2TableMeta', 'pokerV2TurnText',
-    'pokerV2StackText', 'pokerV2ErrorText', 'pokerLiveNotice', 'pokerV2ViewOnlyNotice', 'pokerV2SeatNo',
+    'pokerV2StackText', 'pokerV2ErrorText', 'pokerLiveNotice', 'pokerRetryNow', 'pokerV2ViewOnlyNotice', 'pokerV2SeatNo',
     'pokerV2BuyIn', 'pokerV2JoinBtn', 'pokerV2StartBtn', 'pokerV2LeaveConfirmModal', 'pokerV2LeaveConfirmYes', 'pokerV2LeaveConfirmCancel',
     'pokerV2AutoRebuyConfirmModal', 'pokerV2AutoRebuyConfirmTitle', 'pokerV2AutoRebuyConfirmCopy', 'pokerV2AutoRebuyConfirmYes', 'pokerV2AutoRebuyConfirmCancel',
     'pokerV2ReactionControl', 'pokerV2ReactionBtn', 'pokerV2ReactionMenu',
@@ -208,9 +209,9 @@ function createHarness(options = {}){
       if (typeof options.sendRebuy === 'function') return options.sendRebuy(payload, { attempt: rebuyPayloads.length, requestId: requestId || null });
       return Promise.resolve({ ok: true });
     },
-    sendLeave(payload){
+    sendLeave(payload, requestId){
       leavePayloads.push(payload);
-      if (typeof options.sendLeave === 'function') return options.sendLeave(payload, { attempt: leavePayloads.length });
+      if (typeof options.sendLeave === 'function') return options.sendLeave(payload, { attempt: leavePayloads.length, requestId });
       return Promise.resolve({ ok: true });
     },
     sendReaction(reactionKey){
@@ -273,12 +274,15 @@ function createHarness(options = {}){
     Image: ThemeImage,
     window: {
       PokerEvents: options.track,
+      ChipsClient: options.chips,
+      performance: { getEntriesByType: () => [{ type: options.navigation || 'navigate' }] },
       crypto: { randomUUID: () => 'replay-nonce' },
       innerWidth: Number.isFinite(options.innerWidth) ? options.innerWidth : 320,
       innerHeight: Number.isFinite(options.innerHeight) ? options.innerHeight : 640,
       addEventListener(type, fn){ windowEvents[type] = windowEvents[type] || []; windowEvents[type].push(fn); },
       removeEventListener(type, fn){ windowEvents[type] = (windowEvents[type] || []).filter((handler) => handler !== fn); },
       location: {
+        origin: 'https://local.test',
         replace(url){ this.href = url; },
         search: typeof options.search === 'string' ? options.search : '?tableId=table-1',
         href: ''
@@ -298,6 +302,7 @@ function createHarness(options = {}){
       },
       matchMedia(){ return motionQuery; },
       MobilePokerAudio: options.audio,
+      PokerSitGo: options.sitgo,
       getComputedStyle(node){ return node.style; },
       setInterval(fn){
         intervalTimers.push(fn);
@@ -333,6 +338,7 @@ function createHarness(options = {}){
       clear(){ localStorageEntries.clear(); }
     },
     document: {
+      referrer: options.referrer ?? 'https://local.test/poker/',
       readyState: 'loading',
       documentElement: { lang: options.lang || 'en' },
       addEventListener(type, fn){ documentEvents[type] = documentEvents[type] || []; documentEvents[type].push(fn); },
@@ -369,6 +375,11 @@ function createHarness(options = {}){
     };
   }
 
+  if (options.search?.includes('joinIntent=') && options.identityReader !== null){
+    sandbox.window.SupabaseAuth ??= {};
+    sandbox.window.SupabaseAuth.getIdentity = options.identityReader || (() => ({ userId: 'user-1', generation: 1 }));
+  }
+
   if (options.guestSession) {
     sandbox.sessionStorage.setItem('poker:guestSession', JSON.stringify(options.guestSession));
   }
@@ -376,9 +387,57 @@ function createHarness(options = {}){
     sandbox.sessionStorage.setItem(key, options.sessionStorageEntries[key]);
   });
 
+  if (options.storageBlocked) Object.defineProperty(sandbox.window, 'sessionStorage', { get(){ throw new Error('disabled'); } });
   vm.createContext(sandbox);
+  if (options.search?.includes('joinIntent=') && options.entryGuard !== 'missing'){
+    const markup = fs.readFileSync('poker/table-v2.html', 'utf8');
+    const guard = markup.match(/<script data-poker-entry>([\s\S]*?)<\/script>/);
+    if (guard){
+      sandbox.navigator = sandbox.window.navigator = { onLine: options.entryGuard !== 'initially offline' };
+      vm.runInContext(guard[1], sandbox);
+      if (options.abortBeforeController) return { storage: sandbox.sessionStorage, fireWindowEvent };
+      if (options.entryGuard === 'pagehide') fireWindowEvent('pagehide');
+      if (options.entryGuard === 'interrupted') fireWindowEvent('offline');
+      sandbox.navigator.onLine = true;
+      if (options.entryGuard === 'interrupted' || options.entryGuard === 'online only') fireWindowEvent('online');
+    }
+  }
+  if (options.loadChips) vm.runInContext(fs.readFileSync('js/chips/client.js', 'utf8'), sandbox);
+  if (options.wire){
+    // Exercise both production layers. Only the wire and token endpoint are fake.
+    const wire = options.wire;
+    sandbox.window.WebSocket = class {
+      constructor(){ wire.socket = this; this.readyState = 0; }
+      open(){ this.readyState = 1; this.onopen(); }
+      send(raw){ wire.frames.push(JSON.parse(raw)); }
+      message(frame){ this.onmessage({ data: JSON.stringify(frame) }); }
+      close(){ this.readyState = 3; this.onclose({ code: 1006 }); }
+    };
+    const read = sandbox.fetch;
+    sandbox.fetch = (url, opts) => url.endsWith('ws-mint-token')
+      ? Promise.resolve({ ok: true, json: async () => ({ ok: true, token: 'local' }) })
+      : read(url, opts);
+    for (const name of ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']) sandbox[name] = sandbox.window[name];
+    vm.runInContext(fs.readFileSync('poker/poker-ws-client.js', 'utf8'), sandbox);
+  }
+  if (options.loadSitGo) {
+    sandbox.document.body = makeElement('body');
+    sandbox.document.getElementById = id => elements[id] || sandbox.document.body.children.find(n => n.id === id) || null;
+    sandbox.document.removeEventListener = (name, fn) => {
+      documentEvents[name] = (documentEvents[name] || []).filter(handler => handler !== fn);
+    };
+    sandbox.document.createElement = tag => {
+      const node = makeElement(tag);
+      node.querySelector = selector => node.children.find(child => child.id === selector);
+      return node;
+    };
+    sandbox.setTimeout = sandbox.window.setTimeout;
+    sandbox.setInterval = sandbox.window.setInterval;
+    sandbox.clearInterval = sandbox.window.clearInterval;
+    vm.runInContext(fs.readFileSync('js/poker-sitgo.js', 'utf8'), sandbox);
+  }
   const closureEnd = source.lastIndexOf('})();');
-  const privacySource = source.slice(0, closureEnd) + 'window.__reconnectForTest = function(){ return { seat: reconnectSeatNo, youSeat: state.youSeat, autoJoin: shouldAutoJoin, inactivity: inactivityExit && inactivityExit.status, redirectRemaining: closedTableRedirectRemaining }; }; window.__cardClaimsForTest = function(){ return cardFxClaims; }; window.__madeHandForTest = function(){ return heroMadeHandIdentities(); }; window.__heroCardsForTest = function(){ return state.heroCards; }; window.__missingHeroHudForTest = function(){ renderedSeatHud = {}; renderHeroCards(); positionHeroCards(); renderDealerChip(); }; window.__avatarUrlForTest = function(seatNo,url){ var seat = state.seats.find(function(row){ return row.seatNo === seatNo; }); seat.botPresentation = {avatarPath:url}; render(); }; window.__getSeatRevealCardsForTest = getSeatRevealCards; window.__opponentHeldCardsForTest = function(userId){ return getOpponentHeldCardCount(state.seats.find(function(seat){ return seat.userId === userId; }), state.handId, state.betThisRoundByUserId); };\n' + source.slice(closureEnd);
+  const privacySource = source.slice(0, closureEnd) + 'window.__reconnectForTest = function(){ return { youSeat: state.youSeat, autoJoin: shouldAutoJoin, inactivity: inactivityExit && inactivityExit.status, redirectRemaining: closedTableRedirectRemaining }; }; window.__cardClaimsForTest = function(){ return cardFxClaims; }; window.__madeHandForTest = function(){ return heroMadeHandIdentities(); }; window.__heroCardsForTest = function(){ return state.heroCards; }; window.__missingHeroHudForTest = function(){ renderedSeatHud = {}; renderHeroCards(); positionHeroCards(); renderDealerChip(); }; window.__avatarUrlForTest = function(seatNo,url){ var seat = state.seats.find(function(row){ return row.seatNo === seatNo; }); seat.botPresentation = {avatarPath:url}; render(); }; window.__getSeatRevealCardsForTest = getSeatRevealCards; window.__opponentHeldCardsForTest = function(userId){ return getOpponentHeldCardCount(state.seats.find(function(seat){ return seat.userId === userId; }), state.handId, state.betThisRoundByUserId); };\n' + source.slice(closureEnd);
   vm.runInContext(privacySource, sandbox, { filename: 'poker/poker-v2.js' });
 
 async function flush(){
@@ -459,6 +518,8 @@ async function flush(){
       if (arguments.length >= 2) return authChangeHandler(event || 'TOKEN_REFRESHED', user, session);
       return authChangeHandler('TOKEN_REFRESHED', user);
     },
+    getDialog(id){ return sandbox.document.getElementById(id); },
+    tickIntervals(){ intervalTimers.slice().forEach(fn => fn()); },
     getIntervalCount(){ return intervalTimers.length; },
     getSessionStorage(key){ return sandbox.sessionStorage.getItem(key); },
     getLocalStorage(key){ return sandbox.localStorage.getItem(key); },
@@ -497,6 +558,7 @@ function sendInitialTableSnapshot(harness, options = {}){
     you: { seat: null }
   };
   if (options.buyIn != null) payload.table.buyIn = options.buyIn;
+  if (options.tournament) payload.tournament = options.tournament;
   harness.getCreateOptions().onSnapshot({ kind: 'stateSnapshot', payload });
 }
 
@@ -788,8 +850,8 @@ test('poker v2 restores Join after authoritative seat removal without clearing a
     }
   });
   await reconnectHarness.flush();
-  assert.equal(reconnectHarness.joinPayloads.length, 1, 'recovery should resume the remembered seat through JOIN');
-  assert.equal(reconnectHarness.elements.pokerV2JoinBtn.hidden, true);
+  assert.equal(reconnectHarness.joinPayloads.length, 0, 'a lost seat cannot be repurchased by reconnect');
+  assert.equal(reconnectHarness.elements.pokerV2JoinBtn.hidden, false);
 
   reconnectWs.onSnapshot({
     kind: 'stateSnapshot',
@@ -802,7 +864,7 @@ test('poker v2 restores Join after authoritative seat removal without clearing a
     }
   });
   await reconnectHarness.flush();
-  assert.equal(reconnectHarness.elements.pokerV2JoinBtn.hidden, true, 'a no-seat snapshot must not discard the active reconnect JOIN');
+  assert.equal(reconnectHarness.elements.pokerV2JoinBtn.hidden, false, 'a second frame still permits an explicit JOIN');
 });
 
 test('poker v2 tears down the previous user socket and ignores stale access preflights', async () => {
@@ -860,6 +922,24 @@ test('poker v2 tears down the previous user socket and ignores stale access pref
   await harness.flush();
   assert.equal(harness.getCreateCount(), 1, 'stale successful preflight must be ignored');
   assert.equal(harness.getDestroyCount(), 1, 'stale result must not restore the destroyed socket');
+});
+
+test('a tournament spectator subscribes without a cash join or tier warning', async () => {
+  const harness = createHarness({
+    search: '?tableId=table-1&autoJoin=1',
+    tableAccess: { tableId: 'table-1', buyIn: 1500, allowed: false, viewAllowed: true, rejoin: false, reason: 'tournament_spectator' }
+  });
+  harness.fireDomContentLoaded();
+  await harness.flush();
+  assert.equal(harness.getCreateCount(), 1);
+  sendInitialTableSnapshot(harness, { buyIn: 1500, tournament: { tournamentId: 'cup', state: 'RUNNING' } });
+  harness.advanceTime(2000);
+  await harness.flush();
+  assert.equal(harness.elements.pokerV2ViewOnlyNotice.textContent, 'Watching tournament');
+  assert.equal(harness.elements.pokerV2JoinBtn.hidden, true);
+  assert.equal(harness.elements.pokerV2RebuyPanel.hidden, true);
+  assert.equal(harness.elements.pokerSpectatorJoinIntro.hidden, true);
+  assert.equal(harness.joinPayloads.length, 0);
 });
 
 test('poker v2 lets a view-only viewer observe the table without Join, intro, or auto-join', async () => {
@@ -942,7 +1022,7 @@ test('poker v2 shows tier-specific view-only notices for too-high and too-low ba
   assert.equal(tooLowHarness.elements.pokerV2ViewOnlyNotice.textContent, 'View only: you need at least 550 CH to unlock 500 CH tables.');
 
   const allowedHarness = createHarness({
-    search: '?tableId=table-1&autoJoin=1',
+    ...paidEntry(500),
     tableAccess: { tableId: 'table-1', buyIn: 500, allowed: true, rejoin: false, reason: 'available' }
   });
   allowedHarness.fireDomContentLoaded();
@@ -950,7 +1030,7 @@ test('poker v2 shows tier-specific view-only notices for too-high and too-low ba
   sendInitialTableSnapshot(allowedHarness, { buyIn: 500 });
   await allowedHarness.flush();
   assert.equal(allowedHarness.elements.pokerV2ViewOnlyNotice.hidden, true, 'allowed table must hide view-only notice');
-  assert.equal(allowedHarness.joinPayloads.length, 1, 'allowed table with autoJoin=1 should send join as before');
+  assert.equal(allowedHarness.joinPayloads.length, 1, 'a bound decision at the allowed tier should join');
 });
 
 test('poker v2 ignores stale auth tokens and initial identity results', async () => {
@@ -2729,7 +2809,7 @@ test('poker v2 renders authoritative out-of-chips state with stable disabled act
   assert.equal(harness.elements.pokerV2RebuyBtn.hidden, true);
 });
 
-test('poker v2 resumes a stored rebuy only after a full snapshot and never creates a new request id', async () => {
+test('poker v2 requires a manual retry for a stored rebuy after reconciling its snapshot', async () => {
   const stored = JSON.stringify({
     phase: 'pending',
     requestId: 'rebuy_reload_1',
@@ -2774,6 +2854,9 @@ test('poker v2 resumes a stored rebuy only after a full snapshot and never creat
   await pendingHarness.flush();
   pendingHarness.getCreateOptions().onSnapshot(buildSnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }));
   await pendingHarness.flush();
+  assert.deepEqual(pendingHarness.rebuyRequestIds, []);
+  pendingHarness.elements.pokerV2RebuyBtn.click();
+  await pendingHarness.flush();
   assert.deepEqual(pendingHarness.rebuyRequestIds, ['rebuy_reload_1']);
   pendingHarness.getCreateOptions().onSnapshot(buildSnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }));
   await pendingHarness.flush();
@@ -2800,6 +2883,118 @@ function autoRebuySnapshot(playerState){
     }
   };
 }
+
+test('a resumed auto-rebuy requires participation by the same account at the same seat', async () => {
+  const tokenFor = id => 'aaa.' + Buffer.from(JSON.stringify({ sub: id })).toString('base64url') + '.zzz';
+  const h = createHarness({
+    search: '?tableId=table-1&resumeOnly=1', authUser: { id: 'user-1' },
+    localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-2', JSON.stringify({ enabled: true })]])
+  });
+  h.fireDomContentLoaded();
+  await h.flush();
+  await waitFor(() => h.getCreateOptions() !== null);
+  h.getCreateOptions().onSnapshot(autoRebuySnapshot({ status: 'ACTIVE', stack: 500, canRebuy: false }));
+  await h.flush();
+  h.setAuthToken(tokenFor('user-2'));
+  h.triggerAuthChange({ id: 'user-2' }, { access_token: tokenFor('user-2') });
+  await h.flush();
+  await waitFor(() => h.getCreateCount() === 2);
+  const next = h.getCreateOptions();
+  next.onStatus('auth_ok', { roomId: 'table-1' });
+  await h.flush();
+  const bust = { status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true };
+  const frame = player => JSON.parse(JSON.stringify(autoRebuySnapshot(player)).replaceAll('user-1', 'user-2'));
+  next.onSnapshot(frame(bust));
+  await h.flush();
+  assert.deepEqual(h.rebuyRequestIds, [], 'an old bust belongs to B, not the funded seat observed under A');
+  next.onSnapshot(frame({ status: 'ACTIVE', stack: 100, canRebuy: false }));
+  next.onSnapshot(frame(bust));
+  await h.flush();
+  assert.equal(h.rebuyRequestIds.length, 1, 'a new bust by B honors B’s preference');
+});
+
+test('a resumed auto-rebuy cannot follow a seat after a price change or a spectator interval', async () => {
+  for (const change of ['stake', 'spectator']){
+    const h = createHarness({
+      search: '?tableId=table-1&resumeOnly=1',
+      localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: true })]])
+    });
+    h.fireDomContentLoaded();
+    await h.flush();
+    const ws = h.getCreateOptions();
+    ws.onStatus('auth_ok', { roomId: 'table-1' });
+    ws.onSnapshot(autoRebuySnapshot({ status: 'ACTIVE', stack: 500, canRebuy: false }));
+    await h.flush();
+    if (change === 'spectator') sendInitialTableSnapshot(h, { buyIn: 500 });
+    const bust = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true });
+    if (change === 'stake') bust.payload.table.buyIn = 1000;
+    ws.onSnapshot(bust);
+    await h.flush();
+    assert.deepEqual(h.rebuyRequestIds, [], change);
+  }
+});
+
+test('a resumed all-in is a live hand even at zero chips and honors auto-rebuy once on a later loss', async () => {
+  const h = createHarness({
+    search: '?tableId=table-1&resumeOnly=1',
+    localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: true })]])
+  });
+  h.fireDomContentLoaded();
+  await h.flush();
+  const ws = h.getCreateOptions();
+  ws.onStatus('auth_ok', { roomId: 'table-1' });
+  await h.flush();
+  const live = autoRebuySnapshot({ status: 'ACTIVE', stack: 0, canRebuy: false });
+  live.payload.public.hand.status = 'RIVER';
+  ws.onSnapshot(live);
+  await h.flush();
+  assert.equal(h.rebuyRequestIds.length, 0);
+  const bust = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true });
+  ws.onSnapshot(bust);
+  ws.onSnapshot(bust);
+  await h.flush();
+  assert.equal(h.rebuyRequestIds.length, 1);
+  assert.equal(h.rebuyPayloads[0].amount, 500);
+});
+
+test('a resume-only return never buys chips for an existing bust and manual retry keeps its request id', async () => {
+  const key = 'poker:pendingRebuy:user-1:table-1';
+  const stored = JSON.stringify({ phase: 'pending', requestId: 'original', tableId: 'table-1', userId: 'user-1',
+    payload: { tableId: 'table-1', amount: 500 } });
+  for (const mode of ['pending', 'auto', 'funded']){
+    const h = createHarness({
+      search: '?tableId=table-1&resumeOnly=1',
+      localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: mode === 'auto' })]]),
+      sessionStorageEntries: mode === 'auto' ? {} : { [key]: stored }
+    });
+    h.fireDomContentLoaded();
+    await h.flush();
+    const ws = h.getCreateOptions();
+    ws.onStatus('auth_ok', { roomId: 'table-1' });
+    await h.flush();
+    const bust = { status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true };
+    const funded = { status: 'ACTIVE', stack: 500, canRebuy: false };
+    ws.onSnapshot(autoRebuySnapshot(mode === 'funded' ? funded : bust));
+    await h.flush();
+    ws.onSnapshot(autoRebuySnapshot(mode === 'funded' ? funded : bust));
+    await h.flush();
+    assert.deepEqual(h.rebuyRequestIds, [], mode);
+    if (mode === 'funded'){
+      assert.equal(h.getSessionStorage(key), null);
+    } else if (mode === 'pending'){
+      assert.equal(h.elements.pokerV2RebuyBtn.disabled, false);
+      h.elements.pokerV2RebuyBtn.click();
+      await h.flush();
+      assert.deepEqual(h.rebuyRequestIds, ['original']);
+    } else {
+      ws.onSnapshot(autoRebuySnapshot(funded));
+      await h.flush();
+      ws.onSnapshot(autoRebuySnapshot(bust));
+      await h.flush();
+      assert.equal(h.rebuyRequestIds.length, 1, 'a later bust still honors the confirmed preference');
+    }
+  }
+});
 
 test('poker v2 confirms the authoritative buy-in before enabling auto-rebuy and updates the hero indicator', async () => {
   const storage = new Map();
@@ -2952,6 +3147,7 @@ test('poker v2 shows synchronized auto-rebuy feedback only after authoritative s
   const ws = harness.getCreateOptions();
   ws.onStatus('auth_ok', { roomId: 'table-1' });
   await harness.flush();
+  ws.onSnapshot(autoRebuySnapshot({ status: 'ACTIVE', stack: 500, canRebuy: false }));
   ws.onSnapshot(autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }));
   await harness.flush();
 
@@ -3041,7 +3237,7 @@ test('poker v2 classifies a manual retry of recovered auto-rebuy as manual', asy
   assert.equal(findChildByClass(transientSeat(harness, heroSeat), 'poker-auto-rebuy-toast--avatar'), undefined);
 });
 
-test('poker v2 recovers an auto-rebuy success from a funded snapshot exactly once', async () => {
+test('poker v2 retires an old rebuy without attributing another funded stack to it', async () => {
   const stored = JSON.stringify({
     phase: 'pending',
     requestId: 'rebuy_auto_recovered_1',
@@ -3064,7 +3260,7 @@ test('poker v2 recovers an auto-rebuy success from a funded snapshot exactly onc
   await harness.flush();
 
   assert.equal(harness.rebuyRequestIds.length, 0);
-  assert.equal(harness.elements.pokerV2AutoRebuyBalanceToast.textContent, '-500 CH');
+  assert.equal(harness.elements.pokerV2AutoRebuyBalanceToast.hidden, true);
   assert.equal(harness.getSessionStorage('poker:pendingRebuy:user-1:table-1'), null);
   harness.advanceTime(2_999);
   ws.onSnapshot(funded);
@@ -3101,6 +3297,7 @@ test('poker v2 auto-rebuy fires exactly one existing rebuy request when enabled 
   const ws = harness.getCreateOptions();
   ws.onStatus('auth_ok', { roomId: 'table-1' });
   await harness.flush();
+  ws.onSnapshot(autoRebuySnapshot({ status: 'ACTIVE', stack: 500, canRebuy: false }));
   ws.onSnapshot(autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }));
   await harness.flush();
   assert.equal(harness.rebuyPayloads.length, 1);
@@ -3115,6 +3312,7 @@ test('poker v2 auto-rebuy stays silent when the preference is disabled', async (
   const ws = harness.getCreateOptions();
   ws.onStatus('auth_ok', { roomId: 'table-1' });
   await harness.flush();
+  ws.onSnapshot(autoRebuySnapshot({ status: 'ACTIVE', stack: 500, canRebuy: false }));
   ws.onSnapshot(autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }));
   await harness.flush();
   assert.equal(harness.rebuyPayloads.length, 0);
@@ -3129,6 +3327,7 @@ test('poker v2 auto-rebuy does not repeat on repeated snapshots or during a pend
   const ws = harness.getCreateOptions();
   ws.onStatus('auth_ok', { roomId: 'table-1' });
   await harness.flush();
+  ws.onSnapshot(autoRebuySnapshot({ status: 'ACTIVE', stack: 500, canRebuy: false }));
   ws.onSnapshot(autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }));
   await harness.flush();
   ws.onSnapshot(autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }));
@@ -3178,7 +3377,7 @@ test('poker v2 retries a rebuy error with the same id and ignores clicks while p
   assert.equal(harness.elements.pokerV2RebuyPanel.hidden, true);
 });
 
-test('poker v2 keeps a rebuy pending across a technical live restart and resumes it once', async () => {
+test('poker v2 keeps a rebuy ID across a technical live restart for an explicit retry', async () => {
   let rejectRebuy = null;
   const tokenOne = 'aaa.' + Buffer.from(JSON.stringify({ sub: 'user-1' })).toString('base64') + '.one';
   const tokenTwo = 'aaa.' + Buffer.from(JSON.stringify({ sub: 'user-1' })).toString('base64') + '.two';
@@ -3225,6 +3424,9 @@ test('poker v2 keeps a rebuy pending across a technical live restart and resumes
   harness.getCreateOptions().onSnapshot(buildSnapshot());
   await harness.flush();
 
+  assert.deepEqual(harness.rebuyRequestIds, [requestId]);
+  harness.elements.pokerV2RebuyBtn.click();
+  await harness.flush();
   assert.deepEqual(harness.rebuyRequestIds, [requestId, requestId]);
   harness.getCreateOptions().onSnapshot(buildSnapshot());
   await harness.flush();
@@ -3627,15 +3829,138 @@ test('socket, authentication, protocol and retry events only expose fixed names'
   ws.onStatus('error', info);
   ws.onStatus('command_error', info);
   ws.onStatus('reconnecting', info);
+  ws.onStatus('reconnect_attempt', info);
   ws.onStatus('failed', info);
   ws.onStatus('failed', { ...info, stage: 'auth' });
   ws.onStatus('auth_ok');
   ws.onStatus('auth_ok');
   assert.deepEqual(events, [
     ['poker_socket_error'], ['poker_protocol_error'], ['poker_protocol_error'],
-    ['poker_reconnect_attempt'], ['poker_reconnect_error'], ['poker_ws_auth_error'],
+    ['poker_connect_delayed'], ['poker_reconnect_attempt'], ['poker_reconnect_error'], ['poker_ws_auth_error'],
     ['poker_reconnect_auth_ok']
   ]);
+});
+
+test('initial retries report one interruption phase per socket, manual retry never sends a cash command', async () => {
+  const events = [];
+  const wire = { frames: [] };
+  const h = createHarness({ track: (...args) => events.push(args), wire });
+  h.fireDomContentLoaded();
+  await waitFor(() => wire.socket);
+  const retry = h.elements.pokerRetryNow;
+  const auth = async () => {
+    wire.socket.open();
+    wire.socket.message({ type: 'helloAck' });
+    await h.flush();
+    wire.socket.message({ type: 'authOk' });
+  };
+  wire.socket.onerror({ message: 'private' });
+  wire.socket.close();
+  h.advanceTime(500);
+  wire.socket.open();
+  wire.socket.close();
+  h.advanceTime(1000);
+  wire.socket.open();
+  wire.socket.message({ type: 'helloAck' });
+  wire.socket.close();
+  h.advanceTime(2000);
+  wire.socket.open();
+  wire.socket.message({ type: 'helloAck' });
+  await h.flush();
+  assert.equal(wire.frames.at(-1).type, 'auth');
+  wire.socket.close();
+  h.advanceTime(1499);
+  assert.equal(retry.hidden, true);
+  h.advanceTime(2501);
+  await auth();
+  wire.socket.message({ type: 'stateSnapshot', payload: { tableId: 'other' } });
+  wire.socket.close();
+  assert.equal(retry.hidden, false);
+  const previous = wire.socket;
+  retry.click();
+  const replacement = wire.socket;
+  assert.notEqual(replacement, previous);
+  retry.click();
+  h.advanceTime(8000);
+  assert.equal(wire.socket, replacement);
+  await auth();
+  assert.equal(retry.hidden, true);
+  const snapshot = { type: 'stateSnapshot', payload: { tableId: 'table-1', stateVersion: 3 } };
+  wire.socket.message(snapshot);
+  wire.socket.message(snapshot);
+  assert.equal(h.elements.pokerLiveNotice.hidden, true);
+  wire.socket.close();
+  assert.equal(retry.hidden, true);
+  assert.deepEqual(events.filter(([name]) => name.endsWith('_interrupted')), [
+    ['poker_ws_open_interrupted'], ['poker_ws_hello_interrupted'], ['poker_ws_token_interrupted'], ['poker_ws_auth_interrupted'],
+    ['poker_ws_snapshot_interrupted'], ['poker_ws_live_interrupted']
+  ]);
+  assert.deepEqual(events.filter(([name]) => name.startsWith('poker_connect_') || name === 'poker_retry_now'), [
+    ['poker_connect_delayed'], ['poker_retry_now'], ['poker_connect_ready'], ['poker_connect_ready_medium']
+  ]);
+  assert.ok(wire.frames.every(f => ['hello', 'auth', 'table_state_sub'].includes(f.type)));
+});
+
+test('a background start reports one pause without a fictitious socket failure and waits for the full state', async () => {
+  const events = [];
+  const wire = { frames: [] };
+  const h = createHarness({ track: name => events.push(name), wire });
+  h.setDocumentHidden(true);
+  h.fireDomContentLoaded();
+  await waitFor(() => events.includes('poker_connect_delayed'));
+  h.fireDocumentEvent('visibilitychange');
+  h.advanceTime(30000);
+  assert.equal(wire.socket, undefined);
+  assert.equal(h.elements.pokerRetryNow.hidden, true);
+  h.setDocumentHidden(false);
+  h.fireDocumentEvent('visibilitychange');
+  wire.socket.open();
+  wire.socket.message({ type: 'helloAck' });
+  await h.flush();
+  wire.socket.message({ type: 'authOk' });
+  wire.socket.message({ type: 'statePatch', payload: { tableId: 'table-1', stateVersion: 1 } });
+  assert.equal(events.includes('poker_connect_ready'), false);
+  wire.socket.message({ type: 'stateSnapshot', payload: { tableId: 'table-1', stateVersion: 2 } });
+  assert.deepEqual(events.filter(name => name.startsWith('poker_connect_') || name.endsWith('_interrupted')),
+    ['poker_connect_paused', 'poker_connect_delayed', 'poker_connect_ready', 'poker_connect_ready_slow']);
+  assert.equal(h.elements.pokerLiveNotice.hidden, true);
+});
+
+test('one established table outage ends only when the replacement delivers an accepted full snapshot', async () => {
+  const events = [];
+  const h = createHarness({ track: (...args) => events.push(args) });
+  h.fireDomContentLoaded();
+  await new Promise(resolve => setImmediate(resolve));
+  const ws = h.getCreateOptions();
+  sendInitialTableSnapshot(h);
+  ws.onStatus('reconnecting');
+  ws.onStatus('reconnecting');
+  ws.onStatus('auth_ok');
+  ws.onSnapshot({ kind: 'statePatch', payload: { tableId: 'table-1', stateVersion: 2 } });
+  sendInitialTableSnapshot(h, {tableId: 'other'});
+  sendInitialTableSnapshot(h);
+  assert.deepEqual(events, [['poker_connection_lost'], ['poker_reconnect_auth_ok']]);
+  ws.onStatus('reconnecting');
+  ws.onStatus('auth_ok');
+  const current = { kind: 'stateSnapshot', payload: { tableId: 'table-1', stateVersion: 3 } };
+  ws.onSnapshot(current);
+  ws.onSnapshot(current);
+  assert.deepEqual(events, [['poker_connection_lost'], ['poker_reconnect_auth_ok'],
+    ['poker_reconnect_auth_ok'], ['poker_recovered_fast']]);
+  for (const [delay, expected] of [[5000, 'poker_recovered_medium'], [30000, 'poker_recovered_slow']]){
+    ws.onStatus('reconnecting');
+    h.advanceTime(delay);
+    ws.onStatus('auth_ok');
+    ws.onSnapshot(current);
+    assert.deepEqual(events.slice(-3), [['poker_connection_lost'], ['poker_reconnect_auth_ok'], [expected]]);
+  }
+  ws.onStatus('reconnecting');
+  const notice = h.getDialog('pokerLiveNotice');
+  assert.match(notice.className, /is-reconnecting/);
+  const pendingText = notice.textContent;
+  ws.onStatus('closed', { code: 4001 });
+  assert.doesNotMatch(notice.className, /is-reconnecting/);
+  assert.notEqual(notice.textContent, pendingText);
 });
 
 test('poker v2 sends authoritative maxRaiseTo for all-in even when the active opponent stack is smaller', async () => {
@@ -3687,8 +4012,600 @@ test('poker v2 sends authoritative maxRaiseTo for all-in even when the active op
   assert.equal(JSON.stringify(harness.actPayloads[0]), JSON.stringify({ handId: 'hand-all-in', action: 'RAISE', amount: 100 }));
 });
 
-test('poker v2 auto-joins from query params after live auth', async () => {
-  const harness = createHarness({ search: '?tableId=table-1&seatNo=4&autoJoin=1' });
+function paidEntry(buyIn = 100, createdAt = 1_700_000_000_000){
+  return {
+    tableAccess: { tableId: 'table-1', allowed: true, buyIn },
+    search: '?tableId=table-1&seatNo=4&joinIntent=decision',
+    sessionStorageEntries: { 'poker:joinIntent:v3': JSON.stringify({ id: 'decision', userId: 'user-1', tableId: 'table-1', buyIn, createdAt }) }
+  };
+}
+
+async function startPaidTable(options, beforeConnect){
+  const wire = { frames: [] };
+  const h = createHarness({ ...options, wire });
+  async function connect(){
+    await waitFor(() => wire.socket && wire.socket.readyState === 0);
+    wire.socket.open();
+    wire.socket.message({ type: 'helloAck', payload: { version: '1.0' } });
+    await h.flush();
+    assert.equal(wire.frames.at(-1).type, 'auth');
+    wire.socket.message({ type: 'authOk', payload: { roomId: 'table-1' } });
+    await h.flush();
+  }
+  h.fireDomContentLoaded();
+  await h.flush();
+  if (beforeConnect) await beforeConnect(h, wire);
+  await connect();
+  return {
+    h, connect, wire,
+    commands: () => wire.frames.filter(f => f.type === 'join' || f.type === 'rebuy'),
+    async send(type, payload){ wire.socket.message({ type, payload }); await h.flush(); },
+    async reconnect(){
+      const previous = wire.socket;
+      previous.close();
+      h.advanceTime(2000);
+      assert.notEqual(wire.socket, previous);
+      await connect();
+    }
+  };
+}
+
+function changeTableUser(h, id, event = 'SIGNED_IN'){
+  const token = 'aaa.' + Buffer.from(JSON.stringify({ sub: id })).toString('base64url') + '.zzz';
+  h.setAuthToken(token);
+  h.triggerAuthChange({ id }, { access_token: token }, event);
+}
+
+test('paid controller checks early account history even when the owner switched back before subscription', async () => {
+  // Run the real auth bridge before attaching the table. Only its SDK is simulated.
+  for (const mode of ['refresh', 'switch back', 'signed out', 'missing history']){
+    const document = { readyState: 'interactive', getElementById: () => null, querySelector: () => null,
+      addEventListener(){}, documentElement: { dataset: {} } };
+    let notify;
+    const window = { document, location: { origin: 'https://local.test', search: '', hash: '' },
+      supabaseClient: { auth: { getSession: async () => ({ data: { session: null } }), onAuthStateChange(fn){ notify = fn; } } } };
+    vm.runInNewContext(fs.readFileSync('js/auth/supabaseClient.js', 'utf8'), { window, document, console });
+    const a = { user: { id: 'user-1' } };
+    notify('INITIAL_SESSION', a);
+    notify('TOKEN_REFRESHED', a);
+    if (mode === 'switch back') notify('SIGNED_IN', { user: { id: 'user-2' } });
+    if (mode === 'signed out') notify('SIGNED_OUT', null);
+    notify('SIGNED_IN', a);
+    const identityReader = mode === 'missing history' ? null : window.SupabaseAuth.getIdentity;
+    const { h, commands, send } = await startPaidTable({ ...paidEntry(), identityReader });
+    await send('stateSnapshot', {
+      tableId: 'table-1', stateVersion: 1, you: { seat: null },
+      table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
+    });
+    assert.deepEqual(commands().map(f => f.payload.buyIn), mode === 'refresh' ? [100] : [], mode);
+    if (mode !== 'refresh'){
+      h.elements.pokerV2JoinBtn.click();
+      await h.flush();
+      assert.deepEqual(commands().map(f => f.payload.buyIn), [100]);
+    }
+  }
+});
+
+test('paid controller cannot revive a choice after the first table script download fails', async () => {
+  const options = paidEntry();
+  const key = 'poker:joinIntent:v3';
+  // The first document runs only the inline script. A later navigation uses the same tab.
+  const first = createHarness({ ...options, abortBeforeController: true });
+  const afterBootstrap = first.storage.getItem(key);
+  first.fireWindowEvent('offline');
+  first.fireWindowEvent('online');
+  first.fireWindowEvent('pagehide');
+  const remaining = first.storage.getItem(key);
+  const { h, commands, send } = await startPaidTable({
+    ...options, sessionStorageEntries: remaining ? { [key]: remaining } : {}
+  });
+  await send('stateSnapshot', {
+    tableId: 'table-1', stateVersion: 1, you: { seat: null },
+    table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
+  });
+  assert.deepEqual(commands(), []);
+  assert.equal(afterBootstrap, null);
+  assert.equal(remaining, null);
+  h.elements.pokerV2JoinBtn.click();
+  await h.flush();
+  assert.deepEqual(commands().map(f => f.payload.buyIn), [100]);
+});
+
+test('paid controller rejects a copied URL even with a leftover decision and no prior table script', async () => {
+  for (const referrer of ['', 'https://local.test/other', 'https://other.test/poker/']){
+    const { h, commands, send } = await startPaidTable({ ...paidEntry(), referrer });
+    await send('stateSnapshot', {
+      tableId: 'table-1', stateVersion: 1, you: { seat: null },
+      table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
+    });
+    assert.deepEqual(commands(), []);
+    assert.equal(h.getSessionStorage('poker:joinIntent:v3'), null);
+  }
+});
+
+for (const entryGuard of ['interrupted', 'initially offline', 'online only', 'pagehide', 'missing']){
+  test('paid controller requires a clean page load before the table script starts: ' + entryGuard, async () => {
+    const { h, commands, send } = await startPaidTable({ ...paidEntry(), entryGuard });
+    await send('stateSnapshot', {
+      tableId: 'table-1', stateVersion: 1, you: { seat: null },
+      table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
+    });
+    assert.deepEqual(commands(), []);
+    assert.equal(h.getSessionStorage('poker:joinIntent:v3'), null);
+    h.elements.pokerV2JoinBtn.click();
+    await h.flush();
+    assert.deepEqual(commands().map(f => f.payload.buyIn), [100]);
+  });
+}
+
+for (const interruption of ['failed', 'denied', 'offline', 'superseded', 'pagehide', 'expired', 'reload', 'back_forward']){
+  test('paid controller invalidates the first access attempt on ' + interruption, async () => {
+    let attempts = 0, release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const navigation = ['reload', 'back_forward'].includes(interruption) ? interruption : 'navigate';
+    const { h, commands, send } = await startPaidTable({
+      ...paidEntry(), navigation, authUser: { id: 'user-1' },
+      fetch: async url => {
+        assert.match(url, /poker-progression/);
+        const first = ++attempts === 1;
+        if (first && interruption === 'failed') throw new Error('unreachable');
+        if (first && interruption !== 'denied') await gate;
+        const allowed = !(first && interruption === 'denied');
+        return { ok: true, json: async () => ({ tableAccess: { tableId: 'table-1', buyIn: 100, allowed } }) };
+      }
+    }, async (client, wire) => {
+      await client.flush();
+      assert.equal(attempts, 1);
+      assert.equal(wire.socket, undefined);
+      if (['failed', 'denied', 'superseded'].includes(interruption)){
+        changeTableUser(client, 'user-1', 'TOKEN_REFRESHED');
+        await client.flush();
+      }
+      if (interruption === 'offline'){
+        client.fireWindowEvent('offline');
+        client.fireWindowEvent('online');
+      }
+      if (interruption === 'pagehide') client.fireWindowEvent('pagehide');
+      if (interruption === 'expired') client.advanceTime(31000);
+      release();
+      await client.flush();
+    });
+    await send('stateSnapshot', {
+      tableId: 'table-1', stateVersion: 1, you: { seat: null },
+      table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
+    });
+    assert.deepEqual(commands(), []);
+    assert.equal(h.getSessionStorage('poker:joinIntent:v3'), null);
+    h.elements.pokerV2JoinBtn.click();
+    await h.flush();
+    assert.deepEqual(commands().map(f => f.payload.buyIn), [100]);
+  });
+}
+
+function playerFrame(id, busted){
+  const seat = busted ? { status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true } : { status: 'ACTIVE', stack: 500, canRebuy: false };
+  return JSON.parse(JSON.stringify(autoRebuySnapshot(seat).payload).replaceAll('user-1', id));
+}
+
+test('paid controller cancels entry while waiting for a missing token', async () => {
+  const { h, send, commands } = await startPaidTable({
+    ...paidEntry(), authUser: { id: 'user-1' }, token: null
+  }, async (client, wire) => {
+    await client.flush();
+    assert.equal(wire.socket, undefined);
+    changeTableUser(client, 'user-1', 'TOKEN_REFRESHED');
+  });
+  await send('stateSnapshot', {
+    tableId: 'table-1', stateVersion: 1, you: { seat: null },
+    table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: [] }
+  });
+  assert.deepEqual(commands(), []);
+  assert.equal(h.elements.pokerV2JoinBtn.disabled, false);
+});
+
+test('paid controller ignores old credentials supplied with a new account', async () => {
+  const h = createHarness({ ...paidEntry(), authUser: { id: 'user-1' } });
+  h.fireDomContentLoaded();
+  await waitFor(() => h.getCreateCount() === 1);
+  assert.equal(h.getCreateCount(), 1);
+  h.triggerAuthChange({ id: 'user-2' });
+  await h.flush();
+  h.tickIntervals();
+  await h.flush();
+  assert.equal(h.getDestroyCount(), 1);
+  assert.equal(h.getCreateCount(), 1, 'a stale token cannot restart the previous session');
+  changeTableUser(h, 'user-2', 'TOKEN_REFRESHED');
+  await waitFor(() => h.getCreateCount() === 2);
+  assert.equal(h.getCreateCount(), 2);
+  sendInitialTableSnapshot(h, { buyIn: 100 });
+  await h.flush();
+  assert.deepEqual(h.joinPayloads, []);
+});
+
+test('paid controller resets cached wallet credentials before reading the next account', async () => {
+  const readers = [];
+  const { h, connect, send, commands } = await startPaidTable({
+    authUser: { id: 'user-1' }, loadChips: true,
+    fetch: async (url, opts) => {
+      const owner = JSON.parse(Buffer.from(opts.headers.Authorization.split('.')[1], 'base64url')).sub;
+      const access = url.includes('poker-progression');
+      if (!access) readers.push(owner);
+      const data = access ? { tableAccess: { tableId: 'table-1', buyIn: 500, allowed: true } }
+        : url.includes('chips-balance') ? { balance: owner === 'user-1' ? 731 : 245 } : { poker: { inPoker: false } };
+      return { ok: true, status: 200, json: async () => data };
+    }
+  });
+  const balance = h.elements.pokerV2RebuyBalance;
+  await send('stateSnapshot', playerFrame('user-1', true));
+  await waitFor(() => /731/.test(balance.textContent));
+  assert.match(balance.textContent, /731/);
+  readers.length = 0;
+  changeTableUser(h, 'user-2');
+  await h.flush();
+  await connect();
+  await send('stateSnapshot', playerFrame('user-2', true));
+  await waitFor(() => /245/.test(balance.textContent));
+  assert.ok(readers.length && readers.every(id => id === 'user-2'));
+  assert.match(balance.textContent, /245/);
+  assert.deepEqual(commands(), []);
+});
+
+test('paid controller cannot use the previous owner’s automatic rebuy confirmation', async () => {
+  const { h, connect, send, commands } = await startPaidTable({ authUser: { id: 'user-1' } });
+  await send('stateSnapshot', playerFrame('user-1', false));
+  h.elements.pokerAutoRebuyPreference.click();
+  assert.equal(h.elements.pokerV2AutoRebuyConfirmModal.hidden, false);
+  changeTableUser(h, 'user-2');
+  assert.equal(h.elements.pokerV2AutoRebuyConfirmModal.hidden, true, 'invalidate before resolving the new token');
+  await h.flush();
+  await connect();
+  await send('stateSnapshot', playerFrame('user-2', true));
+  h.elements.pokerV2AutoRebuyConfirmYes.click();
+  await h.flush();
+  const key = 'kcswh:poker-auto-rebuy:v1:user-2';
+  assert.equal(h.getLocalStorage(key), null);
+  assert.deepEqual(commands(), []);
+  h.elements.pokerAutoRebuyPreference.click();
+  h.elements.pokerV2AutoRebuyConfirmYes.click();
+  await h.flush();
+  assert.equal(JSON.parse(h.getLocalStorage(key)).enabled, true);
+  assert.deepEqual(commands().map(f => f.payload.amount), [500]);
+});
+
+for (const previous of ['visible', 'late', 'late failure']){
+  test('rebuy balance is private after switching accounts with a ' + previous + ' response', async () => {
+    const reads = new Map();
+    let owner = 'user-1';
+    const chips = {
+      fetchBalance(){
+        if (!reads.has(owner)){
+          const entry = {};
+          entry.promise = new Promise((resolve, reject) => {
+            entry.resolve = resolve;
+            entry.reject = reject;
+          });
+          reads.set(owner, entry);
+        }
+        return reads.get(owner).promise;
+      },
+      fetchPokerProjection: async () => ({ inPoker: false })
+    };
+    const { h, connect, send, commands } = await startPaidTable({ authUser: { id: 'user-1' }, chips });
+    const balance = h.elements.pokerV2RebuyBalance;
+    await send('stateSnapshot', playerFrame('user-1', true));
+    const a = reads.get(owner);
+    if (previous === 'visible'){
+      a.resolve({ balance: 731 });
+      await h.flush();
+      assert.match(balance.textContent, /731/);
+    }
+    h.elements.pokerV2RebuyWatchBtn.click();
+    owner = 'user-2';
+    changeTableUser(h, owner);
+    assert.doesNotMatch(balance.textContent, /731/);
+    assert.doesNotMatch(h.elements.pokerAccountHud.textContent, /731/);
+    await h.flush();
+    await connect();
+    await send('stateSnapshot', playerFrame('user-2', true));
+    assert.equal(h.elements.pokerV2RebuyPanel.hidden, false);
+    const b = reads.get(owner);
+    assert.ok(b, 'the previous owner cannot block a new read');
+    if (previous === 'late') a.resolve({ balance: 731 });
+    await h.flush();
+    assert.doesNotMatch(balance.textContent, /731/);
+    await send('table_state', { ...playerFrame('user-2', true), stateVersion: 2 });
+    b.resolve({ balance: 245 });
+    await h.flush();
+    if (previous === 'late failure') a.reject(new Error('late'));
+    await h.flush();
+    assert.match(balance.textContent, /245/);
+    assert.match(h.elements.pokerAccountHud.textContent, /245/);
+    assert.deepEqual(commands(), []);
+  });
+}
+
+for (const outcome of ['unknown-empty', 'unknown-seated', 'accepted', 'table_full']){
+  test('paid controller only subscribes after reconnect: ' + outcome, async () => {
+    const { h, commands, send, reconnect } = await startPaidTable(paidEntry());
+    const snapshot = (stateVersion, seated) => ({
+      tableId: 'table-1', stateVersion,
+      table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, buyIn: 100, members: seated ? [{ userId: 'user-1', seat: 1 }] : [] },
+      public: { stacks: seated ? { 'user-1': 100 } : {} }, you: { seat: seated ? 1 : null }
+    });
+    await send('stateSnapshot', snapshot(1, false));
+    assert.deepEqual(commands().map(f => f.payload.buyIn), [100]);
+    const requestId = commands()[0].requestId;
+    if (!outcome.startsWith('unknown')){
+      await send('commandResult', { requestId, status: outcome === 'accepted' ? 'accepted' : 'rejected', reason: outcome });
+      if (outcome === 'table_full') await send('table_state', snapshot(2, false));
+    }
+    assert.equal(commands().length, 1, 'a refusal ends the choice until another click');
+    await reconnect();
+    assert.equal(commands().length, 1, 'auth must not resubmit a purchase');
+    const seated = outcome === 'unknown-seated' || outcome === 'accepted';
+    await send('stateSnapshot', snapshot(3, seated));
+    await send('table_state', snapshot(4, seated));
+    assert.equal(commands().length, 1, 'a snapshot cannot purchase a seat');
+    if (!seated){
+      assert.equal(h.elements.pokerV2JoinBtn.disabled, false);
+      h.elements.pokerV2JoinBtn.click();
+      await h.flush();
+      assert.equal(commands().length, 2);
+      assert.equal(commands()[1].requestId === requestId, outcome === 'unknown-empty');
+    }
+  });
+}
+
+test('waking a delayed connection after a lost REBUY reply cannot authorize a second purchase', async () => {
+  const events = [];
+  const { h, commands, send, wire, connect } = await startPaidTable({
+    search: '?tableId=table-1&resumeOnly=1', track: name => events.push(name)
+  });
+  const bust = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }).payload;
+  await send('stateSnapshot', bust);
+  h.elements.pokerV2RebuyBtn.click();
+  await h.flush();
+  assert.equal(commands().length, 1);
+  const retry = h.elements.pokerRetryNow;
+  for (const delay of [500, 1000, 2000, 4000]){
+    wire.socket.close();
+    h.advanceTime(delay);
+  }
+  wire.socket.close();
+  assert.equal(retry.hidden, false);
+  retry.click();
+  wire.socket.close();
+  assert.equal(retry.hidden, true, 'no rapid manual retry loop');
+  h.advanceTime(5000);
+  assert.equal(retry.hidden, false);
+  retry.click();
+  await connect();
+  await send('stateSnapshot', bust);
+  assert.equal(commands().length, 1);
+  assert.equal(events.filter(name => name === 'poker_retry_now').length, 2);
+  assert.equal(events.filter(name => name === 'poker_recovered_medium').length, 1);
+  assert.equal(h.elements.pokerV2RebuyBtn.disabled, false);
+});
+
+test('paid controller waits for a manual retry on a lost REBUY reply and keeps its ID', async () => {
+  const { h, commands, send, reconnect } = await startPaidTable({ search: '?tableId=table-1&resumeOnly=1' });
+  const bust = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }).payload;
+  await send('stateSnapshot', bust);
+  h.elements.pokerV2RebuyBtn.click();
+  await h.flush();
+  assert.equal(commands().length, 1);
+  await reconnect();
+  await send('stateSnapshot', bust);
+  assert.equal(commands().length, 1);
+  assert.equal(h.elements.pokerV2RebuyBtn.disabled, false);
+  h.elements.pokerV2RebuyBtn.click();
+  await h.flush();
+  assert.deepEqual(commands().map(f => f.requestId), [commands()[0].requestId, commands()[0].requestId]);
+});
+
+test('paid controller retains an unresolved manual JOIN in memory when session storage is blocked', async () => {
+  const { h, commands, send, reconnect } = await startPaidTable({ storageBlocked: true });
+  const spectator = { tableId: 'table-1', table: { tableId: 'table-1', status: 'OPEN', buyIn: 100, members: [] }, you: { seat: null } };
+  await send('stateSnapshot', spectator);
+  h.elements.pokerV2JoinBtn.click();
+  await h.flush();
+  assert.equal(commands().length, 1);
+  await reconnect();
+  await send('stateSnapshot', spectator);
+  assert.equal(commands().length, 1);
+  h.elements.pokerV2JoinBtn.click();
+  await h.flush();
+  assert.deepEqual(commands().map(f => f.requestId), [commands()[0].requestId, commands()[0].requestId]);
+});
+
+test('paid controller requires a new live hand after an interruption before automatically rebuying', async () => {
+  const { h, commands, send, reconnect } = await startPaidTable({
+    localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: true })]])
+  });
+  const live = autoRebuySnapshot({ status: 'ACTIVE', stack: 100, canRebuy: false }).payload;
+  const bust = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }).payload;
+  await send('stateSnapshot', live);
+  await reconnect();
+  await send('stateSnapshot', bust);
+  assert.equal(commands().length, 0);
+  assert.equal(h.elements.pokerV2RebuyPanel.hidden, false);
+  await send('stateSnapshot', live);
+  await send('stateSnapshot', bust);
+  assert.equal(commands().length, 1);
+  await reconnect();
+  await send('stateSnapshot', bust);
+  assert.equal(commands().length, 1);
+  assert.equal(h.elements.pokerV2RebuyPanel.hidden, false);
+});
+
+for (const transition of ['reconnect', 'resync', 'uninterrupted']){
+  test('deferred participation during winner reveal only permits auto-rebuy on the same connection: ' + transition, async () => {
+    const { h, commands, send, reconnect } = await startPaidTable({
+      tableAccess: { tableId: 'table-1', allowed: true, buyIn: 500 },
+      localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: true })]])
+    });
+    const result = autoRebuySnapshot({ status: 'ACTIVE', stack: 100, canRebuy: false }).payload;
+    result.stateVersion = 10;
+    Object.assign(result.public, {
+      hand: { handId: 'H1', status: 'SETTLED', dealerSeatNo: 2 },
+      turn: { userId: null, seat: null },
+      board: { cards: ['2H', '3H', '4H', '9C', 'KD'] },
+      showdown: { handId: 'H1', winners: ['bot-1'], reason: 'computed',
+        revealedShowdownParticipants: [{ userId: 'bot-1', holeCards: ['AS', 'AD'] }] },
+      handSettlement: { handId: 'H1', settledAt: '2026-04-11T10:00:00.000Z' }
+    });
+    const active = autoRebuySnapshot({ status: 'ACTIVE', stack: 0, canRebuy: false }).payload;
+    active.stateVersion = 11;
+    active.public.hand = { handId: 'H2', status: 'PREFLOP', dealerSeatNo: 1 };
+    const bust = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }).payload;
+    bust.stateVersion = 12;
+    bust.public.hand.handId = 'H2';
+
+    await send('stateSnapshot', result);
+    await send('stateSnapshot', active);
+    if (transition === 'reconnect') await reconnect();
+    if (transition === 'resync') await send('resync', { mode: 'required', reason: 'persistence_conflict' });
+    await send('stateSnapshot', bust);
+    assert.deepEqual(commands(), []);
+    h.advanceTime(3600);
+    await h.flush();
+    if (transition !== 'uninterrupted'){
+      assert.deepEqual(commands(), [], 'the old ACTIVE frame cannot authorize a purchase after recovery');
+      h.elements.pokerV2RebuyBtn.click();
+      await h.flush();
+    }
+    assert.deepEqual(commands().map(f => [f.type, f.payload.amount]), [['rebuy', 500]]);
+  });
+}
+
+test('saved rebuy during all-in cannot block or fund the next bust', async () => {
+  const key = 'poker:pendingRebuy:user-1:table-1';
+  const { h, commands, send } = await startPaidTable({
+    search: '?tableId=table-1&resumeOnly=1',
+    localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: true })]]),
+    sessionStorageEntries: { [key]: JSON.stringify({ requestId: 'old', tableId: 'table-1', userId: 'user-1',
+      phase: 'pending', source: 'auto', payload: { tableId: 'table-1', amount: 500 } }) }
+  });
+  const live = autoRebuySnapshot({ status: 'ACTIVE', stack: 0, canRebuy: false }).payload;
+  live.public.hand.status = 'RIVER';
+  await send('stateSnapshot', live);
+  assert.equal(commands().length, 0);
+  assert.equal(h.elements.pokerV2AutoRebuyBalanceToast.hidden, true);
+  const bust = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true }).payload;
+  bust.stateVersion = 2;
+  await send('stateSnapshot', bust);
+  await send('stateSnapshot', bust);
+  assert.deepEqual(commands().map(f => f.payload.amount), [500]);
+  assert.notEqual(commands()[0].requestId, 'old');
+});
+
+test('paid table entry rejects mismatched stake, owner, stale intent and a conflicting stored JOIN', async () => {
+  for (const mode of ['price', 'unknown price', 'account', 'table', 'expired', 'missing', 'pending', 'same pending', 'match']){
+    const record = { id: 'decision', userId: 'user-1', tableId: 'table-1', buyIn: 100, createdAt: 1_700_000_000_000 };
+    if (mode === 'account') record.userId = 'user-2';
+    if (mode === 'table') record.tableId = 'table-2';
+    if (mode === 'expired') record.id = 'different';
+    const storage = mode === 'missing' ? {} : { 'poker:joinIntent:v3': JSON.stringify(record) };
+    if (mode.endsWith('pending')) storage['poker:pendingJoin:user-1:table-1'] = JSON.stringify({
+      requestId: 'previous', tableId: 'table-1', payload: { tableId: 'table-1', buyIn: mode === 'pending' ? 500 : 100, autoSeat: true }
+    });
+    const h = createHarness({ search: '?tableId=table-1&joinIntent=decision', sessionStorageEntries: storage });
+    h.fireDomContentLoaded();
+    await h.flush();
+    const ws = h.getCreateOptions();
+    ws.onStatus('auth_ok', { roomId: 'table-1' });
+    await h.flush();
+    sendInitialTableSnapshot(h, { buyIn: mode === 'unknown price' ? null : mode === 'price' ? 500 : 100 });
+    await h.flush();
+    if (mode === 'match' || mode === 'same pending'){
+      if (mode === 'same pending') assert.deepEqual(h.joinRequestIds, ['previous']);
+      assert.deepEqual(h.joinPayloads.map(p => p.buyIn), [100]);
+      assert.equal(h.getSessionStorage('poker:joinIntent:v3'), null);
+    } else {
+      assert.equal(h.joinPayloads.length, 0, mode);
+      ws.onStatus('reconnecting', { attempt: 1 });
+      ws.onStatus('auth_ok', { roomId: 'table-1' });
+      sendInitialTableSnapshot(h, { buyIn: 100 });
+      await h.flush();
+      assert.equal(h.joinPayloads.length, 0, mode + ' stays cancelled');
+    }
+  }
+});
+
+test('a paid table selection is consumed once a seat exists or the join succeeds', async () => {
+  for (const alreadySeated of [true, false]){
+    const h = createHarness(paidEntry(500));
+    h.fireDomContentLoaded();
+    await h.flush();
+    const ws = h.getCreateOptions();
+    ws.onStatus('auth_ok', { roomId: 'table-1' });
+    if (alreadySeated) ws.onSnapshot(autoRebuySnapshot({ status: 'ACTIVE', stack: 500, canRebuy: false }));
+    else sendInitialTableSnapshot(h, { buyIn: 500 });
+    await h.flush();
+    assert.equal(h.joinPayloads.length, alreadySeated ? 0 : 1);
+    assert.equal(h.getReconnect().autoJoin, false);
+    ws.onStatus('reconnecting', { attempt: 1 });
+    ws.onStatus('auth_ok', { roomId: 'table-1' });
+    sendInitialTableSnapshot(h, { buyIn: 500 });
+    await h.flush();
+    assert.equal(h.joinPayloads.length, alreadySeated ? 0 : 1);
+  }
+});
+
+test('resume-only entry with an expired seat cannot replay a previous or automatic JOIN', async () => {
+  const harness = createHarness({
+    search: '?tableId=table-1&resumeOnly=1&autoJoin=1',
+    sessionStorageEntries: { 'poker:pendingJoin:user-1:table-1': JSON.stringify({
+      requestId: 'old', tableId: 'table-1', payload: { tableId: 'table-1', buyIn: 100, autoSeat: true }
+    }) }
+  });
+  harness.fireDomContentLoaded();
+  await harness.flush();
+  sendInitialTableSnapshot(harness, { buyIn: 100 });
+  await harness.flush();
+  assert.equal(harness.joinPayloads.length, 0);
+  harness.elements.pokerV2JoinBtn.click();
+  await harness.flush();
+  assert.equal(harness.joinPayloads.length, 1);
+  assert.equal(harness.joinRequestIds[0], 'old', 'an explicit retry keeps the matching unresolved request ID');
+});
+
+test('a resumed seat lost during a socket outage cannot be purchased on reconnect', async () => {
+  const harness = createHarness({ search: '?tableId=table-1&resumeOnly=1' });
+  harness.fireDomContentLoaded();
+  await harness.flush();
+  const ws = harness.getCreateOptions();
+  ws.onSnapshot({ kind: 'stateSnapshot', payload: {
+    tableId: 'table-1', stateVersion: 0,
+    table: { tableId: 'table-1', status: 'OPEN', maxSeats: 6, members: [{ userId: 'user-1', seat: 4 }] },
+    public: { stacks: { 'user-1': 100 } }, you: { seat: 4 }
+  } });
+  await harness.flush();
+  assert.equal(harness.elements.pokerV2JoinBtn.hidden, true);
+  ws.onStatus('reconnecting', { attempt: 1 });
+  ws.onStatus('auth_ok', { roomId: 'table-1' });
+  sendInitialTableSnapshot(harness, { buyIn: 100 });
+  await harness.flush();
+  assert.equal(harness.joinPayloads.length, 0);
+  assert.equal(harness.elements.pokerV2JoinBtn.hidden, false);
+  assert.equal(harness.elements.pokerV2JoinBtn.disabled, false);
+  harness.elements.pokerV2JoinBtn.click();
+  await harness.flush();
+  assert.equal(harness.joinPayloads.length, 1);
+});
+
+test('paid controller rejects an unbound URL as permission to spend', async () => {
+  const h = createHarness({ search: '?tableId=table-1&seatNo=4&autoJoin=1' });
+  h.fireDomContentLoaded();
+  await h.flush();
+  sendInitialTableSnapshot(h, { buyIn: 500 });
+  await h.flush();
+  assert.equal(h.joinPayloads.length, 0);
+  assert.equal(h.elements.pokerV2JoinBtn.disabled, false);
+});
+
+test('poker v2 auto-joins from a bound lobby decision after live auth', async () => {
+  const harness = createHarness(paidEntry(500));
   harness.fireDomContentLoaded();
   await harness.flush();
   assert.equal(harness.joinPayloads.length, 0, 'auto-join must wait for the authoritative table snapshot');
@@ -3699,9 +4616,9 @@ test('poker v2 auto-joins from query params after live auth', async () => {
   assert.equal(JSON.stringify(harness.joinPayloads[0]), JSON.stringify({ tableId: 'table-1', buyIn: 500, autoSeat: true, preferredSeatNo: 4 }));
 });
 
-test('poker v2 retries Play now auto-join after a transient authoritative join failure', async () => {
+test('poker v2 stops after a rejected Play now decision until a manual retry', async () => {
   const harness = createHarness({
-    search: '?tableId=table-1&seatNo=4&autoJoin=1',
+    ...paidEntry(500),
     sendJoin(payload, context){
       if (context.attempt === 1) {
         const error = new Error('authoritative_join_rehydrate_failed');
@@ -3727,14 +4644,17 @@ test('poker v2 retries Play now auto-join after a transient authoritative join f
   harness.advanceTime(250);
   await harness.flush();
 
+  assert.equal(harness.joinPayloads.length, 1);
+  harness.elements.pokerV2JoinBtn.click();
+  await harness.flush();
   assert.equal(harness.joinPayloads.length, 2);
   assert.equal(JSON.stringify(harness.joinPayloads[1]), JSON.stringify({ tableId: 'table-1', buyIn: 500, autoSeat: true, preferredSeatNo: 4 }));
-  assert.equal(harness.logs.some((entry) => entry.kind === 'poker_auto_join_failed' && entry.data.retryScheduled === true), true);
+  assert.notEqual(harness.joinRequestIds[1], harness.joinRequestIds[0]);
 });
 
 test('poker v2 renders insufficient funds as controlled non-retryable buy-in copy', async () => {
   const harness = createHarness({
-    search: '?tableId=table-1&seatNo=4&autoJoin=1',
+    ...paidEntry(500),
     sendJoin(){
       const error = new Error('insufficient_funds');
       error.code = 'insufficient_funds';
@@ -3743,18 +4663,18 @@ test('poker v2 renders insufficient funds as controlled non-retryable buy-in cop
   });
   harness.fireDomContentLoaded();
   await harness.flush();
-  sendInitialTableSnapshot(harness);
+  sendInitialTableSnapshot(harness, { buyIn: 500 });
   await harness.flush();
   await waitFor(() => harness.joinPayloads.length === 1);
 
-  assert.equal(harness.elements.pokerV2ErrorText.textContent, 'Not enough CH to join this table.');
+  assert.equal(harness.elements.pokerV2ErrorText.textContent, 'You need at least 500 CH to join a table.');
   assert.equal(harness.elements.pokerV2ErrorText.hidden, false);
   harness.advanceTime(5000);
   await harness.flush();
   assert.equal(harness.joinPayloads.length, 1, 'insufficient funds must not schedule auto-join retry');
 });
 
-test('poker v2 safely rejoins the same authoritative seat after a socket reconnect', async () => {
+test('poker v2 resumes an existing authoritative seat via subscription without a paid JOIN', async () => {
   const harness = createHarness();
   harness.fireDomContentLoaded();
   await harness.flush();
@@ -3822,101 +4742,9 @@ test('poker v2 safely rejoins the same authoritative seat after a socket reconne
   });
   await harness.flush();
 
-  assert.equal(harness.joinPayloads.length, 1);
-  assert.equal(JSON.stringify(harness.joinPayloads[0]), JSON.stringify({
-    tableId: 'table-1',
-    buyIn: 100,
-    autoSeat: true,
-    preferredSeatNo: 4
-  }));
-  assert.equal(Object.prototype.hasOwnProperty.call(harness.joinPayloads[0], 'buyIn'), true);
-});
-
-test('poker v2 retries the same reconnect seat after a transient join failure', async () => {
-  const harness = createHarness({
-    sendJoin(payload, context){
-      if (context.attempt === 1) return Promise.reject(new Error('timeout'));
-      return Promise.resolve({ ok: true, seatNo: payload.preferredSeatNo });
-    }
-  });
-  harness.fireDomContentLoaded();
-  await harness.flush();
-
-  const ws = harness.getCreateOptions();
-  ws.onSnapshot({
-    kind: 'stateSnapshot',
-    payload: {
-      tableId: 'table-1',
-      stateVersion: 40,
-      table: {
-        tableId: 'table-1',
-        status: 'OPEN',
-        maxSeats: 6,
-        members: [
-          { userId: 'bot-1', seat: 1, displayName: 'Bot 1', isBot: true },
-          { userId: 'user-1', seat: 4, displayName: 'Hero' }
-        ]
-      },
-      public: {
-        hand: { handId: 'hand-reconnect-retry', status: 'TURN', dealerSeatNo: 1 },
-        turn: { userId: 'bot-1', deadlineAt: Date.now() + 5000 },
-        pot: { total: 12, sidePots: [] },
-        legalActions: { seat: 4, actions: [] },
-        stacks: { 'bot-1': 100, 'user-1': 100 }
-      },
-      private: { holeCards: [{ r: 'A', s: 'S' }, { r: 'K', s: 'S' }] },
-      you: { seat: 4 }
-    }
-  });
-  await harness.flush();
-
-  ws.onStatus('reconnecting', { attempt: 1 });
-  ws.onStatus('auth_ok', { roomId: 'table-1' });
-  await harness.flush();
-  // auth_ok alone must not open the reconnect gate or trigger a reconnect rejoin.
   assert.equal(harness.joinPayloads.length, 0);
-
-  // Fresh authoritative snapshot opens the reconnect gate and triggers the first rejoin.
-  ws.onSnapshot({
-    kind: 'stateSnapshot',
-    payload: {
-      tableId: 'table-1',
-      stateVersion: 41,
-      table: {
-        tableId: 'table-1',
-        status: 'OPEN',
-        maxSeats: 6,
-        members: [
-          { userId: 'bot-1', seat: 1, displayName: 'Bot 1', isBot: true },
-          { userId: 'user-1', seat: 4, displayName: 'Hero' }
-        ]
-      },
-      public: {
-        hand: { handId: 'hand-reconnect-retry-2', status: 'TURN', dealerSeatNo: 1 },
-        turn: { userId: 'bot-1', deadlineAt: Date.now() + 5000 },
-        pot: { total: 12, sidePots: [] },
-        legalActions: { seat: 4, actions: [] },
-        stacks: { 'bot-1': 100, 'user-1': 100 }
-      },
-      private: { holeCards: [{ r: 'A', s: 'S' }, { r: 'K', s: 'S' }] },
-      you: { seat: 4 }
-    }
-  });
-  await harness.flush();
-  assert.equal(harness.joinPayloads.length, 1, 'reconnect rejoin attempt after snapshot opens gate');
-
-  ws.onStatus('auth_ok', { roomId: 'table-1' });
-  await harness.flush();
-
-  assert.equal(harness.joinPayloads.length, 2);
-  harness.joinPayloads.forEach((payload) => {
-    assert.equal(JSON.stringify(payload), JSON.stringify({
-      tableId: 'table-1',
-      buyIn: 100,
-      autoSeat: true,
-      preferredSeatNo: 4
-    }));
-  });
+  assert.equal(harness.getReconnect().youSeat, 4);
+  assert.equal(harness.elements.pokerV2JoinBtn.hidden, true);
 });
 
 test('poker v2 shows a live turn clock only on the active seat avatar', async () => {
@@ -6169,11 +6997,15 @@ test('poker v2 shows the current slider amount on Bet/Raise buttons', async () =
 });
 
 test('poker v2 retains the active deal through same-user auth pending and reconnect but clears identity changes', async () => {
-  const harness = createHarness({ token: 'aaa.' + Buffer.from(JSON.stringify({ sub: 'user-1' })).toString('base64') + '.initial', authUser: { id: 'user-1' } });
+  const resets = [];
+  const sitgo = { clearSummary: id => resets.push(id), fetchSummary: async () => null,
+    applyTableView() {}, noteServerTime() {} };
+  const harness = createHarness({ sitgo, token: 'aaa.' + Buffer.from(JSON.stringify({ sub: 'user-1' })).toString('base64') + '.initial', authUser: { id: 'user-1' } });
   harness.fireDomContentLoaded();
   await harness.flush();
   await waitFor(() => harness.getCreateOptions() !== null);
   let ws = harness.getCreateOptions();
+  resets.length = 0; // Ignore initial sign-in.
   const dealt = amountSnapshot({ handId: 'hand-auth-deal', phase: 'TURN', board: [], potTotal: 20,
     actions: [], constraints: {}, stateVersion: 50, holeCards: ['3C', '7S'] });
   dealt.payload.public.betThisRoundByUserId = { 'user-1': 0 };
@@ -6199,8 +7031,10 @@ test('poker v2 retains the active deal through same-user auth pending and reconn
   ws = harness.getCreateOptions();
   ws.onSnapshot(dealt);
   await harness.flush();
+  assert.deepEqual(resets, []);
   harness.triggerAuthChange({ id: 'user-2' }, {});
   await harness.flush();
+  assert.deepEqual(resets, ['user-2']);
   assert.deepEqual(harness.getHeroCards(), [], 'different user clears the private deal');
   const transition = harness.logs.filter((log) => log.kind === 'poker_hero_card_presentation_changed').at(-1).data;
   assert.equal(transition.to, 'hidden');
@@ -6680,8 +7514,7 @@ test('automatic table theme survives hands and reconnect without reloading asset
   await harness.flush();
   assert.equal(harness.elements.pokerTableScreen.getAttribute('data-table-theme'), 'midnight-sapphire');
   assert.equal(harness.themeImages.length, 7, 'reconnect/snapshots never start another preload');
-  assert.equal(harness.joinPayloads.length, before[0] + 1, 'existing reconnect performs one authoritative seat reattach');
-  assert.equal(harness.joinPayloads.at(-1).preferredSeatNo, 1);
+  assert.equal(harness.joinPayloads.length, before[0], 'the subscription restores the existing seat without a buy-in');
   assert.equal(harness.rebuyPayloads.length, before[1], 'theme loading must not initiate a rebuy');
 });
 
@@ -6777,10 +7610,10 @@ test('poker v2 does not trigger spectator join intro for seated player, guest, o
   assert.equal(guestHarness.elements.pokerSpectatorJoinIntro.hidden, true, 'guest must not see spectator intro');
 
   // 3. shouldAutoJoin
-  const autoHarness = createHarness({ search: '?tableId=table-1&autoJoin=1' });
+  const autoHarness = createHarness(paidEntry());
   autoHarness.fireDomContentLoaded();
   await autoHarness.flush();
-  sendInitialTableSnapshot(autoHarness);
+  sendInitialTableSnapshot(autoHarness, { buyIn: 100 });
   await autoHarness.flush();
   assert.equal(autoHarness.elements.pokerSpectatorJoinIntro.hidden, true, 'autoJoin must not see spectator intro');
 });
@@ -6989,7 +7822,7 @@ test('poker v2 does not trigger spectator join intro for full table and cancels 
   assert.equal(activeHarness.elements.pokerV2JoinBtn.hidden, false, 'standard join button remains visible');
 });
 
-for (const ended of [true, false]) test('reconnect preserves seat only for transient rejection: ended=' + ended, async () => {
+for (const ended of [true, false]) test('lost seat requires manual JOIN and another rejection cannot revive it: ended=' + ended, async () => {
   let accessReads = 0;
   const code = ended ? 'single_player_participation_ended' : 'temporarily_unavailable';
   const harness = createHarness({
@@ -7010,9 +7843,11 @@ for (const ended of [true, false]) test('reconnect preserves seat only for trans
   }
   snapshot(1, true); await harness.flush();
   ws.onStatus('reconnecting', { attempt: 1 }); ws.onStatus('auth_ok'); snapshot(2, false); await harness.flush();
+  assert.equal(harness.joinPayloads.length, 0);
+  harness.elements.pokerV2JoinBtn.click();
   assert.equal(harness.joinPayloads.length, 1);
   await harness.flush();
-  assert.equal(harness.getReconnect().seat, ended ? null : 1, 'ended participation must not restore the remembered seat; transient rejection must retain it');
+  assert.equal(harness.getReconnect().youSeat, null);
   if (ended) {
     assert.equal(harness.getReconnect().autoJoin, false);
     ws.onStatus('reconnecting', { attempt: 2 }); ws.onStatus('auth_ok'); snapshot(3, false); await harness.flush();
@@ -7053,7 +7888,7 @@ for (const exitStatus of ['pending', 'removed']) test(`inactivity identity isola
     await harness.flush();
     assert.equal(harness.getReconnect().inactivity, null, transition);
     assert.equal(harness.getReconnect().redirectRemaining, 0, transition);
-    assert.equal(harness.getReconnect().autoJoin, true, 'new identity restores URL join intent');
+    assert.equal(harness.getReconnect().autoJoin, false, 'a new identity cannot inherit a paid join intent');
     // A callback from the retired user-1 socket cannot resurrect its exit.
     ws.onSnapshot(exited); await harness.flush();
     assert.equal(harness.getReconnect().inactivity, null);
@@ -7481,3 +8316,365 @@ test('supporter badge reconciles per occupant across snapshots, patches, avatar 
   assert.equal(seatBadges(spectator).length, 0, 'connection reset clears supporter badges');
 });
 
+test('cash to tournament waits for an acknowledged Leave, even after reconnect', async () => {
+  const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
+  for (const outcome of ['accepted', 'rejected', 'reconnect', 'snapshot-first', 'lost-ack']) {
+    let finish, queued = 0;
+    const { ws, harness } = await heroTableHarness({
+      search: '?tableId=table-1&autoJoin=1',
+      sitgo: {
+        applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
+        promptTournamentStart(_event, ctx){
+          assert.ok(ctx.isSeatedAtCashTable());
+          ctx.leaveThen(url);
+        }
+      },
+      sendLeaveQueued(){ queued++; },
+      sendLeave(_payload, { attempt }){
+        if ((outcome === 'reconnect' || outcome === 'lost-ack') && attempt === 1) return Promise.reject(new Error('ws_closed'));
+        return new Promise((resolve, reject) => {
+          finish = () => outcome === 'rejected' ? reject(new Error('state_invalid')) : resolve({ ok: true });
+        });
+      }
+    });
+    const before = harness.windowLocation.href;
+    const joins = harness.joinPayloads.length;
+    ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+    if (outcome === 'reconnect' || outcome === 'lost-ack') ws.onStatus('reconnecting', {});
+    await harness.flush();
+    if (outcome === 'reconnect') {
+      harness.getCreateOptions().onSnapshot(heroActionFrame('hero-hand', 2, { initial: true }));
+      await harness.flush();
+    }
+    assert.equal(queued, 0);
+    assert.equal(harness.windowLocation.href, before);
+    assert.equal(harness.leavePayloads.length, outcome === 'reconnect' ? 2 : 1);
+    if (outcome === 'snapshot-first' || outcome === 'lost-ack') {
+      const frame = heroActionFrame('hero-hand', 2, { initial: outcome === 'lost-ack' });
+      frame.payload.public.seats = [];
+      frame.payload.table.members = [];
+      frame.payload.you = {};
+      const current = harness.getCreateOptions();
+      current.onSnapshot(frame);
+      await harness.flush();
+      assert.equal(harness.windowLocation.href, url);
+      current.onSnapshot({ ...frame, payload: { ...frame.payload, stateVersion: 3 } });
+      assert.equal(harness.leavePayloads.length, 1);
+    }
+    if (outcome !== 'lost-ack') finish();
+    await harness.flush();
+    assert.equal(harness.windowLocation.href, outcome === 'rejected' ? before : url);
+    assert.equal(harness.joinPayloads.length, joins, 'no cash JOIN after Leave: ' + outcome);
+  }
+});
+
+test('Leave retry keeps the exit intent through a second lost ACK without another cash JOIN', async () => {
+  const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
+  for (const secondFailure of ['ws_closed', 'timeout', 'request_pending', 'restore_error']) {
+    const ids = [];
+    let rejectRetry, retryPrompt;
+    const { ws, harness } = await heroTableHarness({
+      search: '?tableId=table-1&autoJoin=1',
+      sitgo: {
+        applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
+        promptTournamentStart(_event, ctx){
+          if (ctx.retry) retryPrompt = ctx;
+          else ctx.leaveThen(url);
+        }
+      },
+      enableQueuedLeave: true,
+      sendLeave(_payload, { requestId }){
+        ids.push(requestId);
+        if (ids.length === 1) return Promise.reject(new Error('ws_closed'));
+        return new Promise((_resolve, reject) => { rejectRetry = reject; });
+      }
+    });
+    const before = harness.windowLocation.href;
+    const joins = harness.joinPayloads.length;
+    ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+    ws.onStatus('closed', { code: 1006 });
+    ws.onStatus('reconnecting', {});
+    await harness.flush();
+    const retry = harness.getCreateOptions();
+    retry.onSnapshot(heroActionFrame('hero-hand', 2, { initial: true }));
+    await harness.flush();
+    assert.equal(ids.length, 2);
+    rejectRetry(new Error(secondFailure));
+    if (secondFailure === 'ws_closed'){
+      retry.onStatus('closed', { code: 1006 });
+      retry.onStatus('reconnecting', {});
+    }
+    await harness.flush();
+    const current = harness.getCreateOptions();
+    current.onStatus('auth_ok', { roomId: 'table-1' });
+    if (secondFailure === 'timeout'){
+      // Repeated snapshots with the seat still present must not start a retry loop.
+      current.onSnapshot(heroActionFrame('hero-hand', 3, { initial: true }));
+      current.onSnapshot(heroActionFrame('hero-hand', 4));
+      await harness.flush();
+      assert.ok(retryPrompt);
+      assert.equal(harness.windowLocation.href, before);
+    }
+    const empty = heroActionFrame('hero-hand', 5, { initial: true });
+    empty.payload.table.members = [];
+    empty.payload.public.seats = [];
+    empty.payload.you = {};
+    current.onSnapshot(empty);
+    await harness.flush();
+    assert.equal(harness.joinPayloads.length, joins, 'cash JOIN after ' + secondFailure);
+    assert.equal(harness.windowLocation.href, url);
+    assert.equal(ids.length, 2);
+    assert.ok(ids[0]);
+    assert.equal(ids[1], ids[0]);
+  }
+});
+
+test('Leave retry waits for an explicit decision after the automatic retry budget', async () => {
+  const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
+  for (const decision of ['retry', 'stay', 'reject']){
+    const ids = [];
+    let prompt;
+    const { ws, harness } = await heroTableHarness({
+      sitgo: {
+        applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
+        promptTournamentStart(_event, ctx){
+          if (ctx.retry) prompt = ctx;
+          else ctx.leaveThen(url);
+        }
+      },
+      sendLeave(_payload, { requestId }){
+        ids.push(requestId);
+        if (ids.length < 3) return Promise.reject(new Error('timeout'));
+        if (decision === 'reject') return Promise.reject(new Error('leave_denied'));
+        return Promise.resolve({ ok: true });
+      }
+    });
+    const before = harness.windowLocation.href;
+    ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+    for (const seq of [2, 3]){
+      await harness.flush();
+      const current = harness.getCreateOptions();
+      current.onStatus('auth_ok', { roomId: 'table-1' });
+      current.onSnapshot(heroActionFrame('hero-hand', seq, { initial: true }));
+    }
+    await harness.flush();
+    assert.equal(ids.length, 2);
+    assert.ok(prompt);
+    if (decision === 'stay') prompt.stay();
+    else prompt.leaveThen(url);
+    await harness.flush();
+    prompt.leaveThen(url); // Late click on the previous dialog has no effect.
+    await harness.flush();
+    assert.equal(ids.length, decision === 'stay' ? 2 : 3);
+    assert.equal(new Set(ids).size, 1);
+    assert.equal(harness.windowLocation.href, decision === 'retry' ? url : before);
+  }
+});
+
+async function tournamentVoiceHarness(){
+  const { audio, ws, harness } = await heroTableHarness({ sitgo: {
+    applyTableEvent: event => event.cue, applyTableView(){}, noteServerTime(){},
+    fetchSummary: async () => null
+  } });
+  const tournament = { tournamentId: 't1' };
+  const frame = heroActionFrame('hero-hand', 2);
+  frame.payload.tournament = tournament;
+  ws.onSnapshot(frame);
+  const announce = cue => ws.onTournament({ type: 'tournament_event', payload: { ...tournament, cue } });
+  return { audio, ws, harness, announce };
+}
+
+test('dealer voice: tournament milestones and blinds play in order across hands without muting card effects', async () => {
+  const { audio, ws, harness, announce } = await tournamentVoiceHarness();
+  announce('dealerBubble');
+  announce('dealerBlindsUp');
+  ws.onSnapshot(heroActionFrame('next', 3));
+  assert.deepEqual(audio.voices, ['dealer_bubble']);
+  assert.ok(audio.plays.includes('card_shuffle'));
+  harness.advanceTime(1600);
+  ws.onSnapshot(heroActionFrame('again', 4));
+  assert.deepEqual(audio.voices, ['dealer_bubble', 'dealer_blinds_up']);
+  harness.advanceTime(2200);
+  ws.onSnapshot(heroActionFrame('later', 5));
+  assert.equal(audio.voices.at(-1), 'dealer_dealing_cards');
+  announce('dealerHeadsUp');
+  announce('dealerWinner');
+  harness.advanceTime(1600);
+  assert.deepEqual(audio.voices.slice(-2), ['dealer_heads_up', 'dealer_winner']);
+});
+
+test('dealer voice: pending announcements expire on hide, disconnect or tournament change', async () => {
+  for (const reason of ['hide', 'disconnect', 'change']){
+    const { audio, ws, harness, announce } = await tournamentVoiceHarness();
+    announce('dealerHeadsUp');
+    announce('dealerBlindsUp');
+    if (reason === 'hide'){
+      harness.setDocumentHidden(true);
+      harness.fireDocumentEvent('visibilitychange');
+      harness.setDocumentHidden(false);
+    } else if (reason === 'disconnect'){
+      ws.onStatus('closed', { code: 1006 });
+    } else {
+      const frame = heroActionFrame('hero-hand', 3);
+      frame.payload.tournament = { tournamentId: 't2' };
+      ws.onSnapshot(frame);
+    }
+    harness.advanceTime(2000);
+    assert.deepEqual(audio.voices, ['dealer_heads_up'], reason);
+  }
+});
+
+for (const event of ['SIGNED_IN', 'SIGNED_OUT', 'PASSWORD_RECOVERY']) {
+  test('waiting room clears seats and rejects a late start on ' + event, async () => {
+    const token = id => 'aaa.' + Buffer.from(JSON.stringify({ sub: id })).toString('base64') + '.jwt';
+    const response = me => ({ ok: true, json: async () => ({ enabled: true, serverTime: new Date().toISOString(), me }) });
+    let finish;
+    let polls = 0;
+    const harness = createHarness({
+      search: '?waiting=1', loadSitGo: true, authUser: { id: 'A' }, token: token('A'),
+      fetch: async () => {
+        if (++polls === 1) return response({ entryId: 'entry-A', registeredSlotAt: new Date(Date.now() + 60000).toISOString(),
+          waiting: { seats: 6, startingStack: 1500, players: [{ seatNo: 3, mine: true }, { seatNo: 4 }] } });
+        return new Promise(resolve => { finish = resolve; });
+      }
+    });
+    harness.fireDomContentLoaded();
+    const seat = () => harness.getReconnect().youSeat;
+    await waitFor(() => polls > 0 && seat() === 3);
+    const clock = () => harness.elements.pokerTableScreen.children.find(child => child.className === 'sitgo-wait-clock');
+    assert.ok(clock());
+    harness.triggerAuthChange({ id: 'A' }, { access_token: token('A') }, 'TOKEN_REFRESHED');
+    await harness.flush();
+    assert.equal(seat(), 3);
+    assert.equal(harness.windowLocation.href, '');
+    harness.tickIntervals();
+    await waitFor(() => !!finish);
+    const user = event === 'SIGNED_OUT' ? null : { id: event === 'SIGNED_IN' ? 'B' : 'A' };
+    harness.triggerAuthChange(user, user && { access_token: token(user.id) }, event);
+    assert.equal(seat(), null);
+    assert.equal(clock(), undefined);
+    assert.equal(harness.elements.pokerSeatChipLayer.children.length, 0);
+    assert.equal(harness.windowLocation.href, '/poker/#sitgo');
+    finish(response({ activeTournament: { tableId: 'A-table' } }));
+    await harness.flush();
+    harness.tickIntervals();
+    await harness.flush();
+    assert.equal(harness.windowLocation.href, '/poker/#sitgo');
+    assert.equal(polls, 2);
+    assert.equal(harness.getCreateCount(), 0);
+  });
+}
+
+test('waiting room verifies the polling token before using a new account and accepts a start for its owner', async () => {
+  const token = id => 'aaa.' + Buffer.from(JSON.stringify({ sub: id })).toString('base64') + '.jwt';
+  for (const owner of ['A', 'B']) {
+    let calls = 0;
+    const harness = createHarness({
+      search: '?waiting=1', loadSitGo: true, authUser: { id: 'A' }, token: token(owner),
+      fetch: async () => {
+        calls++;
+        return { ok: true, json: async () => ({ serverTime: new Date().toISOString(),
+          me: { activeTournament: { tableId: 'live-' + owner } } }) };
+      }
+    });
+    harness.fireDomContentLoaded();
+    await waitFor(() => harness.windowLocation.href);
+    assert.equal(harness.windowLocation.href, owner === 'A' ? '/poker/table-v2.html?tableId=live-A' : '/poker/#sitgo');
+    assert.equal(calls, owner === 'A' ? 1 : 0);
+    assert.equal(harness.getCreateCount(), 0);
+  }
+});
+
+test('a bust after lost cash Leave cannot buy back in while the tournament exit is unresolved', async () => {
+  const url = '/poker/table-v2.html?tableId=00000000-0000-4000-8000-000000000003';
+  let retry;
+  const { ws, harness } = await heroTableHarness({
+    localStorageEntries: new Map([['kcswh:poker-auto-rebuy:v1:user-1', JSON.stringify({ enabled: true })]]),
+    sitgo: {
+      applyTableView(){}, noteServerTime(){}, fetchSummary: async () => null,
+      promptTournamentStart(_event, ctx){
+        if (ctx.retry) retry = ctx;
+        else ctx.leaveThen(url);
+      }
+    },
+    sendLeave(){ return Promise.reject(new Error('ws_closed')); }
+  });
+  ws.onTournament({ type: 'tournament_started', payload: { tournamentId: 't1', tableId: url.split('=')[1] } });
+  ws.onStatus('reconnecting', {});
+  await harness.flush();
+  for (const version of [2, 3]) {
+    const current = harness.getCreateOptions();
+    current.onStatus('auth_ok', { roomId: 'table-1' });
+    const frame = autoRebuySnapshot({ status: 'OUT_OF_CHIPS', stack: 0, canRebuy: true });
+    frame.payload.stateVersion = version;
+    current.onSnapshot(frame);
+    await harness.flush();
+    assert.equal(harness.rebuyPayloads.length, 0);
+    assert.equal(harness.leavePayloads.length, 2);
+    assert.equal(harness.elements.pokerV2RebuyPanel.hidden, true);
+  }
+  assert.ok(retry);
+  harness.elements.pokerV2RebuyBtn.click();
+  await harness.flush();
+  assert.equal(harness.rebuyPayloads.length, 0);
+  retry.stay();
+  assert.equal(harness.elements.pokerV2RebuyPanel.hidden, false);
+  harness.elements.pokerV2RebuyBtn.click();
+  await harness.flush();
+  assert.equal(harness.rebuyPayloads.length, 1);
+});
+
+for (const source of ['poll', 'reconnect']) {
+  test('a missed tournament start prompts once at the cash table via ' + source, async () => {
+    const active = { id: 'cup', tableId: '00000000-0000-4000-8000-000000000003' };
+    let reads = 0;
+    const { ws, harness } = await heroTableHarness({
+      loadSitGo: true,
+      fetch: async url => {
+        if (url.includes('poker-tournaments')) {
+          const me = ++reads === 1 ? { entryId: 'seat', registeredSlotAt: new Date(Date.now() + 60000).toISOString() }
+            : { activeTournament: active };
+          return { ok: true, json: async () => ({ enabled: true, serverTime: new Date().toISOString(), me }) };
+        }
+        return { ok: true, json: async () => ({ tableAccess: { tableId: 'table-1', allowed: true, rejoin: true } }) };
+      }
+    });
+    const dialog = () => harness.getDialog('pokerSitGoStart');
+    await harness.flush();
+    assert.equal(reads, 1);
+    assert.equal(dialog(), null);
+    ws.onStatus('reconnecting', {});
+    if (source === 'poll') {
+      const tokenFor = sub => 'aaa.' + Buffer.from(JSON.stringify({ sub })).toString('base64url') + '.jwt';
+      harness.setAuthToken(tokenFor('other'));
+      harness.tickIntervals();
+      await harness.flush();
+      assert.equal(reads, 1, 'never poll another account while waiting for the auth callback');
+      assert.equal(dialog(), null);
+      harness.setAuthToken(tokenFor('user-1'));
+      harness.tickIntervals();
+    } else {
+      ws.onStatus('auth_ok', { roomId: 'table-1' });
+      ws.onSnapshot(heroActionFrame('hero-hand', 2, { initial: true }));
+    }
+    await waitFor(dialog);
+    assert.ok(dialog(), 'the summary alone must offer Leave and go');
+    assert.equal(harness.leavePayloads.length, 0);
+    assert.equal(harness.getCreateCount(), 1);
+    const buttons = descendants(dialog()).filter(node => node.type === 'button');
+    assert.equal(buttons[0].textContent, 'Leave and go');
+    buttons[1].click();
+    assert.equal(dialog(), null);
+    ws.onTournament({ type: 'tournament_started', payload: { tournamentId: active.id, tableId: active.tableId } });
+    if (source === 'poll') ws.onStatus('auth_ok', { roomId: 'table-1' });
+    ws.onSnapshot(heroActionFrame('hero-hand', 3));
+    await harness.flush();
+    const afterRecovery = reads;
+    ws.onSnapshot(heroActionFrame('hero-hand', 4));
+    await harness.flush();
+    assert.equal(dialog(), null, 'Stay also dismisses a delayed WS event and recovery summary');
+    assert.equal(reads, afterRecovery, 'ordinary snapshots do not cause extra HTTP reads');
+    assert.equal(harness.leavePayloads.length, 0);
+    assert.equal(harness.windowLocation.href, '');
+  });
+}

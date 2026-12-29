@@ -1,34 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import { normalizePrivateBranch } from "../ws-server/poker/read-model/state-snapshot.mjs";
+import { buildTableStatePayload } from "../ws-server/poker/read-model/state-snapshot.mjs";
 import { projectRoomCoreSnapshot } from "../ws-server/poker/read-model/room-core-snapshot.mjs";
 
-function loadBuildTableStatePayload() {
-  const source = fs.readFileSync(new URL("../ws-server/server.mjs", import.meta.url), "utf8");
-  const start = source.indexOf("function buildTableStatePayload({ tableState, tableSnapshot, userId }) {");
-  assert.ok(start >= 0, "buildTableStatePayload should exist");
-  const end = source.indexOf("\n\nfunction sendTableState", start);
-  assert.ok(end > start, "buildTableStatePayload boundary should exist");
-  const fnSource = source.slice(start, end);
-  // buildTableStatePayload references normalizePrivateBranch and its helpers from
-  // the module import — inject the real implementations so the extracted function
-  // behaves identically to production.
-  const normalizeCards = (cards) => (Array.isArray(cards) ? cards.filter((card) => typeof card === "string") : []);
-  const normalizePlayerState = (playerState) => {
-    if (!playerState || typeof playerState !== "object" || Array.isArray(playerState)) return null;
-    const allowedStatuses = new Set(["ACTIVE", "OUT_OF_CHIPS", "WAITING_NEXT_HAND"]);
-    const status = typeof playerState.status === "string" ? playerState.status.trim().toUpperCase() : "";
-    if (!allowedStatuses.has(status) || !Number.isInteger(playerState.stack) || playerState.stack < 0) return null;
-    return { status, stack: playerState.stack, canRebuy: playerState.canRebuy === true };
-  };
-  const factory = new Function(`const normalizeCards = ${normalizeCards.toString()}; const normalizePlayerState = ${normalizePlayerState.toString()}; const normalizePrivateBranch = ${normalizePrivateBranch.toString()}; ${fnSource}; return buildTableStatePayload;`);
-  return factory();
-}
-
 test("buildTableStatePayload keeps live members and emits authoritativeMembers from snapshot", () => {
-  const buildTableStatePayload = loadBuildTableStatePayload();
-
   const tableState = { tableId: "table_1", members: [{ userId: "u1", seat: 0 }] };
   const withConstraints = buildTableStatePayload({
     tableState,
@@ -71,8 +46,6 @@ test("buildTableStatePayload keeps live members and emits authoritativeMembers f
 });
 
 test("buildTableStatePayload forwards lobby/no-hand public seats and stacks without private data", () => {
-  const buildTableStatePayload = loadBuildTableStatePayload();
-
   const payload = buildTableStatePayload({
     tableState: { tableId: "table_lobby", members: [] },
     tableSnapshot: {
@@ -99,8 +72,6 @@ test("buildTableStatePayload forwards lobby/no-hand public seats and stacks with
 });
 
 test("buildTableStatePayload includes own private.holeCards when seated user is present", () => {
-  const buildTableStatePayload = loadBuildTableStatePayload();
-
   const payload = buildTableStatePayload({
     tableState: { tableId: "table_seated", members: [{ userId: "hero", seat: 3 }] },
     tableSnapshot: {
@@ -124,8 +95,6 @@ test("buildTableStatePayload includes own private.holeCards when seated user is 
 });
 
 test("buildTableStatePayload does not leak private branch for users without a seat", () => {
-  const buildTableStatePayload = loadBuildTableStatePayload();
-
   // youSeat === null → no private branch at all, same contract as buildStateSnapshotPayload.
   const observer = buildTableStatePayload({
     tableState: { tableId: "table_obs", members: [{ userId: "villain", seat: 1 }] },
@@ -145,8 +114,6 @@ test("buildTableStatePayload does not leak private branch for users without a se
 });
 
 test("buildTableStatePayload redacts opponent cards: only own holeCards in private branch", () => {
-  const buildTableStatePayload = loadBuildTableStatePayload();
-
   const payload = buildTableStatePayload({
     tableState: { tableId: "table_redact", members: [{ userId: "hero", seat: 2 }] },
     tableSnapshot: {
@@ -175,7 +142,6 @@ test("buildTableStatePayload redacts opponent cards: only own holeCards in priva
 });
 
 test("final table_state payload excludes internal returnUserId from normalized showdown", () => {
-  const buildTableStatePayload = loadBuildTableStatePayload();
   const tableSnapshot = projectRoomCoreSnapshot({
     tableId: "table_return_projection",
     roomId: "table_return_projection",

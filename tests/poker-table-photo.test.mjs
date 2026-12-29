@@ -37,7 +37,7 @@ test("signed-in viewers need no membership; known revision never bypasses eligib
   assert.deepEqual(await read({ ids: target + "," + target + "," + viewer }), {
     status: 200, body: { photos: { [target]: { version: "1.2", url: signedUrl }, [viewer]: null } }
   });
-  assert.deepEqual(calls.sql, [[viewer, [target, viewer], "2026-11-21-g4"], [viewer, [target], "2026-11-21-g4"]]);
+  assert.deepEqual(calls.sql, [[viewer, [target, viewer], ["2026-11-21-g4", "2026-12-22-f1"]], [viewer, [target], ["2026-11-21-g4", "2026-12-22-f1"]]]);
   assert.deepEqual(calls.sign, [[key]]);
   assert.deepEqual(await read({ ids: target, known: target + ":1.2" }), {
     status: 200, body: { photos: { [target]: { version: "1.2" } } }
@@ -91,7 +91,7 @@ test("photo lifecycle settles the spinner without flashing fallback or attaching
   const avatar = { dataset: { userId: target }, appendChild(image) { image.parentNode = this; shown = image; } };
   const runtime = {
     state: { tableId: viewer, currentUserId: viewer, mode: "live", seats: [seat], wsReady: true, hasAppliedAuthoritativeSnapshot: true },
-    currentAccessToken: "synthetic", pendingLeaveNavigation: false, isGuestMode: false, snapshotRecoveryTimedOut: false,
+    currentAccessToken: "synthetic", leaveIntent: null, isGuestMode: false, snapshotRecoveryTimedOut: false,
     getAccessToken: async () => sessionToken, renderedSeatAvatars: { 2: avatar },
     isClosedTableStatus: () => false, currentPlayerStatus: () => "", ugcBlocked: () => blocked,
     AbortController, Uint8Array, Blob, URL: class extends URL {

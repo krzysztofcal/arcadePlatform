@@ -58,12 +58,20 @@
   }
 
   var callbackPending = false;
+  // Ephemeral UI hint. Restoring a saved session, refreshing a token or
+  // receiving SIGNED_IN on focus must not trigger the account photo prompt.
+  var socialReturn = false;
+  var socialReturnOwner = null;
   var authCallbackError = null;
   try {
     var callbackHash = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
     var callbackQuery = new URLSearchParams(window.location.search || '');
     callbackPending = callbackHash.has('access_token') || callbackHash.has('refresh_token') || callbackHash.has('error') || callbackQuery.has('error');
     var callbackError = callbackHash.get('error') || callbackQuery.get('error');
+    // Custom OIDC sign-in can return just the Supabase session. The account
+    // panel still requires a provider-specific proof or a bound Auth0 identity.
+    socialReturn = callbackHash.has('access_token') &&
+      !callbackError && callbackHash.get('type') !== 'recovery';
     var callbackCode = callbackHash.get('error_code') || callbackQuery.get('error_code');
     if (callbackError) authCallbackError = callbackError === 'access_denied' && !callbackCode ? 'auth_cancelled' : 'auth_failed';
     callbackCode = null;
@@ -75,6 +83,8 @@
   function cleanAuthCallback(user){
     if (!callbackPending) return;
     if (!window.MobilePoker && !recoveryPending){
+      if (socialReturn && user && !authCallbackError) socialReturnOwner = user.id;
+      socialReturn = false;
       window.PokerEvents?.(user && !authCallbackError ? 'poker_sign_in_ok' : 'poker_sign_in_failed');
     }
     try {
@@ -179,8 +189,19 @@
     logDiag('supabase:token_bridge_init', { attached: true, preservedExisting: !!existingBridgeGetAccessToken });
   }
 
+  // A late subscriber needs to distinguish an uninterrupted session from A → B → A.
+  // Keep only the current owner and a document-local generation, never a token.
+  var identity = null;
+  function observeIdentity(user){
+    var userId = user && user.id ? String(user.id) : null;
+    if (!identity || identity.userId !== userId){
+      identity = Object.freeze({ userId: userId, generation: identity ? identity.generation + 1 : 1 });
+    }
+  }
+
   function notifyAuthListeners(event, session){
     var user = session && session.user ? session.user : null;
+    observeIdentity(user);
     for (var i = 0; i < authListeners.length; i++){
       var listener = authListeners[i];
       if (typeof listener === 'function'){
@@ -203,6 +224,8 @@
         hasUser: !!user
       });
       if (event === 'SIGNED_IN' && user) authCallbackError = null;
+      if (event === 'SIGNED_OUT' || (user && user.id !== socialReturnOwner)) socialReturnOwner = null;
+      if (event === 'SIGNED_OUT' && window.MobilePoker) window.MobilePoker.photoSignIn = null;
       if (event === 'PASSWORD_RECOVERY'){
         recoveryPending = true;
         recoverySession = session || null;
@@ -255,8 +278,107 @@
     }
   }
 
+  var authSettingsPromise = null;
+
+  function fetchAuthSettings(env, useCache){
+    if (useCache && authSettingsPromise) return authSettingsPromise;
+    var request = Promise.resolve().then(function(){
+      return fetch(env.url.replace(/\/$/, '') + '/auth/v1/settings', { headers: { apikey: env.key } });
+    }).then(function(response){
+      if (!response.ok) throw new Error('settings_failed');
+      return response.json();
+    });
+    if (useCache){
+      authSettingsPromise = request;
+      request.catch(function(){
+        if (authSettingsPromise === request) authSettingsPromise = null;
+      });
+    }
+    return request;
+  }
+
   function isGoogleEnabled(){
     return (window.SUPABASE_CONFIG || {}).AUTH_GOOGLE_ENABLED === true;
+  }
+
+  function isProviderEnabled(provider){
+    var env = pickEnv();
+    if (!env.url || !env.key) return Promise.resolve(false);
+    return fetchAuthSettings(env, true).then(function(settings){
+      return !!(settings && settings.external && settings.external[provider] === true);
+    }).catch(function(){
+      return false;
+    });
+  }
+
+  // OWNER decision 2026-12-23 (#1651): GitHub sign-in is WWW only, never offered in the APK.
+  function isGithubEnabled(){
+    if (window.MobilePoker) return Promise.resolve(false);
+    return isProviderEnabled('github');
+  }
+
+  // The public external.facebook setting belongs to the old provider. Supabase
+  // enforces custom OIDC independently. Only configured builds offer the method.
+  function supportsFacebookSignIn(){
+    if (window.MobilePoker) return typeof window.MobilePoker.signInWithFacebook === 'function';
+    var env = pickEnv();
+    return !!(env.url && env.key && window.SUPABASE_CONFIG.AUTH_FACEBOOK_AUTH0_ENABLED === true);
+  }
+
+  function isFacebookEnabled(){
+    return Promise.resolve(supportsFacebookSignIn());
+  }
+
+  function createOAuthRequest(options){
+    var provider = options.provider;
+    var unavailableCode = options.unavailableCode;
+    var failedCode = options.failedCode;
+    var client = options.client;
+    var redirectTo = options.redirectTo;
+    var env = options.env;
+    var facebook = provider === 'custom:auth0-facebook';
+    var enabled = facebook ? Promise.resolve(supportsFacebookSignIn()) :
+      fetchAuthSettings(env, !!options.useSettingsCache).then(function(settings){
+        return !!(settings && settings.external && settings.external[provider] === true);
+      });
+    return enabled.then(function(allowed){
+      if (!allowed) throw new Error(unavailableCode);
+      var oauth = { redirectTo: redirectTo, scopes: options.scopes, skipBrowserRedirect: true };
+      if (facebook) oauth.queryParams = { connection: 'facebook' };
+      return client.auth.signInWithOAuth({ provider: provider, options: oauth });
+    }).then(function(result){
+      if (!result || result.error || !result.data || !result.data.url) throw new Error(failedCode);
+      var target = new URL(result.data.url);
+      if (target.username || target.password || target.hash || target.origin !== new URL(env.url).origin ||
+          target.pathname !== '/auth/v1/authorize' ||
+          target.searchParams.getAll('provider').length !== 1 ||
+          target.searchParams.get('provider') !== provider){
+        throw new Error(failedCode);
+      }
+      if (facebook && (target.searchParams.getAll('connection').length !== 1 ||
+          target.searchParams.get('connection') !== 'facebook' ||
+          target.searchParams.getAll('scopes').length !== 1 ||
+          target.searchParams.get('scopes') !== 'openid')){
+        throw new Error(failedCode);
+      }
+      // GitHub (#1645) and Facebook (#1646) must return exactly to the expected page; Google keeps its existing checks unchanged.
+      if (options.exactRedirect && (target.searchParams.getAll('redirect_to').length !== 1 ||
+          target.searchParams.get('redirect_to') !== redirectTo)){
+        throw new Error(failedCode);
+      }
+      return target.href;
+    });
+  }
+
+  function startBrowserOAuth(options){
+    var mobile = window.MobilePoker;
+    return createOAuthRequest(options).then(function(url){
+      if (mobile) return mobile.openOAuth(url);
+      window.location.assign(url);
+    }).catch(function(error){
+      // Never expose raw SDK/provider errors or credential-bearing URLs.
+      throw new Error(error && error.message === options.unavailableCode ? options.unavailableCode : options.failedCode);
+    });
   }
 
   function signInWithGoogle(){
@@ -283,29 +405,57 @@
     if (!isGoogleEnabled() || !redirectTo || !client || !client.auth || !client.auth.signInWithOAuth){
       return Promise.reject(new Error('google_unavailable'));
     }
+    return startBrowserOAuth({
+      provider: 'google',
+      scopes: 'openid email profile',
+      unavailableCode: 'google_unavailable',
+      failedCode: 'google_failed',
+      client: client,
+      redirectTo: redirectTo,
+      env: pickEnv(),
+      useSettingsCache: false
+    });
+  }
+
+  function signInWithProvider(provider, scopes){
+    authCallbackError = null;
+    var unavailableCode = provider + '_unavailable';
+    var client = getClient();
+    var redirectTo = getAuthRedirectTo();
     var env = pickEnv();
-    // Public Auth settings allow a useful retryable error before leaving Arcade.
-    return Promise.resolve().then(function(){
-      return fetch(env.url.replace(/\/$/, '') + '/auth/v1/settings', { headers: { apikey: env.key } });
-    }).then(function(response){
-      if (!response.ok) throw new Error('google_failed');
-      return response.json();
-    }).then(function(settings){
-      if (!settings.external || settings.external.google !== true) throw new Error('google_unavailable');
-      return client.auth.signInWithOAuth({ provider: 'google', options: {
-        redirectTo: redirectTo, scopes: 'openid email profile', skipBrowserRedirect: true
-      } });
-    }).then(function(result){
-      if (!result || result.error || !result.data || !result.data.url) throw new Error('google_failed');
-      var target = new URL(result.data.url);
-      if (target.origin !== new URL(env.url).origin || target.pathname !== '/auth/v1/authorize' || target.searchParams.get('provider') !== 'google'){
-        throw new Error('google_failed');
-      }
-      if (window.MobilePoker) return window.MobilePoker.openOAuth(target.href);
-      window.location.assign(target.href);
-    }).catch(function(error){
-      // Never expose raw SDK/provider errors or credential-bearing URLs.
-      throw new Error(error && error.message === 'google_unavailable' ? 'google_unavailable' : 'google_failed');
+    if (window.MobilePoker || !redirectTo || !client || !client.auth || !client.auth.signInWithOAuth || !env.url || !env.key){
+      return Promise.reject(new Error(unavailableCode));
+    }
+    return startBrowserOAuth({
+      provider: provider === 'facebook' ? 'custom:auth0-facebook' : provider,
+      scopes: scopes,
+      unavailableCode: unavailableCode,
+      failedCode: provider + '_failed',
+      client: client,
+      redirectTo: redirectTo,
+      env: env,
+      useSettingsCache: true,
+      exactRedirect: true
+    });
+  }
+
+  function signInWithGithub(){
+    if (window.MobilePoker) return Promise.reject(new Error('github_unavailable'));
+    return signInWithProvider('github', 'read:user user:email');
+  }
+
+  function signInWithFacebook(){
+    if (!supportsFacebookSignIn()) return Promise.reject(new Error('facebook_unavailable'));
+    authCallbackError = null;
+    var client = getClient();
+    if (!client || !client.auth) return Promise.reject(new Error('facebook_unavailable'));
+    if (window.MobilePoker) return window.MobilePoker.signInWithFacebook();
+    // A legacy avatar confirmation must never switch a signed-in player to Auth0.
+    return Promise.resolve().then(function(){ return client.auth.getSession(); }).catch(function(){
+      throw new Error('facebook_unavailable');
+    }).then(function(state){
+      if (!state || state.error || !state.data || state.data.session !== null) throw new Error('facebook_unavailable');
+      return signInWithProvider('facebook', 'openid');
     });
   }
 
@@ -356,7 +506,8 @@
     // by this normal sign-out, whose result reaches the caller unchanged.
     try { Promise.resolve(mobile.clearGoogleCredential()).catch(function(){}); } catch (_err){}
     var settled = typeof mobile.googleSettled === 'function' ? Promise.resolve().then(function(){ return mobile.googleSettled(); }).catch(function(){}) : Promise.resolve();
-    return settled.then(function(){ return client.auth.signOut(); });
+    var facebook = typeof mobile.cancelFacebookSignIn === 'function' ? mobile.cancelFacebookSignIn() : null;
+    return Promise.all([settled, facebook]).then(function(){ return client.auth.signOut(); });
   }
 
   function computeInitials(name){
@@ -704,7 +855,9 @@
     renderUser(null, null);
 
     getCurrentUser().then(function(user){
-      if (authRevision === 0) applyResolvedUser(user);
+      if (authRevision !== 0) return;
+      observeIdentity(user);
+      applyResolvedUser(user);
     });
 
     onAuthChange(function(_event, user){
@@ -723,11 +876,17 @@
   window.SupabaseAuth = {
     getClient: getClient,
     getCurrentUser: getCurrentUser,
+    getIdentity: function(){ return identity; },
     onAuthChange: onAuthChange,
     signIn: signIn,
     isGoogleEnabled: isGoogleEnabled,
     signInWithGoogle: signInWithGoogle,
+    isGithubEnabled: isGithubEnabled,
+    signInWithGithub: signInWithGithub,
+    isFacebookEnabled: isFacebookEnabled,
+    signInWithFacebook: signInWithFacebook,
     getAuthCallbackError: getAuthCallbackError,
+    returnedFromSocialLogin: function(userId){ return !!userId && socialReturnOwner === userId; },
     signUp: signUp,
     requestPasswordReset: requestPasswordReset,
     updatePassword: updatePassword,

@@ -268,16 +268,16 @@ test("sidebar closes when clicking outside the expanded panel", async () => {
 });
 
 
-test('APK Account and Lobby use one five-destination renderer; tables have none',async()=>{
+test('APK Account and Lobby use one four-destination renderer; tables have none',async()=>{
  for(const pathname of ['/account.html','/poker/index.html','/poker/table-v2.html']){
   const h=await renderSidebarAs(403,pathname),nav=h.document.getElementById('mobileBottomNav');
   if(pathname.endsWith('table-v2.html')){assert.equal(nav,null);continue;}
-  assert.equal(nav.children.length,5);
-  assert.deepEqual(nav.children.map(n=>n.href),['/poker/index.html#modes','/poker/index.html#tables','/poker/index.html#progression','/poker/index.html#bonus','/account.html']);
+  assert.equal(nav.children.length,4);
+  assert.deepEqual(nav.children.map(n=>n.href),['/poker/index.html#modes','/poker/index.html#tournaments','/poker/index.html#bonus','/account.html']);
   const active=nav.children.filter(n=>n.getAttribute('aria-current')==='page');assert.equal(active.length,1);
   assert.equal(active[0].getAttribute('data-nav-id'),pathname==='/account.html'?'profile':'modes');
   h.document.body.dataset.mobileLobbyView='tables';h.document.fireEvent('poker:lobby-view',{});
-  assert.equal(h.document.body.children.length,1);assert.equal(nav.children.length,5);
-  assert.equal(nav.children.find(n=>n.getAttribute('aria-current')==='page').getAttribute('data-nav-id'),pathname==='/account.html'?'profile':'tables');
+  assert.equal(h.document.body.children.length,1);assert.equal(nav.children.length,4);
+  assert.equal(nav.children.find(n=>n.getAttribute('aria-current')==='page').getAttribute('data-nav-id'),pathname==='/account.html'?'profile':'modes');
  }
 });

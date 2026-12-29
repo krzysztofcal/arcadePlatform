@@ -355,6 +355,10 @@ test("only Preview deploy uses the Environment and SSH credentials after lane an
   const [validateSection, buildAndRest] = workflowText().split(/^  build:\n/m);
   const [beforeDeploy, deploy] = workflowText().split(/^  deploy:\n/m);
   assert.doesNotMatch(beforeDeploy, /^    environment:|secrets\./m);
+  assert.match(validateSection, /^    permissions:\n      contents: read\n    steps:$/m);
+  for (const name of ["Require OWNER protection on ws-preview", "Require main-only protection on ws-preview-agent"]) {
+    assert.ok(stepBlock(validateSection, name).includes('GH_TOKEN: ${{ github.token }}'));
+  }
   assert.match(validateSection, /^    outputs:\n      lane: \$\{\{ steps\.lane\.outputs\.lane \}\}$/m);
   assert.match(
     deploy,
@@ -391,6 +395,23 @@ test("only Preview deploy uses the Environment and SSH credentials after lane an
   assert.ok(beforeDeploy.includes('test "$XP_REDIS_VERSION" = 3'));
 });
 
+// Exercise the actual shell gates offline. Public API reads could also succeed
+// without a token, so the script must reject an empty token before calling gh.
+const mockPreviewApi = `timeout() {
+  [ "$1 $2 $3" = "15s gh api" ] && [ "$#" = 4 ] || return 1
+  [ "$API_ERROR" != 1 ] || return 1
+  case "$4" in
+    "repos/owner/repo/environments/$PREVIEW_ENV") printf '%s' "$ENV_FIXTURE";;
+    "repos/owner/repo/environments/$PREVIEW_ENV/deployment-branch-policies")
+      [ "$API_ERROR" != branches ] || return 1
+      printf '%s' "$BRANCH_FIXTURE";;
+    repos/owner/repo/actions/runs/42/approvals) printf '%s' "$APPROVAL_FIXTURE";;
+    *) return 1;;
+  esac
+}
+gh() { return 1; }
+`;
+
 test("Preview approval checks fail closed on policy drift or missing OWNER approval", async () => {
   const { spawnSync } = await import("node:child_process");
   const text = workflowText();
@@ -408,30 +429,11 @@ test("Preview approval checks fail closed on policy drift or missing OWNER appro
 
   function run(script, env = environment, refs = branches, reviews = [approved], apiError = "", token = "fixture-token") {
     assert.ok(script);
-    const mock = `timeout() {
-      [ "$1" = "15s" ] || return 1
-      shift
-      "$@"
-    }
-    gh() {
-      [ -z "$API_ERROR" ] || return 1
-      [ "$*" = "api repos/owner/repo/actions/runs/42/approvals" ] || return 1
-      printf '%s' "$APPROVAL_FIXTURE"
-    }
-    curl() {
-      [ -z "$API_ERROR" ] || return 22
-      local arg
-      for arg; do :; done
-      case "$arg" in
-        */environments/ws-preview) printf '%s' "$ENV_FIXTURE";;
-        */deployment-branch-policies) printf '%s' "$BRANCH_FIXTURE";;
-        *) return 22;;
-      esac
-    }\n`;
+    const mock = mockPreviewApi + "curl() { return 22; }\n";
     const result = spawnSync("bash", ["-c", mock + script], {
       encoding: "utf8",
       env: { ...process.env, GITHUB_API_URL: "https://api.github.test", GITHUB_REPOSITORY: "owner/repo",
-        GH_TOKEN: token, GITHUB_RUN_ID: "42", ENV_FIXTURE: JSON.stringify(env), BRANCH_FIXTURE: JSON.stringify(refs),
+        GH_TOKEN: token, PREVIEW_ENV: "ws-preview", GITHUB_RUN_ID: "42", ENV_FIXTURE: JSON.stringify(env), BRANCH_FIXTURE: JSON.stringify(refs),
         APPROVAL_FIXTURE: JSON.stringify(reviews), API_ERROR: apiError }
     });
     assert.ifError(result.error);
@@ -439,6 +441,8 @@ test("Preview approval checks fail closed on policy drift or missing OWNER appro
   }
 
   assert.equal(run(policy), 0);
+  assert.notEqual(run(policy, environment, branches, [approved], "", ""), 0);
+  assert.notEqual(run(policy, environment, branches, [approved], "branches"), 0);
   for (const changed of [
     { ...environment, can_admins_bypass: true },
     { ...environment, protection_rules: [] },
@@ -570,15 +574,13 @@ test("ws-preview-agent environment and deploy compare checks fail closed on drif
   const validBranches = { total_count: 1, branch_policies: [{ type: "branch", name: "main" }] };
 
   function runCurlScript(script, { env = validEnv, branches = validBranches, compare = { status: "identical" }, apiError = "", vars = {} } = {}) {
-    const mock = `curl() {
+    const mock = mockPreviewApi + `curl() {
       [ -z "$API_ERROR" ] || return 22
       local arg authenticated=false
       for arg; do
         if [ "$arg" = "Authorization: Bearer mock-compare-token" ]; then authenticated=true; fi
       done
       case "$arg" in
-        */environments/ws-preview-agent) printf '%s' "$ENV_FIXTURE";;
-        */deployment-branch-policies) printf '%s' "$BRANCH_FIXTURE";;
         */compare/*...main)
           [ "$authenticated" = true ] || return 22
           printf '%s' "$COMPARE_FIXTURE";;
@@ -594,6 +596,7 @@ test("ws-preview-agent environment and deploy compare checks fail closed on drif
         ENV_FIXTURE: JSON.stringify(env),
         BRANCH_FIXTURE: JSON.stringify(branches),
         GH_TOKEN: "mock-compare-token",
+        PREVIEW_ENV: "ws-preview-agent",
         COMPARE_FIXTURE: JSON.stringify(compare),
         API_ERROR: apiError,
         PREVIEW_DEPLOY_SHA: "a".repeat(40),
@@ -611,6 +614,8 @@ test("ws-preview-agent environment and deploy compare checks fail closed on drif
   }
 
   assert.equal(runCurlScript(agentEnvScript), 0);
+  assert.notEqual(runCurlScript(agentEnvScript, { vars: { GH_TOKEN: "" } }), 0);
+  assert.notEqual(runCurlScript(agentEnvScript, { apiError: "branches" }), 0);
   assert.equal(runCurlScript(agentEnvScript, { env: { ...validEnv, protection_rules: [] } }), 0);
   for (const badEnv of [
     { ...validEnv, can_admins_bypass: true },

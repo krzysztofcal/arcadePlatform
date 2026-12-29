@@ -75,6 +75,7 @@ test("handleLeaveCommand rejects failed full-state reload without broadcast", as
   assert.equal(calls.command.length, 1);
   assert.equal(calls.command[0].status, "rejected");
   assert.equal(calls.command[0].reason, "authoritative_state_invalid");
+  assert.equal(calls.command[0].leaveCommitted, true);
   assert.equal(calls.snapshots, 0);
   assert.equal(calls.tableState, 0);
   assert.equal(calls.autoplay, 0);
@@ -88,9 +89,18 @@ test("handleLeaveCommand rejects a thrown reload failure without broadcasting", 
   assert.equal(calls.command.length, 1);
   assert.equal(calls.command[0].status, "rejected");
   assert.equal(calls.command[0].reason, "state_conflict");
+  assert.equal(calls.command[0].leaveCommitted, true);
   assert.equal(calls.snapshots, 0);
   assert.equal(calls.tableState, 0);
   assert.equal(calls.autoplay, 0);
+});
+
+test("failed detach still identifies a committed Leave", async () => {
+  const { ctx, calls } = createCtx();
+  ctx.tableManager.leave = () => ({ ok: false, code: "state_invalid" });
+  await handleLeaveCommand(ctx);
+  assert.equal(calls.command[0].leaveCommitted, true);
+  assert.equal(calls.snapshots, 0);
 });
 
 test("handleLeaveCommand maps thrown executor errors to stable rejection", async () => {
@@ -104,6 +114,7 @@ test("handleLeaveCommand maps thrown executor errors to stable rejection", async
 
   assert.equal(calls.command.length, 1);
   assert.equal(calls.command[0].reason, "state_conflict");
+  assert.equal(calls.command[0].leaveCommitted, undefined);
   assert.equal(calls.autoplay, 0);
 });
 
@@ -189,6 +200,10 @@ test('normal Leave reloads private starting stacks through bot settlement withou
   // Real legal engine actions, not a synthetic settlement/audit status.
   let state = manager.persistedPokerState(tableId);
   for (let step = 0; state.phase !== 'SETTLED' && step < 20; step++) {
+    if (step === 1) {
+      assert.equal(state.phase, 'PREFLOP');
+      assert.equal(state.turnUserId, 'b2');
+    }
     const toCall = Number(state.toCallByUserId[state.turnUserId] || 0);
     const action = manager.applyAction({ tableId, handId: state.handId, userId: state.turnUserId,
       action: toCall > 0 ? 'CALL' : 'CHECK', requestId: `bot-${step}` });
@@ -202,6 +217,7 @@ test('normal Leave reloads private starting stacks through bot settlement withou
   const writer = createPersistedStateWriter({ env: { SUPABASE_DB_URL: 'postgres://example.invalid/db' },
     beginSql: async fn => fn({ unsafe: async (query, params = []) => {
       if (query.startsWith('update public.poker_state set version')) return [{ version: 20 }];
+      if (query.includes('returning lifecycle_kind')) return [{ lifecycle_kind: 'STANDARD' }];
       if (query.startsWith('insert into public.poker_actions') && params[3] === 'HAND_SETTLED') {
         audit = params[9]; return [{ id: 1 }];
       }

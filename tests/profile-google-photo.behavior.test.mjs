@@ -30,7 +30,7 @@ async function database({ holds = true, guard = false } = {}) {
   await db.exec(`create role anon; create role authenticated; create role service_role; create schema auth; create schema private; create schema storage; create table storage.buckets(id text primary key,public boolean); insert into storage.buckets values('profile-avatar-uploads',false);
   grant usage on schema private to service_role;
   create table auth.users(id uuid primary key, is_anonymous boolean default false);
-  create table auth.identities(id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users(id) on delete cascade, provider text not null, provider_id text not null);
+  create table auth.identities(id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users(id) on delete cascade, provider text not null, provider_id text not null, identity_data jsonb);
   create table public.user_profiles(user_id uuid primary key references auth.users(id) on delete cascade, handle text not null, display_name text not null,
     avatar_key text, avatar_variant text not null default 'fox-blue', avatar_revision integer not null default 1, google_photo_suppressed boolean not null default false,
     leaderboard_visible boolean not null default true, public_profile_blocked boolean not null default false);
@@ -98,6 +98,39 @@ const privatePath=key=>'pending/'+key.slice(0,-5);
 const input = (over = {}) => ({ action: "import", consent: true, noticeVersion: NOTICE, providerToken: TOKEN, ...over });
 const profileRow = async (env, id) => (await env.executeSql("select avatar_key, avatar_revision, google_photo_suppressed from public.user_profiles where user_id=$1", [id]))[0];
 const consentRow = async (env, id) => (await env.executeSql("select decision, notice_version, consent_revision, withdrawn_at, imported_avatar_key from private.profile_photo_consents where user_id=$1", [id]))[0];
+
+test("sign-in answers follow the account, never grant consent and guard stale imports", async () => {
+  const db = await database();
+  for (const migrationName of ["20261217010000_runtime_switches", "20261221150000_runtime_switches_v2",
+    "20261222210000_runtime_switches_facebook_photo", "20261227190000_photo_signin_offer", "20261227190000_photo_signin_offer"]) {
+    await db.db.exec(await readFile(new URL(`../supabase/migrations/${migrationName}.sql`, import.meta.url), "utf8"));
+  }
+  assert.deepEqual(await db.executeSql("select enabled from private.feature_switches where name='photo_signin_offer'"), [{ enabled: false }]);
+  assert.deepEqual(await db.executeSql("select enabled from private.feature_switch_history where name='photo_signin_offer'"), [{ enabled: false }]);
+  const first = await db.user(), second = await db.user(), changed = await db.user();
+  const { calls, deps } = network(db);
+  const on = { ...deps, signInOfferEnabled: true, facebookPhotoEnabled: true };
+  const offer = async user => (await photo.googlePhotoStatus(user, on)).signInOffer;
+  assert.equal((await photo.googlePhotoStatus(first, deps)).signInOffer, undefined);
+  assert.deepEqual(await offer(first), { google: true, facebook: false });
+  await assert.rejects(photo.dismissPhotoOffer(first, "facebook", on));
+  await db.executeSql("insert into auth.identities(user_id, provider, provider_id) values($1,'facebook','987')", [first]);
+  await photo.dismissPhotoOffer(first, "google", on);
+  await photo.dismissPhotoOffer(first, "google", on);
+  assert.deepEqual(await offer(first), { google: false, facebook: true });
+  assert.equal(await consentRow(db, first), undefined);
+  assert.equal((await offer(second)).google, true);
+  await assert.rejects(photo.importGooglePhoto(first, input({ signInOffer: true }), on), e => e.code === "stale_avatar_revision");
+  await db.executeSql("update public.user_profiles set avatar_revision=2 where user_id=$1", [changed]);
+  assert.equal((await offer(changed)).google, false);
+  await assert.rejects(photo.importGooglePhoto(changed, input({ signInOffer: true }), on), e => e.code === "stale_avatar_revision");
+  assert.equal(calls.length, 0);
+  assert.equal((await photo.importGooglePhoto(second, input({ signInOffer: true }), on)).photoInUse, true);
+  assert.equal((await offer(second)).google, false);
+  assert.equal((await photo.importGooglePhoto(first, input(), on)).photoInUse, true, "manual choice still available");
+  await db.executeSql("delete from auth.users where id=$1", [first]);
+  assert.deepEqual(await db.executeSql("select provider from private.profile_photo_offer_answers where user_id=$1", [first]), []);
+});
 
 test("an explicit import proves the Google account, stores a normalized copy tracked first, and publishes it on WWW only with consent", async () => {
   const env = await database();
@@ -1020,4 +1053,725 @@ test("profile-google-photo client applyPendingConsent imports once with pending 
   assert.equal(actionImports.length, 1);
   assert.equal(actionImports[0].body.idToken, "fresh-native-proof");
   assert.equal(nativeAction.getSignInCalls(), 0, "native build never falls back to SupabaseAuth.signInWithGoogle");
+});
+
+const FB_TOKEN = "EAAtestFacebookProviderToken0001";
+const FB_LOOKASIDE = "https://platform-lookaside.fbsbx.com/platform/profilepic/?asid=101&height=512&width=512&ext=1&hash=abc";
+const FB_CDN = "https://scontent-waw1-1.xx.fbcdn.net/v/t39.30808-1/photo.jpg?oe=123";
+const fbInput = (over = {}) => ({
+  action: "import",
+  provider: "facebook",
+  consent: true,
+  noticeVersion: photo.FACEBOOK_PHOTO_NOTICE_VERSION,
+  scope: "web-leaderboard-poker-signed-in",
+  providerToken: FB_TOKEN,
+  ...over,
+});
+
+function facebookNetwork(env, {
+  fbId = "fb-user-1",
+  isSilhouette = false,
+  pictureUrl = FB_LOOKASIDE,
+  graphStatus = 200,
+  redirects = [FB_CDN],
+  image = PNG,
+  imageHeaders = {},
+} = {}) {
+  const calls = [];
+  let redirectIndex = 0;
+  const fetch = async (url, options = {}) => {
+    const call = {
+      url: String(url),
+      method: options.method || "GET",
+      headers: { ...(options.headers || {}) },
+      redirect: options.redirect,
+      body: typeof options.body === "string" ? options.body : null,
+    };
+    calls.push(call);
+    if (call.url.startsWith("https://graph.facebook.com/v25.0/me")) {
+      if (graphStatus >= 400) return new Response(JSON.stringify({ error: { message: "provider secret" } }), { status: graphStatus });
+      return new Response(JSON.stringify({
+        id: fbId,
+        picture: { data: { url: pictureUrl, is_silhouette: isSilhouette } },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (call.url.startsWith("https://platform-lookaside.fbsbx.com/") || /^https:\/\/[^/]+\.fbcdn\.net\//.test(call.url)) {
+      if (redirectIndex < redirects.length) {
+        const location = redirects[redirectIndex++];
+        return new Response(null, { status: 302, headers: { location } });
+      }
+      return new Response(image, { status: 200, headers: { "content-type": "image/png", ...imageHeaders } });
+    }
+    if (call.url.startsWith("https://test.supabase.co/storage/")) {
+      if (call.url.endsWith("/object/sign/profile-avatar-uploads")) {
+        const payload = JSON.parse(call.body);
+        return new Response(JSON.stringify(payload.paths.map((path) => ({ path, signedURL: "/object/sign/profile-avatar-uploads/" + path + "?token=synthetic" }))));
+      }
+      return new Response("{}", { status: 200 });
+    }
+    throw new Error(`unexpected fetch ${call.url}`);
+  };
+  const deps = {
+    executeSql: env.executeSql,
+    beginSql: env.beginSql,
+    fetch,
+    storageConfig: { baseUrl: "https://test.supabase.co", serviceKey: "service-key" },
+    env: { GOOGLE_PHOTO_IMPORT_ENABLED: "1", UGC_SAFETY_ENABLED: "1", POKER_TABLE_PHOTO_ENABLED: "1", ACCOUNT_DELETION_AVATAR_TRACKING_ENABLED: "1" },
+    facebookPhotoEnabled: true,
+  };
+  return { calls, deps };
+}
+
+test("Facebook import verifies Graph v25.0 proof, follows bounded CDN redirects, stores f1 consent, and serves table photos", async () => {
+  const env = await database();
+  const id = randomUUID();
+  await env.executeSql("insert into auth.users(id) values($1)", [id]);
+  await env.executeSql("insert into auth.identities(user_id, provider, provider_id) values($1,'facebook',$2)", [id, "fb-user-1"]);
+  await env.executeSql("insert into public.user_profiles(user_id, handle, display_name) values($1,'fb-player','FB Player')", [id]);
+
+  const net = facebookNetwork(env);
+  const status = await photo.importGooglePhoto(id, fbInput(), net.deps);
+  assert.equal(status.photoInUse, true);
+  assert.equal(status.photoProvider, "facebook");
+  assert.deepEqual(status.facebook, { linked: true, auth0Linked: false, importEnabled: true, noticeVersion: photo.FACEBOOK_PHOTO_NOTICE_VERSION });
+  assert.equal(status.consent.noticeVersion, photo.FACEBOOK_PHOTO_NOTICE_VERSION);
+
+  const [graphCall, lookasideCall, cdnCall] = net.calls;
+  assert.equal(graphCall.url, "https://graph.facebook.com/v25.0/me?fields=id,picture.width(512).height(512){url,is_silhouette}");
+  assert.equal(graphCall.headers.Authorization, `Bearer ${FB_TOKEN}`);
+  assert.equal(graphCall.redirect, "error");
+  assert.equal(lookasideCall.url, FB_LOOKASIDE);
+  assert.equal(lookasideCall.redirect, "manual");
+  assert.equal(cdnCall.url, FB_CDN);
+  assert.equal(cdnCall.redirect, "manual");
+  assert.equal(Object.keys(lookasideCall.headers).some((h) => /authorization|apikey/i.test(h)), false);
+  assert.equal(Object.keys(cdnCall.headers).some((h) => /authorization|apikey/i.test(h)), false);
+
+  // Table photo endpoint accepts 2026-12-22-f1 alongside 2026-11-21-g4.
+  await env.executeSql("create table private.user_blocks(blocker_user_id uuid, blocked_user_id uuid)");
+  const spectator = await env.user();
+  const { createPokerTablePhotoHandler } = await import("../netlify/functions/poker-table-photo.mjs");
+  const table = createPokerTablePhotoHandler({
+    photosEnabled: async () => true,
+    env: net.deps.env,
+    verify: async () => ({ valid: true, userId: spectator }),
+    sql: env.executeSql,
+    allow: async () => true,
+    sign: async (keys) => new Map(keys.map((key) => [key, "https://test.supabase.co/fb-table-photo"])),
+  });
+  const tableRes = await table({ httpMethod: "GET", headers: { authorization: "Bearer synthetic" }, queryStringParameters: { ids: id } });
+  assert.equal(tableRes.statusCode, 200);
+  assert.equal(JSON.parse(tableRes.body).photos[id].url, "https://test.supabase.co/fb-table-photo");
+
+  // One stored copy per account: Google import is refused until withdrawn.
+  await env.executeSql("insert into auth.identities(user_id, provider, provider_id) values($1,'google','g-sub-1')", [id]);
+  const blockedGoogle = network(env);
+  await assert.rejects(photo.importGooglePhoto(id, input(), blockedGoogle.deps), { code: "photo_copy_exists" });
+  assert.equal(blockedGoogle.calls.length, 0);
+
+  // Withdrawal deletes the Facebook copy and resets photoProvider to null.
+  const withdrawn = await photo.withdrawGooglePhoto(id, net.deps);
+  assert.deepEqual([withdrawn.copyDeleted, withdrawn.copyStored, withdrawn.photoProvider], [true, false, null]);
+});
+
+test("Auth0 Facebook photos require one bound subject, separate consent and a real picture, including on re-check", async () => {
+  const env = await database();
+  const id = await env.user({ google: null });
+  const issuer = "https://dev-v3trcqzgd3b2xceh.eu.auth0.com/";
+  const attach = (sub = "facebook|101", iss = issuer, claim = sub) => env.executeSql(
+    "insert into auth.identities(user_id, provider, provider_id, identity_data) values($1,'custom:auth0-facebook',$2,$3::jsonb)",
+    [id, sub, JSON.stringify({ iss, sub: claim })]);
+  const clear = () => env.executeSql("delete from auth.identities where user_id=$1", [id]);
+  const net = facebookNetwork(env);
+  const request = fbInput({ source: "auth0" });
+  delete request.providerToken;
+  const picture = { url: FB_LOOKASIDE, is_silhouette: false };
+  let reply = picture, changeSubject = false, requests = 0;
+  const deps = {
+    ...net.deps,
+    buildContext: "production", artifactIdentity: "netlify-functions",
+    env: { ...net.deps.env, SUPABASE_URL: "https://otbqfijerkieoxwpxjnm.supabase.co",
+      AUTH_FACEBOOK_AUTH0_ISSUER: issuer, AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: new URL(issuer).hostname },
+    fetch: async (url, opts) => {
+      if (!String(url).startsWith("https://graph.facebook.com/")) return net.deps.fetch(url, opts);
+      requests++;
+      assert.equal(String(url), "https://graph.facebook.com/v27.0/101/picture?redirect=false&width=512&height=512");
+      assert.equal(opts.redirect, "error");
+      assert.equal(new Headers(opts.headers).has("authorization"), false);
+      if (changeSubject) { await clear(); await attach("facebook|202"); }
+      return Response.json({ data: reply });
+    },
+  };
+  const submit = (extra = {}, config = deps) => photo.importGooglePhoto(id, { ...request, ...extra }, config);
+  const invalid = (code, extra, config) => assert.rejects(submit(extra, config), { code });
+  await invalid("facebook_identity_required");
+  for (const binding of [["other|101"], ["facebook|101", "https://other.invalid/"], ["facebook|101", issuer, "facebook|202"]]) {
+    await attach(...binding);
+    assert.equal((await photo.googlePhotoStatus(id, deps)).facebook.auth0Linked, false);
+    await invalid("facebook_identity_required");
+    await clear();
+  }
+  await attach();
+  await attach("facebook|202");
+  await invalid("facebook_identity_required");
+  await clear();
+  await attach();
+  const available = await photo.googlePhotoStatus(id, deps);
+  assert.deepEqual(available.facebook, { linked: false, auth0Linked: true, importEnabled: true, noticeVersion: request.noticeVersion });
+  assert.doesNotMatch(JSON.stringify(available), /facebook[|]101|auth0[.]com/);
+  await invalid("consent_required", { consent: false });
+  await invalid("notice_version_changed", { scope: "unknown" });
+  await invalid("not_found", {}, { ...deps, facebookPhotoEnabled: false });
+  await invalid("facebook_identity_required", {}, { ...deps, env: net.deps.env });
+  const stage = { ...deps, env: { ...deps.env, SUPABASE_URL: "https://krydukthwdvccggbyjfw.supabase.co" } };
+  for (const other of [
+    stage, { ...deps, buildContext: "deploy-preview" }, { ...deps, artifactIdentity: "ws-server" },
+    { ...deps, env: { ...deps.env, AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: "" } },
+    { ...deps, env: { ...deps.env, AUTH_FACEBOOK_AUTH0_ISSUER: "https://other.eu.auth0.com/" } },
+    { ...deps, env: { ...deps.env, SUPABASE_URL_V2: stage.env.SUPABASE_URL } },
+  ]) {
+    assert.equal((await photo.googlePhotoStatus(id, other)).facebook.auth0Linked, false);
+    await invalid("facebook_identity_required", {}, other);
+  }
+  const disabled = { ...deps, env: { ...deps.env, UGC_SAFETY_ENABLED: "0" } };
+  await invalid("not_found", {}, disabled);
+  for (const extra of [{ url: FB_LOOKASIDE }, { providerToken: FB_TOKEN }, { idToken: TOKEN }, { provider: "google" }, { source: "unknown" }]) {
+    await invalid("invalid_request", extra);
+  }
+  assert.equal(requests, 0);
+  for (reply of [{ ...picture, is_silhouette: true }, { url: FB_LOOKASIDE }, { ...picture, url: "https://example.test/invalid" },
+    { ...picture, extra: "x".repeat(65536) }]) {
+    await invalid("facebook_photo_unavailable");
+  }
+  assert.equal(net.calls.length, 0);
+  assert.equal((await profileRow(env, id)).avatar_key, null);
+  reply = picture;
+  const imported = await submit();
+  assert.ok(imported.photoInUse && imported.photoProvider === "facebook" && imported.copyStored);
+  await invalid("photo_copy_exists");
+  // A pre-cutover copy can still be removed on Stage with no Auth0 trust.
+  const withdrawn = await photo.withdrawGooglePhoto(id, { ...stage, facebookPhotoEnabled: false });
+  assert.ok(withdrawn.copyDeleted && !withdrawn.copyStored && !withdrawn.photoInUse);
+  changeSubject = true;
+  await invalid("facebook_identity_required");
+  assert.equal((await profileRow(env, id)).avatar_key, null);
+  assert.equal(requests, 6);
+});
+
+test("Facebook proof mismatch, silhouette, foreign/excess redirects, and idToken refusal store nothing", async () => {
+  const env = await database();
+  const id = randomUUID();
+  await env.executeSql("insert into auth.users(id) values($1)", [id]);
+  await env.executeSql("insert into auth.identities(user_id, provider, provider_id) values($1,'facebook',$2)", [id, "fb-user-1"]);
+  await env.executeSql("insert into public.user_profiles(user_id, handle, display_name) values($1,'fb-2','FB 2')", [id]);
+
+  // Missing Facebook identity fails before any network call.
+  const noFb = await env.user();
+  const noFbNet = facebookNetwork(env);
+  await assert.rejects(photo.importGooglePhoto(noFb, fbInput(), noFbNet.deps), { code: "facebook_identity_required" });
+  assert.equal(noFbNet.calls.length, 0);
+
+  // idToken with provider: "facebook" is refused before any network call.
+  const idTokNet = facebookNetwork(env);
+  await assert.rejects(photo.importGooglePhoto(id, fbInput({ providerToken: undefined, idToken: "a.b.c" }), idTokNet.deps), { code: "invalid_request" });
+  assert.equal(idTokNet.calls.length, 0);
+
+  for (const [opts, code, expectedCalls] of [
+    [{ fbId: "fb-other-app" }, "facebook_proof_invalid", 1],
+    [{ graphStatus: 400 }, "facebook_proof_invalid", 1],
+    [{ graphStatus: 401 }, "facebook_proof_invalid", 1],
+    [{ graphStatus: 503 }, "facebook_unavailable", 1],
+    [{ isSilhouette: true }, "facebook_photo_unavailable", 1],
+    [{ pictureUrl: "https://evil.example.com/a.jpg" }, "facebook_photo_unavailable", 1],
+    [{ pictureUrl: "http://platform-lookaside.fbsbx.com/a.jpg" }, "facebook_photo_unavailable", 1],
+    [{ redirects: ["https://evil.example.com/steal.jpg"] }, "facebook_photo_unavailable", 2],
+    [{ redirects: ["http://scontent.xx.fbcdn.net/a.jpg"] }, "facebook_photo_unavailable", 2],
+    [{ redirects: ["https://scontent.xx.fbcdn.net/1", "https://scontent.xx.fbcdn.net/2", "https://scontent.xx.fbcdn.net/3"] }, "facebook_photo_unavailable", 4],
+  ]) {
+    const net = facebookNetwork(env, opts);
+    await assert.rejects(photo.importGooglePhoto(id, fbInput(), net.deps), (e) => e.code === code, JSON.stringify(opts));
+    assert.equal(net.calls.length, expectedCalls, JSON.stringify(opts));
+  }
+  assert.deepEqual(await profileRow(env, id), { avatar_key: null, avatar_revision: 1, google_photo_suppressed: false });
+  assert.equal(await consentRow(env, id), undefined);
+});
+
+test("server classifies tokens and refuses cross-provider tokens before any network call", async () => {
+  assert.equal(photo.classifyProviderToken("EAAabc1234567890123"), "facebook");
+  assert.equal(photo.classifyProviderToken("ghp_1234567890123456"), "github");
+  assert.equal(photo.classifyProviderToken("gho_1234567890123456"), "github");
+  assert.equal(photo.classifyProviderToken("ya29.1234567890123456"), "google");
+
+  const env = await database();
+  const id = await env.user();
+  await env.executeSql("insert into auth.identities(user_id, provider, provider_id) values($1,'facebook',$2)", [id, "fb-user-1"]);
+
+  for (const tok of [FB_TOKEN, "ghp_testGithubToken0001", "gho_testGithubToken0002"]) {
+    const gNet = network(env);
+    await assert.rejects(photo.importGooglePhoto(id, input({ providerToken: tok }), gNet.deps), { code: "google_proof_invalid" });
+    assert.equal(gNet.calls.length, 0, "Facebook/GitHub token never sent to Google");
+  }
+  for (const tok of [TOKEN, "ghp_testGithubToken0001"]) {
+    const fbNet = facebookNetwork(env);
+    await assert.rejects(photo.importGooglePhoto(id, fbInput({ providerToken: tok }), fbNet.deps), { code: "facebook_proof_invalid" });
+    assert.equal(fbNet.calls.length, 0, "Google/GitHub token never sent to Facebook");
+  }
+});
+
+test("client classifies tokens, skips pre-sign-in pending consent on Facebook token, and gates the one-time Facebook offer dialog", async () => {
+  const clientSource = await readFile(new URL("../js/profile-google-photo.js", import.meta.url), "utf8");
+  const flush = async () => {
+    for (let i = 0; i < 6; i += 1) await new Promise(setImmediate);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  };
+
+  function makeButton(id) {
+    const listeners = {};
+    return {
+      id,
+      hidden: false,
+      disabled: false,
+      textContent: "",
+      dataset: {},
+      attributes: {},
+      isConnected: true,
+      addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+      removeEventListener(type, fn) { listeners[type] = (listeners[type] || []).filter((f) => f !== fn); },
+      dispatchEvent(ev) { for (const fn of listeners[ev.type] || []) fn(ev); },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      click() { this.dispatchEvent({ type: "click", preventDefault() {}, cancelable: true }); },
+      focus() { this._doc.activeElement = this; },
+    };
+  }
+
+  async function runOfferScenario({
+    userId = "00000000-0000-4000-8000-000000000202",
+    providerToken = FB_TOKEN,
+    appMetadata = {},
+    pending = null,
+    declinedStored = false,
+    returnedFromSocialLogin = true,
+    termsReady = true,
+    termsPromptOpen = false,
+    otherDialogOpen = false,
+    mobilePoker = null,
+    statusResponse = {
+      noticeVersion: "2026-11-21-g4",
+      googleLinked: false,
+      photoProvider: null,
+      facebook: { linked: true, importEnabled: true, noticeVersion: "2026-12-22-f1" },
+      importEnabled: true,
+      consent: null,
+      copyStored: false,
+      photoInUse: false,
+    },
+    postStatus = 200,
+    postResponse = {
+      noticeVersion: "2026-11-21-g4",
+      googleLinked: false,
+      photoProvider: "facebook",
+      facebook: { linked: true, importEnabled: true, noticeVersion: "2026-12-22-f1" },
+      importEnabled: true,
+      consent: { decision: "granted", noticeVersion: "2026-12-22-f1" },
+      copyStored: true,
+      photoInUse: true,
+      avatarRevision: 2,
+    },
+  } = {}) {
+    const localMap = new Map();
+    if (pending) localMap.set("arcade.photoConsent.v1", JSON.stringify(pending));
+    if (declinedStored) localMap.set(`arcade.facebookPhotoOfferAnswered.v1:${userId}`, "1");
+
+    const fetchCalls = [];
+    const docListeners = {};
+    const nodes = new Map();
+    const document = {
+      readyState: "complete",
+      activeElement: null,
+      getElementById(id) { return nodes.get(id) || null; },
+      addEventListener(name, fn) { (docListeners[name] = docListeners[name] || []).push(fn); },
+      dispatchEvent(ev) { for (const fn of docListeners[ev.type] || []) fn(ev); },
+      querySelector(sel) {
+        if (sel === ".arcade-terms-prompt:not([hidden])") return termsPromptOpen ? {} : null;
+        if (sel === "dialog[open], .klaro .cm-modal") {
+          const offerDlg = nodes.get("photoOfferDialog");
+          if (otherDialogOpen) return {};
+          return offerDlg && offerDlg.open ? offerDlg : null;
+        }
+        return null;
+      },
+    };
+    for (const id of [
+      "photoOfferTitle", "photoOfferText", "photoOfferError", "photoOfferSummary", "photoOfferDetails", "photoOfferDetailsText",
+      "facebookPhotoOpen",
+      "photoOfferDecline", "photoOfferAccept", "photoOfferClose",
+      "googlePhotoLegend", "googlePhotoState", "googlePhotoOffer", "googlePhotoImport", "googlePhotoReconnect", "googlePhotoWithdraw",
+      "googlePhotoRetry", "googlePhotoPanel", "arcadeAvatarPhotoHint",
+    ]) {
+      const el = makeButton(id);
+      el._doc = document;
+      nodes.set(id, el);
+    }
+    const dialog = makeButton("photoOfferDialog");
+    dialog._doc = document;
+    dialog.open = false;
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; document.dispatchEvent({ type: "close", target: dialog }); };
+    nodes.set("photoOfferDialog", dialog);
+
+    const prevFocus = makeButton("outsideTrigger");
+    prevFocus._doc = document;
+    document.activeElement = prevFocus;
+
+    const window = {
+      document,
+      addEventListener() {},
+      removeEventListener() {},
+      localStorage: {
+        getItem: (k) => (localMap.has(k) ? localMap.get(k) : null),
+        setItem: (k, v) => { localMap.set(k, String(v)); },
+        removeItem: (k) => { localMap.delete(k); },
+      },
+      ArcadeTerms: { isReady: (id) => termsReady && id === userId },
+      SupabaseAuth: {
+        getCurrentUser: async () => ({ id: userId }),
+        returnedFromSocialLogin: () => returnedFromSocialLogin,
+        getClient: () => ({
+          auth: {
+            getSession: async () => ({ data: { session: { access_token: "acc-1", user: { id: userId, app_metadata: appMetadata }, provider_token: providerToken } } }),
+          },
+        }),
+        onAuthChange() {},
+      },
+      ProfileClient: { getMe: async () => ({ avatarRevision: 2 }), clear() {}, invalidate() {}, applyAvatar() {} },
+      setTimeout,
+      clearTimeout,
+    };
+    if (mobilePoker) window.MobilePoker = mobilePoker;
+
+    const fetch = async (url, opts = {}) => {
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      fetchCalls.push({ url, method: opts.method || "GET", body });
+      if ((opts.method || "GET") === "GET") {
+        return { ok: true, status: 200, json: async () => statusResponse };
+      }
+      return { ok: postStatus >= 200 && postStatus < 300, status: postStatus, json: async () => postResponse };
+    };
+    vm.runInNewContext(clientSource, {
+      window,
+      document,
+      fetch,
+      CustomEvent: class { constructor(type, opts) { this.type = type; this.detail = opts?.detail; } },
+      AbortController,
+      setTimeout,
+      clearTimeout,
+    });
+    await flush();
+    return { api: window.ProfileGooglePhoto, dialog, nodes, localMap, fetchCalls, document, prevFocus, window };
+  }
+
+  // The manual Google dialog grants only the notice shown, with no Facebook decision or silent retry.
+  const googleStatus = { googleLinked: true, importEnabled: true, noticeVersion: "2026-11-21-g4",
+    consent: null, copyStored: false, photoInUse: false };
+  const googleOffer = { ...googleStatus, signInOffer: { google: true, facebook: false } };
+  const facebookOffer = { ...googleStatus, googleLinked: false, signInOffer: { google: false, facebook: true },
+    facebook: { importEnabled: true, auth0Linked: true, noticeVersion: "2026-12-22-f1" } };
+  const firstLogin = { providerToken: TOKEN, statusResponse: googleOffer };
+  const postBodies = res => res.fetchCalls.filter(c => c.method === "POST").map(c => c.body);
+  const grant = { decision: "granted", noticeVersion: googleStatus.noticeVersion, scope: "web-leaderboard-poker-signed-in" };
+  const userId = "00000000-0000-4000-8000-000000000202";
+  for (const provider of ["google", "facebook"]) {
+    const facebook = provider === "facebook";
+    const config = facebook ? { appMetadata: { provider: "custom:auth0-facebook" },
+      providerToken: "opaque", statusResponse: facebookOffer } : firstLogin;
+    const keep = await runOfferScenario({ ...config, postResponse: { answered: true } });
+    assert.equal(keep.dialog.open, true);
+    assert.deepEqual(postBodies(keep), []);
+    keep.nodes.get("photoOfferDecline").click();
+    await flush();
+    await keep.api.load();
+    assert.equal(keep.dialog.open, false);
+    assert.deepEqual(postBodies(keep), [{ action: "dismiss-offer", provider }]);
+    const mobilePoker = { nativeGoogle: true, photoSignIn: { userId, provider }, takeGoogleIdToken: () => "google-proof" };
+    const again = await runOfferScenario({ ...config, mobilePoker, providerToken: null,
+      statusResponse: { ...config.statusResponse, signInOffer: { google: false, facebook: false } } });
+    assert.equal(again.dialog.open, false);
+    again.nodes.get(facebook ? "facebookPhotoOpen" : "googlePhotoImport").click();
+    assert.equal(again.dialog.open, true, "manual choice still available on another device");
+    for (const next of [config, { ...config, mobilePoker, providerToken: null }]) {
+      const account = await runOfferScenario(next);
+      assert.equal(account.dialog.open, true);
+      const accept = account.nodes.get("photoOfferAccept");
+      accept.click();
+      accept.click();
+      await flush();
+      const posts = postBodies(account);
+      assert.equal(posts.length, 1);
+      assert.equal(posts[0].signInOffer, true);
+      assert.equal(posts[0].consent, true);
+      if (facebook) {
+        assert.equal(posts[0].source, "auth0");
+        assert.ok(!posts[0].idToken && !posts[0].providerToken);
+      } else assert.equal(posts[0].idToken || posts[0].providerToken, next.mobilePoker ? "google-proof" : TOKEN);
+    }
+    const restored = await runOfferScenario({ ...config, returnedFromSocialLogin: false });
+    assert.equal(restored.dialog.open, false);
+  }
+  for (const decision of ["granted", "declined"]) {
+    const chosen = await runOfferScenario({ ...firstLogin, pending: { ...grant, decision } });
+    assert.equal(chosen.dialog.open, false);
+    assert.deepEqual(postBodies(chosen).map(b => b.action), [decision === "granted" ? "import" : "dismiss-offer"]);
+    const priorAnswer = await runOfferScenario({ ...firstLogin, pending: { ...grant, decision },
+      statusResponse: { ...googleOffer, signInOffer: { google: false } } });
+    assert.deepEqual(postBodies(priorAnswer), []);
+  }
+  const failedDismiss = await runOfferScenario({ ...firstLogin, postStatus: 503 });
+  failedDismiss.nodes.get("photoOfferDecline").click();
+  await flush();
+  await failedDismiss.api.load();
+  assert.equal(failedDismiss.dialog.open, false);
+  assert.deepEqual(postBodies(failedDismiss), [{ action: "dismiss-offer", provider: "google" }]);
+
+  const carried = await runOfferScenario({ statusResponse: facebookOffer, declinedStored: true, providerToken: null,
+    appMetadata: { provider: "custom:auth0-facebook" }, postResponse: { answered: true } });
+  assert.equal(carried.dialog.open, false);
+  await carried.api.load();
+  assert.deepEqual(postBodies(carried), [{ action: "dismiss-offer", provider: "facebook" }]);
+
+  const delayed = await runOfferScenario({ ...firstLogin, mobilePoker: { nativeGoogle: true }, providerToken: null });
+  assert.equal(delayed.dialog.open, false);
+  delayed.window.MobilePoker.photoSignIn = { userId, provider: "google" };
+  delayed.document.dispatchEvent({ type: "profile:photo-signin" });
+  await flush();
+  assert.equal(delayed.dialog.open, true);
+  delayed.nodes.get("photoOfferClose").click();
+  await flush();
+  assert.deepEqual(postBodies(delayed), [{ action: "dismiss-offer", provider: "google" }]);
+  assert.equal((await runOfferScenario({ ...firstLogin, termsReady: false })).dialog.open, false);
+  assert.equal((await runOfferScenario({ ...firstLogin, providerToken: "gho_fake" })).dialog.open, false);
+  assert.equal((await runOfferScenario({ ...firstLogin, statusResponse: { ...googleOffer, consent: { decision: "withdrawn" } } })).dialog.open, false);
+
+  const googleConfig = { providerToken: TOKEN, statusResponse: googleStatus,
+    postResponse: { ...googleStatus, photoProvider: "google", copyStored: true, photoInUse: true,
+      consent: { decision: "granted", noticeVersion: googleStatus.noticeVersion } } };
+  for (const native of [false, true]) {
+    const google = await runOfferScenario({ ...googleConfig, providerToken: native ? null : TOKEN,
+      mobilePoker: native ? { nativeGoogle: true, takeGoogleIdToken: () => "synthetic-google-id" } : null });
+    const posts = () => google.fetchCalls.filter(c => c.method === "POST").map(c => c.body);
+    assert.equal(google.dialog.open, false);
+    google.nodes.get("googlePhotoImport").click();
+    assert.equal(google.dialog.open, true);
+    google.nodes.get("photoOfferDecline").click();
+    await flush();
+    assert.deepEqual(posts(), []);
+    google.nodes.get("googlePhotoImport").click();
+    assert.deepEqual(posts(), []);
+    google.nodes.get("photoOfferAccept").click();
+    google.nodes.get("photoOfferAccept").click();
+    await flush();
+    assert.deepEqual(posts(), [{ action: "import", consent: true, noticeVersion: googleStatus.noticeVersion,
+      scope: "web-leaderboard-poker-signed-in", ...(native ? { idToken: "synthetic-google-id" } : { providerToken: TOKEN }) }]);
+    assert.equal([...google.localMap.keys()].some(key => key.includes("facebookPhotoOfferAnswered")), false);
+  }
+  const earlier = { decision: "granted", noticeVersion: "2026-11-17-g2" };
+  const upgradeStatus = { ...googleStatus, photoProvider: "google", copyStored: true, photoInUse: true,
+    consent: earlier, consentRevision: 7 };
+  const upgrade = await runOfferScenario({ ...googleConfig, statusResponse: upgradeStatus, providerToken: null });
+  upgrade.nodes.get("googlePhotoImport").click();
+  upgrade.nodes.get("photoOfferAccept").click();
+  await flush();
+  assert.deepEqual(upgrade.fetchCalls.filter(c => c.method === "POST").map(c => c.body), [
+    { action: "upgrade-consent", consent: true, noticeVersion: googleStatus.noticeVersion, expectedConsentRevision: 7 }
+  ]);
+  const changed = await runOfferScenario({ ...googleConfig, statusResponse: { ...googleStatus } });
+  changed.nodes.get("googlePhotoImport").click();
+  changed.api.getStatus().status.noticeVersion = "2026-11-17-g2";
+  changed.nodes.get("photoOfferAccept").click();
+  await flush();
+  assert.equal(changed.fetchCalls.some(c => c.method === "POST"), false);
+
+  // 1. Pre-sign-in pending consent NEVER sends a Facebook token to Google (even when googleLinked=true).
+  const pendingWithFb = await runOfferScenario({
+    providerToken: FB_TOKEN,
+    pending: { decision: "granted", noticeVersion: "2026-11-21-g4", scope: "web-leaderboard-poker-signed-in" },
+    statusResponse: {
+      noticeVersion: "2026-11-21-g4",
+      googleLinked: true,
+      photoProvider: null,
+      facebook: { linked: true, importEnabled: true, noticeVersion: "2026-12-22-f1" },
+      importEnabled: true,
+      consent: null,
+      copyStored: false,
+      photoInUse: false,
+    },
+  });
+  assert.equal(pendingWithFb.fetchCalls.filter((c) => c.method === "POST").length, 0);
+  assert.equal(pendingWithFb.api.getActiveProvider(), "facebook", "both linked + Facebook token offers Facebook");
+  assert.equal(pendingWithFb.dialog.open, true, "still offers Facebook dialog once on WWW");
+
+  // The token from custom OIDC proves neither Google nor direct Facebook access.
+  for (const token of ['opaque-custom-provider', FB_TOKEN]) {
+    const oidc = await runOfferScenario({
+      providerToken: token,
+      appMetadata: { provider: 'custom:auth0-facebook' },
+      pending: { decision: 'granted', noticeVersion: '2026-11-21-g4', scope: 'web-leaderboard-poker-signed-in' },
+      statusResponse: { noticeVersion: '2026-11-21-g4', googleLinked: true, importEnabled: true, photoProvider: null,
+        consent: null, copyStored: false, photoInUse: false, facebook: { linked: true, importEnabled: true, noticeVersion: '2026-12-22-f1' } },
+    });
+    assert.ok(oidc.fetchCalls.some((c) => c.method === 'GET'));
+    assert.equal(oidc.fetchCalls.some((c) => c.method === 'POST'), false);
+    assert.equal(oidc.api.canOfferFacebook(), false);
+  }
+
+  // A verified server binding is the only way to import without a provider token.
+  for (const mobilePoker of [null, { nativeGoogle: false }]) {
+    const config = {
+      mobilePoker, providerToken: mobilePoker ? null : "opaque-custom-provider",
+      appMetadata: { provider: "custom:auth0-facebook" },
+      statusResponse: { googleLinked: false, photoProvider: null, importEnabled: true, consent: null,
+        copyStored: false, photoInUse: false,
+        facebook: { linked: false, auth0Linked: true, importEnabled: true, noticeVersion: "2026-12-22-f1" } },
+    };
+    const auth0 = await runOfferScenario(config);
+    assert.equal(auth0.api.getActiveProvider(), "facebook");
+    assert.equal(auth0.fetchCalls.some(c => c.method === "POST"), false);
+    auth0.nodes.get("photoOfferAccept").click();
+    await flush();
+    const expected = { action: "import", consent: true, provider: "facebook", source: "auth0",
+      noticeVersion: "2026-12-22-f1", scope: "web-leaderboard-poker-signed-in" };
+    assert.deepEqual(auth0.fetchCalls.filter(c => c.method === "POST").map(c => c.body), [expected]);
+    const later = await runOfferScenario({ ...config, declinedStored: true });
+    assert.equal(later.dialog.open, false);
+    await later.api.requestImport();
+    assert.deepEqual(later.fetchCalls.filter(c => c.method === "POST").map(c => c.body), [expected]);
+
+    // A previous answer suppresses only the automatic offer. Opening or cancelling is not consent.
+    for (const consent of [null, { decision: "withdrawn" }]) {
+      const manual = await runOfferScenario({ ...config, declinedStored: true,
+        statusResponse: { ...config.statusResponse, consent } });
+      const open = manual.nodes.get("facebookPhotoOpen");
+      const accept = manual.nodes.get("photoOfferAccept");
+      const posts = () => manual.fetchCalls.filter(c => c.method === "POST").map(c => c.body);
+      assert.equal(manual.dialog.open, false);
+      open.click();
+      await flush();
+      assert.equal(manual.dialog.open, true);
+      manual.nodes.get("photoOfferDecline").click();
+      await flush();
+      assert.deepEqual(posts(), []);
+      open.click();
+      await flush();
+      assert.deepEqual(posts(), []);
+      accept.click();
+      accept.click();
+      await flush();
+      assert.deepEqual(posts(), [expected], "one explicit confirmation is sufficient");
+    }
+
+    const pendingDeletion = await runOfferScenario({ ...config,
+      statusResponse: { ...config.statusResponse, consent: { decision: "withdrawn" }, copyStored: true } });
+    pendingDeletion.nodes.get("facebookPhotoOpen").click();
+    pendingDeletion.nodes.get("photoOfferAccept").click();
+    await flush();
+    assert.equal(pendingDeletion.fetchCalls.some(c => c.method === "POST"), false);
+  }
+
+  // 2. Accepting the Facebook offer dialog sends provider: "facebook" + f1 + EAA token and closes dialog.
+  pendingWithFb.nodes.get("photoOfferAccept").click();
+  await flush();
+  const fbPosts = pendingWithFb.fetchCalls.filter((c) => c.method === "POST");
+  assert.equal(fbPosts.length, 1);
+  assert.deepEqual(fbPosts[0].body, {
+    action: "import",
+    consent: true,
+    noticeVersion: "2026-12-22-f1",
+    scope: "web-leaderboard-poker-signed-in",
+    provider: "facebook",
+    providerToken: FB_TOKEN,
+  });
+  assert.equal(pendingWithFb.dialog.open, false);
+
+  // 3. Declining / Escape changes nothing, remembers per account in localStorage, restores focus, and never asks again.
+  const declined = await runOfferScenario();
+  assert.equal(declined.dialog.open, true);
+  assert.equal(declined.document.activeElement.id, "photoOfferDecline");
+  declined.dialog.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {}, cancelable: true });
+  await flush();
+  assert.equal(declined.dialog.open, false);
+  assert.equal(declined.document.activeElement, declined.prevFocus);
+  assert.equal(declined.fetchCalls.filter((c) => c.method === "POST").length, 0);
+  assert.equal(declined.localMap.get("arcade.facebookPhotoOfferAnswered.v1:00000000-0000-4000-8000-000000000202"), "1");
+  await declined.api.load();
+  await flush();
+  assert.equal(declined.dialog.open, false, "not asked again after decline");
+
+  // 4. Offer suppressed in APK, before Terms accepted, over another open dialog, when consent/copy exists, or without fresh Facebook token.
+  for (const [label, opts] of [
+    ["APK", { mobilePoker: { nativeGoogle: false } }],
+    ["before Terms ready", { termsReady: false }],
+    ["Terms prompt open", { termsPromptOpen: true }],
+    ["over open dialog", { otherDialogOpen: true }],
+    ["no Facebook token", { providerToken: null }],
+    ["Google token", { providerToken: TOKEN }],
+    ["GitHub token", { providerToken: "ghp_1234567890123456" }],
+    ["already declined", { declinedStored: true }],
+    ["switch off", { statusResponse: { noticeVersion: "2026-11-21-g4", googleLinked: false, photoProvider: null, facebook: { linked: true, importEnabled: false, noticeVersion: "2026-12-22-f1" }, importEnabled: true, consent: null, copyStored: false, photoInUse: false } }],
+    ["prior withdrawn consent", { statusResponse: { noticeVersion: "2026-11-21-g4", googleLinked: false, photoProvider: null, facebook: { linked: true, importEnabled: true, noticeVersion: "2026-12-22-f1" }, importEnabled: true, consent: { decision: "withdrawn" }, copyStored: false, photoInUse: false } }],
+  ]) {
+    const res = await runOfferScenario(opts);
+    assert.equal(res.dialog.open, false, `${label}: offer dialog must not open`);
+  }
+
+  // 5. When both identities are linked and token is Google or absent, panel offers Google.
+  const bothGoogleTok = await runOfferScenario({
+    providerToken: TOKEN,
+    statusResponse: {
+      noticeVersion: "2026-11-21-g4",
+      googleLinked: true,
+      photoProvider: null,
+      facebook: { linked: true, importEnabled: true, noticeVersion: "2026-12-22-f1" },
+      importEnabled: true,
+      consent: null,
+      copyStored: false,
+      photoInUse: false,
+    },
+  });
+  assert.equal(bothGoogleTok.api.getActiveProvider(), "google");
+
+  // 6. A failed import is explained in the dialog; closing it never brings the offer back.
+  const failed = await runOfferScenario({ postStatus: 404, postResponse: { error: "facebook_photo_unavailable" } });
+  failed.nodes.get("photoOfferAccept").click();
+  await flush();
+  assert.equal(failed.dialog.open, true);
+  assert.equal(failed.nodes.get("photoOfferError").hidden, false);
+  assert.match(failed.nodes.get("photoOfferError").textContent, /has no photo we can use/);
+  failed.nodes.get("photoOfferDecline").click();
+  await flush();
+  assert.equal(failed.dialog.open, false, "offer does not reopen after a failure");
+  assert.equal(failed.fetchCalls.filter((c) => c.method === "POST").length, 1);
+
+  // 7. A withdrawn Facebook photo does not hide the Google offer, and the APK never offers Facebook.
+  const both = { noticeVersion: "2026-11-21-g4", googleLinked: true, photoProvider: null, importEnabled: true, copyStored: false, photoInUse: false,
+    facebook: { linked: true, importEnabled: true, noticeVersion: "2026-12-22-f1" }, consent: { decision: "withdrawn", noticeVersion: "2026-12-22-f1" } };
+  assert.equal((await runOfferScenario({ providerToken: TOKEN, statusResponse: both })).api.getActiveProvider(), "google");
+  const apk = await runOfferScenario({ mobilePoker: { nativeGoogle: true }, statusResponse: { ...both, googleLinked: false, consent: null } });
+  assert.equal(apk.api.getActiveProvider(), "google");
+  assert.equal(apk.nodes.get("googlePhotoPanel").hidden, true);
+  assert.equal(apk.api.canOfferFacebook(), false);
+
+  // 8. An account switch while the import reads the session never imports the new account's photo.
+  const switched = await runOfferScenario({ declinedStored: true });
+  const other = "00000000-0000-4000-8000-000000000303";
+  let release;
+  switched.window.SupabaseAuth.getClient = () => ({ auth: { getSession: () => new Promise((resolve) => { release = resolve; }) } });
+  const importing = switched.api.requestImport();
+  await flush();
+  const answer = release;
+  const session = { data: { session: { access_token: "acc-2", user: { id: other }, provider_token: FB_TOKEN } } };
+  switched.window.SupabaseAuth.getClient = () => ({ auth: { getSession: async () => session } });
+  switched.window.SupabaseAuth.getCurrentUser = async () => ({ id: other });
+  await switched.api.load();
+  answer(session);
+  await importing;
+  assert.equal(switched.fetchCalls.filter((c) => c.method === "POST").length, 0);
 });

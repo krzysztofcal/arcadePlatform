@@ -61,12 +61,11 @@ export function androidEvidence({ sha, versionName, versionCode, aabSha256, trac
   return { sha, versionName, versionCode: Number(versionCode), aabSha256, track, evidence: 'attested', attestedBy };
 }
 
-// The previous record is trusted only as this workflow's own owner publication: an immutable release (assets and tag
-// locked by GitHub) created by the publish job's GITHUB_TOKEN (github-actions[bot]) with the manifest as its only
-// asset, in an owner-dispatched Release Record run on main that the manifest names and whose number the tag carries.
-// A release created or changed by anyone else, including the code agent, stops the record.
+// The sole publisher remains github-actions[bot]. The dispatcher may be the App only for an
+// OWNER-approved WS record. Verify the original run even after operational artifacts expire.
 export const RECORD_WORKFLOW = '.github/workflows/release-record.yml';
 const ACTIONS_BOT = 'github-actions[bot]';
+const RECORD_AGENT = 'arcade-code-agent[bot]';
 // Narrow approved chain: only the owner main WWW workflow, its successful publication job,
 // actual owner Environment approval and the immutable publication artifact can authorize a WWW record.
 export function approvedWwwRecord(run, jobs, reviews, receipt, owner) {
@@ -88,7 +87,17 @@ export function previousRecord(manifest, release, run, jobs, owner, chain = null
     || assets[0].name !== 'release-manifest.json' || assets[0].uploader?.login !== ACTIONS_BOT) fail('previous_release_untrusted');
   const by = manifest.recordedBy || {};
   const chained = run?.path === '.github/workflows/www-publish.yml';
+  const agentWs = run?.path === RECORD_WORKFLOW && run.actor?.login === RECORD_AGENT;
+  const dispatcher = agentWs ? RECORD_AGENT : owner;
   const publish = (jobs?.jobs || []).filter((job) => job.name === (chained ? 'record / publish' : 'publish'));
+  if (agentWs) {
+    const ws = manifest.components?.ws;
+    const succeeded = name => jobs?.jobs?.some(j => j.name === name && j.conclusion === 'success');
+    if (owner !== 'krzysztofcal' || Number(run.run_attempt) !== 1 || manifest.changed !== 'ws'
+      || !RUN_ID.test(ws?.deployRunId || '') || ws.environment !== 'ws-production' || ws.releasedIn !== manifest.tag
+      || !succeeded(`Approve WS record ${ws.deployRunId}`) || !succeeded('record')
+      || !ownerApproved(chain?.reviews, 'ws-production', owner)) fail('previous_ws_approval_mismatch');
+  }
   if (chained) {
     if (!ownerApproved(chain?.reviews, 'www-production', owner) || Number(run.run_attempt) !== 1
       || !(jobs?.jobs || []).some(j => j.name === 'publish' && j.conclusion === 'success')
@@ -96,7 +105,7 @@ export function previousRecord(manifest, release, run, jobs, owner, chain = null
       || String(manifest.components?.www?.publicationRunId) !== String(run.id)) fail('previous_www_chain_mismatch');
   }
   if (!run || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(String(owner)) || String(run.id) !== String(by.runId) || (!chained && run.path !== RECORD_WORKFLOW) || run.event !== 'workflow_dispatch' || run.head_branch !== 'main'
-    || run.actor?.login !== owner || run.triggering_actor?.login !== owner || by.actor !== owner || by.triggeringActor !== owner
+    || run.actor?.login !== dispatcher || run.triggering_actor?.login !== dispatcher || by.actor !== dispatcher || by.triggeringActor !== dispatcher
     || String(manifest.tag).split('-')[2] !== String(chained ? run.id : run.run_number) || publish.length !== 1 || publish[0].conclusion !== 'success') {
     fail('previous_record_not_owner_published');
   }
@@ -159,7 +168,7 @@ if (isMain) {
         aabSha256: env.ANDROID_AAB_SHA256, track: env.ANDROID_TRACK, attestedBy: env.GITHUB_TRIGGERING_ACTOR, owner: env.GITHUB_REPOSITORY_OWNER });
     }
     const previous = previousRecord(read(env.PREVIOUS_MANIFEST_FILE), read(env.PREVIOUS_RELEASE_FILE), read(env.PREVIOUS_RUN_FILE),
-      read(env.PREVIOUS_JOBS_FILE), env.GITHUB_REPOSITORY_OWNER, read(env.PREVIOUS_WWW_CHAIN_FILE));
+      read(env.PREVIOUS_JOBS_FILE), env.GITHUB_REPOSITORY_OWNER, read(env.PREVIOUS_APPROVALS_FILE));
     const manifest = buildManifest({ previous, component, evidence, tag,
       recordedAt: new Date().toISOString(), recordedBy: { actor: env.GITHUB_ACTOR, triggeringActor: env.GITHUB_TRIGGERING_ACTOR, runId: env.GITHUB_RUN_ID } });
     fs.writeFileSync('release-manifest.json', `${JSON.stringify(manifest, null, 2)}\n`);

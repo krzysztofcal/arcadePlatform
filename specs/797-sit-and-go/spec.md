@@ -76,7 +76,7 @@ About a minute before the start, players in the Poker lobby or the Arcade Hub se
 
 ## OWNER product questions — recommended answers (all approved 2026-12-17)
 1. **How often**: every 10 minutes, all day. Alternative: every 15 or 30 minutes, or only in evening hours.
-2. **Registration**: opens 5 minutes before the start, closes at the start; unregistering before the start returns the entry in full.
+2. **Registration**: opens as soon as the next Classic edition is published and closes at its start. Withdrawing before the start refunds the full entry.
 3. **Entry and prizes**: entry **100 CH** (the lowest tier, so almost everyone can play); pool = 6 × entry = 600 CH; **1st 65% (390 CH), 2nd 35% (210 CH)**. A bot's entry comes from the existing bot bankroll and a bot's prize goes back to it. Alternative: a free tournament (freeroll) funded by the house with a smaller prize, or a guaranteed pool.
 4. **Speed**: starting stack 1,500 tournament chips, blinds start at 10/20 and rise every 3 minutes with gentle steps (no ante in V1); a typical tournament takes about 20–30 minutes (measured hand time on Production ≈ 41 s), with a hard limit of 40 minutes.
 5. **Leaving during the tournament**: the seat stays and the player is auto-folded until they come back or bust; leaving never returns the entry.
@@ -89,8 +89,30 @@ About a minute before the start, players in the Poker lobby or the Arcade Hub se
 12. **Playing several things at once**: one tournament at a time — you can register for the next tournament only after your current one ended for you (you busted or it finished). Being at a cash table is allowed; at the start of your tournament the app asks you to leave the cash table (normal Leave) or you are auto-folded at the tournament until you come over.
 13. **Prize of a deleted account**: if a player deletes their account during a tournament, their prize is not paid and goes to the house (bot bankroll); other players' places and prizes do not change.
 
+## Bot funding at start (Classic, Special and calendar events)
+
+Check every entrant's access before requesting funds, without locking wallets. Reserve the bot funds first so a cash table closing with the same player can finish paying them. While holding the bankroll, try to lock the entire roster without waiting and check access again before seating bots. A busy wallet rolls back the whole start, including any provisional refill, and defers it to a later sweep within the normal grace period. Restricted or unknown access at either check cancels that table and refunds its players without retaining any refill or bot entries.
+
+Each eligible table with at least one person and a vacant seat makes one demand against the existing NORMAL 500 bankroll. The demand covers all vacant seats at the published tournament price. The cash policy determines the refill threshold, amount and hourly allowance. Each start can use at most one refill. The scheduler first reserves the applicable control, tier policy, GENESIS and bankroll rows in the SQL function's order without waiting. Contention defers the whole start to a later sweep. If the locked active balance still falls short, release funding locks before cancelling that table and refunding its players once. A failed start rolls back the refill and all bot entries together. Empty and all-human tables require no bot funding.
+
+The scheduler reserves every affected human wallet before the first bot entry, refund or prize. Refunds cover everyone in the cancellation transaction, including parallel tables during a release hold. Payout reserves only human recipients of positive prizes and reserves the bot bankroll last if the house receives a prize. Human credits take the account lifecycle locks first when deletion is enabled. A busy reservation aborts the transaction without posting any credits. A later sweep retries the pending cancellation or payout. Prize order and amounts stay unchanged.
+
+The persisted release pause stays in effect until the scheduler finishes maintenance cancellations and refunds. If the host removes its hold or WS restarts while a wallet is busy, the scheduler retries those cancellations before clearing the pause. Unopened calendar editions remain scheduled.
+
 ## Competitive check (2026-12-17)
 - 3-minute levels match the current turbo standard (PokerStars, 2026: turbo 3 min, regular 6 min, smaller increases per level).
 - 65/35 for 6-max is common (some rooms 70/30).
 - 75 big blinds at the start is a classic turbo; hyper-turbos use ~25 BB and 2-minute levels.
 - Random prize multipliers (Spin & Go style) are deliberately excluded: Google Play already classifies the app as simulated gambling.
+
+## C1–C4 — OWNER scope after Stage review
+
+These decisions supersede older presentation notes. Keep the menu, all table tools and betting controls reachable. The compact header expands to show prizes and the blind schedule. Warn in the last 15 seconds of a level. Preserve the cash layout.
+Registration has two explicitly priced actions. Only register-and-join opens the table waiting room immediately. Entering again is free. Returning to the lobby retains the seat until explicit withdrawal or start. Display reserved players and spinning empty seats around the real dealer scene. No cards, cash commands or bot seats before start.
+Show registered players the last ten seconds with a pulse, ticks and a start cue. Keep cash actions accessible. Celebrate confirmed awards with coins, a podium and a breakdown of prize, entry and net. Handle ties, spectators, early busts, reduced motion and muted audio. Replay opens the next offer without charging. Additional cycles and themes belong to #1610 and #1609.
+
+## T014 — cash seats and tournament notices
+
+- A seated player choosing “Leave and go” waits for the server to accept Leave or report the cash seat gone. Keep the destination and block cash re-entry across repeated disconnects. After a lost reply, check the full seat snapshot and retry automatically at most once with the same request ID. If still seated after another lost reply, offer a manual retry or let the player stay (including dismissal). A failed runtime reload or detach after a committed Leave includes `leaveCommitted: true` in the command result and permits navigation. A rejected Leave before commit keeps the player at the cash table. The current hand may still need settlement before the wallet updates.
+- Poker Online resume and quick seating exclude tournament tables, including the seats of eliminated players. A separate cash seat remains resumable.
+- Waiting rooms show the countdown and occupancy without chip stacks. During play, keep five-second dealer announcements clear of the tool buttons and hide the banner between announcements.

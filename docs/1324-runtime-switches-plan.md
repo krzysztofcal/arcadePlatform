@@ -1,5 +1,7 @@
 # Runtime switches • #1324
 
+**Status (2026-12-21):** v2 implemented (4-switch allowlist, shared 30 s cached reader, `profile-public` / `xp-leaderboard` / `play_sales` gates, `scripts/ops/feature-switch.mjs`, `.github/workflows/feature-switch.yml`). Operational runbook: [docs/runtime-feature-switches.md](runtime-feature-switches.md).
+
 [Netlify Functions](https://docs.netlify.com/build/functions/environment-variables/) read deploy-time variables. Updating them requires another deploy. Keeping the status quo costs one Candidate and Publish per toggle. [Blobs](https://docs.netlify.com/build/data-and-storage/netlify-blobs/) offers runtime reads with eventual consistency by default. Personal entitlement and usage costs on this account are unverified. A separate store would need another access and audit path. Reuse the existing SQL connection and [Postgres privileges](https://www.postgresql.org/docs/current/sql-grant.html).
 
 ## Inventory and decision

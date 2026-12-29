@@ -1,6 +1,8 @@
+import { checkPlaces, prepareTournamentWrite, requireEvidence, settledHand } from "../../../shared/poker-domain/tournament-settlement.mjs";
+import { buildSettlementAuditMeta, normalizeCardList, normalizeAuditString, normalizeAuditNumber } from "../../../shared/poker-domain/settlement-audit.mjs";
 import { recordSettledHandProgress } from "./settled-hand-progress.mjs";
-import { isTournamentTable, tournamentHandRecorder } from "../runtime/tournament-registry.mjs";
-import { assertAccountActive, lockAccountLifecycle } from "../../../shared/account-deletion.mjs";
+import { isTournamentTable, tournamentHandRecorder, tournamentTableInfo } from "../runtime/tournament-registry.mjs";
+import { assertAccountActive, lockAccountLifecycle, pokerFailure } from "../../../shared/account-deletion.mjs";
 import { attemptDemandRefill } from "../../../shared/poker-domain/demand-refill.mjs";
 import { createHash } from "node:crypto";
 import { beginSqlWs } from "../bootstrap/persisted-bootstrap-db.mjs";
@@ -10,7 +12,6 @@ import { projectDurableActionResult } from "../idempotency/action-command.mjs";
 import { CANONICAL_POKER_BOT_POOL_KEYS, getBotFundingSystemKeyForBuyIn } from "../../../shared/poker-domain/table-economy.mjs";
 
 const HAND_SETTLED_ACTION_TYPE = "HAND_SETTLED";
-const SETTLEMENT_AUDIT_VERSION = 2;
 const ACCEPTED_ACTION_AUDIT_VERSION = 1;
 const ACCEPTED_ACTION_TYPES = new Set(["FOLD", "CHECK", "CALL", "BET", "RAISE", "ALL_IN"]);
 const MAX_REPLACEMENT_FUNDINGS = 10;
@@ -143,34 +144,6 @@ const stableStringify = (value) =>
       }, {});
   });
 
-function normalizeCardCode(value) {
-  if (typeof value === "string") {
-    const code = value.trim().toUpperCase();
-    return /^(10|[2-9TJQKA])[CDHS]$/.test(code) ? code.replace(/^10/, "T") : null;
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-  const suit = typeof value.s === "string" ? value.s.trim().toUpperCase() : "";
-  if (!/[CDHS]/.test(suit)) {
-    return null;
-  }
-  const rankValue = value.r;
-  const rank = typeof rankValue === "number"
-    ? (rankValue === 14 ? "A" : rankValue === 13 ? "K" : rankValue === 12 ? "Q" : rankValue === 11 ? "J" : rankValue === 10 ? "T" : String(rankValue))
-    : typeof rankValue === "string"
-      ? rankValue.trim().toUpperCase().replace(/^10$/, "T")
-      : "";
-  return /^(?:[2-9TJQKA])$/.test(rank) ? `${rank}${suit}` : null;
-}
-
-function normalizeCardList(cards) {
-  if (!Array.isArray(cards)) {
-    return [];
-  }
-  return cards.map(normalizeCardCode).filter(Boolean);
-}
-
 function buildHoleCardRows(state) {
   const handId = normalizeAuditString(state?.handId);
   const holeCardsByUserId = state?.holeCardsByUserId;
@@ -191,64 +164,12 @@ function buildHoleCardFingerprint(rows) {
   return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
 }
 
-function safeHoleCardPersistReason(error) {
-  if (typeof error?.code === "string" && error.code.trim()) {
-    return error.code.trim();
-  }
-  if (typeof error?.name === "string" && error.name.trim() && error.name !== "Error") {
-    return error.name.trim();
-  }
-  return "unknown";
-}
-
-function normalizeStringList(values) {
-  if (!Array.isArray(values)) {
-    return [];
-  }
-  return values.filter((value) => typeof value === "string" && value.trim()).map((value) => value.trim());
-}
-
-function normalizePayoutMap(value) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return {};
-  }
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([userId, amount]) => typeof userId === "string" && userId.trim() && Number.isFinite(Number(amount)))
-      .map(([userId, amount]) => [userId.trim(), Number(amount)])
-  );
-}
-
 function normalizeAuditActionType(value) {
   if (typeof value !== "string") {
     return "";
   }
   const normalized = value.trim().toUpperCase();
   return ACCEPTED_ACTION_TYPES.has(normalized) ? normalized : "";
-}
-
-function normalizeAuditString(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : "";
-}
-
-function normalizeAuditNumber(value) {
-  const numberValue = Number(value);
-  return Number.isFinite(numberValue) ? numberValue : null;
-}
-
-function normalizeAuditChipAmount(value) {
-  const numberValue = normalizeAuditNumber(value);
-  return numberValue !== null && Number.isInteger(numberValue) && numberValue >= 0 ? numberValue : null;
-}
-
-function hasOwn(value, key) {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? Object.prototype.hasOwnProperty.call(value, key)
-    : false;
-}
-
-function sumAuditAmounts(values) {
-  return values.reduce((total, value) => total + value, 0);
 }
 
 function readActorStack(state, actorUserId) {
@@ -312,218 +233,12 @@ function buildAcceptedActionAuditMeta({ tableId, stateVersionAfter, auditAction,
   };
 }
 
-function normalizePotsAwarded(potsAwarded) {
-  if (!Array.isArray(potsAwarded)) {
-    return [];
-  }
-  return potsAwarded
-    .filter((pot) => pot && typeof pot === "object" && !Array.isArray(pot))
-    .map((pot) => {
-      const normalized = {
-        amount: Number.isFinite(Number(pot.amount)) ? Number(pot.amount) : 0,
-        winners: normalizeStringList(pot.winners),
-        eligibleUserIds: normalizeStringList(pot.eligibleUserIds)
-      };
-      const returnUserId = normalizeAuditString(pot.returnUserId);
-      if (returnUserId) normalized.returnUserId = returnUserId;
-      return normalized;
-    });
+function requireCashTable(row, tableId) {
+  requireEvidence(["STANDARD", "CONTINUOUS_BOT"].includes(row?.lifecycle_kind) &&
+    !isTournamentTable(tableId), "table_kind_mismatch");
 }
 
-function buildSettlementAuditDetails({ state, potsAwarded, payoutByUserId }) {
-  const flags = new Set();
-  const handSeats = Array.isArray(state?.handSeats) ? state.handSeats : [];
-  if (handSeats.length === 0) flags.add("HAND_SEATS_MISSING");
-
-  const foldedByUserId = state?.foldedByUserId;
-  const contributionsByUserId = state?.contributionsByUserId;
-  const stacks = state?.stacks;
-  const handStartStacksByUserId = state?.handStartStacksByUserId;
-  const participants = [];
-  const participantUserIds = new Set();
-
-  for (const seat of handSeats) {
-    const userId = normalizeAuditString(seat?.userId);
-    const seatNo = Number.isInteger(seat?.seatNo) ? seat.seatNo : null;
-    if (!userId || seatNo === null || participantUserIds.has(userId)) {
-      flags.add("HAND_SEATS_INVALID");
-      continue;
-    }
-    participantUserIds.add(userId);
-
-    const contribution = normalizeAuditChipAmount(contributionsByUserId?.[userId]);
-    const endingStack = normalizeAuditChipAmount(stacks?.[userId]);
-    const payout = hasOwn(payoutByUserId, userId)
-      ? normalizeAuditChipAmount(payoutByUserId[userId])
-      : 0;
-    const persistedStartingStack = hasOwn(handStartStacksByUserId, userId)
-      ? normalizeAuditChipAmount(handStartStacksByUserId[userId])
-      : null;
-    let startingStack = persistedStartingStack;
-
-    if (persistedStartingStack === null) {
-      flags.add("STARTING_STACK_DERIVED");
-      const derivedStartingStack = endingStack !== null && contribution !== null && payout !== null
-        ? endingStack + contribution - payout
-        : null;
-      startingStack = derivedStartingStack !== null && derivedStartingStack >= 0 ? derivedStartingStack : null;
-      if (startingStack === null) flags.add("STARTING_STACK_MISSING");
-    }
-    if (contribution === null) flags.add("CONTRIBUTION_MISSING");
-    if (endingStack === null) flags.add("ENDING_STACK_MISSING");
-    if (payout === null) flags.add("PAYOUT_INVALID");
-
-    participants.push({
-      userId,
-      seatNo,
-      folded: foldedByUserId?.[userId] === true,
-      startingStack,
-      endingStack,
-      contribution,
-      payout
-    });
-  }
-
-  for (const userId of Object.keys(payoutByUserId)) {
-    if (!participantUserIds.has(userId)) flags.add("PAYOUT_USER_NOT_IN_HAND_SEATS");
-  }
-
-  let contestablePotTotal = 0;
-  let returnedTotal = 0;
-  let awardedPotTotal = 0;
-  for (const pot of potsAwarded) {
-    const amount = normalizeAuditChipAmount(pot.amount);
-    if (amount === null) {
-      flags.add("POT_AMOUNT_INVALID");
-      continue;
-    }
-    awardedPotTotal += amount;
-    const returnUserId = normalizeAuditString(pot.returnUserId);
-    if (returnUserId) {
-      returnedTotal += amount;
-      if (pot.eligibleUserIds.length !== 1 || pot.eligibleUserIds[0] !== returnUserId
-        || pot.winners.length !== 1 || pot.winners[0] !== returnUserId) {
-        flags.add("RETURN_POT_INVALID");
-      }
-    } else {
-      contestablePotTotal += amount;
-    }
-  }
-
-  const startingStackTotal = participants.length > 0 && participants.every((participant) => participant.startingStack !== null)
-    ? sumAuditAmounts(participants.map((participant) => participant.startingStack))
-    : null;
-  const endingStackTotal = participants.length > 0 && participants.every((participant) => participant.endingStack !== null)
-    ? sumAuditAmounts(participants.map((participant) => participant.endingStack))
-    : null;
-  const contributionTotal = participants.length > 0 && participants.every((participant) => participant.contribution !== null)
-    ? sumAuditAmounts(participants.map((participant) => participant.contribution))
-    : null;
-  const payoutTotal = Object.values(payoutByUserId).every((amount) => normalizeAuditChipAmount(amount) !== null)
-    ? sumAuditAmounts(Object.values(payoutByUserId).map((amount) => normalizeAuditChipAmount(amount)))
-    : null;
-
-  let stackConservationDelta = null;
-  let potConservationDelta = null;
-  let payoutConservationDelta = null;
-  if (startingStackTotal !== null && endingStackTotal !== null && contributionTotal !== null && payoutTotal !== null) {
-    stackConservationDelta = startingStackTotal - endingStackTotal - contributionTotal + payoutTotal;
-  }
-  if (contributionTotal !== null) {
-    potConservationDelta = contributionTotal - contestablePotTotal - returnedTotal;
-  }
-  if (payoutTotal !== null) {
-    payoutConservationDelta = awardedPotTotal - payoutTotal;
-  }
-
-  for (const participant of participants) {
-    if ([participant.startingStack, participant.endingStack, participant.contribution, participant.payout].every((value) => value !== null)
-      && participant.startingStack !== participant.endingStack + participant.contribution - participant.payout) {
-      flags.add("PLAYER_STACK_CONSERVATION_MISMATCH");
-    }
-  }
-
-  // A transfer to the wrong stack can still balance every conservation delta.
-  if (state.showdown?.reason === "all_folded" && contributionTotal !== null && participants.length >= 2) {
-    const [top, second] = [...participants].sort((a, b) => b.contribution - a.contribution);
-    const winner = state.showdown.winners?.[0];
-    const excess = top.userId === winner ? 0 : top.contribution - second.contribution;
-    const returns = potsAwarded.filter(pot => pot.returnUserId);
-    const expected = new Map([[winner, contributionTotal - excess]]);
-    if (excess) expected.set(top.userId, excess);
-    const validReturn = excess === 0
-      ? returns.length === 0
-      : returns.length === 1 && returns[0].returnUserId === top.userId && returnedTotal === excess;
-    if (!validReturn || !participants.some(player => player.userId === winner && !player.folded)
-      || participants.some(player => player.payout !== (expected.get(player.userId) ?? 0))) {
-      flags.add("FOLD_PAYOUT_MISMATCH");
-    }
-  }
-
-  const deltas = [stackConservationDelta, potConservationDelta, payoutConservationDelta];
-  const hasMismatch = deltas.some((delta) => delta !== null && delta !== 0)
-    || flags.has("PLAYER_STACK_CONSERVATION_MISMATCH")
-    || flags.has("FOLD_PAYOUT_MISMATCH")
-    || flags.has("RETURN_POT_INVALID")
-    || flags.has("POT_AMOUNT_INVALID");
-  const hasIncompleteData = deltas.some((delta) => delta === null)
-    || flags.has("HAND_SEATS_MISSING")
-    || flags.has("HAND_SEATS_INVALID")
-    || flags.has("STARTING_STACK_DERIVED")
-    || flags.has("STARTING_STACK_MISSING")
-    || flags.has("CONTRIBUTION_MISSING")
-    || flags.has("ENDING_STACK_MISSING")
-    || flags.has("PAYOUT_INVALID")
-    || flags.has("PAYOUT_USER_NOT_IN_HAND_SEATS");
-
-  return {
-    participants,
-    integrity: {
-      status: hasMismatch ? "MISMATCH" : hasIncompleteData ? "INCOMPLETE" : "OK",
-      flags: [...flags].sort(),
-      startingStackTotal,
-      endingStackTotal,
-      contributionTotal,
-      contestablePotTotal,
-      returnedTotal,
-      awardedPotTotal,
-      payoutTotal,
-      stackConservationDelta,
-      potConservationDelta,
-      payoutConservationDelta
-    }
-  };
-}
-
-function buildSettlementAuditMeta({ tableId, state }) {
-  const handId = typeof state?.handSettlement?.handId === "string" && state.handSettlement.handId.trim()
-    ? state.handSettlement.handId.trim()
-    : (typeof state?.handId === "string" ? state.handId.trim() : "");
-  if (!tableId || !handId || state?.phase !== "SETTLED" || !state?.handSettlement) {
-    return null;
-  }
-  const meta = {
-    auditVersion: SETTLEMENT_AUDIT_VERSION,
-    tableId,
-    handId,
-    settledAt: typeof state.handSettlement?.settledAt === "string" ? state.handSettlement.settledAt : null,
-    reason: typeof state?.showdown?.reason === "string" ? state.showdown.reason : null,
-    communityCards: normalizeCardList(state?.community),
-    winners: normalizeStringList(state?.showdown?.winners),
-    payoutByUserId: normalizePayoutMap(state?.handSettlement?.payouts),
-    potsAwarded: normalizePotsAwarded(state?.showdown?.potsAwarded)
-  };
-  const details = buildSettlementAuditDetails({
-    state,
-    potsAwarded: meta.potsAwarded,
-    payoutByUserId: meta.payoutByUserId
-  });
-  meta.participants = details.participants;
-  meta.integrity = details.integrity;
-  return meta;
-}
-
-export async function maybeWriteSettlementAudit({ tx, tableId, stateVersion, state, klog = () => {} }) {
+export async function maybeWriteSettlementAudit({ tx, tableId, stateVersion, state, klog = () => {}, tournamentWrite = null }) {
   const auditMeta = buildSettlementAuditMeta({ tableId, state });
   if (!auditMeta) {
     return { ok: true, skipped: true };
@@ -553,25 +268,26 @@ export async function maybeWriteSettlementAudit({ tx, tableId, stateVersion, sta
   if (!insertedRows?.[0]?.id) {
     return { ok: true, skipped: true, alreadyApplied: true };
   }
-  klog("ws_hand_settlement_audit_written", {
-    tableId,
-    handId: auditMeta.handId,
-    stateVersion,
-    actionType: HAND_SETTLED_ACTION_TYPE
-  });
-  // #797: on a tournament table, eliminations (and a decided result) are written in this same transaction, once per
-  // hand. An error here fails the write on purpose: places must never be lost or guessed later.
-  let tournament = null;
-  if (isTournamentTable(tableId)) {
+  let tournamentSummary;
+  if (tournamentWrite) {
+    const { t, entries } = tournamentWrite;
+    const expected = settledHand({ rules: t.rules, entries, tableId, state, auditMeta });
+    checkPlaces({ entries, handId: auditMeta.handId, decision: expected, before: true });
     const record = tournamentHandRecorder();
-    // A tournament hand is never written without its eliminations.
-    if (!record) throw Object.assign(new Error("tournament_recorder_missing"), { code: "tournament_recorder_missing" });
-    tournament = await record(tx, { tableId, auditMeta });
+    requireEvidence(record, "tournament_recorder_missing");
+    const result = await record(tx, { tableId, auditMeta, tournamentWrite, decision: expected });
+    requireEvidence(result?.tournamentId === t.id && result.stillIn === expected.stillIn &&
+      result.humansLeft === expected.humansLeft && result.finished === expected.finished &&
+      result.placesWritten === expected.eliminated.length + (expected.finished ? expected.stillIn : 0),
+      "tournament_result_mismatch", "elimination_unconfirmed");
+    tournamentSummary = { stillIn: expected.stillIn, finished: expected.finished };
+  } else {
+    requireEvidence(!isTournamentTable(tableId), "tournament_context_missing");
+    klog("ws_hand_settlement_audit_written", { stage: "settlement_audit", code: "written", outcome: "success" });
   }
-  if (tournament) klog("ws_tournament_hand_recorded", { tableId, tournamentId: tournament.tournamentId, stillIn: tournament.stillIn, finished: tournament.finished });
   // #798/#803: daily missions and achievements in one savepoint-protected SQL call; never fails the settlement.
-  await recordSettledHandProgress({ tx, tableId, auditMeta, state, klog, tournament: !!tournament });
-  return { ok: true };
+  await recordSettledHandProgress({ tx, tableId, auditMeta, state, klog, tournament: !!tournamentWrite });
+  return tournamentSummary ? { ok: true, tournamentSummary } : { ok: true };
 }
 
 async function maybeWriteAcceptedActionAudit({ tx, tableId, stateVersion, state, auditAction, klog = () => {} }) {
@@ -608,17 +324,36 @@ async function maybeWriteAcceptedActionAudit({ tx, tableId, stateVersion, state,
   return { ok: true };
 }
 
+// Deletion waits for a running tournament to close. Its seat continues under
+// disconnect rules, including before the worker marks the entry account_deleted.
+// The caller holds the table and account lifecycle locks for this transaction.
+async function assertHandParticipant(tx, tableId, userId, internalTournamentRollover) {
+  try {
+    await assertAccountActive(tx, userId);
+  } catch (error) {
+    if (!internalTournamentRollover || error?.code !== "account_not_active") throw error;
+    const [seat] = await tx.unsafe(
+      `select 1 from public.poker_tables p
+         join public.poker_tournaments t on t.table_id=p.id and t.state='RUNNING'
+         join public.poker_tournament_entries e on e.tournament_id=t.id and e.state='ACTIVE'
+         join public.poker_seats s on s.table_id=p.id and s.seat_no=e.seat_no and s.user_id=e.user_id
+         join auth.users u on u.id=e.user_id
+         join public.account_deletion_requests d on d.old_user_id=u.id
+        where p.id=$1 and p.lifecycle_kind='TOURNAMENT' and p.status='OPEN'
+          and e.user_id=$2 and not e.is_bot and e.place is null
+          and s.status='ACTIVE' and not s.is_bot and d.phase in ('preparing','poker')`,
+      [tableId, userId]
+    );
+    if (!seat) throw error;
+  }
+}
+
 async function maybeWriteHoleCards({ tx, tableId, state, acknowledgement = null, klog = () => {} }) {
   const { handId, rows } = buildHoleCardRows(state);
   if (!tableId || !handId || rows.length === 0) {
     if (tableId || handId) {
-      const holeCardsByUserId = state?.holeCardsByUserId;
       klog("ws_hole_cards_persist_skipped", {
-        tableId,
-        handId: handId || null,
-        hasHandId: Boolean(handId),
-        hasHoleCardsByUserId: Boolean(holeCardsByUserId && typeof holeCardsByUserId === "object" && !Array.isArray(holeCardsByUserId)),
-        playerCount: rows.length
+        stage: "hole_cards", code: handId ? "missing_cards" : "missing_hand", outcome: "skipped"
       });
     }
     return { ok: true, skipped: true };
@@ -633,11 +368,7 @@ async function maybeWriteHoleCards({ tx, tableId, state, acknowledgement = null,
     `insert into public.poker_hole_cards (table_id, hand_id, user_id, cards) values ${placeholders} on conflict (table_id, hand_id, user_id) do update set cards = excluded.cards;`,
     params
   );
-  klog("ws_hole_cards_persist_written", {
-    tableId,
-    handId,
-    playerCount: rows.length
-  });
+  klog("ws_hole_cards_persist_written", { stage: "hole_cards", code: "written", outcome: "success" });
   return {
     ok: true,
     playerCount: rows.length,
@@ -1039,17 +770,28 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
     demandRefillPoolClass = null,
   }) {
     let successfulHoleCardWrite = null;
+    let recordedHand = null;
     const result = await beginSql(async (tx) => {
       const persistedState = sanitizePersistedState(nextState);
       const holeCardState = normalizeJsonState(privateStateForHoleCards) || {};
       const payload = persistedState;
-      if (env.ACCOUNT_DELETION_ENABLED === "1") {
+      const start = ["start_hand", "settled_rollover", "bootstrap", "tournament_table_bootstrap",
+        "continuous_bot_table_bootstrap"].includes(meta?.mutationKind);
+      const boundary = start || payload.phase === "SETTLED" || meta?.mutationKind === "blind_runout";
+      const deletion = env.ACCOUNT_DELETION_ENABLED === "1";
+      const lockTable = boundary && (deletion || isTournamentTable(tableId));
+      let table;
+      if (lockTable) {
+        [table] = await tx.unsafe(
+          "select id, lifecycle_kind, status from public.poker_tables where id = $1 for update;", [tableId]);
+      }
+      if (deletion) {
         // Match JOIN/Leave ordering. Internal settlement/bot writers also take
         // the table lock first. Human ACT and new-hand entry require ACTIVE;
         // ongoing trusted settlement remains possible for suspended participants.
-        const tables = await tx.unsafe("select id from public.poker_tables where id = $1 for update;", [tableId]);
+        const tables = boundary ? [table].filter(Boolean) : await tx.unsafe("select id from public.poker_tables where id = $1 for update;", [tableId]);
         if (!tables?.length) throw Object.assign(new Error("table_not_found"), { code: "table_not_found" });
-        if (['start_hand','settled_rollover'].includes(meta?.mutationKind)) {
+        if (["start_hand", "settled_rollover"].includes(meta?.mutationKind)) {
           const participants = ['PREFLOP','FLOP','TURN','RIVER','SHOWDOWN'].includes(holeCardState.phase)
             ? Object.keys(holeCardState.holeCardsByUserId || {}) : [];
           const humans = participants.length ? await tx.unsafe(
@@ -1057,7 +799,9 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
             [tableId,participants]) : [];
           const ids = [...new Set([...humans.map(h=>h.user_id),...(meta.actorUserId ? [meta.actorUserId] : [])])].sort();
           await lockAccountLifecycle(tx,ids);
-          for (const id of ids) await assertAccountActive(tx,id);
+          const internalTournamentRollover = meta.mutationKind === "settled_rollover"
+            && meta.actorUserId == null && !durableActionPlan.supplied && isTournamentTable(tableId);
+          for (const id of ids) await assertHandParticipant(tx, tableId, id, internalTournamentRollover);
         }
         if (durableActionPlan.supplied) {
           // handleActCommand derives this identity from connState.session,
@@ -1072,6 +816,22 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
             ok: reservation.outcome === "durable_replay",
             ...reservation
           };
+        }
+      }
+      let tournamentWrite = null;
+      if (lockTable) {
+        requireEvidence(["STANDARD", "CONTINUOUS_BOT", "TOURNAMENT"].includes(table?.lifecycle_kind) &&
+          (table.lifecycle_kind === "TOURNAMENT") === isTournamentTable(tableId), "table_kind_mismatch");
+        if (table.lifecycle_kind === "TOURNAMENT") {
+          requireEvidence(table.status === "OPEN");
+          tournamentWrite = await prepareTournamentWrite(tx, {
+            tableId, tournamentId: tournamentTableInfo(tableId)?.tournamentId, next: payload, expectedVersion, start
+          });
+          if (tournamentWrite.replay) {
+            // A durable replay must already have had a committed request row.
+            requireEvidence(!durableActionPlan.supplied, "durable_action_state_conflict");
+            return { ok: true, newVersion: expectedVersion + 1, alreadyApplied: true };
+          }
         }
       }
       const rows = await tx.unsafe(
@@ -1113,10 +873,7 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
               });
             }
           } catch (refillError) {
-            klog("ws_demand_refill_settled_error", {
-              tableId,
-              code: refillError?.code || "refill_error",
-            });
+            klog("ws_demand_refill_settled_error", pokerFailure("refill", refillError, "failed"));
           }
         }
         const fundedReplacements = await writeReplacementFundings({
@@ -1131,7 +888,15 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
           fundings: managedBotTopUpPlan.fundings,
           botFundingSystemKey
         });
-        await tx.unsafe("update public.poker_tables set last_activity_at = now() where id = $1;", [tableId]);
+        if (boundary && !lockTable) {
+          // No table lock on ordinary cash writes. Check the existing update
+          // instead of adding a round trip. A missing registry entry rolls back.
+          const [updated] = await tx.unsafe(
+            "update public.poker_tables set last_activity_at = now() where id = $1 returning lifecycle_kind;", [tableId]);
+          requireCashTable(updated, tableId);
+        } else {
+          await tx.unsafe("update public.poker_tables set last_activity_at = now() where id = $1;", [tableId]);
+        }
         try {
           const holeCardResult = await maybeWriteHoleCards({
             tx,
@@ -1142,34 +907,28 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
           });
           successfulHoleCardWrite = holeCardResult.acknowledgement || null;
         } catch (error) {
-          const { handId, rows } = buildHoleCardRows(holeCardState);
-          klog("ws_hole_cards_persist_failed", {
-            tableId,
-            handId: handId || persistedState?.handId || null,
-            playerCount: rows.length,
-            reason: safeHoleCardPersistReason(error)
-          });
+          klog("ws_hole_cards_persist_failed", pokerFailure("hole_cards", error, "failed"));
         }
         try {
           await maybeWriteAcceptedActionAudit({ tx, tableId, stateVersion: newVersion, state: persistedState, auditAction: acceptedActionAudit, klog });
         } catch (error) {
-          klog("ws_accepted_action_audit_failed", {
-            tableId,
-            handId: acceptedActionAudit?.handId ?? persistedState?.handId ?? null,
-            requestId: acceptedActionAudit?.requestId ?? null,
-            actionType: acceptedActionAudit?.action ?? acceptedActionAudit?.actionType ?? null,
-            reason: error?.message || "unknown"
-          });
+          klog("ws_accepted_action_audit_failed", pokerFailure("action_audit", error, "failed"));
         }
-        try {
-          await maybeWriteSettlementAudit({ tx, tableId, stateVersion: newVersion, state: persistedState, klog });
-        } catch (error) {
-          klog("ws_hand_settlement_audit_failed", {
-            tableId,
-            handId: persistedState?.handSettlement?.handId ?? persistedState?.handId ?? null,
-            stateVersion: newVersion,
-            reason: error?.message || "unknown"
+        if (tournamentWrite && !start) {
+          const audit = await maybeWriteSettlementAudit({
+            tx, tableId, stateVersion: newVersion, state: persistedState, klog, tournamentWrite
           });
+          requireEvidence(audit.ok && !audit.skipped && audit.tournamentSummary, "tournament_audit_missing");
+          recordedHand = audit.tournamentSummary;
+        } else if (!tournamentWrite) {
+          try {
+            const audit = await maybeWriteSettlementAudit({ tx, tableId, stateVersion: newVersion, state: persistedState, klog });
+            if (meta?.mutationKind === "blind_runout" && audit.skipped) throw new Error("blind_runout_missing_settlement");
+          } catch (error) {
+            klog("ws_hand_settlement_audit_failed", pokerFailure("settlement_audit", error, "failed"));
+            // A forced runout has no subsequent action to retry a lost elimination.
+            if (meta?.mutationKind === "blind_runout") throw error;
+          }
         }
         if (durableActionPlan.supplied) {
           await finalizeDurableActionRequest(tx, { tableId, request: durableActionPlan.request });
@@ -1209,6 +968,7 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
         };
       }
 
+      requireEvidence(!tournamentWrite);
       if (durableActionPlan.supplied) {
         const error = new Error("durable_action_state_conflict");
         error.code = "durable_action_state_conflict";
@@ -1222,6 +982,10 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
       const currentState = sanitizePersistedState(currentRow?.state);
       const equalState = stableStringify(currentState) === stableStringify(sanitizePersistedState(nextState));
       if (equalState) {
+        if (boundary && !lockTable) {
+          const [cash] = await tx.unsafe("select lifecycle_kind from public.poker_tables where id=$1", [tableId]);
+          requireCashTable(cash, tableId);
+        }
         const settledAccessTransitionsCommitted = await writeSettledAccessTransitions({
           tx,
           transitions: settledAccessTransitionPlan.transitions
@@ -1241,34 +1005,17 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
           });
           successfulHoleCardWrite = holeCardResult.acknowledgement || null;
         } catch (error) {
-          const { handId, rows } = buildHoleCardRows(holeCardState);
-          klog("ws_hole_cards_persist_failed", {
-            tableId,
-            handId: handId || currentState?.handId || null,
-            playerCount: rows.length,
-            reason: safeHoleCardPersistReason(error)
-          });
+          klog("ws_hole_cards_persist_failed", pokerFailure("hole_cards", error, "failed"));
         }
         try {
           await maybeWriteAcceptedActionAudit({ tx, tableId, stateVersion: Number.isInteger(currentVersion) ? currentVersion : expectedVersion, state: currentState, auditAction: acceptedActionAudit, klog });
         } catch (error) {
-          klog("ws_accepted_action_audit_failed", {
-            tableId,
-            handId: acceptedActionAudit?.handId ?? currentState?.handId ?? null,
-            requestId: acceptedActionAudit?.requestId ?? null,
-            actionType: acceptedActionAudit?.action ?? acceptedActionAudit?.actionType ?? null,
-            reason: error?.message || "unknown"
-          });
+          klog("ws_accepted_action_audit_failed", pokerFailure("action_audit", error, "failed"));
         }
         try {
           await maybeWriteSettlementAudit({ tx, tableId, stateVersion: Number.isInteger(currentVersion) ? currentVersion : expectedVersion, state: currentState, klog });
         } catch (error) {
-          klog("ws_hand_settlement_audit_failed", {
-            tableId,
-            handId: currentState?.handSettlement?.handId ?? currentState?.handId ?? null,
-            stateVersion: Number.isInteger(currentVersion) ? currentVersion : expectedVersion,
-            reason: error?.message || "unknown"
-          });
+          klog("ws_hand_settlement_audit_failed", pokerFailure("settlement_audit", error, "failed"));
         }
         return {
           ok: true,
@@ -1283,6 +1030,10 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
       }
       return { ok: false, reason: "conflict", currentVersion: Number.isInteger(currentVersion) ? currentVersion : null };
     }, { env });
+    // Emit only after COMMIT. A logging failure cannot undo an accepted move.
+    if (result?.ok && recordedHand) {
+      try { klog("ws_tournament_hand_recorded", recordedHand); } catch { /* best effort */ }
+    }
     if (successfulHoleCardWrite) {
       holeCardAcknowledgementByTableId.set(tableId, successfulHoleCardWrite);
     }
@@ -1390,13 +1141,13 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
         demandRefillPoolClass,
       });
     } catch (error) {
-      klog("ws_persisted_state_write_error", {
-        tableId,
-        expectedVersion,
-        reason: "db_error",
-        message: error?.message || "unknown",
-        ...(meta && typeof meta === "object" ? meta : {})
-      });
+      if (isTournamentTable(tableId) || error?.code === "table_kind_mismatch") {
+        const reason = error?.code === "account_not_active" ? "account_not_active"
+          : error?.code === "durable_action_state_conflict" ? "conflict" : "db_error";
+        klog("ws_persisted_state_write_error", pokerFailure("tournament_write", error));
+        return { ok: false, ...(durableActionPlan.supplied ? { outcome: "failure" } : {}), reason };
+      }
+      klog("ws_persisted_state_write_error", pokerFailure("state_write", error));
       const stateConflict = error?.code === "durable_action_state_conflict";
       const replacementSeatProjectionConflict = error?.code === "replacement_seat_projection_conflict";
       const settledAccessTransitionConflict = error?.code === "settled_access_transition_conflict";
@@ -1414,7 +1165,7 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
             : settledAccessTransitionConflict ? "settled_access_transition_conflict"
               : tableMarkerTransitionConflict ? "table_marker_transition_conflict"
                 : (stateConflict ? "conflict" : "db_error"),
-        message: error?.message || "unknown"
+        message: "db_error"
       };
     }
   }
@@ -1433,7 +1184,7 @@ export function createPersistedStateWriter({ env = process.env, beginSql = begin
         return classifyDurableActionRow(row, identity.payloadHash);
       }, { env });
     } catch (error) {
-      klog("ws_durable_action_read_error", { tableId, reason: "db_error", message: error?.message || "unknown" });
+      klog("ws_durable_action_read_error", pokerFailure("action_read", error));
       return { outcome: "failure", reason: "db_error" };
     }
   }

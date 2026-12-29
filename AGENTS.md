@@ -26,7 +26,8 @@ This is a real-time gaming platform (poker + arcade), not a typical CRUD app.
 - **WWW Production Release**: `Create WWW Candidate` by OWNER or, after T007 activation, `arcade-code-agent[bot]` only following explicit OWNER conversation GO; `Publish WWW Production` stays OWNER-only with `www-production` approval. See [WWW release SOP](docs/www-production-release.md). Both reuse `scripts/www-production-release.mjs`; the existing OWNER manual procedure remains until validated cutover.
 - **VPS Admin Operations**: `.github/workflows/vps-admin-operation.yml` (helper catalog, OWNER approval in `vps-admin`).
 - **DB Stage Migrations**: `.github/workflows/db-stage-apply-pr.yml` (wymaga jawnego `workflow_dispatch` z `main`, operacja `apply` uruchamiana przez OWNERA dla dokładnego zatwierdzonego `sourceSha` i zestawu migracji w środowisku `stage-automation`).
-- **Release Record**: `.github/workflows/release-record.yml` (rejestr wersji; `publish=true` requires direct OWNER dispatch or the verified OWNER WWW publication chain; never deploys).
+- **Runtime Feature Switches**: `.github/workflows/feature-switch.yml` (`workflow_dispatch` from `main`, allowlisted switches only, OWNER approval in `feature-switch-stage` or `feature-switch-production`). See [runtime feature switches runbook](docs/runtime-feature-switches.md).
+- **Release Record**: [registry procedure](docs/release-records.md). Publication requires direct OWNER dispatch, the verified OWNER WWW chain or an App WS request approved by the OWNER on that specific record run. Recording never deploys.
 - **Android / Google Play**: Separate publishing track with independent review and signing.
   - **Android Release (#1560)**: `.github/workflows/android-release-aab.yml` builds, signs and, with input `track` = `internal` or `alpha` plus `previousVersionCode`, uploads this run's signed bundle after one OWNER approval of `google-play-production-internal`. The request is built from the run itself. The agent dispatches only after OWNER GO and reports the run with the Termux approval one-liner. `track: none` builds and signs only. `.github/workflows/google-play-production-internal.yml` stays available to upload an already signed bundle from an earlier run.
   - **Excluded markets (mandatory reminder):** Google Play classifies Arcade Poker as simulated gambling (Play notice of 14 Dec 2026). Whenever you prepare or ask the OWNER for any Play change touching distribution (new track or release, country/region targeting, production rollout, store listing, pricing, appeals), remind the OWNER to keep **Algeria, Iran, South Korea, Libya, Qatar, Syria and Yemen** excluded on every track and not to appeal without a Korean GRAC rating. Details: [docs/google-play-production-internal.md](docs/google-play-production-internal.md#excluded-markets).
@@ -118,6 +119,9 @@ ANTIGRAVITY_DELEGATION: enabled
    - NEVER use `console.log`
    - ALWAYS use `klog(...)`
 
+6. **New user-facing features**
+   - Every new user-facing feature ships behind a runtime switch, default off on Production. See [Runtime feature switches](#runtime-feature-switches-mandatory-1324).
+
 ---
 
 ## Task workspace lifecycle
@@ -187,6 +191,44 @@ Testers and players update the Android app whenever they want, or never. Google 
 
 ---
 
+## Runtime feature switches (mandatory, #1324)
+
+Applies to Codex, Claude Code and Antigravity. The mechanism, workflow and OWNER commands are in [the runbook](docs/runtime-feature-switches.md). The code is mapped in `skills.md`.
+
+**When to use one.** Every new user-facing feature, and any existing one the OWNER wants to toggle without a release, sits behind a runtime switch. Never use a switch for:
+- financial fences, ledger or escrow logic, CH amounts,
+- authentication, the WS mint, account deletion, moderation or UGC safety,
+- emergency revocation.
+
+These keep their dedicated procedures. Game settings with their own table (Sit & Go, missions, achievements) keep their existing settings rows.
+
+**Adding a switch (one PR).**
+1. Write a new forward migration that extends the `private.feature_switches` name check and inserts the row with history `on conflict do nothing`. Use `enabled = false` for a new feature. Use `true` only to preserve the current behaviour of an existing one. Add a Production manifest entry.
+2. Add the name to `FEATURE_SWITCH_NAMES` in `netlify/functions/_shared/feature-switches.mjs` and to the `switch` choice list in `.github/workflows/feature-switch.yml`.
+3. Gate the feature server-side:
+   - The environment ceiling comes first, then `featureSwitches.isEnabled('<name>')`.
+   - Read the switch after authentication, so anonymous traffic never reaches the database.
+   - When the switch is off, give the same response as when the feature is disabled today.
+   - Fail closed.
+   - Never gate restore, payout, refund or deletion paths.
+4. Clients only read that server answer; they never read the switch directly.
+5. Add one fundamental test (off, on, ceiling wins) and the runbook table row.
+
+**Rollout order** (readers fail closed):
+1. Apply the migration on Stage with DB Stage Apply before merge, because every Deploy Preview uses Stage.
+2. Apply the identical Production equivalent after OWNER GO, before the WWW release that ships the code.
+3. For a new feature seeded `false`, enable it on Stage first and only later on Production. An existing feature seeded `true` keeps its current state. To make an env-disabled Production feature runtime-switchable, follow the runbook section "Moving an env-disabled Production feature to a runtime switch".
+
+**Flipping a switch.**
+- Production flips need an explicit OWNER request or GO in the conversation. Stage flips need the task's Stage GO.
+- Read the current row and revision read-only (Supabase MCP for the target).
+- Dispatch with `ghx workflow run feature-switch.yml --ref main` and the exact inputs and confirmation `SWITCH <target> <switch> <enabled> <revision>`.
+- Give the OWNER the exact run ID and the target, plus the full "Approve pending run (Termux)" block from the runbook. Remind the OWNER to check the `validate` summary and `run-name` first. Never approve a run, rerun it or retry it.
+- After approval, first confirm the workflow result: the applied row and its history row. The endpoint may serve the old state from cache for up to 30 s after that confirmed write, so verify the endpoint only after that window.
+- If the result says `outcome_unknown…` or `applied_but_report_failed…`, read the state before any further decision.
+
+**Code revert.** A revert removes the database gate. Before publishing it, apply the runbook's STOP rule to every switch that is `false`.
+
 ## 🏗️ Architecture Overview
 
 ### Frontend
@@ -221,7 +263,7 @@ change always needs its own GO; health alone does not prove playable status.
 - If a PR changes `ws-server/**`, WS runtime dependencies under `shared/**`, or browser/WS protocol behavior, the agent MUST remind the user that `WS Preview Deploy` is required before end-to-end preview verification.
 - The agent must never describe the PR preview as fully deployed merely because Netlify, `WS PR Checks`, or `WS Server Deploy` validation is green.
 - WS Production is never deployed by a merge or `main` push. `WS Server Deploy` deploys only on a `workflow_dispatch` from `main` by the owner or the release-agent GitHub App (`vars.WS_RELEASE_AGENT`), with `releaseSha` equal to the current `main` HEAD and confirmation `DEPLOY WS PRODUCTION <releaseSha>`, and only after the owner approves the `ws-production` environment (#1159 T004). The agent may prepare and dispatch the run; the approval is the owner's GO and never comes from the agent. The approved job holds, drains and checks humans/escrow itself (`arcade-ws-restart-gate prepare/switching/resume/abort`); no manual root step is part of a normal release, and any STOP after the switch keeps the hold for the owner (C7 in `docs/ws-production-restart-gate.md`). A push touching the WS deploy surface only reports `WS Production NOT deployed`.
-- A GitHub Release is only a record of the running WWW, WS and Android versions (`Release Record` workflow, `docs/release-records.md`): it never deploys, restarts, migrates or publishes. Record a component only after its own owner-approved release path finished and was verified; the agent may run only the dry run; publishing (`publish=true`) requires the owner's own dispatch or the narrowly verified OWNER WWW publication chain; Android attestation remains direct OWNER-only, and never attach secrets, Stage/debug APKs, the AAB or other binaries. Never create, edit or delete a GitHub Release or tag directly: only an owner `Release Record` publication is a trusted record.
+- Record only verified releases. Agents may dry-run WWW and WS. For WS only, after explicit OWNER GO for the exact deploy run and a verified dry run, the coordinator may request `publish=true` once via `ghx` on `main` per [Release Record](docs/release-records.md#agent-requested-ws-record). Send the run link to the OWNER for separate `ws-production` approval. Never approve, rerun or substitute a deployment approval. Verify the immutable result. Android attestation remains OWNER-only. Never attach secrets, APKs, AABs or other binaries. Never create, edit or delete a GitHub Release or tag directly.
 - VPS administration that needs root never uses a root shell, `sudo` for `copilot` or a new sudoers rule for the agent. The agent requests one operation from the fixed catalog through the `VPS Admin Operation` workflow (`main`, confirmation `RUN <operation>`, a 10-200 character reason); the owner's approval of the `vps-admin` environment is the GO, and only then does the run reach the VPS account `arcade-admin`, which may run only `/usr/local/sbin/arcade-vps-admin <operation> <runId>`. An operation that is not in the catalog is added by a reviewed PR first (`docs/vps-admin-operations.md`); a failed operation is never retried automatically. For Stage account deletion, the coordinator prepares and dispatches the [catalogued window operations](docs/vps-admin-operations.md#stage-account-deletion-window-1385) after the required preflight, then hands the exact run to the OWNER for approval. WS restart and DB admission are separate gates.
 - The fixed GitHub App signer is a non-root exception for credential issuance only: `copilot` may invoke `/usr/local/sbin/arcade-github-app-token` with no arguments or `--info` only as `arcade-github-token`. This grants no root, shell, admin-catalog access or caller-selected scope; all root administration still follows the rule above.
 - WWW Production (`playkcswh`) is never built or published by a merge: `netlify.toml` `ignore` skips `main` Git builds, auto publishing is locked, and only the approved Candidate workflow (OWNER, or the separately activated T007 App path after explicit conversation GO) may create an on-demand build-hook candidate; publication stays OWNER-only through `scripts/www-production-release.mjs` and the protected Publish workflow (exact current-main SHA, active WS release proven by the VPS `current` release and GitHub deploy history; no rollback mode before T004; an unpublished candidate must be discarded with permalink 404 proof). Never unlock auto publishing, use Stop builds, remove the `ignore` or run `netlify deploy --prod` for this site without explicit OWNER GO. See `specs/1159-ci-cd-release-safety/pr5-www-production-publish.md`.
@@ -275,6 +317,14 @@ change always needs its own GO; health alone does not prove playable status.
 ---
 
 ## 🧪 Testing Policy (IMPORTANT)
+
+### Shared VPS browser jobs (all agents)
+
+Codex, Claude Code, Antigravity and other agents can work concurrently. Only local Playwright jobs queue. Use `npm run test:e2e -- <focused spec>` with the one-worker default. Send broad runs to the GitHub-hosted Playwright jobs in Tests or Playwright Matrix, keeping all specs and browsers.
+
+Run each standalone probe, screenshot or custom config through `python3 -I scripts/playwright-job.py node <script>` from the reviewed checkout. Queue individual browser invocations, never a parallel fan-out inside one slot. Keep `browser.close()` in `finally`. Never bypass a failed guard, change the VPS limits, remove the lock or kill browsers by name, user, process group or port. See [shared browser job rules](docs/playwright-jobs.md) for CLI coverage, the agent preload, cancellation and verification.
+
+On the shared VPS, run the PGlite tournament suite with `npm run test:poker-tournaments` (optionally `-- --test-name-pattern="..."`). Keep `tests/poker-tournaments.behavior.test.mjs` out of raw Node test batches so the per-user memory, CPU and time limits apply. The normal `npm test` command uses this runner too.
 
 Only fundamental, deterministic tests for critical logic are required.
 
@@ -363,7 +413,7 @@ Task is complete when:
 - Implementation/merge never authorizes activation, a build hook, candidate creation or publication. First activation/run needs separate OWNER GO.
 - Candidate admits only matching OWNER or `arcade-code-agent[bot]` actor/triggering_actor, exact current main and attempt 1. OWNER uses protected `www-candidate`; the disabled-by-default T007 agent path uses separately audited `www-candidate-agent`, main only, after explicit activation/risk GO. Never reuse deployment SSH keys. `www-production` stays OWNER-only and requires actual OWNER approval; never remove its protection.
 - Failed/cancelled/abandoned/stale candidates use only the existing guarded discard with API + permalink 404 proof. Unknown hook outcomes, interrupted runners or uncertain restore mean explicit STOP and owner reconciliation; never guess, retry restore or delete published candidates.
-- Automatic Release Record is restricted to the successful approved `www-publish.yml` chain, with verified LIVE receipt. Agents may dispatch Candidate only under the T007 operating procedure below; they must never dispatch Publish or use a generic reusable-workflow bypass. Existing direct Release Record remains OWNER-only for publication.
+- Automatic Release Record is restricted to the successful approved `www-publish.yml` chain, with verified LIVE receipt. Agents may dispatch Candidate only under the T007 operating procedure below. They must never dispatch WWW Publish or use a generic reusable-workflow bypass. Direct WWW record publication remains OWNER-only.
 
 ### Agent Candidate operating rule (T007 / #1268)
 

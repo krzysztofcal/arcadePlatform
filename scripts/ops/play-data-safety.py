@@ -8,21 +8,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LISTING = ROOT / "docs/play-store-listing"
-BASE = LISTING / "data-safety-2026-12-11-billing-final.csv"
-BASE_SHA = "89fcfb275c8f2b8fef8b636e5a82ed0d468e2404934215d681d5bff4cc45ab90"
-TARGET = LISTING / "data-safety-2026-12-15-analytics.csv"
+# Offline comparison point only. Confirm the last filed declaration separately.
+BASE = LISTING / "data-safety-2026-12-15-analytics.csv"
+BASE_SHA = "0473ca4262b0ec3c0cff693ba434fa69161ae87703ecc775f12a68a66550f007"
+TARGET = LISTING / "data-safety-2026-12-24-auth0.csv"
 
 
 def changes():
-    # Keep billing purposes and sharing intact. Analytics acts as a processor.
-    for category, data in [("APP_ACTIVITY", "USER_INTERACTION"), ("LOCATION", "APPROX_LOCATION")]:
-        yield "PSL_DATA_TYPES_" + category, "PSL_" + data, "true"
-        prefix = f"PSL_DATA_USAGE_RESPONSES:PSL_{data}:"
-        yield prefix + "PSL_DATA_USAGE_COLLECTION_AND_SHARING", "PSL_DATA_USAGE_ONLY_COLLECTED", "true"
-        yield prefix + "PSL_DATA_USAGE_EPHEMERAL", "", "false"
-        yield prefix + "DATA_USAGE_USER_CONTROL", "PSL_DATA_USAGE_USER_CONTROL_OPTIONAL", "true"
-    for data in ("USER_INTERACTION", "APPROX_LOCATION", "PURCHASE_HISTORY", "OTHER_APP_ACTIVITY"):
-        yield f"PSL_DATA_USAGE_RESPONSES:PSL_{data}:DATA_USAGE_COLLECTION_PURPOSE", "PSL_ANALYTICS", "true"
+    # Keep optional analytics purposes. Login attempts are also security events.
+    for data in ("USER_INTERACTION", "APPROX_LOCATION"):
+        yield f"PSL_DATA_USAGE_RESPONSES:PSL_{data}:DATA_USAGE_COLLECTION_PURPOSE", "PSL_FRAUD_PREVENTION_SECURITY", "", "true"
+    yield "PSL_DATA_USAGE_RESPONSES:PSL_USER_INTERACTION:DATA_USAGE_COLLECTION_PURPOSE", "PSL_ACCOUNT_MANAGEMENT", "", "true"
+    # Separate from deleting an account, players can withdraw an imported photo.
+    yield "PSL_SUPPORT_DATA_DELETION_BY_USER", "DATA_DELETION_NO", "true", ""
+    yield "PSL_SUPPORT_DATA_DELETION_BY_USER", "DATA_DELETION_YES", "", "true"
+    yield "PSL_DATA_DELETION_URL", "", "", "https://play.kcswh.pl/legal/privacy.en.html#account-deletion"
 
 
 def parse(raw):
@@ -44,10 +44,10 @@ def generate():
     if hashlib.sha256(raw).hexdigest() != BASE_SHA:
         raise SystemExit("Review the changed Play baseline before regenerating")
     rows, index = parse(raw)
-    for question, response, value in changes():
+    for question, response, prior, value in changes():
         row = index.get((question, response))
-        if not row or row[2]:
-            raise SystemExit(f"Expected a blank answer for {question} / {response}")
+        if not row or row[2] != prior:
+            raise SystemExit(f"Unexpected baseline answer for {question} / {response}")
         row[2] = value
     out = io.StringIO(newline="")
     csv.writer(out).writerows(rows)
@@ -81,8 +81,8 @@ def main():
         print(json.dumps(dict(operation="data-safety", csvPath=TARGET.relative_to(ROOT).as_posix(),
                               csvSha256=hashlib.sha256(expected).hexdigest())))
     else:
-        for question, response, value in changes():
-            print(question, response, "=", value)
+        for question, response, prior, value in changes():
+            print(question, response, repr(prior), "->", repr(value))
 
 
 if __name__ == "__main__":

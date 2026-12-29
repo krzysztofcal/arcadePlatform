@@ -6,6 +6,11 @@ import path from "node:path";
 import { decideSettledBotFunding, readSettledBotFundingSnapshot, resolveSettledBotFundingSystemKey } from "../runtime/settled-bot-funding.mjs";
 import { __testOnly, createTableManager as createRuntimeTableManager } from "./table-manager.mjs";
 import { buildStateSnapshotPayload } from "../read-model/state-snapshot.mjs";
+import { handleTurnTimeoutCommand } from "../handlers/turn-timeout.mjs";
+import { adaptPersistedBootstrap } from "../bootstrap/persisted-bootstrap-adapter.mjs";
+import { stampTurnDeadline } from "../shared/poker-turn-timeout.mjs";
+import { createPersistedStateWriter } from "../persistence/persisted-state-writer.mjs";
+import { registerTournamentTable, unregisterTournamentTable, setTournamentHandRecorder, tournamentHandRecorder } from "../runtime/tournament-registry.mjs";
 import { isNewHandsHoldActive, isWsDrainActive, summarizeRestartFinancials } from "../runtime/new-hands-hold.mjs";
 
 function holdNewHands(t) {
@@ -40,6 +45,255 @@ function fakeWs(id) {
 function memberPairs(members) {
   return members.map((member) => [member.userId, member.seat]);
 }
+
+function headsUpBlinds({ small, big, legacy = false, bot = false }) {
+  const tableId = "blind_all_in";
+  const manager = createTableManager();
+  const coreState = {
+    roomId: tableId, version: 398, seats: { a: 1, b: 2 },
+    members: [{ userId: "a", seat: 1 }, { userId: "b", seat: 2 }],
+    seatDetailsByUserId: { a: { isBot: bot }, b: { isBot: !bot } }
+  };
+  const hand = stampTurnDeadline(__testOnly.buildNextHandStateFromSettled({
+    tableId, coreState, nextVersion: coreState.version, stakes: { sb: 300, bb: 600 },
+    settledState: { phase: "SETTLED", dealerSeatNo: 2, stacks: { a: small, b: big } }
+  }), 10, 20000);
+  const { deck, holeCardsByUserId, ...persisted } = structuredClone(hand);
+  if (legacy) {
+    // Older WS persisted a turn for the all-in small blind. Private cards are not in poker_state.
+    Object.assign(persisted, { turnUserId: "a", turnStartedAt: 10, turnDeadlineAt: 20010 });
+  }
+  const rows = {
+    tableId, tableRow: { id: tableId, max_players: 6 },
+    stateRow: { version: coreState.version, state: persisted },
+    seatRows: [
+      { user_id: "a", seat_no: 1, status: "ACTIVE", stack: small, is_bot: bot },
+      { user_id: "b", seat_no: 2, status: "ACTIVE", stack: big, is_bot: !bot }
+    ]
+  };
+  const table = legacy ? adaptPersistedBootstrap(rows).table : { coreState: { ...coreState, pokerState: hand } };
+  assert.ok(table);
+  assert.equal(manager.restoreTableFromPersisted(tableId, table).ok, true);
+  return { manager, tableId, hand, rows };
+}
+
+// The adapter adds bot metadata to seats from SQL. Compare all hand data and seat identities.
+function comparableHand(state) {
+  return { ...state, seats: state.seats.map(({ userId, seatNo }) => ({ userId, seatNo })) };
+}
+
+function restartAtBlinds(rows, hand) {
+  const restored = adaptPersistedBootstrap(structuredClone(rows));
+  assert.equal(restored.ok, true, restored.message);
+  const manager = createTableManager();
+  const { tableId } = rows;
+  assert.equal(manager.restoreTableFromPersisted(tableId, restored.table).ok, true);
+  assert.equal(manager.bootstrapHand(tableId, { nowMs: 20000 }).bootstrap, "already_live");
+  assert.equal(manager.persistedStateVersion(tableId), 398);
+  const resumed = manager.persistedPokerState(tableId);
+  assert.deepEqual(comparableHand(resumed), hand);
+  return manager;
+}
+
+for (const options of [
+  { small: 150, big: 8850 }, { small: 300, big: 8700 }, { small: 150, big: 8850, bot: true },
+  { small: 300, big: 600 }, { small: 8700, big: 300 }, { small: 8850, big: 150 }
+]) {
+  test(`all-in blinds run out once without a player action ${JSON.stringify(options)}`, async () => {
+    const { manager, tableId, hand, rows } = headsUpBlinds(options);
+    assert.equal(hand.turnUserId, null);
+    const continuous = await runout(manager);
+    const restarted = await runout(restartAtBlinds(rows, hand));
+    assert.deepEqual(comparableHand(restarted), continuous);
+    Object.assign(rows.stateRow.state, { turnUserId: "a", turnStartedAt: 10, turnDeadlineAt: 20010 });
+    const legacy = await runout(restartAtBlinds(rows, hand));
+    assert.deepEqual(legacy, restarted);
+
+    async function runout(manager) {
+      const nowMs = 30000;
+      const [due] = manager.listDueTurnTimeouts({ nowMs });
+      assert.equal(due?.isBotTurn, false);
+      const writes = [];
+      const run = () => handleTurnTimeoutCommand({
+        tableId, nowMs, tableManager: manager, broadcastStateSnapshots() {},
+        persistMutatedState: async args => {
+          assert.equal(manager.persistedPokerState(tableId).phase, "PREFLOP");
+          assert.equal(args.nextStateOverride.phase, "SETTLED");
+          writes.push(args);
+          return { ok: true, newVersion: 399 };
+        }
+      });
+      assert.equal((await run()).changed, true);
+      const state = manager.persistedPokerState(tableId);
+      assert.equal(state.phase, "SETTLED");
+      assert.equal(state.handSettlement.handId, hand.handId);
+      assert.equal(state.community.length, 5);
+      assert.equal(state.stacks.a + state.stacks.b, options.small + options.big);
+      assert.ok(state.stacks.b >= options.big - Math.min(options.small, 600));
+      assert.equal(state.potTotal, 0);
+      assert.equal(manager.persistedStateVersion(tableId), 399);
+      assert.deepEqual(state.missedTurnsByUserId, hand.missedTurnsByUserId);
+      assert.equal((await run()).changed, false);
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].expectedVersion, 398);
+      assert.equal(writes[0].acceptedActionAudit, null);
+      assert.equal(writes[0].mutationKind, "blind_runout");
+      const { a, b } = hand.contributionsByUserId;
+      const pots = state.showdown.potsAwarded.map(pot => [pot.amount, pot.returnUserId]);
+      assert.deepEqual(pots, [[2 * Math.min(a, b), undefined],
+        ...(a === b ? [] : [[Math.abs(a - b), a > b ? "a" : "b"]])]);
+      return state;
+    }
+  });
+}
+
+test("450/8550 and a short big blind above the small blind retain the decision, deadline and deal", () => {
+  for (const [small, big] of [[450, 8550], [8500, 500]]) {
+    const { manager, tableId, hand, rows } = headsUpBlinds({ small, big });
+    const restarted = restartAtBlinds(rows, hand);
+    const play = table => {
+      assert.deepEqual(table.listDueTurnTimeouts({ nowMs: 20009 }), []);
+      assert.equal(table.listDueTurnTimeouts({ nowMs: 20010 })[0].turnUserId, "a");
+      const call = table.applyAction({ tableId, handId: hand.handId, requestId: "call",
+        userId: "a", action: "CALL", nowMs: 20009, nowIso: new Date(20009).toISOString() });
+      assert.equal(call.accepted, true);
+      assert.equal(call.stateVersion, 399);
+      const state = table.persistedPokerState(tableId);
+      assert.equal(state.phase, "SETTLED");
+      assert.deepEqual(state.contributionsByUserId, { a: Math.min(small, big), b: Math.min(600, big) });
+      return comparableHand(state);
+    };
+    assert.deepEqual(play(restarted), play(manager));
+  }
+});
+
+test("a skipped write cannot confirm a tournament blind runout", async t => {
+  const { manager, tableId } = headsUpBlinds({ small: 300, big: 8700, legacy: true });
+  registerTournamentTable(tableId, { state: "RUNNING", tournamentId: "tour" });
+  t.after(() => unregisterTournamentTable(tableId));
+  const result = await handleTurnTimeoutCommand({
+    tableId, nowMs: 30000, tableManager: manager, broadcastStateSnapshots: assert.fail,
+    persistMutatedState: async () => ({ ok: true, skipped: true }),
+    restoreTableFromPersisted: async () => ({ ok: false })
+  });
+  assert.equal(result.ok, false);
+  assert.equal(manager.persistedStateVersion(tableId), 398);
+  assert.equal(manager.persistedPokerState(tableId).phase, "PREFLOP");
+});
+
+test("a failed blind runout write cannot publish an uncommitted showdown", async () => {
+  const { manager, tableId, rows } = headsUpBlinds({ small: 150, big: 8850, legacy: true });
+  const result = await handleTurnTimeoutCommand({
+    tableId, tableManager: manager, broadcastStateSnapshots: assert.fail,
+    persistMutatedState: async () => ({ ok: false, reason: "version_conflict" }),
+    restoreTableFromPersisted: async () => ({ ok: false })
+  });
+  assert.equal(result.ok, false);
+  assert.equal(manager.persistedPokerState(tableId).phase, "PREFLOP");
+  assert.equal(manager.persistedStateVersion(tableId), 398);
+  delete rows.stateRow.state.handSeed;
+  assert.equal(adaptPersistedBootstrap(rows).reason, "live_hand_runtime_unrecoverable");
+});
+
+test("blind retry delay survives reloading the same hand but never blocks a new version", async () => {
+  const { manager, tableId, rows } = headsUpBlinds({ small: 150, big: 8850, legacy: true });
+  const reload = () => manager.restoreTableFromPersisted(tableId, adaptPersistedBootstrap(rows).table);
+  let nowMs = 100;
+  for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
+    assert.equal(manager.listDueTurnTimeouts({ nowMs }).length, 1);
+    const result = await handleTurnTimeoutCommand({
+      tableId, nowMs, tableManager: manager, broadcastStateSnapshots() {},
+      persistMutatedState: async () => ({ ok: false, reason: "db_error" }),
+      restoreTableFromPersisted: reload
+    });
+    assert.equal(result.reason, "db_error");
+    assert.deepEqual(manager.listDueTurnTimeouts({ nowMs: nowMs + delay - 1 }), []);
+    assert.equal(manager.prepareBlindRunout({ tableId, nowMs: nowMs + 250 }), null);
+    nowMs += delay;
+  }
+  rows.stateRow.version++;
+  assert.equal(reload().ok, true);
+  assert.equal(manager.listDueTurnTimeouts({ nowMs: nowMs - 1 }).length, 1);
+});
+
+test("unconfirmed tournament results stay hidden until restore, independent of the privacy hold", () => {
+  const { manager, tableId, rows } = headsUpBlinds({ small: 450, big: 8550 });
+  const saved = manager.tableState(tableId);
+  manager.holdTournamentWrite(tableId);
+  assert.equal(manager.tableState(tableId).unavailable, true);
+  assert.equal(manager.isTableViewCurrent(saved), false);
+  assert.equal(manager.restoreTableFromPersisted(tableId, {}).ok, false);
+  assert.equal(manager.needsTournamentRestore(tableId), true);
+  manager.blockTableMutations(tableId);
+  assert.equal(manager.needsTournamentRestore(tableId), false);
+  manager.unblockTableMutations(tableId);
+  assert.equal(manager.needsTournamentRestore(tableId), true);
+  manager.blockTableMutations(tableId);
+  assert.equal(manager.restoreTableFromPersisted(tableId, adaptPersistedBootstrap(rows).table).ok, true);
+  assert.equal(manager.isTableMutationBlocked(tableId), true);
+  manager.unblockTableMutations(tableId);
+  assert.equal(manager.isTableMutationBlocked(tableId), false);
+  assert.equal(manager.isTableViewCurrent(saved), false);
+});
+
+test("the blind runout and tournament result must commit together", async t => {
+  const { manager, tableId } = headsUpBlinds({ small: 150, big: 8850, legacy: true });
+  const original = tournamentHandRecorder();
+  registerTournamentTable(tableId, { state: "RUNNING", tournamentId: "tour" });
+  t.after(() => { unregisterTournamentTable(tableId); setTournamentHandRecorder(original); });
+  const audits = [];
+  setTournamentHandRecorder(async (_tx, { auditMeta, decision }) => {
+    audits.push(auditMeta);
+    if (audits.length <= 2) throw new Error("recording_failed");
+    const placesWritten = decision.eliminated.length + (decision.finished ? decision.stillIn : 0);
+    return { tournamentId: "tour", ...decision, placesWritten };
+  });
+  const writer = createPersistedStateWriter({
+    env: { SUPABASE_DB_URL: "postgres://example.invalid/db" },
+    beginSql: async fn => fn({ unsafe: async query => {
+      if (query.includes("from public.poker_tables")) return [{ lifecycle_kind: "TOURNAMENT", status: "OPEN" }];
+      if (query.includes("from public.poker_state")) return [{ version: 398, state: manager.persistedPokerState(tableId) }];
+      if (query.includes("pg_try_advisory")) return [{ locked: true }];
+      if (query.includes("from public.poker_tournaments")) return [{
+        slot_at: new Date(), id: "tour", state: "RUNNING", table_id: tableId, rules: { seats: 2, startingStack: 4500 }
+      }];
+      if (query.includes("from public.poker_tournament_entries")) return [
+        { participant_id: "p1", user_id: "a", seat_no: 1, eliminated_hand_id: null, place: null, shared_places: null },
+        { participant_id: "p2", is_bot: true, bot_id: "b", seat_no: 2, eliminated_hand_id: null, place: null, shared_places: null }
+      ];
+      if (query.startsWith("update public.poker_state")) return [{ version: 399 }];
+      if (query.includes("insert into public.poker_actions")) return [{ id: 1 }];
+      return [];
+    } })
+  });
+  const run = nowMs => handleTurnTimeoutCommand({
+    tableId, nowMs, tableManager: manager, broadcastStateSnapshots() {},
+    restoreTableFromPersisted: async () => ({ ok: false }),
+    persistMutatedState: args => writer.writeMutation({
+      tableId, expectedVersion: args.expectedVersion, nextState: args.nextStateOverride,
+      meta: { mutationKind: args.mutationKind }
+    })
+  });
+  assert.equal((await run(0)).ok, false);
+  assert.equal((await run(1000)).ok, false);
+  assert.equal(manager.persistedPokerState(tableId).phase, "PREFLOP");
+  assert.equal((await run(1250)).changed, false);
+  assert.equal((await run(3000)).changed, true);
+  assert.equal(audits.length, 3);
+  assert.equal(audits[0].handId, audits[2].handId);
+  assert.deepEqual(audits[0].payoutByUserId, audits[2].payoutByUserId);
+  assert.equal(audits[2].integrity.status, "OK");
+  assert.equal(audits[2].integrity.endingStackTotal, 9000);
+  assert.equal(audits[2].integrity.payoutTotal, 750);
+});
+
+test("a remaining call or two funded players still need a decision after blinds", () => {
+  for (const [small, big] of [[301, 8699], [8500, 500], [6000, 3000]]) {
+    const { manager, hand } = headsUpBlinds({ small, big });
+    assert.equal(hand.turnUserId, "a");
+    assert.deepEqual(manager.listDueTurnTimeouts({ nowMs: 1 }), []);
+  }
+});
 
 
 
@@ -1983,14 +2237,14 @@ test("applyAction accepts legal turn CALL and increments state version once", ()
   assert.equal(action.accepted, true);
   assert.equal(after.stateVersion, before.stateVersion + 1);
   assert.deepEqual(after.pot, { total: 4, sidePots: [] });
-  assert.equal(after.hand.status, "FLOP");
-  assert.equal(after.board.cards.length, 3);
+  assert.equal(after.hand.status, "PREFLOP");
+  assert.equal(after.board.cards.length, 0);
   assert.equal(after.turn.userId, "user_b");
   assert.deepEqual(after.legalActions, { seat: 1, actions: ["FOLD"] });
   assert.equal(after.private.holeCards.length, 2);
 });
 
-test("applyAction CALL closes initial heads-up preflop loop coherently", () => {
+test("applyAction lets the heads-up big blind raise after a call and reopens action", () => {
   const tableManager = createTableManager({ maxSeats: 4 });
   const wsA = fakeWs("close-a");
   const wsB = fakeWs("close-b");
@@ -2013,11 +2267,22 @@ test("applyAction CALL closes initial heads-up preflop loop coherently", () => {
   const otherAfter = tableManager.tableSnapshot(tableId, "user_b");
 
   assert.equal(action.accepted, true);
-  assert.equal(actorAfter.hand.status, "FLOP");
-  assert.equal(actorAfter.board.cards.length, 3);
+  assert.equal(actorAfter.hand.status, "PREFLOP");
+  assert.equal(actorAfter.board.cards.length, 0);
   assert.equal(actorAfter.turn.userId, "user_b");
   assert.deepEqual(actorAfter.legalActions, { seat: 1, actions: ["FOLD"] });
-  assert.deepEqual(otherAfter.legalActions.actions.includes("CHECK"), true);
+  assert.ok(otherAfter.legalActions.actions.includes("CHECK"));
+  assert.ok(otherAfter.legalActions.actions.includes("RAISE"));
+  const handId = before.hand.handId;
+  assert.equal(tableManager.applyAction({ tableId, handId, userId: "user_b", requestId: "bb-raise", action: "RAISE", amount: 5 }).accepted, true);
+  const reopened = tableManager.tableSnapshot(tableId, "user_a");
+  assert.equal(reopened.turn.userId, "user_a");
+  assert.equal(reopened.pot.total, 7);
+  assert.equal(tableManager.applyAction({ tableId, handId, userId: "user_a", requestId: "call-raise", action: "CALL" }).accepted, true);
+  const flop = tableManager.tableSnapshot(tableId, "user_a");
+  assert.equal(flop.hand.status, "FLOP");
+  assert.equal(flop.board.cards.length, 3);
+  assert.equal(flop.pot.total, 10);
 });
 
 test("applyAction rejects mismatched hand and keeps snapshot unchanged", () => {
@@ -2226,6 +2491,11 @@ test("applyAction cache is bounded and evicts oldest requestIds deterministicall
   assert.equal(tableManager.__debugCore(tableId).actionResultsCacheSize, 2);
 });
 
+function callAndCheckHeadsUp(tableManager, tableId, handId) {
+  assert.equal(tableManager.applyAction({ tableId, handId, userId: "user_a", requestId: "req-pre-call", action: "CALL", amount: 0 }).accepted, true);
+  assert.equal(tableManager.applyAction({ tableId, handId, userId: "user_b", requestId: "req-pre-check", action: "CHECK" }).accepted, true);
+}
+
 test("applyAction remains actionable after preflop street progression", () => {
   const tableManager = createTableManager({ maxSeats: 4 });
   const wsA = fakeWs("street-a");
@@ -2237,8 +2507,7 @@ test("applyAction remains actionable after preflop street progression", () => {
   assert.equal(tableManager.bootstrapHand(tableId).ok, true);
 
   const pre = tableManager.tableSnapshot(tableId, "user_a");
-  const closePreflop = tableManager.applyAction({ tableId, handId: pre.hand.handId, userId: "user_a", requestId: "req-pre-close", action: "CALL", amount: 0 });
-  assert.equal(closePreflop.accepted, true);
+  callAndCheckHeadsUp(tableManager, tableId, pre.hand.handId);
 
   const flop = tableManager.tableSnapshot(tableId, "user_b");
   assert.equal(flop.hand.status, "FLOP");
@@ -2257,9 +2526,14 @@ test("applyAction replay does not advance street or board twice", () => {
   assert.equal(tableManager.bootstrapHand(tableId).ok, true);
 
   const before = tableManager.tableSnapshot(tableId, "user_a");
-  const first = tableManager.applyAction({ tableId, handId: before.hand.handId, userId: "user_a", requestId: "req-close-replay", action: "CALL", amount: 0 });
+  const call = { tableId, handId: before.hand.handId, userId: "user_a", requestId: "req-call-replay", action: "CALL", amount: 0 };
+  assert.equal(tableManager.applyAction(call).accepted, true);
+  assert.equal(tableManager.applyAction(call).replayed, true);
+  assert.equal(tableManager.tableSnapshot(tableId, "user_b").hand.status, "PREFLOP");
+  const check = { tableId, handId: before.hand.handId, userId: "user_b", requestId: "req-close-replay", action: "CHECK" };
+  const first = tableManager.applyAction(check);
   const mid = tableManager.tableSnapshot(tableId, "user_a");
-  const second = tableManager.applyAction({ tableId, handId: before.hand.handId, userId: "user_a", requestId: "req-close-replay", action: "CALL", amount: 0 });
+  const second = tableManager.applyAction(check);
   const after = tableManager.tableSnapshot(tableId, "user_a");
 
   assert.equal(first.accepted, true);
@@ -2269,6 +2543,7 @@ test("applyAction replay does not advance street or board twice", () => {
   assert.equal(second.changed, false);
   assert.equal(second.stateVersion, first.stateVersion);
   assert.deepEqual(after.board.cards, mid.board.cards);
+  assert.equal(after.turn.userId, "user_b");
   assert.equal(after.stateVersion, mid.stateVersion);
 });
 
@@ -2282,7 +2557,7 @@ test("first FLOP CHECK keeps FLOP and passes turn", () => {
   assert.equal(tableManager.join({ ws: wsB, userId: "user_b", tableId, requestId: "join-b", nowTs: 1 }).ok, true);
   assert.equal(tableManager.bootstrapHand(tableId).ok, true);
   const pre = tableManager.tableSnapshot(tableId, "user_a");
-  assert.equal(tableManager.applyAction({ tableId, handId: pre.hand.handId, userId: "user_a", requestId: "req-pre-call", action: "CALL", amount: 0 }).accepted, true);
+  callAndCheckHeadsUp(tableManager, tableId, pre.hand.handId);
 
   const flopBefore = tableManager.tableSnapshot(tableId, "user_b");
   assert.equal(flopBefore.hand.status, "FLOP");
@@ -2340,7 +2615,7 @@ test("closing RIVER action settles first and replay is idempotent before rollove
   assert.equal(tableManager.bootstrapHand(tableId).ok, true);
 
   const pre = tableManager.tableSnapshot(tableId, "user_a");
-  assert.equal(tableManager.applyAction({ tableId, handId: pre.hand.handId, userId: "user_a", requestId: "req-pre-call", action: "CALL", amount: 0 }).accepted, true);
+  callAndCheckHeadsUp(tableManager, tableId, pre.hand.handId);
   const flop = tableManager.tableSnapshot(tableId, "user_b");
   assert.equal(tableManager.applyAction({ tableId, handId: flop.hand.handId, userId: "user_b", requestId: "req-flop-check-1", action: "CHECK", amount: 0 }).accepted, true);
   assert.equal(tableManager.applyAction({ tableId, handId: flop.hand.handId, userId: "user_a", requestId: "req-flop-check-2", action: "CHECK", amount: 0 }).accepted, true);

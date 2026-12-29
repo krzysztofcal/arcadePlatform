@@ -35,16 +35,8 @@
     authOptions: { auth: { flowType: 'pkce', detectSessionInUrl: false, persistSession: true, autoRefreshToken: true } },
     redirectTo: bound.redirectTo,
     publicProfileUrl: function(handle){ return window.MobilePokerSecurity.publicProfileUrl(config, handle); },
-    openOAuth: function(value){
-      var url = new URL(value);
-      if (url.searchParams.getAll('redirect_to').length !== 1 ||
-          url.searchParams.getAll('provider').length !== 1 ||
-          url.origin !== config.supabaseUrl ||
-          url.pathname !== '/auth/v1/authorize' ||
-          url.searchParams.get('provider') !== 'google' ||
-          url.searchParams.get('redirect_to') !== bound.redirectTo) {
-        return Promise.reject(new Error('google_failed'));
-      }
+    openOAuth: async function(value){
+      var url = authorizeUrl(value);
       return browser.open({ url: url.href });
     },
     // #1300: Production APK signs in with Google natively (Credential Manager ID token), never via a browser callback.
@@ -62,6 +54,7 @@
     // sign-in waits until this clear has finished.
     clearGoogleCredential: function(){
       googleGeneration++;
+      window.MobilePoker.photoSignIn = null;
       lastGoogleIdToken = null;
       lastGoogleIdTokenGeneration = googleGeneration;
       if (typeof window.MobilePoker.clearSupportAccount === 'function') window.MobilePoker.clearSupportAccount();
@@ -77,6 +70,13 @@
   var googleGeneration = 0;
   var pendingClear = Promise.resolve(true);
   var exchangeInFlight = Promise.resolve(true);
+  // The SDK can emit SIGNED_IN before the native exchange returns its proof.
+  // Remember only the successful account/provider pair in this page.
+  function notePhotoSignIn(session, provider){
+    if (!session.user || !session.user.id) return;
+    window.MobilePoker.photoSignIn = { userId: session.user.id, provider: provider };
+    try { document.dispatchEvent(new CustomEvent('profile:photo-signin')); } catch (_err){}
+  }
   var lastGoogleIdToken = null;
   var lastGoogleIdTokenGeneration = 0;
   function reportDiagnostic(code, stage){
@@ -128,7 +128,7 @@
   // Raw nonce goes to Supabase; Google receives only its SHA-256 hex digest (bound into the ID token).
   async function signInWithGoogle(client){
     if (bound.channel !== 'production') throw new Error('google_unavailable');
-    if (googleSigningIn) throw new Error('google_in_progress');
+    if (googleSigningIn || facebookAttempt) throw new Error('google_in_progress');
     if (!client || !client.auth || typeof client.auth.signInWithIdToken !== 'function') throw new Error('google_unavailable');
     lastGoogleIdToken = null;
     googleSigningIn = true;
@@ -148,6 +148,7 @@
       if (!result || result.error || !result.data || !result.data.session) throw new Error('google_failed');
       lastGoogleIdToken = picked.idToken;
       lastGoogleIdTokenGeneration = state.generation;
+      notePhotoSignIn(result.data.session, 'google');
       return result;
     } catch (err){
       throw mapGoogleError(err, state.stage);
@@ -157,7 +158,7 @@
   }
   async function googleIdTokenProof(){
     if (bound.channel !== 'production') throw new Error('google_unavailable');
-    if (googleSigningIn) throw new Error('google_in_progress');
+    if (googleSigningIn || facebookAttempt) throw new Error('google_in_progress');
     googleSigningIn = true;
     var state = { generation: googleGeneration, stage: 'unexpected' };
     try {
@@ -169,7 +170,80 @@
       googleSigningIn = false;
     }
   }
+  function authorizeUrl(value){
+    var url = new URL(value);
+    var provider = url.searchParams.get('provider');
+    var allowed = provider === 'google';
+    if (url.username || url.password || url.hash || url.origin !== config.supabaseUrl ||
+        url.pathname !== '/auth/v1/authorize' || url.searchParams.getAll('provider').length !== 1 ||
+        !allowed ||
+        url.searchParams.getAll('redirect_to').length !== 1 || url.searchParams.get('redirect_to') !== bound.redirectTo) {
+      throw new Error('google_failed');
+    }
+    return url;
+  }
+
   var exchanging = false;
+  var facebookAttempt = null;
+  if (bound.channel === 'production' && cap && cap.Plugins && cap.Plugins.PokerFacebook && typeof cap.Plugins.PokerFacebook.signIn === 'function'){
+    window.MobilePoker.signInWithFacebook = async function(){
+      var client = window.supabaseClient;
+      if (facebookAttempt || googleSigningIn || exchanging || window.location.pathname !== '/account.html' ||
+          !client || !client.auth || typeof client.auth.signInWithIdToken !== 'function' ||
+          !window.SUPABASE_CONFIG || window.SUPABASE_CONFIG.SUPABASE_URL !== config.supabaseUrl){
+        throw new Error('facebook_unavailable');
+      }
+      var attempt = { cancelled: false, exchange: null };
+      facebookAttempt = attempt;
+      var failure = 'facebook_unavailable';
+      function currentIdentity(){
+        return window.SupabaseAuth && window.SupabaseAuth.getIdentity();
+      }
+      async function ensureSignedOut(){
+        var state = await client.auth.getSession();
+        if (attempt.cancelled || window.location.pathname !== '/account.html' || window.supabaseClient !== client ||
+            !state || state.error ||
+            !state.data || state.data.session !== null) throw new Error('auth_cancelled');
+      }
+      try {
+        await ensureSignedOut();
+        var identity = currentIdentity();
+        failure = 'FB02';
+        var credential = await plugin('PokerFacebook').signIn();
+        if (attempt.cancelled) throw new Error('auth_cancelled');
+        if (!credential || typeof credential.auth0IdToken !== 'string' || !credential.auth0IdToken) throw new Error('FB03');
+        await ensureSignedOut();
+        if (attempt.cancelled || identity !== currentIdentity()) throw new Error('auth_cancelled');
+        failure = 'FB05';
+        attempt.exchange = client.auth.signInWithIdToken({ provider: 'custom:auth0-facebook', token: credential.auth0IdToken });
+        var result = await attempt.exchange;
+        if (attempt.cancelled) throw new Error('auth_cancelled');
+        if (!result || result.error || !result.data || !result.data.session ||
+            !result.data.session.user || !result.data.session.user.id) throw new Error('FB05');
+        notePhotoSignIn(result.data.session, 'facebook');
+      } catch (error){
+        var code = error && (error.code || error.message);
+        if (attempt.cancelled || code === 'auth_cancelled') throw new Error('auth_cancelled');
+        throw new Error(failure === 'FB02' && typeof code === 'string' && /^FB0[1-46-9]$/.test(code) ? code : failure);
+      } finally {
+        facebookAttempt = null;
+      }
+    };
+    window.MobilePoker.cancelFacebookSignIn = function(){
+      if (!facebookAttempt) return;
+      facebookAttempt.cancelled = true;
+      // Sign-out only waits for an exchange already sent.
+      if (facebookAttempt.exchange) return facebookAttempt.exchange.catch(function(){});
+    };
+  }
+
+  async function exchangeCode(code){
+    var result = await window.supabaseClient.auth.exchangeCodeForSession(code);
+    if (!result || result.error || !result.data || !result.data.session) throw new Error('auth_failed');
+    sessionStorage.setItem('mobilePokerConsumedAuthCode', code);
+    if (result.data.session.provider_token) notePhotoSignIn(result.data.session, 'google');
+  }
+
   var invitePrefix = config.apiOrigin + '/invite#ref=';
   var deferredInvite = 'mobilePokerInvite:' + config.apiOrigin;
   var inviteLifetime = 15 * 60 * 1000;
@@ -194,7 +268,7 @@
       try {
         if (launch && sessionStorage.getItem('mobilePokerInviteSeen')) return;
         sessionStorage.setItem('mobilePokerInviteSeen', '1');
-        if (exchanging || googleSigningIn) return;
+        if (exchanging || googleSigningIn || facebookAttempt) return;
         if (window.PokerReferrals) window.PokerReferrals.open(value);
         else {
           // A table or legal document stays in place. Keep only the first valid code until Account or lobby.
@@ -206,7 +280,7 @@
     callback(value);
   }
   async function callback(value){
-    if (exchanging) return;
+    if (exchanging || facebookAttempt) return;
     try {
       var code = window.MobilePokerSecurity.callbackCode(value, bound.channel);
       if (sessionStorage.getItem('mobilePokerConsumedAuthCode') === code) return;
@@ -216,12 +290,7 @@
         window.location.replace('/account.html');
         return;
       }
-      // The verifier is stored by the shared Supabase client in app-local storage.
-      var client = window.supabaseClient;
-      if (!client || !client.auth) throw new Error('Auth client unavailable');
-      var result = await client.auth.exchangeCodeForSession(code);
-      if (result.error || !result.data || !result.data.session) throw new Error('Auth callback failed');
-      sessionStorage.setItem('mobilePokerConsumedAuthCode', code);
+      await exchangeCode(code);
       await browser.close().catch(function(){});
       notice('Signed in. Account is ready.');
     } catch (_err){
@@ -341,6 +410,8 @@
           if (lobby) lobby.click();
         } else if (window.location.pathname !== '/poker/' && window.location.pathname !== '/poker/index.html') {
           window.location.assign('/poker/index.html');
+        } else if (document.body.dataset.mobileLobbyView && document.body.dataset.mobileLobbyView !== 'modes'){
+          window.location.hash = '#modes';
         } else app.minimizeApp();
       });
       app.addListener('appStateChange', function(event){

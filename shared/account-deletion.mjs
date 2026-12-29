@@ -25,6 +25,24 @@ export const deletionPokerSeatPendingSql = `not coalesce((p.status='INACTIVE' an
         (select coalesce(sum(value::bigint),0) from jsonb_each_text(ps.state->'contributionsByUserId')) else 0 end from public.poker_state ps where ps.table_id=p.table_id))),false)`;
 
 const PHASES = ['preparing', 'poker', 'burn', 'cleanup', 'auth', 'completed'];
+
+// Internal diagnostics only. Callers supply fixed stages (or a validated phase)
+// and outcomes. Never copy a provider's message, SQLSTATE or arbitrary code.
+export function pokerFailure(stage, error, outcome = 'retry') {
+  const cause = error?.code;
+  const detail = cause === 'tournament_result_mismatch' ? error.diagnosticCode : null;
+  let code = 'dependency_unavailable';
+  if (['55P03', '40P01', '40001', 'resource_busy', 'tournament_busy'].includes(cause)) code = 'resource_busy';
+  else if (['poker_privacy_conflict', 'durable_action_state_conflict'].includes(cause)) code = 'version_conflict';
+  else if (cause === 'poker_privacy_unknown_field') code = 'unknown_field';
+  else if (cause === 'poker_privacy_resync_required' || cause === 'readback_failed') code = 'readback_failed';
+  else if (cause === 'tournament_recorder_missing') code = 'elimination_unconfirmed';
+  else if (['elimination_unconfirmed', 'version_conflict', 'tournament_audit_missing'].includes(detail)) code = detail;
+  else if (['account_not_active', 'table_kind_mismatch', 'tournament_result_mismatch', 'tournament_slot_busy',
+    'tournament_audit_missing', 'financial_mismatch', 'progress_overdue'].includes(cause)) code = cause;
+  return { stage, code, outcome };
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function isAccountUuid(value) {
   return typeof value === 'string' && UUID.test(value);
@@ -43,9 +61,17 @@ function requireUuid(value) {
 
 // All SQL writers must acquire this lock BEFORE their final ACTIVE check/effect.
 // This helper alone does not fence Redis, WS delivery or callers not using it.
-export async function lockAccountLifecycle(tx, userIds) {
+export async function lockAccountLifecycle(tx, userIds, { nowait = false } = {}) {
   const ids = [...new Set(userIds.map(requireUuid))].sort();
-  for (const id of ids) await tx.unsafe('select pg_advisory_xact_lock(hashtextextended($1, 0));', ['account-lifecycle:' + id]);
+  for (const id of ids) {
+    const key = 'account-lifecycle:' + id;
+    if (nowait) {
+      const [row] = await tx.unsafe('select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as locked;', [key]);
+      if (row?.locked !== true) throw Object.assign(new Error('account_lifecycle_busy'), { code: '55P03' });
+    } else {
+      await tx.unsafe('select pg_advisory_xact_lock(hashtextextended($1, 0));', [key]);
+    }
+  }
 }
 
 async function requireActiveRow(tx, userId) {
@@ -107,7 +133,7 @@ export async function assertDeletionLease(tx, { requestId, generation, phase }) 
 // One bounded durable phase per invocation. External adapters must be exact-owner,
 // idempotent and reconcile lost responses. Lease CAS fences progress, not an
 // in-flight external side effect; it is NOT a PostgreSQL+Redis transaction.
-export async function advanceDeletion({ beginSql, requestId, steps }) {
+export async function advanceDeletion({ beginSql, requestId, steps, klog = () => {} }) {
   requireUuid(requestId);
   if (!PHASES.slice(0, -1).every((phase) => typeof steps?.[phase] === 'function')) {
     throw Object.assign(new Error('deletion_dependencies_incomplete'), { code: 'deletion_dependencies_incomplete' });
@@ -121,6 +147,7 @@ export async function advanceDeletion({ beginSql, requestId, steps }) {
     return claimed;
   });
   if (!row) return { advanced: false };
+  if (!PHASES.slice(0, -1).includes(row.phase)) throw new Error('invalid_deletion_phase');
   let result;
   try {
     result = await steps[row.phase]({ userId: row.old_user_id, requestId: row.request_id,
@@ -134,6 +161,8 @@ export async function advanceDeletion({ beginSql, requestId, steps }) {
         status='PENDING',lease_until=null,next_attempt_at=$3,actionable_since=$4
         where request_id=$1 and lease_generation=$2 and status='PROCESSING' and lease_until>clock_timestamp();`,
       [requestId,row.lease_generation,until.toISOString(),result.actionableAt || until.toISOString()]));
+      klog('account_deletion_waiting', { stage: row.phase,
+        code: row.phase === 'poker' ? 'waiting_for_game' : 'scheduled_wait', outcome: 'waiting' });
       return { advanced:false, waiting:true };
     }
     // Explicit success only; a missing/uncertain outcome never completes a phase.
@@ -156,6 +185,8 @@ export async function advanceDeletion({ beginSql, requestId, steps }) {
       [requestId, row.lease_generation]));
       incident = retried?.incident === true && row.incident !== true;
     }
+    if (incident) klog('account_deletion_operator_incident', pokerFailure(row.phase, error, 'incident'));
+    else if (row.phase !== 'burn') klog('account_deletion_retry', pokerFailure(row.phase, error));
     return { advanced: false, retryable: !financial, incident, financial };
   }
   return beginSql(async (tx) => {
@@ -178,29 +209,33 @@ export async function deleteAuthUser({ userId, supabaseUrl, serviceRoleKey, auth
   if (typeof authorizeDeletion !== 'function') throw new Error('auth_delete_intent_required');
   // Caller must durably persist Auth intent and validate finalized prerequisites,
   // exact owner/phase/generation. Revalidate immediately before the external effect.
-  await authorizeDeletion(userId);
+  await authorizeDeletion(userId, 'lookup');
   const base = new URL(supabaseUrl);
   if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' || base.search || base.hash || !serviceRoleKey) {
     throw new Error('auth_delete_unconfigured');
   }
   const url = base.origin + '/auth/v1/admin/users/' + userId;
   const headers = { apikey: serviceRoleKey, authorization: 'Bearer ' + serviceRoleKey };
-  const read = () => fetchImpl(url, { headers, signal: AbortSignal.timeout(15000) });
+  const read = () => fetchImpl(url, { headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
   const before = await read();
-  if (before.status === 404) return { done: true, reconciled: true };
+  const reconcile = async () => {
+    await authorizeDeletion(userId, 'absent');
+    return { done: true, reconciled: true };
+  };
+  if (before.status === 404) return reconcile();
   if (!before.ok) throw new Error('auth_lookup_failed');
   const existing = await before.json();
   if ((existing?.id || existing?.user?.id) !== userId) throw new Error('auth_identity_mismatch');
-  await authorizeDeletion(userId);
+  await authorizeDeletion(userId, 'delete', existing.user || existing);
   try {
-    const removed = await fetchImpl(url, { method: 'DELETE', headers, signal: AbortSignal.timeout(15000) });
+    const removed = await fetchImpl(url, { method: 'DELETE', headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
     if (removed.ok) return { done: true };
   } catch {
     // A lost response may follow a committed delete. Reconcile exact old UUID.
   }
-  await authorizeDeletion(userId);
+  await authorizeDeletion(userId, 'lookup');
   const after = await read();
-  if (after.status === 404) return { done: true, reconciled: true };
+  if (after.status === 404) return reconcile();
   throw new Error('auth_delete_unconfirmed');
 }
 

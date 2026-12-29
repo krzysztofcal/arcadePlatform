@@ -3,7 +3,7 @@ import { atomicRateLimitIncr } from "./_shared/store-upstash.mjs";
 import { baseHeaders, corsHeaders, executeSql, extractBearerToken, klog, verifySupabaseJwt } from "./_shared/supabase-admin.mjs";
 import { googlePhotoEnabled } from "./_shared/profile-photo-publication.mjs";
 import { signedPhotoUrls } from "./_shared/profile-avatar.mjs";
-import { GOOGLE_PHOTO_TABLE_NOTICE_VERSION } from "./_shared/profile-google-photo.mjs";
+import { FACEBOOK_PHOTO_NOTICE_VERSION, GOOGLE_PHOTO_TABLE_NOTICE_VERSION } from "./_shared/profile-google-photo.mjs";
 import { withLegacyHandler } from "./_shared/with-legacy-handler.mjs";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -31,7 +31,7 @@ async function eligiblePhotos(sql, viewer, ids) {
     `select p.user_id::text as user_id, p.avatar_key, c.consent_revision::text, p.avatar_revision::text
        from public.user_profiles p
        join private.profile_photo_consents c on c.user_id = p.user_id
-       where p.user_id = any($2::uuid[]) and c.notice_version = $3
+       where p.user_id = any($2::uuid[]) and c.notice_version = any($3::text[])
          and c.decision = 'granted' and c.imported_avatar_key = p.avatar_key
          and p.google_photo_suppressed = false and p.public_profile_blocked = false
          and exists (select 1 from auth.users where id = $1 and is_anonymous is not true)
@@ -42,7 +42,7 @@ async function eligiblePhotos(sql, viewer, ids) {
            select 1 from private.user_blocks
            where (blocker_user_id = $1 and blocked_user_id = p.user_id)
               or (blocker_user_id = p.user_id and blocked_user_id = $1)
-         )`, [viewer, ids, GOOGLE_PHOTO_TABLE_NOTICE_VERSION]);
+         )`, [viewer, ids, [GOOGLE_PHOTO_TABLE_NOTICE_VERSION, FACEBOOK_PHOTO_NOTICE_VERSION]]);
   const photos = new Map();
   for (const row of rows) {
     const version = row.consent_revision + "." + row.avatar_revision;

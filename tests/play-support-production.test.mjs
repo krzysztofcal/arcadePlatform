@@ -98,6 +98,7 @@ function makeClientFixture({ env = prodEnv(), verifyLimit, intentLimit, restoreL
   const deps = {
     target: prodBuild,
     env,
+    playSalesEnabled: async () => true,
     verifyLimit,
     intentLimit,
     restoreLimit,
@@ -1075,6 +1076,7 @@ test('intent status is side-effect-free and enforces Production and Stage checko
   const stageIntent = createPlaySupportClientEntry('/.netlify/functions/play-support-intent', 'intent', {
     target: stageBuild,
     env: stageEnv,
+    playSalesEnabled: async () => true,
     verifyJwt: async cred => cred === 'jwt-1'
       ? { valid: true, userId: user, user: { claims: { aud: 'authenticated', role: 'authenticated' } } }
       : { valid: true, userId: otherUser, user: { claims: { aud: 'authenticated', role: 'authenticated' } } },
@@ -1185,6 +1187,7 @@ test('T026-4: Production status and begin enforce per-account intent limiter bef
   const failingIntent = createPlaySupportClientEntry('/.netlify/functions/play-support-intent', 'intent', {
     target: prodBuild,
     env: prodEnv({ PLAY_SUPPORT_PRODUCTION_SALES_ENABLED: '1' }),
+    playSalesEnabled: async () => true,
     verifyJwt: async () => ({ valid: true, userId: user, user: { claims: { aud: 'authenticated', role: 'authenticated' } } }),
     increment: async key => { failCalls.push(['increment', key]); throw new Error('redis_down'); },
     getRedis: async () => ({ get: async key => {

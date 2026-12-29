@@ -11,6 +11,7 @@ npm run check:all
 - `npm run check:lifecycle` ensures that lifecycle event listeners stay centralized in `js/xp/core.js` (or an allowed override) with explicit audit trails.
 
 - Allowed files are listed in `guard.config.json` under `lifecycle.allowedFiles`, and the waiver token can be customized via `lifecycle.waiverToken`.
+- `poker/offline/game.generated.js` owns the isolated Offline table clock. That page cannot load XP or use the network. Its source in `poker/offline/browser-entry.mjs` pauses and restores the local session on visibility and page changes. The guard checks the event targets in the generated bundle.
 - Temporary exceptions require a same-line comment `// xp-lifecycle-allow: temporary(YYYY-MM-DD)`; the script prints the waiver and expiry.
 - The guard exits non-zero when a disallowed listener is found and surfaces the file/line plus a one-line summary.
 

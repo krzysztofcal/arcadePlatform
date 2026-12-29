@@ -412,7 +412,7 @@ test("persisted state writer logs hole card persistence failures without failing
           holeCardAttempts += 1;
           if (holeCardAttempts === 1) {
             const error = new Error("driver leaked AS KD");
-            error.code = "23505";
+            error.code = "private AS KD";
             throw error;
           }
         }
@@ -444,12 +444,7 @@ test("persisted state writer logs hole card persistence failures without failing
   assert.equal(holeCardAttempts, 2);
   assert.deepEqual(logs.filter((entry) => entry.kind === "ws_hole_cards_persist_failed"), [{
     kind: "ws_hole_cards_persist_failed",
-    payload: {
-      tableId: "00000000-0000-4000-8000-000000000003",
-      handId: "hand_ws_failure",
-      playerCount: 2,
-      reason: "23505"
-    }
+    payload: { stage: "hole_cards", code: "dependency_unavailable", outcome: "failed" }
   }]);
   assert.equal(logs.filter((entry) => entry.kind === "ws_hole_cards_persist_written").length, 1);
   const serializedLogs = JSON.stringify(logs);
@@ -629,7 +624,7 @@ test("persisted state writer logs accepted action audit failures without private
           return [];
         }
         if (text.startsWith("insert into public.poker_actions")) {
-          throw new Error("accepted_audit_insert_failed");
+          throw Object.assign(new Error("select req-check AS KS"), { code: "private QD" });
         }
         return [];
       }
@@ -658,7 +653,10 @@ test("persisted state writer logs accepted action audit failures without private
   });
 
   assert.deepEqual(result, { ok: true, newVersion: 8 });
-  assert.equal(logs.some((entry) => entry.kind === "ws_accepted_action_audit_failed"), true);
+  assert.deepEqual(logs.filter(entry => entry.kind === "ws_accepted_action_audit_failed"), [{
+    kind: "ws_accepted_action_audit_failed",
+    payload: { stage: "action_audit", code: "dependency_unavailable", outcome: "failed" }
+  }]);
   const serializedLogs = JSON.stringify(logs);
   assert.equal(serializedLogs.includes("AS"), false);
   assert.equal(serializedLogs.includes("KS"), false);
@@ -674,6 +672,7 @@ test("persisted state writer appends exactly one HAND_SETTLED audit event with s
     beginSql: async (fn) => fn({
       unsafe: async (query, params = []) => {
         const text = String(query);
+        if (text.includes("lifecycle_kind")) return [{ lifecycle_kind: "STANDARD" }];
         queries.push({ query: text, params });
         if (text.startsWith("update public.poker_state set version = version + 1")) {
           stateVersion = 5;
@@ -785,6 +784,7 @@ test("persisted state writer atomically dedupes concurrent HAND_SETTLED audit re
     beginSql: async (fn) => fn({
       unsafe: async (query, params = []) => {
         const text = String(query);
+        if (text.includes("lifecycle_kind")) return [{ lifecycle_kind: "STANDARD" }];
         queries.push({ query: text, params });
         if (text.startsWith("update public.poker_state set version = version + 1")) {
           if (stateVersion === 4) {
@@ -842,6 +842,7 @@ test("persisted state writer logs settlement audit failures without private hole
     beginSql: async (fn) => fn({
       unsafe: async (query, params = []) => {
         const text = String(query);
+        if (text.includes("lifecycle_kind")) return [{ lifecycle_kind: "STANDARD" }];
         if (text.startsWith("update public.poker_state set version = version + 1")) {
           return [{ version: 5 }];
         }
@@ -849,7 +850,7 @@ test("persisted state writer logs settlement audit failures without private hole
           return [];
         }
         if (text.startsWith("insert into public.poker_actions")) {
-          throw new Error("audit_insert_failed");
+          throw Object.assign(new Error("select AH AD"), { code: "55P03" });
         }
         return [];
       }
@@ -872,10 +873,46 @@ test("persisted state writer logs settlement audit failures without private hole
   });
 
   assert.deepEqual(result, { ok: true, newVersion: 5 });
-  assert.equal(logs.some((entry) => entry.kind === "ws_hand_settlement_audit_failed"), true);
+  assert.deepEqual(logs.filter(entry => entry.kind === "ws_hand_settlement_audit_failed"), [{
+    kind: "ws_hand_settlement_audit_failed",
+    payload: { stage: "settlement_audit", code: "resource_busy", outcome: "failed" }
+  }]);
   const serializedLogs = JSON.stringify(logs);
   assert.equal(serializedLogs.includes("AH"), false);
   assert.equal(serializedLogs.includes("AD"), false);
+});
+
+test("cash settlement retry and rollback diagnostics exclude exception contents and supplied metadata", async () => {
+  const privateData = 'select private: {"actorUserId":"player","requestId":"req","handSeed":"seed","cards":["As"]}';
+  const state = { phase: "SETTLED", handId: "hand", handSettlement: { handId: "hand", payouts: { player: 10 } } };
+  for (const replay of [true, false]) {
+    const logs = [];
+    const writer = createPersistedStateWriter({
+      env: { SUPABASE_DB_URL: "postgres://example.invalid/db" },
+      beginSql: fn => fn({ unsafe: async query => {
+        if (query.includes("lifecycle_kind")) return [{ lifecycle_kind: "STANDARD" }];
+        if (query.startsWith("update public.poker_state")) return replay ? [] : [{ version: 5 }];
+        if (query.startsWith("select version, state")) return [{ version: 5, state }];
+        if (query.startsWith("insert into public.poker_actions")) {
+          throw Object.assign(new Error(privateData), { code: privateData });
+        }
+        return [];
+      } }),
+      klog: (...args) => logs.push(args),
+    });
+    const result = await writer.writeMutation({
+      tableId: "cash", expectedVersion: 4, nextState: state, meta: { mutationKind: "blind_runout", actorUserId: privateData },
+      acceptedActionAudit: { handId: "hand", actorUserId: "player", action: "CHECK", requestId: privateData },
+    });
+    assert.equal(result.ok, replay);
+    const failure = stage => ({ stage, code: "dependency_unavailable", outcome: "failed" });
+    assert.deepEqual(logs, [
+      ["ws_hole_cards_persist_skipped", { stage: "hole_cards", code: "missing_cards", outcome: "skipped" }],
+      ["ws_accepted_action_audit_failed", failure("action_audit")],
+      ["ws_hand_settlement_audit_failed", failure("settlement_audit")],
+      ...(replay ? [] : [["ws_persisted_state_write_error", { stage: "state_write", code: "dependency_unavailable", outcome: "retry" }]]),
+    ]);
+  }
 });
 
 test("persisted state writer atomically projects authoritative human stack after successful state CAS", async () => {
@@ -1547,7 +1584,7 @@ test('new hand commit denies a suspended actor after table lock; ongoing interna
  const h=createDurableActionDbHarness({tableId});
  const writer=createPersistedStateWriter({env:{SUPABASE_DB_URL:'postgres://example.invalid/db',ACCOUNT_DELETION_ENABLED:'1'},
   beginSql:fn=>h.beginSql(tx=>fn({unsafe:async(q,p)=>{
-   if(q.startsWith('select id from public.poker_tables')) return [{id:tableId}];
+   if(q.startsWith('select id, lifecycle_kind')) return [{id:tableId, lifecycle_kind:'STANDARD'}];
    if(q.startsWith('select user_id from public.poker_seats')) return [{user_id:actor}];
    if(q.includes('as present')) return [{present:true,deleting:true}];
    return tx.unsafe(q,p);
@@ -1574,4 +1611,28 @@ test("settlement audit detects misdirected uncalled chips even when every stack 
   });
   assert.equal(meta.integrity.status, "MISMATCH");
   assert.deepEqual(meta.integrity.flags, ["FOLD_PAYOUT_MISMATCH"]);
+});
+
+test("every settlement path rejects a tournament missing from the WS registry, including equal-state retries", async () => {
+  for (const mutationKind of ["act", "timeout", "blind_runout"]) {
+    for (const replay of [false, true]) {
+      const state = { phase: "SETTLED", handId: "h", handSettlement: { handId: "h" } };
+      let inserts = 0;
+      const writer = createPersistedStateWriter({
+        env: { SUPABASE_DB_URL: "postgres://example.invalid/test" },
+        beginSql: fn => fn({ unsafe: async query => {
+          if (query.includes("poker_tables")) return [{ lifecycle_kind: "TOURNAMENT", status: "OPEN" }];
+          if (query.startsWith("update public.poker_state")) return replay ? [] : [{ version: 399 }];
+          if (query.startsWith("select version, state")) return [{ version: 399, state }];
+          if (query.startsWith("insert into public.poker_actions")) inserts++;
+          return [];
+        } })
+      });
+      const result = await writer.writeMutation({
+        tableId: "missing", expectedVersion: 398, nextState: state, meta: { mutationKind }
+      });
+      assert.equal(result.ok, false, mutationKind);
+      assert.equal(inserts, 0);
+    }
+  }
 });

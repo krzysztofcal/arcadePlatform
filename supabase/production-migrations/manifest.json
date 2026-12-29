@@ -1642,11 +1642,53 @@
       "purpose": "#797 scheduled Sit & Go: tournaments, entries, request keys, settings (disabled), TOURNAMENT tx types and table lifecycle kind. Separate Stage apply and Production equivalent require OWNER approval."
     },
     {
-      "file": "20261217170000_poker_referrals.sql",
-      "version": "20261217170000",
-      "sha256": "04bd0f3246c56106b75afcdf7bd99575b1640a2d556034d1154828c72452cb5b",
+      "file": "20261218000622_poker_special_cycle.sql",
+      "version": "20261218000622",
+      "sha256": "3ae655a8e62e5bccbb760a077ce045cab4aad47a47514a53eb8d870c69e7cb87",
       "category": "needs-production-equivalent",
-      "purpose": "#1595 Private referral intents, eligibility, monthly slots and receipts. Both switches off. Separate Stage apply and Production approval required."
+      "purpose": "#1610 Special cycle, disabled by default, plus independent Classic setting. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261218002152_poker_event_calendar.sql",
+      "version": "20261218002152",
+      "sha256": "09ad70c1c913cf8f367c5603d9c6d080ffdd4acd1afb2c69fbc80909a0966a1e",
+      "category": "needs-production-equivalent",
+      "purpose": "#1609 Private event calendar, initially empty. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261221120000_poker_christmas_bot_achievements.sql",
+      "version": "20261221120000",
+      "sha256": "9692634f16d8415515cd2c977ea176f54a5930a3d1581c51195ca3cf03e0b086",
+      "category": "needs-production-equivalent",
+      "purpose": "#1635 Christmas 2026 bot character achievements: catalog rows, unlock function, settled-hand progress hook. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261221150000_runtime_switches_v2.sql",
+      "version": "20261221150000",
+      "sha256": "fce537d4b993b918a7f8ae4a901c8f883c797496d5ea961a505aa8b66a16c3bb",
+      "category": "needs-production-equivalent",
+      "purpose": "#1324 Runtime feature switches v2: 4-name allowlist check and initial enabled=true rows for play_sales, xp_leaderboard, public_profiles plus initial history rows. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261222210000_runtime_switches_facebook_photo.sql",
+      "version": "20261222210000",
+      "sha256": "773fa032accf237278079a295ccf40bff38baf1271f9ae649796bbfaf6a0482e",
+      "category": "needs-production-equivalent",
+      "purpose": "#1646 Runtime feature switch facebook_photo: 5-name allowlist check and initial enabled=false row plus initial history row. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261227190000_photo_signin_offer.sql",
+      "version": "20261227190000",
+      "sha256": "aefe2ccc0d4cdc94e5349adffe55a9bede09921b16283e0444a09caa843681b1",
+      "category": "needs-production-equivalent",
+      "purpose": "#1646 Private account photo prompt answers and disabled photo_signin_offer switch. Stage apply and equivalent Production apply require separate OWNER approval."
+    },
+    {
+      "file": "20261228120000_runtime_switch_poker_table_3d.sql",
+      "version": "20261228120000",
+      "sha256": "dda6e3b2b6de4c944832e06f0b7732a1ce6a677f17854e28e65e24f17bf66709",
+      "category": "needs-production-equivalent",
+      "purpose": "#1676 Runtime feature switch poker_table_3d: 7-name allowlist check and initial enabled=false row plus initial history row. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }

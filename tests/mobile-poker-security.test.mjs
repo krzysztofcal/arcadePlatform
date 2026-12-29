@@ -255,14 +255,28 @@ test('production native PKCE callback uses HTTPS App Link, rejects Stage scheme,
   const dupProviderOAuth2 = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=github&provider=google&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
   await assert.rejects(() => window.MobilePoker.openOAuth(dupProviderOAuth2), /google_failed/);
 
+  // openOAuth rejects unsupported provider and mismatched github redirect/origin
+  const facebookOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=facebook&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
+  await assert.rejects(() => window.MobilePoker.openOAuth(facebookOAuth), /google_failed/);
+
+  const stageGithubOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('arcadepoker-stage://auth/callback')}`;
+  await assert.rejects(() => window.MobilePoker.openOAuth(stageGithubOAuth), /google_failed/);
+
+  const wrongOriginGithubOAuth = `https://krydukthwdvccggbyjfw.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
+  await assert.rejects(() => window.MobilePoker.openOAuth(wrongOriginGithubOAuth), /google_failed/);
+
   // browser.open was never called for any rejected OAuth URL
   assert.equal(openedUrls.length, 0);
 
-  // openOAuth succeeds with single correct URL
+  // Production GitHub must never fall back to a plain tab (even with a valid URL).
   const validOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
   await window.MobilePoker.openOAuth(validOAuth);
   assert.equal(openedUrls.length, 1);
   assert.equal(openedUrls[0], validOAuth);
+
+  const validGithubOAuth = `https://otbqfijerkieoxwpxjnm.supabase.co/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent('https://play.kcswh.pl/app/auth/callback')}`;
+  await assert.rejects(window.MobilePoker.openOAuth(validGithubOAuth));
+  assert.equal(openedUrls.length, 1);
 
   // HTTPS callback exchanges code
   const prodSecretCode = 'prod-auth-code-12345';
@@ -774,6 +788,8 @@ test('#1300 native Google sign-in: Production only, SHA-256 nonce pairing, cance
   };
   assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), null);
   await tokenBoot.window.MobilePoker.signInWithGoogle(tokenClient);
+  assert.equal(tokenBoot.window.MobilePoker.photoSignIn.provider, 'google');
+  assert.equal(tokenBoot.window.MobilePoker.photoSignIn.userId, 'u1');
   assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), 'id-token-1');
   assert.equal(tokenBoot.window.MobilePoker.takeGoogleIdToken(), null, 'takeGoogleIdToken is one-shot');
 
@@ -1400,4 +1416,107 @@ test('#1306 consent prompt is marked handled only on an explicit choice or dismi
   assert.equal(src.slice(start, createAt).includes('markPrompted()'), false, 'prompt must not be marked when it is shown');
   const dismiss = src.slice(src.indexOf('function dismiss(event){', start), src.indexOf('wireModalTrap(dialog, closeBtn', start));
   assert.match(dismiss, /markPrompted\(\);[\s\S]*dialog\.close\('dismiss'\)/, 'dismiss (close button / Back) marks the prompt handled');
+});
+
+async function facebookHarness({ stage = false, facebook } = {}) {
+  const { runInNewContext } = await import('node:vm');
+  const channel = stage ? config : prodConfig;
+  const logs = [], opens = [], auth = {};
+  const document = { addEventListener() {} };
+  const window = {
+    MobilePokerSecurity: security, MOBILE_POKER_CONFIG: { ...channel, sha: '12345678' },
+    location: { pathname: '/account.html' }, addEventListener() {}, supabaseClient: { auth },
+    SUPABASE_CONFIG: { SUPABASE_URL: channel.supabaseUrl },
+    KLog: { log(...data) { logs.push(data); } },
+    Capacitor: { Plugins: {
+      Browser: { open: async () => opens.push('plain'), close: async () => {} },
+      PokerFacebook: facebook,
+    } },
+  };
+  runInNewContext(readFileSync(new URL('../mobile/poker/runtime.js', import.meta.url), 'utf8'), {
+    window, document, navigator: { onLine: true }, URL, setTimeout,
+  });
+  return { window, mobile: window.MobilePoker, opens, auth, logs };
+}
+
+test('Stage never exposes Facebook even if a stale native plugin is present', async () => {
+  const h = await facebookHarness({ stage: true, facebook: { signIn() { assert.fail(); } } });
+  assert.equal(h.mobile.signInWithFacebook, undefined);
+  assert.deepEqual(h.opens, []);
+});
+
+test('Play Facebook accepts only the native Auth0 result, supports repeat login and never redirects', async () => {
+  const facebook = { signIn: async () => ({ idToken: 'legacy', accessToken: 'ignored' }) };
+  const h = await facebookHarness({ facebook });
+  const attempts = [];
+  h.auth.getSession = async () => ({ data: { session: null } });
+  h.auth.signInWithIdToken = async params => {
+    attempts.push({ ...params });
+    return { data: { session: { user: { id: 'existing' } } } };
+  };
+  const signIn = () => h.mobile.signInWithFacebook();
+  await assert.rejects(signIn(), { message: 'FB03' });
+  facebook.signIn = async () => { throw { code: 'auth_cancelled' }; };
+  await assert.rejects(signIn(), { message: 'auth_cancelled' });
+  facebook.signIn = async () => { throw new Error('private SDK details'); };
+  await assert.rejects(signIn(), { message: 'FB02' });
+  for (const code of ['FB01', 'FB04', 'FB06', 'FB07', 'FB08', 'FB09']) {
+    facebook.signIn = async () => { throw { code, message: 'private SDK details' }; };
+    await assert.rejects(signIn(), { message: code });
+  }
+  assert.equal(attempts.length, 0);
+  facebook.signIn = async () => ({ auth0IdToken: 'first', accessToken: 'ignored' });
+  await signIn();
+  assert.equal(h.mobile.photoSignIn.provider, 'facebook');
+  assert.equal(h.mobile.photoSignIn.userId, 'existing');
+  facebook.signIn = async () => ({ auth0IdToken: 'fresh' });
+  await signIn();
+  assert.deepEqual(attempts, [
+    { provider: 'custom:auth0-facebook', token: 'first' },
+    { provider: 'custom:auth0-facebook', token: 'fresh' },
+  ]);
+  h.auth.signInWithIdToken = async () => ({ error: { message: 'private SDK details' } });
+  await assert.rejects(signIn(), { message: 'FB05' });
+  assert.deepEqual(h.opens, []);
+  assert.equal(h.mobile.openAuthTab, undefined);
+  assert.doesNotMatch(JSON.stringify(h.logs), /fresh|ignored|private SDK/);
+  assert.equal((await facebookHarness({})).mobile.signInWithFacebook, undefined);
+  assert.equal((await facebookHarness({ stage: true })).mobile.signInWithFacebook, undefined);
+});
+
+test('Play Facebook excludes duplicate attempts and discards results on sign-out or session change', async () => {
+  let release, entered, session = null;
+  const launched = new Promise(resolve => { entered = resolve; });
+  const facebook = { signIn: () => new Promise(resolve => { release = resolve; entered(); }) };
+  const h = await facebookHarness({ facebook });
+  h.auth.getSession = async () => ({ data: { session } });
+  let exchanges = 0;
+  h.auth.signInWithIdToken = async () => { exchanges++; };
+  const signIn = () => h.mobile.signInWithFacebook();
+  const first = signIn();
+  await Promise.race([launched, first]);
+  await assert.rejects(signIn(), /facebook_unavailable/);
+  await h.mobile.cancelFacebookSignIn();
+  release({ auth0IdToken: 'late' });
+  await assert.rejects(first, /auth_cancelled/);
+  facebook.signIn = async () => { session = { user: { id: 'other' } }; return { auth0IdToken: 'late' }; };
+  await assert.rejects(signIn(), /auth_cancelled/);
+  assert.equal(exchanges, 0);
+
+  session = null;
+  let identity = { generation: 1 };
+  h.window.SupabaseAuth = { getIdentity: () => identity };
+  facebook.signIn = async () => { identity = { generation: 3 }; return { auth0IdToken: 'late' }; };
+  await assert.rejects(signIn(), /auth_cancelled/);
+  assert.equal(exchanges, 0);
+  facebook.signIn = async () => ({ auth0IdToken: 'fresh' });
+  const sent = new Promise(resolve => { entered = resolve; });
+  h.auth.signInWithIdToken = () => new Promise(resolve => { release = resolve; entered(); });
+  const exchange = signIn();
+  await Promise.race([sent, exchange]);
+  const cancelled = h.mobile.cancelFacebookSignIn();
+  assert.equal(typeof cancelled.then, 'function');
+  release({ data: { session: { user: { id: 'existing' } } } });
+  await cancelled;
+  await assert.rejects(exchange, /auth_cancelled/);
 });

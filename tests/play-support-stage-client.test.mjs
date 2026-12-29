@@ -35,6 +35,7 @@ function fixture(build = target()) {
   };
   const deps = {
     target: build, env,
+    playSalesEnabled: async () => true,
     verifyJwt: async token => token === 'arcade-jwt'
       ? { valid: true, userId: user, user: { claims: { aud: 'authenticated', role: 'authenticated' } } }
       : { valid: false },

@@ -161,6 +161,8 @@
     nodes.deletionConfirm = doc.getElementById('accountDeletionConfirmButton');
     nodes.deletionClose = doc.getElementById('accountDeletionClose');
     nodes.googleSignIn = doc.getElementById('googleSignInButton');
+    nodes.githubSignIn = doc.getElementById('githubSignInButton');
+    nodes.facebookSignIn = doc.getElementById('facebookSignInButton');
     nodes.googleProfileNotice = doc.getElementById('googleProfileNotice');
     nodes.googleDivider = doc.getElementById('googleSignInDivider');
     nodes.signInForm = doc.getElementById('signinForm');
@@ -671,14 +673,16 @@
     var allowed=allowedAvatarVariants();if(googleAvatarChoice())allowed=allowed.concat(['google']);
     if(gallery){if(avatarSelection===null||avatarSelection===gallery._savedAvatarChoice)avatarSelection=saved;gallery._savedAvatarChoice=saved;}
     if(avatarMessage==='arcadeAvatarUnsaved'&&avatarSelection===saved)avatarMessage='';
+    var photoProvider = typeof window !== 'undefined' && window.ProfileGooglePhoto && typeof window.ProfileGooglePhoto.getActiveProvider === 'function' ? window.ProfileGooglePhoto.getActiveProvider() : 'google';
+    var photoTitle = photoProvider === 'facebook' ? t('facebookPhotoTitle', 'Facebook profile photo') : t('googlePhotoTitle', 'Google profile photo');
     if(gallery){
       gallery.setAttribute('aria-busy',String(!!avatarSaving||locked));
       Array.prototype.forEach.call(gallery.children,function(button){
         var variant=button.dataset.variant,selected=variant===avatarSelection,isSaved=variant===saved;
         button.setAttribute('aria-pressed',String(selected));button.setAttribute('data-saved',String(isSaved));button.disabled=!!avatarSaving||avatarSelectionLocked(true)||(variant==='google'&&!googleAvatarChoice(true));
-        var label=variant==='google'?t('googlePhotoTitle','Google profile photo'):t('arcadeAvatarChoice','Choose avatar')+' '+variant;
+        var label=variant==='google'?photoTitle:t('arcadeAvatarChoice','Choose avatar')+' '+variant;
         button.setAttribute('aria-label',label+(isSaved?'. '+t('arcadeAvatarCurrent','Saved'):'')+(selected?'. '+t('arcadeAvatarSelected','Selected'):''));
-        button.title=variant==='google'?t('googlePhotoTitle','Google profile photo'):variant;
+        button.title=variant==='google'?photoTitle:variant;
         button.lastChild.textContent=t('arcadeAvatarCurrent','Saved');button.lastChild.hidden=!isSaved;
       });
     }
@@ -712,9 +716,11 @@
     if(!choices.length){syncAvatarSelection();return;}
     if(avatarSelection===null)avatarSelection=savedAvatarSelection();
     if(choices.length&&choices.indexOf(avatarSelection)===-1){avatarSelection=choices.indexOf(savedAvatarSelection())!==-1?savedAvatarSelection():null;}
+    var photoProvider = typeof window !== 'undefined' && window.ProfileGooglePhoto && typeof window.ProfileGooglePhoto.getActiveProvider === 'function' ? window.ProfileGooglePhoto.getActiveProvider() : 'google';
+    var photoTitle = photoProvider === 'facebook' ? t('facebookPhotoTitle', 'Facebook profile photo') : t('googlePhotoTitle', 'Google profile photo');
     choices.forEach(function(variant){
       var button=doc.createElement('button'),image=doc.createElement(variant==='google'?'span':'img'),check=doc.createElement('span'),saved=doc.createElement('span');
-      button.type='button';button.className='arcade-avatar-choice';button.title=variant==='google'?t('googlePhotoTitle','Google profile photo'):variant;button.dataset.variant=variant;
+      button.type='button';button.className='arcade-avatar-choice';button.title=variant==='google'?photoTitle:variant;button.dataset.variant=variant;
       if(variant==='google'){image.id='googleAvatarCurrentImage';image.className='arcade-avatar-photo';}
       else{image.src=window.ArcadeAvatars.url(variant);image.alt='';image.width=48;image.height=48;}
       button.appendChild(image);
@@ -1695,44 +1701,111 @@
     }
   }
 
-  function googleErrorMessage(code){
-    if (code === 'google_unavailable') return t('googleUnavailable', 'Google sign-in is unavailable right now. Use email or try again later.');
+  var OAUTH_PROVIDERS = {
+    google: {
+      buttonKey: 'googleSignIn',
+      signInKey: 'signInWithGoogle',
+      signingInKey: 'googleSigningIn',
+      signingInFallback: 'Connecting to Google…',
+      unavailableCode: 'google_unavailable',
+      unavailableKey: 'googleUnavailable',
+      unavailableFallback: 'Google sign-in is unavailable right now. Use email or try again later.',
+      failedKey: 'googleFailed',
+      failedFallback: 'Could not sign in with Google. Please try again.'
+    },
+    github: {
+      buttonKey: 'githubSignIn',
+      signInKey: 'signInWithGithub',
+      enabledKey: 'isGithubEnabled',
+      settingsLog: 'auth:github_settings_failed',
+      signingInKey: 'githubSigningIn',
+      signingInFallback: 'Connecting to GitHub…',
+      unavailableCode: 'github_unavailable',
+      unavailableKey: 'githubUnavailable',
+      unavailableFallback: 'GitHub sign-in is unavailable right now. Use email or try again later.',
+      failedKey: 'githubFailed',
+      failedFallback: 'Could not sign in with GitHub. Please try again.'
+    },
+    facebook: {
+      buttonKey: 'facebookSignIn',
+      signInKey: 'signInWithFacebook',
+      enabledKey: 'isFacebookEnabled',
+      settingsLog: 'auth:facebook_settings_failed',
+      signingInKey: 'facebookSigningIn',
+      signingInFallback: 'Connecting to Facebook…',
+      unavailableCode: 'facebook_unavailable',
+      unavailableKey: 'facebookUnavailable',
+      unavailableFallback: 'Facebook sign-in is unavailable right now. Use email or try again later.',
+      failedKey: 'facebookFailed',
+      failedFallback: 'Could not sign in with Facebook. Please try again or use another sign-in method.'
+    }
+  };
+
+  function getOAuthProvider(provider){
+    return OAUTH_PROVIDERS[provider] || OAUTH_PROVIDERS.google;
+  }
+
+  function oauthErrorMessage(provider, code){
     if (code === 'auth_cancelled') return t('authCallbackCancelled', 'Sign-in was cancelled. You can try again.');
-    if (code === 'auth_failed') return t('authCallbackFailed', 'This sign-in or recovery link could not be used. Try again or request a new link.');
-    return t('googleFailed', 'Could not sign in with Google. Please try again.');
+    if (code === 'auth_failed') return t('authCallbackFailed', 'This sign-in or recovery link could not be used. Try again, use another sign-in method or request a new link.');
+    var entry = getOAuthProvider(provider);
+    if (code === entry.unavailableCode) return t(entry.unavailableKey, entry.unavailableFallback);
+    return t(entry.failedKey, entry.failedFallback);
   }
 
-  function resetGoogleButton(){
-    if (!nodes.googleSignIn) return;
-    nodes.googleSignIn.disabled = false;
-    nodes.googleSignIn.removeAttribute('aria-busy');
+  function googleErrorMessage(code){
+    return oauthErrorMessage('google', code);
   }
 
-  function handleGoogleSignIn(){
+  function setOAuthButtonBusy(button, busy){
+    if (!button) return;
+    button.disabled = !!busy;
+    if (busy) button.setAttribute('aria-busy', 'true');
+    else if (typeof button.removeAttribute === 'function') button.removeAttribute('aria-busy');
+  }
+
+  // All OAuth buttons are locked together so one sign-in runs at a time (#1645, #1646).
+  var authBusy = false;
+  function setOAuthButtonsBusy(busy){
+    authBusy = busy;
+    Object.keys(OAUTH_PROVIDERS).forEach(function(provider){
+      setOAuthButtonBusy(nodes[OAUTH_PROVIDERS[provider].buttonKey], busy);
+    });
+  }
+
+  function handleOAuthSignIn(provider){
+    var entry = getOAuthProvider(provider);
+    var button = nodes[entry.buttonKey];
+    var signInFn = auth && auth[entry.signInKey];
     if (deletionReceivedOwnerId) resetDeletionAttempt();
-    if (!nodes.googleSignIn || nodes.googleSignIn.disabled) return;
-    if (!auth || !auth.signInWithGoogle){
-      setStatus(googleErrorMessage('google_unavailable'), 'error');
+    if (authBusy || !button || button.disabled) return;
+    if (!signInFn){
+      setStatus(oauthErrorMessage(provider, entry.unavailableCode), 'error');
       return;
     }
-    nodes.googleSignIn.disabled = true;
-    nodes.googleSignIn.setAttribute('aria-busy', 'true');
-    setStatus(t('googleSigningIn', 'Connecting to Google…'), 'info');
-    Promise.resolve().then(function(){ return auth.signInWithGoogle(); }).then(function(){
+    setOAuthButtonsBusy(true);
+    setStatus(t(entry.signingInKey, entry.signingInFallback), 'info');
+    Promise.resolve().then(function(){ return signInFn(); }).then(function(){
       // WWW success is measured on return from the provider, never on redirect.
-      if (window.MobilePoker && window.MobilePoker.nativeGoogle) window.PokerEvents?.('poker_sign_in_ok');
+      if (provider === 'google' && window.MobilePoker && window.MobilePoker.nativeGoogle && typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_ok');
       // Reset before navigation so browser Back restores a usable form.
-      resetGoogleButton();
+      setOAuthButtonsBusy(false);
       setStatus('', '');
     }).catch(function(error){
-      window.PokerEvents?.('poker_sign_in_failed');
-      setStatus(googleErrorMessage(error && error.message), 'error');
-      resetGoogleButton();
+      if (typeof window.PokerEvents === 'function') window.PokerEvents('poker_sign_in_failed');
+      var code = error && error.message;
+      var message = oauthErrorMessage(provider, code);
+      var nativeFacebook = provider === 'facebook' && window.MobilePoker && typeof window.MobilePoker.signInWithFacebook === 'function';
+      if (nativeFacebook && code === 'FB01') message = t('facebookAppRequired', 'Install or enable the Facebook app, or use another sign-in method.');
+      if (nativeFacebook && typeof code === 'string' && /^FB0[1-9]$/.test(code)) message += ' (' + code + ')';
+      setStatus(message, nativeFacebook && code === 'auth_cancelled' ? 'info' : 'error');
+      setOAuthButtonsBusy(false);
     });
   }
 
   function handleSignIn(e){
     e.preventDefault();
+    if (authBusy) return;
     if (deletionReceivedOwnerId) resetDeletionAttempt();
     var email = nodes.signInEmail && nodes.signInEmail.value ? nodes.signInEmail.value.trim() : '';
     var password = nodes.signInPass && nodes.signInPass.value ? nodes.signInPass.value : '';
@@ -1752,7 +1825,8 @@
     }
 
     setStatus(t('signingIn', 'Signing in...'), 'info');
-    auth.signIn(email, password).then(function(res){
+    setOAuthButtonsBusy(true);
+    Promise.resolve().then(function(){ return auth.signIn(email, password); }).then(function(res){
       window.PokerEvents?.(res && res.data && res.data.session && !res.error ? 'poker_sign_in_ok' : 'poker_sign_in_failed');
       var user = res && res.data && res.data.user ? res.data.user : null;
       if (user){
@@ -1765,13 +1839,12 @@
       window.PokerEvents?.('poker_sign_in_failed');
       var msg = err && err.message ? String(err.message) : t('signInError', 'Could not sign in. Please try again.');
       setStatus(msg, 'error');
-    });
+    }).finally(function(){ setOAuthButtonsBusy(false); });
   }
 
-  var signupInProgress = false;
   function handleSignUp(e){
     e.preventDefault();
-    if (signupInProgress) return;
+    if (authBusy) return;
     if (deletionReceivedOwnerId) resetDeletionAttempt();
     var email = nodes.signUpEmail && nodes.signUpEmail.value ? nodes.signUpEmail.value.trim() : '';
     var password = nodes.signUpPass && nodes.signUpPass.value ? nodes.signUpPass.value : '';
@@ -1802,8 +1875,8 @@
     }
 
     setStatus(t('creatingAccount', 'Creating your account...'), 'info');
-    signupInProgress = true;
-    auth.signUp(email, password).then(function(res){
+    setOAuthButtonsBusy(true);
+    Promise.resolve().then(function(){ return auth.signUp(email, password); }).then(function(res){
       var user = res && res.data && res.data.user ? res.data.user : null;
       var session = res && res.data && res.data.session ? res.data.session : null;
       var needsVerify = !!(user && !session);
@@ -1818,7 +1891,7 @@
     }).catch(function(err){
       var msg = err && err.message ? String(err.message) : t('signUpError', 'Could not sign up. Please try again.');
       setStatus(msg, 'error');
-    }).finally(function(){ signupInProgress = false; });
+    }).finally(function(){ setOAuthButtonsBusy(false); });
   }
 
   function showPasswordReset(show){
@@ -2065,7 +2138,25 @@
     setBlockVisibility(nodes.googleProfileNotice, googleEnabled);
     setBlockVisibility(nodes.googleSignIn, googleEnabled);
     setBlockVisibility(nodes.googleDivider, googleEnabled);
-    if (nodes.googleSignIn) nodes.googleSignIn.addEventListener('click', handleGoogleSignIn);
+    if (nodes.googleSignIn) nodes.googleSignIn.addEventListener('click', function(){ handleOAuthSignIn('google'); });
+    function wireAsyncOAuthProvider(provider){
+      var entry = OAUTH_PROVIDERS[provider];
+      var button = nodes[entry.buttonKey];
+      if (!button) return;
+      button.addEventListener('click', function(){ handleOAuthSignIn(provider); });
+      if (auth && typeof auth[entry.enabledKey] === 'function'){
+        Promise.resolve().then(function(){ return auth[entry.enabledKey](); }).then(function(enabled){
+          if (enabled !== true) return;
+          setBlockVisibility(nodes.googleProfileNotice, true);
+          setBlockVisibility(button, true);
+          setBlockVisibility(nodes.googleDivider, true);
+        }).catch(function(){
+          klog(entry.settingsLog, {});
+        });
+      }
+    }
+    wireAsyncOAuthProvider('github');
+    wireAsyncOAuthProvider('facebook');
     if (nodes.signInForm){ nodes.signInForm.addEventListener('submit', handleSignIn); }
     if (nodes.signUpForm){ nodes.signUpForm.addEventListener('submit', handleSignUp); }
     if (nodes.signupConfirmationBack){ nodes.signupConfirmationBack.addEventListener('click', closeSignupConfirmation); }
@@ -2234,14 +2325,14 @@
     }
     host.textContent = '';
 
-    function buildHeader(stateText, controlEl){
+    function buildHeader(stateText, controlEl, titleText){
       var head = doc.createElement('div');
       head.className = 'account-privacy__head';
       var copy = doc.createElement('div');
       copy.className = 'account-privacy__copy';
       var title = doc.createElement('div');
       title.className = 'account-privacy__title';
-      title.textContent = t('privacyRowPhoto', 'Google profile photo');
+      title.textContent = titleText || t('privacyRowPhoto', 'Google profile photo');
       var state = doc.createElement('p');
       state.className = 'account-privacy__state';
       state.textContent = stateText;
@@ -2330,6 +2421,11 @@
       return;
     }
 
+    var activeProv = typeof api.getActiveProvider === 'function' ? api.getActiveProvider() : (info.activeProvider || 'google');
+    var signedInTitle = activeProv === 'facebook'
+      ? t('facebookPhotoTitle', 'Facebook profile photo')
+      : t('privacyRowPhoto', 'Google profile photo');
+
     if (info.status.consent && info.status.consent.decision === 'granted') {
       host.hidden = false;
       var withdrawBtn = doc.createElement('button');
@@ -2341,13 +2437,13 @@
         var legacyWithdraw = doc.getElementById('googlePhotoWithdraw');
         if (legacyWithdraw) legacyWithdraw.click();
       });
-      buildHeader(t('privacyStateOn', 'On'), withdrawBtn);
+      buildHeader(t('privacyStateOn', 'On'), withdrawBtn, signedInTitle);
       return;
     }
 
     if (info.status.copyStored === true) {
       host.hidden = false;
-      buildHeader(t('privacyStateDeletionPending', 'Deletion pending'));
+      buildHeader(t('privacyStateDeletionPending', 'Deletion pending'), null, signedInTitle);
       return;
     }
 
@@ -2356,7 +2452,8 @@
       return;
     }
 
-    if (info.status.googleLinked !== true) {
+    var fbLinked = !!(typeof api.canOfferFacebook === 'function' && api.canOfferFacebook());
+    if (info.status.googleLinked !== true && !fbLinked) {
       host.hidden = false;
       buildHeader(t('privacyStateSignIn', 'Sign in with Google to use'));
       return;
@@ -2368,15 +2465,20 @@
     grantSwitch.id = 'privacyPhotoGrant';
     grantSwitch.className = 'account-privacy__toggle';
     grantSwitch.checked = false;
-    grantSwitch.setAttribute('aria-label', t('privacyRowPhoto', 'Google profile photo'));
-    var header8 = buildHeader(t('privacyStateOff', 'Off'), grantSwitch);
+    grantSwitch.setAttribute('aria-label', signedInTitle);
+    var header8 = buildHeader(t('privacyStateOff', 'Off'), grantSwitch, signedInTitle);
     var notice8 = doc.createElement('p');
     notice8.className = 'account-note sub';
     notice8.id = 'privacyPhotoNotice';
-    var key8 = photoNoticeKey(info.status);
-    notice8.textContent = t(key8, key8 === 'googlePhotoConsentG4'
-      ? 'I agree to use my Google photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.'
-      : 'I agree that Arcade Hub copies my current Google profile photo once and shows it as my avatar to signed-in players. Our copy stays in private Storage; access links expire after 60 seconds. Anyone with a valid link can view or save the image. This is voluntary and I can withdraw at any time; copies already saved by others cannot be recalled.');
+    if (activeProv === 'facebook') {
+      notice8.textContent = t('facebookPhotoConsentF1',
+        'I agree to use my Facebook photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.');
+    } else {
+      var key8 = photoNoticeKey(info.status);
+      notice8.textContent = t(key8, key8 === 'googlePhotoConsentG4'
+        ? 'I agree to use my Google photo as my avatar in the web profile, leaderboard and Poker tables, visible to signed-in Arcade Hub users including spectators who have not joined. Arcade Hub stores a private copy. A short-lived download link may be shared while it works. I can withdraw consent to stop new links, but already displayed photos may remain until the next check and saved copies cannot be recalled.'
+        : 'I agree that Arcade Hub copies my current Google profile photo once and shows it as my avatar to signed-in players. Our copy stays in private Storage; access links expire after 60 seconds. Anyone with a valid link can view or save the image. This is voluntary and I can withdraw at any time; copies already saved by others cannot be recalled.');
+    }
     header8.copy.appendChild(notice8);
     grantSwitch.setAttribute('aria-describedby', 'privacyPhotoNotice');
     if (info.lastError) {

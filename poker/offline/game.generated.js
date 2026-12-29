@@ -763,6 +763,9 @@
     }
     return !!(state.stacks && typeof state.stacks === "object" && Object.prototype.hasOwnProperty.call(state.stacks, userId));
   }
+  function hasBlindOption(state, userId) {
+    return state.phase === "PREFLOP" && state.currentBet > 0 && (state.bigBlind == null || state.currentBet === state.bigBlind) && state.betThisRoundByUserId?.[userId] === state.currentBet && state.actedThisRoundByUserId?.[userId] === false;
+  }
   function computeLegalActionsForSeatedPlayer(state, userId) {
     const stack = toSafeInt(state.stacks?.[userId], 0);
     const currentUserBet = toSafeInt(state.betThisRoundByUserId?.[userId], 0);
@@ -788,8 +791,18 @@
         minBetAmount: null
       };
     }
-    const actions = ["FOLD", "CHECK"];
-    if (stack > 0) actions.push("BET");
+    const actions = ["FOLD", "CHECK", "BET"];
+    if (hasBlindOption(state, userId)) {
+      const minBetAmount2 = Math.min(Math.max(deriveBigBlind(state), lastRaiseSize), stack);
+      return {
+        actions: [...actions, "RAISE"],
+        toCall,
+        minRaiseTo: currentBet + minBetAmount2,
+        maxRaiseTo: currentBet + stack,
+        minBetAmount: minBetAmount2,
+        maxBetAmount: stack
+      };
+    }
     const minBetAmount = Math.min(deriveBigBlind(state), stack);
     return { actions, toCall, minRaiseTo: null, maxRaiseTo: null, maxBetAmount: stack, minBetAmount };
   }
@@ -1680,7 +1693,7 @@
       return false;
     }
     if (Number(state.currentBet ?? 0) > 0) {
-      return true;
+      return !active2.some(({ userId }) => hasBlindOption(state, userId));
     }
     return active2.every((seat) => state.actedThisRoundByUserId?.[seat.userId] === true);
   }
@@ -1791,6 +1804,24 @@
     }
     return { advanced, settled: false, state };
   }
+  function hasValidHeadsUpBlinds(state, smallBlind = null) {
+    if (state?.phase !== "PREFLOP" || !Array.isArray(state.handSeats) || state.handSeats.length !== 2 || typeof state.handId !== "string" || !state.handId.trim() || state.handSettlement || state.showdown || state.communityDealt !== 0 || !Array.isArray(state.community) || state.community.length || state.sidePots != null && (!Array.isArray(state.sidePots) || state.sidePots.length) || !Number.isSafeInteger(state.potTotal) || !Number.isSafeInteger(state.currentBet) || !Number.isSafeInteger(state.bigBlind) || state.bigBlind <= 0) return false;
+    const [a, b] = state.handSeats;
+    if (!a?.userId || !b?.userId || a.userId === b.userId || a.seatNo === b.seatNo) return false;
+    const { stacks, contributionsByUserId: paid } = state;
+    const dealer = state.handSeats.find((seat) => seat.seatNo === state.dealerSeatNo);
+    if (!dealer || state.turnUserId != null && state.turnUserId !== dealer.userId || Object.keys(paid ?? {}).length !== 2 || Object.keys(state.handStartStacksByUserId ?? {}).length !== 2) return false;
+    for (const { userId, seatNo } of state.handSeats) {
+      const blind = seatNo === dealer.seatNo ? smallBlind : state.bigBlind;
+      const start = state.handStartStacksByUserId?.[userId];
+      const amount = paid?.[userId];
+      if (typeof userId !== "string" || !userId.trim() || !Number.isInteger(seatNo) || seatNo < 1 || state.actedThisRoundByUserId?.[userId] !== false || state.foldedByUserId?.[userId] !== false || state.lastBettingRoundActionByUserId?.[userId] != null || state.leftTableByUserId?.[userId] || state.sitOutByUserId?.[userId] || state.pendingAutoSitOutByUserId?.[userId] || !Number.isSafeInteger(stacks?.[userId]) || stacks[userId] < 0 || !Number.isSafeInteger(start) || start <= 0 || !Number.isSafeInteger(amount) || amount + stacks[userId] !== start || amount !== state.betThisRoundByUserId?.[userId] || state.toCallByUserId?.[userId] !== state.currentBet - amount || (blind === null ? amount <= 0 || amount >= state.bigBlind : amount !== Math.min(blind, start))) return false;
+    }
+    return paid[a.userId] + paid[b.userId] === state.potTotal && Math.max(paid[a.userId], paid[b.userId]) === state.currentBet;
+  }
+  function needsBlindRunout(state) {
+    return state?.phase === "PREFLOP" && Array.isArray(state.handSeats) && state.handSeats.length === 2 && state.handSeats.some((seat) => state.stacks?.[seat?.userId] === 0) && hasValidHeadsUpBlinds(state) && isBettingClosed(state);
+  }
   function applyAction({ pokerState, userId, action, amount, nowIso = "1970-01-01T00:00:00.000Z" }) {
     if (!pokerState || typeof pokerState !== "object" || Array.isArray(pokerState)) {
       return { ok: false, reason: "invalid_state" };
@@ -1875,7 +1906,7 @@
         state: settleHandState(nextState, nowIso)
       };
     }
-    if (wasOutOfTurnFold) {
+    if (wasOutOfTurnFold && (!hasBlindOption(nextState, pokerState.turnUserId) || !isBettingClosed(nextState))) {
       nextState.turnUserId = pokerState.turnUserId;
       return {
         ok: true,
@@ -2140,7 +2171,7 @@
       toCallByUserId[userId] = Math.max(0, currentBet - Number(betThisRoundByUserId[userId] ?? 0));
     }
     const handSeats = members.map((member) => ({ userId: member.userId, seatNo: member.seat }));
-    return {
+    const hand = {
       ...inactivity,
       roomId: coreState.roomId || tableId,
       handId: nextHandId(tableId, versionForHand, members.length),
@@ -2170,6 +2201,8 @@
       turnStartedAt: null,
       turnDeadlineAt: null
     };
+    if (needsBlindRunout(hand)) hand.turnUserId = null;
+    return hand;
   }
   function resolveNextDealerSeatNo({ members, settledState, coreState = null }) {
     if (!Array.isArray(members) || members.length === 0) {
@@ -2370,7 +2403,7 @@
     const thresholds = strengthThresholds(profile);
     const roll = clampRandom(context?.random);
     const toCall = Number(context?.state?.toCallByUserId?.[context?.userId] ?? 0);
-    const aggressiveTypes = hasAggressedThisRound(context) ? ["BET", "CALL", "CHECK", "FOLD"] : ["BET", "RAISE", "CALL", "CHECK", "FOLD"];
+    const aggressiveTypes = hasAggressedThisRound(context) ? ["BET", "CALL", "CHECK", "FOLD"] : ["RAISE", "BET", "CALL", "CHECK", "FOLD"];
     if (strength >= thresholds.bet && roll < thresholds.aggression || roll < thresholds.bluff) return pickLegalAction(legalActions, aggressiveTypes);
     if (toCall <= 0 && strength >= thresholds.call - 0.15) return pickLegalAction(legalActions, ["CHECK", "BET", "CALL", "FOLD"]);
     if (strength >= thresholds.call || roll < thresholds.call * 0.35) return pickLegalAction(legalActions, ["CALL", "CHECK", "FOLD"]);
@@ -3207,7 +3240,34 @@
     if (recovery) recovery.hidden = error.code !== "OFFLINE_STORAGE_INVALID";
     const node = document.getElementById("offlineError") || document.getElementById("pokerV2ErrorText");
     if (node) {
-      node.textContent = error.message;
+      const raw = error && error.message ? String(error.message) : "";
+      const key = {
+        "This browser cannot safely save Offline play": "pokerOffErrNoLocks",
+        "Not enough Offline Chips for this buy-in": "pokerOffErrBuyInFunds",
+        "Not enough Offline Chips for Rebuy": "pokerOffErrRebuyFunds",
+        "Offline storage is corrupt; reset local offline data to continue": "pokerOffErrStorageCorrupt",
+        "Unsupported offline storage": "pokerOffErrStorageUnsupported",
+        "Invalid offline storage session": "pokerOffErrStorageSession",
+        "Invalid offline storage roster": "pokerOffErrStorageRoster",
+        "Invalid offline storage clock": "pokerOffErrStorageClock",
+        "Invalid offline storage bot timer": "pokerOffErrStorageBotTimer",
+        "Offline session changed in another tab; resume it": "pokerOffErrSessionChanged",
+        "No offline session": "pokerOffErrNoSession",
+        "Not your turn": "pokerOffErrNotYourTurn",
+        "Invalid Offline Chips buy-in": "pokerOffErrInvalidBuyIn",
+        "Leave the current session before New Game": "pokerOffErrLeaveFirst",
+        "Offline deal failed": "pokerOffErrDealFailed",
+        "Hand is not settled": "pokerOffErrNotSettled",
+        "Rebuy or Leave to continue": "pokerOffErrRebuyOrLeave",
+        "Offline rollover failed": "pokerOffErrRolloverFailed",
+        "Offline hand cannot finish": "pokerOffErrHandUnfinished",
+        "Offline hand did not settle": "pokerOffErrHandNotSettled",
+        "Rebuy requires settled hand": "pokerOffErrRebuySettled",
+        "Offline confirmation unavailable": "pokerOffErrConfirmUnavailable",
+        "Unavailable offline": "pokerOffErrUnavailable"
+      }[raw];
+      const i18n = typeof window !== "undefined" ? window.I18N : null;
+      node.textContent = key && i18n && typeof i18n.t === "function" && i18n.t(key) || raw;
       node.hidden = false;
     }
   }
@@ -3219,8 +3279,11 @@
       const error = document.getElementById("offlineError");
       if (error) error.textContent = "";
     }
+    const amount = data.wallet.toLocaleString();
+    const i18n = typeof window !== "undefined" ? window.I18N : null;
+    const balanceText = i18n && typeof i18n.format === "function" && i18n.format("pokerLocalBalance", { amount }) || amount + " Offline Chips";
     document.querySelectorAll("[data-offline-balance]").forEach((el) => {
-      el.textContent = data.wallet.toLocaleString() + " Offline Chips";
+      el.textContent = balanceText;
     });
     const resume = document.getElementById("offlineResume");
     if (resume) resume.hidden = !data.session;
@@ -3295,10 +3358,11 @@
   function ask(title, message, labels = {}) {
     const dialog = document.getElementById("offlineConfirm");
     if (!dialog) return Promise.reject(new Error("Offline confirmation unavailable"));
+    const tr = (key, fallback) => typeof window !== "undefined" && window.I18N && typeof window.I18N.t === "function" && window.I18N.t(key) || fallback;
     document.getElementById("offlineConfirmTitle").textContent = title;
     document.getElementById("offlineConfirmCopy").textContent = message;
-    document.getElementById("offlineConfirmCancel").textContent = labels.cancel || "Cancel";
-    document.getElementById("offlineConfirmYes").textContent = labels.confirm || "Confirm";
+    document.getElementById("offlineConfirmCancel").textContent = labels.cancel || tr("cancel", "Cancel");
+    document.getElementById("offlineConfirmYes").textContent = labels.confirm || tr("pokerConfirm", "Confirm");
     return new Promise((resolve) => {
       resolveConfirmation = resolve;
       dialog.showModal();
@@ -3318,10 +3382,11 @@
     backNavigation = request;
     request.promise = (async () => {
       await park();
+      const tr = (key, fallback) => typeof window !== "undefined" && window.I18N && typeof window.I18N.t === "function" && window.I18N.t(key) || fallback;
       const confirmed = !request.cancelled && await ask(
-        "Return to lobby?",
-        "Your Offline game will be saved. You can continue later using Resume.",
-        { cancel: "Keep playing", confirm: "Return to lobby" }
+        tr("pokerOffBackTitle", "Return to lobby?"),
+        tr("pokerOffBackCopy", "Your Offline game will be saved. You can continue later using Resume."),
+        { cancel: tr("pokerOffKeepPlaying", "Keep playing"), confirm: tr("pokerOffReturnLobby", "Return to lobby") }
       );
       if (confirmed && !request.cancelled) {
         request.navigating = true;
@@ -3403,7 +3468,11 @@
   async function resetOfflineProgress() {
     if (!navigator.locks) throw new Error("This browser cannot safely save Offline play");
     return navigator.locks.request(STORAGE_KEY, async () => {
-      if (!await ask("Reset Offline Progress", "Discard only this device\u2019s Offline Chips and Offline session? Online CH is unaffected.")) return;
+      const tr = (key, fallback) => typeof window !== "undefined" && window.I18N && typeof window.I18N.t === "function" && window.I18N.t(key) || fallback;
+      if (!await ask(
+        tr("pokerOffResetTitle", "Reset Offline Progress"),
+        tr("pokerOffResetCopy", "Discard only this device\u2019s Offline Chips and Offline session? Online CH is unaffected.")
+      )) return;
       epoch++;
       active = false;
       clearTimeout(timer);
@@ -3450,7 +3519,11 @@
     action("offlinePlay", async () => {
       const buyIn = Number(document.querySelector('[data-offline-buy-in][aria-pressed="true"]')?.dataset.offlineBuyIn || 100);
       if (game.read().session) {
-        if (!await ask("New Offline game", "Settle and leave the current offline session before starting a new game?")) return;
+        const tr = (key, fallback) => typeof window !== "undefined" && window.I18N && typeof window.I18N.t === "function" && window.I18N.t(key) || fallback;
+        if (!await ask(
+          tr("pokerOffNewGameTitle", "New Offline game"),
+          tr("pokerOffNewGameCopy", "Settle and leave the current offline session before starting a new game?")
+        )) return;
         game.leave();
       }
       await game.newGame(buyIn);
@@ -3483,6 +3556,13 @@
         } catch (error) {
           fail(error);
         }
+      }
+    });
+    document.addEventListener("langchange", () => {
+      try {
+        updateWallet();
+      } catch (error) {
+        fail(error);
       }
     });
   }

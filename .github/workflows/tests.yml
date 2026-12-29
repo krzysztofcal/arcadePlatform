@@ -217,6 +217,15 @@ jobs:
         run: node --test ws-server/poker/persistence/action-history-cleanup.integration.test.mjs
       - name: Closed-table cleanup PostgreSQL integration test
         run: node --test ws-server/poker/persistence/closed-table-cleanup.integration.test.mjs
+      - name: Tournament settlement PostgreSQL integration test
+        timeout-minutes: 3
+        env:
+          TEST_DB_URL: postgresql://postgres:contractpass@127.0.0.1:5432/poker_lifecycle_test
+          PGPASSWORD: contractpass
+        run: |
+          createdb -h 127.0.0.1 -U postgres -p 5432 poker_lifecycle_test
+          trap 'dropdb -h 127.0.0.1 -U postgres -p 5432 poker_lifecycle_test' EXIT
+          node --test ws-server/poker/persistence/tournament-lifecycle.integration.test.mjs
 
   playwright:
     needs: impact

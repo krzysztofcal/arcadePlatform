@@ -1308,5 +1308,229 @@ class WwwRead(unittest.TestCase):
             with self.assertRaises(self.m.Refused):self.m.serve(self.m.VPS_READ,[],self.root)
 
 
+class ProductionPoker(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('poker', Path(__file__).parents[1] / 'infra/vps/poker-production.py')
+        self.p = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.p)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.p.RECEIPTS = directory.name
+        self.p.LOCK = Path(directory.name) / "lock"
+        self.p.LOCK.touch()
+        self.p.production_token = lambda: "synthetic"
+        self.p.command = lambda cmd, *args: "pid=42," if cmd == "/usr/bin/ss" else "42"
+        self.conn = patch.object(self.p.http.client, "HTTPConnection")
+        self.addCleanup(self.conn.stop)
+        self.factory = self.conn.start()
+        self.client = self.factory.return_value
+        self.client.sock.getsockname.return_value = ("127.0.0.1", 42000)
+        self.response = self.client.getresponse.return_value
+        self.response.status = 200
+
+    @staticmethod
+    def profile(target, tables=None):
+        return {"ok": True, "environment": "production",
+                "newHandsHold": {"configured": True, "active": False, "drain": False},
+                "continuous": {"maintenanceEnabled": target == 2, "desiredTableCount": target,
+                               "effectiveDesiredTableCount": target, "maxDesiredTableCount": 2,
+                               "supervisor": {"started": True, "lastError": None}, "tables": tables or []}}
+
+    def responses(self, *values):
+        self.response.read.side_effect = [json.dumps(v).encode() if isinstance(v, dict) else v for v in values]
+
+    def test_exact_transitions_and_pending_retirement(self):
+        table = {"lifecycleKind": "CONTINUOUS_BOT", "managedProfileKey": "CONTINUOUS_BOT_DEFAULT",
+                 "status": "OPEN", "humanParticipation": "none"}
+        for action, target, run in [("pause", 0, "101"), ("resume-two", 2, "102")]:
+            self.client.reset_mock()
+            tables = [] if target else [table]
+            self.responses(self.profile(2-target, tables),
+                           {"ok": True, "environment": "production", "operation": "set_desired_state",
+                            "effectiveDesiredTableCount": target, "profileChanged": True, "reconciliationResult": "ok"},
+                           self.profile(target, tables))
+            self.assertEqual(self.p.apply(action, run), (0, f"production profile_confirmed desired={target} convergence=unverified"))
+            self.factory.assert_called_with("127.0.0.1", 3000, timeout=5)
+            calls = self.client.request.call_args_list
+            self.assertEqual([c.args[0] for c in calls], ["GET", "POST", "GET"])
+            self.assertTrue(all(c.args[1] == "/internal/admin/poker-maintenance" for c in calls))
+            self.assertEqual(json.loads(calls[1].args[2]), {"operation": "set_desired_state", "actorUserId": self.p.ACTOR,
+                             "enabled": target == 2, "desiredTableCount": target, "requestId": "vps-admin-" + run})
+
+    def test_refuses_foreign_target_hold_human_and_stale_profile(self):
+        for field in ("environment", "hold", "human", "unexpected", "remaining"):
+            profile = self.profile(0 if field == "remaining" else 2)
+            if field == "environment":
+                profile["environment"] = "preview"
+            if field == "hold":
+                profile["newHandsHold"]["active"] = True
+            if field in ("human", "remaining"):
+                profile["continuous"]["tables"] = [{"lifecycleKind": "CONTINUOUS_BOT", "status": "OPEN",
+                    "managedProfileKey": "CONTINUOUS_BOT_DEFAULT", "humanParticipation": "present"}]
+            self.responses(profile)
+            with self.assertRaises(ValueError):
+                self.p.apply("resume-two" if field in ("remaining", "unexpected") else "pause", "103")
+        self.assertEqual([c.args[0] for c in self.client.request.call_args_list], ["GET"] * 5)
+
+    def test_wrong_listener_gets_no_request(self):
+        self.p.command = lambda cmd, *args: "pid=43," if cmd == "/usr/bin/ss" else "42"
+        with self.assertRaises(ValueError):
+            self.p.apply("pause", "104")
+        self.client.request.assert_not_called()
+
+    def test_unknown_post_or_wrong_readback_consumes_run(self):
+        for run, result in [("105", TimeoutError()), ("106", {"ok": True, "environment": "production",
+                "operation": "set_desired_state", "profileChanged": True, "effectiveDesiredTableCount": 0,
+                "reconciliationResult": "ok"})]:
+            self.client.reset_mock()
+            self.responses(self.profile(2), result, self.profile(2))
+            self.assertEqual(self.p.apply("pause", run), (1, "inspect_no_retry"))
+            self.responses(self.profile(2))
+            with self.assertRaises(FileExistsError):
+                self.p.apply("pause", run)
+            self.assertEqual([c.args[0] for c in self.client.request.call_args_list].count("POST"), 1)
+
+
+class ProductionAuth0(unittest.TestCase):
+    def setUp(self):
+        # Match the installer for the entire fixture, including intermediate parents.
+        self.addCleanup(os.umask, os.umask(0o077))
+        spec = importlib.util.spec_from_file_location('auth0', Path(__file__).parents[1] / 'infra/vps/ws-production-auth0.py')
+        self.m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.m)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.files = self.m.secure.SecureFiles(os.getuid(), os.getgid(), self.root)
+        self.lock = self.root / self.m.LOCK
+        self.drop = self.root / self.m.DROP
+        self.source = self.root / self.m.SOURCE
+        for directory in (self.lock.parent, self.drop.parent, self.source.parent, self.root/'run', self.root/'var/lib/arcade-admin'):
+            directory.mkdir(parents=True)
+        self.lock.touch()
+        self.sentinel = self.source.parent / 'ws-server.env'
+        self.sentinel.write_bytes(b'protected')
+        self.pending, self.receipt = self.m.inputs(self.files, '17')
+        self.pair = b'x'*32 + b'\n' + b'y'*64 + b'\n'
+
+    def apply(self, run='17'):
+        self.m.apply(self.files, run, lambda: None)
+
+    def test_owner_deposit_promotion_rotation_and_replay(self):
+        from unittest.mock import patch
+        with patch.object(self.m.sys.stdin, 'isatty', return_value=True), \
+                patch.object(self.m.getpass, 'getpass', side_effect=[self.m.DOMAIN, 'x'*32, 'y'*64]):
+            self.m.deposit(self.files, '17')
+        self.assertFalse(self.source.exists())
+        self.assertFalse(self.drop.exists())
+        with self.assertRaises(FileNotFoundError):
+            self.apply('18')
+        self.apply()
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.files.read(self.source, 0o600), self.pair)
+        self.assertEqual(self.files.read(self.drop, 0o644), self.m.CONFIG)
+        self.assertNotIn(b'y'*64, self.drop.read_bytes() + self.receipt.read_bytes())
+        self.assertEqual(self.sentinel.read_bytes(), b'protected')
+        self.files.once(self.pending, self.pair)
+        with self.assertRaises(self.m.secure.Refused):
+            self.apply()
+        next_input, _ = self.m.inputs(self.files, '18')
+        self.files.once(next_input, self.pair.replace(b'y', b'z'))
+        self.apply('18')
+        self.assertEqual(self.source.read_bytes(), self.pair.replace(b'y', b'z'))
+        self.drop.write_bytes(b'drift')
+        self.files.once(self.m.inputs(self.files, '19')[0], self.pair)
+        with self.assertRaises(self.m.secure.Refused):
+            self.apply('19')
+        self.assertEqual(self.drop.read_bytes(), b'drift')
+
+    def test_deposit_requires_confirmed_retirement_and_private_input(self):
+        from unittest.mock import patch
+        with patch.object(self.m.sys.stdin, 'isatty', return_value=True), \
+                patch.object(self.m.getpass, 'getpass', return_value='wrong') as prompt:
+            with self.assertRaises(self.m.secure.Refused):
+                self.m.deposit(self.files, '17')
+            self.assertEqual(prompt.call_count, 1)
+        with patch.object(self.m.sys.stdin, 'isatty', return_value=False), self.assertRaises(self.m.secure.Refused):
+            self.m.deposit(self.files, '17')
+        self.assertFalse(self.pending.exists())
+
+    def test_refuse_unsafe_or_conflicting_input_before_promotion(self):
+        for data in (b'', self.pair[:-1], self.pair + b'EXTRA=1\n', self.pair.replace(b'y', b' ')):
+            self.files.once(self.pending, data)
+            with self.assertRaises(self.m.secure.Refused):
+                self.apply()
+            self.pending.unlink()
+        self.pending.symlink_to(self.sentinel)
+        with self.assertRaises(OSError):
+            self.apply()
+        self.pending.unlink()
+        self.files.once(self.pending, self.pair)
+        self.pending.chmod(0o644)
+        with self.assertRaises(self.m.secure.Refused):
+            self.apply()
+        self.pending.chmod(0o600)
+        with self.lock.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaises(BlockingIOError):
+                self.apply()
+        self.drop.symlink_to(self.sentinel)
+        with self.assertRaises(self.m.secure.Refused):
+            self.apply()
+        self.assertFalse(self.receipt.exists())
+        self.assertFalse(self.source.exists())
+        self.assertEqual(self.sentinel.read_bytes(), b'protected')
+
+    def test_preflight_checks_running_identities_and_production_with_fixed_commands(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        commands = []
+        uids = {'arcade': 101, 'arcade-preview': 102}
+
+        def run(*args):
+            commands.append(args)
+            if args[0] == '/usr/local/sbin/arcade-ws-production-env-preflight':
+                return 'PASS LIVE Redis V3 prod'
+            self.assertEqual(args[0], '/usr/bin/systemctl')
+            if args[1] == '--version':
+                return 'systemd 255'
+            self.assertEqual(args[1], 'show')
+            preview = args[2] == 'ws-server-preview.service'
+            return {'User': 'arcade-preview' if preview else 'arcade', 'ActiveState': 'active',
+                    'NeedDaemonReload': 'no', 'MainPID': '102' if preview else '101'}[args[4]]
+
+        with patch.object(self.m, 'command', run), \
+                patch.object(self.m.pwd, 'getpwnam', side_effect=lambda name: SimpleNamespace(pw_uid=uids[name])), \
+                patch.object(Path, 'stat', autospec=True, side_effect=lambda path: SimpleNamespace(st_uid=int(path.name))):
+            self.m.preflight()
+            self.assertEqual(commands[-1], ('/usr/local/sbin/arcade-ws-production-env-preflight',))
+            uids['arcade-preview'] = 101
+            with self.assertRaises(self.m.secure.Refused):
+                self.m.preflight()
+
+    def test_preflight_refusal_and_interrupted_install(self):
+        from unittest.mock import patch
+        self.files.once(self.pending, self.pair)
+        with patch.object(self.m, 'command', return_value='arcade-preview'), self.assertRaises(self.m.secure.Refused):
+            self.m.apply(self.files, '17')
+        self.assertFalse(self.receipt.exists())
+        self.assertFalse(self.source.exists())
+        original = self.files.atomic
+
+        def interrupted(path, *args):
+            if path == self.drop:
+                raise OSError()
+            original(path, *args)
+
+        with patch.object(self.files, 'atomic', interrupted), self.assertRaises(OSError):
+            self.apply()
+        self.assertTrue(self.receipt.exists())
+        self.assertFalse(self.drop.exists())
+        self.assertEqual(self.files.read(self.source, 0o600), self.pair)
+        with self.assertRaises(self.m.secure.Refused):
+            self.apply()
+
+
 if __name__ == '__main__':
     unittest.main()

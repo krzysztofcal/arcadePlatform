@@ -82,10 +82,8 @@ jobs:
           node-version: '22.23.1'
           cache: npm
           cache-dependency-path: mobile/poker/package-lock.json
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21.0.10+7.0.LTS'
+      - name: Install verified Temurin 21 for the release build
+        run: bash mobile/poker/setup-release-jdk.sh
       - name: Native Play checkout fence regression
         if: inputs.productionBilling
         run: |
@@ -106,7 +104,18 @@ jobs:
           cp capacitor.production.json capacitor.config.json
           node package-web.mjs
           ./node_modules/.bin/cap add android
-          node configure-android.mjs
+      - name: Configure Android and native Facebook login
+        working-directory: mobile/poker
+        env:
+          MOBILE_FACEBOOK_PRODUCTION_CLIENT_TOKEN: ${{ secrets.MOBILE_FACEBOOK_PRODUCTION_CLIENT_TOKEN }}
+          AUTH_FACEBOOK_AUTH0_STAGE_RETIRED: ${{ vars.AUTH_FACEBOOK_AUTH0_STAGE_RETIRED }}
+          MOBILE_AUTH0_DOMAIN: ${{ vars.MOBILE_AUTH0_DOMAIN }}
+          MOBILE_AUTH0_CLIENT_ID: ${{ vars.MOBILE_AUTH0_CLIENT_ID }}
+        run: node configure-android.mjs
+      - name: Sync Android resources
+        working-directory: mobile/poker
+        run: |
+          set -euo pipefail
           ./node_modules/.bin/cap sync android
           node -e '
             const fs = require("node:fs");
@@ -326,10 +335,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.23.1'
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21.0.10+7.0.LTS'
+      - name: Install verified Temurin 21 for signing
+        run: bash mobile/poker/setup-release-jdk.sh
       - name: Native Play checkout fence regression
         if: inputs.productionBilling
         run: |
@@ -474,10 +481,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.23.1'
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21.0.10+7.0.LTS'
+      - name: Install verified Temurin 21 for Play verification
+        run: bash mobile/poker/setup-release-jdk.sh
       - name: Download the pinned manifest verifier
         run: curl --fail --silent --show-error --location 'https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar' --output "$RUNNER_TEMP/bundletool-all-1.18.3.jar"
       - name: Verify OWNER approval and the signed Production bundle

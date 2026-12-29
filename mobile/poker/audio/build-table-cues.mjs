@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
+import guard from '../../../scripts/playwright-guard.cjs';
 
 // cue -> source file, gain in dB, optional trim end (s) with fade-out (s). Kept short: the native cue limit is 3 s.
 export const TABLE_CUE_SOURCES = {
@@ -38,32 +39,36 @@ function wav(samples, rate){
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])){
   const sourceDir = process.argv[2];
   if (!sourceDir) throw new Error('Usage: node build-table-cues.mjs <Kenney Audio directory>');
+  guard.enter();
   const here = path.dirname(fileURLToPath(import.meta.url));
   const browser = await chromium.launch();
-  const page = await browser.newPage();
-  const summary = [];
-  for (const [cue, spec] of Object.entries(TABLE_CUE_SOURCES)){
-    const original = await readFile(path.join(sourceDir, spec.source));
-    const decoded = await page.evaluate(async (b64) => {
-      const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-      const buffer = await new OfflineAudioContext(1, 44100, 44100).decodeAudioData(bytes.buffer);
-      const mono = new Float32Array(buffer.length);
-      for (let c = 0; c < buffer.numberOfChannels; c++) buffer.getChannelData(c).forEach((v, i) => { mono[i] += v / buffer.numberOfChannels; });
-      return { rate: buffer.sampleRate, samples: Array.from(mono) };
-    }, original.toString('base64'));
-    let samples = decoded.samples.map(v => v * Math.pow(10, spec.gainDb / 20));
-    if (spec.trimEnd){
-      samples = samples.slice(0, Math.round(spec.trimEnd * decoded.rate));
-      const fade = Math.round(spec.fadeOut * decoded.rate);
-      for (let i = 0; i < fade; i++) samples[samples.length - 1 - i] *= i / fade;
+  try {
+    const page = await browser.newPage();
+    const summary = [];
+    for (const [cue, spec] of Object.entries(TABLE_CUE_SOURCES)){
+      const original = await readFile(path.join(sourceDir, spec.source));
+      const decoded = await page.evaluate(async (b64) => {
+        const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        const buffer = await new OfflineAudioContext(1, 44100, 44100).decodeAudioData(bytes.buffer);
+        const mono = new Float32Array(buffer.length);
+        for (let c = 0; c < buffer.numberOfChannels; c++) buffer.getChannelData(c).forEach((v, i) => { mono[i] += v / buffer.numberOfChannels; });
+        return { rate: buffer.sampleRate, samples: Array.from(mono) };
+      }, original.toString('base64'));
+      let samples = decoded.samples.map(v => v * Math.pow(10, spec.gainDb / 20));
+      if (spec.trimEnd){
+        samples = samples.slice(0, Math.round(spec.trimEnd * decoded.rate));
+        const fade = Math.round(spec.fadeOut * decoded.rate);
+        for (let i = 0; i < fade; i++) samples[samples.length - 1 - i] *= i / fade;
+      }
+      const file = wav(samples, decoded.rate);
+      await writeFile(path.join(here, cue + '.wav'), file);
+      const peak = Math.max(...samples.map(Math.abs));
+      summary.push({ cue, source: spec.source, sourceSha256: createHash('sha256').update(original).digest('hex'), gainDb: spec.gainDb,
+        trimEnd: spec.trimEnd || null, durationSeconds: +(samples.length / decoded.rate).toFixed(3), peakDbfs: +(20 * Math.log10(peak)).toFixed(1),
+        bytes: file.length, sha256: createHash('sha256').update(file).digest('hex') });
     }
-    const file = wav(samples, decoded.rate);
-    await writeFile(path.join(here, cue + '.wav'), file);
-    const peak = Math.max(...samples.map(Math.abs));
-    summary.push({ cue, source: spec.source, sourceSha256: createHash('sha256').update(original).digest('hex'), gainDb: spec.gainDb,
-      trimEnd: spec.trimEnd || null, durationSeconds: +(samples.length / decoded.rate).toFixed(3), peakDbfs: +(20 * Math.log10(peak)).toFixed(1),
-      bytes: file.length, sha256: createHash('sha256').update(file).digest('hex') });
+    process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
+  } finally {
+    await browser.close();
   }
-  await browser.close();
-  process.stdout.write(JSON.stringify(summary, null, 2) + '\n');
 }

@@ -141,7 +141,8 @@ const maybeApplyTurnTimeout = ({ tableId, state, privateState, nowMs, isSinglePl
   let events = Array.isArray(applied.events) ? applied.events.slice() : [];
 
   let loops = 0;
-  while (loops < ADVANCE_LIMIT) {
+  // Advancing HAND_DONE would reset the pot before the fold winner is paid below.
+  while (nextPublic.phase !== "HAND_DONE" && loops < ADVANCE_LIMIT) {
     const prevPhase = nextPublic.phase;
     const advanced = advanceIfNeeded(nextPublic);
     nextPublic = advanced.state;

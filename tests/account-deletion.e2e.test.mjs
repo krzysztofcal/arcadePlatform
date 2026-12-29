@@ -1,6 +1,8 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 const USER='11111111-1111-4111-8111-111111111111', OTHER='22222222-2222-4222-8222-222222222222';
 const REQUEST='33333333-3333-4333-8333-333333333333', TABLE='44444444-4444-4444-8444-444444444444';
@@ -38,8 +40,9 @@ async function fixture(balance=75) {
         values(new.idempotency_key,new.id,new.payload_hash,new.tx_type,new.user_id,new.created_at); return new; end$$;
       create trigger test_registry after insert on chips_transactions for each row execute function test_registry();
       create function raise_insufficient_funds() returns boolean language plpgsql as $$begin raise exception 'insufficient'; end$$;
-      create table poker_tables(id uuid primary key,created_by uuid,status text,lifecycle_kind text,managed_profile_key text,last_activity_at timestamptz,updated_at timestamptz);
-      create table poker_seats(table_id uuid,user_id uuid,seat_no int,status text,is_bot boolean,stack bigint);
+      create table poker_tables(id uuid primary key,created_by uuid,status text,lifecycle_kind text,managed_profile_key text,last_activity_at timestamptz,updated_at timestamptz,
+        max_players int default 6,stakes jsonb,buy_in bigint default 100,created_at timestamptz,rotation_due_at timestamptz);
+      create table poker_seats(table_id uuid,user_id uuid,seat_no int,status text,is_bot boolean,stack bigint,bot_profile text,leave_after_hand boolean default false);
       create table poker_actions(id uuid default gen_random_uuid(),table_id uuid,version bigint,user_id uuid,action_type text,amount bigint,hand_id text,request_id text,phase_from text,phase_to text,meta jsonb);
       create table poker_requests(table_id uuid,user_id uuid,request_id text,kind text,result_json jsonb,created_at timestamptz default now(),unique(table_id,user_id,request_id,kind));
       create table poker_state(table_id uuid primary key,state jsonb,version bigint default 1,updated_at timestamptz default now());`);
@@ -74,7 +77,10 @@ async function fixture(balance=75) {
   return {begin};
 }
 
-const {createAccountDeletionRuntime}=await import('../ws-server/poker/runtime/account-deletion.mjs');
+const {
+ createAccountDeletionRuntime,cleanupDeletionPoker,projectDeletionPokerState,repairCompletedDeletionPoker,
+ createDeletionPokerCoordinator,assertDeletionPokerAbsent,pokerPrivacyStateSha256,parsePokerRepairManifest
+}=await import('../ws-server/poker/runtime/account-deletion.mjs');
 const {requestDeletion,advanceDeletion,deleteAuthUser}=await import('../shared/account-deletion.mjs');
 const {executePokerLeave,finalizeDeferredLeavesAfterSettlement}=await import('../shared/poker-domain/leave.mjs');
 const {materializeShowdownAndPayout}=await import('../netlify/functions/_shared/poker-materialize-showdown.mjs');
@@ -256,7 +262,7 @@ test('Leave that ends a hand rolls back SETTLED, cashout, seats and request when
   assert.equal((await db.query("select balance::int n from chips_accounts where user_id=$1",[USER])).rows[0].n,75+94);
 });
 
-test('local request → all-in showdown/side-pot → real cashout+BURN → indexed cleanup → official Auth delete, restart/retry',async()=>{
+test('local request → all-in showdown/side-pot → real cashout+BURN → indexed cleanup → official Auth delete, restart/retry',async t=>{
   const {begin}=await fixture(75);
   await db.exec('delete from account_deletion_requests');
   await db.query('insert into poker_tables(id,status) values($1,\'OPEN\')',[TABLE]);
@@ -273,23 +279,55 @@ test('local request → all-in showdown/side-pot → real cashout+BURN → index
   const namespace=process.env.XP_KEY_NS,keys=createXpLedgerKeys({namespace}),store=__createMemoryStoreForTests();
   const epochKey=namespace+':lifecycle:epoch';await store.set(epochKey,'fixture-epoch');
   for(const id of [USER,OTHER])await guardedUserMutation({store,userId:id,key:keys.profile(id),value:'private fixture',operation:'set',beginSql:begin});
-  const env={ACCOUNT_DELETION_ENABLED:'1',SUPABASE_URL:'https://local-fixture.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fixture-only',
+  // Production identifiers are fixtures. Both HTTP adapters are injected below.
+  const credentials = await mkdtemp(join(tmpdir(), 'auth0-worker-'));
+  t.after(() => rm(credentials, {recursive:true, force:true}));
+  await writeFile(join(credentials,'arcade-auth0-deletion'), 'x'.repeat(32)+'\n'+'y'.repeat(64)+'\n', {mode:0o400});
+  const domain='dev-v3trcqzgd3b2xceh.eu.auth0.com', issuer='https://'+domain+'/';
+  const env={ACCOUNT_DELETION_ENABLED:'1',SUPABASE_URL:'https://otbqfijerkieoxwpxjnm.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fixture-only',
+    SUPABASE_DB_URL:'postgresql://role.otbqfijerkieoxwpxjnm@aws-0-eu-west-3.pooler.supabase.com/postgres',
+    AUTH_FACEBOOK_AUTH0_ISSUER:issuer,AUTH_FACEBOOK_AUTH0_STAGE_RETIRED:domain,
+    CREDENTIALS_DIRECTORY:credentials,
     UPSTASH_REDIS_REST_URL:'https://local-redis.invalid',ACCOUNT_DELETION_AVATAR_TRACKING_MARKER:'fixture'};
   await db.query('update account_deletion_release set redis_cutover=$1',[{namespace,epoch:'fixture-epoch',endpoint_hash:createHash('sha256').update(env.UPSTASH_REDIS_REST_URL).digest('hex'),writers_drained:true,legacy_xp_reset_verified:true,manifest_hash:'f'.repeat(64)}]);
   await db.exec("insert into private.avatar_tracking_cutover(marker,cutover_at,legacy_inventory_verified,upload_bucket,public_bucket) values('fixture',now()-interval '1 day',true,'profile-avatar-uploads','profile-avatars')");
   const request=await begin(tx=>requestDeletion(tx,USER));
-  let leaveCalls=0,authCalls=0,disconnected=0,authPresent=true;
+  const identity={provider:'custom:auth0-facebook',id:'facebook|12345',user_id:USER};
+  await db.exec('create table auth.identities(user_id uuid references auth.users(id) on delete cascade,provider text,provider_id text,identity_data jsonb)');
+  await db.query('insert into auth.identities values ($1,$2,$3,$4)',[USER,identity.provider,identity.id,{iss:issuer,sub:identity.id}]);
+  let leaveCalls=0,authCalls=0,disconnected=0,authPresent=true,auth0Calls=0;
+  let prematureAbsence=true;
+  const auth0Fetch=async(url,options)=>{
+    assert.equal(options.redirect,'error');
+    if(url===issuer+'oauth/token'){
+      assert.deepEqual(JSON.parse(options.body),{client_id:'x'.repeat(32),client_secret:'y'.repeat(64),
+        grant_type:'client_credentials',audience:issuer+'api/v2/',scope:'delete:users'});
+      return Response.json({token_type:'Bearer',access_token:'fixture-access'});
+    }
+    assert.equal(url,issuer+'api/v2/users/facebook%7C12345');
+    assert.equal(options.method,'DELETE');
+    assert.deepEqual(options.headers,{Authorization:'Bearer fixture-access'});
+    assert.equal(authCalls,0);
+    auth0Calls++;
+    if(auth0Calls===1)throw new Error('lost Auth0 response');
+    return new Response(null,{status:204});
+  };
   const fetchImpl=async(url,options={})=>{
     assert.ok(url.endsWith('/admin/users/'+USER));
     assert.equal(await store.get(keys.profile(USER)),null,'Auth must follow proven cleanup');
     assert.equal((await db.query("select balance::int n from chips_accounts where account_type='USER' and coalesce(user_id,retired_user_id)=$1",[USER])).rows[0].n,0);
     if(options.method==='DELETE'){
+      assert.equal(auth0Calls,2);
       authCalls++;await db.query('delete from auth.users where id=$1',[USER]);authPresent=false;
       throw new Error('lost successful provider response');
     }
-    return authPresent?new Response(JSON.stringify({id:USER}),{status:200}):new Response('',{status:404});
+    if(prematureAbsence){
+      prematureAbsence=false;
+      return new Response('',{status:404});
+    }
+    return authPresent?new Response(JSON.stringify({id:USER,identities:[identity]}),{status:200}):new Response('',{status:404});
   };
-  const dependencies={beginSql:begin,env,klog:()=>{},redisIsMemory:false,
+  const dependencies={beginSql:begin,env,auth0Fetch,klog:()=>{},redisIsMemory:false,
     coordinatePokerPrivacy:async(context,tableId,run)=>run(),
     blockIdentity:id=>blockRedisIdentity(id,store),disconnectUser:async()=>{disconnected++;},
     leaveFromTable:async({tableId,userId,requestId})=>{
@@ -330,6 +368,12 @@ test('local request → all-in showdown/side-pot → real cashout+BURN → index
     const outcome=await advance();
     const row=(await db.query('select * from account_deletion_requests')).rows[0];
     assert.notEqual(row.status,'ERROR',JSON.stringify(outcome));
+    if(row.phase==='auth' && !prematureAbsence && auth0Calls<=1){
+      assert.equal(row.status,'RETRY');
+      assert.equal(row.progress.authIntent,undefined);
+      assert.equal(authPresent,true);
+      runtime=createAccountDeletionRuntime(dependencies);
+    }
     if(row.status==='COMPLETED')break;
   }
   const row=(await db.query('select * from account_deletion_requests')).rows[0];
@@ -338,6 +382,8 @@ test('local request → all-in showdown/side-pot → real cashout+BURN → index
   const txs=(await db.query('select tx_type from chips_transactions order by created_at')).rows;
   assert.deepEqual(txs.map(t=>t.tx_type),['TABLE_CASH_OUT','TABLE_CASH_OUT','BURN']);
   assert.equal((await db.query("select amount::int n from chips_entries e join chips_transactions t on t.id=e.transaction_id where t.tx_type='BURN' and amount<0")).rows[0].n,-275);
+  assert.equal(auth0Calls,2);
+  assert.doesNotMatch(JSON.stringify(row.progress),/facebook\||fixture-access|fixture-m2m/);
   assert.equal(authCalls,1);assert.equal(leaveCalls,1);
   assert.equal(await store.get(keys.profile(USER)),null);assert.equal(await store.get(keys.profile(OTHER)),'private fixture');
   assert.equal((await db.query('select count(*)::int n from auth.users where id=$1',[OTHER])).rows[0].n,1);
@@ -397,8 +443,7 @@ test('closed inactive zero-stack history is not a Poker obligation; uncertain/li
   assert.equal((await db.query('select count(*)::int n from poker_seats where user_id=$1',[USER])).rows[0].n,1,'wallet retirement does not remove historical seats');
 });
 
-const {cleanupDeletionPoker,projectDeletionPokerState,repairCompletedDeletionPoker,createDeletionPokerCoordinator,assertDeletionPokerAbsent,pokerPrivacyStateSha256,parsePokerRepairManifest}=await import('../ws-server/poker/runtime/account-deletion.mjs');
-async function privacyFixture(open=false) {
+async function privacyFixture(open=false, beforeRetirement=null) {
  const {begin}=await fixture(75);
  await db.query("insert into poker_tables(id,status,created_by,lifecycle_kind,is_single_player) values($1,$2,$3,'STANDARD',false) on conflict(id) do update set status=excluded.status,created_by=excluded.created_by,lifecycle_kind='STANDARD',is_single_player=false",[TABLE,open?'OPEN':'CLOSED',USER]);
  const state={phase:open?'FLOP':'HAND_DONE',handId:open?'peer-hand':'',seats:[{userId:USER,seatNo:1},{userId:OTHER,seatNo:2}],
@@ -407,6 +452,7 @@ async function privacyFixture(open=false) {
  await db.query("insert into chips_accounts(account_type,system_key,balance) values('ESCROW',$1,$2)",['POKER_TABLE:'+TABLE,open?100:0]);
  await db.query("insert into poker_seats values($1,$2,1,'INACTIVE',false,0)",[TABLE,USER]);
  await db.query('insert into poker_state(table_id,state) values($1,$2)',[TABLE,state]);
+ if(beforeRetirement) await beforeRetirement(begin);
  const runtime=createAccountDeletionRuntime({beginSql:begin,klog:()=>{}});
  const context={userId:USER,requestId:REQUEST,generation:1,assertLease:tx=>assertLease(tx)};
  const assertLease=async tx=>{const {assertDeletionLease}=await import('../shared/account-deletion.mjs');return assertDeletionLease(tx,{requestId:REQUEST,generation:1,phase:'burn'});};
@@ -433,6 +479,235 @@ test('owner privacy CLOSED/retry preserves other player projections and immutabl
  await f.begin(tx=>assertDeletionPokerAbsent(tx,USER));
  await db.query('update poker_state set state=$1',[{...row.state,unknownOwner:USER}]);
  await assert.rejects(f.begin(tx=>assertDeletionPokerAbsent(tx,USER)),/privacy_unconfirmed/);
+});
+
+// Independent inventory of identifier paths in the fixtures. Walk keys as
+// well as values before projection so a newly discarded field fails here too.
+function assertKnownPokerReferences(state) {
+ const uuid=/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i;
+ const allowed=new Set([
+  'tableId','roomId','handId','handSeed','turnUserId','seats[].userId','handSeats[].userId','stacks.*',
+  'handStartStacksByUserId.*','contributionsByUserId.*','actedThisRoundByUserId.*','betThisRoundByUserId.*',
+  'lastBettingRoundActionByUserId.*','toCallByUserId.*','foldedByUserId.*','allInByUserId.*','leftTableByUserId.*',
+  'missedTurnsByUserId.*','sitOutByUserId.*','pendingAutoSitOutByUserId.*','waitingForNextHandByUserId.*',
+  'pendingDetachByUserId.*','inactivityEjectionByUserId.*','inactivityEjectionByUserId.*.handId',
+  'showdown.handId','showdown.winners[]','showdown.handsByUserId.*','showdown.potsAwarded[].winners[]',
+  'showdown.potsAwarded[].eligibleUserIds[]','showdown.potsAwarded[].returnUserId',
+  'handSettlement.handId','handSettlement.payouts.*'
+ ]);
+ const visit=(value,path)=>{
+  if(Array.isArray(value)) return value.forEach(item=>visit(item,path+'[]'));
+  if(value && typeof value==='object'){
+   for(const [key,item] of Object.entries(value)){
+    const playerKey=uuid.test(key);
+    const child=(path?path+'.':'')+(playerKey?'*':key);
+    if(playerKey) assert.ok(allowed.has(child),child);
+    visit(item,child);
+   }
+  }else if(typeof value==='string' && uuid.test(value)){
+   assert.ok(!path.endsWith('.*') && allowed.has(path),path);
+  }
+ };
+ visit(state,'');
+}
+
+const THIRD='abcdefab-abcd-4abc-8abc-abcdefabcdef';
+const closedTournament={status:'CLOSED',lifecycle_kind:'TOURNAMENT'};
+
+test('engine split main pot, side pot and uncalled return preserve each peer in seat order',async()=>{
+ const {applySeatsAndStacksToState}=await import('../shared/poker-domain/bots.mjs');
+ const {buildBootstrappedPokerState}=await import('../ws-server/poker/engine/poker-engine.mjs');
+ const {applyAction}=await import('../ws-server/poker/shared/poker-action-reducer.mjs');
+ const players=[USER,OTHER,THIRD], stacks={[USER]:50,[OTHER]:100,[THIRD]:140};
+ const init=applySeatsAndStacksToState({phase:'INIT'},{tableId:TABLE,
+  seatEntries:players.map((userId,i)=>({userId,seatNo:i+1})),stackEntries:Object.entries(stacks)});
+ const active=buildBootstrappedPokerState({tableId:TABLE,handVersion:12,dealerSeatNo:1,stakes:{sb:100,bb:200},
+  startingStacks:stacks,coreState:{seats:Object.fromEntries(players.map((id,i)=>[id,i+1])),
+   members:players.map((userId,i)=>({userId,seat:i+1}))}});
+ active.deck=['TH','JH','QH','KH','AH'];
+ active.holeCardsByUserId={[USER]:['2S','3S'],[OTHER]:['4S','5S'],[THIRD]:['6S','7S']};
+ const action=applyAction({pokerState:active,userId:USER,action:'CALL'});
+ assert.equal(action.ok,true);
+ const {deck,holeCardsByUserId,...settled}=action.state;
+ assert.equal(settled.phase,'SETTLED');
+ assert.deepEqual(settled.handSettlement.payouts,stacks);
+ const pots=[
+  {amount:150,winners:players,eligibleUserIds:players},
+  {amount:100,winners:[OTHER,THIRD],eligibleUserIds:[OTHER,THIRD]},
+  {amount:40,winners:[THIRD],eligibleUserIds:[THIRD],returnUserId:THIRD}
+ ];
+ assert.deepEqual(settled.showdown.potsAwarded,pots);
+ const closed={...settled,phase:'HAND_DONE',handId:'',stacks:{},contributionsByUserId:{}};
+ const {deck:privateDeck,holeCardsByUserId:privateCards,...storedActive}=active;
+ for(const state of [init,storedActive,settled,closed]) assertKnownPokerReferences(state);
+ for(const state of [init,storedActive,settled]) assert.throws(()=>projectDeletionPokerState(state,USER));
+ for(const owner of players){
+  const peers=players.filter(id=>id!==owner);
+  const next=projectDeletionPokerState(closed,owner,closedTournament);
+  assert.equal(JSON.stringify(next).includes(owner),false);
+  assert.deepEqual(next.handSettlement,{...settled.handSettlement,payouts:Object.fromEntries(peers.map(id=>[id,stacks[id]]))});
+  assert.deepEqual(next.showdown,{...settled.showdown,winners:peers,
+   handsByUserId:Object.fromEntries(peers.map(id=>[id,settled.showdown.handsByUserId[id]])),
+   potsAwarded:pots.map(({amount,winners,returnUserId})=>{
+    const remaining=winners.filter(id=>id!==owner);
+    return {amount,winners:remaining,eligibleUserIds:remaining,...(returnUserId && returnUserId!==owner?{returnUserId}:{})};
+   })});
+ }
+});
+
+test('legacy CLOSED projection validates entire removed values and case-insensitive UUID payouts',()=>{
+ const upper=THIRD.toUpperCase();
+ const bot={userId:OTHER,seatNo:2,status:'INACTIVE',isBot:true,botProfile:'TIGHT'};
+ const state={phase:'HAND_DONE',tableId:TABLE,handId:'',stacks:{},seats:[{userId:upper,seatNo:1,status:'ACTIVE'},bot],
+  handSeats:[{userId:THIRD,seatNo:1}],missedTurnsByUserId:{[THIRD]:2},pendingDetachByUserId:{[upper]:false},
+  lastBettingRoundActionByUserId:{[OTHER]:'call',[THIRD]:'all_in'},
+  inactivityEjectionByUserId:{[THIRD]:{handId:'ws_hand_'+TABLE+'_12_2',isSinglePlayer:false}},
+  showdown:{winners:[OTHER,upper],potsAwarded:[{amount:10,winners:[OTHER,upper],eligibleUserIds:[OTHER,upper]}]},
+  handSettlement:{handId:'last',payouts:{[upper]:5,[OTHER]:5}}};
+ assertKnownPokerReferences(state);
+ const before=structuredClone(state);
+ const next=projectDeletionPokerState(state,THIRD,closedTournament);
+ assert.deepEqual(state,before);
+ assert.equal(JSON.stringify(next).toLowerCase().includes(THIRD),false);
+ assert.deepEqual(next.handSettlement.payouts,{[OTHER]:5});
+ assert.deepEqual(next.seats,[bot]);
+ assert.deepEqual(next.lastBettingRoundActionByUserId,{[OTHER]:'call'});
+ for(const payouts of [[],null,{[THIRD]:5,[upper]:5},{[THIRD]:-1},{[OTHER]:1.5},
+  {[OTHER]:Number.MAX_SAFE_INTEGER+1},{[THIRD]:'5'},{[THIRD]:{amount:5,peer:USER}}]){
+  assert.throws(()=>projectDeletionPokerState({...state,handSettlement:{payouts}},THIRD,closedTournament),
+   {code:'poker_privacy_unknown_field'});
+ }
+ for(const fields of [{pendingDetachByUserId:{[upper]:true}}, {stacks:{[upper]:0}}, {turnUserId:upper},
+  {phase:'RIVER',handId:'live',handSeats:[{userId:upper,seatNo:1}]},
+  {phase:'RIVER',handId:'live',handSeats:[bot],contributionsByUserId:{[upper]:1}}]){
+  assert.throws(()=>projectDeletionPokerState({phase:'INIT',stacks:{},...fields},THIRD));
+ }
+});
+
+test('unknown UUID paths including nested seat and map values fail before projection',()=>{
+ const closed={phase:'HAND_DONE',handId:'',seats:[{userId:USER,seatNo:1}],stacks:{}};
+ const fields=[
+  {newField:THIRD},{newList:[THIRD]},{newMap:{[THIRD]:true}},{lastAggressorUserId:OTHER},
+  {lastActionRequestIdByUserId:{[OTHER]:'earlier'}},
+  {seats:[{userId:USER,seatNo:1,extra:[THIRD]}]},{handSeats:[{userId:USER,seatNo:1,status:THIRD}]},
+  {seats:[{userId:USER,seatNo:1,unknown:false}]},{handSeats:[{userId:USER,seatNo:1,unknown:{peer:OTHER}}]},
+  {missedTurnsByUserId:{[USER]:{peer:THIRD}}},{foldedByUserId:{[USER]:[THIRD]}},
+  {lastBettingRoundActionByUserId:{[USER]:THIRD}},
+  {inactivityEjectionByUserId:{[USER]:{handId:THIRD,isSinglePlayer:false}}},
+  {inactivityEjectionByUserId:{[USER]:{handId:'last',isSinglePlayer:false,peer:THIRD}}},
+  {showdown:{winners:[OTHER],potsAwarded:[{amount:10,winners:[OTHER],eligibleUserIds:[USER,OTHER],peer:THIRD}]}},
+  {handSettlement:{payouts:{[USER]:1,[OTHER]:{peer:THIRD}}}}
+ ];
+ for(const extra of fields){
+  const state={...closed,...extra};
+  assert.throws(()=>projectDeletionPokerState(state,USER,closedTournament),{code:'poker_privacy_unknown_field'});
+ }
+ assert.throws(()=>assertKnownPokerReferences({...closed,newList:[THIRD]}),/newList/);
+});
+
+test('tournament blind all-in → closed table → deletion clears only the departed player and preserves the audit on retry',async t=>{
+ const {buildBootstrappedPokerState}=await import('../ws-server/poker/engine/poker-engine.mjs');
+ const {runOutBlinds}=await import('../ws-server/poker/shared/poker-action-reducer.mjs');
+ const {maybeWriteSettlementAudit}=await import('../ws-server/poker/persistence/persisted-state-writer.mjs');
+ const {markTournamentTableClosed}=await import('../netlify/functions/_shared/poker-tournaments.mjs');
+ const tournament='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ const hand=buildBootstrappedPokerState({
+  tableId:TABLE,handVersion:398,dealerSeatNo:1,stakes:{sb:300,bb:600},startingStacks:{[USER]:150,[OTHER]:8850},
+  coreState:{seats:{[USER]:1,[OTHER]:2},members:[{userId:USER,seat:1},{userId:OTHER,seat:2}]}
+ });
+ hand.deck=['2H','3C','7D','8S','9C'];
+ hand.holeCardsByUserId={[USER]:['4H','5S'],[OTHER]:['AC','AD']};
+ const {deck,holeCardsByUserId,...settled}=runOutBlinds(hand,'2026-12-19T17:50:16Z');
+ assert.deepEqual(settled.showdown.winners,[OTHER]);
+ assert.ok(settled.showdown.handsByUserId[USER]);
+ assert.ok(settled.showdown.potsAwarded[0].eligibleUserIds.includes(USER));
+ const f=await privacyFixture(false,async begin=>{
+  await db.exec(`create unique index if not exists deletion_test_settlement on poker_actions(table_id,hand_id)
+    where hand_id is not null and btrim(hand_id)<>'' and action_type='HAND_SETTLED'`);
+  t.after(()=>db.query("delete from poker_actions where table_id=$1 and hand_id=$2 and version=399",[TABLE,hand.handId]));
+  await db.exec("create table public.poker_tournaments(id uuid primary key,table_id uuid,state text,table_closed_at timestamptz)");
+  try{
+   await db.query("insert into poker_tournaments values($1,$2,'FINISHED',null)",[tournament,TABLE]);
+   await db.query("update poker_tables set status='OPEN',lifecycle_kind='TOURNAMENT' where id=$1",[TABLE]);
+   await db.query("update poker_state set state=$1,version=399 where table_id=$2",[settled,TABLE]);
+   await db.query("update poker_seats set status='ACTIVE',stack=150 where table_id=$1",[TABLE]);
+   const audit=await begin(tx=>maybeWriteSettlementAudit({tx,tableId:TABLE,stateVersion:399,state:settled}));
+   assert.deepEqual(audit,{ok:true});
+   await begin(tx=>markTournamentTableClosed(tx,{tournamentId:tournament}));
+  }finally{await db.exec('drop table public.poker_tournaments');}
+ });
+ const before=await f.finances();
+ const readAudit=async()=> (await db.query("select meta from poker_actions where table_id=$1 and version=399 and action_type='HAND_SETTLED'",[TABLE])).rows;
+ const originalAudit=await readAudit();
+ assert.equal(originalAudit.length,1);
+ assert.equal(originalAudit[0].meta.integrity.status,'OK');
+ assert.equal(originalAudit[0].meta.integrity.payoutTotal,750);
+ const snapshot=async()=> (await db.query('select state,version from poker_state where table_id=$1',[TABLE])).rows[0];
+ const closed=await snapshot();
+ assert.equal(closed.state.phase,'HAND_DONE');
+ assertKnownPokerReferences(closed.state);
+ assert.equal((await cleanupDeletionPoker({...f,beginSql:f.begin})).done,true);
+ const after=await snapshot();
+ assert.equal(Number(after.version),401);
+ assert.ok(!JSON.stringify(after.state).includes(USER));
+ assert.deepEqual(after.state.showdown.handsByUserId,{[OTHER]:settled.showdown.handsByUserId[OTHER]});
+ assert.deepEqual(after.state.showdown.potsAwarded,settled.showdown.potsAwarded.map(p=>({...p,eligibleUserIds:[OTHER]})));
+ assert.deepEqual(after.state.handSettlement,closed.state.handSettlement);
+ await f.begin(tx=>assertDeletionPokerAbsent(tx,USER));
+ assert.equal((await cleanupDeletionPoker({...f,beginSql:f.begin})).done,true);
+ assert.deepEqual(await snapshot(),after);
+ assert.equal(await f.finances(),before);
+ assert.deepEqual(await readAudit(),originalAudit);
+});
+
+test('terminal tournament projection covers tied winners and uncalled returns without changing amounts or peers',async()=>{
+ const f=await privacyFixture();
+ const showdown={winners:[OTHER,USER],potsAwarded:[
+  {amount:100,winners:[OTHER,USER],eligibleUserIds:[USER,OTHER]},
+  {amount:40,winners:[USER],eligibleUserIds:[USER],returnUserId:USER}
+ ]};
+ const handSettlement={handId:'last',payouts:{[USER]:90,[OTHER]:50}};
+ await db.query("update poker_tables set lifecycle_kind='TOURNAMENT' where id=$1",[TABLE]);
+ await db.query('update poker_state set state=$1 where table_id=$2',[{...f.state,showdown,handSettlement},TABLE]);
+ assert.equal((await cleanupDeletionPoker({...f,beginSql:f.begin})).done,true);
+ const [{state}]=(await db.query('select state from poker_state where table_id=$1',[TABLE])).rows;
+ assert.deepEqual(state.showdown,{winners:[OTHER],potsAwarded:[
+  {amount:100,winners:[OTHER],eligibleUserIds:[OTHER]}, {amount:40,winners:[],eligibleUserIds:[]}
+ ]});
+ assert.deepEqual(state.handSettlement.payouts,{[OTHER]:50});
+ const [{progress}]=(await db.query('select progress from account_deletion_requests where request_id=$1',[REQUEST])).rows;
+ assert.deepEqual(progress.pokerPrivacyFinancialReceipts[TABLE],handSettlement);
+});
+
+test('tournament privacy refuses unconfirmed closure, unknown references and malformed showdown lists',async()=>{
+ const f=await privacyFixture();
+ const before=await f.finances();
+ const showdown={winners:[OTHER],potsAwarded:[{amount:10,winners:[OTHER],eligibleUserIds:[USER,OTHER]}]};
+ const hand={category:2,name:'PAIR',ranks:[14,8,7,5],best5:[
+  {r:14,s:'C'},{r:14,s:'S'},{r:8,s:'C'},{r:7,s:'D'},{r:5,s:'H'}
+ ]};
+ const ownerHand=value=>({showdown:{...showdown,handsByUserId:{[USER]:value}}});
+ for(const [status,kind,fields] of [
+  ['OPEN','TOURNAMENT',{}], ['CLOSED','STANDARD',{}],
+  ['CLOSED','TOURNAMENT',{handId:'ongoing'}],
+  ['CLOSED','TOURNAMENT',{showdown:{...showdown,unknown:{id:USER}}}],
+  ['CLOSED','TOURNAMENT',{handSeats:[{userId:USER,seatNo:1,unknown:[THIRD]}]}],
+  ['CLOSED','TOURNAMENT',{handSettlement:{payouts:{[USER]:{peer:OTHER}}}}],
+  ['CLOSED','TOURNAMENT',{showdown:{...showdown,winners:[{userId:USER}]}}],
+  ['CLOSED','TOURNAMENT',ownerHand({...hand,name:'prefix-'+USER})],
+  ['CLOSED','TOURNAMENT',ownerHand(null)],
+  ['CLOSED','TOURNAMENT',ownerHand({...hand,unrecognized:OTHER})],
+  ['CLOSED','TOURNAMENT',ownerHand({...hand,best5:[{...hand.best5[0],peer:OTHER},...hand.best5.slice(1)]})],
+  ['CLOSED','TOURNAMENT',{showdown:{...showdown,winners:['prefix-'+USER]}}]
+ ]){
+  const state={...f.state,showdown,...fields};
+  await db.query('update poker_tables set status=$1,lifecycle_kind=$2 where id=$3',[status,kind,TABLE]);
+  await db.query('update poker_state set state=$1 where table_id=$2',[state,TABLE]);
+  await assert.rejects(cleanupDeletionPoker({...f,beginSql:f.begin}),/poker_privacy_unconfirmed/);
+  assert.deepEqual((await db.query('select state from poker_state where table_id=$1',[TABLE])).rows[0].state,state);
+ }
+ assert.equal((await db.query('select count(*)::int n from poker_seats where user_id=$1',[USER])).rows[0].n,1);
+ assert.equal(await f.finances(),before);
 });
 
 test('Single Player retired owner cleanup keeps CLOSED history, real constraint and finance on retry',async()=>{
@@ -470,19 +745,109 @@ test('privacy rejects current all-in, unknown owner field and changed CAS withou
   await db.query('update poker_state set state=$1',[state]);await assert.rejects(cleanupDeletionPoker({...f,beginSql:f.begin}));
   assert.equal((await db.query('select count(*)::int n from poker_seats where user_id=$1',[USER])).rows[0].n,1);
  }
- await db.query('update poker_state set state=$1',[f.state]);
- const conflict=fn=>f.begin(tx=>fn({...tx,unsafe:(sql,params)=>sql.startsWith('update public.poker_state set state=')?Promise.resolve([]):tx.unsafe(sql,params)}));
- await assert.rejects(cleanupDeletionPoker({...f,beginSql:conflict}),/privacy_conflict/);
- assert.equal(await f.finances(),before);
- assert.equal((await db.query('select state from poker_state')).rows[0].state.seats[0].userId,USER);
+ const original={...f.state,handSettlement:{payouts:{[USER]:10,[OTHER]:5}}};
+ await db.query('update poker_state set state=$1',[original]);
+ for(const fault of ['receipt','version','content','lease']){
+  const conflict=fn=>f.begin(tx=>fn({...tx,unsafe:async(sql,params)=>{
+   if(fault==='receipt' && sql.includes("set progress=jsonb_set(progress,'{pokerPrivacyFinancialReceipts}'")) return [];
+   if(sql.startsWith('update public.poker_state set state=')){
+    if(fault==='version') await tx.unsafe('update poker_state set version=version+1');
+    if(fault==='content') await tx.unsafe("update poker_state set state=state || '{\"changed\":true}'::jsonb");
+   }
+   return tx.unsafe(sql,params);
+  }}));
+  const coordinate=async(context,id,run)=>{
+   if(fault==='lease') await db.query('update account_deletion_requests set lease_generation=2 where request_id=$1',[REQUEST]);
+   return run();
+  };
+  await assert.rejects(cleanupDeletionPoker({...f,beginSql:conflict,coordinate}),
+   {code:fault==='lease'?'deletion_lease_lost':'poker_privacy_conflict'});
+  const [row]=(await db.query('select state,version::int from poker_state')).rows;
+  assert.deepEqual(row,{state:original,version:1});
+  assert.equal((await db.query('select progress from account_deletion_requests')).rows[0].progress.pokerPrivacyFinancialReceipts,undefined);
+  assert.equal((await db.query('select count(*)::int n from poker_seats where user_id=$1',[USER])).rows[0].n,1);
+  assert.equal(await f.finances(),before);
+ }
 });
 
 test('committed SQL with failed cache restore stays fenced; retry resyncs even after SQL owner discovery is empty',async()=>{
- const f=await privacyFixture();const blocked=new Set();let fail=true;
- const coordination=createDeletionPokerCoordinator({enqueue:async(t,run)=>run(),block:t=>blocked.add(t),unblock:t=>blocked.delete(t),restore:async()=>({ok:!fail})});
- await assert.rejects(cleanupDeletionPoker({...f,beginSql:f.begin,...coordination}),/resync_required/);assert(blocked.has(TABLE));
+ const {createPersistedStateWriter}=await import('../ws-server/poker/persistence/persisted-state-writer.mjs');
+ const {createPersistedBootstrapRepository}=await import('../ws-server/poker/bootstrap/persisted-bootstrap-repository.mjs');
+ const {adaptPersistedBootstrap}=await import('../ws-server/poker/bootstrap/persisted-bootstrap-adapter.mjs');
+ const {createTableManager}=await import('../ws-server/poker/table/table-manager.mjs');
+ const f=await privacyFixture(true), manager=createTableManager();
+ const deps={beginSql:f.begin,env:{SUPABASE_DB_URL:'postgres://fixture.invalid/db',ACCOUNT_DELETION_ENABLED:'1'}};
+ const load=async runtime=>{
+  const snapshot=await createPersistedBootstrapRepository(deps).load(TABLE);
+  const result=adaptPersistedBootstrap({tableId:TABLE,...snapshot});
+  return result.ok?runtime.restoreTableFromPersisted(TABLE,result.table):result;
+ };
+ let fail=true;
+ const coordination=createDeletionPokerCoordinator({enqueue:async(t,run)=>run(),
+  block:t=>manager.blockTableMutations(t),unblock:t=>manager.unblockTableMutations(t),
+  restore:async()=>fail?{ok:false}:load(manager)});
+ await assert.rejects(cleanupDeletionPoker({...f,...deps,...coordination}),{code:'poker_privacy_resync_required'});
+ assert(manager.isTableMutationBlocked(TABLE));
  await f.begin(tx=>assertDeletionPokerAbsent(tx,USER));
- fail=false;assert.equal((await cleanupDeletionPoker({...f,beginSql:f.begin,...coordination})).done,true);assert.equal(blocked.size,0);
+ await assert.rejects(coordination.coordinate({userId:OTHER,requestId:THIRD},TABLE,async()=>assert.fail()),{code:'resource_busy'});
+ const stale=await createPersistedStateWriter(deps).writeMutation({tableId:TABLE,expectedVersion:1,nextState:f.state});
+ assert.deepEqual(stale,{ok:false,reason:'conflict',currentVersion:2});
+ const restarted=createTableManager();
+ assert.equal((await load(restarted)).ok,true);
+ assert.equal(restarted.persistedStateVersion(TABLE),2);
+ assert(!JSON.stringify(restarted.persistedPokerState(TABLE)).includes(USER));
+ assert.deepEqual(restarted.persistedPokerState(TABLE).stacks,{[OTHER]:90});
+ fail=false;assert.equal((await cleanupDeletionPoker({...f,...deps,...coordination})).done,true);
+ assert.equal(manager.isTableMutationBlocked(TABLE),false);
+ assert.deepEqual(manager.persistedPokerState(TABLE),restarted.persistedPokerState(TABLE));
+});
+
+test('simultaneous deletions on one table serialize and preserve the original receipt at each version',async()=>{
+ const {assertDeletionLease}=await import('../shared/account-deletion.mjs');
+ const {createTableCommandQueue}=await import('../ws-server/poker/runtime/table-command-queue.mjs');
+ const f=await privacyFixture();
+ const peer=phase=>({userId:OTHER,requestId:THIRD,generation:1,
+  assertLease:tx=>assertDeletionLease(tx,{requestId:THIRD,generation:1,phase})});
+ await db.query(`insert into account_deletion_requests(request_id,old_user_id,status,phase,accepted_at,lease_until,lease_generation,progress)
+  values($1,$2,'PROCESSING','burn',now(),now()+interval '120 seconds',1,'{"poker":{"done":true}}')`,[THIRD,OTHER]);
+ await db.query("insert into poker_seats values($1,$2,2,'INACTIVE',false,0)",[TABLE,OTHER]);
+ await createAccountDeletionRuntime({beginSql:f.begin,klog:()=>{}}).steps.burn(peer('burn'));
+ await db.query("update account_deletion_requests set phase='cleanup' where request_id=$1",[THIRD]);
+ const handSettlement={handId:'last',payouts:{[USER]:60,[OTHER]:40,[THIRD]:20}};
+ await db.query('update poker_state set state=$1',[{...f.state,handSettlement}]);
+ const before=await f.finances(), queue=createTableCommandQueue();
+ let release;
+ const bothQueued=new Promise(resolve=>{release=resolve;});
+ const restored=[];
+ const coordination=createDeletionPokerCoordinator({enqueue:(tableId,run)=>{
+  const pending=queue.enqueue({tableId,run:async()=>{await bothQueued;return run();}});
+  if(queue.pendingTotal()===2) release();
+  return pending;
+ },block:()=>{},unblock:()=>{},restore:async()=>{
+  restored.push((await db.query('select version::int,state from poker_state')).rows[0]);
+  return {ok:true};
+ }});
+ const clean=context=>cleanupDeletionPoker({context,beginSql:f.begin,...coordination});
+ assert.deepEqual(await Promise.all([clean(f.context),clean(peer('cleanup'))]),[{done:true},{done:true}]);
+ assert.deepEqual(restored.map(row=>row.version),[2,3]);
+ const [first,second]=restored;
+ const remaining=Object.hasOwn(first.state.handSettlement.payouts,USER)?USER:OTHER;
+ const receipts=(await db.query('select old_user_id,progress from account_deletion_requests')).rows;
+ for(const row of receipts) assert.deepEqual(row.progress.pokerPrivacyFinancialReceipts[TABLE],
+  row.old_user_id===remaining?first.state.handSettlement:handSettlement);
+ assert.deepEqual(second.state.handSettlement.payouts,{[THIRD]:20});
+ for(const id of [USER,OTHER]) await f.begin(tx=>assertDeletionPokerAbsent(tx,id));
+ assert.equal(await f.finances(),before);
+});
+
+test('financial mismatch survives failed cache restore while the table remains blocked',async()=>{
+ const blocked=new Set();
+ const coordinator=createDeletionPokerCoordinator({enqueue:async(t,run)=>run(),block:t=>blocked.add(t),
+  unblock:t=>blocked.delete(t),restore:async()=>({ok:false})});
+ const failure=Object.assign(new Error('financial_mismatch'),{code:'financial_mismatch'});
+ await assert.rejects(coordinator.coordinate({userId:USER,requestId:REQUEST},TABLE,async()=>{throw failure;}),
+  {code:'financial_mismatch'});
+ assert(blocked.has(TABLE));
 });
 
 test('completed repair is exact two-table, idempotent and never invents lease/BURN/Auth effects',async()=>{

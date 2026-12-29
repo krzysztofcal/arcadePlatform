@@ -2728,6 +2728,9 @@ test("accepted action that settles a hand schedules delayed rollover", async () 
   let snapshot = fixtureManager.tableSnapshot(tableId, actorUserId);
   assert.equal(fixtureManager.applyAction({ tableId, handId: snapshot.hand.handId, userId: actorUserId, requestId: "fixture-pre-call", action: "CALL", amount: 0 }).accepted, true);
   snapshot = fixtureManager.tableSnapshot(tableId, otherUserId);
+  assert.equal(snapshot.hand.status, "PREFLOP");
+  assert.equal(fixtureManager.applyAction({ tableId, handId: snapshot.hand.handId, userId: otherUserId, requestId: "fixture-bb-check", action: "CHECK", amount: 0 }).accepted, true);
+  assert.equal(fixtureManager.tableSnapshot(tableId, otherUserId).hand.status, "FLOP");
   assert.equal(fixtureManager.applyAction({ tableId, handId: snapshot.hand.handId, userId: otherUserId, requestId: "fixture-flop-check-1", action: "CHECK", amount: 0 }).accepted, true);
   assert.equal(fixtureManager.applyAction({ tableId, handId: snapshot.hand.handId, userId: actorUserId, requestId: "fixture-flop-check-2", action: "CHECK", amount: 0 }).accepted, true);
   snapshot = fixtureManager.tableSnapshot(tableId, otherUserId);
@@ -6230,6 +6233,8 @@ test("settlement reaction pipeline evaluates detached context with authoritative
   let snapshot = fixtureManager.tableSnapshot(tableId, actorUserId);
   assert.equal(fixtureManager.applyAction({ tableId, handId: snapshot.hand.handId, userId: actorUserId, requestId: "fixture-pre-call", action: "CALL", amount: 0 }).accepted, true);
   snapshot = fixtureManager.tableSnapshot(tableId, botUserId);
+  assert.equal(fixtureManager.applyAction({ tableId, handId: snapshot.hand.handId, userId: botUserId, requestId: "fixture-bb-check", action: "CHECK", amount: 0 }).accepted, true);
+  assert.equal(fixtureManager.tableSnapshot(tableId, botUserId).hand.status, "FLOP");
   assert.equal(fixtureManager.applyAction({ tableId, handId: snapshot.hand.handId, userId: botUserId, requestId: "fixture-flop-check-1", action: "CHECK", amount: 0 }).accepted, true);
   assert.equal(fixtureManager.applyAction({ tableId, handId: snapshot.hand.handId, userId: actorUserId, requestId: "fixture-flop-check-2", action: "CHECK", amount: 0 }).accepted, true);
   snapshot = fixtureManager.tableSnapshot(tableId, botUserId);
@@ -8270,7 +8275,8 @@ test("optimistic conflict restore to settled state still schedules delayed rollo
     const deadline = Date.now() + 3000;
     for (;;) {
       const row = (await readPersistedFile(filePath)).tables[tableId].stateRow;
-      if (row.version > nextVersion) break;
+      // A later version alone can still be the settled hand (e.g. the reveal write); wait for the next hand.
+      if (row.version > nextVersion && row.state?.handId && row.state.handId !== handId) break;
       if (Date.now() >= deadline) {
         assert.fail(`Rollover stalled at phase=${row.state.phase}, version=${row.version}, hand=${row.state.handId}`);
       }

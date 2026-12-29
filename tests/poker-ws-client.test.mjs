@@ -48,6 +48,7 @@ function loadClientHarness(options = {}){
 
   const context = {
     window: {
+      ...options.browser,
       KLog: { log: (kind, data) => logs.push({ kind, data }) },
       WebSocket: FakeWebSocket,
       BUILD_INFO: buildInfo,
@@ -184,6 +185,13 @@ test('poker ws client gameplay commands including rebuy resolve and reject by co
   ws.message({ type: 'commandResult', requestId: 'leave_req_1', payload: { requestId: 'leave_req_1', status: 'accepted', reason: null } });
   const leaveResult = await leavePromise;
   assert.equal(leaveResult.ok, true);
+
+  const committed = h.client.sendLeave({ tableId: 'table_test_1' }, 'leave_req_2');
+  ws.message({ type: 'commandResult', requestId: 'leave_req_2', payload: { status: 'rejected', reason: 'restore_error', leaveCommitted: true } });
+  assert.equal((await committed).ok, true);
+  const refused = h.client.sendLeave({ tableId: 'table_test_1' }, 'leave_req_3');
+  ws.message({ type: 'commandResult', requestId: 'leave_req_3', payload: { status: 'rejected', reason: 'state_invalid' } });
+  await assert.rejects(refused, /state_invalid/);
 
   const rebuyPromise = h.client.sendRebuy({ tableId: 'table_test_1', amount: 100 }, 'rebuy_req_1');
   assert.equal(h.sentFrames.at(-1).type, 'rebuy');
@@ -417,7 +425,7 @@ test('poker ws client treats rebuy timeout and request_pending as resumable', as
   }
 });
 
-test('poker ws client retries the same rebuy request id once after reconnect', async () => {
+test('poker ws client returns a lost rebuy to the controller and only resubscribes after reconnect', async () => {
   const h = loadClientHarness({
     clientOptions: { reconnectBaseMs: 5, reconnectMaxMs: 5 }
   });
@@ -428,7 +436,7 @@ test('poker ws client retries the same rebuy request id once after reconnect', a
   await Promise.resolve();
   ws1.message({ type: 'authOk', payload: { roomId: 'table_test_1' } });
 
-  const rebuyPromise = h.client.sendRebuy({ tableId: 'table_test_1', amount: 100 }, 'rebuy_reconnect_1');
+  const result = assert.rejects(h.client.sendRebuy({ tableId: 'table_test_1', amount: 100 }, 'rebuy_reconnect_1'), /ws_closed/);
   ws1.close(1006, 'abnormal_close');
   await new Promise((resolve) => setTimeout(resolve, 12));
   const ws2 = h.FakeWebSocket.instances[1];
@@ -438,10 +446,10 @@ test('poker ws client retries the same rebuy request id once after reconnect', a
   ws2.message({ type: 'authOk', payload: { roomId: 'table_test_1' } });
 
   const rebuyFrames = h.sentFrames.filter((frame) => frame.type === 'rebuy');
-  assert.equal(rebuyFrames.length, 2);
-  assert.deepEqual(rebuyFrames.map((frame) => frame.requestId), ['rebuy_reconnect_1', 'rebuy_reconnect_1']);
-  ws2.message({ type: 'commandResult', requestId: 'rebuy_reconnect_1', payload: { requestId: 'rebuy_reconnect_1', status: 'accepted' } });
-  assert.equal((await rebuyPromise).requestId, 'rebuy_reconnect_1');
+  await result;
+  assert.deepEqual(rebuyFrames.map((frame) => frame.requestId), ['rebuy_reconnect_1']);
+  assert.equal(h.sentFrames.at(-1).type, 'table_state_sub');
+  h.client.destroy();
 });
 
 test('poker ws client rejects an in-memory rebuy when reconnect is not possible', async () => {
@@ -593,6 +601,164 @@ test('poker ws client heartbeat ping does not create pending command timeouts', 
   assert.equal(pingFrames.length, 2);
   assert.equal(timeoutCalls.includes(12000), false);
   assert.equal(h.protocolErrors.length, 0);
+});
+
+function retryHarness(options = {}){
+  const browser = Object.assign(new EventTarget(), { navigator: { onLine: true }, document: new EventTarget() });
+  const timers = new Map();
+  const h = loadClientHarness({
+    browser: { navigator: browser.navigator, document: browser.document,
+      addEventListener: browser.addEventListener.bind(browser), removeEventListener: browser.removeEventListener.bind(browser) },
+    setTimeout(fn, ms){ timers.set(fn, ms); return fn; },
+    clearTimeout(fn){ timers.delete(fn); },
+    ...options
+  });
+  h.client.start();
+  return { ...h, browser, timers, sockets: h.FakeWebSocket.instances,
+    fire(){
+      assert.equal(timers.size, 1);
+      const [[fn, delay]] = timers;
+      timers.delete(fn);
+      fn();
+      return delay;
+    },
+    online(value){
+      browser.navigator.onLine = value;
+      browser.dispatchEvent(new Event(value ? 'online' : 'offline'));
+    },
+    hide(value){
+      browser.document.hidden = value;
+      browser.document.dispatchEvent(new Event('visibilitychange'));
+    }
+  };
+}
+
+test('manual retry consumes only one scheduled table attempt and preserves automatic backoff', () => {
+  const h = retryHarness();
+  assert.equal(h.client.retryNow(), false);
+  h.sockets[0].close(1006);
+  const [stale] = h.timers.keys();
+  assert.equal(h.client.canRetryNow(), true);
+  assert.equal(h.client.retryNow(), true);
+  assert.equal(h.client.retryNow(), false);
+  assert.equal(h.timers.size, 0);
+  h.sockets[1].open();
+  assert.equal(h.client.retryNow(), false);
+  h.sockets[1].close(1006);
+  stale();
+  assert.equal(h.sockets.length, 2);
+  assert.equal(h.fire(), 1000);
+  h.sockets[2].close(1006);
+  h.hide(true);
+  assert.equal(h.client.retryNow(), false);
+  h.online(false);
+  h.hide(false);
+  assert.equal(h.client.retryNow(), false);
+  h.online(true);
+  assert.equal(h.sockets.length, 4);
+  h.sockets[3].close(4001);
+  assert.equal(h.client.retryNow(), false);
+  h.client.destroy();
+  for (const mode of ['table', 'lobby']){
+    const other = retryHarness({ clientOptions: { mode } });
+    other.sockets[0].close(1006);
+    if (mode === 'lobby') assert.equal(other.client.retryNow(), false);
+    other.client.destroy();
+    assert.equal(other.client.retryNow(), false);
+    assert.equal(other.sockets.length, 1);
+  }
+});
+
+test('table recovery pauses without spending attempts and wakes exactly once when visible and online', () => {
+  const h = retryHarness();
+  h.sockets[0].close(1006);
+  const [stale] = h.timers.keys();
+  h.online(false);
+  assert.equal(h.timers.size, 0);
+  h.hide(true);
+  h.online(true);
+  assert.equal(h.sockets.length, 1);
+  h.hide(false);
+  h.online(true);
+  assert.equal(h.sockets.length, 2);
+  h.sockets[1].close(1006);
+  stale();
+  assert.equal(h.sockets.length, 2, 'a stale callback cannot accelerate the next retry');
+  assert.equal(h.fire(), 1000);
+  h.hide(true);
+  h.sockets[2].close(1006);
+  h.online(false);
+  h.hide(false);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.sockets.length, 3);
+  h.online(true);
+  assert.equal(h.sockets.length, 4);
+  assert.equal(h.statuses.filter(s => s.status === 'reconnect_attempt').length, 3);
+  h.client.destroy();
+});
+
+test('retry slows through repeated authentication without a table snapshot and resets on recovery', () => {
+  const h = retryHarness();
+  for (const delay of [500, 1000, 2000, 4000, 8000, 15000, 15000]){
+    h.sockets.at(-1).close(1006);
+    assert.equal(h.fire(), delay);
+    h.sockets.at(-1).open();
+    h.sockets.at(-1).message({ type: 'authOk' });
+  }
+  h.client.confirmRecovery();
+  h.sockets.at(-1).close(1006);
+  assert.equal(h.fire(), 500);
+  h.client.destroy();
+});
+
+test('destroy and terminal closes prevent wake events from reviving a table', () => {
+  for (const code of [1000, 4001, 1006]){
+    const h = retryHarness();
+    h.online(false);
+    h.sockets[0].close(code);
+    if (code === 1006) h.client.destroy();
+    h.online(true);
+    h.hide(false);
+    assert.equal(h.sockets.length, 1);
+    assert.equal(h.timers.size, 0);
+  }
+});
+
+test('a guest starting offline waits for connectivity before the first handshake', () => {
+  const browser = new EventTarget();
+  const navigator = { onLine: false };
+  const h = loadClientHarness({
+    browser: { navigator, addEventListener: browser.addEventListener.bind(browser), removeEventListener: browser.removeEventListener.bind(browser) },
+    clientOptions: { guestToken: 'guest' }
+  });
+  h.client.start();
+  assert.equal(h.FakeWebSocket.instances.length, 0);
+  navigator.onLine = true;
+  browser.dispatchEvent(new Event('online'));
+  assert.equal(h.FakeWebSocket.instances.length, 1);
+  h.client.destroy();
+});
+
+test('a late token response and old socket frames cannot authenticate or tear down the replacement', async () => {
+  let release;
+  const h = retryHarness({ clientOptions: { getAccessToken: () => new Promise(resolve => { release = resolve; }) } });
+  const first = h.sockets[0];
+  first.open();
+  first.message({ type: 'helloAck' });
+  first.close(1006);
+  h.fire();
+  const next = h.sockets[1];
+  next.open();
+  release('expired');
+  await new Promise(resolve => setImmediate(resolve));
+  first.message({ type: 'authOk' });
+  first.close(1006);
+  assert.deepEqual(h.sentFrames.map(f => f.type), ['hello', 'hello']);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.client.isReady(), false);
+  next.message({ type: 'authOk' });
+  assert.equal(h.client.isReady(), true);
+  h.client.destroy();
 });
 
 test('poker ws client auto-reconnects after abnormal close and re-authenticates', async () => {

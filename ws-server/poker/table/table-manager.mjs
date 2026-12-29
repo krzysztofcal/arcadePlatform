@@ -18,6 +18,7 @@ import {
   topUpManagedBotsForNextHand
 } from "../engine/poker-engine.mjs";
 import { deriveDeterministicRuntimeHandState } from "../shared/runtime-hand-state.mjs";
+import { needsBlindRunout, runOutBlinds } from "../shared/poker-action-reducer.mjs";
 import { stampTurnDeadline } from "../shared/poker-turn-timeout.mjs";
 import { isNewHandsHoldActive } from "../runtime/new-hands-hold.mjs";
 import {
@@ -375,7 +376,10 @@ export function createTableManager({
   const tables = new Map();
   const pendingBootstrapByTableId = new Map();
   const retiringTableIds = new Set();
-  const mutationBlockedTableIds = new Set();
+  // Canonical settlement recovery must never release a privacy hold, or vice versa.
+  const privacyHolds = new Set();
+  const pendingTournamentWrites = new Set();
+  const mutationBlockedTableIds = { has: id => privacyHolds.has(id) || pendingTournamentWrites.has(id) };
   const privacyReadGeneration = new Map();
   const viewGenerations = new WeakMap();
   const connStateBySocket = new Map();
@@ -1202,6 +1206,48 @@ export function createTableManager({
     return `timeout:${tableId}:${handId}:${phase}:${actor}:${deadline}`;
   }
 
+  function blindRetryFor(table) {
+    const retry = table.blindRetry;
+    return retry && retry.version === table.coreState.version && retry.handId === table.coreState.pokerState.handId
+      ? retry : null;
+  }
+
+  // The queued sweep also runs after restore. A forced board has no actor,
+  // accepted action or inactivity penalty. Publish only after the versioned write.
+  function prepareBlindRunout({ tableId, nowMs = Date.now() }) {
+    const table = tables.get(tableId);
+    const before = table?.coreState;
+    if (!needsBlindRunout(before?.pokerState)) return null;
+    const retry = blindRetryFor(table);
+    if (mutationBlockedTableIds.has(tableId) || retry?.dueAt > nowMs) return null;
+    // Keep this on the table across a reload of the same version. Arm before
+    // evaluation so even a thrown error cannot retry on every 250 ms sweep.
+    const delay = retry ? Math.min(30000, retry.delay * 2) : 1000;
+    table.blindRetry = { version: before.version, handId: before.pokerState.handId, delay, dueAt: nowMs + delay };
+    let nextState;
+    try {
+      nextState = runOutBlinds(before.pokerState, new Date(nowMs).toISOString());
+    } catch (error) {
+      // Fatal player timeout recovery can force HAND_DONE without settlement.
+      throw new Error(`blind_runout_failed:${error.message}`, { cause: error });
+    }
+    const stateVersion = before.version + 1;
+    const requiresWrite = Boolean(tournamentTableInfo(tableId));
+    return {
+      nextState, stateVersion,
+      commit(receipt) {
+        // Guest and in-memory cash tables can play without a writer. A tournament cannot.
+        if (receipt?.ok !== true || (receipt.skipped ? requiresWrite : receipt.newVersion !== stateVersion)) return false;
+        if (tables.get(tableId) !== table || table.coreState !== before || mutationBlockedTableIds.has(tableId)) return false;
+        table.blindRetry = null;
+        table.coreState = { ...before, pokerState: nextState, version: stateVersion };
+        table.persistedStateVersion = stateVersion;
+        touchTableActivity(table, nowMs);
+        return true;
+      }
+    };
+  }
+
   function maybeApplyTurnTimeout({ tableId, nowMs = Date.now() } = {}) {
     const table = tables.get(tableId);
     if (!table) {
@@ -1780,6 +1826,11 @@ export function createTableManager({
       if (typeof shouldProcessTable === "function" && shouldProcessTable(tableId) !== true) {
         continue;
       }
+      if (needsBlindRunout(table.coreState?.pokerState)) {
+        if (mutationBlockedTableIds.has(tableId) || blindRetryFor(table)?.dueAt > nowMs) continue;
+        due.push({ tableId, stateVersion: table.coreState.version, turnUserId: null, isBotTurn: false });
+        continue;
+      }
       const timeoutDecision = decideCoreStateTurnTimeout({ coreState: table?.coreState, nowMs });
       if (timeoutDecision?.due === true) {
         const turnUserId = typeof timeoutDecision?.decision?.actorUserId === "string"
@@ -2327,10 +2378,12 @@ export function createTableManager({
     table.presenceByUserId = nextPresenceByUserId;
     table.actionResultsByRequestId.clear();
     invalidatePublicProfilesForSeatChange(table);
+    pendingTournamentWrites.delete(tableId);
     return { ok: true };
   }
 
   function evictTable(tableId) {
+    pendingTournamentWrites.delete(tableId);
     const existed = tables.delete(tableId);
     if (typeof onTableEvicted === "function") {
       onTableEvicted(tableId);
@@ -2634,6 +2687,7 @@ export function createTableManager({
     prepareSettledHandRollover,
     commitSettledHandRollover,
     rolloverSettledHand,
+    prepareBlindRunout,
     maybeApplyTurnTimeout,
     sweepTurnTimeouts,
     listDueTurnTimeouts,
@@ -2643,8 +2697,14 @@ export function createTableManager({
     listTableIds,
     activeHumanUserIds,
     projectUserTables,
-    blockTableMutations: (id) => { if (pendingBootstrapByTableId.has(id)) throw new Error("table_bootstrap_pending"); mutationBlockedTableIds.add(id); privacyReadGeneration.set(id,(privacyReadGeneration.get(id)||0)+1); },
-    unblockTableMutations: (id) => mutationBlockedTableIds.delete(id),
+    blockTableMutations: (id) => { if (pendingBootstrapByTableId.has(id)) throw new Error("table_bootstrap_pending"); privacyHolds.add(id); privacyReadGeneration.set(id,(privacyReadGeneration.get(id)||0)+1); },
+    unblockTableMutations: (id) => privacyHolds.delete(id),
+    holdTournamentWrite: id => {
+      pendingTournamentWrites.add(id);
+      privacyReadGeneration.set(id, (privacyReadGeneration.get(id) || 0) + 1);
+    },
+    confirmTournamentWrite: id => pendingTournamentWrites.delete(id),
+    needsTournamentRestore: id => pendingTournamentWrites.has(id) && !privacyHolds.has(id),
     isTableViewCurrent,
     isTableMutationBlocked: (id) => mutationBlockedTableIds.has(id),
     beginTableRetirement,
