@@ -4,6 +4,7 @@
   var BALANCE_URL = '/.netlify/functions/chips-balance';
   var LEDGER_URL = '/.netlify/functions/chips-ledger';
   var TX_URL = '/.netlify/functions/chips-tx';
+  var RESCUE_URL = '/.netlify/functions/poker-rescue';
   var MISSIONS_URL = '/.netlify/functions/poker-missions';
   var BONUS_CAMPAIGNS_URL = '/.netlify/functions/bonus-campaigns';
   var AUTH_CACHE_MS = 60000;
@@ -515,6 +516,15 @@
     return claimReward(BONUS_CAMPAIGNS_URL, { code: code }, expectedUserId, epoch);
   }
 
+  async function fetchPokerRescue(userId){
+    return (await authedFetchWithRetry(RESCUE_URL, { method: 'GET' }, userId)).data;
+  }
+
+  async function claimPokerRescue(offerId, userId){
+    if (!userId) throw new Error('not_authenticated');
+    return claimReward(RESCUE_URL, { offerId: offerId }, userId);
+  }
+
   async function fetchPokerMissions(userId){
     return (await authedFetchWithRetry(MISSIONS_URL, { method: 'GET' }, userId)).data;
   }
@@ -560,6 +570,8 @@
     postTransaction: postTransaction,
     fetchWelcomeBonusStatus: fetchWelcomeBonusStatus,
     claimWelcomeBonus: claimWelcomeBonus,
+    fetchPokerRescue: fetchPokerRescue,
+    claimPokerRescue: claimPokerRescue,
     fetchPokerMissions: fetchPokerMissions,
     claimPokerMission: claimPokerMission,
     fetchBonusCampaigns: fetchBonusCampaigns,

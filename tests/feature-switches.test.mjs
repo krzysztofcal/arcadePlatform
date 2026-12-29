@@ -443,6 +443,9 @@ test("scripts/ops/feature-switch.mjs validates inputs and runs atomic updates wi
     // Re-running latest forward migration is additive / idempotent.
     await db.exec(m4);
     await db.exec(m5);
+    const m6 = (await readFile(new URL("../supabase/migrations/20261229130000_poker_rescue.sql", import.meta.url), "utf8"))
+      .match(/alter table private\.feature_switches[^]*$/)[0];
+    await db.exec(m6);
 
     const rows = (await db.query("select name, enabled, revision from private.feature_switches order by name")).rows;
     assert.deepEqual(rows.map((r) => [r.name, r.enabled, Number(r.revision)]), [
@@ -450,6 +453,7 @@ test("scripts/ops/feature-switch.mjs validates inputs and runs atomic updates wi
       ["photo_signin_offer", false, 1],
       ["play_sales", true, 1],
       ["poker_referrals", false, 1],
+      ["poker_rescue", false, 1],
       ["poker_table_3d", false, 1],
       ["poker_table_photos", true, 1],
       ["public_profiles", true, 1],
