@@ -229,7 +229,6 @@
     sitgoRegister: { en: 'Register\n{entry} CH', pl: 'Zapisz się\n{entry} CH' },
     sitgoRegisteredCount: { en: 'Registered players: {count}', pl: 'Zapisanych graczy: {count}' },
     sitgoHubKicker: { en: 'Tournament', pl: 'Turniej' },
-    sitgoHubAction: { en: 'See tournaments', pl: 'Zobacz turnieje' },
     sitgoRegisteredStarts: { en: 'Registered · starts in {time}', pl: 'Zapisany · start za {time}' },
     sitgoRunning: { en: 'Your tournament is running', pl: 'Twój turniej trwa' },
     sitgoStartedLeave: { en: 'Leave this table and go to the tournament? Until you come, your tournament hands are folded.', pl: 'Wyjść z tego stołu i przejść do turnieju? Dopóki nie dołączysz, Twoje karty w turnieju są pasowane.' },
