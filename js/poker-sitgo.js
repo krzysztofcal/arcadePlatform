@@ -979,14 +979,29 @@
     enableCountdown();
     var live = el('a', 'sitgo-current');
     var link = el('a', 'sitgo-strip__link');
-    link.href = '/poker/#sitgo';
-    var label = el('strong', 'sitgo-strip__title', t('sitgoTitle', 'Sit & Go'));
-    var head = el('span', 'sitgo-strip__head');
-    var meta = el('span', 'sitgo-strip__meta');
-    var cta = el('span', 'sitgo-strip__cta', t('sitgoOpenLobby', 'Open the lobby ›'));
-    link.appendChild(label); link.appendChild(head); link.appendChild(meta); link.appendChild(cta);
+    link.href = '/poker/#tournaments';
+    var title = el('strong', 'sitgo-strip__title');
+    var cta = el('span', 'sitgo-strip__cta');
+    var rows = el('span', 'sitgo-strip__rows');
+    link.appendChild(title); link.appendChild(cta); link.appendChild(rows);
     root.textContent = '';
     root.append(live, link);
+    // One line per tournament; entry, prizes and rules stay in the lobby.
+    function rowTime(summary, offer){
+      var line = headline(Object.assign({}, summary, { next: offer }));
+      if (!line.registered && !offer.paused && !offer.registrationOpen && Date.parse(offer.registrationOpensAt) > nowMs()){
+        return { text: new Date(offer.slotAt).toLocaleString(lang() === 'pl' ? 'pl-PL' : 'en-GB',
+          { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), later: true };
+      }
+      if (line.registered && !offer.paused) return { text: tf('sitgoRegisteredShort', { time: countdown(offer.slotAt) }, 'Registered · {time}') };
+      return line;
+    }
+    function addRow(name, line){
+      var row = el('span', 'sitgo-strip__row');
+      row.appendChild(el('span', 'sitgo-strip__name', name));
+      row.appendChild(el('span', 'sitgo-strip__time' + (line.later ? ' sitgo-strip__time--later' : ''), line.text));
+      rows.appendChild(row);
+    }
     function render(){
       var summary = state.summary;
       var active = summary && summary.me && summary.me.activeTournament;
@@ -995,14 +1010,11 @@
       var events = offers(summary);
       drawActiveGame(live, active);
       link.hidden = !!active && !events.length;
-      label.textContent = offerLabel(events[0]);
-      head.textContent = headline(Object.assign({}, summary, { next: events[0] })).text;
-      meta.textContent = events.map(function(offer, index){
-        var name = index ? offerLabel(offer) + ' · ' + headline(Object.assign({}, summary, { next: offer })).text + ' · ' : '';
-        return name + prizeLine(offer) + ' · ' + tf('sitgoRegisteredCount', { count: offer.registeredTotal }, 'Registered players: {count}') +
-          ' ' + restriction(summary.me, offer);
-      }).join('\n');
-      meta.hidden = !events.length;
+      title.textContent = t('noticeTournaments', 'Tournaments');
+      cta.textContent = t('sitgoOpenLobby', 'Open the lobby ›');
+      rows.textContent = '';
+      events.forEach(function(offer){ addRow(offerLabel(offer), rowTime(summary, offer)); });
+      if (!events.length) rows.appendChild(el('span', 'sitgo-strip__name', headline(summary).text));
     }
     subscribe(render);
     startTicker();
