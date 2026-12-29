@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { beginSql, baseHeaders, corsHeaders, extractBearerToken, verifySupabaseJwt, klog } from './_shared/supabase-admin.mjs';
 import { atomicRateLimitIncr } from './_shared/store-upstash.mjs';
+import { featureSwitches } from './_shared/feature-switches.mjs';
 import { withLegacyHandler } from './_shared/with-legacy-handler.mjs';
-import { acknowledgeReferrals, prepareInvitation, bindInvitation, issueIntent, referralSummary, referralSettings, referralOrigin } from './_shared/poker-referrals.mjs';
+import { acknowledgeReferrals, prepareInvitation, bindInvitation, issueIntent, referralSummary, referralOrigin } from './_shared/poker-referrals.mjs';
 
 async function withinLimit(event, id) {
   const subject = id || event.headers?.['x-nf-client-connection-ip'] || 'unknown';
@@ -48,12 +49,14 @@ export function createReferralHandler(deps={}) {
       if ((token || input?.action==='bind' || input?.action==='ack') && (!auth?.valid || !auth.userId)) return reply(401,{error:'unauthorized'});
       const id = auth?.userId;
       if (id && !await allow(event,id)) return reply(429,{error:'rate_limit'});
+      // The switch stops new invitations. A player with a history still sees it, and awards are not affected.
+      const admissions=await (deps.isSwitchEnabled || (()=>featureSwitches.isEnabled('poker_referrals')))();
+      if (!admissions && !(id && (get || input.action==='ack'))) return disabled();
+      if (get && !id) return reply(200,{enabled:true});
       return await (deps.beginSql || beginSql)(async tx => {
-        const {admissions}=await referralSettings(tx);
         if (input?.action==='ack') return reply(200,await acknowledgeReferrals(tx,id,input.ids));
-        if (!admissions) return get && id ? reply(200,await referralSummary(tx,id,origin,true)) : disabled();
         if (input?.action==='prepare') return reply(200,await prepareInvitation(tx,input.ticket,input.email));
-        if (get) return reply(200,id ? await referralSummary(tx,id,origin) : {enabled:true});
+        if (get) return reply(200,await referralSummary(tx,id,origin,!admissions));
         return reply(200,input.action==='intent' ? await issueIntent(tx,input.code) : await bindInvitation(tx,id,input.ticket));
       });
     } catch (error) {

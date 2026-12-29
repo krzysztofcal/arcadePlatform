@@ -23,6 +23,7 @@ on:
           - facebook_photo
           - photo_signin_offer
           - poker_table_3d
+          - poker_referrals
       enabled:
         description: Desired boolean value ('true' or 'false')
         required: true

@@ -1,41 +1,27 @@
 import { beginSql, klog } from './_shared/supabase-admin.mjs';
-import { evaluatePending, referralOrigin, referralSettings } from './_shared/poker-referrals.mjs';
+import { dueInviters, evaluatePending, referralOrigin } from './_shared/poker-referrals.mjs';
 
-export async function runReferralSweep(begin=beginSql,log=klog) {
-  const owners = await begin(async tx => {
-    const settings = await referralSettings(tx);
+export async function runReferralSweep(begin=beginSql,log=klog,evaluate=evaluatePending) {
+  const owners=await begin(async tx=>{
     await tx.unsafe(`delete from private.referral_intents where digest in
       (select digest from private.referral_intents where expires_at<=now() order by expires_at limit 200)`);
-    if (!settings.admissions && !settings.grants) {
-      const [row] = await tx.unsafe("select 1 from private.referral_pairs where state='tracking' limit 1");
-      if (!row) return [];
-    }
-    return tx.unsafe(`select inviter,
-      floor(extract(epoch from (now()-check_at))/60)::int as delay_minutes
-      from private.referral_pairs
-      where state in ('tracking','qualified') and check_at<=now() and inviter is not null
-      order by check_at,id limit 1`);
+    return tx.unsafe(dueInviters);
   });
-  // Calculate age in PostgreSQL so deployment clock skew cannot mask backlog.
-  const oldestDueMinutes=owners[0]?.delay_minutes ?? 0;
-  const result={paid:0,failed:0,held:0,qualified:0,oldestDueMinutes};
-  if (oldestDueMinutes>=1440) log('referral_backlog_warning',{oldestDueMinutes});
-  for (const id of new Set(owners.map(row=>row.inviter))) {
+  const result={qualified:0,paid:0,held:0,failed:0};
+  const until=Date.now()+15000;
+  for (const {inviter} of owners) {
+    if (Date.now()>until) break;
     try {
-      const committed=await begin(tx=>evaluatePending(tx,id));
-      result.paid+=committed.paid;
-      result.held+=committed.held;
-      result.qualified+=committed.qualified;
-    }
-    catch {
+      const committed=await begin(tx=>evaluate(tx,inviter));
+      for (const key of Object.keys(committed)) result[key]+=committed[key];
+    } catch {
       result.failed++;
-      // A failing owner must not starve the entire queue. This never changes eligibility.
+      // One failing inviter must not hold up the queue. Eligibility and the deadline never change here.
       await begin(tx=>tx.unsafe(`update private.referral_pairs set check_at=now()+interval '30 minutes'
-        where inviter=$1 and state in ('tracking','qualified') and check_at<=now()`,[id]));
+        where inviter=$1 and state in ('tracking','qualified') and check_at<=now()`,[inviter]));
     }
   }
   if (result.held) log('referral_reconciliation_required',{held:result.held});
-  if (result.qualified>=5) log('referral_qualification_spike',{qualified:result.qualified});
   if (owners.length) log('referral_sweep',result);
   return result;
 }

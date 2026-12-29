@@ -180,8 +180,9 @@
       item.flow === 'email' && item.digest && item.digest === await continuity(item.ticket, owner);
     if (revision !== generation || pending()?.ticket !== item.ticket) return;
     if (!matches){
+      // Another sign-in method or an existing account cannot use the invitation. Say so instead of dropping it silently.
       store(null);
-      return renderIntent();
+      return renderIntent('inviteSkipped');
     }
     var message;
     try {

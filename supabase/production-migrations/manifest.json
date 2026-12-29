@@ -1689,6 +1689,13 @@
       "sha256": "dda6e3b2b6de4c944832e06f0b7732a1ce6a677f17854e28e65e24f17bf66709",
       "category": "needs-production-equivalent",
       "purpose": "#1676 Runtime feature switch poker_table_3d: 7-name allowlist check and initial enabled=false row plus initial history row. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261229120000_poker_referrals.sql",
+      "version": "20261229120000",
+      "sha256": "25926c6198886db0b1aa147c1e5072ba175bfe89bbb15748491cdcafef59f168",
+      "category": "needs-production-equivalent",
+      "purpose": "#1595 Private referral tables, one stored hand per invited player at settlement (poker_record_settled_hand), grants off, and runtime switch poker_referrals with initial enabled=false row plus history row. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }

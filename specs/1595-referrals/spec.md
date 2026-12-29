@@ -17,5 +17,5 @@
 ## Success and limits
 Across web and Android the same account has one attribution and one balance. Five successful pairs produce exactly 5,000 CH for one inviter and 2,500 CH for five invited players before unrelated bonuses. Concurrent sixth qualification, retries and account deletion must respect the cap and ledger consistency. Policy, promotion, privacy and abuse review precede activation.
 
-## Stage dependency
-Only supabase/migrations/20261217170000_poker_referrals.sql is planned for Stage. Resolve the timestamp on the latest migration history. Shared Stage apply is a separate OWNER dispatch and approval step for the exact PR head, file and SHA-256. The general night authorization allows preparation and testing. It cannot supply an unknown future hash or replace the protected stage-db-apply approval. No activation or CH grants.
+## Dependency
+Only supabase/migrations/20261229120000_poker_referrals.sql. Stage and Production apply, activation and awards are separate OWNER decisions, see [rollout](quickstart.md).

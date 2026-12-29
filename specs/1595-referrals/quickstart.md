@@ -1,12 +1,17 @@
-# Proof matrix
-- Disposable DB first. Run node scripts/check-db-migrations.mjs and existing ledger, bonus, account-deletion and auth regressions. Use real transaction boundaries in a local PostgreSQL concurrency fixture. Assert no direct client access and off by default. Verify the migration on a fresh and populated prior schema.
-- Simulate new Google and email accounts, old account, ticket substitution, revoked or replayed invite, visitor logout, two tabs and two inviters. Check bot opponents, humans, human fold, no action, repeated table events, ninth and tenth hand, exact deadline and worker downtime. Include month boundary and prior-month delayed qualification.
-- Race six qualified pairs and two workers, repeat the job, delete or suspend either user, disable awards, fail the second ledger post, lose the response after commit. Verify unique paid pairs, four balanced entries per pair, five slots at most, no duplicate welcome award and no attribution leak. Exercise deletion after payout and queue recovery.
-- Preview without live rewards. Verify PL/EN, disabled state, share/copy, refresh, failed signup and absence of codes in telemetry. Verify native cold/warm paths on an authorized device or mark pending. Do not create real users, JOIN or trigger ledger activity under the schema GO.
-- Stage after authorized migration checks history, indexes, permissions and disabled switches only. Later funded QA requires named disposable accounts, explicit funding and activation scope, budget, before/after ledger readback and restoration. Production awaits separate legal, economic, product and release decisions.
+# Checks and rollout
+## Local
+- `node --test tests/poker-referrals.behavior.test.mjs` (PGlite). With `REFERRAL_TEST_POSTGRES=1` and PostgreSQL 17 `initdb`/`pg_ctl` on PATH the same tests start their own temporary cluster and add two parallel workers and a settlement during a sweep. Never give it a shared database.
+- `node scripts/check-db-migrations.mjs`, `tests/feature-switches.test.mjs`, `tests/app-api-contract.test.mjs`, `tests/account-auth.contract.test.mjs`, `tests/mobile-poker-*.test.mjs`, missions and achievements tests.
 
-Use REFERRAL_TEST_POSTGRES=1 with PostgreSQL 17 initdb and pg_ctl on PATH for a test-owned Unix socket cluster. The fixture verifies its data directory and removes its temporary instance after the test. Default CI runs PGlite. Never supply a shared database.
+## Order, every step with its own OWNER GO
+1. Stage migration through `DB Stage Apply PR` for the exact PR head, file and SHA-256.
+2. Switch `poker_referrals` on Stage. Check the PL and EN texts, the link, signup by email and Google, refresh, decline, and the paused view.
+3. Funded Stage test with named test accounts: ten hands, one sweep, both receipts, balances before and after. The worker does not run on a preview by itself.
+4. Merge, Production migration, WWW release. Everything is still off.
+5. Before activation: Terms and Privacy wording for the promotion and the address digest, Data safety for the Android app.
+6. Switch `poker_referrals` on Production, then the separate migration that sets `grants=true`.
 
-Monitor referral_reconciliation_required for the number of newly held claims after commit. On alert inspect the private held queue through an approved read-only session, confirm retention and policy evidence, and reconcile both receipts and monthly order before any separately authorized repair. No automatic release or grant on uncertain evidence. Inspect unresolved holds before re-enabling even if no new alerts appear.
+## Stop
+Switch off `poker_referrals`: no new invitations. Hands of accepted invitations still count and awards continue. `grants=false` stops awards, qualified pairs wait. Never delete pairs or reverse ledger rows by hand.
 
-Each nonempty sweep emits aggregate referral_sweep counters for newly qualified, paid and newly held pairs, failed cohorts and oldestDueMinutes. A one-day delay triggers referral_backlog_warning before the six-day safety stop. Five or more new qualifications for a single inviter in a sweep trigger referral_qualification_spike. Investigate workload, abuse and evidence retention before expanding admission. Monitor invocation failures and missing scheduler runs separately because a stopped worker cannot emit warnings.
+On `referral_reconciliation_required` inspect the held pair read-only and compare both ledger keys. Any repair needs its own GO.

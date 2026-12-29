@@ -199,7 +199,7 @@ test('referrals: public discovery, strict methods, input, auth and rate limits',
   let admissions = false;
   const handler = createReferralHandler({
     origin:ORIGIN, verify:async()=>({valid:false}), allow:async event=>event.httpMethod==='GET',
-    beginSql:fn=>fn({unsafe:async()=>[{admissions}]})
+    isSwitchEnabled:async()=>admissions, beginSql:()=>{throw new Error('unexpected database use');}
   });
   const call = (httpMethod, body, headers={origin:ORIGIN}) => handler({httpMethod,body:JSON.stringify(body),headers});
   for (const withToken of [false,true]) {
