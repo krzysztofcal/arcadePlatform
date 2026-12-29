@@ -158,15 +158,12 @@ a.card:hover{ border-color:var(--ac); transform:translateY(-2px); }
 .home-top-grid{ display:flex; flex-direction:column; gap:14px; margin-bottom:14px; }
 .home-top-stack{ display:contents; }
 #homeBonuses{ order:1; }
-#homePokerPromo{ order:2; margin-bottom:0; }
 #homeFeatured{ order:3; }
 #homeRecentlyPlayed{ order:4; }
 .home-featured:empty{ display:none; }
 @media (min-width: 1024px){ .home-top-grid{ display:grid; grid-template-columns:1.2fr 1fr; gap:18px; align-items:start; margin-bottom:18px; } }
-@media (min-width: 1024px){ .home-top-grid .home-poker-promo{ margin-bottom:0; } }
-@media (min-width: 1024px){ .home-top-grid .home-poker-promo .im{ height:160px; } }
 @media (min-width: 1024px){ .home-top-stack{ display:flex; flex-direction:column; gap:16px; } }
-@media (min-width: 1024px){ #homeBonuses{ order:0; } #homePokerPromo{ order:0; } #homeFeatured{ order:0; } #homeRecentlyPlayed{ order:0; } }
+@media (min-width: 1024px){ #homeBonuses{ order:0; } #homeFeatured{ order:0; } #homeRecentlyPlayed{ order:0; } }
 .mc{ background:var(--sf); border:1px solid var(--bd); border-radius:22px; overflow:hidden; display:flex; flex-direction:column; }
 .mc .im{ height:150px; background-size:cover; background-position:center 30%; position:relative; }
 .mc .im .tag{ position:absolute; top:12px; left:12px; background:rgba(6,9,12,.82); color:#fff; }
@@ -183,20 +180,7 @@ a.card:hover{ border-color:var(--ac); transform:translateY(-2px); }
 .sh .h2{ font:800 18px/1.2 Poppins, sans-serif; margin:0; color:var(--tx); }
 .lk{ color:var(--ac); font:700 14px/1 Poppins, sans-serif; text-decoration:none; cursor:pointer; }
 .lk:hover{ text-decoration:underline; }
-.home-bonuses{ display:grid; grid-template-columns:auto 1fr; gap:16px; align-items:center; margin:0 0 18px; padding:16px; border:1px solid rgba(242,195,91,.55); border-radius:20px; background:rgba(242,195,91,.07); }
 .home-bonuses[hidden]{ display:none; }
-.home-bonuses__mark{ width:44px; height:44px; display:grid; place-items:center; border:1px solid rgba(242,195,91,.4); border-radius:12px; background:rgba(242,195,91,.15); color:var(--gold); font:800 15px/1 Poppins, sans-serif; flex:0 0 44px; }
-.home-bonuses__content{ min-width:0; }
-.home-bonuses__content h2{ margin:0 0 8px; color:var(--tx); font:800 17px/1.2 Poppins, sans-serif; }
-.home-bonuses__list{ display:grid; gap:10px; }
-.home-bonuses__item{ display:flex; align-items:center; justify-content:space-between; gap:14px; }
-.home-bonuses__copy{ min-width:0; }
-.home-bonuses__name{ color:var(--tx); font:800 15px/1.2 Poppins, sans-serif; }
-.home-bonuses__description{ margin:3px 0 0; color:var(--mu); font:600 13px/1.4 Poppins, sans-serif; }
-.home-bonuses__claim{ flex:0 0 auto; height:38px; padding:0 14px; border:0; border-radius:11px; background:var(--gold); color:#1a1203; font:800 14px/1 Poppins, sans-serif; cursor:pointer; }
-.home-bonuses__claim:disabled{ cursor:wait; opacity:.65; }
-.home-bonuses__status{ min-height:18px; margin:8px 0 0; color:var(--ac); font-size:13px; }
-.home-bonuses__status[data-tone="error"]{ color:var(--red); }
 .about-page{ width:min(100%, 760px); margin:0 auto; padding:24px 20px; border-radius:20px; color:var(--tx); background:var(--sf); border:1px solid var(--bd); }
 .about-page h1{ margin:0 0 14px; font:800 28px/1.15 Poppins, sans-serif; color:var(--tx); letter-spacing:-.01em; }
 .about-page p{ color:var(--mu); font-size:15px; line-height:1.7; margin:0 0 12px; }
@@ -382,9 +366,14 @@ dialog#webConsent{width:min(560px,calc(100% - 24px));max-height:90dvh;overflow:a
 #webConsent .account-delete-dialog__content{min-height:110px;overflow:auto;padding:3px;display:flex;flex-direction:column;gap:14px;}
 #webConsent h2{margin:0;padding-right:36px;font-size:21px;}
 #webConsent p{margin:0;color:var(--mu);}
-#webConsent label{display:flex;align-items:flex-start;gap:12px;background:var(--sf2);border:1px solid var(--bd);border-radius:14px;padding:14px;cursor:pointer;}
+#webConsent .web-consent__item{flex:none;background:var(--sf2);border:1px solid var(--bd);border-radius:14px;}
+#webConsent label{display:flex;align-items:flex-start;gap:12px;padding:12px 14px 0;cursor:pointer;}
+#webConsent summary{min-height:44px;padding:0 14px 0 46px;display:flex;align-items:center;font-size:13px;color:var(--ac);text-decoration:underline;cursor:pointer;}
+#webConsent summary::after{content:'▾';margin-left:6px;}
+#webConsent details[open] summary::after{content:'▴';}
+#webConsent details p{padding:0 14px 14px 46px;font-size:13px;}
 #webConsent input{flex:none;width:20px;height:20px;margin:2px 0;accent-color:var(--ac);}
-#webConsent strong{display:block;margin-bottom:4px;}
+#webConsent strong{display:block;margin-bottom:2px;}
 #webConsent label span span{font-size:13px;color:var(--mu);}
 #webConsent [role=alert]:empty{display:none;}
 #webConsent .account-delete-dialog__actions{display:flex;flex-direction:row;gap:8px;margin:0;}

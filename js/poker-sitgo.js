@@ -977,32 +977,37 @@
   function mountHubStrip(root){
     if (!root) return null;
     enableCountdown();
-    var live = el('a', 'sitgo-current');
-    var link = el('a', 'sitgo-strip__link');
-    link.href = '/poker/#sitgo';
-    var label = el('strong', 'sitgo-strip__title', t('sitgoTitle', 'Sit & Go'));
-    var head = el('span', 'sitgo-strip__head');
-    var meta = el('span', 'sitgo-strip__meta');
-    var cta = el('span', 'sitgo-strip__cta', t('sitgoOpenLobby', 'Open the lobby ›'));
-    link.appendChild(label); link.appendChild(head); link.appendChild(meta); link.appendChild(cta);
+    // One slim row for the next tournament. The other tournaments, fees and rules stay in the lobby.
+    var card = el('a', 'card sitgo-hub');
+    var copy = el('div', 'sitgo-hub__copy');
+    var title = el('h2');
+    var info = el('p');
+    var time = el('strong');
+    var extra = el('span');
+    var arrow = el('span', 'sitgo-hub__arrow', '›');
+    arrow.setAttribute('aria-hidden', 'true');
+    info.append(time, extra);
+    copy.append(title, info);
+    card.append(el('div', 'sitgo-hub__art'), copy, arrow);
     root.textContent = '';
-    root.append(live, link);
+    root.appendChild(card);
+    function startText(offer){
+      if (!offer.paused && !offer.registrationOpen && Date.parse(offer.registrationOpensAt) > nowMs()) return new Date(offer.slotAt).toLocaleString(lang() === 'pl' ? 'pl-PL' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      return headline(Object.assign({}, state.summary, { next: offer })).text;
+    }
     function render(){
       var summary = state.summary;
       var active = summary && summary.me && summary.me.activeTournament;
+      if (active && !active.tableId) active = null;
       root.hidden = !summary || (!summary.enabled && !active);
       if (root.hidden) return;
-      var events = offers(summary);
-      drawActiveGame(live, active);
-      link.hidden = !!active && !events.length;
-      label.textContent = offerLabel(events[0]);
-      head.textContent = headline(Object.assign({}, summary, { next: events[0] })).text;
-      meta.textContent = events.map(function(offer, index){
-        var name = index ? offerLabel(offer) + ' · ' + headline(Object.assign({}, summary, { next: offer })).text + ' · ' : '';
-        return name + prizeLine(offer) + ' · ' + tf('sitgoRegisteredCount', { count: offer.registeredTotal }, 'Registered players: {count}') +
-          ' ' + restriction(summary.me, offer);
-      }).join('\n');
-      meta.hidden = !events.length;
+      var soonest = offers(summary).slice().sort(function(x, y){ return Date.parse(x.slotAt) - Date.parse(y.slotAt); })[0];
+      var registered = registeredOffer(summary);
+      var main = active || registered || soonest;
+      card.href = active ? tableUrl(active.tableId) : '/poker/#tournaments';
+      title.textContent = t('sitgoHubKicker', 'Tournament') + (main ? ': ' + offerLabel(main) : '');
+      time.textContent = active ? t('sitgoRunning', 'Your tournament is running') : main ? startText(main) : headline(summary).text;
+      extra.textContent = active ? ' · ' + t('sitgoGoToTable', 'Go to the table') : main && !registered ? ' · ' + t('sitgoPoolShort', 'Prize pool') + ' ' + num(main.prizePoolPerTableCh) + ' CH' : '';
     }
     subscribe(render);
     startTicker();

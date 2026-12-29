@@ -656,3 +656,8 @@ revisions, results, timing, overhead and usage outside the diff.
 
 Independent review only. The PR for `fix/poker-lobby-progress-label` records
 the reviewed revisions, results, timing, overhead and usage outside the diff.
+
+### 2026-12-29 · Android 3D switch in GitHub Actions · Codex coordinator
+
+Independent review only. The PR for `ops/android-poker3d-switch` records the
+reviewed revisions, results, timing, overhead and usage outside the diff.

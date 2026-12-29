@@ -110,6 +110,9 @@ html.game-lobby-on #klaro .cookie-notice:not(.cookie-modal-notice){background:#2
 html.game-lobby-on #klaro .cookie-notice:not(.cookie-modal-notice) .cn-body p{color:#fff7e4 !important}
 html.game-lobby-on #klaro .cookie-notice:not(.cookie-modal-notice) .cn-learn-more{color:#ffd766 !important;font-family:inherit !important}
 html.game-lobby-on #klaro .cookie-notice:not(.cookie-modal-notice) .cm-btn{min-height:44px !important;min-width:110px !important;background:#ffffff1c !important;color:#fff7e4 !important;border:2px solid #ffffff59 !important;border-radius:14px !important;font:800 15px/1.1 'Baloo 2',sans-serif !important}
+html.game-lobby-on #webConsent{--sf:#26133f;--sf2:#ffffff14;--bd:#ffffff40;--tx:#fff7e4;--mu:#e6d8f5;--ac:#ffd766;border:2px solid #f6c453;font-family:'Baloo 2',sans-serif;}
+html.game-lobby-on #webConsent .btn{background:#ffffff1c;color:#fff7e4;border:2px solid #ffffff59;border-radius:14px;font-family:inherit;}
+html.game-lobby-on #webConsent .lk{font-family:inherit;}
 html.game-lobby-on .gl-sheet-backdrop{position:fixed;inset:0;z-index:60;background:#07030fb8;backdrop-filter:blur(3px)}
 html.game-lobby-on .lobby-subview{position:fixed;left:50%;bottom:0;transform:translateX(-50%);width:min(100%,560px);max-height:84dvh;overflow-y:auto;z-index:65;margin:0;padding:20px 18px calc(24px + env(safe-area-inset-bottom,0px));background:#26133f;color:#fff7e4;border-radius:28px 28px 0 0;box-shadow:inset 0 4px #f6c453,0 -14px 40px #000b;font-family:'Baloo 2',sans-serif;--sf:#331c54;--sf2:#1d0e33;--bg2:#1a0c2e;--bd:rgba(246,196,83,0.3);--tx:#fff7e4;--mu:#e2d7f3;--ac:#ffd766;--ink:#3d1902;--gold:#ffd766}
 html.game-lobby-on .lobby-subview:not([hidden]){animation:gl-up .28s cubic-bezier(.2,1.25,.4,1)}
@@ -127,7 +130,11 @@ html.game-lobby-on .lobby-subview .btn.gh,html.game-lobby-on .lobby-subview .pok
 html.game-lobby-on .lobby-subview .poker-table-row{background:#331c54!important;border-color:#f6c4534d!important}
 html.game-lobby-on .lobby-subview .poker-table-row .seats{background:#18523d;border-color:#f6c45388;color:#fff7e4}
 html.game-lobby-on .lobby-subview .bonus-day--current{background:#ffd7661f!important;border-color:#ffd766!important}
-html.game-lobby-on .lobby-subview .tile--sitgo{background:#331c54;border-color:#f6c45388}
+html.game-lobby-on .lobby-subview .tile--sitgo.tile--sitgo.tile--sitgo.tile--sitgo{background:#331c54;border-color:#f6c45388}
+html.game-lobby-on .lobby-subview .tile--sitgo.tile--sitgo .sitgo-card__heading h3{color:#ffd766}
+html.game-lobby-on .lobby-subview .tile--sitgo .sitgo-card__media{display:none}
+html.game-lobby-on .lobby-subview #pokerSitGoCard .sitgo-card__meta:not(:has(.sitgo-card__rule:not([hidden]))) .sitgo-stat--prize.sitgo-stat--prize{display:inline-flex}
+html.game-lobby-on .lobby-subview:not(:has(#pokerSitGoCard[data-series]:not([data-series=""]))) .sitgo-details{display:none}
 html.game-lobby-on .lobby-subview .lobby-link{background:#331c54;border-color:#f6c45355;color:#fff7e4}
 html.game-lobby-on.game-lobby-sheet-open #gameLobby *,html.game-lobby-on.game-lobby-sheet-open #gameLobby *::after,html.game-lobby-on.game-lobby-paused #gameLobby *,html.game-lobby-on.game-lobby-paused #gameLobby *::after{animation-play-state:paused!important}
 @media(max-height:660px){
