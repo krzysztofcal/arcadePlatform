@@ -351,7 +351,7 @@
 
   function syncPlayingTransition(data){
     var p = state.playTarget || (data && data.primary), errEl = byId('pokerError'), sgErr = byId('pokerSitGoFeedback'), offErr = byId('offlineError');
-    var hasErr = (errEl && !errEl.hidden) || (sgErr && !sgErr.hidden) || (offErr && offErr.textContent.trim() !== '');
+    var hasErr = (errEl && !errEl.hidden) || (sgErr && !sgErr.hidden) || (state.refs.deck.dataset.mode === 'offline' && offErr && offErr.textContent.trim() !== '');
     var busy = !!(p && (p.getAttribute('aria-busy') === 'true' || (state.playTarget === p && p.disabled)));
     if (!busy || hasErr) state.playTarget = null;
     // The 3D download can take long: keep its progress and the way back to the normal view on screen.
