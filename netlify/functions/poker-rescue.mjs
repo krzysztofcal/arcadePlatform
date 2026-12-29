@@ -79,7 +79,7 @@ async function claim(tx, userId, offerId, write) {
   await tx.unsafe(`insert into private.poker_rescue_claims(user_id,claimed_at,daily_count) values ($1,$2,$3)
     on conflict (user_id) do update set claimed_at=excluded.claimed_at, daily_count=excluded.daily_count`,
     [userId, serverNow, slot]);
-  return { claimed: true, amount, transactionId, account: result.account };
+  return { claimed: true, amount, transactionId, account: { ...result.account, balance: Number(result.account.balance) } };
 }
 
 async function allowRequest(userId, read) {

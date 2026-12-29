@@ -358,7 +358,7 @@ test('rescue contract exposes the displayed amount, claim version, next availabi
     env: { CHIPS_ENABLED: '1' }, isSwitchEnabled: async () => true,
     verifySupabaseJwt: async () => ({ valid: true, userId: '11111111-1111-4111-8111-111111111111' }),
     beginSql: fn => fn({ unsafe: async q => q.includes('as present') ? [{ present: true, deleting: false }] : [row] }),
-    postTransaction: async () => ({ transaction: { id: 'receipt' }, account: { balance: 100 } })
+    postTransaction: async () => ({ transaction: { id: 'receipt' }, account: { balance: '100' } })
   });
   const call = async body => {
     const response = await handler({ httpMethod: body ? 'POST' : 'GET',

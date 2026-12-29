@@ -123,6 +123,7 @@ test('rescue uses live eligibility, rejects stale offers and commits a single ba
   const pair = realPostgres ? await Promise.all([submit(offer.offerId), submit(offer.offerId)]) :
     [await submit(offer.offerId), await submit(offer.offerId)];
   assert.deepEqual(pair.map(r => r.statusCode).sort(), [200, 409]);
+  assert.equal(JSON.parse(pair.find(r => r.statusCode === 200).body).account.balance, 100);
   assert.equal(await wallet(), 100);
   assert.deepEqual((await q('select amount::int from public.chips_entries order by amount')).map(r => r.amount), [-85, 85]);
   const [receipt] = await q('select tx_type, replay_completed_at from public.chips_transaction_idempotency');
