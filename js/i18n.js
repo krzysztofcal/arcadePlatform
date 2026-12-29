@@ -128,12 +128,12 @@
     inviteTitle: { en: 'Invite a player', pl: 'Zaproś gracza' },
     inviteReceived: { en: 'You’re invited', pl: 'Masz zaproszenie' },
     inviteRules: {
-      en: 'Adults only. A new player who verifies their account and acts in 10 completed online hands within 14 days of signup earns 500 CH. The inviter earns 1,000 CH. Both bonuses apply only to the first 5 players who qualify per inviter each calendar month (UTC). No purchase required. Chips have no cash value.',
-      pl: 'Tylko dla pełnoletnich. Nowy gracz otrzyma 500 CH, jeśli w ciągu 14 dni od rejestracji zweryfikuje konto i wykona ruch w 10 zakończonych rozdaniach online. Osoba zapraszająca dostanie 1000 CH. Obie premie dotyczą tylko 5 pierwszych osób, które spełnią warunki u danego zapraszającego w miesiącu kalendarzowym (UTC). Zakup nie jest wymagany. Żetony nie mają wartości pieniężnej.'
+      en: 'The new player gets 500 CH and the inviter 1,000 CH once the new player has verified the account and played 10 completed online hands with their own move within 14 days of signup. Only the first 5 qualifying players per inviter each month (UTC). Adults only. No purchase needed. Chips have no cash value.',
+      pl: 'Nowy gracz dostaje 500 CH, a zapraszający 1000 CH, gdy nowy gracz zweryfikuje konto i w ciągu 14 dni od rejestracji wykona ruch w 10 zakończonych rozdaniach online. Tylko 5 pierwszych takich graczy zapraszającego w miesiącu (UTC). Dla pełnoletnich. Bez zakupów. Żetony nie mają wartości pieniężnej.'
     },
     inviteReturn: {
-      en: 'Create a new account here with Google or email. Verify and sign in here within 24 hours of opening the invitation. After confirming your email, return to this browser or app on this device. We use your email to match the invitation to your verified account. The inviter sees totals only.',
-      pl: 'Załóż tutaj nowe konto przez Google lub e-mail. Zweryfikuj konto i zaloguj się tutaj w ciągu 24 godzin od otwarcia zaproszenia. Po potwierdzeniu adresu wróć do tej przeglądarki lub aplikacji na tym urządzeniu. Za pomocą adresu e-mail dopasujemy zaproszenie do zweryfikowanego konta. Zapraszający widzi tylko łączne wyniki.'
+      en: 'Create a new account here with Google or email within 24 hours. After confirming your email, come back to this browser or app. We use your email only to match the invitation. The inviter sees totals only.',
+      pl: 'Załóż tutaj nowe konto przez Google lub e-mail w ciągu 24 godzin. Po potwierdzeniu adresu wróć do tej przeglądarki lub aplikacji. Adresu użyjemy tylko do dopasowania zaproszenia. Zapraszający widzi tylko łączne wyniki.'
     },
     inviteGoogleEmail: { en: 'Google account email (optional)', pl: 'Adres e-mail konta Google (opcjonalnie)' },
     inviteGoogleHelp: {
