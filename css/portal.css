@@ -382,9 +382,12 @@ dialog#webConsent{width:min(560px,calc(100% - 24px));max-height:90dvh;overflow:a
 #webConsent .account-delete-dialog__content{min-height:110px;overflow:auto;padding:3px;display:flex;flex-direction:column;gap:14px;}
 #webConsent h2{margin:0;padding-right:36px;font-size:21px;}
 #webConsent p{margin:0;color:var(--mu);}
-#webConsent label{display:flex;align-items:flex-start;gap:12px;background:var(--sf2);border:1px solid var(--bd);border-radius:14px;padding:14px;cursor:pointer;}
+#webConsent .web-consent__item{flex:none;background:var(--sf2);border:1px solid var(--bd);border-radius:14px;}
+#webConsent label{display:flex;align-items:flex-start;gap:12px;padding:12px 14px 0;cursor:pointer;}
+#webConsent summary{min-height:44px;padding:0 14px 0 46px;display:flex;align-items:center;font-size:13px;color:var(--ac);text-decoration:underline;cursor:pointer;}
+#webConsent details p{padding:0 14px 14px 46px;font-size:13px;}
 #webConsent input{flex:none;width:20px;height:20px;margin:2px 0;accent-color:var(--ac);}
-#webConsent strong{display:block;margin-bottom:4px;}
+#webConsent strong{display:block;margin-bottom:2px;}
 #webConsent label span span{font-size:13px;color:var(--mu);}
 #webConsent [role=alert]:empty{display:none;}
 #webConsent .account-delete-dialog__actions{display:flex;flex-direction:row;gap:8px;margin:0;}

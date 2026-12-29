@@ -17,13 +17,18 @@
     return el;
   }
 
-  function choice(parent, title, description){
-    var label = add(parent, 'label');
+  // The summary stays short; the complete versioned notice opens in place, next to the choice it belongs to.
+  function choice(parent, title, summary, fullLabel, fullText){
+    var item = add(parent, 'div', '', 'web-consent__item');
+    var label = add(item, 'label');
     var input = add(label, 'input');
     input.type = 'checkbox';
     var copy = add(label, 'span');
     add(copy, 'strong', title);
-    add(copy, 'span', description);
+    add(copy, 'span', summary);
+    var details = add(item, 'details');
+    add(details, 'summary', fullLabel).setAttribute('aria-label', fullLabel + ': ' + title);
+    add(details, 'p', fullText);
     return input;
   }
 
@@ -57,12 +62,15 @@
     dialog.setAttribute('aria-labelledby', 'webConsentTitle');
     add(dialog, 'h2', t('privacyCenterTitle')).id = 'webConsentTitle';
     var content = add(dialog, 'div', '', 'account-delete-dialog__content');
-    add(content, 'p', pl ? 'Oba wybory są opcjonalne. Możesz je zmienić w ustawieniach konta.' :
-      'Both choices are optional. You can change them in Account.');
-    var analytics = choice(content, 'Google Analytics', window.klaroConfig.translations[lang].googleAnalytics.description);
+    add(content, 'p', pl ? 'Oba wybory są opcjonalne. Zmienisz je w Koncie.' :
+      'Both choices are optional. Change them in Account.');
+    var fullLabel = pl ? 'Pełna treść' : 'Full text';
+    var analytics = choice(content, 'Google Analytics', pl ? 'Pomaga nam ulepszać grę. Bez kart i kwot w żetonach.' :
+      'Helps us improve the game. No cards or chip amounts.', fullLabel, window.klaroConfig.translations[lang].googleAnalytics.description);
     var timing = pl ? 'Jeśli wyrazisz zgodę, przy następnym logowaniu przez Google w tej przeglądarce pobierzemy zdjęcie z wybranego konta.' :
       'If you agree, we will import the photo from the account you choose at your next Google sign-in in this browser.';
-    var photo = choice(content, t('privacyRowPhoto'), timing + ' ' + photoText);
+    var photo = choice(content, t('privacyRowPhoto'), pl ? 'Twoje zdjęcie Google jako awatar. Widzą je zalogowani użytkownicy.' :
+      'Your Google photo as your avatar. Signed-in users can see it.', fullLabel, timing + ' ' + photoText);
     var policy = add(content, 'a', t('privacyPolicyLink'), 'lk');
     policy.href = '/legal/privacy.' + lang + '.html';
     policy.target = '_blank';
