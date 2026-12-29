@@ -159,7 +159,7 @@
     setAttr(r.railR, 'aria-label', t('glNavRewards', 'Rewards'));
     setText(r.railTourney.querySelector('.gl-txt'), t('glRailTourney', 'Tourney'));
     setText(r.railTables.querySelector('.gl-txt'), t('pokerTabTables', 'Tables'));
-    setText(r.railRank.querySelector('.gl-txt'), r.railRank.dataset.glRail === 'progression' ? t('pokerTabProgression', 'Progression') : t('leaderboard', 'Ranking'));
+    setText(r.railRank.querySelector('.gl-txt'), r.railRank.dataset.glRail === 'progression' ? t('progressRoadmap', 'Progress') : t('leaderboard', 'Ranking'));
     setText(r.railBonus.querySelector('.gl-txt'), t('pokerTabBonus', 'Bonus'));
     setText(r.railMissions.querySelector('.gl-txt'), t('glRailMissions', 'Missions'));
     setText(r.railInvite.querySelector('.gl-txt'), t('glRailInvite', 'Invite'));
@@ -420,7 +420,7 @@
     var railL = byId('glRailL'), railR = byId('glRailR'), isApp = !!window.MOBILE_POKER_CONFIG;
     var railTourney = addRailBtn(railL, 'tournaments', '/poker/assets/lobby/sitgo-v2.webp', '50% 28%', 'glRailTourney', 'Tourney');
     var railTables = addRailBtn(railL, 'tables', '/poker/assets/lobby/online-v2.webp', '50% 35%', 'pokerTabTables', 'Tables');
-    var railRank = addRailBtn(railL, isApp ? 'progression' : 'ranking', '/poker/assets/lobby/world-v2.webp', '50% 40%', isApp ? 'pokerTabProgression' : 'leaderboard', isApp ? 'Progression' : 'Ranking', !isApp);
+    var railRank = addRailBtn(railL, isApp ? 'progression' : 'ranking', '/poker/assets/lobby/world-v2.webp', '50% 40%', isApp ? 'progressRoadmap' : 'leaderboard', isApp ? 'Progress' : 'Ranking', !isApp);
     var railBonus = addRailBtn(railR, 'bonus', '/poker/assets/lobby/bonus-v2.webp', '50% 50%', 'pokerTabBonus', 'Bonus');
     var railMissions = addRailBtn(railR, 'missions', '/poker/assets/lobby/seasons-v2.webp', '50% 30%', 'glRailMissions', 'Missions');
     var railInvite = addRailBtn(railR, 'invite', '/poker/assets/lobby/online-v2.webp', '50% 24%', 'glRailInvite', 'Invite');
