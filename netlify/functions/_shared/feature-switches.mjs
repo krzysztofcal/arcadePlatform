@@ -6,6 +6,7 @@ export const FEATURE_SWITCH_NAMES = Object.freeze([
   "facebook_photo",
   "photo_signin_offer",
   "poker_table_3d",
+  "poker_table_3d_android",
   "poker_referrals",
   "poker_rescue",
   "poker_game_lobby",
