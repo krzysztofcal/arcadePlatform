@@ -72,11 +72,14 @@ jobs:
       - name: Run ws join runtime behavior test
         run: node --test ws-tests/ws-join-runtime.behavior.test.mjs
 
+      - name: Pull pinned WS Node image
+        run: bash scripts/ci-prepare-image.sh ws
+
       - name: Validate shared WS Docker build contract (repo-root context)
         run: |
           set -euo pipefail
           # Must stay aligned with ws-tests/ws-docker-build-contract.mjs and WS Server Deploy validation.
-          docker build -t arcadeplatform-ws-contract:${{ github.sha }} -f "$WS_DOCKERFILE_PATH" "$WS_DOCKER_BUILD_CONTEXT"
+          docker build --build-arg WS_NODE_REGISTRY -t arcadeplatform-ws-contract:${{ github.sha }} -f "$WS_DOCKERFILE_PATH" "$WS_DOCKER_BUILD_CONTEXT"
           docker image rm -f arcadeplatform-ws-contract:${{ github.sha }}
 
       - name: Run WS behavior test

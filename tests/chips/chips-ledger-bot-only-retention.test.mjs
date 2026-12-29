@@ -533,6 +533,7 @@ function effectiveArchiveGuardRegressionContract() {
     "CASH_OUT",
     "WELCOME_BONUS",
     "PROMO_BONUS",
+    "POKER_REFERRAL_REWARD",
     "POKER_MISSION_REWARD",
     "POKER_RESCUE_BONUS",
     "ADMIN_ADJUST",

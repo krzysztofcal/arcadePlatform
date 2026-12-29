@@ -3,6 +3,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { postTransaction } from '../netlify/functions/_shared/chips-ledger.mjs';
+import { evaluatePending } from '../netlify/functions/_shared/poker-referrals.mjs';
 import { claimMission, readMissions } from '../netlify/functions/poker-missions.mjs';
 import { claimBonusCampaign, tryFirstWelcome } from '../netlify/functions/_shared/bonus-campaigns.mjs';
 import { claimWelcomeBonus } from '../netlify/functions/_shared/welcome-bonus.mjs';
@@ -364,4 +365,57 @@ test('Poker missions commit once with the deferred campaign guard installed', { 
   } finally {
     await sql`update private.poker_mission_settings set enabled = ${settings.enabled} where singleton`;
   }
+});
+
+test('one referral hand pays both wallets with the real deferred campaign guard', { skip: !dbUrl }, async t => {
+  const target = new URL(dbUrl);
+  assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname), 'requires local disposable PostgreSQL');
+  assert.match(target.pathname, /_test$/);
+  const sql = postgres(dbUrl, { max: 1 });
+  t.after(() => sql.end({ timeout: 1 }));
+  const previous = process.env.CHIPS_ENABLED;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CHIPS_ENABLED;
+    else process.env.CHIPS_ENABLED = previous;
+  });
+  process.env.CHIPS_ENABLED = '1';
+  const rollback = new Error('roll back the local auth fixture and test settings');
+  await assert.rejects(sql.begin(async tx => {
+    // The disposable CI auth stub only supplies id, created_at and is_anonymous.
+    await tx`alter table auth.users add column if not exists email_confirmed_at timestamptz,
+      add column if not exists deleted_at timestamptz, add column if not exists banned_until timestamptz`;
+    const [{ version }] = await tx`update private.profile_terms_policy set active=true where singleton returning version`;
+    await tx`update private.referral_settings set grants=true where singleton`;
+    const inviter = randomUUID(), invitee = randomUUID();
+    for (const id of [inviter, invitee]) {
+      await tx`insert into auth.users(id,email_confirmed_at) values(${id},now())`;
+      await acceptTerms(tx, { kind:'account', id }, { version, requestId:randomUUID() });
+      await tx`insert into public.chips_accounts(user_id,account_type) values(${id},'USER') on conflict do nothing`;
+    }
+    await tx`insert into private.referral_codes(inviter,code) values(${inviter},'abcdefghijklmnopqrstuv')`;
+    const [{ id }] = await tx`insert into private.referral_pairs(inviter,invitee,account_created,verified_at,deadline)
+      values(${inviter},${invitee},now(),now(),now()+interval '336 hours') returning id`;
+    await tx`select private.referral_record_hand(${invitee},gen_random_uuid(),'1')`;
+
+    // Force COMMIT-time triggers before rolling back the fixture. The former path fails both credits.
+    await assert.rejects(tx.savepoint(async sp => {
+      await evaluatePending(sp, inviter, payload => postTransaction({ ...payload, txType:'PROMO_BONUS' }));
+      await sp`set constraints all immediate`;
+    }), { code:'42501', message:'Atomic bonus claim required' });
+    assert.equal((await evaluatePending(tx, inviter)).paid, 1);
+    await tx`set constraints all immediate`;
+    assert.equal((await evaluatePending(tx, inviter)).paid, 0);
+    const receipts = await tx`select r.user_id,r.tx_type,a.balance::int as balance,
+        jsonb_array_length(r.replay_entries) as entries,r.replay_completed_at
+      from private.referral_pairs p join public.chips_transaction_idempotency r
+        on r.transaction_id in (p.inviter_tx,p.invitee_tx)
+      join public.chips_accounts a on a.user_id=r.user_id and a.account_type='USER'
+      where p.id=${id} and p.state='paid'`;
+    assert.deepEqual(Object.fromEntries(receipts.map(r => [r.user_id, r.balance])), { [inviter]:1000, [invitee]:500 });
+    for (const r of receipts) {
+      assert.equal(r.tx_type, 'POKER_REFERRAL_REWARD');
+      assert.ok(r.replay_completed_at && r.entries === 2);
+    }
+    throw rollback;
+  }), error => error === rollback);
 });

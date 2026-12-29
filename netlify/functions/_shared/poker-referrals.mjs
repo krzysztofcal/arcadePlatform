@@ -149,7 +149,7 @@ export function referralOrigin(env=process.env, context=BUILD_DEPLOY_CONTEXT, or
 
 async function grant(tx, write, pair, userId, role, amount) {
   const key = 'referral:v1:'+pair.id+':'+role;
-  const result = await write({tx,userId,createdBy:userId,txType:'PROMO_BONUS',reference:key,
+  const result = await write({tx,userId,createdBy:userId,txType:'POKER_REFERRAL_REWARD',reference:key,
     idempotencyKey:key,description:'Arcade Poker referral',
     metadata:{campaign_type:'referral',role,amount},
     entries:[
@@ -160,20 +160,20 @@ async function grant(tx, write, pair, userId, role, amount) {
   return result.transaction.id;
 }
 
-const qualifiedHand = 'select h.settled_at from private.referral_hands h where h.pair_id=p.id order by h.settled_at offset 9 limit 1';
+const firstHand = 'select h.settled_at from private.referral_hands h where h.pair_id=p.id order by h.settled_at limit 1';
 
-// Pairs that need attention now: ten stored hands, a reserved award or a passed deadline.
+// Pairs that need attention now: a stored hand, a reserved award or a passed deadline.
 // Twenty minutes let a settlement that started before the deadline finish.
 const due = `state in ('tracking','qualified') and check_at<=now()
-    and (state='qualified' or deadline<now()-interval '20 minutes' or exists(${qualifiedHand}))`;
+    and (state='qualified' or deadline<now()-interval '20 minutes' or exists(${firstHand}))`;
 export const dueInviters = `select inviter from private.referral_pairs p where inviter is not null and ${due}
   group by inviter order by min(check_at),inviter limit 10`;
 
-// The tenth hand, the binding, the verified address and the first accepted Terms decide the time and the UTC month.
+// The first eligible hand, the binding, the verified address and the first accepted Terms decide the time and the UTC month.
 // A later Terms version never takes a qualification away. It only delays the award until the player accepts it.
 const openPairs = `select p.id,p.inviter,p.invitee,p.state,done.at::text as at,p.deadline<now()-interval '20 minutes' as late
   from private.referral_pairs p left join lateral (
-    select greatest(p.bound_at,p.verified_at,hand.settled_at,terms.accepted) as at from (${qualifiedHand}) hand
+    select greatest(p.bound_at,p.verified_at,hand.settled_at,terms.accepted) as at from (${firstHand}) hand
     cross join lateral (select min(r.accepted_at) as accepted from private.profile_terms_receipts r
       where r.subject_kind='account' and r.subject_id=p.invitee::text) terms
     where terms.accepted is not null

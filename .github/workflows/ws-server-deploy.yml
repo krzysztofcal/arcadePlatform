@@ -98,13 +98,16 @@ jobs:
         if: ${{ github.event_name != 'pull_request' }}
         run: node --test ws-tests/ws-join-runtime.behavior.test.mjs
 
+      - name: Pull pinned WS Node image
+        if: ${{ github.event_name != 'pull_request' }}
+        run: bash scripts/ci-prepare-image.sh ws
 
       - name: Validate shared WS Docker build contract (repo-root context)
         if: ${{ github.event_name != 'pull_request' }}
         run: |
           set -euo pipefail
           # Must stay aligned with ws-tests/ws-docker-build-contract.mjs and any real image build/push path in this workflow.
-          docker build -t arcadeplatform-ws-contract:${{ github.sha }} -f "$WS_DOCKERFILE_PATH" "$WS_DOCKER_BUILD_CONTEXT"
+          docker build --build-arg WS_NODE_REGISTRY -t arcadeplatform-ws-contract:${{ github.sha }} -f "$WS_DOCKERFILE_PATH" "$WS_DOCKER_BUILD_CONTEXT"
           docker image rm -f arcadeplatform-ws-contract:${{ github.sha }}
 
       - name: Run WS behavior test
