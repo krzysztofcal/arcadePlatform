@@ -1,7 +1,7 @@
 (function(){
   'use strict';
   var KEY = 'poker:gameLobby:on';
-  var WAIT_MS = 900;
+  var WAIT_MS = 2000; // the lobby is not usable earlier on a slow phone anyway
   var root = document.documentElement;
   var stored = null;
   var touched = false;
@@ -35,10 +35,10 @@
       .then(function(res){ if (!res.ok) throw new Error('http_' + res.status); return res.json(); })
       .finally(function(){ clearTimeout(limit); });
     request.then(function(data){
-      if (!data || data.enabled !== true || !waitTimer) return;
+      if (!waitTimer) return;
       clearWait();
-      root.classList.add('game-lobby-on');
-    }).catch(function(){});
+      if (data && data.enabled === true) root.classList.add('game-lobby-on');
+    }).catch(clearWait);
   }
 
   window.__pokerGameLobbyBoot = {

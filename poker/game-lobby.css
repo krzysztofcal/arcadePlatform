@@ -115,6 +115,7 @@ html.game-lobby-on .lobby-subview{position:fixed;left:50%;bottom:0;transform:tra
 html.game-lobby-on .lobby-subview:not([hidden]){animation:gl-up .28s cubic-bezier(.2,1.25,.4,1)}
 html.game-lobby-on .lobby-subview :is(h2,h3,.h1,.h2){color:#fff7e4;font-family:'Baloo 2',sans-serif}
 html.game-lobby-on .lobby-subview *{font-family:inherit}
+html.game-lobby-on .lobby-subview [tabindex="-1"]:focus{outline:none}
 html.game-lobby-on .lobby-subview>:first-child{padding-right:54px}
 html.game-lobby-on #pokerTablesContent>.sh{padding-right:54px}
 html.game-lobby-on #pokerBonusView>.lobby-link:first-child{width:calc(100% - 58px);padding-right:12px}
