@@ -1,0 +1,11 @@
+# #1595 · Tasks
+- [x] T001 Migration `20261229120000_poker_referrals.sql` with manifest entry, private grants and everything off.
+- [x] T002 Hands stored at settlement in `private.poker_record_settled_hand`.
+- [x] T003 [US1] Summary, code, share and copy in Account and the poker lobby, PL and EN.
+- [x] T004 [US2] One-use ticket, address match, binding of a new account, `/invite` route, Android link and manual code.
+- [x] T005 [US3] Qualification, monthly slots, paired awards and holds in `netlify/functions/_shared/poker-referrals.mjs`.
+- [x] T006 [US4] Totals and receipts with read markers in the lobby notices.
+- [x] T007 Runtime switch `poker_referrals` with runbook row.
+- [ ] T008 Independent review of the revised design.
+- [ ] T009 Stage migration, switch and funded test, each with its own OWNER GO.
+- [ ] T010 Merge, Production migration and release. Activation as in [quickstart](quickstart.md).
