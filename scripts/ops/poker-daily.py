@@ -117,11 +117,29 @@ async def crash(client, start, end):
         return t.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
     report = yaml.safe_load(await call(client, "crashlytics_get_report", dict(
         appId=APP, report="appSummary", filter=dict(intervalStartTime=utc(start), intervalEndTime=utc(end)))))
-    if "groups" not in report:
+    if not isinstance(report, dict) or not str(report.get("name", "")).endswith(f"/apps/{APP}/reports/appSummary"):
+        raise ValueError("unexpected Crashlytics report")
+    groups = report.get("groups", [])
+    # Older Firebase CLI versions embedded YAML inside the outer report.
+    if isinstance(groups, str):
+        groups = yaml.safe_load(groups)
+    if groups == []:
         return ["Crashlytics · brak danych"]
-    metrics = yaml.safe_load(report["groups"])[0]["metrics"][0]
-    count = int(metrics["eventsCount"])
-    sessions = int(metrics["totalSessionsCount"]) if "totalSessionsCount" in metrics else "?"
+    # appSummary is requested for one interval without a time breakdown.
+    match groups:
+        case [{"metrics": [dict() as metrics]}]:
+            pass
+        case _:
+            raise ValueError("expected one Crashlytics summary")
+
+    def counter(key):
+        value = str(metrics.get(key))
+        if not re.fullmatch(r"[0-9]+", value):
+            raise ValueError("invalid Crashlytics counter")
+        return int(value)
+
+    count = counter("eventsCount")
+    sessions = counter("totalSessionsCount") if "totalSessionsCount" in metrics else "?"
     return [f"Crashlytics Android · raportowane sesje {sessions}, błędy łącznie (fatal, nonfatal, ANR) {count}"]
 
 
