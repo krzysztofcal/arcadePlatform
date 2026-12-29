@@ -639,3 +639,10 @@ from the reviewed commit.
 
 Independent review only. The PR for `docs/1140-play-listing-refresh` records
 the reviewed revisions, results, timing, overhead and usage outside the diff.
+
+### 2026-12-29 · Game-like poker lobby #1708 · Claude Code coordinator
+
+Task: scene layer over the current lobby (JS, CSS, fonts, texts, browser spec) from an approved prototype. One attempt, wall time 1137 s (measured),
+DONE, no GO-gate denials. Accepted with rework: the structure and all state mappings were kept. The coordinator fixed the empty sides on wide screens, messages over the
+shortcuts, a seasonal strip over the header, hidden 3D download progress, a scroll shift on focus, late first paint and repaint-heavy animations.
+Worker usage (CLI): 483,435 input, 127,169 output (67,998 thinking), 22.8 M cache read. Coordinator usage and net savings: unknown.

@@ -14,7 +14,8 @@
     root.classList.remove('game-lobby-wait');
   }
 
-  function onTouch(){ touched = true; }
+  // Only the lobby itself: answering the consent notice must not keep the old look.
+  function onTouch(event){ if (event.target && event.target.closest && event.target.closest('main')) touched = true; }
   document.addEventListener('pointerdown', onTouch, { capture: true, passive: true });
   document.addEventListener('keydown', onTouch, { capture: true, passive: true });
 
@@ -25,7 +26,23 @@
     waitTimer = setTimeout(clearWait, WAIT_MS);
   }
 
+  // Ask before the deferred scripts so that a first visit paints the right lobby. The Android package has its own API origin.
+  var request = null;
+  if (!window.MOBILE_POKER_CONFIG && typeof window.fetch === 'function'){
+    var control = typeof AbortController === 'function' ? new AbortController() : null;
+    var limit = setTimeout(function(){ if (control) control.abort(); }, 4000);
+    request = window.fetch('/.netlify/functions/poker-game-lobby', { credentials: 'omit', cache: 'no-store', signal: control ? control.signal : undefined })
+      .then(function(res){ if (!res.ok) throw new Error('http_' + res.status); return res.json(); })
+      .finally(function(){ clearTimeout(limit); });
+    request.then(function(data){
+      if (!data || data.enabled !== true || !waitTimer) return;
+      clearWait();
+      root.classList.add('game-lobby-on');
+    }).catch(function(){});
+  }
+
   window.__pokerGameLobbyBoot = {
+    request: request,
     key: KEY,
     stored: stored,
     clearWait: clearWait,

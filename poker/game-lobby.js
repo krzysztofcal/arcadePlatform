@@ -88,7 +88,7 @@
       '<div class="gl-card">A<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C9 7 3 9.5 3 14.5a4.5 4.5 0 0 0 7.8 3L9.5 22h5l-1.3-4.5a4.5 4.5 0 0 0 7.8-3C21 9.5 15 7 12 2Z"/></svg></div>' +
       '<div class="gl-card">K<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21C5 15 2.5 12 2.5 8.5A5 5 0 0 1 12 6.5a5 5 0 0 1 9.5 2C21.5 12 19 15 12 21Z"/></svg></div>' +
       '</div></div><nav class="gl-rail gl-rail--l" id="glRailL"></nav><nav class="gl-rail gl-rail--r" id="glRailR"></nav>' +
-      '<section class="gl-deck" id="glDeck"><div class="gl-modes" id="glModes" role="group"></div>' +
+      '<p class="gl-wait" id="glWait" role="status" hidden></p><section class="gl-deck" id="glDeck"><div class="gl-modes" id="glModes" role="group"></div>' +
       '<div class="gl-resume-wrap" id="glResumeWrap" hidden><select class="gl-resume-select" id="glResumeSelect"></select></div>' +
       '<div class="gl-stake" id="glStakeRow"><button type="button" class="gl-step" id="glStakeLess">−</button>' +
       '<div class="gl-stake-info" aria-live="polite"><span id="glStakeLabel"></span><strong id="glStakeValue"></strong></div>' +
@@ -119,7 +119,7 @@
     playCue('card_deal_2');
     var target = document.querySelector(viewSelector);
     if (target) target.click();
-    if (scrollId) requestAnimationFrame(function(){ var n = byId(scrollId); if (n && n.scrollIntoView) n.scrollIntoView({ block: 'start' }); });
+    if (scrollId) requestAnimationFrame(function(){ var n = byId(scrollId); if (active && n && n.scrollIntoView) n.scrollIntoView({ block: 'start' }); });
   }
 
   function resolveMode(){
@@ -155,6 +155,8 @@
     setHidden(r.railL, offline);
     setHidden(r.railR, offline);
     if (offline) return;
+    setAttr(r.railL, 'aria-label', t('glNavGames', 'Games'));
+    setAttr(r.railR, 'aria-label', t('glNavRewards', 'Rewards'));
     setText(r.railTourney.querySelector('.gl-txt'), t('glRailTourney', 'Tourney'));
     setText(r.railTables.querySelector('.gl-txt'), t('pokerTabTables', 'Tables'));
     setText(r.railRank.querySelector('.gl-txt'), r.railRank.dataset.glRail === 'progression' ? t('pokerTabProgression', 'Progression') : t('leaderboard', 'Ranking'));
@@ -227,7 +229,7 @@
         primary: hasSRes ? sResBtn : sPlayBtn,
         primaryIsPlay: hasSRes ? false : !!(sPlayBtn && sPlayBtn.classList.contains('mode-play') && sPlayBtn.getAttribute('aria-busy') !== 'true'),
         secondary: hasSRes ? sPlayBtn : null, secondaryText: hasSRes ? t('offlineNewGame', 'New game') : '',
-        resumeSelect: hasSRes && sSelect && !sSelect.hidden ? sSelect : null, status: sStatus ? localizeText(sStatus.textContent) : ''
+        resumeSelect: hasSRes && sSelect && !sSelect.hidden ? sSelect : null, status: sStatus && STATUS_MAP[sStatus.textContent.trim()] !== 'glStatusSingleResume' ? localizeText(sStatus.textContent) : ''
       };
     }
     var offRes = byId('offlineResume'), offPlay = byId('offlinePlay'), offHasRes = !!(offRes && !offRes.hidden);
@@ -334,8 +336,8 @@
 
     var tabModes = byId('pokerTabModes');
     if (openSheet && tabModes){
-      var rect = openSheet.getBoundingClientRect();
-      tabModes.style.top = rect && rect.top > 0 ? Math.max(8, Math.round(rect.top) + 12) + 'px' : '';
+      // Layout height, not the animated box.
+      tabModes.style.top = Math.max(8, window.innerHeight - openSheet.offsetHeight + 12) + 'px';
     } else if (tabModes) tabModes.style.top = '';
 
     if (state.wasSheetOpen && !sheetOpen){
@@ -352,7 +354,12 @@
     var hasErr = (errEl && !errEl.hidden) || (sgErr && !sgErr.hidden) || (offErr && offErr.textContent.trim() !== '');
     var busy = !!(p && (p.getAttribute('aria-busy') === 'true' || (state.playTarget === p && p.disabled)));
     if (!busy || hasErr) state.playTarget = null;
-    root.classList.toggle('game-lobby-playing', !!(busy && !hasErr));
+    // The 3D download can take long: keep its progress and the way back to the normal view on screen.
+    var playing = !!(busy && !hasErr && p.id !== 'poker3dPlay');
+    root.classList.toggle('game-lobby-playing', playing);
+    [state.refs.deck, state.refs.railL, state.refs.railR].forEach(function(node){ node.inert = playing; });
+    setText(state.refs.waitEl, playing ? (data.status && !data.primaryIsPlay ? data.status : t('glConnecting', 'Connecting…')) : '');
+    setHidden(state.refs.waitEl, !playing);
   }
 
   function syncPausedClass(sheetOpen){
@@ -433,7 +440,7 @@
       main: main, topbar: topbar, sceneEl: wrap, msgs: msgs, backdrop: backdrop, plusBtn: plusBtn,
       railL: railL, railR: railR, railTourney: railTourney, railTables: railTables, railRank: railRank,
       railBonus: railBonus, railMissions: railMissions, railInvite: railInvite, railSupporter: railSupporter,
-      deck: byId('glDeck'), modesEl: modesEl, modeBtns: modeBtns, resumeWrap: byId('glResumeWrap'),
+      deck: byId('glDeck'), waitEl: byId('glWait'), modesEl: modesEl, modeBtns: modeBtns, resumeWrap: byId('glResumeWrap'),
       resumeSelect: byId('glResumeSelect'), stakeRow: byId('glStakeRow'), lessBtn: byId('glStakeLess'),
       moreBtn: byId('glStakeMore'), stakeLabel: byId('glStakeLabel'), stakeValue: byId('glStakeValue'),
       statusEl: byId('glStatus'), offlineBalEl: byId('glOfflineBal'), playBtn: byId('glPlay'),
@@ -513,7 +520,7 @@
         break;
       }
     });
-    var obsOpts = { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'disabled', 'aria-pressed', 'aria-busy', 'data-user-ui-chips-state'] };
+    var obsOpts = { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'disabled', 'aria-pressed', 'aria-busy', 'aria-disabled', 'data-user-ui-chips-state'] };
     obs.observe(main, obsOpts);
     if (topbar) obs.observe(topbar, obsOpts);
     obs.observe(root, { attributes: true, attributeFilter: ['data-auth'] });
@@ -552,11 +559,16 @@
   }
 
   function checkSwitch(){
-    var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
-    var timer = setTimeout(function(){ if (ctrl) ctrl.abort(); }, 4000);
-    var url = window.ArcadeApi && window.ArcadeApi.url ? window.ArcadeApi.url(SWITCH_URL) : SWITCH_URL;
-    fetch(url, { credentials: 'omit', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
-      .then(function(res){ if (!res.ok) throw new Error('http_' + res.status); return res.json(); })
+    var timer = 0;
+    var request = boot && boot.request;
+    if (!request){
+      var ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      timer = setTimeout(function(){ if (ctrl) ctrl.abort(); }, 4000);
+      var url = window.ArcadeApi && window.ArcadeApi.url ? window.ArcadeApi.url(SWITCH_URL) : SWITCH_URL;
+      request = fetch(url, { credentials: 'omit', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined })
+        .then(function(res){ if (!res.ok) throw new Error('http_' + res.status); return res.json(); });
+    }
+    request
       .then(function(data){
         if (!data || typeof data.enabled !== 'boolean') throw new Error('invalid_payload');
         saveSwitch(data.enabled);
