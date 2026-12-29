@@ -23,6 +23,7 @@
   <link rel="stylesheet" href="css/portal.css">
   <link rel="stylesheet" href="/css/xp-overlay.css">
   <link rel="stylesheet" href="/css/poker-sitgo.css">
+  <link rel="stylesheet" href="/css/home-poker.css">
   <!-- Explicit favicon to avoid /favicon.ico 404 and use inline SVG -->
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%236ee7e7'/%3E%3Cstop offset='1' stop-color='%23a78bfa'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' ry='14' fill='%23111533'/%3E%3Ccircle cx='24' cy='24' r='16' fill='url(%23g)'/%3E%3Ccircle cx='40' cy='40' r='16' fill='url(%23g)' opacity='0.7'/%3E%3C/svg%3E" />
 
@@ -137,21 +138,23 @@
       </div>
       <div class="home-top-grid" id="homeTopGrid">
         <section class="home-poker-promo mc" id="homePokerPromo">
-          <div class="im" style="background-image:url(/poker/assets/lobby/online-v2.webp)">
-            <span class="tag">POKER</span>
+          <div class="hp-scene" aria-hidden="true">
+            <div class="hp-room"></div>
+            <div class="hp-dealer"></div>
+            <div class="hp-table"></div>
+            <div class="hp-felt"></div>
+            <div class="hp-dealer hp-hands"></div>
           </div>
-          <div class="bd">
-            <h3 data-i18n="pokerPromoTitle">Arcade Poker</h3>
-            <p class="sub" data-i18n="pokerPromoSubtitle">Texas Hold’em na wirtualne żetony: online, z botami lub offline.</p>
-            <a href="/poker/" class="btn" style="align-self:flex-start" data-i18n="pokerPromoCta">Wejdź do pokera</a>
-          </div>
+          <h3 data-i18n="pokerPromoTitle">Arcade Poker</h3>
+          <p class="sr-only" id="homePokerPromoText" data-i18n="pokerPromoSubtitle">Texas Hold’em na wirtualne żetony: online, z botami lub offline.</p>
+          <a href="/poker/" class="hp-play" aria-describedby="homePokerPromoText" data-i18n="pokerPromoCta">Graj</a>
         </section>
         <div class="home-top-stack" id="homeTopStack">
           <section class="sitgo-strip" id="homeSitGo" aria-label="Sit &amp; Go" hidden></section>
           <section class="home-bonuses" id="homeBonuses" aria-labelledby="homeBonusesTitle" hidden>
-            <div class="home-bonuses__mark" aria-hidden="true">CH</div>
+            <div class="home-bonuses__mark" aria-hidden="true"></div>
             <div class="home-bonuses__content">
-              <h2 id="homeBonusesTitle" data-i18n="homeBonusesTitle">Bonuses ready to claim</h2>
+              <h2 class="sr-only" id="homeBonusesTitle" data-i18n="homeBonusesTitle">Bonuses ready to claim</h2>
               <div class="home-bonuses__list" id="homeBonusesList"></div>
               <p class="home-bonuses__status" id="homeBonusesStatus" aria-live="polite"></p>
             </div>
