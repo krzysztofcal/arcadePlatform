@@ -1157,6 +1157,13 @@ test('JS diagnostics consent UI: consent screen, Account toggle in #privacyRowCr
   assert.equal(lobby.document.getElementById('diagnosticsPromptPrivacy').getAttribute('href'), '/legal/privacy.pl.html');
   assert.equal(lobby.document.getElementById('consentCrash').checked, false);
   assert.equal(lobby.document.getElementById('consentPhoto').checked, false);
+  for (const id of ['consentCrash', 'consentPhoto']) {
+    const summary = lobby.document.getElementById(id + 'Summary');
+    const full = lobby.document.getElementById(id + 'Body');
+    assert.ok(summary.textContent && summary.textContent.length < 90, id + ' shows a short summary');
+    assert.equal(full.parentNode.tagName, 'DETAILS', id + ' keeps the complete notice one tap away');
+    assert.ok(full.textContent.length > 200, id + ' notice is complete');
+  }
 
   // Privacy link does not markPrompted.
   lobby.document.getElementById('diagnosticsPromptPrivacy').click();
