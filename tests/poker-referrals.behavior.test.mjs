@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import postgres from 'postgres';
 import { postTransaction } from '../netlify/functions/_shared/chips-ledger.mjs';
-import { referralOrigin, evaluatePending } from '../netlify/functions/_shared/poker-referrals.mjs';
+import { dueInviters, evaluatePending, referralOrigin } from '../netlify/functions/_shared/poker-referrals.mjs';
 import { createReferralHandler } from '../netlify/functions/poker-referrals.mjs';
 import { runReferralSweep } from '../netlify/functions/poker-referrals-scheduled.mjs';
 
@@ -248,6 +248,8 @@ test('hands and Terms count only inside the 14 days, a pause or new Terms only d
   await q("update public.chips_accounts set poker_access_override='FORCE_RESTRICTED' where user_id=$1",[blocked]);
   await w.play(paused,10);
   assert.equal((await run()).qualified,1);
+  // Waiting for Terms or for awards must not keep this inviter at the front of the queue.
+  assert.equal((await q(dueInviters)).length,0);
   assert.deepEqual(await states(q,[late,noTerms,blocked,paused,edge]),
     {[late]:'expired',[noTerms]:'tracking',[blocked]:'disqualified',[paused]:'qualified',[edge]:'tracking'});
   await q('update private.referral_hands set settled_at=now()-interval \'2 hours\'');

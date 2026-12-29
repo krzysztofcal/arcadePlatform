@@ -164,9 +164,9 @@ const qualifiedHand = 'select h.settled_at from private.referral_hands h where h
 
 // Pairs that need attention now: ten stored hands, a reserved award or a passed deadline.
 // Twenty minutes let a settlement that started before the deadline finish.
-export const dueInviters = `select inviter from private.referral_pairs p
-  where state in ('tracking','qualified') and check_at<=now() and inviter is not null
-    and (state='qualified' or deadline<now()-interval '20 minutes' or exists(${qualifiedHand}))
+const due = `state in ('tracking','qualified') and check_at<=now()
+    and (state='qualified' or deadline<now()-interval '20 minutes' or exists(${qualifiedHand}))`;
+export const dueInviters = `select inviter from private.referral_pairs p where inviter is not null and ${due}
   group by inviter order by min(check_at),inviter limit 10`;
 
 // The tenth hand, the binding, the verified address and the first accepted Terms decide the time and the UTC month.
@@ -223,15 +223,15 @@ export async function evaluatePending(tx, inviter, write=postTransaction) {
   const [code]=await tx.unsafe('select revoked from private.referral_codes where inviter=$1 for share',[inviter]);
   const owner=code && !code.revoked ? await eligibility(tx,inviter) : null;
   const paying=settings?.grants===true && process.env.CHIPS_ENABLED==='1' && owner?.ready;
-  const due=[];
+  const eligible=[];
   // Remove restricted accounts first so that they never hold a monthly slot.
   for (const pair of pairs) {
     if (!locked.has(pair.id) || (pair.state==='tracking' && !pair.at && !pair.late)) continue;
     const player=await eligibility(tx,pair.invitee);
-    if (player && owner) due.push({...pair,ready:player.ready});
+    if (player && owner) eligible.push({...pair,ready:player.ready});
     else await tx.unsafe("update private.referral_pairs set state='disqualified',slot=null where id=$1",[pair.id]);
   }
-  for (const pair of due) {
+  for (const pair of eligible) {
     let state=pair.state;
     if (state==='tracking') {
       if (pair.at) state=await qualify(tx,pair);
@@ -245,10 +245,9 @@ export async function evaluatePending(tx, inviter, write=postTransaction) {
       state=await pay(tx,pair,write);
       result[state]++;
     }
-    if (state==='tracking' || state==='qualified') {
-      await tx.unsafe("update private.referral_pairs set check_at=now()+interval '1 hour' where id=$1",[pair.id]);
-    }
   }
+  // Everything that is still due (missing Terms, paused awards) goes to the back, so it can never fill the queue.
+  await tx.unsafe(`update private.referral_pairs p set check_at=now()+interval '1 hour' where inviter=$1 and ${due}`,[inviter]);
   await tx.unsafe(`delete from private.referral_hands h using private.referral_pairs p
     where p.inviter=$1 and p.id=h.pair_id and p.state<>'tracking'`,[inviter]);
   return result;
