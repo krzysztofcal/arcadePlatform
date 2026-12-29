@@ -130,7 +130,11 @@ html.game-lobby-on .lobby-subview .btn.gh,html.game-lobby-on .lobby-subview .pok
 html.game-lobby-on .lobby-subview .poker-table-row{background:#331c54!important;border-color:#f6c4534d!important}
 html.game-lobby-on .lobby-subview .poker-table-row .seats{background:#18523d;border-color:#f6c45388;color:#fff7e4}
 html.game-lobby-on .lobby-subview .bonus-day--current{background:#ffd7661f!important;border-color:#ffd766!important}
-html.game-lobby-on .lobby-subview .tile--sitgo{background:#331c54;border-color:#f6c45388}
+html.game-lobby-on .lobby-subview .tile--sitgo.tile--sitgo.tile--sitgo.tile--sitgo{background:#331c54;border-color:#f6c45388}
+html.game-lobby-on .lobby-subview .tile--sitgo.tile--sitgo .sitgo-card__heading h3{color:#ffd766}
+html.game-lobby-on .lobby-subview .tile--sitgo .sitgo-card__media{display:none}
+html.game-lobby-on .lobby-subview #pokerSitGoCard .sitgo-card__meta:not(:has(.sitgo-card__rule:not([hidden]))) .sitgo-stat--prize.sitgo-stat--prize{display:inline-flex}
+html.game-lobby-on .lobby-subview:not(:has(#pokerSitGoCard[data-series]:not([data-series=""]))) .sitgo-details{display:none}
 html.game-lobby-on .lobby-subview .lobby-link{background:#331c54;border-color:#f6c45355;color:#fff7e4}
 html.game-lobby-on.game-lobby-sheet-open #gameLobby *,html.game-lobby-on.game-lobby-sheet-open #gameLobby *::after,html.game-lobby-on.game-lobby-paused #gameLobby *,html.game-lobby-on.game-lobby-paused #gameLobby *::after{animation-play-state:paused!important}
 @media(max-height:660px){
