@@ -160,16 +160,16 @@ async function grant(tx, write, pair, userId, role, amount) {
   return result.transaction.id;
 }
 
-const qualifiedHand = 'select h.settled_at from private.referral_hands h where h.pair_id=p.id order by h.settled_at offset 9 limit 1';
+const qualifiedHand = 'select h.settled_at from private.referral_hands h where h.pair_id=p.id order by h.settled_at limit 1';
 
-// Pairs that need attention now: ten stored hands, a reserved award or a passed deadline.
+// Pairs that need attention now: a stored hand, a reserved award or a passed deadline.
 // Twenty minutes let a settlement that started before the deadline finish.
 const due = `state in ('tracking','qualified') and check_at<=now()
     and (state='qualified' or deadline<now()-interval '20 minutes' or exists(${qualifiedHand}))`;
 export const dueInviters = `select inviter from private.referral_pairs p where inviter is not null and ${due}
   group by inviter order by min(check_at),inviter limit 10`;
 
-// The tenth hand, the binding, the verified address and the first accepted Terms decide the time and the UTC month.
+// The first hand, the binding, the verified address and the first accepted Terms decide the time and the UTC month.
 // A later Terms version never takes a qualification away. It only delays the award until the player accepts it.
 const openPairs = `select p.id,p.inviter,p.invitee,p.state,done.at::text as at,p.deadline<now()-interval '20 minutes' as late
   from private.referral_pairs p left join lateral (

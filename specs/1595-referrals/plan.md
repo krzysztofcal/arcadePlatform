@@ -13,6 +13,6 @@ Revised 29 December 2026 after the merge with main. The first design rebuilt han
 ## Limits
 - Hands are stored only when the WS calls the settled hand function, which it does while missions or achievements are on. Turning both off would also stop counting invited hands.
 - Only Google and email accounts can use an invitation. Facebook accounts have no confirmed address to match. Another sign-in method continues without the invitation and says so.
-- A verified account does not prove a different person. The limit of five awards a month and twenty open places bounds the loss at 7,500 CH per inviter and month.
-- An award arrives up to ten minutes after the tenth hand, or up to one hour after a missing Terms acceptance or a pause.
+- A verified account does not prove a different person. The limit of five awards a month and twenty open places bounds the loss at 7,500 CH per inviter and month. With one required hand this limit is the main protection against own second accounts.
+- An award arrives up to ten minutes after the first hand, or up to one hour after a missing Terms acceptance or a pause.
 - With the switch off, a page load costs one short request and at most one small query for a signed-in player.

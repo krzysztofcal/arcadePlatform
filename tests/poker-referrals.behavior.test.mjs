@@ -111,19 +111,18 @@ test('everything is off after installation and only a new account with its own t
   await call(null,{action:'intent',code:other},409);
 });
 
-test('ten settled hands with an own human action pay both players once and together',async t=>{
+test('one settled hand with an own human action pays both players once and together',async t=>{
   const w=await world(t), {q,call,host,run}=w;
   await w.grants(true);
   const one=await w.add();
   assert.equal(await w.play(one,12,{source:'bot'}),0);
   assert.equal(await w.play(host,3),0);
   const table=randomUUID();
-  assert.equal(await w.play(one,9,{table}),9);
-  assert.equal(await w.play(one,9,{table}),0);
+  assert.equal((await w.sweep()).paid,0);
+  assert.equal(await w.play(one,1,{table}),1);
+  assert.equal(await w.play(one,1,{table}),0);
   // Play history disappears after a short time. The stored hands must be enough.
   await q('delete from public.poker_actions');
-  assert.equal((await w.sweep()).paid,0);
-  assert.equal(await w.play(one,3,{table,start:10}),1);
   let legs=0;
   await assert.rejects(run(async options=>{
     if (++legs===2) throw new Error('injected');
@@ -157,15 +156,13 @@ test('hands and Terms count only inside the 14 days, a pause or new Terms only d
   const late=await w.add(), noTerms=await w.add(false), blocked=await w.add(), paused=await w.add(), edge=await w.add();
   const age=(id,interval)=>q(`update private.referral_pairs set account_created=now()-interval '15 days',
     verified_at=now()-interval '15 days',bound_at=now()-interval '15 days',deadline=now()-$2::interval where invitee=$1`,[id,interval]);
-  await w.play(edge,9);
   await age(edge,'1 minute');
-  assert.equal(await w.play(edge,1,{start:10}),0);
-  await w.play(late,9);
+  assert.equal(await w.play(edge,1),0);
   await age(late,'1 hour');
-  await w.play(noTerms,10);
-  await w.play(blocked,10);
+  await w.play(noTerms,1);
+  await w.play(blocked,1);
   await q("update public.chips_accounts set poker_access_override='FORCE_RESTRICTED' where user_id=$1",[blocked]);
-  await w.play(paused,10);
+  await w.play(paused,1);
   assert.equal((await run()).qualified,1);
   // Waiting for Terms or for awards must not keep this inviter at the front of the queue.
   assert.equal((await q(dueInviters)).length,0);
@@ -189,7 +186,7 @@ test('hands and Terms count only inside the 14 days, a pause or new Terms only d
 test('the first five of the UTC month take the places, later ones are closed at once and a lone receipt is held',async t=>{
   const w=await world(t), {q,run,call,host}=w;
   const prior=await w.add();
-  await w.play(prior,10);
+  await w.play(prior,1);
   const start="(date_trunc('month',now() at time zone 'UTC') at time zone 'UTC')";
   await q(`update private.referral_pairs set account_created=${start}-interval '2 days',verified_at=${start}-interval '2 days',
     bound_at=${start}-interval '2 days',deadline=${start}+interval '12 days'`);
@@ -198,7 +195,7 @@ test('the first five of the UTC month take the places, later ones are closed at 
   const ids=[];
   for (let i=0;i<7;i++) ids.push(await w.add());
   const [absent,odd,third,fourth,fifth,sixth,idle]=ids;
-  for (const id of [absent,odd,third,fourth,fifth,sixth]) await w.play(id,10);
+  for (const id of [absent,odd,third,fourth,fifth,sixth]) await w.play(id,1);
   await q("update private.profile_terms_policy set version='a6'");
   for (const id of [host,prior,odd,third,fourth,fifth,sixth]) await w.accept(id,'a6');
   // Awards are paused: the places are still given in order, and the sixth player does not wait for them.
@@ -218,7 +215,7 @@ test('the first five of the UTC month take the places, later ones are closed at 
   assert.deepEqual(await states(q,ids),{[absent]:'qualified',[odd]:'held',[third]:'paid',[fourth]:'paid',[fifth]:'paid',
     [sixth]:'capped',[idle]:'tracking'});
   assert.equal(await w.balance(host),4000);
-  await w.play(idle,10);
+  await w.play(idle,1);
   await run();
   assert.equal((await states(q,[idle]))[idle],'capped');
   // A removed account that was never paid gives its place back.

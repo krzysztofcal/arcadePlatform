@@ -12,4 +12,4 @@ All tables are in schema `private` with RLS on. Only the server role has access.
 
 A pair takes its slot when it qualifies, not when it is paid. `unique (inviter, month_utc, slot)` makes a sixth award impossible. A disqualified pair gives the slot back. A paid pair keeps it after account deletion.
 
-Qualification time is the latest of the tenth hand, the binding, the verified address and the first accepted Terms. It must be before the deadline and decides the month. A later Terms version never removes a qualification (OWNER, 17 December). The award then waits until both players accepted the current version.
+Qualification time is the latest of the first hand, the binding, the verified address and the first accepted Terms. It must be before the deadline and decides the month. A later Terms version never removes a qualification (OWNER, 17 December). The award then waits until both players accepted the current version.

@@ -4,7 +4,7 @@
 ## User stories and acceptance
 1. **US1 · P1 · Share.** An eligible signed-in adult can copy or share a personal link in Account and the poker lobby on web and Android. A recipient can play on the web today. The public Play link only appears after launch. No automatic messages to contacts.
 2. **US2 · P1 · Join.** A new player follows a valid link before creating an account and completes email verification or Google sign-in. Returning to the app preserves the invitation. Existing accounts, self-referrals and late attempts to replace an invitation cannot earn a second bonus. Failed referral handling never prevents normal sign-in.
-3. **US3 · P1 · Qualify.** A new player who completes ten eligible online hands gets 500 CH in addition to the Welcome Bonus and the inviter earns 1,000 CH. A human playing against bots qualifies equally. At nine hands neither is credited. Reopening the app or replaying a hand cannot duplicate credit.
+3. **US3 · P1 · Qualify.** A new player who completes one eligible online hand gets 500 CH in addition to the Welcome Bonus and the inviter earns 1,000 CH. A human playing against bots qualifies equally. Without a completed hand neither is credited. The OWNER lowered the number from ten to one on 29 December 2026. Reopening the app or replaying a hand cannot duplicate credit.
 4. **US4 · P2 · See progress.** Show only aggregate invited, rewarded and earned CH counts plus the monthly counter. The existing bell announces a confirmed reward once. No invited player names, emails, exact activity or social graph.
 
 ## Requirements

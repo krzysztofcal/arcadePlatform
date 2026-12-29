@@ -6,7 +6,7 @@
 ## Order, every step with its own OWNER GO
 1. Stage migration through `DB Stage Apply PR` for the exact PR head, file and SHA-256.
 2. Switch `poker_referrals` on Stage. Check the PL and EN texts, the link, signup by email and Google, refresh, decline, and the paused view.
-3. Funded Stage test with named test accounts: ten hands, one sweep, both receipts, balances before and after. The worker does not run on a preview by itself.
+3. Funded Stage test with named test accounts: one hand, one sweep, both receipts, balances before and after. The worker does not run on a preview by itself.
 4. Merge, Production migration, WWW release. Everything is still off.
 5. Before activation: Terms and Privacy wording for the promotion and the address digest, Data safety for the Android app.
 6. Switch `poker_referrals` on Production, then the separate migration that sets `grants=true`.

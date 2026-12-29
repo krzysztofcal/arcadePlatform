@@ -128,8 +128,8 @@
     inviteTitle: { en: 'Invite a player', pl: 'Zaproś gracza' },
     inviteReceived: { en: 'You’re invited', pl: 'Masz zaproszenie' },
     inviteRules: {
-      en: 'The new player gets 500 CH and the inviter 1,000 CH once the new player has verified the account and played 10 completed online hands with their own move within 14 days of signup. Only the first 5 qualifying players per inviter each month (UTC). Adults only. No purchase needed. Chips have no cash value.',
-      pl: 'Nowy gracz dostaje 500 CH, a zapraszający 1000 CH, gdy nowy gracz zweryfikuje konto i w ciągu 14 dni od rejestracji wykona ruch w 10 zakończonych rozdaniach online. Tylko 5 pierwszych takich graczy zapraszającego w miesiącu (UTC). Dla pełnoletnich. Bez zakupów. Żetony nie mają wartości pieniężnej.'
+      en: 'The new player gets 500 CH and the inviter 1,000 CH once the new player has verified the account and made a move in one completed online hand within 14 days of signup. Only the first 5 qualifying players per inviter each month (UTC). Adults only. No purchase needed. Chips have no cash value.',
+      pl: 'Nowy gracz dostaje 500 CH, a zapraszający 1000 CH, gdy nowy gracz zweryfikuje konto i w ciągu 14 dni od rejestracji wykona ruch w 1 zakończonym rozdaniu online. Tylko 5 pierwszych takich graczy zapraszającego w miesiącu (UTC). Dla pełnoletnich. Bez zakupów. Żetony nie mają wartości pieniężnej.'
     },
     inviteReturn: {
       en: 'Create a new account here with Google or email within 24 hours. After confirming your email, come back to this browser or app. We use your email only to match the invitation. The inviter sees totals only.',
