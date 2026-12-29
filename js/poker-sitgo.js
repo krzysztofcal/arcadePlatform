@@ -977,44 +977,47 @@
   function mountHubStrip(root){
     if (!root) return null;
     enableCountdown();
-    var live = el('a', 'sitgo-current');
-    var link = el('a', 'sitgo-strip__link');
-    link.href = '/poker/#tournaments';
-    var title = el('strong', 'sitgo-strip__title');
-    var cta = el('span', 'sitgo-strip__cta');
-    var rows = el('span', 'sitgo-strip__rows');
-    link.appendChild(title); link.appendChild(cta); link.appendChild(rows);
+    // Same card as the Game of the Day: one tournament up front, the others as chips. Fees and rules stay in the lobby.
+    var card = el('a', 'card hero-card sitgo-hub');
+    var copy = el('div', 'hero-copy');
+    var kicker = el('span', 'hero-kicker');
+    var title = el('h2');
+    var info = el('p');
+    var time = el('strong', 'sitgo-hub__time');
+    var pool = el('span');
+    var action = el('span', 'hero-action');
+    var others = el('div', 'sitgo-hub__others');
+    info.append(time, pool);
+    copy.append(kicker, title, info);
+    card.append(el('div', 'hero-art sitgo-hub__art'), copy, action, others);
     root.textContent = '';
-    root.append(live, link);
-    // One line per tournament; entry, prizes and rules stay in the lobby.
-    function rowTime(summary, offer){
-      var line = headline(Object.assign({}, summary, { next: offer }));
-      if (!line.registered && !offer.paused && !offer.registrationOpen && Date.parse(offer.registrationOpensAt) > nowMs()){
-        return { text: new Date(offer.slotAt).toLocaleString(lang() === 'pl' ? 'pl-PL' : 'en-GB',
-          { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), later: true };
-      }
-      if (line.registered && !offer.paused) return { text: tf('sitgoRegisteredShort', { time: countdown(offer.slotAt) }, 'Registered · {time}') };
-      return line;
-    }
-    function addRow(name, line){
-      var row = el('span', 'sitgo-strip__row');
-      row.appendChild(el('span', 'sitgo-strip__name', name));
-      row.appendChild(el('span', 'sitgo-strip__time' + (line.later ? ' sitgo-strip__time--later' : ''), line.text));
-      rows.appendChild(row);
+    root.appendChild(card);
+    function notOpenYet(offer){ return !offer.paused && !offer.registrationOpen && Date.parse(offer.registrationOpensAt) > nowMs(); }
+    function startText(offer, chip){
+      if (notOpenYet(offer)) return new Date(offer.slotAt).toLocaleString(lang() === 'pl' ? 'pl-PL' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      return chip ? countdown(offer.slotAt) : headline(Object.assign({}, state.summary, { next: offer })).text;
     }
     function render(){
       var summary = state.summary;
       var active = summary && summary.me && summary.me.activeTournament;
+      if (active && !active.tableId) active = null;
       root.hidden = !summary || (!summary.enabled && !active);
       if (root.hidden) return;
-      var events = offers(summary);
-      drawActiveGame(live, active);
-      link.hidden = !!active && !events.length;
-      title.textContent = t('noticeTournaments', 'Tournaments');
-      cta.textContent = t('sitgoOpenLobby', 'Open the lobby ›');
-      rows.textContent = '';
-      events.forEach(function(offer){ addRow(offerLabel(offer), rowTime(summary, offer)); });
-      if (!events.length) rows.appendChild(el('span', 'sitgo-strip__empty', headline(summary).text));
+      var events = offers(summary).slice().sort(function(x, y){ return Date.parse(x.slotAt) - Date.parse(y.slotAt); });
+      var main = active || registeredOffer(summary) || events[0];
+      card.href = active ? tableUrl(active.tableId) : '/poker/#tournaments';
+      kicker.textContent = t('sitgoHubKicker', 'Tournament');
+      title.textContent = main ? offerLabel(main) : t('sitgoTitle', 'Sit & Go');
+      time.textContent = active ? t('sitgoRunning', 'Your tournament is running') : main ? startText(main) : headline(summary).text;
+      pool.textContent = !active && main ? ' · ' + t('sitgoPoolShort', 'Prize pool') + ' ' + num(main.prizePoolPerTableCh) + ' CH' : '';
+      action.textContent = active ? t('sitgoGoToTable', 'Go to the table') : t('sitgoHubAction', 'See tournaments');
+      others.textContent = '';
+      events.forEach(function(offer){
+        if (offer === main) return;
+        var chip = el('span', 'sitgo-hub__chip', offerLabel(offer) + ' ');
+        chip.appendChild(el('b', '', startText(offer, true)));
+        others.appendChild(chip);
+      });
     }
     subscribe(render);
     startTicker();
