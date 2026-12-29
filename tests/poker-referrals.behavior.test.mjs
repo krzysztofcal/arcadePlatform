@@ -114,7 +114,13 @@ test('everything is off after installation and only a new account with its own t
   const late={action:'prepare',ticket:opened.ticket,email:'late@example.test'};
   await call(null,late,409);
   await q("update private.referral_intents set issued_at=now()-interval '25 hours' where digest like '000%'");
-  await call(null,late);
+  const started=await call(null,late);
+  // Coming back after more than 24 hours needs a free place again.
+  await q("update private.referral_intents set issued_at=now()-interval '25 hours' where email_commitment<>'x'");
+  await q("update private.referral_intents set issued_at=now() where digest like '000%'");
+  await call(null,{...late,ticket:started.ticket},409);
+  await q("update private.referral_intents set issued_at=now()-interval '25 hours' where digest like '000%'");
+  await call(null,{...late,ticket:started.ticket});
   // One link has its own daily ceiling below the global one.
   const other=(await call(old)).inviteUrl.split('=')[1];
   await q("insert into private.referral_intents(digest,code) select lpad(n::text,64,'a'),$1 from generate_series(1,200) n",[other]);

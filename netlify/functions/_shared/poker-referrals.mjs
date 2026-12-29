@@ -99,6 +99,8 @@ export async function issueIntent(tx, code) {
   return {ticket,expiresAt:row.expires_at};
 }
 
+// A ticket holds a place for 24 hours after its signup started.
+const noPlace = "(email_commitment is null or issued_at<=clock_timestamp()-interval '24 hours')";
 const commitment = (ticket,email) => digest(ticket+'|'+email.trim().toLowerCase());
 
 // Commit to the intended identity before signup. The random salt stays with
@@ -108,12 +110,12 @@ export async function prepareInvitation(tx, ticket, email) {
     join private.referral_codes c using(code) where i.digest=$1 and not c.revoked`,[digest(ticket)]);
   if (!source) refuse();
   await lockAccountLifecycle(tx,[source.inviter]);
-  const [intent]=await tx.unsafe('select email_commitment is null as opened from private.referral_intents where digest=$1',[digest(ticket)]);
+  const [intent]=await tx.unsafe(`select ${noPlace} as waiting from private.referral_intents where digest=$1`,[digest(ticket)]);
   // The place is taken here. Refuse before the account exists instead of after signup.
-  if (!intent || (intent.opened && await atCapacity(tx,source.inviter,source.code))) refuse();
+  if (!intent || (intent.waiting && await atCapacity(tx,source.inviter,source.code))) refuse();
   const next=secret(32);
   const [row]=await tx.unsafe(`update private.referral_intents set digest=$2,email_commitment=$3,
-      issued_at=clock_timestamp() where digest=$1 and expires_at>clock_timestamp()
+      issued_at=case when ${noPlace} then clock_timestamp() else issued_at end where digest=$1 and expires_at>clock_timestamp()
       and (email_commitment is null or email_commitment=$4) returning expires_at`,
     [digest(ticket),digest(next),commitment(next,email),commitment(ticket,email)]);
   if (!row) refuse();
