@@ -1592,31 +1592,27 @@
     var missionTimer = null;
     var missionMessage = '';
 
+    var rescueTarget = 100;
     var rescueCard = document.getElementById('rescueCard');
-    var rescueButton = document.getElementById('rescueClaim');
     var rescueStatus = document.getElementById('rescueStatus');
     var rescueState = null;
     var rescueRequest = null;
     var rescuePending = false;
+    var rescueDeferred = false;
     var rescueTimer = null;
+    var settlementDelays = [5000, 15000, 40000];
+    var settlementChecks = 0;
 
     function renderRescue(){
       if (!rescueCard) return;
       clearTimeout(rescueTimer);
       var offer = rescueState;
       rescueCard.hidden = !offer;
-      rescueButton.disabled = rescuePending || dailyPending || welcomePending || missionPending;
-      rescueButton.hidden = !offer || ['ready', 'error', 'pending'].indexOf(offer.reason) === -1;
+      if (offer?.reason !== 'pending') settlementChecks = 0;
       if (!offer){
         rescueStatus.textContent = '';
-        rescueButton.textContent = '';
-        return;
-      }
-      var ready = offer.reason === 'ready';
-      rescueButton.textContent = rescuePending ? t('rescueBusy') :
-        ready ? tf('rescueClaim', { amount: offer.amount }) : t('rescueRefresh');
-      if (ready){
-        rescueStatus.textContent = tf('rescueOffer', { target: offer.target, left: offer.remaining });
+      } else if (offer.reason === 'adding'){
+        rescueStatus.textContent = t('rescueBusy');
       } else if (offer.reason === 'success'){
         rescueStatus.textContent = tf('rescueSuccess', offer);
         rescueTimer = setTimeout(function(){
@@ -1630,70 +1626,94 @@
         if (isLobbyPageVisible()){
           rescueTimer = setTimeout(ms <= 60000 ? refreshRescue : renderRescue, Math.max(0, Math.min(ms, 60000)));
         }
+      } else if (offer.reason === 'pending'){
+        rescueStatus.textContent = t('rescuePending');
+        // A player can return before the seat is settled. Bound the extra reads even for a long tournament.
+        if (isLobbyPageVisible() && settlementChecks < settlementDelays.length){
+          rescueTimer = setTimeout(function(){
+            settlementChecks++;
+            refreshRescue();
+          }, settlementDelays[settlementChecks]);
+        }
       } else {
-        rescueStatus.textContent = t(offer.reason === 'pending' ? 'rescuePending' : 'rescueError');
+        rescueStatus.textContent = t('rescueError');
       }
     }
 
-    async function refreshRescue(){
-      if (!rescueCard || rescuePending || rescueRequest || !lobbyAuthenticated || !missionUserId ||
-          !isLobbyPageVisible() || !window.ChipsClient?.fetchPokerRescue) return;
-      var request = {};
+    function otherRewardPending(){
+      return dailyPending || welcomePending || missionPending || welcomeOnboardingPending;
+    }
+
+    function resumeDeferredRescue(){
+      if (rescueDeferred) refreshRescue();
+    }
+
+    async function refreshRescue(afterConflict){
+      if (!rescueCard || rescueRequest || !lobbyAuthenticated || lobbyIsAnonymous || !missionUserId ||
+          !isLobbyRewardEligible() || !isLobbyPageVisible() || window.PokerLobbyNetwork?.offline ||
+          !window.ChipsClient?.fetchPokerRescue) return;
+      rescueDeferred = otherRewardPending();
+      if (rescueDeferred) return;
+      var owner = missionUserId;
+      var request = tableRequestGuard();
       rescueRequest = request;
+      clearTimeout(rescueTimer);
+      var conflict = false;
       try {
-        var offer = await window.ChipsClient.fetchPokerRescue(missionUserId);
-        if (request !== rescueRequest) return;
-        if (offer.nextEligibleAt){
+        var offer = await window.ChipsClient.fetchPokerRescue(owner);
+        if (request !== rescueRequest || !request() || !isLobbyPageVisible() || owner !== missionUserId) return;
+        if (offer.enabled !== true){
+          rescueState = null;
+          return;
+        }
+        if (offer.reason === 'cooldown' || offer.reason === 'limit'){
           var delay = Date.parse(offer.nextEligibleAt) - Date.parse(offer.serverNow);
           if (!(delay > 0)) throw new Error('invalid_rescue_time');
           offer.until = Date.now() + delay;
         }
-        rescueState = offer.enabled ? offer : null;
-      } catch (error){
-        if (request !== rescueRequest) return;
-        rescueState = rescueState && error.status !== 404 && !isAuthError(error) ? { reason: 'error' } : null;
-      } finally {
-        if (request === rescueRequest){
-          rescueRequest = null;
-          renderRescue();
+        if (offer.reason !== 'ready'){
+          rescueState = offer;
+          return;
         }
-      }
-    }
-
-    async function claimRescue(){
-      if (!lobbyAuthenticated || !missionUserId || !rescueState || rescuePending || dailyPending ||
-          welcomePending || missionPending || !isLobbyPageVisible()) return;
-      if (rescueState.reason !== 'ready'){ await refreshRescue(); return; }
-      var identity = lobbyIdentityGeneration;
-      var offer = rescueState;
-      rescueRequest = null;
-      rescuePending = true;
-      renderRescue();
-      renderDailyBonus();
-      try {
-        var result = await window.ChipsClient.claimPokerRescue(offer.offerId, missionUserId);
-        if (identity !== lobbyIdentityGeneration) return;
-        if (!result.claimed || result.amount !== offer.amount || result.account?.balance !== offer.target){
+        // Never save a ready quote for later. Another reward may have changed the wallet.
+        rescueDeferred = otherRewardPending();
+        if (rescueDeferred) { rescueState = null; return; }
+        if (typeof offer.offerId !== 'string' || !/^[a-f0-9]{64}$/.test(offer.offerId) ||
+            !Number.isSafeInteger(offer.amount) || offer.amount < 1 || offer.target !== rescueTarget || offer.amount > offer.target) throw new Error('invalid_rescue_offer');
+        rescuePending = true;
+        rescueState = { reason: 'adding' };
+        renderRescue();
+        renderDailyBonus();
+        var result = await window.ChipsClient.claimPokerRescue(offer.offerId, owner);
+        if (request !== rescueRequest) return;
+        if (result.claimed !== true || result.amount !== offer.amount || result.account?.balance !== offer.target){
           throw new Error('rescue_not_confirmed');
         }
         rescueState = { reason: 'success', amount: result.amount, balance: result.account.balance };
       } catch (error){
-        if (identity !== lobbyIdentityGeneration) return;
-        rescueState = { reason: 'error' };
-        window.ChipsClient.fetchBalance().catch(function(){});
+        if (request !== rescueRequest) return;
+        rescueState = (rescuePending || rescueState) && error.status !== 404 && !isAuthError(error) ? { reason: 'error' } : null;
+        if (rescuePending){
+          // Only a definite refusal permits one fresh quote. Never replay an uncertain write.
+          conflict = error.status === 409 && error.code === 'offer_changed' && !afterConflict;
+          window.ChipsClient.fetchBalance(owner).then(function(wallet){
+            // A second tab may have won the race. Unlock its newly affordable stakes here too.
+            if (request() && wallet?.balance >= rescueTarget) refreshProgression();
+          }).catch(function(){});
+        }
       } finally {
-        if (identity === lobbyIdentityGeneration){
+        if (request === rescueRequest){
+          rescueRequest = null;
+          var wasPending = rescuePending;
           rescuePending = false;
           renderRescue();
-          renderDailyBonus();
+          if (wasPending) renderDailyBonus();
+          if (conflict) refreshRescue(true);
         }
       }
     }
 
-    if (rescueCard){
-      rescueButton.addEventListener('click', claimRescue);
-      document.addEventListener('langchange', renderRescue);
-    }
+    if (rescueCard) document.addEventListener('langchange', renderRescue);
 
     function missionReady(item){
       return item && !item.claimed && (item.completed === true || item.claimable === true);
@@ -1840,6 +1860,7 @@
         if (fx && !confirmed && identity === lobbyIdentityGeneration) fx.cancel('cancelled');
         if (identity === lobbyIdentityGeneration){
           missionPending = false;
+          resumeDeferredRescue();
           // Keep the card visible while the next GET reconciles progress and bonus eligibility.
           if (confirmed && missionState){
             var reward = item.slot === 'all' ? missionState.allBonus : item;
@@ -1912,7 +1933,6 @@
         dailyClaimButton.disabled = dailyPending || welcomePending || missionPending || rescuePending || !canClaim;
         dailyClaimButton.textContent = dailyPending ? t('dailyWait', 'PLEASE WAIT…') : status && status.alreadyClaimed ? t('dailyTaken', 'CLAIMED') : canClaim ? t('dailyGet', 'CLAIM') + ' ' + status.amount + ' CH' : t('dailyGet', 'CLAIM');
       }
-      if (rescueButton) rescueButton.disabled = rescuePending || dailyPending || welcomePending || missionPending;
       if (welcomeBonusClaimBtn) welcomeBonusClaimBtn.disabled = welcomePending || dailyPending || missionPending || rescuePending;
       if (missionRows) missionRows.querySelectorAll('button').forEach(function(btn){ btn.disabled = dailyPending || welcomePending || missionPending || rescuePending; });
       if (dailySignInButton) dailySignInButton.hidden = lobbyAuthenticated && !(status && status.reason === 'guest_not_eligible');
@@ -2032,6 +2052,7 @@
         if (fx && !fxConfirmed && typeof fx.cancel === 'function') fx.cancel('cancelled');
         if (identity === lobbyIdentityGeneration){
           dailyPending = false;
+          resumeDeferredRescue();
           scheduleDailyReset();
           renderDailyBonus(message);
         }
@@ -2459,7 +2480,7 @@
       updateMissionClock();
       if (view === 'bonus'){
         if (focusTarget !== false) window.PokerReferrals?.refresh();
-        if (progressionState?.balance < 100) refreshRescue();
+        if (progressionState?.balance < rescueTarget) refreshRescue();
         refreshMissions();
         if (lobbyAuthenticated){
           refreshDailyBonus().catch(function(){ dailyLoadError = true; renderDailyBonus(); });
@@ -2760,6 +2781,7 @@
           await refreshWelcomeBonusBanner(true, true);
           if (identity === lobbyIdentityGeneration){
             welcomePending = false;
+            resumeDeferredRescue();
             welcomeBonusClaimBtn.textContent = 'Claim bonus';
             renderDailyBonus();
             if (!result || result.claimed !== true){
@@ -3321,10 +3343,11 @@
       progressionInFlight = apiGet(PROGRESSION_URL, isCurrent).then(function(data){
         if (!lobbyAuthenticated || !isCurrent()) return null;
         renderProgression(data);
-        if (data.balance < 100){
+        if (data.balance < rescueTarget){
           refreshRescue();
         } else if (!rescuePending && rescueState?.reason !== 'success'){
           rescueRequest = null;
+          rescueDeferred = false;
           rescueState = null;
           renderRescue();
         }
@@ -3390,6 +3413,7 @@
       rescueState = null;
       rescueRequest = null;
       rescuePending = false;
+      rescueDeferred = false;
       renderRescue();
       missionUserId = null;
       missionRequest = null;
@@ -3595,6 +3619,7 @@
     if (window.PokerLobbyNetwork){
       if ('onOffline' in window.PokerLobbyNetwork) window.PokerLobbyNetwork.onOffline = cancelLobbyJoin;
       window.PokerLobbyNetwork.onReturn = function(){
+        if (!rescuePending) rescueRequest = null;
         guestReplay = null;
         renderSingleTiers();
         refreshLobby('network');
@@ -3606,6 +3631,7 @@
       if (window.PokerLobbyNetwork) window.PokerLobbyNetwork.resume();
       if (!isLobbyPageVisible()){
         clearTimeout(missionTimer);
+        if (!rescuePending) rescueRequest = null;
         if (rescueState?.reason !== 'success') clearTimeout(rescueTimer);
         invalidateBonusCampaigns();
         clearLobbyReconnectTimer();
@@ -4310,7 +4336,7 @@
     window.addEventListener('focus', function(){
       if (dailyPending || welcomePending || missionPending || rescuePending) return;
       refreshMissions();
-      if (progressionState?.balance < 100) refreshRescue();
+      if (progressionState?.balance < rescueTarget) refreshRescue();
       refreshWelcomeBonusBanner(true);
     }); // xp-lifecycle-allow:poker-lobby-daily(2027-01-01)
     window.addEventListener('beforeunload', function(){ clearTimeout(rescueTimer); clearTimeout(missionTimer); clearTimeout(dailyResetTimer); if (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.cleanup === 'function') window.ArcadeRewardFx.cleanup(); }); // xp-lifecycle-allow:poker-lobby-daily(2027-01-01)
@@ -4326,6 +4352,7 @@
       var detail = event && event.detail;
       if (!lobbyAuthenticated || !detail || !detail.userId || detail.userId !== lobbyIdentity) return;
       welcomeOnboardingPending = !!detail.pending;
+      if (!welcomeOnboardingPending) resumeDeferredRescue();
       if (welcomeOnboardingPending){
         welcomeStatusMode = 'pending';
         setWelcomeBonusBannerVisible(false);
@@ -4343,6 +4370,7 @@
       var identity = lobbyIdentityGeneration;
       var welcome = detail.welcome && typeof detail.welcome === 'object' ? detail.welcome : { outcome: 'not_eligible' };
       welcomeOnboardingPending = false;
+      resumeDeferredRescue();
       invalidateBonusCampaigns();
       if (welcome.outcome === 'granted' && Number.isSafeInteger(welcome.amount) && welcome.amount > 0){
         setWelcomeBonusBannerVisible(false);

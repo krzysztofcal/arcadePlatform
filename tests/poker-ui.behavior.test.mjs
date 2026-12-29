@@ -272,6 +272,10 @@ function loadLobbyHarness(options = {}){
     const flyinStrong = makeElement('welcomeFlyinStrong');
     elements.welcomeFlyin.querySelector = (selector) => selector === 'strong' ? flyinStrong : null;
   }
+  if (options.chips?.fetchPokerRescue) {
+    elements.rescueCard = makeElement('rescueCard');
+    elements.rescueStatus = makeElement('rescueStatus');
+  }
   if (options.missions) {
     for (const id of ['missionCard','missionRows','missionReset','missionStatus','missionHint','pokerBonusDot']) elements[id] = makeElement(id);
     elements.missionRows.querySelectorAll = () => elements.missionRows.children.flatMap(row => row.children[1].children.filter(el => el.id === 'button'));
@@ -1270,6 +1274,130 @@ test('poker lobby welcome bonus handles pending, one-time granted confirmation w
   assert.equal(h.elements.pokerWelcomeBonusStatus.textContent, '');
   assert.ok(balanceCalls > balBeforeUnknown);
   assert.equal(claimCalls, 0);
+});
+
+function rescueLobby(chips, options = {}){
+  return loadLobbyHarness({
+    getAccessToken: async () => 'h.' + Buffer.from(JSON.stringify({ sub: 'player' })).toString('base64url') + '.s',
+    fetchResponse: async () => ({ ok: true, json: async () => ({ balance: 15, tiers: [], availableBuyIns: [] }) }),
+    chips, ...options
+  });
+}
+
+const rescueQuote = { enabled: true, reason: 'ready', offerId: 'a'.repeat(64), amount: 85, target: 100, remaining: 3 };
+const settleRescue = () => new Promise(resolve => setImmediate(resolve));
+
+test('rescue automatically submits a fresh offer once and reconciles an unknown outcome without replay', async () => {
+  const submitted = [];
+  let release, reads = 0, reconciled = 0;
+  const h = rescueLobby({
+    fetchPokerRescue: async () => { reads++; return rescueQuote; },
+    claimPokerRescue: async (id, owner) => {
+      submitted.push([id, owner]);
+      await new Promise(resolve => { release = resolve; });
+      throw new Error('receipt lost');
+    },
+    fetchBalance: async () => { reconciled++; }
+  });
+  await settleRescue();
+  h.fireDocumentEvent('chips:tx-complete');
+  await settleRescue();
+  assert.deepEqual(submitted, [[rescueQuote.offerId, 'player']]);
+  release();
+  await settleRescue();
+  assert.equal(reconciled, 1);
+  assert.equal(reads, 1);
+  assert.equal(submitted.length, 1);
+});
+
+test('rescue discards a late offer after logout, hiding the lobby or going offline', async () => {
+  for (const change of ['logout', 'hidden', 'offline']){
+    let release, authChange, writes = 0;
+    const network = { epoch: 0, offline: false, resume(){} };
+    const h = rescueLobby({
+      fetchPokerRescue: () => new Promise(resolve => { release = resolve; }),
+      claimPokerRescue: async () => { writes++; }
+    }, { authClient: { onAuthChange(fn){ authChange = fn; } }, lobbyNetwork: network });
+    await settleRescue();
+    if (change === 'logout') authChange('SIGNED_OUT', null);
+    if (change === 'hidden') h.fireVisibilityChange('hidden');
+    if (change === 'offline') { network.offline = true; network.epoch++; }
+    release(rescueQuote);
+    await settleRescue();
+    assert.equal(writes, 0, change);
+  }
+});
+
+test('rescue never spends a claim on a disabled, malformed or time-locked quote', async () => {
+  const submitted = [];
+  for (const offer of [
+    { ...rescueQuote, enabled: false }, { ...rescueQuote, offerId: '' }, { ...rescueQuote, amount: 101 },
+    ...['cooldown', 'limit'].map(reason => ({ ...rescueQuote, reason,
+      serverNow: '2026-12-29T23:59:30Z', nextEligibleAt: '2026-12-30T00:00:00Z' }))
+  ]){
+    rescueLobby({
+      fetchPokerRescue: async () => offer,
+      claimPokerRescue: async id => { submitted.push(id); }
+    });
+    await settleRescue();
+  }
+  assert.deepEqual(submitted, []);
+});
+
+test('rescue rechecks at cooldown expiry and defers the write until the welcome reward finishes', async () => {
+  let reads = 0;
+  const submitted = [];
+  const h = rescueLobby({
+    fetchPokerRescue: async () => ++reads === 1
+      ? { enabled: true, reason: 'cooldown', serverNow: '2026-12-29T23:59:30Z', nextEligibleAt: '2026-12-30T00:00:00Z' }
+      : rescueQuote,
+    claimPokerRescue: async id => { submitted.push(id); return { claimed: true, amount: 85, account: { balance: 100 } }; }
+  });
+  await settleRescue();
+  h.fireDocumentEvent('profile:welcome-pending', { userId: 'player', pending: true });
+  h.advanceTime(30000);
+  await settleRescue();
+  assert.equal(submitted.length, 0);
+  h.fireDocumentEvent('profile:welcome-pending', { userId: 'player', pending: false });
+  await settleRescue();
+  assert.equal(reads, 2);
+  assert.deepEqual(submitted, [rescueQuote.offerId]);
+});
+
+test('rescue waits for settlement and only acts on a new enabled quote', async () => {
+  let reads = 0;
+  const writes = [];
+  const h = rescueLobby({
+    fetchPokerRescue: async () => ++reads === 1 ? { enabled: true, reason: 'pending' } : rescueQuote,
+    claimPokerRescue: async id => { writes.push(id); return { claimed: true, amount: 85, account: { balance: 100 } }; }
+  });
+  await settleRescue();
+  assert.equal(writes.length, 0);
+  h.advanceTime(5000);
+  await settleRescue();
+  assert.deepEqual(writes, [rescueQuote.offerId]);
+});
+
+test('rescue bounds both settlement reads and fresh quotes after a stale wallet refusal', async () => {
+  let reads = 0;
+  const submitted = [];
+  const h = rescueLobby({
+    fetchPokerRescue: async () => { reads++; return { enabled: true, reason: 'pending' }; }
+  });
+  await settleRescue();
+  for (const delay of [5000, 15000, 40000, 60000]){
+    h.advanceTime(delay);
+    await settleRescue();
+  }
+  assert.equal(reads, 4);
+  let quote = 0;
+  rescueLobby({
+    fetchPokerRescue: async () => ({ ...rescueQuote, offerId: String(++quote).repeat(64) }),
+    claimPokerRescue: async id => { submitted.push(id); throw { status: 409, code: 'offer_changed' }; },
+    fetchBalance: async () => ({ balance: 15 })
+  });
+  await settleRescue();
+  assert.deepEqual(submitted, ['1'.repeat(64), '2'.repeat(64)]);
 });
 
 test('Mission claims suppress duplicate writes, cancel refusals and discard late payouts after account changes', async () => {

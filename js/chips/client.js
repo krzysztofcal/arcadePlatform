@@ -219,6 +219,8 @@
     }
 
     if (reward) checkRewardOwner(reward);
+    // An automatic rescue can lose foreground visibility while awaiting a token or a 401 refresh.
+    if (reward && url === RESCUE_URL && document.hidden) throw new Error('lobby_hidden');
     var network = window.PokerLobbyNetwork;
     if (network && opts.method === 'POST' && (network.offline || network.epoch !== epoch)) throw new Error('network_error');
     return fetch(window.ArcadeApi ? window.ArcadeApi.url(url) : url, Object.assign({}, opts, { headers: headers }));

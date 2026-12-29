@@ -52,7 +52,7 @@ function createClient(fetchImpl, options){
   class CustomEvent {
     constructor(type, options){ this.type = type; this.detail = options && options.detail; }
   }
-  vm.runInNewContext(source, { window, document: { dispatchEvent(event){ events.push(event); } }, CustomEvent, fetch: fetchImpl, Date, JSON, Number, atob });
+  vm.runInNewContext(source, { window, document: { get hidden(){ return options?.hidden?.(); }, dispatchEvent(event){ events.push(event); } }, CustomEvent, fetch: fetchImpl, Date, JSON, Number, atob });
   return { client: window.ChipsClient, events, published, setContext(value){ context = value; }, setToken(value){ token = value; } };
 }
 
@@ -398,6 +398,17 @@ function createClient(fetchImpl, options){
   await assert.rejects(pending, /account_changed/);
   assert.equal(state.published.length, 0);
   assert.equal(state.events.length, 0);
+}
+
+{
+  let hidden = false, posts = 0;
+  const state = createClient(async () => {
+    posts++;
+    hidden = true;
+    return { status: 401, ok: false, async json(){ return {}; } };
+  }, { hidden: () => hidden });
+  await assert.rejects(state.client.claimPokerRescue('a'.repeat(64), 'chips-user'), /lobby_hidden/);
+  assert.equal(posts, 1, 'a token refresh must not send an automatic rescue into the background');
 }
 
 for (const mission of [false, true]){
