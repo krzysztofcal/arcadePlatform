@@ -264,6 +264,28 @@ test('A failed OAuth sign-in shows its message and unlocks every provider button
   assert.deepEqual(await run('facebook', new Error('FB08 private'), native), ['facebookFailed', 'error']);
 });
 
+test('A refused password sign-in or signup shows an error, never a success', async () => {
+  const source = await read('js/account-page.js');
+  const block = source.slice(source.indexOf('  function requireAuthSuccess(res){'), source.indexOf('  function showPasswordReset(show){'));
+  const run = async (method, error) => {
+    const field = (value) => ({ value, focus() {} });
+    const statuses = [], events = [];
+    const context = { authBusy: false, deletionReceivedOwnerId: null, setOAuthButtonsBusy() {}, validEmail: () => true, t: (key) => key,
+      nodes: { signInEmail: field('a@example.invalid'), signInPass: field('wrong-password'),
+        signUpEmail: field('a@example.invalid'), signUpPass: field('wrong-password'), signUpPassConfirm: field('wrong-password') },
+      auth: { [method]: async () => ({ data: { user: null, session: null }, error }) },
+      window: { PokerEvents: (name) => events.push(name) }, setStatus: (message, tone) => statuses.push([message, tone]) };
+    vm.runInNewContext(`${block}\nthis.signIn = handleSignIn; this.signUp = handleSignUp;`, context);
+    context[method]({ preventDefault() {} });
+    await new Promise((resolve) => setImmediate(resolve));
+    return { status: statuses.at(-1), events };
+  };
+  assert.deepEqual(await run('signIn', { code: 'invalid_credentials', status: 400, message: 'Invalid login credentials' }),
+    { status: ['invalidCredentials', 'error'], events: ['poker_sign_in_failed'] });
+  assert.deepEqual((await run('signIn', { status: 429 })).status, ['authTooManyAttempts', 'error']);
+  assert.deepEqual((await run('signUp', { code: 'unexpected_failure', status: 500 })).status, ['signUpError', 'error']);
+});
+
 test('OAuth callback errors are controlled and scrubbed without logging provider text', async () => {
   const { auth, calls } = await googleHarness({ hash: '#error=access_denied&error_description=secret-provider-text' });
   assert.equal(auth.getAuthCallbackError(), 'auth_cancelled');
