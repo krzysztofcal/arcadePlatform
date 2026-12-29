@@ -33,12 +33,14 @@ async function quotaUsed(tx, id) {
   return row.used;
 }
 
-// A live ticket reserves one slot until binding or expiration.
+// A signup that started in the last 24 hours reserves one place. Only opening a link reserves nothing, so a widely
+// shared link never blocks itself. Binding checks the limit of open pairs again.
 // Serialize with binding on the inviter's account lifecycle lock.
 async function atCapacity(tx,id,code) {
   const [row]=await tx.unsafe(`select (select count(*) from private.referral_pairs
     where inviter=$1 and state in ('tracking','qualified','held'))+
-    (select count(*) from private.referral_intents where code=$2 and expires_at>clock_timestamp())>=20 as full`,[id,code]);
+    (select count(*) from private.referral_intents where code=$2 and expires_at>clock_timestamp()
+      and email_commitment is not null and issued_at>clock_timestamp()-interval '24 hours')>=20 as full`,[id,code]);
   return row.full;
 }
 
@@ -82,24 +84,38 @@ export async function issueIntent(tx, code) {
   if (!owner) refuse();
   await lockAccountLifecycle(tx,[owner.inviter]);
   if (await atCapacity(tx,owner.inviter,code) || !(await eligibility(tx,owner.inviter))?.ready || await quotaUsed(tx,owner.inviter)>=5) refuse();
+  // One link opened by a crowd or a bot must not use up the global ceiling below for everybody else.
+  const [opened]=await tx.unsafe(`select count(*)>=200 as full from private.referral_intents
+    where code=$1 and issued_at>clock_timestamp()-interval '24 hours'`,[code]);
+  if (opened.full) refuse();
   // Hard global storage ceiling even under distributed traffic. Expired tickets
   // count until pruned, so a stopped scheduler cannot grow this table forever.
   await tx.unsafe("select pg_advisory_xact_lock(hashtextextended('referral:intent:v1',0))");
-  const [cap]=await tx.unsafe('select count(*)>=5000 as full from private.referral_intents');
+  const [cap]=await tx.unsafe('select count(*)>=35000 as full from private.referral_intents');
   if (cap.full) refuse();
   const ticket = secret(32);
-  const [row] = await tx.unsafe('insert into private.referral_intents(digest,code) values($1,$2) returning expires_at',[digest(ticket),code]);
+  const [row] = await tx.unsafe(`insert into private.referral_intents(digest,code,expires_at)
+    values($1,$2,clock_timestamp()+interval '7 days') returning expires_at`,[digest(ticket),code]);
   return {ticket,expiresAt:row.expires_at};
 }
 
+// A ticket holds a place for 24 hours after its signup started.
+const noPlace = "(email_commitment is null or issued_at<=clock_timestamp()-interval '24 hours')";
 const commitment = (ticket,email) => digest(ticket+'|'+email.trim().toLowerCase());
 
 // Commit to the intended identity before signup. The random salt stays with
 // the client. Never persist an address or accept a replacement identity.
 export async function prepareInvitation(tx, ticket, email) {
+  const [source]=await tx.unsafe(`select c.inviter,c.code from private.referral_intents i
+    join private.referral_codes c using(code) where i.digest=$1 and not c.revoked`,[digest(ticket)]);
+  if (!source) refuse();
+  await lockAccountLifecycle(tx,[source.inviter]);
+  const [intent]=await tx.unsafe(`select ${noPlace} as waiting from private.referral_intents where digest=$1`,[digest(ticket)]);
+  // The place is taken here. Refuse before the account exists instead of after signup.
+  if (!intent || (intent.waiting && await atCapacity(tx,source.inviter,source.code))) refuse();
   const next=secret(32);
   const [row]=await tx.unsafe(`update private.referral_intents set digest=$2,email_commitment=$3,
-      issued_at=clock_timestamp() where digest=$1 and expires_at>clock_timestamp()
+      issued_at=case when ${noPlace} then clock_timestamp() else issued_at end where digest=$1 and expires_at>clock_timestamp()
       and (email_commitment is null or email_commitment=$4) returning expires_at`,
     [digest(ticket),digest(next),commitment(next,email),commitment(ticket,email)]);
   if (!row) refuse();

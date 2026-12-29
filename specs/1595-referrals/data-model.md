@@ -3,7 +3,7 @@ All tables are in schema `private` with RLS on. Only the server role has access.
 
 - `referral_settings`: one row, `grants` (default false).
 - `referral_codes`: one random code per inviter. `revoked` stops it.
-- `referral_intents`: hash of a one-use ticket, salted digest of the intended address, 24 hours. At most 5,000 rows. The address itself is never stored.
+- `referral_intents`: hash of a one-use ticket, salted digest of the intended address, valid for 7 days after opening the link (OWNER, 29 December 2026; the column default of 24 hours is not used). At most 35,000 rows. The address itself is never stored.
 - `referral_pairs`: one row per invited account with inviter, trusted creation and verification times, deadline (creation + 336 hours), state, UTC month, slot 1–5 and the two ledger transaction ids.
 - `referral_hands`: the existing settlement buffer can hold up to ten distinct hand keys while tracking. Only the earliest eligible settlement counts. The sweep clears the buffer once tracking ends.
 

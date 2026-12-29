@@ -132,8 +132,8 @@
       pl: 'Nowy gracz otrzyma 500 CH, a zapraszający 1000 CH. W ciągu 14 dni od rejestracji nowy gracz musi zweryfikować konto i rozegrać jedno rozdanie online, w którym sam wykona ruch. Nagrody przysługują za pierwszych 5 udanych poleceń każdego zapraszającego w miesiącu (UTC). Dla pełnoletnich. Bez zakupów. Żetony nie mają wartości pieniężnej.'
     },
     inviteReturn: {
-      en: 'Create a new account here with Google or email within 24 hours. After confirming your email, come back to this browser or app. We use your email only to match the invitation. The inviter sees totals only.',
-      pl: 'Załóż tutaj nowe konto przez Google lub e-mail w ciągu 24 godzin. Po potwierdzeniu adresu wróć do tej przeglądarki lub aplikacji. Adresu użyjemy tylko do dopasowania zaproszenia. Zapraszający widzi tylko łączne wyniki.'
+      en: 'Create a new account here with Google or email within 7 days of opening the link. After confirming your email, come back to this browser or app. We use your email only to match the invitation. The inviter sees totals only.',
+      pl: 'Załóż tutaj nowe konto przez Google lub e-mail w ciągu 7 dni od otwarcia linku. Po potwierdzeniu adresu wróć do tej przeglądarki lub aplikacji. Adresu użyjemy tylko do dopasowania zaproszenia. Zapraszający widzi tylko łączne wyniki.'
     },
     inviteGoogleEmail: { en: 'Google account email (optional)', pl: 'Adres e-mail konta Google (opcjonalnie)' },
     inviteGoogleHelp: {
