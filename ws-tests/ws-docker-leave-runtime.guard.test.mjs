@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { wsDockerBuildArgs } from "./ws-docker-build-contract.mjs";
 
 function run(cmd, args, options = {}) {
   return spawnSync(cmd, args, { encoding: "utf8", ...options });
@@ -15,7 +16,7 @@ test("docker image contains authoritative leave runtime modules", { timeout: 180
 
   const imageTag = `arcadeplatform-ws-test:${Date.now()}-leave-runtime`;
   try {
-    const build = run("docker", ["build", "-t", imageTag, "-f", "ws-server/Dockerfile", "."]);
+    const build = run("docker", wsDockerBuildArgs(imageTag));
     assert.equal(build.status, 0, `docker build failed:\n${build.stderr || build.stdout}`);
 
     const fileCheck = run("docker", [
@@ -41,7 +42,7 @@ test("docker runtime resolves authoritative leave adapter default loader", { tim
 
   const imageTag = `arcadeplatform-ws-test:${Date.now()}-leave-loader`;
   try {
-    const build = run("docker", ["build", "-t", imageTag, "-f", "ws-server/Dockerfile", "."]);
+    const build = run("docker", wsDockerBuildArgs(imageTag));
     assert.equal(build.status, 0, `docker build failed:\n${build.stderr || build.stdout}`);
 
     const runtime = run("docker", [

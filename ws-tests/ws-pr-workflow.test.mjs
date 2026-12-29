@@ -68,7 +68,8 @@ function assertRequiredOrder(text) {
   const wsClientBehavior = block.indexOf("node --test tests/poker-ws-client.test.mjs");
   const pokerV2Live = block.indexOf("node --test tests/poker-v2-live.behavior.test.mjs");
   const joinRuntimeBehavior = block.indexOf("node --test ws-tests/ws-join-runtime.behavior.test.mjs");
-  const dockerBuildContract = block.indexOf("docker build -t arcadeplatform-ws-contract:${{ github.sha }} -f \"$WS_DOCKERFILE_PATH\" \"$WS_DOCKER_BUILD_CONTEXT\"");
+  const pullNode = block.indexOf("bash scripts/ci-prepare-image.sh ws");
+  const dockerBuildContract = block.indexOf("docker build --build-arg WS_NODE_REGISTRY -t arcadeplatform-ws-contract:${{ github.sha }} -f \"$WS_DOCKERFILE_PATH\" \"$WS_DOCKER_BUILD_CONTEXT\"");
   const behavior = block.indexOf("node --test ws-server/server.behavior.test.mjs");
   const infraVpcCaddyGuard = block.indexOf("node --test ws-tests/infra-vps-caddy.guard.test.mjs");
   const imageCheck = block.indexOf("node --test ws-tests/ws-image-contains-protocol.behavior.test.mjs");
@@ -111,7 +112,7 @@ function assertRequiredOrder(text) {
   assert.equal(sharedJoinBehavior < wsClientBehavior, true);
   assert.equal(wsClientBehavior < pokerV2Live, true);
   assert.equal(pokerV2Live < joinRuntimeBehavior, true);
-  assert.equal(joinRuntimeBehavior < dockerBuildContract, true);
+  assert.ok(joinRuntimeBehavior < pullNode && pullNode < dockerBuildContract);
   assert.equal(dockerBuildContract < behavior, true);
   assert.equal(behavior < imageCheck, true);
   assert.equal(imageCheck < containerCheck, true);

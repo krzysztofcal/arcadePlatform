@@ -39,19 +39,6 @@ jobs:
     needs: impact
     if: ${{ needs.impact.outputs.chips_db == 'true' }}
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
-        env:
-          POSTGRES_PASSWORD: contractpass
-          POSTGRES_DB: chips_retention_test
-        ports:
-          - 5433:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d chips_retention_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       CHIPS_MIGRATIONS_TEST_DB_URL: postgresql://postgres:contractpass@127.0.0.1:5433/chips_retention_test
       POKER_POLICY_TEST_DB_URL: postgresql://postgres:contractpass@127.0.0.1:5433/poker_pool_test
@@ -60,6 +47,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Start disposable PostgreSQL
+        id: postgres
+        run: bash scripts/ci-prepare-image.sh chips_retention_test
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -162,6 +153,12 @@ jobs:
       - name: Run disposable PostgreSQL poker pool refill contracts
         run: node --test tests/chips/poker-pool-policy.transaction.test.mjs
 
+      - name: Remove disposable PostgreSQL
+        if: ${{ always() && steps.postgres.outputs.container_id != '' }}
+        env:
+          CONTAINER_ID: ${{ steps.postgres.outputs.container_id }}
+        run: docker rm -fv "$CONTAINER_ID"
+
   core:
     needs: impact
     if: ${{ needs.impact.outputs.core == 'true' }}
@@ -184,25 +181,17 @@ jobs:
     needs: impact
     if: ${{ needs.impact.outputs.ws_poker == 'true' || needs.impact.outputs.chips_db == 'true' }}
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
-        env:
-          POSTGRES_PASSWORD: contractpass
-          POSTGRES_DB: reset_contract
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d reset_contract"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
       CHIPS_RESET_CLI_TEST_DB_URL: postgresql://postgres:contractpass@127.0.0.1:5432/reset_contract
       TEST_DB_URL: postgresql://postgres:contractpass@127.0.0.1:5432/reset_contract
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Start disposable PostgreSQL
+        id: postgres
+        run: bash scripts/ci-prepare-image.sh reset_contract
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -226,6 +215,12 @@ jobs:
           createdb -h 127.0.0.1 -U postgres -p 5432 poker_lifecycle_test
           trap 'dropdb -h 127.0.0.1 -U postgres -p 5432 poker_lifecycle_test' EXIT
           node --test ws-server/poker/persistence/tournament-lifecycle.integration.test.mjs
+
+      - name: Remove disposable PostgreSQL
+        if: ${{ always() && steps.postgres.outputs.container_id != '' }}
+        env:
+          CONTAINER_ID: ${{ steps.postgres.outputs.container_id }}
+        run: docker rm -fv "$CONTAINER_ID"
 
   playwright:
     needs: impact
