@@ -350,3 +350,40 @@ test('photo status preserves direct Facebook proof semantics for installed clien
   });
   assert.deepEqual(extended, { ...status, avatarRevision: 1, signInOffer: { google: false, facebook: true } });
 });
+
+test('rescue contract exposes the displayed amount, claim version, next availability and wallet receipt', async () => {
+  const { createPokerRescueHandler } = await import('../netlify/functions/poker-rescue.mjs');
+  const row = { balance: '15', next_entry_seq: '5', pending: false, server_now: '2026-12-29T10:00:00Z' };
+  const handler = createPokerRescueHandler({
+    env: { CHIPS_ENABLED: '1' }, isSwitchEnabled: async () => true,
+    verifySupabaseJwt: async () => ({ valid: true, userId: '11111111-1111-4111-8111-111111111111' }),
+    beginSql: fn => fn({ unsafe: async q => q.includes('as present') ? [{ present: true, deleting: false }] : [row] }),
+    postTransaction: async () => ({ transaction: { id: 'receipt' }, account: { balance: 100 } })
+  });
+  const call = async body => {
+    const response = await handler({ httpMethod: body ? 'POST' : 'GET',
+      headers: { origin: ORIGIN, authorization: 'Bearer test' }, body: JSON.stringify(body) });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers['cache-control'], 'no-store');
+    return JSON.parse(response.body);
+  };
+  const offer = await call();
+  assert.equal(offer.enabled, true);
+  assert.equal(offer.reason, 'ready');
+  assert.equal(offer.target, 100);
+  assert.equal(offer.amount, 85);
+  assert.equal(offer.remaining, 3);
+  assert.match(offer.offerId, /^[0-9a-f]{64}$/);
+  const payment = await call({ offerId: offer.offerId });
+  assert.equal(payment.claimed, true);
+  assert.equal(payment.amount, 85);
+  assert.equal(payment.account.balance, 100);
+  assert.equal(payment.transactionId, 'receipt');
+  row.claimed_at = row.server_now;
+  row.daily_count = 3;
+  const wait = await call();
+  assert.equal(wait.reason, 'limit');
+  assert.equal(wait.serverNow, '2026-12-29T10:00:00.000Z');
+  assert.equal(wait.nextEligibleAt, '2026-12-30T00:00:00.000Z');
+  assert.equal(wait.offerId, undefined);
+});

@@ -7,6 +7,7 @@ export const FEATURE_SWITCH_NAMES = Object.freeze([
   "photo_signin_offer",
   "poker_table_3d",
   "poker_referrals",
+  "poker_rescue",
 ]);
 
 const ALLOWED_SWITCHES = new Set(FEATURE_SWITCH_NAMES);

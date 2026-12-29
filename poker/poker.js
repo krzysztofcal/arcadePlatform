@@ -1592,6 +1592,109 @@
     var missionTimer = null;
     var missionMessage = '';
 
+    var rescueCard = document.getElementById('rescueCard');
+    var rescueButton = document.getElementById('rescueClaim');
+    var rescueStatus = document.getElementById('rescueStatus');
+    var rescueState = null;
+    var rescueRequest = null;
+    var rescuePending = false;
+    var rescueTimer = null;
+
+    function renderRescue(){
+      if (!rescueCard) return;
+      clearTimeout(rescueTimer);
+      var offer = rescueState;
+      rescueCard.hidden = !offer;
+      rescueButton.disabled = rescuePending || dailyPending || welcomePending || missionPending;
+      rescueButton.hidden = !offer || ['ready', 'error', 'pending'].indexOf(offer.reason) === -1;
+      if (!offer){
+        rescueStatus.textContent = '';
+        rescueButton.textContent = '';
+        return;
+      }
+      var ready = offer.reason === 'ready';
+      rescueButton.textContent = rescuePending ? t('rescueBusy') :
+        ready ? tf('rescueClaim', { amount: offer.amount }) : t('rescueRefresh');
+      if (ready){
+        rescueStatus.textContent = tf('rescueOffer', { target: offer.target, left: offer.remaining });
+      } else if (offer.reason === 'success'){
+        rescueStatus.textContent = tf('rescueSuccess', offer);
+        rescueTimer = setTimeout(function(){
+          if (rescueState === offer){ rescueState = null; renderRescue(); }
+        }, 8000);
+      } else if (offer.reason === 'cooldown' || offer.reason === 'limit'){
+        var ms = offer.until - Date.now();
+        var minutes = Math.max(1, Math.ceil(ms / 60000));
+        var time = Math.floor(minutes / 60) + ' h ' + (minutes % 60) + ' min';
+        rescueStatus.textContent = tf(offer.reason === 'limit' ? 'rescueLimit' : 'rescueCooldown', { time: time });
+        if (isLobbyPageVisible()){
+          rescueTimer = setTimeout(ms <= 60000 ? refreshRescue : renderRescue, Math.max(0, Math.min(ms, 60000)));
+        }
+      } else {
+        rescueStatus.textContent = t(offer.reason === 'pending' ? 'rescuePending' : 'rescueError');
+      }
+    }
+
+    async function refreshRescue(){
+      if (!rescueCard || rescuePending || rescueRequest || !lobbyAuthenticated || !missionUserId ||
+          !isLobbyPageVisible() || !window.ChipsClient?.fetchPokerRescue) return;
+      var request = {};
+      rescueRequest = request;
+      try {
+        var offer = await window.ChipsClient.fetchPokerRescue(missionUserId);
+        if (request !== rescueRequest) return;
+        if (offer.nextEligibleAt){
+          var delay = Date.parse(offer.nextEligibleAt) - Date.parse(offer.serverNow);
+          if (!(delay > 0)) throw new Error('invalid_rescue_time');
+          offer.until = Date.now() + delay;
+        }
+        rescueState = offer.enabled ? offer : null;
+      } catch (error){
+        if (request !== rescueRequest) return;
+        rescueState = rescueState && error.status !== 404 && !isAuthError(error) ? { reason: 'error' } : null;
+      } finally {
+        if (request === rescueRequest){
+          rescueRequest = null;
+          renderRescue();
+        }
+      }
+    }
+
+    async function claimRescue(){
+      if (!lobbyAuthenticated || !missionUserId || !rescueState || rescuePending || dailyPending ||
+          welcomePending || missionPending || !isLobbyPageVisible()) return;
+      if (rescueState.reason !== 'ready'){ await refreshRescue(); return; }
+      var identity = lobbyIdentityGeneration;
+      var offer = rescueState;
+      rescueRequest = null;
+      rescuePending = true;
+      renderRescue();
+      renderDailyBonus();
+      try {
+        var result = await window.ChipsClient.claimPokerRescue(offer.offerId, missionUserId);
+        if (identity !== lobbyIdentityGeneration) return;
+        if (!result.claimed || result.amount !== offer.amount || result.account?.balance !== offer.target){
+          throw new Error('rescue_not_confirmed');
+        }
+        rescueState = { reason: 'success', amount: result.amount, balance: result.account.balance };
+      } catch (error){
+        if (identity !== lobbyIdentityGeneration) return;
+        rescueState = { reason: 'error' };
+        window.ChipsClient.fetchBalance().catch(function(){});
+      } finally {
+        if (identity === lobbyIdentityGeneration){
+          rescuePending = false;
+          renderRescue();
+          renderDailyBonus();
+        }
+      }
+    }
+
+    if (rescueCard){
+      rescueButton.addEventListener('click', claimRescue);
+      document.addEventListener('langchange', renderRescue);
+    }
+
     function missionReady(item){
       return item && !item.claimed && (item.completed === true || item.claimable === true);
     }
@@ -1631,7 +1734,7 @@
       } else if (missionReady(item)){
         var button = missionNode(action, 'button', 'btn sm gold', t('missionClaim', 'Claim'));
         button.type = 'button';
-        button.disabled = missionPending || dailyPending || welcomePending;
+        button.disabled = missionPending || dailyPending || welcomePending || rescuePending;
         button.setAttribute('aria-label', button.textContent + ' ' + reward + ' · ' + label);
         button.addEventListener('click', function(){ claimMission(item, button); });
       }
@@ -1714,7 +1817,7 @@
     }
 
     async function claimMission(item, button){
-      if (missionPending || dailyPending || welcomePending || !lobbyAuthenticated || !missionState ||
+      if (missionPending || dailyPending || welcomePending || rescuePending || !lobbyAuthenticated || !missionState ||
           !missionReady(item) || !isBonusViewOpen()) return;
       if (Date.parse(missionState.resetsAt) <= Date.now()){ updateMissionClock(); return; }
       var identity = lobbyIdentityGeneration;
@@ -1806,11 +1909,12 @@
       }
       if (dailyClaimButton){
         dailyClaimButton.hidden = !!(status && status.alreadyClaimed);
-        dailyClaimButton.disabled = dailyPending || welcomePending || missionPending || !canClaim;
+        dailyClaimButton.disabled = dailyPending || welcomePending || missionPending || rescuePending || !canClaim;
         dailyClaimButton.textContent = dailyPending ? t('dailyWait', 'PLEASE WAIT…') : status && status.alreadyClaimed ? t('dailyTaken', 'CLAIMED') : canClaim ? t('dailyGet', 'CLAIM') + ' ' + status.amount + ' CH' : t('dailyGet', 'CLAIM');
       }
-      if (welcomeBonusClaimBtn) welcomeBonusClaimBtn.disabled = welcomePending || dailyPending || missionPending;
-      if (missionRows) missionRows.querySelectorAll('button').forEach(function(btn){ btn.disabled = dailyPending || welcomePending || missionPending; });
+      if (rescueButton) rescueButton.disabled = rescuePending || dailyPending || welcomePending || missionPending;
+      if (welcomeBonusClaimBtn) welcomeBonusClaimBtn.disabled = welcomePending || dailyPending || missionPending || rescuePending;
+      if (missionRows) missionRows.querySelectorAll('button').forEach(function(btn){ btn.disabled = dailyPending || welcomePending || missionPending || rescuePending; });
       if (dailySignInButton) dailySignInButton.hidden = lobbyAuthenticated && !(status && status.reason === 'guest_not_eligible');
       var text = dailyReceipt ? t('dailyGot', 'Daily reward claimed. Your streak keeps growing!')
         : !lobbyAuthenticated ? t('dailyLogin', 'Sign in or create an Arcade account to claim daily rewards.')
@@ -1883,7 +1987,7 @@
     function playBonusCue(){ if (window.MobilePokerAudio) window.MobilePokerAudio.play('bonus_coins'); }
 
     async function claimDailyBonus(){
-      if (dailyPending || welcomePending || missionPending) return;
+      if (dailyPending || welcomePending || missionPending || rescuePending) return;
       dailyReceipt = null;
       if (!lobbyAuthenticated){ renderDailyBonus(); return; }
       var epoch = window.PokerLobbyNetwork && window.PokerLobbyNetwork.epoch;
@@ -2355,6 +2459,7 @@
       updateMissionClock();
       if (view === 'bonus'){
         if (focusTarget !== false) window.PokerReferrals?.refresh();
+        if (progressionState?.balance < 100) refreshRescue();
         refreshMissions();
         if (lobbyAuthenticated){
           refreshDailyBonus().catch(function(){ dailyLoadError = true; renderDailyBonus(); });
@@ -2411,6 +2516,7 @@
     function handleInsufficientChips(error){
       if (!error || error.code !== 'insufficient_chips') return false;
       setError(errorEl, insufficientChipsMessage(error.requiredBuyIn));
+      refreshRescue();
       if (window.ChipsClient && typeof window.ChipsClient.fetchBalance === 'function') {
         window.ChipsClient.fetchBalance().catch(function(){});
       }
@@ -2597,7 +2703,7 @@
     }
 
     async function claimWelcomeBonus(){
-      if (welcomePending || dailyPending || missionPending || !lobbyAuthenticated || !window.ChipsClient) return;
+      if (welcomePending || dailyPending || missionPending || rescuePending || !lobbyAuthenticated || !window.ChipsClient) return;
       var epoch = window.PokerLobbyNetwork && window.PokerLobbyNetwork.epoch;
       var identity = lobbyIdentityGeneration;
       var fx = (isLobbyRewardEligible() && window.ArcadeRewardFx && typeof window.ArcadeRewardFx.start === 'function')
@@ -3215,6 +3321,13 @@
       progressionInFlight = apiGet(PROGRESSION_URL, isCurrent).then(function(data){
         if (!lobbyAuthenticated || !isCurrent()) return null;
         renderProgression(data);
+        if (data.balance < 100){
+          refreshRescue();
+        } else if (!rescuePending && rescueState?.reason !== 'success'){
+          rescueRequest = null;
+          rescueState = null;
+          renderRescue();
+        }
         return data;
       }).catch(function(err){
         if (!lobbyAuthenticated || !isCurrent()) return null;
@@ -3274,6 +3387,10 @@
       if (window.PokerTable3D && typeof window.PokerTable3D.refresh === 'function'){
         window.PokerTable3D.refresh();
       }
+      rescueState = null;
+      rescueRequest = null;
+      rescuePending = false;
+      renderRescue();
       missionUserId = null;
       missionRequest = null;
       missionState = null;
@@ -3489,6 +3606,7 @@
       if (window.PokerLobbyNetwork) window.PokerLobbyNetwork.resume();
       if (!isLobbyPageVisible()){
         clearTimeout(missionTimer);
+        if (rescueState?.reason !== 'success') clearTimeout(rescueTimer);
         invalidateBonusCampaigns();
         clearLobbyReconnectTimer();
         return;
@@ -4190,11 +4308,12 @@
     window.addEventListener('beforeunload', stopLobbyWs); // xp-lifecycle-allow:poker-lobby-ws(2026-01-01)
     document.addEventListener('visibilitychange', handleLobbyVisibilityChange); // xp-lifecycle-allow:poker-lobby-visibility(2027-01-01)
     window.addEventListener('focus', function(){
-      if (dailyPending || welcomePending || missionPending) return;
+      if (dailyPending || welcomePending || missionPending || rescuePending) return;
       refreshMissions();
+      if (progressionState?.balance < 100) refreshRescue();
       refreshWelcomeBonusBanner(true);
     }); // xp-lifecycle-allow:poker-lobby-daily(2027-01-01)
-    window.addEventListener('beforeunload', function(){ clearTimeout(missionTimer); clearTimeout(dailyResetTimer); if (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.cleanup === 'function') window.ArcadeRewardFx.cleanup(); }); // xp-lifecycle-allow:poker-lobby-daily(2027-01-01)
+    window.addEventListener('beforeunload', function(){ clearTimeout(rescueTimer); clearTimeout(missionTimer); clearTimeout(dailyResetTimer); if (window.ArcadeRewardFx && typeof window.ArcadeRewardFx.cleanup === 'function') window.ArcadeRewardFx.cleanup(); }); // xp-lifecycle-allow:poker-lobby-daily(2027-01-01)
     document.addEventListener('chips:tx-complete', function(){
       if (!dailyPending && !welcomePending){
         invalidateBonusCampaigns();
