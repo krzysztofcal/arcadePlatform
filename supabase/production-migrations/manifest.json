@@ -1703,6 +1703,13 @@
       "sha256": "c88ecf281d90c452999bf1bec1bd590dde8b54bcdd50221ebf31cf97b931d719",
       "category": "needs-production-equivalent",
       "purpose": "POKER_RESCUE_BONUS ledger type, rescue claim counter, pending seat index and disabled poker_rescue switch with history. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261229140000_poker_referral_reward.sql",
+      "version": "20261229140000",
+      "sha256": "5381513af4ae6f02f6b557410cb8e41247f9e4c0147eb995bb413bdac024cf0d",
+      "category": "needs-production-equivalent",
+      "purpose": "#1595 Add the POKER_REFERRAL_REWARD ledger type for paired payouts. No grants or activation. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }

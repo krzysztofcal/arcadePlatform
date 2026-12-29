@@ -1,14 +1,13 @@
 # CH reward roadmap
 
-Only rescue is implemented in this change. Amounts below for new features are proposals. Keep each launch separate, default off and subject to economy and abuse review. All balances are virtual and have no cash-out.
+Rescue and referrals have separate activation gates. Achievement and level amounts below are proposals. Keep each launch separate, default off and subject to economy and abuse review. All balances are virtual and have no cash-out.
 
-## 1. Repair and verify existing referrals
+## 1. Verify first-hand referrals before activation
 
-[PR #1603](https://github.com/krzysztofcal/arcadePlatform/pull/1603) implements the [#1595 invitation flow](../1595-referrals/spec.md). Keep `poker_referrals` and `private.referral_settings.grants` off until the following checks pass.
+[PR #1603](https://github.com/krzysztofcal/arcadePlatform/pull/1603) introduced the [#1595 invitation flow](../1595-referrals/spec.md). Keep `poker_referrals` and `private.referral_settings.grants` off until the corresponding [rollout steps](../1595-referrals/quickstart.md) are approved.
 
-- Reproduce the payout failure in `tests/poker-referrals.behavior.test.mjs` with the real deferred campaign trigger installed. In a disposable PostgreSQL test the tenth qualifying hand led to `Atomic bonus claim required` on commit. Both balances remained unchanged. The isolated referral fixture lacks this trigger.
-- `grant` in `netlify/functions/_shared/poker-referrals.mjs` currently posts `PROMO_BONUS` without a `public.bonus_claims` row. `private.account_campaign_quota_guard` in `20261020190000_account_bonus_uuid_policy.sql` requires one. Introduce a dedicated full-replay referral ledger type through a forward migration and keep that guard intact. Reconcile any existing receipts or held pairs before changing payout behavior. Preserve both role-specific keys and one atomic pair payment.
-- Verify `bindInvitation`, `evaluatePending` and the scheduled sweep. Require ten distinct qualifying settled hands with an actual player action within 336 hours of registration. Award 500 CH to the newcomer and 1,000 CH to the inviter. Test nine hands, the deadline, replay, self-referral, five rewarded pairs per inviter per UTC month, concurrent sixth qualification, a lone receipt, account deletion and rollback on either leg. Follow [the existing rollout](../1595-referrals/quickstart.md) with separate approval for grants.
+- One settled online hand with the new player's own action within 336 hours of registration qualifies the pair if the other eligibility checks pass. The first five qualifying pairs per inviter per UTC month earn 500 CH for the newcomer and 1,000 CH for the inviter.
+- `grant` in `netlify/functions/_shared/poker-referrals.mjs` uses `POKER_REFERRAL_REWARD` for both credits. `tests/bonus-campaigns.transaction.test.mjs` checks the real deferred campaign trigger still rejects `PROMO_BONUS` without a claim and verifies both referral receipts. Check pending pairs, prior receipts and holds before activation.
 
 ## 2. Reward durable poker achievements
 

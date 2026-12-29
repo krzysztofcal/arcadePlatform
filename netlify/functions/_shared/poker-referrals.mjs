@@ -84,6 +84,10 @@ export async function issueIntent(tx, code) {
   if (!owner) refuse();
   await lockAccountLifecycle(tx,[owner.inviter]);
   if (await atCapacity(tx,owner.inviter,code) || !(await eligibility(tx,owner.inviter))?.ready || await quotaUsed(tx,owner.inviter)>=5) refuse();
+  // One link opened by a crowd or a bot must not use up the global ceiling below for everybody else.
+  const [opened]=await tx.unsafe(`select count(*)>=200 as full from private.referral_intents
+    where code=$1 and issued_at>clock_timestamp()-interval '24 hours'`,[code]);
+  if (opened.full) refuse();
   // Hard global storage ceiling even under distributed traffic. Expired tickets
   // count until pruned, so a stopped scheduler cannot grow this table forever.
   await tx.unsafe("select pg_advisory_xact_lock(hashtextextended('referral:intent:v1',0))");
@@ -100,6 +104,13 @@ const commitment = (ticket,email) => digest(ticket+'|'+email.trim().toLowerCase(
 // Commit to the intended identity before signup. The random salt stays with
 // the client. Never persist an address or accept a replacement identity.
 export async function prepareInvitation(tx, ticket, email) {
+  const [source]=await tx.unsafe(`select c.inviter,c.code from private.referral_intents i
+    join private.referral_codes c using(code) where i.digest=$1 and not c.revoked`,[digest(ticket)]);
+  if (!source) refuse();
+  await lockAccountLifecycle(tx,[source.inviter]);
+  const [intent]=await tx.unsafe('select email_commitment is null as opened from private.referral_intents where digest=$1',[digest(ticket)]);
+  // The place is taken here. Refuse before the account exists instead of after signup.
+  if (!intent || (intent.opened && await atCapacity(tx,source.inviter,source.code))) refuse();
   const next=secret(32);
   const [row]=await tx.unsafe(`update private.referral_intents set digest=$2,email_commitment=$3,
       issued_at=clock_timestamp() where digest=$1 and expires_at>clock_timestamp()
@@ -152,7 +163,7 @@ export function referralOrigin(env=process.env, context=BUILD_DEPLOY_CONTEXT, or
 
 async function grant(tx, write, pair, userId, role, amount) {
   const key = 'referral:v1:'+pair.id+':'+role;
-  const result = await write({tx,userId,createdBy:userId,txType:'PROMO_BONUS',reference:key,
+  const result = await write({tx,userId,createdBy:userId,txType:'POKER_REFERRAL_REWARD',reference:key,
     idempotencyKey:key,description:'Arcade Poker referral',
     metadata:{campaign_type:'referral',role,amount},
     entries:[
@@ -163,20 +174,20 @@ async function grant(tx, write, pair, userId, role, amount) {
   return result.transaction.id;
 }
 
-const qualifiedHand = 'select h.settled_at from private.referral_hands h where h.pair_id=p.id order by h.settled_at limit 1';
+const firstHand = 'select h.settled_at from private.referral_hands h where h.pair_id=p.id order by h.settled_at limit 1';
 
 // Pairs that need attention now: a stored hand, a reserved award or a passed deadline.
 // Twenty minutes let a settlement that started before the deadline finish.
 const due = `state in ('tracking','qualified') and check_at<=now()
-    and (state='qualified' or deadline<now()-interval '20 minutes' or exists(${qualifiedHand}))`;
+    and (state='qualified' or deadline<now()-interval '20 minutes' or exists(${firstHand}))`;
 export const dueInviters = `select inviter from private.referral_pairs p where inviter is not null and ${due}
   group by inviter order by min(check_at),inviter limit 10`;
 
-// The first hand, the binding, the verified address and the first accepted Terms decide the time and the UTC month.
+// The first eligible hand, the binding, the verified address and the first accepted Terms decide the time and the UTC month.
 // A later Terms version never takes a qualification away. It only delays the award until the player accepts it.
 const openPairs = `select p.id,p.inviter,p.invitee,p.state,done.at::text as at,p.deadline<now()-interval '20 minutes' as late
   from private.referral_pairs p left join lateral (
-    select greatest(p.bound_at,p.verified_at,hand.settled_at,terms.accepted) as at from (${qualifiedHand}) hand
+    select greatest(p.bound_at,p.verified_at,hand.settled_at,terms.accepted) as at from (${firstHand}) hand
     cross join lateral (select min(r.accepted_at) as accepted from private.profile_terms_receipts r
       where r.subject_kind='account' and r.subject_id=p.invitee::text) terms
     where terms.accepted is not null

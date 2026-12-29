@@ -104,29 +104,46 @@ test('everything is off after installation and only a new account with its own t
   await call(id,{action:'bind',ticket:second.ticket},409);
   await q("update private.referral_intents set expires_at=now()-interval '1 hour'");
   await call(await w.account(),{action:'bind',ticket:second.ticket},409);
-  // Twenty open places per inviter and a global ceiling of tickets. Only opening the link takes no place.
+  // Twenty open places per inviter. Only opening the link takes no place, starting a signup takes one for 24 hours.
+  const opened=await call(null,{action:'intent',code});
   await q("insert into private.referral_intents(digest,code) select lpad(n::text,64,'0'),$1 from generate_series(1,19) n",[code]);
   assert.ok((await call(host)).inviteUrl);
-  await q("update private.referral_intents set email_commitment='x' where expires_at>now()");
+  await q("update private.referral_intents set email_commitment='x' where digest like '000%'");
   assert.equal((await call(host)).inviteUrl,null);
   await call(null,{action:'intent',code},409);
+  const late={action:'prepare',ticket:opened.ticket,email:'late@example.test'};
+  await call(null,late,409);
+  await q("update private.referral_intents set issued_at=now()-interval '25 hours' where digest like '000%'");
+  await call(null,late);
+  // One link has its own daily ceiling below the global one.
   const other=(await call(old)).inviteUrl.split('=')[1];
+  await q("insert into private.referral_intents(digest,code) select lpad(n::text,64,'a'),$1 from generate_series(1,200) n",[other]);
+  await call(null,{action:'intent',code:other},409);
+  await q("delete from private.referral_intents where code=$1",[other]);
+  await call(null,{action:'intent',code:other});
   await q("insert into private.referral_intents(digest,code) select lpad(n::text,64,'0'),$1 from generate_series(20,35000) n",[code]);
   await call(null,{action:'intent',code:other},409);
 });
 
-test('one settled hand with an own human action pays both players once and together',async t=>{
+test('the first settled hand with an invitee action pays both players once and together',async t=>{
   const w=await world(t), {q,call,host,run}=w;
   await w.grants(true);
   const one=await w.add();
   assert.equal(await w.play(one,12,{source:'bot'}),0);
   assert.equal(await w.play(host,3),0);
   const table=randomUUID();
+  // Bot actions, sitting out, and an action without settlement earn nothing.
+  const [idle]=await q('select private.poker_record_settled_hand($1) as result',
+    [JSON.stringify({tableId:table,handId:'idle',facts:[{userId:one}]})]);
+  assert.equal(idle.result.referrals,0);
+  await q("insert into public.poker_actions values($1,$2,'pending','CHECK',jsonb_build_object('source','human'))",[one,table]);
   assert.equal((await w.sweep()).paid,0);
+  assert.deepEqual([await w.balance(host),await w.balance(one)],[0,0]);
   assert.equal(await w.play(one,1,{table}),1);
   assert.equal(await w.play(one,1,{table}),0);
-  // Play history disappears after a short time. The stored hands must be enough.
+  // Play history can disappear before the scheduled sweep.
   await q('delete from public.poker_actions');
+  assert.equal((await q(dueInviters))[0]?.inviter,host);
   let legs=0;
   await assert.rejects(run(async options=>{
     if (++legs===2) throw new Error('injected');
@@ -134,6 +151,7 @@ test('one settled hand with an own human action pays both players once and toget
   }),/injected/);
   assert.equal((await q('select count(*)::int as n from public.chips_transactions'))[0].n,0);
   assert.deepEqual(await w.sweep(),{qualified:1,paid:1,held:0,failed:0});
+  assert.equal(await w.play(one,9,{table,start:2}),0);
   assert.equal((await w.sweep()).paid,0);
   assert.deepEqual([await w.balance(host),await w.balance(one)],[1000,500]);
   const [total]=await q('select count(*)::int as n,sum(amount)::int as balance from public.chips_entries');
@@ -163,6 +181,7 @@ test('hands and Terms count only inside the 14 days, a pause or new Terms only d
   await age(edge,'1 minute');
   assert.equal(await w.play(edge,1),0);
   await age(late,'1 hour');
+  assert.equal(await w.play(late,1),0);
   await w.play(noTerms,1);
   await w.play(blocked,1);
   await q("update public.chips_accounts set poker_access_override='FORCE_RESTRICTED' where user_id=$1",[blocked]);
@@ -195,6 +214,9 @@ test('the first five of the UTC month take the places, later ones are closed at 
   await q(`update private.referral_pairs set account_created=${start}-interval '2 days',verified_at=${start}-interval '2 days',
     bound_at=${start}-interval '2 days',deadline=${start}+interval '12 days'`);
   await q(`update private.referral_hands set settled_at=${start}-interval '1 second'`);
+  // A second settlement before the sweep cannot move the first hand into a later month.
+  await q(`insert into private.referral_hands(pair_id,table_id,hand_id,settled_at)
+    select id,gen_random_uuid(),'second',${start} from private.referral_pairs where invitee=$1`,[prior]);
   await q(`update private.profile_terms_receipts set accepted_at=${start}-interval '2 days'`);
   const ids=[];
   for (let i=0;i<7;i++) ids.push(await w.add());
