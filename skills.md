@@ -63,6 +63,7 @@ VPS limits. Follow [shared browser job rules](docs/playwright-jobs.md).
 - `/poker/poker.js`
 - `/poker/poker-realtime.js`
 - `/poker/poker.css`
+- 3D view of the table (web only, runtime switch `poker_table_3d`): `/poker/table3d/loader.js` (page side), `/poker/table3d/src/` (scene; `build.mjs` makes `scene.js`), `netlify/functions/poker-table3d.mjs`; plan in `specs/1676-poker-3d-live/`, sources and licences in `docs/poker-3d-assets.md`
 
 ### Responsibilities
 - Table rendering

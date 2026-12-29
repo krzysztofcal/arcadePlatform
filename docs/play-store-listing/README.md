@@ -1,23 +1,23 @@
 # Arcade Poker · Google Play listing
 
-**28 December 2026 · [#1140](https://github.com/krzysztofcal/arcadePlatform/issues/1140) · [Android roadmap](https://github.com/krzysztofcal/arcadePlatform/issues/1138)**
+**29 December 2026 · [#1140](https://github.com/krzysztofcal/arcadePlatform/issues/1140) · [Android roadmap](https://github.com/krzysztofcal/arcadePlatform/issues/1138)**
 
-Use this package to review the listing for `pl.kcswh.arcadepoker`. The English and Polish drafts are ready to compare with Play Console. **Hold submission.** The current test builds differ, the old screenshots need replacing and the release checks remain open.
+Use this package to review the listing for `pl.kcswh.arcadepoker`. The English and Polish drafts are ready to compare with Play Console. **Hold submission.** The current test builds differ. Compare the December captures with the intended release and complete the Console checks before submitting.
 
 | Material | Status |
 | --- | --- |
 | [English copy](store-listing-en.md) and [Polish copy](store-listing-pl.md) | Three fields per locale. Counts include line breaks. [Play limits](https://support.google.com/googleplay/android-developer/answer/9859152?hl=en) are 30, 80 and 4,000 characters. |
 | [Emerald Palace](assets/feature-graphic-proposal-2.png) | Owner-approved feature graphic. Verified 1024 × 500, RGB PNG with no alpha. Keep [proposal 1](assets/feature-graphic-proposal-1.png) for comparison only. |
 | Store icon | Compare the actual 512 × 512, 32-bit PNG in Console with the approved branding. The Android launcher vector alone cannot verify the listing. |
-| [Screenshot inventory and capture guide](screenshots.md) | Replace the November set. Verify phone and tablet assets in each locale against the chosen release. |
+| [December screenshots and localized alt text](screenshots.md) | Eight phone and four tablet captures replace the November review set. All show the English UI. Check seasonal artwork and each locale in Console. |
 | [Closed test](closed-testing.md) | Serving builds, signed bundle checks, tester evidence, retest steps and application criteria. |
 | [P01](p01-policy-legal.md) and [Data safety](data-safety-2026-12-24-auth0.csv) | Review Console answers against all distributed builds. The [November audit](policy-compliance-verification.md), [P04](p04-account-data-readiness.md) and earlier CSVs are historical. |
 
 ## Check the copy against the game
 
-- [Guest play](../../poker/poker.js#L3526) uses temporary chips at a [private table with bots](../../ws-server/poker/table/table-manager.mjs#L869). Multiplayer and server-hosted Single Player use an account and CH.
-- [Poker Offline](../../poker/offline/offline-game.mjs#L22) starts with 5,000 local chips. The wallet refills to 5,000 below 100. Buying in again is a separate action.
-- [Onboarding](../../js/profile-onboarding.js#L150) attempts the one-time welcome credit automatically after Terms acceptance. If still eligible, a player can recover it from the [lobby](../../poker/poker.js#L2640) or [profile](../../js/account-page.js#L1528). Avoid promises about the amount or availability.
+- [Guest play](../../poker/poker.js#L3602) uses temporary chips at a [private table with bots](../../ws-server/poker/table/table-manager.mjs#L869). Multiplayer and server-hosted Single Player use an account and CH.
+- [Poker Offline](../../poker/offline/offline-game.mjs#L28) starts with 5,000 local chips. The wallet refills to 5,000 below 100. Buying in again is a separate action.
+- [Onboarding](../../js/profile-onboarding.js#L223) attempts the one-time welcome credit automatically after Terms acceptance. If still eligible, a player can recover it from the [lobby](../../poker/poker.js#L2562) or [profile](../../js/account-page.js#L1569). Avoid promises about the amount or availability.
 - [Supporter Badges](../../mobile/poker/support-billing.js) are optional cosmetic purchases in both test builds. Recheck billing scope and regional prices for the public build. Verify the [deletion link](https://play.kcswh.pl/account.html#account-deletion), in-app path and retention wording before release.
 
 ## Decisions still required

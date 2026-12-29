@@ -494,9 +494,12 @@ body.poker-lobby #offlinePackMissing:not([hidden]){color:var(--gold);}
 body.poker-lobby #offlineLobbyContent [aria-disabled="true"]{opacity:.55;cursor:not-allowed;}
 body.poker-lobby .mc h3{font-size:20px;font-weight:800;letter-spacing:-.01em;margin:0;color:var(--tx);}
 body.mobile-poker-navigation .mc .bd > p.sub{margin:0 0 4px;}
-body.poker-lobby :is(.tile--offline,.tile--single) .mode-controls .quick-tiers{gap:1px;padding:2px;}
-body.poker-lobby :is(.tile--offline,.tile--single) .mode-controls .quick-tier{font-size:12px;padding-inline:1px;}
-body.poker-lobby :is(.tile--offline,.tile--single) .mode-controls .tile-action::before{color:var(--ac);}
+body.poker-lobby :is(.tile--offline,.tile--single,.tile--3d) .mode-controls .quick-tiers{gap:1px;padding:2px;}
+body.poker-lobby :is(.tile--offline,.tile--single,.tile--3d) .mode-controls .quick-tier{font-size:12px;padding-inline:1px;}
+body.poker-lobby :is(.tile--offline,.tile--single,.tile--3d) .mode-controls .tile-action::before{color:var(--ac);}
+body.poker-lobby .tile--3d .tile-beta{position:absolute;top:8px;right:8px;padding:2px 7px;border:1px solid var(--ac);border-radius:999px;background:rgba(5,16,22,.72);color:var(--ac);font-size:10px;font-weight:800;letter-spacing:.08em;line-height:1.2;}
+body.poker-lobby .tile--3d .im h3{white-space:nowrap;}
+body.poker-lobby .poker-modes-grid.is-disconnected .tile--3d{display:none!important;}
 @media(max-width:370px){
 body.poker-lobby .poker-modes-grid,body.poker-lobby .lobby-links{gap:8px;}
 body.poker-lobby .poker-modes-grid .bd{padding:7px;}

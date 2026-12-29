@@ -1,17 +1,17 @@
 # Closed testing · Arcade Poker
 
-**28 December 2026 · [#1140](https://github.com/krzysztofcal/arcadePlatform/issues/1140) · Keep the access request on hold.** The last Console screenshot, on 26 December, showed 12 testers for 11 of the required 14 days. Check the dashboard again around 29 December if enrollment has continued. Record the actual eligibility date and whether the button is enabled. [Google also assesses engagement and feedback](https://support.google.com/googleplay/android-developer/answer/14151465?hl=en).
+**29 December 2026 · [#1140](https://github.com/krzysztofcal/arcadePlatform/issues/1140) · Keep the access request on hold.** The latest Console capture showed 12 testers enrolled for 13 of the required 14 days. The request button was disabled. Wait for the dashboard to confirm continuous enrollment and enable the request. Record the actual eligibility date. [Google also assesses engagement and feedback](https://support.google.com/googleplay/android-developer/answer/14151465?hl=en).
 
 ## 1. Release snapshot
 
-Play Reporting lists the following serving releases for `pl.kcswh.arcadepoker`. No serving release appeared for open testing or Production. The separate release detail reads returned HTTP 403 during this pass. Verify the version on an eligible installation before recording a tester result.
+On 29 December, Play Reporting listed the following serving releases for `pl.kcswh.arcadepoker`. The release details confirmed PUBLISHED for both. The track filters showed no serving release for open testing or Production. Separate detail reads for those two tracks were unavailable. Verify the installed version on an eligible device before recording a tester result.
 
 | Serving track | Source and signed bundle | English and Polish documents | What to test |
 | --- | --- | --- | --- |
 | [Alpha 1.0.33 (34)](https://github.com/krzysztofcal/arcadePlatform/actions/runs/52207416442) | [2733dabd](https://github.com/krzysztofcal/arcadePlatform/commit/2733dabd96b78886b178628167f2f1f4714c4e7d) | Terms a5, Privacy a16 | Guest play, big blind decision after calls, reconnect and offline play |
 | [Internal 1.0.35 (36)](https://github.com/krzysztofcal/arcadePlatform/actions/runs/52360226096) | [9b502c57](https://github.com/krzysztofcal/arcadePlatform/commit/9b502c57b802bbab5a074a1df5aa1a74f478928e) | Terms a5, Privacy a17 | Also check the one-time photo offer and [manual reconnect retry](https://github.com/krzysztofcal/arcadePlatform/pull/1694) |
 
-The signed AAB bytes matched the SHA-256 values in their workflow receipts. Both bundles enable Supporter Billing. The packaged legal content inside `main` and the lobby, sidebar model and onboarding scripts matched the respective source revisions.
+The signed AAB bytes matched the SHA-256 values in their workflow receipts. Both bundles enable Supporter Billing. Each bundle's legal HTML inside the `<main>` element matched its own source commit. The lobby, sidebar model and onboarding scripts also matched the corresponding revision.
 
 - Alpha 34 · `eddfb6d1db532a38363fea22e795b5cb7ff38134e5483bcaead7e9ea0e2e0927`
 - Internal 36 · `1939583c9f85aeec89605e5aa37c1fa589be771a3239adcfaf1dafa5c3026f7f`
@@ -20,11 +20,11 @@ For each future upload, verify PUBLISHED, the serving track and an eligible inst
 
 ### Closed-test evidence
 
-The owner recruited volunteers through Reddit. The one report of online play did not identify the account mode. Preserve the limited feedback as received. Keep tester contact details and draft answers private.
+The owner recruited volunteers through Reddit. One volunteer reported playing online. Their app version and account mode are unknown. The private Test feedback page showed no entries in the 29 December capture. Keep tester contact details and draft answers private. Record developer checks separately.
 
 - **Android Analytics.** Reviewed 15–27 December and preliminary 28 December in Europe/Warsaw, filtered to the Android stream and grouped by app version. [Guest starts, joins and action submissions](../poker-analytics.md) were observed. A version can be shared by tracks. The events cannot identify the opted-in cohort, count completed hands or show that the same people performed each step.
-- **Reconnect.** The preliminary 1.0.33 sample includes a socket error and repeated reconnect errors. Retry events can come from one interruption. The new controls were checked on Stage and shipped to Internal. Retest the actual Alpha build before claiming a resolution there.
-- **Stability.** The 14-day Crashlytics top issues and versions reports returned no rows. Android vitals lacked fresh daily tester rates for crashes and ANRs. Reporting is optional in the app. No crash-free percentage can be inferred.
+- **Reconnect.** The 28 December sample for 1.0.33 had one reporting session with a socket error and five failed retries. An interruption before the first table snapshot reproduced that pattern in a local simulation. The cause and outcome on the device remain unknown. No data for 1.0.35 appeared in that read. Retest each installed build separately.
+- **Stability.** The 14-day Crashlytics top issues and top versions reports had no rows. The [daily app summary](../poker-analytics.md) for 28 December returned two reported Android sessions and zero error events across versions. Android vitals lacked fresh daily tester rates for crashes and ANRs. Reporting is optional. These aggregates cannot establish a crash-free rate for Alpha or Internal.
 
 ## 2. One evidence handoff
 
@@ -100,4 +100,4 @@ Work with current eligible adults first. Keep wider recruitment on hold until th
 
 ## 7. Before a public release
 
-Keep the [physical Android GitHub sign-in check](https://github.com/krzysztofcal/arcadePlatform/issues/1140#issuecomment-7943503485) open until a permitted user verifies it on Stage. For the selected release confirm signing and recovery, rollback options, guest and account flows, offline play, bonuses, notifications, resume, back navigation, safe areas, rotation and a small screen. Check the deletion path without submitting a deletion request. Keep login credentials out of evidence.
+[PR #1668](https://github.com/krzysztofcal/arcadePlatform/pull/1668) superseded the earlier request to test GitHub sign-in in the APK. GitHub sign-in is [web only](../../js/auth/supabaseClient.js#L302). Confirm the Android account screen omits GitHub and test the sign-in methods available on that build. For the selected release confirm signing and recovery, rollback options, guest and account flows, offline play, bonuses, notifications, resume, back navigation, safe areas, rotation and a small screen. Check the deletion path without submitting a deletion request. Keep login credentials out of evidence.

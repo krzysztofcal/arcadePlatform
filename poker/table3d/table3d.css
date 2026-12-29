@@ -1,0 +1,50 @@
+.table3d-plates { position: absolute; inset: 0; overflow: hidden; pointer-events: none; font: 600 12px/1.15 system-ui, Roboto, Arial, sans-serif; color: #f2e6d4; }
+.table3d-plate { position: absolute; left: 0; top: 0; box-sizing: border-box; min-width: 78px; max-width: 148px; padding: 5px 9px 6px; border: 1px solid rgba(255, 230, 200, .22); border-radius: 12px; background: rgba(16, 11, 8, .78); will-change: transform; }
+.table3d-plate[hidden], .table3d-plates [hidden] { display: none; }
+.table3d-plate[role="button"] { pointer-events: auto; cursor: pointer; }
+.table3d-plate[role="button"]:focus-visible { outline: 2px solid #ffd9a0; outline-offset: 2px; }
+.table3d-own { position: absolute; left: max(14px, env(safe-area-inset-left)); bottom: calc(var(--table3d-low, 14px) + 94px); display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+.table3d-plate--you { position: relative; }
+.table3d-hint { padding: 4px 7px 5px; border: 1px solid rgba(224, 179, 116, .48); border-radius: 10px; background: rgba(16, 11, 8, .84); color: #ffe7a6; }
+.table3d-hint__name { display: block; margin-bottom: 3px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.table3d-hint__cards { display: flex; gap: 2px; }
+.table3d-hint .table3d-card { width: 20px; height: 27px; border-radius: 4px; font-size: 11px; }
+.table3d-hint .table3d-card i { font-size: 10px; }
+.table3d-plate__photo { flex: 0 0 auto; width: 20px; height: 20px; border-radius: 50%; object-fit: cover; }
+.table3d-plate__badge { flex: 0 0 auto; width: 14px; height: 14px; object-fit: contain; }
+.table3d-plate__note { margin-top: 3px; font-size: 10px; color: rgba(242, 230, 212, .8); white-space: nowrap; }
+.table3d-plate__nice { position: absolute; right: -12px; top: -14px; display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid #f2c35b; border-radius: 50%; background: rgba(16, 11, 8, .92); font-size: 16px; }
+.table3d-bubble { position: absolute; left: 0; top: 0; z-index: 3; display: flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: min(230px, calc(100vw - 16px)); padding: 6px 11px; border: 1px solid rgba(255, 217, 160, .7); border-radius: 14px; background: rgba(250, 243, 230, .96); color: #24180e; font-size: 13px; box-shadow: 0 4px 14px rgba(0, 0, 0, .45); animation: table3d-pop .22s ease-out; }
+.table3d-bubble--you { position: static; }
+.table3d-bubble__who { flex: 0 0 auto; max-width: 96px; overflow: hidden; color: #8a4b12; text-overflow: ellipsis; white-space: nowrap; }
+.table3d-bubble__emoji { flex: 0 0 auto; font-size: 17px; line-height: 1; }
+.table3d-bubble__text { min-width: 0; overflow-wrap: anywhere; }
+.table3d-bubble[data-side="left"]::before { content: "◂"; color: #b8701f; }
+.table3d-bubble[data-side="right"]::after { content: "▸"; color: #b8701f; }
+@keyframes table3d-pop { from { opacity: 0; scale: .7; } to { opacity: 1; scale: 1; } }
+@media (prefers-reduced-motion: reduce) { .table3d-bubble { animation: none; } }
+.table3d-plate__head { display: flex; align-items: center; gap: 5px; }
+.table3d-plate__name { flex: 1 1 auto; min-width: 0; overflow: hidden; font-size: 11px; color: rgba(242, 230, 212, .8); text-overflow: ellipsis; white-space: nowrap; }
+.table3d-plate__dealer { display: grid; place-items: center; width: 15px; height: 15px; border-radius: 50%; background: #f7efdd; color: #2a1b0e; font-size: 9px; font-weight: 800; }
+.table3d-plate__line { display: flex; align-items: baseline; gap: 7px; white-space: nowrap; }
+.table3d-plate__stack { font-size: 14px; font-weight: 700; color: #ffd9a0; font-variant-numeric: tabular-nums; }
+.table3d-plate__act { padding: 1px 6px; border: 1px solid rgba(224, 179, 116, .35); border-radius: 999px; background: rgba(224, 179, 116, .18); font-size: 11px; font-variant-numeric: tabular-nums; }
+.table3d-plate__act[data-kind="allin"] { border-color: rgba(255, 122, 92, .6); background: rgba(160, 42, 24, .5); }
+.table3d-plate__act[data-kind="win"] { border-color: #f2c35b; background: rgba(242, 195, 91, .28); color: #ffe7a6; }
+.table3d-plate__open { display: flex; gap: 3px; margin-top: 4px; }
+.table3d-plate__hand { margin-top: 3px; font-size: 11px; color: #ffe7a6; }
+.table3d-plate__clock { height: 3px; margin-top: 5px; overflow: hidden; border-radius: 2px; background: rgba(255, 230, 200, .18); }
+.table3d-plate__bar { display: block; height: 100%; background: #e0b374; transform-origin: left; }
+.table3d-plate__clock.is-short .table3d-plate__bar { background: #f0664a; }
+.table3d-plate.is-turn { border-color: #e0b374; box-shadow: 0 0 0 1px rgba(224, 179, 116, .55), 0 4px 14px rgba(224, 179, 116, .25); }
+.table3d-plate.is-winner { border-color: #f2c35b; box-shadow: 0 0 0 1px rgba(242, 195, 91, .45), 0 6px 20px rgba(224, 179, 116, .28); }
+.table3d-plate.is-folded { opacity: .5; }
+.table3d-card { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; width: 28px; height: 38px; border-radius: 5px; background: linear-gradient(180deg, #faf4ea, #e9decb); color: #19130f; font-size: 13px; line-height: 1; }
+.table3d-card i { font-style: normal; font-size: 12px; }
+.table3d-card.is-red { color: #b82323; }
+.table3d-pot { position: absolute; left: 50%; top: calc(max(8px, env(safe-area-inset-top)) + 50px); padding: 5px 12px; border: 1px solid rgba(224, 179, 116, .4); border-radius: 999px; background: rgba(16, 11, 8, .72); color: #ffd9a0; font-size: 13px; font-variant-numeric: tabular-nums; transform: translateX(-50%); }
+.table3d-tools { position: absolute; right: max(10px, env(safe-area-inset-right)); top: calc(max(8px, env(safe-area-inset-top)) + 48px); display: flex; gap: 8px; }
+.table3d-button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 1px solid rgba(255, 230, 200, .24); border-radius: 12px; background: rgba(16, 11, 8, .72); color: #f2e6d4; pointer-events: auto; cursor: pointer; }
+.table3d-button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.table3d-button[aria-pressed="false"] { opacity: .5; }
+.table3d-button:focus-visible { outline: 2px solid #ffd9a0; outline-offset: 2px; }
