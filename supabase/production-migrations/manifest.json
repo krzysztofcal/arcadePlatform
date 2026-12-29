@@ -1710,6 +1710,13 @@
       "sha256": "5381513af4ae6f02f6b557410cb8e41247f9e4c0147eb995bb413bdac024cf0d",
       "category": "needs-production-equivalent",
       "purpose": "#1595 Add the POKER_REFERRAL_REWARD ledger type for paired payouts. No grants or activation. Separate Stage apply and Production equivalent require OWNER approval."
+    },
+    {
+      "file": "20261229150000_poker_referral_grants.sql",
+      "version": "20261229150000",
+      "sha256": "b0f974ee9c1cae44c13d923f75647ebc91e62bcafe6075fc69e39096c65e08d5",
+      "category": "needs-production-equivalent",
+      "purpose": "#1595 Turn on paired invitation awards: private.referral_settings.grants=true. OWNER GO 2026-12-29. Separate Stage apply and Production equivalent require OWNER approval."
     }
   ]
 }
