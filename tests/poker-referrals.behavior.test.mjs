@@ -88,7 +88,9 @@ test('everything is off after installation and only a new account with its own t
   const code=(await call(host)).inviteUrl.split('=')[1];
   const email=randomUUID()+'@example.test';
   const raw=await call(null,{action:'intent',code});
-  const {ticket}=await call(null,{action:'prepare',ticket:raw.ticket,email});
+  const {ticket,expiresAt}=await call(null,{action:'prepare',ticket:raw.ticket,email});
+  const days=(Date.parse(expiresAt)-Date.now())/86400000;
+  assert.ok(days>6.9 && days<=7.01);
   await call(null,{action:'prepare',ticket,email:'wrong@example.test'},409);
   const bind={action:'bind',ticket};
   await call(host,bind,409);
@@ -102,12 +104,14 @@ test('everything is off after installation and only a new account with its own t
   await call(id,{action:'bind',ticket:second.ticket},409);
   await q("update private.referral_intents set expires_at=now()-interval '1 hour'");
   await call(await w.account(),{action:'bind',ticket:second.ticket},409);
-  // Twenty open places per inviter and a global ceiling of tickets.
+  // Twenty open places per inviter and a global ceiling of tickets. Only opening the link takes no place.
   await q("insert into private.referral_intents(digest,code) select lpad(n::text,64,'0'),$1 from generate_series(1,19) n",[code]);
+  assert.ok((await call(host)).inviteUrl);
+  await q("update private.referral_intents set email_commitment='x' where expires_at>now()");
   assert.equal((await call(host)).inviteUrl,null);
   await call(null,{action:'intent',code},409);
   const other=(await call(old)).inviteUrl.split('=')[1];
-  await q("insert into private.referral_intents(digest,code) select lpad(n::text,64,'0'),$1 from generate_series(20,5000) n",[code]);
+  await q("insert into private.referral_intents(digest,code) select lpad(n::text,64,'0'),$1 from generate_series(20,35000) n",[code]);
   await call(null,{action:'intent',code:other},409);
 });
 

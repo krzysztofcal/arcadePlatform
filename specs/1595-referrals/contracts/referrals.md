@@ -15,4 +15,4 @@ Consume under a lock, reject older accounts, expired tickets, revoked codes, sel
 5. Logs hold only totals: `referral_sweep`, `referral_reconciliation_required`, `referral_sweep_failed`.
 
 ## Capacity and receipts
-Live tickets and open pairs share twenty places per inviter. A ticket does not reserve one of the five monthly awards. GET returns up to 20 newest unread receipts. POST ack accepts up to 20 receipt ids of the caller.
+Open pairs and signups started in the last 24 hours share twenty places per inviter. Only opening a link takes no place. A ticket does not reserve one of the five monthly awards. GET returns up to 20 newest unread receipts. POST ack accepts up to 20 receipt ids of the caller.
