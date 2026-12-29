@@ -39,7 +39,11 @@
     diagnosticsProgressNote: { en: 'The app will restart shortly.', pl: 'Aplikacja za chwilę uruchomi się ponownie.' },
     cancel: { en: 'Cancel', pl: 'Anuluj' },
     consentScreenTitle: { en: 'Privacy choices', pl: 'Twoje zgody na prywatność' },
-    consentScreenIntro: { en: 'Choose which optional features you want to allow. You can change these anytime in Account.', pl: 'Wybierz opcjonalne funkcje, na które wyrażasz zgodę. Możesz to zmienić w dowolnym momencie w Koncie.' },
+    consentScreenShort: { en: 'All choices are optional. Change them in Account.', pl: 'Wszystkie wybory są opcjonalne. Zmienisz je w Koncie.' },
+    consentFullText: { en: 'Full text', pl: 'Pełna treść' },
+    consentCrashSummary: { en: 'Help us fix bugs. No email, account ID or messages.', pl: 'Pomagają nam naprawiać błędy. Bez e-maila, ID konta i wiadomości.' },
+    consentAnalyticsSummary: { en: 'Helps us improve the game. No cards or chip amounts.', pl: 'Pomaga nam ulepszać grę. Bez kart i kwot w żetonach.' },
+    consentPhotoSummary: { en: 'Your Google photo as your avatar. Signed-in users can see it.', pl: 'Twoje zdjęcie Google jako awatar. Widzą je zalogowani użytkownicy.' },
     consentAcceptAll: { en: 'Accept all', pl: 'Akceptuj wszystko' },
     consentRejectAll: { en: 'Reject all', pl: 'Odrzuć wszystko' },
     consentSave: { en: 'Save choices', pl: 'Zapisz wybory' },
@@ -339,7 +343,8 @@
     }
   }
 
-  function consentSwitch(host, id, titleKey, bodyKey, granted){
+  // With a summary, the complete notice stays one tap away, next to the choice it belongs to.
+  function consentSwitch(host, id, titleKey, bodyKeys, granted, summaryKey){
     var row = doc.createElement('div');
     row.id = id + 'Row';
     row.className = 'consent-screen__row';
@@ -361,11 +366,31 @@
     head.appendChild(label);
     head.appendChild(toggle);
     row.appendChild(head);
-    row.appendChild(description);
+    var short = null;
+    var opener = null;
+    if (summaryKey) {
+      short = doc.createElement('p');
+      short.id = id + 'Summary';
+      short.className = 'sub';
+      toggle.setAttribute('aria-describedby', short.id);
+      var details = doc.createElement('details');
+      details.className = 'consent-screen__full';
+      opener = doc.createElement('summary');
+      details.appendChild(opener);
+      details.appendChild(description);
+      row.appendChild(short);
+      row.appendChild(details);
+    } else {
+      row.appendChild(description);
+    }
     host.appendChild(row);
     function updateTexts(){
       label.textContent = tr(titleKey);
-      description.textContent = tr(bodyKey);
+      description.textContent = [].concat(bodyKeys).map(tr).join(' ');
+      if (!summaryKey) return;
+      short.textContent = tr(summaryKey);
+      opener.textContent = tr('consentFullText');
+      opener.setAttribute('aria-label', tr('consentFullText') + ': ' + tr(titleKey));
     }
     langRefreshers.push(updateTexts);
     updateTexts();
@@ -437,53 +462,19 @@
     var intro = doc.createElement('p');
     intro.id = 'consentScreenIntro';
     intro.className = 'sub';
-    intro.dataset.i18n = 'consentScreenIntro';
+    intro.dataset.i18n = 'consentScreenShort';
 
     var rowsHost = doc.createElement('div');
     rowsHost.className = 'consent-screen__rows';
 
-    var crashSwitch = rows.crash && consentSwitch(rowsHost, 'consentCrash', 'diagnosticsPromptTitle', 'diagnosticsPromptBody', rows.crash.state === 'granted');
-    var analyticsSwitch = rows.analytics && consentSwitch(rowsHost, 'consentAnalytics', 'pokerAnalyticsTitle', 'pokerAnalyticsBody', rows.analytics.granted);
+    var crashSwitch = rows.crash && consentSwitch(rowsHost, 'consentCrash', 'diagnosticsPromptTitle', 'diagnosticsPromptBody', rows.crash.state === 'granted', 'consentCrashSummary');
+    var analyticsSwitch = rows.analytics && consentSwitch(rowsHost, 'consentAnalytics', 'pokerAnalyticsTitle', 'pokerAnalyticsBody', rows.analytics.granted, 'consentAnalyticsSummary');
 
-    var photoTitle = null;
     var photoSwitch = null;
-    var photoBody = null;
-    var photoNote = null;
-    var photoConsentKey = rows.photo && rows.photo.noticeVersion === G4_NOTICE_VERSION ? 'googlePhotoConsentG4' : 'googlePhotoConsent';
     if (rows.photo) {
-      var photoRow = doc.createElement('div');
-      photoRow.id = 'consentPhotoRow';
-      photoRow.className = 'consent-screen__row';
-      var photoHead = doc.createElement('div');
-      photoHead.className = 'consent-screen__row-head';
-      photoTitle = doc.createElement('label');
-      photoTitle.id = 'consentPhotoTitle';
-      photoTitle.className = 'consent-screen__row-title';
-      photoTitle.setAttribute('for', 'consentPhoto');
-      photoTitle.dataset.i18n = 'consentPhotoRowTitle';
-      photoSwitch = doc.createElement('input');
-      photoSwitch.type = 'checkbox';
-      photoSwitch.id = 'consentPhoto';
-      photoSwitch.className = 'consent-screen__switch';
-      photoSwitch.checked = rows.photo.granted === true;
-      photoSwitch.setAttribute('aria-labelledby', 'consentPhotoTitle');
-      photoSwitch.setAttribute('aria-describedby', 'consentPhotoBody');
-      photoHead.appendChild(photoTitle);
-      photoHead.appendChild(photoSwitch);
-      photoBody = doc.createElement('p');
-      photoBody.id = 'consentPhotoBody';
-      photoBody.className = 'sub';
-      photoBody.dataset.i18n = photoConsentKey;
-      photoRow.appendChild(photoHead);
-      photoRow.appendChild(photoBody);
-      if (!rows.photo.signedIn) {
-        photoNote = doc.createElement('p');
-        photoNote.id = 'consentPhotoSignInNote';
-        photoNote.className = 'sub consent-screen__note';
-        photoNote.dataset.i18n = 'consentPhotoAtSignIn';
-        photoRow.appendChild(photoNote);
-      }
-      rowsHost.appendChild(photoRow);
+      var photoKeys = [rows.photo.noticeVersion === G4_NOTICE_VERSION ? 'googlePhotoConsentG4' : 'googlePhotoConsent'];
+      if (!rows.photo.signedIn) photoKeys.unshift('consentPhotoAtSignIn');
+      photoSwitch = consentSwitch(rowsHost, 'consentPhoto', 'consentPhotoRowTitle', photoKeys, rows.photo.granted === true, 'consentPhotoSummary');
     }
 
     var privacyWrap = doc.createElement('p');
@@ -535,10 +526,7 @@
     function updateTexts(){
       title.textContent = tr('consentScreenTitle');
       closeBtn.setAttribute('aria-label', tr('diagnosticsPromptClose'));
-      intro.textContent = tr('consentScreenIntro');
-      if (photoTitle) photoTitle.textContent = tr('consentPhotoRowTitle');
-      if (photoBody) photoBody.textContent = tr(photoConsentKey);
-      if (photoNote) photoNote.textContent = tr('consentPhotoAtSignIn');
+      intro.textContent = tr('consentScreenShort');
       privacyLink.textContent = tr('diagnosticsPrivacyLink');
       privacyLink.setAttribute('href', privacyHref());
       rejectAllBtn.textContent = tr('consentRejectAll');
