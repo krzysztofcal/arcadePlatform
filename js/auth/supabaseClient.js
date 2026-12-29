@@ -479,6 +479,7 @@
     var client = getClient();
     if (!client || !client.auth || typeof client.auth.updateUser !== 'function') return Promise.reject(new Error('Authentication client not ready'));
     return client.auth.updateUser({ password: password }).then(function(result){
+      if (result && result.error) return result;
       recoveryPending = false;
       recoverySession = null;
       return result;

@@ -1847,7 +1847,7 @@
         setStatus(t('signedInSuccessfully', 'Signed in successfully.'), 'success', 'auth');
         openAccountPanel(user);
       } else {
-        setStatus(t('signedInRedirecting', 'Signed in. Redirecting...'), 'success', 'auth');
+        setStatus(t('signInError', 'Could not sign in. Please try again.'), 'error');
       }
     }).catch(function(err){
       window.PokerEvents?.('poker_sign_in_failed');
