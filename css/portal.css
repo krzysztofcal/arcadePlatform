@@ -385,6 +385,8 @@ dialog#webConsent{width:min(560px,calc(100% - 24px));max-height:90dvh;overflow:a
 #webConsent .web-consent__item{flex:none;background:var(--sf2);border:1px solid var(--bd);border-radius:14px;}
 #webConsent label{display:flex;align-items:flex-start;gap:12px;padding:12px 14px 0;cursor:pointer;}
 #webConsent summary{min-height:44px;padding:0 14px 0 46px;display:flex;align-items:center;font-size:13px;color:var(--ac);text-decoration:underline;cursor:pointer;}
+#webConsent summary::after{content:'▾';margin-left:6px;}
+#webConsent details[open] summary::after{content:'▴';}
 #webConsent details p{padding:0 14px 14px 46px;font-size:13px;}
 #webConsent input{flex:none;width:20px;height:20px;margin:2px 0;accent-color:var(--ac);}
 #webConsent strong{display:block;margin-bottom:2px;}
