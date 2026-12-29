@@ -1,5 +1,7 @@
 # Google Play Store Listing — Policy & Requirements Working Audit
 
+> **Historical snapshot from November 2026.** The counts, products, policy versions and readiness claims below describe the old draft. Use the [current listing package](README.md), [P01](p01-policy-legal.md) and [closed-test evidence](closed-testing.md) for all new checks.
+
 **Reference Issue:** [#1140](https://github.com/krzysztofcal/arcadePlatform/issues/1140) / P05  
 **Strategic Roadmap:** [#1138](https://github.com/krzysztofcal/arcadePlatform/issues/1138) (Milestone M1)  
 **Verification Date:** 2026-10-23 · **Refreshed:** 2026-11-14 (audit of 2026-11-11)  
