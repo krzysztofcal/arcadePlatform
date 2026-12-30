@@ -141,7 +141,7 @@ export async function backup(dir,old,pass,get=fetch) {
         manifest.push(image.sha256+'  '+path);
       }
     }
-    await writeFile(join(tmp,'SHA256SUMS'),manifest.join('\n')+'\n');
+    await writeFile(join(tmp,'SHA256SUMS'),manifest.length ? manifest.join('\n')+'\n' : '');
     const options = {env:{PATH:process.env.PATH},stdio:['pipe','ignore','pipe']};
     const tar = join(tmp,'previous.tar');
     execFileSync('tar',['-cf',tar,'-C',tmp,'SHA256SUMS',...slots],options);

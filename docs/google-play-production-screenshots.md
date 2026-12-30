@@ -68,9 +68,13 @@ ghx workflow run google-play-production-screenshots.yml -R krzysztofcal/arcadePl
 6. To recover, extract the artifact ZIP to an empty private folder. With GnuPG installed, run the following there and enter the saved key at its prompt.
 
    ```bash
-   gpg --output previous.tar --decrypt screenshots.tar.gpg &&
+   (
+     set -eu
+     gpg --output previous.tar --decrypt screenshots.tar.gpg
      tar -xf previous.tar
-   if test -s SHA256SUMS; then sha256sum -c SHA256SUMS; fi
+     test -f SHA256SUMS
+     if test -s SHA256SUMS; then sha256sum -c SHA256SUMS; fi
+   )
    ```
 
    Files are numbered in the old order under language and Play image type. An empty directory means no previous screenshots in that slot. After checking every checksum, restore in Console with separate owner approval, including any previous JPEGs or empty slots. Keep backups private.

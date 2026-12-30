@@ -85,6 +85,21 @@ test('reject disguised, truncated, oversized, corrupt or wrong aspect PNGs',()=>
     Buffer.concat([images[0],Buffer.from('trailing')])]) assert.throws(()=>validatePng(bytes));
 });
 
+function decryptBackup(dir,pass) {
+  return execFileSync('gpg',['--homedir',dir,'--batch','--pinentry-mode','loopback',
+    '--passphrase-fd','0','--decrypt',join(dir,'screenshots.tar.gpg')],{input:pass,stdio:['pipe','pipe','pipe']});
+}
+
+test('empty gallery recovery preserves the slot and skips checksum validation of zero files',async t=>{
+  const dir=await scratch(t);
+  const pass='e'.repeat(64);
+  await backup(dir,{'en-US/sevenInchScreenshots':[]},pass);
+  const archive=decryptBackup(dir,pass);
+  const manifest=execFileSync('tar',['-xOf','-','SHA256SUMS'],{input:archive});
+  assert.equal(manifest.length,0);
+  assert.ok(execFileSync('tar',['-tf','-'],{input:archive,encoding:'utf8'}).includes('en-US/sevenInchScreenshots/'));
+});
+
 test('encrypted backup contains ordered hash-verified originals, no preview URLs or tokens',async t=>{
   const dir=await scratch(t);
   const old=images[0];
@@ -98,8 +113,7 @@ test('encrypted backup contains ordered hash-verified originals, no preview URLs
     return new Response(old);
   };
   await backup(dir,map,pass,fetchPreview);
-  const archive=execFileSync('gpg',['--homedir',dir,'--batch','--pinentry-mode','loopback',
-    '--passphrase-fd','0','--decrypt',join(dir,'screenshots.tar.gpg')],{input:pass,stdio:['pipe','pipe','pipe']});
+  const archive=decryptBackup(dir,pass);
   assert.equal(archive.includes('googleusercontent'),false);
   assert.deepEqual(execFileSync('tar',['-xOf','-','en-US/phoneScreenshots/01.png'],{input:archive}),old);
   assert.ok(archive.includes(hash(old)));
