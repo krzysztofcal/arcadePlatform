@@ -318,6 +318,7 @@ function createPokerV2Harness(options = {}){
 }
 
 function makeSnapshotPayload(overrides = {}){
+  const now = Date.now();
   return {
     tableId: 't1',
     stateVersion: 1,
@@ -333,7 +334,7 @@ function makeSnapshotPayload(overrides = {}){
       betThisRoundByUserId: { 'user-1': 1, 'bot-1': 2 },
       pot: { total: 3 },
       board: { cards: [] },
-      turn: { userId: 'user-1', startedAt: Date.now() - 1000, deadlineAt: Date.now() + 19000 }
+      turn: { userId: 'user-1', startedAt: now - 1000, deadlineAt: now + 19000 }
     },
     private: { holeCards: ['AS', 'KS'], playerState: { status: 'ACTIVE', stack: 100, canRebuy: false } },
     ...overrides
