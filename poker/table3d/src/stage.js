@@ -66,9 +66,9 @@ export function createStage(o) {
 const { canvas, live = false, still = false, plain = false } = o;
 let W = 1, H = 1; // size of the picture in points
 let quality = o.hd ? 'high' : 'low'; // the light mode is the default: it keeps the phone cool
-let sharp = 1.5; // pixels per point in the light mode; it goes down by itself on a slow phone
+let sharp = o.android ? 1.25 : 1.5; // pixels per point in the light mode; it goes down by itself on a slow phone
 let shot = SHOTS[o.shot] ? o.shot : 'gracz';
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'default' });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: o.android ? 'low-power' : 'default' });
 renderer.toneMapping = THREE.CustomToneMapping;
 renderer.toneMappingExposure = EXPOSURE;
 renderer.shadowMap.enabled = true;
@@ -588,10 +588,10 @@ function loop(now) {
   if (document.hidden || skipping || api.paused) return;
   if (behind() > 4 && !api.yourTurn) { catchUp().catch(broken); return; }
   const gap = now - last;
-  // 60 pictures a second only while you turn the camera, 30 while something moves, 20 while everybody sits and thinks
+  // 60 pictures a second only while you turn the camera on the web, 30 while something moves, 20 while everybody sits and thinks
   if (acting() || move.t < 1 || crowd.some((p) => p.speed > 0.12 || p.films.L || p.films.R)) lively = now;
   const quick = controls.active || api.meter, calm = now - lively > 700;
-  if (gap < (quick ? 13 : calm ? 46 : 30)) return;
+  if (gap < (quick && !o.android ? 13 : calm && !quick ? 46 : 30)) return;
   try { frame(Math.min(LONGEST, Math.max(0, gap / 1000)) * api.tempo); } catch (error) { broken(error); return; }
   if (gap / 1000 > LONGEST && gap < 1000) o.afterStep?.(gap / 1000 - LONGEST, false); // the server does not wait for a slow phone
   if (quality === 'low' && !api.meter && gap < 500) keepUp(gap, calm);

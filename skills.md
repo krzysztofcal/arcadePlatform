@@ -63,7 +63,7 @@ VPS limits. Follow [shared browser job rules](docs/playwright-jobs.md).
 - `/poker/poker.js`
 - `/poker/poker-realtime.js`
 - `/poker/poker.css`
-- 3D view of the table (web only, runtime switch `poker_table_3d`): `/poker/table3d/loader.js` (page side), `/poker/table3d/src/` (scene; `build.mjs` makes `scene.js`), `netlify/functions/poker-table3d.mjs`; plan in `specs/1676-poker-3d-live/`, sources and licences in `docs/poker-3d-assets.md`
+- Online 3D tables use separate switches `poker_table_3d` (web) and `poker_table_3d_android` (Android) through `netlify/functions/poker-table3d.mjs`. The loader in `poker/table3d/loader.js` starts the scene built from `poker/table3d/src/` by `poker/table3d/build.mjs`. See `specs/1676-poker-3d-live/`, `docs/poker-3d-assets.md` and the Android checks in `mobile/poker/README.md`.
 - Game-like lobby (runtime switch `poker_game_lobby`): `/poker/game-lobby-boot.js` (early switch state), `/poker/game-lobby.js` and `/poker/game-lobby.css` (scene that reads and presses the controls of `poker/index.html`), `netlify/functions/poker-game-lobby.mjs`; plan in `specs/1708-game-lobby/`.
 - Invite a player (runtime switch `poker_referrals`): `/js/referrals.js`, `netlify/functions/poker-referrals.mjs`, `poker-referrals-scheduled.mjs`, `_shared/poker-referrals.mjs`; plan in `specs/1595-referrals/`
 

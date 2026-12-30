@@ -448,6 +448,10 @@ test("scripts/ops/feature-switch.mjs validates inputs and runs atomic updates wi
     await db.exec(m6);
     await db.exec(await readFile(new URL("../supabase/migrations/20261229160000_runtime_switch_poker_game_lobby.sql", import.meta.url), "utf8"));
 
+    const android = await readFile(new URL("../supabase/migrations/20261229220000_runtime_switch_poker_table_3d_android.sql", import.meta.url), "utf8");
+    await db.exec(android);
+    await db.exec(android);
+    assert.equal((await db.query("select 1 from private.feature_switch_history where name='poker_table_3d_android' and revision=1 and not enabled")).rows.length, 1);
     const rows = (await db.query("select name, enabled, revision from private.feature_switches order by name")).rows;
     assert.deepEqual(rows.map((r) => [r.name, r.enabled, Number(r.revision)]), [
       ["facebook_photo", false, 1],
@@ -457,6 +461,7 @@ test("scripts/ops/feature-switch.mjs validates inputs and runs atomic updates wi
       ["poker_referrals", false, 1],
       ["poker_rescue", false, 1],
       ["poker_table_3d", false, 1],
+      ["poker_table_3d_android", false, 1],
       ["poker_table_photos", true, 1],
       ["public_profiles", true, 1],
       ["xp_leaderboard", true, 1],

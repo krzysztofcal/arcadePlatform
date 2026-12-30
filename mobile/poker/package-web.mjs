@@ -53,7 +53,7 @@ async function copy(name){
   if (name.startsWith('../') || path.isAbsolute(name)) throw new Error('Asset outside repository');
   let value = await readFile(path.join(root, name));
   // Reuse table styles (including JS panel styles) with the native single-owner values.
-  if (name === 'poker/poker-v2.css' || name === 'css/poker-sitgo.css' || name === 'poker/poker-v2.js' || name === 'poker/offline/renderer.generated.js') {
+  if (name === 'poker/table3d/table3d.css' || name === 'poker/poker-v2.css' || name === 'css/poker-sitgo.css' || name === 'poker/poker-v2.js' || name === 'poker/offline/renderer.generated.js') {
     value = Buffer.from(value.toString().replace(/env\(safe-area-inset-(top|right|bottom|left)(?:,\s*0px)?\)/g, 'var(--mobile-safe-$1,0px)'));
   }
   await put(name, value);
@@ -185,9 +185,8 @@ for (const name of pages) {
   for (const match of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
     if (/^(https?:|data:|#|mailto:)/.test(match[1])) continue;
     const url = new URL(match[1], 'https://localhost/' + name);
-    if (!url.pathname.startsWith('/poker/table3d/') && /\.(js|css|png|webp|svg|jpg|woff2?)$/.test(url.pathname)) await copy(url.pathname.slice(1));
+    if (/\.(js|css|png|webp|svg|jpg|woff2?)$/.test(url.pathname)) await copy(url.pathname.slice(1));
   }
-  html = html.split('\n').filter((line) => !line.includes('/poker/table3d/')).join('\n'); // the 3D table is for the web only
   const hashes = [...html.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)].map(m => "'sha256-" + createHash('sha256').update(m[1]).digest('base64') + "'");
   const csp = `default-src 'self'; script-src 'self' ${hashes.join(' ')} ${name === 'poker/index.html' ? "'" + launch.match(/integrity="([^"]+)"/)[1] + "'" : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: ${config.supabaseUrl}; connect-src 'self' ${config.apiOrigin} ${config.supabaseUrl} ${config.wsUrl}; font-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'`;
   // Keep the hashed table entry guard ahead of even the synchronous WebView scripts.
@@ -211,6 +210,9 @@ for (const name of pages) {
   await put(name, html);
 }
 await cp(path.join(root, 'poker/assets'), path.join(out, 'poker/assets'), { recursive: true });
+// The scene loads these locally on demand. Keep source files and build tools out of the app.
+for (const name of ['scene.js', 'table3d.css', 'files.json']) await copy('poker/table3d/' + name);
+await cp(path.join(root, 'poker/table3d/assets'), path.join(out, 'poker/table3d/assets'), { recursive: true });
 await put('index.html', launch);
 // #1146: local audio for the native Android owner; WWW never references these files.
 const audioFiles = [];

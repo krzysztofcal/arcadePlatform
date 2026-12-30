@@ -573,6 +573,7 @@ function createLoaderHarness(options = {}){
     window: {
       BUILD_INFO: options.buildInfo !== undefined ? options.buildInfo : { context: 'production', isPreview: false },
       MOBILE_POKER_CONFIG: options.mobileConfig,
+      ArcadeApi: options.arcadeApi,
       SupabaseAuthBridge: bridgeMock,
       I18N: { getLang: () => 'en', t: (k) => k },
       KLog: { log(kind, data){ klogs.push({ kind, data }); } },
@@ -680,6 +681,40 @@ test('loader: capable() and available() obey capabilities and server permission 
   assert.equal(ok.sandbox.window.PokerTable3D.available(), true);
   assert.equal(ok.getWebglCalls(), 1, 'WebGL2 probe must run only once');
   assert.equal(ok.getLoseContextCalls(), 1, 'WebGL2 probe context must be lost after probing');
+});
+
+test('Android checks only its own permission at the bound API and reads scene assets locally', async () => {
+  const origin = 'https://deploy-preview-123--playkcswh.netlify.app';
+  const mobileConfig = { apiOrigin: origin };
+  const arcadeApi = { url: path => origin + path };
+  const calls = [];
+  const make = (answer, options = {}) => createLoaderHarness({
+    mobileConfig, arcadeApi,
+    fetch: async (url, opts) => {
+      calls.push([url, opts?.redirect]);
+      return { ok: true, json: async () => answer };
+    }, ...options
+  }).sandbox.window.PokerTable3D;
+  const on = { androidEnabled: true };
+  for (const options of [{ signedIn: false }, { webgl2: false }, { unpack: false }, { arcadeApi: { url(){ throw new Error('invalid channel'); } } }]){
+    assert.equal(await make(on, options).refresh(), false);
+  }
+  assert.equal(calls.length, 0);
+  // A web cache hit, legacy web response or malformed field must not opt in an installed app.
+  for (const answer of [{ enabled: true }, { androidEnabled: false }, { androidEnabled: 'true' }]){
+    const api = make(answer);
+    assert.equal(await api.refresh(), false);
+    assert.equal(api.available(), false);
+  }
+  const api = make(on);
+  assert.equal(await api.refresh(), true);
+  assert.equal(api.available(), true);
+  await api.preload();
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(api.preload({ signal: controller.signal }), { name: 'AbortError' });
+  assert.equal(calls.length, 4);
+  for (const call of calls) assert.deepEqual(call, [origin + '/.netlify/functions/poker-table3d?platform=android', 'error']);
 });
 
 test('loader: preload fetches core, vegas, marek and 5 random others at max concurrency 6 with byte progress', async () => {
