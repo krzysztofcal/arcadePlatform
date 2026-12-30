@@ -46,6 +46,7 @@ section#privacyCenter.card.account-privacy  (before #accountMore)
 
 ## 5. Consent screen (`mobile/poker/diagnostics.js::showConsentScreen(bridge, rows)`)
 - **`rows`:** `{ crash: { state: 'unset'|'granted'|'denied' } | null, photo: { signedIn: boolean, granted: boolean, noticeVersion, scope } | null }`, built by `initConsentUi`. A row is `null` when unavailable. The initial switch is on only for `state === 'granted'` or `granted === true`.
+- **Texts:** each row shows a short summary (`#<id>Summary`); the complete, unchanged notice (`#<id>Body`) opens in place under "Full text".
 - **Controls:**
   - switches `#consentCrash` and `#consentPhoto`;
   - buttons `#consentRejectAll`, `#consentAcceptAll` and `#consentSave`, with equal classes;
