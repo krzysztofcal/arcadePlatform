@@ -311,10 +311,24 @@ export async function publisherTransport(credentials,expected,packageName) {
     String(result.token_type).toLowerCase() === 'bearer','oauth_response_invalid');
   const headers = {Authorization:'Bearer '+result.access_token};
   return {
-    api:async (method,path,body)=>responseJson(await fetch(root+app+path,{
-      method,headers:{...headers,'Content-Type':'application/json'},redirect:'error',signal:AbortSignal.timeout(30000),
-      body:body === undefined ? undefined : JSON.stringify(body)
-    }),'publisher'),
+    api:async (method,path,body)=>{
+      const response = await fetch(root+app+path,{
+        method,headers:{...headers,'Content-Type':'application/json'},redirect:'error',signal:AbortSignal.timeout(30000),
+        body:body === undefined ? undefined : JSON.stringify(body)
+      });
+      if (method === 'DELETE' && /^\/edits\/[0-9]+$/.test(path) && response.ok) return;
+      return responseJson(response,'publisher');
+    },
+    uploadScreenshot:async (editId,slot,binary)=>{
+      requireThat(packageName === 'pl.kcswh.arcadepoker' &&
+        expected === 'play-console-prod-screenshots@arcade-hub-stage-1100.iam.gserviceaccount.com' &&
+        matches(editId,/^[0-9]{1,40}$/) &&
+        matches(slot,/^(en-US|pl-PL)\/(phoneScreenshots|sevenInchScreenshots|tenInchScreenshots)$/),'image_endpoint_invalid');
+      return responseJson(await fetch(root+'/upload'+app+'/edits/'+editId+'/listings/'+slot+'?uploadType=media',{
+        method:'POST',headers:{...headers,'Content-Type':'image/png'},body:binary,
+        redirect:'error',signal:AbortSignal.timeout(60000)
+      }),'screenshot');
+    },
     upload:async (editId,binary)=>responseJson(await fetch(root+'/upload'+app+'/edits/'+editId+'/bundles?uploadType=media',{
       method:'POST',headers:{...headers,'Content-Type':'application/octet-stream'},body:binary,
       redirect:'error',signal:AbortSignal.timeout(180000)
