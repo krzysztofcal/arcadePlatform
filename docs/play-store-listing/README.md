@@ -10,6 +10,7 @@ Use this package to review the listing for `pl.kcswh.arcadepoker`. The English a
 | [Emerald Palace](assets/feature-graphic-proposal-2.png) | Owner-approved feature graphic. Verified 1024 × 500, RGB PNG with no alpha. Keep [proposal 1](assets/feature-graphic-proposal-1.png) for comparison only. |
 | Store icon | Compare the actual 512 × 512, 32-bit PNG in Console with the approved branding. The Android launcher vector alone cannot verify the listing. |
 | [December screenshots and localized alt text](screenshots.md) | Eight phone and four tablet captures replace the November review set. All show the English UI. Check seasonal artwork and each locale in Console. |
+| [Screenshot replacement](../google-play-production-screenshots.md) | Protected API workflow for existing Polish and US English galleries. Owner setup and approval required. |
 | [Closed test](closed-testing.md) | Serving builds, signed bundle checks, tester evidence, retest steps and application criteria. |
 | [P01](p01-policy-legal.md) and [Data safety](data-safety-2026-12-24-auth0.csv) | Review Console answers against all distributed builds. The [November audit](policy-compliance-verification.md), [P04](p04-account-data-readiness.md) and earlier CSVs are historical. |
 

@@ -1,0 +1,94 @@
+name: Google Play screenshot galleries
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Pinned screenshot commit, slots and ordered PNG hashes (JSON)
+        type: string
+        required: true
+  pull_request:
+    paths:
+      - '.github/workflows/google-play-production-screenshots.yml'
+      - 'scripts/ops/play-production-screenshots.mjs'
+      - 'scripts/ops/play-screenshot-files.mjs'
+      - 'scripts/ops/play-stage-write.mjs'
+      - 'scripts/www-release-actions.mjs'
+      - 'tests/play-production-screenshots.test.mjs'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: google-play-production-screenshots-${{ github.event_name == 'workflow_dispatch' && 'live' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && github.repository == 'krzysztofcal/arcadePlatform'
+      && github.ref == 'refs/heads/main' && github.run_attempt == 1
+      && github.actor == 'arcade-code-agent[bot]' && github.actor == github.triggering_actor)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.images.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Offline gallery and publisher regressions
+        run: node --test tests/play-production-*.test.mjs tests/play-stage-write.test.mjs tests/play-alpha.test.mjs
+      - id: images
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAY_REQUEST: ${{ inputs.request }}
+        run: node scripts/ops/play-production-screenshots.mjs review
+
+  replace:
+    needs: review
+    if: github.event_name == 'workflow_dispatch' && github.run_attempt == 1 && needs.review.outputs.digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: google-play-production-screenshots
+    env:
+      PREFLIGHT_DIGEST: ${{ needs.review.outputs.digest }}
+      PLAY_REQUEST: ${{ inputs.request }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Verify the owner and the approved request before loading credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ops/play-production-screenshots.mjs approved
+      - name: Verify and encrypt the existing images
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAY_SCREENSHOTS_JSON: ${{ secrets.PLAY_SCREENSHOTS_JSON }}
+          SCREENSHOTS_BACKUP_KEY: ${{ secrets.SCREENSHOTS_BACKUP_KEY }}
+        run: node scripts/ops/play-production-screenshots.mjs backup
+      - name: Preserve the encrypted backup before any replacement
+        id: archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: play-screenshots-before-${{ github.run_id }}
+          path: ${{ runner.temp }}/screenshots.tar.gpg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Replace selected galleries in one edit and read them back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAY_SCREENSHOTS_JSON: ${{ secrets.PLAY_SCREENSHOTS_JSON }}
+          BEFORE: ${{ steps.previous.outputs.before }}
+          BACKUP_ID: ${{ steps.archive.outputs.artifact-id }}
+        run: node scripts/ops/play-production-screenshots.mjs apply
