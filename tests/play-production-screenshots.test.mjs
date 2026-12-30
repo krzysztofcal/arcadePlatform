@@ -2,12 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import {
-  parseRequest, localRequest, loadImages, backup, validatePng
+  parseRequest, localRequest, loadImages, backup, validatePng, sealOriginals, loadOriginals, openOriginals
 } from '../scripts/ops/play-screenshot-files.mjs';
 
 import { digest, publisherTransport } from '../scripts/ops/play-stage-write.mjs';
@@ -155,6 +155,57 @@ test('bind images, run, protected main and owner confirmation before authenticat
 
 const slot='en-US/phoneScreenshots';
 const other='pl-PL/sevenInchScreenshots';
+test('only an approved, pinned and authenticated original pack can supply backup bytes',async()=>{
+  const {encrypted,key}=sealOriginals(images);
+  const ref={sourceSha:main,sha256:hash(encrypted)};
+  const request={...input(),originals:ref};
+  assert.deepEqual(parseRequest(request),parseRequest(input()));
+  assert.notEqual(approval(env,request).digest,approval(env,input()).digest);
+  for (const originals of [null,{}, {...ref,sourceSha:'main'}, {...ref,sha256:'bad'}, {...ref,url:'other'}]) {
+    assert.throws(()=>parseRequest({...request,originals}),/originals_ref_invalid/);
+  }
+  const data=await loadOriginals(ref,async (url,options)=>{
+    assert.equal(url,'https://api.github.com/repos/krzysztofcal/arcadePlatform/contents/docs/play-store-listing/screenshots/originals.enc?ref='+main);
+    assert.equal(options.redirect,'error');
+    return new Response(encrypted);
+  });
+  assert.deepEqual(openOriginals(data,key).get(hash(images[0])),images[0]);
+  assert.throws(()=>openOriginals(data,''),/originals_key_invalid/);
+  assert.throws(()=>openOriginals(data,'0'.repeat(64)),/originals_auth_failed/);
+  data[15]^=1;
+  await assert.rejects(loadOriginals(ref,async()=>new Response(data)),/originals_checksum/);
+  assert.throws(()=>openOriginals(data,key),/originals_auth_failed/);
+  assert.throws(()=>sealOriginals([]),/originals_count/);
+  assert.throws(()=>sealOriginals([Buffer.from('not an image')]),/backup_format/);
+});
+
+test('restore only live originals in Play order and stop before replacement on a missing or wrong file',async t=>{
+  const dir=await scratch(t);
+  const legacy=png(5,1600,2844);
+  const {encrypted,key}=sealOriginals([...images,legacy]);
+  const originals=openOriginals(encrypted,key);
+  const tablet='en-US/tenInchScreenshots';
+  const initial={[slot]:[hash(images[2]),hash(images[0])],[tablet]:[hash(legacy)]};
+  const pass='e'.repeat(64);
+  const save=old=>backup(dir,old,pass,()=>assert.fail('preview must not be fetched'),originals);
+  for (const [missing,code] of [[undefined,/original_missing/],[images[1],/backup_hash_mismatch/]]) {
+    originals.set(hash(legacy),missing);
+    const client=publisher('',initial);
+    await assert.rejects(snapshot(client,Object.keys(initial),save),code);
+    assert.equal(client.calls.at(-1),'DELETE /edits/1');
+    assert.equal(client.calls.some(c=>c.startsWith('UPLOAD') || c.includes(':commit') || c.startsWith('DELETE /edits/1/')),false);
+    assert.deepEqual(await readdir(dir),[]);
+  }
+  originals.set(hash(legacy),legacy);
+  assert.equal(await snapshot(publisher('',initial),Object.keys(initial),save),digest(initial));
+  const archive=decryptBackup(dir,pass);
+  const manifest=execFileSync('tar',['-xOf','-','SHA256SUMS'],{input:archive,encoding:'utf8'});
+  assert.equal(manifest,hash(images[2])+'  '+slot+'/01.png\n'+hash(images[0])+'  '+slot+'/02.png\n'+
+    hash(legacy)+'  '+tablet+'/01.png\n');
+  assert.deepEqual(execFileSync('tar',['-xOf','-',tablet+'/01.png'],{input:archive}),legacy);
+  assert.equal(archive.includes(images[1]),false);
+});
+
 const previous=[hash(png(7))];
 const hashes=images.map(hash);
 const noop=async()=>{};
