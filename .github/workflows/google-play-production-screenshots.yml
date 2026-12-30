@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       request:
-        description: Pinned screenshot commit, slots and ordered PNG hashes (JSON)
+        description: Pinned screenshot commit, slots, ordered PNG hashes and optional encrypted originals (JSON)
         type: string
         required: true
   pull_request:
@@ -75,6 +75,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PLAY_SCREENSHOTS_JSON: ${{ secrets.PLAY_SCREENSHOTS_JSON }}
           SCREENSHOTS_BACKUP_KEY: ${{ secrets.SCREENSHOTS_BACKUP_KEY }}
+          SCREENSHOTS_ORIGINALS_KEY: ${{ secrets.SCREENSHOTS_ORIGINALS_KEY }}
         run: node scripts/ops/play-production-screenshots.mjs backup
       - name: Preserve the encrypted backup before any replacement
         id: archive

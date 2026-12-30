@@ -52,17 +52,59 @@ From the trusted checkout with Node 22, set `source` to the data commit and `gal
 request=$(node scripts/ops/play-production-screenshots.mjs request "$source" "$gallery" EN-phone)
 ```
 
-Append any other approved targets to the same command. Check the request against the owner's instructions. After separate GO for those targets, dispatch **once** with the approved App launcher:
+Append any other approved targets to the same command. If the old files need a separate source, complete the encrypted originals procedure below **before dispatch**. Check the request against the owner's instructions. After separate GO for those targets, dispatch **once** with the approved App launcher:
 
 ```bash
 ghx workflow run google-play-production-screenshots.yml -R krzysztofcal/arcadePlatform --ref main -f request="$request"
 ```
 
+## Encrypted originals for the previous gallery
+
+[Run 52750939489](https://github.com/krzysztofcal/arcadePlatform/actions/runs/52750939489) stopped at `backup_hash_mismatch` before replacement. The [Images API](https://developers.google.com/android-publisher/api-ref/rest/v3/edits.images) provides a preview URL and a hash of the uploaded image. The downloaded preview may have different bytes. A new approved request can supply the original files in an encrypted pack. This does not change the new gallery or relax its format checks.
+
+1. Verify the original PNGs or JPEGs against the private export. Use up to 48 files, each at most 8,000,000 bytes. Keep the pack below 64,000,000 bytes including framing. Only include files for the requested slots. Keep the source files and key outside all checkouts. From the trusted checkout, set `private` to a new directory outside Git and `old` to the verified source directory. Use a fresh key per pack.
+
+   ```bash
+   (
+     set -eu
+     umask 077
+     mkdir -m 700 "$private"
+     node --input-type=module - "$private" "$old"/phone/*.png "$old"/tablet/*.png <<'NODE'
+   import { readFileSync, writeFileSync } from 'node:fs'
+   import { join } from 'node:path'
+   import { createHash } from 'node:crypto'
+   import { sealOriginals, openOriginals } from './scripts/ops/play-screenshot-files.mjs'
+   const [dir,...files] = process.argv.slice(2)
+   const images = files.map(file => readFileSync(file))
+   const {encrypted,key} = sealOriginals(images)
+   const check = openOriginals(encrypted,key)
+   for (const b of images) {
+     if (!check.get(createHash('sha256').update(b).digest('hex'))?.equals(b)) throw Error('STOP')
+   }
+   writeFileSync(join(dir,'transfer.key'),key,{flag:'wx',mode:0o600})
+   writeFileSync(join(dir,'originals.enc'),encrypted,{flag:'wx',mode:0o600})
+   NODE
+     sha256sum "$private/originals.enc"
+   )
+   ```
+
+2. With explicit owner approval, publish **only** `originals.enc` at `docs/play-store-listing/screenshots/originals.enc` in a separate data-only commit. Inspect the tree and compare the ciphertext hash after download. Never stage the directory. The pack uses [Node AES-256-GCM](https://nodejs.org/docs/latest-v22.x/api/crypto.html) with a fresh random 32-byte key, a 12-byte IV and a 16-byte tag. It contains length-prefixed images without paths. The ciphertext and its length will be public.
+3. The owner transfers only the separate key through a trusted channel into the protected `google-play-production-screenshots` environment as `SCREENSHOTS_ORIGINALS_KEY`. Use [gh secret set](https://cli.github.com/manual/gh_secret_set) with standard input and shell tracing off. Verify the environment protections first. Never send the key in chat, arguments, URLs or dispatch inputs. Never reuse the recovery key. Remove the local transfer key after verified transfer. The owner can remove the temporary environment secret once the run finishes. Keep `SCREENSHOTS_BACKUP_KEY` for recovery.
+4. Add the data commit and ciphertext checksum to the existing request. Set `originals_sha` to the full commit ID and `pack_sha256` to the verified lowercase digest.
+
+   ```bash
+   request=$(node -e 'const [request,sourceSha,sha256]=process.argv.slice(1)
+     process.stdout.write(JSON.stringify({...JSON.parse(request),originals:{sourceSha,sha256}}))' \
+     "$request" "$originals_sha" "$pack_sha256")
+   ```
+
+5. Verify both pins in the review summary. The approval digest binds them to the new images, workflow SHA and run. The review job verifies ciphertext only. The protected backup step authenticates and decrypts it before opening a Play edit. Each current Play hash must match an original. Play determines the order, including any repeats. Unused originals stay out of the backup. Missing matches stop the operation without falling back to previews. The apply step has no transfer key. Keep the same approval, encrypted backup, drift and readback checks below.
+
 ## Owner review and recovery
 
 1. Confirm the first attempt, trusted App actor, current main SHA, source SHA, previews, order, counts and SHA-256 values in the review summary. Confirm the exact existing languages, distribution exclusions and a clean **Publishing overview**. No unsent changes, drafts awaiting submission, other edits, concurrent Play workflows or reviews. Keep Console editing paused until completion. GitHub serializes only this workflow. The [Edits API](https://developers.google.com/android-publisher/edits) can invalidate edits and cannot prove that the Console queue is empty.
 2. If all checks pass, use Review deployments → google-play-production-screenshots. Copy the full generated `OWNER screenshots … CLEAN` line from the review summary into the approval comment and approve. A changed main, rerun or mismatched approval fails closed.
-3. The protected job snapshots selected slots in a disposable edit. Google documents preview URLs only. Missing originals, unsupported hosts, redirects or a SHA-256 mismatch stop the job. The job encrypts the original bytes and checksums with GnuPG and stores an [Actions artifact](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts) for 30 days subject to repository limits. Download the backup promptly. Only encrypted data may enter this public artifact.
+3. The protected job snapshots selected slots in a disposable edit. Without a pack, the job checks preview downloads against the original hashes and rejects unsupported hosts and redirects. Both paths require matching bytes for every current image. The job encrypts the original bytes and checksums with GnuPG and stores an [Actions artifact](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts) for 30 days subject to repository limits. Download the backup promptly. Only encrypted data may enter this public artifact.
 4. After artifact upload the job rechecks inputs and current image hashes in a fresh edit. It uploads sequentially, checks order and hashes, [validates](https://developers.google.com/android-publisher/api-ref/rest/v3/edits/validate), checks approval again and [commits](https://developers.google.com/android-publisher/api-ref/rest/v3/edits/commit) once with `ERROR_IF_IN_REVIEW`. Identical galleries skip the write. A failed operation before commit discards the edit where possible. Interrupted edits may expire.
 5. A fresh edit verifies the committed hashes. A successful readback confirms Publisher state only. Check actual publication, localized previews and alt text in Console. On timeout, failure, missing evidence or uncertain commit, stop. Check Console and approval history before requesting a new decision. Never rerun or automatically roll back.
 6. To recover, extract the artifact ZIP to an empty private folder. With GnuPG installed, run the following there and enter the saved key at its prompt.

@@ -2,7 +2,7 @@ import { appendFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { environmentFailures, ownerApproved } from '../www-release-actions.mjs';
 import { digest, github, publisherTransport, verifyDispatch } from './play-stage-write.mjs';
-import { parseRequest, localRequest, loadImages, backup } from './play-screenshot-files.mjs';
+import { parseRequest, localRequest, loadImages, loadOriginals, openOriginals, backup } from './play-screenshot-files.mjs';
 
 const owner = 'krzysztofcal';
 const environment = 'google-play-production-screenshots';
@@ -158,12 +158,17 @@ async function main(mode,env) {
   await gate(env,request,mode!=='review');
   if (mode==='review') {
     await loadImages(request.sourceSha,plan);
+    if (request.originals) await loadOriginals(request.originals);
     const proof = approval(env,request);
     await summary('## Replace Arcade Poker screenshots · '+pkg+'\n\nMain '+env.GITHUB_SHA+
       ' · Image source '+request.sourceSha+'\n\nOnly approve after checking the exact images and order. '+
       'Confirm exclusive editing and a clean Publishing overview, including no pending or in-review changes. '+
       'Keep Algeria, Iran, South Korea, Libya, Qatar, Syria and Yemen excluded on every track. '+
       'Do not appeal without a Korean GRAC rating.\n\nRequired approval comment\n\n\`'+proof.comment+'\`');
+    if (request.originals) {
+      await summary('Encrypted originals for backup only · commit '+request.originals.sourceSha+
+        ' · SHA-256 '+request.originals.sha256);
+    }
     for (const [slot,files] of Object.entries(plan)) {
       await summary('\n### '+slot+'\n');
       for (const f of files) {
@@ -178,8 +183,11 @@ async function main(mode,env) {
   if (mode==='approved') return;
   const auth = ()=>authorize(JSON.parse(env.PLAY_SCREENSHOTS_JSON));
   if (mode==='backup') {
+    const originals = request.originals
+      ? openOriginals(await loadOriginals(request.originals),env.SCREENSHOTS_ORIGINALS_KEY)
+      : undefined;
     const before = await snapshot(await auth(),Object.keys(plan),
-      old=>backup(env.RUNNER_TEMP,old,env.SCREENSHOTS_BACKUP_KEY));
+      old=>backup(env.RUNNER_TEMP,old,env.SCREENSHOTS_BACKUP_KEY,fetch,originals));
     await output('before',before);
     await summary('Previous gallery digest '+before);
     return;
