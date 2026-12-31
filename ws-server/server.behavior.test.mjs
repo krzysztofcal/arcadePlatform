@@ -8219,7 +8219,39 @@ test("optimistic conflict restore to settled state still schedules delayed rollo
     }
   };
   const { dir, filePath } = await writePersistedFile(store);
+  // Make the atomic write visible before the persistence promise resolves.
+  // Hold the receipt until both reads arrive on separate sockets. Only this
+  // test's child process loads the gate. No production timer or hook is needed.
+  const requestId = "snap-conflict-settled-after";
+  const resyncId = "resync-conflict-settled-after";
+  const gate = path.join(dir, "rollover-gate.mjs");
+  await fs.writeFile(gate, `
+    import fs from "node:fs/promises";
+    import WebSocket from ${JSON.stringify(import.meta.resolve("ws"))};
+    const readsReceived = new Promise((resolve) => {
+      const pending = new Set(${JSON.stringify([requestId, resyncId])});
+      const emit = WebSocket.prototype.emit;
+      WebSocket.prototype.emit = function(event, ...args) {
+        if (event === "message" && pending.delete(JSON.parse(String(args[0])).requestId) && !pending.size) {
+          WebSocket.prototype.emit = emit;
+          setImmediate(resolve);
+        }
+        return emit.call(this, event, ...args);
+      };
+    });
+    const rename = fs.rename;
+    fs.rename = async (from, to) => {
+      if (to !== process.env.WS_PERSISTED_STATE_FILE) return rename(from, to);
+      const table = JSON.parse(await fs.readFile(to, "utf8")).tables[${JSON.stringify(tableId)}];
+      const next = JSON.parse(await fs.readFile(from, "utf8")).tables[${JSON.stringify(tableId)}];
+      await rename(from, to);
+      if (table.stateRow.state.phase === "SETTLED" && table.stateRow.state.handId !== next.stateRow.state.handId) {
+        await readsReceived;
+      }
+    };
+  `);
   const { port, child } = await createServer({
+    nodeArgs: ["--import", gate],
     env: {
       WS_AUTH_REQUIRED: "1",
       WS_AUTH_TEST_SECRET: secret,
@@ -8242,6 +8274,10 @@ test("optimistic conflict restore to settled state still schedules delayed rollo
     sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId: "snap-conflict-settled", ts: "2026-02-28T02:10:01Z", payload: { tableId, view: "snapshot" } });
     const baseline = await nextMessageOfType(ws, "stateSnapshot");
     const handId = baseline.payload.public.hand.handId;
+
+    const other = await connectClient(port);
+    await hello(other);
+    await auth(other, makeHs256Jwt({ secret, sub: "seat_other" }), "auth-other-conflict-settled");
 
     const forced = await readPersistedFile(filePath);
     const nextVersion = baseline.payload.stateVersion + 7;
@@ -8273,22 +8309,33 @@ test("optimistic conflict restore to settled state still schedules delayed rollo
 
     // Observe the delayed rollover without requesting snapshots that could drive recovery.
     const deadline = Date.now() + 3000;
+    let persistedHandId;
     for (;;) {
       const row = (await readPersistedFile(filePath)).tables[tableId].stateRow;
       // A later version alone can still be the settled hand (e.g. the reveal write); wait for the next hand.
-      if (row.version > nextVersion && row.state?.handId && row.state.handId !== handId) break;
+      if (row.version > nextVersion && row.state?.handId && row.state.handId !== handId) {
+        persistedHandId = row.state.handId;
+        break;
+      }
       if (Date.now() >= deadline) {
         assert.fail(`Rollover stalled at phase=${row.state.phase}, version=${row.version}, hand=${row.state.handId}`);
       }
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    const requestId = "snap-conflict-settled-after";
+    const reads = Promise.all([
+      nextMessageForRequest(ws, { type: "stateSnapshot", requestId }),
+      nextMessageForRequest(other, { type: "table_state", requestId: resyncId })
+    ]);
     sendFrame(ws, { version: "1.0", type: "table_state_sub", requestId, ts: "2026-02-28T02:10:03Z", payload: { tableId, view: "snapshot" } });
-    const rolledSnapshot = await nextMessageForRequest(ws, { type: "stateSnapshot", requestId });
+    sendFrame(other, { version: "1.0", type: "resync", requestId: resyncId, ts: "2026-02-28T02:10:03Z", payload: { tableId } });
+    const [rolledSnapshot, resynced] = await reads;
     assert.ok(rolledSnapshot.payload.public.hand.handId);
-    assert.notEqual(rolledSnapshot.payload.public.hand.handId, handId);
+    assert.equal(rolledSnapshot.payload.public.hand.handId, persistedHandId);
     assert.equal(rolledSnapshot.payload.public.hand.status, "PREFLOP");
     assert.equal(rolledSnapshot.payload.stateVersion > nextVersion, true);
+    assert.equal(resynced.payload.hand.handId, persistedHandId);
+    assert.equal(resynced.payload.stateVersion, rolledSnapshot.payload.stateVersion);
+    other.close();
     ws.close();
   } finally {
     child.kill("SIGTERM");

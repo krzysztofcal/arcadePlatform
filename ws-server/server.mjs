@@ -4991,6 +4991,20 @@ wss.on("connection", (ws) => {
   let pendingMessages = 0;
   let connectionCleanupStarted = false;
 
+  // A rollover can have persisted the new hand while the table manager still
+  // holds the settled one. Wait only for that table's existing command, never
+  // for the reveal timer or a future retry. Reads must not occupy the queue.
+  async function canReadAfterRollover(tableId, requestId) {
+    try {
+      await tableCommandQueue.pendingCommand(tableId, "settled_rollover");
+    } catch {
+      sendError(ws, connState, { code: "TABLE_BOOTSTRAP_UNAVAILABLE", message: "table_resync_required", requestId });
+      return false;
+    }
+    return ws.readyState === WebSocket.OPEN && !connState.transportTerminationStarted
+      && !connState.sessionInvalidated && sessionStore.socketOwnsSession({ ws, sessionId: connState.session.sessionId });
+  }
+
   async function processMessage(msg, isBinary) {
     if (connState.transportTerminationStarted === true) {
       return;
@@ -5646,6 +5660,7 @@ wss.on("connection", (ws) => {
       const tableId = resolvedRoomId.roomId;
 
       if (frame.type === "resync") {
+        if (!await canReadAfterRollover(tableId, frame.requestId)) return;
         const ensured = await tableManager.ensureTableLoaded(tableId);
         if (!ensured.ok) {
           const loadError = mapEnsureTableLoadedError(ensured);
@@ -5988,6 +6003,7 @@ wss.on("connection", (ws) => {
         if (!tableManager.listTableIds().includes(tableId)) return;
       }
 
+      if (!await canReadAfterRollover(tableId, frame.requestId)) return;
       const wantsSnapshot = frame.payload?.view === "snapshot" || frame.payload?.mode === "snapshot";
       if (wantsSnapshot) {
         const ensured = await tableManager.ensureTableLoaded(tableId);

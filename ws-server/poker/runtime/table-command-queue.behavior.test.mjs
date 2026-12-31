@@ -97,8 +97,12 @@ test("table command queue coalesces deduped commands while one is queued or runn
   });
 
   assert.equal(first, second);
+  assert.equal(queue.pendingCommand("t1", "turn_timeout"), first);
+  assert.equal(queue.pendingCommand("t2", "turn_timeout"), undefined);
+  assert.equal(queue.pendingCommand("t1", "settled_rollover"), undefined);
   release();
   await first;
+  assert.equal(queue.pendingCommand("t1", "turn_timeout"), undefined);
   assert.equal(runCount, 1);
 });
 
