@@ -34,38 +34,23 @@ The OWNER identified `data-safety-2026-12-11-billing-final.csv` as the last file
 - Add analytics to purchase history collection for [automatic Play purchases](https://support.google.com/analytics/answer/9234069?hl=en). Preserve the billing disclosures.
 - Device IDs and diagnostics already cover optional analytics. Keep encryption in transit. No added sharing purpose for Google acting as processor under a12. On 2026-12-15 the Analytics Admin API returned Google signals disabled and technical support as the only enabled account data sharing option. Reassess if data sharing, ad features or processing roles change.
 
-## Facebook i Auth0
+## Facebook and Auth0 · 24 December baseline
 
-[Propozycja CSV](play-store-listing/data-safety-2026-12-24-auth0.csv) dotyczy całego
-pakietu `pl.kcswh.arcadepoker`. Punktem porównania jest plik analityki z 15 grudnia.
-To założenie robocze. Przed jakimkolwiek zgłoszeniem porównaj rzeczywisty eksport
-z bazą przez `--compare-base`. Wstrzymaj zgłoszenie przy różnicy. Zweryfikuj
-również publiczne adresy po osobno zatwierdzonym wydaniu polityki a16.
+The [submission](https://github.com/krzysztofcal/arcadePlatform/actions/runs/51688278508) used the [Auth0 CSV](play-store-listing/data-safety-2026-12-24-auth0.csv). The subsequent Console export matched all 782 answers by machine ID. This file supersedes the December 15 analytics baseline.
 
-| Zmiana | Uzasadnienie |
-| --- | --- |
-| Interakcje w aplikacji | Dodaj zarządzanie kontem i bezpieczeństwo. Auth0 odnotowuje próby logowania i ich wynik. |
-| Przybliżona lokalizacja | Dodaj bezpieczeństwo. Dziennik uwierzytelniania może zawierać lokalizację wywnioskowaną z adresu IP. |
-| Usuwanie wybranych danych | Usuń zaznaczenie „Nie”, zaznacz „Tak” i dodaj [adres instrukcji](https://play.kcswh.pl/legal/privacy.en.html#account-deletion). Usunięcie kopii zdjęcia i kontakt e-mail działają niezależnie od [usunięcia konta](https://play.kcswh.pl/account.html#account-deletion). |
+- Login attempts and outcomes add account management and security to app interactions. Authentication logs may retain approximate location inferred from IP, so approximate location also includes security. Optional analytics remains selected for both.
+- Players can withdraw an imported photo or [request data deletion](https://play.kcswh.pl/legal/privacy.en.html#account-deletion) independently of [deleting the account](https://play.kcswh.pl/account.html#account-deletion). The CSV records this option and the instructions URL. Check the [deletion flow](facebook-auth0.md#usuwanie-konta-przed-włączeniem-dostawcy) against [Google's requirements](https://support.google.com/googleplay/android-developer/answer/13327111?hl=en).
+- Players can skip Facebook. The public profile scope permits name and photo URL access. Avatar import requires a separate choice. Existing disclosures cover name, identifiers, photos and email from other sign-in methods.
+- The sharing answers assume Auth0 processes data on the developer's behalf and the transfer to Meta falls within the user's expected sign-in action. Check contracts, actual [Meta SDK traffic](https://developers.facebook.com/docs/app-events/getting-started-app-events-android/) before and after login, device identifiers, opt-out behavior and recipient purposes across active builds. Disabled automatic events and advertising ID collection alone cannot establish those assumptions. Reassess the declaration if processing changes.
 
-W obu pierwszych kategoriach zachowaj analitykę za zgodą. Logi logowania są
-przechowywane także po zakończeniu żądania. Użytkownik może pominąć Facebooka
-i analitykę. Nazwa, identyfikator użytkownika, zdjęcia oraz e-mail z innych
-metod są ujęte w dotychczasowych kategoriach. Zakres `public_profile` pozwala
-przekazać nazwę i adres zdjęcia. Import do awatara wymaga osobnego wyboru.
-Sprawdź [ścieżkę usuwania](facebook-auth0.md#usuwanie-konta-przed-włączeniem-dostawcy)
-i [wymogi Google](https://support.google.com/googleplay/android-developer/answer/13327111?hl=en).
+## Referrals · 31 December proposal
 
-Przed akceptacją właściciel sprawdza wszystkie aktywne wersje i ścieżki
-zgodnie z [zasadami Data safety](https://support.google.com/googleplay/android-developer/answer/10787469?hl=en).
-Propozycja zachowuje dotychczasową odpowiedź o udostępnianiu tylko przy założeniu,
-że Auth0 przetwarza te dane na zlecenie, a przekazanie do Meta mieści się
-w oczekiwanej czynności wybranej przez użytkownika. Zweryfikuj umowy, faktyczny
-ruch [SDK Meta](https://developers.facebook.com/docs/app-events/getting-started-app-events-android/)
-przed i po wybraniu Facebooka, identyfikatory urządzenia i ewentualne cele własne
-odbiorców. Wyłączenie automatycznych zdarzeń i identyfikatora reklamowego
-nie wystarcza do potwierdzenia tych założeń. W razie innego zakresu lub braku
-możliwości rezygnacji zmień odpowiedzi przed zgłoszeniem. Sam PR niczego nie wysyła.
+The [referral CSV](play-store-listing/data-safety-2026-12-31-referrals.csv) changes two collection purposes for **Email address** in `pl.kcswh.arcadepoker`. The form covers the package across tracks. [Google's guidance](https://support.google.com/googleplay/android-developer/answer/10787469?hl=en) calls for all applicable purposes.
+
+- **App functionality** covers [attaching an invitation to the intended account](../js/referrals.js#L228-L245) so eligible players can earn rewards.
+- **Fraud prevention, security, and compliance** covers [rejecting a different account's claim](../netlify/functions/_shared/poker-referrals.mjs#L103-L136). The server receives the email and stores a digest tied to the invitation ticket for the later check.
+
+Keep **Account management** for registration and sign-in. Email stays optional, collected, non-ephemeral and unshared. All other answers remain unchanged. The [privacy notice](../legal/privacy.en.html#L107-L110) already describes the use. Merging this proposal does not submit it.
 
 ## Agent procedure
 
