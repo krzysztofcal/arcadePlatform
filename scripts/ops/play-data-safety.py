@@ -8,21 +8,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LISTING = ROOT / "docs/play-store-listing"
-# Offline comparison point only. Confirm the last filed declaration separately.
-BASE = LISTING / "data-safety-2026-12-15-analytics.csv"
-BASE_SHA = "0473ca4262b0ec3c0cff693ba434fa69161ae87703ecc775f12a68a66550f007"
-TARGET = LISTING / "data-safety-2026-12-24-auth0.csv"
+# Confirmed against the Play export after the Auth0 submission.
+BASE = LISTING / "data-safety-2026-12-24-auth0.csv"
+BASE_SHA = "9cfff7af9eaed07cc72cfc66ee72576d2243a8681ae1cb38e64ae7a679023746"
+TARGET = LISTING / "data-safety-2026-12-31-referrals.csv"
 
 
 def changes():
-    # Keep optional analytics purposes. Login attempts are also security events.
-    for data in ("USER_INTERACTION", "APPROX_LOCATION"):
-        yield f"PSL_DATA_USAGE_RESPONSES:PSL_{data}:DATA_USAGE_COLLECTION_PURPOSE", "PSL_FRAUD_PREVENTION_SECURITY", "", "true"
-    yield "PSL_DATA_USAGE_RESPONSES:PSL_USER_INTERACTION:DATA_USAGE_COLLECTION_PURPOSE", "PSL_ACCOUNT_MANAGEMENT", "", "true"
-    # Separate from deleting an account, players can withdraw an imported photo.
-    yield "PSL_SUPPORT_DATA_DELETION_BY_USER", "DATA_DELETION_NO", "true", ""
-    yield "PSL_SUPPORT_DATA_DELETION_BY_USER", "DATA_DELETION_YES", "", "true"
-    yield "PSL_DATA_DELETION_URL", "", "", "https://play.kcswh.pl/legal/privacy.en.html#account-deletion"
+    # Bind invitations to the intended account and reject mismatched claims.
+    question = "PSL_DATA_USAGE_RESPONSES:PSL_EMAIL:DATA_USAGE_COLLECTION_PURPOSE"
+    for purpose in ("PSL_APP_FUNCTIONALITY", "PSL_FRAUD_PREVENTION_SECURITY"):
+        yield question, purpose, "", "true"
 
 
 def parse(raw):
