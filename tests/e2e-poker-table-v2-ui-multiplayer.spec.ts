@@ -441,6 +441,8 @@ test('UI fake WS: 2 isolated browser users join one table and converge after one
 });
 
 test('UI fake WS: 3 isolated browser users join one table and converge', async ({ browser }) => {
+  // Three independent contexts and sequential joins share one test deadline.
+  test.setTimeout(60_000);
   const room = new PokerE2eRoom();
   const players = [
     await createRealPlayer(browser, room, 'Player One', 1),
@@ -456,7 +458,7 @@ test('UI fake WS: 3 isolated browser users join one table and converge', async (
     expect(new Set(identities.map((state) => state.sessionUser)).size).toBe(3);
 
     for (const player of players) {
-      await joinPokerTable(player);
+      await test.step(`Join as ${player.name}`, () => joinPokerTable(player));
     }
 
     await expectPokerStatesToConverge(players, 3);

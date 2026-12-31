@@ -1,6 +1,8 @@
 const { test, expect } = require('@playwright/test');
 
 async function blockOptionalThirdPartyScripts(page) {
+  // Keep the mock drawer's real URL and geometry without loading the hosted app.
+  await page.route('https://app.netlify.com/cdp/', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
   await page.route('https://cdn.jsdelivr.net/**', (route) => route.fulfill({ contentType: 'application/javascript', body: '' }));
   await page.route('https://www.googletagmanager.com/**', (route) => route.fulfill({ contentType: 'application/javascript', body: '' }));
   await page.route('https://pagead2.googlesyndication.com/**', (route) => route.fulfill({ contentType: 'application/javascript', body: '' }));

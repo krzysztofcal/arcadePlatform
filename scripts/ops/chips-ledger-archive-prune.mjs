@@ -1704,7 +1704,12 @@ async function executeBotOnlyCleanupWithRetry({
   onProgress = null,
   waitForRetry = null,
 }) {
-  const attempts = automatic && execute ? MAX_AUTOMATIC_CLEANUP_ATTEMPTS : 1;
+  // The automatic SQL routine mutates the ledger. A scheduled dry run must
+  // repeat the entire serializable transaction with both flags still false.
+  const retryDryRun = !execute && !automatic && targetName === "prod"
+    && target.automaticContext && row.source_policy_id === PRODUCTION_BOT_ONLY_RETENTION_POLICY_ID
+    && row.pruned_at == null && typeof beforeRetry === "function";
+  const attempts = (automatic && execute) || retryDryRun ? MAX_AUTOMATIC_CLEANUP_ATTEMPTS : 1;
   let currentRow = row;
   let currentEvidence = evidence;
   let currentRecoveryBundle = recoveryBundle;
@@ -1797,9 +1802,7 @@ async function executeBotOnlyCleanupWithRetry({
       const sqlstate = sqlStateOf(error);
       if (sqlstate) executeSqlstates.push(sqlstate);
       reportProgress({ error });
-      if (!automatic
-        || attempt === attempts
-        || !RETRYABLE_CLEANUP_SQLSTATES.has(sqlstate)) {
+      if (attempt === attempts || !RETRYABLE_CLEANUP_SQLSTATES.has(sqlstate)) {
         throw annotate(error);
       }
       executeRetryCount += 1;
@@ -2061,7 +2064,7 @@ export async function pruneArchive({ argv = process.argv.slice(2), env = process
           execute: Boolean(args.execute),
           automatic: Boolean(args.automatic),
           targetName: target.target,
-          beforeRetry: deps.beforeExecuteRetry || null,
+          beforeRetry: args.execute ? deps.beforeExecuteRetry : deps.beforeBotOnlyDryRunRetry,
           onProgress: deps.onExecuteProgress || null,
           waitForRetry: deps.waitForExecuteRetry || null,
         })
@@ -2138,7 +2141,7 @@ export async function pruneArchive({ argv = process.argv.slice(2), env = process
       evidence: resultEvidence,
       mode: args.execute ? "execute" : "dry-run",
       phase,
-      attempts: args.execute ? (pruneResult?.executeAttempts ?? 1) : 1,
+      attempts: pruneResult?.executeAttempts ?? 1,
       sqlstate: Array.isArray(pruneResult?.executeSqlstates)
         ? pruneResult.executeSqlstates.at(-1) || null
         : null,

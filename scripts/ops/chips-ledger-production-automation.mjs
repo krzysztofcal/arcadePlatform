@@ -356,8 +356,21 @@ function assertProductionActiveCanaryBatch({ row, batchId, profile, sourcePolicy
   return row;
 }
 
-async function revalidateAutomaticBotCleanup({ row, evidence }, { profile, lockSession, env, tempRoot, deps }) {
+async function assertBotRetryState(row, { profile, lockSession, deps }) {
   const { sql, pruneStore, storageTarget, verifyBucket, automaticContext } = deps;
+  const sourcePolicyId = PRODUCTION_BOT_ONLY_RETENTION_POLICY_ID;
+  assertProductionActiveCanaryBatch({ row, batchId: row.batch_id, profile, sourcePolicyId });
+  await verifyBucket(storageTarget, { fresh: true });
+  if (await pruneStore.getIdentity() !== profile.systemIdentifier) fail("database is not canonical Production");
+  if (!isDeepStrictEqual(await pruneStore.getManifest(row.object_path), row)) {
+    fail("Production bot-only retry manifest changed during verification");
+  }
+  await assertProductionAutomaticContext(sql, automaticContext, sourcePolicyId, row.transaction_count);
+  await assertRetentionAdvisoryLock(sql, lockSession);
+}
+
+async function revalidateAutomaticBotCleanup({ row, evidence }, { profile, lockSession, env, tempRoot, deps }) {
+  const { sql, storageTarget, verifyBucket } = deps;
   const sourcePolicyId = PRODUCTION_BOT_ONLY_RETENTION_POLICY_ID;
   await assertRetentionAdvisoryLock(sql, lockSession);
   await verifyBucket(storageTarget, { fresh: true });
@@ -379,12 +392,7 @@ async function revalidateAutomaticBotCleanup({ row, evidence }, { profile, lockS
   assertResumeRecoveryState(dry.row, durable, profile);
 
   // Storage I/O may outlive the session or the operator's authorization.
-  await verifyBucket(storageTarget, { fresh: true });
-  if (!isDeepStrictEqual(await pruneStore.getManifest(row.object_path), row)) {
-    fail("Production bot-only retry manifest changed during recovery verification");
-  }
-  await assertProductionAutomaticContext(sql, automaticContext, sourcePolicyId, row.transaction_count);
-  await assertRetentionAdvisoryLock(sql, lockSession);
+  await assertBotRetryState(row, { profile, lockSession, deps });
   return { row: dry.row, evidence: dry.evidence };
 }
 
@@ -1113,8 +1121,14 @@ async function runProductionArchiveCycle({
       if (policy === "bot-only-7d") {
         const retryDeps = { ...storageDeps, sql, pruneStore, storageTarget, verifyBucket,
           targetOptions: productionTargetOptions(), emit: false };
+        // The first dry run precedes recovery creation. Only repeat its SQL
+        // after checking the original batch and the current authorization.
+        const beforeBotOnlyDryRunRetry = ({ row }) => assertBotRetryState(row, {
+          profile, lockSession, deps: retryDeps,
+        });
+        storageDeps.beforeBotOnlyDryRunRetry = beforeBotOnlyDryRunRetry;
         storageDeps.beforeExecuteRetry = (attempt) => revalidateAutomaticBotCleanup(attempt, {
-          profile, lockSession, env: moduleEnv, tempRoot, deps: retryDeps,
+          profile, lockSession, env: moduleEnv, tempRoot, deps: { ...retryDeps, beforeBotOnlyDryRunRetry },
         });
       }
     }

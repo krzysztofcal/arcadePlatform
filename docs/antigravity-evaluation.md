@@ -661,3 +661,8 @@ the reviewed revisions, results, timing, overhead and usage outside the diff.
 
 Independent review only. The PR for `ops/android-poker3d-switch` records the
 reviewed revisions, results, timing, overhead and usage outside the diff.
+
+### 2026-12-31 · Scheduled job failures · Codex coordinator
+
+The PR for `fix/scheduled-job-failures` records the independent review
+revisions, findings, timing, overhead and available usage data.
